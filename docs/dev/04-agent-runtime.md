@@ -14,7 +14,7 @@
 | 系统提示词（run 内冻结） | `prepareRequest` 在首个请求调用一次 `buildSystemPrompt()`，之后逐字节复用同一字符串；`transformContext` 只做压缩 |
 | `steer(text)` | `agent.steer({ role: 'user', content, timestamp })`，`steeringMode = 'all'`（同一步内的多次注入合并送达） |
 | `abort(reason)` | `agent.abort()`；`AbortSignal` 传入每个工具 |
-| 工具网关 | 工具的 `execute` 内部调用网关；`beforeToolCall` 只做最后一道校验（工具是否属于本 loop 的工具集） |
+| 工具网关 | 网关在工具的 `execute` 内部（`executeToolSafely`：审批、W2/W4 台账、spill）；空转检测挂在 pi 原生钩子——`beforeToolCall` block（`LOOP_DETECTED`，工具本体不执行）、`afterToolCall` record / warn 后缀与 `tool_result` 事件发射；工具是否属于本 loop 工具集由 pi 校验（`prepareToolCall` 找不到工具直接返回 `Tool <name> not found` 错误结果） |
 | 执行步骤持久化 | 订阅事件（`message_end`、`tool_execution_start`、`tool_execution_end`、`turn_end`、`agent_end`），**等待写库完成**后再继续（pi 的事件订阅支持异步屏障） |
 | 最大轮数 | `finishTurn` 中计数，超过 `RunSpec.limits.maxTurns` 返回结束（对话轮 `TURN_MAX_TURNS=0`、任务 `TASK_MAX_TURNS=0`，即不设步数上限；任务另有墙钟上限。对话轮是否派任务只由提示词引导，不因步数失败） |
 | 用量 | 每条助手消息的 usage 写入 usage_ledger |

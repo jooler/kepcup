@@ -31,6 +31,7 @@ import type {
   RunOutcome,
   RunSpec,
   ToolContext,
+  ToolResult,
 } from './types.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
@@ -242,6 +243,13 @@ export class PiEngine implements AgentEngine {
           })
         : null;
 
+    // D93 §5.2 空转检测的挂点是 pi 的原生工具钩子（A0）：check 在
+    // beforeToolCall（block 后 pi 不执行工具本体）、record / warn 后缀 /
+    // tool_result 事件在 afterToolCall。execute 与 afterToolCall 之间用这张表
+    // 交接 ToolResult：pi 的工具结果只携带 content blocks，ok / errorCode /
+    // outcome / 完整 content 字符串（截断前）只有 kepcup 这边有。
+    const executedResults = new Map<string, ToolResult>();
+
     const piTools = runTools.map((tool) => ({
       name: tool.name,
       label: tool.name,
@@ -263,41 +271,6 @@ export class PiEngine implements AgentEngine {
         };
         void onUpdate;
 
-        // D93 §5.2: the same call + result repeated past the stop threshold is
-        // not executed again. A second blocked repeat fails the task.
-        const guardCheck = loopGuard?.check(tool.name, params);
-        if (guardCheck?.block === true) {
-          const message = guardCheck.fatal
-            ? '检测到被阻止的重复操作仍在继续：任务中止（LOOP_DETECTED）。请换一种方法，或把当前进展写进结果。'
-            : '检测到重复操作（LOOP_DETECTED）：本次调用没有执行。请停止重复，改用其他做法或直接给出结果。';
-          const blocked = {
-            ok: false,
-            content: message,
-            errorCode: 'LOOP_DETECTED' as const,
-          };
-          handle.emit({
-            type: 'tool_result',
-            payload: {
-              toolCallId: String(toolCallId),
-              toolName: tool.name,
-              ok: false,
-              content: blocked.content,
-              errorCode: blocked.errorCode,
-            },
-          });
-          if (guardCheck.fatal) {
-            handle.fail({ code: 'LOOP_DETECTED', message });
-          } else {
-            handle.emit({
-              type: 'progress',
-              payload: { text: '检测到重复操作，请换一种方法' },
-            });
-          }
-          // Do not terminate the batch: the model must see the error and pick
-          // another approach (a second blocked repeat fails the run above).
-          return { content: toolResultBlocks(blocked, acceptsImages) };
-        }
-
         // Tool failures never break the loop: they return as tool output.
         const result = await executeToolSafely(
           tool,
@@ -306,38 +279,7 @@ export class PiEngine implements AgentEngine {
           this.#deps.effects,
           spec.toolOutputSpill,
         );
-        const guardRecord = loopGuard?.record(tool.name, params, {
-          ok: result.ok,
-          content: result.content,
-        });
-        if (guardRecord?.warn === true) {
-          result.content = `${result.content}\n\n[空转提醒] 相同的调用与结果已重复 ${guardRecord.count} 次：请换一种做法，或把当前进展写进结果，不要继续重复。`;
-          handle.emit({
-            type: 'progress',
-            payload: { text: '检测到重复操作，请换一种方法' },
-          });
-        }
-        handle.emit({
-          type: 'tool_result',
-          payload: {
-            toolCallId: String(toolCallId),
-            toolName: tool.name,
-            ok: result.ok,
-            content: result.content,
-            ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
-            // W2: a tool-reported effect outcome (MCP transport failure) counts too.
-            ...((result.outcome ?? result.effect?.outcome) !== undefined
-              ? { outcome: result.outcome ?? result.effect?.outcome }
-              : {}),
-            ...(result.sensitiveParams !== undefined && result.sensitiveParams.length > 0
-              ? { sensitiveParams: result.sensitiveParams }
-              : {}),
-            // 按工具用量估算：只有模型真的收到图片时才计入图片成本。
-            ...(acceptsImages && result.images !== undefined && result.images.length > 0
-              ? { imageCount: result.images.length }
-              : {}),
-          },
-        });
+        executedResults.set(String(toolCallId), result);
         return {
           content: toolResultBlocks(result, acceptsImages),
           ...(result.terminate ? { terminate: true } : {}),
@@ -434,6 +376,112 @@ export class PiEngine implements AgentEngine {
         }),
       steeringMode: 'all',
     });
+
+    // D93 §5.2: idle-loop detection on pi's native tool hooks. beforeToolCall
+    // runs after argument validation and before execution, so a blocked call
+    // never reaches the tool body (no executeToolSafely → no ledger row, no
+    // approval card).
+    agent.beforeToolCall = async (context) => {
+      const handle = handleRef!;
+      const toolName = context.toolCall.name;
+      // The same call + result repeated past the stop threshold is not
+      // executed again. A second blocked repeat fails the task.
+      const guardCheck = loopGuard?.check(toolName, context.args);
+      if (guardCheck?.block !== true) return undefined;
+      const message = guardCheck.fatal
+        ? '检测到被阻止的重复操作仍在继续：任务中止（LOOP_DETECTED）。请换一种方法，或把当前进展写进结果。'
+        : '检测到重复操作（LOOP_DETECTED）：本次调用没有执行。请停止重复，改用其他做法或直接给出结果。';
+      handle.emit({
+        type: 'tool_result',
+        payload: {
+          toolCallId: String(context.toolCall.id),
+          toolName,
+          ok: false,
+          content: message,
+          errorCode: 'LOOP_DETECTED',
+        },
+      });
+      if (guardCheck.fatal) {
+        handle.fail({ code: 'LOOP_DETECTED', message });
+      } else {
+        handle.emit({
+          type: 'progress',
+          payload: { text: '检测到重复操作，请换一种方法' },
+        });
+      }
+      // pi turns the block into an error tool result carrying `reason` and
+      // does not terminate the batch: the model must see the error and pick
+      // another approach (a second blocked repeat fails the run above). On the
+      // fatal path the abort from handle.fail makes pi encode this call as
+      // "Operation aborted" in its in-memory transcript — the run is settling
+      // as failed with the real text anyway (run_steps keep `message`).
+      return { block: true, reason: message };
+    };
+
+    // LoopGuard record / warn suffix / the tool_result step run after the tool
+    // executed (also for thrown tools: executeToolSafely never rejects). pi
+    // applies an override's `content` field-by-field before the result reaches
+    // the model, so the warn suffix rides the same path as the executed result.
+    agent.afterToolCall = async (context) => {
+      const handle = handleRef!;
+      const executed = executedResults.get(String(context.toolCall.id));
+      executedResults.delete(String(context.toolCall.id));
+      if (executed === undefined) return undefined;
+      const result = executed;
+      try {
+        const guardRecord = loopGuard?.record(context.toolCall.name, context.args, {
+          ok: result.ok,
+          content: result.content,
+        });
+        if (guardRecord?.warn === true) {
+          result.content = `${result.content}\n\n[空转提醒] 相同的调用与结果已重复 ${guardRecord.count} 次：请换一种做法，或把当前进展写进结果，不要继续重复。`;
+          handle.emit({
+            type: 'progress',
+            payload: { text: '检测到重复操作，请换一种方法' },
+          });
+        }
+        handle.emit({
+          type: 'tool_result',
+          payload: {
+            toolCallId: String(context.toolCall.id),
+            toolName: context.toolCall.name,
+            ok: result.ok,
+            content: result.content,
+            ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
+            // W2: a tool-reported effect outcome (MCP transport failure) counts too.
+            ...((result.outcome ?? result.effect?.outcome) !== undefined
+              ? { outcome: result.outcome ?? result.effect?.outcome }
+              : {}),
+            ...(result.sensitiveParams !== undefined && result.sensitiveParams.length > 0
+              ? { sensitiveParams: result.sensitiveParams }
+              : {}),
+            // 按工具用量估算：只有模型真的收到图片时才计入图片成本。
+            ...(acceptsImages && result.images !== undefined && result.images.length > 0
+              ? { imageCount: result.images.length }
+              : {}),
+          },
+        });
+        // The warned result must carry the suffix in the model-visible content
+        // too — rebuild the blocks from the suffixed content (same truncation
+        // / image-degradation rules as execute used).
+        if (guardRecord?.warn === true) {
+          return {
+            content: toolResultBlocks(result, acceptsImages),
+            ...(result.terminate ? { terminate: true } : {}),
+          };
+        }
+        return undefined;
+      } catch (error) {
+        // A hook throw would make pi replace the real result with an error;
+        // degrade to the executed result instead (same contract as
+        // transformContext / compaction: never break the loop from here).
+        this.#deps.logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'tool result post-processing failed; keeping the executed result',
+        );
+        return undefined;
+      }
+    };
 
     // One run = one conversation, and prompt caching is prefix-based: pi puts a
     // cache breakpoint on the last tool, on the system block and on the last
