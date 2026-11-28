@@ -169,6 +169,8 @@
 | `description` | string | | ≤2000 字符，表单下的辅助说明 |
 | `required` | bool | | 缺省 `false`；保存时必填项必须有值（提交值 / 已存敏感值） |
 | `sensitive` | bool | | 缺省 `false`；`true` = 只进 secrets，回显只给「已设置」占位 |
+| `masked` | bool | | 缺省 `false`；非敏感字符串的掩码回显——`-` 及其之前 + 6 个 `*` + 末 4 位，设置表单眼睛按钮切换明文（值仍存 config_json，可随时保存）；`sensitive: true` 时忽略 |
+| `env` | string | | 大写 env 名（`^[A-Z][A-Z0-9_]{0,63}$`）；声明后该字段值注入为 Bot 任务沙箱的同名环境变量——非敏感取 config_json、敏感取 secrets 解密，值登记进 secrets redact 名单（任何输出回显变 `[REDACTED]`）。仅 `config.fields` 语义有效（instanceFields 多实例同名冲突、MCPB user_config 自带 `secret:env:{key}` 占位，均不注入） |
 | `multiple` | bool | | 缺省 `false`；`true` = 值是数组（表单渲染为多行文本，每行一个） |
 | `default` | 标量 / 标量数组 | | 语义分场景，**见下框** |
 | `min` / `max` | number | | 仅 `type: "number"`：值域约束（保存时校验，也随安全投影进表单） |
@@ -186,9 +188,16 @@
 
 > **config 的运行时消费方（重要预期管理）**：当前版本里，config 值的**自动**消费随能力类型
 > 适配器落地（例如未来邮件适配器读「轮询间隔」）。**技能贡献没有运行时 config 读取路径**——
-> 宿主不会把 config 值注入技能正文；技能插件声明 config 时，请在 `SKILL.md` 里指示 Bot
-> 「若配置了 X 则…，否则向用户确认」（用户填写的值对 Bot 不可见，Bot 不能读
-> `plugins.config.get`）。声明 config 仍然有意义：它给用户一个稳定的设置入口与存储。
+> 宿主不会把 config 值注入技能正文；Bot 也读不到 `plugins.config.get`（agent 工具面没有
+> RPC 工具，`~/.kepcup` 数据目录在沙箱是 denyRead 红线）。技能插件声明 config 时，请在
+> `SKILL.md` 里指示 Bot「若配置了 X 则…，否则向用户确认」。声明 config 仍然有意义：它给
+> 用户一个稳定的设置入口与存储，并且有两条正式消费通路——
+> ① **字段声明 `env` 时**，宿主把值逐命令注入为 Bot 任务沙箱的同名环境变量（值只被
+>    shell 展开、登记 redact 名单，模型上下文只见 `$VAR` 字面量）——这是技能类插件使用
+>    API Key 的正式通路，`SKILL.md` 直接引用 `$VAR` 并在缺失时引导用户去设置卡保存
+>    （实例：`plugins/skill-mineru-api` 的 `MINERU_TOKEN`）；
+> ② 声明 config 的技能插件，扩展中心插件卡会与其他插件一样给出「管理」按钮（进插件
+>    设置页，与 ⋮ 菜单「设置…」同落点）——技能类插件原本没有「管理」入口。
 
 **宿主自动表单的渲染对照**（开发者据此预期 UI）：
 

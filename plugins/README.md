@@ -5,6 +5,9 @@
 发布到官方市场（`dl.kepcup.com/plugins/v1/`，包体在 R2 `kepcup-plugins` /
 `pkg.kepcup.com`）。应用本身**不再随包内置**任何插件（D104 起转商店分发）。
 
+> **新建插件**：先读 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md)（动手路线图，
+> 以 `skill-mineru-api` 为全流程实例）；本文其余部分是开发目录约定与发布留痕。
+
 ## 目录约定
 
 ```

@@ -480,9 +480,16 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
   （类别是筛选条件；`instanceCounts` 参与计数，纯实例插件可被筛出）+ 网格末尾两张**系统卡**
   （本机应用协作 / 本机自建连接——系统能力不是插件，无插件菜单）；`localCollab` 旧深链解析为
   installed + 系统卡聚焦。
-- 插件卡：⋮ 菜单「设置」（config 自动表单）/「管理」按 kind 落地（mail = 账号领域视图、
+- 插件卡：⋮ 菜单「设置」/「管理」按 kind 落地（mail = 账号领域视图、
   工具 = 圈定 `McpSection`——`pluginId` 过滤 `server.source.pluginId`，插件视图内无新建 / .mcpb
   入口；全局手动 MCP 管理暂留「工具」筛选视图，DEV-075，M2 落地后退役）。
+  **config.fields 的统一「管理」入口（2026-11-29）**：声明 `config.fields` 的插件卡片底部
+  直接出「管理」按钮，进独立**插件设置页**（`ExtensionPluginConfig`，与 mail / mcp / im /
+  能力模型的管理视图同形——返回导航在宿主，页面只渲染字段表单）；⋮ 菜单「设置…」同落点
+  （原 D105 P4 的卡内就地展开面板退役）。纯 config 插件（技能类）由此获得与其他插件
+  同形的配置入口。字段显示属性（D105 P5 追加）：`masked`（非敏感字符串掩码回显 + 眼睛
+  切换）、`env`（值注入为 Bot 任务沙箱同名环境变量，值登记 redact 名单防回显——技能类
+  插件使用 API Key 的正式通路，实例 `plugins/skill-mineru-api`）。
 - 安装成功引导：`PluginInstallHintDialog`（市场 + 本地两条路径；更新与 Bot 对话内确认卡不弹）
   ——「能力需在 Bot 详情或项目组设置启用才生效」+「以后不再提醒」（localStorage
   `kepcup.plugins.installHint.dismissed`，不入设置目录）+「立即添加到 Bot…」（走

@@ -6,6 +6,10 @@
 
 - 给插件加 `runtime` 段或编写携带代码的插件时，开发约定见 [packages/plugin-sdk/README.md](packages/plugin-sdk/README.md)（SDK / esbuild 单文件打包 / `host` 命名空间 / 实例字段与凭据注入 / 静态扫描约束）；设计与现状见 [docs/design/61-plugin-runtime-platform.md](docs/design/61-plugin-runtime-platform.md)。
 
+## 新建插件
+
+- 从零新建插件先读 [plugins/HOW-TO-CREATE-A-PLUGIN.md](plugins/HOW-TO-CREATE-A-PLUGIN.md)（形态选择 / 最小骨架 / 校验试装 / 凭据注入 masked+env / 上架门槛，以 `plugins/skill-mineru-api` 为全流程实例）；清单 schema 与每类贡献的规范细节以 [docs/guides/write-a-plugin.md](docs/guides/write-a-plugin.md) 为准，开发目录与发布流程见 [plugins/README.md](plugins/README.md)。
+
 ## 测试：先定向、后全量
 
 - 迭代中只跑与改动相关的测试：`node scripts/run-tests.mjs run <测试文件或目录>`（可加 `-t "用例名"`），或单包 `pnpm --filter @kepcup/<包> test`；类型检查同理用 `pnpm --filter @kepcup/<包> typecheck`。
