@@ -797,7 +797,9 @@ node packages/app-validator/dist/cli.js pack ./my-plugin --out /tmp/dist/my-plug
 ## 9. 发布到官方市场
 
 官方市场 = 仓库 `plugins/` 目录（每个子目录一个插件源）+ 签名索引 + 内容寻址 R2 包体；
-批次留痕与完整命令见 [plugins/README.md](./README.md)。
+批次留痕与完整命令见 [plugins/README.md](./README.md)。**上架 / 升版的逐步操作、engines
+门槛对照表、MISMATCH 决策树与坑位清单**见 [RELEASE-GUIDE.md](./RELEASE-GUIDE.md)——
+真正要发布时按那份手册走，本节是概念视角。
 
 1. **提交**：向仓库 `plugins/<你的插件>/` 发 PR。审查点：贡献内容与文案、端点与 OAuth 范围、
    是否值得 `verified`。

@@ -82,6 +82,11 @@ node packages/app-validator/dist/cli.js pack plugins/skill-docx --out /tmp/dist/
 
 ## 发布首批 / 增量发布
 
+> **上架 / 升版完整操作手册**：[RELEASE-GUIDE.md](./RELEASE-GUIDE.md)（2026-11-29
+> skill-mineru-api 上架实战沉淀：engines 门槛对照表、线上对拍与 MISMATCH 决策树、
+> catalog.json 反推、部署判据与坑位清单、runtime 插件溯源配方）。本节命令是最小骨架，
+> 实际发布按手册逐步执行。
+
 ```bash
 # 1. 打包全部插件到发布目录（清单必须带 usage；依赖新字段的插件 engines.kepcup 要抬高）
 mkdir -p /tmp/market/packages && for d in plugins/*/; do
