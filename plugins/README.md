@@ -5,8 +5,8 @@
 发布到官方市场（`dl.kepcup.com/plugins/v1/`，包体在 R2 `kepcup-plugins` /
 `pkg.kepcup.com`）。应用本身**不再随包内置**任何插件（D104 起转商店分发）。
 
-> **新建插件**：先读 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md)（动手路线图，
-> 以 `skill-mineru-api` 为全流程实例）；本文其余部分是开发目录约定与发布留痕。
+> **新建插件**：先读 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md)（动手路线图 +
+> 规范参考，以 `skill-mineru-api` 为全流程实例）；本文其余部分是开发目录约定与发布留痕。
 
 ## 目录约定
 
@@ -28,7 +28,7 @@ plugins/
   `icon.svg`；连接器插件直接指向 `connectors/<slug>/<slug>.svg`。市场卡片图标由签名
   脚本从包内读取并内联进索引（`summary.icon`），不发起远程图片请求；完全没图标时
   `validate` 报 error、签名告警，界面回落宿主默认图标（拼图），**不会**显示名称首字。
-  详见 [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §2.4。
+  详见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §3.4。
 
 - 插件 id 用 `app.kepcup/<名>`（市场首批 18 包的历史前缀）或 `io.kepcup/<名>`（2026-11
   起的官方新包，如 `dashscope` / `volcengine-ark` / `reference-media`）：`com.kepcup` /
@@ -62,15 +62,15 @@ plugins/
 - **MCP 插件凭据方案**：`contributions.mcp` 的 http 贡献可给 header 模板加
   `scheme`（当前仅 `"bearer"`）声明该 header 用裸凭据：宿主保存时 strip 用户自己粘的
   `Bearer `、发送时自动补前缀。未声明 `scheme` 的 header / 其他 MCP server 行为不变。
-  字段语义与示例见 [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §3.3。
+  字段语义与示例见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §4.3。
 - **启用说明 `usage`（2026-11-03 起必填）**：一句话说明「启用之后还要做什么」
   （启用即用 / 需要连接账号 / 需要先添加账号再勾选绑定）。用户操作插件 30 秒后，
   宿主会把状态连同这句话发给 Bot，由它决定是否提醒用户补做遗漏步骤；详见
-  [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §2.5 与设计 51 §15.8。
+  [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §3.5 与设计 51 §15.8。
   依赖 `usage` 等新清单字段的插件必须把 `engines.kepcup` 抬到支持它的最低版本
   （当前 `>=0.5.7`），否则旧客户端会先看到可更新、下载后才解析失败。
 
-## 开发流程（D104，docs/guides/write-a-plugin.md）
+## 开发流程（D104，详见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §6）
 
 ```bash
 # 校验（目录）

@@ -392,7 +392,7 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
 
 > 本节是 D105 五个阶段（[todo/plugin-platform/](../../todo/plugin-platform/README.md)：P1 能力类型基座 →
 > P2 注入模型 → P3 邮件插件化 → P4 扩展中心收口 → P5 文档/市场/设计修正）完成后的**现状事实**，
-> 与 §0–§14 冲突处以本节为准。开发者面向的完整契约见 [docs/guides/write-a-plugin.md](../guides/write-a-plugin.md)。
+> 与 §0–§14 冲突处以本节为准。开发者面向的完整契约见 [plugins/HOW-TO-CREATE-A-PLUGIN.md](../../plugins/HOW-TO-CREATE-A-PLUGIN.md)。
 
 ### 15.1 能力类型注册表
 

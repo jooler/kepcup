@@ -98,7 +98,7 @@ plugin → host   ready{hostApiVersion, contracts, features?}
                 event{callId, kind:'progress'|'log', payload} / state{status, detail?}
 ```
 
-- `context` = `{ entryId, model, params(条目 params 合并), locale, credentials, instanceId? }`——`credentials` 为该实例 `sensitive:true` 字段的键值（调用时注入，进程内存存活，**永不落盘、永不入日志**）；`instanceId` 仅在插件于 `ready.features` 声明 `invoke.context.instanceId` 时发送（旧 SDK 不带 features → 不发送，其 strict 帧校验不会被未知字段打断）。**对照（2026-11-29）**：技能类插件的凭据通路是另一条——`config.fields[].env` 声明后宿主把值逐命令注入 Bot 任务沙箱环境变量（值登记 secrets redact 名单防回显，见设计 51 §15.x 与 write-a-plugin §2.3）；两者同构于「宿主侧凭据注入、值不进模型上下文」。
+- `context` = `{ entryId, model, params(条目 params 合并), locale, credentials, instanceId? }`——`credentials` 为该实例 `sensitive:true` 字段的键值（调用时注入，进程内存存活，**永不落盘、永不入日志**）；`instanceId` 仅在插件于 `ready.features` 声明 `invoke.context.instanceId` 时发送（旧 SDK 不带 features → 不发送，其 strict 帧校验不会被未知字段打断）。**对照（2026-11-29）**：技能类插件的凭据通路是另一条——`config.fields[].env` 声明后宿主把值逐命令注入 Bot 任务沙箱环境变量（值登记 secrets redact 名单防回显，见设计 51 §15.x 与 plugins/HOW-TO-CREATE-A-PLUGIN.md §5.1）；两者同构于「宿主侧凭据注入、值不进模型上下文」。
 - 两侧 zod 校验同一 schema 包；宿主侧输出校验失败 = `PLUGIN_CONTRACT_VIOLATION`（不重试、不部分投递）；输入校验失败 = 插件侧拒绝并回 error。
 - 传输即 fork 内置 IPC（JSON 序列化）；大产物一律按引用（厂商 URL 或 `host.net` 拉取后的 base64，上限 20MB），**媒体产物下载与落附件永远 core 侧**（60 §1 产物策略不变）。
 

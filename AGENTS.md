@@ -8,7 +8,7 @@
 
 ## 新建插件
 
-- 从零新建插件先读 [plugins/HOW-TO-CREATE-A-PLUGIN.md](plugins/HOW-TO-CREATE-A-PLUGIN.md)（形态选择 / 最小骨架 / 校验试装 / 凭据注入 masked+env / 上架门槛，以 `plugins/skill-mineru-api` 为全流程实例）；清单 schema 与每类贡献的规范细节以 [docs/guides/write-a-plugin.md](docs/guides/write-a-plugin.md) 为准，开发目录与发布流程见 [plugins/README.md](plugins/README.md)。
+- 从零新建插件先读 [plugins/HOW-TO-CREATE-A-PLUGIN.md](plugins/HOW-TO-CREATE-A-PLUGIN.md)（形态选择 / 最小骨架 / 清单 schema 与各贡献契约 / 凭据注入 masked+env / 校验试装 / 上架门槛，以 `plugins/skill-mineru-api` 为全流程实例；规范性细节已全部并入该文），开发目录与发布流程见 [plugins/README.md](plugins/README.md)。
 
 ## 测试：先定向、后全量
 

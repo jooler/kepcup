@@ -8,7 +8,7 @@
 
 ## 决策
 
-- **D107 `im` 能力类型（即时通讯）**：在 `skill / connector / mcp / mail` 之外新增**通用**贡献类型 `im`，不设「微信」专用 kind——微信、企业微信、Telegram 等都是 `im` 插件，一个 kind 一套宿主机制，插件只声明「供给规范」。与 mail 同配方：`instances: ['im']` + 恰一份 `contributions.im`（双向配对强制），贡献声明 transport / 端点 / 建号方式 / 能力面 / 实例字段，账号由用户逐个添加、materializer 落地。`im` 进 §15.1 能力类型注册表（`CAPABILITY_KINDS`），走 write-a-plugin.md §9「宿主侧菜谱」全清单（含 4 个手工点与迁移，新迁移从 **0059** 起）。宿主为 `im` 提供的**不是工具面**（与 mail 的 `mail_*` 五件套不同），而是入站管线 + 出站转发器（见 D109/D110）——IM 的语义是「通道」，不是「Bot 的技能」。
+- **D107 `im` 能力类型（即时通讯）**：在 `skill / connector / mcp / mail` 之外新增**通用**贡献类型 `im`，不设「微信」专用 kind——微信、企业微信、Telegram 等都是 `im` 插件，一个 kind 一套宿主机制，插件只声明「供给规范」。与 mail 同配方：`instances: ['im']` + 恰一份 `contributions.im`（双向配对强制），贡献声明 transport / 端点 / 建号方式 / 能力面 / 实例字段，账号由用户逐个添加、materializer 落地。`im` 进 §15.1 能力类型注册表（`CAPABILITY_KINDS`），走 plugins/HOW-TO-CREATE-A-PLUGIN.md 附录 B「宿主侧菜谱」全清单（含 4 个手工点与迁移，新迁移从 **0059** 起）。宿主为 `im` 提供的**不是工具面**（与 mail 的 `mail_*` 五件套不同），而是入站管线 + 出站转发器（见 D109/D110）——IM 的语义是「通道」，不是「Bot 的技能」。
 - **D108 首发个人微信（iLink Bot API）**：首个 `im` 插件走微信 2026 年开放的 iLink Bot 通道（扫码登录 → `bot_token` → 长轮询收 / HTTPS 发，API base `https://ilinkai.weixin.qq.com`）。企业微信（自建应用 + 微信插件接收）作为**独立的后续 `im` 插件**（transport `wecom-app`，secret 表单建号），不混入首个插件。
 - **D109 入站管线**：用户可以在微信上给 Bot 发指令。每账号一条长轮询会话（宿主确定性，禁止 Bot 自行轮询，同 D84 收信立场）→ ingest 去重 → 按 `im_account_bots` 绑定扇出 → 持久作业 `im_alert` → 私聊贴卡 + 唤醒对话轮。`triggerReasonSchema` 增加 `'im'`；入站内容整块 `<untrusted>`；账号绑定了 0 个 Bot 时消息丢弃并 `app.notice` 提示。
 - **D110 出站 = 宿主自动转发，Bot 无感**：**不设** `im_send` 工具（Bot 工具面零新增）。Bot 最终回复落库后，宿主转发器对「该 Bot 名下开启了同步的 IM 账号」自动转发。转发是**通道镜像**不是工具调用：不走网关审批（用户开启同步即持续授权），但记 D78 外发台账、有每账号限流与失败退避。理由：IM 回复的目标固定是用户本人自己的微信账号，方向是「回复用户」而非「Bot 主动外发」；审批卡会打断「在微信上聊天」的闭环。

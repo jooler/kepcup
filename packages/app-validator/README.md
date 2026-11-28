@@ -110,7 +110,7 @@ kepcup-app validate ./my-plugin.kepcup
   `node_modules`, validate the `pack` output instead.
 - `--json` prints the same report object as connector mode, with `"mode": "plugin"`.
 
-The full developer guide is [docs/guides/write-a-plugin.md](../../docs/guides/write-a-plugin.md).
+The full developer guide is [plugins/HOW-TO-CREATE-A-PLUGIN.md](../../plugins/HOW-TO-CREATE-A-PLUGIN.md).
 
 ## Running in CI
 
