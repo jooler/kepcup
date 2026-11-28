@@ -1714,6 +1714,8 @@ export const zhCN = {
   'delegation.openOriginal': '在与 {name} 的对话中查看',
   'delegation.conversationGone': '对方的对话已删除',
   'delegation.proxiedBy': '由 {name} 代你发出',
+  'delegation.openBotChat': '打开与 {name} 的对话',
+  'delegation.closeExchange': '关闭对话',
   // --- 任务（D75，docs/design/30-supervisor-and-tasks.md §4.3 / §6）---------
   'task.loading': '任务记录加载中…',
   'task.title': '任务「{title}」',

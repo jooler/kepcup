@@ -1772,6 +1772,8 @@ export const enUS = {
   'delegation.openOriginal': 'View in chat with {name}',
   'delegation.conversationGone': "The other party's conversation has been deleted",
   'delegation.proxiedBy': 'Sent by {name} on your behalf',
+  'delegation.openBotChat': 'Open chat with {name}',
+  'delegation.closeExchange': 'Close chat',
   'task.loading': 'Loading task history…',
   'task.title': 'Task “{title}”',
   'task.titleWithOwner': "{name}'s task “{title}”",

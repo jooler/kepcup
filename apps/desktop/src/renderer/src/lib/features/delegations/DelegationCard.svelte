@@ -4,7 +4,10 @@
   import { t, errorText } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
+  import { contacts } from '$lib/stores/contacts.svelte';
   import { Button } from '$lib/components/ui/button';
+  import BotAvatar from '$lib/avatars/BotAvatar.svelte';
+  import { resolveAccentColor } from '$lib/avatars/presets';
   import { lazyMarkdown } from '../chats/markdown-lazy.svelte';
   import Markdown from '../chats/Markdown.svelte';
 
@@ -31,21 +34,40 @@
   const delegation = $derived(delegations.byId[delegationId] ?? null);
   const toName = $derived(delegation !== null ? chat.botName(delegation.toBotId) : '');
   const fromName = $derived(delegation !== null ? chat.botName(delegation.fromBotId) : '');
+  // 交接行里渲染头像需要 bot 记录（预置/上传头像 + accent 色），从通讯录解析
+  // （同 DelegationDetailView 标题药丸的取值链）。
+  const toBot = $derived(
+    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.toBotId) ?? null) : null,
+  );
+  const fromBot = $derived(
+    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.fromBotId) ?? null) : null,
+  );
+  const toAccentHex = $derived(
+    resolveAccentColor(toBot?.accentColor ?? null, toBot?.avatar ?? null).hex,
+  );
+  const fromAccentHex = $derived(
+    resolveAccentColor(fromBot?.accentColor ?? null, fromBot?.avatar ?? null).hex,
+  );
   const active = $derived(
     delegation !== null &&
       (delegation.status === 'submitted' ||
         delegation.status === 'working' ||
         delegation.status === 'awaiting_tasks'),
   );
+  // 交接标题取完整 i18n 模板（不插值），按 {name} 槽位拆成前缀/后缀，中间
+  // 渲染目标 Bot 的头像 + 名称药丸；各语言的槽位前后文保持原文案语义。
   const sentTitle = $derived(
     delegation === null
       ? ''
       : delegation.intent === 'question'
-        ? t('delegation.sentTitleQuestion', { name: toName })
+        ? t('delegation.sentTitleQuestion')
         : delegation.intent === 'fyi'
-          ? t('delegation.sentTitleFyi', { name: toName })
-          : t('delegation.sentTitle', { name: toName }),
+          ? t('delegation.sentTitleFyi')
+          : t('delegation.sentTitle'),
   );
+  const receivedTitle = $derived(t('delegation.receivedTitle'));
+  const sentTitleParts = $derived(splitNameSlot(sentTitle));
+  const receivedTitleParts = $derived(splitNameSlot(receivedTitle));
   const statusText = $derived(
     delegation === null
       ? ''
@@ -64,6 +86,14 @@
   );
   let cancelling = $state(false);
   let expanded = $state(false);
+
+  /** 按 {name} 槽位把标题模板拆成前缀/后缀；槽位本身渲染成头像名称药丸。 */
+  function splitNameSlot(template: string): { before: string; after: string } {
+    const marker = '{name}';
+    const idx = template.indexOf(marker);
+    if (idx === -1) return { before: template, after: '' };
+    return { before: template.slice(0, idx), after: template.slice(idx + marker.length) };
+  }
 
   function openDetail(): void {
     delegations.openDetail(delegationId);
@@ -158,7 +188,8 @@
     </div>
   </div>
 {:else if cardType === 'delegation_received'}
-  <!-- B 侧接收药丸：已开始处理来自 A 的委托 · 查看详情。 -->
+  <!-- B 侧接收药丸：已开始处理 [A 头像+名称] 的委托 · 查看详情。药丸整体
+       （hover 有背景）点击打开委托对话；外层已是 button，名称区只做展示。 -->
   <button
     type="button"
     class="flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
@@ -167,7 +198,23 @@
     data-delegation-status={delegation.status}
   >
     <Send class="size-3.5 shrink-0 text-sky-600" aria-hidden="true" />
-    <span class="min-w-0 truncate font-medium">{t('delegation.receivedTitle', { name: fromName })}</span>
+    <span class="shrink-0 truncate font-medium">{receivedTitleParts.before}</span>
+    <span class="flex min-w-0 items-center gap-1">
+      <BotAvatar
+        botId={delegation.fromBotId}
+        name={fromName}
+        avatar={fromBot?.avatar ?? null}
+        accentColor={fromBot?.accentColor ?? null}
+        mask={fromBot?.avatarMask ?? null}
+        padding={fromBot?.avatarPadding ?? null}
+        class="size-4 shrink-0"
+        fallbackClass="text-[8px]"
+      />
+      <span class="max-w-36 truncate font-medium" style:color={fromAccentHex}>{fromName}</span>
+    </span>
+    {#if receivedTitleParts.after}
+      <span class="shrink-0 truncate font-medium">{receivedTitleParts.after}</span>
+    {/if}
     <span class="shrink-0 text-muted-foreground">·</span>
     <span class="shrink-0 text-muted-foreground">{t('delegation.viewDetail')}</span>
     <ArrowUpRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -195,7 +242,30 @@
         aria-hidden="true"
       />
     {/if}
-    <span class="min-w-0 truncate font-medium">{sentTitle}</span>
+    <span class="shrink-0 truncate font-medium">{sentTitleParts.before}</span>
+    <!-- 名称槽：目标 Bot 头像 + 名称药丸，hover 显示药丸背景，点击打开委托对话。 -->
+    <button
+      type="button"
+      class="flex min-w-0 cursor-pointer items-center gap-1 rounded-full px-1 py-0.5 transition-colors hover:bg-accent/40"
+      onclick={openDetail}
+      title={t('delegation.openBotChat', { name: toName })}
+      data-testid="delegation-open-detail-name"
+    >
+      <BotAvatar
+        botId={delegation.toBotId}
+        name={toName}
+        avatar={toBot?.avatar ?? null}
+        accentColor={toBot?.accentColor ?? null}
+        mask={toBot?.avatarMask ?? null}
+        padding={toBot?.avatarPadding ?? null}
+        class="size-4 shrink-0"
+        fallbackClass="text-[8px]"
+      />
+      <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
+    </button>
+    {#if sentTitleParts.after}
+      <span class="shrink-0 truncate font-medium">{sentTitleParts.after}</span>
+    {/if}
     <span class="shrink-0 text-muted-foreground">·</span>
     <span
       class="shrink-0 text-muted-foreground"
