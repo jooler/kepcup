@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createTestStack, listAllMessages, listMessages, makeBot, openDirect, startFileServer, step, waitFor } from '@kepcup/testkit';
+import { createTestStack, listAllMessages, makeBot, openDirect, startFileServer, step, waitFor } from '@kepcup/testkit';
 import type { TestFileServer } from '@kepcup/testkit';
 import type { CoreHarness } from '@kepcup/core';
 
@@ -143,15 +143,17 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
   itLoopback('allowlist 网络策略下非名单内主机直接拒绝（任务失败，无抓取）', async () => {
     const servedBefore = server.requestsServed();
     const url = `${server.url}/doc.md`;
+    // BR-P09-005（2026-11 修订）：终态失败只发 app.notice 轻量提示，不落库、
+    // 不进对话列表、不触发 Bot 应答。
+    const notices: Array<{ key: string; level: string; text: string }> = [];
+    stack.core.onEvent('app.notice', (payload) =>
+      notices.push(payload as { key: string; level: string; text: string }),
+    );
     stack.llm.script('mock-main', [
       step()
         .expect((req) => String(req.lastUserText()).includes('学一下被拒绝的网页'))
         .replyToolCall('wiki_enqueue', { source_type: 'url', ref: url, note: '名单外' }),
       step().replyText('登记了（可能失败）'),
-      // BR-P09-005：失败以 internal 事件触发 Bot，Bot 用自己的话向用户交代。
-      step()
-        .expect((req) => String(req.lastUserText()).includes('入库失败'))
-        .replyText('好的，这次入库失败了，我知道了'),
     ]);
     // 直接改 Profile 的网络策略为 allowlist（不含本地主机）。
     const current = (await stack.core.rpc.call('bots.get', { id: botId })) as {
@@ -182,45 +184,45 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
     expect(server.requestsServed()).toBe(servedBefore);
     // raw/ 没有新增文件。
     expect(readdirSync(path.join(wikiRoot(stack.core, botId), 'raw'))).toHaveLength(1);
-    // BR-P09-005 + 消息原则：失败事件只发给 Bot（internal，domain 层可见、
-    // 用户可见流被过滤），Bot 用自己的话应答（脚本最后一步）。
+    // 失败只发一条 app.notice（重试过程不刷屏）。
     await waitFor(
-      async () =>
-        (await listAllMessages(stack.core, conversationId)).find(
-          (m) =>
-            m.senderType === 'system' &&
-            (m.content as { event?: string; internal?: boolean }).event === 'wiki_ingest_failed' &&
-            (m.content as { text?: string }).text?.includes('入库失败') === true,
-        ) ?? null,
-      { label: 'internal wiki_ingest_failed event', timeoutMs: 30_000 },
+      () => (notices.some((n) => n.key.startsWith('wiki-ingest-failed:')) ? true : null),
+      { label: 'ingest failure app.notice', timeoutMs: 30_000 },
     );
-    // 只在最后一次尝试通知一次（重试过程不刷屏）。
-    const failureNotices = (await listAllMessages(stack.core, conversationId)).filter(
-      (m) =>
-        m.senderType === 'system' && (m.content as { event?: string }).event === 'wiki_ingest_failed',
-    );
+    const failureNotices = notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'));
     expect(failureNotices).toHaveLength(1);
-    expect((failureNotices[0]!.content as { internal?: boolean }).internal).toBe(true);
-    // 用户可见流里没有任何入库失败的系统事件（Bot 的应答不是 system 消息）。
-    const visible = await listMessages(stack.core, conversationId);
+    expect(failureNotices[0]!.level).toBe('warning');
+    expect(failureNotices[0]!.text).toContain('入库失败');
+    // 对话保持安静：没有失败系统事件，也没有 Bot 的失败应答（不唤起对话轮）。
+    const all = await listAllMessages(stack.core, conversationId);
     expect(
-      visible.some(
-        (m) => m.senderType === 'system' && (m.content as { event?: string }).event === 'wiki_ingest_failed',
+      all.some(
+        (m) =>
+          m.senderType === 'system' &&
+          (m.content as { event?: string }).event === 'wiki_ingest_failed',
+      ),
+    ).toBe(false);
+    expect(
+      all.some(
+        (m) =>
+          m.senderType === 'bot' &&
+          (m.content as { text?: string }).text?.includes('入库失败') === true,
       ),
     ).toBe(false);
   }, 120_000);
 
-  it('二进制内容被明确拒绝（BR-P09-006）：任务失败、raw 无文件、Bot 收到内部事件并应答', async () => {
+  it('二进制内容被明确拒绝（BR-P09-006）：任务失败、raw 无文件、只发 app.notice', async () => {
     const url = `${server.url}/blob.bin`;
+    // BR-P09-005（2026-11 修订）：终态失败只发 app.notice，不进对话。
+    const notices: Array<{ key: string; level: string; text: string }> = [];
+    stack.core.onEvent('app.notice', (payload) =>
+      notices.push(payload as { key: string; level: string; text: string }),
+    );
     stack.llm.script('mock-main', [
       step()
         .expect((req) => String(req.lastUserText()).includes('学一下二进制'))
         .replyToolCall('wiki_enqueue', { source_type: 'url', ref: url, note: '二进制' }),
       step().replyText('登记了（二进制应该失败）'),
-      // BR-P09-005：失败说明的事件 run 应答。
-      step()
-        .expect((req) => String(req.lastUserText()).includes('入库失败'))
-        .replyText('这份是二进制内容，无法入库，我知道了'),
     ]);
     await stack.core.rpc.call('messages.send', { conversationId, text: '学一下二进制页面', });
     await waitFor(
@@ -235,26 +237,28 @@ describe('P09 Wiki：URL 来源在沙箱中抓取（本地 http 夹具）', () =
     // raw/ 仍只有第一个用例的 spec 文件，没有二进制文件。
     const files = readdirSync(path.join(wikiRoot(stack.core, botId), 'raw'));
     expect(files.some((f) => f.endsWith('.bin'))).toBe(false);
-    // 失败事件只进 Bot 的上下文（internal）；具体拒绝理由由 fetchableTextVerdict
-    // 的单元测试固定，重负载下沙箱抓取可能先撞上瞬时错误，这里只固定事件与送达。
+    // 失败只发一条 app.notice；具体拒绝理由由 fetchableTextVerdict 的单元测试
+    // 固定，重负载下沙箱抓取可能先撞上瞬时错误，这里只固定提示与安静。
     await waitFor(
-      async () =>
-        (await listAllMessages(stack.core, conversationId)).find(
-          (m) =>
-            m.senderType === 'system' &&
-            (m.content as { event?: string }).event === 'wiki_ingest_failed',
-        ) ?? null,
-      { label: 'internal wiki_ingest_failed event', timeoutMs: 30_000 },
+      () => (notices.some((n) => n.key.startsWith('wiki-ingest-failed:')) ? true : null),
+      { label: 'binary ingest failure app.notice', timeoutMs: 30_000 },
     );
-    // Bot 的可见应答（自己的话，非系统播报）。
-    await waitFor(
-      async () =>
-        (await listMessages(stack.core, conversationId)).find(
-          (m) =>
-            m.senderType === 'bot' &&
-            (m.content as { text?: string }).text?.includes('无法入库') === true,
-        ) ?? null,
-      { label: 'bot own-words failure reply', timeoutMs: 30_000 },
-    );
+    expect(notices.filter((n) => n.key.startsWith('wiki-ingest-failed:'))).toHaveLength(1);
+    // 对话保持安静：没有失败系统事件，也没有 Bot 的失败应答（不唤起对话轮）。
+    const all = await listAllMessages(stack.core, conversationId);
+    expect(
+      all.some(
+        (m) =>
+          m.senderType === 'system' &&
+          (m.content as { event?: string }).event === 'wiki_ingest_failed',
+      ),
+    ).toBe(false);
+    expect(
+      all.some(
+        (m) =>
+          m.senderType === 'bot' &&
+          (m.content as { text?: string }).text?.includes('无法入库') === true,
+      ),
+    ).toBe(false);
   }, 120_000);
 });

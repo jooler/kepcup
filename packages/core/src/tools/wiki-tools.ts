@@ -176,8 +176,14 @@ function projectPageResult(
 export function buildWikiTools(input: {
   identity: RunIdentity;
   wiki: WikiToolFacade;
+  /**
+   * file 来源登记前的同步校验（网关读判定 + 存在性，装配于 tools/index）：
+   * 路径写错当场报错，模型本轮就能 ls 核实后改对——不再走「异步 job 重试
+   * 三次 → 终态失败才通知」的弯路（2026-11：入库失败也不再回对话交代）。
+   */
+  fileSourceCheck?: (ref: string) => { ok: true } | { ok: false; message: string };
 }): ToolDefinition[] {
-  const { identity, wiki } = input;
+  const { identity, wiki, fileSourceCheck } = input;
   const project =
     identity.conversationId !== null ? wiki.projectContext(identity.conversationId) : null;
 
@@ -316,7 +322,9 @@ export function buildWikiTools(input: {
   }> = {
     name: 'wiki_enqueue',
     description:
-      '登记一个 Wiki 入库任务（用户说“学一下这份文档”或你认为某资料值得沉淀时使用）。来源：attachment（附件 id）、url（网页地址）、file（workspace 或 workdir 中的单个文件路径）。file / attachment 来源必须是单个文件，不能是目录：要入库一个目录，先用 ls 列出其中的文件，再逐文件登记。后台维护 loop 会阅读资料、更新页面并提交；完成后无需向用户播报，wiki_search 直接就能检索到新内容。scope 可选：mine（沉淀到你自己的 Wiki）、project（写入项目组共享的项目 wiki）。项目组对话里不传 scope 就默认写进共享的项目 wiki——群聊里沉淀的东西留在项目 wiki，只有纯个人经验才显式传 scope=mine；其它对话（单聊）默认写自己的 Wiki。',
+      '登记一个 Wiki 入库任务（用户说“学一下这份文档”或你认为某资料值得沉淀时使用）。来源：attachment（附件 id）、url（网页地址）、file（workspace 或 workdir 中的单个文件路径）。file / attachment 来源必须是单个文件，不能是目录：要入库一个目录，先用 ls 列出其中的文件，再逐文件登记。' +
+      'file 的 ref 必须是核实过的真实路径：登记前先用 ls 确认文件所在目录与完整文件名，再原样传入（绝对路径，或以 workdir 为基准的相对路径——未绑定工作目录的对话以 workspace 为基准）；不要凭记忆猜路径或目录，工具输出里被截断的显示名（含 … 的）不是真实文件名。路径不存在、是目录或不可访问会当场报错——按报错里的提示核实后再登记。' +
+      '后台维护 loop 会阅读资料、更新页面并提交；完成后无需向用户播报，wiki_search 直接就能检索到新内容。scope 可选：mine（沉淀到你自己的 Wiki）、project（写入项目组共享的项目 wiki）。项目组对话里不传 scope 就默认写进共享的项目 wiki——群聊里沉淀的东西留在项目 wiki，只有纯个人经验才显式传 scope=mine；其它对话（单聊）默认写自己的 Wiki。',
     parameters: Type.Object({
       source_type: Type.Union(
         ['attachment', 'url', 'file'].map((t) => Type.Literal(t)),
@@ -324,7 +332,7 @@ export function buildWikiTools(input: {
       ),
       ref: Type.String({
         description:
-          '来源引用：附件 id（att_...）/ 完整 URL / 单个文件的路径（目录不能直接入库，先 ls 列出再逐文件登记）',
+          '来源引用：附件 id（att_...）/ 完整 URL / 单个文件的路径（file 先用 ls 核实，原样传完整路径与文件名；目录不能直接入库，先 ls 列出再逐文件登记）',
       }),
       note: Type.String({ description: '一句话说明这份资料是什么、为什么要入库' }),
       scope: Type.Optional(
@@ -344,6 +352,14 @@ export function buildWikiTools(input: {
         project,
       });
       if (!resolved.ok) return scopeFailure(resolved.message);
+      // file 来源先同步校验（装配了 fileSourceCheck 才有）：路径错就在本轮
+      // 报给模型修正，不排队、不烧后台重试。
+      if (params.source_type === 'file' && fileSourceCheck !== undefined) {
+        const verdict = fileSourceCheck(params.ref.trim());
+        if (!verdict.ok) {
+          return { ok: false, content: verdict.message, errorCode: 'INVALID_INPUT' };
+        }
+      }
       try {
         const owner: WikiOwner =
           resolved.scope === 'project' ? resolved.owner : { kind: 'bot', id: botId };

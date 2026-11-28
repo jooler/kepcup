@@ -52,7 +52,7 @@ P07。
 3. **入库**（`wiki/ingest.ts`）
    - 准备原始资料：附件复制到 `raw/`；URL 在沙箱中抓取后保存为文件（HTML 转为 markdown）；文件从 workspace / project 复制（需在可访问范围内）。文件名带日期与来源哈希，已存在相同哈希时跳过。
    - 启动维护 loop，提示词要求：阅读新资料；更新或新建相关页面；更新 `index.md`；在 `log.md` 追加一条记录（日期、来源、改动的页面）；遵守 `SCHEMA.md`；页面内容不包含用户个人信息。
-   - 结束后：es-git 提交（提交信息为 log 记录）；增量更新 `wiki_fts`；发布 `wiki_ingested` / `wiki_changed` 总线事件（界面刷新用，不进对话）。终态失败（重试耗尽）才以 `event = 'wiki_ingest_failed'` 的 internal 事件触发 Bot，由 Bot 用自己的话向用户交代一句。
+   - 结束后：es-git 提交（提交信息为 log 记录）；增量更新 `wiki_fts`；发布 `wiki_ingested` / `wiki_changed` 总线事件（界面刷新用，不进对话）。终态失败（重试耗尽）只发一条 `app.notice` 轻量提示（2026-11 修订：不落库、不进对话列表、不触发 Bot 应答轮——此前的 internal 事件会烧一轮主模型在对话里堆失败叙述，并诱发「错路径 → 失败 → 再登记」的可见循环）；发起对话不存在（已删除 / 无发起对话）时不发提示，保持静默，仅 jobs 表留痕。路径写错在 `wiki_enqueue` 登记时就同步拒绝（`fileSourceCheck`：网关读判定 + 存在性），模型当场 ls 核实后改对。
 4. **体检**（`wiki/lint.ts`）：维护 loop 以体检模式运行：检查矛盾、过时内容、孤立页面、缺失引用、个人信息；直接修复能修复的问题，其余写入 `log.md`；提交。
 5. **串行**：同一 Bot 的维护任务（入库、体检）串行执行（jobs 中按 `bot_id` 加锁）。
 6. **主题目录**（`wiki/topics.ts`）：从 `index.md` 提取标题列表，作为 `<wiki_topics>`。

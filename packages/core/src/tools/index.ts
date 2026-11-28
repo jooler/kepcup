@@ -1201,7 +1201,42 @@ export function buildResponseTools(input: {
 
   // P09 wiki tools (docs/dev/04-agent-runtime.md 工具目录, R 列): read-only
   // towards the wiki + the enqueue registration.
-  const wikiTools = deps.wiki !== undefined ? buildWikiTools({ identity, wiki: deps.wiki }) : [];
+  const wikiTools =
+    deps.wiki !== undefined
+      ? buildWikiTools({
+          identity,
+          wiki: deps.wiki,
+          // file 来源登记前的同步校验：先走与入库 job 相同口径的网关读判定
+          //（相对路径以 workdir 为基准，未绑定时为 workspace），再查存在性与
+          //「是单个文件」——ref 错就在本轮报给模型修正，不排队、不烧后台重试，
+          // 也不产生事后失败通知。
+          // 已知口径差（可接受，注释言明）：isolation=worktree 的任务里相对路径
+          // 以隔离树为基准，而入库 job 恒按主工作目录解析（job 的合成身份不命中
+          // 任务分支）——隔离树内的文件请传主工作目录侧可访问的路径。另外预检
+          // 命中路径授权时可能把一次性授权提前消费（job 的合成身份本就匹配不了
+          // once 授权，入库结果不受影响，只是使用统计提前）。
+          fileSourceCheck: (ref) => {
+            const decision = deps.gateway.checkPath(identity, ref, 'read');
+            if (decision.kind !== 'allowed') {
+              return { ok: false, message: `文件不在可访问范围内（${decision.reason}）：${ref}` };
+            }
+            try {
+              if (!statSync(decision.resolvedPath).isFile()) {
+                return {
+                  ok: false,
+                  message: `不是单个文件（目录不能直接入库）：${decision.resolvedPath}。先用 ls 列出其中的文件，再逐文件登记。`,
+                };
+              }
+            } catch {
+              return {
+                ok: false,
+                message: `文件不存在：${decision.resolvedPath}。先用 ls 核对文件所在目录与完整文件名再登记——不要凭记忆猜路径，也不要使用被截断的显示名（含 … 的不是真实文件名）。`,
+              };
+            }
+            return { ok: true };
+          },
+        })
+      : [];
 
   // P10 schedule tools (docs/dev/04-agent-runtime.md 工具目录, R 列).
   // 62.11 C13：排期 / 监看工具的创建按当前运行主体归属（deps.principalId，

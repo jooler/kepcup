@@ -307,7 +307,6 @@ export class JobsRunner {
           gateway: this.#deps.gateway,
           indexFor: this.#requireWikiIndexFor(),
           wiki: this.#deps.wiki,
-          orchestrator: this.#deps.orchestrator,
           publish: (event, payload) => {
             if (this.#deps.publish !== undefined) this.#deps.publish(event, payload);
           },
