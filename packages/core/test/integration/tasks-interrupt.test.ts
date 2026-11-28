@@ -147,9 +147,18 @@ function failureEntries(core: CoreHarness, taskId: string): TaskEventContent[] {
 
 function allText(req: MockChatRequest): string {
   return (req.body.messages ?? [])
-    .map((m: { content?: unknown }) =>
-      typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-    )
+    .map((m: { content?: unknown }) => {
+      // D145 A1：SDK 管线的 user content 是 blocks 数组——取 text block 的拼接
+      // 原文（JSON 串会把引号转义，破坏 `<untrusted>` 行的引号断言）。
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) {
+        return m.content
+          .filter((block) => (block as { type?: string }).type === 'text')
+          .map((block) => (block as { text?: string }).text ?? '')
+          .join('\n\n');
+      }
+      return JSON.stringify(m.content);
+    })
     .join('\n');
 }
 

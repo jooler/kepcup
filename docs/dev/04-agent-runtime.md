@@ -6,28 +6,39 @@
 
 ## pi 的封装
 
-实现位于 `core/src/agent/pi-engine.ts`，对外只暴露 [02-architecture.md](02-architecture.md#agentenginepi-的封装) 中的 `AgentEngine` 接口。
+实现位于 `core/src/agent/pi-engine.ts`（D145 A1 起：**pi-coding-agent SDK 会话壳**），对外只暴露 [02-architecture.md](02-architecture.md#agentenginepi-的封装) 中的 `AgentEngine` 接口。业务代码不直连 pi（D21）：一切 pi 交互只经 PiEngine 与 `core/src/agent/extensions/` 边界。
 
-| AgentEngine 能力 | pi 机制 |
+**架构（todo/pi-ecosystem-alignment.md §3）**：`startRun` 同步返回 `RunHandle`；会话经 `createAgentSession` 异步创建——就绪前的 steer / abort 由 handle 缓冲（就绪后按序补交）。每个 run = 一个 `AgentSession`（`SessionManager.inMemory(cwd, { id: modelSessionId })`，缓存亲和 id 在会话创建时定死、不随 run 内换模型换码）；run 终态结算后 `dispose`。转录事实来源仍是 runs.db（**不使用 pi session 文件**）。宿主文件发现全部隔离：`agentDir` 指向 kepcup 私有空目录，`noContextFiles / noSkills / noPromptTemplates / noThemes`，settings 为 `SettingsManager.inMemory`（pi 的 session 存储 / 设置文件 / 文件发现 / TUI / prompt templates / themes 不接入）。模型经 `buildModelRuntime`（`agent/models.ts`）：`ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false })` 复用 kepcup `CredentialStore`（按请求解密轮换 Key），供应商实例经 `registerProvider` 合成（占位 apiKey `'unused'` 仅为 prompt 预检的 configured 判定，真实 Key 恒走 CredentialStore；`modelsPath: null` 下不读写任何模型文件）。
+
+kepcup 内联扩展（`agent/extensions/`，每 run 一组实例）：
+
+| 扩展 | 钩子 | 职责 |
+|---|---|---|
+| `kepcup-tools.ts` | `registerTool` | kepcup 工具面注册（业务工具 + 编码七件 + `update_plan`）；`execute` 外壳 = `executeToolSafely`（审批、W2/W4 台账、spill——**审批留在工具执行内部，不迁 tool_call 钩子**）；与 pi 内建同名时后注册者覆盖内建；交互 / 编排 / 终止类工具标 `model-only`（完整清单见该文件 `MODEL_ONLY_TOOLS`） |
+| `kepcup-mcp.ts` | `registerTool` | MCP / 应用包装工具（`ToolDefinition.mcp` / `mcpOf` 标记）注册；M1 简化形态（exposure / namespace / annotations / outputSchema 的生态化映射属 M3），连接层 McpService 不动 |
+| `run-guard.ts` | `tool_call` / `tool_result` / `turn_end` | `tool_call`：LoopGuard block（`LOOP_DETECTED`，工具本体不执行；工具集校验由 pi `prepareToolCall` 承担）。`tool_result`：LoopGuard record / warn 后缀重建 + kepcup `tool_result` 事件（带 `parentToolCallId` 的嵌套调用不整形、不记账、不发事件）。`turn_end`：token 软预算（只 steer 收敛，永不 abort） |
+| `run-context.ts` | `before_agent_start` / `context` / `before_provider_request` | 系统提示整段注入（`systemPrompt` 返回值 → pi forced-prompt 投影：每 run 构建一次、请求前缀逐字节稳定；构建失败结算 failed）。`context`：D93 压缩（TaskContextCompactor，合成 system 头参与估算）+ 计划尾部注入（只在变化时追加、只影响本次请求）。`before_provider_request`：run_steps `request` 记录（只读观察） |
+
+| AgentEngine 能力 | pi 机制（D145 A1 后） |
 |---|---|
-| 创建执行 | 每次执行创建一个 `Agent`（`@earendil-works/pi-agent-core`） |
-| 系统提示词（run 内冻结） | `prepareRequest` 在首个请求调用一次 `buildSystemPrompt()`，之后逐字节复用同一字符串；`transformContext` 只做压缩 |
-| `steer(text)` | `agent.steer({ role: 'user', content, timestamp })`，`steeringMode = 'all'`（同一步内的多次注入合并送达） |
-| `abort(reason)` | `agent.abort()`；`AbortSignal` 传入每个工具 |
-| 工具网关 | 网关在工具的 `execute` 内部（`executeToolSafely`：审批、W2/W4 台账、spill）；空转检测挂在 pi 原生钩子——`beforeToolCall` block（`LOOP_DETECTED`，工具本体不执行）、`afterToolCall` record / warn 后缀与 `tool_result` 事件发射；工具是否属于本 loop 工具集由 pi 校验（`prepareToolCall` 找不到工具直接返回 `Tool <name> not found` 错误结果） |
-| 执行步骤持久化 | 订阅事件（`message_end`、`tool_execution_start`、`tool_execution_end`、`turn_end`、`agent_end`），**等待写库完成**后再继续（pi 的事件订阅支持异步屏障） |
-| 最大轮数 | `finishTurn` 中计数，超过 `RunSpec.limits.maxTurns` 返回结束（对话轮 `TURN_MAX_TURNS=0`、任务 `TASK_MAX_TURNS=0`，即不设步数上限；任务另有墙钟上限。对话轮是否派任务只由提示词引导，不因步数失败） |
-| 用量 | 每条助手消息的 usage 写入 usage_ledger |
-| 单次调用 `complete()` | `@earendil-works/pi-ai` 的单次请求接口 |
-| 模型与厂商 | `pi-ai` 的模型注册表；自定义接口通过 `baseUrl`；API key 通过自定义 `CredentialStore` 提供——`read(providerId)` 在每次请求的鉴权解析时从 secrets 表解密（DEV-002，不用 `Agent` 的 `getApiKey` 覆盖） |
-| 编码工具 | `pi-coding-agent` 导出的 read / write / edit / bash / grep / find / ls 工具工厂，替换其文件与命令执行接口为网关实现；1.4 起 `read` 的图片结果（image block）映射为 `ToolResult.images`，base64 不进入 `<untrusted>` 文本 |
+| 创建执行 | `createAgentSession`（SDK 会话壳，见上） |
+| `steer(text)` | `session.steer(text, images)`，`steeringMode = 'all'`（设置项；会话就绪前缓冲） |
+| `abort(reason)` | `session.abort()`；`AbortSignal` 传入每个工具。run 未真正开始（`agent_start` 前）的 abort / fail 由 handle 直接结算——`session.abort()` 在该阶段不产生 `agent_settled` |
+| 工具网关 | 见 `kepcup-tools` / `run-guard` 行 |
+| 执行步骤持久化 | RunHandle 的 agent 级订阅（`session.agent.subscribe`）：pi 按注册顺序 **await** 监听器（`agent.js processEvents`）——runs.db 写库仍是屏障；会话级订阅（`session.subscribe`）为 fire-and-forget，只承载结算 / 重试 / 压缩进度 |
+| 最大轮数 | 链式包装 `agent.finishTurn` 计数（`turn_end` 的 BoundaryResult 只能 `continue` 不能结束，`abort` 会把 run 结算成 cancelled——finishTurn 链保持「到点 = 正常结束」语义；`TURN_MAX_TURNS=0` / `TASK_MAX_TURNS=0` 即不设步数上限） |
+| 重试 | **两层中只用 agent 层**（O6，todo §12.3）：`settings.retry = { enabled, maxRetries, baseDelayMs, maxAgentDelayMs }` 由 `KEPCUP_MODEL_RETRY_*` env 映射，`provider.maxRetries = 0`（fetch 级重试退役）；`auto_retry_start` 处理器 = 路由监听（换模型跟随 / 超限与不可用 / fixed-route → `setTimeout(…,0)` 延迟 `session.abortRetry()`，同步调用在事件处理器内是 no-op）+ 额度守卫（`isQuotaExhaustedBody`：Zhipu 1310/1113 等）+ 进度（`retryProgressText` 从事件字段拼回）；`auto_retry_end(success)` → 「已重新连接模型服务」 |
+| 用量 | 每条助手消息的 usage 写入 usage_ledger（run 内换模型按消息上的 `provider/model` 记账；首 token 前失败 attempt 的全零 usage 行不记账） |
+| 单次调用 `complete()` | `@earendil-works/pi-ai` 的单次请求接口（**不变**，仍走 kepcup fetch 级重试） |
+| 模型与厂商 | `ModelRuntime` 桥（见上）；`complete()` 仍用 `pi-ai` Models |
+| 编码工具 | `pi-coding-agent` 导出的 read / write / edit / bash / grep / find / ls 工具工厂（`operations` 注入网关实现不变）；`registerTool` 同名覆盖内建 |
 | Skills | `pi-coding-agent` 的 `loadSkills` / `formatSkillsForPrompt`（P08） |
 
 约束：
 
-- 不使用 pi 的 `createAgentSession` 及其会话存储、设置文件、文件发现。
-- pi 的具体 API 名称以锁定版本的文档为准（**需验证**，P01）。发现与上表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
-- 工具参数 schema 使用 pi 要求的格式（**需验证**：当前为 TypeBox）。
+- 不使用 pi 的 session 文件存储、设置文件（`SettingsManager.inMemory`）、宿主文件发现（`noContextFiles` / `noSkills` / `noPromptTemplates` / `noThemes`、私有空 agentDir）、TUI / RPC 模式与 `createMcpExtension`（MCP 连接层仍由 kepcup `McpService` 持有，todo §6.3）。pi 内建 compaction 本阶段关闭（D93 压缩以 `context` 处理器并存，Phase D 收口）。
+- pi 的具体 API 名称以锁定版本（1.7.0）的 dist 为准。发现与本表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
+- 工具参数 schema 使用 TypeBox。
 
 ### 模型调用清单与选取规则
 
@@ -46,7 +57,7 @@
 | 组件审查（REVIEW 阶段 run，P3c） | `widget_review`（设置 `widgetReviewModel` → Bot 主 → 全局主；解析不到退回制作的路由） | `routeFor`（`widgets/craft/service.ts`） |
 | 组件制作（SPEC / BUILD / FIX 阶段 run） | `widget_authoring`（Bot 主 → 全局主；无内置模型时按「后台任务」设置走外部 Agent，都没有 → `widget_craft` 以 `WIDGET_CRAFT_UNAVAILABLE` 失败） | `routeFor`（`widgets/craft/service.ts`） |
 
-**设置 / Bot 换模型后的行为**：下一次调用按新模型；正在对旧模型退避重试的请求经 `isRouteCurrent`（Wiki 维护、技能生成、SubAgent 子 run 与压缩；结构化调用经 `resolveRoute`）在 ≤ 1 s 内停止重试。对话轮与任务改用 `currentModelRef`（`PiEngine`；给了它时 `isRouteCurrent` 被忽略），生效时机分两种：**改模型不打断正常推进的 Loop**——下一次请求仍用本 run 已在用的模型（换供应商会重建提示缓存），等本次 Loop 结束、下一个 run 才用新模型；**Loop 内出错进入退避后，重试一定用当前设置的模型**——退避被打断不是失败，引擎丢掉那次尝试的错误轮，立刻用新模型继续同一段对话（重试发生在 fetch 层、还没拿到响应，不会重复已流出的文本，也不会重放已执行的工具）。重启会重建跟模型 / transcript 绑定的 run 内状态：`<current_plan>` 重新注入、压缩器按新模型窗口重建（缓存清空）、触发消息里的图片按新模型的图像能力重算；用量按实际产生 token 的供应商 / 模型记账（`EngineUsage.provider/model`），run 行的 provider/model 随 `route_switched` 更新（调度并发键仍按启动时的供应商）。同一 run 最多切换 3 次；新模型解析不到或超限时以明确错误失败（`模型设置已变更，但…`），不会继续重试旧供应商。SubAgent 的新子 run 用父 run 当前的模型（不是父 run 启动时的）。其他固定路由的调用只停止重试并以「模型设置已变更，本次执行已停止」失败（而不是旧模型的传输错误）。额度类 429（智谱 1310 / 1113、OpenAI `insufficient_quota`，`isQuotaExhaustedBody`）不重试，直接按 `PROVIDER_RATE_LIMITED` 失败——重试到用量窗口重置没有意义。Bot 在 profile 里**固定了**模型（`runtime.model` / `light_model` 非空）时不跟随全局默认，这是设计；排查「改了默认却仍走旧模型」先看该 Bot 是否固定了模型（run 的 `model` 列记录本次 run 实际使用的模型，切换后为切换后的模型）。
+**设置 / Bot 换模型后的行为**：下一次调用按新模型；正在对旧模型退避重试的请求经 `isRouteCurrent`（Wiki 维护、技能生成、SubAgent 子 run 与压缩；结构化调用经 `resolveRoute`）在 ≤ 1 s 内停止重试。对话轮与任务改用 `currentModelRef`（`PiEngine`；给了它时 `isRouteCurrent` 被忽略），生效时机分两种：**改模型不打断正常推进的 Loop**——下一次请求仍用本 run 已在用的模型（换供应商会重建提示缓存），等本次 Loop 结束、下一个 run 才用新模型；**Loop 内出错进入退避后，重试一定用当前设置的模型**——退避被打断不是失败：D145 A1 起重试收口到 pi 的 agent 层（`auto_retry_start` 处理器），引擎在退避中重建注册表并 `session.setModel()`，重试续跑即用新模型（失败 attempt 的错误轮被 pi 从模型上下文中略去，工具副作用不会重放——错误发生在任何 tool call 之前；失败 attempt 的 assistant 步骤留在转录，作为允许差异记录）。重启会重建跟模型 / transcript 绑定的 run 内状态：`<current_plan>` 重新注入、压缩器按新模型窗口重建（缓存清空）、触发消息里的图片按新模型的图像能力重算；用量按实际产生 token 的供应商 / 模型记账（`EngineUsage.provider/model`），run 行的 provider/model 随 `route_switched` 更新（调度并发键仍按启动时的供应商；缓存亲和 id 不随切换换码——run 起始派生值，O6 实测差异极小）。同一 run 最多切换 3 次；新模型解析不到或超限时以明确错误失败（`模型设置已变更，但…`），不会继续重试旧供应商。SubAgent 的新子 run 用父 run 当前的模型（不是父 run 启动时的）。其他固定路由的调用只停止重试并以「模型设置已变更，本次执行已停止」失败（而不是旧模型的传输错误）。额度类 429（智谱 1310 / 1113、OpenAI `insufficient_quota`，`isQuotaExhaustedBody`）不重试，直接按 `PROVIDER_RATE_LIMITED` 失败——重试到用量窗口重置没有意义。Bot 在 profile 里**固定了**模型（`runtime.model` / `light_model` 非空）时不跟随全局默认，这是设计；排查「改了默认却仍走旧模型」先看该 Bot 是否固定了模型（run 的 `model` 列记录本次 run 实际使用的模型，切换后为切换后的模型）。
 
 **模型请求的 session id**（`agent/model-session-id.ts`）：`PiEngine.startRun` / `complete` 与「测试连接」都给 pi-ai 传 `sessionId`。pi-ai 不只把它发给 OpenCode（`x-opencode-session`，路由 + 提示缓存，必需），还按线协议与地址发成 OpenAI Responses 的 `session_id` / `x-client-request-id` 与 `prompt_cache_key`、Azure 的 `prompt_cache_key`、OpenRouter 识别出的端点的 `x-session-id`、地址含 `api.openai.com` 的 Chat Completions（含代理）的 `prompt_cache_key`、Mistral 的 `x-affinity` 与 `prompt_cache_key`、开了 session affinity 的 Anthropic 兼容端点的 `x-session-affinity`。所以它是发给第三方的标识：取值为 `kep-` + HMAC-SHA256 前 128 位（hex），密钥 `SecretsService.modelSessionKey()` 由每次安装随机的主密钥按 HKDF（`KEY_INFO.modelSession`）派生，不另存、不出进程；输入为（供应商 id，锚点，用途）。锚点：有对话 = 对话 + Bot（项目组里各 Bot 的提示词不同），无对话 = Bot（同一 Bot 的后台 loop 前缀相同），都没有 = run（每次新 id）。用途 = `loop|oneshot` + loopType，使对话轮、任务、摘要、路由判断、记忆、Wiki、SubAgent 等不同提示词前缀不共用缓存键。测试连接为（`provider-test`，供应商 id）。于是同一对话在同一供应商稳定（路由与提示缓存照常生效），跨供应商、跨安装互不相关，原始 id 不出现在请求头或会话字段里（`opencode-session-header.test.ts`）。不按供应商关闭：值不透明后，供应商从中能得到的只是「这些请求属于同一会话」，这从共享的提示词前缀本来就看得出；关掉只会丢提示缓存。
 

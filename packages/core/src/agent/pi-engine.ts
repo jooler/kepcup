@@ -1,25 +1,48 @@
-import { Agent } from '@earendil-works/pi-agent-core';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
-import type { Message as PiAgentMessage } from '@earendil-works/pi-ai';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import {
+  AgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  createAgentSession,
+  type InlineExtension,
+  type ModelRuntime,
+} from '@earendil-works/pi-coding-agent';
+import type { ImageContent, Message as PiAgentMessage } from '@earendil-works/pi-ai';
+import {
+  AppError,
   TASK_CONTEXT_SUMMARY_OUTPUT_TOKENS,
   TASK_IDLE_STOP_AFTER,
   TASK_IDLE_WARN_AFTER,
   TASK_IDLE_WINDOW_CALLS,
   type SteerAttachment,
 } from '@kepcup/shared';
-import { executeToolSafely, toolResultBlocks } from './tool-execution.js';
-import { buildModelRegistry, mapProviderError, resolveModel, type AnyModel } from './models.js';
-import { modelSessionId } from './model-session-id.js';
-import { TaskContextCompactor } from './context/compaction.js';
 import { LoopGuard } from './loop-guard.js';
-import { estimateTokens } from './tokens.js';
 import {
-  buildUpdatePlanTool,
-  currentPlanPrompt,
-  currentPlanText,
-  type PlanState,
-} from '../tools/plan-tools.js';
+  buildModelRegistry,
+  buildModelRuntime,
+  mapProviderError,
+  resolveModel,
+  resolveRuntimeModel,
+  type AnyModel,
+} from './models.js';
+import { modelSessionId } from './model-session-id.js';
+import {
+  DEFAULT_MODEL_RETRY_POLICY,
+  createRetryingFetch,
+  isModelRouteChangedError,
+  isQuotaExhaustedBody,
+  ModelRouteChangedError,
+  retryProgressText,
+  type ModelRetryNotice,
+  type ModelRetryPolicy,
+} from './model-retry.js';
+import { kepcupMcpExtension, kepcupToolsExtension } from './extensions/kepcup-tools.js';
+import { runContextExtension } from './extensions/run-context.js';
+import { runGuardExtension } from './extensions/run-guard.js';
+import type { KepcupRunWiring } from './extensions/wiring.js';
 import type {
   AgentEngine,
   CompletionRequest,
@@ -30,26 +53,23 @@ import type {
   RunHandle,
   RunOutcome,
   RunSpec,
-  ToolContext,
-  ToolResult,
 } from './types.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
-import {
-  createRetryingFetch,
-  isModelRouteChangedError,
-  ModelRouteChangedError,
-  retryProgressText,
-  type ModelRetryPolicy,
-} from './model-retry.js';
 import type { EffectRecorder } from './effects/recorder.js';
+import type { ToolResult } from './types.js';
 
 interface Deps {
   settings: SettingsService;
   secrets: SecretsService;
   logger: CoreLogger;
-  /** Model request retry policy (model-retry.ts); defaults to MODEL_RETRY_*. */
+  /**
+   * Agent-level retry policy (O6, todo §12.3)：KEPCUP_MODEL_RETRY_* env 在构造
+   * 时读入（start.ts），映射进 pi settings.retry（maxRetries / baseDelayMs /
+   * maxAgentDelayMs）。provider 层重试恒为 0（maxRetryAfterMs 无 SDK 对应，
+   * Retry-After 遵循视为放弃——允许差异，见执行记录）。
+   */
   modelRetry?: ModelRetryPolicy;
   /** W2 外部副作用台账（runs.db tool_effects）；缺省不记账。 */
   effects?: EffectRecorder;
@@ -82,26 +102,69 @@ function modelDisplayName(model: { name?: string; provider: string; id: string }
 /** Route re-resolutions allowed in one run (settings flapping guard). */
 const MAX_ROUTE_RESTARTS = 3;
 
-type RouteRestartResult =
-  { model: AnyModel; switched: boolean } | { failure: 'unusable' | 'limit' };
+/**
+ * D145 A1：kepcup 私有空 agentDir（隔离宿主文件发现）。SDK 的 agentDir 只服务
+ * 未被 kepcup 使用的面（auth.json / models.json 已被显式覆盖；skills / prompts /
+ * themes / context files 全部关闭；settings 为 inMemory），指向每进程一次的
+ * 空临时目录即可——workdir 里用户自带的 `.pi/`、`AGENTS.md`、`.pi/mcp.json`
+ * 一律不被 pi 读取。
+ */
+let isolatedAgentDir: string | null = null;
+function kepcupIsolatedAgentDir(): string {
+  if (isolatedAgentDir === null) {
+    const dir = path.join(tmpdir(), 'kepcup-pi-agent');
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      // 极端环境（只读 tmp）退回一次性目录；SDK 对缺失目录按空处理。
+      return mkdtempSync(path.join(tmpdir(), 'kepcup-pi-agent-'));
+    }
+    isolatedAgentDir = dir;
+  }
+  return isolatedAgentDir;
+}
 
 /**
- * Route-change restart wiring for one run: the retry layer reports that a
- * same-model backoff stopped because settings / the Bot's model changed, and
- * the handle then re-points the loop at the new route.
+ * O6（todo §12.3）retry settings 形态：agent 层重试（整轮重试 + auto_retry_*
+ * 事件）按 kepcup 策略换算；provider 层（pi-ai retryProviderRequest，fetch 级
+ * 分类 / Retry-After）恒为 0 次——重试全部收口到 agent 层，进度经
+ * auto_retry_* 事件出。
  */
-interface RunRouteRestart {
-  /** A retry was stopped because the model it was for is no longer current. */
-  pending(): boolean;
-  /** The route changed but this caller cannot follow it (fixed-route run). */
-  stopped(): boolean;
-  /**
-   * New model to continue on, or why the run cannot follow the change
-   * (`unusable` = no resolvable model; `limit` = too many switches).
-   */
-  prepare(): RouteRestartResult;
-  /** Rebuild run-scoped state that was bound to the previous model / transcript. */
-  switched?(): void;
+function retrySettingsFor(deps: Deps): {
+  enabled: boolean;
+  maxRetries: number;
+  baseDelayMs: number;
+  maxAgentDelayMs: number;
+  provider: { maxRetries: number; maxRetryDelayMs: number };
+} {
+  const policy = deps.modelRetry ?? DEFAULT_MODEL_RETRY_POLICY;
+  return {
+    enabled: policy.maxRetries > 0,
+    maxRetries: policy.maxRetries,
+    baseDelayMs: policy.baseDelayMs,
+    maxAgentDelayMs: policy.maxDelayMs,
+    provider: { maxRetries: 0, maxRetryDelayMs: 300_000 },
+  };
+}
+
+/** auto_retry_start 事件字段 → kepcup 状态行文案的 notice 形态。 */
+function retryNoticeFromEvent(event: {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  errorMessage: string;
+}): ModelRetryNotice {
+  const statusMatch = /\b(408|409|429|5\d\d)\b/.exec(event.errorMessage);
+  const codeMatch = /\b(ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_[A-Z_]+)\b/.exec(
+    event.errorMessage,
+  );
+  return {
+    retry: event.attempt,
+    maxRetries: event.maxAttempts,
+    delayMs: event.delayMs,
+    status: statusMatch?.[1] !== undefined ? Number(statusMatch[1]) : null,
+    code: codeMatch?.[1] ?? null,
+  };
 }
 
 interface UsageShape {
@@ -113,9 +176,14 @@ interface UsageShape {
 }
 
 /**
- * AgentEngine on top of pi (@earendil-works/pi-agent-core + pi-ai).
- * Business code never imports pi directly, only this module.
- * pi's createAgentSession / session storage is not used by design.
+ * AgentEngine on the pi SDK session (@earendil-works/pi-coding-agent
+ * createAgentSession + kepcup inline extensions).
+ * Business code never imports pi directly, only this module (D21).
+ *
+ * 每个 run = 一个 AgentSession（SessionManager.inMemory(cwd, { id:
+ * modelSessionId })），转录事实来源仍是 runs.db（不用 pi session 文件）。
+ * startRun 同步返回 RunHandle；会话创建异步——就绪前的 steer / abort 由
+ * handle 缓冲（§3 关键取舍）。
  */
 export class PiEngine implements AgentEngine {
   readonly #deps: Deps;
@@ -125,501 +193,8 @@ export class PiEngine implements AgentEngine {
   }
 
   startRun(spec: RunSpec): RunHandle {
-    let models = buildModelRegistry({
-      settings: this.#deps.settings.get(),
-      secrets: this.#deps.secrets,
-      logger: this.#deps.logger,
-    });
-    let model = resolveModel(models, spec.model);
-    // P11 browser_screenshot: images only reach models that accept them
-    // (docs/dev/phases/P11-browser.md: 不支持时只返回页面快照文本). Updated on
-    // a route restart so later tool results follow the new model.
-    let acceptsImages =
-      ((model as { input?: unknown }).input as readonly string[] | undefined)?.includes('image') ===
-      true;
-
-    // The handle does not exist when tools are built, so tools capture it
-    // through this mutable reference (assigned right after construction).
-    let handleRef: RunHandleImpl | null = null;
-
-    // Route-change restart (RunSpec.currentModelRef): a retry is abandoned as
-    // soon as the Bot's model changes, and this run continues on the new model
-    // instead of failing after the countdown. `routeChanged` is only set when
-    // this run can follow a route change; fixed-route callers keep the old
-    // "stop retrying, fail" behaviour.
-    let routeChanged = false;
-    /** A fixed-route caller's model changed: stop retrying, do not restart. */
-    let routeStale = false;
-    let routeRestarts = 0;
-    const routeIsCurrent = (m: AnyModel): boolean => {
-      if (spec.currentModelRef !== undefined) {
-        const ref = spec.currentModelRef();
-        return ref !== null && ref.length > 0 && ref === modelKey(m);
-      }
-      return spec.isRouteCurrent?.() ?? true;
-    };
-    const continueRetry =
-      (m: AnyModel): (() => boolean) =>
-      () => {
-        const current = routeIsCurrent(m);
-        if (!current) {
-          if (spec.currentModelRef !== undefined) routeChanged = true;
-          else routeStale = true;
-        }
-        return current;
-      };
-    const prepareRouteRestart = (): RouteRestartResult => {
-      if (spec.currentModelRef === undefined) return { failure: 'unusable' };
-      if (routeRestarts >= MAX_ROUTE_RESTARTS) {
-        this.#deps.logger.warn(
-          { runId: spec.identity.runId, restarts: routeRestarts },
-          'model route restart limit reached; not restarting the run',
-        );
-        return { failure: 'limit' };
-      }
-      const ref = spec.currentModelRef();
-      if (ref === null || ref.length === 0) {
-        this.#deps.logger.warn(
-          { runId: spec.identity.runId },
-          'model route changed to no model; not restarting the run',
-        );
-        return { failure: 'unusable' };
-      }
-      try {
-        // Settings may have changed (a new provider instance / key), so the
-        // registry is rebuilt rather than reusing the run-start snapshot.
-        const nextModels = buildModelRegistry({
-          settings: this.#deps.settings.get(),
-          secrets: this.#deps.secrets,
-          logger: this.#deps.logger,
-        });
-        const next = resolveModel(nextModels, ref);
-        const switched = modelKey(next) !== modelKey(model);
-        models = nextModels;
-        model = next;
-        acceptsImages =
-          ((next as { input?: unknown }).input as readonly string[] | undefined)?.includes(
-            'image',
-          ) === true;
-        handleRef?.updateAcceptsImages(acceptsImages);
-        // Every restart counts (a ref that keeps flipping would otherwise
-        // restart without bound).
-        routeRestarts += 1;
-        routeChanged = false;
-        return { model: next, switched };
-      } catch (error) {
-        this.#deps.logger.warn(
-          { runId: spec.identity.runId, model: ref, err: error },
-          'model route changed to an unusable model; not restarting the run',
-        );
-        return { failure: 'unusable' };
-      }
-    };
-    const trackRoutes = spec.currentModelRef !== undefined || spec.isRouteCurrent !== undefined;
-
-    // D93: run-scoped plan state. Only built-in pi tasks get update_plan;
-    // external agents have native todo tools and subagents have bounded runs.
-    let planState: PlanState | null = null;
-    const planTool =
-      spec.identity.loopType === 'task'
-        ? buildUpdatePlanTool({
-            getPlan: () => planState,
-            setPlan: (state) => {
-              planState = state;
-            },
-            onProgress: (text) => handleRef?.emit({ type: 'progress', payload: { text } }),
-          })
-        : null;
-    const runTools = planTool === null ? spec.tools : [...spec.tools, planTool];
-
-    // D93 §5.2：任务空转检测。只对内置 pi 任务启用；子代理有轮数 / 时限上限。
-    const taskLoop = spec.taskLoop;
-    const loopGuard =
-      spec.identity.loopType === 'task' && taskLoop?.idleGuardEnabled !== false
-        ? new LoopGuard({
-            warnAfter: taskLoop?.idleWarnAfter ?? TASK_IDLE_WARN_AFTER,
-            stopAfter: taskLoop?.idleStopAfter ?? TASK_IDLE_STOP_AFTER,
-            windowCalls: taskLoop?.idleWindowCalls ?? TASK_IDLE_WINDOW_CALLS,
-          })
-        : null;
-
-    // D93 §5.2 空转检测的挂点是 pi 的原生工具钩子（A0）：check 在
-    // beforeToolCall（block 后 pi 不执行工具本体）、record / warn 后缀 /
-    // tool_result 事件在 afterToolCall。execute 与 afterToolCall 之间用这张表
-    // 交接 ToolResult：pi 的工具结果只携带 content blocks，ok / errorCode /
-    // outcome / 完整 content 字符串（截断前）只有 kepcup 这边有。
-    const executedResults = new Map<string, ToolResult>();
-
-    const piTools = runTools.map((tool) => ({
-      name: tool.name,
-      label: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-      execute: async (
-        toolCallId: string,
-        params: unknown,
-        signal: AbortSignal,
-        onUpdate?: (r: unknown) => void,
-      ) => {
-        const handle = handleRef!;
-        const ctx: ToolContext = {
-          identity: spec.identity,
-          toolCallId: String(toolCallId),
-          signal,
-          terminate: (reason) => handle.markTerminated(reason),
-          progress: (text) => handle.emit({ type: 'progress', payload: { text, transient: true } }),
-        };
-        void onUpdate;
-
-        // Tool failures never break the loop: they return as tool output.
-        const result = await executeToolSafely(
-          tool,
-          params,
-          ctx,
-          this.#deps.effects,
-          spec.toolOutputSpill,
-        );
-        executedResults.set(String(toolCallId), result);
-        return {
-          content: toolResultBlocks(result, acceptsImages),
-          ...(result.terminate ? { terminate: true } : {}),
-        };
-      },
-    }));
-
-    // D93: automatic context compaction for built-in task / subagent runs.
-    // The compactor only shapes the transcript this request sees; run_steps
-    // keep the full process (design 43 §3.4). Rebuilt on a route switch: the
-    // window/output limits follow the model now in use, and its cached summary
-    // indexes into the old transcript shape.
-    const compaction = spec.compaction;
-    const buildCompactor = (): TaskContextCompactor | null => {
-      if (compaction === undefined) return null;
-      if (spec.identity.loopType !== 'task' && spec.identity.loopType !== 'subagent') return null;
-      return new TaskContextCompactor({
-        contextWindow: Number((model as { contextWindow?: unknown }).contextWindow ?? 0),
-        maxOutputTokens: Number((model as { maxTokens?: unknown }).maxTokens ?? 0),
-        toolSchemaReserveTokens: Math.max(
-          0,
-          estimateTokens(
-            JSON.stringify(
-              piTools.map((tool) => ({
-                name: tool.name,
-                description: tool.description,
-                parameters: tool.parameters,
-              })),
-            ),
-          ),
-        ),
-        taskBrief: spec.messages[0]?.content ?? '',
-        currentPlan: () => currentPlanText(planState),
-        complete: async ({ systemPrompt, userText, signal }) => {
-          if (compaction.modelRef.length === 0) throw new Error('no compaction model');
-          const result = await (compaction.engine ?? this).complete({
-            identity: spec.identity,
-            model: compaction.modelRef,
-            systemPrompt,
-            messages: [{ role: 'user', content: userText, timestamp: Date.now() }],
-            maxTokens: TASK_CONTEXT_SUMMARY_OUTPUT_TOKENS,
-            signal,
-            ...(compaction.isRouteCurrent !== undefined
-              ? { isRouteCurrent: compaction.isRouteCurrent }
-              : {}),
-          });
-          if (result.usage !== null) compaction.onUsage?.([result.usage]);
-          return { text: result.text, usage: result.usage };
-        },
-        onProgress: (text) => handleRef?.emit({ type: 'progress', payload: { text } }),
-        logger: this.#deps.logger,
-      });
-    };
-    let compactor = buildCompactor();
-
-    const agent = new Agent({
-      initialState: {
-        systemPrompt: '', // set by prepareRequest on the first request (frozen per run)
-        model,
-        tools: piTools as unknown as AgentTool[],
-        messages: spec.messages.map((m) => ({
-          role: 'user',
-          content: buildUserMessageContent(m.content, m.images, acceptsImages),
-          timestamp: m.timestamp,
-        })),
-      },
-      streamFn: (m, context, options) =>
-        models.streamSimple(m, context, {
-          ...options,
-          // Opaque keyed id, stable per (provider, conversation/Bot, loop): pi-ai
-          // sends it as OpenCode's `x-opencode-session` and as other providers'
-          // session-affinity headers / prompt-cache keys (model-session-id.ts).
-          sessionId: modelSessionId(() => this.#deps.secrets.modelSessionKey(), {
-            provider: m.provider,
-            identity: spec.identity,
-            call: 'loop',
-          }),
-          // Retries (network + 408/409/429/5xx, Retry-After, backoff) happen
-          // before the first token; each one shows on the run status line.
-          // A model change for this run's Bot stops us hammering the old
-          // provider mid-backoff (≤ 1 s); the handle then re-issues the
-          // request on the new model.
-          fetch: createRetryingFetch({
-            ...(this.#deps.modelRetry ? { policy: this.#deps.modelRetry } : {}),
-            logger: this.#deps.logger,
-            context: retryContext(m, spec.identity.runId),
-            ...(options?.fetch ? { inner: options.fetch } : {}),
-            ...(trackRoutes ? { shouldContinueRetry: continueRetry(m) } : {}),
-            onRetry: (notice) =>
-              handleRef?.emit({ type: 'progress', payload: { text: retryProgressText(notice) } }),
-            onRecovered: () =>
-              handleRef?.emit({ type: 'progress', payload: { text: '已重新连接模型服务' } }),
-          }),
-        }),
-      steeringMode: 'all',
-    });
-
-    // D93 §5.2: idle-loop detection on pi's native tool hooks. beforeToolCall
-    // runs after argument validation and before execution, so a blocked call
-    // never reaches the tool body (no executeToolSafely → no ledger row, no
-    // approval card).
-    agent.beforeToolCall = async (context) => {
-      const handle = handleRef!;
-      const toolName = context.toolCall.name;
-      // The same call + result repeated past the stop threshold is not
-      // executed again. A second blocked repeat fails the task.
-      const guardCheck = loopGuard?.check(toolName, context.args);
-      if (guardCheck?.block !== true) return undefined;
-      const message = guardCheck.fatal
-        ? '检测到被阻止的重复操作仍在继续：任务中止（LOOP_DETECTED）。请换一种方法，或把当前进展写进结果。'
-        : '检测到重复操作（LOOP_DETECTED）：本次调用没有执行。请停止重复，改用其他做法或直接给出结果。';
-      handle.emit({
-        type: 'tool_result',
-        payload: {
-          toolCallId: String(context.toolCall.id),
-          toolName,
-          ok: false,
-          content: message,
-          errorCode: 'LOOP_DETECTED',
-        },
-      });
-      if (guardCheck.fatal) {
-        handle.fail({ code: 'LOOP_DETECTED', message });
-      } else {
-        handle.emit({
-          type: 'progress',
-          payload: { text: '检测到重复操作，请换一种方法' },
-        });
-      }
-      // pi turns the block into an error tool result carrying `reason` and
-      // does not terminate the batch: the model must see the error and pick
-      // another approach (a second blocked repeat fails the run above). On the
-      // fatal path the abort from handle.fail makes pi encode this call as
-      // "Operation aborted" in its in-memory transcript — the run is settling
-      // as failed with the real text anyway (run_steps keep `message`).
-      return { block: true, reason: message };
-    };
-
-    // LoopGuard record / warn suffix / the tool_result step run after the tool
-    // executed (also for thrown tools: executeToolSafely never rejects). pi
-    // applies an override's `content` field-by-field before the result reaches
-    // the model, so the warn suffix rides the same path as the executed result.
-    agent.afterToolCall = async (context) => {
-      const handle = handleRef!;
-      const executed = executedResults.get(String(context.toolCall.id));
-      executedResults.delete(String(context.toolCall.id));
-      if (executed === undefined) return undefined;
-      const result = executed;
-      try {
-        const guardRecord = loopGuard?.record(context.toolCall.name, context.args, {
-          ok: result.ok,
-          content: result.content,
-        });
-        if (guardRecord?.warn === true) {
-          result.content = `${result.content}\n\n[空转提醒] 相同的调用与结果已重复 ${guardRecord.count} 次：请换一种做法，或把当前进展写进结果，不要继续重复。`;
-          handle.emit({
-            type: 'progress',
-            payload: { text: '检测到重复操作，请换一种方法' },
-          });
-        }
-        handle.emit({
-          type: 'tool_result',
-          payload: {
-            toolCallId: String(context.toolCall.id),
-            toolName: context.toolCall.name,
-            ok: result.ok,
-            content: result.content,
-            ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
-            // W2: a tool-reported effect outcome (MCP transport failure) counts too.
-            ...((result.outcome ?? result.effect?.outcome) !== undefined
-              ? { outcome: result.outcome ?? result.effect?.outcome }
-              : {}),
-            ...(result.sensitiveParams !== undefined && result.sensitiveParams.length > 0
-              ? { sensitiveParams: result.sensitiveParams }
-              : {}),
-            // 按工具用量估算：只有模型真的收到图片时才计入图片成本。
-            ...(acceptsImages && result.images !== undefined && result.images.length > 0
-              ? { imageCount: result.images.length }
-              : {}),
-          },
-        });
-        // The warned result must carry the suffix in the model-visible content
-        // too — rebuild the blocks from the suffixed content (same truncation
-        // / image-degradation rules as execute used).
-        if (guardRecord?.warn === true) {
-          return {
-            content: toolResultBlocks(result, acceptsImages),
-            ...(result.terminate ? { terminate: true } : {}),
-          };
-        }
-        return undefined;
-      } catch (error) {
-        // A hook throw would make pi replace the real result with an error;
-        // degrade to the executed result instead (same contract as
-        // transformContext / compaction: never break the loop from here).
-        this.#deps.logger.warn(
-          { error: error instanceof Error ? error.message : String(error) },
-          'tool result post-processing failed; keeping the executed result',
-        );
-        return undefined;
-      }
-    };
-
-    // One run = one conversation, and prompt caching is prefix-based: pi puts a
-    // cache breakpoint on the last tool, on the system block and on the last
-    // message (pi-ai anthropic-messages.ts buildParams). Anything that changes
-    // before a breakpoint invalidates everything after it, so the system prompt
-    // is built exactly once per run — the first request — and reused
-    // byte-for-byte. A fresh run (new turn / task continuation) rebuilds it, so
-    // "每次新对话重建" still holds; run-scoped state that does change mid-run
-    // rides along as a trailing message instead of rewriting the prompt.
-    let frozenSystemPrompt: string | null = null;
-    // D93: the plan lives in run memory. It is delivered as a trailing user
-    // message, and only when it actually changed — appending never moves the
-    // prefix, so the cache survives; the compaction summary also carries it.
-    let injectedPlan = '';
-    agent.prepareRequest = async ({ context }) => {
-      if (frozenSystemPrompt === null) {
-        try {
-          frozenSystemPrompt = await spec.buildSystemPrompt();
-        } catch (error) {
-          // Never cache a failed build: the run cannot send a request now, and
-          // the next attempt should rebuild rather than reuse the failure.
-          this.#deps.logger.warn(
-            { error: error instanceof Error ? error.message : String(error) },
-            'run system prompt build failed',
-          );
-          throw error;
-        }
-      }
-      const messages = [...context.messages];
-      const first = messages[0] as { role: string } | undefined;
-      if (first?.role === 'system') {
-        messages[0] = {
-          ...(first as object),
-          content: frozenSystemPrompt,
-        } as (typeof messages)[number];
-      } else {
-        messages.unshift({
-          role: 'system',
-          content: frozenSystemPrompt,
-        } as (typeof messages)[number]);
-      }
-      const plan = currentPlanPrompt(planState);
-      if (plan.length > 0 && plan !== injectedPlan) {
-        messages.push({
-          role: 'user',
-          content: plan,
-          timestamp: Date.now(),
-        } as (typeof messages)[number]);
-        injectedPlan = plan;
-      }
-      return { context: { ...context, messages } };
-    };
-
-    // D93: transformContext runs before convertToLlm on every model request.
-    // Contract: never throw / reject — a broken compaction degrades to the
-    // untouched transcript and the task keeps running.
-    agent.transformContext = async (messages, signal) => {
-      if (compactor === null) return messages;
-      try {
-        const result = await compactor.transform(messages as PiAgentMessage[], signal);
-        return result.messages as typeof messages;
-      } catch (error) {
-        this.#deps.logger.warn(
-          { error: error instanceof Error ? error.message : String(error) },
-          'task context compaction failed; using the original transcript',
-        );
-        return messages;
-      }
-    };
-
-    // Full request payload (messages + tools) for the run_steps `request`
-    // record — "模型看到的一切都在日志里" (docs/dev/03-data-model.md).
-    agent.onPayload = (payload) => {
-      handleRef!.emit({ type: 'request', payload });
-      return undefined;
-    };
-
-    let turns = 0;
-    let softBudgetWarned = false;
-    let softBudgetReached = false;
-    agent.finishTurn = async () => {
-      turns += 1;
-      // D93 §5.1: task token soft budget. 0 = off; never abort, only converge.
-      const budget = taskLoop?.tokenSoftBudget ?? 0;
-      if (budget > 0 && spec.identity.loopType === 'task' && handleRef !== null) {
-        const used = handleRef.tokensSoFar();
-        if (used >= budget && !softBudgetReached) {
-          softBudgetReached = true;
-          handleRef.steer(
-            'token 软预算已到上限：请立即收敛，停止新增探索，在下一轮给出最终结果（写清已完成、未完成与验证结果）。',
-          );
-        } else if (used >= budget * 0.8 && !softBudgetWarned && !softBudgetReached) {
-          softBudgetWarned = true;
-          handleRef.steer(
-            'token 预算接近上限：先收敛，把剩余步骤与未完成项写进结果，避免继续扩大范围。',
-          );
-        }
-      }
-      // maxTurns ≤ 0 = unlimited (supervisor turns and task Agent loops).
-      if (spec.limits.maxTurns > 0 && turns >= spec.limits.maxTurns) return { action: 'end' };
-      return undefined;
-    };
-
-    const handle = new RunHandleImpl(spec, agent, () => loopGuard?.reset(), {
-      pending: () => routeChanged,
-      stopped: () => routeStale,
-      prepare: prepareRouteRestart,
-      switched: () => {
-        // Run-scoped state shaped for the previous model / transcript:
-        // - the plan was injected into the loop context as a trailing message,
-        //   which state.messages does not carry — re-inject it;
-        // - image blocks in the trigger messages depend on the model's input
-        //   capability — rebuild them for the model now in use;
-        // - the compactor's window and cached summary belong to the old model.
-        injectedPlan = '';
-        const initial = spec.messages.map((m) => ({
-          role: 'user' as const,
-          content: buildUserMessageContent(m.content, m.images, acceptsImages),
-          timestamp: m.timestamp,
-        }));
-        // The agent seeds a leading system message (tool declarations) ahead
-        // of spec.messages; keep it, replace only the trigger messages.
-        const offset = agent.state.messages[0]?.role === 'system' ? 1 : 0;
-        agent.state.messages = [
-          ...agent.state.messages.slice(0, offset),
-          ...initial,
-          ...agent.state.messages.slice(offset + spec.messages.length),
-        ];
-        compactor = buildCompactor();
-      },
-    });
-    handleRef = handle;
-    handleRef.updateAcceptsImages(acceptsImages);
-    // The transcript already carries the trigger messages; continue() starts
-    // the loop from them (prompt() would append a duplicate user message).
-    void agent.continue().catch(() => {
-      // Failures surface through agent_end / state.errorMessage.
-    });
+    const handle = new RunHandleImpl(spec, this.#deps, this);
+    void handle.bootstrap();
     return handle;
   }
 
@@ -683,49 +258,252 @@ export class PiEngine implements AgentEngine {
   }
 }
 
+/**
+ * The handle does not exist when the extensions are built, so the wiring's
+ * engine callbacks are filled right after construction. `engine` backs
+ * compaction summarization (`compaction.engine ?? engine`, 现行同款).
+ */
 class RunHandleImpl implements RunHandle {
-  readonly #agent: Agent;
-  /** Set at agent_end: the loop can no longer consume steers. */
-  #agentEnded = false;
+  readonly #spec: RunSpec;
+  readonly #deps: Deps;
+  readonly #engine: PiEngine;
+  readonly #wiring: KepcupRunWiring;
+
   readonly #listeners = new Set<(e: EngineEvent) => void>();
   readonly #usage: EngineUsage[] = [];
-  readonly #onSteer: (() => void) | undefined;
-  readonly #restart: RunRouteRestart | undefined;
+  /** Pending steers buffered while the session is being created. */
+  readonly #pendingSteers: Array<{ text: string; images?: Array<{ mimeType: string; base64: string }> }> =
+    [];
+  #session: AgentSession | null = null;
+  #triggerMessage: { role: string; content: unknown } | null = null;
+  #bootstrapDone = false;
   #aborted = false;
   #failure: { code: string; message: string } | null = null;
-  /** The route moved but this run could not follow it. */
+  /** A settled-but-readable reason for a route move this run could not follow. */
   #routeRestartFailure: 'unusable' | 'limit' | 'fixed' | null = null;
+  #routeRestarts = 0;
   #terminatedReason: string | null = null;
-  #resolved = false;
+  #agentEnded = false;
+  /** agent_start 之后为真：此前的 abort / fail 拿不到 agent_settled，需直接结算。 */
+  #runStarted = false;
+  #settled = false;
+  #softBudgetWarned = false;
+  #softBudgetReached = false;
+  #turns = 0;
   readonly done: Promise<RunOutcome>;
   #resolveDone!: (outcome: RunOutcome) => void;
-  /** 当前模型支持图像输入（steer 直带图片转 image blocks 的判定）；路由重启时更新。 */
-  #acceptsImages = false;
+  #routeIsCurrentFn: () => boolean = () => true;
 
-  constructor(spec: RunSpec, agent: Agent, onSteer?: () => void, restart?: RunRouteRestart) {
-    this.#agent = agent;
-    this.#onSteer = onSteer;
-    this.#restart = restart;
+  constructor(spec: RunSpec, deps: Deps, engine: PiEngine) {
+    this.#spec = spec;
+    this.#deps = deps;
+    this.#engine = engine;
     this.done = new Promise<RunOutcome>((resolve) => {
       this.#resolveDone = resolve;
     });
 
-    // pi awaits subscribers in registration order: the orchestrator's async
-    // step persistence acts as a barrier before the loop continues.
-    agent.subscribe(async (event) => {
+    const trackRoutes = spec.currentModelRef !== undefined || spec.isRouteCurrent !== undefined;
+    this.#routeIsCurrentFn = () => {
+      if (!trackRoutes) return true;
+      if (spec.currentModelRef !== undefined) {
+        const ref = spec.currentModelRef();
+        const model = this.#wiring.currentModel.current;
+        return ref !== null && ref.length > 0 && model !== null && ref === modelKey(model);
+      }
+      return spec.isRouteCurrent?.() ?? true;
+    };
+
+    // D93 §5.2：任务空转检测。只对内置 pi 任务启用；子代理有轮数 / 时限上限。
+    const taskLoop = spec.taskLoop;
+    const loopGuard =
+      spec.identity.loopType === 'task' && taskLoop?.idleGuardEnabled !== false
+        ? new LoopGuard({
+            warnAfter: taskLoop?.idleWarnAfter ?? TASK_IDLE_WARN_AFTER,
+            stopAfter: taskLoop?.idleStopAfter ?? TASK_IDLE_STOP_AFTER,
+            windowCalls: taskLoop?.idleWindowCalls ?? TASK_IDLE_WINDOW_CALLS,
+          })
+        : null;
+
+    const wiring: KepcupRunWiring = {
+      spec,
+      logger: deps.logger,
+      effects: deps.effects,
+      loopGuard,
+      planState: { current: null },
+      compactor: { current: null },
+      currentModel: { current: null },
+      acceptsImages: { current: false },
+      executedResults: new Map<string, ToolResult>(),
+      noRetryHint: { current: false },
+      toolSchemas: [],
+      emit: (event) => this.emit(event),
+      markTerminated: (reason) => this.markTerminated(reason),
+      fail: (error) => this.fail(error),
+      failBootstrap: (error) => this.#failBootstrap(error),
+      onSteerReset: () => loopGuard?.reset(),
+      checkSoftBudget: () => this.#checkSoftBudget(),
+      steerSession: (text) => this.#steerSession(text),
+      tokensSoFar: () => this.tokensSoFar(),
+      completeForCompaction: async ({ systemPrompt, userText, signal }) => {
+        const compaction = spec.compaction;
+        if (!compaction || compaction.modelRef.length === 0) throw new Error('no compaction model');
+        const result = await (compaction.engine ?? this.#engine).complete({
+          identity: spec.identity,
+          model: compaction.modelRef,
+          systemPrompt,
+          messages: [{ role: 'user', content: userText, timestamp: Date.now() }],
+          maxTokens: TASK_CONTEXT_SUMMARY_OUTPUT_TOKENS,
+          signal,
+          ...(compaction.isRouteCurrent !== undefined
+            ? { isRouteCurrent: compaction.isRouteCurrent }
+            : {}),
+        });
+        if (result.usage !== null) compaction.onUsage?.([result.usage]);
+        return { text: result.text, usage: result.usage };
+      },
+    };
+    this.#wiring = wiring;
+  }
+
+  /** 会话创建（异步）：startRun 同步返回后由引擎立即启动。 */
+  async bootstrap(): Promise<void> {
+    const spec = this.#spec;
+    try {
+      const settings = this.#deps.settings.get();
+      const runtime: ModelRuntime = await buildModelRuntime({
+        settings,
+        secrets: this.#deps.secrets,
+        logger: this.#deps.logger,
+      });
+      const model = resolveRuntimeModel(runtime, spec.model);
+      this.#wiring.currentModel.current = model;
+      this.#wiring.acceptsImages.current = modelAcceptsImages(model);
+
+      const cwd = spec.cwd ?? process.cwd();
+      const agentDir = kepcupIsolatedAgentDir();
+      const settingsManager = SettingsManager.inMemory({
+        steeringMode: 'all',
+        followUpMode: 'all',
+        // 图片契约由 kepcup 决定（D115 附件直注 / ToolResult.images 按模型能力
+        // 注入，字节原样给视觉模型）：关掉 pi 的二次 resize 归一——其「缩不到
+        // inline 尺寸下限即省略」的行为会把 kepcup 已判定可注入的图片丢掉。
+        images: { autoResize: false },
+        retry: retrySettingsFor(this.#deps),
+        // D93 压缩仍由 TaskContextCompactor（context 事件）承担（开关并存，
+        // Phase D 收口）；pi 内建 compaction 本阶段关闭，避免双重压缩。
+        compaction: { enabled: false },
+      });
+      const sessionId = modelSessionId(() => this.#deps.secrets.modelSessionKey(), {
+        provider: model.provider,
+        identity: spec.identity,
+        call: 'loop',
+      });
+      const entries = seedEntries(spec.messages.slice(0, -1), this.#wiring.acceptsImages.current);
+      const sessionManager = SessionManager.inMemory(
+        cwd,
+        sessionId !== undefined ? { id: sessionId } : undefined,
+        entries,
+      );
+      const extensions: InlineExtension[] = [
+        kepcupToolsExtension(this.#wiring),
+        kepcupMcpExtension(this.#wiring),
+        runGuardExtension(this.#wiring),
+        runContextExtension(this.#wiring),
+      ];
+      const loader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: extensions,
+      });
+      await loader.reload();
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir,
+        modelRuntime: runtime,
+        model,
+        thinkingLevel: 'off',
+        settingsManager,
+        sessionManager,
+        resourceLoader: loader,
+        // kepcup 工具面只有 kepcup 注册的工具（kepcup 与 pi 内建同名时以
+        // kepcup 为准——注册表后注册者覆盖）。
+        noTools: 'builtin',
+      });
+      // mode 缺省 'print' → ctx.hasUI = false：pi 内建扩展不弹 TUI 对话框。
+      await session.bindExtensions({});
+      this.#session = session;
+      this.#attach(session);
+      await this.#promptTrigger(session);
+    } catch (error) {
+      this.#failBootstrap(error);
+    } finally {
+      this.#bootstrapDone = true;
+    }
+  }
+
+  /** 引擎回调 / 事件桥接到 pi 会话（会话就绪后调用一次）。 */
+  #attach(session: AgentSession): void {
+    this.#session = session;
+    // 轮数上限：pi 扩展 BoundaryResult 只能 continue 不能 end（语义核实：
+    // agent-session.js _dispatchTurnEndBoundary），abort 会把 run 结算成
+    // cancelled——保持现行「maxTurns 到点 = 正常结束」语义，改为链式包装
+    // agent.finishTurn（AgentSession 已在上面装了 turn_end boundary 包装，
+    // 再包一层不改变其判定）。
+    const previousFinishTurn = session.agent.finishTurn;
+    const chainedFinishTurn = async (
+      turn: import('@earendil-works/pi-agent-core').AgentTurnContext,
+      signal: AbortSignal | undefined,
+    ): Promise<import('@earendil-works/pi-agent-core').AgentTurnDecision | undefined> => {
+      const decision = (await previousFinishTurn?.(turn, signal)) as
+        | import('@earendil-works/pi-agent-core').AgentTurnDecision
+        | undefined;
+      if (decision?.action === 'end') return decision;
+      this.#turns += 1;
+      if (this.#spec.limits.maxTurns > 0 && this.#turns >= this.#spec.limits.maxTurns) {
+        return { action: 'end' as const };
+      }
+      return decision;
+    };
+    session.agent.finishTurn = chainedFinishTurn;
+
+    // Agent 级订阅：pi 按注册顺序 await 监听器（agent.js processEvents）——
+    // runs.db 的同步写库在 loop 继续之前完成（屏障语义保留）。本监听器注册在
+    // AgentSession 的内部处理器之后，事件先经会话内部处理（扩展分发 / 持久化
+    // / 重试调度）再到达这里。
+    session.agent.subscribe(async (event) => {
+      if (event.type === 'agent_start') {
+        this.#runStarted = true;
+        // 廉价硬化：abort / fail 在 prompt 预检的异步窗口内到达时（当前预检
+        // 同步，防御未来变异步），已取消的 run 不得真的发出请求。
+        if (this.#aborted || this.#failure !== null) {
+          void session.abort().catch(() => {});
+        }
+        return;
+      }
+      if (event.type === 'message_start' && event.message.role === 'user' && this.#triggerMessage === null) {
+        // prompt() await 到整个 run 结束才返回，触发批消息在这里第一时间捕获
+        // （路由重启的图片重建需要它的引用）。
+        this.#triggerMessage = event.message as unknown as { role: string; content: unknown };
+      }
       if (event.type === 'message_end') {
-        const message = event.message as PiAgentMessage;
+        const message = event.message as PiAgentMessage & { usage?: UsageShape };
         if (message.role !== 'assistant') return;
-        // The synthetic error turn of a retry stopped by a model change is not
-        // this run's result: #tryRouteRestart drops it (restart) or settles
-        // with the route reason (fixed-route run).
+        // 路由已变更的那次失败尝试不是本 run 的结果（现行 pending()/stopped()
+        // 抑制口径）：路由监听在 auto_retry_start 处理，这里按「路由不再指向
+        // 当前模型」抑制 error 轮的 assistant 事件。
         if (
           message.stopReason === 'error' &&
-          (this.#restart?.pending() === true || this.#restart?.stopped() === true)
+          this.#tracksRoutes() &&
+          !this.#routeIsCurrentFn()
         ) {
           return;
         }
-        this.#recordUsage(message as PiAgentMessage & { usage?: UsageShape });
+        this.#recordUsage(message);
         this.emit({
           type: 'assistant',
           payload: {
@@ -738,6 +516,8 @@ class RunHandleImpl implements RunHandle {
         return;
       }
       if (event.type === 'tool_execution_start') {
+        // 嵌套调用（ctx.executeTool，callId `<parent>/<n>`）不进转录 / run_steps。
+        if ((event as { parentToolCallId?: string }).parentToolCallId !== undefined) return;
         this.emit({
           type: 'tool_call',
           payload: {
@@ -748,129 +528,67 @@ class RunHandleImpl implements RunHandle {
         });
       }
     });
-    agent.subscribe(async (event) => {
-      if (event.type === 'agent_end') {
-        // A model change stopped the retry: continue the same transcript on
-        // the new model instead of settling this attempt as failed.
-        if (this.#tryRouteRestart()) return;
-        // After this point a queued steer would never be consumed — steer()
-        // reports "not accepted" and the orchestrator buffers the batch.
-        this.#agentEnded = true;
-        this.#settle();
+
+    // 会话级订阅：终态结算 / 重试与路由监听 / 压缩与重试进度（run_steps）。
+    session.subscribe((event) => {
+      switch (event.type) {
+        case 'agent_settled':
+          this.#settle();
+          return;
+        case 'auto_retry_start':
+          this.#onAutoRetryStart(event);
+          return;
+        case 'auto_retry_end':
+          if (event.success === true && event.attempt > 0) {
+            this.emit({ type: 'progress', payload: { text: '已重新连接模型服务' } });
+          }
+          return;
+        // Phase D 脚手架：pi 内建 compaction 在 M1 被 settings 关闭（D93 压缩以
+        // context 处理器并存），这两条进度当前不可达；O6 的 overflow/length
+        // 压缩恢复随 Phase D 开启内建 compaction 后生效。
+        case 'compaction_start':
+          this.emit({ type: 'progress', payload: { text: '上下文压缩开始' } });
+          return;
+        case 'compaction_end':
+          this.emit({
+            type: 'progress',
+            payload: { text: event.aborted === true ? '上下文压缩中止' : '上下文已压缩' },
+          });
+          return;
+        default:
+          return;
       }
     });
   }
 
-  /**
-   * A retry stopped because the route changed: drop the synthetic error turn
-   * the aborted attempt appended, point the loop at the new model and continue
-   * the same transcript. The retry happens inside fetch, before the SDK sees a
-   * response, so nothing was streamed and no tool was executed for that
-   * attempt — continuing cannot duplicate visible output or replay effects.
-   */
-  #tryRouteRestart(): boolean {
-    if (this.#restart === undefined || this.#aborted || this.#failure !== null) return false;
-    if (!this.#restart.pending()) {
-      // A fixed-route caller (one that only supplied isRouteCurrent) must not
-      // follow the change; settle with a readable reason instead of the SDK's
-      // "Connection error." from the aborted attempt.
-      if (this.#restart.stopped()) this.#routeRestartFailure = 'fixed';
-      return false;
+  /** 触发批的最后一条经 session.prompt 进入（前 N-1 条由 session entries 预置）。 */
+  async #promptTrigger(session: AgentSession): Promise<void> {
+    const spec = this.#spec;
+    const last = spec.messages.at(-1);
+    if (last === undefined) {
+      // 空触发批：与现行 continue() 对空 messages 的行为一致——不发送请求，
+      // run 直接以空完成结算（防御路径，实际装配不会出现）。
+      this.#settle();
+      return;
     }
-    const messages = this.#agent.state.messages;
-    const last = messages.at(-1) as { role?: string; stopReason?: string } | undefined;
-    if (last?.role !== 'assistant' || last.stopReason !== 'error') return false;
-    const result = this.#restart.prepare();
-    if ('failure' in result) {
-      // The route moved to something this run cannot use (model removed, no
-      // provider instance, restart limit): fail with the real reason, not the
-      // aborted request's transport/SDK message.
-      this.#routeRestartFailure = result.failure;
-      return false;
-    }
-    const next = result.model;
-    this.#agent.state.messages = messages.slice(0, -1);
-    this.#agent.state.model = next;
-    this.#restart.switched?.();
-    this.emit({ type: 'route_switched', payload: { provider: next.provider, model: next.id } });
-    this.emit({
-      type: 'progress',
-      payload: {
-        text: result.switched
-          ? `模型已切换（${modelDisplayName(next)}），正在用新模型重试`
-          : '模型设置已更新，正在重试',
-      },
-    });
-    // agent_end listeners run before pi releases the active run; waitForIdle
-    // resolves right after that, then the same agent can continue.
-    void this.#agent.waitForIdle().then(() => {
-      if (this.#aborted || this.#failure !== null) {
-        this.#settle();
-        return;
-      }
-      return this.#agent.continue().catch((error: unknown) => {
-        // continue() only rejects when the transcript cannot be resumed;
-        // settle instead of leaving the run hanging with no agent_end.
-        this.#failure = {
-          code: 'PROVIDER_UNAVAILABLE',
-          message: error instanceof Error ? error.message : String(error),
-        };
-        this.#settle();
-      });
-    });
-    return true;
+    const built = buildUserMessageContent(last.content, last.images, this.#wiring.acceptsImages.current);
+    const { text, images } = splitUserMessageContent(built);
+    // expandPromptTemplates: false——触发文本不是命令（现行不展开）；source:
+    // 'extension' 避免交互输入钩子。
+    // 会话就绪前缓冲的 steer 在这里补交（缓冲语义）：pi 的 runLoop 起点即取
+    // steering 队列（agent-loop.js:91），排在 prompt 之前会把它们并入第一个
+    // 请求（实测：首轮请求体已携带 steer 文本）。
+    const pending = [...this.#pendingSteers];
+    this.#pendingSteers.length = 0;
+    for (const steer of pending) this.#steerSession(steer.text, steer.images);
+    await session.prompt(text, {
+      expandPromptTemplates: false,
+      ...(images !== undefined ? { images } : {}),
+      source: 'extension',
+    } as never);
   }
 
-  /** Called by skip_reply while a tool executes. */
-  markTerminated(reason?: string): void {
-    this.#terminatedReason = reason ?? 'skip_reply';
-  }
-
-  steer(text: string, opts?: { images?: Array<{ mimeType: string; base64: string }>; attachments?: SteerAttachment[] }): boolean {
-    if (this.#agentEnded) return false;
-    this.emit({
-      type: 'steer',
-      payload: {
-        text,
-        ...(opts?.attachments !== undefined && opts.attachments.length > 0
-          ? { attachments: opts.attachments }
-          : {}),
-      },
-    });
-    // A new instruction may legitimately ask for a retry.
-    this.#onSteer?.();
-    // 注入直带的图片（D115 附件直注）：与触发批同一判定——支持视觉的模型转
-    // image 内容块，不支持的丢弃字节、追加提示文本（buildUserMessageContent）。
-    const content = buildUserMessageContent(text, opts?.images, this.#acceptsImages);
-    this.#agent.steer({
-      role: 'user',
-      content,
-      timestamp: Date.now(),
-    });
-    return true;
-  }
-
-  /** 路由重启换模型后由 startRun 闭包同步（图像输入判定跟随当前模型）。 */
-  updateAcceptsImages(value: boolean): void {
-    this.#acceptsImages = value;
-  }
-
-  /** D93: abort with a structured failure instead of a plain cancellation. */
-  fail(error: { code: string; message: string }): void {
-    if (this.#failure !== null || this.#aborted) return;
-    this.#failure = error;
-    this.#agent.abort();
-  }
-
-  abort(_reason: string): void {
-    if (this.#aborted) return;
-    this.#aborted = true;
-    this.#agent.abort();
-  }
-
-  tokensSoFar(): number {
-    return this.#usage.reduce((sum, usage) => sum + usage.input + usage.output, 0);
-  }
+  // ---- events ------------------------------------------------------------
 
   onEvent(listener: (e: EngineEvent) => void): () => void {
     this.#listeners.add(listener);
@@ -883,9 +601,20 @@ class RunHandleImpl implements RunHandle {
     for (const listener of [...this.#listeners]) listener(event);
   }
 
-  #recordUsage(message: PiAgentMessage & { usage?: UsageShape }): void {
+  #recordUsage(
+    message: PiAgentMessage & { usage?: UsageShape; stopReason?: unknown },
+  ): void {
     const usage = message.usage;
     if (!usage) return;
+    // 首 token 前失败的 attempt（agent 级重试）带全零 usage 的错误消息——旧管线
+    // 此时根本没有消息；0 值行是噪声，不记账。流中断的部分用量（>0）照记。
+    if (
+      message.stopReason === 'error' &&
+      (usage.input ?? 0) === 0 &&
+      (usage.output ?? 0) === 0
+    ) {
+      return;
+    }
     // Carry the model that actually produced these tokens: a run can switch
     // models mid-way (route restart), and billing must follow the real one.
     const source = message as { provider?: unknown; model?: unknown };
@@ -902,11 +631,321 @@ class RunHandleImpl implements RunHandle {
     });
   }
 
+  // ---- steering / abort / fail -------------------------------------------
+
+  /** Called by skip_reply while a tool executes. */
+  markTerminated(reason?: string): void {
+    this.#terminatedReason = reason ?? 'skip_reply';
+  }
+
+  steer(
+    text: string,
+    opts?: { images?: Array<{ mimeType: string; base64: string }>; attachments?: SteerAttachment[] },
+  ): boolean {
+    if (this.#agentEnded) return false;
+    this.emit({
+      type: 'steer',
+      payload: {
+        text,
+        ...(opts?.attachments !== undefined && opts.attachments.length > 0
+          ? { attachments: opts.attachments }
+          : {}),
+      },
+    });
+    // A new instruction may legitimately ask for a retry.
+    this.#wiring.onSteerReset();
+    if (this.#session === null) {
+      this.#pendingSteers.push({ text, ...(opts?.images ? { images: opts.images } : {}) });
+      return true;
+    }
+    this.#steerSession(text, opts?.images);
+    return true;
+  }
+
+  #steerSession(text: string, images?: Array<{ mimeType: string; base64: string }>): void {
+    const session = this.#session;
+    if (session === null) {
+      this.#pendingSteers.push({ text, ...(images ? { images } : {}) });
+      return;
+    }
+    // 注入直带的图片（D115 附件直注）：与触发批同一判定——支持视觉的模型转
+    // image 内容块，不支持的丢弃字节、追加提示文本（buildUserMessageContent）。
+    const accepts = this.#wiring.acceptsImages.current;
+    if (accepts && images !== undefined && images.length > 0) {
+      const { text: steerText, images: imageBlocks } = splitUserMessageContent(
+        buildUserMessageContent(text, images, true),
+      );
+      void session.steer(steerText, imageBlocks).catch(() => {});
+      return;
+    }
+    const { text: noteText } = splitUserMessageContent(buildUserMessageContent(text, images, false));
+    void session.steer(noteText).catch(() => {});
+  }
+
+  /** D93: abort with a structured failure instead of a plain cancellation. */
+  fail(error: { code: string; message: string }): void {
+    if (this.#failure !== null || this.#aborted) return;
+    this.#failure = error;
+    if (this.#session !== null) {
+      void this.#session.abort().catch(() => {});
+    } else {
+      this.#settle();
+    }
+  }
+
+  #failBootstrap(error: unknown): void {
+    if (this.#settled) return;
+    const mapped =
+      error instanceof AppError
+        ? { code: error.code, message: error.message }
+        : mapProviderError(error);
+    this.#failure = mapped;
+    if (this.#session !== null) {
+      void this.#session.abort().catch(() => {});
+      // 引导失败（prompt 预检 / before_agent_start 阶段 throw）：run 不会启动，
+      // abort 不会产生 agent_settled——直接结算（settle 幂等）。
+      this.#settle();
+    } else {
+      this.#settle();
+    }
+  }
+
+  abort(_reason: string): void {
+    if (this.#aborted) return;
+    this.#aborted = true;
+    if (this.#session === null) {
+      // 会话尚未建立：bootstrap 继续把 run 启动起来（结算时标 cancelled）；
+      // bootstrap 已死（无 run 可启动）则直接结算。
+      if (this.#bootstrapDone) this.#settle();
+      return;
+    }
+    if (!this.#runStarted) {
+      // 优雅取消（旧管线等价语义）：请求尚未发出（agent_start 前）——run 照常
+      // 启动并完成当前在飞的一轮，结果作废（settle 标 cancelled）；slot 的释放
+      // 跟随执行体 unwind / reaper，而不是 abort 时刻（tasks.test 契约：
+      // 「run 行被删的执行体可能永不返回，slot 由 reaper 驱逐」）。
+      // pi 的 agent_start 竞态检查在 _agentRunAbortRequested 置位时会中止 run
+      // ——这里刻意不置位（不调 session.abort()），保持一轮照常执行。
+      return;
+    }
+    // run 进行中：打断在飞请求，agent_settled(aborted) 结算。
+    void this.#session.abort().catch(() => {});
+  }
+
+  tokensSoFar(): number {
+    return this.#usage.reduce((sum, usage) => sum + usage.input + usage.output, 0);
+  }
+
+  // ---- soft budget (D93 §5.1) ---------------------------------------------
+
+  #checkSoftBudget(): void {
+    const budget = this.#spec.taskLoop?.tokenSoftBudget ?? 0;
+    if (budget <= 0 || this.#spec.identity.loopType !== 'task') return;
+    const used = this.tokensSoFar();
+    const steerBudget = (text: string): void => {
+      // 旧 finishTurn → handleRef.steer：steer 事件进 run_steps + LoopGuard reset
+      // （新指令可能确实要求重试）+ 排队注入。
+      this.emit({ type: 'steer', payload: { text } });
+      this.#wiring.onSteerReset();
+      this.#steerSession(text);
+    };
+    if (used >= budget && !this.#softBudgetReached) {
+      this.#softBudgetReached = true;
+      steerBudget(
+        'token 软预算已到上限：请立即收敛，停止新增探索，在下一轮给出最终结果（写清已完成、未完成与验证结果）。',
+      );
+    } else if (used >= budget * 0.8 && !this.#softBudgetWarned && !this.#softBudgetReached) {
+      this.#softBudgetWarned = true;
+      steerBudget(
+        'token 预算接近上限：先收敛，把剩余步骤与未完成项写进结果，避免继续扩大范围。',
+      );
+    }
+  }
+
+  // ---- retry / route listen (O6, todo §12.3) --------------------------------
+
+  #tracksRoutes(): boolean {
+    return this.#spec.currentModelRef !== undefined || this.#spec.isRouteCurrent !== undefined;
+  }
+
+  #onAutoRetryStart(event: {
+    attempt: number;
+    maxAttempts: number;
+    delayMs: number;
+    errorMessage: string;
+  }): void {
+    // P2-2：provider 上一响应显式声明不应重试（x-should-retry: false，经
+    // after_provider_response 记录）——与 quota 守卫同型地延迟 abortRetry。
+    // 标记只对紧随的一次判定生效，先读后清，陈旧标记不误杀后续合法重试。
+    const noRetryHint = this.#wiring.noRetryHint.current;
+    this.#wiring.noRetryHint.current = false;
+    if (noRetryHint) {
+      this.#deps.logger.warn(
+        { runId: this.#spec.identity.runId, attempt: event.attempt, reason: 'x_should_retry_false' },
+        'provider declared the response not retryable; not retrying',
+      );
+      this.#deferredAbortRetry();
+      return;
+    }
+    // 额度 fail-fast：kepcup 同源 quota 正则（Zhipu 1310/1113 + insufficient_quota
+    // 等）。pi 的 non-retryable pattern 不认识 1310/1113（O6 实测重试满预算才
+    // 失败）——命中即延迟 abortRetry（同步调用是 no-op：emit 先于
+    // _retryAbortController 创建，spike t9 实测）。
+    if (isQuotaExhaustedBody(event.errorMessage)) {
+      this.#deps.logger.warn(
+        {
+          runId: this.#spec.identity.runId,
+          attempt: event.attempt,
+          reason: 'quota_exhausted',
+        },
+        'model request quota exhausted; not retrying',
+      );
+      this.#deferredAbortRetry();
+      return;
+    }
+    // 逐 attempt 落日志（旧 fetch 级重试的 'model request network error' 行的
+    // 粒度接续；O6 允许差异：attempt 内部的传输层细节只剩 errorMessage）。
+    this.#deps.logger.warn(
+      {
+        runId: this.#spec.identity.runId,
+        provider: this.#wiring.currentModel.current?.provider,
+        model: this.#wiring.currentModel.current?.id,
+        attempt: event.attempt,
+        maxAttempts: event.maxAttempts,
+        delayMs: event.delayMs,
+        willRetry: true,
+        errorMessage: event.errorMessage,
+      },
+      'model request retry scheduled (agent-level)',
+    );
+    // 进度（现行 retryProgressText 从事件字段拼回）。
+    this.emit({
+      type: 'progress',
+      payload: { text: retryProgressText(retryNoticeFromEvent(event)) },
+    });
+    if (!this.#tracksRoutes()) return;
+    if (this.#routeIsCurrentFn()) return;
+    if (this.#spec.currentModelRef === undefined) {
+      // fixed-route caller：不跟随变更，停止重试并以可读原因结算。
+      this.#routeRestartFailure = 'fixed';
+      this.#deferredAbortRetry();
+      return;
+    }
+    void this.#prepareRouteRestart();
+  }
+
+  /** setTimeout(…,0) 延迟 abortRetry：auto_retry_start 处理器内同步调用是
+   * no-op 的竞态（O6 spike t9 实测），必须延迟到退避 sleep 开始之后。 */
+  #deferredAbortRetry(): void {
+    const session = this.#session;
+    if (session === null) return;
+    setTimeout(() => {
+      session.abortRetry();
+    }, 0);
+  }
+
+  /** 路由变更跟随：重建注册表 + setModel，超限 / 不可用 → 延迟 abortRetry。 */
+  async #prepareRouteRestart(): Promise<void> {
+    const spec = this.#spec;
+    const session = this.#session;
+    if (session === null) return;
+    if (this.#routeRestarts >= MAX_ROUTE_RESTARTS) {
+      this.#deps.logger.warn(
+        { runId: spec.identity.runId, restarts: this.#routeRestarts },
+        'model route restart limit reached; not restarting the run',
+      );
+      this.#routeRestartFailure = 'limit';
+      this.#deferredAbortRetry();
+      return;
+    }
+    const ref = spec.currentModelRef?.();
+    if (ref === null || ref === undefined || ref.length === 0) {
+      this.#deps.logger.warn(
+        { runId: spec.identity.runId },
+        'model route changed to no model; not restarting the run',
+      );
+      this.#routeRestartFailure = 'unusable';
+      this.#deferredAbortRetry();
+      return;
+    }
+    try {
+      // Settings may have changed (a new provider instance / key), so the
+      // registry is rebuilt rather than reusing the run-start snapshot.
+      const nextRuntime = await buildModelRuntime({
+        settings: this.#deps.settings.get(),
+        secrets: this.#deps.secrets,
+        logger: this.#deps.logger,
+      });
+      const next = resolveRuntimeModel(nextRuntime, ref);
+      const previous = this.#wiring.currentModel.current;
+      const switched = previous === null || modelKey(next) !== modelKey(previous);
+      this.#routeRestarts += 1;
+      this.#wiring.currentModel.current = next;
+      this.#wiring.acceptsImages.current = modelAcceptsImages(next);
+      // Run-scoped state shaped for the previous model / transcript:
+      // - the compactor's window and cached summary belong to the old model;
+      // - image blocks in the trigger message depend on the model's input
+      //   capability — rebuild them for the model now in use.
+      // （计划消息按请求从 run 内存重建，换模型后无需重置。）
+      this.#wiring.compactor.current = null;
+      this.#rebuildTriggerImages();
+      this.emit({
+        type: 'route_switched',
+        payload: { provider: next.provider, model: next.id },
+      });
+      this.emit({
+        type: 'progress',
+        payload: {
+          text: switched
+            ? `模型已切换（${modelDisplayName(next)}），正在用新模型重试`
+            : '模型设置已更新，正在重试',
+        },
+      });
+      // 重试续跑时才读 agent.state.model（spike t1 实测）：退避中 setModel 生效。
+      await session.setModel(next);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { runId: spec.identity.runId, model: ref, err: error },
+        'model route changed to an unusable model; not restarting the run',
+      );
+      this.#routeRestartFailure = 'unusable';
+      this.#deferredAbortRetry();
+    }
+  }
+
+  /** 路由重启后按新模型能力重建触发批图片（旧模型丢弃的字节重新注入）。 */
+  #rebuildTriggerImages(): void {
+    const trigger = this.#triggerMessage;
+    const last = this.#spec.messages.at(-1);
+    if (trigger === null || last === undefined || last.images === undefined) return;
+    trigger.content = buildUserMessageContent(
+      last.content,
+      last.images,
+      this.#wiring.acceptsImages.current,
+    );
+  }
+
+  // ---- settle ---------------------------------------------------------------
+
   #settle(): void {
-    if (this.#resolved) return;
-    this.#resolved = true;
+    if (this.#settled) return;
+    this.#settled = true;
     // No further loop will consume steering once this attempt settles.
     this.#agentEnded = true;
+
+    const session = this.#session;
+    const dispose = (): void => {
+      if (session !== null) {
+        // 终态结算后释放会话（每 run 一会话；事件已全部经屏障处理完）。
+        setTimeout(() => {
+          try {
+            session.dispose();
+          } catch {
+            // dispose 竞态不影响结算。
+          }
+        }, 0);
+      }
+    };
 
     if (this.#failure !== null) {
       this.#resolveDone({
@@ -916,6 +955,7 @@ class RunHandleImpl implements RunHandle {
         usage: this.#usage,
         error: this.#failure,
       });
+      dispose();
       return;
     }
 
@@ -926,6 +966,7 @@ class RunHandleImpl implements RunHandle {
         skipReply: false,
         usage: this.#usage,
       });
+      dispose();
       return;
     }
 
@@ -945,11 +986,12 @@ class RunHandleImpl implements RunHandle {
                 : '模型设置已变更，但没能切换到新模型；请检查模型设置后重试',
         },
       });
+      dispose();
       return;
     }
 
     const assistants = (
-      this.#agent.state.messages as Array<{
+      (session?.agent.state.messages ?? []) as Array<{
         role: string;
         stopReason?: string;
         errorMessage?: string;
@@ -971,12 +1013,13 @@ class RunHandleImpl implements RunHandle {
           message: '模型中止了本次生成，任务没有完成',
         },
       });
+      dispose();
       return;
     }
 
-    if (last?.stopReason === 'error' || this.#agent.state.errorMessage) {
+    if (last?.stopReason === 'error' || session?.agent.state.errorMessage) {
       const mapped = mapProviderError(
-        new Error(last?.errorMessage ?? this.#agent.state.errorMessage ?? 'unknown model error'),
+        new Error(last?.errorMessage ?? session?.agent.state.errorMessage ?? 'unknown model error'),
       );
       this.#resolveDone({
         status: 'failed',
@@ -985,6 +1028,7 @@ class RunHandleImpl implements RunHandle {
         usage: this.#usage,
         error: { code: mapped.code, message: mapped.message },
       });
+      dispose();
       return;
     }
 
@@ -1009,6 +1053,7 @@ class RunHandleImpl implements RunHandle {
             message: '模型输出达到上限被截断，任务没有完成；请缩小范围或重试',
           },
         });
+        dispose();
         return;
       }
       this.#resolveDone({
@@ -1021,6 +1066,7 @@ class RunHandleImpl implements RunHandle {
           message: `模型以非正常状态结束（${last.stopReason ?? 'unknown'}），任务没有完成`,
         },
       });
+      dispose();
       return;
     }
 
@@ -1030,7 +1076,12 @@ class RunHandleImpl implements RunHandle {
       skipReply: terminated,
       usage: this.#usage,
     });
+    dispose();
   }
+}
+
+function modelAcceptsImages(model: { input?: unknown }): boolean {
+  return ((model.input as readonly string[] | undefined)?.includes('image') === true);
 }
 
 function textOf(content: unknown): string {
@@ -1060,15 +1111,7 @@ function thinkingOf(content: unknown): string {
 }
 
 function toUsage(usage: unknown, model?: { provider: string; id: string }): EngineUsage | null {
-  const u = usage as
-    | {
-        input?: number;
-        output?: number;
-        cacheRead?: number;
-        cacheWrite?: number;
-        cost?: { total?: number };
-      }
-    | undefined;
+  const u = usage as UsageShape | undefined;
   if (!u) return null;
   return {
     input: u.input ?? 0,
@@ -1104,7 +1147,7 @@ export function buildUserMessageContent(
   text: string,
   images: Array<{ mimeType: string; base64: string }> | undefined,
   acceptsImages: boolean,
-) {
+): string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> {
   if (images === undefined || images.length === 0) return text;
   return [
     ...(text.length > 0 ? [{ type: 'text' as const, text }] : []),
@@ -1122,3 +1165,67 @@ export function buildUserMessageContent(
         ]),
   ];
 }
+
+/**
+ * buildUserMessageContent 的产出 → `session.prompt/steer` 的 (text, images) 形态。
+ * P2-1：pi 在 text + images 上无条件构造 `[{type:'text',text}, ...images]`——
+ * 「text 空且图片会注入」的纯附件消息必须占位一行中性文本，否则空字符串成为
+ * 空 text block（部分厂商对空 text block 直接 400；buildUserMessageContent 的
+ * 「空文本不产生空 text block」契约由调用点在此接续）。
+ */
+function splitUserMessageContent(
+  built: ReturnType<typeof buildUserMessageContent>,
+): { text: string; images?: ImageContent[] } {
+  if (typeof built === 'string') return { text: built };
+  const text = built
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n\n');
+  const images = built
+    .filter((block) => block.type === 'image')
+    .map((block) => ({ type: 'image' as const, data: block.data, mimeType: block.mimeType }));
+  if (images.length === 0) return { text };
+  return {
+    text: text.length > 0 ? text : '（见下方图片附件）',
+    images,
+  };
+}
+
+/** 触发批前 N-1 条 → SessionManager.inMemory 的预置 entries（链式 parent）。 */
+type SeedEntry = {
+  type: 'message';
+  id: string;
+  parentId: string | null;
+  timestamp: string;
+  message: {
+    role: 'user';
+    content:
+      | string
+      | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>;
+    timestamp: number;
+  };
+};
+
+function seedEntries(messages: EngineMessage[], acceptsImages: boolean): SeedEntry[] {
+  const entries: SeedEntry[] = [];
+  let parentId: string | null = null;
+  messages.forEach((message, index) => {
+    const id = `kepcup-seed-${index}`;
+    entries.push({
+      type: 'message',
+      id,
+      parentId,
+      timestamp: new Date(message.timestamp).toISOString(),
+      message: {
+        role: 'user',
+        content: buildUserMessageContent(message.content, message.images, acceptsImages),
+        timestamp: message.timestamp,
+      },
+    });
+    parentId = id;
+  });
+  return entries;
+}
+
+/** 任务简报锚定（compaction 保留承诺依赖 spec.messages[0]）——wiring 承载。 */
+export type { KepcupRunWiring };

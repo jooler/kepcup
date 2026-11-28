@@ -18,6 +18,7 @@ import {
   type Models,
   type ProviderStreams,
 } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 /** Any registered model, regardless of its wire API. */
 export type AnyModel = Model<Api>;
@@ -297,19 +298,12 @@ export function providerCompatBaseUrl(settings: Settings, providerId: string): s
 
 export class ModelResolutionError extends AppError {}
 
-/**
- * Builds a pi-ai Models collection from the app settings and the encrypted
- * secrets table. Built-in providers resolve keys through a credential store
- * that decrypts on every request; 供应商实例里声明了 `chat` 能力的模型注册为
- * OpenAI 兼容端点（专有模型——向量/重排/…——不进对话注册表，由 media 网关
- * 按 capabilityModels 路由）。
- */
-export function buildModelRegistry(deps: {
-  settings: Settings;
+/** kepcup CredentialStore（加密 secrets 的按请求轮换读）——两条模型桥共用。 */
+function buildCredentialStore(deps: {
   secrets: SecretsService;
   logger: CoreLogger;
-}): Models {
-  const credentialStore: CredentialStore = {
+}): CredentialStore {
+  return {
     async read(providerId: string): Promise<Credential | undefined> {
       const entries = readProviderEntries(deps.secrets, providerId);
       if (providerKeysAllDisabled(entries)) {
@@ -336,6 +330,21 @@ export function buildModelRegistry(deps: {
       throw new AppError('INTERNAL', 'Credential writes go through the secrets service');
     },
   };
+}
+
+/**
+ * Builds a pi-ai Models collection from the app settings and the encrypted
+ * secrets table. Built-in providers resolve keys through a credential store
+ * that decrypts on every request; 供应商实例里声明了 `chat` 能力的模型注册为
+ * OpenAI 兼容端点（专有模型——向量/重排/…——不进对话注册表，由 media 网关
+ * 按 capabilityModels 路由）。
+ */
+export function buildModelRegistry(deps: {
+  settings: Settings;
+  secrets: SecretsService;
+  logger: CoreLogger;
+}): Models {
+  const credentialStore = buildCredentialStore(deps);
 
   const models = createModels({ credentials: credentialStore });
   for (const provider of builtinProviders()) {
@@ -390,6 +399,67 @@ export function buildModelRegistry(deps: {
   }
 
   return models;
+}
+
+/**
+ * D145 A1 模型桥（SDK 会话用）：pi-coding-agent `ModelRuntime`，kepcup
+ * `CredentialStore` 原样复用（按请求解密轮换 Key）。`modelsPath: null` +
+ * `refreshOnCreate: false` 关掉全部文件与网络面（已核实 ModelConfig.load /
+ * FileModelsStore 在该形态下不落盘、不读 models.json）；内置厂商目录来自
+ * pi 包内建数据（无网络刷新），供应商实例经 `registerProvider` 合成——
+ * 实例的 Key 不写进 config，仍由 credentialStore 按请求轮换读出。
+ */
+export async function buildModelRuntime(deps: {
+  settings: Settings;
+  secrets: SecretsService;
+  logger: CoreLogger;
+}): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create({
+    credentials: buildCredentialStore(deps),
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  for (const instance of deps.settings.modelProviders) {
+    // pi 内置目录实例：runtime 已带同名 provider（内建目录），不覆盖。
+    if (instance.builtinCatalog) continue;
+    if (!instance.enabled) continue;
+    const chatModels = instance.models.filter((m) => m.capabilities.includes('chat'));
+    if (chatModels.length === 0) continue;
+    runtime.registerProvider(instance.id, {
+      name: instance.name,
+      baseUrl: instance.baseUrl ?? '',
+      api: instance.api,
+      // 占位 Key（与现行 createProvider 的 `key ?? 'unused'` 同款）：SDK 的
+      // prompt 预检要求 provider configured；真实 Key 不写进 config——有存储
+      // 凭据时 resolve 走 credentialStore 的按请求轮换 Key，无凭据时才用它
+      // 占位（mock 端点不校验，与旧行为一致）。
+      apiKey: 'unused',
+      models: chatModels.map((m) => ({
+        id: m.id,
+        name: m.name ?? m.id,
+        reasoning: false,
+        // P11: models declaring "image" receive browser screenshots.
+        input: m.input ?? ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: m.contextWindow,
+        maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
+        // 兼容收敛（与 buildModelRegistry 同口径）：developer 角色与 store
+        // 字段对严格校验端点会整单 400，一律不发。
+        compat: { supportsDeveloperRole: false, supportsStore: false },
+      })),
+    });
+  }
+  return runtime;
+}
+
+/** Resolves a "provider/modelId" reference against a ModelRuntime registry. */
+export function resolveRuntimeModel(runtime: ModelRuntime, ref: string): AnyModel {
+  const { provider, modelId } = parseModelRef(ref);
+  const model = runtime.getModel(provider, modelId);
+  if (!model) {
+    throw new AppError('NOT_FOUND', `Unknown model "${ref}"`);
+  }
+  return model as AnyModel;
 }
 
 /** Splits a "provider/modelId" reference. */

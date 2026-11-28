@@ -25,6 +25,7 @@ function secrets(): SecretsService {
     names: () => ['provider:one', 'provider:two'],
     setValue: () => {},
     removeValue: () => {},
+    registerRedactValue: () => {},
     redact: (text: string) => text,
     modelSessionKey: () => Buffer.alloc(32, 1),
   } as unknown as SecretsService;
