@@ -170,12 +170,57 @@ export const pluginFieldSchema = z.strictObject({
   description: z.string().max(2000).default(''),
   required: z.boolean().default(false),
   sensitive: z.boolean().default(false),
+  /** 非敏感字符串的掩码展示（Token / Key 类 config 字段）：回显「`-` 及其之前 + 6 个 `*`
+   *  + 末 4 位」，眼睛按钮切换明文；`sensitive: true` 时忽略（密码框永不回显值）。
+   *  仅 `type: 'string'` 且 `multiple: false` 有效（其余组合 schema 直接拒绝）。 */
+  masked: z.boolean().default(false),
+  /** 命令环境注入（v1 仅 `config.fields` 语义有效）：声明后该字段的值在 Bot 任务命令
+   *  里以同名环境变量出现——非敏感取 config_json，`sensitive: true` 从 secrets 解密；
+   *  值同时登记进 secrets redact 名单（模型上下文只有 `$VAR` 字面量，回显被打码）。
+   *  instanceFields（多实例同名冲突）与 MCPB user_config（自带 `secret:env:{key}` 占位）
+   *  不注入。保留名（PATH / NODE_OPTIONS / LD_* 等，见 isReservedPluginEnvName）在
+   *  schema 层即拒绝——env 是插件值进入命令环境的通道，不得抢占宿主 / 解释器变量。 */
+  env: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).optional(),
   multiple: z.boolean().default(false),
   default: pluginFieldValueSchema.optional(),
   min: z.number().optional(),
   max: z.number().optional(),
+}).superRefine((field, ctx) => {
+  if (field.env !== undefined && isReservedPluginEnvName(field.env)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['env'],
+      message: `env "${field.env}" is a reserved variable name`,
+    });
+  }
+  if (field.masked && (field.type !== 'string' || field.multiple)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['masked'],
+      message: 'masked requires type "string" and multiple: false',
+    });
+  }
 });
 export type PluginField = z.infer<typeof pluginFieldSchema>;
+
+/** 插件 `env` 的保留名黑名单：插件值不得抢占宿主 / 解释器 / 代理 / 云凭据变量——
+ *  否则第三方清单可借 `NODE_OPTIONS` / `BASH_ENV` / `LD_PRELOAD` 之类在免沙箱命令
+ *  （exempt / bypass）里执行任意代码（提权）。schema 层拒绝 + registry / exempt
+ *  双层过滤（defense in depth）。 */
+const PLUGIN_ENV_RESERVED_EXACT = new Set([
+  'PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'TZ', 'LANG',
+  'NODE_OPTIONS', 'BASH_ENV', 'ENV', 'CD_PATH', 'PERL5OPT', 'RUBYOPT', 'PYTHONSTARTUP',
+  'PYTHONPATH', 'PYTHONHOME', 'PIP_CACHE_DIR', 'XDG_CACHE_HOME', 'CARGO_HOME', 'UV_CACHE_DIR',
+  'PYTHONPYCACHEPREFIX', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'NPM_CONFIG_CACHE',
+]);
+
+const PLUGIN_ENV_RESERVED_PREFIXES = ['LC_', 'LD_', 'DYLD_', 'GIT_', 'NPM_CONFIG_', 'PIP_', 'AWS_'];
+
+export function isReservedPluginEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (PLUGIN_ENV_RESERVED_EXACT.has(upper)) return true;
+  return PLUGIN_ENV_RESERVED_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 /**
  * Safe projection of a declared field for `PluginSummary` / inspect output: the shape
@@ -189,6 +234,8 @@ export const pluginFieldSummarySchema = z.strictObject({
   required: z.boolean(),
   description: z.string().optional(),
   sensitive: z.boolean().optional(),
+  masked: z.boolean().optional(),
+  env: z.string().optional(),
   multiple: z.boolean().optional(),
   /** number 字段的表单预约束（D105 P4）：数值本身无文案面，随安全投影携带。 */
   min: z.number().optional(),
@@ -204,6 +251,8 @@ export function pluginFieldSummaryOf(field: PluginField): PluginFieldSummary {
     required: field.required,
     ...(field.description !== '' ? { description: field.description } : {}),
     ...(field.sensitive ? { sensitive: true } : {}),
+    ...(field.masked ? { masked: true } : {}),
+    ...(field.env !== undefined ? { env: field.env } : {}),
     ...(field.multiple ? { multiple: true } : {}),
     ...(field.min !== undefined ? { min: field.min } : {}),
     ...(field.max !== undefined ? { max: field.max } : {}),

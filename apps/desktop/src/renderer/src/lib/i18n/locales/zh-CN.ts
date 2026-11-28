@@ -2001,8 +2001,11 @@ export const zhCN = {
   'plugins.menu.settings': '设置…',
   'plugins.manage': '管理',
   'plugins.config.heading': '插件设置',
+  'plugins.config.empty': '该插件没有可配置项。',
   'plugins.config.saved': '插件设置已保存',
   'plugins.fieldForm.stored': '已保存，留空保持不变',
+  'plugins.fieldForm.reveal': '显示内容',
+  'plugins.fieldForm.hide': '隐藏内容',
   'plugins.installHint.title': '「{name}」已安装',
   'plugins.installHint.body':
     '插件的能力不会自动生效。需要在 Bot 详情或项目组设置的「插件」里启用它，对应的 Bot 才能使用。',

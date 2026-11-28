@@ -189,6 +189,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
       description: '',
       required: true,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
     {
@@ -198,6 +199,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
       description: '不填则使用邮箱地址',
       required: false,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
     {
@@ -207,6 +209,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
       description: '在邮箱服务商设置里生成的授权码，不是网页登录密码',
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     },
   ];
@@ -219,6 +222,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '例如 imap.example.com',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
       {
@@ -228,6 +232,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '通常是 993',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
       {
@@ -237,6 +242,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '填 ssl 或 starttls，通常 ssl',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
       {
@@ -246,6 +252,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '例如 smtp.example.com',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
       {
@@ -255,6 +262,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '通常是 465',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
       {
@@ -264,6 +272,7 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
         description: '填 ssl 或 starttls，通常 ssl',
         required: true,
         sensitive: false,
+        masked: false,
         multiple: false,
       },
     );
@@ -290,6 +299,7 @@ function imInstanceFields(manifest: PluginManifest): PluginField[] {
       description: '由 IM 服务商颁发的 Bot 访问凭据',
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     });
   }
@@ -320,6 +330,7 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
       description: '选填，默认使用插件名',
       required: false,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
   ];
@@ -332,6 +343,7 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
       required: true,
       // A URL can itself be the credential (vendor plugins set `urlSensitive`).
       sensitive: contribution?.urlSensitive === true,
+      masked: false,
       multiple: false,
     });
   }
@@ -347,6 +359,7 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
           : `${header.name} 请求头的值，按服务商要求整值粘贴（要 Bearer 前缀就连前缀一起写，如 Bearer <token>）`,
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     });
   }

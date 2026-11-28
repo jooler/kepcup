@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { PluginFieldSummary } from '@kepcup/shared';
+  import { Eye, EyeOff } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Input } from '$lib/components/ui/input';
@@ -12,6 +13,8 @@
    * 复用处——安装同意卡的 MCPB user_config、插件卡的实例表单、插件卡「设置」表单。
    * `idScope` 生成表单控件的 id / testid 前缀（同一页面多组字段时不冲突）。
    * directory / file 字段在桌面端点附系统路径选择按钮（值仍是路径字符串，手填也可）。
+   * `masked` 字段（Token / Key 类）：隐藏态只读展示「`-` 及其之前 + 6 个 `*` + 末 4 位」，
+   * 输入框后方眼睛按钮切换明文（明文态可编辑；值本身存 config，可随时保存）。
    */
 
   let {
@@ -36,8 +39,34 @@
       window.kepcup?.platform?.selectFile !== undefined,
   );
 
+  /** 掩码段：固定 6 个 `*`（隐藏中间内容，不泄露长度）。 */
+  const MASK = '******';
+  /** 每个掩码字段是否处于明文态（key → revealed）。 */
+  let revealed = $state<Record<string, boolean>>({});
+
+  function stringValue(key: string): string {
+    return (values[key] as string | undefined) ?? '';
+  }
+
   function setValue(key: string, value: unknown): void {
     values = { ...values, [key]: value };
+  }
+
+  function toggleReveal(key: string): void {
+    revealed = { ...revealed, [key]: !revealed[key] };
+  }
+
+  /**
+   * 掩码规则（`masked` 字段）：首个 `-` 及其之前的内容原样显示，末 4 位显示，
+   * 中间固定替换为 6 个 `*`（如 `eu-ab12******wx9z`）；无 `-` 时取前 4 位做前缀，
+   * 内容过短（前缀 + 末 4 位已覆盖全串）时整体只显示 6 个 `*`。
+   */
+  function maskSecret(value: string): string {
+    if (value.length <= 8) return MASK;
+    const dash = value.indexOf('-');
+    const prefix = dash >= 0 ? value.slice(0, dash + 1) : value.slice(0, 4);
+    if (value.length - prefix.length - 4 <= 0) return MASK;
+    return `${prefix}${MASK}${value.slice(-4)}`;
   }
 
   async function pickPath(field: PluginFieldSummary): Promise<void> {
@@ -88,6 +117,47 @@
             data-testid={`${idScope}-pick-${field.key}`}
           >
             {field.type === 'directory' ? t('plugins.pickFolder') : t('plugins.pickFile')}
+          </Button>
+        </div>
+      {:else if field.type === 'string' && field.masked && !field.sensitive}
+        <!-- 掩码字段：非明文态且已有值 = 只读展示掩码（防止在掩码文本上继续输入产生
+             垃圾值），眼睛按钮切明文编辑；空值态可直接输入——首个 oninput 自动进入
+             明文态，避免「敲一个字符就被掩码锁死」。 -->
+        <div class="flex items-center gap-2">
+          <Input
+            id={`${idScope}-${field.key}`}
+            class="h-8 flex-1"
+            type="text"
+            autocomplete="off"
+            readonly={revealed[field.key] !== true && stringValue(field.key) !== ''}
+            value={revealed[field.key] === true || stringValue(field.key) === ''
+              ? stringValue(field.key)
+              : maskSecret(stringValue(field.key))}
+            oninput={(event) => {
+              if (revealed[field.key] !== true) {
+                revealed = { ...revealed, [field.key]: true };
+              }
+              setValue(field.key, event.currentTarget.value);
+            }}
+            data-testid={`${idScope}-field-${field.key}`}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={() => toggleReveal(field.key)}
+            aria-label={revealed[field.key] === true
+              ? t('plugins.fieldForm.hide')
+              : t('plugins.fieldForm.reveal')}
+            title={revealed[field.key] === true
+              ? t('plugins.fieldForm.hide')
+              : t('plugins.fieldForm.reveal')}
+            data-testid={`${idScope}-reveal-${field.key}`}
+          >
+            {#if revealed[field.key] === true}
+              <EyeOff class="size-3.5" aria-hidden="true" />
+            {:else}
+              <Eye class="size-3.5" aria-hidden="true" />
+            {/if}
           </Button>
         </div>
       {:else}

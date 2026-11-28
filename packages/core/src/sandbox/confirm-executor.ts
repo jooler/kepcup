@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 
+import { isReservedPluginEnvName } from '@kepcup/shared';
 import { childEnvFor } from './backend-srt.js';
 import type { SandboxExecResult } from './types.js';
 
@@ -93,8 +94,14 @@ export function exemptCommandEnv(
     .split(separator)
     .filter((entry) => entry.length > 0 && isAbsolute(entry) && !inUntrustedRoot(entry))
     .join(separator);
+  // 插件命令环境（config.fields[].env）会进 overlay：保留名（NODE_OPTIONS / BASH_ENV /
+  // LD_* / GIT_* 等解释器与宿主注入向量）在这里二次过滤——registry 注入侧已拒一次，
+  // 这是防其他 overlay 来源的最后一道，维持上方「白名单基础环境，秘密不外漏」不变量。
+  const safeOverlay = Object.fromEntries(
+    Object.entries(overlay).filter(([name]) => !isReservedPluginEnvName(name)),
+  );
   return {
-    ...overlay,
+    ...safeOverlay,
     PATH: cleanPath,
     // Windows: never resolve a program name in the current directory (cmd.exe /
     // CreateProcess honour it).

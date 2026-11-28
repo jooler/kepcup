@@ -2073,8 +2073,11 @@ export const enUS = {
   'plugins.menu.settings': 'Settings…',
   'plugins.manage': 'Manage',
   'plugins.config.heading': 'Plugin settings',
+  'plugins.config.empty': 'This plugin has no configurable fields.',
   'plugins.config.saved': 'Plugin settings saved',
   'plugins.fieldForm.stored': 'Saved — leave empty to keep',
+  'plugins.fieldForm.reveal': 'Show value',
+  'plugins.fieldForm.hide': 'Hide value',
   'plugins.installHint.title': '"{name}" installed',
   'plugins.installHint.body':
     'A plugin\'s capabilities do not take effect automatically. Enable it under "Plugins" in the Bot details or project settings for the corresponding Bots to use it.',

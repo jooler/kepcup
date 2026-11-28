@@ -52,6 +52,12 @@ export interface PolicyInput {
   toolchainPathPrefix?: string;
   toolchainsRoot?: string;
   /**
+   * 插件命令环境（`config.fields[].env`，Bot 启用插件声明注入的配置值）：逐命令由
+   * registry 现读（非敏感 config_json / 敏感 secrets 解密），值已登记 secrets redact
+   * 名单。叠加在缓存 / PATH 等宿主变量之下——宿主变量不可被插件覆盖。
+   */
+  commandEnv?: Record<string, string>;
+  /**
    * P08 skill directories of the executing bot (library + authored): always
    * read-only inside the sandbox even though they live under the denied data
    * home (deny-then-allow re-exposure, same as toolchainsRoot).
@@ -233,6 +239,8 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
   }
 
   const env: Record<string, string> = {
+    // 插件命令环境打底（宿主缓存 / PATH 变量在下方覆盖之，插件不可抢占）。
+    ...input.commandEnv,
     npm_config_cache: paths.cacheNpmDir,
     PIP_CACHE_DIR: paths.cachePipDir,
     XDG_CACHE_HOME: paths.cacheXdgDir,

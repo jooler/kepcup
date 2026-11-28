@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/skill-mineru-api",
+  "name": "文档解析（MinerU API）",
+  "icon": "icon.svg",
+  "version": "1.0.8",
+  "description": "调用 MinerU 官方云端 API（mineru.net）把 PDF、扫描件、图片、Word/PPT/Excel、HTML 解析为 Markdown：表格、公式、OCR 高保真，无需本机安装解析环境。≤20 页轻量解析免 Token；已提供 Token 时优先精准解析（>20 页必需，Key 失效自动回退轻量）。注意：解析会把文档上传到 mineru.net 云端，涉密文档请走本地解析。",
+  "usage": "启用即用：≤20 页的轻量解析免 Token，添加到 Bot 后直接让它解析即可（解析会上传文档到 mineru.net 云端）。需要 >20 页或更高精度时：在 mineru.net「API 管理」页面创建 API Token，到扩展中心 → 已安装 → 本插件 → 点「管理」进入插件设置页粘贴保存（仅存本机）；Bot 需要精准解析时会向你索取 Token，复制粘贴给它即可。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.5.7"
+  },
+  "config": {
+    "fields": [
+      {
+        "key": "apiToken",
+        "type": "string",
+        "title": "MinerU API Token",
+        "description": "mineru.net「API 管理」页面创建的 Token，精准解析（>20 页 / vlm 高精度）用；轻量解析免 Token 无需填写。仅保存在本机插件配置里，保存后自动注入为 Bot 任务环境变量 MINERU_TOKEN。",
+        "masked": true,
+        "env": "MINERU_TOKEN",
+        "required": false
+      }
+    ]
+  },
+  "contributions": {
+    "skills": [
+      {
+        "dir": "skills/mineru-api"
+      }
+    ]
+  }
+}

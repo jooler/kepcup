@@ -15,6 +15,7 @@ const field = (patch: Partial<McpbUserConfigField> & { key: string }): McpbUserC
   description: '',
   required: false,
   sensitive: false,
+  masked: false,
   multiple: false,
   ...patch,
 });
