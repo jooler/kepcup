@@ -23,6 +23,7 @@ import {
   pluginKindBadges,
   pluginProvides,
   saveableEntryRefs,
+  staleEnabledPluginIds,
   toggleEntryRef,
   togglePluginId,
 } from './bot-plugins';
@@ -81,6 +82,26 @@ describe('enabledPluginCount（菜单 / 区块摘要）', () => {
     expect(enabledPluginCount(['a', 'gone'], installed)).toBe(1);
     expect(enabledPluginCount(undefined, installed)).toBe(0);
     expect(enabledPluginCount(['a', 'b'], installed)).toBe(2);
+  });
+});
+
+describe('staleEnabledPluginIds（清单快照自愈）', () => {
+  const installed = [{ id: 'a' }, { id: 'b' }];
+
+  it('启用集引用了清单里没有的 id → 返回待自愈清单（快照停在安装前的场景）', () => {
+    expect(staleEnabledPluginIds(['a', 'new'], installed, new Set())).toEqual(['new']);
+    // 空清单快照（新会话还没拉到）同样判定缺失。
+    expect(staleEnabledPluginIds(['a'], [], new Set())).toEqual(['a']);
+    // 清单已覆盖启用集 → 无需自愈。
+    expect(staleEnabledPluginIds(['a', 'b'], installed, new Set())).toEqual([]);
+    expect(staleEnabledPluginIds([], installed, new Set())).toEqual([]);
+  });
+
+  it('已自愈过的 id 不再返回（卸载残留永远拉不回来，防循环重拉）', () => {
+    const healed = new Set(['gone']);
+    expect(staleEnabledPluginIds(['a', 'gone'], installed, healed)).toEqual([]);
+    // 去重：同一 id 只出现一次。
+    expect(staleEnabledPluginIds(['new', 'new'], installed, new Set())).toEqual(['new']);
   });
 });
 

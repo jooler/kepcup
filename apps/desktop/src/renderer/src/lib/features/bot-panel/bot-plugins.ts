@@ -66,6 +66,28 @@ export function addedPlugins(
   return installed.filter((plugin) => ids.has(plugin.id));
 }
 
+/**
+ * 清单快照自愈的判定：Bot 已添加、但当前清单快照里没有、且本轮尚未自愈过的 id。
+ * `plugins.changed` 事件偶发丢失（75e1569a 的「+ 弹框打开即刷新清单」同源问题），
+ * 或插件在别处被写入（安装引导弹框 / 团队台 / 其他窗口）时，本端 `plugins.list`
+ * 快照可能停在安装前——这些 id 的插件卡片缺失或不全，用户只能刷新窗口找回。区块
+ * 检测到它们就强拉一次清单；返回过的 id 由调用方记入 `healed` 不再重试（卸载残留
+ * 的 id 永远拉不进来，防循环重拉）。
+ */
+export function staleEnabledPluginIds(
+  enabledIds: Iterable<string>,
+  installed: ReadonlyArray<{ id: string }>,
+  healed: ReadonlySet<string>,
+): string[] {
+  const known = new Set(installed.map((plugin) => plugin.id));
+  const missing: string[] = [];
+  for (const id of dedupePluginIds([...enabledIds])) {
+    if (healed.has(id) || known.has(id)) continue;
+    missing.push(id);
+  }
+  return missing;
+}
+
 /** 类别徽标的文案键（`mcp` 的显示名即 i18n `plugins.kind.mcp` =「工具」）。 */
 export const PLUGIN_KIND_LABEL_KEYS: Readonly<Record<PluginContributionKind, MessageKey>> = {
   skill: 'plugins.kind.skill',

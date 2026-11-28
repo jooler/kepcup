@@ -66,6 +66,7 @@
     pluginKindBadges,
     pluginProvides,
     saveableEntryRefs,
+    staleEnabledPluginIds,
     toggleEntryRef,
     togglePluginId,
   } from './bot-plugins';
@@ -122,6 +123,21 @@
   const added = $derived(addedPlugins(plugins.plugins, profile.runtime.plugin_ids));
   /** 已添加且仍在已装清单里的插件 id（有效条目的边界：既在 plugin_ids 又已安装）。 */
   const addedIds = $derived(added.map((plugin) => plugin.id));
+
+  // 清单快照自愈：启用集引用了清单里没有的 id（快照停在安装前——事件偶发丢失 /
+  // 插件在别处写入）时强拉一次清单，卡片不再依赖「刷新窗口」。判定与防循环边界
+  // 在 `staleEnabledPluginIds`（bot-plugins.ts，含单测）。healed 记录**必须**是
+  // 普通集合：它在 effect 内读写，若换成响应式 Set，.has() 会把写入变成依赖，
+  // 自愈标记自己触发自己重跑成死循环。
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 非界面状态，见上。
+  const healedMissingIds = new Set<string>();
+  $effect(() => {
+    if (!plugins.loaded || plugins.loading) return;
+    const missing = staleEnabledPluginIds(enabledIds, plugins.plugins, healedMissingIds);
+    if (missing.length === 0) return;
+    for (const id of missing) healedMissingIds.add(id);
+    void plugins.load(true).catch(() => undefined);
+  });
 
   // --- 模型条目勾选（D124，capability_entries 整集写入） ---------------------
   /** Bot 已勾选的条目引用（去重；缺失视作空集）。 */
