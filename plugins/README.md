@@ -257,3 +257,27 @@ cd infra/cloudflare/directory && npx wrangler deploy
   `pkg.kepcup.com` 下载回 sha256 复核一致（市场卡片名与安装后插件名同为
   「Qwen-Image 3.0 文生图」）。索引 27 条：dashscope / volcengine-ark / mcp-feishu
   仍属待发布批次，未纳入。
+
+### MinerU 云端 API 技能上架（1 个，2026-11-29 发布）
+
+- 新增 `skill-mineru-api`（**文档解析（MinerU API）**）1.0.9、`io.kepcup` 命名空间、tier
+  `verified`、`engines.kepcup >=0.6.5`（**发布门槛**：清单用了 v0.6.5 才进 strict schema 的
+  `config.fields[].masked` / `env`，旧宿主解析必失败——按 HOW-TO §5 第 4 条抬门槛，已发布
+  宿主 ≤0.6.2 在索引层过滤本条目，升级后可见）。技能插件 + 凭据注入全流程实例：
+  ≤20 页轻量解析免 Token；`apiToken` 字段 `masked` 回显 + `env: MINERU_TOKEN` 注入 Bot
+  任务命令环境（仅本机 / secrets 存储），供 >20 页精准解析。
+- 上架前对拍：全部 28 个插件重打包，既有 27 个中 26 个 sha256 与线上逐字节一致（R2 无需
+  重传）；`dashscope-t2i` 因 shared / plugin-sdk 源码在 1.2.1 打包（2026-11-18）后演进
+  （masked / env 等）导致 bundle 重建漂移——按发布时源码状态（worktree 检出 `8124742e^`
+  + 线上包同款 plugin.json，esbuild 于插件目录内执行，node_modules 以真实目录拷贝
+  zod@4.6.5 / ulid@3.0.2 / birpc@4.2.0 进 worktree 避免符号链接漂移注释路径）重建后
+  与线上 `bfd13bcf…` **逐字节命中**，R2 依旧零重传。
+- 策展文件 `catalog.json` 不入库且上批本地副本已失：从线上索引反推重建 27 条
+  （`file` = id slug + `.kepcup`，tier / summary.name / description / author 逐条取自
+  线上条目，icon 由签名脚本从包内重读）+ 新条目（summary.description = 清单全文）。
+- 签名索引 `generatedAt=2026-11-28T18:05:27.557Z`（严格递增、28 条），生产密钥
+  `kepcup-plugins-2026-1`；R2 上传 1 包（`80a45831…`，10452 B）后 `wrangler deploy`
+  上线（Worker version `4dff4d6a-d14c-4e7c-8cd0-985714bcce20`）。线上索引拉回
+  `--verify` 通过、与签名产物逐字节一致，**28 个包从 `pkg.kepcup.com` 全量拉回逐一
+  sha256 / 大小复核通过**。索引 28 条：dashscope / volcengine-ark / mcp-feishu 仍属
+  待发布批次，未纳入。
