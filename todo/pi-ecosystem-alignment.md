@@ -243,3 +243,48 @@ pi-coding-agent SDK                                 ← Loop / Harness 生态层
 - **M4（Phase D）**：压缩收敛 + 缝补件清理完毕，`docs/dev/PROGRESS.md` 收口。
 
 依赖关系：M0 → M1 → M2 / M3（可并行）→ M4。O6 无解时：M0 → M2'（基于 `pi-codemode` + `runToolCall` 的 codemode）/ M3，M1 搁置待上游。
+
+## 12. 执行记录（主代理调度日志）
+
+### 12.1 开工检查与基线（2026-11-29）
+
+- 工作区核实：此前会话的 docs / plugins 改动已在 610e3143 等提交，未提交改动仅剩 D145 基线三件（本方案、design/README D145 行、pi 1.6.1→1.7.0 升级）。
+- 基线提交策略（用户拍板：拆两笔）：`d5b8a3b0` docs(design) 本方案 + D145 行；`0f56feb9` chore(deps) pi 三方包 1.7.0（core typecheck 通过后提交）。
+- 分支策略（用户拍板）：基线与 M0（A0，可独立合入）直接在 `v0.6.5` 推进；M1（A1）届时从 v0.6.5 切独立分支，全量收口后才允许合入；PR 目标 main。
+
+### 12.2 开放决策拍板（O1–O8）
+
+| # | 结论 | 依据 / 状态 |
+|---|---|---|
+| O1 | 压缩轻模型路由**保留**（以 custom-compaction 形态的扩展承接）；M4 期间实测 Pi 缺省（用任务自身模型）可接受再退役 | §10 建议，拍板 |
+| O2 | codemode **对话轮不开放**（任务面 only，与浏览器工具同口径；对话轮只读） | §10 建议，拍板 |
+| O3 | 压缩阶段 A **先保留**为 `context` 处理器；Pi compaction + overflow 恢复实测足够再退役（M4 实测后定） | §10 建议，拍板 |
+| O4 | MCP 缺省 exposure：任务面 `codemode`；`direct` 仅用户显式勾选；`deferred` 按 server 体量选 | §10 建议，拍板 |
+| O5 | LoopGuard 逻辑不动（阈值仍为 shared 常量），挂点迁移：A0 原生钩子、A1 扩展钩子 | §10 建议，拍板 |
+| O6 | **(a) 部分可行，拍板按 (a) 实施**（spike 实测，Pi 1.7.0）：退避中 `setModel()` 换模型跟随**实测成立**（重试续跑时才读 `agent.state.model`）；额度 fail-fast 靠 agent 层 non-retryable pattern（`insufficient_quota` / billing / Zhipu 1308 原生）+ **kepcup 扩展守卫补 Zhipu 1310/1113**（pi 不认识，实测会被重试满预算）；缓存亲和 sessionId 经 `SessionManager.inMemory(cwd, { id })` **实测无损**；`provider.maxRetries` 维持 0（上游建议），Retry-After 遵循视为放弃并记录。允许差异：退避无抖动、流中断整轮重放（转录留失败 attempt 部分输出，工具副作用无重放风险）、Retry-After 超 cap 后 agent 层多打若干次（quota 守卫缓解）、逐 attempt 日志粒度下降。**关键实现细节**：`abortRetry()` 在 `auto_retry_start` 处理器内同步调用是 no-op（emit 先于 `_retryAbortController` 创建），必须 `setTimeout(…, 0)` 延迟调用。结论 = M1 走主路线，备选路径（§11 M2'）不启用；(b) `streamFunction` 注入实测中等易碎（WeakMap 摘要鉴权语义无契约），不采用 | spike 完成，详见 §12.3 |
+| O7 | 留待 M2 实测后拍板（嵌套调用单独计数窗口 vs 只看顶层） | §10「实测后定」 |
+| O8 | 留待 M3 按 §6 C.4 评估拍板 | §10 建议 |
+
+### 12.3 O6 spike 实测记录（2026-11-29，Pi 1.7.0）
+
+spike 脚本在会话临时目录（本地 node:http 假服务器，无真实网络 / key），结论要点：
+
+1. **Pi 重试是两层**：provider 层（pi-ai `retryProviderRequest`，= kepcup 现行 fetch 级语义：分类 / Retry-After / 退避全同口径，`x-should-retry` 优先；开关 `retry.provider.maxRetries` **缺省 0**，静默无事件）与 agent 层（AgentSession 自动重试：整轮重试，`auto_retry_start/end` 事件，缺省 3 次，`baseDelayMs × 2^(attempt-1)` cap 60s **无抖动**，对 `errorMessage` 字符串正则分类——可重试含 overloaded / rate.?limit / 429 / 5xx / connection error 等，不可重试含 insufficient_quota / billing / quota exceeded / Zhipu 1308）。
+2. **换模型跟随实测成立**（t1）：`auto_retry_start` 处理器里 `session.setModel(modelB)` → 重试请求打到 B（新 key / 新 baseUrl）。`createLoopConfig()` 在 continue 时才读 `agent.state.model`。
+3. **额度 429**：`insufficient_quota` 体在 provider 缺省 0 次时 1 个请求立即失败（与 kepcup 口径一致）；throttle 429 正常退避重试。**缺口**：Zhipu 1310 / 1113 不在 pi 的 non-retryable pattern（实测 1310 重试满 3 次才失败）→ A1 在 `auto_retry_start` 处理器跑 kepcup 同源 quota 正则，命中则延迟 `abortRetry()`。
+4. **流中途断连会整轮重放**（t5：200 + 部分 SSE 后杀 socket → auto_retry → 完整重发）：与 kepcup「200 后不重试」不同，作为允许差异记录（失败 attempt 的部分输出留在转录；工具副作用不会重放——错误发生在任何 tool call 之前）。
+5. **overflow / length 压缩后重试**与 retry 预算互斥独立（`_overflowRecoveryAttempted` 限 1 次，不占 retry 次数、不受 `retry.enabled` 影响）。
+6. **缓存亲和**：请求 sessionId = `sessionManager.getSessionId()`，`inMemory(cwd, { id: modelSessionId(…) })` 接受 kepcup id，亲和头照发（实测）。路由切换跨供应商后 id 不随 provider 换码（现行逐请求派生）——差异极小，记录在案（run 起始派生值）。
+7. **A1 形态**（实施时以此为准）：`SettingsManager.inMemory({ retry: { enabled: true, maxRetries: 10, baseDelayMs: 2000, maxAgentDelayMs: 60000, provider: { maxRetries: 0, maxRetryDelayMs: 300_000 } } })`（kepcup 的 `KEPCUP_MODEL_RETRY_*` env 改为构造 settings 时读入）；`auto_retry_start` 处理器 = 路由监听（`currentModelRef()` 对比 + 重建注册表 + `setModel`，超 MAX_ROUTE_RESTARTS(3) / 不可用 / fixed-route → 延迟 `abortRetry()`）+ quota 守卫（1310/1113）+ 进度（复用 `retryProgressText` 从事件字段拼回）。M1 实现时须在 kepcup 管线内以测试复验 t1/t2/t9 三个关键行为（换模型生效、quota fail-fast、延迟 abortRetry）。
+
+### 12.4 M0（A0）执行记录（2026-11-29）
+
+- 流程：编码代理 → 独立审查代理（全新上下文，只审不改）→ 问题清单回炉 → 主代理验收。审查结论「可进入验收」，无 P0/P1；两条 P2（补批内混排 / `acceptsImages=false` warn 重建用例、测试断言移出同步监听器）已交回编码代理修复。
+- **DEV-155**：`docs/dev/04-agent-runtime.md` §pi「beforeToolCall 只做最后一道校验」与代码不符（旧代码从未设置该钩子）。实证：pi 1.7.0 `prepareToolCall`（agent-loop.js:488-495）本就校验工具集（找不到直接 `Tool <name> not found` 错误结果，发生在钩子之前）→ 按 §4.1 第 2 条选「不改代码、回写文档」，新增用例锁定 ghost 工具零触发（本体 / 钩子 / 台账 begin）。
+- **DEV-156（A0 允许差异清单，可观察面 = 模型可见文本 / kepcup 事件 / run_steps / 结算，均不变）**：
+  1. blocked 结果在 pi 转录层 `isError: false → true`（pi block 机制隐含）。下游核实：pi-ai Anthropic 渲染带 `is_error` 标记（文本不变，语义更准确）；**compaction 三处**（`compaction.ts:205/237/262`）把被 block 的调用在摘要 / 确定性摘录里标「失败」（旧标 ok——旧标注失真，被阻止的调用确实没执行成功）；kepcup 持久化面（run_steps / tool_effects / 续接 / ToolUsageTracker / UI）零变化（事件 payload 不含 isError，`step-persistence.ts:273-297`、`continuation.ts:151-190` 只读 ok/errorCode/outcome）。
+  2. fatal block 的 pi 内存转录编码为 "Operation aborted"（`handle.fail` 的 abort 先于 pi 的 aborted 检查）——run 结算 failed 用 `#failure` 真实文案、run_steps 用钩子里 emit 的真实文案、run 已死不再有请求，不可观察。
+  3. 批内混排时序：fatal block 从 execute 内提前到 preflight 后，同批兄弟调用不再启动执行（旧代码已启动的兄弟会真的执行、记台账、事后 settle uncertain）。审查判定**可接受且更优**：fatal LOOP_DETECTED 后还放行新副作用是旧挂点的伪影，审计面更真实；run 均结算 failed、错误码 / 文案不变；check/record 的相对时序由「thunk 启动即 check」变确定性 preflight 串行，语义等价且消除竞态。
+  4. blocked 的 `tool_result` 相对同批兄弟步骤的先后随批内位置变化（preflight 内即时发）——下游（step-persistence 按 toolCallId 配对、continuation 孤儿结果分支、未返回调用分支）均容忍交错（逐一核实）。
+- 其余审查已核项：`executedResults` Map 无「写而不消」路径、无无界增长（条目活到同批 finalize，持有 spill 后内容）；warn 重建 blocks 逐字节一致（`truncateToBudget` 纯函数确定、图像块顺序保持、kepcup 工具结果从无 structuredContent/details，不触发 pi「改 content 丢 structuredContent」行为）；钩子 try/catch 降级只会少记一条（方向安全）；§8 红线全部未触碰。
+- **验收（主代理亲验，2026-11-29）**：定向单测 4 文件 23 例 + 集成 5 文件 38 例全绿（含新增 8 用例：warn→block→fatal 全链、steer reset、事件字段口径、ghost 工具零触发、批内混排 preflight 时序、`acceptsImages=false` warn 重建、warn+terminate 保活、降级路径）；`pnpm --filter @kepcup/core typecheck` 通过；阶段收口全量 `pnpm test` **10457 通过 / 6 失败 / 45 跳过**——6 例失败全部为宿主网络环境根因（本机 DNS 处于 fake-ip 模式，外部域名解析进 198.18.0.0/16 保留段，core 的 SSRF 守卫按设计拒绝）：`plugin-host.test.ts` ×4（百炼域名 → 198.18.0.135）、`reports.test.ts` ×1、`web-tools.test.ts` ×1（→ 198.18.0.141），nslookup 实证三个文件均不经过本次改动的引擎工具钩子路径，**失败集合不含 M0 相关用例，判定通过**。此为 macOS 宿主全量的环境基线，供 M1–M4 收口对照。
