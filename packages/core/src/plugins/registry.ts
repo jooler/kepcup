@@ -599,7 +599,7 @@ export class PluginRegistry {
           );
           continue;
         }
-        let value: string | null = null;
+        let value: string;
         if (field.sensitive) {
           const raw = this.#deps.secrets?.getValue?.(pluginConfigSecretName(id, field.key));
           if (raw === null || raw === undefined) {

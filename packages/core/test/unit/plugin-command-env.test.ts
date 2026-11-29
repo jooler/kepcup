@@ -41,7 +41,7 @@ const noopLogger = {
 /** 最小技能投影器：只维护账本（commandEnvFor 不关心投影内容，install 管线需要它）。 */
 class SkillProjectorFake implements PluginProjector {
   readonly kind = 'skill' as const;
-  async inspect(ctx: PluginProjectionContext) {
+  async inspect(_ctx: PluginProjectionContext) {
     return { items: [], conflicts: [] as PluginConflict[], blockers: [] as string[] };
   }
   async project(ctx: PluginProjectionContext): Promise<void> {
