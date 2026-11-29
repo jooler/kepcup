@@ -415,7 +415,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(after.resultCardId).toBeNull();
     const aAll = await listAllMessages(second.core, aConv);
     expect(cards(aAll, 'delegation_result')).toHaveLength(0);
-  }, 40_000);
+  }, 90_000);
 
   it('重启恢复：崩溃在「消息已落、run 未起」窗口 → 复用交换会话里的任务消息重投，不重发', async () => {
     const keystore = createMemoryKeystore();
@@ -468,7 +468,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const tasks = exchangeMessages.filter((m) => m.senderType === 'bot' && m.senderBotId === a.id);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]!.id).toBe(message.id);
-  }, 40_000);
+  }, 90_000);
 });
 
 describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {

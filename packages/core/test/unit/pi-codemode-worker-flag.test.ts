@@ -75,7 +75,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const out = runNode(script);
       expect(out.trim()).toBe('SPEC:undefined');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 
@@ -96,7 +96,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const out = runNode(script);
       expect(out.trim()).toBe('SPEC:data:');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 
@@ -122,7 +122,9 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
     try {
       // 打包态布局模拟：bundle 与 flag 副本落进路径含 app.asar 的目录（flag 模块
       // 的判定与 core-entry 相同——bundle 后 import.meta.url 即 bundle 自身 URL）。
-      const asarOutDir = path.join(dir, 'fake-app.asar', 'out', 'main', 'core-entry');
+      // 用 app.asar.unpacked（真实 Electron 解包目录名），避免 Windows 把
+      // `*.asar` 路径段当成归档文件而导致 mkdir ENOTDIR。
+      const asarOutDir = path.join(dir, 'resources', 'app.asar.unpacked', 'out', 'main', 'core-entry');
       mkdirSync(asarOutDir, { recursive: true });
       const flagCopy = path.join(asarOutDir, 'pi-bundled-node-flag.js');
       copyFileSync(flagModuleSource, flagCopy);
@@ -186,7 +188,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const badRun = runNode(badOutfile);
       expect(badRun.trim()).toBe('SPEC:undefined');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 });

@@ -7,6 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 
+/** Windows can keep asar handles open briefly; retry so test cleanup does not flake. */
+function rmTemp(target: string): void {
+  rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
 const require = createRequire(import.meta.url);
 const hooks = require('../../scripts/pack-hooks.cjs') as {
   FORBIDDEN_MARKERS: string[];
@@ -132,7 +137,7 @@ describe('afterPack asar header-list checks', () => {
         ),
       ).toBe(true);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      rmTemp(fixture.dir);
     }
   });
 
@@ -144,7 +149,7 @@ describe('afterPack asar header-list checks', () => {
       // 旧字节流校验在这里会通过（内容命中）——头部清单校验必须拒绝。
       expect(() => hooks.assertAsarContents(entries)).toThrow(/缺少 codemode 运行时文件/);
     } finally {
-      rmSync(decoyOnly.dir, { recursive: true, force: true });
+      rmTemp(decoyOnly.dir);
     }
     // 真文件齐全但缺 quickjs.wasm：第二条缺失也要报出来。
     const partial = await packedAsar({
@@ -155,7 +160,7 @@ describe('afterPack asar header-list checks', () => {
         /缺少 codemode 运行时文件 "quickjs-wasi\/quickjs\.wasm"/,
       );
     } finally {
-      rmSync(partial.dir, { recursive: true, force: true });
+      rmTemp(partial.dir);
     }
   });
 
@@ -177,7 +182,7 @@ describe('afterPack asar header-list checks', () => {
       );
       expect(() => hooks.assertAsarContents(testkitOnly)).toThrow(/@kepcup\/testkit/);
     } finally {
-      rmSync(fixture.dir, { recursive: true, force: true });
+      rmTemp(fixture.dir);
     }
   });
 });
@@ -214,7 +219,7 @@ describe('afterPack query driver checks', () => {
       // 本机 Node 代替产物里的 Electron（同一 -e 脚本，ELECTRON_RUN_AS_NODE 对 Node 无影响）。
       expect(hooks.smokeQueryDriver(process.execPath, entry)).toEqual({ v: 'ok' });
     } finally {
-      rmSync(resources, { recursive: true, force: true });
+      rmTemp(resources);
     }
   });
 
@@ -223,7 +228,7 @@ describe('afterPack query driver checks', () => {
     try {
       expect(() => hooks.assertQueryDriverUnpacked(empty, 'linux', 'x64')).toThrow(/未解出 asar/);
     } finally {
-      rmSync(empty, { recursive: true, force: true });
+      rmTemp(empty);
     }
     const resources = fakeResources();
     try {
@@ -232,7 +237,7 @@ describe('afterPack query driver checks', () => {
         /组件查询驱动冒烟失败/,
       );
     } finally {
-      rmSync(resources, { recursive: true, force: true });
+      rmTemp(resources);
     }
   });
 });
@@ -406,7 +411,7 @@ describe('share extension packaging checks', () => {
       writeFileSync(path.join(project, 'resources', 'share-extension', 'group.json'), 'not json');
       expect(hooks.shareGroupIdFromProject(project)).toBeNull();
     } finally {
-      rmSync(project, { recursive: true, force: true });
+      rmTemp(project);
     }
   });
 
@@ -418,7 +423,7 @@ describe('share extension packaging checks', () => {
       expect(summary.extensionPoint).toBe('com.apple.share-services');
       expect(summary.appexPath).toContain(path.join('PlugIns', 'KepCupShare.appex'));
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -431,7 +436,7 @@ describe('share extension packaging checks', () => {
       expect(summary.signed).toBe(true);
       expect(summary.appGroup).toBe('TEAM123456.app.kepcup.desktop');
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -446,7 +451,7 @@ describe('share extension packaging checks', () => {
           hooks.assertShareExtension(appBundle, 'OTHERTEAM.app.kepcup.desktop'),
         ).toThrow(/App Group 不一致/);
       } finally {
-        rmSync(path.dirname(appBundle), { recursive: true, force: true });
+        rmTemp(path.dirname(appBundle));
       }
     },
   );
@@ -469,7 +474,7 @@ describe('share extension packaging checks', () => {
           /没有 application-groups/,
         );
       } finally {
-        rmSync(path.dirname(appBundle), { recursive: true, force: true });
+        rmTemp(path.dirname(appBundle));
       }
     },
   );
@@ -483,7 +488,7 @@ describe('share extension packaging checks', () => {
         /包内缺少 Resources\/share-extension\/group\.json/,
       );
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -494,7 +499,7 @@ describe('share extension packaging checks', () => {
         /与构建基准（8CL9PRK85J\.app\.kepcup\.desktop）不一致/,
       );
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -503,7 +508,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(empty, null)).toThrow(/缺少 Share Extension/);
     } finally {
-      rmSync(empty, { recursive: true, force: true });
+      rmTemp(empty);
     }
   });
 
@@ -512,7 +517,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(appBundle, null)).toThrow(/扩展点不对/);
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -521,7 +526,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(appBundle, null)).toThrow(/bundle id 不对/);
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -534,7 +539,7 @@ describe('share extension packaging checks', () => {
       mkdirSync(path.join(plugins, 'KepCupShare.appex'), { recursive: true });
       expect(() => hooks.assertNoShareExtension(outDir)).toThrow(/非 macOS 产物里出现了 Share Extension/);
     } finally {
-      rmSync(outDir, { recursive: true, force: true });
+      rmTemp(outDir);
     }
   });
 });
@@ -621,7 +626,7 @@ describe('afterPack CuaDriver checks', () => {
   }
 
   function cleanupAll(paths: string[]): void {
-    for (const p of paths) rmSync(p, { recursive: true, force: true });
+    for (const p of paths) rmTemp(p);
   }
 
   test.each(['darwin', 'win', 'linux'] as const)(
