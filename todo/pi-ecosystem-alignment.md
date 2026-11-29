@@ -256,9 +256,9 @@ pi-coding-agent SDK                                 ← Loop / Harness 生态层
 
 | # | 结论 | 依据 / 状态 |
 |---|---|---|
-| O1 | 压缩轻模型路由**保留**（以 custom-compaction 形态的扩展承接）；M4 期间实测 Pi 缺省（用任务自身模型）可接受再退役 | §10 建议，拍板 |
-| O2 | codemode **对话轮不开放**（任务面 only，与浏览器工具同口径；对话轮只读） | §10 建议，拍板 |
-| O3 | 压缩阶段 A **先保留**为 `context` 处理器；Pi compaction + overflow 恢复实测足够再退役（M4 实测后定） | §10 建议，拍板 |
+| O1 | 压缩轻模型路由**保留（终裁）**：M4 以 `session_before_compact` 处理器承接（`completeForCompaction` 平移），未退役 | §10 建议，拍板；M4 终裁 |
+| O2 | codemode **对话轮不开放（终裁）**（任务面 only，与浏览器工具同口径；对话轮只读） | §10 建议，拍板；M2 落地 |
+| O3 | 压缩阶段 A **并存为长期形态（M4 终裁关闭）**：pi 投影估算不感知阶段 A、机制无重叠、零模型调用 + 不依赖摘要模型可用是独有价值；门槛改为保留窗口（30%）即门槛，详见 §12.8 | §10 建议，拍板；M4 终裁 |
 | O4 | MCP 缺省 exposure：任务面 `codemode`；`direct` 仅用户显式勾选；`deferred` 按 server 体量选 | §10 建议，拍板 |
 | O5 | LoopGuard 逻辑不动（阈值仍为 shared 常量），挂点迁移：A0 原生钩子、A1 扩展钩子 | §10 建议，拍板 |
 | O6 | **(a) 部分可行，拍板按 (a) 实施**（spike 实测，Pi 1.7.0）：退避中 `setModel()` 换模型跟随**实测成立**（重试续跑时才读 `agent.state.model`）；额度 fail-fast 靠 agent 层 non-retryable pattern（`insufficient_quota` / billing / Zhipu 1308 原生）+ **kepcup 扩展守卫补 Zhipu 1310/1113**（pi 不认识，实测会被重试满预算）；缓存亲和 sessionId 经 `SessionManager.inMemory(cwd, { id })` **实测无损**；`provider.maxRetries` 维持 0（上游建议），Retry-After 遵循视为放弃并记录。允许差异：退避无抖动、流中断整轮重放（转录留失败 attempt 部分输出，工具副作用无重放风险）、Retry-After 超 cap 后 agent 层多打若干次（quota 守卫缓解）、逐 attempt 日志粒度下降。**关键实现细节**：`abortRetry()` 在 `auto_retry_start` 处理器内同步调用是 no-op（emit 先于 `_retryAbortController` 创建），必须 `setTimeout(…, 0)` 延迟调用。结论 = M1 走主路线，备选路径（§11 M2'）不启用；(b) `streamFunction` 注入实测中等易碎（WeakMap 摘要鉴权语义无契约），不采用 | spike 完成，详见 §12.3 |
@@ -344,3 +344,16 @@ spike 脚本在会话临时目录（本地 node:http 假服务器，无真实网
 - **验收（主代理亲验）**：P1 修法 `redactDeep` 亲核（序列化前逐叶子脱敏、`_meta` 先剥、undefined 口径与 stringify 一致）；两安全文件失败主代理独立取证定根（DEV-163 同源、非安全回归）后编码代理复核一致；收口全量 `pnpm test` **10505 通过 / 6 失败**——5 例 DNS fake-ip 环境基线（plugin-host ×4 + web-tools ×1）+ 1 例 `team-server` console-api 审计过滤用例为**负载偶发**（M3 零触碰 team-server；单跑 41/41 复核通过，与 05-testing 记录的负载偶发类别一致），**零基线外实现失败，判定通过**。
 - **O8 拍板（主代理，终裁）：保留能力两件套，不收敛**——审查逐条复核四项 dist 证据属实，与 §6 C.4「能承接则收敛」判据对齐；结论已写回 `docs/design/40-capability-mounting.md` §3 与 design/README D91 行。
 - **手工项（移交 PROGRESS / 用户）**：真机四类服务器连通验收（stdio / streamable HTTP / SSE / OAuth——自动化以 testkit 假服务器覆盖）；**真机观察项：codemode 缺省开启时任务面 MCP 工具不再声明给模型**（O4 口径）——真实模型直调习惯依赖 codemode 引导与 `<capabilities>` 规则行，若真机体验不可接受，备选「缺省映射改 direct + codemode 留显式开启」已记录（一行改动 + 测试口径反转）。
+
+### 12.8 M4（Phase D）执行记录（2026-11-29，分支 v0.6.5）
+
+- 流程：编码代理（一次配额中断续跑）→ 独立审查（结论「可进入验收」，无 P0/P1/P2，4×P3）→ P3 清理 → 收口。
+- **内建 compaction 启用**：每 run 按当前模型窗口换算——`reserveTokens = ceil(窗口 × (1 − TASK_CONTEXT_COMPACT_RATIO))`（多预留保守）、`keepRecentTokens = floor(窗口 × TASK_CONTEXT_KEEP_RECENT_RATIO)`（少保留保守）；窗口 ≤ 0 / NaN → null → 禁用（绝不按未知窗口压缩）。对话轮恒禁用、task / subagent 启用；路由重启在退避期 `settingsManager.applyOverrides` 重算覆写（dist 核证 `getCompactionSettings` 每次现读；单测差分锁定）。
+- **锚定摘要（O1 拍板：轻模型路由保留）**：`session_before_compact` 处理器——摘要提示带 `<task>` 简报（clip 4000）、`<current_plan>` 全文、`<previous_summary>`；首次压缩摘要正文恒带 `<task_brief>` 锚（D93 简报保留承诺——pi 把摘要区间移出上下文，锚必须进摘要正文）；轻模型走 `completeForCompaction`（compaction.modelRef / engine / isRouteCurrent / onUsage 原样平移，30s 超时）；轻模型空 / 失败 / 超时 → `deterministicHistory` 退化（带锚，单测锁定）；处理器异常 → pi 缺省摘要兜底。P3-3 硬化：`composeAnchoredSummary` 纯函数——链式 `previousSummary` 不含锚时补锚（防 pi 缺省摘要进链后锚丢失）、NOTE 追加判重。
+- **阶段 A 终裁（O3 关闭）：与 pi 内建压缩并存为长期形态**。实测证据：pi 投影估算不感知阶段 A、机制无重叠、零模型调用 + 不依赖摘要模型可用的裁剪是独有价值；占位块只存在于请求视图（structuredClone + session 分支），永不进 pi 摘要区间、不影响切点估算。门槛从 D93 的 75% 阈值改为保留窗口（30%）即门槛——30%–75% 区间旧工具输出从全文变占位（模型可见面变化；占位行保留字符数 / 成败 / 工具名，`get_run_steps` 可取回全文）——design/43 修订注已补记。
+- **DEV-167（发现 → 已修复）**：pi overflow/length 恢复在无可摘要区间时不重试、失败 attempt 被 `_omitRecoveryAttempt` 移出投影 → kepcup settle 从 `agent.state.messages` 反推得空集 → **静默 completed（空文本）**（`tasks-auto-retry` 4 例超时暴露；D93 记录过的「空 completed 被静默消费」风险的 Phase D 新形态）。修法：`#lastAssistant` 按事件时序记录最后 assistant 停止面，settle 以它判定——恢复成功继续（增益）/ 恢复不可用按原错误失败（OUTPUT_TRUNCATED / provider error，旧契约）；双分支测试锁定。
+- **DEV-168（裁决：允许差异）**：pi 防误压缩——切点落在 user 消息自身（摘要区间空）时放弃压缩；单条 user 消息承载全部上下文（kepcup 触发批形态）且无工具输出老化的任务越 75% 阈值后不压缩。correctness 由 overflow 恢复兜底（omission 切点推进使触发批以 turn prefix 进入摘要区间；唯一不可恢复形态 = 可见内容不足 keepRecent → OUTPUT_TRUNCATED，与旧管线同形）；75%–100% 区间为成本 / 延迟差异非正确性差异。04 文档边界句已记。
+- **退役面**：TaskContextCompactor 类 / CacheState / serializeForSummary / compactedMessage / 阈值判定全部移除（compaction.ts 501→约 230 行）；死导出三处清理（`toolSchemaReserveTokens` / `TASK_CONTEXT_MIN_MESSAGES` / `TASK_CONTEXT_TOOL_SCHEMA_RESERVE_TOKENS`，审查 P3-1）；`CompactionUsage` 保留为 wiring 契约。spill / 子代理面 / McpService 零改动。
+- **增益（已启用，允许差异）**：overflow / length 压缩后恢复——一次、不占 retry 预算、独立于 retry.enabled；恢复失败发 `compaction_end(errorMessage)` → 「上下文压缩失败」分支真实可达；压缩进度（开始 / 已压缩约 X → Y / 中止 / 失败）以非 transient progress 落 run_steps。continuation.ts 零改动（digest 读 runs.db，与压缩后上下文形态无关）。
+- **验收（主代理亲验）**：换算数值断言（128k→32000/38400、8191→2048/2457）亲核；`composeAnchoredSummary` 与 DEV-167 修复亲读；定向 226 例 + P3 后 88 例全绿；typecheck（core + shared）通过、eslint 零输出；收口全量 `pnpm test` 结果见下（主代理补记）。
+- **手工项（移交 PROGRESS / 用户）**：真机长任务观察压缩进度与 `get_run_steps` 展示；真机 overflow 任务观察恢复行为。
