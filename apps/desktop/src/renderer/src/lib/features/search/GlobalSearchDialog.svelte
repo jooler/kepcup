@@ -606,7 +606,7 @@
        自带 app-no-drag——Electron 把 drag 区内的输入框也当窗口拖拽区，真实鼠标点击 / 框选
        会被吞（Playwright 的 CDP 点击测不出，由 e2e 的结构性断言守护）。 -->
   <div
-    class="app-no-drag fixed inset-0 z-50 flex flex-col bg-background"
+    class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     data-testid="global-search-layer"
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
     out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}

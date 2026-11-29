@@ -14,6 +14,11 @@ import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
 
 installWebShim(__KEPCUP_WEB_VERSION__);
 
+// 原生壳标记（D122）：安全区让位只在壳内生效。Capacitor WKWebView 的
+// display-mode 不是 standalone，app.css 的 PWA 安全区块不会命中；用类名让
+// 壳内页面始终按 viewport-fit=cover 的刘海 / 手势条布局让位。
+if (NATIVE_SHELL) document.documentElement.classList.add('kepcup-native-shell');
+
 // lang 标注跟随运行时 locale（审查修复：静态 html 固定 zh-CN 会误导 en-US 用户的
 // 辅助技术；i18n 初始化前先用浏览器语言兜底）。
 document.documentElement.lang = navigator.language.startsWith('zh') ? 'zh-CN' : 'en-US';

@@ -97,7 +97,7 @@
 {#if widgetViewer.open && current !== null && card !== null}
   <Portal>
     <div
-      class="app-no-drag fixed inset-y-0 right-0 z-50 flex flex-col bg-background"
+      class="app-no-drag native-safe-area fixed inset-y-0 right-0 z-50 flex flex-col bg-background"
       style:left
       role="dialog"
       aria-label={card.title}

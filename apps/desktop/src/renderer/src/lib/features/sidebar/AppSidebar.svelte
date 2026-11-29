@@ -1961,7 +1961,7 @@
   <!-- 窄屏（33-narrow-layout）：全屏浮层带背景色盖住底层（像打开新页面），
        顶部拖拽带让出红绿灯，返回按钮关闭；页面级滚动（不再限 300px）。 -->
   <div
-    class="app-no-drag fixed inset-0 z-50 flex flex-col bg-background"
+    class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     use:mountAboveDragRegion
     data-testid="start-chat-layer"
   >

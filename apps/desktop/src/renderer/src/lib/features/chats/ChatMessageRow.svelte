@@ -25,6 +25,7 @@
   import { contacts } from '$lib/stores/contacts.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
+  import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import { connections } from '$lib/rpc/connections.svelte';
@@ -64,6 +65,11 @@
   } = $props();
 
   const isUser = $derived(message.senderType === 'user');
+  /**
+   * 手机形态：窄屏或原生壳。原生壳即使横屏也走单栏（narrowLayout 恒窄），
+   * 消息行统一按「100% - 一个头像宽」限宽，不按桌面百分比。
+   */
+  const compact = $derived(narrowLayout.narrow || NATIVE_SHELL);
   /** D71：另一个 Bot 代用户转交的消息（B 的私聊）——标注来源，不可撤回。 */
   const delegatedBy = $derived(
     message.senderType === 'user' &&
@@ -524,11 +530,12 @@
           testId="bot-avatar"
         />
       {/if}
-      <!-- 气泡列宽：宽屏 78%；窄屏（33-narrow-layout）改 100% - 64px——左右各让约
-         一个头像的宽度， hover 操作钮落在让出的留白里，不再挤压气泡。 -->
+      <!-- 气泡列宽：宽屏 78%；手机形态（窄屏 / 原生壳）改 100% - 48px——
+         一个 Bot 头像（40px）加行内 gap（8px）。消息行不再按百分比留白，
+         hover 操作钮在手机形态整组不渲染（见下），留白只用来对齐头像。 -->
       <div
-        class="flex min-w-0 flex-col {narrowLayout.narrow
-          ? 'max-w-[calc(100%-32px)]'
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
           : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
       >
         {#if teamPeer !== null}
@@ -582,8 +589,9 @@
         <MessageReactionChips {message} />
       </div>
 
-      {#if canAct && !narrowLayout.narrow}
-        <!-- hover 操作：放在消息旁的留白区（参考 Grok），悬停展示 tooltip，右键菜单为同一组操作。
+      {#if canAct && !compact}
+        <!-- hover 操作：只服务桌面宽屏。手机形态（窄屏 / 原生壳）没有 hover，
+             整组不渲染，复制 / 撤回 / 引用等操作只保留右键（oncontextmenu）菜单。
            常驻占位（invisible↔visible）而非 hidden↔flex：出现/消失会挤压气泡横移，
            鼠标停在窄元素（如小图缩略图）上时形成「悬停→位移→移出→收起」的布局
            死循环，渲染层被 relayout 打满（P17 观察到的冻结）。
@@ -682,8 +690,8 @@
         <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
       {/if}
       <div
-        class="flex min-w-0 flex-col {narrowLayout.narrow
-          ? 'max-w-[calc(100%-32px)]'
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
           : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
       >
         {#if avatarBadgeName !== null}

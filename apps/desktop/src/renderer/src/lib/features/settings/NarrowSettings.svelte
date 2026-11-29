@@ -72,7 +72,7 @@
   <!-- app-no-drag：整页声明 no-drag，盖掉下层会话头部 / 其他页面延伸上来的 drag 矩形
        （app-region 按 DOM 顺序后者胜出）；顶栏自己再声明 drag。 -->
   <div
-    class="app-no-drag fixed inset-0 z-50 flex flex-col bg-background"
+    class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     data-testid="narrow-settings-page"
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
     out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}

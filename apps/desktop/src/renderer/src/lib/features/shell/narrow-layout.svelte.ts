@@ -11,11 +11,16 @@
  * shell.resetForLayoutChange 统一复位（宽屏的右栏开合归 shell.rightPanelCollapsed）。
  */
 import { isNarrowWidth, nextNarrow, type NarrowTab } from './narrow-layout';
+import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
 
 class NarrowLayoutState {
   #windowWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
-  /** 窗口处于窄屏模式（带滞回，见 nextNarrow）。 */
-  narrow = $state(isNarrowWidth(typeof window !== 'undefined' ? window.innerWidth : 1280));
+  /**
+   * 窗口处于窄屏模式（带滞回，见 nextNarrow）。原生壳（D122）恒窄屏：
+   * Capacitor 手机 / iPad 横竖屏都用单栏 + 底部 tab，不进入桌面三栏形态；
+   * 普通浏览器 / PWA 仍按窗口宽度判定。
+   */
+  narrow = $state(NATIVE_SHELL || isNarrowWidth(typeof window !== 'undefined' ? window.innerWidth : 1280));
   /** 底部全局 tab（第一层导航）。 */
   tab = $state<NarrowTab>('chats');
   /** 会话详情顶部的 Bot 药丸打开的全屏覆盖层（右栏内容）。 */
@@ -28,7 +33,7 @@ class NarrowLayoutState {
 
   set windowWidth(width: number) {
     this.#windowWidth = width;
-    const narrow = nextNarrow(this.narrow, width);
+    const narrow = NATIVE_SHELL ? true : nextNarrow(this.narrow, width);
     if (narrow !== this.narrow) this.narrow = narrow;
   }
 

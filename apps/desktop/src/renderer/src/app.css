@@ -395,6 +395,24 @@ html.wco [data-streamdown='table-fullscreen'] {
 .streamdown-wrap > * {
   min-width: 0;
 }
+/*
+ * 手机横向不许出现页面级滚动条：普通段落 / 标题 / 引用 / 表格单元格里的长
+ * URL、长路径、连续英文 token 允许在任意位置折行（没有其它断点时才生效）；
+ * 宽表格自己内部横滚，图片 / 视频不超过气泡宽。代码块仍按下方规则在
+ * code-block-body 内部横滚。
+ */
+.streamdown-wrap :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th) {
+  overflow-wrap: anywhere;
+}
+.streamdown-wrap :where(img, video) {
+  max-width: 100%;
+}
+[data-streamdown='table-wrapper'] {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
 [data-streamdown='code-block'] {
   position: relative;
   margin-block: 0.5rem;
@@ -675,6 +693,42 @@ html.wco [data-streamdown='table-fullscreen'] {
   html.kepcup-web [data-testid='app-shell'] {
     height: 100%;
   }
+}
+
+/*
+ * 原生壳（apps/mobile 的 Capacitor WebView，?shell=native）安全区：WKWebView
+ * 里 display-mode 是 browser，上面的 standalone 媒体查询不命中；壳内同样
+ * viewport-fit=cover，所以用 JS 打的 html.kepcup-native-shell 类强制让位。
+ * body 一次性内边距覆盖顶栏（状态栏 / 灵动岛）与底部（Home 指示条），应用
+ * 自身布局不再逐栏适配；h-screen / h-dvh 子层改按 body 内容盒高度铺满，
+ * 避免 100vh 比内容盒高出一个安全区而把底部 tab / 输入坞顶出屏幕。
+ */
+html.kepcup-native-shell,
+html.kepcup-native-shell body {
+  height: 100%;
+  overflow: hidden;
+}
+html.kepcup-native-shell body {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+html.kepcup-native-shell [data-testid='app-shell'],
+html.kepcup-native-shell [data-testid='web-gate'] {
+  height: 100%;
+}
+/* Svelte 挂载点本身没有高度：百分比高度要沿 #app 一路接上 body 内容盒。 */
+html.kepcup-native-shell #app {
+  height: 100%;
+  min-height: 0;
+}
+
+/* 全屏覆盖层是 fixed 定位，不在 body 内边距的内容流里，单独声明安全区让位。
+   桌面端点 env() 恒 0，零影响；灯箱等已有自己的顶部让位，不挂这个类。 */
+.native-safe-area {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
 }
 
 /*
