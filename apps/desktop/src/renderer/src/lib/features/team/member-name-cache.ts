@@ -23,6 +23,30 @@ const MAX_NAME_LENGTH = 120;
 const namesBySource = new Map<string, Record<string, string>>();
 /** web 团队端点上次成功 bootstrap 的成员 id；undefined = 还没从存储里读过。 */
 let localViewerIdSnapshot: string | null | undefined;
+let storageEventsWired = false;
+
+/** 其它标签页 / 窗口写入时丢弃进程内快照，下一次读取拿到最新持久表。 */
+function wireStorageEvents(): void {
+  if (
+    storageEventsWired ||
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return;
+  }
+  storageEventsWired = true;
+  window.addEventListener('storage', (event) => {
+    // key === null = 另一个标签页调用了 localStorage.clear()。
+    if (
+      event.key === null ||
+      event.key.startsWith(STORAGE_PREFIX) ||
+      event.key === LOCAL_VIEWER_KEY
+    ) {
+      namesBySource.clear();
+      localViewerIdSnapshot = undefined;
+    }
+  });
+}
 
 type NameMember = Pick<TeamMember, 'id' | 'displayName'>;
 
@@ -31,6 +55,8 @@ function storageKeyOf(source: SourceId): string {
 }
 
 function storage(): Storage | null {
+  // 任何公开读写路径都会经过这里：顺手装一次跨标签页失效监听（幂等）。
+  wireStorageEvents();
   try {
     return globalThis.localStorage ?? null;
   } catch {

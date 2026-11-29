@@ -158,6 +158,38 @@ describe('member-name-cache', () => {
     expect(cache.cachedLocalViewerId()).toBe('mbr_self');
   });
 
+  it('其它标签页写入触发 storage 事件后失效进程内快照', async () => {
+    const listeners: Array<(event: { key: string | null }) => void> = [];
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: (event: { key: string | null }) => void) => {
+        if (type === 'storage') listeners.push(fn);
+      },
+    });
+    const cache = await freshCache();
+    cache.rememberMemberNames('local', [{ id: 'mbr_peer', displayName: '乙' }]);
+    cache.rememberLocalViewerId('mbr_self');
+    expect(cache.cachedMemberNameOf('local', 'mbr_peer')).toBe('乙');
+    expect(listeners).toHaveLength(1);
+
+    // 另一个标签页改名 / 换账号写入持久表
+    storage.setItem(
+      'kepcup.teamMemberNames.v1.local',
+      JSON.stringify({ v: 1, names: { mbr_peer: '新乙' } }),
+    );
+    storage.setItem('kepcup.teamMemberViewer.v1.local', 'mbr_new');
+    listeners[0]!({ key: 'kepcup.teamMemberNames.v1.local' });
+    expect(cache.cachedMemberNameOf('local', 'mbr_peer')).toBe('新乙');
+
+    listeners[0]!({ key: 'kepcup.teamMemberViewer.v1.local' });
+    expect(cache.cachedLocalViewerId()).toBe('mbr_new');
+
+    // clear()（key === null）同样失效。
+    cache.rememberLocalViewerId('mbr_self');
+    storage.clear();
+    listeners[0]!({ key: null });
+    expect(cache.cachedLocalViewerId()).toBeNull();
+  });
+
   it('localStorage 不可用时退化为进程内缓存', async () => {
     vi.unstubAllGlobals();
     const cache = await freshCache();

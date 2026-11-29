@@ -8,7 +8,13 @@
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
-  import { connections, serverHashOf, teamSourceId, type SourceId } from '$lib/rpc/connections.svelte';
+  import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
+  import {
+    connections,
+    serverHashOf,
+    teamSourceId,
+    type SourceId,
+  } from '$lib/rpc/connections.svelte';
   import { fusionPref } from '$lib/features/team/fusion-pref';
   import { teamRosterOf } from '$lib/features/team/team-roster';
   import { openTeamBotChat, openTeamMemberChat } from '$lib/features/team/team-open';
@@ -80,8 +86,21 @@
   });
 
   const activeTeamRef = $derived(
-    chat.currentRef !== null && serverHashOf(chat.currentRef.source) !== null ? chat.currentRef : null,
+    chat.currentRef !== null && serverHashOf(chat.currentRef.source) !== null
+      ? chat.currentRef
+      : null,
   );
+
+  // 名册外的 dm 对端（服务端静默新增成员）会触发一次节流补拉，名字随名册收敛。
+  $effect(() => {
+    for (const group of groups) {
+      for (const entry of group.rows) {
+        if (entry.row.type === 'dm') {
+          contacts.ensureRosterFresh(entry.source, entry.row.peerPrincipalIds);
+        }
+      }
+    }
+  });
 
   function isActive(source: SourceId, id: string): boolean {
     return activeTeamRef?.source === source && activeTeamRef.id === id;
@@ -92,10 +111,31 @@
   }
 
   function nameOf(source: SourceId, conversation: ConversationView): string {
-    if (conversation.type === 'dm') return contacts.dmPeerViewOf(source, conversation.peerPrincipalIds).title;
+    if (conversation.type === 'dm')
+      return contacts.dmPeerViewOf(source, conversation.peerPrincipalIds).title;
     return conversation.type === 'project'
       ? (conversation.title ?? conversation.id)
       : (conversation.bot?.name ?? conversation.directBotId ?? conversation.id);
+  }
+
+  /**
+   * dm 名字尚未就绪（名册未到且无本地名字缓存）：左栏渲染骨架而不是把主体 id
+   * 当名字上屏（2026-11 首帧 id→名字闪烁修复）。
+   */
+  function isNamePending(source: SourceId, conversation: ConversationView): boolean {
+    return (
+      conversation.type === 'dm' &&
+      contacts.dmPeerViewOf(source, conversation.peerPrincipalIds).pending
+    );
+  }
+
+  /** 好友名册行的显示名 / 头像：用户私有备注（别名 / 替代头像）优先。 */
+  function rosterNameOf(source: SourceId, member: TeamMember): string {
+    return memberProfiles.aliasOf(source, member.id) ?? member.displayName;
+  }
+
+  function rosterAvatarOf(source: SourceId, member: TeamMember): string | null {
+    return memberProfiles.avatarOf(source, member.id, member.avatar ?? null);
   }
 
   /** 团队条目预览：有隐藏消息时摘要可能含被隐藏的原文，必须留空、不回退。 */
@@ -166,7 +206,7 @@
     <li>
       <button
         type="button"
-        class="{rosterRowClass}"
+        class={rosterRowClass}
         title={t('contacts.openChat')}
         onclick={() => void openRosterBot(source, bot.id)}
         data-testid={`team-roster-bot-${bot.id}`}
@@ -186,8 +226,7 @@
           <span
             class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
             title={t('team.teamBadge')}
-            data-testid="team-badge"
-            >{t('team.teamBadge')}</span
+            data-testid="team-badge">{t('team.teamBadge')}</span
           >
         </span>
       </button>
@@ -196,18 +235,20 @@
 {/snippet}
 
 {#snippet rosterMemberRow(member: TeamMember, source: SourceId)}
+  {@const displayName = rosterNameOf(source, member)}
+  {@const displayAvatar = rosterAvatarOf(source, member)}
   {#if collapsed}
     <li>
       <button
         type="button"
         class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl transition-colors hover:bg-sidebar-accent"
-        title={member.displayName}
+        title={displayName}
         onclick={() => void openRosterMember(source, member.id)}
         data-testid={`team-roster-member-${member.id}`}
       >
         <MemberAvatar
-          name={member.displayName}
-          avatar={member.avatar ?? null}
+          name={displayName}
+          avatar={displayAvatar}
           state={member.state}
           class="size-12 text-base"
         />
@@ -217,24 +258,23 @@
     <li>
       <button
         type="button"
-        class="{rosterRowClass}"
+        class={rosterRowClass}
         title={t('contacts.openChat')}
         onclick={() => void openRosterMember(source, member.id)}
         data-testid={`team-roster-member-${member.id}`}
       >
         <MemberAvatar
-          name={member.displayName}
-          avatar={member.avatar ?? null}
+          name={displayName}
+          avatar={displayAvatar}
           state={member.state}
           class="size-10 text-sm"
         />
         <span class="flex min-w-0 flex-1 items-center gap-1">
-          <span class="truncate text-sm">{member.displayName}</span>
+          <span class="truncate text-sm">{displayName}</span>
           <span
             class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
             title={t('team.teamBadge')}
-            data-testid="team-badge"
-            >{t('team.teamBadge')}</span
+            data-testid="team-badge">{t('team.teamBadge')}</span
           >
         </span>
       </button>
@@ -259,7 +299,7 @@
     <li>
       <button
         type="button"
-        class="{rosterRowClass}"
+        class={rosterRowClass}
         title={t('contacts.openProject')}
         onclick={() => select(source, project.id)}
         data-testid={`team-roster-project-${project.id}`}
@@ -270,8 +310,7 @@
           <span
             class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
             title={t('team.teamBadge')}
-            data-testid="team-badge"
-            >{t('team.teamBadge')}</span
+            data-testid="team-badge">{t('team.teamBadge')}</span
           >
         </span>
       </button>
@@ -282,11 +321,17 @@
 {#if groups.length > 0}
   <div role="separator" class="mx-1 my-2 h-px shrink-0 bg-foreground/10"></div>
   {#each groups as group (group.serverHash)}
-    <div class="mt-1" data-testid={`team-server-group-${group.serverHash}`} data-status={group.status}>
+    <div
+      class="mt-1"
+      data-testid={`team-server-group-${group.serverHash}`}
+      data-status={group.status}
+    >
       {#if !collapsed}
         <p class="flex items-center gap-1.5 px-2 pb-1 text-xs text-muted-foreground">
           <span
-            class="size-1.5 shrink-0 rounded-full {group.status === 'connected' ? 'bg-emerald-500' : 'bg-zinc-400'}"
+            class="size-1.5 shrink-0 rounded-full {group.status === 'connected'
+              ? 'bg-emerald-500'
+              : 'bg-zinc-400'}"
             data-testid={`team-server-dot-${group.serverHash}`}
           ></span>
           <span class="min-w-0 flex-1 truncate">{group.serverName}</span>
@@ -299,13 +344,19 @@
       {/if}
       {#if group.status !== 'connected'}
         {#if !collapsed}
-          <p class="px-3 py-1.5 text-xs text-muted-foreground" data-testid={`team-server-placeholder-${group.serverHash}`}>
+          <p
+            class="px-3 py-1.5 text-xs text-muted-foreground"
+            data-testid={`team-server-placeholder-${group.serverHash}`}
+          >
             {t('team.serverDisconnectedRows')}
           </p>
         {/if}
       {:else if group.rows.length === 0 && !hasRoster(group)}
         {#if !collapsed}
-          <p class="px-3 py-1.5 text-xs text-muted-foreground" data-testid={`team-server-empty-${group.serverHash}`}>
+          <p
+            class="px-3 py-1.5 text-xs text-muted-foreground"
+            data-testid={`team-server-empty-${group.serverHash}`}
+          >
             {t('team.serverNoConversations')}
           </p>
         {/if}
@@ -322,7 +373,7 @@
                     data-active={isActive(entry.source, view.id) ? 'true' : undefined}
                     onclick={() => select(entry.source, view.id)}
                     data-testid={`conversation-item-${view.id}`}
-                    title={nameOf(entry.source, view)}
+                    title={isNamePending(entry.source, view) ? '' : nameOf(entry.source, view)}
                   >
                     {#if view.type === 'dm'}
                       {@const peer = contacts.dmPeerViewOf(entry.source, view.peerPrincipalIds)}
@@ -330,7 +381,7 @@
                            条目一致，不因真人头像变小而塌行。 -->
                       <span class="flex size-12 items-center justify-center">
                         <MemberAvatar
-                          name={peer.title}
+                          name={peer.pending ? '' : peer.title}
                           avatar={peer.avatar}
                           state={peer.state}
                           class="size-10 text-base"
@@ -352,14 +403,12 @@
                       <span
                         class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
                         title={t('team.mentionBadge')}
-                        data-testid="mention-badge"
-                        >@{view.mentionCount}</span
+                        data-testid="mention-badge">@{view.mentionCount}</span
                       >
-                    {:else if (view.unreadCount ?? 0) > 0 && !chat.isViewingRef({ source: entry.source, id: view.id })}
+                    {:else if (view.unreadCount ?? 0) > 0 && !chat.isViewingRef( { source: entry.source, id: view.id } )}
                       <span
                         class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
-                        data-testid="unread-badge"
-                        >{view.unreadCount}</span
+                        data-testid="unread-badge">{view.unreadCount}</span
                       >
                     {/if}
                   </button>
@@ -368,7 +417,7 @@
                 <li>
                   <button
                     type="button"
-                    class="flex h-auto min-w-0 w-full cursor-pointer items-center gap-2 rounded-lg p-1 text-left transition-colors
+                    class="flex h-auto w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg p-1 text-left transition-colors
                       hover:bg-sidebar-accent {SIDEBAR_ROW_ACTIVE_CLASS}"
                     data-active={isActive(entry.source, view.id) ? 'true' : undefined}
                     onclick={() => select(entry.source, view.id)}
@@ -380,7 +429,7 @@
                         <!-- 外层 48px 占位 + 内层 40px 头像：行高与其它条目一致。 -->
                         <span class="flex size-12 items-center justify-center">
                           <MemberAvatar
-                            name={peer.title}
+                            name={peer.pending ? '' : peer.title}
                             avatar={peer.avatar}
                             state={peer.state}
                             class="size-10 text-base"
@@ -404,20 +453,28 @@
                     <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
                       <span class="flex items-center justify-between gap-1">
                         <span class="flex min-w-0 items-center gap-1">
-                          <span class="truncate text-sm">{nameOf(entry.source, view)}</span>
+                          <span class="truncate text-sm">
+                            {#if isNamePending(entry.source, view)}
+                              <span
+                                class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                                aria-hidden="true"
+                                data-testid="conversation-name-loading"
+                              ></span>
+                            {:else}
+                              {nameOf(entry.source, view)}
+                            {/if}
+                          </span>
                           <span
                             class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
                             title={t('team.teamBadge')}
-                            data-testid="team-badge"
-                            >{t('team.teamBadge')}</span
+                            data-testid="team-badge">{t('team.teamBadge')}</span
                           >
                         </span>
                         {#if view.mentionCount > 0}
                           <span
                             class="shrink-0 rounded-full bg-primary px-1.5 text-[10px] font-medium text-primary-foreground"
                             title={t('team.mentionBadge')}
-                            data-testid="mention-badge"
-                            >@{view.mentionCount}</span
+                            data-testid="mention-badge">@{view.mentionCount}</span
                           >
                         {/if}
                       </span>
@@ -427,11 +484,10 @@
                         </span>
                       {/if}
                     </span>
-                    {#if (view.unreadCount ?? 0) > 0 && !chat.isViewingRef({ source: entry.source, id: view.id })}
+                    {#if (view.unreadCount ?? 0) > 0 && !chat.isViewingRef( { source: entry.source, id: view.id } )}
                       <span
                         class="shrink-0 rounded-full bg-primary px-1.5 text-[10px] text-primary-foreground"
-                        data-testid="unread-badge"
-                        >{view.unreadCount}</span
+                        data-testid="unread-badge">{view.unreadCount}</span
                       >
                     {/if}
                   </button>
@@ -445,7 +501,10 @@
           <div class="mt-1 space-y-1" data-testid={`team-roster-${group.serverHash}`}>
             {#if group.roster.bots.length > 0}
               {#if !collapsed}
-                <p class="px-2 text-[10px] text-muted-foreground" data-testid={`team-roster-label-bots-${group.serverHash}`}>
+                <p
+                  class="px-2 text-[10px] text-muted-foreground"
+                  data-testid={`team-roster-label-bots-${group.serverHash}`}
+                >
                   {t('team.rosterBots')}
                 </p>
               {/if}
@@ -457,7 +516,10 @@
             {/if}
             {#if group.roster.members.length > 0}
               {#if !collapsed}
-                <p class="px-2 text-[10px] text-muted-foreground" data-testid={`team-roster-label-members-${group.serverHash}`}>
+                <p
+                  class="px-2 text-[10px] text-muted-foreground"
+                  data-testid={`team-roster-label-members-${group.serverHash}`}
+                >
                   {t('team.rosterMembers')}
                 </p>
               {/if}
@@ -469,7 +531,10 @@
             {/if}
             {#if group.roster.projects.length > 0}
               {#if !collapsed}
-                <p class="px-2 text-[10px] text-muted-foreground" data-testid={`team-roster-label-projects-${group.serverHash}`}>
+                <p
+                  class="px-2 text-[10px] text-muted-foreground"
+                  data-testid={`team-roster-label-projects-${group.serverHash}`}
+                >
                   {t('team.rosterProjects')}
                 </p>
               {/if}

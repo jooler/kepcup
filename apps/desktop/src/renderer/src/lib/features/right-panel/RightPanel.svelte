@@ -33,6 +33,7 @@
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
   import NotesTab from './NotesTab.svelte';
+  import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
   import { isActiveTask } from '$lib/features/tasks/task-view';
@@ -674,7 +675,13 @@
     </div>
   </header>
 
-  {#if !bot}
+  {#if conversation?.type === 'dm'}
+    <!-- 真人 dm：右栏是联系人资料 / 私有备注（2026-11）。没有 Bot 的详情 tab，
+         内容按对话重建，切到另一个人时编辑态不残留。 -->
+    {#key `${chat.currentSource}::${conversation.id}`}
+      <MemberContactPanel source={chat.currentSource} {conversation} />
+    {/key}
+  {:else if !bot}
     <div class="flex flex-1 items-center justify-center p-6">
       <p class="text-sm text-muted-foreground">{t('rightPanel.placeholder')}</p>
     </div>

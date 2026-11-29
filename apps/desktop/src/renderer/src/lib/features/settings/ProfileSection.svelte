@@ -11,7 +11,7 @@
    */
   import type { ProfileCategory, ProfileItem } from '@kepcup/shared';
   import { ArrowLeft, ChevronRight, ImagePlus, Pencil, UserRound } from '@lucide/svelte';
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { t, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { profileStore } from '$lib/stores/profile.svelte';
@@ -19,7 +19,11 @@
   import { contacts } from '$lib/stores/contacts.svelte';
   import { core } from '$lib/rpc/client.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
-  import { pushSelfProfileToTeamSources } from '$lib/features/team/self-profile';
+  import {
+    prepareSelfAvatarDataUrl,
+    pushSelfProfileToTeamSources,
+    syncSelfProfileToTeamSources,
+  } from '$lib/features/team/self-profile';
   import { avatarImages } from '$lib/avatars/avatar-images.svelte';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -101,6 +105,19 @@
 
   $effect(() => {
     void profileStore.refresh();
+  });
+
+  /**
+   * 2026-11：用户自己的身份以本地为真源——打开个人资料时主动与服务端成员卡
+   * 比对，本机已设置的名字 / 头像与服务端不同就补齐（本机没有头像时不清理
+   * 服务端头像；删除只走显式 removeAvatar）。web 团队端点（teamSelf != null）
+   * 的身份本来就在服务端，不走本机同步。
+   */
+  onMount(() => {
+    if (teamSelf !== null) return;
+    void syncSelfProfileToTeamSources().then((failed) => {
+      if (failed > 0) toast.error(t('settings.profileServerSyncFailed'));
+    });
   });
 
   const menuEntries = $derived.by(() => {
@@ -288,13 +305,22 @@
     avatarBusy = true;
     try {
       if (teamSelf !== null) {
-        // 团队上下文：裁切结果编码成 data URL 直接进服务端成员行（名册各方经
-        // member.updated 收敛；上限 200k 与 console 成员头像同口径）。
+        // 团队上下文：裁切结果编码成 data URL 进服务端成员行（名册各方经
+        // member.updated 收敛；上限 200k 与 console 成员头像同口径）。256px
+        // PNG 复杂照片可能超限，先走与桌面→团队相同的压缩。
         await core.callTeam('team.member.updateSelf', {
-          avatar: `data:${payload.mime};base64,${payload.bytesBase64}`,
+          avatar: await prepareSelfAvatarDataUrl(
+            `data:${payload.mime};base64,${payload.bytesBase64}`,
+          ),
         });
       } else {
         await core.call('user.avatar.upload', payload);
+        // 2026-11：本机头像同时推给已连接的团队服务器（成员卡的头像真实源在
+        // 服务端；推 data URL，服务端成员行不认本机 `upload:` 引用）。
+        const failed = await pushSelfProfileToTeamSources({
+          avatar: `data:${payload.mime};base64,${payload.bytesBase64}`,
+        });
+        if (failed > 0) toast.error(t('settings.profileServerSyncFailed'));
       }
       cropFile = null;
       toast.success(t('settings.profileAvatarSaved'));
@@ -311,6 +337,9 @@
         await core.callTeam('team.member.updateSelf', { avatar: null });
       } else {
         await settingsStore.update({ userProfileAvatar: '' });
+        // 本机删除头像同步到团队服务器（成员卡不能继续挂着旧头像）。
+        const failed = await pushSelfProfileToTeamSources({ avatar: null });
+        if (failed > 0) toast.error(t('settings.profileServerSyncFailed'));
       }
       toast.success(t('settings.profileAvatarRemoved'));
     } catch {

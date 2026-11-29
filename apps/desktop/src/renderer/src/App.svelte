@@ -8,6 +8,7 @@
   import { avatarRuntime } from '$lib/features/team/avatar-runtime.svelte';
   import { profilePush } from '$lib/features/team/profile-push.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
+  import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import ProfilePushDialog from '$lib/features/team/ProfilePushDialog.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -89,6 +90,9 @@
     profilePush.start();
     // 好友层（62.04 D129v2）：通讯录好友栏的数据源（个人版 / 未连接休眠）。
     friends.start();
+    // 成员私有备注 / 成员资料（2026-11 dm 右栏）：连接后预拉，左栏别名 /
+    // 替代头像先读本地缓存再以服务端结果覆盖。
+    memberProfiles.start();
     updateStore.start();
     appNotices.start();
     // 通知点击 → 打开对应对话（主进程经 ipc 转发）。

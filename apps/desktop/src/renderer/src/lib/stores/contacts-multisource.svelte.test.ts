@@ -151,6 +151,9 @@ function attachTeam(): void {
 
 const rpcModule = await import('$lib/rpc/connections.svelte');
 const { contacts } = await import('./contacts.svelte');
+const { friends } = await import('$lib/features/team/friends.svelte');
+const { rememberMemberNames, forgetMemberNames } =
+  await import('$lib/features/team/member-name-cache');
 
 beforeEach(() => {
   handlers.clear();
@@ -178,6 +181,11 @@ beforeEach(() => {
   // 本机名册随用例自定（模块单例跨用例保留，这里复位）。
   contacts.bots = [];
   contacts.conversations = [];
+  // 团队切片与同步名字缓存也显式复位：不依赖上一条用例残留 / connections.reset
+  // 的副作用，避免顺序巧合导致的假通过。
+  contacts.teamSources = {};
+  friends.slices = {};
+  forgetMemberNames('team:h1' as const);
 });
 
 describe('未融合（休眠）', () => {
@@ -230,7 +238,217 @@ describe('团队来源接入', () => {
     // 自我会话：标题用「我」的服务端显示名（2026-11 与真人条目同口径）。
     const self = contacts.dmPeerViewOf(source, ['mbr_self']);
     expect(self.peerId).toBeNull();
+    expect(self.self).toBe(true);
     expect(self.title).toBe('沈知微');
+    expect(peer.self).toBe(false);
+  });
+
+  it('名册未结算且无名字缓存：dm 标题 pending；名册到达后一次显示真名', () => {
+    const source = 'team:h1' as const;
+    const self = { id: 'mbr_self', displayName: '沈知微', state: 'online' as const };
+    const peer = { id: 'mbr_peer', displayName: '同事乙', state: 'away' as const };
+    const base = {
+      serverHash: 'h1',
+      serverName: 'Acme 团队',
+      connected: true,
+      members: [self],
+      membersResolved: false,
+      bots: [],
+      conversations: [],
+      self,
+    };
+    contacts.teamSources = { h1: base };
+    const pending = contacts.dmPeerViewOf(source, ['mbr_self', 'mbr_peer']);
+    expect(pending.peerId).toBe('mbr_peer');
+    // title 只是主体 id 占位（左栏据 pending 渲染骨架，不把 id 当名字上屏）。
+    expect(pending.pending).toBe(true);
+    expect(pending.title).toBe('mbr_peer');
+
+    contacts.teamSources = {
+      h1: { ...base, members: [self, peer], membersResolved: true },
+    };
+    const resolved = contacts.dmPeerViewOf(source, ['mbr_self', 'mbr_peer']);
+    expect(resolved.pending).toBe(false);
+    expect(resolved.title).toBe('同事乙');
+    contacts.teamSources = {};
+  });
+
+  it('名册未到但好友切片已有成员卡：dm 药丸复用好友数据，不另拉服务端', () => {
+    const source = 'team:h1' as const;
+    const self = { id: 'mbr_self', displayName: '沈知微', state: 'online' as const };
+    contacts.teamSources = {
+      h1: {
+        serverHash: 'h1',
+        serverName: 'Acme 团队',
+        connected: true,
+        members: [self],
+        membersResolved: false,
+        bots: [],
+        conversations: [],
+        self,
+      },
+    };
+    friends.slices = {
+      h1: {
+        serverHash: 'h1',
+        connected: true,
+        friends: [
+          {
+            id: 'mbr_peer',
+            displayName: 'pfei',
+            avatar: 'data:image/png;base64,AVATAR',
+            state: 'online',
+          },
+        ],
+        incoming: [],
+        outgoing: [],
+        blocked: [],
+      },
+    };
+    const view = contacts.dmPeerViewOf(source, ['mbr_self', 'mbr_peer']);
+    expect(view.title).toBe('pfei');
+    expect(view.avatar).toBe('data:image/png;base64,AVATAR');
+    expect(view.state).toBe('online');
+    expect(view.pending).toBe(false);
+    contacts.teamSources = {};
+    friends.slices = {};
+  });
+
+  it('名册未结算时先用同步名字缓存：首帧直接显示上次的显示名', () => {
+    const source = 'team:h1' as const;
+    const self = { id: 'mbr_self', displayName: '沈知微', state: 'online' as const };
+    rememberMemberNames(source, [{ id: 'mbr_peer', displayName: '缓存同事乙' }]);
+    contacts.teamSources = {
+      h1: {
+        serverHash: 'h1',
+        serverName: 'Acme 团队',
+        connected: true,
+        members: [self],
+        membersResolved: false,
+        bots: [],
+        conversations: [],
+        self,
+      },
+    };
+    const view = contacts.dmPeerViewOf(source, ['mbr_self', 'mbr_peer']);
+    expect(view.pending).toBe(false);
+    expect(view.title).toBe('缓存同事乙');
+    forgetMemberNames(source);
+    contacts.teamSources = {};
+  });
+
+  it('身份未知时不猜对端：即使有名字缓存也 pending（不把别人的名字当对端）', () => {
+    const source = 'team:h1' as const;
+    rememberMemberNames(source, [
+      { id: 'mbr_self', displayName: '沈知微' },
+      { id: 'mbr_peer', displayName: '同事乙' },
+    ]);
+    contacts.teamSources = {
+      h1: {
+        serverHash: 'h1',
+        serverName: 'Acme 团队',
+        connected: true,
+        members: [],
+        // 还没 bootstrap：self 不知道；连接也没带 memberId。
+        membersResolved: false,
+        bots: [],
+        conversations: [],
+        self: null,
+      },
+    };
+    const view = contacts.dmPeerViewOf(source, ['mbr_self', 'mbr_peer']);
+    expect(view.pending).toBe(true);
+    expect(view.self).toBe(false);
+    expect(view.peerId).toBeNull();
+    forgetMemberNames(source);
+    contacts.teamSources = {};
+  });
+
+  it('换账号窗口：切片 self 与连接身份不一致时不猜对端（回退 id，不显示错误名字）', () => {
+    const source = 'team:h1' as const;
+    const oldSelf = { id: 'mbr_old', displayName: '旧我', state: 'online' as const };
+    const newSelf = { id: 'mbr_new', displayName: '新我', state: 'online' as const };
+    // SourceConnection.memberId 在接口上是只读的（生产由连接层写），测试里
+    // 直接改实例的运行时 setter 模拟「连接身份已切换、切片还是旧的」窗口。
+    (rpcModule.connections.get(source) as { memberId: string | null }).memberId = 'mbr_new';
+    rememberMemberNames(source, [
+      { id: 'mbr_old', displayName: '旧我' },
+      { id: 'mbr_new', displayName: '新我' },
+    ]);
+    contacts.teamSources = {
+      h1: {
+        serverHash: 'h1',
+        serverName: 'Acme 团队',
+        connected: true,
+        members: [oldSelf, newSelf],
+        membersResolved: true,
+        bots: [],
+        conversations: [],
+        // 旧切片还没被新账号的 bootstrap 替换：self = 旧身份。
+        self: oldSelf,
+      },
+    };
+    const view = contacts.dmPeerViewOf(source, ['mbr_new', 'mbr_old']);
+    // 名册已结算：无法确认对端时回退主体 id（旧行为），但绝不拿缓存里的
+    // 错误名字（旧我 / 新我）当对端。
+    expect(view.pending).toBe(false);
+    expect(view.peerId).toBeNull();
+    expect(view.title).toBe('mbr_new');
+    forgetMemberNames(source);
+    contacts.teamSources = {};
+  });
+
+  it('bootstrap 失败：切片结算名册（回退 id），不让左栏永久骨架', async () => {
+    h.teamHandlers['team.bootstrap'] = () => {
+      throw new Error('FORBIDDEN');
+    };
+    attachTeam();
+    await vi.waitFor(() => expect(contacts.teamSources.h1?.connected).toBe(false));
+    expect(contacts.teamSources.h1?.membersResolved).toBe(true);
+  });
+
+  it('名册请求失败也结算：回退主体 id（不让左栏骨架无限等待）', async () => {
+    attachTeam();
+    h.teamHandlers['team.members.list'] = () => {
+      throw new Error('unavailable');
+    };
+    await vi.waitFor(() => expect(contacts.teamSources.h1?.membersResolved).toBe(true));
+    const view = contacts.dmPeerViewOf('team:h1' as const, ['mbr_self', 'mbr_peer']);
+    expect(view.pending).toBe(false);
+    expect(view.title).toBe('mbr_peer');
+  });
+
+  it('名册外对端：ensureRosterFresh 节流补拉名册（静默新增成员收敛）', async () => {
+    attachTeam();
+    await vi.waitFor(() => expect(contacts.teamSources.h1?.membersResolved).toBe(true));
+    const before = h.serverCalls.filter((method) => method === 'team.members.list').length;
+    contacts.ensureRosterFresh('team:h1' as const, ['mbr_self', 'mbr_new']);
+    await vi.waitFor(() =>
+      expect(h.serverCalls.filter((method) => method === 'team.members.list').length).toBe(
+        before + 1,
+      ),
+    );
+    contacts.ensureRosterFresh('team:h1' as const, ['mbr_self', 'mbr_new']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.serverCalls.filter((method) => method === 'team.members.list').length).toBe(
+      before + 1,
+    );
+  });
+
+  it('会话出现名册外对端：补拉团队名册（新成员不必等下一次 member.updated）', async () => {
+    attachTeam();
+    await vi.waitFor(() => expect(contacts.teamSources.h1?.members.length).toBe(2));
+    const before = h.serverCalls.filter((method) => method === 'team.members.list').length;
+    pushTeamEvent('conversation.updated', {
+      conversation: conversationRow('dm_new', 'dm', {
+        peerPrincipalIds: ['mbr_self', 'mbr_new'],
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(
+        h.serverCalls.filter((method) => method === 'team.members.list').length,
+      ).toBeGreaterThan(before),
+    );
   });
 
   it('openTeamDm 经团队连接（team.dm.open），返回带来源的引用', async () => {

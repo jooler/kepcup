@@ -302,6 +302,13 @@
       : (conversation.bot?.name ?? conversation.directBotId ?? conversation.id);
   }
 
+  /** dm 名字未结算：搜索结果同样不上屏主体 id（与左栏 / 会话头一致）。 */
+  function conversationTitlePending(conversation: ConversationView): boolean {
+    return (
+      conversation.type === 'dm' && teamContext.dmPeerView(conversation.peerPrincipalIds).pending
+    );
+  }
+
   function conversationPreview(conversation: ConversationView): string {
     if (messageVisibility.previewHidden('local', conversation.id, conversation.lastPreviewSeq)) {
       return t('messages.hidden');
@@ -505,7 +512,7 @@
                text-base 与 Bot 条目首字母同规格。 -->
           {@const peer = teamContext.dmPeerView(row.conversation.peerPrincipalIds)}
           <MemberAvatar
-            name={peer.title}
+            name={peer.pending ? '' : peer.title}
             avatar={peer.avatar}
             state={peer.state}
             class="size-10 text-base"
@@ -529,7 +536,16 @@
           />
         {/if}
         <span class="grid min-w-0 flex-1 gap-0.5">
-          <span class="truncate text-sm font-medium">{conversationTitle(row.conversation)}</span>
+          <span class="truncate text-sm font-medium">
+            {#if conversationTitlePending(row.conversation)}
+              <span
+                class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                aria-hidden="true"
+              ></span>
+            {:else}
+              {conversationTitle(row.conversation)}
+            {/if}
+          </span>
           {#if conversationPreview(row.conversation).length > 0}
             <span class="truncate text-xs text-muted-foreground">
               {conversationPreview(row.conversation)}

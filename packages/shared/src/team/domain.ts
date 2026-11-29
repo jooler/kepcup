@@ -47,6 +47,93 @@ export const teamMemberSchema = z.strictObject({
 });
 export type TeamMember = z.infer<typeof teamMemberSchema>;
 
+// --- Member contact profile（dm 右栏 / 通讯录备注，2026-11）--------------------
+
+/**
+ * 当前用户对某个成员维护的联系人备注上限。服务端按同一组常量校验，渲染层
+ * 用 maxlength 与提示文案；照片是缩放后的 data URL（客户端先压到 ≤512px），
+ * 上限与成员头像同一量级，避免单条备注撑大 team.db / RPC 帧。
+ */
+export const TEAM_MEMBER_ANNOTATION_LIMITS = {
+  alias: 50,
+  mobile: 40,
+  remark: 500,
+  tags: 20,
+  tagLength: 24,
+  /**
+   * 替代头像随 `team.members.annotations` 全量下发（左栏首帧就要用），因此
+   * 比照片备注更小：48k 字符 ≈ 192px JPEG，足够 40–96px 的头像展示。
+   */
+  avatar: 48_000,
+  photo: 200_000,
+} as const;
+
+/**
+ * 当前用户对某个成员的私有备注（只有 owner 自己可见；服务端不会广播给目标
+ * 成员或其它成员）。空字符串 = 未设置；tags 已去空白 / 去重。
+ */
+export const teamMemberAnnotationSchema = z.strictObject({
+  alias: z.string(),
+  mobile: z.string(),
+  tags: z.array(z.string()),
+  remark: z.string(),
+  /** 用户给联系人设置的替代头像（data URL）；null = 使用成员自己的头像。 */
+  avatar: z.string().nullable(),
+  /** 照片备注；批量列表可能为 null（未下发），此时看 hasPhoto。 */
+  photo: z.string().nullable(),
+  /** 服务端是否存有照片备注（批量列表不下发照片时仍能区分「没有」与「省略」）。 */
+  hasPhoto: z.boolean(),
+  updatedAt: z.number(),
+});
+export type TeamMemberAnnotation = z.infer<typeof teamMemberAnnotationSchema>;
+
+/**
+ * 备注写入补丁：字段缺省 = 保持原值；空字符串 / 空数组 = 清除该项；avatar /
+ * photo 传 null = 删除图片。服务端会把 alias / mobile / remark 去首尾空白、
+ * tags 去重后落库。
+ */
+export const teamMemberAnnotationPatchSchema = z.strictObject({
+  alias: z.string().max(TEAM_MEMBER_ANNOTATION_LIMITS.alias).optional(),
+  mobile: z.string().max(TEAM_MEMBER_ANNOTATION_LIMITS.mobile).optional(),
+  tags: z
+    .array(z.string().min(1).max(TEAM_MEMBER_ANNOTATION_LIMITS.tagLength))
+    .max(TEAM_MEMBER_ANNOTATION_LIMITS.tags)
+    .optional(),
+  remark: z.string().max(TEAM_MEMBER_ANNOTATION_LIMITS.remark).optional(),
+  avatar: z.string().max(TEAM_MEMBER_ANNOTATION_LIMITS.avatar).nullable().optional(),
+  photo: z.string().max(TEAM_MEMBER_ANNOTATION_LIMITS.photo).nullable().optional(),
+});
+export type TeamMemberAnnotationPatch = z.infer<typeof teamMemberAnnotationPatchSchema>;
+
+/**
+ * `team.members.annotations` 的一条：成员 id + 当前调用者对它的私有备注。
+ * 左栏在连接后一次拉全，别名 / 替代头像无需逐个打开 dm 即可生效。批量列表
+ * 不下发体积大的 `photo`（恒为 null）；照片备注打开右栏时经
+ * `team.members.profile` 单独取。
+ */
+export const teamMemberAnnotationEntrySchema = z.strictObject({
+  memberId: z.string().min(1),
+  annotation: teamMemberAnnotationSchema,
+});
+export type TeamMemberAnnotationEntry = z.infer<typeof teamMemberAnnotationEntrySchema>;
+
+/**
+ * `team.members.profile` 的成员资料视图：安全的基础信息（成员卡 + 用户名 +
+ * 加入时间 + 好友起始时间）与调用者自己的备注。不含密码 / 禁用状态 / 其它
+ * 凭据；备注只有调用者本人拿得到。
+ */
+export const teamMemberProfileSchema = z.strictObject({
+  /** 成员卡（presence 口径与 team.members.list 同源）；含 username（加好友句柄）。 */
+  member: teamMemberSchema,
+  /** 成员加入团队服务器的时间（UTC ms）。 */
+  joinedAt: z.number(),
+  /** 成为好友的时间（UTC ms）；非好友 / 自己 = null。 */
+  friendshipSince: z.number().nullable(),
+  /** 调用者对该成员的私有备注；尚未设置 = null。 */
+  annotation: teamMemberAnnotationSchema.nullable(),
+});
+export type TeamMemberProfile = z.infer<typeof teamMemberProfileSchema>;
+
 // --- Bot visibility ----------------------------------------------------------
 
 /**

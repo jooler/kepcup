@@ -8,6 +8,10 @@ import {
   teamBotViewSchema,
   teamFriendRequestViewSchema,
   teamFriendsListSchema,
+  teamMemberAnnotationEntrySchema,
+  teamMemberAnnotationPatchSchema,
+  teamMemberAnnotationSchema,
+  teamMemberProfileSchema,
   teamMemberSchema,
   teamModelOptionSchema,
   teamSettingsSchema,
@@ -66,6 +70,10 @@ export const TEAM_RPC_METHODS = [
   // P0 (T4)
   'team.bootstrap',
   'team.members.list',
+  // 2026-11 真人 dm 右栏：成员安全资料 + 调用者的私有联系人备注。
+  'team.members.profile',
+  'team.members.annotations',
+  'team.members.annotate',
   'team.dm.open',
   'team.projects.addMembers',
   'team.projects.removeMember',
@@ -195,6 +203,39 @@ export const teamRpcMethodSchemas = {
   'team.members.list': {
     input: emptyInput,
     output: z.strictObject({ members: z.array(teamMemberSchema) }),
+  },
+
+  /**
+   * 单个成员的安全资料（2026-11 真人 dm 右栏）：成员卡（含 username）+ 加入
+   * 时间 + 与调用者的好友起始时间 + 调用者自己的备注。目标必须 active；未知 /
+   * disabled 成员一律 NOT_FOUND（不泄存在性）。
+   */
+  'team.members.profile': {
+    input: z.strictObject({ memberId: z.string().min(1) }),
+    output: teamMemberProfileSchema,
+  },
+
+  /**
+   * 调用者的全部私有联系人备注（左栏预加载：别名 / 替代头像无需逐个打开 dm
+   * 即可生效）。只回调用者自己的备注，不含任何其它成员可见的信息。批量列表
+   * 为控制成员面帧体积不返回照片备注（photo=null）；照片随单个 profile 取。
+   */
+  'team.members.annotations': {
+    input: emptyInput,
+    output: z.strictObject({ annotations: z.array(teamMemberAnnotationEntrySchema) }),
+  },
+
+  /**
+   * 写入调用者对某个成员的私有备注（别名 / 手机 / 标签 / 描述 / 照片）。只有
+   * owner 本人可见，不广播给目标成员；不能给自己写备注。字段缺省保持原值，
+   * 空值清除；返回完整备注视图。
+   */
+  'team.members.annotate': {
+    input: z.strictObject({
+      memberId: z.string().min(1),
+      annotation: teamMemberAnnotationPatchSchema,
+    }),
+    output: z.strictObject({ annotation: teamMemberAnnotationSchema }),
   },
 
   /**

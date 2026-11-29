@@ -405,11 +405,31 @@
 
   /** 条目标题（图标模式的 hover 提示同源）：项目组用标题，私聊用 Bot 名，dm 用对端成员名。 */
   function nameOf(conversation: ConversationView): string {
-    if (conversation.type === 'dm') return teamContext.dmPeerView(conversation.peerPrincipalIds).title;
+    if (conversation.type === 'dm')
+      return teamContext.dmPeerView(conversation.peerPrincipalIds).title;
     return conversation.type === 'project'
       ? (conversation.title ?? conversation.id)
       : (conversation.bot?.name ?? conversation.directBotId ?? conversation.id);
   }
+
+  /**
+   * dm 名字尚未就绪（名册未到且无本地名字缓存）：左栏渲染骨架而不是把主体 id
+   * 当名字上屏（2026-11 首帧 id→名字闪烁修复）。
+   */
+  function isNamePending(conversation: ConversationView): boolean {
+    return (
+      conversation.type === 'dm' && teamContext.dmPeerView(conversation.peerPrincipalIds).pending
+    );
+  }
+
+  // 名册外的 dm 对端（服务端静默新增成员）会触发一次节流补拉，名字随名册收敛。
+  $effect(() => {
+    for (const conversation of chat.conversations) {
+      if (conversation.type === 'dm') {
+        teamContext.ensureMembersFresh(conversation.peerPrincipalIds);
+      }
+    }
+  });
 
   async function selectConversation(id: string): Promise<void> {
     await chat.select(id);
@@ -484,7 +504,10 @@
    * 由访谈与目录卡确定，SetupPathCard 团队分支提供选项集 + 新建文件夹）。
    * 失败 toast（BOT_LIMIT_REACHED / FORBIDDEN 等错误码 → errorText）。
    */
-  async function createTeamBotFromMenu(source: SourceId, mode: 'private' | 'public'): Promise<void> {
+  async function createTeamBotFromMenu(
+    source: SourceId,
+    mode: 'private' | 'public',
+  ): Promise<void> {
     plusOpen = false;
     plusQuery = '';
     const result = await createTeamBotConversational(source, { mode });
@@ -982,7 +1005,7 @@
     {@const peer = teamContext.dmPeerView(conversation.peerPrincipalIds)}
     <span class="flex size-12 shrink-0 items-center justify-center">
       <MemberAvatar
-        name={peer.title}
+        name={peer.pending ? '' : peer.title}
         avatar={peer.avatar}
         state={peer.state}
         class="size-10 text-base"
@@ -1121,7 +1144,15 @@
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex items-center justify-between gap-1">
             <span class="truncate text-sm" data-testid="conversation-name">
-              {nameOf(conversation)}
+              {#if isNamePending(conversation)}
+                <span
+                  class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                  aria-hidden="true"
+                  data-testid="conversation-name-loading"
+                ></span>
+              {:else}
+                {nameOf(conversation)}
+              {/if}
             </span>
             {#if isConversationPinned(sidebarSections.state, conversation.id)}
               <Pin
@@ -1355,7 +1386,7 @@
                           >
                             {permissions.pendingByConversation[conversation.id]}
                           </span>
-                        <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
+                          <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
                         {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
                           <span
                             class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
@@ -1379,7 +1410,9 @@
                         side="right"
                         class="flex max-w-64 flex-col items-stretch gap-0.5"
                       >
-                        <span class="truncate text-sm">{nameOf(conversation)}</span>
+                        <span class="truncate text-sm">
+                          {isNamePending(conversation) ? '' : nameOf(conversation)}
+                        </span>
                         {#if previewOf(conversation).length > 0}
                           <span class="truncate text-xs opacity-80">{previewOf(conversation)}</span>
                         {/if}
@@ -1836,7 +1869,10 @@
        条目与顺序零变化。公开档按成员面 botCapabilities.canCreatePublicBot 显隐
        （B-1 分组权限）；「我的私有 Bot」条目移除——通讯录列出全部可见 Bot。 -->
   {#if teamPlus !== null}
-    <p class="px-2 pt-2 pb-1 text-[11px] text-muted-foreground" data-testid="start-chat-team-group-title">
+    <p
+      class="px-2 pt-2 pb-1 text-[11px] text-muted-foreground"
+      data-testid="start-chat-team-group-title"
+    >
       {t('teamBot.groupSection')}
     </p>
     <div class="space-y-0.5" data-testid="start-chat-team-group">
@@ -2011,7 +2047,9 @@
     class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
     role="menu"
-    aria-label={contextConversation ? nameOf(contextConversation) : undefined}
+    aria-label={contextConversation && !isNamePending(contextConversation)
+      ? nameOf(contextConversation)
+      : undefined}
     use:mountAboveDragRegion
     data-testid={`conversation-context-${contextMenu.conversationId}`}
   >
