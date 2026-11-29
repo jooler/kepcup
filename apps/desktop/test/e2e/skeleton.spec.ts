@@ -43,16 +43,28 @@ test('renders the three-column skeleton and reaches the core service', async () 
   await page.locator('[data-testid="start-chat-backdrop"]').click();
 
   // e2e 界面测试缝的接线自检（见 main/e2e-run.ts）：渲染层确实收到运行标记、
-  // 主窗口内容区被钉到 1600×900。接线一断这里先给出明确失败，避免一堆依赖
-  // 通知类目 / 窗口宽度的用例报出难懂的错。
+  // 主窗口内容区宽度被钉到 1600（避免小工作区下抽屉挡住 composer，见 window.ts）。
+  // 高度目标 900，但 GitHub macOS runner 的工作区经常不足 900，系统会把高度钳住；
+  // 接线一断这里先给出明确失败，避免一堆依赖通知类目 / 窗口宽度的用例报出难懂的错。
   expect(
     await page.evaluate(() => (window as unknown as { kepcup: { isE2e: boolean } }).kepcup.isE2e),
   ).toBe(true);
   await expect
-    .poll(() =>
-      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getContentSize()),
+    .poll(
+      async () =>
+        (
+          await app.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()[0]?.getContentSize(),
+          )
+        )?.[0],
     )
-    .toEqual([1600, 900]);
+    .toBe(1600);
+  const size = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.getContentSize(),
+  );
+  // 高度目标 900；小工作区（尤其 GitHub macOS runner）会被系统钳到更矮，但不能高于 900。
+  expect(size[1]).toBeGreaterThanOrEqual(600);
+  expect(size[1]).toBeLessThanOrEqual(900);
 
   // Port A works: system.ping succeeded and system.info is displayed.
   await expect(page.locator('[data-testid="ping-result"]')).toContainText('ping ✓', {
