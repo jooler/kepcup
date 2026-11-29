@@ -2,7 +2,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
-import { startMockLlm, type MockLlmServer } from '@kepcup/testkit';
+import { startMockLlm, step, type MockLlmServer } from '@kepcup/testkit';
 import { createBotAndOpenChat, openConversationByName, rpc } from './helpers/create-bot';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
@@ -69,6 +69,22 @@ async function openRightPanel(page: Page): Promise<void> {
 async function noteCount(page: Page, conversationId: string): Promise<number> {
   const result = (await rpc(page, 'notes.list', { conversationId })) as { notes: unknown[] };
   return result.notes.length;
+}
+
+/** Selects the full text of the first bot bubble with a real DOM selection. */
+async function selectFirstBotBubbleText(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const bubble = document.querySelector('[data-testid="bot-bubble"]');
+    if (bubble === null) throw new Error('bot bubble not found');
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    const node = walker.nextNode();
+    if (node === null) throw new Error('no text node in bot bubble');
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  });
 }
 
 test('conversation notes: edit inline, collapse past four lines, persist and delete', async () => {
@@ -179,6 +195,73 @@ test('conversation notes: edit inline, collapse past four lines, persist and del
       { timeout: 15_000 },
     );
     await expect.poll(() => noteCount(page, conversationId), { timeout: 10_000 }).toBe(1);
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('append selected text and a whole message to conversation notes', async () => {
+  test.setTimeout(180_000);
+  const session = await startSession('kepcup-e2e-notes-append-');
+  const { page, llm } = session;
+  try {
+    await waitReady(page);
+    const { conversationId } = await createBotAndOpenChat(page, '便签追加');
+    const first = '选中这段话追加到便签作为速记';
+    llm.script('mock-main', [step().replyText(first)]);
+    const composer = page.locator('[data-testid="composer-input"]');
+    await composer.fill('第一条');
+    await composer.press('Meta+Enter');
+    await expect(page.locator('[data-testid="bot-bubble"]').first()).toContainText(first, {
+      timeout: 30_000,
+    });
+
+    // 右栏默认收起；追加后必须自动展开并停在便签 tab，追加结果直接可见。
+    await expect(page.locator('[data-testid="right-panel"]')).toHaveCount(0);
+
+    // 选中文本 → 浮动工具栏第三个按钮「追加到便签」。流式气泡可能重挂导致选区丢失，
+    // 选中 + 出现放进重试直到稳态。
+    const toolbar = page.locator('[data-testid="selection-toolbar"]');
+    await expect(async () => {
+      await selectFirstBotBubbleText(page);
+      await expect(toolbar).toBeVisible({ timeout: 2_000 });
+      await expect(toolbar.locator('[data-testid="append-selection-to-notes"]')).toBeVisible({
+        timeout: 2_000,
+      });
+    }).toPass({ timeout: 30_000 });
+    await toolbar.locator('[data-testid="append-selection-to-notes"]').click();
+    await expect(page.locator('[data-testid="right-panel"]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="right-panel-tab-notes"]')).toHaveAttribute(
+      'data-active',
+      'true',
+      { timeout: 15_000 },
+    );
+    await expect(page.locator('[data-testid="note-card"]')).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.locator('[data-testid="note-textarea"]').first()).toHaveValue(first);
+
+    // 整条消息经 hover「更多」追加：新便签出现在最上方。
+    const second = '整条消息追加到便签的正文';
+    llm.script('mock-main', [step().replyText(second)]);
+    await composer.fill('第二条');
+    await composer.press('Meta+Enter');
+    const secondBubble = page.locator('[data-testid="bot-bubble"]').last();
+    await expect(secondBubble).toContainText(second, { timeout: 30_000 });
+    await secondBubble.hover();
+    await page.locator('[data-testid="message-more"]').last().click();
+    await page.locator('[data-testid="more-message-append-notes"]').click();
+    await expect(page.locator('[data-testid="note-card"]')).toHaveCount(2, { timeout: 15_000 });
+    await expect(page.locator('[data-testid="note-textarea"]').first()).toHaveValue(second);
+    await expect(page.locator('[data-testid="note-textarea"]').last()).toHaveValue(first);
+    await expect.poll(() => noteCount(page, conversationId), { timeout: 10_000 }).toBe(2);
+
+    // 右键菜单同一入口：再追加一条，仍在最上方。
+    await secondBubble.click({ button: 'right' });
+    const contextMenu = page.locator('[data-testid="message-context-menu"]');
+    await expect(contextMenu).toBeVisible();
+    await contextMenu.locator('[data-testid="context-message-append-notes"]').click();
+    await expect(page.locator('[data-testid="note-card"]')).toHaveCount(3, { timeout: 15_000 });
+    await expect(page.locator('[data-testid="note-textarea"]').first()).toHaveValue(second);
+    await expect.poll(() => noteCount(page, conversationId), { timeout: 10_000 }).toBe(3);
   } finally {
     await closeSession(session);
   }

@@ -11,13 +11,14 @@
     Pin,
     Reply,
     ShieldAlert,
+    StickyNotePlus,
     Undo2,
     type LucideIcon,
   } from '@lucide/svelte';
   import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import { toast } from 'svelte-sonner';
-  import { t } from '$lib/i18n';
+  import { errorText, t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { getChatSession } from './chat-session-context';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -41,6 +42,7 @@
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
   import { workbench } from '$lib/features/workbench/workbench.svelte';
   import { stickies } from './stickies.svelte';
+  import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
   import { voiceRecordingOf } from './voice-message';
   import { clientIdentity } from '$lib/features/collab/client-identity';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
@@ -294,6 +296,11 @@
   const canCopy = $derived(!isHidden && canAct && hasText);
   /** 整条钉为便签：便签是纯文本，只对有正文的消息提供（与复制同一门槛）。 */
   const canPin = $derived(!isHidden && canAct && hasText);
+  /** 「追加到便签」的目标对话：仅本机私聊有右栏便签 tab（团队来源没有本机行）。 */
+  const notesTarget = $derived(
+    notesAppendTarget(session.source, session.view?.conversation ?? null),
+  );
+  const canAppendToNotes = $derived(canPin && notesTarget !== null);
   /**
    * 撤回（design/02 §撤回与编辑）：只挂在本会话记录最后一条用户消息上（转交消息
    * 除外）。团队上下文（T5）只挂在自己的消息上——对端成员的消息不可撤回。
@@ -354,6 +361,24 @@
     const conversationId = session.view?.conversation.id;
     if (conversationId === undefined) return;
     stickies.pin(messageText, conversationId, 'conversation');
+  }
+
+  /** 整条消息追加为右栏「便签」的一条新便签（与 pin 的浮动便签相互独立）。 */
+  async function appendToNotes(): Promise<void> {
+    const target = notesTarget;
+    if (isHidden || target === null) return;
+    // 先展开右栏并切到便签 tab：追加结果要直接落在用户眼前（窄屏为全屏覆盖层）。
+    shell.openConversationNotes();
+    try {
+      // 成功后不弹提示：右栏便签已展开，新便签直接可见即反馈。
+      await appendConversationNote(target, messageText);
+    } catch (error) {
+      toast.error(errorText(codeOf(error), t('rightPanel.notesSaveFailed')));
+    }
+  }
+
+  function codeOf(error: unknown): string | undefined {
+    return (error as { code?: string } | undefined)?.code;
   }
 
   function openMenuAt(x: number, y: number): void {
@@ -627,6 +652,15 @@
                   {t('messages.pinMessage')}
                 </DropdownMenu.Item>
               {/if}
+              {#if canAppendToNotes}
+                <DropdownMenu.Item
+                  onSelect={() => void appendToNotes()}
+                  data-testid="more-message-append-notes"
+                >
+                  <StickyNotePlus class="size-3.5" aria-hidden="true" />
+                  {t('messages.appendToNotes')}
+                </DropdownMenu.Item>
+              {/if}
               {#if canHide}
                 <DropdownMenu.Item onSelect={() => setHidden(true)} data-testid="more-message-hide">
                   <EyeOff class="size-3.5" aria-hidden="true" />
@@ -773,6 +807,17 @@
             pinMessage();
           },
           'context-message-pin',
+        )}
+      {/if}
+      {#if canAppendToNotes}
+        {@render menuRow(
+          StickyNotePlus,
+          t('messages.appendToNotes'),
+          () => {
+            menuPos = null;
+            void appendToNotes();
+          },
+          'context-message-append-notes',
         )}
       {/if}
       {#if reactionTarget !== null}

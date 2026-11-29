@@ -316,6 +316,11 @@ class ShellState {
     this.rightPanelTabRequest = 'schedules';
   }
 
+  /** 展开右栏并切到「便签」（仅私聊）：从消息侧追加便签后把结果展示出来。 */
+  openConversationNotes(): void {
+    this.openBotPanel('notes');
+  }
+
   /**
    * 右栏切到页签后要滚动到的锚点（[data-settings-anchor]，如 Bot 配置里的「模型」）；
    * RightPanel 渲染完目标页签后消费并复位。

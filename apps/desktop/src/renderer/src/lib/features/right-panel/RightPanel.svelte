@@ -193,11 +193,16 @@
   });
 
   // D80（回执卡 / 提议卡的「全部定时任务」）与设置卡深链（'profile' / 'skills'）：
-  // 一律归位详情 tab 再下钻。
+  // 一律归位详情 tab 再下钻。「notes」来自消息侧的「追加到便签」——直接切到
+  // 便签 tab（仅私聊；不适用的对话仍归位详情）。
   $effect(() => {
     const requested = shell.rightPanelTabRequest;
     if (requested === null) return;
     shell.rightPanelTabRequest = null;
+    if (requested === 'notes') {
+      tab = conversation?.type === 'direct' ? 'notes' : 'detail';
+      return;
+    }
     tab = 'detail';
     detail =
       requested === 'skills'

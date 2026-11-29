@@ -1273,6 +1273,7 @@ export const zhCN = {
   'messages.copied': '已复制',
   'messages.copyFailed': '复制失败，请手动选中文本后复制',
   'messages.pinMessage': '固定整条消息',
+  'messages.appendToNotes': '追加到便签',
   'messages.quotedLine': '引用 {name}：{text}',
   'messages.quotedDeleted': '引用的消息已撤回或删除',
   'messages.hidden': '该消息已被您隐藏',

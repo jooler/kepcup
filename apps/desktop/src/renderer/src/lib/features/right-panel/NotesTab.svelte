@@ -7,6 +7,7 @@
   import { core } from '$lib/rpc/client.svelte';
   import NoteCard from './NoteCard.svelte';
   import type { NoteItem } from './note-model';
+  import { onConversationNoteAppended } from './note-append';
 
   /**
    * 右栏 Bot 详情「便签」tab：用户手动记录协作中值得留存的信息（启动命令、
@@ -20,6 +21,8 @@
   let { conversationId }: { conversationId: string } = $props();
 
   let notes = $state<NoteItem[]>([]);
+  /** 数组按时间正序（与服务端一致），列表倒序渲染：新便签始终出现在最上方。 */
+  const visibleNotes = $derived([...notes].reverse());
   let loading = $state(true);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let focusId = $state<string | null>(null);
@@ -44,13 +47,31 @@
           notes: ConversationNote[];
         };
         if (seq !== loadSeq) return;
-        notes = result.notes.map(toItem);
+        const loaded = result.notes.map(toItem);
+        // 列表请求在途时从消息侧追加的便签：RPC 已落库，但本次快照可能还没
+        // 包含它，按 id 并回本地（时间上更晚，接在正序数组末尾 = 最上方）。
+        const loadedIds = new Set(loaded.map((note) => note.id));
+        const appended = notes.filter(
+          (entry) => entry.conversationId === id && !loadedIds.has(entry.id),
+        );
+        notes = [...loaded, ...appended];
       } catch (error) {
         if (seq === loadSeq) toast.error(errorText(codeOf(error), t('rightPanel.notesLoadFailed')));
       } finally {
         if (seq === loadSeq) loading = false;
       }
     })();
+  });
+
+  // 从消息侧（选中文本 / 整条消息）追加的便签：落库后即时插到列表最上方
+  // （正序数组末尾），不必重拉列表；不同对话的追加由订阅键过滤。
+  $effect(() => {
+    const id = conversationId;
+    return onConversationNoteAppended(id, (note) => {
+      if (notes.some((entry) => entry.id === note.id)) return;
+      notes = [...notes, toItem(note)];
+      if (scrollEl !== null) scrollEl.scrollTop = 0;
+    });
   });
 
   onDestroy(() => {
@@ -88,7 +109,8 @@
     ];
     focusId = id;
     await tick();
-    if (scrollEl !== null) scrollEl.scrollTop = scrollEl.scrollHeight;
+    // 新便签排在最上方（列表倒序渲染）。
+    if (scrollEl !== null) scrollEl.scrollTop = 0;
   }
 
   /** 空白处双击新建；卡片与按钮上的双击不触发。 */
@@ -238,7 +260,7 @@
   >
     {#if notes.length > 0}
       <ul class="space-y-2 pr-1" data-testid="bot-notes-list">
-        {#each notes as note (note.id)}
+        {#each visibleNotes as note (note.id)}
           <li>
             <NoteCard
               {note}
