@@ -103,6 +103,7 @@
     teamContinue: zh ? '直接进入' : 'Continue',
     teamSwitchAccount: zh ? '切换账号' : 'Switch Account',
     teamLogout: zh ? '退出' : 'Sign Out',
+    teamLogoutConfirm: zh ? '退出团队服务器登录?' : 'Sign out of the team server?',
     teamLoggedOut: zh ? '已退出团队服务器登录' : 'Signed out of the team server',
     teamUseDevice: zh ? '改用设备连接' : 'Use device connection',
     teamOpenPersonal: zh ? '进入个人版服务器' : 'Open personal server',
@@ -160,6 +161,8 @@
   let teamChangeCurrent = $state('');
   let teamChangeNext = $state('');
   let teamChangeConfirm = $state('');
+  /** 团队模式扫到的原文：配对码 / 非团队码时，「改用设备连接」带回设备入口。 */
+  let teamScanRaw = $state<string | null>(null);
 
   const SCAN_MESSAGE: Record<Exclude<ScanFailure, 'cancelled'>, string> = {
     unsupported: t.scanUnsupported,
@@ -258,12 +261,18 @@
     teamError = null;
     teamNotice = null;
     teamExisting = null;
+    teamScanRaw = null;
     if (prefill?.url !== undefined) teamAddress = prefill.url;
     if (prefill?.username !== undefined) teamUsername = prefill.username;
   }
 
   function switchToDeviceMode(): void {
     mode = 'device';
+    if (teamScanRaw !== null) {
+      addressInput = teamScanRaw;
+      teamScanRaw = null;
+      return;
+    }
     if (teamAddress.trim().length > 0) addressInput = teamAddress;
   }
 
@@ -310,6 +319,7 @@
   async function handleTeamScan(): Promise<void> {
     if (teamPending || connecting) return;
     teamNotice = null;
+    teamScanRaw = null;
     const result = await scanOnce();
     if (!result.ok) {
       if (result.reason !== 'cancelled') {
@@ -323,6 +333,7 @@
       return;
     }
     if (target.kind !== 'server') {
+      teamScanRaw = result.text;
       teamError = { code: 'not-team' };
       return;
     }
@@ -559,7 +570,7 @@
 
   async function handleTeamLogout(item: RecentTarget): Promise<void> {
     if (teamPending || connecting) return;
-    if (!window.confirm(t.teamLogout)) return;
+    if (!window.confirm(t.teamLogoutConfirm)) return;
     teamPending = true;
     try {
       await logoutServer(item.raw, nativeFetch);
