@@ -34,6 +34,8 @@
   import { messageReactions, REPORT_EMOJI } from './message-reactions.svelte';
   import { reactionTargetOf } from './message-reaction-target';
   import { avatarOriginBotName, exchangeMessageShape, teamMessageSide } from './exchange-message';
+  import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
+  import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
@@ -142,14 +144,6 @@
   );
   /** 团队对端成员消息：左侧显示发送人名（快照优先，回落名册 / 主体 id）。 */
   const teamPeer = $derived(teamSide?.side === 'peer' ? teamSide : null);
-  /**
-   * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
-   * 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等提示与气泡列左右对齐
-   * 保持一致（提示行列宽与气泡列同为 78% / 窄屏 calc(100%-32px)）。
-   */
-  const hintsAvatarClass = $derived(
-    exchangeChat ? 'size-10' : teamPeer !== null || (!isUser && isProjectChat) ? 'size-7' : null,
-  );
   const teamPeerMember = $derived(
     teamPeer === null || teamPeer.principalId === null
       ? null
@@ -161,6 +155,44 @@
     teamPeer === null
       ? ''
       : teamPeer.senderName || teamPeerMember?.displayName || teamPeer.principalId || '',
+  );
+  /**
+   * 团队公共 Bot 直聊的用户消息发送者（2026-11）：公共 Bot（public /
+   * restricted）团队成员都能与它对话，用户消息右侧带发送者头像做来源标记
+   * （发送者 = 自己；私有 Bot 严格一对一，与 Composer presence 行同一开关，
+   * 两者都不渲染）。null = 非团队直聊 / 私有 Bot / 档位未知（成员面清单未
+   * 加载，降级保现状——不渲染头像）。
+   */
+  const teamDirectSelfSenderId = $derived.by(() => {
+    const direct = teamDirectChatOf(session.view?.conversation);
+    if (direct === null || teamSide?.side !== 'self') return null;
+    const { showSenderAvatar } = teamDirectCollabSemanticsOf(
+      teamBotModeOf(session.source, direct.botId),
+    );
+    return showSenderAvatar ? (teamSide.principalId ?? teamSelf ?? null) : null;
+  });
+  const teamDirectSelfMember = $derived(
+    teamDirectSelfSenderId === null
+      ? null
+      : session.source === 'local'
+        ? teamContext.memberById(teamDirectSelfSenderId)
+        : contacts.teamMemberById(session.source, teamDirectSelfSenderId),
+  );
+  const teamDirectSelfName = $derived(
+    teamDirectSelfMember?.displayName ?? settingsStore.userDisplayName,
+  );
+  /**
+   * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
+   * 公共 Bot 直聊的自己 / 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等
+   * 提示与气泡列左右对齐保持一致（提示行列宽与气泡列同为 78% /
+   * 窄屏 calc(100%-32px)）。
+   */
+  const hintsAvatarClass = $derived(
+    exchangeChat
+      ? 'size-10'
+      : teamPeer !== null || teamDirectSelfSenderId !== null || (!isUser && isProjectChat)
+        ? 'size-7'
+        : null,
   );
   /** T10 预留：分身代回（origin='avatar'）的气泡徽标数据；非分身消息为 null。 */
   const avatarBadgeName = $derived(avatarOriginBotName(message));
@@ -438,6 +470,20 @@
             state={teamPeerMember?.state ?? null}
             class="mt-0.5 size-7"
             testId="member-avatar"
+          />
+        {/if}
+      {:else if teamDirectSelfSenderId !== null}
+        <!-- 团队公共 Bot 直聊的用户消息（2026-11）：右侧发送者（= 自己）头像
+             做来源标记；连排只有第一条带，其余留占位对齐（与对端成员一致）。 -->
+        {#if merge.above}
+          <div class="mt-0.5 size-7 shrink-0" aria-hidden="true"></div>
+        {:else}
+          <MemberAvatar
+            name={teamDirectSelfName}
+            avatar={teamDirectSelfMember?.avatar ?? null}
+            state={teamDirectSelfMember?.state ?? null}
+            class="mt-0.5 size-7"
+            testId="member-avatar-self"
           />
         {/if}
       {:else if !isUser && isProjectChat}
