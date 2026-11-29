@@ -86,6 +86,9 @@
     teamUnreachable: zh
       ? (input: string) => `连不上 ${input},请确认服务器已启动、地址与端口正确`
       : (input: string) => `Cannot reach ${input}. Check the server, address and port.`,
+    teamAts: zh
+      ? 'iOS 已拦截该明文 HTTP 地址:公网请使用 https;局域网地址已放行,请确认地址在私网网段'
+      : 'iOS blocked this plaintext HTTP address: use https on public networks; LAN ranges are allowed',
     teamUnknown: zh ? '服务器响应异常,请确认地址是否正确' : 'Unexpected server response — check the address',
     teamWebMissing: zh
       ? '服务器没有托管 web 客户端(启动时用 --web-dir 指向渲染层构建产物)'
@@ -277,7 +280,11 @@
       case 'rate-limited':
         return t.teamRateLimited;
       case 'unreachable':
-        return t.teamUnreachable(teamAddress.trim().length > 0 ? teamAddress.trim() : t.teamAddress);
+        return /app transport security|nsurlerrorapptransportsecurity/i.test(error.detail ?? '')
+          ? t.teamAts
+          : t.teamUnreachable(
+              teamAddress.trim().length > 0 ? teamAddress.trim() : t.teamAddress,
+            );
       case 'unknown':
       case 'bad-response':
         return error.detail !== undefined && error.detail.length > 0
