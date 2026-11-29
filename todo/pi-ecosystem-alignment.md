@@ -305,3 +305,19 @@ spike 脚本在会话临时目录（本地 node:http 假服务器，无真实网
 - **验收（主代理亲验）**：定向单测 107 + 集成 85 + 扩面 50 = 242 例全绿；payload 对拍测试真锁逐字节稳定（messages[0] 深相等 + tools JSON 全等，仓根目录含 AGENTS.md 下仍稳定 = 隔离项生效）；`pnpm --filter @kepcup/core typecheck` 通过；收口全量 `pnpm test` **10468 通过 / 5 失败**——失败集合为 DNS fake-ip 环境基线子集（plugin-host ×4 + web-tools ×1；reports 本轮自愈），**零基线外失败，判定通过**。O6 三行为管线内测试复验通过（换模型跟随 ×2、quota fail-fast 1310/1113 ×2、延迟 abortRetry ×1）。
 - 遗留风险（备忘）：`agent.finishTurn` 链式包装依赖公开字段可覆写（升级留意）；会话级 steer 在 `_isEmittingAgentSettled` 窗口的微竞态（极窄，大多被 `hasQueuedMessages()` 兜住）；路由重启只重建最后一条触发消息（多消息批 + 首条带图组合当前不可达）；/tmp 共享目录 Linux 多用户风险极低。
 - **并行决策**：M2 → M3 **串行**执行（文档允许并行，但两者共享 extensions/wiring 与 tools 组装文件域，且 M3 验收项「脚本经 codemode 调 MCP 工具」依赖 M2 的 codemode 扩展，串行即依赖序）。
+
+### 12.6 M2（Phase B）执行记录（2026-11-29，分支 v0.6.5）
+
+- 流程：编码代理（一次配额中断续跑）→ 独立审查（1×P0、1×P1、2×P2 + 8×P3，结论「需修正后复验」）→ 修正轮回炉 → 收口全量 4 例基线外失败二轮回炉 → 重验归零。
+- **O7 拍板：嵌套调用不计入 LoopGuard（只看顶层）**。实证：缺省阈值下脚本内 8 次同参同果嵌套调用零触发（嵌套在 run-guard 两钩子提前返回，根本不进 LoopGuard）；脚本内合法重复读与模型空转语义不同，病态脚本由脚本 timeout + wall-clock 兜底。
+- **P0（审查发现，编码代理再进一步）**：`PI_BUNDLED_NODE` 是 pi dist **模块加载期 const**，run 内置位恒无效（external import 先于内联模块求值，flag 模块内联也不行）——按 stdio-proxy.mjs 先例把 flag 模块 **external 化**（dist.mjs 拷贝到 bundle 同目录、core-entry 第一条 import）；`ensureCodemodeWorkerRuntime` 死代码删除。两层自动化锁定：子进程时序契约 + 与 dist.mjs 同形态的最小 esbuild bundle 断言（含防退化对照）。
+- **P1（审查发现）**：codemode 自身输出（进上下文）补 `truncateToBudget` + `<untrusted>` 包裹（事件 / run_steps / 模型上下文一致；LoopGuard 仍记未包裹原文）。**spill 允许差异**：codemode 输出不走 kepcup spill——pi 的溢出写它自己的 output files（系统临时目录）并带路径入正文，不经 workspace 写域落点；04 文档按事实改写。
+- **P2-3（主代理裁决升级）**：嵌套失败置 `isError: true`（推翻我先前的「只改措辞」，采纳审查根因修法）——脚本侧 reject 语义与 pi 对齐，`Promise.allSettled` 建议成真；影响面仅脚本可见语义 + codemode details record.status。顶层 kepcup 语义不变（ok:false 仍是不打断 loop 的普通结果）。
+- **P2-4**：`ask_question`（访谈卡 + terminate）、`call_inkcop_agent`（任务面可达的编排移交）补入 MODEL_ONLY_TOOLS（40 个）。
+- **并发审批选 (b)（approvals 按 run 排队）**，审查核证通过：dedupe / auto-decide / egress 单卡 / P06 非阻塞均不入队；`executionMode:'sequential'` 被否（dist 实证会串行整批顶层）。**允许差异**：同 run 并发人决卡从「同时出」变「依次出」（§5 授权目标）。**收口全量补丁**：宿主 / UI lane（空 runId，`origin:'app_ui'`）不入队——排队器曾把 D73 P3 的每对话 3 卡 fail-fast 限流串行化（mcp-apps-ui-approvals 超时暴露）；新断言锁定「排队不吞 fail-fast」。
+- **收口全量 4 例失败（二轮回炉）**：wiki ×3 = 测试直调 `execute(params)` 无 ctx，新增 `ctx.nested` 读取抛 TypeError（工具侧统一 `ctx?.nested` 防御 ×19 处；生产两路径恒传 ctx 不受影响）；mcp-apps-ui-approvals ×1 = 上述排队误吸收。
+- **MODEL_ONLY 审定**：§5 必列 10 + M1 追加 14 + M2 补审 14 + 差集 2 = 40 个；`watch_list` / `settings_search/read` / `list_*` / `claim` / `release` 等保持 direct（只读或闸在网关）。
+- **worker**：`PI_CODEMODE_MAX_WORKERS = TASK_CONCURRENCY_GLOBAL(8)`（pi 每次调用读 env，缺省 2；同 run 批内并发两 codemode 调用理论需 16——60s 排队兜底，可 env 覆写）。
+- **验收（主代理亲验）**：AGENTS.md 四设置测试 93 例 + codemode 16 例 + 引擎/审批批次全绿；P0-1 接线（core-entry 首条 import / dist.mjs external + 拷贝）亲核；core/desktop typecheck、eslint 零错误；收口全量 **10485 通过 / 6 失败**——恰为 DNS fake-ip 环境基线集合，零基线外，判定通过。
+- **手工项（移交 PROGRESS / 用户）**：① 打包安装包真机跑一段 codemode 脚本（自动化已覆盖：dist.mjs 预拷 / pack-hooks asar 双断言 / data-URL 机制 smoke / 时序 bundle 断言）；② 三类脚本任务真机验收（mock LLM 集成已覆盖同型）；③ 团队服务器产物打包形态复核（当前按 node 非 asar 处理，smoke 已过）。
+- **记 M3**：P3-5 嵌套登记 parent→children 加固（当前无可达伪造路径，纯防御）；P3-6 五处整形点（computer/image/plugin/schedule/watch）接嵌套放行；deferred exposure → `createToolSearchExtension` 激活。
