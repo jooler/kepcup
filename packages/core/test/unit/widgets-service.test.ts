@@ -175,7 +175,10 @@ function createAndOpen(
 let h: Harness;
 beforeEach(() => {
   now = 1_000;
-  h = makeHarness();
+  // 产品默认查询时限 3s（BOT_WIDGET_QUERY_TIMEOUT_MS）由「执行超时」用例单独覆盖。
+  // 其余用例不绑死这道墙钟：查询在独立子进程里串行执行，Ubuntu CI 负载下
+  // 突发 20 条 trivial SELECT 偶发超过 3s，会把限流用例误判成 WIDGET_QUERY_TIMEOUT。
+  h = makeHarness(undefined, { queryTimeoutMs: 15_000 });
   seed(h.db);
 });
 
