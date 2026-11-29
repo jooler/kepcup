@@ -705,9 +705,32 @@ describe('proof-of-work enforcement (step 6.5, task 5A)', () => {
     // proof 不进 hash：入库的 payload_hash 与 fixture 固定向量一致。
     const row = rig.d1.rows<{ payload_hash: string }>('SELECT payload_hash FROM reports')[0]!;
     expect(row.payload_hash).toBe(loadFixture().hashes.payload);
-    // 日志无 challenge / solution 原文。
-    expect(JSON.stringify(logs)).not.toContain(challenge.challenge!);
-    expect(JSON.stringify(logs)).not.toContain(solution);
+    // 日志无 challenge / solution 原文（按 JSON 字段值比对）。solution 是
+    // base36 计数，难度 8 时可能只有 1 个字符；整串 includes 会误伤
+    // "method" / "accepted" 里的字母。
+    const fieldValues: string[] = [];
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        fieldValues.push(String(value));
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item);
+        return;
+      }
+      if (value !== null && typeof value === 'object') {
+        for (const item of Object.values(value as Record<string, unknown>)) walk(item);
+      }
+    };
+    for (const line of logs) {
+      try {
+        walk(JSON.parse(line));
+      } catch {
+        fieldValues.push(line);
+      }
+    }
+    expect(fieldValues).not.toContain(challenge.challenge!);
+    expect(fieldValues).not.toContain(solution);
   });
 
   it('missing proof -> 400 missing_proof even for an already-stored reportId (no dedupe read)', async () => {
