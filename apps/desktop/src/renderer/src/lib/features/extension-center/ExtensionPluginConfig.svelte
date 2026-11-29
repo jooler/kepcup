@@ -81,7 +81,12 @@
         storedSensitiveKeys={storedKeys}
       />
       <div class="mt-3 flex items-center justify-end">
-        <Button size="sm" disabled={saving} onclick={() => void save()}>
+        <Button
+          size="sm"
+          disabled={saving}
+          onclick={() => void save()}
+          data-testid="plugins-config-page-save"
+        >
           {t('settings.save')}
         </Button>
       </div>
