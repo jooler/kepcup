@@ -245,6 +245,8 @@ class TeamContextState {
 
   /** 拉取 bootstrap 并填充上下文；失败保持现状（休眠或上次成功的快照）。 */
   async #refresh(): Promise<void> {
+    // 登出 reset 后 onConnected / visibility 仍会回调：没有 begin 就不复活。
+    if (!this.#started) return;
     // 登录门在 WS 建立前就会 begin()：此时传输层会静默丢弃帧、调用悬挂到
     // birpc 超时。没连上就不进入刷新（也不占用 #refreshing），等 onConnected
     // 或回到前台再拉。
