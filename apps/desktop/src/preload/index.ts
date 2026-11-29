@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SensorKind } from '@kepcup/shared';
+import { hasE2eArgv } from '../e2e-argv';
 
 // The renderer asks for the core MessagePort through this bridge; the port
 // itself is forwarded via window.postMessage because contextBridge cannot
@@ -40,9 +41,19 @@ const windowMaterial = process.argv.includes('--kepcup-window-material=acrylic')
   ? ('acrylic' as const)
   : ('opaque' as const);
 
+// e2e 运行标记（同样经 additionalArguments，字面量见 ../e2e-argv.ts）：主进程只在
+// 真 e2e（NODE_ENV=test，见 main/e2e-run.ts）注入该参数，渲染层据此只对真 e2e
+// 打开界面覆盖，开发时不改写用户的对话信息展示勾选。
+// 测试钩子构建之外再折叠一次 __KEPCUP_TEST_HOOKS__：打包产物里整行变成
+// `false`，即便外部给渲染进程塞同名参数也打不开界面测试缝（测试缝必须在
+// 发布产物里彻底失效）。
+const isE2e = __KEPCUP_TEST_HOOKS__ === true && hasE2eArgv(process.argv);
+
 const api = {
   /** 窗口衬底材质（sync 常量）：'acrylic' = Win11 22H2+ 已开原生亚克力。 */
   windowMaterial,
+  /** e2e 运行标记（sync 常量）：true 仅 Playwright 启动的 Electron（打包产物恒 false）。 */
+  isE2e,
   /** Secret accompanying the core port message (see above); never sent anywhere else. */
   portNonce,
   platform: {

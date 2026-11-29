@@ -42,6 +42,18 @@ test('renders the three-column skeleton and reaches the core service', async () 
   await expect(page.locator('[data-testid="right-panel"]')).toBeHidden();
   await page.locator('[data-testid="start-chat-backdrop"]').click();
 
+  // e2e 界面测试缝的接线自检（见 main/e2e-run.ts）：渲染层确实收到运行标记、
+  // 主窗口内容区被钉到 1600×900。接线一断这里先给出明确失败，避免一堆依赖
+  // 通知类目 / 窗口宽度的用例报出难懂的错。
+  expect(
+    await page.evaluate(() => (window as unknown as { kepcup: { isE2e: boolean } }).kepcup.isE2e),
+  ).toBe(true);
+  await expect
+    .poll(() =>
+      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getContentSize()),
+    )
+    .toEqual([1600, 900]);
+
   // Port A works: system.ping succeeded and system.info is displayed.
   await expect(page.locator('[data-testid="ping-result"]')).toContainText('ping ✓', {
     timeout: 60_000,

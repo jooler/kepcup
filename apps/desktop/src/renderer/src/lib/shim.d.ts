@@ -29,6 +29,15 @@ declare global {
       isWeb?: boolean;
       /** 窗口衬底材质（sync，来自 preload 的 argv 标记）：'acrylic' 仅 Win11 22H2+。 */
       windowMaterial: 'acrylic' | 'opaque';
+      /**
+       * e2e 运行标记（sync，来自 preload 的 argv 标记）：仅 Playwright 启动的
+       * Electron（NODE_ENV=test）为 true；主窗口与组件窗口一致，打包产物恒 false。
+       * 渲染层把它用于只该在真 e2e 生效的界面覆盖（如对话信息展示强制全开）——
+       * 不能用 __KEPCUP_TEST_HOOKS__，后者在 pnpm dev 里也是 true，会让覆盖
+       * 每次刷新都落在开发环境上。主进程侧的窗口尺寸钉死用同一判定（见
+       * main/e2e-run.ts），并不读这个字段。
+       */
+      isE2e: boolean;
       platform: {
         info(): Promise<PlatformInfo>;
         /** System directory picker (workdir selector, P04; optional prompt, D104 plugins); null when cancelled. */
