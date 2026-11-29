@@ -1,6 +1,6 @@
 # 手机原生壳(D122)
 
-> 状态:**设计定稿,P0 实施中**(2026-11-11)。背景:手机遥控(D96/D102)以 PWA 形态跑在手机浏览器里,浏览器环境是体验差的根因——微信等内置内核不可控、页内扫码(getUserMedia + jsQR)抖动、安装摩擦、配对凭证挂 sessionStorage 冷启动即丢、推送受限。本设计给手机端一个**原生 App 壳**,WebView 内加载所连服务端自己托管的 web 客户端。执行方案与验收记录见 [todo/mobile-shell.md](../../todo/mobile-shell.md)。
+> 状态:**设计定稿,已实施**(2026-11-11 P0;2026-11-30 团队服务器原生登录,TestFlight 0.6.5 build 2)。背景:手机遥控(D96/D102)以 PWA 形态跑在手机浏览器里,浏览器环境是体验差的根因——微信等内置内核不可控、页内扫码(getUserMedia + jsQR)抖动、安装摩擦、配对凭证挂 sessionStorage 冷启动即丢、推送受限。本设计给手机端一个**原生 App 壳**,WebView 内加载所连服务端自己托管的 web 客户端。执行方案与验收记录见 [todo/mobile-shell.md](../../todo/mobile-shell.md)。
 
 ## 0 摘要
 
