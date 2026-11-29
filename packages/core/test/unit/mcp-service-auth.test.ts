@@ -399,3 +399,21 @@ describe('missing credentials (R2)', () => {
     await svc.closeAll();
   });
 });
+
+// 2026-11 实跑观察修正：closeAll 此前先 client.close() 再摘连接——onClose 回调
+// 见到连接仍是当前连接，把 app 关停当「服务端断开」计失败 +1 并发误导状态。
+// 与 closeServer 同序（先摘再关）后，关停只发一次干净的 closed 事件。
+describe('closeAll shutdown ordering', () => {
+  it('关停不发「连接被服务端关闭」、不计失败——先摘连接再 close', async () => {
+    await start();
+    seedConnection(app, server, 'srv');
+    const tools = await service.listTools(oauthServer());
+    expect(tools.map((tool) => tool.name)).toEqual(['echo']);
+    expect(statuses().at(-1)).toBe('connected');
+    events = [];
+    await service.closeAll();
+    // onClose 若被误触发是异步尾巴：等一拍再核对事件清单。
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual([{ serverId: 'srv', serverName: '连接应用', status: 'closed' }]);
+  });
+});
