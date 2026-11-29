@@ -90,4 +90,37 @@ describe('RecentTargetsStore', () => {
     await store.init(memoryStore());
     expect(store.list).toHaveLength(1);
   });
+
+  it('recordTarget:团队服务器保留 team kind 与登录账号', async () => {
+    const backend = memoryStore();
+    const store = new RecentTargetsStore();
+    await store.init(backend);
+    await store.recordTarget(
+      { kind: 'team', url: 'https://team.example.com/', username: 'alice' },
+      1000,
+    );
+    expect(store.list[0]).toMatchObject({
+      kind: 'team',
+      label: 'team.example.com',
+      username: 'alice',
+      raw: 'https://team.example.com/',
+    });
+    const restored = new RecentTargetsStore();
+    await restored.init(backend);
+    expect(restored.list[0]?.kind).toBe('team');
+    expect(restored.list[0]?.username).toBe('alice');
+  });
+
+  it('recordTarget:团队记录顶掉旧版同地址 server 条目', async () => {
+    const store = new RecentTargetsStore();
+    await store.init(memoryStore());
+    await store.record('https://team.example.com/', 1000);
+    expect(store.list[0]?.kind).toBe('server');
+    await store.recordTarget(
+      { kind: 'team', url: 'https://team.example.com/', username: 'alice' },
+      2000,
+    );
+    expect(store.list).toHaveLength(1);
+    expect(store.list[0]?.kind).toBe('team');
+  });
 });

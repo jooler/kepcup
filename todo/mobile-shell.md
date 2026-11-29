@@ -19,6 +19,7 @@
 ## WP2 P1:连接闭环
 
 - [x] 首页三入口:扫码(native scanner)/ 手动地址输入(连通性预检)/ 最近连接(Preferences 持久化)
+- [x] **团队服务器原生登录(2026-11-30)**:首页「团队服务器」入口(地址 + 成员账号密码),CapacitorHttp 原生完成 `whoami/login/password/logout`;Cookie 由原生 Cookie 存储同步进 WebView;最近连接记录 team 目标与账号,支持恢复 / 切换账号 / 退出;登录前探测 `/` 是否托管 web 客户端;iOS ATS 补原生私网 CIDR 例外
 - [x] `parsePairingLink` 抽到 `packages/shared`(domain/pairing-link.ts),renderer re-export,shared build + 定向测试
 - [x] renderer 壳模式三小改:`getWebTransport` localStorage 注入、Gate「断开」按钮、web-main 跳过 SW
 - [ ] 真机验收矩阵(iOS + Android 各一):

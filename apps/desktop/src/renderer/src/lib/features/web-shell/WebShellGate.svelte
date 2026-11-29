@@ -243,6 +243,20 @@
   <!-- children（App UI）未渲染，主题监听由门自己带一份。 -->
   <ModeWatcher />
   <div class="flex h-dvh flex-col bg-background text-foreground" data-testid="web-gate">
+    <!-- 原生壳在登录 / 改密视图的退出出口（D122 扩展）：这两个视图刻意不渲染
+         壳头（品牌区直接长在卡片上），没有这条 fixed 按钮时 iOS 无地址栏、无返回
+         键，用户会被困在团队 / 个人版登录页。 -->
+    {#if NATIVE_SHELL && ENDPOINT_KIND === 'remote' && view === 'login'}
+      <button
+        type="button"
+        class="fixed top-[max(0.5rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] z-50 rounded-full border border-border/60 bg-background/70 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-sm hover:bg-muted"
+        title={t('web.shell.disconnectHint')}
+        onclick={disconnectToHome}
+        data-testid="web-shell-disconnect"
+      >
+        {t('web.shell.disconnect')}
+      </button>
+    {/if}
     <!-- 自定义标题栏：远程模式的壳没有原生标题栏（macOS hiddenInset / win-linux hidden），
          窗口拖拽由这条 drag 区域承担。logo + 标题居中，天然避开左上角的 mac 红绿灯与
          右上角的 Windows 原生 caption 三键，三平台无需分别留白；浏览器里

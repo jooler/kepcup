@@ -30,6 +30,16 @@ describe('toRecentTarget', () => {
     expect(item.kind).toBe('server');
     expect(item.raw).toBe('http://192.168.1.6:8642/');
   });
+
+  it('团队服务器:kind 保留 team,username 只作展示,id 按 URL 去重', () => {
+    const target = { kind: 'team' as const, url: 'https://team.example.com/', username: 'alice' };
+    const item = toRecentTarget(target, 1000);
+    expect(item.kind).toBe('team');
+    expect(item.id).toBe('team:https://team.example.com/');
+    expect(item.label).toBe('team.example.com');
+    expect(item.username).toBe('alice');
+    expect(item.raw).toBe('https://team.example.com/');
+  });
 });
 
 describe('upsertRecent', () => {

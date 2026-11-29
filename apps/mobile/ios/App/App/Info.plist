@@ -27,16 +27,70 @@
   <!-- D122:局域网直连 headless(http://ip:port)需要 ATS 例外。App 全部网络都
        发生在 web 内容里(首页 fetch 预检 + WebView 内客户端),InWebContent 变体
        即可覆盖且保留原生代码路径的 ATS 默认(审查修复:由全局 NSAllowsArbitraryLoads
-       收窄)。Tailscale 100.x(CGNAT)同样由本例外覆盖。 -->
+       收窄)。Tailscale 100.x(CGNAT)同样由本例外覆盖。
+       团队服务器原生登录(D126)另走 CapacitorHttp = 原生 URLSession,不受
+       InWebContent 例外覆盖:iOS 17 起 ATS 默认拒绝 IP 地址的明文 HTTP，因此
+       补 NSAllowsLocalNetworking(+ .local / 非限定域名)与私网 CIDR 例外；
+       公网部署仍要求 https(与 team-server README 的反代 TLS 口径一致)。 -->
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key>
     <true/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+    <key>NSExceptionDomains</key>
+    <dict>
+      <key>10.0.0.0/8</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>172.16.0.0/12</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>192.168.0.0/16</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>100.64.0.0/10</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>169.254.0.0/16</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>fd00::/8</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>fe80::/10</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>127.0.0.1</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>::1</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+    </dict>
   </dict>
   <key>NSCameraUsageDescription</key>
   <string>扫描桌面端「连接手机」二维码或 headless 服务二维码</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>连接局域网内的 KepCup headless 服务(http://IP:端口)</string>
+  <string>连接局域网内的 KepCup 服务端(http://IP:端口)</string>
   <!-- 只用系统标准加密(TLS/HTTPS):声明豁免,免去每个构建的出口合规问询。 -->
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>

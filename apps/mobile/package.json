@@ -1,6 +1,6 @@
 {
   "name": "@kepcup/mobile",
-  "version": "0.5.10",
+  "version": "0.6.5",
   "private": true,
   "type": "module",
   "description": "KepCup 手机原生壳(D122):原生首页(扫码 / 地址输入 / 最近连接)+ WebView 加载所连服务端托管的 web 客户端。设计见 docs/design/58-mobile-shell.md。",

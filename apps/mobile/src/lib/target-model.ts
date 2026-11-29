@@ -8,11 +8,13 @@ import { targetId, targetLabel, type ConnectTarget } from './connect';
 
 export interface RecentTarget {
   id: string;
-  kind: 'pairing' | 'server';
-  /** 展示名(host:port;配对目标为中转/扫码源 host)。 */
+  kind: 'pairing' | 'server' | 'team';
+  /** 展示名（host:port；配对目标为中转/扫码源 host）。 */
   label: string;
-  /** 原始目标文本(配对链接整条 / 服务地址),连接时重新解析构建。 */
+  /** 原始目标文本（配对链接整条 / 服务地址），连接时重新解析构建。 */
   raw: string;
+  /** 团队服务器：最近一次登录成功的成员账号（只做展示 / 表单回填，不是凭据）。 */
+  username?: string;
   addedAt: number;
   lastUsedAt: number;
 }
@@ -26,6 +28,9 @@ export function toRecentTarget(target: ConnectTarget, now: number): RecentTarget
     kind: target.kind,
     label: targetLabel(target),
     raw: target.kind === 'pairing' ? target.sourceUrl : target.url,
+    ...(target.kind === 'team' && target.username !== undefined
+      ? { username: target.username }
+      : {}),
     addedAt: now,
     lastUsedAt: now,
   };
