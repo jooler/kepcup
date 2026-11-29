@@ -140,8 +140,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
           `import * as cfg from ${JSON.stringify(piConfigHref)};`,
           'const spec = cfg.getCodemodeWorkerSpecifier();',
           "console.log('SPEC:' + (spec instanceof URL ? String(spec.protocol) : 'undefined'));",
-        ].join('
-'),
+        ].join('\n'),
       );
       const outfile = path.join(asarOutDir, 'index.mjs');
       // dist.mjs 同款：flag 与 pi 一律 external（保 import 语句与顺序）。
