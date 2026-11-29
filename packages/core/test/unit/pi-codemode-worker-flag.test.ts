@@ -129,19 +129,23 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const flagCopy = path.join(asarOutDir, 'pi-bundled-node-flag.js');
       copyFileSync(flagModuleSource, flagCopy);
       const entry = path.join(dir, 'entry.ts');
+      // Windows 上 Node ESM 不能 import 裸盘符路径（D:\... 会被当成协议 d:），
+      // 与本文件前面两个时序用例一样改用 file:// URL。
+      const piConfigHref = pathToFileURL(piConfigPath).href;
       // 与 apps/desktop/src/core-entry/index.ts 完全相同的 import 顺序：flag 第一条。
       writeFileSync(
         entry,
         [
           "import './pi-bundled-node-flag.js';",
-          `import * as cfg from ${JSON.stringify(piConfigPath)};`,
+          `import * as cfg from ${JSON.stringify(piConfigHref)};`,
           'const spec = cfg.getCodemodeWorkerSpecifier();',
           "console.log('SPEC:' + (spec instanceof URL ? String(spec.protocol) : 'undefined'));",
-        ].join('\n'),
+        ].join('
+'),
       );
       const outfile = path.join(asarOutDir, 'index.mjs');
       // dist.mjs 同款：flag 与 pi 一律 external（保 import 语句与顺序）。
-      const external = ['./pi-bundled-node-flag.js', piConfigPath];
+      const external = ['./pi-bundled-node-flag.js', piConfigHref];
       const result = esbuild.buildSync({
         entryPoints: [entry],
         bundle: true,
@@ -168,7 +172,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       writeFileSync(
         badEntry,
         [
-          `import * as cfg from ${JSON.stringify(piConfigPath)};`,
+          `import * as cfg from ${JSON.stringify(piConfigHref)};`,
           "import './pi-bundled-node-flag.js';",
           'const spec = cfg.getCodemodeWorkerSpecifier();',
           "console.log('SPEC:' + (spec instanceof URL ? String(spec.protocol) : 'undefined'));",
