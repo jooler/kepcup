@@ -153,9 +153,9 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
         logLevel: 'silent',
       });
       expect(result.errors).toHaveLength(0);
-      const bundled = readFileSync(outfile, 'utf-8');
+      const bundled = readFileSync(outfile, 'utf-8').replaceAll('\\', '/');
       // flag 的 import 语句必须排在 pi 之前（保序 = 契约本体；esbuild 产出双引号
-      // 外部 import）。
+      // 外部 import）。Windows 上外部路径可能带反斜杠，上面已统一成 `/`。
       const flagImport = bundled.indexOf('"./pi-bundled-node-flag.js"');
       const piImport = bundled.indexOf('/pi-coding-agent/dist/config.js');
       expect(flagImport).toBeGreaterThan(-1);

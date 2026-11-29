@@ -49,7 +49,13 @@ export function openDatabase(options: OpenDatabaseOptions): SqliteDatabase {
 }
 
 export function closeDatabase(db: SqliteDatabase): void {
-  db.pragma('wal_checkpoint(TRUNCATE)');
+  // PASSIVE never waits for readers. TRUNCATE can stall shutdown when a run
+  // is mid-flight (app quit, and crash-simulation tests on Linux).
+  try {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  } catch {
+    // Best-effort; always close the handle.
+  }
   db.close();
 }
 

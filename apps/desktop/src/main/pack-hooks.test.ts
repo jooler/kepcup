@@ -7,9 +7,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 
-/** Windows can keep asar handles open briefly; retry so test cleanup does not flake. */
+/** Windows can keep @electron/asar mappings open; retry, then ignore leftover dirs. */
 function rmTemp(target: string): void {
-  rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  try {
+    rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch (error) {
+    if (process.platform === 'win32') return;
+    throw error;
+  }
 }
 
 const require = createRequire(import.meta.url);
