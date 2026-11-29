@@ -75,6 +75,62 @@ const FORBIDDEN_MARKERS = [
   'KEPCUP_REPORT_ENDPOINT',
 ];
 
+/**
+ * codemode 运行时随包文件（D145 M2，dist.mjs §3c 预拷进 pi 的 dist）与禁止
+ * 进包的工作区包（P13 产物剔除）。路径按 asar 头部清单（@electron/asar
+ * listPackage）判存在——asar 头是嵌套 JSON，路径按目录树分节点存储，整档
+ * 字节流里不存在拼接出来的完整路径：2026-11 发版实测按子串硬校验把必在文件
+ * 误报成缺失（构建阻断），quickjs.wasm 的「命中」全部来自文件内容里的引用
+ * 字符串，工作区包的禁包校验则永远 NOT FOUND。清单只含真实路径，两类校验
+ * 都以它为准（seam 标记仍在文件内容字节流里扫，见 FORBIDDEN_MARKERS）。
+ */
+const CODEMODE_RUNTIME_FILES = [
+  'pi-coding-agent/dist/codemode-worker.js',
+  'quickjs-wasi/quickjs.wasm',
+];
+const FORBIDDEN_WORKSPACE_PACKAGES = ['@kepcup/core', '@kepcup/testkit'];
+
+/** electron-builder 依赖树里的 @electron/asar（本包不直接依赖，按链解析）。 */
+function requireElectronBuilderAsar() {
+  const { createRequire } = require('node:module');
+  const builderEntry = require.resolve('electron-builder', { paths: [__dirname] });
+  const libEntry = createRequire(builderEntry).resolve('app-builder-lib');
+  return createRequire(libEntry)('@electron/asar');
+}
+
+/** 清单条目是否含有连续的 segments 目录序列（任意 hoist 层级，分隔符无关）。 */
+function asarEntryMatches(entry, segments, sep = path.sep) {
+  const parts = entry.split(sep).join('/').split('/');
+  for (let i = 0; i + segments.length <= parts.length; i += 1) {
+    if (segments.every((segment, j) => parts[i + j] === segments[j])) return true;
+  }
+  return false;
+}
+
+/**
+ * asar 头部清单的内容校验（导出供单测）：工作区包不得进包、codemode 运行时
+ * 两件必须随包。`entries` 是 `asar.listPackage()` 的原始清单（平台原生分隔符）。
+ */
+function assertAsarContents(entries) {
+  for (const pkg of FORBIDDEN_WORKSPACE_PACKAGES) {
+    const segments = ['node_modules', ...pkg.split('/')];
+    const hit = entries.find((entry) => asarEntryMatches(entry, segments));
+    if (hit !== undefined) {
+      throw new Error(
+        `[pack] 打包产物包含禁止打包的工作区包 "node_modules/${pkg}"（清单条目 ${hit}，P13 产物剔除校验失败）`,
+      );
+    }
+  }
+  for (const rel of CODEMODE_RUNTIME_FILES) {
+    if (!entries.some((entry) => asarEntryMatches(entry, rel.split('/')))) {
+      throw new Error(
+        `[pack] 打包产物缺少 codemode 运行时文件 "${rel}"（D145 M2：dist.mjs 预拷 / 依赖收集校验失败，` +
+          'codemode 脚本在打包态无法启动）',
+      );
+    }
+  }
+}
+
 /** 文本里出现的第一个禁止标记；干净 = null（导出供单测）。 */
 function findForbiddenMarker(text) {
   return FORBIDDEN_MARKERS.find((marker) => text.includes(marker)) ?? null;
@@ -687,26 +743,16 @@ function afterPack(context) {
     if (marker !== null) {
       throw new Error(`[pack] 打包产物包含测试路径标记 "${marker}"（P13 产物剔除校验失败）`);
     }
-    for (const pkg of ['node_modules/@kepcup/core', 'node_modules/@kepcup/testkit']) {
-      if (asarText.includes(pkg)) {
-        throw new Error(`[pack] 打包产物包含禁止打包的工作区包 "${pkg}"（P13 产物剔除校验失败）`);
-      }
-    }
     // D145 M2 codemode 运行时三件必须随 asar（路径解析在运行时经 pi 自身的
     // import.meta.url / createRequire 完成，asar 内读取走宿主补丁；worker 线程
     // 不能从 asar 加载 ESM 脚本——pi 的 bundled-node data: URL 机制读这份入口，
     // 由 dist.mjs §3c 预拷进 pi-coding-agent）：
     //   1. worker 入口（pi-coding-agent/dist/codemode-worker.js）；
     //   2. QuickJS wasm（quickjs-wasi 依赖，pi 的 createRequire 解析）。
-    // asar 头部（latin1 字节流内嵌 JSON）包含全部文件路径，按子串硬校验。
-    for (const needle of ['pi-coding-agent/dist/codemode-worker.js', 'quickjs-wasi/quickjs.wasm']) {
-      if (!asarText.includes(needle)) {
-        throw new Error(
-          `[pack] 打包产物缺少 codemode 运行时文件 "${needle}"（D145 M2：dist.mjs 预拷 / 依赖收集校验失败，` +
-            'codemode 脚本在打包态无法启动）',
-        );
-      }
-    }
+    // 存在性按 asar 头部清单（@electron/asar listPackage）判定——嵌套 JSON 头
+    // 里搜不到拼接路径，字节流子串会把必在文件误报缺失、被文件内容里的引用
+    // 字符串假命中（2026-11 发版实测：真实 asar 上必然误报，dist 全流程 EXIT=1）。
+    assertAsarContents(requireElectronBuilderAsar().listPackage(asarPath));
     console.log('[pack] codemode 运行时文件随包校验通过（worker 入口 + quickjs.wasm）。');
   }
 
@@ -829,6 +875,11 @@ module.exports = {
   ensureWslRootfsSource,
   FORBIDDEN_MARKERS,
   findForbiddenMarker,
+  assertAsarContents,
+  asarEntryMatches,
+  requireElectronBuilderAsar,
+  CODEMODE_RUNTIME_FILES,
+  FORBIDDEN_WORKSPACE_PACKAGES,
   assertQueryDriverUnpacked,
   smokeQueryDriver,
   platformDirName,
