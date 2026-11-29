@@ -162,6 +162,13 @@ export const botRuntimeSchema = z.object({
    * 不走本字段（仍走轻量模型链）。Profile JSON，无迁移。
    */
   background_model: z.string().default('').catch(''),
+  /**
+   * D145 M2（Phase B）：codemode（pi 官方扩展，脚本化批量 / 链式调用本 run
+   * 工具）是否对任务面开放。缺省 true = 开（O2：对话轮不注册，本字段只影响
+   * 任务面）；关 = 引擎不注册 codemode 工具。嵌套调用仍走同一套工具管线
+   * （审批 / 写域 / 台账照旧），开关不改变权限面。Profile JSON，无迁移。
+   */
+  codemode_enabled: z.boolean().default(true).catch(true),
 });
 export type BotAgentRuntime = z.infer<typeof botRuntimeSchema>['agent'];
 

@@ -1,7 +1,7 @@
 import type { Message as PiAgentMessage } from '@earendil-works/pi-ai';
 import type { AnyModel } from '../models.js';
-import { LoopGuard } from '../loop-guard.js';
-import { TaskContextCompactor } from '../context/compaction.js';
+import type { LoopGuard } from '../loop-guard.js';
+import type { TaskContextCompactor } from '../context/compaction.js';
 import type { EffectRecorder } from '../effects/recorder.js';
 import type { CoreLogger } from '../../infra/logger.js';
 import type {
@@ -41,6 +41,15 @@ export interface KepcupRunWiring {
 
   /** kepcup 工具执行结果按 toolCallId 交接给 tool_result 钩子（A0 同款）。 */
   readonly executedResults: Map<string, ToolResult>;
+
+  /**
+   * D145 M2（Phase B）：在途的嵌套调用 id（codemode 脚本经 ctx.executeTool 发起，
+   * pi 事件带 parentToolCallId）。run-guard 在 tool_call（执行前）登记、tool_result
+   * 注销；kepcup-tools 的 execute 以此判定本调用是嵌套调用，从而不截断 / 不 spill
+   * 并给 ctx.nested 置位（结果进脚本不进上下文，todo §5.1 第 4 条）。钩子先于
+   * 工具本体运行（pi prepareToolCall → execute），并发嵌套调用各自先登记再执行。
+   */
+  readonly nestedToolCalls: { current: Set<string> };
 
   /**
    * P2-2：最近的 provider 响应声明「不应重试」（x-should-retry: false，经

@@ -71,7 +71,9 @@ HTTP / SSE server 的 `auth` 字段（缺省按同级 `headers` 推断：有 `he
 
 ### 非目标（首期）
 
-OAuth（首期不做；已单排为 D73，P0 已实现自定义 HTTP server 的 OAuth，见上文「认证方式」与 [29-connected-apps.md](29-connected-apps.md)）、Codemode（`pi-codemode`）、deferred tool loading、与 pi CLI 配置互通。
+> **D145 M2 修订（2026-11-29）**：原非目标里的 **Codemode（`pi-codemode`）与 deferred tool loading 已解除**——codemode 以 pi 官方扩展（`createCodemodeExtension({ mode: 'on', models: false })`）接入内置引擎的任务面（Bot 级开关 `bot.codemode`，缺省开；对话轮不注册，O2），脚本经 `ctx.executeTool` 嵌套调用走完整工具管线（审批 / 写域 / 认领 / 台账照旧）；`createToolSearchExtension` 的接线已留好（存在 `deferred` exposure 工具时激活，M3 的 MCP exposure 生态化落地后生效）。嵌套调用结果口径与打包形态见 [dev/04-agent-runtime.md](../dev/04-agent-runtime.md)「工具目录」的 codemode 行与 todo/pi-ecosystem-alignment.md §5。仍是非目标的：OAuth（首期不做；已单排为 D73，P0 已实现自定义 HTTP server 的 OAuth，见上文「认证方式」与 [29-connected-apps.md](29-connected-apps.md)）、与 pi CLI 配置互通。
+
+原首期非目标（历史）：OAuth（首期不做；已单排为 D73，P0 已实现自定义 HTTP server 的 OAuth，见上文「认证方式」与 [29-connected-apps.md](29-connected-apps.md)）、Codemode（`pi-codemode`）、deferred tool loading、与 pi CLI 配置互通。
 
 ## SubAgent（D66）
 

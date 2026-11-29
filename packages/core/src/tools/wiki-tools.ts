@@ -135,6 +135,7 @@ function projectPageResult(
   page: { title: string; content: string },
   sources: readonly WikiSourceStub[],
   botName: (botId: string) => string | null,
+  nested = false,
 ): string {
   const body = `# ${page.title}\n\n${page.content}`;
   const byId = new Map(sources.map((source) => [source.id, source.createdBy]));
@@ -152,6 +153,11 @@ function projectPageResult(
       const label = creatorLabel(createdBy, botName);
       if (!labels.includes(label)) labels.push(label);
     }
+  }
+  if (nested) {
+    // D145 M2：codemode 嵌套调用拿原始页面正文（信任包裹是给模型上下文的整形；
+    // 提交者标注一并省略）。
+    return body;
   }
   const submitterLine =
     labels.length > 0 ? `（来源提交者：${labels.join('、')}）` : '（无来源引用）';
@@ -218,7 +224,7 @@ export function buildWikiTools(input: {
         ),
       ),
     }),
-    execute: async (params): Promise<ToolResult> => {
+    execute: async (params, ctx): Promise<ToolResult> => {
       const noBot = requireBot();
       if (noBot !== null) return noBot;
       const botId = identity.botId!;
@@ -229,10 +235,12 @@ export function buildWikiTools(input: {
 
       const line = (tag: 'mine' | 'project', hit: { title: string; path: string; snippet: string }) =>
         `- [${tag}] [${hit.title}]（${hit.path}）：${hit.snippet}`;
+      // D145 M2：codemode 嵌套调用拿原始行（不包裹）；顶层照常包裹。
+      const wrapped = (body: string): string => (ctx?.nested === true ? body : untrustedBlock(body));
       if (resolved.scope === 'mine') {
         const hits = wiki.search({ kind: 'bot', id: botId }, params.query, limit);
         if (hits.length === 0) return { ok: true, content: 'Wiki 中没有匹配的页面。' };
-        return { ok: true, content: untrustedBlock(hits.map((hit) => line('mine', hit)).join('\n')) };
+        return { ok: true, content: wrapped(hits.map((hit) => line('mine', hit)).join('\n')) };
       }
       // 'project' / 'all': project results first (WP10 §4 步骤 2).
       const projectHits = wiki.search(resolved.owner, params.query, limit);
@@ -240,7 +248,7 @@ export function buildWikiTools(input: {
         if (projectHits.length === 0) return { ok: true, content: '项目 Wiki 中没有匹配的页面。' };
         return {
           ok: true,
-          content: untrustedBlock(projectHits.map((hit) => line('project', hit)).join('\n')),
+          content: wrapped(projectHits.map((hit) => line('project', hit)).join('\n')),
         };
       }
       const mineHits = wiki.search({ kind: 'bot', id: botId }, params.query, limit);
@@ -249,7 +257,7 @@ export function buildWikiTools(input: {
         ...mineHits.map((hit) => line('mine', hit)),
       ];
       if (lines.length === 0) return { ok: true, content: 'Wiki 中没有匹配的页面。' };
-      return { ok: true, content: untrustedBlock(lines.join('\n')) };
+      return { ok: true, content: wrapped(lines.join('\n')) };
     },
   };
 
@@ -263,7 +271,7 @@ export function buildWikiTools(input: {
         Type.Union([Type.Literal('mine'), Type.Literal('project')], { description: '读取范围' }),
       ),
     }),
-    execute: async (params): Promise<ToolResult> => {
+    execute: async (params, ctx): Promise<ToolResult> => {
       const noBot = requireBot();
       if (noBot !== null) return noBot;
       const botId = identity.botId!;
@@ -280,6 +288,7 @@ export function buildWikiTools(input: {
                 page,
                 wiki.listSources(projectResolved.owner),
                 wiki.botName,
+                ctx?.nested === true,
               ),
             };
           } catch (error) {
@@ -298,14 +307,23 @@ export function buildWikiTools(input: {
           const page = wiki.readPage({ kind: 'bot', id: botId }, params.path);
           return {
             ok: true,
-            content: untrustedBlock(`# ${page.title}\n\n${page.content}`),
+            // D145 M2：codemode 嵌套调用拿原始正文（不包裹）。
+            content:
+              ctx?.nested === true
+                ? `# ${page.title}\n\n${page.content}`
+                : untrustedBlock(`# ${page.title}\n\n${page.content}`),
           };
         }
         // Project pages carry a conservative trust wrap (WP10 §7).
         const page = wiki.readPage(resolved.owner, params.path);
         return {
           ok: true,
-          content: projectPageResult(page, wiki.listSources(resolved.owner), wiki.botName),
+          content: projectPageResult(
+            page,
+            wiki.listSources(resolved.owner),
+            wiki.botName,
+            ctx?.nested === true,
+          ),
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

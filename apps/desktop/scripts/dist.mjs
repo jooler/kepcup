@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
@@ -295,6 +295,10 @@ await esbuild.build({
   external: [
     'electron',
     '@kepcup/shared',
+    // D145 M2（P0-1 审查修正）：bundled-node flag 必须以 import 语句保留且排在
+    // external 的 pi 依赖之前（内联模块体会晚于 external 的 pi 模块体求值）——
+    // 文件本体由 §3c 原样拷到 bundle 同目录（stdio-proxy 先例）。
+    './pi-bundled-node-flag.js',
     // D72 ACP client: a @kepcup/core dependency like pi-*, resolved from the
     // asar's node_modules the same way (electron-builder collects core's
     // production dependency tree).
@@ -344,6 +348,30 @@ console.log('[dist] migrations copied to out/migrations and out/main/migrations'
 const stdioProxyOut = path.join(path.dirname(outfile), 'stdio-proxy.mjs');
 cpSync(path.join(repoDir, 'packages/core/src/agent/external/stdio-proxy.mjs'), stdioProxyOut);
 console.log('[dist] stdio-proxy.mjs copied next to the core-entry bundle');
+
+// 3b'. D145 M2（P0-1 审查修正）：bundled-node flag——core-entry 的第一条 import
+//      在 esbuild 里标 external（见上方 external 列表），文件本体原样拷到 bundle
+//      同目录（内容即本 TS 源、无类型标注语法，可直接作为 ESM 执行）。必须在 pi
+//      的模块体求值前运行（isBundledNode 在 config.js 模块体内捕获）。
+const piFlagOut = path.join(path.dirname(outfile), 'pi-bundled-node-flag.js');
+cpSync(path.join(appDir, 'src/core-entry/pi-bundled-node-flag.ts'), piFlagOut);
+console.log('[dist] pi-bundled-node-flag.js copied next to the core-entry bundle');
+
+// 3c. D145 M2 codemode worker 入口：pi 的 bundled-node 运行时把随包 worker 读进
+//     内存转 data: URL（readFileSync 走宿主 asar 补丁），绕开「worker_threads 不能
+//     从 asar 加载 ESM 脚本」的限制（Electron 45 实测 ERR_MODULE_NOT_FOUND）。pi
+//     只在 dist/codemode-worker.js（与 config.js 同目录）找它——发布 bundle 才有
+//     这份产物，npm dist 没有；npm dist 自带的 bundle chunk（无相对导入、无
+//     import.meta，官方注释保证可从 data: URL 运行）拷过去，随 node_modules 进
+//     asar。core 引擎在 asar 内运行时置 PI_BUNDLED_NODE 启用该机制（pi-engine）。
+const piAgentDir = realpathSync(path.join(repoDir, 'packages/core/node_modules/@earendil-works/pi-coding-agent'));
+const codemodeWorkerChunk = path.join(piAgentDir, 'dist', 'bundle', 'chunks', 'codemode-worker.js');
+const codemodeWorkerEntry = path.join(piAgentDir, 'dist', 'codemode-worker.js');
+if (!existsSync(codemodeWorkerChunk)) {
+  throw new Error(`[dist] pi-coding-agent 缺少 codemode worker bundle chunk：${codemodeWorkerChunk}`);
+}
+cpSync(codemodeWorkerChunk, codemodeWorkerEntry);
+console.log('[dist] codemode worker entry copied into the packaged pi-coding-agent');
 
 // 4. Build-time sanity probe of the elimination (also asserted post-pack by
 //    scripts/pack-hooks.cjs on the asar itself).

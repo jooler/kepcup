@@ -2389,6 +2389,10 @@ export const enUS = {
     'No MCP services enabled yet. You can install them in the Extension Center.',
   'settingCard.botConfig.noApps': 'No connected apps yet.',
   'settingCard.botConfig.noAgents': 'No external agent is enabled yet; enable one in Settings - Agents first.',
+  'settingCard.botConfig.codemodeLabel': 'Allow scripted tool calls in tasks (codemode)',
+  'settingCard.botConfig.codemodeHint':
+    "When on, tasks can batch and chain this task's tools (file reads, grep, MCP calls) in one JavaScript script; approvals and permission gates are unchanged. Conversation turns are unaffected.",
+  'settingCard.botConfig.codemodeEngineNote': "The current task engine is not the built-in agent: codemode only applies to built-in-engine tasks; external-agent tasks are unaffected by this switch.",
   'settingCard.skills.empty': 'This Bot has no skills that can be toggled.',
   'settingCard.skills.pick': 'Skills',
   'settingCard.project.noBots': 'No Bots available',

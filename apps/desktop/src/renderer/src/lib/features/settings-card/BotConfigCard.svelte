@@ -134,6 +134,15 @@
       return runtime?.agent.permission ?? 'workspace';
     }),
   );
+  // D145 M2：codemode 开关（bot.codemode，缺省开）。缺省值来自 Bot 快照
+  // （runtime.codemode_enabled ?? true——旧快照没有该字段时按缺省开）。
+  let codemode = $state(
+    untrack(() => {
+      const wanted = seeded?.enabled;
+      if (typeof wanted === 'boolean') return wanted;
+      return runtime?.codemode_enabled ?? true;
+    }),
+  );
   let busy = $state(false);
   let synced = false;
 
@@ -165,6 +174,7 @@
     ) {
       permission = current.agent.permission;
     }
+    if (typeof seeded?.enabled !== 'boolean') codemode = current.codemode_enabled ?? true;
   });
 
   // 模型常把应用 slug（如 cloudflare）写进预填。连接列表到了之后解析成连接 id 并勾上，
@@ -272,6 +282,8 @@
         // builtin 不带 model：core 适配器保留该 Bot 已有的内置任务模型。
         return engine === 'builtin' ? { engine } : { engine: 'default' };
       }
+      case 'bot.codemode':
+        return { enabled: codemode };
       default:
         return {};
     }
@@ -465,6 +477,16 @@
         </p>
       {/if}
     {/if}
+  {:else if itemId === 'bot.codemode'}
+    <label class="flex items-center gap-2 text-sm">
+      <Checkbox
+        checked={codemode}
+        onCheckedChange={(checked) => (codemode = checked === true)}
+        data-testid={`${testid}-codemode`}
+      />
+      {t('settingCard.botConfig.codemodeLabel')}
+    </label>
+    <p class="text-xs text-muted-foreground">{t('settingCard.botConfig.codemodeHint')}</p>
   {/if}
 
   <div class="flex justify-end">

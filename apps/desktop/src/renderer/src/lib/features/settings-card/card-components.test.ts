@@ -97,6 +97,13 @@ describe('cardEmbeddable（缺上下文时退回跳转卡）', () => {
     expect(cardEmbeddable(item('mail.mailbox'), context({ botId: null }))).toBe(false);
   });
 
+  it('bot.codemode 走 bot-config 卡（P3-9②）：Bot 上下文可嵌，无 Bot 退回跳转卡', () => {
+    const entry = item('bot.codemode');
+    expect(entry.card).toBe('bot-config');
+    expect(cardEmbeddable(entry, context())).toBe(true);
+    expect(cardEmbeddable(entry, context({ botId: null }))).toBe(false);
+  });
+
   it('逐工具策略和 MCP 启停不靠预填也能嵌（user-only 会清空预填，定位在 before）', () => {
     expect(cardEmbeddable(item('connections.tool-policy'), context())).toBe(true);
     expect(cardEmbeddable(item('mcp.servers'), context())).toBe(true);

@@ -729,6 +729,22 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'bot', paths: ['runtime.agent'] },
   }),
   item({
+    id: 'bot.codemode',
+    group: 'bot',
+    title: '这个 Bot 的脚本化工具调用（codemode）',
+    summary: '任务里允许 Bot 写 JavaScript 脚本批量 / 链式调用本任务的工具（读文件、grep、MCP 批量调用等）；工具的审批与权限闸不变',
+    enables: ['用脚本批量调用工具'],
+    keywords: ['codemode', '脚本', '批量调用', '任务工具'],
+    scope: 'bot',
+    fields: [field('enabled', '启用', 'toggle')],
+    // 嵌套调用经 ctx.executeTool 走同一套工具管线（审批 / 写域 / 认领 / 台账
+    // 照旧生效），开关不改变 Bot 能做什么——不算放权（38 号设计 §1.1）。
+    write: write('confirm'),
+    card: 'bot-config',
+    deepLink: { surface: 'bot-panel', section: 'profile', anchor: 'bot-codemode' },
+    store: { kind: 'bot', paths: ['runtime.codemode_enabled'] },
+  }),
+  item({
     id: 'bot.background-model',
     group: 'bot',
     title: '这个 Bot 的后台任务模型',

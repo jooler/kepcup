@@ -164,6 +164,12 @@ export interface SystemPromptInput {
    */
   hasWorkbenchTools?: boolean | undefined;
   /**
+   * D145 M2（Phase B）：codemode 工具已注册（内置引擎任务 run + Bot 开关打开，
+   * 与 RunSpec.codemode 同源）。为真时追加 codemode 使用引导规则；缺省 = 不出
+   * 现（现状逐字节）。
+   */
+  hasCodemodeTool?: boolean | undefined;
+  /**
    * T9（62.11 C10 提示词侧）：宿主按 run 提供的 `<host_rules>` 段正文（出卡
    * 时机等宿主语义）。缺省 / 空串 = 段不出现（现状逐字节）。
    */
@@ -609,6 +615,15 @@ const PLUGIN_TOOLS_RULE =
   '缺少某项能力（如处理某类文件、接入某个服务）且已装技能与预置技能都解决不了时，先用 plugin_search 检索官方插件市场；有合适的认证插件再用 plugin_request_install 请用户确认安装（只会弹确认卡，由用户决定，安装后你会被续跑）；不要索要令牌或密钥，不要对同一插件重复请求。';
 
 /**
+ * D145 M2（Phase B）：codemode 使用引导。pi 官方 guidelines 语义（批量独立
+ * 调用 Promise.allSettled、链式调用、大结果过滤后再返回，pi codemode 工具的
+ * promptGuidelines 原话）+ kepcup 场景化（审批类工具脚本不可调、store/load 跨
+ * run 不持久走记忆）。只在 codemode 已注册的 run 注入（hasCodemodeTool）。
+ */
+const CODEMODE_RULE =
+  '需要连续多次调用工具（批量读文件、按 grep 结果逐个查看、MCP 工具逐条调用）时优先写一段 codemode 脚本一次完成：相互独立的调用放进 Promise.allSettled 并发执行，后一步依赖前一步结果的按顺序 await 链起来；调用失败会以异常出现（allSettled 的 rejected 分支），已成功的调用不受影响、结果不丢；工具返回的大段原始内容先在脚本里过滤、汇总或提取再 return，不要把完整输出倾倒进回复。注意：出卡 / 等用户 / 派任务一类的交互工具不能在脚本里调用（脚本工具面里没有它们），需要用户参与时先结束脚本再调用；脚本拿到的工具结果是完整数据，但脚本本身的输出仍按回复口径截断——别用它输出大段原文；store/load 保存的变量只在本次任务内有效，跨任务的状态请写入记忆（remember）或文件，不要依赖它持久。';
+
+/**
  * <user_profile> 注入的是编译后的摘要卡片，不是完整条目。提示词在注入点再说一次，
  * 让漏读平台规则的模型也知道可以按分类查全文（ACP 版工具名由平台规则 / tool_policy
  * 按 Provider 的写法给出，这里不写死工具名）。
@@ -951,6 +966,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     }
     if (input.workbenchUpdate === true) {
       rules = [...rules, `${rules.length + 1}. ${WORKBENCH_UPDATE_RULE}`];
+    }
+    if (input.hasCodemodeTool === true) {
+      rules = [...rules, `${rules.length + 1}. ${CODEMODE_RULE}`];
     }
     return rules;
   })();

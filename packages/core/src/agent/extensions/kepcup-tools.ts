@@ -2,10 +2,10 @@ import type { ExtensionAPI, InlineExtension } from '@earendil-works/pi-coding-ag
 import type { AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { estimateTokens } from '../tokens.js';
-import { executeToolSafely, toolResultBlocks } from '../tool-execution.js';
+import { executeToolSafely, toolResultBlocks, type ToolResultBlock } from '../tool-execution.js';
 import { buildUpdatePlanTool } from '../../tools/plan-tools.js';
 import type { KepcupRunWiring } from './wiring.js';
-import type { ToolContext, ToolDefinition } from '../types.js';
+import type { ToolContext, ToolDefinition, ToolResult } from '../types.js';
 
 /**
  * D145 A1：kepcup 工具面扩展。kepcup 的 ToolDefinition（业务工具 + 编码七件 +
@@ -52,6 +52,26 @@ export const MODEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'propose_project',
   'propose_handover',
   'capability_call',
+  // D145 M2 补审清单（todo §12.5 移交，逐工具结论见 04-agent-runtime 工具目录）：
+  // 出卡 / 等用户 / 编排等待 / 用户承诺类一律 model-only；只读查询保持 direct。
+  'settings_change',
+  'propose_profile_change',
+  'delegate_to_bot',
+  'cancel_delegation',
+  'collect_delegate_results',
+  'wait_for_task',
+  'send_to_task',
+  'update_delegation',
+  'offer_schedule',
+  'schedule',
+  'cancel_schedule',
+  'suggest_route',
+  'watch_create',
+  'watch_stop',
+  // P2-4（审查补差）：访谈提问卡（调用后本轮即结束）与 InkCop 移交——交互 /
+  // 移交类，脚本不可调（call_inkcop_agent 在对话轮面，防御性登记同 delegate_to_bot）。
+  'ask_question',
+  'call_inkcop_agent',
 ]);
 
 /** AgentToolResult 形态（details 为必填字段，kepcup 工具不使用）。 */
@@ -59,6 +79,8 @@ type PiToolResult = {
   content: Array<TextContent | ImageContent>;
   details: undefined;
   terminate?: boolean;
+  /** 仅嵌套失败置位（P2-3）：脚本侧 toScriptValue 对 isError 结果 reject。 */
+  isError?: boolean;
 };
 
 function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: KepcupRunWiring): void {
@@ -75,29 +97,50 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
       _onUpdate: AgentToolUpdateCallback | undefined,
     ): Promise<PiToolResult> => {
       void _onUpdate;
+      // D145 M2（Phase B）：codemode 脚本的 ctx.executeTool 嵌套调用（run-guard
+      // 在 tool_call 钩子登记，先于本 execute）。嵌套结果进脚本不进上下文：
+      // 不截断、不 spill（todo §5.1 第 4 条）；<untrusted> 包裹由工具在
+      // ctx.nested 分支自行放行（脱敏照旧）。顶层调用照常整形。
+      const nested = wiring.nestedToolCalls.current.has(String(toolCallId));
       const ctx: ToolContext = {
         identity: wiring.spec.identity,
         toolCallId: String(toolCallId),
         signal: signal ?? new AbortController().signal,
         terminate: (reason) => wiring.markTerminated(reason),
         progress: (text) => wiring.emit({ type: 'progress', payload: { text, transient: true } }),
+        ...(nested ? { nested: true } : {}),
       };
-      // Tool failures never break the loop: they return as tool output.
-      const result = await executeToolSafely(
-        tool,
-        params,
-        ctx,
-        wiring.effects,
-        wiring.spec.toolOutputSpill,
-      );
-      wiring.executedResults.set(String(toolCallId), result);
-      return {
-        content: toolResultBlocks(result, wiring.acceptsImages.current) as Array<
-          TextContent | ImageContent
-        >,
-        details: undefined,
-        ...(result.terminate ? { terminate: true } : {}),
-      };
+      try {
+        // Tool failures never break the loop: they return as tool output.
+        const result = await executeToolSafely(
+          tool,
+          params,
+          ctx,
+          wiring.effects,
+          nested ? undefined : wiring.spec.toolOutputSpill,
+        );
+        wiring.executedResults.set(String(toolCallId), result);
+        return {
+          content: (
+            nested
+              ? nestedResultBlocks(result)
+              : toolResultBlocks(result, wiring.acceptsImages.current)
+          ) as Array<TextContent | ImageContent>,
+          details: undefined,
+          // P2-3（审查修正）：嵌套失败的 pi 语义对齐——顶层失败是普通结果内容
+          // （ok:false 不打断 loop，isError 不置位，模型看到错误文本继续）；脚本
+          // 里失败的调用应 **reject**（toScriptValue 对 isError 结果 throw），
+          // 否则 allSettled 的失败分支看起来像成功。影响面仅脚本可见语义与
+          // codemode 的 details 调用状态（嵌套不进转录 / run_steps / LoopGuard）。
+          ...(nested && result.ok === false ? { isError: true } : {}),
+          ...(result.terminate ? { terminate: true } : {}),
+        };
+      } finally {
+        // 收尾即注销：tool_result 钩子的注销对已执行的调用是冗余兜底；被 pi
+        // 跳过 tool_result 钩子的路径（找不到的工具、blocked 后的 immediate
+        // 结果）也不会留下陈旧条目。
+        if (nested) wiring.nestedToolCalls.current.delete(String(toolCallId));
+      }
     },
   });
   wiring.toolSchemas.push({
@@ -105,6 +148,24 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
     description: tool.description,
     parameters: tool.parameters,
   });
+}
+
+/**
+ * 嵌套调用的脚本可见内容：全文（不截断）+ 原样图片块（pi 的 toScriptValue 对
+ * 无 outputSchema 的工具只取 text，图片块不影响脚本取值）。顶层调用的降级提示
+ * / 截断标记不出现——那些是给模型的整形。
+ */
+function nestedResultBlocks(result: ToolResult): ToolResultBlock[] {
+  return [
+    { type: 'text', text: result.content },
+    ...(result.images !== undefined && result.images.length > 0
+      ? result.images.map((image) => ({
+          type: 'image' as const,
+          data: image.base64,
+          mimeType: image.mimeType,
+        }))
+      : []),
+  ];
 }
 
 /**

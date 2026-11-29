@@ -160,6 +160,14 @@ export interface RunSpec {
   toolOutputSpill?: ToolOutputSpill;
   messages: EngineMessage[];
   tools: ToolDefinition[];
+  /**
+   * D145 M2（Phase B）：codemode（pi 官方扩展）是否进入本 run 的工具面。只有
+   * 内置引擎的任务 run 在 Bot 开关（`runtime.codemode_enabled`，缺省开）打开时
+   * 置 true；对话轮 / 外部智能体 / 后台 loop 不传（O2：任务面 only）。true 时
+   * 引擎经 `createCodemodeExtension({ mode: 'on', models: false })` 注册 codemode
+   * 工具并以 `tools: ['+codemode']` 激活；缺省 / false = 不注册（工具面不变）。
+   */
+  codemode?: boolean;
   /** maxTurns ≤ 0 = unlimited (supervisor turns and task Agent loops). */
   limits: { maxTurns: number };
   /**
@@ -264,6 +272,13 @@ export interface ToolContext {
   /** Sent by skip_reply; ends the run without a final message. */
   terminate(reason?: string): void;
   progress(text: string): void;
+  /**
+   * D145 M2（Phase B）：本调用是 codemode 脚本经 `ctx.executeTool` 发起的嵌套
+   * 调用（`parentToolCallId` 归因）。嵌套结果进脚本不进上下文：不截断、不
+   * spill、不加 `<untrusted>` 包裹（secrets 脱敏照旧）——工具在结果整形处按
+   * 本标记放行原始数据；顶层调用恒 undefined（照常整形）。
+   */
+  nested?: boolean;
 }
 
 export interface ToolResult {

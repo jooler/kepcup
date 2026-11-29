@@ -2295,6 +2295,10 @@ export const zhCN = {
   'settingCard.botConfig.noMcp': '还没有已启用的 MCP 服务。可以先在扩展中心安装。',
   'settingCard.botConfig.noApps': '还没有已连接的应用。',
   'settingCard.botConfig.noAgents': '当前没有已启用的外部智能体；可先到「设置 - 智能体」启用。',
+  'settingCard.botConfig.codemodeLabel': '任务里允许脚本化工具调用（codemode）',
+  'settingCard.botConfig.codemodeHint':
+    '开启后任务里可以用一段 JavaScript 脚本批量 / 链式调用本任务的工具（读文件、grep、MCP 批量调用等）；工具的审批与权限闸不变。对话轮不受影响。',
+  'settingCard.botConfig.codemodeEngineNote': '当前任务执行引擎不是内置智能体：codemode 仅对内置引擎的任务生效，外部智能体任务不受本开关影响。',
   'settingCard.skills.empty': '这个 Bot 还没有可启停的技能。',
   'settingCard.skills.pick': '技能',
   'settingCard.project.noBots': '没有可选的 Bot',

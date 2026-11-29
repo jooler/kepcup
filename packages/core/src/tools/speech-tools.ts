@@ -538,6 +538,8 @@ export function buildSpeechTools(input: {
           errorCode: 'PROVIDER_UNAVAILABLE',
         };
       }
+      // D145 M2：codemode 嵌套调用拿完整识别文本（不截断、不包裹）；顶层照常整形。
+      if (ctx?.nested === true) return { ok: true, content: text };
       const truncated = truncateToBudget(text, TOOL_OUTPUT_MAX_CHARS).text;
       return { ok: true, content: untrustedBlock(truncated) };
     },

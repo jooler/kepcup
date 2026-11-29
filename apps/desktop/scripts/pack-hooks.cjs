@@ -692,6 +692,22 @@ function afterPack(context) {
         throw new Error(`[pack] 打包产物包含禁止打包的工作区包 "${pkg}"（P13 产物剔除校验失败）`);
       }
     }
+    // D145 M2 codemode 运行时三件必须随 asar（路径解析在运行时经 pi 自身的
+    // import.meta.url / createRequire 完成，asar 内读取走宿主补丁；worker 线程
+    // 不能从 asar 加载 ESM 脚本——pi 的 bundled-node data: URL 机制读这份入口，
+    // 由 dist.mjs §3c 预拷进 pi-coding-agent）：
+    //   1. worker 入口（pi-coding-agent/dist/codemode-worker.js）；
+    //   2. QuickJS wasm（quickjs-wasi 依赖，pi 的 createRequire 解析）。
+    // asar 头部（latin1 字节流内嵌 JSON）包含全部文件路径，按子串硬校验。
+    for (const needle of ['pi-coding-agent/dist/codemode-worker.js', 'quickjs-wasi/quickjs.wasm']) {
+      if (!asarText.includes(needle)) {
+        throw new Error(
+          `[pack] 打包产物缺少 codemode 运行时文件 "${needle}"（D145 M2：dist.mjs 预拷 / 依赖收集校验失败，` +
+            'codemode 脚本在打包态无法启动）',
+        );
+      }
+    }
+    console.log('[pack] codemode 运行时文件随包校验通过（worker 入口 + quickjs.wasm）。');
   }
 
   // 平台二进制布局（core-host.bundledBinEnv 按 process.resourcesPath/bin/{os}-{arch} 注入）。

@@ -1349,6 +1349,37 @@ export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
   };
 }
 
+/**
+ * D145 M2：这个 Bot 的 codemode 开关（任务面脚本化工具调用）。缺省开（任务面
+ * 开、对话轮不注册——O2，本字段只影响任务面）。嵌套调用走同一套工具管线
+ * （审批 / 写域 / 认领 / 台账照旧），开关不改变权限面，不算放权。
+ */
+export function botCodemodeAdapter(deps: AdapterDeps): ItemAdapter {
+  return {
+    read: (_item, target) => {
+      const enabled = botField(deps, target, (bot) => bot.profile.runtime.codemode_enabled);
+      if (enabled === null) return snapshot('unknown', null, 'Bot 不存在');
+      return snapshot(
+        'configured',
+        { enabled },
+        enabled ? '任务里可用脚本批量调用工具' : '已关闭（只按单次工具调用执行任务）',
+      );
+    },
+    normalize: (_item, values) => {
+      if (!('enabled' in values)) return { ok: true, values };
+      const enabled = bool(values.enabled);
+      return enabled === undefined
+        ? { ok: false, message: 'enabled 应为布尔值' }
+        : { ok: true, values: { ...values, enabled } };
+    },
+    write: (_item, { next }, target) => {
+      const enabled = bool(next.enabled);
+      if (enabled === undefined) throw new AppError('INVALID_INPUT', '需要给出 enabled 开关值');
+      return writeRuntime(deps, target, (runtime) => ({ ...runtime, codemode_enabled: enabled }));
+    },
+  };
+}
+
 export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
   /** runtime.agent.id → 卡片的三态 engine 值。 */
   const engineOf = (id: string): 'default' | 'builtin' | 'agent' =>

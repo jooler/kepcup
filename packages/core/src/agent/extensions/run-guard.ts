@@ -1,5 +1,9 @@
+import { TOOL_OUTPUT_MAX_CHARS } from '@kepcup/shared';
 import type { InlineExtension } from '@earendil-works/pi-coding-agent';
+import { untrustedBlock } from '../../infra/data-boundary.js';
+import { truncateToBudget } from '../tokens.js';
 import { toolResultBlocks } from '../tool-execution.js';
+import type { ToolResult } from '../types.js';
 import type { KepcupRunWiring } from './wiring.js';
 
 /**
@@ -24,14 +28,43 @@ const LOOP_FATAL_BLOCK_TEXT =
   '检测到被阻止的重复操作仍在继续：任务中止（LOOP_DETECTED）。请换一种方法，或把当前进展写进结果。';
 const LOOP_PROGRESS_TEXT = '检测到重复操作，请换一种方法';
 
+/**
+ * pi 扩展工具（codemode 等）的结果 → kepcup ToolResult：只取文本块拼接（图片块
+ * 按 ToolResult.images 同款形状保留，供 imageCount 计数）。无 errorCode / outcome /
+ * sensitiveParams——这些是 kepcup execute 外壳的字段。
+ */
+function synthesizedResult(content: unknown, isError: boolean): ToolResult {
+  const blocks = Array.isArray(content) ? content : [];
+  const text = blocks
+    .filter((block) => (block as { type?: string }).type === 'text')
+    .map((block) => String((block as { text?: string }).text ?? ''))
+    .join('\n');
+  const images = blocks
+    .filter((block) => (block as { type?: string }).type === 'image')
+    .map((block) => {
+      const image = block as { data?: string; mimeType?: string };
+      return { base64: image.data ?? '', mimeType: image.mimeType ?? 'image/png' };
+    });
+  return {
+    ok: !isError,
+    content: text,
+    ...(images.length > 0 ? { images } : {}),
+  };
+}
+
 export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
   return {
     name: 'kepcup-run-guard',
     hidden: true,
     factory: (pi) => {
       pi.on('tool_call', async (event) => {
-        // 嵌套调用（codemode 的 ctx.executeTool）不计入 LoopGuard（O7 M1 口径）。
-        if (event.parentToolCallId !== undefined) return undefined;
+        // 嵌套调用（codemode 的 ctx.executeTool）：登记在途 id（kepcup-tools 的
+        // execute 据此判定 ctx.nested），不计入 LoopGuard（O7 口径：只看顶层，
+        // 脚本内合法的重复读与模型空转不同）。
+        if (event.parentToolCallId !== undefined) {
+          wiring.nestedToolCalls.current.add(String(event.toolCallId));
+          return undefined;
+        }
         const guardCheck = wiring.loopGuard?.check(event.toolName, event.input);
         if (guardCheck?.block !== true) return undefined;
         const message = guardCheck.fatal ? LOOP_FATAL_BLOCK_TEXT : LOOP_NONFATAL_BLOCK_TEXT;
@@ -58,10 +91,19 @@ export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
       pi.on('tool_result', async (event) => {
         const executed = wiring.executedResults.get(event.toolCallId);
         wiring.executedResults.delete(event.toolCallId);
-        if (executed === undefined) return undefined;
-        // 嵌套调用：结果进脚本不进上下文——不整形、不记 LoopGuard、不进 run_steps。
-        if (event.parentToolCallId !== undefined) return undefined;
-        const result = executed;
+        // 嵌套调用收尾：先注销在途标记，结果进脚本不进上下文——不整形、不记
+        // LoopGuard、不进 run_steps / 台账事件（O7 / todo §5.1 第 4 条）。
+        if (event.parentToolCallId !== undefined) {
+          wiring.nestedToolCalls.current.delete(String(event.toolCallId));
+          return undefined;
+        }
+        // D145 M2：pi 扩展注册的工具（codemode，将来 tool_search）没有 kepcup
+        // execute 外壳——executedResults 无条目。从 pi 的事件字段合成 kepcup
+        // ToolResult（文本块拼接 + isError），走同一条 LoopGuard / 事件路径，
+        // run_steps 与 tool_usage_ledger 才有完整的 tool_call/tool_result 对。
+        const synthesized = executed === undefined;
+        const result =
+          executed ?? synthesizedResult(event.content, event.isError === true);
         try {
           const guardRecord = wiring.loopGuard?.record(event.toolName, event.input, {
             ok: result.ok,
@@ -71,13 +113,24 @@ export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
             result.content = `${result.content}\n\n[空转提醒] 相同的调用与结果已重复 ${guardRecord.count} 次：请换一种做法，或把当前进展写进结果，不要继续重复。`;
             wiring.emit({ type: 'progress', payload: { text: LOOP_PROGRESS_TEXT } });
           }
+          // P1-2（审查修正）：pi 扩展工具（codemode）自身输出进上下文，补上
+          // kepcup 的统一口径——`TOOL_OUTPUT_MAX_CHARS` 截断 + `<untrusted>` 包裹
+          // （pi 的 codemode 输出预算（缺省 10k token）不是数据边界；工具产物是
+          // 数据）。模型可见内容经钩子覆写返回；kepcup `tool_result` 事件 /
+          // run_steps 携带同一整形文本（与 MCP 工具的包裹内容入档一致）。
+          // spill 不做：pi 的溢出写它自己的 output files（系统临时目录）并把
+          // 路径放进结果正文，与 kepcup 的 workspace 写域落点不同——差异记录在
+          // 执行报告（04 文档已注明）。LoopGuard record 在包裹前用原文（上方）。
+          const modelContent = synthesized
+            ? untrustedBlock(truncateToBudget(result.content, TOOL_OUTPUT_MAX_CHARS).text)
+            : result.content;
           wiring.emit({
             type: 'tool_result',
             payload: {
               toolCallId: event.toolCallId,
               toolName: event.toolName,
               ok: result.ok,
-              content: result.content,
+              content: modelContent,
               ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
               // W2: a tool-reported effect outcome (MCP transport failure) counts too.
               ...((result.outcome ?? result.effect?.outcome) !== undefined
@@ -94,12 +147,43 @@ export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
                 : {}),
             },
           });
-          // warned 结果必须把后缀带进模型可见内容——从后缀后的 content 重建
-          // blocks（截断 / 图像降级规则与 execute 相同）。terminate 不需要带：
-          // pi 的 override 合并保留 execute 原结果的 terminate。
+          // warned 结果必须把后缀带进模型可见内容——kepcup 工具从后缀后的
+          // content 重建 blocks（截断 / 图像降级规则与 execute 相同）；合成路径的
+          // 覆写即包裹后的文本块（warn 后缀已在包裹前的 content 里）。terminate
+          // 不需要带：pi 的 override 合并保留 execute 原结果的 terminate。
           if (guardRecord?.warn === true) {
+            if (synthesized) {
+              return {
+                content: [
+                  { type: 'text', text: modelContent },
+                  ...(wiring.acceptsImages.current && result.images !== undefined
+                    ? result.images.map((image) => ({
+                        type: 'image' as const,
+                        data: image.base64,
+                        mimeType: image.mimeType,
+                      }))
+                    : []),
+                ] as never,
+              };
+            }
             return {
               content: toolResultBlocks(result, wiring.acceptsImages.current) as never,
+            };
+          }
+          if (synthesized) {
+            // 未 warn 的合成路径也要覆写：模型可见内容 = 包裹后的文本（原始
+            // content 不带边界）。
+            return {
+              content: [
+                { type: 'text', text: modelContent },
+                ...(wiring.acceptsImages.current && result.images !== undefined
+                  ? result.images.map((image) => ({
+                      type: 'image' as const,
+                      data: image.base64,
+                      mimeType: image.mimeType,
+                    }))
+                  : []),
+              ] as never,
             };
           }
           return undefined;

@@ -32,6 +32,7 @@ export function emptyProfile(): BotProfile {
       inkcop_agent_keys: [],
       capability_entries: [],
       background_model: '',
+      codemode_enabled: true,
       agent: { ...BUILTIN_AGENT_RUNTIME },
     },
     // P10 guardrail defaults — mirrors botBehaviorSchema.prefault({}) (proactive

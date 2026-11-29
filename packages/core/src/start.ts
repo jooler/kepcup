@@ -13,6 +13,7 @@ import {
   PLUGIN_INDEX_MAX_BYTES,
   PLUGIN_INDEX_PUBLIC_KEYS,
   SETTING_CARD_RESOLVED_EVENT,
+  TASK_CONCURRENCY_GLOBAL,
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
@@ -2096,6 +2097,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // W4 复查 B1: only a hand-made refusal makes a denied row a duplicate.
       userDeniedApprovals: (ids) => approvals.userDeniedIds(ids),
     });
+    // D145 M2（Phase B）：codemode worker 上限。pi 全进程共享 worker 池（缺省 2，
+    // 每次 codemode 调用时读 env）——脚本等审批期间占着 worker，并行任务各自跑
+    // 脚本时 2 个上限会让第 3 个脚本排队 60 秒后失败。按并行任务上限取值：
+    // codemode 只进任务 run（O2），同时跑的任务 ≤ TASK_CONCURRENCY_GLOBAL(8)，
+    // 加上同 run 嵌套的子代理 / 组件制作 run（不另占调度名额）也在该值内——
+    // 8 是并发脚本数的精确上界。已显式设置的 env 不覆盖；pi 每次调用都重读，
+    // 运行期改 env 即生效。
+    env.PI_CODEMODE_MAX_WORKERS ??= String(TASK_CONCURRENCY_GLOBAL);
+    process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
     const engine = new PiEngine({
       settings,
       secrets,

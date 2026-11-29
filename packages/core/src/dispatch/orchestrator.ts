@@ -5717,6 +5717,12 @@ export class Orchestrator {
       const handle = engine!.startRun({
         identity,
         model: modelRef,
+        // D145 M2（Phase B）：codemode 只进内置引擎的任务 run（O2 任务面 only，
+        // 对话轮与外部智能体不注册）；Bot 开关（runtime.codemode_enabled，缺省开）
+        // 关闭时不注册。引擎据此装配 createCodemodeExtension 与 `tools: ['+codemode']`。
+        ...(isTask && agentRun === null && bot.profile.runtime.codemode_enabled !== false
+          ? { codemode: true }
+          : {}),
         // Stop retrying a provider the user has since switched this Bot away
         // from (other Bots' changes do not matter).
         isRouteCurrent: () => this.#conversationRouteCurrent(isTask, batch.botId, modelRef),
@@ -5885,6 +5891,11 @@ export class Orchestrator {
               : {}),
             // 管家的工作台规则只在确实注册了工作台工具时带（toolDeps.workbench）。
             ...(finalToolNames.has('list_todos') ? { hasWorkbenchTools: true } : {}),
+            // D145 M2：codemode 使用引导只随 codemode 工具面出现（与 RunSpec
+            // 的 codemode 标志同源——内置引擎任务 run + Bot 开关打开）。
+            ...(isTask && agentRun === null && bot.profile.runtime.codemode_enabled !== false
+              ? { hasCodemodeTool: true }
+              : {}),
           });
         },
         messages: [

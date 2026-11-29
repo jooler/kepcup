@@ -213,6 +213,11 @@ export class ApprovalsService {
   readonly #timers: TimerScheduler;
   readonly #waiters = new Map<string, Resolver>();
   /**
+   * D145 M2（Phase B）：per-run 审批卡队列尾（`#queuedCard`）。键 = runId；
+   * 值 = 该 run 上一张卡的等待链（永不 reject）。
+   */
+  readonly #cardQueues = new Map<string, Promise<void>>();
+  /**
    * Non-blocking decisions (P06 `request_environment`): the caller submitted
    * and moved on; the callback runs when the user (or unattended mode)
    * decides. Never holds a run.
@@ -317,9 +322,73 @@ export class ApprovalsService {
     // W4 `intended`: the ledger row waits on the user (nothing ran yet) and
     // goes back to `executing` once approved.
     activeEffectHooks()?.approvalWaiting?.(identity.runId);
-    const outcome = await this.#requestAndWait(identity, kind, flagged, options);
+    // D145 M2（Phase B，§5 B.1 并发审批二选一）：同一 run 的审批卡按 run 排队，
+    // 一次只出一张——codemode 脚本 Promise.all 并发调用需审批的工具（以及顶层
+    // 批内的并发审批调用）不再同时弹出一排卡。选择按 run 排队而不是给工具标
+    // `executionMode: 'sequential'`：dist 实证 sequential 对嵌套调用生效
+    // （nested-tool-calls.js），但它同时会把**整批**顶层调用改为串行执行
+    // （agent-loop.js:374），与审批无关的读操作也要等审批完成——按 run 排队只
+    // 串卡片的出现时机，dedupe / 无人值守自动裁决不经过队列，执行并发度不变。
+    // 排队**只作用于 run**：宿主 / 应用界面发起的调用（`runId: ''`，loopType
+    // 'host'，apps/ui/service.ts）不是 run，不排队——它们的并发 pending 上限
+    // （D73 P3 `tryAcquireConversationSlot`，fail fast `APP_UI_RATE_LIMITED`）
+    // 是限流语义，不能被队列吸收成等待。
+    const outcome = await this.#queuedCard(identity.runId, () =>
+      this.#requestAndWait(identity, kind, flagged, options),
+    );
     if (outcome.decision === 'approved') activeEffectHooks()?.approvalGranted?.(identity.runId);
     return outcome;
+  }
+
+  /**
+   * D145 M2：per-run 审批卡队列。同一 run 的卡片等待串行（前一张 resolve /
+   * cancel / 超时后才出下一张）；不同 run 互不影响。**空 runId（宿主 / 应用界面
+   * 调用，`apps/ui/service.ts` 的 `runId: ''`）不排队**：它们不是 run，且其并发
+   * pending 上限（`tryAcquireConversationSlot`，超限 fail fast）是限流语义——
+   * 队列若吸收之，3 张并发卡会变串行、fail-fast 变等待（收口全量发现的回归）。
+   * dedupe 与 auto-decide 在调用方提前返回，不入队。本 run 的第一张卡不走队列
+   * 微任务——`run()` 同步开跑，卡片插入保持同步可见（fire-and-forget 调用方
+   * 随后读账本 / 列表仍立刻看到卡，既有测试契约）。
+   */
+  async #queuedCard<T>(runId: string | null, run: () => Promise<T>): Promise<T> {
+    if (runId === null || runId.length === 0) return await run();
+    const previous = this.#cardQueues.get(runId);
+    if (previous === undefined) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // 先登记尾巴，并发的第二张卡才会排在本卡之后；本卡仍同步插入。
+      const tail = gate.then(
+        () => {},
+        () => {},
+      );
+      this.#cardQueues.set(runId, tail);
+      try {
+        return await run();
+      } finally {
+        release();
+        if (this.#cardQueues.get(runId) === tail) this.#cardQueues.delete(runId);
+      }
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // 尾巴永不 reject（前面等待被 cancel / 超时是正常路径）——后续排队者不被毒化。
+    const tail = previous.then(
+      () => gate,
+      () => gate,
+    );
+    this.#cardQueues.set(runId, tail);
+    await previous.catch(() => {});
+    try {
+      return await run();
+    } finally {
+      release();
+      // 没有后来者时清掉尾巴（有的话由最后离开的调用清）。
+      if (this.#cardQueues.get(runId) === tail) this.#cardQueues.delete(runId);
+    }
   }
 
   /**

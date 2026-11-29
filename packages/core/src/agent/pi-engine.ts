@@ -2,14 +2,17 @@ import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  AgentSession,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   createAgentSession,
+  createCodemodeExtension,
+  createToolSearchExtension,
+  type AgentSession,
   type InlineExtension,
   type ModelRuntime,
 } from '@earendil-works/pi-coding-agent';
+import type { AgentTurnContext, AgentTurnDecision } from '@earendil-works/pi-agent-core';
 import type { ImageContent, Message as PiAgentMessage } from '@earendil-works/pi-ai';
 import {
   AppError,
@@ -26,7 +29,6 @@ import {
   mapProviderError,
   resolveModel,
   resolveRuntimeModel,
-  type AnyModel,
 } from './models.js';
 import { modelSessionId } from './model-session-id.js';
 import {
@@ -101,6 +103,20 @@ function modelDisplayName(model: { name?: string; provider: string; id: string }
 
 /** Route re-resolutions allowed in one run (settings flapping guard). */
 const MAX_ROUTE_RESTARTS = 3;
+
+/**
+ * D145 M2 打包态（P0-1 审查修正后的形态）：codemode worker 在打包产物里以 pi 的
+ * bundled-node 机制启动——pi 把随包的 `dist/codemode-worker.js` 读进内存转 data:
+ * URL，worker 线程不加载磁盘脚本（worker_threads 不能从 asar 加载 ESM 脚本，
+ * Electron 45 实测）。置位点在 **apps/desktop core-entry 的第一条 import**
+ * （`pi-bundled-node-flag.ts`）：pi 的 config.js 在模块体内捕获
+ * `isBundledNode = typeof PI_BUNDLED_NODE !== ...`，任何运行期置位（含本文件的
+ * bootstrap）都晚于捕获、无法生效——此处不再置位，时序契约与打包序契约由
+ * packages/core/test/unit/pi-codemode-worker-flag.test.ts 锁定。入口文件由
+ * dist.mjs §3c 预拷、pack 钩子硬校验。附带影响（均不触发）：扩展文件加载器切
+ * embedded 形态（jiti-static）——kepcup 只用内联扩展工厂、宿主文件发现全部关闭；
+ * install-method 探测归为 bundled-node（仅展示）。
+ */
 
 /**
  * D145 A1：kepcup 私有空 agentDir（隔离宿主文件发现）。SDK 的 agentDir 只服务
@@ -334,6 +350,7 @@ class RunHandleImpl implements RunHandle {
       currentModel: { current: null },
       acceptsImages: { current: false },
       executedResults: new Map<string, ToolResult>(),
+      nestedToolCalls: { current: new Set<string>() },
       noRetryHint: { current: false },
       toolSchemas: [],
       emit: (event) => this.emit(event),
@@ -404,11 +421,22 @@ class RunHandleImpl implements RunHandle {
         sessionId !== undefined ? { id: sessionId } : undefined,
         entries,
       );
+      // D145 M2（Phase B）：codemode / tool_search 只进内置引擎的任务 run（O2：
+      // 对话轮不注册；后台 loop / 子代理不启用）。Bot 开关关闭或非任务面时
+      // 扩展不注册——工具面与 M1 逐字节一致。
+      const codemodeActive = spec.codemode === true && spec.identity.loopType === 'task';
+      // tool_search 只在存在 deferred 工具时激活（M2 阶段 MCP exposure 精修未做，
+      // 没有工具声明 deferred——接线留好，M3 的 kepcup-mcp 生态化映射自然接上）。
+      const hasDeferredTools = spec.tools.some(
+        (tool) => (tool as { exposure?: unknown }).exposure === 'deferred',
+      );
       const extensions: InlineExtension[] = [
         kepcupToolsExtension(this.#wiring),
         kepcupMcpExtension(this.#wiring),
         runGuardExtension(this.#wiring),
         runContextExtension(this.#wiring),
+        ...(codemodeActive ? [createCodemodeExtension({ mode: 'on', models: false })] : []),
+        ...(codemodeActive && hasDeferredTools ? [createToolSearchExtension()] : []),
       ];
       const loader = new DefaultResourceLoader({
         cwd,
@@ -433,6 +461,13 @@ class RunHandleImpl implements RunHandle {
         // kepcup 工具面只有 kepcup 注册的工具（kepcup 与 pi 内建同名时以
         // kepcup 为准——注册表后注册者覆盖）。
         noTools: 'builtin',
+        // D145 M2：codemode（与将来的 tool_search）在扩展里以 defaultActive:false
+        // 注册（pi 的非激活机制），经 `tools` 修饰符（`+name`）显式激活——
+        // `noTools: 'builtin'` 下 `defaultTools` 设置被旁路（sdk.js:155），激活
+        // 只能走这里。不传 = 不激活（扩展工具不入声明面）。
+        ...(codemodeActive
+          ? { tools: hasDeferredTools ? ['+codemode', '+tool_search'] : ['+codemode'] }
+          : {}),
       });
       // mode 缺省 'print' → ctx.hasUI = false：pi 内建扩展不弹 TUI 对话框。
       await session.bindExtensions({});
@@ -456,11 +491,11 @@ class RunHandleImpl implements RunHandle {
     // 再包一层不改变其判定）。
     const previousFinishTurn = session.agent.finishTurn;
     const chainedFinishTurn = async (
-      turn: import('@earendil-works/pi-agent-core').AgentTurnContext,
+      turn: AgentTurnContext,
       signal: AbortSignal | undefined,
-    ): Promise<import('@earendil-works/pi-agent-core').AgentTurnDecision | undefined> => {
+    ): Promise<AgentTurnDecision | undefined> => {
       const decision = (await previousFinishTurn?.(turn, signal)) as
-        | import('@earendil-works/pi-agent-core').AgentTurnDecision
+        | AgentTurnDecision
         | undefined;
       if (decision?.action === 'end') return decision;
       this.#turns += 1;

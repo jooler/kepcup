@@ -134,3 +134,23 @@ describe('card conversation prompt', () => {
     expect(text).not.toContain('看板卡片对话');
   });
 });
+
+describe('codemode guidance (D145 M2)', () => {
+  it('injects the codemode rule only when the tool face has codemode', () => {
+    const base = {
+      loop: 'task' as const,
+      bot: bot(),
+      conversation: cardConversation(),
+      timeZone: 'Asia/Shanghai',
+      now: new Date(0),
+      workspace: { path: '/tmp/ws', entries: [], toolchains: [] },
+    };
+    const withCodemode = buildSystemPrompt({ ...base, hasCodemodeTool: true });
+    expect(withCodemode).toContain('codemode');
+    expect(withCodemode).toContain('Promise.allSettled');
+    expect(withCodemode).toContain('store/load');
+    const without = buildSystemPrompt({ ...base });
+    expect(without).not.toContain('Promise.allSettled');
+    expect(without).not.toContain('codemode');
+  });
+});

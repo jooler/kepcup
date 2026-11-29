@@ -439,6 +439,10 @@ function wrapMcpTool(input: {
       // D73 P3 §7.5: an MCP App card (never touches what the model sees below).
       ui?.onToolResult({ identity, server, app, tool, args, result });
       const redacted = secrets.redact(textParts.join('\n'));
+      // D145 M2（Phase B）：codemode 脚本的嵌套调用（ctx.nested）拿完整数据——
+      // 不截断、不加 <untrusted> 包裹（标签与转义都是给模型上下文的整形，脚本
+      // 处理原始数据）；secrets 脱敏照旧执行。顶层调用照常截断 + 包裹。
+      const nested = ctx?.nested === true;
       const truncated = truncateToBudget(redacted, TOOL_OUTPUT_MAX_CHARS);
       const suffix = truncated.truncated ? '\n[输出已截断]' : '';
       // W4 回执：结构化结果（或纯 JSON 文本）里现成的链接 / id，只进台账
@@ -446,7 +450,9 @@ function wrapMcpTool(input: {
       const receipt = result.isError === true ? null : mcpReceiptOf(result, textParts);
       return {
         ok: result.isError !== true,
-        content: untrustedBlock(`${truncated.text || '（无输出）'}${suffix}`),
+        content: nested
+          ? redacted
+          : untrustedBlock(`${truncated.text || '（无输出）'}${suffix}`),
         ...(images.length > 0 ? { images } : {}),
         ...(result.isError === true ? { errorCode: 'MCP_CALL_FAILED' } : {}),
         ...(receipt !== null ? { effect: { receipt } } : {}),

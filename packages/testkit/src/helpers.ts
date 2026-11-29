@@ -192,6 +192,8 @@ export function botProfile(
       // D124 能力模型插件：字段带 schema 默认值，fixture 恒补空数组（见 botRuntimeSchema）。
       capability_entries: overrides.runtime?.capability_entries ?? [],
       background_model: overrides.runtime?.background_model ?? '',
+      // D145 M2：codemode 开关（缺省开，见 botRuntimeSchema）。
+      codemode_enabled: overrides.runtime?.codemode_enabled ?? true,
       agent: { ...BUILTIN_AGENT_RUNTIME, ...overrides.runtime?.agent },
     },
     // P10 guardrails: default profile keeps proactive on; tests override.

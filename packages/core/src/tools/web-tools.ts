@@ -82,7 +82,8 @@ export function buildWebTools(input: {
       );
       return {
         ok: true,
-        content: untrustedBlock(lines.join('\n')),
+        // D145 M2：codemode 嵌套调用（ctx.nested）拿原始数据（不包裹）；顶层照常包裹。
+        content: ctx?.nested === true ? lines.join('\n') : untrustedBlock(lines.join('\n')),
       };
     },
   };
@@ -109,6 +110,9 @@ export function buildWebTools(input: {
       }
       try {
         const text = await search.fetchPage(params.url, ctx.signal);
+        // D145 M2：codemode 嵌套调用拿完整正文（不截断、不包裹，脱敏由 fetchPage
+        // 内部口径负责）；顶层照常截断 + 包裹。
+        if (ctx?.nested === true) return { ok: true, content: text };
         const truncated = truncateToBudget(text, TOOL_OUTPUT_MAX_CHARS);
         return {
           ok: true,

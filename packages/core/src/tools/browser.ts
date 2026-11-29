@@ -374,10 +374,14 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
    * Wraps the snapshot summary in the tool result (bounded, untrusted).
    * `prefix` must stay free of page-controlled text (BR-P11-001): everything
    * the page can influence — title, URL after redirects, element names, body —
-   * reaches the model only inside the untrusted block.
+   * reaches the model only inside the untrusted block. D145 M2: a codemode
+   * nested call (`nested`) gets the full unwrapped summary — the tags and the
+   * truncation marker are model-facing shaping; secrets masking still applies.
    */
-  function snapshotResult(prefix: string, summary: string, mask: string | null): string {
-    const truncated = truncateToBudget(maskValue(summary, mask), TOOL_OUTPUT_MAX_CHARS);
+  function snapshotResult(prefix: string, summary: string, mask: string | null, nested: boolean): string {
+    const masked = maskValue(summary, mask);
+    if (nested) return `${prefix}\n${masked}`;
+    const truncated = truncateToBudget(masked, TOOL_OUTPUT_MAX_CHARS);
     const suffix = truncated.truncated ? '\n[输出已截断]' : '';
     return `${prefix}\n${untrustedBlock(truncated.text)}${suffix}`;
   }
@@ -391,7 +395,7 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
    *   and tells the model not to repeat the action.
    */
   async function runAction(
-    ctx: { signal: AbortSignal },
+    ctx: { signal: AbortSignal; nested?: boolean },
     spec: {
       action: BrowserAction;
       /** No-progress breaker signature; null = not counted (resets the streak). */
@@ -436,7 +440,7 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
       return {
         ok: true,
         outcome: 'completed',
-        content: snapshotResult(prefix, summary, spec.mask?.(out) ?? null),
+        content: snapshotResult(prefix, summary, spec.mask?.(out) ?? null, ctx?.nested === true),
         ...extras,
       };
     } catch (error) {
@@ -685,7 +689,7 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
         const summary = await snapshotSummary();
         return {
           ok: true,
-          content: snapshotResult(prefix, summary, null),
+          content: snapshotResult(prefix, summary, null, ctx?.nested === true),
           ...(images !== undefined ? { images } : {}),
         };
       } catch (error) {
