@@ -326,7 +326,16 @@
                   >
                     {#if view.type === 'dm'}
                       {@const peer = contacts.dmPeerViewOf(entry.source, view.peerPrincipalIds)}
-                      <MemberAvatar name={peer.title} avatar={peer.avatar} state={peer.state} class="size-12 text-base" />
+                      <!-- 头像圆缩到 40px，但外层保持 48px 占位：行高与 Bot / 项目组
+                           条目一致，不因真人头像变小而塌行。 -->
+                      <span class="flex size-12 items-center justify-center">
+                        <MemberAvatar
+                          name={peer.title}
+                          avatar={peer.avatar}
+                          state={peer.state}
+                          class="size-10 text-base"
+                        />
+                      </span>
                     {:else if view.type === 'project'}
                       <ProjectAvatarStack members={view.memberPreviews ?? []} class="size-11" />
                     {:else}
@@ -368,7 +377,15 @@
                     <span class="relative shrink-0">
                       {#if view.type === 'dm'}
                         {@const peer = contacts.dmPeerViewOf(entry.source, view.peerPrincipalIds)}
-                        <MemberAvatar name={peer.title} avatar={peer.avatar} state={peer.state} class="size-12 text-base" />
+                        <!-- 外层 48px 占位 + 内层 40px 头像：行高与其它条目一致。 -->
+                        <span class="flex size-12 items-center justify-center">
+                          <MemberAvatar
+                            name={peer.title}
+                            avatar={peer.avatar}
+                            state={peer.state}
+                            class="size-10 text-base"
+                          />
+                        </span>
                       {:else if view.type === 'project'}
                         <ProjectAvatarStack members={view.memberPreviews ?? []} class="size-11" />
                       {:else}
