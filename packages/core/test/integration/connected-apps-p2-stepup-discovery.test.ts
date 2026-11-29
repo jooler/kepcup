@@ -24,6 +24,11 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P2 (todo/connected-apps.md §6.1 / §6.3), fakes only, real core:
  *
@@ -204,7 +209,7 @@ describe('§6.1 step-up', () => {
     const env = await start(STEP_UP_TOOLS, { default: ['read'], write: ['write', 'admin'] });
     const { core, llm, fake } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const connectionId = await connectApp(env, { grantBotId: bot.id });
 
     // Minimal scopes: the first authorization asked for the catalog default only.
@@ -305,7 +310,7 @@ describe('§6.1 step-up', () => {
     // 5. A different conversation (same Bot, same connection) is rationed separately: a card.
     //    (The runtime flagged the connection `needs_scope`; put it back so the tool is offered.)
     services.apps!.store.setStatus(connectionId, 'connected');
-    const other = await makeBot(core, '旁观');
+    const other = await makeBot(core, '旁观', { runtime: { codemode_enabled: false } });
     const group = await makeProject(core, '项目群', [bot.id, other.id]);
     llm.script('mock-main', [
       ...viaTask({
@@ -334,7 +339,7 @@ describe('§6.1 step-up: a dismissed card is not a dead end', () => {
     const env = await start(STEP_UP_TOOLS, { default: ['read'], write: ['write', 'admin'] });
     const { core, llm, fake } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const connectionId = await connectApp(env, { grantBotId: bot.id });
     await env.call('apps.connections.setToolPolicy', {
       connectionId,
@@ -403,7 +408,7 @@ describe('§6.3 on-demand tool discovery', () => {
     const env = await start(MANY_TOOLS, { default: [], write: [] });
     const { core, llm, fake } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const connectionId = await connectApp(env, { grantBotId: bot.id });
     await env.call('apps.connections.setToolPolicy', {
       connectionId,
@@ -582,7 +587,7 @@ describe('§6.3 on-demand tool discovery', () => {
       { default: [], write: [] },
     );
     const { core, llm } = env;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     await connectApp(env, { grantBotId: bot.id });
     const conv = await openDirect(core, bot.id);
     const seen = new Set<string>();
@@ -623,7 +628,7 @@ describe('D91: connecting an app after a task asked for it → the retry declare
   it('task → app_request_connection → connect (grants the initiating bot) → runs.retry: task_capabilities has app:notes and app_notes_* is inline', async () => {
     const env = await start(NOTES_TOOLS, { default: [], write: [] });
     const { core, llm } = env;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const seen = new Set<string>();
     llm.script('mock-main', [
@@ -686,7 +691,7 @@ describe('D91: connecting an app after a task asked for it → the retry declare
   it('a conversation turn that hits connect-app is unaffected: the retried turn is no task and declares nothing', async () => {
     const env = await start(NOTES_TOOLS, { default: [], write: [] });
     const { core, llm } = env;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [
       step()

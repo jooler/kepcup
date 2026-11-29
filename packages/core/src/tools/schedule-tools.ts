@@ -144,17 +144,17 @@ export function buildScheduleTools(input: {
     name: 'list_schedules',
     description: '列出你当前对话中的有效定时任务。',
     parameters: Type.Object({}),
-    execute: async () => {
+    execute: async (_params, toolCtx) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
       const rows = schedule.listForBotInConversation(ctx.botId, ctx.conversationId);
       if (rows.length === 0) return { ok: true, content: '当前对话没有有效的定时任务。' };
       // Task notes can originate from user/web material — the literal closing
       // tag inside a note must not close the boundary (BR-P10-007, BR-P09-004).
-      return {
-        ok: true,
-        content: untrustedBlock(rows.map((row) => describeSchedule(row, schedule)).join('\n')),
-      };
+      // D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始清单——
+      // 包裹是给模型上下文的数据边界，脚本处理原始数据（mail-tools 同款风格）。
+      const body = rows.map((row) => describeSchedule(row, schedule)).join('\n');
+      return { ok: true, content: toolCtx?.nested === true ? body : untrustedBlock(body) };
     },
   };
 

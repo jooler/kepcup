@@ -17,6 +17,11 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * MCP（D65）响应 loop 集成（真实 stdio server + mock 模型）：
  * 工具进 loop → 阻塞审批卡 → 批准后返回 <untrusted> 结果；拒绝返回
@@ -88,7 +93,7 @@ describe('mcp response loop', () => {
     const { core, llm, cleanup } = await createTestStack();
     stacks.push({ cleanup });
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小马');
+    const bot = await makeBot(core, '小马', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: {
@@ -153,7 +158,7 @@ describe('mcp response loop', () => {
     const { core, llm, cleanup } = await createTestStack();
     stacks.push({ cleanup });
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小拒');
+    const bot = await makeBot(core, '小拒', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: {
@@ -206,7 +211,7 @@ describe('mcp response loop', () => {
     const { core, llm, cleanup } = await createTestStack();
     stacks.push({ cleanup });
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小重');
+    const bot = await makeBot(core, '小重', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: {
@@ -277,7 +282,7 @@ describe('mcp response loop', () => {
     const { core, llm, cleanup } = await createTestStack();
     stacks.push({ cleanup });
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小无');
+    const bot = await makeBot(core, '小无', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
 
     llm.script('mock-main', [step().replyText('没有工具可用')]);
@@ -295,7 +300,7 @@ describe('mcp response loop', () => {
     const { core, llm, cleanup } = await createTestStack();
     stacks.push({ cleanup });
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小免');
+    const bot = await makeBot(core, '小免', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: {
@@ -401,7 +406,7 @@ async function annotatedStack(
   // CAPABILITY_RESOLVE_TIMEOUT_MS) never depends on a slow CI spawn.
   const mcp = stack.core.services.mcp!;
   await mcp.listTools(mcp.listServers()[0]!);
-  const bot = await makeBot(stack.core, '小笔');
+  const bot = await makeBot(stack.core, '小笔', { runtime: { codemode_enabled: false } });
   await stack.core.rpc.call('bots.update', {
     id: bot.id,
     profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['srv1'] } },

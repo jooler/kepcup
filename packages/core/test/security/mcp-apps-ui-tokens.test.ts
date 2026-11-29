@@ -24,6 +24,13 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定的是**直接调用面**下的「令牌零明文」边界（W2 / W4 /
+// BR-P02-003：tool_result 脱敏断言、UI 卡 / 事件扫描照旧在直接调用路径上跑，
+// 断言零改动）——mock 脚本按工具名直调，给 Bot 关掉 codemode 保持直调路径；
+// exposure 映射行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）
+// 测试覆盖。
+
 /**
  * D73 P3 §7.5 security gate (MCP Apps, OAuth-backed catalog connection): everything that crosses the
  * UI boundary — the card message, `apps.ui.open`, the page and CSP header the protocol handler serves,
@@ -115,7 +122,7 @@ describe('MCP Apps UI boundary: no tokens', () => {
     const { core, llm } = stack;
     const services = core.services;
     fake.configure({ idTokenClaims: { sub: 'acct-ui', email: 'ui@example.com' } });
-    const bot = await makeBot(core, '小界面');
+    const bot = await makeBot(core, '小界面', { runtime: { codemode_enabled: false } });
 
     const events: string[] = [];
     for (const name of RPC_EVENT_NAMES) {

@@ -16,6 +16,11 @@ import {
 import { workspacePathFor } from '../../src/infra/paths.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定直接调用面语义（mock 脚本按工具名直调、等 mcp_tool
+// 审批卡）——给 Bot 关掉 codemode 保持直调路径；映射行为由 core 的
+// pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D75 审查 H1：只读任务经 delegate_task 派出的子代理（loop_type='subagent'）
  * 沿 parent_run_id 继承所属任务的只读规则——子代理的 bash 不能写 workspace；
@@ -60,7 +65,7 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
     const stack = await createTestStack();
     stacks.push(stack);
     const { core, llm } = stack;
-    const bot = await makeBot(core, '小艾');
+    const bot = await makeBot(core, '小艾', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
 
     llm.script('mock-main', [
@@ -107,7 +112,7 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
     const stack = await createTestStack();
     stacks.push(stack);
     const { core, llm } = stack;
-    const bot = await makeBot(core, '小艾');
+    const bot = await makeBot(core, '小艾', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
 
     const held = step().expect(isSubRequest('SUB-RW')).hold().replyText('子代理完成');
@@ -206,7 +211,7 @@ describe('read-only MCP tools on the subagent surface (W5)', () => {
         },
       ],
     });
-    const bot = await makeBot(core, '小艾');
+    const bot = await makeBot(core, '小艾', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['srv1'] } },

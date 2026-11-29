@@ -20,6 +20,11 @@ import { createMemoryKeystore } from '../../src/index.js';
 import { customConnectionId } from '../../src/apps/connection-store.js';
 import { resolveMcpToolEntries } from '../../src/mcp/tools.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P1 工具定义锁定端到端（真实 stdio MCP server + 真实 core + mock 模型）：
  * - rug pull：已批准的工具定义变化 → 从 Bot 的工具面消失、连接 tools_changed + 事件 →
@@ -109,7 +114,7 @@ async function start(options: Parameters<typeof createTestStack>[0] = {}) {
 }
 
 async function selectServer(stack: TestStack, serverIds: string[]) {
-  const bot = await makeBot(stack.core, '小笔');
+  const bot = await makeBot(stack.core, '小笔', { runtime: { codemode_enabled: false } });
   await stack.core.rpc.call('bots.update', {
     id: bot.id,
     profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: serverIds } },

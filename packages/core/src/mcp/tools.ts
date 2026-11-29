@@ -1,6 +1,12 @@
 import { Type } from 'typebox';
-import { toLlmContent, type CallToolResult, type Tool as McpTool } from '@earendil-works/pi-mcp';
 import {
+  createMcpResultSchema,
+  toLlmContent,
+  type CallToolResult,
+  type Tool as McpTool,
+} from '@earendil-works/pi-mcp';
+import {
+  EXTERNAL_TOOLS_INLINE_MAX,
   TOOL_OUTPUT_MAX_CHARS,
   sanitizeDisplayText,
   SUBAGENT_MCP_READ_TOOLS_MAX,
@@ -9,7 +15,7 @@ import {
   type SetupRequirement,
 } from '@kepcup/shared';
 import { truncateToBudget } from '../agent/tokens.js';
-import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
+import type { PiToolExtras, RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { SecretsService } from '../domain/secrets.js';
 import { mcpToolName, type McpService } from './service.js';
@@ -31,6 +37,16 @@ import { untrustedBlock } from '../infra/data-boundary.js';
  * W5：两种工具面——任务（全部已启用的工具）与只读工具面（只读子代理：
  * 只放风险 read 且有效审批 auto 的工具，最多 SUBAGENT_MCP_READ_TOOLS_MAX 个；D91 起
  * 对话轮不再内联外部工具，改走 `capability_search` / `capability_call`）。`enabled:false` 的工具两边都不注册。调用时网关重新解析风险与策略。
+ *
+ * D145 M3（Phase C，todo §6 C.1/C.2）：包装定义携带 Pi 生态化字段（`pi`）——
+ * `namespace` 按 server / 应用分组、`annotations` 透传 MCP 官方语义、
+ * `outputSchema` 恒声明（CallToolResult 形，codemode 脚本经 `structuredContent`
+ * 拿完整结果）、`exposure` 按任务面映射（{@link McpExposureOptions}）：缺省
+ * codemode（脚本可达、不占声明预算），用户逐工具显式策略（勾选面）→ direct，
+ * 大型 server → deferred（tool_search 按需声明；仅 codemode 开启——P3-2）。
+ * 业务语义（风险档 / 审批 / 污点 / W4 / 脱敏）全部留在 execute 内不动。工具名
+ * `mcp_{serverId}_{tool}` / `app_{slug}_{tool}` 不改（工具锁定、审批去重、
+ * 台账、run_steps 以现名为键）。
  */
 
 /**
@@ -255,6 +271,50 @@ export function selectReadOnlyMcpEntries(
   return { entries: selected, omitted: entries.length - selected.length };
 }
 
+/**
+ * D145 M3（Phase C，O4 拍板）：单个 server 的已启用（本 run 过滤后）工具数超过
+ * 该阈值时，未被用户显式勾选的工具 exposure 落 `deferred`（交给 tool_search 按
+ * 需声明）。**仅 codemode 激活时生效**（P3-2 审查裁决）：deferred 的存在意义是
+ * 任务面脚本预算节省——codemode 关闭时没有脚本可达兜底，落 `direct`（与 M2
+ * 行为一致）。
+ *
+ * 阈值依据：任务面外部工具的声明预算是 `EXTERNAL_TOOLS_INLINE_MAX`（40，shared
+ * constants，D91 的「超预算不再逐个内联」判定）；一个 server 独占预算的一半
+ * （>20 个）即视为大型 server——它在 direct 面上恒占据声明预算的过半，交给
+ * tool_search 后模型仍可按需加载直调（deferred ≠ 不可达），预算压力归零。
+ */
+export const MCP_DEFERRED_TOOLS_SERVER_THRESHOLD = EXTERNAL_TOOLS_INLINE_MAX / 2;
+
+/** exposure 映射输入（C.2）：任务面才传；缺省（子代理只读面 / 懒解析包装）不映射，全部 direct。 */
+export interface McpExposureOptions {
+  /**
+   * 本 run 的 codemode 是否激活（内置引擎任务 run + Bot 开关开，与
+   * RunSpec.codemode 同源）。true = 缺省 `codemode`（脚本可达、不占声明预算）；
+   * false = 缺省 `direct`（Bot 关闭 codemode 时任务面与 M2 行为一致）。
+   */
+  codemodeActive: boolean;
+}
+
+/**
+ * O4 映射（单工具）：用户逐工具显式策略（勾选面，`approvalSource === 'policy'`
+ * ——自定义 MCP 的 `toolPolicies[name]` 与应用连接的工具锁定用户策略都汇到这）
+ * → `direct`（声明给模型直调）；codemode 激活且所属 server 工具数超阈值 →
+ * `deferred`（非 direct / model-only，codemode 脚本仍可达，tool_search 可按需
+ * 加载声明；P3-2：codemode 关闭时大型 server 也落 direct——deferred 只在有
+ * 脚本可达兜底时才有意义）；其余按 codemode 是否激活落 `codemode` / `direct`。
+ */
+function mcpToolExposure(input: {
+  decision: McpToolDecision;
+  serverToolCount: number;
+  codemodeActive: boolean;
+}): NonNullable<PiToolExtras['exposure']> {
+  if (input.decision.approvalSource === 'policy') return 'direct';
+  if (input.codemodeActive && input.serverToolCount > MCP_DEFERRED_TOOLS_SERVER_THRESHOLD) {
+    return 'deferred';
+  }
+  return input.codemodeActive ? 'codemode' : 'direct';
+}
+
 /** 为某个 run 身份包装已解析的工具。 */
 export function wrapMcpToolEntries(input: {
   identity: RunIdentity;
@@ -265,8 +325,15 @@ export function wrapMcpToolEntries(input: {
   onSetupRequired?: McpSetupRequiredHandler | undefined;
   /** D73 P3：MCP Apps 卡片出口（缺省 = 不出卡）。 */
   ui?: McpToolUiSink | undefined;
+  /** D145 M3（C.2）：exposure 映射（任务面传；缺省 = 不映射，全部 direct）。 */
+  exposure?: McpExposureOptions | undefined;
 }): ToolDefinition[] {
   const { identity, entries, mcp, gateway, secrets, onSetupRequired, ui } = input;
+  // server 已启用（过滤后）工具数：exposure 的 deferred 阈值按它判。
+  const serverToolCounts = new Map<string, number>();
+  for (const entry of entries) {
+    serverToolCounts.set(entry.server.id, (serverToolCounts.get(entry.server.id) ?? 0) + 1);
+  }
   return entries.map((entry) =>
     wrapMcpTool({
       identity,
@@ -280,6 +347,14 @@ export function wrapMcpToolEntries(input: {
       secrets,
       onSetupRequired,
       ui,
+      ...(input.exposure !== undefined
+        ? {
+            exposure: {
+              ...input.exposure,
+              serverToolCount: serverToolCounts.get(entry.server.id) ?? 0,
+            },
+          }
+        : {}),
     }),
   );
 }
@@ -311,6 +386,57 @@ export async function buildMcpTools(input: {
   return { tools: wrapMcpToolEntries({ ...input, entries }), unavailable, locked };
 }
 
+/** MCP 工具 annotations 里的四个 boolean 提示（pi 的 ToolAnnotations 语义，原样透传）。 */
+const MCP_ANNOTATION_HINTS = [
+  'readOnlyHint',
+  'destructiveHint',
+  'idempotentHint',
+  'openWorldHint',
+] as const;
+
+/** namespace / annotations / exposure（D145 M3 C.1/C.2）在 wrap 时一次算好。 */
+interface McpToolExposureInput extends McpExposureOptions {
+  serverToolCount: number;
+}
+
+/**
+ * Pi 工具定义扩展字段（`ToolDefinition.pi`）的 namespace / annotations /
+ * outputSchema 部分：kepcup-mcp 扩展的 registerTool 按它透传。`namespace` 按
+ * server / 应用分组（description 取 server 说明——自定义 MCP 用用户填的用途
+ * 说明，应用连接用应用名 + 账号；developer 分级照旧清洗）；`annotations` 只
+ * 透传四个 boolean 提示（MCP 官方语义，与 pi 官方 MCP 扩展同口径）；`outputSchema`
+ * 恒声明为 CallToolResult 形（pi-mcp createMcpResultSchema，codemode 脚本经
+ * structuredContent 拿完整结果）。exposure 由 wrapMcpTool 按构建时决定另算。
+ */
+function mcpPiExtrasOf(input: {
+  server: McpServer;
+  tool: McpTool;
+  app?: AppToolContext | undefined;
+}): Pick<PiToolExtras, 'namespace' | 'annotations' | 'outputSchema'> {
+  const { server, tool, app } = input;
+  // namespace description：server / 应用说明是第三方或用户可编辑文本，developer
+  // 分级（未审核来源）照旧清洗（与工具说明同一 sanitize 口径）。
+  const developerTier = app?.tier === 'developer' || server.tier === 'developer';
+  const rawDescription = app
+    ? `${app.appName}（账号 ${app.accountLabel}）`
+    : (server.description ?? server.name);
+  const description = developerTier ? sanitizeDisplayText(rawDescription, 600) : rawDescription;
+  const namespace: PiToolExtras['namespace'] = app
+    ? { name: `app_${app.connectorSlug}`, aliases: [app.connectorSlug, app.appName], description }
+    : { name: `mcp_${server.id}`, aliases: [server.id, server.name], description };
+  const annotations: PiToolExtras['annotations'] = {};
+  for (const hint of MCP_ANNOTATION_HINTS) {
+    const value = tool.annotations?.[hint];
+    if (typeof value === 'boolean') annotations[hint] = value;
+  }
+  const hasAnnotations = Object.keys(annotations).length > 0;
+  return {
+    namespace,
+    ...(hasAnnotations ? { annotations } : {}),
+    outputSchema: createMcpResultSchema(tool.outputSchema),
+  };
+}
+
 function wrapMcpTool(input: {
   identity: RunIdentity;
   server: McpServer;
@@ -323,6 +449,7 @@ function wrapMcpTool(input: {
   secrets: SecretsService;
   onSetupRequired?: McpSetupRequiredHandler | undefined;
   ui?: McpToolUiSink | undefined;
+  exposure?: McpToolExposureInput | undefined;
 }): ToolDefinition {
   const {
     identity,
@@ -336,6 +463,7 @@ function wrapMcpTool(input: {
     secrets,
     onSetupRequired,
     ui,
+    exposure,
   } = input;
   const riskLabel =
     decision.risk === 'read' ? '只读' : decision.risk === 'write' ? '写入' : '可能有破坏性';
@@ -344,10 +472,24 @@ function wrapMcpTool(input: {
   const unreviewed = app?.tier === 'developer';
   const rawDescription = tool.description ?? tool.title ?? tool.name;
   const toolDescription = unreviewed ? sanitizeDisplayText(rawDescription, 600) : rawDescription;
+  const pi: PiToolExtras = {
+    ...mcpPiExtrasOf({ server, tool, app }),
+    // exposure 的判定用构建时的完整决定（勾选面 approvalSource）——在 extras 之上覆写。
+    ...(exposure !== undefined
+      ? {
+          exposure: mcpToolExposure({
+            decision,
+            serverToolCount: exposure.serverToolCount,
+            codemodeActive: exposure.codemodeActive,
+          }),
+        }
+      : {}),
+  };
   return {
     name,
     // W2: the effect ledger classifies by this risk (and the live one).
     mcp: { serverId: server.id, toolName: tool.name, risk: decision.risk },
+    pi,
     description:
       (app !== undefined
         ? `应用工具（来自「${app.appName}」，账号 ${app.accountLabel}，${riskLabel}）：`
@@ -445,6 +587,12 @@ function wrapMcpTool(input: {
       const nested = ctx?.nested === true;
       const truncated = truncateToBudget(redacted, TOOL_OUTPUT_MAX_CHARS);
       const suffix = truncated.truncated ? '\n[输出已截断]' : '';
+      // D145 M3（C.1）：codemode 脚本经 outputSchema / structuredContent 拿完整
+      // CallToolResult（去 `_meta`，与 pi 官方 MCP 扩展同口径）。secrets 脱敏
+      // 照旧——序列化前递归遍历、逐字符串叶子替换（P1：转义形态的 secret 在
+      // 叶子原文里，先于 JSON 转义被替换；结构恒不破坏）。模型可见面不受影响
+      // （pi 只把 content 块发给模型）。
+      const structuredContent = mcpScriptResultOf(result, (text) => secrets.redact(text));
       // W4 回执：结构化结果（或纯 JSON 文本）里现成的链接 / id，只进台账
       // （记录器再做敏感值擦除与 secrets 脱敏），审批卡据此显示「已完成」的回执。
       const receipt = result.isError === true ? null : mcpReceiptOf(result, textParts);
@@ -454,11 +602,40 @@ function wrapMcpTool(input: {
           ? redacted
           : untrustedBlock(`${truncated.text || '（无输出）'}${suffix}`),
         ...(images.length > 0 ? { images } : {}),
+        ...(structuredContent !== undefined ? { structuredContent } : {}),
         ...(result.isError === true ? { errorCode: 'MCP_CALL_FAILED' } : {}),
         ...(receipt !== null ? { effect: { receipt } } : {}),
       };
     },
   };
+}
+
+/**
+ * MCP 结果 → codemode 脚本的 structuredContent：`CallToolResult` 去 `_meta` 后整包。
+ * 脱敏（P1 审查修正）在**序列化之前**递归遍历、逐字符串叶子 `redact`——含引号 /
+ * 换行 / JSON envelope 形态的 secret 在叶子原文里完整出现，先于任何 JSON 转义
+ * 被替换（旧实现 `redact(JSON.stringify(...))` 会被转义形态绕过并静默泄漏）；结构
+ * 恒不破坏，无解析失败分支。undefined 字段省略、数组 undefined 补 null（与
+ * `JSON.stringify` 同口径，pi 的 `structuredContent` 要求是 JsonValue）。
+ */
+function redactDeep(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : redactDeep(item, redact)));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item === undefined) continue;
+    out[key] = redactDeep(item, redact);
+  }
+  return out;
+}
+
+function mcpScriptResultOf(result: CallToolResult, redact: (text: string) => string): unknown {
+  const { _meta: _ignored, ...scriptResult } = result as CallToolResult & { _meta?: unknown };
+  void _ignored;
+  return redactDeep(scriptResult, redact);
 }
 
 /** Receipt keys looked up at the top level of the result object (W4). */

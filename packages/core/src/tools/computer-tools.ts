@@ -161,14 +161,20 @@ function actionPrefix(label: string, result: ComputerActionResult): string {
   return `${label}已通过${channel}执行。`;
 }
 
-/** 快照渲染：树文本 + 截屏（截屏进 images，模型无图像能力时由引擎丢弃并降级）。 */
+/** 快照渲染：树文本 + 截屏（截屏进 images，模型无图像能力时由引擎丢弃并降级）。
+ * D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始树文本——不截断、
+ * 不包裹（browser snapshotResult 同款；`<untrusted>` 包裹与截断都是给模型上下文
+ * 的整形，脚本处理原始数据）；脱敏（mask）照旧。 */
 function renderSnapshot(
   prefix: string,
   result: ComputerSnapshotResult,
-  options: { mask?: string | null } = {},
+  options: { mask?: string | null; nested?: boolean } = {},
 ): ToolResult {
   const treeText = options.mask ? result.snapshot.treeText.split(options.mask).join(SENSITIVE_MASK) : result.snapshot.treeText;
-  const truncated = truncateToBudget(treeText, TOOL_OUTPUT_MAX_CHARS);
+  const nested = options.nested === true;
+  const truncated = nested
+    ? { text: treeText, truncated: false }
+    : truncateToBudget(treeText, TOOL_OUTPUT_MAX_CHARS);
   const diff = result.snapshot.treeDiff;
   const diffNote = diff
     ? `\n[相对基线 ${diff.baseSnapshotId.slice(0, 8)} 的增量：${diff.changed} 变更 / ${diff.added} 新增 / ${diff.removed} 移除]`
@@ -181,7 +187,7 @@ function renderSnapshot(
       : result.screenshotStatus.state === 'failed'
         ? `\n[截屏失败：${result.screenshotStatus.message}]`
         : '';
-  const content = `${prefix}\n${untrustedBlock(truncated.text)}${diffNote}${trunc}${shotNote}`;
+  const content = `${prefix}\n${nested ? truncated.text : untrustedBlock(truncated.text)}${diffNote}${trunc}${shotNote}`;
   return {
     ok: true,
     content,
@@ -246,7 +252,7 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
   async function invoke<M extends ComputerInvokeMethod>(
     method: M,
     params: Record<string, unknown>,
-    ctx: { signal: AbortSignal },
+    ctx: { signal: AbortSignal; nested?: boolean },
     options: { approval?: { action: string; app: string }; label?: string } = {},
   ): Promise<ToolResult> {
     if (options.approval !== undefined) {
@@ -256,11 +262,17 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     try {
       const result = (await computer.invoke(method, params)) as ComputerSnapshotResult;
       if (method === 'getAppState' || method === 'listApps' || method === 'listWindows' || method === 'capabilities') {
-        return renderSnapshot(options.label ?? '已读取应用状态', result);
+        // P3-6：嵌套调用放行原始树文本（包裹是给模型上下文的数据边界）。
+        return renderSnapshot(options.label ?? '已读取应用状态', result, { nested: ctx.nested === true });
       }
       const actionResult = result as ComputerActionResult;
       const outcome = actionOutcome(actionResult);
-      return { ...renderSnapshot(actionPrefix(options.label ?? '动作', actionResult), actionResult), outcome };
+      return {
+        ...renderSnapshot(actionPrefix(options.label ?? '动作', actionResult), actionResult, {
+          nested: ctx.nested === true,
+        }),
+        outcome,
+      };
     } catch (error) {
       if (error instanceof AppError && MAYBE_SENT_CODES.has(error.code)) {
         return {
@@ -283,6 +295,14 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       try {
         const result = await computer.invoke('listApps', {});
         const lines = result.apps.map((app) => `- ${app.name}${app.bundleId !== null ? ` (${app.bundleId})` : ''}`);
+        // P3-6：嵌套调用（codemode 脚本）放行原始列表——不截断、不包裹（快照
+        // 同款；应用名来自本机系统，脱敏无涉）。
+        if (ctx?.nested === true) {
+          return {
+            ok: true,
+            content: `正在运行的应用（${result.apps.length}）：\n${lines.join('\n')}`,
+          };
+        }
         const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
         return {
           ok: true,
@@ -349,7 +369,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
         const prefix =
           `"${result.snapshot.window.title}"（${result.snapshot.elementCount} 个元素` +
           `${result.snapshot.focusedElementId !== null ? `，焦点 ${result.snapshot.focusedElementId}` : ''}）`;
-        return renderSnapshot(prefix, result);
+        // P2-1（审查修正）：直调 renderSnapshot 同样接嵌套放行（与 invoke 包装口径一致）。
+        return renderSnapshot(prefix, result, { nested: ctx?.nested === true });
       } catch (error) {
         return asToolFailure(error);
       }

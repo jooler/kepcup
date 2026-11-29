@@ -24,6 +24,11 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P2 §6.2 污点外发控制（design 29 §8.3），假服务 + 真 core：
  *
@@ -196,8 +201,8 @@ describe('§6.2 污点外发控制', () => {
     const env = await start();
     const { core, llm } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
-    const other = await makeBot(core, '旁观');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
+    const other = await makeBot(core, '旁观', { runtime: { codemode_enabled: false } });
     const connectionId = await connectApp(env, bot.id);
     // The write tool would run without a card (policy auto): only the taint can stop it.
     await env.call('apps.connections.setToolPolicy', {
@@ -428,7 +433,7 @@ describe('§6.2 污点外发控制', () => {
   it('「本对话内一直允许」arms a conversation-wide allowance; a fresh read of app data re-cards', async () => {
     const env = await start();
     const { core, llm } = env;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     await connectApp(env, bot.id);
     const conv = await openDirect(core, bot.id);
     const seen = new Set<string>();
@@ -485,7 +490,7 @@ describe('§6.2 污点外发控制', () => {
   it('identical tainted browser clicks in one task chain are plain per-call cards (no dedupe flag), and unattended still auto-approves them', async () => {
     const env = await start();
     const { core, llm } = env;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     await connectApp(env, bot.id);
     const conv = await openDirect(core, bot.id);
     const seen = new Set<string>();
@@ -549,8 +554,8 @@ describe('§6.2 污点外发控制', () => {
     const env = await start();
     const { core, llm } = env;
     const services = core.services;
-    const a = await makeBot(core, '小甲');
-    const b = await makeBot(core, '小乙');
+    const a = await makeBot(core, '小甲', { runtime: { codemode_enabled: false } });
+    const b = await makeBot(core, '小乙', { runtime: { codemode_enabled: false } });
     await connectApp(env, a.id);
     const aConv = (await openDirect(core, a.id)).id;
     const seen = new Set<string>();

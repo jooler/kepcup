@@ -30,6 +30,11 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P1 gate (todo/connected-apps.md §5.11), automated part — fakes only, real core:
  *
@@ -283,7 +288,7 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     const env = await start();
     const { core, llm, fake } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const { connectionId } = await connectApp(env, { grantBotId: bot.id });
     const conv = await openDirect(core, bot.id);
     const seen = new Set<string>();
@@ -365,7 +370,7 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     expect(audit.every((a) => a.detail['accountLabel'] === ACCOUNT.email)).toBe(true);
 
     // The conversation grant covers this conversation only: the same write in another one asks.
-    const other = await makeBot(core, '旁观');
+    const other = await makeBot(core, '旁观', { runtime: { codemode_enabled: false } });
     const group = await makeProject(core, '群', [bot.id, other.id]);
     llm.script('mock-main', [
       ...viaTask({
@@ -487,7 +492,7 @@ describe('§5.11 tool lock', () => {
     const env = await start();
     const { core, fake } = env;
     const services = core.services;
-    const bot = await makeBot(core, '小应');
+    const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
     const { connectionId } = await connectApp(env, { grantBotId: bot.id });
     const conv = await openDirect(core, bot.id);
 
@@ -601,7 +606,7 @@ describe('§5.11 tool lock', () => {
       autoApprove: false,
     };
     await env.call('settings.update', { mcpServers: [server] });
-    const bot = await makeBot(core, '小开');
+    const bot = await makeBot(core, '小开', { runtime: { codemode_enabled: false } });
     await env.call('bots.update', {
       id: bot.id,
       profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['open'] } },

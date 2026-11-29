@@ -46,6 +46,7 @@ HTTP / SSE server 的 `auth` 字段（缺省按同级 `headers` 推断：有 `he
 - 参数：MCP 的 JSON Schema 经 TypeBox `Type.Unsafe` 承接。
 - 结果：`toLlmContent` 转文本/图片块；文本包 `<untrusted>`、按 `TOOL_OUTPUT_MAX_CHARS` 截断、经 `secrets.redact`；图片块走 `ToolResult.images`（与浏览器截图同判定）。
 - 工具面控制：Bot 级启用子集 + 每服务器工具数上限；上游 deferred tool loading 后续再评估。
+- **D145 M3 修订（exposure 生态化）**：包装工具以 Pi 工具定义经 kepcup-mcp 扩展注册——`namespace` 按 server / 应用分组（`mcp_{serverId}` / `app_{slug}`，description 取 server 说明，`developer` 分级照旧清洗）、`annotations` 透传 MCP 官方语义的四个 boolean 提示、`outputSchema` 恒声明为 CallToolResult 形（codemode 脚本嵌套调用取 `structuredContent` 整包：secrets 已脱敏、去 `_meta`；模型可见面不变）。任务面 exposure 三档（O4 拍板）：缺省 `codemode`（脚本可达、不占声明预算）、用户逐工具显式策略 → `direct`、所属 server 已启用（本 run 过滤后）工具数 > 20 → `deferred`（tool_search 按需声明；仅 codemode 开启——关闭时大型 server 也落 direct）；子代理只读面与懒解析包装不映射（direct）；工具名不改。映射与 tool_search 激活的现行实现见 `docs/dev/04-agent-runtime.md`「exposure 映射」。
 
 ### 审批与安全
 

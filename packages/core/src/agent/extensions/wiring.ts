@@ -43,13 +43,18 @@ export interface KepcupRunWiring {
   readonly executedResults: Map<string, ToolResult>;
 
   /**
-   * D145 M2（Phase B）：在途的嵌套调用 id（codemode 脚本经 ctx.executeTool 发起，
-   * pi 事件带 parentToolCallId）。run-guard 在 tool_call（执行前）登记、tool_result
-   * 注销；kepcup-tools 的 execute 以此判定本调用是嵌套调用，从而不截断 / 不 spill
-   * 并给 ctx.nested 置位（结果进脚本不进上下文，todo §5.1 第 4 条）。钩子先于
-   * 工具本体运行（pi prepareToolCall → execute），并发嵌套调用各自先登记再执行。
+   * D145 M2（Phase B）：在途的嵌套调用（codemode 脚本经 ctx.executeTool 发起，
+   * pi 事件带 parentToolCallId）。run-guard 在 tool_call（执行前）登记、
+   * tool_result 注销；kepcup-tools 的 execute 以此判定本调用是嵌套调用，从而
+   * 不截断 / 不 spill 并给 ctx.nested 置位（结果进脚本不进上下文，todo §5.1
+   * 第 4 条）。钩子先于工具本体运行（pi prepareToolCall → execute），并发嵌套
+   * 调用各自先登记再执行。
+   *
+   * D145 M3（P3-5 加固）：parent→children 双结构——`ids` 供 O(1) 查询（execute
+   * 的豁免判定），父调用（codemode）收尾时整组清理其全部子登记，fire-and-forget
+   * 嵌套在父结果后不再留下陈旧条目（同 id 顶层调用拿不到豁免）。
    */
-  readonly nestedToolCalls: { current: Set<string> };
+  readonly nestedToolCalls: NestedToolCalls;
 
   /**
    * P2-2：最近的 provider 响应声明「不应重试」（x-should-retry: false，经
@@ -81,3 +86,52 @@ export interface KepcupRunWiring {
 
 /** 给 compaction.transform 的消息形态（pi-ai Message；custom 等不出现）。 */
 export type CompactionMessages = PiAgentMessage[];
+
+/**
+ * D145 M3（P3-5 加固）的嵌套调用登记：parent→children 双结构——`ids` flat 集
+ * 供 O(1) 查询（kepcup-tools execute 的豁免判定），children map 供父调用
+ * （codemode）收尾时整组清理其全部子登记。fire-and-forget 的嵌套调用在父结果
+ * 后不再留下陈旧条目：同 id 的顶层调用拿不到嵌套豁免（不截断 / 不 spill /
+ * ctx.nested 的放行只属于真正经 ctx.executeTool 发起的调用）。
+ */
+export interface NestedToolCalls {
+  /** flat 集：当前在途的嵌套调用 id（O(1) 查询）。 */
+  readonly ids: ReadonlySet<string>;
+  /** 登记（tool_call 钩子，parentToolCallId 归组）。重复登记同 id 以首次为准。 */
+  register(toolCallId: string, parentToolCallId: string): void;
+  /** 注销单条（tool_result 钩子 / execute finally）。 */
+  release(toolCallId: string): void;
+  /** 父调用收尾：整组清理该父下仍登记的子调用（含父 id 自身防御性移除）。 */
+  releaseGroup(parentToolCallId: string): void;
+}
+
+export function createNestedToolCalls(): NestedToolCalls {
+  const ids = new Set<string>();
+  const childrenOf = new Map<string, Set<string>>();
+  return {
+    ids,
+    register(toolCallId, parentToolCallId) {
+      if (ids.has(toolCallId)) return;
+      ids.add(toolCallId);
+      let children = childrenOf.get(parentToolCallId);
+      if (children === undefined) {
+        children = new Set<string>();
+        childrenOf.set(parentToolCallId, children);
+      }
+      children.add(toolCallId);
+    },
+    release(toolCallId) {
+      ids.delete(toolCallId);
+      // childrenOf 的条目由 releaseGroup 统一回收（单条注销不扫父组——
+      // 那需要 id → parent 的反向索引，收益不值）。
+    },
+    releaseGroup(parentToolCallId) {
+      const children = childrenOf.get(parentToolCallId);
+      if (children !== undefined) {
+        for (const child of children) ids.delete(child);
+        childrenOf.delete(parentToolCallId);
+      }
+      ids.delete(parentToolCallId);
+    },
+  };
+}

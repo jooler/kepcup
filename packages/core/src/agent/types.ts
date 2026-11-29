@@ -313,6 +313,13 @@ export interface ToolResult {
    * 脱敏、截断）。
    */
   effect?: ToolEffectReport;
+  /**
+   * D145 M3（Phase C）：结构化结果（MCP `CallToolResult` 去 `_meta`，secrets 已
+   * 脱敏）。不给模型（pi 只把 `content` 发给模型）；声明了 `pi.outputSchema` 的
+   * 工具（MCP 工具恒声明）在 codemode 脚本里作为嵌套调用取值返回（pi
+   * toScriptValue：outputSchema + structuredContent → 脚本拿结构化值）。
+   */
+  structuredContent?: unknown;
 }
 
 export type ToolOutcome = 'not_started' | 'completed' | 'uncertain';
@@ -333,6 +340,39 @@ export interface McpToolOrigin {
   risk: McpToolRisk;
 }
 
+/**
+ * Pi 工具定义的生态化扩展字段（D145 M3 Phase C，todo §6 C.1/C.2）：kepcup
+ * 内联扩展（kepcup-mcp / kepcup-tools）的 `registerTool` 按它透传——
+ *
+ * - `namespace`：MCP 工具按 server / 应用分组（codemode 的 `describeNamespace`
+ *   / `searchTools({ namespace })` 与 tool_search 的 BM25 排序都能看到它）；
+ * - `annotations`：MCP 官方语义的四个 boolean 提示（readOnly / destructive /
+ *   idempotent / openWorld），权限面可读（D65 透传）；
+ * - `outputSchema`：声明后 codemode 脚本经 `structuredContent`（见 ToolResult）
+ *   拿到结构化结果，而不是文本内容（pi execute.js toScriptValue 语义）；
+ * - `exposure`：五档暴露（本面只出 direct / codemode / deferred 三档，见
+ *   mcp/tools.ts 的映射）——direct 声明给模型，codemode 只被脚本可达，
+ *   deferred 额外交给 tool_search 按需声明。
+ *
+ * 业务工具（非 MCP）不携带本字段，exposure 由 MODEL_ONLY_TOOLS / 缺省 direct 决定。
+ */
+export interface PiToolExtras {
+  namespace?: {
+    name: string;
+    aliases?: readonly string[];
+    description?: string;
+    instructions?: string;
+  };
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
+  outputSchema?: unknown;
+  exposure?: 'direct' | 'model-only' | 'codemode' | 'deferred' | 'hidden';
+}
+
 export interface ToolDefinition<P = unknown> {
   name: string;
   description: string;
@@ -346,6 +386,8 @@ export interface ToolDefinition<P = unknown> {
    * （静态 `mcp` 不适用——同一个工具对象会调到风险各异的目标）。
    */
   mcpOf?(params: P): McpToolOrigin | undefined;
+  /** D145 M3（Phase C）：Pi registerTool 透传字段（MCP / 应用包装工具携带）。 */
+  pi?: PiToolExtras;
 }
 
 export interface RunHandle {

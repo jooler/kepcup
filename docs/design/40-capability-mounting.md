@@ -107,6 +107,8 @@ interface CapabilityEntry {
 - 懒解析结果在 run 内缓存（`McpService` 自身还有跨 run 的工具列表缓存）；对话轮的解析不计入重连预算（`countFailures: false`，沿用 W5 的考虑）。
 - 工具名规则不变：目录连接 `app_{slug}_{tool}`，自定义 MCP `mcp_{serverId}_{tool}`；与内置工具撞名的照旧丢弃（`dropBuiltinNameConflicts`）。
 
+> **D145 M3 修订（O8 收敛评估结论，2026-11-29）**：评估「两件套能否由 Pi 的 `deferred` exposure + `tool_search` 承接」——**结论：保留两件套，不收敛**。差距：① pi 在连接完成后才注册工具（`dist/extensions/mcp/index.js`）、`tool_search` 只搜已注册工具（`dist/extensions/tool-search/tool.d.ts`），要复刻「对话轮不连服务器、首次搜索才懒解析」只能在 `reachesTools` / `tool_call` 钩子里重建整套懒解析；② 无失败冷却与「暂时不可达 + 原因」报告（探针：`pi-mcp-exposure.test.ts` C.4 probe——`tool_search` 对未接入 server 只回「No matching tools found」）；③ `authRequired`（reason + connection_id）→ `app_request_connection` 重连卡链路无对应概念；④ deferred 一旦加载即进声明面直调，绕过「先查后调」与网关执行期 `RUN_READ_ONLY` 双闸。任务面声明预算问题由 D145 M3 的 exposure 映射另行承接（缺省 `codemode` / 大型 server `deferred`，见 `docs/dev/04-agent-runtime.md`「exposure 映射」）；本节两件套继续覆盖**未声明能力、对话轮只读快路径与授权状态报告**。dist 证据全文见 `docs/dev/04-agent-runtime.md`「能力按需发现与任务挂载」的收敛评估结论。若 pi 未来提供「先搜索后注册 + 不可达报告」的对等机制再重评。
+
 ## 4 任务声明能力
 
 ### 4.1 `start_task.capabilities`

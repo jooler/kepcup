@@ -1,6 +1,6 @@
 import type { ExtensionAPI, InlineExtension } from '@earendil-works/pi-coding-agent';
 import type { AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
-import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import type { ImageContent, JsonValue, TextContent } from '@earendil-works/pi-ai';
 import { estimateTokens } from '../tokens.js';
 import { executeToolSafely, toolResultBlocks, type ToolResultBlock } from '../tool-execution.js';
 import { buildUpdatePlanTool } from '../../tools/plan-tools.js';
@@ -81,6 +81,13 @@ type PiToolResult = {
   terminate?: boolean;
   /** 仅嵌套失败置位（P2-3）：脚本侧 toScriptValue 对 isError 结果 reject。 */
   isError?: boolean;
+  /**
+   * D145 M3（C.1）：声明了 `outputSchema` 的工具（MCP 包装工具恒声明）在
+   * codemode 脚本里的嵌套调用取值 = structuredContent（pi toScriptValue）。
+   * 不发给模型（pi 只发 content 块）。MCP 结果经 mcp/tools.ts 的 JSON 往返
+   * 已是纯 JSON（pi 要求 JsonValue）。
+   */
+  structuredContent?: JsonValue;
 };
 
 function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: KepcupRunWiring): void {
@@ -89,7 +96,21 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
     label: tool.name,
     description: tool.description,
     parameters: tool.parameters as never,
-    exposure: MODEL_ONLY_TOOLS.has(tool.name) ? 'model-only' : 'direct',
+    // D145 M3（C.1/C.2）：MCP / 应用包装工具按构建时映射（mcp/tools.ts 的
+    // `pi.exposure`——codemode 缺省 / 勾选 direct / 大型 server deferred）注册；
+    // namespace / annotations / outputSchema 一并透传。业务工具不变。
+    ...(tool.pi !== undefined
+      ? {
+          ...(tool.pi.namespace !== undefined ? { namespace: tool.pi.namespace as never } : {}),
+          ...(tool.pi.annotations !== undefined
+            ? { annotations: tool.pi.annotations as never }
+            : {}),
+          ...(tool.pi.outputSchema !== undefined
+            ? { outputSchema: tool.pi.outputSchema as never }
+            : {}),
+        }
+      : {}),
+    exposure: tool.pi?.exposure ?? (MODEL_ONLY_TOOLS.has(tool.name) ? 'model-only' : 'direct'),
     execute: async (
       toolCallId: string,
       params: unknown,
@@ -101,7 +122,7 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
       // 在 tool_call 钩子登记，先于本 execute）。嵌套结果进脚本不进上下文：
       // 不截断、不 spill（todo §5.1 第 4 条）；<untrusted> 包裹由工具在
       // ctx.nested 分支自行放行（脱敏照旧）。顶层调用照常整形。
-      const nested = wiring.nestedToolCalls.current.has(String(toolCallId));
+      const nested = wiring.nestedToolCalls.ids.has(String(toolCallId));
       const ctx: ToolContext = {
         identity: wiring.spec.identity,
         toolCallId: String(toolCallId),
@@ -133,13 +154,19 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
           // 否则 allSettled 的失败分支看起来像成功。影响面仅脚本可见语义与
           // codemode 的 details 调用状态（嵌套不进转录 / run_steps / LoopGuard）。
           ...(nested && result.ok === false ? { isError: true } : {}),
+          // D145 M3（C.1）：MCP 结果的结构化整包（secrets 已脱敏，JSON 纯净）——
+          // 声明了 outputSchema 的工具，脚本取值走这里（含 isError 结果：pi MCP
+          // 语义是脚本拿到带 isError 标记的结果自己判断）。
+          ...(result.structuredContent !== undefined
+            ? { structuredContent: result.structuredContent as JsonValue }
+            : {}),
           ...(result.terminate ? { terminate: true } : {}),
         };
       } finally {
         // 收尾即注销：tool_result 钩子的注销对已执行的调用是冗余兜底；被 pi
         // 跳过 tool_result 钩子的路径（找不到的工具、blocked 后的 immediate
         // 结果）也不会留下陈旧条目。
-        if (nested) wiring.nestedToolCalls.current.delete(String(toolCallId));
+        if (nested) wiring.nestedToolCalls.release(String(toolCallId));
       }
     },
   });
@@ -205,12 +232,13 @@ export function toolSchemaReserveTokens(wiring: KepcupRunWiring): number {
 }
 
 /**
- * kepcup-mcp 扩展（M1 简化形态，todo §4.2 第 2 条）：MCP / 应用工具按现行
- * mcp/tools.ts 包装的普通工具（`ToolDefinition.mcp` / `mcpOf` 标记）经
- * registerTool 注册——连接仍由 McpService 跨 run 持有，审批 / 污点 / 脱敏留在
- * 包装工具的 execute 内。exposure / namespace / annotations / outputSchema 的
- * 生态化映射留给 M3（§6 C.1 / C.2）；工具名 `mcp_{serverId}_{tool}` /
- * `app_{slug}_{tool}` 不改。
+ * kepcup-mcp 扩展（D145 M3 Phase C 形态，todo §6 C.1/C.2）：MCP / 应用包装工具
+ * （`ToolDefinition.mcp` / `mcpOf` 标记）经 registerTool 注册——连接仍由
+ * McpService 跨 run 持有，审批 / 污点 / 脱敏留在包装工具的 execute 内；
+ * namespace（按 server / 应用分组）/ annotations（MCP 官方语义）/
+ * outputSchema（codemode 拿 structuredContent）/ exposure（codemode 缺省、
+ * 勾选 direct、大型 server deferred）按 mcp/tools.ts 的构建时映射透传；工具名
+ * `mcp_{serverId}_{tool}` / `app_{slug}_{tool}` 不改。
  */
 export function kepcupMcpExtension(wiring: KepcupRunWiring): InlineExtension {
   return {

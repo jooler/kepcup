@@ -101,7 +101,8 @@ export async function startCatalogUiEnv(): Promise<CatalogUiEnv> {
   });
   const { core, llm } = stack;
   fake.configure({ idTokenClaims: { sub: 'acct-ui', email: 'ui@example.com' } });
-  const bot = await makeBot(core, '小界面');
+  // D145 M3（O4）：锁定 D73 直接调用面语义（见各测试文件头注），关掉 codemode。
+  const bot = await makeBot(core, '小界面', { runtime: { codemode_enabled: false } });
   const flows: AppConnectFlowPayload[] = [];
   core.onEvent('apps.connect_flow', (payload) => flows.push(payload));
   const { flowId } = (await core.rpc.call('apps.connect', {

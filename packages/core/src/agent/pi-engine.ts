@@ -44,7 +44,7 @@ import {
 import { kepcupMcpExtension, kepcupToolsExtension } from './extensions/kepcup-tools.js';
 import { runContextExtension } from './extensions/run-context.js';
 import { runGuardExtension } from './extensions/run-guard.js';
-import type { KepcupRunWiring } from './extensions/wiring.js';
+import { createNestedToolCalls, type KepcupRunWiring } from './extensions/wiring.js';
 import type {
   AgentEngine,
   CompletionRequest,
@@ -350,7 +350,9 @@ class RunHandleImpl implements RunHandle {
       currentModel: { current: null },
       acceptsImages: { current: false },
       executedResults: new Map<string, ToolResult>(),
-      nestedToolCalls: { current: new Set<string>() },
+      // D145 M3（P3-5 加固）：flat Set 之外带 parent→children 归组（wiring.ts
+      // createNestedToolCalls），父调用收尾整组清理 fire-and-forget 的子登记。
+      nestedToolCalls: createNestedToolCalls(),
       noRetryHint: { current: false },
       toolSchemas: [],
       emit: (event) => this.emit(event),
@@ -425,10 +427,12 @@ class RunHandleImpl implements RunHandle {
       // 对话轮不注册；后台 loop / 子代理不启用）。Bot 开关关闭或非任务面时
       // 扩展不注册——工具面与 M1 逐字节一致。
       const codemodeActive = spec.codemode === true && spec.identity.loopType === 'task';
-      // tool_search 只在存在 deferred 工具时激活（M2 阶段 MCP exposure 精修未做，
-      // 没有工具声明 deferred——接线留好，M3 的 kepcup-mcp 生态化映射自然接上）。
+      // D145 M3（Phase C）：deferred exposure 由 kepcup-mcp 的注册映射落出
+      // （mcp/tools.ts：大型 server 的未勾选工具 / 任务面 codemode 缺省的另一档）。
+      // tool_search 只在存在 deferred 工具时激活——与 codemode 是否开启解耦
+      // （codemode 关闭的大型 server 任务面也要 tool_search 才能按需声明）。
       const hasDeferredTools = spec.tools.some(
-        (tool) => (tool as { exposure?: unknown }).exposure === 'deferred',
+        (tool) => (tool as { pi?: { exposure?: unknown } }).pi?.exposure === 'deferred',
       );
       const extensions: InlineExtension[] = [
         kepcupToolsExtension(this.#wiring),
@@ -436,7 +440,7 @@ class RunHandleImpl implements RunHandle {
         runGuardExtension(this.#wiring),
         runContextExtension(this.#wiring),
         ...(codemodeActive ? [createCodemodeExtension({ mode: 'on', models: false })] : []),
-        ...(codemodeActive && hasDeferredTools ? [createToolSearchExtension()] : []),
+        ...(hasDeferredTools ? [createToolSearchExtension()] : []),
       ];
       const loader = new DefaultResourceLoader({
         cwd,
@@ -461,12 +465,18 @@ class RunHandleImpl implements RunHandle {
         // kepcup 工具面只有 kepcup 注册的工具（kepcup 与 pi 内建同名时以
         // kepcup 为准——注册表后注册者覆盖）。
         noTools: 'builtin',
-        // D145 M2：codemode（与将来的 tool_search）在扩展里以 defaultActive:false
-        // 注册（pi 的非激活机制），经 `tools` 修饰符（`+name`）显式激活——
+        // D145 M2：codemode（与 tool_search）在扩展里以 defaultActive:false 注册
+        //（pi 的非激活机制），经 `tools` 修饰符（`+name`）显式激活——
         // `noTools: 'builtin'` 下 `defaultTools` 设置被旁路（sdk.js:155），激活
-        // 只能走这里。不传 = 不激活（扩展工具不入声明面）。
-        ...(codemodeActive
-          ? { tools: hasDeferredTools ? ['+codemode', '+tool_search'] : ['+codemode'] }
+        // 只能走这里。不传 = 不激活（扩展工具不入声明面）。tool_search 跟随
+        // deferred 工具的存在（C.2），不要求 codemode 开启。
+        ...(codemodeActive || hasDeferredTools
+          ? {
+              tools: [
+                ...(codemodeActive ? ['+codemode'] : []),
+                ...(hasDeferredTools ? ['+tool_search'] : []),
+              ],
+            }
           : {}),
       });
       // mode 缺省 'print' → ctx.hasUI = false：pi 内建扩展不弹 TUI 对话框。

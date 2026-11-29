@@ -166,6 +166,26 @@ describe('computer tools (tool layer on a fake host)', () => {
     expect(host.calls[1]?.params).toMatchObject({ noScreenshot: true });
   });
 
+  test('nested call (P2-1): computer_get_app_state passes the raw tree text without <untrusted> wrapping or truncation', async () => {
+    const bigSnapshot: ComputerSnapshotResult = {
+      ...snapshot,
+      snapshot: { ...snapshot.snapshot, treeText: 'TREE-RAW-' + 'x'.repeat(40_000) },
+    };
+    const host = fakeHost(bigSnapshot);
+    const def = findTool(tools(host), 'computer_get_app_state');
+    // 嵌套（codemode 脚本）：原文进脚本——不包裹、不截断、无截断标记。
+    const nestedCtx = { ...makeContext(), nested: true } as ToolContext;
+    const nested = await def.execute({ app: 'Notes' } as never, nestedCtx);
+    expect(nested.ok).toBe(true);
+    expect(nested.content).toContain('TREE-RAW-');
+    expect(nested.content).not.toContain('<untrusted>');
+    expect(nested.content).not.toContain('[输出已截断]');
+    // 顶层照常包裹（同一 host，对照）。
+    const top = await execute(def, { app: 'Notes' });
+    expect(top.content).toContain('<untrusted>');
+    expect(top.content).toContain('TREE-RAW-');
+  });
+
   test('unverified action verification → outcome uncertain with observe-first guidance', async () => {
     const host = fakeHost(actionResult({ state: 'unverified', reason: 'suspected_noop' }));
     const recorder = approvalRecorder(approvedOutcome());

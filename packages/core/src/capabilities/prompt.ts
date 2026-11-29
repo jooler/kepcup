@@ -26,6 +26,16 @@ const TURN_TASK_RULE =
 const TASK_DISCOVERY_RULE =
   '其余能力的工具没有逐个列出：需要时先用 capability_search 查找，再用 capability_call 调用（审批与直接调用一致）。';
 
+/**
+ * D145 M3（Phase C，C.2）：任务面 codemode 激活时（Bot 开关 + 内置引擎任务 run），
+ * 已挂能力的工具缺省 exposure=codemode——不声明给模型直调，经 codemode 脚本
+ * 调用（tools.<工具名>(…)）；用户显式勾选（逐工具审批策略）的工具仍 direct；
+ * 大型 server 的工具 deferred，先 tool_search 查找加载。措辞 run 内稳定（缓存
+ * 考虑同上）。
+ */
+const TASK_CODEMODE_RULE =
+  '已挂能力的工具用 codemode 脚本调用（tools.<工具名>(…)，先 searchTools 查看可用工具）；用户显式勾选过的工具可直接调用；大型服务的工具先 tool_search 查找加载。';
+
 export interface CapabilitiesPromptInput {
   entries: readonly CapabilityEntry[];
   /** `turn` = 对话轮（只读两件套 + 派任务）；`task` = 任务（已挂载的能力 + 其余经两件套）。 */
@@ -34,6 +44,12 @@ export interface CapabilitiesPromptInput {
   mounted?: readonly string[] | undefined;
   /** 本 run 是否注册了 `capability_search` / `capability_call`。 */
   hasDiscovery: boolean;
+  /**
+   * D145 M3（Phase C，C.2）：任务面 codemode 是否激活（与 RunSpec.codemode /
+   * wrapMcp 的 exposure 映射同源）。true 时补一行 codemode 调用规则——已挂
+   * 工具缺省不声明给模型，上面的「已挂上」行只描述连接就绪，不再暗示直调。
+   */
+  taskCodemode?: boolean | undefined;
 }
 
 function lineOf(entry: CapabilityEntry): string {
@@ -72,6 +88,9 @@ export function capabilitiesPromptBody(input: CapabilitiesPromptInput): string {
       );
     }
     if (input.hasDiscovery) lines.push(TASK_DISCOVERY_RULE);
+    // D145 M3（C.2）：codemode 激活时已挂工具缺省 exposure=codemode——规则行
+    // 纠正「已挂上」的直调暗示（没有能力不补，保持空段省略语义）。
+    if (input.taskCodemode === true) lines.push(TASK_CODEMODE_RULE);
   }
   if (anyReady) lines.push(UNTRUSTED_RULE);
   if (anyReconnect) lines.push(RECONNECT_RULE);

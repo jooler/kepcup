@@ -60,9 +60,10 @@ export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
       pi.on('tool_call', async (event) => {
         // 嵌套调用（codemode 的 ctx.executeTool）：登记在途 id（kepcup-tools 的
         // execute 据此判定 ctx.nested），不计入 LoopGuard（O7 口径：只看顶层，
-        // 脚本内合法的重复读与模型空转不同）。
+        // 脚本内合法的重复读与模型空转不同）。P3-5：登记按 parentToolCallId
+        // 归组，父调用收尾时整组清理。
         if (event.parentToolCallId !== undefined) {
-          wiring.nestedToolCalls.current.add(String(event.toolCallId));
+          wiring.nestedToolCalls.register(String(event.toolCallId), String(event.parentToolCallId));
           return undefined;
         }
         const guardCheck = wiring.loopGuard?.check(event.toolName, event.input);
@@ -94,9 +95,15 @@ export function runGuardExtension(wiring: KepcupRunWiring): InlineExtension {
         // 嵌套调用收尾：先注销在途标记，结果进脚本不进上下文——不整形、不记
         // LoopGuard、不进 run_steps / 台账事件（O7 / todo §5.1 第 4 条）。
         if (event.parentToolCallId !== undefined) {
-          wiring.nestedToolCalls.current.delete(String(event.toolCallId));
+          wiring.nestedToolCalls.release(String(event.toolCallId));
           return undefined;
         }
+        // P3-5（加固）：顶层调用收尾即整组清理其子登记——fire-and-forget 的
+        // 嵌套调用在父结果后不再留下陈旧条目，此后模型若伪造同 id 的顶层调用
+        // （provider 可控 toolCallId 字符串）拿不到嵌套豁免（不截断 / 不 spill /
+        // ctx.nested 放行）。真正在途的子调用不受影响：execute 已在开始时捕获
+        // nested 标记，其 tool_result 的注销是冗余 no-op。
+        wiring.nestedToolCalls.releaseGroup(String(event.toolCallId));
         // D145 M2：pi 扩展注册的工具（codemode，将来 tool_search）没有 kepcup
         // execute 外壳——executedResults 无条目。从 pi 的事件字段合成 kepcup
         // ToolResult（文本块拼接 + isError），走同一条 LoopGuard / 事件路径，

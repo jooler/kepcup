@@ -15,6 +15,11 @@ import {
 } from '@kepcup/testkit';
 import { startCatalogUiEnv, type CatalogUiEnv } from '../support/mcp-apps-ui-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P3 §7.5 — approvals for UI-initiated tool calls (security review items 2–4):
  * write tools from an app's UI ALWAYS need a human click (unattended mode does not decide them,
@@ -55,7 +60,7 @@ async function start(): Promise<Env> {
       },
     ],
   });
-  const bot = await makeBot(core, '小界面');
+  const bot = await makeBot(core, '小界面', { runtime: { codemode_enabled: false } });
   await core.rpc.call('bots.update', {
     id: bot.id,
     profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['app1'] } },

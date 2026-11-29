@@ -74,7 +74,7 @@ export function buildPluginTools(input: {
         maxLength: 100,
       }),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       const query = params.query.trim();
       if (query.length === 0) {
         return { ok: false, content: 'query 不能为空', errorCode: 'INVALID_INPUT' };
@@ -90,6 +90,9 @@ export function buildPluginTools(input: {
         return `- ${hit.name}（plugin_id: ${hit.id}，v${hit.version}，${categories}）：${hit.description}`;
       });
       const raw = lines.join('\n');
+      // D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始条目文本——
+      // 不截断、不包裹（市场条目文案是数据；包裹 / 截断是给模型上下文的整形）。
+      if (ctx?.nested === true) return { ok: true, content: raw };
       // 预算按「包裹后」算：先中和闭合标签（中和可能加反斜杠），再按码点截断到
       // 包装器开销之外，保证最终 content ≤ SEARCH_OUTPUT_MAX。
       const budget = SEARCH_OUTPUT_MAX - untrustedBlock('').length;

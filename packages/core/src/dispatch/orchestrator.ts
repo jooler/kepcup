@@ -235,6 +235,7 @@ import {
   resolveMcpToolEntries,
   selectReadOnlyMcpEntries,
   wrapMcpToolEntries,
+  type McpExposureOptions,
   type McpUnavailableServer,
   type McpToolEntry,
   type McpToolFacade,
@@ -4860,7 +4861,13 @@ export class Orchestrator {
             )
           : catalog.entries
       ).filter((entry) => externalKinds === null || externalKinds.has(entry.kind));
-      const wrapMcp = (ident: RunIdentity, entries: McpToolEntry[]) =>
+      // D145 M3（Phase C，O4）：任务面 codemode 是否激活（与 RunSpec.codemode
+      // 同源：内置引擎任务 run + Bot 开关开）。exposure 映射只对任务面 wrapMcp
+      // 生效——子代理只读面（subInline，SUBAGENT_MCP_READ_TOOLS_MAX 口径不变）
+      // 与懒解析包装（capability 两件套）不传，全部 direct。
+      const taskCodemodeActive =
+        isTask && agentId.length === 0 && bot.profile.runtime.codemode_enabled !== false;
+      const wrapMcp = (ident: RunIdentity, entries: McpToolEntry[], exposure?: McpExposureOptions) =>
         this.#deps.mcp != null
           ? wrapMcpToolEntries({
               identity: ident,
@@ -4869,6 +4876,7 @@ export class Orchestrator {
               gateway: this.#deps.gateway,
               secrets: this.#deps.secrets,
               ui: this.#deps.appUi ?? undefined,
+              ...(exposure !== undefined ? { exposure } : {}),
               // D73: an OAuth app that needs (re)connecting → the same setupHit chain
               // as media / search (tool result SETUP_REQUIRED → abort → failed + setup).
               onSetupRequired: (requirement) => {
@@ -4925,6 +4933,9 @@ export class Orchestrator {
         surface: isTask ? 'task' : 'turn',
         mounted: mountedIds,
         hasDiscovery: discovery !== undefined,
+        // D145 M3（C.2）：codemode 激活时补 codemode 调用规则行（已挂工具缺省
+        // exposure=codemode，「已挂上」行不再暗示直调）。
+        ...(taskCodemodeActive ? { taskCodemode: true } : {}),
       });
       // D73 P1 §5.7: catalog apps this bot has no authorized connection for (gate-filtered, ≤30).
       const availableEntries =
@@ -5180,8 +5191,18 @@ export class Orchestrator {
           : {}),
         // D91: only a task mounts external tools one by one (a turn has none); the capability pair
         // is the turn's read-only quick path and the task's way to the rest.
+        // D145 M3（Phase C，C.2）：任务面带 exposure 映射——缺省 codemode（脚本
+        // 可达、不占声明预算）、用户逐工具显式策略 direct、大型 server deferred。
         ...(mcpEntries.length > 0
-          ? { mcp: { tools: wrapMcp(identity, mcpEntries) } satisfies McpToolFacade }
+          ? {
+              mcp: {
+                tools: wrapMcp(
+                  identity,
+                  mcpEntries,
+                  taskCodemodeActive ? { codemodeActive: true } : undefined,
+                ),
+              } satisfies McpToolFacade,
+            }
           : {}),
         ...(discovery !== undefined ? { capabilities: discovery } : {}),
         // D66 宿主 SubAgent：减配子 run + 结果压缩回传（见 agent/subagent.ts），
