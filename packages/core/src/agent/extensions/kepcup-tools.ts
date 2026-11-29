@@ -1,7 +1,6 @@
 import type { ExtensionAPI, InlineExtension } from '@earendil-works/pi-coding-agent';
 import type { AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 import type { ImageContent, JsonValue, TextContent } from '@earendil-works/pi-ai';
-import { estimateTokens } from '../tokens.js';
 import { executeToolSafely, toolResultBlocks, type ToolResultBlock } from '../tool-execution.js';
 import { buildUpdatePlanTool } from '../../tools/plan-tools.js';
 import type { KepcupRunWiring } from './wiring.js';
@@ -223,12 +222,6 @@ export function kepcupToolsExtension(wiring: KepcupRunWiring): InlineExtension {
       }
     },
   };
-}
-
-/** 压缩器预留 token：已注册工具 schema 的估算值（现行同口径）。 */
-export function toolSchemaReserveTokens(wiring: KepcupRunWiring): number {
-  if (wiring.toolSchemas.length === 0) return 0;
-  return Math.max(0, estimateTokens(JSON.stringify(wiring.toolSchemas)));
 }
 
 /**

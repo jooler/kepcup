@@ -2,6 +2,8 @@
 
 **状态：已实施 P0–P4（2026-10-21）。决策编号 D93。**
 
+> **2026-11 修订（D145 Phase D）**：压缩管线收敛到 pi 内建 compaction——阈值按模型窗口每 run 换算（`reserveTokens = ceil(窗口 × 0.25)`、`keepRecentTokens = floor(窗口 × 0.3)`），摘要经 `session_before_compact` 锚定（首次压缩正文带 `<task_brief>`、提示带 `<current_plan>`、轻模型路由保留），overflow / `length` 的压缩后重试恢复启用；D93 阶段 A（零模型调用裁剪旧工具输出）保留为 `context` 处理器与内建压缩并存。**阶段 A 的门槛变化**：从 D93 的「超过 75% 阈值才压缩」改为保留窗口（窗口 × 30%）即门槛——窗口用量在 30%–75% 区间时旧工具输出即从全文变占位（模型可见面变化；占位行保留字符数 / 成败 / 工具名，可按需 `get_run_steps` 取回全文）。本文其余表述记录原设计；现行口径以 [docs/dev/04-agent-runtime.md](../dev/04-agent-runtime.md)「任务 Loop Harness」为准。
+
 关联文档：
 
 - 任务模型与状态机：[30-supervisor-and-tasks.md](30-supervisor-and-tasks.md)

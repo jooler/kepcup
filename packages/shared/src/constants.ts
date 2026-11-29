@@ -679,20 +679,23 @@ export const TASK_MAX_TURNS = 0;
 
 // --- Task loop harness (D93, docs/design/43-task-loop-harness.md) -----------------
 
-/** 上下文占用达到可用窗口的这一比例时触发自动压缩。 */
+/**
+ * 上下文占用达到模型窗口的这一比例时触发自动压缩（D145 Phase D 起：经
+ * `compactionThresholdsForWindow` 换算为 pi 内建 compaction 的绝对
+ * reserveTokens = 窗口 × (1 − 本值)，阈值 = 窗口 − reserveTokens）。
+ */
 export const TASK_CONTEXT_COMPACT_RATIO = 0.75;
-/** 压缩后至少保留的最近消息占可用窗口的比例。 */
+/**
+ * 压缩后至少保留的最近上下文占窗口的比例（pi keepRecentTokens = 窗口 × 本值；
+ * 阶段 A 的完整工具输出保留窗口同口径）。
+ */
 export const TASK_CONTEXT_KEEP_RECENT_RATIO = 0.3;
-/** 少于这么多条消息不压缩，避免长任务开头抖动。 */
-export const TASK_CONTEXT_MIN_MESSAGES = 8;
 /** 单次摘要请求的输入上限（估算 token）。 */
 export const TASK_CONTEXT_SUMMARY_INPUT_TOKENS = 2_000;
 /** 单次摘要请求的输出上限。 */
 export const TASK_CONTEXT_SUMMARY_OUTPUT_TOKENS = 1_200;
-/** 摘要模型调用超时；超时退化为确定性裁剪。 */
+/** 摘要模型调用超时；超时退化为确定性摘录。 */
 export const TASK_CONTEXT_COMPACT_TIMEOUT_MS = 30_000;
-/** 计算可用窗口时给工具 schema 预留的 token（缺省保守值）。 */
-export const TASK_CONTEXT_TOOL_SCHEMA_RESERVE_TOKENS = 8_000;
 
 /** update_plan：计划项上限。 */
 export const TASK_PLAN_MAX_STEPS = 20;

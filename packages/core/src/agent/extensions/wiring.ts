@@ -1,7 +1,6 @@
 import type { Message as PiAgentMessage } from '@earendil-works/pi-ai';
 import type { AnyModel } from '../models.js';
 import type { LoopGuard } from '../loop-guard.js';
-import type { TaskContextCompactor } from '../context/compaction.js';
 import type { EffectRecorder } from '../effects/recorder.js';
 import type { CoreLogger } from '../../infra/logger.js';
 import type {
@@ -31,9 +30,6 @@ export interface KepcupRunWiring {
 
   /** D93：run 内存中的计划状态（update_plan 维护，context 事件下发）。 */
   readonly planState: { current: PlanState | null };
-
-  /** D93 压缩器：懒构建（首次 context 事件），路由重启后置空重建。 */
-  readonly compactor: { current: TaskContextCompactor | null };
 
   /** 当前模型（路由重启后跟随更新）与图像输入能力。 */
   readonly currentModel: { current: AnyModel | null };
@@ -80,7 +76,7 @@ export interface KepcupRunWiring {
   steerSession(text: string): void;
   tokensSoFar(): number;
 
-  /** 压缩摘要调用（PiEngine.complete，外部 Agent 路由时可换引擎）。 */
+  /** 压缩锚定摘要调用（session_before_compact 用；PiEngine.complete，外部 Agent 路由时可换引擎）。 */
   completeForCompaction(input: CompactionCompleteInput): Promise<CompactionCompleteResult>;
 }
 

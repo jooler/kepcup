@@ -23,6 +23,7 @@ import {
   type SteerAttachment,
 } from '@kepcup/shared';
 import { LoopGuard } from './loop-guard.js';
+import { compactionThresholdsForWindow } from './context/compaction.js';
 import {
   buildModelRegistry,
   buildModelRuntime,
@@ -103,6 +104,15 @@ function modelDisplayName(model: { name?: string; provider: string; id: string }
 
 /** Route re-resolutions allowed in one run (settings flapping guard). */
 const MAX_ROUTE_RESTARTS = 3;
+
+/**
+ * D145 Phase D：哪些 run 启用 pi 内建 compaction（D93 口径：任务与子代理压缩，
+ * 对话轮有界不压缩）。settings 按当前模型窗口每 run 换算（见
+ * compactionThresholdsForWindow）；路由重启换模型后经 applyOverrides 重算。
+ */
+function compactionEnabledFor(loopType: RunSpec['identity']['loopType']): boolean {
+  return loopType === 'task' || loopType === 'subagent';
+}
 
 /**
  * D145 M2 打包态（P0-1 审查修正后的形态）：codemode worker 在打包产物里以 pi 的
@@ -291,6 +301,8 @@ class RunHandleImpl implements RunHandle {
   readonly #pendingSteers: Array<{ text: string; images?: Array<{ mimeType: string; base64: string }> }> =
     [];
   #session: AgentSession | null = null;
+  /** 本 run 的 in-memory settings（pi 内建 compaction 的阈值随模型换算覆写）。 */
+  #settingsManager: SettingsManager | null = null;
   #triggerMessage: { role: string; content: unknown } | null = null;
   #bootstrapDone = false;
   #aborted = false;
@@ -299,6 +311,8 @@ class RunHandleImpl implements RunHandle {
   #routeRestartFailure: 'unusable' | 'limit' | 'fixed' | null = null;
   #routeRestarts = 0;
   #terminatedReason: string | null = null;
+  /** D145 Phase D：最后一次 assistant 消息的停止面（事件时序，遗漏免疫）。 */
+  #lastAssistant: { stopReason: string; errorMessage: string | null } | null = null;
   #agentEnded = false;
   /** agent_start 之后为真：此前的 abort / fail 拿不到 agent_settled，需直接结算。 */
   #runStarted = false;
@@ -346,7 +360,6 @@ class RunHandleImpl implements RunHandle {
       effects: deps.effects,
       loopGuard,
       planState: { current: null },
-      compactor: { current: null },
       currentModel: { current: null },
       acceptsImages: { current: false },
       executedResults: new Map<string, ToolResult>(),
@@ -400,6 +413,15 @@ class RunHandleImpl implements RunHandle {
 
       const cwd = spec.cwd ?? process.cwd();
       const agentDir = kepcupIsolatedAgentDir();
+      // D145 Phase D：pi 内建 compaction 启用（阈值 / 摘要 / overflow 恢复由 pi
+      // 承接；摘要经 run-context 的 session_before_compact 锚定）。阈值按当前
+      // 模型窗口每 run 换算（比例 → 绝对 token，compactionThresholdsForWindow）；
+      // 对话轮等非压缩 run 恒为 disabled（D93 口径：只对 task / subagent 压缩）。
+      // 窗口未知（<= 0）也禁用——绝不按未知窗口压缩。路由重启换模型后在
+      // #prepareRouteRestart 里按新窗口重算覆写。
+      const compactionThresholds = compactionEnabledFor(spec.identity.loopType)
+        ? compactionThresholdsForWindow(Number(model?.contextWindow ?? 0))
+        : null;
       const settingsManager = SettingsManager.inMemory({
         steeringMode: 'all',
         followUpMode: 'all',
@@ -408,9 +430,14 @@ class RunHandleImpl implements RunHandle {
         // inline 尺寸下限即省略」的行为会把 kepcup 已判定可注入的图片丢掉。
         images: { autoResize: false },
         retry: retrySettingsFor(this.#deps),
-        // D93 压缩仍由 TaskContextCompactor（context 事件）承担（开关并存，
-        // Phase D 收口）；pi 内建 compaction 本阶段关闭，避免双重压缩。
-        compaction: { enabled: false },
+        compaction:
+          compactionThresholds === null
+            ? { enabled: false }
+            : {
+                enabled: true,
+                reserveTokens: compactionThresholds.reserveTokens,
+                keepRecentTokens: compactionThresholds.keepRecentTokens,
+              },
       });
       const sessionId = modelSessionId(() => this.#deps.secrets.modelSessionKey(), {
         provider: model.provider,
@@ -482,6 +509,7 @@ class RunHandleImpl implements RunHandle {
       // mode 缺省 'print' → ctx.hasUI = false：pi 内建扩展不弹 TUI 对话框。
       await session.bindExtensions({});
       this.#session = session;
+      this.#settingsManager = settingsManager;
       this.#attach(session);
       await this.#promptTrigger(session);
     } catch (error) {
@@ -549,6 +577,18 @@ class RunHandleImpl implements RunHandle {
           return;
         }
         this.#recordUsage(message);
+        // D145 Phase D：overflow / length 恢复会把失败的 attempt 从投影中遗漏
+        // （context_edit omission）——settle 不能再从 agent.state.messages 反推
+        // 最后一次 assistant 的停止原因，否则「恢复压缩没有可摘要区间 → 无重试」
+        // 的 run 会被静默结算成 completed（空文本）。这里按事件时序记录最后一次
+        // assistant 的停止面，settle 以它判定（抑制的 error 轮同样不记录）。
+        this.#lastAssistant = {
+          stopReason: String(message.stopReason ?? ''),
+          errorMessage:
+            typeof message.errorMessage === 'string' && message.errorMessage.length > 0
+              ? message.errorMessage
+              : null,
+        };
         this.emit({
           type: 'assistant',
           payload: {
@@ -588,18 +628,49 @@ class RunHandleImpl implements RunHandle {
             this.emit({ type: 'progress', payload: { text: '已重新连接模型服务' } });
           }
           return;
-        // Phase D 脚手架：pi 内建 compaction 在 M1 被 settings 关闭（D93 压缩以
-        // context 处理器并存），这两条进度当前不可达；O6 的 overflow/length
-        // 压缩恢复随 Phase D 开启内建 compaction 后生效。
+        // D145 Phase D：pi 内建 compaction 已启用（task / subagent），压缩事实
+        // 以进度事件经 step-persistence 落 run_steps（步骤形态 = progress）。
+        // compaction_end 带 tokensBefore / estimatedTokensAfter（pi 估算）时随
+        // 文案给出；aborted（用户取消 / 处理器 cancel）与失败（overflow 恢复
+        // 的压缩失败）分别有可读文案。overflow / length 的压缩后重试由 pi 在
+        // 会话内部续跑（O6 spike：`_overflowRecoveryAttempted` 限一次，不占
+        // agent 层 retry 预算），run 照常恢复而非失败。
         case 'compaction_start':
           this.emit({ type: 'progress', payload: { text: '上下文压缩开始' } });
           return;
-        case 'compaction_end':
+        case 'compaction_end': {
+          if (event.aborted === true) {
+            this.emit({ type: 'progress', payload: { text: '上下文压缩中止' } });
+            return;
+          }
+          const errorMessage =
+            typeof event.errorMessage === 'string' && event.errorMessage.length > 0
+              ? event.errorMessage
+              : null;
+          if (errorMessage !== null) {
+            // 压缩失败（摘要调用出错 / overflow 恢复的压缩失败）：失败轮的后续
+            // 处理由 pi 决定（阈值压缩失败继续跑、overflow 恢复失败则 run 失败）。
+            this.emit({
+              type: 'progress',
+              payload: { text: `上下文压缩失败：${errorMessage}` },
+            });
+            return;
+          }
+          const result = event.result as
+            | { tokensBefore?: number; estimatedTokensAfter?: number }
+            | undefined;
+          const numbers =
+            result !== undefined &&
+            typeof result.tokensBefore === 'number' &&
+            typeof result.estimatedTokensAfter === 'number'
+              ? `（约 ${result.tokensBefore} → ${result.estimatedTokensAfter} token）`
+              : '';
           this.emit({
             type: 'progress',
-            payload: { text: event.aborted === true ? '上下文压缩中止' : '上下文已压缩' },
+            payload: { text: `上下文已压缩${numbers}` },
           });
           return;
+        }
         default:
           return;
       }
@@ -928,11 +999,13 @@ class RunHandleImpl implements RunHandle {
       this.#wiring.currentModel.current = next;
       this.#wiring.acceptsImages.current = modelAcceptsImages(next);
       // Run-scoped state shaped for the previous model / transcript:
-      // - the compactor's window and cached summary belong to the old model;
+      // - pi compaction thresholds belong to the old model's window — recompute
+      //   for the model now in use (Phase D；阶段 A 的保留预算在 context 处理器
+      //   里从 wiring.currentModel 现读，换模型自动跟随，无需重置);
       // - image blocks in the trigger message depend on the model's input
       //   capability — rebuild them for the model now in use.
       // （计划消息按请求从 run 内存重建，换模型后无需重置。）
-      this.#wiring.compactor.current = null;
+      this.#applyCompactionThresholds(next);
       this.#rebuildTriggerImages();
       this.emit({
         type: 'route_switched',
@@ -968,6 +1041,28 @@ class RunHandleImpl implements RunHandle {
       last.images,
       this.#wiring.acceptsImages.current,
     );
+  }
+
+  /**
+   * D145 Phase D：路由重启换模型后，pi compaction 阈值按新模型窗口重算
+   * （settingsManager.applyOverrides 深合并覆写标量字段）。窗口未知时保持
+   * 关闭（与 bootstrap 的禁用口径一致）。
+   */
+  #applyCompactionThresholds(model: { contextWindow?: unknown } | null): void {
+    const settingsManager = this.#settingsManager;
+    if (settingsManager === null) return;
+    if (!compactionEnabledFor(this.#spec.identity.loopType)) return;
+    const thresholds = compactionThresholdsForWindow(Number(model?.contextWindow ?? 0));
+    settingsManager.applyOverrides({
+      compaction:
+        thresholds === null
+          ? { enabled: false }
+          : {
+              enabled: true,
+              reserveTokens: thresholds.reserveTokens,
+              keepRecentTokens: thresholds.keepRecentTokens,
+            },
+    });
   }
 
   // ---- settle ---------------------------------------------------------------
@@ -1035,6 +1130,9 @@ class RunHandleImpl implements RunHandle {
       return;
     }
 
+    // D145 Phase D：停止原因按事件时序的最后一次 assistant 判定（#lastAssistant），
+    // 不从投影反推——overflow / length 恢复会把失败 attempt 从投影遗漏。
+    // agent.state.messages 仍用于取最终回复文本（completed 路径的消息不会被遗漏）。
     const assistants = (
       (session?.agent.state.messages ?? []) as Array<{
         role: string;
@@ -1043,7 +1141,7 @@ class RunHandleImpl implements RunHandle {
         content?: unknown;
       }>
     ).filter((m) => m.role === 'assistant');
-    const last = assistants.at(-1);
+    const last = this.#lastAssistant;
 
     // A provider-side abort may also carry an errorMessage; map it before the
     // generic error branch so the failure code/message stays specific.
@@ -1081,9 +1179,12 @@ class RunHandleImpl implements RunHandle {
     // D93: a provider-side stop that is not a normal completion must reach the
     // task host as a failure — otherwise an empty `completed` result is silently
     // consumed and the bot never learns that the task did not finish.
+    // （D145 Phase D：恢复压缩没有可摘要区间时不产生 pi 内部重试，length /
+    // 非 normal stop 从这里以原错误失败——与恢复成功时「run 恢复继续」的增益
+    // 互补，见 §8 允许差异。）
     if (
       !terminated &&
-      last !== undefined &&
+      last !== null &&
       last.stopReason !== 'stop' &&
       last.stopReason !== 'toolUse'
     ) {
@@ -1108,7 +1209,7 @@ class RunHandleImpl implements RunHandle {
         usage: this.#usage,
         error: {
           code: 'PROVIDER_UNAVAILABLE',
-          message: `模型以非正常状态结束（${last.stopReason ?? 'unknown'}），任务没有完成`,
+          message: `模型以非正常状态结束（${last.stopReason || 'unknown'}），任务没有完成`,
         },
       });
       dispose();
