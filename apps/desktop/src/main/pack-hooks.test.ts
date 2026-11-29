@@ -107,13 +107,17 @@ describe('afterPack asar header-list checks', () => {
     contentDecoy = false,
   ): Promise<Fixture> {
     const dir = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-asar-'));
+    // Pack a src subdir and write the archive beside it — creating app.asar
+    // inside the packed tree can hang or lock files on Windows.
+    const src = path.join(dir, 'src');
+    mkdirSync(src);
     for (const [rel, content] of Object.entries(files)) {
-      const target = path.join(dir, rel);
+      const target = path.join(src, rel);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     if (contentDecoy) {
-      const decoy = path.join(dir, 'app', 'pi.js');
+      const decoy = path.join(src, 'app', 'pi.js');
       mkdirSync(path.dirname(decoy), { recursive: true });
       writeFileSync(
         decoy,
@@ -122,7 +126,7 @@ describe('afterPack asar header-list checks', () => {
       );
     }
     const asarPath = path.join(dir, 'app.asar');
-    await asar.createPackage(dir, asarPath);
+    await asar.createPackage(src, asarPath);
     return { asarPath, dir };
   }
 
@@ -144,7 +148,7 @@ describe('afterPack asar header-list checks', () => {
     } finally {
       rmTemp(fixture.dir);
     }
-  });
+  }, 30_000);
 
   test('缺 worker 入口 → 构建失败；路径只出现在文件内容里 → 同样失败（旧校验的假命中）', async () => {
     // 只有一个内容里引用了两条运行时路径的文件：没有真实运行时文件。
@@ -167,7 +171,7 @@ describe('afterPack asar header-list checks', () => {
     } finally {
       rmTemp(partial.dir);
     }
-  });
+  }, 30_000);
 
   test('工作区包 @kepcup/core / @kepcup/testkit 进包 → 构建失败（旧校验永远落空）', async () => {
     const fixture = await packedAsar({
@@ -189,7 +193,7 @@ describe('afterPack asar header-list checks', () => {
     } finally {
       rmTemp(fixture.dir);
     }
-  });
+  }, 30_000);
 });
 
 // D81 §6.1：组件查询子进程（ELECTRON_RUN_AS_NODE）加载的 SQLite 驱动必须整包解出 asar，
