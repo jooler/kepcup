@@ -392,24 +392,48 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     homes.push(home);
     const first = await createTestStack({ home, keystore });
     stacks.push(first);
-    const { b, aConv } = await pair(first);
-    first.llm.script('mock-main', [
-      step()
-        .expect((req) => req.lastUserText().includes('交给小乙'))
-        .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '永远不会完成' }),
-      step().expect(isAfterDelegateCall).replyText('转交了。'),
-      step().expect(isDelegatedTrigger).hold().replyText('不会到这里'),
-    ]);
-    await sendBatch(first.core, aConv, ['交给小乙']);
-    const working = await waitDelegation(first, (d) => d.status === 'working');
-    await waitForRun(first.core, working.exchangeConversationId!, 'running');
+    const { a, b, aConv } = await pair(first);
+    // 直接构造「委派 working、B 的对话轮 run 已在跑」的崩溃窗口。不走 held 的
+    // 模型请求再 close：Linux 上关停会一直等到测试超时，恢复路径其实只看落库状态。
+    const domain = first.core.services.domain!;
+    const created = domain.delegations.create({
+      fromBotId: a.id,
+      toBotId: b.id,
+      fromConversationId: aConv,
+      taskText: '永远不会完成',
+      depth: 1,
+      fromRunId: null,
+    });
+    const exchange = domain.conversations.openExchange(a.id, b.id);
+    const message = domain.messages.append({
+      conversationId: exchange.id,
+      senderType: 'bot',
+      senderBotId: a.id,
+      kind: 'text',
+      text: '永远不会完成',
+      delegation: { delegationId: created.id, delegatedBy: a.id },
+    });
+    const run = domain.runs.create({
+      botId: b.id,
+      conversationId: exchange.id,
+      loopType: 'turn',
+      triggerReason: 'delegation',
+      triggerMessageIds: [message.id],
+    });
+    domain.runs.update(run.id, { status: 'running' });
+    domain.delegations.transition(created.id, ['submitted'], 'working', {
+      exchangeConversationId: exchange.id,
+      toConversationId: (await openDirect(first.core, b.id)).id,
+      toMessageId: message.id,
+      runId: run.id,
+    });
     // 模拟崩溃：不 settle 直接关掉。
     await first.core.close();
     await first.llm.stop();
     stacks.pop();
 
     const second = await start({ home, keystore });
-    const after = second.core.services.domain!.delegations.getOrThrow(working.id);
+    const after = second.core.services.domain!.delegations.getOrThrow(created.id);
     expect(after.status).toBe('failed');
     expect(after.errorText).toContain('中断');
     expect(after.resultCardId).toBeNull();
