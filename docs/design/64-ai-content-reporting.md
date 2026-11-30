@@ -10,7 +10,7 @@ Store 11.16（Live Generative AI Content）要求：元数据披露 live generat
 |---|---|---|
 | 11.16 | 举报渠道 | Bot 消息 👎 = 举报入口（本机入队，后台发送） |
 | 11.16 | 对举报采取适当行动 | Worker + D1 举报库（`new/triaged/actioned/dismissed`）+ admin API + triage CLI + 处置流程（§8） |
-| 10.5.1 | 隐私政策 URL | `https://kepcup.com/privacy/` 已含应用完整政策与举报披露（apps/website i18n） |
+| 10.5.1 | 隐私政策 URL | `https://kepcup.app/privacy/` 已含应用完整政策与举报披露（apps/website i18n） |
 | 10.5.2 | 向外部服务发送个人信息需 opt-in + 说明接收方 | 点击 👎 是显式动作即视为同意（不弹二次确认，已确认的定稿决策）；披露写在隐私政策与产品条款 |
 | 10.5.4 | 安全传输/存储 | HTTPS 固定官方域名；D1 静态加密；本机 `main.db` 已是加密库；payload 不含 API Key |
 | 11.12 | UGC（若适用） | 用户与自己的 Bot 对话，不构成公开 UGC 社区；举报流程按更严格的 11.16 处理 |
@@ -183,4 +183,4 @@ triage：scripts/report-triage.mjs（bearer admin API：list/show/set/delete-cli
 - 本机核心：`packages/core/src/domain/reports.ts`、`packages/core/src/domain/reactions.ts`、`packages/core/migrations/main/0084_ai_reporting.sql`
 - Worker：`infra/cloudflare/reports/`（README 含资源清单、契约、处置命令、部署步骤）
 - 处置 CLI：`scripts/report-triage.mjs`
-- 披露页面：`https://kepcup.com/privacy/`（apps/website i18n privacy/terms 段）、[docs/dev/06-release.md](../dev/06-release.md) §「待补充」
+- 披露页面：`https://kepcup.app/privacy/`（apps/website i18n privacy/terms 段）、[docs/dev/06-release.md](../dev/06-release.md) §「待补充」

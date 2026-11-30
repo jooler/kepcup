@@ -168,6 +168,31 @@ win:
     # 内置插件目录已随市场改造移除（core-host.builtinPluginsEnv）；勿再声明
     # resources/plugins，源目录不存在时 electron-builder 会告警。
 
+# --- Microsoft Store：MSIX（x64） ------------------------------------------------
+# release.yml 配了 MSSTORE_* 变量后追加 `--win appx --x64`，身份字段由 CI 覆盖。
+# 产物扩展名必须是 .msix：makeappx 的容器格式与 .appx 相同，但 msstore CLI 的
+# project publisher 只识别 .msix/.msixbundle/.msixupload（传 .appx 会报找不到
+# publisher）；Partner Center 手工提交同样接受 .msix。
+# 不签名：商店接受未签名包，认证通过后由 Microsoft 重签；用 Windows 证书签会因
+# 发布者与商店身份不符而失败（release.yml 会清掉 CSC_LINK 并校验 AppxSignature）。
+# 图标资源在 resources/appx/（generate-icons.mjs 生成；缺失时 electron-builder
+# 会回退到自带的 Sample 图，商店包会带错误的品牌图）。
+appx:
+  artifactName: ${productName}-${version}-${arch}.msix
+  # 商店保留包版本第四段：X.Y.Z.0，不能把 buildNumber 填进第四段。
+  setBuildNumber: false
+  # 商店支持的最低 Windows 10 版本（1809）。electron-builder 的 appx 默认
+  # 10.0.14316.0（1607 时代）低于商店门槛，提交会被拒。
+  minVersion: 10.0.17763.0
+  maxVersionTested: 10.0.22621.0
+  # 包声明的语言必须覆盖商店 listing 的语言（应用文案只有中英两套）。
+  languages:
+    - en-US
+    - zh-CN
+  # 与 resources/appx/*.png 的品牌底色一致（wide tile 的品牌图周围留黑）。
+  backgroundColor: '#000000'
+  showNameOnTiles: true
+
 # --- Linux：AppImage + deb，x64 与 arm64 ----------------------------------------
 # deb 默认名用 package.json 的 name（@kepcup/desktop），斜杠会把文件写进子目录。
 # Linux executableName 默认取自 package name（会变成 @kepcupdesktop），AppImage

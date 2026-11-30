@@ -143,7 +143,7 @@ GitHub 的授权服务器元数据没有声明 CIMD / DCR，也没有吊销端�
 
 ## M2 — 隐私政策与 CIMD 元数据
 
-- [ ] 在 `https://kepcup.com/privacy` 放上隐私政策页面（`client.json` 的 `policy_uri` 与目录条目都会引用；Agent 写的是占位地址，**请确认 URL 与内容**）。
+- [ ] 部署 `infra/cloudflare/oauth-cimd`，让 `client.json` 的 `policy_uri`（已改为 `https://kepcup.app/privacy/`）生效；隐私政策页面在 `apps/website`（中英双语，`/privacy/` 与 `/zh/privacy/`）。
 - [ ] 提供 `https://kepcup.com/oauth/logo.png`（`client.json` 的 `logo_uri` 目前是占位，文件不存在）。
 - [ ] `client.json` 一旦发布，`redirect_uris` / `client_name` 等字段改动视同发布，走评审；**URL 永不更换**。
 

@@ -9,7 +9,8 @@
 # x86_64+aarch64）→ linux-rpm-verify（RHEL 9/10 实装验证）→ linux-flatpak /
 # linux-snap（x64+arm64）→ server（headless 服务端 tar.gz，D102）→ publish（合并
 # mac 双架构与 Linux rpm 更新清单，草稿 Release 上传全部产物后再转正式，用户端
-# electron-updater 不会看到缺文件的半成品）。任一平台构建失败则整个版本不发布；
+# electron-updater 不会看到缺文件的半成品）→ store（MSSTORE_AUTO_PUBLISH=true 时
+# 自动提交 Microsoft Store 更新）。任一平台构建失败则整个版本不发布；
 # 修好后重新推送或手动重跑本工作流即可。
 #
 # 机密（Settings → Secrets → Actions；用 scripts/release/sync-github-secrets.mjs 从
@@ -21,9 +22,13 @@
 #   R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET   更新镜像 Cloudflare R2（可选，四项一起填）
 #   OSS_ACCESS_KEY_ID / OSS_SECRET_ACCESS_KEY / OSS_BUCKET / OSS_ENDPOINT 更新镜像阿里云 OSS（可选，四项一起填）
 #     两者都空时 publish job 的镜像同步步骤自动跳过（docs/dev/06-release.md「更新镜像与选源」）。
+#   MSSTORE_TENANT_ID / MSSTORE_SELLER_ID / MSSTORE_CLIENT_ID / MSSTORE_CLIENT_SECRET
+#     Microsoft Store 提交 API（Entra 应用，Manager 角色）；store job 自动提交更新用。
 # 变量（Settings → Variables → Actions，公开信息）：
 #   MSSTORE_IDENTITY_NAME / MSSTORE_PUBLISHER / MSSTORE_PUBLISHER_DISPLAY_NAME
 #     Partner Center「产品标识」三项；设置后 Windows job 额外产出商店用 MSIX（workflow 工件 store-msix）。
+#   MSSTORE_PRODUCT_ID                           商店产品 ID（Store ID）。
+#   MSSTORE_AUTO_PUBLISH                         首次提交上架后设为 true：Release 发布后自动提交商店。
 
 name: release
 
@@ -238,6 +243,82 @@ jobs:
               "-c.appx.publisherDisplayName=$MSSTORE_PUBLISHER_DISPLAY_NAME" \
               "-c.appx.applicationId=KepCup"
           fi
+      # 商店包成品守卫（提交前最后一道本地检查，Partner Center 的校验会慢很多）：
+      # 必须未签名（商店重签；带 AppxSignature 通常意味着用错了证书）、身份/显示名与
+      # Partner Center 完全一致、版本是 X.Y.Z.0（商店保留第四段）、x64、runFullTrust、
+      # MinVersion 不低于商店门槛，且品牌资产 / CuaDriver / WSL rootfs 都在包里。
+      - name: Verify store MSIX
+        if: matrix.platform == 'win' && vars.MSSTORE_IDENTITY_NAME != ''
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          STORE_VERSION: ${{ needs.prepare.outputs.version }}
+          MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $packages = @(Get-ChildItem -Path 'release-store' -Filter '*.msix' -File)
+          if ($packages.Count -ne 1) {
+            throw "expected exactly one .msix in release-store, found $($packages.Count)"
+          }
+          $package = $packages[0]
+          $extract = Join-Path $env:RUNNER_TEMP 'store-msix-check'
+          Remove-Item -Path $extract -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($package.FullName, $extract)
+
+          if (Test-Path (Join-Path $extract 'AppxSignature.p7x')) {
+            throw 'store MSIX must be unsigned (AppxSignature.p7x found); the Store re-signs it'
+          }
+
+          [xml]$manifest = Get-Content -Path (Join-Path $extract 'AppxManifest.xml')
+          $identity = $manifest.Package.Identity
+          if ($identity.GetAttribute('Name') -cne $env:MSSTORE_IDENTITY_NAME) {
+            throw "Identity.Name '$($identity.GetAttribute('Name'))' != '$($env:MSSTORE_IDENTITY_NAME)'"
+          }
+          if ($identity.GetAttribute('Publisher') -cne $env:MSSTORE_PUBLISHER) {
+            throw "Identity.Publisher '$($identity.GetAttribute('Publisher'))' != '$($env:MSSTORE_PUBLISHER)'"
+          }
+          if ($identity.GetAttribute('ProcessorArchitecture') -cne 'x64') {
+            throw "ProcessorArchitecture '$($identity.GetAttribute('ProcessorArchitecture'))' != 'x64'"
+          }
+          $expectedVersion = "$($env:STORE_VERSION).0"
+          if ($identity.GetAttribute('Version') -cne $expectedVersion) {
+            throw "Identity.Version '$($identity.GetAttribute('Version'))' != '$expectedVersion'"
+          }
+          $publisherDisplayName = [string]$manifest.Package.Properties.PublisherDisplayName
+          if ($publisherDisplayName -cne $env:MSSTORE_PUBLISHER_DISPLAY_NAME) {
+            throw "PublisherDisplayName '$publisherDisplayName' != '$($env:MSSTORE_PUBLISHER_DISPLAY_NAME)'"
+          }
+
+          $capabilities = @($manifest.Package.Capabilities.Capability | ForEach-Object { $_.GetAttribute('Name') })
+          if ($capabilities -notcontains 'runFullTrust') {
+            throw 'runFullTrust capability missing (desktop app will not launch from MSIX)'
+          }
+          $target = @($manifest.Package.Dependencies.TargetDeviceFamily)[0]
+          $minVersion = $target.GetAttribute('MinVersion')
+          $maxVersionTested = $target.GetAttribute('MaxVersionTested')
+          if ([version]$minVersion -lt [version]'10.0.17763.0') {
+            throw "MinVersion $minVersion is below the Store minimum 10.0.17763.0"
+          }
+          if ([version]$maxVersionTested -lt [version]$minVersion) {
+            throw "MaxVersionTested $maxVersionTested < MinVersion $minVersion"
+          }
+
+          foreach ($asset in @('StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png', 'Wide310x150Logo.png')) {
+            if (-not (Test-Path (Join-Path $extract "assets\$asset"))) {
+              throw "missing branded MSIX asset: assets\$asset (resources/appx/)"
+            }
+          }
+          foreach ($required in @('app\KepCup.exe', 'app\resources\cua-driver\cua-driver.exe', 'app\resources\cua-driver.lock.json', 'app\resources\wsl\rootfs.tar')) {
+            if (-not (Test-Path (Join-Path $extract $required))) {
+              throw "missing in MSIX: $required"
+            }
+          }
+          Write-Host "Store MSIX OK: $($package.Name) $expectedVersion x64 unsigned"
       # P-B2 成品守卫：CuaDriver 是计算机操控的唯一 provider。pack-hooks 在打包与
       # 签名阶段已各校验一次，这里再对**最终产物**确认一次——即使有人误加
       # KEPCUP_SKIP_COMPUTER_USE=1（pack-hooks 只警告不失败），发版也会挂在这里，
@@ -281,6 +362,10 @@ jobs:
             EXTRA=""
             if [ "${{ matrix.platform }}" = "win" ]; then EXTRA="--expect-both"; fi
             node scripts/release/verify-cua-driver-package.mjs --platform "${{ matrix.platform }}" --arch "$ARCH" $EXTRA
+            # 商店包是第二次 dist 的独立解包目录（release-store/），必须同样校验。
+            if [ "${{ matrix.platform }}" = "win" ] && [ -d release-store/win-unpacked ]; then
+              node scripts/release/verify-cua-driver-package.mjs --platform win --arch x64 --release-dir release-store
+            fi
           fi
       - uses: actions/upload-artifact@v6
         with:
@@ -299,7 +384,7 @@ jobs:
         if: matrix.platform == 'win' && vars.MSSTORE_IDENTITY_NAME != ''
         with:
           name: store-msix
-          path: apps/desktop/release-store/*.appx
+          path: apps/desktop/release-store/*.msix
           # 公开仓库上限 90 天；过期后该版本只能等下一个版本再上商店（重跑会因 tag 已存在而跳过）。
           retention-days: 90
           if-no-files-found: error
@@ -690,7 +775,11 @@ jobs:
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "KepCup ${TAG#v}" "${notes_args[@]}"
           gh release upload "$TAG" assets/*
           gh release edit "$TAG" --draft=false --latest
-          echo "已发布 [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)。商店上传：本地运行 node scripts/release/store-upload.mjs ${TAG#v}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ vars.MSSTORE_AUTO_PUBLISH }}" = "true" ]; then
+            echo "已发布 [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)。商店提交：store job 自动提交 MSIX。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "已发布 [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)。商店上传：本地运行 node scripts/release/store-upload.mjs ${TAG#v}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       # 更新镜像（R2 / OSS，docs/dev/06-release.md「更新镜像与选源」）：GitHub 是
       # 唯一写入口，发布后把资产同步成只读副本（国际第二源 + 国内首选）。凭据缺失
       # 时脚本自动跳过；同步失败不阻塞发布（GitHub 渠道已就绪），本地可幂等重跑。
@@ -709,3 +798,39 @@ jobs:
             echo "::warning::更新镜像（R2/OSS）同步失败——GitHub 渠道已发布，国内/备份源仍是旧版本"
             echo "⚠️ 镜像同步失败：本地跑 \`node scripts/release/sync-mirrors.mjs $TAG\` 重试（幂等）" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # 商店更新（docs/dev/06-release.md「商店上传」）：首次提交必须在 Partner Center 手工完成
+  # （年龄分级/定价/listing 都在那一步），Store API 只能更新已经上线的应用。上架后把仓库
+  # 变量 MSSTORE_AUTO_PUBLISH 设为 true；之后每个正式 Release 发布后本 job 下载构建 job
+  # 产出的同一份 MSIX（工件 store-msix）提交认证。失败不阻塞 GitHub Release（已发布），
+  # 本地跑 `node scripts/release/store-upload.mjs X.Y.Z` 可幂等重试。
+  store:
+    name: Submit to Microsoft Store
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.release == 'true' && vars.MSSTORE_AUTO_PUBLISH == 'true' && vars.MSSTORE_IDENTITY_NAME != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: store-msix
+          path: store
+      - name: Setup Microsoft Store Developer CLI
+        uses: microsoft/microsoft-store-apppublisher@v1.4
+        with:
+          # 钉住 CLI 版本：上游 latest 的参数/接口变化不应悄悄改变发版行为。
+          version: v0.4.4
+      - name: Submit MSIX
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          node scripts/release/store-submit.mjs store
+          echo "已提交 Microsoft Store 认证：${{ needs.prepare.outputs.version }}（认证通常 1–3 个工作日）。" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record failure
+        if: failure()
+        run: |
+          echo "⚠️ 商店自动提交失败。GitHub Release 已发布，不影响直接下载渠道；可在 Actions 里对本次运行 \`Re-run failed jobs\`，或本地重试：\`node scripts/release/store-upload.mjs ${{ needs.prepare.outputs.version }}\`" >> "$GITHUB_STEP_SUMMARY"

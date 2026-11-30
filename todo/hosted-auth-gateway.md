@@ -239,7 +239,7 @@ MCP 规范（Elicitation，URL 模式「Phishing」一节）要求：**服务端
 - 删除：`apps.disconnect`（§6.4）、`DELETE /v1/me`、网站上的数据删除说明页（用户待办：法务页面）、邮件渠道兜底；承诺 30 天内完成并在隐私页写明。
 - GDPR：KepCup 作为网关数据的控制者；需要 Cloudflare DPA 与子处理者清单（Cloudflare、各平台）、处理活动记录、数据保护影响评估（DPIA，因处理第三方账号凭据）、数据泄露响应预案（72 小时通报）「法务确认」。中国大陆用户（KepCup 的主要用户群之一）的个人信息出境条款 **「实现时核对」**，需单独的法务意见后才能向其开放。
 - 平台条款：Google 的 API 服务用户数据政策（Limited Use）、Slack 的 API 条款等对"服务端持有用户令牌 / 转存数据"的限制「实现时核对」——这是 G0 的必答项。
-- 隐私政策（`https://kepcup.com/privacy`，U-M2）必须新增"托管网关"章节，并由 CIMD 的 `policy_uri` 与目录条目的 `privacyPolicy` 指向。
+- 隐私政策（`https://kepcup.app/privacy/`，U-M2）必须新增"托管网关"章节，并由 CIMD 的 `policy_uri` 与目录条目的 `privacyPolicy` 指向。
 
 ## 10. 滥用、限流与成本
 

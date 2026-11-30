@@ -72,6 +72,23 @@ function pageHtml(svg, canvas, imgSize, radiusPx) {
   ].join('');
 }
 
+/** 宽画布版本（appx wide tile 310x150）：品牌方图居中，画布其余部分用 backgroundColor 填满。 */
+function pageHtmlRect(svg, canvasWidth, canvasHeight, imgSize, backgroundColor) {
+  const data = Buffer.from(svg, 'utf8').toString('base64');
+  const img = `<img src="data:image/svg+xml;base64,${data}">`;
+  return [
+    '<!doctype html><html><head><style>',
+    'html,body{margin:0;padding:0;}',
+    `img{display:block;width:${imgSize}px;height:${imgSize}px;`,
+    `border-radius:${(imgSize * FULLBLEED_RADIUS_RATIO).toFixed(2)}px;}`,
+    `body{width:${canvasWidth}px;height:${canvasHeight}px;`,
+    `display:flex;align-items:center;justify-content:center;background:${backgroundColor};}`,
+    '</style></head><body>',
+    img,
+    '</body></html>',
+  ].join('');
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 中心点不透明（品牌图=渐变底，托盘剪影=中心圆点），否则视为空白帧。 */
@@ -146,7 +163,7 @@ app.whenReady().then(
 
     // 满幅品牌图：win ico 转换源（icon.png）+ Linux 尺寸集 + 托盘彩色图。
     const pngs = new Map();
-    for (const size of [16, 24, 32, 44, 48, 64, 88, 96, 128, 256, 512, 1024]) {
+    for (const size of [16, 24, 32, 44, 48, 50, 64, 88, 96, 128, 150, 256, 512, 1024]) {
       const image = await captureInto(
         win,
         pageHtml(brand, size, size, size * FULLBLEED_RADIUS_RATIO),
@@ -171,10 +188,18 @@ app.whenReady().then(
 
     const trayTemplate = await captureInto(win, pageHtml(tray, 26, 20, 0), 26, 20);
     const trayTemplate2x = await captureInto(win, pageHtml(tray, 52, 40, 0), 52, 40);
+    // Store/开始菜单的 wide tile：310x150 画布，品牌方图 150x150 居中，其余填品牌底色。
+    const wideTile = await captureInto(
+      win,
+      pageHtmlRect(brand, 310, 150, 150, '#000000'),
+      310,
+      150,
+    );
     win.destroy();
 
     mkdirSync(path.join(resourcesDir, 'icons'), { recursive: true });
     mkdirSync(path.join(resourcesDir, 'tray'), { recursive: true });
+    mkdirSync(path.join(resourcesDir, 'appx'), { recursive: true });
 
     writeFileSync(path.join(resourcesDir, 'icon.png'), pngs.get(1024));
     writeFileSync(path.join(resourcesDir, 'icon-mac.png'), macPngs.get(1024));
@@ -205,6 +230,13 @@ app.whenReady().then(
     writeFileSync(path.join(resourcesDir, 'tray', 'tray@2x.png'), pngs.get(88));
     writeFileSync(path.join(resourcesDir, 'tray', 'trayTemplate.png'), trayTemplate.toPNG());
     writeFileSync(path.join(resourcesDir, 'tray', 'trayTemplate@2x.png'), trayTemplate2x.toPNG());
+
+    // electron-builder 的 appx target 把 resources/appx/* 映射到包内 assets/；
+    // 文件名是 AppxManifest 模板里的固定引用，不能改名。
+    writeFileSync(path.join(resourcesDir, 'appx', 'StoreLogo.png'), pngs.get(50));
+    writeFileSync(path.join(resourcesDir, 'appx', 'Square44x44Logo.png'), pngs.get(44));
+    writeFileSync(path.join(resourcesDir, 'appx', 'Square150x150Logo.png'), pngs.get(150));
+    writeFileSync(path.join(resourcesDir, 'appx', 'Wide310x150Logo.png'), wideTile.toPNG());
 
     console.log('[icons] renderer done:', resourcesDir);
     app.exit(0);

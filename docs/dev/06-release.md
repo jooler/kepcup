@@ -8,7 +8,7 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 |---|---|---|---|
 | macOS（arm64 / x64） | GitHub Releases：dmg（首次安装）+ zip（更新用） | 推 main 后 CI 自动构建、签名、公证、发布 | 应用内自动更新（electron-updater） |
 | Windows（x64 / arm64） | GitHub Releases：一个合并 NSIS 安装包 | 推 main 后 CI 自动构建、发布 | 应用内自动更新 |
-| Windows | Microsoft Store：MSIX（x64，arm64 机器走仿真） | CI 构建 MSIX，本地跑 `store-upload.mjs` 提交 | 商店更新，应用内更新关闭 |
+| Windows | Microsoft Store：MSIX（x64，arm64 机器走仿真） | CI 构建 MSIX；首次在 Partner Center 手工提交，上架后 CI 自动提交更新 | 商店更新，应用内更新关闭 |
 | Linux（x64 / arm64） | GitHub Releases：AppImage + deb | 推 main 后 CI 自动构建、发布 | AppImage 应用内静默更新；deb 应用内更新（会弹 pkexec 要密码） |
 | Linux RHEL 9 / 10（x86_64 / aarch64） | GitHub Releases：rpm（`kepcup-<version>.x86_64.rpm`，AlmaLinux 9 基线） | 推 main 后 CI 在 AlmaLinux 9 容器里构建，再分别在 RHEL 9/10 容器安装冒烟 | 应用内更新（electron-updater 按 rpm 安装类型更新；会弹 pkexec 要密码） |
 | Linux Flatpak（x64 / arm64） | GitHub Releases：`.flatpak` bundle（freedesktop 26.08 运行时） | 推 main 后 CI 构建；不上 Flathub（见下文） | 由 Flatpak 渠道更新（重新安装新 bundle）；应用内更新关闭 |
@@ -89,16 +89,19 @@ release.yml 的 mac job 在构建后还有一道**成品守卫**（`Verify CuaDr
 
 ### 3. Microsoft Store
 
-1. Partner Center 里新建应用、保留名称「KepCup」，在「产品管理 → 产品标识」页复制三项 → `MSSTORE_IDENTITY_NAME`、`MSSTORE_PUBLISHER`、`MSSTORE_PUBLISHER_DISPLAY_NAME`，跑一次同步脚本（写成仓库变量）。之后每次发版，CI 的 Windows job 都会额外产出 MSIX（workflow 工件 `store-msix`，保留 90 天）。
-2. **首次提交手工做**：发出第一个版本后跑 `node scripts/release/store-upload.mjs X.Y.Z --download-only`，MSIX 会下载到 `apps/desktop/release/store/vX.Y.Z/`。在 Partner Center 新建提交，上传这个包，填好商店信息、年龄分级、隐私政策 URL 并提交审核。商店 API 只能更新已经上线的应用。
-3. 开通提交 API（供后续 `store-upload.mjs` 使用）：
+1. Partner Center 里新建应用、保留名称「KepCup」，在「产品管理 → 产品标识」页复制三项 → `MSSTORE_IDENTITY_NAME`、`MSSTORE_PUBLISHER`、`MSSTORE_PUBLISHER_DISPLAY_NAME`，并把同页的商店产品 ID（Store ID，`9N…`）填到 `MSSTORE_PRODUCT_ID`，跑一次同步脚本（写成仓库变量）。之后每次发版，CI 的 Windows job 都会额外产出商店用 MSIX（workflow 工件 `store-msix`，保留 90 天）。
+   - 产物是 `.msix`（electron-builder 的 appx target，和 `.appx` 同一个容器格式；`msstore` CLI 只认 `.msix`/`.msixbundle`/`.msixupload`）。CI 用 `Verify store MSIX` 校验身份、版本 `X.Y.Z.0`、x64、`runFullTrust`、`MinVersion ≥ 10.0.17763`，以及品牌资产 / CuaDriver / WSL rootfs 是否随包。
+2. **首次提交手工做**：发出第一个版本后跑 `node scripts/release/store-upload.mjs X.Y.Z --download-only`，MSIX 会下载到 `apps/desktop/release/store/vX.Y.Z/`。在 Partner Center 新建提交，上传这个包（不需要签名，见下），填好商店信息、年龄分级、隐私政策 URL（`https://kepcup.app/privacy/`）并提交审核。商店 API 只能更新已经上线的应用。
+3. **上架后开启自动更新**：开通提交 API，并把上架后的版本自动提交交给 CI：
    - 账户设置 → 租户：关联一个 Microsoft Entra ID 租户（可以在页面里免费新建）。
    - 用户管理 → Microsoft Entra 应用程序：添加应用，角色选 **Manager**，生成客户端密钥。
-   - 把租户 ID、卖家 ID、客户端 ID、客户端密钥、商店产品 ID 填进 `.env.release` 的「本地」段。
-   - ⚠️ 官方文档没有明确说个人开发者账户也能关联租户。如果你的账户设置里没有「租户」「用户管理」入口，就只能在 Partner Center 手工上传包；`--download-only` 仍然能帮你取包。
-4. 本机安装 [Microsoft Store Developer CLI](https://github.com/microsoft/msstore-cli)（`msstore`，Windows/macOS/Linux 都支持，需要 .NET 运行时）。
+   - 把租户 ID、卖家 ID、客户端 ID、客户端密钥填进 `.env.release` 的「Microsoft Store 提交 API」段，并把 `MSSTORE_AUTO_PUBLISH` 改成 `true`；再跑一次同步脚本（凭据写成机密，开关和产品 ID 写成变量）。
+   - 之后每个正式 Release 发布后，`release.yml` 的 `store` job 会下载同一份 `store-msix` 并调用 `msstore publish` 提交认证（认证通常几个小时到 3 个工作日）。失败不会回滚 GitHub Release；可在 Actions 里对本次运行「Re-run failed jobs」重试，或本地跑 `node scripts/release/store-upload.mjs X.Y.Z` 幂等重试。
+   - ⚠️ 官方文档没有明确说个人开发者账户也能关联租户。如果你的账户设置里没有「租户」「用户管理」入口，就只能在 Partner Center 手工上传包；`--download-only` 仍然能帮你取包，自动提交只能在有入口后启用。
+   - CLI 的更新操作目前只支持**免费**产品（KepCup 免费）；收费应用仍需在 Partner Center 手工提交。
+4. 本机安装 [Microsoft Store Developer CLI](https://github.com/microsoft/msstore-cli)（`msstore`，Windows/macOS/Linux 都支持；CI 用官方 action 安装并钉在 `v0.4.4`）。
 
-MSIX 不需要代码签名证书：提交时可以不签名，商店会重签。商店版里应用内更新是关闭的（`apps/desktop/src/main/updater.ts` 检测到 `process.windowsStore` 后不检查更新源），由商店负责更新。
+MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，认证通过后由商店重签（用 Windows 证书签反而会因发布者与商店身份不符而失败，CI 会清掉 `CSC_LINK` 并确认包里没有 `AppxSignature.p7x`）。商店版里应用内更新是关闭的（`apps/desktop/src/main/updater.ts` 检测到 `process.windowsStore` 后不检查更新源），由商店负责更新。`appx` 的图标资产来自 `apps/desktop/resources/appx/`（`pnpm --filter @kepcup/desktop icons` 生成）；缺失时 electron-builder 会回退到自带的 Sample 图。Partner Center 的 Submission options 可能要求说明 `runFullTrust`（桌面桥应用必需；KepCup 需要执行本机 CLI/子进程并读写用户文件），按实际用途填写；这是人工提交项，CI 不参与。
 
 ### 4. Windows 签名（可选，可以以后再做）
 
@@ -121,7 +124,7 @@ MSIX 不需要代码签名证书：提交时可以不签名，商店会重签。
 2. **rootfs**：构建 Windows 包里的 WSL rootfs（P12/P13）——x64 + arm64 双架构（arm64 走 `docker/setup-qemu-action`），产物按架构落 `apps/desktop/resources/wsl/{x64,arm64}/`，由 win build job 经 artifact 消费；electron-builder `from: resources/wsl/${arch}` 保证合并 NSIS 的每个架构负载只带匹配的 rootfs。本地 `pnpm dist --win` 缺产物时默认自建（`scripts/dist.mjs` 步骤 0；`KEPCUP_DIST_SKIP_ROOTFS=1` 跳过）。
 3. **build**（5 个 job，统一 `--publish never`，只出文件）：
    - `macos-latest`（arm64）和 `macos-15-intel`（x64）：dmg + zip，签名 + 公证。
-   - `windows-latest`：`--x64 --arm64` 在同一次构建里出合并的 NSIS 安装包和唯一的 `latest.yml`（分开构建的话，两个 `latest.yml` 会互相覆盖）。配了商店变量时再单独构建一次 x64 MSIX：不签名（用 Windows 证书签会因为发布者和商店身份不符而失败），输出到 `release-store/`。
+   - `windows-latest`：`--x64 --arm64` 在同一次构建里出合并的 NSIS 安装包和唯一的 `latest.yml`（分开构建的话，两个 `latest.yml` 会互相覆盖）。配了商店变量时再单独构建一次 x64 MSIX（`.msix`，不签名；用 Windows 证书签会因为发布者和商店身份不符而失败），输出到 `release-store/`，并跑 `Verify store MSIX` 校验包内身份/版本/架构/资产（见「Microsoft Store」）。
    - 每个 job 都写全目标（如 `--mac dmg zip --arm64`）：只给架构时 electron-builder 会沿用配置里的 arch 列表，两个架构都构建。
    - `ubuntu-24.04` / `ubuntu-24.04-arm`：AppImage + deb。
 4. **linux-rpm**（2 个 job：x86_64 / aarch64）：在 `almalinux:9` 容器里 `pnpm install` + `pnpm -r build` + `dist.mjs --linux rpm`，而不是在 Ubuntu 上交叉打包。选 RHEL 9 作基线是因为 glibc 向后兼容（RHEL 10 能跑 2.34 构建的二进制），一份 rpm 同时支持 RHEL 9/10；同时避免 Ubuntu 24.04 的 glibc 2.39 污染原生模块（RHEL 9 加载时报 missing symbol）。构建容器里还要 `dnf install` 与 `rpm.depends` 相同的 Electron 运行时库（`nss` 等）：`afterPack` 会用打包后的二进制做组件查询冒烟，最小镜像里没有 `libnspr4.so`。另外要装 `libxcrypt-compat`（`libcrypt.so.1`）：electron-builder 自带的 fpm Ruby 在 AlmaLinux 9 上缺这个库，冒烟通过后打包会失败。
@@ -131,6 +134,7 @@ MSIX 不需要代码签名证书：提交时可以不签名，商店会重签。
 6. **linux-flatpak**（x64 / arm64）：Ubuntu runner 上安装 `flatpak` + `flatpak-builder`，从 Flathub 拉 freedesktop `26.08` runtime/sdk 和 `org.electronjs.Electron2.BaseApp`，由 electron-builder 的 `flatpak` target 打 `.flatpak` bundle；构建后用 `flatpak build-import-bundle` 导入一遍验证结构。
 7. **linux-snap**（x64 / arm64）：Ubuntu runner 上 `snap install snapcraft --classic --channel=8.x/stable`（不要装 latest：snapcraft 9.1+ 的 GUI 中介回归会让 `meta/gui/*.desktop` 在 prime 时找不到，见 [canonical/snapcraft#6519](https://github.com/canonical/snapcraft/issues/6519)），electron-builder 生成 `snapcraft.yaml`（core24、classic）并以 `--destructive-mode` 构建（不需要 LXD/Multipass）；构建后用 `unsquashfs -l` 校验 `meta/snap.yaml` 与应用入口。
 8. **publish**：同名文件出现在两个 job 的产物里时直接失败。两个 macOS job 各写了一份 `latest-mac.yml`，用 `scripts/release/merge-update-manifests.mjs` 合并成一份（electron-updater 按文件名里有没有 `arm64` 选架构）；Linux 每个架构的 AppImage/deb 与 rpm 清单同样合并。确认 4 份更新清单齐全后，建草稿 Release、上传全部文件，再转为正式版并标记为 latest。上次中途失败留下的同名草稿会先删掉。
+9. **store**：`MSSTORE_AUTO_PUBLISH=true` 时，在 Release 正式发布后下载构建 job 的 `store-msix` 工件，用 `msstore publish` 提交 Microsoft Store 认证（`scripts/release/store-submit.mjs`）。首次提交仍必须在 Partner Center 手工完成；失败不回滚 Release，本地 `store-upload.mjs` 可重试。
 
 上传到 Release 的文件：
 
@@ -204,15 +208,16 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 
 发版前需要确认或补齐的事项：
 
-- [ ] **首跑验证**：第一次发版（建议 `0.1.0`）时观察 release.yml 全流程。重点看：Windows 在 x64 runner 上交叉编译 arm64 原生模块；`-c.appx.*` 覆盖项生效；`macos-15-intel` 上原生模块重编译；合并后的 `latest-mac.yml` 在 Intel 和 Apple Silicon 两种 Mac 上都能更新。
+- [ ] **首跑验证**：第一次发版（建议 `0.1.0`）时观察 release.yml 全流程。重点看：Windows 在 x64 runner 上交叉编译 arm64 原生模块；`-c.appx.*` 覆盖项生效且 `Verify store MSIX` 通过；`macos-15-intel` 上原生模块重编译；合并后的 `latest-mac.yml` 在 Intel 和 Apple Silicon 两种 Mac 上都能更新。
   - 已修：`scripts/dist.mjs` 用 `process.execPath` 直接跑 `electron-vite` / `electron-builder` CLI（避免 Windows 上 `spawnSync('pnpm')` 找不到 `pnpm.cmd`）；Linux `executableName: KepCup`（避免 AppImage 因 `@kepcup/desktop` 含 `@` 失败）。
+- [ ] **商店首版与自动提交**：第一个带 `MSSTORE_*` 变量的版本构建后，用 `store-upload.mjs X.Y.Z --download-only` 取包并在 Partner Center 手工提交；审核通过、应用上架后把 `MSSTORE_AUTO_PUBLISH` 设为 `true` 并同步，观察下一版本的 `store` job 成功提交（注意上一个商店提交仍在认证中时不能重复提交）。
 - [ ] **自动更新端到端**：装 `0.1.0` → 发 `0.1.1` → 三平台确认能收到更新并安装（[todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P13「自动更新端到端」）。
 - [ ] **商店版开机自启**：MSIX 里 `app.setLoginItemSettings` 不生效，需要在清单里声明 StartupTask（electron-builder `appx.customExtensionsPath`），运行时改用 StartupTask API。在此之前，商店版设置页的「开机自启」开关不起作用。
 - [ ] **商店版更新界面**：应用内更新关闭后状态一直是 idle，点「检查更新」会显示「已是最新」，容易误导。商店/Flatpak/Snap 版应该显示「由 Microsoft Store / Flatpak / Snap 更新」。
 - [ ] **Linux 新渠道首跑**：第一次带 rpm/flatpak/snap 的版本观察 `linux-rpm`（2 个容器 job）、`linux-rpm-verify`（4 个）、`linux-flatpak`、`linux-snap`。重点看 RHEL 9/10 容器里 `dnf install` 的依赖解析、es-git 源码重建耗时（vendored libgit2/openssl，约 10 分钟）、flatpak-builder 在 GitHub runner 上的 bwrap/rofiles-fuse 可用性。失败只影响该版本发布，修好后重跑工作流即可。
 - [x] **Windows arm64 的 WSL rootfs**（2026-10-18 双架构接线解决）：rootfs job 现产 `resources/wsl/{x64,arm64}/` 双目录（arm64 容器跑在 qemu 上，`--platform` 与目标架构一一对应），electron-builder 按 `${arch}` 子目录取件；arm64 安装包不再带 x64 rootfs。**arm64 WSL2 真机自检仍留验证**——见 [todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P12。
-- [ ] **品牌信息统一**：`apps/desktop/package.json` 的 `homepage`/`author.email` 用的是 `kepcup.app`，官方域名是 `kepcup.com`。商店和 Linux 包的元数据都会显示这些值。
-- [x] **隐私政策 URL**（2026-11-27 就绪）：`https://kepcup.com/privacy/` 已是应用完整隐私政策（含 AI 举报数据专节：发送内容、接收方、用途、365 天保留、IP 哈希、两条删除通道；中英双语 `/zh/privacy/` 同步）。Store 提交的「隐私政策 URL」填它；产品条款（`/terms/`）已增补 AI 生成内容与举报即同意条款。
+- [ ] **品牌信息统一**：`apps/desktop/package.json` 的 `homepage`/`author.email` 用的是 `kepcup.app`，公开站点也是 `kepcup.app`；`kepcup.com` 只托管 OAuth/下载/注册表服务。商店和 Linux 包的元数据都会显示这些值。
+- [x] **隐私政策 URL**（2026-11-30 更新）：`https://kepcup.app/privacy/` 是应用完整隐私政策（含 Store 版本、设备访问、AI 举报数据专节、365 天保留、IP 哈希、用户权利/儿童/政策变更；中英双语 `/zh/privacy/` 同步）。Store 提交的「隐私政策 URL」填它；`kepcup.com/privacy` 目前不是可用页面（营销站是 `kepcup.app`）。产品条款（`/terms/`）已增补 AI 生成内容与举报即同意条款。
 - [ ] **商店 11.16 生成式 AI 披露（Partner Center 人工提交项）**：举报机制已内置——Bot 消息 👎 → 本机队列 → `reports.kepcup.com`（服务端去重/限流/365 天保留，处置流程见 [design/64-ai-content-reporting.md](../design/64-ai-content-reporting.md) 与 `scripts/report-triage.mjs`）。提交审核时还需人工完成：在 Partner Center 提交流程里勾选 live generative AI，并在商店描述 / 提交备注里披露生成式 AI 与举报渠道。建议文案（可按商店字数调整）：
   - 中文：KepCup 的 Bot 回复由实时生成式 AI 动态产生，可能不准确或不合适；应用内 Bot 消息旁提供 👎 举报入口，开发者会审查每条举报并采取相应措施。
   - English: KepCup's Bot replies are dynamically generated by live generative AI and may be inaccurate or inappropriate; a report tool (thumbs-down next to a Bot message) is built in, and the developer reviews each report and takes appropriate action.
@@ -229,5 +234,10 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 | macOS job 报 notarization 需要 3 个变量 | `APPLE_API_KEY_P8_PATH`/`APPLE_API_KEY_ID`/`APPLE_API_ISSUER` 只填了一部分。同步脚本会拦截这种情况，但 GitHub 网页上手改机密时不会 |
 | 公证失败 `The signature of the binary is invalid` | 证书类型不对（必须是 Developer ID Application），或 `.p12` 导出时没带私钥 |
 | publish job 报 `expected 2 latest-mac.yml` | 某个 macOS job 没产出更新清单。看该 job 日志，通常是签名失败 |
-| `store-upload.mjs` 报 no successful release.yml run 或下载失败 | 该 tag 对应提交的 release 工作流没成功，或 `store-msix` 工件已过期（90 天）。重跑工作流会因为 tag 已存在而跳过，所以过期的版本只能随下一个版本一起上商店；发版后尽快提交 |
-| `msstore` 鉴权失败 | 客户端密钥过期，到 Partner Center 重新生成后更新 `.env.release` |
+| `store-upload.mjs` 报 no release.yml run with a store-msix artifact 或下载失败 | 该 tag 对应提交的 release 工作流没走到 Windows 产物（构建失败），或 `store-msix` 工件已过期（90 天）。重跑工作流会因为 tag 已存在而跳过，所以过期的版本只能随下一个版本一起上商店；发版后尽快提交 |
+| `msstore` 报 could not find a project publisher | 包不是 `.msix` 扩展名。CI 产物是 `KepCup-X.Y.Z-x64.msix`；`.appx` 虽然 Partner Center 手工接受，但 `msstore` CLI 只认 `.msix`/`.msixbundle`/`.msixupload` |
+| `store` job 报应用不存在 / 没有已发布的提交 | 首次提交还没在 Partner Center 手工完成，或应用还没上架。先手工提交并等审核通过，再把 `MSSTORE_AUTO_PUBLISH` 设为 `true` |
+| `store` job 报 submission 冲突 / 无法创建提交 | 上一个商店版本还在认证中。等认证结束（通常 1–3 个工作日）后本地跑 `store-upload.mjs` 重试；不要同时保留多个待审提交 |
+| `Verify store MSIX` 报 Identity/Publisher 不匹配 | 仓库变量与 Partner Center「产品标识」不一致（大小写、`CN=` 前缀、空格都要完全一致）。改 `.env.release` 后重新跑同步脚本 |
+| `Verify store MSIX` 报 MinVersion 低于商店门槛 | `electron-builder.yml` 的 `appx.minVersion` 被改低了。商店最低接受 `10.0.17763.0`（Windows 10 1809） |
+| `msstore` 鉴权失败 | 客户端密钥过期，到 Partner Center 重新生成后更新 `.env.release` 并重跑同步脚本 |

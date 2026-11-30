@@ -30,8 +30,14 @@ export const en = {
     title: 'Bots behave like people',
     body: 'Hand a task to a human teammate: they reply “Got it, on it”, then do the work, then come back and report. KepCup splits that into two independent loops — one talks, one works.',
     points: [
-      { title: 'Reply loop', body: 'Second-level responses; read-only, for talking and dispatching.' },
-      { title: 'Task loop', body: 'Real execution; tools and files stay inside the task, and tasks run in parallel.' },
+      {
+        title: 'Reply loop',
+        body: 'Second-level responses; read-only, for talking and dispatching.',
+      },
+      {
+        title: 'Task loop',
+        body: 'Real execution; tools and files stay inside the task, and tasks run in parallel.',
+      },
       { title: 'The settle', body: 'Results return to the conversation, delivered by the Bot.' },
     ],
     caption:
@@ -74,11 +80,30 @@ export const en = {
     title: 'Fully local. Your models.',
     body: 'Conversations, memory, wikis, and skills live in an encrypted database on your machine; model calls go straight to the providers you configured. KepCup never sees or stores them.',
     points: [
-      { title: 'Any provider', body: 'OpenAI-compatible, Ollama, Chinese vendors; every Bot can override.' },
-      { title: 'Subscriptions work', body: 'Claude Code, Codex, and friends join over ACP; credentials never touch KepCup.' },
-      { title: 'You draw the lines', body: 'Sandboxed execution, per-path approval, dangerous commands blocked by default.' },
+      {
+        title: 'Any provider',
+        body: 'OpenAI-compatible, Ollama, Chinese vendors; every Bot can override.',
+      },
+      {
+        title: 'Subscriptions work',
+        body: 'Claude Code, Codex, and friends join over ACP; credentials never touch KepCup.',
+      },
+      {
+        title: 'You draw the lines',
+        body: 'Sandboxed execution, per-path approval, dangerous commands blocked by default.',
+      },
     ],
-    chips: ['OpenAI-compatible', 'Ollama', 'Alibaba Bailian', 'Volcano Ark', 'Claude Code', 'Codex', 'Cursor', 'MCP', 'ACP'],
+    chips: [
+      'OpenAI-compatible',
+      'Ollama',
+      'Alibaba Bailian',
+      'Volcano Ark',
+      'Claude Code',
+      'Codex',
+      'Cursor',
+      'MCP',
+      'ACP',
+    ],
   },
   openMind: {
     kicker: 'OpenMind',
@@ -152,24 +177,31 @@ export const en = {
   },
   privacy: {
     title: 'Privacy',
-    updated: 'Updated 27 November 2026',
+    updated: 'Updated 30 November 2026',
     paragraphs: [
-      'This is the privacy policy for KepCup — the website (kepcup.app, also served at kepcup.com) and the KepCup desktop app. The short version: the app runs on your machine, your conversations stay there, model calls go to the providers you configure, and the only data the app sends to KepCup is a report you explicitly submit with the thumbs-down reaction, described under “AI content reports” below.',
-      'The website is a static site. It does not create accounts, and there is nothing to sign in to. These pages contain no first-party analytics script. Cloudflare serves the files and processes connection data, including IP addresses, to deliver the site; their policy is the [Cloudflare privacy policy](' +
+      'This is the privacy policy for KepCup — the website at kepcup.app and the KepCup desktop app, including the version distributed through the Microsoft Store. KepCup is published by InkCop, the publisher name shown on the Store. The short version: the app runs on your machine, your conversations stay there, model calls go to the providers you configure, and the only content the app sends to KepCup is a report you explicitly submit with the thumbs-down reaction, described under “AI content reports” below. Other requests the app makes — update checks, plugin and connector catalogs, and OAuth client metadata — are ordinary HTTPS downloads that carry connection data such as your IP address, not your conversations.',
+      'The website at kepcup.app is a static site. It does not create accounts, and there is nothing to sign in to. These pages contain no first-party analytics script. Cloudflare serves the files and processes connection data, including IP addresses, to deliver the site; their policy is the [Cloudflare privacy policy](' +
         links.cloudflarePrivacy +
         ').',
-      'Desktop app data stays on your machine. Conversations, Bot profiles, memories, wikis, skills, and settings live in an encrypted database under ~/.kepcup/, with the master key in your system keychain. Local emoji reactions on messages and the local queue of pending reports are kept in that same encrypted database. There is no KepCup account; clearing the app’s data on your machine deletes these local copies.',
-      `Model calls go directly from the app to the AI providers you configure; API keys are stored locally, encrypted, and KepCup never sees or stores that traffic. What those providers receive, and their own privacy practices, are governed by the terms you accept with them. Product behavior is described in the [repository docs](${links.docs}).`,
-      `The app sends no crash reports, usage statistics, or analytics. It does check for new versions: an update check is an ordinary download of a small manifest from [GitHub Releases](${links.releases}) or our read-only mirrors (updates.kepcup.com and an Aliyun OSS mirror), which involves the standard connection data — such as your IP address — that any download involves.`,
+      'Desktop app data stays on your machine. Conversations, Bot profiles, memories, wikis, skills, and settings live in an encrypted database under ~/.kepcup/, with the master key in your system keychain. Local emoji reactions on messages and the local queue of pending reports are kept in that same encrypted database. There is no KepCup account; clearing the app’s data on your machine deletes these local copies. Uninstalling the app does not necessarily remove this directory, so clear the data first if you want it erased.',
+      'What the app can access on your device. KepCup reads only the files and folders you explicitly grant, and only when a Bot uses a tool you approved. Voice input uses the microphone, and the sensor preview uses the camera, only while you are using those features. Local commands and tools run with the permissions you grant; their output stays on your machine unless you choose to include it in a model request or a report. KepCup does not scan your disk or use device identifiers for advertising or tracking.',
+      `Model calls go directly from the app to the AI providers you configure; API keys are stored locally, encrypted, and KepCup never sees or stores that traffic. What those providers receive, and their own privacy practices, are governed by the terms you accept with them. If you sign in to a third-party account to connect a provider or tool, that service receives the sign-in request and the permissions you approve; its privacy policy applies. Product behavior is described in the [repository docs](${links.docs}).`,
+      'Microsoft Store version. If you install KepCup from the Microsoft Store, the Store delivers updates; the Store version does not run its own update check and does not contact GitHub or our update mirrors. Microsoft’s own handling of Store data is governed by the Microsoft Privacy Statement, not this policy.',
+      `The app sends no crash reports, usage statistics, or analytics. Direct-download versions check for new versions: an update check is an ordinary download of a small manifest from [GitHub Releases](${links.releases}) or our read-only mirrors (updates.kepcup.com and an Aliyun OSS mirror), which involves the standard connection data — such as your IP address — that any download involves. The Microsoft Store version does not perform this check.`,
+      'The app also contacts KepCup-operated endpoints: plugin and connector catalogs at dl.kepcup.com, OAuth client metadata at kepcup.com/oauth, and the AI content reporting endpoint at reports.kepcup.com. These are ordinary HTTPS requests that may include your IP address, user agent, and the requested resource; they do not include your conversations, files, or API keys.',
       'AI content reports. Bot messages in the app can be reacted to with emoji. Every reaction except the thumbs-down is stored only on your machine and is never uploaded or synced. The thumbs-down on a Bot message is a report of inappropriate AI-generated content: clicking it queues the report on your machine, and the app then sends it, in the background, to https://reports.kepcup.com — a reporting endpoint operated by KepCup on Cloudflare. Clicking the thumbs-down is itself your consent to send that one report; messages you do not report are never sent, and no separate confirmation dialog is shown. Before a report is sent, clicking the thumbs-down again withdraws it; a report that has already been sent cannot be withdrawn by you, but you can request its deletion as described in this policy. Reports are sent at most one per minute, and identical repeat reports from the same installation are discarded automatically within deduplication windows.',
       'What a report contains: the reported message’s text (or card JSON), up to four preceding messages and the quoted message it replies to, the Bot’s name and a trimmed persona profile (at most 8 KB), the Bot’s model configuration and the provider, model, and token usage actually used to produce the reply, the names and call counts of tools it used (not their output), attachment metadata (file name, type, and size — never the files themselves), and the app version, platform, and language.',
       'What a report never contains: API keys or other credentials (known API keys found in text are replaced with [REDACTED] before sending), full system prompts, full tool outputs, memory entries, attachment contents, or your team server’s address. All text is cleaned and truncated to fixed size limits before it leaves the app, and a report is capped at 128 KB in total.',
       'How reports are used: to evaluate and improve the safety of AI-generated content in KepCup — for example prompt, filter, or model adjustments — and to operate the reporting channel required by Microsoft Store policy 11.16, including taking appropriate action on what is reported. Reports are not used for advertising and are not shared with third parties; Cloudflare handles the data as our infrastructure provider.',
-      'Storage and retention: reports are stored in a Cloudflare D1 database with encryption at rest, and each report is deleted automatically 365 days after it was received by a daily cleanup job. The server never stores your raw IP address — it keeps only an HMAC-SHA256 hash of it, used solely for rate limiting. Server logs contain report identifiers and statuses, not message content, client identifiers, or IP addresses.',
+      'Storage and retention: reports are transmitted over HTTPS and stored in a Cloudflare D1 database with encryption at rest; access is limited to the developer. Each report is deleted automatically 365 days after it was received by a daily cleanup job. The server never stores your raw IP address — it keeps only an HMAC-SHA256 hash of it, used solely for rate limiting. Server logs contain report identifiers and statuses, not message content, client identifiers, or IP addresses.',
       `Deleting reports: ask us, or clear your local data. Email [kepcup-app@kepcup.app](${links.email}) to request deletion, and we remove every report tied to your installation’s client identifier. Clearing the app’s data on your machine immediately deletes your local copies (the pending queue and reactions); the server-side copy can only be removed via the email request.`,
-      'Team-hosted conversations: if you report a message from a conversation hosted on a self-hosted KepCup team server, the report is forwarded by that team server software to the same reporting endpoint, and the source is recorded only as a one-way hash of the server — never its address.',
+      'Team servers. If you connect the app to a self-hosted KepCup team server, the account, conversations, and files you choose to sync are sent to and stored on that server. The server is operated by your team, not by KepCup, and its operator’s privacy policy applies. When you report a message from such a conversation, the report is forwarded by that team server software to the same reporting endpoint, and the source is recorded only as a one-way hash of the server — never its address.',
+      `Your rights. Depending on where you live, you may have the right to access, correct, delete, restrict, or object to the processing of your personal data, to data portability, and to withdraw consent. Your local app data is under your control and can be exported or deleted in the app or by clearing its data. For reports, email us at [kepcup-app@kepcup.app](${links.email}) and we will help. You may also complain to your local data-protection authority.`,
+      'Children. KepCup is a general-purpose productivity tool and is not directed to children under 13 (or the minimum age in your country). We do not knowingly collect personal information from children. If you believe a child has submitted a report, contact us and we will delete it.',
+      'International processing. Our infrastructure providers, including Cloudflare, may process data in countries other than yours. Where required, we rely on appropriate safeguards for those transfers.',
+      'Changes to this policy. We may update this policy as the app changes. The date at the top shows the latest version; material changes will be posted on this page.',
       `Downloads offered on this site go to [GitHub Releases](${links.releases}); GitHub’s own privacy policy applies there.`,
-      'kepcup.com is a different hostname. It hosts OAuth client metadata at kepcup.com/oauth, connector files at dl.kepcup.com, a plugin registry at registry.kepcup.com, and the reporting endpoint at reports.kepcup.com. Those services are not this marketing site.',
+      'kepcup.com is a separate hostname. It hosts OAuth client metadata at kepcup.com/oauth, connector files at dl.kepcup.com, a plugin registry at registry.kepcup.com, and the reporting endpoint at reports.kepcup.com. The marketing site and this policy are served from kepcup.app.',
       `Questions, privacy requests, or report-deletion requests: [kepcup-app@kepcup.app](${links.email}) or [GitHub issues](${links.issues}).`,
     ],
   },
