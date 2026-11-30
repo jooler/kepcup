@@ -103,4 +103,53 @@ describe('present (D87 P4 L1)', () => {
     );
     expect(body(second)).toContain('一月=120元');
   });
+
+  it('a model sending data as a JSON string gets a schema-level rejection, then retries with an object', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const bot = await makeBot(stack.core, '小展示二');
+    const conv = await openDirect(stack.core, bot.id);
+    stack.llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('汇总一下'))
+        .replyToolCall('present', {
+          kind: 'report',
+          title: '汇报',
+          data: '{"summary":"要点","sections":[{"heading":"一","body":"正文"}]}',
+        }),
+      step()
+        .inTurn()
+        .expect((req) => body(req).includes('expected object, got string'))
+        .replyToolCall('present', {
+          kind: 'report',
+          title: '汇报',
+          data: { summary: '要点', sections: [{ heading: '一', body: '正文' }] },
+        }),
+      step()
+        .inTurn()
+        .expect((req) => body(req).includes('已发进对话'))
+        .replyText('报告发好了。'),
+    ]);
+
+    await sendBatch(stack.core, conv.id, ['汇总一下']);
+    await waitFor(
+      async () =>
+        (await listAllMessages(stack.core, conv.id)).some(
+          (m) => 'text' in m.content && m.content.text === '报告发好了。',
+        ) || null,
+      { label: 'final reply' },
+    );
+    const card = (await listAllMessages(stack.core, conv.id)).find(
+      (m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'present',
+    );
+    expect(card).toBeDefined();
+    expect((card!.content as { present: unknown }).present).toMatchObject({
+      kind: 'report',
+      title: '汇报',
+      data: { summary: '要点', sections: [{ heading: '一', body: '正文' }] },
+    });
+    const cards = (await listAllMessages(stack.core, conv.id)).filter((m) => m.kind === 'card');
+    expect(cards).toHaveLength(1);
+  });
 });
