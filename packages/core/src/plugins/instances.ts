@@ -32,10 +32,7 @@ import type { PluginStore } from './store.js';
  * so decoding is deterministic) keep the mapping injective and the names greppable.
  */
 export function pluginSecretScope(pluginId: string): string {
-  const encoded = pluginId
-    .replaceAll('_', '_u')
-    .replaceAll('.', '_d')
-    .replaceAll('/', '_s');
+  const encoded = pluginId.replaceAll('_', '_u').replaceAll('.', '_d').replaceAll('/', '_s');
   return `plugin:${encoded}`;
 }
 
@@ -200,8 +197,7 @@ export class PluginInstanceStore {
 
   get(id: string): PluginInstanceRow | null {
     const row = this.#db.prepare('select * from plugin_instances where id = ?').get(id) as
-      | InstanceDbRow
-      | undefined;
+      InstanceDbRow | undefined;
     return row === undefined ? null : instanceFromRow(row);
   }
 
@@ -211,15 +207,7 @@ export class PluginInstanceStore {
         `insert into plugin_instances (id, plugin_id, kind, title, config_json, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(
-        row.id,
-        row.pluginId,
-        row.kind,
-        row.title,
-        row.configJson,
-        row.createdAt,
-        row.updatedAt,
-      );
+      .run(row.id, row.pluginId, row.kind, row.title, row.configJson, row.createdAt, row.updatedAt);
   }
 
   update(id: string, patch: { title?: string; configJson?: string; updatedAt: number }): void {
@@ -233,10 +221,9 @@ export class PluginInstanceStore {
       columns.push('config_json = ?');
       values.push(patch.configJson);
     }
-    this.#db.prepare(`update plugin_instances set ${columns.join(', ')} where id = ?`).run(
-      ...values,
-      id,
-    );
+    this.#db
+      .prepare(`update plugin_instances set ${columns.join(', ')} where id = ?`)
+      .run(...values, id);
   }
 
   delete(id: string): void {
@@ -270,6 +257,11 @@ export interface InstanceMaterializerContext {
   /** Submitted values (sensitive ones included — materializers land credentials). */
   values: Readonly<Record<string, PluginFieldValue>>;
   /**
+   * Absolute installed plugin tree (absent only in old unit-test stubs). Local-code
+   * templates (bundled MCPB) read their bundle from here.
+   */
+  pluginDir?: string | undefined;
+  /**
    * Reads one of this instance's stored secrets (null = none). Update flows that
    * re-test a connection need the CURRENT credential when the form omitted it.
    */
@@ -288,7 +280,12 @@ export interface InstanceMaterializer {
   /** Update domain data after an edit; may return a new title. */
   update(ctx: InstanceMaterializerContext): Promise<{ title?: string }>;
   /** Tear domain data down; MUST be idempotent (missing domain rows = success). */
-  remove(ctx: { pluginId: string; instanceId: string; kind: PluginInstanceKind; title: string }): Promise<void>;
+  remove(ctx: {
+    pluginId: string;
+    instanceId: string;
+    kind: PluginInstanceKind;
+    title: string;
+  }): Promise<void>;
 }
 
 // --- service --------------------------------------------------------------------------
@@ -391,6 +388,7 @@ export class PluginInstanceService {
         title: instance.title,
         manifest,
         values: { ...split.nonSensitive, ...split.sensitive },
+        pluginDir: this.#deps.registry.pluginDirOf(pluginId) ?? undefined,
         readStoredSecret: (key) =>
           this.#deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key)),
       });
@@ -427,9 +425,7 @@ export class PluginInstanceService {
     const fields = capabilityKindOf(instance.kind).instanceFields(manifest);
     const split = validatePluginFieldValues(fields, values, {
       hasStoredSecret: (key) =>
-        this.#deps.secrets.hasValue(
-          pluginInstanceSecretName(instance.pluginId, instance.id, key),
-        ),
+        this.#deps.secrets.hasValue(pluginInstanceSecretName(instance.pluginId, instance.id, key)),
     });
     // Materializer FIRST (same ordering as update has always had): a failure leaves the
     // stored row and secrets exactly as they were — no compensation window. (Create is
@@ -446,6 +442,7 @@ export class PluginInstanceService {
         title: instance.title,
         manifest,
         values: { ...merged, ...split.sensitive },
+        pluginDir: this.#deps.registry.pluginDirOf(instance.pluginId) ?? undefined,
         readStoredSecret: (key) =>
           this.#deps.secrets.getValue(
             pluginInstanceSecretName(instance.pluginId, instance.id, key),
@@ -523,9 +520,7 @@ export class PluginInstanceService {
 
   // --- internals -----------------------------------------------------------------
 
-  async #pluginForInstances(
-    pluginId: string,
-  ): Promise<{
+  async #pluginForInstances(pluginId: string): Promise<{
     row: { id: string };
     manifest: NonNullable<Awaited<ReturnType<PluginRegistry['manifestOf']>>>;
   }> {
@@ -546,7 +541,10 @@ export class PluginInstanceService {
     return { row, manifest };
   }
 
-  #resolveKind(declared: readonly PluginInstanceKind[], hint: PluginInstanceKind | undefined): PluginInstanceKind {
+  #resolveKind(
+    declared: readonly PluginInstanceKind[],
+    hint: PluginInstanceKind | undefined,
+  ): PluginInstanceKind {
     if (declared.length === 0) {
       throw new AppError('INVALID_INPUT', '该插件没有声明可添加的实例能力');
     }
@@ -581,7 +579,11 @@ export class PluginInstanceService {
     }
   }
 
-  #writeInstanceSecrets(pluginId: string, instanceId: string, sensitive: Record<string, string>): void {
+  #writeInstanceSecrets(
+    pluginId: string,
+    instanceId: string,
+    sensitive: Record<string, string>,
+  ): void {
     for (const [key, value] of Object.entries(sensitive)) {
       this.#deps.secrets.setValue(pluginInstanceSecretName(pluginId, instanceId, key), value);
     }

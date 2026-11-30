@@ -838,10 +838,13 @@ export const mcpServerSourceSchema = z.discriminatedUnion('kind', [
   }),
   // P4-M2：一个插件实例（`plugin_instances` 行）落地的 server，生命周期跟实例走
   // （`plugins.instances.update/delete`），宿主按插件启用集注入（同 `plugin` 口径）。
+  // `mcpb` 存在时 = 该实例由内嵌 MCPB 模版落地（本地 stdio server），包引用供卸载 /
+  // 引用计数 / 完整性复核使用。
   z.object({
     kind: z.literal('instance'),
     pluginId: z.string().min(3).max(200),
     instanceId: z.string().min(1).max(64),
+    mcpb: mcpbPackageRefSchema.optional(),
   }),
 ]);
 export type McpServerSource = z.infer<typeof mcpServerSourceSchema>;

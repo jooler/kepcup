@@ -123,7 +123,7 @@ class PluginsState {
         // 权限扩大、需要填配置（含只带可选字段的 MCPB：非敏感值不会被保留，直接更新
         // 会把用户改过的可选配置静默换回默认值）时，用户必须逐个确认。
         const needsInput = info.mcp.some(
-          (item) => item.kind === 'mcpb' && item.userConfigFields.length > 0,
+          (item) => item.kind === 'mcpb' && !item.template && item.userConfigFields.length > 0,
         );
         if (!info.installable || info.update?.permissionsExpanded === true || needsInput) {
           skipped += 1;

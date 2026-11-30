@@ -77,6 +77,7 @@ export function mcpbPackageOf(source: McpServerSource | undefined): McpbPackageR
   if (source.kind === 'mcpb')
     return { name: source.name, version: source.version, sha256: source.sha256 };
   if (source.kind === 'plugin') return source.mcpb ?? null;
+  if (source.kind === 'instance') return source.mcpb ?? null;
   return null;
 }
 
@@ -166,6 +167,20 @@ export interface McpbInstallRequest {
 }
 
 export interface McpbInspection extends McpbInspectOutput {
+  manifest: McpbManifest;
+}
+
+/** Per-account launch spec rendered from a bundled MCPB (instance template mode). */
+export interface McpbInstanceLaunch {
+  name: string;
+  version: string;
+  sha256: string;
+  displayName: string;
+  dir: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  fields: readonly McpbUserConfigField[];
   manifest: McpbManifest;
 }
 
@@ -279,6 +294,65 @@ export class McpbInstaller {
 
   async inspect(filePath: string): Promise<McpbInspection> {
     return this.#withSnapshot(filePath, (snapshot) => this.#inspectSnapshot(snapshot));
+  }
+
+  /**
+   * Instance-template mode (P4-M2): unpack (or reuse) the bundle and render one account's
+   * launch spec without registering a server. The caller lands its own `settings.mcpServers`
+   * entry (per instance) and mirrors sensitive values to `mcp:{serverId}:env:{KEY}`.
+   * Idempotent: `#extract` reuses an intact tree for the same sha256.
+   */
+  async prepareInstanceLaunch(input: {
+    filePath: string;
+    /** Optional confirmation hash (install-time flow); omitted = trust the plugin tree. */
+    sha256?: string | undefined;
+    values: Record<string, McpbUserConfigValue>;
+  }): Promise<McpbInstanceLaunch> {
+    return this.#withSnapshot(input.filePath, async (snapshot) => {
+      if (input.sha256 !== undefined && snapshot.sha256 !== input.sha256) {
+        throw invalid('包文件与确认时不一致（sha256 不符），请重新选择文件');
+      }
+      const inspection = await this.#inspectSnapshot(snapshot);
+      if (!inspection.compatible) {
+        throw new AppError(
+          'MCPB_INCOMPATIBLE',
+          inspection.incompatibleReason ?? '此包与当前环境不兼容',
+        );
+      }
+      const manifest = inspection.manifest;
+      const runtimeKind = runtimeOf(manifest);
+      const resolution = runtimeKind === null ? null : this.#deps.resolveRuntime(runtimeKind);
+      if (runtimeKind !== null && resolution === null) {
+        throw new AppError(
+          'MCPB_RUNTIME_MISSING',
+          `此包需要 ${runtimeLabel(runtimeKind)} 运行时，本机未检测到。请先在「设置 → 环境」安装，或从官网下载安装后重试。`,
+        );
+      }
+      const fields = inspection.userConfigFields;
+      const values = validateUserConfig(fields, input.values);
+      await this.#extract(snapshot.path, manifest, snapshot.sha256);
+      const dir = inspection.installDir;
+      const spec = renderLaunch(manifest, {
+        dir,
+        home: this.#deps.homeDir,
+        platform: this.#platform,
+        mode: 'install',
+        values,
+        commandOverride: this.#commandOverride(manifest, resolution),
+      });
+      return {
+        name: manifest.name,
+        version: manifest.version,
+        sha256: snapshot.sha256,
+        displayName: inspection.displayName,
+        dir,
+        command: spec.command,
+        args: spec.args,
+        env: spec.env,
+        fields,
+        manifest,
+      };
+    });
   }
 
   async #inspectSnapshot({ path: filePath, sha256, size }: Snapshot): Promise<McpbInspection> {
@@ -570,8 +644,29 @@ export class McpbInstaller {
   }
 
   /** Public pre-check for the plugin registry: an occupied slot with different content. */
-  slotConflict(name: string, version: string, sha256: string): { serverId: string } | null {
-    return this.#findSlotConflicts(name, version, sha256)[0] ?? null;
+  slotConflict(
+    name: string,
+    version: string,
+    sha256: string,
+    options: { ignoreInstancePluginId?: string | undefined } = {},
+  ): { serverId: string } | null {
+    const ignore = options.ignoreInstancePluginId;
+    const conflicts =
+      ignore === undefined
+        ? this.#findSlotConflicts(name, version, sha256)
+        : this.#deps.settings
+            .get()
+            .mcpServers.filter((server) => {
+              // A template's own per-account servers hold the slot while the plugin is
+              // installed; they must not block the plugin's own update.
+              if (server.source?.kind === 'instance' && server.source.pluginId === ignore) {
+                return false;
+              }
+              const pkg = mcpbPackageOf(server.source);
+              return pkg !== null && sameSlot(pkg, { name, version }) && pkg.sha256 !== sha256;
+            })
+            .map((server) => ({ serverId: server.id }));
+    return conflicts[0] ?? null;
   }
 
   #checkCatalog(slug: string, inspection: McpbInspection): void {

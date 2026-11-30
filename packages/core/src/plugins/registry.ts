@@ -466,6 +466,16 @@ export class PluginRegistry {
   }
 
   /**
+   * Installed plugin tree path (used by instance materializers that ship local code,
+   * e.g. an MCPB template). Null for builtin-only / unknown ids — builtins cannot own
+   * instance rows.
+   */
+  pluginDirOf(id: string): string | null {
+    const row = this.#deps.store.get(id);
+    return row === null ? null : this.#dirOf(row.id, row.version);
+  }
+
+  /**
    * 已装插件清单的贡献（未装 / 清单损坏 = null）。P3 起邮件贡献即实例供给规范，
    * 运行时按清单直读；不再有「模板 overlay」读取口。
    */
@@ -882,8 +892,10 @@ export class PluginRegistry {
       }
 
       // user_config pre-validation BEFORE any persistent write (keeps the MCPB error code).
+      // Instance templates fill user_config per account later, not at install.
       for (const contribution of manifest.contributions.mcp) {
         if (contribution.kind !== 'mcpb') continue;
+        if (manifest.instances?.includes('mcp') === true) continue;
         const item = inspection.mcp.find(
           (entry) => entry.kind === 'mcpb' && entry.id === contribution.id,
         );
@@ -1619,6 +1631,7 @@ export class PluginRegistry {
       value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
     for (const contribution of manifest.contributions.mcp) {
       if (contribution.kind !== 'mcpb') continue;
+      if (manifest.instances?.includes('mcp') === true) continue;
       const item = inspection.items.mcp.find(
         (entry) => entry.kind === 'mcpb' && entry.id === contribution.id,
       );

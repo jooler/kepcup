@@ -2128,6 +2128,8 @@ export const zhCN = {
   'plugins.consent.skillDeps': '需要运行时：{deps}',
   'plugins.consent.mcp': 'MCP 服务器',
   'plugins.consent.mcpb': '内嵌本地包 · 启动命令',
+  'plugins.consent.mcpbTemplateHint':
+    '安装时不填写凭据；保存后在插件「管理」里逐个添加账号，每个账号可单独分配给不同 Bot。',
   'plugins.consent.mcpHttp': '远端服务 · {host}',
   'plugins.consent.runtimeMissing': '未检测到 {runtime} 运行时，安装后即可继续',
   'plugins.consent.runtimeDownload': '下载 {runtime}',

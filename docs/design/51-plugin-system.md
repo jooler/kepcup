@@ -513,10 +513,13 @@ headers 凭据走 secrets、通用模版 `url:''` 端点进表单并可用 `urlS
 的实例口径、启动对账 `reconcileMcpInstanceRows`、renderer 实例列表/表单
 （`ExtensionMcpInstances` / `McpInstanceForm`）均已就位；首批消费者是官方文档平台插件
 （`mcp-tencent-docs` 厂商模版 / `mcp-feishu` 通用模版）。
-**仍顺延**：`app.kepcup/custom-mcp` 通用插件收编手动 MCP（含 stdio / MCPB 实例形态）、
+**仍顺延**：`app.kepcup/custom-mcp` 通用插件收编手动 MCP（含任意 stdio 实例形态）、
 手动 server 惰性迁移、`DEV-075` 的 `McpSection` 手动管理区退役；M2 邮件 OAuth 子 schema；
 custom-connector 实例化；短信 / 电话 / 传感器能力类型（按 §15.1 菜谱）；
 插件依赖与合集；多市场并列；developer-portal 提交审核；`capabilitySummary` 多语言重建。
+**2026-12-01 补记**：内嵌 MCPB 的实例化（`instances: ['mcp']` + `mcpb` 贡献 +
+`instanceFields` 镜像 `user_config`）已落地，供阿里云运维等多账号插件使用；任意 stdio
+模版仍随 `custom-mcp` 顺延。
 迁移号已用到 0066（`0066_plugin_im.sql`），新迁移从 0067 起。
 
 ### 15.8 启用说明与插件激活通报（2026-11-03）

@@ -158,6 +158,8 @@ export const pluginConsentMcpSchema = z.discriminatedUnion('kind', [
     mcpbSha256: z.string(),
     unpackedSize: z.number().int(),
     userConfigFields: z.array(pluginFieldSchema),
+    /** Per-account template: fields are filled when an account is added, not at install. */
+    template: z.boolean().default(false),
     compatible: z.boolean(),
     incompatibleReason: z.string().nullable(),
   }),

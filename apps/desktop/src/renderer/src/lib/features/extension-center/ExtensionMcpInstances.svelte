@@ -58,6 +58,8 @@
   });
 
   function subtitle(instance: PluginInstanceSummary): string {
+    const note = instance.values.note;
+    if (typeof note === 'string' && note.trim().length > 0) return note.trim();
     const url = instance.values.url;
     if (typeof url === 'string' && url.length > 0) return url;
     return plugins.nameOf(instance.pluginId);

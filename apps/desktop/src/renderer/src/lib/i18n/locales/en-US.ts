@@ -2208,6 +2208,8 @@ export const enUS = {
   'plugins.consent.skillDeps': 'Needs runtimes: {deps}',
   'plugins.consent.mcp': 'MCP servers',
   'plugins.consent.mcpb': 'Embedded local package · launch command',
+  'plugins.consent.mcpbTemplateHint':
+    'Credentials are added after install: open the plugin’s Manage page and add one account per credential set. Each account can be assigned to different Bots.',
   'plugins.consent.mcpHttp': 'Remote service · {host}',
   'plugins.consent.runtimeMissing': 'No {runtime} runtime detected — install it to continue',
   'plugins.consent.runtimeDownload': 'Download {runtime}',

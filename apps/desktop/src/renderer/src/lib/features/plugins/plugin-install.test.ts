@@ -33,6 +33,7 @@ const mcpbItem = {
   unpackedSize: 1024,
   compatible: true,
   incompatibleReason: null,
+  template: false,
   userConfigFields: [
     field({ key: 'api_key', title: 'API Key', required: true, sensitive: true }),
     field({ key: 'port', type: 'number', default: 8080 }),
@@ -107,6 +108,16 @@ describe('plugin install form helpers', () => {
     ).toEqual([]);
     // 全新安装没有已存 secret 可保留：必填敏感仍必须填。
     expect(missingPluginConfig(info, form)).toEqual(['「Doc Tools」API Key']);
+  });
+
+  it('instance templates never ask for credentials at install time', () => {
+    const template: PluginInspectOutput = {
+      ...info,
+      mcp: [{ ...mcpbItem, template: true }],
+    };
+    expect(initialPluginForm(template)).toEqual({});
+    expect(missingPluginConfig(template, {})).toEqual([]);
+    expect(buildPluginUserConfig(template, {})).toEqual({ docs: {} });
   });
 
   it('builds typed userConfig per MCPB, keeping empty objects', () => {

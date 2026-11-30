@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PluginInspectOutput } from '@kepcup/shared';
+  import type { PluginConsentMcp, PluginInspectOutput } from '@kepcup/shared';
   import { t, listSeparator } from '$lib/i18n';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -38,7 +38,12 @@
       info.conflicts.length > 0 ||
       (info.existing !== null && info.update === null),
   );
-  const mcpbItems = $derived(info.mcp.filter((item) => item.kind === 'mcpb'));
+  const mcpbItems = $derived(
+    info.mcp.filter(
+      (item): item is Extract<PluginConsentMcp, { kind: 'mcpb' }> =>
+        item.kind === 'mcpb' && !item.template,
+    ),
+  );
   /** D125 P4：执行型插件的能力披露（null = 数据型，整块不渲染）。 */
   const runtimeView = $derived(runtimeDisclosureView(info.runtime));
   /** web-shell（remote 端点）没有系统浏览器通路：按约定置灰为「仅桌面」而非可点无效。 */
@@ -236,6 +241,11 @@
               <span class="text-sm">{item.displayName}</span>
               <Badge variant="outline">{item.serverType}</Badge>
             </div>
+            {#if item.template}
+              <p class="text-xs text-muted-foreground">
+                {t('plugins.consent.mcpbTemplateHint')}
+              </p>
+            {/if}
             <Label class="mt-1 text-xs text-muted-foreground">{t('plugins.consent.mcpb')}</Label>
             <code class="block overflow-x-auto rounded bg-muted px-2 py-1.5 text-xs whitespace-pre"
               >{item.launchCommand}</code

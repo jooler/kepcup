@@ -2882,6 +2882,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           removeValue: (name) => secrets.removeValue(name),
         },
         mcp,
+        mcpb,
         disconnector: appRuntime.disconnector,
         revokeMcpServerChanges: (previous, next) =>
           settingsPermissionEffects.revokeMcpServerChanges(previous, next),
