@@ -26,20 +26,20 @@ export const WIDE_RIGHT_PANEL_MIN_WIDTH = 300;
  */
 export const WIDE_RIGHT_PANEL_DEFAULT_SHARE = 0.41;
 /** 覆盖抽屉（中窄窗口的右栏形态）的固定宽（px）：内容 300 可用 + 留白。 */
-export const PANEL_DRAWER_WIDTH = 360;
+export const PANEL_DRAWER_WIDTH = 420;
 /**
  * 并排形态下对话区的舒适宽线（px）：低于它右栏展开会把对话挤得不舒适，切覆盖抽屉。
  * 推算：对话可用宽 =（窗口宽 − 有效侧栏宽）×（1 − 右栏默认占比）；默认侧栏 280 下
  * 对应窗口 ~1178px（主 Bot 调研建议的 1150~1200 一档）——窗口 900~1100 的实测挤压
  * 区间对应对话 ~370~480px，远低于此线。
  */
-export const PANEL_DRAWER_CHAT_ENTER_WIDTH = 530;
+export const PANEL_DRAWER_CHAT_ENTER_WIDTH = 680;
 /**
  * 退出抽屉回到并排的宽线（px，含）：与进入线构成 40px 滞回缓冲（对齐窄屏
  * 640/680 的风格）——判定轴是对话可用宽，断点附近拖拽不抖动，且侧栏拖宽/收窄
  * 同样受这条线保护（右栏宽度是按窗口比例切的，侧栏挤占同样伤对话区）。
  */
-export const PANEL_DRAWER_CHAT_EXIT_WIDTH = 570;
+export const PANEL_DRAWER_CHAT_EXIT_WIDTH = 700;
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'kepcup.sidebar.width';
 
 /** localStorage 的最小结构面（node 单测用替身注入）。 */
