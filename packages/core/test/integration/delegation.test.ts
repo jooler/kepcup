@@ -55,6 +55,12 @@ const isFollowUp = (req: MockChatRequest) => req.lastUserText().includes('委派
 const isAfterDelegateCall = (req: MockChatRequest) =>
   body(req).includes('delegation_id') && !isFollowUp(req) && !isDelegatedTrigger(req);
 
+/** The request's system prompt text (first message, when it is a plain string). */
+const systemText = (req: MockChatRequest): string => {
+  const first = req.body.messages?.[0];
+  return typeof first?.content === 'string' ? first.content : '';
+};
+
 interface Pair {
   a: Bot;
   b: Bot;
@@ -493,6 +499,53 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]!.id).toBe(message.id);
   }, 90_000);
+
+  it('A→管家：管家可接受委派，委派轮注入 <butler_rules>，结果经 follow-up 回 A', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const a = await makeBot(core, '小甲');
+    const aConv = (await openDirect(core, a.id)).id;
+    const butler = ((await core.rpc.call('butler.ensure', {})) as {
+      bot: Bot;
+      conversationId: string;
+    }).bot;
+    llm.script('mock-main', [
+      step()
+        .expect((req) => req.lastUserText().includes('请管家汇总'))
+        .replyToolCall('delegate_to_bot', { bot_id: butler.id, task: '汇总一下通讯录' }),
+      step().expect(isAfterDelegateCall).replyText('已经转交给管家了，结果出来我会告诉你。'),
+      step().expect(isDelegatedTrigger).replyText('BUTLER-RESULT 通讯录共 3 位联系人'),
+      step().expect(isFollowUp).replyText('管家汇总好了：通讯录共 3 位联系人。'),
+    ]);
+    await sendBatch(core, aConv, ['请管家汇总一下通讯录']);
+
+    // 委派行落库指向管家，走与普通 B 相同的 v2 链路。
+    const done = await waitDelegation(stack, (d) => d.status === 'completed');
+    expect(done.fromBotId).toBe(a.id);
+    expect(done.toBotId).toBe(butler.id);
+    expect(done.resultExcerpt).toBe('BUTLER-RESULT 通讯录共 3 位联系人');
+    const exchange = core.services.domain!.conversations.getOrThrow(done.exchangeConversationId!);
+    expect(exchange.type).toBe('bot_direct');
+    expect(exchange.toBotId).toBe(butler.id);
+
+    // 管家的委派轮真的执行：系统提示含 <butler_rules>，触发段说明是转交。
+    const butlerReq = llm.requestsFor('mock-main').find(isDelegatedTrigger)!;
+    expect(systemText(butlerReq)).toContain('<butler_rules>');
+    expect(body(butlerReq)).toContain('代用户转交');
+
+    // 终回复按 v2 链路回到 A（internal follow-up），A 向用户转述。
+    const followUp = await waitFor(async () =>
+      (await listAllMessages(core, aConv)).find(
+        (m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT,
+      ),
+    );
+    expect(followUp.content).toMatchObject({ internal: true });
+    await waitFor(async () =>
+      (await listMessages(core, aConv)).find(
+        (m) => (m.content as { text?: string }).text === '管家汇总好了：通讯录共 3 位联系人。',
+      ),
+    );
+  }, 40_000);
 });
 
 describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
