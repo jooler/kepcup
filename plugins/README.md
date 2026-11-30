@@ -19,6 +19,7 @@ plugins/
   dashscope/           阿里云百炼（D124）：instances: ['capability-model'] + 13 条模型条目
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
+  mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md
 ```
@@ -286,3 +287,26 @@ cd infra/cloudflare/directory && npx wrangler deploy
   `--verify` 通过、与签名产物逐字节一致，**28 个包从 `pkg.kepcup.com` 全量拉回逐一
   sha256 / 大小复核通过**。索引 28 条：dashscope / volcengine-ark / mcp-feishu 仍属
   待发布批次，未纳入。
+
+### 阿里云运维上架（1 个，2026-12-01 发布）
+
+- 新增 `mcp-aliyun-ops`（**阿里云运维**）0.2.0、`io.kepcup` 命名空间、tier `verified`：
+  内嵌官方 `alibabacloud.mcp-proxy`（离线 wheelhouse）+ Node 启动器，支持多个阿里云
+  账号实例（每账号独立 stdio MCP 服务、独立 AK / 策略）、账号备注名 / 备注，
+  Bot 详情逐个勾选账号。
+- **发布门槛**：`instances: ['mcp']` + `mcpb` 实例模版（`instanceFields` 镜像 MCPB
+  `user_config`）是 v0.6.7 之后的新宿主能力，`engines.kepcup` 必须抬到 `>=0.6.8`；
+  已发布宿主 ≤0.6.7 在索引层过滤本条目，升级后可见。`RELEASE-GUIDE.md` §1 门槛表
+  已补对应行。
+- 上架前对拍：29 个发布集插件重打包，既有 28 个包 sha256 / 大小与线上逐字节一致
+  （R2 零重传）；`dashscope-t2i` 沿用线上 1.2.1 字节（与上批同款：源码 README /
+  runtime bundle 已漂移，但同一 version 不允许两种字节，本次不重传、不升版）。
+  新对象仅 `mcp-aliyun-ops`（`0722f7ac…`，61,961,463 B / 59.1 MiB），内含 MCPB
+  sha256 `ee9b1f82…`。
+- 签名索引 `generatedAt=2026-11-30T21:28:22.506Z`（严格递增、29 条），生产密钥
+  `kepcup-plugins-2026-1`；R2 上传 1 包后 `wrangler deploy` 上线（Worker version
+  `b2752342-e8d4-438e-a2ca-c4b4f2f20d26`，`Uploaded kepcup-directory` +
+  `dl.kepcup.com`，2/2 assets）。线上索引拉回 `--verify` 通过、与签名产物逐字节一致，
+  **29 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。索引 29 条：
+  dashscope / volcengine-ark / mcp-feishu 仍属待发布批次，`reference-media` 仍为
+  开发者调试包，未纳入。
