@@ -496,6 +496,24 @@ describe('turn version of <platform_rules>', () => {
     expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('先回应再行动');
   });
 
+  it('拟人交流：及时回应、不把用户晾着；意图不明确时先问清楚再动手', () => {
+    const turn = buildSystemPrompt({ ...base, loop: 'turn' });
+    expect(turn).toContain('像真人同事一样交流');
+    expect(turn).toContain('不要用客服腔');
+    expect(turn).toContain('不用先客套「收到」');
+    expect(turn).toContain('让用户知道你在处理、不用干等');
+    expect(turn).toContain('用户意图不明确时');
+    expect(turn).toContain('先问清楚再动手');
+    expect(turn).toContain('一次只问最关键的 1~2 个问题');
+    expect(turn).toContain('简单直接、意图清楚的请求别反问');
+
+    const task = buildSystemPrompt({ ...base, loop: 'task' });
+    expect(task).toContain('像真人同事一样交流');
+    expect(task).toContain('用 ask_user 把最关键的 1~2 个问题问清楚');
+    // 对话轮的直接追问条款不进任务版。
+    expect(task).not.toContain('用户意图不明确时');
+  });
+
   it('turn: 媒体生成路由——真实媒体文件派任务经工具产出，不推第三方工具', () => {
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
     expect(turn).toContain('generate_image / generate_speech / generate_video');

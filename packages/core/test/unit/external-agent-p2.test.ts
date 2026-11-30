@@ -265,6 +265,8 @@ describe('ACP prompts', () => {
       tools: promptTools(CLAUDE, tools),
     });
     expect(session).toContain('<platform_rules>');
+    expect(session).toContain('像真人同事一样交流');
+    expect(session).toContain('把需要用户确认的问题、你的建议做法与风险写进任务结果');
     expect(session).toContain('mcp__kepcup__remember');
     expect(session).toContain('mcp__kepcup__skip_reply');
     expect(session).toContain('mcp__kepcup__get_user_profile');
