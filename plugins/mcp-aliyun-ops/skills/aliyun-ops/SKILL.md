@@ -42,8 +42,14 @@ description: 通过阿里云 OpenAPI 运维账号：检索 API 与官方文档�
 5. **读文档**：产品用法 / 配额 / 错误码优先查 `SearchDocuments` 或 `GrepDocuments`，
    再按 `doc_id` 用 `GetDocument` 读正文。
 
-CLI 参数因产品而异：ECS / RDS / VPC 等的地域参数是 `--biz-region-id`，只给 `--region` 会报
-`missing required parameter`；不确定时用 `GetApiDefinition` 核对必填参数。
+CLI 参数因产品与拼写风格而异：ECS / RDS / VPC 等的地域参数名要与命令拼写匹配。
+kebab 拼写（`ecs describe-instances`）用 `--biz-region-id`，只给 `--region` 会报
+`missing required parameter`，例如
+`aliyun ecs describe-instances --biz-region-id cn-hangzhou --page-size 20`；
+camel 拼写（`ecs DescribeInstances`）用 `--RegionId`，例如
+`aliyun ecs DescribeInstances --RegionId cn-hangzhou`。
+混用（kebab 命令带 `--RegionId`，或 camel 命令带 `--biz-region-id`）会报
+`"--biz-region-id" is not a valid parameter or flag`；不确定时用 `GetApiDefinition` 核对必填参数。
 **每条命令都必须显式带地域**，OSS 列 bucket 除外（`aliyun oss ls` 可直接用，`ls` 不匹配
 `list-*` 规则，默认策略已按 `oss:ls=allow` 单独放行）；用户没说地域时先问，禁止默认假设 `cn-hangzhou`。
 `CallCLI` 只执行单条命令，不支持管道、重定向或 shell 组合。
