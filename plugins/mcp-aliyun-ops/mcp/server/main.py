@@ -21,8 +21,9 @@ import sys
 from urllib.parse import urlsplit
 
 DEFAULT_SAFETY_POLICY = (
-    "*:describe-*=allow,*:list-*=allow,*:get-*=allow,"
-    "*:query-*=allow,*:search-*=allow,*=deny"
+    "*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,"
+    "*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,"
+    "*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny"
 )
 
 # 默认只暴露发现 / 文档 / 受策略约束的 CLI 执行面。

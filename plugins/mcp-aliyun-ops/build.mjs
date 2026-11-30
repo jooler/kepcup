@@ -58,7 +58,7 @@ const FILES = [
 const FIXED_MTIME = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000);
 const TEA_SDIST_NAME = 'alibabacloud-tea-0.4.3.tar.gz';
 const READ_ONLY_POLICY =
-  '*:describe-*=allow,*:list-*=allow,*:get-*=allow,*:query-*=allow,*:search-*=allow,*=deny';
+  '*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny';
 const ALLOWED_TOOLS = [
   'AlibabaCloud___ListProducts',
   'AlibabaCloud___ListApis',

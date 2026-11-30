@@ -74,9 +74,9 @@
     "safetyPolicy": {
       "type": "string",
       "title": "安全策略（只读默认）",
-      "description": "默认只允许 Describe / List / Get / Query / Search 类命令，其余拒绝；最后必须有 *=deny 或 *=allow。允许写操作前请确认影响范围。",
+      "description": "默认只允许 Describe / List / Get / Query / Search 类命令（camel 与 kebab 两种写法都放行；oss:ls 单独放行），其余拒绝；最后必须有 *=deny 或 *=allow。允许写操作前请确认影响范围。",
       "required": true,
-      "default": "*:describe-*=allow,*:list-*=allow,*:get-*=allow,*:query-*=allow,*:search-*=allow,*=deny"
+      "default": "*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny"
     },
     "serverUrl": {
       "type": "string",

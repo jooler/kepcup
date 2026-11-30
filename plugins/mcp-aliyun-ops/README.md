@@ -92,10 +92,13 @@ Core 本身是账号级资源；插件不会替用户创建或删除它。
 MCPB 的 `ALIBABACLOUD_MCP_SAFETY_POLICY` 默认值：
 
 ```text
-*:describe-*=allow,*:list-*=allow,*:get-*=allow,*:query-*=allow,*:search-*=allow,*=deny
+*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny
 ```
 
-它由代理在连接前应用到 Bearer Token 上。实测 `aliyun ecs delete-instance ...` 会被拒绝，
+它由代理在连接前应用到 Bearer Token 上。动作名大小写敏感，camel 与 kebab 不互相通配：
+上游工具示例常用 camel（`DescribeInstances`），CLI 文档常用 kebab（`describe-instances`），
+因此每种只读前缀按两种拼写各写一条（语义上没有放宽写操作）；OSS 的 `ls` 不匹配
+`list-*`，单独按 `oss:ls=allow` 放行。实测 `aliyun ecs delete-instance ...` 会被拒绝，
 返回 `operation blocked by safety policy`，不会发出删除请求。用户自定义策略缺少 catch-all 时，
 入口会自动追加 `,*=deny`。
 
@@ -159,7 +162,8 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 - **Core / 站点前置**：账号没有 Core 时自动发现会失败；见上文兜底。v1 仅支持中国站 CN，
   INTL 未验证、暂不支持。
 - **卸载**：会删除 server、密钥与解包目录；uv 的共享缓存（`~/.cache/uv`）保留，便于重装。
-- **策略语法**：安全策略是上游 CLI 的 `service:action=allow/deny` 表达式，按首个匹配规则生效。
+- **策略语法**：安全策略是上游 CLI 的 `service:action=allow/deny` 表达式，按首个匹配规则生效，
+  动作名大小写敏感；同一动作的 camel / kebab 两种拼写需各写一条才能都放行（默认策略已包含）。
   写操作放行规则需要用户自己确认语法与影响。
 
 ## 开发者说明
@@ -264,5 +268,5 @@ universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准�
 体积与耗时：本地 wheelhouse + Python 3.12 下首次 `initialize` 约 3–6 秒、
 `initialize + tools/list` 约 4–7 秒；冷 PyPI 安装约 131 秒（这就是改用离线 wheelhouse 的原因）。
 MCPB 因内含六平台 cp312 wheel，体积 59.7 MB，sha256
-`9757eb8ad297706d5167903c7e679c90d38808ab83f2bc416846cc5b65e753ba`；
+`ee9b1f8210b85af5de1ce819197ab511ae8d907f7097632a5c33a22f5ff39fb8`；
 打包后的 `.kepcup` 约 61.95 MB（59.1 MiB，最终 sha256 见提交 / 发布记录）。
