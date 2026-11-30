@@ -169,20 +169,24 @@ test('plugins-manage: card settings form round-trips config through config_json 
     await page.locator('[data-testid="plugins-install-hint-done"]').click();
     await expect(page.locator('[data-testid="plugins-install-hint"]')).toBeHidden();
 
-    // ⋮ 菜单出现「设置…」（configFields 非空才出现），点开卡内表单。
+    // ⋮ 菜单出现「设置…」（configFields 非空才出现），进入扩展中心的插件设置页。
     // 菜单内容渲染在 body portal：先点开卡右上角 ⋮ 触发器，再点菜单项。
+    // 设置页是 contentView（testid plugins-config-page），不再按插件 id 挂内嵌表单。
     await card.locator(`[data-testid="plugins-menu-${CONFIG_PLUGIN_ID}"]`).click();
     await page.locator(`[data-testid="plugins-config-menu-${CONFIG_PLUGIN_ID}"]`).click();
-    const panel = dialog.locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}"]`);
+    const panel = dialog.locator('[data-testid="plugins-config-page"]');
     await expect(panel).toBeVisible();
+    await panel.locator('[data-testid="plugins-config-page-field-endpoint"]').fill(
+      'https://cfg.example.com',
+    );
     await panel
-      .locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}-field-endpoint"]`)
-      .fill('https://cfg.example.com');
-    await panel
-      .locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}-field-apikey"]`)
+      .locator('[data-testid="plugins-config-page-field-apikey"]')
       .fill('sk-live-SECRET');
-    await panel.locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}-save"]`).click();
+    await panel.locator('[data-testid="plugins-config-page-save"]').click();
+    // 保存后设置页仍留在本页（toast 成功）；回列表再重开，核对敏感值不回显。
+    await dialog.locator('[data-testid="plugins-content-back"]').click();
     await expect(panel).toBeHidden({ timeout: 15_000 });
+    await expect(card).toBeVisible();
 
     // 落点：非敏感进 config_json，敏感只进 secrets（快照只有键名，永无明文）。
     const config = (await rpc(page, 'plugins.config.get', { id: CONFIG_PLUGIN_ID })) as {
@@ -197,12 +201,10 @@ test('plugins-manage: card settings form round-trips config through config_json 
     await card.locator(`[data-testid="plugins-menu-${CONFIG_PLUGIN_ID}"]`).click();
     await page.locator(`[data-testid="plugins-config-menu-${CONFIG_PLUGIN_ID}"]`).click();
     await expect(panel).toBeVisible();
-    await expect(
-      panel.locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}-field-endpoint"]`),
-    ).toHaveValue('https://cfg.example.com');
-    await expect(
-      panel.locator(`[data-testid="plugins-config-${CONFIG_PLUGIN_ID}-field-apikey"]`),
-    ).toHaveValue('');
+    await expect(panel.locator('[data-testid="plugins-config-page-field-endpoint"]')).toHaveValue(
+      'https://cfg.example.com',
+    );
+    await expect(panel.locator('[data-testid="plugins-config-page-field-apikey"]')).toHaveValue('');
   } finally {
     await app?.close();
     await llm.stop();

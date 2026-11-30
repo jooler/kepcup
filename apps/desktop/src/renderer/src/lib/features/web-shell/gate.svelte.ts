@@ -109,7 +109,9 @@ class WebGateState {
       // 团队端点（探测 body 带 member）：团队上下文立即拉起（bootstrap 等连接
       // 建立后自动完成），改密要求优先于进 App。
       if (probe.member !== undefined) {
-        teamContext.begin();
+        // 探测已给出当前成员 id：同步交给团队上下文，dm 对端首帧即可区分
+        // 「自己 / 对方」（换账号后也立即覆盖旧 viewer id）。
+        teamContext.begin(probe.member.id);
         if (probe.mustChangePassword === true) {
           this.mustChangePassword = true;
           this.view = 'change-password';
@@ -167,7 +169,9 @@ class WebGateState {
           mustChangePassword?: boolean;
         } | null;
         if (body?.member !== undefined && typeof body.member.id === 'string') {
-          teamContext.begin();
+          // 登录响应已给出当前成员 id：同步交给团队上下文，避免用上一个账号的
+          // viewer id 猜 dm 对端（冷启动探测未认证时不会覆盖旧值）。
+          teamContext.begin(body.member.id);
           if (body.mustChangePassword === true) {
             // 先改密再进 App：会话 Cookie 已就位，但拨号推迟到改密成功后。
             this.mustChangePassword = true;

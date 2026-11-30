@@ -878,9 +878,13 @@ export class McpService {
     await Promise.allSettled([...this.#pending.values()].map((entry) => entry.promise));
     for (const [serverId, state] of [...this.#connections.entries()]) {
       const serverName = this.#nameOf(serverId);
-      await state.client.close().catch(() => {});
-      state.offNotification?.();
+      // 先摘掉再关（与 closeServer 同序，2026-11 实跑观察修正）：onClose 回调
+      // 见到连接已不是当前连接，不计失败、不发「连接被服务端关闭」——app 关停
+      // 不是服务端断开，不该给失败预算 +1 和误导状态。
       this.#connections.delete(serverId);
+      state.offNotification?.();
+      state.status = 'closed';
+      await state.client.close().catch(() => {});
       this.#deps.statusSink.emit({ serverId, serverName, status: 'closed' });
     }
     this.#failures.clear();

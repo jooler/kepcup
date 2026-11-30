@@ -178,16 +178,16 @@ export function buildWatchTools(input: {
     name: 'watch_list',
     description: '列出你在当前对话中的网页监看（进行中与已暂停的）。',
     parameters: Type.Object({}),
-    execute: async () => {
+    execute: async (_params, toolCtx) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
       const rows = watch.listForBotInConversation(ctx.botId, ctx.conversationId);
       if (rows.length === 0) return { ok: true, content: '当前对话没有网页监看。' };
       // URLs / selectors / condition texts come from user or web material.
-      return {
-        ok: true,
-        content: untrustedBlock(rows.map((row) => `- ${describeWatchLine(row)}`).join('\n')),
-      };
+      // D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始清单——
+      // 包裹是给模型上下文的数据边界，脚本处理原始数据（schedule-tools 同款）。
+      const body = rows.map((row) => `- ${describeWatchLine(row)}`).join('\n');
+      return { ok: true, content: toolCtx?.nested === true ? body : untrustedBlock(body) };
     },
   };
 

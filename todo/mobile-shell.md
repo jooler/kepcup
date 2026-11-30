@@ -19,6 +19,7 @@
 ## WP2 P1:连接闭环
 
 - [x] 首页三入口:扫码(native scanner)/ 手动地址输入(连通性预检)/ 最近连接(Preferences 持久化)
+- [x] **团队服务器原生登录(2026-11-30)**:首页「团队服务器」入口(地址 + 成员账号密码),CapacitorHttp 原生完成 `whoami/login/password/logout`;Cookie 由原生 Cookie 存储同步进 WebView;最近连接记录 team 目标与账号,支持恢复 / 切换账号 / 退出;登录前探测 `/` 是否托管 web 客户端;iOS ATS 补原生私网 CIDR 例外
 - [x] `parsePairingLink` 抽到 `packages/shared`(domain/pairing-link.ts),renderer re-export,shared build + 定向测试
 - [x] renderer 壳模式三小改:`getWebTransport` localStorage 注入、Gate「断开」按钮、web-main 跳过 SW
 - [ ] 真机验收矩阵(iOS + Android 各一):
@@ -38,6 +39,7 @@
 - [ ] 桌面配对弹窗加「用手机 App 连接」提示文案
 - [ ] Android APK 构建脚本(`cap sync` + gradle assembleRelease)与直装文档
 - [x] iOS TestFlight 首个构建上传(2026-11-11,流程见验收记录)
+- [x] **iOS TestFlight 团队原生登录构建(2026-11-30)**:0.6.5 (build 2),Delivery UUID `ddf39ac7-1dc8-4bee-92c7-243d211208b6`;新增首页团队服务器原生登录 + ATS 私网例外 + 团队端点跳过首启向导
 
 ## WP4 P3(另行立项,不阻塞)
 
@@ -55,3 +57,6 @@
   - **Bundle ID 决策**:ASC 的 KepCup 记录是「单记录多平台」,Bundle ID `app.kepcup.desktop` 同时承载 macOS 与 iOS(SKU 才是 app.kepcup.mobile)。工程 iOS/Android/capacitor 配置统一改用 `app.kepcup.desktop`;Android 侧同步移动 MainActivity 包路径。
   - **无设备团队签名**:团队没有注册过 iOS 设备,Apple Development 描述文件建不了;分发链路不需要设备——用 API key 创建 `IOS_DISTRIBUTION` 证书(CSR 本地 openssl 生成 → `POST /v1/certificates`)、创建 `IOS_APP_STORE` 描述文件(`POST /v1/profiles`)、本地免签归档(`CODE_SIGNING_ALLOWED=NO`)→ `exportArchive` 手动签名(destination=export)→ `xcrun altool --upload-app --apiKey` 上传。**云签名(cloud-managed)这条线走不通**:API key 是「开发者」角色,无 cloud signing 权限——本地证书 + 手动签名绕过。
   - **可复用产物**:`apps/mobile/release/exportOptions.plist`(手动签名模板)、ASC API 的 ES256 JWT 生成/证书/描述文件调用已在 todo 留档,后续自动化(WP3 的构建脚本)直接照抄。
+- **2026-11-30(团队服务器原生登录 + TestFlight build 2)**:首页新增「团队服务器」入口(地址 + 成员账号密码),`CapacitorHttp` 原生完成 `whoami/login/password/logout`,Cookie 由原生存储同步进 WebView;最近连接新增 `team` 目标(账号回填 / 一键恢复 / 切换账号 / 退出),登录前探测 `/` 是否托管 web 客户端;iOS ATS 补 `NSAllowsLocalNetworking` + 私网 CIDR 例外;web 壳登录页补「断开」出口;团队端点跳过本机首启向导。验证:`mobile` / `mobile-svelte` 4 文件 59 例、mobile typecheck/svelte-check 0 错、定向 eslint 0 错;真实 team-server 契约脚本验证 `whoami → login → whoami → web → logout` 全通;Playwright 验证团队 web 客户端登录态直达(不再出现首启向导)与壳内登录页「断开」出口。TestFlight:0.6.5 (build 2),Delivery UUID `ddf39ac7-1dc8-4bee-92c7-243d211208b6`。
+- **2026-11-30(team-server 托管 web 构建)**:私有仓新增 `pnpm build:web`(宿主 `apps/desktop` web 构建 → `apps/team-server/web/`),`resolveWebDir` 在源码布局自动探测仓根 `web/`(Docker 打包布局不变);未托管时首页明确提示 `--web-dir`,不把用户丢进纯文本页。
+- **2026-11-30(iOS TestFlight build 2 反馈修复)**:①安全区:原生壳 WebView 的 `display-mode` 不是 standalone,`app.css` 的 PWA 安全区块不命中——`web-main` 打 `kepcup-native-shell`,body 用 `env(safe-area-inset-*)` 让位刘海/灵动岛/Home 条,fixed 全屏层(右栏覆盖层/设置/搜索/新增面板/文件卡)补 `.native-safe-area`;②消息行:手机形态限宽 `100% - 48px`(一个头像 + gap),hover 操作组整组不渲染、保留右键菜单;③原生壳恒窄屏(横竖屏都单栏),左缘右滑与 UI 返回共用 `closeTopLayer`:Bot 详情覆盖层先收起,会话详情回到底部四 tab 主界面;④Bot 详情已是全屏覆盖层,补安全区与右滑退出;⑤消息列表显式 `overflow-x-hidden`,流式 Markdown 长 token 任意折行、表格在气泡内横滚,页面级无横向滚动条。验证:CDP safe-area 注入(59/34)下 app-shell / gate 高度正确、覆盖层 header 从 59px 开始;CDP 触摸事件验证会话详情右滑回 tab 页、覆盖层右滑回会话;Playwright 390px 下长 token/8 列 markdown 无横向溢出、`message-actions` 为 0;desktop typecheck 0 error、定向 19 例全绿、eslint 0 错。

@@ -336,9 +336,17 @@ export async function startMockLlm(): Promise<MockLlmServer> {
           for (let i = messages.length - 1; i >= 0; i--) {
             const message = messages[i];
             if (message && message.role === 'user') {
-              return typeof message.content === 'string'
-                ? message.content
-                : JSON.stringify(message.content);
+              // D145 A1：SDK 管线的 user content 是 blocks 数组（pi prompt() 形态，
+              // 与裸 Agent 的纯 string 不同）——取 text block 的拼接文本，保持
+              // 「尾部 user 消息原文」语义（JSON 串会把引号转义破坏 includes 断言）。
+              if (typeof message.content === 'string') return message.content;
+              if (Array.isArray(message.content)) {
+                return message.content
+                  .filter((block) => (block as { type?: string }).type === 'text')
+                  .map((block) => (block as { text?: string }).text ?? '')
+                  .join('\n\n');
+              }
+              return JSON.stringify(message.content);
             }
           }
           return '';
@@ -349,8 +357,10 @@ export async function startMockLlm(): Promise<MockLlmServer> {
       const queue = scripts.get(model) as Step[] | undefined;
       const step = queue?.find((s) => !s.consumed && (!s.state.check || s.state.check(mockReq)));
       if (!step) {
+        // Unscripted: fail loudly once, never retried into more misses
+        // (x-should-retry: false — the engine honors it via after_provider_response,
+        // P2-2).
         res.statusCode = 500;
-        // Unscripted: fail loudly once, never retried into more misses.
         res.setHeader('x-should-retry', 'false');
         res.end(
           JSON.stringify({

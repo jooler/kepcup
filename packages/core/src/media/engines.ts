@@ -49,6 +49,7 @@ function dashscopeCredentialFields(): readonly PluginField[] {
       description: '在阿里云百炼控制台获取的 API Key',
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     },
     {
@@ -58,6 +59,7 @@ function dashscopeCredentialFields(): readonly PluginField[] {
       description: '选填，缺省使用内置地址',
       required: false,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
   ];
@@ -72,6 +74,7 @@ function volcengineCredentialFields(): readonly PluginField[] {
       description: '在火山方舟控制台获取的 API Key',
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     },
     {
@@ -81,6 +84,7 @@ function volcengineCredentialFields(): readonly PluginField[] {
       description: '选填，缺省使用内置地址',
       required: false,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
   ];
@@ -95,6 +99,7 @@ function openAICompatibleCredentialFields(): readonly PluginField[] {
       description: '兼容端点的 API Key',
       required: true,
       sensitive: true,
+      masked: false,
       multiple: false,
     },
     {
@@ -104,6 +109,7 @@ function openAICompatibleCredentialFields(): readonly PluginField[] {
       description: 'OpenAI 兼容根地址（以 /v1 结尾的兼容路径通常也要带上）',
       required: true,
       sensitive: false,
+      masked: false,
       multiple: false,
     },
   ];

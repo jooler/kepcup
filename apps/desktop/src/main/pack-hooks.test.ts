@@ -7,10 +7,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 
+/** Windows can keep @electron/asar mappings open; retry, then ignore leftover dirs. */
+function rmTemp(target: string): void {
+  try {
+    rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch (error) {
+    if (process.platform === 'win32') return;
+    throw error;
+  }
+}
+
 const require = createRequire(import.meta.url);
 const hooks = require('../../scripts/pack-hooks.cjs') as {
   FORBIDDEN_MARKERS: string[];
   findForbiddenMarker(text: string): string | null;
+  assertAsarContents(entries: string[]): void;
+  asarEntryMatches(entry: string, segments: string[], sep?: string): boolean;
+  requireElectronBuilderAsar(): {
+    listPackage(archivePath: string): string[];
+    createPackage(src: string, dest: string): Promise<void>;
+  };
+  CODEMODE_RUNTIME_FILES: string[];
+  FORBIDDEN_WORKSPACE_PACKAGES: string[];
   assertQueryDriverUnpacked(resourcesPath: string, platform: string, arch: string): string;
   smokeQueryDriver(execPath: string, driverEntry: string): unknown;
   platformDirName(context: {
@@ -66,6 +84,118 @@ describe('afterPack forbidden markers', () => {
   });
 });
 
+// D145 M2 产物校验（2026-11 发版实测修正）：asar 头是嵌套 JSON，路径按目录树
+// 分节点存储，整档字节流里搜不到拼接出来的完整路径——按子串硬校验把必在文件
+// 误报成缺失（electron-builder 退出 1，阻断发版），文件内容里的引用字符串反而
+// 会假命中，工作区包的禁包校验永远落空。改按 @electron/asar 的头部清单判定；
+// 本组用例用真实 asar（createPackage 产物）锁住三种形态。
+describe('afterPack asar header-list checks', () => {
+  const asar = hooks.requireElectronBuilderAsar();
+
+  interface Fixture {
+    asarPath: string;
+    dir: string;
+  }
+
+  /**
+   * 造真实 asar：`files` 是归档内相对路径 → 内容；额外 `contentDecoy` 把
+   * 运行时路径字符串塞进某个文件的内容（模拟 pi 产物里的引用字符串——旧
+   * 字节流子串校验会被它假命中）。
+   */
+  async function packedAsar(
+    files: Record<string, string>,
+    contentDecoy = false,
+  ): Promise<Fixture> {
+    const dir = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-asar-'));
+    // Pack a src subdir and write the archive beside it — creating app.asar
+    // inside the packed tree can hang or lock files on Windows.
+    const src = path.join(dir, 'src');
+    mkdirSync(src);
+    for (const [rel, content] of Object.entries(files)) {
+      const target = path.join(src, rel);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    if (contentDecoy) {
+      const decoy = path.join(src, 'app', 'pi.js');
+      mkdirSync(path.dirname(decoy), { recursive: true });
+      writeFileSync(
+        decoy,
+        `const entry = "pi-coding-agent/dist/codemode-worker.js";\n` +
+          `const wasm = "quickjs-wasi/quickjs.wasm";\n`,
+      );
+    }
+    const asarPath = path.join(dir, 'app.asar');
+    await asar.createPackage(src, asarPath);
+    return { asarPath, dir };
+  }
+
+  test('worker entry + quickjs.wasm 随包（真实 asar 头部清单）→ 校验通过', async () => {
+    const fixture = await packedAsar({
+      'node_modules/@earendil-works/pi-coding-agent/dist/codemode-worker.js': 'worker-entry\n',
+      'node_modules/quickjs-wasi/quickjs.wasm': 'wasm-bytes\n',
+    });
+    try {
+      const entries = asar.listPackage(fixture.asarPath);
+      expect(() => hooks.assertAsarContents(entries)).not.toThrow();
+      // 条目只含真实路径：内容里不含路径字符串也能命中（旧校验在这里误报缺失）。
+      expect(
+        hooks.asarEntryMatches(
+          entries.find((entry) => entry.endsWith('codemode-worker.js'))!,
+          hooks.CODEMODE_RUNTIME_FILES[0]!.split('/'),
+        ),
+      ).toBe(true);
+    } finally {
+      rmTemp(fixture.dir);
+    }
+  }, 30_000);
+
+  test('缺 worker 入口 → 构建失败；路径只出现在文件内容里 → 同样失败（旧校验的假命中）', async () => {
+    // 只有一个内容里引用了两条运行时路径的文件：没有真实运行时文件。
+    const decoyOnly = await packedAsar({}, true);
+    try {
+      const entries = asar.listPackage(decoyOnly.asarPath);
+      // 旧字节流校验在这里会通过（内容命中）——头部清单校验必须拒绝。
+      expect(() => hooks.assertAsarContents(entries)).toThrow(/缺少 codemode 运行时文件/);
+    } finally {
+      rmTemp(decoyOnly.dir);
+    }
+    // 真文件齐全但缺 quickjs.wasm：第二条缺失也要报出来。
+    const partial = await packedAsar({
+      'node_modules/@earendil-works/pi-coding-agent/dist/codemode-worker.js': 'worker-entry\n',
+    });
+    try {
+      expect(() => hooks.assertAsarContents(asar.listPackage(partial.asarPath))).toThrow(
+        /缺少 codemode 运行时文件 "quickjs-wasi\/quickjs\.wasm"/,
+      );
+    } finally {
+      rmTemp(partial.dir);
+    }
+  }, 30_000);
+
+  test('工作区包 @kepcup/core / @kepcup/testkit 进包 → 构建失败（旧校验永远落空）', async () => {
+    const fixture = await packedAsar({
+      'node_modules/@earendil-works/pi-coding-agent/dist/codemode-worker.js': 'worker-entry\n',
+      'node_modules/quickjs-wasi/quickjs.wasm': 'wasm-bytes\n',
+      'node_modules/@kepcup/core/dist/index.js': 'workspace core\n',
+      'node_modules/@kepcup/testkit/index.js': 'workspace testkit\n',
+    });
+    try {
+      const entries = asar.listPackage(fixture.asarPath);
+      expect(() => hooks.assertAsarContents(entries)).toThrow(
+        /禁止打包的工作区包 "node_modules\/@kepcup\/core"/,
+      );
+      // 单独只有 testkit 也要报。
+      const testkitOnly = entries.filter(
+        (entry) => !hooks.asarEntryMatches(entry, ['node_modules', '@kepcup', 'core']),
+      );
+      expect(() => hooks.assertAsarContents(testkitOnly)).toThrow(/@kepcup\/testkit/);
+    } finally {
+      rmTemp(fixture.dir);
+    }
+  }, 30_000);
+});
+
 // D81 §6.1：组件查询子进程（ELECTRON_RUN_AS_NODE）加载的 SQLite 驱动必须整包解出 asar，
 // 且能以与查询子进程相同的方式加载并查询加密库。
 describe('afterPack query driver checks', () => {
@@ -98,7 +228,7 @@ describe('afterPack query driver checks', () => {
       // 本机 Node 代替产物里的 Electron（同一 -e 脚本，ELECTRON_RUN_AS_NODE 对 Node 无影响）。
       expect(hooks.smokeQueryDriver(process.execPath, entry)).toEqual({ v: 'ok' });
     } finally {
-      rmSync(resources, { recursive: true, force: true });
+      rmTemp(resources);
     }
   });
 
@@ -107,7 +237,7 @@ describe('afterPack query driver checks', () => {
     try {
       expect(() => hooks.assertQueryDriverUnpacked(empty, 'linux', 'x64')).toThrow(/未解出 asar/);
     } finally {
-      rmSync(empty, { recursive: true, force: true });
+      rmTemp(empty);
     }
     const resources = fakeResources();
     try {
@@ -116,7 +246,7 @@ describe('afterPack query driver checks', () => {
         /组件查询驱动冒烟失败/,
       );
     } finally {
-      rmSync(resources, { recursive: true, force: true });
+      rmTemp(resources);
     }
   });
 });
@@ -290,7 +420,7 @@ describe('share extension packaging checks', () => {
       writeFileSync(path.join(project, 'resources', 'share-extension', 'group.json'), 'not json');
       expect(hooks.shareGroupIdFromProject(project)).toBeNull();
     } finally {
-      rmSync(project, { recursive: true, force: true });
+      rmTemp(project);
     }
   });
 
@@ -302,7 +432,7 @@ describe('share extension packaging checks', () => {
       expect(summary.extensionPoint).toBe('com.apple.share-services');
       expect(summary.appexPath).toContain(path.join('PlugIns', 'KepCupShare.appex'));
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -315,7 +445,7 @@ describe('share extension packaging checks', () => {
       expect(summary.signed).toBe(true);
       expect(summary.appGroup).toBe('TEAM123456.app.kepcup.desktop');
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -330,7 +460,7 @@ describe('share extension packaging checks', () => {
           hooks.assertShareExtension(appBundle, 'OTHERTEAM.app.kepcup.desktop'),
         ).toThrow(/App Group 不一致/);
       } finally {
-        rmSync(path.dirname(appBundle), { recursive: true, force: true });
+        rmTemp(path.dirname(appBundle));
       }
     },
   );
@@ -353,7 +483,7 @@ describe('share extension packaging checks', () => {
           /没有 application-groups/,
         );
       } finally {
-        rmSync(path.dirname(appBundle), { recursive: true, force: true });
+        rmTemp(path.dirname(appBundle));
       }
     },
   );
@@ -367,7 +497,7 @@ describe('share extension packaging checks', () => {
         /包内缺少 Resources\/share-extension\/group\.json/,
       );
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -378,7 +508,7 @@ describe('share extension packaging checks', () => {
         /与构建基准（8CL9PRK85J\.app\.kepcup\.desktop）不一致/,
       );
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -387,7 +517,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(empty, null)).toThrow(/缺少 Share Extension/);
     } finally {
-      rmSync(empty, { recursive: true, force: true });
+      rmTemp(empty);
     }
   });
 
@@ -396,7 +526,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(appBundle, null)).toThrow(/扩展点不对/);
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -405,7 +535,7 @@ describe('share extension packaging checks', () => {
     try {
       expect(() => hooks.assertShareExtension(appBundle, null)).toThrow(/bundle id 不对/);
     } finally {
-      rmSync(path.dirname(appBundle), { recursive: true, force: true });
+      rmTemp(path.dirname(appBundle));
     }
   });
 
@@ -418,7 +548,7 @@ describe('share extension packaging checks', () => {
       mkdirSync(path.join(plugins, 'KepCupShare.appex'), { recursive: true });
       expect(() => hooks.assertNoShareExtension(outDir)).toThrow(/非 macOS 产物里出现了 Share Extension/);
     } finally {
-      rmSync(outDir, { recursive: true, force: true });
+      rmTemp(outDir);
     }
   });
 });
@@ -505,7 +635,7 @@ describe('afterPack CuaDriver checks', () => {
   }
 
   function cleanupAll(paths: string[]): void {
-    for (const p of paths) rmSync(p, { recursive: true, force: true });
+    for (const p of paths) rmTemp(p);
   }
 
   test.each(['darwin', 'win', 'linux'] as const)(

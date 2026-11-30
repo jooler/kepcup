@@ -7,7 +7,6 @@ import type { ConversationsService } from '../domain/conversations.js';
 import type { JobsService, JobRow } from '../domain/jobs.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { AttachmentsService } from '../domain/attachments.js';
-import type { Orchestrator } from '../dispatch/orchestrator.js';
 import type { SandboxBackend } from '../sandbox/types.js';
 import type { Clock } from '../infra/clock.js';
 import { initWiki } from './init.js';
@@ -40,7 +39,6 @@ export interface WikiIngestJobDeps extends WikiMaintenanceDeps {
   messages: MessagesService;
   attachments: AttachmentsService;
   jobs: JobsService;
-  orchestrator: Orchestrator;
   publish: (event: string, payload: unknown) => void;
   clock: Clock;
   job: JobRow;
@@ -71,9 +69,11 @@ interface IngestPayload {
  * the source in the `raw/_assets` ledger (createdBy, sources) and the loop
  * runs as the SUBMITTING member (executor-pays, design 41 §8.4). 入库是 Bot
  * 自己的知识库整理：成功不出现在对话里（只有 wiki_ingested / wiki_changed 总线
- * 事件驱动 UI），终态失败才交代——Bot 提交的经内部事件用自己的话向用户交代，
- * 用户提交的走 app.notice 轻量提示。The whole flow is serialized per owner
- * through the wiki service mutex.
+ * 事件驱动 UI），终态失败也只走 app.notice 轻量提示（2026-11 修订，不落库、
+ * 不进对话列表）——不再以 internal 事件唤起对话轮：那会用主模型在对话里堆
+ * 失败叙述，还诱发一轮轮「错路径 → 失败 → 再登记」的可见循环。路径类错误
+ * 在 wiki_enqueue 登记时就同步拒绝（fileSourceCheck）。The whole flow is
+ * serialized per owner through the wiki service mutex.
  */
 export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
   const { job } = deps;
@@ -260,29 +260,18 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
     // BR-P09-005: a terminally failed ingest must reach the requesting side
     // instead of only the jobs table (P06 BR-P06-002 precedent) — retryable
     // failures stay silent until the last attempt so nobody is spammed.
-    // Bot-submitted sources wake the bot with an internal event (it explains
-    // in its own words); user-submitted ones get an app.notice (no message
-    // rows — D92 T1b).
-    if (job.attempts >= JOB_MAX_ATTEMPTS) {
+    // 2026-11 修订：无论提交者是谁都只发 app.notice 轻量提示（不落库、不进
+    // 对话列表）。Bot 提交的不再以 internal 事件唤起对话轮——每次终态失败都
+    // 会烧一轮主模型、在对话里堆一条失败叙述，还诱发盲目重试；来源与原因在
+    // 提示文本里，用户可自行追问或在对话里让 Bot 改正后重新登记。
+    if (job.attempts >= JOB_MAX_ATTEMPTS && triggerConversationId !== null) {
       const message = error instanceof Error ? error.message : String(error);
       try {
-        if (payload.createdBy.kind === 'bot') {
-          if (triggerConversationId !== null) {
-            deps.orchestrator.deliverEventToBot(
-              botId,
-              triggerConversationId,
-              'wiki_ingest_failed',
-              `你之前登记的一次 Wiki 入库失败了（来源：${payload.ref.slice(0, 120)}；原因：${message.slice(0, 300)}），资料没有进入${owner.kind === 'project' ? '项目' : '你的'}知识库。请用一句话告诉用户这份资料这次没能整理成功，不要复述技术细节；之后可以直接重试。`,
-              { internal: true },
-            );
-          }
-        } else if (triggerConversationId !== null) {
-          deps.publish('app.notice', {
-            key: `wiki-ingest-failed:${job.id}`,
-            level: 'warning',
-            text: `${owner.kind === 'project' ? '项目 Wiki' : 'Wiki'} 入库失败：${payload.ref.slice(0, 120)}（原因：${message.slice(0, 200)}）`,
-          });
-        }
+        deps.publish('app.notice', {
+          key: `wiki-ingest-failed:${job.id}`,
+          level: 'warning',
+          text: `${owner.kind === 'project' ? '项目 Wiki' : 'Wiki'} 入库失败：${payload.ref.slice(0, 120)}（原因：${message.slice(0, 200)}）`,
+        });
       } catch (notifyError) {
         deps.logger.warn(
           { botId, jobId: job.id, error: notifyError instanceof Error ? notifyError.message : String(notifyError) },

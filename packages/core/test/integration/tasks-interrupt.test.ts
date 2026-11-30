@@ -21,6 +21,11 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 W3 撤销中断的直接调用面语义（mock 脚本按工具名直调、
+// 等 mcp_tool 审批卡）——给 Bot 关掉 codemode 保持直调路径；映射行为由 core 的
+// pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * W3-P1（D78，todo/borrowings-from-personal-agents.md W3）：
  * - retry：中断任务可重试；有外部副作用台账行（已完成 / 结果未知）时须
@@ -147,9 +152,18 @@ function failureEntries(core: CoreHarness, taskId: string): TaskEventContent[] {
 
 function allText(req: MockChatRequest): string {
   return (req.body.messages ?? [])
-    .map((m: { content?: unknown }) =>
-      typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-    )
+    .map((m: { content?: unknown }) => {
+      // D145 A1：SDK 管线的 user content 是 blocks 数组——取 text block 的拼接
+      // 原文（JSON 串会把引号转义，破坏 `<untrusted>` 行的引号断言）。
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) {
+        return m.content
+          .filter((block) => (block as { type?: string }).type === 'text')
+          .map((block) => (block as { text?: string }).text ?? '')
+          .join('\n\n');
+      }
+      return JSON.stringify(m.content);
+    })
     .join('\n');
 }
 
@@ -165,7 +179,7 @@ async function retry(core: CoreHarness, runId: string, reviewed?: boolean): Prom
 describe('W3 retry of interrupted tasks (检查后重试)', () => {
   it('retry: an interrupted task without ledger rows retries directly', async () => {
     const { core, llm } = await startStack();
-    const bot = await makeBot(core, '小重');
+    const bot = await makeBot(core, '小重', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [
       step().inTask().replyText('RETRY-PLAIN-DONE'),
@@ -191,7 +205,7 @@ describe('W3 retry of interrupted tasks (检查后重试)', () => {
 
   it('retry: external rows need review → REVIEW_REQUIRED; reviewed → brief has the section; repeat click is idempotent', async () => {
     const { core, llm } = await startStack();
-    const bot = await makeBot(core, '小核');
+    const bot = await makeBot(core, '小核', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [
       step().inTask().replyText('RETRY-REVIEWED-DONE'),
@@ -270,7 +284,7 @@ describe('W3 retry of interrupted tasks (检查后重试)', () => {
 
   it('retry: only failed / denied rows → no review needed', async () => {
     const { core, llm } = await startStack();
-    const bot = await makeBot(core, '小拒');
+    const bot = await makeBot(core, '小拒', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [step().inTask().replyText('ok'), step().inTurn().replyText('ok')]);
     const old = seedTask(core, {
@@ -305,8 +319,8 @@ describe('W3 revoke → interrupt running tasks', () => {
     });
     browser.hold('browser.click');
     const { core, llm } = await startStack({ browserRpc: browser });
-    const botA = await makeBot(core, '小撤');
-    const botB = await makeBot(core, '小旁');
+    const botA = await makeBot(core, '小撤', { runtime: { codemode_enabled: false } });
+    const botB = await makeBot(core, '小旁', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, botA.id);
     const group = await makeProject(core, '旁观群', [botA.id, botB.id]);
     const interrupted: Array<{ count: number; scope: string }> = [];
@@ -420,8 +434,8 @@ describe('W3 revoke → interrupt running tasks', () => {
   it('revoke: removing a server from mcp_server_ids interrupts that bot’s task and cancels its pending approval; duplicates are idempotent', async () => {
     const { core, llm } = await startStack();
     await core.rpc.call('settings.update', { mcpServers: [await mcpServerConfig(false)] });
-    const bot = await makeBot(core, '小服');
-    const other = await makeBot(core, '小外');
+    const bot = await makeBot(core, '小服', { runtime: { codemode_enabled: false } });
+    const other = await makeBot(core, '小外', { runtime: { codemode_enabled: false } });
     await selectServers(core, bot.id, ['srv1']);
     const conv = await openDirect(core, bot.id);
     const otherConv = await openDirect(core, other.id);
@@ -492,8 +506,8 @@ describe('W3 revoke → interrupt running tasks', () => {
     const { core } = await startStack();
     const server = await mcpServerConfig(true);
     await core.rpc.call('settings.update', { mcpServers: [server] });
-    const user = await makeBot(core, '小用');
-    const nonUser = await makeBot(core, '小不');
+    const user = await makeBot(core, '小用', { runtime: { codemode_enabled: false } });
+    const nonUser = await makeBot(core, '小不', { runtime: { codemode_enabled: false } });
     await selectServers(core, user.id, ['srv1']);
     const convA = await openDirect(core, user.id);
     const convB = await openDirect(core, nonUser.id);
@@ -541,7 +555,7 @@ describe('W3 review fixes (复查后修正)', () => {
     await core.rpc.call('settings.update', {
       agents: { fake: { enabled: true } },
     });
-    const made = await makeBot(core, '外援');
+    const made = await makeBot(core, '外援', { runtime: { codemode_enabled: false } });
     const bot = (
       (await core.rpc.call('bots.update', {
         id: made.id,
@@ -596,7 +610,7 @@ describe('W3 review fixes (复查后修正)', () => {
 
   it('revoke: a user-revoked once grant interrupts only its run’s task (sub run → parent task; a turn’s → none)', async () => {
     const { core } = await startStack();
-    const bot = await makeBot(core, '小一');
+    const bot = await makeBot(core, '小一', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const { runs, grants } = domain(core);
     const seed = (title: string) =>
@@ -648,7 +662,7 @@ describe('W3 review fixes (复查后修正)', () => {
 
   it('revoke: a SubAgent sub run’s pending approval → denied row, its executing row → uncertain; waiting_lease tasks are interrupted, submitted ones are not', async () => {
     const { core } = await startStack();
-    const bot = await makeBot(core, '小子');
+    const bot = await makeBot(core, '小子', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const { runs, effects, approvals } = domain(core);
     const task = seedTask(core, {
@@ -740,8 +754,8 @@ describe('W8 browser profile switch → interrupt (scope browser_profile)', () =
     });
     browser.hold('browser.click');
     const { core, llm } = await startStack({ browserRpc: browser });
-    const botA = await makeBot(core, '小资');
-    const botB = await makeBot(core, '小邻');
+    const botA = await makeBot(core, '小资', { runtime: { codemode_enabled: false } });
+    const botB = await makeBot(core, '小邻', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, botA.id);
     const group = await makeProject(core, '资料群', [botA.id, botB.id]);
     const interrupted: Array<{ count: number; reason: string; scope: string }> = [];

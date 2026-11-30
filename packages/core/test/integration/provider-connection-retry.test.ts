@@ -92,13 +92,18 @@ describe('model request retry (PiEngine)', () => {
       expect(progress).toContain('已重新连接模型服务');
 
       const log = await closeAndReadLog();
+      // D145 A1：重试收口到 agent 层（O6），逐 attempt 日志由 auto_retry_start
+      // 落一行 warn（attempt / delayMs / errorMessage；传输层 cause 细节只剩
+      // errorMessage 的 cause 追加——允许差异，见执行记录）。
       expect(
-        records(log, 'model request network error').find((r) => r['runId'] === run.id),
+        records(log, 'model request retry scheduled (agent-level)').find(
+          (r) => r['runId'] === run.id,
+        ),
       ).toMatchObject({
         level: 'warn',
         model: 'mock-main',
         willRetry: true,
-        cause: { code: 'UND_ERR_SOCKET' },
+        attempt: 1,
       });
     });
   }, 30_000);

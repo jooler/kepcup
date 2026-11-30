@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
@@ -117,22 +117,33 @@ describe('auto level decisions', () => {
     expect(outcome.approval.decision).toMatchObject({ duration: 'once', via: 'auto' });
   });
 
-  it('still asks for commands and MCP tools', () => {
+  it('still asks for commands and MCP tools', async () => {
     const { approvals, identity } = services({ mode: 'auto' });
-    void approvals.request(identity, 'command', {
+    // D145 M2：同一 run 的审批卡按 run 排队（ApprovalsService.#queuedCard）——
+    // 并发的第二张卡在前一张 resolve 之后才出现；第一张仍同步可见。
+    const pendingOf = (kind: string): string | null =>
+      approvals
+        .list(identity.conversationId ?? undefined)
+        .find((a) => a.status === 'pending' && a.kind === kind)?.id ?? null;
+    const command = approvals.request(identity, 'command', {
       command: 'make install',
       cwd: dir,
       reason: '',
       confirmModeReason: 'no sandbox',
     });
-    void approvals.request(identity, 'mcp_tool', {
+    const mcp = approvals.request(identity, 'mcp_tool', {
       server: 'github',
       tool: 'create_issue',
       args: {},
       risk: 'write',
     });
-    const statuses = approvals.list(identity.conversationId ?? undefined).map((a) => a.status);
-    expect(statuses).toEqual(['pending', 'pending']);
+    expect(pendingOf('command')).not.toBeNull();
+    expect(pendingOf('mcp_tool')).toBeNull();
+    approvals.decide(pendingOf('command') ?? '', true, 'once');
+    await command;
+    await vi.waitFor(() => expect(pendingOf('mcp_tool')).not.toBeNull());
+    approvals.decide(pendingOf('mcp_tool') ?? '', true, 'once');
+    expect((await mcp).decision).toBe('approved');
   });
 });
 

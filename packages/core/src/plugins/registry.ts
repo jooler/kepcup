@@ -5,6 +5,7 @@ import {
   AppError,
   PLUGIN_MANIFEST_FILE,
   capabilityFactsOf,
+  isReservedPluginEnvName,
   pluginCapabilitySummary,
   pluginCapabilitySummaryFromCategories,
   pluginFieldSummaryOf,
@@ -103,10 +104,14 @@ export interface PluginRegistryDeps {
   secrets?:
     | {
         hasValue(name: string): boolean;
+        /** 敏感 config 值的读回点（commandEnvFor 注入用；现解现注、不落盘）。 */
+        getValue?(name: string): string | null;
         setValue?(name: string, value: string): void;
         removeValue?(name: string): void;
         /** 卸载时按作用域前缀清理 config / 实例 secret（D125 收口审查）。 */
         names?(): string[];
+        /** 把非 secret 存储的注入值登记进 redact 名单（commandEnvFor 用）。 */
+        registerRedactValue?(value: string): void;
       }
     | undefined;
   /** Instance rows (D105): `list()` instance counts read it directly. */
@@ -552,6 +557,82 @@ export class PluginRegistry {
       this.#deps.audit?.recordSystem('plugin_config_set', { pluginId: id });
       this.#deps.events.emit('plugins.changed', { ids: [id] });
     });
+  }
+
+  /**
+   * 插件命令环境（`config.fields[].env`）：Bot 任务命令的沙箱环境变量注入源。逐插件过
+   * `isConsumable` 闸门（停用 / 更新窗口 / kill switch 即排除），有 env 声明的 config
+   * 字段取值——非敏感读 `config_json`，敏感走 secrets 解密（`config:` 子作用域首个读回
+   * 点，现解现注、不落盘不入日志）；每个注入值登记进 secrets redact 名单，工具输出与
+   * run 持久化里的回显都变 `[REDACTED]`。同名 env 先到先得（调用方按启用集顺序传入；
+   * 同插件内按字段声明顺序）；空值跳过；保留名（shared `isReservedPluginEnvName`）跳过
+   * ——schema 层已拒，此处是防其他写入路径的最后一道。secrets 依赖缺失时敏感字段跳过，
+   * 非敏感照常注入。builtin 插件无 store 行（config_json 无值源），env 声明目前静默
+   * 跳过——builtin 要支持 env 需先给它落 config 存储。
+   */
+  async commandEnvFor(pluginIds: Iterable<string>): Promise<Record<string, string>> {
+    const env: Record<string, string> = {};
+    for (const id of pluginIds) {
+      if (!this.isConsumable(id)) continue;
+      const row = this.#deps.store.get(id);
+      if (row === null) continue; // builtin：无 config 存储，env 无值源（见方法注释）
+      let stored: Record<string, PluginFieldValue> = {};
+      try {
+        stored = JSON.parse(row.configJson) as Record<string, PluginFieldValue>;
+      } catch {
+        // 与 getConfig 同语义：损坏视为空并继续——敏感字段（secrets 独立存储）照常注入。
+        this.#deps.logger.warn({ plugin: id }, 'plugin config_json unreadable; treated as empty');
+      }
+      const fields = await this.#configFieldsOf(id);
+      // 结构化可观测（不记值，只记变量名 / 跳过原因）：排障时一次命令探针即可区分
+      // 「插件不在启用集」「声明了 env 但配置为空」「注入成功」三类。
+      const injected: Array<{ env: string; source: 'config' | 'secret' }> = [];
+      const skipped: Array<{ env: string; reason: 'empty-value' | 'no-secret' | 'reserved-name' }> =
+        [];
+      for (const field of fields) {
+        if (field.env === undefined || env[field.env] !== undefined) continue; // 先到先得
+        if (isReservedPluginEnvName(field.env)) {
+          skipped.push({ env: field.env, reason: 'reserved-name' });
+          this.#deps.logger.warn(
+            { plugin: id, env: field.env },
+            'plugin env name is reserved; skipped',
+          );
+          continue;
+        }
+        let value: string;
+        if (field.sensitive) {
+          const raw = this.#deps.secrets?.getValue?.(pluginConfigSecretName(id, field.key));
+          if (raw === null || raw === undefined) {
+            skipped.push({ env: field.env, reason: 'no-secret' });
+            continue;
+          }
+          value = raw;
+        } else {
+          const raw = stored[field.key];
+          if (raw === undefined || raw === null || raw === '') {
+            skipped.push({ env: field.env, reason: 'empty-value' });
+            continue;
+          }
+          value = typeof raw === 'string' ? raw : JSON.stringify(raw);
+        }
+        if (value.length === 0) {
+          skipped.push({ env: field.env, reason: 'empty-value' });
+          continue;
+        }
+        env[field.env] = value;
+        injected.push({ env: field.env, source: field.sensitive ? 'secret' : 'config' });
+        // 值一旦进入命令环境就视为可泄漏面：登记进 redact 名单（覆盖 printenv /
+        // curl -v 等任何回显），模型上下文只应出现 `$VAR` 字面量。
+        this.#deps.secrets?.registerRedactValue?.(value);
+      }
+      if (injected.length > 0 || skipped.length > 0) {
+        this.#deps.logger.info(
+          { plugin: id, injected, skipped },
+          'plugin command env assembled',
+        );
+      }
+    }
+    return env;
   }
 
   async #configFieldsOf(id: string): Promise<NonNullable<PluginManifest['config']>['fields']> {

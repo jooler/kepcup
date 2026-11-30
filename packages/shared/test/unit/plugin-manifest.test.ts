@@ -463,6 +463,52 @@ describe('declarative fields & instances (D105)', () => {
     ).toThrow();
   });
 
+  it('accepts env declarations on config fields and rejects malformed names', () => {
+    // config.fields[].env：合法大写 env 名接受，投影进 summary（命令环境注入用）。
+    const manifest = pluginManifestSchema.parse({
+      ...minimalManifest,
+      config: {
+        fields: [{ key: 'apiToken', type: 'string', title: 'Token', env: 'MINERU_TOKEN' }],
+      },
+    });
+    expect(manifest.config?.fields[0]?.env).toBe('MINERU_TOKEN');
+    const summary = pluginFieldSummaryOf(manifest.config!.fields[0]!);
+    expect(summary.env).toBe('MINERU_TOKEN');
+    // 非法 env 名（小写 / 数字开头 / 含连字符）拒绝。
+    for (const bad of ['mineru_token', '1TOKEN', 'MINERU-TOKEN', '']) {
+      expect(
+        pluginManifestSchema.safeParse({
+          ...minimalManifest,
+          config: { fields: [{ key: 'a', type: 'string', title: 'A', env: bad }] },
+        }).success,
+        `env "${bad}" should be rejected`,
+      ).toBe(false);
+    }
+    // 保留名拒绝（NODE_OPTIONS / BASH_ENV / LD_* 等——插件值不得抢占宿主 / 解释器变量）。
+    for (const reserved of ['PATH', 'HOME', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_DIR', 'NPM_CONFIG_CACHE', 'AWS_SECRET_ACCESS_KEY']) {
+      expect(
+        pluginManifestSchema.safeParse({
+          ...minimalManifest,
+          config: { fields: [{ key: 'a', type: 'string', title: 'A', env: reserved }] },
+        }).success,
+        `env "${reserved}" should be rejected as reserved`,
+      ).toBe(false);
+    }
+    // masked 只对非 multiple 的 string 字段有效（其余组合 schema 拒绝）。
+    expect(
+      pluginManifestSchema.safeParse({
+        ...minimalManifest,
+        config: { fields: [{ key: 'a', type: 'number', title: 'A', masked: true }] },
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginManifestSchema.safeParse({
+        ...minimalManifest,
+        config: { fields: [{ key: 'a', type: 'string', title: 'A', masked: true, multiple: true }] },
+      }).success,
+    ).toBe(false);
+  });
+
   it('rejects duplicate config keys and duplicate instance kinds', () => {
     expect(
       pluginManifestSchema.safeParse({

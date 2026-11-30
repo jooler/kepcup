@@ -180,7 +180,7 @@
   <div
     bind:this={scrollContainer}
     onscroll={onScroll}
-    class="flex h-full flex-col gap-1 overflow-y-auto px-4"
+    class="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-4"
     style="padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
     data-testid="message-list"
   >
@@ -195,7 +195,7 @@
       </button>
     {/if}
     <!-- 内容区限宽居中，与输入药丸（max-w-3xl）同轴 -->
-    <div class="mx-auto flex w-full max-w-3xl flex-col">
+    <div class="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
       {#each messages as message, index (message.id)}
         {@const isLastVisible = index === messages.length - 1}
         {@const key = chainKeys[index]}

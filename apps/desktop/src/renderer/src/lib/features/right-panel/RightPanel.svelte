@@ -33,6 +33,7 @@
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
   import NotesTab from './NotesTab.svelte';
+  import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
   import { isActiveTask } from '$lib/features/tasks/task-view';
@@ -192,11 +193,16 @@
   });
 
   // D80（回执卡 / 提议卡的「全部定时任务」）与设置卡深链（'profile' / 'skills'）：
-  // 一律归位详情 tab 再下钻。
+  // 一律归位详情 tab 再下钻。「notes」来自消息侧的「追加到便签」——直接切到
+  // 便签 tab（仅私聊；不适用的对话仍归位详情）。
   $effect(() => {
     const requested = shell.rightPanelTabRequest;
     if (requested === null) return;
     shell.rightPanelTabRequest = null;
+    if (requested === 'notes') {
+      tab = conversation?.type === 'direct' ? 'notes' : 'detail';
+      return;
+    }
     tab = 'detail';
     detail =
       requested === 'skills'
@@ -619,11 +625,14 @@
   class="flex h-full min-h-0 flex-col bg-background {narrow ? '' : 'border-l'}"
   data-testid="right-panel"
 >
+  <!-- 按钮组贴右时（mac）win/linux 的 caption 三键会压在同一行的右端——窄屏
+       让位后圆钮仍紧贴三键（33-narrow-layout）。适配：mac 保持贴右（窄屏覆盖层
+       额外让出左侧红绿灯 pl-20）；win/linux 把按钮组整体移到左侧——左上角无
+       系统控件，px-4 即可，也不再需要 wco-inset-end 让位（右侧只剩空白拖拽区）。 -->
   <header
-    class="app-drag wco-inset-end @container relative z-30 flex h-12 shrink-0 items-center justify-end {narrow &&
-    isMac
-      ? 'pr-2 pl-20'
-      : 'px-4'}"
+    class="app-drag @container relative z-30 flex h-12 shrink-0 items-center {isMac
+      ? 'justify-end'
+      : 'justify-start'} {narrow && isMac ? 'pr-2 pl-20' : 'px-4'}"
   >
     <div class="app-no-drag flex items-center gap-1">
       <!-- P11 任务 5: 查看该 Bot 在当前对话中的浏览器页面（直聊才有单一 Bot）。 -->
@@ -671,7 +680,13 @@
     </div>
   </header>
 
-  {#if !bot}
+  {#if conversation?.type === 'dm'}
+    <!-- 真人 dm：右栏是联系人资料 / 私有备注（2026-11）。没有 Bot 的详情 tab，
+         内容按对话重建，切到另一个人时编辑态不残留。 -->
+    {#key `${chat.currentSource}::${conversation.id}`}
+      <MemberContactPanel source={chat.currentSource} {conversation} />
+    {/key}
+  {:else if !bot}
     <div class="flex flex-1 items-center justify-center p-6">
       <p class="text-sm text-muted-foreground">{t('rightPanel.placeholder')}</p>
     </div>

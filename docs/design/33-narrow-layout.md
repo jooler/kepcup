@@ -65,6 +65,8 @@ flowchart TB
 
 窄屏模式就是移动端导航结构的桌面预演：`narrow-layout` store 的 tab / 详情层状态机、`showNarrowTabBar` 推导、页面复用关系（列表 = 侧栏组件、详情 = 聊天区、覆盖层 = 右栏）均可直接平移到移动壳；移动端需要另行处理的部分——安全区（刘海 / 手势条）、列表页的滑动返回手势、推送通知与生命周期间的状态恢复——不在本文范围。
 
+**D122 原生壳落地（2026-11-30）**：`?shell=native` 的 Capacitor WebView 恒用窄屏布局（横竖屏都不进入桌面三栏）；`web-main` 给 `html` 打 `kepcup-native-shell`，`app.css` 用 `env(safe-area-inset-*)` 给 body 让出刘海 / 灵动岛 / Home 指示条（fixed 全屏层用 `.native-safe-area` 单独让位）；左缘右滑与 UI 返回 / Android 硬件返回同走 `closeTopLayer`（Bot 详情覆盖层 → 会话详情 → 底部四 tab 主界面）。消息行在手机形态限宽 `100% - 48px`（一个头像 + gap），hover 操作组整组不渲染、只留右键菜单；消息列表显式 `overflow-x-hidden`，流式 Markdown 的长 token / 表格在气泡内自行折行或横滚，页面级不出现横向滚动条。
+
 ## 5 审查修复轮（2026-10-12）
 
 D82 初版审查出的问题的根因修复，约定如下（对应测试见 `escape-layers.test.ts` / `narrow-routing.svelte.test.ts` / `shell.svelte.test.ts` / `sidebar-layout.test.ts` / `window-drag-band.test.ts` / `anchor-scroll.test.ts` 与 e2e 第二个用例）。

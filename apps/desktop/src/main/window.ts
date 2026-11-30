@@ -9,8 +9,10 @@ import {
   shell,
   type BrowserWindowConstructorOptions,
 } from 'electron';
+import { E2E_ARGV } from '../e2e-argv';
 import { APP_NAME, appIconPath } from './app-brand';
 import { DEVTOOLS_ENABLED } from './devtools';
+import { E2E_RUN } from './e2e-run';
 import { isHttpUrl } from './remote-mode';
 import {
   captureWindowState,
@@ -47,6 +49,14 @@ function windowsBackdropMaterial(): 'acrylic' | 'opaque' {
 }
 
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
+  // 渲染进程启动参数（preload 同步读取，避免异步 IPC）：
+  // - Windows 亚克力（下面 win32 分支开启后）：渲染层首帧即可打标，避免透明化闪色；
+  // - e2e 标记：渲染层据此只对真 e2e 打开界面测试缝（见 e2e-run.ts），
+  //   dev 下 `window.kepcup.isE2e` 为 false，不覆盖用户状态。
+  const rendererArguments = [
+    ...(windowsBackdropMaterial() === 'acrylic' ? ['--kepcup-window-material=acrylic'] : []),
+    ...(E2E_RUN ? [E2E_ARGV] : []),
+  ];
   const webPreferences: BrowserWindowConstructorOptions['webPreferences'] = {
     ...(options.preloadPath !== null ? { preload: options.preloadPath } : {}),
     sandbox: true,
@@ -57,11 +67,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     // Chromium 内置 PDF 查看器是 plugin：对话文件卡里的 PDF 直接 <embed>
     // 在覆盖层查看（不弹外部应用）。只启用 Electron 自带的查看器，不装第三方插件。
     plugins: true,
-    // Windows 亚克力（下面 win32 分支开启后）经 additionalArguments 同步传标记给
-    // 渲染层 preload —— 渲染层首帧即可打标，避免异步 IPC 造成的透明化闪色。
-    ...(windowsBackdropMaterial() === 'acrylic'
-      ? { additionalArguments: ['--kepcup-window-material=acrylic'] }
-      : {}),
+    ...(rendererArguments.length > 0 ? { additionalArguments: rendererArguments } : {}),
   };
 
   const statePath = join(app.getPath('userData'), WINDOW_STATE_FILE);
@@ -189,9 +195,12 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     // e2e：钉住内容区宽度。Windows CI / 小工作区可能把默认 1280 外框收进
     // 覆盖抽屉区间（默认侧栏下对话可用宽 < 530，约 innerWidth < 1178），
     // 抽屉遮罩会挡住 composer，打开右栏后再发消息的用例会超时。
-    if (__KEPCUP_TEST_HOOKS__) win.setContentSize(1600, 900);
+    //
+    // 只在真 e2e 生效（E2E_RUN）：ready-to-show 每次渲染层刷新都会重发，dev 里
+    // 照样钉尺寸会把用户调好的窗口高度每次刷新重置成 900 并写进 window-state.json。
+    if (E2E_RUN) win.setContentSize(1600, 900);
     win.show();
-    if (__KEPCUP_TEST_HOOKS__) win.setContentSize(1600, 900);
+    if (E2E_RUN) win.setContentSize(1600, 900);
   });
 
   // Tray-resident: closing the window only hides it (02-architecture.md).

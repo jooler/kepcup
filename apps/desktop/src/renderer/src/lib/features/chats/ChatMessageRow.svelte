@@ -11,19 +11,21 @@
     Pin,
     Reply,
     ShieldAlert,
+    StickyNotePlus,
     Undo2,
     type LucideIcon,
   } from '@lucide/svelte';
   import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import { toast } from 'svelte-sonner';
-  import { t } from '$lib/i18n';
+  import { errorText, t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { getChatSession } from './chat-session-context';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
+  import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import { connections } from '$lib/rpc/connections.svelte';
@@ -34,11 +36,14 @@
   import { messageReactions, REPORT_EMOJI } from './message-reactions.svelte';
   import { reactionTargetOf } from './message-reaction-target';
   import { avatarOriginBotName, exchangeMessageShape, teamMessageSide } from './exchange-message';
+  import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
+  import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
   import { workbench } from '$lib/features/workbench/workbench.svelte';
   import { stickies } from './stickies.svelte';
+  import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
   import { voiceRecordingOf } from './voice-message';
   import { clientIdentity } from '$lib/features/collab/client-identity';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
@@ -60,6 +65,11 @@
   } = $props();
 
   const isUser = $derived(message.senderType === 'user');
+  /**
+   * 手机形态：窄屏或原生壳。原生壳即使横屏也走单栏（narrowLayout 恒窄），
+   * 消息行统一按「100% - 一个头像宽」限宽，不按桌面百分比。
+   */
+  const compact = $derived(narrowLayout.narrow || NATIVE_SHELL);
   /** D71：另一个 Bot 代用户转交的消息（B 的私聊）——标注来源，不可撤回。 */
   const delegatedBy = $derived(
     message.senderType === 'user' &&
@@ -142,14 +152,6 @@
   );
   /** 团队对端成员消息：左侧显示发送人名（快照优先，回落名册 / 主体 id）。 */
   const teamPeer = $derived(teamSide?.side === 'peer' ? teamSide : null);
-  /**
-   * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
-   * 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等提示与气泡列左右对齐
-   * 保持一致（提示行列宽与气泡列同为 78% / 窄屏 calc(100%-32px)）。
-   */
-  const hintsAvatarClass = $derived(
-    exchangeChat ? 'size-10' : teamPeer !== null || (!isUser && isProjectChat) ? 'size-7' : null,
-  );
   const teamPeerMember = $derived(
     teamPeer === null || teamPeer.principalId === null
       ? null
@@ -161,6 +163,44 @@
     teamPeer === null
       ? ''
       : teamPeer.senderName || teamPeerMember?.displayName || teamPeer.principalId || '',
+  );
+  /**
+   * 团队公共 Bot 直聊的用户消息发送者（2026-11）：公共 Bot（public /
+   * restricted）团队成员都能与它对话，用户消息右侧带发送者头像做来源标记
+   * （发送者 = 自己；私有 Bot 严格一对一，与 Composer presence 行同一开关，
+   * 两者都不渲染）。null = 非团队直聊 / 私有 Bot / 档位未知（成员面清单未
+   * 加载，降级保现状——不渲染头像）。
+   */
+  const teamDirectSelfSenderId = $derived.by(() => {
+    const direct = teamDirectChatOf(session.view?.conversation);
+    if (direct === null || teamSide?.side !== 'self') return null;
+    const { showSenderAvatar } = teamDirectCollabSemanticsOf(
+      teamBotModeOf(session.source, direct.botId),
+    );
+    return showSenderAvatar ? (teamSide.principalId ?? teamSelf ?? null) : null;
+  });
+  const teamDirectSelfMember = $derived(
+    teamDirectSelfSenderId === null
+      ? null
+      : session.source === 'local'
+        ? teamContext.memberById(teamDirectSelfSenderId)
+        : contacts.teamMemberById(session.source, teamDirectSelfSenderId),
+  );
+  const teamDirectSelfName = $derived(
+    teamDirectSelfMember?.displayName ?? settingsStore.userDisplayName,
+  );
+  /**
+   * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
+   * 公共 Bot 直聊的自己 / 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等
+   * 提示与气泡列左右对齐保持一致（提示行列宽与气泡列同为 78% /
+   * 窄屏 calc(100%-32px)）。
+   */
+  const hintsAvatarClass = $derived(
+    exchangeChat
+      ? 'size-10'
+      : teamPeer !== null || teamDirectSelfSenderId !== null || (!isUser && isProjectChat)
+        ? 'size-7'
+        : null,
   );
   /** T10 预留：分身代回（origin='avatar'）的气泡徽标数据；非分身消息为 null。 */
   const avatarBadgeName = $derived(avatarOriginBotName(message));
@@ -262,6 +302,11 @@
   const canCopy = $derived(!isHidden && canAct && hasText);
   /** 整条钉为便签：便签是纯文本，只对有正文的消息提供（与复制同一门槛）。 */
   const canPin = $derived(!isHidden && canAct && hasText);
+  /** 「追加到便签」的目标对话：仅本机私聊有右栏便签 tab（团队来源没有本机行）。 */
+  const notesTarget = $derived(
+    notesAppendTarget(session.source, session.view?.conversation ?? null),
+  );
+  const canAppendToNotes = $derived(canPin && notesTarget !== null);
   /**
    * 撤回（design/02 §撤回与编辑）：只挂在本会话记录最后一条用户消息上（转交消息
    * 除外）。团队上下文（T5）只挂在自己的消息上——对端成员的消息不可撤回。
@@ -322,6 +367,24 @@
     const conversationId = session.view?.conversation.id;
     if (conversationId === undefined) return;
     stickies.pin(messageText, conversationId, 'conversation');
+  }
+
+  /** 整条消息追加为右栏「便签」的一条新便签（与 pin 的浮动便签相互独立）。 */
+  async function appendToNotes(): Promise<void> {
+    const target = notesTarget;
+    if (isHidden || target === null) return;
+    // 先展开右栏并切到便签 tab：追加结果要直接落在用户眼前（窄屏为全屏覆盖层）。
+    shell.openConversationNotes();
+    try {
+      // 成功后不弹提示：右栏便签已展开，新便签直接可见即反馈。
+      await appendConversationNote(target, messageText);
+    } catch (error) {
+      toast.error(errorText(codeOf(error), t('rightPanel.notesSaveFailed')));
+    }
+  }
+
+  function codeOf(error: unknown): string | undefined {
+    return (error as { code?: string } | undefined)?.code;
   }
 
   function openMenuAt(x: number, y: number): void {
@@ -440,6 +503,20 @@
             testId="member-avatar"
           />
         {/if}
+      {:else if teamDirectSelfSenderId !== null}
+        <!-- 团队公共 Bot 直聊的用户消息（2026-11）：右侧发送者（= 自己）头像
+             做来源标记；连排只有第一条带，其余留占位对齐（与对端成员一致）。 -->
+        {#if merge.above}
+          <div class="mt-0.5 size-7 shrink-0" aria-hidden="true"></div>
+        {:else}
+          <MemberAvatar
+            name={teamDirectSelfName}
+            avatar={teamDirectSelfMember?.avatar ?? null}
+            state={teamDirectSelfMember?.state ?? null}
+            class="mt-0.5 size-7"
+            testId="member-avatar-self"
+          />
+        {/if}
       {:else if !isUser && isProjectChat}
         <BotAvatar
           botId={message.senderBotId ?? ''}
@@ -453,11 +530,12 @@
           testId="bot-avatar"
         />
       {/if}
-      <!-- 气泡列宽：宽屏 78%；窄屏（33-narrow-layout）改 100% - 64px——左右各让约
-         一个头像的宽度， hover 操作钮落在让出的留白里，不再挤压气泡。 -->
+      <!-- 气泡列宽：宽屏 78%；手机形态（窄屏 / 原生壳）改 100% - 48px——
+         一个 Bot 头像（40px）加行内 gap（8px）。消息行不再按百分比留白，
+         hover 操作钮在手机形态整组不渲染（见下），留白只用来对齐头像。 -->
       <div
-        class="flex min-w-0 flex-col {narrowLayout.narrow
-          ? 'max-w-[calc(100%-32px)]'
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
           : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
       >
         {#if teamPeer !== null}
@@ -511,8 +589,9 @@
         <MessageReactionChips {message} />
       </div>
 
-      {#if canAct && !narrowLayout.narrow}
-        <!-- hover 操作：放在消息旁的留白区（参考 Grok），悬停展示 tooltip，右键菜单为同一组操作。
+      {#if canAct && !compact}
+        <!-- hover 操作：只服务桌面宽屏。手机形态（窄屏 / 原生壳）没有 hover，
+             整组不渲染，复制 / 撤回 / 引用等操作只保留右键（oncontextmenu）菜单。
            常驻占位（invisible↔visible）而非 hidden↔flex：出现/消失会挤压气泡横移，
            鼠标停在窄元素（如小图缩略图）上时形成「悬停→位移→移出→收起」的布局
            死循环，渲染层被 relayout 打满（P17 观察到的冻结）。
@@ -581,6 +660,15 @@
                   {t('messages.pinMessage')}
                 </DropdownMenu.Item>
               {/if}
+              {#if canAppendToNotes}
+                <DropdownMenu.Item
+                  onSelect={() => void appendToNotes()}
+                  data-testid="more-message-append-notes"
+                >
+                  <StickyNotePlus class="size-3.5" aria-hidden="true" />
+                  {t('messages.appendToNotes')}
+                </DropdownMenu.Item>
+              {/if}
               {#if canHide}
                 <DropdownMenu.Item onSelect={() => setHidden(true)} data-testid="more-message-hide">
                   <EyeOff class="size-3.5" aria-hidden="true" />
@@ -602,8 +690,8 @@
         <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
       {/if}
       <div
-        class="flex min-w-0 flex-col {narrowLayout.narrow
-          ? 'max-w-[calc(100%-32px)]'
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
           : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
       >
         {#if avatarBadgeName !== null}
@@ -727,6 +815,17 @@
             pinMessage();
           },
           'context-message-pin',
+        )}
+      {/if}
+      {#if canAppendToNotes}
+        {@render menuRow(
+          StickyNotePlus,
+          t('messages.appendToNotes'),
+          () => {
+            menuPos = null;
+            void appendToNotes();
+          },
+          'context-message-append-notes',
         )}
       {/if}
       {#if reactionTarget !== null}

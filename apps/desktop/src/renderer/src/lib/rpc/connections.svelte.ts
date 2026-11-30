@@ -491,8 +491,25 @@ class ConnectionsRegistry {
       // refreshPorts）——若清单已收敛到 unreachable，这个 connected 没有任何后续
       // onChanged 来校正（稳态不再翻状态），侧栏会永远显示绿点 + 本地缓存名册。
       // 按最近一次平台清单状态把 presence 标签扳回真相；数据面（端口 / RPC）不动。
+      //
+      // 只扳非破坏性状态（connected / connecting / error / unreachable）：
+      // 'idle' / 'unauthenticated' 意味着桥已无活连接，而端口只在 connect /
+      // refreshPorts 时交付——端口到达时缓存里仍是这两个值，必然是 connect 落地
+      // 前的陈旧快照（设置卡 login 后 `await refresh()` 先入账 idle / unauthenticated
+      // 再 requestConnect，首连竞态必中）。照搬会把刚交付的端口 markOffline(false)
+      // 销毁；桥不在状态翻转变换时重发端口，此后 connecting → connected 再也
+      // 无端口可绑（markConnected 对空端口空转），数据面死到窗口重载——设置卡
+      // 显示「已连接」而左栏永远「连接中」。平台真回落 idle / unauthenticated 时
+      // 有 onChanged → #refresh 按新鲜清单走 #applyPlatformStatus 销毁端口，语义不丢。
       const platform = this.#platformStatus.get(serverHash);
-      if (platform !== undefined) this.#applyPlatformStatus(team, platform);
+      if (
+        platform === 'connected' ||
+        platform === 'connecting' ||
+        platform === 'error' ||
+        platform === 'unreachable'
+      ) {
+        this.#applyPlatformStatus(team, platform);
+      }
       // 端口晚于平台 connected 状态到达（窗口重载时 WS 是活的）：此刻补检在线边沿。
       this.#maybeNotifyOnline(serverHash);
     }

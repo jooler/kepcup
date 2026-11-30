@@ -12,6 +12,11 @@ import { estimateTokens, truncateToBudget } from './tokens.js';
  * （`truncateToBudget(content, TOOL_OUTPUT_MAX_CHARS)`），图片按固定成本计。
  * 外部 Agent 任务不采样（其工具内容只是宿主侧渲染，会系统性低估）。
  * 记账失败永不影响任务。
+ *
+ * D145 A1 事件源：orchestrator 仍按 kepcup `tool_call` / `tool_result` 事件喂
+ * 本 tracker（PiEngine 的 run-guard 扩展发射）；带 `parentToolCallId` 的嵌套
+ * 调用（codemode 脚本的 ctx.executeTool）不进转录，run-guard 不为其发射
+ * kepcup 事件——账本天然不含嵌套调用（todo §8：`tool_usage_ledger` 不记嵌套）。
  */
 
 export interface ToolUsageEntry {

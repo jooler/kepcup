@@ -173,7 +173,7 @@ export function buildMailTools(input: {
       unseen: Type.Optional(Type.Boolean({ description: '为 true 时只列未读' })),
       limit: Type.Optional(Type.Number({ description: '最多多少封，1–50，默认 20' })),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
         const text = await mail.listMessages(botId, conversationId, {
@@ -182,7 +182,7 @@ export function buildMailTools(input: {
           ...(params.unseen !== undefined ? { unseen: params.unseen } : {}),
           ...(params.limit !== undefined ? { limit: params.limit } : {}),
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -198,7 +198,7 @@ export function buildMailTools(input: {
       folder: folderParam,
       uid: Type.Number({ description: 'mail_list / mail_search 给出的 UID' }),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
         const text = await mail.readMessage(botId, conversationId, {
@@ -206,7 +206,7 @@ export function buildMailTools(input: {
           ...(params.folder !== undefined ? { folder: params.folder } : {}),
           uid: params.uid,
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -238,7 +238,7 @@ export function buildMailTools(input: {
       keyword: Type.Optional(Type.String({ description: '自定义标签（mail_tag 加的）' })),
       limit: Type.Optional(Type.Number({ description: '最多多少封，1–50，默认 20' })),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
         const text = await mail.searchMessages(botId, conversationId, {
@@ -254,7 +254,7 @@ export function buildMailTools(input: {
           },
           ...(params.limit !== undefined ? { limit: params.limit } : {}),
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -280,7 +280,7 @@ export function buildMailTools(input: {
       seen: Type.Optional(Type.Boolean({ description: 'true 置已读，false 置回未读' })),
       flagged: Type.Optional(Type.Boolean({ description: 'true 加星标，false 去星标' })),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       const denied = mailboxWriteRefusal(gateway, identity, 'mail_mark 标记邮件');
       if (denied !== null) return denied;
@@ -292,7 +292,7 @@ export function buildMailTools(input: {
           ...(params.seen !== undefined ? { seen: params.seen } : {}),
           ...(params.flagged !== undefined ? { flagged: params.flagged } : {}),
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -318,7 +318,7 @@ export function buildMailTools(input: {
         Type.Array(Type.String({ description: '要删的标签' }), { description: '要删的标签' }),
       ),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       const denied = mailboxWriteRefusal(gateway, identity, 'mail_tag 标签操作');
       if (denied !== null) return denied;
@@ -330,7 +330,7 @@ export function buildMailTools(input: {
           ...(params.add !== undefined ? { add: params.add } : {}),
           ...(params.remove !== undefined ? { remove: params.remove } : {}),
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -352,7 +352,7 @@ export function buildMailTools(input: {
       uids: uidsParam,
       destination: Type.String({ description: '目标文件夹路径（mail_folders 列出）' }),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       const denied = mailboxWriteRefusal(gateway, identity, 'mail_move 移动邮件');
       if (denied !== null) return denied;
@@ -363,7 +363,7 @@ export function buildMailTools(input: {
           uids: params.uids,
           destination: params.destination,
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -379,7 +379,7 @@ export function buildMailTools(input: {
       folder: folderParam,
       uids: uidsParam,
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       const denied = mailboxWriteRefusal(gateway, identity, 'mail_delete 永久删除邮件');
       if (denied !== null) return denied;
@@ -389,7 +389,7 @@ export function buildMailTools(input: {
           ...(params.folder !== undefined ? { folder: params.folder } : {}),
           uids: params.uids,
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -415,7 +415,7 @@ export function buildMailTools(input: {
       subject: Type.String({ description: '主题' }),
       text: Type.String({ description: '纯文本正文' }),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       const denied = mailboxWriteRefusal(gateway, identity, 'mail_draft 保存草稿');
       if (denied !== null) return denied;
@@ -428,7 +428,7 @@ export function buildMailTools(input: {
           subject: params.subject,
           text: params.text,
         });
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }
@@ -458,7 +458,7 @@ export function buildMailTools(input: {
       path: Type.Optional(Type.String({ description: '文件夹路径（create/rename/delete 必填）' })),
       new_path: Type.Optional(Type.String({ description: '新名字（rename 必填）' })),
     }),
-    execute: async (params) => {
+    execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       // list 是读操作（与 mail_list 同口径：只读任务也可用）；create/rename/delete 才按写门控。
       if (params.operation !== 'list') {
@@ -486,7 +486,7 @@ export function buildMailTools(input: {
             path: params.path ?? '',
           });
         }
-        return { ok: true, content: untrustedBlock(text) };
+        return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
       }

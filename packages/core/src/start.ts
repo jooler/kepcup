@@ -13,6 +13,7 @@ import {
   PLUGIN_INDEX_MAX_BYTES,
   PLUGIN_INDEX_PUBLIC_KEYS,
   SETTING_CARD_RESOLVED_EVENT,
+  TASK_CONCURRENCY_GLOBAL,
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
@@ -1938,6 +1939,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: (event, payload) => events.emit(event as never, payload as never),
     });
     /**
+     * 插件注册表的晚绑定 holder：gateway 装配（下方）先于 PluginRegistry 构造（config
+     * 装配段），命令执行时才被 facade 闭包读取——与 pluginRegistryForSettings 同一模式。
+     */
+    let pluginRegistryForCommandEnv: PluginRegistry | null = null;
+    /**
      * P2 注入模型：一次 (bot, conversation) 的有效启用集（`plugin_ids ∪ 项目叠加`），
      * 给网关 / 外部智能体权限桥的技能目录过滤用（与 orchestrator 的 #effectivePlugins
      * 同一套计算；这里按 run 身份现读，不进缓存）。恒返回集合——空集 = 未启用任何
@@ -1984,6 +1990,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         toolchainPathPrefix: (platform) => environment.toolchainPathPrefix(platform),
         toolchainsRoot: () => paths.toolchainsDir,
         noteToolchainUse: () => environment.noteToolchainUse(),
+        // 插件命令环境（config.fields[].env）：与技能目录过滤同一套启用集算法，
+        // 逐命令现读——commandEnvFor 负责取值（非敏感 config_json / 敏感 secrets
+        // 解密）并把注入值登记进 redact 名单。holder 未挂上（极端时序）= 空环境。
+        commandEnv: async (identity) =>
+          (await pluginRegistryForCommandEnv?.commandEnvFor(
+            effectivePluginSetFor(identity.botId, identity.conversationId),
+          )) ?? {},
       },
       skills: {
         // P2 注入模型：沙箱 / 文件工具的可读技能目录与 <skills> 段同源过滤（BR-P08-003）。
@@ -2084,6 +2097,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // W4 复查 B1: only a hand-made refusal makes a denied row a duplicate.
       userDeniedApprovals: (ids) => approvals.userDeniedIds(ids),
     });
+    // D145 M2（Phase B）：codemode worker 上限。pi 全进程共享 worker 池（缺省 2，
+    // 每次 codemode 调用时读 env）——脚本等审批期间占着 worker，并行任务各自跑
+    // 脚本时 2 个上限会让第 3 个脚本排队 60 秒后失败。按并行任务上限取值：
+    // codemode 只进任务 run（O2），同时跑的任务 ≤ TASK_CONCURRENCY_GLOBAL(8)，
+    // 加上同 run 嵌套的子代理 / 组件制作 run（不另占调度名额）也在该值内——
+    // 8 是并发脚本数的精确上界。已显式设置的 env 不覆盖；pi 每次调用都重读，
+    // 运行期改 env 即生效。
+    env.PI_CODEMODE_MAX_WORKERS ??= String(TASK_CONCURRENCY_GLOBAL);
+    process.env.PI_CODEMODE_MAX_WORKERS ??= env.PI_CODEMODE_MAX_WORKERS;
     const engine = new PiEngine({
       settings,
       secrets,
@@ -2744,6 +2766,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         // P1-2 更新的 user_config 预校验：必填敏感字段已有存值即视为满足；
         // D105 插件 config 的敏感值落 secrets（setValue/removeValue）。
         hasValue: (name) => secrets.hasValue(name),
+        // commandEnvFor：敏感 config 值现解现注 + 注入值登记进 redact 名单。
+        getValue: (name) => secrets.getValue(name),
+        registerRedactValue: (value) => secrets.registerRedactValue(value),
         setValue: (name, value) => secrets.setValue(name, value),
         removeValue: (name) => secrets.removeValue(name),
         // D125 收口审查：卸载 / 安装回滚按插件作用域前缀清 config + 实例 secret。
@@ -2762,6 +2787,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       audit,
     });
     pluginRegistryForSettings = plugins;
+    pluginRegistryForCommandEnv = plugins;
     // 插件声明的 header 凭据方案（如腾讯文档的 `Authorization: scheme: 'bearer'`）：
     // McpService 先于插件注册表构造，这里把「按清单归一化发送值」的钩子接上——只对声明了
     // scheme 的 header 生效，通用 MCP / 其他 header 不经过任何改写。清单实时查，插件升级后

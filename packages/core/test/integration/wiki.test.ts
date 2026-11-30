@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 import {
   createTestStack,
   listMessages,
@@ -1462,5 +1463,138 @@ describe('P09 Wiki：页面删除（维护 loop delete 工具与 wiki.deletePage
     expect(
       readFileSync(path.join(wikiRoot(stack.core, botId), 'pages/deletable.md'), 'utf8'),
     ).toContain('DeleteTargetDoc');
+  }, 60_000);
+});
+
+describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路径不再走异步失败循环）', () => {
+  let stack: Awaited<ReturnType<typeof createTestStack>>;
+  let botId: string;
+  let conversationId: string;
+  let workspace: string;
+
+  beforeAll(async () => {
+    stack = await createTestStack();
+    const bot = await makeBot(stack.core, '阿录');
+    botId = bot.id;
+    conversationId = (await openDirect(stack.core, bot.id)).id;
+    workspace = workspacePathFor(resolvePaths(stack.core.services.paths.home), botId, conversationId);
+  });
+
+  afterAll(async () => {
+    await stack.cleanup();
+  });
+
+  it('路径不存在：wiki_enqueue 当场报错，模型本轮可见，不排队、不烧后台重试', async () => {
+    stack.llm.script('mock-main', [
+      step()
+        .expect((req) => String(req.lastUserText()).includes('登记一个不存在的文件'))
+        .replyToolCall('wiki_enqueue', {
+          source_type: 'file',
+          ref: 'mineru-out/missing/full.md',
+          note: '猜出来的路径',
+        }),
+      // 同步校验的报错原样回到模型（本轮就能修正），不再有异步 job。
+      step()
+        .expect((req) => JSON.stringify(req.body).includes('文件不存在'))
+        .replyText('路径不对，我先核实再登记'),
+    ]);
+    await stack.core.rpc.call('messages.send', {
+      conversationId,
+      text: '登记一个不存在的文件',
+    });
+    await waitForRun(stack.core, conversationId, 'completed', { timeoutMs: 30_000 });
+    const rows = stack.core.services.mainDb!
+      .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+      .all() as Array<{ c: number }>;
+    expect(rows[0]!.c).toBe(0);
+  }, 60_000);
+
+  it('真实路径（workspace 内绝对路径）：登记 → 后台整理 → 提交 → wiki_search 可查', async () => {
+    mkdirSync(path.join(workspace, 'mineru-out'), { recursive: true });
+    const docText = '# 解析产物\n\nMinerUParse 的全文内容，用于 file 来源入库。';
+    writeFileSync(path.join(workspace, 'mineru-out', 'full.md'), docText, 'utf8');
+
+    stack.llm.script('mock-main', [
+      step()
+        .expect((req) => String(req.lastUserText()).includes('登记这份解析产物'))
+        .replyToolCall('wiki_enqueue', {
+          source_type: 'file',
+          ref: path.join(workspace, 'mineru-out', 'full.md'),
+          note: 'MinerU 解析出的全文',
+        }),
+      step()
+        .expect((req) => JSON.stringify(req.body).includes('已登记入库任务'))
+        .replyText('已登记入库'),
+      // 维护 loop：内联资料 + untrusted 界定。
+      step()
+        .expect(
+          (req) =>
+            JSON.stringify(req.body).includes('MinerUParse') &&
+            JSON.stringify(req.body).includes('整理进你的 Wiki'),
+        )
+        .replyToolCall('write', {
+          path: 'pages/mineru.md',
+          content: '# 解析产物\n\nMinerUParse 的要点整理。',
+        }),
+      step().replyToolCall('write', {
+        path: 'index.md',
+        content: '# 目录\n\n- [解析产物](pages/mineru.md) — MinerU 全文要点',
+      }),
+      step().replyToolCall('write', {
+        path: 'log.md',
+        content: logWith('- 20261001 | 文件 full.md | pages/mineru.md'),
+      }),
+      step().replyText('整理完成'),
+    ]);
+    // 同会话第 2 条消息：以负例留下的 completed run 为基线等新 run
+    // （踩坑清单：waitForRun 会被同状态旧 run 提前满足）。
+    const baseline = await latestRunId(stack.core, conversationId);
+    await stack.core.rpc.call('messages.send', {
+      conversationId,
+      text: '登记这份解析产物',
+    });
+    await waitForNewRun(stack.core, conversationId, baseline);
+    await waitJobDone(stack.core, 'wiki_ingest', 1);
+
+    const raw = readdirSync(path.join(wikiRoot(stack.core, botId), 'raw'));
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toMatch(/^\d{8}-[0-9a-f]{12}-full\.md$/);
+    expect(readFileSync(path.join(wikiRoot(stack.core, botId), 'pages/mineru.md'), 'utf8')).toContain(
+      'MinerUParse',
+    );
+    const search = (await stack.core.rpc.call('wiki.search', {
+      owner: botOwner(botId),
+      query: 'MinerUParse',
+    })) as { hits: unknown[] };
+    expect(search.hits.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('目录 ref：当场报错（目录不能直接入库），不排队', async () => {
+    mkdirSync(path.join(workspace, 'dir-case'), { recursive: true });
+    const jobCount = (): number =>
+      (stack.core.services.mainDb!
+        .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+        .all() as Array<{ c: number }>)[0]!.c;
+    const before = jobCount();
+    const baseline = await latestRunId(stack.core, conversationId);
+    stack.llm.script('mock-main', [
+      step()
+        .expect((req) => String(req.lastUserText()).includes('登记一个目录'))
+        .replyToolCall('wiki_enqueue', {
+          source_type: 'file',
+          ref: path.join(workspace, 'dir-case'),
+          note: '目录不能直接入库',
+        }),
+      // 同步校验的「目录不能直接入库」报错原样回到模型，本轮即可改为逐文件登记。
+      step()
+        .expect((req) => JSON.stringify(req.body).includes('目录不能直接入库'))
+        .replyText('目录不能直接入库，我会先 ls 再逐文件登记'),
+    ]);
+    await stack.core.rpc.call('messages.send', {
+      conversationId,
+      text: '登记一个目录',
+    });
+    await waitForNewRun(stack.core, conversationId, baseline);
+    expect(jobCount()).toBe(before);
   }, 60_000);
 });

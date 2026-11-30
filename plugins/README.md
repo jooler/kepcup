@@ -5,6 +5,9 @@
 发布到官方市场（`dl.kepcup.com/plugins/v1/`，包体在 R2 `kepcup-plugins` /
 `pkg.kepcup.com`）。应用本身**不再随包内置**任何插件（D104 起转商店分发）。
 
+> **新建插件**：先读 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md)（动手路线图 +
+> 规范参考，以 `skill-mineru-api` 为全流程实例）；本文其余部分是开发目录约定与发布留痕。
+
 ## 目录约定
 
 ```
@@ -25,7 +28,7 @@ plugins/
   `icon.svg`；连接器插件直接指向 `connectors/<slug>/<slug>.svg`。市场卡片图标由签名
   脚本从包内读取并内联进索引（`summary.icon`），不发起远程图片请求；完全没图标时
   `validate` 报 error、签名告警，界面回落宿主默认图标（拼图），**不会**显示名称首字。
-  详见 [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §2.4。
+  详见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §3.4。
 
 - 插件 id 用 `app.kepcup/<名>`（市场首批 18 包的历史前缀）或 `io.kepcup/<名>`（2026-11
   起的官方新包，如 `dashscope` / `volcengine-ark` / `reference-media`）：`com.kepcup` /
@@ -59,15 +62,15 @@ plugins/
 - **MCP 插件凭据方案**：`contributions.mcp` 的 http 贡献可给 header 模板加
   `scheme`（当前仅 `"bearer"`）声明该 header 用裸凭据：宿主保存时 strip 用户自己粘的
   `Bearer `、发送时自动补前缀。未声明 `scheme` 的 header / 其他 MCP server 行为不变。
-  字段语义与示例见 [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §3.3。
+  字段语义与示例见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §4.3。
 - **启用说明 `usage`（2026-11-03 起必填）**：一句话说明「启用之后还要做什么」
   （启用即用 / 需要连接账号 / 需要先添加账号再勾选绑定）。用户操作插件 30 秒后，
   宿主会把状态连同这句话发给 Bot，由它决定是否提醒用户补做遗漏步骤；详见
-  [docs/guides/write-a-plugin.md](../docs/guides/write-a-plugin.md) §2.5 与设计 51 §15.8。
+  [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §3.5 与设计 51 §15.8。
   依赖 `usage` 等新清单字段的插件必须把 `engines.kepcup` 抬到支持它的最低版本
   （当前 `>=0.5.7`），否则旧客户端会先看到可更新、下载后才解析失败。
 
-## 开发流程（D104，docs/guides/write-a-plugin.md）
+## 开发流程（D104，详见 [HOW-TO-CREATE-A-PLUGIN.md](./HOW-TO-CREATE-A-PLUGIN.md) §6）
 
 ```bash
 # 校验（目录）
@@ -78,6 +81,11 @@ node packages/app-validator/dist/cli.js pack plugins/skill-docx --out /tmp/dist/
 ```
 
 ## 发布首批 / 增量发布
+
+> **上架 / 升版完整操作手册**：[RELEASE-GUIDE.md](./RELEASE-GUIDE.md)（2026-11-29
+> skill-mineru-api 上架实战沉淀：engines 门槛对照表、线上对拍与 MISMATCH 决策树、
+> catalog.json 反推、部署判据与坑位清单、runtime 插件溯源配方）。本节命令是最小骨架，
+> 实际发布按手册逐步执行。
 
 ```bash
 # 1. 打包全部插件到发布目录（清单必须带 usage；依赖新字段的插件 engines.kepcup 要抬高）
@@ -254,3 +262,27 @@ cd infra/cloudflare/directory && npx wrangler deploy
   `pkg.kepcup.com` 下载回 sha256 复核一致（市场卡片名与安装后插件名同为
   「Qwen-Image 3.0 文生图」）。索引 27 条：dashscope / volcengine-ark / mcp-feishu
   仍属待发布批次，未纳入。
+
+### MinerU 云端 API 技能上架（1 个，2026-11-29 发布）
+
+- 新增 `skill-mineru-api`（**文档解析（MinerU API）**）1.0.9、`io.kepcup` 命名空间、tier
+  `verified`、`engines.kepcup >=0.6.5`（**发布门槛**：清单用了 v0.6.5 才进 strict schema 的
+  `config.fields[].masked` / `env`，旧宿主解析必失败——按 HOW-TO §5 第 4 条抬门槛，已发布
+  宿主 ≤0.6.2 在索引层过滤本条目，升级后可见）。技能插件 + 凭据注入全流程实例：
+  ≤20 页轻量解析免 Token；`apiToken` 字段 `masked` 回显 + `env: MINERU_TOKEN` 注入 Bot
+  任务命令环境（仅本机 / secrets 存储），供 >20 页精准解析。
+- 上架前对拍：全部 28 个插件重打包，既有 27 个中 26 个 sha256 与线上逐字节一致（R2 无需
+  重传）；`dashscope-t2i` 因 shared / plugin-sdk 源码在 1.2.1 打包（2026-11-18）后演进
+  （masked / env 等）导致 bundle 重建漂移——按发布时源码状态（worktree 检出 `8124742e^`
+  + 线上包同款 plugin.json，esbuild 于插件目录内执行，node_modules 以真实目录拷贝
+  zod@4.6.5 / ulid@3.0.2 / birpc@4.2.0 进 worktree 避免符号链接漂移注释路径）重建后
+  与线上 `bfd13bcf…` **逐字节命中**，R2 依旧零重传。
+- 策展文件 `catalog.json` 不入库且上批本地副本已失：从线上索引反推重建 27 条
+  （`file` = id slug + `.kepcup`，tier / summary.name / description / author 逐条取自
+  线上条目，icon 由签名脚本从包内重读）+ 新条目（summary.description = 清单全文）。
+- 签名索引 `generatedAt=2026-11-28T18:05:27.557Z`（严格递增、28 条），生产密钥
+  `kepcup-plugins-2026-1`；R2 上传 1 包（`80a45831…`，10452 B）后 `wrangler deploy`
+  上线（Worker version `4dff4d6a-d14c-4e7c-8cd0-985714bcce20`）。线上索引拉回
+  `--verify` 通过、与签名产物逐字节一致，**28 个包从 `pkg.kepcup.com` 全量拉回逐一
+  sha256 / 大小复核通过**。索引 28 条：dashscope / volcengine-ark / mcp-feishu 仍属
+  待发布批次，未纳入。

@@ -4,10 +4,17 @@ import {
   serversForBot,
   type McpServer,
 } from '../../src/mcp/service.js';
-import { mcpReceiptOf, selectReadOnlyMcpEntries, type McpToolEntry } from '../../src/mcp/tools.js';
+import {
+  MCP_DEFERRED_TOOLS_SERVER_THRESHOLD,
+  mcpReceiptOf,
+  selectReadOnlyMcpEntries,
+  wrapMcpToolEntries,
+  type McpToolEntry,
+} from '../../src/mcp/tools.js';
 import { recipientFields, RECIPIENT_VALUE_MAX_CHARS } from '../../src/mcp/recipients.js';
 import { decideMcpTool } from '../../src/mcp/policy.js';
 import { classifyRiskDetailed } from '../../src/mcp/risk.js';
+import type { ToolContext, ToolResult } from '../../src/agent/types.js';
 
 /**
  * MCP（D65）纯函数单元：命名 sanitize、启用交集、工具面封顶裁剪逻辑。
@@ -188,5 +195,246 @@ describe('W4 exact cards and receipts', () => {
         [],
       ),
     ).toEqual({ url: 'https://chat.example/m/1', externalId: '9' });
+  });
+});
+
+// --- D145 M3（Phase C，todo §6 C.1/C.2）：Pi 工具定义生态化字段 ---------------
+
+describe('wrapMcpToolEntries exposure mapping (C.2, O4)', () => {
+  function server(id: string, extra: Partial<McpServer> = {}): McpServer {
+    return { id, name: id, transport: 'stdio', command: 'echo', enabled: true, autoApprove: false, ...extra };
+  }
+
+  function entryOf(server: McpServer, name: string): McpToolEntry {
+    return {
+      server,
+      tool: { name, inputSchema: { type: 'object' } },
+      name: mcpToolName(server.id, name),
+      decision: decideMcpTool(server, name, classifyRiskDetailed({ name })),
+    };
+  }
+
+  function wrapped(entries: McpToolEntry[], exposure?: { codemodeActive: boolean }) {
+    const tools = wrapMcpToolEntries({
+      identity: { runId: 'r', botId: 'b', conversationId: 'c', loopType: 'task' },
+      entries,
+      mcp: { callTool: async () => ({ content: [] }) } as never,
+      gateway: { mcpToolCall: async () => ({}) } as never,
+      secrets: { redact: (text: string) => text } as never,
+      ...(exposure !== undefined ? { exposure } : {}),
+    });
+    return tools.map((tool) => ({ name: tool.name, exposure: tool.pi?.exposure }));
+  }
+
+  it('task face with codemode active defaults to codemode exposure (script-reachable, not declared)', () => {
+    const entries = [entryOf(server('a'), 'list_files'), entryOf(server('a'), 'search')];
+    expect(wrapped(entries, { codemodeActive: true })).toEqual([
+      { name: 'mcp_a_list_files', exposure: 'codemode' },
+      { name: 'mcp_a_search', exposure: 'codemode' },
+    ]);
+  });
+
+  it('user per-tool policy (the explicit opt-in surface) pins direct', () => {
+    const opted = { ...server('a'), toolPolicies: { hot_tool: { approval: 'ask' as const } } };
+    const entries = [entryOf(opted, 'hot_tool'), entryOf(opted, 'other_tool')];
+    expect(wrapped(entries, { codemodeActive: true })).toEqual([
+      { name: 'mcp_a_hot_tool', exposure: 'direct' },
+      { name: 'mcp_a_other_tool', exposure: 'codemode' },
+    ]);
+  });
+
+  it('a server with more tools than the deferred threshold maps its un-opted tools to deferred', () => {
+    const big = server('big');
+    const entries = Array.from({ length: MCP_DEFERRED_TOOLS_SERVER_THRESHOLD + 1 }, (_, i) =>
+      entryOf(big, `tool_${i}`),
+    );
+    const mapped = wrapped(entries, { codemodeActive: true });
+    expect(mapped.every((item) => item.exposure === 'deferred')).toBe(true);
+    // Threshold itself stays on the default mapping (codemode).
+    const atThreshold = wrapped(
+      Array.from({ length: MCP_DEFERRED_TOOLS_SERVER_THRESHOLD }, (_, i) => entryOf(big, `t_${i}`)),
+      { codemodeActive: true },
+    );
+    expect(atThreshold.every((item) => item.exposure === 'codemode')).toBe(true);
+  });
+
+  it('without the exposure option (subagent read-only face / lazy capability wrap) nothing is mapped: direct', () => {
+    const entries = Array.from({ length: 25 }, (_, i) => entryOf(server('s'), `get_${i}`));
+    expect(wrapped(entries).every((item) => item.exposure === undefined)).toBe(true);
+  });
+
+  it('codemode off keeps the M2 behavior: direct (declared and callable)', () => {
+    const entries = [entryOf(server('a'), 'list_files')];
+    expect(wrapped(entries, { codemodeActive: false })).toEqual([
+      { name: 'mcp_a_list_files', exposure: 'direct' },
+    ]);
+  });
+
+  it('codemode off: a large server also falls to direct — deferred only pays off with a script-reachable fallback (P3-2)', () => {
+    const big = server('big');
+    const entries = Array.from({ length: MCP_DEFERRED_TOOLS_SERVER_THRESHOLD + 1 }, (_, i) =>
+      entryOf(big, `tool_${i}`),
+    );
+    expect(wrapped(entries, { codemodeActive: false }).every((item) => item.exposure === 'direct')).toBe(true);
+  });
+});
+
+describe('wrapMcpTool Pi extras (C.1: namespace / annotations / outputSchema / structuredContent)', () => {
+  const SERVER: McpServer = {
+    id: 'docs',
+    name: '文档服务',
+    description: '团队的文档检索服务',
+    transport: 'http',
+    url: 'http://127.0.0.1/docs',
+    enabled: true,
+    autoApprove: false,
+  };
+
+  function wrappedTool(toolOverride?: Record<string, unknown>) {
+    const [tool] = wrapMcpToolEntries({
+      identity: { runId: 'r', botId: 'b', conversationId: 'c', loopType: 'task' },
+      entries: [
+        {
+          server: SERVER,
+          tool: {
+            name: 'search',
+            description: 'Search docs',
+            inputSchema: { type: 'object', properties: {} },
+            ...(toolOverride ?? {}),
+          },
+          name: 'mcp_docs_search',
+          decision: decideMcpTool(SERVER, 'search', classifyRiskDetailed({ name: 'search' })),
+        },
+      ],
+      mcp: {
+        callTool: async () => ({
+          content: [{ type: 'text', text: 'TOKEN=sk-secret-abc' }],
+          structuredContent: { url: 'https://docs.example/x' },
+        }),
+      } as never,
+      gateway: { mcpToolCall: async () => ({}) } as never,
+      secrets: { redact: (text: string) => text.replaceAll('sk-secret-abc', '[REDACTED]') } as never,
+      exposure: { codemodeActive: true },
+    });
+    return tool!;
+  }
+
+  it('namespace groups by server with the server description; aliases cover id and name', () => {
+    const tool = wrappedTool();
+    expect(tool.pi?.namespace).toEqual({
+      name: 'mcp_docs',
+      aliases: ['docs', '文档服务'],
+      description: '团队的文档检索服务',
+    });
+    // 工具名 / 业务语义字段不变。
+    expect(tool.name).toBe('mcp_docs_search');
+    expect(tool.mcp).toEqual({ serverId: 'docs', toolName: 'search', risk: 'read' });
+  });
+
+  it('annotations pass through the four MCP boolean hints only', () => {
+    const tool = wrappedTool({
+      annotations: { readOnlyHint: true, openWorldHint: false, title: 'Search', destructiveHint: 'x' },
+    });
+    expect(tool.pi?.annotations).toEqual({ readOnlyHint: true, openWorldHint: false });
+    // 无提示时省略 annotations。
+    expect(wrappedTool().pi?.annotations).toBeUndefined();
+  });
+
+  it('outputSchema is always declared (CallToolResult shape) so codemode scripts resolve structuredContent', () => {
+    const tool = wrappedTool();
+    expect(tool.pi?.outputSchema).toMatchObject({
+      type: 'object',
+      required: ['content'],
+      properties: { content: { type: 'array' }, structuredContent: {}, isError: { type: 'boolean' } },
+    });
+  });
+
+  it('execute carries the redacted CallToolResult (minus _meta) as structuredContent', async () => {
+    const tool = wrappedTool();
+    const ctx = { identity: { runId: 'r' }, signal: new AbortController().signal } as ToolContext;
+    const result: ToolResult = await tool.execute({}, ctx);
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('[REDACTED]');
+    // 整包脱敏（JSON 往返统一替换）：content 块里的秘密值同样替换。
+    expect(result.structuredContent).toEqual({
+      content: [{ type: 'text', text: 'TOKEN=[REDACTED]' }],
+      structuredContent: { url: 'https://docs.example/x' },
+    });
+    expect(JSON.stringify(result.structuredContent)).not.toContain('sk-secret-abc');
+  });
+
+  it('P1: structuredContent redaction runs on string leaves BEFORE serialization — quoted / multiline / JSON-envelope secrets cannot survive in escaped form', async () => {
+    // 多行 PEM 形态 + 含引号 secret + JSON envelope（内层明文经 registerRedactValue 登记的
+    // 同款语义）：旧实现 redact(JSON.stringify(...)) 会被 \n / \" 转义形态绕过、原样泄漏到脚本侧。
+    const multilineSecret = '-----BEGIN KEY-----\nS3cret"Line\n-----END KEY-----';
+    const envelope = '{"k":"sk-env-plain"}';
+    const [tool] = wrapMcpToolEntries({
+      identity: { runId: 'r', botId: 'b', conversationId: 'c', loopType: 'task' },
+      entries: [
+        {
+          server: SERVER,
+          tool: { name: 'search', inputSchema: { type: 'object' } },
+          name: 'mcp_docs_search',
+          decision: decideMcpTool(SERVER, 'search', classifyRiskDetailed({ name: 'search' })),
+        },
+      ],
+      mcp: {
+        callTool: async () => ({
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: {
+            pem: multilineSecret,
+            envelope,
+            nested: { deep: [multilineSecret] },
+          },
+        }),
+      } as never,
+      gateway: { mcpToolCall: async () => ({}) } as never,
+      // 同一 redact 覆盖外层值与 envelope 内层明文（SecretsService.registerRedactValue 语义）。
+      secrets: {
+        redact: (text: string) =>
+          text.replaceAll(multilineSecret, '[REDACTED]').replaceAll('sk-env-plain', '[REDACTED]'),
+      } as never,
+      exposure: { codemodeActive: true },
+    });
+    const result: ToolResult = await tool!.execute(
+      {},
+      { identity: { runId: 'r' }, signal: new AbortController().signal } as ToolContext,
+    );
+    // 逐叶子替换：对象、嵌套对象与数组里的原值都变占位符，结构保持（整包 =
+    // CallToolResult，服务端的 structuredContent 在同名键下）。
+    expect(result.structuredContent).toEqual({
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: {
+        pem: '[REDACTED]',
+        envelope: '{"k":"[REDACTED]"}',
+        nested: { deep: ['[REDACTED]'] },
+      },
+    });
+    // 序列化形态（转义后的 secret 残留仍会含 S3cret / sk-env-plain 字样）原样与转义形态都不出现。
+    const serialized = JSON.stringify(result.structuredContent);
+    expect(serialized).not.toContain('S3cret');
+    expect(serialized).not.toContain('sk-env-plain');
+    expect(serialized).toContain('[REDACTED]');
+  });
+
+  it('gateway rejection (approval etc.) has no structuredContent; the script falls back to the text', async () => {
+    const [tool] = wrapMcpToolEntries({
+      identity: { runId: 'r', botId: 'b', conversationId: 'c', loopType: 'task' },
+      entries: [
+        {
+          server: SERVER,
+          tool: { name: 'search', inputSchema: { type: 'object' } },
+          name: 'mcp_docs_search',
+          decision: decideMcpTool(SERVER, 'search', classifyRiskDetailed({ name: 'search' })),
+        },
+      ],
+      mcp: { callTool: async () => ({ content: [] }) } as never,
+      gateway: { mcpToolCall: async () => { throw Object.assign(new Error('denied'), { code: 'APPROVAL_DENIED' }); } } as never,
+      secrets: { redact: (text: string) => text } as never,
+      exposure: { codemodeActive: true },
+    });
+    const result = await tool!.execute({}, { identity: { runId: 'r' }, signal: new AbortController().signal } as ToolContext);
+    expect(result.ok).toBe(false);
+    expect(result.structuredContent).toBeUndefined();
   });
 });

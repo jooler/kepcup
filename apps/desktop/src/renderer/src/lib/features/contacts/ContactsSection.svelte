@@ -29,6 +29,7 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
+  import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import { canRequestFriend, friends as friendsStore } from '$lib/features/team/friends.svelte';
   // 成员面 Bot（B4 子域 B）：store 与编辑框是子域 A 的契约交付物。
   import { loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
@@ -434,13 +435,15 @@
         {#each friendSearchResults as member (member.id)}
           <li class="flex items-center gap-3 rounded-lg border p-2">
             <MemberAvatar
-              name={member.displayName}
-              avatar={member.avatar ?? null}
+              name={memberProfiles.aliasOf(source, member.id) ?? member.displayName}
+              avatar={memberProfiles.avatarOf(source, member.id, member.avatar ?? null)}
               state={member.state}
               class="size-8"
             />
             <div class="min-w-0 flex-1">
-              <p class="truncate text-sm">{member.displayName}</p>
+              <p class="truncate text-sm">
+                {memberProfiles.aliasOf(source, member.id) ?? member.displayName}
+              </p>
               {#if member.username !== undefined}
                 <p class="truncate text-xs text-muted-foreground">{member.username}</p>
               {/if}
@@ -602,13 +605,15 @@
               data-testid={`friend-card-open-${member.id}`}
             >
               <MemberAvatar
-                name={member.displayName}
-                avatar={member.avatar ?? null}
+                name={memberProfiles.aliasOf(source, member.id) ?? member.displayName}
+                avatar={memberProfiles.avatarOf(source, member.id, member.avatar ?? null)}
                 state={member.state}
                 class="size-10"
               />
               <div class="min-w-0">
-                <p class="truncate text-sm font-medium">{member.displayName}</p>
+                <p class="truncate text-sm font-medium">
+                  {memberProfiles.aliasOf(source, member.id) ?? member.displayName}
+                </p>
                 {@render memberPresence(member)}
               </div>
             </button>
@@ -638,13 +643,13 @@
               data-testid={`friend-blocked-${member.id}`}
             >
               <MemberAvatar
-                name={member.displayName}
-                avatar={member.avatar ?? null}
+                name={memberProfiles.aliasOf(source, member.id) ?? member.displayName}
+                avatar={memberProfiles.avatarOf(source, member.id, member.avatar ?? null)}
                 state={member.state}
                 class="size-8"
               />
               <p class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                {member.displayName}
+                {memberProfiles.aliasOf(source, member.id) ?? member.displayName}
               </p>
               <Button
                 variant="outline"

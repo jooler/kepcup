@@ -84,6 +84,12 @@ export interface GatewayDeps {
     toolchainPathPrefix(platform: string): string | null;
     toolchainsRoot(): string;
     noteToolchainUse(): void;
+    /**
+     * 插件命令环境（`config.fields[].env`）：Bot 启用插件声明注入的配置值（非敏感
+     * config_json / 敏感 secrets 解密），宿主逐命令现读现注；实现侧负责把值登记进
+     * secrets redact 名单（回显打码）。缺省 / 未声明 = 空对象，命令 env 不变。
+     */
+    commandEnv?(identity: RunIdentity): Promise<Record<string, string>>;
   };
   /**
    * P08 skills: directories this bot's active skills live in. They are
@@ -1268,7 +1274,23 @@ export class ToolGateway {
     // P06: installed toolchains join every command — sandbox policy env and
     // confirm-mode overlay use the same childEnvFor allowlist + overlay.
     const toolchainPrefix = this.#deps.environment?.toolchainPathPrefix(this.#platform) ?? null;
+    // 插件命令环境（config.fields[].env）：Bot 启用插件声明的配置值逐命令现读现注，
+    // 与 grants 同节奏——用户在设置卡改值即刻生效。值由实现侧登记进 redact 名单；
+    // 装配失败不阻断命令（降级为无插件 env 继续执行）。
+    // 独立快照（pluginEnv）：沙箱主路径经 buildSandboxPolicy 的 commandEnv 入参进入
+    // policy.env（缓存 / PATH 等宿主变量优先、不可被插件覆盖）；policyEnv 是 confirm
+    // 与 bypass 两条非沙箱路径的 overlay（其上 PATH 由 toolchain 前缀覆盖）。
+    const pluginEnv: Record<string, string> = {};
     const policyEnv: Record<string, string> = {};
+    try {
+      Object.assign(pluginEnv, (await this.#deps.environment?.commandEnv?.(identity)) ?? {});
+      Object.assign(policyEnv, pluginEnv);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'plugin command env assembly failed; continuing without it',
+      );
+    }
     if (toolchainPrefix !== null) {
       policyEnv.PATH = `${toolchainPrefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`;
       this.#deps.environment?.noteToolchainUse();
@@ -1370,6 +1392,7 @@ export class ToolGateway {
               }
             : undefined,
         ...(toolchainPrefix !== null ? { toolchainPathPrefix: toolchainPrefix } : {}),
+        ...(Object.keys(pluginEnv).length > 0 ? { commandEnv: pluginEnv } : {}),
         toolchainsRoot: this.#deps.environment?.toolchainsRoot() ?? this.#deps.paths.toolchainsDir,
         skillReadOnlyDirs:
           identity.botId !== null
@@ -1537,9 +1560,25 @@ export class ToolGateway {
       throw new AppError('APPROVAL_DENIED', '用户未批准沙箱外执行');
     }
     const prefix = this.#deps.environment?.toolchainPathPrefix(this.#platform) ?? null;
+    // 插件命令环境与沙箱 / exempt 路径同源（commandEnvFor 已做保留名过滤 + redact 登记）：
+    // 否则模型在网络被拦时走 request_unsandboxed 跑 curl 会拿不到 $MINERU_TOKEN。
+    let pluginEnv: Record<string, string> = {};
+    try {
+      pluginEnv = (await this.#deps.environment?.commandEnv?.(identity)) ?? {};
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'plugin command env assembly failed; continuing without it',
+      );
+    }
     const envOverlay =
-      prefix !== null
-        ? { PATH: `${prefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}` }
+      prefix !== null || Object.keys(pluginEnv).length > 0
+        ? {
+            ...pluginEnv,
+            ...(prefix !== null
+              ? { PATH: `${prefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}` }
+              : {}),
+          }
         : undefined;
     return this.#executeUnsandboxedApproved(
       identity,

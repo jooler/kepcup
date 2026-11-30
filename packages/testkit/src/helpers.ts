@@ -192,6 +192,8 @@ export function botProfile(
       // D124 能力模型插件：字段带 schema 默认值，fixture 恒补空数组（见 botRuntimeSchema）。
       capability_entries: overrides.runtime?.capability_entries ?? [],
       background_model: overrides.runtime?.background_model ?? '',
+      // D145 M2：codemode 开关（缺省开，见 botRuntimeSchema）。
+      codemode_enabled: overrides.runtime?.codemode_enabled ?? true,
       agent: { ...BUILTIN_AGENT_RUNTIME, ...overrides.runtime?.agent },
     },
     // P10 guardrails: default profile keeps proactive on; tests override.
@@ -206,9 +208,23 @@ export function botProfile(
   };
 }
 
-export async function makeBot(core: CoreHarness, name: string): Promise<Bot> {
+export async function makeBot(
+  core: CoreHarness,
+  name: string,
+  /**
+   * runtime 覆写（D145 M3）：任务面 MCP 工具的 exposure 缺省映射是 codemode
+   * （Bot 开关开 + 内置引擎任务 run 时不声明给模型）。锁定 D73 / W5 **直接调用
+   * 面**语义的集成测试（审批卡 / 污点 / 工具锁定 / Apps 卡）传
+   * `{ runtime: { codemode_enabled: false } }` 保持 mock 脚本的直调路径；
+   * exposure 映射本身由 core 的 pi-mcp-exposure / mcp-tools 单测覆盖。
+   */
+  overrides?: { runtime?: Partial<Bot['profile']['runtime']> },
+): Promise<Bot> {
   const result = (await core.rpc.call('bots.create', {
-    profile: botProfile({ name }),
+    profile: botProfile({
+      name,
+      ...(overrides?.runtime !== undefined ? { runtime: overrides.runtime } : {}),
+    }),
   })) as { bot: Bot };
   return result.bot;
 }

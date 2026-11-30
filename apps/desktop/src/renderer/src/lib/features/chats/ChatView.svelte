@@ -63,12 +63,13 @@
    * 融合视图的团队来源按来源解析（contacts.dmPeerViewOf，含离开态提示）。
    * 非团队上下文不会出现 dm 会话（名册为空、入口不存在），此分支在现状下不可达。
    */
-  const dmHeaderSource = $derived(
-    session.source === 'local' ? null : session.source,
-  );
+  const dmHeaderSource = $derived(session.source === 'local' ? null : session.source);
   const dmHeader = $derived(
     dmHeaderSource === null
-      ? { ...teamContext.dmPeerView(current?.conversation.peerPrincipalIds ?? null), awayNote: null as string | null }
+      ? {
+          ...teamContext.dmPeerView(current?.conversation.peerPrincipalIds ?? null),
+          awayNote: null as string | null,
+        }
       : contacts.dmPeerViewOf(dmHeaderSource, current?.conversation.peerPrincipalIds ?? null),
   );
   const headerTitle = $derived(
@@ -82,6 +83,36 @@
           t('rightPanel.title'),
   );
   const isDm = $derived(current?.conversation.type === 'dm');
+  /** dm 名字未就绪（名册未到且无本地名字缓存）：标题渲染骨架，不闪主体 id。 */
+  const dmHeaderPending = $derived(isDm && dmHeader.pending);
+  /**
+   * pending 兜底：名册请求失败 / 团队连接迟迟不就绪时不能永远转圈。超过
+   * 5s 仍未结算就回退显示现有标题（通常是主体 id），等成员资料 / 名册到达
+   * 后由 dmHeader 的正常解析覆盖（侧栏名册 / 好友切片到达即收敛）。
+   */
+  let dmPendingExpired = $state(false);
+  /** 当前计时对应的会话 id：切换 dm 时复位兜底，避免上一个会话的判定
+   *  直接套到新会话上（新会话第一帧就上屏 id）。 */
+  let dmPendingTarget: string | null = null;
+  $effect(() => {
+    // 用「来源 + 稳定会话 id」：消息 / 运行状态更新会替换 current 对象，不能让
+    // 这些更新重置兜底计时（繁忙 dm 上会永远停在骨架）；跨来源同 id 也不串计时。
+    const conversationKey = `${session.source}:${session.conversationId}`;
+    if (!dmHeaderPending) {
+      dmPendingExpired = false;
+      dmPendingTarget = null;
+      return;
+    }
+    if (dmPendingTarget !== conversationKey) {
+      dmPendingTarget = conversationKey;
+      dmPendingExpired = false;
+    }
+    const timer = setTimeout(() => (dmPendingExpired = true), 5000);
+    return () => clearTimeout(timer);
+  });
+  const dmShowSkeleton = $derived(dmHeaderPending && !dmPendingExpired);
+  // dm 标题 / 头像只复用侧栏已有的成员数据（名册 / 好友切片 / 私有备注缓存），
+  // 药丸不再额外拉成员资料——侧栏正确的数据在这里必须同源。
   /**
    * 团队来源的离线只读（T8，62.10 §2）：团队连接断开（offline / reconnecting /
    * 未认证）时当前会话由缓存提供——输入坞置灰 + 「离线只读」横幅（无离线发送
@@ -126,7 +157,7 @@
 -->
 {#snippet chatBody(topInset: number, bannerTopClass: string)}
   <!-- 浮动提示条（只读 / 团队离线只读 / 确认模式 / 执行失败） -->
-  <ChatBanners topClass={bannerTopClass} teamOffline={teamOffline} />
+  <ChatBanners topClass={bannerTopClass} {teamOffline} />
 
   {#if hasMessages}
     <MessageList {topInset} bottomInset={composerDockHeight} />
@@ -243,20 +274,40 @@
         </Button>
       {/if}
       {#if isDm}
-        <!-- dm 会话头（T5）：无 Bot 头部——对端成员头像 + 名字 + 在线状态点，
-             不可点（右栏是 Bot 详情，dm 没有）。自我会话显示「我」。 -->
-        <span
-          class="app-no-drag flex h-10 min-w-0 cursor-default items-center gap-1.5 rounded-full border-border/25 bg-background py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur dark:border-input/25 dark:bg-background border"
+        <!-- dm 会话头（T5）：对端成员头像 + 名字 + 在线状态点。药丸可点击，
+             与 Bot 药丸同款开合右栏（窄屏打开联系人详情覆盖层）——右栏展示
+             对端资料与当前用户维护的私有备注（别名 / 标签等，2026-11）。 -->
+        <Button
+          variant="outline"
+          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur dark:border-input/25 dark:bg-background"
+          onclick={panelOverlay
+            ? () => narrowLayout.openBotDetail()
+            : () => shell.toggleRightPanel()}
+          title={panelOverlay
+            ? t('memberProfile.panelTitle')
+            : panelCollapsed
+              ? t('memberProfile.panelExpand')
+              : t('memberProfile.panelCollapse')}
           data-testid="dm-header"
         >
           <MemberAvatar
-            name={dmHeader.title}
+            name={dmShowSkeleton ? '' : headerTitle}
             avatar={dmHeader.avatar}
             state={dmHeader.state}
             class="size-7"
             testId="dm-header-avatar"
           />
-          <span class="max-w-48 truncate pr-1.5">{headerTitle}</span>
+          <span class="max-w-48 truncate pr-1.5">
+            {#if dmShowSkeleton}
+              <span
+                class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                aria-hidden="true"
+                data-testid="dm-header-name-loading"
+              ></span>
+            {:else}
+              {headerTitle}
+            {/if}
+          </span>
           <!-- 离开态提示（T7，62.01 S10/S12）：月牙 + 「已离开，消息将积攒待回」；
                分身开启时显示「将由其分身处理」。 -->
           {#if dmHeader.state === 'away' && dmHeader.peerId !== null}
@@ -269,7 +320,19 @@
               {dmHeader.awayNote ?? t('team.dmAwayHint')}
             </span>
           {/if}
-        </span>
+          {#if panelCollapsed && !panelOverlay}
+            <!-- 收起时的展开提示（与 Bot 药丸同款，hover 才占宽）。 -->
+            <span
+              class="-ml-1.5 flex w-0 overflow-hidden transition-[width] duration-200 ease-out group-hover/button:w-5"
+            >
+              <ChevronRight
+                class="ml-1.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-200 group-hover/button:opacity-100"
+                aria-hidden="true"
+                data-testid="dm-panel-expand-hint"
+              />
+            </span>
+          {/if}
+        </Button>
       {:else}
         <Button
           variant="outline"

@@ -32,6 +32,9 @@ function emit(event: string, payload: unknown): void {
 
 vi.mock('$lib/rpc/client.svelte', () => ({
   core: {
+    // 这些用例模拟「连接已建立后的 web 团队端点」；#refresh 在未连接时
+    // 不再发注定悬挂的 bootstrap 帧。
+    connection: 'connected',
     coreStatus: null,
     onEvent: (name: string, handler: (payload: unknown) => void) => {
       let set = h.handlers.get(name);

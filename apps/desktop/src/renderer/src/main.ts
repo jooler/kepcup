@@ -33,8 +33,11 @@ if (__KEPCUP_TEST_HOOKS__) {
     window as unknown as { __kepcupRpc: (method: string, input?: unknown) => Promise<unknown> }
   ).__kepcupRpc = (method, input) => core.call(method, input);
   // 对话信息展示：通知 / 回执 / 日程等默认隐藏。e2e 要断言这些气泡，
-  // 在测试钩子里全部打开（打包产物里这段会被 DCE 掉）。
-  for (const key of CHAT_DISPLAY_TOGGLE_KEYS) chatDisplay.set(key, true);
+  // 在真 e2e 里全部打开（window.kepcup.isE2e 由主进程按 NODE_ENV=test 注入；
+  // pnpm dev 下为 false，不覆盖用户自己的勾选）。打包产物里这段会被 DCE 掉。
+  if (window.kepcup.isE2e) {
+    for (const key of CHAT_DISPLAY_TOGGLE_KEYS) chatDisplay.set(key, true);
+  }
 }
 
 // 组件「在新窗口打开」（widget-window.md §4.4）：`?kcWindow=widget` 的页面在挂载点

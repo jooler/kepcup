@@ -37,10 +37,13 @@ const APP_METHOD_NAMES_ARE_LITERAL: AppMethodName extends RpcMethodName
   : never = true;
 void APP_METHOD_NAMES_ARE_LITERAL;
 
-const METHOD_COUNT = 37; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）；名字不得再改动。
+const METHOD_COUNT = 40; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）；名字不得再改动。
 const EXPECTED_METHODS = [
   'team.bootstrap',
   'team.members.list',
+  'team.members.profile',
+  'team.members.annotations',
+  'team.members.annotate',
   'team.dm.open',
   'team.projects.addMembers',
   'team.projects.removeMember',
@@ -187,6 +190,72 @@ describe('team rpc method registry', () => {
       teamRpcMethodSchemas['team.member.updateSelf'].output.safeParse({ member: member() })
         .success,
     ).toBe(true);
+  });
+
+  it('members.profile / annotate shape: 安全资料 + 调用者私有备注（2026-11 dm 右栏）', () => {
+    const profile = teamRpcMethodSchemas['team.members.profile'];
+    expect(profile.input.safeParse({ memberId: MBR2 }).success).toBe(true);
+    expect(profile.input.safeParse({ memberId: MBR2, extra: true }).success).toBe(false);
+    const profileView = {
+      member: member({ username: 'bob' }),
+      joinedAt: 1_700_000_000_000,
+      friendshipSince: null,
+      annotation: {
+        alias: '老鲍',
+        mobile: '13800000000',
+        tags: ['设计'],
+        remark: '每周同步',
+        avatar: null,
+        photo: null,
+        hasPhoto: false,
+        updatedAt: 1_700_000_000_001,
+      },
+    };
+    expect(profile.output.safeParse(profileView).success).toBe(true);
+    expect(
+      profile.output.safeParse({ ...profileView, annotation: { ...profileView.annotation, sneaky: 1 } })
+        .success,
+    ).toBe(false);
+    expect(
+      profile.output.safeParse({ ...profileView, joinedAt: 'yesterday' }).success,
+    ).toBe(false);
+
+    const annotate = teamRpcMethodSchemas['team.members.annotate'];
+    expect(
+      annotate.input.safeParse({ memberId: MBR2, annotation: { alias: '老鲍', photo: null } })
+        .success,
+    ).toBe(true);
+    // 空补丁合法（服务端原样返回当前备注）；未知字段 / 超限字段拒绝。
+    expect(annotate.input.safeParse({ memberId: MBR2, annotation: {} }).success).toBe(true);
+    expect(
+      annotate.input.safeParse({ memberId: MBR2, annotation: { alias: 'x'.repeat(51) } }).success,
+    ).toBe(false);
+    expect(
+      annotate.input.safeParse({
+        memberId: MBR2,
+        annotation: { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) },
+      }).success,
+    ).toBe(false);
+    expect(
+      annotate.input.safeParse({ memberId: MBR2, annotation: { sneaky: 1 } }).success,
+    ).toBe(false);
+    // 替代头像随批量 annotations 下发，单独用更小的 48k 上限。
+    expect(
+      annotate.input.safeParse({
+        memberId: MBR2,
+        annotation: { avatar: `data:image/png;base64,${'A'.repeat(48_000)}` },
+      }).success,
+    ).toBe(false);
+    expect(annotate.output.safeParse({ annotation: profileView.annotation }).success).toBe(true);
+
+    const list = teamRpcMethodSchemas['team.members.annotations'];
+    expect(list.input.safeParse({}).success).toBe(true);
+    expect(
+      list.output.safeParse({
+        annotations: [{ memberId: MBR2, annotation: profileView.annotation }],
+      }).success,
+    ).toBe(true);
+    expect(list.output.safeParse({ annotations: [{ memberId: MBR2 }] }).success).toBe(false);
   });
 
   it('T7 roster shape: card + role, strict, leadMemberId nullable', () => {

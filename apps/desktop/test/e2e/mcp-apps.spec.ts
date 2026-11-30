@@ -153,11 +153,19 @@ async function attachFakeServer(page: Page, fake: FakeMcpAppServer): Promise<voi
       bots: Array<{ id: string; profile: { runtime: Record<string, unknown> } }>;
     };
     const bot = bots[0]!;
+    // D145 M3（O4）：任务面 MCP 工具缺省 exposure 是 codemode（不声明给模型，
+    // 脚本可达）。本组用例锁定 D73 的直接调用面（mock 按工具名直调出卡），
+    // 与 packages/core/test/integration/mcp-apps-ui.test.ts 同口径：关掉
+    // Bot 的 codemode，保持 mcp_app1_show_dashboard 可被模型直调。
     await window.__kepcupRpc('bots.update', {
       id: bot.id,
       profile: {
         ...bot.profile,
-        runtime: { ...bot.profile.runtime, mcp_server_ids: ['app1'] },
+        runtime: {
+          ...bot.profile.runtime,
+          mcp_server_ids: ['app1'],
+          codemode_enabled: false,
+        },
       },
     });
   }, fake.mcpUrl);

@@ -176,6 +176,117 @@ describe('wrapPiTool', () => {
     expect(result.content).toContain('[已截断]');
     expect(result.content.length).toBeLessThan(full.length);
   });
+
+  // D145 M2 补遗（2026-11 应用内实跑发现）：coding 工具组此前没有 ctx.nested
+  // 分支——codemode 脚本嵌套 read/bash 拿到的是 spill 摘要 + <untrusted> 包裹，
+  // 与 wiki_*/mail_* 等裸正文放行不一致。以下用例用真实 pi 工具（真 fs / 真
+  // exec 输出）锁住嵌套放行与顶层整形的分叉，fake 工具锁不住这条链路。
+  describe('嵌套调用（codemode ctx.nested：不 spill / 不截断 / 不包裹）', () => {
+    const HEAD = 'HEADMARKER';
+    const TAIL = 'TAILMARKER9';
+    /** 单行 40k+（head/tail 标记夹住）：pi read/bash 都原样返回，不自行截断。 */
+    const big = `${HEAD}${'X'.repeat(40_000)}${TAIL}`;
+
+    function readGatewayTestDeps(root: string, gateway: ToolGateway) {
+      return {
+        gateway,
+        workspacePath: root,
+        workdirPath: root,
+        network: {} as never,
+        secrets,
+        fsState: {
+          record: () => {},
+          recordWrite: () => {},
+          recordChange: () => {},
+          isStale: () => false,
+        },
+        toolOutputSpill: new ToolOutputSpill({ workspacePath: root, runId: ctx.identity.runId }),
+      };
+    }
+
+    function allowReadGateway(): ToolGateway {
+      return {
+        ensurePathAccess: async (_identity: unknown, p: string) => p,
+      } as unknown as ToolGateway;
+    }
+
+    function codingTool(name: 'read' | 'bash', deps: ReturnType<typeof readGatewayTestDeps>) {
+      const tool = buildCodingTools(ctx.identity, deps).find((entry) => entry.name === name);
+      expect(tool, name).toBeDefined();
+      return tool!;
+    }
+
+    it('嵌套 read：真实 40k 文件全文放行——不 spill、不包 <untrusted>', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kepcup-coding-nested-'));
+      roots.push(root);
+      const bigPath = path.join(root, 'big.txt');
+      writeFileSync(bigPath, big, 'utf-8');
+      const nestedCtx: ToolContext = { ...ctx, nested: true };
+      const read = codingTool('read', readGatewayTestDeps(root, allowReadGateway()));
+
+      const nested = await read.execute({ path: bigPath }, nestedCtx);
+      expect(nested.ok).toBe(true);
+      // 头尾标记都在：pi read 原样返回全文，包装层没截断、没 spill。
+      expect(nested.content).toContain(HEAD);
+      expect(nested.content).toContain(TAIL);
+      expect(nested.content.length).toBeGreaterThan(40_000);
+      // 不加信任包裹、不留 spill 痕迹（脚本拿到裸原文做过滤聚合）。
+      expect(nested.content.startsWith('<untrusted>')).toBe(false);
+      expect(nested.content).not.toContain('.tool-output');
+
+      // 对照：顶层同一工具照常 spill + 包裹（回归保护：放行不得外溢到顶层）。
+      const topLevel = await read.execute({ path: bigPath }, ctx);
+      expect(topLevel.content.startsWith('<untrusted>')).toBe(true);
+      expect(topLevel.content).toContain('.tool-output');
+      // pi read 原样返回文件内容（实跑探针：40,019 + 换行），spill 摘要按全文长度报告。
+      expect(topLevel.content).toContain('共 40021 字符');
+    });
+
+    it('嵌套 read 的 secrets 脱敏照旧（放行不豁免脱敏）', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kepcup-coding-nested-redact-'));
+      roots.push(root);
+      const secretPath = path.join(root, 'secret.txt');
+      writeFileSync(secretPath, 'token=sk-KEPCUP-SECRET', 'utf-8');
+      const redacting = { redact: (text: string) => text.replaceAll('sk-KEPCUP-SECRET', '***') } as never;
+      const deps = { ...readGatewayTestDeps(root, allowReadGateway()), secrets: redacting };
+      const read = codingTool('read', deps);
+      const nested = await read.execute({ path: secretPath }, { ...ctx, nested: true });
+      expect(nested.ok).toBe(true);
+      expect(nested.content).toContain('token=***');
+      expect(nested.content.startsWith('<untrusted>')).toBe(false);
+    });
+
+    it('嵌套 bash：真实 stdout 全文放行——不 spill、不包 <untrusted>', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'kepcup-coding-nested-bash-'));
+      roots.push(root);
+      let executed: string | null = null;
+      const gateway = {
+        exec: async (
+          _identity: unknown,
+          options: { command: string; onOutput: (chunk: Buffer) => void },
+        ) => {
+          executed = options.command;
+          options.onOutput(Buffer.from(big, 'utf8'));
+          return { exitCode: 0, violations: [], timedOut: false };
+        },
+      } as unknown as ToolGateway;
+      const bash = codingTool('bash', readGatewayTestDeps(root, gateway));
+
+      const nested = await bash.execute({ command: 'cat big.txt' }, { ...ctx, nested: true });
+      expect(executed).toBe('cat big.txt');
+      expect(nested.ok).toBe(true);
+      expect(nested.content).toContain(HEAD);
+      expect(nested.content).toContain(TAIL);
+      expect(nested.content.length).toBeGreaterThan(40_000);
+      expect(nested.content.startsWith('<untrusted>')).toBe(false);
+      expect(nested.content).not.toContain('.tool-output');
+
+      // 顶层对照：同一命令的输出被 spill 成摘要。
+      const topLevel = await bash.execute({ command: 'cat big.txt' }, ctx);
+      expect(topLevel.content.startsWith('<untrusted>')).toBe(true);
+      expect(topLevel.content).toContain('.tool-output');
+    });
+  });
 });
 
 /**

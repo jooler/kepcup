@@ -28,8 +28,8 @@
     type ExtensionCenterKindFilter,
   } from './tabs';
   import PluginInstallDialog from '../plugins/PluginInstallDialog.svelte';
-  import PluginFieldForm from '../plugins/PluginFieldForm.svelte';
   import PluginIcon from '../plugins/PluginIcon.svelte';
+  import ExtensionPluginConfig from './ExtensionPluginConfig.svelte';
   import PluginRuntimeStatus from '../plugins/PluginRuntimeStatus.svelte';
   import { pluginRuntime } from '../plugins/plugin-runtime.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -52,7 +52,8 @@
    * - 每张卡片：名称 / 版本 / 来源徽标 / 描述 + 类别标签；操作收进右上角 ⋮ 菜单
    *   （启停 / 打开所在目录 / 更新 / 重新安装 / 卸载）；底部按贡献类别给「管理」入口：
    *   单连接插件**直达账号管理流**（1 个账号 = 详情，多个 = 账号列表，0 个 = 首连面板，
-   *   不再经过应用卡网格），多连接插件进按插件圈定的目录网格，MCP / 邮箱进对应管理区——
+   *   不再经过应用卡网格），多连接插件进按插件圈定的目录网格，MCP / 邮箱进对应管理区；
+   *   声明 config.fields 的插件给「管理」按钮进插件设置页（⋮ 菜单「设置…」同落点）——
    *   扩展中心只做管理与展示，不入侵插件自身逻辑。
    * - 页头的本地安装入口仅在桌面端点渲染；内置插件只读，不出操作菜单；
    *   被吊销的插件在页顶统一警告；「由插件管理」的锁定语义在 core 层（PLUGIN_MANAGED）。
@@ -79,17 +80,9 @@
   let uninstallTarget = $state<string | null>(null);
   /** 插件卡片「管理」进入的内容管理视图；null = 插件网格。 */
   let contentView = $state<{
-    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model';
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'config';
     pluginId: string;
   } | null>(null);
-  /** 卡片「设置」就地展开的插件 config 表单（声明了 config.fields 的插件）；null = 收起。 */
-  let configPanelId = $state<string | null>(null);
-  let configValues = $state<Record<string, unknown>>({});
-  /** 有存值 secret 的敏感字段键（表单占位「已保存」；core 永不回传敏感明文）。 */
-  let configStoredKeys = $state<string[]>([]);
-  /** 正在拉取初始值的卡（面板渲染 loading 的依据）；与 configPanelId 分开防并发闪错。 */
-  let configLoadingId = $state<string | null>(null);
-  let configSaving = $state(false);
   /** 系统卡（本机应用协作 / 本机自建连接）的展开状态；折叠时只显示标题与说明。 */
   let systemLocalCollabOpen = $state(false);
   let systemLocalConnectorsOpen = $state(false);
@@ -116,13 +109,12 @@
     void plugins.load(true);
   });
 
-  // 深链 / 手动切换筛选时退出内容管理视图与设置表单，回到插件网格。
+  // 深链 / 手动切换筛选时退出内容管理视图，回到插件网格。
   $effect(() => {
     void filter;
     contentView = null;
     managingConnectorId = null;
     detailConnectionId = null;
-    closeConfig();
   });
 
   // D124：插件详情深链（设置页「插件提供」行 / Bot 详情条目的「去配置」）——消费即复位；
@@ -350,47 +342,11 @@
     installOpen = true;
   }
 
-  // --- 卡片「设置」（D105 P4）：声明字段 config 的就地展开表单 ------------------
+  // --- 插件设置页（声明了 config.fields 的插件）：与其他管理视图同形， ----------------
+  // --- 「管理」按钮 / ⋮ 菜单「设置…」都进 contentView 的 config 分支。 ---------------
 
-  async function openConfig(plugin: PluginSummary): Promise<void> {
-    configPanelId = plugin.id;
-    configValues = {};
-    configStoredKeys = [];
-    configLoadingId = plugin.id;
-    try {
-      const config = await plugins.loadConfig(plugin.id);
-      // 请求在途时用户可能已切到另一张卡：只把结果交给仍是当前卡的面板。
-      if (configPanelId === plugin.id) {
-        configValues = { ...config.values };
-        configStoredKeys = config.storedSensitiveKeys;
-      }
-    } catch (caught) {
-      toast.error(t('plugins.toast.failed', { reason: reasonOf(caught) }));
-      if (configPanelId === plugin.id) configPanelId = null;
-    } finally {
-      if (configLoadingId === plugin.id) configLoadingId = null;
-    }
-  }
-
-  function closeConfig(): void {
-    configPanelId = null;
-    configValues = {};
-    configStoredKeys = [];
-  }
-
-  async function saveConfig(plugin: PluginSummary): Promise<void> {
-    configSaving = true;
-    try {
-      await plugins.saveConfig(plugin.id, configValues);
-      toast.success(t('plugins.config.saved'));
-      // 保存在途时用户可能已切到另一张卡：只收起发起保存的那张。
-      if (configPanelId === plugin.id) closeConfig();
-    } catch (caught) {
-      // core 校验（必填 / 类型 / min/max）失败：表单留在原地改。
-      toast.error(t('plugins.toast.failed', { reason: reasonOf(caught) }));
-    } finally {
-      configSaving = false;
-    }
+  function openConfigPage(plugin: PluginSummary): void {
+    contentView = { kind: 'config', pluginId: plugin.id };
   }
 
   function openUpdate(plugin: PluginSummary): void {
@@ -480,7 +436,7 @@
       </DropdownMenu.Item>
       {#if plugin.configFields.length > 0}
         <DropdownMenu.Item
-          onSelect={() => void openConfig(plugin)}
+          onSelect={() => openConfigPage(plugin)}
           data-testid={`plugins-config-menu-${plugin.id}`}
         >
           {t('plugins.menu.settings')}
@@ -653,7 +609,7 @@
         {/if}
       {/each}
     </div>
-    {#if kinds.length > 0}
+    {#if kinds.length > 0 || plugin.configFields.length > 0}
       <div class="mt-1 flex flex-wrap items-center justify-end gap-2">
         {#each kinds as entry (entry.kind)}
           <Button
@@ -667,41 +623,18 @@
               : t('plugins.manage')}
           </Button>
         {/each}
-      </div>
-    {/if}
-    {#if configPanelId === plugin.id}
-      <div
-        class="mt-2 space-y-2.5 rounded-lg border bg-muted/30 px-3 py-3"
-        data-testid={`plugins-config-${plugin.id}`}
-      >
-        <p class="text-xs font-medium">{t('plugins.config.heading')}</p>
-        {#if configLoadingId === plugin.id}
-          <p class="text-xs text-muted-foreground">{t('apps.catalog.loading')}</p>
-        {:else}
-          <PluginFieldForm
-            fields={plugin.configFields}
-            bind:values={configValues}
-            idScope={`plugins-config-${plugin.id}`}
-            storedSensitiveKeys={configStoredKeys}
-          />
-          <div class="flex items-center justify-end gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onclick={closeConfig}
-              data-testid={`plugins-config-${plugin.id}-cancel`}
-            >
-              {t('plugins.cancel')}
-            </Button>
-            <Button
-              size="sm"
-              disabled={configSaving}
-              onclick={() => void saveConfig(plugin)}
-              data-testid={`plugins-config-${plugin.id}-save`}
-            >
-              {t('settings.save')}
-            </Button>
-          </div>
+        <!-- 声明了 config.fields 的插件：与其他管理视图同形的「管理」入口（进插件设置页）；
+             纯 config 插件（如技能类）没有实例管理面，这是它们卡上唯一的可见操作，文案
+             保持「管理」与其他插件一致；与实例类「管理」并存时改「设置…」区分落点。 -->
+        {#if plugin.configFields.length > 0}
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={() => openConfigPage(plugin)}
+            data-testid={`plugins-manage-config-${plugin.id}`}
+          >
+            {kinds.length > 0 ? t('plugins.menu.settings') : t('plugins.manage')}
+          </Button>
         {/if}
       </div>
     {/if}
@@ -957,6 +890,22 @@
         {t('plugins.backToList')}
       </Button>
       <ExtensionCapabilityModels pluginId={contentView.pluginId} />
+    </div>
+  {:else if contentView.kind === 'config'}
+    <!-- 声明了 config.fields 的插件（如技能类）：插件设置页——与 mail / mcp 等管理
+         视图同形，卡片底部「管理」与 ⋮ 菜单「设置…」共用同一落点。 -->
+    <div class="space-y-2" data-testid="plugins-content-config">
+      <Button
+        size="sm"
+        variant="ghost"
+        class="-ml-2 gap-1"
+        onclick={() => (contentView = null)}
+        data-testid="plugins-content-back"
+      >
+        <ArrowLeft class="size-3.5" aria-hidden="true" />
+        {t('plugins.backToList')}
+      </Button>
+      <ExtensionPluginConfig pluginId={contentView.pluginId} />
     </div>
   {:else}
     <div class="space-y-2" data-testid="plugins-content-mail">

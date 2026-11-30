@@ -19,6 +19,11 @@ import {
 } from '@kepcup/testkit';
 import { createMemoryKeystore } from '@kepcup/core';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
+// Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
+// 行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * W2 外部副作用台账（集成，todo/borrowings-from-personal-agents.md W2 验收）：
  * 真实任务经 PiEngine 调用浏览器（假宿主）与 MCP（真实 stdio server）工具——
@@ -100,7 +105,7 @@ async function startStack() {
   });
   const { core } = stack;
   await core.rpc.call('settings.update', { mcpServers: [await mcpServerConfig()] });
-  const bot = await makeBot(core, '小账');
+  const bot = await makeBot(core, '小账', { runtime: { codemode_enabled: false } });
   await core.rpc.call('bots.update', {
     id: bot.id,
     profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['srv1'] } },
@@ -238,7 +243,7 @@ describe('W2 tool effect ledger (integration)', () => {
     let botId: string;
     let conversationId: string;
     try {
-      const bot = await makeBot(first.core, '小崩');
+      const bot = await makeBot(first.core, '小崩', { runtime: { codemode_enabled: false } });
       const conv = await openDirect(first.core, bot.id);
       botId = bot.id;
       conversationId = conv.id;

@@ -450,6 +450,9 @@ export function buildImageTools(input: {
         };
       }
       const note = skipped.length > 0 ? `\n（以下图片过大已跳过：${skipped.join('；')}）` : '';
+      // D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始描述——
+      // 不截断、不包裹（包裹与截断是给模型上下文的整形，脚本处理原始数据）。
+      if (ctx?.nested === true) return { ok: true, content: `${result.text}${note}` };
       const truncated = truncateToBudget(result.text, TOOL_OUTPUT_MAX_CHARS).text;
       return { ok: true, content: `${untrustedBlock(truncated)}${note}` };
     },

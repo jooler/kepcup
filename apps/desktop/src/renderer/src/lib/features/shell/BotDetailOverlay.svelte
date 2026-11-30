@@ -58,7 +58,7 @@
 {#if open}
   <Tooltip.Provider delayDuration={0}>
     <div
-      class="app-no-drag fixed inset-0 z-40 bg-background"
+      class="app-no-drag native-safe-area fixed inset-0 z-40 bg-background"
       inert={covered}
       data-testid="narrow-bot-detail"
       in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}

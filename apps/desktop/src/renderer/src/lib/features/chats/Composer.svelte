@@ -86,6 +86,8 @@
   import { remoteCaretFrom } from './remote-caret-model';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { applyMessageSpeechVisibility } from './message-speech-visibility';
+  import { teamBotModeOf, loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
+  import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -207,6 +209,27 @@
   // 多端协作概念，双人会话里只是噪音——整行不渲染（2026-11）。Bot 直聊与
   // 项目组保留（多端同开 / 多人协作仍有提示价值）。
   const oneOnOneDm = $derived(!injectMode && chatSession.view?.conversation.type === 'dm');
+  // 团队服务端私有 Bot 直聊同样不渲染（2026-11）：直聊每 (Bot, 成员) 一条，
+  // 私有 Bot 只有 owner 能见能发，会话严格一对一——presence 行是「团队可发」
+  // 语义的标记，一对一里没有信息量。公共 Bot（public / restricted）保留；
+  // 成员面清单未加载（mode 未知）时降级保现状（显示）。
+  const teamPrivateDirect = $derived.by(() => {
+    if (injectMode) return false;
+    const direct = teamDirectChatOf(chatSession.view?.conversation);
+    if (direct === null) return false;
+    return !teamDirectCollabSemanticsOf(teamBotModeOf(chatSession.source, direct.botId))
+      .showPresence;
+  });
+  /** 团队直聊的档位切片未加载时兜底拉一次：直开深链 / 通讯录未挂载时侧栏与
+     通讯录的加载接线不在（失败不重试——降级为 mode 未知，presence 行保现状）。 */
+  $effect(() => {
+    const direct = teamDirectChatOf(chatSession.view?.conversation);
+    if (direct === null) return;
+    const source = chatSession.source;
+    const slice = teamBotsOf(source);
+    if (slice.loaded || slice.error !== undefined) return;
+    void loadTeamBots(source);
+  });
   const activeReply = $derived(injectMode ? null : chatSession.replyTo);
   const replyTo = $derived.by(() => {
     const reply = activeReply;
@@ -2270,7 +2293,7 @@
           onTakeover={() => void sharedDraft.takeover()}
         />
       {/if}
-      {#if !oneOnOneDm && otherClients.length > 0}
+      {#if !oneOnOneDm && !teamPrivateDirect && otherClients.length > 0}
         <ComposerPresenceRow entries={otherClients} />
       {/if}
       <div class="relative flex flex-col">

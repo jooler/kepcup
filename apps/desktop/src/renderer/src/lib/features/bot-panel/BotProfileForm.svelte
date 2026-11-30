@@ -243,6 +243,15 @@
     return options;
   });
   /** 没有任何内置模型时隐藏「轻量模型」与「后台任务模型」（两者都只收内置模型）。 */
+  // P3-8：codemode 只对内置引擎的任务生效。跟随应用默认时按 defaultTaskAgentId
+  // 解析（'' = 内置）；显式目录 agent = 外部。
+  const builtinEngineEffective = $derived.by(() => {
+    const id = profile.runtime.agent.id;
+    if (id === 'builtin') return true;
+    if (id.length > 0) return false;
+    return (settingsStore.settings?.defaultTaskAgentId ?? '').length === 0;
+  });
+
   const showLightModel = $derived(
     settingsStore.availableModelOptions.length > 0 || profile.runtime.light_model.length > 0,
   );
@@ -719,6 +728,26 @@
         <p class="text-xs text-muted-foreground" data-testid="bot-agent-task-engine-hint">
           {t('contacts.taskEngineHint')}
         </p>
+      </div>
+      <!-- D145 M2：codemode 开关（shared settings-catalog bot.codemode）。缺省开；
+           只影响内置引擎的任务面（对话轮不注册）。zod 缺省 true，未存值时按开。
+           P3-8：任务引擎不是内置时标注不生效（跟随默认解析到外部智能体同样算）。 -->
+      <div class="grid gap-1.5" data-settings-anchor="bot-codemode">
+        <label class="flex items-center gap-2 text-sm" for="bot-codemode-toggle">
+          <Checkbox
+            id="bot-codemode-toggle"
+            checked={profile.runtime.codemode_enabled ?? true}
+            onCheckedChange={(checked) => (profile.runtime.codemode_enabled = checked === true)}
+            data-testid="bot-codemode-toggle"
+          />
+          {t('settingCard.botConfig.codemodeLabel')}
+        </label>
+        <p class="text-xs text-muted-foreground">{t('settingCard.botConfig.codemodeHint')}</p>
+        {#if !builtinEngineEffective}
+          <p class="text-xs text-amber-600 dark:text-amber-400" data-testid="bot-codemode-engine-note">
+            {t('settingCard.botConfig.codemodeEngineNote')}
+          </p>
+        {/if}
       </div>
       {#if profile.runtime.agent.id === 'builtin'}
         <div class="grid gap-1.5">

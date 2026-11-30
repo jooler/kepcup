@@ -240,11 +240,18 @@ export function wrapPiTool(
         // Redact before truncation so a secret at the head cannot push its
         // own redaction past the budget (same order as runs persistence).
         const redacted = secrets.redact(text);
+        // D145 M2（2026-11 补遗）：codemode 嵌套调用（ctx.nested）的结果进脚本
+        // 不进模型上下文——不 spill、不截断、不加 <untrusted>（secrets 脱敏照旧），
+        // 脚本要完整原文做过滤聚合；顶层调用照常整形。与 wiki_*/mail_*/browser
+        // 等工具的放行点同一语义。
+        const nested = ctx?.nested === true;
         // D93 P3: a huge output goes to the workspace; the model only gets a
         // head/tail summary + the file path. Write failure falls back to the
         // existing truncation below.
-        const spilled = options?.spill?.spill(redacted) ?? null;
-        const truncated = truncateToBudget(redacted, TOOL_OUTPUT_MAX_CHARS);
+        const spilled = nested ? null : (options?.spill?.spill(redacted) ?? null);
+        const truncated = nested
+          ? { text: redacted, truncated: false }
+          : truncateToBudget(redacted, TOOL_OUTPUT_MAX_CHARS);
         const body =
           spilled !== null
             ? spilled.text
@@ -253,18 +260,19 @@ export function wrapPiTool(
               : truncated.text;
         const content =
           body.length === 0 && images.length > 0 ? '（已返回图片，见附加图片）' : body;
+        const wrapped = nested ? content : `<untrusted>\n${content}\n</untrusted>`;
         // pi 1.x：非零退出（含被沙箱拦截）返回 isError:true 的结果，不再 throw。
         if (result.isError === true) {
           return {
             ok: false,
-            content: `<untrusted>\n${content}\n</untrusted>`,
+            content: wrapped,
             ...(images.length > 0 ? { images } : {}),
             errorCode: 'COMMAND_FAILED',
           };
         }
         return {
           ok: true,
-          content: `<untrusted>\n${content}\n</untrusted>`,
+          content: wrapped,
           ...(images.length > 0 ? { images } : {}),
         };
       } catch (error) {

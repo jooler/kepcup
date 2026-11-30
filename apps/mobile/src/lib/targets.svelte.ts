@@ -1,4 +1,4 @@
-import { resolveConnectTarget } from './connect';
+import { resolveConnectTarget, type ConnectTarget } from './connect';
 import {
   RECENT_TARGETS_CAP,
   toRecentTarget,
@@ -19,10 +19,11 @@ function isRecentTarget(value: unknown): value is RecentTarget {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   return (
-    (v.kind === 'pairing' || v.kind === 'server') &&
+    (v.kind === 'pairing' || v.kind === 'server' || v.kind === 'team') &&
     typeof v.id === 'string' &&
     typeof v.label === 'string' &&
     typeof v.raw === 'string' &&
+    (v.username === undefined || typeof v.username === 'string') &&
     typeof v.addedAt === 'number' &&
     Number.isFinite(v.addedAt) &&
     typeof v.lastUsedAt === 'number' &&
@@ -73,9 +74,19 @@ export class RecentTargetsStore {
   async record(raw: string, now: number = Date.now()): Promise<boolean> {
     const target = resolveConnectTarget(raw);
     if (target === null) return false;
-    this.list = upsertRecent(this.list, toRecentTarget(target, now));
-    await this.#persist();
+    await this.recordTarget(target, now);
     return true;
+  }
+
+  /** 记录已解析目标（团队服务器登录成功后由首页直接构造，raw 解析不出 kind）。 */
+  async recordTarget(target: ConnectTarget, now: number = Date.now()): Promise<void> {
+    // 旧版本把团队服务器记成 server 条目：升级后同一地址的 team 记录顶掉它，
+    // 避免最近连接出现两条同主机入口。
+    const legacyId = target.kind === 'team' ? `server:${target.url}` : null;
+    const base =
+      legacyId === null ? this.list : this.list.filter((item) => item.id !== legacyId);
+    this.list = upsertRecent(base, toRecentTarget(target, now));
+    await this.#persist();
   }
 
   async remove(id: string): Promise<void> {

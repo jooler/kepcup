@@ -151,6 +151,8 @@ export function manifestFields(manifest: McpbManifest): McpbUserConfigField[] {
     description: field.description ?? '',
     required: field.required === true,
     sensitive: field.sensitive === true,
+    // MCPB 清单格式没有 masked（宿主侧显示属性），字段一律按非掩码处理。
+    masked: false,
     multiple: field.multiple === true,
     ...(field.default !== undefined ? { default: field.default } : {}),
     ...(field.min !== undefined ? { min: field.min } : {}),

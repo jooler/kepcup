@@ -1,5 +1,7 @@
 import { BrowserWindow } from 'electron';
+import { E2E_ARGV } from '../e2e-argv';
 import { DEVTOOLS_ENABLED } from './devtools';
+import { E2E_RUN } from './e2e-run';
 import type {
   WidgetWindowCreateInput,
   WidgetWindowLike,
@@ -29,6 +31,10 @@ export function createWidgetWindow(input: WidgetWindowCreateInput): WidgetWindow
       contextIsolation: true,
       nodeIntegration: false,
       devTools: DEVTOOLS_ENABLED,
+      // e2e 运行标记与主窗口同源（见 e2e-run.ts）：组件窗口加载同一个渲染入口与
+      // preload，`window.kepcup.isE2e` 应是「本次运行」的属性而不是「某个窗口」的；
+      // 只透传标记本身——组件窗口不要亚克力材质，不能顺带把主窗口的参数全搬来。
+      ...(E2E_RUN ? { additionalArguments: [E2E_ARGV] } : {}),
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

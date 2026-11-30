@@ -8,6 +8,7 @@
   import { avatarRuntime } from '$lib/features/team/avatar-runtime.svelte';
   import { profilePush } from '$lib/features/team/profile-push.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
+  import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import ProfilePushDialog from '$lib/features/team/ProfilePushDialog.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -89,6 +90,9 @@
     profilePush.start();
     // 好友层（62.04 D129v2）：通讯录好友栏的数据源（个人版 / 未连接休眠）。
     friends.start();
+    // 成员私有备注 / 成员资料（2026-11 dm 右栏）：连接后预拉，左栏别名 /
+    // 替代头像先读本地缓存再以服务端结果覆盖。
+    memberProfiles.start();
     updateStore.start();
     appNotices.start();
     // 通知点击 → 打开对应对话（主进程经 ipc 转发）。
@@ -259,6 +263,14 @@
     if (onboardingChecked) return;
     if (!coreReady || settingsStore.settings === null) return;
     if (core.platform === null) return;
+    // 团队端点（web / 手机壳）：成员由管理员邀请进入已配置好的服务器，模型 /
+    // Bot / 工作路径全部在管理台配置；首启向导是「本机 KepCup」的引导，不该出现
+    // 在团队成员面前（也会暴露本机数据目录等无关文案）。桌面融合视图不走这里
+    // （ENDPOINT_KIND === 'desktop'，本机 onboarding 仍按原逻辑）。
+    if (ENDPOINT_KIND === 'remote' && teamContext.endpointIsTeam) {
+      onboardingChecked = true;
+      return;
+    }
     onboardingChecked = true;
     // 团队成员的完成标记落本地（settings.update 对成员是 admin plane，见
     // OnboardingWizard.finish）；本地已跳过就不再弹。桌面 / 个人版的标记在

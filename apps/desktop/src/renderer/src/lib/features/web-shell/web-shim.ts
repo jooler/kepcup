@@ -14,8 +14,8 @@ import type { SensorKind, SensorPermissionStatus } from '@kepcup/shared';
  *    （HTTPS 域名部署或 localhost）：非安全上下文浏览器根本不暴露
  *    navigator.mediaDevices，硬件能力整体不可用，权限恒 unknown。
  *  - 事件监听（on*）注册即返回解绑函数，web 里没有主进程推送；
- *  - `isWeb: true` 是端点形态的唯一定位标记；`portNonce` / `windowMaterial` 给
- *    垫值（port 握手与亚克力判断在 web 里都不会发生）。
+ *  - `isWeb: true` 是端点形态的唯一定位标记；`portNonce` / `windowMaterial` /
+ *    `isE2e` 给垫值（port 握手、亚克力判断与界面测试缝在 web 里都不会发生）。
  */
 
 /** Permissions API 的媒体权限名（Safari 旧版不支持 → 走 label 探测回退）。 */
@@ -104,6 +104,8 @@ export function installWebShim(version: string): void {
       `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`,
     isWeb: true,
     windowMaterial: 'opaque',
+    // web 端点没有 e2e seam（界面测试缝只对 Playwright 启动的 Electron 生效）。
+    isE2e: false,
     platform: {
       info: () => Promise.resolve(platformInfo),
       selectDirectory: (_options?: { message?: string }) => Promise.resolve(null),

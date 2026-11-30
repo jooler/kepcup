@@ -556,6 +556,102 @@ describe('真·在线边沿（onTeamOnline）', () => {
   });
 });
 
+describe('首连竞态：陈旧平台状态不销毁新交付的端口', () => {
+  /** 桌面 platform 桩（同 onTeamOnline 用例）：list 状态由 h.platformStatus 驱动。 */
+  async function startWithPlatform(): Promise<void> {
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      kepcup: {
+        isWeb: false,
+        portNonce: 'n',
+        platform: {
+          teamServers: {
+            list: async () => [
+              {
+                serverHash: 'h1',
+                url: 'https://team.example.com',
+                name: '',
+                accounts: [
+                  { memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true },
+                ],
+                activeMemberId: 'mbr_1',
+                status: h.platformStatus,
+              },
+            ],
+            connect: async () => ({ ok: true as const }),
+            probe: async () => ({ reachable: true, kind: 'team' as const }),
+            disconnect: async () => ({ ok: true as const }),
+            add: async () => ({ serverHash: 'x' }),
+            remove: async () => ({ ok: true as const }),
+            login: async () => ({ member: { id: 'm', displayName: '' } }),
+            logout: async () => ({ ok: true as const }),
+            switchAccount: async () => ({ ok: true as const }),
+            rename: async () => ({ ok: true as const }),
+            onChanged: () => () => undefined,
+          },
+        },
+      },
+    });
+    connections.reset();
+    connections.start();
+    await vi.waitFor(() => expect(connections.serverOf('h1')).not.toBeNull());
+  }
+
+  it('设置卡首连：缓存 idle 时端口到达——不扳回离线，connecting/connected 照常翻转', async () => {
+    // 复现（2026-11 设置连接卡「已连接 / 左栏连接中」）：login 后 `await refresh()`
+    // 把 connect 落地前的 idle 记入平台状态缓存，随后 requestConnect 交付端口——
+    // 旧逻辑按缓存的 idle 把刚绑定的端口 markOffline(false) 销毁；桥只在 connect /
+    // refreshPorts 交端口，此后 connecting → connected 再无端口可绑（markConnected
+    // 空转），左栏永远「连接中」而设置卡（平台清单）显示已连接，窗口重载才恢复。
+    h.platformStatus = 'idle';
+    try {
+      await startWithPlatform();
+      const conn = connections.get('team:h1');
+      const server = createTeamServer({ 'system.info': () => ({ version: '1' }) });
+
+      connections.attachTeamPort('h1', server.clientPort as unknown as MessagePort);
+      // 端口到达本身就是「主进程有活连接」的证据：陈旧 idle 不销毁端口。
+      expect(conn.status).toBe('connected');
+
+      // 主进程在交付端口的同一时刻已把状态翻成 connecting（bridge.connect 同步
+      // 先 postPort 再 setStatus，渲染层两个消息都在途）——清单随后收敛。
+      h.platformStatus = 'connecting';
+      await connections.refreshServers();
+      expect(conn.status).toBe('reconnecting');
+      // 端口还在：reconnecting 不拦调用，数据面可用。
+      await expect(conn.call('system.info')).resolves.toEqual({ version: '1' });
+
+      h.platformStatus = 'connected';
+      await connections.refreshServers();
+      expect(conn.status).toBe('connected');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('token 过期后重新登录（缓存 unauthenticated → connect 端口到达）：同样不销毁', async () => {
+    h.platformStatus = 'unauthenticated';
+    try {
+      await startWithPlatform();
+      const conn = connections.get('team:h1');
+      const server = createTeamServer({ 'system.info': () => ({ version: '1' }) });
+
+      connections.attachTeamPort('h1', server.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('connected');
+
+      h.platformStatus = 'connecting';
+      await connections.refreshServers();
+      expect(conn.status).toBe('reconnecting');
+      h.platformStatus = 'connected';
+      await connections.refreshServers();
+      expect(conn.status).toBe('connected');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('message visibility account scopes', () => {
   it('reacts to TeamConnection.memberId changes in place', () => {
     connections.servers = [

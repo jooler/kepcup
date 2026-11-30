@@ -28,6 +28,30 @@ function workspace(): string {
   return path.join(paths.home, 'bots', 'bot_1', 'workspaces', 'conv_1');
 }
 
+describe('buildSandboxPolicy commandEnv', () => {
+  it('插件命令环境进入 policy.env，宿主缓存 / PATH 变量不可被插件覆盖', () => {
+    const policy = buildSandboxPolicy({
+      platform: process.platform,
+      paths,
+      workspacePath: workspace(),
+      network: { mode: 'open', allowDomains: [] },
+      commandEnv: {
+        MINERU_TOKEN: 'tok-value',
+        PIP_CACHE_DIR: '/plugin/should/not/win',
+        PATH: '/plugin/should/not/win',
+      },
+    });
+    expect(policy.env.MINERU_TOKEN).toBe('tok-value');
+    expect(policy.env.PIP_CACHE_DIR).toBe(paths.cachePipDir);
+    expect(policy.env.PATH).not.toBe('/plugin/should/not/win');
+    // PATH 由 toolchain 前缀 / 父进程 PATH 组装（commandEnv 的覆盖被丢弃）。
+    expect((policy.env.PATH ?? '').length).toBeGreaterThan(0);
+    // 未声明 commandEnv 的策略不带插件变量。
+    const plain = policyFor({ mode: 'open', allowDomains: [] });
+    expect(plain.env.MINERU_TOKEN).toBeUndefined();
+  });
+});
+
 describe('buildSandboxPolicy', () => {
   it('marks the workspace and app caches read-write, never the tmpdir ancestor', () => {
     const policy = policyFor({ mode: 'open', allowDomains: [] });

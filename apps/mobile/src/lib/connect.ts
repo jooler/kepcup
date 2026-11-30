@@ -14,7 +14,14 @@ import { parsePairingLink, type PairingLink } from '@kepcup/shared';
  */
 
 export type ConnectTarget =
-  { kind: 'pairing'; link: PairingLink; sourceUrl: string } | { kind: 'server'; url: string };
+  | { kind: 'pairing'; link: PairingLink; sourceUrl: string }
+  | { kind: 'server'; url: string }
+  /**
+   * 团队服务器（D126，原生登录）：与 server 目标的区别只在「凭据怎么来」——
+   * team 目标由首页原生登录页换取成员会话 Cookie，WebView 打开后 Gate 直接
+   * 复用同一 Cookie；`username` 只用于最近连接展示与登录表单回填，不是凭据。
+   */
+  | { kind: 'team'; url: string; username?: string };
 
 /** 中转地址协议 → 托管 PWA 的 http(s) 源(与 core pairingQrUrl 的推导一致);非 ws(s) 原样返回。 */
 export function relayOrigin(relayUrl: string): string {
@@ -100,12 +107,39 @@ function addressScheme(hostPort: string): 'http' | 'https' {
 }
 
 /**
+ * 规范化团队服务器地址：复用服务地址的补协议 / 校验规则，只保留 origin + path
+ * （团队 web 客户端按站点根托管，query / hash 一律丢掉——#pair= 不属于团队服务器）。
+ * 返回 null = 不是合法 http(s) 地址。
+ */
+export function normalizeTeamServerUrl(raw: string): string | null {
+  const text = raw.trim();
+  if (text.length === 0 || text.includes('#pair=')) return null;
+  const normalized = normalizeAddressInput(text);
+  if (normalized === null) return null;
+  try {
+    const url = new URL(normalized);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    url.hash = '';
+    url.search = '';
+    // 保留用户显式输入的路径（团队服务器按根托管，但反代 / 测试环境可能带前缀）。
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** `${url}/path` 拼接（URL 规范化后可能带也可能不带尾斜杠）。 */
+export function joinServerUrl(url: string, path: string): string {
+  return `${url.replace(/\/$/, '')}${path}`;
+}
+
+/**
  * 构建交接 URL:目标地址 + `?shell=native&shellBack=<首页>`(查询参数在 hash 前;
  * Gate 只读 hash 与 storage,多出的参数不影响任何流程)。配对链接保留原 hash;
  * 裸片段(#pair=… / pair=…)没有源可取,按中转协议推导 PWA 源。
  */
 export function buildConnectUrl(target: ConnectTarget, homeUrl: string): string {
-  if (target.kind === 'server') {
+  if (target.kind === 'server' || target.kind === 'team') {
     const url = new URL(target.url);
     url.searchParams.set('shell', 'native');
     url.searchParams.set('shellBack', homeUrl);
@@ -150,7 +184,7 @@ export function targetLabel(target: ConnectTarget): string {
 
 /** 最近连接的稳定 id:同目标去重的键。pairing 段带 sessionId——同一公共中转上的两台桌面 host 相同,须各自成条目。 */
 export function targetId(target: ConnectTarget): string {
-  return target.kind === 'pairing'
-    ? `pairing:${targetLabel(target)}:${target.link.sessionId}`
-    : `server:${target.url}`;
+  if (target.kind === 'pairing') return `pairing:${targetLabel(target)}:${target.link.sessionId}`;
+  if (target.kind === 'team') return `team:${target.url}`;
+  return `server:${target.url}`;
 }

@@ -20,6 +20,11 @@ import { createMemoryKeystore } from '@kepcup/core';
 import { TASK_MAX_WALL_MS, type Approval, type Run } from '@kepcup/shared';
 import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定直接调用面语义（mock 脚本按工具名直调、等 mcp_tool
+// 审批卡）——给 Bot 关掉 codemode 保持直调路径；映射行为由 core 的
+// pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 const stacks: TestStack[] = [];
 
 afterEach(async () => {
@@ -95,7 +100,7 @@ async function stepsOf(core: TestStack, runId: string) {
 describe('access approvals for file tools (P03)', () => {
   it('runs an access approval for an out-of-workspace write; a once-grant covers a single tool call (D75)', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小授');
+    const bot = await makeBot(core, '小授', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
     writeFileSync(path.join(dir, 'secret.txt'), 'outside-content');
@@ -183,7 +188,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('a once-grant from request_access is used by the next tool call only (D75)', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小预');
+    const bot = await makeBot(core, '小预', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
     writeFileSync(path.join(dir, 'data.txt'), 'pre-authorized');
@@ -219,8 +224,8 @@ describe('access approvals for file tools (P03)', () => {
 
   it('keeps conversation grants until revoked, scoped to bot + conversation', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小持');
-    const otherBot = await makeBot(core, '小他');
+    const bot = await makeBot(core, '小持', { runtime: { codemode_enabled: false } });
+    const otherBot = await makeBot(core, '小他', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const otherConv = await openDirect(core, otherBot.id);
     const dir = fsMkdtemp();
@@ -311,7 +316,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('a task-duration access grant covers the rest of its run and dies with it (D140 §1.2)', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小任');
+    const bot = await makeBot(core, '小任', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
     writeFileSync(path.join(dir, 'task.txt'), 't0');
@@ -378,7 +383,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('an access card records task only when it offered it — a legacy card degrades to once (D140 §3.5)', async () => {
     const { core } = await start();
-    const bot = await makeBot(core, '小旧');
+    const bot = await makeBot(core, '小旧', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const approvals = core.services.domain!.approvals;
     const identity = {
@@ -406,7 +411,7 @@ describe('access approvals for file tools (P03)', () => {
     const home = await mkdtempP03();
     const keystore = createMemoryKeystore();
     const { core, llm } = await createTestStack({ home, keystore });
-    const bot = await makeBot(core, '小取');
+    const bot = await makeBot(core, '小取', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
     llm.script('mock-main', inTask([step().replyToolCall('write', { path: `${dir}/x.txt`, content: 'x' }), step().replyText('不该到达')]));
@@ -432,7 +437,7 @@ describe('access approvals for file tools (P03)', () => {
     expect(cancelledRun.id).toBe(runId);
 
     // Restart on the same home: pending approvals never survive.
-    const bot2 = await makeBot(core, '小启');
+    const bot2 = await makeBot(core, '小启', { runtime: { codemode_enabled: false } });
     const conv2 = await openDirect(core, bot2.id);
     const dir2 = fsMkdtemp();
     llm.script('mock-main', inTask([step().replyToolCall('write', { path: `${dir2}/x.txt`, content: 'x' }), step().replyText('x')]));
@@ -469,7 +474,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('never grants the data directory, even in unattended mode', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小底');
+    const bot = await makeBot(core, '小底', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dataHome = core.services.paths.home;
 
@@ -492,7 +497,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('refuses data-dir commands in confirm mode under unattended mode (BR-P03-001)', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小漏');
+    const bot = await makeBot(core, '小漏', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dataHome = core.services.paths.home;
 
@@ -525,7 +530,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('auto-approves access and unsandboxed kinds in unattended mode with audit + expiry', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小无');
+    const bot = await makeBot(core, '小无', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const outside = fsMkdtemp();
     writeFileSync(path.join(outside, 'f.txt'), 'x');
@@ -582,7 +587,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('auto-approves mcp_tool calls of every risk tier in unattended mode, risk in payload + audit (W5)', async () => {
     const { core } = await start();
-    const bot = await makeBot(core, '小控');
+    const bot = await makeBot(core, '小控', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
     const approvals = core.services.domain!.approvals;
@@ -622,7 +627,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('keeps approval records out of conversation context lines (system render)', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小卡');
+    const bot = await makeBot(core, '小卡', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
     llm.script(
@@ -668,7 +673,7 @@ describe('access approvals for file tools (P03)', () => {
 
   it('unattended mode never auto-decides a profile_change card (P0.3): pending until the user decides', async () => {
     const { core } = await start();
-    const bot = await makeBot(core, '小设');
+    const bot = await makeBot(core, '小设', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
 
@@ -704,7 +709,7 @@ describe('confirm mode (sandbox unavailable, P03)', () => {
   // `touch` is a POSIX command; Windows runs shell commands in WSL2 (P12), not on the CI host.
   it.skipIf(process.platform === 'win32')('requires a command approval for non-allowlisted commands and executes after approval', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小确');
+    const bot = await makeBot(core, '小确', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
 
     llm.script(
@@ -727,7 +732,7 @@ describe('confirm mode (sandbox unavailable, P03)', () => {
 
   it.skipIf(process.platform === 'win32')('runs allowlisted read-only commands without confirmation but confirms non-allowlisted commands', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小白');
+    const bot = await makeBot(core, '小白', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const workspace = workspaceOf(core, bot.id, conv.id);
     mkdirSync(workspace, { recursive: true });
@@ -776,7 +781,7 @@ describe('confirm mode (sandbox unavailable, P03)', () => {
 describe('unsandboxed execution (P03)', () => {
   it('shows the full command in the card and runs it outside the sandbox after approval', async () => {
     const { core, llm } = await start();
-    const bot = await makeBot(core, '小沙');
+    const bot = await makeBot(core, '小沙', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
 
     llm.script(
@@ -887,7 +892,7 @@ async function w4Stack() {
       },
     ],
   });
-  const bot = await makeBot(stack.core, '小信');
+  const bot = await makeBot(stack.core, '小信', { runtime: { codemode_enabled: false } });
   await stack.core.rpc.call('bots.update', {
     id: bot.id,
     profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['chat'] } },
@@ -1238,7 +1243,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
           },
         ],
       });
-      const bot = await makeBot(first.core, '小退');
+      const bot = await makeBot(first.core, '小退', { runtime: { codemode_enabled: false } });
       await first.core.rpc.call('bots.update', {
         id: bot.id,
         profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: ['chat'] } },
@@ -1368,7 +1373,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
 
   it('records the deciding client and reports it on conflict (D121)', async () => {
     const { core } = await start();
-    const bot = await makeBot(core, '小设');
+    const bot = await makeBot(core, '小设', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const approvals = core.services.domain!.approvals;
     const identity = {

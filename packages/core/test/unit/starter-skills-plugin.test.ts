@@ -51,7 +51,12 @@ describe('官方技能插件（plugins/skill-*，市场首批数据源）', () =
       const manifest = pluginManifestSchema.parse(
         JSON.parse(readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8')),
       );
-      expect(manifest.id).toBe(`app.kepcup/${path.basename(pluginDir)}`);
+      // 首批拆分包用 app.kepcup/<目录>（市场首批 18 包历史前缀）；2026-11 起新官方包
+      // 用 io.kepcup/<目录>（如 skill-mineru-api，见 plugins/README.md）。不变的约束是
+      // id 与目录一致、且命名空间必须是官方两段之一。
+      const idNamespace = manifest.id.split('/')[0]!;
+      expect(['app.kepcup', 'io.kepcup']).toContain(idNamespace);
+      expect(manifest.id).toBe(`${idNamespace}/${path.basename(pluginDir)}`);
       expect(manifest.contributions.skills).toHaveLength(1);
       const entry = manifest.contributions.skills[0]!;
       // `dir` 形如 `skills/<id>`（preset id = 目录名，与 SKILL.md 的 name 一致）。

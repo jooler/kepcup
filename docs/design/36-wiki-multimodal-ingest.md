@@ -184,7 +184,7 @@ bots/{id}/
   - 能力模型配置变更 → 同上（`capability_missing:*`）；
   - `budget_exceeded` → 由 jobs runner 推迟到次日（现有 defer 机制），不进 `blocked`；
   - 用户在 UI 点「重试」。
-- **通知 Bot**：首次进入 `blocked` 时投递 internal 事件 `wiki_derive_blocked`（同一资产同一原因只投一次）。Bot 用自己的话告诉用户缺什么，并在对话里发起环境安装卡（D13）或能力设置卡（D58）。终态 `failed` 沿用现有 `wiki_ingest_failed` 事件。无发起对话时回落到 Bot 私聊（现有先例）。
+- **通知 Bot**：首次进入 `blocked` 时投递 internal 事件 `wiki_derive_blocked`（同一资产同一原因只投一次）。Bot 用自己的话告诉用户缺什么，并在对话里发起环境安装卡（D13）或能力设置卡（D58）。终态 `failed` 沿用入库失败的 `app.notice` 轻量提示（2026-11 修订：不再触发 Bot 对话轮，不进对话列表）。无发起对话（或发起对话已删除）时不发提示，保持静默，仅 jobs 表留痕。
 - **总开关关闭**：`wiki_ingest` 在第 4 步对二进制资产置 `stored`，锁内做一次只含资产快照的小提交（提交信息 `wiki: store asset {fileName}`，不跑维护 loop）。打开开关后，UI 提供「派生全部已存资产」批量入口；单个资产的「派生」同样可用。开关不自动回扫历史资产（避免一次性大额费用）。
 
 ## 4 按类型的派生策略

@@ -10,6 +10,7 @@ import {
   type TeamCachePartition,
   type TeamCacheStore,
 } from './team-cache-store';
+import { clearCachedMemberProfiles, clearCachedServerProfiles } from './member-profile-cache';
 
 /**
  * T8 步骤 3（62.10 §2 同步协议）：团队来源的本地缓存同步引擎（渲染层）。
@@ -234,6 +235,10 @@ export class TeamCacheSync {
     const hash = serverHashOf(source);
     const memberId = hash === null ? null : connections.get(source).memberId;
     if (hash === null || memberId === null) return;
+    // 私有联系人备注 / 成员资料是独立的分区缓存（IndexedDB），「清除本地缓存」
+    // 一并清掉，避免用户以为删干净了但别名 / 替代头像还在。会话缓存不可用时
+    // 也要清（两块缓存互不依赖）。
+    await clearCachedMemberProfiles(source, memberId);
     const store = this.#resolveStore();
     if (store === null) return;
     const partition = { serverHash: hash, memberId };
@@ -248,6 +253,8 @@ export class TeamCacheSync {
 
   /** 移除服务器配置：清除该服务器全部分区（含附件与密钥文件）与 cursor。 */
   async clearServerPartitions(serverHash: string): Promise<void> {
+    // 私有备注 / 资料缓存按来源 + viewer 分区，先连同服务器移除一起清掉。
+    await clearCachedServerProfiles(teamSourceId(serverHash));
     const store = this.#resolveStore();
     if (store === null) return;
     try {

@@ -20,6 +20,13 @@ import {
 import { customConnectionId } from '../../src/apps/connection-store.js';
 import { discoveryOf } from '../support/app-auth-env.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定的是**直接调用面**下的「令牌零明文」边界（W2 / W4 /
+// BR-P02-003：tool_result 脱敏断言、UI 卡 / 事件扫描照旧在直接调用路径上跑，
+// 断言零改动）——mock 脚本按工具名直调，给 Bot 关掉 codemode 保持直调路径；
+// exposure 映射行为由 core 的 pi-mcp-exposure（engine）与 mcp-tools（映射单元）
+// 测试覆盖。
+
 /**
  * D73 P0 security gate (todo §4.12): after a full connect → use → refresh → expire → reconnect →
  * disconnect lifecycle (tokens seeded through the Token Vault; a hostile tool even echoes the
@@ -140,7 +147,7 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
       auth: 'oauth',
     };
     await call('settings.update', { mcpServers: [mcpServer] });
-    const bot = await makeBot(core, '安全应');
+    const bot = await makeBot(core, '安全应', { runtime: { codemode_enabled: false } });
     await core.rpc.call('bots.update', {
       id: bot.id,
       profile: { ...bot.profile, runtime: { ...bot.profile.runtime, mcp_server_ids: [SERVER_ID] } },

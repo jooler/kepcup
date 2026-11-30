@@ -17,6 +17,11 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { connectorEntry } from '../support/app-catalog-fixtures.js';
 
+// D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
+// 脚本可达）。本组测试锁定直接调用面语义（mock 脚本按工具名直调、等 mcp_tool
+// 审批卡）——给 Bot 关掉 codemode 保持直调路径；映射行为由 core 的
+// pi-mcp-exposure（engine）与 mcp-tools（映射单元）测试覆盖。
+
 /**
  * D73 P1 §5.7 end to end (fakes only): a Bot's authorized catalog connections and the catalog
  * show up in the prompt (`<capabilities>` / `<available_apps>` + the platform rule); an
@@ -58,7 +63,7 @@ async function start(options: { statuses?: 'expired' | 'connected' } = {}) {
     serverUrl: 'https://mcp.notion.test/mcp',
     status: options.statuses ?? 'expired',
   });
-  const bot = await makeBot(core, '小应');
+  const bot = await makeBot(core, '小应', { runtime: { codemode_enabled: false } });
   await core.rpc.call('bots.update', {
     id: bot.id,
     profile: {
@@ -96,7 +101,7 @@ describe('prompt and tools', () => {
 
   it('a bot without any authorization sees no <capabilities> but is offered the whole catalog', async () => {
     const h = await start();
-    const other = await makeBot(h.core, '小空');
+    const other = await makeBot(h.core, '小空', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(h.core, other.id);
     h.stack.llm.script('mock-main', [step().inTurn().replyText('在')]);
     await sendBatch(h.core, conv.id, ['你好']);

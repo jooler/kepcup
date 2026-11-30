@@ -1,4 +1,5 @@
 import type {
+  TeamBotMode,
   TeamBotView,
   TeamModelOption,
   TeamWorkdirOption,
@@ -125,6 +126,14 @@ class TeamBotsState {
     return this.teamBotsOf(source).bots.filter(
       (bot) => bot.mode === 'private' && bot.ownerMemberId === memberId,
     );
+  }
+
+  /**
+   * 某团队 Bot 的成员面档位（private / public / restricted；2026-11 直聊协作
+   * 语义与编辑框共用）。切片未加载或 Bot 不在名册时 null——调用方降级保现状。
+   */
+  teamBotModeOf(source: SourceId, botId: string): TeamBotMode | null {
+    return this.teamBotsOf(source).bots.find((bot) => bot.id === botId)?.mode ?? null;
   }
 
   /** 当前成员 id：显式 setter 优先，其次桌面融合连接自带的 memberId。 */
@@ -357,4 +366,8 @@ export function setTeamMemberId(source: SourceId, memberId: string | null): void
 
 export function myPrivateBotsOf(source: SourceId): TeamBotView[] {
   return teamBots.myPrivateBotsOf(source);
+}
+
+export function teamBotModeOf(source: SourceId, botId: string): TeamBotMode | null {
+  return teamBots.teamBotModeOf(source, botId);
 }

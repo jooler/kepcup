@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onDestroy } from 'svelte';
 import { ArrowLeft } from '@lucide/svelte';
+import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { ChatSession } from '$lib/stores/chat-session.svelte';
   import { chat } from '$lib/stores/chat.svelte';
@@ -67,6 +68,19 @@ import { resolveAccentColor } from '$lib/avatars/presets';
   const narrow = $derived(narrowLayout.narrow);
   const isMac = /Mac/i.test(navigator.platform);
 
+  /**
+   * 标题药丸点击 → 对应 Bot 的用户私聊（from 恒有；to 在委派投递前可能尚未
+   * 解析出来，此时按钮禁用）。`chat.select` 会顺带退出本详情视图（临时层）。
+   */
+  async function openBotChat(conversationId: string | null | undefined): Promise<void> {
+    if (conversationId === null || conversationId === undefined) return;
+    try {
+      await chat.select(conversationId);
+    } catch {
+      toast.error(t('delegation.conversationGone'));
+    }
+  }
+
   /** 打开中的会话 id：委派状态翻转密集时防止同一会话并发重复 open。 */
   let openingId: string | null = null;
   /** 交换会话已不存在（委派在、会话被清理）：正文退到不可用文案。 */
@@ -119,34 +133,54 @@ import { resolveAccentColor } from '$lib/avatars/presets';
     </Button>
     <span class="min-w-0 flex-1"></span>
     <!-- 标题药丸：与 Bot 消息顶部的药丸按钮同一外形（rounded-full + 描边 +
-         阴影 + 毛玻璃），双 Bot 头像 + 名称；两侧 flex-1 让它严格居中。 -->
+         阴影 + 毛玻璃）。两侧 Bot 各自是可点药丸——hover 显示子药丸背景，
+         点击跳到对应 Bot 的对话；⇄ 与状态徽标保持纯展示。 -->
     <div
       class="app-no-drag flex h-10 min-w-0 items-center gap-1.5 rounded-full border border-border/25 bg-background py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur dark:border-input/25 dark:bg-background"
       data-testid="delegation-detail-title"
     >
-      <BotAvatar
-        botId={delegation?.fromBotId ?? ''}
-        name={fromName}
-        avatar={fromBot?.avatar ?? null}
-        accentColor={fromBot?.accentColor ?? null}
-        mask={fromBot?.avatarMask ?? null}
-        padding={fromBot?.avatarPadding ?? null}
-        class="size-7"
-        fallbackClass="text-[10px]"
-      />
-      <span class="max-w-36 truncate" style:color={fromAccentHex}>{fromName}</span>
-      <span class="text-xs text-muted-foreground">⇄</span>
-      <BotAvatar
-        botId={delegation?.toBotId ?? ''}
-        name={toName}
-        avatar={toBot?.avatar ?? null}
-        accentColor={toBot?.accentColor ?? null}
-        mask={toBot?.avatarMask ?? null}
-        padding={toBot?.avatarPadding ?? null}
-        class="size-7"
-        fallbackClass="text-[10px]"
-      />
-      <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
+      <button
+        type="button"
+        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40"
+        onclick={() => void openBotChat(delegation?.fromConversationId)}
+        title={t('delegation.openBotChat', { name: fromName })}
+        aria-label={t('delegation.openBotChat', { name: fromName })}
+        data-testid="delegation-detail-open-from"
+      >
+        <BotAvatar
+          botId={delegation?.fromBotId ?? ''}
+          name={fromName}
+          avatar={fromBot?.avatar ?? null}
+          accentColor={fromBot?.accentColor ?? null}
+          mask={fromBot?.avatarMask ?? null}
+          padding={fromBot?.avatarPadding ?? null}
+          class="size-7"
+          fallbackClass="text-[10px]"
+        />
+        <span class="max-w-36 truncate" style:color={fromAccentHex}>{fromName}</span>
+      </button>
+      <span class="shrink-0 text-xs text-muted-foreground" aria-hidden="true">⇄</span>
+      <button
+        type="button"
+        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40 disabled:pointer-events-none"
+        disabled={(delegation?.toConversationId ?? null) === null}
+        onclick={() => void openBotChat(delegation?.toConversationId)}
+        title={t('delegation.openBotChat', { name: toName })}
+        aria-label={t('delegation.openBotChat', { name: toName })}
+        data-testid="delegation-detail-open-to"
+      >
+        <BotAvatar
+          botId={delegation?.toBotId ?? ''}
+          name={toName}
+          avatar={toBot?.avatar ?? null}
+          accentColor={toBot?.accentColor ?? null}
+          mask={toBot?.avatarMask ?? null}
+          padding={toBot?.avatarPadding ?? null}
+          class="size-7"
+          fallbackClass="text-[10px]"
+        />
+        <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
+      </button>
       <span
         class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
         data-testid="delegation-detail-status">{statusText}</span
@@ -173,5 +207,20 @@ import { resolveAccentColor } from '$lib/avatars/presets';
     {:else}
       <MessageList topInset={4} />
     {/if}
+  </div>
+  <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——
+       原对话组件保活，从哪个 Bot 的对话打开就回到哪个。 -->
+  <div
+    class="flex shrink-0 items-center justify-center pb-3"
+    data-testid="delegation-detail-footer"
+  >
+    <button
+      type="button"
+      class="cursor-pointer rounded-full border border-border/25 bg-background px-5 py-2 text-sm font-medium shadow-xl backdrop-blur transition-colors hover:bg-accent/40 dark:border-input/25 dark:bg-background"
+      onclick={() => delegations.closeDetail()}
+      data-testid="delegation-detail-close"
+    >
+      {t('delegation.closeExchange')}
+    </button>
   </div>
 </div>

@@ -31,6 +31,8 @@ export const BOT_CONFIG_ANCHOR_SECTIONS: Record<string, BotConfigSection> = {
   'bot-identity': 'persona',
   'bot-model': 'model',
   'bot-agent': 'model',
+  // D145 M2：codemode 开关渲染在「模型与智能体」详情里（任务引擎下拉之后）。
+  'bot-codemode': 'model',
   'bot-plugins': 'plugins',
   'bot-apps': 'plugins',
   'bot-mcp': 'plugins',

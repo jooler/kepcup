@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   buildConnectUrl,
   normalizeAddressInput,
+  normalizeTeamServerUrl,
   relayOrigin,
   resolveConnectTarget,
   targetId,
   targetLabel,
+  type ConnectTarget,
 } from '../src/lib/connect';
 
 /** 桌面端 pairingQrUrl 的产物形状(core pairing.ts):<origin>/#pair=<relay>,<sid>,<secret>。 */
@@ -91,6 +93,15 @@ describe('normalizeAddressInput', () => {
     );
   });
 
+  it('团队服务器地址:补协议、丢 query/hash,保留路径', () => {
+    expect(normalizeTeamServerUrl('team.example.com')).toBe('https://team.example.com/');
+    expect(normalizeTeamServerUrl(' 192.168.1.5:8643/#pair=x ')).toBeNull();
+    expect(normalizeTeamServerUrl('https://team.example.com/kepcup/?x=1#y')).toBe(
+      'https://team.example.com/kepcup/',
+    );
+    expect(normalizeTeamServerUrl('不是地址')).toBeNull();
+  });
+
   it('配对链接与乱输入 → null', () => {
     expect(normalizeAddressInput(`https://x/#pair=a,b,c`)).toBeNull();
     expect(normalizeAddressInput('not a host!')).toBeNull();
@@ -147,6 +158,16 @@ describe('buildConnectUrl', () => {
     expect(built.searchParams.get('shellBack')).toBe(HOME);
   });
 
+  it('team 目标:与 server 同款交接参数,不带任何凭据', () => {
+    const built = new URL(
+      buildConnectUrl({ kind: 'team', url: 'https://team.example.com/', username: 'alice' }, HOME),
+    );
+    expect(built.origin).toBe('https://team.example.com');
+    expect(built.searchParams.get('shell')).toBe('native');
+    expect(built.searchParams.get('shellBack')).toBe(HOME);
+    expect(built.toString()).not.toContain('alice');
+  });
+
   it('shellBack 在客户端侧可用 URLSearchParams 还原(交接契约)', () => {
     const target = resolveConnectTarget(LAN_QR_URL);
     if (target?.kind !== 'pairing') throw new Error('expected pairing');
@@ -192,5 +213,15 @@ describe('targetLabel / targetId', () => {
     if (target?.kind !== 'server') throw new Error('expected server');
     expect(targetLabel(target)).toBe('192.168.1.5:8642');
     expect(targetId(target)).toBe(`server:${target.url}`);
+  });
+
+  it('团队目标 label 取 host,id 以 team: 前缀独立命名空间', () => {
+    const target: ConnectTarget = {
+      kind: 'team',
+      url: 'https://team.example.com/',
+      username: 'alice',
+    };
+    expect(targetLabel(target)).toBe('team.example.com');
+    expect(targetId(target)).toBe('team:https://team.example.com/');
   });
 });
