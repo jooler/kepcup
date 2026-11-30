@@ -330,14 +330,12 @@ describe('DelegationHost (D71 v2)', () => {
     expect(own.ok).toBe(true);
   });
 
-  it('拒绝清单：自己 / 不存在 / 管家 / 访谈中 / 重复 / 空任务 / 交换会话里', () => {
+  it('拒绝清单：自己 / 不存在 / 访谈中 / 重复 / 空任务 / 交换会话里', () => {
     const rig = makeRig();
     const id = rig.identity('run_a1');
     expect(rig.host.delegate(id, { botId: rig.a.id, task: 'x' }).ok).toBe(false);
     expect(rig.host.delegate(id, { botId: 'bot_nope', task: 'x' }).ok).toBe(false);
     expect(rig.host.delegate(id, { botId: rig.b.id, task: '   ' }).ok).toBe(false);
-    const butler = rig.bots.create({ identity: { name: '管家' } }, { systemRole: 'butler' });
-    expect(rig.host.delegate(id, { botId: butler.id, task: 'x' }).message).toContain('管家');
     const fresh = rig.bots.create({ identity: { name: '' } }, { interview: true });
     expect(rig.host.delegate(id, { botId: fresh.id, task: 'x' }).message).toContain('访谈');
     expect(rig.host.delegate(id, { botId: rig.b.id, task: '第一件' }).ok).toBe(true);
@@ -352,6 +350,22 @@ describe('DelegationHost (D71 v2)', () => {
     });
     expect(fromExchange.ok).toBe(false);
     expect(rig.delegations.listActive()).toHaveLength(1);
+  });
+
+  it('管家可接受委派：delegate 到 butler 不再拒收，照常落委派行与投递', () => {
+    const rig = makeRig();
+    const butler = rig.bots.create({ identity: { name: '管家' } }, { systemRole: 'butler' });
+    const result = rig.host.delegate(rig.identity('run_a1'), {
+      botId: butler.id,
+      task: '替我汇总一下通讯录',
+    });
+    expect(result.ok).toBe(true);
+    const [row] = rig.delegations.listActive();
+    expect(row).toMatchObject({ fromBotId: rig.a.id, toBotId: butler.id, status: 'working' });
+    // 与普通 B 相同的投递：交换会话 + 接收药丸落管家私聊。
+    const exchange = rig.conversations.getOrThrow(row!.exchangeConversationId!);
+    expect(exchange.type).toBe('bot_direct');
+    expect(rig.pillsOf(row!.toConversationId!, 'delegation_received')).toHaveLength(1);
   });
 
   it('群聊：B 在群里 → 指引改 @；B 不在群里 → 拒绝；都不写委派行', () => {

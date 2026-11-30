@@ -10,9 +10,9 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+  import { Switch } from '$lib/components/ui/switch';
   import { connections } from '$lib/rpc/connections.svelte';
   import { shell } from '$lib/stores/shell.svelte';
-  import { fusionPref } from '$lib/features/team/fusion-pref';
   import { teamCacheSync } from '$lib/features/team/cache-sync.svelte';
   import {
     getTeamServersApi,
@@ -35,7 +35,8 @@
    *
    * 步骤二（登录）：健康检查通过后登录表单出现在地址下方（不再藏在列表条目
    * 的状态分支里），用户名 / 密码交主进程换 token；成功后建立团队连接，
-   * 已保存服务器列表随后展示状态 / 多账号 / 融合开关。
+   * 已保存服务器列表随后展示状态 / 多账号 / 启用开关。停用的服务器只保留
+   * 本机配置（名称 / 地址 / 账号），左栏与全部团队面休眠，重新启用立即建连。
    *
    * 密码只在提交瞬间经 platform 调用传主进程（token / 密码不落任何渲染层
    * 存储）。web 端点没有 platform.teamServers：整卡不渲染（desktopOnly）。
@@ -45,7 +46,6 @@
    */
 
   const desktopOnly = ENDPOINT_KIND === 'desktop';
-  const pref = fusionPref();
 
   /** `add-failed` = 健康检查通过但登记失败（写配置文件出错），同样弹框。 */
   type ConnectFailure = TeamServerProbeFailure | { kind: 'add-failed'; detail: string | null };
@@ -107,7 +107,13 @@
       const { serverHash } = await api.add({ url });
       await refresh();
       address = '';
-      const entry = connections.serverOf(serverHash);
+      let entry = connections.serverOf(serverHash);
+      // 同一地址重复添加：已保存但停用的服务器视为用户显式要恢复使用，先启用
+      //（主进程立即建连），再按下面的已登录 / 未登录分支处理。
+      if (entry !== null && !entry.enabled) {
+        await connections.setEnabled(serverHash, true);
+        entry = connections.serverOf(serverHash);
+      }
       // 同一地址重复添加：已登录的服务器不再重复走登录，只确保连接在跑
       //（idle 直接连；unreachable 是过期状态——probe 刚证明服务器可达，踢一次
       // 重连，避免 toast「已连接」而列表仍显示「服务器不可用」的矛盾）；
@@ -138,7 +144,7 @@
     options: { closeSettingsOnSuccess?: boolean } = {},
   ): void {
     const server = connections.serverOf(serverHash);
-    if (server === null) return;
+    if (server === null || !server.enabled) return;
     closeSettingsOnLogin = options.closeSettingsOnSuccess === true;
     loginServerHash = serverHash;
     loginError = null;
@@ -161,11 +167,15 @@
     password = '';
   }
 
-  /** 步骤二：主进程登录换 token → 建立团队连接（融合开着时）。 */
+  /** 步骤二：主进程登录换 token → 建立团队连接（服务器已启用时）。 */
   async function login(): Promise<void> {
     const api = getTeamServersApi();
     const server = loginServer;
     if (api === null || server === null || loggingIn) return;
+    if (!server.enabled) {
+      cancelLogin();
+      return;
+    }
     if (username.trim().length === 0 || password.length === 0) return;
     loggingIn = true;
     loginError = null;
@@ -178,7 +188,7 @@
       });
       password = '';
       await refresh();
-      if (pref.isEnabled(server.serverHash)) {
+      if (server.enabled) {
         // 连接失败不回滚登录（token 已拿到，状态点会显示 error 供重试）。
         await connections.requestConnect(server.serverHash).catch(() => undefined);
       }
@@ -219,7 +229,7 @@
     try {
       await api.switchAccount({ serverHash: server.serverHash, memberId });
       await refresh();
-      if (pref.isEnabled(server.serverHash)) await connections.requestConnect(server.serverHash);
+      if (server.enabled) await connections.requestConnect(server.serverHash);
     } catch (error) {
       toast.error(errorTextOf(error));
     } finally {
@@ -227,10 +237,18 @@
     }
   }
 
-  async function toggleFusion(server: TeamServerEntry, enabled: boolean): Promise<void> {
-    pref.setEnabled(server.serverHash, enabled);
-    if (enabled) await connections.requestConnect(server.serverHash);
-    else await connections.requestDisconnect(server.serverHash);
+  /** 启用开关：主进程落盘并立即建 / 断连接；停用后该来源从全部团队面消失。 */
+  async function toggleEnabled(server: TeamServerEntry, enabled: boolean): Promise<void> {
+    if (busyHash === server.serverHash) return;
+    if (!enabled && loginServerHash === server.serverHash) cancelLogin();
+    busyHash = server.serverHash;
+    try {
+      await connections.setEnabled(server.serverHash, enabled);
+    } catch (error) {
+      toast.error(errorTextOf(error));
+    } finally {
+      busyHash = null;
+    }
   }
 
   // --- 服务器名称（仅本机：设置里改名，左栏等显示处名称优先、地址兜底） -------
@@ -321,6 +339,7 @@
   }
 
   function statusText(server: TeamServerEntry): string {
+    if (!server.enabled) return t('team.serverStatusDisabled');
     switch (server.status) {
       case 'connected':
         return t('team.serverStatusConnected');
@@ -363,7 +382,7 @@
 {#if desktopOnly}
   <div class="rounded-xl border p-4" data-testid="team-server-connect-card">
     <h4 class="text-sm font-medium">{t('settings.teamServerTitle')}</h4>
-    <p class="mt-1 text-xs text-muted-foreground">{t('settings.teamServerHintFusion')}</p>
+    <p class="mt-1 text-xs text-muted-foreground">{t('settings.teamServerHint')}</p>
 
     <!-- 步骤一：地址 + 健康检查（检查通过才登记）。 -->
     <form
@@ -405,8 +424,8 @@
       </p>
     {/if}
 
-    <!-- 步骤二：健康检查通过后，登录表单出现在地址下方。 -->
-    {#if loginServer !== null}
+    <!-- 步骤二：健康检查通过后，登录表单出现在地址下方（停用即收起）。 -->
+    {#if loginServer !== null && loginServer.enabled}
       <div
         class="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3"
         bind:this={loginSection}
@@ -474,7 +493,6 @@
     {#if servers.length > 0}
       <ul class="mt-3 space-y-2" data-testid="team-server-list">
         {#each servers as server (server.serverHash)}
-          {@const fusion = pref.isEnabled(server.serverHash)}
           {@const activeName = activeAccountName(server)}
           <li
             class="rounded-lg border p-3"
@@ -483,9 +501,9 @@
           >
             <div class="flex items-center gap-2">
               <span
-                class="size-2 shrink-0 rounded-full {server.status === 'connected'
+                class="size-2 shrink-0 rounded-full {server.enabled && server.status === 'connected'
                   ? 'bg-emerald-500'
-                  : server.status === 'connecting' || server.status === 'error'
+                  : server.enabled && (server.status === 'connecting' || server.status === 'error')
                     ? 'bg-amber-400'
                     : 'bg-zinc-400'}"
                 data-testid="team-server-status-dot"
@@ -535,13 +553,16 @@
                 {server.url}
               </p>
             {/if}
-            {#if activeName !== ''}
+            {#if server.enabled && activeName !== ''}
               <p class="mt-1 truncate text-xs text-muted-foreground" data-testid="team-server-account">
                 {t('team.serverActiveAccount', { name: activeName })}
               </p>
             {/if}
 
-            {#if server.status === 'connected'}
+            {#if !server.enabled}
+              <!-- 停用：只保留本机配置（名称 / 地址 / 账号记录 / token），不展示
+                   任何连接或登录动作——启用后才恢复交互。 -->
+            {:else if server.status === 'connected'}
               {#if server.accounts.length > 1}
                 <!-- 多账号选择器（微信式）。 -->
                 <div class="mt-2 flex flex-wrap gap-1" data-testid="team-server-accounts">
@@ -604,15 +625,16 @@
             {/if}
 
             <div class="mt-2 flex flex-wrap items-center gap-1.5">
-              <label class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={fusion}
-                  onchange={(event) => void toggleFusion(server, (event.currentTarget as HTMLInputElement).checked)}
-                  data-testid={`team-server-fusion-${server.serverHash}`}
+              <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Switch
+                  checked={server.enabled}
+                  disabled={busyHash === server.serverHash}
+                  onCheckedChange={(checked) => void toggleEnabled(server, checked)}
+                  aria-label={t('team.serverEnableToggle')}
+                  data-testid={`team-server-enabled-${server.serverHash}`}
                 />
-                {t('team.fusionToggle')}
-              </label>
+                <span>{t('team.serverEnableToggle')}</span>
+              </span>
               <span class="flex-1"></span>
               {#if renamingHash !== server.serverHash}
                 <Button
@@ -626,7 +648,7 @@
                   {t('team.renameServer')}
                 </Button>
               {/if}
-              {#if server.activeMemberId !== null}
+              {#if server.enabled && server.activeMemberId !== null}
                 <Button
                   variant="ghost"
                   size="sm"

@@ -60,13 +60,13 @@ export function mcpTierFor(tier: PluginIdentity['tier']): 'developer' | undefine
 }
 
 /**
- * P4-M2: an http contribution is a per-instance TEMPLATE (provisioning spec — consent
- * view only, no settings server) when the manifest declares `instances: ['mcp']`;
- * mcpb entries can never be templates (schema-rejected). Without the declaration the
- * legacy fixed-projection semantics apply unchanged.
+ * P4-M2: an mcp contribution is a per-instance TEMPLATE (provisioning spec — consent
+ * view only, no settings server) when the manifest declares `instances: ['mcp']` —
+ * both the remote `http` form and the bundled local `mcpb` form. Without the
+ * declaration the legacy fixed-projection semantics apply unchanged.
  */
-function isTemplate(manifest: PluginManifest, contribution: PluginMcpContribution): boolean {
-  return manifest.instances?.includes('mcp') === true && contribution.kind === 'http';
+function isTemplate(manifest: PluginManifest): boolean {
+  return manifest.instances?.includes('mcp') === true;
 }
 
 /**
@@ -121,7 +121,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       // An update's own previous servers are excluded via the ledger-owned set (D104 P1-2).
       // Templates never claim a server id, so they cannot conflict.
       if (
-        !isTemplate(ctx.manifest, contribution) &&
+        !isTemplate(ctx.manifest) &&
         this.#deps.settings.get().mcpServers.some((server) => server.id === serverId) &&
         !ctx.owned.mcp.has(serverId)
       ) {
@@ -145,6 +145,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
           mcpbSha256: r.sha256,
           unpackedSize: r.unpackedSize,
           userConfigFields: r.userConfigFields,
+          template: isTemplate(ctx.manifest),
           compatible: r.compatible,
           incompatibleReason: r.incompatibleReason ?? null,
         });
@@ -156,7 +157,9 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
             `「${displayName}」需要 ${runtimeLabel(r.runtime.kind)} 运行时，本机未检测到。请先安装后重试（设置 → 环境，或官网下载）`,
           );
         }
-        const slot = this.#deps.mcpb.slotConflict(r.name, r.version, r.sha256);
+        const slot = this.#deps.mcpb.slotConflict(r.name, r.version, r.sha256, {
+          ignoreInstancePluginId: ctx.plugin.id,
+        });
         if (slot !== null && !ctx.owned.mcp.has(slot.serverId)) {
           conflicts.push({
             kind: 'mcpb',
@@ -165,7 +168,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
           });
         }
       } else {
-        const template = isTemplate(ctx.manifest, contribution);
+        const template = isTemplate(ctx.manifest);
         const displayName = contribution.name ?? `${ctx.manifest.name} · ${contribution.id}`;
         // A generic template ('' url) gets its endpoint per instance — nothing to
         // validate here; a LOCKED template endpoint is checked at install time like
@@ -196,7 +199,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
     for (const contribution of ctx.manifest.contributions.mcp) {
       // P4-M2: a template contribution is a provisioning spec only — instances land
       // their own servers through the materializer, so nothing to register here.
-      if (isTemplate(ctx.manifest, contribution)) continue;
+      if (isTemplate(ctx.manifest)) continue;
       const serverId = pluginServerId(ctx.plugin.id, contribution.id);
       ctx.ledger.add('mcp', serverId);
       if (contribution.kind === 'mcpb') {
@@ -246,7 +249,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
     for (const contribution of newCtx.manifest.contributions.mcp) {
       // P4-M2: template contributions register nothing (instances land their own
       // servers); a fixed server demoted to a template is removed below.
-      if (isTemplate(newCtx.manifest, contribution)) continue;
+      if (isTemplate(newCtx.manifest)) continue;
       const serverId = pluginServerId(newCtx.plugin.id, contribution.id);
       newCtx.ledger.add('mcp', serverId);
       const wasOwned = oldCtx.owned.mcp.has(serverId);
@@ -294,7 +297,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       const next = newCtx.manifest.contributions.mcp.find((entry) => entry.id === contribution.id);
       // A fixed server disappears when its contribution is gone OR demoted to an
       // instance template (P4-M2); the template keeps the same contribution id.
-      if (next !== undefined && !isTemplate(newCtx.manifest, next)) continue;
+      if (next !== undefined && !isTemplate(newCtx.manifest)) continue;
       const serverId = pluginServerId(oldCtx.plugin.id, contribution.id);
       await this.#removeOne(serverId);
       oldCtx.ledger.remove('mcp', serverId);

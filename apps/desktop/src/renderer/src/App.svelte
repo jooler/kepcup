@@ -3,7 +3,7 @@
   import { Toaster } from 'svelte-sonner';
   import { ModeWatcher, userPrefersMode } from 'mode-watcher';
   import { core } from '$lib/rpc/client.svelte';
-  import { connections } from '$lib/rpc/connections.svelte';
+  import { connections, serverHashOf } from '$lib/rpc/connections.svelte';
   import { teamSettings } from '$lib/features/team/team-settings.svelte';
   import { avatarRuntime } from '$lib/features/team/avatar-runtime.svelte';
   import { profilePush } from '$lib/features/team/profile-push.svelte';
@@ -105,6 +105,16 @@
     window.kepcup.onOpenRemotePairing(() => {
       remotePair?.show();
     });
+  });
+
+  // 团队来源停用 / 移除：当前正打开该来源的会话时退出到列表层，不留下仍可
+  // 交互的团队视图（停用后所有团队 UI 与连接一起收口）。
+  $effect(() => {
+    if (!connections.ready) return;
+    const ref = chat.currentRef;
+    if (ref === null || serverHashOf(ref.source) === null) return;
+    if (connections.sources().includes(ref.source)) return;
+    untrack(() => chat.leaveCurrent());
   });
 
   // 窄屏宽度监听：svelte:window bind:innerWidth 随窗口拉伸即时回填（拖拽中

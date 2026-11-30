@@ -151,42 +151,42 @@ describe('右栏形态（并排 / 覆盖抽屉，中窄窗口）', () => {
     expect(sideBySideChatWidth(280, 280)).toBe(0);
   });
 
-  test('未在抽屉：对话可用宽 < 530 才进入；≥ 530 保持并排', () => {
-    // 默认侧栏 280：进入窗口宽 ≈ 1178（主 Bot 调研建议的 1150~1200 一档内）。
-    expect(nextPanelDrawer(false, 1178, 280)).toBe(false);
-    expect(nextPanelDrawer(false, 1177, 280)).toBe(true);
+  test('未在抽屉：对话可用宽 < 680 才进入；≥ 680 保持并排', () => {
+    // 默认侧栏 280：进入窗口宽 ≈ 1432。
+    expect(nextPanelDrawer(false, 1432, 280)).toBe(false);
+    expect(nextPanelDrawer(false, 1431, 280)).toBe(true);
     // 用户实测的挤压区间 900~1100 全部抽屉。
     for (const width of [900, 1000, 1100]) expect(nextPanelDrawer(false, width, 280)).toBe(true);
-    expect(nextPanelDrawer(false, 1300, 280)).toBe(false);
+    expect(nextPanelDrawer(false, 1500, 280)).toBe(false);
     // 非法宽度一律并排。
     expect(nextPanelDrawer(false, Number.NaN, 280)).toBe(false);
   });
 
-  test('已在抽屉：对话可用宽 ≥ 570 才退出；[530, 570) 滞回缓冲不翻转', () => {
-    // 滞回方向：进入线低于退出线（仿窄屏 640/680）。
+  test('已在抽屉：对话可用宽 ≥ 700 才退出；[680, 700) 滞回缓冲不翻转', () => {
+    // 滞回方向：进入线低于退出线。
     expect(PANEL_DRAWER_CHAT_ENTER_WIDTH).toBeLessThan(PANEL_DRAWER_CHAT_EXIT_WIDTH);
-    // 默认侧栏 280：1245（对话 569）保持抽屉，1246（对话 570）才退出。
-    expect(nextPanelDrawer(true, 1245, 280)).toBe(true);
-    expect(nextPanelDrawer(true, 1246, 280)).toBe(false);
-    expect(nextPanelDrawer(true, 1178, 280)).toBe(true);
+    // 默认侧栏 280：1465（对话 699）保持抽屉，1466（对话 700）才退出。
+    expect(nextPanelDrawer(true, 1465, 280)).toBe(true);
+    expect(nextPanelDrawer(true, 1466, 280)).toBe(false);
+    expect(nextPanelDrawer(true, 1432, 280)).toBe(true);
   });
 
   test('判定轴是对话可用宽：侧栏拖宽同样触发抽屉', () => {
-    // 窗口 1300 本是并排（侧栏 280 → 对话 602）；侧栏拖到 420 后对话 519 < 530。
-    expect(nextPanelDrawer(false, 1300, 420)).toBe(true);
-    expect(nextPanelDrawer(false, 1300, 280)).toBe(false);
+    // 窗口 1500 本是并排（侧栏 280 → 对话 720）；侧栏拖到 420 后对话 637 < 680。
+    expect(nextPanelDrawer(false, 1500, 420)).toBe(true);
+    expect(nextPanelDrawer(false, 1500, 280)).toBe(false);
   });
 
   test('断点附近来回抖动不翻转（逐帧序列只翻转一次）', () => {
     let drawer = false;
     const flips: number[] = [];
-    // 对话可用宽轴上 530 进 / 570 出：窗口序列在 1177 / 1246 两侧来回拖拽。
-    for (const width of [1250, 1200, 1177, 1200, 1220, 1246, 1200, 1245, 1246]) {
+    // 对话可用宽轴上 680 进 / 700 出：窗口序列在 1431 / 1466 两侧来回拖拽。
+    for (const width of [1470, 1440, 1431, 1440, 1450, 1466, 1440, 1465, 1466]) {
       const next = nextPanelDrawer(drawer, width, 280);
       if (next !== drawer) flips.push(width);
       drawer = next;
     }
-    // 1177 进入抽屉；一路到 1246 才退出；1200~1245 的来回不再翻转。
-    expect(flips).toEqual([1177, 1246]);
+    // 1431 进入抽屉；一路到 1466 才退出；1440~1465 的来回不再翻转。
+    expect(flips).toEqual([1431, 1466]);
   });
 });

@@ -91,13 +91,13 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     kind: 'settings-section',
     id: 'team-server',
     reason:
-      '「团队服务器」独立分区（连接远程执行中心）：主体是桌面专属连接卡（platform.teamServers 多账号 / 健康检查 / 登录 / 融合开关），见 team-server-connection 锚点的排除口径（客户端本机状态 + platform 方法，62.03 §5 开源设置目录不扩展）',
+      '「团队服务器」独立分区（连接远程执行中心）：主体是桌面专属连接卡（platform.teamServers 多账号 / 健康检查 / 登录 / 启用开关），见 team-server-connection 锚点的排除口径（客户端本机状态 + platform 方法，62.03 §5 开源设置目录不扩展）',
   },
   {
     kind: 'settings-section',
     id: 'team',
     reason:
-      'T7 成员域「团队」分区（62.03 §5）：离开态 / 免打扰 / 个人用量 / 画像上行是团队层成员域设置（team.presence.setAway / team.settings.* / team.usage.mine / team.profile.push，server 侧 member scope），开源设置目录不扩展成员 scope；服务器登记 / 登录 / 融合开关沿用 team-server-connection 的排除口径（客户端本机状态 + platform 方法）',
+      'T7 成员域「团队」分区（62.03 §5）：离开态 / 免打扰 / 个人用量 / 画像上行是团队层成员域设置（team.presence.setAway / team.settings.* / team.usage.mine / team.profile.push，server 侧 member scope），开源设置目录不扩展成员 scope；服务器登记 / 登录 / 启用开关沿用 team-server-connection 的排除口径（客户端本机状态 + platform 方法）',
   },
   {
     kind: 'action',

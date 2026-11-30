@@ -1,0 +1,13 @@
+[project]
+name = "kepcup-aliyun-ops-mcp"
+version = "0.1.0"
+description = "KepCup 阿里云运维 MCPB wrapper for the official Alibaba Cloud MCP proxy."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "alibabacloud.mcp-proxy==0.2.17",
+  # 固定到仍提供 Windows arm64 轮子的最后版本；macOS x64 由 universal2 覆盖。
+  "cryptography==46.0.3",
+]
+
+[tool.uv]
+package = false

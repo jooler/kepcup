@@ -15,7 +15,8 @@ import { rmHomeTolerant } from './helpers/home-cleanup';
  * 可用 `KEPCUP_TEAM_SERVER_ROOT` / `KEPCUP_TEAM_E2E_PORT` 覆盖服务端路径与端口。
  *
  * 覆盖：未配置退化、分步连接（探测失败弹框不登记 → 通过才登录）、登录后左栏
- * 团队分组 / 名册行、名册行开直聊、断线占位、登出与移除（S03 / S04）。
+ * 团队分组 / 名册行、名册行开直聊、启用开关（停用隐藏 / 启用立即重连）、
+ * 登出与移除（S03 / S04）。
  */
 
 const RUN_TEAM_E2E = process.env.KEPCUP_TEAM_E2E === '1';
@@ -266,7 +267,7 @@ test.describe('桌面融合视图（S03 连接 / S04 名册）', () => {
       timeout: 30_000,
     });
 
-    // 回到设置核对主进程连接状态（融合开关默认开）。
+    // 回到设置核对主进程连接状态（启用开关默认开）。
     await openSettings(page);
     await page.getByTestId('settings-nav-team-server').click();
     const item = page.locator('[data-testid^="team-server-item-"]').first();
@@ -300,18 +301,28 @@ test.describe('桌面融合视图（S03 连接 / S04 名册）', () => {
     await expect(teamRow.first()).toBeVisible({ timeout: 20_000 });
   });
 
-  test('断线占位：断开团队连接后显示「未连接」，不伪造数据', async () => {
+  test('启用开关：停用后左栏 / 团队面整体消失，启用立即恢复连接', async () => {
     const { page } = launched;
     await ensureTeamConfigured(page, team);
     const item = page.locator('[data-testid^="team-server-item-"]').first();
-    const fusionToggle = page.locator('[data-testid^="team-server-fusion-"]').first();
-    await fusionToggle.uncheck();
-    await expect(item).toHaveAttribute('data-status', /idle|error/, {
-      timeout: 20_000,
-    });
-    // 重新打开融合恢复。
-    await fusionToggle.check();
+    const enabledToggle = page.locator('[data-testid^="team-server-enabled-"]').first();
+    await enabledToggle.click();
+    await expect(enabledToggle).toHaveAttribute('aria-checked', 'false');
+    // 停用：主进程断连、状态回 idle；服务器配置仍在设置里（可重新启用）。
+    await expect(item).toHaveAttribute('data-status', 'idle', { timeout: 20_000 });
+    await page.getByTestId('settings-nav-back').click();
+    await expect(page.locator('[data-testid^="team-server-group-"]')).toHaveCount(0);
+    // 启用：立即建连并恢复左栏团队分组。
+    await openSettings(page);
+    await page.getByTestId('settings-nav-team-server').click();
+    const enabledAgain = page.locator('[data-testid^="team-server-enabled-"]').first();
+    await enabledAgain.click();
+    await expect(enabledAgain).toHaveAttribute('aria-checked', 'true');
     await expect(item).toHaveAttribute('data-status', 'connected', { timeout: 30_000 });
+    await page.getByTestId('settings-nav-back').click();
+    await expect(page.locator('[data-testid^="team-server-group-"]').first()).toBeVisible({
+      timeout: 30_000,
+    });
   });
 
   test('登出与移除：账号选择器 / 登出 / 移除确认', async () => {

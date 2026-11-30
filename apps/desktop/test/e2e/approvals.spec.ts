@@ -235,6 +235,8 @@ test('unattended mode: enable dialog requires the risk checkbox, banner shows, s
     await expect(autoRecord).toHaveCount(1);
     await expect(autoRecord).toHaveAttribute('data-approval-status', 'approved');
     await expect(autoRecord).toContainText('自动批准');
+    // 自动批准不只发生在无人值守模式（自动授权 / 完全控制也会自动批准），折叠文案不再标注原因。
+    await expect(autoRecord).not.toContainText('无人值守');
     await expect(page.locator('[data-testid^="approval-card-"]')).toHaveCount(0);
 
     // 关闭后弹出汇总（设置弹框仍开着：先关再从菜单重开到无人值守分组）。

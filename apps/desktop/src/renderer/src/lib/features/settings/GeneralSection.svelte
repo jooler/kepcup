@@ -202,6 +202,11 @@
         <span class="text-xs text-muted-foreground">{t('settings.workbenchEnabledHint')}</span>
       </span>
     </label>
+    <!-- 任务详情页执行过程的展示方式（目录条目 general.task-view-mode）：
+         默认只显示首尾文字与工具调用，啰嗦模式保留完整时间线。 -->
+    <div data-settings-anchor="general-task-view-mode">
+      <SettingsCatalogFields itemIds={['general.task-view-mode']} />
+    </div>
     <!-- 收敛条目（2026-11）：点击整区切换内容，通用列表只留一行。
          锚点由页面静态写（覆盖率扫描只认字面量）；深链落到条目行。 -->
     <button

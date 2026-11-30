@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   serverProfileError: false,
   teamCalls: [] as Array<{ method: string; input: unknown }>,
   teamResponder: null as null | ((method: string, input: unknown) => unknown),
+  sources: ['local', 'team:h1'] as string[],
   sourcesChanged: [] as Array<() => void>,
   onlineHandlers: new Map<string, Array<() => void>>(),
 }));
@@ -49,7 +50,7 @@ vi.mock('$lib/rpc/connections.svelte', async (importOriginal) => {
   return {
     ...actual,
     connections: {
-      sources: () => ['local', 'team:h1'],
+      sources: () => h.sources,
       onSourcesChanged: (callback: () => void) => {
         h.sourcesChanged.push(callback);
         // 注册即触发（等价注册表在 start 后立即广播一次现有来源）。
@@ -128,6 +129,7 @@ beforeEach(() => {
   h.teamResponder = () => ({ added: 0, skipped: 0 });
   h.serverProfileItems = [];
   h.serverProfileError = false;
+  h.sources = ['local', 'team:h1'];
   h.profileItems = [
     profileItem('p_basic', 'basic', '偏好简洁回复'),
     profileItem('p_boundaries', 'boundaries', '不要在周末打扰我'),
@@ -193,6 +195,18 @@ describe('确认清单与上行', () => {
     expect(profilePush.open).toBe(false);
     // 确认成功回写 pushed 标记（之后启动走静默同步，不再弹框）。
     expect(store_get('kepcup.teamServers.profilePush.pushed.h1')).toBe('1');
+  });
+
+  it('来源停用 / 移除时关闭已打开的清单，不再发起上行', async () => {
+    profilePush.start();
+    await profilePush.openManual('team:h1');
+    expect(profilePush.open).toBe(true);
+    h.sources = ['local'];
+    for (const callback of h.sourcesChanged) callback();
+    expect(profilePush.open).toBe(false);
+    h.teamCalls = [];
+    await expect(profilePush.confirm()).resolves.toBeNull();
+    expect(h.teamCalls).toEqual([]);
   });
 
   it('已在服务端的条目默认不勾选（勾了也只是 skipped）', async () => {

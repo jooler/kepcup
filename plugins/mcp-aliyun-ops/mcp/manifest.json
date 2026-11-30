@@ -1,0 +1,91 @@
+{
+  "manifest_version": "0.3",
+  "name": "kepcup-aliyun-ops",
+  "display_name": "阿里云 OpenAPI",
+  "version": "0.2.0",
+  "description": "通过阿里云 OpenAPI 执行资源查询、API 检索与文档查询；凭据仅在本机。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/launcher.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/launcher.mjs"],
+      "env": {
+        "ALIBABA_CLOUD_ACCESS_KEY_ID": "${user_config.accessKeyId}",
+        "ALIBABA_CLOUD_ACCESS_KEY_SECRET": "${user_config.accessKeySecret}",
+        "ALIBABACLOUD_MCP_SITE_TYPE": "${user_config.siteType}",
+        "ALIBABACLOUD_MCP_SAFETY_POLICY": "${user_config.safetyPolicy}",
+        "ALIBABACLOUD_MCP_ALLOW_TOOLS": "AlibabaCloud___ListProducts,AlibabaCloud___ListApis,AlibabaCloud___GetApiDefinition,AlibabaCloud___SearchApis,AlibabaCloud___ListProductRegions,AlibabaCloud___GenerateCLICommand,AlibabaCloud___CallCLI,AlibabaCloud___SearchDocuments,AlibabaCloud___GetDocument,AlibabaCloud___GetDocumentTree,AlibabaCloud___GrepDocuments",
+        "ALIBABACLOUD_MCP_SERVER_URL": "",
+        "KEPCUP_ALIYUN_SERVER_URL": "${user_config.serverUrl}",
+        "ALIBABA_CLOUD_CLI_TELEMETRY_DISABLE": "1",
+        "ALIBABA_CLOUD_CLI_PROFILE_DISABLED": "true",
+        "ALIBABACLOUD_MCP_BEARER_TOKEN": "",
+        "ALIBABACLOUD_MCP_TOKEN_COMMAND": "",
+        "ALIBABACLOUD_MCP_BOUNDARY_POLICY": "",
+        "ALIBABACLOUD_MCP_DEBUG": "",
+        "ALIBABACLOUD_MCP_LOG_FILE": "",
+        "ALIBABACLOUD_MCP_IMS_ENDPOINT": "",
+        "ALIBABACLOUD_MCP_CLIENT_ID": "",
+        "ALIBABACLOUD_MCP_SCOPE": "",
+        "ALIBABACLOUD_MCP_CONNECT_TIMEOUT": "",
+        "ALIBABACLOUD_MCP_READ_TIMEOUT": "",
+        "ALIBABACLOUD_MCP_RETRY_MAX_ATTEMPTS": "",
+        "ALIBABACLOUD_MCP_RETRY_BASE_SECONDS": "",
+        "ALIBABACLOUD_MCP_RETRY_MAX_SECONDS": "",
+        "ALIBABACLOUD_MCP_REFRESH_SKEW_SECONDS": "",
+        "ALIBABA_CLOUD_SECURITY_TOKEN": "",
+        "ALIBABA_CLOUD_CREDENTIALS_URI": "",
+        "ALIBABA_CLOUD_CREDENTIALS_FILE": "",
+        "ALIBABA_CLOUD_ECS_METADATA": "",
+        "ALIBABA_CLOUD_OIDC_PROVIDER_ARN": "",
+        "ALIBABA_CLOUD_OIDC_TOKEN_FILE": "",
+        "ALIBABA_CLOUD_ROLE_ARN": "",
+        "ALIBABA_CLOUD_ROLE_SESSION_NAME": "",
+        "UV_PYTHON_DOWNLOADS": "never"
+      }
+    }
+  },
+  "user_config": {
+    "accessKeyId": {
+      "type": "string",
+      "title": "AccessKey ID",
+      "description": "RAM 用户的 AccessKey ID；需要 AliyunOpenAPIMCPServerStaticCredentialAccess 与业务只读权限。只保存在本机密钥库，不写入设置或日志。",
+      "required": true,
+      "sensitive": true
+    },
+    "accessKeySecret": {
+      "type": "string",
+      "title": "AccessKey Secret",
+      "description": "只保存在本机密钥库，不写入设置或日志。",
+      "required": true,
+      "sensitive": true
+    },
+    "siteType": {
+      "type": "string",
+      "title": "站点",
+      "description": "当前 v1 仅支持中国站 CN；国际站 INTL 的上游安全策略端点未验证，暂不支持。",
+      "required": true,
+      "default": "CN"
+    },
+    "safetyPolicy": {
+      "type": "string",
+      "title": "安全策略（只读默认）",
+      "description": "默认只允许 Describe / List / Get / Query / Search 类命令（camel 与 kebab 两种写法都放行；oss:ls 单独放行），其余拒绝；最后必须有 *=deny 或 *=allow。允许写操作前请确认影响范围。",
+      "required": true,
+      "default": "*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny"
+    },
+    "serverUrl": {
+      "type": "string",
+      "title": "服务地址（可选）",
+      "description": "仅在自动发现失败时填写；必须是 https:// 开头的服务地址（以 /mcp 结尾），默认留空。更新时该字段不会回填，若使用自定义地址请重新填写。",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  }
+}

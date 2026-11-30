@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -27,7 +27,9 @@ afterAll(() => {
 const stacks: TestStack[] = [];
 
 async function setup(): Promise<TestStack> {
-  const stack = await createTestStack({});
+  const stack = await createTestStack({
+    mcpbRuntimes: { node: { command: process.execPath, version: '24.0.0' } },
+  });
   stacks.push(stack);
   return stack;
 }
@@ -96,6 +98,61 @@ async function install(core: TestStack['core'], fixture: { path: string; sha256:
     sha256: fixture.sha256,
     userConfig: {},
   })) as { plugin: { id: string } };
+}
+
+/** A bundled MCPB exposed as a per-account template (one local server per instance). */
+async function mcpbTemplateFixture(): Promise<{ path: string; sha256: string }> {
+  const built = await buildPluginFixture({
+    dir: path.join(root, `fx-mcpb-${(fixtureCounter += 1)}`),
+    mcpb: [
+      {
+        id: 'echo',
+        mcpb: {
+          manifest: {
+            user_config: {
+              token: { type: 'string', title: 'Token', required: true, sensitive: true },
+            },
+            server: {
+              type: 'node',
+              entry_point: 'server/index.cjs',
+              mcp_config: {
+                command: 'node',
+                args: ['${__dirname}/server/index.cjs'],
+                env: { TOKEN: '${user_config.token}' },
+              },
+            },
+          },
+        },
+      },
+    ],
+    manifest: {
+      id: PLUGIN_ID,
+      instances: ['mcp'],
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [
+          {
+            kind: 'mcpb',
+            id: 'echo',
+            name: 'Echo 账号',
+            file: 'mcp/echo.mcpb',
+            instanceFields: [
+              { key: 'note', type: 'string', title: '备注', required: false },
+              {
+                key: 'token',
+                type: 'string',
+                title: 'Token',
+                required: true,
+                sensitive: true,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  return { path: built.path, sha256: built.sha256 };
 }
 
 // P3：mail 内置实例字段（address / username / password）已生效——实例机制的通用用例
@@ -177,6 +234,71 @@ describe('plugin config & instances (D105 P1)', () => {
     await core.rpc.call('plugins.instances.delete', { id: created.instance.id });
     expect(servers()).toHaveLength(0);
     expect(instanceRows(core)).toHaveLength(0);
+  });
+
+  it('内嵌 MCPB 实例模版：安装不填凭据，账号创建时才落 AK，多账号各自独立', async () => {
+    const { core } = await setup();
+    const fixture = await mcpbTemplateFixture();
+    const inspected = (await core.rpc.call('plugins.inspect', {
+      source: { kind: 'file', path: fixture.path },
+    })) as { mcp: Array<{ kind: string; template?: boolean; userConfigFields: unknown[] }> };
+    expect(inspected.mcp[0]).toMatchObject({ kind: 'mcpb', template: true });
+    expect(inspected.mcp[0]!.userConfigFields).toHaveLength(1);
+
+    // Install must not require the bundle's required user_config.
+    await install(core, fixture);
+    const settings = core.services.domain!.settings;
+    const servers = () => settings.get().mcpServers;
+    expect(servers()).toHaveLength(0);
+
+    const createdA = (await core.rpc.call('plugins.instances.create', {
+      pluginId: PLUGIN_ID,
+      values: { token: 'token-a', note: '生产账号' },
+    })) as { instance: { id: string; title: string } };
+    const createdB = (await core.rpc.call('plugins.instances.create', {
+      pluginId: PLUGIN_ID,
+      values: { token: 'token-b', note: '测试账号' },
+    })) as { instance: { id: string; title: string } };
+    expect(createdA.instance.title).toBe('生产账号');
+    expect(createdB.instance.title).toBe('测试账号');
+    expect(servers()).toHaveLength(2);
+
+    const a = servers()[0]!;
+    const b = servers()[1]!;
+    expect(a.transport).toBe('stdio');
+    expect(a.command).toBe(process.execPath);
+    expect(a.env).toEqual({ TOKEN: 'secret:env:token' });
+    expect(a.source).toMatchObject({
+      kind: 'instance',
+      pluginId: PLUGIN_ID,
+      mcpb: { name: 'echo-bundle', version: '1.0.0' },
+    });
+    expect(b.source).toMatchObject({ kind: 'instance', pluginId: PLUGIN_ID });
+    expect(core.services.domain!.secrets.getValue(`mcp:${a.id}:env:token`)).toBe('token-a');
+    expect(core.services.domain!.secrets.getValue(`mcp:${b.id}:env:token`)).toBe('token-b');
+
+    // Per-Bot assignment is the existing mcp_server_ids selection.
+    expect(core.services.mcp!.serversForBot([a.id], new Set([PLUGIN_ID]))).toHaveLength(1);
+    expect(core.services.mcp!.serversForBot([b.id], new Set([PLUGIN_ID]))[0]!.id).toBe(b.id);
+
+    const bundleDir = path.join(core.services.paths!.toolchainsDir, 'mcpb', 'echo-bundle@1.0.0');
+    expect(existsSync(bundleDir)).toBe(true);
+    await core.rpc.call('plugins.instances.delete', { id: createdA.instance.id });
+    expect(servers()).toHaveLength(1);
+    await core.rpc.call('plugins.instances.delete', { id: createdB.instance.id });
+    expect(servers()).toHaveLength(0);
+    expect(existsSync(bundleDir)).toBe(false);
+
+    // Plugin uninstall cascades through the instance materializer and releases the bundle.
+    await core.rpc.call('plugins.instances.create', {
+      pluginId: PLUGIN_ID,
+      values: { token: 'token-c', note: '待卸载' },
+    });
+    expect(servers()).toHaveLength(1);
+    expect(existsSync(bundleDir)).toBe(true);
+    await core.rpc.call('plugins.uninstall', { id: PLUGIN_ID });
+    expect(servers()).toHaveLength(0);
+    expect(existsSync(bundleDir)).toBe(false);
   });
 
   it('mcp 厂商模版：锁定端点 + headers 走 secrets 占位，更新轮换凭据', async () => {
@@ -283,8 +405,8 @@ describe('plugin config & instances (D105 P1)', () => {
       }),
     ).resolves.toMatchObject({ ok: true });
 
-    const stored = core.services.mainDb!
-      .prepare('select config_json from plugins where id = ?')
+    const stored = core.services
+      .mainDb!.prepare('select config_json from plugins where id = ?')
       .get(PLUGIN_ID) as { config_json: string };
     expect(JSON.parse(stored.config_json)).toEqual({ pollSec: 300 });
     expect(stored.config_json).not.toContain('sk-plugin-config');
@@ -318,8 +440,8 @@ describe('plugin config & instances (D105 P1)', () => {
       core.rpc.call('plugins.config.set', { id: PLUGIN_ID, values: {} }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
 
-    const audits = core.services.mainDb!
-      .prepare("select detail_json from audit_log where action = 'plugin_config_set'")
+    const audits = core.services
+      .mainDb!.prepare("select detail_json from audit_log where action = 'plugin_config_set'")
       .all() as Array<{ detail_json: string }>;
     expect(audits.length).toBeGreaterThanOrEqual(1);
     for (const row of audits) {
@@ -347,9 +469,13 @@ describe('plugin config & instances (D105 P1)', () => {
     });
     expect(
       JSON.parse(
-        (core.services.mainDb!.prepare('select config_json from plugins where id = ?').get(PLUGIN_ID) as {
-          config_json: string;
-        }).config_json,
+        (
+          core.services
+            .mainDb!.prepare('select config_json from plugins where id = ?')
+            .get(PLUGIN_ID) as {
+            config_json: string;
+          }
+        ).config_json,
       ),
     ).toEqual({ pollSec: 300, legacy: 'stale' });
 
@@ -370,9 +496,13 @@ describe('plugin config & instances (D105 P1)', () => {
     await core.rpc.call('plugins.config.set', { id: PLUGIN_ID, values: { pollSec: 600 } });
     expect(
       JSON.parse(
-        (core.services.mainDb!.prepare('select config_json from plugins where id = ?').get(PLUGIN_ID) as {
-          config_json: string;
-        }).config_json,
+        (
+          core.services
+            .mainDb!.prepare('select config_json from plugins where id = ?')
+            .get(PLUGIN_ID) as {
+            config_json: string;
+          }
+        ).config_json,
       ),
     ).toEqual({ pollSec: 600 });
   });
@@ -463,8 +593,8 @@ describe('plugin config & instances (D105 P1)', () => {
     })) as { instance: PluginInstanceSummary };
 
     // 模拟：卸载把行标成 uninstalling 后进程死亡。
-    core.services.mainDb!
-      .prepare("update plugins set state = 'uninstalling' where id = ?")
+    core.services
+      .mainDb!.prepare("update plugins set state = 'uninstalling' where id = ?")
       .run(PLUGIN_ID);
 
     const recovered = await core.services.plugins!.recoverInterrupted();
@@ -497,8 +627,8 @@ describe('plugin config & instances (D105 P1)', () => {
     await expect(
       core.rpc.call('plugins.instances.update', { id: instance.id, values: MAIL_VALUES }),
     ).rejects.toMatchObject({ code: 'INTERNAL' });
-    const row = core.services.mainDb!
-      .prepare('select config_json, updated_at from plugin_instances where id = ?')
+    const row = core.services
+      .mainDb!.prepare('select config_json, updated_at from plugin_instances where id = ?')
       .get(instance.id) as { config_json: string; updated_at: number };
     expect(JSON.parse(row.config_json)).toEqual(instance.values);
 

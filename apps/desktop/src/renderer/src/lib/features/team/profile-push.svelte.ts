@@ -147,8 +147,9 @@ class ProfilePushState {
     if (this.#started) return;
     this.#started = true;
     if (ENDPOINT_KIND !== 'desktop') return; // web 无本机画像：入口不激活
-    connections.onSourcesChanged(() => {
-      for (const source of connections.sources()) {
+    const onSourcesChanged = (): void => {
+      const sources = connections.sources();
+      for (const source of sources) {
         const hash = serverHashOf(source);
         if (hash === null || this.#seenSources.has(hash)) continue;
         this.#seenSources.add(hash);
@@ -156,7 +157,10 @@ class ProfilePushState {
         // ≠ 服务器可达（服务器没启动时旧实现会照弹清单）。
         connections.onTeamOnline(hash, () => void this.#syncAfterConnect(source));
       }
-    });
+      // 来源停用 / 移除：已打开的画像清单立即收口，不让它留在屏幕上继续操作。
+      if (this.#source !== null && !sources.includes(this.#source)) this.close();
+    };
+    connections.onSourcesChanged(onSourcesChanged);
   }
 
   /** 手动入口（团队设置小节）：不限次。 */
@@ -301,6 +305,11 @@ class ProfilePushState {
   async confirm(): Promise<{ added: number; skipped: number } | null> {
     const source = this.#source;
     if (source === null) return null;
+    // 来源在清单打开期间被停用 / 移除：关闭弹层，不再发起任何上行。
+    if (!connections.sources().includes(source)) {
+      this.open = false;
+      return null;
+    }
     const hash = serverHashOf(source);
     const selected = this.items.filter((item) => item.checked);
     if (hash !== null) this.#recordDeclines(hash);

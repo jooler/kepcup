@@ -20,7 +20,7 @@ export type PluginForm = Record<string, McpbForm>;
 export function initialPluginForm(info: PluginInspectOutput): PluginForm {
   const form: PluginForm = {};
   for (const item of info.mcp) {
-    if (item.kind === 'mcpb') form[item.id] = initialForm(item.userConfigFields);
+    if (item.kind === 'mcpb' && !item.template) form[item.id] = initialForm(item.userConfigFields);
   }
   return form;
 }
@@ -32,7 +32,7 @@ export function missingPluginConfig(info: PluginInspectOutput, form: PluginForm)
   const updating = info.update !== null;
   const missing: string[] = [];
   for (const item of info.mcp) {
-    if (item.kind !== 'mcpb') continue;
+    if (item.kind !== 'mcpb' || item.template) continue;
     for (const title of missingRequired(item.userConfigFields, form[item.id] ?? {}, updating)) {
       missing.push(`「${item.displayName}」${title}`);
     }
@@ -48,7 +48,9 @@ export function buildPluginUserConfig(
   const result: Record<string, Record<string, McpbUserConfigValue>> = {};
   for (const item of info.mcp) {
     if (item.kind !== 'mcpb') continue;
-    result[item.id] = buildUserConfig(item.userConfigFields, form[item.id] ?? {});
+    result[item.id] = item.template
+      ? {}
+      : buildUserConfig(item.userConfigFields, form[item.id] ?? {});
   }
   return result;
 }
@@ -58,7 +60,7 @@ export function clearPluginSensitive(info: PluginInspectOutput, form: PluginForm
   const next: PluginForm = {};
   for (const item of info.mcp) {
     if (item.kind !== 'mcpb') continue;
-    next[item.id] = clearSensitive(item.userConfigFields, form[item.id] ?? {});
+    next[item.id] = item.template ? {} : clearSensitive(item.userConfigFields, form[item.id] ?? {});
   }
   return next;
 }

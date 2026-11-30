@@ -8,7 +8,6 @@ import type {
   PluginConsentSkill,
   PluginField,
   PluginInstanceKind,
-  PluginMcpContribution,
   PluginManifest,
 } from '@kepcup/shared';
 import {
@@ -319,22 +318,39 @@ function imInstanceFields(manifest: PluginManifest): PluginField[] {
  */
 function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
   if (manifest.instances?.includes('mcp') !== true) return [];
-  const contribution = manifest.contributions.mcp.find(
-    (entry): entry is Extract<PluginMcpContribution, { kind: 'http' }> => entry.kind === 'http',
-  );
+  const contribution = manifest.contributions.mcp[0];
   const fields: PluginField[] = [
     {
       key: 'label',
       type: 'string',
       title: '备注名',
-      description: '选填，默认使用插件名',
+      description: '选填，默认使用插件名；多个账号时建议填写便于区分',
       required: false,
       sensitive: false,
       masked: false,
       multiple: false,
     },
   ];
-  if (contribution === undefined || contribution.url === '') {
+  if (contribution === undefined) {
+    fields.push({
+      key: 'url',
+      type: 'string',
+      title: 'MCP 服务地址',
+      description: 'https:// 开头的公网 MCP 端点地址',
+      required: true,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+    });
+    return fields;
+  }
+  if (contribution.kind === 'mcpb') {
+    // Template mode: the bundled local server's per-account form is the manifest's
+    // instanceFields (the host reads the same keys when rendering the launch env).
+    fields.push(...(contribution.instanceFields ?? []));
+    return fields;
+  }
+  if (contribution.url === '') {
     fields.push({
       key: 'url',
       type: 'string',
@@ -342,12 +358,12 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
       description: 'https:// 开头的公网 MCP 端点地址',
       required: true,
       // A URL can itself be the credential (vendor plugins set `urlSensitive`).
-      sensitive: contribution?.urlSensitive === true,
+      sensitive: contribution.urlSensitive === true,
       masked: false,
       multiple: false,
     });
   }
-  for (const header of contribution?.headers ?? []) {
+  for (const header of contribution.headers ?? []) {
     fields.push({
       key: mcpHeaderFieldKey(header),
       type: 'string',
@@ -363,7 +379,7 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
       multiple: false,
     });
   }
-  fields.push(...(contribution?.instanceFields ?? []));
+  fields.push(...(contribution.instanceFields ?? []));
   return fields;
 }
 

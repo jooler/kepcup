@@ -496,6 +496,39 @@ describe('turn version of <platform_rules>', () => {
     expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('先回应再行动');
   });
 
+  it('拟人交流：及时回应、不把用户晾着；意图不明确时先问清楚再动手', () => {
+    const turn = buildSystemPrompt({ ...base, loop: 'turn' });
+    expect(turn).toContain('像真人同事一样交流');
+    expect(turn).toContain('不要用客服腔');
+    expect(turn).toContain('不用先客套「收到」');
+    expect(turn).toContain('让用户知道你在处理、不用干等');
+    expect(turn).toContain('用最少的 token 说完整');
+    expect(turn).toContain('不要为了显得自然而堆口语、比喻、排比');
+    expect(turn).toContain('用户意图不明确时');
+    expect(turn).toContain('先问清楚再动手');
+    expect(turn).toContain('一次只问最关键的 1~2 个问题');
+    expect(turn).toContain('简单直接、意图清楚的请求别反问');
+
+    const task = buildSystemPrompt({ ...base, loop: 'task' });
+    expect(task).toContain('像真人同事一样交流');
+    expect(task).toContain('用最少的 token 说完整');
+    expect(task).toContain('用 ask_user 把最关键的 1~2 个问题问清楚');
+    // 对话轮的直接追问条款不进任务版。
+    expect(task).not.toContain('用户意图不明确时');
+  });
+
+  it('大段内容分流：超长汇报用 present 的 report 类型，结构按工具描述给', () => {
+    const turn = buildSystemPrompt({ ...base, loop: 'turn' });
+    expect(turn).toContain('超过约 200 字的汇报、说明、清单或长结论用 present 的 report 类型');
+    expect(turn).toContain('不要把长文塞进消息');
+    expect(turn).toContain('各 kind 的 data 结构按 present 工具描述给，不要凭记忆编字段');
+    expect(turn).toContain('卡片发出后不要再用文字复述卡里的数据');
+
+    const task = buildSystemPrompt({ ...base, loop: 'task' });
+    expect(task).toContain('结果文字超过约 200 字就先用 present 的 report 类型');
+    expect(task).toContain('各 kind 的 data 结构按 present 工具描述给，不要凭记忆编字段');
+  });
+
   it('turn: 媒体生成路由——真实媒体文件派任务经工具产出，不推第三方工具', () => {
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
     expect(turn).toContain('generate_image / generate_speech / generate_video');

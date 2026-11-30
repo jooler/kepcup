@@ -12,6 +12,8 @@
 
 > **修订记录（2026-11-04，v2.3，用户实测修正）**：**执行完全隔离**——① §3.7 执行归属映射改向：委派执行中需要用户操作的产物（审批卡 / 中途权限弹窗 / `ask_user` 提问卡）落**发起方 A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作），不再落执行方 B 的私聊；② **B 派出的任务整体搬进交换会话**（`TaskHost.#scope` 不再改向）：任务行、任务卡、`task_event` 私有往返、任务工作区全部留在交换会话，A、B 的用户对话除药丸外零执行产物；委派跟随与取消（`#tasksOfB` 等）按 `exchange_conversation_id` 检索；③ taint 继承目标改为 (B, 交换会话)；④ 交换会话**不进左栏**：渲染端事件路径（`conversation.updated` → 侧栏 upsert）过滤 `bot_direct`（core 侧列表本就排除，此前事件路径会把交换会话条目漏进左栏，刷新即消失）；⑤ **交换会话消息面样式**：A 居右用户样式气泡（发起方相当于对话里的用户）、B 居左 Bot 气泡、双侧 Bot 头像（连排只首条带）、顶部标题药丸形（双 Bot 头像 + 名称 + 状态）+ 左侧圆形返回按钮、hover 操作隐藏「引用」（无输入组件可接收）；⑥委派结算与 follow-up 派发补观测日志（`delegation settled` / `delegation follow-up dispatched`），事件拒投（只读 / Bot 非活跃 / 非成员）从静默 return 改为 warn——结算了但 A 没上报的断链可从日志直接定位。
 
+> **修订记录（2026-11-30，用户决定）**：**管家可接受委派**——`delegate_to_bot` 的 `to_bot_id` 为 butler 不再拒绝（原「禁止委派给管家」的拒收门移除，§3.3 相应修订）；防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（`BUTLER_BASE_RULES` 增补：本轮给出完整结果、要动手派任务跟进、不在交换会话里出路由卡 / 提议卡）。
+
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
 相关：D4（Bot 间 `@` 触发 / 协作回合，[02-execution.md](02-execution.md)）、D48/D54（消息可见性）、D58（对话内设置 / 审批卡范式，[18-inline-setup.md](18-inline-setup.md)）、D59/D60（访谈与群创建，[19-work-path-and-group-setup.md](19-work-path-and-group-setup.md)）、D66（同 Bot `delegate_task`，[23-mcp-and-subagent.md](23-mcp-and-subagent.md)）、D67（durable journal，[24-durable-execution.md](24-durable-execution.md)）、[01-conversation.md](01-conversation.md)、[03-bot.md](03-bot.md)。
@@ -19,7 +21,7 @@
 ## 决策
 
 - **D70 Butler（管家）**：每个用户空间有且仅有一个 `bots.system_role='butler'` 的管家 Bot——**唯一、侧栏置顶、不可删除**。入职路径：onboarding / 访谈 → `propose_bots` 审批卡（建议 3–5 个领域 Bot）→ 用户确认 → 宿主**确定性** `bots.create` 批量落盘（不经模型再编造）。管家专属工具：`propose_bot`、`propose_project`、`propose_bots`、`suggest_route`；只读 `list_bots` 与 `delegate_to_bot` 管家与普通 Bot 共用。路由策略：未知意图 → 管家；单领域 → 直聊对应 Bot；多角色协作 → 建项目组（`propose_project`，管家自己不加入）；「结果留在本对话」→ 走 D71 委派。早期产品：先出路由卡；用户说「你安排」再委派执行。
-- **D71 A→B 跨 Bot 委派**（v2，2026-11-03）：主 Bot A 调用 `delegate_to_bot`（可 `cancel_delegation`）把任务交给联系人 B（**异步**：工具立即返回，A 本轮照常收尾，B 的结果稍后以 follow-up 唤醒 A）。落 `delegations` 表，状态机对齐常见 A2A 语义（`submitted` / `working` / `completed` / `failed` / `cancelled`）。**A、B 在专属的直连交换会话里沟通**：每次委托新建一个 `bot_direct` 类型会话（单轮，不复用），A 的任务文本以 A 的 bot 消息（带 `origin=delegation`）落入，B 的回复留在其中；B 的委派 run 跑在这个会话里。**用户对话只出现药丸**：A 侧「已委托 B 处理，点击查看详情」发出药丸；B 侧「已开始处理 A 的委托，点击查看详情」接收药丸；点击打开交换会话的只读详情视图（消息 UI 与普通对话一致，无输入框）。执行期产物**完全隔离**（v2.3，§3.7）：B 的任务与执行往返留在交换会话，审批卡 / 提问卡落 **A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作）。B 的最终回复截断（约 2000 字符）后经 follow-up 交给 A 的模型，**A 向用户发出结果反馈消息**（不贴结果卡）；用户也可点药丸查看完整往来。防环：**首期一律单跳**（被委派 run 不能再委派）、禁止 A→B→A、禁止委派给管家。若 A 与 B **同在一个群**且场景适合群协作 → **降级为 D4 `@`**，不另开委派。`delegate_to_bot` 带 `intent`（`request` / `question` / `fyi`）：`request` / `question` 的委派在 B 为此派出任务时都跟随这些任务、结果取各任务结果拼接（状态 `awaiting_tasks`；v2.3a——「已派出」不算答复），没派任务时取 B 该轮回复，`fyi` 不回贴，见 §3.6。
+- **D71 A→B 跨 Bot 委派**（v2，2026-11-03）：主 Bot A 调用 `delegate_to_bot`（可 `cancel_delegation`）把任务交给联系人 B（**异步**：工具立即返回，A 本轮照常收尾，B 的结果稍后以 follow-up 唤醒 A）。落 `delegations` 表，状态机对齐常见 A2A 语义（`submitted` / `working` / `completed` / `failed` / `cancelled`）。**A、B 在专属的直连交换会话里沟通**：每次委托新建一个 `bot_direct` 类型会话（单轮，不复用），A 的任务文本以 A 的 bot 消息（带 `origin=delegation`）落入，B 的回复留在其中；B 的委派 run 跑在这个会话里。**用户对话只出现药丸**：A 侧「已委托 B 处理，点击查看详情」发出药丸；B 侧「已开始处理 A 的委托，点击查看详情」接收药丸；点击打开交换会话的只读详情视图（消息 UI 与普通对话一致，无输入框）。执行期产物**完全隔离**（v2.3，§3.7）：B 的任务与执行往返留在交换会话，审批卡 / 提问卡落 **A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作）。B 的最终回复截断（约 2000 字符）后经 follow-up 交给 A 的模型，**A 向用户发出结果反馈消息**（不贴结果卡）；用户也可点药丸查看完整往来。防环：**首期一律单跳**（被委派 run 不能再委派）、禁止 A→B→A；**管家可接受委派**（2026-11-30 修订，原「禁止委派给管家」移除）。若 A 与 B **同在一个群**且场景适合群协作 → **降级为 D4 `@`**，不另开委派。`delegate_to_bot` 带 `intent`（`request` / `question` / `fyi`）：`request` / `question` 的委派在 B 为此派出任务时都跟随这些任务、结果取各任务结果拼接（状态 `awaiting_tasks`；v2.3a——「已派出」不算答复），没派任务时取 B 该轮回复，`fyi` 不回贴，见 §3.6。
 
 ## 1 现状与边界（结论）
 
@@ -143,7 +145,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 - **首期一律单跳**：被委派的 B 不能再 `delegate_to_bot`。早先稿子里「管家发起的链可放宽到 2 层」暂不启用——B 委派 C 后 B 这一轮就结束，B 的终回复（「已委托给 C」）会被当作 A 的结果提前回贴，需要「等下游再结算」的链式结算语义，超出首期。`DELEGATION_MAX_DEPTH` 常量保留（值 1，`delegations.depth` 列保留），日后放宽再设计结算。
 - **禁止 A→B→A**：被委派 run 内 `to_bot_id` 若等于任何祖先委派的 `from_bot_id` 直接拒绝（单跳下已被「被委派 run 不能委派」覆盖，作为兜底保留）。
-- **禁止委派给管家**：管家是路由入口，委派链指向它没有产品含义且容易成环；`to_bot_id` 为 butler 时拒绝。另拒绝：`to_bot_id == from_bot_id`、B 非 active、B 私聊只读、B 正在 `setup_state='interviewing'`（访谈期间 B 的私聊投递被目录闸门扣下，委派会悬挂）。
+- **管家可接受委派（2026-11-30 修订）**：`to_bot_id` 为 butler 不再拒绝——原「禁止委派给管家」条目移除，防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（本轮给完整结果、不在交换会话里出路由卡 / 提议卡）。另拒绝：`to_bot_id == from_bot_id`、B 非 active、B 私聊只读、B 正在 `setup_state='interviewing'`（访谈期间 B 的私聊投递被目录闸门扣下，委派会悬挂）。
 - **单跳怎么落（run 粒度，且要覆盖 steer 场景）**：工具注册是 bot 粒度，不能为单跳把 B 的 `delegate_to_bot` 全局摘掉——否则 B 在自己其他对话里也永远无法委派，与 §2.3 矛盾。主机制是**执行时校验**：`delegate_to_bot.execute` 按 `identity.runId` 反查 `delegations.run_id`，命中活动委派（`working`）即拒绝。注册期摘除（`triggerReason='delegation'` 的 run 构建 toolset 时不注册）只是让模型少看到一个无用工具的优化，不能作为唯一保障：run 一旦启动，toolset 不再变化，而后续 steer 进来的批次不会改变 run 的 `triggerReason`。`triggerReason` 枚举增 `'delegation'`（runs 表 `trigger_reason` 无 CHECK 约束，纯 shared 枚举改动；同时扩 `TriggerBatch.reason` 联合类型）。
 - **项目组内发起**：当前上下文是项目组时——A、B 均为成员 → 工具返回指引，改走 `send_message` `@`（计入协作回合），不写 `delegations` 行；B 不是该项目组成员 → 同样拒绝并提示（首期委派只支持从 A 的私聊发起，避免 B 私聊内容回贴到项目组里其他成员可见；用户可先把 B 加入项目组再 `@`，或由管家建项目组）。
 
@@ -274,5 +276,5 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 1. 新装用户完成引导后通讯录有且仅有一个管家，置顶，删除入口不可用或明确拒绝；存量用户升级后同样有管家。
 2. 管家 `propose_bots` → 用户确认 → 3–5 个 Bot 落库；用户去掉某项则只建剩余项；未确认不落库（含无人值守模式）。
 3. A 委派 B：UI 留在 A；A、B 的用户对话各只有一枚药丸（点开是 `bot_direct` 交换会话详情，A 的任务消息 + B 的回复，无输入框）；B 私聊没有任何代发用户消息、A 私聊没有结果卡；A 收到 internal follow-up 并以自己的消息向用户转述结果。
-4. 免打扰时段委派排队（`submitted`），到点投递且结果对应委派任务；同一 B 的多个委派各在自己的交换会话里并行执行；被委派 run 的 `delegate_to_bot` 调用被拒绝（含 steer 进来的情形）；A→B→A、委派给管家被拒绝；同一项目组 A/B 走 `@` 不写委派行；B 执行期的任务与往返留在交换会话、审批卡 / 提问卡落在 A 的私聊（执行归属映射 v2.3）。
+4. 免打扰时段委派排队（`submitted`），到点投递且结果对应委派任务；同一 B 的多个委派各在自己的交换会话里并行执行；被委派 run 的 `delegate_to_bot` 调用被拒绝（含 steer 进来的情形）；A→B→A 被拒绝；同一项目组 A/B 走 `@` 不写委派行；B 执行期的任务与往返留在交换会话、审批卡 / 提问卡落在 A 的私聊（执行归属映射 v2.3）。
 5. `delegate_task`（D66）行为回归不变；项目组路由与协作回合回归不变。

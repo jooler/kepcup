@@ -21,6 +21,7 @@
   import { ChatSession } from '$lib/stores/chat-session.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { composerDrafts } from '$lib/features/chats/composer-drafts.svelte';
   import { taskDraftKey } from '$lib/features/chats/composer-inject';
   import { createFileDropZone } from '$lib/features/chats/file-drop.svelte';
@@ -39,6 +40,7 @@
   import {
     approvalConversationIdOf,
     buildTaskRunTimeline,
+    filterTaskRunEntries,
     formatElapsed,
     groupTaskRunEntries,
     latestPlan,
@@ -103,7 +105,13 @@
   const metaChips = $derived(task === null ? null : taskMetaChips(task, listSeparator()));
   const usageParts = $derived(taskRunUsageParts(usage));
   const entries = $derived(buildTaskRunTimeline(steps));
-  const renderEntries = $derived(groupTaskRunEntries(entries));
+  /**
+   * 执行过程的视图模式（设置 → 通用 → 任务视图模式）：默认只留第一条消息
+   * 的文字、工具调用与最终回复，啰嗦模式保留完整时间线。设置快照未到时按
+   * 默认模式渲染。
+   */
+  const viewMode = $derived(settingsStore.settings?.taskViewMode ?? 'default');
+  const renderEntries = $derived(groupTaskRunEntries(filterTaskRunEntries(entries, viewMode)));
   const plan = $derived(latestPlan(steps));
   // 结算视图若没落到缓存，时间线已有终态原文、会话也已出现唤醒回复时，
   // 用这份原文出报告卡并收起注入坞。
@@ -624,7 +632,11 @@
           的任务默认折叠，页面一打开先看到下方的执行报告。用户点标题栏可随时
           展开 / 收起。
         -->
-        <section data-testid="task-run-process" data-open={processOpen ? 'true' : 'false'}>
+        <section
+          data-testid="task-run-process"
+          data-open={processOpen ? 'true' : 'false'}
+          data-view-mode={viewMode}
+        >
           <button
             type="button"
             class="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -641,12 +653,12 @@
           </button>
           {#if processOpen}
             <div class="mt-1 flex flex-col gap-3" data-testid="task-run-process-body">
-              {#if entries.length === 0}
+              {#if renderEntries.length === 0}
                 <p
                   class="py-6 text-center text-sm text-muted-foreground"
                   data-testid="task-run-empty"
                 >
-                  {t('task.run.empty')}
+                  {entries.length === 0 ? t('task.run.empty') : t('task.run.emptyFiltered')}
                 </p>
               {/if}
               {#each renderEntries as entry (entry.id)}

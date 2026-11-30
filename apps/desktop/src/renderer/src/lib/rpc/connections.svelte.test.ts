@@ -267,6 +267,7 @@ describe('团队端口接入与断开', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -402,6 +403,7 @@ describe('真·在线边沿（onTeamOnline）', () => {
                 serverHash: 'h1',
                 url: 'https://team.example.com',
                 name: '',
+                enabled: true,
                 accounts: [
                   { memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true },
                 ],
@@ -418,6 +420,7 @@ describe('真·在线边沿（onTeamOnline）', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -572,6 +575,7 @@ describe('首连竞态：陈旧平台状态不销毁新交付的端口', () => {
                 serverHash: 'h1',
                 url: 'https://team.example.com',
                 name: '',
+                enabled: true,
                 accounts: [
                   { memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true },
                 ],
@@ -588,6 +592,7 @@ describe('首连竞态：陈旧平台状态不销毁新交付的端口', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -659,6 +664,7 @@ describe('message visibility account scopes', () => {
         serverHash: 'h1',
         url: 'https://team.example.com',
         name: '',
+        enabled: true,
         accounts: [{ memberId: 'mbr_a', username: 'a', displayName: '甲', remembered: true }],
         activeMemberId: 'mbr_a',
         status: 'connected',
@@ -739,6 +745,7 @@ describe('account switch refresh generations', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -751,6 +758,7 @@ describe('account switch refresh generations', () => {
       serverHash: 'h1',
       url: 'https://team.example.com',
       name: '',
+      enabled: true,
       accounts: [],
       activeMemberId,
       status: 'connected' as const,
@@ -842,6 +850,7 @@ describe('web 端点休眠（融合注册表不激活）', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -858,13 +867,16 @@ describe('web 端点休眠（融合注册表不激活）', () => {
       vi.unstubAllGlobals();
     }
   });
+});
 
+describe('桌面清单与启用开关', () => {
   it('桌面端点 start() 拉清单并对已登录的 idle 服务器请求一次连接', async () => {
     const list = vi.fn(async () => [
       {
         serverHash: 'h1',
         url: 'https://team.example.com',
         name: '',
+        enabled: true,
         accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
         activeMemberId: 'mbr_1',
         status: 'idle',
@@ -889,6 +901,7 @@ describe('web 端点休眠（融合注册表不激活）', () => {
             logout: async () => ({ ok: true as const }),
             switchAccount: async () => ({ ok: true as const }),
             rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
             onChanged: () => () => undefined,
           },
         },
@@ -902,6 +915,146 @@ describe('web 端点休眠（融合注册表不激活）', () => {
       // onChanged 再触发也不会重复 connect（本会话只请求一次）。
       await connections.refreshServers();
       expect(connect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('停用的服务器不进入来源清单也不请求连接；启用后才出现并按 idle 补连', async () => {
+    let enabled = false;
+    const list = vi.fn(async () => [
+      {
+        serverHash: 'h1',
+        url: 'https://team.example.com',
+        name: '',
+        enabled,
+        accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
+        activeMemberId: 'mbr_1',
+        status: 'idle' as const,
+      },
+    ]);
+    const connect = vi.fn(async () => ({ ok: true as const }));
+    const setEnabled = vi.fn(async (input: { serverHash: string; enabled: boolean }) => {
+      enabled = input.enabled;
+      return { ok: true as const };
+    });
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      kepcup: {
+        isWeb: false,
+        portNonce: 'n',
+        platform: {
+          teamServers: {
+            list,
+            connect,
+            probe: async () => ({ reachable: true, kind: 'team' as const }),
+            disconnect: async () => ({ ok: true as const }),
+            add: async () => ({ serverHash: 'x' }),
+            remove: async () => ({ ok: true as const }),
+            login: async () => ({ member: { id: 'm', displayName: '' } }),
+            logout: async () => ({ ok: true as const }),
+            switchAccount: async () => ({ ok: true as const }),
+            rename: async () => ({ ok: true as const }),
+            setEnabled,
+            onChanged: () => () => undefined,
+          },
+        },
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.enabled).toBe(false));
+      expect(connections.sources()).toEqual(['local']);
+      expect(connect).not.toHaveBeenCalled();
+
+      await connections.setEnabled('h1', true);
+      expect(setEnabled).toHaveBeenCalledWith({ serverHash: 'h1', enabled: true });
+      expect(connections.sources()).toContain('team:h1');
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledWith({ serverHash: 'h1' }));
+
+      const conn = connections.get('team:h1');
+      const first = createTeamServer({});
+      connections.attachTeamPort('h1', first.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('connected');
+      const seen: unknown[] = [];
+      conn.onEvent('message.created', (payload) => seen.push(payload));
+
+      await connections.setEnabled('h1', false);
+      expect(connections.sources()).toEqual(['local']);
+      // 停用保留连接实例（各 store / ChatSession 的订阅不重挂、不泄漏）。
+      expect(connections.get('team:h1')).toBe(conn);
+      expect(conn.status).toBe('offline');
+      // 停用后迟到的端口直接拒绝，不重建数据面。
+      const late = createTeamServer({});
+      connections.attachTeamPort('h1', late.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('offline');
+      await expect(conn.call('system.info')).rejects.toThrow('team source not connected');
+
+      // 重新启用仍复用同一实例；新端口绑定后原有订阅立即恢复收事件。
+      await connections.setEnabled('h1', true);
+      expect(connections.get('team:h1')).toBe(conn);
+      const second = createTeamServer({});
+      connections.attachTeamPort('h1', second.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('connected');
+      second.pushEvent('message.created', { id: 'after-reenable' });
+      await tick();
+      expect(seen).toEqual([{ id: 'after-reenable' }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('setEnabled 失败时回滚乐观更新与停用标记', async () => {
+    const list = vi.fn(async () => [
+      {
+        serverHash: 'h1',
+        url: 'https://team.example.com',
+        name: '',
+        enabled: true,
+        accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
+        activeMemberId: 'mbr_1',
+        status: 'idle' as const,
+      },
+    ]);
+    const connect = vi.fn(async () => ({ ok: true as const }));
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      kepcup: {
+        isWeb: false,
+        portNonce: 'n',
+        platform: {
+          teamServers: {
+            list,
+            connect,
+            probe: async () => ({ reachable: true, kind: 'team' as const }),
+            disconnect: async () => ({ ok: true as const }),
+            add: async () => ({ serverHash: 'x' }),
+            remove: async () => ({ ok: true as const }),
+            login: async () => ({ member: { id: 'm', displayName: '' } }),
+            logout: async () => ({ ok: true as const }),
+            switchAccount: async () => ({ ok: true as const }),
+            rename: async () => ({ ok: true as const }),
+            setEnabled: async () => {
+              throw new Error('disk full');
+            },
+            onChanged: () => () => undefined,
+          },
+        },
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.enabled).toBe(true));
+      connect.mockClear();
+      await expect(connections.setEnabled('h1', false)).rejects.toThrow('disk full');
+      expect(connections.serverOf('h1')?.enabled).toBe(true);
+      expect(connections.sources()).toContain('team:h1');
+      // 乐观拆除的端口不会由主进程补发：失败回滚后显式重连恢复数据面。
+      expect(connect).toHaveBeenCalledWith({ serverHash: 'h1' });
     } finally {
       vi.unstubAllGlobals();
     }

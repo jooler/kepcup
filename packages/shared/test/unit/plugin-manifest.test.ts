@@ -485,7 +485,16 @@ describe('declarative fields & instances (D105)', () => {
       ).toBe(false);
     }
     // 保留名拒绝（NODE_OPTIONS / BASH_ENV / LD_* 等——插件值不得抢占宿主 / 解释器变量）。
-    for (const reserved of ['PATH', 'HOME', 'NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'GIT_DIR', 'NPM_CONFIG_CACHE', 'AWS_SECRET_ACCESS_KEY']) {
+    for (const reserved of [
+      'PATH',
+      'HOME',
+      'NODE_OPTIONS',
+      'LD_PRELOAD',
+      'DYLD_INSERT_LIBRARIES',
+      'GIT_DIR',
+      'NPM_CONFIG_CACHE',
+      'AWS_SECRET_ACCESS_KEY',
+    ]) {
       expect(
         pluginManifestSchema.safeParse({
           ...minimalManifest,
@@ -504,7 +513,9 @@ describe('declarative fields & instances (D105)', () => {
     expect(
       pluginManifestSchema.safeParse({
         ...minimalManifest,
-        config: { fields: [{ key: 'a', type: 'string', title: 'A', masked: true, multiple: true }] },
+        config: {
+          fields: [{ key: 'a', type: 'string', title: 'A', masked: true, multiple: true }],
+        },
       }).success,
     ).toBe(false);
   });
@@ -668,7 +679,7 @@ describe('mcp http template (P4-M2)', () => {
     expect(entry.headers).toBeUndefined();
   });
 
-  it('pairing: mcpb × instances(mcp) rejected; >1 http template rejected; empty url without instances rejected', () => {
+  it('pairing: mcpb template requires instanceFields; >1 mcp template rejected; empty url without instances rejected', () => {
     expect(
       pluginManifestSchema.safeParse({
         ...base,
@@ -679,6 +690,31 @@ describe('mcp http template (P4-M2)', () => {
         },
       }).success,
     ).toBe(false);
+    expect(
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'mcpb',
+              id: 'bundled',
+              file: 'mcp/x.mcpb',
+              instanceFields: [
+                {
+                  key: 'token',
+                  type: 'string',
+                  title: 'Token',
+                  required: true,
+                  sensitive: true,
+                },
+              ],
+            },
+          ],
+        },
+      }).success,
+    ).toBe(true);
     expect(
       pluginManifestSchema.safeParse({
         ...base,

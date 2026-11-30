@@ -96,6 +96,8 @@ const api = {
           url: string;
           /** 用户在本机起的显示名（'' = 未设，UI 回退显示 url）。 */
           name: string;
+          /** 是否启用（本机配置）；停用后该来源在左栏 / 团队面整体休眠。 */
+          enabled: boolean;
           accounts: Array<{
             memberId: string;
             username: string;
@@ -103,7 +105,13 @@ const api = {
             remembered: boolean;
           }>;
           activeMemberId: string | null;
-          status: 'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error';
+          status:
+            | 'idle'
+            | 'connecting'
+            | 'connected'
+            | 'unauthenticated'
+            | 'error'
+            | 'unreachable';
         }>
       > => ipcRenderer.invoke('platform:teamServers:list'),
       add: (input: { url: string }): Promise<{ serverHash: string }> =>
@@ -124,6 +132,9 @@ const api = {
       /** 本机重命名（name trim 落盘，空 = 清除回退显示 url）；只存本机。 */
       rename: (input: { serverHash: string; name: string }): Promise<{ ok: true }> =>
         ipcRenderer.invoke('platform:teamServers:rename', input),
+      /** 启用 / 停用（停用断连并隐藏来源；启用立即建连）。 */
+      setEnabled: (input: { serverHash: string; enabled: boolean }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:teamServers:setEnabled', input),
       connect: (input: { serverHash: string }): Promise<{ ok: true }> =>
         ipcRenderer.invoke('platform:teamServers:connect', input),
       disconnect: (input: { serverHash: string }): Promise<{ ok: true }> =>

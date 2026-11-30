@@ -1136,6 +1136,44 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.task-view-mode',
+    group: 'general',
+    title: '任务视图模式',
+    summary:
+      '任务详情页执行过程的展示方式：默认只显示第一条消息的文字、工具调用与最终回复；啰嗦模式保留全部文字与思考',
+    enables: ['简化任务执行过程', '快速阅读任务结果'],
+    keywords: [
+      '任务',
+      '视图',
+      '模式',
+      '执行过程',
+      '啰嗦',
+      '详细',
+      '简洁',
+      '默认',
+      'task view',
+      'verbose',
+    ],
+    scope: 'global',
+    fields: [
+      field('mode', '展示方式', 'select', {
+        path: 'taskViewMode',
+        options: 'static',
+        presentation: 'pill',
+        staticOptions: [
+          { value: 'default', label: '默认' },
+          { value: 'verbose', label: '啰嗦模式' },
+        ],
+        hint: '默认：只显示第一条消息的文字、工具调用与最终回复；啰嗦模式：保留全部文字与思考。',
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-task-view-mode' },
+    store: { kind: 'settings', paths: ['taskViewMode'], generic: true },
+  }),
+
+  item({
     id: 'general.chat-display',
     group: 'general',
     title: '对话信息展示',

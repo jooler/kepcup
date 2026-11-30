@@ -265,9 +265,6 @@ export class DelegationHost implements DelegationToolFacade {
     if (target === null || target.status !== 'active') {
       return { ok: false, message: `Bot ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
     }
-    if (target.systemRole === 'butler') {
-      return { ok: false, message: '不能委派给管家：管家负责分诊和路由，不接受转交的任务' };
-    }
     if (target.setupState === 'interviewing') {
       return { ok: false, message: `${target.name} 还在初始化访谈中，暂时不能接收任务` };
     }

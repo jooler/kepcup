@@ -1,0 +1,6 @@
+.wheelhouse-cache/
+.build-aliyun/
+.gitignore
+mcp/.venv/
+mcp/__pycache__/
+mcp/server/__pycache__/

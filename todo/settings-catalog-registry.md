@@ -223,6 +223,8 @@ export const settingFieldSpecSchema = z.object({
   hint: z.string().optional(),
   /** store.kind = 'settings' 时，这个字段在 settings 上的点路径；缺省 = name。 */
   path: z.string().min(1).optional(),
+  /** 静态下拉的呈现方式：缺省下拉菜单；pill = 药丸形分段切换（仅 select + static）。 */
+  presentation: z.enum(['select', 'pill']).optional(),
 });
 ```
 
@@ -598,7 +600,7 @@ export interface SettingCardProps {
 | `toggle` | Checkbox | `values[field.name] = boolean` |
 | `text` | input | 单行文本 |
 | `number` | input[type=number] | 有限数 |
-| `select` + `options: 'static'` | select | 用 `staticOptions` |
+| `select` + `options: 'static'` | select / 药丸分段 | 用 `staticOptions`；字段标 `presentation: 'pill'` 时渲染成药丸形切换 |
 | `select` + `options: 'agents'` | select | 用 `agentsStore` |
 | `select` + `options: 'providers'` | select | 用 `settingsStore.providers` |
 | `model` | `ModelSelectField` | 用 `settingsStore.availableModelOptions` |

@@ -4,6 +4,7 @@ import type { Message, RunStep } from '@kepcup/shared';
 import {
   approvalConversationIdOf,
   buildTaskRunTimeline,
+  filterTaskRunEntries,
   formatCompactTokens,
   formatElapsed,
   formatToolArgs,
@@ -307,7 +308,7 @@ describe('buildTaskRunTimeline', () => {
   it('详情页按分组渲染工具卡并展示思考（源码契约锁接线）', () => {
     const source = readFileSync(new URL('./TaskRunView.svelte', import.meta.url), 'utf8');
     expect(source).toContain("import TaskRunToolGroup from './TaskRunToolGroup.svelte';");
-    expect(source).toContain('const renderEntries = $derived(groupTaskRunEntries(entries));');
+    expect(source).toContain('groupTaskRunEntries(filterTaskRunEntries(entries, viewMode))');
     expect(source).toContain('data-testid="task-run-thinking"');
     expect(source).toContain('<TaskRunToolGroup tools={entry.tools} {active} {taskId} />');
   });
@@ -324,6 +325,194 @@ describe('buildTaskRunTimeline', () => {
     expect(card).toContain('await tasks.cancel(taskId);');
     const group = readFileSync(new URL('./TaskRunToolGroup.svelte', import.meta.url), 'utf8');
     expect(group).toContain('<TaskRunToolCard entry={tool} {active} {taskId} />');
+  });
+});
+
+describe('filterTaskRunEntries（任务视图模式）', () => {
+  function timeline(): ReturnType<typeof buildTaskRunTimeline> {
+    return buildTaskRunTimeline([
+      step(0, 'assistant', {
+        text: '我先看一下目录。',
+        thinking: '先确认结构',
+        stopReason: 'toolUse',
+      }),
+      step(1, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+      step(2, 'assistant', {
+        text: '目录不大，读文件。',
+        thinking: '读关键文件',
+        stopReason: 'toolUse',
+      }),
+      step(3, 'tool_call', { toolCallId: 'c2', toolName: 'read', args: { path: 'a.ts' } }),
+      step(4, 'assistant', { text: '完成了。', thinking: '可以总结', stopReason: 'stop' }),
+    ]);
+  }
+
+  it('verbose keeps every assistant text and thinking', () => {
+    expect(filterTaskRunEntries(timeline(), 'verbose')).toEqual(timeline());
+  });
+
+  it('default keeps the opening text, all tool calls and the final reply', () => {
+    const filtered = filterTaskRunEntries(timeline(), 'default');
+    expect(filtered.map((entry) => entry.kind)).toEqual(['assistant', 'tool', 'tool', 'assistant']);
+    expect(filtered[0]).toMatchObject({
+      kind: 'assistant',
+      text: '我先看一下目录。',
+      thinking: '',
+    });
+    expect(filtered[3]).toMatchObject({ kind: 'assistant', text: '完成了。', thinking: '' });
+    // 中间轮次的文字与思考都被隐藏；跨过它，连续工具调用合并成一组。
+    const grouped = groupTaskRunEntries(filtered);
+    expect(grouped.map((entry) => entry.kind)).toEqual(['assistant', 'toolGroup', 'assistant']);
+    const tools = grouped[1]!;
+    if (tools.kind === 'toolGroup') expect(tools.tools).toHaveLength(2);
+  });
+
+  it('default hides text after tools that is not the final reply', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(1, 'assistant', { text: '继续。', stopReason: 'toolUse' }),
+        step(2, 'tool_call', { toolCallId: 'c2', toolName: 'bash', args: { command: 'pwd' } }),
+        step(3, 'assistant', { text: '完成了。', stopReason: 'stop' }),
+      ]),
+      'default',
+    );
+    expect(filtered.map((entry) => (entry.kind === 'assistant' ? entry.text : entry.kind))).toEqual(
+      ['tool', 'tool', '完成了。'],
+    );
+  });
+
+  it('default keeps assistant errors even when their text is hidden', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '开始。' }),
+        step(1, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(2, 'assistant', { text: '中间说明。', errorMessage: '读取结果失败' }),
+        step(3, 'tool_call', { toolCallId: 'c2', toolName: 'bash', args: { command: 'pwd' } }),
+        step(4, 'assistant', { text: '完成了。' }),
+      ]),
+      'default',
+    );
+    expect(filtered).toHaveLength(5);
+    expect(filtered[2]).toMatchObject({
+      kind: 'assistant',
+      text: '',
+      thinking: '',
+      error: '读取结果失败',
+    });
+  });
+
+  it('default drops thinking-only turns', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '', thinking: '只有思考', stopReason: 'toolUse' }),
+        step(1, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(2, 'assistant', { text: '完成了。', stopReason: 'stop' }),
+      ]),
+      'default',
+    );
+    expect(filtered.map((entry) => entry.kind)).toEqual(['tool', 'assistant']);
+    expect(filtered[1]).toMatchObject({ kind: 'assistant', text: '完成了。', thinking: '' });
+  });
+
+  it('default without tools keeps the first and last text only', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '第一段' }),
+        step(1, 'assistant', { text: '中间段' }),
+        step(2, 'assistant', { text: '最后一段' }),
+      ]),
+      'default',
+    );
+    expect(filtered.map((entry) => (entry.kind === 'assistant' ? entry.text : ''))).toEqual([
+      '第一段',
+      '最后一段',
+    ]);
+  });
+
+  it('default ignores orphan tool results at both boundaries', () => {
+    const before = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'tool_result', {
+          toolCallId: 'orphan-before',
+          toolName: 'bash',
+          ok: true,
+          content: 'late',
+        }),
+        step(1, 'assistant', { text: '开始。' }),
+        step(2, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(3, 'assistant', { text: '完成了。', stopReason: 'stop' }),
+      ]),
+      'default',
+    );
+    expect(before.filter((entry) => entry.kind === 'assistant').map((entry) => entry.text)).toEqual(
+      ['开始。', '完成了。'],
+    );
+
+    const after = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '开始。' }),
+        step(1, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(2, 'assistant', { text: '完成了。', stopReason: 'stop' }),
+        step(3, 'tool_result', {
+          toolCallId: 'orphan-after',
+          toolName: 'bash',
+          ok: true,
+          content: 'late',
+        }),
+      ]),
+      'default',
+    );
+    expect(after.filter((entry) => entry.kind === 'assistant').map((entry) => entry.text)).toEqual([
+      '开始。',
+      '完成了。',
+    ]);
+  });
+
+  it('default does not treat a toolUse message as the final reply', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '开始。' }),
+        step(1, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(2, 'assistant', { text: '继续读文件。', stopReason: 'toolUse' }),
+      ]),
+      'default',
+    );
+    expect(filtered.map((entry) => entry.kind)).toEqual(['assistant', 'tool']);
+    expect(filtered[0]).toMatchObject({ kind: 'assistant', text: '开始。' });
+  });
+
+  it('default keeps steer / progress / system entries between tools', () => {
+    const filtered = filterTaskRunEntries(
+      buildTaskRunTimeline([
+        step(0, 'assistant', { text: '开始。' }),
+        step(1, 'steer', { text: '先看 README' }),
+        step(2, 'progress', { text: '上下文已压缩' }),
+        step(3, 'system', { text: '任务已恢复' }),
+        step(4, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
+        step(5, 'assistant', { text: '完成了。', stopReason: 'stop' }),
+      ]),
+      'default',
+    );
+    expect(filtered.map((entry) => entry.kind)).toEqual([
+      'assistant',
+      'steer',
+      'progress',
+      'system',
+      'tool',
+      'assistant',
+    ]);
+  });
+
+  it('default returns an empty timeline when only hidden thinking remains', () => {
+    expect(
+      filterTaskRunEntries(
+        buildTaskRunTimeline([
+          step(0, 'assistant', { text: '', thinking: '只有思考', stopReason: 'stop' }),
+        ]),
+        'default',
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -489,6 +678,7 @@ describe('toolRowDisplay', () => {
     title: extra.title ?? null,
     args,
     result: extra.result ?? null,
+    fromCall: true,
   });
 
   it('maps built-in tools to a verb + target', () => {

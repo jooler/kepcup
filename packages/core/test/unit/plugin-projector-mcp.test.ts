@@ -238,6 +238,47 @@ describe('mcpTierFor / mcpDescriptionFor', () => {
 });
 
 describe('McpProjector.inspect', () => {
+  it('mcpb instance template: consent item is marked template and project registers no server', async () => {
+    const rig = await makeRig();
+    const dir = await tmp('mcp-projector-template-');
+    const built = await buildPluginDir({
+      dir,
+      mcpb: [{ id: 'dbtools' }],
+      manifest: {
+        instances: ['mcp'],
+        contributions: {
+          mcp: [
+            {
+              kind: 'mcpb',
+              id: 'dbtools',
+              file: 'mcp/dbtools.mcpb',
+              instanceFields: [
+                {
+                  key: 'api_key',
+                  type: 'string',
+                  title: 'API Key',
+                  required: true,
+                  sensitive: true,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const manifest = pluginManifestSchema.parse(built.manifest);
+    const ctx = ctxOf(rig, identity(), dir, manifest);
+    const result = await rig.projector.inspect(ctx);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ kind: 'mcpb', template: true });
+    expect(result.conflicts).toEqual([]);
+    expect(result.blockers).toEqual([]);
+
+    await rig.projector.project(ctx);
+    expect(rig.servers).toEqual([]);
+    expect(rig.ledger.list('mcp')).toEqual([]);
+  });
+
   it('mcpb 条目齐全；运行时缺失 / 不兼容进 blockers', async () => {
     const rig = await makeRig({ resolveRuntime: () => null });
     const { dir, manifestFile } = await contentDir([{ id: 'dbtools' }]);
@@ -450,15 +491,18 @@ describe('McpProjector auto-enable on install', () => {
     expect(rig.autoEnabled).toHaveLength(1);
     const serverId = rig.servers[0]!.id;
 
-    const v2 = await contentDir(
-      [{ id: 'dbtools', manifest: { ...mcpbManifest, name: 'echo-bundle', version: '2.0.0' } }],
-    );
+    const v2 = await contentDir([
+      { id: 'dbtools', manifest: { ...mcpbManifest, name: 'echo-bundle', version: '2.0.0' } },
+    ]);
     const newCtx = ctxOf(rig, { ...identity(), version: '2.0.0' }, v2.dir, v2.manifestFile, {
       ...emptyOwned(),
       mcp: new Set([serverId]),
     });
     newCtx.userConfig = { dbtools: { api_key: 'sk-b' } };
-    await rig.projector.update({ ...oldCtx, owned: { ...emptyOwned(), mcp: new Set([serverId]) } }, newCtx);
+    await rig.projector.update(
+      { ...oldCtx, owned: { ...emptyOwned(), mcp: new Set([serverId]) } },
+      newCtx,
+    );
     expect(rig.autoEnabled).toHaveLength(1); // update 不触发
 
     await rig.projector.unproject(identity(), [serverId], rig.ledger);
@@ -491,7 +535,9 @@ describe('McpProjector auto-enable on install', () => {
       [],
       [{ id: 'docs', url: 'https://mcp.example.com/mcp' }],
     );
-    await expect(throwing.project(ctxOf(rig, identity(), dir, manifestFile))).resolves.toBeUndefined();
+    await expect(
+      throwing.project(ctxOf(rig, identity(), dir, manifestFile)),
+    ).resolves.toBeUndefined();
     expect(rig.servers).toHaveLength(1);
   });
 });

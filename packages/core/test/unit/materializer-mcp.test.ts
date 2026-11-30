@@ -59,6 +59,7 @@ function makeDeps() {
   const secretStore = new Map<string, string>();
   const closed: string[] = [];
   const autoEnabled: { serverId: string; trigger: string }[] = [];
+  const released: string[] = [];
   const deps = {
     settings: {
       get: (): Settings => ({ mcpServers: servers }) as unknown as Settings,
@@ -73,6 +74,52 @@ function makeDeps() {
       removeValue: (name: string) => void secretStore.delete(name),
     },
     mcp: { closeServer: async (serverId: string) => void closed.push(serverId) },
+    mcpb: {
+      inspect: async () => ({
+        name: 'bundle',
+        version: '1.0.0',
+        sha256: 'a'.repeat(64),
+        displayName: '测试包',
+        dir: '/tmp/bundle',
+        command: '/resolved/uv',
+        args: ['run', '--find-links', '/tmp/bundle/wheels', '/tmp/bundle/server/main.py'],
+        env: {},
+        fields: [],
+        manifest: {},
+        userConfigFields: [
+          { key: 'token', type: 'string', title: 'Token', required: true, sensitive: true },
+          {
+            key: 'site',
+            type: 'string',
+            title: '站点',
+            required: false,
+            sensitive: false,
+            default: 'CN',
+          },
+        ],
+        launchCommand: '',
+        serverType: 'node',
+        runtime: null,
+        unpackedSize: 1,
+        compatible: true,
+        installDir: '/tmp/bundle',
+      }),
+      prepareInstanceLaunch: async () => ({
+        name: 'bundle',
+        version: '1.0.0',
+        sha256: 'a'.repeat(64),
+        displayName: '测试包',
+        dir: '/tmp/bundle',
+        command: '/resolved/uv',
+        args: ['run', '--find-links', '/tmp/bundle/wheels', '/tmp/bundle/server/main.py'],
+        env: { TOKEN: 'secret:env:token', SITE: 'CN' },
+        fields: [],
+        manifest: {},
+      }),
+      afterServerRemoved: async (_previous: readonly McpServer[], serverId: string) => {
+        released.push(serverId);
+      },
+    },
     disconnector: { removeCustomServer: async () => undefined },
     revokeMcpServerChanges: () => undefined,
     autoEnable: async (serverId: string, trigger: string) =>
@@ -80,13 +127,14 @@ function makeDeps() {
     tierOf: () => 'developer' as const,
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
   };
-  return { deps, servers: () => servers, secretStore, closed, autoEnabled };
+  return { deps, servers: () => servers, secretStore, closed, autoEnabled, released };
 }
 
 function ctxOf(
   manifest: PluginManifest,
   instanceId: string,
   values: Record<string, PluginFieldValue>,
+  pluginDir = '/tmp/plugin',
 ) {
   return {
     pluginId: PLUGIN_ID,
@@ -95,6 +143,7 @@ function ctxOf(
     title: instanceId,
     manifest,
     values,
+    pluginDir,
     readStoredSecret: () => null,
   };
 }
@@ -190,7 +239,9 @@ describe('mcp materializer auto-enable (config-complete → approve all)', () =>
     const materializer = createMcpMaterializer(deps);
     const manifest = manifestOf(VENDOR_TEMPLATE);
     await materializer.create(ctxOf(manifest, 'pli_auto1', { token: 'Bearer abc' }));
-    expect(autoEnabled).toEqual([{ serverId: serverIdOf('pli_auto1'), trigger: 'instance-create' }]);
+    expect(autoEnabled).toEqual([
+      { serverId: serverIdOf('pli_auto1'), trigger: 'instance-create' },
+    ]);
 
     await expect(
       materializer.create(ctxOf(manifest, 'pli_auto1', { token: 'Bearer abc' })),
@@ -305,8 +356,12 @@ describe('mcp materializer header scheme (bearer)', () => {
   it('模版未声明方案时行为不变（整值写入）', async () => {
     const { deps, secretStore } = makeDeps();
     const materializer = createMcpMaterializer(deps);
-    await materializer.create(ctxOf(manifestOf(VENDOR_TEMPLATE), 'pli_plain', { token: 'Bearer abc' }));
-    expect(secretStore.get(`mcp:${serverIdOf('pli_plain')}:header:Authorization`)).toBe('Bearer abc');
+    await materializer.create(
+      ctxOf(manifestOf(VENDOR_TEMPLATE), 'pli_plain', { token: 'Bearer abc' }),
+    );
+    expect(secretStore.get(`mcp:${serverIdOf('pli_plain')}:header:Authorization`)).toBe(
+      'Bearer abc',
+    );
   });
 
   it('update：沿用已存 secret（旧记录带前缀）时顺带归一成裸 token', async () => {
@@ -329,5 +384,69 @@ describe('mcp materializer header scheme (bearer)', () => {
       ),
     );
     expect(secretStore.get(secretName)).toBe('tok_abc123');
+  });
+});
+
+describe('mcp materializer: bundled MCPB template (one account per instance)', () => {
+  const BUNDLED_TEMPLATE = {
+    kind: 'mcpb' as const,
+    id: 'aliyun',
+    name: '阿里云 OpenAPI',
+    file: 'mcp/aliyun.mcpb',
+    instanceFields: [
+      { key: 'note', type: 'string' as const, title: '备注', required: false },
+      { key: 'token', type: 'string' as const, title: 'Token', required: true, sensitive: true },
+      { key: 'site', type: 'string' as const, title: '站点', required: false },
+    ],
+  };
+
+  it('create lands a stdio server with the bundle source and mirrored env secrets', async () => {
+    const { deps, servers, secretStore, autoEnabled } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const manifest = manifestOf(BUNDLED_TEMPLATE);
+    const instanceId = 'pli_aliyun1';
+    const serverId = serverIdOf(instanceId);
+
+    const result = await materializer.create(
+      ctxOf(manifest, instanceId, { token: 'ak-secret', site: 'CN', note: '生产账号' }),
+    );
+
+    expect(result.title).toBe('生产账号');
+    expect(servers()).toHaveLength(1);
+    const server = servers()[0]!;
+    expect(server.transport).toBe('stdio');
+    expect(server.command).toBe('/resolved/uv');
+    expect(server.source).toEqual({
+      kind: 'instance',
+      pluginId: PLUGIN_ID,
+      instanceId,
+      mcpb: { name: 'bundle', version: '1.0.0', sha256: 'a'.repeat(64) },
+    });
+    expect(server.env).toEqual({ TOKEN: 'secret:env:token', SITE: 'CN' });
+    expect(secretStore.get(`mcp:${serverId}:env:token`)).toBe('ak-secret');
+    expect(autoEnabled).toEqual([{ serverId, trigger: 'instance-create' }]);
+  });
+
+  it('update replaces the env secret and note; remove releases the bundle slot', async () => {
+    const { deps, servers, secretStore, released } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const manifest = manifestOf(BUNDLED_TEMPLATE);
+    const instanceId = 'pli_aliyun2';
+    const serverId = serverIdOf(instanceId);
+
+    await materializer.create(ctxOf(manifest, instanceId, { token: 'old', note: '旧' }));
+    await materializer.update(ctxOf(manifest, instanceId, { token: 'new', note: '新' }));
+
+    expect(secretStore.get(`mcp:${serverId}:env:token`)).toBe('new');
+    expect(servers()).toHaveLength(1);
+
+    await materializer.remove({
+      pluginId: PLUGIN_ID,
+      instanceId,
+      kind: 'mcp',
+      title: '新',
+    });
+    expect(servers()).toEqual([]);
+    expect(released).toEqual([serverId]);
   });
 });

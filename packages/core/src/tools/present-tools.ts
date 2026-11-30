@@ -58,7 +58,13 @@ export function buildPresentTools(input: {
       title: Type.Optional(
         Type.String({ description: `卡片标题（≤${PRESENT_TITLE_MAX_CHARS} 字）` }),
       ),
-      data: Type.Unknown({ description: '按 kind 的结构给数据（见工具说明）' }),
+      data: Type.Object(
+        {},
+        {
+          additionalProperties: true,
+          description: '按 kind 的结构给数据（见工具说明）',
+        },
+      ),
     }),
     execute: async (params) => {
       if (identity.conversationId === null) {

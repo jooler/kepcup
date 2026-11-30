@@ -12,7 +12,7 @@
    *
    * 只渲染 `owner === 'core'`、`scope === 'global'`、`card === 'field-editor'` 的条目。
    * 设置页是「改完即存」的形态：`saveOnChange` 让卡片省掉「应用」按钮，
-   * 开关 / 下拉立即落盘、文本 / 数字防抖落盘；对话内设置卡仍走确认后保存。
+   * 开关 / 下拉 / 药丸分段立即落盘、文本 / 数字防抖落盘；对话内设置卡仍走确认后保存。
    */
   let { itemIds, title }: { itemIds: readonly string[]; title?: string } = $props();
 

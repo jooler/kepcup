@@ -214,6 +214,7 @@ describe('payload round-trips', () => {
           mcpbSha256: 'd'.repeat(64),
           unpackedSize: 10,
           userConfigFields: [],
+          template: false,
           compatible: true,
           incompatibleReason: null,
         },

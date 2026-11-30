@@ -72,6 +72,8 @@ declare global {
               url: string;
               /** 用户在本机起的显示名（'' = 未设，UI 回退显示 url）。 */
               name: string;
+              /** 是否启用（本机配置）；停用后该来源在左栏 / 团队面整体休眠。 */
+              enabled: boolean;
               accounts: Array<{
                 memberId: string;
                 username: string;
@@ -79,13 +81,21 @@ declare global {
                 remembered: boolean;
               }>;
               activeMemberId: string | null;
-              status: 'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error';
+              status:
+                | 'idle'
+                | 'connecting'
+                | 'connected'
+                | 'unauthenticated'
+                | 'error'
+                | 'unreachable';
             }>
           >;
           add(input: { url: string }): Promise<{ serverHash: string }>;
           remove(input: { serverHash: string }): Promise<{ ok: true }>;
           /** 本机重命名（name trim 落盘，空 = 清除回退显示 url）；只存本机。 */
           rename(input: { serverHash: string; name: string }): Promise<{ ok: true }>;
+          /** 启用 / 停用（停用断连并隐藏来源；启用立即建连）。 */
+          setEnabled(input: { serverHash: string; enabled: boolean }): Promise<{ ok: true }>;
           login(input: {
             serverHash: string;
             username: string;

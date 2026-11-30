@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getSettingItem } from '@kepcup/shared';
 import {
@@ -141,6 +142,7 @@ describe('valuesFromState / controlDefault / supportsItem', () => {
     for (const id of [
       'general.workbench',
       'general.task-loop',
+      'general.task-view-mode',
       'models.concurrency',
       'general.launch-at-login',
       'models.widget-review',
@@ -155,5 +157,16 @@ describe('valuesFromState / controlDefault / supportsItem', () => {
       ],
     };
     expect(supportsItem(withDynamicSelect)).toBe(false);
+  });
+
+  it('uses a pill-style static select for the task view mode and renders it in the card', () => {
+    const mode = getSettingItem('general.task-view-mode')!.fields[0]!;
+    expect(mode.presentation).toBe('pill');
+    expect(fieldControl(mode)).toBe('select-static');
+    const source = readFileSync(new URL('./FieldEditorCard.svelte', import.meta.url), 'utf8');
+    expect(source).toContain("field.presentation === 'pill'");
+    expect(source).toContain('role="radiogroup"');
+    expect(source).toContain('aria-checked={selects[field.name] === option.value}');
+    expect(source).toContain('onkeydown={(event) => onPillKeydown(event, field, index)}');
   });
 });

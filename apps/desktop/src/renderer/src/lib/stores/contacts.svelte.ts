@@ -518,7 +518,7 @@ class ContactsState {
       if (conn.status === 'connected') void this.#refreshTeamSource(hash);
     }
     // 来源不再活跃（融合关闭 / 登出 / 服务器移除）：丢切片。名字缓存只在
-    // 服务器条目确实被移除时删——融合开关关闭或登出后重新打开时，持久名字表
+    // 服务器条目确实被移除时删——启用开关关闭或登出后重新打开时，持久名字表
     // 还要用于首帧，不能白丢。
     for (const hash of Object.keys(this.teamSources)) {
       if (!connections.sources().includes(teamSourceId(hash))) {
