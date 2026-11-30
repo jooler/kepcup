@@ -9,7 +9,7 @@
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "dev": "pnpm --filter @kepcup/shared run build && pnpm --filter @kepcup/package-guard run build && pnpm --filter @kepcup/core run build && pnpm --filter @kepcup/desktop dev",
-    "build": "pnpm -r build",
+    "build": "node scripts/build.mjs",
     "lint": "eslint .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",

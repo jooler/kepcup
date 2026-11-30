@@ -38,6 +38,14 @@ pnpm test                                  # 根 vitest 会自动注册 team 项
 cd apps/team-server && pnpm dev
 ```
 
+产出可部署产物（回到宿主仓根执行；产物在 `apps/team-server/deploy-out/` 与
+`apps/team-server/release/*.tar.gz`；原生模块与平台绑定，部署 Linux 时显式给
+`--target linux-x64|linux-arm64`，macOS 上会走 Docker 构建）：
+
+```bash
+pnpm build --team-server --target linux-arm64
+```
+
 - 闭源改动：在 `apps/team-server/` 内提交并 `git push`（remote 指向私有仓 `main`）。
 - 开源改动：在宿主仓根提交推送。
 - 根 `README.md` 同时被宿主仓与本仓跟踪（双用途：公开说明 + 内部指引），改动需在
