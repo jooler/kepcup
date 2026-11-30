@@ -30,8 +30,7 @@ kepcup.com 的 DNS 由 Cloudflare 托管，所以这里不引入其他托管方�
 1. **`logo_uri`**：现为占位 `https://kepcup.com/oauth/logo.png`，**该文件还不存在**。请提供 logo
    （建议 PNG，≥ 128×128，< 100 KB）放到 `public/oauth/logo.png`，或把 `logo_uri` 改成官网已有的 logo URL
    （同步改 `client.json` 后重新部署）。授权同意页可能显示它；缺失只影响展示，一般不致授权失败。
-2. **`policy_uri`**：现为 `https://kepcup.com/privacy`，**需要你确认**这是真实存在的隐私政策页面；
-   没有的话请先建页面或改成正确地址（部分授权服务器会要求可访问）。
+2. **`policy_uri`**：已改为 `https://kepcup.app/privacy/`（`apps/website` 的隐私政策页面）；`kepcup.com/privacy` 当前不可用。改 `client.json` 后需要重新部署。
 3. **Bot Fight Mode**：见下节，部署前必须决定处理方式（执行方案 U1）。
 
 ## 部署

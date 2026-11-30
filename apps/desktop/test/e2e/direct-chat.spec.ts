@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
 import { startMockLlm, step, type MockLlmServer } from '@kepcup/testkit';
-import { createBotAndOpenChat } from './helpers/create-bot';
+import { createBotAndOpenChat, rpc } from './helpers/create-bot';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 interface LaunchedApp {
@@ -491,6 +491,52 @@ test('a Markdown table fullscreen covers the app and keeps its toolbar clickable
     await expect(fullscreen).toBeHidden();
     await expect(rightPanel).toBeVisible();
     await expect(dragBand).toHaveAttribute('data-active', 'false');
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('user markdown text stays visible on the default mono accent bubble', async () => {
+  test.setTimeout(120_000);
+  const session = await startSession('kepcup-e2e-user-markdown-color-');
+  const { page, llm } = session;
+  try {
+    await waitReady(page);
+    const { conversationId } = await createBotAndOpenChat(page, '排版甲');
+    llm.script('mock-main', [step().replyText('收到')]);
+
+    // 直接经 RPC 发原文：输入框的 tiptap 不解析 `**`，这里要的是真实 markdown。
+    await rpc(page, 'messages.send', {
+      conversationId,
+      text: '### 标题\n\n- **列表加粗**\n- `行内代码`\n\n> 引用\n\n**独立加粗**',
+    });
+
+    const bubble = page.locator('[data-testid="user-bubble"]').first();
+    await expect(bubble).toContainText('列表加粗', { timeout: 15_000 });
+    await expect(bubble).toContainText('独立加粗');
+
+    // 默认「黑白」强调色的气泡底色恰好等于页面前景色（--foreground）。
+    // streamdown 的 ul/ol、strong span、codespan 等都带 text-foreground；
+    // 没收回 currentColor 时这些文字会和气泡同色，肉眼完全看不到。按计算
+    // 样式断言它们都继承气泡文字色，而不是主题前景色。
+    const colors = await bubble.evaluate((el) => {
+      const colorOf = (selector: string): string | null => {
+        const node = el.querySelector(selector);
+        return node === null ? null : getComputedStyle(node).color;
+      };
+      return {
+        bubble: getComputedStyle(el).color,
+        background: getComputedStyle(el).backgroundColor,
+        list: colorOf('[data-streamdown-ul]'),
+        strong: colorOf('[data-streamdown-strong]'),
+        codespan: colorOf('[data-streamdown-codespan]'),
+        blockquote: colorOf('blockquote'),
+      };
+    });
+    expect(colors.bubble).not.toBe(colors.background);
+    for (const color of [colors.list, colors.strong, colors.codespan, colors.blockquote]) {
+      expect(color).toBe(colors.bubble);
+    }
   } finally {
     await closeSession(session);
   }

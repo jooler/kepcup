@@ -21,6 +21,10 @@ import { fileURLToPath } from 'node:url';
  *   resources/icons/{n}x{n}.png              Linux hicolor 尺寸集（deb/AppImage）
  *   resources/tray/trayTemplate{,@2x}.png    macOS 菜单栏黑/alpha template（气泡剪影）
  *   resources/tray/tray{,@2x}.png            win/linux 托盘彩色品牌图
+ *   resources/appx/*.png                     Microsoft Store / MSIX 的 tile 与
+ *                                            StoreLogo（electron-builder 的 appx
+ *                                            target 只从 resources/appx 取，缺失会
+ *                                            回退到自带的 Sample 图）
  *
  * 渲染走仓库自带的 Electron 离屏壳（generate-icons-electron.cjs）：零新增依赖，
  * 矢量按目标尺寸逐个栅格化，小尺寸笔画边缘锐利。
@@ -33,7 +37,7 @@ const resourcesDir = path.join(appDir, 'resources');
 const svgPath = path.join(resourcesDir, 'KepCup.svg');
 
 if (!existsSync(svgPath)) throw new Error(`[icons] source SVG missing: ${svgPath}`);
-for (const rel of ['icons', 'tray']) {
+for (const rel of ['icons', 'tray', 'appx']) {
   rmSync(path.join(resourcesDir, rel), { recursive: true, force: true });
 }
 
@@ -57,6 +61,10 @@ const EXPECTED = [
   ['tray/trayTemplate@2x.png', 52, 40],
   ['tray/tray.png', 44, 44],
   ['tray/tray@2x.png', 88, 88],
+  ['appx/StoreLogo.png', 50, 50],
+  ['appx/Square44x44Logo.png', 44, 44],
+  ['appx/Square150x150Logo.png', 150, 150],
+  ['appx/Wide310x150Logo.png', 310, 150],
 ];
 
 let failed = false;

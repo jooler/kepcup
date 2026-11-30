@@ -80,14 +80,21 @@ describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => 
   });
 
   it('card：任务 / 邮件 / IM / 监看可开关；审批回执归可开关；产物、委派与决议锁定', () => {
+    // core 落库时每张卡的 content 都带 approvalId（无审批时为空串）——测试按
+    // 真实形态构造，避免「键存在」把锁定卡误判成审批回执。
     const card = (cardType: string, content: Record<string, unknown> = {}) =>
-      msg({ id: 'm', kind: 'card', senderType: 'bot', content: { cardType, ...content } });
+      msg({
+        id: 'm',
+        kind: 'card',
+        senderType: 'bot',
+        content: { cardType, approvalId: '', ...content },
+      });
     expect(chatDisplayCategory(card('task'))).toBe('taskCards');
     expect(chatDisplayCategory(card('mail'))).toBe('mailCards');
     expect(chatDisplayCategory(card('im'))).toBe('imCards');
     expect(chatDisplayCategory(card('watch'))).toBe('watchCards');
     expect(chatDisplayCategory(card('access', { approvalId: 'apr_1' }))).toBe('approvalReceipts');
-    // 锁定：Bot 产物、委派、决议。
+    // 锁定：Bot 产物、委派、决议（approvalId 为空串不算审批回执）。
     expect(chatDisplayCategory(card('present'))).toBe(null);
     expect(chatDisplayCategory(card('bot_widget'))).toBe(null);
     expect(chatDisplayCategory(card('mcp_app'))).toBe(null);
@@ -133,6 +140,24 @@ describe('isVisibleWithChatDisplay（可开关类按各项默认值，显式勾�
     expect(isChatDisplayKeyEnabled({ taskCards: false }, 'taskCards')).toBe(false);
     expect(isChatDisplayKeyEnabled({}, 'mailCards')).toBe(false);
     expect(isChatDisplayKeyEnabled({ mailCards: true }, 'mailCards')).toBe(true);
+  });
+
+  it('关掉审批回执不隐藏委派卡（落库卡都带空 approvalId，不能按键存在判定）', () => {
+    const delegation = msg({
+      id: 'del',
+      kind: 'card',
+      senderType: 'system',
+      content: { cardType: 'delegation_sent', delegationId: 'dlg_1', approvalId: '' },
+    });
+    expect(isVisibleWithChatDisplay(delegation, { approvalReceipts: false })).toBe(true);
+    // 真正的审批回执（带 approvalId）仍按开关隐藏。
+    const receipt = msg({
+      id: 'apr',
+      kind: 'card',
+      senderType: 'system',
+      content: { cardType: 'environment', approvalId: 'apr_1' },
+    });
+    expect(isVisibleWithChatDisplay(receipt, { approvalReceipts: false })).toBe(false);
   });
 });
 

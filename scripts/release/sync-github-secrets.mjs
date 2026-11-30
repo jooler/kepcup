@@ -47,11 +47,20 @@ const secrets = {
   OSS_SECRET_ACCESS_KEY: env.OSS_SECRET_ACCESS_KEY,
   OSS_BUCKET: env.OSS_BUCKET,
   OSS_ENDPOINT: env.OSS_ENDPOINT,
+  // Microsoft Store 提交 API（release.yml 的 store job 用；只写非空项）。
+  // 与本地 store-upload.mjs 共用同一组 .env.release 键。
+  MSSTORE_TENANT_ID: env.MSSTORE_TENANT_ID,
+  MSSTORE_SELLER_ID: env.MSSTORE_SELLER_ID,
+  MSSTORE_CLIENT_ID: env.MSSTORE_CLIENT_ID,
+  MSSTORE_CLIENT_SECRET: env.MSSTORE_CLIENT_SECRET,
 };
 const variables = {
   MSSTORE_IDENTITY_NAME: env.MSSTORE_IDENTITY_NAME,
   MSSTORE_PUBLISHER: env.MSSTORE_PUBLISHER,
   MSSTORE_PUBLISHER_DISPLAY_NAME: env.MSSTORE_PUBLISHER_DISPLAY_NAME,
+  // 商店产品 ID（Store ID，公开信息）与自动提交开关（上架后设为 true）。
+  MSSTORE_PRODUCT_ID: env.MSSTORE_PRODUCT_ID,
+  MSSTORE_AUTO_PUBLISH: env.MSSTORE_AUTO_PUBLISH,
 };
 
 // Half-configured notarization makes electron-builder throw on the macOS runners.
@@ -61,11 +70,34 @@ if (apple.some(Boolean) && !apple.every(Boolean)) {
     'APPLE_API_KEY_P8_PATH / APPLE_API_KEY_ID / APPLE_API_ISSUER: fill all three or none',
   );
 }
-const store = Object.values(variables);
-if (store.some(Boolean) && !store.every(Boolean)) {
+const storeIdentity = [
+  'MSSTORE_IDENTITY_NAME',
+  'MSSTORE_PUBLISHER',
+  'MSSTORE_PUBLISHER_DISPLAY_NAME',
+];
+if (
+  storeIdentity.some((name) => variables[name]) &&
+  !storeIdentity.every((name) => variables[name])
+) {
   throw new Error(
     'MSSTORE_IDENTITY_NAME / MSSTORE_PUBLISHER / MSSTORE_PUBLISHER_DISPLAY_NAME: fill all three or none',
   );
+}
+if (env.MSSTORE_AUTO_PUBLISH && !['true', 'false'].includes(env.MSSTORE_AUTO_PUBLISH)) {
+  throw new Error('MSSTORE_AUTO_PUBLISH must be "true", "false" or empty');
+}
+if (env.MSSTORE_AUTO_PUBLISH === 'true') {
+  const missing = [
+    ...storeIdentity,
+    'MSSTORE_PRODUCT_ID',
+    'MSSTORE_TENANT_ID',
+    'MSSTORE_SELLER_ID',
+    'MSSTORE_CLIENT_ID',
+    'MSSTORE_CLIENT_SECRET',
+  ].filter((name) => !env[name]);
+  if (missing.length > 0) {
+    throw new Error(`MSSTORE_AUTO_PUBLISH=true requires: ${missing.join(', ')}`);
+  }
 }
 
 if (!dryRun) requireTool('gh', 'install GitHub CLI and run `gh auth login`');

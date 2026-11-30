@@ -172,10 +172,17 @@ export function chatDisplayCategory(message: Message): ChatDisplayCategory | nul
       case 'watch':
         return 'watchCards';
       // resolution（决议卡）锁定；present / bot_widget / mcp_app（Bot 产物）
-      // 与 delegation_*（委派）锁定；带 approvalId 的其余卡是留在消息流里的
-      // 审批回执（默认隐藏）。
-      default:
-        return 'approvalId' in message.content ? 'approvalReceipts' : null;
+      // 与 delegation_*（委派）锁定。审批回执（导入 / 安装 / 移交等）是唯一
+      // 带**非空** approvalId 的卡：core 落库时每张卡的 content 都带
+      // approvalId 字段（没有审批时是空串），只看键是否存在会把委派 / 产物 /
+      // 决议卡误归到审批回执，关掉回执显示时一起被藏掉。
+      default: {
+        const approvalId =
+          'approvalId' in message.content && typeof message.content.approvalId === 'string'
+            ? message.content.approvalId
+            : '';
+        return approvalId.length > 0 ? 'approvalReceipts' : null;
+      }
     }
   }
   return null;

@@ -9,9 +9,12 @@
  *
  *   node scripts/release/verify-cua-driver-package.mjs --platform win  --arch x64
  *   node scripts/release/verify-cua-driver-package.mjs --platform linux --arch x64
+ *   node scripts/release/verify-cua-driver-package.mjs --platform win  --arch x64 --release-dir release-store
  *
  * win：release/win-unpacked（x64）与 release/win-arm64-unpacked（arm64），按本次
  *      dist 参数应出现的目录必须存在；每个目录按自身 arch 的 lock key 校验。
+ *      --release-dir 指定另一份输出目录（release.yml 的商店 MSIX 二次构建用
+ *      release-store），目录内命名规则相同。
  * linux：release/linux-unpacked（x64）/ release/linux-arm64-unpacked（arm64），同构，
  *      另加 wayland-helper/ 目录随包检查。
  */
@@ -29,8 +32,12 @@ function fail(message) {
 function parseArgs(argv) {
   const out = {};
   for (let index = 0; index < argv.length; index += 1) {
-    if (argv[index] === '--platform' || argv[index] === '--arch') {
-      out[argv[index].slice(2)] = argv[index + 1];
+    if (
+      argv[index] === '--platform' ||
+      argv[index] === '--arch' ||
+      argv[index] === '--release-dir'
+    ) {
+      out[argv[index] === '--release-dir' ? 'releaseDir' : argv[index].slice(2)] = argv[index + 1];
       index += 1;
     }
     if (argv[index] === '--expect-both') {
@@ -40,9 +47,11 @@ function parseArgs(argv) {
   return out;
 }
 
-const { platform, arch, expectBoth } = parseArgs(process.argv.slice(2));
+const { platform, arch, expectBoth, releaseDir: releaseDirArg } = parseArgs(process.argv.slice(2));
 if (platform !== 'win' && platform !== 'linux') {
-  fail(`unsupported --platform ${platform ?? '(missing)'} (this script covers win/linux; mac 在 release.yml 内联校验)`);
+  fail(
+    `unsupported --platform ${platform ?? '(missing)'} (this script covers win/linux; mac 在 release.yml 内联校验)`,
+  );
 }
 if (arch !== 'x64' && arch !== 'arm64') {
   fail(`unsupported --arch ${arch ?? '(missing)'}`);
@@ -50,7 +59,7 @@ if (arch !== 'x64' && arch !== 'arm64') {
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, '..', '..');
-const releaseDir = path.join(desktopDir, 'release');
+const releaseDir = path.join(desktopDir, releaseDirArg ?? 'release');
 const repoLock = JSON.parse(
   readFileSync(path.join(desktopDir, 'resources', 'cua-driver.lock.json'), 'utf8'),
 );
@@ -65,13 +74,19 @@ function unpackedDirs() {
     // 只认两种已知命名（electron-builder：默认 arch 无后缀，arm64 带 -arm64），
     // 未知命名跳过并提示，避免误分类。
     const dirArch =
-      entry === `${platform}-unpacked` ? 'x64' : entry === `${platform}-arm64-unpacked` ? 'arm64' : null;
+      entry === `${platform}-unpacked`
+        ? 'x64'
+        : entry === `${platform}-arm64-unpacked`
+          ? 'arm64'
+          : null;
     if (dirArch === null) continue;
     dirs.push({ name: entry, dirArch, path: path.join(releaseDir, entry) });
   }
   const expected = arch === 'x64' ? `${platform}-unpacked` : `${platform}-arm64-unpacked`;
   if (!dirs.some((dir) => dir.name === expected)) {
-    fail(`缺少 ${platform} ${arch} 的解包产物目录 ${expected}（dist 实际产物：${dirs.map((d) => d.name).join(', ') || '（无）'}）`);
+    fail(
+      `缺少 ${platform} ${arch} 的解包产物目录 ${expected}（dist 实际产物：${dirs.map((d) => d.name).join(', ') || '（无）'}）`,
+    );
   }
   if (expectBoth) {
     const other = arch === 'x64' ? `${platform}-arm64-unpacked` : `${platform}-unpacked`;
@@ -93,7 +108,8 @@ for (const dir of unpackedDirs()) {
   if (!existsSync(lockPath)) fail(`[${dir.name}] cua-driver.lock.json 未随包（${lockPath}）`);
   if (!existsSync(driverDir)) fail(`[${dir.name}] CuaDriver 未随包（${driverDir}）`);
   const executablePath = path.join(driverDir, executableRel);
-  if (!existsSync(executablePath)) fail(`[${dir.name}] cua-driver 可执行体缺失（${executablePath}）`);
+  if (!existsSync(executablePath))
+    fail(`[${dir.name}] cua-driver 可执行体缺失（${executablePath}）`);
   if (platform === 'linux' && !existsSync(path.join(driverDir, 'wayland-helper'))) {
     fail(`[${dir.name}] cua-driver 缺 wayland-helper/（Wayland 会话降级）`);
   }
@@ -114,7 +130,9 @@ for (const dir of unpackedDirs()) {
       fail(`[${dir.name}] ${rel} sha256 与 lock 不一致（${actual} ≠ ${pinned}）`);
     }
   }
-  console.log(`[${dir.name}] CuaDriver OK：${key} ${repoLock.version}（${Object.keys(pinnedFiles).length} 个 pin 文件哈希一致）`);
+  console.log(
+    `[${dir.name}] CuaDriver OK：${key} ${repoLock.version}（${Object.keys(pinnedFiles).length} 个 pin 文件哈希一致）`,
+  );
   checked += 1;
 }
 if (checked === 0) fail('没有任何解包产物被校验');
