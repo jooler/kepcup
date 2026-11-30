@@ -75,7 +75,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const out = runNode(script);
       expect(out.trim()).toBe('SPEC:undefined');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 
@@ -96,7 +96,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const out = runNode(script);
       expect(out.trim()).toBe('SPEC:data:');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 
@@ -122,24 +122,29 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
     try {
       // 打包态布局模拟：bundle 与 flag 副本落进路径含 app.asar 的目录（flag 模块
       // 的判定与 core-entry 相同——bundle 后 import.meta.url 即 bundle 自身 URL）。
-      const asarOutDir = path.join(dir, 'fake-app.asar', 'out', 'main', 'core-entry');
+      // 用 app.asar.unpacked（真实 Electron 解包目录名），避免 Windows 把
+      // `*.asar` 路径段当成归档文件而导致 mkdir ENOTDIR。
+      const asarOutDir = path.join(dir, 'resources', 'app.asar.unpacked', 'out', 'main', 'core-entry');
       mkdirSync(asarOutDir, { recursive: true });
       const flagCopy = path.join(asarOutDir, 'pi-bundled-node-flag.js');
       copyFileSync(flagModuleSource, flagCopy);
       const entry = path.join(dir, 'entry.ts');
+      // Windows 上 Node ESM 不能 import 裸盘符路径（D:\... 会被当成协议 d:），
+      // 与本文件前面两个时序用例一样改用 file:// URL。
+      const piConfigHref = pathToFileURL(piConfigPath).href;
       // 与 apps/desktop/src/core-entry/index.ts 完全相同的 import 顺序：flag 第一条。
       writeFileSync(
         entry,
         [
           "import './pi-bundled-node-flag.js';",
-          `import * as cfg from ${JSON.stringify(piConfigPath)};`,
+          `import * as cfg from ${JSON.stringify(piConfigHref)};`,
           'const spec = cfg.getCodemodeWorkerSpecifier();',
           "console.log('SPEC:' + (spec instanceof URL ? String(spec.protocol) : 'undefined'));",
         ].join('\n'),
       );
       const outfile = path.join(asarOutDir, 'index.mjs');
       // dist.mjs 同款：flag 与 pi 一律 external（保 import 语句与顺序）。
-      const external = ['./pi-bundled-node-flag.js', piConfigPath];
+      const external = ['./pi-bundled-node-flag.js', piConfigHref];
       const result = esbuild.buildSync({
         entryPoints: [entry],
         bundle: true,
@@ -153,9 +158,9 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       expect(result.errors).toHaveLength(0);
       const bundled = readFileSync(outfile, 'utf-8');
       // flag 的 import 语句必须排在 pi 之前（保序 = 契约本体；esbuild 产出双引号
-      // 外部 import）。
+      // 外部 import）。Windows 上外部路径可能是反斜杠或转义成 `\\`，按路径段匹配。
       const flagImport = bundled.indexOf('"./pi-bundled-node-flag.js"');
-      const piImport = bundled.indexOf('/pi-coding-agent/dist/config.js');
+      const piImport = bundled.search(/pi-coding-agent[/\\]+dist[/\\]+config\.js/);
       expect(flagImport).toBeGreaterThan(-1);
       expect(piImport).toBeGreaterThan(-1);
       expect(flagImport).toBeLessThan(piImport);
@@ -166,7 +171,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       writeFileSync(
         badEntry,
         [
-          `import * as cfg from ${JSON.stringify(piConfigPath)};`,
+          `import * as cfg from ${JSON.stringify(piConfigHref)};`,
           "import './pi-bundled-node-flag.js';",
           'const spec = cfg.getCodemodeWorkerSpecifier();',
           "console.log('SPEC:' + (spec instanceof URL ? String(spec.protocol) : 'undefined'));",
@@ -186,7 +191,7 @@ describe('PI_BUNDLED_NODE flag timing contract (D145 M2 P0-1)', () => {
       const badRun = runNode(badOutfile);
       expect(badRun.trim()).toBe('SPEC:undefined');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 60_000);
 });
