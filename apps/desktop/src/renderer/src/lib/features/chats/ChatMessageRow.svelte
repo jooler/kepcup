@@ -79,11 +79,11 @@
       : null,
   );
   /** D80：定时触发的对话轮发出的回复——气泡下方「⏰ 标题」，点开定时任务列表。 */
-  const scheduleTitle = $derived(
-    !isUser && 'scheduleId' in message.content && message.content.scheduleId
-      ? (message.content.scheduleTitle ?? '')
-      : null,
-  );
+  const scheduleTitle = $derived.by(() => {
+    if (isUser || !('scheduleId' in message.content) || !message.content.scheduleId) return null;
+    const title = message.content.scheduleTitle;
+    return typeof title === 'string' && title.length > 0 ? title : null;
+  });
   /**
    * D94：系统分享导入的用户消息——气泡下方一个只读标签「通过系统分享导入」。
    * 不生成用户口吻的默认文案，正文只有用户自己写的附言（可能为空）。
@@ -330,6 +330,19 @@
       ? message.attachments
       : message.attachments.filter((attachment) => attachment.id !== voiceAttachment.id),
   );
+  /**
+   * 气泡下方提示行是否有内容。整行按需挂载：提示行会为带头像的消息留一个
+   * 同尺寸占位（交换会话 size-10），无条件挂载会在无任何提示时留下一条
+   * 40px 高的空行，把连续气泡撑出大片空白。
+   */
+  const hasHints = $derived(
+    avatarBadgeName !== null ||
+      clientSourceLabel !== null ||
+      artifacts.length > 0 ||
+      isShareImport ||
+      scheduleTitle !== null ||
+      todoSource !== null,
+  );
 
   /** 撤回最后一条用户消息：正文交回输入框，改写后可重发；失败 toast 不回填。 */
   async function recallMessage(): Promise<void> {
@@ -534,9 +547,9 @@
          一个 Bot 头像（40px）加行内 gap（8px）。消息行不再按百分比留白，
          hover 操作钮在手机形态整组不渲染（见下），留白只用来对齐头像。 -->
       <div
-        class="flex min-w-0 flex-col {compact
-          ? 'max-w-[calc(100%-48px)]'
-          : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
+        class="flex min-w-0 flex-col {compact ? 'max-w-[calc(100%-48px)]' : 'max-w-[78%]'} {userSide
+          ? 'items-end'
+          : 'items-start'}"
       >
         {#if teamPeer !== null}
           <!-- 团队对端成员消息：发送人名（sender_name 快照，禁用 / 删除后仍可辨）。 -->
@@ -684,74 +697,87 @@
     <!-- 气泡下方的元数据提示行（「来自 X」/ 分身代回 / 定时与事项来源 / 分享
        导入标注）：渲染在消息行之外，让 hover 操作钮的垂直居中只对齐消息内容
        本身，不被提示行拉低。布局镜像消息行（头像占位 + 同宽列），提示行与
-       气泡列的左右对齐保持不变。 -->
-    <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}">
-      {#if hintsAvatarClass !== null}
-        <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
-      {/if}
-      <div
-        class="flex min-w-0 flex-col {compact
-          ? 'max-w-[calc(100%-48px)]'
-          : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
-      >
-        {#if avatarBadgeName !== null}
-          <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
-          <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="avatar-origin-badge">
-            {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
-          </span>
+       气泡列的左右对齐保持不变。无提示内容时整行不挂载——否则头像占位会
+       留下一条空行，把连续气泡撑开。 -->
+    {#if hasHints}
+      <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}">
+        {#if hintsAvatarClass !== null}
+          <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
         {/if}
-
-        {#if clientSourceLabel !== null}
-          <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="message-client-source"
-            >{clientSourceLabel}</span
-          >
-        {/if}
-
-        {#if artifacts.length > 0}
-          <FileArtifacts {artifacts} conversationId={message.conversationId} />
-        {/if}
-
-        {#if isShareImport}
-          <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
-            >{t('share.imported')}</span
-          >
-        {/if}
-
-        {#if scheduleTitle !== null}
-          <button
-            type="button"
-            class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-            title={t('schedules.sourceHint')}
-            onclick={() => shell.openSchedules()}
-            data-testid="schedule-source"
-          >
-            <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
-          </button>
-        {/if}
-
-        {#if todoSource !== null}
-          <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
-          {#if narrowLayout.narrow}
+        <div
+          class="flex min-w-0 flex-col {compact
+            ? 'max-w-[calc(100%-48px)]'
+            : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
+        >
+          {#if avatarBadgeName !== null}
+            <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
             <span
-              class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
-              data-testid="todo-source"
+              class="mt-0.5 text-[11px] text-muted-foreground"
+              data-testid="avatar-origin-badge"
             >
-              <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+              {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
             </span>
-          {:else}
+          {/if}
+
+          {#if clientSourceLabel !== null}
+            <span
+              class="mt-0.5 text-[11px] text-muted-foreground"
+              data-testid="message-client-source">{clientSourceLabel}</span
+            >
+          {/if}
+
+          {#if artifacts.length > 0}
+            <FileArtifacts {artifacts} conversationId={message.conversationId} />
+          {/if}
+
+          {#if isShareImport}
+            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
+              >{t('share.imported')}</span
+            >
+          {/if}
+
+          {#if scheduleTitle !== null}
             <button
               type="button"
               class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-              title={t('workbench.todoSource.hint')}
-              onclick={() => workbench.focusTodo(todoSource.id)}
-              data-testid="todo-source"
+              title={t('schedules.sourceHint')}
+              onclick={() => shell.openSchedules()}
+              data-testid="schedule-source"
             >
-              <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+              <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
             </button>
           {/if}
-        {/if}
+
+          {#if todoSource !== null}
+            <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
+            {#if narrowLayout.narrow}
+              <span
+                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
+                data-testid="todo-source"
+              >
+                <ClipboardList
+                  class="mt-0.5 size-3 shrink-0"
+                  aria-hidden="true"
+                />{todoSource.title}
+              </span>
+            {:else}
+              <button
+                type="button"
+                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                title={t('workbench.todoSource.hint')}
+                onclick={() => workbench.focusTodo(todoSource.id)}
+                data-testid="todo-source"
+              >
+                <ClipboardList
+                  class="mt-0.5 size-3 shrink-0"
+                  aria-hidden="true"
+                />{todoSource.title}
+              </button>
+            {/if}
+          {/if}
+        </div>
       </div>
-    </div>
+    {/if}
   {/if}
 </div>
 
