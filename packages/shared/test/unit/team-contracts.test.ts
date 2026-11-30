@@ -5,6 +5,7 @@ import type {
 import {
   APP_METHODS,
   APP_RPC_METHODS,
+  PLATFORM_RPC_METHODS,
   BOT_TEMPLATE_FORMAT,
   BOT_TEMPLATE_VERSION,
   TEAM_EVENT_NAMES,
@@ -110,6 +111,13 @@ describe('team rpc method registry', () => {
     expect(APP_METHODS).toContain('messages.send');
     expect(APP_METHODS).not.toContain('team.bootstrap');
     for (const name of APP_METHODS) expect(rpcMethodSchemas[name as keyof typeof rpcMethodSchemas]).toBeDefined();
+  });
+
+  it('every platform.* schema is registered in PLATFORM_RPC_METHODS', () => {
+    const platform = new Set<string>(PLATFORM_RPC_METHODS);
+    for (const name of Object.keys(rpcMethodSchemas)) {
+      if (name.startsWith('platform.')) expect(platform.has(name), name).toBe(true);
+    }
   });
 
   it('strict inputs reject unknown fields (samples)', () => {

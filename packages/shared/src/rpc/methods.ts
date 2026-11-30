@@ -477,6 +477,11 @@ export const teamServerEntrySchema = z.object({
    * UI 显示回退到 url）。
    */
   name: z.string(),
+  /**
+   * 是否启用（本机配置，默认 true）。停用后该服务器不进入渲染层来源清单：
+   * 左栏 / 通知 / 后台同步等团队面全部休眠，但地址、账号与 token 配置保留。
+   */
+  enabled: z.boolean(),
   accounts: z.array(teamServerAccountSchema),
   /** 同一时刻每服务器只激活一个账号；null = 已登出 / 未登录。 */
   activeMemberId: z.string().nullable(),
@@ -504,6 +509,15 @@ export const platformTeamServersServerHashInputSchema = z.object({
 export const platformTeamServersRenameInputSchema = z.object({
   serverHash: z.string().min(1),
   name: z.string().max(100),
+});
+
+/**
+ * 启用 / 停用某台团队服务器：停用断开桥接并隐藏全部团队来源（配置保留）；
+ * 启用立即建连（有 active token 才握手，否则等登录）。
+ */
+export const platformTeamServersSetEnabledInputSchema = z.object({
+  serverHash: z.string().min(1),
+  enabled: z.boolean(),
 });
 
 export const platformTeamServersLoginInputSchema = z.object({
@@ -3574,6 +3588,10 @@ export const rpcMethodSchemas = {
     input: platformTeamServersRenameInputSchema,
     output: okOutput,
   },
+  'platform.teamServers.setEnabled': {
+    input: platformTeamServersSetEnabledInputSchema,
+    output: okOutput,
+  },
   'platform.teamServers.connect': {
     input: platformTeamServersServerHashInputSchema,
     output: okOutput,
@@ -4337,6 +4355,7 @@ export const PLATFORM_RPC_METHODS: readonly RpcMethodName[] = [
   'platform.teamServers.logout',
   'platform.teamServers.switchAccount',
   'platform.teamServers.rename',
+  'platform.teamServers.setEnabled',
   'platform.teamServers.connect',
   'platform.teamServers.disconnect',
   'platform.teamServers.probe',

@@ -5,7 +5,9 @@ import { toast } from 'svelte-sonner';
 import { connections, serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
 import { contacts } from '$lib/stores/contacts.svelte';
 import { t } from '$lib/i18n';
-import type { FusionStorage } from './fusion-pref';
+
+/** localStorage 的最小结构面（单测注入；缺省取 globalThis.localStorage）。 */
+type LocalStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /**
  * 离开态分身运行时（T10，62.06 §3，开源客户端适配 / 休眠门控）：
@@ -40,7 +42,7 @@ export interface AvatarRuntimeOptions {
   /** 时钟（单测注入）。 */
   now?: () => number;
   /** localStorage 缝（单测注入；缺省取 globalThis.localStorage）。 */
-  storage?: FusionStorage | null;
+  storage?: LocalStorageLike | null;
   /** 回归摘要通知（单测注入；缺省 svelte-sonner toast）。 */
   notify?: (message: string) => void;
 }
@@ -60,7 +62,7 @@ export interface AvatarBotOption {
   isButler: boolean;
 }
 
-function storageOf(options: AvatarRuntimeOptions): FusionStorage | null {
+function storageOf(options: AvatarRuntimeOptions): LocalStorageLike | null {
   if (options.storage !== undefined) return options.storage;
   try {
     return globalThis.localStorage;
@@ -69,7 +71,7 @@ function storageOf(options: AvatarRuntimeOptions): FusionStorage | null {
   }
 }
 
-function readMap(storage: FusionStorage | null, key: string): Record<string, unknown> {
+function readMap(storage: LocalStorageLike | null, key: string): Record<string, unknown> {
   if (storage === null) return {};
   try {
     const raw = storage.getItem(key);
@@ -84,7 +86,7 @@ function readMap(storage: FusionStorage | null, key: string): Record<string, unk
 }
 
 function writeMap(
-  storage: FusionStorage | null,
+  storage: LocalStorageLike | null,
   key: string,
   value: Record<string, unknown>,
 ): void {

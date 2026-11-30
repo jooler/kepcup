@@ -225,6 +225,7 @@ beforeEach(() => {
       serverHash: 'h1',
       url: 'https://team.example.com',
       name: '',
+      enabled: true,
       accounts: [{ memberId: 'mbr_self', username: 'a', displayName: '我', remembered: true }],
       activeMemberId: 'mbr_self',
       status: 'connected',
@@ -265,6 +266,28 @@ describe('团队会话取数与收发', () => {
     const send = h.teamCalls.filter((method) => method === 'messages.send');
     expect(send).toHaveLength(1);
     expect(h.localCalls).toEqual([]);
+  });
+
+  it('停用后重新启用复用同一连接实例：打开的会话仍收到实时事件', async () => {
+    attachTeam();
+    await chat.select({ source: 'team:h1', id: 'c1' });
+    const conn = rpc.connections.get('team:h1');
+
+    // 停用：主进程断 WS + 渲染层收口数据面，但连接实例与订阅保留。
+    conn.markOffline(false);
+    expect(conn.status).toBe('offline');
+
+    // 启用：同一实例绑定新交付的端口；ChatSession 不重挂也应继续收事件。
+    attachTeam();
+    expect(rpc.connections.get('team:h1')).toBe(conn);
+    expect(conn.status).toBe('connected');
+    pushTeamEvent('message.created', {
+      conversationId: 'c1',
+      message: teamMessage({ id: 'after-reenable', seq: 2, content: { text: '恢复实时' } }),
+    });
+    await vi.waitFor(() =>
+      expect(chat.main.messages.some((message) => message.id === 'after-reenable')).toBe(true),
+    );
   });
 });
 

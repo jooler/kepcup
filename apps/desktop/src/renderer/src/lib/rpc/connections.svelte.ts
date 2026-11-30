@@ -9,7 +9,6 @@ import { core } from './client.svelte';
 import { domPortToTransport } from './port';
 import { isTeamPortMessage } from './team-port';
 import { getTeamServersApi, type TeamServerEntry, type TeamServersApi } from '$lib/features/team/platform-team-servers';
-import { fusionPref } from '$lib/features/team/fusion-pref';
 import { clientIdentityFor, type ClientIdentityView } from '$lib/features/collab/client-identity';
 
 /**
@@ -312,6 +311,8 @@ class TeamConnection implements SourceConnection {
 class ConnectionsRegistry {
   /** 主进程下发的服务器清单（响应式：设置卡 / sources() / 占位判定共用）。 */
   servers = $state<TeamServerEntry[]>([]);
+  /** 首次成功拉到清单（停用 / 移除判定要等它，避免启动空清单误清当前会话）。 */
+  #loaded = $state(false);
   /** 已建立的团队连接（serverHash → 连接）。 */
   readonly #teams = new Map<string, TeamConnection>();
   /** 响应式锚点：teams 变化（建 / 拆）时递增，sources() 据此重算。 */
@@ -323,6 +324,8 @@ class ConnectionsRegistry {
   #api: TeamServersApi | null = null;
   /** 本会话内已自动请求过 connect 的服务器（避免 onChanged 循环重连）。 */
   readonly #connectAttempted = new Set<string>();
+  /** 已知停用的服务器：拒绝迟到的 team-port（停用后不再建立任何数据面）。 */
+  readonly #disabled = new Set<string>();
   /** 来源清单 / 连接集合变化的监听（contacts / chat 团队切片接线用）。 */
   readonly #sourcesListeners = new Set<() => void>();
   /** 平台清单里最近一次的连接状态（onTeamOnline 的 WS 判据；端口就绪是另一判据）。 */
@@ -349,15 +352,23 @@ class ConnectionsRegistry {
     void this.#refresh();
   }
 
-  /** 响应式来源清单：本机 + 已配置且开启融合的团队服务器。 */
+  /** 主进程清单是否已成功加载（启动期停用 / 移除判定用）。 */
+  get ready(): boolean {
+    return this.#loaded;
+  }
+
+  /** 响应式来源清单：本机 + 已启用且登录过的团队服务器。 */
   sources(): SourceId[] {
     void this.#teamsRevision;
     void this.servers;
     const hashes = this.servers
-      .filter((server) => fusionPref().isEnabled(server.serverHash) && server.accounts.length > 0)
+      .filter((server) => server.enabled && server.accounts.length > 0)
       .map((server) => server.serverHash);
     for (const hash of this.#teams.keys()) {
-      if (!hashes.includes(hash)) hashes.push(hash);
+      if (hashes.includes(hash)) continue;
+      // 端口先于清单到达（新连接）时保留来源；已知停用的服务器绝不回退出现。
+      const server = this.servers.find((entry) => entry.serverHash === hash);
+      if (server === undefined || server.enabled) hashes.push(hash);
     }
     return ['local', ...hashes.map(teamSourceId)];
   }
@@ -395,19 +406,59 @@ class ConnectionsRegistry {
     return this.servers.find((entry) => entry.serverHash === serverHash) ?? null;
   }
 
-  /** 用户动作（开融合开关 / 重试）：显式请求连接。 */
+  /** 用户动作（重试）：显式请求连接。 */
   async requestConnect(serverHash: string): Promise<void> {
     if (this.#api === null) return;
     await this.#api.connect({ serverHash });
     await this.#refresh();
   }
 
-  /** 用户动作（关融合开关）：断开（服务器配置保留）。 */
+  /** 用户动作（登出 / 手动断开）：断开（服务器配置保留）。 */
   async requestDisconnect(serverHash: string): Promise<void> {
     if (this.#api === null) return;
     await this.#api.disconnect({ serverHash });
     this.#refreshGeneration += 1;
     this.get(teamSourceId(serverHash)).markOffline(false);
+    await this.#refresh();
+  }
+
+  /**
+   * 用户动作（启用开关）：主进程落盘并立即建 / 断连接。先乐观更新清单让开关
+   * 即时响应（停用后 sources() 当帧就不再有该来源）；失败回滚，随后以主进程
+   * 清单为准。
+   */
+  async setEnabled(serverHash: string, enabled: boolean): Promise<void> {
+    const api = this.#api;
+    if (api === null) return;
+    const previous = this.servers;
+    const wasDisabled = previous.some(
+      (entry) => entry.serverHash === serverHash && !entry.enabled,
+    );
+    this.servers = previous.map((entry) =>
+      entry.serverHash === serverHash ? { ...entry, enabled } : entry,
+    );
+    this.#markDisabled(serverHash, !enabled);
+    if (!enabled) {
+      // 立即收口渲染层数据面（不等主进程事件回来）：关端口 / 拒 pending，
+      // 停用后的任何迟到端口也会被 #disabled 拒绝。连接实例保留——各 store
+      // 的订阅挂在该实例上，重新启用时同一实例绑定新端口即可恢复实时事件。
+      this.#refreshGeneration += 1;
+      this.#teardownTeam(serverHash);
+    }
+    try {
+      await api.setEnabled({ serverHash, enabled });
+    } catch (error) {
+      this.servers = previous;
+      this.#markDisabled(serverHash, wasDisabled);
+      await this.#refresh();
+      // 停用失败时我们已经乐观拆掉了渲染层端口；主进程仍处于启用态时不会
+      // 主动补发端口，显式请求一次 connect 让桥重建并恢复数据面。
+      if (!wasDisabled && !enabled) {
+        await api.connect({ serverHash }).catch(() => undefined);
+        await this.#refresh();
+      }
+      throw error;
+    }
     await this.#refresh();
   }
 
@@ -477,6 +528,15 @@ class ConnectionsRegistry {
     port: MessagePort,
     activeMemberId?: string | null,
   ): void {
+    // 停用后仍有迟到端口（停用前已排队 / 旧帧）：直接关闭，不建立数据面。
+    if (this.#disabled.has(serverHash)) {
+      try {
+        port.close();
+      } catch {
+        // 对端已关闭。
+      }
+      return;
+    }
     // A new port starts a new transport identity. Lists requested before it must
     // not overwrite the account that the port belongs to.
     this.#refreshGeneration += 1;
@@ -546,7 +606,9 @@ class ConnectionsRegistry {
     for (const team of this.#teams.values()) team.markOffline(false);
     this.#teams.clear();
     this.servers = [];
+    this.#loaded = false;
     this.#connectAttempted.clear();
+    this.#disabled.clear();
     this.#platformStatus.clear();
     this.#onlineNotified.clear();
     this.#onlineListeners.clear();
@@ -582,18 +644,25 @@ class ConnectionsRegistry {
     }
     if (generation !== this.#refreshGeneration || api !== this.#api) return;
     this.servers = list;
+    this.#loaded = true;
     for (const server of list) {
+      // 停用 = 与未配置团队服务器同构：来源清单不出现，连接 / 端口 / 在线边沿
+      // 全部拆除（主进程已断 WS；这里再丢掉渲染层数据面，防陈旧端口收事件）。
+      if (!server.enabled) {
+        this.#markDisabled(server.serverHash, true);
+        this.#teardownTeam(server.serverHash);
+        continue;
+      }
+      this.#markDisabled(server.serverHash, false);
       this.#platformStatus.set(server.serverHash, server.status);
-      const fused = fusionPref().isEnabled(server.serverHash);
       const team = this.#teams.get(server.serverHash);
       if (team !== undefined) {
         team.memberId = server.activeMemberId;
         this.#applyPlatformStatus(team, server.status);
       }
       this.#maybeNotifyOnline(server.serverHash);
-      // 融合开着、已登录、还没连：请求一次连接（主进程负责实际的 WS 与重连）。
+      // 已启用、已登录、还没连：请求一次连接（主进程负责实际的 WS 与重连）。
       if (
-        fused &&
         server.activeMemberId !== null &&
         server.status === 'idle' &&
         !this.#connectAttempted.has(server.serverHash)
@@ -602,18 +671,40 @@ class ConnectionsRegistry {
         void api.connect({ serverHash: server.serverHash }).catch(() => undefined);
       }
     }
-    // 已移除的服务器：拆连接（在线边沿状态一并失效；监听保留——来源重加后
-    // 原订阅继续有效）。
+    // 已移除的服务器：拆连接并丢掉实例（在线边沿状态一并失效；来源重加后
+    // 重新建实例与订阅）。
     for (const hash of [...this.#teams.keys()]) {
-      if (!list.some((entry) => entry.serverHash === hash)) {
-        this.#teams.get(hash)?.markOffline(false);
-        this.#teams.delete(hash);
-        this.#platformStatus.delete(hash);
-        this.#onlineNotified.delete(hash);
-        this.#teamsRevision += 1;
-      }
+      if (!list.some((entry) => entry.serverHash === hash)) this.#removeTeam(hash);
     }
     this.#notifySourcesChanged();
+  }
+
+  #markDisabled(serverHash: string, disabled: boolean): void {
+    if (disabled) this.#disabled.add(serverHash);
+    else this.#disabled.delete(serverHash);
+  }
+
+  /**
+   * 收口某服务器在渲染层的数据面与在线判定，但**保留连接实例**：停用→启用
+   * 复用同一实例，各 store / ChatSession 已挂的订阅不需要重挂（也就不会因
+   * 反复切换而泄漏旧实例）。
+   */
+  #teardownTeam(serverHash: string): void {
+    this.#teams.get(serverHash)?.markOffline(false);
+    this.#platformStatus.delete(serverHash);
+    this.#onlineNotified.delete(serverHash);
+    this.#connectAttempted.delete(serverHash);
+  }
+
+  /** 服务器被移除：收口并丢掉实例（订阅随实例一起失效）。 */
+  #removeTeam(serverHash: string): void {
+    if (this.#teams.has(serverHash)) {
+      this.#teardownTeam(serverHash);
+      this.#teams.delete(serverHash);
+      this.#teamsRevision += 1;
+    }
+    // 已移除的服务器同样拒绝迟到端口；重新添加后 refresh 会清掉该标记。
+    this.#disabled.add(serverHash);
   }
 
   readonly #onWindowMessage = (event: MessageEvent) => {

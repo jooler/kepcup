@@ -136,6 +136,7 @@ describe('composerDrafts hidden reply sanitization', () => {
         serverHash: 'h1',
         url: 'https://team.example.com',
         name: '',
+        enabled: true,
         accounts: [{ memberId: 'mbr_other', username: 'other', displayName: 'Other', remembered: true }],
         activeMemberId: 'mbr_other',
         status: 'connected',

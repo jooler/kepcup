@@ -15,7 +15,6 @@
     teamSourceId,
     type SourceId,
   } from '$lib/rpc/connections.svelte';
-  import { fusionPref } from '$lib/features/team/fusion-pref';
   import { teamRosterOf } from '$lib/features/team/team-roster';
   import { openTeamBotChat, openTeamMemberChat } from '$lib/features/team/team-open';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
@@ -26,8 +25,9 @@
 
   /**
    * 侧栏的团队分组（T7 步骤 3，62.04 §1「会话列表合并显示」）：本机分组
-   * 之下按服务器列出已融合的团队会话（条目带「团队」徽标）；断开的服务器
-   * 显示「未连接」占位（不伪造数据）。行点击走 `chat.select({source, id})`。
+   * 之下按服务器列出已启用的团队会话（条目带「团队」徽标）；断开的服务器
+   * 显示「未连接」占位（不伪造数据）；停用的服务器整组不渲染（与未配置同构）。
+   * 行点击走 `chat.select({source, id})`。
    *
    * 连接成功但还没有会话时，分组补出服务端名册（可见 Bot / 好友 / 项目组，
    * 2026-11 连接流程验收）：点击即开直聊 / dm / 项目组，产生会话后自动切换成
@@ -51,10 +51,9 @@
   }
 
   const groups = $derived.by(() => {
-    const pref = fusionPref();
     const result: TeamServerGroup[] = [];
     for (const server of connections.servers) {
-      if (!pref.isEnabled(server.serverHash)) continue;
+      if (!server.enabled) continue;
       if (server.accounts.length === 0) continue;
       const source = teamSourceId(server.serverHash);
       const status = connections.get(source).status;

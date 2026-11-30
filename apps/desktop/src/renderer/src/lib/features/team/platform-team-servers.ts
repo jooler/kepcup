@@ -29,6 +29,8 @@ export interface TeamServerEntry {
   url: string;
   /** 用户在本机起的显示名（'' = 未设，显示回退 url）。 */
   name: string;
+  /** 是否启用（本机配置）；停用后该来源在左栏 / 团队面整体休眠。 */
+  enabled: boolean;
   accounts: TeamServerAccountEntry[];
   activeMemberId: string | null;
   status: TeamServerStatus;
@@ -58,6 +60,8 @@ export interface TeamServersApi {
   switchAccount(input: { serverHash: string; memberId: string }): Promise<{ ok: true }>;
   /** 本机重命名（name trim 落盘，空 = 清除回退显示 url）；只存本机。 */
   rename(input: { serverHash: string; name: string }): Promise<{ ok: true }>;
+  /** 启用 / 停用（停用断连并隐藏来源；启用立即建连）。 */
+  setEnabled(input: { serverHash: string; enabled: boolean }): Promise<{ ok: true }>;
   connect(input: { serverHash: string }): Promise<{ ok: true }>;
   disconnect(input: { serverHash: string }): Promise<{ ok: true }>;
   probe(input: { url: string }): Promise<TeamServerProbeResult>;
@@ -93,7 +97,20 @@ export function getTeamServersApi(): TeamServersApi | null {
   const api = platform?.teamServers;
   if (api === null || api === undefined || typeof api !== 'object') return null;
   const candidate = api as Record<string, unknown>;
-  const required = ['list', 'add', 'remove', 'rename', 'login', 'logout', 'switchAccount', 'connect', 'disconnect', 'probe', 'onChanged'];
+  const required = [
+    'list',
+    'add',
+    'remove',
+    'rename',
+    'setEnabled',
+    'login',
+    'logout',
+    'switchAccount',
+    'connect',
+    'disconnect',
+    'probe',
+    'onChanged',
+  ];
   return required.every((name) => typeof candidate[name] === 'function')
     ? (candidate as unknown as TeamServersApi)
     : null;

@@ -1,4 +1,10 @@
-import { chmod as fsChmod, writeFile as fsWriteFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  chmod as fsChmod,
+  rename as fsRename,
+  unlink as fsUnlink,
+  writeFile as fsWriteFile,
+} from 'node:fs/promises';
 import type { ZodType } from 'zod';
 import {
   platformTeamServersAddInputSchema,
@@ -6,6 +12,7 @@ import {
   platformTeamServersProbeInputSchema,
   platformTeamServersRenameInputSchema,
   platformTeamServersServerHashInputSchema,
+  platformTeamServersSetEnabledInputSchema,
   platformTeamServersSwitchAccountInputSchema,
   type PlatformTeamServersProbeOutput,
   type TeamServerEntry,
@@ -27,6 +34,8 @@ import {
  * 状态文件 `<userData>/team-servers.json`：每服务器（`serverHash` = sha256(url) 前
  * 16 hex，与 `remoteProfileHash` 同一实现——复用、不造第二种哈希）下多个曾登录的
  * 成员账号（登录选择器数据，62.10 §4），同一时刻每服务器一个 `activeMemberId`。
+ * 每服务器另有本机 `enabled` 开关（默认 true）：停用 = 断桥 + 渲染层来源休眠，
+ * 配置与 token 全部保留；启用立即按 active token 重连（无 token 则等登录）。
  * **懒初始化**：构造零副作用，状态文件只在首个 add / login 时创建，连接只在显式
  * connect 时建立——未配置团队服务器时主进程行为零变化（无文件、无连接、无事件）。
  *
@@ -88,6 +97,11 @@ interface StoredServer {
   url: string;
   /** 用户在本机起的显示名（'' = 未设，UI 回退显示 url；不上传服务器）。 */
   name: string;
+  /**
+   * 该服务器是否启用（默认 true；旧状态文件没有该字段 = 启用）。关闭 = 停止
+   * 桥接、不参与渲染层来源清单，但地址 / 账号 / token 等配置全部保留。
+   */
+  enabled: boolean;
   activeMemberId: string | null;
   accounts: StoredAccount[];
 }
@@ -107,13 +121,21 @@ export function teamRpcError(code: string, message: string, details?: unknown): 
 }
 
 /**
- * 状态文件落盘（0600）：fs.writeFile 的 `mode` 只在**新建**文件时生效，已存在的
- * 文件保持原权限——写后再 chmod 一次，保证 team-servers.json 恒为 owner-only
+ * 状态文件落盘（0600 + 原子替换）：先写同目录临时文件并 chmod，再 rename 覆盖
+ * 目标——进程在写一半退出 / 并发写都不会留下半截 team-servers.json；fs.writeFile
+ * 的 `mode` 只在**新建**文件时生效，临时文件写后补 chmod 保证目标恒为 owner-only
  * （内容是 safeStorage 密文，权限面仍然最小化；index.ts 把本函数注入 writeFile）。
  */
 export async function writeTeamServersState(path: string, contents: string): Promise<void> {
-  await fsWriteFile(path, contents, { encoding: 'utf8', mode: 0o600 });
-  await fsChmod(path, 0o600);
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fsWriteFile(temp, contents, { encoding: 'utf8', mode: 0o600 });
+    await fsChmod(temp, 0o600);
+    await fsRename(temp, path);
+  } catch (error) {
+    await fsUnlink(temp).catch(() => undefined);
+    throw error;
+  }
 }
 
 function parseJsonInput<T>(schema: ZodType<T>, input: unknown): T {
@@ -175,6 +197,8 @@ export class TeamServers {
   readonly #deps: TeamServersDeps;
   /** 懒加载的内存态（一旦加载即为唯一事实来源；写穿到磁盘）。 */
   #state: StateFile | null = null;
+  /** 串行化写盘：并发的 IPC 变更不能交错截断同一个状态文件。 */
+  #persistQueue: Promise<void> = Promise.resolve();
   /** 会话内存 token（remember=false 或 safeStorage 不可用时；主进程重启即失效）。 */
   readonly #memoryTokens = new Map<string, string>();
   readonly #statuses = new Map<string, TeamServerStatus>();
@@ -218,6 +242,9 @@ export class TeamServers {
     register('platform:teamServers:rename', (_event, input) =>
       this.rename(parseJsonInput(platformTeamServersRenameInputSchema, input)),
     );
+    register('platform:teamServers:setEnabled', (_event, input) =>
+      this.setEnabled(parseJsonInput(platformTeamServersSetEnabledInputSchema, input)),
+    );
     register('platform:teamServers:connect', (_event, input) =>
       this.connect(parseJsonInput(platformTeamServersServerHashInputSchema, input)),
     );
@@ -245,6 +272,7 @@ export class TeamServers {
       serverHash,
       url: server.url,
       name: server.name,
+      enabled: server.enabled,
       accounts: server.accounts.map((account) => ({
         memberId: account.memberId,
         username: account.username,
@@ -265,7 +293,13 @@ export class TeamServers {
     const serverHash = teamServerHash(url);
     const state = await this.#load();
     if (state.servers[serverHash] === undefined) {
-      state.servers[serverHash] = { url, name: '', activeMemberId: null, accounts: [] };
+      state.servers[serverHash] = {
+        url,
+        name: '',
+        enabled: true,
+        activeMemberId: null,
+        accounts: [],
+      };
       await this.#persist();
       this.#deps.onChanged();
     }
@@ -284,6 +318,40 @@ export class TeamServers {
     server.name = name;
     await this.#persist();
     this.#deps.onChanged();
+    return { ok: true };
+  }
+
+  /**
+   * 启用 / 停用（设置 - 团队服务器）：停用先断桥再落盘——隐藏渲染层全部团队
+   * 来源，并停止 WS / 端口 / 重试，配置（地址、账号、token）原样保留。启用
+   * 立即按 connect 语义建连（有 active token 才握手；没有则置 unauthenticated
+   * 等用户登录），不依赖渲染层再发一次 connect。
+   */
+  async setEnabled(input: { serverHash: string; enabled: boolean }): Promise<{ ok: true }> {
+    const state = await this.#load();
+    const server = this.#requireServer(state, input.serverHash);
+    if (server.enabled === input.enabled) return { ok: true };
+    const previous = server.enabled;
+    server.enabled = input.enabled;
+    if (!input.enabled) {
+      this.#bridge.disconnect(input.serverHash);
+      this.#setStatus(input.serverHash, 'idle');
+    }
+    try {
+      await this.#persist();
+    } catch (error) {
+      // 写盘失败：内存回滚到磁盘上的旧值，并把因此拆掉的连接恢复回去。
+      // 再补一次回滚落盘（尽力而为）——并发变更可能已把失败前的快照排进写队列。
+      server.enabled = previous;
+      await this.#persist().catch(() => undefined);
+      this.#deps.onChanged();
+      if (previous) {
+        await this.connect({ serverHash: input.serverHash }).catch(() => undefined);
+      }
+      throw error;
+    }
+    this.#deps.onChanged();
+    if (input.enabled) await this.connect({ serverHash: input.serverHash });
     return { ok: true };
   }
 
@@ -364,6 +432,7 @@ export class TeamServers {
   }): Promise<{ member: { id: string; displayName: string } }> {
     const state = await this.#load();
     const server = this.#requireServer(state, input.serverHash);
+    if (!server.enabled) throw teamRpcError('FORBIDDEN', '团队服务器未启用');
     let res: Response;
     try {
       res = await this.#deps.fetch(joinServerPath(server.url, '/api/auth/login'), {
@@ -480,7 +549,7 @@ export class TeamServers {
     }
     server.activeMemberId = input.memberId;
     await this.#persist();
-    if (hadBridge) {
+    if (hadBridge && server.enabled) {
       const token = await this.#activeToken(state, input.serverHash);
       if (token !== null) {
         this.#bridge.connect(input.serverHash, { url: server.url, token });
@@ -493,12 +562,14 @@ export class TeamServers {
   }
 
   /**
-   * 启动桥接。需要 active 账号且有可用 token；没有则置 `unauthenticated`（渲染层
-   * 引导重新登录），不抛错——状态机由 list()/onChanged 驱动。
+   * 启动桥接。需要启用 + active 账号 + 可用 token；没有则置 `unauthenticated`
+   * （渲染层引导重新登录），停用的服务器不建立任何连接——状态机由
+   * list()/onChanged 驱动。
    */
   async connect(input: { serverHash: string }): Promise<{ ok: true }> {
     const state = await this.#load();
     const server = this.#requireServer(state, input.serverHash);
+    if (!server.enabled) return { ok: true };
     const token = await this.#activeToken(state, input.serverHash);
     if (token === null) {
       this.#setStatus(input.serverHash, 'unauthenticated');
@@ -584,6 +655,8 @@ export class TeamServers {
         // 旧版本状态文件没有 name 字段 → ''（未命名，UI 回退显示 url）；
         // trim 防手改文件的空白名绕过「空 = 回退地址」语义（正常写入恒已 trim）。
         name: typeof server.name === 'string' ? server.name.trim() : '',
+        // 旧版本状态文件没有 enabled 字段 → 默认启用（升级不改变既有连接行为）。
+        enabled: server.enabled !== false,
         activeMemberId: (server.activeMemberId as string | null) ?? null,
         accounts: (server.accounts as unknown[]).map((entry) => {
           const account = entry as Record<string, unknown>;
@@ -600,17 +673,23 @@ export class TeamServers {
     return { version: 1, servers };
   }
 
-  async #persist(): Promise<void> {
+  #persist(): Promise<void> {
     const state = this.#state;
-    if (state === null) return;
-    try {
-      await this.#deps.writeFile(this.#deps.statePath(), `${JSON.stringify(state, null, 2)}\n`);
-    } catch (error) {
-      throw teamRpcError(
-        'INTERNAL',
-        `写入 team-servers.json 失败：${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    if (state === null) return Promise.resolve();
+    const contents = `${JSON.stringify(state, null, 2)}\n`;
+    const write = this.#persistQueue.then(async () => {
+      try {
+        await this.#deps.writeFile(this.#deps.statePath(), contents);
+      } catch (error) {
+        throw teamRpcError(
+          'INTERNAL',
+          `写入 team-servers.json 失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    });
+    // 队列自身吞掉失败：一次写失败不能让后续变更永远卡在 rejection 上。
+    this.#persistQueue = write.catch(() => undefined);
+    return write;
   }
 
   /** active 账号的可用 token：内存优先，其次解密 tokenVault（并回填内存）。 */

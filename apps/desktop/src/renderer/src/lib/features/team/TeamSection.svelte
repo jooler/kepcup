@@ -40,8 +40,9 @@
         connected: true,
       });
     }
-    // 桌面融合视图：各已融合服务器。标题与左栏同链：本机命名优先、地址兜底。
+    // 桌面融合视图：各已启用服务器。标题与左栏同链：本机命名优先、地址兜底。
     for (const server of connections.servers) {
+      if (!server.enabled) continue;
       const hash = server.serverHash;
       const status = connections.get(teamSourceId(hash)).status;
       list.push({

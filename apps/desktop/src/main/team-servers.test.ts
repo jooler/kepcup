@@ -147,6 +147,8 @@ function createHarness(options?: {
   openScript?: Array<'ok' | 'reject401' | 'fail'>;
   /** 复用既有状态文件（“主进程重启”场景）。 */
   statePath?: string;
+  /** 覆盖写盘（失败回滚用例注入抛错）。 */
+  writeFileImpl?: (path: string, contents: string) => Promise<void>;
 }): Harness {
   const dir = options?.statePath !== undefined ? '' : mkdtempSync(path.join(tmpdir(), 'kepcup-team-servers-'));
   const statePath = options?.statePath ?? path.join(dir, 'team-servers.json');
@@ -169,6 +171,7 @@ function createHarness(options?: {
       }),
     writeFile: (p, contents) => {
       writeFileCalls.push(contents);
+      if (options?.writeFileImpl !== undefined) return options.writeFileImpl(p, contents);
       // 与 index.ts 的生产注入同款（0600 权限，见 writeTeamServersState）。
       return writeTeamServersState(p, contents);
     },
@@ -354,6 +357,7 @@ describe('服务器名称：rename（仅本机，左栏显示名称优先）', (
     writeFileSync(harness.statePath, `${JSON.stringify(legacy, null, 2)}\n`);
     const list = await harness.host.list();
     expect(list[0]!.name).toBe('');
+    expect(list[0]!.enabled).toBe(true); // 旧状态文件无 enabled → 默认启用
     await harness.host.rename({ serverHash: list[0]!.serverHash, name: '升级后命名' });
     const reread = JSON.parse(readFileSync(harness.statePath, 'utf8')) as {
       servers: Record<string, { name?: string }>;
@@ -402,6 +406,7 @@ describe('多账号：add / login / switch / logout', () => {
       serverHash,
       url: 'http://127.0.0.1:8643/',
       name: '',
+      enabled: true,
       accounts: [{ memberId: 'm1', username: 'alice', displayName: 'Alice', remembered: true }],
       activeMemberId: 'm1',
       status: 'idle',
@@ -563,6 +568,124 @@ describe('safeStorage 不可用（DEV-143）', () => {
   });
 });
 
+describe('启用开关（setEnabled）', () => {
+  it('新服务器默认启用；停用断桥、状态回 idle、配置与 token 保留，connect 不再建连', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    expect((await harness.host.list())[0]!.enabled).toBe(true);
+    await loginOk(harness, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+    await harness.host.connect({ serverHash });
+    await flush();
+    expect((await harness.host.list())[0]!.status).toBe('connected');
+    expect(harness.openLog).toHaveLength(1);
+
+    await harness.host.setEnabled({ serverHash, enabled: false });
+    let list = await harness.host.list();
+    expect(list[0]!.enabled).toBe(false);
+    expect(list[0]!.status).toBe('idle');
+    expect(list[0]!.activeMemberId).toBe('m1');
+    expect(list[0]!.accounts.map((account) => account.memberId)).toEqual(['m1']);
+    expect(harness.openLog[0]!.socket.closedWith?.code).toBe(1000);
+    expect(harness.channels[0]!.port1.closed).toBe(true);
+    const raw = JSON.parse(readFileSync(harness.statePath, 'utf8')) as {
+      servers: Record<string, { enabled?: boolean }>;
+    };
+    expect(raw.servers[serverHash]?.enabled).toBe(false);
+
+    // 停用期间渲染层即使残留一次 connect 调用也不建立任何连接。
+    await harness.host.connect({ serverHash });
+    await flush();
+    expect(harness.openLog).toHaveLength(1);
+    list = await harness.host.list();
+    expect(list[0]!.status).toBe('idle');
+  });
+
+  it('启用在主进程立即建连（已存 token 握手；无 token → unauthenticated 不握手）', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    await loginOk(harness, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+    await harness.host.setEnabled({ serverHash, enabled: false });
+    expect(harness.openLog).toHaveLength(0);
+
+    await harness.host.setEnabled({ serverHash, enabled: true });
+    await flush();
+    expect(harness.openLog).toHaveLength(1);
+    expect(harness.openLog[0]!.headers.authorization).toBe('Bearer tok-m1');
+    expect((await harness.host.list())[0]!.status).toBe('connected');
+
+    const other = await harness.host.add({ url: URL_B });
+    await harness.host.setEnabled({ serverHash: other.serverHash, enabled: false });
+    await harness.host.setEnabled({ serverHash: other.serverHash, enabled: true });
+    const otherEntry = (await harness.host.list()).find(
+      (entry) => entry.serverHash === other.serverHash,
+    );
+    expect(otherEntry?.status).toBe('unauthenticated');
+    expect(harness.openLog).toHaveLength(1); // 无 token 不握手
+  });
+
+  it('ipc 面：setEnabled 走 schema 门（enabled 必须是 boolean）', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
+    harness.host.registerIpc((channel, handler) => handlers.set(channel, handler));
+    const handler = handlers.get('platform:teamServers:setEnabled');
+    expect(handler).toBeTypeOf('function');
+    expect(() => handler!(null, { serverHash, enabled: 'no' })).toThrow();
+    await handler!(null, { serverHash, enabled: false });
+    expect((await harness.host.list())[0]!.enabled).toBe(false);
+  });
+
+  it('写盘失败回滚 enabled，并恢复被停用拆掉的连接', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    await loginOk(harness, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+    await harness.host.connect({ serverHash });
+    await flush();
+    expect(harness.openLog).toHaveLength(1);
+    harness.host.shutdown();
+
+    const failing = createHarness({
+      statePath: harness.statePath,
+      writeFileImpl: async () => {
+        throw new Error('disk full');
+      },
+    });
+    try {
+      await expect(failing.host.setEnabled({ serverHash, enabled: false })).rejects.toThrow(
+        /disk full/,
+      );
+      const entry = (await failing.host.list())[0]!;
+      expect(entry.enabled).toBe(true); // 内存回滚
+      await flush();
+      expect((await failing.host.list())[0]!.status).toBe('connected'); // 连接恢复
+      expect(failing.openLog).toHaveLength(1);
+      const raw = JSON.parse(readFileSync(failing.statePath, 'utf8')) as {
+        servers: Record<string, { enabled?: boolean }>;
+      };
+      expect(raw.servers[serverHash]?.enabled).toBe(true); // 磁盘仍是旧值
+    } finally {
+      failing.dispose();
+    }
+  });
+
+  it('停用状态跨主进程重启保留；停用期间 login 被拒绝且不触网', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    await harness.host.setEnabled({ serverHash, enabled: false });
+    harness.host.shutdown();
+
+    const restarted = createHarness({ statePath: harness.statePath });
+    try {
+      const entry = (await restarted.host.list())[0]!;
+      expect(entry.enabled).toBe(false);
+      expect(entry.status).toBe('idle');
+      await expect(
+        restarted.host.login({ serverHash, username: 'a', password: 'b', remember: false }),
+      ).rejects.toThrow(/团队服务器未启用/);
+      expect(restarted.fetchMock).not.toHaveBeenCalled();
+      await restarted.host.connect({ serverHash });
+      expect(restarted.openLog).toHaveLength(0);
+    } finally {
+      restarted.dispose();
+    }
+  });
+});
+
 describe('remove / connect / disconnect', () => {
   it('remove 删配置、删 token 并断开桥接（关 socket 与 port，不重连）', async () => {
     const { serverHash } = await harness.host.add({ url: URL_A });
@@ -634,6 +757,7 @@ describe('remove / connect / disconnect', () => {
           remember: false,
         }),
       () => harness.host.connect({ serverHash: 'deadbeefdeadbeef' }),
+      () => harness.host.setEnabled({ serverHash: 'deadbeefdeadbeef', enabled: false }),
       () => harness.host.switchAccount({ serverHash: 'deadbeefdeadbeef', memberId: 'm' }),
     ];
     for (const action of actions) {

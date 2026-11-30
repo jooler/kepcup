@@ -7,6 +7,7 @@ import {
   connections,
   conversationRefOf,
   type ConversationRef,
+  type SourceConnection,
   type SourceId,
 } from '$lib/rpc/connections.svelte';
 import { teamCacheSync } from '../features/team/cache-sync.svelte';
@@ -181,8 +182,8 @@ export class ChatSession {
    */
   #localUnsubscribers: Array<() => void> = [];
   #localSubscribed = false;
-  /** 当前团队来源的视图级订阅（来源切换时重挂）。 */
-  #teamSubscribedSource: SourceId | null = null;
+  /** 当前团队来源的视图级订阅（来源或连接实例切换时重挂）。 */
+  #teamSubscribedConn: SourceConnection | null = null;
   #teamUnsubscribers: Array<() => void> = [];
   #teamIdentityUnsubscribe: (() => void) | null = null;
   #identityUnsubscribe: (() => void) | null = null;
@@ -244,9 +245,11 @@ export class ChatSession {
    * （本机订阅与旧版一样只在 start 落位——open 不再隐式订阅本机来源。）
    */
   start(): void {
-    this.#identityUnsubscribe ??= connections.onSourcesChanged(() =>
-      this.#handleVisibilityIdentityChange(),
-    );
+    this.#identityUnsubscribe ??= connections.onSourcesChanged(() => {
+      // 连接实例可能因服务器移除 / 重加而替换：按实例重挂视图订阅。
+      this.#ensureSubscribed();
+      this.#handleVisibilityIdentityChange();
+    });
     this.#teamContextIdentityUnsubscribe ??= teamContext.onIdentityChanged(() =>
       this.#handleVisibilityIdentityChange(),
     );
@@ -311,25 +314,26 @@ export class ChatSession {
       this.#subscribeSource('local');
     }
     if (this.#source === 'local') {
-      if (this.#teamSubscribedSource !== null) {
+      if (this.#teamSubscribedConn !== null) {
         for (const unsubscribe of this.#teamUnsubscribers) unsubscribe();
         this.#teamUnsubscribers = [];
         this.#teamIdentityUnsubscribe?.();
         this.#teamIdentityUnsubscribe = null;
-        this.#teamSubscribedSource = null;
+        this.#teamSubscribedConn = null;
       }
       return;
     }
-    if (this.#teamSubscribedSource === this.#source) return;
+    const source = this.#source;
+    const conn = connections.get(source);
+    if (this.#teamSubscribedConn === conn) return;
     for (const unsubscribe of this.#teamUnsubscribers) unsubscribe();
     this.#teamUnsubscribers = [];
     this.#teamIdentityUnsubscribe?.();
-    const source = this.#source;
-    this.#teamIdentityUnsubscribe = connections
-      .get(source)
-      .onIdentityChanged(() => this.#handleVisibilityIdentityChange(source));
+    this.#teamIdentityUnsubscribe = conn.onIdentityChanged(() =>
+      this.#handleVisibilityIdentityChange(source),
+    );
     this.#subscribeSource(source);
-    this.#teamSubscribedSource = source;
+    this.#teamSubscribedConn = conn;
   }
 
   get conversationId(): string | null {
@@ -404,7 +408,7 @@ export class ChatSession {
     this.#resolvedVisibilityScope = messageVisibilityScope(ref.source);
     this.#visibilityIdentityResolved = !isVisibilityScopePending(this.#resolvedVisibilityScope);
     // Team views subscribe on open; switching back to local also drops the old team listeners.
-    if (ref.source !== 'local' || this.#teamSubscribedSource !== null) this.#ensureSubscribed();
+    if (ref.source !== 'local' || this.#teamSubscribedConn !== null) this.#ensureSubscribed();
     // T8 读路径（团队来源）：先渲染缓存（秒开 + 离线兜底），随后服务端路径在
     // 上面覆盖（在线时）；服务端不可达且缓存有快照 → 离线只读视图（跳过 runs /
     // markRead / permissions 等写与服务端取数）。卡片会话不走缓存（chat.select
@@ -567,7 +571,7 @@ export class ChatSession {
     this.#teamUnsubscribers = [];
     this.#teamIdentityUnsubscribe?.();
     this.#teamIdentityUnsubscribe = null;
-    this.#teamSubscribedSource = null;
+    this.#teamSubscribedConn = null;
     this.#identityUnsubscribe?.();
     this.#identityUnsubscribe = null;
     this.#teamContextIdentityUnsubscribe?.();
