@@ -19,7 +19,11 @@ import {
   type BrowserWindow,
   type MessagePortMain,
 } from 'electron';
-import { CORE_SHUTDOWN_TIMEOUT_MS, type UpdateStatusPayload } from '@kepcup/shared';
+import {
+  CORE_SHUTDOWN_TIMEOUT_MS,
+  externalUpdateChannelSchema,
+  type UpdateStatusPayload,
+} from '@kepcup/shared';
 import { APP_ID, APP_NAME, appIconPath } from './app-brand';
 import { BrowserHost, sessionDataRoot } from './browser-host';
 import { browserMethodSpecs } from './browser-methods';
@@ -57,10 +61,26 @@ import {
   sensorSettingsUrl,
 } from './sensor-permission';
 import { wireUpdater } from './updater';
+import { externalUpdateChannel, type ExternalUpdateChannel } from './update-channel';
 import { createFileUpdateSourceStore } from './update-sources';
 import { createFileUpdateSkipStore } from './update-skip';
 import { ShareIntakeCoordinator, type ShareIntakeOutcome } from './share-intake/coordinator';
 import { shareGroupDir } from './share-intake/app-group';
+
+/**
+ * Detect the channel that owns updates. Production detection is
+ * `process.windowsStore` / `process.mas` / Flatpak / Snap (`externalUpdateChannel`).
+ * `KEPCUP_UPDATE_CHANNEL` is a dev/e2e-only seam (dead code in packaged
+ * builds): it lets the UI be exercised without a real Store install. The value
+ * is snapshotted once per run in `bootstrap()`.
+ */
+function currentExternalUpdateChannel(): ExternalUpdateChannel | null {
+  const detected = externalUpdateChannel();
+  if (detected !== null) return detected;
+  if (!__KEPCUP_TEST_HOOKS__) return null;
+  const parsed = externalUpdateChannelSchema.safeParse(process.env.KEPCUP_UPDATE_CHANNEL);
+  return parsed.success ? parsed.data : null;
+}
 
 let window: BrowserWindow | null = null;
 let quitting = false;
@@ -408,6 +428,9 @@ function bootstrapRemoteMode(target: RemoteModeTarget): void {
 }
 
 function bootstrap(): void {
+  // One snapshot for the updater, the tray and `platform.info`: all three must
+  // agree whether the platform owns updates.
+  const externalUpdates = currentExternalUpdateChannel();
   // 生产构建：重建应用菜单，去掉「Toggle Developer Tools」及其快捷键（见 devtools.ts）。
   installProductionAppMenu();
 
@@ -441,6 +464,9 @@ function bootstrap(): void {
   tray = createTray({
     onOpenWindow: showWindow,
     onQuit: quitApp,
+    // Store / Flatpak / Snap builds update through the platform; the tray must
+    // not offer a manual check that can only answer "up to date".
+    showCheckUpdates: externalUpdates === null,
     onCheckUpdates: () => checkUpdates(),
     onToggleUnattended: () => {
       // Tray toggle: on with risk acknowledged (menu action = explicit user
@@ -475,6 +501,9 @@ function bootstrap(): void {
     arch: process.arch,
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
+    // The store/Flatpak/Snap build updates through the platform: the renderer
+    // hides every in-app update entry when this is non-null.
+    updateChannel: externalUpdates,
     // P13 任务 4: whether the renderer may show the first-run wizard. Only
     // the e2e seam can turn it off (an env switch read here, see the e2e
     // specs) and the guarded branch is dead code in packaged builds —
@@ -989,6 +1018,9 @@ function bootstrap(): void {
     cancelActiveRuns: async (reason) => {
       await coreHost?.callPlatform('update.cancelActive', { reason });
     },
+    // Store / Flatpak / Snap: the platform owns updates. Pass the same snapshot
+    // `platform.info` exposes so the backend check and the hidden UI agree.
+    externalChannel: externalUpdates,
     // 选源赢家的持久化（GitHub/R2/OSS 探测的结果）：跨启动记住可达的源，
     // 之后每次检查直达，不再探测。
     store: createFileUpdateSourceStore(() => app.getPath('userData')),
@@ -1016,7 +1048,7 @@ function bootstrap(): void {
     // settle, then quits and installs. Never invoked without explicit user
     // intent from the update UI.
     try {
-      await updater.gate.installNow();
+      await updater.installNow();
       return { ok: true as const };
     } catch (error) {
       return {
@@ -1039,7 +1071,7 @@ function bootstrap(): void {
   // BR-P13-002 「继续等待」: re-arms the gate's drain poll instead of parking
   // in awaiting-user forever (each confirmation grants a fresh wait budget).
   ipcMain.handle('update:keepWaiting', async () => {
-    await updater.gate.keepWaiting();
+    await updater.keepWaiting();
   });
   // 「取消更新」：停下本次下载并跳过该版本（相位守卫在 gate——只有
   // downloading 相位有效，其它相位的迟到点击是 no-op）。

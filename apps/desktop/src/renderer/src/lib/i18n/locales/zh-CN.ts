@@ -9,6 +9,7 @@ export const zhCN = {
   'shell.versionTooLowTitle': '当前应用版本过低，不能打开本地数据，请更新应用！',
   'shell.versionTooLowHint':
     '您本地可能有更高版本的应用开启过，或者您的数据是从另一台运行着更高版本应用的设备中拷贝来的。',
+  'shell.versionTooLowStoreHint': '请通过 {store} 更新到最新版本，然后再启动应用。',
   'shell.logsHint': '日志目录：{path}',
   'shell.rightPanelHide': '收起右栏',
   'sidebar.chatsEmpty': '还没有对话，点右上角「+」开始',
@@ -2550,6 +2551,13 @@ export const zhCN = {
   'update.downloadingLabel': '正在下载更新（{percent}%）',
   'update.availableSkipped': '发现新版本 v{version}（此前已跳过自动更新）',
   'update.downloadSkipped': '下载此版本',
+  // 外部渠道（Microsoft Store / App Store / Flatpak / Snap）：更新由平台负责，
+  // 设置页只显示一条说明，不提供任何应用内检查 / 下载 / 安装入口。
+  'update.managedByStore': '更新由 {store} 提供',
+  'update.storeMicrosoft': 'Microsoft Store',
+  'update.storeMacAppStore': 'App Store',
+  'update.storeFlatpak': 'Flatpak',
+  'update.storeSnap': 'Snap',
 
   // --- P13-B 任务 4: 首次启动引导（features/onboarding） -----------------------
   'onboarding.welcomeTitle': '欢迎使用 KepCup',

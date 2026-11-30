@@ -1,6 +1,22 @@
 import { z } from 'zod';
 
 /**
+ * Distribution channels whose updates the platform owns (docs/dev/06-release.md
+ * 「各渠道的更新方式」): Microsoft Store (MSIX), Mac App Store, Flatpak and
+ * Snap. There electron-updater must never run — it cannot replace a
+ * store-signed, read-only or sandboxed install — and the renderer hides every
+ * in-app update entry. Shared so the main process and the preload/renderer
+ * agree on the wire value of `platform.info().updateChannel`.
+ */
+export const externalUpdateChannelSchema = z.enum([
+  'microsoft-store',
+  'mac-app-store',
+  'flatpak',
+  'snap',
+]);
+export type ExternalUpdateChannel = z.infer<typeof externalUpdateChannelSchema>;
+
+/**
  * Auto-update status contract between the MAIN process and the RENDERER
  * (P13 任务 2). This is an ipcRenderer channel (`update:status`), not a core
  * RPC event: electron-updater lives in the main process, the core only feeds

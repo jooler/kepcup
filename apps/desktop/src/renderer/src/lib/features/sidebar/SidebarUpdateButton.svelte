@@ -2,6 +2,8 @@
   import { t } from '$lib/i18n';
   import { ArrowUpCircle, Download } from '@lucide/svelte';
   import { updateStore } from '$lib/stores/update.svelte';
+  import { core } from '$lib/rpc/client.svelte';
+  import { resolveUpdateAvailability } from '$lib/features/update/external-update';
   import { CircularProgress } from '$lib/components/ui/circular-progress';
 
   /**
@@ -21,8 +23,11 @@
   const activeRuns = $derived(updateStore.status.activeRuns ?? 0);
   /** 外环进度：下载中跟随 percent，其余相位收满环（完成 / 待安装 / 警示）。 */
   const ringValue = $derived(downloading ? percent : 100);
+  // 商店 / Flatpak / Snap 版由平台更新：即使误收到活动相位也不出现任何入口；
+  // platform.info 未返回时同样不渲染，避免先露出圆钮。
   const visible = $derived(
-    downloading || waitingRuns || phase === 'ready-to-install' || awaitingUser,
+    resolveUpdateAvailability(core.platform?.updateChannel) === 'in-app' &&
+      (downloading || waitingRuns || phase === 'ready-to-install' || awaitingUser),
   );
 
   const buttonLabel = $derived(

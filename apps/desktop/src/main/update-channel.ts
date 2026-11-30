@@ -1,14 +1,17 @@
+import type { ExternalUpdateChannel } from '@kepcup/shared';
+
 /**
  * Distribution channels whose updates the platform owns (docs/dev/06-release.md
  * 「各渠道的更新方式」): Microsoft Store (MSIX), Mac App Store, Flatpak and
  * Snap. There electron-updater must never run — it cannot replace a
  * store-signed, read-only or sandboxed install, and a GitHub feed would fight
- * the store.
+ * the store. The renderer hides every in-app update entry for the same reason
+ * (`platform.info().updateChannel`).
  *
  * Kept in its own Electron-free module so the detection is unit-testable
  * (`updater.ts` itself imports electron-updater).
  */
-export type ExternalUpdateChannel = 'microsoft-store' | 'mac-app-store' | 'flatpak' | 'snap';
+export type { ExternalUpdateChannel } from '@kepcup/shared';
 
 export function externalUpdateChannel(
   proc: { windowsStore?: boolean; mas?: boolean; env: NodeJS.ProcessEnv } = process,

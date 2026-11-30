@@ -24,7 +24,10 @@ interface Session {
   home: string;
 }
 
-async function startSession(prefix: string): Promise<Session> {
+async function startSession(
+  prefix: string,
+  extraEnv: Record<string, string> = {},
+): Promise<Session> {
   const home = await mkdtemp(path.join(tmpdir(), prefix));
   const app = await _electron.launch({
     args: ['.'],
@@ -36,6 +39,10 @@ async function startSession(prefix: string): Promise<Session> {
       KEPCUP_KEYSTORE: 'memory',
       // P13-B e2e seam: 非引导用例不出现首启向导（packaged 产物恒为 on）。
       KEPCUP_ONBOARDING: 'off',
+      // 防开发者 shell 里残留的商店渠道变量把普通用例带进商店模式；
+      // 商店用例经 extraEnv 显式覆盖。
+      KEPCUP_UPDATE_CHANNEL: '',
+      ...extraEnv,
     },
   });
   const page = await app.firstWindow();
@@ -100,6 +107,12 @@ test('update downloads silently; settings and sidebar expose progress and apply'
   const { app, page } = session;
   try {
     await waitReady(page);
+
+    // 普通安装：进度卡片组件处于挂载态（Dialog.Content 只在 open 时渲染，
+    // 因此用 App 壳层的挂载标记验证；商店用例反向断言它不存在）。
+    await expect(page.locator('[data-testid="update-card-mount"]')).toHaveCount(1, {
+      timeout: 15_000,
+    });
 
     // 下载中：不出现顶部横幅；设置页显示绿色进度文字，手动检查按钮在下载
     // 相位隐藏（idle/error 才显示，见 awaiting-user 用例后的回归）。
@@ -292,6 +305,67 @@ test('waiting-runs shows drain copy; awaiting-user requires destructive confirma
     await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
+  } finally {
+    await closeSession(session);
+  }
+});
+
+/**
+ * 商店版（MSIX，`process.windowsStore`）由 Microsoft Store 负责更新：主进程
+ * updater 不检查，渲染层也必须隐藏设置页检查/下载/安装、侧栏圆钮与进度卡片。
+ * e2e 用 dev-only 的 `KEPCUP_UPDATE_CHANNEL` seam 模拟商店渠道（打包产物
+ * 里该分支随 __KEPCUP_TEST_HOOKS__ 一起被 DCE 剔除）。主进程「绝不检查 feed」
+ * 另由 updater.test.ts 的 mock 单测兜底；托盘项与版本过低页由代码分支覆盖。
+ */
+test('Microsoft Store build hides settings, sidebar and progress-card update entries', async () => {
+  test.setTimeout(180_000);
+  const session = await startSession('kepcup-e2e-update-store-', {
+    KEPCUP_UPDATE_CHANNEL: 'microsoft-store',
+  });
+  const { app, page } = session;
+  try {
+    await waitReady(page);
+
+    // 即使收到活动相位推送（防御性验证），商店版也不出现检查/下载/应用按钮，
+    // 只保留版本号与「更新由 Microsoft Store 提供」说明。
+    await pushUpdate(app, { phase: 'downloading', version: '9.9.9', percent: 42 });
+    await openGeneralSettings(page);
+    const updateRow = page.locator('[data-testid="settings-update-row"]');
+    await expect(updateRow).toContainText('更新由 Microsoft Store 提供', { timeout: 15_000 });
+    await expect(page.locator('[data-testid="settings-update-managed"]')).toBeVisible();
+    await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="settings-update-downloading"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="settings-update-apply"]')).toHaveCount(0);
+
+    // idle 相位是普通安装本来会显示「检查更新」的分支：商店版同样没有。
+    await pushUpdate(app, { phase: 'idle' });
+    await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
+
+    // 侧栏圆钮、进度卡片组件与 Dialog 都不挂载（App 壳层按同一渠道快照裁剪）；
+    // 挂载标记能抓住「组件仍挂载、只是 Dialog 没 open」的伪通过。
+    await expect(page.locator('[data-testid="sidebar-update-button"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="update-card-mount"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="update-progress-card"]')).toHaveCount(0);
+
+    // ready 相位同样没有「重启并应用更新」入口。
+    await pushUpdate(app, { phase: 'ready-to-install', version: '9.9.9' });
+    await expect(page.locator('[data-testid="sidebar-update-button"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="update-card-mount"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="update-progress-card"]')).toHaveCount(0);
+
+    // 文案必须随语言切换重新翻译（$derived + t() 读 i18n.locale）。
+    await page.evaluate(() => localStorage.setItem('kepcup.locale', 'en-US'));
+    await page.reload();
+    await waitReady(page);
+    await openGeneralSettings(page);
+    await expect(page.locator('[data-testid="settings-update-row"]')).toContainText(
+      'Updates are provided by Microsoft Store',
+      { timeout: 15_000 },
+    );
+    await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="update-card-mount"]')).toHaveCount(0);
   } finally {
     await closeSession(session);
   }

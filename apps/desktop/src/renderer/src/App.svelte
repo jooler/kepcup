@@ -29,6 +29,7 @@
   import LockedPage from '$lib/features/shell/LockedPage.svelte';
   import CoreErrorPage from '$lib/features/shell/CoreErrorPage.svelte';
   import UpdateProgressCard from '$lib/features/sidebar/UpdateProgressCard.svelte';
+  import { resolveUpdateAvailability } from '$lib/features/update/external-update';
   import NarrowShell from '$lib/features/shell/NarrowShell.svelte';
   import BotDetailOverlay from '$lib/features/shell/BotDetailOverlay.svelte';
   import NarrowSettings from '$lib/features/settings/NarrowSettings.svelte';
@@ -402,8 +403,14 @@
     <!-- 全局更新进度卡片（唯一实例，open 绑定 updateStore.progressOpen）：侧栏
        更新圆钮与核心错误页「检查更新」共同指向它。不进 coreReady 门——核心
        终局失败（如低版本打开高版本数据）时检查更新 / 下载 / 应用更新的整条
-       流程仍要可用，Portal 到 body 与布局无关，宽窄切换也不丢状态。 -->
-    <UpdateProgressCard />
+       流程仍要可用，Portal 到 body 与布局无关，宽窄切换也不丢状态。商店 /
+       Flatpak / Snap 版由平台更新，整张卡片不挂载（主进程也不会产生相位）；
+       platform.info 未返回时也不挂载，避免先露出误导入口。 -->
+    {#if resolveUpdateAvailability(core.platform?.updateChannel) === 'in-app'}
+      <!-- 挂载标记：Dialog.Content 只在 open 时渲染，e2e 需要能验证组件本身是否挂载。 -->
+      <div class="hidden" data-testid="update-card-mount" aria-hidden="true"></div>
+      <UpdateProgressCard />
+    {/if}
 
     <!-- 窄屏 toast 改顶部居中（33-narrow-layout）：sonner 单条 toast 默认 356px 宽，
        bottom-right 在手机宽度窗口里会横贯整个底部 tab 栏。 -->

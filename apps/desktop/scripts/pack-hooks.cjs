@@ -60,6 +60,8 @@ const FORBIDDEN_MARKERS = [
   'KEPCUP_FILE_KEYSTORE_PATH',
   // P13-B 首启引导 e2e seam（KEPCUP_ONBOARDING=off，main/index.ts）
   'KEPCUP_ONBOARDING',
+  // 商店版更新 UI e2e seam（KEPCUP_UPDATE_CHANNEL=microsoft-store，main/index.ts）
+  'KEPCUP_UPDATE_CHANNEL',
   // P12-B Windows 沙箱提示 e2e seam（KEPCUP_WSL_PROMPT=off，start.ts）
   'KEPCUP_WSL_PROMPT',
   // D72 P6 外部智能体 e2e seam（假 ACP Agent，start.ts fakeAcpAgentSeamFromEnv）

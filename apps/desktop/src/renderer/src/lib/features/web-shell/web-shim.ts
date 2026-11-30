@@ -87,6 +87,9 @@ export function installWebShim(version: string): void {
     arch: 'wasm',
     electronVersion: '-',
     nodeVersion: '-',
+    // web 端点没有商店渠道；应用内更新入口原本就按 capabilities 置灰
+    // （endpoint.ts），这里不改变其行为。
+    updateChannel: null,
     // 首启引导对 web 端点开放（D102 修订）：headless 服务端的 web 客户端就是主
     // 客户端，向导负责模型供应商引导与管家 Bot 创建（butler.ensure），否则新装
     // 服务端永远没有向导也没有管家。门控仍由 settings.onboarding.completed 决定
