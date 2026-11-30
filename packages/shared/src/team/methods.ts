@@ -199,7 +199,10 @@ export const teamRpcMethodSchemas = {
   /** Member connection bootstrap: identity, server info, hidden surfaces, conversation view, ceiling. */
   'team.bootstrap': { input: emptyInput, output: teamBootstrapSchema },
 
-  /** Address book: all members visible to the caller with their presence state. */
+  /**
+   * 通讯录成员路：只回调用者**有关系**的 active 成员（自己 / 好友 / 待处理申请 /
+   * 拉黑 / 在册项目共同成员 / dm 对端），含派生在线态；不在服务端下发全员名册。
+   */
   'team.members.list': {
     input: emptyInput,
     output: z.strictObject({ members: z.array(teamMemberSchema) }),
