@@ -962,7 +962,7 @@ export const zhCN = {
   'approvals.foldedApprovedOnce': '已允许（仅这一次）',
   'approvals.foldedApprovedTask': '已允许（本任务内）',
   'approvals.foldedApprovedConversation': '已允许（本对话内一直允许）',
-  'approvals.foldedAutoApproved': '已自动批准（无人值守模式）',
+  'approvals.foldedAutoApproved': '已自动批准',
   'approvals.foldedDenied': '已拒绝',
   'approvals.foldedCancelled': '已取消',
   'approvals.foldedFailed': '处理失败（未生效）',

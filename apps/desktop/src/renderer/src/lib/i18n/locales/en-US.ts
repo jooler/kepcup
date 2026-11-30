@@ -1007,7 +1007,7 @@ export const enUS = {
   'approvals.foldedApprovedOnce': 'Allowed (just this once)',
   'approvals.foldedApprovedTask': 'Allowed (for this task)',
   'approvals.foldedApprovedConversation': 'Allowed (always in this chat)',
-  'approvals.foldedAutoApproved': 'Auto-approved (unattended mode)',
+  'approvals.foldedAutoApproved': 'Auto-approved',
   'approvals.foldedDenied': 'Denied',
   'approvals.foldedCancelled': 'Cancelled',
   'approvals.foldedFailed': 'Failed (no effect)',
