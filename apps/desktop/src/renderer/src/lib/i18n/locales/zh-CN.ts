@@ -1800,6 +1800,7 @@ export const zhCN = {
   'task.run.loading': '执行记录加载中…',
   'task.run.loadFailed': '执行记录读取失败',
   'task.run.empty': '任务还没有开始执行。',
+  'task.run.emptyFiltered': '当前视图下没有可展示的执行过程。',
   'task.run.missing': '任务记录不存在或已被清理。',
   'task.run.startedAt': '开始 {time}',
   'task.run.duration': '用时 {time}',
@@ -4113,6 +4114,14 @@ export const zhCN = {
     '0 = 关闭；开启时应大于单次工具上限（10 分钟），建议 20 分钟。',
   'settingsItem.general.task-loop.field.maxWallMinutes': '最长运行（分钟）',
   'settingsItem.general.task-loop.field.maxWallMinutes.hint': '0 = 不限制；默认 240 分钟。',
+  'settingsItem.general.task-view-mode.title': '任务视图模式',
+  'settingsItem.general.task-view-mode.summary':
+    '任务详情页执行过程的展示方式：默认只显示第一条消息的文字、工具调用与最终回复；啰嗦模式保留全部文字与思考',
+  'settingsItem.general.task-view-mode.field.mode': '展示方式',
+  'settingsItem.general.task-view-mode.field.mode.hint':
+    '默认：只显示第一条消息的文字、工具调用与最终回复；啰嗦模式：保留全部文字与思考。',
+  'settingsItem.general.task-view-mode.option.mode.default': '默认',
+  'settingsItem.general.task-view-mode.option.mode.verbose': '啰嗦模式',
   'settingsItem.general.chat-display.title': '对话信息展示',
   'settingsItem.general.chat-display.summary':
     '对话本身始终显示；通知与过程类内容按勾选显示（默认仅任务卡显示，其余隐藏）',

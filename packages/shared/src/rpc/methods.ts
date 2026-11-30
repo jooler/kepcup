@@ -231,6 +231,7 @@ import {
   scheduleSchema,
   settingsSchema,
   taskLoopSettingsInputSchema,
+  taskViewModeSchema,
   appLanguageSchema,
   todoAssigneeSchema,
   todoEntrySchema,
@@ -737,6 +738,8 @@ export const settingsUpdateInputSchema = z.object({
   workbenchTodoCustomOrder: z.boolean().optional(),
   /** D93 任务 Loop：空转检测与软预算。 */
   taskLoop: taskLoopSettingsInputSchema.optional(),
+  /** 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）。 */
+  taskViewMode: taskViewModeSchema.optional(),
   /** InkCop 同机协作（v0.3）：部分 patch；systemBotId 仅兼容旧配置。 */
   inkcopLocalCollab: z
     .object({

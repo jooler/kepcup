@@ -7,6 +7,7 @@ import {
   type Message,
   type RunStep,
   type SteerAttachment,
+  type TaskViewMode,
 } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
 
@@ -25,7 +26,15 @@ export interface TaskRunToolResult {
 }
 
 export type TaskRunEntry =
-  | { kind: 'assistant'; id: string; text: string; thinking: string; error: string | null }
+  | {
+      kind: 'assistant';
+      id: string;
+      text: string;
+      thinking: string;
+      error: string | null;
+      /** 本轮 assistant 的停止原因；旧数据 / 缺字段为 null（按最终回复候选处理）。 */
+      stopReason: string | null;
+    }
   | {
       kind: 'tool';
       id: string;
@@ -34,6 +43,8 @@ export type TaskRunEntry =
       title: string | null;
       args: unknown;
       result: TaskRunToolResult | null;
+      /** true = 真实 tool_call；false = 没有匹配调用的孤立 tool_result（不参与视图边界）。 */
+      fromCall: boolean;
     }
   | { kind: 'progress'; id: string; text: string }
   | {
@@ -104,6 +115,7 @@ export function buildTaskRunTimeline(steps: readonly RunStep[]): TaskRunEntry[] 
           text,
           thinking,
           error: error.length > 0 ? error : null,
+          stopReason: textOf(payload.stopReason).trim() || null,
         });
         break;
       }
@@ -118,6 +130,7 @@ export function buildTaskRunTimeline(steps: readonly RunStep[]): TaskRunEntry[] 
           title: title.length > 0 ? title : null,
           args: payload.args,
           result: null,
+          fromCall: true,
         };
         entries.push(entry);
         if (toolCallId.length > 0) tools.set(toolCallId, entry);
@@ -146,6 +159,7 @@ export function buildTaskRunTimeline(steps: readonly RunStep[]): TaskRunEntry[] 
           title: null,
           args: null,
           result,
+          fromCall: false,
         });
         break;
       }
@@ -367,6 +381,67 @@ export function groupTaskRunEntries(entries: readonly TaskRunEntry[]): TaskRunRe
     else grouped.push({ kind: 'toolGroup', id: `group-${entry.id}`, tools: [entry] });
   }
   return grouped;
+}
+
+/**
+ * 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）：
+ * - `verbose`：原样保留完整时间线（每个助手的文字与思考）；
+ * - `default`：只保留第一条 LLM 消息的文字（严格在第一次真实工具调用之前）、
+ *   所有工具调用、以及最后一次真实工具调用之后、没有继续调用工具的最终回复
+ *   文字；其余轮次的文字与全部思考隐藏。隐藏后没有可见内容的助手条目整条
+ *   丢掉，让中间的工具调用连成一组。
+ *
+ * 孤立 tool_result（没有匹配 tool_call 的历史 / 异常数据）不是“工具调用”，
+ * 不参与首尾边界；`stopReason === 'toolUse'` 的助手文字说明这一轮还要调用
+ * 工具，不能当成最终回复（tool_call 可能尚未落库）。
+ *
+ * 用户追加指令 / 同伴消息 / 进度 / 系统行不是 LLM 的啰嗦输出，两种模式都保留。
+ */
+export function filterTaskRunEntries(
+  entries: readonly TaskRunEntry[],
+  mode: TaskViewMode,
+): TaskRunEntry[] {
+  if (mode === 'verbose') return [...entries];
+
+  const firstCall = entries.findIndex((entry) => entry.kind === 'tool' && entry.fromCall);
+  const openingBoundary = firstCall === -1 ? entries.length : firstCall;
+  let openingText = -1;
+  for (let index = 0; index < openingBoundary; index += 1) {
+    const entry = entries[index]!;
+    if (entry.kind === 'assistant' && entry.text.length > 0) {
+      openingText = index;
+      break;
+    }
+  }
+
+  // 最终回复候选 = 最后一次真实工具调用之后最后一条带文字的助手消息。
+  // 孤立结果不截断搜索；候选若是 `toolUse`（还要继续调用工具），不展示。
+  let finalReply = -1;
+  let finalCandidate = -1;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === 'tool' && entry.fromCall) break;
+    if (entry.kind === 'assistant' && entry.text.length > 0) {
+      finalCandidate = index;
+      break;
+    }
+  }
+  const candidate = finalCandidate === -1 ? null : entries[finalCandidate]!;
+  if (candidate?.kind === 'assistant' && candidate.stopReason !== 'toolUse') {
+    finalReply = finalCandidate;
+  }
+
+  const filtered: TaskRunEntry[] = [];
+  for (const [index, entry] of entries.entries()) {
+    if (entry.kind !== 'assistant') {
+      filtered.push(entry);
+      continue;
+    }
+    const showText = index === openingText || index === finalReply;
+    if (!showText && entry.error === null) continue;
+    filtered.push({ ...entry, text: showText ? entry.text : '', thinking: '' });
+  }
+  return filtered;
 }
 
 export type TaskPlanStatus = 'pending' | 'in_progress' | 'completed';

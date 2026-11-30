@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { SettingItem, SettingValues } from '@kepcup/shared';
+  import type { SettingFieldSpec, SettingItem, SettingValues } from '@kepcup/shared';
   import { untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { settingFieldHint, settingFieldText, settingOptionText, t } from '$lib/i18n';
@@ -303,6 +303,65 @@
     requestApply(0, false);
   }
 
+  /** 静态下拉 / 药丸分段：选中后按即改即存策略提交（对话卡里等「应用」按钮）。 */
+  function onStaticSelect(name: string, value: string): void {
+    selects[name] = value;
+    requestApply(0, false);
+  }
+
+  function pillClass(name: string, value: string): string {
+    return selects[name] === value
+      ? 'bg-primary text-primary-foreground shadow-sm'
+      : 'text-muted-foreground hover:bg-background/60 hover:text-foreground';
+  }
+
+  /** roving tabindex：有选中项时只有选中项可 Tab 进入；没有选中项时首项兜底。 */
+  function pillTabIndex(field: SettingFieldSpec, value: string, index: number): number {
+    const options = field.staticOptions ?? [];
+    const current = selects[field.name];
+    const hasCurrent = options.some((option) => option.value === current);
+    if (hasCurrent) return current === value ? 0 : -1;
+    return index === 0 ? 0 : -1;
+  }
+
+  /** 单选组方向键 / Home / End：换选项并把焦点移到对应药丸。 */
+  function onPillKeydown(
+    event: KeyboardEvent & { currentTarget: HTMLButtonElement },
+    field: SettingFieldSpec,
+    index: number,
+  ): void {
+    const options = field.staticOptions ?? [];
+    if (options.length === 0) return;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (index + 1) % options.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (index - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = options.length - 1;
+        break;
+      default:
+        return;
+    }
+    const option = options[next];
+    if (option === undefined) return;
+    event.preventDefault();
+    onStaticSelect(field.name, option.value);
+    const buttons = Array.from(
+      event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ??
+        [],
+    );
+    buttons[next]?.focus();
+  }
+
   /** 提交值与持久化快照逐字段相同（开关 / 下拉 / 数字 / 文本都是标量）。 */
   function isUnchanged(next: SettingValues): boolean {
     const current = seedValues(item, null, settingsStore.settings);
@@ -457,22 +516,58 @@
         </p>
       {/if}
     {:else if fieldControl(field) === 'select-static'}
-      <Label for={`${testid}-${field.name}`}>
-        {settingFieldText(item.id, field.name, field.label)}
-      </Label>
-      <select
-        id={`${testid}-${field.name}`}
-        class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
-        bind:value={selects[field.name]}
-        onchange={() => requestApply(0, false)}
-        data-testid={`${testid}-${field.name}`}
-      >
-        {#each field.staticOptions ?? [] as option (option.value)}
-          <option value={option.value}>
-            {settingOptionText(item.id, field.name, option.value, option.label)}
-          </option>
-        {/each}
-      </select>
+      {#if field.presentation === 'pill'}
+        <!-- 药丸形分段切换：选项少、需要一眼看出当前档位时用它代替下拉菜单。 -->
+        <span id={`${testid}-${field.name}-label`} class="text-sm leading-none font-medium"
+          >{settingFieldText(item.id, field.name, field.label)}</span
+        >
+        <div
+          class="inline-flex w-fit items-center gap-0.5 rounded-full border bg-muted/40 p-0.5"
+          role="radiogroup"
+          aria-labelledby={`${testid}-${field.name}-label`}
+          data-testid={`${testid}-${field.name}`}
+        >
+          {#each field.staticOptions ?? [] as option, index (option.value)}
+            <button
+              type="button"
+              role="radio"
+              class="rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none {pillClass(
+                field.name,
+                option.value,
+              )}"
+              aria-checked={selects[field.name] === option.value}
+              tabindex={pillTabIndex(field, option.value, index)}
+              onclick={() => onStaticSelect(field.name, option.value)}
+              onkeydown={(event) => onPillKeydown(event, field, index)}
+              data-testid={`${testid}-${field.name}-${option.value}`}
+            >
+              {settingOptionText(item.id, field.name, option.value, option.label)}
+            </button>
+          {/each}
+        </div>
+      {:else}
+        <Label for={`${testid}-${field.name}`}>
+          {settingFieldText(item.id, field.name, field.label)}
+        </Label>
+        <select
+          id={`${testid}-${field.name}`}
+          class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+          bind:value={selects[field.name]}
+          onchange={() => requestApply(0, false)}
+          data-testid={`${testid}-${field.name}`}
+        >
+          {#each field.staticOptions ?? [] as option (option.value)}
+            <option value={option.value}>
+              {settingOptionText(item.id, field.name, option.value, option.label)}
+            </option>
+          {/each}
+        </select>
+      {/if}
+      {#if field.hint !== undefined}
+        <p class="text-xs text-muted-foreground">
+          {settingFieldHint(item.id, field.name, field.hint)}
+        </p>
+      {/if}
     {:else if fieldControl(field) === 'select-agents'}
       <Label for={`${testid}-${field.name}`}>
         {settingFieldText(item.id, field.name, field.label)}

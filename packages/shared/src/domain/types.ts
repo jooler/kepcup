@@ -1161,6 +1161,15 @@ export const taskLoopSettingsInputSchema = z.object({
 export type TaskLoopSettings = z.infer<typeof taskLoopSettingsSchema>;
 
 /**
+ * 任务详情页「执行过程」的视图模式（设置 → 通用 → 任务视图模式）：
+ * - `default`：只展示第一条 LLM 消息的文字、工具调用、最后一条无工具调用的
+ *   最终回复；中间轮次的文字与思考都隐藏；
+ * - `verbose`（啰嗦模式）：完整时间线，保留每轮文字与可折叠的思考。
+ */
+export const taskViewModeSchema = z.enum(['default', 'verbose']);
+export type TaskViewMode = z.infer<typeof taskViewModeSchema>;
+
+/**
  * 连接应用（D73）的 core 自有设置（不在 `settings.update` 入参里，渲染端改不了）：
  * `toolLockBaselineDone` = 存量 MCP server 的工具锁定基线已建立（只作用一次，见
  * `core/apps/tool-lock.ts`）。读取容错：损坏的值按未完成处理。
@@ -1365,6 +1374,11 @@ export const settingsSchema = z.object({
   backgroundModel: z.string().default('').catch(''),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
+  /**
+   * 任务详情页「执行过程」的视图模式（设置 → 通用 → 任务视图模式）：默认只留
+   * 首尾文字与工具调用，啰嗦模式保留完整时间线；缺省 = 默认。
+   */
+  taskViewMode: taskViewModeSchema.default('default').catch('default'),
   /** 连接应用（D73）的 core 自有状态，如工具锁定基线标记。 */
   apps: appsSettingsSchema.prefault({}),
   /**

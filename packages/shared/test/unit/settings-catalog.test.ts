@@ -19,6 +19,7 @@ import {
   listSettingItems,
   searchSettingItems,
   sensitiveFieldNames,
+  settingFieldSpecSchema,
   settingItemSchema,
   settingsAdapterCoverageProblems,
   settingsCoverageProblems,
@@ -420,6 +421,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'profile.user-name',
       'computer.control',
       'general.workbench',
+      'general.task-view-mode',
       'remote.enabled',
       'remote.relay',
       'plugins.updates',
@@ -611,6 +613,41 @@ describe('general.task-loop catalog + settings schema (D93)', () => {
     });
     expect(parsed.taskLoop).toMatchObject({ idleWarnAfter: 4, idleStopAfter: 8 });
     expect(() => settingsUpdateInputSchema.parse({ taskLoop: { idleWarnAfter: 99 } })).toThrow();
+  });
+});
+
+describe('general.task-view-mode catalog + settings schema', () => {
+  it('defaults to the concise view and round-trips through settings.update', () => {
+    expect(settingsSchema.parse({}).taskViewMode).toBe('default');
+    const item = getSettingItem('general.task-view-mode');
+    expect(item?.store).toEqual({
+      kind: 'settings',
+      paths: ['taskViewMode'],
+      generic: true,
+    });
+    expect(item?.card).toBe('field-editor');
+    expect(item?.fields.map((field) => field.path)).toEqual(['taskViewMode']);
+    expect(item?.fields[0]?.presentation).toBe('pill');
+    expect(itemIdsForSettingsPaths(['taskViewMode'])).toContain('general.task-view-mode');
+    expect(settingsUpdateInputSchema.parse({ taskViewMode: 'verbose' }).taskViewMode).toBe(
+      'verbose',
+    );
+    expect(() => settingsUpdateInputSchema.parse({ taskViewMode: 'loud' })).toThrow();
+  });
+
+  it('allows pill presentation only on static selects', () => {
+    const field = {
+      name: 'mode',
+      label: '展示方式',
+      type: 'select',
+      sensitive: false,
+      options: 'static',
+      staticOptions: [{ value: 'default', label: '默认' }],
+      presentation: 'pill',
+    };
+    expect(settingFieldSpecSchema.safeParse(field).success).toBe(true);
+    expect(settingFieldSpecSchema.safeParse({ ...field, options: 'agents' }).success).toBe(false);
+    expect(settingFieldSpecSchema.safeParse({ ...field, type: 'toggle' }).success).toBe(false);
   });
 });
 

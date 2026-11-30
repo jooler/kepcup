@@ -1242,4 +1242,17 @@ describe('validation and widening fixes (D89 review)', () => {
     adapter.write!(entry, { next: { customOrder: false }, secrets: {} }, rig.target);
     expect(rig.settings().workbenchTodoCustomOrder).toBe(false);
   });
+
+  it('general.task-view-mode writes taskViewMode through the generic scalar adapter', () => {
+    const rig = harness({ taskViewMode: 'default' });
+    const entry = item('general.task-view-mode');
+    const adapter = rig.adapters(entry);
+    expect(adapter.read(entry, rig.target, {}).values).toEqual({ mode: 'default' });
+    adapter.write!(entry, { next: { mode: 'verbose' }, secrets: {} }, rig.target);
+    expect(rig.settings().taskViewMode).toBe('verbose');
+    adapter.write!(entry, { next: { mode: 'default' }, secrets: {} }, rig.target);
+    expect(rig.settings().taskViewMode).toBe('default');
+    // 同级设置不受影响。
+    expect(rig.settings().workbenchEnabled).toBe(false);
+  });
 });

@@ -1861,6 +1861,7 @@ export const enUS = {
   'task.run.loading': 'Loading run log…',
   'task.run.loadFailed': 'Failed to load run log',
   'task.run.empty': "This task hasn't started running yet.",
+  'task.run.emptyFiltered': 'No execution details to show in this view.',
   'task.run.missing': 'Task record not found or was cleaned up.',
   'task.run.startedAt': 'Started {time}',
   'task.run.duration': 'Took {time}',
@@ -4349,6 +4350,14 @@ export const enUS = {
   'settingsItem.general.task-loop.field.maxWallMinutes': 'Maximum run time (minutes)',
   'settingsItem.general.task-loop.field.maxWallMinutes.hint':
     '0 means unlimited; default is 240 minutes.',
+  'settingsItem.general.task-view-mode.title': 'Task view mode',
+  'settingsItem.general.task-view-mode.summary':
+    'How the execution process is shown on the task detail page: Default keeps only the first message text, tool calls and final reply; Verbose keeps all text and thinking',
+  'settingsItem.general.task-view-mode.field.mode': 'Display',
+  'settingsItem.general.task-view-mode.field.mode.hint':
+    'Default: only the first message text, tool calls and the final reply. Verbose: all text and thinking.',
+  'settingsItem.general.task-view-mode.option.mode.default': 'Default',
+  'settingsItem.general.task-view-mode.option.mode.verbose': 'Verbose',
   'settingsItem.general.chat-display.title': 'Conversation display',
   'settingsItem.general.chat-display.summary':
     'The conversation itself is always shown; notifications and process content follow your checkmarks (only task cards are shown by default, the rest are hidden)',

@@ -110,32 +110,47 @@ export type SettingOptionSource = z.infer<typeof settingOptionSourceSchema>;
 export const settingOptionSchema = z.object({ value: z.string(), label: z.string() });
 export type SettingOption = z.infer<typeof settingOptionSchema>;
 
-export const settingFieldSpecSchema = z.object({
-  /** 字段名：`values` / `proposed` / `before` 的键。 */
-  name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/),
-  label: z.string().min(1),
-  type: settingFieldTypeSchema,
-  /** 敏感：敏感类型恒为 true；非敏感类型也可显式标记（如 Bot 预填也不采用的字段）。 */
-  sensitive: z.boolean(),
-  options: settingOptionSourceSchema.optional(),
-  /** `options = 'static'` 时的可选值。 */
-  staticOptions: z.array(settingOptionSchema).optional(),
-  /** 多选（数组值）。 */
-  multiple: z.boolean().optional(),
-  /** number 字段的取值范围 / 步长（设置页与卡片共用，不做静默夹取）。 */
-  min: z.number().optional(),
-  max: z.number().optional(),
-  step: z.number().positive().optional(),
-  /** 数字 / 开关控件的缺省值（没有存值时使用；缺省按 min / false）。 */
-  defaultValue: z.number().optional(),
-  hint: z.string().optional(),
-  /**
-   * 这个字段写到设置存储的哪个点路径（`store.kind = 'settings'` 时）；缺省 = 字段名。
-   * 通用渲染（FieldEditorCard）与通用标量适配器按它读写，如 `workbenchEnabled`、
-   * `taskLoop.idleWarnAfter`。
-   */
-  path: z.string().min(1).optional(),
-});
+export const settingFieldSpecSchema = z
+  .object({
+    /** 字段名：`values` / `proposed` / `before` 的键。 */
+    name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/),
+    label: z.string().min(1),
+    type: settingFieldTypeSchema,
+    /** 敏感：敏感类型恒为 true；非敏感类型也可显式标记（如 Bot 预填也不采用的字段）。 */
+    sensitive: z.boolean(),
+    options: settingOptionSourceSchema.optional(),
+    /** `options = 'static'` 时的可选值。 */
+    staticOptions: z.array(settingOptionSchema).optional(),
+    /** 多选（数组值）。 */
+    multiple: z.boolean().optional(),
+    /** number 字段的取值范围 / 步长（设置页与卡片共用，不做静默夹取）。 */
+    min: z.number().optional(),
+    max: z.number().optional(),
+    step: z.number().positive().optional(),
+    /** 数字 / 开关控件的缺省值（没有存值时使用；缺省按 min / false）。 */
+    defaultValue: z.number().optional(),
+    hint: z.string().optional(),
+    /**
+     * 这个字段写到设置存储的哪个点路径（`store.kind = 'settings'` 时）；缺省 = 字段名。
+     * 通用渲染（FieldEditorCard）与通用标量适配器按它读写，如 `workbenchEnabled`、
+     * `taskLoop.idleWarnAfter`。
+     */
+    path: z.string().min(1).optional(),
+    /**
+     * 静态下拉的呈现方式：`select`（缺省）= 下拉菜单；`pill` = 药丸形分段切换。
+     * 只影响渲染，不影响读写与选项校验；只能用于 `type: 'select'` + `options: 'static'`。
+     */
+    presentation: z.enum(['select', 'pill']).optional(),
+  })
+  .superRefine((field, ctx) => {
+    if (field.presentation !== 'pill') return;
+    if (field.type === 'select' && field.options === 'static') return;
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['presentation'],
+      message: 'presentation: pill 只能用于静态下拉字段（type: select + options: static）',
+    });
+  });
 export type SettingFieldSpec = z.infer<typeof settingFieldSpecSchema>;
 
 /**
