@@ -464,12 +464,17 @@ html.wco [data-streamdown='table-fullscreen'] {
 /*
  * 用户气泡的 markdown 排版（MessageBody 的 [data-user-markdown]）：与 Bot 气泡
  * 同一条 markdown 管线，但气泡底色是对话 Bot 的强调色、文字色由
- * avatarOnFillForeground 决定，而 streamdown 的词色工具类在 node_modules 里、
- * Tailwind 生成不到——所以这里只补「跟随 currentColor」的结构样式，不改 Bot
- * 气泡（规则全部限定在 [data-user-markdown] 内）。
+ * avatarOnFillForeground 决定。streamdown 的 theme 给段落 / 标题 / 列表 /
+ * 加粗等元素挂了 text-foreground 之类的词色类；这些类名在应用源码里也出现，
+ * Tailwind 会生成，于是一部分节点会被改回页面前景色。默认「黑白」强调色的
+ * 气泡底色恰好就是 --foreground（亮色黑 / 暗色白），列表和加粗文字便与背景
+ * 同色——只有选中时才能看到内容。这里把可能带词色类的元素统一收回到
+ * currentColor；规则全部限定在 [data-user-markdown] 内，不改 Bot 气泡。
  *
- * 1. 段落/标题/引用/表格一律继承气泡文字色，链接用 currentColor 下划线（蓝链接
- *    压在强调色上没法看）。
+ * 1. 段落/标题/列表/引用/加粗/行内代码/表格一律继承气泡文字色，链接用
+ *    currentColor 下划线（蓝链接压在强调色上没法看）。注意 streamdown 的
+ *    strong 输出是 `span[data-streamdown-strong]`，不是语义化的 `<strong>`；
+ *    列表的 text-foreground 挂在 ul/ol 上，li 从父级继承。
  * 2. 块间距：preflight 把 p 的 margin 清零、包里的 my-* 又生成不到，多段文本会
  *    粘成一团；Streamdown 的根 div 里才是各个块（可能是 display:contents 的 dir
  *    包装层，所以不用 `> * + *` 也不要靠 sibling margin），给根 div 设 flex
@@ -480,7 +485,31 @@ html.wco [data-streamdown='table-fullscreen'] {
 [data-user-markdown] {
   overflow-wrap: anywhere;
 }
-[data-user-markdown] :is(p, h1, h2, h3, h4, h5, h6, blockquote, td, th, strong, em, del) {
+[data-user-markdown]
+  :is(
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    ul,
+    ol,
+    li,
+    blockquote,
+    strong,
+    [data-streamdown-strong],
+    em,
+    del,
+    [data-streamdown-del],
+    td,
+    th,
+    [data-streamdown-codespan],
+    [data-streamdown-inline-math],
+    [data-streamdown-block-math],
+    [data-streamdown-block-math] > div > div
+  ) {
   color: inherit;
   margin-block: 0;
 }

@@ -270,6 +270,21 @@ test.describe('输入框草稿按会话缓存', () => {
       const bubble = page.locator('[data-testid="user-bubble"]').first();
       await expect(bubble).toContainText('第一步', { timeout: 15_000 });
       await expect(bubble).toContainText('待办甲');
+
+      // 回归：默认「黑白」强调色下，气泡底色就是页面前景色（--foreground）。
+      // streamdown 的 ul/ol 带 text-foreground；若没收回 currentColor，列表会和
+      // 气泡同色，肉眼完全看不到（只有选中时才显形）。加粗 / 行内代码等带
+      // 词色类的元素由 app.css 的静态用例覆盖（本用例的输入框不解析 `**`）。
+      const colors = await bubble.evaluate((el) => {
+        const list = el.querySelector('[data-streamdown-ol], [data-streamdown-ul]');
+        return {
+          bubble: getComputedStyle(el).color,
+          background: getComputedStyle(el).backgroundColor,
+          list: list === null ? null : getComputedStyle(list).color,
+        };
+      });
+      expect(colors.bubble).not.toBe(colors.background);
+      expect(colors.list).toBe(colors.bubble);
     } finally {
       await closeSession(session);
     }
