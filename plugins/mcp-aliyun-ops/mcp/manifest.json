@@ -2,29 +2,17 @@
   "manifest_version": "0.3",
   "name": "kepcup-aliyun-ops",
   "display_name": "阿里云 OpenAPI",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "通过阿里云 OpenAPI 执行资源查询、API 检索与文档查询；凭据仅在本机。",
   "author": {
     "name": "KepCup"
   },
   "server": {
-    "type": "uv",
-    "entry_point": "server/main.py",
+    "type": "node",
+    "entry_point": "server/launcher.mjs",
     "mcp_config": {
-      "command": "uv",
-      "args": [
-        "run",
-        "--no-project",
-        "--offline",
-        "--no-index",
-        "--find-links",
-        "${__dirname}/wheels",
-        "--python",
-        "3.12",
-        "--with-requirements",
-        "${__dirname}/requirements.txt",
-        "${__dirname}/server/main.py"
-      ],
+      "command": "node",
+      "args": ["${__dirname}/server/launcher.mjs"],
       "env": {
         "ALIBABA_CLOUD_ACCESS_KEY_ID": "${user_config.accessKeyId}",
         "ALIBABA_CLOUD_ACCESS_KEY_SECRET": "${user_config.accessKeySecret}",
@@ -58,23 +46,6 @@
         "ALIBABA_CLOUD_ROLE_ARN": "",
         "ALIBABA_CLOUD_ROLE_SESSION_NAME": "",
         "UV_PYTHON_DOWNLOADS": "never"
-      },
-      "platform_overrides": {
-        "darwin": {
-          "env": {
-            "UV_PYTHON_INSTALL_DIR": "${HOME}/.kepcup/toolchains/python/3.12.11"
-          }
-        },
-        "linux": {
-          "env": {
-            "UV_PYTHON_INSTALL_DIR": "${HOME}/.kepcup/toolchains/python/3.12.11"
-          }
-        },
-        "win32": {
-          "env": {
-            "UV_PYTHON_INSTALL_DIR": ""
-          }
-        }
       }
     }
   },
@@ -115,10 +86,6 @@
     }
   },
   "compatibility": {
-    "platforms": [
-      "darwin",
-      "win32",
-      "linux"
-    ]
+    "platforms": ["darwin", "win32", "linux"]
   }
 }

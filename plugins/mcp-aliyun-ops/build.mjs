@@ -47,7 +47,14 @@ const wheelsDir = path.join(buildDir, 'wheels');
 const licenseSource = path.join(pluginDir, 'LICENSES', 'Apache-2.0.txt');
 const licenseEntry = 'LICENSES/Apache-2.0.txt';
 
-const FILES = ['manifest.json', 'pyproject.toml', 'requirements.txt', 'server/main.py', 'uv.lock'];
+const FILES = [
+  'manifest.json',
+  'pyproject.toml',
+  'requirements.txt',
+  'server/main.py',
+  'server/launcher.mjs',
+  'uv.lock',
+];
 const FIXED_MTIME = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000);
 const TEA_SDIST_NAME = 'alibabacloud-tea-0.4.3.tar.gz';
 const READ_ONLY_POLICY =
@@ -348,33 +355,48 @@ export function verifyInputs() {
   const manifest = JSON.parse(read('manifest.json'));
   const plugin = JSON.parse(readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
   if (manifest.version !== plugin.version) {
-    fail(`manifest.version (${manifest.version}) 必须与 plugin.json version (${plugin.version}) 一致`);
+    fail(
+      `manifest.version (${manifest.version}) 必须与 plugin.json version (${plugin.version}) 一致`,
+    );
   }
-  if (plugin.contributions?.mcp?.[0]?.file !== 'mcp/aliyun.mcpb') {
+  if (!Array.isArray(plugin.instances) || !plugin.instances.includes('mcp')) {
+    fail("plugin.json 必须声明 instances: ['mcp']（每个账号一个实例）");
+  }
+  const contribution = plugin.contributions?.mcp?.[0];
+  if (contribution?.kind !== 'mcpb') fail('plugin.json 的 mcp 贡献必须是内嵌 mcpb 模版');
+  if (contribution.file !== 'mcp/aliyun.mcpb') {
     fail('plugin.json 的 mcp 贡献必须指向 mcp/aliyun.mcpb');
   }
+  const instanceFields = contribution.instanceFields ?? [];
+  const instanceKeys = new Set();
+  for (const field of instanceFields) {
+    if (['label', 'url'].includes(field.key)) fail(`instanceFields 不能使用内置键 ${field.key}`);
+    if (instanceKeys.has(field.key)) fail(`instanceFields 字段重复：${field.key}`);
+    instanceKeys.add(field.key);
+  }
+  for (const [key, field] of Object.entries(manifest.user_config ?? {})) {
+    const mirrored = instanceFields.find((entry) => entry.key === key);
+    if (mirrored === undefined) fail(`instanceFields 必须镜像 user_config.${key}（账号表单字段）`);
+    if (mirrored.type !== field.type) fail(`instanceFields.${key}.type 必须与 user_config 一致`);
+    if (field.required && mirrored.required !== true && field.default === undefined) {
+      fail(`instanceFields.${key} 必须 required（user_config 必填且无默认值）`);
+    }
+    if (Boolean(mirrored.sensitive) !== Boolean(field.sensitive)) {
+      fail(`instanceFields.${key}.sensitive 必须与 user_config 一致`);
+    }
+  }
+  if (!instanceKeys.has('note')) fail('instanceFields 必须提供 note（账号备注）');
   if (manifest.manifest_version !== '0.3') fail('manifest.json 必须是 MCPB v0.3 清单');
   if (manifest.name !== 'kepcup-aliyun-ops') fail('manifest.name 必须是 kepcup-aliyun-ops');
-  if (manifest.server?.type !== 'uv') fail('manifest.server.type 必须是 uv');
-  if (manifest.server?.entry_point !== 'server/main.py') {
-    fail('manifest.server.entry_point 必须是 server/main.py');
+  if (manifest.server?.type !== 'node')
+    fail('manifest.server.type 必须是 node（launcher 解析 uv/Python）');
+  if (manifest.server?.entry_point !== 'server/launcher.mjs') {
+    fail('manifest.server.entry_point 必须是 server/launcher.mjs');
   }
 
   const args = manifest.server?.mcp_config?.args ?? [];
-  for (const required of [
-    'run',
-    '--no-project',
-    '--offline',
-    '--no-index',
-    '--find-links',
-    '${__dirname}/wheels',
-    '--python',
-    '3.12',
-    '--with-requirements',
-    '${__dirname}/requirements.txt',
-    '${__dirname}/server/main.py',
-  ]) {
-    if (!args.includes(required)) fail(`manifest.server.mcp_config.args 缺少 ${required}`);
+  if (args.length !== 1 || args[0] !== '${__dirname}/server/launcher.mjs') {
+    fail('manifest.server.mcp_config.args 必须是 ["${__dirname}/server/launcher.mjs"]');
   }
 
   const env = manifest.server?.mcp_config?.env ?? {};
@@ -394,21 +416,15 @@ export function verifyInputs() {
     if (env[key] !== value) fail(`manifest env.${key} 必须是 ${JSON.stringify(value)}`);
   }
   if (env.UV_PYTHON_INSTALL_DIR !== undefined) {
-    fail('manifest base env 不能设置 UV_PYTHON_INSTALL_DIR；应按平台放在 platform_overrides');
+    fail('manifest 不能设置 UV_PYTHON_INSTALL_DIR；由 launcher 按 KepCup 工具链是否存在决定');
   }
   for (const key of DANGEROUS_ENV_KEYS) {
     if (env[key] !== '') fail(`manifest env.${key} 必须显式清空（防止继承宿主值）`);
   }
 
   const overrides = manifest.server?.mcp_config?.platform_overrides ?? {};
-  for (const platform of ['darwin', 'linux']) {
-    const value = overrides[platform]?.env?.UV_PYTHON_INSTALL_DIR;
-    if (typeof value !== 'string' || !value.includes('3.12.11')) {
-      fail(`platform_overrides.${platform} 必须把 UV_PYTHON_INSTALL_DIR 指向 3.12.11 工具链`);
-    }
-  }
-  if (overrides.win32?.env?.UV_PYTHON_INSTALL_DIR !== '') {
-    fail('platform_overrides.win32 必须把 UV_PYTHON_INSTALL_DIR 置空（使用原生 Python 3.12）');
+  if (Object.keys(overrides).length > 0) {
+    fail('manifest 不再需要 platform_overrides；Python 解析由 launcher 负责');
   }
 
   const exposed = env.ALIBABACLOUD_MCP_ALLOW_TOOLS.split(',');
@@ -456,6 +472,17 @@ export function verifyInputs() {
   const entry = read('server/main.py');
   if (!entry.includes('proxy_main([])')) {
     fail('server/main.py 必须调用 proxy_main([])');
+  }
+  const launcher = read('server/launcher.mjs');
+  for (const fragment of [
+    "['python', 'find', '3.12']",
+    'UV_PYTHON_INSTALL_DIR',
+    'UV_PYTHON_DOWNLOADS',
+    '--find-links',
+    'requirements.txt',
+    'main.py',
+  ]) {
+    if (!launcher.includes(fragment)) fail(`server/launcher.mjs 缺少运行时解析片段：${fragment}`);
   }
   if (!entry.includes('DEFAULT_SAFETY_POLICY') || !entry.includes('DEFAULT_ALLOW_TOOLS')) {
     fail('server/main.py 必须保留默认安全策略与工具白名单');
@@ -509,7 +536,9 @@ async function ensureCache(entries) {
         }
       }
       if (buffer === undefined) {
-        fail(`下载 ${entry.filename} 失败：${lastError instanceof Error ? lastError.message : lastError}`);
+        fail(
+          `下载 ${entry.filename} 失败：${lastError instanceof Error ? lastError.message : lastError}`,
+        );
       }
       if (buffer.length !== entry.size) {
         fail(`下载 ${entry.filename} 大小不符：${buffer.length} != ${entry.size}`);
@@ -574,11 +603,15 @@ function entriesOf(wheelFiles) {
 
 function zipTo(target, wheelFiles) {
   rmSync(target, { force: true });
-  execFileSync('zip', ['-r', '-X', '-D', '-q', '-n', '.whl:.tar.gz', target, ...entriesOf(wheelFiles)], {
-    cwd: buildDir,
-    stdio: 'inherit',
-    env: { ...process.env, TZ: 'UTC' },
-  });
+  execFileSync(
+    'zip',
+    ['-r', '-X', '-D', '-q', '-n', '.whl:.tar.gz', target, ...entriesOf(wheelFiles)],
+    {
+      cwd: buildDir,
+      stdio: 'inherit',
+      env: { ...process.env, TZ: 'UTC' },
+    },
+  );
   return sha256(readFileSync(target));
 }
 

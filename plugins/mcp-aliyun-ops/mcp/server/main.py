@@ -8,7 +8,7 @@
 过 `ALIBABACLOUD_MCP_BEARER_TOKEN` / `TOKEN_COMMAND` / `SAFETY_POLICY` 等变量，会静默
 改变插件的只读默认或绕过静态 AK。因此入口在导入上游包之前：
 - 清掉除本插件受控键以外的 `ALIBABA_CLOUD_*` / `ALIBABACLOUD_MCP_*`；
-- 强制只使用安装表单里的静态 AK；
+- 强制只使用账号表单里的静态 AK；
 - 校验 serverUrl 必须是 https 且不含 userinfo；
 - 校验安全策略至少有一条 catch-all，缺失时追加 `*=deny`。
 """
@@ -82,11 +82,11 @@ def _sanitize_environment() -> None:
 
     if not ak_id or not ak_secret:
         _fail(
-            "缺少 AccessKey ID / Secret。请在扩展中心 → 已安装 → 阿里云运维 →"
-            "「管理 / 更新」里填写后重试；插件不会回落到本地 CLI 凭据。"
+            "缺少 AccessKey ID / Secret。请在扩展中心 → 已安装 → 阿里云运维 →「管理」里"
+            "添加账号并填写后重试；插件不会回落到本地 CLI 凭据。"
         )
     if ak_id.startswith("secret:env:") or ak_secret.startswith("secret:env:"):
-        _fail("凭据占位符未被宿主解析；请重新打开插件安装 / 更新表单保存凭据。")
+        _fail("凭据占位符未被宿主解析；请在账号管理里重新填写 AccessKey 后重试。")
 
     for key in list(os.environ):
         if key.startswith("ALIBABA_CLOUD_") and key not in _ALLOWED_ALIBABA_ENV:
