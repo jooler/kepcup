@@ -34,8 +34,9 @@ MCPB 打包格式遵循 Model Context Protocol 的 MCPB 规范：
 
 ## 本插件
 
-`plugin.json`、`icon.svg`、`README.md`、`skills/aliyun-ops/SKILL.md`、`mcp/server/main.py`、
-`mcp/manifest.json` 与 `build.mjs` 由 KepCup 项目原创撰写，通过 KepCup 插件市场分发。
+`plugin.json`、`icon.svg`、`README.md`、`skills/aliyun-ops/SKILL.md`、`mcp/server/launcher.mjs`、
+`mcp/server/main.py`、`mcp/manifest.json` 与 `build.mjs` 由 KepCup 项目原创撰写，通过 KepCup
+插件市场分发。
 技能正文依据阿里云 OpenAPI 官方文档与代理公开行为整理，不含上游仓库的逐字文档或代码。
 
 阿里云、Alibaba Cloud、AccessKey、RAM 等名称与标识属于阿里巴巴集团；本插件是 KepCup 的
