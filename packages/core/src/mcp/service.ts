@@ -1044,25 +1044,41 @@ export class McpService {
       server.transport === 'stdio'
         ? undefined
         : await this.#resolveHeaderSecrets(server, secretValues);
-    const transport =
-      server.transport === 'stdio'
-        ? new StdioTransport({
-            command: server.command ?? '',
-            args: this.#resolveSecretValues(server.id, server.args ?? [], 'env', secretValues),
-            env: this.#resolveRecordSecrets(server.id, server.env, 'env', secretValues),
-          })
-        : server.transport === 'sse'
-          ? new SseTransport({
-              url: server.url ?? '',
-              headers,
-            })
-          : new StreamableHttpTransport({
-              url: server.url ?? '',
-              headers,
-              // D73：OAuth 令牌由运行时提供者供给（只读 Vault + 主动刷新；从不自行授权）。
-              ...(server.auth === 'oauth' ? { authProvider: this.#authProviderFor(server) } : {}),
-              ...(guardedFetch !== undefined ? { fetch: guardedFetch } : {}),
-            });
+    let transport: StdioTransport | SseTransport | StreamableHttpTransport;
+    /** Values that came from `secret:*` placeholders — redacted from child stderr. */
+    const stdioSecrets = new Set<string>();
+    if (server.transport === 'stdio') {
+      const args = this.#resolveSecretValues(server.id, server.args ?? [], 'env', secretValues);
+      const env = this.#resolveRecordSecrets(server.id, server.env, 'env', secretValues);
+      (server.args ?? []).forEach((raw, index) => {
+        if (!raw.startsWith('secret:env:')) return;
+        const value = args[index];
+        if (value !== undefined && value.length >= 4) stdioSecrets.add(value);
+      });
+      for (const [key, raw] of Object.entries(server.env ?? {})) {
+        if (!raw.startsWith('secret:env:')) continue;
+        const value = env?.[key];
+        if (value !== undefined && value.length >= 4) stdioSecrets.add(value);
+      }
+      transport = new StdioTransport({
+        command: server.command ?? '',
+        args,
+        env,
+      });
+    } else if (server.transport === 'sse') {
+      transport = new SseTransport({
+        url: server.url ?? '',
+        headers,
+      });
+    } else {
+      transport = new StreamableHttpTransport({
+        url: server.url ?? '',
+        headers,
+        // D73：OAuth 令牌由运行时提供者供给（只读 Vault + 主动刷新；从不自行授权）。
+        ...(server.auth === 'oauth' ? { authProvider: this.#authProviderFor(server) } : {}),
+        ...(guardedFetch !== undefined ? { fetch: guardedFetch } : {}),
+      });
+    }
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), MCP_CONNECT_TIMEOUT_MS);
     timer.unref?.();
@@ -1075,6 +1091,24 @@ export class McpService {
           });
         }),
       ]);
+    } catch (error) {
+      // R4: a stdio child that exits before the initialize handshake closes the transport
+      // with a generic "MCP connection closed" — the actionable reason (missing Python,
+      // bad credentials, missing runtime) is on its stderr. Surface the tail, redacted.
+      const stderr = stdioStderrTail(transport, stdioSecrets);
+      if (stderr !== '') {
+        this.#deps.logger.warn(
+          { serverId: server.id, serverName: server.name, stderr },
+          'mcp stdio server exited before initialize',
+        );
+        const message = error instanceof Error ? error.message : String(error);
+        // instanceof 而非消息匹配：SDK 允许自定义 close 消息（如 "MCP client is closing"），
+        // 此场景语义相同（子进程起了就退，握手没完成）。
+        const reason =
+          error instanceof McpConnectionClosedError ? 'MCP 服务启动后立即退出' : message;
+        throw new Error(`${reason}；启动输出：${stderr}`, { cause: error });
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -1217,4 +1251,24 @@ export class McpService {
     ];
     return `「${server.name}」缺少凭据：${names.join('、')} 尚未填写，请在扩展中心 → 已安装 → ${server.name} →「管理」里填写后重试`;
   }
+}
+
+/**
+ * Last actionable lines from a stdio child's stderr, with resolved secret values
+ * redacted. Empty for non-stdio transports or a child that wrote nothing.
+ */
+function stdioStderrTail(transport: unknown, secrets: ReadonlySet<string>): string {
+  if (!(transport instanceof StdioTransport)) return '';
+  let text = transport.stderr.trim();
+  if (text === '') return '';
+  for (const secret of secrets) {
+    if (secret.length >= 4) text = text.split(secret).join('***');
+  }
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(-4)
+    .join('；')
+    .slice(0, 600);
 }
