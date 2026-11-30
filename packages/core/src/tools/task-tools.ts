@@ -456,7 +456,7 @@ export function buildTaskTools(input: {
       'writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
       '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
-      '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。派出后不必再复述「已派出」——任务卡会即时出现在对话里；有排队、能力不可用等用户需要知道的情况时才补一句。',
+      '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。调用前在同一条回复里先用一句话告诉用户你要拉起任务去做什么（这句话在任务派出前就会发给用户）；派出后不必再复述「已派出」——任务卡会即时出现在对话里；有排队、能力不可用等用户需要知道的情况时才补一句。',
     parameters: Type.Object(
       {
         title: Type.String({
@@ -557,7 +557,7 @@ export function buildTaskTools(input: {
   }> = {
     name: 'inject_task',
     description:
-      '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。转交后告诉用户你把话转给了哪条任务。',
+      '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。在调用的同一条回复里告诉用户你把话转给了哪条任务；已经说过就不用再说。',
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '目标任务 id' }),
@@ -596,7 +596,7 @@ export function buildTaskTools(input: {
   const cancelTask: ToolDefinition<{ task_id: string; reason: string }> = {
     name: 'cancel_task',
     description:
-      '取消一条排队中或进行中的任务（用户改主意、与新要求冲突）。已经做出的改动不会自动撤销。取消后告诉用户。',
+      '取消一条排队中或进行中的任务（用户改主意、与新要求冲突）。已经做出的改动不会自动撤销。在调用的同一条回复里告诉用户停掉了哪条；已经说过就不用再说。',
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '要取消的任务 id' }),

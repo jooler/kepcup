@@ -313,6 +313,8 @@ class RunHandleImpl implements RunHandle {
   #terminatedReason: string | null = null;
   /** D145 Phase D：最后一次 assistant 消息的停止面（事件时序，遗漏免疫）。 */
   #lastAssistant: { stopReason: string; errorMessage: string | null } | null = null;
+  /** 当前流式 assistant 消息已经出现过工具调用（`assistant_preamble` 每条消息至多一次）。 */
+  #toolCallStarted = false;
   #agentEnded = false;
   /** agent_start 之后为真：此前的 abort / fail 拿不到 agent_settled，需直接结算。 */
   #runStarted = false;
@@ -562,6 +564,21 @@ class RunHandleImpl implements RunHandle {
         // prompt() await 到整个 run 结束才返回，触发批消息在这里第一时间捕获
         // （路由重启的图片重建需要它的引用）。
         this.#triggerMessage = event.message as unknown as { role: string; content: unknown };
+      }
+      if (event.type === 'message_start' && event.message.role === 'assistant') {
+        this.#toolCallStarted = false;
+      }
+      if (event.type === 'message_update') {
+        // 工具要等整条消息写完（message_end）才执行；start_task 这类参数很长的
+        // 调用要写好几秒。第一个工具调用一开始写，就先交出它前面的说明文字，
+        // 让「我先看看文档 / 我拉起个任务」比工具本身先到用户眼前。
+        const update = event.assistantMessageEvent;
+        if (update.type !== 'toolcall_start' || this.#toolCallStarted) return;
+        this.#toolCallStarted = true;
+        if (this.#aborted || this.#failure !== null) return;
+        const text = textOf(update.partial.content.slice(0, update.contentIndex)).trim();
+        if (text.length > 0) this.emit({ type: 'assistant_preamble', payload: { text } });
+        return;
       }
       if (event.type === 'message_end') {
         const message = event.message as PiAgentMessage & { usage?: UsageShape };

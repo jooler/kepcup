@@ -4,9 +4,9 @@ import { buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
 
 /**
  * 语音对话模式提示词（docs/design/53-voice-conversation.md 修订 v3）：只在
- * 对话轮且会话处于语音模式时注入 `<voice_conversation>`——立刻简短反馈（先
- * send_message 再拉起任务）、结论式回复、口语化、不调语音合成工具；普通
- * 对话轮与任务轮都不出现。
+ * 对话轮且会话处于语音模式时注入 `<voice_conversation>`——立刻简短反馈（在
+ * 调用工具的同一条回复里先说一句，工具执行前就播报）、结论式回复、口语化、
+ * 不调语音合成工具；普通对话轮与任务轮都不出现。
  */
 
 function bot(): Bot {
@@ -64,7 +64,8 @@ describe('buildSystemPrompt 语音对话模式', () => {
     const text = prompt({ voiceMode: true });
     expect(text).toContain('<voice_conversation>');
     expect(text).toContain('立刻给反馈');
-    expect(text).toContain('send_message');
+    expect(text).toContain('先在调用工具的同一条回复里说一句简短反馈');
+    expect(text).not.toContain('先调用 send_message');
     expect(text).toContain('只给结论');
     expect(text).toContain('没有待提交文件');
     expect(text).toContain('不要调用 generate_speech');
@@ -85,6 +86,8 @@ describe('buildSystemPrompt 语音对话模式', () => {
     const text = prompt({ voiceMode: true, language: 'en-US' });
     expect(text).toContain('You are in voice conversation mode');
     expect(text).toContain('start_task');
+    expect(text).toContain('in the same reply as the tool call');
+    expect(text).not.toContain('first call send_message');
     expect(text).toContain('Do not call generate_speech');
     expect(text).not.toContain('立刻给反馈');
   });
