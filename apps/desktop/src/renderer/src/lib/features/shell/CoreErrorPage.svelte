@@ -3,6 +3,10 @@
   import { core } from '$lib/rpc/client.svelte';
   import { t } from '$lib/i18n';
   import { updateStore } from '$lib/stores/update.svelte';
+  import {
+    externalUpdateChannelLabelKey,
+    resolveUpdateAvailability,
+  } from '$lib/features/update/external-update';
   import { Button } from '$lib/components/ui/button';
 
   let {
@@ -21,6 +25,19 @@
    */
   const versionTooLow = $derived(core.coreStatus?.code === 'DB_FROM_NEWER_VERSION');
   const checking = $derived(updateStore.status.phase === 'checking');
+  /**
+   * 商店 / Flatpak / Snap 版没有应用内更新：版本过低时改为提示去渠道更新，
+   * 不渲染「检查更新」按钮（点了也只会得到「已是最新」的误导结果）。
+   */
+  const updateChannel = $derived(core.platform?.updateChannel);
+  const updateAvailability = $derived(resolveUpdateAvailability(updateChannel));
+  const storeUpdateHint = $derived(
+    updateChannel === null || updateChannel === undefined
+      ? null
+      : t('shell.versionTooLowStoreHint', {
+          store: t(externalUpdateChannelLabelKey(updateChannel)),
+        }),
+  );
 
   function checkForUpdate(): void {
     updateStore.autoOpenRequested = true;
@@ -40,15 +57,21 @@
     <p class="max-w-md text-sm text-muted-foreground" data-testid="core-error-version-hint">
       {t('shell.versionTooLowHint')}
     </p>
-    <Button
-      size="sm"
-      variant="outline"
-      disabled={checking}
-      onclick={checkForUpdate}
-      data-testid="core-error-check-update"
-    >
-      {checking ? t('update.checking') : t('update.checkNow')}
-    </Button>
+    {#if storeUpdateHint !== null}
+      <p class="max-w-md text-sm text-muted-foreground" data-testid="core-error-managed-update">
+        {storeUpdateHint}
+      </p>
+    {:else if updateAvailability === 'in-app'}
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={checking}
+        onclick={checkForUpdate}
+        data-testid="core-error-check-update"
+      >
+        {checking ? t('update.checking') : t('update.checkNow')}
+      </Button>
+    {/if}
   {:else}
     <h1 class="text-lg font-semibold">{t('shell.coreFailed')}</h1>
     <p class="max-w-md text-sm text-muted-foreground">{hint ?? t('shell.coreFailedHint')}</p>

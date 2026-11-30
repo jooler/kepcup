@@ -1,4 +1,4 @@
-import type { CoreStatusPayload, SensorKind } from '@kepcup/shared';
+import type { CoreStatusPayload, ExternalUpdateChannel, SensorKind } from '@kepcup/shared';
 
 export interface PlatformInfo {
   version: string;
@@ -6,6 +6,12 @@ export interface PlatformInfo {
   arch: string;
   electronVersion: string;
   nodeVersion: string;
+  /**
+   * Store / Flatpak / Snap builds: the platform owns updates. Non-null means
+   * the renderer must hide every in-app update entry (check / download /
+   * install) — the main-process updater is disabled for the same channel.
+   */
+  updateChannel: ExternalUpdateChannel | null;
   /** P13 任务 4: false only via the e2e seam (KEPCUP_ONBOARDING=off). */
   onboardingVisible: boolean;
 }

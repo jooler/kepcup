@@ -101,7 +101,7 @@ release.yml 的 mac job 在构建后还有一道**成品守卫**（`Verify CuaDr
    - CLI 的更新操作目前只支持**免费**产品（KepCup 免费）；收费应用仍需在 Partner Center 手工提交。
 4. 本机安装 [Microsoft Store Developer CLI](https://github.com/microsoft/msstore-cli)（`msstore`，Windows/macOS/Linux 都支持；CI 用官方 action 安装并钉在 `v0.4.4`）。
 
-MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，认证通过后由商店重签（用 Windows 证书签反而会因发布者与商店身份不符而失败，CI 会清掉 `CSC_LINK` 并确认包里没有 `AppxSignature.p7x`）。商店版里应用内更新是关闭的（`apps/desktop/src/main/updater.ts` 检测到 `process.windowsStore` 后不检查更新源），由商店负责更新。`appx` 的图标资产来自 `apps/desktop/resources/appx/`（`pnpm --filter @kepcup/desktop icons` 生成）；缺失时 electron-builder 会回退到自带的 Sample 图。Partner Center 的 Submission options 可能要求说明 `runFullTrust`（桌面桥应用必需；KepCup 需要执行本机 CLI/子进程并读写用户文件），按实际用途填写；这是人工提交项，CI 不参与。
+MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，认证通过后由商店重签（用 Windows 证书签反而会因发布者与商店身份不符而失败，CI 会清掉 `CSC_LINK` 并确认包里没有 `AppxSignature.p7x`）。商店版里应用内更新是关闭的（`apps/desktop/src/main/updater.ts` 检测到 `process.windowsStore` 后不检查更新源），由商店负责更新；所有应用内更新入口（设置页的检查/下载/安装、侧栏圆钮、进度卡片、托盘「检查更新…」、版本过低页的检查按钮）都隐藏，设置页只保留版本号与「更新由 Microsoft Store 提供」的说明。`appx` 的图标资产来自 `apps/desktop/resources/appx/`（`pnpm --filter @kepcup/desktop icons` 生成）；缺失时 electron-builder 会回退到自带的 Sample 图。Partner Center 的 Submission options 可能要求说明 `runFullTrust`（桌面桥应用必需；KepCup 需要执行本机 CLI/子进程并读写用户文件），按实际用途填写；这是人工提交项，CI 不参与。
 
 ### 4. Windows 签名（可选，可以以后再做）
 
@@ -148,7 +148,7 @@ MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，�
 ## 各渠道的更新方式
 
 - **GitHub 渠道**（dmg/zip、NSIS、AppImage、deb、rpm）：electron-updater 读 `electron-builder.yml` 里 `publish` 写入的 `app-update.yml`（`jooler/kepcup`），启动后延迟检查、之后定时检查，后台下载；有执行在进行时由 update-gate 等它结束或请用户确认后再重启安装（P13 任务 2）。`KEPCUP_UPDATE_URL` 环境变量可以在运行时改成任意 generic HTTPS 源。
-- **商店 / Flatpak / Snap 渠道**：`externalUpdateChannel()` 检测到 `process.windowsStore`、`process.mas`、`FLATPAK_ID` 或 `SNAP_NAME` 时不配置更新源、不检查，更新状态一直是 idle。Flatpak / Snap 的只读挂载无法被 electron-updater 替换，更新由对应渠道负责。
+- **商店 / Flatpak / Snap 渠道**：`externalUpdateChannel()` 检测到 `process.windowsStore`、`process.mas`、`FLATPAK_ID` 或 `SNAP_NAME` 时不配置更新源、不检查，更新状态一直是 idle。Flatpak / Snap 的只读挂载无法被 electron-updater 替换，更新由对应渠道负责。同一渠道快照经 `platform.info().updateChannel` 送到渲染层，设置页 / 侧栏 / 进度卡片 / 版本过低页 / 托盘的更新入口全部隐藏（设置页仅显示「更新由 Microsoft Store / App Store / Flatpak / Snap 提供」）。
 
 ## 更新镜像与选源（R2 + OSS）
 
@@ -213,7 +213,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 - [ ] **商店首版与自动提交**：第一个带 `MSSTORE_*` 变量的版本构建后，用 `store-upload.mjs X.Y.Z --download-only` 取包并在 Partner Center 手工提交；审核通过、应用上架后把 `MSSTORE_AUTO_PUBLISH` 设为 `true` 并同步，观察下一版本的 `store` job 成功提交（注意上一个商店提交仍在认证中时不能重复提交）。
 - [ ] **自动更新端到端**：装 `0.1.0` → 发 `0.1.1` → 三平台确认能收到更新并安装（[todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P13「自动更新端到端」）。
 - [ ] **商店版开机自启**：MSIX 里 `app.setLoginItemSettings` 不生效，需要在清单里声明 StartupTask（electron-builder `appx.customExtensionsPath`），运行时改用 StartupTask API。在此之前，商店版设置页的「开机自启」开关不起作用。
-- [ ] **商店版更新界面**：应用内更新关闭后状态一直是 idle，点「检查更新」会显示「已是最新」，容易误导。商店/Flatpak/Snap 版应该显示「由 Microsoft Store / Flatpak / Snap 更新」。
+- [x] **商店版更新界面**（2026-11-30）：`platform.info().updateChannel` 携带 `microsoft-store` / `mac-app-store` / `flatpak` / `snap`；渲染层隐藏设置页的检查/下载/安装入口、侧栏圆钮、进度卡片与版本过低页的检查按钮，设置页只显示「更新由 {store} 提供」；主进程托盘去掉「检查更新…」。普通安装（渠道为 null）行为不变。
 - [ ] **Linux 新渠道首跑**：第一次带 rpm/flatpak/snap 的版本观察 `linux-rpm`（2 个容器 job）、`linux-rpm-verify`（4 个）、`linux-flatpak`、`linux-snap`。重点看 RHEL 9/10 容器里 `dnf install` 的依赖解析、es-git 源码重建耗时（vendored libgit2/openssl，约 10 分钟）、flatpak-builder 在 GitHub runner 上的 bwrap/rofiles-fuse 可用性。失败只影响该版本发布，修好后重跑工作流即可。
 - [x] **Windows arm64 的 WSL rootfs**（2026-10-18 双架构接线解决）：rootfs job 现产 `resources/wsl/{x64,arm64}/` 双目录（arm64 容器跑在 qemu 上，`--platform` 与目标架构一一对应），electron-builder 按 `${arch}` 子目录取件；arm64 安装包不再带 x64 rootfs。**arm64 WSL2 真机自检仍留验证**——见 [todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P12。
 - [ ] **品牌信息统一**：`apps/desktop/package.json` 的 `homepage`/`author.email` 用的是 `kepcup.app`，公开站点也是 `kepcup.app`；`kepcup.com` 只托管 OAuth/下载/注册表服务。商店和 Linux 包的元数据都会显示这些值。

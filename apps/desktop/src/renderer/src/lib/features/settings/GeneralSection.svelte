@@ -4,6 +4,10 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { updateStore } from '$lib/stores/update.svelte';
   import { core } from '$lib/rpc/client.svelte';
+  import {
+    externalUpdateChannelLabelKey,
+    resolveUpdateAvailability,
+  } from '../update/external-update';
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { AlertTriangle, ArrowUpCircle, ChevronLeft, ChevronRight } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
@@ -107,6 +111,19 @@
   }
 
   const updateStatus = $derived(updateStore.status);
+  /**
+   * Store / Flatpak / Snap 版由平台负责更新：设置页只留版本号与一句说明，
+   * 不渲染检查 / 下载 / 安装入口（主进程同一判定在 update-channel.ts）。
+   */
+  const updateChannel = $derived(core.platform?.updateChannel);
+  const updateAvailability = $derived(resolveUpdateAvailability(updateChannel));
+  const updateManagedText = $derived(
+    updateChannel === null || updateChannel === undefined
+      ? null
+      : t('update.managedByStore', {
+          store: t(externalUpdateChannelLabelKey(updateChannel)),
+        }),
+  );
   const updateDownloading = $derived(updateStatus.phase === 'downloading');
   const updateWaitingRuns = $derived(updateStatus.phase === 'waiting-runs');
   /** ready：门控已确认无在途执行，普通按钮直接应用（BR-P13-005 安全相位）。 */
@@ -217,7 +234,15 @@
       <span class="text-xs text-muted-foreground">
         {t('settings.version')}: {core.platform?.version ?? '—'}
       </span>
-      {#if updateDownloading}
+      {#if updateManagedText !== null}
+        <!-- 外部渠道：更新由平台负责，不提供任何应用内更新入口。 -->
+        <span class="text-xs text-muted-foreground" data-testid="settings-update-managed">
+          {updateManagedText}
+        </span>
+      {:else if updateAvailability === 'unknown'}
+        <!-- platform.info 未返回：先不渲染可点击的更新入口（商店版不能闪出
+             误导性的「检查更新」）。 -->
+      {:else if updateDownloading}
         <!-- percent 未到（下载刚开始）时不显示误导性的 0%，退回无百分比文案。 -->
         <span
           class="font-medium text-emerald-600 dark:text-emerald-400"

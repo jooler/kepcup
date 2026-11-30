@@ -65,6 +65,35 @@ describe('语音对话模式（core）', () => {
     expect(reply?.content).toMatchObject({ text: '收到，马上处理', origin: 'voice' });
   });
 
+  it('语音轮里工具调用前的那句反馈也记 origin=voice，且只发一次', async () => {
+    const { core, llm } = await start();
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+    llm.script('mock-main', [
+      step().inTurn().replyTextAndToolCall('我先翻一下记录，请稍等', 'search_messages', { query: '周报' }),
+      step().inTurn().replyText('上周的周报已经发了'),
+    ]);
+
+    await core.rpc.call('conversations.setVoiceMode', {
+      conversationId: conv.id,
+      active: true,
+    });
+    await core.rpc.call('messages.send', {
+      conversationId: conv.id,
+      text: '上周周报发了吗',
+      voiceMode: true,
+    });
+    await waitForRun(core, conv.id, 'completed');
+
+    const replies = (await listMessages(core, conv.id)).filter(
+      (message) => message.senderBotId === bot.id,
+    );
+    expect(replies.map((message) => message.content)).toEqual([
+      expect.objectContaining({ text: '我先翻一下记录，请稍等', origin: 'voice' }),
+      expect.objectContaining({ text: '上周的周报已经发了', origin: 'voice' }),
+    ]);
+  });
+
   it('仅凭 messages.send(voiceMode) 也注入语音提示词（RPC 丢失兜底，且不写成会话态）', async () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '小艾');

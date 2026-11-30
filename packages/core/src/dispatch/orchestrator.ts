@@ -278,6 +278,7 @@ import {
   DelegationHost,
 } from './delegation.js';
 import { EpisodesService } from './episodes.js';
+import { createInterimTexts, type InterimTexts } from './interim-texts.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation } from './dispatcher.js';
@@ -6000,12 +6001,13 @@ export class Orchestrator {
         });
         this.#deps.publish('run.status', { run: updated });
       });
-      const unsubscribeInterim = this.#deliverInterimTexts(
+      const interim = this.#deliverInterimTexts(
         runId,
         batch,
         conv.type === 'project',
         handle,
         isTask ? runId : null,
+        voiceTurn,
       );
       // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
       // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
@@ -6040,7 +6042,7 @@ export class Orchestrator {
         unsubscribe();
         unsubscribeSetup();
         unsubscribeUntrusted();
-        unsubscribeInterim();
+        interim.unsubscribe();
         unsubscribeRouteSwitch();
         unsubscribeSteerConfirm();
         unsubscribeToolUsage();
@@ -6077,23 +6079,27 @@ export class Orchestrator {
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
       }
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
+      // 同一条消息先把开场白投出去、又以 stop 结束且文字没变：不再发第二遍。
+      const finalText = outcome.finalText.trim();
+      const visibleText =
+        finalText.length > 0 && finalText === interim.repeatedFinal() ? '' : outcome.finalText;
       if (
         !isTask &&
         outcome.status === 'completed' &&
         !outcome.skipReply &&
-        (outcome.finalText.trim().length > 0 || pendingArtifacts.length > 0)
+        (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
       ) {
         const message = messages.append({
           conversationId: batch.conversationId,
           senderType: 'bot',
           senderBotId: batch.botId,
           kind: 'text',
-          text: outcome.finalText,
+          text: visibleText,
           runId,
           // 53 号修订 v3：语音对话轮的可见回复记 origin:'voice'——UI 据此持久
           // 渲染语音气泡（退出模式后历史消息仍是语音形态）。无正文（纯附件）
           // 不标：没有可朗读 / 可作 caption 的内容。
-          ...(voiceTurn && outcome.finalText.trim().length > 0 ? { voiceMode: true } : {}),
+          ...(voiceTurn && visibleText.trim().length > 0 ? { voiceMode: true } : {}),
           ...(scheduleSource !== null ? { scheduleSource } : {}),
           ...(todoSource !== null ? { todoSource } : {}),
           ...(pendingArtifacts.length > 0 ? { artifacts: pendingArtifacts } : {}),
@@ -6978,10 +6984,14 @@ export class Orchestrator {
   /**
    * Interim visibility (todo/loop-interim-updates.md):
    * - Turn loops: prose on toolUse assistant turns becomes real bot messages
-   *   (capped per run; over-cap stays in run_steps only).
+   *   (capped per run; over-cap stays in run_steps only). The prose before a
+   *   message's first tool call goes out as soon as the model starts writing
+   *   that call (`assistant_preamble`); the message end only adds what follows.
+   *   Those two pieces share one guardrail slot.
    * - Task loops: prose updates a **single** status overlay (`runs.last_progress`
    *   + status line / task card) — never stacked chat bubbles; cleared on
-   *   successful settle, kept on incomplete stop.
+   *   successful settle, kept on incomplete stop. The overlay is refreshed with
+   *   the full prose when the message ends.
    */
   #deliverInterimTexts(
     runId: string,
@@ -6990,41 +7000,57 @@ export class Orchestrator {
     handle: RunHandle,
     /** D75 §6.1: non-null = task run; status overlay instead of chat bubbles. */
     taskId: string | null = null,
-  ): () => void {
-    let delivered = 0;
+    /** 语音对话模式的对话轮：中间说明与最终回复一样记 origin: 'voice'。 */
+    voiceTurn = false,
+  ): { unsubscribe: () => void; repeatedFinal: () => string | null } {
     const max = isProject ? INTERIM_TEXT_MAX_PER_RUN_GROUP : INTERIM_TEXT_MAX_PER_RUN;
-    return handle.onEvent((event) => {
-      if (event.type !== 'assistant') return;
-      const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
-      if (stopReason !== 'toolUse') return;
-      const trimmed = (text ?? '').trim();
-      if (trimmed.length === 0) return;
-      const clipped =
-        trimmed.length > INTERIM_TEXT_MAX_CHARS
-          ? `${trimmed.slice(0, INTERIM_TEXT_MAX_CHARS)}…`
-          : trimmed;
-      if (taskId !== null) {
-        // Single mutable status notification — overwrite, do not stack bubbles.
-        this.#taskHost.recordStatus(taskId, clipped);
-        this.#deps.publish('run.progress', {
-          runId,
-          conversationId: batch.conversationId,
-          text: clipped,
-        });
-        return;
-      }
-      delivered += 1;
-      if (delivered > max) return;
+    // 任务不堆气泡，状态行每次都覆盖，不占对话轮的条数额度。
+    const texts: InterimTexts = createInterimTexts(
+      taskId === null ? max : Number.POSITIVE_INFINITY,
+    );
+    const clip = (text: string): string =>
+      text.length > INTERIM_TEXT_MAX_CHARS ? `${text.slice(0, INTERIM_TEXT_MAX_CHARS)}…` : text;
+    const deliverStatus = (text: string): void => {
+      const clipped = clip(text);
+      this.#taskHost.recordStatus(taskId!, clipped);
+      this.#deps.publish('run.progress', {
+        runId,
+        conversationId: batch.conversationId,
+        text: clipped,
+      });
+    };
+    const deliverTurn = (text: string): void => {
       const message = this.#deps.messages.append({
         conversationId: batch.conversationId,
         senderType: 'bot',
         senderBotId: batch.botId,
         kind: 'text',
-        text: clipped,
+        text: clip(text),
         runId,
+        ...(voiceTurn ? { voiceMode: true } : {}),
       });
       this.#recordBotMessage(runId, message);
-    });
+    };
+    return {
+      repeatedFinal: () => texts.repeatedFinal(),
+      unsubscribe: handle.onEvent((event) => {
+        if (event.type === 'assistant_preamble') {
+          const text = texts.preamble(event.payload.text);
+          if (text === null) return;
+          if (taskId !== null) deliverStatus(text);
+          else deliverTurn(text);
+          return;
+        }
+        if (event.type !== 'assistant') return;
+        const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
+        const plan = texts.messageEnd(text ?? '', stopReason);
+        if (taskId !== null) {
+          if (plan.task !== null) deliverStatus(plan.task);
+          return;
+        }
+        if (plan.turn !== null) deliverTurn(plan.turn);
+      }),
+    };
   }
   /** Persists engine events as (redacted) run steps. */
   #persistSteps(runId: string, conversationId: string, handle: RunHandle): () => void {

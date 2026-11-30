@@ -615,6 +615,35 @@ describe('response loop', () => {
     void llm;
   });
 
+  it('task interim prose is published on run.progress before settle clears the status line', async () => {
+    const { core, llm } = await start();
+    llm.script(
+      'mock-main',
+      viaTask({
+        taskSteps: [
+          step().replyTextAndToolCall('先跑一遍现有测试', 'search_messages', { query: '覆盖率' }),
+          step().replyText('任务结果'),
+        ],
+        ack: '开始',
+        relay: '跑完了',
+      }),
+    );
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+
+    const seen: Array<{ text?: string; toolName?: string; runId?: string }> = [];
+    core.onEvent('run.progress', (payload) => {
+      seen.push(payload as { text?: string; toolName?: string; runId?: string });
+    });
+    await sendBatch(core, conv.id, ['补测试']);
+    const run = await waitForRun(core, conv.id, 'completed', { loopType: 'task' });
+    expect(seen.map((entry) => entry.text).filter((text) => text !== undefined)).toContain(
+      '先跑一遍现有测试',
+    );
+    expect(run.lastProgress ?? null).toBeNull();
+    void llm;
+  }, 20_000);
+
   it('publishes run.progress with the tool name when the loop calls a tool', async () => {
     const { core, llm } = await start();
     llm.script('mock-main', [

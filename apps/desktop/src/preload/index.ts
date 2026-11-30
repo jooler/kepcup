@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { SensorKind } from '@kepcup/shared';
+import type { ExternalUpdateChannel, SensorKind } from '@kepcup/shared';
 import { hasE2eArgv } from '../e2e-argv';
 
 // The renderer asks for the core MessagePort through this bridge; the port
@@ -63,6 +63,8 @@ const api = {
       arch: string;
       electronVersion: string;
       nodeVersion: string;
+      /** Store / Flatpak / Snap builds: the platform owns updates (UI hides them). */
+      updateChannel: ExternalUpdateChannel | null;
       /** P13 任务 4: false only via the e2e seam; packaged builds are always true. */
       onboardingVisible: boolean;
     }> => ipcRenderer.invoke('platform:info'),

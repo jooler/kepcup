@@ -351,30 +351,30 @@ export class DelegationHost implements DelegationToolFacade {
       if (after.status === 'completed') {
         return {
           ok: true,
-          message: `已告知 ${target.name}（delegation_id: ${after.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可，不要等待。`,
+          message: `已告知 ${target.name}（delegation_id: ${after.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可（调用时已经说过就不用再说），不要等待。`,
         };
       }
       if (after.status === 'submitted') {
         return {
           ok: true,
-          message: `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可。`,
+          message: `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`,
         };
       }
     } else if (after.status === 'working') {
       if (intent === 'question') {
         return {
           ok: true,
-          message: `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可，然后结束本轮：不要等待、不要轮询。`,
+          message: `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`,
         };
       }
       return {
         ok: true,
-        message: `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出后台任务，会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可，然后结束本轮：不要等待、不要轮询。`,
+        message: `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出后台任务，会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`,
       };
     } else if (after.status === 'submitted') {
       return {
         ok: true,
-        message: `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可，然后结束本轮。`,
+        message: `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`,
       };
     }
     return {
@@ -449,7 +449,7 @@ export class DelegationHost implements DelegationToolFacade {
       this.#publish(updated);
       return {
         ok: true,
-        message: `已把补充并入委派 ${delegation.id} 的任务内容（还在等 ${toName} 的免打扰结束，投递时一并送达）。简短告诉用户即可。`,
+        message: `已把补充并入委派 ${delegation.id} 的任务内容（还在等 ${toName} 的免打扰结束，投递时一并送达）。简短告诉用户即可（调用时已经说过就不用再说）。`,
       };
     }
 
@@ -476,18 +476,18 @@ export class DelegationHost implements DelegationToolFacade {
     if (routed.outcome === 'injected') {
       return {
         ok: true,
-        message: `已把补充直接注入 ${toName} 正在执行的 ${routed.injected} 个任务。简短告诉用户即可。`,
+        message: `已把补充直接注入 ${toName} 正在执行的 ${routed.injected} 个任务。简短告诉用户即可（调用时已经说过就不用再说）。`,
       };
     }
     if (routed.outcome === 'delivered') {
       return {
         ok: true,
-        message: `已把补充转给 ${toName}，它会专门处理这条补充（新派的任务并入跟随，委派要等补充处理完才算完成）。简短告诉用户即可。`,
+        message: `已把补充转给 ${toName}，它会专门处理这条补充（新派的任务并入跟随，委派要等补充处理完才算完成）。简短告诉用户即可（调用时已经说过就不用再说）。`,
       };
     }
     return {
       ok: true,
-      message: `已把补充记入委派 ${delegation.id}，${toName} 空闲后会处理（委派的结算会等这条补充）。简短告诉用户即可。`,
+      message: `已把补充记入委派 ${delegation.id}，${toName} 空闲后会处理（委派的结算会等这条补充）。简短告诉用户即可（调用时已经说过就不用再说）。`,
     };
   }
 

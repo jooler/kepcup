@@ -3,6 +3,7 @@ import { autoUpdater as nativeAutoUpdater } from 'electron';
 import {
   UPDATE_CHECK_INITIAL_DELAY_MS,
   UPDATE_CHECK_INTERVAL_MS,
+  type ExternalUpdateChannel,
   type UpdateStatusPayload,
 } from '@kepcup/shared';
 import { UpdateGate } from './update-gate';
@@ -47,8 +48,18 @@ export interface UpdateHost {
 
 export interface UpdaterWiring {
   gate: UpdateGate;
+  /**
+   * Non-null when the platform owns updates (Store / MAS / Flatpak / Snap).
+   * Every mutation entry point below is then an explicit no-op, in addition
+   * to the UI being hidden.
+   */
+  externalChannel: ExternalUpdateChannel | null;
   /** Manual re-check (settings/update UI action; failures are quiet). */
   checkNow(): Promise<void>;
+  /** User-confirmed install wrapper; no-op for externally managed updates. */
+  installNow(): Promise<void>;
+  /** 「继续等待」wrapper; no-op for externally managed updates. */
+  keepWaiting(): Promise<void>;
   /** 「取消更新」：停下本次下载并把该版本记入跳过集合（相位守卫在 gate：
    * 只有 downloading 相位有效；跳过版本持久化，更新的版本恢复正常流程）。 */
   cancelDownload(): void;
@@ -87,6 +98,13 @@ export function wireUpdater(options: {
   /** Test seam: probe timeout override (unit contexts). */
   probeTimeoutMs?: number;
   /**
+   * Distribution channel that owns updates (Store / MAS / Flatpak / Snap).
+   * Detection lives in `externalUpdateChannel()`; callers pass it explicitly
+   * so the main process can share one snapshot with `platform.info` and the
+   * tray. Omitted = detect from this process.
+   */
+  externalChannel?: ExternalUpdateChannel | null;
+  /**
    * Dev-only：未打包的 dev 壳里 electron-updater 会直接跳过检查（"Skip
    * checkForUpdates because application is not packed"）。置 true 即
    * `forceDevUpdateConfig = true`，让 dev 也能真查 feed——只做检查/下载可行，
@@ -104,7 +122,8 @@ export function wireUpdater(options: {
   beforeQuitForUpdate?: () => void;
 }): UpdaterWiring {
   const { host } = options;
-  const external = externalUpdateChannel();
+  const external =
+    options.externalChannel !== undefined ? options.externalChannel : externalUpdateChannel();
   const feedUrl = updateFeedUrlFromEnv(options.env ?? process.env);
   type Selector = ReturnType<typeof createUpdateSourceSelector>;
   let selector: Selector | null = null;
@@ -132,7 +151,8 @@ export function wireUpdater(options: {
   // Quitting the app normally also installs a downloaded update (belt and
   // braces alongside the explicit installNow path). 「取消的会话内不自动装」
   // 的临时保险在 cancelDownload 里置回 false，正常下载完成时恢复。
-  autoUpdater.autoInstallOnAppQuit = true;
+  // External channels never install on quit: the platform owns the install.
+  autoUpdater.autoInstallOnAppQuit = external === null;
   if (options.forceDevUpdateConfig === true) {
     autoUpdater.forceDevUpdateConfig = true;
     host.log('dev update check forced (KEPCUP_DEV_UPDATE_CHECK=1)');
@@ -334,6 +354,9 @@ export function wireUpdater(options: {
    * 该版本自动装上（正常下载完成时恢复）。
    */
   function cancelDownload(): void {
+    // Store / Flatpak / Snap: nothing can be downloading; keep the entry point
+    // a hard no-op even if a renderer stale-click reaches the main process.
+    if (external !== null) return;
     const version = gate.cancelDownload();
     if (version === undefined) return;
     // 迟到的 downloadRequest（update-available 已过、token 尚未取到时取消）。
@@ -356,6 +379,9 @@ export function wireUpdater(options: {
   async function resumeSkippedDownload(
     version: string,
   ): Promise<{ ok: boolean; message?: string }> {
+    // External channels: no in-app download path may start (not even after a
+    // stale "download this version" click).
+    if (external !== null) return { ok: true };
     if (!gate.resumeSkipped(version)) return { ok: true };
     removeSkippedVersion(skipStore, version);
     autoUpdater.autoInstallOnAppQuit = true;
@@ -430,9 +456,22 @@ export function wireUpdater(options: {
     }
   }
 
+  async function installNow(): Promise<void> {
+    if (external !== null) return;
+    await gate.installNow();
+  }
+
+  async function keepWaiting(): Promise<void> {
+    if (external !== null) return;
+    await gate.keepWaiting();
+  }
+
   return {
     gate,
+    externalChannel: external,
     checkNow: () => checkQuietly('manual'),
+    installNow,
+    keepWaiting,
     cancelDownload,
     resumeSkippedDownload,
     dispose() {

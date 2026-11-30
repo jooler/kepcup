@@ -11,6 +11,8 @@ export const enUS = {
     'The app is too old to open the local data. Please update the app!',
   'shell.versionTooLowHint':
     'The data may have been opened by a newer version of the app on this machine, or copied from another device running a newer version.',
+  'shell.versionTooLowStoreHint':
+    'Update to the latest version through {store}, then start the app again.',
   'shell.logsHint': 'Logs directory: {path}',
   'shell.rightPanelHide': 'Hide right panel',
   'sidebar.chatsEmpty': 'No conversations yet. Click + in the top right to start.',
@@ -2659,6 +2661,14 @@ export const enUS = {
   'update.downloadingLabel': 'Downloading update ({percent}%)',
   'update.availableSkipped': 'New version v{version} found (auto-update was skipped earlier)',
   'update.downloadSkipped': 'Download this version',
+  // External channels (Microsoft Store / App Store / Flatpak / Snap): the
+  // platform owns updates, so settings only shows this note and no check /
+  // download / install entry.
+  'update.managedByStore': 'Updates are provided by {store}',
+  'update.storeMicrosoft': 'Microsoft Store',
+  'update.storeMacAppStore': 'App Store',
+  'update.storeFlatpak': 'Flatpak',
+  'update.storeSnap': 'Snap',
   'onboarding.welcomeTitle': 'Welcome to KepCup',
   'onboarding.welcomeBody':
     "KepCup helps you create, manage, and schedule your AI contacts. Each AI contact has its own personality, memory, and abilities. Your data and your AI contacts' data are stored locally at:",

@@ -485,6 +485,17 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).not.toContain('acquire_workdir_write');
   });
 
+  it('turn: 先回应再行动——要查资料 / 派任务时先在同一条回复里说打算，行动后不复述', () => {
+    const turn = buildSystemPrompt({ ...base, loop: 'turn' });
+    expect(turn).toContain('先回应再行动');
+    expect(turn).toContain('在第一次调用这类工具的同一条回复里');
+    expect(turn).toContain('这段话会在工具执行前就作为一条消息发给用户');
+    expect(turn).toContain('行动前说过的，行动后不要再说一遍');
+    expect(turn).toContain('派出任务按「先回应再行动」在派出前说一句');
+    // 任务里的中间说明只更新任务卡状态，不加这条。
+    expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('先回应再行动');
+  });
+
   it('turn: 媒体生成路由——真实媒体文件派任务经工具产出，不推第三方工具', () => {
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
     expect(turn).toContain('generate_image / generate_speech / generate_video');

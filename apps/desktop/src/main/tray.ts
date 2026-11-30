@@ -27,6 +27,8 @@ export function createTray(options: {
   onOpenWindow: () => void;
   onQuit: () => void;
   onToggleUnattended: () => void;
+  /** False for Store / Flatpak / Snap builds: the platform owns updates. */
+  showCheckUpdates: boolean;
   onCheckUpdates: () => void;
   /** D96: 勾选「远程遥控」→ 切总开关（菜单动作 = 明确用户意图，core 回推新状态）。 */
   onToggleRemote: () => void;
@@ -74,7 +76,11 @@ export function createTray(options: {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: '打开窗口', click: () => options.onOpenWindow() },
-        { label: '检查更新…', click: () => options.onCheckUpdates() },
+        // Store / Flatpak / Snap builds update through the platform; no manual
+        // check entry at all (an idle "up to date" answer would be misleading).
+        ...(options.showCheckUpdates
+          ? [{ label: '检查更新…', click: () => options.onCheckUpdates() }]
+          : []),
         { type: 'separator' },
         {
           label: unattended ? '关闭无人值守模式' : '开启无人值守模式',

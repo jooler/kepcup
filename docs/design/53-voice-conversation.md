@@ -163,7 +163,7 @@ sensors.open('microphone') → startVoiceRecording(stream, onLevel)   // 传感�
 ### V3-4 系统提示词 `<voice_conversation>`
 
 - `SystemPromptInput.voiceMode` + `buildSystemPrompt` 新段（只对 `loop: 'turn'` 且会话处于语音模式时注入，任务轮永不注入）：
-  1. **立刻给反馈**：需要 `start_task` 或任何要等一阵的操作时，先 `send_message` 发一句简短确认（「我需要拉起独立任务处理，请稍后」），再调用工具；这是语音模式下 `send_message` 的正当用法（优先于「不用 send_message 发进度」的常规限制），本轮最终回复保持一两句。
+  1. **立刻给反馈**：需要 `start_task` 或任何要等一阵的操作时，先在调用工具的同一条回复里说一句简短确认（「我需要拉起独立任务处理，请稍后」），它在工具执行前就作为中间说明发出并播报；说过的不在最终回复里重复，本轮最终回复保持一两句。**修订（先回应再行动）**：原文让模型先 `send_message` 再调工具（语音模式特许）；对话轮平台规则补上「先回应再行动」、中间说明改为在模型开始写工具调用时就投送（[04-agent-runtime](../dev/04-agent-runtime.md#bot-如何发消息)）后，文字与语音走同一条通道，不再需要 `send_message` 特许。
   2. **只给结论**：任务结束 / 查询完成后直接说结果（「没有待提交文件」「有 3 个文件尚未提交」），不罗列文件明细、工作区状态、执行过程或技术细节；用户追问再展开。
   3. **口语化、简短**：1–3 句，不用 Markdown（标题 / 列表 / 代码块 / 表格 / 链接不会被朗读），不念文件路径、id、长串数字。
   4. **不要调用 `generate_speech` / 语音合成工具**：客户端会自动合成并播放。
@@ -172,7 +172,7 @@ sensors.open('microphone') → startVoiceRecording(stream, onLevel)   // 传感�
 
 ### V3-5 Bot 回复记 `origin:'voice'`
 
-- 语音对话轮的 Bot 可见回复（最终回复，及 `send_message` 的主动消息）在 content 记 `origin:'voice'`：UI 据此**持久**渲染语音气泡（退出模式后历史消息仍是语音形态），播报队列据此自动播放。无正文（纯附件）不标。
+- 语音对话轮的 Bot 可见回复（最终回复、中间说明，及 `send_message` 的主动消息）在 content 记 `origin:'voice'`：UI 据此**持久**渲染语音气泡（退出模式后历史消息仍是语音形态），播报队列据此自动播放。无正文（纯附件）不标。
 - 任务轮消息保持 `origin:'task'`（任务内 `send_message` / `send_media`，以及旧版本 `forward_task_result` 留言）：不渲染语音气泡、不播报（V2-1 的排除不变）。
 - **实现修订（提示词与标记同源）**：`voiceTurn = !isTask && 会话处于语音模式` 在 run 起点采一次，同时用于系统提示词与回复标记；中途退出语音模式不会让这一轮已生成的回复失去语音形态（autoplay 仍按当时的 active 判断）。
 - **实现修订（自动播放口径）**：播报队列仍只在 `voiceMode.active` 时消费；语音模式下 `speechAudio.isPlaying` 的任何来源（队列 / 气泡点击 / 用户录音回放）都武装 barge-in，用户开口即停播并进入录音（V2-5 的武装条件从「speaking + playing」放宽为「active + isPlaying」；触发回调允许 idle 相位，`interruptSpeech` 在 idle 是 no-op）。

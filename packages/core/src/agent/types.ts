@@ -71,6 +71,12 @@ export interface RunOutcome {
 export type EngineEvent =
   | { type: 'request'; payload: unknown }
   | { type: 'assistant'; payload: unknown }
+  /**
+   * 模型开始写某条消息的第一个工具调用时，它在工具调用之前写下的说明文字
+   * （每条消息至多一次，空文本不发）。同一条消息结束时的 `assistant` 事件
+   * 仍带完整文本，订阅方要自己去重；不写入 run_steps。
+   */
+  | { type: 'assistant_preamble'; payload: { text: string } }
   | {
       type: 'tool_call';
       payload: {
