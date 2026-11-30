@@ -1,0 +1,4 @@
+.build-aliyun/
+.wheelhouse-cache/
+mcp/.venv/
+**/__pycache__/

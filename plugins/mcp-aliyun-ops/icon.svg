@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2f6bff"/>
+      <stop offset="1" stop-color="#0b2a7a"/>
+    </linearGradient>
+    <linearGradient id="cloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dbe7ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <!-- cloud -->
+  <path d="M18 43h27a9 9 0 0 0 1.4-17.9A13.5 13.5 0 0 0 20.8 27 8 8 0 0 0 18 43z" fill="url(#cloud)" opacity="0.96"/>
+  <!-- terminal prompt -->
+  <rect x="20" y="31" width="24" height="14" rx="4" fill="#0b2a7a" opacity="0.9"/>
+  <path d="M25 35.5l4 3-4 3" fill="none" stroke="#ffb020" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32.5 41.5h6" stroke="#ffb020" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- status dot -->
+  <circle cx="47" cy="18" r="4.5" fill="#28c76f"/>
+  <circle cx="47" cy="18" r="2" fill="#ffffff" opacity="0.9"/>
+</svg>
