@@ -30,14 +30,13 @@ export const PANEL_DRAWER_WIDTH = 420;
 /**
  * 并排形态下对话区的舒适宽线（px）：低于它右栏展开会把对话挤得不舒适，切覆盖抽屉。
  * 推算：对话可用宽 =（窗口宽 − 有效侧栏宽）×（1 − 右栏默认占比）；默认侧栏 280 下
- * 对应窗口 ~1178px（主 Bot 调研建议的 1150~1200 一档）——窗口 900~1100 的实测挤压
- * 区间对应对话 ~370~480px，远低于此线。
+ * 对应窗口 ~1432px——窗口 900~1100 的实测挤压区间对应对话 ~370~480px，远低于此线。
  */
 export const PANEL_DRAWER_CHAT_ENTER_WIDTH = 680;
 /**
- * 退出抽屉回到并排的宽线（px，含）：与进入线构成 40px 滞回缓冲（对齐窄屏
- * 640/680 的风格）——判定轴是对话可用宽，断点附近拖拽不抖动，且侧栏拖宽/收窄
- * 同样受这条线保护（右栏宽度是按窗口比例切的，侧栏挤占同样伤对话区）。
+ * 退出抽屉回到并排的宽线（px，含）：与进入线构成 20px 滞回缓冲——判定轴是
+ * 对话可用宽，断点附近拖拽不抖动，且侧栏拖宽/收窄同样受这条线保护（右栏宽度
+ * 是按窗口比例切的，侧栏挤占同样伤对话区）。
  */
 export const PANEL_DRAWER_CHAT_EXIT_WIDTH = 700;
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'kepcup.sidebar.width';
@@ -82,8 +81,8 @@ export function sideBySideChatWidth(windowWidth: number, sidebarWidth: number): 
 }
 
 /**
- * 带滞回的「右栏覆盖抽屉」判定：已在抽屉则对话可用宽 ≥ 570 才回并排，未在抽屉则
- * < 530 才进入（见 PANEL_DRAWER_CHAT_ENTER_WIDTH 的推算）。宽屏下窗口中窄时右栏
+ * 带滞回的「右栏覆盖抽屉」判定：已在抽屉则对话可用宽 ≥ 700 才回并排，未在抽屉则
+ * < 680 才进入（见 PANEL_DRAWER_CHAT_ENTER_WIDTH 的推算）。宽屏下窗口中窄时右栏
  * 不再并排挤压对话区，改固定宽浮层抽屉；窗口 / 侧栏宽度任一变化都可能翻转。
  * 非法窗口宽度一律按并排处理（与旧 rightPanelFits 一致）。
  */

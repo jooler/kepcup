@@ -96,8 +96,6 @@ const DANGEROUS_ENV_KEYS = [
   'ALIBABA_CLOUD_ROLE_ARN',
   'ALIBABA_CLOUD_ROLE_SESSION_NAME',
 ];
-const PYTHON_INSTALL_DIR = '${HOME}/.kepcup/toolchains/python/3.12.11';
-
 // 构建期 wheel 下载源：PyPI 官方文件主机在国内可能很慢；默认走清华镜像，
 // 每个文件仍按 uv.lock 的 sha256 校验。可用 KEPCUP_PYPI_MIRROR 覆盖。
 const PYPI_MIRROR = (process.env.KEPCUP_PYPI_MIRROR ?? 'https://pypi.tuna.tsinghua.edu.cn').replace(
