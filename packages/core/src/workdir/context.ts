@@ -92,6 +92,20 @@ export interface WorkdirGitStatus {
   branch: string | null;
   dirtyCount: number;
   headSummary: string | null;
+  /** 快照采集时间（ms）。派单快照是参考值，模型应以实测为准。 */
+  collectedAt: number;
+}
+
+/**
+ * 任务派发摩擦①：把 git 状态渲染成带「快照 / 采集时间 / 以实测为准」的句子，
+ * 不再当成事实陈述——避免任务为陈旧计数花大量轮次做防御性核验。
+ */
+export function formatGitStatusLine(git: WorkdirGitStatus): string {
+  const branch = git.branch !== null ? `分支 ${git.branch}` : '（游离 HEAD）';
+  const dirty = git.dirtyCount > 0 ? `${git.dirtyCount} 个文件有未提交改动` : '工作区干净';
+  const head = git.headSummary !== null ? `，最新提交：${git.headSummary}` : '';
+  const collectedAt = new Date(git.collectedAt).toISOString();
+  return `git 状态（快照 · 采集于 ${collectedAt} · 以 git status --porcelain 实测为准）：${branch}，${dirty}${head}`;
 }
 
 /** Reads the workdir's own git repo (read-only); null when not a repo. */
@@ -117,7 +131,7 @@ export async function workdirGitStatus(workdirPath: string): Promise<WorkdirGitS
       // Unborn HEAD.
     }
     const dirtyCount = drainStatuses(repo).length;
-    return { branch, dirtyCount, headSummary };
+    return { branch, dirtyCount, headSummary, collectedAt: Date.now() };
   } catch {
     return null;
   }
@@ -147,11 +161,7 @@ export async function buildWorkdirSection(input: WorkdirContextInput): Promise<W
 
   const git = await workdirGitStatus(workdirPath);
   if (git !== null) {
-    lines.push(
-      `git 状态：${git.branch !== null ? `分支 ${git.branch}` : '（游离 HEAD）'}${
-        git.dirtyCount > 0 ? `，${git.dirtyCount} 个文件有未提交改动` : '，工作区干净'
-      }${git.headSummary !== null ? `，最新提交：${git.headSummary}` : ''}`,
-    );
+    lines.push(formatGitStatusLine(git));
   }
 
   // Agents that read some guide themselves skip it (D72); the next candidate
