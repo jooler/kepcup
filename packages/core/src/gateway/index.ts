@@ -1380,6 +1380,7 @@ export class ToolGateway {
                 path: workdir.path,
                 hasLease: workdir.hasLease,
                 denyReadGlobs: workdir.denyReadGlobs,
+                allowReadGlobs: workdir.allowReadGlobs,
               }
             : undefined,
         taskWorktree:
@@ -1389,6 +1390,7 @@ export class ToolGateway {
                 gitWorktreeMeta: workdir.worktree.gitWorktreeMeta,
                 gitObjectsDir: workdir.worktree.gitObjectsDir,
                 denyReadGlobs: workdir.worktree.denyReadGlobs,
+                allowReadGlobs: workdir.worktree.allowReadGlobs,
               }
             : undefined,
         ...(toolchainPrefix !== null ? { toolchainPathPrefix: toolchainPrefix } : {}),

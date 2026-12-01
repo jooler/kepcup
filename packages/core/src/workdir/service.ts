@@ -7,6 +7,7 @@ import {
   CHECKPOINT_RETENTION_DAYS,
   newId,
   newUlid,
+  WORKDIR_PROTECT_READ_ALLOW,
   type LoopType as SharedLoopType,
   type Workdir,
   type Run,
@@ -93,6 +94,8 @@ export interface TaskWorktree {
   gitWorktreeMeta: string;
   gitObjectsDir: string;
   denyReadGlobs: string[];
+  /** Template allow-globs that re-open holes in denyReadGlobs (deny-then-allow). */
+  allowReadGlobs: string[];
 }
 
 /**
@@ -395,6 +398,8 @@ export class WorkdirRuntime {
     hasLease: boolean;
     allowedPorts: Workdir['allowedPorts'];
     denyReadGlobs: string[];
+    /** Template allow-globs that re-open holes in denyReadGlobs (deny-then-allow). */
+    allowReadGlobs: string[];
     /**
      * D140-4: the command cwd — the task's worktree root when it runs in one,
      * else null (the caller falls back to `path`). The main workdir stays a
@@ -411,6 +416,7 @@ export class WorkdirRuntime {
       hasLease: this.holdsLease(identity, workdir.path),
       allowedPorts: workdir.allowedPorts,
       denyReadGlobs: this.denyReadGlobs(workdir),
+      allowReadGlobs: this.allowReadGlobs(workdir),
       cwd: worktree?.path ?? null,
       worktree,
     };
@@ -462,6 +468,7 @@ export class WorkdirRuntime {
       gitWorktreeMeta: meta.gitWorktreeMeta,
       gitObjectsDir: path.join(meta.gitCommonDir, 'objects'),
       denyReadGlobs: this.denyReadGlobs(workdir, worktreePath),
+      allowReadGlobs: this.allowReadGlobs(workdir, worktreePath),
     };
   }
 
@@ -473,6 +480,26 @@ export class WorkdirRuntime {
         patterns.push(`${root}/${pattern}`);
       } else {
         // Slash-less patterns match the file name at any depth.
+        patterns.push(`${root}/${pattern}`);
+        patterns.push(`${root}/**/${pattern}`);
+      }
+    }
+    return patterns;
+  }
+
+  /**
+   * Absolute glob patterns of the always-readable `.env` template names
+   * (WORKDIR_PROTECT_READ_ALLOW). They re-open holes inside the broad
+   * `.env.*` deny rule in the sandbox (deny-then-allow, last match wins) so
+   * `git status` / tooling can lstat tracked templates without unlocking the
+   * real env files.
+   */
+  allowReadGlobs(workdir: Workdir, root: string = workdir.path): string[] {
+    const patterns: string[] = [];
+    for (const pattern of WORKDIR_PROTECT_READ_ALLOW) {
+      if (pattern.includes('/')) {
+        patterns.push(`${root}/${pattern}`);
+      } else {
         patterns.push(`${root}/${pattern}`);
         patterns.push(`${root}/**/${pattern}`);
       }
@@ -1383,6 +1410,13 @@ export function matchProtectRule(
   const rel = path.relative(workdirPath, resolvedPath).replaceAll('\\', '/');
   if (rel.length === 0 || rel.startsWith('..')) return false;
   const name = rel.split('/').pop() ?? rel;
+  // Tracked `.env` templates (`.env.example`, ...) are always readable: they
+  // match the broad `.env.*` deny rule but never carry credentials, and
+  // tooling must be able to stat them. deny-then-allow — this wins over any
+  // deny pattern below (including user-customized ones).
+  if (mode === 'read' && WORKDIR_PROTECT_READ_ALLOW.some((pattern) => globMatch(pattern, name))) {
+    return false;
+  }
   for (const pattern of patterns) {
     if (pattern.includes('/')) {
       const dirPrefix = pattern.replace(/\/+$/, '');

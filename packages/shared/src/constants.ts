@@ -358,6 +358,23 @@ export const WORKDIR_DEFAULT_PROTECT_RULES = {
   denyWrite: [],
 } as const;
 
+/**
+ * Standard `.env` template names that are committed to git by convention and
+ * never carry credentials. They match the broad `.env.*` deny rule but must
+ * stay readable so tooling (`git status` lstats every tracked file) and the
+ * file tools can see them. Real env files (`.env`, `.env.local`,
+ * `.env.production`, ...) stay denied. Applied unconditionally on top of the
+ * user's deny rules (deny-then-allow), so a custom `.env.*` deny cannot lock
+ * out the templates either.
+ */
+export const WORKDIR_PROTECT_READ_ALLOW = [
+  '.env.example',
+  '.env.*.example',
+  '.env.sample',
+  '.env.template',
+  '.env.dist',
+] as const;
+
 /** Delay before the profile curation job runs, to batch proposals (P07 任务 8). */
 export const PROFILE_CURATION_DELAY_MS = 60_000;
 /** Token budget of the deterministic <hard_constraints> section (docs 04). */

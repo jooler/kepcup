@@ -35,6 +35,21 @@ describe('protect rule matching (保护规则)', () => {
     expect(matchProtectRule(RULES, workdir, path.join(workdir, 'src', 'deep', '.env.local'), 'read')).toBe(true);
   });
 
+  it('allows tracked .env template files (never credential carriers)', () => {
+    // .env.* matches .env.example, but the standard template names must stay
+    // readable so `git status` / tooling can lstat them. Real env files stay
+    // denied.
+    for (const name of ['.env.example', '.env.release.example', '.env.sample', '.env.template', '.env.dist']) {
+      expect(matchProtectRule(RULES, workdir, path.join(workdir, name), 'read')).toBe(false);
+    }
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, 'src', '.env.example'), 'read')).toBe(false);
+    // Real env files (and variants) remain denied.
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.local'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.production'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.release'), 'read')).toBe(true);
+  });
+
   it('denies key material by extension and prefix', () => {
     expect(matchProtectRule(RULES, workdir, path.join(workdir, 'server.pem'), 'read')).toBe(true);
     expect(matchProtectRule(RULES, workdir, path.join(workdir, 'certs', 'api.key'), 'read')).toBe(true);
@@ -127,7 +142,16 @@ describe('workdir policy input', () => {
 
     const readonly = buildSandboxPolicy({
       ...base,
-      workdir: { path: workdirPath, hasLease: false, denyReadGlobs: [`${workdirPath}/**/.env`] },
+      workdir: {
+        path: workdirPath,
+        hasLease: false,
+        denyReadGlobs: [`${workdirPath}/**/.env`],
+        allowReadGlobs: [
+          `${workdirPath}/.env.example`,
+          `${workdirPath}/**/.env.example`,
+          `${workdirPath}/.env.*.example`,
+        ],
+      },
     });
     expect(readonly.readOnly).toContain(workdirPath);
     expect(readonly.readWrite).not.toContain(workdirPath);
@@ -135,6 +159,10 @@ describe('workdir policy input', () => {
     // D140-2: without the lease the workdir is still readable (allowRead),
     // only its protect globs are denied — never a wholesale home deny.
     expect(readonly.denyRead).not.toContain(workdirPath);
+    // Template files re-open inside the broad .env.* deny (deny-then-allow).
+    expect(readonly.readOnly).toContain(`${workdirPath}/.env.example`);
+    expect(readonly.readOnly).toContain(`${workdirPath}/**/.env.example`);
+    expect(readonly.readOnly).toContain(`${workdirPath}/.env.*.example`);
 
     const leased = buildSandboxPolicy({
       ...base,
