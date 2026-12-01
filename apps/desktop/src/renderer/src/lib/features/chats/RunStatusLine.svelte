@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Hourglass } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { chat, type ActiveRunView } from '$lib/stores/chat.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { toast } from 'svelte-sonner';
+  import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
+  import { statusTextClass } from '../workdirs/lease-waiting';
   import { toolVerb } from './tool-labels';
 
   let { entry }: { entry: ActiveRunView } = $props();
@@ -12,7 +13,9 @@
   const run = $derived(entry.run);
 
   const isQueued = $derived(run.status === 'queued');
-  const lease = $derived(run.status === 'waiting_lease' ? workdirs.leaseWaiting[run.id] : undefined);
+  const lease = $derived(
+    run.status === 'waiting_lease' ? workdirs.leaseWaiting[run.id] : undefined,
+  );
   const holderName = $derived(
     lease !== undefined
       ? (chat.conversations.find((c) => c.id === lease.holderConversationId)?.bot?.name ??
@@ -51,17 +54,15 @@
     data-run-id={run.id}
   >
     <span class="relative flex size-2.5 shrink-0">
-      <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60"></span>
+      <span
+        class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60"
+      ></span>
       <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
     </span>
-    <span class="min-w-0 truncate" data-testid="run-status-text">
+    <!-- 租约排队要展示完整的持有者原因（审查 S3）：换行，不打省略号。 -->
+    <span class={statusTextClass(lease !== undefined)} data-testid="run-status-text">
       {#if lease !== undefined}
-        <span class="inline-flex items-center gap-1.5" data-testid="lease-waiting-text">
-          <Hourglass class="size-3.5 animate-pulse" aria-hidden="true" />
-          {t('workdirs.leaseWaiting', { name: holderName })}{lease.holderReason
-            ? t('workdirs.leaseWaitingDoing', { reason: lease.holderReason })
-            : ''}
-        </span>
+        <LeaseWaitingText name={holderName} reason={lease.holderReason} />
       {:else}
         {isQueued ? t('runStatus.queued') : label}
       {/if}

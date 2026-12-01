@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, Hourglass } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
@@ -7,6 +7,8 @@
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolVerb } from '../chats/tool-labels';
+  import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
+  import { statusTextClass } from '../workdirs/lease-waiting';
   import { taskStatusSummary, type TaskActivity } from './task-view';
 
   /**
@@ -112,14 +114,10 @@
           >
         </button>
       {:else}
-        <span class="min-w-0 truncate" data-testid="task-status-text">
+        <!-- 租约排队要展示完整的持有者原因（审查 S3）：换行，不打省略号。 -->
+        <span class={statusTextClass(lease !== undefined)} data-testid="task-status-text">
           {#if lease !== undefined}
-            <span class="inline-flex items-center gap-1.5" data-testid="lease-waiting-text">
-              <Hourglass class="size-3.5 animate-pulse" aria-hidden="true" />
-              {t('workdirs.leaseWaiting', { name: holderName })}{lease.holderReason
-                ? t('workdirs.leaseWaitingDoing', { reason: lease.holderReason })
-                : ''}
-            </span>
+            <LeaseWaitingText name={holderName} reason={lease.holderReason} />
           {:else}
             {t('task.statusOne', { title: latest.title, activity: latest.activity })}
           {/if}
