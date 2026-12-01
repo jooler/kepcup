@@ -95,7 +95,7 @@ export function buildTriggerTools(input: {
       ),
       cooldown_minutes: Type.Optional(
         Type.Number({
-          description: `同一个触发器两次触发之间的最小间隔（分钟），0–${TRIGGER_COOLDOWN_MAX_SEC / 60}，默认 1。`,
+          description: `同一个触发器两次触发之间的间隔记录（分钟，0–${TRIGGER_COOLDOWN_MAX_SEC / 60}，默认 1）：只写进记录与面板展示，**不会阻止触发**（免打扰时段与冷却窗口内仍照常唤醒）。`,
         }),
       ),
       expires_at: Type.Optional(
@@ -111,7 +111,11 @@ export function buildTriggerTools(input: {
       if (params.expires_at !== undefined && params.expires_at.trim().length > 0) {
         const parsed = Date.parse(params.expires_at);
         if (!Number.isFinite(parsed)) {
-          return { ok: false, content: `过期时间不是合法的 ISO 8601 时间：${params.expires_at}`, errorCode: 'INVALID_INPUT' };
+          return {
+            ok: false,
+            content: `过期时间不是合法的 ISO 8601 时间：${params.expires_at}`,
+            errorCode: 'INVALID_INPUT',
+          };
         }
         expiresAt = parsed;
       }

@@ -579,7 +579,11 @@ export const WATCH_SELECTOR_MAX_CHARS = 300;
 export const TRIGGER_MAX_PER_DAY = 5;
 /** 每个 Bot 滚动 1 小时内最多由触发器唤醒几次（全局限速，超限丢弃并记日志）。 */
 export const TRIGGER_MAX_PER_HOUR = 6;
-/** app_start 触发器的默认冷却（秒）：同一分钟内两次重启不重复唤醒。 */
+/**
+ * app_start 触发器的默认「冷却」记录值（秒）。**不阻止执行**：同一个触发器本来每次
+ * 启动最多触发一次，冷却只是记在 `next_eligible_at` 上供面板 / 诊断展示（2026-12-01
+ * 决策：免打扰与冷却都不阻止触发）。字段保留只为契约与迁移兼容。
+ */
 export const TRIGGER_DEFAULT_COOLDOWN_SEC = 60;
 export const TRIGGER_COOLDOWN_MAX_SEC = 3600;
 /** 每个 Bot 未结束（active + paused）的触发器上限。 */

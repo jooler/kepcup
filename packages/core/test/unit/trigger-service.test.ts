@@ -9,8 +9,9 @@ import type { JobRow } from '../../src/domain/jobs.js';
 
 /**
  * 条件触发器（D146，todo/bot-triggers.md）的语义单测：app_start 每次启动最多触发
- * 一次（作业 dedupeKey + last_fired_at 双保险）、once / cooldown / 过期、重启风暴
- * 抑制与恢复、护栏跳过、失败退避与自动暂停、启动评估抛错不影响调用方。
+ * 一次（作业 dedupeKey + last_fired_at 双保险）、once / 过期、重启风暴抑制与恢复、
+ * 护栏（主动开关跳过、免打扰与冷却不阻止执行）、失败退避与自动暂停、启动评估抛错
+ * 不影响调用方。
  */
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} } as never;
@@ -179,7 +180,7 @@ describe('D146 条件触发器：app_start 评估与幂等', () => {
     expect(h.service.evaluateAppStart(nextBoot)).toBe(0);
   });
 
-  it('每次重启触发的触发器：冷却期内停放，冷却结束后再唤醒', async () => {
+  it('冷却窗口内重启仍然唤醒（冷却只记录，不阻止执行）', async () => {
     const h = makeHarness();
     const created = h.service.create({
       botId: 'bot_1',
@@ -191,20 +192,18 @@ describe('D146 条件触发器：app_start 评估与幂等', () => {
     const bootA = h.service.recordBoot();
     await h.service.runFireJob(fireJob(created.id, bootA));
     expect(h.delivered).toHaveLength(1);
+    const enqueuedAfterFirst = h.enqueued.length;
 
-    // 30 秒后重启：冷却未过 → 入队停放作业，不唤醒。
+    // 30 秒后重启：冷却未过，但冷却不阻止执行 → 直接唤醒。
     h.clock.advance(30_000);
     const bootB = h.service.recordBoot();
     await h.service.runFireJob(fireJob(created.id, bootB));
-    expect(h.delivered).toHaveLength(1);
-    const parked = h.enqueued.at(-1);
-    expect(parked?.dedupeKey).toContain(':park:');
-    expect(parked?.runAfter).toBe(h.clock.now() + 30_000);
-
-    // 冷却结束后的停放作业跑起来就唤醒。
-    h.clock.advance(30_000);
-    await h.service.runFireJob(fireJob(created.id, bootB));
     expect(h.delivered).toHaveLength(2);
+    expect(h.service.get(created.id)?.fireCount).toBe(2);
+
+    // 不重排作业，也不再产生 `:park:` 停放键（旧语义已删除）。
+    expect(h.enqueued).toHaveLength(enqueuedAfterFirst);
+    expect(h.enqueued.every((job) => !job.dedupeKey?.includes(':park:'))).toBe(true);
   });
 
   it('过期：评估时置 done 不入队；触发时已过期也不唤醒', () => {
@@ -249,6 +248,23 @@ describe('D146 条件触发器：重启风暴抑制', () => {
 });
 
 describe('D146 条件触发器：护栏与失败', () => {
+  it('免打扰时段内仍然唤醒，不挂起、不等窗口结束', async () => {
+    // ['00:00','00:00'] = 全天静音窗（start == end 的 24h 口径）。
+    const h = makeHarness({ behavior: { quiet_hours: ['00:00', '00:00'] } });
+    const created = h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '重启后自检',
+    });
+    const bootId = h.service.recordBoot();
+    await h.service.runFireJob(fireJob(created.id, bootId));
+
+    expect(h.delivered).toHaveLength(1);
+    expect(h.service.get(created.id)?.lastFiredAt).toBe(h.clock.now());
+    expect(h.enqueued.every((job) => !job.dedupeKey?.includes(':park:'))).toBe(true);
+  });
+
   it('主动消息关闭：跳过唤醒、不报错', async () => {
     const h = makeHarness({ behavior: { proactive: false } });
     const created = h.service.create({
@@ -297,7 +313,7 @@ describe('D146 条件触发器：护栏与失败', () => {
 
     const bootId = h.service.recordBoot();
     for (let attempt = 1; attempt <= 5; attempt += 1) {
-      // 每次失败后 next_eligible_at 退避：跳过退避再试（否则会被冷却挡住、不计失败）。
+      // 每次失败后 next_eligible_at 退避：跳过退避再试（否则会只排重试、不计失败）。
       if (attempt > 1) h.clock.advance(triggerFailureBackoffMs(attempt - 1));
       await h.service.runFireJob(fireJob(created.id, bootId));
       const row = h.service.get(created.id);
@@ -309,6 +325,31 @@ describe('D146 条件触发器：护栏与失败', () => {
     expect(h.service.get(created.id)?.status).toBe('paused');
     expect(h.delivered).toHaveLength(0);
     expect(h.service.evaluateAppStart(h.service.recordBoot())).toBe(0);
+  });
+
+  it('失败退避未结束：排一次 :retry: 作业，不用 :park: 停放', async () => {
+    const h = makeHarness({ failDeliver: true });
+    const created = h.service.create({
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      kind: 'app_start',
+      note: '自检',
+    });
+    const bootId = h.service.recordBoot();
+    await h.service.runFireJob(fireJob(created.id, bootId)); // 第一次投递失败
+    expect(h.delivered).toHaveLength(0);
+    const enqueuedAfterFailure = h.enqueued.length;
+
+    // 退避（60s）未结束时的重跑：只排重试，不投递、不写失败。
+    h.clock.advance(30_000);
+    await h.service.runFireJob(fireJob(created.id, bootId));
+    expect(h.delivered).toHaveLength(0);
+    expect(h.service.get(created.id)?.failures).toBe(1);
+    expect(h.enqueued).toHaveLength(enqueuedAfterFailure + 1);
+    const retry = h.enqueued.at(-1);
+    expect(retry?.dedupeKey).toContain(':retry:1');
+    expect(retry?.runAfter).toBe(h.service.get(created.id)?.nextEligibleAt);
+    expect(h.enqueued.every((job) => !job.dedupeKey?.includes(':park:'))).toBe(true);
   });
 
   it('成功一次后 failures 归零', async () => {

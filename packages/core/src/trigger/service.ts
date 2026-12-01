@@ -87,6 +87,10 @@ export function triggerFailureBackoffMs(failures: number): number {
  * 触发器每次启动最多触发一次（作业 dedupeKey + `last_fired_at >= boot.startedAt`
  * 双保险）。重启风暴抑制（D7）：窗口内启动次数达标时本轮全部抑制，稳定运行满
  * 窗口时长后同一 boot 内补评一次。
+ *
+ * 设计原则（用户 2026-12-01 拍板）：触发器是 Bot 自己给自己定的闹钟，不是给用户
+ * 看的功能——触发时不落卡（只有创建时落一张回执卡，暂时保留），免打扰时段与冷却
+ * 窗口都**不阻止执行**（照常唤醒、Bot 正常回复，用户回来自行读未读）。
  */
 export class TriggerService {
   readonly store: TriggersStore;
@@ -212,14 +216,18 @@ export class TriggerService {
     return enqueued;
   }
 
-  #enqueueFire(row: Trigger, bootId: string, runAfter?: number, parkKey?: string): void {
+  /**
+   * Enqueues a fire job. `runAfter` / `dedupeKeyOverride` are only used by the failure
+   * retry (§5.4 backoff) — execution never parks for quiet hours or cooldown.
+   */
+  #enqueueFire(row: Trigger, bootId: string, runAfter?: number, dedupeKeyOverride?: string): void {
     this.#deps.jobs.enqueue({
       type: 'trigger_fire',
       botId: row.botId,
       conversationId: row.conversationId,
       payload: { triggerId: row.id, bootId },
       priority: 2,
-      dedupeKey: parkKey ?? `trigger_fire:${row.id}:boot:${bootId}`,
+      dedupeKey: dedupeKeyOverride ?? `trigger_fire:${row.id}:boot:${bootId}`,
       runAfter: runAfter ?? this.#deps.clock.now(),
     });
   }
@@ -252,13 +260,19 @@ export class TriggerService {
       this.#setStatus(row, 'done');
       return;
     }
-    // Cooldown: park the same boot's fire until the cooldown ends.
-    if (row.nextEligibleAt !== null && row.nextEligibleAt > now) {
+    // 冷却（`cooldownSec`）不阻止执行：它只是记录 `nextEligibleAt` 给面板看。唯一还会
+    // 推迟执行的是**失败退避**（§5.4）：上一轮投递失败过、退避未结束 → 排一次重试，
+    // 而不是投递（否则连续失败会把每次启动都变成一次新的失败）。
+    if (row.failures > 0 && row.nextEligibleAt !== null && row.nextEligibleAt > now) {
       this.#enqueueFire(
         row,
         boot.id,
         row.nextEligibleAt,
-        `trigger_fire:${row.id}:boot:${boot.id}:park:${row.nextEligibleAt}`,
+        `trigger_fire:${row.id}:boot:${boot.id}:retry:${row.failures}`,
+      );
+      this.#deps.logger.info(
+        { triggerId: row.id, failures: row.failures, retryAt: row.nextEligibleAt },
+        'trigger fire deferred by failure backoff',
       );
       return;
     }
@@ -268,15 +282,22 @@ export class TriggerService {
     const isMember =
       conversation !== null &&
       this.#deps.conversations.memberBotIds(row.conversationId).includes(row.botId);
-    if (bot === null || bot.status !== 'active' || conversation === null || conversation.readOnly || !isMember) {
+    if (
+      bot === null ||
+      bot.status !== 'active' ||
+      conversation === null ||
+      conversation.readOnly ||
+      !isMember
+    ) {
       // The target is gone for good (deleted bot / removed from group / deleted
       // conversation): the trigger can never fire again.
       this.#setStatus(row, 'cancelled');
       return;
     }
 
-    // Guardrails: the proactive switch and quiet hours apply; the daily cap is the
-    // trigger's own (D5), counted below.
+    // 护栏：主动开关仍然生效（用户显式关掉主动消息 = 不要 Bot 自己开口），每日上限用
+    // 触发器自己的计数（D5，见下）。**免打扰不阻止触发**——触发器是 Bot 自己的闹钟，
+    // 静音时段照常唤醒、照常回复，用户回来自行读未读（2026-12-01 决策）。
     const verdict = evaluateGuard({
       behavior: bot.profile.behavior,
       now,
@@ -284,21 +305,7 @@ export class TriggerService {
       sentToday: 0,
       isEvent: true,
     });
-    if (verdict.kind === 'defer') {
-      if (verdict.reason === 'quiet-hours' && verdict.retryAt > now) {
-        // 「重启后自检」在 8 小时后仍然有意义：不丢弃，停放到免打扰结束。
-        this.#enqueueFire(
-          row,
-          boot.id,
-          verdict.retryAt,
-          `trigger_fire:${row.id}:boot:${boot.id}:park:${verdict.retryAt}`,
-        );
-        this.#deps.logger.info(
-          { triggerId: row.id, retryAt: verdict.retryAt },
-          'trigger fire parked for quiet hours',
-        );
-        return;
-      }
+    if (verdict.kind === 'defer' && verdict.reason !== 'quiet-hours') {
       this.#deps.logger.info(
         { triggerId: row.id, reason: verdict.reason },
         'trigger fire skipped by guardrails',
@@ -405,6 +412,8 @@ export class TriggerService {
         `这个 Bot 的触发器已达上限（最多 ${TRIGGER_MAX_PER_BOT} 个）`,
       );
     }
+    // `cooldownSec` 只记录（面板展示 / 事后诊断），不阻止执行：同一个触发器本来每次
+    // 启动最多触发一次，冷却窗口不影响唤醒。字段与迁移保持不变，仅为契约兼容。
     const cooldownSec = Math.max(
       0,
       Math.min(
@@ -577,9 +586,10 @@ export class TriggerService {
   describe(row: Trigger): string {
     const when = row.once ? '应用重启后触发一次' : '每次应用重启后触发';
     const parts = [when];
-    if (row.cooldownSec > 0) parts.push(`冷却 ${Math.round(row.cooldownSec / 60)} 分钟`);
     if (row.expiresAt !== null) {
-      parts.push(`过期时间 ${new Date(row.expiresAt).toISOString().slice(0, 16).replace('T', ' ')}`);
+      parts.push(
+        `过期时间 ${new Date(row.expiresAt).toISOString().slice(0, 16).replace('T', ' ')}`,
+      );
     }
     if (row.status === 'paused') parts.push('已暂停');
     return parts.join('，');
@@ -591,11 +601,13 @@ export class TriggerService {
     if (bot === null) return [];
     const warnings: string[] = [];
     if (!bot.profile.behavior.proactive) {
-      warnings.push('该 Bot 已关闭主动消息：触发器到点不会唤醒，需要用户在 Bot 设置里打开「主动消息」。');
+      warnings.push(
+        '该 Bot 已关闭主动消息：触发器到点不会唤醒，需要用户在 Bot 设置里打开「主动消息」。',
+      );
     }
     const window = parseQuietHours(bot.profile.behavior.quiet_hours);
     if (window !== null && inQuietHours(this.#deps.clock.now(), window, this.#deps.timeZone)) {
-      warnings.push('当前处在免打扰时段：这次触发会推迟到免打扰结束后再唤醒（不会丢弃）。');
+      warnings.push('当前处在免打扰时段：照样会唤醒你并正常回复，用户回来自行读未读。');
     }
     if (conversationId.length === 0) warnings.push('没有对话上下文，触发器无法投递。');
     return warnings;
@@ -633,7 +645,10 @@ export class TriggerService {
         cardType: TRIGGER_CARD_TYPE,
         cardTrigger: { triggerId: row.id, triggerEvent: 'created' },
       });
-      this.#deps.publish?.('message.created', { conversationId: card.conversationId, message: card });
+      this.#deps.publish?.('message.created', {
+        conversationId: card.conversationId,
+        message: card,
+      });
     } catch (error) {
       this.#deps.logger.warn(
         { triggerId: row.id, error: error instanceof Error ? error.message : String(error) },
@@ -652,4 +667,3 @@ export class TriggerService {
     });
   }
 }
-
