@@ -144,6 +144,8 @@ export const leaseWaitingPayloadSchema = z.object({
     runId: z.string(),
     botId: z.string().nullable(),
     conversationId: z.string().nullable(),
+    /** 持有者正在做什么（任务标题 / 外部智能体），供排队方展示具体原因。 */
+    reason: z.string().nullable().optional(),
   }),
 });
 

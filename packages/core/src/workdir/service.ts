@@ -609,7 +609,7 @@ export class WorkdirRuntime {
   async #acquireLease(
     identity: RunIdentity,
     target: LeaseTarget,
-    options: { signal?: AbortSignal; pin?: boolean; shared?: boolean },
+    options: { signal?: AbortSignal; pin?: boolean; shared?: boolean; reason?: string },
   ): Promise<LeaseTarget> {
     // One lease per run: close out the previous window first.
     await this.releaseRun(identity.runId);
@@ -617,6 +617,7 @@ export class WorkdirRuntime {
     await this.#deps.leases.acquire(identity, target.key, {
       signal: options.signal,
       shared: options.shared === true,
+      ...(options.reason !== undefined ? { reason: options.reason } : {}),
       onWaiting: (holder) => {
         this.#setRunStatus(identity.runId, 'waiting_lease');
         this.#deps.publish('lease.waiting', {

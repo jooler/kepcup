@@ -16,9 +16,12 @@ class WorkdirsState {
    */
   #resolved = $state<Record<string, Workdir | null>>({});
   #resolving = new Set<string>();
-  /** runId -> lease waiting info (holder names the blocking bot). */
+  /** runId -> lease waiting info (holder names the blocking bot + what it is doing). */
   leaseWaiting = $state<
-    Record<string, { path: string; holderBotId: string | null; holderConversationId: string | null }>
+    Record<
+      string,
+      { path: string; holderBotId: string | null; holderConversationId: string | null; holderReason: string | null }
+    >
   >({});
   #started = false;
 
@@ -61,7 +64,7 @@ class WorkdirsState {
       const data = payload as {
         runId: string;
         path: string;
-        holder: { botId: string | null; conversationId: string | null };
+        holder: { botId: string | null; conversationId: string | null; reason?: string | null };
       };
       this.leaseWaiting = {
         ...this.leaseWaiting,
@@ -69,6 +72,7 @@ class WorkdirsState {
           path: data.path,
           holderBotId: data.holder.botId,
           holderConversationId: data.holder.conversationId,
+          holderReason: data.holder.reason ?? null,
         },
       };
     });

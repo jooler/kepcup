@@ -47,6 +47,23 @@ describe('LeaseService', () => {
     expect(leases.holderOf('/proj')?.runId).toBe('run_b');
   });
 
+  it('reports the holder reason (what it is doing) to the waiter', async () => {
+    const leases = new LeaseService();
+    await leases.acquire(idA, '/proj', { reason: '任务「重构租约」' });
+    expect(leases.holderOf('/proj')?.reason).toBe('任务「重构租约」');
+    let holderReason: string | undefined;
+    const pending = leases.acquire(idB, '/proj', {
+      onWaiting: (holder) => {
+        holderReason = holder.reason;
+      },
+    });
+    await Promise.resolve();
+    expect(holderReason).toBe('任务「重构租约」');
+    leases.release(idA.runId);
+    await pending;
+    expect(leases.holderOf('/proj')?.runId).toBe('run_b');
+  });
+
   it('resolves ancestor conflicts (lease keys are directories)', async () => {
     const leases = new LeaseService();
     await leases.acquire(idA, '/proj');

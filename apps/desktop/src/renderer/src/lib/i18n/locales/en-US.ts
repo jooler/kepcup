@@ -1118,6 +1118,7 @@ export const enUS = {
     "This will delete the working directory's change records and checkpoints and unbind it from all chats. Files in the working directory won't be changed. This can't be undone.",
   'workdirs.removeConfirm': 'Remove',
   'workdirs.leaseWaiting': 'Waiting for {name} to finish modifying the working directory',
+  'workdirs.leaseWaitingDoing': ' · {reason}',
   // D140-1: shared write leases — revoking stops only the blocking task; other tasks on the directory continue
   'workdirs.leaseRevoke': "Stop this task's writes",
   'workdirs.leaseRevoked': "Stopped that task's writes (other tasks on the directory continue)",

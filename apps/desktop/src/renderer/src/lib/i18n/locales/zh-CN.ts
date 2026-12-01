@@ -1062,6 +1062,7 @@ export const zhCN = {
     '将删除工作目录的改动记录与检查点，并取消所有对话的绑定。工作目录中的文件不会被改动。此操作不可恢复。',
   'workdirs.removeConfirm': '移除',
   'workdirs.leaseWaiting': '等待 {name} 完成对工作目录的修改',
+  'workdirs.leaseWaitingDoing': ' · {reason}',
   // D140-1：共享写租约——「强制收回」只停掉挡路的那个任务，同目录其他任务继续
   'workdirs.leaseRevoke': '停止该任务的写入',
   'workdirs.leaseRevoked': '已停止该任务的写入（同目录其他任务不受影响）',

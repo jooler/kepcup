@@ -116,7 +116,9 @@
           {#if lease !== undefined}
             <span class="inline-flex items-center gap-1.5" data-testid="lease-waiting-text">
               <Hourglass class="size-3.5 animate-pulse" aria-hidden="true" />
-              {t('workdirs.leaseWaiting', { name: holderName })}
+              {t('workdirs.leaseWaiting', { name: holderName })}{lease.holderReason
+                ? t('workdirs.leaseWaitingDoing', { reason: lease.holderReason })
+                : ''}
             </span>
           {:else}
             {t('task.statusOne', { title: latest.title, activity: latest.activity })}
