@@ -120,6 +120,12 @@ export interface ResponseToolDeps {
    */
   onMentionBots?: (mentionBotIds: string[], message: Message) => string;
   /**
+   * 正文 `@成员名` 的解析（orchestrator 注入，仅项目组对话轮提供）：Bot 只能把
+   * `@名字` 打成正文字，这里把它与显式 mention_bot_ids 一样算作提及。
+   * 缺省 = 不解析正文（单测 / 非项目组保持原样）。
+   */
+  resolveTextMentions?: ((text: string) => readonly string[]) | undefined;
+  /**
    * D92 T1a routing (design 41 §6.3 必答回合): a must-reply turn (its trigger
    * has a `MUST_REPLY_REASONS` part — `routed` / `lead_fallback`) gets no
    * `skip_reply`: the host guarantees a visible reply or a failure state.
@@ -463,7 +469,9 @@ export function buildResponseTools(input: {
         ? {}
         : {
             mention_bot_ids: Type.Optional(
-              Type.Array(Type.String(), { description: '要 @ 的 Bot id（项目组）' }),
+              Type.Array(Type.String(), {
+                description: '要 @ 的 Bot id（项目组）；正文里写 `@成员名` 同样算一次 @',
+              }),
             ),
           }),
       reply_to: Type.Optional(Type.String({ description: '引用回复的消息 id' })),
@@ -548,7 +556,16 @@ export function buildResponseTools(input: {
       }
       // D75 §6.2: a task is no project member — it never @-mentions bots
       // (episodes count turns' visible @ triggers only, D92 T1a).
-      const mentionIds = isTask ? [] : (params.mention_bot_ids ?? []);
+      // 正文里的 `@成员名` 与显式 mention_bot_ids 等价（Bot 打不出结构化 token）：
+      // 两者去重合并后照原逻辑投递。
+      const mentionIds = isTask
+        ? []
+        : [
+            ...new Set([
+              ...(params.mention_bot_ids ?? []),
+              ...(deps.resolveTextMentions?.(params.text) ?? []),
+            ]),
+          ];
       const message = deps.messages.append({
         conversationId: identity.conversationId,
         senderType: 'bot',

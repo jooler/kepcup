@@ -33,6 +33,7 @@ import {
   agentToolApprovalPayloadSchema,
   findAgentEntry,
   projectMentionToken,
+  resolveTextMentions,
   newId,
   parseBotKind,
   resolveCapabilities,
@@ -66,6 +67,7 @@ import {
   type TaskChanges,
   type TaskEventContent,
   type TaskStateView,
+  type TextMentionCandidate,
 } from '@kepcup/shared';
 import type { MailService } from '../mail/service.js';
 import type { SettingsCatalogHost } from '../settings/host.js';
@@ -4149,6 +4151,38 @@ export class Orchestrator {
   }
 
   /**
+   * 正文 `@成员名` 的候选：本会话（仅项目组）的活跃成员 Bot。名字口径与
+   * system-prompt / 输入框候选一致（`profile.identity.name || bot.name`）；
+   * 访谈中的占位名（`新 Bot`）与空名不进候选。
+   */
+  #mentionCandidates(conversationId: string): TextMentionCandidate[] {
+    const conversation = this.#deps.conversations.get(conversationId);
+    if (conversation === null || conversation.type !== 'project') return [];
+    const candidates: TextMentionCandidate[] = [];
+    for (const botId of this.#deps.conversations.memberBotIds(conversationId)) {
+      const bot = this.#deps.bots.get(botId);
+      if (bot === null || bot.status !== 'active' || bot.setupState === 'interviewing') continue;
+      const name = (bot.profile.identity.name || bot.name).trim();
+      if (name.length === 0) continue;
+      candidates.push({ id: bot.id, name });
+    }
+    return candidates;
+  }
+
+  /**
+   * 把 Bot 写出的纯文本 `@名字` 解析成结构化提及（D92 T1a 的投递口径不变，
+   * 只是多了这类触发源）。代码块 / 引用行里的 `@` 不算，自己不算。
+   */
+  #textMentionIds(conversationId: string, text: string, selfBotId: string | null): string[] {
+    if (selfBotId === null || text.length === 0) return [];
+    return resolveTextMentions({
+      text,
+      candidates: this.#mentionCandidates(conversationId),
+      selfBotId,
+    }).map((mention) => mention.id);
+  }
+
+  /**
    * D140-4: submits the「应用到工作目录」card for a settled worktree task with
    * changes. No changes → the tree is kept silently (`kept`); a card is never
    * re-submitted for the same run (a retried run has its own id).
@@ -5558,6 +5592,9 @@ export class Orchestrator {
             : {
                 onMentionBots: (mentionIds: string[], message: Message) =>
                   this.#episodes.mention(identity, mentionIds, message),
+                // Bot 打不出结构化 token：正文里的 `@成员名` 也算一次提及。
+                resolveTextMentions: (text: string) =>
+                  this.#textMentionIds(conv.id, text, batch.botId),
               }),
           // 管家（D70）：list_bots 人人可用，提议类工具仅管家。
           butler: { host: this.#butlerHost, isButler: bot.systemRole === 'butler' },
@@ -6197,6 +6234,12 @@ export class Orchestrator {
         !outcome.skipReply &&
         (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
       ) {
+        // 解析用的是真正落库的正文（visibleText）：与开场白重复、这条不发正文时
+        // 不解析——否则会为一条没有正文的消息多投递一次。
+        const resolvedMentions =
+          isTask || visibleText.trim().length === 0
+            ? []
+            : this.#textMentionIds(batch.conversationId, visibleText, batch.botId);
         const message = messages.append({
           conversationId: batch.conversationId,
           senderType: 'bot',
@@ -6204,6 +6247,9 @@ export class Orchestrator {
           kind: 'text',
           text: visibleText,
           runId,
+          // 正文里的 `@成员名` 与 send_message 的 mention_bot_ids 同一口径：
+          // 落库后面气泡能着色，下面的 episode 投递也靠它。
+          ...(resolvedMentions.length > 0 ? { mentions: resolvedMentions } : {}),
           // 53 号修订 v3：语音对话轮的可见回复记 origin:'voice'——UI 据此持久
           // 渲染语音气泡（退出模式后历史消息仍是语音形态）。无正文（纯附件）
           // 不标：没有可朗读 / 可作 caption 的内容。
@@ -6213,6 +6259,19 @@ export class Orchestrator {
           ...(pendingArtifacts.length > 0 ? { artifacts: pendingArtifacts } : {}),
         });
         this.#recordBotMessage(runId, message);
+        // 最终回复以前完全没有 mention 钩子：正文 @ 了谁就等于没 @。这里补上与
+        // send_message 相同的投递（episode 计数 / 断流器 / 投递全部走原逻辑）；
+        // 返回的说明只对工具结果有意义，丢弃。异常不能让结算失败。
+        if (resolvedMentions.length > 0) {
+          try {
+            this.#episodes.mention(identity, resolvedMentions, message);
+          } catch (error) {
+            this.#deps.logger.warn(
+              { runId, err: error },
+              'final-reply mention delivery failed (settlement stands)',
+            );
+          }
+        }
       }
 
       // A route restart can put part of this run on another provider/model:

@@ -8,6 +8,7 @@ export * from './domain/bot-kind.js';
 export * from './domain/conversation-archive.js';
 export * from './domain/message-preview.js';
 export * from './domain/project-title.js';
+export * from './domain/mentions.js';
 export * from './domain/project-modules.js';
 export * from './domain/board.js';
 export * from './board.js';

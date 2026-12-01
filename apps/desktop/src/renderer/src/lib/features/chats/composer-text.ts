@@ -6,7 +6,12 @@
  */
 
 import type { Bot } from '@kepcup/shared';
-import { parseLocalPathMentionToken, projectMentionToken } from '@kepcup/shared';
+import { buildMentionRegex, parseLocalPathMentionToken, projectMentionToken } from '@kepcup/shared';
+
+// 提及正则与 core 的正文解析（`@名字` → 结构化提及）共用一份实现：
+// `@kepcup/shared` 的 domain/mentions.ts。这里 re-export，保证输入框分词
+// 与 Bot 正文解析的长名优先 / 边界规则完全一致。
+export { buildMentionRegex };
 
 // --- @ 提及 -----------------------------------------------------------------
 
@@ -183,23 +188,6 @@ export function buildComposerMentionInput(
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * 提及匹配：`@名字` 两侧都要落在边界上——前不含字母/数字（排除邮箱
- * `a@名字`），后不含字母/数字（`@阿甲x` 不算）。名字按长度降序进备选，
- * 长名优先命中。
- */
-export function buildMentionRegex(names: string[]): RegExp | null {
-  const escaped = [...new Set(names.map((n) => n.trim()))]
-    .filter((n) => n.length > 0 && !n.includes('\n'))
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegExp);
-  if (escaped.length === 0) return null;
-  return new RegExp(
-    `(?<=^|[^\\p{L}\\p{N}_@-])@(${escaped.join('|')})(?=$|[^\\p{L}\\p{N}_-])`,
-    'gu',
-  );
 }
 
 export type ComposerSegment =
