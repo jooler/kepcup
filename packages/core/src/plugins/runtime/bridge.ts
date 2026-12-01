@@ -12,6 +12,7 @@ import {
 import { fetch as undiciFetch } from 'undici';
 import {
   assertNoPrivateAddress,
+  assertNoPrivateDnsAnswer,
   connectRejectionText,
   sharedSafeDispatcher,
 } from '../../infra/safe-dispatcher.js';
@@ -228,10 +229,7 @@ export class CapabilityBridge {
       const storageKey = `${storagePrefix}${key.slice(documentedPrefix.length)}`;
       return this.#deps.secrets.getValue(storageKey);
     }
-    throw new AppError(
-      'INVALID_INPUT',
-      '只能读取本插件的实例密钥（plugin:{pluginId}:instance:*）',
-    );
+    throw new AppError('INVALID_INPUT', '只能读取本插件的实例密钥（plugin:{pluginId}:instance:*）');
   }
 
   // --- storage ----------------------------------------------------------------
@@ -381,10 +379,7 @@ export class CapabilityBridge {
         if (rejection !== null) {
           throw new AppError('PLUGIN_NETWORK_DENIED', rejection, { host: url.hostname });
         }
-        if (
-          (error instanceof Error && error.name === 'TimeoutError') ||
-          signal.aborted
-        ) {
+        if ((error instanceof Error && error.name === 'TimeoutError') || signal.aborted) {
           throw new AppError('PROVIDER_UNREACHABLE', '插件网络请求超时');
         }
         throw new AppError(
@@ -480,22 +475,31 @@ export class CapabilityBridge {
     }
     let addresses: string[];
     if (net.isIP(hostname) !== 0) {
-      addresses = [hostname];
-    } else {
+      // IP 字面量全量拒绝（含基准测试段）：fake-ip 只出现在解析结果里，从不合法出现在 URL 里。
       try {
-        addresses =
-          this.#deps.lookup === undefined
-            ? (await dns.lookup(hostname, { all: true })).map((entry) => entry.address)
-            : (await this.#deps.lookup(hostname)).map((entry) => entry.address);
-      } catch {
-        throw new AppError('PLUGIN_NETWORK_DENIED', `域名无法解析：${hostname}`, {
+        assertNoPrivateAddress([{ address: hostname }]);
+      } catch (error) {
+        throw new AppError('PLUGIN_NETWORK_DENIED', (error as Error).message, {
           pluginId,
           host: hostname,
         });
       }
+      return url;
     }
     try {
-      assertNoPrivateAddress(addresses.map((address) => ({ address })));
+      addresses =
+        this.#deps.lookup === undefined
+          ? (await dns.lookup(hostname, { all: true })).map((entry) => entry.address)
+          : (await this.#deps.lookup(hostname)).map((entry) => entry.address);
+    } catch {
+      throw new AppError('PLUGIN_NETWORK_DENIED', `域名无法解析：${hostname}`, {
+        pluginId,
+        host: hostname,
+      });
+    }
+    // 解析结果用 DNS 答案校验（代理 fake-ip 约定段放行，其余私网/保留段照拒）。
+    try {
+      assertNoPrivateDnsAnswer(addresses.map((address) => ({ address })));
     } catch (error) {
       throw new AppError('PLUGIN_NETWORK_DENIED', (error as Error).message, {
         pluginId,

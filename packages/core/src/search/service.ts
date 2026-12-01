@@ -7,6 +7,7 @@ import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
 import {
   assertNoPrivateAddress,
+  assertNoPrivateDnsAnswer,
   connectRejectionText,
   isPrivateAddress,
   sharedSafeDispatcher,
@@ -55,7 +56,10 @@ export class SearchService {
 
   /** 默认通道：undici fetch 挂连接校验 dispatcher（fetchImpl 注入时不走）。 */
   #guardedFetch: FetchPageImpl = (url, init) =>
-    undiciFetch(url, { ...init, dispatcher: sharedSafeDispatcher() }) as unknown as Promise<Response>;
+    undiciFetch(url, {
+      ...init,
+      dispatcher: sharedSafeDispatcher(),
+    }) as unknown as Promise<Response>;
 
   #provider(): WebSearchProviderId {
     const provider = this.#settings.get().webSearch.provider;
@@ -171,7 +175,9 @@ export class SearchService {
   }
 
   /**
-   * SSRF 防护：仅 http/https；DNS 解析后拒绝私网/环回/链路本地/元数据地址；
+   * SSRF 防护：仅 http/https；IP 字面量全量拒绝（含基准测试段——fake-ip 只出现在
+   * 解析结果里，从不合法出现在 URL 里），域名的 DNS 解析结果只拒绝真实私网/
+   * 保留段、放行代理 fake-ip 约定段 198.18.0.0/15（见 infra/safe-dispatcher.ts）；
    * 重定向由调用方逐跳重新走本检查。
    */
   async #validateUrl(rawUrl: string): Promise<string> {
@@ -185,18 +191,22 @@ export class SearchService {
       throw new AppError('INVALID_INPUT', '只支持 http/https 地址');
     }
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
-    let addresses: string[];
     if (net.isIP(hostname) !== 0) {
-      addresses = [hostname];
-    } else {
       try {
-        addresses = (await dns.lookup(hostname, { all: true })).map((entry) => entry.address);
-      } catch {
-        throw new AppError('INVALID_INPUT', `域名无法解析：${hostname}`);
+        assertNoPrivateAddress([{ address: hostname }]);
+      } catch (error) {
+        throw new AppError('INVALID_INPUT', (error as Error).message);
       }
+      return url.toString();
+    }
+    let addresses: string[];
+    try {
+      addresses = (await dns.lookup(hostname, { all: true })).map((entry) => entry.address);
+    } catch {
+      throw new AppError('INVALID_INPUT', `域名无法解析：${hostname}`);
     }
     try {
-      assertNoPrivateAddress(addresses.map((address) => ({ address })));
+      assertNoPrivateDnsAnswer(addresses.map((address) => ({ address })));
     } catch (error) {
       throw new AppError('INVALID_INPUT', (error as Error).message);
     }

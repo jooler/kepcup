@@ -9,6 +9,7 @@ import {
 } from '../../src/apps/auth/safe-fetch.js';
 import {
   assertNoPrivateAddress,
+  assertNoPrivateDnsAnswer,
   connectRejectionText,
   isPrivateAddress,
 } from '../../src/infra/safe-dispatcher.js';
@@ -107,6 +108,34 @@ describe('infra/safe-dispatcher（从 search/service 抽出）', () => {
     const wrapped = new TypeError('fetch failed', { cause: inner });
     expect(connectRejectionText(wrapped)).toBe(inner.message);
     expect(connectRejectionText(new Error('其他'))).toBeNull();
+  });
+
+  it('assertNoPrivateDnsAnswer：解析结果放行 fake-ip 约定段（198.18.0.0/15），其余私网/保留段照拒', () => {
+    // Clash / mihomo / sing-box 等代理接管系统 DNS 后所有域名都解析到 RFC 2544 基准测试段
+    // （fake-ip），连接由代理按主机名转发——照旧拒绝则授权、市场下载等一切联网全断。
+    expect(() => assertNoPrivateDnsAnswer([{ address: '198.18.0.140' }])).not.toThrow();
+    expect(() => assertNoPrivateDnsAnswer([{ address: '198.19.255.254' }])).not.toThrow();
+    expect(() =>
+      assertNoPrivateDnsAnswer([{ address: '8.8.8.8' }, { address: '198.18.0.2' }]),
+    ).not.toThrow();
+    // 解析结果里混入真实私网 / 环回 / 元数据地址仍然拒绝。
+    for (const bad of [
+      ['198.18.0.140', '127.0.0.1'],
+      ['198.18.0.140', '169.254.169.254'],
+      ['10.0.0.5'],
+      ['::1'],
+      ['fd12:3456:789a:1::1'],
+    ]) {
+      expect(
+        () => assertNoPrivateDnsAnswer(bad.map((address) => ({ address }))),
+        bad.join(','),
+      ).toThrow(/^拒绝访问内网\/保留地址/);
+    }
+    // 字面量校验不受影响：基准测试段作为 URL 字面量仍被 assertNoPrivateAddress 全量拒绝
+    // （fake-ip 只出现在解析结果里，从不合法出现在 URL 里）。
+    expect(() => assertNoPrivateAddress([{ address: '198.18.0.1' }])).toThrow(
+      /^拒绝访问内网\/保留地址/,
+    );
   });
 });
 

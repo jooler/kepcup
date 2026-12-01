@@ -55,6 +55,16 @@ describe('resolveMailHost', () => {
     ).rejects.toBeInstanceOf(AppError);
   });
 
+  it('fake-ip 约定段（代理接管 DNS）的解析结果放行并照常钉死', async () => {
+    // Clash / mihomo / sing-box 等代理接管系统 DNS 后所有域名都解析到 198.18.0.0/15；
+    // 连接由代理按主机名转发，钉死该地址后 TLS SNI 仍用域名，照旧可连。
+    const resolved = await resolveMailHost('mail.example.com', async () => [
+      { address: '198.18.0.140', family: 4 },
+    ]);
+    expect(resolved.dialHost).toBe('198.18.0.140');
+    expect(resolved.servername).toBe('mail.example.com');
+  });
+
   it('rejects a literal private IP', async () => {
     const previous = process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
     delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
