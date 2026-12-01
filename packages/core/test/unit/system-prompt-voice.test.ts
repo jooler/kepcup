@@ -91,4 +91,17 @@ describe('buildSystemPrompt 语音对话模式', () => {
     expect(text).toContain('Do not call generate_speech');
     expect(text).not.toContain('立刻给反馈');
   });
+
+  it('D147 P2: speechModelV2=true 时提示词引导把确认放进 ack 参数', () => {
+    const zh = prompt({ voiceMode: true, speechModelV2: true });
+    expect(zh).toContain('立刻给反馈');
+    expect(zh).toContain('第一个参数 ack 里');
+    expect(zh).toContain('最终回复可留空');
+    expect(zh).not.toContain('先在调用工具的同一条回复里说一句简短反馈');
+
+    const en = prompt({ voiceMode: true, language: 'en-US', speechModelV2: true });
+    expect(en).toContain('first `ack` parameter');
+    expect(en).toContain('prose beside tool calls is not sent');
+    expect(en).not.toContain('in the same reply as the tool call');
+  });
 });

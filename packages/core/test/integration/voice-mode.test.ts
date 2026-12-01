@@ -23,8 +23,8 @@ afterEach(async () => {
   for (const stack of stacks.splice(0)) await stack.cleanup();
 });
 
-async function start(): Promise<TestStack> {
-  const stack = await createTestStack();
+async function start(options: Parameters<typeof createTestStack>[0] = {}): Promise<TestStack> {
+  const stack = await createTestStack(options);
   stacks.push(stack);
   return stack;
 }
@@ -171,4 +171,65 @@ describe('语音对话模式（core）', () => {
     expect(replies[0]?.content).toMatchObject({ origin: 'voice' });
     expect(replies[1]?.content).not.toMatchObject({ origin: 'voice' });
   });
+
+  it('D147 P2 (speechModelV2=true): 工具旁文字不外发，start_task ack 记 origin=voice 且早于任务卡', async () => {
+    const { core, llm } = await start({ speechModelV2: true });
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('查记录并跑任务'))
+        .replyTextAndToolCall('工具旁草稿不该外发', 'search_messages', { query: '周报' }),
+      step()
+        .inTurn()
+        .expect((r) => JSON.stringify(r.body.messages).includes('search_messages'))
+        .replyToolCall('start_task', {
+          ack: '正在为你查周报，马上就好。',
+          title: '查周报',
+          instruction: 'TASK-VOICE-REPORT 查找周报',
+          source_message_ids: [],
+          writes: false,
+        }),
+      step().inTurn().replyText(''),
+      step()
+        .inTask()
+        .expect((r) => r.lastUserText().includes('TASK-VOICE-REPORT'))
+        .replyText('周报已找到'),
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('<trigger reason="task"'))
+        .replyText('上周的周报已经找到了。'),
+    ]);
+
+    await core.rpc.call('conversations.setVoiceMode', {
+      conversationId: conv.id,
+      active: true,
+    });
+    await core.rpc.call('messages.send', {
+      conversationId: conv.id,
+      text: '帮我查记录并跑任务',
+      voiceMode: true,
+    });
+
+    await waitFor(
+      async () => {
+        const msgs = await listMessages(core, conv.id);
+        return msgs.some((m) => m.content.text === '上周的周报已经找到了。') ? msgs : null;
+      },
+      { label: 'voice p2 flow complete' },
+    );
+
+    const request = llm.requestsFor('mock-main')[0]!;
+    expect(systemText(request)).toContain('第一个参数 ack 里');
+
+    const messages = await listMessages(core, conv.id);
+    expect(messages.some((m) => m.content.text === '工具旁草稿不该外发')).toBe(false);
+    const ack = messages.find((m) => m.content.text === '正在为你查周报，马上就好。');
+    const card = messages.find((m) => m.kind === 'card' && m.content.cardType === 'task');
+    expect(ack).toBeDefined();
+    expect(card).toBeDefined();
+    expect(ack!.content).toMatchObject({ origin: 'voice' });
+    expect(ack!.seq).toBeLessThan(card!.seq);
+  }, 20_000);
 });

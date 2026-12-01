@@ -54,9 +54,10 @@ describe('response loop', () => {
     expect(botMessage?.content).toMatchObject({ text: '收到' });
   });
 
-  // D75 W2: turns are never steered (was: injected as <new_messages> into the
-  // running loop) — the batch waits in the mailbox and starts the next turn.
-  it('a batch flushed mid-turn waits for the next turn instead of being injected', async () => {
+  // D147 P1 (§3.4): turns are still never steered mid-tool, and instead check
+  // the mailbox right before sending final text (turn_end BoundaryResult) so a
+  // follow-up user message cancels the stale draft and continues the same turn.
+  it('absorbs a new user batch arrived mid-turn before sending the draft reply (D147 P1)', async () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
@@ -65,32 +66,35 @@ describe('response loop', () => {
       step().hold().replyText('先看看'),
       step().replyText('好的，已经调整'),
     ]);
-    await sendBatch(core, conv.id, ['开始干活']);
+    const [first] = await sendBatch(core, conv.id, ['开始干活']);
     await waitForRun(core, conv.id, 'running');
 
     // While the first request is held, deliver another batch.
-    const second = await sendBatch(core, conv.id, ['等一下，先别改配置']);
-    expect(second).toHaveLength(1);
+    const [second] = await sendBatch(core, conv.id, ['等一下，先别改配置']);
 
     // Wait for the first request to actually reach the mock before releasing.
     await waitFor(() => (llm.requests().length >= 1 ? true : null), { label: 'first request' });
     llm.releaseAll();
-    const runs = await waitFor(
-      async () => {
-        const turns = (await listRuns(core, conv.id)).filter(
-          (r) => r.loopType === 'turn' && r.status === 'completed',
-        );
-        return turns.length === 2 ? turns : null;
-      },
-      { label: 'two turns completed' },
+    const settled = await waitForRun(core, conv.id, 'completed');
+    // Give mailbox release a tick to verify no duplicate follow-up turn starts.
+    await new Promise((r) => setTimeout(r, 150));
+
+    const turns = (await listRuns(core, conv.id)).filter(
+      (r) => r.loopType === 'turn' && r.status === 'completed',
     );
+    expect(turns).toHaveLength(1);
+    expect(settled.triggerMessageIds).toEqual([first!.id, second!.id]);
 
     const requests = llm.requestsFor('mock-main');
-    expect(requests.length).toBe(2);
+    expect(requests).toHaveLength(2);
     const secondRequest = requests[1]!;
     expect(JSON.stringify(secondRequest.body.messages)).not.toContain('<new_messages>');
     expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*等一下，先别改配置/);
-    expect(runs.map((r) => r.triggerMessageIds).sort()).toContainEqual(second.map((m) => m.id));
+
+    const visibleTexts = (await listMessages(core, conv.id))
+      .filter((m) => m.senderType === 'bot')
+      .map((m) => m.content.text);
+    expect(visibleTexts).toEqual(['好的，已经调整']);
   }, 20_000);
 
   it('cancelling keeps send_message output and marks the run cancelled', async () => {

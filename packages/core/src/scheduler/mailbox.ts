@@ -178,17 +178,59 @@ export function canShareTurn(a: TriggerBatch, b: TriggerBatch): boolean {
 }
 
 /**
- * Removes from `buffer` (in place, order kept) the batches that can share a
- * turn with `with` (if given) and with each other; returns them.
+ * Whether a buffered batch carries human input or inter-bot @-mentions that can
+ * invalidate an in-flight reply (`todo/bot-speech-model.md` §3.4):
+ * user messages, `message_edited` events, or project-group `bot_mention`.
+ * System/automation batches (`task`, `scheduled`, `watch`, `trigger`, `mail`,
+ * `im`, `delegation`, non-edit events) stay buffered for the next turn.
  */
-function takeShareable(buffer: TriggerBatch[], withBatch?: TriggerBatch): TriggerBatch[] {
+export function isPreSendInterruptBatch(batch: TriggerBatch): boolean {
+  return triggerParts(batch).some((part) => {
+    if (part.reason === 'bot_mention') return true;
+    if (part.reason === 'event') return part.extraAttributes?.event === 'message_edited';
+    if (
+      part.reason === 'scheduled' ||
+      part.reason === 'task' ||
+      part.reason === 'watch' ||
+      part.reason === 'trigger' ||
+      part.reason === 'mail' ||
+      part.reason === 'im' ||
+      part.reason === 'delegation'
+    ) {
+      return false;
+    }
+    return part.messages.some((message) => message.senderType === 'user');
+  });
+}
+
+/**
+ * Removes from `buffer` (in place, order kept) the batches matching `match` that
+ * can share a turn with `withBatch` (if given) and with each other; returns them.
+ */
+function selectShareable(
+  buffer: readonly TriggerBatch[],
+  withBatch?: TriggerBatch,
+  match: (batch: TriggerBatch) => boolean = () => true,
+): { taken: TriggerBatch[]; kept: TriggerBatch[] } {
   const taken: TriggerBatch[] = [];
   const kept: TriggerBatch[] = [];
   for (const batch of buffer) {
     const peers = withBatch !== undefined ? [withBatch, ...taken] : taken;
-    if (peers.every((peer) => canShareTurn(peer, batch))) taken.push(batch);
-    else kept.push(batch);
+    if (match(batch) && peers.every((peer) => canShareTurn(peer, batch))) {
+      taken.push(batch);
+    } else {
+      kept.push(batch);
+    }
   }
+  return { taken, kept };
+}
+
+function takeShareable(
+  buffer: TriggerBatch[],
+  withBatch?: TriggerBatch,
+  match: (batch: TriggerBatch) => boolean = () => true,
+): TriggerBatch[] {
+  const { taken, kept } = selectShareable(buffer, withBatch, match);
   buffer.splice(0, buffer.length, ...kept);
   return taken;
 }
@@ -405,6 +447,17 @@ export class Mailbox {
   }
 
   /**
+   * Read-only view of buffered batches that can share a turn with `current`
+   * and match `match`, without consuming them.
+   */
+  peekShareable(
+    current?: TriggerBatch,
+    match: (batch: TriggerBatch) => boolean = () => true,
+  ): TriggerBatch[] {
+    return selectShareable(this.#buffer, current, match).taken;
+  }
+
+  /**
    * Hands over the batches buffered so far that can share a turn with
    * `current` (the running turn's batch — it absorbs them as it begins
    * executing, 审查 M1): they will not start another turn. The rest stay
@@ -412,6 +465,18 @@ export class Mailbox {
    */
   takeBuffered(current?: TriggerBatch): TriggerBatch[] {
     return takeShareable(this.#buffer, current);
+  }
+
+  /**
+   * Hands over buffered batches matching `match` that can share a turn with
+   * `current` (D147 P1 pre-send check): leaves non-matching or non-shareable
+   * batches buffered for the next turn.
+   */
+  takeBufferedWhere(
+    current: TriggerBatch | undefined,
+    match: (batch: TriggerBatch) => boolean,
+  ): TriggerBatch[] {
+    return takeShareable(this.#buffer, current, match);
   }
 
   /**

@@ -151,4 +151,22 @@ describe('createInterimTexts', () => {
     expect(texts.messageEnd('我先查一下。', 'stop')).toEqual(NONE);
     expect(texts.repeatedFinal()).toBeNull();
   });
+
+  it('D147 P2: max=0 抑制全部对话轮工具旁文字并计数，同时保留任务状态更新', () => {
+    const texts = createInterimTexts(0);
+    expect(texts.preamble('我先查一下。')).toBeNull();
+    expect(texts.messageEnd('我先查一下。\n补充说明。', 'toolUse')).toEqual({
+      turn: null,
+      task: '我先查一下。\n补充说明。',
+    });
+    expect(texts.droppedCount()).toBe(1);
+
+    expect(texts.messageEnd('第二轮工具前思考', 'toolUse')).toEqual({
+      turn: null,
+      task: '第二轮工具前思考',
+    });
+    expect(texts.droppedCount()).toBe(2);
+    expect(texts.messageEnd('最终答复', 'stop')).toEqual(NONE);
+    expect(texts.repeatedFinal()).toBeNull();
+  });
 });

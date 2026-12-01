@@ -1,4 +1,6 @@
 import {
+  ACK_MAX_PER_RUN,
+  AppError,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
   DELEGATION_RESULT_MAX_CHARS,
@@ -22,6 +24,7 @@ import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import { inQuietHours, parseQuietHours, quietHoursEndAt } from '../schedule/guard.js';
 import { formatTime } from '../agent/context/conversation.js';
+import type { SpeechAckHost } from './speech-metrics.js';
 import type { DelegationToolFacade } from '../tools/delegation-tools.js';
 
 /**
@@ -120,6 +123,8 @@ export interface DelegationHostDeps {
     text: string,
     options: { internal?: boolean },
   ): void;
+  /** D147 P2: shared promise ack validator + pre-card emitter. */
+  speechAck?: SpeechAckHost;
 }
 
 /** Card types of the delegation pills: A-side sent pill, B-side received pill, legacy result card. */
@@ -230,7 +235,12 @@ export class DelegationHost implements DelegationToolFacade {
 
   delegate(
     identity: RunIdentity,
-    input: { botId: string; task: string; intent?: DelegationIntent | undefined },
+    input: {
+      ack?: string | undefined;
+      botId: string;
+      task: string;
+      intent?: DelegationIntent | undefined;
+    },
   ): { ok: boolean; message: string } {
     const { botId: fromBotId, conversationId } = identity;
     if (fromBotId === null || conversationId === null) {
@@ -321,6 +331,13 @@ export class DelegationHost implements DelegationToolFacade {
         message: `已有一个转交给 ${target.name} 的任务还没结束（${duplicate.id}）：等它的结果，不要重复委派。`,
       };
     }
+    let ackPlan = { trimmed: null as string | null, suppressed: false };
+    try {
+      ackPlan = this.#deps.speechAck?.validate(identity.runId, input.ack) ?? ackPlan;
+    } catch (error) {
+      if (error instanceof AppError) return { ok: false, message: error.message };
+      throw error;
+    }
 
     const created = this.#deps.delegations.create({
       fromBotId,
@@ -334,50 +351,38 @@ export class DelegationHost implements DelegationToolFacade {
     // v2（D113）：本委派专属的交换会话（单轮）——A 的任务消息与 B 的回复都在
     // 这里；B 的执行产物（任务 / 审批卡）经归属映射落在 B 的用户私聊。
     const exchange = this.#deps.conversations.openExchange(fromBotId, toBotId);
-    const card = this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
-    this.#publish(
-      this.#deps.delegations.patch(created.id, {
-        sentMessageId: card.id,
-        exchangeConversationId: exchange.id,
-      }),
-    );
+    // 先投递再对用户说话：同步投递失败时不发 ack、不写「已委托」卡，避免确认与失败错位。
+    this.#deps.delegations.patch(created.id, { exchangeConversationId: exchange.id });
     this.deliverPending(toBotId);
-
     const after = this.#deps.delegations.getOrThrow(created.id);
+    const ackCapNote = ackPlan.suppressed
+      ? `（提示：本轮已发过 ${ACK_MAX_PER_RUN} 次确认，本次 ack 未再外发。）`
+      : '';
+    let message: string | null = null;
     if (intent === 'fyi') {
       if (after.status === 'completed') {
-        return {
-          ok: true,
-          message: `已告知 ${target.name}（delegation_id: ${after.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可（调用时已经说过就不用再说），不要等待。`,
-        };
-      }
-      if (after.status === 'submitted') {
-        return {
-          ok: true,
-          message: `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`,
-        };
+        message = `已告知 ${target.name}（delegation_id: ${after.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可（调用时已经说过就不用再说），不要等待。`;
+      } else if (after.status === 'submitted') {
+        message = `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`;
       }
     } else if (after.status === 'working') {
-      if (intent === 'question') {
-        return {
-          ok: true,
-          message: `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`,
-        };
-      }
-      return {
-        ok: true,
-        message: `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出后台任务，会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`,
-      };
+      message =
+        intent === 'question'
+          ? `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`
+          : `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出后台任务，会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`;
     } else if (after.status === 'submitted') {
+      message = `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`;
+    }
+    if (message === null) {
       return {
-        ok: true,
-        message: `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`,
+        ok: false,
+        message: `转交给 ${target.name} 失败：${after.errorText ?? '投递失败'}`,
       };
     }
-    return {
-      ok: false,
-      message: `转交给 ${target.name} 失败：${after.errorText ?? '投递失败'}`,
-    };
+    if (ackPlan.trimmed !== null) this.#deps.speechAck?.emit(identity, ackPlan.trimmed);
+    const card = this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
+    this.#publish(this.#deps.delegations.patch(created.id, { sentMessageId: card.id }));
+    return { ok: true, message: `${message}${ackCapNote}` };
   }
 
   cancelFromTool(identity: RunIdentity, delegationId: string): { ok: boolean; message: string } {

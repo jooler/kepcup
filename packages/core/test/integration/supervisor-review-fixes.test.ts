@@ -307,9 +307,12 @@ describe('L3 / L6: retrying a failed turn', () => {
   it('keeps the merged batch parts (reasons) of the failed turn', async () => {
     const stack = await start();
     const { core, llm } = stack;
+    await oneSlot(stack);
+    const blocker = await makeBot(core, '占位');
     const bot = await makeBot(core, '小艾');
+    const blockConv = await openDirect(core, blocker.id);
     const conv = await openDirect(core, bot.id);
-    const held = step().inTurn().expect(turnWith('先说一句')).hold().replyText('FIRST');
+    const held = step().inTurn().expect(turnWith('占住名额')).hold().replyText('BLOCK-DONE');
     const mergedTrigger = (req: MockChatRequest) =>
       !isTaskRequest(req) &&
       req.lastUserText().includes('<trigger reason="direct"') &&
@@ -319,11 +322,12 @@ describe('L3 / L6: retrying a failed turn', () => {
       step().inTurn().expect(mergedTrigger).failWith(401, 'Incorrect API key provided'),
       step().inTurn().expect(mergedTrigger).replyText('RETRIED 两段都在'),
     ]);
-    await sendBatch(core, conv.id, ['先说一句']);
-    await waitRequest(stack, turnWith('先说一句'), 'turn 1 running');
+    await sendBatch(core, blockConv.id, ['占住名额']);
+    await waitRequest(stack, turnWith('占住名额'), 'blocker holds the slot');
+
+    await sendBatch(core, conv.id, ['再补一句']);
     settledTask(stack, bot.id, conv.id, 'RESULT-R 结果');
     orchestrator(stack).tasks.sweep();
-    await sendBatch(core, conv.id, ['再补一句']);
     held.release();
 
     const failed = await waitFor(

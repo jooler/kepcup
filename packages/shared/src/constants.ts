@@ -243,6 +243,17 @@ export const INTERIM_TEXT_MAX_PER_RUN_GROUP = 4;
 /** Max characters of one interim text message; longer texts are truncated. */
 export const INTERIM_TEXT_MAX_CHARS = 2_000;
 
+// --- Bot speech model P2 (D147, todo/bot-speech-model.md) -----------------------
+
+/** Max characters of one `ack` confirmation message on `start_task` / `delegate_to_bot`. */
+export const ACK_MAX_CHARS = 300;
+/** Max `ack` confirmation messages permitted in a single turn run. */
+export const ACK_MAX_PER_RUN = 2;
+/** Max `send_message` calls permitted in a single direct/private turn run. */
+export const SEND_MESSAGE_MAX_PER_RUN = 8;
+/** Max `send_message` calls permitted in a single project-group turn run. */
+export const SEND_MESSAGE_MAX_PER_RUN_GROUP = 4;
+
 // --- Loop continuation (Loop 续接, docs/design/02-execution.md "Loop 续接") ------
 
 /**

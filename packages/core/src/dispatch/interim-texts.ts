@@ -29,6 +29,8 @@ export interface InterimTexts {
    * 只在「先投开场白、再以 stop 结束、两边逐字相同」时非空。
    */
   repeatedFinal(): string | null;
+  /** 本 run 因达到护栏上限而丢弃的中间说明条数（按消息族计，供 speech 遥测）。 */
+  droppedCount(): number;
 }
 
 export function createInterimTexts(max: number): InterimTexts {
@@ -41,6 +43,7 @@ export function createInterimTexts(max: number): InterimTexts {
   /** 当前消息的额度：sent = 已占 1 条，blocked = 超限，本条后续也不再投。 */
   let family: 'idle' | 'sent' | 'blocked' = 'idle';
   let used = 0;
+  let dropped = 0;
   let repeated: string | null = null;
 
   const charge = (): boolean => {
@@ -48,6 +51,7 @@ export function createInterimTexts(max: number): InterimTexts {
     if (family === 'sent') return true;
     if (used >= max) {
       family = 'blocked';
+      dropped += 1;
       return false;
     }
     used += 1;
@@ -101,6 +105,9 @@ export function createInterimTexts(max: number): InterimTexts {
     },
     repeatedFinal() {
       return repeated;
+    },
+    droppedCount() {
+      return dropped;
     },
   };
 }

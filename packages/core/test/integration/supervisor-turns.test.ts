@@ -359,7 +359,7 @@ describe('D75 supervisor turns (W2)', () => {
     expect(existsSync(path.join(ws, 'sneaky2.txt'))).toBe(false);
   }, 30_000);
 
-  it('a message arriving while a turn runs is handled by the next turn (no steer)', async () => {
+  it('absorbs a user message arriving while a turn runs at pre-send check without steering', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
@@ -369,18 +369,19 @@ describe('D75 supervisor turns (W2)', () => {
       held,
       step().inTurn().expect(turnWith('第二条')).replyText('REPLY-SECOND'),
     ]);
-    await sendBatch(core, conv.id, ['第一条']);
+    const [first] = await sendBatch(core, conv.id, ['第一条']);
     await waitRequest(stack, turnWith('第一条'), 'turn 1 request');
     const [second] = await sendBatch(core, conv.id, ['第二条']);
-    // Still one turn: the batch waits in the mailbox.
     expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
     held.release();
     await waitVisible(stack, conv.id, 'REPLY-SECOND');
-    const turns = await waitTurns(stack, conv.id, 2, 'two turns settled');
-    expect(turns[1]!.triggerMessageIds).toEqual([second!.id]);
+    await new Promise((r) => setTimeout(r, 150));
+    const turns = await waitTurns(stack, conv.id, 1, 'merged single turn settled');
+    expect(turns[0]!.triggerMessageIds).toEqual([first!.id, second!.id]);
     expect(stepsOf(stack, turns[0]!.id).some((s) => s.type === 'steer')).toBe(false);
     const secondRequest = llm.requestsFor('mock-main').find(turnWith('第二条'))!;
     expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*第二条/);
+    expect((await listMessages(core, conv.id)).some((m) => m.content.text === 'REPLY-FIRST')).toBe(false);
   }, 30_000);
 
   it('inject_task steers a running task; cancel_task cancels one without waking a turn', async () => {

@@ -1,5 +1,7 @@
 import { Type } from 'typebox';
 import {
+  ACK_MAX_CHARS,
+  ACK_MAX_PER_RUN,
   AppError,
   ASK_USER_FIELDS_MAX,
   ASK_USER_OPTION_MAX_CHARS,
@@ -34,6 +36,8 @@ export type TaskState =
   'submitted' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface StartTaskInput {
+  /** D147 P2: promise confirmation shown to the user before the task card appears. */
+  ack?: string | undefined;
   title: string;
   instruction: string;
   /** The user's original messages the task works from (verbatim in its brief, §2.4.5). */
@@ -78,6 +82,8 @@ export interface StartTaskResult {
    * accepted, but the task does not mount them.
    */
   notReadyCapabilities?: string[];
+  /** D147 P2: non-empty `ack` was skipped because the per-run cap was reached. */
+  ackSuppressed?: boolean;
 }
 
 export interface InjectTaskInput {
@@ -427,6 +433,8 @@ function stateLine(summary: TaskSummary): string {
 export function buildTaskTools(input: {
   identity: RunIdentity;
   tasks: TaskToolFacade;
+  /** D147 P2 internal switch: expose `ack` as the first parameter on `start_task`. */
+  speechModelV2?: boolean | undefined;
   /** D90: this turn only read 「事项更新」 notices (see ResponseToolDeps.updateNotice). */
   updateNotice?:
     | {
@@ -436,8 +444,10 @@ export function buildTaskTools(input: {
     | undefined;
 }): ToolDefinition[] {
   const { identity, tasks, updateNotice } = input;
+  const speechModelV2 = input.speechModelV2 === true;
 
   const startTask: ToolDefinition<{
+    ack?: string;
     title: string;
     instruction: string;
     source_message_ids: string[];
@@ -456,9 +466,21 @@ export function buildTaskTools(input: {
       'writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
       '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
-      '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。调用前在同一条回复里先用一句话告诉用户你要拉起任务去做什么（这句话在任务派出前就会发给用户）；派出后不必再复述「已派出」——任务卡会即时出现在对话里；有排队、能力不可用等用户需要知道的情况时才补一句。',
+      '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。' +
+      (speechModelV2
+        ? `你在工具调用旁写的文字不会发给用户。用户在等回复且本轮尚未对用户说过话时，必须在第一个参数 ack 里写一句简短确认（≤ ${ACK_MAX_CHARS} 字，会在任务卡出现前发给用户）；非用户等待或本轮已说过话时 ack 可省略。派出后不必再复述「已派出」——任务卡会即时出现在对话里；仅当有排队、能力不可用等例外情况时才在最终回复里补一句。`
+        : '调用前在同一条回复里先用一句话告诉用户你要拉起任务去做什么（这句话在任务派出前就会发给用户）；派出后不必再复述「已派出」——任务卡会即时出现在对话里；有排队、能力不可用等用户需要知道的情况时才补一句。'),
     parameters: Type.Object(
       {
+        ...(speechModelV2
+          ? {
+              ack: Type.Optional(
+                Type.String({
+                  description: `给用户看的简短承诺确认（≤ ${ACK_MAX_CHARS} 字，会在任务卡出现前立即发出；用户在等回复且本轮还没对他发过话时必填，非用户等待或已说过话时可省略）`,
+                }),
+              ),
+            }
+          : {}),
         title: Type.String({
           description: `任务标题（≤ ${TASK_TITLE_MAX_CHARS} 字，用户在任务卡上看到）`,
         }),
@@ -521,6 +543,7 @@ export function buildTaskTools(input: {
         const capabilities = capabilityIds(params.capabilities);
         if (typeof capabilities === 'string') return fail('INVALID_INPUT', capabilities);
         const started = tasks.start(identity, {
+          ...(params.ack !== undefined ? { ack: params.ack } : {}),
           title: nonEmpty(params.title, 'title', TASK_TITLE_MAX_CHARS),
           instruction: nonEmpty(params.instruction, 'instruction', TASK_INSTRUCTION_MAX_CHARS),
           sourceMessageIds: ids,
@@ -543,9 +566,13 @@ export function buildTaskTools(input: {
           started.notReadyCapabilities !== undefined && started.notReadyCapabilities.length > 0
             ? `\n注意：能力 ${started.notReadyCapabilities.join('、')} 现在不是可用状态（见 <capabilities> 里的状态），任务里不会挂上它们；需要时先让用户（重新）连接。`
             : '';
+        const ackNote =
+          started.ackSuppressed === true
+            ? `\n提示：本轮已发过 ${ACK_MAX_PER_RUN} 次确认（达上限），本次 ack 未再外发。`
+            : '';
         return {
           ok: true,
-          content: `${line}${notReady}\n${JSON.stringify({ task_id: started.taskId, state: started.state, queue_reason: started.queueReason })}`,
+          content: `${line}${notReady}${ackNote}\n${JSON.stringify({ task_id: started.taskId, state: started.state, queue_reason: started.queueReason })}`,
         };
       }),
   };
@@ -557,7 +584,10 @@ export function buildTaskTools(input: {
   }> = {
     name: 'inject_task',
     description:
-      '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。在调用的同一条回复里告诉用户你把话转给了哪条任务；已经说过就不用再说。',
+      '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。' +
+      (speechModelV2
+        ? '在最终回复里告诉用户你把话转给了哪条任务（工具旁文字不会发给用户）；已经说过就不用再说。'
+        : '在调用的同一条回复里告诉用户你把话转给了哪条任务；已经说过就不用再说。'),
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '目标任务 id' }),
@@ -596,7 +626,10 @@ export function buildTaskTools(input: {
   const cancelTask: ToolDefinition<{ task_id: string; reason: string }> = {
     name: 'cancel_task',
     description:
-      '取消一条排队中或进行中的任务（用户改主意、与新要求冲突）。已经做出的改动不会自动撤销。在调用的同一条回复里告诉用户停掉了哪条；已经说过就不用再说。',
+      '取消一条排队中或进行中的任务（用户改主意、与新要求冲突）。已经做出的改动不会自动撤销。' +
+      (speechModelV2
+        ? '在最终回复里告诉用户停掉了哪条（工具旁文字不会发给用户）；已经说过就不用再说。'
+        : '在调用的同一条回复里告诉用户停掉了哪条；已经说过就不用再说。'),
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '要取消的任务 id' }),

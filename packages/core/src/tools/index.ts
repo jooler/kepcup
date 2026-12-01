@@ -104,6 +104,21 @@ export interface ResponseToolDeps {
   /** Called for every message the bot sends (output_message_ids + events). */
   onBotMessage: (message: Message) => void;
   /**
+   * D147 P1 (§3.4): pre-send mailbox check for turn `send_message`.
+   * Returns replacement prompt text/images when new user/edit/bot_mention messages arrived;
+   * null proceeds with sending.
+   */
+  beforeSendMessage?:
+    | (() => {
+        content: string;
+        images?: Array<{ mimeType: string; base64: string }>;
+      } | null)
+    | undefined;
+  /** D147 P2 internal switch: `start_task`/`delegate_to_bot` ack + turn send_message cap. */
+  speechModelV2?: boolean | undefined;
+  /** D147 P2 (§5): max `send_message` calls allowed in one turn run. */
+  maxTurnSendMessages?: number | undefined;
+  /**
    * 53 号修订 v3：本 run 是语音对话模式下的对话轮。`send_message` 的可见消息
    * 记 origin:'voice'（UI 渲染语音气泡、客户端自动播报）；任务轮永远不带。
    */
@@ -454,6 +469,7 @@ export function buildResponseTools(input: {
   const { gateway } = deps;
 
   const isTask = identity.loopType === 'task';
+  let sentInTurnCount = 0;
   const sendMessage: ToolDefinition<{
     text: string;
     mention_bot_ids?: string[];
@@ -462,7 +478,7 @@ export function buildResponseTools(input: {
   }> = {
     name: 'send_message',
     description:
-      '在当前对话中发送一条消息（用于中途同步进展、确认收到）。最终回复无需调用本工具，直接结束即可。可通过 attachment_paths 附带 workspace 中的文件。',
+      '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace 中的文件。',
     // A task cannot @ group members (D75 §6.2): the parameter is not offered.
     parameters: Type.Object({
       text: Type.String({ description: '要发送的消息内容' }),
@@ -485,6 +501,29 @@ export function buildResponseTools(input: {
         return {
           ok: false,
           content: '当前上下文没有对话，无法发送消息',
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      if (!isTask && deps.beforeSendMessage !== undefined) {
+        const absorbed = deps.beforeSendMessage();
+        if (absorbed !== null) {
+          return {
+            ok: true,
+            content: absorbed.content,
+            ...(absorbed.images !== undefined && absorbed.images.length > 0
+              ? { images: absorbed.images }
+              : {}),
+          };
+        }
+      }
+      if (
+        !isTask &&
+        deps.maxTurnSendMessages !== undefined &&
+        sentInTurnCount >= deps.maxTurnSendMessages
+      ) {
+        return {
+          ok: false,
+          content: `本轮 send_message 已达上限（最多 ${deps.maxTurnSendMessages} 条），请把要说的话直接写在最终回复中发出。`,
           errorCode: 'INVALID_INPUT',
         };
       }
@@ -591,6 +630,7 @@ export function buildResponseTools(input: {
         ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
       });
       deps.onBotMessage(message);
+      if (!isTask) sentInTurnCount += 1;
       const note = uploaded.length > 0 ? `，附件 ${uploaded.length} 个` : '';
       const chainNote =
         mentionIds.length > 0 ? (deps.onMentionBots?.(mentionIds, message) ?? '') : '';
@@ -600,7 +640,7 @@ export function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description: '结束本次执行且不发送最终回复（例如已经有人回答、无需回应）。',
+    description: '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -1460,7 +1500,11 @@ export function buildResponseTools(input: {
   // 跨 Bot 委派（D71）：异步转交给另一个联系人 Bot。
   const delegationTools =
     deps.delegation !== undefined
-      ? buildDelegationTools({ identity, delegation: deps.delegation })
+      ? buildDelegationTools({
+          identity,
+          delegation: deps.delegation,
+          speechModelV2: deps.speechModelV2,
+        })
       : [];
 
   // Bot 自制交互组件（D81）：任务面专属（对话轮只读）。
@@ -1559,6 +1603,7 @@ export function buildResponseTools(input: {
         ? buildTaskTools({
             identity,
             tasks: deps.tasks,
+            speechModelV2: deps.speechModelV2,
             ...(deps.updateNotice !== undefined ? { updateNotice: deps.updateNotice } : {}),
           })
         : [];

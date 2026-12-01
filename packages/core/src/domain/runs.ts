@@ -657,6 +657,37 @@ export class RunsService {
     return row !== undefined;
   }
 
+  /**
+   * Whether an earlier turn of the same bot in this conversation already
+   * produced visible output messages for any of the given user message ids.
+   */
+  hasRepliedTurnForUserMessage(
+    conversationId: string,
+    botId: string,
+    userMessageIds: readonly string[],
+    excludeRunId: string,
+  ): boolean {
+    if (userMessageIds.length === 0) return false;
+    const matchClauses = userMessageIds
+      .map(() => "(instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)")
+      .join(' or ');
+    const params: string[] = [conversationId, botId, excludeRunId];
+    for (const id of userMessageIds) {
+      const needle = JSON.stringify(id);
+      params.push(needle, needle);
+    }
+    const row = this.db
+      .prepare(
+        `select 1 as found from runs
+         where conversation_id = ? and bot_id = ? and loop_type = 'turn' and id != ?
+           and json_array_length(output_message_ids_json) > 0
+           and (${matchClauses})
+         limit 1`,
+      )
+      .get(...params);
+    return row !== undefined;
+  }
+
   /** Tasks not yet settled (startup repair, §3.2 / §7.4). */
   listNonTerminalTasks(): Run[] {
     const rows = this.db

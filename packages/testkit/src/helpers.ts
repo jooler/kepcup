@@ -79,6 +79,7 @@ export async function createTestStack(
     hostPromptSection?: CreateTestCoreOptions['hostPromptSection'];
     workdirRoots?: CreateTestCoreOptions['workdirRoots'];
     permissionCeiling?: CreateTestCoreOptions['permissionCeiling'];
+    speechModelV2?: CreateTestCoreOptions['speechModelV2'];
   } = {},
 ): Promise<TestStack> {
   const llm = await startMockLlm();
@@ -142,6 +143,7 @@ export async function createTestStack(
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }
       : {}),
+    ...(options.speechModelV2 !== undefined ? { speechModelV2: options.speechModelV2 } : {}),
   });
   return {
     core,

@@ -220,4 +220,42 @@ describe('PiEngine assistant_preamble', () => {
       events.filter((event) => event.type === 'assistant_preamble').map((event) => event.payload),
     ).toEqual([{ text: '我先看两份文档。' }, { text: '还差一份，换个目录找。' }]);
   }, 30_000);
+
+  it('D147 P2: suppressTurnPreamble=true 时对话轮不发 assistant_preamble，任务仍保留', async () => {
+    stubFetch((call) => {
+      if (call === 1 || call === 3) {
+        return sse(
+          [
+            { role: 'assistant', content: '工具旁文字不外发。' },
+            toolCallDelta(0, 'call_1', 'read_doc', '{"path":"a.md"}'),
+          ],
+          'tool_calls',
+        );
+      }
+      return sse([{ role: 'assistant', content: '最终答复' }], 'stop');
+    });
+
+    const suppressedTurn = engine().startRun({
+      ...turnSpec([readDoc]),
+      suppressTurnPreamble: true,
+    });
+    const turnEvents: EngineEvent[] = [];
+    suppressedTurn.onEvent((event) => turnEvents.push(event));
+    const turnOutcome = await suppressedTurn.done;
+    expect(turnOutcome.status).toBe('completed');
+    expect(turnOutcome.finalText).toBe('最终答复');
+    expect(turnEvents.filter((event) => event.type === 'assistant_preamble')).toEqual([]);
+
+    const taskSpec = turnSpec([readDoc]);
+    taskSpec.identity = { ...taskSpec.identity, loopType: 'task' };
+    taskSpec.suppressTurnPreamble = true;
+    const taskHandle = engine().startRun(taskSpec);
+    const taskEvents: EngineEvent[] = [];
+    taskHandle.onEvent((event) => taskEvents.push(event));
+    const taskOutcome = await taskHandle.done;
+    expect(taskOutcome.status).toBe('completed');
+    expect(
+      taskEvents.filter((event) => event.type === 'assistant_preamble').map((e) => e.payload),
+    ).toEqual([{ text: '工具旁文字不外发。' }]);
+  }, 30_000);
 });

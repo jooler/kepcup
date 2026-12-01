@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_AGENT_RUNTIME, type Bot, type Conversation, type Message } from '@kepcup/shared';
 import {
   canShareTurn,
+  isPreSendInterruptBatch,
   isUserFacingReason,
   Mailbox,
   MailboxRegistry,
@@ -351,6 +352,87 @@ describe('edits reach the next turn as their latest snapshot (审查 M3)', () =>
     expect(withoutDirect).toMatchObject({ reason: 'task', messages: [r] });
     expect(withoutDirect.parts).toBeUndefined();
   });
+
+  it('D147 P1: peekShareable / takeBufferedWhere / isPreSendInterruptBatch selectively isolate compatible interrupting batches', () => {
+    const started: TriggerBatch[] = [];
+    const mailbox = new Mailbox('k', {
+      startRun: (b) => (started.push(b), `run_${started.length}`),
+    });
+
+    const initialUser = message('初始消息');
+    const followupUser = message('补充消息');
+    const editedNotice = { ...initialUser, content: { text: '初始（修改）' }, status: 'edited' } as Message;
+    const taskResult = message('任务结束', {
+      senderType: 'system',
+      kind: 'task_event',
+      taskId: 'run_t',
+      ownerBotId: 'bot_1',
+    } as Partial<Message>);
+    const schedNote = message('定时触发', { senderType: 'system', kind: 'system_event' } as Partial<Message>);
+    const delegationMsg = message('委派请求', { senderType: 'bot', senderBotId: 'bot_2' } as Partial<Message>);
+    const episodeMention = message('@我 继续', { senderType: 'bot', senderBotId: 'bot_2' } as Partial<Message>);
+
+    const current = batch('direct', [initialUser]);
+    expect(mailbox.deliver(current)).toBe('run_1');
+    expect(mailbox.isRunning).toBe(true);
+
+    // Deliver mixed batches while run_1 is active
+    mailbox.deliver(batch('task', [taskResult]));
+    mailbox.deliver(batch('scheduled', [schedNote]));
+    mailbox.deliver(batch('delegation', [delegationMsg]));
+    mailbox.deliver(batch('direct', [followupUser]));
+    mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: editedNotice });
+    mailbox.deliver({ ...batch('bot_mention', [episodeMention]), episode: { id: 'epi_1', hop: 1 } });
+
+    expect(isPreSendInterruptBatch(batch('direct', [followupUser]))).toBe(true);
+    expect(isPreSendInterruptBatch({ ...batch('event', [editedNotice]), extraAttributes: { event: 'message_edited' } })).toBe(true);
+    expect(isPreSendInterruptBatch(batch('bot_mention', [episodeMention]))).toBe(true);
+    expect(isPreSendInterruptBatch(batch('task', [taskResult]))).toBe(false);
+    expect(isPreSendInterruptBatch(batch('scheduled', [schedNote]))).toBe(false);
+    expect(isPreSendInterruptBatch(batch('delegation', [delegationMsg]))).toBe(false);
+
+    // Peek only matches shareable interrupting batches without modifying buffer
+    // Note: direct user turn cannot share with episode-bound bot_mention (审查 L-5) nor delegation.
+    const peeked = mailbox.peekShareable(current, isPreSendInterruptBatch);
+    expect(peeked).toHaveLength(2);
+    expect(peeked.map((b) => b.reason)).toEqual(['direct', 'event']);
+    expect(mailbox.bufferedCount).toBe(6);
+
+    // takeBufferedWhere consumes only the matching shareable batches, leaving task/scheduled/delegation/episode buffered
+    const taken = mailbox.takeBufferedWhere(current, isPreSendInterruptBatch);
+    expect(taken.map((b) => b.reason)).toEqual(['direct', 'event']);
+    expect(mailbox.bufferedCount).toBe(4);
+
+    // Episode-bound turn rejects unbound user batches (`canShareTurn`), absorbs same-episode bot_mention
+    const epBox = new Mailbox('k_ep', {
+      startRun: (b) => (started.push(b), `run_${started.length}`),
+    });
+    const epCurrent: TriggerBatch = {
+      ...batch('bot_mention', [episodeMention]),
+      episode: { id: 'epi_1', hop: 1 },
+    };
+    epBox.deliver(epCurrent);
+    epBox.deliver(batch('direct', [followupUser]));
+    epBox.deliver({ ...batch('bot_mention', [message('同链追问')]), episode: { id: 'epi_2', hop: 1 } });
+    epBox.deliver({ ...batch('bot_mention', [message('同链追问2')]), episode: { id: 'epi_1', hop: 2 } });
+
+    const epTaken = epBox.takeBufferedWhere(epCurrent, isPreSendInterruptBatch);
+    expect(epTaken).toHaveLength(1);
+    expect(epTaken[0]!.episode).toEqual({ id: 'epi_1', hop: 2 });
+    expect(epBox.bufferedCount).toBe(2);
+
+    // Once released, buffer flushes remaining batches for the next turn (task + scheduled + episode share one run, delegation separates)
+    const run3 = mailbox.release();
+    expect(run3).toBe('run_3');
+    expect(started[2]!.messages.map((m) => m.id)).toEqual([
+      taskResult.id,
+      schedNote.id,
+      episodeMention.id,
+    ]);
+    expect(mailbox.release()).toBe('run_4');
+    expect(mailbox.release()).toBeNull();
+    expect(mailbox.isRunning).toBe(false);
+  });
 });
 
 function summary(over: Partial<TaskSummary>): TaskSummary {
@@ -500,6 +582,18 @@ describe('turn version of <platform_rules>', () => {
     expect(turn).toContain('派出任务按「先回应再行动」在派出前说一句');
     // 任务里的中间说明只更新任务卡状态，不加这条。
     expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('先回应再行动');
+  });
+
+  it('D147 P2: turn with speechModelV2=true instructs ack parameter and silent tool prose', () => {
+    const v2 = buildSystemPrompt({ ...base, loop: 'turn', speechModelV2: true });
+    expect(v2).toContain('派任务 / 转交前先确认');
+    expect(v2).toContain('第一个参数 ack 里');
+    expect(v2).toContain('你在工具调用旁写的过程思考或说明文字不会发给用户');
+    expect(v2).toContain('在 ack 里承诺过的不必在最终回复里再说一遍');
+    expect(v2).toContain('补充或取消进行中的任务（inject_task / cancel_task）');
+    expect(v2).toContain('不要用 send_message 汇报常规进度或重复最终回复');
+    expect(v2).toContain('先用 send_message 说一句再继续查');
+    expect(v2).not.toContain('先回应再行动');
   });
 
   it('拟人交流：及时回应、不把用户晾着；意图不明确时先问清楚再动手', () => {
