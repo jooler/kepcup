@@ -3558,6 +3558,55 @@ export const skillEntrySchema = z.object({
 });
 export type SkillEntry = z.infer<typeof skillEntrySchema>;
 
+// --- 本机技能（~/.agents/skills、~/.claude/skills、~/.codex/skills 静态扫描） --
+//
+// 本机技能不新增加载路径：启用时物化成现有技能库的只读副本，并给选中的 Bot 写
+// bot_skills 行（kind = imported）。这里只描述扩展中心「本机技能」页与设置卡的视图。
+
+/** 扫描根（按优先级 agents > claude > codex）。 */
+export const localSkillSourceRootSchema = z.enum(['agents', 'claude', 'codex']);
+export type LocalSkillSourceRoot = z.infer<typeof localSkillSourceRootSchema>;
+
+/**
+ * `active` = 已启用（库副本可用）；`disabled` = 本机技能未启用；`missing` = 来源目录
+ * 已消失（库副本仍可用）；`skipped` = 扫描时被护栏跳过（超大 / 无法解析）。
+ */
+export const localSkillStatusSchema = z.enum(['active', 'disabled', 'missing', 'skipped']);
+export type LocalSkillStatus = z.infer<typeof localSkillStatusSchema>;
+
+export const localSkillSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  sourcePath: z.string(),
+  sourceRoot: localSkillSourceRootSchema,
+  status: localSkillStatusSchema,
+  statusReason: z.string().nullable(),
+  /** 物化过的库版本与最新扫描内容不一致。 */
+  updateAvailable: z.boolean(),
+  compatibility: skillCompatibilitySchema.nullable(),
+  risks: z.array(z.string()),
+  /** 该技能对哪些 Bot 可见（启用时默认当前全部 active Bot）。 */
+  botIds: z.array(z.string()),
+  lastScannedAt: z.number(),
+});
+export type LocalSkill = z.infer<typeof localSkillSchema>;
+
+/** 一个扫描根的存在状态（扩展中心顶部展示）。 */
+export const localSkillsRootSchema = z.object({
+  root: localSkillSourceRootSchema,
+  path: z.string(),
+  exists: z.boolean(),
+});
+export type LocalSkillsRoot = z.infer<typeof localSkillsRootSchema>;
+
+export const localSkillsListSchema = z.object({
+  skills: z.array(localSkillSchema),
+  roots: z.array(localSkillsRootSchema),
+  /** 最近一次扫描时间；进程内还没扫过为 null。 */
+  scannedAt: z.number().nullable(),
+});
+export type LocalSkillsList = z.infer<typeof localSkillsListSchema>;
+
 /** A skill directory found inside a cloned repository (multi-skill repos). */
 export const skillCandidateSchema = z.object({
   name: z.string(),

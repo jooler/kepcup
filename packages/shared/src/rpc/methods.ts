@@ -246,6 +246,7 @@ import {
   webSearchProviderSchema,
   webSearchConfigSchema,
   skillEntrySchema,
+  localSkillsListSchema,
   skillHistoryEntrySchema,
   pluginMarketplacePublicKeySchema,
   pluginMarketplaceUrlSchema,
@@ -2172,6 +2173,22 @@ export const skillsSetNameInputSchema = z.object({
   botId: z.string().min(1),
   name: z.string().min(1),
 });
+// --- 本机技能（~/.agents/skills 等静态扫描；扩展中心「本机技能」页） -----------
+export const localSkillsListInputSchema = z.object({
+  /** 强制重新扫描三个来源根；缺省按缓存窗口读表。 */
+  scan: z.boolean().optional(),
+});
+export const localSkillsListOutputSchema = localSkillsListSchema;
+export const localSkillNameInputSchema = z.object({ name: z.string().min(1).max(200) });
+export const localSkillSetEnabledInputSchema = z.object({
+  name: z.string().min(1).max(200),
+  enabled: z.boolean(),
+});
+export const localSkillSetBotsInputSchema = z.object({
+  name: z.string().min(1).max(200),
+  botIds: z.array(z.string().min(1)).max(200),
+});
+
 export const skillNameInputSchema = z.object({
   botId: z.string().min(1),
   name: z.string().min(1),
@@ -3454,6 +3471,21 @@ export const rpcMethodSchemas = {
     input: skillsPurgeMissingInputSchema,
     output: skillsPurgeMissingOutputSchema,
   },
+  'skills.local.list': {
+    input: localSkillsListInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.scan': { input: voidInput, output: localSkillsListOutputSchema },
+  'skills.local.setEnabled': {
+    input: localSkillSetEnabledInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.setBots': {
+    input: localSkillSetBotsInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.update': { input: localSkillNameInputSchema, output: localSkillsListOutputSchema },
+  'skills.local.forget': { input: localSkillNameInputSchema, output: localSkillsListOutputSchema },
 
   'wiki.tree': { input: wikiOwnerInputSchema, output: wikiTreeOutputSchema },
   'wiki.page': { input: wikiPageInputSchema, output: wikiPageOutputSchema },

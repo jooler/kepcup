@@ -170,6 +170,7 @@ import { decideMcpTool, type McpToolDecision } from './mcp/policy.js';
 import type { Embedder } from './memory/embedder.js';
 import { SkillImporter } from './skills/library.js';
 import { SkillsService } from './skills/registry.js';
+import { LocalSkillsService } from './skills/local.js';
 import { WikiService } from './wiki/service.js';
 import { WikiIndexManager } from './wiki/index-manager.js';
 import { ScheduleService } from './schedule/service.js';
@@ -726,6 +727,8 @@ export interface CoreServices {
   skills: SkillsService | null;
   /** P08 git import pipeline (null while locked / errored). */
   skillImporter: SkillImporter | null;
+  /** 本机技能（~/.agents/skills 等）扫描 / 启用 / Bot 可见性（null likewise）。 */
+  localSkills: LocalSkillsService | null;
   /** P08 skill marketplace over the app-shipped preset catalog (null likewise). */
   /** P09 wiki domain (null while locked / errored). */
   wiki: WikiService | null;
@@ -1080,6 +1083,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     llmRouter: null,
     skills: null,
     skillImporter: null,
+    localSkills: null,
     wiki: null,
     wikiIndexes: null,
     schedules: null,
@@ -1933,6 +1937,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // Staged clones never survive a restart: pending approvals are cancelled
     // below (recoverInterrupted), so nothing can decide them anymore.
     skillImporter.sweepStaging();
+    // 本机技能：只做静态扫描 + 物化到现有技能模型（启用时才写 bot_skills）。
+    const localSkills = new LocalSkillsService({
+      paths,
+      db: mainDb,
+      clock,
+      logger,
+      skills,
+      bots,
+      publish: (event, payload) => events.emit(event as never, payload as never),
+      enhancedSandbox: {
+        available: enhancedAvailability.available,
+      },
+    });
     // P09 wiki: before the gateway-independent orchestrator wiring; owns the
     // per-owner maintenance mutex, RPC reads and weekly lint scheduling (the
     // ingest/lint job runners consume it in jobs-runner).
@@ -2601,6 +2618,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
         disable: (botId, name) => {
           skills.disable(botId, name);
+        },
+      },
+      localSkills: {
+        list: () => localSkills.list().skills,
+        setEnabled: (name, enabled) => {
+          localSkills.setEnabled({ name, enabled });
+        },
+        setBots: (name, botIds) => {
+          localSkills.setBots({ name, botIds });
         },
       },
       environment: {
@@ -4314,6 +4340,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.search = search;
     services.skills = skills;
     services.skillImporter = skillImporter;
+    services.localSkills = localSkills;
     services.wiki = wiki;
     services.wikiIndexes = wikiIndexes;
     services.schedules = schedules;

@@ -241,6 +241,11 @@ import {
   skillsReadOutputSchema,
   skillsPurgeMissingInputSchema,
   skillsPurgeMissingOutputSchema,
+  localSkillsListInputSchema,
+  localSkillsListOutputSchema,
+  localSkillNameInputSchema,
+  localSkillSetEnabledInputSchema,
+  localSkillSetBotsInputSchema,
   wikiTreeOutputSchema,
   wikiPageInputSchema,
   wikiPageOutputSchema,
@@ -2251,6 +2256,38 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       skillsPurgeMissingInputSchema,
       skillsPurgeMissingOutputSchema,
       async (input) => ({ purged: services.skills!.purgeMissing(input.name) }),
+    ),
+
+    // --- 本机技能（~/.agents/skills 等；扩展中心「本机技能」页） ------------------
+    'skills.local.list': method(
+      localSkillsListInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.list(input),
+    ),
+    'skills.local.scan': method(
+      localSkillsListInputSchema,
+      localSkillsListOutputSchema,
+      async () => services.localSkills!.list({ scan: true }),
+    ),
+    'skills.local.setEnabled': method(
+      localSkillSetEnabledInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.setEnabled(input),
+    ),
+    'skills.local.setBots': method(
+      localSkillSetBotsInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.setBots(input),
+    ),
+    'skills.local.update': method(
+      localSkillNameInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.update(input),
+    ),
+    'skills.local.forget': method(
+      localSkillNameInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.forget(input),
     ),
 
     // --- wiki (P09; owner-generalized D92 T1b WP9 — a project owner must be a
