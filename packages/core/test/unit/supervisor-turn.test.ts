@@ -578,6 +578,18 @@ describe('turn version of <platform_rules>', () => {
     expect(turn).toContain('每条带工具调用的回复，在调用工具前先写一句话');
     expect(turn).toContain('不会保留在对话里');
     expect(turn).toContain('写在工具旁的文字会被丢掉，用户看不到');
+    // D148：派出成功即结束本轮；要继续做别的事用 continue_turn，还要回答别的先 send_message。
+    // 同一批里还有不终止的工具则本轮不结束；排队不靠最终回复说明；派任务 / 转交不要求最后一条回复。
+    expect(turn).toContain('本轮会自动结束，你不会再有说话的机会');
+    expect(turn).toContain('把 continue_turn 填 true');
+    expect(turn).toContain('先用 send_message 说完再派');
+    expect(turn).toContain('调用成功后本轮会自动结束、不再重复');
+    expect(turn).toContain('派任务（start_task）和转交（delegate_to_bot）不在此列');
+    expect(turn).toContain('同一条回复里只要还有不结束本轮的工具');
+    expect(turn).toContain('排队原因在任务卡上，不要为排队再写一句');
+    expect(turn).not.toContain('只有排队、能力不可用等例外情况才需要在最终回复里补充说明');
+    expect(turn).toContain('不必再写「我去做」');
+    expect(turn).toContain('用户对话里没有结果卡，只有委托药丸');
     expect(turn).toContain('最终回复里不要重复状态句说过的话');
     expect(turn).toContain('不要加状态句，直接给最终回复');
     expect(turn).toContain('send_message 只用于必须留下的持久消息');

@@ -3,6 +3,7 @@ import type { Conversation, Message, Run } from '@kepcup/shared';
 import {
   TestClock,
   createTestStack,
+  isTaskRequest,
   listAllMessages,
   listMessages,
   listRuns,
@@ -159,7 +160,8 @@ describe('P0 bot speech model characterization & telemetry', () => {
     });
 
     llm.script('mock-main', [
-      // Turn 1: preamble accompanying start_task, empty final after tool result
+      // Turn 1: the status sentence accompanies start_task. The dispatch ends the turn
+      // (D148): no second request, so no trailing "我已经拉起了任务……" reply either.
       step()
         .expect((r) => r.lastUserText().includes('查一下日志'))
         .replyTextAndToolCall('我拉个任务去查，请稍等。', 'start_task', {
@@ -167,8 +169,8 @@ describe('P0 bot speech model characterization & telemetry', () => {
           instruction: '检查系统日志',
           source_message_ids: [],
           writes: false,
+          continue_turn: false,
         }),
-      step().replyText(''),
       // Task run
       step()
         .expect((r) => r.lastUserText().includes('检查系统日志'))
@@ -196,6 +198,12 @@ describe('P0 bot speech model characterization & telemetry', () => {
       false,
     );
     expect(narrations).toEqual(['我拉个任务去查，请稍等。']);
+    // 派出即结束本轮：这条用户消息只触发了一次模型请求（没有「派出后再收尾」的第二次）。
+    expect(
+      llm
+        .requestsFor('mock-main')
+        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('查一下日志')),
+    ).toHaveLength(1);
 
     const firstTurn = await waitForTurnStatus(
       core,
@@ -221,8 +229,8 @@ describe('P0 bot speech model characterization & telemetry', () => {
           instruction: '再查一遍',
           source_message_ids: [],
           writes: false,
+          continue_turn: false,
         }),
-      step().replyText(''),
       step()
         .expect((r) => r.lastUserText().includes('再查一遍'))
         .replyText('第二次也正常'),
@@ -371,10 +379,8 @@ describe('P0 bot speech model characterization & telemetry', () => {
         .replyTextAndToolCall('我转给小乙确认一下。', 'delegate_to_bot', {
           bot_id: b.id,
           task: '请小乙给出结论',
+          continue_turn: false,
         }),
-      step()
-        .expect((r) => systemText(r).includes('名字：小甲') && JSON.stringify(r.body.messages).includes('delegation_id'))
-        .replyText(''),
       step()
         .expect((r) => r.lastUserText().includes('<trigger reason="delegation"'))
         .replyText('结论是方案可行'),
@@ -399,6 +405,18 @@ describe('P0 bot speech model characterization & telemetry', () => {
     expect(messages.some((m) => m.kind === 'text' && m.content.text.includes('我转给小乙'))).toBe(
       false,
     );
+    // 转交即结束本轮：小甲这轮只发生了一次模型请求（D148）。
+    expect(
+      llm
+        .requestsFor('mock-main')
+        .filter(
+          (r) =>
+            !isTaskRequest(r) &&
+            r.lastUserText().includes('<trigger reason="direct"') &&
+            systemText(r).includes('名字：小甲') &&
+            r.lastUserText().includes('找小乙问一下'),
+        ),
+    ).toHaveLength(1);
 
     const firstTurn = await waitForTurnStatus(
       core,

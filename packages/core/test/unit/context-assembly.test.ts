@@ -10,6 +10,7 @@ import { buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
 import {
   buildConversationContext,
   buildTriggerSegment,
+  delegationWakeHint,
   renderMessageLine,
   type RenderMessageOptions,
 } from '../../src/agent/context/conversation.js';
@@ -588,7 +589,17 @@ describe('voice 消息标注（53 号修订 v2 V2-1）', () => {
       options: renderOptions,
     });
     expect(delegation).toContain('宿主说明：这是另一个 Bot 代用户转交给你的请求');
+    expect(delegation).toContain('派出成功后本轮自动结束');
+    expect(delegation).not.toContain('只需简短说明去做了什么');
     expect(delegation).not.toContain('语音对话模式');
+  });
+
+  it('委派唤醒说明：派出成功即结束本轮，不再要求写「我去做」', () => {
+    expect(delegationWakeHint('question')).toContain('派出成功后本轮自动结束');
+    expect(delegationWakeHint('question')).not.toContain('只需简短说明派了什么任务');
+    const update = delegationWakeHint('request', { delegation_update: 'true' });
+    expect(update).toContain('没派新任务时，最终回复说明你为这条补充做了什么');
+    expect(update).not.toContain('最终回复请说明你为这条补充做了什么。');
   });
 
   it('voice 消息正文为空（转写失败兜底）：音频附件不标注、触发段无语音宿主说明', () => {

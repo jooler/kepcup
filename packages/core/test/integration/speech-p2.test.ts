@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { NARRATION_MAX_CHARS, type Run, type TaskView } from '@kepcup/shared';
 import {
   createTestStack,
+  isTaskRequest,
   listMessages,
   listRuns,
   makeBot,
@@ -130,5 +131,91 @@ describe('D148 turn status overlay', () => {
       .filter((m) => m.kind === 'text')
       .map((m) => m.content.text);
     expect(texts).not.toContain('任务里看一下日志');
+  }, 25_000);
+});
+
+describe('D148 派出后的本轮收尾', () => {
+  it('continue_turn:true（逃生口）：派出后本轮继续，那条最终回复照常落库', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '阿续');
+    const conv = await openDirect(core, bot.id);
+
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('先派再答'))
+        .replyToolCall('start_task', {
+          title: '跑一下',
+          instruction: 'TASK 跑一下',
+          source_message_ids: [],
+          writes: false,
+          continue_turn: true,
+        }),
+      step().inTurn().replyText('任务派出了；另外，你问的那个答案是 42。'),
+      step().inTask().replyText('跑完了'),
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('<trigger reason="task"'))
+        .replyText('结果出来了。'),
+    ]);
+
+    await sendBatch(core, conv.id, ['先派再答']);
+    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '结果出来了。');
+
+    const botTexts = (await listMessages(core, conv.id))
+      .filter((m) => m.senderType === 'bot' && m.kind === 'text')
+      .map((m) => m.content.text);
+    expect(botTexts).toEqual(['任务派出了；另外，你问的那个答案是 42。', '结果出来了。']);
+    // 逃生口打开：这条用户消息触发了两次模型请求（派出一次、收尾一次）。
+    expect(
+      llm
+        .requestsFor('mock-main')
+        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('先派再答')),
+    ).toHaveLength(2);
+  }, 25_000);
+
+  it('继续写 continue_turn:false（等价于省略）：派出即结束，对话里只有任务卡与结果转述', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '阿止');
+    const conv = await openDirect(core, bot.id);
+
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('直接派'))
+        .replyToolCall('start_task', {
+          title: '跑一下',
+          instruction: 'TASK 直接派',
+          source_message_ids: [],
+          writes: false,
+          continue_turn: false,
+        }),
+      step().inTask().replyText('跑完了'),
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('<trigger reason="task"'))
+        .replyText('结果出来了。'),
+    ]);
+
+    await sendBatch(core, conv.id, ['直接派']);
+    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '结果出来了。');
+
+    const messages = await listMessages(core, conv.id);
+    expect(
+      messages.map((m) => (m.kind === 'card' ? `card:${m.content.cardType}` : m.senderType)),
+    ).toEqual(['user', 'card:task', 'bot']);
+    const first = (await listRuns(core, conv.id)).find(
+      (run: Run) => run.loopType === 'turn' && run.triggerReason === 'direct',
+    );
+    expect(first?.status).toBe('completed');
+    // 这一轮没有任何落库的 Bot 消息，可见产出就是任务卡。
+    expect(first?.outputMessageIds ?? []).toEqual([]);
+    expect(
+      llm
+        .requestsFor('mock-main')
+        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('直接派')),
+    ).toHaveLength(1);
   }, 25_000);
 });

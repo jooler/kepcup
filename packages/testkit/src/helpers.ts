@@ -432,8 +432,14 @@ export function viaTask(input: {
   sourceMessageIds?: string[];
   /** D91: capability ids the task mounts (`start_task.capabilities`, e.g. `mcp:srv1`). */
   capabilities?: string[];
-  /** The turn's reply after start_task (default '好的，我去处理。'). */
+  /** The turn's reply after start_task (default '好的，我去处理。'). Ignored with `endTurn`. */
   ack?: string;
+  /**
+   * D148：脚本真实默认行为——派出成功即结束本轮（`continue_turn: false`），对话轮
+   * 没有第二次请求、也就没有 ack 步骤。缺省 false：沿用「派出后对话轮还会回复一条 ack」
+   * 的旧脚本形状（mock LLM 对 start_task 缺省补 `continue_turn: true`）。
+   */
+  endTurn?: boolean;
   /** The waking turn's reply relaying the result. */
   relay?: string;
 }): MockLlmStep[] {
@@ -446,10 +452,15 @@ export function viaTask(input: {
         source_message_ids: input.sourceMessageIds ?? [],
         writes: input.writes ?? true,
         ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
+        ...(input.endTurn === true ? { continue_turn: false } : {}),
       }),
-    step()
-      .inTurn()
-      .replyText(input.ack ?? '好的，我去处理。'),
+    ...(input.endTurn === true
+      ? []
+      : [
+          step()
+            .inTurn()
+            .replyText(input.ack ?? '好的，我去处理。'),
+        ]),
     ...input.taskSteps.map((taskStep) => taskStep.inTask()),
     ...(input.relay !== undefined ? [step().inTurn().replyText(input.relay)] : []),
   ];

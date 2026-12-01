@@ -53,6 +53,7 @@ export function buildDelegationTools(input: {
     bot_id: string;
     task: string;
     intent?: DelegationIntent;
+    continue_turn?: boolean;
   }> = {
     name: 'delegate_to_bot',
     description:
@@ -63,7 +64,7 @@ export function buildDelegationTools(input: {
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
-      '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用后结束本轮、不再重复，不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
+      '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用成功后本轮会自动结束、不再重复。同一条消息里还有要直接回答用户的内容，先用 send_message 说完再转交；同一条回复里只要还有不结束本轮的工具，本轮就不会结束。会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先转交的这次会把后面的调用丢掉。不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
       '收到结果通知后向用户转述时，只给最终结论与关键信息（一两句 + 必要的证据），不要叙述你们之间的委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。',
     parameters: Type.Object(
       {
@@ -75,17 +76,27 @@ export function buildDelegationTools(input: {
               'request（默认）：请它办事并要结果；question：向它提问、要答复；fyi：只是告知，不需要回复',
           }),
         ),
+        continue_turn: Type.Optional(
+          Type.Boolean({
+            description:
+              '转交后你还要继续本轮（再派任务、回答同一条消息里的其他问题）时填 true；省略 = 转交成功后本轮自动结束',
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
-    execute: async (params) =>
-      result(
-        delegation.delegate(identity, {
-          botId: params.bot_id,
-          task: params.task,
-          intent: params.intent,
-        }),
-      ),
+    execute: async (params) => {
+      const outcome = delegation.delegate(identity, {
+        botId: params.bot_id,
+        task: params.task,
+        intent: params.intent,
+      });
+      // D148：转交成功即结束本轮（pi 原生 terminate，同 skip_reply）：没有第二次请求，
+      // 也就没有「已经转交给 B 了」这类多余回复；委托药丸会即时出现在对话里。
+      return outcome.ok && params.continue_turn !== true
+        ? { ...result(outcome), terminate: true }
+        : result(outcome);
+    },
   };
 
   const cancelDelegation: ToolDefinition<{ delegation_id: string }> = {

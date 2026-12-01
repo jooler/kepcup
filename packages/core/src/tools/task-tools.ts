@@ -446,6 +446,7 @@ export function buildTaskTools(input: {
     isolation?: 'worktree';
     continues_task_id?: string;
     capabilities?: string[];
+    continue_turn?: boolean;
   }> = {
     name: 'start_task',
     description:
@@ -457,7 +458,12 @@ export function buildTaskTools(input: {
       '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
       '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。' +
-      '调用前先写一句状态（单行、简短）：它会临时显示给用户，下一条会覆盖，不会留在对话里。派出后不必再复述「已派出」——任务卡会即时出现；有排队、能力不可用等用户需要知道的情况时才在最终回复里补一句。',
+      '调用前先写一句状态（单行、简短）：它会临时显示给用户，下一条会覆盖，不会留在对话里。' +
+      '派出成功后本轮会自动结束，你不会再有说话的机会（任务卡会即时出现在对话里，结果出来后会唤醒你转述）：' +
+      '所以同一条消息里还有要直接回答用户的内容，先用 send_message 说完再派；要派多个任务，或还要取消 / 补充别的任务，放在同一条回复里一起调用。' +
+      '同一条回复里只要还有不结束本轮的工具，本轮就不会结束，最终回复仍会发出。' +
+      '会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先派出的这次会把后面的调用丢掉。' +
+      '能力未就绪、任务已经同步结束时本轮不会自动结束，到时在最终回复里补一句。排队原因在任务卡上，不为排队继续本轮。',
     parameters: Type.Object(
       {
         title: Type.String({
@@ -490,6 +496,12 @@ export function buildTaskTools(input: {
         capabilities: Type.Optional(
           Type.Array(Type.String(), {
             description: `任务要挂的外部能力 id（取 <capabilities> 里的 id，如 app:github、mcp:fs-notes；最多 ${TASK_CAPABILITIES_MAX} 个）。任务只会挂上这里列出的能力；不列的能力任务里也能用，但要先 capability_search，更慢`,
+          }),
+        ),
+        continue_turn: Type.Optional(
+          Type.Boolean({
+            description:
+              '派出后你还要继续本轮（再派别的任务、回答同一条消息里的其他问题）时填 true；省略 = 派出成功后本轮自动结束',
           }),
         ),
       },
@@ -544,9 +556,18 @@ export function buildTaskTools(input: {
           started.notReadyCapabilities !== undefined && started.notReadyCapabilities.length > 0
             ? `\n注意：能力 ${started.notReadyCapabilities.join('、')} 现在不是可用状态（见 <capabilities> 里的状态），任务里不会挂上它们；需要时先让用户（重新）连接。`
             : '';
+        // D148：派出成功即结束本轮（pi 原生 terminate，与 skip_reply 同机制）。模型没有
+        // 第二次请求，也就不会再产出一句「我已经拉起了任务……」的多余回复。需要模型
+        // 继续说话的情形不终止：填了 continue_turn、有要告知用户的提示（能力未就绪）、
+        // 任务已同步结束（要读结果）。排队不算：排队原因任务卡上就显示。
+        const endsTurn =
+          params.continue_turn !== true &&
+          notReady === '' &&
+          (started.state === 'submitted' || started.state === 'running');
         return {
           ok: true,
           content: `${line}${notReady}\n${JSON.stringify({ task_id: started.taskId, state: started.state, queue_reason: started.queueReason })}`,
+          ...(endsTurn ? { terminate: true } : {}),
         };
       }),
   };
