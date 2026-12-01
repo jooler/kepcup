@@ -193,7 +193,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
 
   win.on('ready-to-show', () => {
     // e2e：钉住内容区宽度。Windows CI / 小工作区可能把默认 1280 外框收进
-    // 覆盖抽屉区间（默认侧栏下对话可用宽 < 530，约 innerWidth < 1178），
+    // 覆盖抽屉区间（默认侧栏下对话可用宽 < 680，约 innerWidth < 1432），
     // 抽屉遮罩会挡住 composer，打开右栏后再发消息的用例会超时。
     //
     // 只在真 e2e 生效（E2E_RUN）：ready-to-show 每次渲染层刷新都会重发，dev 里
