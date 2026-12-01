@@ -16,6 +16,7 @@ const WRITE_TABLE: Array<[ProjectModuleId, Record<ProjectActor, boolean>]> = [
   ['chat', { user: true, lead: true, member: true }],
   ['wiki', { user: true, lead: true, member: false }],
   ['board', { user: true, lead: true, member: false }],
+  ['tasks', { user: true, lead: true, member: false }],
   ['okr', { user: true, lead: true, member: false }],
   ['calendar', { user: true, lead: true, member: false }],
 ];
@@ -29,10 +30,11 @@ describe('canWriteModule', () => {
 
   it('matches the declared registry', () => {
     // The table above must cover exactly the registry, with the documented
-    // write levels: chat 'members', wiki 'owner', board and the planned pair 'lead'.
+    // write levels: chat 'members', wiki 'owner', board / tasks and the planned pair 'lead'.
     expect(PROJECT_MODULES.map((m) => [m.id, m.write, m.status])).toEqual([
       ['chat', 'members', 'available'],
       ['board', 'lead', 'available'],
+      ['tasks', 'lead', 'available'],
       ['wiki', 'owner', 'available'],
       ['okr', 'lead', 'planned'],
       ['calendar', 'lead', 'planned'],

@@ -98,6 +98,8 @@ import {
   tasksInjectOutputSchema,
   tasksListByBotInputSchema,
   tasksListByBotOutputSchema,
+  tasksListByProjectInputSchema,
+  tasksListByProjectOutputSchema,
   tasksUsageOutputSchema,
   interviewAnswerInputSchema,
   interviewAnswerOutputSchema,
@@ -128,6 +130,7 @@ import {
   projectsAddMembersInputSchema,
   projectsRemoveMemberInputSchema,
   projectsPluginsSetInputSchema,
+  projectsPluginsSetConnectionsInputSchema,
   episodesGetInputSchema,
   episodesGetOutputSchema,
   episodesResumeInputSchema,
@@ -1916,6 +1919,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       tasksListByBotOutputSchema,
       async (input) => ({
         tasks: orchestrator.tasks.listByBotViews(input.botId, input.limit),
+      }),
+    ),
+    // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
+    // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。
+    'tasks.listByProject': method(
+      tasksListByProjectInputSchema,
+      tasksListByProjectOutputSchema,
+      async (input) => ({
+        tasks: orchestrator.tasks.listByProjectViews(input.projectId, input.limit),
       }),
     ),
     // 任务详情页的上下文用量：账本按 run_id（= task.id）聚合。上下文窗口按最近

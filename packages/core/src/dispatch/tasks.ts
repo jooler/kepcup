@@ -2170,6 +2170,29 @@ export class TaskHost implements TaskToolFacade {
       .filter((view): view is TaskView => view !== null);
   }
 
+  /**
+   * 项目组「任务」页（`tasks.listByProject`）：该项目会话 + 其成员子会话里拉起
+   * 的全部任务（进行中 + 已结束），最新在前、截断到 `limit`。
+   *
+   * 归属规则（与 D103 / projectScopeOf 同口径）：项目会话本身的任务算本项目组；
+   * 看板卡片的 card 会话（`parent_project_id` = 本项目）里的任务也算——卡片是
+   * 项目成员执行的现场，用户看到的是「这个项目里发生过什么」。委派交换会话
+   * （bot_direct）不在此列：它属于委派发起方与该 Bot 之间的事务，不属于项目组。
+   * 成员归属由视图的 `botId` 决定，分组在渲染层做（本方法只给时间倒序的平表）。
+   */
+  listByProjectViews(projectId: string, limit: number): TaskView[] {
+    const project = this.#deps.conversations.get(projectId);
+    if (project === null || project.type !== 'project') return [];
+    const conversationIds = [
+      projectId,
+      ...this.#deps.conversations.cardConversations({ projectId }).map((conversation) => conversation.id),
+    ];
+    return this.#deps.runs
+      .listTasksByConversationsRecent(conversationIds, limit)
+      .map((task) => this.view(task.id))
+      .filter((view): view is TaskView => view !== null);
+  }
+
   /** Pushes the task's view (`task.updated`); called on every visible change. */
   publishUpdate(taskId: string): void {
     const publish = this.#deps.publishTask;

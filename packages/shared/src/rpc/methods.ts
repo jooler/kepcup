@@ -2000,6 +2000,16 @@ export const tasksListByBotInputSchema = z.object({
   limit: z.number().int().min(1).max(200).default(100),
 });
 export const tasksListByBotOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
+/**
+ * 项目组「任务」页：该项目会话及其成员子会话（看板卡片的 card 会话，D103）里
+ * 拉起的**全部**任务（进行中 + 已结束），created_at 倒序、截断到 `limit`。
+ * 成员归属由视图的 botId 决定（分组在渲染层做）；非项目会话返回空列表。
+ */
+export const tasksListByProjectInputSchema = z.object({
+  projectId: z.string().min(1),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export const tasksListByProjectOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
 
 // --- grants (P03) -----------------------------------------------------------
 
@@ -3391,6 +3401,10 @@ export const rpcMethodSchemas = {
   // D115 任务直注（Bot 详情「任务」tab 与任务详情页注入坞，docs/design/56 §1）。
   'tasks.inject': { input: tasksInjectInputSchema, output: tasksInjectOutputSchema },
   'tasks.listByBot': { input: tasksListByBotInputSchema, output: tasksListByBotOutputSchema },
+  'tasks.listByProject': {
+    input: tasksListByProjectInputSchema,
+    output: tasksListByProjectOutputSchema,
+  },
   'effects.list': { input: taskIdInputSchema, output: effectsListOutputSchema },
   'grants.list': { input: grantsListInputSchema, output: grantsListOutputSchema },
   'grants.revoke': { input: grantIdInputSchema, output: okOutput },
@@ -4239,6 +4253,7 @@ export const APP_METHODS = [
   'tasks.answer',
   'tasks.inject',
   'tasks.listByBot',
+  'tasks.listByProject',
   'effects.list',
   'grants.list',
   'grants.revoke',

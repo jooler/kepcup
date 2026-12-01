@@ -221,6 +221,34 @@ describe('任务查询', () => {
     });
   });
 
+  it('listTasksByConversationsRecent：一组会话内的任务，最新在前、截断到 limit，空集合为空', () => {
+    withRuns((runs) => {
+      const a1 = createTask(runs, { conversationId: 'conv_a' });
+      const b1 = createTask(runs, { conversationId: 'conv_b' });
+      const outside = createTask(runs, { conversationId: 'conv_out' });
+      // 非任务 run 不进结果。
+      runs.create({
+        botId: 'bot_x',
+        conversationId: 'conv_a',
+        loopType: 'turn',
+        triggerReason: 'direct',
+        triggerMessageIds: [],
+      });
+      // created_at 由 clock 递增，后建的在最前。
+      expect(runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 10).map((r) => r.id)).toEqual([
+        b1.id,
+        a1.id,
+      ]);
+      expect(runs.listTasksByConversationsRecent(['conv_a'], 10).map((r) => r.id)).toEqual([a1.id]);
+      expect(runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 1).map((r) => r.id)).toEqual([
+        b1.id,
+      ]);
+      expect(runs.listTasksByConversationsRecent([], 10)).toEqual([]);
+      expect(runs.listTasksByConversationsRecent(['conv_none'], 10)).toEqual([]);
+      expect(outside.id).not.toBe(a1.id);
+    });
+  });
+
   it('listNonTerminalTasks / listUnconsumedTerminalTasks', () => {
     withRuns((runs) => {
       // Non-task active / terminal runs never show up.

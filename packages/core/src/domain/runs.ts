@@ -614,6 +614,22 @@ export class RunsService {
   }
 
   /**
+   * 一组会话里的任务全集（项目组「任务」页，`tasks.listByProject`）：项目会话
+   * 与其看板卡片的 card 会话（调用方解析 projectScopeOf 后给出 id 集合），最新
+   * 在前、截断到 `limit`。空集合直接返回 []（不拼 `in ()`）。
+   */
+  listTasksByConversationsRecent(conversationIds: readonly string[], limit: number): Run[] {
+    if (conversationIds.length === 0) return [];
+    const placeholders = conversationIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `select * from runs where loop_type = 'task' and conversation_id in (${placeholders}) order by created_at desc, id desc limit ?`,
+      )
+      .all(...conversationIds, limit) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
+  /**
    * Bots whose supervisor turn was triggered by the message (any part of a merged batch) — in a
    * group: who took a workbench dispatch, so its update notice can @ them.
    */

@@ -4,7 +4,7 @@
  * (progressive disclosure); labels live in i18n (`project.module.<id>`).
  */
 
-export const PROJECT_MODULE_IDS = ['chat', 'board', 'wiki', 'okr', 'calendar'] as const;
+export const PROJECT_MODULE_IDS = ['chat', 'board', 'tasks', 'wiki', 'okr', 'calendar'] as const;
 export type ProjectModuleId = (typeof PROJECT_MODULE_IDS)[number];
 
 export type ProjectModuleWrite = 'members' | 'lead' | 'owner';
@@ -19,6 +19,9 @@ export interface ProjectModuleDescriptor {
 export const PROJECT_MODULES: readonly ProjectModuleDescriptor[] = [
   { id: 'chat', status: 'available', write: 'members' },
   { id: 'board', status: 'available', write: 'lead' },
+  // 任务页只读：任务由任务层（start_task / 看板派发）产生，不经模块写入。write 取
+  // 'lead'（与看板同一最严档）仅作注册表口径的占位，不代表页面提供写操作。
+  { id: 'tasks', status: 'available', write: 'lead' },
   { id: 'wiki', status: 'available', write: 'owner' },
   { id: 'okr', status: 'planned', write: 'lead' },
   { id: 'calendar', status: 'planned', write: 'lead' },
