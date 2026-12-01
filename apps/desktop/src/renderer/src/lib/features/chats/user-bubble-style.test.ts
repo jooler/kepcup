@@ -13,6 +13,24 @@ const CSS = readFileSync(new URL('../../../app.css', import.meta.url), 'utf8');
  * 断言 CSS 选择器覆盖了 streamdown 的各处词色节点，防止改样式时漏掉某一类。
  */
 describe('用户气泡 markdown 文字色', () => {
+  test('链接（<a> 与链接安全确认的 button）继承气泡文字色', () => {
+    // 绝对链接被 streamdown 的链接安全确认渲染成 <button data-streamdown="link">，
+    // 带 text-primary；只写 `a` 选择器会漏掉它，黑白强调色下与气泡底色同色。
+    const base = /\[data-user-markdown\]\s*:is\(a,\s*\[data-streamdown='link'\]\)\s*\{([^}]*)\}/.exec(
+      CSS,
+    );
+    expect(base).not.toBeNull();
+    expect(base![1]).toContain('color: inherit');
+    expect(base![1]).toContain('text-decoration: underline');
+
+    // hover 变体（theme.link.base 带 hover:text-primary/80）也得被盖掉。
+    const hover =
+      /\[data-user-markdown\]\s*:is\(a,\s*\[data-streamdown='link'\]\):hover\s*\{([^}]*)\}/
+        .exec(CSS);
+    expect(hover).not.toBeNull();
+    expect(hover![1]).toContain('color: inherit');
+  });
+
   test('列表 / 加粗 / 行内代码等 streamdown 词色节点继承气泡文字色', () => {
     const match = /\[data-user-markdown\]\s*:is\(([\s\S]*?)\)\s*\{([^}]*)\}/.exec(CSS);
     expect(match).not.toBeNull();

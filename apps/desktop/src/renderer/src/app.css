@@ -475,6 +475,12 @@ html.wco [data-streamdown='table-fullscreen'] {
  *    currentColor 下划线（蓝链接压在强调色上没法看）。注意 streamdown 的
  *    strong 输出是 `span[data-streamdown-strong]`，不是语义化的 `<strong>`；
  *    列表的 text-foreground 挂在 ul/ol 上，li 从父级继承。
+ *    链接是两个不同元素：相对链接（含 @提及，经 components.a）是 `<a>`；
+ *    绝对链接默认走 streamdown 的链接安全确认（`linkSafety.enabled` 默认开）,
+ *    渲染成 `<button data-streamdown="link">`，带 theme.link.base 的
+ *    `text-primary`——只写 `a` 选择器收不到它。黑白强调色下气泡底色就是
+ *    --avatar-mono，而 --primary 与它是同族深/浅灰，链接便几乎与背景同色；
+ *    所以两种元素都收回到 currentColor，hover（text-primary/80）一并盖掉。
  * 2. 块间距：preflight 把 p 的 margin 清零、包里的 my-* 又生成不到，多段文本会
  *    粘成一团；Streamdown 的根 div 里才是各个块（可能是 display:contents 的 dir
  *    包装层，所以不用 `> * + *` 也不要靠 sibling margin），给根 div 设 flex
@@ -528,10 +534,13 @@ html.wco [data-streamdown='table-fullscreen'] {
 [data-user-markdown] :is([data-streamdown-ul], [data-streamdown-ol]) {
   margin-block: 0;
 }
-[data-user-markdown] a {
+[data-user-markdown] :is(a, [data-streamdown='link']) {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+[data-user-markdown] :is(a, [data-streamdown='link']):hover {
+  color: inherit;
 }
 [data-user-markdown] [data-streamdown-codespan] {
   padding: 0.05em 0.3em;

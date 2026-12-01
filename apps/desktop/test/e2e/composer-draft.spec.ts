@@ -289,4 +289,56 @@ test.describe('输入框草稿按会话缓存', () => {
       await closeSession(session);
     }
   });
+
+  test('用户气泡内链接：自动（黑白）强调色下与气泡文字同色（亮 / 暗）', async () => {
+    test.setTimeout(120_000);
+    const session = await startSession('kepcup-composer-link-');
+    const { page } = session;
+    try {
+      await waitReady(page);
+      await createBotAndOpenChat(page, '链接甲');
+
+      const composer = page.locator('[data-testid="composer-input"]');
+      await composer.click();
+      await composer.pressSequentially('阅读 https://www.producthunt.com/mcp/install?ref=homepage 这个');
+      await composer.press('Meta+Enter');
+
+      const bubble = page.locator('[data-testid="user-bubble"]').first();
+      await expect(bubble).toContainText('producthunt.com', { timeout: 15_000 });
+
+      // 绝对链接走 streamdown 的链接安全确认（linkSafety.enabled 默认开）：渲染成
+      // `<button data-streamdown="link">` 带 text-primary，**不是** `<a>`，所以
+      // 只写 `[data-user-markdown] a` 收不到它。黑白强调色下 --primary 与气泡底色
+      // （--avatar-mono）同族，链接近乎不可见。两种元素都必须等于气泡文字色。
+      const read = () =>
+        bubble.evaluate((el) => {
+          const link = el.querySelector('[data-streamdown="link"], a');
+          const style = getComputedStyle(el);
+          return {
+            tag: link?.tagName ?? null,
+            linkColor: link === null ? null : getComputedStyle(link).color,
+            text: style.color,
+            background: style.backgroundColor,
+          };
+        });
+
+      const light = await read();
+      expect(['A', 'BUTTON']).toContain(light.tag);
+      expect(light.text).not.toBe(light.background);
+      expect(light.linkColor).toBe(light.text);
+
+      // 暗色主题：黑白强调色的气泡底色 / 文字色整体翻转（--avatar-mono 变浅），
+      // 链接仍然必须跟文字色，不能落到 --primary（暗色下与底色同为浅灰）。
+      await page.evaluate(() => document.documentElement.classList.add('dark'));
+      try {
+        const dark = await read();
+        expect(dark.text).not.toBe(dark.background);
+        expect(dark.linkColor).toBe(dark.text);
+      } finally {
+        await page.evaluate(() => document.documentElement.classList.remove('dark'));
+      }
+    } finally {
+      await closeSession(session);
+    }
+  });
 });

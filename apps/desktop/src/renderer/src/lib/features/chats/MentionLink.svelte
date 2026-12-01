@@ -5,7 +5,10 @@
    *   （边框取 currentColor，跟随任意强调色气泡的文字色；本地文件/文件夹带
    *   图标 + basename，`title` 给完整路径）。胶囊渲染成 `<span>`（没有 href），
    *   自然不跳转、也不弹链接确认框。
-   * - 其余链接照常输出 `<a>`（streamdown 的链接安全确认对绝对地址仍然生效）。
+   * - 其余链接照常输出 `<a>`。注意：绝对地址到不了这里——streamdown 的链接安全
+   *   确认（`linkSafety.enabled` 默认开）先把它们渲染成 `<button
+   *   data-streamdown="link">`，颜色由 app.css 的 `[data-user-markdown]
+   *   :is(a, [data-streamdown='link'])` 收回到气泡文字色。
    */
   import type { Snippet } from 'svelte';
   import { File as FileIcon, Folder as FolderIcon } from '@lucide/svelte';
