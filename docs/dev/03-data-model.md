@@ -723,7 +723,7 @@ CREATE TABLE triggers (
   status             TEXT NOT NULL CHECK (status IN ('active','paused','done','cancelled')),
   fire_count         INTEGER NOT NULL DEFAULT 0,
   last_fired_at      INTEGER,
-  next_eligible_at   INTEGER,               -- last_fired_at + cooldown（失败退避也写这里）
+  next_eligible_at   INTEGER,               -- cooldown 记录值（不阻止执行）/ 失败退避目标时刻
   last_matched       INTEGER,               -- condition 源的边沿基线（P3）
   failures           INTEGER NOT NULL DEFAULT 0,
   last_error         TEXT,
@@ -736,8 +736,8 @@ CREATE TABLE host_boots (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, versi
 
 - 幂等：作业去重键 `trigger_fire:{triggerId}:boot:{bootId}`；`#fire` 前重读行，`status !== 'active'` 或 `last_fired_at >= boot.started_at` 直接返回（崩溃重放安全）。
 - 重启风暴抑制：`host_boots` 里 10 分钟内 ≥3 次启动判为崩溃循环，本轮 `app_start` 全部抑制；稳定运行满 10 分钟才在同一 boot 内补评一次。`close()` 回写 `clean_exit = 1`（诊断用）。
-- 护栏：复用主动开关 + 免打扰（免打扰停放为带 `:park:` 去重键的作业，不丢弃）；每日上限按 `trigger_reason='trigger'` 的 run 独立计数（`TRIGGER_MAX_PER_DAY`），另有 `TRIGGER_MAX_PER_HOUR` 全局限速。
-- 失败：`failures += 1`、`last_error`、`next_eligible_at` 指数退避（1/2/4/8/16/60 分钟），连续 5 次 `paused`。
+- 护栏：主动开关仍生效；**免打扰不阻止触发**（静音时段照常唤醒、Bot 正常回复，不再落 `:park:` 停放作业）；每日上限按 `trigger_reason='trigger'` 的 run 独立计数（`TRIGGER_MAX_PER_DAY`），另有 `TRIGGER_MAX_PER_HOUR` 全局限速。`cooldown_sec` 只记录（面板 / 诊断），不阻止执行。
+- 失败：`failures += 1`、`last_error`、`next_eligible_at` 指数退避（1/2/4/8/16/60 分钟）；退避未结束的重跑排成 `:retry:<n>` 去重键的作业（不是停放窗口），连续 5 次 `paused`。
 - 触发器算 Bot 的个人资产：D88 移交就地改 `bot_id` / `conversation_id`（同 id，`fire_count` 保留）；删除对话 / Bot 清理、移出项目组即取消。
 
 ### stickies（辅助阅读便签，main 0024）

@@ -4,6 +4,10 @@
 > `trigger_create/list/cancel` + 启动评估 + 风暴抑制 + 独立每日上限 + 设置目录 / 移交 / 生命周期清理）。
 > 用户对开放问题的结论：① headless 只是无 GUI 模式，不特殊处理（D8 作废，`app_start` 一视同仁评估）；
 > ② 触发器算 Bot 的个人资产（移交适配器 + 删除清理与 schedules 对齐）；③ 相对延时与提示词衔接收尾本轮不做。
+>
+> **2026-12-01 追加拍板（语义修正，已落地）**：触发器是 Bot 自己给自己定的「闹钟」，不是给用户看的功能——
+> ① **触发时不落卡**（只有创建时落一张回执卡，暂时保留，后续按使用情况再定是否拿掉）；② **免打扰时段 /
+> 冷却窗口内照常执行、Bot 正常回复**，不挂起、不排队等窗口结束，用户回来自行读未读；③ 上轮审查任务已补做。
 > 需求原话：「需要增加一个触发器功能，按照一定的条件来触发 Bot……例如上一条对话，需要重启后，立刻检查更新效果，那么 Bot 应该自己创建一个合适的方案，在应用重启后主动触发检查，而不是等用户主动发消息，目前只有定时器，重启后触发事务似乎不能实现。」
 >
 > **命名提醒**：`todo/sensors.md` 是硬件传感器（麦克风 / 摄像头，D76），与本方案无关，不要复用 sensor 这个词。
@@ -54,7 +58,7 @@
 - **判定**：进程启动、core 服务装配完成、`jobsRunner.start()` 之后评估一次（时机见 §5.2）。
 - **去重 / 幂等**：`dedupeKey = trigger_fire:{triggerId}:boot:{bootId}`；`#fire` 里再校一次 `last_fired_at >= boot.startedAt` 就跳过（崩溃重放安全）。
 - **错过补触发**：无此概念——重启本身就是事件。应用关着期间没有任何 `app_start`。
-- **冷却**：`cooldown_sec` 默认 **60s**（可配 0–3600），防「同一分钟内两次重启各触发一次」。
+- **冷却**：`cooldown_sec` 默认 **60s**（可配 0–3600），**只记录、不阻止执行**（2026-12-01 修正：原来「防同一分钟两次重启」的停放分支已删——同一个触发器每次启动最多触发一次，冷却对 `app_start` 本无约束力）。
 - **重启风暴抑制**（D7）：`host_boots` 记每次启动；**10 分钟内 ≥3 次启动**判定为崩溃循环，本轮 `app_start` 全部抑制，并且要**稳定运行满 10 分钟**才恢复评估（不是下次启动就恢复）。抑制本身写日志 + 一条轻量提示（不落对话），避免静默失效。
 - **`once`**：`once=1` 的触发器首次触发后置 `done`。「重启后自检一次」就是这种用法。
 
@@ -172,15 +176,15 @@ watches.start();                      // :4001
 
 ### 5.5 频率与免打扰
 
-- `evaluateGuard({ behavior, now, timeZone, sentToday: triggerCountToday(botId, owner), isEvent: true })`——`isEvent: true` 表示不吃主动消息的每日上限（D5 用独立计数）；免打扰与主动开关照旧生效。
-- 免打扰期间的 `app_start` 触发**不丢弃**：像 `event_delivery` 那样停放到免打扰结束（`orchestrator.ts:2168` 的停放逻辑复用），因为「重启后自检」在 8 小时后仍有意义。
+- `evaluateGuard({ behavior, now, timeZone, sentToday: triggerCountToday(botId, owner), isEvent: true })`——`isEvent: true` 表示不吃主动消息的每日上限（D5 用独立计数）；**只采信「主动开关关闭」这一种 defer**（用户显式关掉主动消息 = 不要 Bot 自己开口）。
+- **免打扰不阻止触发**（2026-12-01 修正）：静音时段内的 `app_start` 触发照常唤醒、Bot 正常回复，不落 `:park:` 停放作业、不等窗口结束，用户回来自行读未读。放弃原「像 `event_delivery` 那样停放到免打扰结束」的方案——那是给外部事件用的，Bot 自己的闹钟不该被静音时段推迟。
 - 全局限速：同一 Bot 每小时最多 `TRIGGER_MAX_PER_HOUR`（默认 6）次，超限丢弃并记日志。
 
 ## 6. Bot 工具面
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `trigger_create` | `kind`（`app_start` / `event`；P3 起 `condition`）、`title`、`note`、`once?`、`cooldown_minutes?`、`expires_at?`、`event?` | 只建到当前对话；返回 id + 人话说明 + 护栏提示（主动消息已关 / 首次触发会落在免打扰时段） |
+| `trigger_create` | `kind`（`app_start` / `event`；P3 起 `condition`）、`title`、`note`、`once?`、`cooldown_minutes?`（仅记录）、`expires_at?`、`event?` | 只建到当前对话；返回 id + 人话说明 + 护栏提示（主动消息已关） |
 | `trigger_list` | — | 列出当前对话的触发器（进行中与已暂停） |
 | `trigger_cancel` | `trigger_id` | 只能取消自己的 |
 
@@ -217,7 +221,7 @@ item({
 
 ## 8. UI 与用户可见性
 
-- **回执卡**：`trigger_created` 系统事件卡，照 `ScheduleCard.svelte` / `ScheduleReceipt.svelte`（`apps/desktop/src/renderer/src/lib/features/schedules/`）+ `schedule/service.ts:586` `#snapshot` / `:617` `#appendReceipt` 的写法；快照 `{ id, title, kind, once, cooldownSec, status }`，按钮【停用】（两步确认）。取消 / 触发后 `json_set` 回写 status 并推 `message.updated`（同 `#syncCards`，`schedule/service.ts:647`）。
+- **回执卡**：只创建时落一张（`TRIGGER_CARD_TYPE='trigger'` + `triggerEvent='created'`，照监看卡同款）；停用 / 恢复 / 删除 / 触发都不再回写卡片，靠 `triggers.changed` 事件 + `triggers.get` 刷新。**触发本身不落卡**（2026-12-01 拍板）：Bot 有结果就正常回复。
 - **触发记录**：触发本身在对话里留内部消息（`internal: true`，用户看不到），结果由 Bot 正常回复呈现——与定时任务一致，避免「幽灵消息」。
 - **右栏**：并入现有「定时与监看」面板（`features/watches/WatchesPanel.svelte` 同款列表 + `watch-view.ts` 的视图模型），一行一个触发器，可暂停 / 恢复 / 删除。
 - **RPC**：`triggers.list` / `triggers.get` / `triggers.pause` / `triggers.resume` / `triggers.cancel`（`shared/src/rpc/methods.ts:3459` 附近，照 `schedules.*` / `watches.*`），事件 `triggers.changed { conversationId }`（照 `schedules.changed`，`rpc/events.ts:501`）。
@@ -242,10 +246,11 @@ item({
 
 **开放问题**：
 
-1. **headless `apps/server` 是否评估 `app_start`**：服务端常驻、重启即部署，触发可能对团队所有成员可见（D8 暂定不评估）。若团队需要「部署后自检」，要单独定「只对管理员私聊触发」的口径。
-2. **触发器算不算「个人资产」**：用户原话把定时器列为 Bot 的个人资产，触发器理应同级——那么移交（D88 `transferTo`）与删除 Bot 时的清理策略要跟 `schedules` 对齐（`handover/adapters/schedule.ts` 需要新增 trigger 适配器）。
-3. **相对延时**（「从事件起算 N 分钟后」）：P2 再定，依赖事件源先落地。
-4. **与提示词任务的衔接**：本次并行的提示词任务写「主动管理个人资产」时，应补一句「需要重启后验证的事，用 `trigger_create` 建一个一次性 `app_start` 触发器，而不是让用户来提醒你」。属于提示词任务的收尾项，不在本方案里改。
+1. ~~**headless `apps/server` 是否评估 `app_start`**~~：**已拍板（2026-12-01）**——headless 只是无 GUI 模式，不是服务端语义，`app_start` 一视同仁评估（D8 作废）。
+2. ~~**触发器算不算「个人资产」**~~：**已拍板（2026-12-01）**——算。移交适配器与删除清理已落地。
+3. **相对延时**（「从事件起算 N 分钟后」）：P2 再定，依赖事件源先落地（本轮不做）。
+4. **与提示词任务的衔接**：本次并行的提示词任务写「主动管理个人资产」时，应补一句「需要重启后验证的事，用 `trigger_create` 建一个一次性 `app_start` 触发器，而不是让用户来提醒你」。属于提示词任务的收尾项，不在本方案里改（本轮不做）。
+5. **冷却字段是否彻底删掉**：`cooldown_sec` / `cooldown_minutes` 现在纯记录（面板仍显示「冷却 N 秒」），既然不约束执行，可考虑下一轮从契约、工具参数与面板里一并拿掉——保留是因为不破迁移 / UI / 移交。
 
 ## 附：调研中发现的相关事实（实现时避坑）
 
