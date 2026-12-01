@@ -344,7 +344,7 @@ export interface ResponseToolDeps {
  * Read-only file tools a supervisor turn keeps (design 30 §2.1 只读查询): no
  * write / edit, no bash — commands only run inside tasks.
  */
-const TURN_FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'find', 'grep']);
+const TURN_FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'find', 'grep', 'bash']);
 
 /** The slice of SkillsService the create_skill tool needs. */
 export interface SkillsToolFacade {
@@ -1144,6 +1144,9 @@ export function buildResponseTools(input: {
     secrets: deps.secrets,
     fsState: deps.fsState,
     ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
+  }, {
+    // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
+    readOnlyBash: identity.loopType === 'turn',
   });
 
   // P07 memory tools (evidence = the triggering batch of this run).

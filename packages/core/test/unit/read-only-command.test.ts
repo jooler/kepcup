@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+
+import { isReadOnlyCommand } from '../../src/permissions/read-only-command.js';
+
+/**
+ * 对话轮只读命令分级（项③）：命中内置只读白名单的命令在对话轮可直接执行，
+ * 其余（写入 / 联网 / 执行语义）必须拉任务。判据与权限层的只读白名单一致
+ * （BUILTIN_PATTERNS + matchAllowlistCommand），宁可漏判不可误判。
+ */
+describe('isReadOnlyCommand', () => {
+  it('放行只读查询命令', () => {
+    for (const cmd of [
+      'git status',
+      'git status --porcelain',
+      'git log --oneline -5',
+      'git diff',
+      'git diff --stat',
+      'git branch',
+      'git branch -a',
+      'git branch -vv',
+      'git rev-parse --abbrev-ref HEAD',
+      'git show HEAD',
+      'git ls-files',
+      'ls',
+      'ls -la',
+      'pwd',
+      'cat README.md',
+      'head -20 package.json',
+      'grep -n foo src/index.ts',
+      'rg -n "TODO"',
+      'find . -name "*.ts"',
+    ]) {
+      expect(isReadOnlyCommand(cmd), cmd).toBe(true);
+    }
+  });
+
+  it('拒绝写入 / 状态变更命令', () => {
+    for (const cmd of [
+      'git switch main',
+      'git checkout -b v0.6.9',
+      'git checkout main',
+      'git branch foo',
+      'git branch -D old',
+      'git branch -m a b',
+      'git commit -m "x"',
+      'git push',
+      'git add .',
+      'git reset --hard',
+      'git stash',
+      'rm -rf dist',
+      'touch a.txt',
+      'mkdir x',
+      'echo hi > file',
+      'cat a | tee b',
+      'find . -delete',
+      'find . -exec rm {} ;',
+      'npm install',
+      'pnpm test',
+      'node script.js',
+    ]) {
+      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+    }
+  });
+
+  it('拒绝命令替换 / 变量展开 / 重定向', () => {
+    for (const cmd of [
+      'echo $(rm -rf x)',
+      'cat `whoami`',
+      'git status > out.txt',
+      'git log && rm -rf x',
+      'git status; touch x',
+    ]) {
+      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+    }
+  });
+
+  it('拒绝非白名单程序', () => {
+    expect(isReadOnlyCommand('curl https://example.com')).toBe(false);
+    expect(isReadOnlyCommand('bash -c "rm -rf x"')).toBe(false);
+    expect(isReadOnlyCommand('python3 -c "print(1)"')).toBe(false);
+  });
+});
