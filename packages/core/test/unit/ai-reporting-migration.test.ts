@@ -145,6 +145,8 @@ describe('0084 ai reporting migration', () => {
       db.exec('drop table host_boots;');
       // 0086（本机技能扫描结果）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
       db.exec('drop table if exists local_skills;');
+      // 0088（项目组插件连接授权）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+      db.exec('drop table if exists project_plugin_connections;');
       db.pragma('user_version = 83');
 
       const applied = runMigrations(db, migrationsUrl('main'));

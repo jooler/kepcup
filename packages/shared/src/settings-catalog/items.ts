@@ -840,7 +840,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'bot',
     write: viaTool('trigger_create', 'confirm'),
     card: null,
-    deepLink: { surface: 'bot-panel', section: 'schedules' },
+    deepLink: { surface: 'bot-panel', section: 'triggers' },
     store: { kind: 'none' },
   }),
 

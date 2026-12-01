@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
+import { mainVersionsAfter } from '../support/migration-versions.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
 
 /**
@@ -78,7 +79,7 @@ describe('0087 trigger drop cooldown_sec', () => {
       expect(columns(db, 'triggers')).toContain('cooldown_sec');
 
       const applied = runMigrations(db, mainMigrations);
-      expect(applied.map((row) => row.version)).toEqual([87]);
+      expect(applied.map((row) => row.version)).toEqual(mainVersionsAfter(86));
       expect(columns(db, 'triggers')).not.toContain('cooldown_sec');
       expect(columns(db, 'triggers')).toContain('next_eligible_at');
 
