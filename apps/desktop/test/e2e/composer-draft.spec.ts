@@ -309,6 +309,8 @@ test.describe('输入框草稿按会话缓存', () => {
 
       const bubble = page.locator('[data-testid="user-bubble"]').first();
       await expect(bubble).toContainText('producthunt.com', { timeout: 15_000 });
+      // markdown 管线未就绪时气泡先走纯文本兜底，必须等到链接元素出现再读颜色。
+      await expect(bubble.locator('[data-streamdown="link"], a')).toBeVisible({ timeout: 15_000 });
 
       // 绝对链接走 streamdown 的链接安全确认（linkSafety.enabled 默认开）：渲染成
       // `<button data-streamdown="link">` 带 text-primary，**不是** `<a>`，所以

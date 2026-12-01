@@ -53,6 +53,7 @@
     accentColor={face.accentColor}
     path={face.path}
     size="md"
+    testId="user-mention"
   />
 {:else if mention}
   <!-- 目标解析不到（Bot 已删除 / 注册表尚未加载）：沿用原胶囊，跟随气泡文字色。 -->
