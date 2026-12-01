@@ -1425,6 +1425,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         if (conversation === null || conversation.workdirId === null) return null;
         return workdirsService.get(conversation.workdirId)?.name ?? null;
       },
+      // 数据卫生清理失败只记日志（复审 M3-a：不能因为清理失败让删除动作报错）。
+      logger,
       // P2 注入模型：项目插件授权变更 → 扩展中心 / 右栏刷新。
       emitPluginsChanged: (pluginIds) => {
         events.emit('plugins.changed', { ids: pluginIds });
@@ -3403,8 +3405,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           const owner = pluginInstances.ownerOf(refId);
           return owner !== null && owner.kind === 'mcp' ? owner.pluginId : null;
         }
-        const view = connectedApps.view(refId);
-        return view === null ? null : connectedApps.pluginOwnerOfEntry(view.slug);
+        // 临时行（授权流程未走完的 scratch）不算账号，不可被授权（复审 M3-b）：它的三条
+        // 删除路径都绕过 disconnector，授权行会留下且不会自愈。
+        return connectedApps.pluginOwnerOfConnection(refId);
       },
     });
     events.on('message.created', (payload) => {

@@ -802,6 +802,123 @@ describe('parallel tool calls on an idle account (review #10)', () => {
   }, 30_000);
 });
 
+/**
+ * 项目级连接授权的 mail 清理（审查 M3 / 定向复审补测）：plugins.instances.delete 必须在删实例
+ * 之前收集 mail 账号 id（删完就查不到映射），只能靠真实 mail 实例路径验证——mcp 用例里 refId
+ * 就是入参，收集挪到 delete 之后也照样通过。
+ */
+describe('项目连接授权的 mail 清理（审查 M3 / 复审补测）', () => {
+  const PLUGIN_ID = 'io.github.tester/maildom';
+
+  let instanceSeq = 0;
+
+  /**
+   * 实例 id 要满足 RPC 的 pli_ + 26 位约束（seedMailInstance 的短 id 只够服务层直调，
+   * 走 plugins.instances.delete 时会被入参 schema 拦掉）。
+   */
+  function seedInstance(local: Local): string {
+    const db = local.stack.core.services.mainDb;
+    if (db === null) throw new Error('core db not ready');
+    db.prepare(
+      "insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at) " +
+        "values ('io.github.tester/maildom', '1.0.0', 'local', 'developer', 'installed', 1, 'seeded', NULL, 'io.github.tester/maildom@1.0.0', NULL, NULL, '{}', 0, 0) " +
+        'on conflict(id) do nothing',
+    ).run();
+    instanceSeq += 1;
+    const id = 'pli_' + String(instanceSeq).padStart(26, '0');
+    db.prepare(
+      "insert into plugin_instances (id, plugin_id, kind, title, config_json, created_at, updated_at) " +
+        "values (?, 'io.github.tester/maildom', 'mail', 'seeded', '{}', 0, 0)",
+    ).run(id);
+    return id;
+  }
+
+  async function instanceAccount(local: Local): Promise<{ instanceId: string; accountId: string }> {
+    const core = local.stack.core;
+    const mail = core.services.mail;
+    if (mail === null) throw new Error('core mail not ready');
+    const instanceId = seedInstance(local);
+    const account = await mail.createForInstance({
+      address: 'bot@example.com',
+      password: 'authcode',
+      mode: 'poll_only',
+      pollIntervalSec: 3600,
+      imapHost: '127.0.0.1',
+      imapPort: local.imap.port,
+      imapSecure: 'ssl',
+      smtpHost: '127.0.0.1',
+      smtpPort: local.smtp.port,
+      smtpSecure: 'ssl',
+      instanceId,
+    });
+    expect(account.instanceId).toBe(instanceId);
+    expect(account.pluginId).toBe(PLUGIN_ID);
+    return { instanceId, accountId: account.id };
+  }
+
+  async function authorize(local: Local, accountId: string): Promise<string> {
+    const core = local.stack.core;
+    const a = await makeBot(core, '授权甲');
+    const b = await makeBot(core, '授权乙');
+    const { conversation } = (await core.rpc.call('projects.create', {
+      title: '邮件授权项目',
+      leadBotId: a.id,
+      memberBotIds: [a.id, b.id],
+    })) as { conversation: { id: string } };
+    await core.rpc.call('projects.plugins.set', {
+      conversationId: conversation.id,
+      pluginIds: [PLUGIN_ID],
+    });
+    await core.rpc.call('projects.plugins.setConnections', {
+      conversationId: conversation.id,
+      pluginId: PLUGIN_ID,
+      kind: 'mail',
+      refIds: [accountId],
+    });
+    expect(connectionsOf(local, conversation.id)).toEqual([
+      { pluginId: PLUGIN_ID, kind: 'mail', refId: accountId },
+    ]);
+    return conversation.id;
+  }
+
+  function connectionsOf(local: Local, conversationId: string) {
+    const domain = local.stack.core.services.domain;
+    if (domain === null) throw new Error('domain not ready');
+    return domain.projects.pluginConnectionsOf(conversationId);
+  }
+
+  it('plugins.instances.delete 先收集再删：mail 账号的授权行随之清掉（顺序点）', async () => {
+    const local = await setup();
+    const { instanceId, accountId } = await instanceAccount(local);
+    const conversationId = await authorize(local, accountId);
+
+    await local.stack.core.rpc.call('plugins.instances.delete', { id: instanceId });
+
+    expect(connectionsOf(local, conversationId)).toEqual([]);
+    const db = local.stack.core.services.mainDb;
+    if (db === null) throw new Error('db not ready');
+    const row = db.prepare('select deleted_at from mail_accounts where id = ?').get(accountId) as
+      | { deleted_at: number | null }
+      | undefined;
+    expect(row === undefined || row.deleted_at !== null).toBe(true);
+  });
+
+  it('账号与实例解绑后经 mail.accounts.delete 删除，仍清掉授权行（purge 不是空转）', async () => {
+    const local = await setup();
+    const { accountId } = await instanceAccount(local);
+    const conversationId = await authorize(local, accountId);
+    const db = local.stack.core.services.mainDb;
+    if (db === null) throw new Error('db not ready');
+    // plugin_instances 行被删时 mail_accounts.instance_id 走 ON DELETE SET NULL（0058）：
+    // 账号还在、pluginId 变 null，此刻只有 mail.accounts.delete 能清授权行。
+    db.prepare('update mail_accounts set instance_id = null where id = ?').run(accountId);
+
+    await local.stack.core.rpc.call('mail.accounts.delete', { id: accountId });
+
+    expect(connectionsOf(local, conversationId)).toEqual([]);
+  });
+});
+
 describe('pausing while the connection is being established (review #11)', () => {
   it('does not flip a paused account back to running when SELECT finishes late', async () => {
     const gate = deferred();

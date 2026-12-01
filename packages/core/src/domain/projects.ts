@@ -15,6 +15,7 @@ import {
 } from '@kepcup/shared';
 import type { SqliteDatabase } from '../infra/db.js';
 import type { Clock } from '../infra/clock.js';
+import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from './bots.js';
 import type { ConversationsService } from './conversations.js';
 
@@ -51,6 +52,8 @@ export interface ProjectsDeps {
   workdirLabelOf(conversationId: string): string | null;
   /** P2 注入模型：`projects.plugins.set` 写后广播（扩展中心 / 右栏刷新）。 */
   emitPluginsChanged(pluginIds: string[]): void;
+  /** 数据卫生清理失败只记日志（不能反向让删除动作报错）；未接线时静默。 */
+  logger?: CoreLogger;
 }
 
 interface MemberRow {
@@ -460,8 +463,25 @@ export class ProjectsService {
    * 悬空 refId 在运行时本就被各装配点过滤（账号 / 实例查不到即丢弃），所以这里只做
    * 清理，不改运行时语义；refId 是随机前缀 id（不复用），不存在越权风险。
    * 幂等；空数组直接返回；只 publish 受影响的会话。返回清过授权的会话数。
+   *
+   * 异常单点兜住（复审 M3-a）：调用方都是「删除动作已生效」之后的数据清理，purge 抛错
+   * 会让删除方收到错误（重试变 NOT_FOUND），且 `plugins.instances.delete` 里 mail / im / mcp
+   * 三个 kind 串行清理，第一个失败会连带后面的一起跳过。所以这里失败只 warn 并返回 0，
+   * 保留残留行（与修之前的表现一致）而不是回滚 / 阻断删除。
    */
   purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+    try {
+      return this.#purgeConnections(kind, refIds);
+    } catch (error) {
+      this.deps.logger?.warn(
+        { kind, refIds: refIds.length, error: error instanceof Error ? error.message : String(error) },
+        'project connection purge failed (leftover rows kept)',
+      );
+      return 0;
+    }
+  }
+
+  #purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
     const unique = [...new Set(refIds)].filter((refId) => refId.length > 0);
     if (unique.length === 0) return 0;
     const placeholders = unique.map(() => '?').join(', ');

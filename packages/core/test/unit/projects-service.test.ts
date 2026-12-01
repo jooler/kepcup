@@ -11,6 +11,7 @@ import { migrationsUrl } from '../../src/start.js';
 import { BotsService } from '../../src/domain/bots.js';
 import { ConversationsService } from '../../src/domain/conversations.js';
 import { ProjectsService } from '../../src/domain/projects.js';
+import type { CoreLogger } from '../../src/infra/logger.js';
 import type { Conversation } from '@kepcup/shared';
 
 /** ProjectsService 行为（D92 T1a，todo/project/WP1 步骤 7.5）。 */
@@ -36,6 +37,8 @@ interface Rig {
   installedPlugins: Set<string>;
   /** 连接属主表：`${kind}:${refId}` → pluginId（fake ProjectConnectionDirectory）。 */
   connectionOwners: Map<string, string>;
+  /** purge 失败时的告警（复审 M3-a：清理失败只 warn，不抛）。 */
+  warnings: Array<{ payload: unknown; message: string }>;
 }
 
 let rig: Rig;
@@ -55,6 +58,7 @@ beforeEach(() => {
   const pluginsChanged: string[][] = [];
   const installedPlugins = new Set<string>();
   const connectionOwners = new Map<string, string>();
+  const warnings: Array<{ payload: unknown; message: string }> = [];
   const projects = new ProjectsService({
     db,
     clock,
@@ -67,6 +71,9 @@ beforeEach(() => {
     appendSystemEvent: (input) => systemEvents.push(input),
     workdirLabelOf: (conversationId) => workdirLabels.get(conversationId) ?? null,
     emitPluginsChanged: (pluginIds) => pluginsChanged.push([...pluginIds]),
+    logger: {
+      warn: (payload: unknown, message: string) => warnings.push({ payload, message }),
+    } as unknown as CoreLogger,
   });
   projects.attachPluginDirectory({ installed: (id) => installedPlugins.has(id) });
   projects.attachConnectionDirectory({
@@ -84,6 +91,7 @@ beforeEach(() => {
     pluginsChanged,
     installedPlugins,
     connectionOwners,
+    warnings,
   };
 });
 
@@ -521,6 +529,61 @@ describe('项目级连接授权（project_plugin_connections）', () => {
       { pluginId, kind: 'im', refId: 'mal_a' },
     ]);
     expect(rig.published).not.toContain(p2.id);
+  });
+
+  it('临时行（授权流程未走完的 scratch）的归属为 null → 不能被授权（复审 M3-b）', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/connector');
+    rig.projects.setPlugins(p.id, ['io.github.tester/connector']);
+    // 真实实现里 ConnectedApps.pluginOwnerOfConnection 对 connecting 的 scratch 行返回
+    // null（用例见 app-exposure.test.ts）：它还不是账号，删除路径绕过 disconnector，
+    // 授权行会留下且不自愈。领域层按「归属不符」整批拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/connector', 'connector', [
+        'conn_scratch',
+      ]),
+    ).toThrowError(/不属于/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+  });
+
+  it('purgeConnections 不抛：清理失败只 warn、返回 0，删除动作不因此报错（复审 M3-a）', () => {
+    const pluginId = 'io.github.tester/mail';
+    rig.installedPlugins.add(pluginId);
+    rig.connectionOwners.set('mail:mal_a', pluginId);
+    const p = project();
+    rig.projects.setPlugins(p.id, [pluginId]);
+    rig.projects.setPluginConnections(p.id, pluginId, 'mail', ['mal_a']);
+
+    // 模拟清理阶段的库错误（例如库被关闭）：换成只让 purge 查询失败的 db 视图。
+    const brokenDb = {
+      prepare: (sql: string) => {
+        if (sql.includes('project_plugin_connections')) throw new Error('db gone');
+        return rig.db.prepare(sql);
+      },
+    } as unknown as SqliteDatabase;
+    const guarded = new ProjectsService({
+      db: brokenDb,
+      clock,
+      conversations: rig.conversations,
+      bots: rig.bots,
+      removeMemberCascade: async () => undefined,
+      publishConversation: () => {
+        throw new Error('purge 失败时不应 publish');
+      },
+      appendSystemEvent: () => undefined,
+      workdirLabelOf: () => null,
+      emitPluginsChanged: () => undefined,
+      logger: {
+        warn: (payload: unknown, message: string) => rig.warnings.push({ payload, message }),
+      } as unknown as CoreLogger,
+    });
+
+    expect(guarded.purgeConnections('mail', ['mal_a'])).toBe(0);
+    expect(rig.warnings).toHaveLength(1);
+    expect(rig.warnings[0]!.message).toMatch(/purge failed/);
+    // 兜住异常不等于吞掉清理：正常实例仍能清掉（授权行还在，因为上面那次是失败的）。
+    expect(rig.projects.purgeConnections('mail', ['mal_a'])).toBe(1);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
   });
 
   it('插件从项目停用 / 卸载时清掉它的连接授权', () => {
