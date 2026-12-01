@@ -104,7 +104,9 @@ export function formatGitStatusLine(git: WorkdirGitStatus): string {
   const branch = git.branch !== null ? `分支 ${git.branch}` : '（游离 HEAD）';
   const dirty = git.dirtyCount > 0 ? `${git.dirtyCount} 个文件有未提交改动` : '工作区干净';
   const head = git.headSummary !== null ? `，最新提交：${git.headSummary}` : '';
-  const collectedAt = new Date(git.collectedAt).toISOString();
+  // The snapshot time is UTC (ISO `Z`); label it so the model does not read it
+  // as local time while the rest of the prompt renders the user's zone.
+  const collectedAt = `${new Date(git.collectedAt).toISOString()}（UTC）`;
   return `git 状态（快照 · 采集于 ${collectedAt} · 以 git status --porcelain 实测为准）：${branch}，${dirty}${head}`;
 }
 

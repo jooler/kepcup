@@ -79,4 +79,26 @@ describe('isReadOnlyCommand', () => {
     expect(isReadOnlyCommand('bash -c "rm -rf x"')).toBe(false);
     expect(isReadOnlyCommand('python3 -c "print(1)"')).toBe(false);
   });
+
+  // 审查 S1：版本探针原来按前缀命中，剩余参数不受约束（node -v --eval … 会被
+  // 判为只读）；要求精确匹配。
+  it('版本探针不接受额外参数', () => {
+    for (const cmd of [
+      'node -v',
+      'node --version',
+      'python3 -V',
+      'eslint --version',
+      'prettier --version',
+    ]) {
+      expect(isReadOnlyCommand(cmd), cmd).toBe(true);
+    }
+    for (const cmd of [
+      `node -v --eval "require('fs').writeFileSync('/tmp/pwn1','x')"`,
+      'python3 -V -c "open(\'/tmp/pwn2\',\'w\')"',
+      'eslint --version --fix a.ts',
+      'prettier --version --write a.ts',
+    ]) {
+      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+    }
+  });
 });

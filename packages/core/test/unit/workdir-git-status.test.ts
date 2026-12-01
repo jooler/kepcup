@@ -17,7 +17,7 @@ describe('formatGitStatusLine', () => {
       collectedAt,
     });
     expect(line).toContain('快照');
-    expect(line).toContain('采集于 2026-12-01T05:52:19.000Z');
+    expect(line).toContain('采集于 2026-12-01T05:52:19.000Z（UTC）');
     expect(line).toContain('以 git status --porcelain 实测为准');
     expect(line).toContain('分支 v0.6.9');
     expect(line).toContain('83 个文件有未提交改动');

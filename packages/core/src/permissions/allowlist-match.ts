@@ -194,6 +194,17 @@ function entryMatches(words: string[], entryWords: string[]): boolean {
 }
 
 /**
+ * Entries that spell a COMPLETE command rather than a program prefix: the
+ * version probes (`node -v`, `python3 --version`, ...). Extra words change what
+ * the binary actually does (`node -v --eval '...'`, `eslint --version --fix x`),
+ * so those entries only match exactly (security review S1).
+ */
+function isCompleteEntry(entry: readonly string[]): boolean {
+  const last = entry[entry.length - 1] ?? '';
+  return entry.length > 1 && (last === '--version' || last === '-v' || last === '-V');
+}
+
+/**
  * `git branch` lists, creates, deletes, renames, copies and re-points branches
  * under one name; the built-in entry may only list. Accepted (review P1):
  * no positional argument (a name creates a branch) unless `--list` / `-l` makes
@@ -281,6 +292,10 @@ function checkPosixSegment(
   const words = [segment.name, ...segment.args];
   const entry = entries.find((candidate) => entryMatches(words, candidate));
   if (entry === undefined) return `命令不在白名单中：${segment.name}`;
+  // A version probe takes no further arguments: `node -v --eval '...'` is not `node -v`.
+  if (isCompleteEntry(entry) && words.length !== entry.length) {
+    return `参数 ${words[entry.length] ?? ''} 附加在版本探针后，不豁免`;
+  }
   matched.push(entry.join(' '));
 
   const command = entry[0] ?? segment.name;
@@ -341,6 +356,9 @@ function checkWindows(
     entryMatches(words.map((w) => w.toLowerCase()), candidate.map((w) => w.toLowerCase())),
   );
   if (entry === undefined) return `命令不在白名单中：${words[0] ?? ''}`;
+  if (isCompleteEntry(entry) && words.length !== entry.length) {
+    return `参数 ${words[entry.length] ?? ''} 附加在版本探针后，不豁免`;
+  }
   matched.push(entry.join(' '));
   const program = (entry[0] ?? '').toLowerCase();
   const dangerous = DANGEROUS_OPTIONS[program] ?? [];
