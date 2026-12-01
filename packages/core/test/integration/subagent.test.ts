@@ -290,12 +290,18 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
       { label: 'sub request held' },
     );
     finalStep.release();
-    // 父任务结束（未取回）→ 分支被中止，且在任务终态前已 settle。
+    // 父任务结束（未取回）→ 分支被中止。结算与收尾已解耦：任务终态先落地，
+    // 中止随收尾完成（≤ SUBAGENT_CLOSE_GRACE_MS，写租约仍只在分支死后释放）。
     const task = await waitStatus(stack, taskId, 'completed');
-    const sub = runOf(stack, subRun!.id)!;
+    const sub = await waitFor(
+      () => {
+        const run = runOf(stack, subRun!.id);
+        return run !== null && run.status === 'cancelled' && run.endedAt !== null ? run : null;
+      },
+      { label: '分支随收尾中止', timeoutMs: 20_000 },
+    );
     expect(sub.status).toBe('cancelled');
-    expect(sub.endedAt).not.toBeNull();
-    expect(sub.endedAt! <= task.endedAt!).toBe(true);
+    expect(task.endedAt).not.toBeNull();
 
     // 放行挂起的请求：分支不再推进、不压缩、不注入。
     const subRequests = () => llm.requestsFor('mock-main').filter(isSubRequest('SUB-EARLY')).length;

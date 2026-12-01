@@ -4615,23 +4615,39 @@ export class Orchestrator {
       (this.#voiceModeConversations.has(batch.conversationId) ||
         batchHasVoiceMessage(batch.messages));
     const { runs, messages } = this.#deps;
+    /**
+     * Settlement phase 1 (see TaskHost.settleVisible): terminal entry, run row,
+     * `task.updated` and the wake delivery land right away. Returns the tail
+     * (interim purge / queue pump) to run after the teardown, or null
+     * when there is none (turns, or the task was terminal already).
+     */
+    const settleVisible = (
+      status: Run['status'],
+      error: string | null,
+      setup?: SetupRequirement,
+      resultText?: string,
+    ): (() => void) | null => {
+      if (exec.kind === 'task') {
+        // A host-stopped task is terminal already: this is a no-op then.
+        const { tail } = this.#taskHost.settleVisible(runId, {
+          status: status as TaskOutcome['status'],
+          error,
+          ...(setup !== undefined ? { setup } : {}),
+          ...(resultText !== undefined ? { resultText } : {}),
+        });
+        return tail ? () => this.#taskHost.settleTail(runId) : null;
+      }
+      this.#settleRun(runId, status, error, setup);
+      return null;
+    };
+    /** Both phases at once — the early paths, before the engine ran. */
     const settle = (
       status: Run['status'],
       error: string | null,
       setup?: SetupRequirement,
       resultText?: string,
     ): void => {
-      if (exec.kind === 'task') {
-        // A host-stopped task is terminal already: this is a no-op then.
-        this.#taskHost.settle(runId, {
-          status: status as TaskOutcome['status'],
-          error,
-          ...(setup !== undefined ? { setup } : {}),
-          ...(resultText !== undefined ? { resultText } : {}),
-        });
-        return;
-      }
-      this.#settleRun(runId, status, error, setup);
+      settleVisible(status, error, setup, resultText)?.();
     };
     // 本 run 命中的设置前置需求（inline setup，docs/design/18-inline-setup.md）：
     // media facade 在能力缺失时记下 requirement，工具结果以 SETUP_REQUIRED
@@ -4641,6 +4657,13 @@ export class Orchestrator {
     let agentPromptSent = false;
     /** The engine run once started: a crash after this point must stop it (审查 L8). */
     let startedHandle: RunHandle | null = null;
+    /**
+     * Subagent teardown (bounded by SUBAGENT_CLOSE_GRACE_MS). Started with the
+     * engine's own teardown but awaited only after the visible settlement: it
+     * must never delay the terminal state / wake (the crash + finally paths
+     * await the same promise).
+     */
+    let closingSubagents: Promise<void> | null = null;
     /**
      * A turn handled its trigger (审查 M2): its engine run started, the §8.4
      * downgrade routed it, or it failed on a missing setup whose completion
@@ -6098,7 +6121,9 @@ export class Orchestrator {
         else this.#activeRuns.delete(runId);
         // D75 §1.2: sub runs die with their parent — before the lease closes
         // and the run settles (a write task's sub run writes only under it).
-        await this.#closeSubagents(runId);
+        // Not awaited here: up to 10s must not sit in front of the settlement;
+        // the await point is the teardown below (and the crash paths).
+        closingSubagents = this.#closeSubagents(runId);
       }
       // P5: the reuse window counts from the end of the session's last run;
       // the session has seen everything up to the run's cutoff.
@@ -6174,29 +6199,8 @@ export class Orchestrator {
         });
       }
 
-      // Close the lease window before settling: the after-snapshot writes the
-      // changes summary card, which must land after the bot's final message.
-      try {
-        await this.#releaseRunWindow(runId);
-      } catch (error) {
-        this.#deps.logger.warn(
-          { runId, error: error instanceof Error ? error.message : String(error) },
-          'lease release failed',
-        );
-      }
-      // A task still needs its per-run file list when settle() writes the
-      // terminal entry; onSettled releases it right after.
-      if (!isTask) this.#fsState.release(runId);
-
       // 缺设置中断（setupHit 非空且 run 非正常完成）：统一改判 failed 并携带
       // 结构化 setup，界面上是可引导的设置卡片而非普通失败。
-      if (setupHit.requirement !== null && outcome.status !== 'completed') {
-        this.#commitStepUp(batch.conversationId, setupHit.requirement);
-        settle('failed', setupRequirementErrorText(setupHit.requirement), setupHit.requirement);
-        this.#maybeEnqueueSummary(batch.conversationId);
-        return;
-      }
-
       // D72 P4：外部 Agent 因未登录 / 未安装 / 版本不兼容 / 桥未启动失败 →
       // 结构化 setup（对话内 Agent 设置卡），不走普通失败横幅。只在 run 还
       // 没做任何事（无模型 / 工具步骤、无已发消息）时挂 setup：设置卡完成后
@@ -6205,19 +6209,90 @@ export class Orchestrator {
         agentId.length > 0 && outcome.status === 'failed' && !this.#runProducedWork(runId)
           ? this.#agentFailureSetup(agentId, outcome.error?.code, outcome.error?.message)
           : null;
-      if (agentSetup !== null) {
-        settle('failed', outcome.error?.message ?? null, agentSetup);
+
+      // 结算拆两段：可见部分（终态条目 / run 终态 / task.updated / 唤醒）立刻落地，
+      // 子代理收尾（≤ SUBAGENT_CLOSE_GRACE_MS）与影子快照（libgit2 index.addAll，
+      // O(文件数)，同 workdir 串行）只挡尾段。此前两者都排在结算之前，于是
+      // 「最后一条消息返回」到「任务显示已完成 / 宿主 Bot 继续」之间被一段没上限的
+      // 记账挡住（D140-1 之后 releaseRunWindow 被插到了结算前）。
+      let settleStatus: Run['status'] = outcome.status;
+      let settleError: string | null = outcome.error?.message ?? null;
+      let settleSetup: SetupRequirement | undefined;
+      // skip_reply → an empty result (no wake, §3.3).
+      let settleResult: string | undefined =
+        outcome.status === 'completed' && !outcome.skipReply ? outcome.finalText.trim() : undefined;
+      let failedSetup = false;
+      if (setupHit.requirement !== null && outcome.status !== 'completed') {
+        this.#commitStepUp(batch.conversationId, setupHit.requirement);
+        settleStatus = 'failed';
+        settleError = setupRequirementErrorText(setupHit.requirement);
+        settleSetup = setupHit.requirement;
+        settleResult = undefined;
+        failedSetup = true;
+      } else if (agentSetup !== null) {
+        settleStatus = 'failed';
+        settleSetup = agentSetup;
+        settleResult = undefined;
+        failedSetup = true;
+      }
+
+      if (isTask) {
+        const settleStartedAt = this.#deps.clock.now();
+        const settleTail = settleVisible(settleStatus, settleError, settleSetup, settleResult);
+        const settleMs = this.#deps.clock.now() - settleStartedAt;
+        // 收尾：子代理必须先死（写任务的子 run 只在父租约下写），影子快照在租约
+        // 释放前拍完（下一个写者不能看到半截 diff）。两者都不影响已落地的终态。
+        const teardownStartedAt = this.#deps.clock.now();
+        try {
+          if (closingSubagents !== null) await closingSubagents;
+        } catch (error) {
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'subagent close failed (settlement stands)',
+          );
+        }
+        const subagentsMs = this.#deps.clock.now() - teardownStartedAt;
+        try {
+          await this.#releaseRunWindow(runId);
+        } catch (error) {
+          // 影子快照是记账：失败不能回滚终态，也不能挡队列（尾段仍 pump）。
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'lease release failed (settlement stands)',
+          );
+        }
+        const releaseMs = this.#deps.clock.now() - teardownStartedAt - subagentsMs;
+        this.#deps.logger.info(
+          { runId, settleMs, subagentsMs, releaseMs },
+          'task settle / teardown cost',
+        );
+        // 尾段（临时气泡清理 / 队列 pump）：租约已释放，可以放行下一个。
+        try {
+          settleTail?.();
+        } catch (error) {
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'settle tail failed (settlement stands)',
+          );
+        }
+      } else {
+        // 对话轮：保持原次序——先释放租约窗口（改动摘要卡落在回复之后），再结算。
+        try {
+          await this.#releaseRunWindow(runId);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'lease release failed',
+          );
+        }
+        this.#fsState.release(runId);
+        settle(settleStatus, settleError, settleSetup, settleResult);
+      }
+
+      if (failedSetup) {
         this.#maybeEnqueueSummary(batch.conversationId);
         return;
       }
-
-      settle(
-        outcome.status,
-        outcome.error?.message ?? null,
-        undefined,
-        // skip_reply → an empty result (no wake, §3.3).
-        outcome.status === 'completed' && !outcome.skipReply ? outcome.finalText.trim() : '',
-      );
       // P07: a completed response registers its reflection job (dedupe
       // run:{runId}); D75 §7.2: so does a completed task. Background work —
       // failures never touch this run.
@@ -6263,13 +6338,13 @@ export class Orchestrator {
         // The settlement below matters more than a failing abort.
       }
       // No-op when the run got past handle.done (closed there).
-      await this.#closeSubagents(runId).catch(() => {});
+      await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       await this.#deps.workdirs.releaseRun(runId).catch(() => {});
       this.#fsState.release(runId);
       settle('failed', error instanceof Error ? error.message : String(error));
     } finally {
       // Early returns before the engine started (no-op once closed).
-      await this.#closeSubagents(runId).catch(() => {});
+      await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       if (exec.kind === 'task') {
         // Idempotent; covers the early returns. Then the slot / write target frees.
         await this.#deps.workdirs.releaseRun(runId).catch(() => {});
