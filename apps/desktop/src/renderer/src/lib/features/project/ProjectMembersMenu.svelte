@@ -97,7 +97,7 @@
 
   {#if open}
     <div
-      class="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border bg-background p-2 shadow-lg"
+      class="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border bg-background p-2 shadow-lg dark:bg-popover"
       data-testid="project-members-menu"
     >
       <p class="px-1 py-1 text-xs text-muted-foreground">

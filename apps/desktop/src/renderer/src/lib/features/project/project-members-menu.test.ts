@@ -47,6 +47,17 @@ describe('顶栏成员头像堆叠', () => {
     expect(badge).toContain('ring-2 ring-background');
   });
 
+  test('弹层暗色下用 bg-popover 提亮一级，亮色维持 bg-background', () => {
+    const popover = before('data-testid="project-members-menu"', 300);
+    const classAttr = popover.slice(popover.lastIndexOf('class="') + 'class="'.length);
+    const tokens = classAttr.slice(0, classAttr.indexOf('"')).split(/\s+/);
+    expect(tokens).toContain('dark:bg-popover');
+    // 亮色保持原样：底座仍是 bg-background（0.975），dark: 只覆盖暗色。
+    expect(tokens).toContain('bg-background');
+    // 别处用 bg-popover 不带 dark: 的写法会让亮色也变白，这里不允许。
+    expect(tokens).not.toContain('bg-popover');
+  });
+
   test('弹层名册与「管理成员…」行仍是 size-7（顶栏改动不外溢）', () => {
     const menu = between('data-testid="project-members-menu"');
     expect(menu).toContain('class="size-7 shrink-0"');
