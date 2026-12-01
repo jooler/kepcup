@@ -232,6 +232,7 @@ export function serverForBot(
   server: McpServer,
   selectedIds: readonly string[],
   extraPluginIds: ReadonlySet<string>,
+  projectInstanceIds?: ReadonlySet<string>,
 ): boolean {
   if (!server.enabled) return false;
   const selected = new Set(selectedIds);
@@ -239,7 +240,11 @@ export function serverForBot(
     return extraPluginIds.has(server.source.pluginId);
   }
   if (server.source?.kind === 'instance') {
-    return extraPluginIds.has(server.source.pluginId) && selected.has(server.id);
+    // 插件实例行：Bot 自己的勾选 ∪ 项目级授权的实例（projectInstanceIds，仅项目会话传入）。
+    return (
+      extraPluginIds.has(server.source.pluginId) &&
+      (selected.has(server.id) || projectInstanceIds?.has(server.source.instanceId) === true)
+    );
   }
   return selected.has(server.id);
 }
@@ -252,8 +257,11 @@ export function serversForBot(
   servers: McpServer[],
   selectedIds: string[],
   extraPluginIds: ReadonlySet<string>,
+  projectInstanceIds?: ReadonlySet<string>,
 ): McpServer[] {
-  return servers.filter((server) => serverForBot(server, selectedIds, extraPluginIds));
+  return servers.filter((server) =>
+    serverForBot(server, selectedIds, extraPluginIds, projectInstanceIds),
+  );
 }
 
 /**
@@ -414,8 +422,17 @@ export class McpService {
    * settings server 按「enabled ∧ 属主插件 ∈ 启用集」判定（不要求逐个勾选，
    * `mcp_server_ids` 里插件 server 的历史勾选读时忽略）。
    */
-  serversForBot(selectedIds: string[], extraPluginIds: ReadonlySet<string>): McpServer[] {
-    const custom = serversForBot(this.listSettingsServers(), selectedIds, extraPluginIds);
+  serversForBot(
+    selectedIds: string[],
+    extraPluginIds: ReadonlySet<string>,
+    projectInstanceIds?: ReadonlySet<string>,
+  ): McpServer[] {
+    const custom = serversForBot(
+      this.listSettingsServers(),
+      selectedIds,
+      extraPluginIds,
+      projectInstanceIds,
+    );
     if (this.#connectionSource === null) return custom;
     const taken = new Set(custom.map((server) => server.id));
     const settingsIds = new Set(this.listSettingsServers().map((server) => server.id));

@@ -177,6 +177,11 @@ export interface ResponseToolDeps {
    */
   extraPluginIds?: ReadonlySet<string> | undefined;
   /**
+   * P2 扩展：项目级授权邮箱账号（仅项目会话由 orchestrator 传入）。与 Bot 自己的绑定
+   * 取并集——项目会话里这些账号对成员 Bot 可见 / 可用；缺省 = 只看Bot自己的绑定。
+   */
+  mailProjectAccountIds?: ReadonlySet<string> | undefined;
+  /**
    * 对话内添加邮箱卡（design 18）：present 时注册 mail_request_setup（有无绑定都一样，D91）；
    * orchestrator 写入 setupHit。缺省则不注册该工具（单测可省略）。
    */
@@ -1298,8 +1303,16 @@ export function buildResponseTools(input: {
           // 没有启用集的单测夹具按空集——无 pluginId 的系统账号恒放行，行为不变。
           bound:
             deps.mailBound ??
-            mailBoundFor(deps.mail, identity.botId, deps.extraPluginIds ?? new Set<string>()),
+            mailBoundFor(
+              deps.mail,
+              identity.botId,
+              deps.extraPluginIds ?? new Set<string>(),
+              deps.mailProjectAccountIds,
+            ),
           extraPluginIds: deps.extraPluginIds ?? new Set<string>(),
+          ...(deps.mailProjectAccountIds !== undefined
+            ? { projectAccountIds: deps.mailProjectAccountIds }
+            : {}),
           ...(deps.mailSetup !== undefined ? { setup: deps.mailSetup } : {}),
         })
       : [];

@@ -185,6 +185,11 @@ import type { AppToolFacade, LocalConnectorToolFacade } from '../tools/app-tools
 import type { PluginToolFacade } from '../tools/plugin-tools.js';
 import type { PluginSearchHit, PluginToolContext } from '../plugins/install-requests.js';
 import { effectivePluginIds } from '../plugins/effective.js';
+import {
+  EMPTY_PROJECT_CONNECTIONS,
+  projectConnectionsFor,
+  type ProjectConnectionSets,
+} from '../plugins/project-connections.js';
 import { allowedOnReadOnlySurface } from '../mcp/policy.js';
 import { availableAppsPromptBody } from '../apps/prompt.js';
 import { LOCAL_CONNECTOR_GUIDE } from '../apps/local-connector-guide.js';
@@ -1078,6 +1083,7 @@ export class Orchestrator {
         return this.#capabilityCatalog(
           bot,
           this.#effectivePlugins(bot, conversationId ?? null),
+          this.#projectConnections(conversationId ?? null),
         ).entries.map((entry) => ({
           id: entry.id,
           ready: entry.status === 'ready',
@@ -3082,16 +3088,36 @@ export class Orchestrator {
   }
 
   /**
+   * D105 P2 扩展：本次 run 的项目级连接授权（`project_plugin_connections`，一次读取、
+   * 不进缓存）。非项目会话 = 空集；空集同样是语义（只看成员 Bot 自己的绑定）。
+   */
+  #projectConnections(conversationId: string | null): ProjectConnectionSets {
+    if (conversationId === null) return EMPTY_PROJECT_CONNECTIONS;
+    const conversation = this.#deps.conversations.get(conversationId);
+    if (conversation === null || conversation.type !== 'project') {
+      return EMPTY_PROJECT_CONNECTIONS;
+    }
+    return projectConnectionsFor(this.#deps.projects, conversation.id);
+  }
+
+  /**
    * D91: the bot's capability catalog (pure read of its profile selections; nothing connects).
    * P2: `extraPluginIds`（有效启用集，必传——P4 收口统一）过滤插件贡献的连接 / MCP server。
+   * P2 扩展：`projectConnections`（仅项目会话）把项目级授权的连接 / MCP 实例并入。
    */
-  #capabilityCatalog(bot: Bot, extraPluginIds: ReadonlySet<string>): CapabilityCatalog {
+  #capabilityCatalog(
+    bot: Bot,
+    extraPluginIds: ReadonlySet<string>,
+    projectConnections: ProjectConnectionSets = EMPTY_PROJECT_CONNECTIONS,
+  ): CapabilityCatalog {
     return buildCapabilityCatalog({
       connectedApps: this.#deps.connectedApps ?? null,
       mcp: this.#deps.mcp ?? null,
       appConnectionIds: bot.profile.runtime.app_connection_ids,
       mcpServerIds: bot.profile.runtime.mcp_server_ids,
       extraPluginIds,
+      projectConnectionIds: [...projectConnections.connector],
+      projectInstanceIds: projectConnections.mcp,
       logger: this.#deps.logger,
     });
   }
@@ -4858,7 +4884,9 @@ export class Orchestrator {
       // 的、连不上的声明能力，以及未声明的 ready 能力，都走任务面两件套）。
       // P2 注入模型：本次 run 的有效启用集（项目会话一次读 project_plugins 叠加），五处装配同源。
       const extraPluginIds = this.#effectivePlugins(bot, batch.conversationId);
-      const catalog = this.#capabilityCatalog(bot, extraPluginIds);
+      // P2 扩展：本次 run 的项目级连接授权（非项目会话 = 空集），与启用集同一处读一次。
+      const projectConnections = this.#projectConnections(batch.conversationId);
+      const catalog = this.#capabilityCatalog(bot, extraPluginIds, projectConnections);
       // 外部智能体只拿它选中的能力包对应的能力（apps ↔ 目录连接，mcp ↔ 自定义 MCP；design 40 §7）。
       const externalKinds =
         isTask && agentId.length > 0 ? this.#externalCapabilityKinds(bot, agentId) : null;
@@ -5020,6 +5048,7 @@ export class Orchestrator {
         availableEntries,
         identity,
         extraPluginIds,
+        projectConnections.mcp,
       );
       const memoryFacade = this.#deps.memory;
       // Explicit delegation (spreading a class instance drops its methods).
@@ -5111,7 +5140,7 @@ export class Orchestrator {
       // 不注册读写工具），与 <mail_accounts> 段、工具内清单同源。
       const mailBound =
         this.#deps.mail !== undefined &&
-        mailBoundFor(this.#deps.mail, identity.botId, extraPluginIds);
+        mailBoundFor(this.#deps.mail, identity.botId, extraPluginIds, projectConnections.mail);
       // D93 P3: only built-in tasks spill oversized tool output; external
       // agents keep their own native harness and turn contexts stay bounded.
       const toolOutputSpill =
@@ -5170,7 +5199,13 @@ export class Orchestrator {
           ? {
               mail: this.#deps.mail,
               mailBound,
-              mailSetup: this.#mailSetupFacade(setupHit, identity, extraPluginIds),
+              mailProjectAccountIds: projectConnections.mail,
+              mailSetup: this.#mailSetupFacade(
+                setupHit,
+                identity,
+                extraPluginIds,
+                projectConnections.mail,
+              ),
             }
           : {}),
         // P2 注入模型：本次 run 的有效启用集，邮件工具内清单与注册门控同源。
@@ -5388,7 +5423,8 @@ export class Orchestrator {
       // W7 <watches>: this bot's live web-page watches here.
       const watchesSection =
         this.#deps.watch?.contextSection(batch.botId, batch.conversationId) ?? '';
-      const mailSection = this.#deps.mail?.contextSection(batch.botId, extraPluginIds) ?? '';
+      const mailSection =
+        this.#deps.mail?.contextSection(batch.botId, extraPluginIds, projectConnections.mail) ?? '';
       // D90 <workbench>: the butler's turn only (counts + the items that need attention).
       const workbenchSection =
         !isTask && bot.systemRole === 'butler'
@@ -6802,6 +6838,7 @@ export class Orchestrator {
     availableEntries: readonly ConnectorCatalogEntry[],
     identity: RunIdentity,
     extraPluginIds: ReadonlySet<string>,
+    projectInstanceIds: ReadonlySet<string> = EMPTY_PROJECT_CONNECTIONS.mcp,
   ): AppToolFacade | undefined {
     const mcp = this.#deps.mcp;
     const connectedApps = this.#deps.connectedApps ?? null;
@@ -6809,7 +6846,7 @@ export class Orchestrator {
       mcp == null
         ? []
         : mcp
-            .serversForBot(selectedServerIds, extraPluginIds)
+            .serversForBot(selectedServerIds, extraPluginIds, projectInstanceIds)
             .filter((server) => server.auth === 'oauth');
     const localConnectors = this.#localConnectorFacade(setupHit, identity);
     if (
@@ -7028,6 +7065,7 @@ export class Orchestrator {
     setupHit: { requirement: SetupRequirement | null },
     identity: RunIdentity,
     extraPluginIds: ReadonlySet<string>,
+    projectAccountIds: ReadonlySet<string> = EMPTY_PROJECT_CONNECTIONS.mail,
   ): MailSetupFacade {
     return {
       requestSetup: (input) => {
@@ -7037,7 +7075,7 @@ export class Orchestrator {
           identity.botId === null
             ? []
             : visibleMailAccounts(
-                this.#deps.mail?.accountsForBot(identity.botId) ?? [],
+                this.#deps.mail?.accountsForBot(identity.botId, projectAccountIds) ?? [],
                 extraPluginIds,
               );
         const decided = decideMailSetupRequest({

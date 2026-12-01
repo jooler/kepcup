@@ -1270,6 +1270,19 @@ export const enUS = {
   'projectSettings.plugins.hint':
     "Available to every member bot in this project's conversations and tasks; member bots' own settings stay unchanged.",
   'projectSettings.plugins.empty': 'No plugins installed yet — take a look at the plugin store.',
+  'projectSettings.plugins.detail': 'Connections & config',
+  'projectSettings.plugins.enableFirst': 'Enable the plugin first, then pick the connections to authorize for this project.',
+  'projectSettings.plugins.configHeading': 'Plugin config',
+  'projectSettings.plugins.configGlobalHint': 'Plugin config is global and applies to every conversation.',
+  'projectSettings.plugins.connections': 'Connections authorized for this project',
+  'projectSettings.plugins.connectionsHint':
+    'Selected connections are available to every member bot in this project\'s conversations and tasks without changing their own bindings; none selected = only the member bots\' own bindings.',
+  'projectSettings.plugins.kindMail': 'Mailboxes',
+  'projectSettings.plugins.kindConnector': 'Connected apps',
+  'projectSettings.plugins.kindIm': 'IM accounts',
+  'projectSettings.plugins.kindMcp': 'Tool services',
+  'projectSettings.plugins.noConnections': 'This plugin has no connections to authorize yet.',
+  'projectSettings.plugins.openExtension': 'Open extension center',
   'projectSettings.name': 'Project name',
   'projectSettings.goal': 'Project goal',
   'projectSettings.goalHint':

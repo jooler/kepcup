@@ -1430,6 +1430,21 @@ export type ConversationType = z.infer<typeof conversationTypeSchema>;
  */
 export const PROJECT_MEMBER_PREVIEW_MAX = 9;
 
+/**
+ * 项目组插件连接授权（D105 P2 扩展，project_plugin_connections 表）：多连接插件
+ * （邮箱 / 连接器账号 / IM 账号 / MCP 实例）在项目组的精确授权单位；`kind` 决定
+ * `refId` 指哪一类连接，选中项只在项目会话与项目任务内生效。
+ */
+export const projectPluginConnectionKindSchema = z.enum(['mail', 'connector', 'im', 'mcp']);
+export type ProjectPluginConnectionKind = z.infer<typeof projectPluginConnectionKindSchema>;
+
+export const projectPluginConnectionSchema = z.object({
+  pluginId: z.string(),
+  kind: projectPluginConnectionKindSchema,
+  refId: z.string(),
+});
+export type ProjectPluginConnection = z.infer<typeof projectPluginConnectionSchema>;
+
 export const conversationSchema = z.object({
   id: z.string(),
   type: conversationTypeSchema,
@@ -1481,6 +1496,12 @@ export const conversationSchema = z.object({
    * 非项目会话缺省。
    */
   plugins: z.array(z.string()).optional(),
+  /**
+   * 项目详情输出——该项目会话内的**精确连接授权**（project_plugin_connections 表）：
+   * 选中项在项目会话与项目任务里对全体成员 Bot 可用，不写成员 Bot 自己的绑定；
+   * 非项目会话缺省。
+   */
+  pluginConnections: z.array(projectPluginConnectionSchema).optional(),
   /**
    * 项目成员的头像预览（侧栏与顶部药丸堆叠用）。单聊缺省；
    * 只在列表/详情视图上补，不入库；至多 {@link PROJECT_MEMBER_PREVIEW_MAX} 个。

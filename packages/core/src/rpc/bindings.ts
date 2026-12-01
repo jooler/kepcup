@@ -638,6 +638,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             memberPreviews: domain.projects.memberPreviews(conversation.id),
             // P2 注入模型：项目详情输出叠加授权的插件（project_plugins 表）。
             plugins: domain.projects.pluginsOf(conversation.id),
+            // P2 扩展：项目级精确连接授权（project_plugin_connections 表）。
+            pluginConnections: domain.projects.pluginConnectionsOf(conversation.id),
           }
         : {}),
       ...(conversation.type === 'dm'
@@ -1498,6 +1500,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       domain.projects.setPlugins(input.conversationId, input.pluginIds);
       return { ok: true as const };
     }),
+    /** P2 扩展：整体替换项目组对某插件某 kind 的授权连接集（事件由领域层广播）。 */
+    'projects.plugins.setConnections': method(
+      projectsPluginsSetConnectionsInputSchema,
+      okOutputSchema,
+      async (input) => {
+        domain.projects.setPluginConnections(
+          input.conversationId,
+          input.pluginId,
+          input.kind,
+          input.refIds,
+        );
+        return { ok: true as const };
+      },
+    ),
     'episodes.get': method(episodesGetInputSchema, episodesGetOutputSchema, async (input) => {
       const episode = orchestrator.episodes.get(input.id);
       if (episode === null) throw new AppError('NOT_FOUND', `协作回合 ${input.id} 不存在`);

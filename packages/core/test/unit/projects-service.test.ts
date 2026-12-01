@@ -34,6 +34,8 @@ interface Rig {
   workdirLabels: Map<string, string>;
   pluginsChanged: string[][];
   installedPlugins: Set<string>;
+  /** 连接属主表：`${kind}:${refId}` → pluginId（fake ProjectConnectionDirectory）。 */
+  connectionOwners: Map<string, string>;
 }
 
 let rig: Rig;
@@ -52,6 +54,7 @@ beforeEach(() => {
   const workdirLabels = new Map<string, string>();
   const pluginsChanged: string[][] = [];
   const installedPlugins = new Set<string>();
+  const connectionOwners = new Map<string, string>();
   const projects = new ProjectsService({
     db,
     clock,
@@ -66,6 +69,9 @@ beforeEach(() => {
     emitPluginsChanged: (pluginIds) => pluginsChanged.push([...pluginIds]),
   });
   projects.attachPluginDirectory({ installed: (id) => installedPlugins.has(id) });
+  projects.attachConnectionDirectory({
+    ownerOf: (kind, refId) => connectionOwners.get(`${kind}:${refId}`) ?? null,
+  });
   rig = {
     db,
     projects,
@@ -77,6 +83,7 @@ beforeEach(() => {
     workdirLabels,
     pluginsChanged,
     installedPlugins,
+    connectionOwners,
   };
 });
 
@@ -403,5 +410,80 @@ describe('ProjectsService project_plugins (P2 注入模型)', () => {
       memberBotIds: [a.id, b.id],
     });
     expect(rig.projects.pluginsOf(project.id)).toEqual([]);
+  });
+});
+
+describe('项目级连接授权（project_plugin_connections）', () => {
+  function project() {
+    const a = makeBot('甲');
+    const b = makeBot('乙');
+    return rig.projects.create({
+      title: '连接项目',
+      leadBotId: a.id,
+      memberBotIds: [a.id, b.id],
+    });
+  }
+
+  it('setPluginConnections 校验项目会话 / 已安装插件 / refId 属主，整体替换去重排序', () => {
+    const p = project();
+    const other = makeBot('丙');
+    const direct = rig.conversations.openDirect(other.id).conversation;
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.installedPlugins.add('io.github.tester/other');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_b', 'io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_other', 'io.github.tester/other');
+
+    expect(() => rig.projects.setPluginConnections(direct.id, 'io.github.tester/mail', 'mail', [])).toThrowError(/不是项目组/);
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/missing', 'mail', []),
+    ).toThrowError(/未安装/);
+    // 跨插件 refId 整批拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_other']),
+    ).toThrowError(/不属于/);
+    // 未知连接拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_unknown']),
+    ).toThrowError(/不属于/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    const written = rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', [
+      'mal_b',
+      'mal_a',
+      'mal_b',
+    ]);
+    expect(written).toEqual(['mal_a', 'mal_b']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_a' },
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_b' },
+    ]);
+    expect(rig.published).toContain(p.id);
+    expect(rig.pluginsChanged.at(-1)).toEqual(['io.github.tester/mail']);
+
+    // 整体替换（同 kind）：只留一个。
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_a' },
+    ]);
+  });
+
+  it('插件从项目停用 / 卸载时清掉它的连接授权', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toHaveLength(1);
+
+    // 从项目停用（setPlugins 移除）→ 连接授权同事务清掉，重新启用不会静默恢复。
+    rig.projects.setPlugins(p.id, []);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    // 插件卸载（removePluginFromAll）→ 连接授权清掉。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    rig.projects.removePluginFromAll('io.github.tester/mail');
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
   });
 });

@@ -1402,6 +1402,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
                   memberPreviews: projects.memberPreviews(conversationId),
                   // P2 注入模型：项目插件授权变更也走这条推送（设置分区回显）。
                   plugins: projects.pluginsOf(conversationId),
+                  // P2 扩展：项目级连接授权（设置分区回显）。
+                  pluginConnections: projects.pluginConnectionsOf(conversationId),
                 }
               : conversation,
         });
@@ -3380,6 +3382,28 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     im.start();
     const imForwarder = new ImForwarder({ im, conversations, logger });
+    // 项目组插件连接授权的属主校验（D105 P2 扩展）：把各类连接 refId 解析回插件 id。
+    // 写入 RPC（projects.plugins.setConnections）用它拒绝跨插件 / 不存在的 refId。
+    projects.attachConnectionDirectory({
+      ownerOf: (kind, refId) => {
+        if (kind === 'mail') {
+          try {
+            return mail.get(refId).pluginId ?? null;
+          } catch {
+            return null;
+          }
+        }
+        if (kind === 'im') {
+          return im.listAccounts().find((account) => account.id === refId)?.pluginId ?? null;
+        }
+        if (kind === 'mcp') {
+          const owner = pluginInstances.ownerOf(refId);
+          return owner !== null && owner.kind === 'mcp' ? owner.pluginId : null;
+        }
+        const view = connectedApps.view(refId);
+        return view === null ? null : connectedApps.pluginOwnerOfEntry(view.slug);
+      },
+    });
     events.on('message.created', (payload) => {
       imForwarder.handleMessage(payload.message);
     });

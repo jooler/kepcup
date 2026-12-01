@@ -85,8 +85,12 @@ export function mailBoundFor(
   mail: Pick<MailService, 'accountsForBot'>,
   botId: string | null,
   extraPluginIds: ReadonlySet<string>,
+  projectAccountIds?: ReadonlySet<string>,
 ): boolean {
-  return botId !== null && visibleMailAccounts(mail.accountsForBot(botId), extraPluginIds).length > 0;
+  return (
+    botId !== null &&
+    visibleMailAccounts(mail.accountsForBot(botId, projectAccountIds), extraPluginIds).length > 0
+  );
 }
 
 /** 对话内「添加邮箱」卡的门面（orchestrator 写入本 run 的 setupHit）。 */
@@ -111,6 +115,11 @@ export function buildMailTools(input: {
    * 属主插件 ∉ 启用集的实例账号在 `mail_accounts` 清单里同样不出现。
    */
   extraPluginIds: ReadonlySet<string>;
+  /**
+   * D105 P2 扩展：项目级授权邮箱账号（仅项目会话由 orchestrator 传入）。与 Bot 自己的
+   * 绑定取并集——项目会话里这些账号对成员 Bot 可见 / 可用，不写 Bot 自己的绑定。
+   */
+  projectAccountIds?: ReadonlySet<string> | undefined;
   /** 注册 mail_request_setup 用（有无绑定都注册；正常运行时总是提供，缺省则不注册它）。 */
   setup?: MailSetupFacade | undefined;
 }): ToolDefinition[] {
@@ -151,7 +160,10 @@ export function buildMailTools(input: {
     parameters: Type.Object({}),
     execute: async () => {
       if (botId === null) return noContext();
-      const rows = visibleMailAccounts(mail.accountsForBot(botId), input.extraPluginIds);
+      const rows = visibleMailAccounts(
+        mail.accountsForBot(botId, input.projectAccountIds),
+        input.extraPluginIds,
+      );
       // D91：本工具只在有绑定时注册；run 中途邮箱被移交走时才会走到这里。
       if (rows.length === 0) return { ok: true, content: '当前没有交给你的邮箱（可能刚被移交走）。' };
       return {

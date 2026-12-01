@@ -248,6 +248,7 @@ import {
   skillEntrySchema,
   localSkillsListSchema,
   skillHistoryEntrySchema,
+  projectPluginConnectionKindSchema,
   pluginMarketplacePublicKeySchema,
   pluginMarketplaceUrlSchema,
   unattendedStateSchema,
@@ -1509,6 +1510,18 @@ export const projectsRemoveMemberInputSchema = z.object({
 export const projectsPluginsSetInputSchema = z.object({
   conversationId: z.string().min(1),
   pluginIds: z.array(z.string().min(1).max(200)).max(200),
+});
+
+/**
+ * 项目组插件连接授权（project_plugin_connections 表）：整体替换该插件在该 kind 下的
+ * 授权连接集。refId 须属于该插件的该 kind 连接（mail=邮箱账号 id、connector=连接 id、
+ * im=IM 账号 id、mcp=MCP 实例 id）。
+ */
+export const projectsPluginsSetConnectionsInputSchema = z.object({
+  conversationId: z.string().min(1),
+  pluginId: z.string().min(1).max(200),
+  kind: projectPluginConnectionKindSchema,
+  refIds: z.array(z.string().min(1).max(200)).max(200),
 });
 export const projectMemberSchema = z.object({ bot: botSchema, joinedAt: z.number() });
 export type ProjectMember = z.infer<typeof projectMemberSchema>;
@@ -3305,6 +3318,10 @@ export const rpcMethodSchemas = {
   },
   'projects.removeMember': { input: projectsRemoveMemberInputSchema, output: okOutput },
   'projects.plugins.set': { input: projectsPluginsSetInputSchema, output: okOutput },
+  'projects.plugins.setConnections': {
+    input: projectsPluginsSetConnectionsInputSchema,
+    output: okOutput,
+  },
   'episodes.get': { input: episodesGetInputSchema, output: episodesGetOutputSchema },
   'episodes.resume': { input: episodesResumeInputSchema, output: episodesResumeOutputSchema },
   'episodes.stop': { input: episodesStopInputSchema, output: episodesStopOutputSchema },
@@ -4184,6 +4201,7 @@ export const APP_METHODS = [
   'projects.addMembers',
   'projects.removeMember',
   'projects.plugins.set',
+  'projects.plugins.setConnections',
   'messages.list',
   'messages.edit',
   'messages.recall',
