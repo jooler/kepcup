@@ -30,6 +30,7 @@ import { buildCodingTools } from './coding-tools.js';
 import { buildMemoryTools, type MemoryToolFacade } from './memory-tools.js';
 import { buildSetupTools, type SetupToolFacade } from './setup-tools.js';
 import { buildWikiTools, type WikiToolFacade } from './wiki-tools.js';
+import { checkEnqueueFileSource } from '../wiki/file-source-check.js';
 import {
   buildOfferScheduleTool,
   buildScheduleTools,
@@ -1253,26 +1254,8 @@ export function buildResponseTools(input: {
           // 任务分支）——隔离树内的文件请传主工作目录侧可访问的路径。另外预检
           // 命中路径授权时可能把一次性授权提前消费（job 的合成身份本就匹配不了
           // once 授权，入库结果不受影响，只是使用统计提前）。
-          fileSourceCheck: (ref) => {
-            const decision = deps.gateway.checkPath(identity, ref, 'read');
-            if (decision.kind !== 'allowed') {
-              return { ok: false, message: `文件不在可访问范围内（${decision.reason}）：${ref}` };
-            }
-            try {
-              if (!statSync(decision.resolvedPath).isFile()) {
-                return {
-                  ok: false,
-                  message: `不是单个文件（目录不能直接入库）：${decision.resolvedPath}。先用 ls 列出其中的文件，再逐文件登记。`,
-                };
-              }
-            } catch {
-              return {
-                ok: false,
-                message: `文件不存在：${decision.resolvedPath}。先用 ls 核对文件所在目录与完整文件名再登记——不要凭记忆猜路径，也不要使用被截断的显示名（含 … 的不是真实文件名）。`,
-              };
-            }
-            return { ok: true };
-          },
+          fileSourceCheck: (ref) =>
+            checkEnqueueFileSource({ gateway: deps.gateway, identity, ref }),
         })
       : [];
 

@@ -25,6 +25,7 @@ import type { SkillsService } from '../skills/registry.js';
 import { runWikiIngestJob } from '../wiki/ingest.js';
 import { runWikiLintJob } from '../wiki/lint.js';
 import { runWikiRemoveSourceJob } from '../wiki/remove-source-job.js';
+import { checkEnqueueFileSource } from '../wiki/file-source-check.js';
 import type { WikiService } from '../wiki/service.js';
 import type { WikiIndexFor } from '../wiki/fts.js';
 import type { ScheduleService } from '../schedule/service.js';
@@ -268,6 +269,39 @@ export class JobsRunner {
             'wiki suggestion dropped (unknown source type)',
           );
           return;
+        }
+        // file 来源登记前预检（2026-12）：反思 loop 会对同一个目录反复提建议，
+        // 不预检就登记一个必定失败的任务——三次重试后弹一条 app.notice，
+        // 用户看到的便是「Wiki 入库失败：… (EISDIR)」。目录 / 不存在 / 越界
+        // 的 ref 在这里丢弃，不登记 job、不产生失败通知；判定口径与
+        // wiki_enqueue 工具、wiki_ingest job 共用（wiki/file-source-check.ts）。
+        if (sourceType === 'file') {
+          if (job.conversation_id === null) {
+            this.#deps.logger.info(
+              { botId: job.bot_id, ref: payload.ref },
+              'wiki suggestion dropped (file source needs a conversation)',
+            );
+            return;
+          }
+          if (this.#deps.gateway !== undefined) {
+            const verdict = checkEnqueueFileSource({
+              gateway: this.#deps.gateway,
+              identity: {
+                runId: `wiki_${this.#deps.clock.now()}`,
+                botId: job.bot_id,
+                conversationId: job.conversation_id,
+                loopType: 'wiki_maintenance',
+              },
+              ref: payload.ref ?? '',
+            });
+            if (!verdict.ok) {
+              this.#deps.logger.info(
+                { botId: job.bot_id, ref: payload.ref, reason: verdict.message },
+                'wiki suggestion dropped (unusable source)',
+              );
+              return;
+            }
+          }
         }
         const outcome = wiki.enqueueIngest({
           owner: this.#wikiSuggestionOwner(job.bot_id, job.conversation_id),

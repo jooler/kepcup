@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AppError, WIKI_SOURCE_MAX_BYTES, WIKI_TEXT_SOURCE_MAX_CHARS, wikiOwnerSchema, type WikiOwner } from '@kepcup/shared';
 
@@ -20,6 +20,7 @@ import {
   sniffSourceKind,
   type SourceKind,
 } from './source.js';
+import { readEnqueueFileSource } from './file-source-check.js';
 import { htmlToMarkdown, looksLikeHtml } from './html-to-markdown.js';
 import { inlineTextFor, runWikiMaintenance, type WikiMaintenanceDeps } from './maintenance.js';
 import {
@@ -485,14 +486,13 @@ async function resolveSource(
       conversationId: input.conversationId,
       loopType: 'wiki_maintenance' as const,
     };
-    const decision = deps.gateway.checkPath(identity, input.ref, 'read');
-    if (decision.kind !== 'allowed') {
-      throw new AppError(
-        'PATH_OUT_OF_SCOPE',
-        `文件不在可访问范围内（${decision.reason}）：${input.ref}`,
-      );
-    }
-    const bytes = readFileSync(decision.resolvedPath);
+    // 判定 + 读字节走共用口径（file-source-check.ts）：目录 / 不存在的路径
+    // 在这里就报人话，不再以 EISDIR / ENOENT 的形式落到失败通知上。
+    const { bytes } = readEnqueueFileSource({
+      gateway: deps.gateway,
+      identity,
+      ref: input.ref,
+    });
     assertSize(bytes.length, `文件 ${input.ref}`);
     const name = path.basename(input.ref);
     const sniffed = sniffSourceKind(bytes, name);
