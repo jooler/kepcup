@@ -316,6 +316,12 @@ class ShellState {
     this.rightPanelTabRequest = 'schedules';
   }
 
+  /** 展开右栏并切到「触发器」（与定时任务同层的独立入口；项目组的触发器在项目详情页分区里）。 */
+  openTriggers(): void {
+    this.rightPanelCollapsed = false;
+    this.rightPanelTabRequest = 'triggers';
+  }
+
   /** 展开右栏并切到「便签」（仅私聊）：从消息侧追加便签后把结果展示出来。 */
   openConversationNotes(): void {
     this.openBotPanel('notes');

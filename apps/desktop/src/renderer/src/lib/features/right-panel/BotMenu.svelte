@@ -20,6 +20,7 @@
     Puzzle,
     ShieldCheck,
     Trash2,
+    Zap,
   } from '@lucide/svelte';
   import type { BotProfile } from '@kepcup/shared';
   import { t } from '$lib/i18n';
@@ -65,6 +66,7 @@
     onOpenWiki,
     onOpenAccess,
     onOpenSchedules,
+    onOpenTriggers,
     onOpenWatches,
     onRemoveBot,
   }: {
@@ -84,6 +86,7 @@
     onOpenWiki: () => void;
     onOpenAccess: () => void;
     onOpenSchedules: () => void;
+    onOpenTriggers: () => void;
     onOpenWatches: () => void;
     onRemoveBot: () => void;
   } = $props();
@@ -283,6 +286,12 @@
       title={t('rightPanel.tabSchedules')}
       testid="bot-menu-row-schedules"
       onclick={onOpenSchedules}
+    />
+    <MenuRow
+      icon={Zap}
+      title={t('triggers.title')}
+      testid="bot-menu-row-triggers"
+      onclick={onOpenTriggers}
     />
     <MenuRow
       icon={Eye}

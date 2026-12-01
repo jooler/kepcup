@@ -19,7 +19,7 @@
    * 对话内的触发器卡（D146 §8，cardType `trigger`）：创建（created）、
    * 触发（fired）、状态变更（status，暂停 / 恢复 / 一次性完成）。
    * 都按触发器行实时重绘（`triggers.changed`）。「全部触发器」打开右栏的
-   * 定时任务标签（与定时任务 / 监看同一入口）。
+   * 触发器入口（与定时任务同层、排在它下方）。
    */
   let { message }: { message: Message } = $props();
 
@@ -119,7 +119,7 @@
         size="sm"
         variant="ghost"
         class="h-6 px-2 text-xs"
-        onclick={() => shell.openSchedules()}
+        onclick={() => shell.openTriggers()}
         data-testid="trigger-card-all">{t('triggers.viewAll')}</Button
       >
       {#if actions?.pause && !removed}
