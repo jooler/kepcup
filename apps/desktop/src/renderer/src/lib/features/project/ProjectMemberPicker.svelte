@@ -20,12 +20,18 @@
     onPick,
     testid,
     variant = 'inline',
+    includeSystemBots = false,
   }: {
     excludeIds: string[];
     onPick: (botId: string) => void | Promise<void>;
     /** Testid of the search input; candidates get `${testid}-option-<botId>`. */
     testid: string;
     variant?: 'inline' | 'dropdown';
+    /**
+     * 候选池是否包含系统 Bot（管家）。默认不包含（项目成员规则不变）；技能可见性等
+     * 「能力授权」场景需要把管家也列出来。
+     */
+    includeSystemBots?: boolean;
   } = $props();
 
   let query = $state('');
@@ -35,7 +41,9 @@
   const dropdown = $derived(variant === 'dropdown');
   const listOpen = $derived(!dropdown || focused);
 
-  const candidates = $derived(composeCandidates(composePool(contacts.bots), excludeIds, query));
+  const candidates = $derived(
+    composeCandidates(composePool(contacts.bots, includeSystemBots), excludeIds, query),
+  );
 
   async function pick(botId: string): Promise<void> {
     await onPick(botId);

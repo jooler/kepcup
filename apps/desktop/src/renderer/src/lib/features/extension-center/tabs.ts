@@ -1,5 +1,5 @@
 /**
- * 扩展中心（原技能市场）的分组：市场 / 已安装（插件）/ 设置。
+ * 扩展中心（原技能市场）的分组：市场 / 已安装（插件）/ 本机技能 / 设置。
  * 纯函数，便于单测；shell store、各入口（`openExtensionCenter(tab)`）与设置页共用。
  *
  * D105 P4 收敛：技能 / 连接 / MCP / 邮件由插件贡献、安装后自动确认类别
@@ -10,11 +10,11 @@
  * 「设置」页签（设置并页后新增）：原设置「插件」分区（供应链与更新设置）并入
  * 扩展中心，作为最右侧的页签；旧设置深链 `plugins` 由 shell 改开本页签。
  */
-export type ExtensionCenterTab = 'market' | 'installed' | 'settings';
+export type ExtensionCenterTab = 'market' | 'installed' | 'local' | 'settings';
 
 // prettier-ignore
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
-export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'installed', 'settings'];
+export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'installed', 'local', 'settings'];
 
 /** 「已安装」列表的内容筛选：全部 + 插件贡献的五类内容（含即时通讯）。 */
 export const EXTENSION_CENTER_KIND_FILTERS = ['skill', 'connector', 'mcp', 'mail', 'im'] as const;

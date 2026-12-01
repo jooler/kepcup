@@ -10,15 +10,18 @@ import {
 describe('extensionTabForKey', () => {
   it('lists the groups in display order', () => {
     // D105 P4：两页签收敛（本机应用协作收编为已安装页的系统卡）；
+    // 「本机技能」页签：~/.agents/skills 等的静态扫描结果；
     // 「设置」页签：原设置「插件」分区并入扩展中心。
-    expect(EXTENSION_CENTER_TABS).toEqual(['market', 'installed', 'settings']);
+    expect(EXTENSION_CENTER_TABS).toEqual(['market', 'installed', 'local', 'settings']);
   });
 
   it('cycles with the arrow keys and jumps with Home / End', () => {
     expect(extensionTabForKey('market', 'ArrowRight')).toBe('installed');
-    expect(extensionTabForKey('installed', 'ArrowRight')).toBe('settings');
+    expect(extensionTabForKey('installed', 'ArrowRight')).toBe('local');
+    expect(extensionTabForKey('local', 'ArrowRight')).toBe('settings');
     expect(extensionTabForKey('settings', 'ArrowRight')).toBe('market');
-    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('installed');
+    expect(extensionTabForKey('settings', 'ArrowLeft')).toBe('local');
+    expect(extensionTabForKey('local', 'ArrowLeft')).toBe('installed');
     expect(extensionTabForKey('installed', 'ArrowLeft')).toBe('market');
     expect(extensionTabForKey('market', 'ArrowLeft')).toBe('settings');
     expect(extensionTabForKey('settings', 'Home')).toBe('market');
@@ -94,6 +97,11 @@ describe('resolveExtensionCenterTarget', () => {
     });
     expect(resolveExtensionCenterTarget('installed')).toEqual({
       tab: 'installed',
+      filter: 'all',
+      systemCard: false,
+    });
+    expect(resolveExtensionCenterTarget('local')).toEqual({
+      tab: 'local',
       filter: 'all',
       systemCard: false,
     });
