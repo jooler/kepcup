@@ -140,6 +140,11 @@ describe('0084 ai reporting migration', () => {
       db.exec('drop index message_reactions_conv;');
       db.exec('drop table report_outbox;');
       db.exec('drop table message_reactions;');
+      // 0085（Bot 条件触发器）同样摘除：两张表整个删掉，0085 重放时原样重建。
+      db.exec('drop table triggers;');
+      db.exec('drop table host_boots;');
+      // 0086（本机技能扫描结果）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+      db.exec('drop table if exists local_skills;');
       db.pragma('user_version = 83');
 
       const applied = runMigrations(db, migrationsUrl('main'));

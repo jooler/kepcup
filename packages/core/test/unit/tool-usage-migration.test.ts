@@ -142,6 +142,11 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('alter table schedules drop column owner_principal_id;');
       db.exec('alter table watches drop column owner_principal_id;');
       db.exec('alter table stickies drop column owner_principal_id;');
+      // 0085（Bot 条件触发器）同样摘除：两张表整个删掉，0085 重放时原样重建。
+      db.exec('drop table triggers;');
+      db.exec('drop table host_boots;');
+      // 0086（本机技能扫描结果）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+      db.exec('drop table if exists local_skills;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

@@ -246,6 +246,11 @@ describe('0013 public_skills 迁移', () => {
          ('bot_b', 'docx', 'imported', 'skl_preset', 'active', null, 11, 11),
          ('bot_a', 'deploy', 'imported', 'skl_private', 'active', null, 12, 12);`,
     );
+    // 0085（Bot 条件触发器）同样摘除：两张表整个删掉，0085 重放时原样重建。
+    db.exec('drop table triggers;');
+    db.exec('drop table host_boots;');
+    // 0086（本机技能扫描结果）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+    db.exec('drop table if exists local_skills;');
     db.pragma('user_version = 12');
 
     // 2) 升级：应用 0013 与其后新增的迁移
