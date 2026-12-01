@@ -8,7 +8,7 @@
   import { contacts } from '$lib/stores/contacts.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
-  import { Checkbox } from '$lib/components/ui/checkbox';
+  import { Switch } from '$lib/components/ui/switch';
   import ProjectMemberPicker from '$lib/features/project/ProjectMemberPicker.svelte';
 
   /**
@@ -118,6 +118,11 @@
 
   function botName(botId: string): string {
     return contacts.bots.find((bot) => bot.id === botId)?.name ?? botId;
+  }
+
+  /** 启停开关的禁用条件（忙碌 / 跳过 / 缺失都不可切换）。 */
+  function toggleDisabledFor(skill: LocalSkill): boolean {
+    return busy !== null || skill.status === 'skipped' || skill.status === 'missing';
   }
 
   function statusLabel(skill: LocalSkill): string {
@@ -261,15 +266,25 @@
                   {t('extensionCenter.local.forget')}
                 </Button>
               {/if}
-              <label class="flex items-center gap-1.5 text-xs">
-                <Checkbox
+              <span class="flex items-center gap-1.5 text-xs">
+                <Switch
                   checked={skill.status === 'active'}
-                  disabled={busy !== null || skill.status === 'skipped' || skill.status === 'missing'}
+                  disabled={toggleDisabledFor(skill)}
                   onCheckedChange={(value) => void toggle(skill, value === true)}
+                  aria-label={t('extensionCenter.local.enable')}
                   data-testid={`extension-local-skill-${skill.name}-enabled`}
                 />
-                {t('extensionCenter.local.enable')}
-              </label>
+                <!-- button 不是 labelable 元素，文字点击显式转发为启停；tabindex=-1 避免多一个 tab 停点。 -->
+                <button
+                  type="button"
+                  class="cursor-pointer"
+                  tabindex="-1"
+                  disabled={toggleDisabledFor(skill)}
+                  onclick={() => void toggle(skill, skill.status !== 'active')}
+                >
+                  {t('extensionCenter.local.enable')}
+                </button>
+              </span>
             </div>
           </div>
 
