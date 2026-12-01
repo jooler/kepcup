@@ -128,8 +128,8 @@ test('project chat: create, @ mention, reply-quote, turn status', async () => {
       .filter({ hasText: '阿甲' })
       .first()
       .click();
-    // 胶囊只显示头像 + 名称，不渲染 `@`（`@` 不在 mention 节点的文档内容里）。
-    await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('阿甲');
+    // 胶囊是头像 + 名称，不渲染 `@`。头像首字母会进 textContent，名称看 label。
+    await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('阿甲');
     await composer.press('Backspace');
     await composer.press('Backspace');
     await expect(composer).toHaveText('@');
@@ -138,7 +138,7 @@ test('project chat: create, @ mention, reply-quote, turn status', async () => {
     await composer.press('Backspace');
     await expect(composer).toHaveText('');
     await mentionAndType(page, '阿甲', ' 帮我看个问题');
-    await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('阿甲');
+    await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('阿甲');
     await composer.press('Meta+Enter');
     await expect(page.locator('[data-testid="user-bubble"]').first()).toContainText(
       '帮我看个问题',
@@ -148,7 +148,10 @@ test('project chat: create, @ mention, reply-quote, turn status', async () => {
     );
     // 发送后的用户气泡里提及是独立胶囊（头像 + 名称，不显示 `@`）。
     await expect(
-      page.locator('[data-testid="user-bubble"]').first().locator('[data-testid="user-mention"]'),
+      page
+        .locator('[data-testid="user-bubble"]')
+        .first()
+        .locator('[data-testid="user-mention"] .mention-chip-label'),
     ).toHaveText('阿甲');
     await expect(page.locator('[data-testid="bot-bubble"]').first()).toContainText('阿甲收到', {
       timeout: 30_000,

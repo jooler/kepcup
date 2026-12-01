@@ -74,7 +74,7 @@
 >
   {#each EXTENSION_CENTER_TABS as item (item)}
     <!-- 「设置」是管理动作、不是内容分组：ml-auto 推到行右端，与市场 / 已安装隔开
-         （DOM 顺序不变，方向键仍按 market → installed → settings 循环）。 -->
+         （DOM 顺序不变，方向键按 market → installed → local → settings 循环）。 -->
     <button
       type="button"
       role="tab"
