@@ -118,6 +118,7 @@ describe('settings catalog integrity', () => {
       'bot.file-access': 'request_access',
       'schedules.schedule': 'schedule',
       'schedules.watch': 'watch_create',
+      'triggers.trigger': 'trigger_create',
     });
   });
 
