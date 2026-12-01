@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { PluginInstanceSummary } from '@kepcup/shared';
-import { buildPluginFixture, createTestStack, type TestStack } from '@kepcup/testkit';
+import { buildPluginFixture, createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
 import {
   pluginConfigSecretName,
@@ -230,10 +230,33 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(core.services.mcp!.serversForBot([], new Set([PLUGIN_ID]))).toEqual([]);
     const injected = core.services.mcp!.serversForBot([server.id], new Set([PLUGIN_ID]));
     expect(injected.map((entry) => entry.id)).toEqual([server.id]);
-    // 删除级联：实例删除 → server 摘除 + 实例行清场。
+    // 审查 M3：项目级连接授权（mcp 的 refId = 实例 id）在实例删除后一并清掉。
+    const a = await makeBot(core, '授权甲');
+    const b = await makeBot(core, '授权乙');
+    const { conversation } = (await core.rpc.call('projects.create', {
+      title: '实例授权项目',
+      leadBotId: a.id,
+      memberBotIds: [a.id, b.id],
+    })) as { conversation: { id: string } };
+    await core.rpc.call('projects.plugins.set', {
+      conversationId: conversation.id,
+      pluginIds: [PLUGIN_ID],
+    });
+    await core.rpc.call('projects.plugins.setConnections', {
+      conversationId: conversation.id,
+      pluginId: PLUGIN_ID,
+      kind: 'mcp',
+      refIds: [created.instance.id],
+    });
+    expect(core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([
+      { pluginId: PLUGIN_ID, kind: 'mcp', refId: created.instance.id },
+    ]);
+
+    // 删除级联：实例删除 → server 摘除 + 实例行清场 + 项目连接授权行清掉。
     await core.rpc.call('plugins.instances.delete', { id: created.instance.id });
     expect(servers()).toHaveLength(0);
     expect(instanceRows(core)).toHaveLength(0);
+    expect(core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([]);
   });
 
   it('内嵌 MCPB 实例模版：安装不填凭据，账号创建时才落 AK，多账号各自独立', async () => {

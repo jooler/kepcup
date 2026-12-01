@@ -62,6 +62,9 @@ export function bindMailMethods(services: CoreServices): Record<string, RpcMetho
         );
       }
       mail().delete(input.id);
+      // 数据卫生（审查 M3）：账号删除后清掉项目级连接授权里对它的引用（悬空 refId
+      // 运行时本就被过滤，这里只做清理）。系统账号无 pluginId，本就不会被授权。
+      services.domain?.projects.purgeConnections('mail', [input.id]);
       return { ok: true as const };
     }),
     'mail.accounts.setBots': method(

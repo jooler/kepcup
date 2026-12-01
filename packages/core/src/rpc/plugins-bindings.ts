@@ -244,15 +244,26 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
       async (input) => {
         // 删实例 = 删账号（绑定随之消失）：先记下绑定过该实例的 Bot，删除后补一条激活通报。
         const affected = new Set<string>();
+        // 项目级连接授权（D105 P2 扩展）按 kind 记录的是具体的账号 / 实例 id：删除前先
+        // 把该实例名下的 refId 收齐（删完就查不到映射），删完再清授权行（审查 M3）。
+        const mailRefIds: string[] = [];
+        const imRefIds: string[] = [];
         for (const account of services.im?.listAccounts() ?? []) {
           if (account.instanceId !== input.id) continue;
+          imRefIds.push(account.id);
           for (const botId of account.botIds) affected.add(botId);
         }
         for (const account of services.mail?.list() ?? []) {
           if (account.instanceId !== input.id) continue;
+          mailRefIds.push(account.id);
           for (const botId of account.botIds) affected.add(botId);
         }
         await instances().delete(input.id);
+        const projects = services.domain?.projects;
+        projects?.purgeConnections('mail', mailRefIds);
+        projects?.purgeConnections('im', imRefIds);
+        // mcp 的 refId 就是实例 id 本身（`source.instanceId`）。
+        projects?.purgeConnections('mcp', [input.id]);
         for (const botId of affected) services.pluginBotNotice?.note(botId);
         return { ok: true as const };
       },

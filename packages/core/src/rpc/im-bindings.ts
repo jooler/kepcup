@@ -55,6 +55,8 @@ export function bindImMethods(services: CoreServices): Record<string, RpcMethodS
         .listAccounts()
         .find((candidate) => candidate.id === input.id);
       await services.pluginInstances.delete(account.instanceId);
+      // 数据卫生（审查 M3）：账号删除后清掉项目级连接授权里对它的引用。
+      services.domain?.projects.purgeConnections('im', [input.id]);
       for (const botId of before?.botIds ?? []) services.pluginBotNotice?.note(botId);
       return { ok: true as const };
     }),

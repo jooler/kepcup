@@ -433,6 +433,8 @@ describe('项目级连接授权（project_plugin_connections）', () => {
     rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
     rig.connectionOwners.set('mail:mal_b', 'io.github.tester/mail');
     rig.connectionOwners.set('mail:mal_other', 'io.github.tester/other');
+    // 连接授权要求插件已在本项目启用（审查 M1），先把两个插件都授权给项目。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail', 'io.github.tester/other']);
 
     expect(() => rig.projects.setPluginConnections(direct.id, 'io.github.tester/mail', 'mail', [])).toThrowError(/不是项目组/);
     expect(() =>
@@ -466,6 +468,59 @@ describe('项目级连接授权（project_plugin_connections）', () => {
     expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([
       { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_a' },
     ]);
+  });
+
+  it('插件未在本项目启用时拒绝连接授权（审查 M1）', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+
+    // 已安装但未在本项目启用：直调 setPluginConnections 也必须被拒（与 UI 禁用门槛同口径）。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']),
+    ).toThrowError(/未在本项目启用/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    // 项目启用了插件就放行。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    expect(
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']),
+    ).toEqual(['mal_a']);
+  });
+
+  it('purgeConnections 清掉指定 refId 的授权行、只 publish 受影响会话（审查 M3）', () => {
+    const p1 = project();
+    const p2 = project();
+    const pluginId = 'io.github.tester/mail';
+    rig.installedPlugins.add(pluginId);
+    rig.connectionOwners.set('mail:mal_a', pluginId);
+    rig.connectionOwners.set('mail:mal_b', pluginId);
+    for (const p of [p1, p2]) rig.projects.setPlugins(p.id, [pluginId]);
+    rig.projects.setPluginConnections(p1.id, pluginId, 'mail', ['mal_a', 'mal_b']);
+    rig.projects.setPluginConnections(p2.id, pluginId, 'mail', ['mal_b']);
+
+    rig.published.length = 0;
+    expect(rig.projects.purgeConnections('mail', ['mal_b'])).toBe(2);
+    expect(rig.projects.pluginConnectionsOf(p1.id)).toEqual([
+      { pluginId, kind: 'mail', refId: 'mal_a' },
+    ]);
+    expect(rig.projects.pluginConnectionsOf(p2.id)).toEqual([]);
+    expect(new Set(rig.published)).toEqual(new Set([p1.id, p2.id]));
+
+    // 幂等：没有再命中的行就不 publish；空数组直接返回。
+    rig.published.length = 0;
+    expect(rig.projects.purgeConnections('mail', ['mal_b'])).toBe(0);
+    expect(rig.projects.purgeConnections('mail', [])).toBe(0);
+    expect(rig.published).toEqual([]);
+
+    // kind 隔离：另一个 kind 下的同一 refId 不会被误删。
+    rig.connectionOwners.set('im:mal_a', pluginId);
+    rig.projects.setPluginConnections(p1.id, pluginId, 'im', ['mal_a']);
+    expect(rig.projects.purgeConnections('mail', ['mal_a'])).toBe(1);
+    expect(rig.projects.pluginConnectionsOf(p1.id)).toEqual([
+      { pluginId, kind: 'im', refId: 'mal_a' },
+    ]);
+    expect(rig.published).not.toContain(p2.id);
   });
 
   it('插件从项目停用 / 卸载时清掉它的连接授权', () => {

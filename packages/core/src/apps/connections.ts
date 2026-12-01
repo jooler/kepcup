@@ -86,6 +86,11 @@ export interface AppConnectionsDeps {
   disconnector: Pick<AppDisconnector, 'disconnect' | 'attachRowDeleted'>;
   auditor: AppAuditor;
   botGrants: BotAppGrantWriter;
+  /**
+   * D105 P2 扩展的数据卫生（审查 M3）：连接行被删除后清掉项目级连接授权里对它的引用。
+   * 可选注入（测试 / 无项目域的场景不接线）；只做清理，运行时悬空 refId 本就被过滤。
+   */
+  projectConnections?: { purge(kind: 'connector', refIds: readonly string[]): void };
   bots: { get(botId: string): { name: string } | null };
   settings: Pick<SettingsService, 'get'>;
   events: { emit(name: 'apps.connection_status', payload: AppConnectionStatusPayload): void };
@@ -134,6 +139,9 @@ export class AppConnectionsService {
     // 目录连接被删除（断开）时：从所有 Bot 的勾选中移除。
     deps.disconnector.attachRowDeleted(async ({ connectionId }) => {
       if (isCustomConnectionId(connectionId)) return;
+      // 项目级连接授权（审查 M3）：连接行删掉后，`project_plugin_connections` 里引用它的
+      // 行一并清掉（只做数据清理，不改运行时语义）。
+      deps.projectConnections?.purge('connector', [connectionId]);
       await deps.botGrants.revokeConnection(connectionId);
     });
   }

@@ -1632,6 +1632,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       disconnector: appRuntime.disconnector,
       auditor: appRuntime.auditor,
       botGrants: createBotAppGrantWriter(bots, events),
+      projectConnections: {
+        purge: (kind, refIds) => projects.purgeConnections(kind, refIds),
+      },
       bots,
       settings,
       events,

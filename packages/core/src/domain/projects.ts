@@ -410,6 +410,15 @@ export class ProjectsService {
     if (!this.#pluginDirectory?.installed(pluginId)) {
       throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能授权给项目组`);
     }
+    // 与 UI 的禁用门槛同一口径（审查 M1）：插件必须已在本项目启用。否则直调 RPC 可以
+    // 为「项目没启用」的插件建授权行，而成员 Bot 个人启用该插件时它会额外生效，
+    // 等于绕过 `extraPluginIds = 个人插件 ∪ 项目插件` 这道门。
+    const enabled = this.deps.db
+      .prepare('select 1 from project_plugins where conversation_id = ? and plugin_id = ?')
+      .get(conversationId, pluginId);
+    if (enabled === undefined) {
+      throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未在本项目启用，不能授权连接`);
+    }
     const directory = this.#connectionDirectory;
     if (directory === null) {
       throw new AppError('INVALID_INPUT', '连接授权校验未就绪，请重试');
@@ -444,6 +453,33 @@ export class ProjectsService {
     this.deps.publishConversation(conversationId);
     this.deps.emitPluginsChanged([pluginId]);
     return unique;
+  }
+
+  /**
+   * D105 P2 扩展的数据卫生（审查 M3）：连接 / 账号被删除后清掉引用它的项目授权行。
+   * 悬空 refId 在运行时本就被各装配点过滤（账号 / 实例查不到即丢弃），所以这里只做
+   * 清理，不改运行时语义；refId 是随机前缀 id（不复用），不存在越权风险。
+   * 幂等；空数组直接返回；只 publish 受影响的会话。返回清过授权的会话数。
+   */
+  purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+    const unique = [...new Set(refIds)].filter((refId) => refId.length > 0);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const affected = this.deps.db
+      .prepare(
+        `select distinct conversation_id from project_plugin_connections
+         where kind = ? and ref_id in (${placeholders})`,
+      )
+      .all(kind, ...unique) as Array<{ conversation_id: string }>;
+    if (affected.length === 0) return 0;
+    // 单条语句删除即可；悬空 refId 本来也不会在运行时装进授权集。
+    this.deps.db
+      .prepare(
+        `delete from project_plugin_connections where kind = ? and ref_id in (${placeholders})`,
+      )
+      .run(kind, ...unique);
+    for (const row of affected) this.deps.publishConversation(row.conversation_id);
+    return affected.length;
   }
 
   /**
