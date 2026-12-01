@@ -858,3 +858,20 @@ export function pendingTaskQuestionOf(
   }
   return null;
 }
+
+/**
+ * 注入坞上方黄色提示行（「任务在等你回答」）的门控：等问标志**且**本会话里
+ * 真实存在一条没答的提问卡，两个条件都成立才提示。
+ *
+ * 两者来源不同：`awaitingInput` 来自 run 行（core 推送 / 拉取的任务视图），
+ * 未答卡来自会话消息（message.created / updated）。任一侧陈旧——例如问题已
+ * 回答、卡已收起，而视图里的标志还是 true——提示行就会和上方提问卡自相矛盾
+ * （用户反馈 2026-12-01：卡已显示已答，黄条还在）。以卡为准：卡不在这里就
+ * 不提示（没有可回答的提问时，注入就是普通的追加指令）。
+ */
+export function injectionAwaitingAnswer(
+  task: { awaitingInput: boolean } | null,
+  pendingQuestion: Message | null,
+): boolean {
+  return task !== null && task.awaitingInput && pendingQuestion !== null;
+}

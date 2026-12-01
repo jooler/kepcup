@@ -6,7 +6,8 @@
    * delivered / queued / 失败都以 toast 反馈，运行中的指令随即以「追加指令」
    * steer 气泡出现在时间线里。任务在等提问时注入即回答（core 内部转
    * #resolveQuestion），给出提示行与上方提问卡并存：结构化选项走卡，自由文本
-   * 走这里。
+   * 走这里。提示行由调用方门控（`injectionAwaitingAnswer`）：只有真有一条未答
+   * 提问卡时才出，问题已答、卡已收起后不会残留黄条。
    *
    * 实现上直接复用对话的 `Composer`（用户要求「直接复用对话组件中的输入组件」），
    * 由 `injectTaskId` 切成注入模式：语音对话模式、@ 提及、协作 presence / 共享

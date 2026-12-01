@@ -1263,7 +1263,11 @@ export class TaskHost implements TaskToolFacade {
         ...fallback,
       });
     }
-    if (task.awaitingInput) this.#deps.runs.update(task.id, { awaitingInput: false });
+    // 等问标志的唯一清入口：run 行与对外视图一起变。这里没走
+    // #resolveQuestion（本进程已没有在等的问题——重启后 / 问题已在别处作废），
+    // 只清标志也照样要推 run.status，与回答路径同一口径（提示行 / 详情页兜底
+    // 都读这两条推送）。
+    this.#clearAwaitingInput(task.id);
     this.publishUpdate(task.id);
     return { delivery };
   }
@@ -1793,7 +1797,24 @@ export class TaskHost implements TaskToolFacade {
       text: input.text,
       questionMessageId: input.questionMessageId,
     });
+    // 置位与清除同一口径：run 行进 awaiting_input，run.status 与 task.updated
+    // 都推——渲染端详情页的提示行只看 task.updated（缺了它就得靠某个无关的
+    // 可见变化顺带刷新）。
     this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: true }));
+    this.publishUpdate(taskId);
+  }
+
+  /**
+   * 等问标志（`awaiting_input`）的唯一清除入口：回答、自由文本转交、结案、
+   * 启动修复都走这里。run 行与对外视图必须同时落到 false，`run.status` /
+   * `task.updated` 两条推送保持一致（详情页提示行只读 task.updated）。
+   */
+  #clearAwaitingInput(taskId: string): void {
+    const task = this.#deps.runs.get(taskId);
+    if (task === null || !task.awaitingInput) return;
+    this.#safely(() =>
+      this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: false })),
+    );
   }
 
   /**
@@ -1996,12 +2017,7 @@ export class TaskHost implements TaskToolFacade {
   ): void {
     this.#questions.delete(taskId);
     this.#voidQuestionCard(question.messageId, answer, true);
-    const task = this.#deps.runs.get(taskId);
-    if (task?.awaitingInput === true) {
-      this.#safely(() =>
-        this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: false })),
-      );
-    }
+    this.#clearAwaitingInput(taskId);
     if (expired && question.expire !== undefined) question.expire(forTask);
     else question.resolve(forTask);
     this.publishUpdate(taskId);
@@ -2388,6 +2404,10 @@ export class TaskHost implements TaskToolFacade {
     }
     const updated = this.#deps.runs.update(taskId, {
       status,
+      // 结案即不再等输入：提问的工具调用随任务一起结束（#questions 已清），
+      // 行上残留 awaiting_input=1 会让终态视图 / 任务列表 / 看板徽标继续
+      // 报「等待用户回答」（取消时提问正开着的常见路径）。
+      awaitingInput: false,
       ...(status !== 'completed' && error !== null ? { error } : {}),
       ...(outcome.setup !== undefined ? { setup: outcome.setup } : {}),
       ...(status !== 'completed' && errorReason !== undefined ? { errorReason } : {}),
@@ -2705,6 +2725,9 @@ export class TaskHost implements TaskToolFacade {
           repaired.push(
             this.#deps.runs.update(task.id, {
               status,
+              // 崩溃前在等提问的任务：进程已丢在等的问题，卡片永远无法回答，
+              // 标志必须跟着终态一起清（否则项目组任务列表 / 看板徽标一直报「等待用户回答」）。
+              awaitingInput: false,
               ...(status !== 'completed' && error !== undefined ? { error } : {}),
               ...(status !== 'completed' && errorReason !== undefined ? { errorReason } : {}),
             }),
@@ -2779,6 +2802,7 @@ export class TaskHost implements TaskToolFacade {
     }
     return this.#deps.runs.update(task.id, {
       status: outcome.status,
+      awaitingInput: false,
       error: outcome.error,
       ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
     });
