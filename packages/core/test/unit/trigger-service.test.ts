@@ -10,7 +10,7 @@ import type { JobRow } from '../../src/domain/jobs.js';
 /**
  * 条件触发器（D146，todo/bot-triggers.md）的语义单测：app_start 每次启动最多触发
  * 一次（作业 dedupeKey + last_fired_at 双保险）、once / 过期、重启风暴抑制与恢复、
- * 护栏（主动开关跳过、免打扰与冷却不阻止执行）、失败退避与自动暂停、启动评估抛错
+ * 护栏（主动开关跳过、免打扰不阻止执行）、失败退避与自动暂停、启动评估抛错
  * 不影响调用方。
  */
 
@@ -171,6 +171,8 @@ describe('D146 条件触发器：app_start 评估与幂等', () => {
     expect(h.delivered[0]).toMatchObject({ triggerId: created.id, note: '重启后自检' });
     expect(h.service.get(created.id)?.status).toBe('done');
     expect(h.service.get(created.id)?.fireCount).toBe(1);
+    // 成功路径不再写 next_eligible_at（冷却删了以后它只属于失败退避）。
+    expect(h.service.get(created.id)?.nextEligibleAt).toBeNull();
 
     // 崩溃重放（同一 boot 的作业再跑一次）：直接返回。
     await h.service.runFireJob(fireJob(created.id, bootId));
@@ -180,21 +182,20 @@ describe('D146 条件触发器：app_start 评估与幂等', () => {
     expect(h.service.evaluateAppStart(nextBoot)).toBe(0);
   });
 
-  it('冷却窗口内重启仍然唤醒（冷却只记录，不阻止执行）', async () => {
+  it('两次启动间隔很短也照常唤醒（没有冷却窗口）', async () => {
     const h = makeHarness();
     const created = h.service.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       kind: 'app_start',
       note: '巡检',
-      cooldownSec: 60,
     });
     const bootA = h.service.recordBoot();
     await h.service.runFireJob(fireJob(created.id, bootA));
     expect(h.delivered).toHaveLength(1);
     const enqueuedAfterFirst = h.enqueued.length;
 
-    // 30 秒后重启：冷却未过，但冷却不阻止执行 → 直接唤醒。
+    // 30 秒后重启：没有冷却窗口，直接唤醒。
     h.clock.advance(30_000);
     const bootB = h.service.recordBoot();
     await h.service.runFireJob(fireJob(created.id, bootB));

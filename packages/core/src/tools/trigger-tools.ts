@@ -1,6 +1,5 @@
 import { Type } from 'typebox';
 import {
-  TRIGGER_COOLDOWN_MAX_SEC,
   TRIGGER_NOTE_MAX_CHARS,
   TRIGGER_TITLE_MAX_CHARS,
   triggerDisplayTitle,
@@ -28,7 +27,6 @@ export interface TriggerToolFacade {
     note: string;
     title?: string | undefined;
     once?: boolean | undefined;
-    cooldownSec?: number | undefined;
     expiresAt?: number | null | undefined;
     /** 62.11 C13：归属主体（当前运行主体）。缺省 / null = 单用户现状。 */
     ownerPrincipalId?: string | null;
@@ -70,7 +68,6 @@ export function buildTriggerTools(input: {
     note: string;
     title?: string;
     once?: boolean;
-    cooldown_minutes?: number;
     expires_at?: string;
   }> = {
     name: 'trigger_create',
@@ -92,11 +89,6 @@ export function buildTriggerTools(input: {
       ),
       once: Type.Optional(
         Type.Boolean({ description: 'true = 首次触发后自动结束（「重启后自检一次」）。' }),
-      ),
-      cooldown_minutes: Type.Optional(
-        Type.Number({
-          description: `同一个触发器两次触发之间的间隔记录（分钟，0–${TRIGGER_COOLDOWN_MAX_SEC / 60}，默认 1）：只写进记录与面板展示，**不会阻止触发**（免打扰时段与冷却窗口内仍照常唤醒）。`,
-        }),
       ),
       expires_at: Type.Optional(
         Type.String({
@@ -127,9 +119,6 @@ export function buildTriggerTools(input: {
           note: params.note,
           ...(params.title !== undefined ? { title: params.title } : {}),
           ...(params.once !== undefined ? { once: params.once } : {}),
-          ...(params.cooldown_minutes !== undefined
-            ? { cooldownSec: Math.round(Number(params.cooldown_minutes) * 60) }
-            : {}),
           ...(expiresAt !== null ? { expiresAt } : {}),
           ...(owner !== null ? { ownerPrincipalId: owner } : {}),
         });

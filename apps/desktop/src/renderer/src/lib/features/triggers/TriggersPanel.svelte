@@ -139,8 +139,6 @@
           <p class="mt-0.5 text-xs text-muted-foreground" data-testid="trigger-when">
             {t(triggerKindKey(entry))}
             · {t(when.key)}
-            {#if when.cooldown !== null}
-              · {t('triggers.cooldown', { sec: when.cooldown })}{/if}
           </p>
           <p class="mt-0.5 text-xs text-muted-foreground">
             {entry.botName ?? entry.botId} · {firedText(entry)}

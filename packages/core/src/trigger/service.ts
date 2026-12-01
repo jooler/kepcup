@@ -3,8 +3,6 @@ import {
   TRIGGER_BACKOFF_MAX_MINUTES,
   TRIGGER_CARD_TYPE,
   TRIGGER_CONTEXT_MAX,
-  TRIGGER_COOLDOWN_MAX_SEC,
-  TRIGGER_DEFAULT_COOLDOWN_SEC,
   TRIGGER_MAX_PER_BOT,
   TRIGGER_MAX_PER_DAY,
   TRIGGER_MAX_PER_HOUR,
@@ -61,7 +59,6 @@ export interface CreateTriggerInput {
   note: string;
   title?: string | undefined;
   once?: boolean | undefined;
-  cooldownSec?: number | undefined;
   expiresAt?: number | null | undefined;
   /** 62.11 C13：归属主体（创建调用者）。缺省 / null = 单用户现状。 */
   ownerPrincipalId?: string | null;
@@ -89,8 +86,8 @@ export function triggerFailureBackoffMs(failures: number): number {
  * 窗口时长后同一 boot 内补评一次。
  *
  * 设计原则（用户 2026-12-01 拍板）：触发器是 Bot 自己给自己定的闹钟，不是给用户
- * 看的功能——触发时不落卡（只有创建时落一张回执卡，暂时保留），免打扰时段与冷却
- * 窗口都**不阻止执行**（照常唤醒、Bot 正常回复，用户回来自行读未读）。
+ * 看的功能——触发时不落卡（只有创建时落一张回执卡，暂时保留），免打扰时段
+ * **不阻止执行**（照常唤醒、Bot 正常回复，用户回来自行读未读）。
  */
 export class TriggerService {
   readonly store: TriggersStore;
@@ -218,7 +215,7 @@ export class TriggerService {
 
   /**
    * Enqueues a fire job. `runAfter` / `dedupeKeyOverride` are only used by the failure
-   * retry (§5.4 backoff) — execution never parks for quiet hours or cooldown.
+   * retry (§5.4 backoff) — execution never parks for quiet hours.
    */
   #enqueueFire(row: Trigger, bootId: string, runAfter?: number, dedupeKeyOverride?: string): void {
     this.#deps.jobs.enqueue({
@@ -260,9 +257,9 @@ export class TriggerService {
       this.#setStatus(row, 'done');
       return;
     }
-    // 冷却（`cooldownSec`）不阻止执行：它只是记录 `nextEligibleAt` 给面板看。唯一还会
-    // 推迟执行的是**失败退避**（§5.4）：上一轮投递失败过、退避未结束 → 排一次重试，
-    // 而不是投递（否则连续失败会把每次启动都变成一次新的失败）。
+    // 唯一会推迟执行的是**失败退避**（§5.4）：上一轮投递失败过、退避未结束 →
+    // 排一次重试，而不是投递（否则连续失败会把每次启动都变成一次新的失败）。
+    // `nextEligibleAt` 只由失败退避写入（冷却字段已于 2026-12-01 删除）。
     if (row.failures > 0 && row.nextEligibleAt !== null && row.nextEligibleAt > now) {
       this.#enqueueFire(
         row,
@@ -342,7 +339,6 @@ export class TriggerService {
     this.store.update(row.id, {
       lastFiredAt: now,
       fireCount: row.fireCount + 1,
-      nextEligibleAt: now + row.cooldownSec * 1000,
       failures: 0,
       lastError: null,
       ...(row.once ? { status: 'done' as const } : {}),
@@ -412,15 +408,6 @@ export class TriggerService {
         `这个 Bot 的触发器已达上限（最多 ${TRIGGER_MAX_PER_BOT} 个）`,
       );
     }
-    // `cooldownSec` 只记录（面板展示 / 事后诊断），不阻止执行：同一个触发器本来每次
-    // 启动最多触发一次，冷却窗口不影响唤醒。字段与迁移保持不变，仅为契约兼容。
-    const cooldownSec = Math.max(
-      0,
-      Math.min(
-        TRIGGER_COOLDOWN_MAX_SEC,
-        Math.round(input.cooldownSec ?? TRIGGER_DEFAULT_COOLDOWN_SEC),
-      ),
-    );
     const row = this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
@@ -429,7 +416,6 @@ export class TriggerService {
       ...(title.length > 0 ? { title } : {}),
       note: note.slice(0, TRIGGER_NOTE_MAX_CHARS),
       once: input.once === true,
-      cooldownSec,
       expiresAt,
       ownerPrincipalId: input.ownerPrincipalId ?? null,
     });

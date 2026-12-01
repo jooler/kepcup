@@ -6,8 +6,8 @@
 > ② 触发器算 Bot 的个人资产（移交适配器 + 删除清理与 schedules 对齐）；③ 相对延时与提示词衔接收尾本轮不做。
 >
 > **2026-12-01 追加拍板（语义修正，已落地）**：触发器是 Bot 自己给自己定的「闹钟」，不是给用户看的功能——
-> ① **触发时不落卡**（只有创建时落一张回执卡，暂时保留，后续按使用情况再定是否拿掉）；② **免打扰时段 /
-> 冷却窗口内照常执行、Bot 正常回复**，不挂起、不排队等窗口结束，用户回来自行读未读；③ 上轮审查任务已补做。
+> ① **触发时不落卡**（只有创建时落一张回执卡，暂时保留，后续按使用情况再定是否拿掉）；② **免打扰时段内
+> 照常执行、Bot 正常回复**，不挂起、不排队等窗口结束，用户回来自行读未读（冷却字段随后整字段删除，见 §5 开放问题 5）；③ 上轮审查任务已补做。
 > 需求原话：「需要增加一个触发器功能，按照一定的条件来触发 Bot……例如上一条对话，需要重启后，立刻检查更新效果，那么 Bot 应该自己创建一个合适的方案，在应用重启后主动触发检查，而不是等用户主动发消息，目前只有定时器，重启后触发事务似乎不能实现。」
 >
 > **命名提醒**：`todo/sensors.md` 是硬件传感器（麦克风 / 摄像头，D76），与本方案无关，不要复用 sensor 这个词。
@@ -58,7 +58,7 @@
 - **判定**：进程启动、core 服务装配完成、`jobsRunner.start()` 之后评估一次（时机见 §5.2）。
 - **去重 / 幂等**：`dedupeKey = trigger_fire:{triggerId}:boot:{bootId}`；`#fire` 里再校一次 `last_fired_at >= boot.startedAt` 就跳过（崩溃重放安全）。
 - **错过补触发**：无此概念——重启本身就是事件。应用关着期间没有任何 `app_start`。
-- **冷却**：`cooldown_sec` 默认 **60s**（可配 0–3600），**只记录、不阻止执行**（2026-12-01 修正：原来「防同一分钟两次重启」的停放分支已删——同一个触发器每次启动最多触发一次，冷却对 `app_start` 本无约束力）。
+- **冷却**：**已删除**（2026-12-01 二次拍板，main 0087 迁移删列）。原来「防同一分钟两次重启」的停放分支先被删（同一个触发器每次启动最多触发一次，冷却对 `app_start` 本无约束力），`cooldown_sec` 退化成纯展示字段；既然不约束执行就不该出现在契约、`trigger_create` 参数与面板里，已从这些地方一并拿掉。`next_eligible_at` 保留，只由失败退避写入。
 - **重启风暴抑制**（D7）：`host_boots` 记每次启动；**10 分钟内 ≥3 次启动**判定为崩溃循环，本轮 `app_start` 全部抑制，并且要**稳定运行满 10 分钟**才恢复评估（不是下次启动就恢复）。抑制本身写日志 + 一条轻量提示（不落对话），避免静默失效。
 - **`once`**：`once=1` 的触发器首次触发后置 `done`。「重启后自检一次」就是这种用法。
 
@@ -97,12 +97,11 @@ CREATE TABLE triggers (
   title              TEXT NOT NULL DEFAULT '',      -- 给用户看的短名
   note               TEXT NOT NULL,                 -- 触发时给 Bot 的指令（同 schedule.note）
   once               INTEGER NOT NULL DEFAULT 0,    -- 1 = 首次触发后 done
-  cooldown_sec       INTEGER NOT NULL DEFAULT 60,
   expires_at         INTEGER,                       -- 过期后不再触发
   status             TEXT NOT NULL CHECK (status IN ('active','paused','done','cancelled')),
   fire_count         INTEGER NOT NULL DEFAULT 0,
   last_fired_at      INTEGER,
-  next_eligible_at   INTEGER,                       -- last_fired_at + cooldown
+  next_eligible_at   INTEGER,                       -- 失败退避到期时刻（0087 起只由退避写）
   last_matched       INTEGER,                       -- condition 源的边沿基线
   failures           INTEGER NOT NULL DEFAULT 0,
   last_error         TEXT,
@@ -184,7 +183,7 @@ watches.start();                      // :4001
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `trigger_create` | `kind`（`app_start` / `event`；P3 起 `condition`）、`title`、`note`、`once?`、`cooldown_minutes?`（仅记录）、`expires_at?`、`event?` | 只建到当前对话；返回 id + 人话说明 + 护栏提示（主动消息已关） |
+| `trigger_create` | `kind`（`app_start` / `event`；P3 起 `condition`）、`title`、`note`、`once?`、`expires_at?`、`event?`（`cooldown_minutes` 已于 2026-12-01 删除） | 只建到当前对话；返回 id + 人话说明 + 护栏提示（主动消息已关） |
 | `trigger_list` | — | 列出当前对话的触发器（进行中与已暂停） |
 | `trigger_cancel` | `trigger_id` | 只能取消自己的 |
 
@@ -250,7 +249,7 @@ item({
 2. ~~**触发器算不算「个人资产」**~~：**已拍板（2026-12-01）**——算。移交适配器与删除清理已落地。
 3. **相对延时**（「从事件起算 N 分钟后」）：P2 再定，依赖事件源先落地（本轮不做）。
 4. **与提示词任务的衔接**：本次并行的提示词任务写「主动管理个人资产」时，应补一句「需要重启后验证的事，用 `trigger_create` 建一个一次性 `app_start` 触发器，而不是让用户来提醒你」。属于提示词任务的收尾项，不在本方案里改（本轮不做）。
-5. **冷却字段是否彻底删掉**：`cooldown_sec` / `cooldown_minutes` 现在纯记录（面板仍显示「冷却 N 秒」），既然不约束执行，可考虑下一轮从契约、工具参数与面板里一并拿掉——保留是因为不破迁移 / UI / 移交。
+5. ~~**冷却字段是否彻底删掉**~~：**已拍板并落地（2026-12-01）**——删掉。契约（`Trigger.cooldownSec`）、工具参数（`cooldown_minutes`）、服务层归一化、渲染端「冷却 N 秒」文案与 i18n、`triggers.cooldown_sec` 列（main 0087）全部移除；`next_eligible_at` 保留并收敛为「失败退避到期时刻」。
 
 ## 附：调研中发现的相关事实（实现时避坑）
 

@@ -98,8 +98,6 @@
         <p class="text-xs text-muted-foreground" data-testid="trigger-card-when">
           {#if when !== null}
             {t(when.key)}
-            {#if when.cooldown !== null}
-              · {t('triggers.cooldown', { sec: when.cooldown })}{/if}
             · {t(`triggers.status.${trigger.status}`)} · {chat.botName(trigger.botId)}
           {/if}
         </p>

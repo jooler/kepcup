@@ -1,10 +1,5 @@
 import { z } from 'zod';
-import {
-  TRIGGER_COOLDOWN_MAX_SEC,
-  TRIGGER_DEFAULT_COOLDOWN_SEC,
-  TRIGGER_NOTE_MAX_CHARS,
-  TRIGGER_TITLE_MAX_CHARS,
-} from '../constants.js';
+import { TRIGGER_NOTE_MAX_CHARS, TRIGGER_TITLE_MAX_CHARS } from '../constants.js';
 
 /**
  * Bot 条件触发器（D146，todo/bot-triggers.md）：Bot 自己设的「条件到了就叫醒我」。
@@ -47,12 +42,12 @@ export const triggerSchema = z.object({
   note: z.string(),
   /** 1 = 首次触发后置 done（「重启后自检一次」就是这种用法）。 */
   once: z.boolean(),
-  cooldownSec: z.number().int().min(0).max(TRIGGER_COOLDOWN_MAX_SEC),
   /** 过期后不再触发（null = 长期有效）。 */
   expiresAt: z.number().nullable(),
   status: triggerStatusSchema,
   fireCount: z.number().int(),
   lastFiredAt: z.number().nullable(),
+  /** 失败退避到期时刻（只在 failures > 0 时有值；不阻止正常触发）。 */
   nextEligibleAt: z.number().nullable(),
   /** 连续失败次数（成功归零；到 TRIGGER_PAUSE_AFTER_FAILURES 自动暂停）。 */
   failures: z.number().int(),
@@ -80,9 +75,4 @@ export function triggerDisplayTitle(row: Pick<Trigger, 'title' | 'note'>): strin
   if (title.length > 0) return title;
   const flat = row.note.replace(/\s+/g, ' ').trim();
   return flat.length > 24 ? `${flat.slice(0, 24)}…` : flat;
-}
-
-/** Default cooldown for a new app_start trigger (seconds). */
-export function defaultTriggerCooldownSec(): number {
-  return TRIGGER_DEFAULT_COOLDOWN_SEC;
 }

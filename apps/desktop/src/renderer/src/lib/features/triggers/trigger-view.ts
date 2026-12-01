@@ -37,22 +37,11 @@ export function triggerKindKey(
   return trigger.kind === 'app_start' ? 'triggers.kind.appStart' : 'triggers.kind.other';
 }
 
-/**
- * 触发时机：`once` 触发一次后转 `done`，否则每次启动都评估。
- * `cooldown` 为 `null` 表示不冷却（`cooldownSec === 0` / 非法值）。
- */
-export function triggerWhen(trigger: Pick<TriggerEntry, 'once' | 'cooldownSec'>): {
+/** 触发时机：`once` 触发一次后转 `done`，否则每次启动都评估。 */
+export function triggerWhen(trigger: Pick<TriggerEntry, 'once'>): {
   key: 'triggers.when.appStart' | 'triggers.when.appStartOnce';
-  cooldown: number | null;
 } {
-  const cooldown =
-    Number.isFinite(trigger.cooldownSec) && trigger.cooldownSec > 0
-      ? Math.round(trigger.cooldownSec)
-      : null;
-  return {
-    key: trigger.once ? 'triggers.when.appStartOnce' : 'triggers.when.appStart',
-    cooldown,
-  };
+  return { key: trigger.once ? 'triggers.when.appStartOnce' : 'triggers.when.appStart' };
 }
 
 /** 「已触发 N 次 / 上次触发 …」：时间格式由调用方给（组件用 toLocaleString）。 */

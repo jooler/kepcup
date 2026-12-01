@@ -39,33 +39,9 @@ describe('trigger-view', () => {
     expect(triggerKindKey({ kind: 'webhook' })).toBe('triggers.kind.other');
   });
 
-  it('describes when the trigger fires, with cooldown', () => {
-    expect(triggerWhen({ once: true, cooldownSec: 60 })).toEqual({
-      key: 'triggers.when.appStartOnce',
-      cooldown: 60,
-    });
-    expect(triggerWhen({ once: false, cooldownSec: 300 })).toEqual({
-      key: 'triggers.when.appStart',
-      cooldown: 300,
-    });
-    // 0 / 负数 / NaN 都不展示冷却（后端理论上会 clamp，这里按无冷却降级）。
-    expect(triggerWhen({ once: false, cooldownSec: 0 })).toEqual({
-      key: 'triggers.when.appStart',
-      cooldown: null,
-    });
-    expect(triggerWhen({ once: false, cooldownSec: -5 })).toEqual({
-      key: 'triggers.when.appStart',
-      cooldown: null,
-    });
-    expect(triggerWhen({ once: false, cooldownSec: Number.NaN })).toEqual({
-      key: 'triggers.when.appStart',
-      cooldown: null,
-    });
-    // 小数取整到整秒（视觉上不出现 59.5 秒）。
-    expect(triggerWhen({ once: false, cooldownSec: 59.5 })).toEqual({
-      key: 'triggers.when.appStart',
-      cooldown: 60,
-    });
+  it('describes when the trigger fires', () => {
+    expect(triggerWhen({ once: true })).toEqual({ key: 'triggers.when.appStartOnce' });
+    expect(triggerWhen({ once: false })).toEqual({ key: 'triggers.when.appStart' });
   });
 
   it('falls back to the note when the title is empty', () => {

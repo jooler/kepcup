@@ -2540,7 +2540,6 @@ export const enUS = {
   'triggers.kind.other': 'Other source',
   'triggers.when.appStart': 'Fires on every app start',
   'triggers.when.appStartOnce': 'Fires once on app start',
-  'triggers.cooldown': 'Cooldown {sec}s',
   'triggers.status.active': 'Enabled',
   'triggers.status.paused': 'Paused',
   'triggers.status.done': 'Done',

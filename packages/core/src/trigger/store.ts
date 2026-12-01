@@ -17,7 +17,6 @@ interface TriggerRow {
   title: string;
   note: string;
   once: number;
-  cooldown_sec: number;
   expires_at: number | null;
   status: TriggerStatus;
   fire_count: number;
@@ -54,7 +53,6 @@ function rowToTrigger(row: TriggerRow): StoredTrigger | null {
     title: row.title,
     note: row.note,
     once: row.once !== 0,
-    cooldownSec: row.cooldown_sec,
     expiresAt: row.expires_at,
     status: row.status,
     fireCount: row.fire_count,
@@ -76,7 +74,6 @@ export interface InsertTriggerInput {
   title?: string;
   note: string;
   once: boolean;
-  cooldownSec: number;
   expiresAt?: number | null;
   /** 62.11 C13：归属主体（创建调用者）。缺省 / null = 单用户现状。 */
   ownerPrincipalId?: string | null;
@@ -122,10 +119,10 @@ export class TriggersStore {
     this.db
       .prepare(
         `insert into triggers
-           (id, bot_id, conversation_id, kind, source_json, title, note, once, cooldown_sec,
+           (id, bot_id, conversation_id, kind, source_json, title, note, once,
             expires_at, status, fire_count, last_fired_at, next_eligible_at, last_matched,
             failures, last_error, owner_principal_id, created_at, updated_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, null, null, null, 0, null, ?, ?, ?)`,
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, null, null, null, 0, null, ?, ?, ?)`,
       )
       .run(
         id,
@@ -136,7 +133,6 @@ export class TriggersStore {
         input.title ?? '',
         input.note,
         input.once ? 1 : 0,
-        input.cooldownSec,
         input.expiresAt ?? null,
         input.ownerPrincipalId ?? null,
         now,

@@ -704,7 +704,7 @@ CREATE INDEX watches_bot ON watches(bot_id, status);
 - D88 移交（P1，`WatchService.transferTo`，无迁移）：同一行就地改 `bot_id` / `conversation_id`（`version + 1`，CAS），`last_text` / `last_matched` / `alert_seq` 原样保留，接手方不会把已提醒过的状态再提醒一次；`last_hash` / `last_quiet_hash` 在两边浏览器资料相同时保留，不同时清空（接手方第一次检查只建基线，不因换了资料误报「页面变化」）；私聊里的改到接手方私聊（同一事务在那里补一张 `created` 卡），项目组里的留在原项目组；排队中的 `watch_alert` 作业（`dedupe_key like 'watch:{id}:%'`）同一事务改到接手方名下。原对话里的旧卡因 `conversation_id` 不同而显示「已移交给 {B}」。
 - `stopped` 行保留（不出现在列表里）；删除对话 / Bot、移出项目组时删除。
 
-### triggers / host_boots（D146，main 0085）
+### triggers / host_boots（D146，main 0085；0087 删除 cooldown_sec）
 
 Bot 条件触发器（[todo/bot-triggers.md](../../todo/bot-triggers.md)）：把「非时间、非页面轮询」的触发源编译成一条 `trigger_fire` 持久作业，复用 jobs 去重、主动消息护栏与 orchestrator 投递。MVP 只有 `app_start`（每次进程启动评估一次）。
 
@@ -718,12 +718,11 @@ CREATE TABLE triggers (
   title              TEXT NOT NULL DEFAULT '',
   note               TEXT NOT NULL,         -- 触发时给 Bot 的指令（同 schedule.note）
   once               INTEGER NOT NULL DEFAULT 0,
-  cooldown_sec       INTEGER NOT NULL DEFAULT 60,
   expires_at         INTEGER,
   status             TEXT NOT NULL CHECK (status IN ('active','paused','done','cancelled')),
   fire_count         INTEGER NOT NULL DEFAULT 0,
   last_fired_at      INTEGER,
-  next_eligible_at   INTEGER,               -- cooldown 记录值（不阻止执行）/ 失败退避目标时刻
+  next_eligible_at   INTEGER,               -- 失败退避目标时刻（只在 failures > 0 时有值）
   last_matched       INTEGER,               -- condition 源的边沿基线（P3）
   failures           INTEGER NOT NULL DEFAULT 0,
   last_error         TEXT,
@@ -736,7 +735,7 @@ CREATE TABLE host_boots (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, versi
 
 - 幂等：作业去重键 `trigger_fire:{triggerId}:boot:{bootId}`；`#fire` 前重读行，`status !== 'active'` 或 `last_fired_at >= boot.started_at` 直接返回（崩溃重放安全）。
 - 重启风暴抑制：`host_boots` 里 10 分钟内 ≥3 次启动判为崩溃循环，本轮 `app_start` 全部抑制；稳定运行满 10 分钟才在同一 boot 内补评一次。`close()` 回写 `clean_exit = 1`（诊断用）。
-- 护栏：主动开关仍生效；**免打扰不阻止触发**（静音时段照常唤醒、Bot 正常回复，不再落 `:park:` 停放作业）；每日上限按 `trigger_reason='trigger'` 的 run 独立计数（`TRIGGER_MAX_PER_DAY`），另有 `TRIGGER_MAX_PER_HOUR` 全局限速。`cooldown_sec` 只记录（面板 / 诊断），不阻止执行。
+- 护栏：主动开关仍生效；**免打扰不阻止触发**（静音时段照常唤醒、Bot 正常回复，不再落 `:park:` 停放作业）；每日上限按 `trigger_reason='trigger'` 的 run 独立计数（`TRIGGER_MAX_PER_DAY`），另有 `TRIGGER_MAX_PER_HOUR` 全局限速。冷却字段 `cooldown_sec` 已于 main 0087 删除（它不约束执行，留着只会误导）：同一个触发器每次启动最多触发一次，没有额外的冷却窗口。
 - 失败：`failures += 1`、`last_error`、`next_eligible_at` 指数退避（1/2/4/8/16/60 分钟）；退避未结束的重跑排成 `:retry:<n>` 去重键的作业（不是停放窗口），连续 5 次 `paused`。
 - 触发器算 Bot 的个人资产：D88 移交就地改 `bot_id` / `conversation_id`（同 id，`fire_count` 保留）；删除对话 / Bot 清理、移出项目组即取消。
 

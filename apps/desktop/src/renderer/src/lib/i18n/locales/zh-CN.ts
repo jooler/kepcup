@@ -2440,7 +2440,6 @@ export const zhCN = {
   'triggers.kind.other': '其他触发源',
   'triggers.when.appStart': '每次应用启动时触发',
   'triggers.when.appStartOnce': '应用启动时触发一次',
-  'triggers.cooldown': '冷却 {sec} 秒',
   'triggers.status.active': '已启用',
   'triggers.status.paused': '已暂停',
   'triggers.status.done': '已完成',
