@@ -249,7 +249,7 @@ CREATE TABLE messages (
   kind             TEXT NOT NULL CHECK (kind IN ('text', 'system_event', 'card', 'task_event')),
   content_json     TEXT NOT NULL,         -- text: { text, origin?, ... }；card: { cardType, approvalId? ... }；system_event: { event, ... }；task_event: { taskId, phase, text, ... }
   reply_to         TEXT,
-  mentions_json    TEXT NOT NULL DEFAULT '[]',   -- 被 @ 的 bot id 列表（结构化，不从文本解析）
+  mentions_json    TEXT NOT NULL DEFAULT '[]',   -- 被 @ 的 bot id 列表（结构化：显式 mention_bot_ids + core 从正文 @成员名 解析补齐）
   batch_id         TEXT,                  -- 同一次发出的一批用户消息共享
   run_id           TEXT,                  -- Bot 消息所属的执行
   status           TEXT NOT NULL DEFAULT 'normal' CHECK (status IN ('normal', 'recalled', 'edited')),

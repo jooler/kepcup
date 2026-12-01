@@ -141,7 +141,7 @@ Workdir 写入继续配合 D30 影子 git。tool settle 记录 before/after oid�
 |---|---|---|---|
 | `none` | 只读、重做安全（≈ `safe`） | read / grep、`web_*`、`browser_snapshot` / `screenshot` / `open` / `scroll` / `back` / `close`、只读 MCP、`watch_list` | 不记 |
 | `local` | 只改本机或应用内状态，可撤销 / 可重做 | write / edit、记忆、定时、监看（`watch_create` / `watch_stop`）、普通 `send_message`、任务管理、**沙箱内的 `bash`**、媒体生成、`delegate_task` | 不记 |
-| `external` | 离开本机或不可撤销（≈ `unsafe`） | `browser_click` / `type` / `press`、写入 / 破坏性 MCP（按调用时风险档，取更严一档）、`git_remote`、`request_unsandboxed` 与确认模式下批准后在沙箱外执行的命令、`delegate_to_bot`、带 `mention_bot_ids` 的 `send_message` | 记 |
+| `external` | 离开本机或不可撤销（≈ `unsafe`） | `browser_click` / `type` / `press`、写入 / 破坏性 MCP（按调用时风险档，取更严一档）、`git_remote`、`request_unsandboxed` 与确认模式下批准后在沙箱外执行的命令、`delegate_to_bot`、带 `mention_bot_ids` 或正文 `@成员名` 的 `send_message` | 记 |
 
 - 全部内置工具名逐个登记（单测扫描工具源码断言无遗漏），**未登记的工具名一律按 `external`**（只多记一行）。外部智能体宿主桥上的工具同样经此记录。
 - 沙箱内执行的命令（含联网命令）按 `local`、不进台账——逐条记录会让几乎每个编程任务都要求「检查后重试」。检查面板与 `<effects_before_interrupt>` 都写明「沙箱内执行的命令不在此清单中」。

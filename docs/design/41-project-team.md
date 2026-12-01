@@ -191,7 +191,7 @@ CREATE TABLE conversations (
 - 不出现任何「负责人转交」的消息或卡片。路由留痕在**执行记录**里：触发原因 `routed` / `routed_also`、段末的宿主说明（`projectWakeHint`）与网关的 `reason`——对用户不可见，可审计、可据此调参（负责人身份可从 run 的网关调用记录与成员名片推得，不单独落 `routed_by` 属性）。
 - `group_no_claim` 卡与「点选成员重新分发」（`groups.redistribute`）一并删除。
 
-**可见交办仍在。** 负责人在自己的完整对话轮里仍可 `send_message(mention_bot_ids)` 做可见 `@` 交办（写清交付物，计入协作回合与熔断）。两者分工：
+**可见交办仍在。** 负责人在自己的完整对话轮里仍可 `send_message(mention_bot_ids)` 做可见 `@` 交办（写清交付物，计入协作回合与熔断）；正文里写 `@成员名` 等价（core 解析正文补齐，只有 `mention_bot_ids` 的任务面没有这条）。两者分工：
 
 | | 静默路由 | 可见 `@` 交办 |
 |---|---|---|
