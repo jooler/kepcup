@@ -478,6 +478,12 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).toContain('get_user_profile 按分类查询完整条目');
     expect(prompt).toContain('不要无声地路由');
     expect(prompt).toContain('先自行估计这件事的工作量再决定怎么做');
+    // 派单质量四条（教训固化，design 30 §4.4）。
+    expect(prompt).toContain('派单质量（教训固化）');
+    expect(prompt).toContain('不夹带无关需求');
+    expect(prompt).toContain('已知的坑随单交代');
+    expect(prompt).toContain('核验强度按风险配');
+    expect(prompt).toContain('剩余风险与未做项');
     expect(prompt).not.toContain('步上限');
     expect(prompt).not.toContain('步工具调用');
     expect(prompt).toContain('这一轮只读，任务可读写');
