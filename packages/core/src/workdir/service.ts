@@ -7,6 +7,7 @@ import {
   CHECKPOINT_RETENTION_DAYS,
   newId,
   newUlid,
+  WORKDIR_DEFAULT_PROTECT_RULES,
   WORKDIR_PROTECT_READ_ALLOW,
   type LoopType as SharedLoopType,
   type Workdir,
@@ -1411,22 +1412,33 @@ export function matchProtectRule(
   const rel = path.relative(workdirPath, resolvedPath).replaceAll('\\', '/');
   if (rel.length === 0 || rel.startsWith('..')) return false;
   const name = rel.split('/').pop() ?? rel;
-  // Tracked `.env` templates (`.env.example`, ...) are always readable: they
-  // match the broad `.env.*` deny rule but never carry credentials, and
-  // tooling must be able to stat them. deny-then-allow — this wins over any
-  // deny pattern below (including user-customized ones).
-  if (mode === 'read' && WORKDIR_PROTECT_READ_ALLOW.some((pattern) => globMatch(pattern, name))) {
-    return false;
-  }
-  for (const pattern of patterns) {
-    if (pattern.includes('/')) {
-      const dirPrefix = pattern.replace(/\/+$/, '');
-      if (globMatch(pattern, rel) || rel.startsWith(`${dirPrefix}/`)) return true;
-    } else if (globMatch(pattern, name)) {
-      return true;
+  // Matching folds case on both sides (review S4): macOS's default APFS is
+  // case-insensitive, so `.ENV.LOCAL` IS `.env.local` there. On a
+  // case-sensitive volume this only denies the extra spelling — fail closed.
+  const relLc = rel.toLowerCase();
+  const nameLc = name.toLowerCase();
+  const matches = (pattern: string): boolean => {
+    const patternLc = pattern.toLowerCase();
+    if (patternLc.includes('/')) {
+      const dirPrefix = patternLc.replace(/\/+$/, '');
+      return globMatch(patternLc, relLc) || relLc.startsWith(`${dirPrefix}/`);
     }
-  }
-  return false;
+    return globMatch(patternLc, nameLc);
+  };
+  // Explicit user rules come first (review M2): a deny the user added to the
+  // workdir always wins, including over the standard-template allowance.
+  const builtin: readonly string[] =
+    mode === 'read' ? WORKDIR_DEFAULT_PROTECT_RULES.denyRead : WORKDIR_DEFAULT_PROTECT_RULES.denyWrite;
+  const isBuiltin = (pattern: string): boolean => builtin.includes(pattern);
+  if (patterns.some((pattern) => !isBuiltin(pattern) && matches(pattern))) return true;
+  if (!patterns.some((pattern) => isBuiltin(pattern) && matches(pattern))) return false;
+  // Standard `.env` template file names (`.env.example`, ...) stay readable:
+  // they match the broad built-in `.env.*` deny rule but never carry
+  // credentials, and tooling must be able to stat them.
+  return !(
+    mode === 'read' &&
+    WORKDIR_PROTECT_READ_ALLOW.some((pattern) => globMatch(pattern.toLowerCase(), nameLc))
+  );
 }
 
 /** Minimal glob: `*` within a segment, `**` across segments, `?` single char. */

@@ -359,13 +359,12 @@ export const WORKDIR_DEFAULT_PROTECT_RULES = {
 } as const;
 
 /**
- * Standard `.env` template names that are committed to git by convention and
- * never carry credentials. They match the broad `.env.*` deny rule but must
- * stay readable so tooling (`git status` lstats every tracked file) and the
- * file tools can see them. Real env files (`.env`, `.env.local`,
- * `.env.production`, ...) stay denied. Applied unconditionally on top of the
- * user's deny rules (deny-then-allow), so a custom `.env.*` deny cannot lock
- * out the templates either.
+ * Standard `.env` template file names (by name, any depth, tracked or not) that
+ * never carry credentials. They match the broad built-in `.env.*` deny rule but
+ * must stay readable so tooling (`git status` lstats every tracked file) and
+ * the file tools can see them. Real env files (`.env`, `.env.local`,
+ * `.env.production`, ...) stay denied. Deny-then-allow on top of the built-in
+ * deny rules only: an explicit user deny rule still wins.
  */
 export const WORKDIR_PROTECT_READ_ALLOW = [
   '.env.example',

@@ -35,7 +35,7 @@ describe('protect rule matching (保护规则)', () => {
     expect(matchProtectRule(RULES, workdir, path.join(workdir, 'src', 'deep', '.env.local'), 'read')).toBe(true);
   });
 
-  it('allows tracked .env template files (never credential carriers)', () => {
+  it('allows standard .env template file names (never credential carriers)', () => {
     // .env.* matches .env.example, but the standard template names must stay
     // readable so `git status` / tooling can lstat them. Real env files stay
     // denied.
@@ -48,6 +48,25 @@ describe('protect rule matching (保护规则)', () => {
     expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.local'), 'read')).toBe(true);
     expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.production'), 'read')).toBe(true);
     expect(matchProtectRule(RULES, workdir, path.join(workdir, '.env.release'), 'read')).toBe(true);
+  });
+
+  // 审查 M2：用户显式加的保护规则优先于模板放行；放行只越过内置 deny。
+  it('a user-customized deny wins over the template allowance', () => {
+    const custom = {
+      denyRead: [...RULES.denyRead, '.env.example', 'config/*.json'],
+      denyWrite: [],
+    };
+    expect(matchProtectRule(custom, workdir, path.join(workdir, '.env.example'), 'read')).toBe(true);
+    expect(matchProtectRule(custom, workdir, path.join(workdir, '.env.release.example'), 'read')).toBe(false);
+  });
+
+  // 审查 S4：macOS 默认 APFS 大小写不敏感，.ENV.LOCAL 与 .env.local 是同一文件。
+  it('matches rules case-insensitively on both deny and allow sides', () => {
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.ENV.EXAMPLE'), 'read')).toBe(false);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.ENV.LOCAL'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.ENV.PRODUCTION'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, 'SERVER.PEM'), 'read')).toBe(true);
+    expect(matchProtectRule(RULES, workdir, path.join(workdir, '.GIT', 'config'), 'read')).toBe(true);
   });
 
   it('denies key material by extension and prefix', () => {
