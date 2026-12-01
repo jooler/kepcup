@@ -50,6 +50,7 @@
   import WikiBrowser from '../wiki/WikiBrowser.svelte';
   import SchedulesPanel from './SchedulesPanel.svelte';
   import WatchesPanel from '$lib/features/watches/WatchesPanel.svelte';
+  import TriggersPanel from '$lib/features/triggers/TriggersPanel.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import EgressSummary from '$lib/features/bot-panel/EgressSummary.svelte';
   import ExportBotTemplateButton from '$lib/features/bot-template/ExportBotTemplateButton.svelte';
@@ -1008,6 +1009,9 @@
                 {#if detail.kind === 'schedules'}
                   <!-- P10: the current conversation's schedules (direct chat = this bot). -->
                   <SchedulesPanel conversationId={conversation.id} testid="schedules-tab" />
+                  <!-- D146: 触发器（MVP 只有应用启动源），与定时任务同标签。 -->
+                  <p class="pt-3 text-sm font-medium">{t('triggers.title')}</p>
+                  <TriggersPanel conversationId={conversation.id} testid="triggers-tab" />
                 {:else}
                   <!-- W7: the conversation's web-page watches. -->
                   <WatchesPanel conversationId={conversation.id} testid="watches-tab" />

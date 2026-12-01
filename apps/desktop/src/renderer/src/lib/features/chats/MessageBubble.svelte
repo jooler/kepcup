@@ -12,6 +12,7 @@
   import { settingCardOf } from '$lib/features/settings-card/setting-card-model';
   import TaskCard from '$lib/features/tasks/TaskCard.svelte';
   import WatchCard from '$lib/features/watches/WatchCard.svelte';
+  import TriggerCard from '$lib/features/triggers/TriggerCard.svelte';
   import MailCard from '$lib/features/mail/MailCard.svelte';
   import ImCard from '$lib/features/extension-center/ImCard.svelte';
   import McpAppCard from '$lib/features/apps-ui/McpAppCard.svelte';
@@ -135,12 +136,17 @@
   const isResolutionCard = $derived(
     isCard && 'cardType' in message.content && message.content.cardType === 'resolution',
   );
+  // D146 触发器卡（cardType `trigger`）：创建 / 触发 / 状态变更，按触发器行实时重绘。
+  const isTriggerCard = $derived(
+    isCard && 'cardType' in message.content && message.content.cardType === 'trigger',
+  );
   const cardApproval = $derived(
     isCard &&
       !isChangesCard &&
       delegationCard === null &&
       taskCardId === null &&
       watchCard === null &&
+      !isTriggerCard &&
       appUiCard === null &&
       widgetCard === null &&
       presentCard === null &&
@@ -319,6 +325,11 @@
 {:else if isRouteCard}
   <div class="flex w-full py-1">
     <RouteCard {message} />
+  </div>
+{:else if isTriggerCard}
+  <!-- D146 触发器卡（cardType `trigger`）：信息卡，按触发器行实时重绘 -->
+  <div class="flex py-1" data-testid="card-message">
+    <TriggerCard {message} />
   </div>
 {:else if isScheduleCard}
   <div class="flex w-full py-1">

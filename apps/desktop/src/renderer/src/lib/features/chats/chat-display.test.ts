@@ -93,6 +93,8 @@ describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => 
     expect(chatDisplayCategory(card('mail'))).toBe('mailCards');
     expect(chatDisplayCategory(card('im'))).toBe('imCards');
     expect(chatDisplayCategory(card('watch'))).toBe('watchCards');
+    // D146 触发器卡（创建 / 触发 / 状态）与定时任务回执共用开关。
+    expect(chatDisplayCategory(card('trigger'))).toBe('scheduleCards');
     expect(chatDisplayCategory(card('access', { approvalId: 'apr_1' }))).toBe('approvalReceipts');
     // 锁定：Bot 产物、委派、决议（approvalId 为空串不算审批回执）。
     expect(chatDisplayCategory(card('present'))).toBe(null);
