@@ -381,8 +381,7 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
       "toolPolicy": {},
       "skills": [],
       "ui": false,
-      "privacyPolicy": "https://acme.example/privacy",
-      "releaseGate": "plugin"                // 必填；安装时 KepCup 一律改写为 "plugin"
+      "privacyPolicy": "https://acme.example/privacy"
     }
   }
 }
@@ -390,6 +389,9 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
 
 - 端点必须**公网 https**（不能是 IP、`localhost`、内网域名）且至少一个；`packages[]` 必须
   为空——本地执行改用 `mcp` 贡献。
+- **不需要写 `releaseGate`**：该字段已从连接器 catalog schema 移除（旧文档要求在 `_meta` 里手写，
+  已过时）。插件来源条目的 `tier` 由投影器按插件层级改写，作者按同意卡展示的层级填 `community` 即可；
+  多写的 `releaseGate` 会被 schema 静默丢弃。
 - **多账号语义**：一个连接器可连接多个账号（账号 = 实例思想在连接上的既有形态）；Bot 绑定
   走 `app_connection_ids` 细选，同一 Connector 至多绑一个账号；贡献插件未启用时该连接对该
   Bot 隐藏。宿主对所有插件统一提供「连接另一个账号 / 更换账号 / 移除」，不需要清单声明
@@ -870,7 +872,7 @@ node packages/app-validator/dist/cli.js pack /tmp/my-plugin --out /tmp/my-plugin
 - [ ] `description` 写了「装了能干什么」的一句话（用户在同意卡读它）；含 config / 实例的
       插件，每个字段的 `title` / `description` 用用户能懂的话（不含协议词汇）。
 - [ ] 技能 `SKILL.md` frontmatter 有 `name` + `description`；连接器 `server.json` 按 §4.2
-      写全（含 `releaseGate`）；MCPB 是合法 zip 且含 `manifest.json`。
+      写全（自带字段齐、不写已移除的 `releaseGate`）；MCPB 是合法 zip 且含 `manifest.json`。
 - [ ] 敏感字段标了 `sensitive: true` 且没有声明 default；必填字段想清楚 default 回退语义
       （§3.3 框注）。
 - [ ] 有自己的图标：`icon` 指向包内 `.svg` / `.png`，市场发布用图标 ≤64 KiB（本地安装上限
@@ -891,7 +893,7 @@ node packages/app-validator/dist/cli.js pack /tmp/my-plugin --out /tmp/my-plugin
 | `plugin.files-path` | `dir` / `file` 指向不存在的路径、类型不对、符号链接、路径逃逸 |
 | `plugin.files-limits` / `plugin.package-entries` | 超限；zip 层问题（`..`、绝对路径、符号链接、加密、ZIP64） |
 | `plugin.skill-frontmatter` | `SKILL.md` 开头不是 `---`，或缺 `name:` / `description:`，或缺闭合 `---` |
-| `plugin.connector-entry` | `server.json` 没按严格 schema 写全（常缺 `releaseGate`）或本身没过连接器检查 |
+| `plugin.connector-entry` | `server.json` 没按严格 schema 写全（缺必填字段 / 字段拼错）或本身没过连接器检查 |
 | `plugin.connector-packages` / `-remote` / `-icon` | 有 `packages[]`；端点非公网 https；图标不在 `server.json` 同目录 |
 | `plugin.mcpb-package` | `.mcpb` 不是合法 zip、缺 `manifest.json`、`manifest_version` 不支持、入口不在包内 |
 | `plugin.mcp-http` | http 贡献 URL 非公网 https；要 OAuth 的远端改做连接贡献 |
@@ -922,7 +924,7 @@ node packages/app-validator/dist/cli.js pack /tmp/my-plugin --out /tmp/my-plugin
 | `plugin.files-limits` | 超过条目 / 单文件 / 解包体积上限 |
 | `plugin.package-entries` | zip 层问题（`..`、绝对路径、符号链接、大小写重名、加密、ZIP64） |
 | `plugin.skill-frontmatter` | frontmatter 缺失 / 不闭合 / 缺 `name:` / `description:` |
-| `plugin.connector-entry` | `server.json` 没过连接器检查，或没过安装器严格 schema（如缺 `releaseGate`） |
+| `plugin.connector-entry` | `server.json` 没过连接器检查，或没过安装器严格 schema（缺必填字段 / 字段拼错） |
 | `plugin.connector-packages` | 连接器条目带 `packages[]` |
 | `plugin.connector-remote` | 端点非公网 https，或一个端点都没有 |
 | `plugin.connector-icon` | 图标不在 `server.json` 同目录 |
