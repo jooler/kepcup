@@ -27,6 +27,7 @@
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { resolveComposerAction } from './key-handling';
   import {
+    buildComposerMentionInput,
     buildMentionTargets,
     createPickFileTarget,
     localPathName,
@@ -307,33 +308,36 @@
   );
 
   /**
-   * @ 提及注册表（suggestion 弹层候选与发送解析共用）：当前项目组成员优先，
-   * 其余活跃 Bot 次之，团队在册成员（T5，排除自己）与其他项目组最后；当前会话
-   * 自己不作候选。单聊同样可用——提及非成员 Bot / 项目组是「引用」，不参与
-   * 项目组路由。非团队上下文 members 为空数组——候选与现状一致（休眠铁律）。
+   * @ 提及注册表（suggestion 弹层候选与发送解析共用）。项目组只列本项目成员
+   * （其余活跃 Bot / 其他项目组 / 团队在册成员不进候选）；单聊等保持全量候选
+   * ——提及非成员 Bot / 项目组是「引用」，不参与路由。当前会话自己不作候选；
+   * 非团队上下文 members 为空数组——候选与现状一致（休眠铁律）。
    */
   const mentionTargets = $derived.by(() =>
     // 任务直注模式：@ 提及（含「选择文件」动作项）整体降级为纯文本。
     injectMode
       ? []
-      : buildMentionTargets({
-          memberBots: (chatSession.view?.members ?? []).map((m) => m.bot),
-          allBots: contacts.bots,
-          projects: chat.conversations
-            .filter((c) => c.type === 'project')
-            .map((c) => ({ id: c.id, title: c.title })),
-          // 团队在册成员（T5）：@ 人 = 通知；排除自己（@ 自己没有意义）。消息
-          // 气泡的渲染注册表（MessageBody）不过滤——别人的消息 @ 到我的名字
-          // 也要能着色。
-          members: contacts.members.filter((m) => m.id !== teamContext.member?.id),
-          currentConversationId: chatSession.view?.conversation.id ?? null,
-          // 单聊里排除当前对话的 Bot 自己（@ 自己没有意义）；项目组的成员是
-          // 主力候选，不排除。
-          excludeBotIds:
-            isProject || chatSession.view?.conversation.directBotId == null
-              ? []
-              : [chatSession.view.conversation.directBotId],
-        }),
+      : buildMentionTargets(
+          buildComposerMentionInput({
+            isProject,
+            memberBots: (chatSession.view?.members ?? []).map((m) => m.bot),
+            allBots: contacts.bots,
+            projects: chat.conversations
+              .filter((c) => c.type === 'project')
+              .map((c) => ({ id: c.id, title: c.title })),
+            // 团队在册成员（T5）：@ 人 = 通知；排除自己（@ 自己没有意义）。消息
+            // 气泡的渲染注册表（MessageBody）不过滤——别人的消息 @ 到我的名字
+            // 也要能着色。
+            members: contacts.members.filter((m) => m.id !== teamContext.member?.id),
+            currentConversationId: chatSession.view?.conversation.id ?? null,
+            // 单聊里排除当前对话的 Bot 自己（@ 自己没有意义）；项目组的成员是
+            // 主力候选，不排除。
+            excludeBotIds:
+              isProject || chatSession.view?.conversation.directBotId == null
+                ? []
+                : [chatSession.view.conversation.directBotId],
+          }),
+        ),
   );
 
   /** @ 菜单末尾的「选择文件或文件夹」动作项（不进入 mention 注册表，避免被当成员解析）。 */

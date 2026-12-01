@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Bot } from '@kepcup/shared';
 import { fileMentionToken, folderMentionToken, projectMentionToken } from '@kepcup/shared';
 import {
+  buildComposerMentionInput,
   buildLocalPathMentionTargets,
   buildMentionTargets,
   localPathName,
@@ -236,5 +237,69 @@ describe('本地文件/文件夹提及', () => {
       { kind: 'text', text: ' 和 ' },
       { kind: 'mention', text: '@阿甲', target: targets[0] },
     ]);
+  });
+});
+
+describe('buildComposerMentionInput', () => {
+  const input = {
+    memberBots: [bot('bot_jia', '阿甲'), bot('bot_yi', '阿乙')],
+    allBots: [bot('bot_jia', '阿甲'), bot('bot_bing', '阿丙')],
+    projects: [{ id: 'conv_g2', title: '另一个项目组' }],
+    members: [{ id: 'mbr_1', displayName: '阿丁' }],
+    currentConversationId: 'conv_self',
+    excludeBotIds: ['bot_other'],
+  };
+
+  it('项目组：@ 候选只含本项目成员（其余 Bot / 项目组 / 团队成员都不进候选）', () => {
+    const targets = buildMentionTargets(buildComposerMentionInput({ ...input, isProject: true }));
+    expect(targets.map((t) => t.token)).toEqual(['bot_jia', 'bot_yi']);
+    expect(targets.every((t) => t.kind === 'bot')).toBe(true);
+  });
+
+  it('项目组：成员名与外部 Bot / 项目组同名时不会被外部候选顶替', () => {
+    const targets = buildMentionTargets(
+      buildComposerMentionInput({
+        ...input,
+        isProject: true,
+        allBots: [bot('bot_a', '阿丙')],
+        projects: [{ id: 'conv_g3', title: '阿甲' }],
+        members: [{ id: 'mbr_2', displayName: '阿乙' }],
+      }),
+    );
+    expect(targets.map((t) => t.token)).toEqual(['bot_jia', 'bot_yi']);
+  });
+
+  it('项目组：发送解析只把成员识别成 mention（非成员名字是纯文本）', () => {
+    const targets = buildMentionTargets(buildComposerMentionInput({ ...input, isProject: true }));
+    expect(segmentComposerText('@阿丙 @阿丁 @另一个项目组', targets)).toEqual([
+      { kind: 'text', text: '@阿丙 @阿丁 @另一个项目组' },
+    ]);
+    expect(segmentComposerText('@阿乙', targets)).toEqual([
+      { kind: 'mention', text: '@阿乙', target: targets[1] },
+    ]);
+  });
+
+  it('单聊：候选保持全量（成员 + 其余活跃 Bot + 项目组 + 团队成员）', () => {
+    const targets = buildMentionTargets(buildComposerMentionInput({ ...input, isProject: false }));
+    expect(targets.map((t) => t.token)).toEqual([
+      'bot_jia',
+      'bot_yi',
+      'bot_bing',
+      projectMentionToken('conv_g2'),
+      'principal:mbr_1',
+    ]);
+  });
+
+  it('单聊：排除项原样往下传（当前对话的 Bot 自己不作候选）', () => {
+    const targets = buildMentionTargets(
+      buildComposerMentionInput({
+        isProject: false,
+        memberBots: [],
+        allBots: [bot('bot_self', '阿丙'), bot('bot_a', '阿甲')],
+        projects: [],
+        excludeBotIds: ['bot_self'],
+      }),
+    );
+    expect(targets.map((t) => t.token)).toEqual(['bot_a']);
   });
 });
