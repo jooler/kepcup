@@ -9,6 +9,7 @@
   import ProjectBoardView from './ProjectBoardView.svelte';
   import ProjectHeader from './ProjectHeader.svelte';
   import ProjectSettingsPage from './ProjectSettingsPage.svelte';
+  import ProjectTasksView from './ProjectTasksView.svelte';
   import ProjectWikiView from './ProjectWikiView.svelte';
 
   /**
@@ -58,6 +59,9 @@
       <ProjectWikiView conversationId={current?.conversation.id ?? ''} />
     {:else if view === 'board'}
       <ProjectBoardView conversationId={current?.conversation.id ?? ''} />
+    {:else if view === 'tasks'}
+      <!-- 任务页（只读）：按成员分组列出本项目组拉起的所有任务。 -->
+      <ProjectTasksView conversationId={current?.conversation.id ?? ''} />
     {:else if view !== 'chat'}
       <ModulePlaceholder module={view} />
     {/if}

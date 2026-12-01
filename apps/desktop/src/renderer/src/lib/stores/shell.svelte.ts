@@ -36,7 +36,14 @@ export type {
 export type MainView = 'chats' | 'workbench';
 
 /** 项目组会话内容区的模块视图（D92 41 §11.2）；'settings' 是项目详情页。 */
-export type ProjectView = 'chat' | 'wiki' | 'board' | 'okr' | 'calendar' | 'settings';
+export type ProjectView =
+  | 'chat'
+  | 'wiki'
+  | 'board'
+  | 'tasks'
+  | 'okr'
+  | 'calendar'
+  | 'settings';
 
 class ShellState {
   /**

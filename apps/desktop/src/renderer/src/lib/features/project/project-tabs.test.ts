@@ -6,7 +6,12 @@ import { projectTabs } from './project-tabs';
 
 describe('projectTabs', () => {
   it('顺序与 id 同模块注册表里的 available 模块', () => {
-    expect(projectTabs(PROJECT_MODULES).map((tab) => tab.id)).toEqual(['chat', 'board', 'wiki']);
+    expect(projectTabs(PROJECT_MODULES).map((tab) => tab.id)).toEqual([
+      'chat',
+      'board',
+      'tasks',
+      'wiki',
+    ]);
   });
 
   it('planned 模块不进 tab 行', () => {
@@ -19,6 +24,7 @@ describe('projectTabs', () => {
     expect(projectTabs(PROJECT_MODULES).map((tab) => tab.labelKey)).toEqual([
       'project.module.chat',
       'project.module.board',
+      'project.module.tasks',
       'project.module.wiki',
     ]);
   });

@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { Component } from 'svelte';
-  import { BookOpen, Calendar, KanbanSquare, Target } from '@lucide/svelte';
+  import { BookOpen, Calendar, KanbanSquare, ListTodo, Target } from '@lucide/svelte';
   import type { ProjectModuleId } from '@kepcup/shared';
   import { t } from '$lib/i18n';
 
   /**
-   * Placeholder for planned modules (OKR / calendar). Wiki and the board have
-   * their own views. This is not rendered for chat, wiki, or board.
+   * Placeholder for planned modules (OKR / calendar). Wiki, the board and the
+   * task page have their own views. This is not rendered for those.
    */
   let { module }: { module: ProjectModuleId } = $props();
 
@@ -15,6 +15,7 @@
     chat: BookOpen as unknown as Component<IconProps>,
     wiki: BookOpen,
     board: KanbanSquare,
+    tasks: ListTodo,
     okr: Target,
     calendar: Calendar,
   };
