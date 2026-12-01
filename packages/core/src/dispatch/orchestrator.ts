@@ -7495,12 +7495,6 @@ export class Orchestrator {
       onProgress: (progress) => {
         // Status line: the loop's current tool / progress text.
         this.#deps.publish('run.progress', { runId, conversationId, ...progress });
-        // 任务卡读 lastProgress。单任务时底部状态行不再渲染，工具自报
-        // （「正在执行命令 …」）必须写进任务卡，不能只发 run.progress。
-        // recordStatus 对非任务 / 已终态的 run 是空操作。
-        if (typeof progress.text === 'string' && progress.text.trim().length > 0) {
-          this.#taskHost.recordStatus(runId, progress.text);
-        }
       },
     });
   }

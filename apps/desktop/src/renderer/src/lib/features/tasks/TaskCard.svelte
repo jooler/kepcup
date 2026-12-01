@@ -55,7 +55,11 @@
   });
 
   const task = $derived(tasks.byId[taskId] ?? null);
-  const model = $derived(task !== null ? taskCardModel(task) : null);
+  // 单任务不再渲染底部状态行：工具自报只活在 run.progress 上，要接到卡片进度行。
+  const liveProgress = $derived(
+    session.activeRuns.find((entry) => entry.run.id === taskId)?.progress ?? '',
+  );
+  const model = $derived(task !== null ? taskCardModel(task, { progress: liveProgress }) : null);
   const pendingApprovals = $derived(
     Object.values(permissions.approvals)
       .filter((approval) => approval.runId === taskId && approval.status === 'pending')

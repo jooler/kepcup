@@ -95,6 +95,23 @@ describe('taskCardModel', () => {
     ).toBeNull();
   });
 
+  it('a running task prefers live tool progress over lastProgress; a stopped one does not', () => {
+    expect(
+      taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '正在执行命令 echo x' })
+        .progress,
+    ).toBe('正在执行命令 echo x');
+    expect(
+      taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '  ' }).progress,
+    ).toBe('我先看看文件');
+    // 中途失败 / 取消保留状态句，不被仍在飞的工具自报盖住。
+    expect(
+      taskCardModel(
+        view({ state: 'failed', status: 'failed', lastProgress: '我先看看文件' }),
+        { progress: 'Read a.md' },
+      ).progress,
+    ).toBe('我先看看文件');
+  });
+
   it('only a running task shimmers its progress line', () => {
     expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressShimmer).toBe(true);
     // 没有进度行 / 还没真正开跑：没有可流光的文字。

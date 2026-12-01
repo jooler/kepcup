@@ -66,7 +66,10 @@ export function isActiveTask(task: Pick<TaskView, 'state'>): boolean {
   return task.state === 'submitted' || task.state === 'running';
 }
 
-export function taskCardModel(task: TaskView): TaskCardModel {
+export function taskCardModel(
+  task: TaskView,
+  live: { progress?: string } = {},
+): TaskCardModel {
   const active = isActiveTask(task);
   const endedEarly =
     task.state === 'cancelled' || task.state === 'failed' || task.state === 'interrupted';
@@ -84,11 +87,16 @@ export function taskCardModel(task: TaskView): TaskCardModel {
     (task.state === 'failed' || task.state === 'interrupted') &&
     task.setup === null &&
     task.continuedByTaskId === null;
-  // Running: live status. Incomplete stop: keep last line. Completed: cleared in core.
-  const progress =
+  // Running: prefer live tool progress (run.progress text, e.g. 「正在执行命令 …」),
+  // else lastProgress (D148 narration). Incomplete stop keeps lastProgress only —
+  // tool progress must not overwrite the overlay (external-agent / supervisor tests).
+  // Completed: cleared in core.
+  const liveProgress = (live.progress ?? '').trim();
+  const persisted =
     (task.state === 'running' || endedEarly) && task.lastProgress !== null
       ? task.lastProgress
       : null;
+  const progress = task.state === 'running' && liveProgress.length > 0 ? liveProgress : persisted;
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,
