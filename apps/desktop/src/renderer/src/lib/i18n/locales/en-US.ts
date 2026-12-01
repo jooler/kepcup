@@ -2044,6 +2044,38 @@ export const enUS = {
   'extensionCenter.tabs.market': 'Market',
   'extensionCenter.tabs.installed': 'Installed',
   'extensionCenter.tabs.settings': 'Settings',
+  'extensionCenter.tabs.local': 'Local skills',
+  'extensionCenter.local.intro':
+    'Scans skills installed on this machine (npx skills add puts them under ~/.agents/skills). Scanning only reads files and never executes code; enabling materializes a read-only copy, scripts run only in the sandbox, and only the description reaches the Bot prompt.',
+  'extensionCenter.local.rootExists': 'Found',
+  'extensionCenter.local.rootMissing': 'Missing',
+  'extensionCenter.local.rescan': 'Rescan',
+  'extensionCenter.local.rescanning': 'Scanning…',
+  'extensionCenter.local.loading': 'Loading local skills…',
+  'extensionCenter.local.empty':
+    'No local skills found yet. Install one with npx skills add <repo> --skill <name>, then rescan.',
+  'extensionCenter.local.enable': 'Enabled',
+  'extensionCenter.local.status.active': 'Enabled',
+  'extensionCenter.local.status.disabled': 'Not enabled',
+  'extensionCenter.local.status.missing': 'Source removed',
+  'extensionCenter.local.status.skipped': 'Skipped',
+  'extensionCenter.local.updateAvailable': 'Update available',
+  'extensionCenter.local.update': 'Update to latest',
+  'extensionCenter.local.forget': 'Remove record',
+  'extensionCenter.local.bots': 'Visible to',
+  'extensionCenter.local.noBots': 'No bots yet',
+  'extensionCenter.local.removeBotTitle': 'Stop allowing this bot to use the skill',
+  'extensionCenter.local.risks': '{count} risk hints',
+  'extensionCenter.local.compat.compatible': 'Compatible',
+  'extensionCenter.local.compat.partial': 'Partially compatible',
+  'extensionCenter.local.compat.incompatible': 'Incompatible',
+  'extensionCenter.local.enabledToast': 'Enabled "{name}"',
+  'extensionCenter.local.disabledToast': 'Disabled "{name}"',
+  'extensionCenter.local.updatedToast': 'Updated "{name}"',
+  'extensionCenter.local.forgotToast': 'Removed the record of "{name}"',
+  'extensionCenter.local.failed': 'Action failed: {error}',
+  'extensionCenter.local.confirmForget':
+    'Remove the local skill record for "{name}"? The source directory stays; materialized copies are uninstalled from its bots.',
   'extensionCenter.localCollab.hint':
     'Collaborate directly with other apps on the same computer (no cloud involved).',
   'extensionCenter.localCollab.inkcop.enable': 'Enable InkCop collaboration',
@@ -2439,6 +2471,15 @@ export const enUS = {
   'settingCard.skills.publicHint':
     '“{name}” is a public skill shared by all Bots. Enabling or disabling it affects every Bot; manage it on the Skills page.',
   'settingCard.skills.openSkillsPage': 'Manage on Skills page',
+  'settingCard.localSkills.loading': 'Loading local skills…',
+  'settingCard.localSkills.empty':
+    'No local skills found yet (rescan from Extension Center → Local skills).',
+  'settingCard.localSkills.pick': 'Local skill',
+  'settingCard.localSkills.bots': 'Visible to',
+  'settingCard.localSkills.botsHint':
+    'These bots can use the skill once enabled; unchecking uninstalls it from that bot.',
+  'settingCard.localSkills.updateAvailable':
+    'This skill has an update; saving materializes the latest content.',
   'settingCard.workdir.protectAck':
     'I confirm restricting reads and writes in this working directory by these rules',
   'settingCard.workdir.portsAck':
