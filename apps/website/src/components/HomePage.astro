@@ -14,6 +14,9 @@ interface Props {
 
 const { copy, homePath, alternatePath, privacyPath, termsPath } = Astro.props;
 
+// Hero slogan renders one visual line per entry; `title` stays the canonical full string.
+const heroTitleLines = copy.hero.titleLines ?? [copy.hero.title];
+
 const shotImages = {
   loop: { src: '/images/Chat.png', width: 1024, height: 727 },
   team: { src: '/images/Team_group.png', width: 1024, height: 727 },
@@ -36,7 +39,7 @@ const shotImages = {
       <!-- Hero -->
       <section class="hero" aria-labelledby="slogan">
         <p class="eyebrow">{copy.hero.eyebrow}</p>
-        <h1 id="slogan" class="hero-title">{copy.hero.title}</h1>
+        <h1 id="slogan" class="hero-title">{heroTitleLines.map((line, index) => (<>{index > 0 && <br />}{line}</>))}</h1>
         <p class="hero-lede">{copy.hero.lede}</p>
         <div class="hero-actions">
           <a class="btn btn-dark btn-lg" href="#download">{copy.hero.primary}</a>

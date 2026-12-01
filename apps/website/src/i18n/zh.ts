@@ -19,6 +19,7 @@ export const zh = {
   hero: {
     eyebrow: '开源 · OpenMind · 完全本地运行',
     title: '用 KepCup 创建数字员工，变身效率狂魔',
+    titleLines: ['用 KepCup 创建数字员工，', '变身效率狂魔'],
     lede: 'KepCup 是一款开源桌面应用：在你的电脑上创建 Bot 团队，它们像真人同事一样沟通、干活、汇报——数据不离开你的机器，模型由你指定。',
     primary: '下载 KepCup',
     secondary: '在 GitHub 查看',
