@@ -29,6 +29,7 @@ import type { WikiService } from '../wiki/service.js';
 import type { WikiIndexFor } from '../wiki/fts.js';
 import type { ScheduleService } from '../schedule/service.js';
 import type { WatchService } from '../watch/service.js';
+import type { TriggerService } from '../trigger/service.js';
 import type { MailService } from '../mail/service.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { AttachmentsService } from '../domain/attachments.js';
@@ -73,6 +74,8 @@ export interface JobsRunnerDeps {
   schedules?: ScheduleService | undefined;
   /** W7 watch domain (watch_alert consumer). */
   watches?: WatchService | undefined;
+  /** D146 trigger domain (trigger_fire consumer). */
+  triggers?: TriggerService | undefined;
   /** D84 mail domain (mail_alert consumer). */
   mail?: MailService | undefined;
   /** D107 IM domain (im_alert / im_forward consumer). */
@@ -351,6 +354,15 @@ export class JobsRunner {
         }
         await this.#deps.schedules.runFireJob(job);
         return;
+      case 'trigger_fire':
+        // D146: app_start evaluation enqueued this boot's fire (dedupe
+        // trigger_fire:{id}:boot:{bootId}); the guard, delivery and row
+        // bookkeeping live in the trigger service.
+        if (this.#deps.triggers === undefined) {
+          throw new Error('trigger domain not wired; cannot run trigger_fire');
+        }
+        await this.#deps.triggers.runFireJob(job);
+        return;
       case 'watch_alert':
         // W7: the edge was committed with this job (dedupe watch:{id}:{seq}:{hash});
         // the alert card + the bot's wake are posted here, idempotently.
@@ -492,6 +504,8 @@ const JOB_PURPOSES: Readonly<Record<string, LlmPurpose>> = {
  */
 const RESPONSE_TRIGGER_JOBS: ReadonlySet<string> = new Set([
   'schedule_fire',
+  // D146：条件触发器的唤醒作业是响应触发（优先级 1）。
+  'trigger_fire',
   'event_delivery',
   'delegation_delivery',
   'watch_alert',

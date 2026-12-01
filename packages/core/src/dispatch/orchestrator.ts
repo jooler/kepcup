@@ -223,6 +223,7 @@ import type { ComputerToolGate } from '../tools/index.js';
 import { browserProfileKey, effectiveBrowserProfileId } from '../browser/profiles.js';
 import type { MemoryToolFacade } from '../tools/memory-tools.js';
 import type { ScheduleToolFacade } from '../tools/schedule-tools.js';
+import type { TriggerToolFacade } from '../tools/trigger-tools.js';
 import type { WatchToolFacade } from '../tools/watch-tools.js';
 import { WORKBENCH_OWN_READ_TOOLS, type WorkbenchToolFacade } from '../tools/workbench-tools.js';
 import { applyProfileChanges } from '../memory/service.js';
@@ -313,6 +314,11 @@ export interface OrchestratorEnvironmentFacade {
   >;
   offeredItems(): string[];
   installedToolchains(): InstalledToolchain[];
+}
+
+/** D146: what the orchestrator needs of the trigger domain (lazy facade from start.ts). */
+export interface OrchestratorTriggerFacade extends TriggerToolFacade {
+  contextSection(botId: string, conversationId: string): string;
 }
 
 /** W7: what the orchestrator needs of the watch domain (lazy facade from start.ts). */
@@ -479,6 +485,11 @@ export interface OrchestratorDeps {
    * `<watches>` context section and the watch cards' context lines.
    */
   watch?: OrchestratorWatchFacade | undefined;
+  /**
+   * D146 条件触发器（optional in stripped setups）：trigger_* tools 与 `<triggers>`
+   * 上下文段（lazy facade from start.ts）。
+   */
+  trigger?: OrchestratorTriggerFacade | undefined;
   /** D84 邮件通道：mail_* 工具、`<mail_accounts>` 与邮件卡的上下文行。 */
   mail?: MailService | undefined;
   /**
@@ -2416,6 +2427,43 @@ export class Orchestrator {
       reason: 'scheduled',
       extraAttributes,
       // 62.11 C13：到期 run 的主体 = 排期归属（覆盖 T1 的「直聊 owner」临时规则）。
+      ...(input.ownerPrincipalId != null ? { principalId: input.ownerPrincipalId } : {}),
+    });
+  }
+
+  /**
+   * D146: wakes the bot for one of its own triggers (app_start). Same shape as
+   * `deliverScheduleToBot`: an internal message (not shown as conversation content)
+   * delivered with reason `trigger`; the batch carries trigger_id / trigger_kind.
+   */
+  deliverTriggerToBot(input: {
+    botId: string;
+    conversationId: string;
+    triggerId: string;
+    triggerKind: string;
+    title: string;
+    note: string;
+    /** 62.11 C13：触发器归属（触发 run 的主体）。缺省 = 现状。 */
+    ownerPrincipalId?: string | null;
+  }): void {
+    const conversation = this.#deps.conversations.get(input.conversationId);
+    const bot = this.#deps.bots.get(input.botId);
+    if (!conversation || conversation.readOnly) return;
+    if (!bot || bot.status !== 'active') return;
+    if (!this.#deps.conversations.memberBotIds(input.conversationId).includes(input.botId)) return;
+    // 触发器是 Bot 自己的巡检：消息进 Bot 的上下文，但不作为对话内容展示——用结果说话。
+    const message = this.#appendSystemMessage(
+      input.conversationId,
+      'trigger_fired',
+      `触发器触发：「${input.title}」\n${input.note}`,
+      { internal: true },
+    );
+    this.#mailboxes.for(input.botId, input.conversationId).deliver({
+      conversationId: input.conversationId,
+      botId: input.botId,
+      messages: [message],
+      reason: 'trigger',
+      extraAttributes: { trigger_id: input.triggerId, trigger_kind: input.triggerKind },
       ...(input.ownerPrincipalId != null ? { principalId: input.ownerPrincipalId } : {}),
     });
   }
@@ -5094,6 +5142,7 @@ export class Orchestrator {
           : {}),
         ...(this.#deps.schedule !== undefined ? { schedule: this.#deps.schedule } : {}),
         ...(this.#deps.watch !== undefined ? { watch: this.#deps.watch } : {}),
+        ...(this.#deps.trigger !== undefined ? { trigger: this.#deps.trigger } : {}),
         ...(this.#deps.mail !== undefined
           ? {
               mail: this.#deps.mail,

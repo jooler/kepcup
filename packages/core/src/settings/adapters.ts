@@ -258,6 +258,10 @@ export interface AdapterDeps {
   watches?: {
     countForBot(botId: string): number;
   };
+  /** D146：一个 Bot 进行中 + 已暂停的触发器条数（只读）。缺省时回 unknown。 */
+  triggers?: {
+    countForBot(botId: string): number;
+  };
   /**
    * 已安装插件概要（只读）：邮件插件条目用它列候选、判断插件是否启用。
    * 缺省时 `mail.plugin` 回 unknown（不误判成「没装邮件插件」）。
@@ -2153,6 +2157,18 @@ export function scheduleCountAdapter(deps: AdapterDeps): ItemAdapter {
       }
       const count = deps.schedules.countForBot(target.botId);
       return counted(count, '还没有定时任务', `${count} 个定时任务`);
+    },
+  };
+}
+
+export function triggerCountAdapter(deps: AdapterDeps): ItemAdapter {
+  return {
+    read: (_item, target) => {
+      if (deps.triggers === undefined || target.botId === null) {
+        return snapshot('unknown', null, '还看不到条件触发器');
+      }
+      const count = deps.triggers.countForBot(target.botId);
+      return counted(count, '还没有条件触发器', `${count} 个条件触发器`);
     },
   };
 }

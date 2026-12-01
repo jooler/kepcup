@@ -313,6 +313,11 @@ import {
   schedulesDeclineOfferOutputSchema,
   schedulesCancelOutputSchema,
   watchesListInputSchema,
+  triggersListInputSchema,
+  triggersListOutputSchema,
+  triggerIdInputSchema,
+  triggerGetOutputSchema,
+  triggerMutateOutputSchema,
   watchesListOutputSchema,
   watchIdInputSchema,
   watchGetOutputSchema,
@@ -366,6 +371,7 @@ import type { RemoteHub } from '../remote/hub.js';
 import type { DraftService } from '../collab/drafts.js';
 import { assertPluginServersIntact } from '../plugins/guards.js';
 import type { WatchService } from '../watch/service.js';
+import type { TriggerService } from '../trigger/service.js';
 import type { MemoService } from '../workbench/memo-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
@@ -2759,6 +2765,33 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       return { watch: watches.get(input.id)! };
     }),
 
+    // --- triggers (D146)。62.11 C13：按调用者归属（同 watches 口径）。 ---
+    'triggers.list': method(triggersListInputSchema, triggersListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return {
+        triggers:
+          services.triggers?.listEntries(
+            input.conversationId,
+            principalId !== null ? principalId : undefined,
+          ) ?? [],
+      };
+    }),
+    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => ({
+      trigger: services.triggers?.get(input.id) ?? null,
+    })),
+    'triggers.pause': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.pause(input.id, callerPrincipal()) };
+    }),
+    'triggers.resume': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.resume(input.id, callerPrincipal()) };
+    }),
+    'triggers.cancel': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.cancel(input.id, callerPrincipal()) };
+    }),
+
     // --- W8 共享浏览器资料 ---------------------------------------------------
     'browserProfiles.list': method(voidInput, browserProfilesListOutputSchema, async () => ({
       profiles: domain.browserProfiles.list(),
@@ -2969,6 +3002,12 @@ function requireMemos(services: CoreServices): MemoService {
 function requireWatches(services: CoreServices): WatchService {
   if (!services.watches) throw new AppError('NOT_IMPLEMENTED', '监看服务未就绪');
   return services.watches;
+}
+
+/** D146: 条件触发器服务。 */
+function requireTriggers(services: CoreServices): TriggerService {
+  if (!services.triggers) throw new AppError('NOT_IMPLEMENTED', '触发器服务未就绪');
+  return services.triggers;
 }
 
 /** D94: 分享接收服务（Share Extension 投递与失败恢复）。 */

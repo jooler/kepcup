@@ -179,6 +179,7 @@ import { BoardService } from './board/board-service.js';
 import { BoardStore } from './board/board-store.js';
 import { buildWorkbenchSection, describeTime } from './workbench/context.js';
 import { WatchService } from './watch/service.js';
+import { TriggerService } from './trigger/service.js';
 import { MailService } from './mail/service.js';
 import { ImService } from './im/service.js';
 import { ImForwarder } from './im/forwarder.js';
@@ -193,6 +194,7 @@ import { AppAdapter } from './handover/adapters/app.js';
 import { McpAdapter } from './handover/adapters/mcp.js';
 import { MailAdapter } from './handover/adapters/mail.js';
 import { ScheduleAdapter } from './handover/adapters/schedule.js';
+import { TriggerAdapter } from './handover/adapters/trigger.js';
 import { WatchAdapter } from './handover/adapters/watch.js';
 import { SkillAdapter } from './handover/adapters/skill.js';
 import { MemoryAdapter, type HandoverMemoryPort } from './handover/adapters/memory.js';
@@ -200,7 +202,11 @@ import { WikiAdapter } from './handover/adapters/wiki.js';
 import { WidgetAdapter } from './handover/adapters/widget.js';
 import type { HandoverBotWriter } from './handover/adapters/common.js';
 import type { HandoverToolFacade } from './tools/handover-tools.js';
-import type { OrchestratorTodoFacade, OrchestratorWatchFacade } from './dispatch/orchestrator.js';
+import type {
+  OrchestratorTodoFacade,
+  OrchestratorTriggerFacade,
+  OrchestratorWatchFacade,
+} from './dispatch/orchestrator.js';
 import type { ScheduleToolFacade } from './tools/schedule-tools.js';
 import type { WorkbenchToolFacade } from './tools/workbench-tools.js';
 import {
@@ -735,6 +741,8 @@ export interface CoreServices {
   memos: MemoService | null;
   /** W7 确定性监看 (null while locked / errored). */
   watches: WatchService | null;
+  /** D146 条件触发器 (null while locked / errored). */
+  triggers: TriggerService | null;
   /** D84 邮件通道 (null while locked / errored). */
   mail: MailService | null;
   /** D107 IM 通道（54 号文档）(null while locked / errored). */
@@ -1075,6 +1083,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     wiki: null,
     wikiIndexes: null,
     schedules: null,
+    triggers: null,
     todos: null,
     board: null,
     memos: null,
@@ -1149,6 +1158,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         services.watches?.stop();
       } catch {
         // Timer already gone.
+      }
+      try {
+        services.triggers?.markCleanExit();
+        services.triggers?.stop();
+      } catch {
+        // Diagnostics / timer already gone.
       }
       try {
         services.mail?.stop();
@@ -2297,6 +2312,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // W7: the watch service is constructed after the orchestrator (alerts
     // wake turns through its mailboxes); the tool facade delegates lazily.
     let watchService: WatchService | null = null;
+    // D146: constructed after the orchestrator (trigger wakes go through its mailboxes).
+    let triggerService: TriggerService | null = null;
     let mailService: MailService | null = null;
     // D88: the handover host is constructed after mail / schedules (its adapters use
     // them); the butler's tools reach it through this lazy facade.
@@ -2318,6 +2335,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         watchService?.contextSection(botId, conversationId) ?? '',
       renderContextLine: (message) =>
         watchService?.renderContextLine(message) ?? '（监看记录已清理）',
+    };
+    const triggerFacade: OrchestratorTriggerFacade = {
+      create: (input) => triggerService!.create(input),
+      listForBotInConversation: (botId, conversationId) =>
+        triggerService!.listForBotInConversation(botId, conversationId),
+      cancelOwn: (botId, conversationId, triggerId) =>
+        triggerService!.cancelOwn(botId, conversationId, triggerId),
+      describe: (row) => triggerService!.describe(row),
+      fireabilityWarnings: (botId, conversationId) =>
+        triggerService!.fireabilityWarnings(botId, conversationId),
+      contextSection: (botId, conversationId) =>
+        triggerService?.contextSection(botId, conversationId) ?? '',
     };
     // D73 P3 §7.5: MCP Apps cards (tool results with `_meta.ui.resourceUri`) + UI-initiated calls.
     const appUi = new McpAppUiService({
@@ -2499,6 +2528,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const linkCounts = {
       schedules: (_botId: string): number => 0,
       watches: (_botId: string): number => 0,
+      triggers: (_botId: string): number => 0,
     };
     // 插件注册表在设置宿主之后才构造（它依赖 MCP 撤销效果）；`mail.plugin` 适配器经这个
     // 晚绑定引用读已安装插件，构造完立即赋值（同 remoteHub 的做法）。
@@ -2597,6 +2627,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       watches: {
         countForBot: (botId) => linkCounts.watches(botId),
+      },
+      triggers: {
+        countForBot: (botId) => linkCounts.triggers(botId),
       },
       // D96：remoteHub 在后面才构造，闭包晚绑定（读快照时它已就位）。
       remote: {
@@ -3049,6 +3082,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       schedule: scheduleFacade,
       watch: watchFacade,
+      trigger: triggerFacade,
       get mail() {
         return mailService ?? undefined;
       },
@@ -3211,8 +3245,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       notice: publishAppNotice,
     });
     watchService = watches;
+    // D146 条件触发器：app_start 在启动时评估一次（入队 trigger_fire），投递走 orchestrator；
+    // 重启风暴抑制靠 host_boots，close() 回写 clean_exit。
+    const triggers = new TriggerService({
+      db: mainDb,
+      runsDb,
+      clock,
+      ...(options.timers !== undefined ? { timers: options.timers } : {}),
+      logger,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      bots,
+      conversations,
+      jobs,
+      orchestrator,
+      messages,
+      publish: (event, payload) => events.emit(event as never, payload as never),
+      version: options.appVersion ?? null,
+    });
+    triggerService = triggers;
     linkCounts.schedules = (botId) => schedules.listActiveForBot(botId).length;
     linkCounts.watches = (botId) => watches.listLiveForBot(botId).length;
+    linkCounts.triggers = (botId) => triggers.countLiveForBot(botId);
     const mail = new MailService({
       db: mainDb,
       clock,
@@ -3587,6 +3640,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           ownerPrincipalOfHandover: (handoverId) =>
             handover.ownerPrincipalOfHandover(handoverId),
         }),
+        new TriggerAdapter({
+          triggers: {
+            listLiveForBot: (botId) => triggers.listLiveForBot(botId),
+            get: (triggerId) => triggers.get(triggerId),
+            countLiveForBot: (botId) => triggers.countLiveForBot(botId),
+            transferTo: (triggerId, target) => triggers.transferTo(triggerId, target),
+            describe: (row) => triggers.describe(row),
+          },
+          conversations: handoverConversations,
+          ownerPrincipalOfHandover: (handoverId) =>
+            handover.ownerPrincipalOfHandover(handoverId),
+        }),
         new SkillAdapter({
           skills: {
             privateEntries: (botId) =>
@@ -3756,6 +3821,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         removeForBotInConversation: (botId, conversationId) =>
           watches.removeForBotInConversation(botId, conversationId),
       },
+      // D146：触发器算 Bot 的个人资产，随对话 / Bot 删除清理、移出项目组即取消。
+      triggers: {
+        deleteForConversation: (conversationId) => triggers.deleteForConversation(conversationId),
+        prepareBotDeletion: (botId) => triggers.prepareBotDeletion(botId),
+        cancelForBotInConversation: (botId, conversationId) =>
+          triggers.cancelForBotInConversation(botId, conversationId),
+      },
       mail: {
         prepareBotDeletion: (botId) => mail.prepareBotDeletion(botId),
       },
@@ -3809,6 +3881,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         owner.kind === 'bot' ? memory.storeFor(owner.id) : wikiIndexes.forProject(owner.id),
       schedules,
       watches,
+      triggers,
       mail,
       im,
       handover,
@@ -3991,6 +4064,16 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'startup schedule catch-up failed',
+      );
+    }
+    // D146: app_start triggers evaluate once per process start (enqueue only; the
+    // jobs runner does the waking). A broken evaluation must never block startup.
+    try {
+      triggers.evaluateAppStart(triggers.recordBoot());
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'startup app_start trigger evaluation failed',
       );
     }
     schedules.start();
@@ -4238,6 +4321,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.board = board;
     services.memos = memos;
     services.watches = watches;
+    services.triggers = triggers;
     services.mail = mail;
     services.im = im;
     services.handover = handover;

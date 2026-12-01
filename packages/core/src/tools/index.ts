@@ -36,6 +36,7 @@ import {
   type ScheduleToolFacade,
 } from './schedule-tools.js';
 import { buildWatchTools, type WatchToolFacade } from './watch-tools.js';
+import { buildTriggerTools, type TriggerToolFacade } from './trigger-tools.js';
 import { buildMailTools, mailBoundFor, type MailSetupFacade } from './mail-tools.js';
 import type { MailService } from '../mail/service.js';
 import { buildBrowserTools } from './browser.js';
@@ -156,6 +157,11 @@ export interface ResponseToolDeps {
    * watch_list / watch_stop——异步托管动作，对话轮与任务都有。
    */
   watch?: WatchToolFacade | undefined;
+  /**
+   * D146 条件触发器（optional in stripped setups）：trigger_create / trigger_list /
+   * trigger_cancel——异步托管动作，对话轮与任务都有。
+   */
+  trigger?: TriggerToolFacade | undefined;
   /** D84 邮件通道。发信在对话轮被 readOnlyRefusal 拒绝。 */
   mail?: MailService | undefined;
   /**
@@ -1272,6 +1278,16 @@ export function buildResponseTools(input: {
         })
       : [];
 
+  // D146 trigger tools: an async hosted action like schedules / watches (turn + task).
+  const triggerTools =
+    deps.trigger !== undefined
+      ? buildTriggerTools({
+          identity,
+          trigger: deps.trigger,
+          ...(deps.principalId != null ? { principalId: deps.principalId } : {}),
+        })
+      : [];
+
   const mailTools =
     deps.mail !== undefined
       ? buildMailTools({
@@ -1549,6 +1565,7 @@ export function buildResponseTools(input: {
       ...wikiTools,
       ...scheduleTools,
       ...watchTools,
+      ...triggerTools,
       ...mailTools,
       ...presentTools,
       ...settingsTools,
@@ -1596,6 +1613,7 @@ export function buildResponseTools(input: {
     ...wikiTools,
     ...scheduleTools,
     ...watchTools,
+    ...triggerTools,
     ...mailTools,
     ...browserTools,
     // D105：计算机操控只在任务面（重副作用；对话轮不注册）。

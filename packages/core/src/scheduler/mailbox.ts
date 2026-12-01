@@ -25,7 +25,9 @@ export type TriggerReason =
   /** D84：新邮件唤醒（内部事件 mail_alert）。 */
   | 'mail'
   /** D109（54 号文档）：IM 入站唤醒（内部事件 im_alert）。 */
-  | 'im';
+  | 'im'
+  /** D146：Bot 自己设的条件触发器到了条件（MVP: app_start）。 */
+  | 'trigger';
 
 /** One source batch of a merged trigger (its own `<trigger>` segment). */
 export interface TriggerPart {

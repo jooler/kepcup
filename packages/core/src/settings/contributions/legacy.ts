@@ -14,6 +14,7 @@ import {
   scheduleCountAdapter,
   taintGuardAdapter,
   toolPolicyAdapter,
+  triggerCountAdapter,
   unattendedAdapter,
   watchCountAdapter,
   webSearchAdapter,
@@ -50,5 +51,6 @@ export const legacyContribution: SettingAdapterContribution = {
     'developer.mcpb': developerMcpbAdapter,
     'schedules.schedule': scheduleCountAdapter,
     'schedules.watch': watchCountAdapter,
+    'triggers.trigger': triggerCountAdapter,
   },
 };
