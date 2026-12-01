@@ -15,6 +15,12 @@ let localList: Array<Record<string, unknown>> = [];
 let catalogList: Array<Record<string, unknown>> = [];
 let removeError: unknown = null;
 let removeGate: Promise<void> | null = null;
+let connectError: unknown = null;
+let connectGate: Promise<void> | null = null;
+let connectFlowId = 'flow_conn';
+let listImpl: () => Promise<{ connections: Array<Record<string, unknown>> }> = async () => ({
+  connections: [],
+});
 
 vi.mock('$lib/rpc/client.svelte', () => ({
   core: {
@@ -27,7 +33,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
       calls.push({ method, params });
       switch (method) {
         case 'apps.connections.list':
-          return { connections: [] };
+          return listImpl();
         case 'apps.catalog.list':
           return { entries: catalogList };
         case 'apps.localConnectors.list':
@@ -38,6 +44,10 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           if (removeGate !== null) await removeGate;
           if (removeError !== null) throw removeError;
           return { ok: true };
+        case 'apps.connect':
+          if (connectGate !== null) await connectGate;
+          if (connectError !== null) throw connectError;
+          return { flowId: connectFlowId };
         default:
           return {};
       }
@@ -71,6 +81,9 @@ beforeEach(() => {
   calls.length = 0;
   removeError = null;
   removeGate = null;
+  connectError = null;
+  connectGate = null;
+  listImpl = async () => ({ connections: [] });
   localList = [view('labc')];
   catalogList = [{ connectorId: 'labc', origin: 'local' }];
 });
@@ -157,5 +170,177 @@ describe('appsStore 本机连接', () => {
     removeError = Object.assign(new Error('boom'), { code: 'INTERNAL' });
     await expect(appsStore.removeLocal('lxyz')).rejects.toThrow('boom');
     expect(appsStore.removingLocal['lxyz']).toBeUndefined(); // 失败后可再点
+  });
+});
+
+describe('appsStore 连接进行中标记（首连期间视图豁免「连接被删」判断）', () => {
+  const target = { kind: 'catalog', connectorId: 'producthunt' } as const;
+  // 单例 store 跨用例保留 flows / 标记：每条用例用独立的 flowId（终态事件按 flowId 查回目标）。
+  const emitFlow = (flowId: string, phase: string, extra: Record<string, unknown> = {}): void => {
+    handlers.get('apps.connect_flow')!({ flowId, phase, ...extra });
+  };
+
+  it('connect() 同步打标；进行中阶段保留；终态事件撒标', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_mark';
+    let release!: () => void;
+    connectGate = new Promise<void>((resolve) => (release = resolve));
+    const pending = appsStore.connect(target);
+    // RPC 还没返回就已经打标：core 发 `apps.connection_status` 可能早于 `apps.connect` 的返回。
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    release();
+    expect(await pending).toBe('flow_mark');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_mark', 'awaiting_consent');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_mark', 'reviewing_tools');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_mark', 'done');
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('连接失败 / 取消同样撒标，不会永久压着视图判断', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_boom';
+    connectError = Object.assign(new Error('boom'), { code: 'OAUTH_FLOW_FAILED' });
+    await expect(appsStore.connect(target)).rejects.toThrow('boom');
+    expect(appsStore.connectInProgress(target)).toBe(false);
+
+    connectError = null;
+    connectFlowId = 'flow_failed';
+    await appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_failed', 'failed');
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('clearFlow（滑下终态提示）与 core 重启都清理标记', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_clear';
+    await appsStore.connect(target);
+    appsStore.clearFlow(target);
+    expect(appsStore.connectInProgress(target)).toBe(false);
+
+    connectFlowId = 'flow_restart';
+    await appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    const onCoreStatus = handlers.get('core.status')!;
+    onCoreStatus({ status: 'ready' }); // 首次 ready 只记基线
+    onCoreStatus({ status: 'ready' });
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('去重拿到已结束的流程：不留下永久标记', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_replay';
+    emitFlow('flow_replay', 'cancelled'); // 事件先于 RPC 返回到达
+    await appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('只对目录目标生效：别的连接器不受影响', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_scope';
+    await appsStore.connect(target);
+    expect(appsStore.connectInProgress({ kind: 'catalog', connectorId: 'linear' })).toBe(false);
+    appsStore.clearFlow(target);
+  });
+
+  it('OAUTH_CLIENT_REQUIRED 只是停等手填客户端，不撤标记', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_byo';
+    await appsStore.connect(target);
+    emitFlow('flow_byo', 'failed', {
+      error: { code: 'OAUTH_CLIENT_REQUIRED', message: 'need client' },
+    });
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_byo', 'discovering');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_byo', 'done');
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('上一次流程的终态，不会撤掉这一次还在飞的连接标记', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_old';
+    await appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(true);
+
+    connectFlowId = 'flow_new';
+    let release!: () => void;
+    connectGate = new Promise<void>((resolve) => (release = resolve));
+    const pending = appsStore.connect(target);
+    emitFlow('flow_old', 'failed');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    release();
+    expect(await pending).toBe('flow_new');
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    emitFlow('flow_new', 'done');
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+
+  it('core 重启作废还在飞的 connect()：返回后不把死流程挂回来', async () => {
+    appsStore.start();
+    await settle();
+    appsStore.clearFlow(target);
+    connectFlowId = 'flow_zombie';
+    let release!: () => void;
+    connectGate = new Promise<void>((resolve) => (release = resolve));
+    const pending = appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    const onCoreStatus = handlers.get('core.status')!;
+    onCoreStatus({ status: 'ready' });
+    onCoreStatus({ status: 'ready' });
+    expect(appsStore.connectInProgress(target)).toBe(false);
+    release();
+    await pending;
+    expect(appsStore.connectInProgress(target)).toBe(false);
+    expect(appsStore.flowFor(target)?.flowId).not.toBe('flow_zombie');
+  });
+
+  it('clearFlow 发生在 RPC 返回之前：返回后不会把标记补回来', async () => {
+    appsStore.start();
+    await settle();
+    connectFlowId = 'flow_dismissed';
+    let release!: () => void;
+    connectGate = new Promise<void>((resolve) => (release = resolve));
+    const pending = appsStore.connect(target);
+    expect(appsStore.connectInProgress(target)).toBe(true);
+    appsStore.clearFlow(target);
+    expect(appsStore.connectInProgress(target)).toBe(false);
+    release();
+    await pending;
+    expect(appsStore.connectInProgress(target)).toBe(false);
+  });
+});
+
+describe('appsStore.refresh 连接列表以最后一次请求为准', () => {
+  it('先返回的新列表不会被后返回的旧列表盖住', async () => {
+    appsStore.start();
+    await settle();
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => (releaseOld = resolve));
+    let calls = 0;
+    listImpl = () => {
+      calls += 1;
+      if (calls === 1) {
+        return oldGate.then(() => ({ connections: [{ id: 'stale', connectorId: 'stale' }] }));
+      }
+      return Promise.resolve({ connections: [{ id: 'fresh', connectorId: 'producthunt' }] });
+    };
+    const first = appsStore.refresh();
+    const second = appsStore.refresh();
+    await second;
+    expect(appsStore.connections.map((connection) => connection.id)).toEqual(['fresh']);
+    releaseOld();
+    await first;
+    expect(appsStore.connections.map((connection) => connection.id)).toEqual(['fresh']);
   });
 });

@@ -19,7 +19,7 @@
   import AppConnectionsList from '$lib/features/apps/AppConnectionsList.svelte';
   import AppConnectionDetail from '$lib/features/apps/AppConnectionDetail.svelte';
   import ConnectAppPanel from '$lib/features/apps/ConnectAppPanel.svelte';
-  import { isCustomConnection } from '$lib/features/apps/app-catalog';
+  import { installedManageExit, installedManageView } from './installed-view';
   import McpSection from '$lib/features/settings/McpSection.svelte';
   import {
     FILTER_COUNT_KEYS,
@@ -109,9 +109,17 @@
     void plugins.load(true);
   });
 
-  // 深链 / 手动切换筛选时退出内容管理视图，回到插件网格。
+  // 深链 / 手动切换筛选时退出内容管理视图，回到插件网格。连接流程进行中例外：筛选值被
+  // 深链重写（含重复设置同名筛选）不该打断正在等浏览器回调 / 待确认的流程——面板一卸载，
+  // 进度提示与「确认并完成连接」就跟着没了。`untrack`：标记本身的变化不能反过来重置视图。
   $effect(() => {
     void filter;
+    const keep = untrack(
+      () =>
+        managingConnectorId !== null &&
+        appsStore.connectInProgress({ kind: 'catalog', connectorId: managingConnectorId }),
+    );
+    if (keep) return;
     contentView = null;
     managingConnectorId = null;
     detailConnectionId = null;
@@ -226,9 +234,10 @@
     { kind: 'capability-model', countKey: null, labelKey: 'plugins.kind.capabilityModel' },
   ];
 
-  function manageKinds(
-    plugin: PluginSummary,
-  ): Array<{ kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model'; labelKey: Parameters<typeof t>[0] }> {
+  function manageKinds(plugin: PluginSummary): Array<{
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model';
+    labelKey: Parameters<typeof t>[0];
+  }> {
     // P4-M2：实例型插件（counts / instanceCounts 为 0 的模版插件）也要出「管理」
     // 入口——添加第一个实例的唯一路径就是这张卡。
     return MANAGE_KINDS.filter(({ kind, countKey }) => {
@@ -292,27 +301,45 @@
     contentView = { kind, pluginId: plugin.id };
   }
 
-  // 连接 / 账号在流外被删（卸载插件、删除本机自建、失败的首次连接）后，别停在失效的详情 / 空列表上。
+  // 连接 / 账号在流外被删（卸载插件、删除本机自建、失败的首次连接）后，别停在失效的
+  // 详情 / 空列表上。判断口径在 installed-view.ts：授权流程期间连接行还是临时行，
+  // `apps.connections.list` 不返回它（连接数恒为 0）——那不是「被删了」，不能清管理态，
+  // 否则首连一开始就被弹回插件网格（用户报的两次跳回）。
+  // 依赖只到 `loaded` / 连接列表；管理态与「流程进行中」按 untrack 读，标记变化不重置视图。
   $effect(() => {
-    if (!appsStore.loaded) return;
-    const ids = new Set(appsStore.connections.map((connection) => connection.id));
-    if (
-      untrack(() => detailConnectionId) !== null &&
-      !ids.has(untrack(() => detailConnectionId)!)
-    ) {
-      detailConnectionId = null;
-    }
-    const connectorId = untrack(() => managingConnectorId);
-    // 0 账号的首连面板本身就是「该连接器没有任何连接」——只有当应用里还存在
-    // 别的连接（即被删的是这个连接器唯一的那条）时才清管理态，否则首连面板不可达。
-    if (
-      connectorId !== null &&
-      appsStore.connections.length > 0 &&
-      !appsStore.connections.some((connection) => connection.connectorId === connectorId)
-    ) {
-      managingConnectorId = null;
-    }
+    const loaded = appsStore.loaded;
+    const connections = appsStore.connections;
+    if (!loaded) return;
+    const decision = installedManageExit({
+      connections,
+      managingConnectorId: untrack(() => managingConnectorId),
+      detailConnectionId: untrack(() => detailConnectionId),
+      connecting: untrack(() => {
+        const connectorId = managingConnectorId;
+        return (
+          connectorId !== null && appsStore.connectInProgress({ kind: 'catalog', connectorId })
+        );
+      }),
+    });
+    if (decision.dropDetail) detailConnectionId = null;
+    if (decision.dropManage) managingConnectorId = null;
   });
+
+  /** 该连接器有进行中的连接流程（连接行还是临时行，账号数恒为 0）。 */
+  const manageConnecting = $derived(
+    managingConnectorId !== null &&
+      appsStore.connectInProgress({ kind: 'catalog', connectorId: managingConnectorId }),
+  );
+
+  /** 插件网格之下的那一层：账号详情 / 账号列表 / 首连面板（纯函数，见 installed-view.ts）。 */
+  const manageView = $derived(
+    installedManageView({
+      managingConnectorId,
+      detailConnectionId,
+      connections: appsStore.connections,
+      connecting: manageConnecting,
+    }),
+  );
 
   /**
    * 进入一个连接应用的账号管理流；视图按当前账号数反应式选择——
@@ -705,58 +732,52 @@
   {/if}
 
   {#if contentView === null}
-    {#if detailConnectionId !== null}
+    {@const view = manageView}
+    {#if view.kind === 'detail'}
+      <!-- 单账号直进详情（accounts.length === 1）与账号列表里点开的同一条路径；返回看是从哪层进来的。 -->
       <AppConnectionDetail
-        connectionId={detailConnectionId}
-        onBack={() => (detailConnectionId = null)}
+        connectionId={view.connectionId}
+        onBack={() => {
+          if (detailConnectionId !== null) detailConnectionId = null;
+          else managingConnectorId = null;
+        }}
       />
-    {:else if managingConnectorId !== null}
-      {@const accounts = appsStore.connections.filter(
-        (connection) =>
-          connection.connectorId === managingConnectorId && !isCustomConnection(connection),
-      )}
-      {#if accounts.length === 1}
-        <!-- 单账号：直进账号详情 -->
-        <AppConnectionDetail
-          connectionId={accounts[0]!.id}
-          onBack={() => (managingConnectorId = null)}
-        />
-      {:else}
-        <div class="space-y-3">
-          <Button
-            size="sm"
-            variant="ghost"
-            class="-ml-2 gap-1"
-            onclick={() => (managingConnectorId = null)}
-            data-testid="plugins-manage-back"
-          >
-            <ArrowLeft class="size-3.5" aria-hidden="true" />
-            {t('plugins.backToList')}
-          </Button>
-          {#if accounts.length > 1}
-            <AppConnectionsList
-              connectorId={managingConnectorId}
-              onOpen={(id) => (detailConnectionId = id)}
-              onGoCatalog={() => (managingConnectorId = null)}
+    {:else if view.kind !== 'grid'}
+      <div class="space-y-3">
+        <Button
+          size="sm"
+          variant="ghost"
+          class="-ml-2 gap-1"
+          onclick={() => (managingConnectorId = null)}
+          data-testid="plugins-manage-back"
+        >
+          <ArrowLeft class="size-3.5" aria-hidden="true" />
+          {t('plugins.backToList')}
+        </Button>
+        {#if view.kind === 'accounts'}
+          <AppConnectionsList
+            connectorId={view.connectorId}
+            onOpen={(id) => (detailConnectionId = id)}
+            onGoCatalog={() => (managingConnectorId = null)}
+          />
+        {:else}
+          <!-- 首连面板（0 账号）与流程进行中都停在这里：授权期间连接行是临时行，账号数恒为 0，
+               视图不能因此换层（见 installed-view.ts）。 -->
+          {@const entry = appsStore.catalog.find(
+            (candidate) => candidate.connectorId === view.connectorId,
+          )}
+          {#if entry !== undefined}
+            <ConnectAppPanel
+              target={{ kind: 'catalog', connectorId: view.connectorId }}
+              name={entry.title}
+              allowDisconnect={false}
+              testid="plugins-manage-connect-panel"
             />
           {:else}
-            <!-- 0 账号：直给首连面板 -->
-            {@const entry = appsStore.catalog.find(
-              (candidate) => candidate.connectorId === managingConnectorId,
-            )}
-            {#if entry !== undefined}
-              <ConnectAppPanel
-                target={{ kind: 'catalog', connectorId: managingConnectorId }}
-                name={entry.title}
-                allowDisconnect={false}
-                testid="plugins-manage-connect-panel"
-              />
-            {:else}
-              <p class="text-xs text-muted-foreground">{t('apps.catalog.loading')}</p>
-            {/if}
+            <p class="text-xs text-muted-foreground">{t('apps.catalog.loading')}</p>
           {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
     {:else}
       <div
         class="mb-2 flex flex-wrap items-center gap-1.5 px-0.5"
