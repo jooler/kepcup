@@ -710,19 +710,16 @@ html.wco [data-streamdown='table-fullscreen'] {
   padding: 0 2px;
 }
 
-/* @提及胶囊（输入框 mention node view 与消息正文共用）：Bot 显示头像 + 名称，
-   名称与描边/底色取目标 Bot 的强调色（MentionChip 经 --mention-accent 下发，
-   可能是随主题翻转的 var(--avatar-mono)）；项目组 / 团队成员 / 本地路径没有强调
-   色，跟随当前文字色。目标解析不到时走原来的 .composer-mention / 气泡胶囊，
-   这条规则不命中。 */
+/* @提及胶囊（输入框 mention node view 与消息正文共用）：内容只有头像/图标 + 名称
+   （不显示 `@`，见 MentionChip），没有底色和边框；名称取目标 Bot 的强调色
+   （MentionChip 经 --mention-accent 下发，可能是随主题翻转的
+   var(--avatar-mono)），项目组 / 团队成员 / 本地路径没有强调色，跟随当前文字色。
+   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。 */
 .mention-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in oklab, var(--mention-accent, currentColor) 32%, transparent);
-  background: color-mix(in oklab, var(--mention-accent, currentColor) 12%, transparent);
-  padding: 0 4px;
+  padding: 0 2px;
   color: var(--mention-accent, inherit);
   line-height: 1.45;
   vertical-align: baseline;

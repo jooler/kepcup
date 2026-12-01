@@ -2,14 +2,19 @@
   /**
    * @提及胶囊（输入框 mention 节点与消息正文共用一份）：
    *
-   * - Bot：目标 Bot 的头像 + 名称，名称与胶囊描边/底色取该 Bot 的强调色
+   * - Bot：目标 Bot 的头像 + 名称，名称取该 Bot 的强调色
    *   （`resolveAccentColor`：显式 accent_color → 预置头像内嵌色 → 默认黑白）。
    * - 项目组 / 团队成员 / 本地文件文件夹：图标 + 名称，跟随当前文字色（没有
    *   强调色可言），与输入框 @ 菜单的图标口径一致。
    *
+   * 内容只有「头像/图标 + 名称」，不渲染 `@`：TipTap 的 mention 节点 attrs 里只有
+   * 名称（`@` 是选中候选时被删掉的触发符，不在文档里），消息正文的 `@` 也只来自
+   * 这里的模板，所以视觉与光标/退格都不受 `@` 影响。没有底色与边框（见 app.css
+   * 的 `.mention-chip` 段）。
+   *
    * 只做展示：点击、跳转、输入行为都由调用方（MentionLink / TipTap node view）
    * 决定。强调色经 `--mention-accent` 下发（可能是 `var(--avatar-mono)`，必须走
-   * 样式而不是属性），具体样式在 app.css 的 `.mention-chip` 段。
+   * 样式而不是属性）。
    */
   import { File as FileIcon, Folder as FolderIcon, User as UserIcon, Users } from '@lucide/svelte';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
@@ -76,5 +81,5 @@
   {:else if kind === 'file'}
     <FileIcon class="{iconClass} mention-chip-icon" aria-hidden="true" />
   {/if}
-  <span class="mention-chip-label">{isLocal ? label : `@${label}`}</span>
+  <span class="mention-chip-label">{label}</span>
 </span>

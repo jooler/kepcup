@@ -215,7 +215,8 @@ test.describe('输入框草稿按会话缓存', () => {
       await composer.pressSequentially('@提及甲');
       await expect(page.locator('[data-testid="mention-popup"] button').first()).toBeVisible();
       await composer.press('Enter');
-      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('@提及甲');
+      // 胶囊只有头像 + 名称（不显示 `@`）。
+      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('提及甲');
       await composer.pressSequentially(' 记得这件事');
 
       // 切到甲的会话再切回：@ 提及仍是 mention 节点（高亮显示、退格整段
@@ -223,7 +224,7 @@ test.describe('输入框草稿按会话缓存', () => {
       await openConversation(page, '提及甲');
       await expect(composer).toHaveText('');
       await openConversation(page, '提及乙');
-      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('@提及甲');
+      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('提及甲');
       await expect(composer).toContainText('记得这件事');
 
       // 发送后消息条目里 @XXX 正确显示（气泡内提及高亮 + markdown 原文给 AI）。
@@ -231,7 +232,7 @@ test.describe('输入框草稿按会话缓存', () => {
       await composer.press('Meta+Enter');
       await expect(
         page.locator('[data-testid="user-bubble"]').first().locator('[data-testid="user-mention"]'),
-      ).toHaveText('@提及甲', { timeout: 15_000 });
+      ).toHaveText('提及甲', { timeout: 15_000 });
     } finally {
       await closeSession(session);
     }
