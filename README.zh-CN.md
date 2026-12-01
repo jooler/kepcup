@@ -21,7 +21,7 @@
 
 ![KepCup](apps/website/public/images/Meet_KepCup.png)
 
-**创建一个团队，只为你服务！**
+**用 KepCup 创建数字员工，变身效率狂魔**
 
 [kepcup.app](https://kepcup.app) · 文档 · v0.1.0 发行说明 · [GPL-3.0](LICENSE)
 

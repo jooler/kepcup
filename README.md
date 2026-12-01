@@ -21,7 +21,7 @@ A Bot is a person—built along three dimensions: persona, cognition, and capabi
 
 ![KepCup](apps/website/public/images/Meet_KepCup.png)
 
-**Build a team. Only for you.**
+**Create digital employees with KepCup. Become an efficiency monster.**
 
 [kepcup.app](https://kepcup.app) · [Docs](docs/README.md) · [v0.1.0 release notes](docs/releases/v0.1.0.md) · [GPL-3.0](LICENSE)
 
