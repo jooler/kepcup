@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowUp, AudioLines, Loader2, Paperclip, Plus, Reply, Speech, X } from '@lucide/svelte';
   import { Editor } from '@tiptap/core';
-  import type { JSONContent } from '@tiptap/core';
+  import type { JSONContent, NodeViewRendererProps } from '@tiptap/core';
   import { Markdown } from '@tiptap/markdown';
   import { CharacterCount, Placeholder } from '@tiptap/extensions';
   import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
@@ -42,6 +42,7 @@
   } from './composer-editor';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { avatarOnFillForeground, resolveAccentColor } from '$lib/avatars/presets';
+  import MentionChip from './MentionChip.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
   import { composerDrafts, type PendingUpload } from './composer-drafts.svelte';
@@ -426,6 +427,65 @@
   }
 
   /**
+   * @ 提及节点的 node view：把 mention 渲染成和消息正文同一个胶囊（目标 Bot 的
+   * 头像 + 名称 + 该 Bot 的强调色）。头像可能是上传图片（dataURL 异步取回），
+   * 所以 DOM 交给 Svelte 组件管理；mention 是 atom 节点没有内容，ProseMirror 只
+   * 保留位置与选中语义。解析不到目标（注册表还没加载 / 本地路径）时按 kind
+   * 回退：Bot 显示名称 + 首字母占位头像，文件/文件夹显示图标。
+   */
+  function composerMentionNodeView({ node }: NodeViewRendererProps) {
+    const host = document.createElement('span');
+    host.className = 'composer-mention-host';
+    let mounted: ReturnType<typeof mount> | null = null;
+    let renderedKey = '';
+    const render = (current: NodeViewRendererProps['node']): void => {
+      const token = String(current.attrs.id ?? '');
+      const label = String(current.attrs.label ?? token);
+      const key = `${token}\u0000${label}`;
+      if (mounted !== null && key === renderedKey) return;
+      renderedKey = key;
+      if (mounted !== null) {
+        void unmount(mounted);
+        mounted = null;
+      }
+      host.textContent = '';
+      const local = parseLocalPathMentionToken(token);
+      // 注册表在编辑器构造 effect 里读取会变成它的依赖（联系人变化会重建编辑器），
+      // 这里必须 untrack——胶囊只需要当下的值。
+      const target =
+        local === null
+          ? untrack(() => mentionTargets.find((item) => item.token === token))
+          : undefined;
+      mounted = mount(MentionChip, {
+        target: host,
+        props: {
+          kind: local?.kind ?? target?.kind ?? 'bot',
+          token,
+          name: local === null ? (target?.name ?? label) : label,
+          avatar: target?.avatar ?? null,
+          accentColor: target?.accentColor ?? null,
+          path: local?.path ?? null,
+          testId: 'composer-mention',
+        },
+      });
+    };
+    render(node);
+    return {
+      dom: host,
+      update: (updated: NodeViewRendererProps['node']) => {
+        render(updated);
+        return true;
+      },
+      // 胶囊 DOM 完全由 Svelte 管，ProseMirror 不需要跟踪这里的 DOM 变更。
+      ignoreMutation: () => true,
+      destroy: () => {
+        if (mounted !== null) void unmount(mounted);
+        mounted = null;
+      },
+    };
+  }
+
+  /**
    * @ 菜单「选择文件或文件夹」：先删掉触发中的 @query 关闭弹层，再拉起原生
    * 面板；选中后把文件/文件夹 mention 节点插回原位置（取消则什么都不留）。
    */
@@ -624,6 +684,9 @@
                 botId: target.token,
                 name: target.name,
                 avatar: target.avatar ?? null,
+                // 与胶囊/消息正文同口径：预置头像的填充色取 Bot 的强调色
+                // （缺省时 BotAvatar 自己回退到预置串内嵌色）。
+                accentColor: target.accentColor ?? null,
                 class: 'size-5',
                 animated: false,
               },
@@ -769,7 +832,9 @@
             ...(inInjectMode
               ? []
               : [
-                  composerMention.configure({
+                  composerMention
+                    .extend({ addNodeView: () => composerMentionNodeView })
+                    .configure({
                     // 退格删除提及节点时保留触发符 @（扩展内建行为）：删除后的
                     // insertText('@') 事务会让 suggestion 插件立刻重开弹层（空查询
                     // = 全部候选），可直接继续选目标。一次 Backspace 仍删掉整个

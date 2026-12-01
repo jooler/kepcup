@@ -10,6 +10,7 @@
   import VoiceMessageBubble from './VoiceMessageBubble.svelte';
   import { isVoiceMessage, voiceAttachmentOf } from './voice-message';
   import { buildLocalPathMentionTargets, buildMentionTargets } from './composer-text';
+  import { setMentionTargets } from './mention-targets-context';
   import { composerTextToMarkdown } from './user-markdown';
   import { messageBubbleStyle, uiConfig } from '$lib/uiConfig';
 
@@ -90,6 +91,8 @@
     }),
     ...buildLocalPathMentionTargets(message.mentions),
   ]);
+  // markdown 深处的 MentionLink 取同一份注册表渲染胶囊（头像 + 强调色）。
+  setMentionTargets(() => mentionTargets);
   const userText = $derived('text' in message.content ? message.content.text : '');
   /**
    * 用户气泡是 markdown 源码：@提及转成 mention 链接（渲染后仍是胶囊），
