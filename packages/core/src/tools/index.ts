@@ -341,8 +341,9 @@ export interface ResponseToolDeps {
 }
 
 /**
- * Read-only file tools a supervisor turn keeps (design 30 §2.1 只读查询): no
- * write / edit, no bash — commands only run inside tasks.
+ * Read-only surface of a supervisor turn (design 30 §2.1 只读查询): read / ls /
+ * find / grep plus `bash` — the bash tool is gate-limited to read-only commands
+ * (`readOnlyBash`, see buildCodingTools); everything else still runs in tasks.
  */
 const TURN_FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'find', 'grep', 'bash']);
 

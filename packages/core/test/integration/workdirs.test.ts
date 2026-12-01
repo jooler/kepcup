@@ -355,11 +355,14 @@ describe('workdirs (P04)', () => {
     expect(approvals.approvals.filter((a) => a.kind === 'command')).toEqual([]);
     expect(await changedFiles(core, task.id)).toBeNull();
 
-    // A turn is not even offered a write path.
+    // A turn is not offered a write path. Its bash is gate-limited to read-only
+    // commands (`readOnlyBash`) — the gate itself is pinned in
+    // read-only-bash-gate.test.ts.
     const turnRequests = llm.requestsFor('mock-main').filter((req) => !isTaskRequest(req));
     expect(turnRequests.length).toBeGreaterThan(0);
     for (const req of turnRequests) {
-      expect(toolNames(req).filter((name) => /^(write|edit|bash|acquire_workdir_write)$/.test(name))).toEqual([]);
+      expect(toolNames(req).filter((name) => /^(write|edit|acquire_workdir_write)$/.test(name))).toEqual([]);
+      expect(toolNames(req)).toContain('bash');
     }
   }, 120_000);
 

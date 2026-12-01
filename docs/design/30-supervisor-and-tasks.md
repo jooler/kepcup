@@ -86,7 +86,7 @@
 | 引擎          | **固定内置 pi**（§8.4 降级除外）                           |
 | 轮次上限        | 不设（`TURN_MAX_TURNS=0`）。提示词要求 Bot 自行估计工作量并立量化线：超简单的（一两次只读查询能收口的）直接答，预计超过一两次只读查询才能收口的与一切要动手的用 `start_task`；没派任务也不因步数失败 |
 | 可写          | 消息；任务（派出 / 注入 / 取消）；记忆候选、Wiki 入库请求、定时任务、网页监看、技能生成请求、应用设置（异步托管动作）  |
-| 不可写         | 文件、命令、浏览器、媒体生成、技能安装、环境安装——一律经任务                  |
+| 不可写          | 文件写入、改状态的命令、浏览器、媒体生成、技能安装、环境安装——一律经任务（只读文件与只读命令例外，见下）                  |
 | 结束          | 最终回复自动发送（D48 不变）；无话可说时 `skip_reply`              |
 
 
@@ -96,7 +96,7 @@
 | 组        | 工具                                                                                                                                              |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 对话核心     | `send_message`、`skip_reply`（任务报告不在对话里转发，用户在任务卡查看，§6.1）                                                         |
-| 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir 只读读取（read / ls / grep / find）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
+| 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir 只读读取（read / ls / grep / find）与**只读命令**（`bash` 经 `isReadOnlyCommand` 闸门，非只读命令直接拒绝并提示拉任务）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
 | 任务管理     | `start_task`、`inject_task`、`cancel_task`、`list_tasks`                                                                                           |
 | 异步托管动作   | `delegate_to_bot`、`cancel_delegation`、定时任务、网页监看（`watch_create` / `watch_list` / `watch_stop`，D79）、Wiki 入库请求、应用设置（`settings_search` / `settings_read` / `settings_change`，D89：档位由宿主裁定，写入与出设置卡均由宿主确定性执行，见 [38](38-conversational-settings.md)）、记忆候选（`propose_profile_change` 在对话轮里非阻塞提交）、技能生成请求（`create_skill`，只登记 `skill_authoring` 后台作业，生成、验证、启用都在后台 loop 里完成；见 DEV-013）；管家另有 `propose_bot` / `propose_bots` / `propose_project` / `suggest_route`；`list_bots` |
 | 轻量检索（可选） | `web_search` / `web_fetch`，按 Bot 配置开关；不设步数上限（见 DEV-017）                                                                                       |
@@ -104,7 +104,7 @@
 
 **网页监看（D79）在对话轮工具面**：创建监看只是登记一个由宿主确定性执行的只读检查（取页在宿主的隐藏后台页里完成，不操作页面），与定时任务同属异步托管动作，对话轮可直接 `watch_create`；任务的工具面也有这三个工具。监看本身见 [02 §网页监看](02-execution.md#网页监看d79)。
 
-对话轮只读这条**在执行期校验**，不只靠不注册工具：与 D71 单跳同理——注册期摘除是让模型少看到无用工具的优化，工具网关按 `loop_type='turn'` 硬拒一切写路径（`RUN_READ_ONLY`）才是保障。对话轮的工具面里没有 `bash`、浏览器、媒体生成、写入 / 需确认的 MCP 工具（网关调用时再校验，不符 → `RUN_READ_ONLY`）、`install_skill`、`request_environment`、`request_access`、`delegate_task`；`install_skill`（会落盘）只在任务里。
+对话轮只读这条**在执行期校验**，不只靠不注册工具：与 D71 单跳同理——注册期摘除是让模型少看到无用工具的优化，工具网关按 `loop_type='turn'` 硬拒一切写路径（`RUN_READ_ONLY`）才是保障。对话轮的工具面里没有完整 `bash`——只有只读命令（`buildCodingTools` 的 `readOnlyBash`：`isReadOnlyCommand` 判为只读的 `git status` / `log` / `diff` / `branch` 列出、`ls` / `cat` / `grep` / `rg` / `find` 等直接执行，其余命令当场拒绝并提示拉任务），也没有浏览器、媒体生成、写入 / 需确认的 MCP 工具（网关调用时再校验，不符 → `RUN_READ_ONLY`）、`install_skill`、`request_environment`、`request_access`、`delegate_task`；`install_skill`（会落盘）只在任务里。
 
 **对话轮永不等用户**（见 DEV-014）：阻塞审批会占住（Bot, 对话）的 mailbox，用户再说什么都只能排队。因此 `propose_profile_change` 在对话轮里改为非阻塞提交——审批卡不随对话轮结束而取消，用户决定后以内部事件 `profile_change_result` 唤醒下一轮（任务里仍阻塞）；对话轮的 read / ls / find / grep 越界时当场失败（`PATH_OUT_OF_SCOPE`，提示派任务、在任务里 `request_access`），不发起访问审批，已有授权覆盖的路径照常可读。
 
