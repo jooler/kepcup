@@ -611,13 +611,14 @@ export const platformTeamCachePutConversationsInputSchema =
   });
 export const platformTeamCachePutConversationsOutputSchema = z.object({ ok: z.literal(true) });
 
-export const platformTeamCachePutMessagesInputSchema =
-  platformTeamCachePartitionInputSchema.extend({
+export const platformTeamCachePutMessagesInputSchema = platformTeamCachePartitionInputSchema.extend(
+  {
     conversationId: z.string().min(1),
     /** 按 seq upsert；replace=true = 该会话全量重置（损坏 / seq 越界重拉用）。 */
     messages: z.array(messageCacheSchema),
     replace: z.boolean().optional(),
-  });
+  },
+);
 export const platformTeamCachePutMessagesOutputSchema = z.object({ ok: z.literal(true) });
 
 export const platformTeamCacheGetConversationsInputSchema = platformTeamCachePartitionInputSchema;
@@ -625,12 +626,14 @@ export const platformTeamCacheGetConversationsOutputSchema = z.object({
   conversations: z.array(conversationCacheSchema),
 });
 
-export const platformTeamCacheGetMessagesInputSchema = platformTeamCachePartitionInputSchema.extend({
-  conversationId: z.string().min(1),
-  /** seq < beforeSeq（上滑分页）；缺省 = 最新一页。语义对齐 core messages.list。 */
-  beforeSeq: z.number().int().optional(),
-  limit: z.number().int().min(1).max(200).default(60),
-});
+export const platformTeamCacheGetMessagesInputSchema = platformTeamCachePartitionInputSchema.extend(
+  {
+    conversationId: z.string().min(1),
+    /** seq < beforeSeq（上滑分页）；缺省 = 最新一页。语义对齐 core messages.list。 */
+    beforeSeq: z.number().int().optional(),
+    limit: z.number().int().min(1).max(200).default(60),
+  },
+);
 export const platformTeamCacheGetMessagesOutputSchema = z.object({
   /** 按 seq 升序返回（core messages.list 同款：desc 取页后再反转）。 */
   messages: z.array(messageCacheSchema),
@@ -1044,8 +1047,18 @@ export const appsSetClientCredentialsInputSchema = z.object({
   clientSecret: z.string().max(2048).optional(),
 });
 
-/** 主进程服务的外部打开：只允许 https，或主机为回环地址的 http（main 侧再校验）。 */
-export const shellOpenExternalInputSchema = z.object({ url: z.string().min(1).max(8192) });
+/**
+ * 主进程服务的外部打开：只允许 https，或主机为回环地址的 http（main 侧再校验）。
+ * 长度上限是防滥用护栏，不是防线本身（协议 / 主机 / 凭据校验在 main 侧
+ * `isOpenableExternalUrl`）。重新授权按设计全量回拼已授予 scope（D73「重新授权
+ * 绝不能丢掉以前授予/追加过的 scope」），授权 URL 随授权服务器支持的 scope 列表
+ * 增长——Cloudflare 2026-12 实测 500+ scope 时授权 URL 8540 字符，旧 8192 上限会
+ * 把合法重连拒成「Invalid input for shell.openExternal」。
+ */
+const SHELL_OPEN_EXTERNAL_URL_MAX_CHARS = 65536;
+export const shellOpenExternalInputSchema = z.object({
+  url: z.string().min(1).max(SHELL_OPEN_EXTERNAL_URL_MAX_CHARS),
+});
 export const shellOpenExternalOutputSchema = z.object({ ok: z.boolean() });
 export type ShellOpenExternalInput = z.infer<typeof shellOpenExternalInputSchema>;
 export type ShellOpenExternalOutput = z.infer<typeof shellOpenExternalOutputSchema>;
@@ -1642,7 +1655,10 @@ export const reportsSubmitInputSchema = z.object({
   surface: z.string().max(32).optional(),
   snapshot: reportTeamSnapshotSchema.optional(),
   /** Renderer-hidden rows omitted from local reply/context collection; the target remains reportable. */
-  excludedMessageIds: z.array(z.string().min(1).max(128)).max(REPORT_EXCLUDED_MESSAGE_IDS_MAX).optional(),
+  excludedMessageIds: z
+    .array(z.string().min(1).max(128))
+    .max(REPORT_EXCLUDED_MESSAGE_IDS_MAX)
+    .optional(),
 });
 export const reportsSubmitOutputSchema = z.object({
   status: z.enum(['queued', 'duplicate', 'rejected']),

@@ -1,7 +1,12 @@
 import { request as httpRequest, createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mcpServerSchema, type AppConnectFlowPayload, type McpServer } from '@kepcup/shared';
+import {
+  mcpServerSchema,
+  shellOpenExternalInputSchema,
+  type AppConnectFlowPayload,
+  type McpServer,
+} from '@kepcup/shared';
 import {
   publishCimdDocument,
   simulateBrowser,
@@ -128,6 +133,10 @@ async function setup(options: SetupOptions = {}): Promise<Ctx> {
   const shell: ShellHostRpc = {
     async openExternal({ url }) {
       shellCalls.push(url);
+      // 与主进程 runSpec 同款入参校验（端口 B 的 shellOpenExternalInputSchema）：
+      // 模拟真实链路——重新授权全量回拼已授予 scope 时授权 URL 会超过旧 8192 上限，
+      // 长度/形态不合规的 URL 在这里被拒（Invalid input for shell.openExternal）。
+      shellOpenExternalInputSchema.parse({ url });
       if ((options.browser ?? 'auto') === 'auto') {
         const run = simulateBrowser(url);
         run.catch(() => undefined);
@@ -671,6 +680,66 @@ describe('超时 / 取消 / 去重', () => {
     expect(d.flowId).not.toBe(a.flowId);
     ctx.flows.cancel(d.flowId);
     await until(() => ctx.flows.activeFlowIds().length === 0);
+  });
+
+  it('重连全量回拼已授予 scope：授权 URL 超过 8192 也能打开（Invalid input 回归）', async () => {
+    // Cloudflare 形态：AS 支持 500+ scope，重新授权时 existingScopes（已授予 ∪ pending
+    // step-up）全量回拼（D73：重新授权绝不能丢掉以前授予/追加过的 scope）→ 授权
+    // URL 8000+ 字符，旧 8192 上限在主进程把打开请求拒成 Invalid input。
+    const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
+    const grantedScopes = Array.from({ length: 200 }, (_, i) => [
+      `access-zone-${i}.read`,
+      `access-zone-${i}.write`,
+    ]).flat();
+    ctx.flows.attachCatalogHost({
+      begin: ({ connectorId }) => {
+        const row = ctx.store.create({
+          connectorId,
+          connectorVer: '1.0.0',
+          label: 'Stub',
+          serverUrl: ctx.fake.mcpUrl,
+          status: 'connecting',
+        });
+        return {
+          connectorId,
+          title: 'Stub',
+          serverUrl: ctx.fake.mcpUrl,
+          defaultScopes: [],
+          connectionId: row.id,
+          reconnectTo: 'conn_reconnect_target',
+          existingScopes: grantedScopes,
+        };
+      },
+      abandon: (connectionId) => {
+        if (ctx.store.get(connectionId) !== null) {
+          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+        }
+      },
+      settle: async ({ connectionId }) => ({
+        connectionId,
+        isNew: true,
+        accountLabel: null,
+        review: [],
+      }),
+      confirm: async () => undefined,
+      reject: async ({ connectionId }) => {
+        if (ctx.store.get(connectionId) !== null) {
+          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+        }
+      },
+    });
+    const target = { kind: 'catalog', connectorId: 'stub' } as const;
+    const { flowId } = ctx.flows.start({ target, connectionId: 'conn_reconnect_target' });
+    await until(() => ctx.shellCalls.length === 1);
+    // 设计要求不丢 scope → 授权 URL 超过旧 8192 上限。
+    expect((ctx.shellCalls[0] as string).length).toBeGreaterThan(8192);
+    expect(new URL(ctx.shellCalls[0] as string).searchParams.get('scope')).toContain(
+      'access-zone-0.read',
+    );
+    await simulateBrowser(ctx.shellCalls[0] as string);
+    await until(() => !ctx.flows.activeFlowIds().includes(flowId));
+    expect(phases(ctx, flowId).at(-1)).toBe('done');
+    ctx.flows.cancel(flowId);
   });
 
   it('目录去重并入 grantBotId：后到者的 Bot 一起授权；授权已开始 / 流程已终止后再来的 grantBotId 走新流程，不追溯', async () => {
