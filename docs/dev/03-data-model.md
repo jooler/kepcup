@@ -70,6 +70,8 @@
 | main | `0081_principal_profile.sql` | T2（C11）：`profile_items` / `profile_proposals` 增 `principal_key NOT NULL DEFAULT ''`；`profile_card` 重建为 `principal_key TEXT PRIMARY KEY`（旧行迁 `''`） |
 | main | `0082_personal_domain_owner.sql` | T6（C13）：todos / memos / memo_groups / schedules / watches / stickies 六表增可空 `owner_principal_id` + owner 索引（stickies 为 `scope='global'` partial 索引） |
 | main | `0083_d140_approvals_grants.sql` | D140：`grants` 重建（duration CHECK 增 `task`，「本任务内允许」）；`approvals` 重建（kind 增 `worktree_apply`，带全现有 kind）。列与索引不变，旧行原样保留 |
+| main | `0084_ai_reporting.sql` | Microsoft Store 11.16：新表 `report_outbox`、`message_reactions` |
+| main | `0085_bot_triggers.sql` | D146：新表 `triggers`、`host_boots`（Bot 条件触发器 + 进程启动记录） |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -701,6 +703,42 @@ CREATE INDEX watches_bot ON watches(bot_id, status);
 - 边沿提醒与 `alert_seq + 1` 在同一事务里登记 `watch_alert` 作业（`jobs.dedupe_key = watch:{id}:{seq}:{hash}`）；提醒卡与暂停卡是 messages 里的 card（`cardType: 'watch'`，内容带 `watchId` / `watchEvent`（created / alert / paused）/ `watchSeq` / `watchKey` / `watchSummary`，暂停卡另带 `watchPauseReason`（`failures` / `too_frequent`）与 `watchFailures`（暂停时的连续失败次数）），不另建表；唤醒 Bot 的是内部 system_event `watch_alert`（文本以「监看提醒（{id}，第 {seq} 次）」开头，作业重跑据此判断唤醒是否已记录）。
 - D88 移交（P1，`WatchService.transferTo`，无迁移）：同一行就地改 `bot_id` / `conversation_id`（`version + 1`，CAS），`last_text` / `last_matched` / `alert_seq` 原样保留，接手方不会把已提醒过的状态再提醒一次；`last_hash` / `last_quiet_hash` 在两边浏览器资料相同时保留，不同时清空（接手方第一次检查只建基线，不因换了资料误报「页面变化」）；私聊里的改到接手方私聊（同一事务在那里补一张 `created` 卡），项目组里的留在原项目组；排队中的 `watch_alert` 作业（`dedupe_key like 'watch:{id}:%'`）同一事务改到接手方名下。原对话里的旧卡因 `conversation_id` 不同而显示「已移交给 {B}」。
 - `stopped` 行保留（不出现在列表里）；删除对话 / Bot、移出项目组时删除。
+
+### triggers / host_boots（D146，main 0085）
+
+Bot 条件触发器（[todo/bot-triggers.md](../../todo/bot-triggers.md)）：把「非时间、非页面轮询」的触发源编译成一条 `trigger_fire` 持久作业，复用 jobs 去重、主动消息护栏与 orchestrator 投递。MVP 只有 `app_start`（每次进程启动评估一次）。
+
+```sql
+CREATE TABLE triggers (
+  id                 TEXT PRIMARY KEY,      -- trg_...
+  bot_id             TEXT NOT NULL,
+  conversation_id    TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  kind               TEXT NOT NULL CHECK (kind IN ('app_start','event','condition','webhook')),
+  source_json        TEXT NOT NULL,         -- app_start 为 {"kind":"app_start"}
+  title              TEXT NOT NULL DEFAULT '',
+  note               TEXT NOT NULL,         -- 触发时给 Bot 的指令（同 schedule.note）
+  once               INTEGER NOT NULL DEFAULT 0,
+  cooldown_sec       INTEGER NOT NULL DEFAULT 60,
+  expires_at         INTEGER,
+  status             TEXT NOT NULL CHECK (status IN ('active','paused','done','cancelled')),
+  fire_count         INTEGER NOT NULL DEFAULT 0,
+  last_fired_at      INTEGER,
+  next_eligible_at   INTEGER,               -- last_fired_at + cooldown（失败退避也写这里）
+  last_matched       INTEGER,               -- condition 源的边沿基线（P3）
+  failures           INTEGER NOT NULL DEFAULT 0,
+  last_error         TEXT,
+  owner_principal_id TEXT,                  -- 62.11 C13 口径（NULL = 单用户现状）
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER NOT NULL
+);
+CREATE TABLE host_boots (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, version TEXT, clean_exit INTEGER NOT NULL DEFAULT 0);
+```
+
+- 幂等：作业去重键 `trigger_fire:{triggerId}:boot:{bootId}`；`#fire` 前重读行，`status !== 'active'` 或 `last_fired_at >= boot.started_at` 直接返回（崩溃重放安全）。
+- 重启风暴抑制：`host_boots` 里 10 分钟内 ≥3 次启动判为崩溃循环，本轮 `app_start` 全部抑制；稳定运行满 10 分钟才在同一 boot 内补评一次。`close()` 回写 `clean_exit = 1`（诊断用）。
+- 护栏：复用主动开关 + 免打扰（免打扰停放为带 `:park:` 去重键的作业，不丢弃）；每日上限按 `trigger_reason='trigger'` 的 run 独立计数（`TRIGGER_MAX_PER_DAY`），另有 `TRIGGER_MAX_PER_HOUR` 全局限速。
+- 失败：`failures += 1`、`last_error`、`next_eligible_at` 指数退避（1/2/4/8/16/60 分钟），连续 5 次 `paused`。
+- 触发器算 Bot 的个人资产：D88 移交就地改 `bot_id` / `conversation_id`（同 id，`fire_count` 保留）；删除对话 / Bot 清理、移出项目组即取消。
 
 ### stickies（辅助阅读便签，main 0024）
 
