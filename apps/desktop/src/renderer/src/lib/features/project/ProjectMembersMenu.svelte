@@ -11,7 +11,7 @@
    * 自建轻量弹层，不用 bits-ui DropdownMenu；堆叠是重叠式（后一个压前一个，
    * 负责人排最前不加冠标），与侧栏的 ProjectAvatarStack 马赛克语义不同，不复用。
    */
-  const STACK_MAX = 5;
+  const STACK_MAX = 3;
 
   const current = $derived(chat.current);
   const conversation = $derived(current?.conversation ?? null);
@@ -64,7 +64,7 @@
 <div class="relative" bind:this={root}>
   <button
     type="button"
-    class="flex cursor-pointer items-center -space-x-4 rounded-full p-0.5 transition-colors hover:bg-accent/60"
+    class="flex cursor-pointer items-center -space-x-[15px] rounded-full p-0.5 transition-colors hover:bg-accent/60"
     onclick={toggle}
     aria-haspopup="true"
     aria-expanded={open}
@@ -81,14 +81,14 @@
           accentColor={member.bot.accentColor ?? null}
           mask={member.bot.avatarMask}
           padding={member.bot.avatarPadding}
-          class="size-7"
+          class="size-[26px]"
           animated={false}
         />
       </span>
     {/each}
     {#if overflow > 0}
       <span
-        class="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground ring-2 ring-background tabular-nums"
+        class="flex size-[26px] shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground ring-2 ring-background tabular-nums"
       >
         +{overflow}
       </span>
