@@ -1,0 +1,24 @@
+{
+  "format_version": 1,
+  "id": "app.kepcup/connector-producthunt",
+  "name": "Product Hunt 连接",
+  "icon": "connectors/producthunt/producthunt.svg",
+  "version": "1.0.0",
+  "description": "在 Product Hunt 上查找产品、榜单与评论，管理我的 launch 与广告草稿",
+  "usage": "启用后还需要连接账号：在扩展中心完成 Product Hunt 授权（首次连接就申请全部 5 个 scope：账号识别、读 / 写 launch、读 / 写广告），并在 Bot 详情展开插件卡片勾选绑定该账号，Bot 才能搜索产品、看榜单、管理你自己的 launch 与广告草稿。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://www.producthunt.com",
+  "engines": {
+    "kepcup": ">=0.5.7"
+  },
+  "contributions": {
+    "connectors": [
+      {
+        "file": "connectors/producthunt/server.json"
+      }
+    ]
+  }
+}
