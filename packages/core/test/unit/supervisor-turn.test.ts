@@ -550,7 +550,9 @@ describe('turn version of <platform_rules>', () => {
     expect(turn).toContain('<schedules>\n你在本对话中的有效定时任务');
     const task = buildSystemPrompt(base);
     expect(task).not.toContain('offer_schedule');
-    expect(task).toContain('由对话中的你决定要不要向用户提议提醒或定时');
+    expect(task).toContain('由对话中的你提议');
+    expect(task).toContain('直接建一次性定时任务，到点自检并汇报');
+    expect(task).toContain('周期任务不要替用户直接建');
     expect(task).not.toContain('<schedules>');
   });
 
