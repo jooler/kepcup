@@ -8,19 +8,23 @@ import { isReadOnlyCommand } from '../../src/permissions/read-only-command.js';
  * （BUILTIN_PATTERNS + matchAllowlistCommand），宁可漏判不可误判。
  */
 describe('isReadOnlyCommand', () => {
-  it('放行只读查询命令', () => {
+  const gitReadonly = [
+    'git status',
+    'git status --porcelain',
+    'git log --oneline -5',
+    'git diff',
+    'git diff --stat',
+    'git branch',
+    'git branch -a',
+    'git branch -vv',
+    'git rev-parse --abbrev-ref HEAD',
+    'git show HEAD',
+    'git ls-files',
+  ];
+
+  it('放行只读查询命令（posix）', () => {
     for (const cmd of [
-      'git status',
-      'git status --porcelain',
-      'git log --oneline -5',
-      'git diff',
-      'git diff --stat',
-      'git branch',
-      'git branch -a',
-      'git branch -vv',
-      'git rev-parse --abbrev-ref HEAD',
-      'git show HEAD',
-      'git ls-files',
+      ...gitReadonly,
       'ls',
       'ls -la',
       'pwd',
@@ -30,7 +34,24 @@ describe('isReadOnlyCommand', () => {
       'rg -n "TODO"',
       'find . -name "*.ts"',
     ]) {
-      expect(isReadOnlyCommand(cmd), cmd).toBe(true);
+      expect(isReadOnlyCommand(cmd, 'linux'), cmd).toBe(true);
+    }
+  });
+
+  it('放行只读查询命令（windows）', () => {
+    // Windows 白名单是 dir / type / PowerShell 查看命令，不是 ls / cat / pwd。
+    for (const cmd of [
+      ...gitReadonly,
+      'dir',
+      'type README.md',
+      'Get-ChildItem',
+      'Get-Content README.md',
+      'Select-String foo',
+      'Get-Location',
+      'echo hi',
+      'Write-Output hi',
+    ]) {
+      expect(isReadOnlyCommand(cmd, 'win32'), cmd).toBe(true);
     }
   });
 
@@ -58,7 +79,9 @@ describe('isReadOnlyCommand', () => {
       'pnpm test',
       'node script.js',
     ]) {
-      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+      for (const platform of ['linux', 'win32'] as const) {
+        expect(isReadOnlyCommand(cmd, platform), `${platform}: ${cmd}`).toBe(false);
+      }
     }
   });
 
@@ -70,14 +93,18 @@ describe('isReadOnlyCommand', () => {
       'git log && rm -rf x',
       'git status; touch x',
     ]) {
-      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+      for (const platform of ['linux', 'win32'] as const) {
+        expect(isReadOnlyCommand(cmd, platform), `${platform}: ${cmd}`).toBe(false);
+      }
     }
   });
 
   it('拒绝非白名单程序', () => {
-    expect(isReadOnlyCommand('curl https://example.com')).toBe(false);
-    expect(isReadOnlyCommand('bash -c "rm -rf x"')).toBe(false);
-    expect(isReadOnlyCommand('python3 -c "print(1)"')).toBe(false);
+    for (const platform of ['linux', 'win32'] as const) {
+      expect(isReadOnlyCommand('curl https://example.com', platform)).toBe(false);
+      expect(isReadOnlyCommand('bash -c "rm -rf x"', platform)).toBe(false);
+      expect(isReadOnlyCommand('python3 -c "print(1)"', platform)).toBe(false);
+    }
   });
 
   // 审查 S1：版本探针原来按前缀命中，剩余参数不受约束（node -v --eval … 会被
@@ -90,7 +117,9 @@ describe('isReadOnlyCommand', () => {
       'eslint --version',
       'prettier --version',
     ]) {
-      expect(isReadOnlyCommand(cmd), cmd).toBe(true);
+      for (const platform of ['linux', 'win32'] as const) {
+        expect(isReadOnlyCommand(cmd, platform), `${platform}: ${cmd}`).toBe(true);
+      }
     }
     for (const cmd of [
       `node -v --eval "require('fs').writeFileSync('/tmp/pwn1','x')"`,
@@ -98,7 +127,9 @@ describe('isReadOnlyCommand', () => {
       'eslint --version --fix a.ts',
       'prettier --version --write a.ts',
     ]) {
-      expect(isReadOnlyCommand(cmd), cmd).toBe(false);
+      for (const platform of ['linux', 'win32'] as const) {
+        expect(isReadOnlyCommand(cmd, platform), `${platform}: ${cmd}`).toBe(false);
+      }
     }
   });
 });
