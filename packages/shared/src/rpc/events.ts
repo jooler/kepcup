@@ -209,6 +209,12 @@ export type SkillsMissingPayload = z.infer<typeof skillsMissingPayloadSchema>;
  * A schedule of the conversation was created / cancelled / finished (D80):
  * the schedule lists refetch (there was no live refresh before).
  */
+export const triggersChangedPayloadSchema = z.object({
+  conversationId: z.string(),
+  triggerId: z.string(),
+  ownerPrincipalId: z.string().optional(),
+});
+
 export const schedulesChangedPayloadSchema = z.object({
   conversationId: z.string(),
   scheduleId: z.string(),
@@ -500,6 +506,7 @@ export const rpcEventSchemas = {
   'environment.changed': environmentChangedPayloadSchema,
   'skills.changed': skillsChangedPayloadSchema,
   'skills.missing': skillsMissingPayloadSchema,
+  'triggers.changed': triggersChangedPayloadSchema,
   'schedules.changed': schedulesChangedPayloadSchema,
   'todos.changed': todosChangedPayloadSchema,
   'board.changed': boardChangedPayloadSchema,

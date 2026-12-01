@@ -1822,6 +1822,12 @@ export const cardContentSchema = z.object({
   watchKey: z.string().optional(),
   watchSummary: z.string().optional(),
   /**
+   * Trigger cards only (D146, cardType "trigger"): the trigger and which
+   * moment the card marks (created / fired / status change).
+   */
+  triggerId: z.string().optional(),
+  triggerEvent: z.enum(['created', 'fired', 'status']).optional(),
+  /**
    * Mail cards only (D84, cardType `mail`): which account, the IMAP UID and a
    * short summary of the arrived mail. The body stays out of the card; the bot
    * reads it with mail_read. Connection / pause states are not cards: see
@@ -2084,6 +2090,8 @@ export const triggerReasonSchema = z.enum([
   'task',
   /** 确定性监看（W7，D79）：监看条件边沿触发，触发批是内部事件 watch_alert。 */
   'watch',
+  /** 条件触发器（D146，todo/bot-triggers.md）：Bot 自己设的触发器到了条件（MVP 只有 app_start）。 */
+  'trigger',
   /** 邮件通道（D84）：新信唤醒，触发批是内部事件 mail_alert。 */
   'mail',
   /** 即时通讯通道（D109，54 号文档）：微信入站唤醒，触发批是内部事件 im_alert。 */
@@ -2504,6 +2512,9 @@ export const jobTypeSchema = z.enum([
   // D92 T1b WP10：删除项目 wiki 来源（异步托管动作；去重键
   // wiki_remove_source:{ownerKey}:{sourceId}）。不调用任何模型。
   'wiki_remove_source',
+  // D146：条件触发的持久作业（去重键 trigger_fire:{triggerId}:boot:{bootId}）。
+  // 与 schedule_fire 同构：入队即持久、崩溃可恢复、幂等。
+  'trigger_fire',
 ]);
 export type JobType = z.infer<typeof jobTypeSchema>;
 

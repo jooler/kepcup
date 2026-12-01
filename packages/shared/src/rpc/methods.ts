@@ -317,6 +317,7 @@ import {
   WATCH_SELECTOR_MAX_CHARS,
 } from '../constants.js';
 import { watchEntrySchema } from '../domain/watches.js';
+import { triggerEntrySchema } from '../domain/triggers.js';
 import {
   STICKIE_TEXT_MAX_CHARS,
   stickiePositionSchema,
@@ -2525,6 +2526,16 @@ export const watchIdInputSchema = z.object({ id: z.string().min(1) });
 export const watchGetOutputSchema = z.object({ watch: watchEntrySchema.nullable() });
 export const watchMutateOutputSchema = z.object({ watch: watchEntrySchema });
 
+// --- triggers (D146，Bot 条件触发器) -------------------------------------------------
+/** Omitted conversationId = every trigger (settings-page overview). */
+export const triggersListInputSchema = z.object({
+  conversationId: z.string().min(1).optional(),
+});
+export const triggersListOutputSchema = z.object({ triggers: z.array(triggerEntrySchema) });
+export const triggerIdInputSchema = z.object({ id: z.string().min(1) });
+export const triggerGetOutputSchema = z.object({ trigger: triggerEntrySchema.nullable() });
+export const triggerMutateOutputSchema = z.object({ trigger: triggerEntrySchema });
+
 // --- stickies（辅助阅读便签，main.db stickies） ------------------------------
 export const stickiesListInputSchema = z.object({});
 export const stickiesListOutputSchema = z.object({ stickies: z.array(stickieSchema) });
@@ -3532,6 +3543,12 @@ export const rpcMethodSchemas = {
   'watches.pause': { input: watchIdInputSchema, output: watchMutateOutputSchema },
   'watches.resume': { input: watchIdInputSchema, output: watchMutateOutputSchema },
   'watches.stop': { input: watchIdInputSchema, output: watchMutateOutputSchema },
+  // D146：条件触发器（面板与卡片）。
+  'triggers.list': { input: triggersListInputSchema, output: triggersListOutputSchema },
+  'triggers.get': { input: triggerIdInputSchema, output: triggerGetOutputSchema },
+  'triggers.pause': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
+  'triggers.resume': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
+  'triggers.cancel': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
   'stickies.list': { input: stickiesListInputSchema, output: stickiesListOutputSchema },
   'stickies.create': { input: stickiesCreateInputSchema, output: stickiesCreateOutputSchema },
   'stickies.update': { input: stickiesUpdateInputSchema, output: stickiesUpdateOutputSchema },
@@ -4281,6 +4298,11 @@ export const APP_METHODS = [
   'watches.pause',
   'watches.resume',
   'watches.stop',
+  'triggers.list',
+  'triggers.get',
+  'triggers.pause',
+  'triggers.resume',
+  'triggers.cancel',
   'stickies.list',
   'stickies.create',
   'stickies.update',

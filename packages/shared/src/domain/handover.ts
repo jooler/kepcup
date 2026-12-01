@@ -22,6 +22,7 @@ export const handoverAssetTypeSchema = z.enum([
   'mail',
   'schedule',
   'watch',
+  'trigger',
   'skill',
   'memory',
   'wiki',
