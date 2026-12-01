@@ -1842,7 +1842,6 @@ export const enUS = {
   'task.waitingStart': 'Queued, starting soon',
   'task.awaitingInput': 'Waiting for you to answer its question',
   'task.waitingApproval': 'This task will continue after you approve',
-  'task.lastProgress': 'Latest: {text}',
   'task.capabilities': 'Capabilities: {list}',
   'task.injected': 'Forwarded a new instruction to this task: {text}',
   'task.injectNotDelivered':

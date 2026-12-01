@@ -94,6 +94,22 @@ describe('taskCardModel', () => {
     ).toBeNull();
   });
 
+  it('only a running task shimmers its progress line', () => {
+    expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressShimmer).toBe(true);
+    // 没有进度行 / 还没真正开跑：没有可流光的文字。
+    expect(taskCardModel(view()).progressShimmer).toBe(false);
+    expect(
+      taskCardModel(view({ state: 'submitted', status: 'queued', lastProgress: '还没开始' }))
+        .progressShimmer,
+    ).toBe(false);
+    // 提前结束保留的最后一行是静止说明，不流光。
+    for (const state of ['cancelled', 'failed', 'interrupted'] as const) {
+      const model = taskCardModel(view({ state, status: state, lastProgress: '停在跑测试' }));
+      expect(model.progress).toBe('停在跑测试');
+      expect(model.progressShimmer).toBe(false);
+    }
+  });
+
   it('cancelled write tasks no longer show a change summary or revert', () => {
     const workdir = taskCardModel(
       view({

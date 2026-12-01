@@ -23,6 +23,12 @@ export interface TaskCardModel {
   queueReason: string | null;
   /** Latest progress line while the task runs. */
   progress: string | null;
+  /**
+   * D148 对齐：只有任务**真的在跑**（running）时进度行才流光——与对话轮状态行
+   * 同一套「文字仍在变化」的暗示。取消 / 失败 / 中断保留的最后一行是静止说明，
+   * 不加流光。
+   */
+  progressShimmer: boolean;
   /** Why it was cancelled ('' = no reason recorded); null unless cancelled. */
   cancelReason: string | null;
   /** Failure / interruption error; null otherwise (and when `revoked` says it). */
@@ -78,14 +84,16 @@ export function taskCardModel(task: TaskView): TaskCardModel {
     (task.state === 'failed' || task.state === 'interrupted') &&
     task.setup === null &&
     task.continuedByTaskId === null;
+  // Running: live status. Incomplete stop: keep last line. Completed: cleared in core.
+  const progress =
+    (task.state === 'running' || endedEarly) && task.lastProgress !== null
+      ? task.lastProgress
+      : null;
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,
-    // Running: live status. Incomplete stop: keep last line. Completed: cleared in core.
-    progress:
-      (task.state === 'running' || endedEarly) && task.lastProgress !== null
-        ? task.lastProgress
-        : null,
+    progress,
+    progressShimmer: task.state === 'running' && progress !== null,
     cancelReason,
     errorLine,
     revoked,

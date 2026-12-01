@@ -1782,7 +1782,6 @@ export const zhCN = {
   'task.waitingStart': '排队中，即将开始',
   'task.awaitingInput': '等待你回答它的问题',
   'task.waitingApproval': '需要你确认后，这个任务才能继续',
-  'task.lastProgress': '最近：{text}',
   'task.capabilities': '能力：{list}',
   'task.injected': '已把新指令转给此任务：{text}',
   'task.injectNotDelivered': '（未送达：任务已在收尾，需要时可让 Bot 接着重做）',

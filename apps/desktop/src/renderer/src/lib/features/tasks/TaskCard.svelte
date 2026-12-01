@@ -186,8 +186,16 @@
       </p>
     {/if}
     {#if model.progress !== null}
-      <p class="mt-1.5 line-clamp-2 text-xs text-muted-foreground" data-testid="task-progress">
-        {t('task.lastProgress', { text: model.progress })}
+      <!-- D148 对齐：正文就是对话轮那条状态（已去 Markdown / 脱敏 / 截断），不再加
+           「最近：」前缀；仍在跑时套同一套流光，取消 / 失败后保留的行静止。 -->
+      <p
+        class="mt-1.5 line-clamp-2 text-xs {model.progressShimmer
+          ? 'text-shimmer'
+          : 'text-muted-foreground'}"
+        data-testid="task-progress"
+        data-shimmer={model.progressShimmer ? 'true' : undefined}
+      >
+        {model.progress}
       </p>
     {/if}
 

@@ -4,7 +4,6 @@ import nodePath from 'node:path';
 import {
   AppError,
   BOT_SETUP_PATH_QUESTION_EVENT,
-  INTERIM_TEXT_MAX_CHARS,
   NARRATION_MAX_CHARS,
   MCP_APP_CARD_TYPE,
   BOT_WIDGET_CARD_TYPE,
@@ -7423,6 +7422,8 @@ export class Orchestrator {
    * - 对话轮：`run.progress.narration` + `runs.last_progress`（重开会话恢复）。
    *   不走任务卡。相同文字不重复发；空文字不覆盖上一条。
    * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
+   * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏、
+   * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
    */
   #deliverInterimTexts(
@@ -7433,25 +7434,21 @@ export class Orchestrator {
     taskId: string | null = null,
   ): () => void {
     const texts = createInterimTexts();
-    const clipTask = (text: string): string =>
-      text.length > INTERIM_TEXT_MAX_CHARS ? `${text.slice(0, INTERIM_TEXT_MAX_CHARS)}…` : text;
-    const deliverStatus = (text: string): void => {
-      const clipped = clipTask(text);
-      this.#taskHost.recordStatus(taskId!, clipped);
+    const format = (raw: string): string =>
+      formatNarrationText(raw, (value) => this.#deps.secrets.redact(value), NARRATION_MAX_CHARS);
+    const deliverStatus = (raw: string): void => {
+      const text = format(raw);
+      if (text.length === 0) return;
+      this.#taskHost.recordStatus(taskId!, text);
       this.#deps.publish('run.progress', {
         runId,
         conversationId: batch.conversationId,
-        text: clipped,
+        text,
       });
     };
-    let lastNarration =
-      taskId === null ? (this.#deps.runs.get(runId)?.lastProgress ?? null) : null;
+    let lastNarration = taskId === null ? (this.#deps.runs.get(runId)?.lastProgress ?? null) : null;
     const deliverTurnNarration = (raw: string): void => {
-      const text = formatNarrationText(
-        raw,
-        (value) => this.#deps.secrets.redact(value),
-        NARRATION_MAX_CHARS,
-      );
+      const text = format(raw);
       if (text.length === 0 || text === lastNarration) return;
       lastNarration = text;
       this.#deps.runs.update(runId, { lastProgress: text });
