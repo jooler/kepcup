@@ -157,8 +157,6 @@ export interface CreateTestCoreOptions {
   hostPromptSection?: HostPromptSectionProvider;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
-  /** D147 P2 internal switch (see CoreServicesOptions.speechModelV2). */
-  speechModelV2?: boolean;
 }
 
 /**
@@ -242,7 +240,6 @@ export async function createTestCore(options: CreateTestCoreOptions = {}): Promi
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }
       : {}),
-    ...(options.speechModelV2 !== undefined ? { speechModelV2: options.speechModelV2 } : {}),
     toolLockTrustFirstList: options.toolLockTrustFirstList ?? true,
     // 任务失败自动重试：测试宿主默认关闭（见 CreateTestCoreOptions 注释）。
     taskAutoRetryDelaysMs: options.taskAutoRetryDelaysMs ?? [],

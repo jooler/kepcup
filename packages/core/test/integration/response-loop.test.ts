@@ -540,10 +540,15 @@ describe('response loop', () => {
     void llm;
   });
 
-  // --- 中间过程投送（todo/loop-interim-updates.md） ---------------------------
+  // --- 状态覆盖（D148）：工具旁文字不落气泡，只刷新 narration ----------------
 
-  it('delivers interim assistant texts (text + tool call) as bot messages in order', async () => {
+  it('tool prose is a narration overlay, not a chat bubble', async () => {
     const { core, llm } = await start();
+    const narrations: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const narration = (payload as { narration?: string }).narration;
+      if (narration !== undefined) narrations.push(narration);
+    });
     llm.script('mock-main', [
       step().replyTextAndToolCall('收到，我先看看项目结构', 'search_messages', { query: '计划' }),
       step().replyTextAndToolCall('让我再检索一些细节', 'search_messages', { query: '细节' }),
@@ -558,13 +563,12 @@ describe('response loop', () => {
     const all = await listMessages(core, conv.id);
     const botMessages = all.filter((m) => m.senderBotId === bot.id);
     expect(botMessages.map((m) => ('text' in m.content ? m.content.text : ''))).toEqual([
-      '收到，我先看看项目结构',
-      '让我再检索一些细节',
       '最终结论',
     ]);
-    // 中间消息与最终消息同属本 run，且都记入 outputMessageIds。
+    expect(narrations).toEqual(['收到，我先看看项目结构', '让我再检索一些细节']);
     expect(botMessages.every((m) => m.runId === run.id)).toBe(true);
-    expect(run.outputMessageIds).toHaveLength(3);
+    expect(run.outputMessageIds).toHaveLength(1);
+    expect(run.lastProgress ?? null).toBeNull();
     void llm;
   });
 
@@ -587,9 +591,9 @@ describe('response loop', () => {
     void llm;
   });
 
-  // Interim texts are capped at INTERIM_TEXT_MAX_PER_RUN (8) per run. Long
-  // narrated work is a task's; its final text is the private result the
-  // waking turn relays. A turn itself has no step ceiling.
+  // Task narration is a single status line (last_progress), not chat bubbles.
+  // Its final text is the private result the waking turn relays. A turn itself
+  // has no step ceiling.
   it('task interim prose updates last_progress only; all assistant steps stay in the run log', async () => {
     const { core, llm } = await start();
     const script = Array.from({ length: 9 }, (_, i) =>
@@ -669,7 +673,7 @@ describe('response loop', () => {
     void llm;
   });
 
-  it('group conversations cap interim texts at four per run', async () => {
+  it('group turns do not turn tool prose into bubbles', async () => {
     const { core, llm } = await start();
     const a = await makeBot(core, '阿甲');
     const b = await makeBot(core, '阿乙');
@@ -685,10 +689,6 @@ describe('response loop', () => {
 
     const botMessages = (await listMessages(core, conv.id)).filter((m) => m.senderBotId === a.id);
     expect(botMessages.map((m) => ('text' in m.content ? m.content.text : ''))).toEqual([
-      '群里中间 1',
-      '群里中间 2',
-      '群里中间 3',
-      '群里中间 4',
       '群里最终',
     ]);
     void llm;

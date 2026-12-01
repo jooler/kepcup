@@ -10,11 +10,10 @@ const identity: RunIdentity = {
   loopType: 'turn',
 };
 
-function descriptions(speechModelV2: boolean): Record<string, string> {
+function descriptions(): Record<string, string> {
   const tools = [
     ...buildTaskTools({
       identity,
-      speechModelV2,
       tasks: {
         start: () => {
           throw new Error('unused');
@@ -30,7 +29,6 @@ function descriptions(speechModelV2: boolean): Record<string, string> {
     }),
     ...buildDelegationTools({
       identity,
-      speechModelV2,
       delegation: {
         delegate: () => ({ ok: true, message: '' }),
         cancelFromTool: () => ({ ok: true, message: '' }),
@@ -42,19 +40,18 @@ function descriptions(speechModelV2: boolean): Record<string, string> {
   return Object.fromEntries(tools.map((tool) => [tool.name, tool.description]));
 }
 
-describe('speechModelV2 routing tool copy', () => {
-  it('points inject, cancel and update at the final reply when tool prose is suppressed', () => {
-    const v2 = descriptions(true);
-    for (const name of ['inject_task', 'cancel_task', 'update_delegation']) {
-      expect(v2[name]).not.toContain('同一条回复');
-      expect(v2[name]).toContain('最终回复');
+describe('routing tool copy (D148 status line)', () => {
+  it('tells the model the pre-tool sentence is a temporary status, not a kept reply', () => {
+    const copy = descriptions();
+    expect(copy.start_task).toContain('调用前先写一句状态');
+    expect(copy.start_task).toContain('不会留在对话里');
+    expect(copy.delegate_to_bot).toContain('调用前的状态句会临时显示');
+    expect(copy.delegate_to_bot).not.toContain('第一个参数 ack');
+    for (const name of ['start_task', 'delegate_to_bot', 'inject_task', 'cancel_task']) {
+      expect(copy[name]).not.toContain('第一个参数 ack');
     }
-  });
-
-  it('keeps the same-reply wording when the switch is off', () => {
-    const legacy = descriptions(false);
     for (const name of ['inject_task', 'cancel_task', 'update_delegation']) {
-      expect(legacy[name]).toContain('同一条回复');
+      expect(copy[name]).toContain('最终回复');
     }
   });
 });

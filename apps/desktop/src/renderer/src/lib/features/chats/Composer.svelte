@@ -68,6 +68,7 @@
   import VoiceModeBar from './VoiceModeBar.svelte';
   import {
     collectAnnounceEntries,
+    narrationAnnounceEntry,
     createAutoSendCountdown,
     escapeActionForVoiceMode,
     micIntentFor,
@@ -2030,6 +2031,23 @@
         toast.info(t('voiceMode.truncated', { limit: SPEECH_TEXT_LIMIT }));
       }
     }
+  });
+
+  // 对话轮状态句（D148）：不落库，直接进同一条播报队列。任务轮不发这个口。
+  // 同一文字由 narrationAnnounceEntry 的 id 去重；打断 / 退出沿用队列既有行为。
+  $effect(() => {
+    if (injectMode) return;
+    const session = chatSession;
+    return session.onNarration((event) => {
+      if (!voiceMode.owns(event.conversationId)) return;
+      if (session.view?.conversation.id !== event.conversationId) return;
+      const entry = narrationAnnounceEntry(event);
+      if (entry === null) return;
+      const enqueued = voiceMode.announce(entry);
+      if (enqueued && entry.truncated) {
+        toast.info(t('voiceMode.truncated', { limit: SPEECH_TEXT_LIMIT }));
+      }
+    });
   });
 
   // --- 停止播放键 + 播报中语音打断（barge-in，docs/design/53 修订 v2 V2-5）----

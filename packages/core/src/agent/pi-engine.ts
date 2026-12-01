@@ -586,9 +586,6 @@ class RunHandleImpl implements RunHandle {
         if (update.type !== 'toolcall_start' || this.#toolCallStarted) return;
         this.#toolCallStarted = true;
         if (this.#aborted || this.#failure !== null) return;
-        if (this.#spec.suppressTurnPreamble === true && this.#spec.identity.loopType === 'turn') {
-          return;
-        }
         const text = textOf(update.partial.content.slice(0, update.contentIndex)).trim();
         if (text.length > 0) this.emit({ type: 'assistant_preamble', payload: { text } });
         return;

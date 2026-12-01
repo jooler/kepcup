@@ -573,27 +573,16 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).not.toContain('acquire_workdir_write');
   });
 
-  it('turn: 先回应再行动——要查资料 / 派任务时先在同一条回复里说打算，行动后不复述', () => {
+  it('turn: 带工具调用的回复先写一句临时状态，最终回复不重复它', () => {
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
-    expect(turn).toContain('先回应再行动');
-    expect(turn).toContain('在第一次调用这类工具的同一条回复里');
-    expect(turn).toContain('这段话会在工具执行前就作为一条消息发给用户');
-    expect(turn).toContain('行动前说过的，行动后不要再说一遍');
-    expect(turn).toContain('派出任务按「先回应再行动」在派出前说一句');
-    // 任务里的中间说明只更新任务卡状态，不加这条。
-    expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('先回应再行动');
-  });
-
-  it('D147 P2: turn with speechModelV2=true instructs ack parameter and silent tool prose', () => {
-    const v2 = buildSystemPrompt({ ...base, loop: 'turn', speechModelV2: true });
-    expect(v2).toContain('派任务 / 转交前先确认');
-    expect(v2).toContain('第一个参数 ack 里');
-    expect(v2).toContain('你在工具调用旁写的过程思考或说明文字不会发给用户');
-    expect(v2).toContain('在 ack 里承诺过的不必在最终回复里再说一遍');
-    expect(v2).toContain('补充或取消进行中的任务（inject_task / cancel_task）');
-    expect(v2).toContain('不要用 send_message 汇报常规进度或重复最终回复');
-    expect(v2).toContain('先用 send_message 说一句再继续查');
-    expect(v2).not.toContain('先回应再行动');
+    expect(turn).toContain('每条带工具调用的回复，在调用工具前先写一句话');
+    expect(turn).toContain('不会保留在对话里');
+    expect(turn).toContain('写在工具旁的文字会被丢掉，用户看不到');
+    expect(turn).toContain('最终回复里不要重复状态句说过的话');
+    expect(turn).toContain('不要加状态句，直接给最终回复');
+    expect(turn).toContain('send_message 只用于必须留下的持久消息');
+    expect(turn).not.toContain('第一个参数 ack');
+    expect(buildSystemPrompt({ ...base, loop: 'task' })).not.toContain('临时状态');
   });
 
   it('拟人交流：及时回应、不把用户晾着；意图不明确时先问清楚再动手', () => {

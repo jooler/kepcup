@@ -80,10 +80,23 @@ export type ConversationView = Conversation & {
 
 export interface ActiveRunView {
   run: Run;
+  /** 工具自报进度（「正在执行命令 …」）。toolName 事件会清掉它。 */
   progress: string;
+  /**
+   * 对话轮的 Bot 状态句（D148）。与 progress 分开：紧随其后的 toolName
+   * 事件不得清它。空串表示还没有；后续空更新不覆盖已有值。
+   */
+  narration: string;
   toolName: string;
   muted: boolean;
   at: number;
+}
+
+/** 对话轮状态句（不落库）。任务轮不发这个口。 */
+export interface NarrationNotice {
+  conversationId: string;
+  runId: string;
+  text: string;
 }
 
 /** List-level updates a session cannot own (the sidebar lives on `chat`). */
@@ -200,6 +213,8 @@ export class ChatSession {
   // 普通 Set（刻意非响应式）：事件转发台账，没有界面从它派生。
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #incomingListeners = new Set<(conversationId: string, message: Message) => void>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  #narrationListeners = new Set<(notice: NarrationNotice) => void>();
   #disposed = false;
   /**
    * Foreground sessions update the right-panel grants list and may open the
@@ -519,6 +534,7 @@ export class ChatSession {
       activeRuns: active.map((run) => ({
         run,
         progress: '',
+        narration: narrationOf(run),
         toolName: '',
         muted: botMessageMutesRun(messages, run.id),
         at: run.startedAt ?? run.createdAt,
@@ -577,6 +593,7 @@ export class ChatSession {
     this.#teamContextIdentityUnsubscribe?.();
     this.#teamContextIdentityUnsubscribe = null;
     this.#incomingListeners.clear();
+    this.#narrationListeners.clear();
     this.clear();
   }
 
@@ -590,6 +607,17 @@ export class ChatSession {
     this.#incomingListeners.add(listener);
     return () => {
       this.#incomingListeners.delete(listener);
+    };
+  }
+
+  /**
+   * 对话轮状态句的轻量订阅口（D148）：`run.progress.narration` 到达且文字
+   * 相对上一条有变化时透传。不创建消息、不标 origin。任务轮不走这里。
+   */
+  onNarration(listener: (notice: NarrationNotice) => void): () => void {
+    this.#narrationListeners.add(listener);
+    return () => {
+      this.#narrationListeners.delete(listener);
     };
   }
 
@@ -1016,7 +1044,12 @@ export class ChatSession {
       this.#applyRun(source, data.run);
     });
     listen('run.progress', (payload) => {
-      const data = payload as { runId: string; text?: string; toolName?: string };
+      const data = payload as {
+        runId: string;
+        text?: string;
+        toolName?: string;
+        narration?: string;
+      };
       this.#applyProgress(source, data);
     });
     listen('bot.updated', (payload) => {
@@ -1132,7 +1165,14 @@ export class ChatSession {
       } else {
         view.activeRuns = [
           ...view.activeRuns,
-          { run, progress: '', toolName: '', muted: false, at: Date.now() },
+          {
+            run,
+            progress: '',
+            narration: narrationOf(run),
+            toolName: '',
+            muted: false,
+            at: Date.now(),
+          },
         ];
       }
     } else {
@@ -1167,7 +1207,7 @@ export class ChatSession {
 
   #applyProgress(
     source: SourceId,
-    data: { runId: string; text?: string; toolName?: string },
+    data: { runId: string; text?: string; toolName?: string; narration?: string },
   ): void {
     if (this.#disposed || source !== this.#source) return;
     const view = this.view;
@@ -1178,9 +1218,33 @@ export class ChatSession {
       entry.progress = '';
     }
     if (data.text !== undefined) entry.progress = data.text;
+    if (data.narration !== undefined && data.narration.length > 0 && data.narration !== entry.narration) {
+      entry.narration = data.narration;
+      if (entry.run.loopType === 'turn' && entry.run.conversationId !== null) {
+        this.#emitNarration({
+          conversationId: entry.run.conversationId,
+          runId: entry.run.id,
+          text: data.narration,
+        });
+      }
+    }
     entry.muted = false;
     entry.at = Date.now();
     view.activeRuns = [...view.activeRuns];
+  }
+
+  #emitNarration(notice: NarrationNotice): void {
+    for (const listener of this.#narrationListeners) {
+      try {
+        listener(notice);
+      } catch (error) {
+        console.warn('[kepcup] narration listener failed', {
+          conversationId: notice.conversationId,
+          runId: notice.runId,
+          error,
+        });
+      }
+    }
   }
 
   #applyBot(source: SourceId, bot: Bot): void {
@@ -1253,6 +1317,11 @@ function logFailedRun(run: Run): void {
     error: run.error,
     setup: run.setup,
   });
+}
+
+/** 重开会话时，对话轮用 last_progress 恢复状态句；任务轮的进度在任务卡上。 */
+function narrationOf(run: Run): string {
+  return run.loopType === 'turn' ? (run.lastProgress ?? '') : '';
 }
 
 function isActive(status: Run['status']): boolean {

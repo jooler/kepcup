@@ -53,7 +53,6 @@ import type {
   PreregisteredClientTable,
 } from '@kepcup/shared';
 import { PrincipalOps } from './principal/ops.js';
-import { resolveSpeechModelV2 } from './dispatch/speech-metrics.js';
 import type {
   HostPromptSectionProvider,
   HostToolsProvider,
@@ -594,11 +593,6 @@ export interface CoreServicesOptions {
   hostPromptSection?: HostPromptSectionProvider;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
-  /**
-   * D147 P2 内部开关：承诺 `ack` + 对话轮工具旁文字不外发。缺省读环境变量
-   * `KEPCUP_SPEECH_MODEL=1|true`，未设时关闭（走现行 D54 口径）。
-   */
-  speechModelV2?: boolean | undefined;
 }
 
 export interface CoreDomainServices {
@@ -2980,14 +2974,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(options.platform !== undefined ? { platform: options.platform as NodeJS.Platform } : {}),
     });
 
-    const speechModelV2 = resolveSpeechModelV2(options.speechModelV2, env);
     const orchestrator = new Orchestrator({
       engine,
       effects,
       externalEngine,
       llmRouter,
       claims: taskClaims,
-      speechModelV2,
       // 任务失败自动重试：测试可传 [] 关闭（testkit 默认关闭）。
       ...(options.taskAutoRetryDelaysMs !== undefined
         ? { taskAutoRetryDelaysMs: options.taskAutoRetryDelaysMs }

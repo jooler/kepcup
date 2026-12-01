@@ -19,18 +19,18 @@ import {
 } from '@kepcup/testkit';
 
 /**
- * P0 发言模型特征化测试与 speech 遥测基线（todo/bot-speech-model.md §5 P0）：
- * 钉死现行 9 类典型场景的可见消息序列，并核对 run_steps 中的 `speech` 事件：
+ * D148 发言特征化：带工具调用的文字是状态（run.progress.narration），不进消息。
+ * 钉住 9 类场景的可见消息序列，并核对 run_steps 里的 `speech` 事件：
  * 1. 直接回答
- * 2. 派任务伴随开场白（preamble + task_card + 终态转述）与无回应等待（silent_wait）
- * 3. send_message（中途发话 + 最终回复）与 P0 工具描述更新
- * 4. skip_reply（不发最终回复）
- * 5. mustReply 项目组回合（禁用 skip_reply）
- * 6. 委派回合（delegate_to_bot）
- * 7. 工作台派发回合（workbench）
- * 8. 语音对话回合（voice origin）
- * 9. 定时触发回合（scheduled）
- * 10. interim_dropped 与 duplicate_reply 遥测指标
+ * 2. 派任务：状态不落气泡，任务卡 + 终态转述仍在
+ * 3. send_message（持久消息 + 最终回复）
+ * 4. skip_reply
+ * 5. mustReply 项目组回合
+ * 6. 委派回合
+ * 7. 工作台派发回合
+ * 8. 语音对话回合（最终回复 origin=voice；状态不落库）
+ * 9. 定时触发回合
+ * 10. narration_coverage 与 duplicate_reply
  */
 
 const stacks: TestStack[] = [];
@@ -86,10 +86,12 @@ function speechMetricOf(stack: TestStack, runId: string) {
   return found!.payload as {
     event: 'speech';
     visible_messages_per_run: number;
-    interim_dropped: number;
-    ack_latency_ms: number | null;
-    silent_wait: boolean;
     duplicate_reply: boolean;
+    started_async_work: boolean;
+    status_only: boolean;
+    narration_coverage: number | null;
+    first_status_ms: number | null;
+    pre_send_continuations: number;
   };
 }
 
@@ -139,17 +141,22 @@ describe('P0 bot speech model characterization & telemetry', () => {
     const metric = speechMetricOf(stack, run.id);
     expect(metric.event).toBe('speech');
     expect(metric.visible_messages_per_run).toBe(1);
-    expect(metric.interim_dropped).toBe(0);
-    expect(metric.ack_latency_ms).toBeGreaterThanOrEqual(0);
-    expect(metric.silent_wait).toBe(false);
+    expect(metric.narration_coverage).toBeNull();
+    expect(metric.first_status_ms).toBeNull();
     expect(metric.duplicate_reply).toBe(false);
+    expect(metric.pre_send_continuations).toBe(0);
   }, 20_000);
 
-  it('② start_task with preamble: pinned sequence [preamble, task_card, task relay], silent task start flags silent_wait=true', async () => {
+  it('② start_task narration is a status event, not a bubble; a silent tool call keeps coverage at 0', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿任');
     const conv = await openDirect(core, bot.id);
+    const narrations: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const narration = (payload as { narration?: string }).narration;
+      if (narration !== undefined) narrations.push(narration);
+    });
 
     llm.script('mock-main', [
       // Turn 1: preamble accompanying start_task, empty final after tool result
@@ -182,10 +189,13 @@ describe('P0 bot speech model characterization & telemetry', () => {
     const messages = await listMessages(core, conv.id);
     expect(visibleSummary(messages)).toEqual([
       { senderType: 'user', kind: 'text', text: '查一下日志', cardType: undefined },
-      { senderType: 'bot', kind: 'text', text: '我拉个任务去查，请稍等。', cardType: undefined },
       { senderType: 'system', kind: 'card', text: undefined, cardType: 'task' },
       { senderType: 'bot', kind: 'text', text: '查完了，日志一切正常。', cardType: undefined },
     ]);
+    expect(messages.some((m) => m.kind === 'text' && m.content.text.includes('我拉个任务'))).toBe(
+      false,
+    );
+    expect(narrations).toEqual(['我拉个任务去查，请稍等。']);
 
     const firstTurn = await waitForTurnStatus(
       core,
@@ -194,11 +204,15 @@ describe('P0 bot speech model characterization & telemetry', () => {
       'first turn',
     );
     const m1 = speechMetricOf(stack, firstTurn.id);
-    expect(m1.visible_messages_per_run).toBe(1);
-    expect(m1.silent_wait).toBe(false);
-    expect(m1.ack_latency_ms).toBeGreaterThanOrEqual(0);
+    expect(m1.visible_messages_per_run).toBe(0);
+    expect(m1.narration_coverage).toBe(1);
+    expect(m1.first_status_ms).toBeGreaterThanOrEqual(0);
+    // 没有气泡，但派了任务：任务卡是可见产出，不是「答案被写在工具旁而丢了」。
+    expect(m1.started_async_work).toBe(true);
+    expect(m1.status_only).toBe(false);
+    expect(firstTurn.lastProgress ?? null).toBeNull();
 
-    // Silent task start without any visible message in turn 3 -> silent_wait: true
+    // A later tool call with no prose does not publish another narration.
     llm.script('mock-main', [
       step()
         .expect((r) => r.lastUserText().includes('再查一次'))
@@ -232,8 +246,9 @@ describe('P0 bot speech model characterization & telemetry', () => {
     );
     const mSilent = speechMetricOf(stack, silentTurn.id);
     expect(mSilent.visible_messages_per_run).toBe(0);
-    expect(mSilent.ack_latency_ms).toBeNull();
-    expect(mSilent.silent_wait).toBe(true);
+    expect(mSilent.narration_coverage).toBe(0);
+    expect(mSilent.first_status_ms).toBeNull();
+    expect(narrations).toEqual(['我拉个任务去查，请稍等。']);
   }, 25_000);
 
   it('③ send_message: mid-turn message + final reply in sequence', async () => {
@@ -267,7 +282,8 @@ describe('P0 bot speech model characterization & telemetry', () => {
     );
     expect(speechMetricOf(stack, turn.id)).toMatchObject({
       visible_messages_per_run: 2,
-      silent_wait: false,
+      narration_coverage: 0,
+      first_status_ms: null,
       duplicate_reply: false,
     });
   }, 20_000);
@@ -333,16 +349,16 @@ describe('P0 bot speech model characterization & telemetry', () => {
     expect(speechMetricOf(stack, skipRun.id)).toEqual({
       event: 'speech',
       visible_messages_per_run: 0,
-      interim_dropped: 0,
-      ack_latency_ms: null,
-      silent_wait: false,
       duplicate_reply: false,
-      ack_rejected: 0,
+      started_async_work: false,
+      status_only: false,
+      narration_coverage: 0,
+      first_status_ms: null,
       pre_send_continuations: 0,
     });
   }, 25_000);
 
-  it('⑥ delegation turn: pinned sequence [preamble, delegation_sent card, post-tool, follow-up relay]', async () => {
+  it('⑥ delegation turn: status is not a bubble; card then relay stay', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const a = await makeBot(core, '小甲');
@@ -377,10 +393,12 @@ describe('P0 bot speech model characterization & telemetry', () => {
     const messages = await listMessages(core, aConv.id);
     expect(visibleSummary(messages)).toEqual([
       { senderType: 'user', kind: 'text', text: '找小乙问一下方案是否可行', cardType: undefined },
-      { senderType: 'bot', kind: 'text', text: '我转给小乙确认一下。', cardType: undefined },
       { senderType: 'system', kind: 'card', text: undefined, cardType: 'delegation_sent' },
       { senderType: 'bot', kind: 'text', text: '小乙反馈方案可行。', cardType: undefined },
     ]);
+    expect(messages.some((m) => m.kind === 'text' && m.content.text.includes('我转给小乙'))).toBe(
+      false,
+    );
 
     const firstTurn = await waitForTurnStatus(
       core,
@@ -388,7 +406,14 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.triggerReason === 'direct' && r.status === 'completed',
       'delegation initiator turn',
     );
-    expect(speechMetricOf(stack, firstTurn.id).silent_wait).toBe(false);
+    expect(speechMetricOf(stack, firstTurn.id)).toMatchObject({
+      visible_messages_per_run: 0,
+      narration_coverage: 1,
+      // 委派的委托药丸是可见产出。
+      started_async_work: true,
+      status_only: false,
+    });
+    expect(speechMetricOf(stack, firstTurn.id).first_status_ms).toBeGreaterThanOrEqual(0);
   }, 25_000);
 
   it('⑦ workbench turn: dispatches workbench message and bot reply with todo metadata + speech step', async () => {
@@ -436,7 +461,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
     expect(speechMetricOf(stack, turn.id).visible_messages_per_run).toBe(1);
   }, 20_000);
 
-  it('⑧ voice turn: preamble and final reply both carry origin=voice', async () => {
+  it('⑧ voice turn: final reply is origin=voice; the status line is not stored', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿声');
@@ -464,15 +489,16 @@ describe('P0 bot speech model characterization & telemetry', () => {
     const messages = await listMessages(core, conv.id);
     expect(visibleSummary(messages)).toEqual([
       { senderType: 'user', kind: 'text', text: '语音测试', cardType: undefined },
-      { senderType: 'bot', kind: 'text', text: '我先看一下列表', cardType: undefined },
       { senderType: 'bot', kind: 'text', text: '已经查好给你看', cardType: undefined },
     ]);
+    expect(messages.some((m) => m.kind === 'text' && m.content.text === '我先看一下列表')).toBe(
+      false,
+    );
     expect(messages[1]!.content).toMatchObject({ origin: 'voice' });
-    expect(messages[2]!.content).toMatchObject({ origin: 'voice' });
-    expect(speechMetricOf(stack, last.runId!).visible_messages_per_run).toBe(2);
+    expect(speechMetricOf(stack, last.runId!).visible_messages_per_run).toBe(1);
   }, 20_000);
 
-  it('⑨ scheduled turn: carries scheduleSource and reports silent_wait=false', async () => {
+  it('⑨ scheduled turn: carries scheduleSource; no narration when there is no tool call', async () => {
     const clock = new TestClock();
     const stack = await start({ clock, timers: clock });
     const { core, llm } = stack;
@@ -510,20 +536,20 @@ describe('P0 bot speech model characterization & telemetry', () => {
 
     expect(speechMetricOf(stack, run.id)).toMatchObject({
       visible_messages_per_run: 1,
-      interim_dropped: 0,
-      silent_wait: false,
+      narration_coverage: null,
+      first_status_ms: null,
       duplicate_reply: false,
     });
   }, 20_000);
 
-  it('⑩ telemetry edge cases: interim_dropped on over-cap group interim; an edit is not duplicate_reply', async () => {
+  it('⑩ telemetry: tool prose is narration not messages; an edit is not duplicate_reply', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const lead = await makeBot(core, '阿大');
     const m = await makeBot(core, '阿二');
     const project = await makeProject(core, '讨论组', [lead.id, m.id], { leadBotId: lead.id });
 
-    // Group turn interim cap is 4 (INTERIM_TEXT_MAX_PER_RUN_GROUP); emit 5 interim calls -> 1 dropped
+    // Five tool-side lines are one status overlay each, not five bubbles.
     llm.script('mock-main', [
       step()
         .expect((r) => systemText(r).includes('名字：阿大'))
@@ -543,8 +569,13 @@ describe('P0 bot speech model characterization & telemetry', () => {
       'group turn with interim cap',
     );
     const groupMetric = speechMetricOf(stack, groupTurn.id);
-    expect(groupMetric.visible_messages_per_run).toBe(5); // 4 interim + 1 final
-    expect(groupMetric.interim_dropped).toBe(1);
+    expect(groupMetric.visible_messages_per_run).toBe(1);
+    expect(groupMetric.narration_coverage).toBe(1);
+    expect(groupMetric.first_status_ms).toBeGreaterThanOrEqual(0);
+    const groupTexts = (await listMessages(core, project.id))
+      .filter((m) => m.senderBotId === lead.id && m.kind === 'text')
+      .map((m) => m.content.text);
+    expect(groupTexts).toEqual(['全部完成']);
 
     // An edit wakes a new turn on the same message. That is a fresh reply, not duplicate_reply.
     const directBot = await makeBot(core, '阿重');
@@ -576,127 +607,5 @@ describe('P0 bot speech model characterization & telemetry', () => {
       'second turn on edited user msg',
     );
     expect(speechMetricOf(stack, secondDirectRun.id).duplicate_reply).toBe(false);
-  }, 25_000);
-});
-
-describe('P2 dual-mode characterization (speechModelV2=true)', () => {
-  it('suppresses tool-side prose, emits ack before card, dedups repeated final, and keeps task status overlay', async () => {
-    const stack = await start({ speechModelV2: true });
-    const { core, llm } = stack;
-    const bot = await makeBot(core, '阿双');
-    const conv = await openDirect(core, bot.id);
-
-    llm.script('mock-main', [
-      // Turn 1: prose alongside read-only lookup is suppressed, then start_task carries ack
-      step()
-        .inTurn()
-        .expect((r) => r.lastUserText().includes('检查系统'))
-        .replyTextAndToolCall('这段思考文字不该发给用户', 'list_bots', {}),
-      step()
-        .inTurn()
-        .replyTextAndToolCall('第二句工具旁思考也不该发', 'start_task', {
-          ack: '好，我拉个任务检查一下系统，有结果告诉你。',
-          title: '检查系统',
-          instruction: 'RUN-CHECK-SYS 检查系统',
-          source_message_ids: [],
-          writes: false,
-        }),
-      // Model repeats identical ack in final text -> deduplicated
-      step().inTurn().replyText('好，我拉个任务检查一下系统，有结果告诉你。'),
-      // Task side still keeps interim progress on status overlay
-      step()
-        .inTask()
-        .expect((r) => r.lastUserText().includes('RUN-CHECK-SYS'))
-        .replyTextAndToolCall('任务中更新状态行', 'list_bots', {}),
-      step().inTask().replyText('系统状态正常'),
-      // Waking turn
-      step()
-        .inTurn()
-        .expect((r) => r.lastUserText().includes('<trigger reason="task"'))
-        .replyText('系统检查完了，一切正常。'),
-    ]);
-
-    await sendBatch(core, conv.id, ['检查系统']);
-    await waitForMessage(
-      core,
-      conv.id,
-      (m) => m.kind === 'text' && m.content.text === '系统检查完了，一切正常。',
-    );
-
-    const messages = await listMessages(core, conv.id);
-    expect(visibleSummary(messages)).toEqual([
-      { senderType: 'user', kind: 'text', text: '检查系统', cardType: undefined },
-      {
-        senderType: 'bot',
-        kind: 'text',
-        text: '好，我拉个任务检查一下系统，有结果告诉你。',
-        cardType: undefined,
-      },
-      { senderType: 'system', kind: 'card', text: undefined, cardType: 'task' },
-      { senderType: 'bot', kind: 'text', text: '系统检查完了，一切正常。', cardType: undefined },
-    ]);
-
-    const turn1 = await waitForTurnStatus(
-      core,
-      conv.id,
-      (r) => r.triggerReason === 'direct' && r.status === 'completed',
-      'p2 turn 1',
-    );
-    const m1 = speechMetricOf(stack, turn1.id);
-    expect(m1.visible_messages_per_run).toBe(1); // ack only; duplicate final deduped
-    expect(m1.interim_dropped).toBe(2); // two suppressed toolUse prose messages
-    expect(m1.silent_wait).toBe(false);
-    expect(m1.ack_latency_ms).toBeGreaterThanOrEqual(0);
-  }, 25_000);
-
-  it('delegation turn under speechModelV2=true emits ack before delegation_sent card and keeps relay clean', async () => {
-    const stack = await start({ speechModelV2: true });
-    const { core, llm } = stack;
-    const a = await makeBot(core, '小甲V2');
-    const b = await makeBot(core, '小乙V2');
-    const aConv = await openDirect(core, a.id);
-
-    llm.script('mock-main', [
-      step()
-        .inTurn()
-        .expect((r) => systemText(r).includes('名字：小甲V2') && r.lastUserText().includes('找小乙确认'))
-        .replyTextAndToolCall('旁白思考不外发', 'delegate_to_bot', {
-          ack: '好，我转给小乙V2确认，结果出来告诉你。',
-          bot_id: b.id,
-          task: '确认方案可行性',
-        }),
-      step()
-        .inTurn()
-        .expect((r) => systemText(r).includes('名字：小甲V2') && JSON.stringify(r.body.messages).includes('delegation_id'))
-        .replyText(''),
-      step()
-        .inTurn()
-        .expect((r) => r.lastUserText().includes('<trigger reason="delegation"'))
-        .replyText('方案可行。'),
-      step()
-        .inTurn()
-        .expect((r) => r.lastUserText().includes('委派结果通知'))
-        .replyText('小乙V2确认方案可行。'),
-    ]);
-
-    await sendBatch(core, aConv.id, ['找小乙确认方案']);
-    await waitForMessage(
-      core,
-      aConv.id,
-      (m) => m.kind === 'text' && m.content.text === '小乙V2确认方案可行。',
-    );
-
-    const messages = await listMessages(core, aConv.id);
-    expect(visibleSummary(messages)).toEqual([
-      { senderType: 'user', kind: 'text', text: '找小乙确认方案', cardType: undefined },
-      {
-        senderType: 'bot',
-        kind: 'text',
-        text: '好，我转给小乙V2确认，结果出来告诉你。',
-        cardType: undefined,
-      },
-      { senderType: 'system', kind: 'card', text: undefined, cardType: 'delegation_sent' },
-      { senderType: 'bot', kind: 'text', text: '小乙V2确认方案可行。', cardType: undefined },
-    ]);
   }, 25_000);
 });

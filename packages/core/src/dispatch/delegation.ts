@@ -1,6 +1,4 @@
 import {
-  ACK_MAX_PER_RUN,
-  AppError,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
   DELEGATION_RESULT_MAX_CHARS,
@@ -24,7 +22,6 @@ import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import { inQuietHours, parseQuietHours, quietHoursEndAt } from '../schedule/guard.js';
 import { formatTime } from '../agent/context/conversation.js';
-import type { SpeechAckHost } from './speech-metrics.js';
 import type { DelegationToolFacade } from '../tools/delegation-tools.js';
 
 /**
@@ -123,8 +120,6 @@ export interface DelegationHostDeps {
     text: string,
     options: { internal?: boolean },
   ): void;
-  /** D147 P2: shared promise ack validator + pre-card emitter. */
-  speechAck?: SpeechAckHost;
 }
 
 /** Card types of the delegation pills: A-side sent pill, B-side received pill, legacy result card. */
@@ -236,7 +231,6 @@ export class DelegationHost implements DelegationToolFacade {
   delegate(
     identity: RunIdentity,
     input: {
-      ack?: string | undefined;
       botId: string;
       task: string;
       intent?: DelegationIntent | undefined;
@@ -331,14 +325,6 @@ export class DelegationHost implements DelegationToolFacade {
         message: `已有一个转交给 ${target.name} 的任务还没结束（${duplicate.id}）：等它的结果，不要重复委派。`,
       };
     }
-    let ackPlan = { trimmed: null as string | null, suppressed: false };
-    try {
-      ackPlan = this.#deps.speechAck?.validate(identity.runId, input.ack) ?? ackPlan;
-    } catch (error) {
-      if (error instanceof AppError) return { ok: false, message: error.message };
-      throw error;
-    }
-
     const created = this.#deps.delegations.create({
       fromBotId,
       toBotId,
@@ -355,9 +341,6 @@ export class DelegationHost implements DelegationToolFacade {
     this.#deps.delegations.patch(created.id, { exchangeConversationId: exchange.id });
     this.deliverPending(toBotId);
     const after = this.#deps.delegations.getOrThrow(created.id);
-    const ackCapNote = ackPlan.suppressed
-      ? `（提示：本轮已发过 ${ACK_MAX_PER_RUN} 次确认，本次 ack 未再外发。）`
-      : '';
     let message: string | null = null;
     if (intent === 'fyi') {
       if (after.status === 'completed') {
@@ -379,10 +362,9 @@ export class DelegationHost implements DelegationToolFacade {
         message: `转交给 ${target.name} 失败：${after.errorText ?? '投递失败'}`,
       };
     }
-    if (ackPlan.trimmed !== null) this.#deps.speechAck?.emit(identity, ackPlan.trimmed);
     const card = this.#appendCard(conversationId, DELEGATION_SENT_CARD, created.id);
     this.#publish(this.#deps.delegations.patch(created.id, { sentMessageId: card.id }));
-    return { ok: true, message: `${message}${ackCapNote}` };
+    return { ok: true, message };
   }
 
   cancelFromTool(identity: RunIdentity, delegationId: string): { ok: boolean; message: string } {

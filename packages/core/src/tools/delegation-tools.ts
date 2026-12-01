@@ -1,5 +1,5 @@
 import { Type } from 'typebox';
-import { ACK_MAX_CHARS, DELEGATION_TASK_MAX_CHARS, type DelegationIntent } from '@kepcup/shared';
+import { DELEGATION_TASK_MAX_CHARS, type DelegationIntent } from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
 
 /**
@@ -18,7 +18,6 @@ export interface DelegationToolFacade {
   delegate(
     identity: RunIdentity,
     input: {
-      ack?: string | undefined;
       botId: string;
       task: string;
       intent?: DelegationIntent | undefined;
@@ -47,13 +46,10 @@ function result(outcome: { ok: boolean; message: string }): ToolResult {
 export function buildDelegationTools(input: {
   identity: RunIdentity;
   delegation: DelegationToolFacade;
-  speechModelV2?: boolean | undefined;
 }): ToolDefinition[] {
   const { identity, delegation } = input;
-  const speechModelV2 = input.speechModelV2 === true;
 
   const delegateToBot: ToolDefinition<{
-    ack?: string;
     bot_id: string;
     task: string;
     intent?: DelegationIntent;
@@ -67,21 +63,10 @@ export function buildDelegationTools(input: {
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
-      (speechModelV2
-        ? `这是异步的：用户在等回复且本轮尚未开口时，必须在第一个参数 ack 里简短告诉用户要转给谁（≤ ${ACK_MAX_CHARS} 字，不要复述委派全文、不要预告对方的计划；工具旁文字不会外发），系统会在「已委托」药丸前发出它；非用户等待或本轮已说过话时 ack 可省略。调用后结束本轮、不再重复，不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。`
-        : '这是异步的：在调用的同一条回复里简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划），调用后结束本轮、不再重复，不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。') +
+      '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用后结束本轮、不再重复，不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
       '收到结果通知后向用户转述时，只给最终结论与关键信息（一两句 + 必要的证据），不要叙述你们之间的委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。',
     parameters: Type.Object(
       {
-        ...(speechModelV2
-          ? {
-              ack: Type.Optional(
-                Type.String({
-                  description: `给用户看的简短转交确认（≤ ${ACK_MAX_CHARS} 字，会在「已委托」药丸前立即发出；用户在等回复且本轮还没对他发过话时必填，非用户等待或已说过话时可省略）`,
-                }),
-              ),
-            }
-          : {}),
         bot_id: Type.String({ description: '接手的 Bot 的 id（list_bots 查到的 bot_…）' }),
         task: Type.String({ description: '交给对方的完整请求 / 问题 / 告知内容' }),
         intent: Type.Optional(
@@ -96,7 +81,6 @@ export function buildDelegationTools(input: {
     execute: async (params) =>
       result(
         delegation.delegate(identity, {
-          ...(params.ack !== undefined ? { ack: params.ack } : {}),
           botId: params.bot_id,
           task: params.task,
           intent: params.intent,
@@ -121,10 +105,7 @@ export function buildDelegationTools(input: {
       '向你发起的、还没结束的委派追加补充（用户改了需求、补充了材料或约束）。' +
       '对方正在执行的任务会直接收到注入（即时生效）；没有在跑的任务时，补充会在它当前步骤结束后专门处理一轮（必要时它会派新任务），委派要等补充处理完才给出最终结果。' +
       '排队中（免打扰）的委派会把补充并进任务内容一起送达。已经结束的委派不能追加：用 list_delegations 查看结果后发起新委派。' +
-      '补充合并成一条说清楚，不要连续多条；' +
-      (speechModelV2
-        ? '在最终回复里简短告诉用户即可（工具旁文字不会发给用户），不要等待。'
-        : '在调用的同一条回复里简短告诉用户即可，不要等待。'),
+      '补充合并成一条说清楚，不要连续多条；在最终回复里简短告诉用户即可，不要等待。',
     parameters: Type.Object(
       {
         delegation_id: Type.String({ description: 'delegate_to_bot 返回的 delegation_id（dlg_…）' }),

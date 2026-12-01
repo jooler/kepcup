@@ -5,8 +5,7 @@ import {
   AppError,
   BOT_SETUP_PATH_QUESTION_EVENT,
   INTERIM_TEXT_MAX_CHARS,
-  INTERIM_TEXT_MAX_PER_RUN,
-  INTERIM_TEXT_MAX_PER_RUN_GROUP,
+  NARRATION_MAX_CHARS,
   MCP_APP_CARD_TYPE,
   BOT_WIDGET_CARD_TYPE,
   MUST_REPLY_REASONS,
@@ -290,13 +289,8 @@ import {
   DelegationHost,
 } from './delegation.js';
 import { EpisodesService } from './episodes.js';
-import { createInterimTexts, type InterimTexts } from './interim-texts.js';
-import {
-  computeSpeechRunMetrics,
-  isUserWaitingBatch,
-  planTurnAck,
-  type SpeechAckHost,
-} from './speech-metrics.js';
+import { createInterimTexts, formatNarrationText } from './interim-texts.js';
+import { computeSpeechRunMetrics } from './speech-metrics.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation } from './dispatcher.js';
@@ -632,10 +626,6 @@ export interface OrchestratorDeps {
    * 提示词路径逐字节现状）。
    */
   hostPromptSection?: HostPromptSectionProvider;
-  /**
-   * D147 P2 内部开关：承诺 `ack` + 对话轮工具旁文字不外发（缺省 = false）。
-   */
-  speechModelV2?: boolean | undefined;
 }
 
 /** The slice of the wiki domain the response loop consumes (owner-based since
@@ -896,35 +886,23 @@ export class Orchestrator {
    * `origin:'voice'` 标记；不落库，重启即清（渲染层的模式也不跨重启）。
    */
   readonly #voiceModeConversations = new Set<string>();
-  /** D147 P2 内部开关（承诺 ack + 对话轮工具旁文字不外发）。 */
-  readonly speechModelV2: boolean;
-  /** Per-turn speech telemetry + P2 promise `ack` state. */
+  /** Per-turn speech telemetry (D148 narration coverage + P1 pre-send). */
   readonly #turnSpeech = new Map<
     string,
     {
       startedAt: number;
-      firstVisibleAt: number | null;
-      interimDropped: number;
-      ackCount: number;
-      ackRejected: number;
+      /** Assistant messages that ended in toolUse. */
+      toolUseMessages: number;
+      /** Of those, how many carried non-empty text. */
+      toolUseWithText: number;
+      /** `clock.now()` when the first turn narration was published. */
+      firstStatusAt: number | null;
       preSendContinuations: number;
-      ackTexts: Set<string>;
-      voiceTurn: boolean;
-      scheduleSource: { scheduleId: string; scheduleTitle: string } | null;
-      todoSource: { todoId: string; todoRunId: string; todoTitle: string } | null;
-      isUserWaiting: () => boolean;
     }
   >();
 
   constructor(deps: OrchestratorDeps) {
     this.#deps = deps;
-    this.speechModelV2 = deps.speechModelV2 === true;
-    const speechAck: SpeechAckHost = {
-      validate: (runId, rawAck) => this.#validateTurnAck(runId, rawAck),
-      emit: (identity, text) => {
-        this.#emitTurnAck(identity, text);
-      },
-    };
     this.#appStepUp = new AppStepUpLimiter(deps.clock);
     this.#agentSessions = new AgentSessionsStore(deps.db);
     // Sessions the engine gave up (poisoned, closed before use, changed mode
@@ -1136,7 +1114,6 @@ export class Orchestrator {
         const key = agentEngineKey(agentId);
         return { key, limit: deps.scheduler.concurrencyFor(key) };
       },
-      speechAck,
     });
     this.#butlerHost = new ButlerHost({
       bots: deps.bots,
@@ -1196,7 +1173,6 @@ export class Orchestrator {
       },
       deliverEvent: (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
-      speechAck,
     });
     // v2.3 §3.7 执行归属映射：委派执行的**用户可见产物**（审批卡 / 中途权限
     // 弹窗 / ask_user 提问卡）落在发起方 A 与用户的私聊——谁发出委派，用户
@@ -1240,6 +1216,7 @@ export class Orchestrator {
         this.#mailboxes.for(botId, conversationId).isRunning,
       publish: (event, payload) => deps.publish(event, payload),
       onRoundEnded: (info) => this.#onProjectRoundEnded(info),
+      startedAsyncWork: (runId) => this.#startedAsyncWork(runId),
       leadOf: (id) => deps.conversations.get(id)?.leadBotId ?? null,
       lastReplier: (id) => {
         const message = deps.messages.lastVisibleBotMessage(id);
@@ -4726,12 +4703,6 @@ export class Orchestrator {
         batchHasVoiceMessage(batch.messages);
       scheduleSource = this.#scheduleSourceOf(batch);
       todoSource = this.#todoSourceOf(batch);
-      const speech = this.#turnSpeech.get(runId);
-      if (speech !== undefined) {
-        speech.voiceTurn = voiceTurn;
-        speech.scheduleSource = scheduleSource;
-        speech.todoSource = todoSource;
-      }
       if (responseDeps !== null) {
         responseDeps.batchMessages = batch.messages;
         if (voiceTurn) responseDeps.voiceMode = true;
@@ -4907,16 +4878,10 @@ export class Orchestrator {
       if (!isTask) {
         this.#turnSpeech.set(runId, {
           startedAt: startedRun.startedAt ?? this.#deps.clock.now(),
-          firstVisibleAt: null,
-          interimDropped: 0,
-          ackCount: 0,
-          ackRejected: 0,
+          toolUseMessages: 0,
+          toolUseWithText: 0,
+          firstStatusAt: null,
           preSendContinuations: 0,
-          ackTexts: new Set(),
-          voiceTurn,
-          scheduleSource: null,
-          todoSource: null,
-          isUserWaiting: () => isUserWaitingBatch(batch),
         });
       }
       this.#deps.publish('run.status', { run: startedRun });
@@ -5443,15 +5408,10 @@ export class Orchestrator {
         ...(!isTask
           ? {
               beforeSendMessage: () => runPreSendCheck('send_message'),
-              speechModelV2: this.speechModelV2,
-              ...(this.speechModelV2
-                ? {
-                    maxTurnSendMessages:
-                      conv.type === 'project'
-                        ? SEND_MESSAGE_MAX_PER_RUN_GROUP
-                        : SEND_MESSAGE_MAX_PER_RUN,
-                  }
-                : {}),
+              maxTurnSendMessages:
+                conv.type === 'project'
+                  ? SEND_MESSAGE_MAX_PER_RUN_GROUP
+                  : SEND_MESSAGE_MAX_PER_RUN,
             }
           : {}),
         // D75 §4.1: the turn's task management (buildResponseTools registers
@@ -6040,10 +6000,7 @@ export class Orchestrator {
         // instead of waiting out the retry countdown.
         currentModelRef: () => this.#conversationModelRef(isTask, batch.botId),
         ...(!isTask && agentRun === null
-          ? {
-              beforeSendCheck: () => runPreSendCheck('turn_end'),
-              ...(this.speechModelV2 ? { suppressTurnPreamble: true } : {}),
-            }
+          ? { beforeSendCheck: () => runPreSendCheck('turn_end') }
           : {}),
         // D93: only built-in pi tasks get host-side compaction / idle guard /
         // soft budget; external agents keep their own native harness, and
@@ -6116,7 +6073,6 @@ export class Orchestrator {
           const cardPrompt = this.#cardPrompt(conv, projectWikiTopicsSection);
           return buildSystemPrompt({
             loop: isTask ? 'task' : 'turn',
-            ...(this.speechModelV2 ? { speechModelV2: true } : {}),
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
             language: this.#deps.settings.get().appLanguage,
@@ -6296,13 +6252,11 @@ export class Orchestrator {
         });
         this.#deps.publish('run.status', { run: updated });
       });
-      const interim = this.#deliverInterimTexts(
+      const unsubscribeInterim = this.#deliverInterimTexts(
         runId,
         batch,
-        conv.type === 'project',
         handle,
         isTask ? runId : null,
-        voiceTurn,
       );
       // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
       // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
@@ -6337,9 +6291,7 @@ export class Orchestrator {
         unsubscribe();
         unsubscribeSetup();
         unsubscribeUntrusted();
-        interim.unsubscribe();
-        const speech = this.#turnSpeech.get(runId);
-        if (speech !== undefined) speech.interimDropped = interim.droppedCount();
+        unsubscribeInterim();
         unsubscribeRouteSwitch();
         unsubscribeSteerConfirm();
         unsubscribeToolUsage();
@@ -6378,23 +6330,15 @@ export class Orchestrator {
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
       }
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
-      // 同一条消息先把开场白投出去、又以 stop 结束且文字没变：不再发第二遍。
-      // D147 P2：最终回复与本轮已发 ack 逐字相同时同样不再发第二遍。
-      const finalText = outcome.finalText.trim();
-      const speechAckTexts = this.#turnSpeech.get(runId)?.ackTexts;
-      const repeatedAck = finalText.length > 0 && (speechAckTexts?.has(finalText) ?? false);
-      const visibleText =
-        repeatedAck || (finalText.length > 0 && finalText === interim.repeatedFinal())
-          ? ''
-          : outcome.finalText;
+      // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
+      const visibleText = outcome.finalText;
       if (
         !isTask &&
         outcome.status === 'completed' &&
         !outcome.skipReply &&
         (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
       ) {
-        // 解析用的是真正落库的正文（visibleText）：与开场白重复、这条不发正文时
-        // 不解析——否则会为一条没有正文的消息多投递一次。
+        // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
           isTask || visibleText.trim().length === 0
             ? []
@@ -7380,62 +7324,8 @@ export class Orchestrator {
     };
   }
 
-  /** D147 P2: validates promise `ack` rules (required if user waiting & no visible output yet). */
-  #validateTurnAck(runId: string, rawAck: string | undefined) {
-    const speech = this.#turnSpeech.get(runId);
-    const run = this.#deps.runs.get(runId);
-    if (speech === undefined || run?.loopType !== 'turn') {
-      const raw = typeof rawAck === 'string' ? rawAck.trim() : '';
-      if (this.speechModelV2 && raw.length > 0) {
-        throw new AppError('INVALID_INPUT', 'ack 只用于对话轮');
-      }
-      return { trimmed: null, suppressed: false };
-    }
-    const hasVisibleOutput = run.outputMessageIds.length > 0;
-    try {
-      return planTurnAck({
-        enabled: this.speechModelV2,
-        rawAck,
-        userWaiting: speech.isUserWaiting(),
-        hasVisibleOutput,
-        ackCount: speech.ackCount,
-      });
-    } catch (error) {
-      speech.ackRejected += 1;
-      throw error;
-    }
-  }
-
-  /** D147 P2: persists promise `ack` on the turn run BEFORE the task/delegation card lands. */
-  #emitTurnAck(identity: RunIdentity, text: string): void {
-    if (identity.conversationId === null || identity.botId === null) return;
-    const run = this.#deps.runs.get(identity.runId);
-    if (run !== null && run.loopType !== 'turn') return;
-    const speech = this.#turnSpeech.get(identity.runId);
-    if (speech !== undefined) {
-      speech.ackCount += 1;
-      speech.ackTexts.add(text);
-    }
-    const message = this.#deps.messages.append({
-      conversationId: identity.conversationId,
-      senderType: 'bot',
-      senderBotId: identity.botId,
-      kind: 'text',
-      text,
-      runId: identity.runId,
-      ...(speech?.voiceTurn === true && text.trim().length > 0 ? { voiceMode: true } : {}),
-      ...(speech?.scheduleSource != null ? { scheduleSource: speech.scheduleSource } : {}),
-      ...(speech?.todoSource != null ? { todoSource: speech.todoSource } : {}),
-    });
-    this.#recordBotMessage(identity.runId, message);
-  }
-
   /** Records a bot message as run output, publishes it and refreshes the conversation view. */
   #recordBotMessage(runId: string, message: Message): void {
-    const speech = this.#turnSpeech.get(runId);
-    if (speech !== undefined && speech.firstVisibleAt === null) {
-      speech.firstVisibleAt = message.createdAt;
-    }
     const current = this.#deps.runs.get(runId);
     this.#deps.runs.update(runId, {
       outputMessageIds: [...(current?.outputMessageIds ?? []), message.id],
@@ -7443,7 +7333,17 @@ export class Orchestrator {
     this.#publishMessageCreated(message);
   }
 
-  /** Emits per-turn P0/P2 speech observability log + `run_steps` `speech` event. */
+  /**
+   * 这个对话轮是否派出了后台任务 / 委派（D148）。状态句不落库，这类轮的最终回复常为
+   * 空，对话里可见的只有任务卡 / 委托药丸——「有没有回应」要把它算上。
+   */
+  #startedAsyncWork(runId: string): boolean {
+    return (
+      this.#deps.runs.hasTasksOriginatingFrom([runId]) || this.#deps.delegations.hasFromRun(runId)
+    );
+  }
+
+  /** Emits per-turn speech observability log + `run_steps` `speech` event. */
   #recordTurnSpeech(runId: string, batch: TriggerBatch): void {
     const speech = this.#turnSpeech.get(runId);
     if (speech === undefined) return;
@@ -7451,9 +7351,6 @@ export class Orchestrator {
       const run = this.#deps.runs.get(runId);
       if (run === null) return;
       const visibleMessagesCount = run.outputMessageIds.length;
-      const startedAsyncWork =
-        this.#deps.runs.hasTasksOriginatingFrom([runId]) ||
-        this.#deps.delegations.hasFromRun(runId);
       const userMessageIds = Array.from(
         new Set(batch.messages.filter((m) => m.senderType === 'user').map((m) => m.id)),
       );
@@ -7473,14 +7370,13 @@ export class Orchestrator {
           runId,
         );
       const metrics = computeSpeechRunMetrics({
-        batch,
-        startedAt: speech.startedAt,
-        firstVisibleAt: speech.firstVisibleAt,
         visibleMessagesCount,
-        interimDropped: speech.interimDropped,
-        startedAsyncWork,
         hasRepliedDuplicate,
-        ackRejected: speech.ackRejected,
+        startedAsyncWork: this.#startedAsyncWork(runId),
+        toolUseMessages: speech.toolUseMessages,
+        toolUseWithText: speech.toolUseWithText,
+        startedAt: speech.startedAt,
+        firstStatusAt: speech.firstStatusAt,
         preSendContinuations: speech.preSendContinuations,
       });
       this.#deps.logger.info(
@@ -7523,40 +7419,24 @@ export class Orchestrator {
   }
 
   /**
-   * Interim visibility (todo/loop-interim-updates.md):
-   * - Turn loops: prose on toolUse assistant turns becomes real bot messages
-   *   (capped per run; over-cap stays in run_steps only). The prose before a
-   *   message's first tool call goes out as soon as the model starts writing
-   *   that call (`assistant_preamble`); the message end only adds what follows.
-   *   Those two pieces share one guardrail slot.
-   * - Task loops: prose updates a **single** status overlay (`runs.last_progress`
-   *   + status line / task card) — never stacked chat bubbles; cleared on
-   *   successful settle, kept on incomplete stop. The overlay is refreshed with
-   *   the full prose when the message ends.
+   * 带工具调用的说明文字（D148）：不落库、不进对话流，只刷新本 run 唯一一条状态。
+   * - 对话轮：`run.progress.narration` + `runs.last_progress`（重开会话恢复）。
+   *   不走任务卡。相同文字不重复发；空文字不覆盖上一条。
+   * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
+   * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
    */
   #deliverInterimTexts(
     runId: string,
     batch: TriggerBatch,
-    isProject: boolean,
     handle: RunHandle,
-    /** D75 §6.1: non-null = task run; status overlay instead of chat bubbles. */
+    /** 非空 = 任务轮：状态走任务卡，不写对话轮 narration。 */
     taskId: string | null = null,
-    /** 语音对话模式的对话轮：中间说明与最终回复一样记 origin: 'voice'。 */
-    voiceTurn = false,
-  ): { unsubscribe: () => void; repeatedFinal: () => string | null; droppedCount: () => number } {
-    const max = this.speechModelV2
-      ? 0
-      : isProject
-        ? INTERIM_TEXT_MAX_PER_RUN_GROUP
-        : INTERIM_TEXT_MAX_PER_RUN;
-    // 任务不堆气泡，状态行每次都覆盖，不占对话轮的条数额度；开关开时对话轮也不发工具旁文字。
-    const texts: InterimTexts = createInterimTexts(
-      taskId === null ? max : Number.POSITIVE_INFINITY,
-    );
-    const clip = (text: string): string =>
+  ): () => void {
+    const texts = createInterimTexts();
+    const clipTask = (text: string): string =>
       text.length > INTERIM_TEXT_MAX_CHARS ? `${text.slice(0, INTERIM_TEXT_MAX_CHARS)}…` : text;
     const deliverStatus = (text: string): void => {
-      const clipped = clip(text);
+      const clipped = clipTask(text);
       this.#taskHost.recordStatus(taskId!, clipped);
       this.#deps.publish('run.progress', {
         runId,
@@ -7564,39 +7444,49 @@ export class Orchestrator {
         text: clipped,
       });
     };
-    const deliverTurn = (text: string): void => {
-      const message = this.#deps.messages.append({
-        conversationId: batch.conversationId,
-        senderType: 'bot',
-        senderBotId: batch.botId,
-        kind: 'text',
-        text: clip(text),
+    let lastNarration =
+      taskId === null ? (this.#deps.runs.get(runId)?.lastProgress ?? null) : null;
+    const deliverTurnNarration = (raw: string): void => {
+      const text = formatNarrationText(
+        raw,
+        (value) => this.#deps.secrets.redact(value),
+        NARRATION_MAX_CHARS,
+      );
+      if (text.length === 0 || text === lastNarration) return;
+      lastNarration = text;
+      this.#deps.runs.update(runId, { lastProgress: text });
+      this.#deps.publish('run.progress', {
         runId,
-        ...(voiceTurn ? { voiceMode: true } : {}),
+        conversationId: batch.conversationId,
+        narration: text,
       });
-      this.#recordBotMessage(runId, message);
+      const speech = this.#turnSpeech.get(runId);
+      if (speech !== undefined && speech.firstStatusAt === null) {
+        speech.firstStatusAt = this.#deps.clock.now();
+      }
     };
-    return {
-      repeatedFinal: () => texts.repeatedFinal(),
-      droppedCount: () => texts.droppedCount(),
-      unsubscribe: handle.onEvent((event) => {
-        if (event.type === 'assistant_preamble') {
-          const text = texts.preamble(event.payload.text);
-          if (text === null) return;
-          if (taskId !== null) deliverStatus(text);
-          else deliverTurn(text);
-          return;
-        }
-        if (event.type !== 'assistant') return;
-        const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
-        const plan = texts.messageEnd(text ?? '', stopReason);
-        if (taskId !== null) {
-          if (plan.task !== null) deliverStatus(plan.task);
-          return;
-        }
-        if (plan.turn !== null) deliverTurn(plan.turn);
-      }),
+    const show = (raw: string): void => {
+      if (taskId !== null) deliverStatus(raw);
+      else deliverTurnNarration(raw);
     };
+    return handle.onEvent((event) => {
+      if (event.type === 'assistant_preamble') {
+        const text = texts.preamble(event.payload.text);
+        if (text !== null) show(text);
+        return;
+      }
+      if (event.type !== 'assistant') return;
+      const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
+      if (taskId === null && stopReason === 'toolUse') {
+        const speech = this.#turnSpeech.get(runId);
+        if (speech !== undefined) {
+          speech.toolUseMessages += 1;
+          if ((text ?? '').trim().length > 0) speech.toolUseWithText += 1;
+        }
+      }
+      const next = texts.messageEnd(text ?? '', stopReason);
+      if (next !== null) show(next);
+    });
   }
   /** Persists engine events as (redacted) run steps. */
   #persistSteps(runId: string, conversationId: string, handle: RunHandle): () => void {
@@ -7624,10 +7514,14 @@ export class Orchestrator {
     error: string | null,
     setup?: SetupRequirement,
   ): Run {
+    const existing = this.#deps.runs.get(runId);
+    // 对话轮的 last_progress 只服务运行中的状态行。终态后清掉，避免被任务进度读到。
+    const clearTurnNarration = existing?.loopType === 'turn';
     const run = this.#deps.runs.update(runId, {
       status,
       ...(error !== null ? { error } : {}),
       ...(setup !== undefined ? { setup } : {}),
+      ...(clearTurnNarration ? { lastProgress: null } : {}),
     });
     if (isTerminal(status)) {
       // Once-grants die with the run; pending approvals (if any survived)

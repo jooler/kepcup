@@ -230,25 +230,22 @@ export const MCP_TOOL_LIST_CACHE_MS = 5 * 60_000;
  */
 export const SUBAGENT_MCP_READ_TOOLS_MAX = 20;
 
-// --- In-loop interim messages (loop 中间过程投送, todo/loop-interim-updates.md) ---
+// --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 
 /**
- * Max interim text messages (toolUse assistant turns carrying prose) one
- * response run may deliver into the conversation; beyond the cap the text is
- * only recorded in run_steps, never sent as a message.
+ * Task status events (`run.progress.text`) are clipped here before
+ * `recordStatus` stores the line at {@link NARRATION_MAX_CHARS}. Turn
+ * narration does not use this cap — it is not a chat message.
  */
-export const INTERIM_TEXT_MAX_PER_RUN = 8;
-/** Group conversations use a lower interim cap (several bots speak in turn). */
-export const INTERIM_TEXT_MAX_PER_RUN_GROUP = 4;
-/** Max characters of one interim text message; longer texts are truncated. */
 export const INTERIM_TEXT_MAX_CHARS = 2_000;
+/**
+ * Single status line (turn narration and task `last_progress`). Longer text
+ * is cut and gains 「…」. Matches the task card's existing 120-character line.
+ */
+export const NARRATION_MAX_CHARS = 120;
 
-// --- Bot speech model P2 (D147, todo/bot-speech-model.md) -----------------------
+// --- Bot speech (D147 P0 / D148) ------------------------------------------------
 
-/** Max characters of one `ack` confirmation message on `start_task` / `delegate_to_bot`. */
-export const ACK_MAX_CHARS = 300;
-/** Max `ack` confirmation messages permitted in a single turn run. */
-export const ACK_MAX_PER_RUN = 2;
 /** Max `send_message` calls permitted in a single direct/private turn run. */
 export const SEND_MESSAGE_MAX_PER_RUN = 8;
 /** Max `send_message` calls permitted in a single project-group turn run. */

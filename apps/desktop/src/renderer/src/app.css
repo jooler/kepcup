@@ -649,6 +649,38 @@ html.wco [data-streamdown='table-fullscreen'] {
   }
 }
 
+/*
+ * 对话轮状态行流光（D148）：文字本身是进行中的提示。基色 muted-foreground，
+ * 高光 foreground，亮色 / 暗色都可读。减弱动态效果时退回普通次要文字色。
+ */
+.text-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 35%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 65%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 200% 100%;
+  /* 不能加 no-repeat：位置滚到 0% 以下时背景不再覆盖文字，整行会变透明（已实测）。
+     默认平铺 + 首尾同为基色，100% → -100% 恰好滚过一个周期，首尾无缝。 */
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: text-shimmer 1.8s linear infinite;
+}
+
+@keyframes text-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 /* 语音录音胶囊的点点指示（Composer）：错相呼吸（docs/design/26-voice-input.md）。 */
 @keyframes voice-dot {
   0%,
@@ -804,5 +836,11 @@ html.kepcup-web body {
   .animate-ping {
     animation-duration: 1s !important;
     animation-iteration-count: infinite !important;
+  }
+  .text-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--muted-foreground);
+    -webkit-text-fill-color: currentColor;
   }
 }

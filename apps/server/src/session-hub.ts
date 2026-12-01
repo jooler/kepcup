@@ -1,7 +1,12 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { RELAY_MAX_FRAME_BYTES, RPC_EVENT_NAMES, type RpcMethodSpec } from '@kepcup/shared';
+import {
+  mergeCoalescedRunProgress,
+  RELAY_MAX_FRAME_BYTES,
+  RPC_EVENT_NAMES,
+  type RpcMethodSpec,
+} from '@kepcup/shared';
 import {
   createRpcServer,
   LOCAL_ONLY_METHODS,
@@ -221,7 +226,14 @@ export class SessionHub {
       typeof payload === 'object' && payload !== null && 'runId' in payload
         ? String((payload as { runId: unknown }).runId)
         : '';
-    connection.coalesced.set(`${name}:${discriminator}`, { name, payload });
+    const key = `${name}:${discriminator}`;
+    const previous = connection.coalesced.get(key);
+    // run.progress 的状态句（narration）不能被紧随其后的 toolName 帧顶掉。
+    const merged =
+      name === 'run.progress' && previous !== undefined
+        ? mergeCoalescedRunProgress(previous.payload, payload)
+        : payload;
+    connection.coalesced.set(key, { name, payload: merged });
     if (connection.coalesceTimer === null) {
       connection.coalesceTimer = setTimeout(() => {
         connection.coalesceTimer = null;

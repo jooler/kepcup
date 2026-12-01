@@ -1,6 +1,6 @@
 # Bot 说话模型：回复 / 承诺确认 / 旁白（D48 / D54 修订，规划稿，待审查）
 
-> 状态：**已实现，审查修订后待提交**（2026-12-02）。P0 / P1 / P2a 已落地；P2b 早发按度量暂缓。**取代**同日更早的《显式发送契约》草稿（`todo/explicit-send-contract.md`，已删除）：用户给出两个典型场景后复查，结论是「`send_message` 作为对话轮唯一出口」过度修正，见 §2。
+> 状态：**D148 已实现，待终审**（2026-12-02）。D147 的 P0 / P1 保留；P2（`ack` + `speechModelV2`）已按 §10 删除。以下 §1–§9 保留为 D147 的设计记录，与 §10 冲突处以 §10 为准。**取代**同日更早的《显式发送契约》草稿（`todo/explicit-send-contract.md`，已删除）：用户给出两个典型场景后复查，结论是「`send_message` 作为对话轮唯一出口」过度修正，见 §2。
 > 决策编号暂记 **D147**（合入前以 `docs/design/README.md` 实况为准；当前最大为 D146）。
 > 修订对象：D48（Bot 发消息的方式）、D54（中间过程投送，**对话轮部分**）、D75 §4.4 / §6.1 中与「先回应再行动」相关的规则。
 > **不修订**：双 Loop 的权限切分（对话轮只读、永不阻塞，写与长时工作在任务里并行）、「任务必有结算」、Bot 私有时间线、对话轮「最终文本即回复」、**任务卡与状态行的进度展示（用户 2026-12-02 确认维持现状，见 §3.6）**。
@@ -179,3 +179,61 @@ P2
 4. **`ACK_MAX_PER_RUN` 与 `send_message` 条数上限**：**已按 2 与 8 / 4 实现**。
 5. **开关形态**：**已定**——内部 feature flag（`speechModelV2` / `KEPCUP_SPEECH_MODEL`），不进设置目录；稳定后删除旧分支。
 6. **候选两项**（§8）：本期不实现，通过后另开决策。
+
+## 10. 修订 2：状态覆盖模型（D148 草案，取代 D147 P2）
+
+> 来源：用户 2026-12-02 重新审视后的目标——① Bot 像真人一样交互；② 对话数据只留核心信息（用户提问 + 最终结果），拟人的即时反馈与状态提醒「让人看到了、感受到了」即可，不必留存。
+> 维持不变：双 Loop 切分、任务卡与任务状态行、任务结果 → 唤醒对话轮 → Bot 转述、最终文本即回复、P0 度量骨架、P1 发送前新消息检查。
+
+### 10.1 规则
+
+- **带工具调用的 LLM 消息，其文字视为「状态」**，不落库、不进对话流、不进 Bot 上下文（仍进 `run_steps`），只作为本 run 唯一的一条状态提示显示在状态行位置，带流光效果。
+- **一个对话轮里只有一个状态**：下一条带工具调用的消息的文字覆盖它；后续工具消息没有文字时**保留上一条 Bot 状态**，直到被新文字替换（已定，不退回「正在调用工具 X…」）。
+- 不带工具调用的消息 = 最终回复，状态移除；最终回复仍在 run 结算时一次性落库（现状）。`send_message` 保留，只用于必须留下的持久消息 / 附件 / @成员。
+- 用户感知序列：用户消息 → 「请稍等…」→ 第一条带工具消息出现 → 流光状态 → 状态逐条变化 → 最终回复出现、状态消失。
+- 任务轮已是这套语义（`createInterimTexts(Infinity)` + `deliverStatus` + `runs.last_progress`），本修订把它推广到对话轮。
+
+### 10.2 决策（2026-12-02 已定）
+
+| 决策 | 结论 |
+|---|---|
+| `ack` 参数机制 | **删除**（连同 `speechModelV2` 开关，默认关、无线上行为依赖）；承诺的持久载体改由任务卡承担 |
+| 语音模式 | 状态文字**直接 TTS 朗读、不落库**（音频本身即瞬时） |
+| IM（微信）转发 | **首期不处理**，记为后续（候选：首条状态超过 N 秒仍无最终回复时转发一条，同样不落库） |
+| 后续工具消息无文字 | **保留上一条 Bot 状态**，直到被新文字替换 |
+
+### 10.3 与现状冲突、必须补的点（代码证据）
+
+1. **前端会清掉 LLM 状态文字**：`chat-session.svelte.ts` `#applyProgress` 在收到 `toolName` 时 `entry.progress = ''`，而事件时序是 `toolcall_start`（文字）→ `message_end` → `tool_execution_start`（toolName）。需要独立字段 `ActiveRunView.narration`，优先级：租约 / 排队 > `narration` > 工具自报 > 工具动词 > 请稍等。
+2. **没有流光样式**：状态行现为绿点 + `animate-pulse`。新增 shimmer（`background-clip:text`，`prefers-reduced-motion` 降级）；`12-ui-layout.md` 焦点二「只保留绿点装饰」同步改。
+3. **刷新 / 重开会话丢状态**：`ActiveRunView` 以 `progress: ''` 重建；`TaskHost.recordStatus` 只认 `task`。对话轮需把 `runs.last_progress` 的写入泛化。
+4. **提示词方向相反**：现行规则「只在第一次工具调用附文字，之后不必再附」；新规则要求**每条带工具调用的消息附一句短话**（单行、简短、不是回复、不保留）；V2 的 `ack` 规则整体作废；`voiceConversationRules` 同步。
+5. **长度**：状态单行展示，折叠空白、取单行、CSS 截断（`recordStatus` 现有 120 字截断可复用口径）。
+6. **远程 / web 的 `run.progress` 合流会吞掉状态句**（终审发现，已修）：`RemoteHub`（`packages/core/src/remote/hub.ts`）与 web 会话中枢（`apps/server/src/session-hub.ts`）把 `run.progress` 按 `${event}:${runId}` 合流成 ≤10Hz、**整条替换保留最新**；状态句在 `toolcall_start` 发出，几毫秒内紧跟一帧 `toolName`，状态句会被顶掉（本机桌面直连不经合流，不受影响）。修法：shared 新增 `mergeCoalescedRunProgress`，后帧缺 `narration` 时沿用前帧的，两个中枢共用；测试见 `remote-hub.test.ts` 与 `shared/test/unit/run-progress-coalesce.test.ts`。
+7. **流光 CSS 不能加 `background-repeat: no-repeat`**（终审发现，已修）：位置滚到 0% 以下时背景不再覆盖文字，整行会变透明（冻结相位实测：75% 相位只剩尾部、95% 相位全空）；默认平铺 + 首尾同色，100% → -100% 恰好一个周期、首尾无缝。
+8. **项目组「只派任务」被判成没回应 → 误触发 `lead_fallback`**（评估报告提出、已核实、已修）：`project-turn.ts#onRunSettled` 用 `outputMessageIds.length > 0` 判定成员是否回应；任务卡是 `senderType:'system'` 的卡片消息、不进本 run 的 `outputMessageIds`，状态句又不落库，于是成员「只 `start_task`、最终回复为空」在被路由 / 续接的（guarded）轮里会被当成沉默，负责人把同一条消息再答一遍。以前靠开场白气泡计数掩盖了。修法：`ProjectTurnDeps.startedAsyncWork`（orchestrator 用 `hasTasksOriginatingFrom` + `delegations.hasFromRun`），派出任务 / 委派算已回应；测试 `project-turn.test.ts` c2 / c3。工作台侧 `#onProjectRoundEnded` 本来就这样判（`silent` + 有任务则不算 unclaimed）。
+9. **状态文字剥 Markdown**（评估报告提出、已采纳）：`formatNarrationText` 先去代码块 / 图片 / 链接 / 行内代码 / `**加粗**` / 行首标题引用列表记号，再折叠空白、脱敏、截 120；不碰 `_` 与单个 `*`（`snake_case`、`__init__`、`2*3` 不误伤）。
+10. **「答案写在工具旁被当状态丢掉」的防线**（评估报告提出、已采纳）：提示词明写「所有回答、结论、转交 / 取消的告知必须写在不带工具调用的最后一条回复里，写在工具旁的会被丢掉」；度量新增 `started_async_work` 与 `status_only`（有状态句、无气泡、没派任务 / 委派；含合法 `skip_reply`，是上界信号）。**暂不加宿主兜底**（把最后一条状态句升格为回复）：卡片类产出（提醒、展示卡）也没有气泡，启发式会误判；先用 `status_only` 的线上占比决定。
+
+### 10.4 风险
+
+| 风险 | 对策 |
+|---|---|
+| `start_task` 后状态只闪一下（估计 1–3 秒）、承诺不留在对话里 | 任务卡必须有清晰的「处理中」状态（现状已有）；Bot 上下文里由任务卡行承担 |
+| 状态切换过快读不到（快工具轮估计每 1–3 秒一变，甚至 < 500ms） | UI 最短停留（约 0.8–1s）的小队列，积压 > 2 条时跳到最新 |
+| 最终回复生成期（最后一次工具之后到落库）状态停在上一条 | 可接受；不流式显示最终回复，维持现状 |
+| 模型不写文字 / 把推理独白写出来 | 单行截断限制影响面；新度量 `narration_coverage`（带工具消息中有文字的占比）、`first_status_ms` 调提示词；无文字时回落到现有工具动词 |
+| 语音模式需要状态朗读通道 | 语音订阅 `run.progress` 的 narration 事件，同一文字去重；不依赖消息落库 |
+| IM 用户在长任务期间无任何反馈 | 首期接受，列入后续 |
+
+### 10.5 阶段与改动清单
+
+保留：P0 特征化测试与度量骨架（断言按新行为改）、P1 `pre-send-check`、`send_message` 描述修正、任务轮全部行为。
+
+- [x] **S1 后端**：`orchestrator.ts` `#deliverInterimTexts` 对话轮分支改为发状态（复用 `deliverStatus`，不依赖 `taskHost`）：`run.progress` 带 `narration`，并泛化 `last_progress` 写入；`pi-engine.ts` 去掉对话轮 `suppressTurnPreamble`；外部 Agent 引擎走消息结束路径，无需特殊处理。
+- [x] **S2 前端**：`ActiveRunView.narration`；`#applyProgress` 分离 `toolName` 与 `narration`；`RunStatusLine` 优先级 + shimmer + 最短停留队列；重开会话恢复。
+- [x] **S3 语音**：语音轮状态文字走 TTS，去重，不落库、不标 `origin:'voice'` 消息。
+- [x] **S4 提示词**：`turnPlatformRules` 与 `voiceConversationRules`（中 / 英）按 §10.1 重写。
+- [x] **S5 清理**：删除 `ack`（`task-tools` / `delegation-tools` / `dispatch/tasks` / `dispatch/delegation` / `planTurnAck` / `ACK_MAX_PER_RUN` / `ackTexts` 去重 / 提示词）、`speechModelV2` 开关与 `KEPCUP_SPEECH_MODEL`、对话轮的 `INTERIM_TEXT_MAX_*` 与 `createInterimTexts` 轮内分支 / `repeatedFinal`；度量去掉 `silent_wait` / `interim_dropped`，加 `narration_coverage` / `first_status_ms`。
+- [x] **S6 测试**：改 `speech-characterization`（可见消息序列不再含工具旁气泡）、删 / 改 `speech-p2`、`interim-texts`、`pi-engine-preamble`、`system-prompt-voice`、`voice-mode` 相关用例；前端补 `chat-session` 与 `RunStatusLine` 用例。
+- [x] **S7 文档**：`docs/design/README.md` 新增 D148（修订 D54 / D147，D48 不变）；同步 `12-ui-layout.md` 焦点二、`02-execution.md`、`01-conversation.md`、`30-supervisor-and-tasks.md`、`53-voice-conversation.md`、`docs/dev/04-agent-runtime.md`。

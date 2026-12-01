@@ -114,9 +114,7 @@ export interface ResponseToolDeps {
         images?: Array<{ mimeType: string; base64: string }>;
       } | null)
     | undefined;
-  /** D147 P2 internal switch: `start_task`/`delegate_to_bot` ack + turn send_message cap. */
-  speechModelV2?: boolean | undefined;
-  /** D147 P2 (§5): max `send_message` calls allowed in one turn run. */
+  /** Max `send_message` calls allowed in one turn run (direct 8 / group 4). */
   maxTurnSendMessages?: number | undefined;
   /**
    * 53 号修订 v3：本 run 是语音对话模式下的对话轮。`send_message` 的可见消息
@@ -1503,7 +1501,6 @@ export function buildResponseTools(input: {
       ? buildDelegationTools({
           identity,
           delegation: deps.delegation,
-          speechModelV2: deps.speechModelV2,
         })
       : [];
 
@@ -1603,7 +1600,6 @@ export function buildResponseTools(input: {
         ? buildTaskTools({
             identity,
             tasks: deps.tasks,
-            speechModelV2: deps.speechModelV2,
             ...(deps.updateNotice !== undefined ? { updateNotice: deps.updateNotice } : {}),
           })
         : [];

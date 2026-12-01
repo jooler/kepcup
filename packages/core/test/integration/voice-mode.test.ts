@@ -58,17 +58,22 @@ describe('语音对话模式（core）', () => {
     const request = llm.requestsFor('mock-main')[0];
     expect(request).toBeDefined();
     expect(systemText(request!)).toContain('<voice_conversation>');
-    expect(systemText(request!)).toContain('立刻给反馈');
+    expect(systemText(request!)).toContain('状态句会被朗读');
 
     const messages = await listMessages(core, conv.id);
     const reply = messages.find((message) => message.senderBotId === bot.id);
     expect(reply?.content).toMatchObject({ text: '收到，马上处理', origin: 'voice' });
   });
 
-  it('语音轮里工具调用前的那句反馈也记 origin=voice，且只发一次', async () => {
+  it('语音轮的状态句不落库、不标 origin=voice，最终回复仍标', async () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
+    const narrations: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const narration = (payload as { narration?: string }).narration;
+      if (narration !== undefined) narrations.push(narration);
+    });
     llm.script('mock-main', [
       step().inTurn().replyTextAndToolCall('我先翻一下记录，请稍等', 'search_messages', { query: '周报' }),
       step().inTurn().replyText('上周的周报已经发了'),
@@ -88,8 +93,8 @@ describe('语音对话模式（core）', () => {
     const replies = (await listMessages(core, conv.id)).filter(
       (message) => message.senderBotId === bot.id,
     );
+    expect(narrations).toEqual(['我先翻一下记录，请稍等']);
     expect(replies.map((message) => message.content)).toEqual([
-      expect.objectContaining({ text: '我先翻一下记录，请稍等', origin: 'voice' }),
       expect.objectContaining({ text: '上周的周报已经发了', origin: 'voice' }),
     ]);
   });
@@ -172,20 +177,24 @@ describe('语音对话模式（core）', () => {
     expect(replies[1]?.content).not.toMatchObject({ origin: 'voice' });
   });
 
-  it('D147 P2 (speechModelV2=true): 工具旁文字不外发，start_task ack 记 origin=voice 且早于任务卡', async () => {
-    const { core, llm } = await start({ speechModelV2: true });
+  it('D148: 语音轮的状态句只走 narration，最终回复才标 origin=voice', async () => {
+    const { core, llm } = await start();
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
+    const narrations: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const narration = (payload as { narration?: string }).narration;
+      if (narration !== undefined) narrations.push(narration);
+    });
     llm.script('mock-main', [
       step()
         .inTurn()
         .expect((r) => r.lastUserText().includes('查记录并跑任务'))
-        .replyTextAndToolCall('工具旁草稿不该外发', 'search_messages', { query: '周报' }),
+        .replyTextAndToolCall('我先翻一下记录', 'search_messages', { query: '周报' }),
       step()
         .inTurn()
         .expect((r) => JSON.stringify(r.body.messages).includes('search_messages'))
-        .replyToolCall('start_task', {
-          ack: '正在为你查周报，马上就好。',
+        .replyTextAndToolCall('正在为你查周报，马上就好。', 'start_task', {
           title: '查周报',
           instruction: 'TASK-VOICE-REPORT 查找周报',
           source_message_ids: [],
@@ -217,19 +226,20 @@ describe('语音对话模式（core）', () => {
         const msgs = await listMessages(core, conv.id);
         return msgs.some((m) => m.content.text === '上周的周报已经找到了。') ? msgs : null;
       },
-      { label: 'voice p2 flow complete' },
+      { label: 'voice status flow complete' },
     );
 
     const request = llm.requestsFor('mock-main')[0]!;
-    expect(systemText(request)).toContain('第一个参数 ack 里');
+    expect(systemText(request)).toContain('状态句会被朗读');
+    expect(systemText(request)).not.toContain('第一个参数 ack');
 
     const messages = await listMessages(core, conv.id);
-    expect(messages.some((m) => m.content.text === '工具旁草稿不该外发')).toBe(false);
-    const ack = messages.find((m) => m.content.text === '正在为你查周报，马上就好。');
+    expect(messages.some((m) => m.content.text === '我先翻一下记录')).toBe(false);
+    expect(messages.some((m) => m.content.text === '正在为你查周报，马上就好。')).toBe(false);
+    expect(narrations).toEqual(['我先翻一下记录', '正在为你查周报，马上就好。']);
+    const relay = messages.find((m) => m.content.text === '上周的周报已经找到了。');
     const card = messages.find((m) => m.kind === 'card' && m.content.cardType === 'task');
-    expect(ack).toBeDefined();
+    expect(relay?.content).toMatchObject({ origin: 'voice' });
     expect(card).toBeDefined();
-    expect(ack!.content).toMatchObject({ origin: 'voice' });
-    expect(ack!.seq).toBeLessThan(card!.seq);
   }, 20_000);
 });

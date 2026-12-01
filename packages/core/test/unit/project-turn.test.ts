@@ -236,6 +236,41 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     );
   });
 
+  it('c2. P only starts a task (empty final, status line is not a message): replied, no lead_fallback (D148)', async () => {
+    const h = makeHarness();
+    // 对话轮的工具旁文字只是临时状态：成员「只派了任务」时没有任何落库的气泡，
+    // 但任务卡已经在对话里，这一轮算已回应。
+    h.deps.startedAsyncWork = (runId) => runId === 'run_1';
+    h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
+    h.coordinator.onUserBatch(CONV, 'batch_c2', [message('接着把那个跑一下')]);
+    h.nextContinuation(DECIDE(P, 'respond', 0.9));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]),
+    );
+    h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
+    await vi.waitFor(() => expect(h.roundEnds).toHaveLength(1));
+    expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]);
+    expect(h.roundEnds[0]?.outcome).toBe('replied');
+  });
+
+  it('c3. P neither replied nor started anything: the lead still falls back (unchanged)', async () => {
+    const h = makeHarness();
+    h.deps.startedAsyncWork = () => false;
+    h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
+    h.coordinator.onUserBatch(CONV, 'batch_c3', [message('接着说')]);
+    h.nextContinuation(DECIDE(P, 'respond', 0.9));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]),
+    );
+    h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
+        [P, 'continuation'],
+        [LEAD, 'lead_fallback'],
+      ]),
+    );
+  });
+
   it('d. an unconfident / unclaimed P hands its verdict to the gate', async () => {
     for (const verdict of [DECIDE(P, 'respond', 0.3), DECIDE(P, 'not_mine', 0.9), DECIDE(P, 'no_action', 0.9)]) {
       const h = makeHarness();

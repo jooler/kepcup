@@ -3,6 +3,7 @@ import type { Message } from '@kepcup/shared';
 import {
   announceEntryFor,
   collectAnnounceEntries,
+  narrationAnnounceEntry,
   voiceMode,
   type AnnounceDeps,
   type PlaybackHandle,
@@ -577,5 +578,32 @@ describe('播报队列（注入假依赖驱动真实 voiceMode store）', () => 
     voiceMode.exit();
     expect(() => voiceMode.takeManualControl()).not.toThrow();
     expect(voiceMode.manualPlaybackOverride).toBe(false);
+  });
+});
+
+describe('narrationAnnounceEntry（D148 状态句朗读，不落库）', () => {
+  it('抽出可朗读文字，并用 run + 原文做稳定 id', () => {
+    expect(narrationAnnounceEntry({ runId: 'run_1', text: '我先查一下' })).toEqual({
+      id: 'narration:run_1:我先查一下',
+      text: '我先查一下',
+      truncated: false,
+    });
+    expect(narrationAnnounceEntry({ runId: 'run_1', text: '   ' })).toBeNull();
+    expect(narrationAnnounceEntry({ runId: 'run_1', text: '```\ncode\n```' })).toBeNull();
+  });
+
+  it('同一文字进同一条播报队列时不重复朗读', () => {
+    voiceMode.enter('c1');
+    voiceMode.attachAnnouncer({
+      resolveAudio: async () => 'blob:narration',
+      play: () => ({ ended: new Promise(() => {}), stop() {} }),
+      onFirstFailure: () => undefined,
+    });
+    const first = narrationAnnounceEntry({ runId: 'run_1', text: '我先查一下' });
+    const again = narrationAnnounceEntry({ runId: 'run_1', text: '我先查一下' });
+    expect(first).not.toBeNull();
+    expect(voiceMode.announce(first!)).toBe(true);
+    expect(voiceMode.announce(again!)).toBe(false);
+    voiceMode.exit();
   });
 });

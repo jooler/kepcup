@@ -686,6 +686,32 @@ describe('remote hub: reconnect & routing', () => {
     }
   });
 
+  it('run.progress coalescing keeps the narration when a toolName frame follows it (D148)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rig, viewer } = makeRigWithEcho();
+      viewer.helloThrough(rig);
+      const from = sentFrames.length;
+      // toolcall_start 发状态句，紧跟 tool_execution_start 的 toolName 帧。
+      rig.emit('run.progress', {
+        runId: 'run_1',
+        conversationId: 'c',
+        narration: '我先看一下文档',
+      } as never);
+      rig.emit('run.progress', { runId: 'run_1', conversationId: 'c', toolName: 'read' } as never);
+      await vi.advanceTimersByTimeAsync(120);
+      const frames = sentFrames.slice(from).filter((frame) => frame.type === 'event');
+      expect(frames).toHaveLength(1);
+      const opened = viewer.open(frames[0]!) as {
+        payload: { toolName?: string; narration?: string };
+      };
+      expect(opened.payload.toolName).toBe('read');
+      expect(opened.payload.narration).toBe('我先看一下文档');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('viewer_left signal drops the endpoint after grace; inbound frame cancels it', async () => {
     vi.useFakeTimers();
     try {

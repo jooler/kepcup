@@ -21,6 +21,7 @@ import {
   TASK_PEER_WAIT_RESULT_MAX_CHARS,
   TASK_PEER_WAIT_TTL_MAX_MS,
   TASK_PEER_WAIT_TTL_MS,
+  NARRATION_MAX_CHARS,
   TASK_QUESTION_TTL_MS,
   TASK_REDELIVER_AFTER_MS,
   TASK_REDELIVER_MAX_ATTEMPTS,
@@ -61,7 +62,6 @@ import {
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
 import type { EngineEvent, RunIdentity } from '../agent/types.js';
-import type { SpeechAckHost } from './speech-metrics.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -357,8 +357,6 @@ export interface TaskHostDeps {
    */
   /** D91: the bot's current capability catalog (P2: conversation-scoped — project overlays apply). */
   capabilitiesOf?(botId: string, conversationId: string): Array<{ id: string; ready: boolean }>;
-  /** D147 P2: shared promise ack validator + pre-card emitter. */
-  speechAck?: SpeechAckHost;
   /**
    * D75 W3 (design 30 §4.3): pushes a task's card / status-line view
    * (`task.updated`). Absent = no UI (unit tests).
@@ -1058,11 +1056,6 @@ export class TaskHost implements TaskToolFacade {
         throw new AppError('INVALID_INPUT', 'worktree 隔离需要对话绑定可用的工作目录');
       }
     }
-    const ackPlan =
-      this.#deps.speechAck?.validate(identity.runId, input.ack) ?? {
-        trimmed: null,
-        suppressed: false,
-      };
     // Persist first (§3.1): a crash after this line leaves a submitted row that
     // is re-queued on restart; a crash before it means no task at all.
     const task = this.#deps.runs.create({
@@ -1094,7 +1087,6 @@ export class TaskHost implements TaskToolFacade {
       ...(continues !== null ? { continuesTaskId: continues.id } : {}),
       ...(capabilities.length > 0 ? { capabilities } : {}),
     });
-    if (ackPlan.trimmed !== null) this.#deps.speechAck?.emit(identity, ackPlan.trimmed);
     this.#appendCard(task);
     this.#pump();
     this.publishUpdate(task.id);
@@ -1108,7 +1100,6 @@ export class TaskHost implements TaskToolFacade {
         state: 'submitted',
         queueReason: this.#queueReason(current),
         ...(notReady.length > 0 ? { notReadyCapabilities: notReady } : {}),
-        ...(ackPlan.suppressed ? { ackSuppressed: true } : {}),
       };
     }
     return {
@@ -1116,7 +1107,6 @@ export class TaskHost implements TaskToolFacade {
       state: taskState(current.status),
       queueReason: null,
       ...(notReady.length > 0 ? { notReadyCapabilities: notReady } : {}),
-      ...(ackPlan.suppressed ? { ackSuppressed: true } : {}),
     };
   }
 
@@ -2044,7 +2034,7 @@ export class TaskHost implements TaskToolFacade {
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) return;
     const trimmed = text.trim().replace(/\s+/g, ' ');
     if (trimmed.length === 0) return;
-    const line = clip(trimmed, 120);
+    const line = clip(trimmed, NARRATION_MAX_CHARS);
     if ((task.lastProgress ?? null) === line) {
       this.publishUpdate(taskId);
       return;
@@ -4035,7 +4025,7 @@ export class TaskHost implements TaskToolFacade {
         const content = message?.content as { text?: unknown; interim?: unknown } | undefined;
         if (content?.interim !== true) continue;
         if (typeof content?.text === 'string' && content.text.trim().length > 0) {
-          lastProgress = clip(content.text.trim().replace(/\s+/g, ' '), 120);
+          lastProgress = clip(content.text.trim().replace(/\s+/g, ' '), NARRATION_MAX_CHARS);
         }
       }
     }

@@ -198,12 +198,6 @@ export interface RunSpec {
     content: string;
     images?: Array<{ mimeType: string; base64: string }>;
   } | null;
-  /**
-   * D147 P2 (§3.1 / §3.5): when true on a `turn` run, prose preceding tool calls
-   * stays internal (never emitted as `assistant_preamble` bubbles). Tasks keep
-   * `assistant_preamble` for status overlays.
-   */
-  suppressTurnPreamble?: boolean;
   // Cancellation goes through RunHandle.abort() (pi's agent.abort); a spec
   // signal would be dead wiring — the engine never polls it.
   //
