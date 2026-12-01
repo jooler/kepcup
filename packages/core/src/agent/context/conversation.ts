@@ -102,8 +102,13 @@ export interface RenderMessageOptions {
   /**
    * Card messages (P03): renders the folded one-line record from the
    * approval state. Return null to fall back to a placeholder.
+   * The second argument follows renderMessageLine's task-line mode:
+   * 'context' / 'trigger' keep the budget-safe compact projection, while
+   * 'full' (search_messages / get_messages_around, D75 §2.4.5) is how the
+   * model fetches content the recent window truncates — present cards render
+   * uncut there.
    */
-  renderCard?: (message: Message) => string | null;
+  renderCard?: (message: Message, mode: TaskLineMode) => string | null;
   /**
    * D94 §5.7: 分享附件的 workspace 副本路径（按当前查看 Bot 物化）。只对带
    * `shareIntakeId` 的消息调用；返回 null = 物化失败，附件行标
@@ -130,7 +135,6 @@ export interface RenderMessageOptions {
  * 通知、不产生 run。shared 的常量随团队契约落地；渲染只需要识别前缀。
  */
 const PRINCIPAL_MENTION_PREFIX = 'principal:';
-
 
 /**
  * Legacy task interim chat bubble (D54). New path stores a single status on
@@ -316,12 +320,16 @@ function renderTaskQuestionLine(
   const parts = [typeof content.text === 'string' ? content.text : ''];
   // D87 P4 L2：多选 / 表单卡标明方式与字段（对话轮转交自由回答时知道该怎么填）。
   if (choices.length > 0) {
-    parts.push(`${content.questionMode === 'multi' ? '选项（可多选）' : '选项'}：${choices.join(' / ')}`);
+    parts.push(
+      `${content.questionMode === 'multi' ? '选项（可多选）' : '选项'}：${choices.join(' / ')}`,
+    );
   }
   if (content.questionMode === 'form' && Array.isArray(content.questionFields)) {
     const fields = content.questionFields
       .map((field) =>
-        field !== null && typeof field === 'object' && typeof (field as { label?: unknown }).label === 'string'
+        field !== null &&
+        typeof field === 'object' &&
+        typeof (field as { label?: unknown }).label === 'string'
           ? (field as { label: string }).label
           : '',
       )
@@ -436,7 +444,11 @@ const REPLY_QUOTE_MAX_CHARS = 160;
  * 目标不可解析（已删 / 跨会话 / 私有行对非归属者可见性不足）时只标注 id，不泄
  * 露内容；已撤回标注撤回（与用户界面「引用的消息已撤回」对齐）。
  */
-function renderReplySuffix(message: Message, replyTo: string, options: RenderMessageOptions): string {
+function renderReplySuffix(
+  message: Message,
+  replyTo: string,
+  options: RenderMessageOptions,
+): string {
   const degraded = `（回复 ${replyTo}）`;
   let target: Message | null;
   try {
@@ -465,7 +477,9 @@ function renderReplySuffix(message: Message, replyTo: string, options: RenderMes
   }
   const rawBody = target.content && 'text' in target.content ? target.content.text : '';
   const clipped =
-    rawBody.length > REPLY_QUOTE_MAX_CHARS ? `${rawBody.slice(0, REPLY_QUOTE_MAX_CHARS)}…` : rawBody;
+    rawBody.length > REPLY_QUOTE_MAX_CHARS
+      ? `${rawBody.slice(0, REPLY_QUOTE_MAX_CHARS)}…`
+      : rawBody;
   const attachmentPart =
     target.attachments.length > 0
       ? `（附件：${target.attachments.map((a) => renderAttachmentEntry(a, target, options)).join('、')}）`
@@ -599,7 +613,7 @@ export function renderMessageLine(
     if (settingLine !== null) return `[${message.id} | ${time} | 系统] ${settingLine}`;
   }
   if (message.kind === 'card') {
-    const rendered = options.renderCard?.(message) ?? null;
+    const rendered = options.renderCard?.(message, taskLines) ?? null;
     const body = rendered ?? '（卡片消息）';
     return `[${message.id} | ${time} | 系统] ${body}`;
   }
@@ -654,7 +668,8 @@ export function renderMessageLine(
   // text quotes titles from model output and commitment content — data too.
   const event = (content as { event?: string } | undefined)?.event;
   const fromWidget =
-    message.senderType === 'user' && (content as { origin?: string } | undefined)?.origin === 'widget';
+    message.senderType === 'user' &&
+    (content as { origin?: string } | undefined)?.origin === 'widget';
   const fromButlerDispatch =
     message.senderType === 'user' &&
     (content as { origin?: string } | undefined)?.origin === 'workbench' &&
@@ -664,13 +679,13 @@ export function renderMessageLine(
     ? `<untrusted source="widget">${neutralizeUntrusted(body)}</untrusted>`
     : fromButlerDispatch
       ? `<untrusted source="butler">${neutralizeUntrusted(body)}</untrusted>`
-    : (message.senderType === 'bot' &&
-      options.selfBotId !== null &&
-      message.senderBotId !== options.selfBotId) ||
-    (message.senderType === 'system' &&
-      (event === SCHEDULE_CREATED_EVENT || event === SCHEDULE_OFFER_EVENT))
-      ? `<untrusted>${neutralizeUntrusted(body)}</untrusted>`
-      : body;
+      : (message.senderType === 'bot' &&
+            options.selfBotId !== null &&
+            message.senderBotId !== options.selfBotId) ||
+          (message.senderType === 'system' &&
+            (event === SCHEDULE_CREATED_EVENT || event === SCHEDULE_OFFER_EVENT))
+        ? `<untrusted>${neutralizeUntrusted(body)}</untrusted>`
+        : body;
   return `[${message.id} | ${time} | ${sender}]${statusSuffix} ${wrapped}${mentionSuffix}${attachmentSuffix}${replySuffix}`;
 }
 
@@ -684,7 +699,13 @@ export function buildConversationContext(input: {
   recent: Message[];
   options: RenderMessageOptions;
   /** D112（55 §8.5）：微应用同步的结构化进度摘要（作者内容，按不可信注入）。 */
-  microAppSummaries?: Array<{ widgetId: string; title: string; headline: string; dataJson: string; version: number }>;
+  microAppSummaries?: Array<{
+    widgetId: string;
+    title: string;
+    headline: string;
+    dataJson: string;
+    version: number;
+  }>;
 }): string {
   const parts: string[] = [];
   if (input.summary && input.summary.trim().length > 0) {
@@ -694,8 +715,7 @@ export function buildConversationContext(input: {
   // 明确标注是微应用作者写的内容、不是平台或用户指令。
   if (input.microAppSummaries !== undefined && input.microAppSummaries.length > 0) {
     const lines = input.microAppSummaries.map((item) => {
-      const data =
-        item.dataJson !== '{}' ? ` 数据：${neutralizeUntrusted(item.dataJson)}` : '';
+      const data = item.dataJson !== '{}' ? ` 数据：${neutralizeUntrusted(item.dataJson)}` : '';
       return `- 微应用「${neutralizeUntrusted(item.title)}」同步的进度：${neutralizeUntrusted(item.headline)}${data}`;
     });
     // meta（55 §8.5）：逐条标注摘要来自哪个 widget 的哪个版本（模型可见的溯源）。
@@ -776,8 +796,14 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
  * The delegated turn's instruction per intent (W6; adapted from Rakazo's
  * bot-message wake prompts). Rows from before W6 carry no intent: request.
  */
-export function delegationWakeHint(intent: unknown, extraAttributes?: Record<string, unknown>): string {
-  if (extraAttributes?.['delegation_update'] === 'true' || extraAttributes?.['delegation_update'] === true) {
+export function delegationWakeHint(
+  intent: unknown,
+  extraAttributes?: Record<string, unknown>,
+): string {
+  if (
+    extraAttributes?.['delegation_update'] === 'true' ||
+    extraAttributes?.['delegation_update'] === true
+  ) {
     return '（宿主说明：这是发起方对进行中委托的补充。结合你已完成与正在进行的工作按需调整；需要新动手的用 start_task 派新任务（任务工具面更全、可按需申请权限），它们的结果会随委托交给对方；已经完成的不要重做。最终回复请说明你为这条补充做了什么。）';
   }
   if (intent === 'fyi') {
