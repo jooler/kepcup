@@ -232,10 +232,11 @@ describe('ConnectorCatalog (runtime loader)', () => {
       'gdrive',
       'linear',
       'notion',
+      'producthunt',
       'sentry',
       'stripe',
     ]);
-    expect(new ConnectorCatalog({ source: shippedSource() }).list()).toHaveLength(9);
+    expect(new ConnectorCatalog({ source: shippedSource() }).list()).toHaveLength(10);
     expect(effectiveConnectorCatalog({ source: shippedSource() }).map((e) => e.name)).toContain(
       'app.linear/linear',
     );

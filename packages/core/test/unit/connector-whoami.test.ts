@@ -30,6 +30,11 @@ const LINEAR_ME = {
   isAdmin: true,
   teams: [{ id: 'team-0001', name: 'Example', key: 'EXA' }],
 };
+// Product Hunt `get_my_account` 的 structured 结果本身就是 `{status, data}`，账号在 `data` 里。
+const PRODUCTHUNT_ACCOUNT = {
+  status: 'ok',
+  data: { id: 'acc-1', username: 'alex' },
+};
 
 describe('catalog whoami paths match the real tool output shapes', () => {
   it('notion: the account is the workspace (the token is bound to it), labelled by its name', () => {
@@ -45,6 +50,13 @@ describe('catalog whoami paths match the real tool output shapes', () => {
     expect(who?.arguments).toEqual({ query: 'me' });
     expect(extractPath(LINEAR_ME, who?.labelPath ?? '')).toBe('alex@example.com');
     expect(extractPath(LINEAR_ME, who?.subjectPath ?? '')).toBe('lin-user-0001');
+  });
+
+  it('producthunt: get_my_account, labelled by data.username, keyed by data.id', () => {
+    const who = whoamiOf('producthunt');
+    expect(who?.tool).toBe('get_my_account');
+    expect(extractPath(PRODUCTHUNT_ACCOUNT, who?.labelPath ?? '')).toBe('alex');
+    expect(extractPath(PRODUCTHUNT_ACCOUNT, who?.subjectPath ?? '')).toBe('acc-1');
   });
 
   it('a result without the path yields undefined (falls back to the auto label)', () => {
