@@ -156,6 +156,25 @@ export function taskStatusSummary(activities: TaskActivity[]): {
 }
 
 /**
+ * 底部执行状态行（TaskStatusLine）是否渲染（2026-12 用户要求去重）：任务卡
+ * 已内置同一口径的流光进度行（D148：最近一条有文字且带工具调用的 assistant
+ * 消息），单任务时下面再写一遍它的活动就是重复显示。只剩两种情况需要它——
+ *
+ * - 多任务：卡片各写各的进度，没有「几条 + 最近活动」的汇总与展开列表；
+ * - 租约等待：持有者原因与「停止该任务的写入」（D140-1）只有这一个入口。
+ *
+ * 单任务且不等待租约 → 不渲染，状态全由任务卡承载。
+ */
+export function taskStatusLineVisible(input: {
+  /** In-flight tasks of this conversation. */
+  count: number;
+  /** The single task waits for a shared workdir lease. */
+  hasLease: boolean;
+}): boolean {
+  return input.count > 1 || input.hasLease;
+}
+
+/**
  * Applies views fetched over RPC (tasks.get / tasks.active) to the cache
  * (D75 审查 L2): a task whose `task.updated` push arrived after the fetch
  * started keeps the pushed view — it is newer. Returns the same object when

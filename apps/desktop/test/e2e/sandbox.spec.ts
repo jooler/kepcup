@@ -100,7 +100,7 @@ test('settings page shows the sandbox status', async () => {
   }
 });
 
-test('run status line shows the command description while a command executes', async () => {
+test('task card shows the command description while a command executes', async () => {
   test.setTimeout(180_000);
   const session = await startSession('kepcup-e2e-statusline-');
   const { page, llm } = session;
@@ -129,13 +129,17 @@ test('run status line shows the command description while a command executes', a
     // Cmd/Ctrl+Enter 发送队列中的全部草稿（Enter 只入队）。
     await composer.press('ControlOrMeta+Enter');
 
-    // bash before() sets「正在执行命令 …」; afterCmd hold keeps lastProgress visible.
-    await expect(page.locator('[data-testid="task-status-text"]')).toContainText('正在执行命令', {
+    // bash before() sets「正在执行命令 …」; afterCmd hold keeps lastProgress visible
+    // on the card's progress line（单任务的底部状态行 2026-12 去重后不再渲染）。
+    const card = page.locator('[data-testid^="task-card-"]').filter({ hasText: '跑命令' });
+    await expect(card.locator('[data-testid="task-progress"]')).toContainText('正在执行命令', {
       timeout: 60_000,
     });
+    await expect(page.locator('[data-testid="task-status"]')).toHaveCount(0);
     afterCmd.release();
 
-    await expect(page.locator('[data-testid="task-status"]')).toBeHidden({ timeout: 120_000 });
+    await expect(card).toHaveAttribute('data-task-state', 'completed', { timeout: 120_000 });
+    await expect(card.locator('[data-testid="task-progress"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="chat-view"]').getByText('执行完了')).toBeVisible();
   } finally {
     afterCmd.release();

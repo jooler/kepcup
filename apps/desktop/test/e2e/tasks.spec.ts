@@ -225,10 +225,8 @@ test('start a task → task card → progress attributed → inject line → res
     const card2 = taskCard(page, '长任务');
     await expect(card2).toHaveAttribute('data-task-state', 'running', { timeout: 60_000 });
     await expect.poll(() => held2.consumed, { timeout: 30_000 }).toBe(true);
-    // The status line shows the task's activity (no cancel there).
-    await expect(page.locator('[data-testid="task-status"]').first()).toContainText('长任务', {
-      timeout: 30_000,
-    });
+    // 单任务的底部状态行已移除（2026-12 去重）：进度由任务卡自己的流光行承载。
+    await expect(page.locator('[data-testid="task-status"]')).toHaveCount(0);
     // 用户取消会再走一轮 wake（user_cancelled）；先备好应答，避免抢占后续脚本。
     llm.script('mock-main', [step().inTurn().expect(isWake).replyText('好的，长任务已取消')]);
     await card2.locator('[data-testid="task-cancel"]').click();

@@ -8,6 +8,7 @@ import {
   isActiveTask,
   pruneTaskViews,
   taskCardModel,
+  taskStatusLineVisible,
   taskStatusSummary,
 } from './task-view';
 
@@ -259,6 +260,19 @@ describe('status line helpers', () => {
     expect(summary.count).toBe(3);
     expect(summary.latest?.taskId).toBe('b');
     expect(taskStatusSummary([])).toEqual({ count: 0, latest: null });
+  });
+
+  // 2026-12 去重：任务卡已有同一口径的流光进度，单任务时底部状态行让位；
+  // 只剩多任务汇总与租约等待（唯一入口：持有者原因 + 停止写入）需要它。
+  it('hides the bottom status line for a single task that is not waiting for a lease', () => {
+    expect(taskStatusLineVisible({ count: 1, hasLease: false })).toBe(false);
+    expect(taskStatusLineVisible({ count: 0, hasLease: false })).toBe(false);
+  });
+
+  it('keeps the bottom status line for several tasks or a lease wait', () => {
+    expect(taskStatusLineVisible({ count: 2, hasLease: false })).toBe(true);
+    expect(taskStatusLineVisible({ count: 1, hasLease: true })).toBe(true);
+    expect(taskStatusLineVisible({ count: 3, hasLease: true })).toBe(true);
   });
 
   it('clips long inject / progress lines to one line', () => {
