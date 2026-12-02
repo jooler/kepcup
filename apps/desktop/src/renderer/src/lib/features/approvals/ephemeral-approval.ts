@@ -15,8 +15,8 @@ export function isEphemeralApprovalCard(message: Message): boolean {
  * Transcript filter: hidden popups never show; a record card is hidden only
  * while its approval is KNOWN to be pending (the dock is the popup — no
  * duplicate line in the message flow). An approval that is not loaded (older
- * than the 200 `approvals.list` returns) still shows: a record must not vanish
- * from older history (review P2).
+ * than the conversation's current list window) still shows: a record must not
+ * vanish from older history (review P2).
  */
 export function hiddenFromTranscript(
   message: Message,
