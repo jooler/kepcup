@@ -227,12 +227,10 @@ export function stripInjectAttachmentLines(
 ): string {
   if (attachments.length === 0) return text;
   const ids = new Set(attachments.map((attachment) => attachment.id));
-  const kept = text
-    .split('\n')
-    .filter((line) => {
-      const head = line.trimStart().split(/\s/, 1)[0] ?? '';
-      return !ids.has(head);
-    });
+  const kept = text.split('\n').filter((line) => {
+    const head = line.trimStart().split(/\s/, 1)[0] ?? '';
+    return !ids.has(head);
+  });
   return kept.join('\n').trim();
 }
 
@@ -288,7 +286,9 @@ export function steerAttachmentsOf(value: unknown): SteerAttachment[] {
  * 字节按 id 经 attachments.get 取回，存储侧字段是占位——渲染只读 id / mime /
  * 文件名 / 大小）。
  */
-export function steerAttachmentViewOf(attachments: readonly SteerAttachment[]): Message['attachments'] {
+export function steerAttachmentViewOf(
+  attachments: readonly SteerAttachment[],
+): Message['attachments'] {
   return attachments.map((attachment) => ({
     id: attachment.id,
     conversationId: '',
@@ -347,8 +347,11 @@ export function taskMetaChips(
  * 追加指令（steer）在时间线上的显示文本。发给引擎的 steer 原文由
  * `buildTaskInjection` 包成 `<task_inject>指令（含 source_messages）</task_inject>`
  * 加尾部说明（「对话中的你追加了新的指令：…」）——那是给 LLM 的完整语义，
- * 用户只需看到标签内的指令本身，气泡标题已有「追加指令」。没有包裹的
- * 旧数据 / 纯文本 steer 原样显示。
+ * 用户只需看到标签内的指令本身，气泡标题已有「追加指令」。
+ *
+ * 用户原话（`<source_messages>` 块）与 `</task_inject>` 之后的框架说明也
+ * 只服务模型，一律按结构位置裁掉；没有外壳的旧数据 / 纯文本 steer 原样显示。
+ * 正文剥光（注入只带原话）时返回空串，时间线据此整条丢掉，不留空壳气泡。
  */
 export function steerDisplayText(text: string): string {
   const trimmed = text.trimStart();
@@ -360,9 +363,37 @@ export function steerDisplayText(text: string): string {
       .replace(/<\/?untrusted>/g, '')
       .trim();
   }
-  const match = /<task_inject>\n?([\s\S]*?)\n?<\/task_inject>/.exec(text);
-  if (match === null) return text.trim();
-  return match[1]?.trim() ?? '';
+  return stripSourceMessages(injectBody(text)).trim();
+}
+
+/**
+ * `<task_inject>` 内层正文；尾部说明靠 `</task_inject>` 的位置裁掉。
+ * 没有外壳时整段都是正文；只有半个外壳标签时也按标签位置裁切，绝不把原始
+ * 标签露给用户。
+ */
+function injectBody(text: string): string {
+  const open = '<task_inject>';
+  const close = '</task_inject>';
+  const start = text.indexOf(open);
+  if (start !== -1) {
+    const end = text.indexOf(close, start + open.length);
+    return end === -1 ? text.slice(start + open.length) : text.slice(start + open.length, end);
+  }
+  const end = text.indexOf(close);
+  return end === -1 ? text : text.slice(0, end);
+}
+
+/**
+ * 剥掉 `<source_messages>…</source_messages>`（用户原话块，含跨行与附件行）。
+ * 正常的注入原话块总在正文末尾：只剩开标签（被截断）时开标签之后整段丢掉。
+ * 只剩闭标签属于畸形数据，定位不到原话块起点，只去掉标签本身——绝不把原始
+ * 标签露给用户，也不误删前面的指令。
+ */
+function stripSourceMessages(body: string): string {
+  let out = body.replace(/<source_messages>[\s\S]*?<\/source_messages>/g, '');
+  const open = out.indexOf('<source_messages>');
+  if (open !== -1) out = out.slice(0, open);
+  return out.replace(/<\/?source_messages>/g, '');
 }
 
 /**
@@ -829,9 +860,7 @@ function clip(text: string): string {
  * 会话——详情页只在本会话内打开（切会话即关闭），两者在打开期间一致。
  */
 export function approvalConversationIdOf(
-  task:
-    | { conversationId: string | null; userConversationId?: string | null }
-    | null,
+  task: { conversationId: string | null; userConversationId?: string | null } | null,
   currentConversationId: string | null | undefined,
 ): string | null {
   return task?.userConversationId ?? task?.conversationId ?? currentConversationId ?? null;

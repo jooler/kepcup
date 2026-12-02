@@ -156,12 +156,16 @@ describe('buildTaskRunTimeline', () => {
   });
 
   it('D115 附件直注：steer 步骤带附件元数据进条目；纯附件（无文本）也保留', () => {
-    const attachments = [
-      { id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 5 },
-    ];
+    const attachments = [{ id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 5 }];
     const entries = buildTaskRunTimeline([
       step(0, 'steer', { text: '顺便看看这张图', attachments }),
-      step(1, 'steer', { text: '<task_inject>\n\natt_2 doc.pdf [application/pdf] 2KB\n</task_inject>\n对话中的你追加了新的指令。', attachments: [attachments[0], { id: 'att_2', fileName: 'doc.pdf', mime: 'application/pdf', size: 2048 }] }),
+      step(1, 'steer', {
+        text: '<task_inject>\n\natt_2 doc.pdf [application/pdf] 2KB\n</task_inject>\n对话中的你追加了新的指令。',
+        attachments: [
+          attachments[0],
+          { id: 'att_2', fileName: 'doc.pdf', mime: 'application/pdf', size: 2048 },
+        ],
+      }),
     ]);
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({ kind: 'steer', text: '顺便看看这张图', attachments });
@@ -218,9 +222,7 @@ describe('buildTaskRunTimeline', () => {
       '',
       '然后更新 README',
     ].join('\n');
-    expect(stripInjectAttachmentLines(text, attachments)).toBe(
-      '顺便看看这张图\n\n然后更新 README',
-    );
+    expect(stripInjectAttachmentLines(text, attachments)).toBe('顺便看看这张图\n\n然后更新 README');
     // 用户手打的相似文本（行首不是注入附件 id）不受影响；无附件原样返回。
     expect(stripInjectAttachmentLines('att_9 ghost.png [image/png] 1KB', attachments)).toBe(
       'att_9 ghost.png [image/png] 1KB',
@@ -528,7 +530,7 @@ describe('steerDisplayText', () => {
     expect(steerDisplayText(text)).toBe('我在操作当前设备，你可以忽略我的操作');
   });
 
-  it('keeps the multi-line inner content (instruction plus source message lines)', () => {
+  it('hides the <source_messages> block (the user’s originals) and the trailing note', () => {
     const text = [
       '<task_inject>',
       '据此调整当前的工作',
@@ -538,10 +540,64 @@ describe('steerDisplayText', () => {
       '</task_inject>',
       '对话中的你追加了新的指令：据此调整当前的工作。',
     ].join('\n');
+    expect(steerDisplayText(text)).toBe('据此调整当前的工作');
+  });
+
+  it('hides a multi-line source_messages block with attachment lines', () => {
+    const text = [
+      '<task_inject>',
+      '基线对齐的修法不能撑高整个药丸容器的高度。',
+      'att_1 Screenshot.png [image/png] 29KB',
+      '<source_messages>',
+      '[17:20 | 用户] 基线对齐的问题，补充一个要求，不能撑高整个药丸容器的高度',
+      '第二行原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
     expect(steerDisplayText(text)).toBe(
-      ['据此调整当前的工作', '<source_messages>', '[12:03] 用户：脚本跑完了吗', '</source_messages>'].join(
+      ['基线对齐的修法不能撑高整个药丸容器的高度。', 'att_1 Screenshot.png [image/png] 29KB'].join(
         '\n',
       ),
+    );
+  });
+
+  it('returns empty when the inject only carries the source messages', () => {
+    const text = [
+      '<task_inject>',
+      '<source_messages>',
+      '[17:20 | 用户] 只贴了原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe('');
+  });
+
+  it('drops a half source_messages tag instead of showing raw tags or text', () => {
+    expect(
+      steerDisplayText(
+        [
+          '<task_inject>',
+          '确认一下',
+          '<source_messages>',
+          '[17:20 | 用户] 原话',
+          '</task_inject>',
+        ].join('\n'),
+      ),
+    ).toBe('确认一下');
+    // 只剩闭标签是畸形数据：定位不到原话块起点，至少不把标签露出来，也不误删指令。
+    const strayClose = steerDisplayText(
+      ['<task_inject>', '确认一下', '[17:20 | 用户] 原话', '</source_messages>'].join('\n'),
+    );
+    expect(strayClose.startsWith('确认一下')).toBe(true);
+    expect(strayClose).not.toContain('source_messages');
+  });
+
+  it('drops a half task_inject tag instead of showing raw tags', () => {
+    expect(steerDisplayText('<task_inject>\n只追加了这一句')).toBe('只追加了这一句');
+    expect(steerDisplayText('只追加了这一句\n</task_inject>\n对话中的你追加了新的指令。')).toBe(
+      '只追加了这一句',
     );
   });
 
@@ -966,15 +1022,17 @@ describe('D123 peer messages (task-to-task)', () => {
   });
 
   it('detail page shows write domains and claims only when present', () => {
-    expect(
-      taskMetaChips({ writeDomains: ['apps/**', 'docs/**'], claims: [] }, '、'),
-    ).toEqual({ writeDomains: 'apps/**、docs/**', claims: null });
+    expect(taskMetaChips({ writeDomains: ['apps/**', 'docs/**'], claims: [] }, '、')).toEqual({
+      writeDomains: 'apps/**、docs/**',
+      claims: null,
+    });
     expect(
       taskMetaChips({ writeDomains: null, claims: [{ paths: ['a.ts', 'b.ts'] }] }, ', '),
     ).toEqual({ writeDomains: null, claims: 'a.ts, b.ts' });
-    expect(
-      taskMetaChips({ writeDomains: null, claims: [{ paths: [] }] }, ', '),
-    ).toEqual({ writeDomains: null, claims: null });
+    expect(taskMetaChips({ writeDomains: null, claims: [{ paths: [] }] }, ', ')).toEqual({
+      writeDomains: null,
+      claims: null,
+    });
   });
 
   it('does not turn a quoted peer tag inside an inject into a peer row', () => {
