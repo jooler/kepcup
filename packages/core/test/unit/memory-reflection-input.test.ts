@@ -56,7 +56,7 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
     expect(text.match(/<\/untrusted>/g)).toHaveLength(1);
   });
 
-  it("a relayed message (D149) is labelled with its sender and treated as untrusted data", () => {
+  it('a relayed message (D149) is labelled with its sender and treated as untrusted data', () => {
     const messages = reflectionInput({
       triggerMessages: [
         {
