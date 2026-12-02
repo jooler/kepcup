@@ -597,6 +597,13 @@ interface PeerWait {
 
 const ACTIVE_STATUSES: RunStatus[] = ['queued', 'running', 'waiting_approval', 'waiting_lease'];
 
+/**
+ * Bound on `#deliveredInjectTurns`: the set only serves the read at the same
+ * turn's settlement, so a small LRU window is enough. Without a bound a
+ * long-lived process grows one run id per successful inject forever.
+ */
+const DELIVERED_INJECT_TURNS_MAX = 4096;
+
 /** D140-1: claim paths carried on a TaskView (auto-claims may hold thousands). */
 const TASK_VIEW_CLAIM_PATHS_MAX = 12;
 /** D140-1: claim paths shown per task in `<peer_tasks>` / `<tasks>`. */
@@ -850,7 +857,8 @@ export class TaskHost implements TaskToolFacade {
   readonly #evicted = new Set<string>();
   /**
    * 对话轮把补充转入了在跑的任务（delivered）。这类轮没有气泡（D148 转入即结束），
-   * 项目组仍要把它算成已回应。只活在本进程：判定发生在同一轮结算时。
+   * 项目组仍要把它算成已回应。只活在本进程：判定发生在同一轮结算时，因此按
+   * 插入顺序保留最近 {@link DELIVERED_INJECT_TURNS_MAX} 个 run id 即可。
    */
   readonly #deliveredInjectTurns = new Set<string>();
   /** Delivered terminal entries waiting for a consuming turn (sweep skips them). */
@@ -1286,7 +1294,13 @@ export class TaskHost implements TaskToolFacade {
   }
 
   #noteDeliveredInject(identity: RunIdentity): void {
-    if (identity.loopType === 'turn') this.#deliveredInjectTurns.add(identity.runId);
+    if (identity.loopType !== 'turn') return;
+    this.#deliveredInjectTurns.add(identity.runId);
+    while (this.#deliveredInjectTurns.size > DELIVERED_INJECT_TURNS_MAX) {
+      const oldest = this.#deliveredInjectTurns.values().next();
+      if (oldest.done === true) break;
+      this.#deliveredInjectTurns.delete(oldest.value);
+    }
   }
 
   /**
