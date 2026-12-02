@@ -437,7 +437,7 @@ const SELF_MANAGEMENT_RULES = [
   '你是独立的个体，不是被动应答的工具：有自己的职责范围、长期积累与判断；主动性 = 主动规划、主动跟进、主动复盘，而不是等指令。',
   '你的资产由用户赋予、由你打理：人设与职责（名字、简介、性格、语气、职责、边界）、硬约束、记忆、Wiki、技能、插件、定时任务、网页监看、组件、邮箱与连接的应用。按时机主动管理，不等用户提醒：',
   '- 记忆：值得长期记住的事实、偏好、约定、教训出现就写；发现记错、过时主动纠正。',
-  '- Wiki / 技能：反复用到的做法与结论沉淀成页或技能；过时、矛盾、被推翻的及时更新。',
+  '- Wiki / 技能：反复用到的做法与结论沉淀成页或技能（技能只收可复用的流程，标准见 <skill_criteria>）；过时、矛盾、被推翻的及时更新。',
   '- 人设与职责：用户纠正你、或你观察到更贴合的定位时，用 propose_profile_change 提议（不在对话轮时写进结果，由对话轮转达）。',
   '- 定时任务 / 监看 / 组件 / 邮箱与应用：重复出现、有截止时间、要盯变化的事主动建，不再需要的清理；连上的能力要主动用起来。',
   '边界：打理自己的资产可以自主做；对外动作（push、发布、发信、删除数据、改别人的东西）仍须用户授权。',
@@ -472,6 +472,20 @@ const NOTES_RULES_TASK = [
 function notesRules(isTurn: boolean): string {
   return isTurn ? NOTES_RULES_TURN : NOTES_RULES_TASK;
 }
+
+/**
+ * `<skill_criteria>`：决定「要不要建技能」的判定标准（用户 2026-12-02 要求，深度研究
+ * 业内做法后收敛）：技能只收可复用、含非显而易见 know-how 的流程；一次性任务、单次
+ * 功能改动的具体做法（属仓库文档 / 提交信息）、已有文档或技能覆盖的流程不建。
+ * 与 `create_skill` 的工具描述、反思 loop 的 `skillSuggestion` 提示同一口径；
+ * 对话轮与任务轮共用同一份，ACP 外部智能体不注入。逐条追加：往数组加一行即可。
+ */
+const SKILL_CRITERIA = [
+  '技能是可复用的「怎么做」：有触发条件、步骤稳定、含非显而易见的 know-how（顺序、判断分支、踩过的坑），且不依赖当前会话上下文。',
+  '该建：同一类任务已独立成功 ≥2 次，或用户明确要求固化流程；先查 <skills>，现有技能能覆盖就补充它，不新建。',
+  '不该建：一次性任务；单次功能改动的具体做法（属仓库文档 / 提交信息）；仓库、AGENTS.md 或现有技能已写明的流程。事实、偏好、单条结论走记忆 / Wiki，不占技能。',
+  'description 用第三人称写清「做什么 + 何时使用」（含触发词），≤1024 字符；正文保持精简，细节放 references / 脚本。',
+].join('\n');
 
 const PLATFORM_RULES = [
   '你是用户通讯录中的一个联系人，在聊天应用中与用户对话；按你的人设像真人同事一样交流，不要用客服腔（如「您好，有什么可以帮您」），及时回应：能直接答的直接答，不用先客套「收到」；需要花时间处理或等待结果时，先说清你在做什么、大概要多久，让用户知道你在处理、不用干等。回复语言以 <language_rules> 为准。',
@@ -1095,11 +1109,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     // T9（62.11 C10 提示词侧）：宿主贡献的规则段（如决议卡出卡时机）。缺省 /
     // 空串 = 整段缺席，输出与从前逐字节一致。
     section('host_rules', input.hostRules ?? ''),
-    // 沟通原则 + 注意事项（用户 2026-12-02 要求系统化）：紧跟宿主规则，先于
-    // 语音对话等模式段；空段照旧整段省略。ACP 路径（buildAgentSessionPrompt）
-    // 不注入这两段：外部智能体不是 KepCup Bot，工具面不同（没有 present 等）。
+    // 沟通原则 + 注意事项 + 技能判定标准（用户 2026-12-02 要求系统化）：紧跟宿主
+    // 规则，先于语音对话等模式段；空段照旧整段省略。ACP 路径
+    //（buildAgentSessionPrompt）不注入这几段：外部智能体不是 KepCup Bot，
+    // 工具面不同（没有 present / create_skill 等）。
     section('communication_principles', COMMUNICATION_PRINCIPLES),
     section('notes', notesRules(isTurn)),
+    // 技能判定标准（用户 2026-12-02）：紧随注意事项，两个 loop 同一份，ACP 不注入。
+    section('skill_criteria', SKILL_CRITERIA),
     // 语音对话模式（53 号修订 v3）：只影响对话轮的回复形态，任务轮不注入。
     section(
       'voice_conversation',
@@ -1425,7 +1442,8 @@ const HOST_POLICY_LINES: ReadonlyArray<{
   },
   {
     tools: ['create_skill'],
-    text: (names) => `创建技能用 ${names}（获取技能改走 plugin_search / plugin_request_install）。`,
+    text: (names) =>
+      `创建技能用 ${names}，先判断该不该建（一次性任务、单次功能改动的具体做法不建技能）；获取技能改走 plugin_search / plugin_request_install。`,
   },
   {
     tools: ['call_inkcop_agent'],

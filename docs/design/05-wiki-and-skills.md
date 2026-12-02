@@ -81,9 +81,27 @@ wiki-store/            -- 仓外内容存储（不进 git）：二进制原件�
 
 ### 自建流程
 
-- 触发条件（D97）：反思 loop 认为同一类工作已成功完成，且能指出**至少 2 次**成功的出处（输入里出现过的 run id / 消息 id，`skillSuggestion.evidenceRefs`）时提交技能建议；**次数由代码算**——入队处把每条引用解析成该 Bot 的**已完成** turn / task run，按**不同 run** 计数，≥ `SKILL_AUTHOR_REPEAT_THRESHOLD`（2）才入队：编造的 id、重复引用、同一 run 的多条消息、他人 / 失败 run 都不算；不足即丢弃该建议并记日志，不影响反思的其余产出（「同类」由模型判断、代码只数真实的不同 run，不建任务分类学）。用户说“以后都这样做”走 `create_skill` 登记，不受此门槛约束。
+- 触发条件（D97）：反思 loop 认为同一类工作已成功完成，且能指出**至少 2 次**成功的出处（输入里出现过的 run id / 消息 id，`skillSuggestion.evidenceRefs`）时提交技能建议；**次数由代码算**——入队处把每条引用解析成该 Bot 的**已完成** turn / task run，按**不同 run** 计数，≥ `SKILL_AUTHOR_REPEAT_THRESHOLD`（2）才入队：编造的 id、重复引用、同一 run 的多条消息、他人 / 失败 run 都不算；不足即丢弃该建议并记日志，不影响反思的其余产出（「同类」由模型判断、代码只数真实的不同 run，不建任务分类学）。用户说“以后都这样做”走 `create_skill` 登记，不受此门槛约束；两个来源都还要通过下一节的「何时该建」判定。
 - 流程（D100）：草稿 → 沙箱试跑 → 验证通过后按任务来源（作业类型）分流：**用户意图**（`create_skill` → `skill_authoring` 作业）通过即**自动启用**；**反思意图**（`skill_suggestion` 作业）promote 后停在**未启用**态——技能面板可见、标注「反思生成，待你启用」，由用户一键启用（自建的授权方向与外部安装一致：导入 / 预置都要用户点头）。反思改进一个已启用的技能时维持启用（与失败路径「上一版保持 active」同一取向；历史与回滚照旧）。生成完成与成败都**不在对话中播报**（消息原则，见 01-conversation.md；无「我整理了一个新技能」这类通知），技能面板由 `skills.changed` 事件驱动。
 - 用户可以随时停用。
+
+### 何时该建（判定标准，2026-12-02）
+
+技能是**可复用的「怎么做」**：有触发条件、步骤稳定、含非显而易见的 know-how（顺序、判断分支、踩过的坑），且不依赖当前会话上下文。业内口径一致：只收「反复粘贴的同一套指令 / 清单 / 多步流程」，以及 `CLAUDE.md` 里长成流程而非事实的内容；描述写清「做什么 + 何时使用」（第三人称、含触发词），正文精简、细节放 references / 脚本（progressive disclosure）。
+
+- **该建**：同一类任务已独立成功 ≥2 次（反思门槛，见上），或用户明确要求固化流程；先查 `<skills>`，现有技能能覆盖就补充它而不是新建。
+- **不该建**：一次性任务；单次功能改动的具体做法（属仓库文档 / 提交信息，可由代码与 `git log` 直接得到）；仓库、`AGENTS.md` 或现有技能已写明的流程；事实、偏好、单条结论（走记忆 / Wiki）。
+- **优先级**：补充 / 合并现有技能 > 写进项目文档 > 新建技能。被动上下文（`AGENTS.md`、项目文档）在技能路由不可靠或内容漂移时通常更可靠，技能只在该类流程确实反复出现、且窄而当前时才建。
+
+落地（同一口径三处）：`create_skill` 的工具描述带反例边界；系统提示词 `<skill_criteria>` 段（对话轮与任务轮同一份，紧随 `<notes>`，ACP 不注入）给出完整判定；反思 loop 的 `skillSuggestion` 提示明确「一次性任务、单次改动的具体做法」不构成建议。没有新增代码门禁：重复建议按技能名在生成 loop 里与现有技能合并（同名自建技能走「产出改进后的完整新版本」路径）。
+
+来源：
+
+- Claude Code Skills 文档：*Create a skill when you keep pasting the same instructions, checklist, or multi-step procedure into chat, or when a section of CLAUDE.md has grown into a procedure rather than a fact.*（<https://docs.claude.com/en/docs/claude-code/skills>）
+- Skill authoring best practices：description = 做什么 + 何时使用、第三人称、≤1024 字符、关键词；模型已足够聪明，只补它没有的上下文。（<https://docs.claude.com/en/docs/agents-and-tools/agent-skills/best-practices>）
+- Anthropic Engineering《Equipping agents with Agent Skills》：三级渐进披露，启动只加载 name + description。（<https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills>）
+- 记忆 vs 技能：短小的全局规则放记忆，多步流程 / 判断放技能。（<https://www.jdhwilkins.com/getting-started-with-agent-skills>）
+- 文档 vs 技能：技能内容漂移或路由不可靠时，`AGENTS.md` / 项目文档更可靠；技能要窄、当前、经真实任务验证。（<https://rmax.ai/notes/docs-vs-skills-agent-context-delivery>）
 
 ### 修改规则
 

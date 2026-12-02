@@ -517,7 +517,7 @@ export function recordUsage(
   });
 }
 
-const REFLECTION_PROMPT = [
+export const REFLECTION_PROMPT = [
   'You reflect on a finished conversation turn and extract durable memories.',
   'Rules (enforced by code anyway, but respect them):',
   '- Never store credentials (passwords, API keys, tokens).',
@@ -530,7 +530,7 @@ const REFLECTION_PROMPT = [
   '- Do not re-state memories already listed as existing.',
   '- <continued_from_runs> lists runs whose process records this execution replayed (loop continuation): facts distilled from them are already stored, so do not re-extract them as new memories.',
   '- <debounced_runs> lists several turns reflected together: extract each distinct fact once and never repeat a memory already covered by another turn in the same input.',
-  '- skillSuggestion: submit it only when the same kind of work has succeeded at least 2 separate times (2 different runs), and cite where in evidenceRefs: run ids or message ids shown in this input (the "依据" ids on lesson / self_note lines of <existing_memories> count too). Code resolves every id to a real completed run of yours and counts DISTINCT runs: unknown, duplicate or same-run ids count for nothing, so never invent ids. With fewer than 2 separate successes submit null. A user explicitly asking to persist a workflow is create_skill\'s path, not a skillSuggestion.',
+  '- skillSuggestion: submit it only when the same kind of work has succeeded at least 2 separate times (2 different runs), and cite where in evidenceRefs: run ids or message ids shown in this input (the "依据" ids on lesson / self_note lines of <existing_memories> count too). Code resolves every id to a real completed run of yours and counts DISTINCT runs: unknown, duplicate or same-run ids count for nothing, so never invent ids. With fewer than 2 separate successes submit null. Also submit null when the work is not a reusable procedure: a one-off task, or the concrete how-to of a single code change (that belongs in the repo docs / commit), never qualifies no matter how many runs it touches. A user explicitly asking to persist a workflow is create_skill\'s path, not a skillSuggestion.',
   'Call submit with runSummary, memories, profileProposals (facts about the user for the shared profile), wikiSuggestions and skillSuggestion (or null).',
 ].join('\n');
 

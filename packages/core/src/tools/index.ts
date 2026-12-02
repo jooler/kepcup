@@ -443,6 +443,11 @@ function guessMime(fileName: string): string {
   return MIME_BY_EXTENSION[path.extname(fileName).toLowerCase()] ?? 'application/octet-stream';
 }
 
+// P08 create_skill (docs/dev/04-agent-runtime.md 工具目录, R 列).
+// 描述与系统提示词 <skill_criteria> 同一口径（何时该建 / 不该建），测试直接断言本常量。
+export const CREATE_SKILL_TOOL_DESCRIPTION =
+  '把一类可复用的做法沉淀成技能：用户明确要求固化流程，或同一类任务已独立成功多次时用。只收「怎么做」的稳定流程与非显而易见的 know-how；一次性任务、单次功能改动的具体做法（属仓库文档 / 提交信息）、仓库或 AGENTS.md 已写明的流程不建技能，先看 <skills>、能补充现有技能就不新建。后台技能生成 loop 会起草稿、验证（语法 + 沙箱跑测试），通过后自动启用；失败时保留草稿不打扰用户，完成后也不会在对话里播报。技能名只能用小写字母、数字和连字符。';
+
 /**
  * Conversation-loop tools (docs/dev/04-agent-runtime.md "工具目录"), by loop
  * type (D75 design 30 §2.1 / §2.2):
@@ -1245,11 +1250,12 @@ export function buildResponseTools(input: {
     reason: string;
   }> = {
     name: 'create_skill',
-    description:
-      '登记一个技能生成任务（用户说“以后都这样做”或希望把某类重复工作沉淀为技能时使用）。后台技能生成 loop 会起草稿、验证（语法 + 沙箱跑测试），通过后自动启用；失败时保留草稿不打扰用户，完成后也不会在对话里播报。技能名只能用小写字母、数字和连字符。',
+    description: CREATE_SKILL_TOOL_DESCRIPTION,
     parameters: Type.Object({
       name: Type.String({ description: '技能名（小写字母、数字、连字符，例如 deploy-check）' }),
-      description: Type.String({ description: '一句话描述这个技能做什么、何时使用' }),
+      description: Type.String({
+        description: '一句话写清这个技能做什么 + 何时使用（第三人称，含触发词），≤1024 字符',
+      }),
       reason: Type.String({ description: '为什么要沉淀这个技能（会帮助生成 loop 理解背景）' }),
     }),
     execute: async (params) => {
