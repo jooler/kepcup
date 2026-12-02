@@ -8,8 +8,13 @@
   import { toast } from 'svelte-sonner';
   import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
   import { statusTextClass } from '../workdirs/lease-waiting';
+  import { getChatSession } from './chat-session-context';
   import { createNarrationQueue } from './narration-queue';
-  import { runStatusAvatarFallbackClass, runStatusAvatarSizeClass } from './run-status-avatar';
+  import {
+    resolveRunStatusConversation,
+    runStatusAvatarFallbackClass,
+    runStatusAvatarSizeClass,
+  } from './run-status-avatar';
   import { runStatusLabel, runStatusShimmers } from './run-status-label';
   import { toolVerb } from './tool-labels';
 
@@ -18,14 +23,17 @@
   const run = $derived(entry.run);
 
   // 状态行头像：与消息行同一列、同一尺寸，状态文字才跟上方气泡左缘对齐。
-  // 交换会话（bot_direct）两侧头像都是 40px，这里跟消息行走同一档。
-  const conversation = $derived.by(() => {
-    const current = chat.current;
-    if (current !== null && current.conversation.id === run.conversationId) {
-      return current.conversation;
-    }
-    return chat.conversations.find((c) => c.id === run.conversationId) ?? null;
-  });
+  // 交换会话（bot_direct）两侧头像都是 40px，这里跟消息行走同一档。会话类型
+  // 必须取当前 ChatSession 的视图：交换会话 / 看板卡片在后台会话里渲染，
+  // 主区列表既不是当前会话、也不收这两类会话（见 resolveRunStatusConversation）。
+  const session = getChatSession();
+  const conversation = $derived(
+    resolveRunStatusConversation(
+      run.conversationId,
+      session.view?.conversation ?? null,
+      chat.conversations,
+    ),
+  );
   const avatarName = $derived(run.botId === null ? '' : chat.botName(run.botId));
   /** 头像资料（预置 / 上传 / 遮罩 / 强调色）：成员表 > 通讯录 > 直聊会话自带。 */
   const avatarBot = $derived.by(() => {
