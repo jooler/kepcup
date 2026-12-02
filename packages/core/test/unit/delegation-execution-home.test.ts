@@ -232,4 +232,184 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
     expect(approvals.listVisibleIn(aConv).map((row) => row.id)).toEqual([legacy.id]);
     closeDatabase(db);
   });
+
+  it('审批行很多时，pending 卡不会被别的会话积累的 200 条历史挤掉', () => {
+    const db: SqliteDatabase = openDatabase({
+      path: path.join(dir, 'audience-limit.db'),
+      key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
+    });
+    runMigrations(db, migrationsUrl('main'));
+    const clock = systemClock;
+    const bots = new BotsService(db, clock);
+    const conversations = new ConversationsService(db, clock);
+    const messages = new MessagesService(db, clock);
+    const delegations = new DelegationsService(db, clock);
+    const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
+    const runConversations = new Map<string, string>();
+    const runs = {
+      get: (id: string) =>
+        runConversations.has(id) ? ({ conversationId: runConversations.get(id)! } as never) : null,
+      update: () => null,
+    };
+    const approvals = new ApprovalsService({
+      db,
+      clock,
+      logger: logger as unknown as CoreLogger,
+      paths: { home: dir } as unknown as Paths,
+      homeDir: dir,
+      messages,
+      conversations,
+      bots,
+      runs: runs as never,
+      secrets: { redact: (input: string) => input } as never,
+      publish: () => {},
+      notify: () => {},
+      audit: () => {},
+    });
+    const a = bots.create({ identity: { name: '甲' } });
+    const b = bots.create({ identity: { name: '乙' } });
+    const aConv = conversations.openDirect(a.id).conversation.id;
+    const bConv = conversations.openDirect(b.id).conversation.id;
+    const exchange = conversations.openExchange(a.id, b.id);
+    const created = delegations.create({
+      fromBotId: a.id,
+      toBotId: b.id,
+      fromConversationId: aConv,
+      taskText: '需要审批的任务',
+      depth: 1,
+      fromRunId: null,
+    });
+    delegations.patch(created.id, { exchangeConversationId: exchange.id });
+    delegations.transition(created.id, ['submitted'], 'working', {
+      toConversationId: bConv,
+      runId: 'run_b1',
+    });
+    approvals.setUserConversationResolver((identity: RunIdentity) => {
+      if (identity.conversationId === null) return null;
+      const delegation =
+        delegations.byExchange(identity.conversationId) ?? delegations.workingByRun(identity.runId);
+      return delegation?.fromConversationId ?? identity.conversationId;
+    });
+    approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs, delegations }, input),
+    );
+    runConversations.set('run_b1', exchange.id);
+
+    const pending = approvals.submitNonBlocking(
+      { runId: 'run_b1', botId: b.id, conversationId: exchange.id, loopType: 'turn' },
+      'environment',
+      { needs: ['node'] },
+      () => {},
+    );
+    // 别的会话里 210 条更新的已结束审批：旧实现「全局最新 200 再过滤」会把
+    // 上面这张 pending 卡挤出窗口，用户在 A / B / 交换会话都看不到它。
+    const insert = db.prepare(
+      "insert into approvals (id, kind, bot_id, conversation_id, run_id, payload_json, status, decision_json, auto_approved, created_at) values (?, 'environment', ?, 'conv_filler', 'run_other', '{}', 'approved', null, 0, ?)",
+    );
+    for (let index = 0; index < 210; index += 1) {
+      insert.run(`apr_filler_${index}`, b.id, clock.now() + 1000 + index);
+    }
+    for (const conversationId of [aConv, bConv, exchange.id]) {
+      expect(
+        approvals.listVisibleIn(conversationId).some((row) => row.id === pending.id),
+        conversationId,
+      ).toBe(true);
+    }
+    closeDatabase(db);
+  });
+
+  it('嵌套委派 A→B→C：C 的审批从 C 的对话一路带回到 A / B 的用户私聊', () => {
+    const db: SqliteDatabase = openDatabase({
+      path: path.join(dir, 'audience-nested.db'),
+      key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
+    });
+    runMigrations(db, migrationsUrl('main'));
+    const clock = systemClock;
+    const bots = new BotsService(db, clock);
+    const conversations = new ConversationsService(db, clock);
+    const messages = new MessagesService(db, clock);
+    const delegations = new DelegationsService(db, clock);
+    const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
+    const runConversations = new Map<string, string>();
+    const runs = {
+      get: (id: string) =>
+        runConversations.has(id) ? ({ conversationId: runConversations.get(id)! } as never) : null,
+      update: () => null,
+    };
+    const approvals = new ApprovalsService({
+      db,
+      clock,
+      logger: logger as unknown as CoreLogger,
+      paths: { home: dir } as unknown as Paths,
+      homeDir: dir,
+      messages,
+      conversations,
+      bots,
+      runs: runs as never,
+      secrets: { redact: (input: string) => input } as never,
+      publish: () => {},
+      notify: () => {},
+      audit: () => {},
+    });
+    const a = bots.create({ identity: { name: '甲' } });
+    const b = bots.create({ identity: { name: '乙' } });
+    const c = bots.create({ identity: { name: '丙' } });
+    const aConv = conversations.openDirect(a.id).conversation.id;
+    const bConv = conversations.openDirect(b.id).conversation.id;
+    const cConv = conversations.openDirect(c.id).conversation.id;
+    const exchangeAb = conversations.openExchange(a.id, b.id);
+    const exchangeBc = conversations.openExchange(b.id, c.id);
+    // A→B：B 在交换会话 AB 里又把活转给 C，所以 B→C 的 from 是交换会话 AB。
+    const ab = delegations.create({
+      fromBotId: a.id,
+      toBotId: b.id,
+      fromConversationId: aConv,
+      taskText: 'A 交给 B',
+      depth: 1,
+      fromRunId: null,
+    });
+    delegations.patch(ab.id, { exchangeConversationId: exchangeAb.id });
+    delegations.transition(ab.id, ['submitted'], 'working', {
+      toConversationId: bConv,
+      runId: 'run_b1',
+    });
+    const bc = delegations.create({
+      fromBotId: b.id,
+      toBotId: c.id,
+      fromConversationId: exchangeAb.id,
+      taskText: 'B 交给 C',
+      depth: 2,
+      fromRunId: 'run_b1',
+    });
+    delegations.patch(bc.id, { exchangeConversationId: exchangeBc.id });
+    delegations.transition(bc.id, ['submitted'], 'working', {
+      toConversationId: cConv,
+      runId: 'run_c1',
+    });
+    approvals.setUserConversationResolver((identity: RunIdentity) => {
+      if (identity.conversationId === null) return null;
+      const delegation =
+        delegations.byExchange(identity.conversationId) ?? delegations.workingByRun(identity.runId);
+      return delegation?.fromConversationId ?? identity.conversationId;
+    });
+    approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs, delegations }, input),
+    );
+    runConversations.set('run_b1', exchangeAb.id);
+    runConversations.set('run_c1', exchangeBc.id);
+
+    const fromC = approvals.submitNonBlocking(
+      { runId: 'run_c1', botId: c.id, conversationId: exchangeBc.id, loopType: 'turn' },
+      'environment',
+      { needs: ['node'] },
+      () => {},
+    );
+    for (const conversationId of [aConv, bConv, cConv, exchangeAb.id, exchangeBc.id]) {
+      expect(
+        approvals.listVisibleIn(conversationId).some((row) => row.id === fromC.id),
+        conversationId,
+      ).toBe(true);
+    }
+    closeDatabase(db);
+  });
 });

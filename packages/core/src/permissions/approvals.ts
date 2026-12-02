@@ -990,11 +990,24 @@ export class ApprovalsService {
    * 某会话里应看到的审批（界面 dock / 任务详情的数据源）：自己的行 + 委派链路
    * 的相关行——同一条审批、同一个 id，不复制请求。`list` 保持严格按
    * `conversation_id` 过滤（内部去重 / 归属判断依赖它）。
+   *
+   * 候选集不能是「全局最新 200 条再过滤」：审批行永不清理，别的会话积累 200
+   * 条之后，本会话里更早的 pending 卡会凭空消失、任务一直等下去。自己会话的
+   * 历史仍按 200 条取；pending 单独全取（有 approvals_pending 索引，且阻塞中
+   * 的审批数量受并发额度约束），保证任何一张待处理的卡都不会被历史挤掉。
    */
   listVisibleIn(conversationId: string): Approval[] {
-    const rows = this.#db
-      .prepare('select * from approvals order by created_at desc limit 200')
+    const own = this.#db
+      .prepare(
+        'select * from approvals where conversation_id = ? order by created_at desc limit 200',
+      )
+      .all(conversationId) as ApprovalRow[];
+    const pending = this.#db
+      .prepare("select * from approvals where status = 'pending' order by created_at desc")
       .all() as ApprovalRow[];
+    const byId = new Map<string, ApprovalRow>();
+    for (const row of [...pending, ...own]) byId.set(row.id, row);
+    const rows = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
     return this.#project(rows.map(rowToApproval)).filter(
       (approval) =>
         approval.conversationId === conversationId ||

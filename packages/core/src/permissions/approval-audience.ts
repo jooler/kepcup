@@ -46,12 +46,20 @@ export function approvalAudienceOf(
   let runId: string | null = input.runId;
   const seen = new Set<string>();
   for (let hop = 0; hop < MAX_HOPS; hop += 1) {
+    // Mark the conversation we are about to query (not the next one): the next
+    // hop must still be looked up — a nested A→B→C approval lives in the B→C
+    // exchange, and its A-side audience is found by querying the A→B exchange
+    // the C delegation was issued from.
+    if (current !== null) {
+      if (seen.has(current)) break;
+      seen.add(current);
+    }
     let delegation: Delegation | null = null;
     if (runId !== null) {
       delegation = deps.delegations.workingByRun(runId);
       runId = null;
     }
-    if (delegation === null && current !== null && !seen.has(current)) {
+    if (delegation === null && current !== null) {
       delegation = deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
@@ -59,8 +67,7 @@ export function approvalAudienceOf(
     if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
     if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
     const next: string | null = delegation.fromConversationId;
-    if (next === null || next === current || seen.has(next)) break;
-    seen.add(next);
+    if (next === null || next === current) break;
     current = next;
   }
   return [...ids];
