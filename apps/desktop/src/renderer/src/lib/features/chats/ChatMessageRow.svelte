@@ -268,6 +268,55 @@
 
   let menuPos = $state<{ x: number; y: number } | null>(null);
 
+  // hover 操作钮的垂直锚点：只对「消息体」（气泡 / 语音 / 撤回文案）居中，纯附件
+  // 消息退回到附件行（附件行即消息体，见 MessageBody）。外层消息行里还有引用块、
+  // 附件、reaction chips 等上下内容，它们的总高度不能作为居中基准，否则发图片时
+  // 操作钮会落在「图片 + 气泡」的中心，看起来比气泡偏上一大截。
+  // 用 JS 量高度而不是把操作钮塞进气泡行：操作钮仍在行内占位（常驻 invisible），
+  // 宽度不挤压气泡，横向位置也与既有布局一致。
+  let rowEl = $state<HTMLDivElement | null>(null);
+  let bodyEl = $state<HTMLDivElement | null>(null);
+  let attachmentsEl = $state<HTMLDivElement | null>(null);
+  let actionsEl = $state<HTMLDivElement | null>(null);
+  let actionsOffset = $state(0);
+
+  $effect(() => {
+    const row = rowEl;
+    const actions = actionsEl;
+    if (row === null || actions === null) return;
+    const body = bodyEl;
+    const attachments = attachmentsEl;
+
+    const update = (): void => {
+      // 锚点取消息体的实际内容元素：外层 wrapper 高度可能含子元素的外边距
+      // （如附件行的 mb-1），直接量 wrapper 会让按钮比图片视觉中心低半格。
+      const anchorOf = (root: HTMLElement | null): HTMLElement | null => {
+        if (root === null) return null;
+        const child = root.firstElementChild;
+        if (child instanceof HTMLElement && child.getBoundingClientRect().height > 0) return child;
+        return root.getBoundingClientRect().height > 0 ? root : null;
+      };
+      const anchor = anchorOf(body) ?? anchorOf(attachments);
+      if (anchor === null) {
+        actionsOffset = 0;
+        return;
+      }
+      const rowRect = row.getBoundingClientRect();
+      const anchorRect = anchor.getBoundingClientRect();
+      const offset = anchorRect.top - rowRect.top + (anchorRect.height - actions.offsetHeight) / 2;
+      actionsOffset = Math.max(0, Math.round(offset));
+    };
+
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(row);
+    observer.observe(actions);
+    if (body !== null) observer.observe(body);
+    if (attachments !== null) observer.observe(attachments);
+    return () => observer.disconnect();
+  });
+
   // hover / 右键共用的操作集合：引用对所有消息可用。
   const canAct = $derived(message.status !== 'recalled');
   const canHide = $derived(!isHidden && message.senderType === 'bot' && canAct);
@@ -488,10 +537,11 @@
       </span>
     </div>
   {:else}
-    <!-- 消息行：头像 + 气泡列 + hover 操作钮。操作钮 self-center 以这一行的高度
-       （引用 / 附件 / 气泡 / reaction chips）做垂直居中——气泡下方的「来自 X」
-       等元数据提示行渲染在行外（见下方），不计入居中基准。 -->
-    <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}">
+    <!-- 消息行：头像 + 气泡列 + hover 操作钮。操作钮的垂直位置由上面的
+       actionsOffset 对准消息体本身（气泡 / 语音 / 撤回文案；纯附件消息对准
+       附件行）——引用块、附件、reaction chips 等上下内容都不参与对齐，
+       气泡下方的「来自 X」等元数据提示行也在行外（见下方）。 -->
+    <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}" bind:this={rowEl}>
       {#if exchangeChat}
         <!-- v2.3 交换会话：双侧 Bot 头像（连排时只有第一条带，其余留占位对齐）。 -->
         {#if merge.above}
@@ -554,9 +604,9 @@
          一个 Bot 头像（40px）加行内 gap（8px）。消息行不再按百分比留白，
          hover 操作钮在手机形态整组不渲染（见下），留白只用来对齐头像。 -->
       <div
-        class="flex min-w-0 flex-col {compact ? 'max-w-[calc(100%-48px)]' : 'chat-flow-width'} {userSide
-          ? 'items-end'
-          : 'items-start'}"
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
+          : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
       >
         {#if teamPeer !== null}
           <!-- 团队对端成员消息：发送人名（sender_name 快照，禁用 / 删除后仍可辨）。 -->
@@ -599,10 +649,14 @@
         {/if}
 
         {#if shownAttachments.length > 0}
-          <MessageAttachments attachments={shownAttachments} />
+          <div class="max-w-full" bind:this={attachmentsEl}>
+            <MessageAttachments attachments={shownAttachments} />
+          </div>
         {/if}
 
-        <MessageBody {message} {merge} userStyle={exchangeShape?.side === 'issuer'} />
+        <div class="max-w-full min-w-0" bind:this={bodyEl}>
+          <MessageBody {message} {merge} userStyle={exchangeShape?.side === 'issuer'} />
+        </div>
 
         <!-- reaction chips（§4.4）：紧跟正文、独立一行，不参与 merge 圆角计算；
            无 reaction 时整行不渲染。 -->
@@ -622,9 +676,11 @@
            高位，镜像后「更多」（Bot 侧末位）落在行首，与 Bot 侧视觉对称。
            窄屏（33-narrow-layout）整组不渲染——按钮组占掉大量宽度，操作只留右键菜单。 -->
         <div
-          class="invisible flex shrink-0 items-center gap-0.5 self-center {userSide
+          bind:this={actionsEl}
+          class="invisible relative flex shrink-0 items-center gap-0.5 self-start {userSide
             ? 'mr-1 flex-row-reverse'
             : 'ml-1'} group-focus-within:visible group-hover:visible group-has-[[data-state=open]]:visible"
+          style:top="{actionsOffset}px"
           data-testid="message-actions"
         >
           {#if reactionTarget !== null}
@@ -702,10 +758,10 @@
     </div>
 
     <!-- 气泡下方的元数据提示行（「来自 X」/ 分身代回 / 定时与事项来源 / 分享
-       导入标注）：渲染在消息行之外，让 hover 操作钮的垂直居中只对齐消息内容
-       本身，不被提示行拉低。布局镜像消息行（头像占位 + 同宽列），提示行与
-       气泡列的左右对齐保持不变。无提示内容时整行不挂载——否则头像占位会
-       留下一条空行，把连续气泡撑开。 -->
+       导入标注）：渲染在消息行之外——它们不属于消息体，不参与 hover 操作钮
+       的垂直对齐，也不会被算进消息行高度。布局镜像消息行（头像占位 + 同宽列），
+       提示行与气泡列的左右对齐保持不变。无提示内容时整行不挂载——否则头像
+       占位会留下一条空行，把连续气泡撑开。 -->
     {#if hasHints}
       <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}">
         {#if hintsAvatarClass !== null}

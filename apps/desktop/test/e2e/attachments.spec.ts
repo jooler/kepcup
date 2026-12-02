@@ -97,6 +97,26 @@ test.describe('对话附件与媒体', () => {
       const thumbnail = page.locator('[data-testid="attachment-image"] img');
       await expect(thumbnail).toBeVisible({ timeout: 30_000 });
 
+      // hover 操作钮只对准消息体（文字气泡），不对准「图片 + 气泡」的父容器。
+      // 图片在气泡上方，回归时按钮中心会比气泡中心高出一大截。
+      const messageRow = page
+        .locator('[role="group"]')
+        .filter({ has: page.locator('[data-testid="attachment-image"]') })
+        .first();
+      await messageRow.hover();
+      const actions = messageRow.locator('[data-testid="message-actions"]');
+      await expect(actions).toBeVisible();
+      await expect
+        .poll(async () => {
+          const bubbleBox = await messageRow.locator('[data-testid="user-bubble"]').boundingBox();
+          const actionsBox = await actions.boundingBox();
+          if (bubbleBox === null || actionsBox === null) return Number.POSITIVE_INFINITY;
+          return Math.abs(
+            bubbleBox.y + bubbleBox.height / 2 - (actionsBox.y + actionsBox.height / 2),
+          );
+        })
+        .toBeLessThanOrEqual(1);
+
       // 灯箱：点击缩略图打开，Esc 关闭。开着时全局拖拽带应激活（窗口仍可拖），
       // 且带是 body 最后一个子节点——app-region 矩形按 DOM 顺序后者胜出，
       // 排不到最后就压不过浮层的 no-drag（window-drag-band.ts）。
