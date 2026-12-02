@@ -923,7 +923,8 @@ export const zhCN = {
   'botTemplate.importSkillFailures': '{count} 个技能未安装成功：{names}',
   // 团队模板导入弹框（2026-11「+」菜单重构：类型 → 文件两步；服务端直接建 Bot）
   'botTemplate.teamImportModeHint': '先选择新 Bot 的类型，再选择模板文件。',
-  'botTemplate.teamImportFileHint': '选择 .kepcup-bot.json 模板文件，上传后将在服务端直接创建 Bot。',
+  'botTemplate.teamImportFileHint':
+    '选择 .kepcup-bot.json 模板文件，上传后将在服务端直接创建 Bot。',
   'botTemplate.teamFileTooLarge': '模板文件超过 4MB 上限',
   'botTemplate.teamFileInvalid': '文件不是合法的 Bot 模板（.kepcup-bot.json）',
   'botTemplate.teamImporting': '导入中…',
@@ -1270,7 +1271,8 @@ export const zhCN = {
   'projectCompose.membersPlaceholder': '添加项目成员',
   'projectCompose.emptyList': '没有可选的 Bot，输入名字回车即可新建',
   'projectCompose.emptyListNoCreate': '没有可选的 Bot',
-  'projectCompose.createUnavailable': '团队服务器上不能在这里快速新建「{name}」：请先从「+」菜单的团队分组创建 Bot，再回来选择。',
+  'projectCompose.createUnavailable':
+    '团队服务器上不能在这里快速新建「{name}」：请先从「+」菜单的团队分组创建 Bot，再回来选择。',
   'projectCompose.needLead': '请先选择项目负责人',
   'projectCompose.needMembers': '至少再添加 1 位成员',
   'projectCompose.alreadyAdded': '{name} 已经选过了',
@@ -1766,6 +1768,7 @@ export const zhCN = {
   'delegation.openOriginal': '在与 {name} 的对话中查看',
   'delegation.conversationGone': '对方的对话已删除',
   'delegation.proxiedBy': '由 {name} 代你发出',
+  'relay.sentBy': '由 {name} 代发',
   'delegation.openBotChat': '打开与 {name} 的对话',
   'delegation.closeExchange': '关闭对话',
   // --- 任务（D75，docs/design/30-supervisor-and-tasks.md §4.3 / §6）---------
@@ -2384,7 +2387,8 @@ export const zhCN = {
   'settingCard.botConfig.codemodeLabel': '任务里允许脚本化工具调用（codemode）',
   'settingCard.botConfig.codemodeHint':
     '开启后任务里可以用一段 JavaScript 脚本批量 / 链式调用本任务的工具（读文件、grep、MCP 批量调用等）；工具的审批与权限闸不变。对话轮不受影响。',
-  'settingCard.botConfig.codemodeEngineNote': '当前任务执行引擎不是内置智能体：codemode 仅对内置引擎的任务生效，外部智能体任务不受本开关影响。',
+  'settingCard.botConfig.codemodeEngineNote':
+    '当前任务执行引擎不是内置智能体：codemode 仅对内置引擎的任务生效，外部智能体任务不受本开关影响。',
   'settingCard.skills.empty': '这个 Bot 还没有可启停的技能。',
   'settingCard.skills.pick': '技能',
   'settingCard.project.noBots': '没有可选的 Bot',
@@ -2560,7 +2564,8 @@ export const zhCN = {
   'settings.taskEngineAdvanced': '任务引擎高级设置',
   'settings.taskEngineAdvancedHint': '长任务的空转保护、无活动超时、最长运行与 token 软预算',
   'settings.chatDisplaySettings': '对话信息展示设置',
-  'settings.chatDisplaySettingsHint': '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',
+  'settings.chatDisplaySettingsHint':
+    '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',
   'settings.chatDisplayPageHint':
     '对话只保留沟通本身：勾选的类目常驻对话列表；未勾选的类目不再硬隐藏——未读条目仍会出现一次（超 30 天未读的不再出现），读过并在切换会话后自动收起。各项默认勾选状态不同（任务卡默认显示），可随时调整。',
   'settings.chatDisplayAlwaysVisible': '始终显示（对话本身与需要你接手的事，不可关闭）',
@@ -2642,7 +2647,8 @@ export const zhCN = {
   'update.cardReady': '新版本 v{version} 已下载完成，重启应用后即可生效。',
   'update.cardWaiting': '新版本 v{version} 已下载，等待 {count} 个执行结束后自动应用。',
   'update.cancelDownload': '取消更新',
-  'update.cardCancelHint': '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 通用」检查更新仍可手动下载',
+  'update.cardCancelHint':
+    '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 通用」检查更新仍可手动下载',
   'update.downloadingLabel': '正在下载更新（{percent}%）',
   'update.availableSkipped': '发现新版本 v{version}（此前已跳过自动更新）',
   'update.downloadSkipped': '下载此版本',
@@ -2907,7 +2913,8 @@ export const zhCN = {
     '还没有可用的对话模型：先添加厂商并填入 API Key，再选择默认模型；确认后对话自动继续。',
   'setupCard.capabilityHint': '配置与「设置 → 模型」是同一份数据，随时可以在设置中修改。',
   'setupCard.pluginCapabilityTitle': '需要能力模型插件',
-  'setupCard.pluginCapabilityHint': '图像 / 视频生成由能力模型插件条目提供：请安装并启用相应插件，在插件的账号实例里配好凭据，并在 Bot 的插件能力里勾选对应条目。',
+  'setupCard.pluginCapabilityHint':
+    '图像 / 视频生成由能力模型插件条目提供：请安装并启用相应插件，在插件的账号实例里配好凭据，并在 Bot 的插件能力里勾选对应条目。',
   'setupCard.pluginCapabilityOpen': '打开扩展中心',
   // D124：插件模型条目缺凭据（payload 带插件 / 条目 / 实例定位 → 插件实例凭据卡）。
   'setupCard.pluginCredentialTitle': '配置「{plugin} · {entry}」的账号凭据',
@@ -3414,8 +3421,7 @@ export const zhCN = {
   'agents.capabilities.settings.change.description':
     '开启后可用 settings_change 修改设置或在对话里出设置卡；仍受宿主档位裁定约束，默认关闭',
   'agents.capabilities.host.name': '宿主扩展工具',
-  'agents.capabilities.host.description':
-    '由宿主应用在运行时注入的扩展工具（本机安装通常没有）',
+  'agents.capabilities.host.description': '由宿主应用在运行时注入的扩展工具（本机安装通常没有）',
   'agents.suggestEnable': 'Bot 建议启用它',
   'contacts.taskEngine': '任务执行引擎',
   'contacts.taskEngineFollowDefault': '跟随应用默认（{engine}）',
@@ -4549,7 +4555,8 @@ export const zhCN = {
   'team.removeServer': '移除服务器',
   'team.renameServer': '重命名',
   'team.serverNamePlaceholder': '服务器名称（留空显示地址）',
-  'team.removeServerConfirm': '移除 {url}？本设备保存的该服务器账号与启用状态将一并删除，该服务器的本地缓存（全部成员分区）也会清除。',
+  'team.removeServerConfirm':
+    '移除 {url}？本设备保存的该服务器账号与启用状态将一并删除，该服务器的本地缓存（全部成员分区）也会清除。',
   'team.offlineReadOnly': '离线只读——内容来自本地缓存，联网后自动同步',
   'team.offlineReadOnlyHint': '当前离线：发送与写操作暂不可用，内容来自本地缓存。',
   'team.cacheTitle': '本地缓存',
@@ -4589,7 +4596,8 @@ export const zhCN = {
   'team.avatarDefaultButler': '管家（默认）',
   'team.awaySetAvatarToast': '已设置为离开，由 {bot} 代回',
   'team.avatarSummaryToast': '离开期间分身代回 {count} 条',
-  'team.avatarComposeInstructions': '你在替 {self} 回复同事 {peer}；说明 {self} 暂时离开，回来后会亲自处理；语气简短自然；不承诺具体事项、不安排新任务，也不透露 {self} 的私人信息。',
+  'team.avatarComposeInstructions':
+    '你在替 {self} 回复同事 {peer}；说明 {self} 暂时离开，回来后会亲自处理；语气简短自然；不承诺具体事项、不安排新任务，也不透露 {self} 的私人信息。',
   'team.quietHoursTitle': '免打扰时段（团队通知）',
   'team.quietHoursEnabled': '时段内静音团队来源的提及提醒（消息照常接收）',
   'team.quietHoursLocal': '本机时间',
@@ -4606,7 +4614,8 @@ export const zhCN = {
   'team.profilePushHint': '把本机画像条目上行到团队服务器（只补不删）；敏感条目默认不上行。',
   'team.profilePushRefresh': '刷新我的画像上行',
   'team.profilePushTitle': '上行我的画像',
-  'team.profilePushBody': '以下本机画像条目将上行到团队服务器，供团队 Bot 认识你。取消勾选的条目不会上行；上行只增不改、永不删除服务端条目。本次确认后，之后上线会自动上行新增的非敏感条目（已拒绝的不再询问）。',
+  'team.profilePushBody':
+    '以下本机画像条目将上行到团队服务器，供团队 Bot 认识你。取消勾选的条目不会上行；上行只增不改、永不删除服务端条目。本次确认后，之后上线会自动上行新增的非敏感条目（已拒绝的不再询问）。',
   'team.profilePushLoading': '正在读取本机画像…',
   'team.profilePushEmpty': '本机画像暂无条目。',
   'team.profilePushError': '读取或上行画像失败，请稍后重试。',
@@ -4639,7 +4648,8 @@ export const zhCN = {
   'team.resolutionFallback': '决议卡',
   'settings.navTeam': '团队',
   'team.settingsHint': '离开态、成员域免打扰、个人用量与画像上行。',
-  'settings.teamServerHint': '连接团队服务器后，通讯录与会话列表会融合团队条目；停用后团队内容全部隐藏，但连接配置保留，可随时重新启用。',
+  'settings.teamServerHint':
+    '连接团队服务器后，通讯录与会话列表会融合团队条目；停用后团队内容全部隐藏，但连接配置保留，可随时重新启用。',
   'settings.teamServerAdd': '添加',
   // --- D122 手机原生壳（docs/design/58-mobile-shell.md）------------------------
   'web.shell.disconnect': '断开',

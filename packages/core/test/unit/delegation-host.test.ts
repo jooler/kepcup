@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { DELEGATION_RESULT_MAX_CHARS, type Message, type Run, type RunStatus } from '@kepcup/shared';
+import {
+  DELEGATION_RESULT_MAX_CHARS,
+  type Message,
+  type Run,
+  type RunStatus,
+} from '@kepcup/shared';
 import { openDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -68,6 +73,8 @@ function makeRig() {
   let lastDeliveredConversationId: string | null = null;
   const cancelledTasks: Array<{ taskId: string; reason: string }> = [];
   const abortedRuns: string[] = [];
+  // D149: relayed user messages handed to B's direct gate.
+  const relayDelivered: Array<{ botId: string; conversationId: string; message: Message }> = [];
   // W6: B's task rows (runs.db stand-in) — what DelegationHost reads of them.
   const tasks: Run[] = [];
   // B's delegated TURN runs (the real RunsService knows them; DelegationHost
@@ -136,6 +143,10 @@ function makeRig() {
     deliverEvent: (botId: string, conversationId: string, _event: string, text: string) => {
       notified.push({ botId, conversationId, text });
     },
+    deliverRelay: (input: { botId: string; conversationId: string; message: Message }) => {
+      relayDelivered.push(input);
+      return 'accepted' as const;
+    },
   };
   const host: DelegationHost = new DelegationHost(hostDeps);
   const a = bots.create({ identity: { name: '甲' } });
@@ -164,8 +175,7 @@ function makeRig() {
     const task = {
       id: input.id,
       botId: b.id,
-      conversationId:
-        delegation?.exchangeConversationId ?? lastDeliveredConversationId ?? bConv,
+      conversationId: delegation?.exchangeConversationId ?? lastDeliveredConversationId ?? bConv,
       loopType: 'task',
       status: input.status ?? 'running',
       error: null,
@@ -226,12 +236,16 @@ function makeRig() {
   const aCards = (cardType: string): Message[] =>
     messages
       .list(aConv)
-      .filter((m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === cardType);
+      .filter(
+        (m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === cardType,
+      );
   /** The pill cards of one type in any conversation (B's chat: delegation_received). */
   const pillsOf = (conversationId: string, cardType: string): Message[] =>
     messages
       .list(conversationId)
-      .filter((m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === cardType);
+      .filter(
+        (m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === cardType,
+      );
   return {
     db,
     bots,
@@ -258,13 +272,17 @@ function makeRig() {
     aCards,
     pillsOf,
     injected,
+    relayDelivered,
   };
 }
 
 describe('DelegationHost (D71 v2)', () => {
   it('投递：A 的任务消息（bot 消息，origin=delegation）落交换会话，B 私聊落接收药丸，委派转 working 记 run_id', () => {
     const rig = makeRig();
-    const result = rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '帮我查一下' });
+    const result = rig.host.delegate(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      task: '帮我查一下',
+    });
     expect(result.ok).toBe(true);
     const [row] = rig.delegations.listActive();
     expect(row).toMatchObject({
@@ -301,7 +319,9 @@ describe('DelegationHost (D71 v2)', () => {
     const aMessages = rig.messages.list(rig.aConv);
     expect(aMessages.some((m) => m.kind === 'card' && m.id === row!.sentMessageId)).toBe(true);
     // 接收药丸的上下文渲染。
-    expect(rig.host.renderContextLine('delegation_received', row!.id)).toContain('已开始处理来自 甲');
+    expect(rig.host.renderContextLine('delegation_received', row!.id)).toContain(
+      '已开始处理来自 甲',
+    );
   });
 
   it('单跳：被委派 run 内再委派被拒（按 run_id 反查，与工具是否注册无关）', () => {
@@ -433,9 +453,12 @@ describe('DelegationHost (D71 v2)', () => {
     // 同一会话对同一 B 的第二个委派被重复守卫挡住——用另一个发起方（丙）。
     const c = rig.bots.create({ identity: { name: '丙' } });
     const cConv = rig.conversations.openDirect(c.id).conversation.id;
-    expect(rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '第一件' }).ok).toBe(true);
+    expect(rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '第一件' }).ok).toBe(
+      true,
+    );
     expect(
-      rig.host.delegate(rig.identity('run_c1', c.id, cConv), { botId: rig.b.id, task: '第二件' }).ok,
+      rig.host.delegate(rig.identity('run_c1', c.id, cConv), { botId: rig.b.id, task: '第二件' })
+        .ok,
     ).toBe(true);
     const rows = rig.delegations.listActive();
     expect(rows).toHaveLength(2);
@@ -444,11 +467,13 @@ describe('DelegationHost (D71 v2)', () => {
     expect(rig.delivered).toHaveLength(2);
     // 两条委派的消息分别落在各自的交换会话里。
     for (const row of rows) {
-      const delivered = rig.delivered.find((entry) => entry.conversationId === row.exchangeConversationId);
+      const delivered = rig.delivered.find(
+        (entry) => entry.conversationId === row.exchangeConversationId,
+      );
       expect(delivered).toBeDefined();
-      expect(
-        (delivered!.messages[0]!.content as { delegationId?: string }).delegationId,
-      ).toBe(row.id);
+      expect((delivered!.messages[0]!.content as { delegationId?: string }).delegationId).toBe(
+        row.id,
+      );
     }
     // B 的私聊里有两枚接收药丸（每委派一枚）。
     expect(rig.pillsOf(rig.bConv, 'delegation_received')).toHaveLength(2);
@@ -586,7 +611,11 @@ describe('DelegationHost (D71 v2)', () => {
     expect(rig.delegations.getOrThrow(row!.id).status).toBe('working');
     rig.host.onRunSettled(run);
     const done = rig.delegations.getOrThrow(row!.id);
-    expect(done).toMatchObject({ status: 'completed', resultExcerpt: '完成了', resultCardId: null });
+    expect(done).toMatchObject({
+      status: 'completed',
+      resultExcerpt: '完成了',
+      resultCardId: null,
+    });
     expect(rig.notified).toHaveLength(1);
     expect(rig.notified[0]!.botId).toBe(rig.a.id);
     expect(rig.notified[0]!.conversationId).toBe(rig.aConv);
@@ -640,13 +669,20 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
       ...(intent !== undefined ? { intent } : {}),
     });
     expect(result.ok).toBe(true);
-    return rig.delegations.listActive()[0] ?? rig.delegations.get(
-      (rig.db.prepare('select id from delegations').get() as { id: string }).id,
-    )!;
+    return (
+      rig.delegations.listActive()[0] ??
+      rig.delegations.get(
+        (rig.db.prepare('select id from delegations').get() as { id: string }).id,
+      )!
+    );
   }
 
   /** B's delegated turn replied 「我去做」 (a visible bot message of run_b1 in the exchange). */
-  function replyInTurn(rig: ReturnType<typeof makeRig>, conversationId: string, text: string): void {
+  function replyInTurn(
+    rig: ReturnType<typeof makeRig>,
+    conversationId: string,
+    text: string,
+  ): void {
     rig.messages.append({
       conversationId,
       senderType: 'bot',
@@ -661,7 +697,10 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     const rig = makeRig();
     const row = delegateTo(rig);
     expect(row.intent).toBe('request');
-    expect(rig.delivered[0]!.extraAttributes).toMatchObject({ intent: 'request', delegation_id: row.id });
+    expect(rig.delivered[0]!.extraAttributes).toMatchObject({
+      intent: 'request',
+      delegation_id: row.id,
+    });
     const exchange = row.exchangeConversationId!;
     rig.addTask({ id: 'run_t1', originRunId: 'run_b1', title: '整理 X' });
     replyInTurn(rig, exchange, '好的，我去做');
@@ -672,7 +711,9 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect(rig.aCards('delegation_result')).toHaveLength(0);
     expect(rig.notified).toHaveLength(0);
     // 重复的委派检查仍挡住（awaiting 是在途状态）。
-    expect(rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '再来' }).ok).toBe(false);
+    expect(rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '再来' }).ok).toBe(
+      false,
+    );
 
     rig.settleTask('run_t1', 'completed', 'X 的整理结果：三条结论');
     const done = rig.delegations.getOrThrow(row.id);
@@ -763,13 +804,23 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     rig.endTurn('run_b1');
     rig.settleTask('run_t1', 'failed', '超时');
     // B 消费失败结果的那一轮里接续了它（continues_task_id，另一个 origin 轮）。
-    rig.addTask({ id: 'run_t1b', originRunId: 'run_b_wake', title: '抓数据（重试）', continuedFrom: 'run_t1' });
+    rig.addTask({
+      id: 'run_t1b',
+      originRunId: 'run_b_wake',
+      title: '抓数据（重试）',
+      continuedFrom: 'run_t1',
+    });
     rig.consume('run_t1');
     const following = rig.delegations.getOrThrow(row.id);
     expect(following).toMatchObject({ status: 'awaiting_tasks', taskIds: ['run_t1b'] });
     // 再一次重试（runs.retry 保留 origin_run_id）也跟上。
     rig.settleTask('run_t1b', 'failed', '又超时');
-    rig.addTask({ id: 'run_t1c', originRunId: 'run_b_wake', title: '抓数据（重试）', continuedFrom: 'run_t1b' });
+    rig.addTask({
+      id: 'run_t1c',
+      originRunId: 'run_b_wake',
+      title: '抓数据（重试）',
+      continuedFrom: 'run_t1b',
+    });
     rig.consume('run_t1b');
     expect(rig.delegations.getOrThrow(row.id).taskIds).toEqual(['run_t1c']);
     rig.settleTask('run_t1c', 'completed', '数据：42');
@@ -833,7 +884,11 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     replyInTurn(rig, row.exchangeConversationId!, '答复：明天可以');
     rig.endTurn('run_b1');
     const done = rig.delegations.getOrThrow(row.id);
-    expect(done).toMatchObject({ status: 'completed', resultExcerpt: '答复：明天可以', taskIds: [] });
+    expect(done).toMatchObject({
+      status: 'completed',
+      resultExcerpt: '答复：明天可以',
+      taskIds: [],
+    });
     expect(rig.host.renderContextLine('delegation_sent', row.id)).toContain('提问');
   });
 
@@ -859,7 +914,11 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect(rig.host.renderContextLine('delegation_sent', row.id)).toContain('无需回复');
     // 第二条告知不算重复委派（fyi 送达即终态，activeBetween 不算它）。
     expect(
-      rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '再告诉你一件事', intent: 'fyi' }).ok,
+      rig.host.delegate(rig.identity('run_a2'), {
+        botId: rig.b.id,
+        task: '再告诉你一件事',
+        intent: 'fyi',
+      }).ok,
     ).toBe(true);
     // 单跳：fyi 的被委派轮（行已结算）里也不能再委派。
     const c = rig.bots.create({ identity: { name: '丙' } });
@@ -959,9 +1018,16 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
       behavior: { ...bot.profile.behavior, quiet_hours: ['00:00', '00:00'] },
     });
     expect(
-      rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '顺便告诉你', intent: 'fyi' }).ok,
+      rig.host.delegate(rig.identity('run_a1'), {
+        botId: rig.b.id,
+        task: '顺便告诉你',
+        intent: 'fyi',
+      }).ok,
     ).toBe(true);
-    const request = rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '请帮我查' });
+    const request = rig.host.delegate(rig.identity('run_a2'), {
+      botId: rig.b.id,
+      task: '请帮我查',
+    });
     expect(request.ok).toBe(true);
     // 在途的 request 仍挡住第二个 question。
     const question = rig.host.delegate(rig.identity('run_a3'), {
@@ -970,7 +1036,12 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
       intent: 'question',
     });
     expect(question.ok).toBe(false);
-    expect(rig.delegations.listActive().map((d) => d.intent).sort()).toEqual(['fyi', 'request']);
+    expect(
+      rig.delegations
+        .listActive()
+        .map((d) => d.intent)
+        .sort(),
+    ).toEqual(['fyi', 'request']);
   });
 
   it('复查 2：失败路径里 B 写的任务标题 / 错误进 <untrusted>（闭合标签被中和），上下文行截断', () => {
@@ -1098,7 +1169,9 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
   });
 
   it('composeDelegatedTaskResults：单个完成 = 原文；多个带标题；空结果有占位；总长受限', () => {
-    expect(composeDelegatedTaskResults([{ title: 't', status: 'completed', text: ' 结果 ' }])).toBe('结果');
+    expect(composeDelegatedTaskResults([{ title: 't', status: 'completed', text: ' 结果 ' }])).toBe(
+      '结果',
+    );
     expect(composeDelegatedTaskResults([{ title: 't', status: 'completed', text: '' }])).toBe(
       '（任务没有给出文字结果）',
     );
@@ -1191,7 +1264,12 @@ describe('DelegationHost 追加与检索（D114）', () => {
       text: 'X 和 Z 都覆盖了',
       runId: 'run_b2',
     });
-    rig.host.onRunSettled({ id: 'run_b2', loopType: 'turn', status: 'completed', error: null } as Run);
+    rig.host.onRunSettled({
+      id: 'run_b2',
+      loopType: 'turn',
+      status: 'completed',
+      error: null,
+    } as Run);
     const done = rig.delegations.getOrThrow(row.id);
     expect(done).toMatchObject({ status: 'completed', resultExcerpt: 'X 和 Z 都覆盖了' });
     expect(rig.notified).toHaveLength(1);
@@ -1265,7 +1343,9 @@ describe('DelegationHost 追加与检索（D114）', () => {
       identity: { name: bot.name },
       behavior: { ...bot.profile.behavior, quiet_hours: ['00:00', '00:00'] },
     });
-    expect(rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '排队任务' }).ok).toBe(true);
+    expect(
+      rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '排队任务' }).ok,
+    ).toBe(true);
     const row = rig.delegations.listActive()[0]!;
     const update = rig.host.updateFromTool(rig.identity('run_a2'), row.id, '补充一点约束');
     expect(update.ok).toBe(true);
@@ -1334,7 +1414,9 @@ describe('DelegationHost 追加与检索（D114）', () => {
     const none = rig.host.listFromTool(rig.identity('run_a2'), { botId: 'bot_nope' });
     expect(none.message).toContain('没有符合条件的委派记录');
     // 非法 status。
-    expect(rig.host.listFromTool(rig.identity('run_a2'), { status: 'weird' } as never).ok).toBe(false);
+    expect(rig.host.listFromTool(rig.identity('run_a2'), { status: 'weird' } as never).ok).toBe(
+      false,
+    );
   });
 
   it('recover：working + 终态 run + pending → 恢复时先投补充并重绑，更新轮结算才完成', () => {
@@ -1371,7 +1453,12 @@ describe('DelegationHost 追加与检索（D114）', () => {
       text: '补充处理好了',
       runId: rebound.runId!,
     });
-    rig.host.onRunSettled({ id: rebound.runId!, loopType: 'turn', status: 'completed', error: null } as Run);
+    rig.host.onRunSettled({
+      id: rebound.runId!,
+      loopType: 'turn',
+      status: 'completed',
+      error: null,
+    } as Run);
     expect(rig.delegations.getOrThrow(row.id)).toMatchObject({
       status: 'completed',
       resultExcerpt: '补充处理好了',
@@ -1468,7 +1555,12 @@ describe('DelegationHost 追加与检索（D114）', () => {
       text: '失败原因是账号过期，已说明',
       runId: 'run_b2',
     });
-    rig.host.onRunSettled({ id: 'run_b2', loopType: 'turn', status: 'completed', error: null } as Run);
+    rig.host.onRunSettled({
+      id: 'run_b2',
+      loopType: 'turn',
+      status: 'completed',
+      error: null,
+    } as Run);
     const done = rig.delegations.getOrThrow(row.id);
     expect(done.status).toBe('completed');
     expect(done.resultExcerpt).toBe('失败原因是账号过期，已说明');
@@ -1497,10 +1589,12 @@ describe('DelegationHost 追加与检索（D114）', () => {
       behavior: { ...bot.profile.behavior, quiet_hours: ['00:00', '00:00'] },
     });
     expect(
-      rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '第一件', intent: 'fyi' }).ok,
+      rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '第一件', intent: 'fyi' })
+        .ok,
     ).toBe(true);
     expect(
-      rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '第二件', intent: 'fyi' }).ok,
+      rig.host.delegate(rig.identity('run_a2'), { botId: rig.b.id, task: '第二件', intent: 'fyi' })
+        .ok,
     ).toBe(true);
     expect(rig.delivered).toHaveLength(0);
     // 免打扰结束：一次调用投完两条（fyi 各自送达即结算）。
@@ -1521,5 +1615,89 @@ describe('DelegationHost 追加与检索（D114）', () => {
     rig.host.recover();
     expect(rig.conversations.get(orphan.id)).toBeNull();
     expect(rig.conversations.get(row.exchangeConversationId!)).not.toBeNull();
+  });
+
+  it('relay：代发消息落 B 私聊（用户气泡、origin=relay），不建交换会话 / 药丸 / 委派行', () => {
+    const rig = makeRig();
+    const result = rig.host.relay(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      message: '把上周的报销单据整理成表格发给财务',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain(`已代您转发给 ${rig.b.name}`);
+    // 落 B 的 home，与用户消息同形：senderType user、origin relay、名字快照。
+    expect(rig.relayDelivered).toHaveLength(1);
+    expect(rig.relayDelivered[0]!.botId).toBe(rig.b.id);
+    expect(rig.relayDelivered[0]!.conversationId).toBe(rig.bConv);
+    const message = rig.relayDelivered[0]!.message;
+    expect(message.senderType).toBe('user');
+    expect(message.kind).toBe('text');
+    expect(message.content).toMatchObject({
+      text: '把上周的报销单据整理成表格发给财务',
+      origin: 'relay',
+      relay: { fromBotId: rig.a.id, fromBotName: rig.a.name, fromRunId: 'run_a1' },
+    });
+    expect(rig.messages.list(rig.bConv).some((m) => m.id === message.id)).toBe(true);
+    // 没有委派行、没有交换会话、没有药丸。
+    expect(rig.delegations.listActive()).toHaveLength(0);
+    expect(rig.pillsOf(rig.bConv, 'delegation_received')).toHaveLength(0);
+    expect(rig.delegations.byExchange(rig.bConv)).toBeNull();
+  });
+
+  it('relay 拒绝清单：空内容 / 自指 / 项目组 / relay 或 delegation 触发的执行', () => {
+    const rig = makeRig();
+    expect(rig.host.relay(rig.identity('run_a1'), { botId: rig.b.id, message: '   ' }).ok).toBe(
+      false,
+    );
+    expect(rig.host.relay(rig.identity('run_a1'), { botId: rig.a.id, message: 'hi' }).ok).toBe(
+      false,
+    );
+    insertProjectConversation(rig.db, {
+      id: 'conv_proj_relay',
+      leadBotId: rig.a.id,
+      memberBotIds: [rig.a.id, rig.b.id],
+    });
+    const project = rig.host.relay(rig.identity('run_a2', rig.a.id, 'conv_proj_relay'), {
+      botId: rig.b.id,
+      message: '整理一下',
+    });
+    expect(project.ok).toBe(false);
+    expect(project.message).toContain('@');
+    // 被代发 / 被委派的执行不能再代发（单跳）。
+    rig.turnRuns.set('run_relayed', {
+      id: 'run_relayed',
+      loopType: 'turn',
+      status: 'running',
+      error: null,
+      botId: rig.b.id,
+      conversationId: rig.bConv,
+      triggerReason: 'relay',
+      continuedFromRunIds: [],
+    } as unknown as Run);
+    expect(
+      rig.host.relay(rig.identity('run_relayed', rig.b.id, rig.bConv), {
+        botId: rig.a.id,
+        message: '转给甲',
+      }).ok,
+    ).toBe(false);
+    expect(rig.relayDelivered).toHaveLength(0);
+  });
+
+  it('relay 限流：同文去重，同一轮对同一 Bot 最多 3 条', () => {
+    const rig = makeRig();
+    const id = rig.identity('run_a1');
+    expect(rig.host.relay(id, { botId: rig.b.id, message: '第一条' }).ok).toBe(true);
+    const duplicate = rig.host.relay(id, { botId: rig.b.id, message: '第一条' });
+    expect(duplicate.ok).toBe(false);
+    expect(duplicate.message).toContain('不要重复发送');
+    expect(rig.host.relay(id, { botId: rig.b.id, message: '第二条' }).ok).toBe(true);
+    expect(rig.host.relay(id, { botId: rig.b.id, message: '第三条' }).ok).toBe(true);
+    const capped = rig.host.relay(id, { botId: rig.b.id, message: '第四条' });
+    expect(capped.ok).toBe(false);
+    expect(capped.message).toContain('合并成一条');
+    // 另一轮不受影响。
+    expect(rig.host.relay(rig.identity('run_a2'), { botId: rig.b.id, message: '第一条' }).ok).toBe(
+      true,
+    );
   });
 });

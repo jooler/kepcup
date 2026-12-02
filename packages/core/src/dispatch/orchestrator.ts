@@ -1173,6 +1173,20 @@ export class Orchestrator {
       },
       deliverEvent: (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
+      // D149：代发走用户消息同一条直聊投递门（reason 'relay'，触发段带 from_bot）。
+      deliverRelay: (input) => {
+        const conversation = this.#deps.conversations.get(input.conversationId);
+        if (conversation === null || conversation.readOnly) return 'blocked';
+        const relay = (input.message.content as { relay?: { fromBotName?: string } }).relay;
+        const held = this.#deliverDirectThroughGate(
+          conversation,
+          input.botId,
+          [input.message],
+          'relay',
+          { from_bot: relay?.fromBotName ?? '' },
+        );
+        return held ? 'blocked' : 'accepted';
+      },
     });
     // v2.3 §3.7 执行归属映射：委派执行的**用户可见产物**（审批卡 / 中途权限
     // 弹窗 / ask_user 提问卡）落在发起方 A 与用户的私聊——谁发出委派，用户
@@ -1709,7 +1723,7 @@ export class Orchestrator {
     conv: Conversation,
     botId: string,
     messages: Message[],
-    reason: 'direct' | 'event',
+    reason: 'direct' | 'event' | 'relay',
     extraAttributes?: Record<string, string | number>,
   ): boolean {
     if (this.#setupPathGateClosed(conv.id, botId)) return true;
@@ -5415,9 +5429,7 @@ export class Orchestrator {
           ? {
               beforeSendMessage: () => runPreSendCheck('send_message'),
               maxTurnSendMessages:
-                conv.type === 'project'
-                  ? SEND_MESSAGE_MAX_PER_RUN_GROUP
-                  : SEND_MESSAGE_MAX_PER_RUN,
+                conv.type === 'project' ? SEND_MESSAGE_MAX_PER_RUN_GROUP : SEND_MESSAGE_MAX_PER_RUN,
             }
           : {}),
         // D75 §4.1: the turn's task management (buildResponseTools registers
@@ -5726,7 +5738,10 @@ export class Orchestrator {
           ...(this.#deps.handover !== undefined ? { handover: this.#deps.handover } : {}),
           // 跨 Bot 委派（D71）：被委派 run 不注册（单跳的真正保障在宿主
           // 执行时按 run_id 反查，这里只是少给模型一个无用工具）。
-          ...(batch.reason === 'delegation' ? {} : { delegation: this.#delegationHost }),
+          // 单跳：被委派 / 被代发的 run 不注册（宿主执行时再按 run 状态兜底）。
+          ...(batch.reason === 'delegation' || batch.reason === 'relay'
+            ? {}
+            : { delegation: this.#delegationHost }),
           // 对话式新建（UI 改版）：访谈中的 Bot 额外拿到 save_profile /
           // finish_setup；写入直接生效（本次创建流程的明确目的）并广播
           // bot.updated 让 UI 实时反映新名字与 profile。
@@ -6645,7 +6660,9 @@ export class Orchestrator {
       return this.#consumedTaskEntry(message) ? null : message;
     };
     const absorbed =
-      match !== undefined ? refreshTriggerBatch(mergeTriggerBatches(buffered), refreshMessage) : null;
+      match !== undefined
+        ? refreshTriggerBatch(mergeTriggerBatches(buffered), refreshMessage)
+        : null;
     if (match !== undefined && absorbed === null) {
       return { batch, absorbed: null };
     }

@@ -204,6 +204,12 @@
   );
   /** T10 预留：分身代回（origin='avatar'）的气泡徽标数据；非分身消息为 null。 */
   const avatarBadgeName = $derived(avatarOriginBotName(message));
+  /** D149：另一个 Bot 代用户发给本对话的消息——底部标「由 A 代发」。 */
+  const relayedBy = $derived.by(() => {
+    if (!isUser || message.kind !== 'text' || !('relay' in message.content)) return null;
+    const relay = message.content.relay;
+    return relay !== undefined && relay.fromBotName.length > 0 ? relay.fromBotName : null;
+  });
   /** Sender's stored avatar (preset / upload), falling back to initials. */
   const senderBot = $derived(
     message.senderBotId === null
@@ -337,6 +343,7 @@
    */
   const hasHints = $derived(
     avatarBadgeName !== null ||
+      relayedBy !== null ||
       clientSourceLabel !== null ||
       artifacts.length > 0 ||
       isShareImport ||
@@ -723,6 +730,12 @@
             <span
               class="mt-0.5 text-[11px] text-muted-foreground"
               data-testid="message-client-source">{clientSourceLabel}</span
+            >
+          {/if}
+
+          {#if relayedBy !== null}
+            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="relay-source"
+              >{t('relay.sentBy', { name: relayedBy })}</span
             >
           {/if}
 

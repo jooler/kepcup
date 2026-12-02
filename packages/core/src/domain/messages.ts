@@ -93,6 +93,12 @@ export interface AppendMessageInput {
    */
   delegation?: { delegationId: string; delegatedBy: string; update?: boolean } | undefined;
   /**
+   * text messages only (D149): another bot relays a user instruction into this
+   * chat — `origin: 'relay'` + the sending bot's id / name snapshot (and the
+   * sending run id for host-side rate limiting and dedupe).
+   */
+  relay?: { fromBotId: string; fromBotName: string; fromRunId?: string } | undefined;
+  /**
    * text messages only (D75): a visible message attributed to a task —
    * `origin: 'task'` + the task's run id (rendered as 「你（任务 t_x）」).
    * `interim: true` marks auto-delivered progress (UI only; not model context).
@@ -497,7 +503,16 @@ export class MessagesService {
               ...(input.setupAnswer ? { setupAnswer: true } : {}),
               ...(input.voiceMode === true ? { origin: 'voice' } : {}),
               ...(input.origin === 'avatar' || input.avatar !== undefined
-                ? { origin: 'avatar', ...(input.avatar !== undefined ? { avatar: input.avatar } : {}) }
+                ? {
+                    origin: 'avatar',
+                    ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+                  }
+                : {}),
+              ...(input.relay !== undefined
+                ? {
+                    origin: 'relay',
+                    relay: input.relay,
+                  }
                 : {}),
               ...(input.delegation !== undefined
                 ? {
@@ -657,8 +672,7 @@ export class MessagesService {
       // an id is not persisted.
       const senderPrincipalId =
         input.senderType === 'user' ? (input.senderPrincipalId ?? null) : null;
-      const senderName =
-        senderPrincipalId !== null ? (input.senderName ?? null) : null;
+      const senderName = senderPrincipalId !== null ? (input.senderName ?? null) : null;
       this.db
         .prepare(
           'insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1026,7 +1040,9 @@ export class MessagesService {
     }
     params.push(limit);
     const rows = this.db
-      .prepare(`select * from messages where ${where} order by seq ${ascending ? 'asc' : 'desc'} limit ?`)
+      .prepare(
+        `select * from messages where ${where} order by seq ${ascending ? 'asc' : 'desc'} limit ?`,
+      )
       .all(...params) as MessageRow[];
     // The descending (beforeSeq) page reads oldest-last and is flipped to
     // chronological order; ascending pulls come out in order already.

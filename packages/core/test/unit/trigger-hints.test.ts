@@ -63,6 +63,8 @@ describe('projectWakeHint / buildTriggerSegment (D92 T1a 触发段宿主说明)'
       'task',
       'watch',
       'mail',
+      'im',
+      'trigger',
     ];
     for (const reason of others) {
       expect(projectWakeHint(reason), reason).toBeNull();
@@ -80,6 +82,16 @@ describe('projectWakeHint / buildTriggerSegment (D92 T1a 触发段宿主说明)'
     });
     expect(updateSegment).toContain('进行中委托的补充');
     expect(updateSegment).not.toContain('代用户转交');
+    // D149: a relayed user message carries the relay host note.
+    const relaySegment = buildTriggerSegment({
+      reason: 'relay',
+      messages: [userMessage('把报销单据整理一下')],
+      options: OPTIONS,
+      extraAttributes: { from_bot: '甲' },
+    });
+    expect(relaySegment).toContain('<trigger reason="relay" from_bot="甲">');
+    expect(relaySegment).toContain('代用户发给你的');
+    expect(relaySegment).toContain('结果留在本对话');
     expect(projectWakeHint('routing_gate' as never)).toBeNull();
   });
 
