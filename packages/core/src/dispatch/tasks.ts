@@ -671,6 +671,20 @@ function sourceLines(messages: Message[], options: RenderMessageOptions): string
 }
 
 /**
+ * User text / model instructions must not be able to forge the structural tags
+ * of the injection wrapper: `steerDisplayText` locates the `<source_messages>`
+ * block by those tags, so a user's original `</source_messages>` line would
+ * make the transcript show the rest of the quote as if it were an instruction.
+ * Replace the reserved open/close tags with fullwidth brackets; ordinary text
+ * (and the wrapper this function is called for) stays byte-identical.
+ */
+function escapeInjectionTags(text: string): string {
+  return text.replace(/<\/?(?:task_inject|source_messages|later_instructions)>/g, (tag) =>
+    tag.replace('<', '＜').replace('>', '＞'),
+  );
+}
+
+/**
  * D123 ①: declared write-domain globs, or null for whole-cwd / read-only tasks
  * (`['**']` is the stored spelling of "whole cwd"). An empty list cannot come
  * from storage (`runs.ts` stores `null` instead) but enforcement denies every
@@ -776,10 +790,10 @@ export function buildTaskInjection(
   note?: string,
   attachments: Attachment[] = [],
 ): string {
-  const sources = sourceLines(sourceMessages, options);
+  const sources = sourceLines(sourceMessages, options).map(escapeInjectionTags);
   return [
     '<task_inject>',
-    text,
+    escapeInjectionTags(text),
     ...attachments.map(attachmentLine),
     ...(sources.length > 0 ? ['<source_messages>', ...sources, '</source_messages>'] : []),
     '</task_inject>',
