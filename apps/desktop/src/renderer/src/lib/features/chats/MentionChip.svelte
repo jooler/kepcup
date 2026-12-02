@@ -19,6 +19,11 @@
    * 头像一起换色，眼睛取气泡底色（镂空），亮暗主题都可见。输入框与 Bot 消息气泡
    * 不传 surface，DOM 与之前完全一致。
    *
+   * 布局：容器在 app.css 里是 `display: inline`（胶囊与正文同基线、不撑高行盒），
+   * 所以名称必须紧跟 `{/if}` 写在同一行、中间不留空白——inline 布局下模板里的
+   * 换行会渲染成一个空格，头像与名称之间就会多出一段；图标与名称的间距统一由
+   * `.mention-chip-avatar` / `.mention-chip-icon` 的 margin 提供。
+   *
    * 只做展示：点击、跳转、输入行为都由调用方（MentionLink / TipTap node view）
    * 决定。强调色经 `--mention-accent` 下发（可能是 `var(--avatar-mono)`，必须走
    * 样式而不是属性）。
@@ -95,7 +100,7 @@
       {accentColor}
       fillOverride={foreground}
       {eyeOverride}
-      class={avatarClass}
+      class="{avatarClass} mention-chip-avatar"
       fallbackClass="text-[7px]"
       animated={false}
     />
@@ -107,6 +112,5 @@
     <FolderIcon class="{iconClass} mention-chip-icon" aria-hidden="true" />
   {:else if kind === 'file'}
     <FileIcon class="{iconClass} mention-chip-icon" aria-hidden="true" />
-  {/if}
-  <span class="mention-chip-label">{label}</span>
+  {/if}<span class="mention-chip-label">{label}</span>
 </span>

@@ -86,8 +86,9 @@ describe('.mention-chip-pill 样式', () => {
     // 出现直角色块；4px 是最小档位（2px 观感像直角，用户要求调到 4px）。
     expect(declarations).toContain('border-radius: 4px');
     expect(declarations).toContain('background: var(--mention-chip-bg)');
-    // 左右各 4px 内边距、-2px margin 抵消：净占位不变。
-    expect(declarations).toContain('padding: 0 4px');
+    // 左右各 4px 内边距、-2px margin 抵消：净占位不变；上下 0.12em 只把底色
+    // 补回 1.45em 的观感（行内元素的上下的 padding 不参与行高计算）。
+    expect(declarations).toContain('padding: 0.12em 4px');
     expect(declarations).toContain('margin: 0 -2px');
   });
 

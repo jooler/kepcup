@@ -714,15 +714,22 @@ html.wco [data-streamdown='table-fullscreen'] {
    （不显示 `@`，见 MentionChip），没有底色和边框；名称取目标 Bot 的强调色
    （MentionChip 经 --mention-accent 下发，可能是随主题翻转的
    var(--avatar-mono)），项目组 / 团队成员 / 本地路径没有强调色，跟随当前文字色。
-   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。 */
+   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。
+
+   容器必须是 inline 而不是 inline-flex：inline-flex 的基线取第一个 flex item
+   （Bot 头像是 svg，没有文字基线），胶囊会被抬到正文基线之上；而且 flex 盒的
+   高度由内部 line-height 撑开，会把整行撑高、单行药丸气泡顶部多出一截留白。
+   inline 后胶囊天然与正文共享基线，底色高度取字体的 content area（不随
+   line-height 变化），不参与行高计算。头像 / 图标各自行内对齐（见下方规则）。 */
 .mention-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline;
   padding: 0 2px;
   color: var(--mention-accent, inherit);
-  line-height: 1.45;
+  line-height: inherit;
   vertical-align: baseline;
+  /* inline 之后头像与名称是同一行里的两个行内盒，不加 nowrap 会在两者之间断行
+     （头像留在上一行、名称掉到下一行）：胶囊内部永远不换行。 */
+  white-space: nowrap;
 }
 /* 用户气泡里的 @提及胶囊（规则见 mention-chip-pill.ts）：默认保持无底色；只有
    目标与气泡同色（固定色撞色）时补白底、项目组 primary 气泡上的自动「黑白」
@@ -730,21 +737,44 @@ html.wco [data-streamdown='table-fullscreen'] {
    （--mention-accent + 头像填充），不再补底——见 MentionChip。有底色时给
    「头像 + 名称」整体加 4px 圆角；背景色由组件经 --mention-chip-bg 下发（变量名
    不要与 tailwind 主题混淆）。左右内边距补到 4px、再以 -2px margin 抵消，净占位
-   不变。输入框胶囊与 Bot 消息气泡里的胶囊仍无底色无边框。 */
+   不变。输入框胶囊与 Bot 消息气泡里的胶囊仍无底色无边框。
+
+   上下内边距 0.12em：底色只有一行文字高（字体的 content area ≈ 1.21em）时，药丸
+   看着比原来（line-height 1.45 撑起来的 1.45em）矮一截；行内元素的上下的 padding
+   不参与行高计算（只画背景），所以补 0.12em 把底色恢复到 1.45em 的观感，同时不妨
+   碍胶囊跟正文同基线、也不会撑高所在行。 */
 .mention-chip-pill {
-  padding: 0 4px;
+  padding: 0.12em 4px;
   margin: 0 -2px;
   border-radius: 4px;
   background: var(--mention-chip-bg);
 }
+/* 名称：max-width / ellipsis 只对块级盒生效，所以这里是 inline-block。但
+   overflow 非 visible 的 inline-block 的基线是它的下外边距（规范如此），直接
+   vertical-align: baseline 会让名称比正文高出一截、还把整行撑高。两个声明一起
+   把它压回正文基线：line-height: normal 让盒高取字体自身的升部 + 降部（不含
+   额外行距），vertical-align: text-bottom 再把盒底对到正文字体的底部——于是盒内
+   文字基线与正文基线重合，盒高也不会超过行盒。 */
 .mention-chip-label {
+  display: inline-block;
   max-width: 16rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: normal;
+  vertical-align: text-bottom;
+}
+/* 胶囊里的头像 / 图标：inline-flex 保留内部居中，vertical-align: middle 让盒中心
+   贴近正文的 x-height 中线（比 baseline 对齐低半档，不会顶高行盒）。图标与名称
+   的间距用 margin 提供——inline 布局下模板里的换行会渲染成一个空格，所以
+   MentionChip 模板里 {/if} 后面直接接名称，不留空白。 */
+.mention-chip-avatar,
+.mention-chip-icon {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-end: 4px;
 }
 .mention-chip-icon {
-  flex: none;
   opacity: 0.85;
 }
 
