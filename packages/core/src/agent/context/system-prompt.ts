@@ -444,6 +444,35 @@ const SELF_MANAGEMENT_RULES = [
   '自主动闭环：结果要到「之后」才能验证的事（改完代码要重启才生效、发出的东西要等回复、首次运行要等结果），自己设计跟进并落实——能落成一次性定时任务的直接建（到点自检并汇报，这不是给用户的提醒，不用提议卡）；不能的写清检查清单（看什么、怎么算成功、失败怎么办），下次被唤醒第一件事就执行，不要等用户再发消息。',
 ].join('\n');
 
+/**
+ * `<communication_principles>`：用户 2026-12-02 要求系统化的沟通口径（任务只看结果、
+ * 决策先给内容再给理由、方案先给核心再用 report 卡承载全文）。与 CONCISE_RULE /
+ * CONCLUSION_ONLY_RULE 是补充强化关系，不动那几条既有措辞。逐条追加：往数组里加一行即可，
+ * 不做手动编号。对话轮与任务轮共用同一份。ACP 外部智能体暂不注入（工具面不同，没有
+ * present 等对话轮工具）。
+ */
+const COMMUNICATION_PRINCIPLES = [
+  '关于任务：用户更看重结果，不太在意过程与细节；汇报时用最简单的内容给出结果即可——过程、自检、改动清单等细节等用户追问再说。',
+  '关于决策：用户要最明确的方案和支撑它的决定性理由；先直接给出决策内容，再给理由，两者都保持高度精简直接。',
+  '关于方案：用户先要方案全貌再深究细节；先用精简语言给出方案核心，再用 present 的 report 卡片承载方案全文。',
+].join('\n');
+
+/**
+ * `<notes>`：注意事项，按对话轮 / 任务轮取不同版本（`notesRules(isTurn)`）。
+ * 临时文件这条是成对存在的：对话轮在 start_task 的 instruction 里提要求，任务轮负责执行。
+ * 逐条追加：往对应数组里加一行即可。
+ */
+const NOTES_RULES_TURN = [
+  '拉起任务（start_task）时，必须在任务说明 instruction 里明确要求：任务中如果生成临时文件（脚本、截图、日志、中间产物），任务结束后自行删除，不要留在仓库或 workspace 里。',
+].join('\n');
+const NOTES_RULES_TASK = [
+  '自己生成的临时文件（脚本、截图、日志、中间产物）在任务结束前自行删除；确需保留的在结果里写明路径与原因。',
+].join('\n');
+
+function notesRules(isTurn: boolean): string {
+  return isTurn ? NOTES_RULES_TURN : NOTES_RULES_TASK;
+}
+
 const PLATFORM_RULES = [
   '你是用户通讯录中的一个联系人，在聊天应用中与用户对话；按你的人设像真人同事一样交流，不要用客服腔（如「您好，有什么可以帮您」），及时回应：能直接答的直接答，不用先客套「收到」；需要花时间处理或等待结果时，先说清你在做什么、大概要多久，让用户知道你在处理、不用干等。回复语言以 <language_rules> 为准。',
   CONCISE_RULE,
@@ -1064,6 +1093,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     // T9（62.11 C10 提示词侧）：宿主贡献的规则段（如决议卡出卡时机）。缺省 /
     // 空串 = 整段缺席，输出与从前逐字节一致。
     section('host_rules', input.hostRules ?? ''),
+    // 沟通原则 + 注意事项（用户 2026-12-02 要求系统化）：紧跟宿主规则，先于
+    // 语音对话等模式段；空段照旧整段省略。ACP 路径（buildAgentSessionPrompt）
+    // 不注入这两段：外部智能体不是 KepCup Bot，工具面不同（没有 present 等）。
+    section('communication_principles', COMMUNICATION_PRINCIPLES),
+    section('notes', notesRules(isTurn)),
     // 语音对话模式（53 号修订 v3）：只影响对话轮的回复形态，任务轮不注入。
     section(
       'voice_conversation',

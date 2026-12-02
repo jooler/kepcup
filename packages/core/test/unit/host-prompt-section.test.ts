@@ -105,12 +105,15 @@ describe('hostPromptSection 休眠铁律（无选项 = 现状逐字节）', () =
 
   it('无选项输出的注入邻域字节快照（空槽零字节：无残段 / 无多余分隔符）', () => {
     // 注入槽在 </platform_rules> 之后：无选项时该处必须紧接下一段的开始——
-    // 恰好 "\n\n<identity>…"（快照冻结到字节级；若空 host_rules 槽泄漏任何
-    // 分隔符或残段，这里立即失败）。
+    // 恰好 "\n\n<communication_principles>…"（快照冻结到字节级；若空
+    // host_rules 槽泄漏任何分隔符或残段，这里立即失败）。沟通原则 / 注意事项
+    // 是固定注入的段，排在 host_rules 之后、<identity> 之前。
     const baseline = builtinPrompt();
-    expect(baseline.slice(platformRulesEnd(baseline)).startsWith('\n\n<identity>\n名字：助手')).toBe(
-      true,
-    );
+    expect(
+      baseline
+        .slice(platformRulesEnd(baseline))
+        .startsWith('\n\n<communication_principles>\n关于任务：'),
+    ).toBe(true);
     // 全文不存在三连换行（空段若泄漏 join 分隔符必然产生 '\n\n\n'）。
     expect(baseline.includes('\n\n\n')).toBe(false);
     expect(baseline.startsWith('\n\n')).toBe(false);
@@ -129,6 +132,10 @@ describe('hostPromptSection 休眠铁律（无选项 = 现状逐字节）', () =
     expect(injection.startsWith('\n\n<host_rules>\n你是本项目组的执行负责人。')).toBe(true);
     expect(prompt).toContain('涉及多成员共识的实质动作先出决议卡；日常答复不出卡。');
     expect(prompt).toContain('</host_rules>');
+    // 新段排在 host_rules 之后，不得插到它前面。
+    expect(prompt.indexOf('<communication_principles>')).toBeGreaterThan(
+      prompt.indexOf('</host_rules>'),
+    );
   });
 
   it('ACP 路径：会话级提示词注入同段（<tool_policy> 之后）', () => {
