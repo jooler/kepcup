@@ -95,15 +95,18 @@ describe('taskCardModel', () => {
     ).toBeNull();
   });
 
-  it('a running task prefers live tool progress over lastProgress; a stopped one does not', () => {
+  it('a running task keeps lastProgress over live tool progress; live is the fallback', () => {
     expect(
-      taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '正在执行命令 echo x' })
+      taskCardModel(view({ lastProgress: '先写第一份笔记' }), { progress: '正在写入 notes/a.md' })
         .progress,
-    ).toBe('正在执行命令 echo x');
+    ).toBe('先写第一份笔记');
+    expect(taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' }).progress).toBe(
+      '正在执行命令 echo x',
+    );
     expect(
       taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '  ' }).progress,
     ).toBe('我先看看文件');
-    // 中途失败 / 取消保留状态句，不被仍在飞的工具自报盖住。
+    // 中途失败 / 取消只保留状态句，不被仍在飞的工具自报盖住。
     expect(
       taskCardModel(
         view({ state: 'failed', status: 'failed', lastProgress: '我先看看文件' }),

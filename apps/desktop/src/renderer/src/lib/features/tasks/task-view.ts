@@ -87,16 +87,17 @@ export function taskCardModel(
     (task.state === 'failed' || task.state === 'interrupted') &&
     task.setup === null &&
     task.continuedByTaskId === null;
-  // Running: prefer live tool progress (run.progress text, e.g. 「正在执行命令 …」),
-  // else lastProgress (D148 narration). Incomplete stop keeps lastProgress only —
-  // tool progress must not overwrite the overlay (external-agent / supervisor tests).
-  // Completed: cleared in core.
+  // 卡片进度以 D148 状态句（lastProgress）为准。运行中若还没有状态句，再
+  // 回退到直播的工具自报（run.progress，如「正在执行命令 …」）——单任务已
+  // 不再渲染底部状态行，不能把这条丢掉。终态只保留 lastProgress。
   const liveProgress = (live.progress ?? '').trim();
   const persisted =
     (task.state === 'running' || endedEarly) && task.lastProgress !== null
       ? task.lastProgress
       : null;
-  const progress = task.state === 'running' && liveProgress.length > 0 ? liveProgress : persisted;
+  const progress =
+    persisted ??
+    (task.state === 'running' && liveProgress.length > 0 ? liveProgress : null);
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,

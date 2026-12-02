@@ -55,7 +55,7 @@
   });
 
   const task = $derived(tasks.byId[taskId] ?? null);
-  // 单任务不再渲染底部状态行：工具自报只活在 run.progress 上，要接到卡片进度行。
+  // 单任务不再渲染底部状态行：没有状态句时，把 run.progress 的工具自报接到卡片。
   const liveProgress = $derived(
     session.activeRuns.find((entry) => entry.run.id === taskId)?.progress ?? '',
   );
