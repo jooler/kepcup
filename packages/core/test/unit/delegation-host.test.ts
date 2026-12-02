@@ -75,6 +75,8 @@ function makeRig() {
   const abortedRuns: string[] = [];
   // D149: relayed user messages handed to B's direct gate.
   const relayDelivered: Array<{ botId: string; conversationId: string; message: Message }> = [];
+  // D149: setup-interview gate holds the delivery (message stays in the chat).
+  let relayBlocked = false;
   // W6: B's task rows (runs.db stand-in) — what DelegationHost reads of them.
   const tasks: Run[] = [];
   // B's delegated TURN runs (the real RunsService knows them; DelegationHost
@@ -145,7 +147,7 @@ function makeRig() {
     },
     deliverRelay: (input: { botId: string; conversationId: string; message: Message }) => {
       relayDelivered.push(input);
-      return 'accepted' as const;
+      return relayBlocked ? ('blocked' as const) : ('accepted' as const);
     },
   };
   const host: DelegationHost = new DelegationHost(hostDeps);
@@ -273,6 +275,9 @@ function makeRig() {
     pillsOf,
     injected,
     relayDelivered,
+    setRelayBlocked: (value: boolean) => {
+      relayBlocked = value;
+    },
   };
 }
 
@@ -1680,13 +1685,42 @@ describe('DelegationHost 追加与检索（D114）', () => {
         message: '转给甲',
       }).ok,
     ).toBe(false);
+    // 合并批：主原因被普通用户消息占成 direct，触发消息里仍有 relay——按
+    // origin 兜底也要拒绝，不能只看 run.trigger_reason。
+    const relayedTrigger = rig.messages.append({
+      conversationId: rig.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '代发触发消息',
+      relay: { fromBotId: rig.a.id, fromBotName: rig.a.name, fromRunId: 'run_a1' },
+    });
+    rig.turnRuns.set('run_merged_relay', {
+      id: 'run_merged_relay',
+      loopType: 'turn',
+      status: 'running',
+      error: null,
+      botId: rig.b.id,
+      conversationId: rig.bConv,
+      triggerReason: 'direct',
+      triggerMessageIds: [relayedTrigger.id],
+      continuedFromRunIds: [],
+    } as unknown as Run);
+    expect(
+      rig.host.relay(rig.identity('run_merged_relay', rig.b.id, rig.bConv), {
+        botId: rig.a.id,
+        message: '合并批里再转',
+      }).ok,
+    ).toBe(false);
     expect(rig.relayDelivered).toHaveLength(0);
   });
 
-  it('relay 限流：同文去重，同一轮对同一 Bot 最多 3 条', () => {
+  it('relay 限流：按目标 Bot 分别统计，同文去重与每轮 3 条互不串台', () => {
     const rig = makeRig();
     const id = rig.identity('run_a1');
+    const c = rig.bots.create({ identity: { name: '丙' } });
     expect(rig.host.relay(id, { botId: rig.b.id, message: '第一条' }).ok).toBe(true);
+    // 同一句话发给另一个 Bot 不是重复；B 的配额也不该被 C 的计数影响。
+    expect(rig.host.relay(id, { botId: c.id, message: '第一条' }).ok).toBe(true);
     const duplicate = rig.host.relay(id, { botId: rig.b.id, message: '第一条' });
     expect(duplicate.ok).toBe(false);
     expect(duplicate.message).toContain('不要重复发送');
@@ -1695,9 +1729,55 @@ describe('DelegationHost 追加与检索（D114）', () => {
     const capped = rig.host.relay(id, { botId: rig.b.id, message: '第四条' });
     expect(capped.ok).toBe(false);
     expect(capped.message).toContain('合并成一条');
+    // C 还有自己的 3 条额度，未被 B 用满。
+    expect(rig.host.relay(id, { botId: c.id, message: '第二条' }).ok).toBe(true);
     // 另一轮不受影响。
     expect(rig.host.relay(rig.identity('run_a2'), { botId: rig.b.id, message: '第一条' }).ok).toBe(
       true,
     );
+  });
+
+  it('relay：setup 访谈闸门扣下投递时按排队告知，不误报发送失败、不丢消息', () => {
+    const rig = makeRig();
+    rig.setRelayBlocked(true);
+    const result = rig.host.relay(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      message: '这条会被闸门扣下',
+    });
+    // 消息已落库、用户可见；闸门是等访谈作答后补投，不是永久拒绝。
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('设置完成后送达');
+    expect(
+      rig.messages
+        .list(rig.bConv)
+        .some(
+          (message) =>
+            (message.content as { origin?: string }).origin === 'relay' &&
+            (message.content as { text?: string }).text === '这条会被闸门扣下',
+        ),
+    ).toBe(true);
+  });
+
+  it('relay：发送主体跟随 A 对话的归属人，团队语境按本人消息归位', () => {
+    const rig = makeRig();
+    // 单用户场景 owner 为空：不写发送主体（保持现状）。
+    expect(rig.host.relay(rig.identity('run_a1'), { botId: rig.b.id, message: '单用户' }).ok).toBe(
+      true,
+    );
+    expect(rig.relayDelivered[0]!.message.senderPrincipalId ?? null).toBeNull();
+    // 多主体：A 的对话属于某成员，代发到 B 的 home 也用同一 owner。
+    const ownerConv = rig.conversations.openDirect(rig.a.id, {
+      ownerPrincipalId: 'prn_1',
+    }).conversation.id;
+    expect(
+      rig.host.relay(rig.identity('run_a_team', rig.a.id, ownerConv), {
+        botId: rig.b.id,
+        message: '团队消息',
+      }).ok,
+    ).toBe(true);
+    const relayed = rig.relayDelivered.find(
+      (entry) => (entry.message.content as { text?: string }).text === '团队消息',
+    );
+    expect(relayed?.message.senderPrincipalId).toBe('prn_1');
   });
 });

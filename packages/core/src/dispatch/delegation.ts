@@ -115,7 +115,8 @@ export interface DelegationHostDeps {
   /**
    * D149: hands a relayed user message to B's home chat through the direct
    * delivery gate (same path as a typed user message). Returns 'blocked' when
-   * the chat cannot take it right now (read-only / setup-interview gate).
+   * the setup-interview gate holds it (the message stays persisted and is
+   * flushed after the path answer; not a permanent rejection).
    */
   deliverRelay(input: {
     botId: string;
@@ -265,15 +266,16 @@ export class DelegationHost implements DelegationToolFacade {
         message: `task 太长（≤ ${DELEGATION_TASK_MAX_CHARS} 字）：大段材料先写进文件，再在 task 里说明位置`,
       };
     }
-    // 单跳（§3.3）：被委派 run 内不能再委派——执行时按 run_id 反查（任何状态：
-    // fyi 在投递时就已结算，它的 run 仍是被委派 run）。
+    // 单跳（§3.3）：被委派 / 被代发的 run 内不能再委派——执行时按 run_id 反查
+    // （任何状态：fyi 在投递时就已结算，它的 run 仍是被委派 run）；合并批的主
+    // 原因可能是 direct，再按触发消息的 origin 兜底。
     const parent = this.#deps.delegations.anyByRun(identity.runId);
     const depth = (parent?.depth ?? 0) + 1;
-    if (parent !== null || depth > DELEGATION_MAX_DEPTH) {
+    if (parent !== null || depth > DELEGATION_MAX_DEPTH || this.#spawnedByAnotherBot(identity)) {
       const fromName = parent !== null ? this.#botName(parent.fromBotId) : '其他 Bot';
       return {
         ok: false,
-        message: `你正在处理 ${fromName} 转交的任务，被委派的执行不能再委派：请自己完成，或在回复里说明需要谁来协助。`,
+        message: `你正在处理 ${fromName} 代发 / 转交的消息，被委派或代发的执行不能再委派：请自己完成，或在回复里说明需要谁来协助。`,
       };
     }
     const toBotId = input.botId.trim();
@@ -407,9 +409,10 @@ export class DelegationHost implements DelegationToolFacade {
         message: `message 太长（≤ ${DELEGATION_TASK_MAX_CHARS} 字）：大段材料先写进文件，再在 message 里说明位置`,
       };
     }
-    // 单跳：被代发 / 被委派的执行不能再代发（防两个 Bot 互相转发）。
-    const run = this.#deps.runs.get(identity.runId);
-    if (run?.triggerReason === 'relay' || run?.triggerReason === 'delegation') {
+    // 单跳：被代发 / 被委派的执行不能再代发（防两个 Bot 互相转发）。不能只看
+    // run.trigger_reason：合并批（代发消息夹在用户同时发来的普通消息里）的
+    // 主原因可能是 direct，工具面也会照常注册；再按触发消息的 origin 兜底。
+    if (this.#spawnedByAnotherBot(identity)) {
       return {
         ok: false,
         message:
@@ -441,12 +444,19 @@ export class DelegationHost implements DelegationToolFacade {
         message: '代发只能从你与用户的私聊发起：这条对话里不适用。',
       };
     }
-    // 限流（每轮每 Bot）与同文去重：查 B 私聊里本 run 已代发的消息。
+    // 限流（每轮每 Bot）与同文去重：只查 B 的私聊。不能只按 fromRunId + fromBotId
+    // 统计——同一轮发给 B、C 的消息会互相计数，发给 B 的配额会被 C 吃掉，发给 C
+    // 的同样一句话也会被误判成「已经发给 B」。按目标私聊过滤同时把查询收窄到
+    // messages_conv_seq 索引上（messages 表可能很大，json_extract 不应全表扫）。
+    const sourceOwner = conversation.ownerPrincipalId ?? null;
     const row = this.#deps.db
       .prepare(
-        "select count(*) as n, coalesce(sum(case when json_extract(content_json, '$.text') = ? then 1 else 0 end), 0) as dup from messages where json_extract(content_json, '$.origin') = 'relay' and json_extract(content_json, '$.relay.fromRunId') = ? and json_extract(content_json, '$.relay.fromBotId') = ?",
+        "select count(*) as n, coalesce(sum(case when json_extract(content_json, '$.text') = ? then 1 else 0 end), 0) as dup from messages where conversation_id = (select id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 and ifnull(owner_principal_id, '') = ?) and json_extract(content_json, '$.origin') = 'relay' and json_extract(content_json, '$.relay.fromRunId') = ? and json_extract(content_json, '$.relay.fromBotId') = ?",
       )
-      .get(text, identity.runId, fromBotId) as { n: number; dup: number };
+      .get(text, toBotId, sourceOwner ?? '', identity.runId, fromBotId) as {
+      n: number;
+      dup: number;
+    };
     if (row.dup > 0) {
       return { ok: false, message: `同样的话这一轮已经代发给 ${target.name} 了，不要重复发送。` };
     }
@@ -457,7 +467,6 @@ export class DelegationHost implements DelegationToolFacade {
       };
     }
     // 落到 B 的 home（与用户消息同一私聊；owner 取 A 所在对话的归属）。
-    const sourceOwner = conversation.ownerPrincipalId ?? null;
     const home = this.#deps.conversations.openDirect(
       toBotId,
       sourceOwner !== null ? { ownerPrincipalId: sourceOwner } : undefined,
@@ -471,6 +480,9 @@ export class DelegationHost implements DelegationToolFacade {
       kind: 'text',
       text,
       relay: { fromBotId, fromBotName, fromRunId: identity.runId },
+      // 代发的是 A 对话归属人要说的话：带上与 home 相同的 owner 作为发送主体，
+      // 团队语境里才按「本人的消息」分侧、静默计数，而不是无主体的陌生用户行。
+      ...(sourceOwner !== null ? { senderPrincipalId: sourceOwner } : {}),
       batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId: home.conversation.id, message });
@@ -480,9 +492,11 @@ export class DelegationHost implements DelegationToolFacade {
       message,
     });
     if (delivered === 'blocked') {
+      // setup 访谈闸门是「扣下等作答后补投」，不是永久拒绝；消息已经落库并为
+      // 用户可见，报失败只会让 A 误以为没发出去而重发。按排队送达告知。
       return {
-        ok: false,
-        message: `${target.name} 的对话暂时无法接收消息（可能正在初始化访谈），这次没有送达。`,
+        ok: true,
+        message: `已代您转发给 ${target.name}；它的对话正在初始化设置，消息会在设置完成后送达。不要重复发送，也不用等待。`,
       };
     }
     return {
@@ -1561,6 +1575,24 @@ export class DelegationHost implements DelegationToolFacade {
   #botName(botId: string): string {
     const bot = this.#deps.bots.get(botId);
     return bot?.name || botId;
+  }
+
+  /**
+   * This run was started by another Bot (delegation / relay). `trigger_reason`
+   * alone is not enough: a merged batch picks the first user-facing part as the
+   * run reason, so a relay/delegation message arriving with a direct user
+   * message can be recorded as `direct`. The trigger messages' origins are the
+   * durable evidence.
+   */
+  #spawnedByAnotherBot(identity: RunIdentity): boolean {
+    const run = this.#deps.runs.get(identity.runId);
+    if (run === null) return false;
+    if (run.triggerReason === 'relay' || run.triggerReason === 'delegation') return true;
+    return (run.triggerMessageIds ?? []).some((id) => {
+      const message = this.#deps.messages.getById(id);
+      const origin = (message?.content as { origin?: string } | undefined)?.origin;
+      return origin === 'relay' || origin === 'delegation';
+    });
   }
 }
 

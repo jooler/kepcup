@@ -1175,8 +1175,10 @@ export class Orchestrator {
         this.deliverEventToBot(botId, conversationId, event, text, options),
       // D149：代发走用户消息同一条直聊投递门（reason 'relay'，触发段带 from_bot）。
       deliverRelay: (input) => {
+        // home 是刚 openDirect 出来的可写直聊；只可能是 setup 访谈闸门扣下
+        // （消息已在库，作答后连同缓冲批补投），不是永久拒绝。
         const conversation = this.#deps.conversations.get(input.conversationId);
-        if (conversation === null || conversation.readOnly) return 'blocked';
+        if (conversation === null) return 'blocked';
         const relay = (input.message.content as { relay?: { fromBotName?: string } }).relay;
         const held = this.#deliverDirectThroughGate(
           conversation,
@@ -5736,10 +5738,13 @@ export class Orchestrator {
             : {}),
           // D88 资产移交：注册与否随 butler.isButler（tools/index.ts）。
           ...(this.#deps.handover !== undefined ? { handover: this.#deps.handover } : {}),
-          // 跨 Bot 委派（D71）：被委派 run 不注册（单跳的真正保障在宿主
-          // 执行时按 run_id 反查，这里只是少给模型一个无用工具）。
-          // 单跳：被委派 / 被代发的 run 不注册（宿主执行时再按 run 状态兜底）。
-          ...(batch.reason === 'delegation' || batch.reason === 'relay'
+          // 跨 Bot 委派（D71）：被委派 / 被代发的 run 不注册（单跳的真正保障
+          // 在宿主执行时按 run_id + 触发消息 origin 反查，这里只是少给模型一个
+          // 无用工具）。看每个触发部分而不是主原因：合并批的主原因可能是
+          // direct，把 relay / delegation 夹在 parts 里。
+          ...(triggerParts(batch).some(
+            (part) => part.reason === 'delegation' || part.reason === 'relay',
+          )
             ? {}
             : { delegation: this.#delegationHost }),
           // 对话式新建（UI 改版）：访谈中的 Bot 额外拿到 save_profile /
