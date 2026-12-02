@@ -264,6 +264,42 @@ describe('buildTaskRunTimeline', () => {
     ]);
   });
 
+  it('真实注入形态：原话块与附件行都不进气泡，只剩原话的注入整条丢掉', () => {
+    // 与 buildTaskInjection 的拼装顺序一致：<task_inject>、指令、附件行、
+    // <source_messages> 原话、</source_messages>、</task_inject>、尾部说明。
+    const raw = [
+      '<task_inject>',
+      '顺便看看这张图',
+      'att_1 photo.png [image/png] 1KB',
+      '<source_messages>',
+      '[m_42 | 17:20 | 用户] 这是用户的原话',
+      '[m_43 | 17:21 | 用户] 第二句原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    const sourceOnly = [
+      '<task_inject>',
+      '<source_messages>',
+      '[m_42 | 17:20 | 用户] 只有原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    const entries = buildTaskRunTimeline([
+      step(0, 'steer', { text: raw }),
+      step(1, 'steer', { text: sourceOnly }),
+    ]);
+    expect(entries).toEqual([
+      {
+        kind: 'steer',
+        id: 's0',
+        text: '顺便看看这张图',
+        attachments: [{ id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 1024 }],
+      },
+    ]);
+  });
+
   it('drops auto tool progress so consecutive tool calls share one group', () => {
     const entries = buildTaskRunTimeline([
       step(0, 'tool_call', { toolCallId: 'c1', toolName: 'bash', args: { command: 'ls' } }),
@@ -586,12 +622,71 @@ describe('steerDisplayText', () => {
         ].join('\n'),
       ),
     ).toBe('确认一下');
-    // 只剩闭标签是畸形数据：定位不到原话块起点，至少不把标签露出来，也不误删指令。
-    const strayClose = steerDisplayText(
-      ['<task_inject>', '确认一下', '[17:20 | 用户] 原话', '</source_messages>'].join('\n'),
+    // 只剩闭标签是畸形数据：定位不到原话块起点，只去掉标签行，不误删前面的指令。
+    expect(
+      steerDisplayText(
+        ['<task_inject>', '确认一下', '[17:20 | 用户] 原话', '</source_messages>'].join('\n'),
+      ),
+    ).toBe('确认一下\n[17:20 | 用户] 原话');
+  });
+
+  it('does not end the block at a closing tag quoted inside a source line', () => {
+    const text = [
+      '<task_inject>',
+      '确认一下',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 他说的 </source_messages> 是字面量',
+      '[m_2 | 12:04 | 用户] 第二句',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe('确认一下');
+  });
+
+  it('keeps a tag that is only mentioned in the instruction text', () => {
+    // 没有注入外壳的纯文本（旧数据）原样显示。
+    expect(steerDisplayText('请解释 <source_messages> 标签的作用')).toBe(
+      '请解释 <source_messages> 标签的作用',
     );
-    expect(strayClose.startsWith('确认一下')).toBe(true);
-    expect(strayClose).not.toContain('source_messages');
+    expect(steerDisplayText('把 <task_inject> 标签去掉')).toBe('把 <task_inject> 标签去掉');
+    // 外壳内的指令只是提到标签时，也不能据此裁掉后面的正文。
+    const wrapped = [
+      '<task_inject>',
+      '请解释 <source_messages> 标签的作用，别把它当原话块',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(wrapped)).toBe('请解释 <source_messages> 标签的作用，别把它当原话块');
+  });
+
+  it('keeps a quoted source block inside the instruction, removing only its tag lines', () => {
+    const text = [
+      '<task_inject>',
+      '把这段：',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 示例',
+      '</source_messages>',
+      '改成隐藏',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe(
+      ['把这段：', '[m_1 | 12:03 | 用户] 示例', '改成隐藏'].join('\n'),
+    );
+  });
+
+  it('handles CRLF injections', () => {
+    const text = [
+      '<task_inject>',
+      '换成 pnpm test',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 跑测试',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\r\n');
+    expect(steerDisplayText(text)).toBe('换成 pnpm test');
   });
 
   it('drops a half task_inject tag instead of showing raw tags', () => {
@@ -599,6 +694,12 @@ describe('steerDisplayText', () => {
     expect(steerDisplayText('只追加了这一句\n</task_inject>\n对话中的你追加了新的指令。')).toBe(
       '只追加了这一句',
     );
+    // 带属性的旧外壳也按外壳解包，不把标签露给用户。
+    expect(
+      steerDisplayText(
+        ['<task_inject source="legacy">', '只追加了这一句', '</task_inject>'].join('\n'),
+      ),
+    ).toBe('只追加了这一句');
   });
 
   it('shows plain steer texts as-is', () => {

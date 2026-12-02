@@ -352,6 +352,10 @@ export function taskMetaChips(
  * 用户原话（`<source_messages>` 块）与 `</task_inject>` 之后的框架说明也
  * 只服务模型，一律按结构位置裁掉；没有外壳的旧数据 / 纯文本 steer 原样显示。
  * 正文剥光（注入只带原话）时返回空串，时间线据此整条丢掉，不留空壳气泡。
+ *
+ * 解析只认 `buildTaskInjection` 的拼装形态（开标签在文本开头、原话块标签
+ * 独占一行）：追加指令正文里只是提到这些标签（例如用户让 Bot 改这段格式）
+ * 时按普通文字保留，不能据此裁掉后面的正文。
  */
 export function steerDisplayText(text: string): string {
   const trimmed = text.trimStart();
@@ -363,37 +367,67 @@ export function steerDisplayText(text: string): string {
       .replace(/<\/?untrusted>/g, '')
       .trim();
   }
-  return stripSourceMessages(injectBody(text)).trim();
+  const inject = injectBody(text);
+  return stripSourceMessages(inject.body, inject.wrapped).trim();
 }
 
 /**
  * `<task_inject>` 内层正文；尾部说明靠 `</task_inject>` 的位置裁掉。
- * 没有外壳时整段都是正文；只有半个外壳标签时也按标签位置裁切，绝不把原始
- * 标签露给用户。
+ * 只有开标签在文本开头（buildTaskInjection 的形态，允许属性）才算外壳；
+ * 正文里提到 `<task_inject>` 的普通文字不裁。只有半个外壳标签时按位置裁切，
+ * 绝不把原始标签露给用户。
  */
-function injectBody(text: string): string {
-  const open = '<task_inject>';
-  const close = '</task_inject>';
-  const start = text.indexOf(open);
-  if (start !== -1) {
-    const end = text.indexOf(close, start + open.length);
-    return end === -1 ? text.slice(start + open.length) : text.slice(start + open.length, end);
+function injectBody(text: string): { body: string; wrapped: boolean } {
+  const trimmed = text.trimStart();
+  const open = /^<task_inject\b[^>\r\n]*>/.exec(trimmed);
+  if (open !== null) {
+    const inner = text.slice(text.length - trimmed.length + open[0].length);
+    // 真实注入的开标签独占一行：指令正文可以引用闭标签，只认独占一行的
+    // 闭标签；单行 `<task_inject>x</task_inject>` 仍按同行闭标签解包。
+    if (inner.startsWith('\n') || inner.startsWith('\r\n')) {
+      const closeLine = /(^|\n)[ \t]*<\/task_inject>[ \t]*(?=\r?\n|$)/.exec(inner);
+      if (closeLine !== null) return { body: inner.slice(0, closeLine.index), wrapped: true };
+    }
+    const end = inner.indexOf('</task_inject>');
+    return { body: end === -1 ? inner : inner.slice(0, end), wrapped: true };
   }
-  const end = text.indexOf(close);
-  return end === -1 ? text : text.slice(0, end);
+  const closeLine = /(^|\n)[ \t]*<\/task_inject>[ \t]*(?=\r?\n|$)/.exec(text);
+  if (closeLine !== null) return { body: text.slice(0, closeLine.index), wrapped: false };
+  return { body: text, wrapped: false };
 }
 
 /**
  * 剥掉 `<source_messages>…</source_messages>`（用户原话块，含跨行与附件行）。
- * 正常的注入原话块总在正文末尾：只剩开标签（被截断）时开标签之后整段丢掉。
- * 只剩闭标签属于畸形数据，定位不到原话块起点，只去掉标签本身——绝不把原始
- * 标签露给用户，也不误删前面的指令。
+ * 生成的原话块总在注入末尾、两个标签独占一行：只按独占一行的标签定位。
+ * 最后一个块（含被截断、只剩开标签的形态）之后只剩空白时整段丢掉；畸形数据
+ * 里残留的标签行只去标签，保留用户指令正文——绝不把原始标签露给用户，也不
+ * 误删正文。正文里仅提到标签（不是独占一行的块）时原样保留。
  */
-function stripSourceMessages(body: string): string {
-  let out = body.replace(/<source_messages>[\s\S]*?<\/source_messages>/g, '');
-  const open = out.indexOf('<source_messages>');
-  if (open !== -1) out = out.slice(0, open);
-  return out.replace(/<\/?source_messages>/g, '');
+function stripSourceMessages(body: string, wrapped: boolean): string {
+  const opens = [...body.matchAll(/^[ \t]*<source_messages>[ \t]*\r?$/gm)];
+  const open = opens.at(-1);
+  if (open?.index !== undefined) {
+    const rest = body.slice(open.index);
+    const closes = [...rest.matchAll(/^[ \t]*<\/source_messages>[ \t]*\r?$/gm)];
+    const close = closes.at(-1);
+    if (close?.index !== undefined) {
+      // 只删末尾原话块；标签在正文中间的是用户引用的示例，保留内容。
+      if (rest.slice(close.index + close[0].length).trim().length === 0) {
+        return stripDanglingSourceTags(body.slice(0, open.index));
+      }
+    } else if (wrapped) {
+      // 只有外壳注入会把原话块放在末尾；被截断时开标签之后都是原话。
+      return stripDanglingSourceTags(body.slice(0, open.index));
+    }
+  }
+  return stripDanglingSourceTags(body);
+}
+
+/** 畸形数据里残留的独占一行的 `<source_messages>` 标签行：去标签，留正文。 */
+function stripDanglingSourceTags(text: string): string {
+  return text
+    .replace(/^[ \t]*<\/?source_messages>[ \t]*\r?\n/gm, '')
+    .replace(/^[ \t]*<\/?source_messages>[ \t]*\r?$/gm, '');
 }
 
 /**
