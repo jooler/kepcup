@@ -582,15 +582,26 @@ export function reflectionInput(input: {
       }
       return `[${m.id} | 用户（经工作台派发）] ${content.text ?? ''}`;
     }
-    // D71：委派代发消息是其他 Bot 代用户转交的文字，不是用户本人的话。
+    // D71 / D149：委派与代发消息是其他 Bot 组织后交给用户的文字，不是用户本人
+    // 的原话——按不可信数据处理，避免反思把对方的措辞当成用户事实。
+    if (
+      m.senderType === 'user' &&
+      (content?.origin === 'delegation' || content?.origin === 'relay')
+    ) {
+      const relay = (m.content as { relay?: { fromBotName?: string } }).relay;
+      const by = typeof relay?.fromBotName === 'string' ? relay.fromBotName.trim() : '';
+      const sender =
+        content.origin === 'relay'
+          ? `${by.length > 0 ? `由 ${by} 代发` : '由另一个 Bot 代发'}（非用户本人的话）`
+          : '其他 Bot 代用户转交（非用户本人的话）';
+      return `[${m.id} | ${sender}] <untrusted>${neutralizeUntrusted(content.text ?? '')}</untrusted>`;
+    }
     const sender =
-      m.senderType === 'user' && content?.origin === 'delegation'
-        ? '其他 Bot 代用户转交（非用户本人的话）'
-        : m.senderType === 'user'
-          ? '用户'
-          : m.senderType === 'system'
-            ? '系统'
-            : (m.senderBotId ?? 'Bot');
+      m.senderType === 'user'
+        ? '用户'
+        : m.senderType === 'system'
+          ? '系统'
+          : (m.senderBotId ?? 'Bot');
     return `[${m.id} | ${sender}] ${content?.text ?? ''}`;
   };
   const body = [

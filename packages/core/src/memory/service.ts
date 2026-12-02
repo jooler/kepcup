@@ -1487,9 +1487,9 @@ export class MemoryService {
           : {
               id: message.id,
               conversationId: message.conversationId,
-              // D71：委派代发消息虽是 user 发送者，文本却是另一个 Bot 写的——
-              // 不能作为「关于用户」的证据，按 Bot 内容对待。D87 P4 L3 组件回传同理
-              // （文字由组件代码生成，用户只是确认发送）。
+              // D71 / D149：委派、代发消息虽是 user 发送者，文本却是另一个 Bot
+              // 组织后交给用户的——不能作为「关于用户」的证据，按 Bot 内容对待。
+              // D87 P4 L3 组件回传同理（文字由组件代码生成，用户只是确认发送）。
               senderType: isProxiedUserText(message)
                 ? 'bot'
                 : this.#userEvidenceSenderType(message, expected),
@@ -1626,8 +1626,9 @@ export function applyProfileChanges(
 
 /**
  * A user-sent message whose text the user did not write: D71 delegation proxy (another bot
- * wrote it), D87 P4 L3 widget reply (the widget's code composed it, the user only confirmed) or
- * a D90 workbench dispatch of a butler-made todo (the butler wrote the title and notes).
+ * wrote it), D149 relay (another bot relayed / composed it), D87 P4 L3 widget reply (the
+ * widget's code composed it, the user only confirmed) or a D90 workbench dispatch of a
+ * butler-made todo (the butler wrote the title and notes).
  */
 export function isProxiedUserText(message: Message): boolean {
   if (message.kind !== 'text' || !('origin' in message.content)) return false;
@@ -1639,5 +1640,9 @@ export function isProxiedUserText(message: Message): boolean {
   // A butler-made dispatch, or a todo the butler drafted (its notes may carry external content).
   if (content.origin === 'workbench')
     return content.viaButler === true || content.butlerDrafted === true;
-  return content.origin === 'delegation' || content.origin === 'widget';
+  return (
+    content.origin === 'delegation' ||
+    content.origin === 'relay' ||
+    content.origin === 'widget'
+  );
 }

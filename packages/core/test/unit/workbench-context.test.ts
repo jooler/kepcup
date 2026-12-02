@@ -59,6 +59,11 @@ const butlerDrafted = makeMessage({
   butlerDrafted: true,
 });
 const typed = makeMessage({ text: '你好' });
+const relayed = makeMessage({
+  text: '帮我整理一下报销单据',
+  origin: 'relay',
+  relay: { fromBotId: 'bot_a', fromBotName: '阿甲', fromRunId: 'run_a1' },
+});
 
 describe('triggerFromUser：工作台派发不算用户本人（与委派代发相同）', () => {
   it('单独的派发消息、混进用户消息的批次都为假；用户亲手发的仍为真', () => {
@@ -66,6 +71,8 @@ describe('triggerFromUser：工作台派发不算用户本人（与委派代发�
     expect(triggerFromUser({ messages: [dispatch] })).toBe(false);
     expect(triggerFromUser({ messages: [butlerDispatch] })).toBe(false);
     expect(triggerFromUser({ messages: [typed, dispatch] })).toBe(false);
+    expect(triggerFromUser({ messages: [relayed] })).toBe(false);
+    expect(triggerFromUser({ messages: [typed, relayed] })).toBe(false);
   });
 });
 
@@ -112,13 +119,14 @@ describe('上下文渲染：派发消息标明来源', () => {
 });
 
 describe('记忆证据：管家代写的派发不算用户证据（widget / delegation 原有行为不变）', () => {
-  it('isProxiedUserText：仅 viaButler 的 workbench、delegation、widget 为真；用户亲自写的 workbench 事项为假', () => {
+  it('isProxiedUserText：viaButler 的 workbench、delegation、relay、widget 为真；用户亲自写的为假', () => {
     expect(isProxiedUserText(butlerDispatch)).toBe(true);
     expect(isProxiedUserText(dispatch)).toBe(false);
     // 管家起草过的事项（用户亲手派发）：说明可能含外部内容，同样不算用户原话。
     expect(isProxiedUserText(butlerDrafted)).toBe(true);
     expect(isProxiedUserText(typed)).toBe(false);
     expect(isProxiedUserText(makeMessage({ text: 'x', origin: 'delegation', delegatedBy: 'bot_a' }))).toBe(true);
+    expect(isProxiedUserText(relayed)).toBe(true);
     expect(isProxiedUserText(makeMessage({ text: 'x', origin: 'widget', widgetId: 'w' }))).toBe(true);
   });
 
@@ -139,6 +147,7 @@ describe('记忆证据：管家代写的派发不算用户证据（widget / dele
     expect(
       hasUserEvidence(['x'], ctx(makeMessage({ text: 'x', origin: 'delegation', delegatedBy: 'b' }))),
     ).toBe(false);
+    expect(hasUserEvidence(['x'], ctx(relayed))).toBe(false);
   });
 });
 
