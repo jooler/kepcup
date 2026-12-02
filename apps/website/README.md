@@ -14,7 +14,7 @@ Constraints that have to stay true in the copy:
 
 - OpenMind supplements open source. Open source is the foundation. Never frame OpenMind as replacing open source. OpenMind is not an in-app Bot feature.
 - Product contrast uses Grok Bot, Muse / Dot, and Rakazo / OpenDots only. Do not include OpenCode.
-- Slogan — EN: *Create digital employees with KepCup. Become an efficiency monster.* ZH: *用 KepCup 创建数字员工，变身效率狂魔*
+- Slogan — EN: *Feeling like your brain isn't enough? KepCup digital employees can help.* ZH: *感觉脑子不够用？“卡卡”数字员工能帮你？*
 
 `pnpm --filter @kepcup/website build` runs `scripts/check-messaging.mjs` first and fails if those lines disappear.
 

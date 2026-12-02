@@ -30,7 +30,7 @@ function requireIn(label, text, needles) {
 }
 
 requireIn('en', en, [
-  'Create digital employees with KepCup. Become an efficiency monster.',
+  "Feeling like your brain isn't enough? KepCup digital employees can help.",
   'OpenMind supplements open source; it does not replace it',
   'independent implementation',
   'not an official derivative',
@@ -42,7 +42,7 @@ requireIn('en', en, [
 ]);
 
 requireIn('zh', zh, [
-  '用 KepCup 创建数字员工，变身效率狂魔',
+  '感觉脑子不够用？“卡卡”数字员工能帮你？',
   'OpenMind 补充开源，而不是取代开源',
   '独立实现',
   '不是官方衍生',
