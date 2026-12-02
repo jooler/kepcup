@@ -662,6 +662,101 @@ describe('mcp http template (P4-M2)', () => {
     ).toBe(false);
   });
 
+  it('header template: required / title / description 解析；required 缺省 true；未知键仍被拒', () => {
+    const manifest = parse({
+      ...base,
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [
+          {
+            kind: 'http',
+            id: 'docs',
+            url: 'https://docs.example.com/openapi/mcp',
+            auth: 'headers',
+            headers: [
+              { name: 'Authorization', key: 'token', scheme: 'bearer' },
+              {
+                name: 'x-mcp-packages',
+                key: 'packages',
+                required: false,
+                title: '系统管理能力（可选）',
+                description: '留空则只能读写业务数据。',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const entry = manifest.contributions.mcp[0];
+    if (entry.kind !== 'http') throw new Error('expected http');
+    expect(entry.headers?.[0]?.required).toBe(true);
+    expect(entry.headers?.[1]).toMatchObject({
+      required: false,
+      title: '系统管理能力（可选）',
+      description: '留空则只能读写业务数据。',
+    });
+
+    // strictObject：未知 header 键仍然被拒（新增字段不是开放字典）。
+    expect(
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'http',
+              id: 'docs',
+              url: 'https://docs.example.com/openapi/mcp',
+              auth: 'headers',
+              headers: [{ name: 'Authorization', unknown: true }],
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('header 名称大小写不敏感去重：同名不同 key 也被拒', () => {
+    const withHeaders = (headers: Array<Record<string, unknown>>) =>
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'http',
+              id: 'docs',
+              url: 'https://docs.example.com/openapi/mcp',
+              auth: 'headers',
+              headers,
+            },
+          ],
+        },
+      });
+
+    // 同名（key 不同）与同名不同大小写 = 同一根 wire header：一律拒绝。
+    for (const headers of [
+      [
+        { name: 'X-Api-Key', key: 'primary' },
+        { name: 'X-Api-Key', key: 'secondary' },
+      ],
+      [
+        { name: 'X-Api-Key', key: 'primary' },
+        { name: 'x-api-key', key: 'secondary' },
+      ],
+    ]) {
+      const result = withHeaders(headers);
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      const issue = result.error.issues.find((item) => item.path.includes('headers'));
+      expect(issue?.path).toEqual(['contributions', 'mcp', 0, 'headers', 1, 'name']);
+      expect(issue?.message).toContain('header 名称重复');
+    }
+  });
+
   it('generic template: empty url + urlSensitive parses; header key defaults to lower-cased name', () => {
     const manifest = parse({
       ...base,

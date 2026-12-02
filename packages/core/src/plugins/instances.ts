@@ -69,7 +69,13 @@ export interface SplitFieldValues {
 }
 
 function isEmptyValue(value: PluginFieldValue | undefined): boolean {
-  return value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+  // Whitespace-only strings count as empty: the materializer trims header values, so a
+  // stored `'   '` would otherwise show "已设置" in the form while nothing is sent.
+  return (
+    value === undefined ||
+    (typeof value === 'string' && value.trim() === '') ||
+    (Array.isArray(value) && value.length === 0)
+  );
 }
 
 function checkScalar(field: PluginField, value: unknown): void {

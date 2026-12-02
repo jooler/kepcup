@@ -124,6 +124,71 @@ describe('validatePlugin: a complete legal plugin', () => {
     expect(ids(bad)).not.toContain('plugin.mcp-header-scheme');
   });
 
+  it('reports optional headers only for instance-template http contributions', async () => {
+    const dir = await legalDir();
+    const manifestPath = path.join(dir, 'plugin.json');
+    const readManifest = async () =>
+      JSON.parse(await readFile(manifestPath, 'utf8')) as {
+        instances: string[];
+        contributions: { mcp: Array<Record<string, unknown>> };
+      };
+    const optionalHeaderChecks = (report: {
+      checks: Array<{ id: string; message: string; details?: unknown }>;
+    }) => report.checks.filter((check) => check.id === 'plugin.mcp-header-optional');
+    const httpOf = (manifest: Awaited<ReturnType<typeof readManifest>>) =>
+      manifest.contributions.mcp.find((entry) => entry.kind === 'http')!;
+
+    // Generic template (`instances: ['mcp']` + `url: ''`): the optional header is a real
+    // per-instance form switch, so the check fires once for it. Template mode allows one
+    // mcp contribution only — drop the fixture's bundled mcpb entry.
+    const template = await readManifest();
+    template.instances = ['mcp', 'mail'];
+    const templateHttp = httpOf(template);
+    templateHttp.url = '';
+    templateHttp.auth = 'headers';
+    templateHttp.headers = [
+      { name: 'Authorization', key: 'token' },
+      { name: 'x-mcp-packages', key: 'packages', required: false },
+    ];
+    template.contributions.mcp = [templateHttp];
+    await writeFile(manifestPath, JSON.stringify(template, null, 2));
+    const templateReport = await validatePlugin(dir);
+    expect(ids(templateReport, 'error')).toEqual([]);
+    const optional = optionalHeaderChecks(templateReport);
+    expect(optional).toHaveLength(1);
+    expect(optional[0]?.details).toMatchObject({ header: 'x-mcp-packages' });
+    expect(optional[0]?.message).toContain('previously stored value is kept');
+
+    // Fixed http contribution (no `instances: ['mcp']`): the host ignores `headers`, so
+    // the same optional declaration must not produce the info check.
+    const fixed = await readManifest();
+    fixed.instances = ['mail'];
+    const fixedHttp = httpOf(fixed);
+    fixedHttp.url = 'https://mcp.example.com/mcp';
+    fixedHttp.auth = 'headers';
+    fixedHttp.headers = [
+      { name: 'Authorization', key: 'token' },
+      { name: 'x-mcp-packages', key: 'packages', required: false },
+    ];
+    await writeFile(manifestPath, JSON.stringify(fixed, null, 2));
+    expect(optionalHeaderChecks(await validatePlugin(dir))).toEqual([]);
+
+    // mcpb contributions carry no headers template at all — never reported. A template
+    // mcpb entry needs a non-empty instanceFields declaration.
+    const mcpbOnly = await readManifest();
+    mcpbOnly.instances = ['mcp', 'mail'];
+    mcpbOnly.contributions.mcp = [
+      {
+        kind: 'mcpb',
+        id: 'echo',
+        file: 'mcp/echo.mcpb',
+        instanceFields: [{ key: 'token', type: 'string', title: 'Token', required: false }],
+      },
+    ];
+    await writeFile(manifestPath, JSON.stringify(mcpbOnly, null, 2));
+    expect(optionalHeaderChecks(await validatePlugin(dir))).toEqual([]);
+  });
+
   it('requires the activation instructions (usage) for new plugins', async () => {
     const dir = await tmp();
     await buildPluginDir({

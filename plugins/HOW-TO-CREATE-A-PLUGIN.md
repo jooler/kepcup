@@ -429,8 +429,11 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
   | `url` **非空** | 厂商模版（锁定端点） | `label`（选填）/ 各 header 值字段（sensitive，值只进 secrets）+ 插件 `instanceFields` |
   | `url` **留空 `""`** | 通用模版（自填端点） | 上述 + `url` 必填实例字段（`urlSensitive: true` 时 URL 本身按敏感处理） |
 
-  - `auth: 'headers'` 必须至少声明一个 `headers: [{ name, key?, scheme? }]`（≤8 个；`key`
+  - `auth: 'headers'` 必须至少声明一个
+    `headers: [{ name, key?, scheme?, required?, title?, description? }]`（≤8 个；`key`
     是提供该 header 值的实例字段键，缺省 = header 名小写）；`auth: 'none'` 不得声明 headers。
+    header **名称大小写不敏感唯一**：`Authorization` 与 `authorization` 同时声明会被 schema
+    拒绝（同一根 wire header 只允许一个来源；旧清单若有这种写法，升级后需先合并）。
   - **凭据方案 `scheme`（2026-11-12）**：header 模板可声明 `scheme`，约定「这个 header 用
     哪种凭据方案」，归一化由宿主统一做，插件不用写代码：
     - 可选值：`'bearer'`（当前唯一）。语义 = 该 header 的值是**裸凭据**，发送时统一成
@@ -462,6 +465,16 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
     `packages/shared/src/domain/mcp-header.ts` 的 `MCP_HEADER_SCHEMES` 与
     `normalizeMcpHeaderValueForStorage` / `normalizeMcpHeaderValueForWire` 两个分支、
     `packages/core/src/mcp/header-scheme.ts`（发送侧接线的类型引用）与本文档。
+  - **可选 header 与文案覆盖（2026-12）**：
+    - `required`（默认 `true`）：`false` = 实例表单非必填；首次保存 / 没有已存值时，用户
+      留空则宿主**不写 secret、请求也不发送**该 header。能力开关类 header（例如「填了才
+      启用某组工具」）用 `required: false`，凭据类 header 保持必填，避免把认证弄成可选项；
+    - `title` / `description`：覆盖宿主按 header 名 / 凭据方案生成的表单标题与说明，
+      用于把技术 header 展示成用户能懂的能力名。它们是**用户可见文案**，同样遵守 §8
+      禁词（不得出现 `MCP`、`OAuth` 等协议术语）；
+    - **更新限制**：可选 header 一旦保存过值，编辑实例时留空表示「保留已存值」（缺省 =
+      保留存值是实例更新的通用语义）；要移除该值只能删除实例后重新添加。插件 README
+      需要写明这一点。
   - **内置实例字段键**（`instanceFields` 不得重名）：`label` / `url` / 各 header 的
     `key`。
   - 实例 server id = `plg_` + sha256(`{pluginId}#{instanceId}`) 前 12 位；实例删除 =
@@ -942,7 +955,9 @@ homepage / engines）、`plugin.readme`（缺包根 README.md）、`plugin.icon`
 `plugin.permissions`（同意卡将展示的权限推导：主机 / OAuth 范围 / MCPB / 邮件 / IM）、
 `plugin.icon`（图标已采纳）、`plugin.mcpb-package`（结构合法提示）、`plugin.mcp-http`
 （公网 https 确认）、`plugin.im-transport`（transport / 建号方式确认）、
-`plugin.mcp-header-scheme`（header 凭据方案声明提示，§4.3）。
+`plugin.mcp-header-scheme`（header 凭据方案声明提示，§4.3）、
+`plugin.mcp-header-optional`（实例模版可选 header 行为提示：首次保存留空不发、编辑留空
+保留已存值，§4.3）。
 
 `--json` 校验报告（`mode: "plugin"`、`schemaVersion: 1`）适合 CI；同一实现也是安装管线的
 校验层。宿主侧开发的检查项锚点见

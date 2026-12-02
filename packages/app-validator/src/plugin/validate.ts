@@ -1129,6 +1129,22 @@ export async function validatePlugin(
             ),
           );
         }
+        // 可选 header 只在实例模版（`instances: ['mcp']`）下有意义：固定 http 贡献
+        // 忽略 `headers`，在那种清单上提示会误导。首次保存留空 = 不写 secret、请求
+        // 不发送；编辑时留空沿用已存值——两段行为都要写进插件文档。
+        if (template) {
+          for (const header of contribution.headers ?? []) {
+            if (header.required !== false) continue;
+            checks.push(
+              makeCheck(
+                'plugin.mcp-header-optional',
+                'info',
+                `header ${header.name} is optional: on first save a blank value writes no secret and omits the header from the request; a previously stored value is kept when the field is left blank on edit. Document both behaviours.`,
+                { subject: contribution.id, details: { header: header.name } },
+              ),
+            );
+          }
+        }
       }
     }
     for (const template of contributions.mail) {
