@@ -6,6 +6,14 @@
 
 An intelligent assistant whose thinking and action logic match how real people work.
 
+## Core design architecture
+
+A Bot is a person—built along three dimensions: persona, cognition, and capability.
+
+- Persona, role, and boundaries define the Bot as a character
+- Memory, skills, wiki, timers, and triggers are the Bot's cognitive assets; the Bot accumulates and manages cognition by collaborating with people
+- Plugins extend what the Bot can do
+
 ## Core ideas
 
 - Conversation is a communication record. The assistant's execution trail is its own working data and need not live in the user chat by default—same as collaborating with a person: you assign the work, they deliver the outcome; you can ask about the process, but they do not need to dump every step on you, and you do not need to read it all.
@@ -13,7 +21,7 @@ An intelligent assistant whose thinking and action logic match how real people w
 
 ![KepCup](apps/website/public/images/Meet_KepCup.png)
 
-**Build a team. Only for you.**
+**Create digital employees with KepCup. Become an efficiency monster.**
 
 [kepcup.app](https://kepcup.app) · [Docs](docs/README.md) · [v0.1.0 release notes](docs/releases/v0.1.0.md) · [GPL-3.0](LICENSE)
 

@@ -183,7 +183,7 @@ CREATE TABLE conversations (
 
 - `trigger_reason` 新增 `continuation`（P 续接）、`routed`（被路由的**首个**目标，必答）、`routed_also`（同一次路由的其余目标，可 `skip_reply`）、`lead_fallback`（网关 `self` 与路由产生的整轮无回复兜底共用，负责人完整对话轮，必答）；另有 `routing_gate`，**只**写在网关那次轻量调用的 run 行上，不是投递原因。四个投递原因的触发段都带宿主说明（原文见 todo WP3 步骤 8）：`routed` →「负责人判断这条消息与你有关，请直接回应用户，不要提及被转交」；`lead_fallback` →「没有成员认领，这条消息由你处理」。`chain` 改名 `bot_mention`、`broadcast` 删除。
 - 必答 = 该轮工具面**摘掉** `skip_reply`（原因属于 `MUST_REPLY_REASONS = ['routed', 'lead_fallback']`；合并批只要有一个必答部分就必答），而不是只靠提示词。被路由的成员**不能再转手**（静默路由只有网关能做，它没有这个工具）。
-- 轮次结算时若整轮没有可见回复且网关结论非 `none` → 宿主触发 `lead_fallback`（每轮至多一次）。负责人兜底轮自己失败 → 走现有失败态与重试。
+- 轮次结算时若整轮没有可见回复且网关结论非 `none` → 宿主触发 `lead_fallback`（每轮至多一次）。「可见回复」= 落库的 Bot 消息，**或该轮派出了后台任务 / 委派**（D148：对话轮的工具旁文字只是不落库的临时状态，成员「只派任务、最终回复为空」时对话里可见的是任务卡 / 委托药丸，不能再让负责人把同一条消息重答一遍）。负责人兜底轮自己失败 → 走现有失败态与重试。
 
 **界面反馈。**
 
@@ -191,7 +191,7 @@ CREATE TABLE conversations (
 - 不出现任何「负责人转交」的消息或卡片。路由留痕在**执行记录**里：触发原因 `routed` / `routed_also`、段末的宿主说明（`projectWakeHint`）与网关的 `reason`——对用户不可见，可审计、可据此调参（负责人身份可从 run 的网关调用记录与成员名片推得，不单独落 `routed_by` 属性）。
 - `group_no_claim` 卡与「点选成员重新分发」（`groups.redistribute`）一并删除。
 
-**可见交办仍在。** 负责人在自己的完整对话轮里仍可 `send_message(mention_bot_ids)` 做可见 `@` 交办（写清交付物，计入协作回合与熔断）。两者分工：
+**可见交办仍在。** 负责人在自己的完整对话轮里仍可 `send_message(mention_bot_ids)` 做可见 `@` 交办（写清交付物，计入协作回合与熔断）；正文里写 `@成员名` 等价（core 解析正文补齐，只有 `mention_bot_ids` 的任务面没有这条）。两者分工：
 
 | | 静默路由 | 可见 `@` 交办 |
 |---|---|---|

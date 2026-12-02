@@ -5,7 +5,7 @@ export const zh = {
   locale: 'zh',
   htmlLang: 'zh-CN',
   ogLocale: 'zh_CN',
-  metaTitle: 'KepCup — 创建一个团队，只为你服务！',
+  metaTitle: 'KepCup — 用 KepCup 创建数字员工，变身效率狂魔',
   metaDescription:
     'KepCup 是本地运行的开源多 Bot 团队应用：Bot 的行为逻辑参考真人，数据完全留在本机，大模型供应商完全自定义。开源，再加上开放的思考——OpenMind。',
   nav: {
@@ -18,7 +18,8 @@ export const zh = {
   },
   hero: {
     eyebrow: '开源 · OpenMind · 完全本地运行',
-    title: '创建一个团队，只为你服务！',
+    title: '用 KepCup 创建数字员工，变身效率狂魔',
+    titleLines: ['用 KepCup 创建数字员工，', '变身效率狂魔'],
     lede: 'KepCup 是一款开源桌面应用：在你的电脑上创建 Bot 团队，它们像真人同事一样沟通、干活、汇报——数据不离开你的机器，模型由你指定。',
     primary: '下载 KepCup',
     secondary: '在 GitHub 查看',

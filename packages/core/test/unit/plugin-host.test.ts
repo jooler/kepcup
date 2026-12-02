@@ -1353,6 +1353,28 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
     rig.host.disposeAll();
   });
 
+  it('Host API 白名单：域名解析到 fake-ip 约定段（198.18.0.0/15）→ 放行', async () => {
+    // Clash / mihomo / sing-box 等代理接管系统 DNS 后所有域名都解析到 RFC 2544 基准
+    // 测试段；解析结果落在这里不构成 SSRF（该段不承载环回/内网/元数据服务），放行。
+    let fetched = '';
+    const { rig, instanceId } = await withProbe({
+      lookup: async () => [{ address: '198.18.0.140' }],
+      fetchImpl: (async (url: string) => {
+        fetched = String(url);
+        return new Response('hello', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const result = (await callProbe(rig, instanceId, 'net', {
+      params: { url: 'https://example.invalid/behind-proxy' },
+    })) as { images: unknown[] };
+    expect(result.images).toHaveLength(1);
+    expect(fetched).toBe('https://example.invalid/behind-proxy');
+    rig.host.disposeAll();
+  });
+
   it('Host API storage：set/get/list/delete 往返；卸载清空 plugin_storage / secrets / 进程（61 验收）', async () => {
     const rig = makeRig();
     await rig.installSource(probeSourceWithInstanceFields());

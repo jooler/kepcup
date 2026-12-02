@@ -23,6 +23,12 @@ export interface TaskCardModel {
   queueReason: string | null;
   /** Latest progress line while the task runs. */
   progress: string | null;
+  /**
+   * D148 对齐：只有任务**真的在跑**（running）时进度行才流光——与对话轮状态行
+   * 同一套「文字仍在变化」的暗示。取消 / 失败 / 中断保留的最后一行是静止说明，
+   * 不加流光。
+   */
+  progressShimmer: boolean;
   /** Why it was cancelled ('' = no reason recorded); null unless cancelled. */
   cancelReason: string | null;
   /** Failure / interruption error; null otherwise (and when `revoked` says it). */
@@ -60,7 +66,10 @@ export function isActiveTask(task: Pick<TaskView, 'state'>): boolean {
   return task.state === 'submitted' || task.state === 'running';
 }
 
-export function taskCardModel(task: TaskView): TaskCardModel {
+export function taskCardModel(
+  task: TaskView,
+  live: { progress?: string } = {},
+): TaskCardModel {
   const active = isActiveTask(task);
   const endedEarly =
     task.state === 'cancelled' || task.state === 'failed' || task.state === 'interrupted';
@@ -78,14 +87,22 @@ export function taskCardModel(task: TaskView): TaskCardModel {
     (task.state === 'failed' || task.state === 'interrupted') &&
     task.setup === null &&
     task.continuedByTaskId === null;
+  // 卡片进度以 D148 状态句（lastProgress）为准。运行中若还没有状态句，再
+  // 回退到直播的工具自报（run.progress，如「正在执行命令 …」）——单任务已
+  // 不再渲染底部状态行，不能把这条丢掉。终态只保留 lastProgress。
+  const liveProgress = (live.progress ?? '').trim();
+  const persisted =
+    (task.state === 'running' || endedEarly) && task.lastProgress !== null
+      ? task.lastProgress
+      : null;
+  const progress =
+    persisted ??
+    (task.state === 'running' && liveProgress.length > 0 ? liveProgress : null);
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,
-    // Running: live status. Incomplete stop: keep last line. Completed: cleared in core.
-    progress:
-      (task.state === 'running' || endedEarly) && task.lastProgress !== null
-        ? task.lastProgress
-        : null,
+    progress,
+    progressShimmer: task.state === 'running' && progress !== null,
     cancelReason,
     errorLine,
     revoked,
@@ -145,6 +162,25 @@ export function taskStatusSummary(activities: TaskActivity[]): {
 } {
   const sorted = [...activities].sort((a, b) => b.at - a.at);
   return { count: activities.length, latest: sorted[0] ?? null };
+}
+
+/**
+ * 底部执行状态行（TaskStatusLine）是否渲染（2026-12 用户要求去重）：任务卡
+ * 已内置同一口径的流光进度行（D148：最近一条有文字且带工具调用的 assistant
+ * 消息），单任务时下面再写一遍它的活动就是重复显示。只剩两种情况需要它——
+ *
+ * - 多任务：卡片各写各的进度，没有「几条 + 最近活动」的汇总与展开列表；
+ * - 租约等待：持有者原因与「停止该任务的写入」（D140-1）只有这一个入口。
+ *
+ * 单任务且不等待租约 → 不渲染，状态全由任务卡承载。
+ */
+export function taskStatusLineVisible(input: {
+  /** In-flight tasks of this conversation. */
+  count: number;
+  /** The single task waits for a shared workdir lease. */
+  hasLease: boolean;
+}): boolean {
+  return input.count > 1 || input.hasLease;
 }
 
 /**

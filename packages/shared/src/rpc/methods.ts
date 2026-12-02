@@ -246,7 +246,9 @@ import {
   webSearchProviderSchema,
   webSearchConfigSchema,
   skillEntrySchema,
+  localSkillsListSchema,
   skillHistoryEntrySchema,
+  projectPluginConnectionKindSchema,
   pluginMarketplacePublicKeySchema,
   pluginMarketplaceUrlSchema,
   unattendedStateSchema,
@@ -317,6 +319,7 @@ import {
   WATCH_SELECTOR_MAX_CHARS,
 } from '../constants.js';
 import { watchEntrySchema } from '../domain/watches.js';
+import { triggerEntrySchema } from '../domain/triggers.js';
 import {
   STICKIE_TEXT_MAX_CHARS,
   stickiePositionSchema,
@@ -611,13 +614,14 @@ export const platformTeamCachePutConversationsInputSchema =
   });
 export const platformTeamCachePutConversationsOutputSchema = z.object({ ok: z.literal(true) });
 
-export const platformTeamCachePutMessagesInputSchema =
-  platformTeamCachePartitionInputSchema.extend({
+export const platformTeamCachePutMessagesInputSchema = platformTeamCachePartitionInputSchema.extend(
+  {
     conversationId: z.string().min(1),
     /** 按 seq upsert；replace=true = 该会话全量重置（损坏 / seq 越界重拉用）。 */
     messages: z.array(messageCacheSchema),
     replace: z.boolean().optional(),
-  });
+  },
+);
 export const platformTeamCachePutMessagesOutputSchema = z.object({ ok: z.literal(true) });
 
 export const platformTeamCacheGetConversationsInputSchema = platformTeamCachePartitionInputSchema;
@@ -625,12 +629,14 @@ export const platformTeamCacheGetConversationsOutputSchema = z.object({
   conversations: z.array(conversationCacheSchema),
 });
 
-export const platformTeamCacheGetMessagesInputSchema = platformTeamCachePartitionInputSchema.extend({
-  conversationId: z.string().min(1),
-  /** seq < beforeSeq（上滑分页）；缺省 = 最新一页。语义对齐 core messages.list。 */
-  beforeSeq: z.number().int().optional(),
-  limit: z.number().int().min(1).max(200).default(60),
-});
+export const platformTeamCacheGetMessagesInputSchema = platformTeamCachePartitionInputSchema.extend(
+  {
+    conversationId: z.string().min(1),
+    /** seq < beforeSeq（上滑分页）；缺省 = 最新一页。语义对齐 core messages.list。 */
+    beforeSeq: z.number().int().optional(),
+    limit: z.number().int().min(1).max(200).default(60),
+  },
+);
 export const platformTeamCacheGetMessagesOutputSchema = z.object({
   /** 按 seq 升序返回（core messages.list 同款：desc 取页后再反转）。 */
   messages: z.array(messageCacheSchema),
@@ -1044,8 +1050,18 @@ export const appsSetClientCredentialsInputSchema = z.object({
   clientSecret: z.string().max(2048).optional(),
 });
 
-/** 主进程服务的外部打开：只允许 https，或主机为回环地址的 http（main 侧再校验）。 */
-export const shellOpenExternalInputSchema = z.object({ url: z.string().min(1).max(8192) });
+/**
+ * 主进程服务的外部打开：只允许 https，或主机为回环地址的 http（main 侧再校验）。
+ * 长度上限是防滥用护栏，不是防线本身（协议 / 主机 / 凭据校验在 main 侧
+ * `isOpenableExternalUrl`）。重新授权按设计全量回拼已授予 scope（D73「重新授权
+ * 绝不能丢掉以前授予/追加过的 scope」），授权 URL 随授权服务器支持的 scope 列表
+ * 增长——Cloudflare 2026-12 实测 500+ scope 时授权 URL 8540 字符，旧 8192 上限会
+ * 把合法重连拒成「Invalid input for shell.openExternal」。
+ */
+const SHELL_OPEN_EXTERNAL_URL_MAX_CHARS = 65536;
+export const shellOpenExternalInputSchema = z.object({
+  url: z.string().min(1).max(SHELL_OPEN_EXTERNAL_URL_MAX_CHARS),
+});
 export const shellOpenExternalOutputSchema = z.object({ ok: z.boolean() });
 export type ShellOpenExternalInput = z.infer<typeof shellOpenExternalInputSchema>;
 export type ShellOpenExternalOutput = z.infer<typeof shellOpenExternalOutputSchema>;
@@ -1495,6 +1511,18 @@ export const projectsPluginsSetInputSchema = z.object({
   conversationId: z.string().min(1),
   pluginIds: z.array(z.string().min(1).max(200)).max(200),
 });
+
+/**
+ * 项目组插件连接授权（project_plugin_connections 表）：整体替换该插件在该 kind 下的
+ * 授权连接集。refId 须属于该插件的该 kind 连接（mail=邮箱账号 id、connector=连接 id、
+ * im=IM 账号 id、mcp=MCP 实例 id）。
+ */
+export const projectsPluginsSetConnectionsInputSchema = z.object({
+  conversationId: z.string().min(1),
+  pluginId: z.string().min(1).max(200),
+  kind: projectPluginConnectionKindSchema,
+  refIds: z.array(z.string().min(1).max(200)).max(200),
+});
 export const projectMemberSchema = z.object({ bot: botSchema, joinedAt: z.number() });
 export type ProjectMember = z.infer<typeof projectMemberSchema>;
 export const conversationsMembersInputSchema = z.object({ conversationId: z.string().min(1) });
@@ -1642,7 +1670,10 @@ export const reportsSubmitInputSchema = z.object({
   surface: z.string().max(32).optional(),
   snapshot: reportTeamSnapshotSchema.optional(),
   /** Renderer-hidden rows omitted from local reply/context collection; the target remains reportable. */
-  excludedMessageIds: z.array(z.string().min(1).max(128)).max(REPORT_EXCLUDED_MESSAGE_IDS_MAX).optional(),
+  excludedMessageIds: z
+    .array(z.string().min(1).max(128))
+    .max(REPORT_EXCLUDED_MESSAGE_IDS_MAX)
+    .optional(),
 });
 export const reportsSubmitOutputSchema = z.object({
   status: z.enum(['queued', 'duplicate', 'rejected']),
@@ -1969,6 +2000,16 @@ export const tasksListByBotInputSchema = z.object({
   limit: z.number().int().min(1).max(200).default(100),
 });
 export const tasksListByBotOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
+/**
+ * 项目组「任务」页：该项目会话及其成员子会话（看板卡片的 card 会话，D103）里
+ * 拉起的**全部**任务（进行中 + 已结束），created_at 倒序、截断到 `limit`。
+ * 成员归属由视图的 botId 决定（分组在渲染层做）；非项目会话返回空列表。
+ */
+export const tasksListByProjectInputSchema = z.object({
+  projectId: z.string().min(1),
+  limit: z.number().int().min(1).max(200).default(100),
+});
+export const tasksListByProjectOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
 
 // --- grants (P03) -----------------------------------------------------------
 
@@ -2155,6 +2196,22 @@ export const skillsSetNameInputSchema = z.object({
   botId: z.string().min(1),
   name: z.string().min(1),
 });
+// --- 本机技能（~/.agents/skills 等静态扫描；扩展中心「本机技能」页） -----------
+export const localSkillsListInputSchema = z.object({
+  /** 强制重新扫描三个来源根；缺省按缓存窗口读表。 */
+  scan: z.boolean().optional(),
+});
+export const localSkillsListOutputSchema = localSkillsListSchema;
+export const localSkillNameInputSchema = z.object({ name: z.string().min(1).max(200) });
+export const localSkillSetEnabledInputSchema = z.object({
+  name: z.string().min(1).max(200),
+  enabled: z.boolean(),
+});
+export const localSkillSetBotsInputSchema = z.object({
+  name: z.string().min(1).max(200),
+  botIds: z.array(z.string().min(1)).max(200),
+});
+
 export const skillNameInputSchema = z.object({
   botId: z.string().min(1),
   name: z.string().min(1),
@@ -2508,6 +2565,16 @@ export const watchesListOutputSchema = z.object({ watches: z.array(watchEntrySch
 export const watchIdInputSchema = z.object({ id: z.string().min(1) });
 export const watchGetOutputSchema = z.object({ watch: watchEntrySchema.nullable() });
 export const watchMutateOutputSchema = z.object({ watch: watchEntrySchema });
+
+// --- triggers (D146，Bot 条件触发器) -------------------------------------------------
+/** Omitted conversationId = every trigger (settings-page overview). */
+export const triggersListInputSchema = z.object({
+  conversationId: z.string().min(1).optional(),
+});
+export const triggersListOutputSchema = z.object({ triggers: z.array(triggerEntrySchema) });
+export const triggerIdInputSchema = z.object({ id: z.string().min(1) });
+export const triggerGetOutputSchema = z.object({ trigger: triggerEntrySchema.nullable() });
+export const triggerMutateOutputSchema = z.object({ trigger: triggerEntrySchema });
 
 // --- stickies（辅助阅读便签，main.db stickies） ------------------------------
 export const stickiesListInputSchema = z.object({});
@@ -3261,6 +3328,10 @@ export const rpcMethodSchemas = {
   },
   'projects.removeMember': { input: projectsRemoveMemberInputSchema, output: okOutput },
   'projects.plugins.set': { input: projectsPluginsSetInputSchema, output: okOutput },
+  'projects.plugins.setConnections': {
+    input: projectsPluginsSetConnectionsInputSchema,
+    output: okOutput,
+  },
   'episodes.get': { input: episodesGetInputSchema, output: episodesGetOutputSchema },
   'episodes.resume': { input: episodesResumeInputSchema, output: episodesResumeOutputSchema },
   'episodes.stop': { input: episodesStopInputSchema, output: episodesStopOutputSchema },
@@ -3330,6 +3401,10 @@ export const rpcMethodSchemas = {
   // D115 任务直注（Bot 详情「任务」tab 与任务详情页注入坞，docs/design/56 §1）。
   'tasks.inject': { input: tasksInjectInputSchema, output: tasksInjectOutputSchema },
   'tasks.listByBot': { input: tasksListByBotInputSchema, output: tasksListByBotOutputSchema },
+  'tasks.listByProject': {
+    input: tasksListByProjectInputSchema,
+    output: tasksListByProjectOutputSchema,
+  },
   'effects.list': { input: taskIdInputSchema, output: effectsListOutputSchema },
   'grants.list': { input: grantsListInputSchema, output: grantsListOutputSchema },
   'grants.revoke': { input: grantIdInputSchema, output: okOutput },
@@ -3427,6 +3502,21 @@ export const rpcMethodSchemas = {
     input: skillsPurgeMissingInputSchema,
     output: skillsPurgeMissingOutputSchema,
   },
+  'skills.local.list': {
+    input: localSkillsListInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.scan': { input: voidInput, output: localSkillsListOutputSchema },
+  'skills.local.setEnabled': {
+    input: localSkillSetEnabledInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.setBots': {
+    input: localSkillSetBotsInputSchema,
+    output: localSkillsListOutputSchema,
+  },
+  'skills.local.update': { input: localSkillNameInputSchema, output: localSkillsListOutputSchema },
+  'skills.local.forget': { input: localSkillNameInputSchema, output: localSkillsListOutputSchema },
 
   'wiki.tree': { input: wikiOwnerInputSchema, output: wikiTreeOutputSchema },
   'wiki.page': { input: wikiPageInputSchema, output: wikiPageOutputSchema },
@@ -3516,6 +3606,12 @@ export const rpcMethodSchemas = {
   'watches.pause': { input: watchIdInputSchema, output: watchMutateOutputSchema },
   'watches.resume': { input: watchIdInputSchema, output: watchMutateOutputSchema },
   'watches.stop': { input: watchIdInputSchema, output: watchMutateOutputSchema },
+  // D146：条件触发器（面板与卡片）。
+  'triggers.list': { input: triggersListInputSchema, output: triggersListOutputSchema },
+  'triggers.get': { input: triggerIdInputSchema, output: triggerGetOutputSchema },
+  'triggers.pause': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
+  'triggers.resume': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
+  'triggers.cancel': { input: triggerIdInputSchema, output: triggerMutateOutputSchema },
   'stickies.list': { input: stickiesListInputSchema, output: stickiesListOutputSchema },
   'stickies.create': { input: stickiesCreateInputSchema, output: stickiesCreateOutputSchema },
   'stickies.update': { input: stickiesUpdateInputSchema, output: stickiesUpdateOutputSchema },
@@ -4119,6 +4215,7 @@ export const APP_METHODS = [
   'projects.addMembers',
   'projects.removeMember',
   'projects.plugins.set',
+  'projects.plugins.setConnections',
   'messages.list',
   'messages.edit',
   'messages.recall',
@@ -4156,6 +4253,7 @@ export const APP_METHODS = [
   'tasks.answer',
   'tasks.inject',
   'tasks.listByBot',
+  'tasks.listByProject',
   'effects.list',
   'grants.list',
   'grants.revoke',
@@ -4265,6 +4363,11 @@ export const APP_METHODS = [
   'watches.pause',
   'watches.resume',
   'watches.stop',
+  'triggers.list',
+  'triggers.get',
+  'triggers.pause',
+  'triggers.resume',
+  'triggers.cancel',
   'stickies.list',
   'stickies.create',
   'stickies.update',

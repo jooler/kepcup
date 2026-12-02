@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, Hourglass } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
@@ -7,15 +7,20 @@
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolVerb } from '../chats/tool-labels';
-  import { taskStatusSummary, type TaskActivity } from './task-view';
+  import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
+  import { statusTextClass } from '../workdirs/lease-waiting';
+  import { taskStatusLineVisible, taskStatusSummary, type TaskActivity } from './task-view';
 
   /**
    * 执行状态行（D55 → D75，docs/design/30-supervisor-and-tasks.md §6.3）：
-   * 显示本对话**进行中任务**的活动——一条任务时是它的标题与当前活动；多条
-   * 时是条数与最近活动，点击展开逐条列表。与对话轮的状态行同处消息流末尾、
-   * 同样只有绿点与文字；任务的消息落库时整行让位，下一个活动再出现。
-   * 不在这里取消（取消在任务卡上）；等待工作目录租约时附「停止该任务的写入」
-   * （D140-1 共享租约：只停挡路的那个持有者，同目录其他任务继续）。
+   * 显示本对话**进行中任务**的活动——多条任务时是条数与最近活动，点击展开
+   * 逐条列表。与对话轮的状态行同处消息流末尾、同样只有绿点与文字；任务的
+   * 消息落库时整行让位，下一个活动再出现。
+   *
+   * 2026-12 去重（用户要求）：任务卡已自带同一口径的流光进度行（D148），
+   * 单任务时底部再写一遍就是重复——门控见 taskStatusLineVisible()，只有
+   * 多任务摘要或租约等待才渲染。租约等待仍附「停止该任务的写入」（D140-1
+   * 共享租约：只停挡路的那个持有者，同目录其他任务继续）；取消始终在任务卡上。
    */
   let { entries }: { entries: ActiveRunView[] } = $props();
 
@@ -58,6 +63,10 @@
   const lease = $derived(
     leaseEntry !== null ? workdirs.leaseWaiting[leaseEntry.run.id] : undefined,
   );
+  /** 单任务且不等租约时整行让位给任务卡的流光进度（见 taskStatusLineVisible）。 */
+  const visible = $derived(
+    taskStatusLineVisible({ count: summary.count, hasLease: lease !== undefined }),
+  );
   const holderName = $derived(
     lease !== undefined
       ? (chat.conversations.find((c) => c.id === lease.holderConversationId)?.bot?.name ??
@@ -75,7 +84,7 @@
   }
 </script>
 
-{#if summary.latest !== null && !muted}
+{#if visible && summary.latest !== null && !muted}
   {@const latest = summary.latest}
   <div class="flex flex-col py-1 text-sm text-muted-foreground">
     <div
@@ -112,14 +121,11 @@
           >
         </button>
       {:else}
-        <span class="min-w-0 truncate" data-testid="task-status-text">
+        <!-- 单任务只剩租约等待一种（门控见 taskStatusLineVisible）：要展示完整的
+             持有者原因，换行、不打省略号（审查 S3）。 -->
+        <span class={statusTextClass(lease !== undefined)} data-testid="task-status-text">
           {#if lease !== undefined}
-            <span class="inline-flex items-center gap-1.5" data-testid="lease-waiting-text">
-              <Hourglass class="size-3.5 animate-pulse" aria-hidden="true" />
-              {t('workdirs.leaseWaiting', { name: holderName })}
-            </span>
-          {:else}
-            {t('task.statusOne', { title: latest.title, activity: latest.activity })}
+            <LeaseWaitingText name={holderName} reason={lease.holderReason} />
           {/if}
         </span>
       {/if}

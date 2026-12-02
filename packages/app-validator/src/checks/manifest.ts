@@ -14,7 +14,11 @@ import { isLoopbackUrl } from '../util.js';
  * (a) `server.json` + `_meta["app.kepcup/connector"]` checks. Pure: operates on the parsed JSON.
  */
 
-/** Placeholder when the submission leaves out `releaseGate` (KepCup assigns it during review). */
+/**
+ * Placeholder injected when a submission omits `releaseGate`. The field is no longer in the
+ * connector meta schema, so Zod strips the placeholder and validity does not depend on it.
+ * Leaving the injection in place keeps the info finding that tells authors the field is obsolete.
+ */
 export const PENDING_RELEASE_GATE = 'pending-review';
 
 export interface ManifestResult {
@@ -147,7 +151,7 @@ export function checkManifest(raw: unknown): ManifestResult {
       makeCheck(
         'manifest.release-gate',
         'info',
-        'releaseGate is absent; KepCup assigns it during review (validated with a placeholder).',
+        'releaseGate is no longer part of the connector meta schema (nothing assigns it; ignored if present).',
       ),
     );
   }

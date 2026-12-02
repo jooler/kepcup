@@ -23,6 +23,7 @@ import {
 import { AppError, BASH_TIMEOUT_DEFAULT_MS, TOOL_OUTPUT_MAX_CHARS } from '@kepcup/shared';
 import { truncateToBudget } from '../agent/tokens.js';
 import type { ToolOutputSpill } from '../agent/tool-output-spill.js';
+import { isReadOnlyCommand } from '../permissions/read-only-command.js';
 import type { ToolDefinition, ToolContext, ToolResult } from '../agent/types.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { SecretsService } from '../domain/secrets.js';
@@ -367,9 +368,16 @@ export function buildCodingTools(
      * run 的 workdir 写租约竞争；写需求走主 loop 自己完成。
      */
     excludeWriteTools?: boolean;
+    /**
+     * 任务派发摩擦③：对话轮的 bash 只放行只读命令（内置只读白名单，见
+     * isReadOnlyCommand）。非只读命令直接拒绝并提示拉任务，不再一刀切
+     * 让所有命令都排队。默认 false（任务/响应轮保持完整 bash）。
+     */
+    readOnlyBash?: boolean;
   },
 ): ToolDefinition[] {
   const { gateway, workspacePath, network, secrets, fsState } = deps;
+  const readOnlyBash = options?.readOnlyBash === true;
   // Relative paths and bash default to the workdir when one is bound
   // (docs/design/08-workdir.md "上下文注入"); the workspace remains the
   // bot's private scratch area.
@@ -489,6 +497,18 @@ export function buildCodingTools(
         options: { onData: (data: Buffer) => void; signal?: AbortSignal; timeout?: number },
       ) => {
         void cwd; // commands always run in the workspace
+        // 任务派发摩擦③：对话轮的 bash 只放行只读命令。写入 / 状态变更 /
+        // 联网 / 执行语义的命令直接拒绝，并引导拉任务（不在这里排队）。
+        if (readOnlyBash && !isReadOnlyCommand(command)) {
+          options.onData(
+            Buffer.from(
+              `[对话轮只执行只读命令] \`${shortCommand(command)}\` 不是只读命令（会修改文件/状态或需要联网/执行代码）。` +
+                '需要执行它请用 delegate_task 拉起任务；只读查询（git status/log/diff/branch 列出、ls/cat/grep/rg 等）可直接在对话轮执行。',
+              'utf8',
+            ),
+          );
+          return { exitCode: 1 };
+        }
         const timeoutMs = Math.min(
           options.timeout !== undefined && options.timeout > 0
             ? options.timeout * 1000

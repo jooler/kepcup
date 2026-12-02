@@ -50,6 +50,7 @@
   import WikiBrowser from '../wiki/WikiBrowser.svelte';
   import SchedulesPanel from './SchedulesPanel.svelte';
   import WatchesPanel from '$lib/features/watches/WatchesPanel.svelte';
+  import TriggersPanel from '$lib/features/triggers/TriggersPanel.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import EgressSummary from '$lib/features/bot-panel/EgressSummary.svelte';
   import ExportBotTemplateButton from '$lib/features/bot-template/ExportBotTemplateButton.svelte';
@@ -136,6 +137,7 @@
     | { kind: 'wiki' }
     | { kind: 'access' }
     | { kind: 'schedules' }
+    | { kind: 'triggers' }
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
@@ -154,6 +156,7 @@
     wiki: 'rightPanel.tabWiki',
     access: 'rightPanel.tabAccess',
     schedules: 'rightPanel.tabSchedules',
+    triggers: 'triggers.title',
     watches: 'watches.title',
   };
 
@@ -209,7 +212,9 @@
         ? { kind: 'skills' }
         : requested === 'schedules'
           ? { kind: 'schedules' }
-          : null;
+          : requested === 'triggers'
+            ? { kind: 'triggers' }
+            : null;
   });
 
   /**
@@ -898,6 +903,7 @@
                 onOpenWiki={() => (detail = { kind: 'wiki' })}
                 onOpenAccess={() => (detail = { kind: 'access' })}
                 onOpenSchedules={() => (detail = { kind: 'schedules' })}
+                onOpenTriggers={() => (detail = { kind: 'triggers' })}
                 onOpenWatches={() => (detail = { kind: 'watches' })}
                 onRemoveBot={() => void askRemove()}
               />
@@ -1008,6 +1014,9 @@
                 {#if detail.kind === 'schedules'}
                   <!-- P10: the current conversation's schedules (direct chat = this bot). -->
                   <SchedulesPanel conversationId={conversation.id} testid="schedules-tab" />
+                {:else if detail.kind === 'triggers'}
+                  <!-- D146: 触发器（MVP 只有应用启动源），与定时任务同层的独立入口。 -->
+                  <TriggersPanel conversationId={conversation.id} testid="triggers-tab" />
                 {:else}
                   <!-- W7: the conversation's web-page watches. -->
                   <WatchesPanel conversationId={conversation.id} testid="watches-tab" />

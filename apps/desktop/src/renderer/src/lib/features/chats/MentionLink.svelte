@@ -1,14 +1,22 @@
 <script lang="ts">
   /**
    * 用户气泡里的链接渲染（streamdown `components.a` 覆盖）：
-   * - `#kepcup-mention:` 是 user-markdown 生成的 @提及链接 → 还原成原来的胶囊
-   *   （边框取 currentColor，跟随任意强调色气泡的文字色；本地文件/文件夹带
-   *   图标 + basename，`title` 给完整路径）。胶囊渲染成 `<span>`（没有 href），
-   *   自然不跳转、也不弹链接确认框。
-   * - 其余链接照常输出 `<a>`（streamdown 的链接安全确认对绝对地址仍然生效）。
+   * - `#kepcup-mention:` 是 user-markdown 生成的 @提及链接 → 还原成胶囊：
+   *   Bot 显示目标 Bot 的头像 + 名称（头像与名称取该 Bot 的强调色），项目组 /
+   *   团队成员 / 本地文件文件夹显示图标 + 名称（本地路径带 basename，`title` 给
+   *   完整路径）。胶囊渲染成 `<span>`（没有 href），自然不跳转、也不弹链接
+   *   确认框。目标在消息气泡的提及注册表里解析不到（如 Bot 已删除）时回退到
+   *   原来跟随 currentColor 的胶囊。
+   * - 其余链接照常输出 `<a>`。注意：绝对地址到不了这里——streamdown 的链接安全
+   *   确认（`linkSafety.enabled` 默认开）先把它们渲染成 `<button
+   *   data-streamdown="link">`，颜色由 app.css 的 `[data-user-markdown]
+   *   :is(a, [data-streamdown='link'])` 收回到气泡文字色。
    */
   import type { Snippet } from 'svelte';
   import { File as FileIcon, Folder as FolderIcon } from '@lucide/svelte';
+  import MentionChip from './MentionChip.svelte';
+  import { resolveMentionFace } from './mention-face';
+  import { getMentionTargets } from './mention-targets-context';
   import { parseMentionHref } from './user-markdown';
 
   let {
@@ -29,11 +37,26 @@
     children?: Snippet;
   } = $props();
 
+  /** 气泡的提及注册表（MessageBody 下发）；读取发生在 $derived 里，能跟着更新。 */
+  const mentionTargets = getMentionTargets();
   const mention = $derived(parseMentionHref(href));
+  const face = $derived(resolveMentionFace(mention, mentionTargets?.() ?? []));
   const isLocal = $derived(mention?.kind === 'file' || mention?.kind === 'folder');
 </script>
 
-{#if mention}
+{#if face}
+  <MentionChip
+    kind={face.kind}
+    token={face.token}
+    name={face.name}
+    avatar={face.avatar}
+    accentColor={face.accentColor}
+    path={face.path}
+    size="md"
+    testId="user-mention"
+  />
+{:else if mention}
+  <!-- 目标解析不到（Bot 已删除 / 注册表尚未加载）：沿用原胶囊，跟随气泡文字色。 -->
   <span
     class="mx-1 inline-flex items-center gap-1 rounded-sm border border-current/30 px-1 align-baseline"
     data-testid="user-mention"

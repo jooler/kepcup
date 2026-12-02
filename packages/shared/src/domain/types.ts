@@ -1430,6 +1430,21 @@ export type ConversationType = z.infer<typeof conversationTypeSchema>;
  */
 export const PROJECT_MEMBER_PREVIEW_MAX = 9;
 
+/**
+ * 项目组插件连接授权（D105 P2 扩展，project_plugin_connections 表）：多连接插件
+ * （邮箱 / 连接器账号 / IM 账号 / MCP 实例）在项目组的精确授权单位；`kind` 决定
+ * `refId` 指哪一类连接，选中项只在项目会话与项目任务内生效。
+ */
+export const projectPluginConnectionKindSchema = z.enum(['mail', 'connector', 'im', 'mcp']);
+export type ProjectPluginConnectionKind = z.infer<typeof projectPluginConnectionKindSchema>;
+
+export const projectPluginConnectionSchema = z.object({
+  pluginId: z.string(),
+  kind: projectPluginConnectionKindSchema,
+  refId: z.string(),
+});
+export type ProjectPluginConnection = z.infer<typeof projectPluginConnectionSchema>;
+
 export const conversationSchema = z.object({
   id: z.string(),
   type: conversationTypeSchema,
@@ -1481,6 +1496,12 @@ export const conversationSchema = z.object({
    * 非项目会话缺省。
    */
   plugins: z.array(z.string()).optional(),
+  /**
+   * 项目详情输出——该项目会话内的**精确连接授权**（project_plugin_connections 表）：
+   * 选中项在项目会话与项目任务里对全体成员 Bot 可用，不写成员 Bot 自己的绑定；
+   * 非项目会话缺省。
+   */
+  pluginConnections: z.array(projectPluginConnectionSchema).optional(),
   /**
    * 项目成员的头像预览（侧栏与顶部药丸堆叠用）。单聊缺省；
    * 只在列表/详情视图上补，不入库；至多 {@link PROJECT_MEMBER_PREVIEW_MAX} 个。
@@ -1822,6 +1843,12 @@ export const cardContentSchema = z.object({
   watchKey: z.string().optional(),
   watchSummary: z.string().optional(),
   /**
+   * Trigger cards only (D146, cardType "trigger"): the trigger and which
+   * moment the card marks (created / fired / status change).
+   */
+  triggerId: z.string().optional(),
+  triggerEvent: z.enum(['created', 'fired', 'status']).optional(),
+  /**
    * Mail cards only (D84, cardType `mail`): which account, the IMAP UID and a
    * short summary of the arrived mail. The body stays out of the card; the bot
    * reads it with mail_read. Connection / pause states are not cards: see
@@ -2084,6 +2111,8 @@ export const triggerReasonSchema = z.enum([
   'task',
   /** 确定性监看（W7，D79）：监看条件边沿触发，触发批是内部事件 watch_alert。 */
   'watch',
+  /** 条件触发器（D146，todo/bot-triggers.md）：Bot 自己设的触发器到了条件（MVP 只有 app_start）。 */
+  'trigger',
   /** 邮件通道（D84）：新信唤醒，触发批是内部事件 mail_alert。 */
   'mail',
   /** 即时通讯通道（D109，54 号文档）：微信入站唤醒，触发批是内部事件 im_alert。 */
@@ -2504,6 +2533,9 @@ export const jobTypeSchema = z.enum([
   // D92 T1b WP10：删除项目 wiki 来源（异步托管动作；去重键
   // wiki_remove_source:{ownerKey}:{sourceId}）。不调用任何模型。
   'wiki_remove_source',
+  // D146：条件触发的持久作业（去重键 trigger_fire:{triggerId}:boot:{bootId}）。
+  // 与 schedule_fire 同构：入队即持久、崩溃可恢复、幂等。
+  'trigger_fire',
 ]);
 export type JobType = z.infer<typeof jobTypeSchema>;
 
@@ -3546,6 +3578,55 @@ export const skillEntrySchema = z.object({
   updatedAt: z.number(),
 });
 export type SkillEntry = z.infer<typeof skillEntrySchema>;
+
+// --- 本机技能（~/.agents/skills、~/.claude/skills、~/.codex/skills 静态扫描） --
+//
+// 本机技能不新增加载路径：启用时物化成现有技能库的只读副本，并给选中的 Bot 写
+// bot_skills 行（kind = imported）。这里只描述扩展中心「本机技能」页与设置卡的视图。
+
+/** 扫描根（按优先级 agents > claude > codex）。 */
+export const localSkillSourceRootSchema = z.enum(['agents', 'claude', 'codex']);
+export type LocalSkillSourceRoot = z.infer<typeof localSkillSourceRootSchema>;
+
+/**
+ * `active` = 已启用（库副本可用）；`disabled` = 本机技能未启用；`missing` = 来源目录
+ * 已消失（库副本仍可用）；`skipped` = 扫描时被护栏跳过（超大 / 无法解析）。
+ */
+export const localSkillStatusSchema = z.enum(['active', 'disabled', 'missing', 'skipped']);
+export type LocalSkillStatus = z.infer<typeof localSkillStatusSchema>;
+
+export const localSkillSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  sourcePath: z.string(),
+  sourceRoot: localSkillSourceRootSchema,
+  status: localSkillStatusSchema,
+  statusReason: z.string().nullable(),
+  /** 物化过的库版本与最新扫描内容不一致。 */
+  updateAvailable: z.boolean(),
+  compatibility: skillCompatibilitySchema.nullable(),
+  risks: z.array(z.string()),
+  /** 该技能对哪些 Bot 可见（启用时默认当前全部 active Bot）。 */
+  botIds: z.array(z.string()),
+  lastScannedAt: z.number(),
+});
+export type LocalSkill = z.infer<typeof localSkillSchema>;
+
+/** 一个扫描根的存在状态（扩展中心顶部展示）。 */
+export const localSkillsRootSchema = z.object({
+  root: localSkillSourceRootSchema,
+  path: z.string(),
+  exists: z.boolean(),
+});
+export type LocalSkillsRoot = z.infer<typeof localSkillsRootSchema>;
+
+export const localSkillsListSchema = z.object({
+  skills: z.array(localSkillSchema),
+  roots: z.array(localSkillsRootSchema),
+  /** 最近一次扫描时间；进程内还没扫过为 null。 */
+  scannedAt: z.number().nullable(),
+});
+export type LocalSkillsList = z.infer<typeof localSkillsListSchema>;
 
 /** A skill directory found inside a cloned repository (multi-skill repos). */
 export const skillCandidateSchema = z.object({

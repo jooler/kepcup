@@ -829,6 +829,20 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     deepLink: { surface: 'bot-panel', section: 'schedules' },
     store: { kind: 'none' },
   }),
+  // D146：条件触发器（MVP：应用重启后做一次的事）。不新建 group / 卡片。
+  item({
+    id: 'triggers.trigger',
+    group: 'schedules',
+    title: '条件触发器',
+    summary: '应用重启或指定事件发生时让 Bot 主动做一件事',
+    enables: ['重启后自检', '事件驱动巡检'],
+    keywords: ['触发器', '重启', '触发', 'trigger', '启动'],
+    scope: 'bot',
+    write: viaTool('trigger_create', 'confirm'),
+    card: null,
+    deepLink: { surface: 'bot-panel', section: 'triggers' },
+    store: { kind: 'none' },
+  }),
 
   // --- 浏览器 -------------------------------------------------------------
   item({
@@ -1449,5 +1463,25 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
       paths: ['pluginMarketplaceUrl', 'pluginMarketplacePublicKey'],
       generic: true,
     },
+  }),
+  item({
+    id: 'skills.local',
+    group: 'skills',
+    title: '本机技能',
+    summary:
+      '扫描 ~/.agents/skills、~/.claude/skills、~/.codex/skills（npx skills add 安装的位置），选择启用的技能与对哪些 Bot 可见；启用后物化为技能库的只读副本，代码只在沙箱里执行',
+    enables: ['让 Bot 使用本机已安装的通用 skill'],
+    keywords: ['技能', 'skill', 'npx', '.agents/skills', '.claude/skills', '本机技能', '通用技能'],
+    scope: 'global',
+    fields: [
+      field('skill', '技能', 'text'),
+      field('enabled', '启用', 'toggle'),
+      field('bots', '可见 Bot', 'select', { options: 'bots', multiple: true }),
+    ],
+    // 启用本机技能 = 把外部目录的内容接进 Bot 的能力面：不放宽到 direct。
+    write: write('confirm', { widensPermission: true }),
+    card: 'local-skills',
+    deepLink: { surface: 'extension-center', section: 'local' },
+    store: { kind: 'service', methods: ['skills.local.setEnabled', 'skills.local.setBots'] },
   }),
 ];

@@ -146,6 +146,14 @@ export interface LifecycleDeps {
         onBotDeleting?(botId: string): void;
       }
     | undefined;
+  /** D146 trigger cascades (删除 / 取消触发器), no-op when absent. */
+  triggers?:
+    | {
+        deleteForConversation(conversationId: string): number;
+        prepareBotDeletion(botId: string): number;
+        cancelForBotInConversation(botId: string, conversationId: string): number;
+      }
+    | undefined;
   /** W7 watch cascades (删除监看), no-op when absent. */
   watches?:
     | {
@@ -581,6 +589,15 @@ export class LifecycleService {
       this.deps.logger.warn(
         { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
         'schedule project-removal cascade failed',
+      );
+    }
+    // D146: the bot's triggers in this project are cancelled.
+    try {
+      this.deps.triggers?.cancelForBotInConversation(botId, conversationId);
+    } catch (error) {
+      this.deps.logger.warn(
+        { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
+        'trigger project-removal cascade failed',
       );
     }
     // W7: the bot's watches in this project are deleted.

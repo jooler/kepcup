@@ -10,6 +10,7 @@ import { buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
 import {
   buildConversationContext,
   buildTriggerSegment,
+  delegationWakeHint,
   renderMessageLine,
   type RenderMessageOptions,
 } from '../../src/agent/context/conversation.js';
@@ -211,6 +212,46 @@ describe('system prompt assembly', () => {
     expect(prompt).toContain('<untrusted>');
     expect(prompt).toContain('小艾');
     expect(prompt).toContain('不做坏事');
+  });
+
+  it('self_management：身份定位 + 资产自觉 + 自主动闭环，两个 loop 都注入，访谈期间不注入', () => {
+    const common = {
+      bot: makeBot('bot_self', '小艾'),
+      conversation: makeConversation(),
+      timeZone: TIME_ZONE,
+      now: new Date('2026-09-29T08:00:00Z'),
+    };
+    for (const loop of ['turn', 'task'] as const) {
+      const prompt = buildSystemPrompt({ ...common, loop });
+      expect(prompt).toContain('<self_management>');
+      expect(prompt).toContain('你是独立的个体，不是被动应答的工具');
+      expect(prompt).toContain('你的资产由用户赋予、由你打理');
+      expect(prompt).toContain('自主动闭环');
+      expect(prompt).toContain('这不是给用户的提醒，不用提议卡');
+      expect(prompt).toContain('对外动作（push、发布、发信、删除数据、改别人的东西）仍须用户授权');
+    }
+    // 位置：<persona> 之后、<conversation_info> 之前（用段头形式，避开规则正文里对标签的提及）。
+    const prompt = buildSystemPrompt({ ...common, loop: 'turn' });
+    expect(prompt.indexOf('<persona>\n性格')).toBeLessThan(prompt.indexOf('<self_management>'));
+    expect(prompt.indexOf('<self_management>')).toBeLessThan(
+      prompt.indexOf('<conversation_info>\n'),
+    );
+    // 访谈期间 profile 还是空壳，由 <setup_interview> 引导，不注入。
+    const interviewing = makeBot('bot_self', '小艾');
+    interviewing.setupState = 'interviewing';
+    const interviewPrompt = buildSystemPrompt({ ...common, bot: interviewing, loop: 'turn' });
+    expect(interviewPrompt).not.toContain('<self_management>');
+  });
+
+  it('自检跟进：任务版允许直接建一次性定时任务，周期任务仍不替用户建', () => {
+    const prompt = buildSystemPrompt({
+      bot: makeBot('bot_self', '小艾'),
+      conversation: makeConversation(),
+      timeZone: TIME_ZONE,
+      now: new Date('2026-09-29T08:00:00Z'),
+    });
+    expect(prompt).toContain('直接建一次性定时任务，到点自检并汇报');
+    expect(prompt).toContain('周期任务不要替用户直接建，除非用户明确要求');
   });
 
   it('proactive profile proposals (D98) are a conversation-turn rule only; tasks keep the passive wording', () => {
@@ -548,7 +589,17 @@ describe('voice 消息标注（53 号修订 v2 V2-1）', () => {
       options: renderOptions,
     });
     expect(delegation).toContain('宿主说明：这是另一个 Bot 代用户转交给你的请求');
+    expect(delegation).toContain('派出成功后本轮自动结束');
+    expect(delegation).not.toContain('只需简短说明去做了什么');
     expect(delegation).not.toContain('语音对话模式');
+  });
+
+  it('委派唤醒说明：派出成功即结束本轮，不再要求写「我去做」', () => {
+    expect(delegationWakeHint('question')).toContain('派出成功后本轮自动结束');
+    expect(delegationWakeHint('question')).not.toContain('只需简短说明派了什么任务');
+    const update = delegationWakeHint('request', { delegation_update: 'true' });
+    expect(update).toContain('没派新任务时，最终回复说明你为这条补充做了什么');
+    expect(update).not.toContain('最终回复请说明你为这条补充做了什么。');
   });
 
   it('voice 消息正文为空（转写失败兜底）：音频附件不标注、触发段无语音宿主说明', () => {

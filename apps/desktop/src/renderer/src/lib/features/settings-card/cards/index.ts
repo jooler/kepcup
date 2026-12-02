@@ -79,6 +79,12 @@ export const SETTING_CARD_CONTRIBUTIONS: readonly SettingCardContribution[] = [
     componentName: 'BotSkillsCard',
     embeddable: (_item, ctx) => ctx.botId !== null,
   },
+  {
+    key: 'local-skills',
+    componentName: 'LocalSkillsCard',
+    // 全局条目：不需要 Bot 上下文（可见 Bot 在卡片里多选）。
+    embeddable: always,
+  },
 
   // --- 硬件 ---------------------------------------------------------
   {

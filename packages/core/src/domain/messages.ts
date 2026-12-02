@@ -207,6 +207,13 @@ export interface AppendMessageInput {
         watchSummary?: string | undefined;
       }
     | undefined;
+  /** Trigger cards only (D146, cardType `trigger`): the trigger and the moment. */
+  cardTrigger?:
+    | {
+        triggerId: string;
+        triggerEvent: 'created' | 'fired' | 'status';
+      }
+    | undefined;
   /** Mail cards only (D84, cardType `mail`). */
   cardMail?:
     | {
@@ -568,6 +575,12 @@ export class MessagesService {
                       ...(input.cardWatch.watchSummary !== undefined
                         ? { watchSummary: input.cardWatch.watchSummary }
                         : {}),
+                    }
+                  : {}),
+                ...(input.cardTrigger !== undefined
+                  ? {
+                      triggerId: input.cardTrigger.triggerId,
+                      triggerEvent: input.cardTrigger.triggerEvent,
                     }
                   : {}),
                 ...(input.cardMail !== undefined

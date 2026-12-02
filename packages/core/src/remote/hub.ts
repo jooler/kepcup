@@ -1,6 +1,7 @@
 import {
   AppError,
   DEFAULT_RELAY_URL,
+  mergeCoalescedRunProgress,
   RPC_EVENT_NAMES,
   relayEndpointSchema,
   relayHelloPayloadSchema,
@@ -678,7 +679,14 @@ export class RemoteHub {
       typeof payload === 'object' && payload !== null && 'runId' in payload
         ? String((payload as { runId: unknown }).runId)
         : '';
-    this.#coalesced.set(`${name}:${discriminator}`, { name, payload });
+    const key = `${name}:${discriminator}`;
+    const previous = this.#coalesced.get(key);
+    // run.progress 的状态句（narration）不能被紧随其后的 toolName 帧顶掉。
+    const merged =
+      name === 'run.progress' && previous !== undefined
+        ? mergeCoalescedRunProgress(previous.payload, payload)
+        : payload;
+    this.#coalesced.set(key, { name, payload: merged });
     if (this.#coalesceTimer === null) {
       this.#coalesceTimer = setTimeout(() => {
         this.#coalesceTimer = null;

@@ -14,6 +14,8 @@ export interface PolicyWorkdir {
   hasLease: boolean;
   /** Absolute glob patterns that stay unread (workdir protect rules). */
   denyReadGlobs: string[];
+  /** Absolute allow-globs that re-open holes in denyReadGlobs (env templates). */
+  allowReadGlobs?: string[];
 }
 
 /**
@@ -27,6 +29,8 @@ export interface PolicyTaskWorktree {
   gitWorktreeMeta: string;
   gitObjectsDir: string;
   denyReadGlobs: string[];
+  /** Absolute allow-globs that re-open holes in denyReadGlobs (env templates). */
+  allowReadGlobs?: string[];
 }
 
 export interface PolicyInput {
@@ -184,6 +188,10 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
       (denied) => !(denied === workdir.path || isAncestor(workdir.path, denied)),
     );
     denyRead.push(...workdir.denyReadGlobs);
+    // Tracked `.env` templates re-open inside the broad `.env.*` deny (srt
+    // read model: deny-then-allow, last match wins). Pushed into readOnly so
+    // they land in srt's allowRead without widening the write surface.
+    for (const allow of workdir.allowReadGlobs ?? []) pushUnique(readOnly, allow);
     // D140-4: `.worktree/` next to the workdir is KepCup-internal (task trees
     // hold `.worktreeinclude` copies of protected files). Read-denied for
     // every run of this workdir; a worktree task's own tree re-opens itself
@@ -218,6 +226,7 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
       (denied) => !(denied === taskWorktree.path || isAncestor(taskWorktree.path, denied)),
     );
     denyRead.push(...taskWorktree.denyReadGlobs);
+    for (const allow of taskWorktree.allowReadGlobs ?? []) pushUnique(readOnly, allow);
     // Sibling trees under the same `.worktree` home are other tasks' private
     // areas (their `.worktreeinclude` copies may hold the very secrets the
     // protect rules deny). The home is read-denied; the task's own tree

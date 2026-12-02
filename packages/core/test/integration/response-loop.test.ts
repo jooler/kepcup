@@ -54,9 +54,10 @@ describe('response loop', () => {
     expect(botMessage?.content).toMatchObject({ text: '收到' });
   });
 
-  // D75 W2: turns are never steered (was: injected as <new_messages> into the
-  // running loop) — the batch waits in the mailbox and starts the next turn.
-  it('a batch flushed mid-turn waits for the next turn instead of being injected', async () => {
+  // D147 P1 (§3.4): turns are still never steered mid-tool, and instead check
+  // the mailbox right before sending final text (turn_end BoundaryResult) so a
+  // follow-up user message cancels the stale draft and continues the same turn.
+  it('absorbs a new user batch arrived mid-turn before sending the draft reply (D147 P1)', async () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
@@ -65,32 +66,35 @@ describe('response loop', () => {
       step().hold().replyText('先看看'),
       step().replyText('好的，已经调整'),
     ]);
-    await sendBatch(core, conv.id, ['开始干活']);
+    const [first] = await sendBatch(core, conv.id, ['开始干活']);
     await waitForRun(core, conv.id, 'running');
 
     // While the first request is held, deliver another batch.
-    const second = await sendBatch(core, conv.id, ['等一下，先别改配置']);
-    expect(second).toHaveLength(1);
+    const [second] = await sendBatch(core, conv.id, ['等一下，先别改配置']);
 
     // Wait for the first request to actually reach the mock before releasing.
     await waitFor(() => (llm.requests().length >= 1 ? true : null), { label: 'first request' });
     llm.releaseAll();
-    const runs = await waitFor(
-      async () => {
-        const turns = (await listRuns(core, conv.id)).filter(
-          (r) => r.loopType === 'turn' && r.status === 'completed',
-        );
-        return turns.length === 2 ? turns : null;
-      },
-      { label: 'two turns completed' },
+    const settled = await waitForRun(core, conv.id, 'completed');
+    // Give mailbox release a tick to verify no duplicate follow-up turn starts.
+    await new Promise((r) => setTimeout(r, 150));
+
+    const turns = (await listRuns(core, conv.id)).filter(
+      (r) => r.loopType === 'turn' && r.status === 'completed',
     );
+    expect(turns).toHaveLength(1);
+    expect(settled.triggerMessageIds).toEqual([first!.id, second!.id]);
 
     const requests = llm.requestsFor('mock-main');
-    expect(requests.length).toBe(2);
+    expect(requests).toHaveLength(2);
     const secondRequest = requests[1]!;
     expect(JSON.stringify(secondRequest.body.messages)).not.toContain('<new_messages>');
     expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*等一下，先别改配置/);
-    expect(runs.map((r) => r.triggerMessageIds).sort()).toContainEqual(second.map((m) => m.id));
+
+    const visibleTexts = (await listMessages(core, conv.id))
+      .filter((m) => m.senderType === 'bot')
+      .map((m) => m.content.text);
+    expect(visibleTexts).toEqual(['好的，已经调整']);
   }, 20_000);
 
   it('cancelling keeps send_message output and marks the run cancelled', async () => {
@@ -536,10 +540,15 @@ describe('response loop', () => {
     void llm;
   });
 
-  // --- 中间过程投送（todo/loop-interim-updates.md） ---------------------------
+  // --- 状态覆盖（D148）：工具旁文字不落气泡，只刷新 narration ----------------
 
-  it('delivers interim assistant texts (text + tool call) as bot messages in order', async () => {
+  it('tool prose is a narration overlay, not a chat bubble', async () => {
     const { core, llm } = await start();
+    const narrations: string[] = [];
+    core.onEvent('run.progress', (payload) => {
+      const narration = (payload as { narration?: string }).narration;
+      if (narration !== undefined) narrations.push(narration);
+    });
     llm.script('mock-main', [
       step().replyTextAndToolCall('收到，我先看看项目结构', 'search_messages', { query: '计划' }),
       step().replyTextAndToolCall('让我再检索一些细节', 'search_messages', { query: '细节' }),
@@ -554,13 +563,12 @@ describe('response loop', () => {
     const all = await listMessages(core, conv.id);
     const botMessages = all.filter((m) => m.senderBotId === bot.id);
     expect(botMessages.map((m) => ('text' in m.content ? m.content.text : ''))).toEqual([
-      '收到，我先看看项目结构',
-      '让我再检索一些细节',
       '最终结论',
     ]);
-    // 中间消息与最终消息同属本 run，且都记入 outputMessageIds。
+    expect(narrations).toEqual(['收到，我先看看项目结构', '让我再检索一些细节']);
     expect(botMessages.every((m) => m.runId === run.id)).toBe(true);
-    expect(run.outputMessageIds).toHaveLength(3);
+    expect(run.outputMessageIds).toHaveLength(1);
+    expect(run.lastProgress ?? null).toBeNull();
     void llm;
   });
 
@@ -583,9 +591,9 @@ describe('response loop', () => {
     void llm;
   });
 
-  // Interim texts are capped at INTERIM_TEXT_MAX_PER_RUN (8) per run. Long
-  // narrated work is a task's; its final text is the private result the
-  // waking turn relays. A turn itself has no step ceiling.
+  // Task narration is a single status line (last_progress), not chat bubbles.
+  // Its final text is the private result the waking turn relays. A turn itself
+  // has no step ceiling.
   it('task interim prose updates last_progress only; all assistant steps stay in the run log', async () => {
     const { core, llm } = await start();
     const script = Array.from({ length: 9 }, (_, i) =>
@@ -665,7 +673,7 @@ describe('response loop', () => {
     void llm;
   });
 
-  it('group conversations cap interim texts at four per run', async () => {
+  it('group turns do not turn tool prose into bubbles', async () => {
     const { core, llm } = await start();
     const a = await makeBot(core, '阿甲');
     const b = await makeBot(core, '阿乙');
@@ -681,10 +689,6 @@ describe('response loop', () => {
 
     const botMessages = (await listMessages(core, conv.id)).filter((m) => m.senderBotId === a.id);
     expect(botMessages.map((m) => ('text' in m.content ? m.content.text : ''))).toEqual([
-      '群里中间 1',
-      '群里中间 2',
-      '群里中间 3',
-      '群里中间 4',
       '群里最终',
     ]);
     void llm;

@@ -5,7 +5,7 @@ export const en = {
   locale: 'en',
   htmlLang: 'en',
   ogLocale: 'en_US',
-  metaTitle: 'KepCup — Build a team. Only for you.',
+  metaTitle: 'KepCup — Create digital employees with KepCup. Become an efficiency monster.',
   metaDescription:
     'KepCup is an open-source team of Bots that runs on your machine: Bots behave like people, all data stays local, and every model provider is yours to choose. Open source, plus open thinking — OpenMind.',
   nav: {
@@ -18,7 +18,8 @@ export const en = {
   },
   hero: {
     eyebrow: 'Open source · OpenMind · Fully local',
-    title: 'Build a team. Only for you.',
+    title: 'Create digital employees with KepCup. Become an efficiency monster.',
+    titleLines: ['Create digital employees with KepCup.', 'Become an efficiency monster.'],
     lede: 'KepCup is an open-source desktop app: create a team of Bots on your own machine, and they communicate, work, and report like real teammates — your data never leaves it, and the models are yours to choose.',
     primary: 'Download KepCup',
     secondary: 'View on GitHub',

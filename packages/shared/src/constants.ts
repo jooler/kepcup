@@ -230,18 +230,26 @@ export const MCP_TOOL_LIST_CACHE_MS = 5 * 60_000;
  */
 export const SUBAGENT_MCP_READ_TOOLS_MAX = 20;
 
-// --- In-loop interim messages (loop 中间过程投送, todo/loop-interim-updates.md) ---
+// --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 
 /**
- * Max interim text messages (toolUse assistant turns carrying prose) one
- * response run may deliver into the conversation; beyond the cap the text is
- * only recorded in run_steps, never sent as a message.
+ * Task status events (`run.progress.text`) are clipped here before
+ * `recordStatus` stores the line at {@link NARRATION_MAX_CHARS}. Turn
+ * narration does not use this cap — it is not a chat message.
  */
-export const INTERIM_TEXT_MAX_PER_RUN = 8;
-/** Group conversations use a lower interim cap (several bots speak in turn). */
-export const INTERIM_TEXT_MAX_PER_RUN_GROUP = 4;
-/** Max characters of one interim text message; longer texts are truncated. */
 export const INTERIM_TEXT_MAX_CHARS = 2_000;
+/**
+ * Single status line (turn narration and task `last_progress`). Longer text
+ * is cut and gains 「…」. Matches the task card's existing 120-character line.
+ */
+export const NARRATION_MAX_CHARS = 120;
+
+// --- Bot speech (D147 P0 / D148) ------------------------------------------------
+
+/** Max `send_message` calls permitted in a single direct/private turn run. */
+export const SEND_MESSAGE_MAX_PER_RUN = 8;
+/** Max `send_message` calls permitted in a single project-group turn run. */
+export const SEND_MESSAGE_MAX_PER_RUN_GROUP = 4;
 
 // --- Loop continuation (Loop 续接, docs/design/02-execution.md "Loop 续接") ------
 
@@ -357,6 +365,22 @@ export const WORKDIR_DEFAULT_PROTECT_RULES = {
   denyRead: ['.env', '.env.*', '*.pem', '*.key', '*.p12', 'id_rsa*'],
   denyWrite: [],
 } as const;
+
+/**
+ * Standard `.env` template file names (by name, any depth, tracked or not) that
+ * never carry credentials. They match the broad built-in `.env.*` deny rule but
+ * must stay readable so tooling (`git status` lstats every tracked file) and
+ * the file tools can see them. Real env files (`.env`, `.env.local`,
+ * `.env.production`, ...) stay denied. Deny-then-allow on top of the built-in
+ * deny rules only: an explicit user deny rule still wins.
+ */
+export const WORKDIR_PROTECT_READ_ALLOW = [
+  '.env.example',
+  '.env.*.example',
+  '.env.sample',
+  '.env.template',
+  '.env.dist',
+] as const;
 
 /** Delay before the profile curation job runs, to batch proposals (P07 任务 8). */
 export const PROFILE_CURATION_DELAY_MS = 60_000;
@@ -553,6 +577,33 @@ export const WATCH_STORED_TEXT_MAX_CHARS = 50_000;
 /** contains / not_contains 条件文本与选择器的长度上限。 */
 export const WATCH_CONDITION_TEXT_MAX_CHARS = 200;
 export const WATCH_SELECTOR_MAX_CHARS = 300;
+
+// --- Bot 条件触发器（D146，todo/bot-triggers.md） -------------------------------
+
+/**
+ * 每个 Bot 滚动 24 小时内最多由触发器唤醒几次（D5：独立计数，不挤占主动消息
+ * 的 MAX_PROACTIVE_PER_DAY 配额——触发器是 Bot 自己的巡检）。
+ */
+export const TRIGGER_MAX_PER_DAY = 5;
+/** 每个 Bot 滚动 1 小时内最多由触发器唤醒几次（全局限速，超限丢弃并记日志）。 */
+export const TRIGGER_MAX_PER_HOUR = 6;
+/** 每个 Bot 未结束（active + paused）的触发器上限。 */
+export const TRIGGER_MAX_PER_BOT = 20;
+/** 触发时给 Bot 的指令（note）与短名的长度上限。 */
+export const TRIGGER_NOTE_MAX_CHARS = 500;
+export const TRIGGER_TITLE_MAX_CHARS = 40;
+/** `<triggers>` 上下文段最多列出的条数。 */
+export const TRIGGER_CONTEXT_MAX = 8;
+/** 连续失败这么多次后触发器自动暂停（照 WATCH_PAUSE_AFTER_FAILURES）。 */
+export const TRIGGER_PAUSE_AFTER_FAILURES = 5;
+/** 失败退避上限（分钟）：next_eligible_at = now + max(60s, min(60, 2^failures) 分钟)。 */
+export const TRIGGER_BACKOFF_MAX_MINUTES = 60;
+/**
+ * 重启风暴抑制（D7）：窗口内启动次数达到阈值判为崩溃循环——本轮的 app_start
+ * 全部抑制；并且要稳定运行满窗口时长才恢复评估（同一 boot 内补评一次）。
+ */
+export const TRIGGER_STORM_WINDOW_MS = 10 * 60 * 1000;
+export const TRIGGER_STORM_BOOT_THRESHOLD = 3;
 
 // --- Auto-update gate (P13 任务 2) ----------------------------------------------
 

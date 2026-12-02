@@ -208,6 +208,8 @@ export const CARD_KEYS = [
   'bot-config',
   /** 这个 Bot 的技能启停。 */
   'bot-skills',
+  /** 本机技能（`~/.agents/skills` 等）：启停 + 可见 Bot + 更新（`LocalSkillsCard`）。 */
+  'local-skills',
   /** `SensorCard{kind}`。 */
   'sensor',
   /** 目录字段编辑（审查模型、并发、默认智能体、开机启动）。 */

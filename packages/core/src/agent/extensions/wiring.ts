@@ -75,6 +75,10 @@ export interface KepcupRunWiring {
   /** 软预算 steer；会话就绪前缓冲。 */
   steerSession(text: string): void;
   tokensSoFar(): number;
+  /** Whether a boundary continuation (e.g. P1 pre-send check) can proceed to another turn. */
+  canContinueTurn(): boolean;
+  /** Whether a tool requested run termination (e.g. skip_reply). */
+  isTerminated(): boolean;
 
   /** 压缩锚定摘要调用（session_before_compact 用；PiEngine.complete，外部 Agent 路由时可换引擎）。 */
   completeForCompaction(input: CompactionCompleteInput): Promise<CompactionCompleteResult>;

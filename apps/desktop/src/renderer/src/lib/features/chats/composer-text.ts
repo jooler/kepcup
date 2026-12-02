@@ -6,7 +6,12 @@
  */
 
 import type { Bot } from '@kepcup/shared';
-import { parseLocalPathMentionToken, projectMentionToken } from '@kepcup/shared';
+import { buildMentionRegex, parseLocalPathMentionToken, projectMentionToken } from '@kepcup/shared';
+
+// 提及正则与 core 的正文解析（`@名字` → 结构化提及）共用一份实现：
+// `@kepcup/shared` 的 domain/mentions.ts。这里 re-export，保证输入框分词
+// 与 Bot 正文解析的长名优先 / 边界规则完全一致。
+export { buildMentionRegex };
 
 // --- @ 提及 -----------------------------------------------------------------
 
@@ -72,12 +77,8 @@ export function buildLocalPathMentionTargets(tokens: readonly string[]): Mention
   return targets;
 }
 
-/**
- * 名称注册表：当前项目成员优先，其余活跃 Bot 次之，团队在册成员（T5）与其余
- * 项目组最后。同名先到先得（成员优先于同名的外部 Bot/项目组）；当前会话自己
- * 不作候选。
- */
-export function buildMentionTargets(input: {
+/** `buildMentionTargets` 的输入；`buildComposerMentionInput` 按会话形态产出它。 */
+export interface MentionTargetInput {
   memberBots: Bot[];
   allBots: Bot[];
   projects: { id: string; title: string | null }[];
@@ -86,7 +87,14 @@ export function buildMentionTargets(input: {
   currentConversationId?: string | null;
   /** 不作候选的 Bot（如单聊里当前对话的 Bot 自己——@ 自己没有意义）。 */
   excludeBotIds?: string[];
-}): MentionTarget[] {
+}
+
+/**
+ * 名称注册表：当前项目成员优先，其余活跃 Bot 次之，团队在册成员（T5）与其余
+ * 项目组最后。同名先到先得（成员优先于同名的外部 Bot/项目组）；当前会话自己
+ * 不作候选。
+ */
+export function buildMentionTargets(input: MentionTargetInput): MentionTarget[] {
   const targets: MentionTarget[] = [];
   const seenNames = new Set<string>();
   const seenTokens = new Set<string>();
@@ -153,25 +161,33 @@ export function buildMentionTargets(input: {
   return targets;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * 输入框 @ 菜单候选的输入组装（按会话形态裁剪，纯函数可单测）：
+ *
+ * - 项目组：只列本项目成员 Bot。其余活跃 Bot / 其他项目组 / 团队在册成员都
+ *   不进候选——它们在项目组对话里不参与路由，@ 进来只会误选。
+ * - 单聊等非项目组：保持全量候选（成员 + 其余活跃 Bot + 项目组 + 团队成员）。
+ *
+ * 只影响输入框（候选弹层与发送解析）；消息气泡的渲染注册表是另一份，仍用
+ * 全量——历史消息里 @ 过非成员名字照样要能着色。
+ */
+export function buildComposerMentionInput(
+  input: MentionTargetInput & { isProject: boolean },
+): MentionTargetInput {
+  const { isProject, ...candidates } = input;
+  if (!isProject) return candidates;
+  return {
+    memberBots: candidates.memberBots,
+    allBots: [],
+    projects: [],
+    members: [],
+    currentConversationId: candidates.currentConversationId ?? null,
+    excludeBotIds: candidates.excludeBotIds ?? [],
+  };
 }
 
-/**
- * 提及匹配：`@名字` 两侧都要落在边界上——前不含字母/数字（排除邮箱
- * `a@名字`），后不含字母/数字（`@阿甲x` 不算）。名字按长度降序进备选，
- * 长名优先命中。
- */
-export function buildMentionRegex(names: string[]): RegExp | null {
-  const escaped = [...new Set(names.map((n) => n.trim()))]
-    .filter((n) => n.length > 0 && !n.includes('\n'))
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegExp);
-  if (escaped.length === 0) return null;
-  return new RegExp(
-    `(?<=^|[^\\p{L}\\p{N}_@-])@(${escaped.join('|')})(?=$|[^\\p{L}\\p{N}_-])`,
-    'gu',
-  );
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export type ComposerSegment =

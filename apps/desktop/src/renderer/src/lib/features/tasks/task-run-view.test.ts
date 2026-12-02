@@ -10,6 +10,7 @@ import {
   formatToolArgs,
   groupTaskRunEntries,
   injectAttachmentLinesOf,
+  injectionAwaitingAnswer,
   latestPlan,
   peerMessageOf,
   pendingTaskQuestionOf,
@@ -836,6 +837,30 @@ describe('pendingTaskQuestionOf（详情页提问条）', () => {
 
   it('没有消息时为 null', () => {
     expect(pendingTaskQuestionOf([], 'task_1')).toBeNull();
+  });
+
+  it('注入坞提示行只在「标志 + 真有未答卡」同时成立时出（用户反馈：卡已答、黄条残留）', () => {
+    const pending = questionCard('task_1');
+    const answered = questionCard('task_1', { answer: 'A' });
+    const task = (awaitingInput: boolean) => ({ awaitingInput });
+    // 正常等问：卡在、标志真 → 提示。
+    expect(injectionAwaitingAnswer(task(true), pending)).toBe(true);
+    // 问题已答（卡收起）而视图里的标志还是 true：不再提示（本次 bug 的场景）。
+    expect(injectionAwaitingAnswer(task(true), pendingTaskQuestionOf([answered], 'task_1'))).toBe(
+      false,
+    );
+    expect(injectionAwaitingAnswer(task(true), null)).toBe(false);
+    // 卡还在但标志已清（另一个方向的陈旧）：也不提示。
+    expect(injectionAwaitingAnswer(task(false), pending)).toBe(false);
+    // 任务视图未到位。
+    expect(injectionAwaitingAnswer(null, pending)).toBe(false);
+  });
+
+  it('详情页把门控后的派生值传给注入坞（不再直接透传 task.awaitingInput）', () => {
+    const source = readFileSync(new URL('./TaskRunView.svelte', import.meta.url), 'utf8');
+    expect(source).toContain('injectionAwaitingAnswer(task, pendingQuestion)');
+    expect(source).toContain('awaitingInput={injectAwaiting}');
+    expect(source).not.toContain('awaitingInput={task.awaitingInput}');
   });
 
   it('上下文用量：紧凑 token 数按 K/M 压缩', () => {

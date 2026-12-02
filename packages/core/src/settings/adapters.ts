@@ -214,6 +214,22 @@ export interface AdapterDeps {
     disable(botId: string, name: string): void;
   };
   /**
+   * 本机技能（`~/.agents/skills` 等的扫描结果），与扩展中心「本机技能」页同一服务。
+   * `list` 只读表（不强制重扫）；启停 / 可见性写入留在卡片自己的保存调用里。
+   */
+  localSkills?: {
+    list(): ReadonlyArray<{
+      name: string;
+      description: string;
+      status: string;
+      statusReason: string | null;
+      updateAvailable: boolean;
+      botIds: readonly string[];
+    }>;
+    setEnabled(name: string, enabled: boolean): void;
+    setBots(name: string, botIds: string[]): void;
+  };
+  /**
    * 工具链安装行与系统项检测（只读概要）。写入留在环境页和原来的安装审批；
    * 适配器只数状态，不把安装记录 id 放进快照。
    */
@@ -256,6 +272,10 @@ export interface AdapterDeps {
   };
   /** 一个 Bot 未停止的网页监看条数（只读）。不把地址放进快照。缺省时回 unknown。 */
   watches?: {
+    countForBot(botId: string): number;
+  };
+  /** D146：一个 Bot 进行中 + 已暂停的触发器条数（只读）。缺省时回 unknown。 */
+  triggers?: {
     countForBot(botId: string): number;
   };
   /**
@@ -2157,6 +2177,18 @@ export function scheduleCountAdapter(deps: AdapterDeps): ItemAdapter {
   };
 }
 
+export function triggerCountAdapter(deps: AdapterDeps): ItemAdapter {
+  return {
+    read: (_item, target) => {
+      if (deps.triggers === undefined || target.botId === null) {
+        return snapshot('unknown', null, '还看不到条件触发器');
+      }
+      const count = deps.triggers.countForBot(target.botId);
+      return counted(count, '还没有条件触发器', `${count} 个条件触发器`);
+    },
+  };
+}
+
 export function watchCountAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: (_item, target) => {
@@ -2281,3 +2313,99 @@ export function viaToolAdapter(tool: string): ItemAdapter {
  * `settingsAdapterCoverageProblems` + core 单测强制。这个文件只留类型、共享 helper
  * 与各条目的适配器实现。
  */
+
+/**
+ * 本机技能（`skills.local`）：启用 / 停用 + 对哪些 Bot 可见。卡片（`LocalSkillsCard`）与
+ * 扩展中心「本机技能」页调同一批 RPC；这里给 `settings_read` / `settings_change` 用的是同一个服务。
+ */
+export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
+  const listed = () => deps.localSkills?.list() ?? [];
+  const statusText = (skill: { status: string; statusReason: string | null }): string => {
+    switch (skill.status) {
+      case 'active':
+        return '已启用';
+      case 'disabled':
+        return '已停用';
+      case 'missing':
+        return '来源目录已移除';
+      case 'skipped':
+        return `已跳过：${clean(skill.statusReason ?? '', 60)}`;
+      default:
+        return skill.status;
+    }
+  };
+  return {
+    read: (_item, _target, focus) => {
+      if (deps.localSkills === undefined) return snapshot('unknown', null, '状态未知');
+      const all = listed();
+      const active = all.filter((skill) => skill.status === 'active');
+      const summary =
+        all.length === 0
+          ? '还没有扫描到本机技能（可用 npx skills add 安装）'
+          : `本机技能 ${all.length} 个，启用 ${active.length} 个`;
+      const focused = str(focus?.skill);
+      if (focused !== undefined && focused.length > 0) {
+        const skill = all.find((entry) => entry.name === focused);
+        if (skill === undefined) return snapshot('unconfigured', null, summary);
+        return snapshot(
+          skill.status === 'active' ? 'configured' : 'unconfigured',
+          { skill: skill.name, enabled: skill.status === 'active', bots: [...skill.botIds] },
+          `${clean(skill.name, 40)}：${statusText(skill)}`,
+        );
+      }
+      const needsAttention = all.filter(
+        (skill) => skill.status === 'active' && skill.updateAvailable,
+      ).length;
+      return snapshot(
+        all.length > 0 ? 'configured' : 'unconfigured',
+        null,
+        needsAttention > 0 ? `${summary}；${needsAttention} 个有更新` : summary,
+      );
+    },
+    options: (field) => {
+      if (field.options !== 'bots') return [];
+      return (deps.bots.listActive?.() ?? []).map((bot) => ({
+        value: bot.id,
+        label: clean(bot.name),
+      }));
+    },
+    normalize: (_item, values) => {
+      if ('enabled' in values && bool(values.enabled) === undefined) {
+        return { ok: false, message: 'enabled 应为 true / false' };
+      }
+      const name = str(values.skill);
+      if (name === undefined || name.length === 0) return { ok: true, values };
+      const skill = listed().find((entry) => entry.name === name);
+      if (skill === undefined) {
+        return { ok: false, message: `没有扫描到本机技能「${clean(name, 40)}」` };
+      }
+      if ('bots' in values) {
+        const ids = asStringList(values.bots) ?? [];
+        const active = new Set((deps.bots.listActive?.() ?? []).map((bot) => bot.id));
+        const unknown = ids.find((id) => !active.has(id));
+        if (unknown !== undefined) {
+          return { ok: false, message: 'Bot 列表里有不存在或已停用的 Bot' };
+        }
+      }
+      return { ok: true, values };
+    },
+    write: (_item, { next }) => {
+      if (deps.localSkills === undefined) {
+        throw new AppError('NOT_IMPLEMENTED', '本机技能服务未就绪');
+      }
+      const name = str(next.skill);
+      if (name === undefined || name.length === 0) {
+        throw new AppError('INVALID_INPUT', '需要选择本机技能');
+      }
+      const skill = listed().find((entry) => entry.name === name);
+      if (skill === undefined) {
+        throw new AppError('INVALID_INPUT', `没有扫描到本机技能「${clean(name, 40)}」`);
+      }
+      // 先落可见 Bot 列表，再启停：启用时会按这份列表给每个 Bot 写技能行。
+      if ('bots' in next) deps.localSkills.setBots(name, asStringList(next.bots) ?? []);
+      if ('enabled' in next) {
+        deps.localSkills.setEnabled(name, bool(next.enabled) ?? skill.status === 'active');
+      }
+    },
+  };
+}

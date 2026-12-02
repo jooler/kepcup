@@ -271,17 +271,97 @@ describe('project conversations', () => {
     await waitForMessage(core, conv.id, (m) => m.senderBotId === b.id);
   }, 30_000);
 
-  it('an @ inside the final text does not trigger anyone', async () => {
+  // Bot 打不出结构化 token：正文里的 `@成员名` 由 core 补解析成提及（与
+  // send_message 的 mention_bot_ids 同口径；D92 T1a 的投递 / episode 计数不变）。
+  it('an @ in the final text triggers the named member (bot_mention, hop 1)', async () => {
     const { core, llm } = await start();
     const { a, b, conv } = await threeBots(core);
-    llm.script('mock-main', [step().replyText(`这个问题可以问 @阿乙`)]);
+    llm.script('mock-main', [
+      step().replyText('这个问题可以问 @阿乙'),
+      step()
+        .expect((r) => systemText(r).includes('名字：阿乙'))
+        .replyText('阿乙来了'),
+    ]);
 
     await sendDrafts(core, conv.id, [{ text: '随便说说', mentions: [a.id] }]);
     await waitForBotRun(core, conv.id, a.id, 'completed');
-    await waitForMessage(core, conv.id, (m) => m.senderBotId === a.id);
+    const bRun = await waitForBotRun(core, conv.id, b.id, 'completed');
+    expect(bRun.triggerReason).toBe('bot_mention');
+    expect(bRun.episodeId).toBeTruthy();
+    expect(bRun.episodeHop).toBe(1);
+
+    const message = await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.senderBotId === a.id && m.mentions.includes(b.id),
+    );
+    expect(bRun.triggerMessageIds).toContain(message.id);
+  }, 30_000);
+
+  it('an @ in the final text never triggers the sender itself or a non-member', async () => {
+    const { core, llm } = await start();
+    const { a, b, conv } = await threeBots(core);
+    const outsider = await makeBot(core, '外部丁');
+    llm.script('mock-main', [step().replyText('@阿甲 我自己记一下；@外部丁 你也不用管')]);
+
+    await sendDrafts(core, conv.id, [{ text: '随便说说', mentions: [a.id] }]);
+    const aRun = await waitForBotRun(core, conv.id, a.id, 'completed');
+    const message = await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.runId === aRun.id && m.senderBotId === a.id,
+    );
+    expect(message.mentions).toEqual([]);
+    expect(await botRuns(core, conv.id, b.id)).toHaveLength(0);
+    expect(await botRuns(core, conv.id, outsider.id)).toHaveLength(0);
+  }, 30_000);
+
+  it('an @ inside a code block or a quote line does not trigger anyone', async () => {
+    const { core, llm } = await start();
+    const { a, b, conv } = await threeBots(core);
+    llm.script('mock-main', [
+      step().replyText('示例：\n```\n@阿乙 这样写\n```\n> @阿乙 之前说过'),
+    ]);
+
+    await sendDrafts(core, conv.id, [{ text: '随便说说', mentions: [a.id] }]);
+    const aRun = await waitForBotRun(core, conv.id, a.id, 'completed');
+    const message = await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.runId === aRun.id && m.senderBotId === a.id,
+    );
+    expect(message.mentions).toEqual([]);
     await waitFor(async () => ((await botRuns(core, conv.id, b.id)).length === 0 ? true : null), {
       label: 'B never triggered',
     });
+  }, 30_000);
+
+  it('send_message with mention_bot_ids and the same @name in the text delivers once', async () => {
+    const { core, llm } = await start();
+    const { a, b, conv } = await threeBots(core);
+    llm.script('mock-main', [
+      step().replyToolCall('send_message', {
+        text: '@阿乙 帮我看下',
+        mention_bot_ids: [b.id],
+      }),
+      step().replyText('已经 @ 了阿乙'),
+      step()
+        .expect((r) => systemText(r).includes('名字：阿乙'))
+        .replyText('阿乙来了'),
+    ]);
+
+    await sendDrafts(core, conv.id, [{ text: '阿甲你来', mentions: [a.id] }]);
+    await waitForBotRun(core, conv.id, a.id, 'completed');
+    const bRun = await waitForBotRun(core, conv.id, b.id, 'completed');
+    expect(bRun.triggerReason).toBe('bot_mention');
+    // 重复投递会再加一跳。
+    expect(bRun.episodeHop).toBe(1);
+    const mentioning = (await listMessages(core, conv.id)).filter(
+      (m) => m.senderBotId === a.id && m.mentions.length > 0,
+    );
+    expect(mentioning).toHaveLength(1);
+    expect(mentioning[0]!.mentions).toEqual([b.id]);
+    expect(await botRuns(core, conv.id, b.id)).toHaveLength(1);
   }, 30_000);
 
   // D75 W2 (D2 revised): the mid-round batch is no longer steered into the

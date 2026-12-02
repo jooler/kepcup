@@ -231,15 +231,34 @@ export function validatePresent(
   return { ok: true, kind: parsedKind.data, data: parsed.data as PresentData };
 }
 
+/** 卡文本参数：present 卡的 kind / 标题 / data。 */
+interface PresentTextCard {
+  kind: PresentKind;
+  title: string;
+  data: unknown;
+}
+
+/**
+ * 全文渲染：按 kind 渲染成完整紧凑文本，不截断（数据损坏时返回损坏提示行）。
+ * 消息工具（search_messages / get_messages_around，D75 §2.4.5）取回窗口截掉的卡内容走
+ * 这里；输出预算由调用方兜底（TOOL_OUTPUT_MAX_CHARS）。
+ */
+export function presentFullText(card: PresentTextCard): string {
+  return renderPresentText(card);
+}
+
 /**
  * 上下文回放（设计 32 §12.1）：展示数据就是 Bot 自己给的内容，按 kind 渲染成紧凑文本行，截断到
  * {@link PRESENT_CONTEXT_MAX_CHARS}——Bot 记得自己展示过什么，又不让一张大表撑满上下文。
  */
-export function presentContextText(card: {
-  kind: PresentKind;
-  title: string;
-  data: unknown;
-}): string {
+export function presentContextText(card: PresentTextCard): string {
+  const text = renderPresentText(card);
+  return text.length > PRESENT_CONTEXT_MAX_CHARS
+    ? `${text.slice(0, PRESENT_CONTEXT_MAX_CHARS - 12)}…（已截断）`
+    : text;
+}
+
+function renderPresentText(card: PresentTextCard): string {
   const head = `[展示卡·${card.kind}]${card.title !== '' ? ` ${card.title}` : ''}`;
   const parsed = PRESENT_DATA_SCHEMAS[card.kind].safeParse(card.data);
   if (!parsed.success) return `${head}（数据已损坏）`;
@@ -306,8 +325,5 @@ export function presentContextText(card: {
       break;
     }
   }
-  const text = lines.join('\n');
-  return text.length > PRESENT_CONTEXT_MAX_CHARS
-    ? `${text.slice(0, PRESENT_CONTEXT_MAX_CHARS - 12)}…（已截断）`
-    : text;
+  return lines.join('\n');
 }

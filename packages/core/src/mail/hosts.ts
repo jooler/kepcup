@@ -1,7 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { AppError } from '@kepcup/shared';
-import { assertNoPrivateAddress, isPrivateAddress } from '../infra/safe-dispatcher.js';
+import { assertNoPrivateDnsAnswer, isPrivateAddress } from '../infra/safe-dispatcher.js';
 import '../infra/test-hooks.js';
 
 /**
@@ -19,7 +19,10 @@ export function mailPrivateHostsAllowed(): boolean {
 }
 
 export function isMailLoopbackHost(host: string): boolean {
-  const bare = host.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const bare = host
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1';
 }
 
@@ -77,7 +80,8 @@ export async function resolveMailHost(
     throw new AppError('MAIL_CONNECT_FAILED', `无法解析邮件服务器 ${bare}`);
   }
   try {
-    assertNoPrivateAddress(records);
+    // 解析结果用 DNS 答案校验：代理 fake-ip 约定段（198.18.0.0/15）放行，其余私网/保留段照拒。
+    assertNoPrivateDnsAnswer(records);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new AppError('MAIL_CONNECT_FAILED', message);

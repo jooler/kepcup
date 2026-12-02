@@ -11,6 +11,11 @@ export type LeaseHolder = {
    * acquire_workdir_write stay exclusive).
    */
   shared: boolean;
+  /**
+   * 排队原因（任务派发摩擦④）：持有者正在做什么（如「任务「X」」/「外部智能体…」）。
+   * 排队方看到后界面能显示「等待 <bot> 的 <reason>」，不再只是一个 bot 名。
+   */
+  reason?: string;
 };
 
 export interface LeaseWaitHooks {
@@ -20,6 +25,8 @@ export interface LeaseWaitHooks {
   signal?: AbortSignal | undefined;
   /** D140-1: acquire coexistently with other shared holders (see LeaseHolder.shared). */
   shared?: boolean;
+  /** 排队原因（任务派发摩擦④）：记到持有者上，排队方据此看到持有者正在做什么。 */
+  reason?: string;
 }
 
 interface Waiter {
@@ -97,7 +104,7 @@ export class LeaseService {
         !this.#earlierWaiterBlocks(identity.runId, key, waiter?.seq ?? null, shared)
       ) {
         if (waiter !== null) this.#removeWaiter(key, waiter);
-        this.#grant(identity, key, shared);
+        this.#grant(identity, key, shared, hooks.reason);
         // Compatible waiters (shared × shared) may be admitted in the same
         // round; holders that are not compatible re-park themselves.
         this.#promote();
@@ -287,9 +294,15 @@ export class LeaseService {
     return false;
   }
 
-  #grant(identity: RunIdentity, key: string, shared: boolean): void {
+  #grant(identity: RunIdentity, key: string, shared: boolean, reason?: string): void {
     const list = this.#holders.get(key) ?? [];
-    list.push({ runId: identity.runId, botId: identity.botId, conversationId: identity.conversationId, shared });
+    list.push({
+      runId: identity.runId,
+      botId: identity.botId,
+      conversationId: identity.conversationId,
+      shared,
+      ...(reason !== undefined ? { reason } : {}),
+    });
     this.#holders.set(key, list);
     this.#byRun.set(identity.runId, key);
   }

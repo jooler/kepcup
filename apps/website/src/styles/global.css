@@ -233,7 +233,8 @@ a {
   font-size: clamp(2.6rem, 6.5vw, 4.6rem);
   font-weight: 650;
   letter-spacing: -0.035em;
-  line-height: 1.05;
+  line-height: 1.12;
+  text-align: center;
 }
 
 .hero-lede {

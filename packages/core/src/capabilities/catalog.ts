@@ -131,12 +131,20 @@ export function buildCapabilityCatalog(input: {
   appConnectionIds: readonly string[];
   mcpServerIds: readonly string[];
   extraPluginIds: ReadonlySet<string>;
+  /** P2 扩展：项目级授权的连接（仅项目会话）——与 Bot 自己的连接取并集。 */
+  projectConnectionIds?: readonly string[] | undefined;
+  /** P2 扩展：项目级授权的 MCP 实例 id（仅项目会话）——实例行按此放行。 */
+  projectInstanceIds?: ReadonlySet<string> | undefined;
   logger?: Pick<CoreLogger, 'warn'> | undefined;
 }): CapabilityCatalog {
   const noApps: BotAppsExposure = { servers: [], views: [] };
+  // P2 扩展：项目级授权连接与 Bot 自己的连接取并集（去重、保持勾选顺序在前）。
+  const appConnectionIds = [
+    ...new Set([...input.appConnectionIds, ...(input.projectConnectionIds ?? [])]),
+  ];
   const apps =
-    input.connectedApps !== null && input.appConnectionIds.length > 0
-      ? input.connectedApps.forBot(input.appConnectionIds, input.extraPluginIds)
+    input.connectedApps !== null && appConnectionIds.length > 0
+      ? input.connectedApps.forBot(appConnectionIds, input.extraPluginIds)
       : noApps;
   const entries: CapabilityEntry[] = [];
   const serverById = new Map(apps.servers.map((server) => [server.id, server]));
@@ -163,8 +171,17 @@ export function buildCapabilityCatalog(input: {
   }
   // P2：插件贡献的 server 只看启用集（不要求勾选），所以即便 `mcp_server_ids`
   // 为空也要向来源查询（空启用集同样是语义：插件 server 全部不可见）。
-  if (input.mcp !== null && (input.mcpServerIds.length > 0 || input.extraPluginIds.size > 0)) {
-    for (const server of input.mcp.serversForBot([...input.mcpServerIds], input.extraPluginIds)) {
+  if (
+    input.mcp !== null &&
+    (input.mcpServerIds.length > 0 ||
+      input.extraPluginIds.size > 0 ||
+      (input.projectInstanceIds?.size ?? 0) > 0)
+  ) {
+    for (const server of input.mcp.serversForBot(
+      [...input.mcpServerIds],
+      input.extraPluginIds,
+      input.projectInstanceIds,
+    )) {
       // 目录连接合成的 server 也会被 serversForBot 认出（id = 连接 id）：它们已在上面处理。
       if (serverById.has(server.id)) continue;
       // 防御（D91 后续）：`McpServer.id` 由 schema 保证字符集，读设置时也会丢掉不合规条目；这里再兜一层——

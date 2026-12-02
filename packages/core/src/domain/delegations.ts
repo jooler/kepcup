@@ -331,6 +331,14 @@ export class DelegationsService {
     return row.n;
   }
 
+  /** Whether a run created at least one delegation (`from_run_id`). */
+  hasFromRun(fromRunId: string): boolean {
+    const row = this.db
+      .prepare('select 1 as found from delegations where from_run_id = ? limit 1')
+      .get(fromRunId);
+    return row !== undefined;
+  }
+
   /**
    * Moves a delegation to `status` (and applies `patch`) iff it is currently in
    * one of `from`. Returns the updated row, or null when the row was already

@@ -53,6 +53,10 @@ export interface MockLlmStep {
   /**
    * `args` may be a function `(req) => args`: it is evaluated when the
    * response is written (after a hold), for ids only known at run time.
+   *
+   * D148：`start_task` / `delegate_to_bot` 缺省补 `continue_turn: true`（保持「派出后
+   * 对话轮还有第二次请求」的旧脚本形状）；要脚本真实默认行为（派出即结束本轮）写
+   * `continue_turn: false`。
    */
   replyToolCall(name: string, args: unknown, usage?: MockUsage): MockLlmStep;
   /**
@@ -105,6 +109,26 @@ interface StepState {
   releaseResolvers: Array<() => void>;
 }
 
+/**
+ * D148：`start_task` / `delegate_to_bot` 成功后默认**结束本轮**（原生 terminate，没有第二次
+ * 模型请求）。大量既有脚本在派出后还预设了一条「ACK」回复——脚本里没写
+ * `continue_turn` 的这两个工具调用，默认补 `continue_turn: true`，保持旧脚本形状
+ * （派出后对话轮仍有第二次请求）。要脚本真实默认行为，显式写 `continue_turn: false`。
+ * 参数是函数（运行时才知道 id）时在求值后补。
+ */
+const CONTINUE_TURN_TOOLS = new Set(['start_task', 'delegate_to_bot']);
+
+function withLegacyContinueTurn(name: string, args: unknown): unknown {
+  if (!CONTINUE_TURN_TOOLS.has(name)) return args;
+  const fill = (value: unknown): unknown =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? { continue_turn: true, ...(value as Record<string, unknown>) }
+      : value;
+  return typeof args === 'function'
+    ? (req: MockChatRequest) => fill((args as (r: MockChatRequest) => unknown)(req))
+    : fill(args);
+}
+
 class Step implements MockLlmStep {
   readonly state: StepState = { releaseResolvers: [] };
 
@@ -152,7 +176,7 @@ class Step implements MockLlmStep {
   replyToolCall(name: string, args: unknown, usage?: MockUsage): this {
     this.state.kind = 'tool';
     this.state.toolName = name;
-    this.state.toolArgs = args;
+    this.state.toolArgs = withLegacyContinueTurn(name, args);
     this.state.usage = usage;
     return this;
   }

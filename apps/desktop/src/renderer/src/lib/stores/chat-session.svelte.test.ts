@@ -26,6 +26,7 @@ const state = {
   model: '',
   agentId: '',
   messages: [] as Message[],
+  runs: [] as Run[],
   calls: [] as Array<{ method: string; params: unknown }>,
   membersSnapshot: null as { mainView: string; openTaskId: string | null } | null,
   conversationMetadata: {} as Record<string, { lastSeq?: number }>,
@@ -115,7 +116,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         case 'messages.list':
           return { messages: state.messages };
         case 'runs.list':
-          return { runs: [] };
+          return { runs: state.runs };
         case 'tasks.active':
           return { tasks: [] };
         case 'approvals.list':
@@ -163,6 +164,7 @@ beforeEach(() => {
   state.model = '';
   state.agentId = '';
   state.messages = [];
+  state.runs = [];
   state.calls = [];
   state.membersSnapshot = null;
   state.conversationMetadata = {};
@@ -233,10 +235,68 @@ describe('ChatSession', () => {
     emit('run.status', { run: runOf({ id: 'run-l', status: 'running', conversationId: 'left' }) });
     emit('run.progress', { runId: 'run-l', text: 'left-only' });
     expect(left.activeRuns.map((entry) => entry.progress)).toEqual(['left-only']);
+    expect(left.activeRuns[0]?.narration).toBe('');
     expect(right.activeRuns).toEqual([]);
 
     left.dispose();
     right.dispose();
+  });
+
+  it('narration 独立于 toolName，空串不覆盖，lastProgress 恢复，onNarration 只报对话轮', async () => {
+    state.runs = [
+      runOf({
+        id: 'run-open',
+        status: 'running',
+        conversationId: 'c1',
+        lastProgress: '恢复的状态',
+      }),
+    ];
+    const restored = new ChatSession();
+    await restored.open('c1');
+    expect(restored.activeRuns.map((entry) => entry.narration)).toEqual(['恢复的状态']);
+    restored.dispose();
+
+    state.runs = [];
+    const live = new ChatSession();
+    await live.open('c1');
+    const notices: string[] = [];
+    const stop = live.onNarration((notice) => {
+      notices.push(`${notice.conversationId}:${notice.runId}:${notice.text}`);
+    });
+    emit('run.status', {
+      run: runOf({ id: 'run-live', status: 'running', conversationId: 'c1' }),
+    });
+    emit('run.progress', { runId: 'run-live', narration: '我先查一下' });
+    emit('run.progress', {
+      runId: 'run-live',
+      toolName: 'search_messages',
+      text: '正在检索',
+    });
+    emit('run.progress', { runId: 'run-live', narration: '' });
+    const entry = live.activeRuns.find((item) => item.run.id === 'run-live');
+    expect(entry?.narration).toBe('我先查一下');
+    expect(entry?.toolName).toBe('search_messages');
+    expect(entry?.progress).toBe('正在检索');
+    expect(notices).toEqual(['c1:run-live:我先查一下']);
+
+    emit('run.status', {
+      run: runOf({
+        id: 'run-task',
+        status: 'running',
+        conversationId: 'c1',
+        loopType: 'task',
+        lastProgress: '任务进度',
+      }),
+    });
+    expect(live.activeRuns.find((item) => item.run.id === 'run-task')?.narration).toBe('');
+    emit('run.progress', { runId: 'run-task', narration: '任务不朗读' });
+    expect(notices).toEqual(['c1:run-live:我先查一下']);
+
+    stop();
+    emit('run.progress', { runId: 'run-live', narration: '下一句' });
+    expect(notices).toEqual(['c1:run-live:我先查一下']);
+    expect(live.activeRuns.find((item) => item.run.id === 'run-live')?.narration).toBe('下一句');
+    live.dispose();
   });
 
   it('dispose stops later events', async () => {

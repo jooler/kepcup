@@ -18,6 +18,7 @@ import { mcpContribution } from './mcp.js';
 import { modelsContribution } from './models.js';
 import { profileContribution } from './profile.js';
 import { remoteContribution } from './remote.js';
+import { skillsContribution } from './skills.js';
 import type { SettingAdapterContribution } from './types.js';
 
 /**
@@ -34,6 +35,7 @@ export const SETTING_ADAPTER_CONTRIBUTIONS: readonly SettingAdapterContribution[
   remoteContribution,
   mailContribution,
   mcpContribution,
+  skillsContribution,
   legacyContribution,
 ];
 

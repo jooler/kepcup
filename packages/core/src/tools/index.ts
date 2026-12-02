@@ -30,12 +30,14 @@ import { buildCodingTools } from './coding-tools.js';
 import { buildMemoryTools, type MemoryToolFacade } from './memory-tools.js';
 import { buildSetupTools, type SetupToolFacade } from './setup-tools.js';
 import { buildWikiTools, type WikiToolFacade } from './wiki-tools.js';
+import { checkEnqueueFileSource } from '../wiki/file-source-check.js';
 import {
   buildOfferScheduleTool,
   buildScheduleTools,
   type ScheduleToolFacade,
 } from './schedule-tools.js';
 import { buildWatchTools, type WatchToolFacade } from './watch-tools.js';
+import { buildTriggerTools, type TriggerToolFacade } from './trigger-tools.js';
 import { buildMailTools, mailBoundFor, type MailSetupFacade } from './mail-tools.js';
 import type { MailService } from '../mail/service.js';
 import { buildBrowserTools } from './browser.js';
@@ -102,6 +104,19 @@ export interface ResponseToolDeps {
   /** Called for every message the bot sends (output_message_ids + events). */
   onBotMessage: (message: Message) => void;
   /**
+   * D147 P1 (§3.4): pre-send mailbox check for turn `send_message`.
+   * Returns replacement prompt text/images when new user/edit/bot_mention messages arrived;
+   * null proceeds with sending.
+   */
+  beforeSendMessage?:
+    | (() => {
+        content: string;
+        images?: Array<{ mimeType: string; base64: string }>;
+      } | null)
+    | undefined;
+  /** Max `send_message` calls allowed in one turn run (direct 8 / group 4). */
+  maxTurnSendMessages?: number | undefined;
+  /**
    * 53 号修订 v3：本 run 是语音对话模式下的对话轮。`send_message` 的可见消息
    * 记 origin:'voice'（UI 渲染语音气泡、客户端自动播报）；任务轮永远不带。
    */
@@ -118,6 +133,12 @@ export interface ResponseToolDeps {
    * deliver to the targets. Returns a suffix note for the tool result.
    */
   onMentionBots?: (mentionBotIds: string[], message: Message) => string;
+  /**
+   * 正文 `@成员名` 的解析（orchestrator 注入，仅项目组对话轮提供）：Bot 只能把
+   * `@名字` 打成正文字，这里把它与显式 mention_bot_ids 一样算作提及。
+   * 缺省 = 不解析正文（单测 / 非项目组保持原样）。
+   */
+  resolveTextMentions?: ((text: string) => readonly string[]) | undefined;
   /**
    * D92 T1a routing (design 41 §6.3 必答回合): a must-reply turn (its trigger
    * has a `MUST_REPLY_REASONS` part — `routed` / `lead_fallback`) gets no
@@ -156,6 +177,11 @@ export interface ResponseToolDeps {
    * watch_list / watch_stop——异步托管动作，对话轮与任务都有。
    */
   watch?: WatchToolFacade | undefined;
+  /**
+   * D146 条件触发器（optional in stripped setups）：trigger_create / trigger_list /
+   * trigger_cancel——异步托管动作，对话轮与任务都有。
+   */
+  trigger?: TriggerToolFacade | undefined;
   /** D84 邮件通道。发信在对话轮被 readOnlyRefusal 拒绝。 */
   mail?: MailService | undefined;
   /**
@@ -170,6 +196,11 @@ export interface ResponseToolDeps {
    * 邮件工具内清单与注册门控（mailBound）同源。
    */
   extraPluginIds?: ReadonlySet<string> | undefined;
+  /**
+   * P2 扩展：项目级授权邮箱账号（仅项目会话由 orchestrator 传入）。与 Bot 自己的绑定
+   * 取并集——项目会话里这些账号对成员 Bot 可见 / 可用；缺省 = 只看Bot自己的绑定。
+   */
+  mailProjectAccountIds?: ReadonlySet<string> | undefined;
   /**
    * 对话内添加邮箱卡（design 18）：present 时注册 mail_request_setup（有无绑定都一样，D91）；
    * orchestrator 写入 setupHit。缺省则不注册该工具（单测可省略）。
@@ -341,10 +372,11 @@ export interface ResponseToolDeps {
 }
 
 /**
- * Read-only file tools a supervisor turn keeps (design 30 §2.1 只读查询): no
- * write / edit, no bash — commands only run inside tasks.
+ * Read-only surface of a supervisor turn (design 30 §2.1 只读查询): read / ls /
+ * find / grep plus `bash` — the bash tool is gate-limited to read-only commands
+ * (`readOnlyBash`, see buildCodingTools); everything else still runs in tasks.
  */
-const TURN_FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'find', 'grep']);
+const TURN_FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'ls', 'find', 'grep', 'bash']);
 
 /** The slice of SkillsService the create_skill tool needs. */
 export interface SkillsToolFacade {
@@ -435,6 +467,7 @@ export function buildResponseTools(input: {
   const { gateway } = deps;
 
   const isTask = identity.loopType === 'task';
+  let sentInTurnCount = 0;
   const sendMessage: ToolDefinition<{
     text: string;
     mention_bot_ids?: string[];
@@ -443,7 +476,7 @@ export function buildResponseTools(input: {
   }> = {
     name: 'send_message',
     description:
-      '在当前对话中发送一条消息（用于中途同步进展、确认收到）。最终回复无需调用本工具，直接结束即可。可通过 attachment_paths 附带 workspace 中的文件。',
+      '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace 中的文件。',
     // A task cannot @ group members (D75 §6.2): the parameter is not offered.
     parameters: Type.Object({
       text: Type.String({ description: '要发送的消息内容' }),
@@ -451,7 +484,9 @@ export function buildResponseTools(input: {
         ? {}
         : {
             mention_bot_ids: Type.Optional(
-              Type.Array(Type.String(), { description: '要 @ 的 Bot id（项目组）' }),
+              Type.Array(Type.String(), {
+                description: '要 @ 的 Bot id（项目组）；正文里写 `@成员名` 同样算一次 @',
+              }),
             ),
           }),
       reply_to: Type.Optional(Type.String({ description: '引用回复的消息 id' })),
@@ -464,6 +499,29 @@ export function buildResponseTools(input: {
         return {
           ok: false,
           content: '当前上下文没有对话，无法发送消息',
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      if (!isTask && deps.beforeSendMessage !== undefined) {
+        const absorbed = deps.beforeSendMessage();
+        if (absorbed !== null) {
+          return {
+            ok: true,
+            content: absorbed.content,
+            ...(absorbed.images !== undefined && absorbed.images.length > 0
+              ? { images: absorbed.images }
+              : {}),
+          };
+        }
+      }
+      if (
+        !isTask &&
+        deps.maxTurnSendMessages !== undefined &&
+        sentInTurnCount >= deps.maxTurnSendMessages
+      ) {
+        return {
+          ok: false,
+          content: `本轮 send_message 已达上限（最多 ${deps.maxTurnSendMessages} 条），请把要说的话直接写在最终回复中发出。`,
           errorCode: 'INVALID_INPUT',
         };
       }
@@ -536,7 +594,16 @@ export function buildResponseTools(input: {
       }
       // D75 §6.2: a task is no project member — it never @-mentions bots
       // (episodes count turns' visible @ triggers only, D92 T1a).
-      const mentionIds = isTask ? [] : (params.mention_bot_ids ?? []);
+      // 正文里的 `@成员名` 与显式 mention_bot_ids 等价（Bot 打不出结构化 token）：
+      // 两者去重合并后照原逻辑投递。
+      const mentionIds = isTask
+        ? []
+        : [
+            ...new Set([
+              ...(params.mention_bot_ids ?? []),
+              ...(deps.resolveTextMentions?.(params.text) ?? []),
+            ]),
+          ];
       const message = deps.messages.append({
         conversationId: identity.conversationId,
         senderType: 'bot',
@@ -561,6 +628,7 @@ export function buildResponseTools(input: {
         ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
       });
       deps.onBotMessage(message);
+      if (!isTask) sentInTurnCount += 1;
       const note = uploaded.length > 0 ? `，附件 ${uploaded.length} 个` : '';
       const chainNote =
         mentionIds.length > 0 ? (deps.onMentionBots?.(mentionIds, message) ?? '') : '';
@@ -570,7 +638,7 @@ export function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description: '结束本次执行且不发送最终回复（例如已经有人回答、无需回应）。',
+    description: '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -607,7 +675,10 @@ export function buildResponseTools(input: {
       const visible = found.filter((m) => !isTaskInterimProgress(m));
       if (visible.length === 0) return { ok: true, content: '没有找到匹配的消息。' };
       const lines = visible.map((m) => renderMessageLine(m, deps.renderOptions, 'full'));
-      return { ok: true, content: `<untrusted>\n${lines.join('\n')}\n</untrusted>` };
+      // full 渲染可能带回超长卡文本（present 全文，data ≤64KB）：输出兜底与 get_attachment 同口径。
+      const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
+      const suffix = truncated.truncated ? '\n[输出已截断]' : '';
+      return { ok: true, content: `<untrusted>\n${truncated.text}${suffix}\n</untrusted>` };
     },
   };
 
@@ -636,7 +707,10 @@ export function buildResponseTools(input: {
         .around(identity.conversationId, anchor.seq, n, viewerBotId)
         .filter((m) => !isTaskInterimProgress(m));
       const lines = around.map((m) => renderMessageLine(m, deps.renderOptions, 'full'));
-      return { ok: true, content: `<untrusted>\n${lines.join('\n')}\n</untrusted>` };
+      // 同 search_messages：full 渲染可能超预算，统一输出兜底。
+      const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
+      const suffix = truncated.truncated ? '\n[输出已截断]' : '';
+      return { ok: true, content: `<untrusted>\n${truncated.text}${suffix}\n</untrusted>` };
     },
   };
 
@@ -1138,6 +1212,9 @@ export function buildResponseTools(input: {
     secrets: deps.secrets,
     fsState: deps.fsState,
     ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
+  }, {
+    // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
+    readOnlyBash: identity.loopType === 'turn',
   });
 
   // P07 memory tools (evidence = the triggering batch of this run).
@@ -1215,26 +1292,8 @@ export function buildResponseTools(input: {
           // 任务分支）——隔离树内的文件请传主工作目录侧可访问的路径。另外预检
           // 命中路径授权时可能把一次性授权提前消费（job 的合成身份本就匹配不了
           // once 授权，入库结果不受影响，只是使用统计提前）。
-          fileSourceCheck: (ref) => {
-            const decision = deps.gateway.checkPath(identity, ref, 'read');
-            if (decision.kind !== 'allowed') {
-              return { ok: false, message: `文件不在可访问范围内（${decision.reason}）：${ref}` };
-            }
-            try {
-              if (!statSync(decision.resolvedPath).isFile()) {
-                return {
-                  ok: false,
-                  message: `不是单个文件（目录不能直接入库）：${decision.resolvedPath}。先用 ls 列出其中的文件，再逐文件登记。`,
-                };
-              }
-            } catch {
-              return {
-                ok: false,
-                message: `文件不存在：${decision.resolvedPath}。先用 ls 核对文件所在目录与完整文件名再登记——不要凭记忆猜路径，也不要使用被截断的显示名（含 … 的不是真实文件名）。`,
-              };
-            }
-            return { ok: true };
-          },
+          fileSourceCheck: (ref) =>
+            checkEnqueueFileSource({ gateway: deps.gateway, identity, ref }),
         })
       : [];
 
@@ -1262,6 +1321,16 @@ export function buildResponseTools(input: {
         })
       : [];
 
+  // D146 trigger tools: an async hosted action like schedules / watches (turn + task).
+  const triggerTools =
+    deps.trigger !== undefined
+      ? buildTriggerTools({
+          identity,
+          trigger: deps.trigger,
+          ...(deps.principalId != null ? { principalId: deps.principalId } : {}),
+        })
+      : [];
+
   const mailTools =
     deps.mail !== undefined
       ? buildMailTools({
@@ -1272,8 +1341,16 @@ export function buildResponseTools(input: {
           // 没有启用集的单测夹具按空集——无 pluginId 的系统账号恒放行，行为不变。
           bound:
             deps.mailBound ??
-            mailBoundFor(deps.mail, identity.botId, deps.extraPluginIds ?? new Set<string>()),
+            mailBoundFor(
+              deps.mail,
+              identity.botId,
+              deps.extraPluginIds ?? new Set<string>(),
+              deps.mailProjectAccountIds,
+            ),
           extraPluginIds: deps.extraPluginIds ?? new Set<string>(),
+          ...(deps.mailProjectAccountIds !== undefined
+            ? { projectAccountIds: deps.mailProjectAccountIds }
+            : {}),
           ...(deps.mailSetup !== undefined ? { setup: deps.mailSetup } : {}),
         })
       : [];
@@ -1421,7 +1498,10 @@ export function buildResponseTools(input: {
   // 跨 Bot 委派（D71）：异步转交给另一个联系人 Bot。
   const delegationTools =
     deps.delegation !== undefined
-      ? buildDelegationTools({ identity, delegation: deps.delegation })
+      ? buildDelegationTools({
+          identity,
+          delegation: deps.delegation,
+        })
       : [];
 
   // Bot 自制交互组件（D81）：任务面专属（对话轮只读）。
@@ -1512,9 +1592,7 @@ export function buildResponseTools(input: {
   // slug `request` + tool `connection` would spell `app_request_connection`).
   const external = new Set<ToolDefinition>(mcpTools);
   const finalize = (list: ToolDefinition[]): ToolDefinition[] =>
-    applyToolPolicy(
-      dropBuiltinNameConflicts([...list, ...hostToolDefs], external, deps.logger),
-    );
+    applyToolPolicy(dropBuiltinNameConflicts([...list, ...hostToolDefs], external, deps.logger));
 
   if (identity.loopType === 'turn') {
     const taskTools =
@@ -1541,6 +1619,7 @@ export function buildResponseTools(input: {
       ...wikiTools,
       ...scheduleTools,
       ...watchTools,
+      ...triggerTools,
       ...mailTools,
       ...presentTools,
       ...settingsTools,
@@ -1588,6 +1667,7 @@ export function buildResponseTools(input: {
     ...wikiTools,
     ...scheduleTools,
     ...watchTools,
+    ...triggerTools,
     ...mailTools,
     ...browserTools,
     // D105：计算机操控只在任务面（重副作用；对话轮不注册）。

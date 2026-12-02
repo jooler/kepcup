@@ -12,6 +12,7 @@ import {
   step,
   viaTask,
   waitFor,
+  waitForMessage,
   waitForRun,
   type FakeMcpTool,
   type FakeOAuthMcpServer,
@@ -328,6 +329,13 @@ describe('exposure and approvals', () => {
       loopType: 'task',
       timeoutMs: 60_000,
     });
+    // Wait for the task-completion turn to settle before expiring the connection
+    // and rescripting mock-main, otherwise pre-send check absorbs '再看看' into it.
+    await waitForMessage(
+      core,
+      env.conversationId,
+      (m) => m.senderType === 'bot' && m.content.text === '好',
+    );
 
     core.services.apps!.store.setStatus(env.connectionId, 'expired');
     llm.script('mock-main', [step().inTurn().replyText('已过期')]);

@@ -114,4 +114,10 @@ describe('risk distribution of the snapshots (re-export => review)', () => {
     const linear = entries.find((candidate) => candidate.meta.slug === 'linear');
     expect(linear?.meta.toolPolicy).toEqual({});
   });
+
+  it('producthunt: 32 tools; server annotations are the whole mix (toolPolicy is empty)', () => {
+    expect(distribution('producthunt')).toEqual({ read: 21, write: 4, destructive: 7 });
+    const producthunt = entries.find((candidate) => candidate.meta.slug === 'producthunt');
+    expect(producthunt?.meta.toolPolicy).toEqual({});
+  });
 });

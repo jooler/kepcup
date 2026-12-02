@@ -32,8 +32,8 @@ Include: Grok Bot, Muse / Dot, Rakazo / OpenDots (personal/team Bot assistants).
 
 ## Slogan
 
-- EN: *Build a team. Only for you.*
-- ZH: *创建一个团队，只为你服务！*
+- EN: *Create digital employees with KepCup. Become an efficiency monster.*
+- ZH: *用 KepCup 创建数字员工，变身效率狂魔*
 
 ## Domain & infra
 

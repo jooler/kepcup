@@ -1,0 +1,39 @@
+{
+  "name": "com.producthunt/mcp",
+  "title": "Product Hunt",
+  "description": "查找 Product Hunt 的产品、榜单与评论，管理我的 launch 与广告草稿",
+  "version": "1.0.1",
+  "websiteUrl": "https://www.producthunt.com",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.producthunt.com/mcp"
+    }
+  ],
+  "_meta": {
+    "app.kepcup/connector": {
+      "slug": "producthunt",
+      "icon": "producthunt.svg",
+      "category": "other",
+      "tier": "community",
+      "auth": {
+        "kind": "oauth",
+        "registration": "auto",
+        "clientRef": null,
+        "scopes": {
+          "default": [],
+          "write": []
+        }
+      },
+      "toolPolicy": {},
+      "whoami": {
+        "tool": "get_my_account",
+        "labelPath": "data.username",
+        "subjectPath": "data.id"
+      },
+      "skills": [],
+      "ui": true,
+      "privacyPolicy": "https://www.producthunt.com/privacy"
+    }
+  }
+}

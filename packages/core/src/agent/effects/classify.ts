@@ -1,3 +1,5 @@
+import { stripMentionNoise } from '@kepcup/shared';
+
 import type { ToolRisk } from '../../mcp/risk.js';
 
 /**
@@ -27,6 +29,23 @@ export interface EffectClassContext {
 }
 
 type Rule = EffectClass | ((params: Record<string, unknown>) => EffectClass);
+
+/**
+ * 正文里是否有「像一次 @」的片段（send_message 的台账判定用）。
+ *
+ * 分类发生在工具网关（recorder 的 begin），此刻拿不到项目组成员候选——成员列表只在
+ * orchestrator 侧——所以不能用 shared 的 resolveTextMentions 精确解析。退化口径：用同一个
+ * stripMentionNoise 剥掉代码块与「>」引用行（不复制解析器的正则），再看剩下文字里有没有
+ * 落在提及边界上的 @（邮箱 a@b.com 的 @ 前是字母 / 数字，排除）。
+ *
+ * 取舍：这是 resolveTextMentions 的**保守超集**——正文里写了 @某名字 但那个名字不是本项目组
+ * 成员时也会记一行 external。台账只多记一行（与「未登记工具名一律按 external」同口径），
+ * 不改变投递行为；宁可多记，不漏记对外投递。
+ */
+export function hasTextMention(text: unknown): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  return /(?<=^|[^\p{L}\p{N}_@-])@/u.test(stripMentionNoise(text));
+}
 
 /**
  * 内置工具词表（tools/**、wiki/maintenance-tools.ts、skills/authoring-tools.ts、widgets/craft/tools.ts 的
@@ -99,11 +118,14 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   // --- 对话与消息 ---
   /**
    * 应用内消息（本机对话，无外部渠道）→ local；@ 了其他 Bot 时会触发它们执行
-   * （与委派同类）→ external。
+   * （与委派同类）→ external。两种 @ 都算：显式 mention_bot_ids，以及正文里的
+   * @成员名（Bot 打不出结构化 token，core 用 resolveTextMentions 解析正文补齐，
+   * 见 tools/index.ts 与 shared 的 mentions.ts）。
    */
   send_message: (params) => {
     const mentions = params['mention_bot_ids'];
-    return Array.isArray(mentions) && mentions.length > 0 ? 'external' : 'local';
+    if (Array.isArray(mentions) && mentions.length > 0) return 'external';
+    return hasTextMention(params['text']) ? 'external' : 'local';
   },
   skip_reply: 'none',
   search_messages: 'none',

@@ -12,7 +12,7 @@ import { decideMcpTool, type McpToolDecision } from '../mcp/policy.js';
 import type { McpService } from '../mcp/service.js';
 import type { ToolRiskDetail } from '../mcp/risk.js';
 import type { AppConnectionStore } from './connection-store.js';
-import { isCustomConnectionId } from './connection-store.js';
+import { isCustomConnectionId, isUnsettledScratch } from './connection-store.js';
 import type { ConnectorCatalog } from './catalog.js';
 import { applyCatalogOverlay, classifyAppToolRisk, type CatalogToolPolicyInput } from './policy.js';
 import type { ToolLockService } from './tool-lock.js';
@@ -121,6 +121,20 @@ export class ConnectedApps {
 
   attachPluginOwnerOf(query: (connectorSlug: string) => string | null): void {
     this.#deps.pluginOwnerOf = query;
+  }
+
+  /**
+   * 连接 id → 属主插件 id（D105 P2 扩展的项目级连接授权用它校验 refId）：不存在 /
+   * 自定义连接 / 目录里已下架的连接 = null。
+   *
+   * 临时行（connecting 的 scratch 行）也返回 null（审查 M3-b）：它还不是账号，三条删除路径
+   * （授权放弃、同账号合并、启动恢复）都绕过 disconnector，一旦被授权就留下不会自愈的
+   * 授权行。UI 本就不列它，这里堵住直调 RPC 的路径。
+   */
+  pluginOwnerOfConnection(connectionId: string): string | null {
+    const view = this.view(connectionId);
+    if (view === null || isUnsettledScratch(view.connection)) return null;
+    return this.pluginOwnerOfEntry(view.slug);
   }
 
   /**

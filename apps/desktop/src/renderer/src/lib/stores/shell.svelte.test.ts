@@ -229,6 +229,25 @@ describe('对话内设置卡深链：Bot 详情 / 工作目录设置（todo/conv
   });
 });
 
+describe('右栏入口深链：定时任务 / 触发器（D146）', () => {
+  beforeEach(() => {
+    shell.rightPanelCollapsed = true;
+    shell.rightPanelTabRequest = null;
+  });
+
+  it('openSchedules 展开右栏并请求「定时任务」', () => {
+    shell.openSchedules();
+    expect(shell.rightPanelCollapsed).toBe(false);
+    expect(shell.rightPanelTabRequest).toBe('schedules');
+  });
+
+  it('openTriggers 展开右栏并请求「触发器」（独立入口，不复用定时任务）', () => {
+    shell.openTriggers();
+    expect(shell.rightPanelCollapsed).toBe(false);
+    expect(shell.rightPanelTabRequest).toBe('triggers');
+  });
+});
+
 describe('主视图（D90）', () => {
   it('启动默认是对话；openWorkbench 切到工作台', () => {
     shell.mainView = 'chats';

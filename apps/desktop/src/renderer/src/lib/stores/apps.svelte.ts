@@ -14,6 +14,7 @@ import {
   applyFlowEvent,
   connectionForTarget,
   isTerminalPhase,
+  needsClientCredentials,
   targetKey,
   type FlowView,
 } from '$lib/features/apps/connect-flow';
@@ -39,6 +40,17 @@ class AppsState {
   flows = $state<Record<string, FlowView>>({});
   /** 目标键 → 当前流程 id。 */
   flowIdByTarget = $state<Record<string, string>>({});
+  /**
+   * 已发起、尚未到终态的连接目标（目标键 → true）。首连期间 core 先把令牌落到**临时行**
+   * （`status: 'connecting'`），`apps.connections.list` 明确不返回这类行（`isUnsettledScratch`），
+   * 所以界面在流程期间看到的连接数恒为 0——「这个应用一条连接都没有」是流程本身的状态，
+   * 不是被删掉了。视图据此豁免「连接被删」的判断，否则首连一开始就被弹回插件网格。
+   * 在 `connect()` 里**同步**打标（状态事件可能先于 RPC 返回到达）。撤标只发生在这一代
+   * 连接真正结束时：`done` / `cancelled` / 失败、这次 `connect()` 抛错、显式 `clearFlow`、
+   * core 重启。`failed` + `OAUTH_CLIENT_REQUIRED` 不是结束——流程停在原地面板上等手填
+   * 客户端，撤标会把这张表单卸掉。更早那一次流程的终态也不能撤掉下一次连接的标记。
+   */
+  connectingTargets = $state<Record<string, true>>({});
   loaded = $state(false);
   /**
    * 连接 id → 工具清单（`apps.connections.tools`，Bot 表单的工具数估计 / 风险提示用）。
@@ -55,6 +67,15 @@ class AppsState {
   #sawReady = false;
   /** flowId → 发起它的目标（`clearFlow` 据此清理）。 */
   readonly #targetByFlow = new Map<string, AppConnectTarget>();
+  /**
+   * 同一目标上 `connect()` / `clearFlow` 的代数。终态事件只撤自己那一代的标记：
+   * RPC 还在飞时收到上一次流程的 `failed`，不能把这一次的标记清掉。
+   */
+  readonly #connectEpoch = new Map<string, number>();
+  /** flowId → 发起它的那一代 `connect()`。 */
+  readonly #flowEpoch = new Map<string, number>();
+  /** 连接列表请求序号：后发起的结果才落状态（见 `refresh`）。 */
+  #listFetch = 0;
 
   start(): void {
     if (this.#started) return;
@@ -84,6 +105,10 @@ class AppsState {
     core.onEvent('core.status', (payload) => {
       if ((payload as { status?: string }).status !== 'ready') return;
       if (this.#sawReady) {
+        // 重启后进行中的流程全部没了：撤掉标记，并作废这一代。还在飞的 connect()
+        // 返回时不得把已经死掉的流程再挂回目标。
+        for (const [key, epoch] of this.#connectEpoch) this.#connectEpoch.set(key, epoch + 1);
+        this.connectingTargets = {};
         void this.refresh().catch(() => undefined);
         void this.refreshLocal().catch(() => undefined);
       }
@@ -98,9 +123,47 @@ class AppsState {
     // 终态一律拉最新连接列表与目录：完成 → 新账号 / 标签 / 状态；取消 / 失败 → 首次连接的临时行
     // 已被 core 删掉（`removed` 事件通常先到，这里兜底对齐，不让界面停在旧数据上）。
     if (isTerminalPhase(payload.phase)) {
+      this.#unmarkIfCurrent(payload.flowId);
       if (payload.connectionId !== undefined) this.invalidateTools(payload.connectionId);
       void this.refresh().catch(() => undefined);
     }
+  }
+
+  /**
+   * 终态属于「当前这一代」连接时才撤标。`OAUTH_CLIENT_REQUIRED` 的 `failed` 是停等，
+   * 不是结束（同一条流程还会继续发 `discovering`）。
+   */
+  #unmarkIfCurrent(flowId: string): void {
+    const target = this.#targetByFlow.get(flowId);
+    if (target === undefined) return;
+    const key = targetKey(target);
+    const epoch = this.#flowEpoch.get(flowId);
+    if (epoch === undefined || this.#connectEpoch.get(key) !== epoch) return;
+    const view = this.flows[flowId];
+    if (view === undefined || !isTerminalPhase(view.phase)) return;
+    if (needsClientCredentials(view)) return;
+    this.#unmarkConnecting(key);
+    this.#flowEpoch.delete(flowId);
+  }
+
+  /**
+   * 该目标是否有连接流程在跑（首连的临时行不在 `apps.connections.list` 里，界面看不到）。
+   * 视图用它豁免「连接被删 / 0 账号」的判断——流程期间这些是过程状态，不是用户动作的结果。
+   */
+  connectInProgress(target: AppConnectTarget): boolean {
+    return this.connectingTargets[targetKey(target)] === true;
+  }
+
+  #markConnecting(key: string): void {
+    if (this.connectingTargets[key] === true) return;
+    this.connectingTargets = { ...this.connectingTargets, [key]: true };
+  }
+
+  #unmarkConnecting(key: string): void {
+    if (this.connectingTargets[key] !== true) return;
+    const { [key]: _done, ...rest } = this.connectingTargets;
+    void _done;
+    this.connectingTargets = rest;
   }
 
   /** 丢弃某连接缓存的工具清单（下次 `connectionTools` 重拉）。 */
@@ -141,10 +204,14 @@ class AppsState {
    * 账号数，随连接变化一起刷新）。
    */
   async refresh(): Promise<void> {
+    const ticket = ++this.#listFetch;
     try {
       const { connections } = (await core.call('apps.connections.list', {
         includeCustom: true,
       })) as { connections: AppConnection[] };
+      // 慢返回的旧请求不能盖住后发起的列表。首连结算后如果被「还没有这个账号」的旧列表
+      // 盖住，退出判断会把刚连上的应用当成已删除，面板被卸掉、人被弹回插件网格。
+      if (ticket !== this.#listFetch) return;
       this.connections = connections;
       this.loaded = true;
     } finally {
@@ -262,15 +329,31 @@ class AppsState {
     target: AppConnectTarget,
     options: { scopes?: string[]; grantBotId?: string; connectionId?: string } = {},
   ): Promise<string> {
-    const { flowId } = (await core.call('apps.connect', {
-      target,
-      ...(options.scopes !== undefined ? { scopes: options.scopes } : {}),
-      ...(options.grantBotId !== undefined ? { grantBotId: options.grantBotId } : {}),
-      ...(options.connectionId !== undefined ? { connectionId: options.connectionId } : {}),
-    })) as { flowId: string };
-    this.#targetByFlow.set(flowId, target);
-    this.flowIdByTarget = { ...this.flowIdByTarget, [targetKey(target)]: flowId };
-    return flowId;
+    const key = targetKey(target);
+    const epoch = (this.#connectEpoch.get(key) ?? 0) + 1;
+    this.#connectEpoch.set(key, epoch);
+    // 先打标再发 RPC：core 建临时行后立刻广播 `apps.connection_status`，那次刷新里临时行还不在
+    // 连接列表里；标记若晚一步，视图已经按「0 账号」判断过一轮。
+    this.#markConnecting(key);
+    try {
+      const { flowId } = (await core.call('apps.connect', {
+        target,
+        ...(options.scopes !== undefined ? { scopes: options.scopes } : {}),
+        ...(options.grantBotId !== undefined ? { grantBotId: options.grantBotId } : {}),
+        ...(options.connectionId !== undefined ? { connectionId: options.connectionId } : {}),
+      })) as { flowId: string };
+      // 代数已经往前走（又点了一次，或中途 clearFlow）：不要把旧 flowId 写回目标，
+      // 也不要撤掉新一代的标记。终态若早于这次返回，挂上目标后就地收尾。
+      if (this.#connectEpoch.get(key) !== epoch) return flowId;
+      this.#targetByFlow.set(flowId, target);
+      this.#flowEpoch.set(flowId, epoch);
+      this.flowIdByTarget = { ...this.flowIdByTarget, [key]: flowId };
+      this.#unmarkIfCurrent(flowId);
+      return flowId;
+    } catch (error) {
+      if (this.#connectEpoch.get(key) === epoch) this.#unmarkConnecting(key);
+      throw error;
+    }
   }
 
   /** `awaiting_consent` 下用户核对授权域名后继续：core 经主进程打开系统浏览器。 */
@@ -293,6 +376,9 @@ class AppsState {
   /** 收起目标的流程提示（终态的失败 / 取消卡片）。 */
   clearFlow(target: AppConnectTarget): void {
     const key = targetKey(target);
+    // 代数往前走：正在飞的 `connect()` 返回后不得把刚收起的标记补回来。
+    this.#connectEpoch.set(key, (this.#connectEpoch.get(key) ?? 0) + 1);
+    this.#unmarkConnecting(key);
     const flowId = this.flowIdByTarget[key];
     if (flowId === undefined) return;
     const { [key]: _removed, ...rest } = this.flowIdByTarget;

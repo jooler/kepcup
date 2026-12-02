@@ -36,7 +36,14 @@ export type {
 export type MainView = 'chats' | 'workbench';
 
 /** 项目组会话内容区的模块视图（D92 41 §11.2）；'settings' 是项目详情页。 */
-export type ProjectView = 'chat' | 'wiki' | 'board' | 'okr' | 'calendar' | 'settings';
+export type ProjectView =
+  | 'chat'
+  | 'wiki'
+  | 'board'
+  | 'tasks'
+  | 'okr'
+  | 'calendar'
+  | 'settings';
 
 class ShellState {
   /**
@@ -314,6 +321,12 @@ class ShellState {
   openSchedules(): void {
     this.rightPanelCollapsed = false;
     this.rightPanelTabRequest = 'schedules';
+  }
+
+  /** 展开右栏并切到「触发器」（与定时任务同层的独立入口；项目组的触发器在项目详情页分区里）。 */
+  openTriggers(): void {
+    this.rightPanelCollapsed = false;
+    this.rightPanelTabRequest = 'triggers';
   }
 
   /** 展开右栏并切到「便签」（仅私聊）：从消息侧追加便签后把结果展示出来。 */

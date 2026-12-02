@@ -44,6 +44,8 @@ export interface Copy {
   hero: {
     eyebrow: string;
     title: string;
+    /** Optional visual line breaks for the hero slogan; the plain `title` stays the canonical full string. */
+    titleLines?: readonly string[];
     lede: string;
     primary: string;
     secondary: string;

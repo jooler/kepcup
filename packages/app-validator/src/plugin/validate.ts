@@ -495,10 +495,10 @@ async function checkConnector(
       }),
     );
   }
-  // `checkManifest` is the submission-side check: it fills a `releaseGate` placeholder before
-  // parsing. The installer (`rewriteConnectorEntry`) parses the raw JSON strictly instead, so
-  // a file that only passes with the placeholder would validate here and still fail to
-  // install. Run the installer's parse too and report what it would reject.
+  // `checkManifest` still injects a legacy `releaseGate` placeholder when the field is absent.
+  // The catalog schema no longer has that field, so the placeholder is stripped and does not
+  // change whether the parse succeeds. The installer (`rewriteConnectorEntry`) parses the raw
+  // JSON with the same schema; run that parse too and report anything it would reject.
   const strict = connectorCatalogEntrySchema.safeParse(raw);
   if (!strict.success) {
     const issues = strict.error.issues.slice(0, 3).map((issue) => {
@@ -511,7 +511,7 @@ async function checkConnector(
         'error',
         `Connector file does not match the catalog entry schema the installer uses: ${issues.join('; ')}`,
         {
-          hint: 'Plugin connector entries must be complete as written (KepCup rewrites releaseGate to "plugin" but does not fill it in).',
+          hint: 'Plugin connector entries must be complete as written: the installer parses server.json strictly (no submission-side placeholder is applied; releaseGate is no longer part of the schema).',
           subject: file,
           details: { issues },
         },

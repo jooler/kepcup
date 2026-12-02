@@ -62,6 +62,16 @@ export function bindMailMethods(services: CoreServices): Record<string, RpcMetho
         );
       }
       mail().delete(input.id);
+      // 数据卫生（审查 M3）：账号删除后清掉项目级连接授权里对它的引用。
+      //
+      // 能走到这里的只有非实例账号（实例账号上面已拒），所以这条不是「删实例账号」的主
+      // 路径——那条走 plugins.instances.delete 的删前收集。它覆盖的是账号与实例解绑之后
+      // 的残留：plugin_instances 行被删时 mail_accounts.instance_id 走 ON DELETE SET
+      // NULL（0058），账号仍在、pluginId 变 null，而它的项目授权行还在（正常卸载会经
+      // removePluginFromAll 清掉，只有绕过卸载的删行才留得下来）。授权行按 ref_id 删，
+      // 不依赖当下的 pluginId，所以这里确实清得到；用例见 mail-service-fixes 的
+      // 「解绑后删除仍清授权行」。
+      services.domain?.projects.purgeConnections('mail', [input.id]);
       return { ok: true as const };
     }),
     'mail.accounts.setBots': method(

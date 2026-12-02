@@ -79,6 +79,10 @@ export const ID_PREFIXES = {
   pli: 'pli_',
   /** AI 生成内容举报（main.db report_outbox，todo/ai-content-reporting.md §5.2）。 */
   rep: 'rep_',
+  /** 条件触发器（D146，main.db triggers）。 */
+  trg: 'trg_',
+  /** 一次进程启动（D146，main.db host_boots）。 */
+  boot: 'boot_',
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

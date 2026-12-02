@@ -21,6 +21,7 @@ import {
   TASK_PEER_WAIT_RESULT_MAX_CHARS,
   TASK_PEER_WAIT_TTL_MAX_MS,
   TASK_PEER_WAIT_TTL_MS,
+  NARRATION_MAX_CHARS,
   TASK_QUESTION_TTL_MS,
   TASK_REDELIVER_AFTER_MS,
   TASK_REDELIVER_MAX_ATTEMPTS,
@@ -856,6 +857,12 @@ export class TaskHost implements TaskToolFacade {
    */
   readonly #unsettled = new Map<string, TaskOutcome>();
   /**
+   * Tasks whose visible settlement landed but whose tail has not run yet
+   * (subagent close / shadow snapshot sit in between): `settleTail` clears it,
+   * and a re-settlement of the already-terminal task still owes its tail.
+   */
+  readonly #settleTails = new Set<string>();
+  /**
    * Tasks blocked in `ask_user` (§2.4.6): the visible question card and the
    * waiter its answer (a card option, or the turn's inject_task) resolves.
    */
@@ -1257,7 +1264,11 @@ export class TaskHost implements TaskToolFacade {
         ...fallback,
       });
     }
-    if (task.awaitingInput) this.#deps.runs.update(task.id, { awaitingInput: false });
+    // 等问标志的唯一清入口：run 行与对外视图一起变。这里没走
+    // #resolveQuestion（本进程已没有在等的问题——重启后 / 问题已在别处作废），
+    // 只清标志也照样要推 run.status，与回答路径同一口径（提示行 / 详情页兜底
+    // 都读这两条推送）。
+    this.#clearAwaitingInput(task.id);
     this.publishUpdate(task.id);
     return { delivery };
   }
@@ -1787,7 +1798,24 @@ export class TaskHost implements TaskToolFacade {
       text: input.text,
       questionMessageId: input.questionMessageId,
     });
+    // 置位与清除同一口径：run 行进 awaiting_input，run.status 与 task.updated
+    // 都推——渲染端详情页的提示行只看 task.updated（缺了它就得靠某个无关的
+    // 可见变化顺带刷新）。
     this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: true }));
+    this.publishUpdate(taskId);
+  }
+
+  /**
+   * 等问标志（`awaiting_input`）的唯一清除入口：回答、自由文本转交、结案、
+   * 启动修复都走这里。run 行与对外视图必须同时落到 false，`run.status` /
+   * `task.updated` 两条推送保持一致（详情页提示行只读 task.updated）。
+   */
+  #clearAwaitingInput(taskId: string): void {
+    const task = this.#deps.runs.get(taskId);
+    if (task === null || !task.awaitingInput) return;
+    this.#safely(() =>
+      this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: false })),
+    );
   }
 
   /**
@@ -1990,12 +2018,7 @@ export class TaskHost implements TaskToolFacade {
   ): void {
     this.#questions.delete(taskId);
     this.#voidQuestionCard(question.messageId, answer, true);
-    const task = this.#deps.runs.get(taskId);
-    if (task?.awaitingInput === true) {
-      this.#safely(() =>
-        this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: false })),
-      );
-    }
+    this.#clearAwaitingInput(taskId);
     if (expired && question.expire !== undefined) question.expire(forTask);
     else question.resolve(forTask);
     this.publishUpdate(taskId);
@@ -2011,7 +2034,7 @@ export class TaskHost implements TaskToolFacade {
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) return;
     const trimmed = text.trim().replace(/\s+/g, ' ');
     if (trimmed.length === 0) return;
-    const line = clip(trimmed, 120);
+    const line = clip(trimmed, NARRATION_MAX_CHARS);
     if ((task.lastProgress ?? null) === line) {
       this.publishUpdate(taskId);
       return;
@@ -2164,6 +2187,29 @@ export class TaskHost implements TaskToolFacade {
       .filter((view): view is TaskView => view !== null);
   }
 
+  /**
+   * 项目组「任务」页（`tasks.listByProject`）：该项目会话 + 其成员子会话里拉起
+   * 的全部任务（进行中 + 已结束），最新在前、截断到 `limit`。
+   *
+   * 归属规则（与 D103 / projectScopeOf 同口径）：项目会话本身的任务算本项目组；
+   * 看板卡片的 card 会话（`parent_project_id` = 本项目）里的任务也算——卡片是
+   * 项目成员执行的现场，用户看到的是「这个项目里发生过什么」。委派交换会话
+   * （bot_direct）不在此列：它属于委派发起方与该 Bot 之间的事务，不属于项目组。
+   * 成员归属由视图的 `botId` 决定，分组在渲染层做（本方法只给时间倒序的平表）。
+   */
+  listByProjectViews(projectId: string, limit: number): TaskView[] {
+    const project = this.#deps.conversations.get(projectId);
+    if (project === null || project.type !== 'project') return [];
+    const conversationIds = [
+      projectId,
+      ...this.#deps.conversations.cardConversations({ projectId }).map((conversation) => conversation.id),
+    ];
+    return this.#deps.runs
+      .listTasksByConversationsRecent(conversationIds, limit)
+      .map((task) => this.view(task.id))
+      .filter((view): view is TaskView => view !== null);
+  }
+
   /** Pushes the task's view (`task.updated`); called on every visible change. */
   publishUpdate(taskId: string): void {
     const publish = this.#deps.publishTask;
@@ -2215,15 +2261,34 @@ export class TaskHost implements TaskToolFacade {
 
   /**
    * Settles a task: terminal entry (main.db) → task terminal (runs.db) → wake
-   * decision → delivery. Idempotent: a task already terminal is left as is
-   * (a host-stopped task's executor lands here afterwards).
+   * decision → delivery → tail. Idempotent: a task already terminal is left as
+   * is (a host-stopped task's executor lands here afterwards).
+   *
+   * The run executor splits the phases (`settleVisible` → subagent close /
+   * lease release → `settleTail`) so the visible part is not blocked by the
+   * teardown behind it; every other caller wants both at once.
    */
   settle(taskId: string, reported: TaskOutcome): Run | null {
+    const { run, tail } = this.settleVisible(taskId, reported);
+    if (tail) this.settleTail(taskId);
+    return run;
+  }
+
+  /**
+   * Settlement phase 1 — everything the user and the bot must see: terminal
+   * entry, terminal run row, peer digests, `task.updated`, wake delivery. All
+   * synchronous and cheap (no snapshot, no subagent wait), so the executor
+   * calls it right after the engine settles.
+   *
+   * `tail: true` = the tail is still owed: this call settled the task, or an
+   * earlier visible phase never reached its tail (crash / throw in between).
+   */
+  settleVisible(taskId: string, reported: TaskOutcome): { run: Run | null; tail: boolean } {
     const task = this.#deps.runs.get(taskId);
-    if (task === null || task.loopType !== 'task') return null;
+    if (task === null || task.loopType !== 'task') return { run: null, tail: false };
     if (isTerminalStatus(task.status)) {
       this.#unsettled.delete(taskId);
-      return task;
+      return { run: task, tail: this.#settleTails.has(taskId) };
     }
     // A settlement whose entry write failed earlier keeps its outcome (the
     // host's decision — cancel, forced failure — wins over the unwinding
@@ -2243,7 +2308,7 @@ export class TaskHost implements TaskToolFacade {
           { taskId, reported: outcome.status },
           'task settle swallowed; auto retry pending',
         );
-        return task;
+        return { run: task, tail: false };
       }
       this.#retryPending.delete(taskId);
     }
@@ -2263,7 +2328,7 @@ export class TaskHost implements TaskToolFacade {
       task.botId !== null &&
       task.conversationId !== null
     ) {
-      return this.#armAutoRetry(task, outcome);
+      return { run: this.#armAutoRetry(task, outcome), tail: false };
     }
     let error = outcome.error ?? null;
     let entry: Message | null = null;
@@ -2312,7 +2377,7 @@ export class TaskHost implements TaskToolFacade {
           launched.settledAt ??= this.#deps.clock.now();
           launched.controller.abort();
         }
-        return task;
+        return { run: task, tail: false };
       }
       entry = written?.message ?? null;
       created = written?.created ?? true;
@@ -2340,6 +2405,10 @@ export class TaskHost implements TaskToolFacade {
     }
     const updated = this.#deps.runs.update(taskId, {
       status,
+      // 结案即不再等输入：提问的工具调用随任务一起结束（#questions 已清），
+      // 行上残留 awaiting_input=1 会让终态视图 / 任务列表 / 看板徽标继续
+      // 报「等待用户回答」（取消时提问正开着的常见路径）。
+      awaitingInput: false,
       ...(status !== 'completed' && error !== null ? { error } : {}),
       ...(outcome.setup !== undefined ? { setup: outcome.setup } : {}),
       ...(status !== 'completed' && errorReason !== undefined ? { errorReason } : {}),
@@ -2358,24 +2427,46 @@ export class TaskHost implements TaskToolFacade {
     // task's own pending waits / send counters / claims are gone with it.
     this.#resolvePeerWaits(updated);
     this.#removeWaitsOfRun(taskId);
-    this.#deps.claims?.clear(taskId);
-    // Chat bubbles for interim are obsolete (status lives on the run); purge leftovers.
-    this.#safely(() => {
-      this.#deps.messages.purgeTaskInterim(taskId);
-    });
+    // 终态已定：claim 立刻作废（同步、不阻塞）——谁要写同一路径，当下就该被拒。
+    try {
+      this.#deps.claims?.clear(taskId);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { taskId, error: error instanceof Error ? error.message : String(error) },
+        'task claim release failed (settlement stands)',
+      );
+    }
     const launched = this.#launched.get(taskId);
     if (launched !== undefined) {
       launched.settledAt ??= this.#deps.clock.now();
       launched.controller.abort();
     }
+    // 终态订阅（grants / approvals / 工具输出暂存 / run.status 推送 / worktree
+    // 卡片）同步完成、不阻塞，放在可见阶段——渲染端第一时间看到终态。
     this.#cleanup(updated, launched !== undefined);
-    this.#afterTerminal(updated, entry);
     // 结算是可见变化：直接推 task.updated（含 result 报告）。start.ts
     // 的 run.status 钩子也会再推一次，幂等；不依赖钩子重入是否把嵌套
-    // 的 task.updated 送到渲染端。
+    // 的 task.updated 送到渲染端。先推终态、再投递唤醒：渲染端先看到状态。
     this.publishUpdate(taskId);
+    this.#afterTerminal(updated, entry);
+    // 可见部分已落地，欠一段尾段（临时气泡清理 / 队列 pump）。
+    this.#settleTails.add(taskId);
+    return { run: updated, tail: true };
+  }
+
+  /**
+   * Settlement phase 2 — the leftovers the visible phase did not need to wait
+   * for: stale interim bubbles and the queue pump. Runs after the write lease
+   * is released (`#pump()` starts the next task on it) and never throws into
+   * the executor: the settlement is already visible when it runs.
+   */
+  settleTail(taskId: string): void {
+    this.#settleTails.delete(taskId);
+    // Chat bubbles for interim are obsolete (status lives on the run); purge leftovers.
+    this.#safely(() => {
+      this.#deps.messages.purgeTaskInterim(taskId);
+    });
     this.#pump();
-    return updated;
   }
 
   /**
@@ -2635,6 +2726,9 @@ export class TaskHost implements TaskToolFacade {
           repaired.push(
             this.#deps.runs.update(task.id, {
               status,
+              // 崩溃前在等提问的任务：进程已丢在等的问题，卡片永远无法回答，
+              // 标志必须跟着终态一起清（否则项目组任务列表 / 看板徽标一直报「等待用户回答」）。
+              awaitingInput: false,
               ...(status !== 'completed' && error !== undefined ? { error } : {}),
               ...(status !== 'completed' && errorReason !== undefined ? { errorReason } : {}),
             }),
@@ -2709,6 +2803,7 @@ export class TaskHost implements TaskToolFacade {
     }
     return this.#deps.runs.update(task.id, {
       status: outcome.status,
+      awaitingInput: false,
       error: outcome.error,
       ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
     });
@@ -3930,7 +4025,7 @@ export class TaskHost implements TaskToolFacade {
         const content = message?.content as { text?: unknown; interim?: unknown } | undefined;
         if (content?.interim !== true) continue;
         if (typeof content?.text === 'string' && content.text.trim().length > 0) {
-          lastProgress = clip(content.text.trim().replace(/\s+/g, ' '), 120);
+          lastProgress = clip(content.text.trim().replace(/\s+/g, ' '), NARRATION_MAX_CHARS);
         }
       }
     }

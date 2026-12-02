@@ -848,9 +848,9 @@ test('查看窗口显示 Bot 当前页面；关闭后回到隐藏托管且不中
     const composer = page.locator('[data-testid="composer-input"]');
     await composer.fill('看看页面');
     await composer.press('ControlOrMeta+Enter');
-    // The task's status line (task-status, not the turn's run-status).
+    // 单任务的底部状态行已移除（2026-12 去重）：等任务卡出现即可。
     await expect(
-      page.locator('[data-testid="task-status"]').filter({ hasText: '看看页面' }),
+      page.locator('[data-testid^="task-card-"]').filter({ hasText: '看看页面' }),
     ).toBeVisible({ timeout: 30_000 });
 
     // 「查看浏览器」按钮在右栏头部（右栏默认收起，先经顶部药丸展开）。

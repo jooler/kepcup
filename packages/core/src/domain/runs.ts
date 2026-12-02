@@ -614,6 +614,22 @@ export class RunsService {
   }
 
   /**
+   * 一组会话里的任务全集（项目组「任务」页，`tasks.listByProject`）：项目会话
+   * 与其看板卡片的 card 会话（调用方解析 projectScopeOf 后给出 id 集合），最新
+   * 在前、截断到 `limit`。空集合直接返回 []（不拼 `in ()`）。
+   */
+  listTasksByConversationsRecent(conversationIds: readonly string[], limit: number): Run[] {
+    if (conversationIds.length === 0) return [];
+    const placeholders = conversationIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `select * from runs where loop_type = 'task' and conversation_id in (${placeholders}) order by created_at desc, id desc limit ?`,
+      )
+      .all(...conversationIds, limit) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
+  /**
    * Bots whose supervisor turn was triggered by the message (any part of a merged batch) — in a
    * group: who took a workbench dispatch, so its update notice can @ them.
    */
@@ -638,6 +654,37 @@ export class RunsService {
         `select 1 as found from runs where loop_type = 'task' and origin_run_id in (${runIds.map(() => '?').join(', ')}) limit 1`,
       )
       .get(...runIds);
+    return row !== undefined;
+  }
+
+  /**
+   * Whether an earlier turn of the same bot in this conversation already
+   * produced visible output messages for any of the given user message ids.
+   */
+  hasRepliedTurnForUserMessage(
+    conversationId: string,
+    botId: string,
+    userMessageIds: readonly string[],
+    excludeRunId: string,
+  ): boolean {
+    if (userMessageIds.length === 0) return false;
+    const matchClauses = userMessageIds
+      .map(() => "(instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)")
+      .join(' or ');
+    const params: string[] = [conversationId, botId, excludeRunId];
+    for (const id of userMessageIds) {
+      const needle = JSON.stringify(id);
+      params.push(needle, needle);
+    }
+    const row = this.db
+      .prepare(
+        `select 1 as found from runs
+         where conversation_id = ? and bot_id = ? and loop_type = 'turn' and id != ?
+           and json_array_length(output_message_ids_json) > 0
+           and (${matchClauses})
+         limit 1`,
+      )
+      .get(...params);
     return row !== undefined;
   }
 

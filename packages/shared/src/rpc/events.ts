@@ -94,7 +94,29 @@ export const runProgressPayloadSchema = z.object({
   text: z.string().optional(),
   /** Tool the loop is calling right now; drives the 「正在调用工具 X」 status. */
   toolName: z.string().optional(),
+  /**
+   * D148: the turn's single status sentence. Not a chat message. An empty
+   * string is ignored by the client so a later tool message without prose
+   * keeps the previous line. Task loops keep using `text`.
+   */
+  narration: z.string().optional(),
 });
+
+/**
+ * `run.progress` 在远程中枢 / web 会话中枢里按 `${event}:${runId}` 合流（≤10Hz、
+ * 保留最新）。状态句在 `toolcall_start` 发出，几毫秒内紧跟一帧 `toolName`：整条
+ * 替换会把状态句顶掉，远程 / web 端永远看不到。后帧没带 `narration` 时沿用前帧
+ * 的；后帧自带则以后帧为准（更新的状态句取代旧的）。其余字段仍保留最新语义。
+ */
+export function mergeCoalescedRunProgress(previous: unknown, next: unknown): unknown {
+  if (typeof previous !== 'object' || previous === null) return next;
+  if (typeof next !== 'object' || next === null) return next;
+  const before = (previous as { narration?: unknown }).narration;
+  if (typeof before !== 'string' || before.length === 0) return next;
+  const after = (next as { narration?: unknown }).narration;
+  if (typeof after === 'string' && after.length > 0) return next;
+  return { ...(next as Record<string, unknown>), narration: before };
+}
 
 export const botUpdatedPayloadSchema = z.object({ bot: botSchema });
 export const botDeletedPayloadSchema = z.object({ id: z.string() });
@@ -144,6 +166,8 @@ export const leaseWaitingPayloadSchema = z.object({
     runId: z.string(),
     botId: z.string().nullable(),
     conversationId: z.string().nullable(),
+    /** 持有者正在做什么（任务标题 / 外部智能体），供排队方展示具体原因。 */
+    reason: z.string().nullable().optional(),
   }),
 });
 
@@ -207,6 +231,12 @@ export type SkillsMissingPayload = z.infer<typeof skillsMissingPayloadSchema>;
  * A schedule of the conversation was created / cancelled / finished (D80):
  * the schedule lists refetch (there was no live refresh before).
  */
+export const triggersChangedPayloadSchema = z.object({
+  conversationId: z.string(),
+  triggerId: z.string(),
+  ownerPrincipalId: z.string().optional(),
+});
+
 export const schedulesChangedPayloadSchema = z.object({
   conversationId: z.string(),
   scheduleId: z.string(),
@@ -498,6 +528,7 @@ export const rpcEventSchemas = {
   'environment.changed': environmentChangedPayloadSchema,
   'skills.changed': skillsChangedPayloadSchema,
   'skills.missing': skillsMissingPayloadSchema,
+  'triggers.changed': triggersChangedPayloadSchema,
   'schedules.changed': schedulesChangedPayloadSchema,
   'todos.changed': todosChangedPayloadSchema,
   'board.changed': boardChangedPayloadSchema,

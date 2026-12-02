@@ -4,6 +4,7 @@ import {
   PRESENT_CONTEXT_MAX_CHARS,
   PRESENT_DATA_MAX_BYTES,
   presentContextText,
+  presentFullText,
   validatePresent,
 } from '../../src/domain/present.js';
 
@@ -135,5 +136,31 @@ describe('present', () => {
     expect(presentContextText({ kind: 'kpi', title: '', data: { items: 'nope' } })).toContain(
       '数据已损坏',
     );
+  });
+
+  it('replays in full for message tools while the context cut stays intact', () => {
+    // report schema 限 sections ≤10：用 10 节长文把全文撑过 1200 字截断线。
+    const sections = Array.from({ length: 10 }, (_, i) => ({
+      heading: `第 ${i + 1} 节`,
+      body: `第 ${i + 1} 节的正文内容，写足一些字数以撑过上下文截断上限。${'内容填充。'.repeat(40)}`,
+    }));
+    const card = {
+      kind: 'report' as const,
+      title: '超长报告',
+      data: { summary: '总结要点', sections, conclusion: '结论放在最后一段' },
+    };
+    // 消息工具（get_messages_around / search_messages，D75 §2.4.5）取全文：所有 section
+    // 都在，尾部不缺，无截断标记。
+    const full = presentFullText(card);
+    expect(full.length).toBeGreaterThan(PRESENT_CONTEXT_MAX_CHARS);
+    expect(full).toContain('第 1 节的正文内容');
+    expect(full).toContain('第 10 节的正文内容');
+    expect(full).toContain('结论放在最后一段');
+    expect(full).not.toContain('（已截断）');
+    // 上下文回放（设计 32 §12.1 预算保护）不受影响：仍截到 1200 带标记。
+    const compact = presentContextText(card);
+    expect(compact.length).toBeLessThanOrEqual(PRESENT_CONTEXT_MAX_CHARS);
+    expect(compact.endsWith('（已截断）')).toBe(true);
+    expect(compact).not.toContain('第 10 节的正文内容');
   });
 });

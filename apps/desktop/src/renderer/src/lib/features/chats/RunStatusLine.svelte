@@ -1,18 +1,22 @@
 <script lang="ts">
-  import { Hourglass } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { chat, type ActiveRunView } from '$lib/stores/chat.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { toast } from 'svelte-sonner';
+  import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
+  import { statusTextClass } from '../workdirs/lease-waiting';
+  import { createNarrationQueue } from './narration-queue';
+  import { runStatusLabel, runStatusShimmers } from './run-status-label';
   import { toolVerb } from './tool-labels';
 
   let { entry }: { entry: ActiveRunView } = $props();
 
   const run = $derived(entry.run);
 
-  const isQueued = $derived(run.status === 'queued');
-  const lease = $derived(run.status === 'waiting_lease' ? workdirs.leaseWaiting[run.id] : undefined);
+  const lease = $derived(
+    run.status === 'waiting_lease' ? workdirs.leaseWaiting[run.id] : undefined,
+  );
   const holderName = $derived(
     lease !== undefined
       ? (chat.conversations.find((c) => c.id === lease.holderConversationId)?.bot?.name ??
@@ -22,18 +26,39 @@
   );
 
   /**
-   * 状态文案（docs/design/12-ui-layout.md 焦点二）：排队 > 工具自报文本 >
-   * 正在调用工具 > 请稍等。entry.muted（本 run 刚有消息落库）时整行让位
-   * 隐藏——状态行的位置就是下一条消息出现的位置。纯展示：只有绿点与
-   * 文字，这里不允许取消。
+   * 状态文案（D148）：租约 / 排队 > narration > 工具自报 > 工具动词 > 请稍等。
+   * narration 有最短停留，避免快工具轮把字闪掉。entry.muted（本 run 刚有消息
+   * 落库）时整行让位隐藏。纯展示：流光文字，这里不允许取消。
    */
-  const label = $derived.by(() => {
-    if (entry.progress.length > 0) return entry.progress;
-    const verb = toolVerb(entry.toolName);
-    if (verb !== null) return t('runStatus.callingVerb', { verb });
-    if (entry.toolName.length > 0) return t('runStatus.callingTool', { tool: entry.toolName });
-    return t('runStatus.pleaseWait');
+  let shownNarration = $state('');
+  const narrationQueue = createNarrationQueue({
+    onChange: (text) => {
+      shownNarration = text;
+    },
   });
+
+  $effect.pre(() => {
+    narrationQueue.push(entry.narration);
+  });
+
+  $effect(() => {
+    return () => narrationQueue.dispose();
+  });
+
+  const label = $derived(
+    runStatusLabel({
+      queued: run.status === 'queued',
+      narration: shownNarration,
+      progress: entry.progress,
+      toolName: entry.toolName,
+      pleaseWait: t('runStatus.pleaseWait'),
+      queuedText: t('runStatus.queued'),
+      verbLabel: (verb) => t('runStatus.callingVerb', { verb }),
+      toolLabel: (tool) => t('runStatus.callingTool', { tool }),
+      verbOf: toolVerb,
+    }),
+  );
+  const shimmer = $derived(runStatusShimmers(lease !== undefined));
 
   async function revokeLease(): Promise<void> {
     const conversationId = run.conversationId;
@@ -50,18 +75,17 @@
     data-testid="run-status"
     data-run-id={run.id}
   >
-    <span class="relative flex size-2.5 shrink-0">
-      <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60"></span>
-      <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
-    </span>
-    <span class="min-w-0 truncate" data-testid="run-status-text">
+    <!-- 租约排队要展示完整的持有者原因（审查 S3）：换行，不打省略号、不加流光。 -->
+    <span
+      class={statusTextClass(lease !== undefined)}
+      class:text-shimmer={shimmer}
+      data-testid="run-status-text"
+      title={lease === undefined ? label : undefined}
+    >
       {#if lease !== undefined}
-        <span class="inline-flex items-center gap-1.5" data-testid="lease-waiting-text">
-          <Hourglass class="size-3.5 animate-pulse" aria-hidden="true" />
-          {t('workdirs.leaseWaiting', { name: holderName })}
-        </span>
+        <LeaseWaitingText name={holderName} reason={lease.holderReason} />
       {:else}
-        {isQueued ? t('runStatus.queued') : label}
+        {label}
       {/if}
     </span>
     {#if lease !== undefined}

@@ -351,9 +351,9 @@ describe('validatePlugin: contribution checks', () => {
     expect(forwarded.some((check) => check.message.includes('manifest.tier'))).toBe(true);
   });
 
-  it('accepts a connector file without meta.releaseGate (the plugin rewrite assigns it)', async () => {
-    // D104 商店化收尾：连接器目录通道下线后 catalog schema 不再有 releaseGate 字段，
-    // 插件来源条目的分级门禁由投影器改写（releaseGate ← 'plugin'）——不再要求作者自填。
+  it('accepts a connector file without meta.releaseGate', async () => {
+    // catalog schema 已无 releaseGate（投影器改写的是 tier，不是这个字段）。省略它必须仍能
+    // 通过安装器那份解析。
     const dir = await tmp();
     const entry = connectorFixtureEntry('acme', { tier: 'community' });
     const meta = (entry._meta as Record<string, Record<string, unknown>>)['app.kepcup/connector']!;

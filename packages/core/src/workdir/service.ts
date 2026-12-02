@@ -7,6 +7,8 @@ import {
   CHECKPOINT_RETENTION_DAYS,
   newId,
   newUlid,
+  WORKDIR_DEFAULT_PROTECT_RULES,
+  WORKDIR_PROTECT_READ_ALLOW,
   type LoopType as SharedLoopType,
   type Workdir,
   type Run,
@@ -93,6 +95,8 @@ export interface TaskWorktree {
   gitWorktreeMeta: string;
   gitObjectsDir: string;
   denyReadGlobs: string[];
+  /** Template allow-globs that re-open holes in denyReadGlobs (deny-then-allow). */
+  allowReadGlobs: string[];
 }
 
 /**
@@ -395,6 +399,8 @@ export class WorkdirRuntime {
     hasLease: boolean;
     allowedPorts: Workdir['allowedPorts'];
     denyReadGlobs: string[];
+    /** Template allow-globs that re-open holes in denyReadGlobs (deny-then-allow). */
+    allowReadGlobs: string[];
     /**
      * D140-4: the command cwd — the task's worktree root when it runs in one,
      * else null (the caller falls back to `path`). The main workdir stays a
@@ -411,6 +417,7 @@ export class WorkdirRuntime {
       hasLease: this.holdsLease(identity, workdir.path),
       allowedPorts: workdir.allowedPorts,
       denyReadGlobs: this.denyReadGlobs(workdir),
+      allowReadGlobs: this.allowReadGlobs(workdir),
       cwd: worktree?.path ?? null,
       worktree,
     };
@@ -462,6 +469,7 @@ export class WorkdirRuntime {
       gitWorktreeMeta: meta.gitWorktreeMeta,
       gitObjectsDir: path.join(meta.gitCommonDir, 'objects'),
       denyReadGlobs: this.denyReadGlobs(workdir, worktreePath),
+      allowReadGlobs: this.allowReadGlobs(workdir, worktreePath),
     };
   }
 
@@ -473,6 +481,26 @@ export class WorkdirRuntime {
         patterns.push(`${root}/${pattern}`);
       } else {
         // Slash-less patterns match the file name at any depth.
+        patterns.push(`${root}/${pattern}`);
+        patterns.push(`${root}/**/${pattern}`);
+      }
+    }
+    return patterns;
+  }
+
+  /**
+   * Absolute glob patterns of the always-readable `.env` template names
+   * (WORKDIR_PROTECT_READ_ALLOW). They re-open holes inside the broad
+   * `.env.*` deny rule in the sandbox (deny-then-allow, last match wins) so
+   * `git status` / tooling can lstat tracked templates without unlocking the
+   * real env files.
+   */
+  allowReadGlobs(workdir: Workdir, root: string = workdir.path): string[] {
+    const patterns: string[] = [];
+    for (const pattern of WORKDIR_PROTECT_READ_ALLOW) {
+      if (pattern.includes('/')) {
+        patterns.push(`${root}/${pattern}`);
+      } else {
         patterns.push(`${root}/${pattern}`);
         patterns.push(`${root}/**/${pattern}`);
       }
@@ -582,7 +610,7 @@ export class WorkdirRuntime {
   async #acquireLease(
     identity: RunIdentity,
     target: LeaseTarget,
-    options: { signal?: AbortSignal; pin?: boolean; shared?: boolean },
+    options: { signal?: AbortSignal; pin?: boolean; shared?: boolean; reason?: string },
   ): Promise<LeaseTarget> {
     // One lease per run: close out the previous window first.
     await this.releaseRun(identity.runId);
@@ -590,6 +618,7 @@ export class WorkdirRuntime {
     await this.#deps.leases.acquire(identity, target.key, {
       signal: options.signal,
       shared: options.shared === true,
+      ...(options.reason !== undefined ? { reason: options.reason } : {}),
       onWaiting: (holder) => {
         this.#setRunStatus(identity.runId, 'waiting_lease');
         this.#deps.publish('lease.waiting', {
@@ -1383,15 +1412,33 @@ export function matchProtectRule(
   const rel = path.relative(workdirPath, resolvedPath).replaceAll('\\', '/');
   if (rel.length === 0 || rel.startsWith('..')) return false;
   const name = rel.split('/').pop() ?? rel;
-  for (const pattern of patterns) {
-    if (pattern.includes('/')) {
-      const dirPrefix = pattern.replace(/\/+$/, '');
-      if (globMatch(pattern, rel) || rel.startsWith(`${dirPrefix}/`)) return true;
-    } else if (globMatch(pattern, name)) {
-      return true;
+  // Matching folds case on both sides (review S4): macOS's default APFS is
+  // case-insensitive, so `.ENV.LOCAL` IS `.env.local` there. On a
+  // case-sensitive volume this only denies the extra spelling — fail closed.
+  const relLc = rel.toLowerCase();
+  const nameLc = name.toLowerCase();
+  const matches = (pattern: string): boolean => {
+    const patternLc = pattern.toLowerCase();
+    if (patternLc.includes('/')) {
+      const dirPrefix = patternLc.replace(/\/+$/, '');
+      return globMatch(patternLc, relLc) || relLc.startsWith(`${dirPrefix}/`);
     }
-  }
-  return false;
+    return globMatch(patternLc, nameLc);
+  };
+  // Explicit user rules come first (review M2): a deny the user added to the
+  // workdir always wins, including over the standard-template allowance.
+  const builtin: readonly string[] =
+    mode === 'read' ? WORKDIR_DEFAULT_PROTECT_RULES.denyRead : WORKDIR_DEFAULT_PROTECT_RULES.denyWrite;
+  const isBuiltin = (pattern: string): boolean => builtin.includes(pattern);
+  if (patterns.some((pattern) => !isBuiltin(pattern) && matches(pattern))) return true;
+  if (!patterns.some((pattern) => isBuiltin(pattern) && matches(pattern))) return false;
+  // Standard `.env` template file names (`.env.example`, ...) stay readable:
+  // they match the broad built-in `.env.*` deny rule but never carry
+  // credentials, and tooling must be able to stat them.
+  return !(
+    mode === 'read' &&
+    WORKDIR_PROTECT_READ_ALLOW.some((pattern) => globMatch(pattern.toLowerCase(), nameLc))
+  );
 }
 
 /** Minimal glob: `*` within a segment, `**` across segments, `?` single char. */

@@ -310,3 +310,28 @@ cd infra/cloudflare/directory && npx wrangler deploy
   **29 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。索引 29 条：
   dashscope / volcengine-ark / mcp-feishu 仍属待发布批次，`reference-media` 仍为
   开发者调试包，未纳入。
+
+### Product Hunt 连接上架（1 个，2026-12-02 发布）
+
+- 新增 `connector-producthunt`（**Product Hunt 连接**）1.0.0、`app.kepcup` 命名空间、
+  tier `verified`：官方 Product Hunt MCP（`https://mcp.producthunt.com/mcp`，32 个工具）
+  的 OAuth 远程连接器，覆盖发现产品 / 我的账号 / 我的 launch / 我的广告四块；
+  `auth.scopes` 留空 = 按 PRM 的 `scopes_supported` 首连全量申请 5 个 scope
+  （`mcp:account`、`launches:read/write`、`ads:read/write`）。
+- **engines 维持 `>=0.5.7`**：`contributions.connectors` 是基线能力，清单没有用到任何
+  新宿主字段（README 里 `usage` 必填是签名硬门槛，不是新字段），按 RELEASE-GUIDE §1
+  对照表无需抬门槛，也就不随之上调插件版本。
+- 上架前对拍：29 个既有包**直接从线上 R2 按索引 sha256 拉回**（不重打包，规避工作树
+  产物漂移与漏条目），sha256 / 大小 29/29 逐字节一致，R2 零重传；发布集 = 线上 29 +
+  新包 1 = 30。新对象仅 `connector-producthunt`（`e057c8c5…`，5,875 B）。
+- 签名索引 `generatedAt=2026-12-01T16:20:33.600Z`（严格递增、30 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `59236589-c616-495d-8d94-3660b4072889`。线上索引与 `.sig` 拉回与签名产物逐字节
+  一致、`--verify` 通过；**30 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核
+  通过**。索引 30 条：dashscope / volcengine-ark / mcp-feishu 仍属待发布批次，
+  `reference-media` 仍为开发者调试包，未纳入。
+- 已知限制（README 已记）：`get_product_profile` 未命中时上游返回 `isError=false`
+  （其余工具均 `true`）；`list_comments` 的 `launch_id` 实际取不到（上游文档瑕疵）。
+  隐私政策页对非浏览器客户端 403 仍属上游问题，发布评审该项需人工豁免。

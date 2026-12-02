@@ -26,6 +26,7 @@
   import BotModelCard from './BotModelCard.svelte';
   import BotConfigCard from './BotConfigCard.svelte';
   import BotSkillsCard from './BotSkillsCard.svelte';
+  import LocalSkillsCard from './LocalSkillsCard.svelte';
   import FieldEditorCard from './FieldEditorCard.svelte';
   import EmbeddingSection from '$lib/features/settings/EmbeddingSection.svelte';
   import AppearanceSection from '$lib/features/settings/AppearanceSection.svelte';
@@ -191,6 +192,15 @@
     {expected}
     {messageId}
     testid={`${testidPrefix}-bot-skills`}
+    onSaved={() => onSaved()}
+    {onConflict}
+  />
+{:else if item.card === 'local-skills'}
+  <LocalSkillsCard
+    {prefill}
+    {expected}
+    {messageId}
+    testid={`${testidPrefix}-local-skills`}
     onSaved={() => onSaved()}
     {onConflict}
   />

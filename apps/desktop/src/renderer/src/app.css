@@ -475,6 +475,12 @@ html.wco [data-streamdown='table-fullscreen'] {
  *    currentColor 下划线（蓝链接压在强调色上没法看）。注意 streamdown 的
  *    strong 输出是 `span[data-streamdown-strong]`，不是语义化的 `<strong>`；
  *    列表的 text-foreground 挂在 ul/ol 上，li 从父级继承。
+ *    链接是两个不同元素：相对链接（含 @提及，经 components.a）是 `<a>`；
+ *    绝对链接默认走 streamdown 的链接安全确认（`linkSafety.enabled` 默认开）,
+ *    渲染成 `<button data-streamdown="link">`，带 theme.link.base 的
+ *    `text-primary`——只写 `a` 选择器收不到它。黑白强调色下气泡底色就是
+ *    --avatar-mono，而 --primary 与它是同族深/浅灰，链接便几乎与背景同色；
+ *    所以两种元素都收回到 currentColor，hover（text-primary/80）一并盖掉。
  * 2. 块间距：preflight 把 p 的 margin 清零、包里的 my-* 又生成不到，多段文本会
  *    粘成一团；Streamdown 的根 div 里才是各个块（可能是 display:contents 的 dir
  *    包装层，所以不用 `> * + *` 也不要靠 sibling margin），给根 div 设 flex
@@ -528,10 +534,13 @@ html.wco [data-streamdown='table-fullscreen'] {
 [data-user-markdown] :is([data-streamdown-ul], [data-streamdown-ol]) {
   margin-block: 0;
 }
-[data-user-markdown] a {
+[data-user-markdown] :is(a, [data-streamdown='link']) {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+[data-user-markdown] :is(a, [data-streamdown='link']):hover {
+  color: inherit;
 }
 [data-user-markdown] [data-streamdown-codespan] {
   padding: 0.05em 0.3em;
@@ -640,6 +649,38 @@ html.wco [data-streamdown='table-fullscreen'] {
   }
 }
 
+/*
+ * 对话轮状态行流光（D148）：文字本身是进行中的提示。基色 muted-foreground，
+ * 高光 foreground，亮色 / 暗色都可读。减弱动态效果时退回普通次要文字色。
+ */
+.text-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 35%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 65%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 200% 100%;
+  /* 不能加 no-repeat：位置滚到 0% 以下时背景不再覆盖文字，整行会变透明（已实测）。
+     默认平铺 + 首尾同为基色，100% → -100% 恰好滚过一个周期，首尾无缝。 */
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: text-shimmer 1.8s linear infinite;
+}
+
+@keyframes text-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 /* 语音录音胶囊的点点指示（Composer）：错相呼吸（docs/design/26-voice-input.md）。 */
 @keyframes voice-dot {
   0%,
@@ -667,6 +708,31 @@ html.wco [data-streamdown='table-fullscreen'] {
   background: color-mix(in oklab, var(--mention-color, var(--color-primary)) 12%, transparent);
   border-radius: 4px;
   padding: 0 2px;
+}
+
+/* @提及胶囊（输入框 mention node view 与消息正文共用）：内容只有头像/图标 + 名称
+   （不显示 `@`，见 MentionChip），没有底色和边框；名称取目标 Bot 的强调色
+   （MentionChip 经 --mention-accent 下发，可能是随主题翻转的
+   var(--avatar-mono)），项目组 / 团队成员 / 本地路径没有强调色，跟随当前文字色。
+   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。 */
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  color: var(--mention-accent, inherit);
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+.mention-chip-label {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-chip-icon {
+  flex: none;
+  opacity: 0.85;
 }
 
 /* 本地文件/文件夹提及：icon + 名称，左右各留 4px（图标与文字间距也是 4px）。 */
@@ -795,5 +861,11 @@ html.kepcup-web body {
   .animate-ping {
     animation-duration: 1s !important;
     animation-iteration-count: infinite !important;
+  }
+  .text-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--muted-foreground);
+    -webkit-text-fill-color: currentColor;
   }
 }

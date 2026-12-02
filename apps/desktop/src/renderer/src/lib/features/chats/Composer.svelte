@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowUp, AudioLines, Loader2, Paperclip, Plus, Reply, Speech, X } from '@lucide/svelte';
   import { Editor } from '@tiptap/core';
-  import type { JSONContent } from '@tiptap/core';
+  import type { JSONContent, NodeViewRendererProps } from '@tiptap/core';
   import { Markdown } from '@tiptap/markdown';
   import { CharacterCount, Placeholder } from '@tiptap/extensions';
   import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
@@ -27,6 +27,7 @@
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { resolveComposerAction } from './key-handling';
   import {
+    buildComposerMentionInput,
     buildMentionTargets,
     createPickFileTarget,
     localPathName,
@@ -41,6 +42,7 @@
   } from './composer-editor';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { avatarOnFillForeground, resolveAccentColor } from '$lib/avatars/presets';
+  import MentionChip from './MentionChip.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
   import { composerDrafts, type PendingUpload } from './composer-drafts.svelte';
@@ -67,6 +69,7 @@
   import VoiceModeBar from './VoiceModeBar.svelte';
   import {
     collectAnnounceEntries,
+    narrationAnnounceEntry,
     createAutoSendCountdown,
     escapeActionForVoiceMode,
     micIntentFor,
@@ -307,33 +310,36 @@
   );
 
   /**
-   * @ 提及注册表（suggestion 弹层候选与发送解析共用）：当前项目组成员优先，
-   * 其余活跃 Bot 次之，团队在册成员（T5，排除自己）与其他项目组最后；当前会话
-   * 自己不作候选。单聊同样可用——提及非成员 Bot / 项目组是「引用」，不参与
-   * 项目组路由。非团队上下文 members 为空数组——候选与现状一致（休眠铁律）。
+   * @ 提及注册表（suggestion 弹层候选与发送解析共用）。项目组只列本项目成员
+   * （其余活跃 Bot / 其他项目组 / 团队在册成员不进候选）；单聊等保持全量候选
+   * ——提及非成员 Bot / 项目组是「引用」，不参与路由。当前会话自己不作候选；
+   * 非团队上下文 members 为空数组——候选与现状一致（休眠铁律）。
    */
   const mentionTargets = $derived.by(() =>
     // 任务直注模式：@ 提及（含「选择文件」动作项）整体降级为纯文本。
     injectMode
       ? []
-      : buildMentionTargets({
-          memberBots: (chatSession.view?.members ?? []).map((m) => m.bot),
-          allBots: contacts.bots,
-          projects: chat.conversations
-            .filter((c) => c.type === 'project')
-            .map((c) => ({ id: c.id, title: c.title })),
-          // 团队在册成员（T5）：@ 人 = 通知；排除自己（@ 自己没有意义）。消息
-          // 气泡的渲染注册表（MessageBody）不过滤——别人的消息 @ 到我的名字
-          // 也要能着色。
-          members: contacts.members.filter((m) => m.id !== teamContext.member?.id),
-          currentConversationId: chatSession.view?.conversation.id ?? null,
-          // 单聊里排除当前对话的 Bot 自己（@ 自己没有意义）；项目组的成员是
-          // 主力候选，不排除。
-          excludeBotIds:
-            isProject || chatSession.view?.conversation.directBotId == null
-              ? []
-              : [chatSession.view.conversation.directBotId],
-        }),
+      : buildMentionTargets(
+          buildComposerMentionInput({
+            isProject,
+            memberBots: (chatSession.view?.members ?? []).map((m) => m.bot),
+            allBots: contacts.bots,
+            projects: chat.conversations
+              .filter((c) => c.type === 'project')
+              .map((c) => ({ id: c.id, title: c.title })),
+            // 团队在册成员（T5）：@ 人 = 通知；排除自己（@ 自己没有意义）。消息
+            // 气泡的渲染注册表（MessageBody）不过滤——别人的消息 @ 到我的名字
+            // 也要能着色。
+            members: contacts.members.filter((m) => m.id !== teamContext.member?.id),
+            currentConversationId: chatSession.view?.conversation.id ?? null,
+            // 单聊里排除当前对话的 Bot 自己（@ 自己没有意义）；项目组的成员是
+            // 主力候选，不排除。
+            excludeBotIds:
+              isProject || chatSession.view?.conversation.directBotId == null
+                ? []
+                : [chatSession.view.conversation.directBotId],
+          }),
+        ),
   );
 
   /** @ 菜单末尾的「选择文件或文件夹」动作项（不进入 mention 注册表，避免被当成员解析）。 */
@@ -418,6 +424,65 @@
       svg.append(path);
     }
     return svg;
+  }
+
+  /**
+   * @ 提及节点的 node view：把 mention 渲染成和消息正文同一个胶囊（目标 Bot 的
+   * 头像 + 名称 + 该 Bot 的强调色）。头像可能是上传图片（dataURL 异步取回），
+   * 所以 DOM 交给 Svelte 组件管理；mention 是 atom 节点没有内容，ProseMirror 只
+   * 保留位置与选中语义。解析不到目标（注册表还没加载 / 本地路径）时按 kind
+   * 回退：Bot 显示名称 + 首字母占位头像，文件/文件夹显示图标。
+   */
+  function composerMentionNodeView({ node }: NodeViewRendererProps) {
+    const host = document.createElement('span');
+    host.className = 'composer-mention-host';
+    let mounted: ReturnType<typeof mount> | null = null;
+    let renderedKey = '';
+    const render = (current: NodeViewRendererProps['node']): void => {
+      const token = String(current.attrs.id ?? '');
+      const label = String(current.attrs.label ?? token);
+      const key = `${token}\u0000${label}`;
+      if (mounted !== null && key === renderedKey) return;
+      renderedKey = key;
+      if (mounted !== null) {
+        void unmount(mounted);
+        mounted = null;
+      }
+      host.textContent = '';
+      const local = parseLocalPathMentionToken(token);
+      // 注册表在编辑器构造 effect 里读取会变成它的依赖（联系人变化会重建编辑器），
+      // 这里必须 untrack——胶囊只需要当下的值。
+      const target =
+        local === null
+          ? untrack(() => mentionTargets.find((item) => item.token === token))
+          : undefined;
+      mounted = mount(MentionChip, {
+        target: host,
+        props: {
+          kind: local?.kind ?? target?.kind ?? 'bot',
+          token,
+          name: local === null ? (target?.name ?? label) : label,
+          avatar: target?.avatar ?? null,
+          accentColor: target?.accentColor ?? null,
+          path: local?.path ?? null,
+          testId: 'composer-mention',
+        },
+      });
+    };
+    render(node);
+    return {
+      dom: host,
+      update: (updated: NodeViewRendererProps['node']) => {
+        render(updated);
+        return true;
+      },
+      // 胶囊 DOM 完全由 Svelte 管，ProseMirror 不需要跟踪这里的 DOM 变更。
+      ignoreMutation: () => true,
+      destroy: () => {
+        if (mounted !== null) void unmount(mounted);
+        mounted = null;
+      },
+    };
   }
 
   /**
@@ -619,6 +684,9 @@
                 botId: target.token,
                 name: target.name,
                 avatar: target.avatar ?? null,
+                // 与胶囊/消息正文同口径：预置头像的填充色取 Bot 的强调色
+                // （缺省时 BotAvatar 自己回退到预置串内嵌色）。
+                accentColor: target.accentColor ?? null,
                 class: 'size-5',
                 animated: false,
               },
@@ -764,7 +832,9 @@
             ...(inInjectMode
               ? []
               : [
-                  composerMention.configure({
+                  composerMention
+                    .extend({ addNodeView: () => composerMentionNodeView })
+                    .configure({
                     // 退格删除提及节点时保留触发符 @（扩展内建行为）：删除后的
                     // insertText('@') 事务会让 suggestion 插件立刻重开弹层（空查询
                     // = 全部候选），可直接继续选目标。一次 Backspace 仍删掉整个
@@ -2026,6 +2096,23 @@
         toast.info(t('voiceMode.truncated', { limit: SPEECH_TEXT_LIMIT }));
       }
     }
+  });
+
+  // 对话轮状态句（D148）：不落库，直接进同一条播报队列。任务轮不发这个口。
+  // 同一文字由 narrationAnnounceEntry 的 id 去重；打断 / 退出沿用队列既有行为。
+  $effect(() => {
+    if (injectMode) return;
+    const session = chatSession;
+    return session.onNarration((event) => {
+      if (!voiceMode.owns(event.conversationId)) return;
+      if (session.view?.conversation.id !== event.conversationId) return;
+      const entry = narrationAnnounceEntry(event);
+      if (entry === null) return;
+      const enqueued = voiceMode.announce(entry);
+      if (enqueued && entry.truncated) {
+        toast.info(t('voiceMode.truncated', { limit: SPEECH_TEXT_LIMIT }));
+      }
+    });
   });
 
   // --- 停止播放键 + 播报中语音打断（barge-in，docs/design/53 修订 v2 V2-5）----

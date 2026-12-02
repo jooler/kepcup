@@ -8,6 +8,7 @@ import {
   isActiveTask,
   pruneTaskViews,
   taskCardModel,
+  taskStatusLineVisible,
   taskStatusSummary,
 } from './task-view';
 
@@ -92,6 +93,42 @@ describe('taskCardModel', () => {
         }),
       ).progress,
     ).toBeNull();
+  });
+
+  it('a running task keeps lastProgress over live tool progress; live is the fallback', () => {
+    expect(
+      taskCardModel(view({ lastProgress: '先写第一份笔记' }), { progress: '正在写入 notes/a.md' })
+        .progress,
+    ).toBe('先写第一份笔记');
+    expect(taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' }).progress).toBe(
+      '正在执行命令 echo x',
+    );
+    expect(
+      taskCardModel(view({ lastProgress: '我先看看文件' }), { progress: '  ' }).progress,
+    ).toBe('我先看看文件');
+    // 中途失败 / 取消只保留状态句，不被仍在飞的工具自报盖住。
+    expect(
+      taskCardModel(
+        view({ state: 'failed', status: 'failed', lastProgress: '我先看看文件' }),
+        { progress: 'Read a.md' },
+      ).progress,
+    ).toBe('我先看看文件');
+  });
+
+  it('only a running task shimmers its progress line', () => {
+    expect(taskCardModel(view({ lastProgress: '正在跑测试' })).progressShimmer).toBe(true);
+    // 没有进度行 / 还没真正开跑：没有可流光的文字。
+    expect(taskCardModel(view()).progressShimmer).toBe(false);
+    expect(
+      taskCardModel(view({ state: 'submitted', status: 'queued', lastProgress: '还没开始' }))
+        .progressShimmer,
+    ).toBe(false);
+    // 提前结束保留的最后一行是静止说明，不流光。
+    for (const state of ['cancelled', 'failed', 'interrupted'] as const) {
+      const model = taskCardModel(view({ state, status: state, lastProgress: '停在跑测试' }));
+      expect(model.progress).toBe('停在跑测试');
+      expect(model.progressShimmer).toBe(false);
+    }
   });
 
   it('cancelled write tasks no longer show a change summary or revert', () => {
@@ -243,6 +280,19 @@ describe('status line helpers', () => {
     expect(summary.count).toBe(3);
     expect(summary.latest?.taskId).toBe('b');
     expect(taskStatusSummary([])).toEqual({ count: 0, latest: null });
+  });
+
+  // 2026-12 去重：任务卡已有同一口径的流光进度，单任务时底部状态行让位；
+  // 只剩多任务汇总与租约等待（唯一入口：持有者原因 + 停止写入）需要它。
+  it('hides the bottom status line for a single task that is not waiting for a lease', () => {
+    expect(taskStatusLineVisible({ count: 1, hasLease: false })).toBe(false);
+    expect(taskStatusLineVisible({ count: 0, hasLease: false })).toBe(false);
+  });
+
+  it('keeps the bottom status line for several tasks or a lease wait', () => {
+    expect(taskStatusLineVisible({ count: 2, hasLease: false })).toBe(true);
+    expect(taskStatusLineVisible({ count: 1, hasLease: true })).toBe(true);
+    expect(taskStatusLineVisible({ count: 3, hasLease: true })).toBe(true);
   });
 
   it('clips long inject / progress lines to one line', () => {

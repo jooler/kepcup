@@ -188,6 +188,7 @@ describe('D75 supervisor turns (W2)', () => {
       originRunId: turn1!.id,
     });
     // The turn's toolset: read-only queries + task management, no writes.
+    // （333d3c89：对话轮也有 bash，但只放行只读命令。）
     const turn1Request = llm.requestsFor('mock-main').find(turnWith('写一份报告'))!;
     const turnTools = toolNames(turn1Request);
     expect(turnTools).toEqual(
@@ -196,13 +197,14 @@ describe('D75 supervisor turns (W2)', () => {
         'skip_reply',
         'read',
         'grep',
+        'bash',
         'start_task',
         'inject_task',
         'cancel_task',
         'list_tasks',
       ]),
     );
-    for (const name of ['write', 'edit', 'bash', 'request_access', 'acquire_workdir_write']) {
+    for (const name of ['write', 'edit', 'request_access', 'acquire_workdir_write']) {
       expect(turnTools).not.toContain(name);
     }
     expect(firstUserText(turn1Request)).not.toContain('<tasks>');
@@ -340,22 +342,24 @@ describe('D75 supervisor turns (W2)', () => {
     await waitVisible(stack, conv.id, 'DONE');
     const [turn] = await waitTurns(stack, conv.id, 1, 'turn settled');
     expect(turn!.status).toBe('completed');
-    // Neither tool is offered to a turn: the engine answers both calls with a
-    // tool error instead of running anything.
+    // write / edit 不在对话轮工具面：引擎把调用直接答成 tool error。bash 在
+    // （333d3c89），但写入命令被只读闸门当场拒绝 —— 两者都不会落下文件。
     const [first, second, third] = llm.requestsFor('mock-main');
     expect(toolNames(first!)).not.toContain('write');
-    expect(toolNames(first!)).not.toContain('bash');
+    expect(toolNames(first!)).toContain('bash');
     for (const req of [second!, third!]) {
       const toolMessages = (req.body.messages ?? []).filter((m) => m.role === 'tool');
       expect(toolMessages.length).toBeGreaterThan(0);
     }
-    expect(stepsOf(stack, turn!.id).filter((s) => s.type === 'tool_result')).toHaveLength(0);
+    const refused = stepsOf(stack, turn!.id).filter((s) => s.type === 'tool_result');
+    expect(refused).toHaveLength(1);
+    expect(JSON.stringify(refused[0]!.payload)).toContain('只读');
     const ws = workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id);
     expect(existsSync(path.join(ws, 'sneaky.txt'))).toBe(false);
     expect(existsSync(path.join(ws, 'sneaky2.txt'))).toBe(false);
   }, 30_000);
 
-  it('a message arriving while a turn runs is handled by the next turn (no steer)', async () => {
+  it('absorbs a user message arriving while a turn runs at pre-send check without steering', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
@@ -365,18 +369,19 @@ describe('D75 supervisor turns (W2)', () => {
       held,
       step().inTurn().expect(turnWith('第二条')).replyText('REPLY-SECOND'),
     ]);
-    await sendBatch(core, conv.id, ['第一条']);
+    const [first] = await sendBatch(core, conv.id, ['第一条']);
     await waitRequest(stack, turnWith('第一条'), 'turn 1 request');
     const [second] = await sendBatch(core, conv.id, ['第二条']);
-    // Still one turn: the batch waits in the mailbox.
     expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
     held.release();
     await waitVisible(stack, conv.id, 'REPLY-SECOND');
-    const turns = await waitTurns(stack, conv.id, 2, 'two turns settled');
-    expect(turns[1]!.triggerMessageIds).toEqual([second!.id]);
+    await new Promise((r) => setTimeout(r, 150));
+    const turns = await waitTurns(stack, conv.id, 1, 'merged single turn settled');
+    expect(turns[0]!.triggerMessageIds).toEqual([first!.id, second!.id]);
     expect(stepsOf(stack, turns[0]!.id).some((s) => s.type === 'steer')).toBe(false);
     const secondRequest = llm.requestsFor('mock-main').find(turnWith('第二条'))!;
     expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*第二条/);
+    expect((await listMessages(core, conv.id)).some((m) => m.content.text === 'REPLY-FIRST')).toBe(false);
   }, 30_000);
 
   it('inject_task steers a running task; cancel_task cancels one without waking a turn', async () => {

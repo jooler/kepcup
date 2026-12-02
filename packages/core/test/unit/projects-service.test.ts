@@ -11,6 +11,7 @@ import { migrationsUrl } from '../../src/start.js';
 import { BotsService } from '../../src/domain/bots.js';
 import { ConversationsService } from '../../src/domain/conversations.js';
 import { ProjectsService } from '../../src/domain/projects.js';
+import type { CoreLogger } from '../../src/infra/logger.js';
 import type { Conversation } from '@kepcup/shared';
 
 /** ProjectsService 行为（D92 T1a，todo/project/WP1 步骤 7.5）。 */
@@ -34,6 +35,10 @@ interface Rig {
   workdirLabels: Map<string, string>;
   pluginsChanged: string[][];
   installedPlugins: Set<string>;
+  /** 连接属主表：`${kind}:${refId}` → pluginId（fake ProjectConnectionDirectory）。 */
+  connectionOwners: Map<string, string>;
+  /** purge 失败时的告警（复审 M3-a：清理失败只 warn，不抛）。 */
+  warnings: Array<{ payload: unknown; message: string }>;
 }
 
 let rig: Rig;
@@ -52,6 +57,8 @@ beforeEach(() => {
   const workdirLabels = new Map<string, string>();
   const pluginsChanged: string[][] = [];
   const installedPlugins = new Set<string>();
+  const connectionOwners = new Map<string, string>();
+  const warnings: Array<{ payload: unknown; message: string }> = [];
   const projects = new ProjectsService({
     db,
     clock,
@@ -64,8 +71,14 @@ beforeEach(() => {
     appendSystemEvent: (input) => systemEvents.push(input),
     workdirLabelOf: (conversationId) => workdirLabels.get(conversationId) ?? null,
     emitPluginsChanged: (pluginIds) => pluginsChanged.push([...pluginIds]),
+    logger: {
+      warn: (payload: unknown, message: string) => warnings.push({ payload, message }),
+    } as unknown as CoreLogger,
   });
   projects.attachPluginDirectory({ installed: (id) => installedPlugins.has(id) });
+  projects.attachConnectionDirectory({
+    ownerOf: (kind, refId) => connectionOwners.get(`${kind}:${refId}`) ?? null,
+  });
   rig = {
     db,
     projects,
@@ -77,6 +90,8 @@ beforeEach(() => {
     workdirLabels,
     pluginsChanged,
     installedPlugins,
+    connectionOwners,
+    warnings,
   };
 });
 
@@ -403,5 +418,190 @@ describe('ProjectsService project_plugins (P2 注入模型)', () => {
       memberBotIds: [a.id, b.id],
     });
     expect(rig.projects.pluginsOf(project.id)).toEqual([]);
+  });
+});
+
+describe('项目级连接授权（project_plugin_connections）', () => {
+  function project() {
+    const a = makeBot('甲');
+    const b = makeBot('乙');
+    return rig.projects.create({
+      title: '连接项目',
+      leadBotId: a.id,
+      memberBotIds: [a.id, b.id],
+    });
+  }
+
+  it('setPluginConnections 校验项目会话 / 已安装插件 / refId 属主，整体替换去重排序', () => {
+    const p = project();
+    const other = makeBot('丙');
+    const direct = rig.conversations.openDirect(other.id).conversation;
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.installedPlugins.add('io.github.tester/other');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_b', 'io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_other', 'io.github.tester/other');
+    // 连接授权要求插件已在本项目启用（审查 M1），先把两个插件都授权给项目。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail', 'io.github.tester/other']);
+
+    expect(() => rig.projects.setPluginConnections(direct.id, 'io.github.tester/mail', 'mail', [])).toThrowError(/不是项目组/);
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/missing', 'mail', []),
+    ).toThrowError(/未安装/);
+    // 跨插件 refId 整批拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_other']),
+    ).toThrowError(/不属于/);
+    // 未知连接拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_unknown']),
+    ).toThrowError(/不属于/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    const written = rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', [
+      'mal_b',
+      'mal_a',
+      'mal_b',
+    ]);
+    expect(written).toEqual(['mal_a', 'mal_b']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_a' },
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_b' },
+    ]);
+    expect(rig.published).toContain(p.id);
+    expect(rig.pluginsChanged.at(-1)).toEqual(['io.github.tester/mail']);
+
+    // 整体替换（同 kind）：只留一个。
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([
+      { pluginId: 'io.github.tester/mail', kind: 'mail', refId: 'mal_a' },
+    ]);
+  });
+
+  it('插件未在本项目启用时拒绝连接授权（审查 M1）', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+
+    // 已安装但未在本项目启用：直调 setPluginConnections 也必须被拒（与 UI 禁用门槛同口径）。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']),
+    ).toThrowError(/未在本项目启用/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    // 项目启用了插件就放行。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    expect(
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']),
+    ).toEqual(['mal_a']);
+  });
+
+  it('purgeConnections 清掉指定 refId 的授权行、只 publish 受影响会话（审查 M3）', () => {
+    const p1 = project();
+    const p2 = project();
+    const pluginId = 'io.github.tester/mail';
+    rig.installedPlugins.add(pluginId);
+    rig.connectionOwners.set('mail:mal_a', pluginId);
+    rig.connectionOwners.set('mail:mal_b', pluginId);
+    for (const p of [p1, p2]) rig.projects.setPlugins(p.id, [pluginId]);
+    rig.projects.setPluginConnections(p1.id, pluginId, 'mail', ['mal_a', 'mal_b']);
+    rig.projects.setPluginConnections(p2.id, pluginId, 'mail', ['mal_b']);
+
+    rig.published.length = 0;
+    expect(rig.projects.purgeConnections('mail', ['mal_b'])).toBe(2);
+    expect(rig.projects.pluginConnectionsOf(p1.id)).toEqual([
+      { pluginId, kind: 'mail', refId: 'mal_a' },
+    ]);
+    expect(rig.projects.pluginConnectionsOf(p2.id)).toEqual([]);
+    expect(new Set(rig.published)).toEqual(new Set([p1.id, p2.id]));
+
+    // 幂等：没有再命中的行就不 publish；空数组直接返回。
+    rig.published.length = 0;
+    expect(rig.projects.purgeConnections('mail', ['mal_b'])).toBe(0);
+    expect(rig.projects.purgeConnections('mail', [])).toBe(0);
+    expect(rig.published).toEqual([]);
+
+    // kind 隔离：另一个 kind 下的同一 refId 不会被误删。
+    rig.connectionOwners.set('im:mal_a', pluginId);
+    rig.projects.setPluginConnections(p1.id, pluginId, 'im', ['mal_a']);
+    expect(rig.projects.purgeConnections('mail', ['mal_a'])).toBe(1);
+    expect(rig.projects.pluginConnectionsOf(p1.id)).toEqual([
+      { pluginId, kind: 'im', refId: 'mal_a' },
+    ]);
+    expect(rig.published).not.toContain(p2.id);
+  });
+
+  it('临时行（授权流程未走完的 scratch）的归属为 null → 不能被授权（复审 M3-b）', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/connector');
+    rig.projects.setPlugins(p.id, ['io.github.tester/connector']);
+    // 真实实现里 ConnectedApps.pluginOwnerOfConnection 对 connecting 的 scratch 行返回
+    // null（用例见 app-exposure.test.ts）：它还不是账号，删除路径绕过 disconnector，
+    // 授权行会留下且不自愈。领域层按「归属不符」整批拒绝。
+    expect(() =>
+      rig.projects.setPluginConnections(p.id, 'io.github.tester/connector', 'connector', [
+        'conn_scratch',
+      ]),
+    ).toThrowError(/不属于/);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+  });
+
+  it('purgeConnections 不抛：清理失败只 warn、返回 0，删除动作不因此报错（复审 M3-a）', () => {
+    const pluginId = 'io.github.tester/mail';
+    rig.installedPlugins.add(pluginId);
+    rig.connectionOwners.set('mail:mal_a', pluginId);
+    const p = project();
+    rig.projects.setPlugins(p.id, [pluginId]);
+    rig.projects.setPluginConnections(p.id, pluginId, 'mail', ['mal_a']);
+
+    // 模拟清理阶段的库错误（例如库被关闭）：换成只让 purge 查询失败的 db 视图。
+    const brokenDb = {
+      prepare: (sql: string) => {
+        if (sql.includes('project_plugin_connections')) throw new Error('db gone');
+        return rig.db.prepare(sql);
+      },
+    } as unknown as SqliteDatabase;
+    const guarded = new ProjectsService({
+      db: brokenDb,
+      clock,
+      conversations: rig.conversations,
+      bots: rig.bots,
+      removeMemberCascade: async () => undefined,
+      publishConversation: () => {
+        throw new Error('purge 失败时不应 publish');
+      },
+      appendSystemEvent: () => undefined,
+      workdirLabelOf: () => null,
+      emitPluginsChanged: () => undefined,
+      logger: {
+        warn: (payload: unknown, message: string) => rig.warnings.push({ payload, message }),
+      } as unknown as CoreLogger,
+    });
+
+    expect(guarded.purgeConnections('mail', ['mal_a'])).toBe(0);
+    expect(rig.warnings).toHaveLength(1);
+    expect(rig.warnings[0]!.message).toMatch(/purge failed/);
+    // 兜住异常不等于吞掉清理：正常实例仍能清掉（授权行还在，因为上面那次是失败的）。
+    expect(rig.projects.purgeConnections('mail', ['mal_a'])).toBe(1);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+  });
+
+  it('插件从项目停用 / 卸载时清掉它的连接授权', () => {
+    const p = project();
+    rig.installedPlugins.add('io.github.tester/mail');
+    rig.connectionOwners.set('mail:mal_a', 'io.github.tester/mail');
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toHaveLength(1);
+
+    // 从项目停用（setPlugins 移除）→ 连接授权同事务清掉，重新启用不会静默恢复。
+    rig.projects.setPlugins(p.id, []);
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
+
+    // 插件卸载（removePluginFromAll）→ 连接授权清掉。
+    rig.projects.setPlugins(p.id, ['io.github.tester/mail']);
+    rig.projects.setPluginConnections(p.id, 'io.github.tester/mail', 'mail', ['mal_a']);
+    rig.projects.removePluginFromAll('io.github.tester/mail');
+    expect(rig.projects.pluginConnectionsOf(p.id)).toEqual([]);
   });
 });

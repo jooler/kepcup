@@ -10,6 +10,7 @@
   import AppConnectionDetail from '$lib/features/apps/AppConnectionDetail.svelte';
   import LocalConnectorsSection from './LocalConnectorsSection.svelte';
   import { manageTarget } from '$lib/features/apps/app-catalog';
+  import { connectionsManageExit } from './installed-view';
 
   /**
    * 扩展中心 →「连接」分组（X2，设计 29 §16）：已适配（发行构建里=已放行）的预置连接应用
@@ -32,22 +33,25 @@
   });
 
   // 连接行被删了（取消 / 失败的首次连接、断开）：别停在一个不存在的详情 / 空账号列表上。
+  // 授权流程进行中例外：那期间连接行还是临时行，`apps.connections.list` 不返回它——
+  // 「该应用一条连接都没有」是流程本身的状态，不是被删了（见 installed-view.ts）。
   $effect(() => {
-    if (!appsStore.loaded) return;
-    const ids = new Set(appsStore.connections.map((connection) => connection.id));
-    if (
-      untrack(() => detailConnectionId) !== null &&
-      !ids.has(untrack(() => detailConnectionId)!)
-    ) {
-      detailConnectionId = null;
-    }
-    const connectorId = untrack(() => managingConnectorId);
-    if (
-      connectorId !== null &&
-      !appsStore.connections.some((connection) => connection.connectorId === connectorId)
-    ) {
-      managingConnectorId = null;
-    }
+    const loaded = appsStore.loaded;
+    const connections = appsStore.connections;
+    if (!loaded) return;
+    const decision = connectionsManageExit({
+      connections,
+      managingConnectorId: untrack(() => managingConnectorId),
+      detailConnectionId: untrack(() => detailConnectionId),
+      connecting: untrack(() => {
+        const connectorId = managingConnectorId;
+        return (
+          connectorId !== null && appsStore.connectInProgress({ kind: 'catalog', connectorId })
+        );
+      }),
+    });
+    if (decision.dropDetail) detailConnectionId = null;
+    if (decision.dropManage) managingConnectorId = null;
   });
 
   /** 点「管理」：只有一个账号直接进详情，多个账号先列出来。 */

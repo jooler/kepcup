@@ -171,6 +171,10 @@ export function chatDisplayCategory(message: Message): ChatDisplayCategory | nul
         return 'imCards';
       case 'watch':
         return 'watchCards';
+      // D146 触发器卡（创建 / 触发 / 状态）：与定时任务回执同类（宿主自动
+      // 唤醒的通知），共用「定时任务卡」开关，不为单一卡片再开设置项。
+      case 'trigger':
+        return 'scheduleCards';
       // resolution（决议卡）锁定；present / bot_widget / mcp_app（Bot 产物）
       // 与 delegation_*（委派）锁定。审批回执（导入 / 安装 / 移交等）是唯一
       // 带**非空** approvalId 的卡：core 落库时每张卡的 content 都带

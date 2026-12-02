@@ -43,6 +43,7 @@
     filterTaskRunEntries,
     formatElapsed,
     groupTaskRunEntries,
+    injectionAwaitingAnswer,
     latestPlan,
     pendingTaskQuestionOf,
     steerAttachmentViewOf,
@@ -189,6 +190,12 @@
     return () => tasks.release(convId);
   });
   const pendingQuestion = $derived(pendingTaskQuestionOf(questionSession?.messages ?? [], taskId));
+  /**
+   * 注入坞的等问提示行：标志与未答提问卡必须同时成立（见
+   * `injectionAwaitingAnswer`）。两者来源不同，任一陈旧都会让提示行与卡片
+   * 自相矛盾；以卡为准，卡收起时提示行一起消失。
+   */
+  const injectAwaiting = $derived(injectionAwaitingAnswer(task, pendingQuestion));
 
   // 打开详情页时记下已有消息 / 侧栏预览；之后同一会话里新出现的 Bot 文本
   // 或预览变化视为唤醒回复（此时任务已在核心侧结算）。唤醒与时间线终态
@@ -882,7 +889,7 @@
       steer / 未启动入简报 / 外部 Agent queued）。在提问卡与审批条之后、页面
       最后一位。conversationId / model 供附件直注（上传归属与图像输入预检）。
     -->
-    <TaskInjectDock {taskId} conversationId={task.conversationId} modelRef={task.model ?? null} awaitingInput={task.awaitingInput} />
+    <TaskInjectDock {taskId} conversationId={task.conversationId} modelRef={task.model ?? null} awaitingInput={injectAwaiting} />
   {/if}
 
   <!-- 拖拽提示浮层：文件拖到视图上方时整片加罩（pointer-events-none，仅运行中任务显示）。 -->

@@ -57,7 +57,7 @@ P01（建议在 P04 之后执行，以便群聊中验证 project 共享与租约
    - `depth > BOT_CHAIN_MAX_DEPTH` 时不触发，工具结果告知 Bot 已达上限。
    - 连锁预算：同一连锁累计 token 超过上限（常量 `BOT_CHAIN_TOKEN_BUDGET`，初始 200000）后不再触发。
    - 被 @ 的 Bot 以 `trigger_reason = 'chain'` 投递，优先级 1；它的触发段带 `from_bot` 与 `depth`。
-   - Bot 的最终文本中的 `@名字` 不触发。
+   - Bot 的最终文本中的 `@名字` 不触发。（2026-12 修订：已改为正文 `@成员名` 也算一次投递、最终回复里的 `@` 同样计入协作回合，见 [04-agent-runtime.md](../04-agent-runtime.md)）
 5. **成员移除**（`domain/lifecycle.ts`）：按 [03-data-model.md](../03-data-model.md#从群中移除-bot) 执行；删除 Bot 时一并删除其全部群成员行。
 6. **界面**
    - 新建群聊对话框（选择成员，至少 2 个）；群设置（重命名、成员管理、删除群聊）。

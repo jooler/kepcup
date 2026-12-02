@@ -215,7 +215,8 @@ test.describe('输入框草稿按会话缓存', () => {
       await composer.pressSequentially('@提及甲');
       await expect(page.locator('[data-testid="mention-popup"] button').first()).toBeVisible();
       await composer.press('Enter');
-      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('@提及甲');
+      // 胶囊是头像 + 名称（不显示 `@`）。头像首字母会进 textContent，名称看 label。
+      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('提及甲');
       await composer.pressSequentially(' 记得这件事');
 
       // 切到甲的会话再切回：@ 提及仍是 mention 节点（高亮显示、退格整段
@@ -223,15 +224,18 @@ test.describe('输入框草稿按会话缓存', () => {
       await openConversation(page, '提及甲');
       await expect(composer).toHaveText('');
       await openConversation(page, '提及乙');
-      await expect(page.locator('[data-testid="composer-mention"]')).toHaveText('@提及甲');
+      await expect(page.locator('[data-testid="composer-mention"] .mention-chip-label')).toHaveText('提及甲');
       await expect(composer).toContainText('记得这件事');
 
       // 发送后消息条目里 @XXX 正确显示（气泡内提及高亮 + markdown 原文给 AI）。
       llm.script('mock-main', [step().replyText('记住了')]);
       await composer.press('Meta+Enter');
       await expect(
-        page.locator('[data-testid="user-bubble"]').first().locator('[data-testid="user-mention"]'),
-      ).toHaveText('@提及甲', { timeout: 15_000 });
+        page
+          .locator('[data-testid="user-bubble"]')
+          .first()
+          .locator('[data-testid="user-mention"] .mention-chip-label'),
+      ).toHaveText('提及甲', { timeout: 15_000 });
     } finally {
       await closeSession(session);
     }
@@ -285,6 +289,60 @@ test.describe('输入框草稿按会话缓存', () => {
       });
       expect(colors.bubble).not.toBe(colors.background);
       expect(colors.list).toBe(colors.bubble);
+    } finally {
+      await closeSession(session);
+    }
+  });
+
+  test('用户气泡内链接：自动（黑白）强调色下与气泡文字同色（亮 / 暗）', async () => {
+    test.setTimeout(120_000);
+    const session = await startSession('kepcup-composer-link-');
+    const { page } = session;
+    try {
+      await waitReady(page);
+      await createBotAndOpenChat(page, '链接甲');
+
+      const composer = page.locator('[data-testid="composer-input"]');
+      await composer.click();
+      await composer.pressSequentially('阅读 https://www.producthunt.com/mcp/install?ref=homepage 这个');
+      await composer.press('Meta+Enter');
+
+      const bubble = page.locator('[data-testid="user-bubble"]').first();
+      await expect(bubble).toContainText('producthunt.com', { timeout: 15_000 });
+      // markdown 管线未就绪时气泡先走纯文本兜底，必须等到链接元素出现再读颜色。
+      await expect(bubble.locator('[data-streamdown="link"], a')).toBeVisible({ timeout: 15_000 });
+
+      // 绝对链接走 streamdown 的链接安全确认（linkSafety.enabled 默认开）：渲染成
+      // `<button data-streamdown="link">` 带 text-primary，**不是** `<a>`，所以
+      // 只写 `[data-user-markdown] a` 收不到它。黑白强调色下 --primary 与气泡底色
+      // （--avatar-mono）同族，链接近乎不可见。两种元素都必须等于气泡文字色。
+      const read = () =>
+        bubble.evaluate((el) => {
+          const link = el.querySelector('[data-streamdown="link"], a');
+          const style = getComputedStyle(el);
+          return {
+            tag: link?.tagName ?? null,
+            linkColor: link === null ? null : getComputedStyle(link).color,
+            text: style.color,
+            background: style.backgroundColor,
+          };
+        });
+
+      const light = await read();
+      expect(['A', 'BUTTON']).toContain(light.tag);
+      expect(light.text).not.toBe(light.background);
+      expect(light.linkColor).toBe(light.text);
+
+      // 暗色主题：黑白强调色的气泡底色 / 文字色整体翻转（--avatar-mono 变浅），
+      // 链接仍然必须跟文字色，不能落到 --primary（暗色下与底色同为浅灰）。
+      await page.evaluate(() => document.documentElement.classList.add('dark'));
+      try {
+        const dark = await read();
+        expect(dark.text).not.toBe(dark.background);
+        expect(dark.linkColor).toBe(dark.text);
+      } finally {
+        await page.evaluate(() => document.documentElement.classList.remove('dark'));
+      }
     } finally {
       await closeSession(session);
     }

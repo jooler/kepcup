@@ -146,7 +146,7 @@ applies. Anchors below match each finding's `doc` field.
 - <a id="manifest-skills"></a>`manifest.skills`: shape of the bundled skills list (error); info with the count. An entry is `{ name, source, description?, ref?, subdirectory? }`: `source` is an https git repository URL (the same sources `skills.import` accepts), `name` must equal the `name` in that skill's `SKILL.md`, and a repository with several skills needs `subdirectory`. After the user connects the app, KepCup offers to install the skills for the Bot through its normal skill-import approval card; nothing is installed without approval.
 - <a id="manifest-ui"></a>`manifest.ui`: shape (error); warns when the `ui` flag disagrees with the tools that carry `_meta.ui.resourceUri`.
 - <a id="manifest-whoami"></a>`manifest.whoami` (error): shape of the account-identification hint.
-- <a id="manifest-release-gate"></a>`manifest.release-gate` (info): `releaseGate` is assigned by KepCup during review; a placeholder was used.
+- <a id="manifest-release-gate"></a>`manifest.release-gate` (info): the submission omits `releaseGate`. That field is no longer part of the connector meta schema; a legacy placeholder is injected and then stripped, and the finding is informational.
 - <a id="manifest-remote"></a>`manifest.remote`: needs a `streamable-http` remote over https (error otherwise); plaintext loopback and leftover `sse` entries warn; a package-only (MCPB) entry skips remote checks.
 - <a id="manifest-privacy-policy"></a>`manifest.privacy-policy`: https URL, reachable within 10 s, non-empty. Unreachable / empty / non-https is an error; a nearly empty page warns.
 
@@ -229,7 +229,7 @@ applies. Anchors below match each finding's `doc` field.
 - <a id="plugin-files-limits"></a>`plugin.files-limits` (error): the directory exceeds the package limits (20,000 entries / 200 MB per file / 500 MB unpacked).
 - <a id="plugin-package-entries"></a>`plugin.package-entries` (error): the `.kepcup` archive is unreadable or has an unsafe path, symlink, duplicate entry, encryption or ZIP64.
 - <a id="plugin-skill-frontmatter"></a>`plugin.skill-frontmatter` (error): a skill's `SKILL.md` has no leading `---` frontmatter block, or the block lacks `name:` / `description:`. KepCup runs the full parser and sandbox-compatibility scan at install time.
-- <a id="plugin-connector-entry"></a>`plugin.connector-entry`: the connector `server.json` fails the regular connector checks (findings are forwarded with the file path), or does not parse with the strict catalog-entry schema the installer uses (for example a missing `releaseGate`; plugin entries must be complete as written).
+- <a id="plugin-connector-entry"></a>`plugin.connector-entry`: the connector `server.json` fails the regular connector checks (findings are forwarded with the file path), or does not parse with the catalog-entry schema the installer uses (missing required fields or an invalid shape; `releaseGate` is not part of that schema).
 - <a id="plugin-connector-packages"></a>`plugin.connector-packages` (error): a connector entry inside a plugin declares `packages[]`; local execution belongs in an `mcp` contribution.
 - <a id="plugin-connector-remote"></a>`plugin.connector-remote` (error): a connector remote is not a public https URL, or the entry has no remote at all.
 - <a id="plugin-connector-icon"></a>`plugin.connector-icon` (error): the icon file is not next to `server.json`.

@@ -377,6 +377,12 @@ export class SkillsService {
     contentHash: string;
     stagingDir: string;
     reuseExisting: boolean;
+    /**
+     * 本机技能（`local://` 来源）的受控替换：Bot 已有同名行、且那一行指向的库版本
+     * 也来自 `local://` 时允许换成新库版本（内容更新 / 重新物化）。其它来源的同名
+     * 技能仍然按 ALREADY_EXISTS 拒绝——这里只开一条口子，不放宽现有同名规则。
+     */
+    replaceLocal?: boolean;
   }): void {
     if (this.#deps.bots.get(input.botId) === null) {
       throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
@@ -386,12 +392,17 @@ export class SkillsService {
     // content (same hash) just re-activates the reference.
     const existingRow = this.botSkillRow(input.botId, input.name);
     if (existingRow !== null && existingRow.status !== 'draft') {
-      const existingHash =
-        existingRow.library_id !== null
-          ? (this.libraryGet(existingRow.library_id)?.content_hash ?? null)
-          : null;
+      const existingLibrary =
+        existingRow.library_id !== null ? this.libraryGet(existingRow.library_id) : null;
+      const existingHash = existingLibrary?.content_hash ?? null;
       if (existingHash !== input.contentHash) {
-        throw new AppError('ALREADY_EXISTS', `该 Bot 已拥有同名技能 ${input.name}，请先卸载`);
+        const localReplaceAllowed =
+          input.replaceLocal === true &&
+          existingRow.kind === 'imported' &&
+          (existingLibrary?.source_url.startsWith('local://') ?? false);
+        if (!localReplaceAllowed) {
+          throw new AppError('ALREADY_EXISTS', `该 Bot 已拥有同名技能 ${input.name}，请先卸载`);
+        }
       }
     }
     const library = this.#ensureLibrary(input);

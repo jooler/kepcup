@@ -98,6 +98,8 @@ import {
   tasksInjectOutputSchema,
   tasksListByBotInputSchema,
   tasksListByBotOutputSchema,
+  tasksListByProjectInputSchema,
+  tasksListByProjectOutputSchema,
   tasksUsageOutputSchema,
   interviewAnswerInputSchema,
   interviewAnswerOutputSchema,
@@ -128,6 +130,7 @@ import {
   projectsAddMembersInputSchema,
   projectsRemoveMemberInputSchema,
   projectsPluginsSetInputSchema,
+  projectsPluginsSetConnectionsInputSchema,
   episodesGetInputSchema,
   episodesGetOutputSchema,
   episodesResumeInputSchema,
@@ -241,6 +244,11 @@ import {
   skillsReadOutputSchema,
   skillsPurgeMissingInputSchema,
   skillsPurgeMissingOutputSchema,
+  localSkillsListInputSchema,
+  localSkillsListOutputSchema,
+  localSkillNameInputSchema,
+  localSkillSetEnabledInputSchema,
+  localSkillSetBotsInputSchema,
   wikiTreeOutputSchema,
   wikiPageInputSchema,
   wikiPageOutputSchema,
@@ -313,6 +321,11 @@ import {
   schedulesDeclineOfferOutputSchema,
   schedulesCancelOutputSchema,
   watchesListInputSchema,
+  triggersListInputSchema,
+  triggersListOutputSchema,
+  triggerIdInputSchema,
+  triggerGetOutputSchema,
+  triggerMutateOutputSchema,
   watchesListOutputSchema,
   watchIdInputSchema,
   watchGetOutputSchema,
@@ -366,6 +379,7 @@ import type { RemoteHub } from '../remote/hub.js';
 import type { DraftService } from '../collab/drafts.js';
 import { assertPluginServersIntact } from '../plugins/guards.js';
 import type { WatchService } from '../watch/service.js';
+import type { TriggerService } from '../trigger/service.js';
 import type { MemoService } from '../workbench/memo-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
@@ -627,6 +641,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             memberPreviews: domain.projects.memberPreviews(conversation.id),
             // P2 注入模型：项目详情输出叠加授权的插件（project_plugins 表）。
             plugins: domain.projects.pluginsOf(conversation.id),
+            // P2 扩展：项目级精确连接授权（project_plugin_connections 表）。
+            pluginConnections: domain.projects.pluginConnectionsOf(conversation.id),
           }
         : {}),
       ...(conversation.type === 'dm'
@@ -1487,6 +1503,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       domain.projects.setPlugins(input.conversationId, input.pluginIds);
       return { ok: true as const };
     }),
+    /** P2 扩展：整体替换项目组对某插件某 kind 的授权连接集（事件由领域层广播）。 */
+    'projects.plugins.setConnections': method(
+      projectsPluginsSetConnectionsInputSchema,
+      okOutputSchema,
+      async (input) => {
+        domain.projects.setPluginConnections(
+          input.conversationId,
+          input.pluginId,
+          input.kind,
+          input.refIds,
+        );
+        return { ok: true as const };
+      },
+    ),
     'episodes.get': method(episodesGetInputSchema, episodesGetOutputSchema, async (input) => {
       const episode = orchestrator.episodes.get(input.id);
       if (episode === null) throw new AppError('NOT_FOUND', `协作回合 ${input.id} 不存在`);
@@ -1891,6 +1921,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         tasks: orchestrator.tasks.listByBotViews(input.botId, input.limit),
       }),
     ),
+    // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
+    // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。
+    'tasks.listByProject': method(
+      tasksListByProjectInputSchema,
+      tasksListByProjectOutputSchema,
+      async (input) => ({
+        tasks: orchestrator.tasks.listByProjectViews(input.projectId, input.limit),
+      }),
+    ),
     // 任务详情页的上下文用量：账本按 run_id（= task.id）聚合。上下文窗口按最近
     // 一次主循环的 provider/model 从模型目录查（内置目录 + 供应商实例都覆盖）；
     // 查不到留空——前端只显示 token 数，不套默认窗口。
@@ -2245,6 +2284,38 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       skillsPurgeMissingInputSchema,
       skillsPurgeMissingOutputSchema,
       async (input) => ({ purged: services.skills!.purgeMissing(input.name) }),
+    ),
+
+    // --- 本机技能（~/.agents/skills 等；扩展中心「本机技能」页） ------------------
+    'skills.local.list': method(
+      localSkillsListInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.list(input),
+    ),
+    'skills.local.scan': method(
+      localSkillsListInputSchema,
+      localSkillsListOutputSchema,
+      async () => services.localSkills!.list({ scan: true }),
+    ),
+    'skills.local.setEnabled': method(
+      localSkillSetEnabledInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.setEnabled(input),
+    ),
+    'skills.local.setBots': method(
+      localSkillSetBotsInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.setBots(input),
+    ),
+    'skills.local.update': method(
+      localSkillNameInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.update(input),
+    ),
+    'skills.local.forget': method(
+      localSkillNameInputSchema,
+      localSkillsListOutputSchema,
+      async (input) => services.localSkills!.forget(input),
     ),
 
     // --- wiki (P09; owner-generalized D92 T1b WP9 — a project owner must be a
@@ -2759,6 +2830,33 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       return { watch: watches.get(input.id)! };
     }),
 
+    // --- triggers (D146)。62.11 C13：按调用者归属（同 watches 口径）。 ---
+    'triggers.list': method(triggersListInputSchema, triggersListOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      return {
+        triggers:
+          services.triggers?.listEntries(
+            input.conversationId,
+            principalId !== null ? principalId : undefined,
+          ) ?? [],
+      };
+    }),
+    'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => ({
+      trigger: services.triggers?.get(input.id) ?? null,
+    })),
+    'triggers.pause': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.pause(input.id, callerPrincipal()) };
+    }),
+    'triggers.resume': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.resume(input.id, callerPrincipal()) };
+    }),
+    'triggers.cancel': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
+      const triggers = requireTriggers(services);
+      return { trigger: triggers.cancel(input.id, callerPrincipal()) };
+    }),
+
     // --- W8 共享浏览器资料 ---------------------------------------------------
     'browserProfiles.list': method(voidInput, browserProfilesListOutputSchema, async () => ({
       profiles: domain.browserProfiles.list(),
@@ -2969,6 +3067,12 @@ function requireMemos(services: CoreServices): MemoService {
 function requireWatches(services: CoreServices): WatchService {
   if (!services.watches) throw new AppError('NOT_IMPLEMENTED', '监看服务未就绪');
   return services.watches;
+}
+
+/** D146: 条件触发器服务。 */
+function requireTriggers(services: CoreServices): TriggerService {
+  if (!services.triggers) throw new AppError('NOT_IMPLEMENTED', '触发器服务未就绪');
+  return services.triggers;
 }
 
 /** D94: 分享接收服务（Share Extension 投递与失败恢复）。 */

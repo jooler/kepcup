@@ -235,6 +235,11 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
       await waitRun(stack, t.taskId, ['completed'], 'T completed');
       busyHeld.release();
       expect(entries(stack, t.taskId).at(-1)).toMatchObject({ phase: 'result' });
+      // 结算与收尾已解耦：终态 / 唤醒先落地，租约与影子快照随后释放（仍必须释放）。
+      await waitFor(() => (runtime.holdsLease(tIdentity, workdirPath) ? null : true), {
+        label: 'T 释放 workdir 租约',
+        timeoutMs: 20_000,
+      });
       expect(runtime.holdsLease(tIdentity, workdirPath)).toBe(false);
     }, 60_000);
   }

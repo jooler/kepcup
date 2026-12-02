@@ -2600,3 +2600,11 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **M4（1f80cf5b）**：pi 内建 compaction 启用——阈值按模型窗口换算（ceil/floor 同向保守、路由重启重算）、`session_before_compact` 锚定任务简报（`<task_brief>` 链式补锚）+ `<current_plan>` + 轻模型路由（O1 终裁保留）；**阶段 A 并存为长期形态（O3 终裁关闭）**；TaskContextCompactor 主体退役（501→230 行）；overflow / length 压缩恢复增益启用；DEV-167 静默空 completed 修复（`#lastAssistant` 时序结算）；DEV-168 记录为允许差异（防误压缩边界，correctness 有 overflow 兜底）；收口 10521 过 / 5 失败（环境基线子集，零基线外）。
 - **验收口径**：审批（once/task/conversation）/ 写域认领（`WRITE_OUT_OF_DOMAIN` / `WRITE_CLAIMED`）/ 空转（LOOP_DETECTED）/ 台账审计脱敏（W2/W4/BR-P02-003）/ spill / 缓存亲和 / 沙箱断网行为等价测试全部保留并通过；payload 对拍测试锁系统提示前缀与工具声明逐字节稳定（仓根含 AGENTS.md 下实证隔离项生效）；每个里程碑阶段收口一次全量、零基线外实现失败（macOS 宿主环境基线：DNS fake-ip 使 plugin-host / web-tools / reports 偶发 ≤6 例，已记录）。
 - **手工项（待用户，不阻塞合入）**：① 打包安装包真机跑 codemode 脚本（自动化已覆盖：dist.mjs 预拷 / pack-hooks asar 双断言 / data-URL 机制 smoke / 时序 bundle 断言）；② 三类脚本任务真机验收（mock LLM 集成已覆盖同型场景）；③ 团队服务器产物打包形态复核（当前按 node 非 asar 处理）；④ 真机四类 MCP 服务器连通验收（testkit 假服务器已覆盖自动化面）；⑤ 真机观察：codemode 缺省开启时任务面 MCP 工具不再声明给模型（O4 口径）下真实模型的直调习惯与 `<capabilities>` 引导效果——若体验不可接受，备选「缺省映射改 direct」已记录（一行改动 + 测试口径反转）；⑥ 真机长任务观察压缩进度与 `get_run_steps` 展示、overflow 任务观察恢复行为。
+
+## D148 · Bot 状态覆盖（2026-12-02，分支 v0.6.9，待终审）
+
+带工具调用的 LLM 文字不再落成聊天气泡，改为本 run 唯一一条临时状态（流光状态行）。删除 D147 P2 的 `ack` 与 `speechModelV2`。任务轮、最终回复、P1 发送前检查、`send_message` 的 8/4 条上限保持原样。规格见 [todo/bot-speech-model.md](../../todo/bot-speech-model.md) §10。
+
+- **定向测试**（未跑全量）：`interim-texts` / `speech-metrics` / `speech-tool-copy` / `system-prompt-voice` / `supervisor-turn` / `context-assembly` 93 通过；`pi-engine-preamble` / `tool-effects` 36 通过；desktop `narration-queue` / `run-status-label` / `lease-waiting` / `chat-session` / `voice-announce` 79 通过；集成 `speech-characterization` / `speech-p2` / `voice-mode` / `response-loop` / `pre-send-check` 46 通过（voice-mode 首跑 1 例断言过宽，收窄后单跑 5 通过）。
+- **类型检查**：`@kepcup/shared`、`@kepcup/core` typecheck 通过；`@kepcup/desktop` typecheck（含 svelte-check）0 error。`@kepcup/testkit` 无 typecheck 脚本。
+- **未做**：全量 `pnpm test`；IM 转发；浏览器里看流光（本次无浏览器验收，状态行逻辑由纯函数与源码断言覆盖）。

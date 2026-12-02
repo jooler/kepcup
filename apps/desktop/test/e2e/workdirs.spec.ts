@@ -225,8 +225,9 @@ test('two write tasks from different conversations write their own files in para
     );
     await page.locator('[data-testid="composer-input"]').fill('开始工作');
     await page.locator('[data-testid="composer-input"]').press('ControlOrMeta+Enter');
+    // 单任务的底部状态行已移除（2026-12 去重）：任务卡即状态。
     await expect(
-      page.locator('[data-testid="task-status"]').filter({ hasText: '甲写一个' }),
+      page.locator('[data-testid^="task-card-"]').filter({ hasText: '甲写一个' }),
     ).toBeVisible({ timeout: 30_000 });
     // 甲的任务写完后停在 hold 上（脚本随后替换为乙的）。
     await expect.poll(() => aHeld.consumed, { timeout: 30_000 }).toBe(true);

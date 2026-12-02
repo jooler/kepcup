@@ -187,15 +187,20 @@ test('plugins: tab order, default tab and keyboard cycle land on settings', asyn
     const page = launched.page;
     const dialog = await openExtensionCenter(page);
 
-    // 三个页签（D105 P4 收敛 + 「设置」页签：原设置「插件」分区并入；market 在最前、
-    // settings 推到行右端）；默认选中「已安装」（技能 / 连接 / MCP / 邮件是其内容筛选）。
-    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(3);
+    // 四个页签（D105 P4 收敛 + 「本机技能」+ 「设置」页签：原设置「插件」分区并入；
+    // market 在最前、settings 推到行右端）；默认选中「已安装」。
+    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(4);
     await expect(dialog.locator('[data-testid="extension-center-tab-installed"]')).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    // 键盘循环：installed + ArrowRight → settings（最后一项）。
+    // 键盘循环：installed → local → settings（settings 是最后一项）。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowRight');
+    await expect(dialog.locator('[data-testid="extension-center-tab-local"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dialog.locator('[data-testid="extension-center-tab-local"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-settings"]')).toHaveAttribute(
       'aria-selected',
       'true',

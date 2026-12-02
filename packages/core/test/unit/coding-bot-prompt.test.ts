@@ -166,6 +166,9 @@ describe('<coding_rules> 注入（对话轮版）', () => {
     expect(text).toContain('<coding_rules>');
     expect(text).toContain('用 start_task 派成后台任务');
     expect(text).toContain('验收标准');
+    // 派单质量：写域边界与按风险配核验（design 30 §4.4）。
+    expect(text).toContain('边界不清就用 writes=true 串行');
+    expect(text).toContain('核验按风险配');
     expect(text).not.toContain('delegate_task');
   });
 

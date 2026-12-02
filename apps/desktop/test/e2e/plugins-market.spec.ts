@@ -217,8 +217,8 @@ test('plugins market: without a published index the market shows a failed-sync b
     // 市场是第一个页签。
     const tabs = dialog.locator('[data-testid^="extension-center-tab-"]');
     await expect(tabs.first()).toHaveAttribute('data-testid', 'extension-center-tab-market');
-    // D105 P4：两页签收敛；「设置」页签（原设置「插件」分区并入）共三个。
-    await expect(tabs).toHaveCount(3);
+    // D105 P4 收敛后加「本机技能」与「设置」页签，共四个（settings 在行右端）。
+    await expect(tabs).toHaveCount(4);
     await dialog.locator('[data-testid="extension-center-tab-market"]').click();
 
     const status = dialog.locator('[data-testid="plugins-market-status"]');

@@ -145,6 +145,24 @@ describe('ConnectedApps.forBot: which connections expose tools', () => {
   });
 });
 
+describe('ConnectedApps.pluginOwnerOfConnection: 项目连接授权的属主解析（D105 P2 / 复审 M3-b）', () => {
+  it('已连接账号解析出属主插件；临时行（connecting scratch）恒 null', () => {
+    const { apps, connect } = setup();
+    apps.attachPluginOwnerOf((slug) => (slug === 'github' ? 'io.github.tester/github' : null));
+    connect('conn_ok', 'github', 'work');
+    connect('conn_scratch', 'github', 'work', 'connecting');
+    connect('conn_local', 'notion', 'me');
+
+    expect(apps.pluginOwnerOfConnection('conn_ok')).toBe('io.github.tester/github');
+    // 授权流程未走完的临时行：还不是账号，三条删除路径都绕过 disconnector → 不可授权。
+    expect(apps.pluginOwnerOfConnection('conn_scratch')).toBeNull();
+    // 不存在 / 自定义连接 / 无属主插件的本地连接器都是 null（fail-closed）。
+    expect(apps.pluginOwnerOfConnection('conn_missing')).toBeNull();
+    expect(apps.pluginOwnerOfConnection('custom:srv')).toBeNull();
+    expect(apps.pluginOwnerOfConnection('conn_local')).toBeNull();
+  });
+});
+
 describe('resolveMcpToolEntries with app bindings', () => {
   async function resolve(
     apps: ConnectedApps,

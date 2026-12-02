@@ -270,6 +270,20 @@ export function announceEntryFor(
   return { id: message.id, text, truncated };
 }
 
+/**
+ * 对话轮状态句 → 播报条目（D148）：不落库、不占消息 id。同一 run 的同一句
+ * 文字用稳定 id 去重；提取后没有可朗读文字则不入队。任务轮不调用这里。
+ */
+export function narrationAnnounceEntry(input: { runId: string; text: string }): AnnounceEntry | null {
+  const extracted = extractSpeechText(input.text);
+  if (extracted.text.trim().length === 0) return null;
+  return {
+    id: `narration:${input.runId}:${input.text}`,
+    text: extracted.text,
+    truncated: extracted.truncated,
+  };
+}
+
 /** 列表扫描结果：新条目 + 推进后的水位（下次从它之后继续扫）。 */
 export interface AnnounceScan {
   entries: AnnounceEntry[];

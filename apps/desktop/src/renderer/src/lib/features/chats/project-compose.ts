@@ -27,8 +27,9 @@ export interface ComposeState {
  */
 export function composePool<T extends ComposeCandidate & { systemRole?: string | null }>(
   bots: readonly T[],
+  includeSystemBots = false,
 ): T[] {
-  return bots.filter((bot) => bot.systemRole == null);
+  return includeSystemBots ? [...bots] : bots.filter((bot) => bot.systemRole == null);
 }
 
 /**

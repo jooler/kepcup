@@ -223,6 +223,12 @@ describe('effect classifier', () => {
       ['send_message', { text: 'hi' }, {}, 'local'],
       ['send_message', { text: 'hi', mention_bot_ids: [] }, {}, 'local'],
       ['send_message', { text: 'hi', mention_bot_ids: ['bot_b'] }, {}, 'external'],
+      // 正文里的 @成员名 也算一次投递（Bot 打不出结构化 token，core 解析正文补齐）：
+      // 分类时拿不到成员候选，按「剩下文字里有没有提及边界上的 @」保守判 external。
+      ['send_message', { text: '请 @阿甲 看一下' }, {}, 'external'],
+      ['send_message', { text: '抄送 a@b.com' }, {}, 'local'],
+      ['send_message', { text: '```\n@阿甲\n```' }, {}, 'local'],
+      ['send_message', { text: '> @阿甲 说过这句' }, {}, 'local'],
       ['web_fetch', { url: 'https://a' }, {}, 'none'],
       ['remember', {}, {}, 'local'],
       ['mcp_srv_get_items', {}, { mcpRisk: 'read' }, 'none'],

@@ -26,6 +26,31 @@ export function assertNoPrivateAddress(addresses: Array<{ address: string }>): v
   }
 }
 
+/**
+ * DNS 解析结果校验（连接期 / 预检共用）：拒绝能承载敏感服务的私网与保留段，
+ * 唯一例外是 RFC 2544 基准测试段 198.18.0.0/15——Clash / mihomo / sing-box 等
+ * 代理 fake-ip 模式的约定网段。这类代理接管系统 DNS 后**所有**域名都解析到该段
+ * （连接由代理按主机名转发，地址不代表真实服务器），若照旧拒绝则授权、市场下载、
+ * 搜索等一切联网全部中断（2026-12 实测：Clash 直连出站但 fake-ip DNS 仍生效，
+ * Cloudflare 授权与插件市场全部报「授权地址不安全，已拒绝」）。该段不承载环回 /
+ * 内网 / 云元数据服务，放行连接不产生 SSRF 面；URL 里的 IP 字面量不在此列——
+ * 字面量仍走 {@link assertNoPrivateAddress} 全量拒绝（fake-ip 只出现在解析结果里）。
+ */
+export function assertNoPrivateDnsAnswer(addresses: Array<{ address: string }>): void {
+  for (const entry of addresses) {
+    if (isPrivateAddress(entry.address) && !isFakeIpDnsAnswer(entry.address)) {
+      throw new Error(`${PRIVATE_ADDRESS_REJECTION_PREFIX}：${entry.address}`);
+    }
+  }
+}
+
+/** 198.18.0.0/15（RFC 2544 基准测试段；代理 fake-ip DNS 的约定网段）。 */
+function isFakeIpDnsAnswer(address: string): boolean {
+  if (!net.isIPv4(address)) return false;
+  const [a, b] = address.split('.').map(Number) as [number, number];
+  return a === 198 && (b === 18 || b === 19);
+}
+
 /** IPv4 私网、环回、链路本地、CGNAT、文档 / 基准测试段、组播与保留段。 */
 function isPrivateIPv4(a: number, b: number, c: number): boolean {
   if (a === 10 || a === 127 || a === 0) return true;
@@ -148,7 +173,9 @@ export function createSafeDispatcher(
         resolve(hostname, options.family === 4 || options.family === 6 ? options.family : undefined)
           .then((addresses) => {
             try {
-              assertNoPrivateAddress(addresses);
+              // 解析结果用 DNS 答案校验（fake-ip 约定段放行，其余私网/保留段照拒）；
+              // 字面量不经这里，由调用方走 assertNoPrivateAddress 严格校验。
+              assertNoPrivateDnsAnswer(addresses);
               callback(null, addresses);
             } catch (error) {
               callback(error as Error, []);

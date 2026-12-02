@@ -10,9 +10,12 @@ import {
   type BotAccentColor,
   type BotAvatarMask,
   type Conversation,
+  type ProjectPluginConnection,
+  type ProjectPluginConnectionKind,
 } from '@kepcup/shared';
 import type { SqliteDatabase } from '../infra/db.js';
 import type { Clock } from '../infra/clock.js';
+import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from './bots.js';
 import type { ConversationsService } from './conversations.js';
 
@@ -24,6 +27,15 @@ export interface ProjectMember {
 /** 注入模型校验用的插件目录（`PluginStore` 的子集，由 start.ts 接线）。 */
 export interface PluginDirectory {
   installed(id: string): boolean;
+}
+
+/**
+ * 项目级连接授权的属主校验（D105 P2 扩展）：给定 kind 与 refId，返回它所属的插件 id。
+ * 由 start.ts 接线到具体的邮件 / IM / MCP 实例 / 连接器目录查询——领域层不直接了解
+ * 各连接表，写入校验与读路径保持解耦。
+ */
+export interface ProjectConnectionDirectory {
+  ownerOf(kind: ProjectPluginConnectionKind, refId: string): string | null;
 }
 
 export interface ProjectsDeps {
@@ -40,6 +52,8 @@ export interface ProjectsDeps {
   workdirLabelOf(conversationId: string): string | null;
   /** P2 注入模型：`projects.plugins.set` 写后广播（扩展中心 / 右栏刷新）。 */
   emitPluginsChanged(pluginIds: string[]): void;
+  /** 数据卫生清理失败只记日志（不能反向让删除动作报错）；未接线时静默。 */
+  logger?: CoreLogger;
 }
 
 interface MemberRow {
@@ -56,12 +70,19 @@ interface MemberRow {
 export class ProjectsService {
   /** P2 注入模型：插件目录（`installed(id)` 校验写 RPC 的 pluginIds）；start.ts 在插件账本构造后接入。 */
   #pluginDirectory: PluginDirectory | null = null;
+  /** 项目级连接授权的属主查询；未接线时 `setPluginConnections` 拒绝所有写入（fail-closed）。 */
+  #connectionDirectory: ProjectConnectionDirectory | null = null;
 
   constructor(private readonly deps: ProjectsDeps) {}
 
   /** P2：接入插件目录（`PluginStore`），`setPlugins` 校验 pluginIds 均已安装。 */
   attachPluginDirectory(directory: PluginDirectory): void {
     this.#pluginDirectory = directory;
+  }
+
+  /** P2 注入模型：接入连接属主查询，`setPluginConnections` 校验 refId 属于该插件的该 kind。 */
+  attachConnectionDirectory(directory: ProjectConnectionDirectory): void {
+    this.#connectionDirectory = directory;
   }
 
   create(
@@ -337,6 +358,7 @@ export class ProjectsService {
         throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能授权给项目组`);
       }
     }
+    const removed = [...previous].filter((pluginId) => !unique.includes(pluginId));
     const run = this.deps.db.transaction(() => {
       this.deps.db
         .prepare('delete from project_plugins where conversation_id = ?')
@@ -344,6 +366,14 @@ export class ProjectsService {
       for (const pluginId of unique) {
         this.deps.db
           .prepare('insert into project_plugins (conversation_id, plugin_id) values (?, ?)')
+          .run(conversationId, pluginId);
+      }
+      // 插件从项目停用时，它的连接授权一并清掉：重新启用不会静默恢复旧选择。
+      for (const pluginId of removed) {
+        this.deps.db
+          .prepare(
+            'delete from project_plugin_connections where conversation_id = ? and plugin_id = ?',
+          )
           .run(conversationId, pluginId);
       }
     });
@@ -354,14 +384,137 @@ export class ProjectsService {
   }
 
   /**
+   * 项目级连接授权（D105 P2 扩展）：该项目对某插件某 kind 下授权了哪些连接
+   * （`project_plugin_connections`；按 plugin_id / kind / ref_id 排序稳定）。读路径——
+   * 运行时装配一次读取，不进缓存。
+   */
+  pluginConnectionsOf(conversationId: string): ProjectPluginConnection[] {
+    return this.deps.db
+      .prepare(
+        `select plugin_id as pluginId, kind, ref_id as refId from project_plugin_connections
+         where conversation_id = ? order by plugin_id, kind, ref_id`,
+      )
+      .all(conversationId) as ProjectPluginConnection[];
+  }
+
+  /**
+   * 项目级连接授权：整体替换该插件在某 kind 下的授权集
+   * （`projects.plugins.setConnections`）。会话必须是项目组、插件须已安装、每个 refId
+   * 必须属于该插件的该 kind 连接（属主经注入的连接目录解析）。只对「该项目会话内的
+   * 对话轮与任务」生效，不修改成员 Bot 的个人配置。
+   */
+  setPluginConnections(
+    conversationId: string,
+    pluginId: string,
+    kind: ProjectPluginConnectionKind,
+    refIds: string[],
+  ): string[] {
+    this.#requireProject(conversationId);
+    if (!this.#pluginDirectory?.installed(pluginId)) {
+      throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能授权给项目组`);
+    }
+    // 与 UI 的禁用门槛同一口径（审查 M1）：插件必须已在本项目启用。否则直调 RPC 可以
+    // 为「项目没启用」的插件建授权行，而成员 Bot 个人启用该插件时它会额外生效，
+    // 等于绕过 `extraPluginIds = 个人插件 ∪ 项目插件` 这道门。
+    const enabled = this.deps.db
+      .prepare('select 1 from project_plugins where conversation_id = ? and plugin_id = ?')
+      .get(conversationId, pluginId);
+    if (enabled === undefined) {
+      throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未在本项目启用，不能授权连接`);
+    }
+    const directory = this.#connectionDirectory;
+    if (directory === null) {
+      throw new AppError('INVALID_INPUT', '连接授权校验未就绪，请重试');
+    }
+    const unique = [...new Set(refIds)].sort();
+    for (const refId of unique) {
+      const owner = directory.ownerOf(kind, refId);
+      if (owner !== pluginId) {
+        throw new AppError(
+          'INVALID_INPUT',
+          `连接 ${refId} 不属于插件 ${pluginId} 的 ${kind} 连接`,
+        );
+      }
+    }
+    const now = this.deps.clock.now();
+    const run = this.deps.db.transaction(() => {
+      this.deps.db
+        .prepare(
+          'delete from project_plugin_connections where conversation_id = ? and plugin_id = ? and kind = ?',
+        )
+        .run(conversationId, pluginId, kind);
+      for (const refId of unique) {
+        this.deps.db
+          .prepare(
+            `insert into project_plugin_connections (conversation_id, plugin_id, kind, ref_id, created_at)
+             values (?, ?, ?, ?, ?)`,
+          )
+          .run(conversationId, pluginId, kind, refId, now);
+      }
+    });
+    run.immediate();
+    this.deps.publishConversation(conversationId);
+    this.deps.emitPluginsChanged([pluginId]);
+    return unique;
+  }
+
+  /**
+   * D105 P2 扩展的数据卫生（审查 M3）：连接 / 账号被删除后清掉引用它的项目授权行。
+   * 悬空 refId 在运行时本就被各装配点过滤（账号 / 实例查不到即丢弃），所以这里只做
+   * 清理，不改运行时语义；refId 是随机前缀 id（不复用），不存在越权风险。
+   * 幂等；空数组直接返回；只 publish 受影响的会话。返回清过授权的会话数。
+   *
+   * 异常单点兜住（复审 M3-a）：调用方都是「删除动作已生效」之后的数据清理，purge 抛错
+   * 会让删除方收到错误（重试变 NOT_FOUND），且 `plugins.instances.delete` 里 mail / im / mcp
+   * 三个 kind 串行清理，第一个失败会连带后面的一起跳过。所以这里失败只 warn 并返回 0，
+   * 保留残留行（与修之前的表现一致）而不是回滚 / 阻断删除。
+   */
+  purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+    try {
+      return this.#purgeConnections(kind, refIds);
+    } catch (error) {
+      this.deps.logger?.warn(
+        { kind, refIds: refIds.length, error: error instanceof Error ? error.message : String(error) },
+        'project connection purge failed (leftover rows kept)',
+      );
+      return 0;
+    }
+  }
+
+  #purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+    const unique = [...new Set(refIds)].filter((refId) => refId.length > 0);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const affected = this.deps.db
+      .prepare(
+        `select distinct conversation_id from project_plugin_connections
+         where kind = ? and ref_id in (${placeholders})`,
+      )
+      .all(kind, ...unique) as Array<{ conversation_id: string }>;
+    if (affected.length === 0) return 0;
+    // 单条语句删除即可；悬空 refId 本来也不会在运行时装进授权集。
+    this.deps.db
+      .prepare(
+        `delete from project_plugin_connections where kind = ? and ref_id in (${placeholders})`,
+      )
+      .run(kind, ...unique);
+    for (const row of affected) this.deps.publishConversation(row.conversation_id);
+    return affected.length;
+  }
+
+  /**
    * D105 P2：插件卸载时清掉所有项目对该 id 的叠加授权（幂等；行级删除即可，
    * 各项目视图经 conversation 事件刷新）。
    */
   removePluginFromAll(pluginId: string): void {
     const rows = this.deps.db
-      .prepare('select distinct conversation_id from project_plugins where plugin_id = ?')
-      .all(pluginId) as Array<{ conversation_id: string }>;
+      .prepare(
+        `select distinct conversation_id from project_plugins where plugin_id = ?
+         union select distinct conversation_id from project_plugin_connections where plugin_id = ?`,
+      )
+      .all(pluginId, pluginId) as Array<{ conversation_id: string }>;
     this.deps.db.prepare('delete from project_plugins where plugin_id = ?').run(pluginId);
+    this.deps.db.prepare('delete from project_plugin_connections where plugin_id = ?').run(pluginId);
     for (const row of rows) this.deps.publishConversation(row.conversation_id);
   }
 
