@@ -12,6 +12,11 @@
    * 这里的模板，所以视觉与光标/退格都不受 `@` 影响。没有底色与边框（见 app.css
    * 的 `.mention-chip` 段）。
    *
+   * 唯一的例外是**用户气泡里名称色与气泡底色撞色**：此时 `surface` 会给出一个
+   * 浅底（见 mention-chip-pill.ts），胶囊额外带 `.mention-chip-pill`——头像与
+   * 名称整体加 2px 圆角 + 浅底，否则名称与气泡同色不可见。输入框与不同色的
+   * 气泡不传 surface，DOM 与之前完全一致。
+   *
    * 只做展示：点击、跳转、输入行为都由调用方（MentionLink / TipTap node view）
    * 决定。强调色经 `--mention-accent` 下发（可能是 `var(--avatar-mono)`，必须走
    * 样式而不是属性）。
@@ -20,6 +25,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { resolveAccentColor } from '$lib/avatars/presets';
   import { localPathName, type MentionKind } from './composer-text';
+  import { mentionChipPillBackground, type MentionChipSurface } from './mention-chip-pill';
 
   let {
     kind,
@@ -32,6 +38,8 @@
     size = 'sm',
     /** 供 e2e / 调试定位；输入框与消息正文沿用各自旧 id（composer-mention / user-mention）。 */
     testId = 'mention-chip',
+    /** 胶囊所在气泡的表面；只在用户气泡里由 MentionLink 传入（决定是否撞色加底）。 */
+    surface = null,
   }: {
     kind: MentionKind;
     /** 头像 / 去重用的 token（Bot 为 bot id；本地路径节点用完整 token）。 */
@@ -43,6 +51,7 @@
     path?: string | null;
     size?: 'sm' | 'md';
     testId?: string;
+    surface?: MentionChipSurface | null;
   } = $props();
 
   const isBot = $derived(kind === 'bot');
@@ -52,13 +61,18 @@
   const label = $derived(isLocal ? localPathName(path ?? name) : name);
   const avatarClass = $derived(size === 'sm' ? 'size-3.5' : 'size-4');
   const iconClass = $derived(size === 'sm' ? 'size-3' : 'size-3.5');
+  /** 撞色兜底浅底；null = 不加底色（绝大多数情况，DOM 不变）。 */
+  const pillBackground = $derived(mentionChipPillBackground(accent, surface));
 </script>
 
 <span
   class="mention-chip"
+  class:mention-chip-pill={pillBackground !== null}
   data-kind={kind}
   data-testid={testId}
+  data-mention-pill={pillBackground === null ? undefined : '1'}
   style:--mention-accent={accent?.hex}
+  style:--mention-chip-bg={pillBackground ?? undefined}
   title={isLocal ? (path ?? undefined) : undefined}
 >
   {#if isBot}

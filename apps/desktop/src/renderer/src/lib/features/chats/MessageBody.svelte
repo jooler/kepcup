@@ -93,6 +93,12 @@
   ]);
   // markdown 深处的 MentionLink 取同一份注册表渲染胶囊（头像 + 强调色）。
   setMentionTargets(() => mentionTargets);
+  /**
+   * 气泡表面：胶囊名称色（被 @ 目标的强调色）与气泡底色撞色时加浅底，否则不加
+   * ——规则见 mention-chip-pill.ts。项目组气泡没有单一 Bot 强调色（accent 为
+   * null），由同一条规则处理 mono 胶囊在 bg-primary 上不可见的情况。
+   */
+  const userBubbleSurface = $derived({ accent: userBubbleAccent, isUserBubble: true });
   const userText = $derived('text' in message.content ? message.content.text : '');
   /**
    * 用户气泡是 markdown 源码：@提及转成 mention 链接（渲染后仍是胶囊），
@@ -126,7 +132,7 @@
   {#if !('text' in message.content) || message.content.text.length > 0}
     <!-- 纯附件消息（docs/design/20-conversation-media.md）没有文本气泡，附件行即消息体。 -->
     <div
-      class="{userBubbleAccent ? '' : 'bg-primary text-primary-foreground'}"
+      class={userBubbleAccent ? '' : 'bg-primary text-primary-foreground'}
       style={messageBubbleStyle(uiConfig.messageBubble.user, merge, 'right')}
       style:background={userBubbleAccent?.hex}
       style:color={userBubbleAccent ? avatarOnFillForeground(userBubbleAccent) : undefined}
@@ -138,7 +144,12 @@
            （currentColor 链接、行内代码底色、表格滚动）在 app.css 的
            [data-user-markdown] 段。 -->
       <div class="streamdown-wrap min-w-0">
-        <Markdown content={userMarkdown} fallback={userText} userMessage />
+        <Markdown
+          content={userMarkdown}
+          fallback={userText}
+          userMessage
+          surface={userBubbleSurface}
+        />
       </div>
     </div>
   {/if}

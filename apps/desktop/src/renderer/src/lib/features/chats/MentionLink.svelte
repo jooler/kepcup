@@ -17,6 +17,7 @@
   import MentionChip from './MentionChip.svelte';
   import { resolveMentionFace } from './mention-face';
   import { getMentionTargets } from './mention-targets-context';
+  import { getMentionSurface } from './mention-surface-context';
   import { parseMentionHref } from './user-markdown';
 
   let {
@@ -39,6 +40,9 @@
 
   /** 气泡的提及注册表（MessageBody 下发）；读取发生在 $derived 里，能跟着更新。 */
   const mentionTargets = getMentionTargets();
+  /** 气泡表面（MessageBody → Markdown 下发）：只有用户气泡才决定胶囊是否要撞色加底。 */
+  const mentionSurface = getMentionSurface();
+  const surface = $derived(mentionSurface?.() ?? null);
   const mention = $derived(parseMentionHref(href));
   const face = $derived(resolveMentionFace(mention, mentionTargets?.() ?? []));
   const isLocal = $derived(mention?.kind === 'file' || mention?.kind === 'folder');
@@ -53,7 +57,11 @@
     accentColor={face.accentColor}
     path={face.path}
     size="md"
+<<<<<<< HEAD
     testId="user-mention"
+=======
+    {surface}
+>>>>>>> c610c539 (fix(chats): @提及胶囊与用户气泡同色时补浅底保证可见)
   />
 {:else if mention}
   <!-- 目标解析不到（Bot 已删除 / 注册表尚未加载）：沿用原胶囊，跟随气泡文字色。 -->
