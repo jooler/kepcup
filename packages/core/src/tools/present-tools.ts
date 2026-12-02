@@ -48,7 +48,7 @@ export function buildPresentTools(input: {
   const tool: ToolDefinition<{ kind?: unknown; title?: unknown; data?: unknown }> = {
     name: PRESENT_TOOL,
     description:
-      '把结构化结果展示成卡片（宿主渲染，无需写代码）：表格、柱状图 / 折线图 / 饼图、指标卡、步骤、时间线、方案对比、长报告。展示类结果优先用它；汇报、说明类文字超过约 200 字时优先发 report 卡，正文文字只点要点；用户要能操作的界面（输入、保存、交互）才用 widget_craft。' +
+      '把结构化结果展示成卡片（宿主渲染，无需写代码）：表格、柱状图 / 折线图 / 饼图、指标卡、步骤、时间线、方案对比、长报告。展示类结果优先用它；用户明确要报告 / 清单、失败分析、多方案对比等确实需要长文承载时才用 report 卡，日常成功结果按结论规则压成一句、不要为显得详尽而发卡，正文文字只点要点；用户要能操作的界面（输入、保存、交互）才用 widget_craft。' +
       `只给数据，不要写 HTML；data ≤ ${Math.round(PRESENT_DATA_MAX_BYTES / 1024)}KB。各 kind 的 data：${KIND_GUIDE}。卡片发出后不用再用文字复述全部数据，点出要点即可。`,
     parameters: Type.Object({
       kind: Type.Union(
