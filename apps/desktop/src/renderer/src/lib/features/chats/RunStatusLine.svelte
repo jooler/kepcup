@@ -1,18 +1,46 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { chat, type ActiveRunView } from '$lib/stores/chat.svelte';
+  import { contacts } from '$lib/stores/contacts.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { toast } from 'svelte-sonner';
   import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
   import { statusTextClass } from '../workdirs/lease-waiting';
   import { createNarrationQueue } from './narration-queue';
+  import { runStatusAvatarFallbackClass, runStatusAvatarSizeClass } from './run-status-avatar';
   import { runStatusLabel, runStatusShimmers } from './run-status-label';
   import { toolVerb } from './tool-labels';
 
   let { entry }: { entry: ActiveRunView } = $props();
 
   const run = $derived(entry.run);
+
+  // 状态行头像：与消息行同一列、同一尺寸，状态文字才跟上方气泡左缘对齐。
+  // 交换会话（bot_direct）两侧头像都是 40px，这里跟消息行走同一档。
+  const conversation = $derived.by(() => {
+    const current = chat.current;
+    if (current !== null && current.conversation.id === run.conversationId) {
+      return current.conversation;
+    }
+    return chat.conversations.find((c) => c.id === run.conversationId) ?? null;
+  });
+  const avatarName = $derived(run.botId === null ? '' : chat.botName(run.botId));
+  /** 头像资料（预置 / 上传 / 遮罩 / 强调色）：成员表 > 通讯录 > 直聊会话自带。 */
+  const avatarBot = $derived.by(() => {
+    const botId = run.botId;
+    if (botId === null) return null;
+    const current = chat.current;
+    const members =
+      current !== null && current.conversation.id === run.conversationId ? current.members : [];
+    return (
+      members.find((m) => m.bot.id === botId)?.bot ??
+      contacts.bots.find((b) => b.id === botId) ??
+      conversation?.bot ??
+      null
+    );
+  });
 
   const lease = $derived(
     run.status === 'waiting_lease' ? workdirs.leaseWaiting[run.id] : undefined,
@@ -75,6 +103,20 @@
     data-testid="run-status"
     data-run-id={run.id}
   >
+    {#if run.botId !== null}
+      <BotAvatar
+        botId={run.botId}
+        name={avatarName}
+        avatar={avatarBot?.avatar ?? null}
+        accentColor={avatarBot?.accentColor ?? null}
+        mask={avatarBot?.avatarMask ?? null}
+        padding={avatarBot?.avatarPadding ?? null}
+        class={runStatusAvatarSizeClass(conversation?.type)}
+        fallbackClass={runStatusAvatarFallbackClass(conversation?.type)}
+        animated={false}
+        testId="run-status-avatar"
+      />
+    {/if}
     <!-- 租约排队要展示完整的持有者原因（审查 S3）：换行，不打省略号、不加流光。 -->
     <span
       class={statusTextClass(lease !== undefined)}
