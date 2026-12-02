@@ -315,6 +315,15 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
         conversationId,
       ).toBe(true);
     }
+    // 另一端处理完、事件丢失时，reload 仍能拿到终态行把卡片收起。
+    db.prepare('update approvals set status = ?, decided_at = ? where id = ?').run(
+      'approved',
+      clock.now() + 5000,
+      pending.id,
+    );
+    expect(
+      approvals.listVisibleIn(bConv).find((row) => row.id === pending.id)?.status,
+    ).toBe('approved');
     closeDatabase(db);
   });
 

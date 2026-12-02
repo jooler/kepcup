@@ -1005,8 +1005,15 @@ export class ApprovalsService {
     const pending = this.#db
       .prepare("select * from approvals where status = 'pending' order by created_at desc")
       .all() as ApprovalRow[];
+    // 最近结束的行也要带上：事件丢失 / 另一端已处理时，reload 靠它把待处理
+    // 卡片更新成终态；只取最近 200 次结束，避免把历史全量拉进来。
+    const settled = this.#db
+      .prepare(
+        "select * from approvals where status <> 'pending' order by coalesce(decided_at, created_at) desc limit 200",
+      )
+      .all() as ApprovalRow[];
     const byId = new Map<string, ApprovalRow>();
-    for (const row of [...pending, ...own]) byId.set(row.id, row);
+    for (const row of [...pending, ...settled, ...own]) byId.set(row.id, row);
     const rows = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
     return this.#project(rows.map(rowToApproval)).filter(
       (approval) =>
