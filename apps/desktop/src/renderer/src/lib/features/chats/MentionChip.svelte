@@ -12,11 +12,12 @@
    * 这里的模板，所以视觉与光标/退格都不受 `@` 影响。没有底色与边框（见 app.css
    * 的 `.mention-chip` 段）。
    *
-   * 唯一的例外是**用户气泡里的 Bot 胶囊**：`surface` 一律给出浅底（见
-   * mention-chip-pill.ts）——固定色名称用白底、自动「黑白」用反色底，胶囊额外带
-   * `.mention-chip-pill`：头像与名称整体加 4px 圆角 + 浅底。两个强调色相同、或
-   * 不同但对比不足时会与气泡底色混在一起（用户实测红气泡上的橙色名称不可见）。
-   * 输入框与 Bot 消息气泡不传 surface，DOM 与之前完全一致。
+   * 唯一的例外是**用户气泡里的 Bot 胶囊**：`surface` 会按「当前 Bot 强调色 vs
+   * 目标强调色」的关系给出外观（见 mention-chip-pill.ts）——同色固定色补白底、
+   * 双自动取反色前景、当前非自动而目标自动时前景固定白色。有底色时胶囊额外带
+   * `.mention-chip-pill`（4px 圆角，白底也不出现直角块）；需要前景覆盖时名称与
+   * 头像一起换色，眼睛取气泡底色（镂空），亮暗主题都可见。输入框与 Bot 消息气泡
+   * 不传 surface，DOM 与之前完全一致。
    *
    * 只做展示：点击、跳转、输入行为都由调用方（MentionLink / TipTap node view）
    * 决定。强调色经 `--mention-accent` 下发（可能是 `var(--avatar-mono)`，必须走
@@ -26,7 +27,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { resolveAccentColor } from '$lib/avatars/presets';
   import { localPathName, type MentionKind } from './composer-text';
-  import { mentionChipPillBackground, type MentionChipSurface } from './mention-chip-pill';
+  import { mentionChipAppearance, type MentionChipSurface } from './mention-chip-pill';
 
   let {
     kind,
@@ -62,8 +63,17 @@
   const label = $derived(isLocal ? localPathName(path ?? name) : name);
   const avatarClass = $derived(size === 'sm' ? 'size-3.5' : 'size-4');
   const iconClass = $derived(size === 'sm' ? 'size-3' : 'size-3.5');
-  /** 兜底浅底；null = 不加底色（非用户气泡与 Bot 气泡，DOM 不变）。 */
-  const pillBackground = $derived(mentionChipPillBackground(accent, surface));
+  /** 用户气泡里的外观（底色 + 前景覆盖）；全 null = 不加底色不改色，DOM 不变。 */
+  const appearance = $derived(mentionChipAppearance(accent, surface));
+  const pillBackground = $derived(appearance.background);
+  const foreground = $derived(appearance.foreground);
+  /**
+   * 前景覆盖时头像眼睛取气泡底色：目标被整块覆色后眼睛像镂空，亮暗主题都看得见；
+   * 项目组气泡没有单一强调色，退回 primary 的反色（该分支目前不会走到覆盖）。
+   */
+  const eyeOverride = $derived(
+    foreground === null ? null : (surface?.accent?.hex ?? 'var(--primary-foreground)'),
+  );
 </script>
 
 <span
@@ -72,7 +82,7 @@
   data-kind={kind}
   data-testid={testId}
   data-mention-pill={pillBackground === null ? undefined : '1'}
-  style:--mention-accent={accent?.hex}
+  style:--mention-accent={foreground ?? accent?.hex}
   style:--mention-chip-bg={pillBackground ?? undefined}
   title={isLocal ? (path ?? undefined) : undefined}
 >
@@ -83,6 +93,8 @@
       {name}
       {avatar}
       {accentColor}
+      fillOverride={foreground}
+      {eyeOverride}
       class={avatarClass}
       fallbackClass="text-[7px]"
       animated={false}

@@ -22,6 +22,10 @@
     accentColor = null,
     mask = null,
     padding = null,
+    /** 预置头像的填充色覆盖（@ 提及胶囊的前景覆盖用）；null = 按强调色。 */
+    fillOverride = null,
+    /** 预置头像的眼睛色覆盖；null = 按填充色推导。 */
+    eyeOverride = null,
     class: klass = 'size-8',
     testId,
     animated = true,
@@ -47,6 +51,10 @@
      * 调到视觉大小一致。只作用于上传图片；null / 越界按 0。
      */
     padding?: number | null;
+    /** 预置头像的填充色覆盖（任意 CSS color），优先于强调色；上传图/首字母不用。 */
+    fillOverride?: string | null;
+    /** 预置头像的眼睛色覆盖，优先于 avatarOnFillForeground。 */
+    eyeOverride?: string | null;
     class?: string;
     testId?: string;
     animated?: boolean;
@@ -86,6 +94,8 @@
     <BotPresetAvatar
       value={avatar ?? ''}
       {accentColor}
+      {fillOverride}
+      {eyeOverride}
       class="size-full {glyphShadowClass}"
       {animated}
     />

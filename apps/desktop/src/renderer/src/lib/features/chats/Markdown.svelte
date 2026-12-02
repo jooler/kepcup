@@ -16,8 +16,9 @@
    * 还原成胶囊。
    *
    * `surface`：气泡底色对应的强调色（仅用户气泡传），沿上下文下发给 Markdown
-   * 深处的 MentionLink → MentionChip，用来决定用户气泡内的 Bot 胶囊是否补底（见
-   * mention-chip-pill.ts：固定色白底、自动色反色底）。不传时胶囊保持无底色无边框。
+   * 深处的 MentionLink → MentionChip，用来决定胶囊的补底 / 前景（见
+   * mention-chip-pill.ts：同色固定补白底、双自动取反色前景、当前非自动而目标
+   * 自动用白色）。不传时胶囊保持无底色无边框。
    */
   let {
     content,

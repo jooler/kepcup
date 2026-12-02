@@ -724,13 +724,13 @@ html.wco [data-streamdown='table-fullscreen'] {
   line-height: 1.45;
   vertical-align: baseline;
 }
-/* 兜底浅底（规则见 mention-chip-pill.ts）：只作用于用户气泡里的 Bot 胶囊——名称
-   色取被 @ 目标的强调色，与气泡底色相同或两个饱和色对比不足时会看不清（用户
-   实测红气泡上的橙色名称不可见），所以一律给「头像 + 名称」加 4px 圆角 + 浅底：
-   固定色白底、自动「黑白」取反色底，项目组气泡里的黑白胶囊取 primary 反色。
-   df006714 去掉的是无条件底色，输入框胶囊与 Bot 消息气泡里的胶囊仍无底色
-   无边框。背景色由组件经 --mention-chip-bg 下发（同名变量名不要与 tailwind
-   主题混淆）。左右内边距补到 4px、再以 -2px margin 抵消，视觉与 2px 时对齐。 */
+/* 用户气泡里的 @提及胶囊（规则见 mention-chip-pill.ts）：默认保持无底色；只有
+   目标与气泡同色（固定色撞色）时补白底、项目组 primary 气泡上的自动「黑白」
+   胶囊取 primary 反色底。双自动、当前非自动而目标自动这两种走前景覆盖
+   （--mention-accent + 头像填充），不再补底——见 MentionChip。有底色时给
+   「头像 + 名称」整体加 4px 圆角；背景色由组件经 --mention-chip-bg 下发（变量名
+   不要与 tailwind 主题混淆）。左右内边距补到 4px、再以 -2px margin 抵消，净占位
+   不变。输入框胶囊与 Bot 消息气泡里的胶囊仍无底色无边框。 */
 .mention-chip-pill {
   padding: 0 4px;
   margin: 0 -2px;
