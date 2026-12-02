@@ -3105,6 +3105,12 @@ export const approvalSchema = z.object({
   payloadHash: z.string().optional(),
   /** W4：本审批所属工具调用的台账结局（回执）；旧审批 / 非外部调用没有。 */
   effect: approvalEffectSchema.optional(),
+  /**
+   * 读取时计算、不落库：委派执行的同一条审批还应在哪些会话里出现（发起方 A
+   * 的私聊、执行方 B 的私聊、A↔B 交换会话）。不含 `conversationId` 本身；
+   * 普通审批为空 / 缺失。渲染端据此让三个界面显示同一张卡、同一次决定。
+   */
+  visibleConversationIds: z.array(z.string()).optional(),
 });
 export type Approval = z.infer<typeof approvalSchema>;
 

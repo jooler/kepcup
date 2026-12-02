@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Grant } from '@kepcup/shared';
+import type { Approval, Grant } from '@kepcup/shared';
 
 /**
  * Approvals and grants can be loaded for more than one conversation at once.
@@ -74,5 +74,62 @@ describe('permissions.loadForConversation', () => {
       grants: [],
     });
     expect(permissions.grants).toEqual([]);
+  });
+});
+
+function approvalFixture(id: string, conversationId: string, visible?: string[]): Approval {
+  return {
+    id,
+    kind: 'access',
+    botId: 'bot_1',
+    conversationId,
+    runId: 'run_1',
+    payload: { path: '/tmp/x', access: 'read' },
+    status: 'pending',
+    decision: null,
+    autoApproved: false,
+    messageId: null,
+    createdAt: 1,
+    decidedAt: null,
+    ...(visible !== undefined ? { visibleConversationIds: visible } : {}),
+  };
+}
+
+describe('permissions 委派审批的三界面可见性', () => {
+  it('同一个审批在发起方 / 执行方 / 交换会话的 pendingOf 里都可见；处理一次后全部消失', () => {
+    const visible = ['conv_b', 'conv_exchange'];
+    const row = approvalFixture('apv_1', 'conv_a', visible);
+    permissions.start();
+    handlers.get('approval.created')?.({ conversationId: 'conv_a', approval: row });
+
+    // 同一条行、同一个 id：三个界面都能拿到；无关会话不泄漏。
+    expect(permissions.pendingOf('conv_a').map((a) => a.id)).toEqual(['apv_1']);
+    expect(permissions.pendingOf('conv_b').map((a) => a.id)).toEqual(['apv_1']);
+    expect(permissions.pendingOf('conv_exchange').map((a) => a.id)).toEqual(['apv_1']);
+    expect(permissions.pendingOf('conv_other')).toEqual([]);
+    expect(permissions.pendingByConversation['conv_b']).toBe(1);
+    expect(permissions.pendingByConversation['conv_exchange']).toBe(1);
+
+    // 任一界面处理（approval.resolved 广播带同一份 visibleConversationIds）→ 全部收起。
+    handlers.get('approval.resolved')?.({
+      conversationId: 'conv_a',
+      approval: { ...row, status: 'approved' },
+    });
+    expect(permissions.pendingOf('conv_a')).toEqual([]);
+    expect(permissions.pendingOf('conv_b')).toEqual([]);
+    expect(permissions.pendingOf('conv_exchange')).toEqual([]);
+    expect(permissions.pendingByConversation['conv_b']).toBe(0);
+    expect(permissions.pendingByConversation['conv_exchange']).toBe(0);
+  });
+
+  it('旧 core / 团队来源的事件没带可见会话时，保留已知道的那份（卡片不消失）', () => {
+    const row = approvalFixture('apv_2', 'conv_a', ['conv_b']);
+    permissions.start();
+    handlers.get('approval.created')?.({ conversationId: 'conv_a', approval: row });
+    handlers.get('approval.resolved')?.({
+      conversationId: 'conv_a',
+      approval: approvalFixture('apv_2', 'conv_a'),
+    });
+    expect(permissions.approvals['apv_2']?.visibleConversationIds).toEqual(['conv_b']);
   });
 });

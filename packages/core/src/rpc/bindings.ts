@@ -1857,7 +1857,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       approvalsListInputSchema,
       approvalsListOutputSchema,
       async (input) => ({
-        approvals: domain.approvals.list(input.conversationId),
+        // 界面按会话取卡：委派执行的一条审批同时出现在发起方 / 执行方 / 交换
+        // 会话（listVisibleIn），同一条行、同一次决定。
+        approvals:
+          input.conversationId !== undefined
+            ? domain.approvals.listVisibleIn(input.conversationId)
+            : domain.approvals.list(),
       }),
     ),
     'approvals.decide': method(

@@ -13,6 +13,7 @@ import { ConversationsService } from '../../src/domain/conversations.js';
 import { MessagesService } from '../../src/domain/messages.js';
 import { DelegationsService } from '../../src/domain/delegations.js';
 import { ApprovalsService } from '../../src/permissions/approvals.js';
+import { approvalAudienceOf } from '../../src/permissions/approval-audience.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
 import type { Paths } from '../../src/infra/paths.js';
@@ -42,6 +43,12 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
     const messages = new MessagesService(db, clock);
     const delegations = new DelegationsService(db, clock);
     const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
+    const runConversations = new Map<string, string>();
+    const runs = {
+      get: (id: string) =>
+        runConversations.has(id) ? ({ conversationId: runConversations.get(id)! } as never) : null,
+      update: () => null,
+    };
     const approvals = new ApprovalsService({
       db,
       clock,
@@ -51,7 +58,7 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
       messages,
       conversations,
       bots,
-      runs: { get: () => null, update: () => null } as never,
+      runs: runs as never,
       secrets: { redact: (input: string) => input } as never,
       publish: () => {},
       notify: () => {},
@@ -85,6 +92,11 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
         delegations.byExchange(identity.conversationId) ?? delegations.workingByRun(identity.runId);
       return delegation?.fromConversationId ?? identity.conversationId;
     });
+    approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs, delegations }, input),
+    );
+    runConversations.set('run_b1', exchange.id);
+    runConversations.set('run_t1', exchange.id);
 
     // 委派轮（run_b1，会话 = 交换会话）提交一张持久审批卡 → 落 A 的私聊。
     const delegated = approvals.submitNonBlocking(
@@ -109,11 +121,31 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
       () => {},
     );
     expect(fromTask.conversationId).toBe(aConv);
-    // 按会话检索（dock 的数据源）只看 A 的私聊。
+    // 按会话检索（dock 的数据源）：`list` 保持严格按 conversation_id（内部去重 /
+    // 归属判断依赖它），界面取卡 `listVisibleIn` 把同一条行带到三个界面。
     const pending = approvals.list(aConv);
     expect(pending.map((row) => row.id).sort()).toEqual([delegated.id, fromTask.id].sort());
     expect(approvals.list(exchange.id)).toHaveLength(0);
     expect(approvals.list(bConv)).toHaveLength(0);
+    const expected = [delegated.id, fromTask.id].sort();
+    expect(
+      approvals
+        .listVisibleIn(aConv)
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(expected);
+    expect(
+      approvals
+        .listVisibleIn(bConv)
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(expected);
+    const inExchange = approvals.listVisibleIn(exchange.id);
+    expect(inExchange.map((row) => row.id).sort()).toEqual(expected);
+    expect(inExchange[0]!.visibleConversationIds).toEqual(
+      expect.arrayContaining([bConv, exchange.id]),
+    );
+    expect(inExchange[0]!.visibleConversationIds).not.toContain(aConv);
 
     // 非委派 run：保持 run 自己的会话（B 的私聊）。
     const plain = approvals.submitNonBlocking(
@@ -138,6 +170,12 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
     const messages = new MessagesService(db, clock);
     const delegations = new DelegationsService(db, clock);
     const logger = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
+    const runConversations = new Map<string, string>();
+    const runs = {
+      get: (id: string) =>
+        runConversations.has(id) ? ({ conversationId: runConversations.get(id)! } as never) : null,
+      update: () => null,
+    };
     const approvals = new ApprovalsService({
       db,
       clock,
@@ -147,7 +185,7 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
       messages,
       conversations,
       bots,
-      runs: { get: () => null, update: () => null } as never,
+      runs: runs as never,
       secrets: { redact: (input: string) => input } as never,
       publish: () => {},
       notify: () => {},
@@ -177,6 +215,10 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
         delegations.byExchange(identity.conversationId) ?? delegations.workingByRun(identity.runId);
       return delegation?.fromConversationId ?? identity.conversationId;
     });
+    approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs, delegations }, input),
+    );
+    runConversations.set('run_legacy', bConv);
     const legacy = approvals.submitNonBlocking(
       { runId: 'run_legacy', botId: b.id, conversationId: bConv, loopType: 'turn' },
       'environment',
@@ -185,6 +227,9 @@ describe('approvals 执行归属映射（v2.3 §3.7）', () => {
     );
     expect(legacy.conversationId).toBe(aConv);
     expect(messages.list(bConv).filter((m) => m.kind === 'card')).toHaveLength(0);
+    // v1 存量：交换会话不存在，卡仍要回到双方的用户私聊（audience 由 workingByRun 提供）。
+    expect(approvals.listVisibleIn(bConv).map((row) => row.id)).toEqual([legacy.id]);
+    expect(approvals.listVisibleIn(aConv).map((row) => row.id)).toEqual([legacy.id]);
     closeDatabase(db);
   });
 });

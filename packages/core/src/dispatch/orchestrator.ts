@@ -167,6 +167,7 @@ import type { UsageService } from '../domain/usage.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
+import { approvalAudienceOf } from '../permissions/approval-audience.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { TaintService } from '../apps/taint.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
@@ -1186,6 +1187,12 @@ export class Orchestrator {
       return delegation?.fromConversationId ?? identity.conversationId;
     };
     deps.approvals.setUserConversationResolver(executionUserHomeOf);
+    // 同一张审批在哪些界面可见（v2.3 §3.7）：发起方 A 的私聊、执行方 B 的
+    // 私聊、A↔B 交换会话（嵌套委派沿发起方向上一路带出）。审批行不复制，
+    // 三个界面共用同一条记录 / 同一个 decide 入口。
+    deps.approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
+    );
     this.#episodes = new EpisodesService({
       db: deps.db,
       clock: deps.clock,
