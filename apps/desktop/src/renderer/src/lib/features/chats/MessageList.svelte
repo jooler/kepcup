@@ -186,11 +186,17 @@
 
 <!-- 全高滚动：顶部浮层（单聊药丸 / 项目组顶栏）与底部输入坞都浮在本层之上，padding 让出其空间 -->
 <div class="absolute inset-0 z-10" data-message-layer>
+  <!--
+    scrollbar-gutter: stable 始终在右侧预留滚动条槽位（槽位在 padding 之外），
+    再把行末 padding 扣掉一个槽宽，内容列的可视内缩就恒为 1rem——与下方
+    输入坞（不滚动、px-4）同宽同中心；滚动条出现/消失都不再让消息列横向移动。
+    槽宽用 --chat-scrollbar-width，与 app.css 里的 ::-webkit-scrollbar 共用。
+  -->
   <div
     bind:this={scrollContainer}
     onscroll={onScroll}
     class="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-4"
-    style="padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
+    style="scrollbar-gutter: stable; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
     data-testid="message-list"
   >
     {#if session.view?.hasEarlier}

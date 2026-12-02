@@ -188,11 +188,14 @@ html.platform-mac main {
   }
   /*
    * 全局滚动条：只保留药丸状滑块，轨道背景/边框全透明（Electron 即
-   * Chromium，webkit 伪元素生效；Firefox 侧用 scrollbar-color 兜底）。
+   * Chromium，webkit 伪元素生效）。标准属性只给不支持 ::-webkit-scrollbar
+   * 的引擎（Firefox）兜底——Chromium 支持 scrollbar-width 后会用它覆盖
+   * ::-webkit-scrollbar 的宽度，实际槽宽就不再等于 --chat-scrollbar-width，
+   * 消息列的右侧内缩补偿会失准。
    */
   ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: var(--chat-scrollbar-width);
+    height: var(--chat-scrollbar-width);
     background: transparent;
   }
   ::-webkit-scrollbar-track,
@@ -208,9 +211,11 @@ html.platform-mac main {
   ::-webkit-scrollbar-thumb:hover {
     background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
   }
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent;
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent;
+    }
   }
 }
 button {
@@ -309,6 +314,8 @@ html.wco .wco-inset-end {
 :root {
   --chat-column-max-width: calc(48rem + 200px);
   --chat-flow-max-width: min(78%, 37.44rem);
+  /* 滚动条槽宽：::-webkit-scrollbar 与消息列右侧内缩补偿共用，勿分开改。 */
+  --chat-scrollbar-width: 8px;
 }
 .chat-column-width {
   max-width: var(--chat-column-max-width);
