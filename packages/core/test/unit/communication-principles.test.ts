@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { botProfileSchema, type Bot, type Conversation } from '@kepcup/shared';
-import { buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
+import {
+  buildAgentSessionPrompt,
+  buildSystemPrompt,
+} from '../../src/agent/context/system-prompt.js';
 
 /**
  * 用户 2026-12-02 要求系统化的两段规则：
@@ -96,6 +99,20 @@ describe('<communication_principles>', () => {
   it('不引入空行异常（全文无三连换行）', () => {
     expect(prompt('turn').includes('\n\n\n')).toBe(false);
     expect(prompt('task').includes('\n\n\n')).toBe(false);
+  });
+
+  it('ACP 会话路径不注入 <communication_principles> / <notes>', () => {
+    const text = buildAgentSessionPrompt({
+      bot: bot(),
+      conversation: conversation(),
+      tools: {
+        toolNames: ['send_message'],
+        nativeCapabilities: {},
+        toolName: (tool: string) => `mcp__kepcup__${tool}`,
+      },
+    });
+    expect(text).not.toContain('<communication_principles>');
+    expect(text).not.toContain('<notes>');
   });
 });
 

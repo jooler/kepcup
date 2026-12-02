@@ -79,6 +79,23 @@ describe('buildSystemPrompt 回复口径', () => {
     expect(text).toContain('只有失败 / 未完成、有风险或需要用户决定、补充信息时');
   });
 
+  it('任务轮：验证结果也压成一句，不再要求罗列验证命令与结果', () => {
+    const text = prompt({ loop: 'task' });
+    expect(text).toContain('最终结果用一句话说明验证是否通过');
+    expect(text).toContain('失败或确实无法验证时写清命令、原因与风险');
+    expect(text).not.toContain('并在最终结果里写明验证命令与结果');
+    // 日常成功汇报优先一句结论，report 卡只留给确实需要长文的场合。
+    expect(text).toContain('日常成功结果按结论规则压成一句');
+    expect(text).not.toContain('结果文字超过约 200 字就先用 present');
+  });
+
+  it('对话轮的派单质量条款不再要求任务结果罗列改动文件与证据', () => {
+    const text = prompt();
+    expect(text).toContain('任务结果成功时按一句结论压短');
+    expect(text).toContain('失败 / 有风险时才写清原因、关键证据与剩余风险与未做项');
+    expect(text).not.toContain('任务结果按「改了哪些文件 / 为什么、结论与证据、剩余风险与未做项」');
+  });
+
   it('present 的 report 卡保留给确实需要长内容的场合，旧「高度总结」措辞已移除', () => {
     const text = prompt();
     expect(text).toContain('失败分析、多方案对比');

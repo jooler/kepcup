@@ -23,7 +23,7 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
  * 任务管理工具（D75，docs/design/30-supervisor-and-tasks.md §4.1）：对话层用
  * `start_task` / `inject_task` / `cancel_task` / `list_tasks` 枚举化地路由。
  * 任务结果不进对话（不提供原文转发工具）：用户在任务卡上自行查看执行报告，
- * 对话轮只负责高度总结结果与注意事项（§6.1 2026-11 修订）。宿主（TaskHost）
+ * 对话轮按结论口径转述（成功默认一句；失败 / 风险才展开，§6.1）。宿主（TaskHost）
  * 逐项校验归属、状态与配额；这里只做参数校验与执行期的深度校验——任务内
  * 调用 `start_task` 一律拒绝（深度 1，§2.2）。本文件只定义工具，不注册进任何
  * 工具面（对话轮工具面由 W2 组装）。

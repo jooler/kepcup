@@ -620,7 +620,7 @@ describe('turn version of <platform_rules>', () => {
     expect(task).not.toContain('用户意图不明确时');
   });
 
-  it('大段内容分流：超长汇报用 present 的 report 类型，结构按工具描述给', () => {
+  it('大段内容分流：确实需要长文时才用 present 的 report 类型，结构按工具描述给', () => {
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
     // 对话轮：日常成功压成一句结论；确实需要长文（用户要报告 / 失败分析 / 多方案）才用 report。
     expect(turn).toContain('用 report 类型（summary + 分节正文 + conclusion）放全文');
@@ -629,7 +629,10 @@ describe('turn version of <platform_rules>', () => {
     expect(turn).toContain('卡片发出后不要再用文字复述卡里的数据');
 
     const task = buildSystemPrompt({ ...base, loop: 'task' });
-    expect(task).toContain('结果文字超过约 200 字就先用 present 的 report 类型');
+    // 任务轮同一口径：日常成功结果压成一句，report 只给确实需要长文的场合。
+    expect(task).toContain('日常成功结果按结论规则压成一句');
+    expect(task).toContain('用 report 类型（summary + 分节正文 + conclusion）放全文');
+    expect(task).not.toContain('结果文字超过约 200 字就先用 present 的 report 类型');
     expect(task).toContain('各 kind 的 data 结构按 present 工具描述给，不要凭记忆编字段');
   });
 
