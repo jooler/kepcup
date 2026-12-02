@@ -57,11 +57,8 @@
     accentColor={face.accentColor}
     path={face.path}
     size="md"
-<<<<<<< HEAD
     testId="user-mention"
-=======
     {surface}
->>>>>>> c610c539 (fix(chats): @提及胶囊与用户气泡同色时补浅底保证可见)
   />
 {:else if mention}
   <!-- 目标解析不到（Bot 已删除 / 注册表尚未加载）：沿用原胶囊，跟随气泡文字色。 -->
