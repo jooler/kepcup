@@ -86,7 +86,7 @@
 
 {#if visible && summary.latest !== null && !muted}
   {@const latest = summary.latest}
-  <div class="flex flex-col py-1 text-sm text-muted-foreground">
+  <div class="flex chat-flow-width flex-col py-1 text-sm text-muted-foreground">
     <div
       class="flex items-center gap-2"
       data-testid="task-status"

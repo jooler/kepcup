@@ -194,8 +194,9 @@
         {session.view?.loadingEarlier ? '…' : t('chats.loadEarlier')}
       </button>
     {/if}
-    <!-- 内容区限宽居中，与输入药丸（max-w-3xl）同轴 -->
-    <div class="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+    <!-- 内容区限宽居中：与底部输入组件同宽（原 3xl + 200px）；消息 / 卡片等
+         仍按 chat-flow-width 保持原来的最大宽度，多出来的宽度只成为横向留白 -->
+    <div class="mx-auto flex w-full min-w-0 chat-column-width flex-col">
       {#each messages as message, index (message.id)}
         {@const isLastVisible = index === messages.length - 1}
         {@const key = chainKeys[index]}

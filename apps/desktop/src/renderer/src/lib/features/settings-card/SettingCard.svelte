@@ -246,7 +246,7 @@
 </script>
 
 <div
-  class="w-full max-w-xl min-w-0 rounded-lg border bg-background/80 p-3 text-sm"
+  class="w-full chat-flow-width min-w-0 rounded-lg border bg-background/80 p-3 text-sm"
   data-testid={`setting-card-${message.id}`}
   data-setting-card={content.itemId}
   data-state={content.state}

@@ -171,7 +171,7 @@
 </script>
 
 <div
-  class="w-full max-w-[85%] overflow-hidden rounded-lg border bg-background/80 text-sm"
+  class="w-full chat-flow-width overflow-hidden rounded-lg border bg-background/80 text-sm"
   data-testid="bot-widget-card"
 >
   <div class="flex items-center gap-2 px-3 py-2">

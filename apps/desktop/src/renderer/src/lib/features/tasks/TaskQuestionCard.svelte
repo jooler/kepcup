@@ -100,7 +100,7 @@
 </script>
 
 <div
-  class="flex w-full max-w-[85%] flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
+  class="flex w-full chat-flow-width flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
   data-testid="task-question-card"
   data-task-id={taskId}
   data-answered={answer === null ? 'false' : 'true'}

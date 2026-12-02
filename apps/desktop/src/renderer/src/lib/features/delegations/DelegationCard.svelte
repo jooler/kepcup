@@ -128,7 +128,7 @@
 {:else if cardType === 'delegation_result'}
   <!-- 存量（v1）结果卡：升级前的历史行仍以卡片形态展示原文与「查看原文」跳转。 -->
   <div
-    class="w-full max-w-[85%] rounded-lg border p-3 text-sm {delegation.status === 'completed'
+    class="w-full chat-flow-width rounded-lg border p-3 text-sm {delegation.status === 'completed'
       ? 'bg-background/80'
       : 'border-destructive/40 bg-destructive/5'}"
     data-testid={`delegation-result-${delegationId}`}
@@ -192,7 +192,7 @@
        （hover 有背景）点击打开委托对话；外层已是 button，名称区只做展示。 -->
   <button
     type="button"
-    class="flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
+    class="flex chat-flow-width cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
     onclick={openDetail}
     data-testid={`delegation-received-${delegationId}`}
     data-delegation-status={delegation.status}
@@ -222,7 +222,7 @@
 {:else}
   <!-- A 侧发出药丸：已委托 {B} 处理 · 状态 · 查看详情（活动期可取消）。 -->
   <span
-    class="flex max-w-full items-center gap-1.5 rounded-full border border-border/40 bg-background/80 py-1 pr-1.5 pl-3 text-xs shadow-sm"
+    class="flex chat-flow-width items-center gap-1.5 rounded-full border border-border/40 bg-background/80 py-1 pr-1.5 pl-3 text-xs shadow-sm"
     data-testid={`delegation-sent-${delegationId}`}
     data-delegation-status={delegation.status}
     data-delegation-intent={delegation.intent}

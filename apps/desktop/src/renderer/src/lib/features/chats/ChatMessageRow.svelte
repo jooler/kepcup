@@ -192,7 +192,7 @@
   /**
    * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
    * 公共 Bot 直聊的自己 / 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等
-   * 提示与气泡列左右对齐保持一致（提示行列宽与气泡列同为 78% /
+   * 提示与气泡列左右对齐保持一致（提示行列宽与气泡列同为 chat-flow-width /
    * 窄屏 calc(100%-32px)）。
    */
   const hintsAvatarClass = $derived(
@@ -550,11 +550,11 @@
           testId="bot-avatar"
         />
       {/if}
-      <!-- 气泡列宽：宽屏 78%；手机形态（窄屏 / 原生壳）改 100% - 48px——
+      <!-- 气泡列宽：宽屏 chat-flow-width；手机形态（窄屏 / 原生壳）改 100% - 48px——
          一个 Bot 头像（40px）加行内 gap（8px）。消息行不再按百分比留白，
          hover 操作钮在手机形态整组不渲染（见下），留白只用来对齐头像。 -->
       <div
-        class="flex min-w-0 flex-col {compact ? 'max-w-[calc(100%-48px)]' : 'max-w-[78%]'} {userSide
+        class="flex min-w-0 flex-col {compact ? 'max-w-[calc(100%-48px)]' : 'chat-flow-width'} {userSide
           ? 'items-end'
           : 'items-start'}"
       >
@@ -714,7 +714,7 @@
         <div
           class="flex min-w-0 flex-col {compact
             ? 'max-w-[calc(100%-48px)]'
-            : 'max-w-[78%]'} {userSide ? 'items-end' : 'items-start'}"
+            : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
         >
           {#if avatarBadgeName !== null}
             <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->

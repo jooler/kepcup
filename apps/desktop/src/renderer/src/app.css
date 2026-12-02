@@ -299,6 +299,25 @@ html.wco .wco-inset-end {
 }
 
 /*
+ * 对话主区宽度：
+ * 消息列表与底部输入组件的内容列比原 3xl（48rem）宽 200px，多出来的宽度
+ * 只做横向留白——消息、卡片、通知、状态行仍沿用加宽前的最大宽度：旧 3xl
+ * 内容列（48rem）里 Bot 气泡的 78%，即 37.44rem。列内左侧元素（Bot /
+ * 卡片 / 通知）与右侧元素（用户消息及其关联信息）各自贴边，宽度统一走
+ * chat-flow-width。
+ */
+:root {
+  --chat-column-max-width: calc(48rem + 200px);
+  --chat-flow-max-width: min(78%, 37.44rem);
+}
+.chat-column-width {
+  max-width: var(--chat-column-max-width);
+}
+.chat-flow-width {
+  max-width: var(--chat-flow-max-width);
+}
+
+/*
  * streamdown 表格全屏（消息表格工具条的「放大」）：浮层由依赖包就地渲染在
  * 消息列表里，改不了它的 DOM 标记，只能在全局按 data-streamdown 补齐：
  *

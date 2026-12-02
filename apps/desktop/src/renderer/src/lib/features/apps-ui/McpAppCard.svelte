@@ -164,7 +164,7 @@
 </script>
 
 <div
-  class="w-full max-w-[85%] overflow-hidden rounded-lg text-sm {bordered
+  class="w-full chat-flow-width overflow-hidden rounded-lg text-sm {bordered
     ? 'border bg-background/80'
     : ''}"
   data-testid="mcp-app-card"

@@ -105,7 +105,7 @@
 </script>
 
 <div
-  class="flex w-full max-w-[50%] flex-col gap-2 rounded-[22px] bg-muted px-4 py-3
+  class="flex w-full chat-flow-width flex-col gap-2 rounded-[22px] bg-muted px-4 py-3
     {merge.above ? 'rounded-tl-[7px]' : ''} {merge.below ? 'rounded-bl-[7px]' : ''}"
   data-testid="setup-question-card"
   data-answered={answeredText === null ? 'false' : 'true'}

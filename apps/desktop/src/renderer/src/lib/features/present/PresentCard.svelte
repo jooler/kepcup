@@ -159,7 +159,7 @@
 {/snippet}
 
 <div
-  class="flex w-full max-w-[85%] flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
+  class="flex w-full chat-flow-width flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
   data-testid="present-card"
   data-kind={kind ?? ''}
 >

@@ -73,7 +73,7 @@
 </script>
 
 <div
-  class="w-full max-w-[85%] rounded-lg border bg-background/80 p-3 text-sm"
+  class="w-full chat-flow-width rounded-lg border bg-background/80 p-3 text-sm"
   data-testid={isOffer ? `schedule-offer-${message.id}` : `schedule-receipt-${message.id}`}
 >
   {#if !isOffer && content.schedule !== undefined}

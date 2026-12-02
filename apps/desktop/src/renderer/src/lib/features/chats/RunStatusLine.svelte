@@ -107,7 +107,7 @@
 
 {#if !entry.muted}
   <div
-    class="flex items-center gap-2 py-1 text-sm text-muted-foreground"
+    class="flex chat-flow-width items-center gap-2 py-1 text-sm text-muted-foreground"
     data-testid="run-status"
     data-run-id={run.id}
   >

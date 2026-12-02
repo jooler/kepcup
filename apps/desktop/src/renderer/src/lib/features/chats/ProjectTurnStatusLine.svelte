@@ -27,7 +27,7 @@
 
 {#if visible}
   <div
-    class="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+    class="flex chat-flow-width items-center gap-2 py-1 text-xs text-muted-foreground"
     data-testid="project-turn-status"
     data-phase={turn?.phase}
   >
