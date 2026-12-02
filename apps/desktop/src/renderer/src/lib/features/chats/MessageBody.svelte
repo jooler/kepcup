@@ -94,9 +94,10 @@
   // markdown 深处的 MentionLink 取同一份注册表渲染胶囊（头像 + 强调色）。
   setMentionTargets(() => mentionTargets);
   /**
-   * 气泡表面：胶囊名称色（被 @ 目标的强调色）与气泡底色撞色时加浅底，否则不加
-   * ——规则见 mention-chip-pill.ts。项目组气泡没有单一 Bot 强调色（accent 为
-   * null），由同一条规则处理 mono 胶囊在 bg-primary 上不可见的情况。
+   * 气泡表面：用户气泡内的 Bot 胶囊一律补底（固定色白底、自动「黑白」反色底）
+   * ——规则见 mention-chip-pill.ts。不同饱和色叠在一起也可能对比不足，所以不再
+   * 逐个比色。项目组气泡没有单一 Bot 强调色（accent 为 null），由同一条规则处理
+   * mono 胶囊在 bg-primary 上不可见的情况。
    */
   const userBubbleSurface = $derived({ accent: userBubbleAccent, isUserBubble: true });
   const userText = $derived('text' in message.content ? message.content.text : '');

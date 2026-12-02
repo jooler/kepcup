@@ -40,7 +40,7 @@
 
   /** 气泡的提及注册表（MessageBody 下发）；读取发生在 $derived 里，能跟着更新。 */
   const mentionTargets = getMentionTargets();
-  /** 气泡表面（MessageBody → Markdown 下发）：只有用户气泡才决定胶囊是否要撞色加底。 */
+  /** 气泡表面（MessageBody → Markdown 下发）：只有用户气泡才决定胶囊是否要补底。 */
   const mentionSurface = getMentionSurface();
   const surface = $derived(mentionSurface?.() ?? null);
   const mention = $derived(parseMentionHref(href));

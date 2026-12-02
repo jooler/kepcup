@@ -14,24 +14,29 @@ function userBubble(surfaceAccent: AccentColor | null): MentionChipSurface {
   return { accent: surfaceAccent, isUserBubble: true };
 }
 
-describe('@提及胶囊的同色兜底浅底', () => {
-  test('用户气泡与胶囊同一固定色：纯白（固定色气泡上的文字是白色，同色名称在白底上可见）', () => {
+describe('@提及胶囊的兜底浅底', () => {
+  test('用户气泡 + 固定色胶囊：一律纯白（同色与不同色都补底）', () => {
+    // 同一固定色（在 A 的私聊里 @A）：名称与气泡底色完全一致。
     expect(mentionChipPillBackground(accent('red'), userBubble(accent('red')))).toBe('#ffffff');
     expect(mentionChipPillBackground(accent('blue'), userBubble(accent('blue')))).toBe('#ffffff');
+    // 不同固定色：红气泡上的橙色名称实测几乎不可见（用户截图场景），同样补白底。
+    expect(mentionChipPillBackground(accent('red'), userBubble(accent('blue')))).toBe('#ffffff');
+    expect(mentionChipPillBackground(accent('orange'), userBubble(accent('red')))).toBe('#ffffff');
+    expect(mentionChipPillBackground(accent('amber'), userBubble(accent('green')))).toBe('#ffffff');
   });
 
-  test('两边都是「黑白」：取反色 var(--avatar-mono-contrast)，亮/暗主题各自可读', () => {
+  test('用户气泡 + 「黑白」胶囊：取反色 var(--avatar-mono-contrast)，亮/暗主题各自可读', () => {
     // mono 的 hex 是 var(--avatar-mono)，不能像固定色那样用白底（暗色下是白底黑字，
-    // 白底会让名称变成白字）。
+    // 白底会让名称变成白字）。气泡是什么强调色不影响这条。
     expect(mentionChipPillBackground(accent('mono'), userBubble(accent('mono')))).toBe(
       'var(--avatar-mono-contrast)',
     );
-  });
-
-  test('不同强调色：不加底色（df006714 的去底色保持）', () => {
-    expect(mentionChipPillBackground(accent('blue'), userBubble(accent('red')))).toBeNull();
-    expect(mentionChipPillBackground(accent('mono'), userBubble(accent('amber')))).toBeNull();
-    expect(mentionChipPillBackground(accent('red'), userBubble(accent('mono')))).toBeNull();
+    expect(mentionChipPillBackground(accent('mono'), userBubble(accent('amber')))).toBe(
+      'var(--avatar-mono-contrast)',
+    );
+    expect(mentionChipPillBackground(accent('mono'), userBubble(accent('red')))).toBe(
+      'var(--avatar-mono-contrast)',
+    );
   });
 
   test('项目组用户气泡（无单一强调色，bg-primary）+ 黑白胶囊：取 primary 反色', () => {
@@ -40,7 +45,7 @@ describe('@提及胶囊的同色兜底浅底', () => {
     );
   });
 
-  test('项目组用户气泡 + 固定色胶囊：不动（固定色在 primary 上可见）', () => {
+  test('项目组用户气泡 + 固定色胶囊：不动（固定色在 primary 上可见，未扩大范围）', () => {
     expect(mentionChipPillBackground(accent('red'), userBubble(null))).toBeNull();
     expect(mentionChipPillBackground(accent('amber'), userBubble(null))).toBeNull();
   });
@@ -50,7 +55,7 @@ describe('@提及胶囊的同色兜底浅底', () => {
     expect(
       mentionChipPillBackground(accent('red'), { accent: accent('red'), isUserBubble: false }),
     ).toBeNull();
-    // 项目组 / 团队成员 / 本地路径胶囊没有强调色，名称跟随气泡文字色。
+    // Project 组 / 团队成员 / 本地路径胶囊没有强调色，名称跟随气泡文字色。
     expect(mentionChipPillBackground(null, userBubble(accent('mono')))).toBeNull();
   });
 });
@@ -62,10 +67,19 @@ describe('.mention-chip-pill 样式', () => {
     const block = /\.mention-chip-pill\s*\{([^}]*)\}/.exec(CSS);
     expect(block).not.toBeNull();
     const declarations = block![1]!;
+    // 圆角与底色在同一条规则里：任何补底（固定色白底 / 自动色反色底）都不会
+    // 出现直角色块；2px 是最小档位。
     expect(declarations).toContain('border-radius: 2px');
     expect(declarations).toContain('background: var(--mention-chip-bg)');
     // 左右各 4px 内边距、-2px margin 抵消：净占位与 .mention-chip 的 2px 一致。
     expect(declarations).toContain('padding: 0 4px');
     expect(declarations).toContain('margin: 0 -2px');
+  });
+
+  test('组件对任何非 null 的补底色都挂 .mention-chip-pill（圆角不会漏挂）', () => {
+    const SOURCE = readFileSync(new URL('./MentionChip.svelte', import.meta.url), 'utf8');
+    // 白底与反色底走的是同一个 pillBackground，类与背景变量同时下发。
+    expect(SOURCE).toContain('class:mention-chip-pill={pillBackground !== null}');
+    expect(SOURCE).toContain('style:--mention-chip-bg={pillBackground ?? undefined}');
   });
 });
