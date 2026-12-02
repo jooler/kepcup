@@ -484,6 +484,15 @@ export const pluginMcpHeaderTemplateSchema = z.strictObject({
    * 不会波及通用 MCP / 其他 header / API key 类 secret。
    */
   scheme: z.enum(MCP_HEADER_SCHEMES).optional(),
+  /**
+   * 默认 true。false = 实例表单非必填：首次保存留空时不写 secret、请求不发送该 header；
+   * 编辑时留空沿用已存值（实例更新「缺省 = 保留」的通用语义）。
+   */
+  required: z.boolean().default(true),
+  /** 表单标题覆盖（缺省用 header 名）。用户可见文案，遵守 §8 禁词。 */
+  title: z.string().min(1).max(200).optional(),
+  /** 表单说明覆盖（缺省按 scheme 生成）。用户可见文案。 */
+  description: z.string().max(2000).optional(),
 });
 export type PluginMcpHeaderTemplate = z.infer<typeof pluginMcpHeaderTemplateSchema>;
 
@@ -614,6 +623,10 @@ function refineMcpHttpTemplate(
     });
   }
   const seen = new Set<string>(PLUGIN_MCP_BUILTIN_INSTANCE_FIELD_KEYS);
+  // HTTP header names are case-insensitive: `Authorization` / `authorization` would land
+  // on the same wire header (and the materializer keeps one `effective` entry per name),
+  // so a duplicate declaration is a manifest bug even with distinct field keys.
+  const seenNames = new Set<string>();
   headers.forEach((header, index) => {
     const key = mcpHeaderFieldKey(header);
     if (seen.has(key)) {
@@ -624,6 +637,15 @@ function refineMcpHttpTemplate(
       });
     }
     seen.add(key);
+    const name = header.name.toLowerCase();
+    if (seenNames.has(name)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['headers', index, 'name'],
+        message: `header 名称重复：${header.name}`,
+      });
+    }
+    seenNames.add(name);
   });
   (contribution.instanceFields ?? []).forEach((field, index) => {
     if (PLUGIN_MCP_BUILTIN_INSTANCE_FIELD_KEYS.includes(field.key)) {

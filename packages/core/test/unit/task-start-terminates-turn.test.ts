@@ -124,6 +124,58 @@ async function delegate(
   return tool.execute({ bot_id: 'bot_b', task: '请帮忙查一下', ...extra }, ctx());
 }
 
+function injectTool(
+  delivery: 'delivered' | 'queued',
+  options: { updateNotice?: boolean } = {},
+): ToolDefinition {
+  const tasks = {
+    inject: () => ({ delivery }),
+  } as unknown as TaskToolFacade;
+  return buildTaskTools({
+    identity,
+    tasks,
+    ...(options.updateNotice === true
+      ? { updateNotice: { messageIds: ['msg_notice'], startBlocked: () => null } }
+      : {}),
+  }).find((t) => t.name === 'inject_task')!;
+}
+
+async function inject(tool: ToolDefinition, extra: Record<string, unknown> = {}): Promise<ToolResult> {
+  return tool.execute({ task_id: 'run_task', text: '再加一个圆角', ...extra }, ctx());
+}
+
+describe('inject_task：转入成功即结束本轮（D148）', () => {
+  it('delivered → terminate，不再有「已转给任务」的收尾回复', async () => {
+    const result = await inject(injectTool('delivered'));
+    expect(result.ok).toBe(true);
+    expect(result.terminate).toBe(true);
+  });
+
+  it('continue_turn:true → 不 terminate（这条消息还要直接回答）', async () => {
+    const result = await inject(injectTool('delivered'), { continue_turn: true });
+    expect(result.ok).toBe(true);
+    expect(result.terminate).toBeUndefined();
+  });
+
+  it('queued（没能转入）→ 不 terminate，模型要在最终回复里说明', async () => {
+    const result = await inject(injectTool('queued'));
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('没能转入');
+    expect(result.terminate).toBeUndefined();
+  });
+
+  it('工作台事项更新轮 → 不 terminate（仍要回复一两句处理说明）', async () => {
+    const result = await inject(injectTool('delivered', { updateNotice: true }));
+    expect(result.terminate).toBeUndefined();
+  });
+
+  it('参数不合法 → ok:false，不 terminate', async () => {
+    const result = await inject(injectTool('delivered'), { text: '   ' });
+    expect(result.ok).toBe(false);
+    expect(result.terminate).toBeUndefined();
+  });
+});
+
 describe('delegate_to_bot：转交成功即结束本轮（D148）', () => {
   it('成功 → terminate', async () => {
     const result = await delegate(delegateTool({ ok: true, message: '已转交给 B' }));

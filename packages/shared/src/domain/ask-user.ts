@@ -6,7 +6,7 @@ import { ASK_USER_OPTION_MAX_CHARS } from '../constants.js';
  * `ask_user` 表单化（D87 P4 L2，设计 32 §12.2）：任务向用户提问时除了单选，还可以多选或填一张简单
  * 表单。缺省 `single`，与 D75 的现状一致。回答经问题卡提交（`tasks.answer` 的 `values`），core 按卡
  * 上登记的模式 / 字段校验，再以结构化 JSON（`<untrusted>` 包裹）交回任务；卡片上显示可读的一行。
- * 对话轮仍「在回复里问」，不加这个工具（D75 对话轮纪律不变）。
+ * 对话轮也用同一套模式 / 校验，但发卡后本轮即结束，用户回答以新消息回到 Bot。
  */
 
 export const askUserModeSchema = z.enum(['single', 'multi', 'form']);

@@ -84,7 +84,7 @@
 
 {#if data !== null}
   <div
-    class="w-full max-w-[85%] rounded-lg border bg-card p-3 {withdrawn ? 'opacity-60' : ''}"
+    class="w-full chat-flow-width rounded-lg border bg-card p-3 {withdrawn ? 'opacity-60' : ''}"
     data-testid="resolution-card"
     data-resolution-state={data.state}
     data-resolution-id={data.resolutionId}

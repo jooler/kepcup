@@ -10,6 +10,7 @@
   import { t, errorText } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
+  import { getChatSession } from '$lib/features/chats/chat-session-context';
   import { isActiveTask } from './task-view';
 
   /**
@@ -20,6 +21,7 @@
    */
   let { message }: { message: Message } = $props();
 
+  const session = getChatSession();
   const content = $derived(
     message.kind === 'system_event'
       ? (message.content as {
@@ -28,6 +30,7 @@
           answer?: string;
           questionMode?: AskUserMode;
           questionFields?: AskUserField[];
+          taskBotId?: string;
         })
       : {},
   );
@@ -40,13 +43,21 @@
   let formError = $state<string | null>(null);
   const taskId = $derived(message.taskId ?? '');
   $effect(() => {
-    void tasks.ensure(taskId);
+    void tasks.ensure(taskId, session.source);
   });
   const task = $derived(tasks.byId[taskId] ?? null);
   const answer = $derived(typeof content.answer === 'string' ? content.answer : null);
   /** The task stopped before an answer came: the question is void. */
   const expired = $derived(answer === null && task !== null && !isActiveTask(task));
-  const ownerName = $derived(task?.botId != null ? chat.botName(task.botId) : '');
+  // 任务视图还没加载到（消息列表里第一次出现提问卡）时用卡上登记的 taskBotId
+  // 兜底，否则标题只显示「的任务需要你决定」。
+  const ownerName = $derived(
+    task?.botId != null
+      ? chat.botName(task.botId)
+      : typeof content.taskBotId === 'string'
+        ? chat.botName(content.taskBotId)
+        : '',
+  );
   let submitting = $state(false);
 
   /** 多选 / 表单的提交：先用与 core 相同的校验给即时提示，再提交结构化回答。 */
@@ -61,7 +72,7 @@
     formError = null;
     submitting = true;
     try {
-      await tasks.answer(message.id, checked.display, values);
+      await tasks.answer(message.id, checked.display, values, session.source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('task.answerFailed')),
@@ -88,7 +99,7 @@
     if (submitting || answer !== null || expired) return;
     submitting = true;
     try {
-      await tasks.answer(message.id, option);
+      await tasks.answer(message.id, option, undefined, session.source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('task.answerFailed')),
@@ -100,7 +111,7 @@
 </script>
 
 <div
-  class="flex w-full max-w-[85%] flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
+  class="flex w-full chat-flow-width flex-col gap-2 rounded-lg border bg-background/80 p-3 text-sm"
   data-testid="task-question-card"
   data-task-id={taskId}
   data-answered={answer === null ? 'false' : 'true'}
@@ -110,7 +121,9 @@
     <span class="min-w-0 truncate"
       >{task !== null
         ? t('task.questionFrom', { title: task.title })
-        : t('task.questionFromBot', { name: ownerName })}</span
+        : ownerName.length > 0
+          ? t('task.questionFromBot', { name: ownerName })
+          : t('task.questionFromUnknown')}</span
     >
   </div>
   <!-- 提问是 Bot 文案，可能内嵌长 URL：放不下时横向滚动，不撑破卡片 -->

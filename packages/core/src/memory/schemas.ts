@@ -112,9 +112,15 @@ export const reflectionParametersSchema = Type.Object({
   skillSuggestion: Type.Optional(
     Type.Union([
       Type.Object({
-        name: Type.String(),
-        description: Type.String(),
-        reason: Type.String(),
+        name: Type.String({
+          description: '技能名（小写字母、数字、连字符；动词开头的活动名，如 processing-pdfs）',
+        }),
+        description: Type.String({
+          description: '一句话写清做什么 + 何时使用（第三人称，含触发词），≤1024 字符',
+        }),
+        reason: Type.String({
+          description: '为什么值得沉淀：同类任务哪几次独立成功、非显而易见的 know-how 是什么',
+        }),
         evidenceRefs: Type.Array(Type.String(), {
           description: `「同类工作已成功完成」的出处：输入里出现过的 run id 或消息 id（<existing_memories> 中 lesson / self_note 行「依据」后的消息 id 也可引用）；代码会把它们解析成你已完成的 run 并按不同 run 计数，须至少 ${SKILL_AUTHOR_REPEAT_THRESHOLD} 个；凑不齐就交 null，不要编造 id`,
         }),

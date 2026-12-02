@@ -91,6 +91,15 @@
     ) {
       return `bot:${session.view?.conversation.directBotId ?? ''}`;
     }
+    // 普通对话提问卡（ask_user 对话轮形态）也是 Bot 侧的消息条目，按发问
+    // Bot 参与连排（项目组里不同 Bot 的提问不合并）。
+    if (
+      message.kind === 'system_event' &&
+      'event' in message.content &&
+      message.content.event === 'conversation_question'
+    ) {
+      return `bot:${message.senderBotId ?? ''}`;
+    }
     return null;
   }
   const chainKeys = $derived(messages.map(chainKey));
@@ -177,11 +186,17 @@
 
 <!-- 全高滚动：顶部浮层（单聊药丸 / 项目组顶栏）与底部输入坞都浮在本层之上，padding 让出其空间 -->
 <div class="absolute inset-0 z-10" data-message-layer>
+  <!--
+    scrollbar-gutter: stable 始终在右侧预留滚动条槽位（槽位在 padding 之外），
+    再把行末 padding 扣掉一个槽宽，内容列的可视内缩就恒为 1rem——与下方
+    输入坞（不滚动、px-4）同宽同中心；滚动条出现/消失都不再让消息列横向移动。
+    槽宽用 --chat-scrollbar-width，与 app.css 里的 ::-webkit-scrollbar 共用。
+  -->
   <div
     bind:this={scrollContainer}
     onscroll={onScroll}
     class="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-4"
-    style="padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
+    style="scrollbar-gutter: stable; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
     data-testid="message-list"
   >
     {#if session.view?.hasEarlier}
@@ -194,8 +209,9 @@
         {session.view?.loadingEarlier ? '…' : t('chats.loadEarlier')}
       </button>
     {/if}
-    <!-- 内容区限宽居中，与输入药丸（max-w-3xl）同轴 -->
-    <div class="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+    <!-- 内容区限宽居中：与底部输入组件同宽（原 3xl + 200px）；消息 / 卡片等
+         仍按 chat-flow-width 保持原来的最大宽度，多出来的宽度只成为横向留白 -->
+    <div class="mx-auto flex w-full min-w-0 chat-column-width flex-col">
       {#each messages as message, index (message.id)}
         {@const isLastVisible = index === messages.length - 1}
         {@const key = chainKeys[index]}

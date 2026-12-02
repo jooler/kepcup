@@ -17,7 +17,7 @@
 </script>
 
 <div
-  class="w-full max-w-[85%] rounded-lg border bg-background/80 p-3 text-sm"
+  class="w-full chat-flow-width rounded-lg border bg-background/80 p-3 text-sm"
   data-testid={received ? 'handover-received' : 'handover-handed-over'}
 >
   {#if data === null}

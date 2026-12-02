@@ -15,6 +15,16 @@ const identity: RunIdentity = {
 };
 
 describe('present tool', () => {
+  it('description keeps report for genuinely long content, not a fixed 200-char trigger', () => {
+    const facade: PresentToolFacade = {
+      emit: () => ({ ok: true, messageId: 'msg_1' }),
+    };
+    const [tool] = buildPresentTools({ identity, present: facade });
+    expect(tool!.description).toContain('确实需要长文承载时才用 report 卡');
+    expect(tool!.description).toContain('日常成功结果按结论规则压成一句');
+    expect(tool!.description).not.toContain('超过约 200 字时优先发 report');
+  });
+
   it('a bad payload is not emitted; the per-run cap refuses further cards', async () => {
     const emitted: string[] = [];
     const facade: PresentToolFacade = {

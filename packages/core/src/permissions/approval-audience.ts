@@ -1,0 +1,74 @@
+import type { Delegation } from '@kepcup/shared';
+
+/**
+ * 一条审批的「可见会话」（v2.3 §3.7 执行归属映射的展示侧）。
+ *
+ * 委派执行中的审批行只落一个 `conversation_id`（发起方 A 的私聊），但用户
+ * 可能在三个界面里遇到同一个阻塞：A 与用户的对话、执行方 B 与用户的对话、
+ * A↔B 的交换会话（以及任务详情页——它按 A 的私聊取数）。这里按委派关系推导
+ * 出全部相关会话，渲染端据此把同一条审批显示在这些会话里；审批本身仍只有
+ * 一行、一次决定，处理入口幂等。
+ *
+ * 推导规则（不含审批自己的 `conversationId`，那一条按字段直接命中）：
+ * - run 所在的会话（委派任务住在交换会话；v1 存量住在 B 的私聊）；
+ * - 该 run / 会话所属委派的发起方会话、执行方会话、交换会话；
+ * - 沿发起方会话继续向上走（嵌套委派：A→B→C 时 C 的卡也要出现在 A 的私聊）。
+ * 只覆盖委派链路，普通任务 / 对话轮的审批仍只在它自己的会话里出现。
+ */
+
+interface AudienceRuns {
+  get(id: string): { conversationId: string | null } | null;
+}
+
+interface AudienceDelegations {
+  byExchange(conversationId: string): Delegation | null;
+  workingByRun(runId: string): Delegation | null;
+}
+
+export interface ApprovalAudienceDeps {
+  runs: AudienceRuns;
+  delegations: AudienceDelegations;
+}
+
+/** Depth guard for nested delegations (delegation depth is capped at 3). */
+const MAX_HOPS = 5;
+
+export function approvalAudienceOf(
+  deps: ApprovalAudienceDeps,
+  input: { runId: string | null; conversationId: string | null },
+): string[] {
+  const ids = new Set<string>();
+  if (input.conversationId !== null) ids.add(input.conversationId);
+  const runConversation =
+    input.runId !== null ? (deps.runs.get(input.runId)?.conversationId ?? null) : null;
+  if (runConversation !== null) ids.add(runConversation);
+  let current: string | null = runConversation ?? input.conversationId;
+  let runId: string | null = input.runId;
+  const seen = new Set<string>();
+  for (let hop = 0; hop < MAX_HOPS; hop += 1) {
+    // Mark the conversation we are about to query (not the next one): the next
+    // hop must still be looked up — a nested A→B→C approval lives in the B→C
+    // exchange, and its A-side audience is found by querying the A→B exchange
+    // the C delegation was issued from.
+    if (current !== null) {
+      if (seen.has(current)) break;
+      seen.add(current);
+    }
+    let delegation: Delegation | null = null;
+    if (runId !== null) {
+      delegation = deps.delegations.workingByRun(runId);
+      runId = null;
+    }
+    if (delegation === null && current !== null) {
+      delegation = deps.delegations.byExchange(current);
+    }
+    if (delegation === null) break;
+    ids.add(delegation.fromConversationId);
+    if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
+    if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
+    const next: string | null = delegation.fromConversationId;
+    if (next === null || next === current) break;
+    current = next;
+  }
+  return [...ids];
+}

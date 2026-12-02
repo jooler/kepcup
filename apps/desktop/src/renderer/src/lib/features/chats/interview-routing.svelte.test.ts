@@ -38,12 +38,9 @@ vi.mock('$lib/rpc/connections.svelte', () => ({
   },
 }));
 
-const {
-  answerSetupInterview,
-  answerSetupPath,
-  hasUnansweredSetupQuestion,
-  startSetupInterview,
-} = await import('./interview-routing');
+const { answerSetupInterview, answerSetupPath, hasUnansweredSetupQuestion, startSetupInterview } =
+  await import('./interview-routing');
+const { answerConversationQuestion } = await import('./question-routing');
 
 function message(overrides: Record<string, unknown>): Message {
   return {
@@ -79,8 +76,16 @@ describe('来源分流', () => {
     await answerSetupInterview('local', 'conv_1', '写代码');
     await answerSetupInterview('team:h1', 'conv_1', '写代码');
     expect(h.calls).toEqual([
-      { source: 'local', method: 'bots.interview.answer', input: { conversationId: 'conv_1', text: '写代码' } },
-      { source: 'team:h1', method: 'bots.interview.answer', input: { conversationId: 'conv_1', text: '写代码' } },
+      {
+        source: 'local',
+        method: 'bots.interview.answer',
+        input: { conversationId: 'conv_1', text: '写代码' },
+      },
+      {
+        source: 'team:h1',
+        method: 'bots.interview.answer',
+        input: { conversationId: 'conv_1', text: '写代码' },
+      },
     ]);
   });
 
@@ -88,8 +93,16 @@ describe('来源分流', () => {
     await answerSetupPath('local', 'conv_1', null);
     await answerSetupPath('team:h1', 'conv_1', '/srv/projects');
     expect(h.calls).toEqual([
-      { source: 'local', method: 'bots.interview.answerPath', input: { conversationId: 'conv_1', path: null } },
-      { source: 'team:h1', method: 'bots.interview.answerPath', input: { conversationId: 'conv_1', path: '/srv/projects' } },
+      {
+        source: 'local',
+        method: 'bots.interview.answerPath',
+        input: { conversationId: 'conv_1', path: null },
+      },
+      {
+        source: 'team:h1',
+        method: 'bots.interview.answerPath',
+        input: { conversationId: 'conv_1', path: '/srv/projects' },
+      },
     ]);
   });
 
@@ -103,12 +116,27 @@ describe('来源分流', () => {
   });
 
   it('start（team）：已有未作答问题时不重发（服务端拒重复 start）', async () => {
-    await startSetupInterview(
-      'team:h1',
-      'bot_1',
-      [message({ seq: 3, content: { event: 'bot_setup_question', text: '你做什么？' } })],
-    );
+    await startSetupInterview('team:h1', 'bot_1', [
+      message({ seq: 3, content: { event: 'bot_setup_question', text: '你做什么？' } }),
+    ]);
     expect(h.calls).toHaveLength(0);
+  });
+
+  it('questions.answer：普通对话提问卡也按会话来源路由（含多选 / 表单 values）', async () => {
+    await answerConversationQuestion('local', 'msg_q', '甲、乙', ['甲', '乙']);
+    await answerConversationQuestion('team:h1', 'msg_q', '人数：12', { guests: '12' });
+    expect(h.calls).toEqual([
+      {
+        source: 'local',
+        method: 'questions.answer',
+        input: { messageId: 'msg_q', answer: '甲、乙', values: ['甲', '乙'] },
+      },
+      {
+        source: 'team:h1',
+        method: 'questions.answer',
+        input: { messageId: 'msg_q', answer: '人数：12', values: { guests: '12' } },
+      },
+    ]);
   });
 });
 
@@ -118,14 +146,22 @@ describe('hasUnansweredSetupQuestion（start 预检）', () => {
       hasUnansweredSetupQuestion([message({ seq: 1, content: { event: 'bot_setup_question' } })]),
     ).toBe(true);
     expect(
-      hasUnansweredSetupQuestion([message({ seq: 1, content: { event: 'bot_setup_path_question' } })]),
+      hasUnansweredSetupQuestion([
+        message({ seq: 1, content: { event: 'bot_setup_path_question' } }),
+      ]),
     ).toBe(true);
   });
 
   it('问题之后的用户文本回答（setupAnswer 标记 / 自由输入）→ false', () => {
     const messages = [
       message({ seq: 1, content: { event: 'bot_setup_question' } }),
-      message({ seq: 2, senderType: 'user', kind: 'text', content: { text: '数据分析' }, status: 'normal' }),
+      message({
+        seq: 2,
+        senderType: 'user',
+        kind: 'text',
+        content: { text: '数据分析' },
+        status: 'normal',
+      }),
     ];
     expect(hasUnansweredSetupQuestion(messages)).toBe(false);
   });
@@ -133,7 +169,13 @@ describe('hasUnansweredSetupQuestion（start 预检）', () => {
   it('回答被撤回：问题回到未答态（recalled 不算回答）', () => {
     const messages = [
       message({ seq: 1, content: { event: 'bot_setup_question' } }),
-      message({ seq: 2, senderType: 'user', kind: 'text', content: { text: '作废' }, status: 'recalled' }),
+      message({
+        seq: 2,
+        senderType: 'user',
+        kind: 'text',
+        content: { text: '作废' },
+        status: 'recalled',
+      }),
     ];
     expect(hasUnansweredSetupQuestion(messages)).toBe(true);
   });
@@ -141,9 +183,21 @@ describe('hasUnansweredSetupQuestion（start 预检）', () => {
   it('多轮：最后一问已答、前面的问题不再置起；无问题时 → false', () => {
     const messages = [
       message({ seq: 1, content: { event: 'bot_setup_question' } }),
-      message({ seq: 2, senderType: 'user', kind: 'text', content: { text: 'A' }, status: 'normal' }),
+      message({
+        seq: 2,
+        senderType: 'user',
+        kind: 'text',
+        content: { text: 'A' },
+        status: 'normal',
+      }),
       message({ seq: 3, content: { event: 'bot_setup_path_question' } }),
-      message({ seq: 4, senderType: 'user', kind: 'text', content: { text: '/srv' }, status: 'normal' }),
+      message({
+        seq: 4,
+        senderType: 'user',
+        kind: 'text',
+        content: { text: '/srv' },
+        status: 'normal',
+      }),
     ];
     expect(hasUnansweredSetupQuestion(messages)).toBe(false);
     expect(hasUnansweredSetupQuestion([])).toBe(false);

@@ -92,7 +92,7 @@
 </script>
 
 <div
-  class="flex w-full max-w-[50%] flex-col gap-2 rounded-[22px] rounded-tl-[7px] rounded-bl-[7px] bg-muted px-4 py-3"
+  class="flex w-full chat-flow-width flex-col gap-2 rounded-[22px] rounded-tl-[7px] rounded-bl-[7px] bg-muted px-4 py-3"
   data-testid="setup-path-card"
   data-answered={answeredText === null ? 'false' : 'true'}
 >

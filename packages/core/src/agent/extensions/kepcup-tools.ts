@@ -56,6 +56,7 @@ export const MODEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'settings_change',
   'propose_profile_change',
   'delegate_to_bot',
+  'relay_to_bot',
   'cancel_delegation',
   'collect_delegate_results',
   'wait_for_task',

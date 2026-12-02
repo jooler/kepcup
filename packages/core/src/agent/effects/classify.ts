@@ -155,6 +155,8 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   collect_delegate_results: 'none',
   /** 跨 Bot 委派（D71）：另一个 Bot 会据此执行（可能有它自己的外部动作）。 */
   delegate_to_bot: 'external',
+  /** D149：代发会把一条用户消息落进另一个 Bot 的对话并触发它执行 → external。 */
+  relay_to_bot: 'external',
   cancel_delegation: 'local',
   /** D114：追加补充（可能被注入对方在跑的任务 loop，随任务执行）。 */
   update_delegation: 'external',

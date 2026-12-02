@@ -70,7 +70,18 @@ class PermissionsState {
   pendingOf(conversationId: string | null | undefined): Approval[] {
     if (!conversationId) return [];
     return Object.values(this.approvals).filter(
-      (a) => a.conversationId === conversationId && a.status === 'pending',
+      (a) => a.status === 'pending' && this.#visibleIn(a, conversationId),
+    );
+  }
+
+  /**
+   * 审批是否属于这个会话：自己的行 + core 读时附上的「可见会话」（委派执行的
+   * 同一条审批同时出现在发起方 / 执行方 / 交换会话，见 approval-audience.ts）。
+   */
+  #visibleIn(approval: Approval, conversationId: string): boolean {
+    return (
+      approval.conversationId === conversationId ||
+      (approval.visibleConversationIds?.includes(conversationId) ?? false)
     );
   }
 
@@ -79,13 +90,11 @@ class PermissionsState {
     this.#started = true;
     core.onEvent('approval.created', (payload) => {
       const data = payload as { conversationId: string | null; approval: Approval };
-      this.#upsert(data.approval);
-      this.#recount(data.approval.conversationId);
+      this.#recountApproval(this.#upsert(data.approval));
     });
     core.onEvent('approval.resolved', (payload) => {
       const data = payload as { conversationId: string | null; approval: Approval };
-      this.#upsert(data.approval);
-      this.#recount(data.approval.conversationId);
+      this.#recountApproval(this.#upsert(data.approval));
     });
     core.onEvent('grant.changed', (payload) => {
       const data = payload as { conversationId: string; grants: Grant[] };
@@ -147,9 +156,11 @@ class PermissionsState {
       ...this.#modesByConversation,
       [conversationId]: modeResult,
     };
-    const next: Record<string, Approval> = { ...this.approvals };
-    for (const approval of approvalsResult.approvals) next[approval.id] = approval;
-    this.approvals = next;
+    // 走 #upsert 合并：旧 core / 团队来源的列表可能不带 visibleConversationIds，
+    // 直接覆盖会让已知道的可见范围丢失；recount 也用合并后的行，角标才与卡片一致。
+    for (const approval of approvalsResult.approvals) {
+      this.#recountApproval(this.#upsert(approval));
+    }
     this.#grantsByConversation = {
       ...this.#grantsByConversation,
       [conversationId]: grantsResult.grants,
@@ -177,8 +188,7 @@ class PermissionsState {
     if (event === 'approval.created' || event === 'approval.resolved') {
       const data = payload as { approval: Approval };
       this.#approvalSource.set(data.approval.id, source);
-      this.#upsert(data.approval);
-      this.#recount(data.approval.conversationId);
+      this.#recountApproval(this.#upsert(data.approval));
       return;
     }
     if (event === 'grant.changed') {
@@ -207,9 +217,9 @@ class PermissionsState {
       const result = (await core.call('approvals.list', { conversationId })) as {
         approvals: Approval[];
       };
-      const next: Record<string, Approval> = { ...this.approvals };
-      for (const approval of result.approvals) next[approval.id] = approval;
-      this.approvals = next;
+      for (const approval of result.approvals) {
+        this.#recountApproval(this.#upsert(approval));
+      }
       this.#recount(conversationId);
     } catch {
       // The toast already said it; the next event / conversation switch refreshes.
@@ -290,8 +300,7 @@ class PermissionsState {
         // D121：多端审批首胜；记录是谁做的决定。
         client: { id: identity.id, name: identity.name },
       })) as { approval: Approval };
-      this.#upsert(result.approval);
-      this.#recount(result.approval.conversationId);
+      this.#recountApproval(this.#upsert(result.approval));
     } catch (error) {
       const code = codeOf(error);
       const decidedBy = (error as { details?: { decidedBy?: { name?: string } } } | undefined)
@@ -446,18 +455,42 @@ class PermissionsState {
     return result.items;
   }
 
-  /** W4 复查: an older copy (decide result) never downgrades a settled receipt. */
-  #upsert(approval: Approval): void {
+  /**
+   * W4 复查: an older copy (decide result) never downgrades a settled receipt.
+   * 返回实际存下来的行——事件可能不带可见会话，recount 必须用保留后的那份，
+   * 否则卡片已从其它会话收起、角标还留在原计数上。
+   */
+  #upsert(approval: Approval): Approval {
+    const prev = this.approvals[approval.id];
+    const merged = mergeApprovalUpdate(prev, approval);
+    // 旧 core / 团队来源的事件可能不带可见会话：保留已知道的那一份，避免
+    // 卡片从其它会话里“消失”。
+    const keptVisible =
+      merged.visibleConversationIds === undefined && prev?.visibleConversationIds !== undefined
+        ? { visibleConversationIds: prev.visibleConversationIds }
+        : {};
+    const stored = { ...merged, ...keptVisible };
     this.approvals = {
       ...this.approvals,
-      [approval.id]: mergeApprovalUpdate(this.approvals[approval.id], approval),
+      [approval.id]: stored,
     };
+    return stored;
+  }
+
+  /** Recounts every conversation the approval is visible in (own + audience). */
+  #recountApproval(approval: Approval): void {
+    const ids = [approval.conversationId, ...(approval.visibleConversationIds ?? [])].filter(
+      (id): id is string => id !== null,
+    );
+    for (const id of ids.filter((value, index) => ids.indexOf(value) === index)) {
+      this.#recount(id);
+    }
   }
 
   #recount(conversationId: string | null): void {
     if (conversationId === null) return;
     const count = Object.values(this.approvals).filter(
-      (a) => a.conversationId === conversationId && a.status === 'pending',
+      (a) => a.status === 'pending' && this.#visibleIn(a, conversationId),
     ).length;
     this.pendingByConversation = {
       ...this.pendingByConversation,

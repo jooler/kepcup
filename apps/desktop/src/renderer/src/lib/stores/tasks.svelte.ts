@@ -1,5 +1,6 @@
 import type { AskUserValues, Run, TaskView } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
+import { connections, type SourceId } from '$lib/rpc/connections.svelte';
 import { applyFetchedViews, isActiveTask, pruneTaskViewsMany } from '$lib/features/tasks/task-view';
 
 /**
@@ -221,14 +222,20 @@ class TasksState {
     }, 0);
   }
 
-  /** Loads a task view once (cards mount lazily while scrolling history). */
-  async ensure(taskId: string): Promise<void> {
+  /**
+   * Loads a task view once (cards mount lazily while scrolling history).
+   * `source` routes to the conversation's core / team connection — a task card
+   * in a team conversation must not query the local core.
+   */
+  async ensure(taskId: string, source: SourceId = 'local'): Promise<void> {
     this.start();
     if (taskId.length === 0 || this.byId[taskId] !== undefined || this.#loading.has(taskId)) return;
     this.#loading.add(taskId);
     const since = this.#pushes;
     try {
-      const result = (await core.call('tasks.get', { taskId })) as { task: TaskView | null };
+      const result = (await connections.get(source).call('tasks.get', { taskId })) as {
+        task: TaskView | null;
+      };
       // A task.updated that raced the call is newer: keep it.
       if (result.task !== null) this.#apply([result.task], since);
     } catch {
@@ -326,8 +333,13 @@ class TasksState {
   }
 
   /** The user picked an option on a task question card: straight into the task (§2.4.6). */
-  async answer(messageId: string, answer: string, values?: AskUserValues): Promise<void> {
-    await core.call('tasks.answer', {
+  async answer(
+    messageId: string,
+    answer: string,
+    values?: AskUserValues,
+    source: SourceId = 'local',
+  ): Promise<void> {
+    await connections.get(source).call('tasks.answer', {
       messageId,
       answer,
       ...(values !== undefined ? { values } : {}),

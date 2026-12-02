@@ -231,6 +231,13 @@ export class ApprovalsService {
    * 在构建委派宿主后注册；未注册时保持 run 自己的会话（所有既有调用方不受影响）。
    */
   #userConversationResolver: ((identity: RunIdentity) => string | null) | null = null;
+  /**
+   * 读取时给审批附上「还应在哪些会话里显示」（委派链路：发起方 A、执行方 B、
+   * 交换会话）。orchestrator 在构建委派宿主后注册；未注册时审批仍只在
+   * `conversation_id` 里出现（既有行为）。
+   */
+  #conversationAudienceResolver:
+    ((input: { runId: string | null; conversationId: string | null }) => string[]) | null = null;
 
   constructor(deps: ApprovalsDeps) {
     this.#deps = deps;
@@ -240,6 +247,13 @@ export class ApprovalsService {
   /** Registers the execution-home resolver (see the field comment). */
   setUserConversationResolver(resolver: (identity: RunIdentity) => string | null): void {
     this.#userConversationResolver = resolver;
+  }
+
+  /** Registers the audience resolver (see the field comment). */
+  setConversationAudienceResolver(
+    resolver: (input: { runId: string | null; conversationId: string | null }) => string[],
+  ): void {
+    this.#conversationAudienceResolver = resolver;
   }
 
   get #db(): SqliteDatabase {
@@ -830,7 +844,8 @@ export class ApprovalsService {
         this.#afterResolution({ approval: updated, decision: approve ? 'approved' : 'denied' });
       }
     }
-    return this.#withEffect(this.getOrThrow(id));
+    const settled = this.getOrThrow(id);
+    return this.#project([settled])[0] ?? settled;
   }
 
   /**
@@ -968,7 +983,68 @@ export class ApprovalsService {
             .all(conversationId)
         : this.#db.prepare('select * from approvals order by created_at desc limit 200').all()
     ) as ApprovalRow[];
-    return this.#withEffects(rows.map(rowToApproval));
+    return this.#project(rows.map(rowToApproval));
+  }
+
+  /**
+   * 某会话里应看到的审批（界面 dock / 任务详情的数据源）：自己的行 + 委派链路
+   * 的相关行——同一条审批、同一个 id，不复制请求。`list` 保持严格按
+   * `conversation_id` 过滤（内部去重 / 归属判断依赖它）。
+   *
+   * 候选集不能是「全局最新 200 条再过滤」：审批行永不清理，别的会话积累 200
+   * 条之后，本会话里更早的 pending 卡会凭空消失、任务一直等下去。自己会话的
+   * 历史仍按 200 条取；pending 单独全取（有 approvals_pending 索引，且阻塞中
+   * 的审批数量受并发额度约束），保证任何一张待处理的卡都不会被历史挤掉。
+   */
+  listVisibleIn(conversationId: string): Approval[] {
+    const own = this.#db
+      .prepare(
+        'select * from approvals where conversation_id = ? order by created_at desc limit 200',
+      )
+      .all(conversationId) as ApprovalRow[];
+    const pending = this.#db
+      .prepare("select * from approvals where status = 'pending' order by created_at desc")
+      .all() as ApprovalRow[];
+    // 最近结束的行也要带上：事件丢失 / 另一端已处理时，reload 靠它把待处理
+    // 卡片更新成终态；只取最近 200 次结束，避免把历史全量拉进来。
+    const settled = this.#db
+      .prepare(
+        "select * from approvals where status <> 'pending' order by coalesce(decided_at, created_at) desc limit 200",
+      )
+      .all() as ApprovalRow[];
+    const byId = new Map<string, ApprovalRow>();
+    for (const row of [...pending, ...settled, ...own]) byId.set(row.id, row);
+    const rows = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
+    return this.#project(rows.map(rowToApproval)).filter(
+      (approval) =>
+        approval.conversationId === conversationId ||
+        (approval.visibleConversationIds?.includes(conversationId) ?? false),
+    );
+  }
+
+  /** W4 receipts + v2.3 可见会话投影（读取时计算，不落库）。 */
+  #project(approvals: Approval[]): Approval[] {
+    const withEffects = this.#withEffects(approvals);
+    if (this.#conversationAudienceResolver === null) return withEffects;
+    return withEffects.map((approval) => {
+      let visible: string[];
+      try {
+        visible = this.#conversationAudienceResolver!({
+          runId: approval.runId,
+          conversationId: approval.conversationId,
+        }).filter((id) => id !== approval.conversationId);
+      } catch (error) {
+        this.#deps.logger.warn(
+          {
+            approvalId: approval.id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'approval audience lookup failed',
+        );
+        return approval;
+      }
+      return visible.length > 0 ? { ...approval, visibleConversationIds: visible } : approval;
+    });
   }
 
   /**
@@ -995,15 +1071,11 @@ export class ApprovalsService {
     });
   }
 
-  #withEffect(approval: Approval): Approval {
-    return this.#withEffects([approval])[0] ?? approval;
-  }
-
   /** approval.created / approval.resolved with the receipt attached (W4). */
   #publishApproval(event: 'approval.created' | 'approval.resolved', approval: Approval): void {
     this.#deps.publish(event, {
       conversationId: approval.conversationId,
-      approval: this.#withEffect(approval),
+      approval: this.#project([approval])[0] ?? approval,
       ...(approval.decision?.decidedBy !== undefined
         ? { decidedBy: approval.decision.decidedBy }
         : {}),
@@ -1450,9 +1522,12 @@ export class ApprovalsService {
     }
     if (approval.kind === 'worktree_apply') {
       const parsed = worktreeApplyApprovalPayloadSchema.safeParse(approval.payload);
-      const title = parsed.success && parsed.data.taskTitle.length > 0
-        ? parsed.data.taskTitle
-        : (parsed.success ? parsed.data.worktreePath : '隔离目录');
+      const title =
+        parsed.success && parsed.data.taskTitle.length > 0
+          ? parsed.data.taskTitle
+          : parsed.success
+            ? parsed.data.worktreePath
+            : '隔离目录';
       const label = `应用隔离目录的改动（${title}）`;
       switch (approval.status) {
         case 'pending':

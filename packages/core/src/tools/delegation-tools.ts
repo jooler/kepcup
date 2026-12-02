@@ -23,6 +23,14 @@ export interface DelegationToolFacade {
       intent?: DelegationIntent | undefined;
     },
   ): { ok: boolean; message: string };
+  /** D149: relays a user instruction into another bot's chat (no reply comes back). */
+  relay(
+    identity: RunIdentity,
+    input: { botId: string; message: string },
+  ): {
+    ok: boolean;
+    message: string;
+  };
   cancelFromTool(identity: RunIdentity, delegationId: string): { ok: boolean; message: string };
   /** D114: appends a supplement to the caller's own in-flight delegation. */
   updateFromTool(
@@ -99,12 +107,37 @@ export function buildDelegationTools(input: {
     },
   };
 
+  const relayToBot: ToolDefinition<{ bot_id: string; message: string }> = {
+    name: 'relay_to_bot',
+    description:
+      '代用户把一条消息直接发给通讯录里另一个 Bot（用 list_bots 查 bot_id）：消息出现在它的私聊里，外观和用户自己发的一样（底部标「由你代发」，用户看到的是你的名字），它按正常用户指令处理；结果留在它的对话里，**不会回传给你**，用户自己去看。' +
+      '适合：用户明确让你转告 / 让 B 去办，后续要在 B 的对话里继续；或要交代的内容本就是你与用户对话里的上下文，由你写清楚比用户自己重述更省事。' +
+      '判断边界——执行结果要回到当前对话、成为后续对话的依据 → 用 delegate_to_bot；只是让 B 办、用户自己看结果 → 用 relay_to_bot。前提：用户明确要求你转告，或内容明确属于对方职责；不要自作主张替用户给别人派活。' +
+      'message 写成可直接交给 B 的完整内容（背景、要做什么、约束），≤ ' +
+      DELEGATION_TASK_MAX_CHARS +
+      ' 字。当前对话是项目组时直接用 @，不能代发。同一条消息这一轮对同一 Bot 最多 3 条、相同内容不会重复发送。' +
+      '调用成功后不要再重复内容，最终回复一句「已代您转发给 B，请您在 B 的对话中继续处理」即可；不要等待、不要轮询。',
+    parameters: Type.Object(
+      {
+        bot_id: Type.String({ description: '收件 Bot 的 id（list_bots 查到的 bot_…）' }),
+        message: Type.String({ description: '要代发的完整内容（背景 + 要做什么 + 约束）' }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (params) =>
+      result(delegation.relay(identity, { botId: params.bot_id, message: params.message })),
+  };
+
   const cancelDelegation: ToolDefinition<{ delegation_id: string }> = {
     name: 'cancel_delegation',
     description:
       '取消你发起的、还没完成的委派（例如用户改主意了）。对方正在处理时会被中止，它为此派出的后台任务也会一并停止。',
     parameters: Type.Object(
-      { delegation_id: Type.String({ description: 'delegate_to_bot 返回的 delegation_id（dlg_…）' }) },
+      {
+        delegation_id: Type.String({
+          description: 'delegate_to_bot 返回的 delegation_id（dlg_…）',
+        }),
+      },
       { additionalProperties: false },
     ),
     execute: async (params) => result(delegation.cancelFromTool(identity, params.delegation_id)),
@@ -119,7 +152,9 @@ export function buildDelegationTools(input: {
       '补充合并成一条说清楚，不要连续多条；在最终回复里简短告诉用户即可，不要等待。',
     parameters: Type.Object(
       {
-        delegation_id: Type.String({ description: 'delegate_to_bot 返回的 delegation_id（dlg_…）' }),
+        delegation_id: Type.String({
+          description: 'delegate_to_bot 返回的 delegation_id（dlg_…）',
+        }),
         message: Type.String({
           description: `补充内容（要改什么 / 补充什么），≤ ${DELEGATION_TASK_MAX_CHARS} 字`,
         }),
@@ -139,14 +174,11 @@ export function buildDelegationTools(input: {
     parameters: Type.Object(
       {
         status: Type.Optional(
-          Type.Union(
-            [Type.Literal('active'), Type.Literal('done'), Type.Literal('all')],
-            { description: 'active=进行中；done=已结束；all=全部（默认）' },
-          ),
+          Type.Union([Type.Literal('active'), Type.Literal('done'), Type.Literal('all')], {
+            description: 'active=进行中；done=已结束；all=全部（默认）',
+          }),
         ),
-        bot_id: Type.Optional(
-          Type.String({ description: '只看与这个 Bot 之间的委派（可选）' }),
-        ),
+        bot_id: Type.Optional(Type.String({ description: '只看与这个 Bot 之间的委派（可选）' })),
       },
       { additionalProperties: false },
     ),
@@ -159,5 +191,11 @@ export function buildDelegationTools(input: {
       ),
   };
 
-  return [delegateToBot, cancelDelegation, updateDelegation, listDelegations] as ToolDefinition[];
+  return [
+    delegateToBot,
+    relayToBot,
+    cancelDelegation,
+    updateDelegation,
+    listDelegations,
+  ] as ToolDefinition[];
 }

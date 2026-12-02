@@ -208,6 +208,14 @@ describe('plugin config & instances (D105 P1)', () => {
         values: {},
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    // 纯空白与空值同义：不能把 `'   '` 存成 secret / config，否则表单显示「已设置」
+    // 而请求侧按空值处理（materializer 会 trim），两边状态不一致。
+    await expect(
+      core.rpc.call('plugins.instances.create', {
+        pluginId: PLUGIN_ID,
+        values: { url: '   ' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     const created = (await core.rpc.call('plugins.instances.create', {
       pluginId: PLUGIN_ID,
       values: { url: 'https://mcp.example.com/mcp' },

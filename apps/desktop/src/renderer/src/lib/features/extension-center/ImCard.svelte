@@ -36,7 +36,7 @@
   {#if summary.length > 0}
     <!-- 正文是宿主截取的入站原文，长 URL 由容器横向滚动承接，不戳破气泡 -->
     <div
-      class="my-2 max-w-[85%] overflow-x-auto whitespace-pre-wrap
+      class="my-2 chat-flow-width overflow-x-auto whitespace-pre-wrap
         {userBubbleAccent ? '' : 'bg-primary text-primary-foreground'}"
       style={messageBubbleStyle(uiConfig.messageBubble.user, { above: false, below: false }, 'right')}
       style:background={userBubbleAccent?.hex}

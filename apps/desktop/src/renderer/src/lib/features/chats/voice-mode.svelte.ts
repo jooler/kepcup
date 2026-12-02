@@ -284,6 +284,15 @@ export function narrationAnnounceEntry(input: { runId: string; text: string }): 
   };
 }
 
+/** 播报 id 是否为某对话轮的状态句；是则返回 runId，否则 null。 */
+export function narrationRunIdOf(entryId: string): string | null {
+  if (!entryId.startsWith('narration:')) return null;
+  const rest = entryId.slice('narration:'.length);
+  const colon = rest.indexOf(':');
+  if (colon <= 0) return null;
+  return rest.slice(0, colon);
+}
+
 /** 列表扫描结果：新条目 + 推进后的水位（下次从它之后继续扫）。 */
 export interface AnnounceScan {
   entries: AnnounceEntry[];
@@ -497,6 +506,12 @@ export function createAnnounceQueue(host: AnnounceHost, deps: AnnounceDeps): Ann
       if (!host.active) return false;
       if (entry.text.trim().length === 0) return false;
       if (seenIds.has(entry.id)) return false;
+      // 屏幕状态行跳到最新；语音也丢掉同 run 还没播的旧状态句，只留最新一条
+      // （正在播的不打断——那是用户已听到的半句）。
+      const narrationRun = narrationRunIdOf(entry.id);
+      if (narrationRun !== null) {
+        queue = queue.filter((queued) => narrationRunIdOf(queued.id) !== narrationRun);
+      }
       seenIds.add(entry.id);
       queue.push(entry);
       stopped = false; // 失败停队后新消息到来重新开始

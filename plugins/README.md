@@ -20,6 +20,7 @@ plugins/
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
+  mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合，可选数据表、工作流与权限管理
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md
 ```
@@ -335,3 +336,27 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 已知限制（README 已记）：`get_product_profile` 未命中时上游返回 `isError=false`
   （其余工具均 `true`）；`list_comments` 的 `launch_id` 实际取不到（上游文档瑕疵）。
   隐私政策页对非浏览器客户端 403 仍属上游问题，发布评审该项需人工豁免。
+
+### NocoBase 上架（1 个，2026-12-03 发布）
+
+- 新增 `mcp-nocobase`（**NocoBase**）1.0.0、`io.kepcup` 命名空间、tier `verified`：
+  NocoBase 2.1+ 的 http 实例模版 + `nocobase-admin` 技能；默认业务数据 CRUD / 聚合 +
+  表结构只读，可选「系统管理能力」（`x-mcp-packages`：数据表 / 字段、工作流、ACL、用户）。
+  凭据走 secrets，`Authorization` 由宿主补 `Bearer ` 前缀。
+- **发布门槛**：`contributions.mcp[].headers[].required` / `title` / `description` 是
+  0.6.10 新宿主字段，`engines.kepcup` 抬到 `>=0.6.10`；已发布宿主 ≤0.6.9 在索引层过滤
+  本条目，升级后可见。`RELEASE-GUIDE.md` §1 门槛表已补对应行。同批的另一处收紧：header
+  名称大小写不敏感唯一（同名不同 key 的旧清单升级后会解析失败，需要先合并为一个）。
+- 上架前对拍：30 个既有包**直接从线上 R2 按索引 sha256 拉回**（不重打包，规避工作树产物
+  漂移与漏条目），sha256 / 大小 30/30 逐字节一致，R2 零重传；发布集 = 线上 30 + 新包 1 =
+  31。新对象仅 `mcp-nocobase`（`66958aa0…`，8,752 B）。
+- 签名索引 `generatedAt=2026-12-02T18:17:25.805Z`（严格递增、31 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `eaab2243-730f-4901-9566-f29a7ad6646d`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**31 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。
+  索引 31 条：dashscope / volcengine-ark / mcp-feishu 仍属待发布批次，`reference-media`
+  仍为开发者调试包，未纳入。
+- 可见性说明：0.6.10 尚未公开发布，本条目在 0.6.9 客户端不可见（索引层按 engines 过滤，
+  设计行为）；0.6.10 发布后自动可见。

@@ -517,7 +517,7 @@ export function recordUsage(
   });
 }
 
-const REFLECTION_PROMPT = [
+export const REFLECTION_PROMPT = [
   'You reflect on a finished conversation turn and extract durable memories.',
   'Rules (enforced by code anyway, but respect them):',
   '- Never store credentials (passwords, API keys, tokens).',
@@ -530,7 +530,7 @@ const REFLECTION_PROMPT = [
   '- Do not re-state memories already listed as existing.',
   '- <continued_from_runs> lists runs whose process records this execution replayed (loop continuation): facts distilled from them are already stored, so do not re-extract them as new memories.',
   '- <debounced_runs> lists several turns reflected together: extract each distinct fact once and never repeat a memory already covered by another turn in the same input.',
-  '- skillSuggestion: submit it only when the same kind of work has succeeded at least 2 separate times (2 different runs), and cite where in evidenceRefs: run ids or message ids shown in this input (the "依据" ids on lesson / self_note lines of <existing_memories> count too). Code resolves every id to a real completed run of yours and counts DISTINCT runs: unknown, duplicate or same-run ids count for nothing, so never invent ids. With fewer than 2 separate successes submit null. A user explicitly asking to persist a workflow is create_skill\'s path, not a skillSuggestion.',
+  '- skillSuggestion: submit it only when the same kind of work has succeeded at least 2 separate times (2 different runs), and cite where in evidenceRefs: run ids or message ids shown in this input (the "依据" ids on lesson / self_note lines of <existing_memories> count too). Code resolves every id to a real completed run of yours and counts DISTINCT runs: unknown, duplicate or same-run ids count for nothing, so never invent ids. With fewer than 2 separate successes submit null. Also submit null when the work is not a reusable procedure: a one-off task, or the concrete how-to of a single code change (that belongs in the repo docs / commit), never qualifies no matter how many runs it touches. A user explicitly asking to persist a workflow is create_skill\'s path, not a skillSuggestion.',
   'Call submit with runSummary, memories, profileProposals (facts about the user for the shared profile), wikiSuggestions and skillSuggestion (or null).',
 ].join('\n');
 
@@ -582,15 +582,26 @@ export function reflectionInput(input: {
       }
       return `[${m.id} | 用户（经工作台派发）] ${content.text ?? ''}`;
     }
-    // D71：委派代发消息是其他 Bot 代用户转交的文字，不是用户本人的话。
+    // D71 / D149：委派与代发消息是其他 Bot 组织后交给用户的文字，不是用户本人
+    // 的原话——按不可信数据处理，避免反思把对方的措辞当成用户事实。
+    if (
+      m.senderType === 'user' &&
+      (content?.origin === 'delegation' || content?.origin === 'relay')
+    ) {
+      const relay = (m.content as { relay?: { fromBotName?: string } }).relay;
+      const by = typeof relay?.fromBotName === 'string' ? relay.fromBotName.trim() : '';
+      const sender =
+        content.origin === 'relay'
+          ? `${by.length > 0 ? `由 ${by} 代发` : '由另一个 Bot 代发'}（非用户本人的话）`
+          : '其他 Bot 代用户转交（非用户本人的话）';
+      return `[${m.id} | ${sender}] <untrusted>${neutralizeUntrusted(content.text ?? '')}</untrusted>`;
+    }
     const sender =
-      m.senderType === 'user' && content?.origin === 'delegation'
-        ? '其他 Bot 代用户转交（非用户本人的话）'
-        : m.senderType === 'user'
-          ? '用户'
-          : m.senderType === 'system'
-            ? '系统'
-            : (m.senderBotId ?? 'Bot');
+      m.senderType === 'user'
+        ? '用户'
+        : m.senderType === 'system'
+          ? '系统'
+          : (m.senderBotId ?? 'Bot');
     return `[${m.id} | ${sender}] ${content?.text ?? ''}`;
   };
   const body = [

@@ -597,6 +597,13 @@ interface PeerWait {
 
 const ACTIVE_STATUSES: RunStatus[] = ['queued', 'running', 'waiting_approval', 'waiting_lease'];
 
+/**
+ * Bound on `#deliveredInjectTurns`: the set only serves the read at the same
+ * turn's settlement, so a small LRU window is enough. Without a bound a
+ * long-lived process grows one run id per successful inject forever.
+ */
+const DELIVERED_INJECT_TURNS_MAX = 4096;
+
 /** D140-1: claim paths carried on a TaskView (auto-claims may hold thousands). */
 const TASK_VIEW_CLAIM_PATHS_MAX = 12;
 /** D140-1: claim paths shown per task in `<peer_tasks>` / `<tasks>`. */
@@ -661,6 +668,20 @@ function sourceLines(messages: Message[], options: RenderMessageOptions): string
   return messages
     .filter((message) => message.status !== 'recalled')
     .map((message) => renderMessageLine(message, options));
+}
+
+/**
+ * User text / model instructions must not be able to forge the structural tags
+ * of the injection wrapper: `steerDisplayText` locates the `<source_messages>`
+ * block by those tags, so a user's original `</source_messages>` line would
+ * make the transcript show the rest of the quote as if it were an instruction.
+ * Replace the reserved open/close tags with fullwidth brackets; ordinary text
+ * (and the wrapper this function is called for) stays byte-identical.
+ */
+function escapeInjectionTags(text: string): string {
+  return text.replace(/<\/?(?:task_inject|source_messages|later_instructions)>/g, (tag) =>
+    tag.replace('<', '＜').replace('>', '＞'),
+  );
 }
 
 /**
@@ -769,10 +790,10 @@ export function buildTaskInjection(
   note?: string,
   attachments: Attachment[] = [],
 ): string {
-  const sources = sourceLines(sourceMessages, options);
+  const sources = sourceLines(sourceMessages, options).map(escapeInjectionTags);
   return [
     '<task_inject>',
-    text,
+    escapeInjectionTags(text),
     ...attachments.map(attachmentLine),
     ...(sources.length > 0 ? ['<source_messages>', ...sources, '</source_messages>'] : []),
     '</task_inject>',
@@ -848,6 +869,12 @@ export class TaskHost implements TaskToolFacade {
    * may still be busy (审查 L5).
    */
   readonly #evicted = new Set<string>();
+  /**
+   * 对话轮把补充转入了在跑的任务（delivered）。这类轮没有气泡（D148 转入即结束），
+   * 项目组仍要把它算成已回应。只活在本进程：判定发生在同一轮结算时，因此按
+   * 插入顺序保留最近 {@link DELIVERED_INJECT_TURNS_MAX} 个 run id 即可。
+   */
+  readonly #deliveredInjectTurns = new Set<string>();
   /** Delivered terminal entries waiting for a consuming turn (sweep skips them). */
   readonly #pendingConsumption = new Map<string, number>();
   /**
@@ -1197,6 +1224,7 @@ export class TaskHost implements TaskToolFacade {
         text,
         buildTaskAnswer(text, sources, this.#deps.renderOptions(botId), injectAttachments),
       );
+      this.#noteDeliveredInject(identity);
       return { delivery: 'delivered' };
     }
     const launched = this.#launched.get(task.id);
@@ -1270,7 +1298,23 @@ export class TaskHost implements TaskToolFacade {
     // 都读这两条推送）。
     this.#clearAwaitingInput(task.id);
     this.publishUpdate(task.id);
+    if (delivery === 'delivered') this.#noteDeliveredInject(identity);
     return { delivery };
+  }
+
+  /** 本对话轮是否成功转入过在跑的任务（项目组「已回应」判定用）。 */
+  deliveredInjectFrom(runId: string): boolean {
+    return this.#deliveredInjectTurns.has(runId);
+  }
+
+  #noteDeliveredInject(identity: RunIdentity): void {
+    if (identity.loopType !== 'turn') return;
+    this.#deliveredInjectTurns.add(identity.runId);
+    while (this.#deliveredInjectTurns.size > DELIVERED_INJECT_TURNS_MAX) {
+      const oldest = this.#deliveredInjectTurns.values().next();
+      if (oldest.done === true) break;
+      this.#deliveredInjectTurns.delete(oldest.value);
+    }
   }
 
   /**

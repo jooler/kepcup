@@ -68,6 +68,8 @@ export interface AppendMessageInput {
   text?: string | undefined;
   /** text messages only: setup-interview answer (hidden bubble in the UI). */
   setupAnswer?: boolean | undefined;
+  /** text messages only: conversation-question answer (hidden bubble in the UI). */
+  questionAnswer?: boolean | undefined;
   /**
    * text messages only (62.06 / 62.04 §3): sent on behalf of the principal by
    * their local avatar bot over the principal's own connection — content
@@ -92,6 +94,12 @@ export interface AppendMessageInput {
    * delegation (the delegation host delivers pending ones to B).
    */
   delegation?: { delegationId: string; delegatedBy: string; update?: boolean } | undefined;
+  /**
+   * text messages only (D149): another bot relays a user instruction into this
+   * chat — `origin: 'relay'` + the sending bot's id / name snapshot (and the
+   * sending run id for host-side rate limiting and dedupe).
+   */
+  relay?: { fromBotId: string; fromBotName: string; fromRunId?: string } | undefined;
   /**
    * text messages only (D75): a visible message attributed to a task —
    * `origin: 'task'` + the task's run id (rendered as 「你（任务 t_x）」).
@@ -133,6 +141,8 @@ export interface AppendMessageInput {
   options?: string[] | undefined;
   /** system_event extras: the bot whose task asks (task_question, D75 审查 H1). */
   taskBotId?: string | undefined;
+  /** system_event extras: the bot asking a conversation question (conversation_question). */
+  questionBotId?: string | undefined;
   /** system_event extras (task_question, D87 P4 L2): multi / form question cards. */
   questionMode?: AskUserMode | undefined;
   questionFields?: AskUserField[] | undefined;
@@ -495,9 +505,19 @@ export class MessagesService {
           ? JSON.stringify({
               text: input.text ?? '',
               ...(input.setupAnswer ? { setupAnswer: true } : {}),
+              ...(input.questionAnswer ? { questionAnswer: true } : {}),
               ...(input.voiceMode === true ? { origin: 'voice' } : {}),
               ...(input.origin === 'avatar' || input.avatar !== undefined
-                ? { origin: 'avatar', ...(input.avatar !== undefined ? { avatar: input.avatar } : {}) }
+                ? {
+                    origin: 'avatar',
+                    ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+                  }
+                : {}),
+              ...(input.relay !== undefined
+                ? {
+                    origin: 'relay',
+                    relay: input.relay,
+                  }
                 : {}),
               ...(input.delegation !== undefined
                 ? {
@@ -635,6 +655,9 @@ export class MessagesService {
                   ? { questionFields: input.questionFields }
                   : {}),
                 ...(input.taskBotId !== undefined ? { taskBotId: input.taskBotId } : {}),
+                ...(input.questionBotId !== undefined
+                  ? { questionBotId: input.questionBotId }
+                  : {}),
                 ...(input.route !== undefined ? { route: input.route } : {}),
                 ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
                 ...(input.offer !== undefined ? { offer: input.offer } : {}),
@@ -657,8 +680,7 @@ export class MessagesService {
       // an id is not persisted.
       const senderPrincipalId =
         input.senderType === 'user' ? (input.senderPrincipalId ?? null) : null;
-      const senderName =
-        senderPrincipalId !== null ? (input.senderName ?? null) : null;
+      const senderName = senderPrincipalId !== null ? (input.senderName ?? null) : null;
       this.db
         .prepare(
           'insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -901,6 +923,51 @@ export class MessagesService {
   }
 
   /**
+   * Unanswered conversation question cards of a conversation, latest first.
+   * `limit` is normally 2: callers only need to know whether exactly one is
+   * open (auto-associate free text) or several (the user must pick a card).
+   */
+  unansweredConversationQuestions(conversationId: string, limit = 2): Message[] {
+    const rows = this.db
+      .prepare(
+        "select * from messages where conversation_id = ? and kind = 'system_event' " +
+          "and json_extract(content_json, '$.event') = 'conversation_question' " +
+          "and json_extract(content_json, '$.answer') is null order by seq desc limit ?",
+      )
+      .all(conversationId, Math.max(1, limit)) as MessageRow[];
+    return rows.map(messageRowToMessage);
+  }
+
+  /**
+   * Whether the run posted a visible system event of `event` (e.g. a
+   * conversation question card). Used by project-round accounting: a turn that
+   * only asked the user has no bot text output, but it did reply visibly and
+   * must not trigger the lead fallback.
+   */
+  hasSystemEventFromRun(runId: string, event: string): boolean {
+    const row = this.db
+      .prepare(
+        "select 1 as hit from messages where run_id = ? and kind = 'system_event' and json_extract(content_json, '$.event') = ? limit 1",
+      )
+      .get(runId, event) as { hit: number } | undefined;
+    return row !== undefined;
+  }
+
+  /**
+   * Writes a question card's `answer` (task / conversation question answered or
+   * voided) and returns the refreshed row. The card stays in place; renderers
+   * turn the interactive options into a single answered line.
+   */
+  setSystemEventAnswer(id: string, answer: string): Message | null {
+    this.db
+      .prepare(
+        "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'",
+      )
+      .run(answer, id);
+    return this.getById(id);
+  }
+
+  /**
    * True when this conversation has a bot file card for `path`. The file
    * preview RPC uses it as one of its read scopes: only files the conversation
    * actually surfaced may be read by the renderer.
@@ -916,17 +983,21 @@ export class MessagesService {
   }
 
   /**
-   * Latest visible (shared, non-recalled) text message sent by a bot: routing's
+   * Latest visible (shared, non-recalled) bot-side message: routing's
    * "last replier" (D92 T1a). Private task_event-style rows are excluded by the
    * shared filter; a task's interim progress text (`origin:'task'`) counts —
-   * it means the bot is working for the user. Null when the conversation has
-   * no bot message.
+   * it means the bot is working for the user. A conversation question card
+   * counts too: the Bot just asked, so an unmentioned reply in a project group
+   * should continue with that Bot (free-text answers are common). Null when the
+   * conversation has no bot-side message.
    */
   lastVisibleBotMessage(conversationId: string): Message | null {
     const row = this.db
       .prepare(
-        "select * from messages where conversation_id = ? and sender_type = 'bot' and kind = 'text' " +
-          "and owner_bot_id is null and status != 'recalled' order by seq desc limit 1",
+        "select * from messages where conversation_id = ? and owner_bot_id is null and status != 'recalled' " +
+          "and ((sender_type = 'bot' and kind = 'text') or " +
+          "(kind = 'system_event' and sender_bot_id is not null and json_extract(content_json, '$.event') = 'conversation_question' and json_extract(content_json, '$.answer') is null)) " +
+          'order by seq desc limit 1',
       )
       .get(conversationId) as MessageRow | undefined;
     if (!row) return null;
@@ -1026,7 +1097,9 @@ export class MessagesService {
     }
     params.push(limit);
     const rows = this.db
-      .prepare(`select * from messages where ${where} order by seq ${ascending ? 'asc' : 'desc'} limit ?`)
+      .prepare(
+        `select * from messages where ${where} order by seq ${ascending ? 'asc' : 'desc'} limit ?`,
+      )
       .all(...params) as MessageRow[];
     // The descending (beforeSeq) page reads oldest-last and is flipped to
     // chronological order; ascending pulls come out in order already.

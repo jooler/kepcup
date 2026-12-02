@@ -309,8 +309,9 @@ function imInstanceFields(manifest: PluginManifest): PluginField[] {
 /**
  * MCP instance form fields (P4-M2): built-ins come first — `label` (optional display
  * name) plus the generic-template `url` (required, only when the http template declares
- * `url: ''`); each locked header template contributes a required sensitive value field
- * (header value never lives in the manifest); the manifest's `instanceFields` append
+ * `url: ''`); each locked header template contributes a sensitive value field (required
+ * unless the template declares `required: false`; the header value never lives in the
+ * manifest); the manifest's `instanceFields` append
  * last (dup / builtin-key clashes are rejected by the schema). A manifest without
  * `instances: ['mcp']` has no instance form (fixed-projection contributions only).
  * Titles are core-derived zh text — the same posture as every other core-derived
@@ -367,13 +368,14 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
     fields.push({
       key: mcpHeaderFieldKey(header),
       type: 'string',
-      title: header.name,
+      title: header.title ?? header.name,
       // 声明了凭据方案（如 `scheme: 'bearer'`）的 header 由插件补前缀，用户只粘裸凭据。
       description:
-        header.scheme === 'bearer'
+        header.description ??
+        (header.scheme === 'bearer'
           ? `${header.name} 请求头的值：粘贴服务商发放的 token 即可，Bearer 前缀由插件自动补`
-          : `${header.name} 请求头的值，按服务商要求整值粘贴（要 Bearer 前缀就连前缀一起写，如 Bearer <token>）`,
-      required: true,
+          : `${header.name} 请求头的值，按服务商要求整值粘贴（要 Bearer 前缀就连前缀一起写，如 Bearer <token>）`),
+      required: header.required !== false,
       sensitive: true,
       masked: false,
       multiple: false,

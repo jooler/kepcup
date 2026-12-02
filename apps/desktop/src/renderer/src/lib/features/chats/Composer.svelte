@@ -2364,7 +2364,7 @@
 
 <div class="{centered ? 'pt-3' : ''} px-4 pb-3" data-testid="composer">
   {#if readOnly}
-    <div class="mx-auto w-full max-w-3xl">
+    <div class="mx-auto w-full chat-column-width">
       <div
         class="rounded-3xl border border-dashed bg-muted/40 px-3 py-3 text-center text-sm text-muted-foreground"
         data-testid="composer-readonly"
@@ -2373,7 +2373,7 @@
       </div>
     </div>
   {:else}
-    <div class="mx-auto w-full max-w-3xl">
+    <div class="mx-auto w-full chat-column-width">
       {#if collabReader}
         <ComposerTakeoverBanner
           owner={sharedDraft.owner}

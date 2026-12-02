@@ -156,12 +156,16 @@ describe('buildTaskRunTimeline', () => {
   });
 
   it('D115 附件直注：steer 步骤带附件元数据进条目；纯附件（无文本）也保留', () => {
-    const attachments = [
-      { id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 5 },
-    ];
+    const attachments = [{ id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 5 }];
     const entries = buildTaskRunTimeline([
       step(0, 'steer', { text: '顺便看看这张图', attachments }),
-      step(1, 'steer', { text: '<task_inject>\n\natt_2 doc.pdf [application/pdf] 2KB\n</task_inject>\n对话中的你追加了新的指令。', attachments: [attachments[0], { id: 'att_2', fileName: 'doc.pdf', mime: 'application/pdf', size: 2048 }] }),
+      step(1, 'steer', {
+        text: '<task_inject>\n\natt_2 doc.pdf [application/pdf] 2KB\n</task_inject>\n对话中的你追加了新的指令。',
+        attachments: [
+          attachments[0],
+          { id: 'att_2', fileName: 'doc.pdf', mime: 'application/pdf', size: 2048 },
+        ],
+      }),
     ]);
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({ kind: 'steer', text: '顺便看看这张图', attachments });
@@ -218,9 +222,7 @@ describe('buildTaskRunTimeline', () => {
       '',
       '然后更新 README',
     ].join('\n');
-    expect(stripInjectAttachmentLines(text, attachments)).toBe(
-      '顺便看看这张图\n\n然后更新 README',
-    );
+    expect(stripInjectAttachmentLines(text, attachments)).toBe('顺便看看这张图\n\n然后更新 README');
     // 用户手打的相似文本（行首不是注入附件 id）不受影响；无附件原样返回。
     expect(stripInjectAttachmentLines('att_9 ghost.png [image/png] 1KB', attachments)).toBe(
       'att_9 ghost.png [image/png] 1KB',
@@ -259,6 +261,42 @@ describe('buildTaskRunTimeline', () => {
     expect(entry.text).toBe('顺便看看这张图');
     expect(entry.attachments).toEqual([
       { id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 1024 },
+    ]);
+  });
+
+  it('真实注入形态：原话块与附件行都不进气泡，只剩原话的注入整条丢掉', () => {
+    // 与 buildTaskInjection 的拼装顺序一致：<task_inject>、指令、附件行、
+    // <source_messages> 原话、</source_messages>、</task_inject>、尾部说明。
+    const raw = [
+      '<task_inject>',
+      '顺便看看这张图',
+      'att_1 photo.png [image/png] 1KB',
+      '<source_messages>',
+      '[m_42 | 17:20 | 用户] 这是用户的原话',
+      '[m_43 | 17:21 | 用户] 第二句原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    const sourceOnly = [
+      '<task_inject>',
+      '<source_messages>',
+      '[m_42 | 17:20 | 用户] 只有原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    const entries = buildTaskRunTimeline([
+      step(0, 'steer', { text: raw }),
+      step(1, 'steer', { text: sourceOnly }),
+    ]);
+    expect(entries).toEqual([
+      {
+        kind: 'steer',
+        id: 's0',
+        text: '顺便看看这张图',
+        attachments: [{ id: 'att_1', fileName: 'photo.png', mime: 'image/png', size: 1024 }],
+      },
     ]);
   });
 
@@ -528,7 +566,7 @@ describe('steerDisplayText', () => {
     expect(steerDisplayText(text)).toBe('我在操作当前设备，你可以忽略我的操作');
   });
 
-  it('keeps the multi-line inner content (instruction plus source message lines)', () => {
+  it('hides the <source_messages> block (the user’s originals) and the trailing note', () => {
     const text = [
       '<task_inject>',
       '据此调整当前的工作',
@@ -538,11 +576,130 @@ describe('steerDisplayText', () => {
       '</task_inject>',
       '对话中的你追加了新的指令：据此调整当前的工作。',
     ].join('\n');
+    expect(steerDisplayText(text)).toBe('据此调整当前的工作');
+  });
+
+  it('hides a multi-line source_messages block with attachment lines', () => {
+    const text = [
+      '<task_inject>',
+      '基线对齐的修法不能撑高整个药丸容器的高度。',
+      'att_1 Screenshot.png [image/png] 29KB',
+      '<source_messages>',
+      '[17:20 | 用户] 基线对齐的问题，补充一个要求，不能撑高整个药丸容器的高度',
+      '第二行原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
     expect(steerDisplayText(text)).toBe(
-      ['据此调整当前的工作', '<source_messages>', '[12:03] 用户：脚本跑完了吗', '</source_messages>'].join(
+      ['基线对齐的修法不能撑高整个药丸容器的高度。', 'att_1 Screenshot.png [image/png] 29KB'].join(
         '\n',
       ),
     );
+  });
+
+  it('returns empty when the inject only carries the source messages', () => {
+    const text = [
+      '<task_inject>',
+      '<source_messages>',
+      '[17:20 | 用户] 只贴了原话',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令：据此调整当前的工作。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe('');
+  });
+
+  it('drops a half source_messages tag instead of showing raw tags or text', () => {
+    expect(
+      steerDisplayText(
+        [
+          '<task_inject>',
+          '确认一下',
+          '<source_messages>',
+          '[17:20 | 用户] 原话',
+          '</task_inject>',
+        ].join('\n'),
+      ),
+    ).toBe('确认一下');
+    // 只剩闭标签是畸形数据：定位不到原话块起点，只去掉标签行，不误删前面的指令。
+    expect(
+      steerDisplayText(
+        ['<task_inject>', '确认一下', '[17:20 | 用户] 原话', '</source_messages>'].join('\n'),
+      ),
+    ).toBe('确认一下\n[17:20 | 用户] 原话');
+  });
+
+  it('does not end the block at a closing tag quoted inside a source line', () => {
+    const text = [
+      '<task_inject>',
+      '确认一下',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 他说的 </source_messages> 是字面量',
+      '[m_2 | 12:04 | 用户] 第二句',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe('确认一下');
+  });
+
+  it('keeps a tag that is only mentioned in the instruction text', () => {
+    // 没有注入外壳的纯文本（旧数据）原样显示。
+    expect(steerDisplayText('请解释 <source_messages> 标签的作用')).toBe(
+      '请解释 <source_messages> 标签的作用',
+    );
+    expect(steerDisplayText('把 <task_inject> 标签去掉')).toBe('把 <task_inject> 标签去掉');
+    // 外壳内的指令只是提到标签时，也不能据此裁掉后面的正文。
+    const wrapped = [
+      '<task_inject>',
+      '请解释 <source_messages> 标签的作用，别把它当原话块',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(wrapped)).toBe('请解释 <source_messages> 标签的作用，别把它当原话块');
+  });
+
+  it('keeps a quoted source block inside the instruction, removing only its tag lines', () => {
+    const text = [
+      '<task_inject>',
+      '把这段：',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 示例',
+      '</source_messages>',
+      '改成隐藏',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\n');
+    expect(steerDisplayText(text)).toBe(
+      ['把这段：', '[m_1 | 12:03 | 用户] 示例', '改成隐藏'].join('\n'),
+    );
+  });
+
+  it('handles CRLF injections', () => {
+    const text = [
+      '<task_inject>',
+      '换成 pnpm test',
+      '<source_messages>',
+      '[m_1 | 12:03 | 用户] 跑测试',
+      '</source_messages>',
+      '</task_inject>',
+      '对话中的你追加了新的指令。',
+    ].join('\r\n');
+    expect(steerDisplayText(text)).toBe('换成 pnpm test');
+  });
+
+  it('drops a half task_inject tag instead of showing raw tags', () => {
+    expect(steerDisplayText('<task_inject>\n只追加了这一句')).toBe('只追加了这一句');
+    expect(steerDisplayText('只追加了这一句\n</task_inject>\n对话中的你追加了新的指令。')).toBe(
+      '只追加了这一句',
+    );
+    // 带属性的旧外壳也按外壳解包，不把标签露给用户。
+    expect(
+      steerDisplayText(
+        ['<task_inject source="legacy">', '只追加了这一句', '</task_inject>'].join('\n'),
+      ),
+    ).toBe('只追加了这一句');
   });
 
   it('shows plain steer texts as-is', () => {
@@ -966,15 +1123,17 @@ describe('D123 peer messages (task-to-task)', () => {
   });
 
   it('detail page shows write domains and claims only when present', () => {
-    expect(
-      taskMetaChips({ writeDomains: ['apps/**', 'docs/**'], claims: [] }, '、'),
-    ).toEqual({ writeDomains: 'apps/**、docs/**', claims: null });
+    expect(taskMetaChips({ writeDomains: ['apps/**', 'docs/**'], claims: [] }, '、')).toEqual({
+      writeDomains: 'apps/**、docs/**',
+      claims: null,
+    });
     expect(
       taskMetaChips({ writeDomains: null, claims: [{ paths: ['a.ts', 'b.ts'] }] }, ', '),
     ).toEqual({ writeDomains: null, claims: 'a.ts, b.ts' });
-    expect(
-      taskMetaChips({ writeDomains: null, claims: [{ paths: [] }] }, ', '),
-    ).toEqual({ writeDomains: null, claims: null });
+    expect(taskMetaChips({ writeDomains: null, claims: [{ paths: [] }] }, ', ')).toEqual({
+      writeDomains: null,
+      claims: null,
+    });
   });
 
   it('does not turn a quoted peer tag inside an inject into a peer row', () => {

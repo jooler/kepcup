@@ -188,11 +188,14 @@ html.platform-mac main {
   }
   /*
    * 全局滚动条：只保留药丸状滑块，轨道背景/边框全透明（Electron 即
-   * Chromium，webkit 伪元素生效；Firefox 侧用 scrollbar-color 兜底）。
+   * Chromium，webkit 伪元素生效）。标准属性只给不支持 ::-webkit-scrollbar
+   * 的引擎（Firefox）兜底——Chromium 支持 scrollbar-width 后会用它覆盖
+   * ::-webkit-scrollbar 的宽度，实际槽宽就不再等于 --chat-scrollbar-width，
+   * 消息列的右侧内缩补偿会失准。
    */
   ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: var(--chat-scrollbar-width);
+    height: var(--chat-scrollbar-width);
     background: transparent;
   }
   ::-webkit-scrollbar-track,
@@ -208,9 +211,11 @@ html.platform-mac main {
   ::-webkit-scrollbar-thumb:hover {
     background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
   }
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent;
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent) transparent;
+    }
   }
 }
 button {
@@ -296,6 +301,27 @@ html.wco .wco-inset-end {
   height: var(--window-drag-band-height);
   z-index: 60;
   -webkit-app-region: drag;
+}
+
+/*
+ * 对话主区宽度：
+ * 消息列表与底部输入组件的内容列比原 3xl（48rem）宽 200px，多出来的宽度
+ * 只做横向留白——消息、卡片、通知、状态行仍沿用加宽前的最大宽度：旧 3xl
+ * 内容列（48rem）里 Bot 气泡的 78%，即 37.44rem。列内左侧元素（Bot /
+ * 卡片 / 通知）与右侧元素（用户消息及其关联信息）各自贴边，宽度统一走
+ * chat-flow-width。
+ */
+:root {
+  --chat-column-max-width: calc(48rem + 200px);
+  --chat-flow-max-width: min(78%, 37.44rem);
+  /* 滚动条槽宽：::-webkit-scrollbar 与消息列右侧内缩补偿共用，勿分开改。 */
+  --chat-scrollbar-width: 8px;
+}
+.chat-column-width {
+  max-width: var(--chat-column-max-width);
+}
+.chat-flow-width {
+  max-width: var(--chat-flow-max-width);
 }
 
 /*
@@ -714,24 +740,78 @@ html.wco [data-streamdown='table-fullscreen'] {
    （不显示 `@`，见 MentionChip），没有底色和边框；名称取目标 Bot 的强调色
    （MentionChip 经 --mention-accent 下发，可能是随主题翻转的
    var(--avatar-mono)），项目组 / 团队成员 / 本地路径没有强调色，跟随当前文字色。
-   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。 */
+   目标解析不到时走原来的 .composer-mention / 气泡胶囊，这条规则不命中。
+
+   容器必须是 inline 而不是 inline-flex：inline-flex 的基线取第一个 flex item
+   （Bot 头像是 svg，没有文字基线），胶囊会被抬到正文基线之上；而且 flex 盒的
+   高度由内部 line-height 撑开，会把整行撑高、单行药丸气泡顶部多出一截留白。
+   inline 后胶囊天然与正文共享基线，底色高度取字体的 content area（不随
+   line-height 变化），不参与行高计算。头像 / 图标各自行内对齐（见下方规则）。 */
 .mention-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline;
   padding: 0 2px;
   color: var(--mention-accent, inherit);
-  line-height: 1.45;
+  line-height: inherit;
   vertical-align: baseline;
+  /* inline 之后头像与名称是同一行里的两个行内盒，不加 nowrap 会在两者之间断行
+     （头像留在上一行、名称掉到下一行）：胶囊内部永远不换行。 */
+  white-space: nowrap;
 }
+/* 用户气泡里的 @提及胶囊（规则见 mention-chip-pill.ts）：默认保持无底色；只有
+   目标与气泡同色（固定色撞色）时补白底、项目组 primary 气泡上的自动「黑白」
+   胶囊取 primary 反色底。双自动、当前非自动而目标自动这两种走前景覆盖
+   （--mention-accent + 头像填充），不再补底——见 MentionChip。有底色时给
+   「头像 + 名称」整体加 4px 圆角；背景色由组件经 --mention-chip-bg 下发（变量名
+   不要与 tailwind 主题混淆）。左右内边距补到 4px、再以 -2px margin 抵消，净占位
+   不变。输入框胶囊与 Bot 消息气泡里的胶囊仍无底色无边框。
+
+   上下内边距 0.12em：底色只有一行文字高（字体的 content area ≈ 1.21em）时，药丸
+   看着比原来（line-height 1.45 撑起来的 1.45em）矮一截；行内元素的上下的 padding
+   不参与行高计算（只画背景），所以补 0.12em 把底色恢复到 1.45em 的观感，同时不妨
+   碍胶囊跟正文同基线、也不会撑高所在行。 */
+.mention-chip-pill {
+  padding: 0.12em 4px;
+  margin: 0 -2px;
+  border-radius: 4px;
+  background: var(--mention-chip-bg);
+}
+/* 名称：max-width / ellipsis 只对块级盒生效，所以这里是 inline-block。但
+   overflow 非 visible 的 inline-block 的基线是它的下外边距（规范如此），直接
+   vertical-align: baseline 会让名称比正文高出一截、还把整行撑高。两个声明一起
+   把它压回正文基线：line-height: normal 让盒高取字体自身的升部 + 降部（不含
+   额外行距），vertical-align: text-bottom 再把盒底对到正文字体的底部——于是盒内
+   文字基线与正文基线重合，盒高也不会超过行盒。 */
 .mention-chip-label {
+  display: inline-block;
   max-width: 16rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: normal;
+  vertical-align: text-bottom;
+}
+/* 胶囊里的头像 / 图标都是行内盒，视觉位置由 vertical-align + 相对偏移决定。
+   头像是「emoji 位」：正文 emoji（🙂，14px）的墨迹中心在基线上方约 7.3px，
+   而 middle 只把盒中心放在约 3.9px（原来的头像因此低 3.3px，看起来就是
+   「头像偏低、名称偏高」）。再上移 0.24em（14px 字号 3.35px）后，16px / 14px
+   两种头像盒的墨迹中心与同一行 emoji 中心偏差 <0.4px（Chromium 实测）。
+   偏移用 position/top 而不是长度类 vertical-align：首字母占位头像的基线取内部
+   文字基线，长度类 vertical-align 会被它带偏、还撑高行盒 1px；top 只做视觉
+   偏移，不参与行盒计算，行高与原来一致。
+   项目组 / 成员 / 路径图标不是 emoji，保持 x-height 中线（middle）不变。
+   图标与名称的间距用 margin 提供——inline 布局下模板里的换行会渲染成一个空格，
+   所以 MentionChip 模板里 {/if} 后面直接接名称，不留空白。 */
+.mention-chip-avatar {
+  display: inline-flex;
+  vertical-align: middle;
+  position: relative;
+  top: -0.24em;
+  margin-inline-end: 4px;
 }
 .mention-chip-icon {
-  flex: none;
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-end: 4px;
   opacity: 0.85;
 }
 

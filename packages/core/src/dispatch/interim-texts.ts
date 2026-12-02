@@ -44,7 +44,8 @@ function stripMarkdown(text: string): string {
 }
 
 /**
- * 状态行正文：去 Markdown 记号、折叠空白、脱敏、截到 `maxChars`（超出加「…」）。
+ * 状态行正文：先脱敏（保留秘钥原文形态）、再去 Markdown / 折叠空白、再脱敏一次
+ * （归一化后可能露出的变体）、截到 `maxChars`（超出加「…」）。
  * 空结果表示「不要更新」（保留上一条）。
  */
 export function formatNarrationText(
@@ -52,7 +53,10 @@ export function formatNarrationText(
   redact: (text: string) => string,
   maxChars: number,
 ): string {
-  const normalized = stripMarkdown(raw).trim().replace(/\s+/g, ' ');
+  // 先按原文脱敏：含换行 / 连续空白的秘钥（PEM、service-account JSON）在折叠后
+  // 会对不上。归一化后再脱敏一次，覆盖被 Markdown 记号包住的变体。
+  const preRedacted = redact(raw);
+  const normalized = stripMarkdown(preRedacted).trim().replace(/\s+/g, ' ');
   if (normalized.length === 0) return '';
   const redacted = redact(normalized);
   if (redacted.length === 0) return '';

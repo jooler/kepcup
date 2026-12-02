@@ -4,6 +4,7 @@ import nodePath from 'node:path';
 import {
   AppError,
   BOT_SETUP_PATH_QUESTION_EVENT,
+  CONVERSATION_QUESTION_EVENT,
   NARRATION_MAX_CHARS,
   MCP_APP_CARD_TYPE,
   BOT_WIDGET_CARD_TYPE,
@@ -44,6 +45,10 @@ import {
   type AgentPermissionTier,
   type AgentView,
   type HostCapabilityId,
+  checkAskUserAnswer,
+  type AskUserField,
+  type AskUserMode,
+  type AskUserValues,
   type Attachment,
   type Bot,
   type CollabClientRef,
@@ -167,6 +172,7 @@ import type { UsageService } from '../domain/usage.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
+import { approvalAudienceOf } from '../permissions/approval-audience.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { TaintService } from '../apps/taint.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
@@ -1172,6 +1178,22 @@ export class Orchestrator {
       },
       deliverEvent: (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
+      // D149：代发走用户消息同一条直聊投递门（reason 'relay'，触发段带 from_bot）。
+      deliverRelay: (input) => {
+        // home 是刚 openDirect 出来的可写直聊；只可能是 setup 访谈闸门扣下
+        // （消息已在库，作答后连同缓冲批补投），不是永久拒绝。
+        const conversation = this.#deps.conversations.get(input.conversationId);
+        if (conversation === null) return 'blocked';
+        const relay = (input.message.content as { relay?: { fromBotName?: string } }).relay;
+        const held = this.#deliverDirectThroughGate(
+          conversation,
+          input.botId,
+          [input.message],
+          'relay',
+          { from_bot: relay?.fromBotName ?? '' },
+        );
+        return held ? 'blocked' : 'accepted';
+      },
     });
     // v2.3 §3.7 执行归属映射：委派执行的**用户可见产物**（审批卡 / 中途权限
     // 弹窗 / ask_user 提问卡）落在发起方 A 与用户的私聊——谁发出委派，用户
@@ -1186,6 +1208,12 @@ export class Orchestrator {
       return delegation?.fromConversationId ?? identity.conversationId;
     };
     deps.approvals.setUserConversationResolver(executionUserHomeOf);
+    // 同一张审批在哪些界面可见（v2.3 §3.7）：发起方 A 的私聊、执行方 B 的
+    // 私聊、A↔B 交换会话（嵌套委派沿发起方向上一路带出）。审批行不复制，
+    // 三个界面共用同一条记录 / 同一个 decide 入口。
+    deps.approvals.setConversationAudienceResolver((input) =>
+      approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
+    );
     this.#episodes = new EpisodesService({
       db: deps.db,
       clock: deps.clock,
@@ -1445,6 +1473,19 @@ export class Orchestrator {
         ? undefined
         : { ...input.client, name: sanitizeClientName(input.client.name) };
     const attributedPrincipal = this.#cleanPrincipal(input.principal);
+    // 普通对话的自由文本回答：同一条消息在落库时关联到唯一未答的提问卡，和
+    // 卡片点击走同一份 `answer` 状态（不靠 UI 猜「下一条用户文本」）。多于
+    // 一张未答卡时不自动关联——项目组里让用户点卡片明确回答哪一张。
+    const openQuestions =
+      input.replyTo == null &&
+      (input.mentions?.length ?? 0) === 0 &&
+      input.text.trim().length > 0 &&
+      input.origin === undefined &&
+      input.widgetOrigin === undefined
+        ? this.#deps.messages.unansweredConversationQuestions(conversationId, 2)
+        : [];
+    const openQuestion = openQuestions.length === 1 ? openQuestions[0]! : null;
+    const replyTo = input.replyTo ?? openQuestion?.id ?? null;
     let message: Message;
     const tx = this.#deps.db.transaction(() => {
       message = this.#deps.messages.append({
@@ -1453,7 +1494,7 @@ export class Orchestrator {
         kind: 'text',
         text: input.text,
         mentions: input.mentions ?? [],
-        replyTo: input.replyTo ?? null,
+        replyTo,
         batchId,
         ...(input.widgetOrigin !== undefined ? { widgetOrigin: input.widgetOrigin } : {}),
         ...(input.shareIntakeId !== undefined ? { shareIntakeId: input.shareIntakeId } : {}),
@@ -1468,10 +1509,22 @@ export class Orchestrator {
       if ((input.attachmentIds?.length ?? 0) > 0) {
         this.#deps.attachments.claimForMessage(input.attachmentIds!, conversationId, message.id);
       }
+      if (openQuestion !== null) {
+        this.#deps.messages.setSystemEventAnswer(openQuestion.id, input.text.trim());
+      }
       // 草稿清理与消息落库同一事务：要么都成功，要么都回滚。
       input.onPersisted?.();
     });
     tx.immediate();
+    if (openQuestion !== null) {
+      const updatedQuestion = this.#deps.messages.getById(openQuestion.id);
+      if (updatedQuestion !== null) {
+        this.#deps.publish('message.updated', {
+          conversationId,
+          message: updatedQuestion,
+        });
+      }
+    }
     const full: Message = {
       ...message!,
       attachments: this.#deps.messages.attachmentsFor(message!.id),
@@ -1648,6 +1701,142 @@ export class Orchestrator {
   }
 
   /**
+   * `ask_user` 的对话轮形态（与任务的阻塞式提问区分）：发一张共享时间线上的
+   * 提问卡并立即返回，本轮随即结束；用户作答后由 {@link answerUserQuestion}
+   * 落一条 `questionAnswer` 用户消息并唤醒发问的 Bot。卡片绑定发问 Bot（
+   * `questionBotId` + senderBotId），项目组里其他成员按不可信内容渲染。
+   */
+  #askConversationQuestion(
+    identity: RunIdentity,
+    input: {
+      question: string;
+      options: string[];
+      mode: AskUserMode;
+      fields?: AskUserField[] | undefined;
+    },
+  ): { messageId: string } {
+    if (identity.loopType !== 'turn') {
+      throw new AppError('NOT_SUPPORTED', '对话轮提问只用于对话轮');
+    }
+    if (identity.conversationId === null || identity.botId === null) {
+      throw new AppError('NOT_SUPPORTED', '当前执行没有对话或 Bot 上下文');
+    }
+    const conv = this.#deps.conversations.getOrThrow(identity.conversationId);
+    if (conv.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
+    if (conv.type === 'bot_direct') {
+      // 交换会话里用户不能发言；执行中的提问必须走任务的归属映射。
+      throw new AppError('NOT_SUPPORTED', 'Bot 之间的交换会话不能向用户提问');
+    }
+    const question = input.question.trim();
+    if (question.length === 0) throw new AppError('INVALID_INPUT', 'question 不能为空');
+    const message = this.#deps.messages.append({
+      conversationId: conv.id,
+      senderType: 'system',
+      senderBotId: identity.botId,
+      kind: 'system_event',
+      event: CONVERSATION_QUESTION_EVENT,
+      text: question,
+      options: input.options,
+      ...(input.mode !== 'single' ? { questionMode: input.mode } : {}),
+      ...(input.mode === 'form' && input.fields !== undefined
+        ? { questionFields: input.fields }
+        : {}),
+      questionBotId: identity.botId,
+      runId: identity.runId,
+    });
+    this.#publishMessageCreated(message);
+    // 项目组回合：提问卡是这一轮的可见产出；在 run 结算前记成「已回应」，
+    // 避免负责人兜底再答一遍（结算处还有一次按 run_id 的兜底判定）。
+    this.#projectTurns.noteVisibleOutput(
+      conv.id,
+      identity.runId,
+      this.#deps.bots.get(identity.botId)?.name ?? identity.botId,
+    );
+    return { messageId: message.id };
+  }
+
+  /**
+   * 用户回答对话提问卡（`ask_user` 的对话轮形态）：卡片写回 `answer`，落一条
+   * 带 `questionAnswer` 标记的用户消息（UI 隐藏气泡，由卡片展示已答行），并按
+   * 会话类型唤醒发问的 Bot——项目组点名发问者，直聊 / 看板卡片对话投递到该
+   * Bot 的 mailbox。多选 / 表单与任务卡共用 `checkAskUserAnswer`。
+   */
+  answerUserQuestion(
+    messageId: string,
+    answer: string,
+    values?: AskUserValues,
+    principal?: MessagePrincipal,
+  ): Message {
+    const card = this.#deps.messages.getById(messageId);
+    const content = card?.content as
+      | {
+          event?: unknown;
+          answer?: unknown;
+          options?: string[];
+          questionMode?: AskUserMode;
+          questionFields?: AskUserField[];
+          questionBotId?: unknown;
+        }
+      | undefined;
+    if (
+      card === null ||
+      card.kind !== 'system_event' ||
+      content?.event !== CONVERSATION_QUESTION_EVENT
+    ) {
+      throw new AppError('NOT_FOUND', '提问卡不存在');
+    }
+    if (typeof content.answer === 'string') {
+      throw new AppError('INVALID_INPUT', '这个问题已经回答过了');
+    }
+    const conv = this.#deps.conversations.getOrThrow(card.conversationId);
+    if (conv.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
+    const botId =
+      typeof content.questionBotId === 'string' ? content.questionBotId : (card.senderBotId ?? '');
+    if (botId.length === 0 || this.#deps.bots.get(botId) === null) {
+      throw new AppError('NOT_FOUND', '提问的 Bot 不存在');
+    }
+    const mode = content.questionMode ?? 'single';
+    let text = answer.trim();
+    if (mode !== 'single') {
+      const checked = checkAskUserAnswer(
+        { mode, options: content.options ?? [], fields: content.questionFields ?? [] },
+        values,
+      );
+      if (!checked.ok) throw new AppError('INVALID_INPUT', checked.message);
+      text = checked.display;
+    }
+    if (text.length === 0) throw new AppError('INVALID_INPUT', '回答不能为空');
+    const batchId = `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const attributedPrincipal = this.#cleanPrincipal(principal);
+    // 先落回答消息：即使后续卡片写回失败，回答仍会唤醒任务 / Bot，不会出现
+    // 「卡片已答但没人收到答案」的悬空状态。
+    const message = this.#deps.messages.append({
+      conversationId: conv.id,
+      senderType: 'user',
+      kind: 'text',
+      text,
+      questionAnswer: true,
+      replyTo: card.id,
+      mentions: conv.type === 'project' ? [botId] : [],
+      batchId,
+      ...(attributedPrincipal !== undefined
+        ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
+        : {}),
+    });
+    const updated = this.#deps.messages.setSystemEventAnswer(card.id, text);
+    if (updated !== null) {
+      this.#deps.publish('message.updated', { conversationId: conv.id, message: updated });
+    }
+    this.#publishMessageCreated(message);
+    if (conv.type === 'project') {
+      this.#projectTurns.onUserBatch(conv.id, batchId, [message]);
+    } else if (conv.directBotId !== null) {
+      this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
+    }
+    return message;
+  }
+
+  /**
    * 初始化问询的用户回答（UI 改版）：不走草稿/普通气泡——落一条带
    * setupAnswer 标记的用户消息（照常进上下文并触发响应 run），渲染层隐藏
    * 它的气泡、由问题卡片自身展示已答内容（参考 Grok）。
@@ -1702,7 +1891,7 @@ export class Orchestrator {
     conv: Conversation,
     botId: string,
     messages: Message[],
-    reason: 'direct' | 'event',
+    reason: 'direct' | 'event' | 'relay',
     extraAttributes?: Record<string, string | number>,
   ): boolean {
     if (this.#setupPathGateClosed(conv.id, botId)) return true;
@@ -5340,6 +5529,16 @@ export class Orchestrator {
         // P2 注入模型：本次 run 的有效启用集，邮件工具内清单与注册门控同源。
         extraPluginIds,
         ...(settingsFacade !== undefined ? { settings: settingsFacade } : {}),
+        // 对话轮提问卡：普通对话 / 项目组 / 看板卡片对话都能发；bot_direct 交换
+        // 会话里用户不能发言，不提供（执行中的提问走任务，按归属映射落用户对话）。
+        ...(isTask || conv.type === 'bot_direct' || conv.readOnly
+          ? {}
+          : {
+              questions: {
+                ask: (questionIdentity, input) =>
+                  this.#askConversationQuestion(questionIdentity, input),
+              },
+            }),
         // D81：组件工具只在任务分支注册（tools/index.ts），门面这里无条件给。
         ...(this.#deps.widgets != null ? { widgets: this.#deps.widgets } : {}),
         // D87 P4 L1：展示卡对话轮与任务都有（只发一条卡片消息）。
@@ -5408,9 +5607,7 @@ export class Orchestrator {
           ? {
               beforeSendMessage: () => runPreSendCheck('send_message'),
               maxTurnSendMessages:
-                conv.type === 'project'
-                  ? SEND_MESSAGE_MAX_PER_RUN_GROUP
-                  : SEND_MESSAGE_MAX_PER_RUN,
+                conv.type === 'project' ? SEND_MESSAGE_MAX_PER_RUN_GROUP : SEND_MESSAGE_MAX_PER_RUN,
             }
           : {}),
         // D75 §4.1: the turn's task management (buildResponseTools registers
@@ -5717,9 +5914,15 @@ export class Orchestrator {
             : {}),
           // D88 资产移交：注册与否随 butler.isButler（tools/index.ts）。
           ...(this.#deps.handover !== undefined ? { handover: this.#deps.handover } : {}),
-          // 跨 Bot 委派（D71）：被委派 run 不注册（单跳的真正保障在宿主
-          // 执行时按 run_id 反查，这里只是少给模型一个无用工具）。
-          ...(batch.reason === 'delegation' ? {} : { delegation: this.#delegationHost }),
+          // 跨 Bot 委派（D71）：被委派 / 被代发的 run 不注册（单跳的真正保障
+          // 在宿主执行时按 run_id + 触发消息 origin 反查，这里只是少给模型一个
+          // 无用工具）。看每个触发部分而不是主原因：合并批的主原因可能是
+          // direct，把 relay / delegation 夹在 parts 里。
+          ...(triggerParts(batch).some(
+            (part) => part.reason === 'delegation' || part.reason === 'relay',
+          )
+            ? {}
+            : { delegation: this.#delegationHost }),
           // 对话式新建（UI 改版）：访谈中的 Bot 额外拿到 save_profile /
           // finish_setup；写入直接生效（本次创建流程的明确目的）并广播
           // bot.updated 让 UI 实时反映新名字与 profile。
@@ -6141,6 +6344,8 @@ export class Orchestrator {
               ? { hasPluginTools: true }
               : {}),
             ...(finalToolNames.has('call_inkcop_agent') ? { hasInkcopAgentTool: true } : {}),
+            // 对话轮提问卡规则只随工具出现（任务面由任务平台规则覆盖）。
+            ...(!isTask && finalToolNames.has('ask_user') ? { hasAskUserTool: true } : {}),
             // C8：get_user_profile 被拒时静态规则不再点名它（system-prompt 侧
             // 省略整句 + <user_profile> 引导退无工具名版本）；缺省 = 不传（现状）。
             ...(finalToolNames.has('get_user_profile') ? {} : { hasProfileLookupTool: false }),
@@ -6638,7 +6843,9 @@ export class Orchestrator {
       return this.#consumedTaskEntry(message) ? null : message;
     };
     const absorbed =
-      match !== undefined ? refreshTriggerBatch(mergeTriggerBatches(buffered), refreshMessage) : null;
+      match !== undefined
+        ? refreshTriggerBatch(mergeTriggerBatches(buffered), refreshMessage)
+        : null;
     if (match !== undefined && absorbed === null) {
       return { batch, absorbed: null };
     }
@@ -7333,12 +7540,18 @@ export class Orchestrator {
   }
 
   /**
-   * 这个对话轮是否派出了后台任务 / 委派（D148）。状态句不落库，这类轮的最终回复常为
-   * 空，对话里可见的只有任务卡 / 委托药丸——「有没有回应」要把它算上。
+   * 这个对话轮是否已经接过话（D148）。状态句不落库，派出 / 转交 / 转入成功的轮最终回复常为
+   * 空，对话里可见的是任务卡、委托药丸或任务卡上的注入行——「有没有回应」要把它算上，
+   * 否则项目组会把这一轮当成沉默，让负责人再答一遍。
    */
   #startedAsyncWork(runId: string): boolean {
     return (
-      this.#deps.runs.hasTasksOriginatingFrom([runId]) || this.#deps.delegations.hasFromRun(runId)
+      this.#deps.runs.hasTasksOriginatingFrom([runId]) ||
+      this.#deps.delegations.hasFromRun(runId) ||
+      this.#taskHost.deliveredInjectFrom(runId) ||
+      // 对话轮只发了一张提问卡就结束：卡片是可见产出，项目组不能当成沉默
+      // 让负责人再答一遍。
+      this.#deps.messages.hasSystemEventFromRun(runId, CONVERSATION_QUESTION_EVENT)
     );
   }
 

@@ -294,10 +294,21 @@ describe('system prompt assembly', () => {
     // 插入并行任务 / 写域 / 认领三条，后续编号再后移三位。拟人交流条（意图
     // 不明确时先问清楚）插在 sync 进展之后；简洁表达条紧随人设规则，后续编号
     // 再各后移一位。
-    expect(prompt).toContain('13. 记忆：用户明确要求记住时调用 remember');
-    expect(prompt).toContain('14. 用户可以要求你更新你自己的 Profile');
+    // 编号会随平台规则增减漂移（本批插入结论默认一句 / 对外动作等条后记忆段
+    // 已从 13~15 挪到 15~17），测试以文案锚点断言规则存在与先后，不钉死编号：
+    // 每加一条平台规则都要改编号的测试只会制造无意义的红。
+    const ruleLine = (text: string): RegExp =>
+      new RegExp(`\\n\\d+\\. ${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+    expect(prompt).toMatch(ruleLine('记忆：用户明确要求记住时调用 remember'));
+    expect(prompt).toMatch(ruleLine('用户可以要求你更新你自己的 Profile'));
     expect(prompt).toContain('propose_profile_change');
-    expect(prompt).toContain('15. 注入的记忆可能已过时');
+    expect(prompt).toMatch(ruleLine('注入的记忆可能已过时'));
+    expect(prompt.indexOf('记忆：用户明确要求记住时调用 remember')).toBeLessThan(
+      prompt.indexOf('用户可以要求你更新你自己的 Profile'),
+    );
+    expect(prompt.indexOf('用户可以要求你更新你自己的 Profile')).toBeLessThan(
+      prompt.indexOf('注入的记忆可能已过时'),
+    );
     expect(prompt).not.toContain('mention_bot_ids');
     expect(prompt).toContain('memory_feedback');
     expect(prompt).toContain('注入的 <hard_constraints> 是用户明确要求必须遵守的硬性约束');

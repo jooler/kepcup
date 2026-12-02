@@ -50,7 +50,9 @@ describe('routing tool copy (D148 status line)', () => {
     for (const name of ['start_task', 'delegate_to_bot', 'inject_task', 'cancel_task']) {
       expect(copy[name]).not.toContain('第一个参数 ack');
     }
-    for (const name of ['inject_task', 'cancel_task', 'update_delegation']) {
+    expect(copy.inject_task).toContain('转入成功（delivered）后本轮自动结束');
+    expect(copy.inject_task).toContain('continue_turn');
+    for (const name of ['cancel_task', 'update_delegation']) {
       expect(copy[name]).toContain('最终回复');
     }
   });

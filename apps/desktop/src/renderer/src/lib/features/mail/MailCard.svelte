@@ -24,7 +24,7 @@
 </script>
 
 <div
-  class="w-full max-w-[85%] rounded-lg border p-3 text-sm"
+  class="w-full chat-flow-width rounded-lg border p-3 text-sm"
   data-testid={`mail-card-arrived-${accountId}`}
 >
   <div class="flex items-start gap-2">

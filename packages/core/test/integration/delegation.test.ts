@@ -665,16 +665,26 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     );
     expect(approval.conversationId).toBe(aConv);
     expect(approval.conversationId).not.toBe(exchange);
-    // approvals.list（界面同一条 RPC）按会话取卡：A 私聊有、交换会话没有。
+    // approvals.list（界面同一条 RPC）把同一条行带到三个界面：发起方 A、执行方
+    // B、交换会话——用户在其中任一界面都能看到并处理同一张卡（§3.7 展示侧）。
     // （测试环境 unattended 自动裁决时卡是 ephemeral 不落消息表，行归属是判别点。）
     const inA = (await core.rpc.call('approvals.list', { conversationId: aConv })) as {
-      approvals: Array<{ id: string }>;
+      approvals: Array<{ id: string; visibleConversationIds?: string[] }>;
     };
     expect(inA.approvals.some((a) => a.id === approval.id)).toBe(true);
     const inExchange = (await core.rpc.call('approvals.list', { conversationId: exchange })) as {
-      approvals: Array<{ id: string }>;
+      approvals: Array<{ id: string; visibleConversationIds?: string[] }>;
     };
-    expect(inExchange.approvals.some((a) => a.id === approval.id)).toBe(false);
+    expect(inExchange.approvals.some((a) => a.id === approval.id)).toBe(true);
+    const bConv = row.toConversationId;
+    expect(bConv).not.toBeNull();
+    const inB = (await core.rpc.call('approvals.list', { conversationId: bConv! })) as {
+      approvals: Array<{ id: string; visibleConversationIds?: string[] }>;
+    };
+    expect(inB.approvals.some((a) => a.id === approval.id)).toBe(true);
+    expect(inB.approvals.find((a) => a.id === approval.id)?.visibleConversationIds).toEqual(
+      expect.arrayContaining([bConv!, exchange]),
+    );
     // 任务详情页同源：TaskView.userConversationId 与卡片落点同一 resolver——
     // 委派任务给出发起方 A 的私聊（详情页审批条 / 提问条据它取数），任务行
     // 仍住交换会话。

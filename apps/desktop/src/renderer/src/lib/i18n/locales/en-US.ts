@@ -7,8 +7,7 @@ export const enUS = {
   'shell.coreFailedHint':
     'Multiple consecutive start attempts failed, so retries have stopped. Check the logs directory for details.',
   'shell.coreErrorHint': 'Fix the issue below, then restart the app.',
-  'shell.versionTooLowTitle':
-    'The app is too old to open the local data. Please update the app!',
+  'shell.versionTooLowTitle': 'The app is too old to open the local data. Please update the app!',
   'shell.versionTooLowHint':
     'The data may have been opened by a newer version of the app on this machine, or copied from another device running a newer version.',
   'shell.versionTooLowStoreHint':
@@ -55,6 +54,10 @@ export const enUS = {
   'chats.setupCustomAdd': 'Add',
   'chats.setupMultiSubmit': 'Submit selected',
   'chats.setupAnswerFailed': 'Failed to submit answer. Try again.',
+  'chats.questionFromBot': 'Question from {name}',
+  'chats.questionFromUnknown': 'A bot has a question',
+  'chats.questionAnswerFailed': 'Failed to submit answer. Try again.',
+  'chats.questionExpired': 'This conversation has ended; the question no longer needs an answer.',
   'chats.pinToConversation': 'Pin to this conversation',
   'chats.pinToAllConversations': 'Pin to all conversations',
   'chats.stickieHandle': 'Drag to move note',
@@ -325,7 +328,7 @@ export const enUS = {
   'settings.defaultMainModel': 'Default main model',
   'settings.defaultLightModel': 'Default light model',
   'settings.defaultLightModelHint':
-    "Fallback of the main model: triage (routing), context compaction, micro-app ai.chat and other lightweight jobs prefer it; empty follows the main model.",
+    'Fallback of the main model: triage (routing), context compaction, micro-app ai.chat and other lightweight jobs prefer it; empty follows the main model.',
   'settings.taskEngine': 'Default task engine',
   'settings.taskEngineHint':
     "What runs a Bot's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected.",
@@ -665,7 +668,7 @@ export const enUS = {
   'friends.remove': 'Remove friend',
   'friends.removeTitle': 'Remove {name} as a friend?',
   'friends.removeBody':
-    'Both of you leave each other\'s friend lists and can no longer message each other; existing conversations stay in the chat list.',
+    "Both of you leave each other's friend lists and can no longer message each other; existing conversations stay in the chat list.",
   'friends.removeConfirm': 'Remove',
   'friends.removed': 'Removed {name} as a friend',
   'contacts.selfEntry': 'Me (self conversation)',
@@ -834,7 +837,8 @@ export const enUS = {
   'botPanel.plugins.noneAdded': 'No plugins added to this bot yet.',
   'botPanel.plugins.teamManagedHint':
     'On a team server, plugins, skills, tools and mailbox accounts are bound by an administrator in the console; this view is read-only for members.',
-  'botPanel.plugins.teamManagedEmpty': 'An administrator has not bound any plugins to this bot yet.',
+  'botPanel.plugins.teamManagedEmpty':
+    'An administrator has not bound any plugins to this bot yet.',
   'botPanel.plugins.openStore': 'Plugin store',
   'botPanel.plugins.add': 'Add plugin',
   'botPanel.plugins.addTitle': 'Add plugins',
@@ -1155,7 +1159,8 @@ export const enUS = {
   'project.tasks.hint':
     'Tasks started in this project group, newest first by member. Click one to open its run.',
   'project.tasks.loading': 'Loading…',
-  'project.tasks.empty': 'No tasks yet. Tasks a member starts in the chat or on a board card show up here.',
+  'project.tasks.empty':
+    'No tasks yet. Tasks a member starts in the chat or on a board card show up here.',
   'project.tasks.count': '{count}',
   'project.tasks.activeCount': '{count} active',
   'project.tasks.justNow': 'just now',
@@ -1280,12 +1285,14 @@ export const enUS = {
     "Available to every member bot in this project's conversations and tasks; member bots' own settings stay unchanged.",
   'projectSettings.plugins.empty': 'No plugins installed yet — take a look at the plugin store.',
   'projectSettings.plugins.detail': 'Connections & config',
-  'projectSettings.plugins.enableFirst': 'Enable the plugin first, then pick the connections to authorize for this project.',
+  'projectSettings.plugins.enableFirst':
+    'Enable the plugin first, then pick the connections to authorize for this project.',
   'projectSettings.plugins.configHeading': 'Plugin config',
-  'projectSettings.plugins.configGlobalHint': 'Plugin config is global and applies to every conversation.',
+  'projectSettings.plugins.configGlobalHint':
+    'Plugin config is global and applies to every conversation.',
   'projectSettings.plugins.connections': 'Connections authorized for this project',
   'projectSettings.plugins.connectionsHint':
-    'Selected connections are available to every member bot in this project\'s conversations and tasks without changing their own bindings; none selected = only the member bots\' own bindings.',
+    "Selected connections are available to every member bot in this project's conversations and tasks without changing their own bindings; none selected = only the member bots' own bindings.",
   'projectSettings.plugins.kindMail': 'Mailboxes',
   'projectSettings.plugins.kindConnector': 'Connected apps',
   'projectSettings.plugins.kindIm': 'IM accounts',
@@ -1333,7 +1340,8 @@ export const enUS = {
   'projectCompose.membersPlaceholder': 'Add project members',
   'projectCompose.emptyList': 'No Bots available. Type a name and press Enter to create one.',
   'projectCompose.emptyListNoCreate': 'No Bots available.',
-  'projectCompose.createUnavailable': 'On a team server you cannot quick-create “{name}” here — create the Bot from the “+” menu team group first, then pick it.',
+  'projectCompose.createUnavailable':
+    'On a team server you cannot quick-create “{name}” here — create the Bot from the “+” menu team group first, then pick it.',
   'projectCompose.needLead': 'Select a project lead first',
   'projectCompose.needMembers': 'Add at least 1 more member',
   'projectCompose.alreadyAdded': '{name} is already selected',
@@ -1827,6 +1835,7 @@ export const enUS = {
   'delegation.openOriginal': 'View in chat with {name}',
   'delegation.conversationGone': "The other party's conversation has been deleted",
   'delegation.proxiedBy': 'Sent by {name} on your behalf',
+  'relay.sentBy': 'Relayed by {name}',
   'delegation.openBotChat': 'Open chat with {name}',
   'delegation.closeExchange': 'Close chat',
   'task.loading': 'Loading task history…',
@@ -1934,7 +1943,8 @@ export const enUS = {
   'task.run.writeDomains': 'Write domain {list}',
   'task.run.claims': 'Claimed {list}',
   // D140-1: settled write task's changed files (shadow snapshots restored; interleaved = a parallel task changed it too)
-  'task.run.changesTitle': 'Changed files ({added} added · {modified} modified · {deleted} deleted)',
+  'task.run.changesTitle':
+    'Changed files ({added} added · {modified} modified · {deleted} deleted)',
   'task.run.changesReverted': 'Run reverted',
   'task.run.changesInterleaved': 'A parallel task changed this file too',
   'task.run.changesMore': '{count} more files not listed',
@@ -1974,6 +1984,7 @@ export const enUS = {
   'task.run.plan.count': '{done}/{total} done',
   'task.questionFrom': 'Task “{title}” needs your decision',
   'task.questionFromBot': "{name}'s task needs your decision",
+  'task.questionFromUnknown': 'A task needs your decision',
   'task.questionExpired': 'The task has ended, so this question no longer needs an answer.',
   'task.questionFreeText':
     'You can also answer in the input box and the Bot will pass it to this task.',
@@ -2477,11 +2488,13 @@ export const enUS = {
   'settingCard.botConfig.noMcp':
     'No MCP services enabled yet. You can install them in the Extension Center.',
   'settingCard.botConfig.noApps': 'No connected apps yet.',
-  'settingCard.botConfig.noAgents': 'No external agent is enabled yet; enable one in Settings - Agents first.',
+  'settingCard.botConfig.noAgents':
+    'No external agent is enabled yet; enable one in Settings - Agents first.',
   'settingCard.botConfig.codemodeLabel': 'Allow scripted tool calls in tasks (codemode)',
   'settingCard.botConfig.codemodeHint':
     "When on, tasks can batch and chain this task's tools (file reads, grep, MCP calls) in one JavaScript script; approvals and permission gates are unchanged. Conversation turns are unaffected.",
-  'settingCard.botConfig.codemodeEngineNote': "The current task engine is not the built-in agent: codemode only applies to built-in-engine tasks; external-agent tasks are unaffected by this switch.",
+  'settingCard.botConfig.codemodeEngineNote':
+    'The current task engine is not the built-in agent: codemode only applies to built-in-engine tasks; external-agent tasks are unaffected by this switch.',
   'settingCard.skills.empty': 'This Bot has no skills that can be toggled.',
   'settingCard.skills.pick': 'Skills',
   'settingCard.project.noBots': 'No Bots available',
@@ -2676,7 +2689,7 @@ export const enUS = {
   'settings.chatDisplay.userMessagesHint':
     'Text, attachments, quotes you send, and items dispatched from the workbench',
   'settings.chatDisplay.botMessages': 'Bot messages',
-  'settings.chatDisplay.botMessagesHint': "Bot replies, voice, attachments and file artifacts",
+  'settings.chatDisplay.botMessagesHint': 'Bot replies, voice, attachments and file artifacts',
   'settings.chatDisplay.delegation': 'Delegation & routing prompts',
   'settings.chatDisplay.delegationHint':
     "Cross-Bot delegation sent / received / results, and the butler's routing suggestions",
@@ -2755,7 +2768,7 @@ export const enUS = {
   'update.cardWaiting': 'v{version} downloaded; it applies automatically once {count} runs finish.',
   'update.cancelDownload': 'Cancel update',
   'update.cardCancelHint':
-    "Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → General",
+    'Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → General',
   'update.downloadingLabel': 'Downloading update ({percent}%)',
   'update.availableSkipped': 'New version v{version} found (auto-update was skipped earlier)',
   'update.downloadSkipped': 'Download this version',
@@ -2956,7 +2969,8 @@ export const enUS = {
   // only after the service is confirmed reachable.
   'settings.teamServerProbing': 'Checking…',
   'settings.teamServerProbeChecking': 'Checking service availability…',
-  'settings.teamServerProbeUnreachable': 'Cannot reach this address: check that the server is running and the address/port are correct',
+  'settings.teamServerProbeUnreachable':
+    'Cannot reach this address: check that the server is running and the address/port are correct',
   'settings.teamServerProbePersonal':
     'The address is reachable, but it is a personal server (pairing mode), not a KepCup team server.',
   'settings.teamServerProbeUnknown':
@@ -3418,7 +3432,7 @@ export const enUS = {
   'agents.terms.copilot':
     'GitHub Copilot uses your Copilot subscription and signs in through the official GitHub program; usage counts against your Copilot plan quota.',
   'agents.terms.goose':
-    "goose is AAIF's open-source agent; keys and providers are managed in goose's own config, which uses an empty private root unless \"Load my personal config\" is on.",
+    'goose is AAIF\'s open-source agent; keys and providers are managed in goose\'s own config, which uses an empty private root unless "Load my personal config" is on.',
   'agents.terms.qwen-code':
     'Qwen Code authenticates with OPENAI_API_KEY through the official Qwen program; KepCup rejects personal skills that could bypass confirmation by default.',
   'agents.terms.kimi':
@@ -3477,7 +3491,7 @@ export const enUS = {
   'agents.loginHintApiKey':
     'This agent signs in with an API key: paste a key issued by the vendor console (e.g. Google AI Studio) and save it. KepCup passes it to the agent as an environment variable and completes the official registration automatically; it never reads or stores other credentials.',
   'agents.localAuthPreferred':
-    "If this agent is already signed in on this machine, that sign-in is used automatically — no need to sign in again inside KepCup.",
+    'If this agent is already signed in on this machine, that sign-in is used automatically — no need to sign in again inside KepCup.',
   'agents.reuseLocalAuth': 'Reuse local sign-in',
   'agents.reuseLocalAuthHint':
     "When enabled, KepCup no longer uses its private isolated directory: the agent directly reuses this machine's official sign-in and personal config (e.g. ~/.gemini), with no need to sign in again.",
@@ -4339,10 +4353,10 @@ export const enUS = {
   'settingsItem.bot.agent.option.permission.workspace': 'Automatic within workspace',
   'settingsItem.bot.background-model.title': 'Background task model for this Bot',
   'settingsItem.bot.background-model.summary':
-    'Built-in model for this Bot\'s background upkeep (summary, reflection, memory); empty follows the default',
+    "Built-in model for this Bot's background upkeep (summary, reflection, memory); empty follows the default",
   'settingsItem.models.task-engine.title': 'Default task engine',
   'settingsItem.models.task-engine.summary':
-    'What runs a Bot\'s tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected',
+    "What runs a Bot's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected",
   'settingsItem.models.task-engine.field.agent': 'Agent',
   'settingsItem.models.background-model.title': 'Background task model',
   'settingsItem.models.background-model.summary':
@@ -4823,9 +4837,12 @@ export const enUS = {
   'team.removeServer': 'Remove server',
   'team.renameServer': 'Rename',
   'team.serverNamePlaceholder': 'Server name (blank shows address)',
-  'team.removeServerConfirm': 'Remove {url}? Accounts saved for this server and its enabled state will be deleted, and the local cache of this server (every member partition) will be cleared.',
-  'team.offlineReadOnly': 'Offline read-only — content comes from the local cache and syncs once reconnected',
-  'team.offlineReadOnlyHint': 'You are offline: sending and write actions are unavailable; content comes from the local cache.',
+  'team.removeServerConfirm':
+    'Remove {url}? Accounts saved for this server and its enabled state will be deleted, and the local cache of this server (every member partition) will be cleared.',
+  'team.offlineReadOnly':
+    'Offline read-only — content comes from the local cache and syncs once reconnected',
+  'team.offlineReadOnlyHint':
+    'You are offline: sending and write actions are unavailable; content comes from the local cache.',
   'team.cacheTitle': 'Local cache',
   'team.cacheUsage': 'Using {size} (conversation & message mirror + attachment cache)',
   'team.cacheEmpty': 'No local cache yet',
@@ -4864,9 +4881,11 @@ export const enUS = {
   'team.avatarDefaultButler': 'Butler (default)',
   'team.awaySetAvatarToast': 'You are now away — {bot} replies for you',
   'team.avatarSummaryToast': 'Your avatar handled {count} replies while you were away',
-  'team.avatarComposeInstructions': 'You are replying on behalf of {self} to a colleague, {peer}; mention that {self} is away for now and will follow up in person; keep it brief and natural; do not promise specific deliverables, do not create new tasks, and never reveal {self}’s private information.',
+  'team.avatarComposeInstructions':
+    'You are replying on behalf of {self} to a colleague, {peer}; mention that {self} is away for now and will follow up in person; keep it brief and natural; do not promise specific deliverables, do not create new tasks, and never reveal {self}’s private information.',
   'team.quietHoursTitle': 'Quiet hours (team notifications)',
-  'team.quietHoursEnabled': 'Mute team-source mention alerts during the window (messages still arrive)',
+  'team.quietHoursEnabled':
+    'Mute team-source mention alerts during the window (messages still arrive)',
   'team.quietHoursLocal': 'local time',
   'team.quietHoursInvalid': 'Invalid time format',
   'team.quietHoursSaved': 'Quiet hours saved',
@@ -4878,10 +4897,12 @@ export const enUS = {
   'team.usageDay': 'Day (UTC)',
   'team.usageTotal': 'Usage',
   'team.profilePushTitleShort': 'Profile upload',
-  'team.profilePushHint': 'Upload local profile entries to the team server (additive only); sensitive entries stay off by default.',
+  'team.profilePushHint':
+    'Upload local profile entries to the team server (additive only); sensitive entries stay off by default.',
   'team.profilePushRefresh': 'Refresh my profile upload',
   'team.profilePushTitle': 'Upload my profile',
-  'team.profilePushBody': 'The local profile entries below will be uploaded so team bots know you. Unchecked entries stay local; uploads only add and never delete server entries. After you confirm once, new non-sensitive entries will be uploaded automatically on sign-in (declined ones are never asked again).',
+  'team.profilePushBody':
+    'The local profile entries below will be uploaded so team bots know you. Unchecked entries stay local; uploads only add and never delete server entries. After you confirm once, new non-sensitive entries will be uploaded automatically on sign-in (declined ones are never asked again).',
   'team.profilePushLoading': 'Reading local profile…',
   'team.profilePushEmpty': 'No local profile entries yet.',
   'team.profilePushError': 'Reading or uploading the profile failed, please retry.',
@@ -4914,7 +4935,8 @@ export const enUS = {
   'team.resolutionFallback': 'Resolution card',
   'settings.navTeam': 'Team',
   'team.settingsHint': 'Away state, quiet hours, personal usage, and profile upload.',
-  'settings.teamServerHint': 'Once connected, the team server adds team entries to contacts and chats. Disabling hides all team content but keeps the connection settings so you can re-enable it anytime.',
+  'settings.teamServerHint':
+    'Once connected, the team server adds team entries to contacts and chats. Disabling hides all team content but keeps the connection settings so you can re-enable it anytime.',
   'settings.teamServerAdd': 'Add',
   // --- D122 native mobile shell (docs/design/58-mobile-shell.md) ---------------
   'web.shell.disconnect': 'Disconnect',
@@ -4950,9 +4972,11 @@ export const enUS = {
   'teamBot.createProjectAction': 'New server project group',
   // Create-bot mode cards (reused by the template import dialog step 1)
   'teamBot.modePrivate': 'Private Bot',
-  'teamBot.modePrivateHint': 'Visible and editable only by you; can be transferred to another member.',
+  'teamBot.modePrivateHint':
+    'Visible and editable only by you; can be transferred to another member.',
   'teamBot.modePublic': 'Public Bot',
-  'teamBot.modePublicHint': 'Every member can see it and message it; you keep edit and delete rights as the creator.',
+  'teamBot.modePublicHint':
+    'Every member can see it and message it; you keep edit and delete rights as the creator.',
   'teamBot.publicUnavailable': 'You cannot create public Bots (requires an admin-assigned group).',
   'teamBot.quotaLabel': 'Private Bots {used}/{limit}',
   'teamBot.nameTooLong': 'The name is limited to {max} characters',
@@ -4968,7 +4992,8 @@ export const enUS = {
   'teamBot.workdirEmpty': 'No selectable work paths yet',
   'teamBot.workdirSource.admin': 'Admin',
   'teamBot.workdirSource.member': 'My directories',
-  'teamBot.workdirMemberEmpty': 'No folders yet — use the folder-plus icon next to the group name to create one',
+  'teamBot.workdirMemberEmpty':
+    'No folders yet — use the folder-plus icon next to the group name to create one',
   'teamBot.workdirMkdirAtRoot': 'New folder in my directory root',
   'teamBot.workdirMkdirUnder': 'New folder under “{name}”',
   'teamBot.workdirMkdirPlaceholder': 'Folder name',
@@ -4985,7 +5010,8 @@ export const enUS = {
   'teamBot.editAction': 'Edit',
   // Transfer and delete
   'teamBot.transferAction': 'Transfer to a member',
-  'teamBot.transferHint': 'You lose visibility and edit rights immediately; the work directory and memory stay in place.',
+  'teamBot.transferHint':
+    'You lose visibility and edit rights immediately; the work directory and memory stay in place.',
   'teamBot.transferTarget': 'Transfer to',
   'teamBot.transferPickPlaceholder': 'Pick a member',
   'teamBot.transferConfirm': 'Confirm transfer',
@@ -4993,13 +5019,15 @@ export const enUS = {
   'teamBot.transferFailed': 'Transfer failed — try again later',
   'teamBot.transferNoTargets': 'No members available to transfer to',
   'teamBot.deleteAction': 'Delete Bot',
-  'teamBot.deleteConfirmBody': 'This cannot be undone; the related conversation history becomes read-only. Delete this Bot?',
+  'teamBot.deleteConfirmBody':
+    'This cannot be undone; the related conversation history becomes read-only. Delete this Bot?',
   'teamBot.deleteConfirmYes': 'Delete',
   'teamBot.deleting': 'Deleting…',
   'teamBot.deleteFailed': 'Delete failed — try again later',
   // Team project group creation
   'teamBot.projectTitle': 'New team project group',
-  'teamBot.projectDescription': 'Pick a Bot as the lead, then check the members (Bots and team members).',
+  'teamBot.projectDescription':
+    'Pick a Bot as the lead, then check the members (Bots and team members).',
   'teamBot.projectLoadFailed': 'Failed to load members and Bots',
   'teamBot.projectNoBots': 'No visible Bots on the server yet — create one first.',
   'teamBot.projectLeadLabel': 'Lead (Bot)',

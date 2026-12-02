@@ -18,6 +18,8 @@ export type TriggerReason =
   | 'event'
   /** 'delegation'（D71 v2）：A 代用户转交给 B 的任务（交换会话里的任务消息）。 */
   | 'delegation'
+  /** D149：A 代用户发到 B 私聊的消息（按用户指令处理，结果不回传）。 */
+  | 'relay'
   /** D75 §3.2：任务结算条目（result / failure）唤醒 Bot。 */
   | 'task'
   /** W7：网页监看条件边沿触发（内部事件 watch_alert）。 */
@@ -77,6 +79,7 @@ const USER_FACING_REASONS: ReadonlySet<TriggerReason> = new Set([
   'routed_also',
   'lead_fallback',
   'delegation',
+  'relay',
   'task',
 ]);
 
@@ -103,9 +106,7 @@ function isDelegationBatch(batch: TriggerBatch): boolean {
 }
 
 /** The workbench message in a text message (dispatch or update), if it is one. */
-function workbenchMessageOf(
-  message: Message,
-): { todoId: string | null; update: boolean } | null {
+function workbenchMessageOf(message: Message): { todoId: string | null; update: boolean } | null {
   if (message.senderType !== 'user' || message.kind !== 'text') return null;
   const content = message.content as { origin?: string; todoId?: unknown; todoUpdate?: unknown };
   if (content.origin !== 'workbench') return null;
@@ -285,15 +286,14 @@ export function mergeTriggerBatches(batches: TriggerBatch[]): TriggerBatch {
   // into a turn continue it from its furthest point — never from a shallower one.
   let episode: TriggerBatch['episode'];
   for (const batch of batches) {
-    if (
-      batch.episode !== undefined &&
-      (episode === undefined || batch.episode.hop > episode.hop)
-    ) {
+    if (batch.episode !== undefined && (episode === undefined || batch.episode.hop > episode.hop)) {
       episode = batch.episode;
     }
   }
   const retryOf = batches.find((batch) => batch.retryOf !== undefined)?.retryOf;
-  const afterNote = [...batches].reverse().find((batch) => batch.afterNote !== undefined)?.afterNote;
+  const afterNote = [...batches]
+    .reverse()
+    .find((batch) => batch.afterNote !== undefined)?.afterNote;
   const principalId = batches.find((batch) => batch.principalId != null)?.principalId;
   return {
     ...batchFromParts(first, parts, primary?.reason ?? first.reason),

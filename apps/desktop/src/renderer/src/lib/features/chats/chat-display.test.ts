@@ -50,13 +50,25 @@ function msg(partial: MsgInit): Message {
 
 /** 邮件通知卡（可开关类目的代表），显式给 id / seq / createdAt。 */
 function mailAt(id: string, seq: number, createdAt: number): Message {
-  return msg({ id, seq, kind: 'card', senderType: 'bot', content: { cardType: 'mail' }, createdAt });
+  return msg({
+    id,
+    seq,
+    kind: 'card',
+    senderType: 'bot',
+    content: { cardType: 'mail' },
+    createdAt,
+  });
 }
 
 describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => {
   it('system_event：可开关的只有定时卡与交接记录，其余灰色提示条归系统通知', () => {
     const event = (name: string, content: Record<string, unknown> = {}) =>
-      msg({ id: 'm', kind: 'system_event', senderType: 'system', content: { event: name, ...content } });
+      msg({
+        id: 'm',
+        kind: 'system_event',
+        senderType: 'system',
+        content: { event: name, ...content },
+      });
     expect(chatDisplayCategory(event('schedule_created'))).toBe('scheduleCards');
     expect(chatDisplayCategory(event('schedule_offer'))).toBe('scheduleCards');
     expect(chatDisplayCategory(event('bot_handover'))).toBe('handoverNotes');
@@ -68,13 +80,20 @@ describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => 
 
   it('system_event：需用户接手的交互卡都是锁定类（返回 null）', () => {
     const event = (name: string, content: Record<string, unknown> = {}) =>
-      msg({ id: 'm', kind: 'system_event', senderType: 'system', content: { event: name, ...content } });
+      msg({
+        id: 'm',
+        kind: 'system_event',
+        senderType: 'system',
+        content: { event: name, ...content },
+      });
     // 委托提示（管家路由）与委派卡同族。
     expect(chatDisplayCategory(event('route_suggestion'))).toBe(null);
     // 初始化访谈（问题卡 / 工作目录卡）、任务提问、对话内设置卡、协作暂停卡。
     expect(chatDisplayCategory(event('bot_setup_question', { options: ['a'] }))).toBe(null);
     expect(chatDisplayCategory(event('bot_setup_path_question'))).toBe(null);
     expect(chatDisplayCategory(event('task_question'))).toBe(null);
+    // 普通对话提问卡也是消息列表里的可答条目，锁定。
+    expect(chatDisplayCategory(event('conversation_question'))).toBe(null);
     expect(chatDisplayCategory(event('setting_card', { setting: {} }))).toBe(null);
     expect(chatDisplayCategory(event('episode_paused'))).toBe(null);
   });
@@ -112,7 +131,12 @@ describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => 
     // 工作台派发也是用户消息（锁定）。
     expect(
       chatDisplayCategory(
-        msg({ id: 'm', kind: 'text', senderType: 'user', content: { origin: 'workbench', text: 'x' } }),
+        msg({
+          id: 'm',
+          kind: 'text',
+          senderType: 'user',
+          content: { origin: 'workbench', text: 'x' },
+        }),
       ),
     ).toBe(null);
   });

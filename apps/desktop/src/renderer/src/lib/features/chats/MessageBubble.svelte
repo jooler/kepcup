@@ -21,6 +21,7 @@
   import TaskQuestionCard from '$lib/features/tasks/TaskQuestionCard.svelte';
   import ResolutionCard from '$lib/features/team/ResolutionCard.svelte';
   import SetupQuestionCard from './SetupQuestionCard.svelte';
+  import ConversationQuestionCard from './ConversationQuestionCard.svelte';
   import SetupPathCard from './SetupPathCard.svelte';
   import ChatMessageRow from './ChatMessageRow.svelte';
   import EpisodePausedCard from './EpisodePausedCard.svelte';
@@ -178,6 +179,13 @@
       'event' in message.content &&
       message.content.event === 'task_question',
   );
+  // 对话提问卡（ask_user 的对话轮形态）：用户作答后唤醒发问的 Bot。
+  const isConversationQuestion = $derived(
+    isSystem &&
+      message.kind === 'system_event' &&
+      'event' in message.content &&
+      message.content.event === 'conversation_question',
+  );
 
   // 管家路由卡（D70 §2.4）：建议去哪，一键跳转 / 交给管家转交。
   const isRouteCard = $derived(
@@ -235,8 +243,8 @@
 {:else if isChangesCard}
   <!-- Retired: change summary / diff / revert card is no longer shown. -->
 {:else if delegationCard !== null}
-  <!-- 跨 Bot 委派卡（D71 v2）：药丸居中；点击「查看详情」打开交换会话详情。
-       存量结果卡（v1）是宽卡，保持与其他信息卡一致的左对齐。 -->
+  <!-- 跨 Bot 委派卡（D71 v2）：药丸左对齐；点击「查看详情」打开交换会话详情。
+       存量结果卡（v1）是宽卡，同样与其他信息卡一样左对齐。 -->
   <div class="flex py-1" data-testid="card-message">
     <DelegationCard cardType={delegationCard.cardType} delegationId={delegationCard.delegationId} />
   </div>
@@ -299,11 +307,11 @@
   <!-- 留在消息流里的审批卡（导入、安装、移交等）。中途权限弹窗只在 dock。 -->
   <div class="flex py-1" data-testid="card-message">
     {#if cardApproval}
-      <div class="w-full max-w-[85%]">
+      <div class="w-full chat-flow-width">
         <ApprovalCard approval={cardApproval} variant="folded" />
       </div>
     {:else}
-      <span class="rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground"
+      <span class="chat-flow-width rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground"
         >{t('chats.approvalMessage')}</span
       >
     {/if}
@@ -321,6 +329,11 @@
 {:else if isTaskQuestion}
   <div class="flex w-full py-1">
     <TaskQuestionCard {message} />
+  </div>
+{:else if isConversationQuestion}
+  <!-- 对话提问：消息列表里的 Bot 侧条目（与初始化访谈卡同形，不是弹层） -->
+  <div class="flex w-full py-1">
+    <ConversationQuestionCard {message} {merge} />
   </div>
 {:else if isRouteCard}
   <div class="flex w-full py-1">
@@ -349,15 +362,15 @@
     <SettingCard {message} />
   </div>
 {:else if isEpisodePaused}
-  <!-- 协作暂停卡：居中系统卡（样式与其它信息卡一致），按钮在组件内 -->
-  <div class="flex w-full justify-center py-1">
+  <!-- 协作暂停卡：系统信息卡，与 Bot 消息同列左对齐，按钮在组件内 -->
+  <div class="flex w-full py-1">
     <EpisodePausedCard {message} />
   </div>
 {:else if isSettingResolved}
   <!-- setting_card_resolved：唤醒 Bot 的内部事件，不显示 -->
 {:else if isSystem}
-  <div class="flex flex-col items-center gap-1 py-1" data-testid="system-message">
-    <span class="rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground">
+  <div class="flex w-full flex-col items-start gap-1 py-1" data-testid="system-message">
+    <span class="chat-flow-width rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground">
       {'text' in message.content ? message.content.text : ''}
     </span>
   </div>

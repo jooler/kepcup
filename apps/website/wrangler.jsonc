@@ -1,8 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   // KepCup public marketing site. Static Astro output only — no Worker script.
-  // Deploy target: kepcup.app. Do not attach this Worker to kepcup.com.
-  // kepcup.com keeps /oauth/*, dl.kepcup.com, and registry.kepcup.com.
+  // Deploy target: kepcup.app, www.kepcup.app, kepcup.com, www.kepcup.com.
+  // `wrangler deploy` syncs this Worker's custom domains to the list below: a
+  // hostname added by hand in the dashboard is removed on the next deploy, so a
+  // new domain has to be declared here.
+  // kepcup.com keeps its own Workers: the /oauth/* route (kepcup-oauth-cimd,
+  // matched ahead of this custom domain), dl.kepcup.com (kepcup-directory) and
+  // registry.kepcup.com (kepcup-registry) are separate hostnames, untouched.
   "name": "kepcup-website",
   "compatibility_date": "2026-10-19",
   "workers_dev": false,
@@ -14,5 +19,10 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page"
   },
-  "routes": [{ "pattern": "kepcup.app", "custom_domain": true }]
+  "routes": [
+    { "pattern": "kepcup.app", "custom_domain": true },
+    { "pattern": "www.kepcup.app", "custom_domain": true },
+    { "pattern": "kepcup.com", "custom_domain": true },
+    { "pattern": "www.kepcup.com", "custom_domain": true }
+  ]
 }

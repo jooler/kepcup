@@ -606,4 +606,40 @@ describe('narrationAnnounceEntry（D148 状态句朗读，不落库）', () => {
     expect(voiceMode.announce(again!)).toBe(false);
     voiceMode.exit();
   });
+
+  it('同 run 新状态句入队时丢掉还没播的旧状态句', async () => {
+    voiceMode.enter('c1');
+    const played: string[] = [];
+    let releaseFirst!: () => void;
+    const firstEnded = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    voiceMode.attachAnnouncer({
+      resolveAudio: async (id) => `blob:${id}`,
+      play: ({ messageId }) => {
+        played.push(messageId);
+        if (messageId.startsWith('narration:run_1:我先查一下')) {
+          return { ended: firstEnded, stop() {} };
+        }
+        return { ended: Promise.resolve(), stop() {} };
+      },
+      onFirstFailure: () => undefined,
+    });
+    const first = narrationAnnounceEntry({ runId: 'run_1', text: '我先查一下' });
+    const stale = narrationAnnounceEntry({ runId: 'run_1', text: '再核对一遍' });
+    const latest = narrationAnnounceEntry({ runId: 'run_1', text: '准备写结论' });
+    expect(first).not.toBeNull();
+    expect(stale).not.toBeNull();
+    expect(latest).not.toBeNull();
+    expect(voiceMode.announce(first!)).toBe(true);
+    await tick();
+    expect(voiceMode.announce(stale!)).toBe(true);
+    expect(voiceMode.announce(latest!)).toBe(true);
+    releaseFirst();
+    await tick();
+    await tick();
+    expect(played.some((id) => id.includes('再核对一遍'))).toBe(false);
+    expect(played.some((id) => id.includes('准备写结论'))).toBe(true);
+    voiceMode.exit();
+  });
 });

@@ -6,6 +6,7 @@ import {
   createMcpMaterializer,
   reconcileMcpInstanceRows,
 } from '../../src/plugins/materializers/mcp.js';
+import { capabilityKindOf } from '../../src/plugins/kinds.js';
 
 /**
  * mcp 实例 materializer 的补偿与形态切换单测（P4-M2 审查补齐）：纯内存桩——
@@ -384,6 +385,198 @@ describe('mcp materializer header scheme (bearer)', () => {
       ),
     );
     expect(secretStore.get(secretName)).toBe('tok_abc123');
+  });
+});
+
+/**
+ * 可选 header（`required: false`）：留空 = 不写 secret、不进 `server.headers`、请求不发送；
+ * 必填 header 行为不变（缺值仍抛 INVALID_INPUT）。update 的「缺省 = 保留存值」语义同样
+ * 适用于可选 header：已保存的值不会因编辑时留空而丢失（清空只能删实例重建）。
+ */
+describe('mcp materializer optional headers (required: false)', () => {
+  const OPTIONAL_ONLY_TEMPLATE = {
+    kind: 'http' as const,
+    id: 'docs',
+    name: '文档服务',
+    url: 'https://docs.example.com/openapi/mcp',
+    auth: 'headers' as const,
+    headers: [
+      {
+        name: 'x-mcp-packages',
+        key: 'packages',
+        required: false,
+        title: '系统管理能力（可选）',
+        description: '留空则只能读写业务数据。',
+      },
+    ],
+  };
+
+  const MIXED_TEMPLATE = {
+    kind: 'http' as const,
+    id: 'docs',
+    name: '文档服务',
+    url: 'https://docs.example.com/openapi/mcp',
+    auth: 'headers' as const,
+    headers: [
+      { name: 'Authorization', key: 'token', scheme: 'bearer' as const },
+      { name: 'x-mcp-packages', key: 'packages', required: false },
+    ],
+  };
+
+  it('可选 header 留空：不写 secret、不进 headers；唯一 header 时 auth = none', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_opt_absent';
+    await materializer.create(ctxOf(manifestOf(OPTIONAL_ONLY_TEMPLATE), instanceId, {}));
+    const server = servers()[0]!;
+    expect(server.auth).toBe('none');
+    expect(server.headers).toBeUndefined();
+    expect(deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`)).toBeNull();
+  });
+
+  it('可选 header 留空 + 必填 Authorization：auth = headers 且只含 Authorization', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_opt_mixed';
+    await materializer.create(
+      ctxOf(manifestOf(MIXED_TEMPLATE), instanceId, { token: 'Bearer abc' }),
+    );
+    const server = servers()[0]!;
+    expect(server.auth).toBe('headers');
+    expect(server.headers).toEqual({ Authorization: 'secret:header:Authorization' });
+    const serverId = serverIdOf(instanceId);
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBe('abc');
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+  });
+
+  it('可选 header 有值：写 secret（方案归一化照常）并列入 headers', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_opt_set';
+    const template = {
+      ...OPTIONAL_ONLY_TEMPLATE,
+      headers: [
+        { name: 'x-mcp-packages', key: 'packages', required: false, scheme: 'bearer' as const },
+      ],
+    };
+    await materializer.create(
+      ctxOf(manifestOf(template), instanceId, { packages: 'Bearer plugin-acl,plugin-users' }),
+    );
+    const server = servers()[0]!;
+    expect(server.auth).toBe('headers');
+    expect(server.headers).toEqual({ 'x-mcp-packages': 'secret:header:x-mcp-packages' });
+    expect(deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`)).toBe(
+      'plugin-acl,plugin-users',
+    );
+  });
+
+  it('必填 header 留空：仍抛 INVALID_INPUT，不落 server', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    await expect(
+      materializer.create(ctxOf(manifestOf(VENDOR_TEMPLATE), 'pli_opt_required', {})),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT', message: '缺少 Authorization 的值' });
+    expect(servers()).toHaveLength(0);
+  });
+
+  it('可选 header 已保存，update 留空：沿用实例 secret，secret 与 header 保留', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const manifest = manifestOf(OPTIONAL_ONLY_TEMPLATE);
+    const instanceId = 'pli_opt_keep';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(ctxOf(manifest, instanceId, { packages: 'plugin-acl' }));
+    expect(servers()[0]!.headers).toEqual({
+      'x-mcp-packages': 'secret:header:x-mcp-packages',
+    });
+
+    // 真实 update：表单留空时 ctx.readStoredSecret 回落到实例 secret。
+    await materializer.update({
+      ...ctxOf(manifest, instanceId, {}),
+      readStoredSecret: (key: string) => (key === 'packages' ? 'plugin-acl' : null),
+    });
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+    expect(servers()[0]!.auth).toBe('headers');
+    expect(servers()[0]!.headers).toEqual({
+      'x-mcp-packages': 'secret:header:x-mcp-packages',
+    });
+  });
+
+  it('可选 header 留空且无存值：清掉旧的 mcp 侧镜像（不留孤儿 secret）', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const manifest = manifestOf(OPTIONAL_ONLY_TEMPLATE);
+    const instanceId = 'pli_opt_stale';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(ctxOf(manifest, instanceId, { packages: 'plugin-acl' }));
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+
+    await materializer.update(ctxOf(manifest, instanceId, {}));
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+    expect(servers()[0]!.auth).toBe('none');
+    expect(servers()[0]!.headers).toBeUndefined();
+  });
+
+  it('可选 header 的输入 / 存值只有空白：按留空处理，不写指向空 secret 的 header', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const manifest = manifestOf(OPTIONAL_ONLY_TEMPLATE);
+    const instanceId = 'pli_opt_blank';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(ctxOf(manifest, instanceId, { packages: 'plugin-acl' }));
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+
+    // A stored whitespace-only secret counts as absent (not as a value whose secret is
+    // then removed) — the header stays off and the stale mirror is cleared.
+    await materializer.update({
+      ...ctxOf(manifest, instanceId, { packages: '   ' }),
+      readStoredSecret: (key: string) => (key === 'packages' ? '   ' : null),
+    });
+    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+    expect(servers()[0]!.auth).toBe('none');
+    expect(servers()[0]!.headers).toBeUndefined();
+  });
+});
+
+/**
+ * 实例表单字段：可选 header 的 `title` / `description` 覆盖生效；未声明时回落到
+ * header 名与按 scheme 生成的说明；`required` 缺省 true。
+ */
+describe('mcp instance form fields (optional header overrides)', () => {
+  it('required 缺省 / title / description 覆盖，敏感与掩码语义不变', () => {
+    const manifest = manifestOf({
+      kind: 'http',
+      id: 'docs',
+      url: 'https://docs.example.com/openapi/mcp',
+      auth: 'headers',
+      headers: [
+        { name: 'Authorization', key: 'token', scheme: 'bearer' },
+        {
+          name: 'x-mcp-packages',
+          key: 'packages',
+          required: false,
+          title: '系统管理能力（可选）',
+          description: '留空则只能读写业务数据。',
+        },
+      ],
+    });
+    const fields = capabilityKindOf('mcp').instanceFields(manifest);
+    expect(fields.find((field) => field.key === 'token')).toMatchObject({
+      title: 'Authorization',
+      required: true,
+      sensitive: true,
+      masked: false,
+      multiple: false,
+    });
+    expect(fields.find((field) => field.key === 'token')?.description).toContain('Bearer');
+    expect(fields.find((field) => field.key === 'packages')).toMatchObject({
+      title: '系统管理能力（可选）',
+      description: '留空则只能读写业务数据。',
+      required: false,
+      sensitive: true,
+      masked: false,
+      multiple: false,
+    });
   });
 });
 

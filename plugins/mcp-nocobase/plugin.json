@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/mcp-nocobase",
+  "name": "NocoBase",
+  "icon": "icon.svg",
+  "version": "1.0.0",
+  "description": "连接你的 NocoBase 应用，让 Bot 按授权角色查询与管理业务数据、数据表结构、工作流与权限。",
+  "usage": "启用后还需要添加应用实例（需 NocoBase 2.1+）：先在 NocoBase 后台确认内置接口服务插件已启用，并开启「认证：API 密钥」、生成对应角色的密钥，再到扩展中心 → 已安装 → NocoBase →「管理」填入应用接口地址（如 https://你的域名/api/mcp）与密钥（直接粘贴裸密钥即可，Bearer 前缀由插件自动补）；最后在 Bot 详情展开本插件卡片勾选绑定该实例。默认只能读写业务数据并查看表结构；如需建表、改字段、管工作流或权限，在同一表单的「系统管理能力」里填写能力清单（见插件说明）。",
+  "author": { "name": "KepCup", "url": "https://kepcup.com" },
+  "homepage": "https://kepcup.com",
+  "engines": { "kepcup": ">=0.6.10" },
+  "instances": ["mcp"],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "http",
+        "id": "nocobase",
+        "name": "NocoBase",
+        "description": "读写 NocoBase 业务数据，并在授权范围内管理数据表、工作流与角色权限。",
+        "url": "",
+        "auth": "headers",
+        "headers": [
+          { "name": "Authorization", "key": "apiKey", "scheme": "bearer" },
+          {
+            "name": "x-mcp-packages",
+            "key": "packages",
+            "required": false,
+            "title": "系统管理能力（可选）",
+            "description": "首次添加时留空表示只读写业务数据并查看表结构。需要建表、改字段、管工作流或权限时，填写能力清单（英文逗号分隔），例如 plugin-data-source-main,plugin-workflow*,plugin-acl,plugin-users。已保存过值后，编辑时留空会保留旧值，且旧值不回显——修改时请重新填写完整清单；要完全关闭请删除实例后重建。具体见插件详情页。"
+          }
+        ]
+      }
+    ],
+    "skills": [{ "dir": "skills/nocobase-admin" }]
+  }
+}

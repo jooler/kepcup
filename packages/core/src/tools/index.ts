@@ -60,6 +60,7 @@ import {
   buildClaimTools,
   buildPeerTaskTools,
   buildTaskTools,
+  type ConversationQuestionFacade,
   type TaskToolFacade,
 } from './task-tools.js';
 import type { SubagentToolFacade } from '../agent/subagent.js';
@@ -315,6 +316,12 @@ export interface ResponseToolDeps {
    */
   tasks?: TaskToolFacade | undefined;
   /**
+   * 对话轮提问通道（`ask_user` 的对话形态）：发一张问答卡并结束本轮，不阻塞。
+   * 只在不处于初始化访谈、非 bot_direct 交换会话的对话轮提供；任务面用
+   * `tasks.ask`（阻塞到用户回答）。见 `buildAskUserTool`。
+   */
+  questions?: ConversationQuestionFacade | undefined;
+  /**
    * D90 事项更新：本轮的触发批全是「事项更新」通知（对已派发事项的补充，不是新任务）时由宿主传入。
    * `startBlocked`：该事项链上已有在跑的任务时 start_task 返回的错误（null = 放行）；`messageIds`：
    * inject_task 自动并入 source_message_ids 的更新消息（任务侧据此带上原文与不可信标记）；`todoIds`：
@@ -442,6 +449,11 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 function guessMime(fileName: string): string {
   return MIME_BY_EXTENSION[path.extname(fileName).toLowerCase()] ?? 'application/octet-stream';
 }
+
+// P08 create_skill (docs/dev/04-agent-runtime.md 工具目录, R 列).
+// 描述与系统提示词 <skill_criteria> 同一口径（何时该建 / 不该建），测试直接断言本常量。
+export const CREATE_SKILL_TOOL_DESCRIPTION =
+  '把一类可复用的做法沉淀成技能：用户明确要求固化流程，或同一类任务已独立成功多次时用。只收「怎么做」的稳定流程与非显而易见的 know-how；一次性任务、单次功能改动的具体做法（属仓库文档 / 提交信息）、仓库或 AGENTS.md 已写明的流程不建技能，先看 <skills>、能补充现有技能就不新建。后台技能生成 loop 会起草稿、验证（语法 + 沙箱跑测试），通过后自动启用；失败时保留草稿不打扰用户，完成后也不会在对话里播报。技能名只能用小写字母、数字和连字符。';
 
 /**
  * Conversation-loop tools (docs/dev/04-agent-runtime.md "工具目录"), by loop
@@ -638,7 +650,8 @@ export function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description: '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
+    description:
+      '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -1204,18 +1217,22 @@ export function buildResponseTools(input: {
     },
   };
 
-  const coding = buildCodingTools(identity, {
-    gateway,
-    workspacePath: deps.workspacePath,
-    workdirPath: deps.workdirPath,
-    network: deps.network,
-    secrets: deps.secrets,
-    fsState: deps.fsState,
-    ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
-  }, {
-    // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
-    readOnlyBash: identity.loopType === 'turn',
-  });
+  const coding = buildCodingTools(
+    identity,
+    {
+      gateway,
+      workspacePath: deps.workspacePath,
+      workdirPath: deps.workdirPath,
+      network: deps.network,
+      secrets: deps.secrets,
+      fsState: deps.fsState,
+      ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
+    },
+    {
+      // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
+      readOnlyBash: identity.loopType === 'turn',
+    },
+  );
 
   // P07 memory tools (evidence = the triggering batch of this run).
   const memoryTools =
@@ -1245,11 +1262,12 @@ export function buildResponseTools(input: {
     reason: string;
   }> = {
     name: 'create_skill',
-    description:
-      '登记一个技能生成任务（用户说“以后都这样做”或希望把某类重复工作沉淀为技能时使用）。后台技能生成 loop 会起草稿、验证（语法 + 沙箱跑测试），通过后自动启用；失败时保留草稿不打扰用户，完成后也不会在对话里播报。技能名只能用小写字母、数字和连字符。',
+    description: CREATE_SKILL_TOOL_DESCRIPTION,
     parameters: Type.Object({
       name: Type.String({ description: '技能名（小写字母、数字、连字符，例如 deploy-check）' }),
-      description: Type.String({ description: '一句话描述这个技能做什么、何时使用' }),
+      description: Type.String({
+        description: '一句话写清这个技能做什么 + 何时使用（第三人称，含触发词），≤1024 字符',
+      }),
       reason: Type.String({ description: '为什么要沉淀这个技能（会帮助生成 loop 理解背景）' }),
     }),
     execute: async (params) => {
@@ -1622,6 +1640,10 @@ export function buildResponseTools(input: {
       ...triggerTools,
       ...mailTools,
       ...presentTools,
+      // 对话轮提问卡：初始化访谈用 ask_question（setup 工具面），不重复挂。
+      ...(deps.questions !== undefined && deps.setup === undefined
+        ? [buildAskUserTool({ identity, askTurn: deps.questions.ask.bind(deps.questions) })]
+        : []),
       ...settingsTools,
       // D80: the offer card is the turn's (cards facing the user, D75).
       ...(deps.schedule !== undefined

@@ -68,6 +68,19 @@ describe('isVisibleInTranscript（与原 MessageList 过滤逐条一致）', () 
     ).toBe(true);
   });
 
+  it('对话提问卡的用户回答（questionAnswer）不可见——由卡片已答行展示', () => {
+    expect(
+      isVisibleInTranscript(
+        msg({
+          id: 'm1',
+          kind: 'text',
+          senderType: 'user',
+          content: { text: '明天', questionAnswer: true },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('任务进度 interim 文本不可见（单一状态遮罩）', () => {
     expect(
       isVisibleInTranscript(
@@ -163,9 +176,7 @@ describe('isVisibleInTranscript（与原 MessageList 过滤逐条一致）', () 
       isVisibleInTranscript(mailAt('mail11', 11), {}, display({ prefs: { mailCards: true } })),
     ).toBe(true);
     // 已读（seq ≤ 游标）不再显示；本次查看已显示的（keep）保持可见。
-    expect(isVisibleInTranscript(mailAt('mail5', 5), {}, display({ readThrough: 10 }))).toBe(
-      false,
-    );
+    expect(isVisibleInTranscript(mailAt('mail5', 5), {}, display({ readThrough: 10 }))).toBe(false);
     expect(
       isVisibleInTranscript(
         mailAt('mail5', 5),
@@ -176,7 +187,11 @@ describe('isVisibleInTranscript（与原 MessageList 过滤逐条一致）', () 
     // 超 30 天未读不再显示（keep 里的豁免——显示中的条目不消失）。
     expect(isVisibleInTranscript(mailAt('mail0', 11, STALE), {}, display())).toBe(false);
     expect(
-      isVisibleInTranscript(mailAt('mail0', 11, STALE), {}, display({ keepIds: new Set(['mail0']) })),
+      isVisibleInTranscript(
+        mailAt('mail0', 11, STALE),
+        {},
+        display({ keepIds: new Set(['mail0']) }),
+      ),
     ).toBe(true);
     // Bot 文本是锁定类，任何勾选状态都可见；缺省（不传 display）旧行为不变。
     expect(isVisibleInTranscript(botText, {}, display())).toBe(true);

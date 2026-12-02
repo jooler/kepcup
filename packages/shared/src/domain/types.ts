@@ -1591,6 +1591,12 @@ export const textContentSchema = z.object({
    */
   setupAnswer: z.boolean().optional(),
   /**
+   * 对话提问卡（`conversation_question`）的用户回答：与 setupAnswer 同口径——
+   * 是一条真实用户消息（照常进上下文、触发下一轮），但 UI 不渲染气泡，回答
+   * 由提问卡片的已答行展示。
+   */
+  questionAnswer: z.boolean().optional(),
+  /**
    * 跨 Bot 委派。v2（D113）：A 的任务消息落在 `bot_direct` 交换会话里，
    * 是一条 A 的 bot 消息（进上下文、触发 B 的响应 run），发送者按 A 渲染；
    * v1 存量：B 私聊里的「用户代发」消息（UI 打「由 A 代你发出」标签），
@@ -1604,7 +1610,9 @@ export const textContentSchema = z.object({
    * `voice`（53 号修订 v2 V2-1）：语音对话模式的用户消息——正文即语音转写文本，
    * 随附音频附件仅为原始录音存档；Bot 回复由客户端自动转语音播报。
    */
-  origin: z.enum(['delegation', 'task', 'widget', 'workbench', 'voice', 'avatar']).optional(),
+  origin: z
+    .enum(['delegation', 'task', 'widget', 'workbench', 'voice', 'avatar', 'relay'])
+    .optional(),
   /**
    * origin = 'workbench'（D90）时：工作台代用户派发事项的可见消息，对应的事项与
    * 执行记录。界面渲染成派发卡；记忆反思不把 source='butler' 的派发当用户原话。
@@ -1629,6 +1637,18 @@ export const textContentSchema = z.object({
   /** origin = 'widget'（D87 P4 L3）时发出它的组件与版本：用户经组件回传、确认后发出的消息。 */
   widgetId: z.string().optional(),
   widgetVersion: z.number().int().optional(),
+  /**
+   * origin = 'relay'（D149，docs/design/27 §3.9）：另一个 Bot 代用户发到本对话的消息——
+   * 外观与用户消息一致，底部标「由 A 代发」；B 按用户指令处理，结果留在本对话、不回传。
+   * `fromRunId` 是发起方那一轮的 run id，宿主据此做单轮限流与同文去重。
+   */
+  relay: z
+    .object({
+      fromBotId: z.string(),
+      fromBotName: z.string(),
+      fromRunId: z.string().optional(),
+    })
+    .optional(),
   /** origin = 'delegation' 时对应的委派行。 */
   delegationId: z.string().optional(),
   /** origin = 'delegation' 时代为转交的 Bot（A）的 id：UI 标签与上下文渲染用。 */
@@ -1715,6 +1735,11 @@ export const systemEventContentSchema = z.object({
    * 不可信，D75 审查 H1）。
    */
   taskBotId: z.string().optional(),
+  /**
+   * 对话提问卡（event = conversation_question）：发问的 Bot。上下文渲染据此
+   * 把问题标成「某 Bot 向用户提问」并包 `<untrusted>`（其他 Bot 视角尤其重要）。
+   */
+  questionBotId: z.string().optional(),
   /**
    * Bot 内部事务事件（wiki 入库、环境安装、技能导入、调度触发等，见
    * INTERNAL_SYSTEM_EVENTS）：消息照常落库并进入 Bot 的上下文/触发，但不算
@@ -2107,6 +2132,8 @@ export const triggerReasonSchema = z.enum([
   'background',
   /** 跨 Bot 委派（D71）：A 代用户转交给 B 的任务。 */
   'delegation',
+  /** 跨 Bot 代发（D149）：A 代用户发到 B 私聊的一条消息，按用户指令处理。 */
+  'relay',
   /** 任务结算唤醒对话轮（D75 §3.2）：触发批是任务的终态条目。 */
   'task',
   /** 确定性监看（W7，D79）：监看条件边沿触发，触发批是内部事件 watch_alert。 */
@@ -3105,6 +3132,12 @@ export const approvalSchema = z.object({
   payloadHash: z.string().optional(),
   /** W4：本审批所属工具调用的台账结局（回执）；旧审批 / 非外部调用没有。 */
   effect: approvalEffectSchema.optional(),
+  /**
+   * 读取时计算、不落库：委派执行的同一条审批还应在哪些会话里出现（发起方 A
+   * 的私聊、执行方 B 的私聊、A↔B 交换会话）。不含 `conversationId` 本身；
+   * 普通审批为空 / 缺失。渲染端据此让三个界面显示同一张卡、同一次决定。
+   */
+  visibleConversationIds: z.array(z.string()).optional(),
 });
 export type Approval = z.infer<typeof approvalSchema>;
 
