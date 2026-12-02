@@ -7340,12 +7340,15 @@ export class Orchestrator {
   }
 
   /**
-   * 这个对话轮是否派出了后台任务 / 委派（D148）。状态句不落库，这类轮的最终回复常为
-   * 空，对话里可见的只有任务卡 / 委托药丸——「有没有回应」要把它算上。
+   * 这个对话轮是否已经接过话（D148）。状态句不落库，派出 / 转交 / 转入成功的轮最终回复常为
+   * 空，对话里可见的是任务卡、委托药丸或任务卡上的注入行——「有没有回应」要把它算上，
+   * 否则项目组会把这一轮当成沉默，让负责人再答一遍。
    */
   #startedAsyncWork(runId: string): boolean {
     return (
-      this.#deps.runs.hasTasksOriginatingFrom([runId]) || this.#deps.delegations.hasFromRun(runId)
+      this.#deps.runs.hasTasksOriginatingFrom([runId]) ||
+      this.#deps.delegations.hasFromRun(runId) ||
+      this.#taskHost.deliveredInjectFrom(runId)
     );
   }
 

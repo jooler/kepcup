@@ -848,6 +848,11 @@ export class TaskHost implements TaskToolFacade {
    * may still be busy (审查 L5).
    */
   readonly #evicted = new Set<string>();
+  /**
+   * 对话轮把补充转入了在跑的任务（delivered）。这类轮没有气泡（D148 转入即结束），
+   * 项目组仍要把它算成已回应。只活在本进程：判定发生在同一轮结算时。
+   */
+  readonly #deliveredInjectTurns = new Set<string>();
   /** Delivered terminal entries waiting for a consuming turn (sweep skips them). */
   readonly #pendingConsumption = new Map<string, number>();
   /**
@@ -1197,6 +1202,7 @@ export class TaskHost implements TaskToolFacade {
         text,
         buildTaskAnswer(text, sources, this.#deps.renderOptions(botId), injectAttachments),
       );
+      this.#noteDeliveredInject(identity);
       return { delivery: 'delivered' };
     }
     const launched = this.#launched.get(task.id);
@@ -1270,7 +1276,17 @@ export class TaskHost implements TaskToolFacade {
     // 都读这两条推送）。
     this.#clearAwaitingInput(task.id);
     this.publishUpdate(task.id);
+    if (delivery === 'delivered') this.#noteDeliveredInject(identity);
     return { delivery };
+  }
+
+  /** 本对话轮是否成功转入过在跑的任务（项目组「已回应」判定用）。 */
+  deliveredInjectFrom(runId: string): boolean {
+    return this.#deliveredInjectTurns.has(runId);
+  }
+
+  #noteDeliveredInject(identity: RunIdentity): void {
+    if (identity.loopType === 'turn') this.#deliveredInjectTurns.add(identity.runId);
   }
 
   /**

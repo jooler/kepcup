@@ -81,6 +81,19 @@ describe('formatNarrationText', () => {
     expect(formatNarrationText('用 **sk-secret** 查', redact, 120)).toBe('用 [REDACTED] 查');
   });
 
+  it('先按原文脱敏：含换行的秘钥在折叠空白后仍已被盖住', () => {
+    // 模拟「只匹配带换行的 PEM 块」的脱敏器——若只在折叠后再脱敏会漏掉。
+    const redact = (text: string) =>
+      text.replace(/-----BEGIN[^\n]*\n[\s\S]*?-----END[^\n]*-----/g, '[REDACTED]');
+    expect(
+      formatNarrationText(
+        '密钥是\n-----BEGIN KEY-----\nabc\ndef\n-----END KEY-----\n请核对',
+        redact,
+        120,
+      ),
+    ).toBe('密钥是 [REDACTED] 请核对');
+  });
+
   it('空白或脱敏后为空时不更新', () => {
     expect(formatNarrationText(' \n\t ', (text) => text, 120)).toBe('');
     expect(formatNarrationText('secret', () => '', 120)).toBe('');

@@ -175,6 +175,8 @@ describe('事项更新通知：执行者的任务在跑', () => {
         .replyToolCall('inject_task', () => ({
           task_id: onlyTaskId(stack, direct.id),
           text: '说明有更新：只看国内',
+          // 更新轮本身不 terminate；显式 false 避免 testkit 缺省 true 掩盖形状。
+          continue_turn: false,
         })),
       step().inTurn().replyText('UPDATE-ACK 已把变化转给任务，继续做。'),
       step().inTurn().expect(isWake).replyText('RELAY 报告完成：只看国内，共 2 家。'),
@@ -784,6 +786,8 @@ async function dispatchWithHeldTask(
             task_id: onlyTaskId(stack, direct.id),
             // 模型没填 source_message_ids。
             text: '说明有更新，见原文',
+            // 更新轮本身不 terminate；显式 false 避免 testkit 缺省 true 掩盖形状。
+            continue_turn: false,
           })),
         step()
           .inTurn()

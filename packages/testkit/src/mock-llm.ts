@@ -54,7 +54,7 @@ export interface MockLlmStep {
    * `args` may be a function `(req) => args`: it is evaluated when the
    * response is written (after a hold), for ids only known at run time.
    *
-   * D148：`start_task` / `delegate_to_bot` 缺省补 `continue_turn: true`（保持「派出后
+   * D148：`start_task` / `delegate_to_bot` / `inject_task` 缺省补 `continue_turn: true`（保持「调用后
    * 对话轮还有第二次请求」的旧脚本形状）；要脚本真实默认行为（派出即结束本轮）写
    * `continue_turn: false`。
    */
@@ -110,13 +110,13 @@ interface StepState {
 }
 
 /**
- * D148：`start_task` / `delegate_to_bot` 成功后默认**结束本轮**（原生 terminate，没有第二次
+ * D148：`start_task` / `delegate_to_bot` / `inject_task`（转入成功）默认**结束本轮**（原生 terminate，没有第二次
  * 模型请求）。大量既有脚本在派出后还预设了一条「ACK」回复——脚本里没写
- * `continue_turn` 的这两个工具调用，默认补 `continue_turn: true`，保持旧脚本形状
+ * `continue_turn` 的这几个工具调用，默认补 `continue_turn: true`，保持旧脚本形状
  * （派出后对话轮仍有第二次请求）。要脚本真实默认行为，显式写 `continue_turn: false`。
  * 参数是函数（运行时才知道 id）时在求值后补。
  */
-const CONTINUE_TURN_TOOLS = new Set(['start_task', 'delegate_to_bot']);
+const CONTINUE_TURN_TOOLS = new Set(['start_task', 'delegate_to_bot', 'inject_task']);
 
 function withLegacyContinueTurn(name: string, args: unknown): unknown {
   if (!CONTINUE_TURN_TOOLS.has(name)) return args;

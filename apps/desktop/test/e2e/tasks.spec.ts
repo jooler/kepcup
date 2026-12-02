@@ -188,12 +188,16 @@ test('start a task → task card → progress attributed → inject line → res
     expect(taskId).toMatch(/^run_/);
 
     // A new message: the turn forwards it to the task; the card shows the line.
+    // D148：inject 转入成功即结束本轮，没有「已转给」收尾气泡。
     llm.script('mock-main', [
       step()
         .inTurn()
         .expect(turnWith('顺便加上日期'))
-        .replyToolCall('inject_task', { task_id: taskId, text: '顺便加上日期' }),
-      step().inTurn().replyText('已把加日期转给整理笔记的任务'),
+        .replyToolCall('inject_task', {
+          task_id: taskId,
+          text: '顺便加上日期',
+          continue_turn: false,
+        }),
       final,
       step().inTurn().expect(isWake).replyText('笔记整理好了，加了日期'),
     ]);
@@ -205,6 +209,7 @@ test('start a task → task card → progress attributed → inject line → res
       'data-delivery',
       'delivered',
     );
+    await expect(botBubble(page, '已把加日期转给整理笔记的任务')).toHaveCount(0);
 
     // The task finishes: its result is relayed by a turn, the card turns completed.
     held.release();

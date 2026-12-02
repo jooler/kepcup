@@ -576,17 +576,26 @@ export function buildTaskTools(input: {
     task_id: string;
     text: string;
     source_message_ids?: string[];
+    continue_turn?: boolean;
   }> = {
     name: 'inject_task',
     description:
       '把新的指令或用户的补充转给一条排队中或进行中的任务（例如用户改了要求、回答了任务的问题）。返回 delivered（任务会收到）或 queued（任务正在收尾、没能转入，需要时等结果回来后接续）。' +
-      '在最终回复里告诉用户你把话转给了哪条任务；已经说过就不用再说。',
+      '转入成功（delivered）后本轮自动结束，不必再写「已转给哪条任务」——任务还在跑，结果出来一次性汇报。调用前的状态句只临时显示、不留在对话里。' +
+      '这条消息里还有要直接回答用户的内容，或转入后还要做别的事，把 continue_turn 填 true。' +
+      '没能转入（queued）时本轮不结束，在最终回复里说明。工作台事项更新那一轮也不自动结束，仍要回复一两句。',
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '目标任务 id' }),
         text: Type.String({ description: '要转给任务的指令' }),
         source_message_ids: Type.Optional(
           Type.Array(Type.String(), { description: '相关的用户原消息 id，任务会看到原文' }),
+        ),
+        continue_turn: Type.Optional(
+          Type.Boolean({
+            description:
+              '转入后还要继续本轮（直接回答用户、再做别的事）时填 true；省略 = 转入成功后本轮自动结束',
+          }),
         ),
       },
       { additionalProperties: false },
@@ -606,12 +615,16 @@ export function buildTaskTools(input: {
           text: nonEmpty(params.text, 'text', TASK_INSTRUCTION_MAX_CHARS),
           sourceMessageIds: ids,
         });
+        const delivered = result.delivery === 'delivered';
+        // 事项更新轮要留一两句处理说明（工作台规则），不在这里结束。
+        const endsTurn =
+          delivered && params.continue_turn !== true && updateNotice === undefined;
         return {
           ok: true,
-          content:
-            result.delivery === 'delivered'
-              ? `已转给任务 ${params.task_id}。`
-              : `任务 ${params.task_id} 正在收尾，这条指令没能转入当前执行（已记在你与任务的往返里）。如仍需要，等它的结果回来后用 start_task + continues_task_id 接着做。`,
+          content: delivered
+            ? `已转给任务 ${params.task_id}。`
+            : `任务 ${params.task_id} 正在收尾，这条指令没能转入当前执行（已记在你与任务的往返里）。如仍需要，等它的结果回来后用 start_task + continues_task_id 接着做。`,
+          ...(endsTurn ? { terminate: true } : {}),
         };
       }),
   };

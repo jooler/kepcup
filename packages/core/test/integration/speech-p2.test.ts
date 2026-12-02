@@ -3,12 +3,14 @@ import { NARRATION_MAX_CHARS, type Run, type TaskView } from '@kepcup/shared';
 import {
   createTestStack,
   isTaskRequest,
+  listAllMessages,
   listMessages,
   listRuns,
   makeBot,
   openDirect,
   sendBatch,
   step,
+  waitFor,
   waitForMessage,
   waitForRun,
   type TestStack,
@@ -217,5 +219,82 @@ describe('D148 派出后的本轮收尾', () => {
         .requestsFor('mock-main')
         .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('直接派')),
     ).toHaveLength(1);
+  }, 25_000);
+
+  it('inject_task 转入成功即结束本轮：不落「已转给正在跑的任务」；没调用它的回复不受影响', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '阿补');
+    const conv = await openDirect(core, bot.id);
+    const held = step().inTask().hold().replyText('任务先停在这里');
+
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('先做补底'))
+        .replyToolCall('start_task', {
+          title: '补底',
+          instruction: 'TASK 补底',
+          source_message_ids: [],
+          writes: false,
+          continue_turn: false,
+        }),
+      held,
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('再加圆角'))
+        .replyToolCall('inject_task', () => {
+          const task = core.services.domain!.runs
+            .listByConversation(conv.id, 20)
+            .find((run) => run.loopType === 'task' && run.status !== 'completed');
+          return {
+            task_id: task?.id ?? 'missing',
+            text: '再加一个最小档位的圆角',
+            source_message_ids: [],
+            continue_turn: false,
+          };
+        }),
+    ]);
+
+    await sendBatch(core, conv.id, ['先做补底']);
+    await waitForRun(core, conv.id, 'running', { loopType: 'task' });
+
+    await sendBatch(core, conv.id, ['再加圆角']);
+    await waitFor(
+      async () => {
+        const done = (await listRuns(core, conv.id)).filter(
+          (run) => run.loopType === 'turn' && run.status === 'completed',
+        );
+        return done.length >= 2 ? done : null;
+      },
+      { label: 'supplement turn completed' },
+    );
+    // 转入痕迹在任务卡注入行（系统消息），不落 Bot 气泡。
+    await waitFor(
+      async () => {
+        const inject = (await listAllMessages(core, conv.id)).find(
+          (m) => (m.content as { phase?: string }).phase === 'inject',
+        );
+        return inject ?? null;
+      },
+      { label: 'inject entry visible' },
+    );
+    const botTexts = (await listMessages(core, conv.id))
+      .filter((m) => m.senderType === 'bot' && m.kind === 'text')
+      .map((m) => m.content.text);
+    expect(botTexts).toEqual([]);
+
+    // 与任务无关的下一句照常回复，不被「有任务在跑」误伤。
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((r) => r.lastUserText().includes('今天星期几'))
+        .replyText('今天星期三。'),
+    ]);
+    await sendBatch(core, conv.id, ['今天星期几']);
+    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '今天星期三。');
+    // 放行任务步并等它消费完，避免用例结束时还挂着 held 请求。
+    held.release();
+    await waitFor(() => (held.consumed ? true : null), { label: 'held task step finished' });
   }, 25_000);
 });
