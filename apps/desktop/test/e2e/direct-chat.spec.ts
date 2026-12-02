@@ -514,6 +514,13 @@ test('user markdown text stays visible on the default mono accent bubble', async
     const bubble = page.locator('[data-testid="user-bubble"]').first();
     await expect(bubble).toContainText('列表加粗', { timeout: 15_000 });
     await expect(bubble).toContainText('独立加粗');
+    // Markdown 管线是懒加载的：未就绪时走纯文本兜底，同样能看到「列表加粗」，
+    // 但没有 data-streamdown-* 节点。等真实 streamdown 节点出来再量色，
+    // 否则慢机（ubuntu CI）会读到 null。
+    await expect(bubble.locator('[data-streamdown-ul]')).toBeVisible({ timeout: 30_000 });
+    await expect(bubble.locator('[data-streamdown-strong]').first()).toBeVisible();
+    await expect(bubble.locator('[data-streamdown-codespan]')).toBeVisible();
+    await expect(bubble.locator('blockquote')).toBeVisible();
 
     // 默认「黑白」强调色的气泡底色恰好等于页面前景色（--foreground）。
     // streamdown 的 ul/ol、strong span、codespan 等都带 text-foreground；

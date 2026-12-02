@@ -294,10 +294,12 @@ describe('system prompt assembly', () => {
     // 插入并行任务 / 写域 / 认领三条，后续编号再后移三位。拟人交流条（意图
     // 不明确时先问清楚）插在 sync 进展之后；简洁表达条紧随人设规则，后续编号
     // 再各后移一位。
-    expect(prompt).toContain('13. 记忆：用户明确要求记住时调用 remember');
-    expect(prompt).toContain('14. 用户可以要求你更新你自己的 Profile');
+    // 编号会随平台规则增减漂移：结论默认一句 / 对外动作等用户提出等条目
+    // 插入后记忆段现为 15~17（以文案锚点为准，不钉死中间编号）。
+    expect(prompt).toContain('15. 记忆：用户明确要求记住时调用 remember');
+    expect(prompt).toContain('16. 用户可以要求你更新你自己的 Profile');
     expect(prompt).toContain('propose_profile_change');
-    expect(prompt).toContain('15. 注入的记忆可能已过时');
+    expect(prompt).toContain('17. 注入的记忆可能已过时');
     expect(prompt).not.toContain('mention_bot_ids');
     expect(prompt).toContain('memory_feedback');
     expect(prompt).toContain('注入的 <hard_constraints> 是用户明确要求必须遵守的硬性约束');
