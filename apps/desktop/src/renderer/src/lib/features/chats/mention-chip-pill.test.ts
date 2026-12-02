@@ -68,8 +68,8 @@ describe('.mention-chip-pill 样式', () => {
     expect(block).not.toBeNull();
     const declarations = block![1]!;
     // 圆角与底色在同一条规则里：任何补底（固定色白底 / 自动色反色底）都不会
-    // 出现直角色块；2px 是最小档位。
-    expect(declarations).toContain('border-radius: 2px');
+    // 出现直角色块；4px 是最小档位（2px 观感像直角，用户要求调到 4px）。
+    expect(declarations).toContain('border-radius: 4px');
     expect(declarations).toContain('background: var(--mention-chip-bg)');
     // 左右各 4px 内边距、-2px margin 抵消：净占位与 .mention-chip 的 2px 一致。
     expect(declarations).toContain('padding: 0 4px');
