@@ -48,11 +48,26 @@ describe('@提及胶囊：行内布局与基线', () => {
     expect(label).not.toContain('vertical-align: baseline');
   });
 
-  test('头像 / 图标行内对齐到文字中线，间距由 margin 提供', () => {
-    const rule = declarations('.mention-chip-avatar,\n.mention-chip-icon');
-    expect(rule).toContain('display: inline-flex');
-    expect(rule).toContain('vertical-align: middle');
-    expect(rule).toContain('margin-inline-end: 4px');
+  test('头像按 emoji 的墨迹中心上移，间距由 margin 提供', () => {
+    const avatar = declarations('.mention-chip-avatar');
+    expect(avatar).toContain('display: inline-flex');
+    // middle 把盒中心放在 x-height 中线上；正文 emoji 的墨迹中心更高，用
+    // position/top 做纯视觉上移（不参与行盒计算，也不受首字母占位头像的内部
+    // 文字基线影响——实测长度类 vertical-align 会把它整体下沉并撑高行盒 1px）。
+    expect(avatar).toContain('vertical-align: middle');
+    expect(avatar).toContain('position: relative');
+    expect(avatar).toMatch(/top:\s*-0\.24em/);
+    expect(avatar).toContain('margin-inline-end: 4px');
+    expect(avatar).not.toMatch(/vertical-align:\s*(-?[\d.]+px|-?[\d.]+em|text-bottom)/);
+  });
+
+  test('项目组 / 成员 / 路径图标保持文字中线对齐，不跟着头像上移', () => {
+    const icon = declarations('.mention-chip-icon');
+    expect(icon).toContain('display: inline-flex');
+    expect(icon).toContain('vertical-align: middle');
+    expect(icon).not.toContain('position: relative');
+    expect(icon).not.toContain('top:');
+    expect(icon).toContain('margin-inline-end: 4px');
   });
 
   test('组件模板里名称紧跟 {/if}，不留会被渲染成空格的空白', () => {

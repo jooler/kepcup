@@ -764,17 +764,28 @@ html.wco [data-streamdown='table-fullscreen'] {
   line-height: normal;
   vertical-align: text-bottom;
 }
-/* 胶囊里的头像 / 图标：inline-flex 保留内部居中，vertical-align: middle 让盒中心
-   贴近正文的 x-height 中线（比 baseline 对齐低半档，不会顶高行盒）。图标与名称
-   的间距用 margin 提供——inline 布局下模板里的换行会渲染成一个空格，所以
-   MentionChip 模板里 {/if} 后面直接接名称，不留空白。 */
-.mention-chip-avatar,
+/* 胶囊里的头像 / 图标都是行内盒，视觉位置由 vertical-align + 相对偏移决定。
+   头像是「emoji 位」：正文 emoji（🙂，14px）的墨迹中心在基线上方约 7.3px，
+   而 middle 只把盒中心放在约 3.9px（原来的头像因此低 3.3px，看起来就是
+   「头像偏低、名称偏高」）。再上移 0.24em（14px 字号 3.35px）后，16px / 14px
+   两种头像盒的墨迹中心与同一行 emoji 中心偏差 <0.4px（Chromium 实测）。
+   偏移用 position/top 而不是长度类 vertical-align：首字母占位头像的基线取内部
+   文字基线，长度类 vertical-align 会被它带偏、还撑高行盒 1px；top 只做视觉
+   偏移，不参与行盒计算，行高与原来一致。
+   项目组 / 成员 / 路径图标不是 emoji，保持 x-height 中线（middle）不变。
+   图标与名称的间距用 margin 提供——inline 布局下模板里的换行会渲染成一个空格，
+   所以 MentionChip 模板里 {/if} 后面直接接名称，不留空白。 */
+.mention-chip-avatar {
+  display: inline-flex;
+  vertical-align: middle;
+  position: relative;
+  top: -0.24em;
+  margin-inline-end: 4px;
+}
 .mention-chip-icon {
   display: inline-flex;
   vertical-align: middle;
   margin-inline-end: 4px;
-}
-.mention-chip-icon {
   opacity: 0.85;
 }
 
