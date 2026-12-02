@@ -60,6 +60,7 @@ import {
   buildClaimTools,
   buildPeerTaskTools,
   buildTaskTools,
+  type ConversationQuestionFacade,
   type TaskToolFacade,
 } from './task-tools.js';
 import type { SubagentToolFacade } from '../agent/subagent.js';
@@ -314,6 +315,12 @@ export interface ResponseToolDeps {
    * 对话轮不转发原文（§6.1 2026-11 修订）。
    */
   tasks?: TaskToolFacade | undefined;
+  /**
+   * 对话轮提问通道（`ask_user` 的对话形态）：发一张问答卡并结束本轮，不阻塞。
+   * 只在不处于初始化访谈、非 bot_direct 交换会话的对话轮提供；任务面用
+   * `tasks.ask`（阻塞到用户回答）。见 `buildAskUserTool`。
+   */
+  questions?: ConversationQuestionFacade | undefined;
   /**
    * D90 事项更新：本轮的触发批全是「事项更新」通知（对已派发事项的补充，不是新任务）时由宿主传入。
    * `startBlocked`：该事项链上已有在跑的任务时 start_task 返回的错误（null = 放行）；`messageIds`：
@@ -643,7 +650,8 @@ export function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description: '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
+    description:
+      '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -1209,18 +1217,22 @@ export function buildResponseTools(input: {
     },
   };
 
-  const coding = buildCodingTools(identity, {
-    gateway,
-    workspacePath: deps.workspacePath,
-    workdirPath: deps.workdirPath,
-    network: deps.network,
-    secrets: deps.secrets,
-    fsState: deps.fsState,
-    ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
-  }, {
-    // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
-    readOnlyBash: identity.loopType === 'turn',
-  });
+  const coding = buildCodingTools(
+    identity,
+    {
+      gateway,
+      workspacePath: deps.workspacePath,
+      workdirPath: deps.workdirPath,
+      network: deps.network,
+      secrets: deps.secrets,
+      fsState: deps.fsState,
+      ...(deps.toolOutputSpill !== undefined ? { toolOutputSpill: deps.toolOutputSpill } : {}),
+    },
+    {
+      // 任务派发摩擦③：对话轮的 bash 只跑只读命令（其余仍拉任务）。
+      readOnlyBash: identity.loopType === 'turn',
+    },
+  );
 
   // P07 memory tools (evidence = the triggering batch of this run).
   const memoryTools =
@@ -1628,6 +1640,10 @@ export function buildResponseTools(input: {
       ...triggerTools,
       ...mailTools,
       ...presentTools,
+      // 对话轮提问卡：初始化访谈用 ask_question（setup 工具面），不重复挂。
+      ...(deps.questions !== undefined && deps.setup === undefined
+        ? [buildAskUserTool({ identity, askTurn: deps.questions.ask.bind(deps.questions) })]
+        : []),
       ...settingsTools,
       // D80: the offer card is the turn's (cards facing the user, D75).
       ...(deps.schedule !== undefined

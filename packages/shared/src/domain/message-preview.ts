@@ -155,6 +155,10 @@ export function messagePreviewText(message: Message): string | null {
     // 工作目录变更通知代表工作环境变化：未读徽标会为它点亮，预览若停留在
     // 上一条消息会让用户困惑，所以取通知自身的文本。
     const content = message.content as { event?: unknown; text?: unknown };
+    if (content.event === 'conversation_question') {
+      const text = textOf(content.text);
+      return text.length > 0 ? line('❓', text) : null;
+    }
     if (
       content.event !== 'mail_status' &&
       content.event !== 'watch_status' &&

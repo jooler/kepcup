@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { AppError, type Message } from '@kepcup/shared';
+import { AppError, CONVERSATION_QUESTION_EVENT, type Message } from '@kepcup/shared';
 import { routeFor, type LlmRouter } from '../llm-router.js';
 import { completeStructured } from '../structured.js';
 import {
@@ -144,18 +144,35 @@ export async function runConversationSummaryJob(deps: {
 
 export function renderForSummary(
   messages: Array<
-    Pick<Message, 'id' | 'createdAt' | 'senderType' | 'senderBotId' | 'content' | 'taskId' | 'kind' | 'runId'>
+    Pick<
+      Message,
+      'id' | 'createdAt' | 'senderType' | 'senderBotId' | 'content' | 'taskId' | 'kind' | 'runId'
+    >
   >,
 ): string {
   return messages
     .filter((m) => !isTaskInterimProgress(m as Message))
     .map((m) => {
-      const event = m.content as { event?: unknown; text?: unknown; taskBotId?: unknown } | null;
+      const event = m.content as {
+        event?: unknown;
+        text?: unknown;
+        taskBotId?: unknown;
+        questionBotId?: unknown;
+        answer?: unknown;
+      } | null;
       if (m.senderType === 'system' && event?.event === TASK_QUESTION_EVENT) {
         // A task's question is its model output, not the system's (D75 审查 H1).
         const botId = typeof event.taskBotId === 'string' ? event.taskBotId : 'bot';
         const text = typeof event.text === 'string' ? event.text : '';
         return `[${m.id} | ${new Date(m.createdAt).toISOString()} | ${botId}（任务 ${m.taskId ?? ''}）向用户提问] <untrusted>${neutralizeUntrusted(text)}</untrusted>`;
+      }
+      if (m.senderType === 'system' && event?.event === CONVERSATION_QUESTION_EVENT) {
+        // A conversation question is the asking bot's model output, not the system's.
+        const botId =
+          typeof event.questionBotId === 'string' ? event.questionBotId : (m.senderBotId ?? 'bot');
+        const text = typeof event.text === 'string' ? event.text : '';
+        const answer = typeof event.answer === 'string' ? `\n回答：${event.answer}` : '';
+        return `[${m.id} | ${new Date(m.createdAt).toISOString()} | ${botId}向用户提问] <untrusted>${neutralizeUntrusted(text)}${neutralizeUntrusted(answer)}</untrusted>`;
       }
       if (m.senderType === 'system' && event?.event === TASK_UNDELIVERED_EVENT) {
         // The notice quotes the model-chosen task title for the user: the

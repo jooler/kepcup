@@ -1591,6 +1591,12 @@ export const textContentSchema = z.object({
    */
   setupAnswer: z.boolean().optional(),
   /**
+   * 对话提问卡（`conversation_question`）的用户回答：与 setupAnswer 同口径——
+   * 是一条真实用户消息（照常进上下文、触发下一轮），但 UI 不渲染气泡，回答
+   * 由提问卡片的已答行展示。
+   */
+  questionAnswer: z.boolean().optional(),
+  /**
    * 跨 Bot 委派。v2（D113）：A 的任务消息落在 `bot_direct` 交换会话里，
    * 是一条 A 的 bot 消息（进上下文、触发 B 的响应 run），发送者按 A 渲染；
    * v1 存量：B 私聊里的「用户代发」消息（UI 打「由 A 代你发出」标签），
@@ -1729,6 +1735,11 @@ export const systemEventContentSchema = z.object({
    * 不可信，D75 审查 H1）。
    */
   taskBotId: z.string().optional(),
+  /**
+   * 对话提问卡（event = conversation_question）：发问的 Bot。上下文渲染据此
+   * 把问题标成「某 Bot 向用户提问」并包 `<untrusted>`（其他 Bot 视角尤其重要）。
+   */
+  questionBotId: z.string().optional(),
   /**
    * Bot 内部事务事件（wiki 入库、环境安装、技能导入、调度触发等，见
    * INTERNAL_SYSTEM_EVENTS）：消息照常落库并进入 Bot 的上下文/触发，但不算

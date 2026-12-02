@@ -1,6 +1,7 @@
 import {
   BOT_HANDED_OVER_EVENT,
   BOT_HANDOVER_EVENT,
+  CONVERSATION_QUESTION_EVENT,
   parseLocalPathMentionToken,
   PROJECT_MENTION_PREFIX,
   RECENT_MESSAGES_MAX,
@@ -269,6 +270,57 @@ export function shownAttachmentsNote(content: TaskEventContent): string {
       ? names.join('、')
       : `${names.slice(0, TASK_SHOWN_ATTACHMENTS_NOTE_MAX).join('、')} 等 ${names.length} 个文件`;
   return `\n（宿主备注：任务执行中已把 ${shown} 作为消息附件直接发进本对话，用户已经看到，无需再用 send_message 发送这些文件，除非用户明确要求重发。）`;
+}
+
+/**
+ * A conversation turn's question card (`ask_user` on the turn surface). The
+ * question is the asking bot's model output — other bots (and the asker's own
+ * future context) must see it attributed, never as a bare 「系统」 line.
+ */
+function renderConversationQuestionLine(
+  message: Message,
+  options: RenderMessageOptions,
+  time: string,
+): string {
+  const content = message.content as {
+    text?: unknown;
+    options?: unknown;
+    answer?: unknown;
+    questionBotId?: unknown;
+    questionMode?: unknown;
+    questionFields?: unknown;
+  };
+  const botId =
+    typeof content.questionBotId === 'string' ? content.questionBotId : (message.senderBotId ?? '');
+  const asker =
+    botId.length === 0
+      ? '某个 Bot'
+      : options.selfBotId === botId
+        ? '你'
+        : (options.botNames.get(botId) ?? botId);
+  const choices = Array.isArray(content.options)
+    ? content.options.filter((option): option is string => typeof option === 'string')
+    : [];
+  const parts = [typeof content.text === 'string' ? content.text : ''];
+  if (choices.length > 0) {
+    parts.push(
+      `${content.questionMode === 'multi' ? '选项（可多选）' : '选项'}：${choices.join(' / ')}`,
+    );
+  }
+  if (content.questionMode === 'form' && Array.isArray(content.questionFields)) {
+    const fields = content.questionFields
+      .map((field) =>
+        field !== null &&
+        typeof field === 'object' &&
+        typeof (field as { label?: unknown }).label === 'string'
+          ? (field as { label: string }).label
+          : '',
+      )
+      .filter((label) => label !== '');
+    if (fields.length > 0) parts.push(`表单字段：${fields.join(' / ')}`);
+  }
+  if (typeof content.answer === 'string') parts.push(`回答：${content.answer}`);
+  return `[${message.id} | ${time} | ${asker}向用户提问] <untrusted>${neutralizeUntrusted(parts.join('\n'))}</untrusted>`;
 }
 
 /** The visible question card of a task waiting for the user (design 30 §2.4.6). */
@@ -599,6 +651,12 @@ export function renderMessageLine(
       : `任务 ${content.taskId}→你（${label}）`;
     const body = clipTaskBody(taskEventBody(content), message, taskLines, content.phase);
     return `[${message.id} | ${time} | ${direction}] ${body}${shownAttachmentsNote(content)}`;
+  }
+  if (
+    message.kind === 'system_event' &&
+    (message.content as { event?: unknown }).event === CONVERSATION_QUESTION_EVENT
+  ) {
+    return renderConversationQuestionLine(message, options, time);
   }
   if (
     message.kind === 'system_event' &&

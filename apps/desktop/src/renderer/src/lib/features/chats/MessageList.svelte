@@ -91,6 +91,15 @@
     ) {
       return `bot:${session.view?.conversation.directBotId ?? ''}`;
     }
+    // 普通对话提问卡（ask_user 对话轮形态）也是 Bot 侧的消息条目，按发问
+    // Bot 参与连排（项目组里不同 Bot 的提问不合并）。
+    if (
+      message.kind === 'system_event' &&
+      'event' in message.content &&
+      message.content.event === 'conversation_question'
+    ) {
+      return `bot:${message.senderBotId ?? ''}`;
+    }
     return null;
   }
   const chainKeys = $derived(messages.map(chainKey));

@@ -94,6 +94,7 @@ import {
   tasksActiveInputSchema,
   tasksActiveOutputSchema,
   tasksAnswerInputSchema,
+  questionsAnswerInputSchema,
   tasksInjectInputSchema,
   tasksInjectOutputSchema,
   tasksListByBotInputSchema,
@@ -646,7 +647,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           }
         : {}),
       ...(conversation.type === 'dm'
-        ? { peerPrincipalIds: domain.conversations.principals(conversation.id).map((p) => p.principalId) }
+        ? {
+            peerPrincipalIds: domain.conversations
+              .principals(conversation.id)
+              .map((p) => p.principalId),
+          }
         : {}),
     };
   };
@@ -1069,11 +1074,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // an external agent never receives (P1/P2) — it would stay interviewing.
       // ''（跟随应用默认）与 'builtin' 都不是外部智能体，不受此限。
       const createdAgentId = input.profile.runtime.agent.id;
-      if (
-        input.interview &&
-        createdAgentId.length > 0 &&
-        createdAgentId !== 'builtin'
-      ) {
+      if (input.interview && createdAgentId.length > 0 && createdAgentId !== 'builtin') {
         throw new AppError(
           'INVALID_INPUT',
           '对话式新建暂不支持外部智能体：请先用内置模型创建，再切换',
@@ -1332,7 +1333,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const principalId = callerPrincipal();
         if (principalId !== null) await assertConversationAccessible(input.id, principalId);
         const conversation = domain.conversations.get(input.id);
-        return { conversation: conversation ? conversationView(conversation, { principalId }) : null };
+        return {
+          conversation: conversation ? conversationView(conversation, { principalId }) : null,
+        };
       },
     ),
     'conversations.openDirect': method(
@@ -1620,20 +1623,18 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- 消息 reaction（AI 内容举报 §5.6 / §6.6）：只存本机 main.db，不进消息
     // 内容、不参与团队同步；emoji 白名单由 ReactionsService 二次校验，null =
     // 取消。不校验消息存在（团队消息可能不在本机库）。 ---
-    'messages.react': method(
-      messagesReactInputSchema,
-      messagesReactOutputSchema,
-      async (input) => {
-        domain.reactions.set(
-          input.scope,
-          input.conversationId,
-          input.messageId,
-          input.clientId,
-          input.emoji,
-        );
-        return { reactions: domain.reactions.list(input.scope, input.conversationId, input.clientId) };
-      },
-    ),
+    'messages.react': method(messagesReactInputSchema, messagesReactOutputSchema, async (input) => {
+      domain.reactions.set(
+        input.scope,
+        input.conversationId,
+        input.messageId,
+        input.clientId,
+        input.emoji,
+      );
+      return {
+        reactions: domain.reactions.list(input.scope, input.conversationId, input.clientId),
+      };
+    }),
     'messages.reactions': method(
       messagesReactionsInputSchema,
       messagesReactionsOutputSchema,
@@ -1911,6 +1912,21 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     })),
     'tasks.answer': method(tasksAnswerInputSchema, okOutputSchema, async (input) => {
       orchestrator.tasks.answerQuestion(input.messageId, input.answer, input.values);
+      return { ok: true as const };
+    }),
+    // 对话提问卡（`ask_user` 的对话轮形态）：作答后唤醒发问的 Bot。
+    'questions.answer': method(questionsAnswerInputSchema, okOutputSchema, async (input) => {
+      const principalId = callerPrincipal();
+      if (principalId !== null) {
+        const card = domain.messages.getById(input.messageId);
+        if (card !== null) await assertConversationAccessible(card.conversationId, principalId);
+      }
+      orchestrator.answerUserQuestion(
+        input.messageId,
+        input.answer,
+        input.values,
+        principalId !== null ? { id: principalId, name: null } : undefined,
+      );
       return { ok: true as const };
     }),
     // D115 任务直注（任务详情页注入坞，docs/design/56 §1）：自由文本 + 直带
@@ -2297,10 +2313,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       localSkillsListOutputSchema,
       async (input) => services.localSkills!.list(input),
     ),
-    'skills.local.scan': method(
-      localSkillsListInputSchema,
-      localSkillsListOutputSchema,
-      async () => services.localSkills!.list({ scan: true }),
+    'skills.local.scan': method(localSkillsListInputSchema, localSkillsListOutputSchema, async () =>
+      services.localSkills!.list({ scan: true }),
     ),
     'skills.local.setEnabled': method(
       localSkillSetEnabledInputSchema,
@@ -2546,21 +2560,17 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
 
     // --- schedules (P10) -----------------------------------------------------
-    'schedules.list': method(
-      schedulesListInputSchema,
-      schedulesListOutputSchema,
-      async (input) => {
-        // 62.11 C13：有调用者时列表按调用者过滤；无调用者 = 现状。
-        const principalId = callerPrincipal();
-        return {
-          schedules:
-            services.schedules?.listEntries(
-              input.conversationId,
-              principalId !== null ? principalId : undefined,
-            ) ?? [],
-        };
-      },
-    ),
+    'schedules.list': method(schedulesListInputSchema, schedulesListOutputSchema, async (input) => {
+      // 62.11 C13：有调用者时列表按调用者过滤；无调用者 = 现状。
+      const principalId = callerPrincipal();
+      return {
+        schedules:
+          services.schedules?.listEntries(
+            input.conversationId,
+            principalId !== null ? principalId : undefined,
+          ) ?? [],
+      };
+    }),
     'schedules.cancel': method(
       schedulesCancelInputSchema,
       schedulesCancelOutputSchema,
@@ -2646,9 +2656,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         }),
         // 回收站视图照旧不出分组；正常视图按调用者过滤分组（无调用者 = 全部）。
         groups:
-          input.trashed === true
-            ? []
-            : requireMemos(services).listGroups(principalId ?? undefined),
+          input.trashed === true ? [] : requireMemos(services).listGroups(principalId ?? undefined),
       };
     }),
     'memos.create': method(memosCreateInputSchema, memosMemoOutputSchema, async (input) => ({
@@ -2701,12 +2709,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       return { ok: true as const };
     }),
     'memos.move': method(memosMoveInputSchema, memosMoveOutputSchema, async (input) => ({
-      memo: requireMemos(services).move(
-        input.id,
-        input.groupId,
-        input.beforeId,
-        callerPrincipal(),
-      ),
+      memo: requireMemos(services).move(input.id, input.groupId, input.beforeId, callerPrincipal()),
     })),
 
     // --- 辅助阅读便签（main.db stickies；删除对话随 conversations FK 级联）。
@@ -2721,7 +2724,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       stickiesCreateOutputSchema,
       async (input) => {
         domain.conversations.getOrThrow(input.conversationId);
-        return { stickie: domain.stickies.create({ ...input, ownerPrincipalId: callerPrincipal() }) };
+        return {
+          stickie: domain.stickies.create({ ...input, ownerPrincipalId: callerPrincipal() }),
+        };
       },
     ),
     'stickies.update': method(

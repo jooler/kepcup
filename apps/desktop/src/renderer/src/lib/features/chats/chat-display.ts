@@ -145,13 +145,15 @@ export function chatDisplayCategory(message: Message): ChatDisplayCategory | nul
       case 'bot_handed_over':
         return 'handoverNotes';
       // route_suggestion（管家路由）、初始化访谈、任务提问、设置卡、协作
-      // 暂停卡：需要用户接手，锁定不可关。按事件名归类、不看 payload——
-      // core 发射侧必带 payload（访谈带 options、设置卡带 setting），缺
-      // payload 的存量行会落灰色提示条形态，但按锁定处理无害（不会误藏）。
+      // 暂停卡 / 普通对话提问卡（ask_user 对话轮形态）：需要用户接手，锁定
+      // 不可关。按事件名归类、不看 payload——core 发射侧必带 payload（访谈
+      // 带 options、设置卡带 setting），缺 payload 的存量行会落灰色提示条
+      // 形态，但按锁定处理无害（不会误藏）。
       case 'route_suggestion':
       case 'bot_setup_question':
       case 'bot_setup_path_question':
       case 'task_question':
+      case 'conversation_question':
       case SETTING_CARD_EVENT:
       case 'episode_paused':
         return null;

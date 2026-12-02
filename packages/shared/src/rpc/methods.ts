@@ -1973,6 +1973,17 @@ export const tasksAnswerInputSchema = z.object({
   values: askUserValuesSchema.optional(),
 });
 /**
+ * 对话提问卡（`conversation_question`，`ask_user` 的对话轮形态）：用户作答后
+ * 卡片写回 `answer`，并落一条带 `questionAnswer` 标记的用户消息唤醒发问的 Bot。
+ */
+export const questionsAnswerInputSchema = z.object({
+  messageId: z.string().min(1),
+  /** 单选：点选的候选；多选 / 表单：卡片上显示的一行（core 以 `values` 为准重新生成）。 */
+  answer: z.string().min(1).max(4000),
+  /** 多选 = 选中的候选列表；表单 = 字段名 → 文本。单选不带。 */
+  values: askUserValuesSchema.optional(),
+});
+/**
  * D115 任务直注：用户在任务详情页注入坞对非终态任务自由文本追加指令。语义与
  * 对话轮的 `inject_task` 完全一致（等问即回答 / 运行中 steer / 未启动入简报 /
  * 外部 Agent `queued`），见 docs/design/56 §1。
@@ -3398,6 +3409,7 @@ export const rpcMethodSchemas = {
   'tasks.usage': { input: taskIdInputSchema, output: tasksUsageOutputSchema },
   'tasks.active': { input: tasksActiveInputSchema, output: tasksActiveOutputSchema },
   'tasks.answer': { input: tasksAnswerInputSchema, output: okOutput },
+  'questions.answer': { input: questionsAnswerInputSchema, output: okOutput },
   // D115 任务直注（Bot 详情「任务」tab 与任务详情页注入坞，docs/design/56 §1）。
   'tasks.inject': { input: tasksInjectInputSchema, output: tasksInjectOutputSchema },
   'tasks.listByBot': { input: tasksListByBotInputSchema, output: tasksListByBotOutputSchema },
@@ -4251,6 +4263,7 @@ export const APP_METHODS = [
   'tasks.get',
   'tasks.active',
   'tasks.answer',
+  'questions.answer',
   'tasks.inject',
   'tasks.listByBot',
   'tasks.listByProject',

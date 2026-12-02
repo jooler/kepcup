@@ -138,6 +138,15 @@ describe('messagePreviewText（最后一条消息）', () => {
         }),
       ),
     ).toBe('⚠️ 连接被拒绝');
+    // 对话提问是用户可答的条目：左栏预览也要能看到问题。
+    expect(
+      messagePreviewText(
+        message({
+          kind: 'system_event',
+          content: { event: 'conversation_question', text: '用哪个方案？' },
+        }),
+      ),
+    ).toBe('❓ 用哪个方案？');
   });
 
   it('工作目录变更通知取自身文本作为预览（未读徽标亮着时不能停留在上一条）', () => {

@@ -190,6 +190,8 @@
     return () => tasks.release(convId);
   });
   const pendingQuestion = $derived(pendingTaskQuestionOf(questionSession?.messages ?? [], taskId));
+  /** 任务视图 / 提问卡作答走卡片归属会话的来源（团队任务不能查本地 core）。 */
+  const taskSource = $derived(questionSession?.source ?? chatSession.source);
   /**
    * 注入坞的等问提示行：标志与未答提问卡必须同时成立（见
    * `injectionAwaitingAnswer`）。两者来源不同，任一陈旧都会让提示行与卡片
@@ -273,8 +275,9 @@
 
   $effect(() => {
     const id = taskId;
+    const source = taskSource;
     taskChecked = false;
-    void tasks.ensure(id).finally(() => {
+    void tasks.ensure(id, source).finally(() => {
       if (id === taskId) taskChecked = true;
     });
   });

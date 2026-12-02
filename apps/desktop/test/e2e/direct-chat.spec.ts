@@ -136,6 +136,46 @@ test('direct send: Enter sends immediately, Cmd+Enter too, reply works', async (
   }
 });
 
+test('conversation ask_user is a message-list entry (not a modal) and answers in place', async () => {
+  test.setTimeout(180_000);
+  const session = await startSession('kepcup-e2e-chat-question-');
+  const { page, llm } = session;
+  try {
+    await waitReady(page);
+    await createBotAndOpenChat(page, '小问答');
+
+    llm.script('mock-main', [
+      step().replyToolCall('ask_user', { question: '选哪个方案？', options: ['A 方案', 'B 方案'] }),
+      step()
+        .expect((req) => req.lastUserText().includes('B 方案'))
+        .replyText('按 B 方案处理'),
+    ]);
+    const composer = page.locator('[data-testid="composer-input"]');
+    await composer.fill('帮我选一个');
+    await composer.press('Enter');
+
+    // 提问是消息列表里的 Bot 侧条目，不是弹层：main 区域仍可见，卡片绑在 message-list 内。
+    const card = page.locator(
+      '[data-testid="message-list"] [data-testid="conversation-question-card"]',
+    );
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    await expect(card.locator('[data-testid="conversation-question-text"]')).toContainText(
+      '选哪个方案？',
+    );
+    await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
+    await card.locator('[data-testid="conversation-question-option-1"]').click();
+    await expect(card).toHaveAttribute('data-answered', 'true', { timeout: 30_000 });
+    await expect(card.locator('[data-testid="conversation-question-answer"]')).toContainText(
+      'B 方案',
+    );
+    await expect(page.locator('[data-testid="bot-bubble"]').last()).toContainText('按 B 方案处理', {
+      timeout: 30_000,
+    });
+  } finally {
+    await closeSession(session);
+  }
+});
+
 test('a send shows the run status without cancel until the reply lands', async () => {
   test.setTimeout(180_000);
   const session = await startSession('kepcup-e2e-status-');

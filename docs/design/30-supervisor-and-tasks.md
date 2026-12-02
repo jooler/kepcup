@@ -240,6 +240,7 @@ Bot X 的上下文里，三类与任务相关的行分别渲染为：
 - 用户点选卡上的选项（RPC `tasks.answer`）→ 答案**直接注入该任务**，不经对话轮（与审批卡同理），记为一条 `inject` 条目，卡片显示所选答案。
 - 用户用自由文本回答 → 进对话轮，对话轮从 `<tasks>` 看到哪个任务在等输入，用 `inject_task` 转交（带 `source_message_ids`）：对一个正在等问题的任务，`inject_task` 就是回答——它解除阻塞并作为 `ask_user` 的返回值交给任务，而不是作为 steering 注入；转交的文本带上 `source_message_ids` 指向的用户原消息（附件行等，与普通追加相同），问题卡上只显示转交的文本。
 - 任务被取消 / 结束时未答的问题作废。外部智能体任务没有 `ask_user`（不在任何宿主能力包内）。
+- **对话轮提问（2026-12-03）**：同一个 `ask_user` 也注册在对话轮工具面（初始化访谈用 `ask_question`，不重复挂；`bot_direct` 交换会话不挂，执行中的提问走任务归属映射）。对话轮**不阻塞**：宿主写一张共享时间线上的提问卡（`system_event`，`event='conversation_question'`，`questionBotId` = 发问 Bot），工具立即返回 `terminate`，本轮结束；用户作答（RPC `questions.answer`）时卡片写回 `answer`，落一条带 `questionAnswer` 标记的用户消息（UI 不渲染气泡，由卡片展示已答行），按会话类型唤醒发问的 Bot（项目组点名发问者；直聊 / 看板卡片对话投递 mailbox）。多选 / 表单与任务卡共用 `checkAskUserAnswer`。普通追问仍直接写在回复里，卡片只用于拍板或一次收集结构化信息。
 
 ## 3 任务状态机与「必有结算」
 

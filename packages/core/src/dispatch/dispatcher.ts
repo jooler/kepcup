@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { type Message } from '@kepcup/shared';
+import { CONVERSATION_QUESTION_EVENT, type Message } from '@kepcup/shared';
 import { builtinModelRef, type LlmRouter } from '../agent/llm-router.js';
 import { isTaskInterimProgress, renderMessageLine } from '../agent/context/conversation.js';
 import type { AgentEngine } from '../agent/types.js';
@@ -58,6 +58,16 @@ export function explicitTargets(
     if (message.replyTo !== null) {
       const replied = resolveMessage(message.replyTo);
       if (replied !== null && replied.senderType === 'bot' && replied.senderBotId !== null) {
+        add(replied.senderBotId, 'reply');
+      } else if (
+        replied !== null &&
+        replied.kind === 'system_event' &&
+        'event' in replied.content &&
+        replied.content.event === CONVERSATION_QUESTION_EVENT &&
+        replied.senderBotId !== null
+      ) {
+        // 自由文本回答关联到提问卡：这条消息的目标就是发问的 Bot（宿主确定性
+        // 目标，不再交给续接判断 / 负责人网关去猜）。
         add(replied.senderBotId, 'reply');
       }
     }

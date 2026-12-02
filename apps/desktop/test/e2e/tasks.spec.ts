@@ -190,14 +190,11 @@ test('start a task → task card → progress attributed → inject line → res
     // A new message: the turn forwards it to the task; the card shows the line.
     // D148：inject 转入成功即结束本轮，没有「已转给」收尾气泡。
     llm.script('mock-main', [
-      step()
-        .inTurn()
-        .expect(turnWith('顺便加上日期'))
-        .replyToolCall('inject_task', {
-          task_id: taskId,
-          text: '顺便加上日期',
-          continue_turn: false,
-        }),
+      step().inTurn().expect(turnWith('顺便加上日期')).replyToolCall('inject_task', {
+        task_id: taskId,
+        text: '顺便加上日期',
+        continue_turn: false,
+      }),
       final,
       step().inTurn().expect(isWake).replyText('笔记整理好了，加了日期'),
     ]);
@@ -332,6 +329,66 @@ test('a task question card: picking an option goes straight into the task', asyn
     await expect(taskCard(page, '选方案')).toHaveAttribute('data-task-state', 'completed', {
       timeout: 30_000,
     });
+  } finally {
+    llm.releaseAll();
+    await closeSession(session);
+  }
+});
+
+test('a task question shows in the bot conversation without opening task detail; the detail pins the same card and can answer it', async () => {
+  test.setTimeout(240_000);
+  const session = await startSession('kepcup-e2e-task-question-both-');
+  const { page, llm } = session;
+  try {
+    await waitReady(page);
+    await createBotAndOpenChat(page, '小双问');
+
+    llm.script('mock-main', [
+      startTask('双视图提问', false),
+      step().inTurn().replyText('好的，我去看看'),
+      step()
+        .inTask()
+        .replyToolCall('ask_user', { question: '选哪个方案？', options: ['A 方案', 'B 方案'] }),
+      step()
+        .inTask()
+        .expect((req) => JSON.stringify(req.body).includes('B 方案'))
+        .replyText('RESULT 选 B 方案完成'),
+      step().inTurn().expect(isWake).replyText('按 B 方案完成了'),
+    ]);
+    await send(page, '双视图提问');
+
+    // 任务刚触发提问、用户还没有打开任务详情：对话消息列表里就要出现可答卡片。
+    const conversationQuestion = page.locator(
+      '[data-testid="message-list"] [data-testid="task-question-card"]',
+    );
+    await expect(conversationQuestion).toBeVisible({ timeout: 60_000 });
+    await expect(conversationQuestion.locator('[data-testid="task-question-text"]')).toContainText(
+      '选哪个方案？',
+    );
+
+    // 打开任务详情：同一个未答提问卡固定在时间线下方，可在详情页直接回答。
+    await taskCard(page, '双视图提问').click();
+    await expect(page.locator('[data-testid="task-run-view"]')).toBeVisible({ timeout: 15_000 });
+    const detailQuestion = page.locator(
+      '[data-testid="task-run-question"] [data-testid="task-question-card"]',
+    );
+    await expect(detailQuestion).toBeVisible({ timeout: 15_000 });
+    await expect(detailQuestion).toHaveAttribute('data-answered', 'false');
+    await expect(detailQuestion.locator('[data-testid="task-question-text"]')).toContainText(
+      '选哪个方案？',
+    );
+    await detailQuestion.locator('[data-testid="task-question-option-1"]').click();
+    // 回答后未答提问条即收起（任务继续执行），回到对话看同一张卡的已答行。
+    await expect(page.locator('[data-testid="task-run-question"]')).toHaveCount(0, {
+      timeout: 30_000,
+    });
+
+    // 回到对话：同一张卡已经是已答态（两处同源，不是各自一份状态）。
+    await page.locator('[data-testid="task-run-back"]').click();
+    await expect(conversationQuestion).toHaveAttribute('data-answered', 'true', {
+      timeout: 30_000,
+    });
+    await expect(botBubble(page, '按 B 方案完成了')).toBeVisible({ timeout: 60_000 });
   } finally {
     llm.releaseAll();
     await closeSession(session);

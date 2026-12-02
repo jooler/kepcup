@@ -6,12 +6,13 @@ import type { TaskView } from '@kepcup/shared';
  * taskId 并确保任务视图已加载，关闭时清空；空 id 不改变当前页面。
  */
 
-const { calls, getResult, injectResult, eventHandlers, getDeferred } = vi.hoisted(() => ({
+const { calls, getResult, injectResult, eventHandlers, getDeferred, sources } = vi.hoisted(() => ({
   calls: [] as Array<{ method: string; payload: Record<string, unknown> }>,
   getResult: { task: null as TaskView | null },
   injectResult: { delivery: 'delivered' as 'delivered' | 'queued' },
   eventHandlers: {} as Record<string, Array<(payload: unknown) => void>>,
   getDeferred: { promise: null as Promise<void> | null },
+  sources: [] as string[],
 }));
 
 vi.mock('$lib/rpc/client.svelte', () => ({
@@ -35,6 +36,19 @@ vi.mock('$lib/rpc/client.svelte', () => ({
     },
   },
 }));
+
+// tasks store 的 ensure / answer 按会话来源走 connections；本机场景恒 local。
+vi.mock('$lib/rpc/connections.svelte', async () => {
+  const { core } = await import('$lib/rpc/client.svelte');
+  return {
+    connections: {
+      get: (source: string) => {
+        sources.push(source);
+        return core;
+      },
+    },
+  };
+});
 
 const { tasks } = await import('./tasks.svelte');
 
@@ -71,6 +85,7 @@ function taskView(taskId: string, state: TaskView['state'] = 'running'): TaskVie
 describe('tasks.openDetail / closeDetail', () => {
   beforeEach(() => {
     calls.length = 0;
+    sources.length = 0;
     getResult.task = null;
     getDeferred.promise = null;
     tasks.byId = {};
@@ -154,6 +169,30 @@ describe('tasks.openDetail / closeDetail', () => {
   });
 });
 
+describe('tasks 的会话来源路由（团队任务）', () => {
+  beforeEach(() => {
+    calls.length = 0;
+    sources.length = 0;
+    getResult.task = null;
+    tasks.byId = {};
+  });
+
+  it('ensure / answer 走会话对应的 connection，而不是恒走本地 core', async () => {
+    getResult.task = taskView('task_team');
+    await tasks.ensure('task_team', 'team:h1');
+    await tasks.answer('msg_q', 'A', undefined, 'team:h1');
+    expect(sources).toEqual(['team:h1', 'team:h1']);
+    expect(calls).toContainEqual({
+      method: 'tasks.get',
+      payload: { taskId: 'task_team' },
+    });
+    expect(calls).toContainEqual({
+      method: 'tasks.answer',
+      payload: { messageId: 'msg_q', answer: 'A' },
+    });
+  });
+});
+
 describe('tasks.inject（D115 任务直注，docs/design/56 §1）', () => {
   beforeEach(() => {
     calls.length = 0;
@@ -193,6 +232,7 @@ describe('tasks.inject（D115 任务直注，docs/design/56 §1）', () => {
 describe('终态 run.status 兜底刷新执行报告', () => {
   beforeEach(() => {
     calls.length = 0;
+    sources.length = 0;
     getResult.task = null;
     getDeferred.promise = null;
     tasks.byId = {};

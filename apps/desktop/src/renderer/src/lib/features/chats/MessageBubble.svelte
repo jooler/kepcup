@@ -21,6 +21,7 @@
   import TaskQuestionCard from '$lib/features/tasks/TaskQuestionCard.svelte';
   import ResolutionCard from '$lib/features/team/ResolutionCard.svelte';
   import SetupQuestionCard from './SetupQuestionCard.svelte';
+  import ConversationQuestionCard from './ConversationQuestionCard.svelte';
   import SetupPathCard from './SetupPathCard.svelte';
   import ChatMessageRow from './ChatMessageRow.svelte';
   import EpisodePausedCard from './EpisodePausedCard.svelte';
@@ -178,6 +179,13 @@
       'event' in message.content &&
       message.content.event === 'task_question',
   );
+  // 对话提问卡（ask_user 的对话轮形态）：用户作答后唤醒发问的 Bot。
+  const isConversationQuestion = $derived(
+    isSystem &&
+      message.kind === 'system_event' &&
+      'event' in message.content &&
+      message.content.event === 'conversation_question',
+  );
 
   // 管家路由卡（D70 §2.4）：建议去哪，一键跳转 / 交给管家转交。
   const isRouteCard = $derived(
@@ -321,6 +329,11 @@
 {:else if isTaskQuestion}
   <div class="flex w-full py-1">
     <TaskQuestionCard {message} />
+  </div>
+{:else if isConversationQuestion}
+  <!-- 对话提问：消息列表里的 Bot 侧条目（与初始化访谈卡同形，不是弹层） -->
+  <div class="flex w-full py-1">
+    <ConversationQuestionCard {message} {merge} />
   </div>
 {:else if isRouteCard}
   <div class="flex w-full py-1">

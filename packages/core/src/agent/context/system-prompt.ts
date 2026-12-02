@@ -171,6 +171,8 @@ export interface SystemPromptInput {
    * 现（现状逐字节）。
    */
   hasCodemodeTool?: boolean | undefined;
+  /** Conversation turn has the `ask_user` card tool (not setup interviews / bot_direct). */
+  hasAskUserTool?: boolean | undefined;
   /**
    * T9（62.11 C10 提示词侧）：宿主按 run 提供的 `<host_rules>` 段正文（出卡
    * 时机等宿主语义）。缺省 / 空串 = 段不出现（现状逐字节）。
@@ -729,6 +731,14 @@ const PLUGIN_TOOLS_RULE =
   '缺少某项能力（如处理某类文件、接入某个服务）且已装技能与预置技能都解决不了时，先用 plugin_search 检索官方插件市场；有合适的认证插件再用 plugin_request_install 请用户确认安装（只会弹确认卡，由用户决定，安装后你会被续跑）；不要索要令牌或密钥，不要对同一插件重复请求。';
 
 /**
+ * 对话轮提问卡（`ask_user` 的对话形态）：只在工具确实注册时注入（普通对话 /
+ * 项目组 / 看板卡片对话；初始化访谈用 ask_question，不注入）。卡片会结束本轮，
+ * 用户回答后作为新消息回来，所以只用于「需要拍板 / 一次收集结构化信息」。
+ */
+const ASK_USER_TURN_RULE =
+  '需要用户在几个方案里拍板，或要一次收集几项结构化信息（日期、数量、选项）时，用 ask_user 直接发出问答卡（问题 + 候选答案 / 表单）；发出后本轮结束，用户回答后会以一条新消息回到你，再继续。普通追问、寒暄、没有候选答案的开放问题直接写在回复里，不要用卡片代替对话，也不要连着问很多次。';
+
+/**
  * D145 M2（Phase B）：codemode 使用引导。pi 官方 guidelines 语义（批量独立
  * 调用 Promise.allSettled、链式调用、大结果过滤后再返回，pi codemode 工具的
  * promptGuidelines 原话）+ kepcup 场景化（审批类工具脚本不可调、store/load 跨
@@ -1092,6 +1102,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     }
     if (input.workbenchUpdate === true) {
       rules = [...rules, `${rules.length + 1}. ${WORKBENCH_UPDATE_RULE}`];
+    }
+    if (isTurn && input.hasAskUserTool === true) {
+      rules = [...rules, `${rules.length + 1}. ${ASK_USER_TURN_RULE}`];
     }
     if (input.hasCodemodeTool === true) {
       rules = [...rules, `${rules.length + 1}. ${CODEMODE_RULE}`];

@@ -34,12 +34,20 @@ export function isVisibleInTranscript(
   approvals: Readonly<Record<string, Approval | undefined>> = {},
   display: ChatDisplayFilter | null = null,
 ): boolean {
-  // 初始化问询的用户回答（setupAnswer）不渲染气泡——回答由问题卡片的已答行
-  // 展示；消息本身仍在（上下文/引用/记忆证据都用得到）。
+  // 初始化问询 / 对话提问卡的用户回答（setupAnswer / questionAnswer）不渲染
+  // 气泡——回答由卡片自己的已答行展示；消息本身仍在（上下文/引用/记忆证据
+  // 都用得到）。
   if (
     message.kind === 'text' &&
     'setupAnswer' in message.content &&
     message.content.setupAnswer === true
+  ) {
+    return false;
+  }
+  if (
+    message.kind === 'text' &&
+    'questionAnswer' in message.content &&
+    message.content.questionAnswer === true
   ) {
     return false;
   }

@@ -54,6 +54,10 @@ export const enUS = {
   'chats.setupCustomAdd': 'Add',
   'chats.setupMultiSubmit': 'Submit selected',
   'chats.setupAnswerFailed': 'Failed to submit answer. Try again.',
+  'chats.questionFromBot': 'Question from {name}',
+  'chats.questionFromUnknown': 'A bot has a question',
+  'chats.questionAnswerFailed': 'Failed to submit answer. Try again.',
+  'chats.questionExpired': 'This conversation has ended; the question no longer needs an answer.',
   'chats.pinToConversation': 'Pin to this conversation',
   'chats.pinToAllConversations': 'Pin to all conversations',
   'chats.stickieHandle': 'Drag to move note',
@@ -1980,6 +1984,7 @@ export const enUS = {
   'task.run.plan.count': '{done}/{total} done',
   'task.questionFrom': 'Task “{title}” needs your decision',
   'task.questionFromBot': "{name}'s task needs your decision",
+  'task.questionFromUnknown': 'A task needs your decision',
   'task.questionExpired': 'The task has ended, so this question no longer needs an answer.',
   'task.questionFreeText':
     'You can also answer in the input box and the Bot will pass it to this task.',

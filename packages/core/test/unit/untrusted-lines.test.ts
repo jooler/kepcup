@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Message } from '@kepcup/shared';
+import { CONVERSATION_QUESTION_EVENT, type Message } from '@kepcup/shared';
 import {
   renderMessageLine,
   TASK_QUESTION_EVENT,
@@ -71,6 +71,26 @@ describe('L-1: <untrusted> wraps neutralize closing tags', () => {
     expectOneBoundary(line);
   });
 
+  it('a conversation question line', () => {
+    const line = renderMessageLine(
+      makeMessage({
+        id: 'msg_cq',
+        senderType: 'system',
+        senderBotId: 'bot_y',
+        kind: 'system_event',
+        content: {
+          event: CONVERSATION_QUESTION_EVENT,
+          text: HOSTILE,
+          options: ['A'],
+          questionBotId: 'bot_y',
+        },
+      }),
+      options,
+    );
+    expect(line).toContain('阿乙向用户提问');
+    expectOneBoundary(line);
+  });
+
   it("another bot's message", () => {
     const line = renderMessageLine(
       makeMessage({
@@ -93,6 +113,24 @@ describe('L-1: <untrusted> wraps neutralize closing tags', () => {
         senderBotId: null,
         content: { event: TASK_QUESTION_EVENT, text: HOSTILE, taskBotId: 'bot_y' },
         taskId: 'run_t1',
+      },
+    ]);
+    expectOneBoundary(text);
+  });
+
+  it('a conversation question line in the summary input', () => {
+    const text = renderForSummary([
+      {
+        id: 'msg_cq',
+        createdAt: 1,
+        senderType: 'system',
+        senderBotId: 'bot_y',
+        content: {
+          event: CONVERSATION_QUESTION_EVENT,
+          text: HOSTILE,
+          answer: HOSTILE,
+          questionBotId: 'bot_y',
+        },
       },
     ]);
     expectOneBoundary(text);

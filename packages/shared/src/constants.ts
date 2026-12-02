@@ -288,6 +288,12 @@ export const MUST_REPLY_REASONS: readonly TriggerReason[] = ['routed', 'lead_fal
 /** system_event name of a setup-interview question card (options carry the candidates). */
 export const SETUP_QUESTION_EVENT = 'bot_setup_question';
 /**
+ * 对话轮向用户提问的卡片事件（`ask_user`，与任务提问卡的 `task_question`
+ * 区分）：卡片落共享时间线，用户作答后落一条带 `questionAnswer` 标记的用户
+ * 消息并唤醒发问的 Bot。对话轮不阻塞——本轮发出卡片即结束。
+ */
+export const CONVERSATION_QUESTION_EVENT = 'conversation_question';
+/**
  * system_event name of the deterministic work-directory question inserted right
  * after the first interview answer, before any LLM call (docs/design/19,
  * D59): the direct-chat delivery gate holds every user message until this

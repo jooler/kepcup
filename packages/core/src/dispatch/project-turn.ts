@@ -10,11 +10,7 @@ import type { BotsService } from '../domain/bots.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { CoreEventsMap } from '../start-types.js';
-import {
-  explicitTargets,
-  type ContinuationDecision,
-  type DispatchTarget,
-} from './dispatcher.js';
+import { explicitTargets, type ContinuationDecision, type DispatchTarget } from './dispatcher.js';
 import type { LeadGateDecision } from './lead-gate.js';
 
 /**
@@ -31,10 +27,7 @@ export type ProjectRoundEnd = {
   messages: Message[];
   /** The runs the round delivered to (empty for a silent routing). */
   runIds: string[];
-} & (
-  | { outcome: 'silent' | 'replied' }
-  | { outcome: 'failed'; failure: ProjectRoundFailure }
-);
+} & ({ outcome: 'silent' | 'replied' } | { outcome: 'failed'; failure: ProjectRoundFailure });
 
 export type ProjectRoundFailure = { kind: 'failed'; error: string | null } | { kind: 'cancelled' };
 
@@ -105,6 +98,12 @@ interface Turn {
   executed: string[];
   /** Display name of the most recent bot that actually replied. */
   lastReplier: string | null;
+  /**
+   * Display name of a visible non-text output (conversation question card)
+   * produced by the current target. Promoted to `lastReplier` only when the
+   * run settles successfully — a failed / cancelled run must not look replied.
+   */
+  visibleOutput: string | null;
   /** Every run the round delivered to (D90 tracking). */
   runIds: string[];
   /** The latest failed / cancelled turn of the round (D90 tracking). */
@@ -197,9 +196,11 @@ export class ProjectTurnCoordinator {
     turn.executed.push(run.botId);
     if (
       run.status === 'completed' &&
-      (run.outputMessageIds.length > 0 || this.#deps.startedAsyncWork?.(run.id) === true)
+      (run.outputMessageIds.length > 0 ||
+        turn.visibleOutput !== null ||
+        this.#deps.startedAsyncWork?.(run.id) === true)
     ) {
-      turn.lastReplier = this.#botName(run.botId);
+      turn.lastReplier = turn.visibleOutput ?? this.#botName(run.botId);
     } else if (run.status === 'failed') {
       turn.failure = { kind: 'failed', error: run.error };
     } else if (run.status === 'interrupted') {
@@ -226,6 +227,18 @@ export class ProjectTurnCoordinator {
       return;
     }
     this.#deliverToTarget(turn, target);
+  }
+
+  /**
+   * The current target produced a visible non-text output (a conversation
+   * question card / similar host card) before its run settled: count it as the
+   * round's reply so the guarded lead fallback does not answer the same user
+   * message again. No-op for direct chats and stale runs.
+   */
+  noteVisibleOutput(conversationId: string, runId: string, botName: string): void {
+    const turn = this.#turns.get(conversationId);
+    if (!turn || turn.awaitingRunId !== runId) return;
+    turn.visibleOutput = botName;
   }
 
   /** A member was removed (or its bot deleted): drop it from the queue. */
@@ -332,7 +345,9 @@ export class ProjectTurnCoordinator {
     const members = this.#activeMembers(conversationId);
     const last = this.#deps.lastReplier(conversationId);
     const p =
-      last !== null && last.botId !== lead && members.has(last.botId) &&
+      last !== null &&
+      last.botId !== lead &&
+      members.has(last.botId) &&
       this.#deps.clock.now() - last.at <= ROUTING_CONTINUATION_WINDOW_MS
         ? last.botId
         : null;
@@ -449,6 +464,7 @@ export class ProjectTurnCoordinator {
       awaitingIdle: false,
       executed: [],
       lastReplier: null,
+      visibleOutput: null,
       runIds: options.runIds ? [...options.runIds] : [],
       failure: null,
       guarded: options.guarded,
@@ -482,6 +498,7 @@ export class ProjectTurnCoordinator {
 
   #deliverToTarget(turn: Turn, target: DispatchTarget): void {
     turn.awaitingIdle = false;
+    turn.visibleOutput = null;
     const afterNote =
       turn.lastReplier !== null
         ? `在你之前，${turn.lastReplier}已经回复（见最近消息）。如果你没有需要补充的，调用 skip_reply。`

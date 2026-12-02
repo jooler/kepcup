@@ -223,16 +223,43 @@ export interface TaskToolFacade {
 /** Bounds of the ask_user options (the card renders them as buttons). */
 export const ASK_USER_OPTIONS_MAX = 6;
 
+/** Normalized `ask_user` input shared by the task and turn surfaces. */
+export interface AskUserQuestionInput {
+  question: string;
+  options: string[];
+  mode: AskUserMode;
+  fields?: AskUserField[] | undefined;
+}
+
+/**
+ * Turn-side handler: posts the question card and returns immediately. The
+ * turn ends here (the card is the visible output); the user's answer starts
+ * the next turn as a regular user message. Tasks block instead (below).
+ */
+export type AskUserTurnHandler = (
+  identity: RunIdentity,
+  input: AskUserQuestionInput,
+) => { messageId: string };
+
+/** Host facade for a conversation turn's `ask_user` (posts the card, no waiting). */
+export interface ConversationQuestionFacade {
+  ask(identity: RunIdentity, input: AskUserQuestionInput): { messageId: string };
+}
+
 /**
  * `ask_user` (design 30 §2.4.6): a task that cannot go on without the user's
  * decision asks on a question card bound to it and waits; the user's pick goes
- * straight into the task. Tasks only — a turn asks in its reply.
+ * straight into the task. A conversation turn uses the same card but never
+ * blocks: it posts the question and ends the turn, and the answer comes back
+ * as the next user message.
  */
 export function buildAskUserTool(input: {
   identity: RunIdentity;
-  ask: NonNullable<TaskToolFacade['ask']>;
+  ask?: NonNullable<TaskToolFacade['ask']> | undefined;
+  askTurn?: AskUserTurnHandler | undefined;
 }): ToolDefinition {
-  const { identity, ask } = input;
+  const { identity, ask, askTurn } = input;
+  const isTask = identity.loopType === 'task';
   const tool: ToolDefinition<{
     question: string;
     options?: string[];
@@ -240,10 +267,13 @@ export function buildAskUserTool(input: {
     fields?: unknown;
   }> = {
     name: 'ask_user',
-    description:
-      '任务无法继续、必须由用户做决定时向用户提问：问题与候选答案以卡片形式出现在对话里，本次调用会一直等到用户回答（用户点选的选项，或在对话里自由回答后由对话中的你转交），返回用户的回答。' +
-      '只问真正需要用户拍板的事，一次一个问题；能自己判断的不要问。' +
-      `mode：single（缺省，单选）/ multi（多选，回答是选中项的 JSON 列表；用户也可以自行输入新条目加入多选）/ form（简单表单，fields 至多 ${ASK_USER_FIELDS_MAX} 个字段，回答是「字段名 → 值」的 JSON）。只需补充几项信息时用 form，别连续问多次。`,
+    description: isTask
+      ? '任务无法继续、必须由用户做决定时向用户提问：问题与候选答案以卡片形式出现在对话里，本次调用会一直等到用户回答（用户点选的选项，或在对话里自由回答后由对话中的你转交），返回用户的回答。' +
+        '只问真正需要用户拍板的事，一次一个问题；能自己判断的不要问。' +
+        `mode：single（缺省，单选）/ multi（多选，回答是选中项的 JSON 列表；用户也可以自行输入新条目加入多选）/ form（简单表单，fields 至多 ${ASK_USER_FIELDS_MAX} 个字段，回答是「字段名 → 值」的 JSON）。只需补充几项信息时用 form，别连续问多次。`
+      : '需要用户拍板、或要一次收集几项信息时向用户提问：问题与候选答案以卡片形式出现在对话里，本轮随即结束；用户回答后会以一条新消息回到你，你再继续。' +
+        '适合让用户在几个方案里选择、或用表单收集结构化信息；普通的追问、寒暄直接写在回复里，不要用卡片代替对话。一次只问一个，能自己判断的不要问。' +
+        `mode：single（缺省，单选）/ multi（多选，回答是选中项的 JSON 列表；用户也可以自行输入新条目加入多选）/ form（简单表单，fields 至多 ${ASK_USER_FIELDS_MAX} 个字段，回答是「字段名 → 值」的 JSON）。`,
     parameters: Type.Object(
       {
         question: Type.String({ description: '要问用户的问题（说明背景与影响）' }),
@@ -285,8 +315,14 @@ export function buildAskUserTool(input: {
       { additionalProperties: false },
     ),
     execute: async (params, ctx) => {
-      if (identity.loopType !== 'task') {
-        return fail('NOT_SUPPORTED', '只有任务可以用 ask_user；对话中直接在回复里问用户');
+      if (!isTask && identity.loopType !== 'turn') {
+        return fail('NOT_SUPPORTED', 'ask_user 只用于对话轮与任务');
+      }
+      if (isTask && ask === undefined) {
+        return fail('NOT_SUPPORTED', '这个执行没有任务提问通道');
+      }
+      if (!isTask && askTurn === undefined) {
+        return fail('NOT_SUPPORTED', '这个对话不能向用户发提问卡');
       }
       let question: string;
       try {
@@ -303,8 +339,21 @@ export function buildAskUserTool(input: {
             issue !== undefined && issue.path.length > 0 ? `fields.${issue.path.join('.')}：` : '';
           return fail('INVALID_INPUT', `表单字段不对（${where}${issue?.message ?? '格式错误'}）`);
         }
+        if (!isTask) {
+          try {
+            askTurn!(identity, { question, options: [], mode, fields: fields.data });
+            return {
+              ok: true,
+              content: '问题卡已发给用户，本轮结束；用户回答后会以一条新消息回到你。',
+              terminate: true,
+            };
+          } catch (error) {
+            if (error instanceof AppError) return fail(String(error.code), error.message);
+            return fail('INTERNAL', error instanceof Error ? error.message : String(error));
+          }
+        }
         try {
-          const answer = await ask(
+          const answer = await ask!(
             identity,
             { question, options: [], mode, fields: fields.data },
             ctx.signal,
@@ -342,8 +391,21 @@ export function buildAskUserTool(input: {
           `每个候选答案最多 ${ASK_USER_OPTION_MAX_CHARS} 字；背景说明写进 question`,
         );
       }
+      if (!isTask) {
+        try {
+          askTurn!(identity, { question, options, mode });
+          return {
+            ok: true,
+            content: '问题卡已发给用户，本轮结束；用户回答后会以一条新消息回到你。',
+            terminate: true,
+          };
+        } catch (error) {
+          if (error instanceof AppError) return fail(String(error.code), error.message);
+          return fail('INTERNAL', error instanceof Error ? error.message : String(error));
+        }
+      }
       try {
-        const answer = await ask(identity, { question, options, mode }, ctx.signal);
+        const answer = await ask!(identity, { question, options, mode }, ctx.signal);
         return {
           ok: true,
           content: answer.startsWith('用户在问题卡上的回答') ? answer : `用户的回答：${answer}`,
@@ -474,10 +536,16 @@ export function buildTaskTools(input: {
           description: '相关的用户原消息 id（msg_…），任务简报会带上原文',
         }),
         writes: Type.Optional(
-          Type.Union([Type.Boolean(), Type.Array(Type.String({ description: '相对 cwd 的 glob，如 apps/renderer/**' }))], {
-            description:
-              'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务',
-          }),
+          Type.Union(
+            [
+              Type.Boolean(),
+              Type.Array(Type.String({ description: '相对 cwd 的 glob，如 apps/renderer/**' })),
+            ],
+            {
+              description:
+                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务',
+            },
+          ),
         ),
         cwd: Type.Optional(
           Type.Union([Type.Literal('workspace'), Type.Literal('workdir')], {
@@ -617,8 +685,7 @@ export function buildTaskTools(input: {
         });
         const delivered = result.delivery === 'delivered';
         // 事项更新轮要留一两句处理说明（工作台规则），不在这里结束。
-        const endsTurn =
-          delivered && params.continue_turn !== true && updateNotice === undefined;
+        const endsTurn = delivered && params.continue_turn !== true && updateNotice === undefined;
         return {
           ok: true,
           content: delivered
@@ -669,7 +736,10 @@ export function buildTaskTools(input: {
 
 function describeWait(result: WaitForTaskResult): string {
   if (result.status === 'still_running') {
-    const reason = result.queueReason !== null && result.queueReason !== undefined ? `（${result.queueReason}）` : '';
+    const reason =
+      result.queueReason !== null && result.queueReason !== undefined
+        ? `（${result.queueReason}）`
+        : '';
     return `对方仍未结束${reason}：这次没有等到终态，可以稍后再调 wait_for_task，或先做别的。\n${JSON.stringify(result)}`;
   }
   const head = result.status === 'completed' ? '对方已完成' : `对方已结束（${result.status}）`;
@@ -843,8 +913,7 @@ export function buildClaimTools(input: {
         });
         return {
           ok: true,
-          content:
-            released.length > 0 ? `已释放：${released.join('、')}` : '没有需要释放的认领。',
+          content: released.length > 0 ? `已释放：${released.join('、')}` : '没有需要释放的认领。',
         };
       }),
   };

@@ -52,6 +52,10 @@ export const zhCN = {
   'chats.setupCustomAdd': '添加',
   'chats.setupMultiSubmit': '提交选中项',
   'chats.setupAnswerFailed': '回答提交失败，请重试',
+  'chats.questionFromBot': '{name} 提问',
+  'chats.questionFromUnknown': '有 Bot 向你提问',
+  'chats.questionAnswerFailed': '回答提交失败，请重试',
+  'chats.questionExpired': '这个对话已结束，问题不再需要回答。',
   // 选中文本钉便签（辅助阅读）
   'chats.pinToConversation': '固定到当前对话',
   'chats.pinToAllConversations': '固定到所有对话',
@@ -1913,6 +1917,7 @@ export const zhCN = {
   'task.run.plan.count': '已完成 {done}/{total}',
   'task.questionFrom': '任务「{title}」需要你决定',
   'task.questionFromBot': '{name} 的任务需要你决定',
+  'task.questionFromUnknown': '有任务需要你决定',
   'task.questionExpired': '任务已结束，这个问题不再需要回答。',
   'task.questionFreeText': '也可以直接在输入框里回答，Bot 会转给这个任务。',
   'task.questionCustomTag': '自定义',
