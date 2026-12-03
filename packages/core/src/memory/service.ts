@@ -390,6 +390,55 @@ export class MemoryService {
     };
   }
 
+  /**
+   * 显式重排（M4.5 P2 worker op `memory.rerank` 的 core 半边）：复用
+   * `#retrievalReranker`（与 recall 内 RRF 后重排同一份配置与失败语义），返回
+   * 按相关性降序的候选下标。空/单文档、未配置重排模型、media 缺失、调用失败
+   * 或下标非法一律返回 null（调用方保持原序）；不抛错，日志不含量正文。
+   */
+  async rerank(query: string, documents: string[]): Promise<number[] | null> {
+    if (documents.length <= 1) return null;
+    try {
+      const reranker = this.#retrievalReranker();
+      if (reranker === null) return null;
+      const order = await reranker(query, documents);
+      if (order === null) return null;
+      if (!Array.isArray(order)) {
+        this.#deps.logger.warn(
+          { candidates: documents.length },
+          'memory rerank returned a non-array order; ignoring rerank',
+        );
+        return null;
+      }
+      const seen = new Set<number>();
+      for (const index of order) {
+        if (
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= documents.length ||
+          seen.has(index)
+        ) {
+          this.#deps.logger.warn(
+            { candidates: documents.length, orderLength: order.length },
+            'memory rerank returned an invalid order; ignoring rerank',
+          );
+          return null;
+        }
+        seen.add(index);
+      }
+      return order;
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          candidates: documents.length,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'memory rerank failed; ignoring rerank',
+      );
+      return null;
+    }
+  }
+
   embeddingStatus(): EmbeddingStatus {
     const config = this.#deps.settings.get().embedding;
     const embedder = this.currentEmbedder();
