@@ -11,6 +11,7 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { getChatSession } from '$lib/features/chats/chat-session-context';
+  import QuestionMarkdown from '$lib/features/chats/QuestionMarkdown.svelte';
   import { isActiveTask } from './task-view';
 
   /**
@@ -129,9 +130,10 @@
           : t('task.questionFromUnknown')}</span
     >
   </div>
-  <!-- 提问是 Bot 文案，可能内嵌长 URL：放不下时横向滚动，不撑破卡片 -->
-  <div class="overflow-x-auto font-medium whitespace-pre-wrap" data-testid="task-question-text">
-    {content.text ?? ''}
+  <!-- 提问是 Bot 文案：按 markdown 渲染（行内代码 / 代码块 / 加粗 / 列表），
+       长内容由容器横向滚动；选项与已答行仍是纯文本。 -->
+  <div class="font-medium" data-testid="task-question-text" data-question-markdown>
+    <QuestionMarkdown content={content.text ?? ''} />
   </div>
   {#if answer !== null}
     <div

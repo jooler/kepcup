@@ -12,6 +12,7 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { getChatSession } from './chat-session-context';
   import { answerConversationQuestion } from './question-routing';
+  import QuestionMarkdown from './QuestionMarkdown.svelte';
 
   /**
    * 对话提问卡（`ask_user` 的对话轮形态，event = conversation_question）：Bot
@@ -162,12 +163,10 @@
         : t('chats.questionFromUnknown')}</span
     >
   </div>
-  <!-- 提问是 Bot 文案，可能内嵌长 URL：放不下时横向滚动，不撑破卡片 -->
-  <div
-    class="overflow-x-auto font-medium whitespace-pre-wrap"
-    data-testid="conversation-question-text"
-  >
-    {content.text ?? ''}
+  <!-- 提问是 Bot 文案：按 markdown 渲染（行内代码 / 代码块 / 加粗 / 列表），
+       长内容由容器横向滚动；选项与已答行仍是纯文本。 -->
+  <div class="font-medium" data-testid="conversation-question-text" data-question-markdown>
+    <QuestionMarkdown content={content.text ?? ''} />
   </div>
   {#if answeredText !== null}
     <div

@@ -4,6 +4,7 @@
   import { setMentionSurface } from './mention-surface-context';
   import type { MentionChipSurface } from './mention-chip-pill';
   import MentionLink from './MentionLink.svelte';
+  import PlainLink from './PlainLink.svelte';
 
   /**
    * 消息正文的 Markdown 渲染入口（独立组件，Bot 与用户消息共用同一管线）：
@@ -19,12 +20,20 @@
    * 深处的 MentionLink → MentionChip，用来决定胶囊的补底 / 前景（见
    * mention-chip-pill.ts：同色固定补白底、双自动取反色前景、当前非自动而目标
    * 自动用白色）。不传时胶囊保持无底色无边框。
+   *
+   * `invertTheme`：提问卡明暗取反（卡片底色与页面主题相反），shiki 代码 token
+   * 的主题必须跟着卡片而不是页面。传 true 时反转主题对：页面亮（卡片暗）用
+   * github-dark，页面暗（卡片亮）用 github-light。
+   *
+   * `plainLinks`：链接只保留样式、不跳转也不弹「打开链接」确认（提问卡文案）。
    */
   let {
     content,
     fallback = content,
     userMessage = false,
     surface = null,
+    invertTheme = false,
+    plainLinks = false,
   }: {
     content: string;
     /** 纯文本兜底内容（管线未就绪时）；缺省用 content。 */
@@ -32,6 +41,10 @@
     userMessage?: boolean;
     /** 气泡表面（用户气泡传 `{ accent, isUserBubble: true }`）。 */
     surface?: MentionChipSurface | null;
+    /** 反转 shiki 主题对（卡片明暗与页面相反时用）。 */
+    invertTheme?: boolean;
+    /** 链接渲染为纯文本样式（不跳转、不弹链接安全确认）。 */
+    plainLinks?: boolean;
   } = $props();
 
   // 传函数不传快照：MentionLink 在 $derived 里调用，surface 变化能被追踪到。
@@ -42,15 +55,30 @@
     parseIncompleteMarkdown: false,
     components: { a: MentionLink } satisfies StreamdownComponents,
   };
+
+  /**
+   * 提问卡文案：关掉链接安全确认，`components.a` 才会接住链接（默认开时绝对
+   * 链接被渲染成 button 并弹确认框）→ PlainLink 只输出带下划线的 span。
+   */
+  const PLAIN_LINK_OPTIONS = {
+    parseIncompleteMarkdown: false,
+    linkSafety: { enabled: false },
+    components: { a: PlainLink } satisfies StreamdownComponents,
+  };
+
+  /** [亮, 暗]：反转后页面亮色主题（卡片深底）用 github-dark token。 */
+  const INVERTED_THEME: [string, string] = ['github-dark', 'github-light'];
 </script>
 
 {#if lazyMarkdown.component}
   {@const Markdown = lazyMarkdown.component}
+  {@const options = plainLinks ? PLAIN_LINK_OPTIONS : userMessage ? USER_OPTIONS : {}}
   <Markdown
     {content}
     controls={MARKDOWN_CONTROLS}
     plugins={lazyMarkdown.plugins}
-    {...userMessage ? USER_OPTIONS : {}}
+    shikiTheme={invertTheme ? INVERTED_THEME : undefined}
+    {...options}
   />
 {:else}
   <!-- 管线未就绪的纯文本兜底：与 streamdown 一致，放不下的长 token 横向滚动 -->
