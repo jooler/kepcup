@@ -699,6 +699,21 @@ export class RunsService {
   }
 
   /**
+   * 进行中任务的 bot 归属（左栏 Bot 条目「进行中任务数」徽标，
+   * `tasks.activeByBot`）：跨对话聚合，只查 id / bot_id——徽标只需要计数，
+   * 渲染层再用 `task.updated` 增量维护。口径与 `listNonTerminalTasks` 一致
+   * （submitted / running / 等待审批 / 等待租约）。
+   */
+  listActiveTaskBots(): Array<{ taskId: string; botId: string }> {
+    const rows = this.db
+      .prepare(
+        `select id, bot_id from runs where loop_type = 'task' and bot_id is not null and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
+      )
+      .all() as Array<{ id: string; bot_id: string }>;
+    return rows.map((row) => ({ taskId: row.id, botId: row.bot_id }));
+  }
+
+  /**
    * D140-4: records the task's worktree right after the host created it — the
    * tree becomes the execution root (`task_cwd`). A row that never reaches
    * this call keeps nulls and fails with WORKTREE_CREATE_FAILED instead.

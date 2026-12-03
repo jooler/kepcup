@@ -2029,6 +2029,16 @@ export const tasksListByBotInputSchema = z.object({
 });
 export const tasksListByBotOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
 /**
+ * 左栏 Bot 条目的「进行中任务数」徽标：跨对话聚合每个 Bot 名下未结束的任务
+ * （submitted / running，即 `tasks.active` 的活动口径）。只返回 id 归属、不返回
+ * 视图——徽标只需要计数，渲染层再用 `task.updated` 增量维护（不为每条进度
+ * 事件重拉全量）。团队端不暴露（成员方法策略 deny，本地桌面 UI 专用）。
+ */
+export const tasksActiveByBotInputSchema = z.void();
+export const tasksActiveByBotOutputSchema = z.object({
+  tasks: z.array(z.object({ taskId: z.string().min(1), botId: z.string().min(1) })),
+});
+/**
  * 项目组「任务」页：该项目会话及其成员子会话（看板卡片的 card 会话，D103）里
  * 拉起的**全部**任务（进行中 + 已结束），created_at 倒序、截断到 `limit`。
  * 成员归属由视图的 botId 决定（分组在渲染层做）；非项目会话返回空列表。
@@ -3425,6 +3435,10 @@ export const rpcMethodSchemas = {
   'tasks.get': { input: taskIdInputSchema, output: taskGetOutputSchema },
   'tasks.usage': { input: taskIdInputSchema, output: tasksUsageOutputSchema },
   'tasks.active': { input: tasksActiveInputSchema, output: tasksActiveOutputSchema },
+  'tasks.activeByBot': {
+    input: tasksActiveByBotInputSchema,
+    output: tasksActiveByBotOutputSchema,
+  },
   'tasks.answer': { input: tasksAnswerInputSchema, output: okOutput },
   'questions.answer': { input: questionsAnswerInputSchema, output: okOutput },
   // D115 任务直注（Bot 详情「任务」tab 与任务详情页注入坞，docs/design/56 §1）。
@@ -4280,6 +4294,7 @@ export const APP_METHODS = [
   'delegations.cancel',
   'tasks.get',
   'tasks.active',
+  'tasks.activeByBot',
   'tasks.answer',
   'questions.answer',
   'tasks.inject',

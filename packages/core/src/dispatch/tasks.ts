@@ -2222,6 +2222,14 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /**
+   * 跨对话的进行中任务归属（`tasks.activeByBot`，左栏 Bot 徽标）：只给
+   * taskId + botId，不构视图——徽标只需要计数。
+   */
+  activeByBot(): Array<{ taskId: string; botId: string }> {
+    return this.#deps.runs.listActiveTaskBots();
+  }
+
+  /**
    * D116（docs/design/56 §2）：该 Bot 拉起的任务全集视图（跨对话），最新在前、
    * 截断到 `limit`。Bot 详情「任务」tab 的数据源。
    */

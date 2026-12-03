@@ -97,6 +97,8 @@ import {
   questionsAnswerInputSchema,
   tasksInjectInputSchema,
   tasksInjectOutputSchema,
+  tasksActiveByBotInputSchema,
+  tasksActiveByBotOutputSchema,
   tasksListByBotInputSchema,
   tasksListByBotOutputSchema,
   tasksListByProjectInputSchema,
@@ -1912,6 +1914,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'tasks.active': method(tasksActiveInputSchema, tasksActiveOutputSchema, async (input) => ({
       tasks: orchestrator.tasks.activeViews(input.conversationId),
     })),
+    // 左栏 Bot 条目的「进行中任务数」徽标：跨对话的进行中任务归属（只给
+    // taskId + botId，渲染层用 task.updated 增量维护计数）。
+    'tasks.activeByBot': method(
+      tasksActiveByBotInputSchema,
+      tasksActiveByBotOutputSchema,
+      async () => ({ tasks: orchestrator.tasks.activeByBot() }),
+    ),
     'tasks.answer': method(tasksAnswerInputSchema, okOutputSchema, async (input) => {
       orchestrator.tasks.answerQuestion(input.messageId, input.answer, input.values);
       return { ok: true as const };

@@ -24,6 +24,7 @@
     Check,
     Pin,
     PinOff,
+    ListTodo,
     Smartphone,
     MonitorSmartphone,
     Server,
@@ -78,6 +79,7 @@
   import { isButlerConversation } from './butler';
   import { sidebarDialogs } from './sidebar-dialogs.svelte';
   import { sidebarSections } from './sidebar-sections.svelte';
+  import { botActiveTasks } from './bot-active-tasks.svelte';
   import { workbenchIconDarkUrl, workbenchIconLightUrl } from './sidebar-icons';
   import { SIDEBAR_ICON_ACTIVE_CLASS, SIDEBAR_ROW_ACTIVE_CLASS } from './sidebar-active-class';
   import {
@@ -216,6 +218,12 @@
     // 等开关真正加载后再判断是否关闭入口。
     if (settingsStore.settings === null || workbenchNavVisible) return;
     if (shell.mainView === 'workbench') shell.showChats();
+  });
+
+  // 左栏 Bot 条目的「进行中任务数」徽标：一次性建台账（tasks.activeByBot）并
+  // 订阅 task.updated 增量维护，start() 自身幂等。
+  $effect(() => {
+    botActiveTasks.start();
   });
 
   /**
@@ -1135,6 +1143,13 @@
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     (conversation.runningBotIds?.length ?? 0) > 0 ||
     (permissions.pendingByConversation[conversation.id] ?? 0) > 0}
+  <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
+       行没有「一个 Bot 的任务」语义。 -->
+  {@const taskBotId =
+    conversation.type === 'dm' || conversation.type === 'project'
+      ? null
+      : (conversation.bot?.id ?? conversation.directBotId ?? null)}
+  {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   <Sidebar.MenuItem>
     <div
       class="group/conversation flex w-full items-center"
@@ -1156,7 +1171,7 @@
         {@render conversationAvatar(conversation)}
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex items-center justify-between gap-1">
-            <span class="truncate text-sm" data-testid="conversation-name">
+            <span class="min-w-0 flex-1 truncate text-sm" data-testid="conversation-name">
               {#if isNamePending(conversation)}
                 <span
                   class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
@@ -1167,14 +1182,28 @@
                 {nameOf(conversation)}
               {/if}
             </span>
-            {#if isConversationPinned(sidebarSections.state, conversation.id)}
-              <Pin
-                size={12}
-                class="mr-1 shrink-0 rotate-[30deg] text-muted-foreground"
-                aria-hidden="true"
-                data-testid="conversation-pinned"
-              />
-            {/if}
+            <span class="flex shrink-0 items-center gap-1">
+              {#if activeTaskCount > 0}
+                <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时
+                     出现，0 不占位；不撑高名称行。 -->
+                <span
+                  class="flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground"
+                  title={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+                  data-testid="bot-task-badge"
+                >
+                  <ListTodo size={12} aria-hidden="true" />
+                  {activeTaskCount}
+                </span>
+              {/if}
+              {#if isConversationPinned(sidebarSections.state, conversation.id)}
+                <Pin
+                  size={12}
+                  class="mr-1 shrink-0 rotate-[30deg] text-muted-foreground"
+                  aria-hidden="true"
+                  data-testid="conversation-pinned"
+                />
+              {/if}
+            </span>
           </span>
           <!-- min-h-4 仅在有内容时撑住一行高度；空条目整行不渲染。 -->
           {#if showMetaRow}
