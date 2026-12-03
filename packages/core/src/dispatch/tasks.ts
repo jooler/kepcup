@@ -667,7 +667,8 @@ function clip(text: string, max: number): string {
 function sourceLines(messages: Message[], options: RenderMessageOptions): string[] {
   return messages
     .filter((message) => message.status !== 'recalled')
-    .map((message) => renderMessageLine(message, options));
+    .map((message) => renderMessageLine(message, options))
+    .filter((line): line is string => line !== null);
 }
 
 /**

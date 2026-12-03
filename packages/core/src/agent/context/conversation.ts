@@ -3,11 +3,14 @@ import {
   BOT_HANDOVER_EVENT,
   CONVERSATION_QUESTION_EVENT,
   parseLocalPathMentionToken,
+  PRESENT_CARD_TYPE,
   PROJECT_MENTION_PREFIX,
   RECENT_MESSAGES_MAX,
   RECENT_MESSAGES_TOKEN_BUDGET,
   SCHEDULE_CREATED_EVENT,
   SCHEDULE_OFFER_EVENT,
+  SETTING_CARD_EVENT,
+  SETTING_CARD_RESOLVED_EVENT,
   TASK_EVENT_CONTEXT_MAX_CHARS,
   TASK_SHOWN_ATTACHMENTS_NOTE_MAX,
   TASK_TRIGGER_RESULT_MAX_CHARS,
@@ -19,7 +22,6 @@ import {
   type TaskEventPhase,
 } from '@kepcup/shared';
 import { neutralizeUntrusted } from '../../infra/data-boundary.js';
-import { renderSettingCardLine } from '../../settings/render.js';
 import { estimateTokens } from '../tokens.js';
 import type { TriggerBatch } from '../../scheduler/mailbox.js';
 
@@ -155,6 +157,69 @@ export function isTaskInterimProgress(message: Message): boolean {
   // Legacy / task-emitted under the task run (not a turn-forwarded result).
   return message.runId === content.taskId;
 }
+
+/**
+ * 上下文准入（D150，2026-12-03）：只有带对话语义、或对后续决策有实质意义的
+ * 内容才进模型上下文。纯 UI 通知 / 提醒 / 状态 / 记录——任务卡、监看卡、邮件卡、
+ * 应用界面卡、组件卡、审批卡、设置变更记录、工作目录 / 排期 / 项目成员等系统
+ * 提示——一律不产出文本行：不是空行、不是「（卡片消息）」这类占位，也不占窗口
+ * 条数与 token 预算。
+ *
+ * 卡片按白名单判断（{@link CONTEXT_CARD_TYPES}）：没登记的卡片类型默认不进上下文，
+ * 新增一种面向用户的卡片不用改这里；只有真正承载对话内容的卡片才登记。
+ * system_event 按剔除名单判断（{@link UI_NOTICE_EVENTS}）：面向用户的提醒 / 状态 /
+ * 记录登记在里面；其余系统事件（唤醒载荷、任务往返、交接、提问、Bot 自己的
+ * 内部事务）保持原样进入——新增一种唤醒事件不会因为忘登记而被静默吞掉。
+ */
+export function isContextExcluded(message: Message): boolean {
+  if (message.kind === 'card') {
+    const cardType = (message.content as { cardType?: unknown }).cardType;
+    return !(typeof cardType === 'string' && CONTEXT_CARD_TYPES.has(cardType));
+  }
+  if (message.kind !== 'system_event') return false;
+  const event = (message.content as { event?: unknown }).event;
+  return typeof event === 'string' && UI_NOTICE_EVENTS.has(event);
+}
+
+/**
+ * 进上下文的卡片类型（其余卡片只是界面记录）。委派三卡的常量在
+ * dispatch/delegation.ts——那个模块反向 import 本模块的 formatTime，这里按持久化
+ * 契约的字面量登记；context-admission.test.ts 断言两份值一致。
+ */
+const CONTEXT_CARD_TYPES: ReadonlySet<string> = new Set([
+  'delegation_sent',
+  'delegation_received',
+  'delegation_result',
+  // present 是 Bot 输出的实质回答内容（按 kind 的紧凑文本进上下文）。
+  PRESENT_CARD_TYPE,
+]);
+
+/**
+ * 面向用户的提醒 / 状态 / 记录类 system_event（不进上下文）。入站唤醒的载荷
+ * （mail_alert / watch_alert / im_alert / schedule_fired）与 bot 自己的事务事件
+ * 不在此列：它们是那一轮的输入，不是背景噪音。
+ */
+const UI_NOTICE_EVENTS: ReadonlySet<string> = new Set([
+  // 工作目录绑定记录（Bot 的 <workspace> 段另给权威信息）。
+  'workdir',
+  // 设置卡与落定记录：标题 + 模式 + 旧→新 + 理由属于界面记录。
+  SETTING_CARD_EVENT,
+  SETTING_CARD_RESOLVED_EVENT,
+  // 排期回执 / 提议卡。
+  SCHEDULE_CREATED_EVENT,
+  SCHEDULE_OFFER_EVENT,
+  // 回合与消息的界面状态。
+  'message_edited',
+  'run_interrupted',
+  'pre_send_absorbed',
+  'episode_paused',
+  // 项目组成员 / 负责人变更提示（成员名册由 <project_context> 另行提供）。
+  'project_lead_changed',
+  'project_member_joined',
+  // 邮箱 / 监看账户状态提示（入站唤醒载荷 mail_alert / watch_alert 不在此列）。
+  'mail_status',
+  'watch_status',
+]);
 
 /**
  * How task-related lines (task_event rows, forwarded `origin:'task'` results)
@@ -634,12 +699,21 @@ function userSenderLabel(message: Message, options: RenderMessageOptions): strin
   return senderName ?? '用户';
 }
 
-/** Renders one message line: [msg_... | time | sender] body. */
+/**
+ * Renders one message line: [msg_... | time | sender] body. null = 该消息不进模型上下文
+ * （纯 UI 通知 / 状态 / 记录，见 {@link isContextExcluded}）。
+ *
+ * taskLines = 'trigger' 不剔除：触发段是「本轮为什么被叫醒」本身，是这一轮的输入而不是
+ * 背景噪音——邮件 / 监看 / IM 提醒、配置卡落定、排期触发这些唤醒载荷被剔掉的话，Bot 会
+ * 带着一个空的 <trigger> 醒来，无从处理。卡片仍按白名单：renderCard 不为它们出内容，
+ * 所以就算出现在触发批里也不会有卡片行。
+ */
 export function renderMessageLine(
   message: Message,
   options: RenderMessageOptions,
   taskLines: TaskLineMode = 'context',
-): string {
+): string | null {
+  if (taskLines !== 'trigger' && isContextExcluded(message)) return null;
   const time = formatTime(message.createdAt, options.timeZone);
   if (message.kind === 'task_event') {
     // D75 §2.4.4: the viewer's private round-trip with one of its tasks (only
@@ -673,14 +747,13 @@ export function renderMessageLine(
   if (message.kind === 'system_event') {
     const handoverLine = renderHandoverLine(message, options);
     if (handoverLine !== null) return `[${message.id} | ${time} | 系统] ${handoverLine}`;
-    // 对话内设置卡 / 落定通知：按结构化内容渲染，卡上的值与理由放进 <untrusted>。
-    const settingLine = renderSettingCardLine(message, options);
-    if (settingLine !== null) return `[${message.id} | ${time} | 系统] ${settingLine}`;
   }
   if (message.kind === 'card') {
+    // 卡片只有在 renderCard 给了实质内容时才成行：渲染不出内容（旧 run_changes、
+    // 无人接手的审批卡…）不写占位行。
     const rendered = options.renderCard?.(message, taskLines) ?? null;
-    const body = rendered ?? '（卡片消息）';
-    return `[${message.id} | ${time} | 系统] ${body}`;
+    if (rendered === null) return null;
+    return `[${message.id} | ${time} | 系统] ${rendered}`;
   }
   let sender: string;
   switch (message.senderType) {
@@ -800,6 +873,8 @@ export function buildConversationContext(input: {
     // Task interim progress stays in the UI; it must not crowd the turn / task window.
     if (isTaskInterimProgress(message)) continue;
     const line = renderMessageLine(message, input.options, 'context');
+    // 纯 UI 通知 / 状态 / 记录：不产出文本行，也不计条数与 token 预算。
+    if (line === null) continue;
     const cost = estimateTokens(line);
     if (selected.length >= RECENT_MESSAGES_MAX || tokens + cost > RECENT_MESSAGES_TOKEN_BUDGET) {
       break;
@@ -819,7 +894,8 @@ export function buildConversationContext(input: {
 export function buildConversationDelta(messages: Message[], options: RenderMessageOptions): string {
   const lines = messages
     .filter((message) => message.status !== 'recalled' && !isTaskInterimProgress(message))
-    .map((message) => renderMessageLine(message, options, 'context'));
+    .map((message) => renderMessageLine(message, options, 'context'))
+    .filter((line): line is string => line !== null);
   if (lines.length === 0) return '';
   return `<conversation_delta>\n（你上次回复之后对话里的新消息）\n${lines.join('\n')}\n</conversation_delta>`;
 }
@@ -839,7 +915,9 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
   // A triggering task result goes in full (up to the hard cap): the turn
   // relays it and must not work from a truncated copy (D75 §2.4.4).
   const visible = input.messages.filter((m) => m.status !== 'recalled');
-  const lines = visible.map((m) => renderMessageLine(m, input.options, 'trigger'));
+  const lines = visible
+    .map((m) => renderMessageLine(m, input.options, 'trigger'))
+    .filter((line): line is string => line !== null);
   // W6: a delegated turn is told what the delegating bot expects back.
   if (input.reason === 'delegation') {
     lines.push(delegationWakeHint(input.extraAttributes?.['intent'], input.extraAttributes));

@@ -167,7 +167,8 @@ describe('card creation', () => {
     expect(stored.toLowerCase()).not.toContain('bearer');
     // The UI resource is read lazily on open, not at card time.
     expect(env.fake.resourceReads).toBe(0);
-    // The bot's context carries one fixed line for the card — never the descriptor or the page.
+    // D150: the app card is a UI record — the bot's context carries no line for it at all
+    // (and never the descriptor or the page).
     // The relay turn (the first request that carries it) runs after the task: wait for its reply.
     await waitForMessage(
       env.stack.core,
@@ -176,7 +177,7 @@ describe('card creation', () => {
       { timeoutMs: 30_000 },
     );
     const requests = JSON.stringify(env.stack.llm.requestsFor('mock-main').map((r) => r.body));
-    expect(requests).toContain('已向用户显示一张应用界面卡片');
+    expect(requests).not.toContain('已向用户显示一张应用界面卡片');
     expect(requests).not.toContain('ui://');
     expect(requests).not.toContain('fake mcp app');
     expect(env.fake.authorizationHeaders).toEqual([]);
