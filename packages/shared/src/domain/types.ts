@@ -1547,6 +1547,35 @@ export const conversationSchema = z.object({
 });
 export type Conversation = z.infer<typeof conversationSchema>;
 
+/**
+ * 对话上下文自动压缩记录（D151，main.db conversation_compactions）。
+ * 每行是本次重新汇总后的**完整滚动摘要**（覆盖 `[1, endSeq]`）；历史行只作审计 /
+ * 反查索引，装配只读最新一行。`seq` 是对话内压缩序号，从 1 递增。
+ */
+export const conversationCompactionSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  seq: z.number().int().positive(),
+  summary: z.string(),
+  startSeq: z.number().int().nonnegative(),
+  endSeq: z.number().int().nonnegative(),
+  startMessageId: z.string().nullable(),
+  endMessageId: z.string().nullable(),
+  /** 本次区间内的用户轮次数（遥测 / 展示）。 */
+  rounds: z.number().int().nonnegative(),
+  /** 摘要自身的 token 估算（装配预算用）。 */
+  tokenEstimate: z.number().int().nonnegative(),
+  /** 压缩所用模型（后台模型链解析结果）；未记录时为 null。 */
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  /** 执行压缩的 run（runs.db，跨库无外键）。 */
+  runId: z.string().nullable(),
+  /** `partial` = 区间被截断或含放弃轮次；失败不落库。 */
+  status: z.enum(['ok', 'partial']),
+  createdAt: z.number(),
+});
+export type ConversationCompaction = z.infer<typeof conversationCompactionSchema>;
+
 // Defined ahead of the Runs section: taskEventContentSchema (below) uses it.
 export const runStatusSchema = z.enum([
   'queued',
@@ -2155,6 +2184,12 @@ export const loopTypeSchema = z.enum([
   'wiki_maintenance',
   'skill_authoring',
   'conversation_summary',
+  /**
+   * D151 对话上下文自动压缩（docs/design/02-execution.md「对话上下文自动压缩」）：
+   * 独立的后台 loop，把上一条摘要与标记位之后的新消息重新汇总成一条滚动摘要，
+   * 不产生对话消息。
+   */
+  'conversation_compaction',
   /** 宿主 SubAgent（D66）：delegate_task 委派的嵌套子 run，不产生对话消息。 */
   'subagent',
   /**
@@ -2526,6 +2561,8 @@ export type ToolEffect = z.infer<typeof toolEffectSchema>;
 
 export const jobTypeSchema = z.enum([
   'conversation_summary',
+  // D151：对话上下文自动压缩（去重键 conversation_compaction:{conversationId}）。
+  'conversation_compaction',
   'reflection',
   'memory_consolidation',
   'profile_curation',

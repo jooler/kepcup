@@ -1637,6 +1637,7 @@ export const enUS = {
   'usage.loop.skill_authoring': 'Skill authoring',
   'usage.loop.widget_authoring': 'Widget authoring',
   'usage.loop.conversation_summary': 'Conversation summary',
+  'usage.loop.conversation_compaction': 'Conversation compaction',
   'usage.loop.subagent': 'Subagent delegation',
   'usage.loop.turn': 'Turn',
   'usage.loop.task': 'Task',

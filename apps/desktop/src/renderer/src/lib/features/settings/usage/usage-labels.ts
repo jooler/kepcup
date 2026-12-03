@@ -10,6 +10,7 @@ export const LOOP_KEYS: Record<LoopType, MessageKey> = {
   wiki_maintenance: 'usage.loop.wiki_maintenance',
   skill_authoring: 'usage.loop.skill_authoring',
   conversation_summary: 'usage.loop.conversation_summary',
+  conversation_compaction: 'usage.loop.conversation_compaction',
   subagent: 'usage.loop.subagent',
   widget_authoring: 'usage.loop.widget_authoring',
   turn: 'usage.loop.turn',

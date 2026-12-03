@@ -23,6 +23,7 @@ import {
   type AskUserField,
   type AskUserMode,
   type CollabClientRef,
+  type ConversationCompaction,
   type PresentCard,
   type WidgetCard,
 } from '@kepcup/shared';
@@ -337,6 +338,65 @@ export function messageRowToMessage(row: MessageRow): Message {
     ...(row.sender_name !== null ? { senderName: row.sender_name } : {}),
     ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
   };
+}
+
+interface CompactionRow {
+  id: string;
+  conversation_id: string;
+  seq: number;
+  summary: string;
+  start_seq: number;
+  end_seq: number;
+  start_message_id: string | null;
+  end_message_id: string | null;
+  rounds: number;
+  token_estimate: number;
+  provider: string | null;
+  model: string | null;
+  run_id: string | null;
+  status: 'ok' | 'partial';
+  created_at: number;
+}
+
+export function compactionRowToCompaction(row: CompactionRow): ConversationCompaction {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    seq: row.seq,
+    summary: row.summary,
+    startSeq: row.start_seq,
+    endSeq: row.end_seq,
+    startMessageId: row.start_message_id,
+    endMessageId: row.end_message_id,
+    rounds: row.rounds,
+    tokenEstimate: row.token_estimate,
+    provider: row.provider,
+    model: row.model,
+    runId: row.run_id,
+    status: row.status,
+    createdAt: row.created_at,
+  };
+}
+
+/** Input of `MessagesService.setCompaction` (D151 P0). */
+export interface SetCompactionInput {
+  conversationId: string;
+  /** 对话内压缩序号（从 1 递增；重复 seq 由唯一索引拒绝）。 */
+  seq: number;
+  /** 重新汇总后的完整滚动摘要（覆盖 `[1, endSeq]`）。 */
+  summary: string;
+  startSeq: number;
+  /** 本次压缩的覆盖终点，同时成为新的 `conversations.summary_upto_seq`。 */
+  endSeq: number;
+  startMessageId: string | null;
+  endMessageId: string | null;
+  rounds: number;
+  tokenEstimate: number;
+  provider: string | null;
+  model: string | null;
+  runId: string | null;
+  /** 只落 `ok` / `partial`；失败不落库、不推进标记位。 */
+  status: 'ok' | 'partial';
 }
 
 /** Input of `MessagesService.appendTaskEvent` (D75 §2.4.1). */
@@ -1391,6 +1451,100 @@ export class MessagesService {
     this.db
       .prepare('update conversations set summary = ?, summary_upto_seq = ? where id = ?')
       .run(summary, uptoSeq, conversationId);
+  }
+
+  /** 最新一条压缩记录（对话内有效的滚动摘要），没有则为 null（D151）。 */
+  latestCompaction(conversationId: string): ConversationCompaction | null {
+    const row = this.db
+      .prepare(
+        'select * from conversation_compactions where conversation_id = ? order by seq desc limit 1',
+      )
+      .get(conversationId) as CompactionRow | undefined;
+    return row ? compactionRowToCompaction(row) : null;
+  }
+
+  /** 压缩记录，按 seq 倒序（最新在前）；`limit` 省略时返回全部。 */
+  listCompactions(conversationId: string, limit?: number): ConversationCompaction[] {
+    const sql =
+      'select * from conversation_compactions where conversation_id = ? order by seq desc' +
+      (limit !== undefined ? ' limit ?' : '');
+    const rows = (
+      limit !== undefined
+        ? this.db.prepare(sql).all(conversationId, limit)
+        : this.db.prepare(sql).all(conversationId)
+    ) as CompactionRow[];
+    return rows.map(compactionRowToCompaction);
+  }
+
+  /**
+   * `seq > afterSeq` 的用户轮次数（D151 阈值口径）：一条 `sender_type='user'`
+   * 消息（含代发 / 委派转交 / 工作台 / 组件 / 分身来源）且其**前一条**消息
+   * （按 seq，跨所有 kind / sender）不是 user 消息 = 新的一轮；没有前一条也算一轮。
+   * 已撤回消息既不构成轮次，也不参与「前一条」判定（被整行跳过）。
+   */
+  countRoundsSince(conversationId: string, afterSeq: number): number {
+    const row = this.db
+      .prepare(
+        `select count(*) as n from (
+           select seq,
+                  sender_type,
+                  lag(sender_type) over (order by seq) as prev_sender_type
+             from messages
+            where conversation_id = ? and status != 'recalled'
+         )
+         where seq > ? and sender_type = 'user'
+           and (prev_sender_type is null or prev_sender_type != 'user')`,
+      )
+      .get(conversationId, afterSeq) as { n: number };
+    return row.n;
+  }
+
+  /**
+   * 落一条压缩记录并推进标记位（D151）：insert `conversation_compactions` 与
+   * `update conversations set summary / summary_upto_seq` 在**同一事务**内完成，
+   * 任一步失败整体回滚（不会出现摘要已写、边界没推进，或边界推进、镜像未更新）。
+   *
+   * 写前读当前 marker：`endSeq <= marker`（并发 / 重复 job 已压过该段）返回
+   * false，不写任何东西。重复 `(conversation_id, seq)` 由唯一索引拒绝并回滚。
+   */
+  setCompaction(input: SetCompactionInput): boolean {
+    const write = this.db.transaction((): boolean => {
+      const current = this.db
+        .prepare('select summary_upto_seq from conversations where id = ?')
+        .get(input.conversationId) as { summary_upto_seq: number } | undefined;
+      if (!current) {
+        throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
+      }
+      // 已有更新的压缩先落库：本次结果作废，连镜像也不碰。
+      if (input.endSeq <= current.summary_upto_seq) return false;
+      this.db
+        .prepare(
+          'insert into conversation_compactions (id, conversation_id, seq, summary, start_seq, end_seq, start_message_id, end_message_id, rounds, token_estimate, provider, model, run_id, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          newId('cc'),
+          input.conversationId,
+          input.seq,
+          input.summary,
+          input.startSeq,
+          input.endSeq,
+          input.startMessageId,
+          input.endMessageId,
+          input.rounds,
+          input.tokenEstimate,
+          input.provider,
+          input.model,
+          input.runId,
+          input.status,
+          this.clock.now(),
+        );
+      this.db
+        .prepare('update conversations set summary = ?, summary_upto_seq = ? where id = ?')
+        .run(input.summary, input.endSeq, input.conversationId);
+      return true;
+    });
+    // immediate：读 marker 与两处写入在同一个写事务里串行化，避免并发压缩交错。
+    return write.immediate();
   }
 
   /**
