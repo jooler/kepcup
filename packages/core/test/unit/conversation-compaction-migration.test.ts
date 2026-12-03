@@ -472,4 +472,39 @@ describe('countRoundsSince', () => {
       });
     }
   });
+
+  it('只数共享行：私有 task_event / 转发的任务结果既不构成新轮也不打散相邻 user', () => {
+    withRig(({ messages, conversationId }) => {
+      appendUser({ messages, conversationId }, '第一轮');
+      messages.appendTaskEvent({
+        conversationId,
+        ownerBotId: 'bot_test',
+        taskId: 'run_t',
+        phase: 'brief',
+        text: '交给任务的交代（私有）',
+      });
+      appendUser({ messages, conversationId }, '第二轮');
+      // 私有行不参与轮次判定：两条 user 仍是同一轮（与压缩 loop 的共享输入一致）。
+      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
+      expect(
+        messages.unsummarized(conversationId, 999).map((message) => message.senderType),
+      ).toEqual(['user', 'user']);
+
+      // 转发的任务结果全文（origin=task 的 bot 文本）也排除在共享行之外。
+      messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_test',
+        kind: 'text',
+        text: '任务结果全文',
+        taskOrigin: { taskId: 'run_t' },
+        runId: 'run_turn',
+      });
+      appendUser({ messages, conversationId }, '第三轮');
+      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
+      expect(
+        messages.unsummarized(conversationId, 999).map((message) => message.senderType),
+      ).toEqual(['user', 'user', 'user']);
+    });
+  });
 });

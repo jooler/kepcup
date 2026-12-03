@@ -749,6 +749,16 @@ export const settingsUpdateInputSchema = z.object({
    * 不做 UI，仅调试 / 回滚用）。
    */
   promptCacheStability: z.boolean().optional(),
+  /**
+   * D151 P1 对话上下文自动压缩的开关与阈值（P4 才登记设置目录条目与 UI；
+   * 一律顶层标量，generic 适配器只支持顶层键）。
+   */
+  conversationCompactionEnabled: z.boolean().optional(),
+  conversationCompactionMaxRounds: z.number().int().min(1).max(1000).optional(),
+  /** 与 settingsSchema 同范围；输入不带默认值（optional patch）。 */
+  conversationCompactionContextRatio: z.number().min(0.3).max(0.9).optional(),
+  conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).optional(),
+  conversationCompactionLegacyWindow: z.boolean().optional(),
   /** 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）。 */
   taskViewMode: taskViewModeSchema.optional(),
   /** InkCop 同机协作（v0.3）：部分 patch；systemBotId 仅兼容旧配置。 */

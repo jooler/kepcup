@@ -20,7 +20,6 @@ import {
   SETTING_DIRECT_TRIGGERS,
   SETUP_MAX_QUESTIONS,
   SETUP_QUESTION_EVENT,
-  SUMMARY_TRIGGER_UNSUMMARIZED,
   EXTERNAL_TOOLS_INLINE_MAX,
   BUILTIN_ENGINE,
   CONTINUATION_WINDOW_MS,
@@ -118,6 +117,7 @@ import {
   buildTriggerSegment,
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
+import { shouldCompact } from '../agent/context/compaction-rules.js';
 import type { ContinuationPlan } from '../agent/context/continuation.js';
 import { buildPeerTasksSegment, buildTasksSegment } from '../agent/context/tasks-segment.js';
 import type {
@@ -437,6 +437,12 @@ export interface OrchestratorDeps {
   jobs: JobsService;
   runs: RunsService;
   usage: UsageService;
+  /**
+   * D151：按 provider / model 解析上下文窗口（模型目录，装配时由
+   * `providers.list()` 接线，参考 `rpc/bindings.ts` 的 `tasks.usage`）。缺省 =
+   * 查不到窗口，压缩阈值只按用户轮数。
+   */
+  resolveContextWindow?: (provider: string, model: string) => number | null;
   settings: SettingsService;
   secrets: SecretsService;
   approvals: ApprovalsService;
@@ -6722,7 +6728,7 @@ export class Orchestrator {
       }
 
       if (failedSetup) {
-        this.#maybeEnqueueSummary(batch.conversationId);
+        this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
         return;
       }
       // P07: a completed response registers its reflection job (dedupe
@@ -6759,7 +6765,7 @@ export class Orchestrator {
           }
         }
       }
-      this.#maybeEnqueueSummary(batch.conversationId);
+      this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
     } catch (error) {
       this.#deps.logger.error({ runId, err: error }, isTask ? 'task run crashed' : 'turn crashed');
       // Thrown after the engine run started (e.g. while wiring it up): stop it
@@ -7800,21 +7806,59 @@ export class Orchestrator {
     return run?.id ?? null;
   }
 
-  /** Registers the summary job when enough messages sit unsummarized. */
-  #maybeEnqueueSummary(conversationId: string): void {
+  /**
+   * D151：结算后判定是否登记对话压缩 job（setup 失败早退 + 结算主路径；crash
+   * catch 不调用）。轮数（用户轮，`seq > summary_upto_seq`，只数共享行，与压缩
+   * loop 同口径）或最近 turn run 的窗口占比任一达标即触发；占比只读**该对话
+   * 最近一次 turn run** 的 `usageForRun`（禁止用刚结算的 task / subagent /
+   * compaction runId）。
+   *
+   * 单飞：只挡「本对话已有 pending/running 压缩 job/run」，**不**阻塞新 turn；
+   * 压缩中 turn 读旧摘要，落库靠 `end_seq > marker` 事务幂等收敛。
+   */
+  #maybeEnqueueCompaction(conversationId: string, botId: string): void {
     const conv = this.#deps.conversations.get(conversationId);
     if (!conv) return;
-    // dm 会话没有 Bot 参与回合（不 dispatch，本方法只被 run 收尾路径调用），
-    // 显式排除兜底：Bot 域的滚动摘要对 dm 无意义。
+    // dm 会话没有 Bot 参与回合，压缩对 dm 无意义（与旧摘要一致）。
     if (conv.type === 'dm') return;
-    const unsummarized = conv.lastSeq - conv.summaryUptoSeq;
-    if (unsummarized <= SUMMARY_TRIGGER_UNSUMMARIZED) return;
+    const settings = this.#deps.settings.get();
+    // enabled=false = 停触发；已有 marker / summary 继续生效（P2 起不回落窗口）。
+    if (!settings.conversationCompactionEnabled) return;
+    const rounds = this.#deps.messages.countRoundsSince(conv.id, conv.summaryUptoSeq);
+    const maxRounds = settings.conversationCompactionMaxRounds;
+    // 轮数已达标就不再解析 usage：providers.list()（模型目录）不是免费操作，
+    // 而占比重算不会改变 already-due 的结论。
+    let usage: ReturnType<UsageService['usageForRun']> = null;
+    if (rounds < maxRounds) {
+      const turnRunId = this.#deps.runs.listByBotInConversation(conv.id, botId, ['turn'], 1)[0]?.id;
+      if (turnRunId !== undefined) {
+        usage = this.#deps.usage.usageForRun(turnRunId, this.#deps.resolveContextWindow);
+      }
+    }
+    const due = shouldCompact({
+      roundsSinceMarker: rounds,
+      contextTokens: usage?.contextTokens ?? null,
+      contextWindow: usage?.contextWindow ?? null,
+      maxRounds,
+      contextRatio: settings.conversationCompactionContextRatio,
+    });
+    if (!due) return;
+    const dedupeKey = `conversation_compaction:${conv.id}`;
+    if (this.#deps.jobs.activeByDedupeKey(dedupeKey) !== null) return;
+    if (
+      this.#deps.runs
+        .listActiveByConversation(conv.id)
+        .some((active) => active.loopType === 'conversation_compaction')
+    ) {
+      return;
+    }
     this.#deps.jobs.enqueue({
-      type: 'conversation_summary',
-      conversationId,
-      payload: { targetSeq: conv.lastSeq },
+      type: 'conversation_compaction',
+      conversationId: conv.id,
+      botId,
+      payload: {},
       priority: 2,
-      dedupeKey: `conversation_summary:${conversationId}`,
+      dedupeKey,
     });
   }
 

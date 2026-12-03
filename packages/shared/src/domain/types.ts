@@ -1381,6 +1381,28 @@ export const settingsSchema = z.object({
    * 分离——本开关只决定易变段的位置，不决定是否压缩。
    */
   promptCacheStability: z.boolean().default(true),
+  /**
+   * D151 对话上下文自动压缩（P1 使用，P4 才登记设置目录条目
+   * `general.conversation-compaction` 与 UI）：是否触发压缩。`false` = 停触发，
+   * 已有标记位 / 摘要继续生效（P2 起为全量尾部 + 安全硬顶，**不**回落
+   * 30 条 / 4000 token；那是独立的紧急回落开关）。顶层标量：generic 适配器只
+   * 支持顶层键。
+   */
+  conversationCompactionEnabled: z.boolean().default(true),
+  /** D151：压缩阈值之一——未被压缩覆盖的用户轮数达到该值即触发。 */
+  conversationCompactionMaxRounds: z.number().int().min(1).max(1000).default(50).catch(50),
+  /** D151：压缩阈值之二——最近 turn run 的 prompt tokens / 模型窗口占比。 */
+  conversationCompactionContextRatio: z.number().min(0.3).max(0.9).default(0.5).catch(0.5),
+  /**
+   * D151：压缩保守度——`end_seq` 从尾部至少留 N 个闭环轮不压（默认 0 = 尽量压）。
+   * 只影响压缩终点，不截装配尾部。
+   */
+  conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).default(0).catch(0),
+  /**
+   * D151 P2 紧急回落开关（P1 只定义）：`true` = 装配回落到 30 条 / 4000 token
+   * 窗口。与 `conversationCompactionEnabled` 分离——关闭压缩不等于回落窗口。
+   */
+  conversationCompactionLegacyWindow: z.boolean().default(false),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
   /**

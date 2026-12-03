@@ -1479,23 +1479,57 @@ export class MessagesService {
   /**
    * `seq > afterSeq` 的用户轮次数（D151 阈值口径）：一条 `sender_type='user'`
    * 消息（含代发 / 委派转交 / 工作台 / 组件 / 分身来源）且其**前一条**消息
-   * （按 seq，跨所有 kind / sender）不是 user 消息 = 新的一轮；没有前一条也算一轮。
+   * （按 seq）不是 user 消息 = 新的一轮；没有前一条也算一轮。
+   *
+   * 只看**共享行**，与 {@linkcode unsummarized} / 压缩 loop 的输入同口径：
+   * `owner_bot_id is null`，排除转发的任务结果全文。私有 `task_event` 夹在两条
+   * 用户消息之间时既不算新轮也不打散（否则触发轮数会比压缩段实际轮数多）。
    * 已撤回消息既不构成轮次，也不参与「前一条」判定（被整行跳过）。
    */
   countRoundsSince(conversationId: string, afterSeq: number): number {
+    const exclude = forwardedResultExcludeFilter();
+    // 只扫 marker 之后的行（外加 marker 前的那一条作为「前一条」边界）：
+    // 全表窗口函数在长会话里每次结算都要扫全部历史（20 万行约 150 ms），
+    // 而结算每个 turn / task 都会走一次。
     const row = this.db
       .prepare(
         `select count(*) as n from (
            select seq,
                   sender_type,
                   lag(sender_type) over (order by seq) as prev_sender_type
-             from messages
-            where conversation_id = ? and status != 'recalled'
+             from (
+               select seq, sender_type
+                 from (
+                   select seq, sender_type
+                     from messages
+                    where conversation_id = ? and status != 'recalled'
+                      and owner_bot_id is null
+                      and ${exclude.sql}
+                      and seq <= ?
+                    order by seq desc
+                    limit 1
+                 )
+               union all
+               select seq, sender_type
+                 from messages
+                where conversation_id = ? and status != 'recalled'
+                  and owner_bot_id is null
+                  and ${exclude.sql}
+                  and seq > ?
+             )
          )
          where seq > ? and sender_type = 'user'
            and (prev_sender_type is null or prev_sender_type != 'user')`,
       )
-      .get(conversationId, afterSeq) as { n: number };
+      .get(
+        conversationId,
+        ...exclude.params,
+        afterSeq,
+        conversationId,
+        ...exclude.params,
+        afterSeq,
+        afterSeq,
+      ) as { n: number };
     return row.n;
   }
 

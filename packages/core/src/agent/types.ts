@@ -21,6 +21,8 @@ export type LoopType =
   | 'wiki_maintenance'
   | 'skill_authoring'
   | 'conversation_summary'
+  /** D151 对话上下文自动压缩：滚动摘要 + 压缩区间，不产生对话消息。 */
+  | 'conversation_compaction'
   /** 宿主 SubAgent（D66）：delegate_task 委派的嵌套子 run，不产生对话消息。 */
   | 'subagent'
   /** D87 组件制作 loop 的阶段 run（widget_craft，嵌套在任务 run 下，不产生对话消息）。 */

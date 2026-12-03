@@ -3016,6 +3016,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       jobs,
       runs,
       usage,
+      // D151：压缩阈值按最近 turn run 的 provider/model 查模型目录里的上下文窗口
+      // （与 `rpc/bindings.ts` 的 tasks.usage 同一解析口径）；查不到留 null。
+      resolveContextWindow: (provider, model) => {
+        try {
+          const info = providers.list().find((entry) => entry.id === provider);
+          const found = info?.models.find((entry) => entry.id === model);
+          return found !== undefined ? found.contextWindow : null;
+        } catch {
+          return null;
+        }
+      },
       settings,
       secrets,
       approvals,

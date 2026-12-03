@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createTestStack,
+  isTaskRequest,
   listMessages,
   listRuns,
   makeBot,
@@ -8,6 +9,7 @@ import {
   sendBatch,
   waitFor,
   waitForRun,
+  type MockChatRequest,
   type TestStack,
 } from '@kepcup/testkit';
 import { step } from '@kepcup/testkit';
@@ -122,8 +124,41 @@ describe('provider concurrency', () => {
   }, 20_000);
 });
 
-describe('conversation summary', () => {
-  it('enqueues a summary job past the threshold and injects <summary> afterwards', async () => {
+describe('conversation compaction', () => {
+  const emptyReflection = {
+    runSummary: '无新记忆',
+    memories: [],
+    profileProposals: [],
+    wikiSuggestions: [],
+    skillSuggestion: null,
+  };
+
+  async function seedClosedRounds(
+    core: TestStack['core'],
+    conversationId: string,
+    botId: string,
+    count: number,
+  ): Promise<void> {
+    const domain = core.services.domain;
+    if (domain === null) throw new Error('core domain services unavailable');
+    for (let i = 0; i < count; i += 1) {
+      domain.messages.append({
+        conversationId,
+        senderType: 'user',
+        kind: 'text',
+        text: `消息 ${i + 1}`,
+      });
+      domain.messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: botId,
+        kind: 'text',
+        text: `回复 ${i + 1}`,
+      });
+    }
+  }
+
+  it('enqueues a compaction job past the threshold and injects <summary> afterwards', async () => {
     const { core, llm } = await start();
     llm.script('mock-main', [
       step().replyText('第一批完成'),
@@ -131,16 +166,9 @@ describe('conversation summary', () => {
         .expect((req) => JSON.stringify(req.body.messages).includes('<summary>'))
         .replyText('带摘要的回复'),
     ]);
-    // P07 起：每次响应完成后还有一个轻量模型的反思 loop，与摘要任务共用
-    // mock-light 队列——用谓词对齐（反思输入含 <trigger_messages>，摘要输入
-    // 含 <new_messages>）。
-    const emptyReflection = {
-      runSummary: '无新记忆',
-      memories: [],
-      profileProposals: [],
-      wikiSuggestions: [],
-      skillSuggestion: null,
-    };
+    // P07 起：每次响应完成后还有一个轻量模型的反思 loop，与压缩任务共用
+    // mock-light 队列——用谓词对齐（反思输入含 <trigger_messages>，压缩输入
+    // 含 <new_messages> / <previous_summary>）。
     llm.script('mock-light', [
       step()
         .expect((req) => req.lastUserText().includes('<trigger_messages>'))
@@ -157,22 +185,13 @@ describe('conversation summary', () => {
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
 
-    // SUMMARY_TRIGGER_UNSUMMARIZED is 50: seed 50 rows via the domain service
-    // (no dispatch), then one direct send crosses the threshold.
-    const domain = core.services.domain;
-    if (domain === null) throw new Error('core domain services unavailable');
-    for (let i = 0; i < 50; i += 1) {
-      domain.messages.append({
-        conversationId: conv.id,
-        senderType: 'user',
-        kind: 'text',
-        text: `消息 ${i + 1}`,
-      });
-    }
+    // D151 P1：阈值是用户轮（COMPACTION_ROUNDS_THRESHOLD = 50）——seed 50 个
+    // 闭环轮（user + bot 成对，不经 dispatch），然后一条直发跨过阈值。
+    await seedClosedRounds(core, conv.id, bot.id, 50);
     await sendBatch(core, conv.id, ['第 51 条']);
     await waitForRun(core, conv.id, 'completed');
 
-    // The job runner claims the summary and the light model produces it.
+    // The job runner claims the compaction and the light model produces it.
     await waitFor(
       async () => {
         const conversation = (await core.rpc.call('conversations.get', {
@@ -183,6 +202,18 @@ describe('conversation summary', () => {
       { timeoutMs: 20_000, label: 'rolling summary' },
     );
     expect(llm.requestsFor('mock-light').length).toBeGreaterThanOrEqual(1);
+    const domain = core.services.domain;
+    if (domain === null) throw new Error('core domain services unavailable');
+    const compactions = domain.messages.listCompactions(conv.id);
+    expect(compactions).toHaveLength(1);
+    expect(compactions[0]).toMatchObject({
+      seq: 1,
+      rounds: 51,
+      // 单次上限 50 轮：更早轮次走确定性摘录。
+      status: 'partial',
+    });
+    // 旧 conversation_summary enqueue 已下线：结算只登记新 job。
+    expect(domain.jobs.latestByDedupeKey(`conversation_summary:${conv.id}`)).toBeNull();
 
     // The next response run sees the summary in its context.
     await sendBatch(core, conv.id, ['继续']);
@@ -195,5 +226,158 @@ describe('conversation summary', () => {
     );
     expect(llm.requestBodiesContain('<summary>')).toBe(true);
     expect(llm.requestBodiesContain('用户在测试对话摘要功能。')).toBe(true);
+  }, 40_000);
+
+  it('单飞：压缩进行中不重复入队，且新 turn 照常执行（不阻塞对话）', async () => {
+    const { core, llm } = await start();
+    llm.script('mock-main', [step().replyText('第一条回复'), step().replyText('第二条回复')]);
+    llm.script('mock-light', [
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
+        .replyJson(emptyReflection),
+      // 压缩请求挂起：run 停在 running，验证单飞与新 turn。
+      step()
+        .expect((req) => req.lastUserText().includes('<new_messages>'))
+        .hold()
+        .replyJson({ summary: '压缩中的摘要' }),
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
+        .replyJson(emptyReflection),
+    ]);
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+    const domain = core.services.domain;
+    if (domain === null) throw new Error('core domain services unavailable');
+
+    await seedClosedRounds(core, conv.id, bot.id, 50);
+    await sendBatch(core, conv.id, ['第 51 条']);
+    await waitForRun(core, conv.id, 'completed');
+    await waitFor(
+      async () =>
+        (await listRuns(core, conv.id)).some(
+          (run: { loopType: string; status: string }) =>
+            run.loopType === 'conversation_compaction' && run.status === 'running',
+        )
+          ? true
+          : null,
+      { timeoutMs: 20_000, label: 'compaction running' },
+    );
+    expect(domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`)).not.toBeNull();
+
+    // 压缩卡在模型调用上时，新 turn 仍然完成（单飞只挡重复压缩）。
+    await sendBatch(core, conv.id, ['第二条']);
+    await waitFor(
+      async () =>
+        (await listRuns(core, conv.id)).filter(
+          (run: { loopType: string; status: string }) =>
+            run.loopType === 'turn' && run.status === 'completed',
+        ).length >= 2
+          ? true
+          : null,
+      { timeoutMs: 20_000, label: 'second turn completed while compaction runs' },
+    );
+
+    llm.releaseAll();
+    await waitFor(async () => (domain.messages.latestCompaction(conv.id)?.summary ? true : null), {
+      timeoutMs: 20_000,
+      label: 'compaction landed',
+    });
+    await waitFor(
+      async () =>
+        (await listRuns(core, conv.id)).filter(
+          (run: { loopType: string }) => run.loopType === 'conversation_compaction',
+        ).length === 1
+          ? true
+          : null,
+      { timeoutMs: 20_000, label: 'single compaction run' },
+    );
+    expect(domain.messages.listCompactions(conv.id)).toHaveLength(1);
+    expect(domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
+  }, 40_000);
+
+  it('占比阈值：最近 turn run 的 contextTokens 越过窗口 0.5 即入队（1 轮也触发）', async () => {
+    const { core, llm } = await start();
+    llm.script('mock-main', [
+      // mock-main 的窗口是 128k：96k prompt tokens / 128k = 0.75 ≥ 0.5。
+      step().replyText('收到', { prompt_tokens: 96_000, completion_tokens: 10 }),
+    ]);
+    llm.script('mock-light', [
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
+        .replyJson(emptyReflection),
+      step()
+        .expect((req) => req.lastUserText().includes('<new_messages>'))
+        .replyJson({ summary: '按占比触发的摘要' }),
+    ]);
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+    const domain = core.services.domain;
+    if (domain === null) throw new Error('core domain services unavailable');
+
+    await sendBatch(core, conv.id, ['只有一轮']);
+    await waitForRun(core, conv.id, 'completed');
+    await waitFor(async () => (domain.messages.latestCompaction(conv.id)?.summary ? true : null), {
+      timeoutMs: 20_000,
+      label: 'ratio-triggered compaction',
+    });
+
+    expect(domain.messages.latestCompaction(conv.id)).toMatchObject({
+      seq: 1,
+      rounds: 1,
+      status: 'ok',
+      summary: '按占比触发的摘要',
+    });
+  }, 40_000);
+
+  it('task settle 的占比阈值只读最近 turn run，不读刚结算的 task run', async () => {
+    const { core, llm } = await start();
+    const isWake = (req: MockChatRequest) =>
+      !isTaskRequest(req) && req.lastUserText().includes('<trigger reason="task"');
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '查天气',
+        instruction: '查一下今天的天气',
+        source_message_ids: [],
+        writes: false,
+      }),
+      step().inTurn().replyText('已派出'),
+      // 任务自己的上下文很大（120k / 128k = 0.94）：若 task settle 用刚结算
+      // 的 task runId 判定占比，这里就会误触发压缩。
+      step().inTask().replyText('完成', { prompt_tokens: 120_000, completion_tokens: 5 }),
+      step().inTurn().expect(isWake).replyText('任务完成'),
+    ]);
+    llm.script('mock-light', [
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
+        .replyJson(emptyReflection),
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
+        .replyJson(emptyReflection),
+    ]);
+    const bot = await makeBot(core, '小艾');
+    const conv = await openDirect(core, bot.id);
+    const domain = core.services.domain;
+    if (domain === null) throw new Error('core domain services unavailable');
+
+    await sendBatch(core, conv.id, ['帮我查天气']);
+    await waitFor(
+      async () =>
+        (await listRuns(core, conv.id)).filter(
+          (run: { loopType: string; status: string }) =>
+            run.loopType === 'turn' && run.status === 'completed',
+        ).length >= 2
+          ? true
+          : null,
+      { timeoutMs: 20_000, label: 'turn and wake turn completed' },
+    );
+
+    // 轮数只有 1 轮（< 50），占比也不得来自 task run → 不应有压缩 job / run。
+    expect(domain.messages.listCompactions(conv.id)).toEqual([]);
+    expect(domain.jobs.latestByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
+    expect(
+      (await listRuns(core, conv.id)).some(
+        (run: { loopType: string }) => run.loopType === 'conversation_compaction',
+      ),
+    ).toBe(false);
   }, 40_000);
 });

@@ -81,34 +81,34 @@
 
 ### P1 压缩 loop 与触发（写入但装配未切换）
 
-- [ ] `packages/core/src/agent/loops/conversation-compaction.ts`（由 `conversation-summary.ts` 改造，保留确定性 fallback）：
+- [x] `packages/core/src/agent/loops/conversation-compaction.ts`（由 `conversation-summary.ts` 改造，保留确定性 fallback）：
   - 输入：上一条摘要（`latestCompaction?.summary ?? conversations.summary`）+ `(marker, end_seq]` 共享消息（复用上下文渲染口径压行，`renderForSummary` 沿用并补 `status='partial'` 场景）。
   - **区间过大**：只压「最近 `COMPACTION_MAX_ROUNDS_PER_JOB`（=50）轮之前」；更早段落用确定性摘录（逐轮一行）兜底，不追问模型；该次 `status='partial'`。
   - 输出：`{ summary }`，结构化 schema，`≤ COMPACTION_SUMMARY_MAX_CHARS`；提示词含「必须保留 / 可丢弃」清单与来源标记要求；schema/文案与硬上限对齐（告别现状 800 vs zod 4000 不一致）。
   - 落库：`setCompaction(...)`（仅 `ok` / `partial`）；失败不落库、不推进（run `failed`）。
   - 用量记 `loop_type='conversation_compaction'`。
-- [ ] `packages/core/src/agent/context/compaction-rules.ts`（纯函数，便于单测）：
+- [x] `packages/core/src/agent/context/compaction-rules.ts`（纯函数，便于单测）：
   - `isRoundClosed(...)` / `computeCompactEnd(snapshot, messages, marker, now, keepRecentRounds)`：闭环判定 + 放弃规则（`COMPACTION_ABANDONED_ROUND_MS`）+ **`keepRecentRounds` 保守度**（`end_seq` 至少留给尾部 N 个闭环轮不压；默认 0 = 尽量压；**不**影响装配尾部截断）。
   - `shouldCompact({ roundsSinceMarker, contextTokens, contextWindow })`：轮数或占比任一达标。
-- [ ] **占比阈值 runId（写死）**：
+- [x] **占比阈值 runId（写死）**：
   ```text
   turnRunId = runs.listByBotInConversation(conv, bot, ['turn'], 1)[0]?.id
   usage = turnRunId ? usageForRun(turnRunId, resolveWindow) : null
   // 无 turn usage 或 contextWindow 未知 → 只按轮数；禁止传入 task/subagent/compaction runId
   ```
   - `#maybeEnqueueCompaction` 在 turn **与** task settle 都会被调用时，仍必须解析最近 turn——不得用「刚结算的 runId」。
-- [ ] `packages/core/src/dispatch/orchestrator.ts`：`#maybeEnqueueSummary` → `#maybeEnqueueCompaction`（阈值 + 单飞）。
+- [x] `packages/core/src/dispatch/orchestrator.ts`：`#maybeEnqueueSummary` → `#maybeEnqueueCompaction`（阈值 + 单飞）。
   - **单飞范围（写死）**：只挡「本对话已有 pending/running 压缩 job/run」的重复 enqueue；**不**阻塞新 turn。压缩中 turn 可读旧摘要；靠 `end_seq > marker` 事务幂等。
   - 旧 `conversation_summary` enqueue 下线。
-- [ ] `packages/core/src/dispatch/jobs-runner.ts`：新 job 类型分发 + 优先级映射（priority 2，同摘要）。
-- [ ] 常量：`COMPACTION_ROUNDS_THRESHOLD=50`、`COMPACTION_CONTEXT_RATIO=0.5`、`COMPACTION_SUMMARY_MAX_CHARS=1600`、`COMPACTION_ABANDONED_ROUND_MS=24h`、`COMPACTION_SUMMARY_TIMEOUT_MS=60_000`、`COMPACTION_MAX_ROUNDS_PER_JOB=50`、`COMPACTION_SAFETY_RATIO=0.9`（`packages/shared/src/constants.ts` + dev/01 表）。
-- [ ] 验收（定向）：
+- [x] `packages/core/src/dispatch/jobs-runner.ts`：新 job 类型分发 + 优先级映射（priority 2，同摘要）。
+- [x] 常量：`COMPACTION_ROUNDS_THRESHOLD=50`、`COMPACTION_CONTEXT_RATIO=0.5`、`COMPACTION_SUMMARY_MAX_CHARS=1600`、`COMPACTION_ABANDONED_ROUND_MS=24h`、`COMPACTION_SUMMARY_TIMEOUT_MS=60_000`、`COMPACTION_MAX_ROUNDS_PER_JOB=50`、`COMPACTION_SAFETY_RATIO=0.9`（`packages/shared/src/constants.ts` + dev/01 表）。
+- [x] 验收（定向）：
   - `compaction-rules` 单测：闭环 / 未闭环（进行中 run、提问卡待答、无终态 run）、放弃阈值、轮数计数（代发 / 委派 / 工作台 / 组件 / 分身消息都算用户消息）、`keepRecentRounds` 影响 `end_seq`。
   - 阈值：task settle 达标时仍读 last turn；无 turn usage 时不按占比触发。
   - loop 单测：失败不推进 marker、不落 `failed` 行；`end_seq <= marker` 直接正常结束；摘要超长截断标 `partial`；超 `COMPACTION_MAX_ROUNDS_PER_JOB` 走确定性摘录。
   - 集成：结算后达标 → job 入队（仿摘要既有测试）；重复结算不产生两个 pending job；压缩进行中仍可开新 turn。
   - 命令：`node scripts/run-tests.mjs run packages/core/test/unit/<新测试>.test.ts` + `pnpm --filter @kepcup/core typecheck`。
-- [ ] 回滚：停用 job 类型（保留表与数据），装配仍读 `summary`/`summary_upto_seq`（现状等价）。
+- [x] 回滚：停用 job 类型（保留表与数据），装配仍读 `summary`/`summary_upto_seq`（现状等价）。
 
 ### P2 上下文装配切换
 

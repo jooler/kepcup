@@ -4,6 +4,7 @@ import type { WikiOwner } from '@kepcup/shared';
 import { JobRetryLaterError, type JobRow, type JobsService } from '../domain/jobs.js';
 import type { SettingsService } from '../domain/settings.js';
 import { runConversationSummaryJob } from '../agent/loops/conversation-summary.js';
+import { runConversationCompactionJob } from '../agent/loops/conversation-compaction.js';
 import type { AgentEngine } from '../agent/types.js';
 import { builtinModelRef, type LlmPurpose, type LlmRouter } from '../agent/llm-router.js';
 import type { BotsService } from '../domain/bots.js';
@@ -199,6 +200,11 @@ export class JobsRunner {
     switch (job.type) {
       case 'conversation_summary':
         await runConversationSummaryJob({ ...this.#deps, job });
+        return;
+      case 'conversation_compaction':
+        // D151：滚动摘要 + 压缩边界（priority 2，同摘要；旧 conversation_summary
+        // 仅保留给升级期遗留的 pending job）。
+        await runConversationCompactionJob({ ...this.#deps, job });
         return;
       case 'reflection':
         await runReflectionJob({ ...this.#deps, job });
@@ -509,10 +515,13 @@ export class JobsRunner {
     return index > 0 ? ref.slice(0, index) : 'unknown';
   }
 
-  /** The bot a job's loop routes for (a direct chat's summary: its bot, as the loop does). */
+  /** The bot a job's loop routes for (a direct chat's summary / compaction: its bot, as the loop does). */
   #routeBotId(job: JobRow): string | null {
     if (job.bot_id !== null) return job.bot_id;
-    if (job.type === 'conversation_summary' && job.conversation_id !== null) {
+    if (
+      (job.type === 'conversation_summary' || job.type === 'conversation_compaction') &&
+      job.conversation_id !== null
+    ) {
       return this.#deps.conversations.get(job.conversation_id)?.directBotId ?? null;
     }
     return null;
@@ -522,6 +531,8 @@ export class JobsRunner {
 /** Background job type → the router purpose of its model calls (D72 P6). */
 const JOB_PURPOSES: Readonly<Record<string, LlmPurpose>> = {
   conversation_summary: 'summary',
+  // D151：对话压缩复用摘要的后台模型链。
+  conversation_compaction: 'summary',
   reflection: 'reflection',
   profile_curation: 'profile_curation',
   memory_consolidation: 'consolidation',
