@@ -230,24 +230,6 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
     // X's private row as an anchor answers like a missing message.
     expect(yTools[2]).toContain('消息不存在');
 
-    // --- summary job input: shared rows only ----------------------------------
-    domain.jobs.enqueue({
-      type: 'conversation_summary',
-      conversationId: cid,
-      payload: { targetSeq: domain.conversations.get(cid)!.lastSeq },
-      priority: 2,
-      dedupeKey: `conversation_summary:${cid}`,
-    });
-    const summaryRequest = await waitForRequest(
-      llm,
-      'mock-light',
-      (r) => r.lastUserText().includes('<previous_summary>'),
-      'summary request',
-    );
-    expect(summaryRequest.lastUserText()).toContain('user_first');
-    expect(summaryRequest.lastUserText()).toContain('progress_visible');
-    expect(leaksIn(bodyText(summaryRequest))).toEqual([]);
-
     // --- reflection input: only the owner's private rows ----------------------
     const probeY = user('reflect_probe_y 我喜欢斑马');
     const probeX = user('reflect_probe_x 我也喜欢长颈鹿');
@@ -305,6 +287,28 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
     expect(xText).toContain(
       `任务 ${t2}→你（失败）] 状态：已取消；错误：leak_error。zebra leak_failure`,
     );
+
+    // --- summary job input: shared rows only ----------------------------------
+    // 放在 X 轮次之后：摘要会推进 summary_upto_seq，装配从 P2 起尊重该 marker，
+    // 先跑摘要会让 X 的 full 尾部丢掉 marker 之前的原始行（user_first 等），
+    // 破坏上面「私有条目按 seq 与共享行交错」的断言。此时 targetSeq 更大，
+    // 「只摘共享行、不泄露私有条目」的契约不变。
+    domain.jobs.enqueue({
+      type: 'conversation_summary',
+      conversationId: cid,
+      payload: { targetSeq: domain.conversations.get(cid)!.lastSeq },
+      priority: 2,
+      dedupeKey: `conversation_summary:${cid}`,
+    });
+    const summaryRequest = await waitForRequest(
+      llm,
+      'mock-light',
+      (r) => r.lastUserText().includes('<previous_summary>'),
+      'summary request',
+    );
+    expect(summaryRequest.lastUserText()).toContain('user_first');
+    expect(summaryRequest.lastUserText()).toContain('progress_visible');
+    expect(leaksIn(bodyText(summaryRequest))).toEqual([]);
 
     // --- routing judgement input (D92 T1a): Y (lead) sees none, X its own ----
     // X 刚回复过（上一段 @X 的轮），是「上一位回话者」且不是负责人。

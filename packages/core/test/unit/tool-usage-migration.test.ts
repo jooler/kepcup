@@ -149,6 +149,8 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('drop table if exists local_skills;');
       // 0088（项目组插件连接授权）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
       db.exec('drop table if exists project_plugin_connections;');
+      // 0089（D151 对话压缩记录）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+      db.exec('drop table if exists conversation_compactions;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,
