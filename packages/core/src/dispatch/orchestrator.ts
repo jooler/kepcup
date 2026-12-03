@@ -5,6 +5,7 @@ import {
   AppError,
   BOT_SETUP_PATH_QUESTION_EVENT,
   CONVERSATION_QUESTION_EVENT,
+  COMPACTION_SAFETY_RATIO,
   NARRATION_MAX_CHARS,
   MUST_REPLY_REASONS,
   PRESENT_CARD_TYPE,
@@ -115,6 +116,7 @@ import {
   buildConversationContext,
   buildConversationDelta,
   buildTriggerSegment,
+  type ConversationTailMode,
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
 import { shouldCompact } from '../agent/context/compaction-rules.js';
@@ -297,6 +299,7 @@ import { leadGate } from './lead-gate.js';
 import {
   builtinModelRef,
   builtinRoute,
+  providerOfModelRef,
   type LlmPurpose,
   type LlmRoute,
   type LlmRouter,
@@ -344,6 +347,24 @@ export const SETUP_DISMISSED_EVENT = 'task_setup_dismissed';
 
 /** D140-1: per-file detail carried on a settled task's TaskChanges (capped). */
 const TASK_CHANGES_FILES_MAX = 50;
+
+/** D151 P2: page size of the full-tail context pull (`seq > marker`). */
+const CONTEXT_TAIL_PAGE = 500;
+
+/**
+ * Highest `seq` among the given message lists (-1 = none). A loop instead of
+ * `Math.max(...list)`: the full tail (D151 P2) can hold tens of thousands of
+ * rows and spreading it would overflow the call stack.
+ */
+function maxMessageSeq(groups: readonly (readonly Message[])[]): number {
+  let max = -1;
+  for (const group of groups) {
+    for (const message of group) {
+      if (message.seq > max) max = message.seq;
+    }
+  }
+  return max;
+}
 
 /**
  * D90 workbench (lazy facade from start.ts): the todo a dispatched turn belongs to and the
@@ -3695,6 +3716,40 @@ export class Orchestrator {
       : this.#deps.messages.listForBot(conversationId, viewerBotId, { limit });
   }
 
+  /**
+   * D151 P2 full tail: every viewer-visible row after `marker` (`seq >
+   * marker`, oldest first), frozen at `snapshotSeq` so rows written while the
+   * run assembles stay out of this turn. Pages of {@link CONTEXT_TAIL_PAGE};
+   * stops on a short page or when the cursor no longer advances. Same viewer
+   * rule as {@link #contextMessages}.
+   */
+  #contextMessagesAfter(
+    conversationId: string,
+    viewerBotId: string | null,
+    marker: number,
+    snapshotSeq: number,
+  ): Message[] {
+    const collected: Message[] = [];
+    let cursor = marker;
+    for (;;) {
+      const options = {
+        afterSeq: cursor,
+        beforeSeq: snapshotSeq + 1,
+        limit: CONTEXT_TAIL_PAGE,
+      };
+      const page =
+        viewerBotId === null
+          ? this.#deps.messages.listShared(conversationId, options)
+          : this.#deps.messages.listForBot(conversationId, viewerBotId, options);
+      collected.push(...page);
+      if (page.length < CONTEXT_TAIL_PAGE) break;
+      const last = page[page.length - 1];
+      if (last === undefined || last.seq <= cursor) break;
+      cursor = last.seq;
+    }
+    return collected;
+  }
+
   #mailboxKey(botId: string, conversationId: string): string {
     return `${botId}:${conversationId}`;
   }
@@ -4063,6 +4118,9 @@ export class Orchestrator {
     const seen = this.#agentSessionSeen.get(row.id);
     if (seen === undefined) return null;
     const upTo = task?.upTo ?? Math.max(-1, ...batch.messages.map((message) => message.seq));
+    // 这 120 条只用于「会话复用是否安全」的判定（缺口是否超出窗口、哪些行
+    // 没被 session 见过），不是主上下文——主上下文由 #executeRun 按 D151 P2
+    // 的 full 尾另读，两者互不影响。
     const limit = 120;
     const recent = this.#contextMessages(
       batch.conversationId,
@@ -5064,10 +5122,44 @@ export class Orchestrator {
       }
       this.#deps.publish('run.status', { run: startedRun });
 
-      // Conversation context: rolling summary + recent window (batch excluded;
-      // it arrives separately through the trigger segment).
+      // Conversation context: rolling summary + tail (batch excluded; it
+      // arrives separately through the trigger segment).
       // D75 §2.4.5: a task's conversation layer is shared rows only.
-      const recent = this.#contextMessages(batch.conversationId, isTask ? null : batch.botId, 120);
+      // D151 P2：尾窗口默认是全量（不按 30 条 / 4000 token 截断），从摘要
+      // 标记位之后分页读到本轮快照；`conversationCompactionLegacyWindow` 是
+      // 紧急回落开关（逐字节回到旧窗口）。无 marker / 压缩行 / 摘要的会话在
+      // 第一次压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话
+      // 一次性拉全量；新会话同样等到首次压缩后切全量）。
+      const legacyWindow = this.#deps.settings.get().conversationCompactionLegacyWindow === true;
+      const latestCompaction = messages.latestCompaction(batch.conversationId);
+      const summary = latestCompaction?.summary ?? conv.summary;
+      // 覆盖区间只在两端 id 都落库时给出（过渡期镜像摘要没有 ids → 稳定提示行）。
+      const summaryRange =
+        latestCompaction !== null &&
+        latestCompaction.startMessageId !== null &&
+        latestCompaction.startMessageId.length > 0 &&
+        latestCompaction.endMessageId !== null &&
+        latestCompaction.endMessageId.length > 0
+          ? {
+              startMessageId: latestCompaction.startMessageId,
+              endMessageId: latestCompaction.endMessageId,
+            }
+          : null;
+      const initialEmpty =
+        conv.summaryUptoSeq === 0 &&
+        latestCompaction === null &&
+        (conv.summary ?? '').trim() === '';
+      const tail: ConversationTailMode = legacyWindow || initialEmpty ? 'legacy' : 'full';
+      const viewer = isTask ? null : batch.botId;
+      const recent =
+        tail === 'legacy'
+          ? this.#contextMessages(batch.conversationId, viewer, 120)
+          : this.#contextMessagesAfter(
+              batch.conversationId,
+              viewer,
+              conv.summaryUptoSeq,
+              conv.lastSeq,
+            );
       const recentFiltered = recent.filter((m) => !batch.messages.some((b) => b.id === m.id));
       const renderOptions: RenderMessageOptions = {
         ...this.#renderOptions(),
@@ -5127,11 +5219,33 @@ export class Orchestrator {
       // `<summary>` 与 `<recent_messages>` 之间打断对话前缀）；外部智能体没有
       // volatile 块，仍留在对话段里（不丢数据）。
       const microAppSummaries = this.#deps.microAppSummariesFor?.(batch.conversationId) ?? [];
+      // D151 P2 安全硬顶：按本次 run 的模型窗口 × COMPACTION_SAFETY_RATIO 估算
+      // （只在 full 尾启用；窗口查不到 = 不裁，压缩阈值侧还会补触发）。
+      let safetyBudget: number | null = null;
+      if (tail === 'full') {
+        const provider = providerOfModelRef(modelRef);
+        const model = modelRef.slice(provider.length + 1);
+        const window = this.#deps.resolveContextWindow?.(provider, model) ?? null;
+        if (window !== null && window > 0) {
+          safetyBudget = Math.floor(window * COMPACTION_SAFETY_RATIO);
+        }
+      }
       const contextSegment = buildConversationContext({
-        summary: conv.summary,
+        summary,
+        summaryRange,
         recent: recentFiltered,
         options: renderOptions,
         microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
+        tail,
+        maxTokens: tail === 'full' ? safetyBudget : null,
+        onTrim: (info) =>
+          this.#deps.logger.warn(
+            { conversationId: batch.conversationId, runId, ...info },
+            // 裁剪后仍可能高于预算（只剩最新一轮）：按实际情况措辞，不宣称已压到预算内。
+            info.estimatedTokens > info.budget
+              ? 'conversation context still over safety budget after trimming'
+              : 'conversation context trimmed to safety budget',
+          ),
       });
       // A turn's trigger: one <trigger> per source batch (batches buffered
       // during the previous turn arrive merged, each keeping its reason); a
@@ -6168,11 +6282,7 @@ export class Orchestrator {
               triggerContent,
               cwd: agentCwd,
               modelRef,
-              contextCutoff: Math.max(
-                -1,
-                ...recent.map((message) => message.seq),
-                ...batch.messages.map((message) => message.seq),
-              ),
+              contextCutoff: maxMessageSeq([recent, batch.messages]),
               ...(exec.kind === 'task'
                 ? {
                     task: {
@@ -6265,11 +6375,7 @@ export class Orchestrator {
                   runs.update(runId, { agentSessionId });
                   // A new session got the full context, not the delta.
                   if (mode === 'new') {
-                    agentRun.session.seen.baseCutoff = Math.max(
-                      -1,
-                      ...recent.map((message) => message.seq),
-                      ...batch.messages.map((message) => message.seq),
-                    );
+                    agentRun.session.seen.baseCutoff = maxMessageSeq([recent, batch.messages]);
                   }
                   this.#recordAgentSession({
                     rowId: agentRun.session.rowId,
@@ -6458,7 +6564,7 @@ export class Orchestrator {
           handle,
           conversationId: batch.conversationId,
           botId: batch.botId,
-          cutoffSeq: Math.max(-1, ...recent.map((m) => m.seq), ...batch.messages.map((m) => m.seq)),
+          cutoffSeq: maxMessageSeq([recent, batch.messages]),
         });
       }
 

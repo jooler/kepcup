@@ -112,19 +112,19 @@
 
 ### P2 上下文装配切换
 
-- [ ] `packages/core/src/agent/context/conversation.ts` `buildConversationContext`：
-  - 摘要源：`latestCompaction?.summary ?? conversations.summary`；`<summary>` 内加**稳定**元信息行（覆盖 `msg_a..msg_b` + 反查提示），不加计数 / 时间。
+- [x] `packages/core/src/agent/context/conversation.ts` `buildConversationContext`：
+  - 摘要源：`latestCompaction?.summary ?? conversations.summary`；`<summary>` 内加**稳定**元信息行（「本次新增覆盖 `msg_a..msg_b`」+ 反查提示；`start` / `end` 是本次新增区间，摘要覆盖 `[1, end]`），不加计数 / 时间；legacy 回滚分支不加元信息行（逐字节旧 `<summary>`）。
   - 尾部：按 `seq > marker` 全量渲染（不再 30 条 / 4000 token），保留「安全硬顶」`COMPACTION_SAFETY_RATIO`（0.9 窗口）兜底裁剪：先丢过程性 `task_event` 正文 → 再丢最老整轮。
   - **安全硬顶口径（写死）**：装配期用本地 `estimateTokens`，与阈值判定的供应商 `contextTokens` **分离**；阈值绝不本地 tokenize，硬顶不读 usage_ledger。
-- [ ] `packages/core/src/dispatch/orchestrator.ts`：`#contextMessages(…, 120)` 的 120 行硬顶改为「marker 之后全部」（分页读取，避免一次拉全量长会话；建议 500 行/页循环到 marker）。
-- [ ] **过渡期装配（写死）**：
-  - `summary_upto_seq = 0` 且无压缩记录、无 summary → 无摘要 + 全量尾部；为避免一次性拉爆，**仅此情况**首轮仍按现状 30/4000 窗口渲染，第一次压缩落库后切换为全量。
+- [x] `packages/core/src/dispatch/orchestrator.ts`：`#contextMessages(…, 120)` 的 120 行硬顶改为「marker 之后全部」（分页读取，避免一次拉全量长会话；建议 500 行/页循环到 marker）。
+- [x] **过渡期装配（写死）**：
+  - `summary_upto_seq = 0` 且无压缩记录、无 summary → 无摘要 + 全量尾部；为避免一次性拉爆，**仅此情况**在第一次压缩落库前仍按现状 30/4000 窗口渲染（不是只首轮），第一次压缩落库后切换为全量。
   - marker 已有（`summary_upto_seq > 0`）但尚无 `conversation_compactions` 行 → 沿用 `conversations.summary` 镜像 + marker 后全量尾 + safety；**不必**等第一次压缩才切换。
-- [ ] 验收：
+- [x] 验收：
   - `context-assembly` / `context-admission` 既有用例全绿（新口径下更新期望）。
   - 新增：尾部超过 30 条仍全量渲染；安全硬顶裁剪顺序正确；摘要元信息行逐字节稳定（两次构建相等）；无 compaction 行但有 summary 镜像时装配正确。
   - 命令：`node scripts/run-tests.mjs run packages/core/test/unit/context-assembly.test.ts packages/core/test/unit/context-admission.test.ts`。
-- [ ] **回滚矩阵（写死，与 design 对齐）**：
+- [x] **回滚矩阵（写死，与 design 对齐）**：
   | 开关 | 行为 |
   |---|---|
   | `general.conversation-compaction.enabled=false` | **停触发**；已有 marker / summary **继续生效**（全量尾部 + safety），**不**回落 30/4000（避免前缀突变） |

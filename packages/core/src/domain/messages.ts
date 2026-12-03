@@ -1087,11 +1087,15 @@ export class MessagesService {
    * rows plus its own private rows, by seq; forwarded task results are
    * user-only and excluded (D75 §6.1). Filtered in SQL so a page holds
    * `limit` rows the bot may see (same paging as `list`).
+   *
+   * `afterSeq` turns the read into an ascending incremental pull (D151 P2
+   * full-tail paging: exclusive cursor, oldest first). `beforeSeq` still
+   * bounds the page from above, so a paged caller can freeze a snapshot.
    */
   listForBot(
     conversationId: string,
     botId: string,
-    options: { beforeSeq?: number; limit?: number } = {},
+    options: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
   ): Message[] {
     return this.#listWhere(
       conversationId,
@@ -1108,10 +1112,13 @@ export class MessagesService {
    * Shared rows only (`owner_bot_id IS NULL`): what every member may see — a
    * task's conversation layer, the rolling summary, cross-conversation reads;
    * forwarded task results are user-only and excluded (D75 §6.1).
+   *
+   * `afterSeq` / `beforeSeq` follow {@link listForBot}: an ascending paged
+   * pull with a frozen upper bound.
    */
   listShared(
     conversationId: string,
-    options: { beforeSeq?: number; limit?: number } = {},
+    options: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
   ): Message[] {
     return this.#listWhere(
       conversationId,

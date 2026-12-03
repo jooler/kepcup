@@ -475,11 +475,16 @@ describe('conversation context', () => {
     expect(context).toContain('保留');
   });
 
-  it('respects the message-count and token budgets from the newest side', () => {
+  it('respects the message-count and token budgets from the newest side (legacy tail)', () => {
     const recent = Array.from({ length: 40 }, (_, i) =>
       makeMessage({ id: `msg_${i}`, seq: i + 1, content: { text: `消息内容 ${i}` } }),
     );
-    const context = buildConversationContext({ summary: null, recent, options: renderOptions });
+    const context = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      tail: 'legacy',
+    });
     // RECENT_MESSAGES_MAX = 30 -> the oldest 10 messages must be dropped.
     expect(context).not.toContain('msg_9 ');
     expect(context).toContain('msg_39');

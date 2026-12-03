@@ -139,6 +139,35 @@ describe('listForBot / listShared', () => {
       );
     });
   });
+
+  it('D151 P2 全量尾分页：afterSeq 升序排他游标，可和 beforeSeq 冻结上界组合', () => {
+    withRig((rig) => {
+      seed(rig);
+      // afterSeq 排他 + 升序：3 之后的可见行（bot_y 视角）是 4、6、7、8。
+      expect(seqs(rig.messages.listForBot(rig.conversationId, 'bot_y', { afterSeq: 3 }))).toEqual([
+        4, 6, 7, 8,
+      ]);
+      expect(
+        seqs(rig.messages.listForBot(rig.conversationId, 'bot_y', { afterSeq: 3, limit: 2 })),
+      ).toEqual([4, 6]);
+      // 游标续拉（上一页最后一条 seq=6）。
+      expect(
+        seqs(
+          rig.messages.listForBot(rig.conversationId, 'bot_y', {
+            afterSeq: 6,
+            beforeSeq: 9,
+            limit: 2,
+          }),
+        ),
+      ).toEqual([7, 8]);
+      // 上界冻结：快照 7 之后写入的行不出现；共享视角同样支持。
+      expect(
+        seqs(rig.messages.listShared(rig.conversationId, { afterSeq: 1, beforeSeq: 8 })),
+      ).toEqual([4, 7]);
+      // 排他游标：游标本身不重复返回。
+      expect(seqs(rig.messages.listShared(rig.conversationId, { afterSeq: 4 }))).toEqual([7, 8]);
+    });
+  });
 });
 
 describe('search / around 按视角', () => {
