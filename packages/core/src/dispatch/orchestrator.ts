@@ -5145,6 +5145,11 @@ export class Orchestrator {
               endMessageId: latestCompaction.endMessageId,
             }
           : null;
+      // D151 P3：摘要元信息行与系统提示词的 <compacted_history> 同口径——两个
+      // 消息查询工具（built-in 面必注册）都被宿主策略放行时才点名；拒掉任一
+      // 就不提工具名，免得摘要行指挥模型调用不存在 / 被拒的工具。
+      const messageLookupTools =
+        toolPolicyAllows('search_messages') && toolPolicyAllows('get_messages_around');
       const initialEmpty =
         conv.summaryUptoSeq === 0 &&
         latestCompaction === null &&
@@ -5233,6 +5238,7 @@ export class Orchestrator {
       const contextSegment = buildConversationContext({
         summary,
         summaryRange,
+        messageLookupTools,
         recent: recentFiltered,
         options: renderOptions,
         microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
@@ -6491,6 +6497,11 @@ export class Orchestrator {
             // C8：get_user_profile 被拒时静态规则不再点名它（system-prompt 侧
             // 省略整句 + <user_profile> 引导退无工具名版本）；缺省 = 不传（现状）。
             ...(finalToolNames.has('get_user_profile') ? {} : { hasProfileLookupTool: false }),
+            // D151 P3：压缩历史的反查规则只在两个消息查询工具都注册时注入
+            // （被宿主策略拒掉任一就不点名；缺省 = 不传 = 不注入）。
+            ...(finalToolNames.has('search_messages') && finalToolNames.has('get_messages_around')
+              ? { hasMessageLookupTools: true }
+              : {}),
             // D90: only a turn that belongs to a dispatched workbench todo gets the delivery rule.
             // A pure update batch gets the update rule only: its todo is already being worked on, so
             // the 「新派发：做完给结论」 rule would read the notice as a new assignment.

@@ -907,13 +907,21 @@ export interface ConversationTrimInfo {
  * `[1, end]`（更早的内容在上一条摘要里）。所以文案写「本次新增覆盖」而不是
  * 「覆盖」，避免模型以为 start 之前的内容不在摘要里。
  */
-function summaryRangeNote(range: ConversationSummaryRange): string {
-  return `（以上摘要本次新增覆盖 ${range.startMessageId}..${range.endMessageId}；更早的细节可用 search_messages / get_messages_around 按 id 查原文）`;
+function summaryRangeNote(range: ConversationSummaryRange, messageLookupTools: boolean): string {
+  // D151 P3：两个消息查询工具没有同时可用时（宿主策略拒掉任一 / 直接调用方
+  // 显式关闭），元信息行不点名不存在的工具——与系统提示词的
+  // `<compacted_history>` 段同口径。没有工具时也不留「更早的细节可查」的
+  // 空头支票（工具面里没有可执行的查询手段）。
+  return messageLookupTools
+    ? `（以上摘要本次新增覆盖 ${range.startMessageId}..${range.endMessageId}；更早的细节可用 search_messages / get_messages_around 按 id 查原文）`
+    : `（以上摘要本次新增覆盖 ${range.startMessageId}..${range.endMessageId}）`;
 }
 
 /** summary 无覆盖区间（过渡期镜像）时的稳定元信息行。 */
 const SUMMARY_NO_RANGE_NOTE =
   '（以上是此前对话的摘要；更早的细节可用 search_messages / get_messages_around 反查）';
+/** 同上，但消息查询工具不可用时：不点名工具、不承诺可查。 */
+const SUMMARY_NO_RANGE_NOTE_NO_LOOKUP = '（以上是此前对话的摘要）';
 
 /** task_event 正文被预算裁剪后留在行里的占位（行头保留 id / 时间 / 任务 / phase）。 */
 const TASK_EVENT_BODY_OMITTED = '（正文已省略，可用 get_messages_around 反查）';
@@ -993,6 +1001,12 @@ export function buildConversationContext(input: {
   summary: string | null;
   /** D151 P2：最新压缩记录本次新增覆盖的原始消息 id 区间（镜像摘要无此区间 → 稳定提示行）。 */
   summaryRange?: ConversationSummaryRange | null;
+  /**
+   * D151 P3：`search_messages` / `get_messages_around` 是否都可用（orchestrator
+   * 按工具策略推导）。缺省 = 可用：元信息行保持 P2 的逐字节输出，直接调用方
+   * 不受影响；为 false 时元信息行不点名工具，也不承诺可反查。
+   */
+  messageLookupTools?: boolean | undefined;
   recent: Message[];
   options: RenderMessageOptions;
   /** D112（55 §8.5）：微应用同步的结构化进度摘要（作者内容，按不可信注入）。 */
@@ -1005,6 +1019,7 @@ export function buildConversationContext(input: {
   onTrim?: (info: ConversationTrimInfo) => void;
 }): string {
   const legacy = (input.tail ?? 'full') === 'legacy';
+  const messageLookupTools = input.messageLookupTools !== false;
   const parts: string[] = [];
   let summarySegment: string | null = null;
   if (input.summary && input.summary.trim().length > 0) {
@@ -1012,7 +1027,13 @@ export function buildConversationContext(input: {
     // 元信息行只在 full 尾出现。
     summarySegment = legacy
       ? `<summary>\n${input.summary.trim()}\n</summary>`
-      : `<summary>\n${input.summary.trim()}\n${input.summaryRange ? summaryRangeNote(input.summaryRange) : SUMMARY_NO_RANGE_NOTE}\n</summary>`;
+      : `<summary>\n${input.summary.trim()}\n${
+          input.summaryRange
+            ? summaryRangeNote(input.summaryRange, messageLookupTools)
+            : messageLookupTools
+              ? SUMMARY_NO_RANGE_NOTE
+              : SUMMARY_NO_RANGE_NOTE_NO_LOOKUP
+        }\n</summary>`;
     parts.push(summarySegment);
   }
   // 微应用摘要（last-wins，不进消息列表）：包 <untrusted source="micro-app-context">，

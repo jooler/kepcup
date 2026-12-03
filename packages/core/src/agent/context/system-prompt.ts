@@ -169,6 +169,13 @@ export interface SystemPromptInput {
    */
   hasProfileLookupTool?: boolean | undefined;
   /**
+   * D151 P3：search_messages 与 get_messages_around 都已注册（orchestrator 按
+   * `finalToolNames` 推导，宿主策略拒掉任一即为假）。为真时注入静态的
+   * `<compacted_history>` 反查规则；缺省 / 不传 = 不注入（现状逐字节不变，避免
+   * 直接调用方看到不存在的工具被点名）。
+   */
+  hasMessageLookupTools?: boolean | undefined;
+  /**
    * 管家的对话轮是否注册了工作台工具（`list_todos` / `create_todo` …，与 `deps.workbench` 同源）。
    * 缺省 = 没有：管家规则不带工作台那几条，免得提示词指挥不存在的工具。
    */
@@ -482,6 +489,23 @@ const NOTES_RULES_TASK = [
 function notesRules(isTurn: boolean): string {
   return isTurn ? NOTES_RULES_TURN : NOTES_RULES_TASK;
 }
+
+/**
+ * D151 P3「反查与提示词」：上下文被压缩过（有 `<summary>` / 压缩区间）时，回答
+ * 历史细节先反查原文，不凭摘要编造。**静态文案**、对话轮与任务轮同一份（不随
+ * 每轮变化，不进 `<run_context>`，不破坏 P0.5 的前缀稳定）；只在
+ * `search_messages` 与 `get_messages_around` 都注册时注入（见
+ * `hasMessageLookupTools`），被宿主策略拒掉的工具不点名。
+ *
+ * 能力边界按工具实现写死（`tools/index.ts`）：`search_messages` 默认 20 条、
+ * 硬顶 50 条、按查看方（viewer）过滤；`get_messages_around` 前后各 ≤20 条。
+ * 两者都只能覆盖部分可见历史——不是字面全历史。
+ */
+const COMPACTED_HISTORY_RULE = [
+  '上下文里的 <summary> 或压缩区间标记表明较早的对话已被压缩时，摘要只是线索：回答历史细节（原话、数字、路径、承诺、结论的出处等）之前，先用 search_messages 或 get_messages_around 取回原文核对，不要凭摘要改写或编造。',
+  '摘要或覆盖区间里带消息 id（msg_…）时，优先用 get_messages_around 按 id 读取那条消息前后的原文。',
+  '反查能力有边界：search_messages 按关键词搜索当前对话，默认返回 20 条、最多 50 条，且只返回你在当前视角下可见的消息（别人的私有记录搜不到）；get_messages_around 按 id 取前后各 ≤20 条（默认各 5 条，同样只含可见消息）。两者都只覆盖一部分可见历史，不是字面意义的全量历史；查不到就如实说没找到，不要用摘要或猜测补齐。',
+].join('\n');
 
 /**
  * `<skill_criteria>`：决定「要不要建技能」的判定标准（用户 2026-12-02 要求，深度研究
@@ -1198,7 +1222,13 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     // 工具面不同（没有 present / create_skill 等）。
     section('communication_principles', COMMUNICATION_PRINCIPLES),
     section('notes', notesRules(isTurn)),
-    // 技能判定标准（用户 2026-12-02）：紧随注意事项，两个 loop 同一份，ACP 不注入。
+    // D151 P3：压缩历史的反查规则（静态文案，两个 loop 同源；只在两个消息查询
+    // 工具都注册时出现，工具被策略拒掉时不点名）。
+    section(
+      'compacted_history',
+      input.hasMessageLookupTools === true ? COMPACTED_HISTORY_RULE : '',
+    ),
+    // 技能判定标准（用户 2026-12-02）：两个 loop 同一份，ACP 不注入。
     section('skill_criteria', SKILL_CRITERIA),
     // 语音对话模式（53 号修订 v3）：只影响对话轮的回复形态，任务轮不注入。
     section(
@@ -1666,6 +1696,13 @@ export function buildAgentSessionPrompt(input: AgentSessionPromptInput): string 
     ),
     section('tool_policy', buildAgentToolPolicy(tools)),
     section('file_handling', map(agentFileHandling(tools.toolNames))),
+    // D151 P3：压缩历史的反查规则（与内置路径同一份静态文案）。外部智能体的
+    // 工具按能力包经宿主 MCP 桥注入，core 包必选；被宿主策略拒掉任一工具时
+    // `toolNames` 里就没有它，规则整段不出现（工具名经 map 换成 Agent 的写法）。
+    section(
+      'compacted_history',
+      present(['search_messages', 'get_messages_around']) ? map(COMPACTED_HISTORY_RULE) : '',
+    ),
     // T9（62.11 C10 提示词侧）：宿主贡献的规则段；缺省 / 空串 = 段缺席（现状）。
     section('host_rules', input.hostRules ?? ''),
     section('identity', identity),
