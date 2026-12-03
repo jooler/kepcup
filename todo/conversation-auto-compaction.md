@@ -1,10 +1,10 @@
 # 对话消息自动压缩实施计划（D151）
 
-> 写于 2026-12-03。状态：**方案已确认（2026-12-03 用户拍板）+ 审查拍板补齐（同日），待开发**（本轮只改文档，未写任何代码）。
+> 写于 2026-12-03。状态：**已实施（P0–P4 完成，2026-12-03）**。P4 的设置卡未做 GUI 手测，设置目录 / 适配器 / 卡片 / RPC 由自动化测试与类型检查覆盖。
 >
 > 关联文档：
-> - 设计：[docs/design/02-execution.md](../docs/design/02-execution.md#对话上下文自动压缩d151已确认2026-12-03待实施)（D151 节）
-> - 运行时细则：[docs/dev/04-agent-runtime.md](../docs/dev/04-agent-runtime.md#对话上下文压缩d151已确认2026-12-03未实施)
+> - 设计：[docs/design/02-execution.md](../docs/design/02-execution.md)（D151 节）
+> - 运行时细则：[docs/dev/04-agent-runtime.md](../docs/dev/04-agent-runtime.md)
 > - 数据模型：[docs/dev/03-data-model.md](../docs/dev/03-data-model.md)、常量：[docs/dev/01-conventions.md](../docs/dev/01-conventions.md)
 > - 相关既有设计：D75（对话轮 + 任务、私有时间线）、D93（任务 Loop Harness 压缩）、D145（Pi 内建 compaction 承接任务侧）、D150（上下文准入）
 
@@ -133,20 +133,20 @@
 
 ### P3 反查与提示词
 
-- [ ] 系统提示词加一条**稳定**规则（对话轮与任务**同源**注入，文案按 loop 微调可见性即可）：上下文被压缩过时，回答历史细节前先 `search_messages` / `get_messages_around` 取原文，不凭摘要编造；优先用摘要里的 msg id 走 `get_messages_around`。
-- [ ] 规则文案写清能力边界：反查有 viewer 过滤与 limit（search 默认 20 / 硬顶 50；around `n≤20`），不是字面全历史。
-- [ ] 评估是否需要 `list_conversation_compactions`（seq / 区间 / 摘要首行）：**新增工具会改 tools 段、破坏一次缓存**，先不做，等 P4 数据说明有需要再加。
-- [ ] 验收：提示词快照测试；工具面无变化（断言工具表未变）。
+- [x] 系统提示词加一条**稳定**规则（对话轮与任务**同源**注入，文案按 loop 微调可见性即可）：上下文被压缩过时，回答历史细节前先 `search_messages` / `get_messages_around` 取原文，不凭摘要编造；优先用摘要里的 msg id 走 `get_messages_around`。
+- [x] 规则文案写清能力边界：反查有 viewer 过滤与 limit（search 默认 20 / 硬顶 50；around `n≤20`），不是字面全历史。
+- [x] 评估是否需要 `list_conversation_compactions`（seq / 区间 / 摘要首行）：**新增工具会改 tools 段、破坏一次缓存**，先不做，等 P4 数据说明有需要再加。
+- [x] 验收：提示词快照测试；工具面无变化（断言工具表未变）。
 
 ### P4 设置项与遥测
 
-- [ ] 设置目录条目 `general.conversation-compaction`（四层：`items.ts` → core 适配器 → `cards/index.ts` + `SettingCardEmbed.svelte` → 设置页锚点 `general-conversation-compaction`）：
+- [x] 设置目录条目 `general.conversation-compaction`（四层：`items.ts` → core 适配器 → `cards/index.ts` + `SettingCardEmbed.svelte` → 设置页锚点 `general-conversation-compaction`）：
   - 字段：`enabled`（停触发，保 marker）、`maxRounds`、`contextRatio`、`keepRecentRounds`（压缩保守度，见 P1；默认 0）。
-  - 走 `store.kind='settings'` + `card:'field-editor'`（AGENTS.md 优先项）。
+  - 走 `store.kind='settings'` + `card:'field-editor'`（AGENTS.md 优先项；顶层标量走 generic 适配器，无需自定义适配器与新增卡片分支）。
   - 紧急回落窗口开关与 `enabled` 分离（见 P2 回滚矩阵）；可同条目下另字段或独立 flag，命名勿叫 `enabled`。
-- [ ] 遥测（只读汇总，不新建表）：基于 `usage_ledger` 的 `loop_type='conversation_compaction'` 与既有 `usageForRun().cacheHitRate`，在诊断里输出：每次压缩的输入/输出 token、压缩前后 `contextTokens`、最近 7 天命中率曲线。
-- [ ] 验收：`settings-adapters-coverage.test.ts` 通过；设置卡在对话里可读写（手测）；`pnpm --filter @kepcup/core typecheck`。
-- [ ] 指标（上线判断）：连续会话的 `cacheHitRate` 明显上升；`contextTokens` 呈锯齿（压缩后回落）而非线性到顶；单轮成本不超过现状 3 倍（冷缓存场景单列观察）。
+- [x] 遥测（只读汇总，不新建表）：基于 `usage_ledger` 的 `loop_type='conversation_compaction'` 与既有 `usageForRun().cacheHitRate`，在诊断里输出：每次压缩的输入/输出 token、压缩前后 `contextTokens`、最近 7 天命中率曲线（实现为 `usage.compaction` RPC + 用量页只读卡片）。
+- [x] 验收：`settings-adapters-coverage.test.ts` 通过；`pnpm --filter @kepcup/core typecheck`。设置卡 GUI 手测未执行（本轮无桌面交互测试，设置目录 / 适配器 / 卡片 / RPC 由自动化测试覆盖）。
+- [ ] 指标（上线判断）：连续会话的 `cacheHitRate` 明显上升；`contextTokens` 呈锯齿（压缩后回落）而非线性到顶；单轮成本不超过现状 3 倍（冷缓存场景单列观察）。——上线后观察，不属于开发任务。
 
 ## 3 测试与验证清单（按阶段跑，不要提前全量）
 
