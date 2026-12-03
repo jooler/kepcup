@@ -502,6 +502,24 @@ CREATE TABLE command_allowlist (
 );
 ```
 
+### permission_modes（对话级权限级别，main 0090）
+
+`docs/design/13-permissions.md`「权限级别」：对话顶部三档选择里只有提升后的 `auto` / `bypass` 落库，`manual` 是默认档、不留行。主键是 `PermissionModeService.resolveScope` 之后的对话 id——委派交换会话（`bot_direct`）与看板卡对话（`card`）不写自己的行，重启后仍沿 `resolveScope` 继承发起方 / 项目组的记录。
+
+```sql
+CREATE TABLE permission_modes (
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  mode            TEXT NOT NULL CHECK (mode IN ('auto','bypass')),
+  enabled_at      INTEGER NOT NULL,       -- 提升时刻（毫秒）
+  until           INTEGER,                -- 时间盒绝对到期时刻；NULL = 不过期
+  updated_at      INTEGER NOT NULL
+);
+```
+
+- `PermissionModeStore`（`core/src/permissions/mode-store.ts`）读写；`PermissionModeService` 启动时载入，`set` 先落库再改内存，降回 `manual` / 到期 / 超宿主上限时删行。
+- 载入时丢弃 `until <= now` 与超 `permissionCeiling` 的行（后者记 warn）。
+- 删除对话时随 `conversations` 行 FK 级联删除（见下方删除级联表）。
+
 ### workdirs（P04）
 
 ```sql
@@ -1452,6 +1470,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | stickies（含 global：来源对话是所有者） | 删除（conversations FK 级联） | 便签持久化 |
 | conversation_notes（右栏 Bot 详情「便签」tab 的用户便签） | 删除（conversations FK 级联；纯粹挂在对话上，不随 Bot 删除） | 对话便签（main 0074） |
 | conversation_compactions（D151 压缩记录） | 删除（conversations FK 级联；挂在对话上，不随 Bot 删除） | D151 P0（main 0089） |
+| permission_modes（对话级权限级别） | 删除（conversations FK 级联；委派交换 / 卡片会话没有自己的行，记录在发起方 / 项目组对话上） | main 0090 |
 | 在该对话发起的 bot_handovers / bot_handover_items | 删除（conversations FK 级联；待确认的移交卡先随 approvals 取消） | D88 |
 | 该对话的 Bot 自制组件（D81 `widgets`，scope='conversation'） | 删除（conversations FK 级联；scope='bot' 的行跨对话存活） | D81 |
 | 以该对话为 A 侧或 B 侧的活动委派（`submitted` / `working`） | 落 `cancelled`（B 有活动 run 的先中止）；行保留 | D71 |

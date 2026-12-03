@@ -167,7 +167,7 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 
 ## 权限级别
 
-三档，与主流编程 Agent 的默认 / 自动授权 / 绕过权限一致。级别**按对话**保存（`permissions.mode.get` / `permissions.mode.set`），内存态——重启应用回到默认档；没有全局开关。
+三档，与主流编程 Agent 的默认 / 自动授权 / 绕过权限一致。级别**按对话**保存（`permissions.mode.get` / `permissions.mode.set`），并持久化在 main.db 的 `permission_modes`（迁移 0090）——**重启应用后恢复上次选择**，不回落「手动确认」；没有全局开关。
 
 | 级别 | 自动批准的类别 | 命令执行 |
 |---|---|---|
@@ -176,6 +176,9 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 | 完全控制（`bypass`） | 除 `NEVER_AUTO_DECIDED` 以外的全部类别 | 网络策略为 `open` 时脱离沙箱执行；只读 run（D75）仍只读 |
 
 - 提升到自动授权 / 完全控制需要弹框勾选风险（`acknowledgeRisk: true`），可选「N 小时后自动关闭」。
+- 只有 `auto` / `bypass` 落库；`manual` 是默认档，不留记录（降回手动或显式清除时删行）。时间盒存绝对到期时间：重启后未到期继续生效，到期后由读路径回落 `manual` 并删行。
+- 宿主上限（62.11 C14 `permissionCeiling`）在启动载入时同样生效：库里超出上限的行（例如更宽松的旧版本写入的 `bypass`）丢弃并记 warn，该对话回落 `manual`。
+- 删除对话时记录随 `conversations` 行 FK 级联删除（main 0090）。
 - `NEVER_AUTO_DECIDED`（邮件发送、资产移交、Profile 修改、键鼠操控、管家提议、worktree 应用）在三档下都只建卡等用户。
 - 自动批准的文件访问按「仅这一次」处理，级别关闭后不遗留授权。
 - **硬拒绝（完全控制也不放行，不弹卡、不可批准）**：由 `permissions/command-guard.ts` 在**每次**沙箱外执行前检查：

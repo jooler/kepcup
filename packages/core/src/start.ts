@@ -116,6 +116,7 @@ import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
 import { UnattendedService } from './permissions/unattended.js';
 import { PermissionModeService } from './permissions/mode.js';
+import { PermissionModeStore } from './permissions/mode-store.js';
 import { CheckpointService } from './workdir/checkpoints.js';
 import { WorkdirRuntime } from './workdir/service.js';
 import { writeDomainKeysConflict } from './workdir/domains.js';
@@ -642,7 +643,7 @@ export interface CoreDomainServices {
   approvals: ApprovalsService;
   allowlist: AllowlistService;
   unattended: UnattendedService;
-  /** 对话级权限级别（manual / auto / bypass）；仅内存态。 */
+  /** 对话级权限级别（manual / auto / bypass）；按对话持久化（main 0090）。 */
   permissionMode: PermissionModeService;
   workdirs: WorkdirsService;
   /** D140-4: worktree isolation (host git; create / apply / reap). */
@@ -1681,6 +1682,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       clock,
       logger,
       unattended,
+      // 按对话持久化（main 0090）：启动载入、写入即落库，重启不回落 manual。
+      store: new PermissionModeStore(mainDb),
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
       ...(options.permissionCeiling !== undefined
         ? { ceiling: options.permissionCeiling }

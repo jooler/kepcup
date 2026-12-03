@@ -7,6 +7,7 @@ import {
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
+import type { PermissionModeRecord, PermissionModeStore } from './mode-store.js';
 
 type ElevatedMode = Exclude<PermissionMode, 'manual'>;
 
@@ -29,6 +30,12 @@ export interface PermissionModeDeps {
   resolveScope?: (conversationId: string) => string;
   /** Global unattended switch — when on, every conversation runs at `bypass`. */
   unattended?: { effective(): { enabled: boolean } };
+  /**
+   * Persistent side (main 0090). Absent = memory only (embedded / unit-test
+   * call sites keep their old behaviour). Present = load on construction and
+   * write through on every change, so a restart restores the last level.
+   */
+  store?: PermissionModeStore;
   /**
    * 62.11 C14 host ceiling: a `set` above this level throws
    * `PERMISSION_CEILING` (e.g. the host forbids the sandbox-escaping
@@ -62,10 +69,14 @@ export interface EffectivePermissionMode {
  * sandbox; a hard command guard still refuses catastrophic commands and the
  * app data directory).
  *
- * Deliberately in memory only: a restart — or a crash — always returns to
- * `manual`. Settings are per conversation; delegated work and board-card chats
- * inherit the setting of the conversation they started from, and the global
- * unattended switch forces `bypass` everywhere.
+ * Settings are per conversation; delegated work and board-card chats inherit
+ * the setting of the conversation they started from, and the global unattended
+ * switch forces `bypass` everywhere.
+ *
+ * With a `store` the elevated levels persist across restarts (main 0090):
+ * construction loads the stored rows (dropping expired ones and rows above the
+ * host ceiling), `set` writes through before touching the in-memory map, and
+ * clearing / expiry deletes the row. Without a store nothing leaves memory.
  */
 export class PermissionModeService {
   readonly #deps: PermissionModeDeps;
@@ -73,6 +84,7 @@ export class PermissionModeService {
 
   constructor(deps: PermissionModeDeps) {
     this.#deps = deps;
+    this.#loadStored();
   }
 
   effective(conversationId: string | null): EffectivePermissionMode {
@@ -161,6 +173,14 @@ export class PermissionModeService {
       enabledAt: now,
       until: hours !== null ? now + hours * 3_600_000 : null,
     };
+    // 先落库再改内存：写库失败时内存与库不出现分叉。
+    this.#deps.store?.upsert({
+      conversationId: scope,
+      mode: entry.mode,
+      enabledAt: entry.enabledAt,
+      until: entry.until,
+      updatedAt: now,
+    });
     this.#entries.set(scope, entry);
     this.#deps.logger.warn(
       { conversationId: scope, mode: entry.mode, until: entry.until },
@@ -171,17 +191,91 @@ export class PermissionModeService {
     return state;
   }
 
-  /** Startup / shutdown: nothing survives a process restart. */
+  /**
+   * Drops the in-process cache only (no production caller). Persisted rows are
+   * deliberately left alone — clearing the map must not turn into "reset every
+   * conversation on restart"; the next process start loads them back.
+   */
   clearAll(): void {
     this.#entries.clear();
   }
 
   #clear(scope: string, requested: string): PermissionModeState {
+    // 降回 manual 必须先把行删掉再改内存：反过来的话，删行失败时界面显示
+    // manual、库里仍是 auto，重启会静默把权限恢复回去（安全方向相反）。
+    // 这里失败就抛给调用方，内存保持原级别。
+    const removed = (this.#deps.store?.delete(scope) ?? 0) > 0;
     const had = this.#entries.delete(scope);
-    if (had) this.#deps.logger.info({ conversationId: scope }, 'permission level reset');
+    if (had || removed) {
+      this.#deps.logger.info({ conversationId: scope }, 'permission level reset');
+    }
     const state = this.get(requested);
-    if (had) this.#deps.publish(state);
+    if (had || removed) this.#deps.publish(state);
     return state;
+  }
+
+  /** Startup: restore persisted levels, dropping expired / over-ceiling rows. */
+  #loadStored(): void {
+    const store = this.#deps.store;
+    if (store === undefined) return;
+    let records: PermissionModeRecord[];
+    try {
+      records = store.list();
+    } catch (error) {
+      // 持久化只是附加能力：读不出来就按 manual 启动，不要连累宿主启动。
+      this.#deps.logger.error(
+        { reason: error instanceof Error ? error.message : String(error) },
+        'failed to load stored permission levels; starting from manual',
+      );
+      return;
+    }
+    const now = this.#deps.clock.now();
+    const ceiling = this.#deps.ceiling;
+    for (const record of records) {
+      if (record.until !== null && record.until <= now) {
+        this.#dropStored(record.conversationId);
+        continue;
+      }
+      if (ceiling !== undefined && MODE_STRENGTH[record.mode] > MODE_STRENGTH[ceiling]) {
+        // 库里的旧数据可能来自更宽松的宿主（或升级后收紧的上限）：不放宽，
+        // 丢弃该行并记 warn，读路径回落 manual。
+        this.#deps.logger.warn(
+          {
+            conversationId: record.conversationId,
+            mode: record.mode,
+            ceiling,
+          },
+          'stored permission level above host ceiling; dropping',
+        );
+        this.#dropStored(record.conversationId);
+        continue;
+      }
+      this.#entries.set(record.conversationId, {
+        mode: record.mode,
+        enabledAt: record.enabledAt,
+        until: record.until,
+      });
+    }
+  }
+
+  /**
+   * Best-effort row removal for read paths (expiry / startup cleanup): a busy
+   * or broken DB must not break approval decisions. An expired row that stays
+   * behind is ignored by `#loadStored` anyway and retried on the next read.
+   */
+  #dropStored(scope: string): boolean {
+    try {
+      return (this.#deps.store?.delete(scope) ?? 0) > 0;
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          conversationId: scope,
+          reason: error instanceof Error ? error.message : String(error),
+        },
+        'failed to delete stored permission level',
+      );
+      return false;
+    }
   }
 
   #scopeOf(conversationId: string): string {
@@ -194,6 +288,7 @@ export class PermissionModeService {
     if (entry === undefined) return null;
     if (entry.until !== null && this.#deps.clock.now() >= entry.until) {
       this.#entries.delete(scope);
+      this.#dropStored(scope);
       this.#deps.logger.info({ conversationId: scope }, 'permission level expired');
       // 过期发布延后到微任务：`effective()` 常被审批 / 执行路径同步读取，
       // 不要从读取路径的调用栈中间同步向外发事件。
