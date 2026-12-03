@@ -18,8 +18,9 @@
    * 对话级权限级别入口（docs/design/13-permissions.md「权限级别」）。
    *
    * 盾牌按级别着色：默认档绿色、自动授权深橙色、完全控制红色并换成关闭盾牌。
-   * 点击后下拉选择三档；提升到自动授权 / 完全控制需要弹框勾选风险。仅内存态，
-   * 重启应用回到默认档。
+   * 点击后下拉选择三档；提升到自动授权 / 完全控制需要弹框勾选风险。选择按对话
+   * 落库（main.db `permission_modes`），重启后恢复上次选择；到期或手动关闭回落
+   * `manual`。
    */
   let { conversationId }: { conversationId: string } = $props();
 
@@ -76,10 +77,14 @@
   const hoursDisplay = $derived(Number(hours) > 0 ? hours : 4);
 
   const title = $derived(
-    pending === 'bypass' ? t('permissionMode.enableBypassTitle') : t('permissionMode.enableAutoTitle'),
+    pending === 'bypass'
+      ? t('permissionMode.enableBypassTitle')
+      : t('permissionMode.enableAutoTitle'),
   );
   const body = $derived(
-    pending === 'bypass' ? t('permissionMode.enableBypassBody') : t('permissionMode.enableAutoBody'),
+    pending === 'bypass'
+      ? t('permissionMode.enableBypassBody')
+      : t('permissionMode.enableAutoBody'),
   );
   const acknowledgeLabel = $derived(
     pending === 'bypass'
@@ -106,9 +111,13 @@
       <ShieldCheck class="size-4" aria-hidden="true" />
     {/if}
   </DropdownMenu.Trigger>
-  <DropdownMenu.Content class="w-72" align="end" aria-label={t('permissionMode.aria', {
-    mode: t(`permissionMode.${mode}` as 'permissionMode.manual'),
-  })}>
+  <DropdownMenu.Content
+    class="w-72"
+    align="end"
+    aria-label={t('permissionMode.aria', {
+      mode: t(`permissionMode.${mode}` as 'permissionMode.manual'),
+    })}
+  >
     {#if forcedByUnattended}
       <DropdownMenu.Label class="text-xs font-normal text-muted-foreground">
         {t('permissionMode.unattendedNote')}
@@ -122,7 +131,10 @@
         data-testid={`permission-mode-item-${option}`}
       >
         {#if option === 'bypass'}
-          <ShieldOff class="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
+          <ShieldOff
+            class="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
+            aria-hidden="true"
+          />
         {:else}
           <ShieldCheck
             class="mt-0.5 size-4 shrink-0 {option === 'auto'
@@ -176,7 +188,7 @@
           type="number"
           min="1"
           max="168"
-          class="border-input bg-background h-8 w-20 rounded-md border px-2"
+          class="h-8 w-20 rounded-md border border-input bg-background px-2"
           disabled={!timed}
           bind:value={hours}
           data-testid="permission-mode-hours"

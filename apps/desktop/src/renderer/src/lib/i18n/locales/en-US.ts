@@ -1047,10 +1047,10 @@ export const enUS = {
     'Unattended mode is on: every conversation runs at full control.',
   'permissionMode.enableAutoTitle': 'Turn on auto approve',
   'permissionMode.enableAutoBody':
-    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). A restart returns to the default level.',
+    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
   'permissionMode.enableBypassTitle': 'Turn on full control',
   'permissionMode.enableBypassBody':
-    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the bot's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). A restart returns to the default level.",
+    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the bot's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.",
   'permissionMode.acknowledgeAuto':
     'I understand auto approve skips these prompts and accept the risk',
   'permissionMode.acknowledgeBypass':
