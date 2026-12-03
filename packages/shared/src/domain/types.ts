@@ -1025,7 +1025,12 @@ export const permissionModeStateSchema = z.object({
   inheritedFrom: z.string().nullable().default(null),
   /** 开启时刻；manual 时为 null。 */
   enabledAt: z.number().nullable().default(null),
-  /** 自动关闭时刻；null = 手动关闭或应用重启时关闭。 */
+  /**
+   * 自动关闭时刻（epoch ms）；null = 该档未设到期时间，或状态已回落 `manual`
+   * （行已删）。档位按对话落库（manual 不留行），未到期的选择重启后继续生效；
+   * 到期在读路径或启动载入时回落 `manual` 并删行，手动降档 / 超上限丢弃同样
+   * 回落（见 docs/design/13-permissions.md）。
+   */
   until: z.number().nullable().default(null),
 });
 export type PermissionModeState = z.infer<typeof permissionModeStateSchema>;
