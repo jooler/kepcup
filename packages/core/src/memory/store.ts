@@ -114,6 +114,26 @@ function rowToItem(botId: string, row: MemoryItemRow): ScopedMemoryItem {
   };
 }
 
+/** Keyset position in `(updated_at ASC, id ASC)` order (M4.5 P3 paging). */
+export interface MemoryPageCursor {
+  updatedAt: number;
+  id: string;
+}
+
+export interface MemoryPageQuery {
+  /** Inclusive lower bound on updated_at (incremental watermark). */
+  since?: number | undefined;
+  /** Exclusive keyset position: `(updated_at, id) > (after.updatedAt, after.id)`. */
+  after?: MemoryPageCursor | undefined;
+  /** 1..500; one extra row is read to compute hasMore. */
+  limit: number;
+}
+
+export interface MemoryPage {
+  rows: ScopedMemoryItem[];
+  hasMore: boolean;
+}
+
 export interface NewMemoryItem {
   kind: MemoryKind;
   content: string;
@@ -206,6 +226,66 @@ export class MemoryStore {
 
   activeItems(): ScopedMemoryItem[] {
     return this.list({ status: 'active' });
+  }
+
+  /**
+   * One keyset page ordered by `(updated_at ASC, id ASC)` (M4.5 P3). `since`
+   * is an inclusive watermark on updated_at; `after` skips everything at or
+   * before the previous page's last row. One extra row is fetched to report
+   * hasMore without a second query. The paging index lives in memory
+   * migration 0006, so this query is read-only.
+   */
+  listPage(options: MemoryPageQuery): MemoryPage {
+    const limit = options.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+      throw new RangeError(`memory listPage limit must be an integer in 1..500 (got ${String(limit)})`);
+    }
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    const since =
+      options.since !== undefined && Number.isFinite(options.since) ? options.since : undefined;
+    if (since !== undefined) {
+      clauses.push('updated_at >= ?');
+      params.push(since);
+    }
+    const after = options.after;
+    if (after !== undefined) {
+      if (!Number.isFinite(after.updatedAt) || after.id.length === 0) {
+        throw new RangeError('memory listPage after needs a finite updatedAt and a non-empty id');
+      }
+      clauses.push('(updated_at > ? or (updated_at = ? and id > ?))');
+      params.push(after.updatedAt, after.updatedAt, after.id);
+    }
+    const where = clauses.length > 0 ? `where ${clauses.join(' and ')}` : '';
+    const rows = this.#db
+      .prepare(
+        `select * from memory_items ${where} order by updated_at asc, id asc limit ?`,
+      )
+      .all(...params, limit + 1) as MemoryItemRow[];
+    return {
+      rows: rows.slice(0, limit).map((row) => rowToItem(this.#id, row)),
+      hasMore: rows.length > limit,
+    };
+  }
+
+  /** Total rows in this bot's memory.db (snapshot `total`). */
+  count(): number {
+    const row = this.#db.prepare('select count(*) as count from memory_items').get() as {
+      count: number;
+    };
+    return row.count;
+  }
+
+  /**
+   * True when the exact `(updated_at, id)` keyset anchor still exists. A
+   * missing row (hard delete or an update that moved updated_at) makes a
+   * snapshot cursor stale: the caller must restart from the first page.
+   */
+  hasAnchor(anchor: MemoryPageCursor): boolean {
+    const row = this.#db
+      .prepare('select 1 as found from memory_items where updated_at = ? and id = ? limit 1')
+      .get(anchor.updatedAt, anchor.id) as { found: number } | undefined;
+    return row !== undefined;
   }
 
   /**
@@ -575,7 +655,32 @@ export class MemoryStore {
       id: string;
       embedding: Buffer | Uint8Array;
     }>;
+    return this.#decodeVectors(rows);
+  }
 
+  /**
+   * Exports vectors for exactly the given ids (M4.5 P3 page sync): a page of
+   * 100 items must not drag the whole memory_vec table through the IPC frame.
+   * A missing vector table or empty id list answers an empty map.
+   */
+  vectorsForIds(ids: string[]): Record<string, number[]> {
+    if (ids.length === 0 || !this.#vecQueryable()) return {};
+    const unique = [...new Set(ids.filter((id) => id.length > 0))];
+    if (unique.length === 0) return {};
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = this.#db
+      .prepare(
+        `select m.id as id, v.embedding as embedding
+           from memory_vec v join memory_items m on m.rowid = v.item_rowid
+          where m.id in (${placeholders})`,
+      )
+      .all(...unique) as Array<{ id: string; embedding: Buffer | Uint8Array }>;
+    return this.#decodeVectors(rows);
+  }
+
+  #decodeVectors(
+    rows: Array<{ id: string; embedding: Buffer | Uint8Array }>,
+  ): Record<string, number[]> {
     const vectors: Record<string, number[]> = {};
     let skipped = 0;
     for (const row of rows) {

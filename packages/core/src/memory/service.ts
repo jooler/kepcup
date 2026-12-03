@@ -135,6 +135,42 @@ export interface RememberResult {
   reason: string;
 }
 
+/** Default page size of `memory.snapshot` (M4.5 P3). */
+export const MEMORY_SNAPSHOT_PAGE_DEFAULT_LIMIT = 100;
+/** Hard page-size cap of `memory.snapshot` (worker validates the same bound). */
+export const MEMORY_SNAPSHOT_PAGE_MAX_LIMIT = 500;
+
+/** Keyset position in a bot's `(updated_at ASC, id ASC)` memory order. */
+export interface MemorySnapshotCursor {
+  updatedAt: number;
+  id: string;
+}
+
+export interface MemorySnapshotPageOptions {
+  /** Incremental watermark: only rows with updated_at >= since. */
+  since?: number | undefined;
+  /** Resume position; its exact `(updatedAt, id)` anchor must still exist. */
+  cursor?: MemorySnapshotCursor | undefined;
+  /** 1..500, default 100. */
+  limit?: number | undefined;
+  /**
+   * Include the full row count in `total` (default true). The paginated sync
+   * sets false on follow-up pages: `count(*)` scans the table and the head
+   * only needs this diagnostic once per pass.
+   */
+  includeTotal?: boolean | undefined;
+}
+
+export interface MemorySnapshotPage {
+  items: ScopedMemoryItem[];
+  vectors: Record<string, number[]>;
+  nextCursor: MemorySnapshotCursor | null;
+  hasMore: boolean;
+  total: number;
+  /** True when the cursor row vanished; restart from the first page. */
+  staleCursor?: boolean;
+}
+
 /**
  * Memory & user profile domain service (P07). Owns the per-bot memory
  * databases (encrypted, pooled), the shared profile store, the embedder and
@@ -349,6 +385,9 @@ export class MemoryService {
    * vector table returns an empty `vectors` map. `since` keeps entries with
    * updated_at >= the watermark (both items and their vectors); a non-finite
    * `since` keeps everything.
+   *
+   * Kept as the full-snapshot surface for pre-P3 callers; the Go sync job uses
+   * exportSnapshotPage (bounded pages under the 16 MiB IPC frame limit).
    */
   exportSnapshot(
     botId: string,
@@ -362,6 +401,69 @@ export class MemoryService {
     const all = store.list();
     const items = watermark === undefined ? all : all.filter((item) => item.updatedAt >= watermark);
     return { items, vectors: store.exportVectors(watermark) };
+  }
+
+  /**
+   * One `memory.snapshot` page (M4.5 P3): keyset order
+   * `(updated_at ASC, id ASC)`, vectors only for the page's items, and a
+   * cursor for the next page. A cursor whose exact `(updatedAt, id)` anchor
+   * vanished (hard delete / update moved updated_at) answers staleCursor so
+   * the caller restarts from the first page instead of silently skipping rows.
+   *
+   * Returns null when the bot has no memory.db (the worker maps that to an
+   * empty page). `limit` defaults to 100 and is capped at 500. `includeTotal`
+   * (default true) is the diagnostic row count; follow-up sync pages pass
+   * false so a large bot does not pay count(*) once per page.
+   */
+  exportSnapshotPage(
+    botId: string,
+    options: MemorySnapshotPageOptions = {},
+  ): MemorySnapshotPage | null {
+    if (!this.#manager.exists(botId)) return null;
+    const store = this.storeFor(botId);
+    const limit =
+      options.limit === undefined ? MEMORY_SNAPSHOT_PAGE_DEFAULT_LIMIT : options.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MEMORY_SNAPSHOT_PAGE_MAX_LIMIT) {
+      throw new AppError(
+        'INVALID_INPUT',
+        `memory snapshot limit 必须是 1-${String(MEMORY_SNAPSHOT_PAGE_MAX_LIMIT)} 的整数`,
+      );
+    }
+    const since =
+      options.since !== undefined && Number.isFinite(options.since) ? options.since : undefined;
+    const cursor = options.cursor;
+    if (cursor !== undefined) {
+      if (!Number.isFinite(cursor.updatedAt) || cursor.id.length === 0) {
+        throw new AppError('INVALID_INPUT', 'memory snapshot cursor 需要 updatedAt 与 id');
+      }
+    }
+    const total = options.includeTotal === false ? 0 : store.count();
+    if (cursor !== undefined) {
+      if (!store.hasAnchor(cursor)) {
+        return {
+          items: [],
+          vectors: {},
+          nextCursor: null,
+          hasMore: false,
+          total,
+          staleCursor: true,
+        };
+      }
+    }
+    const page = store.listPage({
+      ...(since !== undefined ? { since } : {}),
+      ...(cursor !== undefined ? { after: cursor } : {}),
+      limit,
+    });
+    const last = page.rows[page.rows.length - 1];
+    return {
+      items: page.rows,
+      vectors: store.vectorsForIds(page.rows.map((item) => item.id)),
+      nextCursor:
+        page.hasMore && last !== undefined ? { updatedAt: last.updatedAt, id: last.id } : null,
+      hasMore: page.hasMore,
+      total,
+    };
   }
 
   /**
