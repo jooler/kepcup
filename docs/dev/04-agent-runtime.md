@@ -200,13 +200,15 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 
 ### 对话上下文压缩（D151，已确认：2026-12-03，未实施）
 
-设计见 [design/02 §对话上下文自动压缩](../design/02-execution.md#对话上下文自动压缩d151已确认2026-12-03待实施)；执行计划 [todo/conversation-auto-compaction.md](../../todo/conversation-auto-compaction.md)。现状与目标落点：
+设计见 [design/02 §对话上下文自动压缩](../design/02-execution.md#对话上下文自动压缩d151已确认2026-12-03待实施)；执行计划 [todo/conversation-auto-compaction.md](../../todo/conversation-auto-compaction.md)。现状与目标落点（含同日审查拍板）：
 
-- **现状**：摘要在 `agent/loops/conversation-summary.ts`（`conversation_summary` job，轻量模型，`SUMMARY_TRIGGER_UNSUMMARIZED`=50 条未摘要消息触发，输出 ≤800 字），落 `conversations.summary` / `summary_upto_seq`（`MessagesService.setSummary` / `unsummarized`）；装配在 `dispatch/orchestrator.ts` `#executeRun`（`#contextMessages(…, 120)` → `buildConversationContext`）；尾巴上限 `RECENT_MESSAGES_MAX`=30 / `RECENT_MESSAGES_TOKEN_BUDGET`=4000。
-- **目标**：改成「单条滚动摘要 + 压缩边界之后的消息」。新 loop `conversation_compaction`（一次结构化调用，复用 `LlmPurpose='summary'` 的后台模型链）、新表 `conversation_compactions`（区间 / 源消息 id 端点 / 状态）、标记位继续用 `summary_upto_seq`（与摘要同事务）；`#contextMessages` 的 120 行硬顶放宽为「标记位之后全部」，压缩阈值取代 `RECENT_MESSAGES_*` 作为上下文上限。
-- **阈值数据**：`UsageService.usageForRun(runId, resolveWindow).contextTokens / contextWindow`（供应商口径 prompt tokens，同 `tasks.usage` 的解析方式），不做每轮全量 tokenize。
-- **缓存前置（关键，P0.5）**：系统提示词每 run 重算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」（到秒）/ `<workdir>` 状态都在消息之前，所以现状下缓存命中止于它们之前——只做压缩拿不到「缓存最大化」。易变段下沉已确认纳入本期，排在压缩 loop 之前（独立可回滚）：把它们移到尾部消息的稳定顺序位置。
-- **不改的**：`<tasks>` / 触发段仍在上下文段之后（缓存友好，保持顺序）；工具描述与系统提示词模板文案任何变动都会额外破坏一次缓存，压缩上线不与提示词改动捆一个版本。
+- **现状**：摘要在 `agent/loops/conversation-summary.ts`（`conversation_summary` job，轻量模型；触发按 `lastSeq - summaryUptoSeq`，常量名 `SUMMARY_TRIGGER_UNSUMMARIZED`=50；prompt 写 ≤800 字、zod `max(4000)`），落 `conversations.summary` / `summary_upto_seq`（`MessagesService.setSummary` / `unsummarized`）；装配在 `dispatch/orchestrator.ts` `#executeRun`（`#contextMessages(…, 120)` → `buildConversationContext`）；尾巴上限 `RECENT_MESSAGES_MAX`=30 / `RECENT_MESSAGES_TOKEN_BUDGET`=4000。enqueue：setup 失败早退 + 结算主路径（crash catch 不 enqueue；task settle 也会走）。
+- **目标**：改成「单条滚动摘要 + 压缩边界之后的消息」。新 loop `conversation_compaction`（一次结构化调用，复用 `LlmPurpose='summary'` 的后台模型链）、新表 `conversation_compactions`（区间 / 源消息 id 端点 / `ok|partial`；失败不落库）、标记位继续用 `summary_upto_seq`（与摘要同事务）；`#contextMessages` 的 120 行硬顶放宽为「标记位之后全部」，压缩阈值取代 `RECENT_MESSAGES_*` 作为上下文上限。装配摘要源 = `latestCompaction ?? conversations.summary`。
+- **阈值数据**：`UsageService.usageForRun(turnRunId, resolveWindow).contextTokens / contextWindow`（供应商口径 prompt tokens，同 `tasks.usage` 的解析方式），不做每轮全量 tokenize。**`turnRunId` = 该对话最近一次 turn run**；禁止 task/subagent/compaction runId；无 turn usage / 无窗口 → 只按用户轮数。轮数口径从现状「seq 差」迁为「用户轮」。
+- **缓存前置（关键，P0.5）**：系统提示词每 run 重算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」（到秒，`currentTimeLine`）/ `<workdir>` 状态都在消息之前，所以现状下缓存命中止于它们之前——只做压缩拿不到「缓存最大化」。易变段下沉已确认纳入本期，排在压缩 loop 之前（独立可回滚）：插入点写死为 **`<conversation_context>` 之后、`tasks`/trigger 之前**；验收 = 对话前缀稳定（非整个 system 逐字节相同）。skills/access/workspace 等慢变段本期不搬。
+- **开关语义**：`enabled=false` = 停触发 + 保 marker 全量尾部（不回落 30/4000）；紧急回落窗口 flag 与 `enabled` 分离；`keepRecentRounds` = 压缩 `end_seq` 保守度，不截装配尾；单次上限 `COMPACTION_MAX_ROUNDS_PER_JOB=50`。
+- **单飞**：只挡重复压缩 enqueue/run，不阻塞新 turn。
+- **不改的**：`<tasks>` / 触发段仍在上下文段之后（缓存友好，保持顺序）；工具描述与系统提示词模板文案任何变动都会额外破坏一次缓存，压缩上线不与提示词改动捆一个版本。反查仍用现有 `search_messages` / `get_messages_around`（有 viewer 过滤与 limit，非字面全历史）。
 
 ### 系统提示词模板
 
@@ -348,7 +350,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 规则：
 
 - 最近消息取不超过 `RECENT_MESSAGES_MAX` 条、总量不超过 `RECENT_MESSAGES_TOKEN_BUDGET`，从最新往前取；不包含本次触发的消息。对话轮的窗口含本 Bot 的私有任务条目（`listForBot`），任务的窗口只含共享行（`listShared`）。
-- **D151（已确认，未实施）**：这两个上限将被「压缩边界之后全部 + 压缩阈值（占比 0.5）」取代（见上节），`<summary>` 同时带压缩区间元信息（覆盖的 msg id 区间 + 反查提示）；未实施前按上述现状。
+- **D151（已确认，未实施）**：这两个上限将被「压缩边界之后全部 + 压缩阈值（占比 0.5；只读最近 turn 的 `usageForRun`）」取代（见上节），`<summary>` 同时带压缩区间元信息（覆盖的 msg id 区间 + 反查提示）；安全硬顶 `COMPACTION_SAFETY_RATIO`（0.9）用本地 `estimateTokens`；未实施前按上述现状。
 - 撤回的消息不出现。
 - 当前 Bot 自己的消息标注“（你）”；任务的中间说明（若渲染）标为「你（任务 t_…）」，但带 `interim:true` 的进度气泡不进入模型上下文。其他 Bot 的消息正文包在 `<untrusted>` 中。
 - 私有任务条目（`renderMessageLine`）：发往任务的 phase（交代 / 追加 / 取消）渲染为 `你→任务 t_…（交代|追加|取消）`，任务交回的（提问 / 结果 / 失败）渲染为 `任务 t_…→你（提问|结果|失败）`；未送达的追加注明「未送达」，失败条目带状态与错误。
