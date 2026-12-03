@@ -93,6 +93,7 @@
     layoutSidebarSections,
     sectionIdOf,
     sectionStepTarget,
+    visibleSectionGroups,
     type SectionGroup,
   } from './sidebar-sections';
   import {
@@ -820,10 +821,21 @@
     toast.success(t('sidebar.sectionDeleted'));
   }
 
+  /**
+   * 左栏实际渲染的分组：空分组整块隐藏（分组数据保留，见 `visibleSectionGroups`）。
+   * 组名隐藏（只有「未指定」一组）时管家并进该组的同一列表渲染，此时即使组内没有
+   * 普通对话也要留下这一组承载管家。
+   */
+  const sectionDisplayGroups = $derived(
+    sectionLayout.showHeaders || butlerConversations.length === 0
+      ? visibleSectionGroups(sectionLayout.groups)
+      : sectionLayout.groups,
+  );
+
   /** 拖拽区 items 与 sectionLayout 的同步：拖拽中外部重排（活动快照去抖提交、归属
    *  变化）不覆盖本地 items，否则 shadow 占位会被冲掉；结束后下一次同步自然对齐。 */
   $effect(() => {
-    const next = sectionLayout.groups;
+    const next = sectionDisplayGroups;
     if (sectionDragging) return;
     sectionItems = next;
   });
@@ -885,7 +897,8 @@
       return;
     }
     const next = stripShadow(event.detail.items);
-    const prevIds = sectionLayout.groups.map((group) => group.id);
+    // 比较基准用可见分组（拖拽区 items 的来源），空分组不参与，否则 noop 判定会错。
+    const prevIds = sectionDisplayGroups.map((group) => group.id);
     sectionItems = next;
     if (
       !isNoopMove(
