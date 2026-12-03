@@ -18,6 +18,8 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
  * Opens a ChaCha20-Poly1305 encrypted database. The cipher pragma must run
  * before the key pragma (better-sqlite3-multiple-ciphers requirement).
  * The count query forces key validation: a wrong key fails here, not later.
+ * With `readonly: true` the connection never writes (the WAL switch is
+ * skipped), so migration/export tools can inspect a live database.
  */
 export function openDatabase(options: OpenDatabaseOptions): SqliteDatabase {
   let db: SqliteDatabase;
@@ -32,7 +34,11 @@ export function openDatabase(options: OpenDatabaseOptions): SqliteDatabase {
   try {
     db.pragma("cipher='chacha20'");
     db.pragma(`key="x'${Buffer.from(options.key).toString('hex')}'"`);
-    db.pragma('journal_mode = WAL');
+    // Switching journal modes writes to the database; a read-only connection
+    // (the team.db migration exporter) must leave the file's mode untouched.
+    if (options.readonly !== true) {
+      db.pragma('journal_mode = WAL');
+    }
     db.pragma(`busy_timeout = ${options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS}`);
     db.pragma('foreign_keys = ON');
     db.pragma('temp_store = MEMORY');
