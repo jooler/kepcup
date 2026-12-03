@@ -23,6 +23,10 @@ const h = vi.hoisted(() => {
     connectNow(): void {
       this.calls.push('connectNow');
     }
+    resetSession(): void {
+      this.calls.push('resetSession');
+      this.linkState = 'unauthenticated';
+    }
     emit(state: string): void {
       this.linkState = state as never;
       for (const handler of linkHandlers) handler(state);
@@ -273,5 +277,43 @@ describe('WebGateState 团队端点（T5）', () => {
     await webGate.login('admin', 'correct horse battery');
     expect(h.teamState.began).toBe(0);
     expect(webGate.view).toBe('booting');
+  });
+
+  it('登出成功：POST /api/auth/logout、重置会话、清团队上下文、回登录页', async () => {
+    h.probe = { mode: 'password', authenticated: true, member: MEMBER };
+    const { webGate } = await bootGate();
+    h.transport.emit('connected');
+    expect(webGate.view).toBe('connected');
+    stubFetch(200, { ok: true });
+    expect(await webGate.logout()).toBe(true);
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/auth/logout', { method: 'POST' });
+    expect(h.transport.calls).toContain('resetSession');
+    expect(h.teamState.resetCount).toBe(1);
+    expect(webGate.view).toBe('login');
+    expect(webGate.loginError).toBeNull();
+    expect(webGate.logoutPending).toBe(false);
+    // 同一页内可再次登录（无需 reload）：登录后照常拨号进 App。
+    stubFetch(200, { token: 't', member: MEMBER });
+    await webGate.login('admin', 'correct horse battery');
+    expect(webGate.view).toBe('booting');
+    expect(h.transport.calls).toContain('connectNow');
+  });
+
+  it('登出失败（非 2xx / 网络错误）：返回 false、保持原视图、不断开会话', async () => {
+    h.probe = { mode: 'password', authenticated: true, member: MEMBER };
+    const { webGate } = await bootGate();
+    h.transport.emit('connected');
+    const callsBefore = [...h.transport.calls];
+    stubFetch(500);
+    expect(await webGate.logout()).toBe(false);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('down'))),
+    );
+    expect(await webGate.logout()).toBe(false);
+    expect(h.transport.calls).toEqual(callsBefore);
+    expect(webGate.view).toBe('connected');
+    expect(h.teamState.resetCount).toBe(0);
+    expect(webGate.logoutPending).toBe(false);
   });
 });

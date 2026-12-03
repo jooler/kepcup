@@ -4573,6 +4573,11 @@ export const zhCN = {
   'team.cacheCleared': '本地缓存已清除',
   'team.cacheClearFailed': '清除缓存失败，请稍后重试',
   'team.cacheLimitSaved': '附件缓存上限已保存',
+  'team.logoutAction': '注销登录',
+  'team.logoutConfirmTitle': '注销登录？',
+  'team.logoutConfirmBody': '注销后需要重新输入用户名和密码登录；已接收的团队消息不会丢失。',
+  'team.logoutPending': '注销中…',
+  'team.logoutFailed': '注销失败，请稍后重试',
   'team.serversEmpty': '尚未添加团队服务器。',
   // 侧栏团队分组里的联系人（已连接但还没有会话的 Bot / 好友 / 项目组）。
   'team.rosterBots': 'Bot',

@@ -2,6 +2,7 @@
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
+  import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import { connections, serverHashOf, teamSourceId, type SourceId } from '$lib/rpc/connections.svelte';
   import { teamSettings } from './team-settings.svelte';
   import { awayState } from './away-state.svelte';
@@ -11,6 +12,7 @@
   import { teamCacheSync } from './cache-sync.svelte';
   import { getDesktopTeamCacheExtras } from './team-cache-store';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
+  import { webGate } from '$lib/features/web-shell/gate.svelte';
 
   /**
    * 「团队」设置分区（T7 步骤 5，渲染层共用）：离开态（设置离开 / 回来 +
@@ -323,6 +325,28 @@
       cacheBusy = null;
     }
   }
+
+  // --- 注销登录（web 团队端点） --------------------------------------------------
+  // 服务端 /api/auth/logout 只清 Cookie：gate 会断开当前 WS 并切回登录视图，
+  // 组件不用 reload。桌面融合视图的登出在各服务器卡片里，不走这里。
+
+  let logoutOpen = $state(false);
+  let logoutPending = $state(false);
+
+  async function confirmLogout(): Promise<void> {
+    if (logoutPending) return;
+    logoutPending = true;
+    try {
+      const ok = await webGate.logout();
+      if (ok) {
+        logoutOpen = false;
+        return;
+      }
+      toast.error(t('team.logoutFailed'));
+    } finally {
+      logoutPending = false;
+    }
+  }
 </script>
 
 <div class="space-y-6" data-testid="team-settings-section">
@@ -554,6 +578,46 @@
           </div>
         </div>
       {/if}
+      <!-- 注销登录：仅 web 团队端点（本地来源）——桌面融合视图由各服务器卡片登出。 -->
+      {#if !desktop && entry.key === 'local'}
+        <div class="border-t pt-4" data-testid={`team-logout-${entry.key}`}>
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => (logoutOpen = true)}
+            data-testid={`team-logout-button-${entry.key}`}
+          >
+            {t('team.logoutAction')}
+          </Button>
+        </div>
+      {/if}
     </div>
   {/each}
 </div>
+
+<Dialog
+  open={logoutOpen}
+  onOpenChange={(open) => {
+    if (!open && !logoutPending) logoutOpen = false;
+  }}
+>
+  <DialogContent>
+    <DialogHeader>
+      <DialogTitle>{t('team.logoutConfirmTitle')}</DialogTitle>
+    </DialogHeader>
+    <p class="text-sm text-muted-foreground">{t('team.logoutConfirmBody')}</p>
+    <DialogFooter>
+      <Button variant="ghost" disabled={logoutPending} onclick={() => (logoutOpen = false)}>
+        {t('common.cancel')}
+      </Button>
+      <Button
+        variant="outline"
+        disabled={logoutPending}
+        onclick={() => void confirmLogout()}
+        data-testid="team-logout-confirm"
+      >
+        {logoutPending ? t('team.logoutPending') : t('team.logoutAction')}
+      </Button>
+    </DialogFooter>
+  </DialogContent>
+</Dialog>

@@ -61,6 +61,8 @@ class WebGateState {
   authMode = $state<'probing' | 'password' | 'pairing'>('probing');
   loginError = $state<LoginError>(null);
   loginPending = $state(false);
+  /** 登出请求进行中（设置卡按钮防重入）。 */
+  logoutPending = $state(false);
   /** T5 团队端点：管理员重置过密码，改密完成前不放行进 App。 */
   mustChangePassword = $state(false);
   changePasswordError = $state<ChangePasswordError>(null);
@@ -233,6 +235,30 @@ class WebGateState {
       return false;
     } finally {
       this.changePasswordPending = false;
+    }
+  }
+
+  /**
+   * 登出（团队端点）：POST /api/auth/logout 清 Cookie，然后必须由客户端断开当前
+   * WS——服务端只清 Cookie、不会失效已建立的会话。断开后回到登录页；会话失效
+   * （unauthenticated）的既有路径同款收口，因此控件状态不需要整页重载。
+   * 失败返回 false 且不改任何状态（由调用方 toast）。
+   */
+  async logout(): Promise<boolean> {
+    if (this.authMode !== 'password' || this.logoutPending) return false;
+    this.logoutPending = true;
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) return false;
+      getAuthedTransport().resetSession();
+      this.loginError = null;
+      this.#clearTeamSession();
+      this.view = 'login';
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.logoutPending = false;
     }
   }
 

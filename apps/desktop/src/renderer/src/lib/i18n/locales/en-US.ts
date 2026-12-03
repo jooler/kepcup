@@ -4852,6 +4852,12 @@ export const enUS = {
   'team.cacheCleared': 'Local cache cleared',
   'team.cacheClearFailed': 'Failed to clear the cache. Try again later.',
   'team.cacheLimitSaved': 'Attachment cache limit saved',
+  'team.logoutAction': 'Sign out',
+  'team.logoutConfirmTitle': 'Sign out?',
+  'team.logoutConfirmBody':
+    'You will need to enter your username and password again. Team messages already received are kept.',
+  'team.logoutPending': 'Signing out…',
+  'team.logoutFailed': 'Sign out failed, please retry',
   'team.serversEmpty': 'No team server added yet.',
   // Roster entries in the sidebar team group (bots / friends / projects that
   // have no conversation yet on a connected server).

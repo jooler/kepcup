@@ -308,6 +308,55 @@ describe('AuthedWsTransport', () => {
     }
   });
 
+  it('resetSession()：断开连接停在未认证态、不探测不重连，实例可再次 connect', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(() => Promise.resolve({ status: 200, json: async () => ({}) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const mod = await loadModule();
+    const transport = new mod.AuthedWsTransport();
+    try {
+      transport.connect();
+      const first = FakeWebSocket.last!;
+      first.simulateOpen();
+      transport.resetSession();
+      expect(first.closeCode).toBe(1000);
+      expect(transport.linkState).toBe('unauthenticated');
+      // 旧 socket 的 close 不走了 onDrop：不探测、不自动重连。
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(FakeWebSocket.last).toBe(first);
+      expect(fetchMock).not.toHaveBeenCalled();
+      // 实例未永久关闭：再次登录可正常拨号。
+      transport.connectNow();
+      expect(FakeWebSocket.last).not.toBe(first);
+      expect(transport.linkState).toBe('connecting');
+      FakeWebSocket.last!.simulateOpen();
+      expect(transport.linkState).toBe('connected');
+    } finally {
+      transport.close();
+    }
+  });
+
+  it('resetSession()：退避重连等待中调用会取消重连', async () => {
+    vi.useFakeTimers();
+    stubFetch(() => 200);
+    const mod = await loadModule();
+    const transport = new mod.AuthedWsTransport();
+    try {
+      transport.connect();
+      const first = FakeWebSocket.last!;
+      first.simulateOpen();
+      first.simulateDrop();
+      await flushMicrotasks();
+      expect(transport.linkState).toBe('reconnecting');
+      transport.resetSession();
+      expect(transport.linkState).toBe('unauthenticated');
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(FakeWebSocket.last).toBe(first);
+    } finally {
+      transport.close();
+    }
+  });
+
   it('close()：断开连接并清理全部计时器/监听', async () => {
     vi.useFakeTimers();
     stubFetch(() => 200);
