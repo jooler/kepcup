@@ -6,7 +6,7 @@ Bot 通过**无障碍树优先、截屏与键鼠兜底**读取并操作本机原
 
 > ## 实现修订（2026-11-10）：只保留 CuaDriver
 >
-> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.46.1），不再自行实现；
+> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.73.0），不再自行实现；
 > 后续跟随上游版本更新适配。自研 macOS Swift helper、vendored orca 原生层、
 > native / desktop-script provider 及其构建/打包链路已删除。CuaDriver 不能满足的
 > 原设计要求按下表妥协（本表与 [docs/dev/DEVIATIONS.md](../dev/DEVIATIONS.md)
@@ -193,8 +193,9 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 ## 9 三端启用（2026-11-26 修订）
 
 用户确认启用 CuaDriver 的全平台能力，驱动产物随发行版安装包分发。上游同一 tag
-（`cua-driver-rs-v0.46.1`）分发三端资产；KepCup 侧改动集中在 provider 门控、分发
-链路与权限面板状态源，core / preload / host-capabilities 本就平台盲，零改动。
+（`cua-driver-rs-v0.46.1`，2026-12-04 起为 `cua-driver-rs-v0.73.0`）分发三端资产；
+KepCup 侧改动集中在 provider 门控、分发链路与权限面板状态源，core / preload /
+host-capabilities 本就平台盲，零改动。
 
 ### 9.1 平台事实与形态差异
 
@@ -212,7 +213,8 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
   `resources/cua-driver/<os>-<arch>/`）与 socket 端点（win32 走 pipe，跳过 0700/104
   字节语义）；能力合成传真实 `process.platform`；`pasteText` 弦按平台（darwin
   `cmd+v`，其余 `ctrl+v`）。
-- **分发**：lock 新增 `win-x64|arm64` / `linux-x64|arm64` 四条目（同版本 0.46.1）；
+- **分发**：lock 新增 `win-x64|arm64` / `linux-x64|arm64` 四条目（同版本 0.46.1；
+  2026-12-04 升版 0.73.0，六个资产同批更新，资产名与目录形态未变）；
   `fetch-cua-driver.mjs` 支持 `--os` + zip 解包（win 用 PowerShell
   Expand-Archive；MSYS tar 需 `--force-local`、用 cwd 替代 `-C`）；`dist.mjs` 按
   `--win/--linux` 目标 fetch；`electron-builder.yml` win/linux 平台块加
@@ -266,3 +268,31 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
   sandboxed 场景若 spawn 失败按「provider 不可用」如实报错，无静默降级。
 - 安装包体积：win/linux 各架构运行时目录约 +40–60MB（含 sdk dll / node runtime），
   release note 写明。
+
+### 9.4 升版 0.73.0（2026-12-04）
+
+0.46.1 → 0.73.0（跨 27 个 minor）。结论：**纯版本升级，适配层零改动**，只回填 lock 与文档。
+
+- **工具面**：唯一 affecting breaking 是 0.48.0 删除 `escalate_session` / `get_session_state`
+  （已弃用，适配层从未调用）；新增 `agent_display` / `browser_motion_policy` /
+  `set_agent_cursor_badge` 均在浏览器 / 光标面，不在 KepCup 工具面。我们使用的 14 个工具
+  输入 schema 纯加法（`ui_tree_revision` / `locked_input` / `literal` / `delivery_mode`），
+  无字段删除、改名、类型或 required 变化。
+- **输出面**：`check_permissions` / `list_apps` / `list_windows` / `get_window_state` 顶层字段
+  一致（新增 `parent_pid` / `responsible_*` / `observations` / `ui_tree_revision` 为加法）；
+  动作 `structuredContent`（`effect` / `route` / `evidence` / `delivery` / `summary` / `hint` /
+  `next_call`）与 refused 结构一致，仅 `summary` 文案加了「Sent, effect not verified:」前缀
+  （KepCup 只按 `effect` / `route` / `evidence` 判定 verification，不受影响）。
+- **树文本**：上游「keep named macOS accessibility groups in the tree」后，`tree_markdown`
+  保留无索引命名分组行（如 `AXGroup (Notifications alt+T)`）。KepCup 的整形器本就把无索引行
+  挂在上一元素下（`computer-use-tree-text.ts` 契约），无需处理；`max_elements` 现在同时
+  计入这些分组行，等价于「每快照可用索引元素略少」，`truncated` 语义不变。
+- **权限模型**：0.73 的 `serve` 新增 `--permission-mode`（standard / bounded / unrestricted）、
+  `--capability-manifest` 等 flag；KepCup 不传，仍走默认 `standard`（与 0.46 行为一致，
+  AX / 合成输入 / 剪贴板工具都不需要额外 approval）。session 标签仍是生命周期元数据、
+  不是授权凭证；`session_end` 之后同 transport 的调用会被拒到 `start_session`（客户端不调用
+  `sessionEnd`）。`stale_revision` / `target_changed` 只在显式传 `ui_tree_revision` 或
+  `set_config` 的实验 guard 下出现，默认路径不触发，错误映射表无需新增条目。
+- **协议版本**：上游 SDK 的 daemon contract version 0.8.0 → 0.9.0（新 CLI 会拒绝连旧
+  daemon）。KepCup 是原始 JSON-line 客户端、不校验该版本；双版本 daemon 同帧实测均正常。
+  升级路径安全：新二进制 `stop --socket` 能关掉旧 daemon（实测 exit 0、socket 清理干净）。
