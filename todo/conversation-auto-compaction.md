@@ -53,20 +53,20 @@
 
 ### P0 数据模型与迁移（不改行为）
 
-- [ ] `packages/shared/src/domain/types.ts`：`loopTypeSchema` / `jobTypeSchema` 加 `'conversation_compaction'`；新增压缩记录 schema（`conversationCompactionSchema`）。
-- [ ] 新迁移 `packages/core/migrations/main/00xx_conversation_compactions.sql`（编号按当前最大值顺延）：
+- [x] `packages/shared/src/domain/types.ts`：`loopTypeSchema` / `jobTypeSchema` 加 `'conversation_compaction'`；新增压缩记录 schema（`conversationCompactionSchema`）。
+- [x] 新迁移 `packages/core/migrations/main/00xx_conversation_compactions.sql`（编号按当前最大值顺延）：
   - `conversation_compactions(id, conversation_id, seq, summary, start_seq, end_seq, start_message_id, end_message_id, rounds, token_estimate, provider, model, run_id, status, created_at)`
   - `unique(conversation_id, seq)`、`index(conversation_id, seq desc)`
   - `status` 只落 `ok` / `partial`（失败**不落库**、不推进 marker；与 design 失败表一致——不写 `failed` 行）
   - 不新增标记位列（复用 `conversations.summary_upto_seq`）。
-- [ ] `packages/core/src/domain/messages.ts`：`latestCompaction(conversationId)` / `listCompactions(conversationId, limit?)` / `countRoundsSince(conversationId, afterSeq)` / `setCompaction({conversationId, seq, summary, startSeq, endSeq, ids, model, provider, runId, status})`。
+- [x] `packages/core/src/domain/messages.ts`：`latestCompaction(conversationId)` / `listCompactions(conversationId, limit?)` / `countRoundsSince(conversationId, afterSeq)` / `setCompaction({conversationId, seq, summary, startSeq, endSeq, ids, model, provider, runId, status})`。
   - `setCompaction` 必须是**一个事务**：`insert conversation_compactions` + `update conversations set summary=?, summary_upto_seq=?`；且校验 `end_seq > 当前 summary_upto_seq`（否则返回 false，不写）。
   - 读摘要源：`latestCompaction(conversationId)?.summary ?? conversations.summary`（过渡期无 compaction 行时沿用镜像）。
-- [ ] 验收：
+- [x] 验收：
   - 新迁移测试（仿 `packages/core/test/unit/card-conversations-migration.test.ts`）：空库迁移 → 插入 → 读回；`summary_upto_seq` 与镜像 `summary` 同事务一致。
   - `setCompaction` 并发/幂等用例：`end_seq <= marker` 时不写；重复调用第二条 `seq` 校验。
   - 命令：`node scripts/run-tests.mjs run packages/core/test/unit/<新测试>.test.ts`；`pnpm --filter @kepcup/core typecheck`；`pnpm --filter @kepcup/shared typecheck`。
-- [ ] 回滚：删表 + 撤 enum 值；因为行为未改，回滚无副作用。
+- [x] 回滚：删表 + 撤 enum 值；因为行为未改，回滚无副作用。
 
 ### P0.5 系统提示词易变段下沉（本期一并做，排在 P1 之前；独立可回滚）
 
