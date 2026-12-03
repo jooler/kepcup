@@ -307,6 +307,36 @@ CREATE TABLE attachments (
 
 D86（直发）语义：`draft_id` 列已删除（main 0030，待发送队列下线）；附件以 `messages.send` 的 `attachmentIds` 同事务转正（校验归属对话且无主）；`attachments.detach` 仅允许移除未随消息发出的上传（行与文件一起删）。未绑定消息的附件（message_id 为空）创建超过 7 天仍未发出视为遗弃：main 0033 一次性清理存量行，core 启动时 `AttachmentsService.sweepOrphans()` 回收过期行与无任何行引用（且 mtime 超过 24h 宽限）的附件文件。
 
+### conversation_compactions（D151 P0，main 0089）
+
+```sql
+CREATE TABLE conversation_compactions (
+  id               TEXT PRIMARY KEY,            -- cc_...
+  conversation_id  TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  seq              INTEGER NOT NULL,            -- 对话内压缩序号，从 1 递增
+  summary          TEXT NOT NULL,               -- 完整滚动摘要（覆盖 [1, end_seq]）
+  start_seq        INTEGER NOT NULL,
+  end_seq          INTEGER NOT NULL,            -- 本次覆盖终点，= 新 summary_upto_seq
+  start_message_id TEXT,
+  end_message_id   TEXT,
+  rounds           INTEGER NOT NULL DEFAULT 0,
+  token_estimate   INTEGER NOT NULL DEFAULT 0,
+  provider         TEXT,
+  model            TEXT,
+  run_id           TEXT,                        -- 执行压缩的 run（runs.db）
+  status           TEXT NOT NULL CHECK (status IN ('ok', 'partial')),
+  created_at       INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX conversation_compactions_seq
+  ON conversation_compactions(conversation_id, seq);
+CREATE INDEX conversation_compactions_recent
+  ON conversation_compactions(conversation_id, seq DESC);
+```
+
+- 每行是本次重新汇总后的**完整滚动摘要**；历史行只作审计 / 反查索引，装配只读最新一行（`MessagesService.latestCompaction`）。不新增标记位列：`end_seq` 与 `conversations.summary_upto_seq` 同一事务推进，`conversations.summary` 是最新行的镜像（过渡期读 `latestCompaction?.summary ?? conversations.summary`）。
+- `MessagesService.setCompaction` 在**一个事务**里 `insert` 本表 + `update conversations set summary / summary_upto_seq`；写前读 marker，`end_seq <= marker` 返回 false 不写；重复 `(conversation_id, seq)` 由唯一索引拒绝并整体回滚。
+- `status` 只落 `ok` / `partial`（区间被截断或含放弃轮次）；失败**不落库**、不推进 marker。消息删除后 `start_message_id` / `end_message_id` 仍保留，供人读与反查。
+
 ### jobs（P01）
 
 持久化的后台任务队列。
@@ -471,6 +501,24 @@ CREATE TABLE command_allowlist (
   created_at  INTEGER NOT NULL
 );
 ```
+
+### permission_modes（对话级权限级别，main 0090）
+
+`docs/design/13-permissions.md`「权限级别」：对话顶部三档选择里只有提升后的 `auto` / `bypass` 落库，`manual` 是默认档、不留行。主键是 `PermissionModeService.resolveScope` 之后的对话 id——委派交换会话（`bot_direct`）与看板卡对话（`card`）不写自己的行，重启后仍沿 `resolveScope` 继承发起方 / 项目组的记录。
+
+```sql
+CREATE TABLE permission_modes (
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  mode            TEXT NOT NULL CHECK (mode IN ('auto','bypass')),
+  enabled_at      INTEGER NOT NULL,       -- 提升时刻（毫秒）
+  until           INTEGER,                -- 时间盒绝对到期时刻；NULL = 不过期
+  updated_at      INTEGER NOT NULL
+);
+```
+
+- `PermissionModeStore`（`core/src/permissions/mode-store.ts`）读写；`PermissionModeService` 启动时载入，`set` 先落库再改内存，降回 `manual` / 到期 / 超宿主上限时删行。
+- 载入时丢弃 `until <= now` 与超 `permissionCeiling` 的行（后者记 warn）。
+- 删除对话时随 `conversations` 行 FK 级联删除（见下方删除级联表）。
 
 ### workdirs（P04）
 
@@ -1421,6 +1469,8 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | watches | 删除 | D79 |
 | stickies（含 global：来源对话是所有者） | 删除（conversations FK 级联） | 便签持久化 |
 | conversation_notes（右栏 Bot 详情「便签」tab 的用户便签） | 删除（conversations FK 级联；纯粹挂在对话上，不随 Bot 删除） | 对话便签（main 0074） |
+| conversation_compactions（D151 压缩记录） | 删除（conversations FK 级联；挂在对话上，不随 Bot 删除） | D151 P0（main 0089） |
+| permission_modes（对话级权限级别） | 删除（conversations FK 级联；委派交换 / 卡片会话没有自己的行，记录在发起方 / 项目组对话上） | main 0090 |
 | 在该对话发起的 bot_handovers / bot_handover_items | 删除（conversations FK 级联；待确认的移交卡先随 approvals 取消） | D88 |
 | 该对话的 Bot 自制组件（D81 `widgets`，scope='conversation'） | 删除（conversations FK 级联；scope='bot' 的行跨对话存活） | D81 |
 | 以该对话为 A 侧或 B 侧的活动委派（`submitted` / `working`） | 落 `cancelled`（B 有活动 run 的先中止）；行保留 | D71 |

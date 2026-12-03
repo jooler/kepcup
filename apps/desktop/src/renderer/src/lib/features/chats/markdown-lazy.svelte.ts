@@ -1,5 +1,10 @@
 import type { Component } from 'svelte';
-import type { PluginConfig, StreamdownComponents, StreamdownControlsConfig } from 'streamdown-svelte';
+import type {
+  PluginConfig,
+  StreamdownComponents,
+  StreamdownControlsConfig,
+  StreamdownProps,
+} from 'streamdown-svelte';
 
 /** Markdown 渲染的统一控件配置：表格内容不需要导出下载，工具条只留复制 / 全屏。 */
 export const MARKDOWN_CONTROLS: StreamdownControlsConfig = { table: { download: false } };
@@ -12,6 +17,10 @@ export interface MarkdownComponentProps {
   parseIncompleteMarkdown?: boolean;
   /** 元素级覆盖（用户气泡用它把 @提及链接渲染成胶囊）。 */
   components?: StreamdownComponents;
+  /** 双主题对（[亮, 暗]）：提问卡明暗取反时反转，让代码 token 跟随卡片底色。 */
+  shikiTheme?: StreamdownProps['shikiTheme'];
+  /** 链接安全确认（默认开）；提问卡关掉它，才能让 components.a 输出纯文本链接。 */
+  linkSafety?: StreamdownProps['linkSafety'];
 }
 
 /**

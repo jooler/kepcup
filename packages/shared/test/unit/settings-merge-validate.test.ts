@@ -125,6 +125,76 @@ describe('appLanguage (renderer-synced UI language)', () => {
   });
 });
 
+describe('promptCacheStability (D151 P0.5 rollback switch)', () => {
+  it('defaults to true and accepts an explicit boolean through settings.update', () => {
+    expect(settingsSchema.parse({}).promptCacheStability).toBe(true);
+    expect(settingsUpdateInputSchema.parse({ promptCacheStability: false })).toEqual({
+      promptCacheStability: false,
+    });
+    // 缺省 = 不覆盖存储值（settings.update 只合并 patch 里出现的键）。
+    expect(settingsUpdateInputSchema.parse({}).promptCacheStability).toBeUndefined();
+    expect(settingsUpdateInputSchema.safeParse({ promptCacheStability: 'true' }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('conversationCompaction settings (D151 P1)', () => {
+  it('defaults: enabled / 50 rounds / ratio 0.5 / keep 0 / legacy window off（与 P0.5 开关分离）', () => {
+    const parsed = settingsSchema.parse({});
+    expect(parsed.conversationCompactionEnabled).toBe(true);
+    expect(parsed.conversationCompactionMaxRounds).toBe(50);
+    expect(parsed.conversationCompactionContextRatio).toBe(0.5);
+    expect(parsed.conversationCompactionKeepRecentRounds).toBe(0);
+    expect(parsed.conversationCompactionLegacyWindow).toBe(false);
+    expect(parsed.promptCacheStability).toBe(true);
+  });
+
+  it('stored out-of-range values fall back to the defaults', () => {
+    const parsed = settingsSchema.parse({
+      conversationCompactionMaxRounds: 0,
+      conversationCompactionContextRatio: 0.1,
+      conversationCompactionKeepRecentRounds: -1,
+    });
+    expect(parsed.conversationCompactionMaxRounds).toBe(50);
+    expect(parsed.conversationCompactionContextRatio).toBe(0.5);
+    expect(parsed.conversationCompactionKeepRecentRounds).toBe(0);
+  });
+
+  it('settings.update takes an optional partial patch and rejects malformed values', () => {
+    expect(
+      settingsUpdateInputSchema.parse({
+        conversationCompactionEnabled: false,
+        conversationCompactionContextRatio: 0.7,
+        conversationCompactionKeepRecentRounds: 2,
+      }),
+    ).toMatchObject({
+      conversationCompactionEnabled: false,
+      conversationCompactionContextRatio: 0.7,
+      conversationCompactionKeepRecentRounds: 2,
+    });
+    // 缺省 = 不覆盖存储值。
+    expect(settingsUpdateInputSchema.parse({}).conversationCompactionEnabled).toBeUndefined();
+    expect(settingsUpdateInputSchema.parse({}).conversationCompactionContextRatio).toBeUndefined();
+
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionContextRatio: 0.2 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionContextRatio: 1 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionMaxRounds: 0 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionKeepRecentRounds: -1 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionEnabled: 'yes' }).success,
+    ).toBe(false);
+  });
+});
+
 describe('plugin marketplace settings keys (D104 P1-1)', () => {
   it('settings.update accepts the three keys and rejects malformed ones', () => {
     expect(

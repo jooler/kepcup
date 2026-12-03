@@ -18,6 +18,7 @@ import {
   type NativeCapabilityKey,
 } from '@kepcup/shared';
 import { truncateToBudget } from '../tokens.js';
+import { renderMicroAppContext, type MicroAppContextEntry } from './conversation.js';
 import { APP_REQUEST_CONNECTION_RULE } from '../../apps/prompt.js';
 import { MAIL_REQUEST_SETUP_RULE, mailRequestSetupRule } from '../../mail/prompt.js';
 import { SETTINGS_READ_ONLY_RULE, SETTINGS_RULE } from '../../settings/prompt.js';
@@ -107,6 +108,13 @@ export interface SystemPromptInput {
   projectRole?: 'lead' | 'member' | undefined;
   /** Bound workdir body for <workdir> (P04); omitted when nothing is bound. */
   workdir?: string;
+  /**
+   * D151 P0.5「系统提示词易变段下沉」：`true` 时 `<my_state>` /
+   * `<relevant_memories>` / `<conversation_info>` 的当前时间 / `<workdir>` 都不进
+   * system prompt（改由同一条 user message 的 `<run_context>` 携带，见
+   * `buildRunVolatileContext`）。缺省 / `false` = 现状逐字节不变。
+   */
+  promptCacheStability?: boolean | undefined;
   /** Workspace info for <workspace> (P02); omitted outside response loops. */
   workspace?: { path: string; entries: string[]; toolchains?: string[] };
   /** Access & sandbox state for <access> (P03). */
@@ -160,6 +168,13 @@ export interface SystemPromptInput {
    * 死工具名，无需此开关）。
    */
   hasProfileLookupTool?: boolean | undefined;
+  /**
+   * D151 P3：search_messages 与 get_messages_around 都已注册（orchestrator 按
+   * `finalToolNames` 推导，宿主策略拒掉任一即为假）。为真时注入静态的
+   * `<compacted_history>` 反查规则；缺省 / 不传 = 不注入（现状逐字节不变，避免
+   * 直接调用方看到不存在的工具被点名）。
+   */
+  hasMessageLookupTools?: boolean | undefined;
   /**
    * 管家的对话轮是否注册了工作台工具（`list_todos` / `create_todo` …，与 `deps.workbench` 同源）。
    * 缺省 = 没有：管家规则不带工作台那几条，免得提示词指挥不存在的工具。
@@ -474,6 +489,23 @@ const NOTES_RULES_TASK = [
 function notesRules(isTurn: boolean): string {
   return isTurn ? NOTES_RULES_TURN : NOTES_RULES_TASK;
 }
+
+/**
+ * D151 P3「反查与提示词」：上下文被压缩过（有 `<summary>` / 压缩区间）时，回答
+ * 历史细节先反查原文，不凭摘要编造。**静态文案**、对话轮与任务轮同一份（不随
+ * 每轮变化，不进 `<run_context>`，不破坏 P0.5 的前缀稳定）；只在
+ * `search_messages` 与 `get_messages_around` 都注册时注入（见
+ * `hasMessageLookupTools`），被宿主策略拒掉的工具不点名。
+ *
+ * 能力边界按工具实现写死（`tools/index.ts`）：`search_messages` 默认 20 条、
+ * 硬顶 50 条、按查看方（viewer）过滤；`get_messages_around` 前后各 ≤20 条。
+ * 两者都只能覆盖部分可见历史——不是字面全历史。
+ */
+const COMPACTED_HISTORY_RULE = [
+  '上下文里的 <summary> 或压缩区间标记表明较早的对话已被压缩时，摘要只是线索：回答历史细节（原话、数字、路径、承诺、结论的出处等）之前，先用 search_messages 或 get_messages_around 取回原文核对，不要凭摘要改写或编造。',
+  '摘要或覆盖区间里带消息 id（msg_…）时，优先用 get_messages_around 按 id 读取那条消息前后的原文。',
+  '反查能力有边界：search_messages 按关键词搜索当前对话，默认返回 20 条、最多 50 条，且只返回你在当前视角下可见的消息（别人的私有记录搜不到）；get_messages_around 按 id 取前后各 ≤20 条（默认各 5 条，同样只含可见消息）。两者都只覆盖一部分可见历史，不是字面意义的全量历史；查不到就如实说没找到，不要用摘要或猜测补齐。',
+].join('\n');
 
 /**
  * `<skill_criteria>`：决定「要不要建技能」的判定标准（用户 2026-12-02 要求，深度研究
@@ -905,6 +937,64 @@ function currentTimeLine(now: Date, timeZone: string): string {
 }
 
 /**
+ * D151 P0.5：内置引擎的易变段块 `<run_context>`，放进**对话段之后**的 user
+ * message（orchestrator 固定顺序：`<conversation_context>` → `<run_context>` →
+ * continuation → `<tasks>` → `<trigger>`）。system prompt 仍是「会话级」内容，
+ * 相邻两轮不变，对话前缀因此可命中供应商 prompt cache。
+ *
+ * 标签名与顺序是**稳定契约**（改动会造成一次全量缓存失效）：
+ *
+ *   <run_context>
+ *   <current_time>当前时间：YYYY-MM-DD HH:MM:SS（timeZone）</current_time>
+ *   <my_state>…</my_state>
+ *   <relevant_memories>…</relevant_memories>
+ *   <workdir>…</workdir>
+ *   <micro_app_context>…</micro_app_context>
+ *   </run_context>
+ *
+ * 空段整段省略；全空返回 ''（调用方过滤空串）。各段正文复用 `section()` 的
+ * 闭合标签中和逻辑，禁止把 my_state / relevant_memories / workdir 裸文本直接拼接；
+ * 正文里伪造的 `<run_context>` / `</run_context>` 也会被转义（见下方 helper）。
+ * `micro_app_context` 与 `buildConversationContext` 共用 `renderMicroAppContext`
+ * （单一渲染源，字节一致）。
+ *
+ * 外部智能体（ACP）不走本块：它的 run 级段（`buildAgentRunContext`）已包含
+ * current_time / my_state / relevant_memories / workdir，重复注入会多一份。
+ */
+export function buildRunVolatileContext(input: {
+  now: Date;
+  timeZone: string;
+  myState?: string | undefined;
+  relevantMemories?: string | undefined;
+  workdir?: string | undefined;
+  microAppSummaries?: readonly MicroAppContextEntry[] | undefined;
+}): string {
+  const parts = [
+    section('current_time', currentTimeLine(input.now, input.timeZone)),
+    section('my_state', input.myState ?? ''),
+    section('relevant_memories', input.relevantMemories ?? ''),
+    section('workdir', input.workdir ?? ''),
+    renderMicroAppContext(input.microAppSummaries ?? []),
+  ]
+    // `section()` 只中和段自己的闭合标签；外层 `<run_context>` 的边界也要防
+    // 正文伪造（否则 `</run_context>` 能提前关掉外层块）。开标签一并转义，
+    // 避免嵌套伪造让读取方配错闭合标签。
+    .map(neutralizeRunContextBoundary)
+    .filter((part): part is string => part.length > 0);
+  if (parts.length === 0) return '';
+  return `<run_context>\n${parts.join('\n')}\n</run_context>`;
+}
+
+/** 中和正文里伪造的 `<run_context>` / `</run_context>` 字面标签（大小写不敏感）。 */
+function neutralizeRunContextBoundary(text: string): string {
+  // 与 `section()` 同一边界口径：只命中完整标签名，`<run_context_v2>` 之类不动。
+  return text.replace(
+    /<(\s*\/?\s*run_context)(?=[\s>/]|$)/gi,
+    (_match, name: string) => `<\\${name}`,
+  );
+}
+
+/**
  * `<user_identity>`（62.05 §4，62.11 C2）：唯一的新段，恒小（~60 token）。只在
  * 宿主提供了本轮说话主体（speaker）时出现——单用户无主体目录 = 段不存在（现状）。
  * 直聊 / 看板卡等「一对一」形态 = 「当前与你对话的是 {名字}{；备注}」（备注取
@@ -968,6 +1058,10 @@ function grantsLine(grants: Grant[]): string {
 export function buildSystemPrompt(input: SystemPromptInput): string {
   const { bot } = input;
   const isTurn = input.loop === 'turn';
+  // D151 P0.5：开启时易变段（时间 / 我的状态 / 相关记忆 / workdir）不进 system，
+  // 改由 `buildRunVolatileContext` 放进对话段之后的 `<run_context>`。缺省 / false
+  // = 逐字节现状（大量既有调用方与快照测试直接调用本函数）。
+  const stablePrefix = input.promptCacheStability === true;
   const { identity: identityText, persona: personaText } = identityAndPersona(bot);
   const conversationInfo = [
     ...conversationInfoLines(
@@ -978,7 +1072,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       input.humanPrincipals,
       input.speaker,
     ),
-    currentTimeLine(input.now, input.timeZone),
+    ...(stablePrefix ? [] : [currentTimeLine(input.now, input.timeZone)]),
   ].join('\n');
 
   const workspaceSection =
@@ -1128,7 +1222,13 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     // 工具面不同（没有 present / create_skill 等）。
     section('communication_principles', COMMUNICATION_PRINCIPLES),
     section('notes', notesRules(isTurn)),
-    // 技能判定标准（用户 2026-12-02）：紧随注意事项，两个 loop 同一份，ACP 不注入。
+    // D151 P3：压缩历史的反查规则（静态文案，两个 loop 同源；只在两个消息查询
+    // 工具都注册时出现，工具被策略拒掉时不点名）。
+    section(
+      'compacted_history',
+      input.hasMessageLookupTools === true ? COMPACTED_HISTORY_RULE : '',
+    ),
+    // 技能判定标准（用户 2026-12-02）：两个 loop 同一份，ACP 不注入。
     section('skill_criteria', SKILL_CRITERIA),
     // 语音对话模式（53 号修订 v3）：只影响对话轮的回复形态，任务轮不注入。
     section(
@@ -1169,13 +1269,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       input.hasProfileLookupTool === false ? USER_PROFILE_SUMMARY_NOTE : USER_PROFILE_LOOKUP_HINT,
     ),
     section('hard_constraints', input.hardConstraints ?? ''),
-    section('my_state', input.myState ?? ''),
+    // D151 P0.5：易变段下沉后不再进 system（见 buildRunVolatileContext）。
+    section('my_state', stablePrefix ? '' : (input.myState ?? '')),
     section('schedules', input.schedules ?? ''),
     section('workbench', isTurn && isButler ? (input.workbench ?? '') : ''),
     section('watches', input.watches ?? ''),
     section('triggers', input.triggers ?? ''),
     section('mail_accounts', input.mailAccounts ?? ''),
-    section('relevant_memories', input.relevantMemories ?? ''),
+    section('relevant_memories', stablePrefix ? '' : (input.relevantMemories ?? '')),
     // <user_identity>（62.05 §4）：conversation_info 之前的独立小段，说话主体
     // 未提供时整段缺席（现状逐字节）。
     userIdentitySection(input.conversation, input.speaker),
@@ -1201,7 +1302,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
           )
         : '',
     ),
-    section('workdir', workdirSection),
+    section('workdir', stablePrefix ? '' : workdirSection),
     section('workspace', workspaceSection),
     section('access', accessSection),
     // 04 文档段落顺序：<wiki_topics>（P09，段 11）之后是 <skills>（P08，段 12）、
@@ -1595,6 +1696,13 @@ export function buildAgentSessionPrompt(input: AgentSessionPromptInput): string 
     ),
     section('tool_policy', buildAgentToolPolicy(tools)),
     section('file_handling', map(agentFileHandling(tools.toolNames))),
+    // D151 P3：压缩历史的反查规则（与内置路径同一份静态文案）。外部智能体的
+    // 工具按能力包经宿主 MCP 桥注入，core 包必选；被宿主策略拒掉任一工具时
+    // `toolNames` 里就没有它，规则整段不出现（工具名经 map 换成 Agent 的写法）。
+    section(
+      'compacted_history',
+      present(['search_messages', 'get_messages_around']) ? map(COMPACTED_HISTORY_RULE) : '',
+    ),
     // T9（62.11 C10 提示词侧）：宿主贡献的规则段；缺省 / 空串 = 段缺席（现状）。
     section('host_rules', input.hostRules ?? ''),
     section('identity', identity),

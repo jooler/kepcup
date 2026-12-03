@@ -257,6 +257,8 @@ import {
   usageStatsInputSchema,
   usageStatsOutputSchema,
   usageSummaryOutputSchema,
+  usageCompactionInputSchema,
+  usageCompactionOutputSchema,
   wikiHistoryEntrySchema,
   wikiPageSchema,
   wikiSearchHitSchema,
@@ -744,6 +746,21 @@ export const settingsUpdateInputSchema = z.object({
   workbenchTodoCustomOrder: z.boolean().optional(),
   /** D93 任务 Loop：空转检测与软预算。 */
   taskLoop: taskLoopSettingsInputSchema.optional(),
+  /**
+   * D151 P0.5：系统提示词易变段下沉的内部回滚开关（默认开；不登记设置目录、
+   * 不做 UI，仅调试 / 回滚用）。
+   */
+  promptCacheStability: z.boolean().optional(),
+  /**
+   * D151 P1 对话上下文自动压缩的开关与阈值（P4 才登记设置目录条目与 UI；
+   * 一律顶层标量，generic 适配器只支持顶层键）。
+   */
+  conversationCompactionEnabled: z.boolean().optional(),
+  conversationCompactionMaxRounds: z.number().int().min(1).max(1000).optional(),
+  /** 与 settingsSchema 同范围；输入不带默认值（optional patch）。 */
+  conversationCompactionContextRatio: z.number().min(0.3).max(0.9).optional(),
+  conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).optional(),
+  conversationCompactionLegacyWindow: z.boolean().optional(),
   /** 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）。 */
   taskViewMode: taskViewModeSchema.optional(),
   /** InkCop 同机协作（v0.3）：部分 patch；systemBotId 仅兼容旧配置。 */
@@ -2006,11 +2023,35 @@ export const tasksInjectOutputSchema = z.object({
  * D116 每 Bot 任务列表（Bot 详情「任务」tab）：该 Bot 拉起的全部任务（跨对话
  * 全集），created_at 倒序。见 docs/design/56 §2。
  */
+export const TASKS_LIST_BY_BOT_PAGE_SIZE = 25;
+
+export const tasksListByBotCursorSchema = z.object({
+  createdAt: z.number().int().nonnegative(),
+  taskId: z.string().min(1),
+});
+export type TasksListByBotCursor = z.infer<typeof tasksListByBotCursorSchema>;
+
 export const tasksListByBotInputSchema = z.object({
   botId: z.string().min(1),
-  limit: z.number().int().min(1).max(200).default(100),
+  limit: z.number().int().min(1).max(200).default(TASKS_LIST_BY_BOT_PAGE_SIZE),
+  /** Keyset 游标：上一页最后一行；省略 / null = 第一页。 */
+  cursor: tasksListByBotCursorSchema.nullable().default(null),
 });
-export const tasksListByBotOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
+export const tasksListByBotOutputSchema = z.object({
+  tasks: z.array(taskViewSchema),
+  hasMore: z.boolean(),
+  nextCursor: tasksListByBotCursorSchema.nullable(),
+});
+/**
+ * 左栏 Bot 条目的「进行中任务数」徽标：跨对话聚合每个 Bot 名下未结束的任务
+ * （submitted / running，即 `tasks.active` 的活动口径）。只返回 id 归属、不返回
+ * 视图——徽标只需要计数，渲染层再用 `task.updated` 增量维护（不为每条进度
+ * 事件重拉全量）。团队端不暴露（成员方法策略 deny，本地桌面 UI 专用）。
+ */
+export const tasksActiveByBotInputSchema = z.void();
+export const tasksActiveByBotOutputSchema = z.object({
+  tasks: z.array(z.object({ taskId: z.string().min(1), botId: z.string().min(1) })),
+});
 /**
  * 项目组「任务」页：该项目会话及其成员子会话（看板卡片的 card 会话，D103）里
  * 拉起的**全部**任务（进行中 + 已结束），created_at 倒序、截断到 `limit`。
@@ -3408,6 +3449,10 @@ export const rpcMethodSchemas = {
   'tasks.get': { input: taskIdInputSchema, output: taskGetOutputSchema },
   'tasks.usage': { input: taskIdInputSchema, output: tasksUsageOutputSchema },
   'tasks.active': { input: tasksActiveInputSchema, output: tasksActiveOutputSchema },
+  'tasks.activeByBot': {
+    input: tasksActiveByBotInputSchema,
+    output: tasksActiveByBotOutputSchema,
+  },
   'tasks.answer': { input: tasksAnswerInputSchema, output: okOutput },
   'questions.answer': { input: questionsAnswerInputSchema, output: okOutput },
   // D115 任务直注（Bot 详情「任务」tab 与任务详情页注入坞，docs/design/56 §1）。
@@ -3493,6 +3538,7 @@ export const rpcMethodSchemas = {
 
   'usage.summary': { input: usageSummaryInputSchema, output: usageSummaryOutputSchema },
   'usage.stats': { input: usageStatsInputSchema, output: usageStatsOutputSchema },
+  'usage.compaction': { input: usageCompactionInputSchema, output: usageCompactionOutputSchema },
 
   'embedding.status': { input: voidInput, output: embeddingStatusOutputSchema },
   'embedding.configure': {
@@ -4262,6 +4308,7 @@ export const APP_METHODS = [
   'delegations.cancel',
   'tasks.get',
   'tasks.active',
+  'tasks.activeByBot',
   'tasks.answer',
   'questions.answer',
   'tasks.inject',
@@ -4313,6 +4360,7 @@ export const APP_METHODS = [
   'profile.card',
   'usage.summary',
   'usage.stats',
+  'usage.compaction',
   'embedding.status',
   'embedding.configure',
   'embedding.download',

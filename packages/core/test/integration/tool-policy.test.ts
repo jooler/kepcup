@@ -126,6 +126,39 @@ describe('62.11 C8/C10 无策略 = 现状（对照栈）', () => {
     expect(systemOf(request)).toContain('settings_change');
     // 现状：静态画像规则点名 get_user_profile（被策略拒绝时整句省略，见上一组）。
     expect(systemOf(request)).toContain('调用 get_user_profile 按分类查询完整条目');
+    // D151 P3：两个消息查询工具都注册时注入静态反查规则。
+    expect(systemOf(request)).toContain('<compacted_history>');
+  });
+});
+
+describe('D151 P3：消息查询工具被策略拒掉时提示词不点名', () => {
+  let stack: TestStack;
+  let conversationId: string;
+
+  beforeAll(async () => {
+    stack = await createTestStack({
+      toolPolicy: (_ctx, toolName) => (toolName === 'get_messages_around' ? 'deny' : 'allow'),
+    });
+    const bot = await makeBot(stack.core, '策略己');
+    conversationId = (await openDirect(stack.core, bot.id)).id;
+  });
+
+  afterAll(async () => {
+    await stack.cleanup();
+  });
+
+  it('只拒 get_messages_around：两个工具都不被系统提示词点名，<compacted_history> 整段省略', async () => {
+    stack.llm.script('mock-main', plainReply());
+    await sendBatch(stack.core, conversationId, ['你好']);
+    await waitForRun(stack.core, conversationId, 'completed');
+    const request = stack.llm.requestsFor('mock-main')[0]!;
+    const names = toolNamesOf(request);
+    expect(names).toContain('search_messages');
+    expect(names).not.toContain('get_messages_around');
+    const system = systemOf(request);
+    expect(system).not.toContain('<compacted_history>');
+    expect(system).not.toContain('search_messages');
+    expect(system).not.toContain('get_messages_around');
   });
 });
 

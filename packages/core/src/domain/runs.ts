@@ -605,13 +605,38 @@ export class RunsService {
    * 截断到 `limit`。
    */
   listTasksByBotRecent(botId: string, limit: number): Run[] {
-    const rows = this.db
-      .prepare(
-        "select * from runs where loop_type = 'task' and bot_id = ? order by created_at desc, id desc limit ?",
-      )
-      .all(botId, limit) as RunRow[];
-    return rows.map(rowToRun);
+    return this.listTasksByBotPage(botId, limit).runs;
   }
+
+  /**
+   * 同一序列的 keyset 分页：游标 = 上一页最后一行的 (created_at, id)，取严格
+   * 更旧的行（`created_at` 更小，或同毫秒时 `id` 更小）。多取一行只用于判定
+   * `hasMore`，不返回给调用方；游标由调用方按返回行的最后一行构造，因此两页
+   * 之间插入的新任务（created_at 更大）不会造成漏行或重复。
+   */
+  listTasksByBotPage(
+    botId: string,
+    limit: number,
+    cursor: { createdAt: number; taskId: string } | null = null,
+  ): { runs: Run[]; hasMore: boolean } {
+    const rows = (
+      cursor === null
+        ? this.db
+            .prepare(
+              "select * from runs where loop_type = 'task' and bot_id = ? order by created_at desc, id desc limit ?",
+            )
+            .all(botId, limit + 1)
+        : this.db
+            .prepare(
+              "select * from runs where loop_type = 'task' and bot_id = ? and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?",
+            )
+            .all(botId, cursor.createdAt, cursor.createdAt, cursor.taskId, limit + 1)
+    ) as RunRow[];
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    return { runs: page.map(rowToRun), hasMore };
+  }
+
 
   /**
    * 一组会话里的任务全集（项目组「任务」页，`tasks.listByProject`）：项目会话
@@ -696,6 +721,21 @@ export class RunsService {
       )
       .all() as RunRow[];
     return rows.map(rowToRun);
+  }
+
+  /**
+   * 进行中任务的 bot 归属（左栏 Bot 条目「进行中任务数」徽标，
+   * `tasks.activeByBot`）：跨对话聚合，只查 id / bot_id——徽标只需要计数，
+   * 渲染层再用 `task.updated` 增量维护。口径与 `listNonTerminalTasks` 一致
+   * （submitted / running / 等待审批 / 等待租约）。
+   */
+  listActiveTaskBots(): Array<{ taskId: string; botId: string }> {
+    const rows = this.db
+      .prepare(
+        `select id, bot_id from runs where loop_type = 'task' and bot_id is not null and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
+      )
+      .all() as Array<{ id: string; bot_id: string }>;
+    return rows.map((row) => ({ taskId: row.id, botId: row.bot_id }));
   }
 
   /**

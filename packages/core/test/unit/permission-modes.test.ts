@@ -13,6 +13,7 @@ import { ConversationsService } from '../../src/domain/conversations.js';
 import { MessagesService } from '../../src/domain/messages.js';
 import { ApprovalsService } from '../../src/permissions/approvals.js';
 import { PermissionModeService } from '../../src/permissions/mode.js';
+import { PermissionModeStore } from '../../src/permissions/mode-store.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
 import type { Paths } from '../../src/infra/paths.js';
@@ -251,5 +252,186 @@ describe('PermissionModeService', () => {
     h.mode.set({ conversationId: 'conv', mode: 'auto', acknowledgeRisk: true });
     expect(h.mode.effective('conv')).toMatchObject({ mode: 'bypass', source: 'unattended' });
     expect(h.mode.effective('other')).toMatchObject({ mode: 'bypass', source: 'unattended' });
+  });
+});
+
+/**
+ * main 0090：提升后的档位按对话落库。每个用例用同一份 main.db + store，用
+ * `build()` 新建服务实例模拟进程重启；真实对话行满足 FK。
+ */
+describe('PermissionModeService persistence (main 0090)', () => {
+  function persistent() {
+    const db: SqliteDatabase = openDatabase({
+      path: path.join(dir, `main-${Math.random().toString(36).slice(2)}.db`),
+      key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
+    });
+    runMigrations(db, migrationsUrl('main'));
+    const bots = new BotsService(db, systemClock);
+    const conversations = new ConversationsService(db, systemClock);
+    const botA = bots.create({ identity: { name: '持久化甲' } });
+    const botB = bots.create({ identity: { name: '持久化乙' } });
+    const conversationA = conversations.openDirect(botA.id).conversation.id;
+    const conversationB = conversations.openDirect(botB.id).conversation.id;
+    const store = new PermissionModeStore(db);
+    let now = 1_000_000;
+    const build = (
+      options: {
+        ceiling?: PermissionMode;
+        scopes?: Record<string, string>;
+      } = {},
+    ) =>
+      new PermissionModeService({
+        clock: { now: () => now } as never,
+        logger: logger as unknown as CoreLogger,
+        publish: () => {},
+        store,
+        ...(options.ceiling !== undefined ? { ceiling: options.ceiling } : {}),
+        ...(options.scopes !== undefined
+          ? { resolveScope: (id: string) => options.scopes![id] ?? id }
+          : {}),
+      });
+    return {
+      db,
+      store,
+      build,
+      conversationA,
+      conversationB,
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it('restores auto / bypass after a restart', () => {
+    const h = persistent();
+    h.build().set({ conversationId: h.conversationA, mode: 'auto', acknowledgeRisk: true });
+    h.build().set({ conversationId: h.conversationB, mode: 'bypass', acknowledgeRisk: true });
+
+    const restarted = h.build();
+    expect(restarted.get(h.conversationA)).toMatchObject({ mode: 'auto' });
+    expect(restarted.get(h.conversationB)).toMatchObject({ mode: 'bypass' });
+  });
+
+  it('restores an unexpired time box and drops it once expired', () => {
+    const h = persistent();
+    h.build().set({
+      conversationId: h.conversationA,
+      mode: 'auto',
+      acknowledgeRisk: true,
+      hours: 1,
+    });
+    h.advance(3_600_000 - 1);
+    expect(h.build().get(h.conversationA).mode).toBe('auto');
+
+    h.advance(2);
+    const restarted = h.build();
+    expect(restarted.get(h.conversationA).mode).toBe('manual');
+    expect(h.store.list()).toEqual([]);
+  });
+
+  it('manual removes the row so a restart stays manual', () => {
+    const h = persistent();
+    const first = h.build();
+    first.set({ conversationId: h.conversationA, mode: 'auto', acknowledgeRisk: true });
+    expect(h.store.list()).toHaveLength(1);
+
+    first.set({ conversationId: h.conversationA, mode: 'manual' });
+    expect(h.store.list()).toEqual([]);
+    expect(h.build().get(h.conversationA).mode).toBe('manual');
+  });
+
+  it('writes inherited scopes to the origin conversation and inherits after restart', () => {
+    // 交换 / 卡片会话在库里没有自己的行：set 经 resolveScope 落到发起对话。
+    const h = persistent();
+    const scopes = { conv_exchange: h.conversationA, conv_card: h.conversationA };
+    h.build({ scopes }).set({
+      conversationId: 'conv_exchange',
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
+    expect(h.store.list()).toMatchObject([{ conversationId: h.conversationA, mode: 'auto' }]);
+
+    const restarted = h.build({ scopes });
+    expect(restarted.effective('conv_exchange')).toMatchObject({
+      mode: 'auto',
+      inheritedFrom: h.conversationA,
+    });
+    expect(restarted.effective('conv_card')).toMatchObject({
+      mode: 'auto',
+      inheritedFrom: h.conversationA,
+    });
+    expect(restarted.get(h.conversationA).mode).toBe('auto');
+  });
+
+  it('drops a stored level above the host ceiling on startup', () => {
+    const h = persistent();
+    h.store.upsert({
+      conversationId: h.conversationA,
+      mode: 'bypass',
+      enabledAt: 1,
+      until: null,
+      updatedAt: 1,
+    });
+    const restarted = h.build({ ceiling: 'auto' });
+    expect(restarted.get(h.conversationA).mode).toBe('manual');
+    expect(h.store.list()).toEqual([]);
+  });
+
+  it('keeps the elevated level when the manual downgrade cannot be stored', () => {
+    const h = persistent();
+    h.build().set({ conversationId: h.conversationA, mode: 'auto', acknowledgeRisk: true });
+
+    const failing = {
+      list: () => h.store.list(),
+      upsert: (record: Parameters<PermissionModeStore['upsert']>[0]) => h.store.upsert(record),
+      delete: () => {
+        throw new Error('db busy');
+      },
+    } as unknown as PermissionModeStore;
+    const service = new PermissionModeService({
+      clock: { now: () => 2_000_000 } as never,
+      logger: logger as unknown as CoreLogger,
+      publish: () => {},
+      store: failing,
+    });
+
+    expect(() => service.set({ conversationId: h.conversationA, mode: 'manual' })).toThrow(
+      'db busy',
+    );
+    // 内存与库都停在 auto：重启不会静默恢复成 auto，也不会假装已降级。
+    expect(service.get(h.conversationA).mode).toBe('auto');
+    expect(h.store.list()).toMatchObject([{ mode: 'auto' }]);
+  });
+
+  it('starts from manual when the store cannot be read', () => {
+    const broken = {
+      list: () => {
+        throw new Error('db busy');
+      },
+      upsert: () => {},
+      delete: () => 0,
+    } as unknown as PermissionModeStore;
+    const service = new PermissionModeService({
+      clock: { now: () => 0 } as never,
+      logger: logger as unknown as CoreLogger,
+      publish: () => {},
+      store: broken,
+    });
+    expect(service.get('conv_unknown').mode).toBe('manual');
+  });
+
+  it('migration 0090 stores rows and cascades on conversation delete', () => {
+    const h = persistent();
+    h.store.upsert({
+      conversationId: h.conversationA,
+      mode: 'auto',
+      enabledAt: 1_000,
+      until: null,
+      updatedAt: 1_000,
+    });
+    expect(h.store.list()).toHaveLength(1);
+
+    h.db.prepare('delete from conversations where id = ?').run(h.conversationA);
+    expect(h.store.list()).toEqual([]);
   });
 });

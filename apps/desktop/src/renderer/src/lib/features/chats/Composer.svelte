@@ -35,6 +35,12 @@
   } from './composer-text';
   import { createSendGuard, performComposerSend, type AttachmentIssue } from './composer-send';
   import {
+    clearComposerContent,
+    composerUndoRedo,
+    insertComposerContentQuietly,
+    replaceComposerContent,
+  } from './composer-history';
+  import {
     collectMentionTokens,
     composerMention,
     composerNodes,
@@ -170,6 +176,11 @@
   let remasureAfterCollapse: number | null = null;
   /** IME 组合中（handleKeyDown 的 Enter 拦截要避开候选确认）。 */
   let composing = false;
+  /**
+   * 组合结束的计数（响应式）：组合期间被推后的「应用服务端草稿快照」靠它重跑
+   * （重建编辑器状态会打断候选词，只能等组合结束）。
+   */
+  let compositionEpoch = $state(0);
   /**
    * suggestion 弹层存活状态（非响应式，给 handleKeyDown 判断用）：打开且
    * 有候选时 Enter 是「确认提及目标」，不得截走为入队。
@@ -825,6 +836,9 @@
         new Editor({
           element: host,
           extensions: [
+            // undo / redo（Mod-z / Shift-Mod-z / Mod-y）：深度与分组见
+            // composer-history.ts；清空与程序化换内容都在那里避开历史。
+            composerUndoRedo,
             Markdown.configure({ markedOptions: { breaks: true, gfm: true } }),
             Placeholder.configure({ placeholder: () => placeholder }),
             // 任务直注模式不注册 @ 提及：弹层与「选择文件」动作项都不出现，
@@ -931,6 +945,7 @@
               },
               compositionend: () => {
                 composing = false;
+                compositionEpoch += 1;
                 sharedDraft.setComposing(false);
                 return false;
               },
@@ -1091,7 +1106,8 @@
           remasureAfterCollapse = null;
         }
         // 草稿缓存是编辑器原生 JSON：mention/列表节点原样回位，无需任何转换。
-        ed.commands.setContent(saved.doc);
+        // 换会话 = 换一段独立历史：不写历史、旧记录一起丢掉（不能撤销回上一段草稿）。
+        replaceComposerContent(ed, saved.doc);
         syncFromEditor(ed);
         // 引用回复是会话状态，任务直注没有它。
         if (!injectMode) chatSession.replyTo = saved.reply;
@@ -1130,8 +1146,13 @@
   $effect(() => {
     const revision = sharedDraft.revision;
     const ed = editor;
+    // 组合结束计数只作依赖：IME 组合中被挡下的快照靠它重跑一次。
+    void compositionEpoch;
     // 任务直注不接会话草稿：服务端快照变化一律不动本编辑器。
     if (injectMode || ed === null || revision === 0) return;
+    // IME 组合（候选未落定）中重建编辑器状态会打断输入法：这次先不应用，
+    // 快照留在 store 里，组合结束（compositionEpoch 推进）后按最新值重跑。
+    if (composing) return;
     // 会话 id 只取当前值、不进依赖：Bot 消息到达会经 markRead /
     // conversation.updated 整体替换 view.conversation，追踪它会让本效果随
     // 每条新消息重跑（把正在键入的草稿清掉）。会话切换由 enter() 重置
@@ -1155,8 +1176,11 @@
     untrack(() => {
       applyingRemote = true;
       try {
-        ed.commands.setContent(doc);
+        // 服务端快照同样是程序化换内容：不进撤销栈，也不留旧历史。
+        replaceComposerContent(ed, doc);
         syncFromEditor(ed);
+        // 重建状态会把远端光标（插件 state）清成 null，替换后补画一次。
+        paintRemoteCaret(ed);
         chatSession.replyTo = composerDrafts.loadDraft(conversationId).reply;
         composerDrafts.setSyncState(conversationId, {
           version: sharedDraft.version,
@@ -1194,24 +1218,23 @@
     if (ed !== null && ed.isFocused) void sharedDraft.claimIfFree();
   });
 
-  /** 读端绘制租约持有者的远端光标（docVersion 必须匹配）。 */
+  /**
+   * 读端绘制租约持有者的远端光标（docVersion 必须匹配）。远端光标是插件 state，
+   * 内容被程序化替换（重建状态清历史）后会回到 null，所以替换之后也要补画一次。
+   */
+  function paintRemoteCaret(ed: Editor): void {
+    const owner = sharedDraft.owner;
+    if (sharedDraft.state !== 'reader' || owner === null) {
+      setRemoteCaret(ed, null);
+      return;
+    }
+    setRemoteCaret(ed, remoteCaretFrom(presence.entries, owner.id, sharedDraft.version));
+  }
+
   $effect(() => {
     const ed = editor;
-    const owner = sharedDraft.owner;
-    const state = sharedDraft.state;
-    const version = sharedDraft.version;
     if (ed === null) return;
-    if (state !== 'reader' || owner === null) {
-      setRemoteCaret(ed, null);
-      return;
-    }
-    const entry = presence.entries.find((candidate) => candidate.clientId === owner.id);
-    if (entry === undefined) {
-      setRemoteCaret(ed, null);
-      return;
-    }
-    const caret = remoteCaretFrom(presence.entries, owner.id, version);
-    setRemoteCaret(ed, caret);
+    paintRemoteCaret(ed);
   });
 
   /**
@@ -1293,7 +1316,9 @@
     const replyToId = replyTo?.id ?? null;
     const docSnapshot = ed.getJSON();
     await sendGuard.run(conversationId, async () => {
-      ed.commands.clearContent();
+      // 清空且丢掉历史：已发送的内容不留在撤销栈里（否则 Cmd+Z 会先吃掉
+      // 一段属于「上一段内容」的空撤销）。
+      clearComposerContent(ed);
       await performComposerSend(trimmed, {
         settle: () => composerDrafts.settle(conversationId),
         // 显式只发往发起发送时的会话：等上传期间用户可能已切走。
@@ -1346,9 +1371,9 @@
       return;
     }
     if (ed.isEmpty) {
-      ed.commands.setContent(doc);
+      replaceComposerContent(ed, doc);
     } else if (doc.content !== undefined && doc.content.length > 0) {
-      ed.commands.insertContentAt(0, doc.content);
+      insertComposerContentQuietly(ed, doc.content);
     }
     syncFromEditor(ed);
   }
@@ -1383,7 +1408,7 @@
     // 空内容（无文本、无附件 chip）不发送——编辑器不动。
     if (!content.sendable && composerDrafts.uploadsOf(draftsKey).length === 0) return;
     injectSending = true;
-    ed.commands.clearContent();
+    clearComposerContent(ed);
     try {
       // 等在途上传落定（就绪 chip 不摘，发送成功才 commitSent）。
       const attachmentIds = await composerDrafts.settle(draftsKey);
@@ -1434,9 +1459,9 @@
       return;
     }
     if (ed.isEmpty) {
-      ed.commands.setContent(doc);
+      replaceComposerContent(ed, doc);
     } else if (doc.content !== undefined && doc.content.length > 0) {
-      ed.commands.insertContentAt(0, doc.content);
+      insertComposerContentQuietly(ed, doc.content);
     }
     syncFromEditor(ed);
   }

@@ -686,8 +686,11 @@ export function buildResponseTools(input: {
       });
       if (found.length === 0) return { ok: true, content: '没有找到匹配的消息。' };
       const visible = found.filter((m) => !isTaskInterimProgress(m));
-      if (visible.length === 0) return { ok: true, content: '没有找到匹配的消息。' };
-      const lines = visible.map((m) => renderMessageLine(m, deps.renderOptions, 'full'));
+      const lines = visible
+        .map((m) => renderMessageLine(m, deps.renderOptions, 'full'))
+        // 纯 UI 通知 / 状态 / 记录不进上下文（也不产出占位行）。
+        .filter((line): line is string => line !== null);
+      if (lines.length === 0) return { ok: true, content: '没有找到匹配的消息。' };
       // full 渲染可能带回超长卡文本（present 全文，data ≤64KB）：输出兜底与 get_attachment 同口径。
       const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
       const suffix = truncated.truncated ? '\n[输出已截断]' : '';
@@ -719,7 +722,10 @@ export function buildResponseTools(input: {
       const around = deps.messages
         .around(identity.conversationId, anchor.seq, n, viewerBotId)
         .filter((m) => !isTaskInterimProgress(m));
-      const lines = around.map((m) => renderMessageLine(m, deps.renderOptions, 'full'));
+      const lines = around
+        .map((m) => renderMessageLine(m, deps.renderOptions, 'full'))
+        .filter((line): line is string => line !== null);
+      if (lines.length === 0) return { ok: true, content: '附近没有可用的上下文消息。' };
       // 同 search_messages：full 渲染可能超预算，统一输出兜底。
       const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
       const suffix = truncated.truncated ? '\n[输出已截断]' : '';

@@ -24,6 +24,7 @@
     Check,
     Pin,
     PinOff,
+    ListTodo,
     Smartphone,
     MonitorSmartphone,
     Server,
@@ -78,6 +79,7 @@
   import { isButlerConversation } from './butler';
   import { sidebarDialogs } from './sidebar-dialogs.svelte';
   import { sidebarSections } from './sidebar-sections.svelte';
+  import { botActiveTasks } from './bot-active-tasks.svelte';
   import { workbenchIconDarkUrl, workbenchIconLightUrl } from './sidebar-icons';
   import { SIDEBAR_ICON_ACTIVE_CLASS, SIDEBAR_ROW_ACTIVE_CLASS } from './sidebar-active-class';
   import {
@@ -93,6 +95,7 @@
     layoutSidebarSections,
     sectionIdOf,
     sectionStepTarget,
+    visibleSectionGroups,
     type SectionGroup,
   } from './sidebar-sections';
   import {
@@ -215,6 +218,12 @@
     // 等开关真正加载后再判断是否关闭入口。
     if (settingsStore.settings === null || workbenchNavVisible) return;
     if (shell.mainView === 'workbench') shell.showChats();
+  });
+
+  // 左栏 Bot 条目的「进行中任务数」徽标：一次性建台账（tasks.activeByBot）并
+  // 订阅 task.updated 增量维护，start() 自身幂等。
+  $effect(() => {
+    botActiveTasks.start();
   });
 
   /**
@@ -433,6 +442,16 @@
 
   async function selectConversation(id: string): Promise<void> {
     await chat.select(id);
+  }
+
+  /**
+   * 左栏「进行中任务数」徽标：先走条目正常的打开行为（选中该 Bot 对话），再展开
+   * 右栏并激活「任务」tab——现成入口直接看这个 Bot 正在跑什么。请求带目标对话
+   * id，RightPanel 等切换完成才消费（见 shell.openBotTasks）。
+   */
+  async function openTasksTab(conversationId: string): Promise<void> {
+    await selectConversation(conversationId);
+    shell.openBotTasks(conversationId);
   }
 
   async function openBotChat(botId: string): Promise<void> {
@@ -820,10 +839,21 @@
     toast.success(t('sidebar.sectionDeleted'));
   }
 
+  /**
+   * 左栏实际渲染的分组：空分组整块隐藏（分组数据保留，见 `visibleSectionGroups`）。
+   * 组名隐藏（只有「未指定」一组）时管家并进该组的同一列表渲染，此时即使组内没有
+   * 普通对话也要留下这一组承载管家。
+   */
+  const sectionDisplayGroups = $derived(
+    sectionLayout.showHeaders || butlerConversations.length === 0
+      ? visibleSectionGroups(sectionLayout.groups)
+      : sectionLayout.groups,
+  );
+
   /** 拖拽区 items 与 sectionLayout 的同步：拖拽中外部重排（活动快照去抖提交、归属
    *  变化）不覆盖本地 items，否则 shadow 占位会被冲掉；结束后下一次同步自然对齐。 */
   $effect(() => {
-    const next = sectionLayout.groups;
+    const next = sectionDisplayGroups;
     if (sectionDragging) return;
     sectionItems = next;
   });
@@ -885,7 +915,8 @@
       return;
     }
     const next = stripShadow(event.detail.items);
-    const prevIds = sectionLayout.groups.map((group) => group.id);
+    // 比较基准用可见分组（拖拽区 items 的来源），空分组不参与，否则 noop 判定会错。
+    const prevIds = sectionDisplayGroups.map((group) => group.id);
     sectionItems = next;
     if (
       !isNoopMove(
@@ -1122,9 +1153,17 @@
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     (conversation.runningBotIds?.length ?? 0) > 0 ||
     (permissions.pendingByConversation[conversation.id] ?? 0) > 0}
+  <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
+       行没有「一个 Bot 的任务」语义。 -->
+  {@const taskBotId =
+    conversation.type === 'dm' || conversation.type === 'project'
+      ? null
+      : (conversation.bot?.id ?? conversation.directBotId ?? null)}
+  {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   <Sidebar.MenuItem>
+    <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。 -->
     <div
-      class="group/conversation flex w-full items-center"
+      class="group/conversation relative flex w-full items-center"
       role="presentation"
       oncontextmenu={(event) => openContextMenu(event, conversation.id)}
       data-testid={`conversation-row-${conversation.id}`}
@@ -1143,7 +1182,7 @@
         {@render conversationAvatar(conversation)}
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex items-center justify-between gap-1">
-            <span class="truncate text-sm" data-testid="conversation-name">
+            <span class="min-w-0 flex-1 truncate text-sm" data-testid="conversation-name">
               {#if isNamePending(conversation)}
                 <span
                   class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
@@ -1154,14 +1193,17 @@
                 {nameOf(conversation)}
               {/if}
             </span>
-            {#if isConversationPinned(sidebarSections.state, conversation.id)}
-              <Pin
-                size={12}
-                class="mr-1 shrink-0 rotate-[30deg] text-muted-foreground"
-                aria-hidden="true"
-                data-testid="conversation-pinned"
-              />
-            {/if}
+            <!-- mr-6：把右侧图标簇让开右上角的任务徽标（徽标绝对定位，宽度向左展开）。 -->
+            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-6' : ''}">
+              {#if isConversationPinned(sidebarSections.state, conversation.id)}
+                <Pin
+                  size={12}
+                  class="mr-1 shrink-0 rotate-[30deg] text-muted-foreground"
+                  aria-hidden="true"
+                  data-testid="conversation-pinned"
+                />
+              {/if}
+            </span>
           </span>
           <!-- min-h-4 仅在有内容时撑住一行高度；空条目整行不渲染。 -->
           {#if showMetaRow}
@@ -1210,6 +1252,27 @@
           {/if}
         </span>
       </Sidebar.MenuButton>
+      {#if activeTaskCount > 0}
+        <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时出现，0 不占位。
+             hover 提示「有 X 个任务正在执行」；点击 = 打开该 Bot 对话 + 展开右栏
+             「任务」tab。 -->
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            class="absolute top-1 right-2 flex cursor-pointer items-center gap-0.5 rounded px-0.5
+              text-[10px] text-muted-foreground transition-colors hover:text-foreground
+              focus-visible:ring-2 focus-visible:outline-none"
+            aria-label={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+            onclick={() => void openTasksTab(conversation.id)}
+            data-testid="bot-task-badge"
+          >
+            <ListTodo size={12} aria-hidden="true" />
+            {activeTaskCount}
+          </Tooltip.Trigger>
+          <Tooltip.Content side="right" align="center">
+            {t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+          </Tooltip.Content>
+        </Tooltip.Root>
+      {/if}
     </div>
   </Sidebar.MenuItem>
 {/snippet}

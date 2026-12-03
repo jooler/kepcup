@@ -1025,7 +1025,12 @@ export const permissionModeStateSchema = z.object({
   inheritedFrom: z.string().nullable().default(null),
   /** 开启时刻；manual 时为 null。 */
   enabledAt: z.number().nullable().default(null),
-  /** 自动关闭时刻；null = 手动关闭或应用重启时关闭。 */
+  /**
+   * 自动关闭时刻（epoch ms）；null = 该档未设到期时间，或状态已回落 `manual`
+   * （行已删）。档位按对话落库（manual 不留行），未到期的选择重启后继续生效；
+   * 到期在读路径或启动载入时回落 `manual` 并删行，手动降档 / 超上限丢弃同样
+   * 回落（见 docs/design/13-permissions.md）。
+   */
   until: z.number().nullable().default(null),
 });
 export type PermissionModeState = z.infer<typeof permissionModeStateSchema>;
@@ -1372,6 +1377,37 @@ export const settingsSchema = z.object({
    * 本字段（仍走轻量模型链）。
    */
   backgroundModel: z.string().default('').catch(''),
+  /**
+   * D151 P0.5「系统提示词易变段下沉」的**内部回滚开关**（默认开，不登记设置目录
+   * 条目、本阶段不做 UI）：开启时 `<my_state>` / `<relevant_memories>` /
+   * `<conversation_info>` 的当前时间 / `<workdir>` 移出 system prompt，放进同一条
+   * user message 里 `<conversation_context>` 之后的 `<run_context>` 块；关闭即
+   * **逐字节**回到旧拼法。与压缩触发开关（`conversation-compaction.enabled`，P4）
+   * 分离——本开关只决定易变段的位置，不决定是否压缩。
+   */
+  promptCacheStability: z.boolean().default(true),
+  /**
+   * D151 对话上下文自动压缩（P1 使用，P4 才登记设置目录条目
+   * `general.conversation-compaction` 与 UI）：是否触发压缩。`false` = 停触发，
+   * 已有标记位 / 摘要继续生效（P2 起为全量尾部 + 安全硬顶，**不**回落
+   * 30 条 / 4000 token；那是独立的紧急回落开关）。顶层标量：generic 适配器只
+   * 支持顶层键。
+   */
+  conversationCompactionEnabled: z.boolean().default(true),
+  /** D151：压缩阈值之一——未被压缩覆盖的用户轮数达到该值即触发。 */
+  conversationCompactionMaxRounds: z.number().int().min(1).max(1000).default(50).catch(50),
+  /** D151：压缩阈值之二——最近 turn run 的 prompt tokens / 模型窗口占比。 */
+  conversationCompactionContextRatio: z.number().min(0.3).max(0.9).default(0.5).catch(0.5),
+  /**
+   * D151：压缩保守度——`end_seq` 从尾部至少留 N 个闭环轮不压（默认 0 = 尽量压）。
+   * 只影响压缩终点，不截装配尾部。
+   */
+  conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).default(0).catch(0),
+  /**
+   * D151 P2 紧急回落开关（P1 只定义）：`true` = 装配回落到 30 条 / 4000 token
+   * 窗口。与 `conversationCompactionEnabled` 分离——关闭压缩不等于回落窗口。
+   */
+  conversationCompactionLegacyWindow: z.boolean().default(false),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
   /**
@@ -1546,6 +1582,35 @@ export const conversationSchema = z.object({
   peerPrincipalIds: z.array(z.string()).optional(),
 });
 export type Conversation = z.infer<typeof conversationSchema>;
+
+/**
+ * 对话上下文自动压缩记录（D151，main.db conversation_compactions）。
+ * 每行是本次重新汇总后的**完整滚动摘要**（覆盖 `[1, endSeq]`）；历史行只作审计 /
+ * 反查索引，装配只读最新一行。`seq` 是对话内压缩序号，从 1 递增。
+ */
+export const conversationCompactionSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  seq: z.number().int().positive(),
+  summary: z.string(),
+  startSeq: z.number().int().nonnegative(),
+  endSeq: z.number().int().nonnegative(),
+  startMessageId: z.string().nullable(),
+  endMessageId: z.string().nullable(),
+  /** 本次区间内的用户轮次数（遥测 / 展示）。 */
+  rounds: z.number().int().nonnegative(),
+  /** 摘要自身的 token 估算（装配预算用）。 */
+  tokenEstimate: z.number().int().nonnegative(),
+  /** 压缩所用模型（后台模型链解析结果）；未记录时为 null。 */
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  /** 执行压缩的 run（runs.db，跨库无外键）。 */
+  runId: z.string().nullable(),
+  /** `partial` = 区间被截断或含放弃轮次；失败不落库。 */
+  status: z.enum(['ok', 'partial']),
+  createdAt: z.number(),
+});
+export type ConversationCompaction = z.infer<typeof conversationCompactionSchema>;
 
 // Defined ahead of the Runs section: taskEventContentSchema (below) uses it.
 export const runStatusSchema = z.enum([
@@ -2155,6 +2220,12 @@ export const loopTypeSchema = z.enum([
   'wiki_maintenance',
   'skill_authoring',
   'conversation_summary',
+  /**
+   * D151 对话上下文自动压缩（docs/design/02-execution.md「对话上下文自动压缩」）：
+   * 独立的后台 loop，把上一条摘要与标记位之后的新消息重新汇总成一条滚动摘要，
+   * 不产生对话消息。
+   */
+  'conversation_compaction',
   /** 宿主 SubAgent（D66）：delegate_task 委派的嵌套子 run，不产生对话消息。 */
   'subagent',
   /**
@@ -2526,6 +2597,8 @@ export type ToolEffect = z.infer<typeof toolEffectSchema>;
 
 export const jobTypeSchema = z.enum([
   'conversation_summary',
+  // D151：对话上下文自动压缩（去重键 conversation_compaction:{conversationId}）。
+  'conversation_compaction',
   'reflection',
   'memory_consolidation',
   'profile_curation',
@@ -4090,6 +4163,68 @@ export const usageStatsOutputSchema = z.object({
   longestChat: usageChatSessionSchema.nullable(),
 });
 export type UsageStatsOutput = z.infer<typeof usageStatsOutputSchema>;
+
+// --- conversation compaction telemetry (usage.compaction RPC, D151 P4) -----
+
+/**
+ * 一次对话上下文压缩的只读遥测行（D151 P4，不新建表）：记录本身来自
+ * `conversation_compactions`，token 来自 `usage_ledger.loop_type='conversation_compaction'`。
+ * 压缩前后的上下文占用是「该对话最近一轮 turn 主循环 prompt 总量
+ * （input + cacheRead + cacheWrite）」的近似值；查不到对应轮次时为 null。
+ */
+export const usageCompactionEntrySchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  /** 对话内压缩序号（从 1 递增）。 */
+  seq: z.number().int(),
+  /** 本次压缩区间内的用户轮次数。 */
+  rounds: z.number().int(),
+  status: z.enum(['ok', 'partial']),
+  createdAt: z.number(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  /** 压缩 run 的输入 / 输出 token；没有账行时 null。 */
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  /** 压缩前 / 后最近一轮 turn 的上下文占用（prompt token 近似值）；查不到 null。 */
+  contextBefore: z.number().nullable(),
+  contextAfter: z.number().nullable(),
+});
+export type UsageCompactionEntry = z.infer<typeof usageCompactionEntrySchema>;
+
+/**
+ * 对话主循环按本地日的缓存命中率（ΣcacheRead / (Σinput + ΣcacheRead +
+ * ΣcacheWrite)）；窗口内没有账行时 `cacheHitRate` 为 null、其余计数为 0。
+ * 口径只取 `loop_type='turn'`（对话主循环），任务 loop 的独立上下文不混入。
+ */
+export const usageCompactionDailyPointSchema = z.object({
+  date: z.string(),
+  inputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+  /** prompt 总量 = input + cacheRead + cacheWrite。 */
+  promptTokens: z.number(),
+  calls: z.number().int(),
+  cacheHitRate: z.number().nullable(),
+});
+export type UsageCompactionDailyPoint = z.infer<typeof usageCompactionDailyPointSchema>;
+
+export const usageCompactionInputSchema = z.object({
+  /** 命中率窗口（本地日，含今天）；默认 7。 */
+  days: z.number().int().min(1).max(30).optional(),
+});
+
+export const usageCompactionOutputSchema = z.object({
+  /** 窗口天数与本地日区间（与 daily 一一对应，缺数据的日期补 0）。 */
+  days: z.number().int(),
+  startDate: z.string(),
+  endDate: z.string(),
+  /** 最近的压缩记录（新 → 旧，最多 20 条，不受窗口限制）。 */
+  recent: z.array(usageCompactionEntrySchema),
+  /** 窗口内按本地日的对话主循环命中率（含补 0 的日期）。 */
+  daily: z.array(usageCompactionDailyPointSchema),
+});
+export type UsageCompactionOutput = z.infer<typeof usageCompactionOutputSchema>;
 
 /** Embedding status for the settings page (embedding.status RPC). */
 export const embeddingStatusSchema = z.object({

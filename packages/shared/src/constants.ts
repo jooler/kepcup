@@ -9,8 +9,26 @@ import type { TriggerReason } from './domain/types.js';
 export const RECENT_MESSAGES_MAX = 30;
 /** Token budget for injected recent messages. */
 export const RECENT_MESSAGES_TOKEN_BUDGET = 4000;
-/** Update the rolling summary when unsummarized messages exceed this count. */
+/**
+ * Update the rolling summary when unsummarized messages exceed this count.
+ * @deprecated D151：对话压缩改按「用户轮」计数触发（{@link COMPACTION_ROUNDS_THRESHOLD}）；
+ * 该常量仅保留给升级期遗留的 `conversation_summary` job。
+ */
 export const SUMMARY_TRIGGER_UNSUMMARIZED = 50;
+/** D151：未被压缩覆盖的用户轮数达到该值时触发对话压缩（与占比阈值先到先触发）。 */
+export const COMPACTION_ROUNDS_THRESHOLD = 50;
+/** D151：最近 turn run 的 prompt tokens / 模型窗口达到该占比时触发对话压缩。 */
+export const COMPACTION_CONTEXT_RATIO = 0.5;
+/** D151：一次压缩后滚动摘要的最大字符数（超出硬截并标 partial）。 */
+export const COMPACTION_SUMMARY_MAX_CHARS = 1600;
+/** D151：最早一条未闭环轮超过该时长仍未闭环即视为放弃，随压缩一起移出尾部。 */
+export const COMPACTION_ABANDONED_ROUND_MS = 24 * 60 * 60 * 1000;
+/** D151：单次压缩结构化调用的超时；超时 / 失败不落库、不推进标记位。 */
+export const COMPACTION_SUMMARY_TIMEOUT_MS = 60_000;
+/** D151：单次压缩最多交给模型处理多少轮；更早轮次用确定性摘录兜底（标 partial）。 */
+export const COMPACTION_MAX_ROUNDS_PER_JOB = 50;
+/** D151：装配期安全硬顶——尾部估算超过窗口该比例时兜底裁剪（P2）。 */
+export const COMPACTION_SAFETY_RATIO = 0.9;
 /**
  * Circuit breaker of one collaboration episode (D92 T1a): at most this many
  * bot-initiated triggers are delivered per round; the next one pauses the

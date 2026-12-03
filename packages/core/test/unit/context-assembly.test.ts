@@ -475,11 +475,16 @@ describe('conversation context', () => {
     expect(context).toContain('保留');
   });
 
-  it('respects the message-count and token budgets from the newest side', () => {
+  it('respects the message-count and token budgets from the newest side (legacy tail)', () => {
     const recent = Array.from({ length: 40 }, (_, i) =>
       makeMessage({ id: `msg_${i}`, seq: i + 1, content: { text: `消息内容 ${i}` } }),
     );
-    const context = buildConversationContext({ summary: null, recent, options: renderOptions });
+    const context = buildConversationContext({
+      summary: null,
+      recent,
+      options: renderOptions,
+      tail: 'legacy',
+    });
     // RECENT_MESSAGES_MAX = 30 -> the oldest 10 messages must be dropped.
     expect(context).not.toContain('msg_9 ');
     expect(context).toContain('msg_39');
@@ -503,10 +508,9 @@ describe('conversation context', () => {
     expect(context).toContain('bot_gone');
   });
 
-  // 工作目录变更代表工作环境变化：workdir 系统事件要作为系统行进入
-  // <recent_messages>，Bot 下一次被唤起时读得到（模型/资料变更不落系统消息，
-  // 天然不进上下文，见 docs/design/08-workdir.md）。
-  it('includes workdir system events in the recent window', () => {
+  // D150（2026-12-03）：工作目录绑定是给用户看的界面记录，不进模型上下文
+  // （Bot 的工作环境由 <workspace> 段给权威信息）。详见 context-admission.test.ts。
+  it('leaves workdir system events out of the recent window', () => {
     const context = buildConversationContext({
       summary: null,
       recent: [
@@ -521,7 +525,8 @@ describe('conversation context', () => {
       ],
       options: renderOptions,
     });
-    expect(context).toContain('| 系统] 工作目录已绑定为 demo（/tmp/demo）');
+    expect(context).toContain('早');
+    expect(context).not.toContain('工作目录已绑定为 demo');
   });
 });
 

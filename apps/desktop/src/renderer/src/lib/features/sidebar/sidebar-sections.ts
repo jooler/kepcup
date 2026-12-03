@@ -263,6 +263,15 @@ export function layoutSidebarSections<T extends { id: string }>(
   };
 }
 
+/**
+ * 左栏只渲染有对话的分组：空分组（含「未指定」）整块不画，分组标题、折叠计数和
+ * 拖拽占位一并消失，之后有对话归入时重新出现。只影响渲染：分组数据、顺序与折叠
+ * 状态原样保留，右键「移动到」子菜单仍列出空分组作为目标。
+ */
+export function visibleSectionGroups<T>(groups: readonly SectionGroup<T>[]): SectionGroup<T>[] {
+  return groups.filter((group) => group.conversations.length > 0);
+}
+
 function expanded(state: SidebarSectionsState, sectionId: string): SidebarSectionsState {
   if (state.collapsed[sectionId] !== true) return state;
   const collapsed = { ...state.collapsed };

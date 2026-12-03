@@ -16,6 +16,7 @@ export const enUS = {
   'shell.rightPanelHide': 'Hide right panel',
   'sidebar.chatsEmpty': 'No conversations yet. Click + in the top right to start.',
   'sidebar.runningSuffix': 'Running',
+  'sidebar.activeTaskBadge': '{count} tasks running',
   'sidebar.resizeHandle': 'Drag to resize, double-click to reset',
   'sidebar.resizeHandleDrag': 'Drag to resize',
   'sidebar.resizeHandleReset': 'Double-click to reset',
@@ -803,10 +804,14 @@ export const enUS = {
   'memberProfile.tagsHint': 'Separate tags with commas (up to 20 tags, 24 characters each)',
   'memberProfile.tagsTooMany': 'Up to 20 tags',
   'memberProfile.tagsTooLong': 'Each tag can be at most 24 characters',
-  'rightPanel.tasksHint': 'All tasks this bot has started (across conversations).',
+  'rightPanel.tasksHint':
+    'All tasks this bot has started (across conversations). Scroll to load more.',
   'rightPanel.tasksEmpty': 'This bot has not started any task yet.',
-  'rightPanel.tasksActiveGroup': 'In progress ({count})',
-  'rightPanel.tasksDoneGroup': 'Finished ({count})',
+  'rightPanel.tasksActiveGroup': 'In progress (loaded {count})',
+  'rightPanel.tasksDoneGroup': 'Finished (loaded {count})',
+  'rightPanel.tasksLoadingMore': 'Loading…',
+  'rightPanel.tasksNoMore': 'No more tasks',
+  'rightPanel.tasksLoadMoreFailed': 'Failed to load — scroll to the bottom to retry',
   // --- Config tab secondary menu (grouped entries + drill-down details) ---------
   'rightPanel.configSectionWidgets': 'Widgets',
   'rightPanel.configSectionPersona': 'Persona & engine',
@@ -1046,10 +1051,10 @@ export const enUS = {
     'Unattended mode is on: every conversation runs at full control.',
   'permissionMode.enableAutoTitle': 'Turn on auto approve',
   'permissionMode.enableAutoBody':
-    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). A restart returns to the default level.',
+    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
   'permissionMode.enableBypassTitle': 'Turn on full control',
   'permissionMode.enableBypassBody':
-    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the bot's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). A restart returns to the default level.",
+    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the bot's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.",
   'permissionMode.acknowledgeAuto':
     'I understand auto approve skips these prompts and accept the risk',
   'permissionMode.acknowledgeBypass':
@@ -1563,6 +1568,21 @@ export const enUS = {
   'settings.usageNote':
     'Totals come from the local usage ledger; trends, model shares, and composition follow the 7-day / 30-day range.',
   'settings.usageEmpty': 'No model usage yet.',
+  'settings.usageCompaction': 'Conversation compaction',
+  'settings.usageCompactionHint':
+    'Input / output tokens per compaction and context occupancy before and after',
+  'settings.usageCompactionEmpty': 'No compactions yet.',
+  'settings.usageCompactionSeq': 'Compaction {seq}',
+  'settings.usageCompactionStatusOk': 'OK',
+  'settings.usageCompactionStatusPartial': 'Partial',
+  'settings.usageCompactionRounds': '{n} rounds',
+  'settings.usageCompactionTokens': 'Input {input} / output {output}',
+  'settings.usageCompactionContext': 'Context {before} → {after}',
+  'settings.usageCompactionHitRate': 'Conversation cache hit rate over {days} days',
+  'settings.usageCompactionHitRateEmpty': 'No conversation main-loop usage in this window.',
+  'settings.usageCompactionHitRateCalls': '{n} calls · {tokens} prompt',
+  'settings.usageCompactionSource':
+    'Conversation main loop (turn) only; context is an approximate prompt token count (input + cache read + cache write).',
   'settings.usageLoadFailed': 'Failed to load usage: {reason}',
   'settings.usageTotalTokens': 'Total tokens',
   'settings.usagePeakTokens': 'Peak tokens',
@@ -1637,6 +1657,7 @@ export const enUS = {
   'usage.loop.skill_authoring': 'Skill authoring',
   'usage.loop.widget_authoring': 'Widget authoring',
   'usage.loop.conversation_summary': 'Conversation summary',
+  'usage.loop.conversation_compaction': 'Conversation compaction',
   'usage.loop.subagent': 'Subagent delegation',
   'usage.loop.turn': 'Turn',
   'usage.loop.task': 'Task',
@@ -4435,6 +4456,24 @@ export const enUS = {
   'settingsItem.general.workbench.summary':
     'Show a Workbench entry in the sidebar to organize tasks and notes',
   'settingsItem.general.workbench.field.enabled': 'Show Workbench',
+  'settingsItem.general.conversation-compaction.title': 'Conversation context compaction',
+  'settingsItem.general.conversation-compaction.summary':
+    'Long conversations roll earlier content into one summary, keeping context bounded and cache hits high',
+  'settingsItem.general.conversation-compaction.field.enabled': 'Automatic compaction',
+  'settingsItem.general.conversation-compaction.field.enabled.hint':
+    'Turning this off only stops new compactions: the existing summary and compaction boundary still apply, and conversation content is unchanged.',
+  'settingsItem.general.conversation-compaction.field.maxRounds': 'Round threshold',
+  'settingsItem.general.conversation-compaction.field.maxRounds.hint':
+    'Compact once this many user rounds are not covered by the summary yet. Default 50.',
+  'settingsItem.general.conversation-compaction.field.contextRatio': 'Context ratio threshold',
+  'settingsItem.general.conversation-compaction.field.contextRatio.hint':
+    'Compact once the latest round prompt tokens reach this share of the model window (0.3–0.9, default 0.5).',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds': 'Keep recent rounds',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
+    'Closed rounds to leave uncompacted at the tail (conservativeness). Default 0 = compact as much as possible; only affects the compaction boundary, not context assembly.',
+  'settingsItem.general.conversation-compaction.field.legacyWindow': 'Emergency legacy window',
+  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
+    'Emergency rollback only: context assembly returns to the old 30-message / 4000-token window. Independent of automatic compaction; keep it off while compaction is healthy.',
   'settingsItem.general.task-loop.title': 'Task loop',
   'settingsItem.general.task-loop.summary':
     'Idle-loop protection, inactivity timeout, maximum run time and a soft budget for long tasks',
@@ -4852,6 +4891,12 @@ export const enUS = {
   'team.cacheCleared': 'Local cache cleared',
   'team.cacheClearFailed': 'Failed to clear the cache. Try again later.',
   'team.cacheLimitSaved': 'Attachment cache limit saved',
+  'team.logoutAction': 'Sign out',
+  'team.logoutConfirmTitle': 'Sign out?',
+  'team.logoutConfirmBody':
+    'You will need to enter your username and password again. Team messages already received are kept.',
+  'team.logoutPending': 'Signing out…',
+  'team.logoutFailed': 'Sign out failed, please retry',
   'team.serversEmpty': 'No team server added yet.',
   // Roster entries in the sidebar team group (bots / friends / projects that
   // have no conversation yet on a connected server).

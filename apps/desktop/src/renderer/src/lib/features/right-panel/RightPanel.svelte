@@ -36,7 +36,7 @@
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
-  import { isActiveTask } from '$lib/features/tasks/task-view';
+  import { botActiveTasks } from '$lib/features/sidebar/bot-active-tasks.svelte';
   import WorkdirSelector from '$lib/features/workdirs/WorkdirSelector.svelte';
   import MemoryTab from './MemoryTab.svelte';
   import SkillsTab from './SkillsTab.svelte';
@@ -67,6 +67,7 @@
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import { loadPanelTab, savePanelTab, type PanelTab } from './panel-tab-persist';
+  import { resolvePanelTabRequest } from './panel-tab-request';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -87,17 +88,24 @@
   const narrow = $derived(sidebarLayout.panelAsOverlay);
   const isMac = /Mac/i.test(navigator.platform);
 
-  // D116：任务 tab 的列表与「任务」tab 触发器的进行中徽标共用 botTasks；Bot
-  // 变化即重载（面板的手动刷新与 store 的 task.updated 订阅维持新鲜）。
-  const activeTaskCount = $derived(
-    bot !== null && botTasks.botId === bot.id
-      ? botTasks.items.filter((entry) => isActiveTask(entry)).length
-      : 0,
-  );
+  // D116：任务 tab 的列表与「任务」tab 触发器的进行中徽标共用 botTasks；按
+  // Bot **id** 变化重载（不在 bot 对象被资料更新替换时重载，否则会无谓重置
+  // 游标、丢掉已加载的深页）。
+  // 徽标口径不读已加载页（分页后只有第一页），改用左栏同一份进行中台账
+  // （`tasks.activeByBot` 快照 + `task.updated` 增量），与左栏 Bot 徽标一致。
+  const activeTaskCount = $derived(bot !== null ? botActiveTasks.countFor(bot.id) : 0);
+  let taskListBotId: string | null = null;
   $effect(() => {
     const current = bot;
-    if (current !== null && current.status === 'active') void botTasks.load(current.id);
+    if (current === null || current.status !== 'active') return;
+    botActiveTasks.start();
+    if (current.id === taskListBotId) return;
+    taskListBotId = current.id;
+    // 换 Bot 时补一次全量快照（徽标平时靠 task.updated 增量与窗口聚焦重拉）。
+    void botActiveTasks.refresh();
+    void botTasks.load(current.id);
   });
+
 
   let draft = $state<BotProfile | null>(null);
   /**
@@ -195,26 +203,29 @@
     if (id !== null) savePanelTab(globalThis.localStorage ?? null, id, value);
   });
 
-  // D80（回执卡 / 提议卡的「全部定时任务」）与设置卡深链（'profile' / 'skills'）：
-  // 一律归位详情 tab 再下钻。「notes」来自消息侧的「追加到便签」——直接切到
-  // 便签 tab（仅私聊；不适用的对话仍归位详情）。
+  // D80（回执卡 / 提议卡的「全部定时任务」）、设置卡深链（'profile' / 'skills'）
+  // 与左栏任务徽标（'tasks'）：一律由 resolvePanelTabRequest 解释。「notes」来自
+  // 消息侧的「追加到便签」——直接切到便签 tab（仅私聊；不适用的对话仍归位详情）。
+  //
+  // 跨对话请求（任务徽标）带目标对话 id：当前对话还没切到它时先不消费（返回
+  // wait 留在 store 里），切到后本 effect 因依赖 conversationId 再跑一次。消费时
+  // 同步 tabConversationId —— 上面「切对话恢复上次 tab」的 effect 看到 id 相同就
+  // 直接返回，不会在同一批刷新里把这次的 tab 覆盖回该对话记录。
   $effect(() => {
-    const requested = shell.rightPanelTabRequest;
-    if (requested === null) return;
+    const outcome = resolvePanelTabRequest({
+      requested: shell.rightPanelTabRequest,
+      targetConversationId: shell.rightPanelTabRequestConversationId,
+      conversationId,
+      conversationType: conversation?.type ?? null,
+    });
+    if (outcome === null || outcome.kind === 'wait') return;
     shell.rightPanelTabRequest = null;
-    if (requested === 'notes') {
-      tab = conversation?.type === 'direct' ? 'notes' : 'detail';
-      return;
+    shell.rightPanelTabRequestConversationId = null;
+    tabConversationId = conversationId;
+    tab = outcome.tab;
+    if (outcome.detail !== undefined) {
+      detail = outcome.detail === null ? null : { kind: outcome.detail };
     }
-    tab = 'detail';
-    detail =
-      requested === 'skills'
-        ? { kind: 'skills' }
-        : requested === 'schedules'
-          ? { kind: 'schedules' }
-          : requested === 'triggers'
-            ? { kind: 'triggers' }
-            : null;
   });
 
   /**
@@ -829,8 +840,11 @@
                 : 'text-foreground/50 hover:bg-accent/60 hover:text-foreground/80'}"
               onclick={() => {
                 tab = entry.id;
-                // 任务 tab 激活时重拉（幂等，seq 防竞态）：面板挂载很久后点开也拿最新。
-                if (entry.id === 'tasks' && bot?.status === 'active') void botTasks.load(bot.id);
+                // 首次打开该 Bot 的任务 tab 才拉第一页：已有列表不重置（否则每次切换
+                // 都回到第一页、丢掉已加载的深页），新鲜度靠 task.updated 与刷新按钮。
+                if (entry.id === 'tasks' && bot?.status === 'active' && botTasks.botId !== bot.id) {
+                  void botTasks.load(bot.id);
+                }
               }}
             >
               <TabIcon class="size-3.5 shrink-0" aria-hidden="true" />

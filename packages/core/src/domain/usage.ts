@@ -148,6 +148,64 @@ export interface UsageChatSessionRow {
   endedAt: number;
 }
 
+/** D151 P4：一次对话压缩的只读遥测行（`usage.compaction`）。 */
+export interface CompactionTelemetryEntry {
+  id: string;
+  conversationId: string;
+  seq: number;
+  rounds: number;
+  status: 'ok' | 'partial';
+  createdAt: number;
+  provider: string | null;
+  model: string | null;
+  /** 压缩 run 的账本输入 / 输出 token；没有 usage_ledger 行时 null。 */
+  inputTokens: number | null;
+  outputTokens: number | null;
+  /** 压缩前 / 后该对话最近一轮 turn 的 prompt 总量；查不到 null。 */
+  contextBefore: number | null;
+  contextAfter: number | null;
+}
+
+/** D151 P4：对话主循环（`loop_type='turn'`）按本地日的缓存命中率。 */
+export interface CompactionDailyHitRate {
+  date: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  promptTokens: number;
+  calls: number;
+  cacheHitRate: number | null;
+}
+
+export interface CompactionTelemetry {
+  /** 最近的压缩记录（新 → 旧，最多 `limit` 条，不受 `since` 限制）。 */
+  recent: CompactionTelemetryEntry[];
+  /** `since` 本地日起到今天的逐日命中率（缺数据的日期补 0）。 */
+  daily: CompactionDailyHitRate[];
+}
+
+/** `YYYY-MM-DD` + N 天（纯日期串运算，不碰时区）。 */
+function addLocalDayKey(date: string, delta: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const parsed = new Date(Date.UTC(y!, (m ?? 1) - 1, d ?? 1));
+  parsed.setUTCDate(parsed.getUTCDate() + delta);
+  return [
+    String(parsed.getUTCFullYear()).padStart(4, '0'),
+    String(parsed.getUTCMonth() + 1).padStart(2, '0'),
+    String(parsed.getUTCDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+/** 闭区间枚举本地日（与 SQLite `localtime` 的日期键一致）。 */
+function enumerateLocalDayKeys(start: string, end: string): string[] {
+  const days: string[] = [];
+  for (let date = start; date <= end; date = addLocalDayKey(date, 1)) {
+    days.push(date);
+    if (days.length > 4000) break;
+  }
+  return days;
+}
+
 /** A chat session ends after this much silence between two text messages. */
 export const CHAT_SESSION_GAP_MS = 30 * 60 * 1000;
 
@@ -316,6 +374,128 @@ export class UsageService {
       contextWindow: resolvedWindow !== null && resolvedWindow > 0 ? resolvedWindow : null,
       cacheHitRate: promptTokens > 0 ? totals.cr / promptTokens : null,
     };
+  }
+
+  /**
+   * D151 P4 对话压缩遥测（只读汇总，不新建表）：
+   *
+   * - `recent`：`conversation_compactions` 最近 `limit` 条（新 → 旧），每条带
+   *   `run_id` 在 `usage_ledger` 里 `loop_type='conversation_compaction'` 的
+   *   输入 / 输出 token（没有账行 = null，不猜 0）。
+   * - `contextBefore` / `contextAfter`：该对话在压缩记录 `created_at` 之前 /
+   *   之后最近一条 `loop_type='turn'` 账行的 prompt 总量
+   *   （input + cacheRead + cacheWrite）。查不到 = null；task / 后台 loop 有独立
+   *   上下文，不拿来当对话上下文。
+   * - `daily`：`since` 本地日起到今天的逐日缓存命中率，缺数据的日期补 0。
+   *   口径 = ΣcacheRead / (Σinput + ΣcacheRead + ΣcacheWrite)，只取对话主循环
+   *   （`loop_type='turn'`）；任务 loop 不混入。分母为 0 时命中率为 null。
+   */
+  compactionTelemetry(since: number, limit = 20): CompactionTelemetry {
+    const cappedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `select id, conversation_id, seq, rounds, status, created_at, provider, model, run_id
+           from conversation_compactions
+          order by created_at desc, rowid desc
+          limit ?`,
+      )
+      .all(cappedLimit) as Array<{
+      id: string;
+      conversation_id: string;
+      seq: number;
+      rounds: number;
+      status: 'ok' | 'partial';
+      created_at: number;
+      provider: string | null;
+      model: string | null;
+      run_id: string | null;
+    }>;
+    const runTokens = this.db.prepare(
+      `select coalesce(sum(input_tokens), 0) as i,
+              coalesce(sum(output_tokens), 0) as o,
+              count(*) as calls
+         from usage_ledger
+        where run_id = ? and loop_type = 'conversation_compaction'`,
+    );
+    const contextBefore = this.db.prepare(
+      `select input_tokens + cache_read_tokens + cache_write_tokens as tokens
+         from usage_ledger
+        where conversation_id = ? and loop_type = 'turn' and created_at < ?
+        order by created_at desc, rowid desc
+        limit 1`,
+    );
+    const contextAfter = this.db.prepare(
+      `select input_tokens + cache_read_tokens + cache_write_tokens as tokens
+         from usage_ledger
+        where conversation_id = ? and loop_type = 'turn' and created_at > ?
+        order by created_at asc, rowid asc
+        limit 1`,
+    );
+    const recent = rows.map((row): CompactionTelemetryEntry => {
+      const tokens =
+        row.run_id === null
+          ? { i: 0, o: 0, calls: 0 }
+          : (runTokens.get(row.run_id) as { i: number; o: number; calls: number });
+      const before = contextBefore.get(row.conversation_id, row.created_at) as
+        { tokens: number } | undefined;
+      const after = contextAfter.get(row.conversation_id, row.created_at) as
+        { tokens: number } | undefined;
+      return {
+        id: row.id,
+        conversationId: row.conversation_id,
+        seq: row.seq,
+        rounds: row.rounds,
+        status: row.status,
+        createdAt: row.created_at,
+        provider: row.provider,
+        model: row.model,
+        inputTokens: tokens.calls > 0 ? tokens.i : null,
+        outputTokens: tokens.calls > 0 ? tokens.o : null,
+        contextBefore: before?.tokens ?? null,
+        contextAfter: after?.tokens ?? null,
+      };
+    });
+
+    const dailyRows = this.db
+      .prepare(
+        `select ${LOCAL_DAY} as day,
+                coalesce(sum(input_tokens), 0) as i,
+                coalesce(sum(cache_read_tokens), 0) as cr,
+                coalesce(sum(cache_write_tokens), 0) as cw,
+                count(*) as calls
+           from usage_ledger
+          where created_at >= ? and loop_type = 'turn'
+          group by day
+          order by day`,
+      )
+      .all(since) as Array<{ day: string; i: number; cr: number; cw: number; calls: number }>;
+    const byDate = new Map(dailyRows.map((row) => [row.day, row]));
+    // 日期边界同样走 SQLite localtime，避免 JS / SQLite 时区口径不一致。
+    const bounds = this.db
+      .prepare(
+        `select date(? / 1000, 'unixepoch', 'localtime') as start,
+                date(? / 1000, 'unixepoch', 'localtime') as end`,
+      )
+      .get(since, this.clock.now()) as { start: string; end: string };
+    const daily = enumerateLocalDayKeys(bounds.start, bounds.end).map(
+      (date): CompactionDailyHitRate => {
+        const row = byDate.get(date);
+        const inputTokens = row?.i ?? 0;
+        const cacheReadTokens = row?.cr ?? 0;
+        const cacheWriteTokens = row?.cw ?? 0;
+        const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+        return {
+          date,
+          inputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          promptTokens,
+          calls: row?.calls ?? 0,
+          cacheHitRate: promptTokens > 0 ? cacheReadTokens / promptTokens : null,
+        };
+      },
+    );
+    return { recent, daily };
   }
 
   /**

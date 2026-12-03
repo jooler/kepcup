@@ -207,6 +207,7 @@ function buildGateUserMessage(input: {
     messages
       .filter((m) => !isTaskInterimProgress(m))
       .map((m) => renderMessageLine(m, options))
+      .filter((line): line is string => line !== null)
       .join('\n');
   const rosterLines = input.roster.map(
     (bot) =>

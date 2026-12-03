@@ -243,6 +243,69 @@ export class MemoryService {
     this.#deps.settings.update({ embedding: { ...config, dim } });
   }
 
+  // --- M4 bridge surfaces (Go gateway / pgvector) -----------------------------
+
+  /**
+   * Embeds one free-text query with the current embedder (M4 memory bridge:
+   * the Go gateway performs the pgvector search). Returns null when no
+   * embedder is configured / ready or the embed call fails — retrieval then
+   * falls back to core's local FTS path, and a query embed must never break an
+   * agent run.
+   */
+  async embedQuery(text: string): Promise<number[] | null> {
+    const embedder = this.currentEmbedder();
+    if (embedder === null || !embedder.ready()) return null;
+    try {
+      const [vector] = await embedder.embed([text]);
+      if (vector === undefined || vector.length === 0) return null;
+      if (embedder.dim !== null && vector.length !== embedder.dim) {
+        // A stale persisted dim (model switched) would make the pgvector search
+        // compare vectors of different lengths: degrade to full text instead.
+        this.#deps.logger.warn(
+          { expected: embedder.dim, actual: vector.length },
+          'query embedding dimension mismatch; retrieval falls back to full text',
+        );
+        return null;
+      }
+      if (!vector.every((value) => Number.isFinite(value))) {
+        this.#deps.logger.warn(
+          { dim: vector.length },
+          'query embedding contains non-finite values; retrieval falls back to full text',
+        );
+        return null;
+      }
+      this.#rememberDim(embedder, [vector]);
+      return Array.from(vector);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'query embedding failed; retrieval falls back to full text',
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Exports one bot's memory.db rows and vectors for the Go gateway (M4
+   * `memory.snapshot`). A missing database returns null; a database without a
+   * vector table returns an empty `vectors` map. `since` keeps entries with
+   * updated_at >= the watermark (both items and their vectors); a non-finite
+   * `since` keeps everything.
+   */
+  exportSnapshot(
+    botId: string,
+    since?: number,
+  ): { items: ScopedMemoryItem[]; vectors: Record<string, number[]> } | null {
+    if (!this.#manager.exists(botId)) return null;
+    const store = this.storeFor(botId);
+    // One normalized watermark for items and vectors (see exportVectors): a
+    // non-finite `since` filters nothing on either side.
+    const watermark = since !== undefined && Number.isFinite(since) ? since : undefined;
+    const all = store.list();
+    const items = watermark === undefined ? all : all.filter((item) => item.updatedAt >= watermark);
+    return { items, vectors: store.exportVectors(watermark) };
+  }
+
   /**
    * 检索精排回调（RRF 融合后重排，见 docs/design/16-capability-models.md）：
    * 已配置重排模型时返回「query + 文档 → 按相关性排序的下标数组」，失败或

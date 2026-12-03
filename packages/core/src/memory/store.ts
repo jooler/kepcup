@@ -549,6 +549,62 @@ export class MemoryStore {
     return rows.map((row) => rowToItem(this.#id, row));
   }
 
+  /**
+   * Exports the raw vectors keyed by memory item id (M4 bridge: the Go gateway
+   * mirrors memory_vec into `bot_memories` / pgvector). `since` filters by the
+   * item's updated_at (the same watermark as MemoryService.exportSnapshot); a
+   * non-finite `since` means no watermark.
+   *
+   * A connection without a loadable / existing memory_vec exports an empty map
+   * instead of throwing: packaged builds may not ship sqlite-vec, and a missing
+   * vector index is the documented FTS-only degradation.
+   */
+  exportVectors(since?: number): Record<string, number[]> {
+    if (!this.#vecQueryable()) return {};
+    // A non-finite watermark (NaN / ±Infinity) means "no watermark": comparing
+    // it per row would drop every row (Infinity) and disagree with
+    // MemoryService.exportSnapshot's item filter.
+    const watermark = since !== undefined && Number.isFinite(since) ? since : undefined;
+    const where = watermark === undefined ? '' : ' where m.updated_at >= ?';
+    const rows = this.#db
+      .prepare(
+        `select m.id as id, v.embedding as embedding
+           from memory_vec v join memory_items m on m.rowid = v.item_rowid${where}`,
+      )
+      .all(...(watermark === undefined ? [] : [watermark])) as Array<{
+      id: string;
+      embedding: Buffer | Uint8Array;
+    }>;
+
+    const vectors: Record<string, number[]> = {};
+    let skipped = 0;
+    for (const row of rows) {
+      const bytes = row.embedding;
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) {
+        skipped += 1;
+        continue;
+      }
+      // #toBlob writes native float32 bytes and every supported platform is
+      // little-endian, so readFloatLE mirrors the write byte-for-byte.
+      const view = Buffer.isBuffer(bytes)
+        ? bytes
+        : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const vector = new Array<number>(view.byteLength / 4);
+      for (let index = 0; index < vector.length; index += 1) {
+        vector[index] = view.readFloatLE(index * 4);
+      }
+      vectors[row.id] = vector;
+    }
+    if (skipped > 0) {
+      // Silent drops would make the mirror lose vectors without a trace.
+      this.#logger?.warn(
+        { botId: this.#botId, skipped },
+        'memory vector export skipped malformed rows',
+      );
+    }
+    return vectors;
+  }
+
   /** rowid of an item (vec0 PK space). */
   rowidOf(id: string): number | null {
     const row = this.#db.prepare('select rowid from memory_items where id = ?').get(id) as

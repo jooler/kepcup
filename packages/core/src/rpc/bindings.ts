@@ -97,6 +97,8 @@ import {
   questionsAnswerInputSchema,
   tasksInjectInputSchema,
   tasksInjectOutputSchema,
+  tasksActiveByBotInputSchema,
+  tasksActiveByBotOutputSchema,
   tasksListByBotInputSchema,
   tasksListByBotOutputSchema,
   tasksListByProjectInputSchema,
@@ -232,6 +234,8 @@ import {
   usageStatsOutputSchema,
   usageSummaryInputSchema,
   usageSummaryOutputSchema,
+  usageCompactionInputSchema,
+  usageCompactionOutputSchema,
   embeddingStatusOutputSchema,
   embeddingConfigureInputSchema,
   skillsListInputSchema,
@@ -389,8 +393,8 @@ import { composeBotReply } from '../agent/compose-reply.js';
 import type { RpcMethodSpec } from './server.js';
 import type { WslStatusReport } from '../sandbox/wsl/setup.js';
 import type { LimaStatusReport } from '../sandbox/lima/setup.js';
-import { localDateKey } from '../memory/local-date.js';
-import { buildUsageStats } from '../domain/usage-stats.js';
+import { localDateKey, localDateStart } from '../memory/local-date.js';
+import { addLocalDays, buildUsageStats } from '../domain/usage-stats.js';
 import { assertAgentSelectable } from '../agent/external/catalog.js';
 import { bindAgentMethods } from './agents-bindings.js';
 import { oauthBindingChanged } from '../apps/disconnect.js';
@@ -1910,6 +1914,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'tasks.active': method(tasksActiveInputSchema, tasksActiveOutputSchema, async (input) => ({
       tasks: orchestrator.tasks.activeViews(input.conversationId),
     })),
+    // 左栏 Bot 条目的「进行中任务数」徽标：跨对话的进行中任务归属（只给
+    // taskId + botId，渲染层用 task.updated 增量维护计数）。
+    'tasks.activeByBot': method(
+      tasksActiveByBotInputSchema,
+      tasksActiveByBotOutputSchema,
+      async () => ({ tasks: orchestrator.tasks.activeByBot() }),
+    ),
     'tasks.answer': method(tasksAnswerInputSchema, okOutputSchema, async (input) => {
       orchestrator.tasks.answerQuestion(input.messageId, input.answer, input.values);
       return { ok: true as const };
@@ -1934,13 +1945,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'tasks.inject': method(tasksInjectInputSchema, tasksInjectOutputSchema, async (input) =>
       orchestrator.tasks.injectById(input.taskId, input.text, input.attachmentIds),
     ),
-    // D116 Bot 详情「任务」tab：该 Bot 拉起的任务全集（跨对话），最新在前。
+    // D116 Bot 详情「任务」tab：该 Bot 拉起的任务全集（跨对话），最新在前，
+    // keyset 分页（游标 = 上一页最后一行；scroll 自动加载）。
     'tasks.listByBot': method(
       tasksListByBotInputSchema,
       tasksListByBotOutputSchema,
-      async (input) => ({
-        tasks: orchestrator.tasks.listByBotViews(input.botId, input.limit),
-      }),
+      async (input) =>
+        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor),
     ),
     // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
     // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。
@@ -2242,6 +2253,31 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         days: input.days ?? 7,
         heatmapDays: input.heatmapDays ?? 365,
       }),
+    ),
+
+    /**
+     * D151 P4 对话压缩遥测：最近压缩记录 + 窗口内对话主循环逐日命中率。
+     * 只读聚合；窗口按本地日（`days` 天含今天），压缩记录不受窗口限制。
+     */
+    'usage.compaction': method(
+      usageCompactionInputSchema,
+      usageCompactionOutputSchema,
+      async (input) => {
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        const days = input.days ?? 7;
+        const now = services.clock.now();
+        const today = localDateKey(new Date(now), timeZone);
+        const startDate = addLocalDays(today, -(days - 1));
+        const since = localDateStart(startDate, timeZone);
+        const telemetry = services.domain!.usage.compactionTelemetry(since);
+        return {
+          days,
+          startDate: telemetry.daily[0]?.date ?? startDate,
+          endDate: telemetry.daily[telemetry.daily.length - 1]?.date ?? today,
+          recent: telemetry.recent,
+          daily: telemetry.daily,
+        };
+      },
     ),
 
     'embedding.status': method(voidInput, embeddingStatusOutputSchema, async () =>

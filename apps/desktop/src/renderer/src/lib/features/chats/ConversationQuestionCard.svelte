@@ -12,6 +12,7 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { getChatSession } from './chat-session-context';
   import { answerConversationQuestion } from './question-routing';
+  import QuestionMarkdown from './QuestionMarkdown.svelte';
 
   /**
    * 对话提问卡（`ask_user` 的对话轮形态，event = conversation_question）：Bot
@@ -146,25 +147,26 @@
 </script>
 
 <div
-  class="chat-flow-width flex w-full flex-col gap-2 rounded-[22px] bg-muted px-4 py-3 text-sm
+  class="question-card-inverted chat-flow-width flex w-full flex-col gap-2 rounded-[22px] bg-background px-4 py-3 text-sm text-foreground
     {merge.above ? 'rounded-tl-[7px]' : ''} {merge.below ? 'rounded-bl-[7px]' : ''}"
   data-testid="conversation-question-card"
   data-answered={answeredText === null ? 'false' : 'true'}
 >
   <div class="flex items-center gap-2 text-xs text-muted-foreground">
-    <MessageCircleQuestion class="size-3.5 shrink-0 text-sky-600" aria-hidden="true" />
+    <MessageCircleQuestion
+      class="size-3.5 shrink-0 text-sky-400 dark:text-sky-700"
+      aria-hidden="true"
+    />
     <span class="min-w-0 truncate"
       >{ownerName.length > 0
         ? t('chats.questionFromBot', { name: ownerName })
         : t('chats.questionFromUnknown')}</span
     >
   </div>
-  <!-- 提问是 Bot 文案，可能内嵌长 URL：放不下时横向滚动，不撑破卡片 -->
-  <div
-    class="overflow-x-auto font-medium whitespace-pre-wrap"
-    data-testid="conversation-question-text"
-  >
-    {content.text ?? ''}
+  <!-- 提问是 Bot 文案：按 markdown 渲染（行内代码 / 代码块 / 加粗 / 列表），
+       长内容由容器横向滚动；选项与已答行仍是纯文本。 -->
+  <div class="font-medium" data-testid="conversation-question-text" data-question-markdown>
+    <QuestionMarkdown content={content.text ?? ''} />
   </div>
   {#if answeredText !== null}
     <div
@@ -324,3 +326,43 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /*
+   * 明暗取反（只作用于本卡，不外溢）：亮色主题下卡片用深色底 + 浅色字，暗色
+   * 主题下用浅色底 + 深色字，让「需要你拍板」的提问卡从对话流里跳出来。
+   * 做法是在卡片根节点上局部换一套主题变量——卡内所有工具类（bg-background /
+   * text-muted-foreground / hover:bg-accent / bg-primary / text-destructive /
+   * border）都读这些变量，不必逐个改类名，也不会影响卡片外的气泡与卡片。
+   * 与另一张提问卡（任务 / 对话）的样式块保持逐字一致，有测试守着。
+   * 新建 Bot 初始化访谈用的是 SetupQuestionCard，不引本类，视觉不变。
+   */
+  .question-card-inverted {
+    color-scheme: dark;
+    --background: oklch(0.215 0 0);
+    --foreground: oklch(0.95 0 0);
+    --muted-foreground: oklch(0.74 0 0);
+    --accent: oklch(0.3 0 0);
+    --accent-foreground: oklch(0.97 0 0);
+    --border: oklch(1 0 0 / 18%);
+    --input: oklch(1 0 0 / 16%);
+    --ring: oklch(0.62 0 0);
+    --primary: oklch(0.93 0 0);
+    --primary-foreground: oklch(0.215 0 0);
+    --destructive: oklch(0.72 0.17 22);
+  }
+  :global(.dark) .question-card-inverted {
+    color-scheme: light;
+    --background: oklch(0.985 0 0);
+    --foreground: oklch(0.235 0 0);
+    --muted-foreground: oklch(0.47 0 0);
+    --accent: oklch(0.945 0 0);
+    --accent-foreground: oklch(0.205 0 0);
+    --border: oklch(0 0 0 / 15%);
+    --input: oklch(0 0 0 / 12%);
+    --ring: oklch(0.6 0 0);
+    --primary: oklch(0.235 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.55 0.22 27.325);
+  }
+</style>

@@ -313,6 +313,13 @@ class ShellState {
    */
   rightPanelTabRequest = $state<string | null>(null);
 
+  /**
+   * 页签请求的目标对话（null = 立即应用到当前对话）。跨对话入口（左栏任务徽标）
+   * 带上目标 id：RightPanel 等当前对话切到它之后再消费，避免被「切对话恢复上次
+   * tab」的 effect 覆盖回详情。
+   */
+  rightPanelTabRequestConversationId = $state<string | null>(null);
+
   toggleRightPanel(): void {
     this.rightPanelCollapsed = !this.rightPanelCollapsed;
   }
@@ -320,12 +327,14 @@ class ShellState {
   /** 展开右栏并切到「定时任务」（单聊右栏；项目组的定时任务在项目详情页分区里）。 */
   openSchedules(): void {
     this.rightPanelCollapsed = false;
+    this.rightPanelTabRequestConversationId = null;
     this.rightPanelTabRequest = 'schedules';
   }
 
   /** 展开右栏并切到「触发器」（与定时任务同层的独立入口；项目组的触发器在项目详情页分区里）。 */
   openTriggers(): void {
     this.rightPanelCollapsed = false;
+    this.rightPanelTabRequestConversationId = null;
     this.rightPanelTabRequest = 'triggers';
   }
 
@@ -346,11 +355,20 @@ class ShellState {
    * （BotDetailOverlay）；宽屏不管并排还是覆盖抽屉都展开 rightPanelCollapsed
    * 即可，形态由渲染层按窗口宽自适。
    */
-  openBotPanel(tab: string, anchor?: string): void {
+  openBotPanel(tab: string, anchor?: string, targetConversationId?: string | null): void {
     if (narrowLayout.narrow) narrowLayout.openBotDetail();
     else this.rightPanelCollapsed = false;
+    this.rightPanelTabRequestConversationId = targetConversationId ?? null;
     this.rightPanelTabRequest = tab;
     this.botPanelAnchor = anchor ?? null;
+  }
+
+  /**
+   * 左栏任务徽标：切到该 Bot 对话（调用方先 await 选会话）后展开右栏并激活
+   * 「任务」tab。请求带目标对话 id，RightPanel 切到位才消费。
+   */
+  openBotTasks(conversationId: string): void {
+    this.openBotPanel('tasks', undefined, conversationId);
   }
 
   /**

@@ -198,6 +198,38 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 - **验收规则**：任务提示词要求代码类任务把测试 / lint / build 写进计划，并在结果里写明命令与结果；宿主不自动跑测试。
 - **大输出与详细历史（P3）**：内置任务单条工具输出超过 `TOOL_OUTPUT_MAX_CHARS` 时写到 workspace `.tool-output/<runId>/<seq>.txt`，模型只拿到头 + 尾 + 路径 + 字符数（仍包 `<untrusted>`）；写失败 / 路径不安全退回原有截断，随 run 结算删除。任务与子代理有 `get_run_steps({run_id, from_seq?, limit?})` 读取自己 / 当前对话本 Bot 的步骤详情（结果仍截断并包 `<untrusted>`）；对话轮不注册该工具，外部智能体经能力包过滤不注入。
 
+### 对话上下文压缩（D151，P0–P4 已实施；2026-12-03）
+
+设计见 [design/02 §对话上下文自动压缩](../design/02-execution.md)；执行计划 [todo/conversation-auto-compaction.md](../../todo/conversation-auto-compaction.md)。现状与目标落点（含同日审查拍板）：
+
+- **现状（P1）**：新 loop `agent/loops/conversation-compaction.ts`（`conversation_compaction` job / run，`LlmPurpose='summary'` 的后台模型链）——输入上一条摘要（`latestCompaction?.summary ?? conversations.summary`）+ 更早轮次确定性摘录（超 `COMPACTION_MAX_ROUNDS_PER_JOB`=50 轮时）+ 最近轮次共享消息（`renderForSummary` 口径），一次结构化调用输出 `{summary}`，≤ `COMPACTION_SUMMARY_MAX_CHARS`（zod 宽上限 8000，超出按字符硬截并标 `partial`）；`setCompaction` 同事务写 `conversation_compactions` + 镜像 `conversations.summary` / `summary_upto_seq`，`end_seq <= marker` 或并发已推进时丢弃并 warn。失败 / 超时（`COMPACTION_SUMMARY_TIMEOUT_MS`=60 s）run `failed`、不落行、不推进。旧 `conversation-summary.ts` 与 `conversation_summary` job handler 保留，只服务升级期遗留的 pending job；orchestrator 不再 enqueue 它。
+- **纯规则**：`agent/context/compaction-rules.ts`（`buildRounds` / `isRoundClosed` / `computeCompactEnd` / `roundExcerpt` / `shouldCompact`）。用户轮口径与 `countRoundsSince` 一致（user 且前一条不是 user = 新轮；代发 / 委派 / 工作台 / 组件 / 分身来源都算；两者都只看共享行——`owner_bot_id is null`、排除转发的任务结果全文，与 `unsummarized` 同输入）；闭环证据 = Bot 文本（排除 interim 进度）/ 终态 `task_event`（`TERMINAL_TASK_EVENT_PHASES`）/ 该轮自己 user 消息命中的 run 已终态（快照开头并入首轮的非 user 行只占范围、不作证据，避免旧 run 误判闭环；loop 另把进行中的 run 全量补进证据，不受 1000 条窗口影响）；进行中的 turn/task run、待答问题卡（`conversation_question` / `task_question` 无 `answer`）判未闭环。未闭环轮超过 `COMPACTION_ABANDONED_ROUND_MS`（24 h）视为放弃（包含它并在摘要尾部确定性追加「该轮无结果（已放弃）」+ 消息 id / 时间）。`keepRecentRounds`（设置 `conversationCompactionKeepRecentRounds`）从尾部至少留 N 个闭环轮不压，只影响 `end_seq`；`end_seq` 永远落在轮边界（不切半轮）。
+- **触发（P1）**：`orchestrator.#maybeEnqueueCompaction`——setup 失败早退 + 结算主路径（crash catch 不调用），`conversationCompactionEnabled=false` / `dm` 直接跳过；`rounds = countRoundsSince(conv, summaryUptoSeq)`（只数共享行），占比读**最近一次 turn run** 的 `usageForRun`（`resolveContextWindow` 由 start.ts 用 `providers.list()` 模型目录接线；禁止 task / subagent / compaction runId），窗口未知只按轮数；轮数已达标时不再解析模型目录。单飞 = `jobs.activeByDedupeKey('conversation_compaction:<conv>')` 非空或本对话有进行中（queued / running / waiting）的压缩 run，**不**阻塞新 turn；`priority 2`、`dedupeKey conversation_compaction:<conversationId>`。
+- **设置字段（P1 使用，P4 才登记目录 / UI）**：`conversationCompactionEnabled`（默认 true）、`conversationCompactionMaxRounds`（50）、`conversationCompactionContextRatio`（0.5，0.3–0.9）、`conversationCompactionKeepRecentRounds`（0）、`conversationCompactionLegacyWindow`（false，P2 起的紧急回落开关，装配回落到 30 条 / 4000 token）——一律顶层标量（generic 适配器只支持顶层键）。
+- **装配（P2，已实施）**：`#executeRun` 运行内读一次 `conversationCompactionLegacyWindow`、`messages.latestCompaction(conv)`。
+  - **摘要源**：`latestCompaction?.summary ?? conv.summary`；覆盖区间只在 latest 的 `startMessageId` / `endMessageId` **都非空**时以 `summaryRange` 传入。`<summary>` 内是稳定元信息行：有区间 → `（以上摘要本次新增覆盖 msg_a..msg_b；更早的细节可用 search_messages / get_messages_around 按 id 查原文）`（`start` / `end` 是这条压缩记录本次新增的区间，摘要文本本身覆盖 `[1, end]`，所以写「本次新增」）；无区间（过渡期镜像摘要）→ `（以上是此前对话的摘要；更早的细节可用 search_messages / get_messages_around 反查）`。行内不含计数 / 时间，两次构建逐字节相等。**legacy 尾不加元信息行**：紧急回滚要逐字节等于旧 `<summary>\n{summary}\n</summary>`。
+  - **全量尾**：除过渡期 / 回滚两种情况外，尾部 = `summary_upto_seq` 标记之后到本轮快照（run 开始时的 `conv.lastSeq`）的全部行，不再套 30 条 / 4000 token（`RECENT_MESSAGES_*` 只留在 legacy 分支）。分页读取：`#contextMessagesAfter` 每页 500 条，`afterSeq` 游标 + `beforeSeq: snapshotSeq + 1` 冻结快照，循环到短页或游标不前进；viewer 口径不变（对话轮 `listForBot`，任务 `listShared`）。本次触发批仍从 recent 里排除（触发段单独下发）。
+  - **过渡期**：`summary_upto_seq === 0` 且无压缩记录、`conv.summary` 为空 → `tail='legacy'`：在**第一次压缩落库前**一直沿用 30 条 / 4000 token 窗口（不只是第一轮；避免对没有 marker 的老会话一次性拉全量，新会话同样等到首次压缩后切全量）。标记位已有但尚无 `conversation_compactions` 行 → 镜像摘要 + 标记后全量尾，不必等第一次压缩。
+  - **安全硬顶**：full 尾按本次 run 的 `modelRef` 解析 provider / model（`providerOfModelRef`），`resolveContextWindow(provider, model)` > 0 时 `maxTokens = floor(窗口 × COMPACTION_SAFETY_RATIO)`（0.9）；窗口查不到 = 不裁。预算 = `<summary>` 元信息段 + 渲染后的 recent 行，本地 `estimateTokens`，不读 usage_ledger；裁剪顺序：先丢 `task_event` 正文（保留行头与 `get_messages_around` 反查提示）→ 仍超再从最老整轮丢（不切半轮，至少保留最新一轮）。发生裁剪回调一次 `onTrim`，orchestrator 记 `warn`（conversationId / runId / droppedTaskEventBodies / droppedRoundMessages / estimatedTokens / budget）：裁到预算内记 `conversation context trimmed to safety budget`，只剩最新一轮仍超记 `conversation context still over safety budget after trimming`。
+  - **ACP delta 的 120 条不动**：`#agentConversationDelta` 的 `#contextMessages(…, 120)` 只是「会话复用是否安全」的判定（缺口是否超出窗口、session 没见过哪些行），不是主上下文。
+  - **`contextCutoff` 等 max 计算**：不再 `Math.max(...recent)` 展开（全量尾可达数万行，会爆调用栈），统一 `maxMessageSeq` 循环。
+  - **回滚矩阵（P2 口径）**：
+
+    | 开关 | 行为 |
+    |---|---|
+    | `conversationCompactionEnabled=false` | 停触发；已有 marker / summary 继续生效（全量尾 + safety），不回落 30/4000 |
+    | `conversationCompactionLegacyWindow=true` | 装配回落 30 条 / 4000 token 旧窗口（紧急 flag，保留到 P4 稳定后） |
+    | `promptCacheStability=false` | 仅撤回 P0.5 易变段下沉，与压缩 / 尾窗口无关 |
+    | 初始空会话（无 marker / 无压缩行 / 无摘要） | 自动按 legacy 窗口，首次压缩落库后切全量 |
+- **易变段下沉（P0.5，已实施）**：系统提示词每 run 重算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」（到秒，`currentTimeLine`）/ `<workdir>` 状态原本都在消息之前，缓存命中止于它们之前——只做压缩拿不到「缓存最大化」。现由顶层设置 `promptCacheStability`（默认 `true`；内部回滚开关，本阶段不登记设置目录、无 UI，与压缩开关完全分离）控制：开启时内置引擎把这四段移出 system，由 `agent/context/system-prompt.ts` 的 `buildRunVolatileContext` 渲染成 user message 里的 `<run_context>`，插入点固定为 **`<conversation_context>` 之后、continuation / `<tasks>` / trigger 之前**；标签名与顺序是稳定契约（`<current_time>` → `<my_state>` → `<relevant_memories>` → `<workdir>` → `<micro_app_context>`），空段整段省略，段正文走 `section()` 的闭合标签中和，外层 `<run_context>` 边界也中和。验收 = 对话前缀稳定（`system + <conversation_context>` 两次构建逐字节相等；非整个 system 逐字节相同）。关闭 = **逐字节**回到旧拼法（四段回到 system，workdir 在 `buildSystemPrompt` 回调里 lazy 取）。慢变段（`skills` / `access` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等）仍留 system。
+- **`micro_app_context` 位置（P0.5）**：开关开 + 内置引擎 → 进 `<run_context>`（不在 conversation 段内重复，不再打断 `<recent_messages>` 前缀）；开关关 → 仍夹在 `<summary>` 与 `<recent_messages>` 之间；外部智能体没有 volatile 块 → 仍留在 conversation 段（不丢数据；ACP 的 run 段自带时间 / 记忆 / workdir）。
+- **外部智能体（ACP）不启用下沉**：`buildSystemPrompt` 对 `agentId.length > 0` 仍走旧拼法（含当前时间 / 记忆 / workdir），避免 fallback / session prompt 掉段；ACP prompt 块顺序本期不改（会话在 Agent 进程内单调追加，没有「system + 对话段」前缀可保）。
+- **开关语义**：`enabled=false` = 停触发 + 保 marker 全量尾部（不回落 30/4000）；紧急回落窗口 flag 与 `enabled` 分离；`keepRecentRounds` = 压缩 `end_seq` 保守度，不截装配尾；单次上限 `COMPACTION_MAX_ROUNDS_PER_JOB=50`。
+- **单飞**：只挡重复压缩 enqueue/run，不阻塞新 turn。
+- **反查规则（P3，已实施）**：`system-prompt.ts` 的静态段 `<compacted_history>`（内置 turn/task 同一份；ACP 版按 `AgentPromptTools.toolNames` 同时含 `search_messages` / `get_messages_around` 才注入并映射工具名）：`<summary>` / 压缩区间表明历史被压缩过时，回答原话、数字、路径、承诺、结论出处等细节前先反查原文；摘要条目带 msg id 时优先 `get_messages_around`；写明 search 默认 20 / 硬顶 50 / viewer 过滤、around 前后各 ≤20 / 默认各 5、两者都非字面全历史，查不到如实说。内置路径由 orchestrator 按 `finalToolNames` 推导 `hasMessageLookupTools`；工具被宿主策略拒掉任一即整段不出现。`<summary>` 元信息行同口径：`buildConversationContext` 的 `messageLookupTools=false` 时不点名工具、不承诺可查。规则为静态文案，不随每轮变化；不新增工具、不改工具描述（缓存只破坏一次）。
+- **设置与遥测（P4，已实施）**：设置目录条目 `general.conversation-compaction`（`card:'field-editor'`，`store.kind='settings'` + `generic:true`，五个顶层标量 `conversationCompactionEnabled/MaxRounds/ContextRatio/KeepRecentRounds/LegacyWindow`，无自定义适配器与新增卡片分支）；设置页锚点 `general-conversation-compaction` 渲染 `SettingsCatalogFields`。`legacyWindow` 是紧急回落开关，文案与 `enabled` 明确分离。遥测为只读 `usage.compaction` RPC（`UsageService.compactionTelemetry`）：最近压缩记录的输入/输出 token 与压缩前后最近 turn 的 contextTokens、最近 N（默认 7）本地日 turn 主循环缓存命中率曲线；用量页 `UsageCompactionCard` 独立 catch，失败/旧 core/locked 只隐藏该块，不阻塞页面。只读汇总、不新建表。
+- **不改的**：`<tasks>` / 触发段仍在上下文段之后（缓存友好，保持顺序）；工具描述与系统提示词模板文案任何变动都会额外破坏一次缓存，压缩上线不与提示词改动捆一个版本。反查仍用现有 `search_messages` / `get_messages_around`（有 viewer 过滤与 limit，非字面全历史）。
+
 ### 系统提示词模板
 
 模板使用英文段落标签（对模型更稳定），Bot 的人设由用户填写，原样放入。各段按下表顺序拼接，每段超出预算时截断（截断时在段末注明“已截断”）。某段为空时整段省略。
@@ -208,6 +240,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 1.5 | `<coding_rules>` | 编程 / 开发类 Bot 专属：`bot.kind === 'coding'` 时注入；未分类的旧 Bot 回退看画像（简介、擅长、职责）是否命中编码关键词。任务版要求复杂任务先 `update_plan` 拆解、只读调研用 `delegate_task` / `collect_delegate_results` 交给子代理，改代码与验证留在主 loop；对话轮版要求复杂请求与跨文件 / 多轮只读调研都用 `start_task` 派任务（单点检查、一两轮查询能答的直接答）并把验收标准写进 instruction。访谈期间不注入（由 `<setup_interview>` 引导 LLM 用 `save_profile` 的 `kind` 参数设置分类，并把领域写进画像）。非编程 Bot 整段省略 | — | v0.5.x |
 | 1.6 | `<communication_principles>` | 沟通原则（`COMMUNICATION_PRINCIPLES`，对话轮与任务轮同一份，2026-12-02 用户要求的统一口径）：任务只看结果（汇报用最简单的内容给结果，过程 / 自检 / 改动清单等追问再说）；决策先直接给内容再给决定性理由，两者高度精简；方案先给核心，再用 `present` 的 `report` 卡承载全文。与 `CONCISE_RULE` / `CONCLUSION_ONLY_RULE` 是补充强化关系，不改既有措辞；逐条追加只需往数组加一行。紧随 `<host_rules>`（无则紧跟 `<platform_rules>`）、在 `<voice_conversation>` 之前；ACP 外部智能体路径不注入（工具面不同，没有 `present`） | — | v0.6.9 |
 | 1.7 | `<notes>` | 注意事项（`NOTES_RULES_TURN` / `NOTES_RULES_TASK`，按 `isTurn` 取版本，2026-12-02 用户要求）：对话轮——拉起任务时必须在 `start_task` 的 instruction 里要求「生成临时文件（脚本、截图、日志、中间产物）任务结束后自行删除，不留在仓库或 workspace」；任务轮——执行端成对条款：自己生成的临时文件在任务结束前自行删除，确需保留的在结果里写明路径与原因。ACP 路径不注入 | — | v0.6.9 |
+| 1.75 | `<compacted_history>` | 压缩历史反查规则（D151 P3，`COMPACTED_HISTORY_RULE`）：`<summary>` / 压缩区间表明历史被压缩过时，回答历史细节前先用 `search_messages` / `get_messages_around` 取原文；摘要带 msg id 时优先 `get_messages_around`；写明 search 默认 20 / 硬顶 50 / viewer 过滤、around ≤20 / 默认 5、非字面全历史，查不到如实说。内置 turn/task 同一份，仅在 `hasMessageLookupTools`（两个工具都在最终工具面）时注入；ACP 版在 `<file_handling>` 后按工具面注入并映射工具名。静态文案，不随每轮变化 | — | v0.6.10 |
 | 1.8 | `<skill_criteria>` | 技能创建判定标准（`SKILL_CRITERIA`，对话轮与任务轮同一份，2026-12-02 用户要求）：技能只收可复用的「怎么做」——触发条件 + 稳定步骤 + 非显而易见的 know-how，且不依赖当前会话上下文；该建 = 同类任务已独立成功 ≥2 次或用户明确要求固化流程（先查 `<skills>`，能补充就不新建）；不该建 = 一次性任务、单次功能改动的具体做法（属仓库文档 / 提交信息）、仓库 / `AGENTS.md` / 现有技能已写明的流程（事实与偏好走记忆 / Wiki）；`description` 第三人称写「做什么 + 何时使用」。与 `create_skill` 工具描述、反思 loop 的 `skillSuggestion` 提示同一口径（design/05 「何时该建」）。紧随 `<notes>`、在 `<voice_conversation>` 之前；ACP 路径不注入 | — | v0.6.9 |
 | 2 | `<identity>` | 名字、分类（`bot.kind`，内置给中文标签 + id，自定义原样）、简介、职责、边界 | `PERSONA_TOKEN_BUDGET`（与 3 合计） | P01 |
 | 3 | `<persona>` | 性格、语气、风格、价值观、示例对话 | 同上 | P01 |
@@ -230,6 +263,8 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 > **D105 P4 补记（现状事实）**：`<recommended_skills>` 段与 `install_skill` 工具已删除（预置技能目录随商店化清空），第 13 行的阶梯收敛为**插件阶梯**——①已安装技能（`<skills>`）；②`plugin_search` → `plugin_request_install`（官方插件市场确认卡）。`skill_preset` 审批 kind 不再有产出方；`skill_import` 仍服务于右栏技能面板的手动导入（`skills.import` RPC）。详见 design/22 的 D105 P4 补记。
 
 管家另有 `<butler_rules>`，初始化访谈期间另有 `<setup_interview>`（访谈只在内置引擎上跑）。对话轮的 MCP 说明并入 `<capabilities>`，没有单独的 `<mcp_tools>` 段。
+
+**P0.5 易变段 `<run_context>`（不在 system 模板里）**：`promptCacheStability` 开启（默认）时，内置引擎的 `<current_time>`（原 `<conversation_info>` 末行）、`<my_state>`、`<relevant_memories>`、`<workdir>` 与 `<micro_app_context>` 不再进入上表，改由 `buildRunVolatileContext` 放进同一条 user message 的 `<run_context>`：顺序固定为 `<conversation_context>` → `<run_context>` → continuation → `<tasks>` → `<trigger>`，system 的其余段序 / 预算不变。开关关闭或外部智能体（ACP）路径仍按上表旧拼法（外部 Agent 的 run 段本来就带这些段）。
 
 **`<communication_principles>` / `<notes>` / `<skill_criteria>`（2026-12-02 用户要求的统一口径）**：三段固定在 `<host_rules>` 之后、`<voice_conversation>` / `<coding_rules>` 之前，对话轮与任务轮同位置注入（空段照旧整段省略）。`<communication_principles>` / `<skill_criteria>` 两轮同一份；`<notes>` 按 `isTurn` 取版本——对话轮要求在 `start_task` 的 instruction 里写明「临时文件任务结束后自行删除」，任务轮是它的执行端（临时文件在任务结束前自行删除，确需保留写明路径与原因），两条成对存在。`<skill_criteria>` 是「要不要建技能」的判定，与 `create_skill` 的描述、反思 loop 的 `skillSuggestion` 门槛三处同一口径（design/05「何时该建」）。三段均不进 ACP 外部智能体路径（`AGENT_PLATFORM_RULES` / `buildAgentSessionPrompt`）。逐条追加：直接往 `COMMUNICATION_PRINCIPLES` / `NOTES_RULES_*` / `SKILL_CRITERIA` 数组加一行，不做手动编号。
 
@@ -337,7 +372,9 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 
 规则：
 
-- 最近消息取不超过 `RECENT_MESSAGES_MAX` 条、总量不超过 `RECENT_MESSAGES_TOKEN_BUDGET`，从最新往前取；不包含本次触发的消息。对话轮的窗口含本 Bot 的私有任务条目（`listForBot`），任务的窗口只含共享行（`listShared`）。
+- **D151 P2 起（已实施）**：最近消息默认是 `summary_upto_seq` 标记之后到本轮快照的全部消息（分页 500，不再受 `RECENT_MESSAGES_MAX` / `RECENT_MESSAGES_TOKEN_BUDGET` 截断），只受安全硬顶 `COMPACTION_SAFETY_RATIO`（0.9 窗口，本地 `estimateTokens`；先丢 `task_event` 正文 → 再丢最老整轮）约束；不包含本次触发的消息。对话轮的窗口含本 Bot 的私有任务条目（`listForBot`），任务的窗口只含共享行（`listShared`）。
+- `<summary>` 带稳定元信息行：有压缩区间时写 `（以上摘要本次新增覆盖 msg_a..msg_b；更早的细节可用 search_messages / get_messages_around 按 id 查原文）`（`start` / `end` 是本次新增区间）；无区间（过渡期镜像摘要）写 `（以上是此前对话的摘要；更早的细节可用 search_messages / get_messages_around 反查）`。legacy 回滚分支不加这行。
+- **过渡期 / 回滚**：无 marker、无压缩记录、无摘要的初始空会话仍按 `RECENT_MESSAGES_MAX` 条 / `RECENT_MESSAGES_TOKEN_BUDGET` 从最新往回取（第一次压缩落库后切全量）；`conversationCompactionLegacyWindow=true` 时全部回落这套旧窗口。`conversationCompactionEnabled=false` 只停触发，不改变装配（已有 marker / summary 继续全量尾 + safety）。
 - 撤回的消息不出现。
 - 当前 Bot 自己的消息标注“（你）”；任务的中间说明（若渲染）标为「你（任务 t_…）」，但带 `interim:true` 的进度气泡不进入模型上下文。其他 Bot 的消息正文包在 `<untrusted>` 中。
 - 私有任务条目（`renderMessageLine`）：发往任务的 phase（交代 / 追加 / 取消）渲染为 `你→任务 t_…（交代|追加|取消）`，任务交回的（提问 / 结果 / 失败）渲染为 `任务 t_…→你（提问|结果|失败）`；未送达的追加注明「未送达」，失败条目带状态与错误。

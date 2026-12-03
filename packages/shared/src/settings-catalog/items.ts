@@ -1086,6 +1086,69 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.conversation-compaction',
+    group: 'general',
+    title: '对话上下文压缩',
+    summary: '长对话把较早内容自动汇总成一条滚动摘要，控制上下文长度并改善缓存命中',
+    enables: ['长对话自动压缩', '上下文预算控制', '缓存命中率改善'],
+    keywords: ['压缩', '摘要', '上下文', '长对话', '缓存', '轮数', '占比', 'compaction', 'context'],
+    scope: 'global',
+    fields: [
+      field('enabled', '自动压缩', 'toggle', {
+        path: 'conversationCompactionEnabled',
+        hint: '关闭只停止触发新的压缩：已有摘要与压缩边界继续生效，对话内容不会被改动。',
+      }),
+      field('maxRounds', '轮数阈值', 'number', {
+        path: 'conversationCompactionMaxRounds',
+        min: 1,
+        max: 1000,
+        step: 1,
+        defaultValue: 50,
+        hint: '未被摘要覆盖的用户轮数达到该值即触发压缩，默认 50。',
+      }),
+      field('contextRatio', '上下文占比阈值', 'number', {
+        path: 'conversationCompactionContextRatio',
+        min: 0.3,
+        max: 0.9,
+        step: 0.05,
+        defaultValue: 0.5,
+        hint: '最近一轮 prompt token 占模型窗口的比例达到该值即触发压缩，范围 0.3–0.9，默认 0.5。',
+      }),
+      field('keepRecentRounds', '保留最近轮数', 'number', {
+        path: 'conversationCompactionKeepRecentRounds',
+        min: 0,
+        max: 100,
+        step: 1,
+        defaultValue: 0,
+        hint: '压缩终点至少留出的闭环轮数（保守度），默认 0 = 尽量压缩；只影响压缩终点，不影响对话装配。',
+      }),
+      field('legacyWindow', '紧急回落旧窗口', 'toggle', {
+        path: 'conversationCompactionLegacyWindow',
+        hint: '仅作紧急回滚：开启后对话装配回到旧的 30 条消息 / 4000 token 窗口。与「自动压缩」互不影响，压缩正常时保持关闭。',
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: {
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-conversation-compaction',
+    },
+    // 五个顶层标量：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
+    store: {
+      kind: 'settings',
+      paths: [
+        'conversationCompactionEnabled',
+        'conversationCompactionMaxRounds',
+        'conversationCompactionContextRatio',
+        'conversationCompactionKeepRecentRounds',
+        'conversationCompactionLegacyWindow',
+      ],
+      generic: true,
+    },
+  }),
+
+  item({
     id: 'general.task-loop',
     group: 'general',
     title: '任务 Loop',

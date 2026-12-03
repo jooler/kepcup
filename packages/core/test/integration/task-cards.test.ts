@@ -172,12 +172,10 @@ describe('D75 task cards (W3)', () => {
       text: 'INJECT 顺便写上日期',
       delivery: 'delivered',
     });
-    // The bot's context renders the card as one status line (never the brief).
+    // D150: the task card is a UI record — the bot's context carries no line for it.
+    // (Progress lives on the card / <tasks> segment; the round-trip itself is task_event rows.)
     const turn2 = llm.requestsFor('mock-main').find(turnWith('顺便写上日期'))!;
-    // 审查 L1: the model-chosen title is data, wrapped.
-    expect(contextText(turn2)).toContain(
-      `任务卡 ${taskId}（小卡）「<untrusted>写文件</untrusted>」：进行中`,
-    );
+    expect(contextText(turn2)).not.toContain(`任务卡 ${taskId}`);
 
     // The user cancels from the card (runs.cancel): D93 wakes the bot with the
     // cancellation reason, and the card keeps its cancel summary.

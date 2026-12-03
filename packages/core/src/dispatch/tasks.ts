@@ -39,6 +39,7 @@ import {
   type TaskChanges,
   type TaskEventContent,
   type TaskView,
+  type TasksListByBotCursor,
   type ToolEffect,
 } from '@kepcup/shared';
 import { capabilityIdOfSetup } from '../capabilities/catalog.js';
@@ -667,7 +668,8 @@ function clip(text: string, max: number): string {
 function sourceLines(messages: Message[], options: RenderMessageOptions): string[] {
   return messages
     .filter((message) => message.status !== 'recalled')
-    .map((message) => renderMessageLine(message, options));
+    .map((message) => renderMessageLine(message, options))
+    .filter((line): line is string => line !== null);
 }
 
 /**
@@ -2221,15 +2223,43 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /**
+   * 跨对话的进行中任务归属（`tasks.activeByBot`，左栏 Bot 徽标）：只给
+   * taskId + botId，不构视图——徽标只需要计数。
+   */
+  activeByBot(): Array<{ taskId: string; botId: string }> {
+    return this.#deps.runs.listActiveTaskBots();
+  }
+
+  /**
    * D116（docs/design/56 §2）：该 Bot 拉起的任务全集视图（跨对话），最新在前、
    * 截断到 `limit`。Bot 详情「任务」tab 的数据源。
    */
   listByBotViews(botId: string, limit: number): TaskView[] {
-    return this.#deps.runs
-      .listTasksByBotRecent(botId, limit)
-      .map((task) => this.view(task.id))
-      .filter((view): view is TaskView => view !== null);
+    return this.listByBotPageViews(botId, limit, null).tasks;
   }
+
+  /**
+   * 带 keyset 游标的一页（`tasks.listByBot`）：`tasks` 是渲染层的一页视图，
+   * `hasMore` 与 `nextCursor` 直接来自同一份序列快照——游标取服务端返回行的
+   * 最后一行（即使其视图被过滤掉也不改变边界），因此翻页不重不漏。
+   */
+  listByBotPageViews(
+    botId: string,
+    limit: number,
+    cursor: TasksListByBotCursor | null,
+  ): { tasks: TaskView[]; hasMore: boolean; nextCursor: TasksListByBotCursor | null } {
+    const page = this.#deps.runs.listTasksByBotPage(botId, limit, cursor);
+    const last = page.runs.at(-1);
+    return {
+      tasks: page.runs
+        .map((task) => this.view(task.id))
+        .filter((view): view is TaskView => view !== null),
+      hasMore: page.hasMore,
+      nextCursor:
+        page.hasMore && last !== undefined ? { createdAt: last.createdAt, taskId: last.id } : null,
+    };
+  }
+
 
   /**
    * 项目组「任务」页（`tasks.listByProject`）：该项目会话 + 其成员子会话里拉起

@@ -21,6 +21,7 @@ import {
   togglePinned,
   toggleSectionCollapsed,
   unassignConversation,
+  visibleSectionGroups,
   type SectionStorage,
 } from './sidebar-sections';
 
@@ -75,6 +76,47 @@ describe('layoutSidebarSections', () => {
     expect(layout.groups[0]?.collapsed).toBe(true);
     expect(layout.groups[0]?.conversations.map((item) => item.id)).toEqual(['a']);
     expect(layout.groups[0]?.count).toBe(1);
+  });
+});
+
+describe('visibleSectionGroups', () => {
+  test('空分组被剔除，有对话的分组保留且顺序不变', () => {
+    let state = createSection(emptySidebarSections(), '甲', 'sec_a')!.state;
+    state = createSection(state, '乙', 'sec_b')!.state;
+    state = assignConversation(state, 'a', 'sec_b');
+    const layout = layoutSidebarSections(items, state);
+    expect(layout.groups.map((group) => group.id)).toEqual([
+      'sec_b',
+      'sec_a',
+      UNASSIGNED_SECTION_ID,
+    ]);
+    const visible = visibleSectionGroups(layout.groups);
+    expect(visible.map((group) => group.id)).toEqual(['sec_b', UNASSIGNED_SECTION_ID]);
+    expect(visible[0]?.conversations.map((item) => item.id)).toEqual(['a']);
+  });
+
+  test('未指定为空时也剔除；全部为空返回空数组', () => {
+    const created = createSection(emptySidebarSections(), '项目', 'sec_projects')!;
+    const assigned = assignConversation(created.state, 'a', 'sec_projects');
+    const layout = layoutSidebarSections([{ id: 'a' }], assigned);
+    const visible = visibleSectionGroups(layout.groups);
+    expect(visible.map((group) => group.id)).toEqual(['sec_projects']);
+    expect(layout.groups.map((group) => group.id)).toEqual([
+      'sec_projects',
+      UNASSIGNED_SECTION_ID,
+    ]);
+    expect(visibleSectionGroups([])).toEqual([]);
+  });
+
+  test('不影响分组数据本身：空分组之后仍能重新出现', () => {
+    const created = createSection(emptySidebarSections(), '项目', 'sec_projects')!;
+    const before = JSON.stringify(created.state);
+    expect(visibleSectionGroups(layoutSidebarSections([], created.state).groups)).toEqual([]);
+    expect(JSON.stringify(created.state)).toBe(before);
+    const assigned = assignConversation(created.state, 'a', 'sec_projects');
+    expect(
+      visibleSectionGroups(layoutSidebarSections(items, assigned).groups).map((group) => group.id),
+    ).toEqual(['sec_projects', UNASSIGNED_SECTION_ID]);
   });
 });
 

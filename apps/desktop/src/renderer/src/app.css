@@ -583,6 +583,83 @@ html.wco [data-streamdown='table-fullscreen'] {
 }
 
 /*
+ * 提问卡正文的 markdown（QuestionMarkdown，对话 / 任务两张提问卡共用）：
+ * 复用消息气泡的 streamdown 管线，但卡片是「明暗取反」的——亮色主题深底、
+ * 暗色主题浅底（.question-card-inverted 局部换主题变量）。包里 bg-muted 的
+ * 行内代码、bg-background 的代码块若跟随页面主题，会和卡片自身底色打架，
+ * 所以这里按卡片局部变量取混色；代码 token 的明暗另由 Markdown 的
+ * `invertTheme`（反转 shiki 主题对）负责。
+ *
+ * 1. 长内容不再按 pre-wrap 横向撑开：容器横向滚动，与改动前的 
+ *    overflow-x-auto 行为一致；块间距用 flex gap 统一补（preflight 清了 p 的
+ *    margin，包里的 my-* 在 node_modules 里生成不到）。
+ * 2. 段落 / 列表 / 加粗等词色收回到卡片前景色，行内代码 / 表格边框 / 引用线
+ *    用 currentColor 混色，任一取反方向下都可见。
+ * 3. 代码块底色 = 卡片前景混入卡片背景：深底卡略亮、浅底卡略暗，配合反转后的
+ *    shiki token（深底卡用 github-dark 浅色 token）保持对比度。
+ */
+[data-question-markdown] {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+[data-question-markdown] .question-markdown > :first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+[data-question-markdown] .question-markdown > :first-child > * {
+  min-width: 0;
+}
+[data-question-markdown]
+  :is(
+    p,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    ul,
+    ol,
+    li,
+    blockquote,
+    strong,
+    [data-streamdown-strong],
+    em,
+    del,
+    [data-streamdown-del],
+    td,
+    th,
+    [data-streamdown-codespan],
+    [data-streamdown-inline-math],
+    [data-streamdown-block-math]
+  ) {
+  color: inherit;
+  margin-block: 0;
+}
+[data-question-markdown] [data-streamdown-codespan] {
+  padding: 0.05em 0.3em;
+  border-radius: 0.25rem;
+  background: color-mix(in oklab, currentColor 16%, transparent);
+}
+[data-question-markdown] [data-streamdown='code-block'] {
+  margin-block: 0;
+  background: color-mix(in oklab, var(--foreground) 6%, var(--background));
+}
+[data-question-markdown] [data-streamdown='code-block-body'],
+[data-question-markdown] [data-streamdown='code-block'] pre {
+  background: transparent;
+}
+[data-question-markdown] :is(th, td) {
+  border: 1px solid color-mix(in oklab, currentColor 30%, transparent);
+  padding: 0.2rem 0.5rem;
+}
+[data-question-markdown] blockquote {
+  border-inline-start: 2px solid color-mix(in oklab, currentColor 40%, transparent);
+  padding-inline-start: 0.6rem;
+}
+
+/*
  * 群头像马赛克字影：朝向中心 1px，颜色与主题相反（亮色用深影、暗色用浅影）。
  * 挂在字形 SVG / 字母上，不是瓦片容器的 box-shadow。偏移由 --group-avatar-sx/sy 注入。
  */

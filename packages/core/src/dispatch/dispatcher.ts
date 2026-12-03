@@ -229,6 +229,7 @@ function buildContinuationUserMessage(input: {
     messages
       .filter((m) => !isTaskInterimProgress(m))
       .map((m) => renderMessageLine(m, options))
+      .filter((line): line is string => line !== null)
       .join('\n');
   return [
     '<project_context>',

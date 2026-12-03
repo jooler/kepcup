@@ -295,6 +295,31 @@ export class AuthedWsTransport implements RpcTransport {
     };
   }
 
+  /**
+   * 登出重置：断开当前会话并停在未认证态，实例保持可再次 `connect()`（与 close()
+   * 的永久关闭不同）。团队服务器 /api/auth/logout 只清 Cookie、不主动失效已建立
+   * 的 WS，客户端必须自己断开，否则旧连接仍然可用。旧 socket 的 close 由
+   * `#ws !== ws` 拦掉，不触发 whoami 探测 / 自动重连。
+   */
+  resetSession(): void {
+    if (this.#reconnectTimer !== null) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#backoffMs = 1_000;
+    this.#pendingFrames = [];
+    const ws = this.#ws;
+    this.#ws = null;
+    if (ws !== null) {
+      try {
+        ws.close(1000, 'sign out');
+      } catch {
+        // 已关闭的 socket：忽略。
+      }
+    }
+    this.#setLinkState('unauthenticated');
+  }
+
   close(): void {
     this.#closed = true;
     if (this.#reconnectTimer !== null) {

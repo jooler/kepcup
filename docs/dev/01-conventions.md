@@ -144,6 +144,7 @@ kepcup/
 | 工作台备忘（D90） | `memo_` | 与记忆条目 `mem_` 无关 |
 | 看板分栏（D103） | `bcol_` | 卡片 id 复用事项 id（`todo_`），没有单独前缀 |
 | 左栏对话分组（0065） | `ssc_` | 旧版 localStorage 分组的 `sec_…` id 在导入时原样保留（与新 id 不冲突：只存于 `sidebar_sections`） |
+| 对话上下文压缩记录（D151） | `cc_` | |
 
 ## 可调参数
 
@@ -153,7 +154,14 @@ kepcup/
 |---|---|---|
 | `RECENT_MESSAGES_MAX` | 30 | 注入的最近消息条数上限 |
 | `RECENT_MESSAGES_TOKEN_BUDGET` | 4000 | 最近消息的 token 预算 |
-| `SUMMARY_TRIGGER_UNSUMMARIZED` | 50 | 未被摘要覆盖的消息超过该数量时更新滚动摘要 |
+| `SUMMARY_TRIGGER_UNSUMMARIZED` | 50 | 未被摘要覆盖的消息超过该数量时更新滚动摘要（D151 起仅兼容升级期遗留的 `conversation_summary` job，新触发走用户轮计数） |
+| `COMPACTION_ROUNDS_THRESHOLD` | 50 | D151：未被压缩覆盖的用户轮数达到该值即触发对话压缩 |
+| `COMPACTION_CONTEXT_RATIO` | 0.5 | D151：最近 turn run 的 prompt tokens / 模型窗口达到该占比即触发压缩（与轮数先到先触发） |
+| `COMPACTION_SUMMARY_MAX_CHARS` | 1600 | D151：滚动摘要最大字符数（超出硬截并标 `partial`） |
+| `COMPACTION_ABANDONED_ROUND_MS` | 24 小时 | D151：最早未闭环轮超过该时长仍未闭环即视为放弃，随压缩移出尾部并在摘要里记「该轮无结果（已放弃）」 |
+| `COMPACTION_SUMMARY_TIMEOUT_MS` | 60000 | D151：单次压缩结构化调用超时；超时 / 失败不落库、不推进 marker |
+| `COMPACTION_MAX_ROUNDS_PER_JOB` | 50 | D151：单次压缩最多交给模型处理多少轮，更早轮次用确定性摘录兜底（标 `partial`） |
+| `COMPACTION_SAFETY_RATIO` | 0.9 | D151：装配期安全硬顶——尾部本地估算超过窗口该比例时兜底裁剪（P2） |
 | `DELEGATION_MAX_DEPTH` | 1 | 跨 Bot 委派深度（D71；首期一律单跳，被委派 run 不能再委派） |
 | `DELEGATION_RESULT_MAX_CHARS` | 2000 | 贴回 A 结果卡的截断长度（B 的终回复，或跟随任务时各任务结果拼接的总长） |
 | `DELEGATION_FYI_MAX_PER_RUN` | 3 | A 的同一轮给同一个 Bot 最多发几条 `fyi` 告知（定义在 `dispatch/delegation.ts`） |
