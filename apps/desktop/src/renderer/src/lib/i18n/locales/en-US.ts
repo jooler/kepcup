@@ -804,10 +804,14 @@ export const enUS = {
   'memberProfile.tagsHint': 'Separate tags with commas (up to 20 tags, 24 characters each)',
   'memberProfile.tagsTooMany': 'Up to 20 tags',
   'memberProfile.tagsTooLong': 'Each tag can be at most 24 characters',
-  'rightPanel.tasksHint': 'All tasks this bot has started (across conversations).',
+  'rightPanel.tasksHint':
+    'All tasks this bot has started (across conversations). Scroll to load more.',
   'rightPanel.tasksEmpty': 'This bot has not started any task yet.',
-  'rightPanel.tasksActiveGroup': 'In progress ({count})',
-  'rightPanel.tasksDoneGroup': 'Finished ({count})',
+  'rightPanel.tasksActiveGroup': 'In progress (loaded {count})',
+  'rightPanel.tasksDoneGroup': 'Finished (loaded {count})',
+  'rightPanel.tasksLoadingMore': 'Loading…',
+  'rightPanel.tasksNoMore': 'No more tasks',
+  'rightPanel.tasksLoadMoreFailed': 'Failed to load — scroll to the bottom to retry',
   // --- Config tab secondary menu (grouped entries + drill-down details) ---------
   'rightPanel.configSectionWidgets': 'Widgets',
   'rightPanel.configSectionPersona': 'Persona & engine',

@@ -2023,11 +2023,25 @@ export const tasksInjectOutputSchema = z.object({
  * D116 每 Bot 任务列表（Bot 详情「任务」tab）：该 Bot 拉起的全部任务（跨对话
  * 全集），created_at 倒序。见 docs/design/56 §2。
  */
+export const TASKS_LIST_BY_BOT_PAGE_SIZE = 25;
+
+export const tasksListByBotCursorSchema = z.object({
+  createdAt: z.number().int().nonnegative(),
+  taskId: z.string().min(1),
+});
+export type TasksListByBotCursor = z.infer<typeof tasksListByBotCursorSchema>;
+
 export const tasksListByBotInputSchema = z.object({
   botId: z.string().min(1),
-  limit: z.number().int().min(1).max(200).default(100),
+  limit: z.number().int().min(1).max(200).default(TASKS_LIST_BY_BOT_PAGE_SIZE),
+  /** Keyset 游标：上一页最后一行；省略 / null = 第一页。 */
+  cursor: tasksListByBotCursorSchema.nullable().default(null),
 });
-export const tasksListByBotOutputSchema = z.object({ tasks: z.array(taskViewSchema) });
+export const tasksListByBotOutputSchema = z.object({
+  tasks: z.array(taskViewSchema),
+  hasMore: z.boolean(),
+  nextCursor: tasksListByBotCursorSchema.nullable(),
+});
 /**
  * 左栏 Bot 条目的「进行中任务数」徽标：跨对话聚合每个 Bot 名下未结束的任务
  * （submitted / running，即 `tasks.active` 的活动口径）。只返回 id 归属、不返回

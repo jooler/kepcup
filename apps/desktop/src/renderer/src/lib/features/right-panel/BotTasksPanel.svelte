@@ -16,6 +16,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { Button } from '$lib/components/ui/button';
   import { botTasks } from './bot-tasks.svelte';
+  import { shouldLoadMore } from './bot-tasks-pagination';
 
   /**
    * D116 Bot 详情「任务」tab（docs/design/56 §2）：该 Bot 拉起的全部任务（跨
@@ -35,6 +36,63 @@
   const loading = $derived(botTasks.loading);
   const activeItems = $derived(items.filter((entry) => isActiveTask(entry)));
   const doneItems = $derived(items.filter((entry) => !isActiveTask(entry)));
+
+  const loadingMore = $derived(botTasks.botId === botId ? botTasks.loadingMore : false);
+  const hasMore = $derived(botTasks.botId === botId ? botTasks.hasMore : false);
+  const loadMoreFailed = $derived(botTasks.botId === botId ? botTasks.loadMoreFailed : false);
+
+  /** 列表滚动容器与末尾哨兵（IntersectionObserver 的 root / target）。 */
+  let listEl = $state<HTMLUListElement | null>(null);
+  let sentinelEl = $state<HTMLLIElement | null>(null);
+  let sentinelVisible = $state(false);
+
+  // 触底加载：root 是列表自己的滚动容器，提前 200px 开始拉下一页。切换 Bot /
+  // 列表卸载时 listEl / sentinelEl 置空，effect cleanup 会 disconnect。
+  $effect(() => {
+    const targetBot = botId;
+    const root = listEl;
+    const target = sentinelEl;
+    if (root === null || target === null || typeof IntersectionObserver === 'undefined') return;
+    if (botTasks.botId !== targetBot) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        sentinelVisible = entries.some((entry) => entry.isIntersecting);
+      },
+      { root, rootMargin: '200px 0px' },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  });
+
+  // 哨兵在视野内就继续拉：内容不足一屏、或追加后哨兵仍在视野内时，靠
+  // loadingMore 抖动再放行下一页（shouldLoadMore 挡住重复请求与失败重试）。
+  $effect(() => {
+    if (!sentinelVisible) {
+      // 上一次追加失败：离开底部后才允许重试（避免断网时 effect 死循环）。
+      botTasks.clearLoadMoreFailure();
+      return;
+    }
+    if (
+      shouldLoadMore({
+        botLoaded: botTasks.botId === botId,
+        hasMore: botTasks.hasMore,
+        loading: botTasks.loading,
+        loadingMore: botTasks.loadingMore,
+        failed: botTasks.loadMoreFailed,
+      })
+    ) {
+      void botTasks.loadMore();
+    }
+  });
+
+  // 换 Bot / 列表卸载（items 归零 → ul 卸载）：可见性与失败标记一起作废，避免
+  // 旧面板的哨兵把新 Bot 的第一页续拉下去。
+  $effect(() => {
+    if (listEl !== null) return;
+    sentinelVisible = false;
+    botTasks.clearLoadMoreFailure();
+  });
+
 
   function open(task: TaskView, event: Event): void {
     // 覆盖层 / 抽屉形态下任务详情页都在右栏背后——先收层再打开，否则点击
@@ -87,7 +145,11 @@
       {t('rightPanel.tasksEmpty')}
     </p>
   {:else}
-    <ul class="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1" data-testid={`${testid}-list`}>
+    <ul
+      bind:this={listEl}
+      class="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1"
+      data-testid={`${testid}-list`}
+    >
       {#if activeItems.length > 0}
         <li
           class="flex items-center gap-1 px-1 pt-1 text-[11px] font-medium text-muted-foreground"
@@ -170,6 +232,29 @@
           </button>
         </li>
       {/each}
+      <!-- 滚动哨兵：进视野即加载下一页（hasMore=false 后保留但不再触发）。 -->
+      <li
+        bind:this={sentinelEl}
+        class="h-px"
+        aria-hidden="true"
+        data-testid={`${testid}-sentinel`}
+      ></li>
     </ul>
+    {#if loadingMore}
+      <p class="text-center text-xs text-muted-foreground" data-testid={`${testid}-loading-more`}>
+        {t('rightPanel.tasksLoadingMore')}
+      </p>
+    {:else if loadMoreFailed}
+      <p
+        class="text-center text-xs text-muted-foreground"
+        data-testid={`${testid}-load-more-failed`}
+      >
+        {t('rightPanel.tasksLoadMoreFailed')}
+      </p>
+    {:else if !hasMore && items.length > 0}
+      <p class="text-center text-xs text-muted-foreground" data-testid={`${testid}-no-more`}>
+        {t('rightPanel.tasksNoMore')}
+      </p>
+    {/if}
   {/if}
 </div>

@@ -39,6 +39,7 @@ import {
   type TaskChanges,
   type TaskEventContent,
   type TaskView,
+  type TasksListByBotCursor,
   type ToolEffect,
 } from '@kepcup/shared';
 import { capabilityIdOfSetup } from '../capabilities/catalog.js';
@@ -2234,11 +2235,31 @@ export class TaskHost implements TaskToolFacade {
    * 截断到 `limit`。Bot 详情「任务」tab 的数据源。
    */
   listByBotViews(botId: string, limit: number): TaskView[] {
-    return this.#deps.runs
-      .listTasksByBotRecent(botId, limit)
-      .map((task) => this.view(task.id))
-      .filter((view): view is TaskView => view !== null);
+    return this.listByBotPageViews(botId, limit, null).tasks;
   }
+
+  /**
+   * 带 keyset 游标的一页（`tasks.listByBot`）：`tasks` 是渲染层的一页视图，
+   * `hasMore` 与 `nextCursor` 直接来自同一份序列快照——游标取服务端返回行的
+   * 最后一行（即使其视图被过滤掉也不改变边界），因此翻页不重不漏。
+   */
+  listByBotPageViews(
+    botId: string,
+    limit: number,
+    cursor: TasksListByBotCursor | null,
+  ): { tasks: TaskView[]; hasMore: boolean; nextCursor: TasksListByBotCursor | null } {
+    const page = this.#deps.runs.listTasksByBotPage(botId, limit, cursor);
+    const last = page.runs.at(-1);
+    return {
+      tasks: page.runs
+        .map((task) => this.view(task.id))
+        .filter((view): view is TaskView => view !== null),
+      hasMore: page.hasMore,
+      nextCursor:
+        page.hasMore && last !== undefined ? { createdAt: last.createdAt, taskId: last.id } : null,
+    };
+  }
+
 
   /**
    * 项目组「任务」页（`tasks.listByProject`）：该项目会话 + 其成员子会话里拉起

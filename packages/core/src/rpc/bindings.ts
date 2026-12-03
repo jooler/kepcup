@@ -1945,13 +1945,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'tasks.inject': method(tasksInjectInputSchema, tasksInjectOutputSchema, async (input) =>
       orchestrator.tasks.injectById(input.taskId, input.text, input.attachmentIds),
     ),
-    // D116 Bot 详情「任务」tab：该 Bot 拉起的任务全集（跨对话），最新在前。
+    // D116 Bot 详情「任务」tab：该 Bot 拉起的任务全集（跨对话），最新在前，
+    // keyset 分页（游标 = 上一页最后一行；scroll 自动加载）。
     'tasks.listByBot': method(
       tasksListByBotInputSchema,
       tasksListByBotOutputSchema,
-      async (input) => ({
-        tasks: orchestrator.tasks.listByBotViews(input.botId, input.limit),
-      }),
+      async (input) =>
+        orchestrator.tasks.listByBotPageViews(input.botId, input.limit, input.cursor),
     ),
     // 项目组「任务」页：项目会话 + 其看板卡片子会话里的全部任务（含终态），
     // created_at 倒序；成员分组在渲染层按 TaskView.botId 做。
