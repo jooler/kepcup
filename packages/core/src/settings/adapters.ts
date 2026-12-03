@@ -203,6 +203,12 @@ export interface AdapterDeps {
    */
   embedding?: {
     configure(input: { source: 'local' | 'provider' }): void;
+    /**
+     * `capabilityModels.embedding` 的厂商 / 模型被改后调用：清掉旧模型记录的维度并
+     * 入队一次 memory_vec_rebuild（与 configureEmbedding 同一 job 形状 / dedupeKey）。
+     * 缺省（精简单测装配）时适配器直接清 `settings.embedding.dim`。
+     */
+    modelChanged?(): void;
   };
   /**
    * 技能启停，与设置页 `skills.enable` / `skills.disable` 同一方法。`scope`：`private` = 这个 Bot
@@ -669,6 +675,8 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       if (provider.length === 0 || model.length === 0) {
         throw new AppError('INVALID_INPUT', '需要选择供应商与模型');
       }
+      // 旧值要在任何写入之前取：写完后要靠它判断向量模型是否真的换了。
+      const previous = deps.settings.get().capabilityModels[capability];
       const apiKey = str(secrets.apiKey);
       if (apiKey !== undefined && apiKey.length > 0) deps.providers.setKey(provider, apiKey);
       // 内置厂商实例可能尚不存在（providers.list 里的占位条目也可被选中）：
@@ -706,6 +714,22 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       deps.settings.update({
         capabilityModels: { ...latest, [capability]: { provider, model } },
       });
+      // 换了厂商向量模型：旧模型记录的维度失效。生产装配经 memory 服务清维度并
+      // 排队 memory_vec_rebuild（它读的是上面刚写好的最新设置）；精简装配没有
+      // jobs 依赖，只清维度，不碰 source。
+      if (
+        capability === 'embedding' &&
+        (previous?.provider !== provider || previous?.model !== model)
+      ) {
+        if (deps.embedding?.modelChanged !== undefined) {
+          deps.embedding.modelChanged();
+        } else {
+          const current = deps.settings.get().embedding;
+          if (current.dim !== null) {
+            deps.settings.update({ embedding: { ...current, dim: null } });
+          }
+        }
+      }
     },
     needsSensitiveInput: (item, proposed, current) => {
       const provider = str(proposed.provider) ?? str(current.values?.provider) ?? '';

@@ -286,6 +286,64 @@ export class MemoryService {
   }
 
   /**
+   * Embeds a batch of texts (M4.5 P1 rebuild engine: the Go gateway refills
+   * pgvector in batches through `memory.embedBatch`). Same safety semantics as
+   * embedQuery: no embedder / not ready / embed error / dimension mismatch /
+   * non-finite values answer null with a warn log instead of throwing, so one
+   * bad batch fails a rebuild cleanly instead of taking the worker down. An
+   * empty batch answers [] without calling the embedder. Batch-size and
+   * total-character limits are the worker op's job, not core's.
+   */
+  async embedTexts(texts: string[]): Promise<number[][] | null> {
+    if (texts.length === 0) return [];
+    const embedder = this.currentEmbedder();
+    if (embedder === null || !embedder.ready()) return null;
+    try {
+      const vectors = await embedder.embed(texts);
+      if (vectors.length !== texts.length) {
+        this.#deps.logger.warn(
+          { expected: texts.length, actual: vectors.length },
+          'batch embedding returned a different number of vectors; batch fails',
+        );
+        return null;
+      }
+      for (const [index, vector] of vectors.entries()) {
+        if (vector.length === 0) {
+          this.#deps.logger.warn(
+            { index },
+            'batch embedding contains an empty vector; batch fails',
+          );
+          return null;
+        }
+        if (embedder.dim !== null && vector.length !== embedder.dim) {
+          // Same stale-dim logic as embedQuery: vectors of different lengths
+          // cannot be compared in one pgvector table.
+          this.#deps.logger.warn(
+            { index, expected: embedder.dim, actual: vector.length },
+            'batch embedding dimension mismatch; batch fails',
+          );
+          return null;
+        }
+        if (!vector.every((value) => Number.isFinite(value))) {
+          this.#deps.logger.warn(
+            { index, dim: vector.length },
+            'batch embedding contains non-finite values; batch fails',
+          );
+          return null;
+        }
+      }
+      this.#rememberDim(embedder, vectors);
+      return vectors.map((vector) => Array.from(vector));
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'batch embedding failed; batch fails',
+      );
+      return null;
+    }
+  }
+
+  /**
    * Exports one bot's memory.db rows and vectors for the Go gateway (M4
    * `memory.snapshot`). A missing database returns null; a database without a
    * vector table returns an empty `vectors` map. `since` keeps entries with
@@ -396,6 +454,27 @@ export class MemoryService {
       });
   }
 
+  /** 清掉已记录的向量维度（旧来源 / 旧模型的维度对当前 embedder 无意义）。 */
+  #clearEmbeddingDim(): void {
+    const stored = this.#deps.settings.get().embedding;
+    if (stored.dim === null) return;
+    this.#deps.settings.update({ embedding: { ...stored, dim: null } });
+  }
+
+  /**
+   * 入队一次 memory_vec_rebuild（与 configureEmbedding 同一形状 / priority /
+   * dedupeKey，重复触发由 dedupeKey 合并）。`modelId` 缺省取当前 embedder：
+   * 调用方须在设置写完之后调用。
+   */
+  #enqueueVectorRebuild(modelId = this.currentEmbedder()?.id ?? ''): void {
+    this.#deps.jobs.enqueue({
+      type: 'memory_vec_rebuild',
+      payload: { modelId },
+      priority: 2,
+      dedupeKey: 'memory_vec_rebuild',
+    });
+  }
+
   /** embedding.configure RPC: persists the source and schedules a rebuild. */
   configureEmbedding(input: { source: 'local' | 'provider' }): EmbeddingStatus {
     const before = this.currentEmbedder()?.id ?? '';
@@ -405,22 +484,25 @@ export class MemoryService {
     const after = embedder?.id ?? '';
     // A dim recorded for the previous source/model is meaningless now; the
     // rebuild job re-records it after the first successful embed.
-    if (before !== after) {
-      const stored = this.#deps.settings.get().embedding;
-      if (stored.dim !== null) {
-        this.#deps.settings.update({ embedding: { ...stored, dim: null } });
-      }
-    }
+    if (before !== after) this.#clearEmbeddingDim();
     // Different effective model ⇒ all memory_vec tables must be rebuilt.
-    this.#deps.jobs.enqueue({
-      type: 'memory_vec_rebuild',
-      payload: { modelId: after },
-      priority: 2,
-      dedupeKey: 'memory_vec_rebuild',
-    });
+    this.#enqueueVectorRebuild(after);
     if (input.source === 'local') {
       this.ensureEmbeddingConfigured(null);
     }
+    return this.embeddingStatus();
+  }
+
+  /**
+   * `capabilityModels.embedding` 变更回调（设置条目 `capability.embedding` 写入
+   * 后由 settings adapter 调用，见 AdapterDeps.embedding.modelChanged）：厂商
+   * 向量模型换了，已记录的维度属于旧模型——清掉并排队重建，避免
+   * `memory.embeddingStatus` 继续上报旧维度、`memory.embedBatch` 因维度不符
+   * 稳定失败。source 不动（换的是同一来源下的模型），也不发环境申请。
+   */
+  onEmbeddingModelChanged(): EmbeddingStatus {
+    this.#clearEmbeddingDim();
+    this.#enqueueVectorRebuild();
     return this.embeddingStatus();
   }
 

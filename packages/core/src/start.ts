@@ -2620,6 +2620,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         configure: (input) => {
           memory.configureEmbedding(input);
         },
+        modelChanged: () => {
+          memory.onEmbeddingModelChanged();
+        },
       },
       skills: {
         list: (botId) => skills.listForBot(botId),
