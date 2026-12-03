@@ -1,10 +1,10 @@
 # 对话消息自动压缩实施计划（D151）
 
-> 写于 2026-12-03。状态：**方案评估完成，待用户拍板后开发**（本轮只改文档，未写任何代码）。
+> 写于 2026-12-03。状态：**方案已确认（2026-12-03 用户拍板），待开发**（本轮只改文档，未写任何代码）。
 >
 > 关联文档：
-> - 设计：[docs/design/02-execution.md](../docs/design/02-execution.md#对话上下文自动压缩d151草案2026-12-03待用户拍板后实施)（D151 节）
-> - 运行时细则：[docs/dev/04-agent-runtime.md](../docs/dev/04-agent-runtime.md#对话上下文压缩d151草案未实施)
+> - 设计：[docs/design/02-execution.md](../docs/design/02-execution.md#对话上下文自动压缩d151已确认2026-12-03待实施)（D151 节）
+> - 运行时细则：[docs/dev/04-agent-runtime.md](../docs/dev/04-agent-runtime.md#对话上下文压缩d151已确认2026-12-03未实施)
 > - 数据模型：[docs/dev/03-data-model.md](../docs/dev/03-data-model.md)、常量：[docs/dev/01-conventions.md](../docs/dev/01-conventions.md)
 > - 相关既有设计：D75（对话轮 + 任务、私有时间线）、D93（任务 Loop Harness 压缩）、D145（Pi 内建 compaction 承接任务侧）、D150（上下文准入）
 
@@ -13,14 +13,14 @@
 **方案可行**，但需三处调整后落地：
 
 1. **「压缩消息 1..n + 最近消息」收敛为「单条滚动摘要」**：只有每次把「上一条摘要 + 新段」重新汇总成一条，§4 与 §5 才等价；多条摘要顺序拼进上下文会让前缀随压缩次数线性增长，缓存收益归零。
-2. **阈值数据用供应商返回的 prompt tokens**，不要每轮本地 tokenize：`usageForRun(runId, resolveWindow).contextTokens / contextWindow`（与 `tasks.usage` 同一口径）。80% 建议降为 40–50% 默认（成本峰值，见 §4.1）。
-3. **「缓存最大化」另有前置**：系统提示词每个 run 现算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的当前时间（到秒）/ `<workdir>` 状态都在消息之前 → 现状下缓存命中止于它们之前。只做压缩拿到的是「完整上下文 + 反查」，不是高命中率。要让缓存真正生效，需把易变段移到尾部消息（P0.5，独立可回滚）。
+2. **阈值数据用供应商返回的 prompt tokens**，不要每轮本地 tokenize：`usageForRun(runId, resolveWindow).contextTokens / contextWindow`（与 `tasks.usage` 同一口径）。占比阈值默认 **0.5**（0.8 太晚：从 80% 压到 40% 那段全在冷缓存里按全价算；0.4 压缩过频，见 §4.1）。
+3. **「缓存最大化」另有前置**：系统提示词每个 run 现算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的当前时间（到秒）/ `<workdir>` 状态都在消息之前 → 现状下缓存命中止于它们之前。只做压缩拿到的是「完整上下文 + 反查」，不是高命中率。要让缓存真正生效，需把易变段移到尾部消息（P0.5，已确认纳入本期、排在 P1 之前，独立可回滚）。
 
-**必须由用户拍板的 3 件事**：
+**已确认的 3 件事（2026-12-03 用户拍板）**：
 
-- [ ] 是否接受「尾部不再按 30 条 / 4000 token 截断」（缓存与留存的前提；代价是每轮 prompt 变大，冷缓存按全价计费）。
-- [ ] 压缩默认阈值：50 轮 / 窗口占比取多少（建议 0.4–0.5，而非 0.8）。
-- [ ] 是否一并做「系统提示词易变段移出」（不做则缓存收益有限）。
+- [x] 「尾部不再按 30 条 / 4000 token 截断」：接受，只留 `COMPACTION_SAFETY_RATIO`（0.9 窗口）安全硬顶；代价是每轮 prompt 变大，冷缓存按全价计费。
+- [x] 压缩默认阈值：50 轮 / 窗口占比 **0.5**（先到先触发）。
+- [x] 一并做「系统提示词易变段移出」：纳入本期，排在 P1 之前（P0.5，独立可回滚）。
 
 ## 1 现状事实（已核对代码，2026-12-03）
 
@@ -39,7 +39,7 @@
 
 ## 2 阶段拆分
 
-依赖关系：P0 → P1 → P2 必做且顺序固定；P0.5 / P3 / P4 可独立插队。每个阶段单独可交付、可回滚。
+落地顺序：**P0 → P0.5 → P1 → P2 → P3 → P4**。P0 / P0.5 / P1 / P2 必做且顺序固定（P0.5 独立可回滚），P3 / P4 在其后独立排期。每个阶段单独可交付、可回滚。
 
 ### P0 数据模型与迁移（不改行为）
 
@@ -56,13 +56,14 @@
   - 命令：`node scripts/run-tests.mjs run packages/core/test/unit/<新测试>.test.ts`；`pnpm --filter @kepcup/core typecheck`；`pnpm --filter @kepcup/shared typecheck`。
 - [ ] 回滚：删表 + 撤 enum 值；因为行为未改，回滚无副作用。
 
-### P0.5 系统提示词易变段下沉（可选但强烈建议，独立）
+### P0.5 系统提示词易变段下沉（本期一并做，排在 P1 之前；独立可回滚）
 
+- [ ] 不做则缓存命中止于易变段之前、对话段永不命中，压缩拿不到缓存收益。
 - [ ] 目标：同一 (bot, conversation) 的 system prompt 在相邻两轮逐字节相同。
 - [ ] 改动：把 `<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」/ `<workdir>` 的 git 状态移出 system，放进用户消息里一个固定顺序的块（建议放在 `<conversation_context>` 之前或之后**固定位置**，且用稳定标签名）；`buildSystemPrompt` 的段序与预算逻辑保持其余部分不变。
 - [ ] 影响面：所有 `buildSystemPrompt` 调用方与快照测试（`system-prompt-*.test.ts` 一批）、ACP 版 `buildAgentSessionPrompt`（若同源）。
 - [ ] 验收：同一输入两次构建逐字节相等（新增断言）；带时间变化的输入只在尾部块变化；现有 system prompt 快照测试按新位置更新。
-- [ ] 回滚：特性开关（settings `general.prompt-cache-stability`，缺省关），关闭即回到现拼法。
+- [ ] 回滚：特性开关 settings `general.prompt-cache-stability`，关闭即回到现拼法（P0.5 与 P1/P2 解耦，可单独撤回）。
 - [ ] **不做**：不动工具描述与各段文案（工具/描述变更会额外破坏一次缓存）。
 
 ### P1 压缩 loop 与触发（写入但装配未切换）
@@ -134,7 +135,7 @@
 | 一次压缩 | — | 从 `<summary>` 起重算一遍 |
 | 冷缓存（间隔 > TTL、换模型） | 6k 全价 | 最大可达窗口占比（默认 50%）全价 |
 
-→ 默认阈值取 40–50% 窗口而不是 80%，并保留 `COMPACTION_SAFETY_RATIO` 兜底；设置项允许用户调回更激进的留存。
+→ 默认占比阈值取 0.5 窗口（0.8 太晚：从 80% 压到 40% 那段全在冷缓存里按全价算；0.4 压缩过频），并保留 `COMPACTION_SAFETY_RATIO` 兜底；设置项允许用户调回更激进的留存。
 
 ### 4.2 其他风险与回滚
 
@@ -153,8 +154,8 @@
 - 不把私有任务条目纳入摘要（与 design 30 §2.4 一致）。
 - 不改 `<tasks>` / 触发段顺序（缓存友好）。
 
-## 6 待确认（用户）
+## 6 已确认（2026-12-03 用户拍板）
 
-- [ ] §0 的三条拍板项。
-- [ ] 阈值默认值最终取值（0.4 / 0.5 / 0.8）。
-- [ ] P0.5（系统提示词易变段下沉）是否与 P1/P2 同批推进，还是另开一批。
+- [x] §0 的三条：尾部不截断、占比阈值 0.5、P0.5 纳入本期并排在 P1 之前。
+- [x] 阈值默认值：0.5（可经设置项 `general.conversation-compaction.contextRatio` 调整，范围 0.3–0.9）。
+- [x] P0.5 与 P1/P2 同批推进，顺序在 P1 之前。
