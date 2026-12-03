@@ -212,7 +212,7 @@ describe('对话内设置卡深链：Bot 详情 / 工作目录设置（todo/conv
     expect(shell.workdirSettingsRequest).toEqual({ anchor: 'workdir-ports' });
   });
 
-  it("团队端点被拒分区：openSettings 深链（宽屏）回落到可见分区（T5）", () => {
+  it('团队端点被拒分区：openSettings 深链（宽屏）回落到可见分区（T5）', () => {
     setTeamHiddenSurfaces(['remote']);
     try {
       shell.openSettings('remote');
@@ -245,6 +245,43 @@ describe('右栏入口深链：定时任务 / 触发器（D146）', () => {
     shell.openTriggers();
     expect(shell.rightPanelCollapsed).toBe(false);
     expect(shell.rightPanelTabRequest).toBe('triggers');
+  });
+});
+
+describe('左栏任务徽标入口：展开右栏「任务」tab（跨对话请求）', () => {
+  beforeEach(() => {
+    shell.rightPanelCollapsed = true;
+    shell.rightPanelTabRequest = null;
+    shell.rightPanelTabRequestConversationId = null;
+    shell.botPanelAnchor = null;
+  });
+
+  it('openBotTasks：宽屏展开右栏、请求任务 tab 并带上目标对话', () => {
+    shell.openBotTasks('conv-a');
+    expect(shell.rightPanelCollapsed).toBe(false);
+    expect(shell.rightPanelTabRequest).toBe('tasks');
+    expect(shell.rightPanelTabRequestConversationId).toBe('conv-a');
+  });
+
+  it('openBotTasks：窄屏一样请求任务 tab（右栏走覆盖层）', () => {
+    setNarrow(true);
+    shell.openBotTasks('conv-a');
+    expect(narrowLayout.botDetailOpen).toBe(true);
+    expect(shell.rightPanelCollapsed).toBe(true);
+    expect(shell.rightPanelTabRequest).toBe('tasks');
+    expect(shell.rightPanelTabRequestConversationId).toBe('conv-a');
+  });
+
+  it('其它右栏深链不带目标对话（不会残留上一次的任务请求目标）', () => {
+    shell.openBotTasks('conv-a');
+    shell.openSchedules();
+    expect(shell.rightPanelTabRequestConversationId).toBeNull();
+    shell.openBotTasks('conv-a');
+    shell.openTriggers();
+    expect(shell.rightPanelTabRequestConversationId).toBeNull();
+    shell.openBotTasks('conv-a');
+    shell.openBotPanel('profile', 'bot-model');
+    expect(shell.rightPanelTabRequestConversationId).toBeNull();
   });
 });
 

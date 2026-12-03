@@ -16,7 +16,7 @@ export const enUS = {
   'shell.rightPanelHide': 'Hide right panel',
   'sidebar.chatsEmpty': 'No conversations yet. Click + in the top right to start.',
   'sidebar.runningSuffix': 'Running',
-  'sidebar.activeTaskBadge': '{count} active tasks',
+  'sidebar.activeTaskBadge': '{count} tasks running',
   'sidebar.resizeHandle': 'Drag to resize, double-click to reset',
   'sidebar.resizeHandleDrag': 'Drag to resize',
   'sidebar.resizeHandleReset': 'Double-click to reset',

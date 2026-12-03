@@ -67,6 +67,7 @@
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import { loadPanelTab, savePanelTab, type PanelTab } from './panel-tab-persist';
+  import { resolvePanelTabRequest } from './panel-tab-request';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -195,26 +196,29 @@
     if (id !== null) savePanelTab(globalThis.localStorage ?? null, id, value);
   });
 
-  // D80（回执卡 / 提议卡的「全部定时任务」）与设置卡深链（'profile' / 'skills'）：
-  // 一律归位详情 tab 再下钻。「notes」来自消息侧的「追加到便签」——直接切到
-  // 便签 tab（仅私聊；不适用的对话仍归位详情）。
+  // D80（回执卡 / 提议卡的「全部定时任务」）、设置卡深链（'profile' / 'skills'）
+  // 与左栏任务徽标（'tasks'）：一律由 resolvePanelTabRequest 解释。「notes」来自
+  // 消息侧的「追加到便签」——直接切到便签 tab（仅私聊；不适用的对话仍归位详情）。
+  //
+  // 跨对话请求（任务徽标）带目标对话 id：当前对话还没切到它时先不消费（返回
+  // wait 留在 store 里），切到后本 effect 因依赖 conversationId 再跑一次。消费时
+  // 同步 tabConversationId —— 上面「切对话恢复上次 tab」的 effect 看到 id 相同就
+  // 直接返回，不会在同一批刷新里把这次的 tab 覆盖回该对话记录。
   $effect(() => {
-    const requested = shell.rightPanelTabRequest;
-    if (requested === null) return;
+    const outcome = resolvePanelTabRequest({
+      requested: shell.rightPanelTabRequest,
+      targetConversationId: shell.rightPanelTabRequestConversationId,
+      conversationId,
+      conversationType: conversation?.type ?? null,
+    });
+    if (outcome === null || outcome.kind === 'wait') return;
     shell.rightPanelTabRequest = null;
-    if (requested === 'notes') {
-      tab = conversation?.type === 'direct' ? 'notes' : 'detail';
-      return;
+    shell.rightPanelTabRequestConversationId = null;
+    tabConversationId = conversationId;
+    tab = outcome.tab;
+    if (outcome.detail !== undefined) {
+      detail = outcome.detail === null ? null : { kind: outcome.detail };
     }
-    tab = 'detail';
-    detail =
-      requested === 'skills'
-        ? { kind: 'skills' }
-        : requested === 'schedules'
-          ? { kind: 'schedules' }
-          : requested === 'triggers'
-            ? { kind: 'triggers' }
-            : null;
   });
 
   /**

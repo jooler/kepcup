@@ -14,7 +14,7 @@ export const zhCN = {
   'shell.rightPanelHide': '收起右栏',
   'sidebar.chatsEmpty': '还没有对话，点右上角「+」开始',
   'sidebar.runningSuffix': '正在执行',
-  'sidebar.activeTaskBadge': '{count} 个任务进行中',
+  'sidebar.activeTaskBadge': '有 {count} 个任务正在执行',
   'sidebar.resizeHandle': '拖拽调节宽度，双击复位',
   'sidebar.resizeHandleDrag': '拖拽调节宽度',
   'sidebar.resizeHandleReset': '双击复位',

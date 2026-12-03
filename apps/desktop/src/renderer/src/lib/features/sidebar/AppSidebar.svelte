@@ -444,6 +444,16 @@
     await chat.select(id);
   }
 
+  /**
+   * 左栏「进行中任务数」徽标：先走条目正常的打开行为（选中该 Bot 对话），再展开
+   * 右栏并激活「任务」tab——现成入口直接看这个 Bot 正在跑什么。请求带目标对话
+   * id，RightPanel 等切换完成才消费（见 shell.openBotTasks）。
+   */
+  async function openTasksTab(conversationId: string): Promise<void> {
+    await selectConversation(conversationId);
+    shell.openBotTasks(conversationId);
+  }
+
   async function openBotChat(botId: string): Promise<void> {
     plusOpen = false;
     plusQuery = '';
@@ -1151,8 +1161,9 @@
       : (conversation.bot?.id ?? conversation.directBotId ?? null)}
   {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   <Sidebar.MenuItem>
+    <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。 -->
     <div
-      class="group/conversation flex w-full items-center"
+      class="group/conversation relative flex w-full items-center"
       role="presentation"
       oncontextmenu={(event) => openContextMenu(event, conversation.id)}
       data-testid={`conversation-row-${conversation.id}`}
@@ -1182,19 +1193,8 @@
                 {nameOf(conversation)}
               {/if}
             </span>
-            <span class="flex shrink-0 items-center gap-1">
-              {#if activeTaskCount > 0}
-                <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时
-                     出现，0 不占位；不撑高名称行。 -->
-                <span
-                  class="flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground"
-                  title={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
-                  data-testid="bot-task-badge"
-                >
-                  <ListTodo size={12} aria-hidden="true" />
-                  {activeTaskCount}
-                </span>
-              {/if}
+            <!-- mr-6：把右侧图标簇让开右上角的任务徽标（徽标绝对定位，宽度向左展开）。 -->
+            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-6' : ''}">
               {#if isConversationPinned(sidebarSections.state, conversation.id)}
                 <Pin
                   size={12}
@@ -1252,6 +1252,27 @@
           {/if}
         </span>
       </Sidebar.MenuButton>
+      {#if activeTaskCount > 0}
+        <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时出现，0 不占位。
+             hover 提示「有 X 个任务正在执行」；点击 = 打开该 Bot 对话 + 展开右栏
+             「任务」tab。 -->
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            class="absolute top-1 right-2 flex cursor-pointer items-center gap-0.5 rounded px-0.5
+              text-[10px] text-muted-foreground transition-colors hover:text-foreground
+              focus-visible:ring-2 focus-visible:outline-none"
+            aria-label={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+            onclick={() => void openTasksTab(conversation.id)}
+            data-testid="bot-task-badge"
+          >
+            <ListTodo size={12} aria-hidden="true" />
+            {activeTaskCount}
+          </Tooltip.Trigger>
+          <Tooltip.Content side="right" align="center">
+            {t('sidebar.activeTaskBadge', { count: activeTaskCount })}
+          </Tooltip.Content>
+        </Tooltip.Root>
+      {/if}
     </div>
   </Sidebar.MenuItem>
 {/snippet}
