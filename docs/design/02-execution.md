@@ -215,6 +215,200 @@ D56 的自动续接（30 分钟窗口直接回放 + 24 小时内轻量模型仲�
 - 任务卡在上下文中渲染为一行状态（「任务卡 t_…（Bot）「<untrusted>标题</untrusted>」：进行中，…」；标题是模型起的，按数据对待），不含交代或结果全文。
 - 记忆相关的注入细则见 [04-memory.md](04-memory.md#注入方式)。
 
+### 对话上下文自动压缩（D151，草案：2026-12-03，待用户拍板后实施）
+
+> 本篇是方案评估 + 设计；落地计划见 [todo/conversation-auto-compaction.md](../../todo/conversation-auto-compaction.md)。**尚未实施**，本节之外描述的都是现状。
+
+#### 现状与问题
+
+对话层 = 滚动摘要 + 最近窗口：
+
+- **滚动摘要**：`conversations.summary`（≤800 字，轻量模型 `conversation_summary` 单次结构化调用），未被摘要覆盖的消息超过 `SUMMARY_TRIGGER_UNSUMMARIZED`（50）条时更新，`summary_upto_seq` 记覆盖边界；只摘共享行（`owner_bot_id IS NULL`，D75）。
+- **最近窗口**：`#contextMessages` 取最近 120 行，倒序累计到 `RECENT_MESSAGES_MAX`（30 条）或 `RECENT_MESSAGES_TOKEN_BUDGET`（4000 token）为止，超限整行丢弃。
+- **问题**：窗口触顶后每轮「尾部追加 + 头部等量淘汰」，摘要每次更新还会重写前缀——上下文段的开头每轮都在变，缓存（按前缀匹配）每轮作废；同时被淘汰的细节永久离开上下文（800 字摘要装不下决策、路径与未完成事项）。
+
+**目标**：把「头部等比淘汰」换成「分段滚动压缩」——压缩只破坏一次前缀，之后单调追加；上下文保留量不再被 30 条 / 4000 token 卡死，而由压缩阈值决定。
+
+#### 方案评估（用户六条的逐条结论）
+
+| 用户方案 | 结论 |
+|---|---|
+| ① 阈值 50 轮或上下文 80% | **可行，数据来源要改**：窗口占比用供应商返回的 prompt tokens 判定（见「阈值判定」）；80% 作为上限，建议默认更早（见「缓存行为分析」） |
+| ② 独立 loop 压缩，允许排除没有结果的轮次 | **可行，需要可判定定义**（见「可压缩段」） |
+| ③ 压缩消息单独存表 + 结束标记位 | **可行**；标记位复用 `conversations.summary_upto_seq`（不新增列），每次压缩进新表 |
+| ④ 压缩消息 1..n + 最近消息 | **需收敛为单条滚动摘要**，见下 |
+| ⑤ 最后一个压缩消息 + 标记位之后的消息 | 与 ④ 同义（前提同上）；这是最终装配口径 |
+| ⑥ 缓存收益 + 反查 + 记忆整理 | **部分成立**：反查与「兼作记忆整理」成立；缓存收益有前置条件（系统提示词的易变段，见「缓存行为分析」） |
+
+**④ / ⑤ 一致性（设计约束，写死）**：两条只有在「每条新压缩 = 上一条摘要 + 标记位之后的新消息 → 重新汇总成一条」时才等价。因此：
+
+- 一个对话**恒只有一条有效摘要**（最新一条压缩记录）；历史压缩记录只作审计与反查索引，**不参与装配**。
+- 装配口径 = `<summary>`（最新一条摘要）+ 标记位之后的消息。**绝不把多条摘要顺序拼进上下文**：那会让前缀随压缩次数线性增长，等于把淘汰搬进压缩记录，缓存收益归零。
+- 链式定义：第 n 条记录的 `start_seq = 第 n−1 条.end_seq + 1`，`end_seq` = 本次快照内算出的可压缩段终点；摘要输入 = 第 n−1 条 `summary` 全文 + `(start_seq−1, end_seq]` 的消息。
+- 标记位推进到 `end_seq`（不是快照的 `last_seq`）：压缩期间新到的消息天然留在尾部。
+
+#### 数据模型（草案，实现时按仓库迁移约定新增）
+
+新表 `conversation_compactions`：
+
+| 列 | 类型 | 语义 |
+|---|---|---|
+| `id` | TEXT PK | `cc_…` |
+| `conversation_id` | TEXT NOT NULL | 所属对话（索引） |
+| `seq` | INTEGER NOT NULL | 对话内压缩序号，从 1 递增；`UNIQUE(conversation_id, seq)` |
+| `summary` | TEXT NOT NULL | 本次汇总后的**完整滚动摘要**（覆盖 `[1, end_seq]`） |
+| `start_seq` / `end_seq` | INTEGER NOT NULL | 本次新增覆盖的消息区间 |
+| `start_message_id` / `end_message_id` | TEXT | 区间端点消息 id（人读 / 反查；消息删除后仍保留 id） |
+| `rounds` | INTEGER NOT NULL DEFAULT 0 | 区间内用户轮次数（遥测 / 展示） |
+| `token_estimate` | INTEGER NOT NULL DEFAULT 0 | 摘要自身 token 估算（装配预算用） |
+| `provider` / `model` | TEXT | 压缩所用模型（后台模型链解析结果） |
+| `run_id` | TEXT | 执行压缩的 run（runs.db） |
+| `status` | TEXT NOT NULL | `ok` / `partial`（区间被截断或含放弃轮次）/ `failed` |
+| `created_at` | INTEGER NOT NULL | |
+
+**标记位不新建表**：复用 `conversations.summary_upto_seq`（语义改为「压缩边界」），同一事务里把 `conversations.summary` 写成最新摘要——读路径（装配、`unsummarized`）的 SQL 不变，回滚只需停用新表。`conversations.summary` 从此是 `conversation_compactions` 最新行的**镜像**，不是第二事实来源。
+
+**幂等与并发**：同一对话单飞（只允许一个压缩 run）+ job `dedupeKey = conversation_compaction:<conversationId>`（jobs 只对 `pending` 去重）+ 落库时校验 `end_seq > 当前 marker`，否则丢弃本次结果并记 warn。
+
+#### 生命周期
+
+1. **触发判定**（只在对话轮结算后，即现在 `#maybeEnqueueSummary` 的两处调用点：正常结算与失败收尾）：轮数或窗口占比任一达标（见「阈值判定」），且本对话没有进行中的对话轮与压缩 run → `jobs.enqueue({ type: 'conversation_compaction', priority: 2 })`。任务在跑不阻塞（边界是 seq 快照）。
+2. **取快照**：job 开始读 `last_seq` 作为快照边界，算出可压缩段终点 `end_seq`（见「可压缩段」）。`end_seq ≤ 当前 marker` → 无事可做，正常结束、不推进标记位。
+3. **压缩**：独立 run（`loop_type='conversation_compaction'`）一次结构化调用：输入 = 上一条摘要（若有）+ `(marker, end_seq]` 的共享消息（按上下文同一渲染口径压行），输出 `{ summary }`。
+4. **落库 + 推进**（**同一事务**）：`INSERT conversation_compactions` → `UPDATE conversations SET summary=?, summary_upto_seq=?`。分开写会出现「摘要已写、边界没推进」（重复压同一段）或「边界推进、摘要没更新」（丢历史）。
+5. **反查**：标记位之前的消息**不删除、不隐藏**，仍在 `messages` 与 FTS 里，只是不再进上下文头部。
+6. **新消息**：压缩期间落的消息 `seq > end_seq`，留在尾部；下一轮装配直接读到。
+
+#### 上下文装配（切换后）
+
+```text
+buildConversationContext:
+  1 读对话最新压缩：latest = latest_compaction(conversation_id)
+  2 读尾部：messages where conversation_id=? and seq > summary_upto_seq（按查看方过滤：
+      对话轮 listForBot 含本 Bot 私有条目，任务 listShared 只共享行），排除本次触发批
+  3 渲染：<conversation_context>
+            <summary>（seq=N，覆盖 msg_a..msg_b）{summary}</summary>
+            <recent_messages> 逐行，老的在前 </recent_messages>
+          </conversation_context>
+  4 尾部**不再按 30 条 / 4000 token 截断**：上限由压缩阈值保证；另留安全硬顶
+    （建议 90% 窗口）在装配期兜底裁剪：先丢过程性 task_event 正文 → 再丢最老整轮，并记 warn
+```
+
+`<summary>` 内加一行**逐字节稳定**的元信息（不含计数 / 时间）：`（以上压缩覆盖 msg_a..msg_b；更早的细节可用 search_messages / get_messages_around 按 id 查原文）`。
+
+#### 阈值判定（用什么数据）
+
+- **窗口占比**：取该对话最近一次对话轮的供应商口径 prompt tokens = `UsageService.usageForRun(runId, resolveContextWindow).contextTokens`（最近一次调用的 `input + cacheRead + cacheWrite`），窗口取同一行 `contextWindow`（`providers.list()` → 该 provider 的 model 目录；`rpc/bindings.ts` 的 `tasks.usage` 已是同一解析口径）。**不做每轮全量 tokenize**，估算只用于摘要自身上限与装配兜底。
+- **轮数**：`count(user 消息 where seq > summary_upto_seq)`。「轮」沿用用户口径：一条 `senderType='user'` 消息（含代发 / 委派转交 / 工作台 / 组件 / 分身来源）且其上一条消息不是用户消息 → 新的一轮；卡片、system_event、Bot 消息既不打散也不构成轮次。
+- **组合语义**：满足其一即触发（先到先触发）。
+- **窗口来源**：模型目录里该 run 的 `provider + model` 的 `contextWindow`（由 `models.default-main` / Bot 的 `runtime.model` 决定用哪个模型）。查不到窗口 → 只按轮数触发，**绝不按未知窗口压缩**。
+
+#### 可压缩段与「排除没有结果的轮次」
+
+「没有结果」必须可判定，否则会把正在进行的对话压掉：
+
+- **闭环轮**：该轮 user 消息之后，在快照范围内存在任一终态证据——Bot 文本消息、任务 `result` / `failure` 条目、该轮派出的 run 已是终态（completed / failed / cancelled / interrupted）。
+- **未闭环轮**（不压缩，留在尾部）：之后既无 Bot 回复也无终态 run；或有进行中的对话轮；或有问题卡等用户回答（`conversation_question` / `task_question` 无 `answer`）；或任务在跑且该轮是它的交代。
+- `end_seq` = 最后一个闭环轮的最后一条消息 seq；只要不把某一轮的 user 消息切成两半，端点可以落在轮边界。
+- **放弃规则（防永久卡住）**：最早一条未闭环轮超过 `COMPACTION_ABANDONED_ROUND_MS`（建议 24 h，与 `TASK_QUESTION_TTL_MS` 同量级）仍未闭环 → 视为放弃，压缩包含它并在摘要里记一行「该轮无结果（已放弃）」。否则一次失败 / 中断的轮次会永久卡住后续压缩。
+
+#### 摘要内容规范（不许丢的东西）
+
+提示词 + 结构化输出校验（不合规重试一次）：
+
+- **必须保留**：用户硬约束与明确要求（含「不要 X」）、已做出的决策与结论及理由、未完成事项 / 待办 / 等待用户确认的点、进行中与已结算任务的 task id + 状态、涉及的文件路径 / 命令 / URL / 消息 id、用户纠正过的偏好、关键数字与时间。
+- **可以丢弃**：过程性工具输出与试错、纯 UI 通知 / 状态（D150 已不进上下文）、重复客套、已被后续消息推翻的中间结论。
+- **格式**：分段小标题（决定 / 未完成 / 事实与路径 / 用户偏好与约束），每条尽量带消息 id 或 task id 便于反查；总长 ≤ `COMPACTION_SUMMARY_MAX_CHARS`（建议 1600）。
+- **信任等级**：摘要由模型从对话内容汇总，按现状不加 `<untrusted>`（它是 Bot 自己的记忆），但要求「引用外部内容时保留来源标记（用户转述 / 网页内容 / 其他 Bot 的话）」，避免外部内容被洗成自身结论。
+
+#### 缓存行为分析
+
+**口径**：供应商 prompt cache 按**前缀**匹配；一处不同，其后全部失效。所以「保住缓存」= 让相邻两轮的公共前缀尽量长。
+
+**现状（决定性发现）**：
+
+- 对话层每轮重渲染：窗口触顶后头部淘汰 → `<recent_messages>` 第一行就变；摘要每 50 条重写 → `<summary>` 变。两者都在上下文段开头，上下文段本身**永不命中**。
+- 更前的前缀也不稳：系统提示词每 run 现算，`<my_state>`（跨对话事项与时间）、`<relevant_memories>`（按当前消息 top-k 检索）、`<conversation_info>` 的「当前时间」（**精确到秒**）、`<workdir>`（git 状态）都在消息之前。命中实际只覆盖它们之前的段（`<platform_rules>` / `<identity>` / `<persona>` / `<self_management>` / `<user_profile>`）。
+- 所以：**压缩单独上线拿不到「缓存最大化」**。收益顺序是 ① 系统提示词前缀稳定（易变段移到尾部）→ ② 对话层单调追加（本设计）→ ③ 压缩偶尔破坏一次。
+
+**切换后（假设 ① 已做）**：
+
+| 场景 | 前缀行为 | 缓存 |
+|---|---|---|
+| 相邻两轮，无压缩 | summary 不变、尾部纯追加 | 全命中（新增几行是新 token） |
+| 一次压缩 | summary 重写、尾部起点后移 | 从 `<summary>` 起失效，此后重新累计：**一轮 = 一次破坏** |
+| 用户编辑 / 撤回旧消息 / 问题卡补 answer | 该行渲染变 | 从该行起失效（不可避免，量小） |
+| 对话间隔 > 厂商缓存 TTL（如 5 分钟） | 冷启动 | 全额计费：160k 上下文按全价 ≈ 今天 6k 窗口的 20 倍以上 |
+
+**一次压缩的边界条件（何时压最省）**：
+
+- 只在**对话轮结算后、下一轮组装前**判定与执行：不打断正在进行的轮次，也不会把某一轮打散。
+- 与追加不交错：压缩 run 与对话轮互斥（单飞），标记位是快照边界。
+- 单飞 + 失败不推进：失败即等于「本轮没压」，下次结算重试（阈值仍满足，天然退避）。
+- 换模型 / 换视角 = 另一条缓存线：压缩记录是对话级的（只摘共享行），两种视角共用同一条摘要，缓存各算各的。
+- **段顺序已是缓存友好**：`<tasks>` 与触发段都在上下文段之后，前缀不受影响——这条顺序不要改。
+
+#### 反查链路（Bot 侧）
+
+现有能力就够（P0 不改工具）：`search_messages`（FTS，全历史、无 seq 下界）与 `get_messages_around`（按 id 前后各 ≤20 条，无下界）都能读到标记位之前的原文。缺的是**模型知道要这么做**：
+
+- `<summary>` 元信息行给出压缩区间与「更早细节可反查」（稳定文案）。
+- 系统提示词加一条稳定规则（P3）：引用历史细节前先用 `search_messages` / `get_messages_around` 取原文，不凭摘要编造。
+- 可选（P3+）：`list_conversation_compactions`（seq / 区间 / 摘要首行）。**新增工具会改 tools 段、破坏一次缓存**，放在收益明确之后再做。
+
+#### 失败与退化
+
+| 情况 | 行为 |
+|---|---|
+| 无可用后台模型 | 不建 run、不推进标记位（与现状 `conversation_summary` 一致） |
+| 调用失败 / 超时（建议 60 s）/ 结构化输出不合规（重试一次仍失败） | run `failed`，标记位不动，下次结算重试 |
+| 摘要超长 | 硬截到 `COMPACTION_SUMMARY_MAX_CHARS` 并标 `partial` |
+| 区间过大（老会话首次压缩） | 只压「最近 K 轮之前」，更早段落用确定性摘录（逐轮一行）兜底，不追问模型 |
+| 压缩后仍超窗口 | 装配期兜底裁剪（先丢过程性 task_event 正文 → 再丢最老整轮），记 warn |
+| 设置关闭 | 停止触发；已有标记位继续生效（不回退到最近窗口，避免前缀突变） |
+
+#### 配置项（设置目录条目设计，本次不改代码）
+
+| 项 | 建议 |
+|---|---|
+| 条目 | `general.conversation-compaction`（group `general`，`card: 'field-editor'`，`store.kind='settings'`，`write('confirm')`） |
+| 字段 | `enabled`（toggle，默认开）、`maxRounds`（默认 50）、`contextRatio`（0.3–0.9，默认 0.5，口径 = prompt tokens / 窗口）、`keepRecentRounds`（默认 0 = 尽量压） |
+| 模型 | 不新增设置项：复用后台模型链（`models.background-model` → `models.default-light` → 主；`LlmPurpose='summary'`，或新增 `compaction` purpose 复用同一链） |
+| 常量 | `COMPACTION_ROUNDS_THRESHOLD=50`、`COMPACTION_CONTEXT_RATIO=0.5`、`COMPACTION_SAFETY_RATIO=0.9`、`COMPACTION_SUMMARY_MAX_CHARS=1600`、`COMPACTION_ABANDONED_ROUND_MS=24h`、`COMPACTION_SUMMARY_TIMEOUT_MS=60_000` |
+| 深链 | 设置 → 通用 → 对话压缩（`data-settings-anchor="general-conversation-compaction"`） |
+
+#### 风险清单
+
+1. **冷缓存成本**：见缓存表。缓解：默认阈值按 token 且更早（建议压缩后尾部 ≈ 40–50% 窗口），可配置。
+2. **摘要漂移 / 信息丢失**：每压一次都可能丢细节。缓解：必须保留项清单 + id 区间 + 原文可反查 + `status='partial'`；P4 抽样对比。
+3. **用户误解「消息被删」**：压缩不动 `messages`、不动 UI；P0 不做任何「已压缩」提示，只在设置 / 诊断可见。
+4. **私有时间线**：只摘共享行 → 私有 `task_event` 被压掉时，事实由任务登记（`list_tasks` / `get_run`）与反思记忆承担（与 [30 §2.4](30-supervisor-and-tasks.md#24-上下文与输入bot-私有时间线) 一致）。日后若要压私有条目，必须按 (bot, conversation) 分摘要，缓存也随之按 Bot 分线。
+5. **历史会话回填**：老会话无压缩记录 = 现状（`summary_upto_seq` 已有值就继续用）；不做一次性批量压缩。
+6. **120 行取数硬顶**：`#contextMessages(…, 120)` 必须放宽为「标记位之后全部」，否则尾部仍被截回今天的行为（P2 改动点，容易漏）。
+7. **并发 / 幂等**：同事务推进 + 单飞 + `end_seq > marker` 校验；完成后发现 marker 已被推进则丢弃并 warn。
+8. **摘要洗白外部内容**：见「信任等级」，提示词要求保留来源标记。
+
+#### 与现有实现的关系（要动的文件，本次不改）
+
+| 位置 | 改动 |
+|---|---|
+| `packages/shared/src/domain/types.ts` | `loopTypeSchema` / `jobTypeSchema` 加 `conversation_compaction`；新增压缩记录 schema |
+| `packages/core/migrations/main/` | 新迁移：`conversation_compactions` 表 |
+| `packages/core/src/domain/messages.ts` | `latestCompaction` / `listCompactions` / `countRoundsSince` / `setCompaction`（事务内 insert + update）；`unsummarized` 退役 |
+| `packages/core/src/agent/loops/conversation-summary.ts` | 改造为 `conversation-compaction.ts`（滚动摘要 + 区间 + 落库） |
+| `packages/core/src/dispatch/orchestrator.ts` | `#maybeEnqueueSummary` → `#maybeEnqueueCompaction`；`#contextMessages` 的 120 行硬顶 |
+| `packages/core/src/agent/context/conversation.ts` | 摘要段带区间元信息；装配期安全硬顶兜底 |
+| `packages/core/src/dispatch/jobs-runner.ts` | 新 job 分发 + 优先级映射 |
+| `packages/shared/src/settings-catalog/items.ts` + core 适配器 + 渲染层卡片 | 新设置条目（四层，见 AGENTS.md） |
+| `packages/core/src/agent/context/system-prompt.ts` | **伴随改动**：易变段（`<my_state>` / `<relevant_memories>` / 当前时间 / workdir 状态）移出 system，放到尾部消息的稳定顺序位置 |
+| 文档 | 本页、[dev/04](../dev/04-agent-runtime.md)、[dev/03](../dev/03-data-model.md) 表结构、[dev/01](../dev/01-conventions.md) 常量表 |
+
+#### 待用户拍板（≤3）
+
+1. **是否接受「尾部不再按 30 条 / 4000 token 截断」**——这是缓存收益与上下文留存的共同前提，代价是每轮 prompt 变大（冷缓存按全价计费）。只想小步的话，保留硬顶、只把摘要换成带区间的压缩，收益有限。
+2. **压缩默认阈值**：50 轮 / 窗口占比（建议 40–50%，而不是 80%）。80% 会让单轮成本峰值贴近窗口上限。
+3. **是否一并做「系统提示词易变段移出」**——缓存收益的真正前置。不做则压缩仍有价值（留存 + 反查），但「缓存最大化」不成立。
+
 ### 对话与执行记录查询工具
 
 | 工具 | 用途 |
