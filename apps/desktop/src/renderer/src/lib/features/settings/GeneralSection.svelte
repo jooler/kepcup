@@ -207,6 +207,11 @@
     <div data-settings-anchor="general-task-view-mode">
       <SettingsCatalogFields itemIds={['general.task-view-mode']} />
     </div>
+    <!-- 对话上下文压缩（目录条目 general.conversation-compaction，D151 P4）：
+         自动压缩开关与阈值、保留轮数，以及分离的紧急回落旧窗口开关。 -->
+    <div data-settings-anchor="general-conversation-compaction">
+      <SettingsCatalogFields itemIds={['general.conversation-compaction']} />
+    </div>
     <!-- 收敛条目（2026-11）：点击整区切换内容，通用列表只留一行。
          锚点由页面静态写（覆盖率扫描只认字面量）；深链落到条目行。 -->
     <button

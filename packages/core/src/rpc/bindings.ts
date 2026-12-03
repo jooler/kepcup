@@ -232,6 +232,8 @@ import {
   usageStatsOutputSchema,
   usageSummaryInputSchema,
   usageSummaryOutputSchema,
+  usageCompactionInputSchema,
+  usageCompactionOutputSchema,
   embeddingStatusOutputSchema,
   embeddingConfigureInputSchema,
   skillsListInputSchema,
@@ -389,8 +391,8 @@ import { composeBotReply } from '../agent/compose-reply.js';
 import type { RpcMethodSpec } from './server.js';
 import type { WslStatusReport } from '../sandbox/wsl/setup.js';
 import type { LimaStatusReport } from '../sandbox/lima/setup.js';
-import { localDateKey } from '../memory/local-date.js';
-import { buildUsageStats } from '../domain/usage-stats.js';
+import { localDateKey, localDateStart } from '../memory/local-date.js';
+import { addLocalDays, buildUsageStats } from '../domain/usage-stats.js';
 import { assertAgentSelectable } from '../agent/external/catalog.js';
 import { bindAgentMethods } from './agents-bindings.js';
 import { oauthBindingChanged } from '../apps/disconnect.js';
@@ -2242,6 +2244,31 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         days: input.days ?? 7,
         heatmapDays: input.heatmapDays ?? 365,
       }),
+    ),
+
+    /**
+     * D151 P4 对话压缩遥测：最近压缩记录 + 窗口内对话主循环逐日命中率。
+     * 只读聚合；窗口按本地日（`days` 天含今天），压缩记录不受窗口限制。
+     */
+    'usage.compaction': method(
+      usageCompactionInputSchema,
+      usageCompactionOutputSchema,
+      async (input) => {
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        const days = input.days ?? 7;
+        const now = services.clock.now();
+        const today = localDateKey(new Date(now), timeZone);
+        const startDate = addLocalDays(today, -(days - 1));
+        const since = localDateStart(startDate, timeZone);
+        const telemetry = services.domain!.usage.compactionTelemetry(since);
+        return {
+          days,
+          startDate: telemetry.daily[0]?.date ?? startDate,
+          endDate: telemetry.daily[telemetry.daily.length - 1]?.date ?? today,
+          recent: telemetry.recent,
+          daily: telemetry.daily,
+        };
+      },
     ),
 
     'embedding.status': method(voidInput, embeddingStatusOutputSchema, async () =>

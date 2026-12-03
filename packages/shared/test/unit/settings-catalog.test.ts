@@ -423,6 +423,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'profile.user-name',
       'computer.control',
       'general.workbench',
+      'general.conversation-compaction',
       'general.task-view-mode',
       'remote.enabled',
       'remote.relay',
@@ -686,5 +687,68 @@ describe('general.workbench catalog + update schema (D90)', () => {
       settingsUpdateInputSchema.parse({ workbenchTodoCustomOrder: true }).workbenchTodoCustomOrder,
     ).toBe(true);
     expect(() => settingsUpdateInputSchema.parse({ workbenchTodoCustomOrder: 'yes' })).toThrow();
+  });
+});
+
+describe('general.conversation-compaction catalog + update schema (D151 P4)', () => {
+  it('exposes the five top-level scalars through the generic field editor', () => {
+    const item = getSettingItem('general.conversation-compaction');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('general');
+    expect(item?.scope).toBe('global');
+    expect(item?.card).toBe('field-editor');
+    expect(item?.write.maxMode).toBe('confirm');
+    expect(item?.deepLink).toEqual({
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-conversation-compaction',
+    });
+    expect(item?.store).toEqual({
+      kind: 'settings',
+      paths: [
+        'conversationCompactionEnabled',
+        'conversationCompactionMaxRounds',
+        'conversationCompactionContextRatio',
+        'conversationCompactionKeepRecentRounds',
+        'conversationCompactionLegacyWindow',
+      ],
+      generic: true,
+    });
+    expect(item?.fields.map((field) => field.name)).toEqual([
+      'enabled',
+      'maxRounds',
+      'contextRatio',
+      'keepRecentRounds',
+      'legacyWindow',
+    ]);
+    expect(item?.fields.map((field) => field.path)).toEqual([
+      'conversationCompactionEnabled',
+      'conversationCompactionMaxRounds',
+      'conversationCompactionContextRatio',
+      'conversationCompactionKeepRecentRounds',
+      'conversationCompactionLegacyWindow',
+    ]);
+    expect(itemIdsForSettingsPaths(['conversationCompactionEnabled'])).toContain(
+      'general.conversation-compaction',
+    );
+    // 紧急回落开关与自动压缩是两个字段、两个键。
+    expect(itemIdsForSettingsPaths(['conversationCompactionLegacyWindow'])).toContain(
+      'general.conversation-compaction',
+    );
+  });
+
+  it('enforces the ratio and round bounds in settings.update', () => {
+    expect(settingsUpdateInputSchema.parse({ conversationCompactionContextRatio: 0.7 })).toEqual({
+      conversationCompactionContextRatio: 0.7,
+    });
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionContextRatio: 0.95 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionMaxRounds: 0 }).success,
+    ).toBe(false);
+    expect(
+      settingsUpdateInputSchema.safeParse({ conversationCompactionKeepRecentRounds: -1 }).success,
+    ).toBe(false);
   });
 });

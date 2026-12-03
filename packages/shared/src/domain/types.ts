@@ -4159,6 +4159,68 @@ export const usageStatsOutputSchema = z.object({
 });
 export type UsageStatsOutput = z.infer<typeof usageStatsOutputSchema>;
 
+// --- conversation compaction telemetry (usage.compaction RPC, D151 P4) -----
+
+/**
+ * 一次对话上下文压缩的只读遥测行（D151 P4，不新建表）：记录本身来自
+ * `conversation_compactions`，token 来自 `usage_ledger.loop_type='conversation_compaction'`。
+ * 压缩前后的上下文占用是「该对话最近一轮 turn 主循环 prompt 总量
+ * （input + cacheRead + cacheWrite）」的近似值；查不到对应轮次时为 null。
+ */
+export const usageCompactionEntrySchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  /** 对话内压缩序号（从 1 递增）。 */
+  seq: z.number().int(),
+  /** 本次压缩区间内的用户轮次数。 */
+  rounds: z.number().int(),
+  status: z.enum(['ok', 'partial']),
+  createdAt: z.number(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  /** 压缩 run 的输入 / 输出 token；没有账行时 null。 */
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  /** 压缩前 / 后最近一轮 turn 的上下文占用（prompt token 近似值）；查不到 null。 */
+  contextBefore: z.number().nullable(),
+  contextAfter: z.number().nullable(),
+});
+export type UsageCompactionEntry = z.infer<typeof usageCompactionEntrySchema>;
+
+/**
+ * 对话主循环按本地日的缓存命中率（ΣcacheRead / (Σinput + ΣcacheRead +
+ * ΣcacheWrite)）；窗口内没有账行时 `cacheHitRate` 为 null、其余计数为 0。
+ * 口径只取 `loop_type='turn'`（对话主循环），任务 loop 的独立上下文不混入。
+ */
+export const usageCompactionDailyPointSchema = z.object({
+  date: z.string(),
+  inputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+  /** prompt 总量 = input + cacheRead + cacheWrite。 */
+  promptTokens: z.number(),
+  calls: z.number().int(),
+  cacheHitRate: z.number().nullable(),
+});
+export type UsageCompactionDailyPoint = z.infer<typeof usageCompactionDailyPointSchema>;
+
+export const usageCompactionInputSchema = z.object({
+  /** 命中率窗口（本地日，含今天）；默认 7。 */
+  days: z.number().int().min(1).max(30).optional(),
+});
+
+export const usageCompactionOutputSchema = z.object({
+  /** 窗口天数与本地日区间（与 daily 一一对应，缺数据的日期补 0）。 */
+  days: z.number().int(),
+  startDate: z.string(),
+  endDate: z.string(),
+  /** 最近的压缩记录（新 → 旧，最多 20 条，不受窗口限制）。 */
+  recent: z.array(usageCompactionEntrySchema),
+  /** 窗口内按本地日的对话主循环命中率（含补 0 的日期）。 */
+  daily: z.array(usageCompactionDailyPointSchema),
+});
+export type UsageCompactionOutput = z.infer<typeof usageCompactionOutputSchema>;
+
 /** Embedding status for the settings page (embedding.status RPC). */
 export const embeddingStatusSchema = z.object({
   source: z.enum(['', 'local', 'provider']),

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { UsageStatsOutput, UsageSummaryEntry } from '@kepcup/shared';
+  import type { UsageCompactionOutput, UsageStatsOutput, UsageSummaryEntry } from '@kepcup/shared';
   import { i18n, t } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -7,6 +7,7 @@
   import { toast } from 'svelte-sonner';
   import UsageActivityCard from './usage/UsageActivityCard.svelte';
   import UsageAgentsCard from './usage/UsageAgentsCard.svelte';
+  import UsageCompactionCard from './usage/UsageCompactionCard.svelte';
   import UsageCompositionCard from './usage/UsageCompositionCard.svelte';
   import UsageDetails from './usage/UsageDetails.svelte';
   import UsageModelDonut from './usage/UsageModelDonut.svelte';
@@ -30,6 +31,8 @@
    */
   let stats = $state<UsageStatsOutput | null>(null);
   let entries = $state<UsageSummaryEntry[]>([]);
+  /** D151 P4：只读压缩遥测；核心 locked / 旧版本不支持时保持 null，不阻塞用量页。 */
+  let compaction = $state<UsageCompactionOutput | null>(null);
   let loading = $state(false);
   let rangeDays = $state<7 | 30>(7);
   /** 「统计」是图表看板；「逐日明细」把整块图表区换成可核对的原表。 */
@@ -53,13 +56,18 @@
     const seq = ++requestSeq;
     loading = true;
     try {
-      const [nextStats, summary] = await Promise.all([
+      const [nextStats, summary, nextCompaction] = await Promise.all([
         core.call('usage.stats', { days }) as Promise<UsageStatsOutput>,
         core.call('usage.summary', { days }) as Promise<{ entries: UsageSummaryEntry[] }>,
+        // 压缩遥测是附加块：locked / 旧核心失败时只隐藏它，不影响整页用量。
+        (core.call('usage.compaction', { days: 7 }) as Promise<UsageCompactionOutput>).catch(
+          () => null,
+        ),
       ]);
       if (seq !== requestSeq) return;
       stats = nextStats;
       entries = summary.entries;
+      compaction = nextCompaction;
     } catch (error) {
       if (seq !== requestSeq) return;
       toast.error(
@@ -272,5 +280,8 @@
       byTool={stats.range.byTool}
     />
     <UsageAgentsCard {entries} />
+    {#if compaction !== null}
+      <UsageCompactionCard telemetry={compaction} />
+    {/if}
   {/if}
 </section>

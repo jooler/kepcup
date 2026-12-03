@@ -14,6 +14,7 @@ export const zhCN = {
   'shell.rightPanelHide': '收起右栏',
   'sidebar.chatsEmpty': '还没有对话，点右上角「+」开始',
   'sidebar.runningSuffix': '正在执行',
+  'sidebar.activeTaskBadge': '{count} 个任务进行中',
   'sidebar.resizeHandle': '拖拽调节宽度，双击复位',
   'sidebar.resizeHandleDrag': '拖拽调节宽度',
   'sidebar.resizeHandleReset': '双击复位',
@@ -1501,6 +1502,20 @@ export const zhCN = {
   'settings.usageNote':
     '累计数据来自本地用量账本；趋势、模型占比与构成跟随「近 7 日 / 近 30 日」。',
   'settings.usageEmpty': '还没有模型用量。',
+  'settings.usageCompaction': '对话压缩',
+  'settings.usageCompactionHint': '每次压缩的输入 / 输出 token 与压缩前后上下文占用',
+  'settings.usageCompactionEmpty': '还没有压缩记录。',
+  'settings.usageCompactionSeq': '第 {seq} 次',
+  'settings.usageCompactionStatusOk': '正常',
+  'settings.usageCompactionStatusPartial': '部分',
+  'settings.usageCompactionRounds': '{n} 轮',
+  'settings.usageCompactionTokens': '输入 {input} / 输出 {output}',
+  'settings.usageCompactionContext': '上下文 {before} → {after}',
+  'settings.usageCompactionHitRate': '近 {days} 天对话缓存命中率',
+  'settings.usageCompactionHitRateEmpty': '窗口内没有对话主循环用量。',
+  'settings.usageCompactionHitRateCalls': '{n} 次调用 · {tokens} prompt',
+  'settings.usageCompactionSource':
+    '只统计对话主循环（turn）；上下文为 prompt token 近似值（input + 缓存读 + 缓存写）。',
   'settings.usageLoadFailed': '用量加载失败：{reason}',
   'settings.usageTotalTokens': '累计 Token 数',
   'settings.usagePeakTokens': '峰值 Token 数',
@@ -4196,6 +4211,24 @@ export const zhCN = {
   'settingsItem.general.workbench.title': '工作台',
   'settingsItem.general.workbench.summary': '在侧栏显示工作台入口，统筹事项与备忘',
   'settingsItem.general.workbench.field.enabled': '显示工作台',
+  'settingsItem.general.conversation-compaction.title': '对话上下文压缩',
+  'settingsItem.general.conversation-compaction.summary':
+    '长对话把较早内容自动汇总成一条滚动摘要，控制上下文长度并改善缓存命中',
+  'settingsItem.general.conversation-compaction.field.enabled': '自动压缩',
+  'settingsItem.general.conversation-compaction.field.enabled.hint':
+    '关闭只停止触发新的压缩：已有摘要与压缩边界继续生效，对话内容不会被改动。',
+  'settingsItem.general.conversation-compaction.field.maxRounds': '轮数阈值',
+  'settingsItem.general.conversation-compaction.field.maxRounds.hint':
+    '未被摘要覆盖的用户轮数达到该值即触发压缩，默认 50。',
+  'settingsItem.general.conversation-compaction.field.contextRatio': '上下文占比阈值',
+  'settingsItem.general.conversation-compaction.field.contextRatio.hint':
+    '最近一轮 prompt token 占模型窗口的比例达到该值即触发压缩，范围 0.3–0.9，默认 0.5。',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds': '保留最近轮数',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
+    '压缩终点至少留出的闭环轮数（保守度），默认 0 = 尽量压缩；只影响压缩终点，不影响对话装配。',
+  'settingsItem.general.conversation-compaction.field.legacyWindow': '紧急回落旧窗口',
+  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
+    '仅作紧急回滚：开启后对话装配回到旧的 30 条消息 / 4000 token 窗口。与「自动压缩」互不影响，压缩正常时保持关闭。',
   'settingsItem.general.task-loop.title': '任务 Loop',
   'settingsItem.general.task-loop.summary': '长任务的空转保护、无活动超时、最长运行与软预算',
   'settingsItem.general.task-loop.field.idleGuardEnabled': '启用空转检测',

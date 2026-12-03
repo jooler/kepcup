@@ -257,6 +257,8 @@ import {
   usageStatsInputSchema,
   usageStatsOutputSchema,
   usageSummaryOutputSchema,
+  usageCompactionInputSchema,
+  usageCompactionOutputSchema,
   wikiHistoryEntrySchema,
   wikiPageSchema,
   wikiSearchHitSchema,
@@ -3508,6 +3510,7 @@ export const rpcMethodSchemas = {
 
   'usage.summary': { input: usageSummaryInputSchema, output: usageSummaryOutputSchema },
   'usage.stats': { input: usageStatsInputSchema, output: usageStatsOutputSchema },
+  'usage.compaction': { input: usageCompactionInputSchema, output: usageCompactionOutputSchema },
 
   'embedding.status': { input: voidInput, output: embeddingStatusOutputSchema },
   'embedding.configure': {
@@ -4328,6 +4331,7 @@ export const APP_METHODS = [
   'profile.card',
   'usage.summary',
   'usage.stats',
+  'usage.compaction',
   'embedding.status',
   'embedding.configure',
   'embedding.download',

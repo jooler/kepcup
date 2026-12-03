@@ -16,6 +16,7 @@ export const enUS = {
   'shell.rightPanelHide': 'Hide right panel',
   'sidebar.chatsEmpty': 'No conversations yet. Click + in the top right to start.',
   'sidebar.runningSuffix': 'Running',
+  'sidebar.activeTaskBadge': '{count} active tasks',
   'sidebar.resizeHandle': 'Drag to resize, double-click to reset',
   'sidebar.resizeHandleDrag': 'Drag to resize',
   'sidebar.resizeHandleReset': 'Double-click to reset',
@@ -1563,6 +1564,21 @@ export const enUS = {
   'settings.usageNote':
     'Totals come from the local usage ledger; trends, model shares, and composition follow the 7-day / 30-day range.',
   'settings.usageEmpty': 'No model usage yet.',
+  'settings.usageCompaction': 'Conversation compaction',
+  'settings.usageCompactionHint':
+    'Input / output tokens per compaction and context occupancy before and after',
+  'settings.usageCompactionEmpty': 'No compactions yet.',
+  'settings.usageCompactionSeq': 'Compaction {seq}',
+  'settings.usageCompactionStatusOk': 'OK',
+  'settings.usageCompactionStatusPartial': 'Partial',
+  'settings.usageCompactionRounds': '{n} rounds',
+  'settings.usageCompactionTokens': 'Input {input} / output {output}',
+  'settings.usageCompactionContext': 'Context {before} → {after}',
+  'settings.usageCompactionHitRate': 'Conversation cache hit rate over {days} days',
+  'settings.usageCompactionHitRateEmpty': 'No conversation main-loop usage in this window.',
+  'settings.usageCompactionHitRateCalls': '{n} calls · {tokens} prompt',
+  'settings.usageCompactionSource':
+    'Conversation main loop (turn) only; context is an approximate prompt token count (input + cache read + cache write).',
   'settings.usageLoadFailed': 'Failed to load usage: {reason}',
   'settings.usageTotalTokens': 'Total tokens',
   'settings.usagePeakTokens': 'Peak tokens',
@@ -4436,6 +4452,24 @@ export const enUS = {
   'settingsItem.general.workbench.summary':
     'Show a Workbench entry in the sidebar to organize tasks and notes',
   'settingsItem.general.workbench.field.enabled': 'Show Workbench',
+  'settingsItem.general.conversation-compaction.title': 'Conversation context compaction',
+  'settingsItem.general.conversation-compaction.summary':
+    'Long conversations roll earlier content into one summary, keeping context bounded and cache hits high',
+  'settingsItem.general.conversation-compaction.field.enabled': 'Automatic compaction',
+  'settingsItem.general.conversation-compaction.field.enabled.hint':
+    'Turning this off only stops new compactions: the existing summary and compaction boundary still apply, and conversation content is unchanged.',
+  'settingsItem.general.conversation-compaction.field.maxRounds': 'Round threshold',
+  'settingsItem.general.conversation-compaction.field.maxRounds.hint':
+    'Compact once this many user rounds are not covered by the summary yet. Default 50.',
+  'settingsItem.general.conversation-compaction.field.contextRatio': 'Context ratio threshold',
+  'settingsItem.general.conversation-compaction.field.contextRatio.hint':
+    'Compact once the latest round prompt tokens reach this share of the model window (0.3–0.9, default 0.5).',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds': 'Keep recent rounds',
+  'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
+    'Closed rounds to leave uncompacted at the tail (conservativeness). Default 0 = compact as much as possible; only affects the compaction boundary, not context assembly.',
+  'settingsItem.general.conversation-compaction.field.legacyWindow': 'Emergency legacy window',
+  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
+    'Emergency rollback only: context assembly returns to the old 30-message / 4000-token window. Independent of automatic compaction; keep it off while compaction is healthy.',
   'settingsItem.general.task-loop.title': 'Task loop',
   'settingsItem.general.task-loop.summary':
     'Idle-loop protection, inactivity timeout, maximum run time and a soft budget for long tasks',

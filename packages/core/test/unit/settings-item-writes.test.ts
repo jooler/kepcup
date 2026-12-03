@@ -1255,4 +1255,50 @@ describe('validation and widening fixes (D89 review)', () => {
     // 同级设置不受影响。
     expect(rig.settings().workbenchEnabled).toBe(false);
   });
+
+  it('general.conversation-compaction writes its five top-level scalars independently (D151 P4)', () => {
+    const rig = harness();
+    const entry = item('general.conversation-compaction');
+    const adapter = rig.adapters(entry);
+    expect(adapter.read(entry, rig.target, {}).values).toEqual({
+      enabled: true,
+      maxRounds: 50,
+      contextRatio: 0.5,
+      keepRecentRounds: 0,
+      legacyWindow: false,
+    });
+    adapter.write!(
+      entry,
+      {
+        next: {
+          enabled: false,
+          maxRounds: 20,
+          contextRatio: 0.7,
+          keepRecentRounds: 2,
+          legacyWindow: true,
+        },
+        secrets: {},
+      },
+      rig.target,
+    );
+    expect(rig.settings()).toMatchObject({
+      conversationCompactionEnabled: false,
+      conversationCompactionMaxRounds: 20,
+      conversationCompactionContextRatio: 0.7,
+      conversationCompactionKeepRecentRounds: 2,
+      conversationCompactionLegacyWindow: true,
+    });
+    // 紧急回落开关与「自动压缩」分离：只改 legacyWindow 不动 enabled。
+    adapter.write!(entry, { next: { legacyWindow: false }, secrets: {} }, rig.target);
+    expect(rig.settings().conversationCompactionLegacyWindow).toBe(false);
+    expect(rig.settings().conversationCompactionEnabled).toBe(false);
+    // 越界值由通用适配器拒绝（不静默夹取）。
+    expect(adapter.normalize!(entry, { contextRatio: 0.95 }, rig.target)).toMatchObject({
+      ok: false,
+    });
+    expect(adapter.normalize!(entry, { maxRounds: 0 }, rig.target)).toMatchObject({ ok: false });
+    expect(adapter.normalize!(entry, { keepRecentRounds: -1 }, rig.target)).toMatchObject({
+      ok: false,
+    });
+  });
 });
