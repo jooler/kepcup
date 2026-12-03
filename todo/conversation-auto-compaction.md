@@ -70,14 +70,14 @@
 
 ### P0.5 系统提示词易变段下沉（本期一并做，排在 P1 之前；独立可回滚）
 
-- [ ] 不做则缓存命中止于易变段之前、对话段永不命中，压缩拿不到缓存收益。
-- [ ] **目标（写死）**：无压缩、仅时间 / 记忆 / workdir 变化时，`system + <conversation_context>` **对话前缀**稳定可命中；**不是**整个 system「相邻两轮逐字节相同」（skills / access / workspace / schedules / watches 等慢变段本期不搬，偶发打断可接受）。
-- [ ] **位置（写死，禁止「之前」）**：把 `<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」/ `<workdir>` 的 git 状态移出 system，放进同一条用户消息里一个固定顺序的块，标签名稳定；插入点 = **`<conversation_context>` 之后、`<tasks>` / trigger 之前**。`buildSystemPrompt` 的段序与预算逻辑保持其余部分不变。
-- [ ] **本期不搬（列明）**：`skills` / `access` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等仍留 system；工具描述与各段文案不动（变更会额外破坏一次缓存）。
-- [ ] **`micro_app_context`**：现状夹在 summary 与 recent 之间，微应用一更新就打断 recent 前缀。P0.5 一并移到 `conversation_context` 之后（与易变块同区或紧邻），否则接受其打断 recent 缓存。
-- [ ] 影响面：所有 `buildSystemPrompt` 调用方与快照测试（`system-prompt-*.test.ts` 一批）、ACP 版 `buildAgentSessionPrompt`（若同源）。
-- [ ] 验收：无压缩、仅易变输入变化时，`system + <conversation_context>` 前缀两次构建相等；变化只出现在 conversation 之后的易变块；现有 system prompt 快照测试按新位置更新。
-- [ ] 回滚：特性开关 settings `general.prompt-cache-stability`，关闭即回到现拼法（P0.5 与 P1/P2 解耦，可单独撤回）。与 `general.conversation-compaction.enabled` **分离**——前者管易变段位置，后者管是否触发压缩。
+- [x] 不做则缓存命中止于易变段之前、对话段永不命中，压缩拿不到缓存收益。
+- [x] **目标（写死）**：无压缩、仅时间 / 记忆 / workdir 变化时，`system + <conversation_context>` **对话前缀**稳定可命中；**不是**整个 system「相邻两轮逐字节相同」（skills / access / workspace / schedules / watches 等慢变段本期不搬，偶发打断可接受）。
+- [x] **位置（写死，禁止「之前」）**：把 `<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」/ `<workdir>` 的 git 状态移出 system，放进同一条用户消息里一个固定顺序的块，标签名稳定；插入点 = **`<conversation_context>` 之后、`<tasks>` / trigger 之前**。`buildSystemPrompt` 的段序与预算逻辑保持其余部分不变。
+- [x] **本期不搬（列明）**：`skills` / `access` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等仍留 system；工具描述与各段文案不动（变更会额外破坏一次缓存）。
+- [x] **`micro_app_context`**：现状夹在 summary 与 recent 之间，微应用一更新就打断 recent 前缀。P0.5 一并移到 `conversation_context` 之后（与易变块同区或紧邻），否则接受其打断 recent 缓存。
+- [x] 影响面：所有 `buildSystemPrompt` 调用方与快照测试（`system-prompt-*.test.ts` 一批）、ACP 版 `buildAgentSessionPrompt`（若同源）。ACP 路径本期不启用下沉（其 run 段已带易变段，且会话在 Agent 进程内单调追加），保持旧拼法。
+- [x] 验收：无压缩、仅易变输入变化时，`system + <conversation_context>` 前缀两次构建相等；变化只出现在 conversation 之后的易变块；现有 system prompt 快照测试按新位置更新（直接调用 `buildSystemPrompt` 的既有快照保持旧拼法，orchestrator 新布局由 `system-prompt-prefix-stability` 单测与 `prompt-cache` 集成测试覆盖）。
+- [x] 回滚：顶层设置 `promptCacheStability`（默认 `true`；内部回滚开关，本阶段不登记设置目录、无 UI），关闭即回到现拼法（P0.5 与 P1/P2 解耦，可单独撤回）。与 `general.conversation-compaction.enabled` **分离**——前者管易变段位置，后者管是否触发压缩。
 
 ### P1 压缩 loop 与触发（写入但装配未切换）
 

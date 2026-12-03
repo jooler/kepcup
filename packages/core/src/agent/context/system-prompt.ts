@@ -18,6 +18,7 @@ import {
   type NativeCapabilityKey,
 } from '@kepcup/shared';
 import { truncateToBudget } from '../tokens.js';
+import { renderMicroAppContext, type MicroAppContextEntry } from './conversation.js';
 import { APP_REQUEST_CONNECTION_RULE } from '../../apps/prompt.js';
 import { MAIL_REQUEST_SETUP_RULE, mailRequestSetupRule } from '../../mail/prompt.js';
 import { SETTINGS_READ_ONLY_RULE, SETTINGS_RULE } from '../../settings/prompt.js';
@@ -107,6 +108,13 @@ export interface SystemPromptInput {
   projectRole?: 'lead' | 'member' | undefined;
   /** Bound workdir body for <workdir> (P04); omitted when nothing is bound. */
   workdir?: string;
+  /**
+   * D151 P0.5「系统提示词易变段下沉」：`true` 时 `<my_state>` /
+   * `<relevant_memories>` / `<conversation_info>` 的当前时间 / `<workdir>` 都不进
+   * system prompt（改由同一条 user message 的 `<run_context>` 携带，见
+   * `buildRunVolatileContext`）。缺省 / `false` = 现状逐字节不变。
+   */
+  promptCacheStability?: boolean | undefined;
   /** Workspace info for <workspace> (P02); omitted outside response loops. */
   workspace?: { path: string; entries: string[]; toolchains?: string[] };
   /** Access & sandbox state for <access> (P03). */
@@ -905,6 +913,64 @@ function currentTimeLine(now: Date, timeZone: string): string {
 }
 
 /**
+ * D151 P0.5：内置引擎的易变段块 `<run_context>`，放进**对话段之后**的 user
+ * message（orchestrator 固定顺序：`<conversation_context>` → `<run_context>` →
+ * continuation → `<tasks>` → `<trigger>`）。system prompt 仍是「会话级」内容，
+ * 相邻两轮不变，对话前缀因此可命中供应商 prompt cache。
+ *
+ * 标签名与顺序是**稳定契约**（改动会造成一次全量缓存失效）：
+ *
+ *   <run_context>
+ *   <current_time>当前时间：YYYY-MM-DD HH:MM:SS（timeZone）</current_time>
+ *   <my_state>…</my_state>
+ *   <relevant_memories>…</relevant_memories>
+ *   <workdir>…</workdir>
+ *   <micro_app_context>…</micro_app_context>
+ *   </run_context>
+ *
+ * 空段整段省略；全空返回 ''（调用方过滤空串）。各段正文复用 `section()` 的
+ * 闭合标签中和逻辑，禁止把 my_state / relevant_memories / workdir 裸文本直接拼接；
+ * 正文里伪造的 `<run_context>` / `</run_context>` 也会被转义（见下方 helper）。
+ * `micro_app_context` 与 `buildConversationContext` 共用 `renderMicroAppContext`
+ * （单一渲染源，字节一致）。
+ *
+ * 外部智能体（ACP）不走本块：它的 run 级段（`buildAgentRunContext`）已包含
+ * current_time / my_state / relevant_memories / workdir，重复注入会多一份。
+ */
+export function buildRunVolatileContext(input: {
+  now: Date;
+  timeZone: string;
+  myState?: string | undefined;
+  relevantMemories?: string | undefined;
+  workdir?: string | undefined;
+  microAppSummaries?: readonly MicroAppContextEntry[] | undefined;
+}): string {
+  const parts = [
+    section('current_time', currentTimeLine(input.now, input.timeZone)),
+    section('my_state', input.myState ?? ''),
+    section('relevant_memories', input.relevantMemories ?? ''),
+    section('workdir', input.workdir ?? ''),
+    renderMicroAppContext(input.microAppSummaries ?? []),
+  ]
+    // `section()` 只中和段自己的闭合标签；外层 `<run_context>` 的边界也要防
+    // 正文伪造（否则 `</run_context>` 能提前关掉外层块）。开标签一并转义，
+    // 避免嵌套伪造让读取方配错闭合标签。
+    .map(neutralizeRunContextBoundary)
+    .filter((part): part is string => part.length > 0);
+  if (parts.length === 0) return '';
+  return `<run_context>\n${parts.join('\n')}\n</run_context>`;
+}
+
+/** 中和正文里伪造的 `<run_context>` / `</run_context>` 字面标签（大小写不敏感）。 */
+function neutralizeRunContextBoundary(text: string): string {
+  // 与 `section()` 同一边界口径：只命中完整标签名，`<run_context_v2>` 之类不动。
+  return text.replace(
+    /<(\s*\/?\s*run_context)(?=[\s>/]|$)/gi,
+    (_match, name: string) => `<\\${name}`,
+  );
+}
+
+/**
  * `<user_identity>`（62.05 §4，62.11 C2）：唯一的新段，恒小（~60 token）。只在
  * 宿主提供了本轮说话主体（speaker）时出现——单用户无主体目录 = 段不存在（现状）。
  * 直聊 / 看板卡等「一对一」形态 = 「当前与你对话的是 {名字}{；备注}」（备注取
@@ -968,6 +1034,10 @@ function grantsLine(grants: Grant[]): string {
 export function buildSystemPrompt(input: SystemPromptInput): string {
   const { bot } = input;
   const isTurn = input.loop === 'turn';
+  // D151 P0.5：开启时易变段（时间 / 我的状态 / 相关记忆 / workdir）不进 system，
+  // 改由 `buildRunVolatileContext` 放进对话段之后的 `<run_context>`。缺省 / false
+  // = 逐字节现状（大量既有调用方与快照测试直接调用本函数）。
+  const stablePrefix = input.promptCacheStability === true;
   const { identity: identityText, persona: personaText } = identityAndPersona(bot);
   const conversationInfo = [
     ...conversationInfoLines(
@@ -978,7 +1048,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       input.humanPrincipals,
       input.speaker,
     ),
-    currentTimeLine(input.now, input.timeZone),
+    ...(stablePrefix ? [] : [currentTimeLine(input.now, input.timeZone)]),
   ].join('\n');
 
   const workspaceSection =
@@ -1169,13 +1239,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       input.hasProfileLookupTool === false ? USER_PROFILE_SUMMARY_NOTE : USER_PROFILE_LOOKUP_HINT,
     ),
     section('hard_constraints', input.hardConstraints ?? ''),
-    section('my_state', input.myState ?? ''),
+    // D151 P0.5：易变段下沉后不再进 system（见 buildRunVolatileContext）。
+    section('my_state', stablePrefix ? '' : (input.myState ?? '')),
     section('schedules', input.schedules ?? ''),
     section('workbench', isTurn && isButler ? (input.workbench ?? '') : ''),
     section('watches', input.watches ?? ''),
     section('triggers', input.triggers ?? ''),
     section('mail_accounts', input.mailAccounts ?? ''),
-    section('relevant_memories', input.relevantMemories ?? ''),
+    section('relevant_memories', stablePrefix ? '' : (input.relevantMemories ?? '')),
     // <user_identity>（62.05 §4）：conversation_info 之前的独立小段，说话主体
     // 未提供时整段缺席（现状逐字节）。
     userIdentitySection(input.conversation, input.speaker),
@@ -1201,7 +1272,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
           )
         : '',
     ),
-    section('workdir', workdirSection),
+    section('workdir', stablePrefix ? '' : workdirSection),
     section('workspace', workspaceSection),
     section('access', accessSection),
     // 04 文档段落顺序：<wiki_topics>（P09，段 11）之后是 <skills>（P08，段 12）、

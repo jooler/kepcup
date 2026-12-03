@@ -1372,6 +1372,15 @@ export const settingsSchema = z.object({
    * 本字段（仍走轻量模型链）。
    */
   backgroundModel: z.string().default('').catch(''),
+  /**
+   * D151 P0.5「系统提示词易变段下沉」的**内部回滚开关**（默认开，不登记设置目录
+   * 条目、本阶段不做 UI）：开启时 `<my_state>` / `<relevant_memories>` /
+   * `<conversation_info>` 的当前时间 / `<workdir>` 移出 system prompt，放进同一条
+   * user message 里 `<conversation_context>` 之后的 `<run_context>` 块；关闭即
+   * **逐字节**回到旧拼法。与压缩触发开关（`conversation-compaction.enabled`，P4）
+   * 分离——本开关只决定易变段的位置，不决定是否压缩。
+   */
+  promptCacheStability: z.boolean().default(true),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
   /**

@@ -107,6 +107,7 @@ import {
   buildAgentRunContext,
   mapToolNames,
   buildAgentSessionPrompt,
+  buildRunVolatileContext,
   buildSystemPrompt,
   type CardPromptContext,
   type HumanPrincipalLabel,
@@ -276,7 +277,6 @@ import {
   buildTaskReplaySegment,
   isTerminalStatus as isTerminalTaskStatus,
   TaskHost,
-  taskState,
   type TaskBrief,
   type TaskOutcome,
   type TaskRunControl,
@@ -4846,6 +4846,11 @@ export class Orchestrator {
     const taskWorktree =
       exec.kind === 'task' ? this.#deps.workdirs.taskWorktreeOfTask(exec.task) : null;
     const loopType = isTask ? ('task' as const) : ('turn' as const);
+    // D151 P0.5「系统提示词易变段下沉」：本 run 读一次回滚开关。开启时
+    // `<my_state>` / `<relevant_memories>` / 当前时间 / `<workdir>` 移出 system，
+    // 放进对话段之后的 `<run_context>`（内置引擎；外部智能体的 run 段已有这些）。
+    // 关闭 = 逐字节回到旧拼法，与压缩触发开关无关。
+    const promptCacheStability = this.#deps.settings.get().promptCacheStability !== false;
     /**
      * 本 run 是语音对话模式下的对话轮（53 号修订 v3）：只影响对话轮的提示词
      * 与 Bot 可见回复的 origin 标记；任务轮永不为真（任务消息不外播）。
@@ -4996,6 +5001,11 @@ export class Orchestrator {
       // `runtime.agent` is the bot's task engine — a task of an external-agent
       // bot runs on the agent in a session of its own (§8.5); a turn never does.
       const agentId = isTask ? this.#taskAgentIdOf(bot) : '';
+      // D151 P0.5：「易变段下沉」只对内置引擎生效。外部智能体（ACP）的 run 段
+      // （buildAgentRunContext）本就携带当前时间 / 记忆 / workdir，且会话在 Agent
+      // 进程内单调追加、没有「system + 对话段」前缀可保——保持旧 system 拼法
+      // （含 lazy workdir），避免 fallback / session prompt 少段。
+      const stableBuiltinPrompt = promptCacheStability && agentId.length === 0;
       const engine = isTask ? this.#engineFor(bot) : this.#deps.engine;
       if (agentId.length > 0) {
         if (engine === null) {
@@ -5106,12 +5116,16 @@ export class Orchestrator {
           ...(absorbedImages.length > 0 ? { images: absorbedImages } : {}),
         };
       };
+      // D112 P2（55 §8.5）：微应用进度摘要注入下一轮（last-wins、不进消息列表）。
+      // D151 P0.5：开关开启且走内置引擎时，它改由 `<run_context>` 携带（不再夹在
+      // `<summary>` 与 `<recent_messages>` 之间打断对话前缀）；外部智能体没有
+      // volatile 块，仍留在对话段里（不丢数据）。
+      const microAppSummaries = this.#deps.microAppSummariesFor?.(batch.conversationId) ?? [];
       const contextSegment = buildConversationContext({
         summary: conv.summary,
         recent: recentFiltered,
         options: renderOptions,
-        // D112 P2（55 §8.5）：微应用进度摘要注入下一轮（last-wins、不进消息列表）。
-        microAppSummaries: this.#deps.microAppSummariesFor?.(batch.conversationId) ?? [],
+        microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
       });
       // A turn's trigger: one <trigger> per source batch (batches buffered
       // during the previous turn arrive merged, each keeping its reason); a
@@ -5159,9 +5173,6 @@ export class Orchestrator {
       const tasksSegment = isTask
         ? buildPeerTasksSegment(this.#taskHost.list(identity), identity.runId)
         : buildTasksSegment(this.#taskHost.list(identity), this.#deps.clock.now());
-      const contextAndContinuation = [contextSegment, continuation?.segment, tasksSegment]
-        .filter((part): part is string => typeof part === 'string' && part.length > 0)
-        .join('\n\n');
 
       const workspacePath = workspacePathFor(this.#deps.paths, batch.botId, batch.conversationId);
       this.#deps.gateway.ensureWorkspace(identity);
@@ -5784,6 +5795,44 @@ export class Orchestrator {
             ...(watchesSection.length > 0 ? { watches: watchesSection } : {}),
             ...(mailSection.length > 0 ? { mailAccounts: mailSection } : {}),
           };
+      // D151 P0.5：开关开启且走内置引擎时 workdir body 只取一次，`<run_context>`
+      // 与 buildSystemPrompt 共用（避免两次调用得到不同 git 状态）。外部智能体
+      // 的 run 段自己取 workdir（且没有 volatile 块），这里不重复取。关闭时保持
+      // 原来的 lazy 调用（buildSystemPrompt 回调里）——逐字节现状。
+      const workdirPromptBody = stableBuiltinPrompt
+        ? await this.#deps.workdirs.promptSection(
+            batch.conversationId,
+            taskWorktree !== null ? { root: taskWorktree.path } : {},
+          )
+        : null;
+      // 易变段块只给内置引擎：外部智能体的 run 段（buildAgentRunContext）已包含
+      // current_time / my_state / relevant_memories / workdir，不重复注入。
+      const volatileSegment = stableBuiltinPrompt
+        ? buildRunVolatileContext({
+            now: new Date(this.#deps.clock.now()),
+            timeZone: this.#deps.timeZone,
+            ...('myState' in memorySections && memorySections.myState !== undefined
+              ? { myState: memorySections.myState }
+              : {}),
+            ...('relevantMemories' in memorySections &&
+            memorySections.relevantMemories !== undefined
+              ? { relevantMemories: memorySections.relevantMemories }
+              : {}),
+            ...(workdirPromptBody !== null ? { workdir: workdirPromptBody } : {}),
+            microAppSummaries,
+          })
+        : '';
+      // D151 P0.5 顺序写死（缓存口径）：conversation_context → run_context →
+      // continuation → tasks → trigger。易变块必须在对话段之后、tasks / trigger
+      // 之前，否则对话段前缀每轮仍变。
+      const contextAndContinuation = [
+        contextSegment,
+        volatileSegment,
+        continuation?.segment,
+        tasksSegment,
+      ]
+        .filter((part): part is string => typeof part === 'string' && part.length > 0)
+        .join('\n\n');
       // P08: <skills> lists names + descriptions only (design 05 加载方式);
       // the model reads the full SKILL.md via the read tool when needed.
       // P2 注入模型：插件贡献的公共技能按有效启用集过滤（Bot 私有技能不受影响）。
@@ -6286,11 +6335,18 @@ export class Orchestrator {
               ? { projectRole: bot.id === conv.leadBotId ? ('lead' as const) : ('member' as const) }
               : {}),
             ...(cardPrompt !== undefined ? { card: cardPrompt } : {}),
-            workdir:
-              (await this.#deps.workdirs.promptSection(
-                batch.conversationId,
-                taskWorktree !== null ? { root: taskWorktree.path } : {},
-              )) ?? undefined,
+            // D151 P0.5：仅内置引擎启用下沉时用预取的 workdir body（与
+            // `<run_context>` 同源）；关闭或外部智能体保持原来的 lazy 调用
+            // （逐字节现状；ACP fallback 的 system 也不掉段）。
+            ...(stableBuiltinPrompt
+              ? { promptCacheStability: true, workdir: workdirPromptBody ?? undefined }
+              : {
+                  workdir:
+                    (await this.#deps.workdirs.promptSection(
+                      batch.conversationId,
+                      taskWorktree !== null ? { root: taskWorktree.path } : {},
+                    )) ?? undefined,
+                }),
             workspace: {
               path: workspacePath,
               entries: this.#deps.gateway.workspaceTopLevel(workspacePath),

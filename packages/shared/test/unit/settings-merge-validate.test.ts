@@ -125,6 +125,20 @@ describe('appLanguage (renderer-synced UI language)', () => {
   });
 });
 
+describe('promptCacheStability (D151 P0.5 rollback switch)', () => {
+  it('defaults to true and accepts an explicit boolean through settings.update', () => {
+    expect(settingsSchema.parse({}).promptCacheStability).toBe(true);
+    expect(settingsUpdateInputSchema.parse({ promptCacheStability: false })).toEqual({
+      promptCacheStability: false,
+    });
+    // 缺省 = 不覆盖存储值（settings.update 只合并 patch 里出现的键）。
+    expect(settingsUpdateInputSchema.parse({}).promptCacheStability).toBeUndefined();
+    expect(settingsUpdateInputSchema.safeParse({ promptCacheStability: 'true' }).success).toBe(
+      false,
+    );
+  });
+});
+
 describe('plugin marketplace settings keys (D104 P1-1)', () => {
   it('settings.update accepts the three keys and rejects malformed ones', () => {
     expect(

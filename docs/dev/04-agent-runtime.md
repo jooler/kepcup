@@ -198,14 +198,16 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 - **验收规则**：任务提示词要求代码类任务把测试 / lint / build 写进计划，并在结果里写明命令与结果；宿主不自动跑测试。
 - **大输出与详细历史（P3）**：内置任务单条工具输出超过 `TOOL_OUTPUT_MAX_CHARS` 时写到 workspace `.tool-output/<runId>/<seq>.txt`，模型只拿到头 + 尾 + 路径 + 字符数（仍包 `<untrusted>`）；写失败 / 路径不安全退回原有截断，随 run 结算删除。任务与子代理有 `get_run_steps({run_id, from_seq?, limit?})` 读取自己 / 当前对话本 Bot 的步骤详情（结果仍截断并包 `<untrusted>`）；对话轮不注册该工具，外部智能体经能力包过滤不注入。
 
-### 对话上下文压缩（D151，已确认：2026-12-03，未实施）
+### 对话上下文压缩（D151，P0 / P0.5 已实施；P1+ 未实施）
 
 设计见 [design/02 §对话上下文自动压缩](../design/02-execution.md#对话上下文自动压缩d151已确认2026-12-03待实施)；执行计划 [todo/conversation-auto-compaction.md](../../todo/conversation-auto-compaction.md)。现状与目标落点（含同日审查拍板）：
 
 - **现状**：摘要在 `agent/loops/conversation-summary.ts`（`conversation_summary` job，轻量模型；触发按 `lastSeq - summaryUptoSeq`，常量名 `SUMMARY_TRIGGER_UNSUMMARIZED`=50；prompt 写 ≤800 字、zod `max(4000)`），落 `conversations.summary` / `summary_upto_seq`（`MessagesService.setSummary` / `unsummarized`）；装配在 `dispatch/orchestrator.ts` `#executeRun`（`#contextMessages(…, 120)` → `buildConversationContext`）；尾巴上限 `RECENT_MESSAGES_MAX`=30 / `RECENT_MESSAGES_TOKEN_BUDGET`=4000。enqueue：setup 失败早退 + 结算主路径（crash catch 不 enqueue；task settle 也会走）。
 - **目标**：改成「单条滚动摘要 + 压缩边界之后的消息」。新 loop `conversation_compaction`（一次结构化调用，复用 `LlmPurpose='summary'` 的后台模型链）、新表 `conversation_compactions`（区间 / 源消息 id 端点 / `ok|partial`；失败不落库）、标记位继续用 `summary_upto_seq`（与摘要同事务）；`#contextMessages` 的 120 行硬顶放宽为「标记位之后全部」，压缩阈值取代 `RECENT_MESSAGES_*` 作为上下文上限。装配摘要源 = `latestCompaction ?? conversations.summary`。
 - **阈值数据**：`UsageService.usageForRun(turnRunId, resolveWindow).contextTokens / contextWindow`（供应商口径 prompt tokens，同 `tasks.usage` 的解析方式），不做每轮全量 tokenize。**`turnRunId` = 该对话最近一次 turn run**；禁止 task/subagent/compaction runId；无 turn usage / 无窗口 → 只按用户轮数。轮数口径从现状「seq 差」迁为「用户轮」。
-- **缓存前置（关键，P0.5）**：系统提示词每 run 重算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」（到秒，`currentTimeLine`）/ `<workdir>` 状态都在消息之前，所以现状下缓存命中止于它们之前——只做压缩拿不到「缓存最大化」。易变段下沉已确认纳入本期，排在压缩 loop 之前（独立可回滚）：插入点写死为 **`<conversation_context>` 之后、`tasks`/trigger 之前**；验收 = 对话前缀稳定（非整个 system 逐字节相同）。skills/access/workspace 等慢变段本期不搬。
+- **易变段下沉（P0.5，已实施）**：系统提示词每 run 重算，`<my_state>` / `<relevant_memories>` / `<conversation_info>` 的「当前时间」（到秒，`currentTimeLine`）/ `<workdir>` 状态原本都在消息之前，缓存命中止于它们之前——只做压缩拿不到「缓存最大化」。现由顶层设置 `promptCacheStability`（默认 `true`；内部回滚开关，本阶段不登记设置目录、无 UI，与压缩开关完全分离）控制：开启时内置引擎把这四段移出 system，由 `agent/context/system-prompt.ts` 的 `buildRunVolatileContext` 渲染成 user message 里的 `<run_context>`，插入点固定为 **`<conversation_context>` 之后、continuation / `<tasks>` / trigger 之前**；标签名与顺序是稳定契约（`<current_time>` → `<my_state>` → `<relevant_memories>` → `<workdir>` → `<micro_app_context>`），空段整段省略，段正文走 `section()` 的闭合标签中和，外层 `<run_context>` 边界也中和。验收 = 对话前缀稳定（`system + <conversation_context>` 两次构建逐字节相等；非整个 system 逐字节相同）。关闭 = **逐字节**回到旧拼法（四段回到 system，workdir 在 `buildSystemPrompt` 回调里 lazy 取）。慢变段（`skills` / `access` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等）仍留 system。
+- **`micro_app_context` 位置（P0.5）**：开关开 + 内置引擎 → 进 `<run_context>`（不在 conversation 段内重复，不再打断 `<recent_messages>` 前缀）；开关关 → 仍夹在 `<summary>` 与 `<recent_messages>` 之间；外部智能体没有 volatile 块 → 仍留在 conversation 段（不丢数据；ACP 的 run 段自带时间 / 记忆 / workdir）。
+- **外部智能体（ACP）不启用下沉**：`buildSystemPrompt` 对 `agentId.length > 0` 仍走旧拼法（含当前时间 / 记忆 / workdir），避免 fallback / session prompt 掉段；ACP prompt 块顺序本期不改（会话在 Agent 进程内单调追加，没有「system + 对话段」前缀可保）。
 - **开关语义**：`enabled=false` = 停触发 + 保 marker 全量尾部（不回落 30/4000）；紧急回落窗口 flag 与 `enabled` 分离；`keepRecentRounds` = 压缩 `end_seq` 保守度，不截装配尾；单次上限 `COMPACTION_MAX_ROUNDS_PER_JOB=50`。
 - **单飞**：只挡重复压缩 enqueue/run，不阻塞新 turn。
 - **不改的**：`<tasks>` / 触发段仍在上下文段之后（缓存友好，保持顺序）；工具描述与系统提示词模板文案任何变动都会额外破坏一次缓存，压缩上线不与提示词改动捆一个版本。反查仍用现有 `search_messages` / `get_messages_around`（有 viewer 过滤与 limit，非字面全历史）。
@@ -242,6 +244,8 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 > **D105 P4 补记（现状事实）**：`<recommended_skills>` 段与 `install_skill` 工具已删除（预置技能目录随商店化清空），第 13 行的阶梯收敛为**插件阶梯**——①已安装技能（`<skills>`）；②`plugin_search` → `plugin_request_install`（官方插件市场确认卡）。`skill_preset` 审批 kind 不再有产出方；`skill_import` 仍服务于右栏技能面板的手动导入（`skills.import` RPC）。详见 design/22 的 D105 P4 补记。
 
 管家另有 `<butler_rules>`，初始化访谈期间另有 `<setup_interview>`（访谈只在内置引擎上跑）。对话轮的 MCP 说明并入 `<capabilities>`，没有单独的 `<mcp_tools>` 段。
+
+**P0.5 易变段 `<run_context>`（不在 system 模板里）**：`promptCacheStability` 开启（默认）时，内置引擎的 `<current_time>`（原 `<conversation_info>` 末行）、`<my_state>`、`<relevant_memories>`、`<workdir>` 与 `<micro_app_context>` 不再进入上表，改由 `buildRunVolatileContext` 放进同一条 user message 的 `<run_context>`：顺序固定为 `<conversation_context>` → `<run_context>` → continuation → `<tasks>` → `<trigger>`，system 的其余段序 / 预算不变。开关关闭或外部智能体（ACP）路径仍按上表旧拼法（外部 Agent 的 run 段本来就带这些段）。
 
 **`<communication_principles>` / `<notes>` / `<skill_criteria>`（2026-12-02 用户要求的统一口径）**：三段固定在 `<host_rules>` 之后、`<voice_conversation>` / `<coding_rules>` 之前，对话轮与任务轮同位置注入（空段照旧整段省略）。`<communication_principles>` / `<skill_criteria>` 两轮同一份；`<notes>` 按 `isTurn` 取版本——对话轮要求在 `start_task` 的 instruction 里写明「临时文件任务结束后自行删除」，任务轮是它的执行端（临时文件在任务结束前自行删除，确需保留写明路径与原因），两条成对存在。`<skill_criteria>` 是「要不要建技能」的判定，与 `create_skill` 的描述、反思 loop 的 `skillSuggestion` 门槛三处同一口径（design/05「何时该建」）。三段均不进 ACP 外部智能体路径（`AGENT_PLATFORM_RULES` / `buildAgentSessionPrompt`）。逐条追加：直接往 `COMMUNICATION_PRINCIPLES` / `NOTES_RULES_*` / `SKILL_CRITERIA` 数组加一行，不做手动编号。
 
