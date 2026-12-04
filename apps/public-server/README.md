@@ -53,9 +53,10 @@ export KEPCUP_PUBLIC_PG_DSN='postgres://kepcup:kepcup_dev_password@127.0.0.1:543
 cd apps/public-server && pnpm dev
 ```
 
-Go 服务首次启动只提供安装向导：打开 `/console/` 依次完成
-**协议 → 存储 → 管理员 → 完成**。`install_state.stage = done` 之后才会启动
-Core Worker 并创建 `core/` / `workdirs/` / `members/`。
+Go 服务首次启动只提供安装向导：访问根路径或任何成员页都会跳转到 `/init`
+（`/console/` 同样进入向导），依次完成
+**协议 → 服务设置 → 数据目录 → 超级管理员 → 完成**。`install_state.stage = done`
+之后才会启动 Core Worker 并创建 `core/` / `workdirs/` / `members/`。
 
 产出可部署产物（回到宿主仓根执行；产物在 `apps/public-server/deploy-out/` 与
 `apps/public-server/release/*.tar.gz`）：
