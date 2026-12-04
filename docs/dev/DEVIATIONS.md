@@ -2607,3 +2607,42 @@
 - 影响：`packages/shared/src/domain/agent-catalog.ts`、`packages/shared/src/domain/types.ts`、`packages/core/src/domain/settings.ts`、`apps/desktop/agent-release-gates.json`。
 - 决定：目录、release gate、图标与 i18n 一并移除；存量 Bot Profile 的 `agent.id='inkcop'` 在 schema 读取时回落为显式 `builtin`（不跟随应用默认去别的外部 Agent）；`agents.inkcop` 与 `defaultTaskAgentId='inkcop'` 在 settings 读取时清理并尽力写回（只读 / 满盘时只告警、不阻断启动）；`agent_sessions` 旧行惰性保留、不再启动。独立的 InkCop 本机协作（`call_inkcop_agent`）不受影响。
 - 已更新的文档：本条；`docs/design/41-inkcop-local-collab.md` §5。
+
+### DEV-155 core 数据访问契约相对执行方案的扩展与豁免
+
+- 状态：已落实（契约）
+- 阶段：core 双数据库 P0（分支 core-dual-db，2026-12-05）
+- 是否阻塞：否
+- 问题：执行方案「固定架构决策」第 1 条最初冻结的数据访问接口是 `Database { dialect; prepare; exec; transaction; close }`、`Statement { get; all; run }`、`RunResult { changes; lastInsertRowid }`、`DatabaseProvider { openMain; openRuns; openMemory; close }`。P0 盘点（`core/src` 非测试代码：DB `prepare` 927 处 / 73 个文件、`transaction` 68 处 / 26 个文件）实测出三类事实是最初接口没有覆盖的：① 存在第 4 类库——每项目一个 `wiki.db`（只有一张 `wiki_fts` 虚表的全文索引库，建表是内嵌 DDL、不走 `runMigrations`），provider 没有它的入口；② 业务代码有 3 处读取 `db.inTransaction`（`packages/core/src/workbench/todo-service.ts` 的 `deliverBoardChanged` / `withTransaction`、`packages/core/src/domain/conversations.ts` 的 `#publishUpdated`），集成测试 `packages/core/test/integration/board-service.test.ts` 还断言了它的行为；③ 30 处事务用 `.immediate()`（`BEGIN IMMEDIATE`）。另一方面，better-sqlite3 的大量子 API 在业务代码里使用数为 0，需要明确划在契约之外，免得 P1A 为了「覆盖」它们返工。
+- 影响：`packages/core/src/data/types.ts`（新）、`packages/core/src/index.ts`、`packages/core/test/unit/data-contract.test.ts`（新）。只有类型，不改任何运行时行为。
+- 决定：① **契约冻结为下面的形状并从 `@kepcup/core` 导出；只有类型、没有任何实现**（SQLite adapter 留给 P1A，PostgreSQL adapter 留给 P2；接口不 import better-sqlite3 / pg，测试里用一个不依赖任何驱动的假实现证明可实现）：
+
+  ```ts
+  export type SqlDialect = 'sqlite' | 'postgres';
+  export type TransactionMode = 'deferred' | 'immediate';
+  export interface TransactionOptions { mode?: TransactionMode }
+  export interface RunResult { changes: number; lastInsertRowid: number | bigint }
+  export interface Statement {
+    get<T = unknown>(...params: unknown[]): Promise<T | undefined>;
+    all<T = unknown>(...params: unknown[]): Promise<T[]>;
+    run(...params: unknown[]): Promise<RunResult>;
+  }
+  export interface Database {
+    readonly dialect: SqlDialect;
+    readonly inTransaction: boolean;
+    prepare(sql: string): Statement;
+    exec(sql: string): Promise<void>;
+    transaction<T>(fn: (tx: Database) => Promise<T>, options?: TransactionOptions): Promise<T>;
+    close(): Promise<void>;
+  }
+  export interface DatabaseProvider {
+    openMain(): Promise<Database>;
+    openRuns(): Promise<Database>;
+    openMemory(botId: string): Promise<Database>;
+    openWiki(projectId: string): Promise<Database>;
+    close(): Promise<void>;
+  }
+  ```
+
+  ② **相对最初冻结的接口补三处**（均为实测后补，完整语义见各成员 JSDoc）：`DatabaseProvider.openWiki(projectId)`——每项目一个 `wiki.db`，是 main / runs / memory 之外的第 4 类库；`Database.inTransaction`——3 处业务读取且有测试断言；`transaction` 的可选第二参数 `{ mode }`——30 处 `.immediate()` 改写为 `transaction(fn, { mode: 'immediate' })`（对应 `BEGIN IMMEDIATE`，PostgreSQL 下忽略）。③ **事务语义**：`prepare` 同步返回且不做 I/O，`get / all / run` 才异步；`transaction` 的回调拿到事务绑定句柄 `tx`，**回调内只用 `tx`**（连接池下经根句柄执行的语句会落到事务之外），嵌套走 `tx.transaction(...)`（两种方言都用 SAVEPOINT），回调抛错即回滚、返回值透传；`inTransaction` 对回调拿到的 `tx` 恒为 `true`，单连接 adapter（SQLite）的父句柄在事务期间也是 `true`，**连接池 adapter（PostgreSQL）的根句柄恒为 `false`**。④ **明确不进契约**：`iterate / pluck / raw / columns / expand / safeIntegers / bind`、`Statement.readonly`、命名参数对象、`db.pragma / function / aggregate / loadExtension / backup`，以及 `db.transaction(fn)` 返回可调用函数的同步形态。原因：业务代码里前一组子 API 使用数为 0；`iterate`、`Statement.readonly`、命名参数与「位置参数在前、命名对象垫后」的混用只出现在 widget 用户自定义 SQL 路径（父进程 `packages/core/src/widgets/query-gate.ts` 校验 + `query-runner.ts` 子进程脚本文本执行），该路径整体豁免于异步化、保持 SQLite 专属；`pragma` 等是 SQLite 专属能力，留在 adapter 内部。⑤ **参数与行值**：只支持位置参数（`?` 占位），「传一个对象做命名绑定」不属于契约（PostgreSQL adapter 可直接拒绝；唯一一处业务调用 `packages/core/src/domain/agent-sessions.ts` 的 `upsert` 在 P1B 改成位置参数）；`RunResult.changes` 保持 `number`（66 处读取），`lastInsertRowid` 没有业务读取、保留只为与 SQLite 对齐；行值约定——整数为安全范围内的 `number`、文本 `string`、JSON 列为 `text`（调用方解析）、时间为 UTC 毫秒 `number`、0/1 布尔为 `number`。⑥ **留给后续阶段的已知缺口**：`packages/core/src/workbench/todo-service.ts`（`deliverBoardChanged` / `withTransaction`）与 `packages/core/src/domain/conversations.ts`（`#publishUpdated`）两个文件里共 3 处读取**根句柄**的 `inTransaction`，做「事务内不发事件、最外层提交后才发」的隐式判断。SQLite（单连接）下行为不变，但 PostgreSQL 连接池下根句柄恒为 `false`，该判断不成立；P2 接 PostgreSQL 时必须改成判断显式传入的 `tx`。
+- 已更新的文档：本条；P0 盘点文档 `INVENTORY.md` §9「契约冻结」（不随公开仓分发）。

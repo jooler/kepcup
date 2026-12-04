@@ -10,6 +10,17 @@ export * from './rpc/server.js';
 export * from './process-entry.js';
 export * from './create-core.js';
 export * from './start.js';
+// Async data-access contract (dual-database plan): types only, no driver is
+// loaded. The SQLite adapter and the PostgreSQL adapter implement it later.
+export type {
+  Database,
+  DatabaseProvider,
+  RunResult,
+  SqlDialect,
+  Statement,
+  TransactionMode,
+  TransactionOptions,
+} from './data/types.js';
 export type { RelayClientLike, RemoteHubDeps, RemoteHostOptions } from './remote/hub.js';
 export { LOCAL_ONLY_METHODS } from './remote/hub.js';
 export {
