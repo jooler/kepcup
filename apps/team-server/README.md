@@ -6,10 +6,20 @@
 
 ## 这是什么
 
+团队服务器是「Go 单二进制 + Node Core Worker」：
+
+- **Go 单二进制**（`go-server/cmd/kepcup-team-server`）：HTTP/WS 网关、方法策略、
+  PostgreSQL 存储、安装向导与运维 CLI，`go:embed` 内嵌成员端 web、管理台与
+  PostgreSQL 迁移；
+- **Node Core Worker**（`server/dist/worker-entry.js`）：在独立 Node 进程里运行
+  开源 `@kepcup/core` 引擎与团队层（成员账号、认证、方法策略、可见性、项目决议、
+  用量分摊）；Go 网关通过本地 socket / 命名管道与它通信。
+
 | 私有仓子目录 | 内容 | 宿主 workspace 包名 |
 |---|---|---|
-| `server/` | 团队服务器（`@kepcup/team-server`）：嵌入开源 `@kepcup/core` 引擎 + 团队层（成员账号、认证、方法策略、可见性、项目决议、用量分摊） | `apps/team-server/server` |
-| `console/` | 独立管理台前端（`@kepcup/team-console`）：Astryx + React，由 server 在 `/console/` 同源托管 | `apps/team-server/console` |
+| `go-server/` | Go 团队服务器：网关 / PostgreSQL store / 安装向导 / CLI / 内嵌静态资源与迁移 | —（独立 Go module `github.com/kepcup/team-server`） |
+| `server/` | Core Worker（`@kepcup/team-server`）：嵌入 `@kepcup/core`，不再提供 HTTP server；产物只保留 `dist/worker-entry.js`、`dist/worker/**`、`dist/team/usage.js`、`dist/policy/tool-policy.js` | `apps/team-server/server` |
+| `console/` | 独立管理台前端（`@kepcup/team-console`）：Astryx + React，构建产物由 Go 二进制内嵌并在 `/console/` 同源托管 | `apps/team-server/console` |
 | `docs/design/62-team-server/` | 团队服务器设计文档（62 号系列，内部） | — |
 | `todo/team-server/` | 执行方案与任务记录（T0–T11，内部） | — |
 
@@ -27,24 +37,51 @@ gh repo clone jooler/kepcup-team-server apps/team-server
 # 2. 在宿主仓根执行（依赖安装/测试/构建都在宿主根；apps/team-server 里
 #    只跑开发编排，不做安装）：
 pnpm install
-pnpm --filter @kepcup/team-server test    # 308 个服务端测试
+pnpm --filter @kepcup/team-server test    # Core Worker 单测
 pnpm --filter @kepcup/team-console build  # 管理台构建 → console/dist/
 pnpm test                                  # 根 vitest 会自动注册 team 项目
 
-# 3. 开发模式（在 apps/team-server 内）：同时起 server（node --watch，8643）、
-#    console（vite HMR，localhost:5173/console/，/api 代理到 8643）与渲染层
-#    web 客户端（vite HMR，localhost:5274/，/api 与 /rpc 代理到 8643；需宿主
-#    仓 apps/desktop 在位——独立 checkout 自动跳过）
+# 3. 起 PostgreSQL（Go 服务器必需；镜像自带 pgvector / pg_trgm）：
+docker compose -f go-server/deploy/docker-compose.pg.yml up -d
+export KEPCUP_TEAM_PG_DSN='postgres://kepcup:kepcup_dev_password@127.0.0.1:5432/kepcup_team?sslmode=disable'
+
+# 4. 开发模式（在 apps/team-server 内）：同时起 [go]（go run，8643）、
+#    [console]（vite HMR，localhost:5173/console/，/api 代理到 8643）与
+#    [web]（渲染层 web 客户端 vite HMR，localhost:5274/，/api 与 /rpc 代理到
+#    8643；需宿主仓 apps/desktop 在位——独立 checkout 自动跳过）。
+#    未设置 KEPCUP_TEAM_PG_DSN 时脚本直接提示并退出。
 cd apps/team-server && pnpm dev
 ```
 
+Go 服务首次启动只提供安装向导：打开 `/console/` 依次完成
+**协议 → 存储 → 管理员 → 完成**。`install_state.stage = done` 之后才会启动
+Core Worker 并创建 `core/` / `workdirs/` / `members/`。
+
 产出可部署产物（回到宿主仓根执行；产物在 `apps/team-server/deploy-out/` 与
-`apps/team-server/release/*.tar.gz`；原生模块与平台绑定，部署 Linux 时显式给
-`--target linux-x64|linux-arm64`，macOS 上会走 Docker 构建）：
+`apps/team-server/release/*.tar.gz`）：
 
 ```bash
 pnpm build --team-server --target linux-arm64
 ```
+
+产物是 Go 单二进制 + Worker 依赖闭包：
+
+```
+kepcup-team-server        Go 二进制（内嵌 web / 管理台 / PostgreSQL 迁移）
+server/dist/              worker-entry.js、worker/**、team/usage.js、policy/tool-policy.js
+server/node_modules/      Core Worker 生产依赖（pnpm deploy --prod --legacy）
+server/package.json       ESM 标记
+README.md / DEPLOY.md / .build-platform
+```
+
+- 没有 `migrations/`、`web/`、`console/` 目录：迁移与静态资源已经编进 Go 二进制。
+- Go 二进制在宿主交叉编译（`CGO_ENABLED=0`）；Linux 产物的 Worker
+  `node_modules` 与平台绑定，在 macOS 上会进 Docker 跑 `pnpm install` +
+  `pnpm deploy`，然后由宿主组装。**不要在宿主执行 `pnpm install` 来产出 Linux
+  依赖**，也不要在 `apps/team-server/` 里安装。
+- 目标机需要 Node.js ≥ 22.19（启动 Core Worker）与 PostgreSQL 16+
+  （`pgvector` / `pg_trgm`）。手工部署步骤见产物内 `DEPLOY.md`；镜像样例见
+  [`server/deploy/Dockerfile`](server/deploy/Dockerfile)（消费 `deploy-out/`）。
 
 - 闭源改动：在 `apps/team-server/` 内提交并 `git push`（remote 指向私有仓 `main`）。
 - 开源改动：在宿主仓根提交推送。
