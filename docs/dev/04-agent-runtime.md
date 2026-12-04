@@ -39,7 +39,7 @@ kepcup 内联扩展（`agent/extensions/`，每 run 一组实例）：
 
 - 不使用 pi 的 session 文件存储、设置文件（`SettingsManager.inMemory`）、宿主文件发现（`noContextFiles` / `noSkills` / `noPromptTemplates` / `noThemes`、私有空 agentDir）、TUI / RPC 模式与 `createMcpExtension`（MCP 连接层仍由 kepcup `McpService` 持有，todo §6.3）。pi 内建 compaction 已启用（D145 Phase D：仅 task / subagent run，阈值按模型窗口换算，见下文「压缩」）。
 - **codemode 的 worker / wasm 打包态路径（D145 M2）**：pi 按 pi-coding-agent / pi-codemode 自身的 `import.meta.url` 与 `createRequire` 解析 worker 入口与 `quickjs-wasi/quickjs.wasm`——都在 asar 内。worker_threads 不能从 asar 加载 ESM 脚本（Electron 45 实测 `ERR_MODULE_NOT_FOUND`），因此打包态引擎置 pi 自己的 bundled-node 开关（`PI_BUNDLED_NODE`，仅当 core bundle 在 asar 内时）：pi 把 `dist/codemode-worker.js` 读进内存转 **data: URL** worker（readFileSync 走 asar 补丁；npm dist 不发布该入口文件，`apps/desktop/scripts/dist.mjs` §3c 从自带的 bundle chunk 预拷，pack 钩子硬校验「worker 入口 + quickjs.wasm 随 asar」）。wasm 由主线程 `readFile`（asar 补丁）读字节后 `WebAssembly.compile`，编译模块经 workerData 传入 worker，worker 本身不触盘。非 asar 环境（开发 / 团队服务器）不置位，worker 从磁盘 node_modules 直读。真机打包运行验证为手工项（todo §5 打包行）。
-- pi 的具体 API 名称以锁定版本（1.7.0）的 dist 为准。发现与本表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
+- pi 的具体 API 名称以锁定版本（1.8.0）的 dist 为准。发现与本表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
 - 工具参数 schema 使用 TypeBox。
 
 ### 模型调用清单与选取规则
