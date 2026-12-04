@@ -31,7 +31,12 @@ KepCup is an **OpenMind** product.
 
 OpenMind means opening the *thinking*—product intent, the hard problems themselves, and how the modules fit together—not just the source tree. In the AI era, that goes further than "just open code": anyone can rebuild these ideas, or fold them into their own product, with coding models and agents. KepCup is free to use, and the design itself is deliberately reusable.
 
-**One deliberate exception**: the team server (`apps/team-server` — member accounts, team collaboration, admin console) is a **closed-source commercial component**. This repository only carries a stub README at that path; the real code lives in a private repository nested there for development, while the client side (desktop) and the shared contracts stay open. See [docs/design/63-closed-source-team-server.md](docs/design/63-closed-source-team-server.md) and [apps/team-server/README.md](apps/team-server/README.md).
+**One deliberate exception**: the server components are **closed-source commercial components**:
+
+- `apps/team-server` — the Node team server for small teams / intranet deployments (member accounts, team collaboration, admin console);
+- `apps/public-server` — the Go public server for large public deployments (gateway, PostgreSQL, first-install wizard, Core Worker + admin console), developed independently.
+
+This repository only carries a stub README at each path; the real code lives in private repositories nested there for development, while the client side (desktop) and the shared contracts stay open. See [docs/design/63-closed-source-team-server.md](docs/design/63-closed-source-team-server.md), [apps/team-server/README.md](apps/team-server/README.md) and [apps/public-server/README.md](apps/public-server/README.md).
 
 ## What is KepCup
 

@@ -100,6 +100,28 @@ export default defineConfig({
             },
           ]
         : []),
+      // 闭源公共服务端（Go 单二进制 + Core Worker + 管理台）：
+      // apps/public-server 是独立嵌套私有仓，按 worker 包 package.json 的
+      // 存在性条件注册；公开 checkout 自动跳过。
+      ...(existsSync(new URL('./apps/public-server/server/package.json', import.meta.url))
+        ? [
+            {
+              test: {
+                name: 'public-server',
+                include: ['apps/public-server/server/test/**/*.test.ts'],
+                ...(process.platform === 'win32'
+                  ? { testTimeout: 30_000, hookTimeout: 60_000 }
+                  : {}),
+              },
+            },
+            {
+              test: {
+                name: 'public-console',
+                include: ['apps/public-server/console/test/**/*.test.ts'],
+              },
+            },
+          ]
+        : []),
       // D73 P3: sub-registry Worker (infra/cloudflare/registry), tested against in-memory SQLite.
       {
         test: { name: 'infra-registry', include: ['infra/cloudflare/registry/test/**/*.test.ts'] },
