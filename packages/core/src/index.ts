@@ -42,6 +42,8 @@ export type {
 export {
   createSqliteDatabase,
   createSqliteProvider,
+  isForeignKeyViolation,
+  isUniqueViolation,
   sqliteRaw,
   type SqliteDatabaseOptions,
   type SqliteProviderOptions,
