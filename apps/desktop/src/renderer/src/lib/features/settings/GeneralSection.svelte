@@ -2,6 +2,7 @@
   import { t, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { shell } from '$lib/stores/shell.svelte';
   import { updateStore } from '$lib/stores/update.svelte';
   import { core } from '$lib/rpc/client.svelte';
   import {
@@ -14,6 +15,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox';
   import { Label } from '$lib/components/ui/label';
   import SettingsCatalogFields from './SettingsCatalogFields.svelte';
+  import { generalSettingsViewForAnchor, type GeneralSettingsView } from './general-section-view';
   import {
     CHAT_DISPLAY_LOCKED_KEYS,
     CHAT_DISPLAY_TOGGLE_KEYS,
@@ -23,23 +25,49 @@
   import { chatDisplay } from '../chats/chat-display.svelte';
 
   /**
+   * 是否停在二级子视图。设置页据此收起同分区里的「外观」：进入以后只留这一组
+   * 自己的条目。只向外通知，父级不回写。
+   */
+  let { onDrilled }: { onDrilled?: (drilled: boolean) => void } = $props();
+
+  /**
    * 设置页「通用」：开机自启（P13-B）+ 工作台侧栏入口（D90，默认关）+
-   * 两个收敛条目 + 版本、静默更新状态与手动检查更新。
+   * 三个收敛条目 + 版本、静默更新状态与手动检查更新。
    *
-   * 收敛条目（2026-11）：点击后整个通用分区切换成对应内容，列表本身不被
-   * 大块设置占据——
+   * 收敛条目：点击后整个通用分区切换成对应内容，列表本身不被大块设置占据——
    * - 「任务引擎高级设置」（原任务 Loop 区块，D93：经 `SettingsCatalogFields`
-   *   渲染目录条目 `general.task-loop`，校验单一来源在 core 适配器；收敛后
-   *   去掉原区块的圆角边框）；
+   *   渲染 `general.task-loop`；任务详情展示方式 `general.task-view-mode` 也在这里）；
+   * - 「对话引擎高级设置」（`general.conversation-compaction`：自动压缩、阈值、
+   *   保留轮数，以及紧急回落旧窗口）；
    * - 「对话信息展示设置」（对话列表内容可控显示：锁定类始终显示，通知 /
    *   过程类勾选后常驻、未勾选时未读条目仍会出现（30 天窗口内），读过并
    *   切换会话后收起；勾选状态存渲染层 localStorage，通知已读游标存
    *   IndexedDB，见 chats/chat-display.ts）。
    */
 
-  /** 当前子视图：null = 通用列表本体；点击条目进入对应内容，返回键回列表。 */
-  type GeneralView = 'root' | 'task-engine' | 'chat-display';
-  let view = $state<GeneralView>('root');
+  /** 宽屏读 settingsAnchor，窄屏读 narrowSettingsAnchor（两者不会同时作为本次深链）。 */
+  function activeSettingsAnchor(): string | null {
+    return shell.narrowSettingsOpen ? shell.narrowSettingsAnchor : shell.settingsAnchor;
+  }
+
+  let view = $state<GeneralSettingsView>('root');
+  /**
+   * 已经按这个锚点切过子视图。锚点还在时返回列表不会被同一锚点立刻打回去；
+   * 锚点被滚动消费清空后复位，下次同一深链还能再切。
+   * `$effect.pre` 在绘制前切入，深链滚动才能找到子视图里的锚点。
+   */
+  let appliedAnchor = $state<string | null>(null);
+
+  $effect.pre(() => {
+    const anchor = activeSettingsAnchor();
+    if (anchor !== appliedAnchor) {
+      appliedAnchor = anchor;
+      const next = generalSettingsViewForAnchor(anchor);
+      if (next !== null) view = next;
+    }
+    // 与 view 同一轮绘制前同步：按钮切入子视图时外观一起收起，不会先闪一帧。
+    onDrilled?.(view !== 'root');
+  });
 
   let autostart = $state(true);
   // D96 远程端点（web 构建）：登录项与「安装应用更新」是 OS 级桌面动作，按
@@ -202,18 +230,25 @@
         <span class="text-xs text-muted-foreground">{t('settings.workbenchEnabledHint')}</span>
       </span>
     </label>
-    <!-- 任务详情页执行过程的展示方式（目录条目 general.task-view-mode）：
-         默认只显示首尾文字与工具调用，啰嗦模式保留完整时间线。 -->
-    <div data-settings-anchor="general-task-view-mode">
-      <SettingsCatalogFields itemIds={['general.task-view-mode']} />
-    </div>
-    <!-- 对话上下文压缩（目录条目 general.conversation-compaction，D151 P4）：
-         自动压缩开关与阈值、保留轮数，以及分离的紧急回落旧窗口开关。 -->
-    <div data-settings-anchor="general-conversation-compaction">
-      <SettingsCatalogFields itemIds={['general.conversation-compaction']} />
-    </div>
-    <!-- 收敛条目（2026-11）：点击整区切换内容，通用列表只留一行。
-         锚点由页面静态写（覆盖率扫描只认字面量）；深链落到条目行。 -->
+    <!-- 收敛条目：点击整区切换内容，通用列表只留一行。
+         锚点由页面静态写（覆盖率扫描只认字面量）。任务 Loop / 对话信息展示的深链
+         落在这一行；对话压缩的锚点在子视图里（深链会先切入），这里再留一份，
+         子视图还没挂上时滚动仍能落到这一行。 -->
+    <button
+      type="button"
+      class="flex w-full items-center justify-between gap-3 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-accent"
+      onclick={() => (view = 'conversation-engine')}
+      data-settings-anchor="general-conversation-compaction"
+      data-testid="settings-conversation-engine"
+    >
+      <span class="grid gap-0.5">
+        <span class="text-sm font-medium">{t('settings.conversationEngineAdvanced')}</span>
+        <span class="text-xs text-muted-foreground">
+          {t('settings.conversationEngineAdvancedHint')}
+        </span>
+      </span>
+      <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </button>
     <button
       type="button"
       class="flex w-full items-center justify-between gap-3 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-accent"
@@ -369,8 +404,8 @@
       {/if}
     </div>
   {:else if view === 'task-engine'}
-    <!-- 任务引擎高级设置（原「任务 Loop」区块收敛后的内容区）：无圆角边框，
-         占满分区；卡片内的保存走条目级 settings.items.apply。 -->
+    <!-- 任务引擎高级设置：展示方式（general.task-view-mode）+ 任务 Loop。
+         无圆角边框，占满分区；卡片内的保存走条目级 settings.items.apply。 -->
     <div class="flex items-center gap-1">
       <button
         type="button"
@@ -383,7 +418,28 @@
       </button>
     </div>
     <h3 class="text-sm font-medium">{t('settings.taskEngineAdvanced')}</h3>
+    <div data-settings-anchor="general-task-view-mode">
+      <SettingsCatalogFields itemIds={['general.task-view-mode']} />
+    </div>
     <SettingsCatalogFields itemIds={['general.task-loop']} />
+  {:else if view === 'conversation-engine'}
+    <!-- 对话引擎高级设置：自动压缩、阈值、保留轮数、紧急回落旧窗口
+         （目录条目 general.conversation-compaction）。 -->
+    <div class="flex items-center gap-1">
+      <button
+        type="button"
+        class="flex items-center gap-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        onclick={() => (view = 'root')}
+        data-testid="settings-general-back"
+      >
+        <ChevronLeft class="size-4" aria-hidden="true" />
+        {t('common.back')}
+      </button>
+    </div>
+    <h3 class="text-sm font-medium">{t('settings.conversationEngineAdvanced')}</h3>
+    <div data-settings-anchor="general-conversation-compaction">
+      <SettingsCatalogFields itemIds={['general.conversation-compaction']} />
+    </div>
   {:else}
     <!-- 对话信息展示设置：锁定类（对话本身）始终显示；可开关类勾选后常驻，
          未勾选时未读条目仍会出现（30 天窗口内），读过并切换会话后收起。

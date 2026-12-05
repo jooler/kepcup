@@ -2692,10 +2692,13 @@ export const enUS = {
   'prompt.skip': 'Skip',
   'skills.enhancedHint': 'Requires enhanced sandbox: {hint}',
   'settings.generalSection': 'General',
-  // Collapsed entries (2026-11): advanced task engine + chat display settings (sub views).
+  // Collapsed entries: advanced task / conversation engine + chat display settings (sub views).
   'settings.taskEngineAdvanced': 'Advanced task engine settings',
   'settings.taskEngineAdvancedHint':
-    'Idle-loop guard, inactivity timeout, max run time and token soft budget for long tasks',
+    'How a task run is shown, plus idle-loop guard, inactivity timeout, max run time and token soft budget for long tasks',
+  'settings.conversationEngineAdvanced': 'Advanced conversation engine settings',
+  'settings.conversationEngineAdvancedHint':
+    'Automatic compaction, round and context thresholds, rounds to keep, and the emergency legacy window',
   'settings.chatDisplaySettings': 'Conversation display settings',
   'settings.chatDisplaySettingsHint':
     'Choose what appears in the conversation list: checked notifications and process cards stay visible; unchecked ones still appear while unread',

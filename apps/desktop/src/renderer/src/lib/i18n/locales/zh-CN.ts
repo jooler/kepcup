@@ -2584,9 +2584,13 @@ export const zhCN = {
 
   // --- P13 任务 3: 开机自启（设置页开关 UI 留 P13-B，文案键先备） ------------
   'settings.generalSection': '通用',
-  // 收敛条目（2026-11）：任务引擎高级设置 + 对话信息展示设置（子视图）。
+  // 收敛条目：任务引擎 / 对话引擎高级设置 + 对话信息展示设置（子视图）。
   'settings.taskEngineAdvanced': '任务引擎高级设置',
-  'settings.taskEngineAdvancedHint': '长任务的空转保护、无活动超时、最长运行与 token 软预算',
+  'settings.taskEngineAdvancedHint':
+    '任务详情的展示方式，以及长任务的空转保护、无活动超时、最长运行与 token 软预算',
+  'settings.conversationEngineAdvanced': '对话引擎高级设置',
+  'settings.conversationEngineAdvancedHint':
+    '长对话自动压缩、轮数与上下文阈值、保留轮数，以及紧急回落旧窗口',
   'settings.chatDisplaySettings': '对话信息展示设置',
   'settings.chatDisplaySettingsHint':
     '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',
