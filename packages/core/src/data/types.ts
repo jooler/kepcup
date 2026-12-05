@@ -43,6 +43,8 @@
  * the migration runner and the backup code.
  */
 
+import type { DatabaseIndexFactory } from './search.js';
+
 /** SQL dialect a `Database` handle talks to. */
 export type SqlDialect = 'sqlite' | 'postgres';
 
@@ -220,6 +222,16 @@ export interface DatabaseProvider {
    * predate it keep the `true` semantics.
    */
   readonly supportsFileBackup?: boolean;
+  /**
+   * Full-text search indexes of this provider (additive P3A capability).
+   *
+   * Omitted means the provider has no search implementation: core degrades
+   * explicitly (index writes skipped, search returns no hits) instead of
+   * failing the main write paths. The SQLite and PostgreSQL providers both
+   * implement it. `Database` and `Statement` are unchanged by this extension.
+   * P3V-A adds the vector index to the same factory.
+   */
+  readonly indexes?: DatabaseIndexFactory;
   /** Closes every handle this provider opened. */
   close(): Promise<void>;
 }

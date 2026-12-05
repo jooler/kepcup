@@ -9,6 +9,7 @@ import { deriveKey, memoryDbKeyInfo } from '../../src/infra/crypto.js';
 import { createSqliteProvider } from '../../src/data/index.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { MemoryDbManager } from '../../src/memory/manager.js';
+import { isNearDuplicate } from '../../src/memory/store.js';
 import type { Embedder } from '../../src/memory/embedder.js';
 import { retrieveRelevant } from '../../src/memory/retrieve.js';
 
@@ -52,6 +53,23 @@ function newManager(masterKey: Buffer = randomBytes(32)): MemoryDbManager {
   });
 }
 
+describe('near-duplicate threshold (metric-dependent)', () => {
+  it('uses L2² < 0.16 for sqlite-vec and cosine distance < 0.08 for pgvector', () => {
+    // Cosine 0.92 ⇒ L2² 0.16 on normalized vectors; both are the same radius.
+    expect(isNearDuplicate(0.39, 'l2')).toBe(true);
+    expect(isNearDuplicate(0.4, 'l2')).toBe(false);
+    expect(isNearDuplicate(0.079, 'cosine')).toBe(true);
+    expect(isNearDuplicate(0.08, 'cosine')).toBe(false);
+    // The scales are not interchangeable: cosine 0.39 (cos 0.61) is far away,
+    // while L2 0.39 (cos 0.924) is a near-duplicate.
+    expect(isNearDuplicate(0.39, 'cosine')).toBe(false);
+    // Degenerate distances never match.
+    expect(isNearDuplicate(Number.NaN, 'l2')).toBe(false);
+    expect(isNearDuplicate(Number.NaN, 'cosine')).toBe(false);
+    expect(isNearDuplicate(Number.POSITIVE_INFINITY, 'cosine')).toBe(false);
+  });
+});
+
 describe('memory store (memory.db 领域层)', () => {
   it('creates an encrypted database, migrates it and keeps FTS in sync', async () => {
     const manager = newManager();
@@ -92,7 +110,7 @@ describe('memory store (memory.db 领域层)', () => {
       sensitivity: 'normal',
     });
     await store.ensureVecTable(embedder.id, 8);
-    await store.upsertVec((await store.rowidOf(stored.id))!, vector!);
+    await store.upsertVec(stored.id, vector!);
     // Vector-backed store: cosine 1 with itself ⇒ dedupe hit.
     const similar = await store.findSimilar('用户每周五开例会', vector!);
     expect(similar).not.toBeNull();
@@ -121,7 +139,7 @@ describe('memory store (memory.db 领域层)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    await store.upsertVec((await store.rowidOf(created.id))!, vector!);
+    await store.upsertVec(created.id, vector!);
     const knn = await store.knn(vector!, 3);
     expect(knn.map((entry) => entry.id)).toContain(created.id);
     // Changing the model id forces a rebuild (drop + recreate).
@@ -147,7 +165,7 @@ describe('memory store (memory.db 领域层)', () => {
     const stored = (await store.activeItems())[0]!;
     await store.ensureVecTable(embedder.id, 8);
     const [vector] = await embedder.embed([stored.content]);
-    await store.upsertVec((await store.rowidOf(stored.id))!, vector!);
+    await store.upsertVec(stored.id, vector!);
 
     const result = await retrieveRelevant({
       store,
@@ -303,7 +321,7 @@ describe('memory store (memory.db 领域层)', () => {
       sensitivity: 'normal',
     });
     await store.ensureVecTable(embedder.id, 8);
-    await store.upsertVec((await store.rowidOf(stored.id))!, vector!);
+    await store.upsertVec(stored.id, vector!);
     await manager.closeAll();
 
     // A new process (and a pool eviction) opens a connection that has never

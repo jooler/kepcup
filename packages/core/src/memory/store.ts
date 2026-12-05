@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import type {
   MemoryEvidence,
   MemoryItem,
@@ -8,74 +7,52 @@ import type {
   MemoryStatus,
 } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
 import type { Database } from '../data/types.js';
-import { sqliteRaw } from '../data/sqlite.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex, resolveVectorIndex } from '../data/search-index.js';
+import type { VectorIndex, VectorMetric } from '../data/vector.js';
 import type { CoreLogger } from '../infra/logger.js';
-import { segmentForFts, buildFtsOrQuery } from '../infra/text-segment.js';
+import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
 import { WikiIndexStore } from '../wiki/index-store.js';
 
-const require = createRequire(import.meta.url);
-
 /**
- * Best-first window of the dedupe KNN scan (#bestCosine): the principal filter
- * (memory_items column) cannot be pushed into the vec0 scan, so a window keeps
- * a same-principal near-duplicate findable behind a few closer cross-principal
- * rows. Near-duplicates (cosine > 0.92) rank at the very top in practice; 16
- * bounds the scan cost. Dormant installs match every row, so the first hit is
- * the global nearest — the old k = 1 behaviour.
+ * Best-first window of the dedupe KNN scan (findSimilar): the principal
+ * filter (memory_items column) cannot be pushed into the vec0 scan, so a
+ * window keeps a same-principal near-duplicate findable behind a few closer
+ * cross-principal rows. Near-duplicates (cosine > 0.92) rank at the very top
+ * in practice; 16 bounds the scan cost. Dormant installs match every row, so
+ * the first hit is the global nearest — the old k = 1 behaviour.
  */
 const VEC_DEDUPE_K = 16;
 
 /**
- * Distinct word-like segments of a query. The PostgreSQL degradation scans
- * `memory_fts.segmented_text` (an ordinary table, see the PG migration) for
- * these terms; SQLite keeps using the FTS5 MATCH query instead.
+ * L2² of a cosine-0.92 near-duplicate for unit-normalized vectors (every
+ * embedder input is normalized): 2 - 2·0.92 = 0.16. sqlite-vec's distance is
+ * L2.
  */
-function segmentedTerms(text: string): string[] {
-  return [
-    ...new Set(
-      segmentForFts(text)
-        .split(' ')
-        .map((word) => word.trim())
-        .filter((word) => word.length > 0),
-    ),
-  ];
-}
+const VEC_DEDUPE_MAX_DISTANCE_SQUARED = 0.16;
 
 /**
- * sqlite-vec loads lazily, per connection, and degrades to full-text search
- * when it cannot (P13). The module is a devDependency, so packaged builds may
- * not contain it, and win32-arm64 has no upstream extension — a static import
- * would crash core at module-load time.
- *
- * The load has to happen before every vec0 statement, and synchronously
- * relative to them: memory_vec survives process restarts; a fresh connection
- * that selects from it before load() throws SQLite's "no such module: vec0".
- * `load` is SQLite-only and takes the raw better-sqlite3 connection, which is
- * what `sqliteRaw` unwraps (it throws `DB_DIALECT` on any other dialect, and
- * the caller treats that as "vec unavailable").
+ * Cosine distance of a cosine-0.92 near-duplicate: 1 - 0.92 = 0.08. pgvector's
+ * `<=>` returns cosine distance, so the raw L2² threshold above would mean
+ * cosine ≤ 0.6 there (a much wider radius) — the metric decides which one
+ * applies.
  */
-type VecLoad = (db: SqliteDatabase) => void;
-let vecLoader: VecLoad | null | undefined; // undefined = not tried; null = unavailable
-let vecLoaderError: unknown = null;
-let vecUnavailableLogged = false;
+const VEC_DEDUPE_MAX_COSINE_DISTANCE = 0.08;
 
-function resolveVecLoader(): VecLoad | null {
-  if (vecLoader !== undefined) return vecLoader;
-  try {
-    const mod = require('sqlite-vec') as { load?: VecLoad };
-    if (typeof mod.load === 'function') {
-      vecLoader = mod.load;
-    } else {
-      vecLoader = null;
-      vecLoaderError = new Error('sqlite-vec did not export load()');
-    }
-  } catch (error) {
-    vecLoader = null;
-    vecLoaderError = error;
-  }
-  return vecLoader;
+/**
+ * Whether a raw KNN distance counts as a near-duplicate (write-validation rule
+ * 6): cosine similarity > 0.92 for normalized vectors, equivalently L2² < 0.16
+ * (2 - 2·0.92). The two metrics use different scales, so the comparison goes
+ * through `VectorIndex.capabilities().metric` rather than assuming sqlite-vec's
+ * L2 (`@kepcup/core-postgres` returns cosine distance).
+ *
+ * Exported for the threshold unit tests; the memory store's dedupe policy.
+ */
+export function isNearDuplicate(distance: number, metric: VectorMetric): boolean {
+  return metric === 'cosine'
+    ? distance < VEC_DEDUPE_MAX_COSINE_DISTANCE
+    : distance * distance < VEC_DEDUPE_MAX_DISTANCE_SQUARED;
 }
 
 interface MemoryItemRow {
@@ -175,15 +152,23 @@ export interface MemoryStoreDeps {
   db: Database;
   clock: () => number;
   logger?: CoreLogger;
+  /** Index factory of the provider (search P3A, vectors P3V-A); absent = dialect fallback. */
+  indexes?: DatabaseIndexFactory | undefined;
 }
 
 /**
- * One bot's private memory (memory_items / memory_fts / memory_vec in
- * memory.db). On PostgreSQL the same rows live in the shared memory schema,
- * where every statement carries `bot_id`; vectors stay SQLite-only until P3.
- * All FTS writes go through text-segment; memory_vec (sqlite-vec vec0) is
- * created lazily once an embedding dimension is known and rebuilt when it
- * changes (docs/dev/03-data-model.md "memory.db").
+ * One bot's private memory (memory_items plus its full-text and vector index
+ * rows). On PostgreSQL the same rows live in the shared memory schema, where
+ * every statement carries `bot_id`; the full-text rows go through
+ * `SearchIndex` (`PgSearchIndex`, `memory_search` / `wiki_search`) and the
+ * vectors through `VectorIndex` (`PgVectorIndex`, pgvector). On SQLite both
+ * are the historical FTS5 / sqlite-vec tables.
+ * FTS writes go through text-segment; the vector storage (sqlite-vec vec0 on
+ * SQLite) is created lazily once an embedding dimension is known and rebuilt
+ * when it changes (docs/dev/03-data-model.md "memory.db"). P3V-A moved the
+ * vec0 DDL, rowid association, blob codec and metadata into `VectorIndex`
+ * implementations (`data/sqlite-vector.ts`); this class keeps item rows and
+ * the dedupe policy.
  */
 export class MemoryStore {
   readonly #db: Database;
@@ -195,19 +180,30 @@ export class MemoryStore {
    */
   readonly #pg: boolean;
   #botId: string | null = null;
-  /** sqlite-vec is load-once per connection. */
-  #vecLoaded = false;
-  /** load() failed on this connection; do not touch memory_vec again. */
-  #vecLoadFailed = false;
   /** The wiki_fts slice lives in the same memory.db (P09); delegated, not duplicated. */
   readonly #wikiIndex: WikiIndexStore;
+  /** The memory FTS index; `botId` is a PostgreSQL scope, the file is the SQLite one. */
+  readonly #search: SearchIndex;
+  /** Factory the vector index is created from (P3V-A); absent = dialect fallback. */
+  readonly #indexes: DatabaseIndexFactory | undefined;
+  /**
+   * The vector index, created lazily: its Bot scope is only known after
+   * `setBot`, which the manager calls right after construction. Null until
+   * first use; reset when the Bot changes.
+   */
+  #vectors: VectorIndex | null = null;
 
   constructor(deps: MemoryStoreDeps) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#logger = deps.logger;
     this.#pg = deps.db.dialect === 'postgres';
-    this.#wikiIndex = new WikiIndexStore(deps.db);
+    this.#indexes = deps.indexes;
+    this.#search = resolveSearchIndex(deps.db, deps.indexes);
+    this.#wikiIndex = new WikiIndexStore(deps.db, {
+      ...(deps.indexes !== undefined ? { indexes: deps.indexes } : {}),
+      scope: () => (this.#botId === null ? null : { ownerKind: 'bot', ownerId: this.#botId }),
+    });
   }
 
   /** The owning bot (set by MemoryDbManager.for via withBot). */
@@ -217,7 +213,18 @@ export class MemoryStore {
   }
 
   setBot(botId: string): void {
+    // The vector index is bound to the Bot scope; a different Bot needs one.
+    if (this.#botId !== botId) this.#vectors = null;
     this.#botId = botId;
+  }
+
+  /** The vector index of this store's Bot (lazy: `setBot` runs after construction). */
+  #vectorIndex(): VectorIndex {
+    // An unbound store (test fixtures reading only SQLite tables) has no Bot
+    // scope; the SQLite index only uses the id in log records, while a
+    // PostgreSQL store is always bound before its vector methods run.
+    this.#vectors ??= resolveVectorIndex(this.#db, this.#indexes, this.#botId ?? '', this.#logger);
+    return this.#vectors;
   }
 
   get #id(): string {
@@ -352,12 +359,24 @@ export class MemoryStore {
     embedding: Float32Array | null,
     sourcePrincipalId?: string | null,
   ): Promise<ScopedMemoryItem | null> {
-    // Cosine only when THIS connection has vec0 loaded. Otherwise exact text:
-    // querying a leftover memory_vec throws "no such module: vec0".
-    if (embedding !== null && (await this.#vecQueryable())) {
-      const best = await this.#bestCosine(embedding, sourcePrincipalId ?? null);
-      if (best !== null) return await this.getItem(best);
-      return null;
+    // Cosine only when THIS connection has a usable vector index. Otherwise
+    // exact text: querying a leftover vec0 table without the module throws
+    // "no such module: vec0".
+    const principalKey = sourcePrincipalId ?? '';
+    if (embedding !== null) {
+      const vectors = this.#vectorIndex();
+      const capabilities = await vectors.capabilities();
+      // The metric decides the near-duplicate scale (L2 on sqlite-vec, cosine
+      // on pgvector); a vector index that is present but has no recorded
+      // dimension cannot answer KNN, so dedupe falls back to exact text.
+      if (capabilities.available && (await vectors.current()).dimensions !== null) {
+        const hits = await vectors.knn(embedding, VEC_DEDUPE_K, { principalKey });
+        const best = hits[0];
+        if (best === undefined) return null;
+        if (!isNearDuplicate(best.distance, capabilities.metric)) return null;
+        const item = await this.getItem(best.id);
+        return item !== null && item.status === 'active' ? item : null;
+      }
     }
     return await this.#exactActive(content, sourcePrincipalId ?? null);
   }
@@ -374,40 +393,6 @@ export class MemoryStore {
       .prepare(sql)
       .get(...this.#scoped(content, sourcePrincipalId ?? ''))) as { id: string } | undefined;
     return row ? await this.getItem(row.id) : null;
-  }
-
-  async #bestCosine(
-    embedding: Float32Array,
-    sourcePrincipalId: string | null,
-  ): Promise<string | null> {
-    if (!this.#vecLoaded || !(await this.#vecTableExists())) return null;
-    // The principal filter lives on memory_items, so sqlite-vec cannot apply it
-    // during the KNN scan (only constraints on the virtual table's own columns
-    // are pushed down): with k = 1 the globally nearest vector of ANOTHER
-    // principal would shadow a same-principal near-duplicate behind it. Fetch a
-    // small best-first window instead and keep the nearest same-principal row
-    // (dormant installs: the filter matches every row, so this is rows[0] of
-    // the plain k = 1 query — identical behaviour).
-    const rows = (await this.#db
-      .prepare(
-        `select v.item_rowid, v.distance from memory_vec v join memory_items m on m.rowid = v.item_rowid
-         where v.embedding match ? and k = ${String(VEC_DEDUPE_K)} and ifnull(m.source_principal_id, '') = ?`,
-      )
-      .all(this.#toBlob(embedding), sourcePrincipalId ?? '')) as Array<{
-      item_rowid: number;
-      distance: number;
-    }>;
-    const best = rows[0];
-    if (!best) return null;
-    // vec0 default distance is L2; cosine > 0.92 ⇔ L2² < 2 - 2·0.92 = 0.16
-    // for unit-normalized vectors, which every embedder input is normalized to.
-    if (best.distance * best.distance >= 0.16) return null;
-    const item = (await this.#db
-      .prepare('select id from memory_items where rowid = ?')
-      .get(best.item_rowid)) as { id: string } | undefined;
-    if (!item) return null;
-    const full = await this.getItem(item.id);
-    return full !== null && full.status === 'active' ? full.id : null;
   }
 
   /**
@@ -495,7 +480,7 @@ export class MemoryStore {
       : "update memory_items set status = 'retracted', updated_at = ? where id = ?";
     await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id));
     await this.#deleteFts(id);
-    await this.#deleteVecRow(id);
+    await this.#vectorIndex().delete(id);
   }
 
   async supersede(id: string): Promise<void> {
@@ -504,7 +489,7 @@ export class MemoryStore {
       : "update memory_items set status = 'superseded', updated_at = ? where id = ?";
     await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id));
     await this.#deleteFts(id);
-    await this.#deleteVecRow(id);
+    await this.#vectorIndex().delete(id);
   }
 
   /**
@@ -541,7 +526,7 @@ export class MemoryStore {
     const changed = (await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id))).changes;
     if (changed === 0) return false;
     await this.#deleteFts(id);
-    await this.#deleteVecRow(id);
+    await this.#vectorIndex().delete(id);
     return true;
   }
 
@@ -616,48 +601,39 @@ export class MemoryStore {
 
   // --- retrieval -------------------------------------------------------------
 
-  /** FTS candidates (bm25-ranked, OR composition), active & unexpired only. */
-  async searchFts(queryText: string, limit: number): Promise<ScopedMemoryItem[]> {
-    if (this.#pg) return await this.#searchFtsPostgres(queryText, limit);
-    const query = buildFtsOrQuery(queryText);
-    if (query === null) return [];
-    const rows = (await this.#db
-      .prepare(
-        `select m.* from memory_fts f join memory_items m on m.id = f.item_id
-         where memory_fts match ? and m.status = 'active'
-           and (m.valid_until is null or m.valid_until > ?)
-         order by bm25(memory_fts) limit ?`,
-      )
-      .all(query, this.#clock(), limit)) as MemoryItemRow[];
-    return rows.map((row) => rowToItem(this.#id, row));
-  }
-
   /**
-   * PostgreSQL has no FTS5 (P3 owns the real index): memory_fts is an ordinary
-   * table, so the OR-composed word match becomes a case-insensitive substring
-   * scan over the segmented text. `strpos` avoids LIKE wildcard escaping, and
-   * the bot filter is the first predicate — a scan never sees another bot's
-   * rows.
+   * FTS candidates (bm25-ranked, OR composition), active & unexpired only.
+   * The index applies the active / expiry filters and the limit before it
+   * returns; hits are hydrated back into rows, preserving the index order.
    */
-  async #searchFtsPostgres(queryText: string, limit: number): Promise<ScopedMemoryItem[]> {
-    const terms = segmentedTerms(queryText);
-    if (terms.length === 0) return [];
-    const matches = terms.map(() => 'strpos(lower(f.segmented_text), ?) > 0').join(' or ');
-    const rows = (await this.#db
-      .prepare(
-        `select distinct m.* from memory_fts f
-         join memory_items m on m.bot_id = f.bot_id and m.id = f.item_id
-         where f.bot_id = ? and (${matches}) and m.status = 'active'
-           and (m.valid_until is null or m.valid_until > ?)
-         order by m.updated_at desc, m.id desc limit ?`,
-      )
-      .all(
-        this.#id,
-        ...terms.map((term) => term.toLowerCase()),
-        this.#clock(),
+  async searchFts(queryText: string, limit: number): Promise<ScopedMemoryItem[]> {
+    const hits = await this.#search.search(
+      {
+        kind: 'memory',
+        text: queryText,
+        terms: segmentTerms(queryText),
+        mode: 'or',
         limit,
-      )) as MemoryItemRow[];
-    return rows.map((row) => rowToItem(this.#id, row));
+        botId: this.#id,
+        now: this.#clock(),
+      },
+      this.#db,
+    );
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
+    const sql = this.#pg
+      ? `select * from memory_items where bot_id = ? and id in (${placeholders})`
+      : `select * from memory_items where id in (${placeholders})`;
+    const rows = (await this.#db
+      .prepare(sql)
+      .all(...this.#scoped(...hits.map((hit) => hit.id)))) as MemoryItemRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const items: ScopedMemoryItem[] = [];
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row !== undefined) items.push(rowToItem(this.#id, row));
+    }
+    return items;
   }
 
   // --- meta ------------------------------------------------------------------
@@ -678,281 +654,128 @@ export class MemoryStore {
     await this.#db.prepare(sql).run(...this.#scoped(key, value));
   }
 
-  // --- vectors (sqlite-vec, created when an embedder is ready) -----------------
+  // --- vectors (VectorIndex; sqlite-vec / pgvector behind it) ------------------
 
   async vecDim(): Promise<number | null> {
-    const stored = await this.getMeta('embedding_dim');
-    return stored !== null ? Number(stored) : null;
+    return (await this.#vectorIndex().current()).dimensions;
   }
 
   async vecModelId(): Promise<string | null> {
-    return await this.getMeta('embedding_model');
-  }
-
-  async #vecTableExists(): Promise<boolean> {
-    // PostgreSQL vectors are P3 (pgvector); there is no memory_vec there yet.
-    if (this.#pg) return false;
-    const row = (await this.#db
-      .prepare("select name from sqlite_master where type = 'table' and name = 'memory_vec'")
-      .get()) as { name: string } | undefined;
-    return row !== undefined;
+    return (await this.#vectorIndex().current()).modelId;
   }
 
   /**
-   * Creates / recreates memory_vec at the given dimension (vec0, docs 原文).
-   * Recomputing existing rows is the caller's (rebuild job's) job. Returns
-   * 'unavailable' when sqlite-vec cannot be loaded (packaged devDependency
-   * exclusion, win32-arm64) — callers then degrade to full-text search.
+   * Creates / recreates the vector storage at the given dimension (vec0 on
+   * SQLite; the dimension's shared pgvector table on PostgreSQL). Recomputing
+   * existing rows is the caller's (rebuild job's) job. Returns 'unavailable'
+   * when there is no usable vector backend (sqlite-vec missing, pgvector not
+   * installed); callers then degrade to full-text search.
    */
   async ensureVecTable(
     modelId: string,
     dim: number,
   ): Promise<'created' | 'exists' | 'recreated' | 'unavailable'> {
-    // No sqlite-vec on PostgreSQL; P3 owns the pgvector table.
-    if (this.#pg) return 'unavailable';
-    if (!this.#ensureVecLoaded()) return 'unavailable';
-    const currentDim = await this.vecDim();
-    const currentModel = await this.vecModelId();
-    if ((await this.#vecTableExists()) && currentDim === dim && currentModel === modelId) {
-      return 'exists';
-    }
-    const firstCreation = currentDim === null;
-    if (await this.#vecTableExists()) {
-      // Model/dim changed: drop everything, the rebuild job recomputes.
-      await this.#db.exec('drop table memory_vec');
-    }
-    await this.#db.exec(
-      `create virtual table memory_vec using vec0(item_rowid integer primary key, embedding float[${dim}])`,
-    );
-    await this.setMeta('embedding_dim', String(dim));
-    await this.setMeta('embedding_model', modelId);
-    return firstCreation ? 'created' : 'recreated';
+    return (await this.#vectorIndex().ensure(modelId, dim)).status;
   }
 
-  async upsertVec(itemRowid: number, embedding: Float32Array): Promise<void> {
-    if (this.#pg) return;
-    if (!(await this.#vecQueryable())) return;
-    await this.#db.prepare('delete from memory_vec where item_rowid = ?').run(BigInt(itemRowid));
-    await this.#db
-      .prepare('insert into memory_vec(item_rowid, embedding) values (?, ?)')
-      .run(BigInt(itemRowid), this.#toBlob(embedding));
+  /** Upserts one item's embedding (P3V-A: keyed by item id, not SQLite rowid). */
+  async upsertVec(itemId: string, embedding: Float32Array): Promise<void> {
+    await this.#vectorIndex().upsert(itemId, embedding);
   }
 
-  /** KNN over memory_vec; returns item ids ordered by distance. */
+  /**
+   * KNN over the vector index; returns active, unexpired items ordered by
+   * distance. The index only supplies ids and distances: the item rows and
+   * the caller's clock stay here (the index has no clock of its own). Same
+   * candidate set as the historical join: the KNN window is `k` rows, the
+   * filters drop rows from it afterwards.
+   */
   async knn(query: Float32Array, k: number): Promise<ScopedMemoryItem[]> {
-    if (this.#pg) return [];
-    if (!(await this.#vecQueryable())) return [];
+    const hits = await this.#vectorIndex().knn(query, k);
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
+    const sql = this.#pg
+      ? `select * from memory_items where bot_id = ? and id in (${placeholders})`
+      : `select * from memory_items where id in (${placeholders})`;
     const rows = (await this.#db
-      .prepare(
-        `select m.* from memory_vec v join memory_items m on m.rowid = v.item_rowid
-         where v.embedding match ? and k = ? and m.status = 'active'
-           and (m.valid_until is null or m.valid_until > ?)
-         order by v.distance`,
-      )
-      .all(this.#toBlob(query), k, this.#clock())) as MemoryItemRow[];
-    return rows.map((row) => rowToItem(this.#id, row));
+      .prepare(sql)
+      .all(...this.#scoped(...hits.map((hit) => hit.id)))) as MemoryItemRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const now = this.#clock();
+    const items: ScopedMemoryItem[] = [];
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row === undefined || row.status !== 'active') continue;
+      if (row.valid_until !== null && row.valid_until <= now) continue;
+      items.push(rowToItem(this.#id, row));
+    }
+    return items;
   }
 
   /**
    * Exports the raw vectors keyed by memory item id (M4 bridge: the Go gateway
-   * mirrors memory_vec into `bot_memories` / pgvector). `since` filters by the
+   * mirrors them into `bot_memories` / pgvector). `since` filters by the
    * item's updated_at (the same watermark as MemoryService.exportSnapshot); a
    * non-finite `since` means no watermark.
    *
-   * A connection without a loadable / existing memory_vec exports an empty map
-   * instead of throwing: packaged builds may not ship sqlite-vec, and a missing
-   * vector index is the documented FTS-only degradation.
+   * A connection without a loadable / existing vector index exports an empty
+   * map instead of throwing: packaged builds may not ship sqlite-vec, and a
+   * missing vector index is the documented FTS-only degradation.
    */
   async exportVectors(since?: number): Promise<Record<string, number[]>> {
-    if (!(await this.#vecQueryable())) return {};
-    // A non-finite watermark (NaN / ±Infinity) means "no watermark": comparing
-    // it per row would drop every row (Infinity) and disagree with
-    // MemoryService.exportSnapshot's item filter.
-    const watermark = since !== undefined && Number.isFinite(since) ? since : undefined;
-    const where = watermark === undefined ? '' : ' where m.updated_at >= ?';
-    const rows = (await this.#db
-      .prepare(
-        `select m.id as id, v.embedding as embedding
-           from memory_vec v join memory_items m on m.rowid = v.item_rowid${where}`,
-      )
-      .all(...(watermark === undefined ? [] : [watermark]))) as Array<{
-      id: string;
-      embedding: Buffer | Uint8Array;
-    }>;
-    return this.#decodeVectors(rows);
+    return await this.#vectorIndex().exportVectors(since);
   }
 
   /**
    * Exports vectors for exactly the given ids (M4.5 P3 page sync): a page of
-   * 100 items must not drag the whole memory_vec table through the IPC frame.
+   * 100 items must not drag the whole vector table through the IPC frame.
    * A missing vector table or empty id list answers an empty map.
    */
   async vectorsForIds(ids: string[]): Promise<Record<string, number[]>> {
-    if (ids.length === 0 || !(await this.#vecQueryable())) return {};
-    const unique = [...new Set(ids.filter((id) => id.length > 0))];
-    if (unique.length === 0) return {};
-    const placeholders = unique.map(() => '?').join(', ');
-    const rows = (await this.#db
-      .prepare(
-        `select m.id as id, v.embedding as embedding
-           from memory_vec v join memory_items m on m.rowid = v.item_rowid
-          where m.id in (${placeholders})`,
-      )
-      .all(...unique)) as Array<{ id: string; embedding: Buffer | Uint8Array }>;
-    return this.#decodeVectors(rows);
-  }
-
-  #decodeVectors(
-    rows: Array<{ id: string; embedding: Buffer | Uint8Array }>,
-  ): Record<string, number[]> {
-    const vectors: Record<string, number[]> = {};
-    let skipped = 0;
-    for (const row of rows) {
-      const bytes = row.embedding;
-      if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) {
-        skipped += 1;
-        continue;
-      }
-      // #toBlob writes native float32 bytes and every supported platform is
-      // little-endian, so readFloatLE mirrors the write byte-for-byte.
-      const view = Buffer.isBuffer(bytes)
-        ? bytes
-        : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const vector = new Array<number>(view.byteLength / 4);
-      for (let index = 0; index < vector.length; index += 1) {
-        vector[index] = view.readFloatLE(index * 4);
-      }
-      vectors[row.id] = vector;
-    }
-    if (skipped > 0) {
-      // Silent drops would make the mirror lose vectors without a trace.
-      this.#logger?.warn(
-        { botId: this.#botId, skipped },
-        'memory vector export skipped malformed rows',
-      );
-    }
-    return vectors;
-  }
-
-  /** rowid of an item (vec0 PK space). No rowid on PostgreSQL until P3. */
-  async rowidOf(id: string): Promise<number | null> {
-    if (this.#pg) return null;
-    const row = (await this.#db.prepare('select rowid from memory_items where id = ?').get(id)) as
-      { rowid: number } | undefined;
-    return row?.rowid ?? null;
-  }
-
-  async allActiveWithRowids(): Promise<Array<{ item: ScopedMemoryItem; rowid: number }>> {
-    // No rowid space on PostgreSQL; the vector rebuild is a P3 path there.
-    if (this.#pg) return [];
-    const rows = (await this.#db
-      .prepare("select *, rowid as _rowid from memory_items where status = 'active'")
-      .all()) as Array<MemoryItemRow & { _rowid: number }>;
-    return rows.map((row) => ({ item: rowToItem(this.#id, row), rowid: row._rowid }));
+    return await this.#vectorIndex().vectorsForIds(ids);
   }
 
   /**
-   * Loads sqlite-vec into this connection before any vec0 statement.
-   * Failure is sticky for the connection and degrades to full text; it must
-   * not escape into a conversation run.
+   * Active entries with their item id (vector rebuild input). P3V-A: vectors
+   * are keyed by item id, so SQLite rowids stay inside the vector index.
+   * PostgreSQL shares one schema across Bots, so the scan carries `bot_id`:
+   * without it a rebuild would re-embed every Bot's memory into the caller's
+   * vector table (P3D fixed the P3C-stage empty answer).
    */
-  #ensureVecLoaded(): boolean {
-    // sqliteRaw throws DB_DIALECT for a PostgreSQL handle; vectors are P3.
-    if (this.#pg) return false;
-    if (this.#vecLoaded) return true;
-    if (this.#vecLoadFailed) return false;
-    const load = resolveVecLoader();
-    if (load === null) {
-      this.#vecLoadFailed = true;
-      this.#noteVecUnavailable(vecLoaderError ?? new Error('sqlite-vec is not installed'));
-      return false;
-    }
-    try {
-      // Loading into the encrypted (chacha20) connection is verified in PROGRESS.md P07.
-      load(sqliteRaw(this.#db));
-    } catch (error) {
-      this.#vecLoadFailed = true;
-      this.#noteVecUnavailable(error);
-      return false;
-    }
-    this.#vecLoaded = true;
-    return true;
-  }
-
-  /** True only when this connection can execute vec0 SQL against memory_vec. */
-  async #vecQueryable(): Promise<boolean> {
-    return this.#ensureVecLoaded() && (await this.#vecTableExists());
-  }
-
-  #noteVecUnavailable(error: unknown): void {
-    if (vecUnavailableLogged) return;
-    vecUnavailableLogged = true;
-    this.#logger?.warn(
-      { error: error instanceof Error ? error.message : String(error) },
-      'sqlite-vec unavailable; vector search falls back to full text',
-    );
-  }
-
-  #toBlob(vector: Float32Array): Buffer {
-    return Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
+  async allActiveIds(): Promise<Array<{ id: string; item: ScopedMemoryItem }>> {
+    const sql = this.#pg
+      ? "select * from memory_items where bot_id = ? and status = 'active'"
+      : "select * from memory_items where status = 'active'";
+    const rows = (await this.#db.prepare(sql).all(...this.#scoped())) as MemoryItemRow[];
+    return rows.map((row) => ({ id: row.id, item: rowToItem(this.#id, row) }));
   }
 
   async #writeFts(id: string, content: string): Promise<void> {
-    const sql = this.#pg
-      ? 'insert into memory_fts (bot_id, segmented_text, item_id) values (?, ?, ?)'
-      : 'insert into memory_fts (segmented_text, item_id) values (?, ?)';
-    await this.#db.prepare(sql).run(...this.#scoped(segmentForFts(content), id));
+    await this.#search.upsertMemory(
+      { itemId: id, segmentedText: segmentForFts(content), botId: this.#id },
+      this.#db,
+    );
   }
 
   async #deleteFts(id: string): Promise<void> {
-    const sql = this.#pg
-      ? 'delete from memory_fts where bot_id = ? and item_id = ?'
-      : 'delete from memory_fts where item_id = ?';
-    await this.#db.prepare(sql).run(...this.#scoped(id));
-  }
-
-  async #deleteVecRow(id: string): Promise<void> {
-    if (!(await this.#vecQueryable())) return;
-    const rowid = await this.rowidOf(id);
-    if (rowid === null) return;
-    await this.#db.prepare('delete from memory_vec where item_rowid = ?').run(BigInt(rowid));
+    await this.#search.deleteMemory(id, this.#db);
   }
 
   // --- wiki_fts (P09; delegated to WikiIndexStore, same memory.db) --------------
+  // The wiki index goes through the same SearchIndex (P3A): SQLite's `wiki_fts`
+  // or PostgreSQL's shared `wiki_search` (P3B), scoped to this bot's owner id.
 
   /** Replaces the index row of one wiki page (incremental maintenance update). */
   async wikiUpsertPage(pagePath: string, title: string, content: string): Promise<void> {
-    if (this.#pg) {
-      // The project wiki keeps its own database; a bot's index is bot-scoped.
-      await this.#db
-        .prepare('delete from wiki_fts where bot_id = ? and page_path = ?')
-        .run(this.#id, pagePath);
-      await this.#db
-        .prepare(
-          'insert into wiki_fts (bot_id, segmented_text, page_path, title) values (?, ?, ?, ?)',
-        )
-        .run(this.#id, segmentForFts(`${title}\n${content}`), pagePath, title);
-      return;
-    }
     await this.#wikiIndex.wikiUpsertPage(pagePath, title, content);
   }
 
   async wikiDeletePage(pagePath: string): Promise<void> {
-    if (this.#pg) {
-      await this.#db
-        .prepare('delete from wiki_fts where bot_id = ? and page_path = ?')
-        .run(this.#id, pagePath);
-      return;
-    }
     await this.#wikiIndex.wikiDeletePage(pagePath);
   }
 
   /** Drops every wiki page row (rollback / full reindex). */
   async wikiClearPages(): Promise<void> {
-    if (this.#pg) {
-      await this.#db.prepare('delete from wiki_fts where bot_id = ?').run(this.#id);
-      return;
-    }
     await this.#wikiIndex.wikiClearPages();
   }
 
@@ -961,69 +784,37 @@ export class MemoryStore {
     queryText: string,
     limit: number,
   ): Promise<Array<{ path: string; title: string; snippet: string }>> {
-    if (!this.#pg) return await this.#wikiIndex.wikiSearch(queryText, limit);
-    const terms = segmentedTerms(queryText);
-    if (terms.length === 0) return [];
-    const matches = terms.map(() => 'strpos(lower(segmented_text), ?) > 0').join(' or ');
-    const rows = (await this.#db
-      .prepare(
-        `select page_path, title, segmented_text from wiki_fts
-         where bot_id = ? and (${matches})
-         order by page_path limit ?`,
-      )
-      .all(this.#id, ...terms.map((term) => term.toLowerCase()), limit)) as Array<{
-      page_path: string;
-      title: string;
-      segmented_text: string;
-    }>;
-    return rows.map((row) => ({
-      path: row.page_path,
-      title: row.title,
-      snippet:
-        row.segmented_text.length > 160
-          ? `${row.segmented_text.slice(0, 160)} …`
-          : row.segmented_text,
-    }));
+    return await this.#wikiIndex.wikiSearch(queryText, limit);
   }
 
   /** Distinct indexed page count (bot-deletion dialog preview). */
   async wikiPageCount(): Promise<number> {
-    if (this.#pg) {
-      const row = (await this.#db
-        .prepare('select count(distinct page_path) as n from wiki_fts where bot_id = ?')
-        .get(this.#id)) as { n: number };
-      return row.n;
-    }
     return await this.#wikiIndex.wikiPageCount();
   }
 
   /** All indexed page paths (startup FTS reconciliation, BR-P09-009). */
   async wikiPagePaths(): Promise<string[]> {
-    if (this.#pg) {
-      const rows = (await this.#db
-        .prepare('select distinct page_path from wiki_fts where bot_id = ?')
-        .all(this.#id)) as Array<{ page_path: string }>;
-      return rows.map((row) => row.page_path);
-    }
     return await this.#wikiIndex.wikiPagePaths();
   }
 
   /**
    * Removes every row of this bot from the shared production schema
-   * (PostgreSQL). SQLite is a no-op here: the per-bot `memory.db` file is
-   * deleted with the bot directory by the deletion cascade. Bot ids are never
-   * reused, so the rows would otherwise stay unreachable but retained forever.
-   *
-   * P3's pgvector table must be added to this list together with the table.
+   * (PostgreSQL): its full-text rows (`memory_search` / `wiki_search`, in the
+   * transaction with the item rows) and its vectors / vector state (after the
+   * transaction, because `VectorIndex` has no transaction handle by contract —
+   * P3V-A). SQLite is a no-op here: the per-bot `memory.db` file is deleted
+   * with the bot directory by the deletion cascade. Bot ids are never reused,
+   * so the rows would otherwise stay unreachable but retained forever.
    */
   async deleteAll(): Promise<void> {
     if (!this.#pg) return;
     await this.#db.transaction(async (tx) => {
-      await tx.prepare('delete from memory_fts where bot_id = ?').run(this.#id);
-      await tx.prepare('delete from wiki_fts where bot_id = ?').run(this.#id);
+      await this.#search.clearMemory(this.#id, tx);
+      await this.#search.clearWiki({ ownerKind: 'bot', ownerId: this.#id }, tx);
       await tx.prepare('delete from memory_items where bot_id = ?').run(this.#id);
       await tx.prepare('delete from memory_meta where bot_id = ?').run(this.#id);
     });
+    await this.#vectorIndex().clear();
   }
 
   /**

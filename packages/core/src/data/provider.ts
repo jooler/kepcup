@@ -29,6 +29,8 @@ import { migrationTargetVersion, readUserVersion, runMigrations } from '../infra
 import { botMemoryDbPath, projectWikiDbPath, type AppPaths } from '../infra/paths.js';
 import { WIKI_DB_USER_VERSION, WIKI_FTS_DDL } from './sqlite-schema.js';
 import { createSqliteDatabase } from './sqlite.js';
+import { createSqliteSearchIndex } from './sqlite-search.js';
+import { createSqliteVectorIndex } from './sqlite-vector.js';
 import type { Database, DatabaseProvider } from './types.js';
 
 export interface SqliteProviderOptions {
@@ -76,6 +78,15 @@ export function createSqliteProvider(options: SqliteProviderOptions): DatabasePr
 class SqliteProvider implements DatabaseProvider {
   /** SQLite files can be backed up by the P13 pre-migration backup code. */
   readonly supportsFileBackup = true;
+  /** The four FTS5 tables and sqlite-vec, behind the handle the caller holds. */
+  readonly indexes = {
+    createSearchIndex: (db: Database) => createSqliteSearchIndex(db),
+    createVectorIndex: (db: Database, scope: { botId: string }) =>
+      createSqliteVectorIndex(db, {
+        botId: scope.botId,
+        ...(this.#logger !== undefined ? { logger: this.#logger } : {}),
+      }),
+  };
   readonly #paths: AppPaths;
   readonly #masterKey: Uint8Array;
   readonly #dirs: { main: string; runs: string; memory: string };

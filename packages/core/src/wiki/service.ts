@@ -1418,9 +1418,19 @@ export class WikiService {
    * Project deletion (D92 T1b WP9): same drain for the project wiki's
    * maintenance chain — after this, lifecycle closes `wiki.db`, removes
    * `projects/{id}/` and cancels the project's queued wiki jobs.
+   *
+   * P3B: on PostgreSQL the project's `wiki_search` rows live in the shared
+   * memory schema, not in the `wiki.db` file the lifecycle removes with the
+   * project directory. They are deleted here, after the maintenance chain has
+   * drained and before any job could write them again. On SQLite this only
+   * clears the soon-to-be-deleted file (harmless); a project without a wiki
+   * has no rows and is skipped without opening an index.
    */
   async prepareProjectDeletion(projectId: string): Promise<void> {
-    this.#deleting.add(wikiOwnerKey({ kind: 'project', id: projectId }));
-    await this.#mutex.forget(wikiOwnerKey({ kind: 'project', id: projectId }));
+    const owner: WikiOwner = { kind: 'project', id: projectId };
+    this.#deleting.add(wikiOwnerKey(owner));
+    await this.#mutex.forget(wikiOwnerKey(owner));
+    if (!this.exists(owner)) return;
+    await (await this.#deps.indexFor(owner)).wikiClearPages();
   }
 }

@@ -21,6 +21,22 @@ export type {
   TransactionMode,
   TransactionOptions,
 } from './data/types.js';
+// Full-text search contract (P3A): types only, so the PostgreSQL package can
+// implement `SearchIndex` without loading core's runtime.
+export type {
+  DatabaseIndexFactory,
+  MessageSearchRow,
+  MemorySearchRow,
+  ProfileSearchRow,
+  SearchCapabilities,
+  SearchHit,
+  SearchIndex,
+  SearchKind,
+  SearchMode,
+  SearchQuery,
+  WikiSearchRow,
+  WikiSearchScope,
+} from './data/search.js';
 // The SQLite adapter and provider behind that contract. `sqliteRaw` is the
 // SQLite-only way back to the driver handle, for code not yet on the contract.
 export {

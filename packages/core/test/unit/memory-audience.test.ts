@@ -254,7 +254,7 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
     await store.ensureVecTable(embedder.id, 8);
-    await store.upsertVec((await store.rowidOf(stored.id))!, vector!);
+    await store.upsertVec(stored.id, vector!);
     // Same principal: cosine hit.
     expect((await store.findSimilar('每周五开例会', vector!, PR_A))?.id).toBe(stored.id);
     // Other principal: the vec query filters them out entirely.
@@ -299,8 +299,8 @@ describe('retrieval audience rules (C12)', () => {
       return vector;
     };
     await store.ensureVecTable('fake:8-shadow', 8);
-    await store.upsertVec((await store.rowidOf(stored.id))!, unitAt(0));
-    await store.upsertVec((await store.rowidOf(shadowRow.id))!, unitAt(0.2));
+    await store.upsertVec(stored.id, unitAt(0));
+    await store.upsertVec(shadowRow.id, unitAt(0.2));
     expect((await store.findSimilar('每周五开例会', unitAt(0.35), PR_A))?.id).toBe(stored.id);
     // pr_B's own query still hits only its shadow, never pr_A's entry.
     expect((await store.findSimilar('每周五开例会', unitAt(0.35), PR_B))?.id).toBe(shadowRow.id);

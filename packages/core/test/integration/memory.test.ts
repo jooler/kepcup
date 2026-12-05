@@ -475,7 +475,7 @@ describe('P07 记忆与画像（集成）', () => {
       const store = await stack.core.services.memory!.storeFor(bot.id);
       expect(await store.vecDim()).toBe(8);
       expect(await store.vecModelId()).toBe('fake:test');
-      expect(await store.allActiveWithRowids()).toHaveLength(1);
+      expect(await store.allActiveIds()).toHaveLength(1);
 
       stack.llm.script('mock-main', [step().replyText('好')]);
       await sendDrafts(stack.core, conv.id, [{ text: '项目代号是什么' }]);

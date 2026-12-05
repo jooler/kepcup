@@ -161,7 +161,7 @@ describe('MemoryService.exportSnapshot (M4 bridge)', () => {
     const store = await service.storeFor('bot_snapshot');
     const [vector] = await embedder.embed(['用户每周五交周报']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    await store.upsertVec((await store.rowidOf(created.id))!, vector!);
+    await store.upsertVec(created.id, vector!);
 
     const snapshot = await service.exportSnapshot('bot_snapshot');
     expect(snapshot).not.toBeNull();
@@ -192,7 +192,7 @@ describe('MemoryService.exportSnapshot (M4 bridge)', () => {
     const store = await service.storeFor('bot_since');
     const [vector] = await embedder.embed(['水位之前的条目']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    await store.upsertVec((await store.rowidOf(created.id))!, vector!);
+    await store.upsertVec(created.id, vector!);
     const updatedAt = (await store.getItem(created.id))!.updatedAt;
 
     const fresh = await service.exportSnapshot('bot_since', updatedAt);
@@ -212,7 +212,7 @@ describe('MemoryService.exportSnapshot (M4 bridge)', () => {
     const store = await service.storeFor('bot_nonfinite');
     const [vector] = await embedder.embed(['非有限水位的条目']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    await store.upsertVec((await store.rowidOf(created.id))!, vector!);
+    await store.upsertVec(created.id, vector!);
 
     for (const since of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const snapshot = await service.exportSnapshot('bot_nonfinite', since);

@@ -186,14 +186,20 @@ export class MemoryService {
 
   constructor(deps: MemoryServiceDeps) {
     this.#deps = deps;
+    const indexes = deps.provider?.indexes;
     this.#manager = new MemoryDbManager({
       paths: deps.paths,
       provider: deps.provider,
       dialect: deps.mainDb.dialect,
+      ...(indexes !== undefined ? { indexes } : {}),
       clock: () => deps.clock.now(),
       logger: deps.logger,
     });
-    this.#profileStore = new ProfileStore({ db: deps.mainDb, clock: () => deps.clock.now() });
+    this.#profileStore = new ProfileStore({
+      db: deps.mainDb,
+      clock: () => deps.clock.now(),
+      ...(indexes !== undefined ? { indexes } : {}),
+    });
   }
 
   get profileStore(): ProfileStore {
@@ -875,9 +881,25 @@ export class MemoryService {
     }
     const created = await store.insert(item);
     if (embedding !== null && embedder !== null) {
-      await store.ensureVecTable(embedder.id, embedding.length);
-      const rowid = await store.rowidOf(created.id);
-      if (rowid !== null) await store.upsertVec(rowid, embedding);
+      // Vector storage is best-effort: the memory row is already committed, so
+      // a vector failure (unsupported dimension, a broken pgvector table, an
+      // I/O error) must leave the entry searchable by full text instead of
+      // turning a successful write into an error. `memory_vec_rebuild` fills
+      // the vector later.
+      try {
+        await store.ensureVecTable(embedder.id, embedding.length);
+        // P3V-A: vectors are keyed by item id (the index resolves the rowid).
+        await store.upsertVec(created.id, embedding);
+      } catch (error) {
+        this.#deps.logger.warn(
+          {
+            botId,
+            itemId: created.id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'vector write failed after the memory insert; keeping the entry FTS-only',
+        );
+      }
     }
     return { item: created, fresh: true };
   }
@@ -896,8 +918,7 @@ export class MemoryService {
       await this.#rememberDim(embedder, [vector]);
       const store = await this.storeFor(botId); // after the await (BR-P07-005)
       await store.ensureVecTable(embedder.id, vector.length);
-      const rowid = await store.rowidOf(item.id);
-      if (rowid !== null) await store.upsertVec(rowid, vector);
+      await store.upsertVec(item.id, vector);
     } catch (error) {
       this.#deps.logger.warn(
         { botId, itemId: item.id, error: error instanceof Error ? error.message : String(error) },
@@ -1776,8 +1797,7 @@ export class MemoryService {
       await this.#rememberDim(embedder, [vector]);
       const store = await this.storeFor(botId); // after the await (BR-P07-005)
       await store.ensureVecTable(embedder.id, vector.length);
-      const rowid = await store.rowidOf(id);
-      if (rowid !== null) await store.upsertVec(rowid, vector);
+      await store.upsertVec(id, vector);
     } catch (error) {
       this.#deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -1802,7 +1822,7 @@ export class MemoryService {
     let vectors = 0;
     for (const bot of await this.#deps.bots.listActive()) {
       if (!(await this.#manager.exists(bot.id))) continue;
-      const entries = await (await await this.storeFor(bot.id)).allActiveWithRowids();
+      const entries = await (await await this.storeFor(bot.id)).allActiveIds();
       const CHUNK = 16;
       for (let i = 0; i < entries.length; i += CHUNK) {
         const chunk = entries.slice(i, i + CHUNK);
@@ -1816,7 +1836,8 @@ export class MemoryService {
         await store.ensureVecTable(embedder.id, first.length);
         for (const [index, entry] of chunk.entries()) {
           const vector = vectorsForChunk[index];
-          if (vector !== undefined) await store.upsertVec(entry.rowid, vector);
+          // P3V-A: keyed by item id (the index resolves the rowid).
+          if (vector !== undefined) await store.upsertVec(entry.id, vector);
         }
       }
       bots += 1;

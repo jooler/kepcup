@@ -560,9 +560,7 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
       phase: 'result',
       text: '还有别的吗？',
     });
-    const memories = await (
-      await stack.core.services.memory!.storeFor(bot.id)
-    ).allActiveWithRowids();
+    const memories = await (await stack.core.services.memory!.storeFor(bot.id)).allActiveIds();
     expect(JSON.stringify(memories)).toContain('用户喜欢猫');
 
     const record = stack.record();

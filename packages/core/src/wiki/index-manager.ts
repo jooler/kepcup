@@ -54,7 +54,17 @@ export class WikiIndexManager {
     return pending;
   }
 
-  /** True when the project's wiki index database file exists on disk (no open). */
+  /**
+   * True when the project's wiki index database file exists on disk (no open).
+   *
+   * SQLite-only by construction: PostgreSQL's `openWiki` shares the memory
+   * schema and has no per-project file, so this always answers false there.
+   * P3D confirmed there is no production caller (the only user is the
+   * file-backed unit test in `wiki-index-store.test.ts`); "does this owner
+   * have indexed pages" on either dialect is `WikiIndexStore.wikiPageCount()`
+   * / `wikiPagePaths()`. Do not build a PostgreSQL existence check on this
+   * method.
+   */
   exists(projectId: string): boolean {
     return existsSync(projectWikiDbPath(this.#deps.paths, projectId));
   }
@@ -85,7 +95,11 @@ export class WikiIndexManager {
 
   async #openProject(projectId: string): Promise<WikiIndexStore> {
     const db = await this.#deps.provider.openWiki(projectId);
-    const store = new WikiIndexStore(db);
+    const indexes = this.#deps.provider.indexes;
+    const store = new WikiIndexStore(db, {
+      ...(indexes !== undefined ? { indexes } : {}),
+      scope: () => ({ ownerKind: 'project', ownerId: projectId }),
+    });
     this.#open.set(projectId, store);
     await this.#evict();
     return store;

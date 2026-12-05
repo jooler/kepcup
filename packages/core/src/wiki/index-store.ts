@@ -1,37 +1,67 @@
 import type { Database } from '../data/types.js';
-import { segmentForFts, buildFtsOrQuery } from '../infra/text-segment.js';
+import type {
+  DatabaseIndexFactory,
+  SearchIndex,
+  WikiSearchRow,
+  WikiSearchScope,
+} from '../data/search.js';
+import { resolveSearchIndex } from '../data/search-index.js';
+import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
+
+/** Owner scope of one wiki index (PostgreSQL; a SQLite file is already scoped). */
+export type WikiIndexScope = () => WikiSearchScope | null;
+
+export interface WikiIndexStoreOptions {
+  /** Search-index factory of the provider (P3A); absent = SQLite default. */
+  indexes?: DatabaseIndexFactory | undefined;
+  /**
+   * Owner scope carried into every index call. The Bot store learns its id
+   * after construction (`setBot`), hence the getter; the project store closes
+   * over its project id.
+   */
+  scope?: WikiIndexScope | undefined;
+}
 
 /**
  * The `wiki_fts` index of one wiki owner (D92 T1b WP9). Bots keep theirs in
  * `memory.db` (MemoryStore delegates to one of these); every project wiki owns
  * a dedicated encrypted `wiki.db` holding only this table (design 41 §8.3 —
  * the project index must never land in a member bot's private memory.db).
- * Every write segments text through infra/text-segment.ts; the SQL and the
- * tokenizer calls are extracted verbatim from the former MemoryStore methods
- * (docs/dev/03-data-model.md "wiki_fts").
+ * Every write segments text through infra/text-segment.ts; the SQL lives in
+ * the `SearchIndex` (P3A: SQLite FTS5 as before, P3B: the shared
+ * PostgreSQL `wiki_search`), and the scope is what a shared-schema index needs
+ * to find the owner's rows.
  */
 export class WikiIndexStore {
   readonly #db: Database;
+  readonly #search: SearchIndex;
+  readonly #scope: WikiIndexScope | undefined;
 
-  constructor(db: Database) {
+  constructor(db: Database, options: WikiIndexStoreOptions = {}) {
     this.#db = db;
+    this.#search = resolveSearchIndex(db, options.indexes);
+    this.#scope = options.scope;
   }
 
   /** Replaces the index row of one wiki page (incremental maintenance update). */
   async wikiUpsertPage(pagePath: string, title: string, content: string): Promise<void> {
-    await this.#db.prepare('delete from wiki_fts where page_path = ?').run(pagePath);
-    await this.#db
-      .prepare('insert into wiki_fts (segmented_text, page_path, title) values (?, ?, ?)')
-      .run(segmentForFts(`${title}\n${content}`), pagePath, title);
+    const scope = this.#scope?.() ?? undefined;
+    const row: WikiSearchRow = {
+      pagePath,
+      title,
+      segmentedText: segmentForFts(`${title}\n${content}`),
+      ...(scope !== undefined ? { ownerKind: scope.ownerKind, ownerId: scope.ownerId } : {}),
+    };
+    await this.#search.upsertWikiPage(row, this.#db);
   }
 
   async wikiDeletePage(pagePath: string): Promise<void> {
-    await this.#db.prepare('delete from wiki_fts where page_path = ?').run(pagePath);
+    await this.#search.deleteWikiPage(pagePath, this.#scope?.() ?? undefined, this.#db);
   }
 
   /** Drops every wiki page row (rollback / full reindex). */
   async wikiClearPages(): Promise<void> {
-    await this.#db.prepare('delete from wiki_fts').run();
+    await this.#search.clearWiki(this.#scope?.() ?? undefined, this.#db);
   }
 
   /**
@@ -43,35 +73,33 @@ export class WikiIndexStore {
     queryText: string,
     limit: number,
   ): Promise<Array<{ path: string; title: string; snippet: string }>> {
-    const query = buildFtsOrQuery(queryText);
-    if (query === null) return [];
-    const rows = (await this.#db
-      .prepare(
-        `select page_path, title, snippet(wiki_fts, 0, '「', '」', ' … ', 24) as snippet
-         from wiki_fts where wiki_fts match ? order by bm25(wiki_fts) limit ?`,
-      )
-      .all(query, limit)) as Array<{ page_path: string; title: string; snippet: string }>;
-    return rows.map((row) => ({ path: row.page_path, title: row.title, snippet: row.snippet }));
+    const scope = this.#scope?.() ?? undefined;
+    const hits = await this.#search.search(
+      {
+        kind: 'wiki',
+        text: queryText,
+        terms: segmentTerms(queryText),
+        mode: 'or',
+        limit,
+        ...(scope !== undefined ? { ownerKind: scope.ownerKind, ownerId: scope.ownerId } : {}),
+      },
+      this.#db,
+    );
+    return hits.map((hit) => ({
+      path: hit.id,
+      title: hit.title ?? '',
+      snippet: hit.snippet ?? '',
+    }));
   }
 
   /** Distinct indexed page count (bot-deletion dialog preview). */
   async wikiPageCount(): Promise<number> {
-    const row = (await this.#db
-      .prepare('select count(distinct page_path) as n from wiki_fts')
-      .get()) as {
-      n: number;
-    };
-    return row.n;
+    return await this.#search.wikiPageCount(this.#scope?.() ?? undefined, this.#db);
   }
 
   /** All indexed page paths (startup FTS reconciliation, BR-P09-009). */
   async wikiPagePaths(): Promise<string[]> {
-    const rows = (await this.#db
-      .prepare('select distinct page_path from wiki_fts')
-      .all()) as Array<{
-      page_path: string;
-    }>;
-    return rows.map((row) => row.page_path);
+    return await this.#search.wikiPagePaths(this.#scope?.() ?? undefined, this.#db);
   }
 
   /**

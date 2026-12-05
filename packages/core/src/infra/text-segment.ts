@@ -1,7 +1,9 @@
 /**
- * Chinese-aware segmentation for FTS5 (docs/dev/03-data-model.md
+ * Chinese-aware segmentation for full-text search (docs/dev/03-data-model.md
  * "全文检索与中文"). SQLite's unicode61 tokenizer does not split CJK text, so
- * every FTS write and query must go through this module.
+ * every FTS write and query must go through this module. The search index
+ * implementation escapes the returned words for its own dialect; the
+ * segmenter itself stays dialect-free.
  */
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 
@@ -17,32 +19,24 @@ export function segmentForFts(text: string): string {
 }
 
 /**
- * Builds an FTS5 MATCH query from user input. Words are ANDed and quoted so
- * that input cannot inject FTS query syntax.
+ * The distinct word-like segments of a query, for `SearchQuery.terms`.
+ *
+ * Deduplication does not change an AND composition (`"a" AND "a"` = `"a"`)
+ * and is what the OR composition has always done. Chinese queries segment
+ * differently from the stored text (e.g. query 「在优化什么」 vs stored
+ * 「正在」+「优」+「化」), which makes AND composition miss most matches —
+ * the 50-sample recall check measured AND 9/50 vs OR 38/50 top-1
+ * (docs/dev/PROGRESS.md P07). Memory / wiki search therefore asks the index
+ * for `mode: 'or'` and lets relevance ranking (bm25) restore precision;
+ * conversation message search keeps `mode: 'and'` (P01 behaviour).
  */
-export function buildFtsQuery(text: string): string | null {
-  const words = segmentForFts(text)
-    .split(' ')
-    .map((w) => w.trim())
-    .filter((w) => w.length > 0)
-    .map((w) => `"${w.replaceAll('"', '""')}"`);
-  if (words.length === 0) return null;
-  return words.join(' AND ');
-}
-
-/**
- * OR-composed MATCH query ranked by bm25, used by memory/profile retrieval
- * (P07). Chinese queries segment differently from the stored text (e.g. query
- * 「在优化什么」 vs stored 「正在」+「优」+「化」), which makes AND composition
- * miss almost everything — the 50-sample recall check measured AND 9/50 vs OR
- * 38/50 top-1 (docs/dev/PROGRESS.md P07). bm25's rank favors documents that
- * match more query words, which restores precision.
- */
-export function buildFtsOrQuery(text: string): string | null {
-  const words = [...new Set(segmentForFts(text).split(' '))]
-    .map((w) => w.trim())
-    .filter((w) => w.length > 0)
-    .map((w) => `"${w.replaceAll('"', '""')}"`);
-  if (words.length === 0) return null;
-  return words.join(' OR ');
+export function segmentTerms(text: string): string[] {
+  return [
+    ...new Set(
+      segmentForFts(text)
+        .split(' ')
+        .map((word) => word.trim())
+        .filter((word) => word.length > 0),
+    ),
+  ];
 }

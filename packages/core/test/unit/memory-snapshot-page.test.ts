@@ -232,7 +232,7 @@ describe('MemoryStore.vectorsForIds (M4.5 P3)', () => {
     await insertFact(service, 'bot_vec_ids', '没有向量');
     const [vector] = await embedder.embed(['第一条']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    await store.upsertVec((await store.rowidOf(first.id))!, vector!);
+    await store.upsertVec(first.id, vector!);
 
     const exported = await store.vectorsForIds([first.id, second.id]);
     expect(Object.keys(exported)).toEqual([first.id]);
@@ -267,7 +267,7 @@ describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
     const store = await service.storeFor('bot_page_export');
     const [vector] = await embedder.embed(['分页 0']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    await store.upsertVec((await store.rowidOf(items[0]!.id))!, vector!);
+    await store.upsertVec(items[0]!.id, vector!);
 
     const first = await service.exportSnapshotPage('bot_page_export', { limit: 2 });
     expect(first).not.toBeNull();

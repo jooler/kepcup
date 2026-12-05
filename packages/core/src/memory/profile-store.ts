@@ -2,6 +2,8 @@ import type { ProfileCard, ProfileCategory, ProfileItem, ProfileProposal } from 
 import { newId } from '@kepcup/shared';
 import { segmentForFts } from '../infra/text-segment.js';
 import type { Database } from '../data/types.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex } from '../data/search-index.js';
 
 interface ProfileItemRow {
   id: string;
@@ -77,6 +79,8 @@ export interface NewProfileItem {
 export interface ProfileStoreDeps {
   db: Database;
   clock: () => number;
+  /** Search-index factory of the provider (P3A); absent = SQLite default. */
+  indexes?: DatabaseIndexFactory | undefined;
 }
 
 /**
@@ -86,10 +90,11 @@ export interface ProfileStoreDeps {
  * curation job and the user's direct edits (profile.update/retract RPC) both
  * go through these methods.
  *
- * `profile_fts` is an FTS5 virtual table, so PostgreSQL has no such table until
- * P3 builds the search index; the writes below skip it on that dialect instead
- * of failing every profile edit. Reads never go through it (list/get use
- * profile_items), so nothing else degrades.
+ * `profile_fts` (SQLite) / `profile_search` (PostgreSQL) is written through the
+ * `SearchIndex` (P3A / P3B), so the two dialects keep the same write paths; a
+ * provider without an index would skip the writes instead of failing every
+ * profile edit. Reads never go through it (list/get use `profile_items`), so
+ * nothing else depends on the index.
  *
  * Every read/write is scoped by `principalKey` (62.11 C11): one profile domain
  * per human principal, `''` = the single-user bucket. Defaults keep the
@@ -98,15 +103,12 @@ export interface ProfileStoreDeps {
 export class ProfileStore {
   readonly #db: Database;
   readonly #clock: () => number;
+  readonly #search: SearchIndex;
 
   constructor(deps: ProfileStoreDeps) {
     this.#db = deps.db;
     this.#clock = deps.clock;
-  }
-
-  /** `profile_fts` exists on SQLite only until P3 adds the PostgreSQL index. */
-  get #ftsSupported(): boolean {
-    return this.#db.dialect !== 'postgres';
+    this.#search = resolveSearchIndex(deps.db, deps.indexes);
   }
 
   /**
@@ -173,11 +175,10 @@ export class ProfileStore {
         now,
         now,
       );
-    if (this.#ftsSupported) {
-      await this.#db
-        .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-        .run(segmentForFts(input.content), id);
-    }
+    await this.#search.upsertProfile(
+      { itemId: id, segmentedText: segmentForFts(input.content), principalKey },
+      this.#db,
+    );
     return await this.#readBack(id);
   }
 
@@ -188,12 +189,11 @@ export class ProfileStore {
         'update profile_items set content = ?, updated_at = ? where id = ? and principal_key = ?',
       )
       .run(content, this.#clock(), id, principalKey);
-    if (this.#ftsSupported) {
-      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
-      await this.#db
-        .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-        .run(segmentForFts(content), id);
-    }
+    await this.#search.deleteProfile(id, this.#db);
+    await this.#search.upsertProfile(
+      { itemId: id, segmentedText: segmentForFts(content), principalKey },
+      this.#db,
+    );
     return await this.#readBack(id);
   }
 
@@ -217,9 +217,7 @@ export class ProfileStore {
         "update profile_items set status = 'superseded', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    if (this.#ftsSupported) {
-      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
-    }
+    await this.#search.deleteProfile(id, this.#db);
   }
 
   async retract(id: string, principalKey = ''): Promise<void> {
@@ -228,9 +226,7 @@ export class ProfileStore {
         "update profile_items set status = 'retracted', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    if (this.#ftsSupported) {
-      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
-    }
+    await this.#search.deleteProfile(id, this.#db);
   }
 
   // --- card ------------------------------------------------------------------

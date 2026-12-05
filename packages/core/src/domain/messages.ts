@@ -27,20 +27,13 @@ import {
   type PresentCard,
   type WidgetCard,
 } from '@kepcup/shared';
-import { buildFtsQuery, segmentForFts } from '../infra/text-segment.js';
+import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
 import type { Database, SqlDialect } from '../data/types.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex } from '../data/search-index.js';
+import { forwardedResultExcludeFilter, viewerFilter } from '../data/message-search-filters.js';
 import type { Clock } from '../infra/clock.js';
 import { sqlJsonFlag, sqlJsonText, sqlMax, sqlTrimAsciiWhitespace } from './dialect.js';
-
-/**
- * Full-text indexing is PostgreSQL P3 work. Until then a PostgreSQL core skips
- * the `messages_fts` rows (the table does not exist) and `search` returns an
- * empty result instead of failing: main-path writes stay usable, search is the
- * documented degraded capability.
- */
-function ftsSupported(db: Database): boolean {
-  return db.dialect !== 'postgres';
-}
 
 interface MessageRow {
   id: string;
@@ -443,17 +436,6 @@ export interface AppendTaskEventInput {
 const TERMINAL_PHASES_SQL = [...TERMINAL_TASK_EVENT_PHASES].map((p) => `'${p}'`).join(', ');
 
 /**
- * Bot 视角的行过滤（D75 设计 30 §2.4.3）：`viewerBotId` 为某个 Bot 时 = 共享行
- * + 该 Bot 自己的私有条目；`null` = 只看共享行（对话摘要、任务的对话层）。
- * `alias` 是 messages 表在查询里的别名前缀（如 `m.`）。
- */
-function viewerFilter(viewerBotId: string | null, alias = ''): { sql: string; params: string[] } {
-  return viewerBotId === null
-    ? { sql: `${alias}owner_bot_id is null`, params: [] }
-    : { sql: `(${alias}owner_bot_id is null or ${alias}owner_bot_id = ?)`, params: [viewerBotId] };
-}
-
-/**
  * Bot 上下文排除：中途权限卡（含 record 折叠记录）只是当前会话界面的内存态
  * 提示，从不属于进入模型的对话内容——读取路径与旧版本留下的存量行都不受影响。
  */
@@ -466,30 +448,6 @@ function ephemeralCardExcludeFilter(
   return {
     sql: `not (${alias}kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
     params: [...ephemeralCards],
-  };
-}
-
-/**
- * 转发结果行的排除（D75 §6.1，2026-11 修订）：`forward_task_result` 已移除
- * （执行报告改为在任务卡里查看），这里只兜住旧版本留下的原文行
- * （origin='task' 且 run_id 是转发它的对话轮而非任务本身）——它们只供用户
- * 阅读，不进任何 Bot 读路径。同一份结果全文在 owner Bot 的私有结果条目里，
- * 需要时经 `get_messages_around` / search 取回。判别式与渲染端
- * （ChatMessageRow）一致：run_id 为空视为任务自己发的行，不算转发。
- */
-function forwardedResultExcludeFilter(
-  dialect: SqlDialect,
-  alias = '',
-): { sql: string; params: string[] } {
-  const c = (expr: string) => `${alias}${expr}`;
-  const origin = sqlJsonText(dialect, c('content_json'), '$.origin');
-  const taskId = sqlJsonText(dialect, c('content_json'), '$.taskId');
-  return {
-    sql:
-      `not (${c('kind')} = 'text' and coalesce(${origin}, '') = 'task' ` +
-      `and ${taskId} is not null ` +
-      `and ${c('run_id')} is not null and ${c('run_id')} != ${taskId})`,
-    params: [],
   };
 }
 
@@ -566,13 +524,20 @@ export function isVisibleToUser(message: Message): boolean {
 
 /**
  * Message storage. `seq` is monotonic per conversation (assigned inside the
- * insert transaction); every text write keeps `messages_fts` in sync.
+ * insert transaction); every text write keeps the search index in sync
+ * (`SearchIndex`: SQLite FTS5, PostgreSQL `messages_search`; a dialect without
+ * an index skips the index writes instead of failing).
  */
 export class MessagesService {
+  readonly #search: SearchIndex;
+
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
-  ) {}
+    indexes?: DatabaseIndexFactory,
+  ) {
+    this.#search = resolveSearchIndex(db, indexes);
+  }
 
   /**
    * Joined a caller's transaction (through `db`), the insert runs as a
@@ -829,12 +794,17 @@ export class MessagesService {
             : input.kind === 'task_event'
               ? (input.taskEvent?.text ?? '')
               : '';
-        if (ftsText.length > 0 && ftsSupported(tx)) {
-          await tx
-            .prepare(
-              'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-            )
-            .run(segmentForFts(ftsText), id, input.conversationId);
+        if (ftsText.length > 0) {
+          await this.#search.upsertMessages(
+            [
+              {
+                messageId: id,
+                conversationId: input.conversationId,
+                segmentedText: segmentForFts(ftsText),
+              },
+            ],
+            tx,
+          );
         }
         return {
           id,
@@ -1334,11 +1304,7 @@ export class MessagesService {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const placeholders = ids.map(() => '?').join(', ');
-    if (ftsSupported(db)) {
-      await db
-        .prepare(`delete from messages_fts where message_id in (${placeholders})`)
-        .run(...ids);
-    }
+    await this.#search.deleteMessages(ids, db);
     await db.prepare(`delete from messages where id in (${placeholders})`).run(...ids);
     return ids;
   }
@@ -1359,14 +1325,17 @@ export class MessagesService {
     await db
       .prepare('update messages set content_json = ? where id = ?')
       .run(JSON.stringify(content), id);
-    if (ftsSupported(db)) {
-      await db.prepare('delete from messages_fts where message_id = ?').run(id);
-      await db
-        .prepare(
-          'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-        )
-        .run(segmentForFts(text), id, message.conversationId);
-    }
+    await this.#search.deleteMessages([id], db);
+    await this.#search.upsertMessages(
+      [
+        {
+          messageId: id,
+          conversationId: message.conversationId,
+          segmentedText: segmentForFts(text),
+        },
+      ],
+      db,
+    );
     return await this.getOrThrow(id, db);
   }
 
@@ -1402,14 +1371,17 @@ export class MessagesService {
         "update messages set content_json = ?, status = 'edited', edited_at = ? where id = ?",
       )
       .run(JSON.stringify(content), now, id);
-    if (ftsSupported(db)) {
-      await db.prepare('delete from messages_fts where message_id = ?').run(id);
-      await db
-        .prepare(
-          'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-        )
-        .run(segmentForFts(text), id, message.conversationId);
-    }
+    await this.#search.deleteMessages([id], db);
+    await this.#search.upsertMessages(
+      [
+        {
+          messageId: id,
+          conversationId: message.conversationId,
+          segmentedText: segmentForFts(text),
+        },
+      ],
+      db,
+    );
     return await this.getOrThrow(id, db);
   }
 
@@ -1436,10 +1408,16 @@ export class MessagesService {
       throw new AppError('NOT_FOUND', `Message ${id} does not exist`);
     }
     await db.prepare("update messages set status = 'recalled' where id = ?").run(id);
-    if (ftsSupported(db)) {
-      await db.prepare('delete from messages_fts where message_id = ?').run(id);
-    }
+    await this.#search.deleteMessages([id], db);
     return await this.getOrThrow(id, db);
+  }
+
+  /** Drops every search-index row of one conversation (deletion cascade). */
+  async clearConversationSearchIndex(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<void> {
+    await this.#search.deleteMessagesInConversation(conversationId, db);
   }
 
   /**
@@ -1447,9 +1425,11 @@ export class MessagesService {
    * §2.4.3: shared rows + the viewer's own private rows; null = shared only).
    * Forwarded task results are user-only and excluded (D75 §6.1) — the same
    * text stays reachable through the owner's private result entry.
-   * messages_fts indexes task_event text too, so the owner filter joins
-   * `messages` at query time. Recalled messages never match (their FTS rows
-   * are deleted).
+   * Task-event text is indexed too, so the owner filter joins `messages` at
+   * query time; that join, the recalled-status filter, the viewer /
+   * forwarded-result filters, `order by seq` and the limit all live in the
+   * search index, so the limit is applied after the filters. Hits are
+   * hydrated back into rows here.
    */
   async search(
     conversationId: string,
@@ -1457,19 +1437,33 @@ export class MessagesService {
     options: { viewerBotId: string | null; limit?: number },
     db: Database = this.db,
   ): Promise<Message[]> {
-    if (!ftsSupported(db)) return [];
-    const ftsQuery = buildFtsQuery(query);
-    if (!ftsQuery) return [];
     const limit = options.limit ?? 20;
-    const viewer = viewerFilter(options.viewerBotId, 'm.');
+    const hits = await this.#search.search(
+      {
+        kind: 'messages',
+        text: query,
+        terms: segmentTerms(query),
+        mode: 'and',
+        limit,
+        conversationId,
+        viewerBotId: options.viewerBotId,
+      },
+      db,
+    );
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
     const rows = (await db
-      .prepare(
-        'select m.* from messages_fts f join messages m on m.id = f.message_id ' +
-          "where f.conversation_id = ? and messages_fts match ? and m.status != 'recalled' " +
-          `and ${viewer.sql} and ${forwardedResultExcludeFilter(db.dialect, 'm.').sql} order by m.seq limit ?`,
-      )
-      .all(conversationId, ftsQuery, ...viewer.params, limit)) as MessageRow[];
-    return rows.map(messageRowToMessage);
+      .prepare(`select * from messages where id in (${placeholders})`)
+      .all(...hits.map((hit) => hit.id))) as MessageRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const ordered: MessageRow[] = [];
+    // Hits keep the index order (seq ascending); a row that vanished between
+    // the two statements is simply skipped.
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row !== undefined) ordered.push(row);
+    }
+    return ordered.map(messageRowToMessage);
   }
 
   /** Messages of one flush batch, in seq order (group re-dispatch, P05). */

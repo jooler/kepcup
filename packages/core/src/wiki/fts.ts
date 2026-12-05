@@ -4,8 +4,9 @@ import type { WikiOwner } from '@kepcup/shared';
  * The FTS slice every wiki index implements (P09, extracted from MemoryStore
  * in D92 T1b WP9). Bots keep `wiki_fts` in their `memory.db` (MemoryStore
  * satisfies this structurally); every project wiki owns a dedicated
- * `wiki.db` (WikiIndexStore). All writes segment text through
- * infra/text-segment.ts (docs/dev/03-data-model.md "wiki_fts").
+ * `wiki.db` (WikiIndexStore). The SQL lives behind the `SearchIndex` (P3A);
+ * all writes segment text through infra/text-segment.ts
+ * (docs/dev/03-data-model.md "wiki_fts").
  */
 export interface WikiIndex {
   wikiUpsertPage(pagePath: string, title: string, content: string): Promise<void>;

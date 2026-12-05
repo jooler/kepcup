@@ -3,6 +3,7 @@ import { MEMORY_DB_POOL_MAX } from '@kepcup/shared';
 import type { CoreLogger } from '../infra/logger.js';
 import { botMemoryDbPath, type AppPaths } from '../infra/paths.js';
 import type { DatabaseProvider, SqlDialect } from '../data/types.js';
+import type { DatabaseIndexFactory } from '../data/search.js';
 import { MemoryStore } from './store.js';
 
 export interface MemoryDbManagerDeps {
@@ -15,6 +16,8 @@ export interface MemoryDbManagerDeps {
    * "has a memory database" means "has rows of its own" there).
    */
   dialect: SqlDialect;
+  /** Index factory of the provider (search P3A, vectors P3V-A); absent = dialect fallback. */
+  indexes?: DatabaseIndexFactory | undefined;
   clock: () => number;
   logger: CoreLogger;
 }
@@ -113,7 +116,12 @@ export class MemoryDbManager {
 
   async #openStore(botId: string): Promise<MemoryStore> {
     const db = await this.#deps.provider.openMemory(botId);
-    const store = new MemoryStore({ db, clock: this.#deps.clock, logger: this.#deps.logger });
+    const store = new MemoryStore({
+      db,
+      clock: this.#deps.clock,
+      ...(this.#deps.logger !== undefined ? { logger: this.#deps.logger } : {}),
+      ...(this.#deps.indexes !== undefined ? { indexes: this.#deps.indexes } : {}),
+    });
     store.setBot(botId);
     this.#open.set(botId, store);
     await this.#evict();

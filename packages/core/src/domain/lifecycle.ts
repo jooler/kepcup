@@ -349,14 +349,10 @@ export class LifecycleService {
     // Runs live in runs.db (cross-database references are id-only).
     await runsDb.prepare('delete from runs where conversation_id = ?').run(conversationId);
 
-    // FTS is not FK-linked; clear it explicitly, the rest cascades. PostgreSQL
-    // has no messages_fts until P3 builds the search index (message writes skip
-    // it on that dialect as well).
-    if (mainDb.dialect !== 'postgres') {
-      await mainDb
-        .prepare('delete from messages_fts where conversation_id = ?')
-        .run(conversationId);
-    }
+    // FTS is not FK-linked; clear it explicitly, the rest cascades. The
+    // search index owns the statement (SQLite FTS5, PostgreSQL `messages_search`;
+    // a dialect without an index skips it).
+    await this.deps.messages.clearConversationSearchIndex(conversationId, mainDb);
     // Approvals have no FK; clean them by hand. Pending ones were already
     // cancelled by abortRunsForConversation. Grants cascade via FK.
     await mainDb.prepare('delete from approvals where conversation_id = ?').run(conversationId);
