@@ -12,6 +12,7 @@ import {
 import type { RunIdentity } from '../agent/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlJsonFlag, sqlJsonText } from '../domain/dialect.js';
 import { neutralizeUntrusted, untrustedBlock } from '../infra/data-boundary.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from '../domain/bots.js';
@@ -453,9 +454,15 @@ export class DelegationHost implements DelegationToolFacade {
     // 的同样一句话也会被误判成「已经发给 B」。按目标私聊过滤同时把查询收窄到
     // messages_conv_seq 索引上（messages 表可能很大，json_extract 不应全表扫）。
     const sourceOwner = conversation.ownerPrincipalId ?? null;
+    // SQLite keeps the historical `ifnull` text; PostgreSQL spells it `coalesce`.
+    const ownerKey =
+      this.#deps.db.dialect === 'postgres'
+        ? "coalesce(owner_principal_id, '')"
+        : "ifnull(owner_principal_id, '')";
+    const dialect = this.#deps.db.dialect;
     const row = (await this.#deps.db
       .prepare(
-        "select count(*) as n, coalesce(sum(case when json_extract(content_json, '$.text') = ? then 1 else 0 end), 0) as dup from messages where conversation_id = (select id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 and ifnull(owner_principal_id, '') = ?) and json_extract(content_json, '$.origin') = 'relay' and json_extract(content_json, '$.relay.fromRunId') = ? and json_extract(content_json, '$.relay.fromBotId') = ?",
+        `select count(*) as n, coalesce(sum(case when ${sqlJsonText(dialect, 'content_json', '$.text')} = ? then 1 else 0 end), 0) as dup from messages where conversation_id = (select id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 and ${ownerKey} = ?) and ${sqlJsonText(dialect, 'content_json', '$.origin')} = 'relay' and ${sqlJsonText(dialect, 'content_json', '$.relay.fromRunId')} = ? and ${sqlJsonText(dialect, 'content_json', '$.relay.fromBotId')} = ?`,
       )
       .get(text, toBotId, sourceOwner ?? '', identity.runId, fromBotId)) as {
       n: number;
@@ -683,9 +690,10 @@ export class DelegationHost implements DelegationToolFacade {
     if (delegation.exchangeConversationId === null || delegation.toMessageId === null) return [];
     const anchor = await this.#deps.messages.getById(delegation.toMessageId);
     if (anchor === null) return [];
+    const dialect = this.#deps.db.dialect;
     const rows = (await this.#deps.db
       .prepare(
-        "select id from messages where conversation_id = ? and kind = 'text' and seq > ? and json_extract(content_json, '$.delegationId') = ? and json_extract(content_json, '$.delegationUpdate') = 1 order by seq",
+        `select id from messages where conversation_id = ? and kind = 'text' and seq > ? and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 order by seq`,
       )
       .all(delegation.exchangeConversationId, anchor.seq, delegation.id)) as Array<{ id: string }>;
     // for…of + await: the supplements keep their seq order (delivery relies on it).
@@ -1088,9 +1096,10 @@ export class DelegationHost implements DelegationToolFacade {
 
   /** The proxied message of `delegationId` already in B's chat (deterministic delivery key). */
   async #proxiedMessage(conversationId: string, delegationId: string): Promise<Message | null> {
+    const dialect = this.#deps.db.dialect;
     const row = (await this.#deps.db
       .prepare(
-        "select id from messages where conversation_id = ? and kind = 'text' and json_extract(content_json, '$.origin') = 'delegation' and json_extract(content_json, '$.delegationId') = ? order by seq limit 1",
+        `select id from messages where conversation_id = ? and kind = 'text' and ${sqlJsonText(dialect, 'content_json', '$.origin')} = 'delegation' and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? order by seq limit 1`,
       )
       .get(conversationId, delegationId)) as { id: string } | undefined;
     if (row === undefined) return null;

@@ -29,6 +29,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import { neutralizeUntrusted, untrustedBlock } from '../infra/data-boundary.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { JobRow, JobsService } from '../domain/jobs.js';
 import type { MessagesService } from '../domain/messages.js';
 import { describePageDiff, diffPage, pageHash, pageLines, quietHash } from './page-diff.js';
@@ -810,12 +811,13 @@ export class WatchService {
   }
 
   async #cardExists(conversationId: string, key: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
     return (
       (await this.#deps.db
         .prepare(
           `select 1 from messages
            where conversation_id = ? and kind = 'card'
-             and json_extract(content_json, '$.watchKey') = ? limit 1`,
+             and ${sqlJsonText(dialect, 'content_json', '$.watchKey')} = ? limit 1`,
         )
         .get(conversationId, key)) !== undefined
     );
@@ -826,13 +828,14 @@ export class WatchService {
   /** The bot's wake for alert `seq` was recorded (internal `watch_alert` message). */
   async #wakeExists(conversationId: string, watchId: string, seq: number): Promise<boolean> {
     const prefix = wakePrefix(watchId, seq);
+    const dialect = this.#deps.db.dialect;
     return (
       (await this.#deps.db
         .prepare(
           `select 1 from messages
            where conversation_id = ? and kind = 'system_event'
-             and json_extract(content_json, '$.event') = ?
-             and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
+             and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+             and substr(${sqlJsonText(dialect, 'content_json', '$.text')}, 1, ?) = ? limit 1`,
         )
         .get(conversationId, WATCH_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );

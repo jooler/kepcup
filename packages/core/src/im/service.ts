@@ -24,6 +24,7 @@ import type { SecretsService } from '../domain/secrets.js';
 import type { BotsService } from '../domain/bots.js';
 import type { PrincipalDirectory } from '../principal/types.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { JobsService, JobRow } from '../domain/jobs.js';
 import {
@@ -758,9 +759,10 @@ export class ImService {
   }
 
   async #cardExists(conversationId: string, key: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
     const row = await this.#deps.db
       .prepare(
-        "select 1 from messages where conversation_id = ? and kind = 'card' and json_extract(content_json, '$.imKey') = ? limit 1",
+        `select 1 from messages where conversation_id = ? and kind = 'card' and ${sqlJsonText(dialect, 'content_json', '$.imKey')} = ? limit 1`,
       )
       .get(conversationId, key);
     return row !== undefined;
@@ -768,12 +770,13 @@ export class ImService {
 
   async #wakeExists(conversationId: string, accountId: string, msgId: string): Promise<boolean> {
     const prefix = `im_alert ${accountId} ${msgId}`;
+    const dialect = this.#deps.db.dialect;
     return (
       (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and substr(${sqlJsonText(dialect, 'content_json', '$.text')}, 1, ?) = ? limit 1`,
         )
         .get(conversationId, IM_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );

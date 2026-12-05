@@ -22,6 +22,7 @@ import {
 import type { RunIdentity } from '../agent/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { Database } from '../data/types.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -1398,12 +1399,13 @@ export class HandoverHost implements HandoverToolFacade {
   }
 
   async #noteExists(conversationId: string, event: string, handoverId: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
     const row = await this.#deps.db
       .prepare(
         `select 1 from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.handover.handoverId') = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.handover.handoverId')} = ?
          limit 1`,
       )
       .get(conversationId, event, handoverId);

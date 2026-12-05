@@ -22,6 +22,7 @@ import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { JobRow, JobsService } from '../domain/jobs.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { SecretsService } from '../domain/secrets.js';
@@ -1797,11 +1798,12 @@ export class MailService {
   }
 
   async #cardExists(conversationId: string, key: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
     return (
       (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'card'
-           and json_extract(content_json, '$.mailKey') = ? limit 1`,
+           and ${sqlJsonText(dialect, 'content_json', '$.mailKey')} = ? limit 1`,
         )
         .get(conversationId, key)) !== undefined
     );
@@ -1809,12 +1811,13 @@ export class MailService {
 
   async #wakeExists(conversationId: string, accountId: string, uid: number): Promise<boolean> {
     const prefix = `mail_alert ${accountId} ${uid}`;
+    const dialect = this.#deps.db.dialect;
     return (
       (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and substr(${sqlJsonText(dialect, 'content_json', '$.text')}, 1, ?) = ? limit 1`,
         )
         .get(conversationId, MAIL_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );

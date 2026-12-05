@@ -43,6 +43,7 @@ import {
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlByteLength, sqlIntSum } from '../domain/dialect.js';
 import {
   WIDGET_QUERY_PHYSICAL_TABLES,
   WidgetQueryGate,
@@ -470,7 +471,7 @@ export class WidgetService {
               (
                 (await this.#deps.db
                   .prepare(
-                    'select coalesce(sum(size_bytes), 0) as bytes from widget_versions where widget_id = ? and version <= ?',
+                    `select ${sqlIntSum(this.#deps.db.dialect, 'size_bytes')} as bytes from widget_versions where widget_id = ? and version <= ?`,
                   )
                   .get(widgetId, pruneThrough)) as { bytes: number | bigint }
               ).bytes,
@@ -1113,7 +1114,7 @@ export class WidgetService {
       .prepare(
         `select w.id, w.title, w.description, w.latest_version,
                 (select count(*) from widget_versions v where v.widget_id = w.id) as versions,
-                (select coalesce(sum(v.size_bytes), 0) from widget_versions v where v.widget_id = w.id) as bytes,
+                (select ${sqlIntSum(this.#deps.db.dialect, 'v.size_bytes')} from widget_versions v where v.widget_id = w.id) as bytes,
                 (select count(*) from widget_queries q where q.widget_id = w.id and q.version = w.latest_version) as queries,
                 (select count(*) from widget_docs d where d.widget_id = w.id) as docs,
                 (select v.check_status from widget_versions v where v.widget_id = w.id and v.version = w.latest_version) as check_status
@@ -1211,7 +1212,7 @@ export class WidgetService {
       (
         (await db
           .prepare(
-            'select coalesce(sum(size_bytes), 0) as bytes from widget_versions where widget_id = ?',
+            `select ${sqlIntSum(db.dialect, 'size_bytes')} as bytes from widget_versions where widget_id = ?`,
           )
           .get(widgetId)) as { bytes: number | bigint }
       ).bytes,
@@ -1634,7 +1635,7 @@ export class WidgetService {
       (
         (await db
           .prepare(
-            'select coalesce(sum(v.size_bytes), 0) as bytes from widget_versions v join widgets w on w.id = v.widget_id where w.bot_id = ?',
+            `select ${sqlIntSum(db.dialect, 'v.size_bytes')} as bytes from widget_versions v join widgets w on w.id = v.widget_id where w.bot_id = ?`,
           )
           .get(botId)) as { bytes: number | bigint }
       ).bytes,
@@ -1682,7 +1683,7 @@ export class WidgetService {
       .get(widgetId, key)) as { value_json: string } | undefined;
     const usage = (await this.#deps.db
       .prepare(
-        'select count(*) as n, coalesce(sum(length(cast(value_json as blob))), 0) as bytes from widget_docs where widget_id = ?',
+        `select count(*) as n, ${sqlIntSum(this.#deps.db.dialect, sqlByteLength(this.#deps.db.dialect, 'value_json'))} as bytes from widget_docs where widget_id = ?`,
       )
       .get(widgetId)) as { n: number | bigint; bytes: number | bigint };
     const nextBytes =

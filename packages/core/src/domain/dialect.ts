@@ -13,6 +13,12 @@ import type { SqlDialect } from '../data/types.js';
 /**
  * Two-argument maximum. SQLite has it as the scalar `max(a, b)`; PostgreSQL
  * spells the same thing `greatest(a, b)` (its `max` is aggregate-only).
+ *
+ * NULL semantics differ: SQLite's scalar `max` returns NULL when either
+ * argument is NULL, `greatest` ignores NULL arguments. Every call site has to
+ * pass non-NULL operands (columns declared NOT NULL, or wrapped in
+ * `coalesce(...)`); otherwise wrap it here in a `CASE` rather than relying on
+ * either behaviour.
  */
 export function sqlMax(dialect: SqlDialect, left: string, right: string): string {
   return dialect === 'postgres' ? `greatest(${left}, ${right})` : `max(${left}, ${right})`;
@@ -149,6 +155,9 @@ export function sqlIntSum(dialect: SqlDialect, expr: string): string {
 /**
  * Two-argument minimum: SQLite has it as the scalar `min(a, b)`; PostgreSQL
  * spells it `least(a, b)` (its `min` is aggregate-only).
+ *
+ * NULL semantics differ like {@link sqlMax}: SQLite propagates NULL, `least`
+ * ignores it, so both operands must be non-NULL at the call site.
  */
 export function sqlMin(dialect: SqlDialect, left: string, right: string): string {
   return dialect === 'postgres' ? `least(${left}, ${right})` : `min(${left}, ${right})`;

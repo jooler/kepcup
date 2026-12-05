@@ -12,6 +12,7 @@ import {
   type TriggerReason,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlJsonArrayLength, sqlJsonText, sqlLikeInsensitive, sqlStrPos } from './dialect.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 
@@ -664,11 +665,12 @@ export class RunsService {
    */
   async turnBotIdsTriggeredBy(conversationId: string, messageId: string): Promise<string[]> {
     const needle = JSON.stringify(messageId);
+    const dialect = this.db.dialect;
     const rows = (await this.db
       .prepare(
         `select bot_id from runs
          where conversation_id = ? and loop_type = 'turn' and bot_id is not null
-           and (instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)
+           and (${sqlStrPos(dialect, 'trigger_message_ids_json', '?')} > 0 or ${sqlStrPos(dialect, "coalesce(trigger_parts_json, '')", '?')} > 0)
          group by bot_id order by min(created_at) asc`,
       )
       .all(conversationId, needle, needle)) as Array<{ bot_id: string }>;
@@ -697,10 +699,11 @@ export class RunsService {
     excludeRunId: string,
   ): Promise<boolean> {
     if (userMessageIds.length === 0) return false;
+    const dialect = this.db.dialect;
     const matchClauses = userMessageIds
       .map(
         () =>
-          "(instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)",
+          `(${sqlStrPos(dialect, 'trigger_message_ids_json', '?')} > 0 or ${sqlStrPos(dialect, "coalesce(trigger_parts_json, '')", '?')} > 0)`,
       )
       .join(' or ');
     const params: string[] = [conversationId, botId, excludeRunId];
@@ -712,7 +715,7 @@ export class RunsService {
       .prepare(
         `select 1 as found from runs
          where conversation_id = ? and bot_id = ? and loop_type = 'turn' and id != ?
-           and json_array_length(output_message_ids_json) > 0
+           and ${sqlJsonArrayLength(dialect, 'output_message_ids_json')} > 0
            and (${matchClauses})
          limit 1`,
       )
@@ -908,9 +911,10 @@ export class RunsService {
   async hasToolCallWithPrefix(runIds: readonly string[], prefix: string): Promise<boolean> {
     if (runIds.length === 0) return false;
     const escaped = prefix.replace(/[\\%_]/g, (char) => `\\${char}`);
+    const toolName = sqlJsonText(this.db.dialect, 'payload_json', '$.toolName');
     const row = await this.db
       .prepare(
-        `select 1 from run_steps where run_id in (${runIds.map(() => '?').join(', ')}) and type = 'tool_call' and json_extract(payload_json, '$.toolName') like ? escape '\\' limit 1`,
+        `select 1 from run_steps where run_id in (${runIds.map(() => '?').join(', ')}) and type = 'tool_call' and ${sqlLikeInsensitive(this.db.dialect, toolName)} ? escape '\\' limit 1`,
       )
       .get(...runIds, `${escaped}%`);
     return row !== undefined;

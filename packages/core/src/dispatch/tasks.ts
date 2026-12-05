@@ -65,6 +65,7 @@ import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlJsonNumber, sqlJsonSet } from '../domain/dialect.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type {
   CancelTaskResult,
@@ -2090,7 +2091,7 @@ export class TaskHost implements TaskToolFacade {
     this.#safely(async () => {
       await this.#deps.db
         .prepare(
-          "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'",
+          `update messages set content_json = ${sqlJsonSet(this.#deps.db.dialect, 'content_json', [{ path: '$.answer', value: '?', type: 'text' }])} where id = ? and kind = 'system_event'`,
         )
         .run(text, messageId);
       if (!publish) return;
@@ -3899,7 +3900,7 @@ export class TaskHost implements TaskToolFacade {
       this.#safely(async () => {
         await this.#deps.db
           .prepare(
-            "update messages set content_json = json_set(content_json, '$.delivery', 'queued') where id = ? and kind = 'task_event'",
+            `update messages set content_json = ${sqlJsonSet(this.#deps.db.dialect, 'content_json', [{ path: '$.delivery', value: `'queued'`, type: 'text' }])} where id = ? and kind = 'task_event'`,
           )
           .run(item.entryId);
       });
@@ -4163,10 +4164,17 @@ export class TaskHost implements TaskToolFacade {
 
   /** Counts one hand-over on the terminal entry (the at-least-once cap). */
   #countDelivery(entry: Message): void {
+    const dialect = this.#deps.db.dialect;
     this.#safely(async () => {
       await this.#deps.db
         .prepare(
-          "update messages set content_json = json_set(content_json, '$.deliveries', coalesce(json_extract(content_json, '$.deliveries'), 0) + 1) where id = ? and kind = 'task_event'",
+          `update messages set content_json = ${sqlJsonSet(dialect, 'content_json', [
+            {
+              path: '$.deliveries',
+              value: `coalesce(${sqlJsonNumber(dialect, 'content_json', '$.deliveries')}, 0) + 1`,
+              type: 'bigint',
+            },
+          ])} where id = ? and kind = 'task_event'`,
         )
         .run(entry.id);
     });
@@ -4176,7 +4184,7 @@ export class TaskHost implements TaskToolFacade {
   async #deliveryAttempts(entryId: string): Promise<number> {
     const row = (await this.#deps.db
       .prepare(
-        "select json_extract(content_json, '$.deliveries') as n from messages where id = ? and kind = 'task_event'",
+        `select ${sqlJsonNumber(this.#deps.db.dialect, 'content_json', '$.deliveries')} as n from messages where id = ? and kind = 'task_event'`,
       )
       .get(entryId)) as { n: number | null } | undefined;
     return typeof row?.n === 'number' ? row.n : 0;

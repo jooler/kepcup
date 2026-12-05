@@ -16,7 +16,7 @@ import {
   type ScheduleReceiptSnapshot,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
-import { sqlIs } from '../domain/dialect.js';
+import { sqlIs, sqlJsonNumber, sqlJsonSet, sqlJsonText } from '../domain/dialect.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { localDayStart, nextLocalMidnight } from '../memory/local-date.js';
@@ -669,12 +669,13 @@ export class ScheduleService {
   async #syncCards(row: Schedule, cardText?: string): Promise<void> {
     await this.#publishChanged(row);
     if (this.#deps.messages === undefined) return;
+    const dialect = this.#deps.db.dialect;
     try {
       const ids = (await this.#deps.db
         .prepare(
           `select id from messages
            where conversation_id = ? and kind = 'system_event'
-             and json_extract(content_json, '$.schedule.id') = ?`,
+             and ${sqlJsonText(dialect, 'content_json', '$.schedule.id')} = ?`,
         )
         .all(row.conversationId, row.id)) as Array<{ id: string }>;
       for (const { id } of ids) {
@@ -683,9 +684,15 @@ export class ScheduleService {
           (card?.content as { event?: string } | undefined)?.event === SCHEDULE_OFFER_EVENT;
         await this.#deps.db
           .prepare(
-            `update messages set content_json = json_set(content_json,
-               '$.schedule.status', ?, '$.schedule.kind', ?, '$.schedule.runAt', ?,
-               '$.schedule.cron', ?, '$.schedule.timezone', ?, '$.schedule.title', ?, '$.text', ?)
+            `update messages set content_json = ${sqlJsonSet(dialect, 'content_json', [
+              { path: '$.schedule.status', value: '?', type: 'text' },
+              { path: '$.schedule.kind', value: '?', type: 'text' },
+              { path: '$.schedule.runAt', value: '?', type: 'bigint' },
+              { path: '$.schedule.cron', value: '?', type: 'text' },
+              { path: '$.schedule.timezone', value: '?', type: 'text' },
+              { path: '$.schedule.title', value: '?', type: 'text' },
+              { path: '$.text', value: '?', type: 'text' },
+            ])}
              where id = ?`,
           )
           .run(
@@ -780,14 +787,15 @@ export class ScheduleService {
   /** Offers of this bot in this conversation the user declined within the window. */
   async recentDeclinedOffers(botId: string, conversationId: string): Promise<number> {
     const since = this.#deps.clock.now() - SCHEDULE_OFFER_DECLINE_WINDOW_MS;
+    const dialect = this.#deps.db.dialect;
     const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.offer.botId') = ?
-           and json_extract(content_json, '$.offer.status') = 'declined'
-           and coalesce(json_extract(content_json, '$.offer.decidedAt'), created_at) >= ?`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.offer.botId')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.offer.status')} = 'declined'
+           and coalesce(${sqlJsonNumber(dialect, 'content_json', '$.offer.decidedAt')}, created_at) >= ?`,
       )
       .get(conversationId, SCHEDULE_OFFER_EVENT, botId, since)) as { n: number };
     return row.n;
@@ -913,23 +921,30 @@ export class ScheduleService {
     title?: string,
   ): Promise<void> {
     if (this.#deps.messages === undefined) return;
+    const dialect = this.#deps.db.dialect;
+    // `? is null` predicates are dropped by value: PostgreSQL cannot infer the
+    // type of a bare parameter in `(? is null)`.
+    const conversationFilter = conversationId === null ? '' : ' and conversation_id = ?';
+    const titleFilter =
+      title === undefined
+        ? ''
+        : ` and ${sqlJsonText(dialect, 'content_json', '$.offer.title')} = ?`;
     try {
       const ids = (await this.#deps.db
         .prepare(
           `select id from messages
-           where (? is null or conversation_id = ?) and kind = 'system_event'
-             and json_extract(content_json, '$.event') = ?
-             and json_extract(content_json, '$.offer.botId') = ?
-             and json_extract(content_json, '$.offer.status') = 'pending'
-             and (? is null or json_extract(content_json, '$.offer.title') = ?)`,
+           where kind = 'system_event'
+             and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+             and ${sqlJsonText(dialect, 'content_json', '$.offer.botId')} = ?
+             and ${sqlJsonText(dialect, 'content_json', '$.offer.status')} = 'pending'${titleFilter}${conversationFilter}`,
         )
         .all(
-          conversationId,
-          conversationId,
-          SCHEDULE_OFFER_EVENT,
-          botId,
-          title ?? null,
-          title ?? null,
+          ...[
+            SCHEDULE_OFFER_EVENT,
+            botId,
+            ...(title === undefined ? [] : [title]),
+            ...(conversationId === null ? [] : [conversationId]),
+          ],
         )) as Array<{ id: string }>;
       for (const { id } of ids) await this.#setOfferStatus(id, status);
     } catch (error) {
@@ -950,14 +965,20 @@ export class ScheduleService {
     if (card === null || offer === undefined) return;
     const now = this.#deps.clock.now();
     const schedule = extra.schedule;
+    const assignments = [
+      { path: '$.offer.status', value: '?', type: 'text' as const },
+      { path: '$.offer.decidedAt', value: '?', type: 'bigint' as const },
+      { path: '$.text', value: '?', type: 'text' as const },
+      ...(schedule === undefined
+        ? []
+        : [
+            { path: '$.offer.scheduleId', value: '?', type: 'text' as const },
+            { path: '$.schedule', value: '?', json: true },
+          ]),
+    ];
     await this.#deps.db
       .prepare(
-        schedule !== undefined
-          ? `update messages set content_json = json_set(content_json,
-               '$.offer.status', ?, '$.offer.decidedAt', ?, '$.text', ?,
-               '$.offer.scheduleId', ?, '$.schedule', json(?)) where id = ?`
-          : `update messages set content_json = json_set(content_json,
-               '$.offer.status', ?, '$.offer.decidedAt', ?, '$.text', ?) where id = ?`,
+        `update messages set content_json = ${sqlJsonSet(this.#deps.db.dialect, 'content_json', assignments)} where id = ?`,
       )
       .run(
         ...(schedule !== undefined
@@ -1475,16 +1496,20 @@ export class ScheduleService {
             .prepare(
               `select id from messages
                where conversation_id = ? and kind = 'system_event'
-                 and json_extract(content_json, '$.schedule.id') = ?`,
+                 and ${sqlJsonText(tx.dialect, 'content_json', '$.schedule.id')} = ?`,
             )
             .all(row.conversationId, row.id)) as Array<{ id: string }>
         ).map((entry) => entry.id);
         const text = `定时任务「${scheduleDisplayTitle(row)}」（${this.describeWhen(row)}）已移交给 ${target.botName}`;
+        const cardAssignments = [
+          { path: '$.schedule.status', value: `'cancelled'`, type: 'text' as const },
+          { path: '$.schedule.handedOverTo', value: '?', json: true },
+          { path: '$.text', value: '?', type: 'text' as const },
+        ];
         for (const id of cardIds) {
           await tx
             .prepare(
-              `update messages set content_json = json_set(content_json,
-                 '$.schedule.status', 'cancelled', '$.schedule.handedOverTo', json(?), '$.text', ?)
+              `update messages set content_json = ${sqlJsonSet(tx.dialect, 'content_json', cardAssignments)}
                where id = ?`,
             )
             .run(JSON.stringify(handedOverTo), text, id);
@@ -1528,12 +1553,13 @@ export class ScheduleService {
   async transferredTo(scheduleId: string, botId: string): Promise<boolean> {
     const row = await this.store.get(scheduleId);
     if (row === null || row.status !== 'cancelled') return false;
+    const dialect = this.#deps.db.dialect;
     const marked = await this.#deps.db
       .prepare(
         `select 1 from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.schedule.id') = ?
-           and json_extract(content_json, '$.schedule.handedOverTo.botId') = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.schedule.id')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.schedule.handedOverTo.botId')} = ?
          limit 1`,
       )
       .get(row.conversationId, row.id, botId);

@@ -1,6 +1,7 @@
 import { newId, type EffectReceipt, type EffectStatus, type ToolEffect } from '@kepcup/shared';
 import type { Database } from '../../data/types.js';
 import type { Clock } from '../../infra/clock.js';
+import { sqlJsonFlag, sqlJsonText } from '../../domain/dialect.js';
 import { effectKeyOf } from './key.js';
 
 /**
@@ -241,12 +242,13 @@ export class ToolEffectsStore {
     let latest: number | null = null;
     for (let start = 0; start < runIds.length; start += 200) {
       const chunk = runIds.slice(start, start + 200);
+      const dialect = this.#db.dialect;
       const row = (await this.#db
         .prepare(
           `select max(created_at) as at from run_steps
             where type = 'tool_result'
-              and json_extract(payload_json, '$.toolName') = 'ask_user'
-              and json_extract(payload_json, '$.ok') = 1
+              and ${sqlJsonText(dialect, 'payload_json', '$.toolName')} = 'ask_user'
+              and ${sqlJsonFlag(dialect, 'payload_json', '$.ok')} = 1
               and run_id in (${chunk.map(() => '?').join(', ')})`,
         )
         .get(...chunk)) as { at: number | null } | undefined;

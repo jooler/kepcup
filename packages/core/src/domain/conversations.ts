@@ -1,4 +1,5 @@
 import { AppError, newId, type Conversation, type ConversationType } from '@kepcup/shared';
+import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import { sqlMax } from './dialect.js';
@@ -601,7 +602,11 @@ export class ConversationsService {
     try {
       return await this.#ensureCardConversation(input, db);
     } catch (error) {
-      if (!isOpenCardConflict(error)) throw error;
+      // Another writer won the insert on `conversations_one_open_per_card`
+      // (the retry re-reads and turns the loser's row read-only). SQLite
+      // reports the constraint text / code, PostgreSQL reports the index name
+      // inside SQLSTATE 23505; `isUniqueViolation` accepts either evidence.
+      if (!isUniqueViolation(error, db.dialect)) throw error;
       return await this.#ensureCardConversation(input, db);
     }
   }
@@ -885,9 +890,4 @@ export class ConversationsService {
       )
       .run(at, conversationId);
   }
-}
-
-function isOpenCardConflict(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /conversations_one_open_per_card|UNIQUE constraint failed/i.test(message);
 }

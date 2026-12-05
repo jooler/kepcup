@@ -23,6 +23,7 @@ import {
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { isForeignKeyViolation } from '../data/sql-errors.js';
 import { sanitizeClientName } from './client-name.js';
 import { TokenBucket } from './rate-limit.js';
 
@@ -124,10 +125,6 @@ function parseJson<T>(raw: string, fallback: T): T {
   } catch {
     return fallback;
   }
-}
-
-function isForeignKeyError(error: unknown): boolean {
-  return (error as { code?: string } | undefined)?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY';
 }
 
 function rateLimited(): AppError {
@@ -296,7 +293,7 @@ export class DraftService {
           now,
         );
     } catch (error) {
-      if (isForeignKeyError(error)) {
+      if (isForeignKeyViolation(error, this.#deps.db.dialect)) {
         throw new AppError('NOT_FOUND', '会话不存在或已被删除');
       }
       throw error;

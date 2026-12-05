@@ -1,5 +1,6 @@
 import { AppError, PLUGIN_RUNTIME_STORAGE_QUOTA_BYTES } from '@kepcup/shared';
 import type { Database } from '../../data/types.js';
+import { sqlLikeInsensitive } from '../../domain/dialect.js';
 import type { Clock } from '../../infra/clock.js';
 
 /**
@@ -97,7 +98,7 @@ export class PluginStorageStore {
             .all(pluginId)) as Array<{ key: string }>)
         : ((await this.#db
             .prepare(
-              "select key from plugin_storage where plugin_id = ? and key like ? escape '\\' order by key asc",
+              `select key from plugin_storage where plugin_id = ? and ${sqlLikeInsensitive(this.#db.dialect, 'key')} ? escape '\\' order by key asc`,
             )
             .all(pluginId, `${escapeLike(prefix)}%`)) as Array<{ key: string }>);
     return rows.map((row) => row.key);

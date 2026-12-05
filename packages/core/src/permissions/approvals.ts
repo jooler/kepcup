@@ -40,6 +40,7 @@ import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/cl
 import type { CoreLogger } from '../infra/logger.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { BotsService } from '../domain/bots.js';
 import type { RunsService } from '../domain/runs.js';
 import type { SecretsService } from '../domain/secrets.js';
@@ -1153,11 +1154,12 @@ export class ApprovalsService {
    */
   async hasPendingUncertainRepeat(runIds: readonly string[]): Promise<boolean> {
     if (runIds.length === 0) return false;
+    const dialect = this.#db.dialect;
     const row = await this.#db
       .prepare(
         `select 1 from approvals
           where status = 'pending'
-            and json_extract(payload_json, '$.priorEffect.status') = 'uncertain'
+            and ${sqlJsonText(dialect, 'payload_json', '$.priorEffect.status')} = 'uncertain'
             and run_id in (${runIds.map(() => '?').join(', ')})
           limit 1`,
       )
@@ -1215,10 +1217,11 @@ export class ApprovalsService {
    * unattended auto-approvals never count as remembered (review M2).
    */
   async approvedAgentConfigs(conversationId: string, botId: string): Promise<Approval[]> {
+    const dialect = this.#db.dialect;
     return (
       (await this.#db
         .prepare(
-          "select * from approvals where kind = 'agent_tool' and status = 'approved' and auto_approved = 0 and conversation_id = ? and bot_id = ? and json_extract(payload_json, '$.kind') = 'config' order by created_at desc limit 50",
+          `select * from approvals where kind = 'agent_tool' and status = 'approved' and auto_approved = 0 and conversation_id = ? and bot_id = ? and ${sqlJsonText(dialect, 'payload_json', '$.kind')} = 'config' order by created_at desc limit 50`,
         )
         .all(conversationId, botId)) as ApprovalRow[]
     ).map(rowToApproval);

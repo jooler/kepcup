@@ -37,6 +37,7 @@ import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { MessagesService } from '../domain/messages.js';
+import { sqlJsonNumber, sqlJsonSet, sqlJsonText } from '../domain/dialect.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import { TOOL_SETUP_REQUIRED } from '../tools/image-tools.js';
 import type { SettingsToolFacade } from '../tools/settings-tools.js';
@@ -1191,9 +1192,13 @@ export class SettingsCatalogHost {
   }
 
   async #writeCard(message: Message, card: SettingCardContent): Promise<void> {
+    const dialect = this.#deps.db.dialect;
     await this.#deps.db
       .prepare(
-        `update messages set content_json = json_set(content_json, '$.setting', json(?), '$.text', ?) where id = ?`,
+        `update messages set content_json = ${sqlJsonSet(dialect, 'content_json', [
+          { path: '$.setting', value: '?', json: true },
+          { path: '$.text', value: '?' },
+        ])} where id = ?`,
       )
       .run(JSON.stringify(card), this.#cardText(card), message.id);
     const updated = await this.#deps.messages.getById(message.id);
@@ -1295,10 +1300,11 @@ export class SettingsCatalogHost {
   }
 
   async #countRunCards(runId: string): Promise<number> {
+    const dialect = this.#deps.db.dialect;
     const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
-         where run_id = ? and kind = 'system_event' and json_extract(content_json, '$.event') = ?`,
+         where run_id = ? and kind = 'system_event' and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?`,
       )
       .get(runId, SETTING_CARD_EVENT)) as { n: number };
     return row.n;
@@ -1307,30 +1313,37 @@ export class SettingsCatalogHost {
   /** 同一 Bot 在同一对话里对同一项窗口内被拒的次数（§6.1，参照 D80 按条目计）。 */
   async #recentDeclines(botId: string, conversationId: string, itemId: string): Promise<number> {
     const since = this.#deps.clock.now() - SETTING_CARD_DECLINE_WINDOW_MS;
+    const dialect = this.#deps.db.dialect;
     const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.setting.botId') = ?
-           and json_extract(content_json, '$.setting.itemId') = ?
-           and json_extract(content_json, '$.setting.state') = 'dismissed'
-           and coalesce(json_extract(content_json, '$.setting.decidedAt'), created_at) >= ?`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.botId')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.itemId')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.state')} = 'dismissed'
+           and coalesce(${sqlJsonNumber(dialect, 'content_json', '$.setting.decidedAt')}, created_at) >= ?`,
       )
       .get(conversationId, SETTING_CARD_EVENT, botId, itemId, since)) as { n: number };
     return row.n;
   }
 
   async #pendingIds(conversationId: string, itemId: string | null): Promise<string[]> {
+    const dialect = this.#deps.db.dialect;
+    const itemFilter =
+      itemId === null ? '' : ` and ${sqlJsonText(dialect, 'content_json', '$.setting.itemId')} = ?`;
+    const params =
+      itemId === null
+        ? [conversationId, SETTING_CARD_EVENT]
+        : [conversationId, SETTING_CARD_EVENT, itemId];
     const rows = (await this.#deps.db
       .prepare(
         `select id from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.setting.state') = 'pending'
-           and (? is null or json_extract(content_json, '$.setting.itemId') = ?)`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.state')} = 'pending'${itemFilter}`,
       )
-      .all(conversationId, SETTING_CARD_EVENT, itemId, itemId)) as Array<{ id: string }>;
+      .all(...params)) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 

@@ -17,6 +17,7 @@ import type { UsageService } from '../domain/usage.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { Database } from '../data/types.js';
+import { sqlIntSum } from '../domain/dialect.js';
 import type { Settings } from '@kepcup/shared';
 
 /**
@@ -449,7 +450,7 @@ export class MicroAppAiGateway {
           null)
         : ((await this.#deps.db
             .prepare(
-              'select coalesce(sum(u.ai_tokens), 0) as tokens from micro_app_usage u join widgets w on w.id = u.widget_id where w.bot_id = ? and u.day = ?',
+              `select ${sqlIntSum(this.#deps.db.dialect, 'u.ai_tokens')} as tokens from micro_app_usage u join widgets w on w.id = u.widget_id where w.bot_id = ? and u.day = ?`,
             )
             .get(ctx.botId, day)) as { tokens: number | bigint } | undefined);
     if (botRow != null && Number(botRow.tokens ?? 0) >= MICRO_APP_TOKENS_PER_BOT_PER_DAY) {

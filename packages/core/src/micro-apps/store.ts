@@ -10,6 +10,7 @@ import {
 import type { Message } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlByteLength, sqlIntSum } from '../domain/dialect.js';
 import type { CoreLogger } from '../infra/logger.js';
 
 /**
@@ -59,7 +60,7 @@ export class MicroAppStore {
     const bytes = Buffer.byteLength(json);
     const existing = (await this.#deps.db
       .prepare(
-        'select length(cast(doc_json as blob)) as bytes from micro_app_collections where widget_id = ? and name = ? and id = ?',
+        `select ${sqlByteLength(this.#deps.db.dialect, 'doc_json')} as bytes from micro_app_collections where widget_id = ? and name = ? and id = ?`,
       )
       .get(widgetId, name, id)) as { bytes: number | null } | undefined;
     const total =
@@ -67,7 +68,7 @@ export class MicroAppStore {
         (
           (await this.#deps.db
             .prepare(
-              'select coalesce(sum(length(cast(doc_json as blob))), 0) as bytes from micro_app_collections where widget_id = ?',
+              `select ${sqlIntSum(this.#deps.db.dialect, sqlByteLength(this.#deps.db.dialect, 'doc_json'))} as bytes from micro_app_collections where widget_id = ?`,
             )
             .get(widgetId)) as { bytes: number | bigint }
         ).bytes,
@@ -373,7 +374,7 @@ export class MicroAppStore {
     const since = this.#deps.clock.now() - 24 * 60 * 60 * 1000;
     return (await this.#deps.db
       .prepare(
-        'select code, sum(count) as count, max(version) as version from micro_app_diagnostics where widget_id = ? and last_at >= ? group by code order by count desc limit 20',
+        `select code, ${sqlIntSum(this.#deps.db.dialect, 'count')} as count, max(version) as version from micro_app_diagnostics where widget_id = ? and last_at >= ? group by code order by count desc limit 20`,
       )
       .all(widgetId, since)) as Array<{ code: string; count: number; version: number }>;
   }

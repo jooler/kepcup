@@ -1,6 +1,7 @@
 import type { Memo, MemoGroup, TodoSource } from '@kepcup/shared';
 import { WORKBENCH_POSITION_MIN_GAP, WORKBENCH_POSITION_STEP, newId } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlLikeInsensitive } from '../domain/dialect.js';
 import type { Clock } from '../infra/clock.js';
 import { placeItem } from '../board/positions.js';
 import { likePattern } from './todo-store.js';
@@ -164,7 +165,7 @@ export class MemoStore {
     const where = [trashed ? 'deleted_at is not null' : 'deleted_at is null'];
     const params: string[] = [];
     if (filter.query !== undefined && filter.query.trim() !== '') {
-      where.push("body like ? escape '\\'");
+      where.push(`${sqlLikeInsensitive(this.db.dialect, 'body')} ? escape '\\'`);
       params.push(likePattern(filter.query.trim()));
     }
     if (filter.ownerPrincipalId !== undefined) {

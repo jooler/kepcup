@@ -2,6 +2,7 @@ import { newId, type AuditEntry } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { RunIdentity } from '../agent/types.js';
+import { sqlJsonFlag } from './dialect.js';
 import { currentRemoteSource } from '../remote/audit.js';
 
 interface AuditRow {
@@ -106,11 +107,12 @@ export class AuditService {
   ): Promise<{ total: number; refused: number; recent: AuditEntry[] }> {
     // `total` counts what was let through; `refused` the unattended floor's refusals
     // (`approved: false`, e.g. a tainted command that touches the data directory).
+    const approved = sqlJsonFlag(this.#db.dialect, 'detail_json', '$.approved');
     const counts = (await this.#db
       .prepare(
         `select
-           coalesce(sum(case when json_extract(detail_json, '$.approved') = 0 then 0 else 1 end), 0) as total,
-           coalesce(sum(case when json_extract(detail_json, '$.approved') = 0 then 1 else 0 end), 0) as refused
+           coalesce(sum(case when ${approved} = 0 then 0 else 1 end), 0) as total,
+           coalesce(sum(case when ${approved} = 0 then 1 else 0 end), 0) as refused
          from audit_log where bot_id = ? and action = 'egress_tainted'`,
       )
       .get(botId)) as { total: number; refused: number };

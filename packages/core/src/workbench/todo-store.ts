@@ -8,6 +8,7 @@ import type {
 } from '@kepcup/shared';
 import { WORKBENCH_POSITION_STEP, newId } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlLikeInsensitive } from '../domain/dialect.js';
 import type { Clock } from '../infra/clock.js';
 
 interface TodoRow {
@@ -310,7 +311,9 @@ export class TodoStore {
       params.push(...filter.statuses);
     }
     if (filter.query !== undefined && filter.query.trim() !== '') {
-      where.push("(title like ? escape '\\' or notes like ? escape '\\')");
+      where.push(
+        `(${sqlLikeInsensitive(db.dialect, 'title')} ? escape '\\' or ${sqlLikeInsensitive(db.dialect, 'notes')} ? escape '\\')`,
+      );
       const pattern = likePattern(filter.query.trim());
       params.push(pattern, pattern);
     }

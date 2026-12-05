@@ -33,7 +33,8 @@ import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
 import { resolveSearchIndex } from '../data/search-index.js';
 import { forwardedResultExcludeFilter, viewerFilter } from '../data/message-search-filters.js';
 import type { Clock } from '../infra/clock.js';
-import { sqlJsonFlag, sqlJsonText, sqlMax, sqlTrimAsciiWhitespace } from './dialect.js';
+import { sqlJsonFlag, sqlJsonText, sqlMax, sqlStrPos, sqlTrimAsciiWhitespace } from './dialect.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
 
 interface MessageRow {
   id: string;
@@ -460,6 +461,24 @@ function composeFilter(...parts: Array<{ sql: string; params: string[] }>): {
     sql: parts.map((p) => `(${p.sql})`).join(' and '),
     params: parts.flatMap((p) => p.params),
   };
+}
+
+/**
+ * `countSystemEvents` / `systemEventSeq` 的事件匹配条件与对应参数。
+ *
+ * SQLite 保留历史上的整文档子串匹配（`instr(content_json, ?) > 0`，needle
+ * 形如 `"event":"x"`）：`messages.append` 写入的是紧凑 JSON，SQLite 的
+ * `json_set` 也保持紧凑，所以对该方言安全。
+ *
+ * PostgreSQL 不能沿用子串匹配：`jsonb_set` 会把回写后的 `content_json`
+ * 规范化为 `"event": "x"`（冒号后带空格），任何经 JSON 回写过的卡都会漏
+ * 匹配。这里按 JSON 成员等值比较（`#>> '{event}' = ?`），语义同样精确到
+ * 该事件名，且不受文本格式影响。
+ */
+function systemEventFilter(dialect: SqlDialect, event: string): { sql: string; needle: string } {
+  return dialect === 'postgres'
+    ? { sql: `${sqlJsonText(dialect, 'content_json', '$.event')} = ?`, needle: event }
+    : { sql: `${sqlStrPos(dialect, 'content_json', '?')} > 0`, needle: `"event":"${event}"` };
 }
 
 /**
@@ -959,7 +978,7 @@ export class MessagesService {
     } catch (error) {
       // Backstop for a writer outside this transaction (another connection):
       // the unique index still guarantees a single terminal entry.
-      if (terminal && isUniqueViolation(error)) {
+      if (terminal && isUniqueViolation(error, db.dialect)) {
         const existing = await this.terminalTaskEvent(input.taskId, db);
         if (existing) return { message: existing, created: false };
       }
@@ -1749,23 +1768,24 @@ export class MessagesService {
 
   /**
    * Number of system events of one kind in the conversation (content JSON
-   * substring match; used for the setup question cap).
+   * event match; used for the setup question cap).
    */
   async countSystemEvents(
     conversationId: string,
     event: string,
     db: Database = this.db,
   ): Promise<number> {
+    const match = systemEventFilter(db.dialect, event);
     const row = (await db
       .prepare(
-        "select count(*) as n from messages where conversation_id = ? and kind = 'system_event' and instr(content_json, ?) > 0",
+        `select count(*) as n from messages where conversation_id = ? and kind = 'system_event' and ${match.sql}`,
       )
-      .get(conversationId, `"event":"${event}"`)) as { n: number };
+      .get(conversationId, match.needle)) as { n: number };
     return row.n;
   }
 
   /**
-   * Seq of the FIRST/LAST system event of one kind (same substring match as
+   * Seq of the FIRST/LAST system event of one kind (same event match as
    * countSystemEvents). 19/D59 目录闸门用：闸门关闭判定（目录卡之后有无用户
    * 消息）与缓冲投递范围（首问卡之后全部用户消息）都以 seq 为基准。
    */
@@ -1775,11 +1795,12 @@ export class MessagesService {
     which: 'first' | 'last',
     db: Database = this.db,
   ): Promise<number | null> {
+    const match = systemEventFilter(db.dialect, event);
     const row = (await db
       .prepare(
-        `select seq from messages where conversation_id = ? and kind = 'system_event' and instr(content_json, ?) > 0 order by seq ${which === 'first' ? 'asc' : 'desc'} limit 1`,
+        `select seq from messages where conversation_id = ? and kind = 'system_event' and ${match.sql} order by seq ${which === 'first' ? 'asc' : 'desc'} limit 1`,
       )
-      .get(conversationId, `"event":"${event}"`)) as { seq: number } | undefined;
+      .get(conversationId, match.needle)) as { seq: number } | undefined;
     return row?.seq ?? null;
   }
 
@@ -1820,12 +1841,4 @@ export class MessagesService {
       createdAt: r['created_at'] as number,
     }));
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === 'SQLITE_CONSTRAINT_UNIQUE'
-  );
 }

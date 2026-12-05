@@ -94,6 +94,7 @@ import {
 } from '../agent/external/permission-bridge.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { Database } from '../data/types.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import { persistEngineSteps } from '../agent/step-persistence.js';
 import { ToolUsageTracker } from '../agent/tool-usage.js';
 import { clearToolOutputSpill, ToolOutputSpill } from '../agent/tool-output-spill.js';
@@ -3072,7 +3073,7 @@ export class Orchestrator {
             .prepare(
               `select id, run_id from messages
                where conversation_id = ? and sender_type = 'bot' and kind = 'text'
-                 and json_extract(content_json, '$.todoRunId') = ?
+                 and ${sqlJsonText(this.#deps.db.dialect, 'content_json', '$.todoRunId')} = ?
                order by seq desc limit 20`,
             )
             .all(run.conversationId, ref.todoRunId)) as Array<{

@@ -21,6 +21,7 @@ import {
   type CapabilityEntryRef,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
 import type { PluginDirectory } from './projects.js';
 
@@ -427,7 +428,7 @@ export class BotsService {
         );
     } catch (error) {
       // bots_one_active_butler (0016) is the race backstop of the check above.
-      if (systemRole === 'butler' && /UNIQUE constraint failed/i.test(String(error))) {
+      if (systemRole === 'butler' && isUniqueViolation(error, this.db.dialect)) {
         throw new AppError('ALREADY_EXISTS', '管家已存在，不能再创建第二个');
       }
       throw error;

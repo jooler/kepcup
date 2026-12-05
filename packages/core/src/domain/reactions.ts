@@ -3,6 +3,7 @@ import type { ReactionSummary } from '@kepcup/shared';
 
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import { sqlBoolOr } from './dialect.js';
 
 interface ReactionRow {
   message_id: string;
@@ -88,7 +89,7 @@ export class ReactionsService {
     assertId(clientId, 'clientId');
     const rows = (await this.#db
       .prepare(
-        `select message_id, emoji, count(*) as count, max(client_id = ?) as mine
+        `select message_id, emoji, count(*) as count, ${sqlBoolOr(this.#db.dialect, 'client_id = ?')} as mine
          from message_reactions where scope = ? and conversation_id = ?
          group by message_id, emoji order by message_id asc, emoji asc`,
       )

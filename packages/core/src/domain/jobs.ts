@@ -1,5 +1,6 @@
 import { newId, type JobType, type WikiOwner } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlJsonText, sqlMax } from './dialect.js';
 import type { Clock } from '../infra/clock.js';
 
 /** Attempts before a repeatedly failing job reaches the `failed` terminal. */
@@ -274,7 +275,7 @@ export class JobsService {
         } else {
           await tx
             .prepare(
-              "update jobs set status = 'pending', run_after = ?, attempts = max(attempts - 1, 0), updated_at = ? where id = ?",
+              `update jobs set status = 'pending', run_after = ?, attempts = ${sqlMax(tx.dialect, 'attempts - 1', '0')}, updated_at = ? where id = ?`,
             )
             .run(runAfter, this.clock.now(), id);
         }
@@ -469,7 +470,7 @@ export class JobsService {
    * {@linkcode lastDoneAt} by wiki owner (D92 T1b WP9): a bot owner is the bot's
    * own rows; a project owner is the project conversation's rows whose payload
    * carries `owner.kind === 'project'` (bot-keyed jobs in the same conversation
-   * must not reset the project wiki's lint clock). Requires SQLite JSON1.
+   * must not reset the project wiki's lint clock). Reads the JSON payload.
    */
   async lastDoneAtFor(owner: WikiOwner, types: readonly string[]): Promise<number> {
     if (owner.kind === 'bot') return await this.lastDoneAt(owner.id, types);
@@ -478,7 +479,7 @@ export class JobsService {
       .prepare(
         `select max(updated_at) as t from jobs
          where conversation_id = ? and status = 'done' and type in (${placeholders})
-           and json_extract(payload_json, '$.owner.kind') = 'project'`,
+           and ${sqlJsonText(this.db.dialect, 'payload_json', '$.owner.kind')} = 'project'`,
       )
       .get(owner.id, ...types)) as { t: number | null };
     return row.t ?? 0;

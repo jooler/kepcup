@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AppError, APP_TAINT_TTL_MS, type EgressChannel } from '@kepcup/shared';
 import type { ToolResult } from '../agent/types.js';
+import { sqlMax, sqlMin } from '../domain/dialect.js';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { SettingsService } from '../domain/settings.js';
@@ -161,7 +162,7 @@ export class TaintService {
       .prepare(
         `insert into egress_allows (conversation_id, scope, expires_at) values (?, ?, ?)
          on conflict(conversation_id, scope) do update set
-           expires_at = max(egress_allows.expires_at, excluded.expires_at)`,
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'egress_allows.expires_at', 'excluded.expires_at')}`,
       )
       .run(
         conversationId,
@@ -213,7 +214,7 @@ export class TaintService {
       .prepare(
         `insert into egress_allows (conversation_id, scope, expires_at) values (?, ?, ?)
          on conflict(conversation_id, scope) do update set
-           expires_at = max(egress_allows.expires_at, excluded.expires_at)`,
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'egress_allows.expires_at', 'excluded.expires_at')}`,
       )
       .run(conversationId, scopeValue, effective);
   }
@@ -319,8 +320,8 @@ export class TaintService {
       .prepare(
         `insert into app_taint (bot_id, conversation_id, first_at, expires_at) values (?, ?, ?, ?)
          on conflict(bot_id, conversation_id) do update set
-           first_at = min(app_taint.first_at, excluded.first_at),
-           expires_at = max(app_taint.expires_at, excluded.expires_at)`,
+           first_at = ${sqlMin(this.#deps.db.dialect, 'app_taint.first_at', 'excluded.first_at')},
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'app_taint.expires_at', 'excluded.expires_at')}`,
       )
       .run(to.botId, to.conversationId, source.firstAt, source.expiresAt);
     return true;
