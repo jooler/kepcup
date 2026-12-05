@@ -182,6 +182,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 - 在 `almalinux:9` 容器里从源码构建，一份 rpm 同时支持 RHEL 9 与 RHEL 10（glibc 向后兼容），覆盖 x86_64 与 aarch64。不要在 Ubuntu runner 上出 rpm：Ubuntu 24.04 的 glibc 2.39 会让 `npmRebuild` 产出的原生模块依赖 RHEL 9（2.34）没有的符号。构建容器要装上 `electron-builder.yml` 里 `rpm.depends` 的同一组包（AlmaLinux 9 包名），否则 `afterPack` 冒烟加载 Electron 时会缺 `libnspr4.so`。这些包仍然是安装时的 `Requires`，`linux-rpm-verify` 的 `ldd` 检查不变。同一条 `dnf install` 还要带 `libxcrypt-compat`，给 electron-builder 自带的 fpm Ruby 提供 `libcrypt.so.1`。
 - `es-git@0.7.0` 的 gnu 预编译绑定引用 `__isoc23_strtol`（glibc 2.38），RHEL 9 上 Node 一加载就失败。构建前用 `scripts/release/rebuild-es-git.sh` 从同一 tag 源码重建；升级 `es-git` 时脚本会自动跟随 `packages/core/package.json` 的版本。若上游源码构建不再可用，CI 会直接失败，不会静默发布一个起不来的包。
 - 安装：`sudo dnf install ./kepcup-<version>.x86_64.rpm`（aarch64 文件名对应 `aarch64`）。安装后应用内更新会按 rpm 类型走 electron-updater（与 deb 一样会弹 pkexec 要密码）。CI 的 `linux-rpm-verify` 会在 RHEL 9 和 RHEL 10 容器里各装一次并检查 `ldd`。
+- **不要让包拥有 `/usr/lib/.build-id`**。AlmaLinux 9 的 rpm 4.x 默认给每个 ELF 生成一条 build-id 符号链接，路径只由 GNU build-id 决定。KepCup 自带的 `rg` 与 ZCode、Cursor 等应用里的是同一份预编译二进制（linux-x64 的 BuildID 是 `4d3c2035eb828d86dce13de20f01283b4517d1ef`），链接路径相同，后装的包会被 dnf 拒绝。`electron-builder.yml` 的 `rpm.fpm` 传 `--rpm-rpmbuild-define=_build_id_links none`（fpm 1.17 转成 `rpmbuild --define`）。electron-builder 26.15.3 不会自己加这条；升级构建器之后它若已默认关闭，这条显式参数仍然保持关闭。ELF 内的 build-id 不变，应用不读这些链接。`linux-rpm` job 会检查产物文件列表里没有 `/.build-id/`。
 
 **Flatpak（freedesktop 26.08）**
 
@@ -231,6 +232,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 | Snap 报 `Failed to generate desktop file .../snap/meta/gui/kepcup.desktop` | snapcraft 9.1+ 回归。`linux-snap` 必须钉 `8.x/stable`，不要改回不带 `--channel` 的 `snap install snapcraft --classic` |
 | RPM 冒烟报 `libnspr4.so: cannot open shared object file` | AlmaLinux 9 构建容器没装 Electron 运行时库。`dnf install` 要包含 `rpm.depends` 那一组（`nss` 带上 `nspr`），不能只写进 spec |
 | RPM 报 `ruby: ... libcrypt.so.1: cannot open shared object file` | fpm 自带的 Ruby 需要 `libxcrypt-compat`。AlmaLinux 9 的 `libxcrypt` 只提供 `libcrypt.so.2` |
+| Fedora / RHEL 上安装报 `file /usr/lib/.build-id/… conflicts with file from package zcode`（或 Cursor 等） | 两个包都拥有同一条 build-id 链接。自带 `rg` 与对方包里的是同一份 ELF。保持 `rpm.fpm` 的 `--rpm-rpmbuild-define=_build_id_links none`，不要改成带空格的单个参数（fpm 认不出） |
 | macOS job 报 notarization 需要 3 个变量 | `APPLE_API_KEY_P8_PATH`/`APPLE_API_KEY_ID`/`APPLE_API_ISSUER` 只填了一部分。同步脚本会拦截这种情况，但 GitHub 网页上手改机密时不会 |
 | 公证失败 `The signature of the binary is invalid` | 证书类型不对（必须是 Developer ID Application），或 `.p12` 导出时没带私钥 |
 | publish job 报 `expected 2 latest-mac.yml` | 某个 macOS job 没产出更新清单。看该 job 日志，通常是签名失败 |

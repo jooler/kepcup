@@ -259,6 +259,24 @@ rpm:
     # gtk3 的传递依赖（rpm 的 AutoReq 被 fpm 关闭了）。
     - dbus-libs
     - systemd-libs
+  # rpm 4.x（发行流水线的 AlmaLinux 9，rpm 4.16；本机 Ubuntu 24.04 的 4.18 同样）
+  # 会给每个 ELF 在 /usr/lib/.build-id/<前两位>/<gnu-build-id> 放一条归本包所有的
+  # 符号链接。预编译二进制的 build-id 跟内容走，不跟包名走，所以两份相同 ELF 的
+  # 链接路径相同、dnf 直接报文件冲突。Fedora 上 kepcup-0.6.11-1.x86_64 装不上，
+  # 冲突文件就是自带的 linux-x64 rg：
+  #   BuildID 4d3c2035eb828d86dce13de20f01283b4517d1ef
+  #   → /usr/lib/.build-id/4d/3c2035eb828d86dce13de20f01283b4517d1ef
+  # ZCode、Cursor 以及其它带同一份 rg（或同一份 Electron .so）的 RPM 已经占了这条路径。
+  #
+  # electron-builder 26.15.3 的 FpmTarget 不会自己关这个链接（已发布的 26.x
+  # 到 26.18.1 都没有；27 预发布才默认 `_build_id_links none`）。fpm 1.17 把
+  # --rpm-rpmbuild-define 转成 rpmbuild --define。
+  # 必须写成等号连成的一个参数：空格分开的
+  # `--rpm-rpmbuild-define "_build_id_links none"` 会被当成无法识别的选项
+  # （electron-builder#7365）。ELF 里的 build-id 不动，包只是不再拥有这些链接。
+  # 调试工具若要按 build-id 找二进制，这条查找路径会没有；应用本身不读它。
+  fpm:
+    - '--rpm-rpmbuild-define=_build_id_links none'
 
 # --- Linux Flatpak（freedesktop 26.08，最新稳定运行时） ------------------------
 # electron-builder 的 flatpak target 会从 Flathub 安装 runtime/sdk/base 后
