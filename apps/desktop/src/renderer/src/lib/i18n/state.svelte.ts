@@ -135,8 +135,12 @@ export function sandboxReasonText(reason: string | null | undefined): string | n
   if (depsMissing !== null) return t('sandbox.reason.depsMissing', { deps: depsMissing[1]! });
   const depsCheck = /^沙箱依赖检测失败：(.+)$/.exec(reason);
   if (depsCheck !== null) return t('sandbox.reason.depsCheckFailed', { error: depsCheck[1]! });
-  const selfTest = /^沙箱自检命令失败（退出码 (.+)）$/.exec(reason);
-  if (selfTest !== null) return t('sandbox.reason.selfTestFailed', { code: selfTest[1]! });
+  const selfTest = /^沙箱自检命令失败（退出码 ([^）]+)）(?:：(.*))?$/.exec(reason);
+  if (selfTest !== null) {
+    const text = t('sandbox.reason.selfTestFailed', { code: selfTest[1]! });
+    const detail = selfTest[2];
+    return detail !== undefined && detail.length > 0 ? `${text}：${detail}` : text;
+  }
   const init = /^沙箱初始化失败：(.+)$/.exec(reason);
   if (init !== null) return t('sandbox.reason.initFailed', { error: init[1]! });
   const wslMissing = /^WSL2 未安装（(.+)）$/.exec(reason);

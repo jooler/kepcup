@@ -2,10 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 import { LIMA_SHIM_BIN, LIMA_VM_NAME } from './lima/constants.js';
 import { limaInstanceState, parseLimaList } from './lima/list.js';
 import { hostPathWithCommonDirs } from '../infra/paths.js';
+import { resolveRootfsTarPath } from './wsl/setup.js';
 
 import { srtFilesystemFor, srtNetworkConfigFor } from './backend-srt.js';
 import { encodeExecRequest, parseExecResponse } from './wsl/protocol.js';
@@ -48,10 +50,9 @@ import type { CoreLogger } from '../infra/logger.js';
  * fails the whole command otherwise.
  *
  * Platform reality: Lima is exercised on macOS (setup wizard creates the VM
- * and initializes the guest tooling); the Podman path targets Linux and its
- * image import is still pending (todo/cross-platform-acceptance.md P12).
- * The security use-case suites still need a real Linux machine for Podman
- * (任务书 测试要求「增强级：在 macOS 与 Linux 上运行安全用例集」).
+ * and initializes the guest tooling). On Linux the same rootfs artifact is
+ * imported in the background (`podman-image.ts`) into `kepcup-sandbox:1`;
+ * that import does not block the default srt backend.
  */
 
 /** Lima VM instance name provisioned for the app (re-exported for consumers). */
@@ -115,6 +116,11 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
 
   lastAvailability(): SandboxAvailability | null {
     return this.#availability;
+  }
+
+  /** Next probe re-runs detection. See SandboxBackend.invalidate. */
+  invalidate(): void {
+    this.#availability = null;
   }
 
   async #probeOnce(): Promise<SandboxAvailability> {
@@ -281,11 +287,19 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
   protected async instanceReady(): Promise<SandboxAvailability> {
     const image = await this.runner.run(['podman', 'image', 'exists', PODMAN_IMAGE], { timeoutMs: 15_000 });
     if (image.exitCode !== 0) {
+      const rootfs = resolveRootfsTarPath({
+        env: process.env,
+        searchRoot: path.dirname(fileURLToPath(import.meta.url)),
+        arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+      });
       return {
         backend: 'podman',
         available: false,
         reason: '增强沙箱镜像尚未导入',
-        fixHint: '在设置页导入增强沙箱镜像（podman import rootfs.tar）',
+        fixHint:
+          rootfs !== null
+            ? '安装包已带增强沙箱镜像，正在后台导入。完成后点「重新检测」。导入不阻塞命令执行。'
+            : '安装包未包含增强沙箱 rootfs，无法导入镜像',
         state: 'instance_missing',
       };
     }
@@ -293,7 +307,16 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
   }
 
   protected execArgv(req: SandboxExecRequest, mounts: readonly ResolvedMount[]): string[] {
-    const argv = ['podman', 'run', '--rm', '-i', '--user', WSL_USER];
+    // keep-id maps the host uid into the container, and the import creates
+    // `kepcup` with that uid so bind-mounted workdirs stay writable.
+    // A root-owned process has no separate kepcup account (useradd -u 0).
+    let runUser = WSL_USER;
+    try {
+      if (userInfo().uid === 0) runUser = '0';
+    } catch {
+      // keep the image account
+    }
+    const argv = ['podman', 'run', '--rm', '-i', '--userns=keep-id', '--user', runUser];
     for (const mount of mounts) {
       // Identical paths: the policy needs no rewriting inside the container.
       argv.push('-v', `${mount.source}:${mount.source}:${mount.mode === 'rw' ? 'rw' : 'ro'}`);

@@ -303,7 +303,7 @@ describe('PodmanSandboxBackend exec 请求构造', () => {
     const backend = podmanBackend(capture);
     await backend.exec(execRequest());
     const argv = capture.argv[0]!;
-    expect(argv.slice(0, 5)).toEqual(['podman', 'run', '--rm', '-i', '--user']);
+    expect(argv.slice(0, 6)).toEqual(['podman', 'run', '--rm', '-i', '--userns=keep-id', '--user']);
     expect(argv).toContain('-v');
     expect(argv.filter((arg) => arg === '-v')).toHaveLength(1);
     // 末位固定为镜像内 shim 入口（stdin JSON 协议，无 shell）。
