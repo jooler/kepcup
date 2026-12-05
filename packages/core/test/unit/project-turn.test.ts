@@ -42,7 +42,11 @@ const P = 'bot_p';
 const X = 'bot_x';
 const Y = 'bot_y';
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (e: unknown) => void } {
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (e: unknown) => void;
+} {
   let resolve!: (value: T) => void;
   let reject!: (e: unknown) => void;
   const promise = new Promise<T>((res, rej) => {
@@ -105,7 +109,7 @@ function makeHarness(): Harness {
       debug: () => {},
     } as never,
     timeZone: 'UTC',
-    deliver: (batch: TriggerBatch) => {
+    deliver: async (batch: TriggerBatch): Promise<string | null> => {
       deliveries.push(batch);
       runCounter += 1;
       return `run_${runCounter}`;
@@ -113,8 +117,8 @@ function makeHarness(): Harness {
     isMailboxRunning: () => false,
     publish: (event, payload) => events.push([event, payload]),
     onRoundEnded: (info) => roundEnds.push(info),
-    leadOf: () => lead,
-    lastReplier: () => lastReplier,
+    leadOf: async () => lead,
+    lastReplier: async () => lastReplier,
     judgeContinuation: (input) => {
       continuationCalls.push({ botId: input.botId });
       return continuationDeferred.promise as never;
@@ -158,7 +162,12 @@ function makeHarness(): Harness {
   return harness;
 }
 
-function turnRun(h: Harness, botId: string, status: Run['status'], outputMessageIds: string[] = []): Run {
+function turnRun(
+  h: Harness,
+  botId: string,
+  status: Run['status'],
+  outputMessageIds: string[] = [],
+): Run {
   return {
     id: `run_${h.deliveries.length}`,
     botId,
@@ -171,10 +180,16 @@ function turnRun(h: Harness, botId: string, status: Run['status'], outputMessage
 
 /** Phases of the project.turn events (latest state per publish). */
 function phases(h: Harness): string[] {
-  return h.events.filter(([event]) => event === 'project.turn').map(([, p]) => (p as { phase: string }).phase);
+  return h.events
+    .filter(([event]) => event === 'project.turn')
+    .map(([, p]) => (p as { phase: string }).phase);
 }
 
-const DECIDE = (botId: string, decision: ContinuationDecision['decision'], confidence: number): ContinuationDecision => ({
+const DECIDE = (
+  botId: string,
+  decision: ContinuationDecision['decision'],
+  confidence: number,
+): ContinuationDecision => ({
   botId,
   decision,
   confidence,
@@ -191,11 +206,11 @@ afterEach(() => {
 describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
   it('a. an explicit @ delivers only the mentioned bot; no judgement is consulted', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_a', [message('帮我看下', { mentions: [X] })]);
+    await h.coordinator.onUserBatch(CONV, 'batch_a', [message('帮我看下', { mentions: [X] })]);
     expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'mention']]);
     expect(h.continuationCalls).toHaveLength(0);
     expect(h.gateCalls).toHaveLength(0);
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_reply']));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_reply']));
     expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'replied' })]);
     expect(phases(h)).toEqual(['running', 'idle']);
   });
@@ -204,7 +219,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     const h = makeHarness();
     // A prior replier exists (P inside the window): the forced path ignores it.
     h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_b', [message('做这件事')], { forcedTarget: X });
+    await h.coordinator.onUserBatch(CONV, 'batch_b', [message('做这件事')], { forcedTarget: X });
     expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'mention']]);
     expect(h.continuationCalls).toHaveLength(0);
     expect(h.gateCalls).toHaveLength(0);
@@ -212,7 +227,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // An ineligible forced target delivers nothing (transient state).
     const h2 = makeHarness();
     h2.setMembers([LEAD, P]);
-    h2.coordinator.onUserBatch(CONV, 'batch_b2', [message('做这件事')], { forcedTarget: X });
+    await h2.coordinator.onUserBatch(CONV, 'batch_b2', [message('做这件事')], { forcedTarget: X });
     expect(h2.deliveries).toHaveLength(0);
     expect(h2.roundEnds).toHaveLength(0);
   });
@@ -220,14 +235,16 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
   it('c. a claiming P inside the window takes the round as continuation; the gate is never called', async () => {
     const h = makeHarness();
     h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_c', [message('接着说')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_c', [message('接着说')]);
     expect(phases(h)).toEqual(['routing']);
-    expect(h.continuationCalls).toEqual([{ botId: P }]);
+    await vi.waitFor(() => expect(h.continuationCalls).toEqual([{ botId: P }]));
     h.nextContinuation(DECIDE(P, 'respond', 0.9));
-    await vi.waitFor(() => expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]),
+    );
     expect(h.gateCalls).toHaveLength(0);
     // The round is guarded: P going silent falls back to the lead.
-    h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
+    await h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [P, 'continuation'],
@@ -240,14 +257,14 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     const h = makeHarness();
     // 对话轮的工具旁文字只是临时状态：成员「只派了任务」时没有任何落库的气泡，
     // 但任务卡已经在对话里，这一轮算已回应。
-    h.deps.startedAsyncWork = (runId) => runId === 'run_1';
+    h.deps.startedAsyncWork = async (runId) => runId === 'run_1';
     h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_c2', [message('接着把那个跑一下')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_c2', [message('接着把那个跑一下')]);
     h.nextContinuation(DECIDE(P, 'respond', 0.9));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]),
     );
-    h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
+    await h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
     await vi.waitFor(() => expect(h.roundEnds).toHaveLength(1));
     expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]);
     expect(h.roundEnds[0]?.outcome).toBe('replied');
@@ -255,14 +272,14 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
   it('c3. P neither replied nor started anything: the lead still falls back (unchanged)', async () => {
     const h = makeHarness();
-    h.deps.startedAsyncWork = () => false;
+    h.deps.startedAsyncWork = async () => false;
     h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_c3', [message('接着说')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_c3', [message('接着说')]);
     h.nextContinuation(DECIDE(P, 'respond', 0.9));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[P, 'continuation']]),
     );
-    h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
+    await h.coordinator.onRunSettled(turnRun(h, P, 'completed', []));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [P, 'continuation'],
@@ -272,10 +289,14 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
   });
 
   it('d. an unconfident / unclaimed P hands its verdict to the gate', async () => {
-    for (const verdict of [DECIDE(P, 'respond', 0.3), DECIDE(P, 'not_mine', 0.9), DECIDE(P, 'no_action', 0.9)]) {
+    for (const verdict of [
+      DECIDE(P, 'respond', 0.3),
+      DECIDE(P, 'not_mine', 0.9),
+      DECIDE(P, 'no_action', 0.9),
+    ]) {
       const h = makeHarness();
       h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-      h.coordinator.onUserBatch(CONV, 'batch_d', [message('谁来处理')]);
+      await h.coordinator.onUserBatch(CONV, 'batch_d', [message('谁来处理')]);
       h.nextContinuation(verdict);
       await vi.waitFor(() =>
         expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: verdict }]),
@@ -291,7 +312,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // P is the lead.
     let h = makeHarness();
     h.setLastReplier({ botId: LEAD, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_e1', [message('在吗')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_e1', [message('在吗')]);
     expect(h.continuationCalls).toHaveLength(0);
     h.nextGate({ decision: 'none', targets: [], reason: '寒暄' });
     await vi.waitFor(() => expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: null }]));
@@ -299,7 +320,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // P is not a member any more.
     h = makeHarness();
     h.setLastReplier({ botId: 'bot_gone', at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_e2', [message('在吗')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_e2', [message('在吗')]);
     expect(h.continuationCalls).toHaveLength(0);
     h.nextGate({ decision: 'none', targets: [], reason: '寒暄' });
     await vi.waitFor(() => expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: null }]));
@@ -307,7 +328,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // P is outside the window.
     h = makeHarness();
     h.setLastReplier({ botId: P, at: h.clock.now - 30 * 60_000 - 1 });
-    h.coordinator.onUserBatch(CONV, 'batch_e3', [message('在吗')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_e3', [message('在吗')]);
     expect(h.continuationCalls).toHaveLength(0);
     h.nextGate({ decision: 'none', targets: [], reason: '寒暄' });
     await vi.waitFor(() => expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: null }]));
@@ -315,7 +336,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // No bot ever replied.
     h = makeHarness();
     h.setLastReplier(null);
-    h.coordinator.onUserBatch(CONV, 'batch_e4', [message('在吗')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_e4', [message('在吗')]);
     expect(h.continuationCalls).toHaveLength(0);
     h.nextGate({ decision: 'none', targets: [], reason: '寒暄' });
     await vi.waitFor(() => expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: null }]));
@@ -324,49 +345,53 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
   it('f. a gate self hands the round to the lead (lead_fallback, unguarded)', async () => {
     const h = makeHarness();
     h.setLastReplier(null);
-    h.coordinator.onUserBatch(CONV, 'batch_f', [message('项目怎么样了')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_f', [message('项目怎么样了')]);
     h.nextGate({ decision: 'self', targets: [], reason: '整体问题' });
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[LEAD, 'lead_fallback']]),
     );
     // Unguarded: the lead going silent ends the round as silent — no second lead turn.
-    h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', []));
-    await vi.waitFor(() => expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]));
+    await h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', []));
+    await vi.waitFor(() =>
+      expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]),
+    );
     expect(h.deliveries).toHaveLength(1);
   });
 
   it('g. a gate route delivers the targets in order, host-filtered; empty route degrades to the lead', async () => {
     // X (routed) then Y (routed_also) — Y is delivered only after X settles.
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_g1', [message('甲乙都看看')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_g1', [message('甲乙都看看')]);
     h.nextGate({ decision: 'route', targets: [X, Y], reason: '各管一摊' });
-    await vi.waitFor(() => expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'routed']]));
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_x']));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'routed']]),
+    );
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_x']));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [X, 'routed'],
         [Y, 'routed_also'],
       ]),
     );
-    h.coordinator.onRunSettled(turnRun(h, Y, 'completed', ['msg_y']));
+    await h.coordinator.onRunSettled(turnRun(h, Y, 'completed', ['msg_y']));
     expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'replied' })]);
 
     // Host-side filtering: the lead, a non-member, a duplicate and a fourth
     // target are dropped / capped to 3.
     const h2 = makeHarness();
-    h2.coordinator.onUserBatch(CONV, 'batch_g2', [message('都看看')]);
+    await h2.coordinator.onUserBatch(CONV, 'batch_g2', [message('都看看')]);
     h2.nextGate({ decision: 'route', targets: [LEAD, X, 'bot_gone', X, Y, P], reason: '多目标' });
     await vi.waitFor(() =>
       expect(h2.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'routed']]),
     );
-    h2.coordinator.onRunSettled(turnRun(h2, X, 'completed', ['msg_x2']));
+    await h2.coordinator.onRunSettled(turnRun(h2, X, 'completed', ['msg_x2']));
     await vi.waitFor(() =>
       expect(h2.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [X, 'routed'],
         [Y, 'routed_also'],
       ]),
     );
-    h2.coordinator.onRunSettled(turnRun(h2, Y, 'completed', ['msg_y2']));
+    await h2.coordinator.onRunSettled(turnRun(h2, Y, 'completed', ['msg_y2']));
     await vi.waitFor(() =>
       expect(h2.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [X, 'routed'],
@@ -377,7 +402,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
     // A route filtered to nothing degrades to the lead.
     const h3 = makeHarness();
-    h3.coordinator.onUserBatch(CONV, 'batch_g3', [message('谁看看')]);
+    await h3.coordinator.onUserBatch(CONV, 'batch_g3', [message('谁看看')]);
     h3.nextGate({ decision: 'route', targets: [LEAD, 'bot_gone'], reason: '都不可用' });
     await vi.waitFor(() =>
       expect(h3.deliveries.map((d) => [d.botId, d.reason])).toEqual([[LEAD, 'lead_fallback']]),
@@ -386,11 +411,15 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
   it('h. a gate none ends the round silently; a queued batch is dispatched afterwards', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_h1', [message('谢谢大家')]);
-    h.coordinator.onUserBatch(CONV, 'batch_h2', [message('这个归X', { mentions: [X], id: 'msg_h2' })]);
+    await h.coordinator.onUserBatch(CONV, 'batch_h1', [message('谢谢大家')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_h2', [
+      message('这个归X', { mentions: [X], id: 'msg_h2' }),
+    ]);
     h.nextGate({ decision: 'none', targets: [], reason: '纯致谢' });
     await vi.waitFor(() =>
-      expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent', batchId: 'batch_h1' })]),
+      expect(h.roundEnds).toEqual([
+        expect.objectContaining({ outcome: 'silent', batchId: 'batch_h1' }),
+      ]),
     );
     // Nothing was delivered for the `none` batch itself; the queued batch
     // (explicit @) is dispatched once the routing is done.
@@ -398,7 +427,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     expect(h.deliveries[0]!.messages.map((m) => m.id)).toEqual(['msg_h2']);
     // routing (batch_h1), routing again (batch_h2 enqueued), idle, running.
     expect(phases(h)).toEqual(['routing', 'routing', 'idle', 'running']);
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_h2_reply']));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_h2_reply']));
     expect(h.roundEnds[1]).toMatchObject({ outcome: 'replied', batchId: 'batch_h2' });
   });
 
@@ -406,15 +435,17 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // judgeContinuation rejects (contract violation): treated as unclaimed.
     const h = makeHarness();
     h.setLastReplier({ botId: P, at: h.clock.now - 1000 });
-    h.coordinator.onUserBatch(CONV, 'batch_i1', [message('看看')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_i1', [message('看看')]);
     h.failContinuation(new Error('contract violated'));
     await vi.waitFor(() => expect(h.gateCalls).toEqual([{ leadBotId: LEAD, continuation: null }]));
     h.nextGate({ decision: 'none', targets: [], reason: '寒暄' });
-    await vi.waitFor(() => expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]));
+    await vi.waitFor(() =>
+      expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]),
+    );
 
     // The gate rejects: the lead answers (self fallback).
     const h2 = makeHarness();
-    h2.coordinator.onUserBatch(CONV, 'batch_i2', [message('看看')]);
+    await h2.coordinator.onUserBatch(CONV, 'batch_i2', [message('看看')]);
     h2.failGate(new Error('contract violated'));
     await vi.waitFor(() =>
       expect(h2.deliveries.map((d) => [d.botId, d.reason])).toEqual([[LEAD, 'lead_fallback']]),
@@ -423,11 +454,13 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
   it('j. the guarded-round fallback fires exactly once; a silent fallback ends the round', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_j', [message('这个给X')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_j', [message('这个给X')]);
     h.nextGate({ decision: 'route', targets: [X], reason: '归X' });
-    await vi.waitFor(() => expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'routed']]));
+    await vi.waitFor(() =>
+      expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([[X, 'routed']]),
+    );
     // X finishes with no visible reply and no failure.
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', []));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', []));
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
         [X, 'routed'],
@@ -435,17 +468,19 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
       ]),
     );
     // The fallback run also stays silent: silent end, no third turn.
-    h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', []));
-    await vi.waitFor(() => expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]));
+    await h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', []));
+    await vi.waitFor(() =>
+      expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]),
+    );
     expect(h.deliveries).toHaveLength(2);
   });
 
   it('k. a failed / cancelled target never triggers the fallback', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_k', [message('这个给X')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_k', [message('这个给X')]);
     h.nextGate({ decision: 'route', targets: [X], reason: '归X' });
     await vi.waitFor(() => expect(h.deliveries).toHaveLength(1));
-    h.coordinator.onRunSettled(turnRun(h, X, 'failed'));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'failed'));
     await vi.waitFor(() =>
       expect(h.roundEnds).toEqual([
         expect.objectContaining({ outcome: 'failed', failure: { kind: 'failed', error: null } }),
@@ -456,12 +491,14 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
     // Cancelled likewise.
     const h2 = makeHarness();
-    h2.coordinator.onUserBatch(CONV, 'batch_k2', [message('这个给X')]);
+    await h2.coordinator.onUserBatch(CONV, 'batch_k2', [message('这个给X')]);
     h2.nextGate({ decision: 'route', targets: [X], reason: '归X' });
     await vi.waitFor(() => expect(h2.deliveries).toHaveLength(1));
-    h2.coordinator.onRunSettled(turnRun(h2, X, 'cancelled'));
+    await h2.coordinator.onRunSettled(turnRun(h2, X, 'cancelled'));
     await vi.waitFor(() =>
-      expect(h2.roundEnds).toEqual([expect.objectContaining({ outcome: 'failed', failure: { kind: 'cancelled' } })]),
+      expect(h2.roundEnds).toEqual([
+        expect.objectContaining({ outcome: 'failed', failure: { kind: 'cancelled' } }),
+      ]),
     );
   });
 
@@ -469,9 +506,9 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     const h = makeHarness();
     const first = message('第一条', { id: 'msg_l1' });
     const second = message('第二条', { id: 'msg_l2', mentions: [X] });
-    h.coordinator.onUserBatch(CONV, 'batch_l1', [first]);
+    await h.coordinator.onUserBatch(CONV, 'batch_l1', [first]);
     expect(phases(h)).toEqual(['routing']);
-    h.coordinator.onUserBatch(CONV, 'batch_l2', [second]);
+    await h.coordinator.onUserBatch(CONV, 'batch_l2', [second]);
     expect(h.deliveries).toHaveLength(0);
     h.nextGate({ decision: 'self', targets: [], reason: '归我' });
     await vi.waitFor(() =>
@@ -479,7 +516,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     );
     // routing (batch_l1), routing again (batch_l2 enqueued), running.
     expect(phases(h)).toEqual(['routing', 'routing', 'running']);
-    h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', ['msg_l1']));
+    await h.coordinator.onRunSettled(turnRun(h, LEAD, 'completed', ['msg_l1']));
     // The round ends (replied) and only then is the queued batch dispatched.
     await vi.waitFor(() =>
       expect(h.deliveries.map((d) => [d.botId, d.reason])).toEqual([
@@ -488,13 +525,13 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
       ]),
     );
     expect(h.deliveries[1]!.messages.map((m) => m.id)).toEqual(['msg_l2']);
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_l2_reply']));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_l2_reply']));
     expect(h.roundEnds.at(-1)).toMatchObject({ outcome: 'replied', batchId: 'batch_l2' });
   });
 
   it('m. clear() during routing: late judgement results deliver and report nothing', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_m', [message('看看')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_m', [message('看看')]);
     expect(phases(h)).toEqual(['routing']);
     h.coordinator.clear(CONV);
     h.nextGate({ decision: 'self', targets: [], reason: '归我' });
@@ -506,7 +543,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
 
   it('n. stateOf and the project.turn events walk routing -> running -> idle', async () => {
     const h = makeHarness();
-    h.coordinator.onUserBatch(CONV, 'batch_n', [message('看看')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_n', [message('看看')]);
     // While routing the batch is not owned by a turn yet (batchId null).
     expect(h.coordinator.stateOf(CONV)).toMatchObject({ phase: 'routing', batchId: null });
     h.nextGate({ decision: 'route', targets: [X, Y], reason: '两目标' });
@@ -522,8 +559,8 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
       queue: [Y],
       batchId: 'batch_n',
     });
-    h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_x']));
-    h.coordinator.onRunSettled(turnRun(h, Y, 'completed', ['msg_y']));
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_x']));
+    await h.coordinator.onRunSettled(turnRun(h, Y, 'completed', ['msg_y']));
     expect(h.coordinator.stateOf(CONV)).toMatchObject({ phase: 'idle', batchId: null });
     // One publish per delivery (each target's) plus routing and idle.
     expect(phases(h)).toEqual(['routing', 'running', 'running', 'idle']);
@@ -535,7 +572,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     (h.deps.logger as { error: (payload: unknown, msg: string) => void }).error = (payload) =>
       errors.push(payload);
     h.setLead(null);
-    h.coordinator.onUserBatch(CONV, 'batch_o1', [message('看看')]);
+    await h.coordinator.onUserBatch(CONV, 'batch_o1', [message('看看')]);
     expect(h.continuationCalls).toHaveLength(0);
     expect(h.gateCalls).toHaveLength(0);
     expect(h.deliveries).toHaveLength(0);
@@ -545,7 +582,7 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     // The lead exists but is not an active member.
     const h2 = makeHarness();
     h2.setMembers([P, X, Y]);
-    h2.coordinator.onUserBatch(CONV, 'batch_o2', [message('看看')]);
+    await h2.coordinator.onUserBatch(CONV, 'batch_o2', [message('看看')]);
     expect(h2.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]);
     expect(h2.deliveries).toHaveLength(0);
   });

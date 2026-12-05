@@ -208,7 +208,7 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
     const stack = await createTestStack({ env: TEST_ENV });
     try {
       // 用户直接编辑：profile.update（不经提案、不需用户消息证据——用户即证据）。
-      const seeded = stack.core.services.memory!.profileStore.insert({
+      const seeded = await stack.core.services.memory!.profileStore.insert({
         category: 'basic',
         content: '用户称呼：老李',
         source: 'explicit',

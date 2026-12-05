@@ -14,7 +14,7 @@ function fakeEmbedder(): Embedder {
   return {
     id: 'fake:8',
     dim: 8,
-    ready: () => true,
+    ready: async () => true,
     embed: async (texts: string[]) =>
       texts.map((text) => {
         const vector = new Float32Array(8);
@@ -73,9 +73,9 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       );
 
       const memory = stack.core.services.memory!;
-      const store = memory.storeFor(bot.id);
+      const store = await memory.storeFor(bot.id);
       // 过期条目：valid_until 已过 → 直接 superseded，不消耗模型调用。
-      store.insert({
+      await store.insert({
         kind: 'fact',
         content: '一条已过期的临时信息',
         source: 'explicit',
@@ -88,7 +88,7 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       });
       // 两条高度相似的条目 → 模型 merge。第二条带敏感/私有/时效约束
       // （BR-P07-002：合并不得把约束洗掉）。
-      store.insert({
+      await store.insert({
         kind: 'preference',
         content: '用户偏好深色主题',
         source: 'explicit',
@@ -97,7 +97,7 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
         confidence: 1,
         sensitivity: 'normal',
       });
-      const withConstraints = store.insert({
+      const withConstraints = await store.insert({
         kind: 'preference',
         content: '用户喜欢深色界面',
         source: 'inferred',
@@ -110,7 +110,7 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       });
 
       // 画像整理的 dedupe 不受影响；登记与真实调度同型的整理任务。
-      const preferences = store.activeByKind('preference', 50);
+      const preferences = await store.activeByKind('preference', 50);
       stack.llm.script('mock-light', [
         step()
           .expect((req) => req.lastUserText().includes('preference'))
@@ -180,9 +180,9 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       // 整理产物可被 KNN 检出（BR-P07-002：插入后回填向量）。
       const embedder = fakeEmbedder();
       const [vector] = await embedder.embed(['用户偏好深色主题的界面']);
-      expect(store.knn(vector!, 5).map((entry) => entry.id)).toContain(merged!.id);
+      expect((await store.knn(vector!, 5)).map((entry) => entry.id)).toContain(merged!.id);
       // 整理完成记录当天日期（每天一次的依据）。
-      expect(store.getMeta('last_consolidation_date')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(await store.getMeta('last_consolidation_date')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     } finally {
       await stack.cleanup();
     }
@@ -195,8 +195,8 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
     });
     try {
       const bot = await makeBot(stack.core, '阿整');
-      const store = stack.core.services.memory!.storeFor(bot.id);
-      store.insert({
+      const store = await stack.core.services.memory!.storeFor(bot.id);
+      await store.insert({
         kind: 'fact',
         content: '一条已过期的临时信息',
         source: 'explicit',
@@ -226,7 +226,7 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
         { label: 'consolidation job settled' },
       );
       expect(job).toEqual({ status: 'done', last_error: null });
-      expect(store.getMeta('last_consolidation_date')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(await store.getMeta('last_consolidation_date')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       const result = (await stack.core.rpc.call('memory.list', { botId: bot.id })) as {
         items: Array<{ content: string; status: string }>;
       };
@@ -234,7 +234,7 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
         'superseded',
       );
       // 已记录当天日期：每小时的调度不再为它入队。
-      expect(stack.core.services.memory!.enqueueDueConsolidations()).toBe(0);
+      expect(await stack.core.services.memory!.enqueueDueConsolidations()).toBe(0);
     } finally {
       await stack.cleanup();
     }

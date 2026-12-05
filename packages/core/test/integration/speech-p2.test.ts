@@ -48,8 +48,9 @@ describe('D148 turn status overlay', () => {
 
     const clipped = `${'查'.repeat(NARRATION_MAX_CHARS)}…`;
     llm.script('mock-main', [
-      step()
-        .replyTextAndToolCall('请用  sk-narration-secret   查一下', 'search_messages', { query: 'a' }),
+      step().replyTextAndToolCall('请用  sk-narration-secret   查一下', 'search_messages', {
+        query: 'a',
+      }),
       step().replyTextAndToolCall('查'.repeat(NARRATION_MAX_CHARS + 10), 'search_messages', {
         query: 'b',
       }),
@@ -70,7 +71,7 @@ describe('D148 turn status overlay', () => {
     expect(JSON.stringify(stored)).not.toContain('sk-narration-secret');
     expect(turn.lastProgress ?? null).toBeNull();
 
-    const speech = core.services.domain!.runs.stepsFor(turn.id).find(
+    const speech = (await core.services.domain!.runs.stepsFor(turn.id)).find(
       (s) =>
         s.type === 'system' &&
         typeof s.payload === 'object' &&
@@ -86,7 +87,8 @@ describe('D148 turn status overlay', () => {
       (speech?.payload as { first_status_ms?: number | null }).first_status_ms,
     ).toBeGreaterThanOrEqual(0);
     expect(
-      core.services.domain!.runs.stepsFor(turn.id).filter((s) => s.type === 'assistant').length,
+      (await core.services.domain!.runs.stepsFor(turn.id)).filter((s) => s.type === 'assistant')
+        .length,
     ).toBeGreaterThanOrEqual(4);
   }, 20_000);
 
@@ -105,18 +107,14 @@ describe('D148 turn status overlay', () => {
     });
 
     llm.script('mock-main', [
-      step()
-        .inTurn()
-        .replyToolCall('start_task', {
-          title: '看日志',
-          instruction: 'TASK-STATUS 看日志',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().replyToolCall('start_task', {
+        title: '看日志',
+        instruction: 'TASK-STATUS 看日志',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().replyText(''),
-      step()
-        .inTask()
-        .replyTextAndToolCall('任务里看一下日志', 'search_messages', { query: 'log' }),
+      step().inTask().replyTextAndToolCall('任务里看一下日志', 'search_messages', { query: 'log' }),
       step().inTask().replyText('日志正常'),
       step().inTurn().replyText('转述完毕'),
     ]);
@@ -163,7 +161,11 @@ describe('D148 派出后的本轮收尾', () => {
     ]);
 
     await sendBatch(core, conv.id, ['先派再答']);
-    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '结果出来了。');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.kind === 'text' && m.content.text === '结果出来了。',
+    );
 
     const botTexts = (await listMessages(core, conv.id))
       .filter((m) => m.senderType === 'bot' && m.kind === 'text')
@@ -173,7 +175,12 @@ describe('D148 派出后的本轮收尾', () => {
     expect(
       llm
         .requestsFor('mock-main')
-        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('先派再答')),
+        .filter(
+          (r) =>
+            !isTaskRequest(r) &&
+            r.lastUserText().includes('<trigger reason="direct"') &&
+            r.lastUserText().includes('先派再答'),
+        ),
     ).toHaveLength(2);
   }, 25_000);
 
@@ -202,7 +209,11 @@ describe('D148 派出后的本轮收尾', () => {
     ]);
 
     await sendBatch(core, conv.id, ['直接派']);
-    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '结果出来了。');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.kind === 'text' && m.content.text === '结果出来了。',
+    );
 
     const messages = await listMessages(core, conv.id);
     expect(
@@ -217,7 +228,12 @@ describe('D148 派出后的本轮收尾', () => {
     expect(
       llm
         .requestsFor('mock-main')
-        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('直接派')),
+        .filter(
+          (r) =>
+            !isTaskRequest(r) &&
+            r.lastUserText().includes('<trigger reason="direct"') &&
+            r.lastUserText().includes('直接派'),
+        ),
     ).toHaveLength(1);
   }, 25_000);
 
@@ -244,9 +260,14 @@ describe('D148 派出后的本轮收尾', () => {
         .inTurn()
         .expect((r) => r.lastUserText().includes('再加圆角'))
         .replyToolCall('inject_task', () => {
-          const task = core.services.domain!.runs
-            .listByConversation(conv.id, 20)
-            .find((run) => run.loopType === 'task' && run.status !== 'completed');
+          // mock 的工具参数回调是同步的：按 listByConversation 的排序直接读库。
+          const task = (
+            stack.core.services
+              .runsDb!.prepare(
+                "select id, status from runs where conversation_id = ? and loop_type = 'task' order by created_at desc limit 20",
+              )
+              .all(conv.id) as Array<{ id: string; status: string }>
+          ).find((run) => run.status !== 'completed');
           return {
             task_id: task?.id ?? 'missing',
             text: '再加一个最小档位的圆角',
@@ -292,7 +313,11 @@ describe('D148 派出后的本轮收尾', () => {
         .replyText('今天星期三。'),
     ]);
     await sendBatch(core, conv.id, ['今天星期几']);
-    await waitForMessage(core, conv.id, (m) => m.kind === 'text' && m.content.text === '今天星期三。');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.kind === 'text' && m.content.text === '今天星期三。',
+    );
     // 放行任务步并等它消费完，避免用例结束时还挂着 held 请求。
     held.release();
     await waitFor(() => (held.consumed ? true : null), { label: 'held task step finished' });

@@ -1,13 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -65,7 +58,9 @@ function mkdirGit(dir: string): void {
 function hashDir(dir: string): string {
   const hash = createHash('sha256');
   const walk = (d: string): void => {
-    for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
       const full = path.join(d, entry.name);
       hash.update(path.relative(dir, full));
       if (entry.isDirectory()) walk(full);
@@ -89,7 +84,9 @@ async function bindWorkdir(
 }
 
 async function listRuns(core: TestStack['core'], conversationId: string): Promise<Run[]> {
-  const result = (await core.rpc.call('runs.list', { conversationId, limit: 50 })) as { runs: Run[] };
+  const result = (await core.rpc.call('runs.list', { conversationId, limit: 50 })) as {
+    runs: Run[];
+  };
   return result.runs;
 }
 
@@ -104,9 +101,7 @@ function toolResult(
   steps: Array<{ type: string; payload: Record<string, unknown> }>,
   toolName: string,
 ): { payload: Record<string, unknown>; content: string; ok: boolean } | null {
-  const entry = steps.find(
-    (s) => s.type === 'tool_result' && s.payload['toolName'] === toolName,
-  );
+  const entry = steps.find((s) => s.type === 'tool_result' && s.payload['toolName'] === toolName);
   if (entry === undefined) return null;
   return {
     payload: entry.payload,
@@ -124,9 +119,14 @@ function inWriteTask(taskSteps: ReturnType<typeof step>[], relay: string) {
 }
 
 async function waitRelay(core: TestStack['core'], conversationId: string, relay: string) {
-  await waitForMessage(core, conversationId, (m) => 'text' in m.content && m.content.text === relay, {
-    timeoutMs: 120_000,
-  });
+  await waitForMessage(
+    core,
+    conversationId,
+    (m) => 'text' in m.content && m.content.text === relay,
+    {
+      timeoutMs: 120_000,
+    },
+  );
 }
 
 async function runChangesRow(core: TestStack['core'], runId: string) {
@@ -143,23 +143,33 @@ async function changedFiles(core: TestStack['core'], runId: string): Promise<str
   return change === null ? null : change.files.map((f) => `${f.path}:${f.change}`).sort();
 }
 
-const ACTIVE_STATUSES: ReadonlyArray<Run['status']> = ['queued', 'running', 'waiting_approval', 'waiting_lease'];
+const ACTIVE_STATUSES: ReadonlyArray<Run['status']> = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'waiting_lease',
+];
 
 async function taskRuns(core: TestStack['core'], conversationId: string): Promise<Run[]> {
   return (await listRuns(core, conversationId)).filter((r) => r.loopType === 'task');
 }
 
-function runOf(core: TestStack['core'], runId: string): Run {
-  return core.services.domain!.runs.getOrThrow(runId);
+async function runOf(core: TestStack['core'], runId: string): Promise<Run> {
+  return await core.services.domain!.runs.getOrThrow(runId);
 }
 
 function taskIdentity(task: Run): RunIdentity {
-  return { runId: task.id, botId: task.botId, conversationId: task.conversationId, loopType: 'task' };
+  return {
+    runId: task.id,
+    botId: task.botId,
+    conversationId: task.conversationId,
+    loopType: 'task',
+  };
 }
 
 /** The task summaries a turn of (bot, conversation) sees in its <tasks> section. */
-function taskViews(core: TestStack['core'], botId: string, conversationId: string) {
-  return core.services.orchestrator!.tasks.list({
+async function taskViews(core: TestStack['core'], botId: string, conversationId: string) {
+  return await core.services.orchestrator!.tasks.list({
     runId: 'run_probe',
     botId,
     conversationId,
@@ -172,7 +182,8 @@ async function waitIdle(core: TestStack['core'], conversationId: string): Promis
   await waitFor(
     async () =>
       (await listRuns(core, conversationId)).some(
-        (r) => (r.loopType === 'turn' || r.loopType === 'task') && ACTIVE_STATUSES.includes(r.status),
+        (r) =>
+          (r.loopType === 'turn' || r.loopType === 'task') && ACTIVE_STATUSES.includes(r.status),
       )
         ? null
         : true,
@@ -246,7 +257,13 @@ function recordingSandbox(core: TestStack['core']): RecordedExec[] {
   backend.probe = () => Promise.resolve({ backend: backend.kind, available: true });
   backend.exec = (req) => {
     recorded.push({ command: req.command, cwd: req.cwd, policy: req.policy });
-    return Promise.resolve({ exitCode: 0, stdout: 'recorded', stderr: '', timedOut: false, violations: [] });
+    return Promise.resolve({
+      exitCode: 0,
+      stdout: 'recorded',
+      stderr: '',
+      timedOut: false,
+      violations: [],
+    });
   };
   return recorded;
 }
@@ -270,29 +287,41 @@ describe('workdirs (P04)', () => {
     llm.script('mock-main', [
       ...forBot(
         '先行',
-        inWriteTask([step().replyToolCall('write', { path: 'a.txt', content: 'A-wrote' }), aHeld], 'RELAY-A'),
+        inWriteTask(
+          [step().replyToolCall('write', { path: 'a.txt', content: 'A-wrote' }), aHeld],
+          'RELAY-A',
+        ),
       ),
       ...forBot(
         '并行',
-        inWriteTask([step().replyToolCall('write', { path: 'b.txt', content: 'B-wrote' }), bHeld], 'RELAY-B'),
+        inWriteTask(
+          [step().replyToolCall('write', { path: 'b.txt', content: 'B-wrote' }), bHeld],
+          'RELAY-B',
+        ),
       ),
     ]);
     const leaseWaits: unknown[] = [];
     stoppers.push(core.onEvent('lease.waiting', (payload) => leaseWaits.push(payload)));
 
     await sendBatch(core, convA.id, ['A 先来']);
-    await waitFor(() => (aHeld.consumed ? true : null), { label: 'A task wrote and is held', timeoutMs: 60_000 });
+    await waitFor(() => (aHeld.consumed ? true : null), {
+      label: 'A task wrote and is held',
+      timeoutMs: 60_000,
+    });
     expect(readFileSync(path.join(workdir.path, 'a.txt'), 'utf8')).toBe('A-wrote');
     const aTask = (await taskRuns(core, convA.id))[0]!;
     expect(runtime.holdsLease(taskIdentity(aTask), workdir.path)).toBe(true);
 
     // B starts at once (shared lease) and writes its own file while A is held.
     await sendBatch(core, convB.id, ['B 也来']);
-    await waitFor(() => (bHeld.consumed ? true : null), { label: 'B task wrote and is held', timeoutMs: 60_000 });
+    await waitFor(() => (bHeld.consumed ? true : null), {
+      label: 'B task wrote and is held',
+      timeoutMs: 60_000,
+    });
     const bTask = (await taskRuns(core, convB.id))[0]!;
     expect(runtime.holdsLease(taskIdentity(bTask), workdir.path)).toBe(true);
     expect(readFileSync(path.join(workdir.path, 'b.txt'), 'utf8')).toBe('B-wrote');
-    expect(runOf(core, bTask.id).status).toBe('running');
+    expect((await runOf(core, bTask.id)).status).toBe('running');
     expect(leaseWaits).toEqual([]);
 
     aHeld.release();
@@ -361,57 +390,66 @@ describe('workdirs (P04)', () => {
     const turnRequests = llm.requestsFor('mock-main').filter((req) => !isTaskRequest(req));
     expect(turnRequests.length).toBeGreaterThan(0);
     for (const req of turnRequests) {
-      expect(toolNames(req).filter((name) => /^(write|edit|acquire_workdir_write)$/.test(name))).toEqual([]);
+      expect(
+        toolNames(req).filter((name) => /^(write|edit|acquire_workdir_write)$/.test(name)),
+      ).toEqual([]);
       expect(toolNames(req)).toContain('bash');
     }
   }, 120_000);
 
-  it.skipIf(process.platform === 'win32')('a write task holds the workdir lease from its start: file tools, acquire_workdir_write and commands write', async () => {
-    const { core, llm } = await start();
-    const bot = await makeBot(core, '小写');
-    const conv = await openDirect(core, bot.id);
-    const workdir = await bindWorkdir(core, conv.id, makeWorkdir());
-    const runtime = core.services.workdirRuntime!;
-    autoApproveCommands(core, conv.id);
+  it.skipIf(process.platform === 'win32')(
+    'a write task holds the workdir lease from its start: file tools, acquire_workdir_write and commands write',
+    async () => {
+      const { core, llm } = await start();
+      const bot = await makeBot(core, '小写');
+      const conv = await openDirect(core, bot.id);
+      const workdir = await bindWorkdir(core, conv.id, makeWorkdir());
+      const runtime = core.services.workdirRuntime!;
+      autoApproveCommands(core, conv.id);
 
-    const first = step().hold().replyToolCall('write', { path: 'with-lease.txt', content: 'x' });
-    llm.script(
-      'mock-main',
-      inWriteTask(
-        [
-          first,
-          step().replyToolCall('acquire_workdir_write', { reason: '需要安装依赖' }),
-          step().replyToolCall('bash', { command: 'touch with-lease-bash.txt' }),
-          step().replyText('好了'),
-        ],
-        'RELAY-RW',
-      ),
-    );
-    await sendBatch(core, conv.id, ['建两个文件']);
-    await waitFor(() => (first.consumed ? true : null), { label: 'first task request', timeoutMs: 60_000 });
-    const task = (await taskRuns(core, conv.id))[0]!;
-    // Pinned before the first model request, without any tool call.
-    expect(runtime.holdsLease(taskIdentity(task), workdir.path)).toBe(true);
-    first.release();
-    await waitRelay(core, conv.id, 'RELAY-RW');
+      const first = step().hold().replyToolCall('write', { path: 'with-lease.txt', content: 'x' });
+      llm.script(
+        'mock-main',
+        inWriteTask(
+          [
+            first,
+            step().replyToolCall('acquire_workdir_write', { reason: '需要安装依赖' }),
+            step().replyToolCall('bash', { command: 'touch with-lease-bash.txt' }),
+            step().replyText('好了'),
+          ],
+          'RELAY-RW',
+        ),
+      );
+      await sendBatch(core, conv.id, ['建两个文件']);
+      await waitFor(() => (first.consumed ? true : null), {
+        label: 'first task request',
+        timeoutMs: 60_000,
+      });
+      const task = (await taskRuns(core, conv.id))[0]!;
+      // Pinned before the first model request, without any tool call.
+      expect(runtime.holdsLease(taskIdentity(task), workdir.path)).toBe(true);
+      first.release();
+      await waitRelay(core, conv.id, 'RELAY-RW');
 
-    const steps = await stepsOf(core, task.id);
-    expect(toolResult(steps, 'write')?.ok).toBe(true);
-    // Already held: acquire_workdir_write passes straight through.
-    expect(toolResult(steps, 'acquire_workdir_write')?.ok).toBe(true);
-    expect(toolResult(steps, 'bash')?.ok).toBe(true);
-    expect(existsSync(path.join(workdir.path, 'with-lease.txt'))).toBe(true);
-    expect(existsSync(path.join(workdir.path, 'with-lease-bash.txt'))).toBe(true);
-    expect(llm.requestBodiesContain('acquire_workdir_write')).toBe(true);
-    // The lease ends with the task; disk writes stay (D140-1: the task's
-    // shadow window recorded them — the file tool by attribution, the command
-    // write by the span diff).
-    expect(runtime.holdsLease(taskIdentity(task), workdir.path)).toBe(false);
-    expect(await changedFiles(core, task.id)).toEqual([
-      'with-lease-bash.txt:added',
-      'with-lease.txt:added',
-    ]);
-  }, 120_000);
+      const steps = await stepsOf(core, task.id);
+      expect(toolResult(steps, 'write')?.ok).toBe(true);
+      // Already held: acquire_workdir_write passes straight through.
+      expect(toolResult(steps, 'acquire_workdir_write')?.ok).toBe(true);
+      expect(toolResult(steps, 'bash')?.ok).toBe(true);
+      expect(existsSync(path.join(workdir.path, 'with-lease.txt'))).toBe(true);
+      expect(existsSync(path.join(workdir.path, 'with-lease-bash.txt'))).toBe(true);
+      expect(llm.requestBodiesContain('acquire_workdir_write')).toBe(true);
+      // The lease ends with the task; disk writes stay (D140-1: the task's
+      // shadow window recorded them — the file tool by attribution, the command
+      // write by the span diff).
+      expect(runtime.holdsLease(taskIdentity(task), workdir.path)).toBe(false);
+      expect(await changedFiles(core, task.id)).toEqual([
+        'with-lease-bash.txt:added',
+        'with-lease.txt:added',
+      ]);
+    },
+    120_000,
+  );
 
   it('commands get a read-only workdir mount in read-only tasks and a writable one in write tasks (gateway policy)', async () => {
     const { core, llm } = await start();
@@ -424,7 +462,10 @@ describe('workdirs (P04)', () => {
       'mock-main',
       viaTask({
         writes: false,
-        taskSteps: [step().replyToolCall('bash', { command: 'echo ro-policy' }), step().replyText('看完了')],
+        taskSteps: [
+          step().replyToolCall('bash', { command: 'echo ro-policy' }),
+          step().replyText('看完了'),
+        ],
         relay: 'RELAY-POLICY-RO',
       }),
     );
@@ -459,32 +500,43 @@ describe('workdirs (P04)', () => {
 
     // One run: read -> (held) -> edit. The user edits the file in their own
     // editor while the model composes its next step.
-    const heldEdit = step().hold().replyToolCall('edit', {
-      path: 'notes.txt',
-      edits: [{ oldText: 'version-1', newText: 'version-3' }],
-    });
+    const heldEdit = step()
+      .hold()
+      .replyToolCall('edit', {
+        path: 'notes.txt',
+        edits: [{ oldText: 'version-1', newText: 'version-3' }],
+      });
     llm.script(
       'mock-main',
       inWriteTask(
-        [step().replyToolCall('read', { path: 'notes.txt' }), heldEdit, step().replyText('改不了就算了')],
+        [
+          step().replyToolCall('read', { path: 'notes.txt' }),
+          heldEdit,
+          step().replyText('改不了就算了'),
+        ],
         'RELAY-STALE',
       ),
     );
     await sendBatch(core, conv.id, ['看看笔记然后改一下']);
-    await waitFor(
-      async () => (heldEdit.consumed ? true : null),
-      { label: 'edit request held', timeoutMs: 30_000 },
-    );
+    await waitFor(async () => (heldEdit.consumed ? true : null), {
+      label: 'edit request held',
+      timeoutMs: 30_000,
+    });
     writeFileSync(path.join(workdir.path, 'notes.txt'), 'version-2-user-edit\n');
     heldEdit.release();
-    const staleRun = await waitForRun(core, conv.id, 'completed', { timeoutMs: 120_000, loopType: 'task' });
+    const staleRun = await waitForRun(core, conv.id, 'completed', {
+      timeoutMs: 120_000,
+      loopType: 'task',
+    });
 
     const steps = await stepsOf(core, staleRun.id);
     const editResult = toolResult(steps, 'edit');
     expect(editResult?.ok).toBe(false);
     expect(editResult?.content).toContain('STALE_FILE');
     // The user's edit survived.
-    expect(readFileSync(path.join(workdir.path, 'notes.txt'), 'utf8')).toBe('version-2-user-edit\n');
+    expect(readFileSync(path.join(workdir.path, 'notes.txt'), 'utf8')).toBe(
+      'version-2-user-edit\n',
+    );
   }, 240_000);
 
   it('keeps .env unreadable until the protection rules change', async () => {
@@ -503,7 +555,10 @@ describe('workdirs (P04)', () => {
     // The secret never reached the model.
     expect(llm.requestBodiesContain('abc123')).toBe(false);
     const runs = await listRuns(core, conv.id);
-    const firstRead = toolResult(await stepsOf(core, runs.find((r) => r.botId === bot.id && r.loopType === 'turn')!.id), 'read');
+    const firstRead = toolResult(
+      await stepsOf(core, runs.find((r) => r.botId === bot.id && r.loopType === 'turn')!.id),
+      'read',
+    );
     expect(firstRead?.ok).toBe(false);
     expect(firstRead?.content).toContain('PATH_OUT_OF_SCOPE');
 
@@ -517,7 +572,10 @@ describe('workdirs (P04)', () => {
       step().replyToolCall('read', { path: '.env' }),
       step().replyText('读到了'),
     ]);
-    const flushed = (await core.rpc.call('messages.send', { conversationId: conv.id, text: '再读一次' })) as { message: Message; runId: string | null };
+    const flushed = (await core.rpc.call('messages.send', {
+      conversationId: conv.id,
+      text: '再读一次',
+    })) as { message: Message; runId: string | null };
     await waitFor(
       async () => {
         const run = (await listRuns(core, conv.id)).find((r) => r.id === flushed.runId);
@@ -567,43 +625,52 @@ describe('workdirs (P04)', () => {
       'existing.txt:modified',
     ]);
     expect(existsSync(path.join(workdir.path, 'created.txt'))).toBe(true);
-    expect(readFileSync(path.join(workdir.path, 'existing.txt'), 'utf8')).toBe('modified-content\n');
+    expect(readFileSync(path.join(workdir.path, 'existing.txt'), 'utf8')).toBe(
+      'modified-content\n',
+    );
   }, 180_000);
 
-  it.skipIf(process.platform === 'win32')('command-made workdir writes land in run_changes via the span diff (D140-1)', async () => {
-    const { core, llm } = await start();
-    const bot = await makeBot(core, '小令');
-    const conv = await openDirect(core, bot.id);
-    const workdir = await bindWorkdir(core, conv.id, makeWorkdir());
-    writeFileSync(path.join(workdir.path, 'existing.txt'), 'original\n');
-    autoApproveCommands(core, conv.id);
+  it.skipIf(process.platform === 'win32')(
+    'command-made workdir writes land in run_changes via the span diff (D140-1)',
+    async () => {
+      const { core, llm } = await start();
+      const bot = await makeBot(core, '小令');
+      const conv = await openDirect(core, bot.id);
+      const workdir = await bindWorkdir(core, conv.id, makeWorkdir());
+      writeFileSync(path.join(workdir.path, 'existing.txt'), 'original\n');
+      autoApproveCommands(core, conv.id);
 
-    llm.script(
-      'mock-main',
-      inWriteTask(
-        [
-          step().replyToolCall('bash', {
-            command: 'echo brand-new-content > created.txt && echo modified-content > existing.txt',
-          }),
-          step().replyText('改完了'),
-        ],
-        'RELAY-CMD',
-      ),
-    );
-    await sendBatch(core, conv.id, ['用命令改项目']);
-    await waitRelay(core, conv.id, 'RELAY-CMD');
-    const task = (await taskRuns(core, conv.id))[0]!;
-    expect(toolResult(await stepsOf(core, task.id), 'bash')?.ok).toBe(true);
+      llm.script(
+        'mock-main',
+        inWriteTask(
+          [
+            step().replyToolCall('bash', {
+              command:
+                'echo brand-new-content > created.txt && echo modified-content > existing.txt',
+            }),
+            step().replyText('改完了'),
+          ],
+          'RELAY-CMD',
+        ),
+      );
+      await sendBatch(core, conv.id, ['用命令改项目']);
+      await waitRelay(core, conv.id, 'RELAY-CMD');
+      const task = (await taskRuns(core, conv.id))[0]!;
+      expect(toolResult(await stepsOf(core, task.id), 'bash')?.ok).toBe(true);
 
-    // No parallel writer was open: the span-diff files are attributed to the
-    // task without an interleaved flag.
-    expect(await changedFiles(core, task.id)).toEqual([
-      'created.txt:added',
-      'existing.txt:modified',
-    ]);
-    expect(existsSync(path.join(workdir.path, 'created.txt'))).toBe(true);
-    expect(readFileSync(path.join(workdir.path, 'existing.txt'), 'utf8')).toContain('modified-content');
-  }, 120_000);
+      // No parallel writer was open: the span-diff files are attributed to the
+      // task without an interleaved flag.
+      expect(await changedFiles(core, task.id)).toEqual([
+        'created.txt:added',
+        'existing.txt:modified',
+      ]);
+      expect(existsSync(path.join(workdir.path, 'created.txt'))).toBe(true);
+      expect(readFileSync(path.join(workdir.path, 'existing.txt'), 'utf8')).toContain(
+        'modified-content',
+      );
+    },
+    120_000,
+  );
 
   it('a write task never touches the workdir own .git', async () => {
     const { core, llm } = await start();
@@ -615,7 +682,10 @@ describe('workdirs (P04)', () => {
     llm.script(
       'mock-main',
       inWriteTask(
-        [step().replyToolCall('write', { path: 'shadow.txt', content: 'checkpointed' }), step().replyText('写好了')],
+        [
+          step().replyToolCall('write', { path: 'shadow.txt', content: 'checkpointed' }),
+          step().replyText('写好了'),
+        ],
         'RELAY-SHADOW',
       ),
     );
@@ -658,7 +728,9 @@ describe('workdirs (P04)', () => {
           const list = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
             approvals: Array<{ id: string; kind: string; status: string }>;
           };
-          return list.approvals.find((a) => a.kind === 'git_remote' && a.status === 'pending') ?? null;
+          return (
+            list.approvals.find((a) => a.kind === 'git_remote' && a.status === 'pending') ?? null
+          );
         },
         { label: 'git_remote approval', timeoutMs: 30_000 },
       );
@@ -673,7 +745,10 @@ describe('workdirs (P04)', () => {
     const gitApprovals = approvals.approvals.filter((a) => a.kind === 'git_remote');
     expect(gitApprovals.length).toBe(2);
     expect(gitApprovals.every((a) => a.status === 'approved')).toBe(true);
-    expect(gitApprovals.map((a) => String(a.payload['operation'])).sort()).toEqual(['init', 'remote_add']);
+    expect(gitApprovals.map((a) => String(a.payload['operation'])).sort()).toEqual([
+      'init',
+      'remote_add',
+    ]);
     expect(existsSync(path.join(workdir.path, '.git', 'config'))).toBe(true);
     const config = readFileSync(path.join(workdir.path, '.git', 'config'), 'utf8');
     expect(config).toContain('example.com/demo.git');
@@ -683,22 +758,36 @@ describe('workdirs (P04)', () => {
       'mock-main',
       inWriteTask(
         [
-          step().replyToolCall('git_remote', { operation: 'push', args: ['origin', 'main'], reason: '推送' }),
+          step().replyToolCall('git_remote', {
+            operation: 'push',
+            args: ['origin', 'main'],
+            reason: '推送',
+          }),
           step().replyText('不推了'),
         ],
         'RELAY-PUSH',
       ),
     );
-    const firstTaskIds = new Set((await listRuns(core, conv.id)).filter((r) => r.loopType === 'task').map((r) => r.id));
+    const firstTaskIds = new Set(
+      (await listRuns(core, conv.id)).filter((r) => r.loopType === 'task').map((r) => r.id),
+    );
     await core.rpc.call('messages.send', { conversationId: conv.id, text: '推一下' });
     const pushApproval = await waitFor(
       async () => {
         const list = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
-          approvals: Array<{ id: string; kind: string; status: string; payload: Record<string, unknown> }>;
+          approvals: Array<{
+            id: string;
+            kind: string;
+            status: string;
+            payload: Record<string, unknown>;
+          }>;
         };
         return (
           list.approvals.find(
-            (a) => a.kind === 'git_remote' && a.status === 'pending' && String(a.payload['operation']) === 'push',
+            (a) =>
+              a.kind === 'git_remote' &&
+              a.status === 'pending' &&
+              String(a.payload['operation']) === 'push',
           ) ?? null
         );
       },
@@ -743,7 +832,10 @@ describe('workdirs (P04)', () => {
         '小服',
         viaTask({
           writes: false,
-          taskSteps: [step().replyToolCall('bash', { command: 'echo bound-net' }), step().replyText('起了个服务')],
+          taskSteps: [
+            step().replyToolCall('bash', { command: 'echo bound-net' }),
+            step().replyText('起了个服务'),
+          ],
           relay: 'RELAY-NET-A',
         }),
       ),
@@ -751,7 +843,10 @@ describe('workdirs (P04)', () => {
         '小离',
         viaTask({
           writes: false,
-          taskSteps: [step().replyToolCall('bash', { command: 'echo unbound-net' }), step().replyText('起不来')],
+          taskSteps: [
+            step().replyToolCall('bash', { command: 'echo unbound-net' }),
+            step().replyText('起不来'),
+          ],
           relay: 'RELAY-NET-B',
         }),
       ),
@@ -772,67 +867,80 @@ describe('workdirs (P04)', () => {
   // Needs the OS sandbox (bwrap / socat): fails fast where it is unavailable
   // (the test container) instead of running unsandboxed in confirm mode, where
   // nothing would block the unbound conversation.
-  it.skipIf(process.platform === 'win32')('allows localhost ports in workdir conversations and blocks them otherwise (OS sandbox)', async () => {
-    const { core, llm } = await start();
-    const availability = await core.services.sandbox.probe();
-    expect(availability.available, `requires the OS sandbox: ${availability.reason ?? ''}`).toBe(true);
-    const botA = await makeBot(core, '小服');
-    const botB = await makeBot(core, '小离');
-    const convA = await openDirect(core, botA.id);
-    const convB = await openDirect(core, botB.id);
-    await bindWorkdir(core, convA.id, makeWorkdir());
+  it.skipIf(process.platform === 'win32')(
+    'allows localhost ports in workdir conversations and blocks them otherwise (OS sandbox)',
+    async () => {
+      const { core, llm } = await start();
+      const availability = await core.services.sandbox.probe();
+      expect(availability.available, `requires the OS sandbox: ${availability.reason ?? ''}`).toBe(
+        true,
+      );
+      const botA = await makeBot(core, '小服');
+      const botB = await makeBot(core, '小离');
+      const convA = await openDirect(core, botA.id);
+      const convB = await openDirect(core, botB.id);
+      await bindWorkdir(core, convA.id, makeWorkdir());
 
-    const port = 20000 + Math.floor(Math.random() * 20000);
-    // `kill` reports failure when the server already exited; keep the probe's exit
-    // status about reachability so a denial does not mask the curl result.
-    // curl -4 forces AF_INET: seatbelt's `(remote ip "localhost:*")` matches
-    // 127.0.0.1 and ::1, not the IPv4-mapped form ::ffff:127.0.0.1. Retry past
-    // a slow python start; a blocked port stays `000`.
-    const probe = [
-      `python3 -m http.server ${port} --bind 127.0.0.1 >/dev/null 2>&1 &`,
-      'code=000',
-      'for _ in 1 2 3 4 5 6 7 8 9 10; do',
-      `  code=$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:${port}/ || true)`,
-      '  [ "$code" = 200 ] && break',
-      '  sleep 0.4',
-      'done',
-      'printf HTTP_CODE=%s "$code"',
-      'kill %1 2>/dev/null || true',
-      'true',
-    ].join('\n');
+      const port = 20000 + Math.floor(Math.random() * 20000);
+      // `kill` reports failure when the server already exited; keep the probe's exit
+      // status about reachability so a denial does not mask the curl result.
+      // curl -4 forces AF_INET: seatbelt's `(remote ip "localhost:*")` matches
+      // 127.0.0.1 and ::1, not the IPv4-mapped form ::ffff:127.0.0.1. Retry past
+      // a slow python start; a blocked port stays `000`.
+      const probe = [
+        `python3 -m http.server ${port} --bind 127.0.0.1 >/dev/null 2>&1 &`,
+        'code=000',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do',
+        `  code=$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:${port}/ || true)`,
+        '  [ "$code" = 200 ] && break',
+        '  sleep 0.4',
+        'done',
+        'printf HTTP_CODE=%s "$code"',
+        'kill %1 2>/dev/null || true',
+        'true',
+      ].join('\n');
 
-    llm.script(
-      'mock-main',
-      viaTask({
-        writes: false,
-        taskSteps: [step().replyToolCall('bash', { command: probe }), step().replyText('起了个服务')],
-        relay: 'RELAY-PORT-A',
-      }),
-    );
-    await sendBatch(core, convA.id, ['起个开发服务器试试']);
-    await waitRelay(core, convA.id, 'RELAY-PORT-A');
-    const boundTask = (await taskRuns(core, convA.id))[0]!;
-    // 断言带前缀：沙箱拒绝日志里会附 PID / 端口（曾出现 curl(6200) 里含 "200"），
-    // 直接 toContain('200') 会把 6200 当成成功码。
-    expect(toolResult(await stepsOf(core, boundTask.id), 'bash')?.content).toContain('HTTP_CODE=200');
+      llm.script(
+        'mock-main',
+        viaTask({
+          writes: false,
+          taskSteps: [
+            step().replyToolCall('bash', { command: probe }),
+            step().replyText('起了个服务'),
+          ],
+          relay: 'RELAY-PORT-A',
+        }),
+      );
+      await sendBatch(core, convA.id, ['起个开发服务器试试']);
+      await waitRelay(core, convA.id, 'RELAY-PORT-A');
+      const boundTask = (await taskRuns(core, convA.id))[0]!;
+      // 断言带前缀：沙箱拒绝日志里会附 PID / 端口（曾出现 curl(6200) 里含 "200"），
+      // 直接 toContain('200') 会把 6200 当成成功码。
+      expect(toolResult(await stepsOf(core, boundTask.id), 'bash')?.content).toContain(
+        'HTTP_CODE=200',
+      );
 
-    llm.script(
-      'mock-main',
-      viaTask({
-        writes: false,
-        taskSteps: [step().replyToolCall('bash', { command: probe }), step().replyText('起不来')],
-        relay: 'RELAY-PORT-B',
-      }),
-    );
-    await sendBatch(core, convB.id, ['起个开发服务器试试']);
-    await waitRelay(core, convB.id, 'RELAY-PORT-B');
-    const unboundTask = (await taskRuns(core, convB.id))[0]!;
-    // Linux (bubblewrap) isolates the network namespace: server and client both run
-    // inside it, so loopback works either way and "blocked otherwise" is macOS-only.
-    if (process.platform !== 'linux') {
-      expect(toolResult(await stepsOf(core, unboundTask.id), 'bash')?.content).not.toContain('HTTP_CODE=200');
-    }
-  }, 400_000);
+      llm.script(
+        'mock-main',
+        viaTask({
+          writes: false,
+          taskSteps: [step().replyToolCall('bash', { command: probe }), step().replyText('起不来')],
+          relay: 'RELAY-PORT-B',
+        }),
+      );
+      await sendBatch(core, convB.id, ['起个开发服务器试试']);
+      await waitRelay(core, convB.id, 'RELAY-PORT-B');
+      const unboundTask = (await taskRuns(core, convB.id))[0]!;
+      // Linux (bubblewrap) isolates the network namespace: server and client both run
+      // inside it, so loopback works either way and "blocked otherwise" is macOS-only.
+      if (process.platform !== 'linux') {
+        expect(toolResult(await stepsOf(core, unboundTask.id), 'bash')?.content).not.toContain(
+          'HTTP_CODE=200',
+        );
+      }
+    },
+    400_000,
+  );
 
   it('marks a workdir missing when its directory is moved away', async () => {
     const { core } = await start();
@@ -879,7 +987,10 @@ describe('workdirs (P04)', () => {
       ),
     );
     await sendBatch(core, conv.id, ['写一个']);
-    const run = await waitForRun(core, conv.id, 'completed', { timeoutMs: 120_000, loopType: 'task' });
+    const run = await waitForRun(core, conv.id, 'completed', {
+      timeoutMs: 120_000,
+      loopType: 'task',
+    });
     await waitRelay(core, conv.id, 'RELAY-GONE');
     // D140-1: the task's window recorded its write; the conversation delete
     // cascades the row away.
@@ -916,15 +1027,12 @@ describe('workdirs (P04)', () => {
     const conv = await openDirect(core, bot.id);
     const workdir = await bindWorkdir(core, conv.id, makeWorkdir());
 
-    const turnHeld = step()
-      .inTurn()
-      .hold()
-      .replyToolCall('start_task', {
-        title: '看看项目',
-        instruction: '看一下项目结构',
-        source_message_ids: [],
-        writes: false,
-      });
+    const turnHeld = step().inTurn().hold().replyToolCall('start_task', {
+      title: '看看项目',
+      instruction: '看一下项目结构',
+      source_message_ids: [],
+      writes: false,
+    });
     const taskHeld = step().inTask().hold().replyText('看完了');
     llm.script('mock-main', [
       turnHeld,
@@ -936,7 +1044,9 @@ describe('workdirs (P04)', () => {
       await expect(
         core.rpc.call('workdirs.select', { conversationId: conv.id, path: makeWorkdir() }),
       ).rejects.toMatchObject({ code: 'WORKDIR_SWITCH_BLOCKED' });
-      await expect(core.rpc.call('workdirs.unbind', { conversationId: conv.id })).rejects.toMatchObject({
+      await expect(
+        core.rpc.call('workdirs.unbind', { conversationId: conv.id }),
+      ).rejects.toMatchObject({
         code: 'WORKDIR_SWITCH_BLOCKED',
       });
       // BR-P04-002: 执行中同样不能移除 workdir（会删影子仓与改动记录）。
@@ -946,7 +1056,10 @@ describe('workdirs (P04)', () => {
     };
 
     await sendBatch(core, conv.id, ['占住执行']);
-    await waitFor(() => (turnHeld.consumed ? true : null), { label: 'turn held', timeoutMs: 30_000 });
+    await waitFor(() => (turnHeld.consumed ? true : null), {
+      label: 'turn held',
+      timeoutMs: 30_000,
+    });
     const active = (await listRuns(core, conv.id)).filter(
       (r) => (r.loopType === 'turn' || r.loopType === 'task') && ACTIVE_STATUSES.includes(r.status),
     );
@@ -954,12 +1067,16 @@ describe('workdirs (P04)', () => {
     await expectBlocked();
 
     turnHeld.release();
-    await waitFor(() => (taskHeld.consumed ? true : null), { label: 'task held', timeoutMs: 30_000 });
+    await waitFor(() => (taskHeld.consumed ? true : null), {
+      label: 'task held',
+      timeoutMs: 30_000,
+    });
     // The turn has ended; only the task is executing.
     await waitFor(
       async () => {
         const runs = (await listRuns(core, conv.id)).filter(
-          (r) => (r.loopType === 'turn' || r.loopType === 'task') && ACTIVE_STATUSES.includes(r.status),
+          (r) =>
+            (r.loopType === 'turn' || r.loopType === 'task') && ACTIVE_STATUSES.includes(r.status),
         );
         return runs.length === 1 && runs[0]!.loopType === 'task' ? true : null;
       },
@@ -981,7 +1098,8 @@ describe('workdirs (P04)', () => {
     await core.rpc.call('workdirs.select', { conversationId: conv.id, path: nextDir });
     const messages = await listMessages(core, conv.id);
     const system = messages.filter(
-      (m) => m.senderType === 'system' && 'text' in m.content && m.content.text.includes('工作目录已'),
+      (m) =>
+        m.senderType === 'system' && 'text' in m.content && m.content.text.includes('工作目录已'),
     );
     expect(system.length).toBeGreaterThanOrEqual(2); // 绑定 + 重新绑定
   }, 120_000);
@@ -1019,15 +1137,17 @@ describe('workdirs (P04)', () => {
       botId: string | null;
       path: string;
       holder: { runId: string };
-    }>(core, 'lease.waiting', (payload) => payload.holder.runId === holder.runId, { timeoutMs: 30_000 });
+    }>(core, 'lease.waiting', (payload) => payload.holder.runId === holder.runId, {
+      timeoutMs: 30_000,
+    });
     await sendBatch(core, convB.id, ['乙也要写']);
     const event = await waiting;
     const bTask = (await taskRuns(core, convB.id))[0]!;
     expect(event).toMatchObject({ runId: bTask.id, botId: botB.id, path: workdir.path });
-    const queued = taskViews(core, botB.id, convB.id).find((t) => t.taskId === bTask.id);
+    const queued = (await taskViews(core, botB.id, convB.id)).find((t) => t.taskId === bTask.id);
     expect(queued).toMatchObject({ state: 'submitted', queueReason: '等写入租约' });
     // Waiting before it started: the row stays `queued` (waiting_lease is for running runs).
-    expect(runOf(core, bTask.id).status).toBe('queued');
+    expect((await runOf(core, bTask.id)).status).toBe('queued');
     expect(bWrite.consumed).toBe(false);
 
     // 强制收回：持有方窗口立刻收口（只记录它自己的改动），乙的任务接着启动并写入
@@ -1036,16 +1156,20 @@ describe('workdirs (P04)', () => {
     };
     expect(revoked.revoked).toBe(true);
     expect(runtime.holdsLease(holder, workdir.path)).toBe(false);
-    expect(runtime.changesOf(holder.runId)).toBeNull();
+    expect(await runtime.changesOf(holder.runId)).toBeNull();
 
     await waitRelay(core, convB.id, 'RELAY-B');
     expect(readFileSync(path.join(workdir.path, 'b.txt'), 'utf8')).toBe('B-change');
     expect(await changedFiles(core, bTask.id)).toEqual(['b.txt:added']);
 
     await runtime.releaseRun(holder.runId);
-    expect(runtime.changesOf(holder.runId)).toBeNull();
+    expect(await runtime.changesOf(holder.runId)).toBeNull();
     expect(
-      ((await core.rpc.call('workdirs.revokeLease', { conversationId: convB.id })) as { revoked: boolean }).revoked,
+      (
+        (await core.rpc.call('workdirs.revokeLease', { conversationId: convB.id })) as {
+          revoked: boolean;
+        }
+      ).revoked,
     ).toBe(false);
 
     // Disk writes from both holders remain (no whole-run revert anymore).
@@ -1056,7 +1180,7 @@ describe('workdirs (P04)', () => {
   // D140-1 修订 DEV-015：任务层排队不复存在。两个对话的写任务共享租约并行，
   // 「强制收回」只停掉发起对话自己的共享写任务（它的后续写入 RUN_READ_ONLY），
   // 另一个对话的任务继续持有租约写入。
-  it('force revoke stops only the revoking conversation\'s shared write task (D140-1)', async () => {
+  it("force revoke stops only the revoking conversation's shared write task (D140-1)", async () => {
     const { core, llm } = await start();
     const botA = await makeBot(core, '被收');
     const botB = await makeBot(core, '照写');
@@ -1073,17 +1197,33 @@ describe('workdirs (P04)', () => {
       ...forBot(
         '被收',
         inWriteTask(
-          [step().replyToolCall('write', { path: 'a.txt', content: 'A-change' }), aSecond, step().replyText('甲写不了了')],
+          [
+            step().replyToolCall('write', { path: 'a.txt', content: 'A-change' }),
+            aSecond,
+            step().replyText('甲写不了了'),
+          ],
           'RELAY-A',
         ),
       ),
-      ...forBot('照写', inWriteTask([step().replyToolCall('write', { path: 'b.txt', content: 'B-change' }), bHeld], 'RELAY-B')),
+      ...forBot(
+        '照写',
+        inWriteTask(
+          [step().replyToolCall('write', { path: 'b.txt', content: 'B-change' }), bHeld],
+          'RELAY-B',
+        ),
+      ),
     ]);
     await sendBatch(core, convA.id, ['甲开始']);
-    await waitFor(() => (aSecond.consumed ? true : null), { label: 'A wrote a.txt, second write held', timeoutMs: 60_000 });
+    await waitFor(() => (aSecond.consumed ? true : null), {
+      label: 'A wrote a.txt, second write held',
+      timeoutMs: 60_000,
+    });
     const aTask = (await taskRuns(core, convA.id))[0]!;
     await sendBatch(core, convB.id, ['乙也写']);
-    await waitFor(() => (bHeld.consumed ? true : null), { label: 'B wrote b.txt and is held', timeoutMs: 60_000 });
+    await waitFor(() => (bHeld.consumed ? true : null), {
+      label: 'B wrote b.txt and is held',
+      timeoutMs: 60_000,
+    });
     const bTask = (await taskRuns(core, convB.id))[0]!;
     expect(runtime.holdsLease(taskIdentity(aTask), workdir.path)).toBe(true);
     expect(runtime.holdsLease(taskIdentity(bTask), workdir.path)).toBe(true);
@@ -1094,7 +1234,7 @@ describe('workdirs (P04)', () => {
     };
     expect(revoked.revoked).toBe(true);
     expect(runtime.holdsLease(taskIdentity(aTask), workdir.path)).toBe(false);
-    expect(runtime.writeDenial(taskIdentity(aTask))).toContain('收回');
+    expect(await runtime.writeDenial(taskIdentity(aTask))).toContain('收回');
     expect(runtime.holdsLease(taskIdentity(bTask), workdir.path)).toBe(true);
 
     // A's held second write now fails with the revoke reason; B finishes fine.
@@ -1108,7 +1248,9 @@ describe('workdirs (P04)', () => {
     const aSecondWrite = aSteps
       .map((step_) => toolResult([step_], 'write'))
       .filter((result) => result?.ok === false);
-    expect(aSecondWrite.some((result) => result?.content.includes('写入租约已被用户收回'))).toBe(true);
+    expect(aSecondWrite.some((result) => result?.content.includes('写入租约已被用户收回'))).toBe(
+      true,
+    );
     expect(await changedFiles(core, aTask.id)).toEqual(['a.txt:added']);
     expect(await changedFiles(core, bTask.id)).toEqual(['b.txt:added']);
     expect(existsSync(path.join(workdir.path, 'a.txt'))).toBe(true);

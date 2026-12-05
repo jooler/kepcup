@@ -8,10 +8,7 @@ import { VENDOR_DESCRIPTORS } from '@kepcup/shared';
 import { BotsService } from '../../src/domain/bots.js';
 import { MediaService } from '../../src/media/service.js';
 import { bindPluginsMethods } from '../../src/rpc/plugins-bindings.js';
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { createCapabilityModelMaterializer } from '../../src/plugins/materializers/capability-model.js';
 import { createMediaEntrySource } from '../../src/plugins/media-entry-source.js';
@@ -65,16 +62,16 @@ function builtinFixtureDir(): string {
 function makeSecrets() {
   const values = new Map<string, string>();
   return {
-    hasValue: (name: string) => values.has(name),
-    getValue: (name: string) => values.get(name) ?? null,
-    setValue: (name: string, value: string) => void values.set(name, value),
-    removeValue: (name: string) => void values.delete(name),
-    names: () => [...values.keys()],
+    hasValue: async (name: string) => values.has(name),
+    getValue: async (name: string) => values.get(name) ?? null,
+    setValue: async (name: string, value: string) => void values.set(name, value),
+    removeValue: async (name: string) => void values.delete(name),
+    names: async () => [...values.keys()],
     size: () => values.size,
   };
 }
 
-function makeRig() {
+async function makeRig() {
   const builtinDir = builtinFixtureDir();
   const builtin = new BuiltinPlugins({
     env: { KEPCUP_BUILTIN_PLUGINS: builtinDir },
@@ -83,11 +80,8 @@ function makeRig() {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   let tick = 0;
   const clock: Clock = { now: () => 6_000_000 + tick++ };
   const secrets = makeSecrets();
@@ -134,7 +128,8 @@ function makeRig() {
   const bots = new BotsService(db, clock);
   // 与 start.ts 装配同构：builtin 插件视为已安装（D124 P4 补通路）。
   bots.attachPluginDirectory({
-    installed: (pluginId) => store.get(pluginId) !== null || builtin.get(pluginId) !== null,
+    installed: async (pluginId) =>
+      (await store.get(pluginId)) !== null || builtin.get(pluginId) !== null,
   });
   const settings = {
     get: () => ({
@@ -158,7 +153,7 @@ function makeRig() {
       registry,
       instances: instanceStore,
       secrets: { getValue: secrets.getValue },
-      botRuntimeOf: (botId) => bots.get(botId)?.profile.runtime ?? null,
+      botRuntimeOf: async (botId) => (await bots.get(botId))?.profile.runtime ?? null,
       logger: noopLogger,
     }),
   );
@@ -207,8 +202,8 @@ const EXPECTED = {
 } as const;
 
 describe('builtin 官方数据插件：加载与摘要（D124 P4）', () => {
-  it('只读目录加载两个真实包；summary 带实例供给声明与引擎实例字段', () => {
-    const rig = makeRig();
+  it('只读目录加载两个真实包；summary 带实例供给声明与引擎实例字段', async () => {
+    const rig = await makeRig();
     const loaded = rig.builtin
       .list()
       .map((plugin) => plugin.id)
@@ -227,26 +222,26 @@ describe('builtin 官方数据插件：加载与摘要（D124 P4）', () => {
   });
 
   it('registry.list() 含 builtin 且 isConsumable / isBuiltin 成立（manifestOf 可读清单）', async () => {
-    const rig = makeRig();
-    const ids = rig.registry.list().map((summary) => summary.id);
+    const rig = await makeRig();
+    const ids = (await rig.registry.list()).map((summary) => summary.id);
     expect(ids).toEqual(expect.arrayContaining([DASHSCOPE_ID, ARK_ID]));
     for (const id of [DASHSCOPE_ID, ARK_ID]) {
       expect(rig.registry.isBuiltin(id)).toBe(true);
-      expect(rig.registry.isConsumable(id)).toBe(true);
+      expect(await rig.registry.isConsumable(id)).toBe(true);
       const manifest = await rig.registry.manifestOf(id);
       expect(manifest?.contributions.capabilityModels?.length).toBe(
         EXPECTED[id as keyof typeof EXPECTED].entries,
       );
     }
     // builtin 插件不入 `plugins` 表（D104 只读目录型机制）。
-    expect(rig.store.get(DASHSCOPE_ID)).toBeNull();
-    expect(rig.store.get(ARK_ID)).toBeNull();
+    expect(await rig.store.get(DASHSCOPE_ID)).toBeNull();
+    expect(await rig.store.get(ARK_ID)).toBeNull();
   });
 });
 
 describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）', () => {
   it('两个插件分组可见，条目数 / 能力覆盖 / engine 与描述符 presets 全量一致', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const output = await rig.bindings['plugins.listCapabilityEntries']!.handle(undefined);
     const byId = new Map(output.plugins.map((group) => [group.pluginId, group]));
     expect([...byId.keys()].sort()).toEqual([ARK_ID, DASHSCOPE_ID].sort());
@@ -303,15 +298,15 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
   });
 
   it('条目可勾选：setBotCapabilityEntries 接受 builtin ref；未知 ref 拒绝；plugin_ids 可启用 builtin 插件', async () => {
-    const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '内置条目 Bot' } });
+    const rig = await makeRig();
+    const bot = await rig.bots.create({ identity: { name: '内置条目 Bot' } });
     // plugin_ids 校验（start.ts 同款：builtin 视为已安装）。
-    rig.bots.setPluginIds(bot.id, [DASHSCOPE_ID]);
+    await rig.bots.setPluginIds(bot.id, [DASHSCOPE_ID]);
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       entries: [{ plugin: DASHSCOPE_ID, entry: 'qwen3-tts-flash' }],
     });
-    expect(rig.bots.get(bot.id)?.profile.runtime.capability_entries).toEqual([
+    expect((await rig.bots.get(bot.id))?.profile.runtime.capability_entries).toEqual([
       { plugin: DASHSCOPE_ID, entry: 'qwen3-tts-flash' },
     ]);
     await expect(
@@ -323,9 +318,9 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
   });
 
   it('条目解析链：entriesFor 按 Bot 勾选返回 builtin 条目（零实例 = 无 instanceId，凭据走市场安装路径）', async () => {
-    const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '内置条目 Bot' } });
-    rig.bots.setPluginIds(bot.id, [DASHSCOPE_ID, ARK_ID]);
+    const rig = await makeRig();
+    const bot = await rig.bots.create({ identity: { name: '内置条目 Bot' } });
+    await rig.bots.setPluginIds(bot.id, [DASHSCOPE_ID, ARK_ID]);
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       entries: [
@@ -342,7 +337,7 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
       registry: rig.registry,
       instances: rig.instanceStore,
       secrets: { getValue: rig.secrets.getValue },
-      botRuntimeOf: (botId) => rig.bots.get(botId)?.profile.runtime ?? null,
+      botRuntimeOf: async (botId) => (await rig.bots.get(botId))?.profile.runtime ?? null,
       logger: noopLogger,
     });
     const tts = await source.entriesFor(bot.id, 'tts');
@@ -363,7 +358,7 @@ describe('plugins.listCapabilityEntries 投影 builtin 条目（P4 验收面）'
   });
 
   it('plugins.testCapabilityEntry 对 builtin 条目走真实解析（零实例 → CAPABILITY_NOT_CONFIGURED 带条目定位）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await expect(
       rig.bindings['plugins.testCapabilityEntry']!.handle({
         pluginId: DASHSCOPE_ID,

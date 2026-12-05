@@ -111,7 +111,9 @@ describe('媒体调用记入 usage_ledger', () => {
 
   it('未配置能力（解析阶段就失败）不记账', async () => {
     const { service, rows } = setup(okTts);
-    await expect(service.understandImage({ images: ['x'], prompt: 'q' }, CTX)).rejects.toMatchObject({
+    await expect(
+      service.understandImage({ images: ['x'], prompt: 'q' }, CTX),
+    ).rejects.toMatchObject({
       code: 'CAPABILITY_NOT_CONFIGURED',
     });
     expect(rows).toHaveLength(0);
@@ -164,9 +166,9 @@ describe('媒体调用记入 usage_ledger', () => {
     const source: MediaEntrySource = {
       entriesFor: async (_botId, capability) => (capability === 'video' ? [hostedVideoEntry] : []),
       entryOf: async () => null,
-      instancesOf: () => ['pli_h'],
-      instanceCredential: () => 'sk-plugin',
-      instanceConfig: () => ({}),
+      instancesOf: async () => ['pli_h'],
+      instanceCredential: async () => 'sk-plugin',
+      instanceConfig: async () => ({}),
       capabilityInstanceOf: async () => ({
         pluginId: 'io.test/hosted',
         engine: '',
@@ -182,11 +184,7 @@ describe('媒体调用记入 usage_ledger', () => {
         }) as never,
     };
     service.attachEntrySource(source);
-    const handle = await service.generateVideo(
-      { prompt: '夜景' },
-      CTX,
-      { botId: 'bot_1' },
-    );
+    const handle = await service.generateVideo({ prompt: '夜景' }, CTX, { botId: 'bot_1' });
     await service.videoStatus(handle.provider, handle.taskId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -227,9 +225,9 @@ describe('媒体调用记入 usage_ledger', () => {
             ]
           : [],
       entryOf: async () => null,
-      instancesOf: () => ['pli_a'],
-      instanceCredential: () => 'sk-plugin',
-      instanceConfig: () => ({}),
+      instancesOf: async () => ['pli_a'],
+      instanceCredential: async () => 'sk-plugin',
+      instanceConfig: async () => ({}),
       capabilityInstanceOf: async () => null,
       hostedAdapterOf: async () =>
         ({

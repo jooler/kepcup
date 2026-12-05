@@ -38,25 +38,25 @@ const stubLogger = { info() {}, warn() {}, error() {}, debug() {}, child: () => 
 /** In-memory wiki_fts of one bot (search = substring over title + content). */
 class FakeFts implements WikiIndex {
   readonly pages = new Map<string, { title: string; content: string }>();
-  wikiUpsertPage(pagePath: string, title: string, content: string): void {
+  async wikiUpsertPage(pagePath: string, title: string, content: string): Promise<void> {
     this.pages.set(pagePath, { title, content });
   }
-  wikiDeletePage(pagePath: string): void {
+  async wikiDeletePage(pagePath: string): Promise<void> {
     this.pages.delete(pagePath);
   }
-  wikiClearPages(): void {
+  async wikiClearPages(): Promise<void> {
     this.pages.clear();
   }
-  wikiSearch(queryText: string, limit: number) {
+  async wikiSearch(queryText: string, limit: number) {
     return [...this.pages.entries()]
       .filter(([, page]) => page.content.includes(queryText) || page.title.includes(queryText))
       .slice(0, limit)
       .map(([p, page]) => ({ path: p, title: page.title, snippet: '' }));
   }
-  wikiPageCount(): number {
+  async wikiPageCount(): Promise<number> {
     return this.pages.size;
   }
-  wikiPagePaths(): string[] {
+  async wikiPagePaths(): Promise<string[]> {
     return [...this.pages.keys()];
   }
 }
@@ -87,19 +87,19 @@ function makeRig(): Rig {
     clock,
     logger: stubLogger,
     jobs: {
-      enqueue: (input) => {
+      enqueue: async (input) => {
         enqueued.push(input);
         return 'job_x';
       },
-      lastDoneAt: () => 0,
-      lastDoneAtFor: () => 0,
+      lastDoneAt: async () => 0,
+      lastDoneAtFor: async () => 0,
     },
     bots: {
-      get: (id) => (alive.has(id) ? { id, status: 'active' } : null),
-      listActive: () => [...alive].map((id) => ({ id })),
+      get: async (id) => (alive.has(id) ? { id, status: 'active' } : null),
+      listActive: async () => [...alive].map((id) => ({ id })),
     },
-    conversations: { get: () => null, memberBotIds: () => [] },
-    indexFor: (owner) => {
+    conversations: { get: async () => null, memberBotIds: async () => [] },
+    indexFor: async (owner) => {
       const key = owner.id;
       let store = fts.get(key);
       if (store === undefined) {
@@ -278,10 +278,7 @@ describe('D88 P2 wiki copy: WikiService.copyForHandover', () => {
 
     // FTS rows for the copied pages; one lint queued for B; staging gone.
     expect(
-      rig.fts
-        .get('bot_b')!
-        .wikiSearch('DeployGuide', 10)
-        .map((hit) => hit.path),
+      (await rig.fts.get('bot_b')!.wikiSearch('DeployGuide', 10)).map((hit) => hit.path),
     ).toEqual(['pages/deploy.md']);
     expect(rig.enqueued).toEqual([
       expect.objectContaining({
@@ -434,93 +431,98 @@ describe('D88 P2 wiki copy: WikiService.copyForHandover', () => {
     expect(existsSync(path.join(c.r.paths.cacheDir, 'handover-staging/hnd_8'))).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('独立审查 #5 / #8 / #9 / #10 / #6: placement manifest on resume; unsafe page names; leftovers; unfinished assets; size', async () => {
-    const rig = makeRig();
-    await seedSource(rig);
-    await initWiki(rig.paths, botOwner('bot_b'), stubLogger);
-    const a = botWikiRoot(rig.paths, 'bot_a');
-    const b = botWikiRoot(rig.paths, 'bot_b');
-    const copy = (handoverId: string, pages: string[]) =>
-      rig.wiki.copyForHandover({
-        fromBotId: 'bot_a',
-        toBotId: 'bot_b',
-        fromName: '阿尔法',
-        handoverId,
-        pages,
-      });
+  it.skipIf(process.platform === 'win32')(
+    '独立审查 #5 / #8 / #9 / #10 / #6: placement manifest on resume; unsafe page names; leftovers; unfinished assets; size',
+    async () => {
+      const rig = makeRig();
+      await seedSource(rig);
+      await initWiki(rig.paths, botOwner('bot_b'), stubLogger);
+      const a = botWikiRoot(rig.paths, 'bot_a');
+      const b = botWikiRoot(rig.paths, 'bot_b');
+      const copy = (handoverId: string, pages: string[]) =>
+        rig.wiki.copyForHandover({
+          fromBotId: 'bot_a',
+          toBotId: 'bot_b',
+          fromName: '阿尔法',
+          handoverId,
+          pages,
+        });
 
-    // #5: the copy committed, then (before the item was recorded) B's maintenance edited
-    // the page; the resumed run still counts it as copied, not as a same-path conflict.
-    expect((await copy('hnd_9', ['pages/deploy.md'])).copied).toEqual(['pages/deploy.md']);
-    write(b, 'pages/deploy.md', '# 部署手册\n\nB 整理过的版本。\n');
-    const resumed = await copy('hnd_9', ['pages/deploy.md']);
-    expect(resumed.copied).toEqual(['pages/deploy.md']);
-    expect(resumed.conflicts).toEqual([]);
-    expect(readFileSync(path.join(b, 'pages/deploy.md'), 'utf8')).toContain('B 整理过的版本');
-    // …while another handover still sees a different page at that path as a conflict.
-    expect((await copy('hnd_10', ['pages/deploy.md'])).conflicts).toEqual(['pages/deploy.md']);
+      // #5: the copy committed, then (before the item was recorded) B's maintenance edited
+      // the page; the resumed run still counts it as copied, not as a same-path conflict.
+      expect((await copy('hnd_9', ['pages/deploy.md'])).copied).toEqual(['pages/deploy.md']);
+      write(b, 'pages/deploy.md', '# 部署手册\n\nB 整理过的版本。\n');
+      const resumed = await copy('hnd_9', ['pages/deploy.md']);
+      expect(resumed.copied).toEqual(['pages/deploy.md']);
+      expect(resumed.conflicts).toEqual([]);
+      expect(readFileSync(path.join(b, 'pages/deploy.md'), 'utf8')).toContain('B 整理过的版本');
+      // …while another handover still sees a different page at that path as a conflict.
+      expect((await copy('hnd_10', ['pages/deploy.md'])).conflicts).toEqual(['pages/deploy.md']);
 
-    // #9: leftovers — the placement manifest is dropped on discard / by the startup sweep.
-    const manifest = path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_9.json');
-    expect(existsSync(manifest)).toBe(true);
-    mkdirSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_dead'), { recursive: true });
-    mkdirSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_live'), { recursive: true });
-    rig.wiki.sweepHandoverLeftovers(new Set(['hnd_live', 'hnd_10']));
-    expect(existsSync(manifest)).toBe(false);
-    expect(existsSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_dead'))).toBe(false);
-    expect(existsSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_live'))).toBe(true);
-    expect(existsSync(path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_10.json'))).toBe(
-      true,
-    );
-    rig.wiki.discardHandoverLeftovers('hnd_10', null);
-    expect(existsSync(path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_10.json'))).toBe(
-      false,
-    );
+      // #9: leftovers — the placement manifest is dropped on discard / by the startup sweep.
+      const manifest = path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_9.json');
+      expect(existsSync(manifest)).toBe(true);
+      mkdirSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_dead'), { recursive: true });
+      mkdirSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_live'), { recursive: true });
+      rig.wiki.sweepHandoverLeftovers(new Set(['hnd_live', 'hnd_10']));
+      expect(existsSync(manifest)).toBe(false);
+      expect(existsSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_dead'))).toBe(false);
+      expect(existsSync(path.join(rig.paths.cacheDir, 'handover-staging/hnd_live'))).toBe(true);
+      expect(existsSync(path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_10.json'))).toBe(
+        true,
+      );
+      rig.wiki.discardHandoverLeftovers('hnd_10', null);
+      expect(existsSync(path.join(rig.paths.home, 'bots/bot_b/wiki-handover/hnd_10.json'))).toBe(
+        false,
+      );
 
-    // #8: page paths with control characters / angle brackets are not addressable.
-    write(a, 'pages/evil\nline.md', '# x');
-    write(a, 'pages/<b>.md', '# y');
-    expect(rig.wiki.pageStats('bot_a').map((page) => page.path)).not.toEqual(
-      expect.arrayContaining(['pages/evil\nline.md']),
-    );
-    expect(rig.wiki.pageStats('bot_a').some((page) => /[\n<>]/.test(page.path))).toBe(false);
-    expect((await copy('hnd_11', ['pages/evil\nline.md'])).missing).toEqual([
-      'pages/evil\nline.md',
-    ]);
+      // #8: page paths with control characters / angle brackets are not addressable.
+      write(a, 'pages/evil\nline.md', '# x');
+      write(a, 'pages/<b>.md', '# y');
+      expect(rig.wiki.pageStats('bot_a').map((page) => page.path)).not.toEqual(
+        expect.arrayContaining(['pages/evil\nline.md']),
+      );
+      expect(rig.wiki.pageStats('bot_a').some((page) => /[\n<>]/.test(page.path))).toBe(false);
+      expect((await copy('hnd_11', ['pages/evil\nline.md'])).missing).toEqual([
+        'pages/evil\nline.md',
+      ]);
 
-    // #10: an asset still deriving is not copied (its manifest / derived layer / store stay with A).
-    write(
-      a,
-      'raw/_assets/ast_deriving.json',
-      JSON.stringify({ id: 'ast_deriving', status: 'deriving' }),
-    );
-    write(a, 'raw/_derived/ast_deriving/full.md', '半成品');
-    write(path.join(botWikiStoreRoot(rig.paths, 'bot_a'), 'ast_deriving'), 'original', 'x');
-    write(a, 'pages/wip.md', '# 进行中\n\n[源](../raw/_assets/ast_deriving.json)\n');
-    const wip = await copy('hnd_12', ['pages/wip.md']);
-    expect(wip.copied).toEqual(['pages/wip.md']);
-    expect(wip.skippedAssets).toEqual(['ast_deriving']);
-    expect(existsSync(path.join(b, 'raw/_assets/ast_deriving.json'))).toBe(false);
-    expect(existsSync(path.join(b, 'raw/_derived/ast_deriving/full.md'))).toBe(false);
-    expect(existsSync(path.join(botWikiStoreRoot(rig.paths, 'bot_b'), 'ast_deriving'))).toBe(false);
+      // #10: an asset still deriving is not copied (its manifest / derived layer / store stay with A).
+      write(
+        a,
+        'raw/_assets/ast_deriving.json',
+        JSON.stringify({ id: 'ast_deriving', status: 'deriving' }),
+      );
+      write(a, 'raw/_derived/ast_deriving/full.md', '半成品');
+      write(path.join(botWikiStoreRoot(rig.paths, 'bot_a'), 'ast_deriving'), 'original', 'x');
+      write(a, 'pages/wip.md', '# 进行中\n\n[源](../raw/_assets/ast_deriving.json)\n');
+      const wip = await copy('hnd_12', ['pages/wip.md']);
+      expect(wip.copied).toEqual(['pages/wip.md']);
+      expect(wip.skippedAssets).toEqual(['ast_deriving']);
+      expect(existsSync(path.join(b, 'raw/_assets/ast_deriving.json'))).toBe(false);
+      expect(existsSync(path.join(b, 'raw/_derived/ast_deriving/full.md'))).toBe(false);
+      expect(existsSync(path.join(botWikiStoreRoot(rig.paths, 'bot_b'), 'ast_deriving'))).toBe(
+        false,
+      );
 
-    // #6: copySize counts pages + originals + asset files (store included, staging not).
-    const size = rig.wiki.copySize('bot_a', ['pages/deploy.md']);
-    const expected = [
-      'pages/deploy.md',
-      'raw/20261001-abcdef123456-spec.md',
-      `raw/_assets/${ASSET}.json`,
-      `raw/_derived/${ASSET}/manifest.json`,
-      `raw/_derived/${ASSET}/full.md`,
-      `raw/_derived/${ASSET}/frames.md`,
-    ].reduce((sum, rel) => sum + statSync(path.join(a, rel)).size, 0);
-    const storeA = path.join(botWikiStoreRoot(rig.paths, 'bot_a'), ASSET);
-    const storeBytes = ['original', 'frames/000123.jpg', 'state.json'].reduce(
-      (sum, rel) => sum + statSync(path.join(storeA, rel)).size,
-      0,
-    );
-    expect(size).toBe(expected + storeBytes);
-  });
+      // #6: copySize counts pages + originals + asset files (store included, staging not).
+      const size = rig.wiki.copySize('bot_a', ['pages/deploy.md']);
+      const expected = [
+        'pages/deploy.md',
+        'raw/20261001-abcdef123456-spec.md',
+        `raw/_assets/${ASSET}.json`,
+        `raw/_derived/${ASSET}/manifest.json`,
+        `raw/_derived/${ASSET}/full.md`,
+        `raw/_derived/${ASSET}/frames.md`,
+      ].reduce((sum, rel) => sum + statSync(path.join(a, rel)).size, 0);
+      const storeA = path.join(botWikiStoreRoot(rig.paths, 'bot_a'), ASSET);
+      const storeBytes = ['original', 'frames/000123.jpg', 'state.json'].reduce(
+        (sum, rel) => sum + statSync(path.join(storeA, rel)).size,
+        0,
+      );
+      expect(size).toBe(expected + storeBytes);
+    },
+  );
 
   it('page paths outside pages/ or escaping the root are never read', async () => {
     const rig = makeRig();

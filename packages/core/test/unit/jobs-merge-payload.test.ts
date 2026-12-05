@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { JobsService } from '../../src/domain/jobs.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 
 const mainMigrations = fileURLToPath(new URL('../../migrations/main/', import.meta.url));
 
@@ -21,7 +22,11 @@ function makeHarness(): {
   runMigrations(db, mainMigrations);
   openDbs.push(db);
   const now = 1_000_000;
-  return { db, jobs: new JobsService(db, { now: () => now } as never), now: () => now };
+  return {
+    db,
+    jobs: new JobsService(createSqliteDatabase(db), { now: () => now } as never),
+    now: () => now,
+  };
 }
 
 function payloadOf(db: SqliteDatabase, key: string): { payload_json: string; run_after: number } {
@@ -31,10 +36,10 @@ function payloadOf(db: SqliteDatabase, key: string): { payload_json: string; run
 }
 
 describe('JobsService.mergePendingPayload (reflection debounce)', () => {
-  it('accumulates payload entries without moving run_after', () => {
+  it('accumulates payload entries without moving run_after', async () => {
     const { db, jobs, now } = makeHarness();
     const key = 'reflection_debounce:bot:conv';
-    jobs.enqueue({
+    await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -45,7 +50,7 @@ describe('JobsService.mergePendingPayload (reflection debounce)', () => {
     });
     const before = payloadOf(db, key).run_after;
 
-    const merged = jobs.mergePendingPayload(key, (payload) => ({
+    const merged = await jobs.mergePendingPayload(key, (payload) => ({
       ...payload,
       entries: [...(payload['entries'] as unknown[]), { runId: 'run_2' }],
     }));
@@ -57,10 +62,10 @@ describe('JobsService.mergePendingPayload (reflection debounce)', () => {
     });
   });
 
-  it('returns false once the job is running (a fresh pending job is allowed)', () => {
+  it('returns false once the job is running (a fresh pending job is allowed)', async () => {
     const { db, jobs } = makeHarness();
     const key = 'reflection_debounce:bot:conv';
-    jobs.enqueue({
+    await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -68,11 +73,11 @@ describe('JobsService.mergePendingPayload (reflection debounce)', () => {
       priority: 2,
       dedupeKey: key,
     });
-    expect(jobs.claimNext()?.dedupe_key).toBe(key);
-    expect(jobs.mergePendingPayload(key, (payload) => payload)).toBe(false);
+    expect((await jobs.claimNext())?.dedupe_key).toBe(key);
+    expect(await jobs.mergePendingPayload(key, (payload) => payload)).toBe(false);
 
     // Partial unique index only covers pending: a new pending row may coexist.
-    jobs.enqueue({
+    await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -86,10 +91,10 @@ describe('JobsService.mergePendingPayload (reflection debounce)', () => {
     expect(pending.n).toBe(1);
   });
 
-  it('hasten pulls the merged window forward to now', () => {
+  it('hasten pulls the merged window forward to now', async () => {
     const { db, jobs, now } = makeHarness();
     const key = 'reflection_debounce:bot:conv';
-    jobs.enqueue({
+    await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -98,7 +103,7 @@ describe('JobsService.mergePendingPayload (reflection debounce)', () => {
       dedupeKey: key,
       runAfter: now() + 600_000,
     });
-    expect(jobs.hasten(key, now())).toBe(1);
+    expect(await jobs.hasten(key, now())).toBe(1);
     expect(payloadOf(db, key).run_after).toBe(now());
   });
 });
@@ -108,10 +113,10 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
   // pending 行（部分唯一索引只约束 pending）。此后 running 行复位 pending
   // 会撞索引、行永久卡死 running——fail()/defer()/resetRunningToPending()
   // 必须改走「折进 pending 行 + cancelled」。
-  function collide(harness: ReturnType<typeof makeHarness>, firstRunAfter?: number) {
+  async function collide(harness: ReturnType<typeof makeHarness>, firstRunAfter?: number) {
     const { jobs, now } = harness;
     const key = 'reflection_debounce:bot:conv';
-    const running = jobs.enqueue({
+    const running = await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -120,8 +125,8 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
       dedupeKey: key,
       ...(firstRunAfter !== undefined ? { runAfter: firstRunAfter } : {}),
     });
-    expect(jobs.claimNext()?.id).toBe(running);
-    jobs.enqueue({
+    expect((await jobs.claimNext())?.id).toBe(running);
+    await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -139,12 +144,12 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
     ).status;
   }
 
-  it('fail() folds the running batch into the pending row instead of hitting jobs_dedupe', () => {
+  it('fail() folds the running batch into the pending row instead of hitting jobs_dedupe', async () => {
     const harness = makeHarness();
     const { db, jobs, now } = harness;
-    const { key, running } = collide(harness);
+    const { key, running } = await collide(harness);
 
-    expect(() => jobs.fail(running, 'boom')).not.toThrow();
+    await expect(jobs.fail(running, 'boom')).resolves.toBeUndefined();
     expect(statusOf(harness, running)).toBe('cancelled');
 
     const pending = payloadOf(db, key);
@@ -157,10 +162,10 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
     expect(pending.run_after).toBe(now());
   });
 
-  it('fail() without a pending sibling still retries as pending', () => {
+  it('fail() without a pending sibling still retries as pending', async () => {
     const harness = makeHarness();
     const { jobs } = harness;
-    const id = jobs.enqueue({
+    const id = await jobs.enqueue({
       type: 'reflection',
       botId: 'bot',
       conversationId: 'conv',
@@ -168,17 +173,17 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
       priority: 2,
       dedupeKey: 'reflection_debounce:bot:conv',
     });
-    jobs.claimNext();
-    jobs.fail(id, 'boom');
+    await jobs.claimNext();
+    await jobs.fail(id, 'boom');
     expect(statusOf(harness, id)).toBe('pending');
   });
 
-  it('defer() folds into the pending row and keeps the earlier deadline', () => {
+  it('defer() folds into the pending row and keeps the earlier deadline', async () => {
     const harness = makeHarness();
     const { db, jobs, now } = harness;
-    const { key, running } = collide(harness, now() - 1);
+    const { key, running } = await collide(harness, now() - 1);
 
-    expect(() => jobs.defer(running, now() + 900_000)).not.toThrow();
+    await expect(jobs.defer(running, now() + 900_000)).resolves.toBeUndefined();
     expect(statusOf(harness, running)).toBe('cancelled');
 
     const pending = payloadOf(db, key);
@@ -190,35 +195,35 @@ describe('JobsService dedupe-key collision (fail / defer / startup reset)', () =
     expect(pending.run_after).toBe(now() + 600_000);
   });
 
-  it('non-entries payloads keep the pending row value (conservative merge)', () => {
+  it('non-entries payloads keep the pending row value (conservative merge)', async () => {
     const harness = makeHarness();
     const { db, jobs, now } = harness;
-    const { key, running } = collide(harness, now() - 1);
+    const { key, running } = await collide(harness, now() - 1);
     db.prepare("update jobs set payload_json = ? where dedupe_key = ? and status = 'pending'").run(
       JSON.stringify({ summary: 'per-conversation payload' }),
       key,
     );
 
-    expect(() => jobs.fail(running, 'boom')).not.toThrow();
+    await expect(jobs.fail(running, 'boom')).resolves.toBeUndefined();
     expect(statusOf(harness, running)).toBe('cancelled');
     expect(JSON.parse(payloadOf(db, key).payload_json)).toEqual({
       summary: 'per-conversation payload',
     });
   });
 
-  it('resetRunningToPending folds crash-leftover running entries into the pending row', () => {
+  it('resetRunningToPending folds crash-leftover running entries into the pending row', async () => {
     const harness = makeHarness();
     const { db, jobs } = harness;
-    const { key, running } = collide(harness);
+    const { key, running } = await collide(harness);
     // 直接在 DB 里把 running 行再标 running（模拟崩溃遗留），pending 行仍在。
     db.prepare("update jobs set status = 'running' where id = ?").run(running);
     // 重叠 entry：run_2 两行都有，合并后按 runId 去重。
-    db.prepare("update jobs set payload_json = ? where id = ?").run(
+    db.prepare('update jobs set payload_json = ? where id = ?').run(
       JSON.stringify({ entries: [{ runId: 'run_2' }, { runId: 'run_3' }] }),
       running,
     );
 
-    expect(() => jobs.resetRunningToPending()).not.toThrow();
+    await jobs.resetRunningToPending();
     expect(statusOf(harness, running)).toBe('cancelled');
 
     const pending = payloadOf(db, key);

@@ -55,7 +55,8 @@ describe('startup recovery', () => {
 
         const messages = await listMessages(second.core, conv.id);
         const systemMessage = messages.find(
-          (m) => m.senderType === 'system' && 'text' in m.content && m.content.text.includes('中断'),
+          (m) =>
+            m.senderType === 'system' && 'text' in m.content && m.content.text.includes('中断'),
         );
         expect(systemMessage).toBeDefined();
       } finally {
@@ -71,8 +72,13 @@ describe('startup recovery', () => {
     const keystore = createMemoryKeystore();
     const first = await createTestCore({ home, keystore });
     const jobs = first.services.domain!.jobs;
-    jobs.enqueue({ type: 'conversation_summary', conversationId: 'conv_x', payload: { targetSeq: 1 }, priority: 2 });
-    const claimed = jobs.claimNext();
+    await jobs.enqueue({
+      type: 'conversation_summary',
+      conversationId: 'conv_x',
+      payload: { targetSeq: 1 },
+      priority: 2,
+    });
+    const claimed = await jobs.claimNext();
     expect(claimed?.status).toBe('running');
     await first.close();
 
@@ -112,10 +118,26 @@ describe('delete conversation cascade', () => {
     await core.rpc.call('conversations.delete', { id: conv.id });
 
     // Everything scoped to the conversation is gone.
-    expect(core.services.mainDb!.prepare('select count(*) as n from messages where conversation_id = ?').get(conv.id)).toEqual({ n: 0 });
-    expect(core.services.mainDb!.prepare('select count(*) as n from attachments where conversation_id = ?').get(conv.id)).toEqual({ n: 0 });
-    expect(core.services.mainDb!.prepare('select count(*) as n from conversations where id = ?').get(conv.id)).toEqual({ n: 0 });
-    expect(core.services.runsDb!.prepare('select count(*) as n from runs where conversation_id = ?').get(conv.id)).toEqual({ n: 0 });
+    expect(
+      core.services
+        .mainDb!.prepare('select count(*) as n from messages where conversation_id = ?')
+        .get(conv.id),
+    ).toEqual({ n: 0 });
+    expect(
+      core.services
+        .mainDb!.prepare('select count(*) as n from attachments where conversation_id = ?')
+        .get(conv.id),
+    ).toEqual({ n: 0 });
+    expect(
+      core.services
+        .mainDb!.prepare('select count(*) as n from conversations where id = ?')
+        .get(conv.id),
+    ).toEqual({ n: 0 });
+    expect(
+      core.services
+        .runsDb!.prepare('select count(*) as n from runs where conversation_id = ?')
+        .get(conv.id),
+    ).toEqual({ n: 0 });
     expect(existsSync(attachmentDir)).toBe(false);
 
     // Reopening opens a NEW conversation instance (ids never reused).
@@ -169,7 +191,9 @@ describe('delete bot cascade', () => {
     // Address book no longer lists the bot; the row survives as a placeholder.
     const bots = (await core.rpc.call('bots.list')) as { bots: Array<{ id: string }> };
     expect(bots.bots).toHaveLength(0);
-    const row = core.services.mainDb!.prepare('select status, name, profile_json from bots where id = ?').get(bot.id) as {
+    const row = core.services
+      .mainDb!.prepare('select status, name, profile_json from bots where id = ?')
+      .get(bot.id) as {
       status: string;
       name: string;
       profile_json: string;
@@ -190,7 +214,9 @@ describe('delete bot cascade', () => {
     ).rejects.toMatchObject({ code: 'CONVERSATION_READ_ONLY' });
 
     // Runs of the bot are gone; messages stay; directory removed.
-    expect(core.services.runsDb!.prepare('select count(*) as n from runs where bot_id = ?').get(bot.id)).toEqual({ n: 0 });
+    expect(
+      core.services.runsDb!.prepare('select count(*) as n from runs where bot_id = ?').get(bot.id),
+    ).toEqual({ n: 0 });
     const messages = await listMessages(core, conv.id);
     expect(messages.length).toBeGreaterThan(0);
     expect(existsSync(botDir)).toBe(false);

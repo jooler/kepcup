@@ -72,9 +72,9 @@ describe('createCore (integration)', () => {
   it('applies the settings migration', async () => {
     const core = await start();
     const services = core.services;
-    const tables = services
+    const tables = (await services
       .mainDb!.prepare("select name from sqlite_master where type='table'")
-      .all() as Array<{ name: string }>;
+      .all()) as Array<{ name: string }>;
     expect(tables.map((t) => t.name)).toContain('settings');
     // P01 tables (docs/dev/03-data-model.md, tables marked P01).
     for (const table of [
@@ -129,7 +129,7 @@ describe('createCore (integration)', () => {
       migrationTargetVersion(migrationsUrl('main')),
     );
     const versionColumns = (
-      services.mainDb!.prepare('pragma table_info(widget_versions)').all() as Array<{
+      (await services.mainDb!.prepare('pragma table_info(widget_versions)').all()) as Array<{
         name: string;
         dflt_value: string | null;
       }>
@@ -155,9 +155,9 @@ describe('createCore (integration)', () => {
     expect(services.runsDb!.pragma('user_version', { simple: true })).toBe(
       migrationTargetVersion(migrationsUrl('runs')),
     );
-    const runsTables = services
+    const runsTables = (await services
       .runsDb!.prepare("select name from sqlite_master where type='table'")
-      .all() as Array<{ name: string }>;
+      .all()) as Array<{ name: string }>;
     expect(runsTables.map((t) => t.name)).toContain('runs');
     expect(runsTables.map((t) => t.name)).toContain('run_steps');
     expect(runsTables.map((t) => t.name)).toContain('tool_effects');

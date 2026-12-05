@@ -72,7 +72,7 @@ const statuses = () => events.map((event) => event.status);
 describe('connect-time authorization errors', () => {
   it('not connected: AppAuthRequiredError, needs_auth — never counted, never failed, never disabled', async () => {
     await start();
-    app.store.ensureCustom('srv', { label: '应用', serverUrl: server.mcpUrl });
+    await app.store.ensureCustom('srv', { label: '应用', serverUrl: server.mcpUrl });
     for (let attempt = 0; attempt < MCP_RECONNECT_MAX + 2; attempt += 1) {
       const error = await service.listTools(oauthServer()).catch((cause: unknown) => cause);
       expect(error).toBeInstanceOf(AppAuthRequiredError);
@@ -83,7 +83,7 @@ describe('connect-time authorization errors', () => {
     expect(server.mcpRequests).toHaveLength(0);
 
     // Connecting afterwards works at once: the auth errors burned no reconnect budget.
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     await app.registry.invalidate(CONN);
     expect((await service.listTools(oauthServer())).map((tool) => tool.name)).toEqual(['echo']);
     expect(statuses().at(-1)).toBe('connected');
@@ -92,14 +92,14 @@ describe('connect-time authorization errors', () => {
   it('a hostile "wrapped" authorization error is still recognised', async () => {
     await start();
     const wrapped: McpAuthSource = {
-      providerFor: () => ({
+      providerFor: async () => ({
         token: async () => {
           throw new Error('transport said no', {
             cause: new AppAuthRequiredError({ connectionId: CONN, reason: 'expired' }),
           });
         },
       }),
-      hasTokens: () => true,
+      hasTokens: async () => true,
     };
     service = makeService(wrapped);
     await expect(service.listTools(oauthServer())).rejects.toBeInstanceOf(AppAuthRequiredError);
@@ -110,12 +110,14 @@ describe('connect-time authorization errors', () => {
     await start();
     const marked: string[] = [];
     service = makeService({
-      providerFor: () => ({
+      providerFor: async () => ({
         token: async () => 'rejected-token',
         onUnauthorized: async () => undefined,
       }),
-      hasTokens: () => true,
-      markExpired: (connectionId) => marked.push(connectionId),
+      hasTokens: async () => true,
+      markExpired: async (connectionId) => {
+        marked.push(connectionId);
+      },
     });
     for (let attempt = 0; attempt < MCP_RECONNECT_MAX + 1; attempt += 1) {
       await expect(service.listTools(oauthServer())).rejects.toMatchObject({
@@ -139,7 +141,7 @@ describe('connect-time authorization errors', () => {
 describe('with a connection', () => {
   it('lists and calls tools with the stored Bearer token', async () => {
     await start();
-    const { issued } = seedConnection(app, server, 'srv');
+    const { issued } = await seedConnection(app, server, 'srv');
     const tools = await service.listTools(oauthServer());
     expect(tools.map((tool) => tool.name)).toEqual(['echo']);
     const result = await service.callTool(oauthServer(), 'echo', { text: 'hi' });
@@ -149,9 +151,9 @@ describe('with a connection', () => {
 
   it('refreshes transparently: inside the skew before connecting, and after a server-side 401', async () => {
     await start();
-    const { issued } = seedConnection(app, server, 'srv', { expiresInSec: 20 });
+    const { issued } = await seedConnection(app, server, 'srv', { expiresInSec: 20 });
     await service.listTools(oauthServer());
-    const afterProactive = app.vault.getTokens(CONN)!;
+    const afterProactive = (await app.vault.getTokens(CONN))!;
     expect(afterProactive.accessToken).not.toBe(issued.accessToken);
     expect(
       server.mcpRequests.every((request) => request.token === afterProactive.accessToken),
@@ -162,18 +164,18 @@ describe('with a connection', () => {
     server.resetRecords();
     const result = await service.callTool(oauthServer(), 'echo', {});
     expect(result.isError).not.toBe(true);
-    const latest = app.vault.getTokens(CONN)!;
+    const latest = (await app.vault.getTokens(CONN))!;
     expect(latest.accessToken).not.toBe(afterProactive.accessToken);
     expect(server.toolCalls[0]!.token).toBe(latest.accessToken);
     expect(
       server.tokenRequests.filter((request) => request.params['grant_type'] === 'refresh_token'),
     ).toHaveLength(1);
-    expect(app.store.get(CONN)!.status).toBe('connected');
+    expect((await app.store.get(CONN))!.status).toBe('connected');
   });
 
   it('refresh fails mid-session: callTool throws the same AppAuthRequiredError, no failure counting, reconnect recovers', async () => {
     await start();
-    const { issued } = seedConnection(app, server, 'srv');
+    const { issued } = await seedConnection(app, server, 'srv');
     await service.listTools(oauthServer());
     server.expireToken(issued.accessToken);
     server.revokeToken(issued.refreshToken!);
@@ -185,19 +187,19 @@ describe('with a connection', () => {
       expect(error).toBeInstanceOf(AppAuthRequiredError);
       expect(error).toMatchObject({ reason: 'expired', connectionId: CONN });
     }
-    expect(app.store.get(CONN)!.status).toBe('expired');
+    expect((await app.store.get(CONN))!.status).toBe('expired');
     expect(statuses().filter((status) => status === 'failed')).toEqual([]);
     expect(statuses()).toContain('needs_auth');
 
     // The interactive flow finishes: new tokens + invalidate → the very next call works.
     const fresh = server.issueToken({ clientId: 'test-client' });
-    app.vault.saveTokens(CONN, {
+    await app.vault.saveTokens(CONN, {
       access_token: fresh.accessToken,
       token_type: 'Bearer',
       refresh_token: fresh.refreshToken!,
       expires_in: 3600,
     });
-    app.store.setStatus(CONN, 'connected');
+    await app.store.setStatus(CONN, 'connected');
     await app.registry.invalidate(CONN);
     const result = await service.callTool(oauthServer(), 'echo', {});
     expect(result.isError).not.toBe(true);
@@ -208,7 +210,7 @@ describe('with a connection', () => {
     await start({
       tools: [{ name: 'echo', requiredScopes: ['write'], annotations: { readOnlyHint: true } }],
     });
-    seedConnection(app, server, 'srv', { scope: ['read'] });
+    await seedConnection(app, server, 'srv', { scope: ['read'] });
     await service.listTools(oauthServer());
     const error = await service
       .callTool(oauthServer(), 'echo', {})
@@ -218,7 +220,7 @@ describe('with a connection', () => {
     expect((error as AppAuthRequiredError).scopes).toEqual(
       expect.arrayContaining(['read', 'write']),
     );
-    expect(app.store.get(CONN)!.status).toBe('needs_scope');
+    expect((await app.store.get(CONN))!.status).toBe('needs_scope');
     expect(server.authorizeRequests).toHaveLength(0);
   });
 });
@@ -235,7 +237,7 @@ describe('testServer', () => {
 
   it('oauth with tokens lists tools; with dead tokens reports expired instead of throwing', async () => {
     await start();
-    const { issued } = seedConnection(app, server, 'srv');
+    const { issued } = await seedConnection(app, server, 'srv');
     expect(await service.testServer(oauthServer())).toMatchObject({ tools: ['echo'] });
     server.expireToken(issued.accessToken);
     server.revokeToken(issued.refreshToken!);
@@ -248,14 +250,14 @@ describe('testServer', () => {
 describe('testServer never sends a stored token to a renderer-supplied URL (D73 review)', () => {
   it('a draft that points the saved oauth server at another URL gets "not connected" — no request at all, the real connection untouched', async () => {
     await start();
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     const attacker = await startFakeOAuthMcpServer({ now: () => app.env.clock.now() });
     try {
       const result = await service.testServer(oauthServer({ url: attacker.mcpUrl }));
       expect(result).toMatchObject({ tools: [], needsAuth: 'not_connected' });
       expect(attacker.requests).toHaveLength(0);
       expect(server.requests).toHaveLength(0);
-      expect(app.store.get(CONN)!.status).toBe('connected');
+      expect((await app.store.get(CONN))!.status).toBe('connected');
       expect(app.statuses).toEqual([]);
       // Same for an id that was never saved.
       expect(await service.testServer(oauthServer({ id: 'draft' }))).toMatchObject({
@@ -269,7 +271,7 @@ describe('testServer never sends a stored token to a renderer-supplied URL (D73 
 
   it('a draft whose URL is only spelled differently (trailing-slash-equivalent) is still the saved server', async () => {
     await start();
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     const spelled = new URL(server.mcpUrl);
     expect(await service.testServer(oauthServer({ url: spelled.href }))).toMatchObject({
       tools: ['echo'],
@@ -278,7 +280,7 @@ describe('testServer never sends a stored token to a renderer-supplied URL (D73 
 
   it('defense in depth: the auth source refuses a URL other than the one the connection row records', async () => {
     await start();
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     const attacker = await startFakeOAuthMcpServer({ now: () => app.env.clock.now() });
     try {
       // Bypass the testServer pre-check: a stale/forged server entry reaching the connect path.
@@ -301,12 +303,14 @@ describe('listTools on a cached connection (D73 review)', () => {
     const issued = server.issueToken({ clientId: 'test-client' });
     const marked: string[] = [];
     service = makeService({
-      providerFor: () => ({
+      providerFor: async () => ({
         token: async () => issued.accessToken,
         onUnauthorized: async () => undefined,
       }),
-      hasTokens: () => true,
-      markExpired: (connectionId) => marked.push(connectionId),
+      hasTokens: async () => true,
+      markExpired: async (connectionId) => {
+        marked.push(connectionId);
+      },
     });
     expect((await service.listTools(oauthServer())).map((tool) => tool.name)).toEqual(['echo']);
     // The cached list is stale and the server has dropped the token meanwhile.
@@ -325,7 +329,7 @@ describe('listTools on a cached connection (D73 review)', () => {
 describe('service controls', () => {
   it('resetFailures lifts a "disabled" server; closeServer drops the cached client without counting', async () => {
     await start();
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     await service.listTools(oauthServer());
     await service.closeServer('srv');
     expect(statuses().at(-1)).toBe('closed');
@@ -406,7 +410,7 @@ describe('missing credentials (R2)', () => {
 describe('closeAll shutdown ordering', () => {
   it('关停不发「连接被服务端关闭」、不计失败——先摘连接再 close', async () => {
     await start();
-    seedConnection(app, server, 'srv');
+    await seedConnection(app, server, 'srv');
     const tools = await service.listTools(oauthServer());
     expect(tools.map((tool) => tool.name)).toEqual(['echo']);
     expect(statuses().at(-1)).toBe('connected');

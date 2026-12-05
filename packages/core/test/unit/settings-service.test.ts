@@ -23,7 +23,7 @@ function fakeDb(valueJson: string | undefined) {
 const CLOCK = { now: () => 0 } as never;
 
 describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例化）', () => {
-  it('vendorProviders / customProviders / capabilityModels 一次性搬进实例列表，未知厂商被丢弃', () => {
+  it('vendorProviders / customProviders / capabilityModels 一次性搬进实例列表，未知厂商被丢弃', async () => {
     const stored = {
       defaultMainModel: 'dashscope/qwen-plus',
       vendorProviders: [
@@ -44,7 +44,7 @@ describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例
       },
     };
     const db = fakeDb(JSON.stringify(stored));
-    const settings = new SettingsService(db, CLOCK).get();
+    const settings = await new SettingsService(db, CLOCK).get();
     // 未知厂商条目被丢弃，dashscope 实例沿用厂商 id（ref 兼容）。
     expect(
       settings.modelProviders.map((p) => ({ id: p.id, vendor: p.vendor, name: p.name })),
@@ -75,11 +75,11 @@ describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例
     expect(persisted.modelProviders).toHaveLength(2);
   });
 
-  it('能力配置引用的厂商无条目时补建空实例（对齐旧行为：能力模型可单独配置）', () => {
+  it('能力配置引用的厂商无条目时补建空实例（对齐旧行为：能力模型可单独配置）', async () => {
     const stored = {
       capabilityModels: { rerank: { vendor: 'dashscope', model: 'gte-rerank-v2' } },
     };
-    const settings = new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get();
+    const settings = await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get();
     expect(settings.modelProviders).toEqual([
       {
         id: 'dashscope',
@@ -98,7 +98,7 @@ describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例
     });
   });
 
-  it('已迁移（modelProviders 非空）或无 legacy 数据时原样解析；空库返回默认值', () => {
+  it('已迁移（modelProviders 非空）或无 legacy 数据时原样解析；空库返回默认值', async () => {
     const stored = {
       modelProviders: [
         { id: 'custom:a', vendor: null, name: 'A', baseUrl: 'https://a.example.com' },
@@ -106,7 +106,7 @@ describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例
       vendorProviders: [{ id: 'dashscope', models: [] }],
       capabilityModels: { embedding: { vendor: 'dashscope', model: 'text-embedding-v4' } },
     };
-    const settings = new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get();
+    const settings = await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get();
     expect(settings.modelProviders).toEqual([
       {
         id: 'custom:a',
@@ -119,12 +119,12 @@ describe('SettingsService：legacy 供应商数据迁移（modelProviders 实例
         models: [],
       },
     ]);
-    expect(new SettingsService(fakeDb(undefined), CLOCK).get().modelProviders).toEqual([]);
+    expect((await new SettingsService(fakeDb(undefined), CLOCK).get()).modelProviders).toEqual([]);
   });
 });
 
 describe('SettingsService：modelProviders 存量归一化', () => {
-  it('非法实例条目被丢弃并告警；悬空的能力引用置空', () => {
+  it('非法实例条目被丢弃并告警；悬空的能力引用置空', async () => {
     const stored = {
       modelProviders: [
         {
@@ -140,7 +140,9 @@ describe('SettingsService：modelProviders 存量归一化', () => {
       capabilityModels: { embedding: { provider: 'custom:gone', model: 'm' } },
     };
     const warn = vi.fn();
-    const settings = new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK, { warn }).get();
+    const settings = await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK, {
+      warn,
+    }).get();
     expect(settings.modelProviders.map((p) => p.id)).toEqual(['custom:ok']);
     expect(settings.capabilityModels.embedding).toBeNull();
     expect(warn).toHaveBeenCalledTimes(2);
@@ -148,7 +150,7 @@ describe('SettingsService：modelProviders 存量归一化', () => {
 });
 
 describe('SettingsService：已移除的 InkCop ACP 设置', () => {
-  it('读路径清除存量条目与默认引擎，并一次性写回', () => {
+  it('读路径清除存量条目与默认引擎，并一次性写回', async () => {
     const db = fakeDb(
       JSON.stringify({
         agents: {
@@ -165,7 +167,7 @@ describe('SettingsService：已移除的 InkCop ACP 设置', () => {
       }),
     );
     const service = new SettingsService(db, CLOCK);
-    const settings = service.get();
+    const settings = await service.get();
     expect(settings.agents.inkcop).toBeUndefined();
     expect(settings.agents.fake?.enabled).toBe(true);
     expect(settings.defaultTaskAgentId).toBe('');
@@ -175,8 +177,8 @@ describe('SettingsService：已移除的 InkCop ACP 设置', () => {
     expect(persisted.defaultTaskAgentId).toBe('');
   });
 
-  it('cleans each retired branch independently and leaves a valid default alone', () => {
-    const onlyAgents = new SettingsService(
+  it('cleans each retired branch independently and leaves a valid default alone', async () => {
+    const onlyAgents = await new SettingsService(
       fakeDb(JSON.stringify({ agents: { inkcop: { enabled: true }, fake: { enabled: true } } })),
       CLOCK,
     ).get();
@@ -184,20 +186,20 @@ describe('SettingsService：已移除的 InkCop ACP 设置', () => {
     expect(onlyAgents.agents.fake?.enabled).toBe(true);
     expect(onlyAgents.defaultTaskAgentId).toBe('');
 
-    const onlyDefault = new SettingsService(
+    const onlyDefault = await new SettingsService(
       fakeDb(JSON.stringify({ defaultTaskAgentId: 'inkcop' })),
       CLOCK,
     ).get();
     expect(onlyDefault.defaultTaskAgentId).toBe('');
 
-    const valid = new SettingsService(
+    const valid = await new SettingsService(
       fakeDb(JSON.stringify({ defaultTaskAgentId: 'fake' })),
       CLOCK,
     ).get();
     expect(valid.defaultTaskAgentId).toBe('fake');
   });
 
-  it('a failed migration write-back does not break reading settings', () => {
+  it('a failed migration write-back does not break reading settings', async () => {
     const warn = vi.fn();
     const db = {
       prepare: () => ({
@@ -207,7 +209,7 @@ describe('SettingsService：已移除的 InkCop ACP 设置', () => {
         },
       }),
     } as never;
-    const settings = new SettingsService(db, CLOCK, { warn }).get();
+    const settings = await new SettingsService(db, CLOCK, { warn }).get();
     expect(settings.defaultTaskAgentId).toBe('');
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({ error: 'read only' }),
@@ -217,7 +219,7 @@ describe('SettingsService：已移除的 InkCop ACP 设置', () => {
 });
 
 describe('SettingsService：工作台开关（D90）', () => {
-  it('缺省关闭；update 可自由打开 / 关闭，与定时任务数量无关', () => {
+  it('缺省关闭；update 可自由打开 / 关闭，与定时任务数量无关', async () => {
     let stored: string | undefined;
     const db = {
       prepare: () => ({
@@ -228,11 +230,11 @@ describe('SettingsService：工作台开关（D90）', () => {
       }),
     } as never;
     const service = new SettingsService(db, CLOCK);
-    expect(service.get().workbenchEnabled).toBe(false);
-    expect(service.get().workbenchNudgeDismissed).toBe(false);
-    expect(service.update({ workbenchEnabled: true }).workbenchEnabled).toBe(true);
-    expect(service.get().workbenchEnabled).toBe(true);
-    expect(service.update({ workbenchEnabled: false }).workbenchEnabled).toBe(false);
+    expect((await service.get()).workbenchEnabled).toBe(false);
+    expect((await service.get()).workbenchNudgeDismissed).toBe(false);
+    expect((await service.update({ workbenchEnabled: true })).workbenchEnabled).toBe(true);
+    expect((await service.get()).workbenchEnabled).toBe(true);
+    expect((await service.update({ workbenchEnabled: false })).workbenchEnabled).toBe(false);
   });
 });
 
@@ -245,37 +247,39 @@ describe('SettingsService：MCP 服务器 id 校验（D91 后续）', () => {
     enabled: true,
   });
 
-  it('读路径：个别非法 id 的条目被丢弃并告警，合法条目与其余设置照常读出', () => {
+  it('读路径：个别非法 id 的条目被丢弃并告警，合法条目与其余设置照常读出', async () => {
     const stored = {
       defaultMainModel: 'a/b',
       mcpServers: [server('good'), server('x</capabilities>'), server('also.good'), server('a b')],
     };
     const warn = vi.fn();
     const service = new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK, { warn });
-    const settings = service.get();
+    const settings = await service.get();
     expect(settings.mcpServers.map((entry) => entry.id)).toEqual(['good', 'also.good']);
     expect(settings.defaultMainModel).toBe('a/b');
     expect(warn).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(warn.mock.calls)).toContain('x</capabilities>');
     // get() is called all the time: the same bad entry is warned about only once.
-    service.get();
-    service.get();
+    await service.get();
+    await service.get();
     expect(warn).toHaveBeenCalledTimes(2);
     // Without a logger the read still works.
     expect(
-      new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get().mcpServers,
+      (await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get()).mcpServers,
     ).toHaveLength(2);
   });
 
-  it('读路径：没有非法条目时不动；缺 mcpServers 时为空', () => {
+  it('读路径：没有非法条目时不动；缺 mcpServers 时为空', async () => {
     const stored = { mcpServers: [server('a'), server('b')] };
     expect(
-      new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get().mcpServers,
+      (await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get()).mcpServers,
     ).toHaveLength(2);
-    expect(new SettingsService(fakeDb(JSON.stringify({})), CLOCK).get().mcpServers).toEqual([]);
+    expect((await new SettingsService(fakeDb(JSON.stringify({})), CLOCK).get()).mcpServers).toEqual(
+      [],
+    );
   });
 
-  it('写路径：update 拒绝非法 id（不写库）；合法 id 写入，下次保存时读路径丢弃的条目不再写回', () => {
+  it('写路径：update 拒绝非法 id（不写库）；合法 id 写入，下次保存时读路径丢弃的条目不再写回', async () => {
     let stored: string | undefined = JSON.stringify({
       mcpServers: [server('bad id'), server('ok')],
     });
@@ -289,9 +293,13 @@ describe('SettingsService：MCP 服务器 id 校验（D91 后续）', () => {
     } as never;
     const service = new SettingsService(db, CLOCK);
     const before = stored;
-    expect(() => service.update({ mcpServers: [server('x</capabilities>')] as never })).toThrow();
+    await expect(
+      service.update({ mcpServers: [server('x</capabilities>')] as never }),
+    ).rejects.toThrow();
     expect(stored).toBe(before);
-    service.update({ mcpServers: [...service.get().mcpServers, server('next') as never] });
+    await service.update({
+      mcpServers: [...(await service.get()).mcpServers, server('next') as never],
+    });
     expect(JSON.parse(stored!).mcpServers.map((entry: { id: string }) => entry.id)).toEqual([
       'ok',
       'next',

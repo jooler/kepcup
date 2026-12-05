@@ -31,7 +31,12 @@ interface WarningRecord {
 }
 
 function captureLogger(): {
-  logger: { debug(): void; info(): void; warn(fields: Record<string, unknown>, message: string): void; error(): void };
+  logger: {
+    debug(): void;
+    info(): void;
+    warn(fields: Record<string, unknown>, message: string): void;
+    error(): void;
+  };
   warnings: WarningRecord[];
 } {
   const warnings: WarningRecord[] = [];
@@ -60,16 +65,22 @@ function configuredSettings(): SettingsState {
   };
 }
 
-type RerankCall = (input: { query: string; documents: string[]; topN?: number }) => Promise<RerankResult>;
+type RerankCall = (input: {
+  query: string;
+  documents: string[];
+  topN?: number;
+}) => Promise<RerankResult>;
 
 function mediaWith(rerank: RerankCall | undefined): MediaService {
   return (rerank === undefined ? {} : { rerank }) as unknown as MediaService;
 }
 
-function depsFor(options: {
-  settings?: SettingsState;
-  media?: MediaService | undefined;
-} = {}): MemoryServiceDeps {
+function depsFor(
+  options: {
+    settings?: SettingsState;
+    media?: MediaService | undefined;
+  } = {},
+): MemoryServiceDeps {
   const state = options.settings ?? configuredSettings();
   return {
     paths,
@@ -114,19 +125,19 @@ describe('MemoryService.rerank', () => {
     });
     expect(await service.rerank('query', ['一', '二'])).toBeNull();
     expect(calls).toBe(0);
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null when no media service is wired', async () => {
     const service = serviceWith();
     expect(await service.rerank('query', ['一', '二'])).toBeNull();
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null when the media adapter has no rerank capability', async () => {
     const service = serviceWith({ media: mediaWith(undefined) });
     expect(await service.rerank('query', ['一', '二'])).toBeNull();
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns the relevance order and sends exactly query + documents', async () => {
@@ -148,7 +159,7 @@ describe('MemoryService.rerank', () => {
     expect(calls[0]!.query).toBe('上午开会');
     expect(calls[0]!.documents).toEqual(['文档一', '文档二', '文档三']);
     expect(calls[0]!.topN).toBe(3);
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null (never throws) when the rerank call fails', async () => {
@@ -163,7 +174,7 @@ describe('MemoryService.rerank', () => {
     } as unknown as MemoryServiceDeps);
     await expect(service.rerank('query', ['一', '二'])).resolves.toBeNull();
     expect(warnings.some((warning) => warning.message.includes('memory rerank failed'))).toBe(true);
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('answers null for empty or single-document input without calling media', async () => {
@@ -177,7 +188,7 @@ describe('MemoryService.rerank', () => {
     expect(await service.rerank('query', [])).toBeNull();
     expect(await service.rerank('query', ['只有一条'])).toBeNull();
     expect(calls).toBe(0);
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('rejects invalid indexes (non-integer / out of range / duplicate) with null + warn', async () => {
@@ -207,7 +218,7 @@ describe('MemoryService.rerank', () => {
         warnings.some((warning) => warning.message.includes('invalid order')),
         testCase.name,
       ).toBe(true);
-      service.closeAll();
+      await service.closeAll();
     }
   });
 
@@ -224,6 +235,6 @@ describe('MemoryService.rerank', () => {
     expect(warnings).toHaveLength(1);
     expect(JSON.stringify(warnings)).not.toContain(secret);
     expect(JSON.stringify(warnings)).not.toContain('查询正文');
-    service.closeAll();
+    await service.closeAll();
   });
 });

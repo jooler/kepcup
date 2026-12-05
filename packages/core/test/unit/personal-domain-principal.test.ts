@@ -46,10 +46,10 @@ async function callAs(
   return principalId === undefined ? task() : withCaller({ principalId }, task);
 }
 
-function ownerOf(core: CoreHarness, table: string, id: string): string | null {
-  const row = core.services.mainDb!
-    .prepare(`select owner_principal_id as owner from ${table} where id = ?`)
-    .get(id) as { owner: string | null } | undefined;
+async function ownerOf(core: CoreHarness, table: string, id: string): Promise<string | null> {
+  const row = (await core.services
+    .mainDb!.prepare(`select owner_principal_id as owner from ${table} where id = ?`)
+    .get(id)) as { owner: string | null } | undefined;
   return row?.owner ?? null;
 }
 
@@ -58,7 +58,7 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const stack = await start();
     const core = stack.core;
     const bot = await makeBot(core, '执行者');
-    const conv = core.services.domain!.conversations.openDirect(bot.id).conversation;
+    const conv = (await core.services.domain!.conversations.openDirect(bot.id)).conversation;
 
     // --- todos：创建落调用者 ---
     const aTodo = (await callAs(core, 'todos.create', { title: 'A 的事项' }, PR_A)) as {
@@ -70,9 +70,9 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const plainTodo = (await callAs(core, 'todos.create', { title: '公共事项' })) as {
       todo: TodoEntry;
     };
-    expect(ownerOf(core, 'todos', aTodo.todo.id)).toBe(PR_A);
-    expect(ownerOf(core, 'todos', bTodo.todo.id)).toBe(PR_B);
-    expect(ownerOf(core, 'todos', plainTodo.todo.id)).toBeNull();
+    expect(await ownerOf(core, 'todos', aTodo.todo.id)).toBe(PR_A);
+    expect(await ownerOf(core, 'todos', bTodo.todo.id)).toBe(PR_B);
+    expect(await ownerOf(core, 'todos', plainTodo.todo.id)).toBeNull();
 
     // --- todos：列表按调用者过滤（只看自己的）；无调用者 = 全量（现状）---
     const listA = (await callAs(core, 'todos.list', {}, PR_A)) as { todos: TodoEntry[] };
@@ -83,16 +83,19 @@ describe('个人域按主体归属（62.11 C13）', () => {
     );
 
     // --- todos：按 id 写操作越权 → NOT_FOUND（不泄露存在性）---
-    await expect(callAs(core, 'todos.update', { id: bTodo.todo.id, title: 'X' }, PR_A)).rejects
-      .toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      callAs(core, 'todos.update', { id: bTodo.todo.id, title: 'X' }, PR_A),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(callAs(core, 'todos.complete', { id: bTodo.todo.id }, PR_A)).rejects.toMatchObject(
       { code: 'NOT_FOUND' },
     );
     // 归属主体自己可写；无调用者零校验（现状）。
-    await expect(callAs(core, 'todos.update', { id: aTodo.todo.id, title: 'A 改过' }, PR_A)).resolves
-      .toMatchObject({ todo: { title: 'A 改过' } });
-    await expect(callAs(core, 'todos.update', { id: bTodo.todo.id, title: '无调用者照旧' }))
-      .resolves.toBeTruthy();
+    await expect(
+      callAs(core, 'todos.update', { id: aTodo.todo.id, title: 'A 改过' }, PR_A),
+    ).resolves.toMatchObject({ todo: { title: 'A 改过' } });
+    await expect(
+      callAs(core, 'todos.update', { id: bTodo.todo.id, title: '无调用者照旧' }),
+    ).resolves.toBeTruthy();
 
     // --- memos + 分组同口径 ---
     const aMemo = (await callAs(core, 'memos.create', { body: 'A 的备忘' }, PR_A)) as {
@@ -101,12 +104,15 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const bMemo = (await callAs(core, 'memos.create', { body: 'B 的备忘' }, PR_B)) as {
       memo: Memo;
     };
-    expect(ownerOf(core, 'memos', aMemo.memo.id)).toBe(PR_A);
+    expect(await ownerOf(core, 'memos', aMemo.memo.id)).toBe(PR_A);
     const aGroup = (await callAs(core, 'memos.groups.create', { title: 'A 的组' }, PR_A)) as {
       group: { id: string };
     };
-    expect(ownerOf(core, 'memo_groups', aGroup.group.id)).toBe(PR_A);
-    const memosA = (await callAs(core, 'memos.list', {}, PR_A)) as { memos: Memo[]; groups: unknown[] };
+    expect(await ownerOf(core, 'memo_groups', aGroup.group.id)).toBe(PR_A);
+    const memosA = (await callAs(core, 'memos.list', {}, PR_A)) as {
+      memos: Memo[];
+      groups: unknown[];
+    };
     expect(memosA.memos.map((memo) => memo.id)).toEqual([aMemo.memo.id]);
     expect(memosA.groups).toHaveLength(1);
     const memosAll = (await callAs(core, 'memos.list', {})) as { memos: Memo[] };
@@ -116,27 +122,38 @@ describe('个人域按主体归属（62.11 C13）', () => {
     await expect(callAs(core, 'memos.delete', { id: bMemo.memo.id }, PR_A)).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
-    await expect(callAs(core, 'memos.groups.rename', { id: aGroup.group.id, title: '改名' }, PR_B))
-      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      callAs(core, 'memos.groups.rename', { id: aGroup.group.id, title: '改名' }, PR_B),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     // --- stickies：归属只作用于 scope='global' 行 ---
-    const globalA = (await callAs(core, 'stickies.create', {
-      conversationId: conv.id,
-      text: 'A 的全局便签',
-      scope: 'global',
-      position: null,
-      z: 1,
-    }, PR_A)) as { stickie: { id: string } };
-    const convA = (await callAs(core, 'stickies.create', {
-      conversationId: conv.id,
-      text: 'A 的会话便签',
-      scope: 'conversation',
-      position: null,
-      z: 2,
-    }, PR_A)) as { stickie: { id: string } };
-    expect(ownerOf(core, 'stickies', globalA.stickie.id)).toBe(PR_A);
+    const globalA = (await callAs(
+      core,
+      'stickies.create',
+      {
+        conversationId: conv.id,
+        text: 'A 的全局便签',
+        scope: 'global',
+        position: null,
+        z: 1,
+      },
+      PR_A,
+    )) as { stickie: { id: string } };
+    const convA = (await callAs(
+      core,
+      'stickies.create',
+      {
+        conversationId: conv.id,
+        text: 'A 的会话便签',
+        scope: 'conversation',
+        position: null,
+        z: 2,
+      },
+      PR_A,
+    )) as { stickie: { id: string } };
+    expect(await ownerOf(core, 'stickies', globalA.stickie.id)).toBe(PR_A);
     // 会话作用域便签不落归属（随会话可见性）。
-    expect(ownerOf(core, 'stickies', convA.stickie.id)).toBeNull();
+    expect(await ownerOf(core, 'stickies', convA.stickie.id)).toBeNull();
     // B 看不到 A 的全局便签，但会话作用域行照旧全量。
     const stickiesB = (await callAs(core, 'stickies.list', {}, PR_B)) as {
       stickies: Array<{ id: string }>;
@@ -147,31 +164,36 @@ describe('个人域按主体归属（62.11 C13）', () => {
     };
     expect(stickiesAll.stickies).toHaveLength(2);
     // 越权删全局便签 → NOT_FOUND；删会话作用域便签不受归属约束。
-    await expect(callAs(core, 'stickies.delete', { id: globalA.stickie.id }, PR_B)).rejects
-      .toMatchObject({ code: 'NOT_FOUND' });
-    await expect(callAs(core, 'stickies.delete', { id: convA.stickie.id }, PR_B)).resolves.toBeTruthy();
+    await expect(
+      callAs(core, 'stickies.delete', { id: globalA.stickie.id }, PR_B),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      callAs(core, 'stickies.delete', { id: convA.stickie.id }, PR_B),
+    ).resolves.toBeTruthy();
 
     // --- schedules：列表过滤 + 取消越权（归属排期落在归属主体的直聊里）---
     const schedules = core.services.schedules!;
-    const directOfA = core.services.domain!.conversations.openDirect(bot.id, {
-      ownerPrincipalId: PR_A,
-    }).conversation;
+    const directOfA = (
+      await core.services.domain!.conversations.openDirect(bot.id, {
+        ownerPrincipalId: PR_A,
+      })
+    ).conversation;
     const runAt = Date.now() + 3_600_000;
-    const aSchedule = schedules.createOnce({
+    const aSchedule = await schedules.createOnce({
       botId: bot.id,
       conversationId: directOfA.id,
       runAt,
       note: 'A 的定时',
       ownerPrincipalId: PR_A,
     });
-    const plainSchedule = schedules.createOnce({
+    const plainSchedule = await schedules.createOnce({
       botId: bot.id,
       conversationId: conv.id,
       runAt: runAt + 60_000,
       note: '无主定时',
     });
-    expect(ownerOf(core, 'schedules', aSchedule.id)).toBe(PR_A);
-    expect(ownerOf(core, 'schedules', plainSchedule.id)).toBeNull();
+    expect(await ownerOf(core, 'schedules', aSchedule.id)).toBe(PR_A);
+    expect(await ownerOf(core, 'schedules', plainSchedule.id)).toBeNull();
     const schedulesA = (await callAs(core, 'schedules.list', {}, PR_A)) as {
       schedules: Schedule[];
     };
@@ -180,15 +202,17 @@ describe('个人域按主体归属（62.11 C13）', () => {
     expect(schedulesAll.schedules.map((row) => row.id).sort()).toEqual(
       [aSchedule.id, plainSchedule.id].sort(),
     );
-    await expect(callAs(core, 'schedules.cancel', { id: aSchedule.id }, PR_B)).rejects.toMatchObject(
-      { code: 'NOT_FOUND' },
-    );
-    await expect(callAs(core, 'schedules.cancel', { id: aSchedule.id }, PR_A)).resolves.toBeTruthy();
+    await expect(
+      callAs(core, 'schedules.cancel', { id: aSchedule.id }, PR_B),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      callAs(core, 'schedules.cancel', { id: aSchedule.id }, PR_A),
+    ).resolves.toBeTruthy();
     await expect(callAs(core, 'schedules.cancel', { id: plainSchedule.id })).resolves.toBeTruthy();
 
     // --- watches：service 层创建落归属，RPC 列表过滤 + 暂停越权 ---
     const watches = core.services.watches!;
-    const aWatch = watches.create({
+    const aWatch = await watches.create({
       botId: bot.id,
       conversationId: directOfA.id,
       source: { kind: 'web_page', url: 'https://example.com/a' },
@@ -196,15 +220,15 @@ describe('个人域按主体归属（62.11 C13）', () => {
       intervalSec: 600,
       ownerPrincipalId: PR_A,
     });
-    const plainWatch = watches.create({
+    const plainWatch = await watches.create({
       botId: bot.id,
       conversationId: conv.id,
       source: { kind: 'web_page', url: 'https://example.com/b' },
       condition: { kind: 'changed' },
       intervalSec: 600,
     });
-    expect(ownerOf(core, 'watches', aWatch.id)).toBe(PR_A);
-    expect(ownerOf(core, 'watches', plainWatch.id)).toBeNull();
+    expect(await ownerOf(core, 'watches', aWatch.id)).toBe(PR_A);
+    expect(await ownerOf(core, 'watches', plainWatch.id)).toBeNull();
     const watchesA = (await callAs(core, 'watches.list', {}, PR_A)) as { watches: Watch[] };
     expect(watchesA.watches.map((row) => row.id)).toEqual([aWatch.id]);
     const watchesAll = (await callAs(core, 'watches.list', {})) as { watches: Watch[] };
@@ -258,7 +282,7 @@ describe('个人域按主体归属（62.11 C13）', () => {
     expect((purged as { todo: { status: string } }).todo.status).toBe('cancelled');
     // 经 service 层 purge（RPC 面无 todos.purge；成员域入口未来出现时走同一路径）。
     events.length = 0; // 只看 purge 自己发的那一帧
-    core.services.todos!.purge(created.todo.id, 'user', PR_A);
+    await core.services.todos!.purge(created.todo.id, 'user', PR_A);
     const purgeEvent = events.find(
       (payload) => payload.todoId === created.todo.id && payload.ownerPrincipalId === PR_A,
     );
@@ -272,7 +296,12 @@ describe('个人域按主体归属（62.11 C13）', () => {
       conversationId: 'conv_tool',
       loopType: 'turn',
     };
-    const seen: Record<string, unknown[]> = { createTodo: [], createMemo: [], schedule: [], watch: [] };
+    const seen: Record<string, unknown[]> = {
+      createTodo: [],
+      createMemo: [],
+      schedule: [],
+      watch: [],
+    };
 
     const workbench = {
       isButler: () => true,
@@ -359,11 +388,10 @@ describe('个人域按主体归属（62.11 C13）', () => {
     expect(seen.createTodo[0]).toMatchObject({ ownerPrincipalId: PR_A });
     expect(seen.createMemo[0]).toMatchObject({ ownerPrincipalId: PR_A });
 
-    await runTool(
-      buildScheduleTools({ identity, schedule, principalId: PR_A }),
-      'schedule',
-      { when: new Date(Date.now() + 60_000).toISOString(), note: '工具排期' },
-    );
+    await runTool(buildScheduleTools({ identity, schedule, principalId: PR_A }), 'schedule', {
+      when: new Date(Date.now() + 60_000).toISOString(),
+      note: '工具排期',
+    });
     expect(seen.schedule[0]).toMatchObject({ ownerPrincipalId: PR_A });
 
     await runTool(buildWatchTools({ identity, watch, principalId: PR_A }), 'watch_create', {
@@ -394,7 +422,9 @@ describe('个人域按主体归属（62.11 C13）', () => {
       condition: { kind: 'changed' },
       interval_minutes: 10,
     });
-    expect((seen.watch.at(-1) as { ownerPrincipalId?: string | null }).ownerPrincipalId).toBeUndefined();
+    expect(
+      (seen.watch.at(-1) as { ownerPrincipalId?: string | null }).ownerPrincipalId,
+    ).toBeUndefined();
   });
 
   it('usage.sumByPrincipal：按主体只读日汇总；带会话类型过滤时排除无会话行', async () => {
@@ -406,9 +436,11 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const bot = await makeBot(core, '用量执行者');
     const usage = core.services.domain!.usage;
     const db = core.services.mainDb!;
-    const conv = core.services.domain!.conversations.openDirect(bot.id, {
-      ownerPrincipalId: PR_A,
-    }).conversation;
+    const conv = (
+      await core.services.domain!.conversations.openDirect(bot.id, {
+        ownerPrincipalId: PR_A,
+      })
+    ).conversation;
     const insert = db.prepare(
       `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,
                                  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -423,7 +455,7 @@ describe('个人域按主体归属（62.11 C13）', () => {
     insert.run('use_4', bot.id, null, 50, 50, 0, 0, 1, PR_A, now);
     insert.run('use_5', bot.id, conv.id, 1, 1, 0, 0, 0, PR_B, now);
 
-    const days = usage.sumByPrincipal(PR_A, { from: now - 48 * 3_600_000, to: now + 1 });
+    const days = await usage.sumByPrincipal(PR_A, { from: now - 48 * 3_600_000, to: now + 1 });
     expect(days).toHaveLength(2);
     const today = days.at(-1)!;
     expect(today.calls).toBe(3); // 含无会话行（未带 filter 时不排除）
@@ -436,14 +468,18 @@ describe('个人域按主体归属（62.11 C13）', () => {
     expect(days[0]!.calls).toBe(1);
 
     // 带 conversationTypes 过滤：inner join conversations，无会话行被排除。
-    const filtered = usage.sumByPrincipal(PR_A, { from: now - 48 * 3_600_000, to: now + 1 }, {
-      conversationTypes: ['direct'],
-    });
+    const filtered = await usage.sumByPrincipal(
+      PR_A,
+      { from: now - 48 * 3_600_000, to: now + 1 },
+      {
+        conversationTypes: ['direct'],
+      },
+    );
     expect(filtered.at(-1)!.calls).toBe(2);
     // 别的主体的账不串。
-    expect(usage.sumByPrincipal(PR_B, { from: now - 48 * 3_600_000, to: now + 1 })).toHaveLength(
-      1,
-    );
+    expect(
+      await usage.sumByPrincipal(PR_B, { from: now - 48 * 3_600_000, to: now + 1 }),
+    ).toHaveLength(1);
   });
 
   it('待办派发按归属开直聊；事项排期继承归属；无归属 = 现状直聊', async () => {
@@ -454,7 +490,7 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const todos = core.services.todos!;
 
     // 归属 A 的事项立即派发 → 落在「A 与执行者」的直聊。
-    const dispatched = todos.create({
+    const dispatched = await todos.create({
       title: 'A 派的活',
       assignee: { kind: 'bot', botId: bot.id },
       when: 'now',
@@ -462,34 +498,34 @@ describe('个人域按主体归属（62.11 C13）', () => {
       actor: 'user',
       ownerPrincipalId: PR_A,
     });
-    const directA = conversations
-      .listDirectByBot(bot.id)
-      .find((row) => row.ownerPrincipalId === PR_A);
+    const directA = (await conversations.listDirectByBot(bot.id)).find(
+      (row) => row.ownerPrincipalId === PR_A,
+    );
     expect(directA).toBeTruthy();
-    const runRow = core.services.mainDb!
-      .prepare('select conversation_id as id from todo_runs where todo_id = ?')
+    const runRow = core.services
+      .mainDb!.prepare('select conversation_id as id from todo_runs where todo_id = ?')
       .get(dispatched.todo.id) as { id: string };
     expect(runRow.id).toBe(directA!.id);
 
     // 无归属事项的派发照旧落无主直聊（现状）。
-    const plain = todos.create({
+    const plain = await todos.create({
       title: '公共的活',
       assignee: { kind: 'bot', botId: bot.id },
       when: 'now',
       source: 'user',
       actor: 'user',
     });
-    const plainDirect = conversations
-      .listDirectByBot(bot.id)
-      .find((row) => row.ownerPrincipalId == null);
+    const plainDirect = (await conversations.listDirectByBot(bot.id)).find(
+      (row) => row.ownerPrincipalId == null,
+    );
     expect(plainDirect).toBeTruthy();
-    const plainRun = core.services.mainDb!
-      .prepare('select conversation_id as id from todo_runs where todo_id = ?')
+    const plainRun = core.services
+      .mainDb!.prepare('select conversation_id as id from todo_runs where todo_id = ?')
       .get(plain.todo.id) as { id: string };
     expect(plainRun.id).toBe(plainDirect!.id);
 
     // 有执行者 + 未来时间：排期行继承事项归属（到期 run 主体与上限口径）。
-    const scheduled = todos.create({
+    const scheduled = await todos.create({
       title: 'A 的排期事项',
       assignee: { kind: 'bot', botId: bot.id },
       when: new Date(Date.now() + 86_400_000).toISOString(),
@@ -497,12 +533,12 @@ describe('个人域按主体归属（62.11 C13）', () => {
       actor: 'user',
       ownerPrincipalId: PR_A,
     });
-    const scheduleRow = core.services.mainDb!
-      .prepare(
+    const scheduleRow = core.services
+      .mainDb!.prepare(
         "select id, owner_principal_id as owner from schedules where todo_id = ? and status = 'active'",
       )
       .get(scheduled.todo.id) as { id: string; owner: string | null };
     expect(scheduleRow.owner).toBe(PR_A);
-    core.services.schedules!.cancel(scheduleRow.id);
+    await core.services.schedules!.cancel(scheduleRow.id);
   });
 });

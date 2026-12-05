@@ -61,11 +61,12 @@ const ASSET = 'ast_00112233445566778899aabb';
 /** A wiki with pages (one in a topic directory), raw originals and a D85 asset. */
 async function seedWiki(stack: TestStack, bot: Bot): Promise<void> {
   const paths = stack.core.services.paths;
-  await initWiki(
-    paths,
-    { kind: 'bot', id: bot.id },
-    { info() {}, warn() {}, error() {}, debug() {} } as never,
-  );
+  await initWiki(paths, { kind: 'bot', id: bot.id }, {
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+  } as never);
   const root = botWikiRoot(paths, bot.id);
   write(
     root,
@@ -94,11 +95,12 @@ async function seedWiki(stack: TestStack, bot: Bot): Promise<void> {
 /** B's own wiki: a different page at a path A also has. */
 async function seedTargetWiki(stack: TestStack, bot: Bot): Promise<void> {
   const paths = stack.core.services.paths;
-  await initWiki(
-    paths,
-    { kind: 'bot', id: bot.id },
-    { info() {}, warn() {}, error() {}, debug() {} } as never,
-  );
+  await initWiki(paths, { kind: 'bot', id: bot.id }, {
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+  } as never);
   const root = botWikiRoot(paths, bot.id);
   write(root, 'pages/shared.md', `# 共享\n\n${bot.name} 自己的版本。\n`);
   await commitWikiTree(root, 'b seed');
@@ -106,9 +108,13 @@ async function seedTargetWiki(stack: TestStack, bot: Bot): Promise<void> {
 }
 
 /** A bot-scope widget with two versions (v2 has a query template), docs and a conversation widget. */
-function seedWidgets(stack: TestStack, botId: string, conversationId: string): string {
+async function seedWidgets(
+  stack: TestStack,
+  botId: string,
+  conversationId: string,
+): Promise<string> {
   const widgets = stack.core.services.widgets!;
-  const created = widgets.create({
+  const created = await widgets.create({
     botId,
     conversationId,
     title: '记账本',
@@ -118,7 +124,7 @@ function seedWidgets(stack: TestStack, botId: string, conversationId: string): s
     runId: 'run_w1',
   });
   if (!created.ok) throw new Error(created.message);
-  const updated = widgets.update({
+  const updated = await widgets.update({
     botId,
     widgetId: created.widgetId,
     html: '<!doctype html><p>v2</p>',
@@ -135,7 +141,7 @@ function seedWidgets(stack: TestStack, botId: string, conversationId: string): s
   db.prepare(
     "insert into widget_docs (widget_id, key, value_json, updated_at) values (?, 'rent', '3000', 1)",
   ).run(created.widgetId);
-  const scoped = widgets.create({
+  const scoped = await widgets.create({
     botId,
     conversationId,
     title: '临时计算器',
@@ -148,17 +154,17 @@ function seedWidgets(stack: TestStack, botId: string, conversationId: string): s
   return created.widgetId;
 }
 
-function handoverApprovals(stack: TestStack, conversationId: string): Approval[] {
-  return stack.core.services
-    .domain!.approvals.list(conversationId)
-    .filter((approval) => approval.kind === 'bot_handover');
+async function handoverApprovals(stack: TestStack, conversationId: string): Promise<Approval[]> {
+  return (await stack.core.services.domain!.approvals.list(conversationId)).filter(
+    (approval) => approval.kind === 'bot_handover',
+  );
 }
 
 async function settled(stack: TestStack, approvalId: string): Promise<HandoverView> {
   const host = stack.core.services.handover!;
   return waitFor(
-    () => {
-      const view = host.view(approvalId);
+    async () => {
+      const view = await host.view(approvalId);
       return view !== null && view.status !== 'proposed' && view.status !== 'applying'
         ? view
         : null;
@@ -194,14 +200,14 @@ async function headMessages(root: string): Promise<string[]> {
 }
 
 /** Proposes (host directly) and returns the pending card. */
-function propose(
+async function propose(
   stack: TestStack,
   from: Bot,
   conversationId: string,
   to: Bot,
   keys: string[],
-): Approval {
-  const result = stack.core.services.handover!.propose(identityOf(from.id, conversationId), {
+): Promise<Approval> {
+  const result = await stack.core.services.handover!.propose(identityOf(from.id, conversationId), {
     fromBotId: from.id,
     target: { kind: 'existing', botId: to.id },
     items: keys.map((key) => ({ key })),
@@ -209,7 +215,7 @@ function propose(
     note: '',
   });
   expect(result, result.message).toMatchObject({ ok: true });
-  return handoverApprovals(stack, conversationId).find((a) => a.status === 'pending')!;
+  return (await handoverApprovals(stack, conversationId)).find((a) => a.status === 'pending')!;
 }
 
 /** The proposer's follow-up turn replies (predicate: never consumed by B's wiki lint). */
@@ -231,7 +237,7 @@ describe('bot asset handover P2 (D88)', () => {
     const betaDirect = (await openDirect(core, beta.id)).id;
     await seedWiki(stack, alpha);
     await seedTargetWiki(stack, beta);
-    const widgetId = seedWidgets(stack, alpha.id, alphaDirect);
+    const widgetId = await seedWidgets(stack, alpha.id, alphaDirect);
     const host = core.services.handover!;
     const paths = core.services.paths;
     const alphaRoot = botWikiRoot(paths, alpha.id);
@@ -239,7 +245,7 @@ describe('bot asset handover P2 (D88)', () => {
     const alphaHistory = await headMessages(alphaRoot);
 
     // 盘点：整本 / 目录条目 + wiki_query 列页；只有 Bot 级组件；标题包 untrusted。
-    const inspected = host.inspect(identityOf(alpha.id, alphaDirect), {
+    const inspected = await host.inspect(identityOf(alpha.id, alphaDirect), {
       botId: '',
       wikiQuery: '*',
     });
@@ -258,7 +264,7 @@ describe('bot asset handover P2 (D88)', () => {
     expect(text).toContain('另有 1 个会话级组件');
     expect(text).not.toContain('临时计算器');
 
-    const approval = propose(stack, alpha, alphaDirect, beta, [
+    const approval = await propose(stack, alpha, alphaDirect, beta, [
       'wiki:pages/',
       `widget:${widgetId}`,
     ]);
@@ -275,7 +281,7 @@ describe('bot asset handover P2 (D88)', () => {
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     await waitFor(() => (copyJobs(stack).length > 0 ? true : null), { label: 'handover_copy job' });
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const during = host.view(approval.id)!;
+    const during = (await host.view(approval.id))!;
     expect(during.status).toBe('applying');
     expect(during.items.find((item) => item.key === 'wiki:pages/')!.status).toBe('pending');
     expect(during.items.find((item) => item.key === `widget:${widgetId}`)!.status).toBe('pending');
@@ -336,7 +342,7 @@ describe('bot asset handover P2 (D88)', () => {
 
     // 组件：新 id、仍为 Bot 级、两个版本的摘要与自检 / 预审照搬、查询模板与存储数据复制；
     // 会话级组件没过去；A 的不变。
-    const betaWidgets = core.services.widgets!.listForBot(beta.id);
+    const betaWidgets = await core.services.widgets!.listForBot(beta.id);
     expect(betaWidgets).toHaveLength(1);
     const copy = betaWidgets[0]!;
     expect(copy).toMatchObject({
@@ -361,7 +367,7 @@ describe('bot asset handover P2 (D88)', () => {
     expect(
       db.prepare('select key, value_json from widget_docs where widget_id = ?').all(copy.widgetId),
     ).toEqual([{ key: 'rent', value_json: '3000' }]);
-    expect(core.services.widgets!.listForBot(alpha.id)).toHaveLength(2);
+    expect(await core.services.widgets!.listForBot(alpha.id)).toHaveLength(2);
 
     // 交接说明在作业完成后才写；结果通知列出没覆盖的页。
     expect(eventsOf(await listAllMessages(core, betaDirect), BOT_HANDOVER_EVENT)).toHaveLength(1);
@@ -382,12 +388,12 @@ describe('bot asset handover P2 (D88)', () => {
     const beta = await makeBot(core, '贝塔');
     const alphaDirect = (await openDirect(core, alpha.id)).id;
     await seedWiki(stack, alpha);
-    const widgetId = seedWidgets(stack, alpha.id, alphaDirect);
+    const widgetId = await seedWidgets(stack, alpha.id, alphaDirect);
     const host = core.services.handover!;
     const jobs = core.services.domain!.jobs;
     const betaRoot = botWikiRoot(core.services.paths, beta.id);
 
-    const approval = propose(stack, alpha, alphaDirect, beta, [
+    const approval = await propose(stack, alpha, alphaDirect, beta, [
       'wiki:pages/guide.md',
       `widget:${widgetId}`,
     ]);
@@ -413,11 +419,11 @@ describe('bot asset handover P2 (D88)', () => {
       'pages/guide.md',
       readFileSync(path.join(botWikiRoot(core.services.paths, alpha.id), 'pages/guide.md')),
     );
-    core.services.widgets!.copyForHandover(widgetId, beta.id, '贝塔');
+    await core.services.widgets!.copyForHandover(widgetId, beta.id, '贝塔');
 
     // 「重启」：jobs 表把 running 改回 pending，移交恢复不另登记作业，作业重跑。
-    expect(jobs.resetRunningToPending()).toBe(1);
-    host.recover();
+    expect(await jobs.resetRunningToPending()).toBe(1);
+    await host.recover();
     expect(copyJobs(stack)).toHaveLength(1);
     core.services.jobsRunner!.start();
     const view = await settled(stack, approval.id);
@@ -439,7 +445,7 @@ describe('bot asset handover P2 (D88)', () => {
       hits: Array<{ path: string }>;
     };
     expect(hits.hits.map((hit) => hit.path)).toEqual(['pages/guide.md']);
-    expect(core.services.widgets!.listForBot(beta.id)).toHaveLength(1);
+    expect(await core.services.widgets!.listForBot(beta.id)).toHaveLength(1);
     const followUp = await waitFor(
       async () =>
         eventsOf(await listAllMessages(core, alphaDirect), BOT_HANDOVER_FOLLOWUP_EVENT)[0] ?? null,
@@ -453,7 +459,7 @@ describe('bot asset handover P2 (D88)', () => {
     };
     expect(viaRpc.handover.retire).toEqual(view.retire);
     await core.rpc.call('bots.delete', { id: alpha.id });
-    expect(host.view(approval.id)!.retire).toBeNull();
+    expect((await host.view(approval.id))!.retire).toBeNull();
   }, 60_000);
 
   it('独立审查 #1 / #2：来源还有移交类资产（定时任务）时不给退役，取消后才给；接手方被删后不再给', async () => {
@@ -463,7 +469,7 @@ describe('bot asset handover P2 (D88)', () => {
     const beta = await makeBot(core, '贝塔');
     const alphaDirect = (await openDirect(core, alpha.id)).id;
     await seedWiki(stack, alpha);
-    const daily = core.services.schedules!.createFromWhen({
+    const daily = await core.services.schedules!.createFromWhen({
       botId: alpha.id,
       conversationId: alphaDirect,
       when: '0 9 * * *',
@@ -472,7 +478,7 @@ describe('bot asset handover P2 (D88)', () => {
       origin: 'tool',
     });
     scriptFollowUp(stack);
-    const approval = propose(stack, alpha, alphaDirect, beta, ['wiki:pages/']);
+    const approval = await propose(stack, alpha, alphaDirect, beta, ['wiki:pages/']);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('completed');
@@ -489,15 +495,15 @@ describe('bot asset handover P2 (D88)', () => {
     ).text;
     expect(followText).not.toContain('删除 阿尔法');
     // 定时任务取消后（A 名下已没有移交类资产），重新读视图就给退役；Wiki 全部复制过去了。
-    core.services.schedules!.cancel(daily.id);
-    expect(core.services.handover!.view(approval.id)!.retire).toEqual({
+    await core.services.schedules!.cancel(daily.id);
+    expect((await core.services.handover!.view(approval.id))!.retire).toEqual({
       botId: alpha.id,
       botName: '阿尔法',
       remaining: { memory: 0, wikiPages: 0, skills: 0, widgets: 0 },
     });
     // 接手方被删除：交出去的东西随它没了，不再引导删 A。
     await core.rpc.call('bots.delete', { id: beta.id });
-    expect(core.services.handover!.view(approval.id)!.retire).toBeNull();
+    expect((await core.services.handover!.view(approval.id))!.retire).toBeNull();
   }, 60_000);
 
   it('独立审查 #4：复制途中删除接手方——不重建 bots/{B}/、不给它插组件行，移交随后跳过并结算', async () => {
@@ -507,9 +513,9 @@ describe('bot asset handover P2 (D88)', () => {
     const beta = await makeBot(core, '贝塔');
     const alphaDirect = (await openDirect(core, alpha.id)).id;
     await seedWiki(stack, alpha);
-    const widgetId = seedWidgets(stack, alpha.id, alphaDirect);
+    const widgetId = await seedWidgets(stack, alpha.id, alphaDirect);
     const host = core.services.handover!;
-    const approval = propose(stack, alpha, alphaDirect, beta, [
+    const approval = await propose(stack, alpha, alphaDirect, beta, [
       'wiki:pages/',
       `widget:${widgetId}`,
     ]);
@@ -569,7 +575,7 @@ describe('bot asset handover P2 (D88)', () => {
     const beta = await makeBot(core, '贝塔');
     const alphaDirect = (await openDirect(core, alpha.id)).id;
     await seedWiki(stack, alpha);
-    const approval = propose(stack, alpha, alphaDirect, beta, ['wiki:pages/ops/']);
+    const approval = await propose(stack, alpha, alphaDirect, beta, ['wiki:pages/ops/']);
     core.services.jobsRunner!.stop();
     scriptFollowUp(stack);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
@@ -580,7 +586,7 @@ describe('bot asset handover P2 (D88)', () => {
         "update jobs set status = 'failed', attempts = 3, last_error = 'process died' where id = ?",
       )
       .run(job.id);
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('failed');
     expect(view.items.find((item) => item.key === 'wiki:pages/ops/')).toMatchObject({
@@ -603,7 +609,7 @@ describe('bot asset handover P2 (D88)', () => {
     const alphaDirect = (await openDirect(core, alpha.id)).id;
     await seedWiki(stack, alpha);
     const host = core.services.handover!;
-    const approval = propose(stack, alpha, alphaDirect, beta, ['wiki:pages/ops/']);
+    const approval = await propose(stack, alpha, alphaDirect, beta, ['wiki:pages/ops/']);
     core.services.jobsRunner!.stop();
     scriptFollowUp(stack);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
@@ -630,10 +636,10 @@ describe('bot asset handover P2 (D88)', () => {
     );
     core.services.jobsRunner!.stop();
     expect(row.run_after).toBeGreaterThan(startedAt + 20_000);
-    expect(host.view(approval.id)).toMatchObject({ status: 'applying' });
-    expect(host.view(approval.id)!.items.find((i) => i.key === 'wiki:pages/ops/')!.status).toBe(
-      'pending',
-    );
+    expect(await host.view(approval.id)).toMatchObject({ status: 'applying' });
+    expect(
+      (await host.view(approval.id))!.items.find((i) => i.key === 'wiki:pages/ops/')!.status,
+    ).toBe('pending');
     // Not the last attempt → the host asks for a later retry.
     await expect(
       host.runCopyJob({ payload_json: row.payload_json, attempts: 2 }),
@@ -661,7 +667,7 @@ describe('bot asset handover P2 (D88)', () => {
     await seedWiki(stack, butler);
     await seedTargetWiki(stack, beta);
     scriptFollowUp(stack);
-    const approval = propose(stack, butler, ensured.conversationId, beta, [
+    const approval = await propose(stack, butler, ensured.conversationId, beta, [
       'wiki:pages/guide.md',
       'wiki:pages/shared.md',
     ]);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { McpServer, PluginManifest, SecretsService, Settings } from '@kepcup/shared';
 import { TestClock } from '@kepcup/testkit';
 import { McpService, type McpServiceDeps } from '../../src/mcp/service.js';
+import type { SettingsService } from '../../src/domain/settings.js';
 import { createManifestHeaderNormalizer } from '../../src/mcp/header-scheme.js';
 
 /**
@@ -15,7 +16,9 @@ import { createManifestHeaderNormalizer } from '../../src/mcp/header-scheme.js';
 const logger = { info() {}, warn() {}, error() {}, debug() {} } as never;
 const PLUGIN_ID = 'app.kepcup/mcp-tencent-docs';
 
-function manifestWith(headers: Array<{ name: string; key?: string; scheme?: 'bearer' }>): PluginManifest {
+function manifestWith(
+  headers: Array<{ name: string; key?: string; scheme?: 'bearer' }>,
+): PluginManifest {
   return {
     format_version: 1,
     id: PLUGIN_ID,
@@ -95,9 +98,9 @@ async function startFakeMcpHttpServer(): Promise<{ url: string; captured: Captur
           : method === 'tools/list'
             ? { tools: [{ name: 'search_doc', inputSchema: { type: 'object', properties: {} } }] }
             : {};
-      res.writeHead(200, { 'content-type': 'application/json' }).end(
-        JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, result }),
-      );
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id ?? null, result }));
     });
   });
   servers.push(server);
@@ -114,7 +117,9 @@ function makeService(stored: Record<string, string>): McpService {
     redact: (text: string) => text,
   } as unknown as SecretsService;
   const deps: McpServiceDeps = {
-    settings: { get: () => ({ mcpServers: [] }) as Settings },
+    settings: {
+      get: async () => ({ mcpServers: [] as McpServer[] }) as Settings,
+    } as SettingsService,
     secrets,
     logger,
     clock: new TestClock(1_000),

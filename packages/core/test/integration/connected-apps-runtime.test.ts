@@ -52,7 +52,7 @@ interface Harness {
   connect(options?: {
     expiresInSec?: number;
     scope?: string[];
-  }): ReturnType<FakeOAuthMcpServer['issueToken']>;
+  }): Promise<ReturnType<FakeOAuthMcpServer['issueToken']>>;
 }
 
 async function start(
@@ -95,18 +95,18 @@ async function start(
 
   const apps = services.apps!;
   // What a finished interactive flow leaves behind (Vault only; no real flow here).
-  const connect: Harness['connect'] = (options = {}) => {
-    apps.store.ensureCustom(SERVER_ID, { label: '连接应用', serverUrl: server.mcpUrl });
-    apps.vault.saveDiscovery(CONN, discoveryOf(server));
-    apps.vault.saveClient(server.issuer, { client_id: CLIENT_ID }, { source: 'manual' });
+  const connect: Harness['connect'] = async (options = {}) => {
+    await apps.store.ensureCustom(SERVER_ID, { label: '连接应用', serverUrl: server.mcpUrl });
+    await apps.vault.saveDiscovery(CONN, discoveryOf(server));
+    await apps.vault.saveClient(server.issuer, { client_id: CLIENT_ID }, { source: 'manual' });
     const issued = server.issueToken({ clientId: CLIENT_ID, scope: options.scope ?? [] });
-    apps.vault.saveTokens(CONN, {
+    await apps.vault.saveTokens(CONN, {
       access_token: issued.accessToken,
       token_type: 'Bearer',
       refresh_token: issued.refreshToken!,
       expires_in: options.expiresInSec ?? 3600,
     });
-    apps.store.setStatus(CONN, 'connected');
+    await apps.store.setStatus(CONN, 'connected');
     return issued;
   };
   return {
@@ -144,7 +144,7 @@ describe('connected app tool calls', () => {
   it('succeeds with the stored token, and refreshes transparently (proactive and after a server-side 401)', async () => {
     const h = await start();
     // Inside the refresh skew → refreshed before the first request.
-    const issued = h.connect({ expiresInSec: 20 });
+    const issued = await h.connect({ expiresInSec: 20 });
     h.stack.llm.script(
       'mock-main',
       viaTask({
@@ -165,7 +165,7 @@ describe('connected app tool calls', () => {
     const result = await echoResultOf(h, run.id);
     expect(result!.payload['ok']).toBe(true);
     expect(String(result!.payload['content']).startsWith('<untrusted>')).toBe(true);
-    const refreshed = h.services.apps!.vault.getTokens(CONN)!;
+    const refreshed = (await h.services.apps!.vault.getTokens(CONN))!;
     expect(refreshed.accessToken).not.toBe(issued.accessToken);
     expect(h.server.toolCalls.at(-1)!.token).toBe(refreshed.accessToken);
 
@@ -192,7 +192,9 @@ describe('connected app tool calls', () => {
       { label: 'second task completed', timeoutMs: 30_000 },
     );
     expect((await echoResultOf(h, second.id))!.payload['ok']).toBe(true);
-    expect(h.services.apps!.vault.getTokens(CONN)!.accessToken).not.toBe(refreshed.accessToken);
+    expect((await h.services.apps!.vault.getTokens(CONN))!.accessToken).not.toBe(
+      refreshed.accessToken,
+    );
     // Never a browser, never an authorization request.
     expect(h.shellCalls).toEqual([]);
     expect(h.server.authorizeRequests).toEqual([]);
@@ -200,7 +202,7 @@ describe('connected app tool calls', () => {
 
   it('refresh fails → SETUP_REQUIRED → run failed with a connect-app setup → reconnect → runs.retry succeeds', async () => {
     const h = await start();
-    const issued = h.connect();
+    const issued = await h.connect();
     h.stack.llm.script('mock-main', [
       ...viaTask({
         capabilities: ['mcp:oapp'],
@@ -234,14 +236,14 @@ describe('connected app tool calls', () => {
     const toolResult = await echoResultOf(h, failed.id);
     expect(toolResult!.payload['errorCode']).toBe('SETUP_REQUIRED');
     // The connection is recorded as expired and the UI was told.
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('expired');
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('expired');
     expect(h.statuses).toContainEqual({ connectionId: CONN, status: 'expired' });
     // No browser, no authorization request, mid-run.
     expect(h.shellCalls).toEqual([]);
     expect(h.server.authorizeRequests).toEqual([]);
 
     // The user reconnects (the interactive flow's end state) and the card retries the run.
-    h.connect();
+    await h.connect();
     await h.services.appRuntime!.flowInvalidator.invalidate(CONN);
     // The flow's completion is audited (connection / issuer / scopes only).
     const connectAudit = h.services
@@ -368,7 +370,7 @@ describe('listing failure at run start', () => {
 
   it('a connected server is listed in <capabilities> as available, with no reconnect instruction', async () => {
     const h = await start();
-    h.connect();
+    await h.connect();
     h.stack.llm.script('mock-main', [step().inTurn().replyText('在')]);
     await sendBatch(h.stack.core, h.conversationId, ['你好']);
     await waitForRun(h.stack.core, h.conversationId, 'completed', { timeoutMs: 20_000 });
@@ -383,12 +385,12 @@ describe('listing failure at run start', () => {
 describe('disconnect and removal', () => {
   it('apps.disconnect revokes at the authorization server (refresh first), clears the tokens and keeps the custom row', async () => {
     const h = await start();
-    const issued = h.connect();
+    const issued = await h.connect();
     const { core } = h.stack;
     // Use the connection once so a client is cached.
-    await core.services.mcp!.listTools(h.services.mcp!.listServers()[0]!);
+    await core.services.mcp!.listTools((await h.services.mcp!.listServers())[0]!);
     expect(
-      core.services.domain!.secrets.names().filter((name) => name.startsWith('conn:')),
+      (await core.services.domain!.secrets.names()).filter((name) => name.startsWith('conn:')),
     ).toHaveLength(2);
 
     await core.rpc.call('apps.disconnect', { connectionId: CONN });
@@ -400,16 +402,16 @@ describe('disconnect and removal', () => {
     expect(h.server.revokeRequests[0]!.params['token']).toBe(issued.refreshToken);
     expect(h.server.isRefreshTokenValid(issued.refreshToken!)).toBe(false);
     expect(h.server.isAccessTokenValid(issued.accessToken)).toBe(false);
-    const names = core.services.domain!.secrets.names();
+    const names = await core.services.domain!.secrets.names();
     expect(names.filter((name) => name.startsWith('conn:'))).toEqual([]);
     // A manually registered client is the user's configuration: it survives the disconnect.
     expect(names.filter((name) => name.startsWith('oauth:client:'))).toHaveLength(1);
-    const row = h.services.apps!.store.get(CONN)!;
+    const row = (await h.services.apps!.store.get(CONN))!;
     expect(row).toMatchObject({ status: 'not_connected', issuer: null, tokenExpiresAt: null });
     expect(h.statuses.at(-1)).toEqual({ connectionId: CONN, status: 'not_connected' });
     // The cached MCP client is gone and the server now asks for a connection.
     await expect(
-      core.services.mcp!.listTools(core.services.mcp!.listServers()[0]!),
+      core.services.mcp!.listTools((await core.services.mcp!.listServers())[0]!),
     ).rejects.toMatchObject({ reason: 'not_connected' });
     // Audit: app_disconnect, without any token.
     const audit = core.services
@@ -430,7 +432,7 @@ describe('disconnect and removal', () => {
 
   it('apps.disconnect cancels an in-flight interactive flow for that connection and waits for it: no stale status, no tokens afterwards', async () => {
     const h = await start();
-    h.connect();
+    await h.connect();
     const { core } = h.stack;
     const flowEvents: Array<{ flowId: string; phase: string }> = [];
     h.services.events.on('apps.connect_flow', (payload) => flowEvents.push(payload));
@@ -450,25 +452,27 @@ describe('disconnect and removal', () => {
     expect(h.services.apps!.flows.activeFlowIds()).toEqual([]);
     expect(flowEvents.filter((event) => event.flowId === flowId).at(-1)?.phase).toBe('cancelled');
     // The cancelled flow did not restore its old "connected" status over the disconnect.
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('not_connected');
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('not_connected');
     expect(h.statuses.at(-1)).toEqual({ connectionId: CONN, status: 'not_connected' });
-    expect(h.services.apps!.vault.getTokens(CONN)).toBeNull();
+    expect(await h.services.apps!.vault.getTokens(CONN)).toBeNull();
   }, 60_000);
 
   it('a failing revocation endpoint is only logged: the local cleanup still happens', async () => {
     const h = await start({ revokeStatus: 500 });
-    h.connect();
+    await h.connect();
     await h.stack.core.rpc.call('apps.disconnect', { connectionId: CONN });
     expect(h.server.revokeRequests).toHaveLength(2);
     expect(
-      h.stack.core.services.domain!.secrets.names().filter((name) => name.startsWith('conn:')),
+      (await h.stack.core.services.domain!.secrets.names()).filter((name) =>
+        name.startsWith('conn:'),
+      ),
     ).toEqual([]);
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('not_connected');
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('not_connected');
   }, 60_000);
 
   it('mcp.removeServer deletes the settings entry, secrets, tokens and the connection row (idempotent)', async () => {
     const h = await start();
-    h.connect();
+    await h.connect();
     const { core } = h.stack;
     await core.rpc.call('mcp.setSecret', {
       serverId: SERVER_ID,
@@ -476,7 +480,7 @@ describe('disconnect and removal', () => {
       name: 'X-Key',
       value: 'static-secret-1',
     });
-    expect(core.services.domain!.secrets.names()).toContain(`mcp:${SERVER_ID}:header:X-Key`);
+    expect(await core.services.domain!.secrets.names()).toContain(`mcp:${SERVER_ID}:header:X-Key`);
 
     await core.rpc.call('mcp.removeServer', { serverId: SERVER_ID });
     await core.rpc.call('mcp.removeServer', { serverId: SERVER_ID });
@@ -484,11 +488,11 @@ describe('disconnect and removal', () => {
     expect(((await core.rpc.call('settings.get')) as { mcpServers: unknown[] }).mcpServers).toEqual(
       [],
     );
-    const names = core.services.domain!.secrets.names();
+    const names = await core.services.domain!.secrets.names();
     expect(
       names.filter((name) => name.startsWith(`mcp:${SERVER_ID}:`) || name.startsWith('conn:')),
     ).toEqual([]);
-    expect(h.services.apps!.store.get(CONN)).toBeNull();
+    expect(await h.services.apps!.store.get(CONN)).toBeNull();
     expect(h.server.revokeRequests).toHaveLength(2);
     expect(
       (
@@ -507,7 +511,7 @@ describe('settings.update that changes a connected OAuth server (token audience 
 
   it('auth oauth → none: the old connection is revoked at the authorization server and its tokens are cleared', async () => {
     const h = await start();
-    const issued = h.connect();
+    const issued = await h.connect();
     const [server] = await mcpSettings(h);
 
     await h.stack.core.rpc.call('settings.update', {
@@ -520,8 +524,8 @@ describe('settings.update that changes a connected OAuth server (token audience 
     ]);
     expect(h.server.isAccessTokenValid(issued.accessToken)).toBe(false);
     expect(h.server.isRefreshTokenValid(issued.refreshToken!)).toBe(false);
-    expect(secretNames(h).filter((name) => name.startsWith('conn:'))).toEqual([]);
-    expect(h.services.apps!.store.get(CONN)).toMatchObject({
+    expect((await secretNames(h)).filter((name) => name.startsWith('conn:'))).toEqual([]);
+    expect(await h.services.apps!.store.get(CONN)).toMatchObject({
       status: 'not_connected',
       issuer: null,
     });
@@ -534,26 +538,28 @@ describe('settings.update that changes a connected OAuth server (token audience 
     // Nothing is sent with the old token any more: the unauthenticated server is simply a plain
     // (here: failing, since the fake still demands auth) connection without a Bearer.
     h.server.resetRecords();
-    await h.services.mcp!.listTools(h.services.mcp!.listServers()[0]!).catch(() => undefined);
+    await h.services
+      .mcp!.listTools((await h.services.mcp!.listServers())[0]!)
+      .catch(() => undefined);
     expect(h.server.mcpRequests.every((request) => request.token === null)).toBe(true);
   }, 60_000);
 
   it('auth oauth → headers behaves the same', async () => {
     const h = await start();
-    const issued = h.connect();
+    const issued = await h.connect();
     const [server] = await mcpSettings(h);
     await h.stack.core.rpc.call('settings.update', {
       mcpServers: [{ ...server!, auth: 'headers', headers: { 'X-Key': 'static' } }],
     });
     expect(h.server.revokeRequests).toHaveLength(2);
     expect(h.server.isAccessTokenValid(issued.accessToken)).toBe(false);
-    expect(h.services.apps!.vault.getTokens(CONN)).toBeNull();
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('not_connected');
+    expect(await h.services.apps!.vault.getTokens(CONN)).toBeNull();
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('not_connected');
   }, 60_000);
 
   it('the URL of an OAuth server changes: tokens bound to the old URL are revoked and never sent to the new one', async () => {
     const h = await start();
-    const issued = h.connect();
+    const issued = await h.connect();
     const other = await startFakeOAuthMcpServer();
     cleanups.push(() => other.stop());
     const [server] = await mcpSettings(h);
@@ -566,11 +572,11 @@ describe('settings.update that changes a connected OAuth server (token audience 
       'refresh_token',
       'access_token',
     ]);
-    expect(h.services.apps!.vault.getTokens(CONN)).toBeNull();
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('not_connected');
+    expect(await h.services.apps!.vault.getTokens(CONN)).toBeNull();
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('not_connected');
     // The new URL is asked to connect from scratch, with no credentials at all.
     await expect(
-      h.services.mcp!.listTools(h.services.mcp!.listServers()[0]!),
+      h.services.mcp!.listTools((await h.services.mcp!.listServers())[0]!),
     ).rejects.toMatchObject({ reason: 'not_connected' });
     expect(other.requests).toEqual([]);
     expect(
@@ -582,7 +588,7 @@ describe('settings.update that changes a connected OAuth server (token audience 
 
   it('edits that keep the same OAuth endpoint (rename, autoApprove, trailing-slash-equivalent URL) keep the connection', async () => {
     const h = await start();
-    h.connect();
+    await h.connect();
     const [server] = await mcpSettings(h);
     await h.stack.core.rpc.call('settings.update', {
       mcpServers: [
@@ -590,8 +596,8 @@ describe('settings.update that changes a connected OAuth server (token audience 
       ],
     });
     expect(h.server.revokeRequests).toEqual([]);
-    expect(h.services.apps!.vault.getTokens(CONN)).not.toBeNull();
-    expect(h.services.apps!.store.get(CONN)!.status).toBe('connected');
+    expect(await h.services.apps!.vault.getTokens(CONN)).not.toBeNull();
+    expect((await h.services.apps!.store.get(CONN))!.status).toBe('connected');
   }, 60_000);
 
   it('a server that was never connected is left alone (no audit, no revocation)', async () => {

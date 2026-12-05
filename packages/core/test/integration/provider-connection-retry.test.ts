@@ -84,8 +84,7 @@ describe('model request retry (PiEngine)', () => {
         (m) => m.runId === run.id && m.senderBotId === bot.id,
       );
       expect(replies.at(-1)?.content).toMatchObject({ text: '连上了' });
-      const progress = stack.core.services
-        .domain!.runs.stepsFor(run.id)
+      const progress = (await stack.core.services.domain!.runs.stepsFor(run.id))
         .filter((s) => s.type === 'progress')
         .map((s) => (s.payload as { text: string }).text);
       expect(progress[0]).toMatch(/^网络连接中断（UND_ERR_SOCKET），\d+ 秒后重试（1\/10）$/);
@@ -121,8 +120,7 @@ describe('model request retry (PiEngine)', () => {
       const run = await waitForRun(stack.core, conv.id, 'completed');
 
       expect(stack.llm.requestsFor('mock-main')).toHaveLength(2);
-      const progress = stack.core.services
-        .domain!.runs.stepsFor(run.id)
+      const progress = (await stack.core.services.domain!.runs.stepsFor(run.id))
         .filter((s) => s.type === 'progress')
         .map((s) => (s.payload as { text: string }).text);
       expect(progress[0]).toMatch(/^模型服务暂时不可用（503），\d+ 秒后重试（1\/10）$/);

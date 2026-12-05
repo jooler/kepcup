@@ -62,13 +62,13 @@ function makeGitWorkdir(): string {
 }
 
 /** 建一个微应用并写入一条 context.update 进度摘要（进下一轮上下文）。 */
-function seedMicroAppContext(
+async function seedMicroAppContext(
   core: CoreHarness,
   botId: string,
   conversationId: string,
   headline: string,
-): void {
-  const created = core.services.widgets!.create({
+): Promise<void> {
+  const created = await core.services.widgets!.create({
     botId,
     conversationId,
     title: '小小英语角',
@@ -86,7 +86,7 @@ function seedMicroAppContext(
     },
   });
   if (!created.ok) throw new Error(created.message);
-  core.services.microAppStore!.contextUpdate({
+  await core.services.microAppStore!.contextUpdate({
     widgetId: created.widgetId,
     conversationId,
     version: 1,
@@ -312,7 +312,7 @@ describe('D151 P0.5: volatile sections live after the conversation segment', () 
     const conv = await openDirect(core, bot.id);
     const workdir = makeGitWorkdir();
     await core.rpc.call('workdirs.select', { conversationId: conv.id, path: workdir });
-    seedMicroAppContext(core, bot.id, conv.id, '旧位置摘要');
+    await seedMicroAppContext(core, bot.id, conv.id, '旧位置摘要');
     llm.script('mock-main', [step().inTurn().replyText('收到')]);
     await sendBatch(core, conv.id, ['你好']);
     await waitForRun(core, conv.id, 'completed', { loopType: 'turn' });
@@ -342,7 +342,7 @@ describe('D151 P0.5: volatile sections live after the conversation segment', () 
     await core.rpc.call('settings.update', { promptCacheStability: true });
     const bot = await makeBot(core, '微应用位置');
     const conv = await openDirect(core, bot.id);
-    seedMicroAppContext(core, bot.id, conv.id, '完成了第 4 课');
+    await seedMicroAppContext(core, bot.id, conv.id, '完成了第 4 课');
 
     llm.script('mock-main', [step().inTurn().replyText('好')]);
     await sendBatch(core, conv.id, ['看看进度']);

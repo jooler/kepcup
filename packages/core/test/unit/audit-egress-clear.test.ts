@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { openDatabase, closeDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -44,26 +45,26 @@ function insertAudit(
 }
 
 describe('AuditService 污点外发汇总与关闭', () => {
-  it('egressTainted 统计放行 / 拒绝并只看本 Bot；clearEgressTainted 删除该 Bot 的 egress 行', () => {
+  it('egressTainted 统计放行 / 拒绝并只看本 Bot；clearEgressTainted 删除该 Bot 的 egress 行', async () => {
     const { db } = openMainDb();
-    const audit = new AuditService({ db, clock: { now: () => 1 } });
+    const audit = new AuditService({ db: createSqliteDatabase(db), clock: { now: () => 1 } });
     insertAudit(db, 'aud_1', 'bot_a', 'egress_tainted', true);
     insertAudit(db, 'aud_2', 'bot_a', 'egress_tainted', false);
     insertAudit(db, 'aud_3', 'bot_a', 'egress_tainted', true);
     insertAudit(db, 'aud_4', 'bot_b', 'egress_tainted', true);
     insertAudit(db, 'aud_5', 'bot_a', 'fs_write', true);
 
-    expect(audit.egressTainted('bot_a')).toMatchObject({ total: 2, refused: 1 });
+    expect(await audit.egressTainted('bot_a')).toMatchObject({ total: 2, refused: 1 });
 
     // 关闭汇总：只删本 Bot 的 egress 行，其他 Bot / 其他 action 保留。
-    expect(audit.clearEgressTainted('bot_a')).toBe(3);
-    expect(audit.egressTainted('bot_a')).toMatchObject({ total: 0, refused: 0 });
-    expect(audit.egressTainted('bot_b').total).toBe(1);
+    expect(await audit.clearEgressTainted('bot_a')).toBe(3);
+    expect(await audit.egressTainted('bot_a')).toMatchObject({ total: 0, refused: 0 });
+    expect((await audit.egressTainted('bot_b')).total).toBe(1);
     expect(
       db.prepare("select count(*) as n from audit_log where action = 'fs_write'").get(),
     ).toEqual({ n: 1 });
     // 再关一次没有可删的。
-    expect(audit.clearEgressTainted('bot_a')).toBe(0);
+    expect(await audit.clearEgressTainted('bot_a')).toBe(0);
     closeDatabase(db);
   });
 });

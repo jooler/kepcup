@@ -59,9 +59,12 @@ function orchestrator(stack: { core: CoreHarness }) {
   return stack.core.services.orchestrator!;
 }
 
-function runsOf(stack: TestStack, conversationId: string, loopType: Run['loopType']): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function runsOf(
+  stack: TestStack,
+  conversationId: string,
+  loopType: Run['loopType'],
+): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === loopType)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -92,8 +95,8 @@ function waitVisible(stack: TestStack, conversationId: string, fragment: string)
 
 function waitRun(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -119,14 +122,14 @@ function questionCard(messages: Message[], taskId: string): Message | null {
 }
 
 /** A settled, unconsumed task result of `botId` (the reconciliation re-delivers it). */
-function settledTask(
+async function settledTask(
   stack: TestStack,
   botId: string,
   conversationId: string,
   text: string,
-): string {
+): Promise<string> {
   const d = domain(stack);
-  const task = d.runs.create({
+  const task = await d.runs.create({
     botId,
     conversationId,
     loopType: 'task',
@@ -137,7 +140,7 @@ function settledTask(
     taskCwd: null,
     originRunId: null,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -146,7 +149,7 @@ function settledTask(
     title: '旧任务',
     writes: false,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -154,7 +157,7 @@ function settledTask(
     text,
     status: 'completed',
   });
-  d.runs.update(task.id, { status: 'completed' });
+  await d.runs.update(task.id, { status: 'completed' });
   return task.id;
 }
 
@@ -189,12 +192,18 @@ describe('H1: a task question is attributed to its bot and wrapped as untrusted'
 
     await sendDrafts(core, conv.id, [{ text: '阿问去部署一下', mentions: [x.id] }]);
     await waitVisible(stack, conv.id, 'ACK-X');
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
-    await waitFor(() => (domain(stack).runs.get(taskId)?.awaitingInput ? true : null), {
-      label: 'question open',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
+    await waitFor(
+      async () => ((await domain(stack).runs.get(taskId))?.awaitingInput ? true : null),
+      {
+        label: 'question open',
+      },
+    );
     const card = questionCard(await listMessages(core, conv.id), taskId)!;
     expect(card.content).toMatchObject({ taskBotId: x.id });
 
@@ -229,9 +238,12 @@ describe('H1: a task question is attributed to its bot and wrapped as untrusted'
         .replyText(''),
     ]);
     await sendBatch(core, conv.id, ['问一下']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
     await waitRun(stack, taskId, ['completed'], 'task completed');
     expect(questionCard(await listMessages(core, conv.id), taskId)).toBeNull();
   }, 40_000);
@@ -275,28 +287,28 @@ describe('M1: an absorbed @-mention batch keeps its episode binding', () => {
       label: 'blocker holds the slot',
     });
     await sendDrafts(core, conv.id, [{ text: '阿甲开始接力', mentions: [a.id] }]);
-    await waitFor(() => (runsOf(stack, conv.id, 'turn').length === 1 ? true : null), {
+    await waitFor(async () => ((await runsOf(stack, conv.id, 'turn')).length === 1 ? true : null), {
       label: "A's turn queued",
     });
     // B's turn (a task result wakes it) waits behind A's for the slot: A's
     // mention of B is buffered into B's mailbox and absorbed when B begins.
-    settledTask(stack, b.id, conv.id, 'RESULT-B 旧结果');
-    orchestrator(stack).tasks.sweep();
-    await waitFor(() => (runsOf(stack, conv.id, 'turn').length === 2 ? true : null), {
+    await settledTask(stack, b.id, conv.id, 'RESULT-B 旧结果');
+    await orchestrator(stack).tasks.sweep();
+    await waitFor(async () => ((await runsOf(stack, conv.id, 'turn')).length === 2 ? true : null), {
       label: "B's turn queued",
     });
     held.release();
 
     const bRuns = await waitFor(
-      () => {
-        const runs = runsOf(stack, conv.id, 'turn').filter((run) => run.botId === b.id);
+      async () => {
+        const runs = (await runsOf(stack, conv.id, 'turn')).filter((run) => run.botId === b.id);
         return runs.length === 2 && runs.every((run) => run.status === 'completed') ? runs : null;
       },
       { label: "B's two turns", timeoutMs: 30_000 },
     );
     await waitIdle(stack, a.id, conv.id);
     await waitIdle(stack, b.id, conv.id);
-    const aRuns = runsOf(stack, conv.id, 'turn').filter((run) => run.botId === a.id);
+    const aRuns = (await runsOf(stack, conv.id, 'turn')).filter((run) => run.botId === a.id);
     const root = aRuns[0]!;
     expect(root.episodeId).not.toBeNull();
     // The absorbing turn continues A's episode at hop 1 …
@@ -307,7 +319,7 @@ describe('M1: an absorbed @-mention batch keeps its episode binding', () => {
     expect(aRuns).toHaveLength(2);
     expect(aRuns[1]).toMatchObject({ episodeId: root.episodeId, episodeHop: 2 });
     expect(bRuns[1]).toMatchObject({ episodeId: root.episodeId, episodeHop: 3 });
-    const steps = domain(stack).runs.stepsFor(bRuns[1]!.id);
+    const steps = await domain(stack).runs.stepsFor(bRuns[1]!.id);
     expect(JSON.stringify(steps)).toContain('协作已暂停');
     // The pause card is visible and names the episode; the breaker kept the
     // undelivered trigger pending.
@@ -319,7 +331,7 @@ describe('M1: an absorbed @-mention batch keeps its episode binding', () => {
       { label: 'episode pause card' },
     );
     expect((pauseCard.content as { episodeId?: string }).episodeId).toBe(root.episodeId);
-    const episode = orchestrator(stack).episodes.get(root.episodeId!)!;
+    const episode = (await orchestrator(stack).episodes.get(root.episodeId!))!;
     expect(episode.status).toBe('paused');
     expect(episode.pendingCount).toBe(1);
   }, 60_000);
@@ -364,17 +376,17 @@ describe('M2: a delegation has a turn of its own', () => {
     // conversation) is already created and waits.
     await waitFor(() => (afterDelegate.consumed ? true : null), { label: 'A holds the slot' });
     const delegationRow = await waitFor(
-      () => {
+      async () => {
         const row = stack.core.services.mainDb!.prepare('select id from delegations').get() as
           { id: string } | undefined;
         const found: Delegation | null =
-          row !== undefined ? domain(stack).delegations.getOrThrow(row.id) : null;
+          row !== undefined ? await domain(stack).delegations.getOrThrow(row.id) : null;
         return found !== null && found.status === 'working' ? found : null;
       },
       { label: 'delegation working' },
     );
     const delegatedTurn = await waitFor(
-      () => runsOf(stack, delegationRow.exchangeConversationId!, 'turn')[0] ?? null,
+      async () => (await runsOf(stack, delegationRow.exchangeConversationId!, 'turn'))[0] ?? null,
       { label: 'delegated turn queued in the exchange' },
     );
     expect(delegatedTurn.status).toBe('queued');
@@ -383,8 +395,8 @@ describe('M2: a delegation has a turn of its own', () => {
 
     await waitVisible(stack, bConv, 'EXTRA-REPLY');
     const delegation = await waitFor(
-      () => {
-        const found = domain(stack).delegations.getOrThrow(delegationRow.id);
+      async () => {
+        const found = await domain(stack).delegations.getOrThrow(delegationRow.id);
         return found.status === 'completed' ? found : null;
       },
       { label: 'delegation completed', timeoutMs: 20_000 },
@@ -394,7 +406,7 @@ describe('M2: a delegation has a turn of its own', () => {
     // 委派轮只在交换会话里（B 的私聊轮是用户自己的那句）。
     expect(delegatedTurn.triggerReason).toBe('delegation');
     expect(delegatedTurn.triggerMessageIds).not.toContain(extra!.id);
-    const userTurns = runsOf(stack, bConv, 'turn');
+    const userTurns = await runsOf(stack, bConv, 'turn');
     expect(userTurns).toHaveLength(1);
     expect(userTurns[0]!.triggerMessageIds).toEqual([extra!.id]);
   }, 60_000);
@@ -439,35 +451,40 @@ describe('M3: waiting on the user holds no slot and no wall clock', () => {
     ]);
 
     await sendBatch(core, xConv, ['X 去部署']);
-    const xTask = await waitFor(() => runsOf(stack, xConv, 'task')[0]?.id ?? null, {
+    const xTask = await waitFor(async () => (await runsOf(stack, xConv, 'task'))[0]?.id ?? null, {
       label: 'X task',
     });
-    await waitFor(() => (domain(stack).runs.get(xTask)?.awaitingInput ? true : null), {
-      label: 'X asks',
-    });
+    await waitFor(
+      async () => ((await domain(stack).runs.get(xTask))?.awaitingInput ? true : null),
+      {
+        label: 'X asks',
+      },
+    );
 
     // X's task waits on the user: the only provider slot is free for Y's task.
     await sendBatch(core, yConv, ['Y 去查']);
-    const yTask = await waitFor(() => runsOf(stack, yConv, 'task')[0]?.id ?? null, {
+    const yTask = await waitFor(async () => (await runsOf(stack, yConv, 'task'))[0]?.id ?? null, {
       label: 'Y task',
     });
     await waitRun(stack, yTask, ['completed'], 'Y task completed while X waits');
     await waitVisible(stack, yConv, 'RELAY-Y');
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(yTask).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(yTask)).resultConsumedAt !== null ? true : null,
       { label: "Y's result consumed" },
     );
-    expect(domain(stack).runs.getOrThrow(xTask)).toMatchObject({
+    expect(await domain(stack).runs.getOrThrow(xTask)).toMatchObject({
       status: 'running',
       awaitingInput: true,
     });
 
     // Past the task wall clock — but it was all waiting: still running.
-    orchestrator(stack).tasks.sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
-    expect(domain(stack).runs.getOrThrow(xTask).status).toBe('running');
+    await orchestrator(stack).tasks.sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
+    expect((await domain(stack).runs.getOrThrow(xTask)).status).toBe('running');
 
-    // Past the question TTL: the task is told nobody answered and goes on.
-    orchestrator(stack).tasks.sweep(Date.now() + TASK_QUESTION_TTL_MS + 60_000);
+    // Past the question TTL in one jump: the expiry refreshes the activity anchor
+    // in the same sweep, so the stall check must not kill the just-resumed task.
+    await orchestrator(stack).tasks.sweep(Date.now() + TASK_QUESTION_TTL_MS + 60_000);
     await waitRun(stack, xTask, ['completed'], 'X task completed after the question expired');
     expect(finalX.consumed).toBe(true);
     const card = questionCard(await listMessages(core, xConv), xTask)!;
@@ -489,14 +506,14 @@ describe('M4: bounded re-delivery; no re-delivery to a live turn', () => {
       throw new Error('boom before the engine');
     };
     try {
-      const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-K 结果');
+      const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-K 结果');
       let now = Date.now();
       for (let attempt = 1; attempt <= TASK_REDELIVER_MAX_ATTEMPTS; attempt += 1) {
-        orchestrator(stack).tasks.sweep(now);
+        await orchestrator(stack).tasks.sweep(now);
         await waitFor(
-          () =>
-            runsOf(stack, conv.id, 'turn').length === attempt &&
-            runsOf(stack, conv.id, 'turn').every((run) => run.status === 'failed')
+          async () =>
+            (await runsOf(stack, conv.id, 'turn')).length === attempt &&
+            (await runsOf(stack, conv.id, 'turn')).every((run) => run.status === 'failed')
               ? true
               : null,
           { label: `turn ${attempt} failed` },
@@ -504,10 +521,10 @@ describe('M4: bounded re-delivery; no re-delivery to a live turn', () => {
         await waitIdle(stack, bot.id, conv.id);
         now += TASK_REDELIVER_AFTER_MS + 60_000;
       }
-      expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
-      orchestrator(stack).tasks.sweep(now);
-      expect(runsOf(stack, conv.id, 'turn')).toHaveLength(TASK_REDELIVER_MAX_ATTEMPTS);
-      expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).not.toBeNull();
+      expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
+      await orchestrator(stack).tasks.sweep(now);
+      expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(TASK_REDELIVER_MAX_ATTEMPTS);
+      expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).not.toBeNull();
       const notice = (await listMessages(core, conv.id)).find(
         (m) =>
           m.kind === 'system_event' &&
@@ -515,8 +532,8 @@ describe('M4: bounded re-delivery; no re-delivery to a live turn', () => {
       );
       expect(textOf(notice!)).toContain(`已尝试 ${TASK_REDELIVER_MAX_ATTEMPTS} 次`);
       // No more deliveries afterwards.
-      orchestrator(stack).tasks.sweep(now + TASK_REDELIVER_AFTER_MS + 60_000);
-      expect(runsOf(stack, conv.id, 'turn')).toHaveLength(TASK_REDELIVER_MAX_ATTEMPTS);
+      await orchestrator(stack).tasks.sweep(now + TASK_REDELIVER_AFTER_MS + 60_000);
+      expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(TASK_REDELIVER_MAX_ATTEMPTS);
     } finally {
       runtime.boundWorkdir = original;
     }
@@ -529,20 +546,21 @@ describe('M4: bounded re-delivery; no re-delivery to a live turn', () => {
     const conv = await openDirect(core, bot.id);
     const held = step().inTurn().expect(turnWith('RESULT-L')).hold().replyText('RELAY-L 结果如下');
     llm.script('mock-main', [held]);
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-L 结果');
-    orchestrator(stack).tasks.sweep();
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-L 结果');
+    await orchestrator(stack).tasks.sweep();
     await waitFor(() => (held.consumed ? true : null), { label: 'relaying turn running' });
     // The relaying turn is still running long after the re-delivery delay.
-    orchestrator(stack).tasks.sweep(Date.now() + TASK_REDELIVER_AFTER_MS + 60_000);
+    await orchestrator(stack).tasks.sweep(Date.now() + TASK_REDELIVER_AFTER_MS + 60_000);
     held.release();
     await waitVisible(stack, conv.id, 'RELAY-L');
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(taskId).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt !== null ? true : null,
       { label: 'consumed' },
     );
     await waitIdle(stack, bot.id, conv.id);
     // One turn: the result was not buffered again for a second relay.
-    expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
+    expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(1);
     expect(llm.requestsFor('mock-main')).toHaveLength(1);
   }, 40_000);
 });
@@ -554,6 +572,7 @@ describe('M5: a relayed answer carries the user originals', () => {
     const bot = await makeBot(core, '阿附');
     const conv = await openDirect(core, bot.id);
     let answerId = '';
+    let injectTaskId = '';
     const final = step()
       .inTask()
       .expect(
@@ -578,7 +597,7 @@ describe('M5: a relayed answer carries the user originals', () => {
         .inTurn()
         .expect(turnWith('看附件'))
         .replyToolCall('inject_task', () => ({
-          task_id: runsOf(stack, conv.id, 'task')[0]!.id,
+          task_id: injectTaskId,
           text: '用这份规格',
           source_message_ids: [answerId],
         })),
@@ -587,20 +606,30 @@ describe('M5: a relayed answer carries the user originals', () => {
     ]);
 
     await sendBatch(core, conv.id, ['帮我写个方案']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
-    await waitFor(() => (domain(stack).runs.get(taskId)?.awaitingInput ? true : null), {
-      label: 'question open',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
+    injectTaskId = taskId;
+    await waitFor(
+      async () => ((await domain(stack).runs.get(taskId))?.awaitingInput ? true : null),
+      {
+        label: 'question open',
+      },
+    );
     const upload = (await core.rpc.call('attachments.upload', {
       conversationId: conv.id,
       fileName: 'spec.txt',
       mime: 'text/plain',
       bytesBase64: Buffer.from('规格内容').toString('base64'),
     })) as { attachment: { id: string } };
-    const flushed = (await core.rpc.call('messages.send', { conversationId: conv.id, text: '看附件',
-      attachmentIds: [upload.attachment.id], })) as { message: Message; runId: string | null };
+    const flushed = (await core.rpc.call('messages.send', {
+      conversationId: conv.id,
+      text: '看附件',
+      attachmentIds: [upload.attachment.id],
+    })) as { message: Message; runId: string | null };
     answerId = flushed.message.id;
     await waitRun(stack, taskId, ['completed'], 'task completed');
     expect(final.consumed).toBe(true);
@@ -638,9 +667,12 @@ describe('L5 / L6: task views and question cards', () => {
       step().inTurn().expect(turnWith('写完了')).replyText('RELAY'),
     ]);
     await sendBatch(core, conv.id, ['帮我写文件']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
     await waitFor(() => (held.consumed ? true : null), { label: 'task running' });
     for (let i = 0; i < 3; i += 1) orchestrator(stack).tasks.publishUpdate(taskId);
     expect(queries).toEqual([]);
@@ -651,10 +683,10 @@ describe('L5 / L6: task views and question cards', () => {
     await waitFor(() => (orchestrator(stack).tasks.isExecuting(taskId) ? null : true), {
       label: 'execution finished',
     });
-    const view = orchestrator(stack).tasks.view(taskId)!;
+    const view = (await orchestrator(stack).tasks.view(taskId))!;
     // Change summaries on task views were retired: never attached, never queried.
     expect(view.changes).toBeNull();
-    for (let i = 0; i < 3; i += 1) orchestrator(stack).tasks.view(taskId);
+    for (let i = 0; i < 3; i += 1) await orchestrator(stack).tasks.view(taskId);
     expect(queries).toEqual([]);
   }, 60_000);
 
@@ -689,18 +721,19 @@ describe('L5 / L6: task views and question cards', () => {
         .replyText(''),
     ]);
     await sendBatch(core, conv.id, ['问用户吧']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
     await waitRun(stack, taskId, ['completed'], 'task completed');
-    const card = domain(stack)
-      .messages.list(conv.id)
-      .find(
-        (m) =>
-          m.kind === 'system_event' && (m.content as { event?: string }).event === 'task_question',
-      )!;
+    const card = (await domain(stack).messages.list(conv.id)).find(
+      (m) =>
+        m.kind === 'system_event' && (m.content as { event?: string }).event === 'task_question',
+    )!;
     expect(card.content).toMatchObject({ answer: '（提问没有成功，问题作废）' });
     expect(created.some((m) => m.id === card.id)).toBe(false);
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(false);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(false);
   }, 40_000);
 });

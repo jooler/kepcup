@@ -141,14 +141,16 @@ describe('data access contract', () => {
 
   describe('Statement', () => {
     it('returns rows, row arrays and run results asynchronously', () => {
-      expectTypeOf(() => statement.get<Row>('x')).returns.toEqualTypeOf<Promise<Row | undefined>>();
-      expectTypeOf(() => statement.all<Row>('x')).returns.toEqualTypeOf<Promise<Row[]>>();
-      expectTypeOf(() => statement.run('x')).returns.toEqualTypeOf<Promise<RunResult>>();
+      expectTypeOf(async () => statement.get<Row>('x')).returns.toEqualTypeOf<
+        Promise<Row | undefined>
+      >();
+      expectTypeOf(async () => statement.all<Row>('x')).returns.toEqualTypeOf<Promise<Row[]>>();
+      expectTypeOf(async () => statement.run('x')).returns.toEqualTypeOf<Promise<RunResult>>();
     });
 
     it('defaults the row type to `unknown`', () => {
-      expectTypeOf(() => statement.get()).returns.toEqualTypeOf<Promise<unknown>>();
-      expectTypeOf(() => statement.all()).returns.toEqualTypeOf<Promise<unknown[]>>();
+      expectTypeOf(async () => statement.get()).returns.toEqualTypeOf<Promise<unknown>>();
+      expectTypeOf(async () => statement.all()).returns.toEqualTypeOf<Promise<unknown[]>>();
     });
 
     it('takes a variadic list of positional parameters', () => {

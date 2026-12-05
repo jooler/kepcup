@@ -40,8 +40,8 @@ function toolFor(identity: RunIdentity, runs: Run[], steps: RunStep[]) {
   return buildGetRunStepsTool({
     identity,
     runs: {
-      get: (id: string) => runs.find((run) => run.id === id) ?? null,
-      stepsFor: (id: string) => (id === 'run_task' ? steps : []),
+      get: async (id: string) => runs.find((run) => run.id === id) ?? null,
+      stepsFor: async (id: string) => (id === 'run_task' ? steps : []),
     },
   });
 }
@@ -55,41 +55,43 @@ const subagent: RunIdentity = {
 };
 const turn: RunIdentity = { runId: 'run_turn', botId: BOT, conversationId: CONV, loopType: 'turn' };
 
-function responseToolNames(identity: RunIdentity): string[] {
+async function responseToolNames(identity: RunIdentity): Promise<string[]> {
   const runs = [
     runOf('run_task'),
     runOf('run_other_bot', 'bot_y'),
     runOf('run_other_conv', BOT, 'conv_y'),
   ];
-  return buildResponseTools({
-    identity,
-    deps: {
-      messages: {} as never,
-      attachments: {} as never,
-      runs: {
-        get: (id: string) => runs.find((run) => run.id === id) ?? null,
-        stepsFor: () => [],
-        listByBotInConversation: () => [],
+  return (
+    await buildResponseTools({
+      identity,
+      deps: {
+        messages: {} as never,
+        attachments: {} as never,
+        runs: {
+          get: (id: string) => runs.find((run) => run.id === id) ?? null,
+          stepsFor: () => [],
+          listByBotInConversation: () => [],
+        } as never,
+        secrets: { redact: (text: string) => text } as never,
+        renderOptions: {},
+        gateway: {} as never,
+        workspacePath: '/ws',
+        workdirPath: null,
+        workdirs: {} as never,
+        network: { mode: 'none', allowDomains: [] },
+        fsState: new FileReadState(),
+        onBotMessage: () => {},
+        environment: {} as never,
       } as never,
-      secrets: { redact: (text: string) => text } as never,
-      renderOptions: {},
-      gateway: {} as never,
-      workspacePath: '/ws',
-      workdirPath: null,
-      workdirs: {} as never,
-      network: { mode: 'none', allowDomains: [] },
-      fsState: new FileReadState(),
-      onBotMessage: () => {},
-      environment: {} as never,
-    } as never,
-  }).map((tool) => tool.name);
+    })
+  ).map((tool) => tool.name);
 }
 
 describe('get_run_steps 工具面', () => {
-  it('任务 / 子代理可用；对话轮不新增该工具', () => {
-    expect(responseToolNames(task)).toContain('get_run_steps');
-    expect(responseToolNames(subagent)).toContain('get_run_steps');
-    expect(responseToolNames(turn)).not.toContain('get_run_steps');
+  it('任务 / 子代理可用；对话轮不新增该工具', async () => {
+    expect(await responseToolNames(task)).toContain('get_run_steps');
+    expect(await responseToolNames(subagent)).toContain('get_run_steps');
+    expect(await responseToolNames(turn)).not.toContain('get_run_steps');
   });
 
   it('子代理研究工具集也带 get_run_steps', () => {

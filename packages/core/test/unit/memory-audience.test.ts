@@ -4,6 +4,8 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { AppError } from '@kepcup/shared';
+import { createSqliteProvider } from '../../src/data/index.js';
+import { resolvePaths } from '../../src/infra/paths.js';
 import { MemoryDbManager } from '../../src/memory/manager.js';
 import { retrieveRelevant } from '../../src/memory/retrieve.js';
 import type { Embedder } from '../../src/memory/embedder.js';
@@ -31,7 +33,7 @@ function fakeEmbedder(): Embedder {
   return {
     id: 'fake:8',
     dim: 8,
-    ready: () => true,
+    ready: async () => true,
     embed: async (texts: string[]) =>
       texts.map((text) => {
         const vector = new Float32Array(8);
@@ -48,23 +50,10 @@ function fakeEmbedder(): Embedder {
 }
 
 function newManager(): MemoryDbManager {
+  const paths = resolvePaths(dir);
   return new MemoryDbManager({
-    paths: {
-      home: dir,
-      logsDir: dir,
-      mainDbPath: path.join(dir, 'main.db'),
-      runsDbPath: path.join(dir, 'runs.db'),
-      cacheDir: dir,
-      cacheNpmDir: dir,
-      cachePipDir: dir,
-      cacheXdgDir: dir,
-      cacheCargoDir: dir,
-      cachePycacheDir: dir,
-      cacheUvDir: dir,
-      cacheDownloadsDir: dir,
-      toolchainsDir: dir,
-    },
-    masterKey: randomBytes(32),
+    paths,
+    provider: createSqliteProvider({ paths, masterKey: randomBytes(32) }),
     clock,
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
   });
@@ -89,8 +78,8 @@ function scopeOf(conversationId: string): string | null {
 describe('retrieval audience rules (C12)', () => {
   it('scopes private entries to their source principal’s direct chat, project entries to their project', async () => {
     const manager = newManager();
-    const store = manager.for('bot_aud');
-    store.insert({
+    const store = await manager.for('bot_aud');
+    await store.insert({
       kind: 'fact',
       content: 'A 的直聊记忆',
       source: 'explicit',
@@ -101,7 +90,7 @@ describe('retrieval audience rules (C12)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    store.insert({
+    await store.insert({
       kind: 'fact',
       content: 'B 的直聊记忆',
       source: 'explicit',
@@ -112,7 +101,7 @@ describe('retrieval audience rules (C12)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    store.insert({
+    await store.insert({
       kind: 'fact',
       content: '项目内记忆',
       source: 'explicit',
@@ -124,7 +113,7 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
     // A card conversation of the same project maps to it.
-    store.insert({
+    await store.insert({
       kind: 'fact',
       content: '卡片会话记忆',
       source: 'explicit',
@@ -135,7 +124,7 @@ describe('retrieval audience rules (C12)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    store.insert({
+    await store.insert({
       kind: 'fact',
       content: '共享记忆',
       source: 'explicit',
@@ -145,9 +134,15 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
 
-    const retrieve = async (audience:
-      | { principalId: string | null; conversationId: string; projectConversationId: string | null }
-      | undefined) => {
+    const retrieve = async (
+      audience:
+        | {
+            principalId: string | null;
+            conversationId: string;
+            projectConversationId: string | null;
+          }
+        | undefined,
+    ) => {
       const result = await retrieveRelevant({
         store,
         embedder: null,
@@ -155,9 +150,7 @@ describe('retrieval audience rules (C12)', () => {
         filters: {
           isProject: audience?.projectConversationId !== undefined && audience !== undefined,
           now: 2_000_000,
-          ...(audience !== undefined
-            ? { audience, projectScopeResolver: scopeOf }
-            : {}),
+          ...(audience !== undefined ? { audience, projectScopeResolver: scopeOf } : {}),
         },
       });
       return result.items.map((item) => item.content);
@@ -166,11 +159,15 @@ describe('retrieval audience rules (C12)', () => {
     // A's direct chat: A's entries + shared; not B's, not the project's.
     // (FTS rank decides the order; assertions are order-insensitive.)
     expect(
-      (await retrieve({ principalId: PR_A, conversationId: CONV_A, projectConversationId: null })).sort(),
+      (
+        await retrieve({ principalId: PR_A, conversationId: CONV_A, projectConversationId: null })
+      ).sort(),
     ).toEqual(['A 的直聊记忆', '共享记忆']);
     // B's direct chat: B's entries + shared.
     expect(
-      (await retrieve({ principalId: PR_B, conversationId: CONV_B, projectConversationId: null })).sort(),
+      (
+        await retrieve({ principalId: PR_B, conversationId: CONV_B, projectConversationId: null })
+      ).sort(),
     ).toEqual(['B 的直聊记忆', '共享记忆']);
     // The project (any speaker): project entries of BOTH speakers (cards map
     // to the project) + shared; nobody's private entries.
@@ -181,19 +178,23 @@ describe('retrieval audience rules (C12)', () => {
     ).toEqual(['项目内记忆', '卡片会话记忆', '共享记忆'].sort());
     // Another project's audience sees nothing of project P.
     expect(
-      await retrieve({ principalId: PR_A, conversationId: 'conv_other', projectConversationId: 'conv_other' }),
+      await retrieve({
+        principalId: PR_A,
+        conversationId: 'conv_other',
+        projectConversationId: 'conv_other',
+      }),
     ).toEqual(['共享记忆']);
     // No audience = the full store (single-user status quo).
     expect((await retrieve(undefined)).sort()).toEqual(
       ['A 的直聊记忆', 'B 的直聊记忆', '项目内记忆', '卡片会话记忆', '共享记忆'].sort(),
     );
-    manager.closeAll();
+    await manager.closeAll();
   });
 
   it('dedupes inside one source principal only (同内容两主体各留一条)', async () => {
     const manager = newManager();
-    const store = manager.for('bot_dedup');
-    const first = store.insert({
+    const store = await manager.for('bot_dedup');
+    const first = await store.insert({
       kind: 'fact',
       content: '每周五开例会',
       source: 'explicit',
@@ -204,10 +205,10 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
     // Same sentence, same principal → dedupe hit.
-    expect(store.findSimilar('每周五开例会', null, PR_A)?.id).toBe(first.id);
+    expect((await store.findSimilar('每周五开例会', null, PR_A))?.id).toBe(first.id);
     // Same sentence, other principal → no hit; a second entry is kept.
-    expect(store.findSimilar('每周五开例会', null, PR_B)).toBeNull();
-    const second = store.insert({
+    expect(await store.findSimilar('每周五开例会', null, PR_B)).toBeNull();
+    const second = await store.insert({
       kind: 'fact',
       content: '每周五开例会',
       source: 'explicit',
@@ -218,9 +219,11 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
     expect(second.id).not.toBe(first.id);
-    expect(store.activeItems().map((item) => item.id).sort()).toEqual([first.id, second.id].sort());
+    expect((await store.activeItems()).map((item) => item.id).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
     // The shared (NULL) bucket groups with itself, not with sourced entries.
-    const shared = store.insert({
+    const shared = await store.insert({
       kind: 'fact',
       content: '每周五开例会',
       source: 'explicit',
@@ -229,16 +232,16 @@ describe('retrieval audience rules (C12)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    expect(store.findSimilar('每周五开例会', null, null)?.id).toBe(shared.id);
-    manager.closeAll();
+    expect((await store.findSimilar('每周五开例会', null, null))?.id).toBe(shared.id);
+    await manager.closeAll();
   });
 
   it('keeps the vector dedupe inside the source principal as well', async () => {
     const manager = newManager();
-    const store = manager.for('bot_vec');
+    const store = await manager.for('bot_vec');
     const embedder = fakeEmbedder();
     const [vector] = await embedder.embed(['每周五开例会']);
-    const stored = store.insert({
+    const stored = await store.insert({
       kind: 'fact',
       content: '每周五开例会',
       source: 'explicit',
@@ -249,18 +252,18 @@ describe('retrieval audience rules (C12)', () => {
       sensitivity: 'normal',
     });
     await store.ensureVecTable(embedder.id, 8);
-    store.upsertVec(store.rowidOf(stored.id)!, vector!);
+    await store.upsertVec((await store.rowidOf(stored.id))!, vector!);
     // Same principal: cosine hit.
-    expect(store.findSimilar('每周五开例会', vector!, PR_A)?.id).toBe(stored.id);
+    expect((await store.findSimilar('每周五开例会', vector!, PR_A))?.id).toBe(stored.id);
     // Other principal: the vec query filters them out entirely.
-    expect(store.findSimilar('每周五开例会', vector!, PR_B)).toBeNull();
-    manager.closeAll();
+    expect(await store.findSimilar('每周五开例会', vector!, PR_B)).toBeNull();
+    await manager.closeAll();
   });
 
   it('a closer cross-principal vector does not shadow a same-principal near-duplicate', async () => {
     const manager = newManager();
-    const store = manager.for('bot_vec_shadow');
-    const stored = store.insert({
+    const store = await manager.for('bot_vec_shadow');
+    const stored = await store.insert({
       kind: 'fact',
       content: '每周五开例会',
       source: 'explicit',
@@ -273,7 +276,7 @@ describe('retrieval audience rules (C12)', () => {
     // A very close entry of ANOTHER principal: with a k = 1 global scan it is
     // the nearest row overall and would mask pr_A's entry behind the join
     // (the principal filter lives on memory_items, not in the vec0 scan).
-    const shadowRow = store.insert({
+    const shadowRow = await store.insert({
       kind: 'fact',
       content: '每周五开例会（另一主体的表述）',
       source: 'explicit',
@@ -294,12 +297,12 @@ describe('retrieval audience rules (C12)', () => {
       return vector;
     };
     await store.ensureVecTable('fake:8-shadow', 8);
-    store.upsertVec(store.rowidOf(stored.id)!, unitAt(0));
-    store.upsertVec(store.rowidOf(shadowRow.id)!, unitAt(0.2));
-    expect(store.findSimilar('每周五开例会', unitAt(0.35), PR_A)?.id).toBe(stored.id);
+    await store.upsertVec((await store.rowidOf(stored.id))!, unitAt(0));
+    await store.upsertVec((await store.rowidOf(shadowRow.id))!, unitAt(0.2));
+    expect((await store.findSimilar('每周五开例会', unitAt(0.35), PR_A))?.id).toBe(stored.id);
     // pr_B's own query still hits only its shadow, never pr_A's entry.
-    expect(store.findSimilar('每周五开例会', unitAt(0.35), PR_B)?.id).toBe(shadowRow.id);
-    manager.closeAll();
+    expect((await store.findSimilar('每周五开例会', unitAt(0.35), PR_B))?.id).toBe(shadowRow.id);
+    await manager.closeAll();
   });
 });
 
@@ -334,20 +337,20 @@ async function callAs(
 }
 
 /** Starts a long-running turn for the (bot, conversation) pair. */
-function startRunningRun(
+async function startRunningRun(
   core: CoreHarness,
   botId: string,
   conversationId: string,
-): string {
+): Promise<string> {
   const runs = core.services.domain!.runs;
-  const run = runs.create({
+  const run = await runs.create({
     botId,
     conversationId,
     loopType: 'task',
     triggerReason: 'task',
     triggerMessageIds: [],
   });
-  runs.update(run.id, { status: 'running' });
+  await runs.update(run.id, { status: 'running' });
   return run.id;
 }
 
@@ -359,10 +362,10 @@ describe('MemoryService audience scoping (C12)', () => {
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
     const messages = core.services.domain!.messages;
-    const convA = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
-    const convB = conversations.openDirect(bot.id, { ownerPrincipalId: PR_B }).conversation;
-    const convSingle = conversations.openDirect(bot.id).conversation;
-    const msgA = messages.append({
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const convB = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_B })).conversation;
+    const convSingle = (await conversations.openDirect(bot.id)).conversation;
+    const msgA = await messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -385,13 +388,25 @@ describe('MemoryService audience scoping (C12)', () => {
     // Retrieval: A's conversation sees it, B's does not, the single-user
     // conversation (no audience) keeps the status-quo full view.
     expect(
-      (await memory.relevantMemoriesSection({ botId: bot.id, conversationId: convA.id, queryText: '周报' })),
+      await memory.relevantMemoriesSection({
+        botId: bot.id,
+        conversationId: convA.id,
+        queryText: '周报',
+      }),
     ).toContain('A 每周五要交周报');
     expect(
-      (await memory.relevantMemoriesSection({ botId: bot.id, conversationId: convB.id, queryText: '周报' })),
+      await memory.relevantMemoriesSection({
+        botId: bot.id,
+        conversationId: convB.id,
+        queryText: '周报',
+      }),
     ).not.toContain('A 每周五要交周报');
     expect(
-      (await memory.relevantMemoriesSection({ botId: bot.id, conversationId: convSingle.id, queryText: '周报' })),
+      await memory.relevantMemoriesSection({
+        botId: bot.id,
+        conversationId: convSingle.id,
+        queryText: '周报',
+      }),
     ).toContain('A 每周五要交周报');
 
     // recall_memory (the tool's path): same judgment, run principal passed.
@@ -402,7 +417,9 @@ describe('MemoryService audience scoping (C12)', () => {
     expect((await memory.recall(bot.id, convA.id, '周报', undefined, PR_B)).items).toHaveLength(0);
 
     // my_state: a commitment made in A's chat shows up only in A's audience.
-    memory.storeFor(bot.id).insert({
+    await (
+      await memory.storeFor(bot.id)
+    ).insert({
       kind: 'commitment',
       content: '周五前交付周报',
       source: 'explicit',
@@ -414,10 +431,10 @@ describe('MemoryService audience scoping (C12)', () => {
       sensitivity: 'normal',
       dueAt: Date.now() + 86_400_000,
     });
-    expect(memory.myStateSection(bot.id, convA.id, PR_A)).toContain('周五前交付周报');
-    expect(memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('周五前交付周报');
+    expect(await memory.myStateSection(bot.id, convA.id, PR_A)).toContain('周五前交付周报');
+    expect(await memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('周五前交付周报');
     // Status quo: without a principal the commitment stays visible everywhere.
-    expect(memory.myStateSection(bot.id, convSingle.id)).toContain('周五前交付周报');
+    expect(await memory.myStateSection(bot.id, convSingle.id)).toContain('周五前交付周报');
   });
 
   it('项目记忆只在该项目内可见（含卡片会话映射）；my_state 只列受众内的进行中 run', async () => {
@@ -443,10 +460,10 @@ describe('MemoryService audience scoping (C12)', () => {
         "insert into conversations (id, type, parent_project_id, card_todo_id, direct_bot_id, created_at) values (?, 'card', ?, ?, ?, ?)",
       )
       .run(convCard, convP, 'todo_x', bot.id, Date.now());
-    const convA = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
-    const convB = conversations.openDirect(bot.id, { ownerPrincipalId: PR_B }).conversation;
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const convB = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_B })).conversation;
 
-    const msgP = messages.append({
+    const msgP = await messages.append({
       conversationId: convP,
       senderType: 'user',
       kind: 'text',
@@ -464,7 +481,7 @@ describe('MemoryService audience scoping (C12)', () => {
     expect(written.item!.origin).toBe('project');
 
     // A private entry of A must NOT leak into the project audience.
-    const msgA = messages.append({
+    const msgA = await messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -492,20 +509,20 @@ describe('MemoryService audience scoping (C12)', () => {
 
     // In-flight runs: a task running in the project's card conversation is
     // inside the project audience; a task in B's direct chat is not.
-    startRunningRun(core, bot.id, convCard);
-    startRunningRun(core, bot.id, convB.id);
-    const projectState = memory.myStateSection(bot.id, convP, PR_A);
+    await startRunningRun(core, bot.id, convCard);
+    await startRunningRun(core, bot.id, convB.id);
+    const projectState = await memory.myStateSection(bot.id, convP, PR_A);
     expect(projectState).toContain('项目组卡片对话');
     expect(projectState).not.toContain('与用户的单聊');
     // The direct audience (B) lists only B's own conversation's runs — which
     // is the current one, so nothing else appears.
-    expect(memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('项目组卡片对话');
+    expect(await memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('项目组卡片对话');
     // A's direct chat (owner-derived audience): only this conversation's runs.
-    expect(memory.myStateSection(bot.id, convA.id)).not.toContain('项目组卡片对话');
+    expect(await memory.myStateSection(bot.id, convA.id)).not.toContain('项目组卡片对话');
     // Dormancy: a single-user conversation without an owner keeps the
     // cross-conversation listing exactly as before.
-    const convSingle = conversations.openDirect(bot.id).conversation;
-    const dormantState = memory.myStateSection(bot.id, convSingle.id);
+    const convSingle = (await conversations.openDirect(bot.id)).conversation;
+    const dormantState = await memory.myStateSection(bot.id, convSingle.id);
     expect(dormantState).toContain('项目组卡片对话');
     expect(dormantState).toContain('与用户的单聊');
   });
@@ -517,8 +534,8 @@ describe('MemoryService audience scoping (C12)', () => {
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
     const messages = core.services.domain!.messages;
-    const convA = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
-    const msgA = messages.append({
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const msgA = await messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -545,13 +562,15 @@ describe('MemoryService audience scoping (C12)', () => {
       triggerMessages: [msgA],
     });
     expect(ok.ok).toBe(true);
-    expect(memory.profileStore.pendingProposals(PR_A).map((p) => (p.payload as { content?: string }).content)).toContain(
-      'A 偏好邮件沟通',
-    );
-    expect(memory.profileStore.pendingProposals('')).toHaveLength(0);
+    expect(
+      (await memory.profileStore.pendingProposals(PR_A)).map(
+        (p) => (p.payload as { content?: string }).content,
+      ),
+    ).toContain('A 偏好邮件沟通');
+    expect(await memory.profileStore.pendingProposals('')).toHaveLength(0);
 
     // Same content from B: a second entry, no cross-principal dedupe.
-    const msgB = messages.append({
+    const msgB = await messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -567,7 +586,11 @@ describe('MemoryService audience scoping (C12)', () => {
     });
     expect(okB.ok).toBe(true);
     expect(okB.item!.id).not.toBe(ok.item!.id);
-    expect(memory.storeFor(bot.id).activeItems().filter((item) => item.content.includes('邮件沟通'))).toHaveLength(2);
+    expect(
+      (await (await memory.storeFor(bot.id)).activeItems()).filter((item) =>
+        item.content.includes('邮件沟通'),
+      ),
+    ).toHaveLength(2);
   });
 });
 
@@ -579,7 +602,7 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
     const otherBot = await makeBot(core, '阿另');
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
-    const convA = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
 
     // Project P: pr_A enrolled; project Q: not enrolled.
     const projectP = (await makeProject(core, '项目P', [bot.id, otherBot.id])).id;
@@ -590,8 +613,8 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
       )
       .run(projectP, PR_A, Date.now());
 
-    const store = memory.storeFor(bot.id);
-    const shared = store.insert({
+    const store = await memory.storeFor(bot.id);
+    const shared = await store.insert({
       kind: 'fact',
       content: '共享条目',
       source: 'explicit',
@@ -600,7 +623,7 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    const ownedA = store.insert({
+    const ownedA = await store.insert({
       kind: 'fact',
       content: 'A 的条目',
       source: 'explicit',
@@ -611,18 +634,18 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    const ownedB = store.insert({
+    const ownedB = await store.insert({
       kind: 'fact',
       content: 'B 的条目',
       source: 'explicit',
       evidence: [],
       origin: 'private',
-      originConversationId: convBId(core, bot.id),
+      originConversationId: await convBId(core, bot.id),
       sourcePrincipalId: PR_B,
       confidence: 1,
       sensitivity: 'normal',
     });
-    const inP = store.insert({
+    const inP = await store.insert({
       kind: 'fact',
       content: '项目 P 条目',
       source: 'explicit',
@@ -633,7 +656,7 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
       confidence: 1,
       sensitivity: 'normal',
     });
-    const inQ = store.insert({
+    const inQ = await store.insert({
       kind: 'fact',
       content: '项目 Q 条目',
       source: 'explicit',
@@ -674,7 +697,12 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     // Visible entries remain editable / retractable.
-    await callAs(core, 'memory.update', { botId: bot.id, id: ownedA.id, content: 'A 的条目 v2' }, PR_A);
+    await callAs(
+      core,
+      'memory.update',
+      { botId: bot.id, id: ownedA.id, content: 'A 的条目 v2' },
+      PR_A,
+    );
     await callAs(core, 'memory.retract', { botId: bot.id, id: inP.id }, PR_A);
     const after = (await callAs(core, 'memory.list', { botId: bot.id }, PR_A)) as {
       items: Array<{ id: string; content: string; status: string }>;
@@ -696,9 +724,11 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
 });
 
 /** B's direct conversation id for one bot (owner-scoped direct lookup). */
-function convBId(core: CoreHarness, botId: string): string {
-  const conversation = core.services.domain!.conversations.openDirect(botId, {
-    ownerPrincipalId: PR_B,
-  }).conversation;
+async function convBId(core: CoreHarness, botId: string): Promise<string> {
+  const conversation = (
+    await core.services.domain!.conversations.openDirect(botId, {
+      ownerPrincipalId: PR_B,
+    })
+  ).conversation;
   return conversation.id;
 }

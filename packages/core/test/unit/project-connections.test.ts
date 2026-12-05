@@ -77,18 +77,18 @@ describe('projectConnectionSetsOf / projectConnectionsFor', () => {
     expect([...sets.mcp]).toEqual(['pli_1']);
   });
 
-  it('空行 / 非项目会话 = 空集（常量单例）', () => {
+  it('空行 / 非项目会话 = 空集（常量单例）', async () => {
     expect(projectConnectionSetsOf([])).toBe(EMPTY_PROJECT_CONNECTIONS);
     let calls = 0;
     const projects = {
-      pluginConnectionsOf: () => {
+      pluginConnectionsOf: async () => {
         calls += 1;
         return [row('p', 'mail', 'mal_a')];
       },
     };
-    expect(projectConnectionsFor(projects, null)).toBe(EMPTY_PROJECT_CONNECTIONS);
+    expect(await projectConnectionsFor(projects, null)).toBe(EMPTY_PROJECT_CONNECTIONS);
     expect(calls).toBe(0);
-    expect([...projectConnectionsFor(projects, 'conv_project').mail]).toEqual(['mal_a']);
+    expect([...(await projectConnectionsFor(projects, 'conv_project')).mail]).toEqual(['mal_a']);
     expect(calls).toBe(1);
   });
 });
@@ -108,7 +108,14 @@ describe('MCP 实例：项目级授权的实例行并入 Bot 自己的勾选', (
   it('插件未在本项目启用时，项目授权实例也不放行（启用集仍是最外层门槛）', () => {
     const server = instanceServer('io.github.tester/mcp', 'pli_a');
     expect(serverForBot(server, [], new Set(), new Set(['pli_a']))).toBe(false);
-    expect(serverForBot(instanceServer('io.github.tester/mcp', 'pli_a', false), [], new Set(['io.github.tester/mcp']), new Set(['pli_a']))).toBe(false);
+    expect(
+      serverForBot(
+        instanceServer('io.github.tester/mcp', 'pli_a', false),
+        [],
+        new Set(['io.github.tester/mcp']),
+        new Set(['pli_a']),
+      ),
+    ).toBe(false);
   });
 
   it('serversForBot 与 Bot 自己的勾选取并集（顺序沿用入参）', () => {
@@ -129,44 +136,43 @@ describe('邮箱：项目级授权账号与 Bot 自己的绑定取并集', () =>
 
   // 与 MailService.accountsForBot 同语义的最小 stub：绑定集 ∪ 传进来的额外账号集。
   const mailStub = {
-    accountsForBot: (botId: string, extra?: ReadonlySet<string>) => {
+    accountsForBot: async (botId: string, extra?: ReadonlySet<string>) => {
       void botId;
-      return [
-        bound,
-        ...[projectOnly, disabledPlugin].filter((account) => extra?.has(account.id)),
-      ];
+      return [bound, ...[projectOnly, disabledPlugin].filter((account) => extra?.has(account.id))];
     },
   };
 
-  it('非项目会话只看绑定；项目会话里未绑定的授权账号也可见', () => {
-    expect(mailBoundFor(mailStub, 'bot', enabled)).toBe(true); // 有绑定
+  it('非项目会话只看绑定；项目会话里未绑定的授权账号也可见', async () => {
+    expect(await mailBoundFor(mailStub, 'bot', enabled)).toBe(true); // 有绑定
     expect(
-      visibleMailAccounts(mailStub.accountsForBot('bot'), enabled).map((a) => a.id),
+      visibleMailAccounts(await mailStub.accountsForBot('bot'), enabled).map((a) => a.id),
     ).toEqual(['mal_bound']);
     expect(
       visibleMailAccounts(
-        mailStub.accountsForBot('bot', new Set(['mal_project'])),
+        await mailStub.accountsForBot('bot', new Set(['mal_project'])),
         enabled,
       ).map((a) => a.id),
     ).toEqual(['mal_bound', 'mal_project']);
   });
 
-  it('项目授权账号的属主插件未启用时仍不可见（启用集是最外层门槛）', () => {
+  it('项目授权账号的属主插件未启用时仍不可见（启用集是最外层门槛）', async () => {
     expect(
       visibleMailAccounts(
-        mailStub.accountsForBot('bot', new Set(['mal_disabled'])),
+        await mailStub.accountsForBot('bot', new Set(['mal_disabled'])),
         enabled,
       ).map((a) => a.id),
     ).toEqual(['mal_bound']);
   });
 
-  it('只有项目授权账号、没有绑定时：项目会话内 mailBound 为真，非项目会话为假', () => {
-    const unbound = { accountsForBot: (botId: string, extra?: ReadonlySet<string>) => {
-      void botId;
-      return extra?.has('mal_project') ? [projectOnly] : [];
-    } };
-    expect(mailBoundFor(unbound, 'bot', enabled)).toBe(false);
-    expect(mailBoundFor(unbound, 'bot', enabled, new Set(['mal_project']))).toBe(true);
-    expect(mailBoundFor(unbound, null, enabled, new Set(['mal_project']))).toBe(false);
+  it('只有项目授权账号、没有绑定时：项目会话内 mailBound 为真，非项目会话为假', async () => {
+    const unbound = {
+      accountsForBot: async (botId: string, extra?: ReadonlySet<string>) => {
+        void botId;
+        return extra?.has('mal_project') ? [projectOnly] : [];
+      },
+    };
+    expect(await mailBoundFor(unbound, 'bot', enabled)).toBe(false);
+    expect(await mailBoundFor(unbound, 'bot', enabled, new Set(['mal_project']))).toBe(true);
+    expect(await mailBoundFor(unbound, null, enabled, new Set(['mal_project']))).toBe(false);
   });
 });

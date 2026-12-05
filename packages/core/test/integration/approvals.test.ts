@@ -38,7 +38,10 @@ async function start(env: NodeJS.ProcessEnv = {}): Promise<TestStack> {
 }
 
 function workspaceOf(
-  stackOrCore: { core?: { services: { paths: { home: string } } }; services?: { paths: { home: string } } },
+  stackOrCore: {
+    core?: { services: { paths: { home: string } } };
+    services?: { paths: { home: string } };
+  },
   botId: string,
   conversationId: string,
 ): string {
@@ -47,12 +50,15 @@ function workspaceOf(
 }
 
 async function pendingApproval(core: TestStack, conversationId: string): Promise<Approval> {
-  return waitFor(async () => {
-    const result = (await core.rpc.call('approvals.list', { conversationId })) as {
-      approvals: Approval[];
-    };
-    return result.approvals.find((a) => a.status === 'pending') ?? null;
-  }, { label: 'pending approval' });
+  return waitFor(
+    async () => {
+      const result = (await core.rpc.call('approvals.list', { conversationId })) as {
+        approvals: Approval[];
+      };
+      return result.approvals.find((a) => a.status === 'pending') ?? null;
+    },
+    { label: 'pending approval' },
+  );
 }
 
 /**
@@ -146,18 +152,21 @@ describe('access approvals for file tools (P03)', () => {
     // own card — D75 W3 — is not an approval card.)
     const messages1 = await listAllMessages(core, conv.id);
     const approvalCards = messages1.filter(
-      (m) =>
-        m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'access',
+      (m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'access',
     );
     expect(approvalCards).toEqual([]);
     // The approvals themselves still persist (approvals.list keeps them).
     const listed = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
       approvals: Array<{ kind: string; status: string }>;
     };
-    expect(listed.approvals.filter((a) => a.kind === 'access' && a.status !== 'pending')).toHaveLength(2);
+    expect(
+      listed.approvals.filter((a) => a.kind === 'access' && a.status !== 'pending'),
+    ).toHaveLength(2);
     const visible1 = await listMessages(core, conv.id);
     expect(
-      visible1.filter((m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'access'),
+      visible1.filter(
+        (m) => m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'access',
+      ),
     ).toEqual([]);
     const left = (await core.rpc.call('grants.list', { conversationId: conv.id })) as {
       grants: unknown[];
@@ -235,7 +244,11 @@ describe('access approvals for file tools (P03)', () => {
       'mock-main',
       inTask(
         [
-          step().replyToolCall('request_access', { path: dir, access: 'write', reason: '批量写入前申请' }),
+          step().replyToolCall('request_access', {
+            path: dir,
+            access: 'write',
+            reason: '批量写入前申请',
+          }),
           step().replyText('申请好了'),
         ],
         'RELAY-GRANT',
@@ -244,9 +257,17 @@ describe('access approvals for file tools (P03)', () => {
     await sendBatch(core, conv.id, ['申请访问']);
     const approval = await pendingApproval(core, conv.id);
     expect(approval.kind).toBe('access');
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true, duration: 'conversation' });
+    await core.rpc.call('approvals.decide', {
+      id: approval.id,
+      approve: true,
+      duration: 'conversation',
+    });
     await waitForTask(core, conv.id, 'completed');
-    await waitForMessage(core, conv.id, (m) => 'text' in m.content && m.content.text === 'RELAY-GRANT');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => 'text' in m.content && m.content.text === 'RELAY-GRANT',
+    );
 
     // The grant is listed and scoped to bot + conversation. The stored path is
     // the canonical (realpath) form, so compare through canonicalPath.
@@ -414,7 +435,13 @@ describe('access approvals for file tools (P03)', () => {
     const bot = await makeBot(core, '小取', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
     const dir = fsMkdtemp();
-    llm.script('mock-main', inTask([step().replyToolCall('write', { path: `${dir}/x.txt`, content: 'x' }), step().replyText('不该到达')]));
+    llm.script(
+      'mock-main',
+      inTask([
+        step().replyToolCall('write', { path: `${dir}/x.txt`, content: 'x' }),
+        step().replyText('不该到达'),
+      ]),
+    );
     await sendBatch(core, conv.id, ['写外部']);
     const approval = await pendingApproval(core, conv.id);
     const runId = (await latestTask(core, conv.id)).id;
@@ -426,7 +453,9 @@ describe('access approvals for file tools (P03)', () => {
         const result = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
           approvals: Approval[];
         };
-        return result.approvals.find((a) => a.id === approval.id && a.status === 'cancelled') ?? null;
+        return (
+          result.approvals.find((a) => a.id === approval.id && a.status === 'cancelled') ?? null
+        );
       },
       { label: 'approval cancelled' },
     );
@@ -440,7 +469,13 @@ describe('access approvals for file tools (P03)', () => {
     const bot2 = await makeBot(core, '小启', { runtime: { codemode_enabled: false } });
     const conv2 = await openDirect(core, bot2.id);
     const dir2 = fsMkdtemp();
-    llm.script('mock-main', inTask([step().replyToolCall('write', { path: `${dir2}/x.txt`, content: 'x' }), step().replyText('x')]));
+    llm.script(
+      'mock-main',
+      inTask([
+        step().replyToolCall('write', { path: `${dir2}/x.txt`, content: 'x' }),
+        step().replyText('x'),
+      ]),
+    );
     await sendBatch(core, conv2.id, ['再来一次']);
     await pendingApproval(core, conv2.id);
 
@@ -449,23 +484,32 @@ describe('access approvals for file tools (P03)', () => {
     await llm.stop();
     const { startMockLlm } = await import('@kepcup/testkit');
     const llm2 = await startMockLlm();
-    const restarted = await createTestStack({ home, keystore, env: { KEPCUP_MOCK_LLM_URL: mockUrl } });
+    const restarted = await createTestStack({
+      home,
+      keystore,
+      env: { KEPCUP_MOCK_LLM_URL: mockUrl },
+    });
     // The seeded mock provider keeps the old port; align it like start does.
     // (No model calls happen in the assertions below, so this is informational.)
     void llm2;
     try {
-      const approvals = (await restarted.core.rpc.call('approvals.list', { conversationId: conv2.id })) as {
+      const approvals = (await restarted.core.rpc.call('approvals.list', {
+        conversationId: conv2.id,
+      })) as {
         approvals: Approval[];
       };
       expect(approvals.approvals.filter((a) => a.status === 'pending').length).toBe(0);
       expect(approvals.approvals.some((a) => a.status === 'cancelled')).toBe(true);
-      const runs2 = (await restarted.core.rpc.call('runs.list', { conversationId: conv2.id, limit: 5 })) as {
+      const runs2 = (await restarted.core.rpc.call('runs.list', {
+        conversationId: conv2.id,
+        limit: 5,
+      })) as {
         runs: Run[];
       };
       expect(runs2.runs.find((r) => r.loopType === 'task')!.status).toBe('interrupted');
       const services = restarted.core.services.domain!;
       const cancelled = approvals.approvals.find((a) => a.status === 'cancelled')!;
-      expect(services.approvals.renderContextLine(cancelled)).toContain('已取消');
+      expect(await services.approvals.renderContextLine(cancelled)).toContain('已取消');
     } finally {
       await restarted.cleanup();
       await rmP03(home);
@@ -488,9 +532,13 @@ describe('access approvals for file tools (P03)', () => {
     await sendBatch(core, conv.id, ['读数据库文件']);
     await waitForRun(core, conv.id, 'completed', { timeoutMs: 60_000 });
 
-    const runsDb = (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 5 }) as { runs: Run[] }).runs;
+    const runsDb = (
+      (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 5 })) as { runs: Run[] }
+    ).runs;
     const steps = await stepsOf(core, runsDb.find((r) => r.loopType === 'turn')!.id);
-    const readResult = steps.find((s) => s.type === 'tool_result' && s.payload['toolName'] === 'read');
+    const readResult = steps.find(
+      (s) => s.type === 'tool_result' && s.payload['toolName'] === 'read',
+    );
     expect(readResult!.payload['ok']).toBe(false);
     expect(String(readResult!.payload['content'])).toContain('PATH_OUT_OF_SCOPE');
   }, 120_000);
@@ -514,7 +562,7 @@ describe('access approvals for file tools (P03)', () => {
     await sendBatch(core, conv.id, ['统计数据库大小']);
     await waitForTask(core, conv.id, 'completed');
 
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 100);
     const blocked = audit.find((a) => a.action === 'exec_blocked');
     expect(blocked).toBeDefined();
     expect(String(blocked!.detail['command'])).toContain('main.db');
@@ -544,7 +592,10 @@ describe('access approvals for file tools (P03)', () => {
       'mock-main',
       inTask([
         step().replyToolCall('request_access', { path: outside, access: 'write', reason: 'w' }),
-        step().replyToolCall('request_unsandboxed', { command: 'echo unattended-ok', reason: '需要沙箱外' }),
+        step().replyToolCall('request_unsandboxed', {
+          command: 'echo unattended-ok',
+          reason: '需要沙箱外',
+        }),
         step().replyToolCall('bash', { command: 'touch confirm-ok.txt' }),
         step().replyText('都批准了'),
       ]),
@@ -568,7 +619,7 @@ describe('access approvals for file tools (P03)', () => {
     expect(autoCards).toEqual([]);
 
     // Audit trail for every auto-approval.
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 100);
     expect(audit.filter((a) => a.action === 'approval_auto').length).toBeGreaterThanOrEqual(2);
     expect(audit.some((a) => a.action === 'exec_unsandboxed')).toBe(true);
 
@@ -591,7 +642,12 @@ describe('access approvals for file tools (P03)', () => {
     const conv = await openDirect(core, bot.id);
     await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
     const approvals = core.services.domain!.approvals;
-    const identity = { runId: 'run_mcp_unattended', botId: bot.id, conversationId: conv.id, loopType: 'task' as const };
+    const identity = {
+      runId: 'run_mcp_unattended',
+      botId: bot.id,
+      conversationId: conv.id,
+      loopType: 'task' as const,
+    };
     const outcomes = [];
     for (const risk of ['read', 'write', 'destructive'] as const) {
       outcomes.push(
@@ -607,20 +663,32 @@ describe('access approvals for file tools (P03)', () => {
     // Every tier is approved on its own: no pending card, no refusal.
     expect(outcomes.map((o) => o.decision)).toEqual(['approved', 'approved', 'approved']);
     expect(outcomes.every((o) => o.approval.autoApproved === true)).toBe(true);
-    expect(outcomes.map((o) => o.approval.payload['risk'])).toEqual(['read', 'write', 'destructive']);
+    expect(outcomes.map((o) => o.approval.payload['risk'])).toEqual([
+      'read',
+      'write',
+      'destructive',
+    ]);
     const listed = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
       approvals: Approval[];
     };
     expect(listed.approvals.filter((a) => a.kind === 'mcp_tool' && a.autoApproved)).toHaveLength(3);
     expect(listed.approvals.some((a) => a.status === 'pending')).toBe(false);
     // auto_approved=1 rows carry the risk into the audit trail and the summary.
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 50);
-    const autoEntries = audit.filter((a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool');
-    expect(autoEntries.map((a) => a.detail['risk']).sort()).toEqual(['destructive', 'read', 'write']);
-    const summary = approvals.summary();
-    expect(summary.find((row) => row.detail.includes('tool_destructive'))?.detail).toContain('破坏性');
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 50);
+    const autoEntries = audit.filter(
+      (a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool',
+    );
+    expect(autoEntries.map((a) => a.detail['risk']).sort()).toEqual([
+      'destructive',
+      'read',
+      'write',
+    ]);
+    const summary = await approvals.summary();
+    expect(summary.find((row) => row.detail.includes('tool_destructive'))?.detail).toContain(
+      '破坏性',
+    );
     // The folded context line says it was auto-approved and names the tier.
-    const line = approvals.renderContextLine(outcomes[1]!.approval);
+    const line = await approvals.renderContextLine(outcomes[1]!.approval);
     expect(line).toContain('无人值守自动批准（写入）');
     expect(line).toContain('tool_write');
   }, 60_000);
@@ -634,7 +702,11 @@ describe('access approvals for file tools (P03)', () => {
       'mock-main',
       inTask(
         [
-          step().replyToolCall('request_access', { path: dir, access: 'write', reason: '要写文件' }),
+          step().replyToolCall('request_access', {
+            path: dir,
+            access: 'write',
+            reason: '要写文件',
+          }),
           step().replyText('请求已发'),
         ],
         'RELAY-CARD',
@@ -659,7 +731,11 @@ describe('access approvals for file tools (P03)', () => {
       { label: 'first run completes', timeoutMs: 60_000 },
     );
     await waitForTask(core, conv.id, 'completed');
-    await waitForMessage(core, conv.id, (m) => 'text' in m.content && m.content.text === 'RELAY-CARD');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => 'text' in m.content && m.content.text === 'RELAY-CARD',
+    );
 
     // The card notifications never enter the bot's context: the continued
     // request shows no folded approval record line (user turns still do).
@@ -685,7 +761,7 @@ describe('access approvals for file tools (P03)', () => {
       loopType: 'turn' as const,
     };
     let decided: string | null = null;
-    const approval = approvals.submitNonBlocking(
+    const approval = await approvals.submitNonBlocking(
       identity,
       'profile_change',
       { changes: [{ field: 'persona.tone', value: '更简洁' }], reason: '用户说「你太啰嗦了」' },
@@ -698,84 +774,105 @@ describe('access approvals for file tools (P03)', () => {
     expect(approval.status).toBe('pending');
     expect(approval.autoApproved).toBe(false);
     // 未发生自动批准：无人值守摘要里没有它。
-    expect(approvals.summary().some((entry) => entry.approvalId === approval.id)).toBe(false);
+    expect((await approvals.summary()).some((entry) => entry.approvalId === approval.id)).toBe(
+      false,
+    );
     // 用户回来后手动批准照常生效。
-    approvals.decide(approval.id, true);
-    expect(approvals.get(approval.id)!.status).toBe('approved');
+    await approvals.decide(approval.id, true);
+    expect((await approvals.get(approval.id))!.status).toBe('approved');
   }, 60_000);
 });
 
 describe('confirm mode (sandbox unavailable, P03)', () => {
   // `touch` is a POSIX command; Windows runs shell commands in WSL2 (P12), not on the CI host.
-  it.skipIf(process.platform === 'win32')('requires a command approval for non-allowlisted commands and executes after approval', async () => {
-    const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小确', { runtime: { codemode_enabled: false } });
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'requires a command approval for non-allowlisted commands and executes after approval',
+    async () => {
+      const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
+      const bot = await makeBot(core, '小确', { runtime: { codemode_enabled: false } });
+      const conv = await openDirect(core, bot.id);
 
-    llm.script(
-      'mock-main',
-      inTask([
-        step().replyToolCall('bash', { command: 'touch confirm-marker' }),
-        step().replyText('执行过了'),
-      ]),
-    );
-    await sendBatch(core, conv.id, ['建个文件']);
-    const approval = await pendingApproval(core, conv.id);
-    expect(approval.kind).toBe('command');
-    expect(String(approval.payload['command'])).toBe('touch confirm-marker');
+      llm.script(
+        'mock-main',
+        inTask([
+          step().replyToolCall('bash', { command: 'touch confirm-marker' }),
+          step().replyText('执行过了'),
+        ]),
+      );
+      await sendBatch(core, conv.id, ['建个文件']);
+      const approval = await pendingApproval(core, conv.id);
+      expect(approval.kind).toBe('command');
+      expect(String(approval.payload['command'])).toBe('touch confirm-marker');
 
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    await waitForTask(core, conv.id, 'completed');
-    const workspace = workspaceOf(core, bot.id, conv.id);
-    expect(existsSync(path.join(workspace, 'confirm-marker'))).toBe(true);
-  }, 120_000);
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+      await waitForTask(core, conv.id, 'completed');
+      const workspace = workspaceOf(core, bot.id, conv.id);
+      expect(existsSync(path.join(workspace, 'confirm-marker'))).toBe(true);
+    },
+    120_000,
+  );
 
-  it.skipIf(process.platform === 'win32')('runs allowlisted read-only commands without confirmation but confirms non-allowlisted commands', async () => {
-    const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
-    const bot = await makeBot(core, '小白', { runtime: { codemode_enabled: false } });
-    const conv = await openDirect(core, bot.id);
-    const workspace = workspaceOf(core, bot.id, conv.id);
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(path.join(workspace, 'in.txt'), 'workspace-file');
+  it.skipIf(process.platform === 'win32')(
+    'runs allowlisted read-only commands without confirmation but confirms non-allowlisted commands',
+    async () => {
+      const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
+      const bot = await makeBot(core, '小白', { runtime: { codemode_enabled: false } });
+      const conv = await openDirect(core, bot.id);
+      const workspace = workspaceOf(core, bot.id, conv.id);
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(path.join(workspace, 'in.txt'), 'workspace-file');
 
-    // Allowlisted + paths inside workspace -> runs directly.
-    llm.script(
-      'mock-main',
-      inTask([step().replyToolCall('bash', { command: 'cat in.txt' }), step().replyText('读到了')], 'RELAY-IN'),
-    );
-    await sendBatch(core, conv.id, ['看下文件']);
-    await waitForTask(core, conv.id, 'completed');
-    await waitForMessage(core, conv.id, (m) => 'text' in m.content && m.content.text === 'RELAY-IN');
-    const approvals1 = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
-      approvals: Approval[];
-    };
-    expect(approvals1.approvals.length).toBe(0);
+      // Allowlisted + paths inside workspace -> runs directly.
+      llm.script(
+        'mock-main',
+        inTask(
+          [step().replyToolCall('bash', { command: 'cat in.txt' }), step().replyText('读到了')],
+          'RELAY-IN',
+        ),
+      );
+      await sendBatch(core, conv.id, ['看下文件']);
+      await waitForTask(core, conv.id, 'completed');
+      await waitForMessage(
+        core,
+        conv.id,
+        (m) => 'text' in m.content && m.content.text === 'RELAY-IN',
+      );
+      const approvals1 = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
+        approvals: Approval[];
+      };
+      expect(approvals1.approvals.length).toBe(0);
 
-    // Not allowlisted (touch writes) -> needs approval, even outside the workspace.
-    const outsideDir = fsMkdtemp();
-    llm.script(
-      'mock-main',
-      inTask([
-        step().replyToolCall('bash', { command: `touch ${outsideDir}/out.txt` }),
-        step().replyText('需要确认'),
-      ]),
-    );
-    await sendBatch(core, conv.id, ['写外面的']);
-    const approval = await pendingApproval(core, conv.id);
-    expect(approval.kind).toBe('command');
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: false });
-    await waitFor(
-      async () => {
-        const runs = (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 20 })) as {
-          runs: Run[];
-        };
-        return runs.runs.filter((r) => r.loopType === 'task' && r.status === 'completed').length === 2
-          ? true
-          : null;
-      },
-      { label: 'second task completes', timeoutMs: 60_000 },
-    );
-  }, 120_000);
+      // Not allowlisted (touch writes) -> needs approval, even outside the workspace.
+      const outsideDir = fsMkdtemp();
+      llm.script(
+        'mock-main',
+        inTask([
+          step().replyToolCall('bash', { command: `touch ${outsideDir}/out.txt` }),
+          step().replyText('需要确认'),
+        ]),
+      );
+      await sendBatch(core, conv.id, ['写外面的']);
+      const approval = await pendingApproval(core, conv.id);
+      expect(approval.kind).toBe('command');
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: false });
+      await waitFor(
+        async () => {
+          const runs = (await core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 20,
+          })) as {
+            runs: Run[];
+          };
+          return runs.runs.filter((r) => r.loopType === 'task' && r.status === 'completed')
+            .length === 2
+            ? true
+            : null;
+        },
+        { label: 'second task completes', timeoutMs: 60_000 },
+      );
+    },
+    120_000,
+  );
 });
 
 describe('unsandboxed execution (P03)', () => {
@@ -787,7 +884,10 @@ describe('unsandboxed execution (P03)', () => {
     llm.script(
       'mock-main',
       inTask([
-        step().replyToolCall('request_unsandboxed', { command: 'echo direct-$(date +%s)', reason: 'Docker 需要' }),
+        step().replyToolCall('request_unsandboxed', {
+          command: 'echo direct-$(date +%s)',
+          reason: 'Docker 需要',
+        }),
         step().replyText('沙箱外执行完成'),
       ]),
     );
@@ -799,7 +899,7 @@ describe('unsandboxed execution (P03)', () => {
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     await waitForTask(core, conv.id, 'completed');
 
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 100);
     expect(audit.some((a) => a.action === 'exec_unsandboxed')).toBe(true);
     // os.homedir exists only to keep the temp dir referenced for cleanup tools.
     void os.homedir();
@@ -871,7 +971,10 @@ rl.on('line', (line) => {
 });
 `;
 
-type W4Approval = Approval & { payloadHash?: string; effect?: { status: string; receipt?: Record<string, string> } };
+type W4Approval = Approval & {
+  payloadHash?: string;
+  effect?: { status: string; receipt?: Record<string, string> };
+};
 
 async function w4Stack() {
   const stack = await start();
@@ -901,7 +1004,10 @@ async function w4Stack() {
   return { ...stack, bot, conv };
 }
 
-async function mcpApprovals(core: TestStack['core'], conversationId: string): Promise<W4Approval[]> {
+async function mcpApprovals(
+  core: TestStack['core'],
+  conversationId: string,
+): Promise<W4Approval[]> {
   const result = (await core.rpc.call('approvals.list', { conversationId })) as {
     approvals: W4Approval[];
   };
@@ -951,7 +1057,11 @@ describe('approval effect dedupe and receipts (W4)', () => {
     expect(first.payloadHash).toMatch(/^[0-9a-f]{64}$/);
     // A decision bound to another payload is refused; the card stays pending.
     await expect(
-      core.rpc.call('approvals.decide', { id: first.id, approve: true, payloadHash: 'f'.repeat(64) }),
+      core.rpc.call('approvals.decide', {
+        id: first.id,
+        approve: true,
+        payloadHash: 'f'.repeat(64),
+      }),
     ).rejects.toMatchObject({ code: 'APPROVAL_STALE' });
     expect((await mcpApprovals(core, conv.id))[0]!.status).toBe('pending');
     await core.rpc.call('approvals.decide', {
@@ -993,7 +1103,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
       effects: Array<{ status: string; approvalId: string | null }>;
     };
     expect(effects.effects.map((e) => e.status)).toEqual(['completed', 'completed']);
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 200);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 200);
     expect(audit.find((a) => a.action === 'approval_deduped')?.detail).toMatchObject({
       kind: 'mcp_tool',
       verdict: 'completed',
@@ -1147,8 +1257,12 @@ describe('approval effect dedupe and receipts (W4)', () => {
     const summary = (await core.rpc.call('unattended.summary', {})) as {
       items: Array<{ approvalId: string; effectStatus?: string }>;
     };
-    expect(summary.items.find((i) => i.approvalId === cards[0]!.id)?.effectStatus).toBe('completed');
-    expect(summary.items.find((i) => i.approvalId === cards[1]!.id)?.effectStatus).toBe('uncertain');
+    expect(summary.items.find((i) => i.approvalId === cards[0]!.id)?.effectStatus).toBe(
+      'completed',
+    );
+    expect(summary.items.find((i) => i.approvalId === cards[1]!.id)?.effectStatus).toBe(
+      'uncertain',
+    );
   }, 120_000);
   it('effect (复查 B1): cancelling a task while its card waits, then continuing it, asks again', async () => {
     const { core, llm, conv } = await w4Stack();
@@ -1183,16 +1297,20 @@ describe('approval effect dedupe and receipts (W4)', () => {
 
     // The bot continues the cancelled task: the same call shows a card again.
     llm.script('mock-main', [
-      step().inTurn().replyToolCall('start_task', {
-        title: '重发',
-        instruction: '接着发',
-        source_message_ids: [],
-        writes: false,
-        continues_task_id: task.id,
-        capabilities: ['mcp:chat'],
-      }),
+      step()
+        .inTurn()
+        .replyToolCall('start_task', {
+          title: '重发',
+          instruction: '接着发',
+          source_message_ids: [],
+          writes: false,
+          continues_task_id: task.id,
+          capabilities: ['mcp:chat'],
+        }),
       step().inTurn().replyText('好的'),
-      step().inTask().replyToolCall('mcp_chat_send_message', { to: 'ann@example.com', text: '取消' }),
+      step()
+        .inTask()
+        .replyToolCall('mcp_chat_send_message', { to: 'ann@example.com', text: '取消' }),
       step().inTask().replyText('发了'),
       step().inTurn().replyText('W4-RELAY-B1'),
     ]);
@@ -1253,7 +1371,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
       first.llm.script(
         'mock-main',
         viaTask({
-        capabilities: ['mcp:chat'],
+          capabilities: ['mcp:chat'],
           writes: false,
           taskSteps: [
             step().replyToolCall('mcp_chat_send_message', { to: 'ann@example.com', text: '退出' }),
@@ -1264,7 +1382,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
       await sendBatch(first.core, conv.id, ['发一条']);
       await pendingMcp(first.core, conv.id);
       taskId = (await latestTask(first.core, conv.id)).id;
-      const effects = first.core.services.domain!.effects.listForRun(taskId);
+      const effects = await first.core.services.domain!.effects.listForRun(taskId);
       expect(effects.map((e) => e.status)).toEqual(['intended']);
     } finally {
       await first.close(); // quit while the card waits
@@ -1279,15 +1397,16 @@ describe('approval effect dedupe and receipts (W4)', () => {
       // Never ran: denied by recovery (not 结果未知) — and no review needed.
       expect(effects.effects.map((e) => e.status)).toEqual(['denied']);
       llm.script('mock-main', [
-        step().inTask().replyToolCall('mcp_chat_send_message', { to: 'ann@example.com', text: '退出' }),
+        step()
+          .inTask()
+          .replyToolCall('mcp_chat_send_message', { to: 'ann@example.com', text: '退出' }),
         step().inTask().replyText('这次发了'),
         step().inTurn().replyText('W4-RELAY-RESTART'),
         step().inTurn().replyText('W4-RELAY-RESTART'),
       ]);
       await core.rpc.call('runs.retry', { runId: taskId });
       const card = await waitFor(
-        async () =>
-          (await mcpApprovals(core, convId)).find((a) => a.status === 'pending') ?? null,
+        async () => (await mcpApprovals(core, convId)).find((a) => a.status === 'pending') ?? null,
         { label: 'card after retry', timeoutMs: 30_000 },
       );
       expect(card.payload['priorEffect']).toBeUndefined();
@@ -1311,8 +1430,14 @@ describe('approval effect dedupe and receipts (W4)', () => {
       viaTask({
         capabilities: ['mcp:chat'],
         taskSteps: [
-          step().replyToolCall('request_unsandboxed', { command: 'echo w4-repeat', reason: '同步' }),
-          step().replyToolCall('request_unsandboxed', { command: 'echo w4-repeat', reason: '同步' }),
+          step().replyToolCall('request_unsandboxed', {
+            command: 'echo w4-repeat',
+            reason: '同步',
+          }),
+          step().replyToolCall('request_unsandboxed', {
+            command: 'echo w4-repeat',
+            reason: '同步',
+          }),
           step().replyText('跑了两次'),
         ],
         relay: 'W4-RELAY-S1',
@@ -1358,10 +1483,10 @@ describe('approval effect dedupe and receipts (W4)', () => {
     const flagged = await pendingMcp(core, conv.id);
     expect(flagged.payload['priorEffect']).toMatchObject({ status: 'uncertain' });
     const task = await latestTask(core, conv.id);
-    core.services.orchestrator!.tasks.sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
+    await core.services.orchestrator!.tasks.sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
     const failed = await waitFor(
-      () => {
-        const run = core.services.domain!.runs.get(task.id);
+      async () => {
+        const run = await core.services.domain!.runs.get(task.id);
         return run?.status === 'failed' ? run : null;
       },
       { label: 'task failed' },
@@ -1382,7 +1507,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
       conversationId: conv.id,
       loopType: 'turn' as const,
     };
-    const approval = approvals.submitNonBlocking(
+    const approval = await approvals.submitNonBlocking(
       identity,
       'profile_change',
       { changes: [{ field: 'persona.tone', value: '更简洁' }], reason: '测试' },
@@ -1417,5 +1542,4 @@ describe('approval effect dedupe and receipts (W4)', () => {
       (conflict as { details?: { decidedBy?: { id?: string } } } | null)?.details?.decidedBy,
     ).toEqual({ id: 'client-a', name: 'A 的 MacBook' });
   }, 60_000);
-
 });

@@ -246,7 +246,7 @@ describe('apps.ui.open and the protocol-handler channel', () => {
 
     const ui = env.stack.core.services.appUi!;
     const host = out.url.split('/')[2]!;
-    const page = ui.resource({ resourceId: out.resourceId, host });
+    const page = await ui.resource({ resourceId: out.resourceId, host });
     expect(page.html).toContain('fake mcp app page');
     expect(page.csp).toContain("default-src 'none'");
     expect(page.csp).toContain(`connect-src ${env.fake.url} https://api.example.com;`);
@@ -259,17 +259,17 @@ describe('apps.ui.open and the protocol-handler channel', () => {
     expect(page.csp).toContain("form-action 'none'");
     expect(page.csp).toContain("base-uri 'none'");
     // Wrong host / unknown id are refused.
-    expect(() =>
+    await expect(
       ui.resource({ resourceId: out.resourceId, host: 'app-000000000000000000000000' }),
-    ).toThrow();
-    expect(() => ui.resource({ resourceId: 'nope-nope-nope-nope-nope', host })).toThrow();
+    ).rejects.toThrow();
+    await expect(ui.resource({ resourceId: 'nope-nope-nope-nope-nope', host })).rejects.toThrow();
     // The platform method (main process → core) is the same path.
     const platform = env.stack.core.services.platformMethods['apps.ui.resource']!;
     expect(await platform.handle({ resourceId: out.resourceId, host })).toMatchObject({
       html: expect.stringContaining('fake mcp app page'),
     });
     await env.stack.core.rpc.call('apps.ui.close', { resourceId: out.resourceId });
-    expect(() => ui.resource({ resourceId: out.resourceId, host })).toThrow();
+    await expect(ui.resource({ resourceId: out.resourceId, host })).rejects.toThrow();
   }, 120_000);
 
   it('rejects a resource with the wrong MIME type, an empty body, or over 2 MB; accepts a base64 blob', async () => {
@@ -285,7 +285,7 @@ describe('apps.ui.open and the protocol-handler channel', () => {
     const out = await openCard(blob, await appCard(blob));
     const host = out.url.split('/')[2]!;
     expect(
-      blob.stack.core.services.appUi!.resource({ resourceId: out.resourceId, host }).html,
+      (await blob.stack.core.services.appUi!.resource({ resourceId: out.resourceId, host })).html,
     ).toContain('blob page');
   }, 180_000);
 
@@ -294,9 +294,9 @@ describe('apps.ui.open and the protocol-handler channel', () => {
     const out = await openCard(env, await appCard(env));
     const host = out.url.split('/')[2]!;
     await env.stack.core.rpc.call('settings.update', { mcpServers: [] });
-    expect(() =>
+    await expect(
       env.stack.core.services.appUi!.resource({ resourceId: out.resourceId, host }),
-    ).toThrow();
+    ).rejects.toThrow();
     await expect(
       env.stack.core.rpc.call('apps.ui.callTool', {
         resourceId: out.resourceId,
@@ -341,9 +341,9 @@ describe('UI-initiated tools/call', () => {
     expect(written.content[0]!.text).toBe('saved:hi');
     expect(env.fake.toolCalls.filter((c) => c.name === 'save_note')).toHaveLength(1);
     // Audited like any MCP call.
-    const audit = core.services
-      .domain!.audit.listByConversation(env.conversationId, 100)
-      .filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save_note');
+    const audit = (
+      await core.services.domain!.audit.listByConversation(env.conversationId, 100)
+    ).filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save_note');
     expect(audit).toHaveLength(1);
 
     // Denial: the app gets an error result, nothing reaches the server.

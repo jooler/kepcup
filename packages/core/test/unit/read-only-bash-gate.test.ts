@@ -57,7 +57,9 @@ function recordingGateway(executed: string[]): ToolGateway {
   } as unknown as ToolGateway;
 }
 
-function bashTool(readOnlyBash: boolean): { run: (command: string) => Promise<{ ok: boolean; content: string }> } {
+function bashTool(readOnlyBash: boolean): {
+  run: (command: string) => Promise<{ ok: boolean; content: string }>;
+} {
   const root = mkdtempSync(path.join(tmpdir(), 'kepcup-turn-bash-gate-'));
   roots.push(root);
   const executed: string[] = [];
@@ -118,7 +120,7 @@ describe('对话轮只读 bash 闸门（readOnlyBash）', () => {
  * 这里必须变红。
  */
 describe('对话轮工具面按 loopType 传 readOnlyBash', () => {
-  function surfaceBash(loopType: RunIdentity['loopType']) {
+  async function surfaceBash(loopType: RunIdentity['loopType']) {
     const root = mkdtempSync(path.join(tmpdir(), 'kepcup-turn-surface-'));
     roots.push(root);
     const executed: string[] = [];
@@ -128,7 +130,7 @@ describe('对话轮工具面按 loopType 传 readOnlyBash', () => {
       conversationId: 'conv',
       loopType,
     };
-    const tools = buildResponseTools({
+    const tools = await buildResponseTools({
       identity,
       deps: {
         messages: { append: () => ({ id: 'msg_1' }) },
@@ -159,7 +161,7 @@ describe('对话轮工具面按 loopType 传 readOnlyBash', () => {
   const turnCtx: ToolContext = { ...ctx };
 
   it('turn：git push 被拒且网关未执行', async () => {
-    const { tool, executed } = surfaceBash('turn');
+    const { tool, executed } = await surfaceBash('turn');
     const result = await tool.execute({ command: 'git push' }, turnCtx);
     expect(result.ok).toBe(false);
     expect(result.content).toContain('不是只读命令');
@@ -167,7 +169,7 @@ describe('对话轮工具面按 loopType 传 readOnlyBash', () => {
   });
 
   it('task：同一工具照常执行 git push', async () => {
-    const { tool, executed } = surfaceBash('task');
+    const { tool, executed } = await surfaceBash('task');
     await tool.execute({ command: 'git push' }, turnCtx);
     expect(executed).toEqual(['git push']);
   });

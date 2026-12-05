@@ -56,10 +56,10 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 
 async function waitForReflectionsDone(core: CoreHarness, count: number): Promise<void> {
   await waitFor(
-    () => {
-      const rows = core.services
+    async () => {
+      const rows = (await core.services
         .mainDb!.prepare("select status from jobs where type = 'reflection' order by created_at")
-        .all() as Array<{ status: string }>;
+        .all()) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
     { label: `${count} reflection job(s) done` },
@@ -72,7 +72,7 @@ async function seedTurn(
   conversationId: string,
   text: string,
 ): Promise<TurnMessages> {
-  const before = reflectionCount(stack.core);
+  const before = await reflectionCount(stack.core);
   stack.llm.script('mock-main', [step().replyText('好的')]);
   await sendDrafts(stack.core, conversationId, [{ text }]);
   await completedRun(stack.core, conversationId);
@@ -86,11 +86,11 @@ async function seedTurn(
   };
 }
 
-function reflectionCount(core: CoreHarness): number {
+async function reflectionCount(core: CoreHarness): Promise<number> {
   return (
-    core.services
+    (await core.services
       .mainDb!.prepare("select count(*) as n from jobs where type = 'reflection'")
-      .get() as {
+      .get()) as {
       n: number;
     }
   ).n;
@@ -259,8 +259,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       await completedRun(stack.core, conv.id);
       // 整理延迟冻结在 60s：提案保持 pending，直接断言落库结果。
       const proposals = await waitFor(
-        () => {
-          const pending = stack.core.services.memory!.profileStore.pendingProposals();
+        async () => {
+          const pending = await stack.core.services.memory!.profileStore.pendingProposals();
           return pending.length === 1 ? pending : null;
         },
         { label: 'one pending proposal (user evidence only)' },
@@ -577,7 +577,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       stack.llm.script('mock-main', [step().replyText('好')]);
       await sendDrafts(stack.core, conv.id, [{ text: '你好' }]);
       const turn = await completedRun(stack.core, conv.id);
-      stack.core.services.memory!.registerReflection({
+      await stack.core.services.memory!.registerReflection({
         runId: turn.id,
         botId: bot.id,
         conversationId: conv.id,
@@ -618,7 +618,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const primary = await completedRun(stack.core, conv.id);
       // primary 轮真实存在（反思执行时会 runs.update 它的 summary）；
       // 其余轮用合成 runId 登记即可——去抖合并只按 runId 去重。
-      stack.core.services.memory!.registerReflection({
+      await stack.core.services.memory!.registerReflection({
         runId: primary.id,
         botId: bot.id,
         conversationId: conv.id,
@@ -626,8 +626,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
         batchId: null,
         kind: 'turn',
       });
-      const register = (index: number) =>
-        stack.core.services.memory!.registerReflection({
+      const register = async (index: number) =>
+        await stack.core.services.memory!.registerReflection({
           runId: `run_synthetic_${index}`,
           botId: bot.id,
           conversationId: conv.id,
@@ -639,7 +639,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const key = `reflection_debounce:${bot.id}:${conv.id}`;
       // 差一轮满额：窗口不被延长也不提前。
       for (let index = 1; index < REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1; index += 1) {
-        register(index);
+        await register(index);
       }
       const before = stack.core.services
         .mainDb!.prepare('select run_after from jobs where dedupe_key = ?')
@@ -647,7 +647,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       expect(before.run_after).toBeGreaterThan(stack.core.services.clock.now());
 
       stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
-      register(REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1); // 第 MAX_RUNS 轮 → hasten
+      await register(REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1); // 第 MAX_RUNS 轮 → hasten
       const after = stack.core.services
         .mainDb!.prepare('select run_after, payload_json from jobs where dedupe_key = ?')
         .get(key) as { run_after: number; payload_json: string };
@@ -691,7 +691,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
         conversationId: conv.id,
         loopType: 'turn',
       };
-      const started = stack.core.services.orchestrator!.tasks.start(identity, {
+      const started = await stack.core.services.orchestrator!.tasks.start(identity, {
         title: '整理文件',
         instruction: '整理一下 workspace',
         sourceMessageIds: [],

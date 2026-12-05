@@ -65,33 +65,33 @@ function harness(options: HarnessOptions = {}) {
         };
   const deps: AdapterDeps = {
     settings: {
-      get: () => settings,
-      update: (patch) => {
+      get: async () => settings,
+      update: async (patch) => {
         settings = settingsSchema.parse({ ...settings, ...patch });
         return settings;
       },
     },
-    secrets: { hasValue: () => false, setValue: () => undefined },
-    providers: { list: () => [], setKey: () => undefined },
-    bots: { get: () => null },
+    secrets: { hasValue: async () => false, setValue: async () => undefined },
+    providers: { list: async () => [], setKey: async () => undefined },
+    bots: { get: async () => null },
     botProfiles: {
-      apply: () => ({ bot: {} as never, changedItemIds: [], settle: async () => undefined }),
+      apply: async () => ({ bot: {} as never, changedItemIds: [], settle: async () => undefined }),
     },
     publish: () => undefined,
     ...(embedding !== undefined ? { embedding } : {}),
   };
   const adapter = capabilityAdapter(deps);
   const target = { botId: null, conversationId: null, workdirId: null };
-  const write = (id: string, next: Record<string, string>): void => {
-    adapter.write!(item(id), { next, secrets: {} }, target);
+  const write = async (id: string, next: Record<string, string>): Promise<void> => {
+    await adapter.write!(item(id), { next, secrets: {} }, target);
   };
   return { write, settings: () => settings, modelChangedCalls };
 }
 
 describe('capability.embedding 适配器写入（M4.5 P1）', () => {
-  it('换 provider → 通知 memory 并清掉旧维度，modelChanged 看到的是新设置', () => {
+  it('换 provider → 通知 memory 并清掉旧维度，modelChanged 看到的是新设置', async () => {
     const rig = harness();
-    rig.write(CAPABILITY_SETTING_IDS.embedding, {
+    await rig.write(CAPABILITY_SETTING_IDS.embedding, {
       provider: 'custom:beta',
       model: 'custom:beta/embed-1024',
     });
@@ -104,10 +104,9 @@ describe('capability.embedding 适配器写入（M4.5 P1）', () => {
     ]);
     expect(rig.settings().embedding).toMatchObject({ source: 'provider', dim: null });
   });
-
-  it('同一 provider 换 model → 通知 memory 并清掉旧维度', () => {
+  it('同一 provider 换 model → 通知 memory 并清掉旧维度', async () => {
     const rig = harness();
-    rig.write(CAPABILITY_SETTING_IDS.embedding, {
+    await rig.write(CAPABILITY_SETTING_IDS.embedding, {
       provider: 'custom:alpha',
       model: 'custom:alpha/embed-2048',
     });
@@ -118,20 +117,18 @@ describe('capability.embedding 适配器写入（M4.5 P1）', () => {
     });
     expect(rig.settings().embedding.dim).toBeNull();
   });
-
-  it('重写同一 provider/model → 不通知、不清维度', () => {
+  it('重写同一 provider/model → 不通知、不清维度', async () => {
     const rig = harness();
-    rig.write(CAPABILITY_SETTING_IDS.embedding, {
+    await rig.write(CAPABILITY_SETTING_IDS.embedding, {
       provider: 'custom:alpha',
       model: 'custom:alpha/embed-1024',
     });
     expect(rig.modelChangedCalls).toEqual([]);
     expect(rig.settings().embedding.dim).toBe(1024);
   });
-
-  it('非 embedding 能力变更 → 不通知、不动向量维度', () => {
+  it('非 embedding 能力变更 → 不通知、不动向量维度', async () => {
     const rig = harness();
-    rig.write(CAPABILITY_SETTING_IDS.rerank, {
+    await rig.write(CAPABILITY_SETTING_IDS.rerank, {
       provider: 'custom:beta',
       model: 'custom:beta/rerank-2',
     });
@@ -142,10 +139,9 @@ describe('capability.embedding 适配器写入（M4.5 P1）', () => {
     expect(rig.modelChangedCalls).toEqual([]);
     expect(rig.settings().embedding.dim).toBe(1024);
   });
-
-  it('缺省 deps.embedding（精简装配）→ 直接清 dim，不碰 source', () => {
+  it('缺省 deps.embedding（精简装配）→ 直接清 dim，不碰 source', async () => {
     const rig = harness({ withEmbedding: false });
-    rig.write(CAPABILITY_SETTING_IDS.embedding, {
+    await rig.write(CAPABILITY_SETTING_IDS.embedding, {
       provider: 'custom:beta',
       model: 'custom:beta/embed-2048',
     });
@@ -156,10 +152,9 @@ describe('capability.embedding 适配器写入（M4.5 P1）', () => {
     });
     expect(rig.settings().embedding).toMatchObject({ source: 'provider', dim: null });
   });
-
-  it('dim 已是 null 时换模型 → 仍通知（入队由 memory 负责）', () => {
+  it('dim 已是 null 时换模型 → 仍通知（入队由 memory 负责）', async () => {
     const rig = harness({ dim: null });
-    rig.write(CAPABILITY_SETTING_IDS.embedding, {
+    await rig.write(CAPABILITY_SETTING_IDS.embedding, {
       provider: 'custom:beta',
       model: 'custom:beta/embed-2048',
     });

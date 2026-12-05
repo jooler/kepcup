@@ -45,9 +45,13 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-async function until(probe: () => boolean, label: string, timeoutMs = 3_000): Promise<void> {
+async function until(
+  probe: () => boolean | Promise<boolean>,
+  label: string,
+  timeoutMs = 3_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!probe()) {
+  while (!(await probe())) {
     if (Date.now() > deadline) throw new Error(`timed out: ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -200,6 +204,8 @@ const npxEntry = (overrides: Partial<AgentCatalogEntry> = {}) =>
 describe('AgentsService lifecycle', () => {
   it('concurrent enables share one install; a disable during install is not undone', async () => {
     const h = harness(npxEntry());
+    // Both enables in the same tick: the slot is claimed synchronously before the
+    // first await (AgentsService.enable), so the second call must join that install.
     const [a, b] = await Promise.all([h.service.enable('slow'), h.service.enable('slow')]);
     expect(a.status).toBe('installing');
     expect(b.status).toBe('installing');
@@ -210,7 +216,7 @@ describe('AgentsService lifecycle', () => {
     h.installs[0]!.done.resolve();
     await until(() => !h.service.isInstalling('slow'), 'install settled');
     expect(h.settings.current.agents.slow?.enabled ?? false).toBe(false);
-    expect(h.service.view('slow').status).not.toBe('installing');
+    expect((await h.service.view('slow')).status).not.toBe('installing');
   });
 
   it('a finished install enables the agent (and only then)', async () => {
@@ -269,7 +275,7 @@ describe('AgentsService lifecycle', () => {
     await h.service.enable('slow');
     h.installs[0]!.done.resolve();
     await until(() => h.settings.current.agents.slow?.enabled === true, 'installed');
-    h.service.configure({ id: 'slow', loadUserConfig: true, concurrency: 3 });
+    await h.service.configure({ id: 'slow', loadUserConfig: true, concurrency: 3 });
     expect(h.settings.current.agents.slow).toMatchObject({
       enabled: true,
       installedVersion: '1.0.0',
@@ -294,7 +300,7 @@ describe('terminal login sessions', () => {
     h.installedVersion.value = '1.0.0';
     await h.service.enable('slow');
     await h.service.login({ id: 'slow' }); // probe: discovers the method
-    expect(h.service.view('slow').authMethods.map((method) => method.id)).toEqual(['term']);
+    expect((await h.service.view('slow')).authMethods.map((method) => method.id)).toEqual(['term']);
   }
 
   it('a timed-out login whose process ignores the kill is force-settled', async () => {
@@ -310,15 +316,18 @@ describe('terminal login sessions', () => {
     const h = harness(entry, { runLogin, loginMs: 50, forceSettleMs: 100, script });
     await startTerminalLogin(h);
     await h.service.login({ id: 'slow', methodId: 'term' });
-    expect(h.service.view('slow').login?.running).toBe(true);
-    await until(() => h.service.view('slow').login?.running === false, 'login force-settled');
+    expect((await h.service.view('slow')).login?.running).toBe(true);
+    await until(
+      async () => (await h.service.view('slow')).login?.running === false,
+      'login force-settled',
+    );
     expect(killed).toBeGreaterThan(0);
-    expect(h.service.view('slow').login?.error).toContain('超时');
+    expect((await h.service.view('slow')).login?.error).toContain('超时');
     // A new login is possible again; logout cancels it.
     await h.service.login({ id: 'slow', methodId: 'term' });
-    expect(h.service.view('slow').login?.running).toBe(true);
+    expect((await h.service.view('slow')).login?.running).toBe(true);
     await h.service.logout('slow');
-    expect(h.service.view('slow').login).toBeNull();
+    expect((await h.service.view('slow')).login).toBeNull();
   });
 
   it('dispose kills a running login process', async () => {
@@ -351,8 +360,11 @@ describe('terminal login sessions', () => {
     emit(`open https://vendor.example/auth\ntoken=${SECRET.slice(0, 9)}`);
     emit(`${SECRET.slice(9)}\nwaiting…`);
     exit.resolve(0);
-    await until(() => h.service.view('slow').login?.running === false, 'login finished');
-    const output = h.service.view('slow').login!.output;
+    await until(
+      async () => (await h.service.view('slow')).login?.running === false,
+      'login finished',
+    );
+    const output = (await h.service.view('slow')).login!.output;
     expect(output).toContain('https://vendor.example/auth');
     expect(output).toContain('token=[REDACTED]');
     expect(output).not.toContain(SECRET.slice(0, 9));
@@ -368,7 +380,7 @@ describe('AgentHost retiring', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ busy: { turns: [] } }, started) as never,
     });
     cleanups.push(() => host.dispose());
@@ -396,7 +408,7 @@ describe('AgentHost retiring', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ busy: { turns: [] } }, []) as never,
     });
     cleanups.push(() => host.dispose());
@@ -433,18 +445,18 @@ describe('P4-B review: run-noted logout and post-change probing', () => {
       ...h.settings.current,
       agents: { slow: { enabled: true } },
     });
-    h.service.noteRunError('slow', 'AGENT_AUTH_REQUIRED');
-    expect(h.service.view('slow').status).toBe('needs_auth');
+    await h.service.noteRunError('slow', 'AGENT_AUTH_REQUIRED');
+    expect((await h.service.view('slow')).status).toBe('needs_auth');
     // An older push does not override the noted failure …
     h.host.authStatus = { kind: 'authenticated', at: Date.now() - 60_000 };
-    expect(h.service.view('slow').status).toBe('needs_auth');
+    expect((await h.service.view('slow')).status).toBe('needs_auth');
     // … a newer one that is not `none` does.
     await new Promise((resolve) => setTimeout(resolve, 2));
     h.host.authStatus = { kind: 'authenticated', at: Date.now() + 1 };
-    expect(h.service.view('slow').status).toBe('ready');
+    expect((await h.service.view('slow')).status).toBe('ready');
     // Other failure codes never mark a logout.
-    h.service.noteRunError('slow', 'AGENT_FAILED');
-    expect(h.service.view('slow').status).toBe('ready');
+    await h.service.noteRunError('slow', 'AGENT_FAILED');
+    expect((await h.service.view('slow')).status).toBe('ready');
   });
 
   it('toggling reuseLocalAuth clears cached host authStatus and reflects the flag in view', async () => {
@@ -455,13 +467,16 @@ describe('P4-B review: run-noted logout and post-change probing', () => {
       agents: { slow: { enabled: true } },
     });
     h.host.authStatus = { kind: 'authenticated', at: Date.now() };
-    expect(h.service.view('slow').reuseLocalAuth).toBe(false);
-    expect(h.service.view('slow').status).toBe('ready');
+    expect((await h.service.view('slow')).reuseLocalAuth).toBe(false);
+    expect((await h.service.view('slow')).status).toBe('ready');
 
-    const configured = h.service.configure({ id: 'slow', reuseLocalAuth: true });
+    const configured = await h.service.configure({ id: 'slow', reuseLocalAuth: true });
     expect(configured.reuseLocalAuth).toBe(true);
     expect(h.host.authStatus).toBeNull();
-    await until(() => !h.service.view('slow').probing, 're-probe after toggling reuseLocalAuth');
+    await until(
+      async () => !(await h.service.view('slow')).probing,
+      're-probe after toggling reuseLocalAuth',
+    );
   });
 
   it('after an install the first published view is still probing (#2)', async () => {
@@ -471,7 +486,7 @@ describe('P4-B review: run-noted logout and post-change probing', () => {
     await until(() => h.settings.current.agents.slow?.enabled === true, 'enabled after install');
     const firstReady = h.published.find((view) => view.enabled && view.status !== 'installing');
     expect(firstReady?.probing).toBe(true);
-    await until(() => !h.service.view('slow').probing, 'probe finished');
+    await until(async () => !(await h.service.view('slow')).probing, 'probe finished');
     expect(h.published.at(-1)?.probing).toBe(false);
   });
 
@@ -521,13 +536,13 @@ describe('P4-B review: run-noted logout and post-change probing', () => {
       });
     });
 
-    it('launch: names the agent; managed vs system-only hints', () => {
+    it('launch: names the agent; managed vs system-only hints', async () => {
       const managed = harness(both());
       managed.settings.current = settingsSchema.parse({
         ...managed.settings.current,
         agents: { slow: { enabled: true, source: 'system' } },
       });
-      expect(() => managed.service.resolveLaunch(both())).toThrow(
+      await expect(managed.service.resolveLaunch(both())).rejects.toThrow(
         expect.objectContaining({
           code: 'AGENT_UNAVAILABLE',
           message:
@@ -538,7 +553,7 @@ describe('P4-B review: run-noted logout and post-change probing', () => {
       const systemOnlyHarness = harness(systemOnly(), {
         installer: { managedKind: () => null, kindFor: () => 'system' },
       });
-      expect(() => systemOnlyHarness.service.resolveLaunch(systemOnly())).toThrow(
+      await expect(systemOnlyHarness.service.resolveLaunch(systemOnly())).rejects.toThrow(
         expect.objectContaining({
           code: 'AGENT_UNAVAILABLE',
           message:

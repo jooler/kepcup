@@ -119,7 +119,9 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       expect(calls.some((c) => c.method === 'browser.snapshot')).toBe(true);
       // 网络上下文与下载目录随每次 ensurePage 刷新
       const ensure = calls.find((c) => c.method === 'browser.ensurePage');
-      expect((ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext).toEqual({
+      expect(
+        (ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext,
+      ).toEqual({
         allowLoopback: false,
       });
       expect((ensure?.input as { downloadsDir: string }).downloadsDir).toContain('downloads');
@@ -222,10 +224,15 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       // 删除级联把该 Bot 的 run 行一并删除（lifecycle：abortRunsForBot → …
       // → delete from runs）——「取消」是删除流程的中间态，行删完后不可见；
       // 可持久观察的是上面两件事 + 对话只读。
-      const runs = (await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as {
+      const runs = (await stack.core.rpc.call('runs.list', {
+        conversationId: conv.id,
+        limit: 50,
+      })) as {
         runs: Run[];
       };
-      expect(runs.runs.filter((r) => r.loopType === 'turn' || r.loopType === 'task')).toHaveLength(0);
+      expect(runs.runs.filter((r) => r.loopType === 'turn' || r.loopType === 'task')).toHaveLength(
+        0,
+      );
       // 单聊已只读，messages.send 被拒
       await expect(
         stack.core.rpc.call('messages.send', { conversationId: conv.id, text: 'x' }),
@@ -277,7 +284,9 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       );
 
       const ensure = stack.browser.calls.find((c) => c.method === 'browser.ensurePage');
-      expect((ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext).toEqual({
+      expect(
+        (ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext,
+      ).toEqual({
         allowLoopback: true,
       });
       // 解绑后打开着的页面立即失去本机访问：setNetworkContext(false) 推送
@@ -323,7 +332,11 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       const fakeType = stack.browser.type.bind(stack.browser);
       stack.browser.type = async (input) => {
         await fakeType(input);
-        return { ok: true, outcome: 'completed', ...(input.ref === 'e1' ? { passwordField: true } : {}) };
+        return {
+          ok: true,
+          outcome: 'completed',
+          ...(input.ref === 'e1' ? { passwordField: true } : {}),
+        };
       };
       const bot = await makeBot(stack.core, '阿密');
       const conv = await openDirect(stack.core, bot.id);
@@ -347,10 +360,14 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       const task = await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
       // The host really received the text (only the records are redacted).
       expect(
-        stack.browser.calls.filter((c) => c.method === 'browser.type').map((c) => (c.input as { text: string }).text),
+        stack.browser.calls
+          .filter((c) => c.method === 'browser.type')
+          .map((c) => (c.input as { text: string }).text),
       ).toEqual(['Hunter-77pw', '739']);
 
-      const { steps } = (await stack.core.rpc.call('runs.steps', { runId: task.id })) as { steps: RunStep[] };
+      const { steps } = (await stack.core.rpc.call('runs.steps', { runId: task.id })) as {
+        steps: RunStep[];
+      };
       expect(steps.some((s) => s.type === 'request')).toBe(true);
       const all = JSON.stringify(steps);
       expect(all).not.toContain('Hunter-77pw');
@@ -368,12 +385,11 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
   });
 });
 
-
 describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
   type Core = Stack['core'];
 
   async function setProfile(core: Core, botId: string, profileId: string): Promise<void> {
-    const bot = core.services.domain!.bots.getOrThrow(botId);
+    const bot = await core.services.domain!.bots.getOrThrow(botId);
     await core.rpc.call('bots.update', {
       id: botId,
       profile: { ...bot.profile, runtime: { ...bot.profile.runtime, browser_profile: profileId } },
@@ -389,7 +405,9 @@ describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
 
   function profileKeysOf(stack: Stack, botId: string): string[] {
     return stack.browser.calls
-      .filter((c) => c.method === 'browser.ensurePage' && (c.input as { botId: string }).botId === botId)
+      .filter(
+        (c) => c.method === 'browser.ensurePage' && (c.input as { botId: string }).botId === botId,
+      )
       .map((c) => (c.input as { profileKey: string }).profileKey);
   }
 
@@ -448,13 +466,15 @@ describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
       // 清除数据: storage wiped, entry and bots kept.
       await stack.core.rpc.call('browserProfiles.clear', { id: profileId });
       expect(stack.browser.clearedProfiles).toEqual([{ profileId }]);
-      expect(stack.core.services.domain!.bots.getOrThrow(a.id).profile.runtime.browser_profile).toBe(
-        profileId,
-      );
+      expect(
+        (await stack.core.services.domain!.bots.getOrThrow(a.id)).profile.runtime.browser_profile,
+      ).toBe(profileId);
 
       // Rename.
       await stack.core.rpc.call('browserProfiles.rename', { id: profileId, name: '改名后' });
-      expect(stack.core.services.domain!.settings.get().browserProfiles[0]?.name).toBe('改名后');
+      expect((await stack.core.services.domain!.settings.get()).browserProfiles[0]?.name).toBe(
+        '改名后',
+      );
 
       // Deleting a bot on the shared profile wipes only its private partition.
       await setProfile(stack.core, b.id, profileId);
@@ -469,7 +489,9 @@ describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
       };
       expect(result.movedBotIds).toEqual([a.id]);
       expect(result.profiles).toEqual([]);
-      expect(stack.core.services.domain!.bots.getOrThrow(a.id).profile.runtime.browser_profile).toBe('');
+      expect(
+        (await stack.core.services.domain!.bots.getOrThrow(a.id)).profile.runtime.browser_profile,
+      ).toBe('');
       expect(stack.browser.clearedProfiles.at(-1)).toEqual({ profileId, remove: true });
       expect(stack.browser.closedBotPages.at(-1)).toBe(a.id);
       await openWithTool(stack, conv.id, 'https://fixture.example/', '回到私有');
@@ -501,9 +523,9 @@ describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
       await sendDrafts(stack.core, conv.id, [{ text: '去点提交' }]);
       const runs = stack.core.services.domain!.runs;
       const task = await waitFor(
-        () =>
+        async () =>
           stack.browser.calls.some((c) => c.method === 'browser.click')
-            ? (runs.listTasks({ conversationId: conv.id }).at(-1) ?? null)
+            ? ((await runs.listTasks({ conversationId: conv.id })).at(-1) ?? null)
             : null,
         { label: 'task mid-click', timeoutMs: 20_000 },
       );
@@ -516,20 +538,23 @@ describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {
         await handle({ botId: bot.id, conversationId: conv.id, reason: 'viewer_closed' }),
       ).toEqual({ injected: 1 });
       // Taking over and handing back again right away: one notice (coalesced).
-      expect(
-        await handle({ botId: bot.id, conversationId: conv.id, reason: 'button' }),
-      ).toEqual({ injected: 0 });
-      const injects = stack.core.services
-        .domain!.messages.taskEvents(task.id)
+      expect(await handle({ botId: bot.id, conversationId: conv.id, reason: 'button' })).toEqual({
+        injected: 0,
+      });
+      const injects = (await stack.core.services.domain!.messages.taskEvents(task.id))
         .map((m) => m.content as { phase: string; text: string })
         .filter((c) => c.phase === 'inject');
-      expect(injects.map((c) => c.text)).toEqual(['用户已交还浏览器控制，先 browser_snapshot 再继续']);
+      expect(injects.map((c) => c.text)).toEqual([
+        '用户已交还浏览器控制，先 browser_snapshot 再继续',
+      ]);
       stack.browser.release('browser.click');
       await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
       // The steer reached the task's model.
       const seen = stack.llm
         .requests()
-        .some((req) => JSON.stringify(req.body).includes('用户已交还浏览器控制，先 browser_snapshot 再继续'));
+        .some((req) =>
+          JSON.stringify(req.body).includes('用户已交还浏览器控制，先 browser_snapshot 再继续'),
+        );
       expect(seen).toBe(true);
     } finally {
       await stack.cleanup();

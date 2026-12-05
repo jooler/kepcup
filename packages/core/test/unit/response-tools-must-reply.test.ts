@@ -39,14 +39,14 @@ function toolNames(list: Array<{ name: string }>): string[] {
 }
 
 describe('buildResponseTools mustReply (D92 T1a 必答回合)', () => {
-  it('a must-reply turn has no skip_reply', () => {
-    const tools = toolNames(buildResponseTools({ identity: IDENTITY, deps: deps(true) }));
+  it('a must-reply turn has no skip_reply', async () => {
+    const tools = toolNames(await buildResponseTools({ identity: IDENTITY, deps: deps(true) }));
     expect(tools).toContain('send_message');
     expect(tools).not.toContain('skip_reply');
   });
 
-  it('an ordinary turn keeps skip_reply', () => {
-    const tools = toolNames(buildResponseTools({ identity: IDENTITY, deps: deps(false) }));
+  it('an ordinary turn keeps skip_reply', async () => {
+    const tools = toolNames(await buildResponseTools({ identity: IDENTITY, deps: deps(false) }));
     expect(tools).toContain('skip_reply');
   });
 });

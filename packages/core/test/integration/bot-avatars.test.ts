@@ -198,9 +198,9 @@ describe('bot avatars (upload / read / validation)', () => {
       core.rpc.call('bots.avatar.mask', { id: 'bot_missing', mask: 'rounded' }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // 领域层直接调用（不经 RPC 校验）也应归一为 INVALID_INPUT，而不是裸 ZodError。
-    expect(() => core.services.domain!.bots.setAvatarMask(bot.id, 'square' as never)).toThrowError(
-      expect.objectContaining({ code: 'INVALID_INPUT' }),
-    );
+    await expect(
+      core.services.domain!.bots.setAvatarMask(bot.id, 'square' as never),
+    ).rejects.toThrowError(expect.objectContaining({ code: 'INVALID_INPUT' }));
   });
 
   it('avatar padding defaults to 0, round-trips through bots.avatar.padding and survives avatar changes', async () => {
@@ -261,7 +261,7 @@ describe('bot avatars (upload / read / validation)', () => {
       core.rpc.call('bots.avatar.padding', { id: 'bot_missing', padding: 4 }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // 领域层直接调用（不经 RPC 校验）也应归一为 INVALID_INPUT，而不是裸 ZodError。
-    expect(() => core.services.domain!.bots.setAvatarPadding(bot.id, 99)).toThrowError(
+    await expect(core.services.domain!.bots.setAvatarPadding(bot.id, 99)).rejects.toThrowError(
       expect.objectContaining({ code: 'INVALID_INPUT' }),
     );
   });
@@ -357,9 +357,9 @@ describe('bot avatars (upload / read / validation)', () => {
       core.rpc.call('bots.accent.color', { id: 'bot_missing', color: 'red' }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     // 领域层直接调用（不经 RPC 校验）也归一为 INVALID_INPUT，而不是裸 ZodError。
-    expect(() =>
+    await expect(
       core.services.domain!.bots.setAccentColor(bot.id, 'chartreuse' as never),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    ).rejects.toThrowError(expect.objectContaining({ code: 'INVALID_INPUT' }));
   });
 
   it('deleting a bot clears its accent color with the rest of the avatar state', async () => {
@@ -374,7 +374,7 @@ describe('bot avatars (upload / read / validation)', () => {
     const bot = await makeBot(core, '小启');
     await core.rpc.call('bots.accent.color', { id: bot.id, color: 'amber' });
     await core.rpc.call('bots.delete', { id: bot.id });
-    const placeholder = core.services.domain!.bots.get(bot.id);
+    const placeholder = await core.services.domain!.bots.get(bot.id);
     expect(placeholder?.status).toBe('deleted');
     expect(placeholder?.accentColor).toBeUndefined();
     expect(placeholder?.avatar).toBeNull();

@@ -164,9 +164,9 @@ describe('unattended mode', () => {
     }
     expect(outcomes.map((o) => o.decision)).toEqual(['approved', 'approved', 'approved']);
     expect(outcomes.every((o) => o.approval.autoApproved === true)).toBe(true);
-    const audit = core.services
-      .domain!.audit.listByConversation(conv.id, 50)
-      .filter((a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool');
+    const audit = (await core.services.domain!.audit.listByConversation(conv.id, 50)).filter(
+      (a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool',
+    );
     expect(audit.map((a) => a.detail['risk']).sort()).toEqual(['destructive', 'read', 'write']);
     for (const entry of audit) {
       expect(entry.detail).toMatchObject({
@@ -185,11 +185,9 @@ describe('unattended mode', () => {
       argsSummary: '{}',
       risk: 'write',
     });
-    const last = core.services
-      .domain!.audit.listByConversation(conv.id, 50)
-      .find(
-        (a) => a.action === 'approval_auto' && a.detail['approvalId'] === plainOutcome.approval.id,
-      )!;
+    const last = (await core.services.domain!.audit.listByConversation(conv.id, 50)).find(
+      (a) => a.action === 'approval_auto' && a.detail['approvalId'] === plainOutcome.approval.id,
+    )!;
     expect(last.detail).not.toHaveProperty('connectionId');
     // Unattended decisions never record a duration (no grant outlives the mode).
     expect(outcomes[1]!.approval.decision).toBeNull();
@@ -235,10 +233,10 @@ describe('context line', () => {
       appPayload(['once', 'conversation', 'bot']),
       'bot',
     );
-    const line = approvals.renderContextLine(approval);
+    const line = await approvals.renderContextLine(approval);
     expect(line).toContain('以 jyy@example.com 身份在 GitHub 执行 create_issue');
     expect(line).toContain('对该 Bot 总是允许');
-    expect(approvals.describe(approval)).toContain(
+    expect(await approvals.describe(approval)).toContain(
       '以 jyy@example.com 身份在 GitHub 执行 create_issue',
     );
     // A plain MCP card keeps the W5 wording.
@@ -248,6 +246,8 @@ describe('context line', () => {
       { serverId: 'srv', serverName: '笔记', toolName: 'add', argsSummary: '{}', risk: 'write' },
       undefined,
     );
-    expect(approvals.renderContextLine(plain)).toContain('调用 MCP 工具 add（服务器「笔记」）');
+    expect(await approvals.renderContextLine(plain)).toContain(
+      '调用 MCP 工具 add（服务器「笔记」）',
+    );
   });
 });

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
@@ -70,9 +71,9 @@ describe('main 0063 memo groups', () => {
     }
 
     const indexSql = (
-      db.prepare("select sql from sqlite_master where type = 'index' and name = 'memos_live'").get() as
-        | { sql: string }
-        | undefined
+      db
+        .prepare("select sql from sqlite_master where type = 'index' and name = 'memos_live'")
+        .get() as { sql: string } | undefined
     )?.sql;
     expect(indexSql).toContain('position');
     db.close();
@@ -96,37 +97,38 @@ describe('main 0063 memo groups', () => {
     const applied = runMigrations(db, migrationsUrl('main'));
     expect(applied.map((m) => m.version)).toContain(63);
 
-    const rows = db
-      .prepare('select id, position from todos order by position asc')
-      .all() as Array<{ id: string; position: number }>;
+    const rows = db.prepare('select id, position from todos order by position asc').all() as Array<{
+      id: string;
+      position: number;
+    }>;
     // 道序 = 未指派 → Bot → 项目组；未指派道内草案按新改动在前，Bot 道内已排期在草案前。
     expect(rows.map((r) => r.id)).toEqual(['todo_u2', 'todo_u1', 'todo_b1', 'todo_b2', 'todo_g1']);
     db.close();
   });
 
-  it('迁移后：分组与拖拽可用，新备忘仍插到未分组顶', () => {
+  it('迁移后：分组与拖拽可用，新备忘仍插到未分组顶', async () => {
     const db = openMainDb();
     runMigrations(db, migrationsUrl('main'));
     let now = 1_000;
     const clock: Clock = { now: () => now };
-    const store = new MemoStore(db, clock);
+    const store = new MemoStore(createSqliteDatabase(db), clock);
 
-    const a = store.insert({ body: 'a', source: 'user' });
+    const a = await store.insert({ body: 'a', source: 'user' });
     now = 2_000;
-    const b = store.insert({ body: 'b', source: 'user' });
-    expect(store.list().map((m) => m.id)).toEqual([b.id, a.id]);
+    const b = await store.insert({ body: 'b', source: 'user' });
+    expect((await store.list()).map((m) => m.id)).toEqual([b.id, a.id]);
 
-    const g = store.insertGroup('工作');
+    const g = await store.insertGroup('工作');
     now = 3_000;
-    store.move(a.id, g.id, null);
-    expect(store.listInGroup(g.id).map((m) => m.id)).toEqual([a.id]);
-    expect(store.listInGroup(null).map((m) => m.id)).toEqual([b.id]);
-    expect(store.listGroups().map((item) => item.title)).toEqual(['工作']);
+    await store.move(a.id, g.id, null);
+    expect((await store.listInGroup(g.id)).map((m) => m.id)).toEqual([a.id]);
+    expect((await store.listInGroup(null)).map((m) => m.id)).toEqual([b.id]);
+    expect((await store.listGroups()).map((item) => item.title)).toEqual(['工作']);
 
     // 新备忘插到未分组顶，不影响分组内的 a。
     now = 4_000;
-    const c = store.insert({ body: 'c', source: 'user' });
-    expect(store.listInGroup(null).map((m) => m.id)).toEqual([c.id, b.id]);
+    const c = await store.insert({ body: 'c', source: 'user' });
+    expect((await store.listInGroup(null)).map((m) => m.id)).toEqual([c.id, b.id]);
     db.close();
   });
 });

@@ -14,6 +14,7 @@ import {
 } from '../../src/plugins/projectors/index.js';
 import { PluginRegistry } from '../../src/plugins/registry.js';
 import { PluginStore } from '../../src/plugins/store.js';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { openDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -57,22 +58,17 @@ class SkillProjectorFake implements PluginProjector {
     for (const ref of refs) ledger.remove(this.kind, ref);
   }
   async setEnabled(): Promise<void> {}
-  async update(
-    oldCtx: PluginProjectionContext,
-    newCtx: PluginProjectionContext,
-  ): Promise<void> {
+  async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
     const refs = newCtx.manifest.contributions.skills.map((skill) => skill.dir);
-    for (const ref of refs) newCtx.ledger.add(this.kind, ref);
+    for (const ref of refs) await newCtx.ledger.add(this.kind, ref);
     for (const ref of oldCtx.manifest.contributions.skills.map((skill) => skill.dir)) {
-      if (!refs.includes(ref)) oldCtx.ledger.remove(this.kind, ref);
+      if (!refs.includes(ref)) await oldCtx.ledger.remove(this.kind, ref);
     }
   }
 }
 
 let fixtureCounter = 0;
-async function makeRegistry(
-  options: { omitGetValue?: boolean } = {},
-): Promise<{
+async function makeRegistry(options: { omitGetValue?: boolean } = {}): Promise<{
   registry: PluginRegistry;
   redactValues: string[];
   store: PluginStore;
@@ -87,11 +83,12 @@ async function makeRegistry(
     toolchainsDir: path.join(home, 'toolchains'),
   };
   mkdirSync(paths.pluginsDir, { recursive: true });
-  const db = openDatabase({
+  const raw = openDatabase({
     path: path.join(home, 'main.db'),
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
   });
-  runMigrations(db, migrationsUrl('main'));
+  runMigrations(raw, migrationsUrl('main'));
+  const db = createSqliteDatabase(raw);
   const store = new PluginStore(db);
   const packager = new PluginPackager({
     pluginsDir: paths.pluginsDir,
@@ -101,12 +98,14 @@ async function makeRegistry(
   const secretValues = new Map<string, string>();
   const redactValues: string[] = [];
   const secrets = {
-    hasValue: (name: string) => secretValues.has(name),
-    ...(options.omitGetValue === true ? {} : { getValue: (name: string) => secretValues.get(name) ?? null }),
-    setValue: (name: string, value: string) => void secretValues.set(name, value),
-    removeValue: (name: string) => void secretValues.delete(name),
-    names: () => [...secretValues.keys()],
-    registerRedactValue: (value: string) => void redactValues.push(value),
+    hasValue: async (name: string) => secretValues.has(name),
+    ...(options.omitGetValue === true
+      ? {}
+      : { getValue: async (name: string) => secretValues.get(name) ?? null }),
+    setValue: async (name: string, value: string) => void secretValues.set(name, value),
+    removeValue: async (name: string) => void secretValues.delete(name),
+    names: async () => [...secretValues.keys()],
+    registerRedactValue: async (value: string) => void redactValues.push(value),
   };
   const registry = new PluginRegistry({
     store,
@@ -149,7 +148,7 @@ async function makeRegistry(
     redactValues,
     store,
     install,
-    corruptConfigJson: (id: string) => store.update(id, { configJson: '{broken' }),
+    corruptConfigJson: async (id: string) => store.update(id, { configJson: '{broken' }),
   };
 }
 
@@ -175,7 +174,7 @@ describe('PluginRegistry.commandEnvFor', () => {
     const env = await rig.registry.commandEnvFor([id]);
     expect(env.X_SECRET).toBe('s3cret-value');
     expect(rig.redactValues).toContain('s3cret-value');
-    expect(JSON.parse(rig.store.get(id)?.configJson ?? '{}')).not.toHaveProperty('secret');
+    expect(JSON.parse((await rig.store.get(id))?.configJson ?? '{}')).not.toHaveProperty('secret');
   });
 
   it('空值 / 未设置 env 的字段跳过；未存配置 = 空环境', async () => {

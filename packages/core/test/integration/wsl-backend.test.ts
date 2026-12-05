@@ -36,7 +36,11 @@ function tempPaths(): AppPaths {
 const DATA_HOME = 'C:\\Users\\me\\.kepcup';
 const WORKSPACE = `${DATA_HOME}\\bots\\bot_1\\workspaces\\conv_1`;
 
-const AVAILABLE_LIST = ['  NAME            STATE           VERSION', `  ${WSL_DISTRO_NAME}      Running         2`, ''].join('\r\n');
+const AVAILABLE_LIST = [
+  '  NAME            STATE           VERSION',
+  `  ${WSL_DISTRO_NAME}      Running         2`,
+  '',
+].join('\r\n');
 
 interface ShimCall {
   args: string[];
@@ -46,7 +50,11 @@ interface ShimCall {
 /** Fake runner: probe reads available; shim returns a scripted envelope. */
 function fakeRunner(script: {
   listText?: string;
-  shim: (request: Record<string, unknown>) => { stdout: string; stderr?: string; exitCode?: number };
+  shim: (request: Record<string, unknown>) => {
+    stdout: string;
+    stderr?: string;
+    exitCode?: number;
+  };
   /** Exit code the scripted kepcup-mount umount reports (best-effort cleanup cases). */
   umountExitCode?: number;
   /** When set, the shim's record carries this nonce instead of the request's (BR-P12-005). */
@@ -62,12 +70,24 @@ function fakeRunner(script: {
         return { exitCode: 0, stdout: utf16('Default Version: 2\r\n'), stderr: Buffer.alloc(0) };
       }
       if (args[0] === '--list') {
-        return { exitCode: 0, stdout: utf16(script.listText ?? AVAILABLE_LIST), stderr: Buffer.alloc(0) };
+        return {
+          exitCode: 0,
+          stdout: utf16(script.listText ?? AVAILABLE_LIST),
+          stderr: Buffer.alloc(0),
+        };
       }
       if (joined.includes('kepcup-mount')) {
         script.record.mount.push(args);
-        if (args[6] === 'umount' && script.umountExitCode !== undefined && script.umountExitCode !== 0) {
-          return { exitCode: script.umountExitCode, stdout: Buffer.alloc(0), stderr: Buffer.from('target is busy', 'utf8') };
+        if (
+          args[6] === 'umount' &&
+          script.umountExitCode !== undefined &&
+          script.umountExitCode !== 0
+        ) {
+          return {
+            exitCode: script.umountExitCode,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from('target is busy', 'utf8'),
+          };
         }
         return { exitCode: 0, stdout: Buffer.from('mounted', 'utf8'), stderr: Buffer.alloc(0) };
       }
@@ -77,8 +97,12 @@ function fakeRunner(script: {
         const outcome = script.shim(request);
         const nonce =
           script.shimNonce === undefined
-            ? (typeof request['nonce'] === 'string' ? request['nonce'] : undefined)
-            : (script.shimNonce === null ? undefined : script.shimNonce);
+            ? typeof request['nonce'] === 'string'
+              ? request['nonce']
+              : undefined
+            : script.shimNonce === null
+              ? undefined
+              : script.shimNonce;
         const stdout = `${outcome.stdout}${encodeExecResponse({
           exitCode: outcome.exitCode ?? 0,
           timedOut: false,
@@ -87,7 +111,11 @@ function fakeRunner(script: {
           ],
           ...(nonce !== undefined ? { nonce } : {}),
         })}\n`;
-        return { exitCode: 0, stdout: Buffer.from(stdout, 'utf8'), stderr: Buffer.from(outcome.stderr ?? '', 'utf8') };
+        return {
+          exitCode: 0,
+          stdout: Buffer.from(stdout, 'utf8'),
+          stderr: Buffer.from(outcome.stderr ?? '', 'utf8'),
+        };
       }
       return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     },
@@ -107,8 +135,8 @@ function backendFor(paths: AppPaths, runner: WslRunner, registered: string[]): W
       { path: `${DATA_HOME}\\cache\\uv`, name: 'uv' },
       { path: `${DATA_HOME}\\cache\\pycache`, name: 'pycache' },
     ],
-    registration: { registeredWindowsPaths: () => registered },
-    distroToolchainPrefix: () => '/opt/kepcup/toolchains/node/24.21.0/bin',
+    registration: { registeredWindowsPaths: async () => registered },
+    distroToolchainPrefix: async () => '/opt/kepcup/toolchains/node/24.21.0/bin',
     runner,
   });
 }
@@ -135,7 +163,11 @@ function basePolicy(): SandboxPolicy {
 describe('WslSandboxBackend 执行链路（注入 runner）', () => {
   it('probe：发行版就绪时可用', async () => {
     const paths = tempPaths();
-    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: '' }), record: { mount: [], shimCalls: [] } }), [DATA_HOME]);
+    const backend = backendFor(
+      paths,
+      fakeRunner({ shim: () => ({ stdout: '' }), record: { mount: [], shimCalls: [] } }),
+      [DATA_HOME],
+    );
     const availability = await backend.probe();
     expect(availability).toMatchObject({ backend: 'wsl', available: true });
   });
@@ -145,7 +177,11 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
     const missingList = '  NAME            STATE           VERSION\r\n';
     const backend = backendFor(
       paths,
-      fakeRunner({ listText: missingList, shim: () => ({ stdout: '' }), record: { mount: [], shimCalls: [] } }),
+      fakeRunner({
+        listText: missingList,
+        shim: () => ({ stdout: '' }),
+        record: { mount: [], shimCalls: [] },
+      }),
       [DATA_HOME],
     );
     const availability = await backend.probe();
@@ -156,7 +192,9 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
   it('exec：先挂载（root 脚本）再进 shim；stdin JSON 的路径已是发行版形态', async () => {
     const paths = tempPaths();
     const record: { mount: string[][]; shimCalls: ShimCall[] } = { mount: [], shimCalls: [] };
-    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: 'hi\n' }), record }), [DATA_HOME]);
+    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: 'hi\n' }), record }), [
+      DATA_HOME,
+    ]);
     const result = await backend.exec(execRequest(basePolicy()));
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('hi\n');
@@ -167,15 +205,32 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
     const umountCalls = record.mount.filter((args) => args[6] === 'umount');
     expect(mountCalls).toHaveLength(1);
     const mountArgs = mountCalls[0]!;
-    expect(mountArgs.slice(0, 6)).toEqual(['-d', WSL_DISTRO_NAME, '-u', 'root', '--', '/opt/kepcup/bin/kepcup-mount']);
+    expect(mountArgs.slice(0, 6)).toEqual([
+      '-d',
+      WSL_DISTRO_NAME,
+      '-u',
+      'root',
+      '--',
+      '/opt/kepcup/bin/kepcup-mount',
+    ]);
     expect(mountArgs[6]).toBe('mount');
     expect(decodeMountSource(mountArgs[mountArgs.indexOf('--src-b64') + 1]!)).toBe(WORKSPACE);
     expect(mountArgs[mountArgs.indexOf('--mountpoint') + 1]).toBe(mountpointFor(WORKSPACE));
     expect(mountArgs[mountArgs.indexOf('--mode') + 1]).toBe('rw');
 
     expect(umountCalls).toHaveLength(1);
-    expect(umountCalls[0]!.slice(0, 7)).toEqual(['-d', WSL_DISTRO_NAME, '-u', 'root', '--', '/opt/kepcup/bin/kepcup-mount', 'umount']);
-    expect(umountCalls[0]![umountCalls[0]!.indexOf('--mountpoint') + 1]).toBe(mountpointFor(WORKSPACE));
+    expect(umountCalls[0]!.slice(0, 7)).toEqual([
+      '-d',
+      WSL_DISTRO_NAME,
+      '-u',
+      'root',
+      '--',
+      '/opt/kepcup/bin/kepcup-mount',
+      'umount',
+    ]);
+    expect(umountCalls[0]![umountCalls[0]!.indexOf('--mountpoint') + 1]).toBe(
+      mountpointFor(WORKSPACE),
+    );
 
     // shim 调用固定为 `wsl -d Kepcup -u kepcup -- /opt/kepcup/bin/kepcup-sandbox`。
     const shim = record.shimCalls[0]!;
@@ -210,7 +265,11 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
   it('红线：未登记的策略路径 → 整条命令拒绝（SANDBOX_POLICY_DENIED），零 shim/挂载调用', async () => {
     const paths = tempPaths();
     const record: { mount: string[][]; shimCalls: ShimCall[] } = { mount: [], shimCalls: [] };
-    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: 'SHOULD NOT RUN' }), record }), [DATA_HOME]);
+    const backend = backendFor(
+      paths,
+      fakeRunner({ shim: () => ({ stdout: 'SHOULD NOT RUN' }), record }),
+      [DATA_HOME],
+    );
     const policy = basePolicy();
     policy.readWrite = [...policy.readWrite, 'E:\\elsewhere'];
     await expect(backend.exec(execRequest(policy))).rejects.toThrowError(/SANDBOX_POLICY_DENIED/);
@@ -221,7 +280,11 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
   it('超时/违规回映：违规行中的挂载点路径被映射回 Windows 路径', async () => {
     const paths = tempPaths();
     const record: { mount: string[][]; shimCalls: ShimCall[] } = { mount: [], shimCalls: [] };
-    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: '', exitCode: 1 }), record }), [DATA_HOME]);
+    const backend = backendFor(
+      paths,
+      fakeRunner({ shim: () => ({ stdout: '', exitCode: 1 }), record }),
+      [DATA_HOME],
+    );
     const result = await backend.exec(execRequest(basePolicy()));
     expect(result.violations).toHaveLength(1);
     expect(result.violations[0]!.line).toContain(WORKSPACE);
@@ -289,7 +352,9 @@ describe('WslSandboxBackend 执行链路（注入 runner）', () => {
   it('BR-P12-003：家目录工具链只读路径不产生 rejection（发行版自带工具链，跳过不挂载）', async () => {
     const paths = tempPaths();
     const record: { mount: string[][]; shimCalls: ShimCall[] } = { mount: [], shimCalls: [] };
-    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: 'ok' }), record }), [DATA_HOME]);
+    const backend = backendFor(paths, fakeRunner({ shim: () => ({ stdout: 'ok' }), record }), [
+      DATA_HOME,
+    ]);
     const policy = basePolicy();
     // 模拟一台有家目录工具链的 Windows 机器：buildSandboxPolicy 会把
     // readOnlyRoots('win32') 放进 readOnly（本机真实展开值），后端按

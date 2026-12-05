@@ -177,8 +177,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
     // 成员的个人 wiki 里什么都没有（没有页面、没有台账、索引库为空）。
     expect(existsSync(path.join(wikiRoot(member), 'pages'))).toBe(false);
     expect(existsSync(path.join(wikiRoot(member), 'raw', '_assets'))).toBe(false);
-    expect(stack.core.services.memory!.storeFor(member).wikiPagePaths()).toEqual([]);
-    expect(stack.core.services.wiki!.listSources({ kind: 'bot', id: member })).toEqual([]);
+    expect(await (await stack.core.services.memory!.storeFor(member)).wikiPagePaths()).toEqual([]);
+    expect(await stack.core.services.wiki!.listSources({ kind: 'bot', id: member })).toEqual([]);
   }, 180_000);
 
   it('单聊里 wiki_enqueue 不传 scope：仍写自己的 wiki（默认行为不被项目组改动波及）', async () => {

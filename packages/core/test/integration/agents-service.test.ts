@@ -117,7 +117,7 @@ describe('agents service (P4, fake agents)', () => {
     });
     expect(before.install).toMatchObject({ item: 'agent:fake', license: 'MIT' });
     // Environment-manager approval payload of the `agent:{id}` item.
-    expect(stack.core.services.agentsService!.approvalPayload('fake', '启用')).toMatchObject({
+    expect(await stack.core.services.agentsService!.approvalPayload('fake', '启用')).toMatchObject({
       item: 'agent:fake',
       displayName: 'Fake Agent',
       license: 'MIT',
@@ -161,11 +161,11 @@ describe('agents service (P4, fake agents)', () => {
       { id: 'fake', refresh: true },
     );
     expect(options.models.map((model) => model.value)).toEqual(['fast', 'smart']);
-    const { efforts } = await call<{ efforts: Array<{ value: string }> }>(
-      stack,
-      'agents.efforts',
-      { id: 'fake', model: 'smart', refresh: true },
-    );
+    const { efforts } = await call<{ efforts: Array<{ value: string }> }>(stack, 'agents.efforts', {
+      id: 'fake',
+      model: 'smart',
+      refresh: true,
+    });
     expect(efforts.map((effort) => effort.value)).toEqual(['low', 'high']);
 
     const tested = await call<{ result: { ok: boolean; reply: string; error: string | null } }>(
@@ -300,7 +300,7 @@ describe('agents service (P4, fake agents)', () => {
       apiKey: 'sk-test-agent-key',
     });
     expect(after.agent).toMatchObject({ status: 'ready', hasApiKey: true });
-    expect(stack.core.services.agentsService!.resolveLaunch(entry).env).toMatchObject({
+    expect((await stack.core.services.agentsService!.resolveLaunch(entry)).env).toMatchObject({
       FAKE_AGENT_API_KEY: 'sk-test-agent-key',
     });
     // Never echoed back to the renderer.

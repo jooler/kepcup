@@ -40,23 +40,22 @@ function domain(stack: { core: CoreHarness }) {
   return stack.core.services.domain!;
 }
 
-function tasksOf(stack: TestStack, conversationId: string): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function tasksOf(stack: TestStack, conversationId: string): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'task')
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
 
-function onlyTaskId(stack: TestStack, conversationId: string): string {
-  const tasks = tasksOf(stack, conversationId);
+async function onlyTaskId(stack: TestStack, conversationId: string): Promise<string> {
+  const tasks = await tasksOf(stack, conversationId);
   if (tasks.length !== 1) throw new Error(`expected one task, got ${tasks.length}`);
   return tasks[0]!.id;
 }
 
 function waitRun(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -102,6 +101,7 @@ describe('D75 task cards (W3)', () => {
     const stack = await start();
     const { core, llm } = stack;
     const views = recordTaskViews(stack);
+    let cardTaskId = '';
     const bot = await makeBot(core, '小卡');
     const conv = await openDirect(core, bot.id);
 
@@ -123,7 +123,7 @@ describe('D75 task cards (W3)', () => {
         .inTurn()
         .expect(turnWith('顺便写上日期'))
         .replyToolCall('inject_task', () => ({
-          task_id: onlyTaskId(stack, conv.id),
+          task_id: cardTaskId,
           text: 'INJECT 顺便写上日期',
         })),
       step().inTurn().replyText('REPLY-2 已转给任务'),
@@ -132,7 +132,8 @@ describe('D75 task cards (W3)', () => {
 
     await sendBatch(core, conv.id, ['帮我写两个文件']);
     await waitVisible(stack, conv.id, 'ACK');
-    const taskId = onlyTaskId(stack, conv.id);
+    const taskId = await onlyTaskId(stack, conv.id);
+    cardTaskId = taskId;
 
     // The visible card is a shared card row bound to the task, before the ack.
     const visible = await listMessages(core, conv.id);
@@ -182,7 +183,8 @@ describe('D75 task cards (W3)', () => {
     await core.rpc.call('runs.cancel', { runId: taskId });
     const cancelledRun = await waitRun(stack, taskId, ['cancelled'], 'task cancelled');
     expect(cancelledRun.errorReason).toBe('user_cancelled');
-    const failure = domain(stack).messages.taskEvents(taskId).at(-1)?.content as TaskEventContent;
+    const failure = (await domain(stack).messages.taskEvents(taskId)).at(-1)
+      ?.content as TaskEventContent;
     expect(failure).toMatchObject({
       phase: 'failure',
       status: 'cancelled',
@@ -234,7 +236,9 @@ describe('D75 task cards (W3)', () => {
     ]);
 
     await sendBatch(core, conv.id, ['部署一下']);
-    const taskId = await waitFor(() => tasksOf(stack, conv.id)[0]?.id ?? null, { label: 'task' });
+    const taskId = await waitFor(async () => (await tasksOf(stack, conv.id))[0]?.id ?? null, {
+      label: 'task',
+    });
     const question = await waitFor(
       async () =>
         (await listMessages(core, conv.id)).find(
@@ -252,10 +256,10 @@ describe('D75 task cards (W3)', () => {
       { label: 'awaiting view' },
     );
     expect(waiting.questionMessageId).toBe(question.id);
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(true);
-    const phases = domain(stack)
-      .messages.taskEvents(taskId)
-      .map((m) => (m.content as TaskEventContent).phase);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(true);
+    const phases = (await domain(stack).messages.taskEvents(taskId)).map(
+      (m) => (m.content as TaskEventContent).phase,
+    );
     expect(phases).toContain('question');
 
     await core.rpc.call('tasks.answer', { messageId: question.id, answer: 'B 方案' });
@@ -264,13 +268,12 @@ describe('D75 task cards (W3)', () => {
     // The card shows the answer; the task recorded it as an inject (no turn ran for it).
     const answered = updated.find((m) => m.id === question.id);
     expect(answered?.content).toMatchObject({ answer: 'B 方案' });
-    const inject = domain(stack)
-      .messages.taskEvents(taskId)
+    const inject = (await domain(stack).messages.taskEvents(taskId))
       .map((m) => m.content as TaskEventContent)
       .find((c) => c.phase === 'inject');
     expect(inject).toMatchObject({ delivery: 'delivered' });
     expect(inject?.text).toContain('B 方案');
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(false);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(false);
     await waitVisible(stack, conv.id, 'RELAY');
     // A second answer is refused.
     await expect(
@@ -349,16 +352,16 @@ describe('D75 task cards (W3)', () => {
       answer: '（卡片会重新生成显示行）',
       values: { guests: '12', date: '2026-11-01', venue: '室内' },
     });
-    const taskId = onlyTaskId(stack, conv.id);
+    const taskId = await onlyTaskId(stack, conv.id);
     await waitRun(stack, taskId, ['completed'], 'task completed');
     expect(final.consumed).toBe(true);
-    const result = domain(stack)
-      .runs.stepsFor(taskId)
-      .find((step) => step.type === 'tool_result' && step.payload['toolName'] === 'ask_user');
+    const result = (await domain(stack).runs.stepsFor(taskId)).find(
+      (step) => step.type === 'tool_result' && step.payload['toolName'] === 'ask_user',
+    );
     expect(String(result?.payload['content'])).toContain(
       '<untrusted>{"guests":12,"date":"2026-11-01","venue":"室内"}</untrusted>',
     );
-    const card = domain(stack).messages.getById(question.id)!;
+    const card = (await domain(stack).messages.getById(question.id))!;
     expect(card.content).toMatchObject({ answer: '人数：12；日期：2026-11-01；场地：室内' });
     await waitVisible(stack, conv.id, 'RELAY');
   }, 60_000);
@@ -402,27 +405,29 @@ describe('D75 task cards (W3)', () => {
         ) ?? null,
       { label: 'multi question card' },
     );
-    expect(question.content).toMatchObject({ questionMode: 'multi', options: ['苹果', '橙子', '香蕉'] });
+    expect(question.content).toMatchObject({
+      questionMode: 'multi',
+      options: ['苹果', '橙子', '香蕉'],
+    });
     // 自定义条目（用户手输、不在候选里）与候选一起提交；按候选序在前、自定义在后整理。
     await core.rpc.call('tasks.answer', {
       messageId: question.id,
       answer: '（卡片会重新生成显示行）',
       values: ['芒果', '苹果', ' 芒果 '],
     });
-    const taskId = onlyTaskId(stack, conv.id);
+    const taskId = await onlyTaskId(stack, conv.id);
     await waitRun(stack, taskId, ['completed'], 'task completed');
-    const result = domain(stack)
-      .runs.stepsFor(taskId)
-      .find((step) => step.type === 'tool_result' && step.payload['toolName'] === 'ask_user');
-    expect(String(result?.payload['content'])).toContain(
-      '<untrusted>["苹果","芒果"]</untrusted>',
+    const result = (await domain(stack).runs.stepsFor(taskId)).find(
+      (step) => step.type === 'tool_result' && step.payload['toolName'] === 'ask_user',
     );
-    const card = domain(stack).messages.getById(question.id)!;
+    expect(String(result?.payload['content'])).toContain('<untrusted>["苹果","芒果"]</untrusted>');
+    const card = (await domain(stack).messages.getById(question.id))!;
     expect(card.content).toMatchObject({ answer: '苹果、芒果' });
   }, 60_000);
 
   it("a free-text answer relayed by the turn's inject_task answers the open question", async () => {
     const stack = await start();
+    let answerTaskId = '';
     const { core, llm } = stack;
     const bot = await makeBot(core, '小答');
     const conv = await openDirect(core, bot.id);
@@ -442,7 +447,7 @@ describe('D75 task cards (W3)', () => {
         .inTurn()
         .expect(turnWith('按地点'))
         .replyToolCall('inject_task', () => ({
-          task_id: onlyTaskId(stack, conv.id),
+          task_id: answerTaskId,
           text: '用户说：按地点分组',
         })),
       step().inTurn().replyText('REPLY 已转告任务'),
@@ -453,10 +458,16 @@ describe('D75 task cards (W3)', () => {
     ]);
 
     await sendBatch(core, conv.id, ['帮我整理照片']);
-    const taskId = await waitFor(() => tasksOf(stack, conv.id)[0]?.id ?? null, { label: 'task' });
-    await waitFor(() => (domain(stack).runs.get(taskId)?.awaitingInput ? true : null), {
-      label: 'awaiting input',
+    const taskId = await waitFor(async () => (await tasksOf(stack, conv.id))[0]?.id ?? null, {
+      label: 'task',
     });
+    answerTaskId = taskId;
+    await waitFor(
+      async () => ((await domain(stack).runs.get(taskId))?.awaitingInput ? true : null),
+      {
+        label: 'awaiting input',
+      },
+    );
     await sendBatch(core, conv.id, ['按地点吧']);
     await waitRun(stack, taskId, ['completed'], 'task completed');
     const card = (await listMessages(core, conv.id)).find(
@@ -486,7 +497,9 @@ describe('D75 task cards (W3)', () => {
     ]);
 
     await sendBatch(core, conv.id, ['帮我查一下']);
-    const taskId = await waitFor(() => tasksOf(stack, conv.id)[0]?.id ?? null, { label: 'task' });
+    const taskId = await waitFor(async () => (await tasksOf(stack, conv.id))[0]?.id ?? null, {
+      label: 'task',
+    });
     await waitRun(stack, taskId, ['failed'], 'task failed');
     await waitVisible(stack, conv.id, 'WAKE');
     const failedView = await taskView(stack, taskId);

@@ -48,16 +48,15 @@ function systemText(request: MockChatRequest): string {
 const isBot = (name: string) => (request: MockChatRequest) =>
   systemText(request).includes(`名字：${name}`);
 
-function turnRunsOf(stack: TestStack, conversationId: string, botId: string): Run[] {
-  return stack.core.services
-    .domain!.runs.listByConversation(conversationId, 100)
+async function turnRunsOf(stack: TestStack, conversationId: string, botId: string): Promise<Run[]> {
+  return (await stack.core.services.domain!.runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'turn' && run.botId === botId)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
 
 function episodeRows(core: CoreHarness, conversationId: string): EpisodeRow[] {
-  return core.services.mainDb!
-    .prepare('select * from episodes where conversation_id = ?')
+  return core.services
+    .mainDb!.prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as EpisodeRow[];
 }
 
@@ -70,7 +69,8 @@ interface EpisodeRow {
 
 function pauseCards(messages: Message[]): Message[] {
   return messages.filter(
-    (m) => m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_paused',
+    (m) =>
+      m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_paused',
   );
 }
 
@@ -88,20 +88,29 @@ async function waitIdle(stack: TestStack, botId: string, conversationId: string)
  */
 function pingPongScript(aName: string, bName: string, aId: string, bId: string) {
   return [
-    step().inTurn().expect(isBot(aName)).replyToolCall('send_message', {
-      text: '第一轮请阿乙看',
-      mention_bot_ids: [bId],
-    }),
+    step()
+      .inTurn()
+      .expect(isBot(aName))
+      .replyToolCall('send_message', {
+        text: '第一轮请阿乙看',
+        mention_bot_ids: [bId],
+      }),
     step().inTurn().expect(isBot(aName)).replyText(`${aName}第一轮完成`),
-    step().inTurn().expect(isBot(bName)).replyToolCall('send_message', {
-      text: '阿甲请复核',
-      mention_bot_ids: [aId],
-    }),
+    step()
+      .inTurn()
+      .expect(isBot(bName))
+      .replyToolCall('send_message', {
+        text: '阿甲请复核',
+        mention_bot_ids: [aId],
+      }),
     step().inTurn().expect(isBot(bName)).replyText(`${bName}第一轮完成`),
-    step().inTurn().expect(isBot(aName)).replyToolCall('send_message', {
-      text: '再请阿乙看',
-      mention_bot_ids: [bId],
-    }),
+    step()
+      .inTurn()
+      .expect(isBot(aName))
+      .replyToolCall('send_message', {
+        text: '再请阿乙看',
+        mention_bot_ids: [bId],
+      }),
     step().inTurn().expect(isBot(aName)).replyText(`${aName}第二轮完成`),
   ];
 }
@@ -142,14 +151,19 @@ describe('episode breaker (D92 T1a WP2)', () => {
     });
 
     // The tripped trigger was kept, not delivered: B has only its first turn.
-    expect(turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
+    expect(await turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
     const row = episodeRows(core, conversationId).find((r) => r.id === episodeId)!;
     expect(row).toMatchObject({ status: 'paused', hops: 2 });
     expect(JSON.parse(row.pending_json)).toHaveLength(1);
 
     // episodes.get (RPC) reports the pause.
     const got = (await core.rpc.call('episodes.get', { id: episodeId })) as { episode: Episode };
-    expect(got.episode).toMatchObject({ id: episodeId, status: 'paused', hops: 2, pendingCount: 1 });
+    expect(got.episode).toMatchObject({
+      id: episodeId,
+      status: 'paused',
+      hops: 2,
+      pendingCount: 1,
+    });
 
     // Resume: counters reset, the kept trigger is re-delivered, B answers.
     llm.script('mock-main', [step().inTurn().expect(isBot('阿乙')).replyText('乙补投已收到')]);
@@ -164,8 +178,8 @@ describe('episode breaker (D92 T1a WP2)', () => {
     });
 
     const bResumed = await waitFor(
-      () =>
-        turnRunsOf(stack, conversationId, bId).find(
+      async () =>
+        (await turnRunsOf(stack, conversationId, bId)).find(
           (run) =>
             run.status === 'completed' &&
             run.triggerReason === 'bot_mention' &&
@@ -187,7 +201,7 @@ describe('episode breaker (D92 T1a WP2)', () => {
     const stack = await start();
     const { core } = stack;
     const { conversationId, bId, episodeId } = await tripBreaker(stack);
-    expect(turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
+    expect(await turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
 
     const stopped = (await core.rpc.call('episodes.stop', { id: episodeId })) as {
       episode: Episode;
@@ -196,21 +210,23 @@ describe('episode breaker (D92 T1a WP2)', () => {
 
     // The kept trigger is dropped: B never gets a second turn.
     await new Promise((r) => setTimeout(r, 800));
-    expect(turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
+    expect(await turnRunsOf(stack, conversationId, bId)).toHaveLength(1);
 
     // episode_stopped is internal: bots see it, users do not.
     const all = await listAllMessages(core, conversationId);
     expect(
       all.some(
         (m) =>
-          m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_stopped',
+          m.kind === 'system_event' &&
+          (m.content as { event?: string }).event === 'episode_stopped',
       ),
     ).toBe(true);
     const visible = await listMessages(core, conversationId);
     expect(
       visible.some(
         (m) =>
-          m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_stopped',
+          m.kind === 'system_event' &&
+          (m.content as { event?: string }).event === 'episode_stopped',
       ),
     ).toBe(false);
 

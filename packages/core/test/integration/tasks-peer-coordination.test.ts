@@ -22,6 +22,30 @@ const stacks: TestStack[] = [];
 afterEach(async () => {
   for (const stack of stacks.splice(0)) {
     stack.llm.releaseAll();
+    // 释放剧本后取消仍在跑的任务并等执行体收尾（finish 里的 #pump 是异步的），
+    // 避免清理关库后后台还在读库产生 DB_CLOSED。
+    const tasks = stack.core.services.orchestrator!.tasks;
+    const domain = stack.core.services.domain!;
+    for (const task of await domain.runs.listTasks({
+      statuses: ['queued', 'running', 'waiting_approval', 'waiting_lease'],
+    })) {
+      if (task.botId === null || task.conversationId === null) continue;
+      await tasks
+        .cancel(
+          {
+            runId: task.originRunId ?? task.id,
+            botId: task.botId,
+            conversationId: task.conversationId,
+            loopType: 'turn',
+          },
+          { taskId: task.id, reason: 'test cleanup' },
+        )
+        .catch(() => undefined);
+    }
+    await waitFor(() => (tasks.launchedCount() === 0 ? true : null), {
+      label: 'tasks finished',
+      timeoutMs: 5_000,
+    });
     await stack.cleanup();
   }
 });
@@ -40,7 +64,7 @@ function host(stack: TestStack) {
   return stack.core.services.orchestrator!.tasks;
 }
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
@@ -55,16 +79,16 @@ function turnIdentity(botId: string, conversationId: string): RunIdentity {
 const isTaskRequest = (marker: string) => (req: MockChatRequest) =>
   req.lastUserText().includes('<task_brief') && req.lastUserText().includes(marker);
 
-function taskEntries(stack: TestStack, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((message) => message.content as TaskEventContent);
+async function taskEntries(stack: TestStack, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (message) => message.content as TaskEventContent,
+  );
 }
 
 function waitStatus(stack: TestStack, taskId: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(taskId);
+    async () => {
+      const run = await domain(stack).runs.get(taskId);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -77,7 +101,7 @@ async function startHeld(
   conversationId: string,
   marker: string,
 ): Promise<{ taskId: string; identity: RunIdentity }> {
-  const started = host(stack).start(turnIdentity(botId, conversationId), {
+  const started = await host(stack).start(turnIdentity(botId, conversationId), {
     title: 'peer',
     instruction: marker,
     sourceMessageIds: [],
@@ -99,21 +123,23 @@ describe('D123 peer coordination', () => {
     const a = await startHeld(stack, bot.id, conv.id, 'TASK-A');
     const b = await startHeld(stack, bot.id, conv.id, 'TASK-B');
 
-    const result = host(stack).send(a.identity, {
+    const result = await host(stack).send(a.identity, {
       taskId: b.taskId,
       text: '我要动 shared，你在改吗？',
     });
     expect(result.delivery).toBe('delivered');
-    const peer = taskEntries(stack, b.taskId).find((entry) => entry.phase === 'peer_message');
+    const peer = (await taskEntries(stack, b.taskId)).find(
+      (entry) => entry.phase === 'peer_message',
+    );
     expect(peer).toMatchObject({
       fromTaskId: a.taskId,
       fromTitle: 'peer',
       text: '我要动 shared，你在改吗？',
     });
     // The receiving task owns the entry (its bot sees it, the user does not).
-    const raw = domain(stack)
-      .messages.taskEvents(b.taskId)
-      .find((message) => (message.content as TaskEventContent).phase === 'peer_message');
+    const raw = (await domain(stack).messages.taskEvents(b.taskId)).find(
+      (message) => (message.content as TaskEventContent).phase === 'peer_message',
+    );
     expect(raw?.ownerBotId).toBe(bot.id);
 
     stepA.release();
@@ -129,7 +155,7 @@ describe('D123 peer coordination', () => {
     const stepB = step().expect(isTaskRequest('TASK-B')).replyText('B 完成');
     llm.script('mock-main', [stepA, stepB]);
     const a = await startHeld(stack, bot.id, conv.id, 'TASK-A');
-    const b = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const b = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'peer',
       instruction: 'TASK-B',
       sourceMessageIds: [],
@@ -137,12 +163,12 @@ describe('D123 peer coordination', () => {
     });
     await waitStatus(stack, b.taskId, ['completed'], 'B completed');
 
-    expect(() => host(stack).send(a.identity, { taskId: b.taskId, text: '还在吗' })).toThrow(
-      /已结束/,
-    );
-    expect(() =>
+    await expect(
+      host(stack).send(a.identity, { taskId: b.taskId, text: '还在吗' }),
+    ).rejects.toThrow(/已结束/);
+    await expect(
       host(stack).send(a.identity, { taskId: 'run_missing', text: '在吗' }),
-    ).toThrow(/没有任务/);
+    ).rejects.toThrow(/没有任务/);
     stepA.release();
   }, 30_000);
 
@@ -157,24 +183,26 @@ describe('D123 peer coordination', () => {
       .replyToolCall('ask_user', { question: '用哪个方案？', options: ['甲', '乙'] });
     llm.script('mock-main', [stepA, stepB]);
     const a = await startHeld(stack, bot.id, conv.id, 'TASK-A');
-    const b = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const b = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'peer',
       instruction: 'TASK-B',
       sourceMessageIds: [],
       writes: false,
     });
     await waitFor(
-      () => (domain(stack).runs.get(b.taskId)?.awaitingInput === true ? true : null),
+      async () => ((await domain(stack).runs.get(b.taskId))?.awaitingInput === true ? true : null),
       { label: 'B waiting on the user' },
     );
 
-    host(stack).send(a.identity, { taskId: b.taskId, text: '这不是答案' });
+    await host(stack).send(a.identity, { taskId: b.taskId, text: '这不是答案' });
     // The question is still open — a peer message never answers it.
-    expect(domain(stack).runs.getOrThrow(b.taskId).awaitingInput).toBe(true);
-    expect(taskEntries(stack, b.taskId).some((entry) => entry.phase === 'peer_message')).toBe(
-      true,
+    expect((await domain(stack).runs.getOrThrow(b.taskId)).awaitingInput).toBe(true);
+    expect(
+      (await taskEntries(stack, b.taskId)).some((entry) => entry.phase === 'peer_message'),
+    ).toBe(true);
+    expect((await taskEntries(stack, b.taskId)).some((entry) => entry.phase === 'inject')).toBe(
+      false,
     );
-    expect(taskEntries(stack, b.taskId).some((entry) => entry.phase === 'inject')).toBe(false);
     stepA.release();
   }, 30_000);
 
@@ -189,9 +217,9 @@ describe('D123 peer coordination', () => {
     const a = await startHeld(stack, bot.id, conv.id, 'TASK-A');
     const b = await startHeld(stack, bot.id, conv.id, 'TASK-B');
     for (let index = 0; index < TASK_PEER_SEND_MAX_PER_RUN; index += 1) {
-      host(stack).send(a.identity, { taskId: b.taskId, text: `第 ${index + 1} 条` });
+      await host(stack).send(a.identity, { taskId: b.taskId, text: `第 ${index + 1} 条` });
     }
-    expect(() => host(stack).send(a.identity, { taskId: b.taskId, text: '超限' })).toThrow(
+    await expect(host(stack).send(a.identity, { taskId: b.taskId, text: '超限' })).rejects.toThrow(
       /最多发送/,
     );
     stepA.release();
@@ -270,9 +298,9 @@ describe('D123 peer coordination', () => {
     const b = await startHeld(stack, bot.id, conv.id, 'TASK-B');
     const signal = new AbortController().signal;
     const first = host(stack).wait(a.identity, { taskId: b.taskId }, signal);
-    await expect(host(stack).wait(b.identity, { taskId: a.taskId }, signal)).rejects.toMatchObject(
-      { code: 'TASK_WAIT_CYCLE' },
-    );
+    await expect(host(stack).wait(b.identity, { taskId: a.taskId }, signal)).rejects.toMatchObject({
+      code: 'TASK_WAIT_CYCLE',
+    });
     stepB.release();
     expect((await first).status).toBe('completed');
     stepA.release();
@@ -292,7 +320,7 @@ describe('D123 peer coordination', () => {
       .replyToolCall('wait_for_task', { task_id: b.taskId });
     const stepA2 = step().expect(isTaskRequest('TASK-A')).replyText('A 完成了');
     llm.script('mock-main', [stepA1, stepA2]);
-    const a = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const a = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'peer',
       instruction: 'TASK-A',
       sourceMessageIds: [],
@@ -301,11 +329,11 @@ describe('D123 peer coordination', () => {
     await waitStatus(stack, a.taskId, ['running'], 'A running');
     // A is parked inside wait_for_task (its tool call is in flight); B finishes.
     await waitFor(() => (stepA1.consumed ? true : null), { label: 'A wait tool call' });
-    expect(domain(stack).runs.getOrThrow(a.taskId).status).toBe('running');
+    expect((await domain(stack).runs.getOrThrow(a.taskId)).status).toBe('running');
     stepB.release();
     await waitStatus(stack, b.taskId, ['completed'], 'B completed');
     await waitStatus(stack, a.taskId, ['completed'], 'A completed');
-    const terminal = taskEntries(stack, a.taskId).find((entry) => entry.phase === 'result');
+    const terminal = (await taskEntries(stack, a.taskId)).find((entry) => entry.phase === 'result');
     expect(terminal?.text ?? '').toContain('A 完成了');
   }, 30_000);
 
@@ -319,10 +347,14 @@ describe('D123 peer coordination', () => {
     llm.script('mock-main', [stepA, stepB]);
     const a = await startHeld(stack, bot.id, conv.id, 'TASK-A');
     const b = await startHeld(stack, bot.id, conv.id, 'TASK-B');
-    const waiting = host(stack).wait(a.identity, { taskId: b.taskId }, new AbortController().signal);
-    host(stack).cancel(turnIdentity(bot.id, conv.id), { taskId: a.taskId, reason: '不等了' });
+    const waiting = host(stack).wait(
+      a.identity,
+      { taskId: b.taskId },
+      new AbortController().signal,
+    );
+    await host(stack).cancel(turnIdentity(bot.id, conv.id), { taskId: a.taskId, reason: '不等了' });
     await expect(waiting).rejects.toMatchObject({ code: 'RUN_ALREADY_FINISHED' });
-    expect(runOf(stack, b.taskId).status).toBe('running');
+    expect((await runOf(stack, b.taskId)).status).toBe('running');
     stepB.release();
   }, 30_000);
 });

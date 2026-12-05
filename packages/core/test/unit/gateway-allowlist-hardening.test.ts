@@ -22,12 +22,28 @@ import type { RunIdentity } from '../../src/agent/types.js';
 
 const BOT = 'bot_al';
 const CONV = 'conv_al';
-const writeTask: RunIdentity = { runId: 'run_write', botId: BOT, conversationId: CONV, loopType: 'task' };
-const readTask: RunIdentity = { runId: 'run_read', botId: BOT, conversationId: CONV, loopType: 'task' };
+const writeTask: RunIdentity = {
+  runId: 'run_write',
+  botId: BOT,
+  conversationId: CONV,
+  loopType: 'task',
+};
+const readTask: RunIdentity = {
+  runId: 'run_read',
+  botId: BOT,
+  conversationId: CONV,
+  loopType: 'task',
+};
 
 const runRows = new Map([
-  ['run_write', { id: 'run_write', loopType: 'task', taskWrites: true, parentRunId: null, status: 'running' }],
-  ['run_read', { id: 'run_read', loopType: 'task', taskWrites: false, parentRunId: null, status: 'running' }],
+  [
+    'run_write',
+    { id: 'run_write', loopType: 'task', taskWrites: true, parentRunId: null, status: 'running' },
+  ],
+  [
+    'run_read',
+    { id: 'run_read', loopType: 'task', taskWrites: false, parentRunId: null, status: 'running' },
+  ],
 ]);
 
 let home: string;
@@ -69,15 +85,15 @@ function makeGateway(options: { sensitive?: string[] } = {}): ToolGateway {
     unattended: { effective: () => ({ enabled: false }) } as unknown as GatewayDeps['unattended'],
     workdirs,
     taint: {
-      mark: () => {},
-      guard: () => (tainted ? { firstAt: 1, expiresAt: Date.now() + 60_000 } : null),
+      mark: async () => {},
+      guard: async () => (tainted ? { firstAt: 1, expiresAt: Date.now() + 60_000 } : null),
       // D140-3: tainted = the sandbox network is cut; `networkAllowed` is the
       // `request_network` release table (a null release keeps the cut).
-      networkAllowed: () => null,
-      consumeOnceNetwork: () => {},
-      allowNetwork: () => {},
-      egressAllowed: () => false,
-      allowEgress: () => {},
+      networkAllowed: async () => null,
+      consumeOnceNetwork: async () => {},
+      allowNetwork: async () => {},
+      egressAllowed: async () => false,
+      allowEgress: async () => {},
     },
     platform: 'linux',
     readOnlyRootsOverride: [],
@@ -104,12 +120,16 @@ beforeEach(() => {
       builtin integer not null, enabled integer not null, created_at integer not null
     );
   `);
-  allowlist = new AllowlistService({ db: db as never, clock: { now: () => 1 }, osPlatform: 'linux' });
+  allowlist = new AllowlistService({
+    db: db as never,
+    clock: { now: () => 1 },
+    osPlatform: 'linux',
+  });
 });
 
 describe('custom allowlist entries are not read-only-proven (#5)', () => {
   it('a read-only run never runs a custom entry in confirm mode (RUN_READ_ONLY, no card)', async () => {
-    allowlist.add('touch marker-ro');
+    await allowlist.add('touch marker-ro');
     const gateway = makeGateway();
     await expect(
       gateway.exec(readTask, { command: 'touch marker-ro', network: none }),
@@ -126,7 +146,7 @@ describe('custom allowlist entries are not read-only-proven (#5)', () => {
     // sandbox; without one the fallback is the historical per-command card, so
     // a tainted custom entry asks here (the assertion is the fallback, not a
     // second egress control — see taint-egress.test.ts for the cut itself).
-    allowlist.add('touch marker-w');
+    await allowlist.add('touch marker-w');
     const gateway = makeGateway();
     const result = await gateway.exec(writeTask, { command: 'touch marker-w', network: none });
     expect(result.exitCode).toBe(0);
@@ -159,16 +179,22 @@ describe.skipIf(!hasGit)('allowlisted git obeys no program-running repository co
     writeFileSync(path.join(dir, 'a.txt'), 'two\n');
   }
 
-  it.skipIf(process.platform === 'win32')('a clean repository: git status / diff run without a card', async () => {
-    gitInit(workspace());
-    const gateway = makeGateway();
-    const status = await gateway.exec(writeTask, { command: 'git status --short', network: none });
-    expect(status.exitCode).toBe(0);
-    expect(status.stdout).toContain('a.txt');
-    const diff = await gateway.exec(writeTask, { command: 'git diff', network: none });
-    expect(diff.stdout).toContain('+two');
-    expect(approvals).toEqual([]);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'a clean repository: git status / diff run without a card',
+    async () => {
+      gitInit(workspace());
+      const gateway = makeGateway();
+      const status = await gateway.exec(writeTask, {
+        command: 'git status --short',
+        network: none,
+      });
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain('a.txt');
+      const diff = await gateway.exec(writeTask, { command: 'git diff', network: none });
+      expect(diff.stdout).toContain('+two');
+      expect(approvals).toEqual([]);
+    },
+  );
 
   it('core.fsmonitor / diff.external pointing at a marker script never execute', async () => {
     gitInit(workspace());
@@ -221,14 +247,20 @@ describe.skipIf(!hasGit)('allowlisted git obeys no program-running repository co
     ]);
   });
 
-  it.skipIf(process.platform === 'win32')('a husky-style core.hooksPath does not cost a card', async () => {
-    gitInit(workspace());
-    spawnSync('git', ['config', 'core.hooksPath', '.husky/_'], { cwd: workspace() });
-    const gateway = makeGateway();
-    const status = await gateway.exec(writeTask, { command: 'git status --short', network: none });
-    expect(status.exitCode).toBe(0);
-    expect(approvals).toEqual([]);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'a husky-style core.hooksPath does not cost a card',
+    async () => {
+      gitInit(workspace());
+      spawnSync('git', ['config', 'core.hooksPath', '.husky/_'], { cwd: workspace() });
+      const gateway = makeGateway();
+      const status = await gateway.exec(writeTask, {
+        command: 'git status --short',
+        network: none,
+      });
+      expect(status.exitCode).toBe(0);
+      expect(approvals).toEqual([]);
+    },
+  );
 
   it('review P1-3: a .git pointer file to a repository outside the workspace makes git ask', async () => {
     const privateRepo = path.join(path.dirname(home), 'private');
@@ -242,7 +274,10 @@ describe.skipIf(!hasGit)('allowlisted git obeys no program-running repository co
     // A repository under a sensitive location stays outside the readable range.
     const gateway = makeGateway({ sensitive: [privateRepo] });
     for (const command of ['git show HEAD:secrets.env', 'git log -p', 'git status']) {
-      await expect(gateway.exec(writeTask, { command, network: none }), command).rejects.toMatchObject({
+      await expect(
+        gateway.exec(writeTask, { command, network: none }),
+        command,
+      ).rejects.toMatchObject({
         code: 'APPROVAL_DENIED',
       });
     }
@@ -274,11 +309,13 @@ describe('resolving git without the current directory (review P1-4)', () => {
       'C:\\Git\\cmd\\git.exe',
     );
     // `\foo` (drive-relative) and relative entries are skipped.
-    expect(resolveExecutable('git', '\\tools;D:\\tools', 'win32', { exists, pathExt: '.EXE;.CMD' })).toBe(
-      'D:\\tools\\git.cmd',
-    );
+    expect(
+      resolveExecutable('git', '\\tools;D:\\tools', 'win32', { exists, pathExt: '.EXE;.CMD' }),
+    ).toBe('D:\\tools\\git.cmd');
     expect(resolveExecutable('git', '', 'win32', { exists })).toBeNull();
-    expect(resolveExecutable('git', '.:node_modules/.bin:/usr/bin', 'linux', { exists })).toBe('/usr/bin/git');
+    expect(resolveExecutable('git', '.:node_modules/.bin:/usr/bin', 'linux', { exists })).toBe(
+      '/usr/bin/git',
+    );
     expect(resolveExecutable('git', '.:bin', 'linux', { exists: () => true })).toBeNull();
   });
 
@@ -291,7 +328,9 @@ describe('resolving git without the current directory (review P1-4)', () => {
     expect(env['PATH']).toBe('/usr/bin:/w/spaceship/bin');
     expect(env['VOLTA_BYPASS']).toBe('1');
     expect(env['NoDefaultCurrentDirectoryInExePath']).toBeUndefined();
-    const win = exemptCommandEnv({ PATH: 'C:\\W\\Space\\bin;C:\\Git\\cmd' }, 'win32', ['c:\\w\\space']);
+    const win = exemptCommandEnv({ PATH: 'C:\\W\\Space\\bin;C:\\Git\\cmd' }, 'win32', [
+      'c:\\w\\space',
+    ]);
     expect(win['PATH']).toBe('C:\\Git\\cmd');
     expect(win['NoDefaultCurrentDirectoryInExePath']).toBe('1');
   });
@@ -319,23 +358,30 @@ describe('Bot writes to repository control files need a grant (#4)', () => {
     expect(isGitControlPath('/w/.github/hooks/x')).toBe(false);
   });
 
-  it('checkPath: workspace writes there are a sensitive grant request; reads stay allowed', () => {
+  it('checkPath: workspace writes there are a sensitive grant request; reads stay allowed', async () => {
     const gateway = makeGateway();
     const config = path.join(workspace(), '.git', 'config');
-    expect(gateway.checkPath(writeTask, config, 'write')).toMatchObject({
+    expect(await gateway.checkPath(writeTask, config, 'write')).toMatchObject({
       kind: 'needs_grant',
       sensitive: true,
     });
-    expect(gateway.checkPath(writeTask, path.join(workspace(), '.git', 'hooks', 'post-checkout'), 'write'))
-      .toMatchObject({ kind: 'needs_grant' });
-    expect(gateway.checkPath(writeTask, path.join(workspace(), 'sub', '.git'), 'write')).toMatchObject({
+    expect(
+      await gateway.checkPath(
+        writeTask,
+        path.join(workspace(), '.git', 'hooks', 'post-checkout'),
+        'write',
+      ),
+    ).toMatchObject({ kind: 'needs_grant' });
+    expect(
+      await gateway.checkPath(writeTask, path.join(workspace(), 'sub', '.git'), 'write'),
+    ).toMatchObject({
       kind: 'needs_grant',
       sensitive: true,
     });
-    expect(gateway.checkPath(writeTask, config, 'read').kind).toBe('allowed');
-    expect(gateway.checkPath(writeTask, path.join(workspace(), 'src', 'a.ts'), 'write').kind).toBe(
-      'allowed',
-    );
+    expect((await gateway.checkPath(writeTask, config, 'read')).kind).toBe('allowed');
+    expect(
+      (await gateway.checkPath(writeTask, path.join(workspace(), 'src', 'a.ts'), 'write')).kind,
+    ).toBe('allowed');
   });
 });
 
@@ -352,6 +398,8 @@ describe('exempt command environment (#2)', () => {
       GIT_CONFIG_KEY_0: 'core.fsmonitor',
       GIT_CONFIG_VALUE_0: 'false',
     });
-    expect(exemptCommandEnv({ PATH: 'C:\\Tools;bin;D:\\x' }, 'win32')['PATH']).toBe('C:\\Tools;D:\\x');
+    expect(exemptCommandEnv({ PATH: 'C:\\Tools;bin;D:\\x' }, 'win32')['PATH']).toBe(
+      'C:\\Tools;D:\\x',
+    );
   });
 });

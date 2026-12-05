@@ -412,7 +412,7 @@ describe('Claude / Codex providers (fake agent scripts)', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ [entry.id]: script }, started) as never,
     });
     hosts.push(host);

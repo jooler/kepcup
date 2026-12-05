@@ -17,10 +17,10 @@ const identity: RunIdentity = {
   loopType: 'turn',
 };
 
-function setup(result: Partial<ReturnType<TaskToolFacade['start']>> = {}) {
+function setup(result: Partial<Awaited<ReturnType<TaskToolFacade['start']>>> = {}) {
   const starts: StartTaskInput[] = [];
   const tasks = {
-    start: (_identity: RunIdentity, input: StartTaskInput) => {
+    start: async (_identity: RunIdentity, input: StartTaskInput) => {
       starts.push(input);
       return { taskId: 'run_task', state: 'running' as const, queueReason: null, ...result };
     },

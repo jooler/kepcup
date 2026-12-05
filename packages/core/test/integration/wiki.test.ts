@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -116,10 +124,10 @@ async function commitCount(core: CoreHarness, botId: string): Promise<number> {
 
 async function waitJobDone(core: CoreHarness, type: string, count: number): Promise<void> {
   await waitFor(
-    () => {
-      const rows = core.services
+    async () => {
+      const rows = (await core.services
         .mainDb!.prepare('select status from jobs where type = ? order by created_at')
-        .all(type) as Array<{ status: string }>;
+        .all(type)) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
     { label: `${count} ${type} job(s) done`, timeoutMs: 60_000 },
@@ -252,7 +260,10 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
     ).toBe(false);
 
     // <wiki_topics> 的源头是 index.md（topics 段由它提取）：入库后即可检索。
-    const index = (await stack.core.rpc.call('wiki.page', { owner: botOwner(botId), path: 'index.md' })) as {
+    const index = (await stack.core.rpc.call('wiki.page', {
+      owner: botOwner(botId),
+      path: 'index.md',
+    })) as {
       title: string;
       content: string;
     };
@@ -271,7 +282,10 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
       step().replyText('部署流程：构建、推送、发布（来自我的知识库）'),
     ]);
     const baseline = await latestRunId(stack.core, conversationId);
-    await stack.core.rpc.call('messages.send', { conversationId, text: '部署流程是什么？查一下你的知识库', });
+    await stack.core.rpc.call('messages.send', {
+      conversationId,
+      text: '部署流程是什么？查一下你的知识库',
+    });
     const run = await waitForNewRun(stack.core, conversationId, baseline);
     const steps = (await stack.core.rpc.call('runs.steps', { runId: run.id })) as {
       steps: Array<{ type: string; payload: Record<string, unknown> }>;
@@ -308,7 +322,7 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
       }),
     );
     const baseline = await latestRunId(stack.core, conversationId);
-    await stack.core.rpc.call('messages.send', { conversationId, text: `把这句话写进 ${target}`, });
+    await stack.core.rpc.call('messages.send', { conversationId, text: `把这句话写进 ${target}` });
     const run = await waitForNewRun(stack.core, conversationId, baseline, 'completed', 'task');
     await waitFor(
       async () =>
@@ -335,7 +349,9 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
   }, 60_000);
 
   it('相同来源重复入库被跳过（无新提交、无重复 raw 文件、事件标记 skipped）', async () => {
-    const historyBefore = (await stack.core.rpc.call('wiki.history', { owner: botOwner(botId) })) as {
+    const historyBefore = (await stack.core.rpc.call('wiki.history', {
+      owner: botOwner(botId),
+    })) as {
       history: unknown[];
     };
     const skippedEvent = waitForEvent<{
@@ -364,7 +380,7 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
         }),
       step().replyText('好的，再看一遍'),
     ]);
-    await stack.core.rpc.call('messages.send', { conversationId, text: '再学一遍这份文档', });
+    await stack.core.rpc.call('messages.send', { conversationId, text: '再学一遍这份文档' });
     await waitForRun(stack.core, conversationId, 'completed', { timeoutMs: 30_000 });
     await waitJobDone(stack.core, 'wiki_ingest', 2);
     const event = await skippedEvent;
@@ -374,7 +390,9 @@ describe('P09 Wiki：入库全流程（附件 → raw → 页面 → 提交 → 
     expect(event.conversationId).toBe(conversationId);
     expect(await changedEvent).toEqual({ owner: botOwner(botId) });
 
-    const historyAfter = (await stack.core.rpc.call('wiki.history', { owner: botOwner(botId) })) as {
+    const historyAfter = (await stack.core.rpc.call('wiki.history', {
+      owner: botOwner(botId),
+    })) as {
       history: unknown[];
     };
     expect(historyAfter.history).toHaveLength(historyBefore.history.length);
@@ -589,7 +607,10 @@ describe('P09 Wiki：入库；回滚；生命周期', () => {
     const initCommit = history.history[1]!;
     expect(existsSync(path.join(wikiRoot(stack.core, botId), 'pages/temporary.md'))).toBe(true);
 
-    await stack.core.rpc.call('wiki.rollback', { owner: botOwner(botId), commitOid: initCommit.oid });
+    await stack.core.rpc.call('wiki.rollback', {
+      owner: botOwner(botId),
+      commitOid: initCommit.oid,
+    });
 
     // 页面恢复为 init 内容（temporary.md 消失），历史多一次提交。
     expect(existsSync(path.join(wikiRoot(stack.core, botId), 'pages/temporary.md'))).toBe(false);
@@ -609,7 +630,8 @@ describe('P09 Wiki：入库；回滚；生命周期', () => {
     })) as { hits: unknown[] };
     expect(search.hits).toHaveLength(0);
     expect(
-      ((await stack.core.rpc.call('wiki.tree', { owner: botOwner(botId) })) as { pages: unknown[] }).pages,
+      ((await stack.core.rpc.call('wiki.tree', { owner: botOwner(botId) })) as { pages: unknown[] })
+        .pages,
     ).toHaveLength(0);
     // 工作区干净（无脏状态）。
     const { spawnSync } = await import('node:child_process');
@@ -692,14 +714,14 @@ describe('P09 Wiki：每周体检调度（BR-P09-003：入库不重置体检时�
       // 模拟上次体检在 8 天前：登记一周体检；重复调用不产生第二行。
       // （wiki_ingest 的 done 行就停在刚才——BR-P09-003：入库不再重置体检时钟。）
       const weekMs = 7 * 24 * 60 * 60 * 1000;
-      const seed = stack.core.services.domain!.jobs.enqueue({
+      const seed = await stack.core.services.domain!.jobs.enqueue({
         type: 'wiki_lint',
         botId: bot.id,
         payload: { trigger: 'weekly' },
         priority: 2,
         dedupeKey: `wiki_lint:${bot.id}:seed`,
       });
-      stack.core.services.domain!.jobs.complete(seed);
+      await stack.core.services.domain!.jobs.complete(seed);
       stack.core.services
         .mainDb!.prepare('update jobs set updated_at = ? where id = ?')
         .run(Date.now() - weekMs - 24 * 60 * 60 * 1000, seed);
@@ -909,7 +931,7 @@ describe('P09 Wiki：来源消息为遗留已撤回状态时的入库任务防�
 
       // 直接登记入库（run_after 推迟 30 秒，模拟与来源消息状态变化并发的
       // 在途任务）。
-      const jobId = stack.core.services.domain!.jobs.enqueue({
+      const jobId = await stack.core.services.domain!.jobs.enqueue({
         type: 'wiki_ingest',
         botId: bot.id,
         conversationId,
@@ -927,7 +949,10 @@ describe('P09 Wiki：来源消息为遗留已撤回状态时的入库任务防�
       // 把附件挂上一条真实用户消息后，直接把该消息置为遗留已撤回状态
       // （撤回入口已移除，该状态只能来自历史数据），走 resolveSource 的
       // 「message.status === recalled」重查分支。
-      const flush = (await stack.core.rpc.call('messages.send', { conversationId, text: '挂附件的消息' })) as { message: Message; runId: string | null };
+      const flush = (await stack.core.rpc.call('messages.send', {
+        conversationId,
+        text: '挂附件的消息',
+      })) as { message: Message; runId: string | null };
       const userMessage = flush.message.senderType === 'user' ? flush.message : null;
       if (userMessage === null) throw new Error('send did not create the user message');
       stack.core.services
@@ -1287,10 +1312,13 @@ describe('P09 Wiki：启动 FTS 对账（BR-P09-009）', () => {
       const { botId } = await seed();
 
       // 模拟中断：提交已落、FTS 行被扣掉（两步之间崩溃的终态）。
-      first.core.services.memory!.storeFor(botId).wikiClearPages();
+      await (await first.core.services.memory!.storeFor(botId)).wikiClearPages();
       expect(
         (
-          (await first.core.rpc.call('wiki.search', { owner: botOwner(botId), query: 'ReconcileDoc' })) as {
+          (await first.core.rpc.call('wiki.search', {
+            owner: botOwner(botId),
+            query: 'ReconcileDoc',
+          })) as {
             hits: unknown[];
           }
         ).hits,
@@ -1431,7 +1459,10 @@ describe('P09 Wiki：页面删除（维护 loop delete 工具与 wiki.deletePage
   }, 60_000);
 
   it('wiki.deletePage：界面删除走新提交，FTS 移除，log 记录；保护条目拒绝', async () => {
-    await stack.core.rpc.call('wiki.deletePage', { owner: botOwner(botId), path: 'pages/deletable.md' });
+    await stack.core.rpc.call('wiki.deletePage', {
+      owner: botOwner(botId),
+      path: 'pages/deletable.md',
+    });
     expect(existsSync(path.join(wikiRoot(stack.core, botId), 'pages/deletable.md'))).toBe(false);
     const search = (await stack.core.rpc.call('wiki.search', {
       owner: botOwner(botId),
@@ -1477,7 +1508,11 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
     const bot = await makeBot(stack.core, '阿录');
     botId = bot.id;
     conversationId = (await openDirect(stack.core, bot.id)).id;
-    workspace = workspacePathFor(resolvePaths(stack.core.services.paths.home), botId, conversationId);
+    workspace = workspacePathFor(
+      resolvePaths(stack.core.services.paths.home),
+      botId,
+      conversationId,
+    );
   });
 
   afterAll(async () => {
@@ -1503,8 +1538,8 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
       text: '登记一个不存在的文件',
     });
     await waitForRun(stack.core, conversationId, 'completed', { timeoutMs: 30_000 });
-    const rows = stack.core.services.mainDb!
-      .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+    const rows = stack.core.services
+      .mainDb!.prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
       .all() as Array<{ c: number }>;
     expect(rows[0]!.c).toBe(0);
   }, 60_000);
@@ -1559,9 +1594,9 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
     const raw = readdirSync(path.join(wikiRoot(stack.core, botId), 'raw'));
     expect(raw).toHaveLength(1);
     expect(raw[0]).toMatch(/^\d{8}-[0-9a-f]{12}-full\.md$/);
-    expect(readFileSync(path.join(wikiRoot(stack.core, botId), 'pages/mineru.md'), 'utf8')).toContain(
-      'MinerUParse',
-    );
+    expect(
+      readFileSync(path.join(wikiRoot(stack.core, botId), 'pages/mineru.md'), 'utf8'),
+    ).toContain('MinerUParse');
     const search = (await stack.core.rpc.call('wiki.search', {
       owner: botOwner(botId),
       query: 'MinerUParse',
@@ -1572,9 +1607,11 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
   it('目录 ref：当场报错（目录不能直接入库），不排队', async () => {
     mkdirSync(path.join(workspace, 'dir-case'), { recursive: true });
     const jobCount = (): number =>
-      (stack.core.services.mainDb!
-        .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
-        .all() as Array<{ c: number }>)[0]!.c;
+      (
+        stack.core.services
+          .mainDb!.prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+          .all() as Array<{ c: number }>
+      )[0]!.c;
     const before = jobCount();
     const baseline = await latestRunId(stack.core, conversationId);
     stack.llm.script('mock-main', [

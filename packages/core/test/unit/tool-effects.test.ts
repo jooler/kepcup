@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { AppError, type ToolEffect } from '@kepcup/shared';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { closeDatabase, openDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -52,7 +53,7 @@ afterAll(() => {
 
 const SECRET = 'sk-SECRET-1234567890';
 
-function rig() {
+async function rig() {
   const db = openDatabase({
     path: path.join(dir, `runs-${Math.random().toString(36).slice(2, 8)}.db`),
     key: deriveKey(Buffer.alloc(32, 5), KEY_INFO.runsDb),
@@ -60,8 +61,8 @@ function rig() {
   runMigrations(db, migrationsUrl('runs'));
   let tick = 0;
   const clock: Clock = { now: () => 1_000_000 + tick++ };
-  const runs = new RunsService(db, clock);
-  const store = new ToolEffectsStore(db, clock);
+  const runs = new RunsService(createSqliteDatabase(db), clock);
+  const store = new ToolEffectsStore(createSqliteDatabase(db), clock);
   const warnings: string[] = [];
   /** W4 复查 B1: approvals the "user" refused by hand (ApprovalsService.userDeniedIds). */
   const userDenied = new Set<string>();
@@ -69,10 +70,10 @@ function rig() {
     store,
     redact: (text) => text.split(SECRET).join('«secret»'),
     logger: { warn: (_obj, msg) => warnings.push(msg) },
-    userDeniedApprovals: (ids) => new Set(ids.filter((id) => userDenied.has(id))),
+    userDeniedApprovals: async (ids) => new Set(ids.filter((id) => userDenied.has(id))),
   };
   const recorder = createEffectRecorder(deps);
-  const run = runs.create({
+  const run = await runs.create({
     botId: 'bot_x',
     conversationId: 'conv_a',
     loopType: 'task',
@@ -162,7 +163,7 @@ function scannedBuiltinToolNames(): string[] {
       'memory-tools.ts',
       'schedule-tools.ts',
       'setup-tools.ts',
-          'speech-tools.ts',
+      'speech-tools.ts',
       'task-tools.ts',
       'web-tools.ts',
       'watch-tools.ts',
@@ -299,7 +300,7 @@ describe('effect status mapping', () => {
 
 describe('effect recorder via executeToolSafely', () => {
   it('records external calls through their transitions; read-only and local calls leave no row', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const click = fakeTool('browser_click', async () => ok('clicked'));
       const failing = fakeTool('browser_press', async () => ({
@@ -330,7 +331,7 @@ describe('effect recorder via executeToolSafely', () => {
 
       let seenDuring: string | undefined;
       const watching = fakeTool('browser_click', async () => {
-        seenDuring = r.store.listForRun(r.run.id).at(-1)?.status;
+        seenDuring = (await r.store.listForRun(r.run.id)).at(-1)?.status;
         return ok();
       });
 
@@ -345,7 +346,7 @@ describe('effect recorder via executeToolSafely', () => {
       await executeToolSafely(write, { path: 'a', content: 'b' }, r.ctx(), r.recorder);
       await executeToolSafely(watching, { ref: 'e9' }, r.ctx(), r.recorder);
 
-      const rows = r.store.listForRun(r.run.id);
+      const rows = await r.store.listForRun(r.run.id);
       expect(rows.map((row) => [row.toolName, row.status])).toEqual([
         ['browser_click', 'completed'],
         ['browser_press', 'failed'],
@@ -367,7 +368,7 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('a failure while the run is aborted settles as uncertain', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const controller = new AbortController();
       const tool = fakeTool(
@@ -379,20 +380,20 @@ describe('effect recorder via executeToolSafely', () => {
         { mcp: { serverId: 'srv', toolName: 'send', risk: 'write' } },
       );
       await executeToolSafely(tool, {}, r.ctx({ signal: controller.signal }), r.recorder);
-      expect(r.store.listForRun(r.run.id).map((row) => row.status)).toEqual(['uncertain']);
+      expect((await r.store.listForRun(r.run.id)).map((row) => row.status)).toEqual(['uncertain']);
     } finally {
       r.close();
     }
   });
 
   it('occurrence counts identical args (any key order) per tool within the run', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const click = fakeTool('browser_click', async () => ok());
       await executeToolSafely(click, { ref: 'e1', note: 'a' }, r.ctx(), r.recorder);
       await executeToolSafely(click, { note: 'a', ref: 'e1' }, r.ctx(), r.recorder);
       await executeToolSafely(click, { ref: 'e2' }, r.ctx(), r.recorder);
-      const rows = r.store.listForRun(r.run.id);
+      const rows = await r.store.listForRun(r.run.id);
       expect(rows[0]!.argsHash).toBe(rows[1]!.argsHash);
       expect(rows[0]!.effectKey.endsWith(':1')).toBe(true);
       expect(rows[1]!.effectKey.endsWith(':2')).toBe(true);
@@ -405,12 +406,12 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('a reused tool-call id gets a suffix instead of failing', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const click = fakeTool('browser_click', async () => ok());
       await executeToolSafely(click, { ref: 'e1' }, r.ctx({ toolCallId: 'call_0' }), r.recorder);
       await executeToolSafely(click, { ref: 'e2' }, r.ctx({ toolCallId: 'call_0' }), r.recorder);
-      expect(r.store.listForRun(r.run.id).map((row) => row.toolCallId)).toEqual([
+      expect((await r.store.listForRun(r.run.id)).map((row) => row.toolCallId)).toEqual([
         'call_0',
         'call_0#2',
       ]);
@@ -420,7 +421,7 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('never stores typed text, sensitive params or stored secrets; summary ≤ 200 chars', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const type = fakeTool('browser_type', async () => ok());
       await executeToolSafely(type, { ref: 'e3', text: 'hunter2-password' }, r.ctx(), r.recorder);
@@ -431,7 +432,7 @@ describe('effect recorder via executeToolSafely', () => {
         r.ctx(),
         r.recorder,
       );
-      const [typed, pushed] = r.store.listForRun(r.run.id);
+      const [typed, pushed] = await r.store.listForRun(r.run.id);
       expect(typed!.summary).toBe('browser_type {"ref":"e3","text":"«redacted:16 chars»"}');
       const dump = JSON.stringify(r.db.prepare('select * from tool_effects').all());
       expect(dump).not.toContain('hunter2');
@@ -450,20 +451,20 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('escalates a local call that leaves the sandbox and links its approval', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const bash = fakeTool('bash', async () => {
-        currentToolCall()?.effect?.noteApproval('apr_1');
-        currentToolCall()?.effect?.escalate('unsandboxed');
+        await currentToolCall()?.effect?.noteApproval('apr_1');
+        await currentToolCall()?.effect?.escalate('unsandboxed');
         return ok();
       });
       const sandboxed = fakeTool('bash', async () => {
-        currentToolCall()?.effect?.noteApproval('apr_ignored');
+        await currentToolCall()?.effect?.noteApproval('apr_ignored');
         return ok();
       });
       await executeToolSafely(bash, { command: 'docker ps' }, r.ctx(), r.recorder);
       await executeToolSafely(sandboxed, { command: 'ls' }, r.ctx(), r.recorder);
-      const rows = r.store.listForRun(r.run.id);
+      const rows = await r.store.listForRun(r.run.id);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
         toolName: 'bash',
@@ -475,13 +476,13 @@ describe('effect recorder via executeToolSafely', () => {
       const mcpTool = fakeTool(
         'mcp_srv_post',
         async () => {
-          currentToolCall()?.effect?.noteApproval('apr_2');
+          await currentToolCall()?.effect?.noteApproval('apr_2');
           return ok();
         },
         { mcp: { serverId: 'srv', toolName: 'post', risk: 'write' } },
       );
       await executeToolSafely(mcpTool, { body: 'x' }, r.ctx(), r.recorder);
-      expect(r.store.listForRun(r.run.id).at(-1)).toMatchObject({
+      expect((await r.store.listForRun(r.run.id)).at(-1)).toMatchObject({
         toolName: 'mcp_srv_post',
         approvalId: 'apr_2',
       });
@@ -491,23 +492,23 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('MCP tools: read → no row; the severer of build-time and live risk counts', async () => {
-    const r = rig();
+    const r = await rig();
     try {
-      const live = createEffectRecorder({ ...r.deps, mcpRiskOf: () => 'destructive' });
+      const live = createEffectRecorder({ ...r.deps, mcpRiskOf: async () => 'destructive' });
       const read = fakeTool('mcp_srv_get', async () => ok(), {
         mcp: { serverId: 'srv', toolName: 'get', risk: 'read' },
       });
       await executeToolSafely(read, {}, r.ctx(), r.recorder);
-      expect(r.store.listForRun(r.run.id)).toHaveLength(0);
+      expect(await r.store.listForRun(r.run.id)).toHaveLength(0);
       await executeToolSafely(read, {}, r.ctx(), live);
-      expect(r.store.listForRun(r.run.id)).toHaveLength(1);
+      expect(await r.store.listForRun(r.run.id)).toHaveLength(1);
     } finally {
       r.close();
     }
   });
 
   it('tool-reported effect summary / receipt replace the defaults (redacted)', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const tool = fakeTool('git_remote', async () => ({
         ok: true,
@@ -518,7 +519,7 @@ describe('effect recorder via executeToolSafely', () => {
         },
       }));
       await executeToolSafely(tool, { operation: 'push' }, r.ctx(), r.recorder);
-      expect(r.store.listForRun(r.run.id)[0]).toMatchObject({
+      expect((await r.store.listForRun(r.run.id))[0]).toMatchObject({
         status: 'completed',
         summary: 'git push origin main («secret»)',
         receipt: { note: 'exit 0 «secret»', url: 'https://h/r/commit/1' },
@@ -529,7 +530,7 @@ describe('effect recorder via executeToolSafely', () => {
   });
 
   it('ledger failures never break the tool call', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       // Unknown run id → the FK rejects the insert; the tool still runs.
       const tool = fakeTool('browser_click', async () => ok('clicked'));
@@ -560,44 +561,44 @@ describe('effect recorder via executeToolSafely', () => {
 // ---------------------------------------------------------------------------
 
 describe('effects store', () => {
-  it('recovery marks executing rows uncertain (idempotent); a late real result still settles', () => {
-    const r = rig();
+  it('recovery marks executing rows uncertain (idempotent); a late real result still settles', async () => {
+    const r = await rig();
     try {
-      const a = r.store.open({
+      const a = await r.store.open({
         runId: r.run.id,
         toolCallId: 't1',
         toolName: 'browser_click',
         argsHash: 'h1',
         summary: 's',
       });
-      const b = r.store.open({
+      const b = await r.store.open({
         runId: r.run.id,
         toolCallId: 't2',
         toolName: 'browser_click',
         argsHash: 'h2',
         summary: 's',
       });
-      r.store.settle(b.id, { status: 'completed' });
+      await r.store.settle(b.id, { status: 'completed' });
       expect(a.status).toBe('executing');
-      expect(r.store.markExecutingUncertain([r.run.id])).toBe(1);
-      expect(r.store.markExecutingUncertain()).toBe(0);
-      expect(r.store.get(a.id)).toMatchObject({ status: 'uncertain' });
-      expect(r.store.get(a.id)!.settledAt).not.toBeNull();
-      expect(r.store.get(b.id)).toMatchObject({ status: 'completed' });
+      expect(await r.store.markExecutingUncertain([r.run.id])).toBe(1);
+      expect(await r.store.markExecutingUncertain()).toBe(0);
+      expect(await r.store.get(a.id)).toMatchObject({ status: 'uncertain' });
+      expect((await r.store.get(a.id))!.settledAt).not.toBeNull();
+      expect(await r.store.get(b.id)).toMatchObject({ status: 'completed' });
       // A settled row does not move again; an uncertain one takes the real result.
-      r.store.settle(b.id, { status: 'failed' });
-      expect(r.store.get(b.id)!.status).toBe('completed');
-      r.store.settle(a.id, { status: 'completed' });
-      expect(r.store.get(a.id)!.status).toBe('completed');
+      await r.store.settle(b.id, { status: 'failed' });
+      expect((await r.store.get(b.id))!.status).toBe('completed');
+      await r.store.settle(a.id, { status: 'completed' });
+      expect((await r.store.get(a.id))!.status).toBe('completed');
     } finally {
       r.close();
     }
   });
 
-  it('listForTask follows the continuation chain and sub runs', () => {
-    const r = rig();
+  it('listForTask follows the continuation chain and sub runs', async () => {
+    const r = await rig();
     try {
-      const create = (extra: Partial<Parameters<RunsService['create']>[0]>) =>
+      const create = async (extra: Partial<Parameters<RunsService['create']>[0]>) =>
         r.runs.create({
           botId: 'bot_x',
           conversationId: 'conv_a',
@@ -607,11 +608,11 @@ describe('effects store', () => {
           ...extra,
         });
       const first = r.run;
-      const sub = create({ loopType: 'subagent', parentRunId: first.id });
-      const second = create({ continuedFromRunIds: [first.id] });
-      const third = create({ continuedFromRunIds: [second.id] });
-      const other = create({});
-      const add = (runId: string, id: string) =>
+      const sub = await create({ loopType: 'subagent', parentRunId: first.id });
+      const second = await create({ continuedFromRunIds: [first.id] });
+      const third = await create({ continuedFromRunIds: [second.id] });
+      const other = await create({});
+      const add = async (runId: string, id: string) =>
         r.store.open({
           runId,
           toolCallId: id,
@@ -619,17 +620,26 @@ describe('effects store', () => {
           argsHash: id,
           summary: id,
         });
-      add(first.id, 'a');
-      add(sub.id, 'b');
-      add(second.id, 'c');
-      add(third.id, 'd');
-      add(other.id, 'e');
-      expect(r.store.listForTask(third.id).map((e) => e.toolCallId)).toEqual(['a', 'b', 'c', 'd']);
-      expect(r.store.listForTask(second.id).map((e) => e.toolCallId)).toEqual(['a', 'b', 'c']);
-      expect(r.store.listForTask('run_unknown')).toEqual([]);
+      await add(first.id, 'a');
+      await add(sub.id, 'b');
+      await add(second.id, 'c');
+      await add(third.id, 'd');
+      await add(other.id, 'e');
+      expect((await r.store.listForTask(third.id)).map((e) => e.toolCallId)).toEqual([
+        'a',
+        'b',
+        'c',
+        'd',
+      ]);
+      expect((await r.store.listForTask(second.id)).map((e) => e.toolCallId)).toEqual([
+        'a',
+        'b',
+        'c',
+      ]);
+      expect(await r.store.listForTask('run_unknown')).toEqual([]);
       // Deleting a run cascades to its rows.
-      r.runs.remove(other.id);
-      expect(r.store.listForRun(other.id)).toEqual([]);
+      await r.runs.remove(other.id);
+      expect(await r.store.listForRun(other.id)).toEqual([]);
     } finally {
       r.close();
     }
@@ -640,7 +650,7 @@ describe('effects store', () => {
 
 describe('W2 复查后修正', () => {
   it('approvals / escalations from another run or after the call ended never touch the row', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       let late: Promise<void> | null = null;
       let release!: () => void;
@@ -661,11 +671,11 @@ describe('W2 复查后修正', () => {
       await executeToolSafely(tool, { bot_id: 'b' }, r.ctx(), r.recorder);
       release();
       await late;
-      const [row] = r.store.listForRun(r.run.id);
+      const [row] = await r.store.listForRun(r.run.id);
       expect(row).toMatchObject({ status: 'completed', approvalId: 'apr_own' });
       // The store never relinks a settled row either.
-      r.store.noteApproval(row!.id, 'apr_direct');
-      expect(r.store.get(row!.id)!.approvalId).toBe('apr_own');
+      await r.store.noteApproval(row!.id, 'apr_direct');
+      expect((await r.store.get(row!.id))!.approvalId).toBe('apr_own');
     } finally {
       r.close();
     }
@@ -695,7 +705,7 @@ describe('W2 复查后修正', () => {
   });
 
   it('the tool_result carries outcome:uncertain when the ledger settles uncertain', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const thrower = fakeTool('git_remote', async () => {
         throw new Error('boom');
@@ -743,10 +753,10 @@ describe('W2 复查后修正', () => {
   });
 
   it('a throwing recorder never replaces the real result', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const broken: EffectRecorder = {
-        begin: () => ({
+        begin: async () => ({
           escalate: () => {},
           noteApproval: () => {},
           settle: () => {
@@ -755,6 +765,7 @@ describe('W2 复查后修正', () => {
           settleThrown: () => {
             throw new Error('ledger bug');
           },
+          dedupeResult: () => null,
         }),
       };
       const tool = fakeTool('browser_click', async () => ok('clicked'));
@@ -772,7 +783,7 @@ describe('W2 复查后修正', () => {
   });
 
   it('a tool-reported summary / receipt gets the sensitive-param scrub too', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const type = fakeTool('browser_type', async () => ({
         ok: true,
@@ -794,7 +805,7 @@ describe('W2 复查后修正', () => {
         { mcp: { serverId: 'srv', toolName: 'login', risk: 'write' } },
       );
       await executeToolSafely(mcp, { token: 'tok-ABCDEFGH' }, r.ctx(), r.recorder);
-      const [typed, login] = r.store.listForRun(r.run.id);
+      const [typed, login] = await r.store.listForRun(r.run.id);
       expect(typed).toMatchObject({
         summary: '输入了 «redacted» 到 e3',
         receipt: { note: 'value=«redacted»' },
@@ -825,20 +836,20 @@ function approvingTool(
     'mcp_srv_send',
     async (_params, ctx) => {
       const hooks = activeEffectHooks()!;
-      const gate = hooks.approvalGate!(identity.runId, kind);
+      const gate = await hooks.approvalGate!(identity.runId, kind);
       if (gate !== null && (gate.verdict === 'completed' || gate.verdict === 'denied')) {
         seen.push({ verdict: gate.verdict });
         // The tool's own denial text — executeToolSafely replaces it.
         return { ok: false, content: '工具自己的拒绝文案', errorCode: 'APPROVAL_DENIED' };
       }
-      hooks.noteApproval(`apr_${seen.length}`, identity.runId);
-      hooks.approvalWaiting!(identity.runId);
-      const waiting = store.listForRun(ctx.identity.runId).at(-1)!.status;
+      await hooks.noteApproval(`apr_${seen.length}`, identity.runId);
+      await hooks.approvalWaiting!(identity.runId);
+      const waiting = (await store.listForRun(ctx.identity.runId)).at(-1)!.status;
       seen.push({ verdict: gate?.verdict ?? null, statusWhileWaiting: waiting });
       if (answer() === 'denied') {
         return { ok: false, content: '拒绝', errorCode: 'APPROVAL_DENIED' };
       }
-      hooks.approvalGranted!(identity.runId);
+      await hooks.approvalGranted!(identity.runId);
       return {
         ok: true,
         content: 'sent',
@@ -921,14 +932,14 @@ describe('W4 approval dedupe gate', () => {
   });
 
   it('completed duplicate → DUPLICATE_EFFECT with the receipt, no new row; different args → asks again', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const tool = approvingTool(r.identity, () => 'approved', seen, r.store);
       const first = await executeToolSafely(tool, { to: 'ann', text: 'hi' }, r.ctx(), r.recorder);
       expect(first.ok).toBe(true);
       expect(seen[0]).toEqual({ verdict: null, statusWhileWaiting: 'intended' });
-      expect(r.store.listForRun(r.run.id)).toEqual([
+      expect(await r.store.listForRun(r.run.id)).toEqual([
         expect.objectContaining({ status: 'completed', approvalId: 'apr_0' }),
       ]);
 
@@ -939,16 +950,16 @@ describe('W4 approval dedupe gate', () => {
       expect(second.content).toContain('<untrusted>https://chat.example/m/1</untrusted>');
       expect(second.content).toContain('ask_user');
       expect(seen[1]).toEqual({ verdict: 'completed' });
-      expect(r.store.listForRun(r.run.id)).toHaveLength(1);
+      expect(await r.store.listForRun(r.run.id)).toHaveLength(1);
 
       // Different args: a new approval.
       const third = await executeToolSafely(tool, { to: 'bob', text: 'hi' }, r.ctx(), r.recorder);
       expect(third.ok).toBe(true);
       expect(seen[2]!.verdict).toBeNull();
-      expect(r.store.listForRun(r.run.id)).toHaveLength(2);
+      expect(await r.store.listForRun(r.run.id)).toHaveLength(2);
 
       // The user agreed through ask_user after it completed: the repeat goes through.
-      r.runs.appendStep({
+      await r.runs.appendStep({
         runId: r.run.id,
         type: 'tool_result',
         payload: {
@@ -970,7 +981,7 @@ describe('W4 approval dedupe gate', () => {
   });
 
   it('denied duplicate → 用户已拒绝相同操作 (ledger denied); turns and other task chains are never gated', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const tool = approvingTool(r.identity, () => 'denied', seen, r.store);
@@ -982,7 +993,7 @@ describe('W4 approval dedupe gate', () => {
       expect(second).toMatchObject({ ok: false, errorCode: 'APPROVAL_DENIED' });
       expect(second.content).toContain('用户已拒绝相同操作');
       // The gate's own denial carries the user's original approval (stays a user denial).
-      expect(r.store.listForRun(r.run.id).map((e) => [e.status, e.approvalId])).toEqual([
+      expect((await r.store.listForRun(r.run.id)).map((e) => [e.status, e.approvalId])).toEqual([
         ['denied', 'apr_0'],
         ['denied', 'apr_0'],
       ]);
@@ -990,7 +1001,7 @@ describe('W4 approval dedupe gate', () => {
       expect(third.content).toContain('用户已拒绝相同操作');
 
       // Another task (not a continuation): its own chain, asks again.
-      const other = r.runs.create({
+      const other = await r.runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'task',
@@ -1010,7 +1021,7 @@ describe('W4 approval dedupe gate', () => {
       expect(otherSeen[0]!.verdict).toBeNull();
 
       // A continuation of the first task inherits its chain.
-      const cont = r.runs.create({
+      const cont = await r.runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'task',
@@ -1035,7 +1046,7 @@ describe('W4 approval dedupe gate', () => {
       const probe = fakeTool(
         'mcp_srv_send',
         async () => {
-          turnGate = activeEffectHooks()?.approvalGate?.(turnIdentity.runId) ?? null;
+          turnGate = (await activeEffectHooks()?.approvalGate?.(turnIdentity.runId)) ?? null;
           return ok();
         },
         { mcp: { serverId: 'srv', toolName: 'send', risk: 'write' } },
@@ -1048,17 +1059,17 @@ describe('W4 approval dedupe gate', () => {
   });
 
   it('uncertain earlier attempt → gate says uncertain (the card is still created)', async () => {
-    const r = rig();
+    const r = await rig();
     try {
-      const earlier = r.store.open({
+      const earlier = await r.store.open({
         runId: r.run.id,
         toolCallId: 'old',
         toolName: 'mcp_srv_send',
         argsHash: sha256Hex(ledgerArgsText('mcp_srv_send', { to: 'ann' }, (t) => t)),
         summary: 'mcp_srv_send {"to":"ann"}',
       });
-      r.store.markExecutingUncertain([r.run.id]);
-      expect(r.store.get(earlier.id)!.status).toBe('uncertain');
+      await r.store.markExecutingUncertain([r.run.id]);
+      expect((await r.store.get(earlier.id))!.status).toBe('uncertain');
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const tool = approvingTool(r.identity, () => 'approved', seen, r.store);
       const result = await executeToolSafely(tool, { to: 'ann' }, r.ctx(), r.recorder);
@@ -1071,10 +1082,10 @@ describe('W4 approval dedupe gate', () => {
 });
 
 describe('W4 intended rows', () => {
-  it('intended ⇄ executing; interruption / recovery settle intended as denied, never uncertain', () => {
-    const r = rig();
+  it('intended ⇄ executing; interruption / recovery settle intended as denied, never uncertain', async () => {
+    const r = await rig();
     try {
-      const open = (id: string) =>
+      const open = async (id: string) =>
         r.store.open({
           runId: r.run.id,
           toolCallId: id,
@@ -1082,40 +1093,40 @@ describe('W4 intended rows', () => {
           argsHash: id,
           summary: id,
         });
-      const a = open('a');
-      r.store.markIntended(a.id, true);
-      expect(r.store.get(a.id)!.status).toBe('intended');
-      r.store.noteApproval(a.id, 'apr_a');
-      expect(r.store.get(a.id)!.approvalId).toBe('apr_a');
-      r.store.markIntended(a.id, false);
-      expect(r.store.get(a.id)!.status).toBe('executing');
-      r.store.markIntended(a.id, true);
+      const a = await open('a');
+      await r.store.markIntended(a.id, true);
+      expect((await r.store.get(a.id))!.status).toBe('intended');
+      await r.store.noteApproval(a.id, 'apr_a');
+      expect((await r.store.get(a.id))!.approvalId).toBe('apr_a');
+      await r.store.markIntended(a.id, false);
+      expect((await r.store.get(a.id))!.status).toBe('executing');
+      await r.store.markIntended(a.id, true);
 
       // W3 interrupt: cancelled approval → denied (intended too).
-      expect(r.store.settleUnapproved([r.run.id], ['apr_a'])).toBe(1);
-      expect(r.store.get(a.id)!.status).toBe('denied');
+      expect(await r.store.settleUnapproved([r.run.id], ['apr_a'])).toBe(1);
+      expect((await r.store.get(a.id))!.status).toBe('denied');
 
       // Recovery: intended → denied, executing → uncertain.
-      const b = open('b');
-      const c = open('c');
-      r.store.markIntended(b.id, true);
-      expect(r.store.markExecutingUncertain()).toBe(2);
-      expect(r.store.get(b.id)!.status).toBe('denied');
-      expect(r.store.get(c.id)!.status).toBe('uncertain');
+      const b = await open('b');
+      const c = await open('c');
+      await r.store.markIntended(b.id, true);
+      expect(await r.store.markExecutingUncertain()).toBe(2);
+      expect((await r.store.get(b.id))!.status).toBe('denied');
+      expect((await r.store.get(c.id))!.status).toBe('uncertain');
 
       // Discard only removes live rows.
-      const d = open('d');
-      r.store.discard(d.id);
-      r.store.discard(c.id);
-      expect(r.store.get(d.id)).toBeNull();
-      expect(r.store.get(c.id)).not.toBeNull();
+      const d = await open('d');
+      await r.store.discard(d.id);
+      await r.store.discard(c.id);
+      expect(await r.store.get(d.id)).toBeNull();
+      expect(await r.store.get(c.id)).not.toBeNull();
     } finally {
       r.close();
     }
   });
 
   it('a call that returns while still intended settles failed / denied, never uncertain', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const waitsThenThrows = fakeTool(
         'mcp_srv_send',
@@ -1128,7 +1139,7 @@ describe('W4 intended rows', () => {
       const result = await executeToolSafely(waitsThenThrows, { to: 'x' }, r.ctx(), r.recorder);
       expect(result.ok).toBe(false);
       expect(result.outcome).toBeUndefined();
-      expect(r.store.listForRun(r.run.id).at(-1)!.status).toBe('failed');
+      expect((await r.store.listForRun(r.run.id)).at(-1)!.status).toBe('failed');
 
       const aborted = new AbortController();
       aborted.abort();
@@ -1146,19 +1157,21 @@ describe('W4 intended rows', () => {
         r.ctx({ signal: aborted.signal }),
         r.recorder,
       );
-      expect(r.store.listForRun(r.run.id).at(-1)!.status).toBe('denied');
+      expect((await r.store.listForRun(r.run.id)).at(-1)!.status).toBe('denied');
     } finally {
       r.close();
     }
   });
 
   it('forApprovals batches the receipt lookup; onSettled fires for approval-linked rows', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const settled: string[] = [];
       const recorder = createEffectRecorder({
         ...r.deps,
-        onSettled: (effect) => settled.push(effect.approvalId ?? ''),
+        onSettled: async (effect) => {
+          settled.push(effect.approvalId ?? '');
+        },
       });
       const tool = fakeTool(
         'mcp_srv_send',
@@ -1173,13 +1186,13 @@ describe('W4 intended rows', () => {
         await executeToolSafely(tool, { to }, r.ctx(), recorder);
       }
       expect(settled).toEqual(['apr_a', 'apr_b']);
-      const map = r.store.forApprovals(['apr_a', 'apr_b', 'apr_missing', '']);
+      const map = await r.store.forApprovals(['apr_a', 'apr_b', 'apr_missing', '']);
       expect([...map.keys()].sort()).toEqual(['apr_a', 'apr_b']);
       expect(map.get('apr_a')).toMatchObject({
         status: 'completed',
         receipt: { externalId: 'id-a' },
       });
-      expect(r.store.forApprovals([]).size).toBe(0);
+      expect((await r.store.forApprovals([])).size).toBe(0);
     } finally {
       r.close();
     }
@@ -1188,20 +1201,20 @@ describe('W4 intended rows', () => {
 
 describe('W4 复查后修正', () => {
   it('B1: a denial without a user decision (cancelled / interrupted / restart while waiting) never dedupes', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const tool = approvingTool(r.identity, () => 'denied', seen, r.store);
       // apr_0 ends "denied" in the ledger, but nobody refused it (cancelled).
       await executeToolSafely(tool, { to: 'ann' }, r.ctx(), r.recorder);
-      expect(r.store.listForRun(r.run.id)[0]!.status).toBe('denied');
+      expect((await r.store.listForRun(r.run.id))[0]!.status).toBe('denied');
       const again = approvingTool(r.identity, () => 'approved', seen, r.store);
       const second = await executeToolSafely(again, { to: 'ann' }, r.ctx(), r.recorder);
       expect(second.ok).toBe(true);
       expect(seen[1]).toEqual({ verdict: null, statusWhileWaiting: 'intended' });
 
       // Restart while waiting: intended → denied by recovery; a retry asks again.
-      const waiting = r.store.open({
+      const waiting = await r.store.open({
         runId: r.run.id,
         toolCallId: 'w',
         toolName: 'mcp_srv_send',
@@ -1209,10 +1222,10 @@ describe('W4 复查后修正', () => {
         summary: 's',
         approvalId: 'apr_pending',
       });
-      r.store.markIntended(waiting.id, true);
-      r.store.markExecutingUncertain();
-      expect(r.store.get(waiting.id)!.status).toBe('denied');
-      const retry = r.runs.create({
+      await r.store.markIntended(waiting.id, true);
+      await r.store.markExecutingUncertain();
+      expect((await r.store.get(waiting.id))!.status).toBe('denied');
+      const retry = await r.runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'task',
@@ -1237,13 +1250,13 @@ describe('W4 复查后修正', () => {
   });
 
   it('B2: an expired ask_user is not consent; consent never clears an uncertain attempt', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const tool = approvingTool(r.identity, () => 'approved', seen, r.store);
       await executeToolSafely(tool, { to: 'ann' }, r.ctx(), r.recorder);
       // The question expired unanswered (ok:false, ASK_USER_UNANSWERED).
-      r.runs.appendStep({
+      await r.runs.appendStep({
         runId: r.run.id,
         type: 'tool_result',
         payload: {
@@ -1254,21 +1267,21 @@ describe('W4 复查后修正', () => {
           content: '用户未回答（等了 24 小时）',
         },
       });
-      expect(r.store.lastUserAnswerAt([r.run.id])).toBeNull();
+      expect(await r.store.lastUserAnswerAt([r.run.id])).toBeNull();
       const blocked = await executeToolSafely(tool, { to: 'ann' }, r.ctx(), r.recorder);
       expect(blocked.errorCode).toBe('DUPLICATE_EFFECT');
 
       // An uncertain attempt + a real answer afterwards: still the flagged card.
-      const earlier = r.store.open({
+      const earlier = await r.store.open({
         runId: r.run.id,
         toolCallId: 'u',
         toolName: 'mcp_srv_send',
         argsHash: sha256Hex(ledgerArgsText('mcp_srv_send', { to: 'cat' }, (t) => t)),
         summary: 's',
       });
-      r.store.markExecutingUncertain([r.run.id]);
-      expect(r.store.get(earlier.id)!.status).toBe('uncertain');
-      r.runs.appendStep({
+      await r.store.markExecutingUncertain([r.run.id]);
+      expect((await r.store.get(earlier.id))!.status).toBe('uncertain');
+      await r.runs.appendStep({
         runId: r.run.id,
         type: 'tool_result',
         payload: {
@@ -1278,7 +1291,7 @@ describe('W4 复查后修正', () => {
           content: '用户的回答：再试',
         },
       });
-      expect(r.store.lastUserAnswerAt([r.run.id])).not.toBeNull();
+      expect(await r.store.lastUserAnswerAt([r.run.id])).not.toBeNull();
       await executeToolSafely(tool, { to: 'cat' }, r.ctx(), r.recorder);
       expect(seen.at(-1)!.verdict).toBe('uncertain');
     } finally {
@@ -1287,7 +1300,7 @@ describe('W4 复查后修正', () => {
   });
 
   it('S1: a completed git_remote / unsandboxed repeat gets a flagged card (repeat), not a block', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const seen: Array<{ verdict: string | null; statusWhileWaiting?: string }> = [];
       const git = (kind: string) =>
@@ -1301,14 +1314,17 @@ describe('W4 复查后修正', () => {
       );
       expect(second.ok).toBe(true);
       expect(seen[1]).toEqual({ verdict: 'repeat', statusWhileWaiting: 'intended' });
-      expect(r.store.listForRun(r.run.id).map((e) => e.status)).toEqual(['completed', 'completed']);
+      expect((await r.store.listForRun(r.run.id)).map((e) => e.status)).toEqual([
+        'completed',
+        'completed',
+      ]);
     } finally {
       r.close();
     }
   });
 
   it('S2: args holding a redaction placeholder are never compared (two secrets must not look the same)', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const recorder = createEffectRecorder({
         ...r.deps,
@@ -1335,17 +1351,17 @@ describe('W4 复查后修正', () => {
   });
 
   it('nit: once an approval of the call was granted the row never goes back to intended', async () => {
-    const r = rig();
+    const r = await rig();
     try {
       const statuses: string[] = [];
       const twoApprovals = fakeTool(
         'mcp_srv_send',
         async (_params, ctx) => {
           const hooks = activeEffectHooks()!;
-          hooks.approvalWaiting!(r.identity.runId);
-          hooks.approvalGranted!(r.identity.runId);
-          hooks.approvalWaiting!(r.identity.runId);
-          statuses.push(r.store.listForRun(ctx.identity.runId).at(-1)!.status);
+          await hooks.approvalWaiting!(r.identity.runId);
+          await hooks.approvalGranted!(r.identity.runId);
+          await hooks.approvalWaiting!(r.identity.runId);
+          statuses.push((await r.store.listForRun(ctx.identity.runId)).at(-1)!.status);
           throw new Error('boom');
         },
         { mcp: { serverId: 'srv', toolName: 'send', risk: 'write' } },
@@ -1353,7 +1369,7 @@ describe('W4 复查后修正', () => {
       await executeToolSafely(twoApprovals, { to: 'x' }, r.ctx(), r.recorder);
       expect(statuses).toEqual(['executing']);
       // It may have acted: a throw is uncertain, not "never ran".
-      expect(r.store.listForRun(r.run.id).at(-1)!.status).toBe('uncertain');
+      expect((await r.store.listForRun(r.run.id)).at(-1)!.status).toBe('uncertain');
     } finally {
       r.close();
     }

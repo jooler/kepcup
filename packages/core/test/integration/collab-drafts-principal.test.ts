@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CollabDraft, CollabDraftChangedPayload } from '@kepcup/shared';
 import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
-import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
+import { createTestStack, makeBot, waitFor, type TestStack } from '@kepcup/testkit';
 
 /**
  * Principalized composer drafts (62.11 C5): the binding layer keys every draft
@@ -51,8 +51,8 @@ function doc(text: string): unknown {
 }
 
 function draftText(draft: CollabDraft): string {
-  const first = (draft.doc as { content?: Array<{ content?: Array<{ text?: string }> }> }).content?.[0]
-    ?.content?.[0]?.text;
+  const first = (draft.doc as { content?: Array<{ content?: Array<{ text?: string }> }> })
+    .content?.[0]?.content?.[0]?.text;
   return first ?? '';
 }
 
@@ -72,7 +72,7 @@ async function draftOf(
 describe('collab draft bindings with a caller principal', () => {
   it('keeps two principals in one conversation independent', async () => {
     const { core } = await start();
-    const dm = core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     // Each principal holds their own lease in the same conversation.
     const claimA = (await callAs(
@@ -114,7 +114,7 @@ describe('collab draft bindings with a caller principal', () => {
 
   it('does not let one principal steal another principal lease (and keeps in-bucket busy)', async () => {
     const { core } = await start();
-    const dm = core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     await callAs(
       core,
@@ -145,7 +145,7 @@ describe('collab draft bindings with a caller principal', () => {
 
   it('clears only the sending principal bucket on draft send', async () => {
     const { core } = await start();
-    const dm = core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     await callAs(
       core,
@@ -194,7 +194,7 @@ describe('collab draft bindings with a caller principal', () => {
 
   it('carries the principalKey on draft events', async () => {
     const { core } = await start();
-    const dm = core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await core.services.domain!.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     const changed: CollabDraftChangedPayload[] = [];
     const unsubscribe = core.onEvent('collab.draftChanged', (payload) => {
@@ -214,6 +214,8 @@ describe('collab draft bindings with a caller principal', () => {
       'mbr_A',
     );
     core.services.collabDrafts!.flushNow();
+    // 事件经总线（微任务）投递：等首条 draft 事件到达再断言。
+    await waitFor(() => (changed.length > 0 ? true : null), { label: 'draft changed event' });
     unsubscribe();
 
     expect(changed.length).toBeGreaterThan(0);
@@ -240,7 +242,11 @@ describe('collab draft bindings with a caller principal', () => {
     })) as DraftView;
     expect(claim.lease?.ownerClientId).toBe('client-1');
     await expect(
-      callAs(core, 'collab.draft.claim', { conversationId, clientId: 'client-2', clientName: '另一端' }),
+      callAs(core, 'collab.draft.claim', {
+        conversationId,
+        clientId: 'client-2',
+        clientName: '另一端',
+      }),
     ).rejects.toMatchObject({ code: 'DRAFT_BUSY' });
 
     await callAs(core, 'collab.draft.update', {

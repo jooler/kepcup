@@ -282,7 +282,6 @@ async function nextTask(
   return run;
 }
 
-
 describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
   it('read → no card; write → three durations; destructive (default or raised) → only once; unattended → all auto with audit', async () => {
     const env = await start();
@@ -353,12 +352,12 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
       ['create_note', { duration: 'conversation' }],
       ['purge_notes', { duration: 'once' }],
     ]);
-    expect(services.appToolGrants!.list({ connectionId })).toMatchObject([
+    expect(await services.appToolGrants!.list({ connectionId })).toMatchObject([
       { botId: bot.id, toolName: 'create_note', conversationId: conv.id, approvalId: write.id },
     ]);
-    const audit = services
-      .domain!.audit.listByConversation(conv.id, 100)
-      .filter((a) => a.action === 'mcp_tool_call');
+    const audit = (await services.domain!.audit.listByConversation(conv.id, 100)).filter(
+      (a) => a.action === 'mcp_tool_call',
+    );
     expect(
       audit.map((a) => [a.detail['toolName'], a.detail['risk'], a.detail['approval']]).sort(),
     ).toEqual([
@@ -389,7 +388,7 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     await env.call('approvals.decide', { id: again.id, approve: true, duration: 'once' });
     await nextTask(env, group.id, 'completed', seen);
     // 「仅这一次」leaves no new grant.
-    expect(services.appToolGrants!.list({ connectionId })).toHaveLength(1);
+    expect(await services.appToolGrants!.list({ connectionId })).toHaveLength(1);
 
     // Unattended (in the group, which holds no grant): every tier auto-approved, audit records
     // risk + account.
@@ -414,9 +413,9 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
     expect(afterUnattended.filter((a) => a.status === 'pending')).toEqual([]);
     expect(afterUnattended.filter((a) => a.autoApproved !== true)).toHaveLength(1);
     expect(afterUnattended.filter((a) => a.autoApproved === true)).toHaveLength(3);
-    const calls = services
-      .domain!.audit.listByConversation(group.id, 100)
-      .filter((a) => a.action === 'mcp_tool_call' && a.runId === unattended.id);
+    const calls = (await services.domain!.audit.listByConversation(group.id, 100)).filter(
+      (a) => a.action === 'mcp_tool_call' && a.runId === unattended.id,
+    );
     expect(
       calls.map((a) => [a.detail['toolName'], a.detail['risk'], a.detail['approval']]).sort(),
     ).toEqual([
@@ -432,16 +431,16 @@ describe('§5.11 risk tiers (W5 classification + catalog overlay)', () => {
         unattendedAutoApproved: true,
       });
     }
-    const autos = services
-      .domain!.audit.listByConversation(group.id, 100)
-      .filter((a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool');
+    const autos = (await services.domain!.audit.listByConversation(group.id, 100)).filter(
+      (a) => a.action === 'approval_auto' && a.detail['kind'] === 'mcp_tool',
+    );
     expect(autos).toHaveLength(3);
     for (const auto of autos) {
       expect(auto.detail).toMatchObject({ accountLabel: ACCOUNT.email, connectionId });
       expect(['write', 'destructive']).toContain(auto.detail['risk']);
     }
     // Unattended approvals never create grants.
-    expect(services.appToolGrants!.list({ connectionId })).toHaveLength(1);
+    expect(await services.appToolGrants!.list({ connectionId })).toHaveLength(1);
     expect(fake.toolCalls.filter((c) => c.name === 'purge_notes')).toHaveLength(2);
   }, 240_000);
 });
@@ -510,7 +509,11 @@ describe('§5.11 tool lock', () => {
           : tool,
       ),
     );
-    await until(() => services.apps!.store.get(connectionId)!.status === 'tools_changed', 20_000);
+    await waitFor(
+      async () =>
+        (await services.apps!.store.get(connectionId))!.status === 'tools_changed' ? true : null,
+      { label: 'tools changed', timeoutMs: 20_000 },
+    );
     expect(env.statusEvents).toContainEqual({
       connectionId,
       status: 'tools_changed',
@@ -542,7 +545,7 @@ describe('§5.11 tool lock', () => {
       accept: ['list_notes'],
     })) as { approved: string[]; pending: { added: number; changed: number } };
     expect(reviewed).toMatchObject({ approved: ['list_notes'], pending: { added: 0, changed: 0 } });
-    expect(services.apps!.store.get(connectionId)!.status).toBe('connected');
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('connected');
     const third = await searchTurn(env, conv.id, '第三次');
     expect(third.found).toContain('app_notes_list_notes');
 
@@ -552,9 +555,13 @@ describe('§5.11 tool lock', () => {
       description: 'Search',
       annotations: { readOnlyHint: true },
     });
-    await until(() => services.apps!.store.get(connectionId)!.status === 'tools_changed', 20_000);
+    await waitFor(
+      async () =>
+        (await services.apps!.store.get(connectionId))!.status === 'tools_changed' ? true : null,
+      { label: 'tools changed', timeoutMs: 20_000 },
+    );
     expect(
-      services.toolLock!.list(connectionId).find((t) => t.toolName === 'search_notes'),
+      (await services.toolLock!.list(connectionId)).find((t) => t.toolName === 'search_notes'),
     ).toMatchObject({
       state: 'new',
     });
@@ -564,7 +571,7 @@ describe('§5.11 tool lock', () => {
     await env.call('apps.connections.reviewTools', { connectionId, accept: ['search_notes'] });
     const fifth = await searchTurn(env, conv.id, '再搜');
     expect(fifth.found).toContain('app_notes_search_notes');
-    expect(services.apps!.store.get(connectionId)!.status).toBe('connected');
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('connected');
     // Reviews are audited.
     const audit = services
       .mainDb!.prepare(
@@ -616,8 +623,13 @@ describe('§5.11 tool lock', () => {
     // Added after the baseline: nothing is exposed before the tested list is saved.
     const first = await searchTurn(env, conv.id, '在吗');
     expect(first.found).not.toContain('mcp_open_echo');
-    expect(services.apps!.store.get('custom:open')).toMatchObject({ status: 'tools_changed' });
-    expect(services.toolLock!.list('custom:open').map((t) => t.state)).toEqual(['new', 'new']);
+    expect(await services.apps!.store.get('custom:open')).toMatchObject({
+      status: 'tools_changed',
+    });
+    expect((await services.toolLock!.list('custom:open')).map((t) => t.state)).toEqual([
+      'new',
+      'new',
+    ]);
 
     const tested = (await env.call('mcp.test', { server })) as {
       tools: string[];
@@ -629,12 +641,12 @@ describe('§5.11 tool lock', () => {
       toolHashes: tested.toolHashes!,
     })) as { approved: string[]; pending: { added: number; changed: number } };
     expect(approved).toEqual({ approved: ['echo', 'post'], pending: { added: 0, changed: 0 } });
-    expect(services.apps!.store.get('custom:open')).toMatchObject({ status: 'connected' });
+    expect(await services.apps!.store.get('custom:open')).toMatchObject({ status: 'connected' });
     const second = await searchTurn(env, conv.id, '再看');
     expect(second.found).toContain('mcp_open_echo');
     // The write tool stays off the read-only turn index (W5), but is approved.
     expect(second.found).not.toContain('mcp_open_post');
-    expect(services.toolLock!.isExposed('custom:open', 'post')).toBe(true);
+    expect(await services.toolLock!.isExposed('custom:open', 'post')).toBe(true);
 
     // The same lock applies to the custom server afterwards: a changed definition is withdrawn.
     await open.setTools([
@@ -645,7 +657,11 @@ describe('§5.11 tool lock', () => {
         annotations: { readOnlyHint: false, destructiveHint: false },
       },
     ]);
-    await until(() => services.apps!.store.get('custom:open')!.status === 'tools_changed', 20_000);
+    await waitFor(
+      async () =>
+        (await services.apps!.store.get('custom:open'))!.status === 'tools_changed' ? true : null,
+      { label: 'tools changed', timeoutMs: 20_000 },
+    );
     const third = await searchTurn(env, conv.id, '又看');
     expect(third.found).not.toContain('mcp_open_echo');
   }, 180_000);

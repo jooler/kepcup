@@ -110,11 +110,11 @@ async function createHarness(target: ContractTarget, rawScript: FakeAgentScript)
     logger,
     redact: (text) => text,
     appVersion: '9.9.9-test',
-    resolveLaunch: () => fakeAcpAgentLaunch(scriptFile, recordFile),
+    resolveLaunch: async () => fakeAcpAgentLaunch(scriptFile, recordFile),
     // Providers that relocate the agent's global config (OpenCode, Cursor,
     // Antigravity) refuse to start without a private state directory.
     stateDirFor: (id) => path.join(dir, 'state', id),
-    loadUserConfigFor: () => target.loadUserConfig === true,
+    loadUserConfigFor: async () => target.loadUserConfig === true,
     ...(target.providers !== undefined ? { providers: target.providers } : {}),
     ...(target.mode === 'in-process'
       ? { spawn: fakeAgentSpawner({ [target.entry.id]: script }, started) as never }

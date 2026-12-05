@@ -22,18 +22,21 @@ const identity: RunIdentity = {
 
 /** D91：mail_request_setup 始终注册；`bound: true` 时另有五个读写工具。 */
 function toolsWith(
-  setup: { requestSetup: ReturnType<typeof vi.fn> },
+  setup: {
+    requestSetup: (input: { reason?: string }) => Promise<{ ok: boolean; message: string }>;
+  },
   bound: unknown[] = [],
   boundFlag = bound.length > 0,
 ) {
   const mail = {
-    accountsForBot: () => bound,
+    accountsForBot: async () => bound,
   } as unknown as MailService;
   return buildMailTools({
     identity,
     mail,
-    gateway: { writeDenial: () => null },
+    gateway: { writeDenial: async () => null },
     bound: boundFlag,
+    extraPluginIds: new Set<string>(),
     setup: { requestSetup: setup.requestSetup },
   });
 }
@@ -82,12 +85,13 @@ describe('mail_request_setup', () => {
   });
 
   it('omits the tool when setup facade is absent', () => {
-    const mail = { accountsForBot: () => [] } as unknown as MailService;
+    const mail = { accountsForBot: async () => [] } as unknown as MailService;
     const names = buildMailTools({
       identity,
       mail,
-      gateway: { writeDenial: () => null },
+      gateway: { writeDenial: async () => null },
       bound: false,
+      extraPluginIds: new Set<string>(),
     }).map((tool) => tool.name);
     expect(names).not.toContain(MAIL_REQUEST_SETUP_TOOL);
     expect(names).toEqual([]);
@@ -128,11 +132,13 @@ describe('mail_request_setup', () => {
   });
 
   it('unbound → SETUP_REQUIRED', async () => {
-    const requestSetup = vi.fn().mockReturnValue({
+    const requestSetup = vi.fn().mockResolvedValue({
       ok: true,
       message: '已请求用户添加邮箱并交给你',
     });
-    const tool = toolsWith({ requestSetup }).find((entry) => entry.name === MAIL_REQUEST_SETUP_TOOL)!;
+    const tool = toolsWith({ requestSetup }).find(
+      (entry) => entry.name === MAIL_REQUEST_SETUP_TOOL,
+    )!;
     const result = await tool.execute(
       { reason: '帮我接管邮箱' },
       { identity, signal: new AbortController().signal, terminate: () => {}, progress: () => {} },
@@ -146,7 +152,9 @@ describe('mail_request_setup', () => {
   });
 
   it('facade refuse → no SETUP_REQUIRED (e.g. no bot context)', async () => {
-    const requestSetup = vi.fn().mockReturnValue({ ok: false, message: '当前执行没有 Bot 上下文' });
+    const requestSetup = vi
+      .fn()
+      .mockResolvedValue({ ok: false, message: '当前执行没有 Bot 上下文' });
     const tool = toolsWith({ requestSetup }, [], false).find(
       (entry) => entry.name === MAIL_REQUEST_SETUP_TOOL,
     )!;
@@ -160,10 +168,12 @@ describe('mail_request_setup', () => {
   });
 
   it('bound bot calling the tool → SETUP_REQUIRED (not a refusal)', async () => {
-    const requestSetup = vi.fn().mockReturnValue({ ok: true, message: '已请求用户添加邮箱并交给你：这次会新增一个' });
-    const tool = toolsWith({ requestSetup }, [{ id: 'mal_1', label: '工作', address: 'me@example.com' }]).find(
-      (entry) => entry.name === MAIL_REQUEST_SETUP_TOOL,
-    )!;
+    const requestSetup = vi
+      .fn()
+      .mockResolvedValue({ ok: true, message: '已请求用户添加邮箱并交给你：这次会新增一个' });
+    const tool = toolsWith({ requestSetup }, [
+      { id: 'mal_1', label: '工作', address: 'me@example.com' },
+    ]).find((entry) => entry.name === MAIL_REQUEST_SETUP_TOOL)!;
     const result = await tool.execute(
       { reason: '再加一个' },
       { identity, signal: new AbortController().signal, terminate: () => {}, progress: () => {} },
@@ -179,24 +189,33 @@ describe('mail_request_setup', () => {
       {},
       { identity, signal: new AbortController().signal, terminate: () => {}, progress: () => {} },
     );
-    expect(result).toMatchObject({ ok: true, content: expect.stringContaining('没有交给你的邮箱') });
+    expect(result).toMatchObject({
+      ok: true,
+      content: expect.stringContaining('没有交给你的邮箱'),
+    });
     expect(result.content).not.toContain('mail_request_setup');
   });
 
   it('fails without bot context', async () => {
     const requestSetup = vi.fn();
-    const mail = { accountsForBot: () => [] } as unknown as MailService;
+    const mail = { accountsForBot: async () => [] } as unknown as MailService;
     const tool = buildMailTools({
       identity: { ...identity, botId: null },
       mail,
-      gateway: { writeDenial: () => null },
+      gateway: { writeDenial: async () => null },
       bound: false,
+      extraPluginIds: new Set<string>(),
       setup: { requestSetup },
     }).find((entry) => entry.name === MAIL_REQUEST_SETUP_TOOL)!;
     const noBot = { ...identity, botId: null };
     const result = await tool.execute(
       {},
-      { identity: noBot, signal: new AbortController().signal, terminate: () => {}, progress: () => {} },
+      {
+        identity: noBot,
+        signal: new AbortController().signal,
+        terminate: () => {},
+        progress: () => {},
+      },
     );
     expect(requestSetup).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });

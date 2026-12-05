@@ -93,7 +93,7 @@ describe('authorization flow event log', () => {
     expect(consent.authorizationUrl).not.toContain('?');
 
     const serialized = JSON.stringify(entries);
-    const tokens = env.core.services.apps!.vault.getTokens(CONNECTION_ID)!;
+    const tokens = (await env.core.services.apps!.vault.getTokens(CONNECTION_ID))!;
     const authorize = env.fake.authorizeRequests[0]!;
     const code = new URL(authorize.location!).searchParams.get('code')!;
     for (const secret of [

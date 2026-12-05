@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
+import type { Database } from '../../src/data/types.js';
+import { openDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -22,17 +24,18 @@ afterAll(() => {
 
 function makeRig(): {
   store: PluginStore;
-  db: SqliteDatabase;
+  db: Database;
   paths: ReturnType<typeof resolvePaths>;
 } {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
+  const raw = openDatabase({
     path: path.join(home, 'main.db'),
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
   });
-  runMigrations(db, migrationsUrl('main'));
+  runMigrations(raw, migrationsUrl('main'));
+  const db = createSqliteDatabase(raw);
   return { store: new PluginStore(db), db, paths };
 }
 
@@ -57,20 +60,20 @@ function row(id: string, patch: Partial<PluginRow> = {}): PluginRow {
 }
 
 describe('PluginStore', () => {
-  it('round-trips rows (list / get / insert / update / delete)', () => {
+  it('round-trips rows (list / get / insert / update / delete)', async () => {
     const { store } = makeRig();
-    expect(store.list()).toEqual([]);
-    expect(store.get('io.github.tester/one')).toBeNull();
+    expect(await store.list()).toEqual([]);
+    expect(await store.get('io.github.tester/one')).toBeNull();
 
-    store.insert(row('io.github.tester/one'));
-    store.insert(row('io.github.tester/two', { installedAt: 500 }));
+    await store.insert(row('io.github.tester/one'));
+    await store.insert(row('io.github.tester/two', { installedAt: 500 }));
     // order by installed_at, id
-    expect(store.list().map((entry) => entry.id)).toEqual([
+    expect((await store.list()).map((entry) => entry.id)).toEqual([
       'io.github.tester/two',
       'io.github.tester/one',
     ]);
 
-    const got = store.get('io.github.tester/one');
+    const got = await store.get('io.github.tester/one');
     expect(got).toMatchObject({
       id: 'io.github.tester/one',
       version: '1.0.0',
@@ -81,96 +84,98 @@ describe('PluginStore', () => {
       dir: 'io.github.tester/one@1.0.0',
     });
 
-    store.update('io.github.tester/one', { state: 'installed', updatedAt: 2000 });
-    expect(store.get('io.github.tester/one')).toMatchObject({
+    await store.update('io.github.tester/one', { state: 'installed', updatedAt: 2000 });
+    expect(await store.get('io.github.tester/one')).toMatchObject({
       state: 'installed',
       updatedAt: 2000,
     });
     // An empty patch is a no-op (no SQL).
-    store.update('io.github.tester/one', {});
-    expect(store.get('io.github.tester/one')?.updatedAt).toBe(2000);
+    await store.update('io.github.tester/one', {});
+    expect((await store.get('io.github.tester/one'))?.updatedAt).toBe(2000);
 
-    store.delete('io.github.tester/one');
-    expect(store.get('io.github.tester/one')).toBeNull();
+    await store.delete('io.github.tester/one');
+    expect(await store.get('io.github.tester/one')).toBeNull();
   });
 
-  it('converts the enabled boolean to the integer column and back', () => {
+  it('converts the enabled boolean to the integer column and back', async () => {
     const { store } = makeRig();
-    store.insert(row('io.github.tester/on', { enabled: true }));
-    store.insert(row('io.github.tester/off', { enabled: false }));
-    expect(store.get('io.github.tester/on')?.enabled).toBe(true);
-    expect(store.get('io.github.tester/off')?.enabled).toBe(false);
-    store.update('io.github.tester/on', { enabled: false });
-    store.update('io.github.tester/off', { enabled: true });
-    expect(store.get('io.github.tester/on')?.enabled).toBe(false);
-    expect(store.get('io.github.tester/off')?.enabled).toBe(true);
+    await store.insert(row('io.github.tester/on', { enabled: true }));
+    await store.insert(row('io.github.tester/off', { enabled: false }));
+    expect((await store.get('io.github.tester/on'))?.enabled).toBe(true);
+    expect((await store.get('io.github.tester/off'))?.enabled).toBe(false);
+    await store.update('io.github.tester/on', { enabled: false });
+    await store.update('io.github.tester/off', { enabled: true });
+    expect((await store.get('io.github.tester/on'))?.enabled).toBe(false);
+    expect((await store.get('io.github.tester/off'))?.enabled).toBe(true);
   });
 
-  it('round-trips the update journal columns and lists updating rows', () => {
+  it('round-trips the update journal columns and lists updating rows', async () => {
     const { store } = makeRig();
-    store.insert(row('io.github.tester/still'));
-    store.insert(row('io.github.tester/updating'));
-    expect(store.listUpdating().map((entry) => entry.id)).toEqual([]);
+    await store.insert(row('io.github.tester/still'));
+    await store.insert(row('io.github.tester/updating'));
+    expect((await store.listUpdating()).map((entry) => entry.id)).toEqual([]);
 
     const snapshot = JSON.stringify({ mcp: '{"servers":[]}' });
-    store.update('io.github.tester/updating', {
+    await store.update('io.github.tester/updating', {
       updateTo: '2.0.0',
       updateSnapshot: snapshot,
       updatedAt: 3000,
     });
-    const got = store.get('io.github.tester/updating');
+    const got = await store.get('io.github.tester/updating');
     expect(got).toMatchObject({ updateTo: '2.0.0', updateSnapshot: snapshot });
-    expect(store.listUpdating().map((entry) => entry.id)).toEqual(['io.github.tester/updating']);
-    expect(store.get('io.github.tester/still')).toMatchObject({
+    expect((await store.listUpdating()).map((entry) => entry.id)).toEqual([
+      'io.github.tester/updating',
+    ]);
+    expect(await store.get('io.github.tester/still')).toMatchObject({
       updateTo: null,
       updateSnapshot: null,
     });
 
     // The commit / rollback path clears both columns again.
-    store.update('io.github.tester/updating', { updateTo: null, updateSnapshot: null });
-    expect(store.listUpdating()).toEqual([]);
-    expect(store.get('io.github.tester/updating')).toMatchObject({
+    await store.update('io.github.tester/updating', { updateTo: null, updateSnapshot: null });
+    expect(await store.listUpdating()).toEqual([]);
+    expect(await store.get('io.github.tester/updating')).toMatchObject({
       updateTo: null,
       updateSnapshot: null,
       updatedAt: 3000,
     });
   });
 
-  it('keeps ledger insertion order, is idempotent on addItem, and cascades on delete', () => {
+  it('keeps ledger insertion order, is idempotent on addItem, and cascades on delete', async () => {
     const { store } = makeRig();
-    store.insert(row('io.github.tester/one'));
-    store.addItem('io.github.tester/one', 'skill', 'alpha');
-    store.addItem('io.github.tester/one', 'mcp', 'plg_abc');
-    store.addItem('io.github.tester/one', 'skill', 'beta');
-    store.addItem('io.github.tester/one', 'skill', 'alpha'); // idempotent
-    expect(store.items('io.github.tester/one')).toEqual([
+    await store.insert(row('io.github.tester/one'));
+    await store.addItem('io.github.tester/one', 'skill', 'alpha');
+    await store.addItem('io.github.tester/one', 'mcp', 'plg_abc');
+    await store.addItem('io.github.tester/one', 'skill', 'beta');
+    await store.addItem('io.github.tester/one', 'skill', 'alpha'); // idempotent
+    expect(await store.items('io.github.tester/one')).toEqual([
       { kind: 'skill', ref: 'alpha' },
       { kind: 'mcp', ref: 'plg_abc' },
       { kind: 'skill', ref: 'beta' },
     ]);
-    expect(store.refs('io.github.tester/one', 'skill')).toEqual(['alpha', 'beta']);
-    expect(store.refs('io.github.tester/one', 'mail')).toEqual([]);
+    expect(await store.refs('io.github.tester/one', 'skill')).toEqual(['alpha', 'beta']);
+    expect(await store.refs('io.github.tester/one', 'mail')).toEqual([]);
 
-    store.removeItem('io.github.tester/one', 'skill', 'alpha');
-    expect(store.refs('io.github.tester/one', 'skill')).toEqual(['beta']);
+    await store.removeItem('io.github.tester/one', 'skill', 'alpha');
+    expect(await store.refs('io.github.tester/one', 'skill')).toEqual(['beta']);
     // Removing again is a no-op.
-    store.removeItem('io.github.tester/one', 'skill', 'alpha');
+    await store.removeItem('io.github.tester/one', 'skill', 'alpha');
 
-    store.delete('io.github.tester/one');
-    expect(store.items('io.github.tester/one')).toEqual([]);
+    await store.delete('io.github.tester/one');
+    expect(await store.items('io.github.tester/one')).toEqual([]);
   });
 
-  it('ownerOf hits only what the ledger registered', () => {
+  it('ownerOf hits only what the ledger registered', async () => {
     const { store } = makeRig();
-    store.insert(row('io.github.tester/one'));
-    store.insert(row('io.github.tester/two'));
-    store.addItem('io.github.tester/one', 'skill', 'shared-name');
-    store.addItem('io.github.tester/two', 'connector', 'slug-a');
-    expect(store.ownerOf('skill', 'shared-name')).toBe('io.github.tester/one');
-    expect(store.ownerOf('connector', 'slug-a')).toBe('io.github.tester/two');
-    expect(store.ownerOf('mail', 'nope')).toBeNull();
-    expect(store.ownerOf('skill', 'slug-a')).toBeNull();
-    store.removeItem('io.github.tester/one', 'skill', 'shared-name');
-    expect(store.ownerOf('skill', 'shared-name')).toBeNull();
+    await store.insert(row('io.github.tester/one'));
+    await store.insert(row('io.github.tester/two'));
+    await store.addItem('io.github.tester/one', 'skill', 'shared-name');
+    await store.addItem('io.github.tester/two', 'connector', 'slug-a');
+    expect(await store.ownerOf('skill', 'shared-name')).toBe('io.github.tester/one');
+    expect(await store.ownerOf('connector', 'slug-a')).toBe('io.github.tester/two');
+    expect(await store.ownerOf('mail', 'nope')).toBeNull();
+    expect(await store.ownerOf('skill', 'slug-a')).toBeNull();
+    await store.removeItem('io.github.tester/one', 'skill', 'shared-name');
+    expect(await store.ownerOf('skill', 'shared-name')).toBeNull();
   });
 });

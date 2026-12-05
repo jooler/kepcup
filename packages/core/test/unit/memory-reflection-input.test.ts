@@ -157,7 +157,7 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
     expect(String(reflectionInput(base)[0]!.content)).not.toContain('<debounced_runs>');
   });
 
-  it('executionStepsSummary exposes only step kinds and tool names (no args/results)', () => {
+  it('executionStepsSummary exposes only step kinds and tool names (no args/results)', async () => {
     const runs = {
       stepsFor: (runId: string) =>
         runId === 'run_1'
@@ -170,7 +170,7 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
             ]
           : [],
     } as never;
-    const summary = executionStepsSummary(runs, 'run_1');
+    const summary = await executionStepsSummary(runs, 'run_1');
     expect(summary).toContain('- assistant: 我来查看文件');
     expect(summary).toContain('- tool_call read_file');
     expect(summary).not.toContain('/etc/passwd');
@@ -178,10 +178,10 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
     expect(summary).not.toContain('应被省略的完整请求');
   });
 
-  it('returns empty for a null run and never throws on runs-service failures', () => {
-    expect(executionStepsSummary({ stepsFor: () => [] } as never, null)).toBe('');
+  it('returns empty for a null run and never throws on runs-service failures', async () => {
+    expect(await executionStepsSummary({ stepsFor: () => [] } as never, null)).toBe('');
     expect(
-      executionStepsSummary(
+      await executionStepsSummary(
         {
           stepsFor: () => {
             throw new Error('db gone');
@@ -192,11 +192,11 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
     ).toBe('');
   });
 
-  it('caps the summary (50 steps, 4000 chars)', () => {
+  it('caps the summary (50 steps, 4000 chars)', async () => {
     const runs = {
       stepsFor: () => Array.from({ length: 200 }, () => step('tool_call', { toolName: 'shell' })),
     } as never;
-    const summary = executionStepsSummary(runs, 'run_1');
+    const summary = await executionStepsSummary(runs, 'run_1');
     expect(summary.split('\n')).toHaveLength(50);
     expect(summary.length).toBeLessThanOrEqual(4000);
   });

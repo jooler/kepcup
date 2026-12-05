@@ -35,8 +35,8 @@ const DELETE_ALL: FakeMcpTool = {
   annotations: { readOnlyHint: false, destructiveHint: true },
 };
 
-function rows(env: CatalogEnv) {
-  return env.core.services.apps!.store.list();
+async function rows(env: CatalogEnv) {
+  return await env.core.services.apps!.store.list();
 }
 
 describe('catalog connect: client registration paths', () => {
@@ -58,8 +58,8 @@ describe('catalog connect: client registration paths', () => {
     expect(env.fake.registrations).toHaveLength(1);
     expect(env.shellCalls).toHaveLength(1);
 
-    const [row] = rows(env);
-    expect(rows(env)).toHaveLength(1);
+    const [row] = await rows(env);
+    expect(await rows(env)).toHaveLength(1);
     expect(row).toMatchObject({
       connectorId: 'fake',
       connectorVer: '2.3.4',
@@ -83,7 +83,7 @@ describe('catalog connect: client registration paths', () => {
     expect(outcome.last.phase).toBe('done');
     expect(env.fake.registrations).toHaveLength(0);
     expect(env.fake.cimdFetches.some((f) => f.ok)).toBe(true);
-    expect(rows(env)[0]).toMatchObject({ status: 'connected' });
+    expect((await rows(env))[0]).toMatchObject({ status: 'connected' });
   });
 
   it('asks for consent when the authorization server is on another site', async () => {
@@ -118,7 +118,7 @@ describe('catalog connect: gate and unsupported registration', () => {
     await expect(
       env.core.rpc.call('apps.connect', { target: { kind: 'catalog', connectorId: 'nope' } }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(rows(env)).toHaveLength(0);
+    expect(await rows(env)).toHaveLength(0);
   });
 });
 
@@ -132,12 +132,12 @@ describe('catalog connect: accounts', () => {
     env.fake.configure({ idTokenClaims: { sub: 'acct-2', email: 'two@example.com' } });
     const second = await env.connect();
     expect(first.last.connectionId).not.toBe(second.last.connectionId);
-    expect(rows(env).map((r) => [r.label, r.accountSub])).toEqual([
+    expect((await rows(env)).map((r) => [r.label, r.accountSub])).toEqual([
       ['one@example.com', 'acct-1'],
       ['two@example.com', 'acct-2'],
     ]);
 
-    const before = apps!.vault.getTokens(first.last.connectionId!)!;
+    const before = (await apps!.vault.getTokens(first.last.connectionId!))!;
     env.fake.configure({ idTokenClaims: { sub: 'acct-1', email: 'one@example.com' } });
     const third = await env.connect();
     expect(third.last.phase).toBe('done');
@@ -145,15 +145,15 @@ describe('catalog connect: accounts', () => {
     // needs no new review.
     expect(third.last.connectionId).toBe(first.last.connectionId);
     expect(third.review).toBeUndefined();
-    expect(rows(env)).toHaveLength(2);
-    const after = apps!.vault.getTokens(first.last.connectionId!)!;
+    expect(await rows(env)).toHaveLength(2);
+    const after = (await apps!.vault.getTokens(first.last.connectionId!))!;
     expect(after.accessToken).not.toBe(before.accessToken);
     expect(env.fake.isAccessTokenValid(after.accessToken)).toBe(true);
-    expect(rows(env).find((r) => r.id === first.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === first.last.connectionId)).toMatchObject({
       status: 'connected',
     });
     // The scratch row of the third connect is gone and its secrets with it.
-    const names = env.core.services.domain!.secrets.names();
+    const names = await env.core.services.domain!.secrets.names();
     for (const name of names.filter((n) => n.startsWith('conn:'))) {
       expect(
         [first.last.connectionId, second.last.connectionId].some((id) =>
@@ -167,13 +167,13 @@ describe('catalog connect: accounts', () => {
     const env = await start({ fake: { tools: [ECHO] } });
     env.fake.configure({ idTokenClaims: { sub: 'only-sub' } });
     const a = await env.connect();
-    expect(rows(env).find((r) => r.id === a.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === a.last.connectionId)).toMatchObject({
       label: 'Fake fake #1',
       accountSub: 'only-sub',
     });
     env.fake.configure({ idTokenClaims: { sub: 'second', preferred_username: 'bob' } });
     const b = await env.connect();
-    expect(rows(env).find((r) => r.id === b.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === b.last.connectionId)).toMatchObject({
       label: 'bob',
       accountSub: 'second',
     });
@@ -185,7 +185,7 @@ describe('catalog connect: accounts', () => {
       idTokenClaims: { sub: 'x', email: 'x@example.com', iss: 'https://evil.example' },
     });
     const outcome = await env.connect();
-    expect(rows(env).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
       accountSub: null,
       label: 'Fake fake #1',
     });
@@ -196,7 +196,7 @@ describe('catalog connect: accounts', () => {
       fake: { tools: [ECHO], userinfoClaims: { sub: 'ui-1', email: 'ui@example.com' } },
     });
     const outcome = await env.connect();
-    expect(rows(env).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
       label: 'ui@example.com',
       accountSub: 'ui-1',
     });
@@ -209,18 +209,18 @@ describe('catalog connect: accounts', () => {
       entry: { whoami: { tool: 'whoami', labelPath: 'user.email', subjectPath: 'user.id' } },
     });
     const first = await env.connect();
-    expect(rows(env).find((r) => r.id === first.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === first.last.connectionId)).toMatchObject({
       label: 'who@example.com',
       accountSub: 'w-1',
     });
     // The same account connecting again is recognised through whoami too.
     const second = await env.connect();
     expect(second.last.connectionId).toBe(first.last.connectionId);
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
     account.current = { id: 'w-2', email: 'other@example.com' };
     const third = await env.connect();
     expect(third.last.connectionId).not.toBe(first.last.connectionId);
-    expect(rows(env)).toHaveLength(2);
+    expect(await rows(env)).toHaveLength(2);
   });
 
   it('whoami is only called when the tool is read-only', async () => {
@@ -240,7 +240,7 @@ describe('catalog connect: accounts', () => {
     });
     const outcome = await env.connect();
     expect(called).toBe(0);
-    expect(rows(env).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
+    expect((await rows(env)).find((r) => r.id === outcome.last.connectionId)).toMatchObject({
       label: 'Fake fake #1',
       accountSub: null,
     });
@@ -250,15 +250,11 @@ describe('catalog connect: accounts', () => {
     const env = await start({ fake: { tools: [ECHO] } });
     const one = await env.connect();
     const two = await env.connect();
-    expect(rows(env).map((r) => r.label)).toEqual(['Fake fake #1', 'Fake fake #2']);
+    expect((await rows(env)).map((r) => r.label)).toEqual(['Fake fake #1', 'Fake fake #2']);
     await env.core.rpc.call('apps.disconnect', { connectionId: one.last.connectionId });
     await env.connect();
-    expect(
-      rows(env)
-        .map((r) => r.label)
-        .sort(),
-    ).toEqual(['Fake fake #1', 'Fake fake #2']);
-    expect(rows(env).some((r) => r.id === two.last.connectionId)).toBe(true);
+    expect((await rows(env)).map((r) => r.label).sort()).toEqual(['Fake fake #1', 'Fake fake #2']);
+    expect((await rows(env)).some((r) => r.id === two.last.connectionId)).toBe(true);
   });
 
   it('reconnecting an existing connection keeps its row; a different account is refused and revoked', async () => {
@@ -269,17 +265,17 @@ describe('catalog connect: accounts', () => {
 
     const again = await env.connect({ connectionId: id });
     expect(again.last).toMatchObject({ phase: 'done', connectionId: id });
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
 
     env.fake.configure({ idTokenClaims: { sub: 'someone-else' } });
     env.fake.resetRecords();
     const wrong = await env.connect({ connectionId: id });
     expect(wrong.last.phase).toBe('failed');
     expect(wrong.last.error?.code).toBe('OAUTH_FLOW_FAILED');
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
     // The unrelated authorization the user just granted is revoked; the original connection is untouched.
     expect(env.fake.revokeRequests.length).toBeGreaterThan(0);
-    expect(rows(env)[0]).toMatchObject({ id, status: 'connected', accountSub: 'acct-1' });
+    expect((await rows(env))[0]).toMatchObject({ id, status: 'connected', accountSub: 'acct-1' });
   });
 
   it('reconnecting requests the union of the row scopes and the requested / default scopes', async () => {
@@ -312,13 +308,13 @@ describe('catalog connect: accounts', () => {
     // First connect with a step-up scope set: the row records what the server granted.
     const id = await connectWith({ scopes: ['a', 'b'] });
     expect(scopeOfLastAuthorize()).toEqual(['a', 'b']);
-    expect(rows(env)[0]).toMatchObject({ id, scopes: ['a', 'b'] });
+    expect((await rows(env))[0]).toMatchObject({ id, scopes: ['a', 'b'] });
 
     // Reconnect from Settings (no scopes): defaults ∪ existing — nothing previously granted is dropped.
     const again = await env.connect({ connectionId: id });
     expect(again.last).toMatchObject({ phase: 'done', connectionId: id });
     expect(scopeOfLastAuthorize()).toEqual(['a', 'b', 'read']);
-    expect(rows(env)[0]!.scopes.sort()).toEqual(['a', 'b', 'read']);
+    expect((await rows(env))[0]!.scopes.sort()).toEqual(['a', 'b', 'read']);
 
     // Reconnect with an explicit step-up: requested ∪ existing.
     const { flowId } = (await env.core.rpc.call('apps.connect', {
@@ -328,8 +324,8 @@ describe('catalog connect: accounts', () => {
     })) as { flowId: string };
     await until(() => env.flowEvents.find((e) => e.flowId === flowId && e.phase === 'done'));
     expect(scopeOfLastAuthorize()).toEqual(expect.arrayContaining(['a', 'b', 'c']));
-    expect(rows(env)).toHaveLength(1);
-    expect(rows(env)[0]!.scopes).toEqual(expect.arrayContaining(['a', 'b', 'c']));
+    expect(await rows(env)).toHaveLength(1);
+    expect((await rows(env))[0]!.scopes).toEqual(expect.arrayContaining(['a', 'b', 'c']));
   });
 });
 
@@ -351,15 +347,15 @@ describe('catalog connect: first-connect tool review', () => {
     ]);
     // Reviewing: nothing is exposed, the connection is not yet "connected".
     const { toolLock } = env.core.services;
-    expect(env.core.services.apps!.store.get(connectionId)!.status).toBe('connecting');
-    expect(toolLock!.isExposed(connectionId, 'echo')).toBe(false);
-    expect(toolLock!.list(connectionId).every((row) => row.state === 'new')).toBe(true);
+    expect((await env.core.services.apps!.store.get(connectionId))!.status).toBe('connecting');
+    expect(await toolLock!.isExposed(connectionId, 'echo')).toBe(false);
+    expect((await toolLock!.list(connectionId)).every((row) => row.state === 'new')).toBe(true);
     // 临时行这时候已有令牌，但还不是账号：不能出现在连接列表 / 目录账号数里，也不能授权给 Bot。
     // 否则用户会在复核期间把它当既有账号勾给 Bot，流程超时收尾删行后 Bot 里留下删不掉的悬挂授权。
     const pendingBot = await env.makeBot('reviewer');
     let grantError: unknown;
     try {
-      env.core.services.domain!.bots.grantConnection(pendingBot.id, connectionId);
+      await env.core.services.domain!.bots.grantConnection(pendingBot.id, connectionId);
     } catch (error) {
       grantError = error;
     }
@@ -379,9 +375,9 @@ describe('catalog connect: first-connect tool review', () => {
 
     await env.core.rpc.call('apps.connect.confirmTools', { flowId: review.flowId });
     await until(() => env.flowEvents.find((e) => e.flowId === review.flowId && e.phase === 'done'));
-    expect(toolLock!.isExposed(connectionId, 'echo')).toBe(true);
-    expect(toolLock!.isExposed(connectionId, 'delete_all')).toBe(true);
-    expect(env.core.services.apps!.store.get(connectionId)!.status).toBe('connected');
+    expect(await toolLock!.isExposed(connectionId, 'echo')).toBe(true);
+    expect(await toolLock!.isExposed(connectionId, 'delete_all')).toBe(true);
+    expect((await env.core.services.apps!.store.get(connectionId))!.status).toBe('connected');
     // confirmTools outside of a review is an error.
     await expect(
       env.core.rpc.call('apps.connect.confirmTools', { flowId: review.flowId }),
@@ -392,22 +388,26 @@ describe('catalog connect: first-connect tool review', () => {
     const env = await start({ fake: { tools: [ECHO] } });
     const outcome = await env.connect({ review: 'cancel' });
     expect(outcome.last.phase).toBe('cancelled');
-    expect(rows(env)).toHaveLength(0);
+    expect(await rows(env)).toHaveLength(0);
     expect(env.fake.revokeRequests.map((r) => r.params['token_type_hint'])).toEqual([
       'refresh_token',
       'access_token',
     ]);
-    expect(env.core.services.domain!.secrets.names().filter((n) => n.startsWith('conn:'))).toEqual(
-      [],
-    );
     expect(
-      env.core.services.mainDb!.prepare('select count(*) as n from app_connection_tools').get(),
+      (await env.core.services.domain!.secrets.names()).filter((n) => n.startsWith('conn:')),
+    ).toEqual([]);
+    expect(
+      await env.core.services
+        .mainDb!.prepare('select count(*) as n from app_connection_tools')
+        .get(),
     ).toEqual({ n: 0 });
     // The UI is told the (temporary) connection is gone.
     expect(env.statusEvents.some((e) => e.status === 'not_connected')).toBe(true);
     // A DCR client left without a connection is cleaned too.
     expect(
-      env.core.services.domain!.secrets.names().filter((n) => n.startsWith('oauth:client:')),
+      (await env.core.services.domain!.secrets.names()).filter((n) =>
+        n.startsWith('oauth:client:'),
+      ),
     ).toEqual([]);
   });
 
@@ -421,7 +421,7 @@ describe('catalog connect: first-connect tool review', () => {
       'review timeout',
     );
     expect(failed.error?.code).toBe('OAUTH_FLOW_TIMEOUT');
-    expect(rows(env)).toHaveLength(0);
+    expect(await rows(env)).toHaveLength(0);
     expect(env.fake.revokeRequests.length).toBeGreaterThan(0);
   });
 
@@ -439,7 +439,7 @@ describe('catalog connect: first-connect tool review', () => {
     );
     await env.core.rpc.call('apps.connect.confirmTools', { flowId: parked.flowId });
     await until(() => env.flowEvents.find((e) => e.flowId === parked.flowId && e.phase === 'done'));
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
   });
 });
 
@@ -481,7 +481,7 @@ describe('catalog connect: granting a Bot and disconnecting', () => {
       env.flowEvents.find((e) => e.flowId === parked.flowId && e.phase === 'done'),
     );
     const connectionId = done.connectionId!;
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
     // Core granted the connection to both Bots (nobody wrote the Profile from outside).
     expect(await idsOf(a.id)).toEqual([connectionId]);
     expect(await idsOf(b.id)).toEqual([connectionId]);
@@ -494,7 +494,7 @@ describe('catalog connect: granting a Bot and disconnecting', () => {
     expect(late.last.phase).toBe('done');
     expect(late.last.connectionId).toBe(connectionId);
     expect(env.fake.authorizeRequests).toHaveLength(2);
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
     expect(await idsOf(c.id)).toEqual([connectionId]);
     expect(await idsOf(a.id)).toEqual([connectionId]);
   });
@@ -503,7 +503,7 @@ describe('catalog connect: granting a Bot and disconnecting', () => {
     const env = await start({ fake: { tools: [ECHO] } });
     const outcome = await env.connect({ grantBotId: 'bot_does_not_exist' });
     expect(outcome.last.phase).toBe('done');
-    expect(rows(env)).toHaveLength(1);
+    expect(await rows(env)).toHaveLength(1);
   });
 
   it('disconnect cascades: tool rows, grants, Bot authorization, MCP connection and tokens', async () => {
@@ -514,28 +514,30 @@ describe('catalog connect: granting a Bot and disconnecting', () => {
     const connectionId = outcome.last.connectionId!;
     const services = core.services;
     // Open an MCP connection and record a persistent tool grant.
-    const server = services.mcp!.serverFor(connectionId)!;
+    const server = (await services.mcp!.serverFor(connectionId))!;
     await services.mcp!.listTools(server);
-    services.appToolGrants!.create({ botId: bot.id, connectionId, toolName: 'delete_all' });
-    expect(services.toolLock!.list(connectionId)).toHaveLength(2);
-    expect(services.appToolGrants!.list({ connectionId })).toHaveLength(1);
+    await services.appToolGrants!.create({ botId: bot.id, connectionId, toolName: 'delete_all' });
+    expect(await services.toolLock!.list(connectionId)).toHaveLength(2);
+    expect(await services.appToolGrants!.list({ connectionId })).toHaveLength(1);
 
     env.mcpStatus.length = 0;
     env.fake.resetRecords();
     await core.rpc.call('apps.disconnect', { connectionId });
 
-    expect(services.apps!.store.get(connectionId)).toBeNull();
-    expect(services.toolLock!.list(connectionId)).toEqual([]);
-    expect(services.appToolGrants!.list({ connectionId, includeRevoked: true })).toEqual([]);
+    expect(await services.apps!.store.get(connectionId)).toBeNull();
+    expect(await services.toolLock!.list(connectionId)).toEqual([]);
+    expect(await services.appToolGrants!.list({ connectionId, includeRevoked: true })).toEqual([]);
     const got = (await core.rpc.call('bots.get', { id: bot.id })) as {
       bot: { profile: { runtime: { app_connection_ids: string[] } } };
     };
     expect(got.bot.profile.runtime.app_connection_ids).toEqual([]);
-    expect(services.mcp!.serverFor(connectionId)).toBeUndefined();
+    expect(await services.mcp!.serverFor(connectionId)).toBeUndefined();
     expect(env.mcpStatus).toContainEqual(
       expect.objectContaining({ serverId: connectionId, status: 'closed' }),
     );
     expect(env.fake.revokeRequests).toHaveLength(2);
-    expect(services.domain!.secrets.names().filter((n) => n.startsWith('conn:'))).toEqual([]);
+    expect((await services.domain!.secrets.names()).filter((n) => n.startsWith('conn:'))).toEqual(
+      [],
+    );
   });
 });

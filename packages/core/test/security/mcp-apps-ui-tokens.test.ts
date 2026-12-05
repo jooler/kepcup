@@ -189,7 +189,7 @@ describe('MCP Apps UI boundary: no tokens', () => {
     };
     crossed.push(JSON.stringify(out));
     const host = out.url.split('/')[2]!;
-    const page = services.appUi!.resource({ resourceId: out.resourceId, host });
+    const page = await services.appUi!.resource({ resourceId: out.resourceId, host });
     crossed.push(page.html, page.csp);
     expect(page.html).toContain('notes dashboard');
     expect(page.csp).toContain('connect-src https://api.notes.example.com;');
@@ -241,7 +241,7 @@ describe('MCP Apps UI boundary: no tokens', () => {
     expect(opened).toEqual(['https://example.com/help']);
 
     // --- the scan -------------------------------------------------------------------------
-    const tokens = services.apps!.vault.getTokens(connectionId);
+    const tokens = await services.apps!.vault.getTokens(connectionId);
     expect(tokens).not.toBeNull();
     const secrets = [
       tokens!.accessToken,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, RunHandle } from '../../src/agent/types.js';
 import {
   persistEngineSteps,
@@ -38,32 +38,38 @@ function harness() {
 }
 
 describe('step persistence: tool progress stays on the status line', () => {
-  it('transient tool progress is forwarded but not written as a run step', () => {
+  it('transient tool progress is forwarded but not written as a run step', async () => {
     const { steps, progress, emit } = harness();
     emit({ type: 'progress', payload: { text: '正在执行命令 pnpm test', transient: true } });
+    // The listener is async now: wait until the event was handled before
+    // asserting that it produced no step.
+    await vi.waitFor(() => expect(progress).toEqual([{ text: '正在执行命令 pnpm test' }]));
     expect(steps).toHaveLength(0);
-    expect(progress).toEqual([{ text: '正在执行命令 pnpm test' }]);
   });
 
-  it('meaningful progress (plan / compaction / subagent) is still a step', () => {
+  it('meaningful progress (plan / compaction / subagent) is still a step', async () => {
     const { steps, emit } = harness();
     emit({ type: 'progress', payload: { text: '计划 1/2：运行测试' } });
-    expect(steps[0]).toMatchObject({
-      type: 'progress',
-      payload: { text: '计划 1/2：运行测试' },
-    });
+    await vi.waitFor(() =>
+      expect(steps[0]).toMatchObject({
+        type: 'progress',
+        payload: { text: '计划 1/2：运行测试' },
+      }),
+    );
   });
 });
 
 describe('step persistence: per-tool param redaction (W1 sensitive input)', () => {
-  it('browser_type with sensitive=true: tool_call args show «redacted:N chars», params object untouched', () => {
+  it('browser_type with sensitive=true: tool_call args show «redacted:N chars», params object untouched', async () => {
     const { steps, emit } = harness();
     const args = { ref: 'e3', text: 'hunter2-pass', sensitive: true };
     emit({ type: 'tool_call', payload: { toolCallId: 'c1', toolName: 'browser_type', args } });
     expect(args.text).toBe('hunter2-pass');
-    expect(steps[0]?.payload).toMatchObject({
-      args: { ref: 'e3', text: '«redacted:12 chars»', sensitive: true },
-    });
+    await vi.waitFor(() =>
+      expect(steps[0]?.payload).toMatchObject({
+        args: { ref: 'e3', text: '«redacted:12 chars»', sensitive: true },
+      }),
+    );
     // Later steps (next request carries the model's own tool call args as
     // JSON text; results; assistant text) never keep the value either.
     emit({
@@ -85,11 +91,12 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
       },
     });
     emit({ type: 'assistant', payload: { text: '已输入 hunter2-pass' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(4));
     expect(JSON.stringify(steps)).not.toContain('hunter2-pass');
     expect(steps[1]?.payload).toMatchObject({ outcome: 'completed' });
   });
 
-  it('non-sensitive browser_type keeps its text', () => {
+  it('non-sensitive browser_type keeps its text', async () => {
     const { steps, emit } = harness();
     emit({
       type: 'tool_call',
@@ -99,10 +106,10 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         args: { ref: 'e1', text: '北京天气' },
       },
     });
-    expect(steps[0]?.payload).toMatchObject({ args: { text: '北京天气' } });
+    await vi.waitFor(() => expect(steps[0]?.payload).toMatchObject({ args: { text: '北京天气' } }));
   });
 
-  it('a password field reported at execution time rewrites the already-persisted tool_call step', () => {
+  it('a password field reported at execution time rewrites the already-persisted tool_call step', async () => {
     const { steps, emit } = harness();
     emit({
       type: 'tool_call',
@@ -112,7 +119,9 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         args: { ref: 'e5', text: 'p@ss"word' },
       },
     });
-    expect(steps[0]?.payload).toMatchObject({ args: { text: 'p@ss"word' } });
+    await vi.waitFor(() =>
+      expect(steps[0]?.payload).toMatchObject({ args: { text: 'p@ss"word' } }),
+    );
     emit({
       type: 'tool_result',
       payload: {
@@ -124,7 +133,9 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         sensitiveParams: ['text'],
       },
     });
-    expect(steps[0]?.payload).toMatchObject({ args: { ref: 'e5', text: '«redacted:9 chars»' } });
+    await vi.waitFor(() =>
+      expect(steps[0]?.payload).toMatchObject({ args: { ref: 'e5', text: '«redacted:9 chars»' } }),
+    );
     emit({
       type: 'request',
       payload: {
@@ -133,6 +144,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         ],
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(3));
     expect(JSON.stringify(steps)).not.toContain('p@ss');
     expect(steps[1]?.payload).toMatchObject({ sensitiveParams: ['text'], outcome: 'completed' });
   });
@@ -154,7 +166,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
 
   it.each(['true', 'TRUE', '1', 'yes', 1])(
     'a coerced sensitive flag (%j) still redacts the tool_call args',
-    (flag) => {
+    async (flag) => {
       const { steps, emit } = harness();
       emit({
         type: 'tool_call',
@@ -164,14 +176,18 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
           args: { ref: 'e1', text: 'pw-9876', sensitive: flag },
         },
       });
+      // Wait for the step to be written before checking its content (an
+      // empty step list would trivially satisfy the negative assertion).
+      await vi.waitFor(() => expect(steps).toHaveLength(1));
       expect(JSON.stringify(steps)).not.toContain('pw-9876');
     },
   );
 
-  it('short values (CVV / PIN) are removed structurally from later request steps', () => {
+  it('short values (CVV / PIN) are removed structurally from later request steps', async () => {
     const { steps, emit } = harness();
     const args = { ref: 'e7', text: '123', sensitive: true };
     emit({ type: 'tool_call', payload: { toolCallId: 'call_1', toolName: 'browser_type', args } });
+    await vi.waitFor(() => expect(steps).toHaveLength(1));
     emit({
       type: 'request',
       payload: {
@@ -194,13 +210,14 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         ],
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
     const request = JSON.stringify(steps[1]?.payload);
     expect(request).not.toMatch(/\\?"text\\?":\s*\\?"123\\?"/);
     expect(request).toContain('订单号 e123 共 123 件');
     expect(request).toContain('call_1');
   });
 
-  it('identifiers are never scrubbed (call/result pairing survives an OTP-like id)', () => {
+  it('identifiers are never scrubbed (call/result pairing survives an OTP-like id)', async () => {
     const { steps, emit } = harness();
     emit({
       type: 'tool_call',
@@ -210,6 +227,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         args: { ref: 'e1', text: '482913', sensitive: true },
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(1));
     emit({
       type: 'tool_result',
       payload: {
@@ -219,6 +237,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         content: '已输入 482913',
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
     expect(steps[0]?.payload).toMatchObject({ toolCallId: 'c-482913' });
     expect(steps[1]?.payload).toMatchObject({
       toolCallId: 'c-482913',
@@ -226,7 +245,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
     });
   });
 
-  it('registering a value rewrites the assistant step and earlier tool_call steps of the run', () => {
+  it('registering a value rewrites the assistant step and earlier tool_call steps of the run', async () => {
     const { steps, emit } = harness();
     // An earlier attempt (not flagged) and the model's own text, both written
     // before the value is known to be sensitive.
@@ -238,6 +257,7 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         args: { ref: 'e1', text: 'Secr3t!pw' },
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(1));
     emit({
       type: 'tool_result',
       payload: {
@@ -248,7 +268,9 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         errorCode: 'BROWSER_REF_STALE',
       },
     });
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
     emit({ type: 'assistant', payload: { text: '我再输入一次 Secr3t!pw' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(3));
     emit({
       type: 'tool_call',
       payload: {
@@ -257,6 +279,9 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
         args: { ref: 'e2', text: 'Secr3t!pw', sensitive: true },
       },
     });
+    // The fourth step is appended only after the earlier steps were rewritten
+    // with the newly registered value.
+    await vi.waitFor(() => expect(steps).toHaveLength(4));
     expect(JSON.stringify(steps)).not.toContain('Secr3t!pw');
     expect(steps[0]?.payload).toMatchObject({ toolCallId: 'a1' });
   });

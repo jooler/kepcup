@@ -1,7 +1,7 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GRANT_ABSOLUTE_TTL_MS } from '@kepcup/shared';
 import Database from 'better-sqlite3-multiple-ciphers';
 
@@ -16,7 +16,11 @@ import { createFakeBrowserHost } from '@kepcup/testkit';
 import { FileReadState } from '../../src/tools/fs-state.js';
 import { executeToolSafely } from '../../src/agent/tool-execution.js';
 import { runInToolCall } from '../../src/permissions/tool-call-scope.js';
-import { UnavailableSandboxBackend, type SandboxBackend, type SandboxExecRequest } from '../../src/sandbox/types.js';
+import {
+  UnavailableSandboxBackend,
+  type SandboxBackend,
+  type SandboxExecRequest,
+} from '../../src/sandbox/types.js';
 import type { RunIdentity, ToolContext, ToolDefinition } from '../../src/agent/types.js';
 
 /**
@@ -37,19 +41,44 @@ const ids = {
   response: { runId: 'run_resp', botId: BOT, conversationId: CONV, loopType: 'skill_authoring' },
   // delegate_task sub runs (loop type subagent) owned by the runs above.
   subOfReadTask: { runId: 'run_sub_read', botId: BOT, conversationId: CONV, loopType: 'subagent' },
-  subOfWriteTask: { runId: 'run_sub_write', botId: BOT, conversationId: CONV, loopType: 'subagent' },
-  subOfEndedWriteTask: { runId: 'run_sub_ended', botId: BOT, conversationId: CONV, loopType: 'subagent' },
+  subOfWriteTask: {
+    runId: 'run_sub_write',
+    botId: BOT,
+    conversationId: CONV,
+    loopType: 'subagent',
+  },
+  subOfEndedWriteTask: {
+    runId: 'run_sub_ended',
+    botId: BOT,
+    conversationId: CONV,
+    loopType: 'subagent',
+  },
   // Its write task is still non-terminal but no longer holds its lease
   // (stopped, settlement pending — 审查复核 #6).
-  subOfUnleasedWriteTask: { runId: 'run_sub_unleased', botId: BOT, conversationId: CONV, loopType: 'subagent' },
+  subOfUnleasedWriteTask: {
+    runId: 'run_sub_unleased',
+    botId: BOT,
+    conversationId: CONV,
+    loopType: 'subagent',
+  },
   subOfTurn: { runId: 'run_sub_turn', botId: BOT, conversationId: CONV, loopType: 'subagent' },
   subOfResponse: { runId: 'run_sub_resp', botId: BOT, conversationId: CONV, loopType: 'subagent' },
-  subOfSubOfReadTask: { runId: 'run_sub_sub', botId: BOT, conversationId: CONV, loopType: 'subagent' },
+  subOfSubOfReadTask: {
+    runId: 'run_sub_sub',
+    botId: BOT,
+    conversationId: CONV,
+    loopType: 'subagent',
+  },
   subOrphan: { runId: 'run_sub_orphan', botId: BOT, conversationId: CONV, loopType: 'subagent' },
   subCycle: { runId: 'run_sub_cycle_a', botId: BOT, conversationId: CONV, loopType: 'subagent' },
   /** D123: a write task that declared a write domain (`docs/**`). */
   scopedTask: { runId: 'run_scoped_task', botId: BOT, conversationId: CONV, loopType: 'task' },
-  subOfScopedTask: { runId: 'run_sub_scoped', botId: BOT, conversationId: CONV, loopType: 'subagent' },
+  subOfScopedTask: {
+    runId: 'run_sub_scoped',
+    botId: BOT,
+    conversationId: CONV,
+    loopType: 'subagent',
+  },
 } satisfies Record<string, RunIdentity>;
 
 interface RunRow {
@@ -87,7 +116,15 @@ const runRows = new Map<string, RunRow>(
     ] as Array<[string, RunRow['loopType'], boolean | null, string | null, string?]>
   ).map(([id, loopType, taskWrites, parentRunId, status]) => [
     id,
-    { id, loopType, taskWrites, parentRunId, status: status ?? 'running', botId: BOT, conversationId: CONV },
+    {
+      id,
+      loopType,
+      taskWrites,
+      parentRunId,
+      status: status ?? 'running',
+      botId: BOT,
+      conversationId: CONV,
+    },
   ]),
 );
 
@@ -97,7 +134,10 @@ let grants: GrantsService;
 let approvalRequests: Array<{ kind: string; payload: Record<string, unknown> }>;
 let approvalAnswer: 'approved' | 'denied';
 let clockNow: number;
-let events: Array<{ event: string; payload: { conversationId: string; grants: Array<{ id: string }> } }>;
+let events: Array<{
+  event: string;
+  payload: { conversationId: string; grants: Array<{ id: string }> };
+}>;
 
 function makeGrants(): GrantsService {
   const db = new Database(':memory:');
@@ -231,26 +271,30 @@ beforeEach(() => {
 });
 
 describe('execution-time read-only (D75 §2.1 / §5.1)', () => {
-  it('writeDenial: turn and read-only tasks are read-only; write tasks and other loops are not', () => {
+  it('writeDenial: turn and read-only tasks are read-only; write tasks and other loops are not', async () => {
     const gateway = makeGateway();
-    expect(gateway.writeDenial(ids.turn)).toContain('对话轮是只读的');
-    expect(gateway.writeDenial(ids.readTask)).toContain('只读任务');
+    expect(await gateway.writeDenial(ids.turn)).toContain('对话轮是只读的');
+    expect(await gateway.writeDenial(ids.readTask)).toContain('只读任务');
     // Fail closed: a task without a run row cannot prove it may write.
-    expect(gateway.writeDenial(ids.unknownTask)).toContain('只读任务');
-    expect(gateway.writeDenial(ids.writeTask)).toBeNull();
-    expect(gateway.writeDenial(ids.response)).toBeNull();
+    expect(await gateway.writeDenial(ids.unknownTask)).toContain('只读任务');
+    expect(await gateway.writeDenial(ids.writeTask)).toBeNull();
+    expect(await gateway.writeDenial(ids.response)).toBeNull();
   });
 
-  it('checkPath refuses writes (even inside the workspace) but keeps reads allowed', () => {
+  it('checkPath refuses writes (even inside the workspace) but keeps reads allowed', async () => {
     const gateway = makeGateway();
     for (const identity of [ids.turn, ids.readTask]) {
-      expect(gateway.checkPath(identity, 'notes.txt', 'read')).toMatchObject({ kind: 'allowed' });
-      expect(gateway.checkPath(identity, 'notes.txt', 'write')).toMatchObject({
+      expect(await gateway.checkPath(identity, 'notes.txt', 'read')).toMatchObject({
+        kind: 'allowed',
+      });
+      expect(await gateway.checkPath(identity, 'notes.txt', 'write')).toMatchObject({
         kind: 'forbidden',
         readOnlyRun: true,
       });
     }
-    expect(gateway.checkPath(ids.writeTask, 'notes.txt', 'write')).toMatchObject({ kind: 'allowed' });
+    expect(await gateway.checkPath(ids.writeTask, 'notes.txt', 'write')).toMatchObject({
+      kind: 'allowed',
+    });
   });
 
   it('ensurePathAccess throws RUN_READ_ONLY without raising an approval (outside paths too)', async () => {
@@ -286,7 +330,11 @@ describe('execution-time read-only (D75 §2.1 / §5.1)', () => {
       expect(edit.ok).toBe(false);
       expect(edit.errorCode).toBe('RUN_READ_ONLY');
 
-      const read = await executeToolSafely(tools.get('read')!, { path: 'notes.txt' }, ctxFor(identity));
+      const read = await executeToolSafely(
+        tools.get('read')!,
+        { path: 'notes.txt' },
+        ctxFor(identity),
+      );
       expect(read.ok).toBe(true);
       expect(read.content).toContain('hello');
     }
@@ -304,21 +352,27 @@ describe('execution-time read-only (D75 §2.1 / §5.1)', () => {
   it('sandboxed commands of a read-only run get a read-only workspace and no write grants', async () => {
     const sandbox = recordingSandbox();
     const gateway = makeGateway(sandbox);
-    grants.create({
+    await grants.create({
       botId: BOT,
       conversationId: CONV,
       path: outside,
       access: 'write',
       duration: 'conversation',
     });
-    await gateway.exec(ids.readTask, { command: 'cat notes.txt', network: { mode: 'none', allowDomains: [] } });
+    await gateway.exec(ids.readTask, {
+      command: 'cat notes.txt',
+      network: { mode: 'none', allowDomains: [] },
+    });
     const ro = sandbox.requests[0]!.policy;
     expect(ro.readWrite).not.toContain(workspace());
     expect(ro.readOnly).toContain(workspace());
     expect(ro.readWrite).not.toContain(outside);
     expect(ro.readOnly).toContain(outside);
 
-    await gateway.exec(ids.writeTask, { command: 'touch a', network: { mode: 'none', allowDomains: [] } });
+    await gateway.exec(ids.writeTask, {
+      command: 'touch a',
+      network: { mode: 'none', allowDomains: [] },
+    });
     const rw = sandbox.requests[1]!.policy;
     expect(rw.readWrite).toContain(workspace());
     expect(rw.readWrite).toContain(outside);
@@ -339,7 +393,9 @@ describe('execution-time read-only (D75 §2.1 / §5.1)', () => {
 
   it('request_unsandboxed and git remote operations are refused for read-only runs', async () => {
     const gateway = makeGateway();
-    await expect(gateway.requestUnsandboxed(ids.readTask, 'docker ps', '测试')).rejects.toMatchObject({
+    await expect(
+      gateway.requestUnsandboxed(ids.readTask, 'docker ps', '测试'),
+    ).rejects.toMatchObject({
       code: 'RUN_READ_ONLY',
     });
     await expect(
@@ -359,8 +415,9 @@ describe('「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
       await gateway.ensurePathAccess(ids.response, target, 'write', '写');
     });
     expect(approvalRequests).toHaveLength(1);
-    // The call returned: the grant is consumed.
-    expect(grants.listEffective(ids.response)).toEqual([]);
+    // The call returned: `runInToolCall` awaits its finalizers, so the once grant
+    // is already revoked (the panel notification is the only thing queued).
+    expect(await grants.listEffective(ids.response)).toEqual([]);
     await runInToolCall(() => gateway.ensurePathAccess(ids.response, target, 'write', '写'));
     expect(approvalRequests).toHaveLength(2);
   });
@@ -369,9 +426,17 @@ describe('「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
     const gateway = makeGateway();
     const tools = codingTools(gateway, ids.response);
     const target = path.join(outside, 'data.txt');
-    const first = await executeToolSafely(tools.get('read')!, { path: target }, ctxFor(ids.response));
+    const first = await executeToolSafely(
+      tools.get('read')!,
+      { path: target },
+      ctxFor(ids.response),
+    );
     expect(first.ok).toBe(true);
-    const second = await executeToolSafely(tools.get('read')!, { path: target }, ctxFor(ids.response));
+    const second = await executeToolSafely(
+      tools.get('read')!,
+      { path: target },
+      ctxFor(ids.response),
+    );
     expect(second.ok).toBe(true);
     expect(approvalRequests).toEqual([]);
   });
@@ -380,13 +445,15 @@ describe('「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
     const gateway = makeGateway();
     const target = path.join(outside, 'data.txt');
     await runInToolCall(() =>
-      gateway.ensurePathAccess(ids.response, outside, 'write', '批量前申请', { preauthorize: true }),
+      gateway.ensurePathAccess(ids.response, outside, 'write', '批量前申请', {
+        preauthorize: true,
+      }),
     );
-    expect(grants.listEffective(ids.response)).toHaveLength(1);
+    expect(await grants.listEffective(ids.response)).toHaveLength(1);
     // First use: passes without a card, and is consumed when that call ends.
     await runInToolCall(() => gateway.ensurePathAccess(ids.response, target, 'write', '写'));
     expect(approvalRequests).toHaveLength(1);
-    expect(grants.listEffective(ids.response)).toEqual([]);
+    expect(await grants.listEffective(ids.response)).toEqual([]);
     await runInToolCall(() => gateway.ensurePathAccess(ids.response, target, 'write', '写'));
     expect(approvalRequests).toHaveLength(2);
   });
@@ -406,7 +473,13 @@ describe('「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
 
   it('conversation grants are never consumed', async () => {
     const gateway = makeGateway();
-    grants.create({ botId: BOT, conversationId: CONV, path: outside, access: 'write', duration: 'conversation' });
+    await grants.create({
+      botId: BOT,
+      conversationId: CONV,
+      path: outside,
+      access: 'write',
+      duration: 'conversation',
+    });
     const target = path.join(outside, 'data.txt');
     for (let i = 0; i < 3; i++) {
       await runInToolCall(() => gateway.ensurePathAccess(ids.response, target, 'write', '写'));
@@ -416,20 +489,20 @@ describe('「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
 });
 
 describe('sub runs follow the run that owns them (D75 review H1)', () => {
-  it('writeDenial resolves a subagent through parent_run_id to the root rule', () => {
+  it('writeDenial resolves a subagent through parent_run_id to the root rule', async () => {
     const gateway = makeGateway();
-    expect(gateway.writeDenial(ids.subOfReadTask)).toContain('只读任务');
-    expect(gateway.writeDenial(ids.subOfSubOfReadTask)).toContain('只读任务');
-    expect(gateway.writeDenial(ids.subOfTurn)).toContain('对话轮是只读的');
-    expect(gateway.writeDenial(ids.subOfWriteTask)).toBeNull();
-    expect(gateway.writeDenial(ids.subOfResponse)).toBeNull();
+    expect(await gateway.writeDenial(ids.subOfReadTask)).toContain('只读任务');
+    expect(await gateway.writeDenial(ids.subOfSubOfReadTask)).toContain('只读任务');
+    expect(await gateway.writeDenial(ids.subOfTurn)).toContain('对话轮是只读的');
+    expect(await gateway.writeDenial(ids.subOfWriteTask)).toBeNull();
+    expect(await gateway.writeDenial(ids.subOfResponse)).toBeNull();
     // A write task's sub run that outlives the task loses its write rights.
-    expect(gateway.writeDenial(ids.subOfEndedWriteTask)).toContain('写任务已经结束');
+    expect(await gateway.writeDenial(ids.subOfEndedWriteTask)).toContain('写任务已经结束');
     // … and so does one whose task released the lease before settling.
-    expect(gateway.writeDenial(ids.subOfUnleasedWriteTask)).toContain('写入租约已释放');
+    expect(await gateway.writeDenial(ids.subOfUnleasedWriteTask)).toContain('写入租约已释放');
     // Broken or cyclic chains fail closed (the walk is bounded).
-    expect(gateway.writeDenial(ids.subOrphan)).toContain('按只读处理');
-    expect(gateway.writeDenial(ids.subCycle)).toContain('按只读处理');
+    expect(await gateway.writeDenial(ids.subOrphan)).toContain('按只读处理');
+    expect(await gateway.writeDenial(ids.subCycle)).toContain('按只读处理');
   });
 
   it("a read-only task's sub run gets a read-only bash policy; a write task's sub run writes", async () => {
@@ -445,13 +518,19 @@ describe('sub runs follow the run that owns them (D75 review H1)', () => {
 
   it("file writes, unsandboxed exec and git of a read-only task's sub run are refused", async () => {
     const gateway = makeGateway();
-    expect(gateway.checkPath(ids.subOfReadTask, 'notes.txt', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.subOfReadTask, 'notes.txt', 'write')).toMatchObject({
       kind: 'forbidden',
       readOnlyRun: true,
     });
-    expect(gateway.checkPath(ids.subOfReadTask, 'notes.txt', 'read')).toMatchObject({ kind: 'allowed' });
-    expect(gateway.checkPath(ids.subOfWriteTask, 'notes.txt', 'write')).toMatchObject({ kind: 'allowed' });
-    await expect(gateway.requestUnsandboxed(ids.subOfReadTask, 'touch x', '测试')).rejects.toMatchObject({
+    expect(await gateway.checkPath(ids.subOfReadTask, 'notes.txt', 'read')).toMatchObject({
+      kind: 'allowed',
+    });
+    expect(await gateway.checkPath(ids.subOfWriteTask, 'notes.txt', 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    await expect(
+      gateway.requestUnsandboxed(ids.subOfReadTask, 'touch x', '测试'),
+    ).rejects.toMatchObject({
       code: 'RUN_READ_ONLY',
     });
     await expect(
@@ -459,45 +538,56 @@ describe('sub runs follow the run that owns them (D75 review H1)', () => {
     ).rejects.toMatchObject({ code: 'RUN_READ_ONLY' });
     // Confirm mode: no approval for a non-allowlisted command.
     await expect(
-      gateway.exec(ids.subOfReadTask, { command: 'touch x', network: { mode: 'none', allowDomains: [] } }),
+      gateway.exec(ids.subOfReadTask, {
+        command: 'touch x',
+        network: { mode: 'none', allowDomains: [] },
+      }),
     ).rejects.toMatchObject({ code: 'RUN_READ_ONLY' });
     expect(approvalRequests).toEqual([]);
   });
 });
 
 describe('host-owned attachment copies (D75 review M4)', () => {
-  it('a read-only run may copy into .attachments/ only', () => {
+  it('a read-only run may copy into .attachments/ only', async () => {
     const gateway = makeGateway();
     const target = path.join(workspace(), '.attachments', 'att_1_report.pdf');
     for (const identity of [ids.turn, ids.readTask, ids.subOfReadTask]) {
-      expect(gateway.checkHostCopyPath(identity, target, '.attachments')).toMatchObject({
+      expect(await gateway.checkHostCopyPath(identity, target, '.attachments')).toMatchObject({
         kind: 'allowed',
       });
       // Anywhere else stays read-only — including escapes out of .attachments.
       expect(
-        gateway.checkHostCopyPath(identity, path.join(workspace(), 'notes.txt'), '.attachments'),
+        await gateway.checkHostCopyPath(
+          identity,
+          path.join(workspace(), 'notes.txt'),
+          '.attachments',
+        ),
       ).toMatchObject({ kind: 'forbidden', readOnlyRun: true });
       expect(
-        gateway.checkHostCopyPath(
+        await gateway.checkHostCopyPath(
           identity,
           path.join(workspace(), '.attachments', '..', 'x.pdf'),
           '.attachments',
         ),
       ).toMatchObject({ kind: 'forbidden', readOnlyRun: true });
       expect(
-        gateway.checkHostCopyPath(identity, path.join(workspace(), '.attachments'), '.attachments'),
+        await gateway.checkHostCopyPath(
+          identity,
+          path.join(workspace(), '.attachments'),
+          '.attachments',
+        ),
       ).toMatchObject({ kind: 'forbidden' });
     }
     // Writable runs: the ordinary write check.
-    expect(gateway.checkHostCopyPath(ids.writeTask, target, '.attachments')).toMatchObject({
+    expect(await gateway.checkHostCopyPath(ids.writeTask, target, '.attachments')).toMatchObject({
       kind: 'allowed',
     });
   });
 
-  it('a symlinked .attachments pointing outside the workspace is refused', () => {
+  it('a symlinked .attachments pointing outside the workspace is refused', async () => {
     const gateway = makeGateway();
     symlinkSync(outside, path.join(workspace(), '.attachments'));
-    const decision = gateway.checkHostCopyPath(
+    const decision = await gateway.checkHostCopyPath(
       ids.turn,
       path.join(workspace(), '.attachments', 'att_1_x.pdf'),
       '.attachments',
@@ -505,13 +595,13 @@ describe('host-owned attachment copies (D75 review M4)', () => {
     expect(decision).toMatchObject({ kind: 'forbidden', readOnlyRun: true });
   });
 
-  it('read-only browser downloads go to a host-owned directory outside the workspace', () => {
+  it('read-only browser downloads go to a host-owned directory outside the workspace', async () => {
     const gateway = makeGateway();
     const dir = gateway.readOnlyDownloadsDir(ids.turn);
     expect(dir.startsWith(resolvePaths(home).cacheDir)).toBe(true);
     expect(dir.startsWith(workspace())).toBe(false);
     // Never readable by the model: the data home is off limits.
-    expect(gateway.checkPath(ids.turn, path.join(dir, 'file.bin'), 'read')).toMatchObject({
+    expect(await gateway.checkPath(ids.turn, path.join(dir, 'file.bin'), 'read')).toMatchObject({
       kind: 'forbidden',
     });
   });
@@ -539,20 +629,24 @@ describe('once grants are owned by one tool call (D75 review M5 / LOW-6)', () =>
       approvedInA.resolve();
       await hold.promise; // a long-running call A keeps its grant…
       // …and can still use it itself.
-      expect(gateway.checkPath(ids.response, target, 'write')).toMatchObject({ kind: 'allowed' });
+      expect(await gateway.checkPath(ids.response, target, 'write')).toMatchObject({
+        kind: 'allowed',
+      });
     });
     await approvedInA.promise;
     await runInToolCall(async () => {
       // Parallel call B: neither the path check nor the bash policy sees A's grant.
-      expect(gateway.checkPath(ids.response, target, 'write')).toMatchObject({ kind: 'needs_grant' });
+      expect(await gateway.checkPath(ids.response, target, 'write')).toMatchObject({
+        kind: 'needs_grant',
+      });
       await gateway.exec(ids.response, { command: 'touch b', network });
     });
     expect(sandbox.requests[0]!.policy.readWrite).not.toContain(outside);
     // B did not consume A's grant either.
-    expect(grants.listActive(CONV)).toHaveLength(1);
+    expect(await grants.listActive(CONV)).toHaveLength(1);
     hold.resolve();
     await callA;
-    expect(grants.listActive(CONV)).toEqual([]);
+    expect(await grants.listActive(CONV)).toEqual([]);
     expect(approvalRequests).toHaveLength(1);
   });
 
@@ -560,22 +654,28 @@ describe('once grants are owned by one tool call (D75 review M5 / LOW-6)', () =>
     const gateway = makeGateway();
     const target = path.join(outside, 'data.txt');
     await runInToolCall(() =>
-      gateway.ensurePathAccess(ids.response, outside, 'write', '批量前申请', { preauthorize: true }),
+      gateway.ensurePathAccess(ids.response, outside, 'write', '批量前申请', {
+        preauthorize: true,
+      }),
     );
     const hold = deferred();
     const claimed = deferred();
     const callA = runInToolCall(async () => {
-      expect(gateway.checkPath(ids.response, target, 'write')).toMatchObject({ kind: 'allowed' });
+      expect(await gateway.checkPath(ids.response, target, 'write')).toMatchObject({
+        kind: 'allowed',
+      });
       claimed.resolve();
       await hold.promise;
     });
     await claimed.promise;
     await runInToolCall(async () => {
-      expect(gateway.checkPath(ids.response, target, 'write')).toMatchObject({ kind: 'needs_grant' });
+      expect(await gateway.checkPath(ids.response, target, 'write')).toMatchObject({
+        kind: 'needs_grant',
+      });
     });
     hold.resolve();
     await callA;
-    expect(grants.listEffective(ids.response)).toEqual([]);
+    expect(await grants.listEffective(ids.response)).toEqual([]);
   });
 
   it('consumption, TTL expiry and run end publish grant.changed', async () => {
@@ -585,8 +685,9 @@ describe('once grants are owned by one tool call (D75 review M5 / LOW-6)', () =>
 
     // Consumed when its tool call returns.
     await runInToolCall(() => gateway.ensurePathAccess(ids.response, target, 'write', '写'));
-    await Promise.resolve();
-    expect(changed().at(-1)?.payload).toEqual({ conversationId: CONV, grants: [] });
+    await vi.waitFor(() => {
+      expect(changed().at(-1)?.payload).toEqual({ conversationId: CONV, grants: [] });
+    });
 
     // TTL: an unused pre-authorization expires (lazily, on the next listing).
     await runInToolCall(() =>
@@ -595,9 +696,10 @@ describe('once grants are owned by one tool call (D75 review M5 / LOW-6)', () =>
     expect(changed().at(-1)?.payload.grants).toHaveLength(1);
     const before = changed().length;
     clockNow += GRANT_ABSOLUTE_TTL_MS;
-    grants.listActivePaths();
-    await Promise.resolve();
-    expect(changed()).toHaveLength(before + 1);
+    await grants.listActivePaths();
+    await vi.waitFor(() => {
+      expect(changed()).toHaveLength(before + 1);
+    });
     expect(changed().at(-1)?.payload.grants).toEqual([]);
 
     // Run end.
@@ -605,22 +707,23 @@ describe('once grants are owned by one tool call (D75 review M5 / LOW-6)', () =>
       gateway.ensurePathAccess(ids.response, outside, 'write', '申请', { preauthorize: true }),
     );
     const beforeEnd = changed().length;
-    expect(grants.expireForRun(ids.response.runId)).toBe(1);
-    await Promise.resolve();
-    expect(changed()).toHaveLength(beforeEnd + 1);
+    expect(await grants.expireForRun(ids.response.runId)).toBe(1);
+    await vi.waitFor(() => {
+      expect(changed()).toHaveLength(beforeEnd + 1);
+    });
     expect(changed().at(-1)?.payload.grants).toEqual([]);
   });
 });
 
 describe('tools that write behind the gateway refuse for read-only runs (D75 review M4)', () => {
-  function responseTools(gateway: ToolGateway, identity: RunIdentity) {
+  async function responseTools(gateway: ToolGateway, identity: RunIdentity) {
     const called: string[] = [];
     const note = (name: string) => () => {
       called.push(name);
       throw new Error(`${name} must not be reached`);
     };
     const browser = createFakeBrowserHost();
-    const tools = buildResponseTools({
+    const tools = await buildResponseTools({
       identity,
       deps: {
         messages: {},
@@ -660,12 +763,18 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
     const gateway = makeGateway();
     // D75 W2: a turn is not even offered these tools (its toolset is
     // read-only + task management); the execution-time refusal guards tasks.
-    const turnTools = responseTools(gateway, ids.turn).tools;
-    for (const name of ['generate_image', 'generate_speech', 'generate_video', 'request_environment', 'browser_open']) {
+    const turnTools = (await responseTools(gateway, ids.turn)).tools;
+    for (const name of [
+      'generate_image',
+      'generate_speech',
+      'generate_video',
+      'request_environment',
+      'browser_open',
+    ]) {
       expect(turnTools.has(name), name).toBe(false);
     }
     for (const identity of [ids.readTask]) {
-      const { tools, called } = responseTools(gateway, identity);
+      const { tools, called } = await responseTools(gateway, identity);
       const cases: Array<[string, unknown]> = [
         ['generate_image', { prompt: '猫' }],
         ['generate_speech', { text: '你好' }],
@@ -681,7 +790,7 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
       expect(existsSync(path.join(workspace(), '.generated'))).toBe(false);
     }
     // A run that may write reaches the facades.
-    const { tools, called } = responseTools(gateway, ids.writeTask);
+    const { tools, called } = await responseTools(gateway, ids.writeTask);
     await executeToolSafely(tools.get('generate_image')!, { prompt: '猫' }, ctxFor(ids.writeTask));
     expect(called).toEqual(['generateImage']);
   });
@@ -689,7 +798,7 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
   it('get_attachment still copies a binary attachment for a read-only run (host-owned copy)', async () => {
     const gateway = makeGateway();
     for (const identity of [ids.turn, ids.readTask]) {
-      const { tools } = responseTools(gateway, identity);
+      const { tools } = await responseTools(gateway, identity);
       const result = await executeToolSafely(
         tools.get('get_attachment')!,
         { attachment_id: 'att_pdf' },
@@ -708,11 +817,15 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
     }
   });
 
-  it("browser downloads of a read-only run never target the workspace", async () => {
+  it('browser downloads of a read-only run never target the workspace', async () => {
     const gateway = makeGateway();
     const downloadsDirOf = async (identity: RunIdentity) => {
-      const { tools, browser } = responseTools(gateway, identity);
-      await executeToolSafely(tools.get('browser_open')!, { url: 'https://x.example/' }, ctxFor(identity));
+      const { tools, browser } = await responseTools(gateway, identity);
+      await executeToolSafely(
+        tools.get('browser_open')!,
+        { url: 'https://x.example/' },
+        ctxFor(identity),
+      );
       const ensure = browser.calls.find((c) => c.method === 'browser.ensurePage');
       return (ensure?.input as { downloadsDir: string }).downloadsDir;
     };
@@ -723,24 +836,28 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
 });
 
 describe('declared write domains (D123 §3.6)', () => {
-  it('checkPath allows in-domain writes, refuses out-of-domain ones, and follows sub runs', () => {
+  it('checkPath allows in-domain writes, refuses out-of-domain ones, and follows sub runs', async () => {
     const gateway = makeGateway();
-    expect(gateway.checkPath(ids.scopedTask, 'docs/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'docs/a.md', 'write')).toMatchObject({
       kind: 'allowed',
     });
-    expect(gateway.checkPath(ids.scopedTask, 'src/a.ts', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'src/a.ts', 'write')).toMatchObject({
       kind: 'forbidden',
       outOfDomain: true,
     });
     // Reads are unaffected.
-    expect(gateway.checkPath(ids.scopedTask, 'src/a.ts', 'read')).toMatchObject({ kind: 'allowed' });
-    // `writes: true` keeps the whole cwd.
-    expect(gateway.checkPath(ids.writeTask, 'src/a.ts', 'write')).toMatchObject({ kind: 'allowed' });
-    // A sub run writes under the owning task's domain.
-    expect(gateway.checkPath(ids.subOfScopedTask, 'docs/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'src/a.ts', 'read')).toMatchObject({
       kind: 'allowed',
     });
-    expect(gateway.checkPath(ids.subOfScopedTask, 'src/a.ts', 'write')).toMatchObject({
+    // `writes: true` keeps the whole cwd.
+    expect(await gateway.checkPath(ids.writeTask, 'src/a.ts', 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    // A sub run writes under the owning task's domain.
+    expect(await gateway.checkPath(ids.subOfScopedTask, 'docs/a.md', 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    expect(await gateway.checkPath(ids.subOfScopedTask, 'src/a.ts', 'write')).toMatchObject({
       kind: 'forbidden',
       outOfDomain: true,
     });
@@ -798,14 +915,14 @@ describe('declared write domains (D123 §3.6)', () => {
     expect(policy.readOnly).toContain(workspace());
   });
 
-  it('generated-artifact gate refuses out-of-domain targets', () => {
+  it('generated-artifact gate refuses out-of-domain targets', async () => {
     const gateway = makeGateway();
-    expect(() =>
+    await expect(
       gateway.assertWriteDomain(ids.scopedTask, path.join(workspace(), 'docs', 'x.png')),
-    ).not.toThrow();
-    expect(() =>
+    ).resolves.toBeUndefined();
+    await expect(
       gateway.assertWriteDomain(ids.scopedTask, path.join(workspace(), '.generated', 'x.png')),
-    ).toThrow(/写域/);
+    ).rejects.toThrow(/写域/);
   });
 
   it('a fully literal domain covers its subtree but not a sibling prefix', () => {
@@ -817,10 +934,10 @@ describe('declared write domains (D123 §3.6)', () => {
     ).toBe(false);
   });
 
-  it('host-made copies and generated artifacts still obey domain and claims', () => {
+  it('host-made copies and generated artifacts still obey domain and claims', async () => {
     const gateway = makeGateway();
     expect(
-      gateway.checkHostCopyPath(
+      await gateway.checkHostCopyPath(
         ids.scopedTask,
         path.join(workspace(), '.attachments', 'a.pdf'),
         '.attachments',
@@ -839,43 +956,40 @@ describe('declared write domains (D123 §3.6)', () => {
       since: 1,
     });
     const claimed = makeGateway(new UnavailableSandboxBackend('test'), claims);
-    expect(() =>
+    await expect(
       claimed.assertWritableArtifact(ids.scopedTask, path.join(workspace(), 'docs', 'a.md')),
-    ).toThrow(/认领/);
+    ).rejects.toThrow(/认领/);
   });
 
-  it('generated artifact target: 指向 workspace 外的符号链接 fail-closed（宿主写不能跟随）', () => {
+  it('generated artifact target: 指向 workspace 外的符号链接 fail-closed（宿主写不能跟随）', async () => {
     const gateway = makeGateway();
     const outsideFile = path.join(outside, 'artifact-secret.txt');
     writeFileSync(outsideFile, 'secret');
     const link = path.join(workspace(), 'linked.png');
     symlinkSync(outsideFile, link);
-    expect(gateway.checkPath(ids.writeTask, link, 'write').kind).not.toBe('allowed');
-    expect(() => gateway.assertWritableArtifact(ids.writeTask, link)).toThrow();
-    try {
-      gateway.assertWritableArtifact(ids.writeTask, link);
-    } catch (error) {
-      expect((error as { code?: string }).code).toBe('PATH_OUT_OF_SCOPE');
-    }
+    expect((await gateway.checkPath(ids.writeTask, link, 'write')).kind).not.toBe('allowed');
+    await expect(gateway.assertWritableArtifact(ids.writeTask, link)).rejects.toMatchObject({
+      code: 'PATH_OUT_OF_SCOPE',
+    });
   });
 
-  it('generated artifact target: 指向 workspace 外 inode 的硬链接同样 fail-closed', () => {
+  it('generated artifact target: 指向 workspace 外 inode 的硬链接同样 fail-closed', async () => {
     const gateway = makeGateway();
     const outsideFile = path.join(outside, 'artifact-hardlink.png');
     writeFileSync(outsideFile, 'outside-inode');
     const linked = path.join(workspace(), 'hardlinked.png');
     linkSync(outsideFile, linked);
-    expect(gateway.checkPath(ids.writeTask, linked, 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.writeTask, linked, 'write')).toMatchObject({
       kind: 'forbidden',
     });
-    expect(() => gateway.assertWritableArtifact(ids.writeTask, linked)).toThrow(/硬链接/);
+    await expect(gateway.assertWritableArtifact(ids.writeTask, linked)).rejects.toThrow(/硬链接/);
   });
 
-  it('generated artifact target: 只读 run 保留 D75 的固定 workspace 产物豁免', () => {
+  it('generated artifact target: 只读 run 保留 D75 的固定 workspace 产物豁免', async () => {
     const gateway = makeGateway();
-    expect(() =>
+    await expect(
       gateway.assertWritableArtifact(ids.turn, path.join(workspace(), '.generated', 'x.png')),
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
   });
 });
 
@@ -895,10 +1009,10 @@ describe('runtime path claims (D123 §5)', () => {
     return claims;
   }
 
-  it('another task\'s claim blocks writes with WRITE_CLAIMED; the holder and other conversations pass', async () => {
+  it("another task's claim blocks writes with WRITE_CLAIMED; the holder and other conversations pass", async () => {
     const claims = registryWithPeerClaim();
     const gateway = makeGateway(undefined, claims);
-    expect(gateway.checkPath(ids.scopedTask, 'docs/shared/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'docs/shared/a.md', 'write')).toMatchObject({
       kind: 'forbidden',
       claimed: true,
     });
@@ -906,16 +1020,16 @@ describe('runtime path claims (D123 §5)', () => {
       gateway.ensurePathAccess(ids.scopedTask, 'docs/shared/a.md', 'write', '测试'),
     ).rejects.toMatchObject({ code: 'WRITE_CLAIMED' });
     // A path outside the claim but inside the domain is allowed.
-    expect(gateway.checkPath(ids.scopedTask, 'docs/other.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'docs/other.md', 'write')).toMatchObject({
       kind: 'allowed',
     });
     claims.clear('run_peer');
-    expect(gateway.checkPath(ids.scopedTask, 'docs/shared/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'docs/shared/a.md', 'write')).toMatchObject({
       kind: 'allowed',
     });
   });
 
-  it('a claim reaches every task on an overlapping root — across bots and conversations (D140-1)', () => {
+  it('a claim reaches every task on an overlapping root — across bots and conversations (D140-1)', async () => {
     const claims = new TaskClaimRegistry();
     claims.set({
       taskId: 'run_peer',
@@ -929,7 +1043,7 @@ describe('runtime path claims (D123 §5)', () => {
     });
     const gateway = makeGateway(undefined, claims);
     // Different conversation, same root: still claimed.
-    expect(gateway.checkPath(ids.scopedTask, 'docs/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.scopedTask, 'docs/a.md', 'write')).toMatchObject({
       kind: 'forbidden',
       claimed: true,
     });
@@ -960,10 +1074,10 @@ describe('runtime path claims (D123 §5)', () => {
     expect(claims.get('run_peer')).toBeNull();
   });
 
-  it('noteFileWritten auto-claims for the writing task and blocks peers across conversations (D140-1)', () => {
+  it('noteFileWritten auto-claims for the writing task and blocks peers across conversations (D140-1)', async () => {
     const claims = new TaskClaimRegistry();
     const gateway = makeGateway(undefined, claims);
-    gateway.noteFileWritten(ids.scopedTask, path.join(workspace(), 'docs', 'a.md'));
+    await gateway.noteFileWritten(ids.scopedTask, path.join(workspace(), 'docs', 'a.md'));
     expect(claims.entryOf('run_scoped_task')?.paths).toEqual(['docs/a.md']);
     expect(claims.entryOf('run_scoped_task')?.reason).toContain('自动认领');
 
@@ -985,25 +1099,27 @@ describe('runtime path claims (D123 §5)', () => {
       conversationId: 'conv_other',
       loopType: 'task',
     };
-    expect(gateway.checkPath(peer, path.join(workspace(), 'docs', 'a.md'), 'write')).toMatchObject(
-      { kind: 'forbidden', claimed: true },
-    );
+    expect(
+      await gateway.checkPath(peer, path.join(workspace(), 'docs', 'a.md'), 'write'),
+    ).toMatchObject({ kind: 'forbidden', claimed: true });
     const peerWorkspace = workspacePathFor(resolvePaths(home), 'bot_other', 'conv_other');
-    expect(gateway.checkPath(peer, path.join(peerWorkspace, 'free.md'), 'write')).toMatchObject({
+    expect(
+      await gateway.checkPath(peer, path.join(peerWorkspace, 'free.md'), 'write'),
+    ).toMatchObject({
       kind: 'allowed',
     });
 
     // The claiming task's own subagent is never blocked by its own claim.
-    expect(gateway.checkPath(ids.subOfScopedTask, 'docs/a.md', 'write')).toMatchObject({
+    expect(await gateway.checkPath(ids.subOfScopedTask, 'docs/a.md', 'write')).toMatchObject({
       kind: 'allowed',
     });
 
     // Writes outside the task root, or by identities that are not write tasks,
     // never register.
-    gateway.noteFileWritten(ids.scopedTask, path.join(outside, 'x.ts'));
+    await gateway.noteFileWritten(ids.scopedTask, path.join(outside, 'x.ts'));
     expect(claims.entryOf('run_scoped_task')?.paths).toEqual(['docs/a.md']);
-    gateway.noteFileWritten(ids.turn, path.join(workspace(), 'docs', 'b.md'));
-    gateway.noteFileWritten(ids.readTask, path.join(workspace(), 'docs', 'c.md'));
+    await gateway.noteFileWritten(ids.turn, path.join(workspace(), 'docs', 'b.md'));
+    await gateway.noteFileWritten(ids.readTask, path.join(workspace(), 'docs', 'c.md'));
     expect(claims.entryOf('run_scoped_task')?.paths).toEqual(['docs/a.md']);
   });
 });
@@ -1014,49 +1130,49 @@ describe('runtime path claims (D123 §5)', () => {
  * 「需要授权 / 租约」等一律折成 PATH_OUT_OF_SCOPE（生成工具不在中途弹审批）。
  */
 describe('resolveArtifactTarget（D125 补丁）', () => {
-  function codeOf(thunk: () => unknown): string {
+  async function codeOf(thunk: () => Promise<unknown>): Promise<string> {
     try {
-      thunk();
+      await thunk();
     } catch (error) {
       return (error as { code?: string }).code ?? 'none';
     }
     return 'no-throw';
   }
 
-  it('域内目标返回解析后的绝对路径', () => {
+  it('域内目标返回解析后的绝对路径', async () => {
     const gateway = makeGateway();
-    expect(gateway.resolveArtifactTarget(ids.scopedTask, 'docs/img.png')).toBe(
+    expect(await gateway.resolveArtifactTarget(ids.scopedTask, 'docs/img.png')).toBe(
       path.join(workspace(), 'docs', 'img.png'),
     );
   });
 
-  it('域外目标抛 WRITE_OUT_OF_DOMAIN', () => {
+  it('域外目标抛 WRITE_OUT_OF_DOMAIN', async () => {
     const gateway = makeGateway();
     const outsideDomain = path.join(workspace(), '.generated', 'x.png');
-    expect(codeOf(() => gateway.resolveArtifactTarget(ids.scopedTask, outsideDomain))).toBe(
+    expect(await codeOf(() => gateway.resolveArtifactTarget(ids.scopedTask, outsideDomain))).toBe(
       'WRITE_OUT_OF_DOMAIN',
     );
   });
 
-  it('只读 run 不获宿主产物豁免：output_dir 是模型选的路径，走普通写判定', () => {
+  it('只读 run 不获宿主产物豁免：output_dir 是模型选的路径，走普通写判定', async () => {
     const gateway = makeGateway();
     const target = path.join(workspace(), '.generated', 'x.png');
-    expect(codeOf(() => gateway.resolveArtifactTarget(ids.turn, target))).toBe(
+    expect(await codeOf(() => gateway.resolveArtifactTarget(ids.turn, target))).toBe(
       'PATH_OUT_OF_SCOPE',
     );
     // 不是只落 workspace/.generated：模型给的绝对路径同样被拒（不能借此写任意位置）。
-    expect(codeOf(() => gateway.resolveArtifactTarget(ids.turn, path.join(outside, 'x.png')))).toBe(
-      'PATH_OUT_OF_SCOPE',
-    );
+    expect(
+      await codeOf(() => gateway.resolveArtifactTarget(ids.turn, path.join(outside, 'x.png'))),
+    ).toBe('PATH_OUT_OF_SCOPE');
   });
 
-  it('需要授权的目标抛 PATH_OUT_OF_SCOPE，消息保留网关原因', () => {
+  it('需要授权的目标抛 PATH_OUT_OF_SCOPE，消息保留网关原因', async () => {
     const gateway = makeGateway();
     const target = path.join(outside, 'x.png');
-    expect(codeOf(() => gateway.resolveArtifactTarget(ids.response, target))).toBe(
+    expect(await codeOf(() => gateway.resolveArtifactTarget(ids.response, target))).toBe(
       'PATH_OUT_OF_SCOPE',
     );
-    expect(() => gateway.resolveArtifactTarget(ids.response, target)).toThrow(
+    await expect(gateway.resolveArtifactTarget(ids.response, target)).rejects.toThrow(
       /位于当前 workspace 与系统目录之外/,
     );
   });

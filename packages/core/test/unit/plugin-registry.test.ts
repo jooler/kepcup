@@ -24,10 +24,7 @@ import { PluginPackager } from '../../src/plugins/package.js';
 import { pluginConfigSecretName, pluginSecretScope } from '../../src/plugins/instances.js';
 import { PluginRegistry } from '../../src/plugins/registry.js';
 import { PluginStore } from '../../src/plugins/store.js';
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import type {
@@ -150,13 +147,13 @@ class FakeProjector implements PluginProjector {
 
   async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
     this.updates.push({ from: oldCtx.plugin.version, to: newCtx.plugin.version });
-    this.onUpdate?.();
+    await this.onUpdate?.();
     if (this.opLog !== null) this.opLog.push(`${this.kind}.update:${newCtx.plugin.version}`);
     // 与真投影器同一契约：账本同步到新清单（新增登记、删除移除）。
     const refs = refsOf(newCtx.manifest, this.kind);
-    for (const ref of refs) newCtx.ledger.add(this.kind, ref);
+    for (const ref of refs) await newCtx.ledger.add(this.kind, ref);
     for (const ref of refsOf(oldCtx.manifest, this.kind)) {
-      if (!refs.includes(ref)) oldCtx.ledger.remove(this.kind, ref);
+      if (!refs.includes(ref)) await oldCtx.ledger.remove(this.kind, ref);
     }
     if (this.failUpdate) throw new Error(`update ${this.kind} failed`);
   }
@@ -171,7 +168,7 @@ class FakeProjector implements PluginProjector {
       await new Promise((resolve) => setTimeout(resolve, this.projectDelayMs));
     const refs = refsOf(ctx.manifest, this.kind);
     for (const [index, ref] of refs.entries()) {
-      ctx.ledger.add(this.kind, ref);
+      await ctx.ledger.add(this.kind, ref);
       this.projected.push({ pluginId: ctx.plugin.id, ref });
       if (this.failProjectAt !== null && index + 1 >= this.failProjectAt) {
         this.log?.push(`${this.kind}.project.end:${ctx.plugin.id}`);
@@ -188,7 +185,7 @@ class FakeProjector implements PluginProjector {
   ): Promise<void> {
     this.unprojected.push({ pluginId: plugin.id, refs });
     if (this.failUnproject) throw new Error(`unproject ${this.kind} failed`);
-    for (const ref of refs) ledger.remove(this.kind, ref);
+    for (const ref of refs) await ledger.remove(this.kind, ref);
   }
 
   async setEnabled(
@@ -217,24 +214,21 @@ interface Rig {
   home: string;
   /** In-memory plugin secret store (config / instance sensitive values). */
   secrets: {
-    hasValue(name: string): boolean;
-    setValue(name: string, value: string): void;
-    removeValue(name: string): void;
-    names(): string[];
+    hasValue(name: string): Promise<boolean>;
+    setValue(name: string, value: string): Promise<void>;
+    removeValue(name: string): Promise<void>;
+    names(): Promise<string[]>;
   };
 }
 
-function makeRig(
+async function makeRig(
   options: { warnings?: Array<{ fields: Record<string, unknown>; message: string }> } = {},
-): Rig {
+): Promise<Rig> {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   let tick = 0;
   const clock: Clock = { now: () => 5_000_000 + tick++ };
   const store = new PluginStore(db);
@@ -262,11 +256,11 @@ function makeRig(
   const audits: Array<{ action: string; detail: Record<string, unknown> }> = [];
   const secretValues = new Map<string, string>();
   const secrets = {
-    hasValue: (name: string) => secretValues.has(name),
-    getValue: (name: string) => secretValues.get(name) ?? null,
-    setValue: (name: string, value: string) => void secretValues.set(name, value),
-    removeValue: (name: string) => void secretValues.delete(name),
-    names: () => [...secretValues.keys()],
+    hasValue: async (name: string) => secretValues.has(name),
+    getValue: async (name: string) => secretValues.get(name) ?? null,
+    setValue: async (name: string, value: string) => void secretValues.set(name, value),
+    removeValue: async (name: string) => void secretValues.delete(name),
+    names: async () => [...secretValues.keys()],
   };
   const registry = new PluginRegistry({
     store,
@@ -433,8 +427,8 @@ function makeMarketFake(id: string, endpointId: string) {
 }
 
 /** 内置插件桩（D104 P0b）：只提供 summaries / get，验证 list 头部插入与启停 / 卸载拒绝。 */
-function makeRigWithBuiltin(): Rig & { builtinIds: string[] } {
-  const rig = makeRig();
+async function makeRigWithBuiltin(): Promise<Rig & { builtinIds: string[] }> {
+  const rig = await makeRig();
   const builtinIds = ['com.kepcup/starter-skills', 'com.kepcup/connections'];
   const builtinSummaries = builtinIds.map((id) => ({
     id,
@@ -528,7 +522,7 @@ const installArgs = (fixture: { path: string; sha256: string }) => ({
 
 describe('PluginRegistry', () => {
   it('成功安装：状态 / 账本 / 目录 / 事件 / 审计', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture();
     const summary = await rig.registry.install(installArgs(fixture));
     expect(summary).toMatchObject({
@@ -544,12 +538,12 @@ describe('PluginRegistry', () => {
       path.join(rig.pluginsDir, `io.github.tester/reg@${fixture.manifest.version}`.toLowerCase()),
     );
     expect(existsSync(summary.dirPath!)).toBe(true);
-    expect(rig.store.get('io.github.tester/reg')).toMatchObject({
+    expect(await rig.store.get('io.github.tester/reg')).toMatchObject({
       state: 'installed',
       packageSha256: fixture.sha256,
       dir: `io.github.tester/reg@${fixture.manifest.version}`.toLowerCase(),
     });
-    expect(rig.store.items('io.github.tester/reg')).toEqual([
+    expect(await rig.store.items('io.github.tester/reg')).toEqual([
       { kind: 'skill', ref: 'alpha' },
       { kind: 'skill', ref: 'beta' },
       { kind: 'mail', ref: 'mailtest' },
@@ -573,11 +567,13 @@ describe('PluginRegistry', () => {
 
   it('summary：邮件插件透出实例声明与实例表单字段（安全投影，无 default）；卸载后消失', async () => {
     // P3：mail.providerTemplates.list 已删——贡献即实例供给规范，经 summary 消费。
-    const rig = makeRig();
-    expect(rig.registry.list().find((row) => row.id === 'io.github.tester/reg')).toBeUndefined();
+    const rig = await makeRig();
+    expect(
+      (await rig.registry.list()).find((row) => row.id === 'io.github.tester/reg'),
+    ).toBeUndefined();
     const fixture = await makeFixture();
     await rig.registry.install(installArgs(fixture));
-    const summary = rig.registry.list().find((row) => row.id === 'io.github.tester/reg')!;
+    const summary = (await rig.registry.list()).find((row) => row.id === 'io.github.tester/reg')!;
     expect(summary.providesInstances).toEqual(['mail']);
     expect(summary.instanceFields.map((field) => field.key)).toEqual([
       'address',
@@ -591,11 +587,13 @@ describe('PluginRegistry', () => {
     ).toBe(true);
     // 停用 / 卸载后消失。
     await rig.registry.uninstall('io.github.tester/reg');
-    expect(rig.registry.list().find((row) => row.id === 'io.github.tester/reg')).toBeUndefined();
+    expect(
+      (await rig.registry.list()).find((row) => row.id === 'io.github.tester/reg'),
+    ).toBeUndefined();
   });
 
   it('第 2 项投影失败 → 按账本回滚、目录与行被清、重抛原错误', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     rig.fakes.skill.failProjectAt = 2;
     const fixture = await makeFixture();
     const error = await rig.registry.install(installArgs(fixture)).then(
@@ -605,8 +603,8 @@ describe('PluginRegistry', () => {
     // Non-AppError projection failures are wrapped (original message kept, logged).
     expect((error as AppError).code).toBe('INTERNAL');
     expect((error as Error).message).toContain('project skill failed at beta');
-    expect(rig.store.get('io.github.tester/reg')).toBeNull();
-    expect(rig.store.items('io.github.tester/reg')).toEqual([]);
+    expect(await rig.store.get('io.github.tester/reg')).toBeNull();
+    expect(await rig.store.items('io.github.tester/reg')).toEqual([]);
     expect(
       existsSync(
         path.join(rig.pluginsDir, `io.github.tester/reg@${fixture.manifest.version}`.toLowerCase()),
@@ -621,7 +619,7 @@ describe('PluginRegistry', () => {
   });
 
   it('sha256 不符 → PLUGIN_INVALID 且无残留；市场来源已装 + 本地安装 → PLUGIN_CONFLICT；保留命名空间 → PLUGIN_INVALID', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/sha' });
     const error = await rig.registry
       .install({ ...installArgs(fixture), sha256: 'b'.repeat(64) })
@@ -630,12 +628,12 @@ describe('PluginRegistry', () => {
         (caught: unknown) => caught,
       );
     expectCode(error, 'PLUGIN_INVALID');
-    expect(rig.store.get('io.github.tester/sha')).toBeNull();
+    expect(await rig.store.get('io.github.tester/sha')).toBeNull();
 
     // P1-2：同 id 的本地重装走更新流；「市场来源的行 + 本地来源」仍冲突。
     const marketId = 'io.github.tester/mkt';
     await makeFixture({ id: marketId, version: '1.0.0' });
-    rig.store.insert(
+    await rig.store.insert(
       rowOf(marketId, {
         version: '1.0.0',
         origin: 'marketplace',
@@ -651,7 +649,7 @@ describe('PluginRegistry', () => {
     );
     expectCode(conflict, 'PLUGIN_CONFLICT');
     expect(conflict!.message).toContain('已安装同 id 插件');
-    expect(rig.store.get(marketId)).toMatchObject({ version: '1.0.0' });
+    expect(await rig.store.get(marketId)).toMatchObject({ version: '1.0.0' });
 
     const reserved = await makeFixture({ id: 'com.kepcup/evil' });
     const reservedError = await rig.registry.install(installArgs(reserved)).then(
@@ -663,7 +661,7 @@ describe('PluginRegistry', () => {
   });
 
   it('inspect：冲突 → install 抛 PLUGIN_CONFLICT；blocker → PLUGIN_INCOMPATIBLE', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const conflicted = await makeFixture({ id: 'io.github.tester/conf' });
     rig.fakes.skill.conflicts = [{ kind: 'skill', ref: 'alpha', withWhat: '已有同名公共技能' }];
     const inspect = await rig.registry.inspect({ kind: 'file', path: conflicted.path });
@@ -677,7 +675,7 @@ describe('PluginRegistry', () => {
     );
     const conflictError = expectCode(conflict, 'PLUGIN_CONFLICT');
     expect(conflictError.message).toContain('alpha（已有同名公共技能）');
-    expect(rig.store.get('io.github.tester/conf')).toBeNull();
+    expect(await rig.store.get('io.github.tester/conf')).toBeNull();
 
     rig.fakes.skill.conflicts = [];
     rig.fakes.mail.blockers = ['内置模板冲突'];
@@ -687,13 +685,13 @@ describe('PluginRegistry', () => {
       (caught: unknown) => caught,
     );
     expectCode(blocker, 'PLUGIN_INCOMPATIBLE');
-    expect(rig.store.get('io.github.tester/block')).toBeNull();
+    expect(await rig.store.get('io.github.tester/block')).toBeNull();
   });
 
   it('inspect：市场来源已装 + 本地检视 → existing + blocker；installable=false', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const marketId = 'io.github.tester/twice';
-    rig.store.insert(
+    await rig.store.insert(
       rowOf(marketId, {
         origin: 'marketplace',
         tier: 'verified',
@@ -709,7 +707,7 @@ describe('PluginRegistry', () => {
   });
 
   it('setEnabled：禁用逆序、启用正序；相同值幂等', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/toggle' });
     await rig.registry.install(installArgs(fixture));
     rig.fakes.skill.setEnabledCalls.length = 0;
@@ -723,7 +721,7 @@ describe('PluginRegistry', () => {
     expect(rig.fakes.skill.setEnabledCalls.map((call) => [call.enabled, call.refs])).toEqual([
       [false, ['alpha', 'beta']],
     ]);
-    expect(rig.store.get('io.github.tester/toggle')).toMatchObject({ enabled: false });
+    expect(await rig.store.get('io.github.tester/toggle')).toMatchObject({ enabled: false });
 
     rig.fakes.skill.setEnabledCalls.length = 0;
     rig.fakes.mail.setEnabledCalls.length = 0;
@@ -745,7 +743,7 @@ describe('PluginRegistry', () => {
   });
 
   it('uninstall：某投影器抛错仍清完其余并抛首个错误', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/gone' });
     await rig.registry.install(installArgs(fixture));
     rig.fakes.mail.failUnproject = true;
@@ -759,7 +757,7 @@ describe('PluginRegistry', () => {
     expect(rig.fakes.skill.unprojected).toEqual([
       { pluginId: 'io.github.tester/gone', refs: ['alpha', 'beta'] },
     ]);
-    expect(rig.store.get('io.github.tester/gone')).toBeNull();
+    expect(await rig.store.get('io.github.tester/gone')).toBeNull();
     expect(
       existsSync(
         path.join(
@@ -778,7 +776,7 @@ describe('PluginRegistry', () => {
   });
 
   it('卸载清理插件级 config 敏感字段（含清单删字段后的残留），不碰别的插件作用域', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/secrets';
     const fixture = await makeFixture({
       id,
@@ -790,30 +788,30 @@ describe('PluginRegistry', () => {
     await rig.registry.install(installArgs(fixture));
     await rig.registry.setConfig(id, { apiKey: 'sk-config' });
     const key = pluginConfigSecretName(id, 'apiKey');
-    expect(rig.secrets.hasValue(key)).toBe(true);
+    expect(await rig.secrets.hasValue(key)).toBe(true);
     // 清单改名 / 删字段后可能残留的同作用域 secret（前缀扫描兜底）。
     const stale = `${pluginSecretScope(id)}:config:oldKey`;
-    rig.secrets.setValue(stale, 'old');
+    await rig.secrets.setValue(stale, 'old');
     // 命名空间相近的另一个插件不能被前缀清理误伤。
     const otherPlugin = `${pluginSecretScope('io.github.tester/secrets2')}:config:apiKey`;
-    rig.secrets.setValue(otherPlugin, 'other');
+    await rig.secrets.setValue(otherPlugin, 'other');
 
     await rig.registry.uninstall(id);
     expect(
-      rig.secrets.names().filter((name) => name.startsWith(`${pluginSecretScope(id)}:`)),
+      (await rig.secrets.names()).filter((name) => name.startsWith(`${pluginSecretScope(id)}:`)),
     ).toEqual([]);
-    expect(rig.secrets.hasValue(otherPlugin)).toBe(true);
+    expect(await rig.secrets.hasValue(otherPlugin)).toBe(true);
   });
 
   it('崩溃恢复：installing 行回滚、uninstalling 行继续完成', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     // 手工造一个中断的安装：行 + 账本 + 目录
     const id = 'io.github.tester/crash';
     const version = '2.0.0';
     const dir = path.join(rig.pluginsDir, 'io.github.tester', 'crash@2.0.0');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({}));
-    rig.store.insert({
+    await rig.store.insert({
       id,
       version,
       origin: 'local',
@@ -829,15 +827,15 @@ describe('PluginRegistry', () => {
       installedAt: 1,
       updatedAt: 1,
     });
-    rig.store.addItem(id, 'skill', 'alpha');
-    rig.store.addItem(id, 'mcp', 'plg_orphan');
+    await rig.store.addItem(id, 'skill', 'alpha');
+    await rig.store.addItem(id, 'mcp', 'plg_orphan');
     // D125 补丁：中断的安装若已初始化数据目录，恢复（回滚）一并删除。
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'crash');
     mkdirSync(dataDir, { recursive: true });
     writeFileSync(path.join(dataDir, 'marker.txt'), 'half-installed');
     const recovered = await rig.registry.recoverInterrupted();
     expect(recovered).toBe(1);
-    expect(rig.store.get(id)).toBeNull();
+    expect(await rig.store.get(id)).toBeNull();
     expect(existsSync(dir)).toBe(false);
     expect(existsSync(dataDir)).toBe(false);
     expect(rig.fakes.skill.unprojected).toEqual([{ pluginId: id, refs: ['alpha'] }]);
@@ -846,7 +844,7 @@ describe('PluginRegistry', () => {
     // uninstalling 行同理：继续完成卸载
     const dir2 = path.join(rig.pluginsDir, 'io.github.tester', 'mid@1.0.0');
     mkdirSync(dir2, { recursive: true });
-    rig.store.insert({
+    await rig.store.insert({
       id: 'io.github.tester/mid',
       version: '1.0.0',
       origin: 'local',
@@ -862,12 +860,12 @@ describe('PluginRegistry', () => {
       installedAt: 2,
       updatedAt: 2,
     });
-    rig.store.addItem('io.github.tester/mid', 'mail', 'mailleft');
+    await rig.store.addItem('io.github.tester/mid', 'mail', 'mailleft');
     const midDataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'mid');
     mkdirSync(midDataDir, { recursive: true });
     const recovered2 = await rig.registry.recoverInterrupted();
     expect(recovered2).toBe(1);
-    expect(rig.store.get('io.github.tester/mid')).toBeNull();
+    expect(await rig.store.get('io.github.tester/mid')).toBeNull();
     expect(existsSync(midDataDir)).toBe(false);
     expect(rig.fakes.mail.unprojected.at(-1)).toEqual({
       pluginId: 'io.github.tester/mid',
@@ -876,7 +874,7 @@ describe('PluginRegistry', () => {
   });
 
   it('start()：activate 抛错只告警不失败；installed+enabled 才激活', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/act' });
     await rig.registry.install(installArgs(fixture));
     rig.fakes.skill.failActivate = true;
@@ -893,7 +891,7 @@ describe('PluginRegistry', () => {
   });
 
   it('互斥：并发两个 install 串行（投影不交错）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const shared: string[] = [];
     rig.fakes.skill.log = shared;
     rig.fakes.skill.projectDelayMs = 15;
@@ -915,7 +913,7 @@ describe('PluginRegistry', () => {
   });
 
   it('setEnabled：清单不可读 → PLUGIN_INVALID，标志与投影都不动；卸载仍可用', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/corrupt' });
     await rig.registry.install(installArgs(fixture));
     // 内容在应用外被破坏：清单解析失败
@@ -932,11 +930,11 @@ describe('PluginRegistry', () => {
     );
     expectCode(error, 'PLUGIN_INVALID');
     // 标志不翻转（enabled 与投影保持一致，绝不出现「已停用但投影还活着」）
-    expect(rig.store.get('io.github.tester/corrupt')).toMatchObject({ enabled: true });
+    expect(await rig.store.get('io.github.tester/corrupt')).toMatchObject({ enabled: true });
     expect(rig.fakes.skill.setEnabledCalls).toHaveLength(0);
     // 卸载不依赖清单（走账本），照常清干净
     await rig.registry.uninstall('io.github.tester/corrupt');
-    expect(rig.store.get('io.github.tester/corrupt')).toBeNull();
+    expect(await rig.store.get('io.github.tester/corrupt')).toBeNull();
     expect(
       existsSync(
         path.join(rig.pluginsDir, 'io.github.tester', `corrupt@${fixture.manifest.version}`),
@@ -945,7 +943,7 @@ describe('PluginRegistry', () => {
   });
 
   it('大小写变体 id：目录槽位冲突 → inspect 冲突 / install PLUGIN_CONFLICT，原插件不受影响', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const first = await makeFixture({ id: 'io.github.tester/slot' });
     await rig.registry.install(installArgs(first));
     const slotDir = path.join(rig.pluginsDir, 'io.github.tester', `slot@${first.manifest.version}`);
@@ -971,13 +969,13 @@ describe('PluginRegistry', () => {
     );
     expectCode(error, 'PLUGIN_CONFLICT');
     // 原插件的行、账本与目录完好（rm(finalDir) 之前已被拒绝）
-    expect(rig.store.get('io.github.tester/slot')).toMatchObject({ state: 'installed' });
-    expect(rig.store.items('io.github.tester/slot')).toHaveLength(3);
+    expect(await rig.store.get('io.github.tester/slot')).toMatchObject({ state: 'installed' });
+    expect(await rig.store.items('io.github.tester/slot')).toHaveLength(3);
     expect(existsSync(slotDir)).toBe(true);
   });
 
   it('start() 对禁用插件也读清单：list 显示名称与描述；不触发 activate', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/named' });
     await rig.registry.install(installArgs(fixture));
     await rig.registry.setEnabled('io.github.tester/named', false);
@@ -996,7 +994,7 @@ describe('PluginRegistry', () => {
       events: { emit: () => {} },
     });
     await second.start();
-    const summary = second.list().find((entry) => entry.id === 'io.github.tester/named');
+    const summary = (await second.list()).find((entry) => entry.id === 'io.github.tester/named');
     expect(summary).toMatchObject({
       name: fixture.manifest.name,
       description: fixture.manifest.description,
@@ -1007,26 +1005,28 @@ describe('PluginRegistry', () => {
   });
 
   it('ownerOf / list 的 missing 标记', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture({ id: 'io.github.tester/own' });
     await rig.registry.install(installArgs(fixture));
-    expect(rig.registry.ownerOf('skill', 'alpha')).toBe('io.github.tester/own');
-    expect(rig.registry.ownerOf('skill', 'ghost')).toBeNull();
+    expect(await rig.registry.ownerOf('skill', 'alpha')).toBe('io.github.tester/own');
+    expect(await rig.registry.ownerOf('skill', 'ghost')).toBeNull();
 
     // 投影器报告 missing → list 的 items 标记
     rig.fakes.skill.missing = (plugin, refs) => refs.filter((ref) => ref === 'alpha');
-    const summary = rig.registry.list().find((entry) => entry.id === 'io.github.tester/own')!;
+    const summary = (await rig.registry.list()).find(
+      (entry) => entry.id === 'io.github.tester/own',
+    )!;
     const alpha = summary.items.find((item) => item.ref === 'alpha');
     expect(alpha).toMatchObject({ kind: 'skill', missing: true });
     expect(summary.items.find((item) => item.ref === 'beta')?.missing).toBeUndefined();
   });
 
   it('内置插件：list 头部插入只读摘要，setEnabled / uninstall 报 INVALID_INPUT', async () => {
-    const rig = makeRigWithBuiltin();
+    const rig = await makeRigWithBuiltin();
     const fixture = await makeFixture();
     await rig.registry.install(installArgs(fixture));
 
-    const listed = rig.registry.list();
+    const listed = await rig.registry.list();
     expect(
       listed.filter((plugin) => plugin.origin === 'builtin').map((plugin) => plugin.id),
     ).toEqual(rig.builtinIds);
@@ -1042,7 +1042,7 @@ describe('PluginRegistry', () => {
       code: 'INVALID_INPUT',
     });
     // 拒绝后无副作用：两个内置仍在列。
-    expect(rig.registry.list()).toHaveLength(3);
+    expect(await rig.registry.list()).toHaveLength(3);
   });
 });
 
@@ -1061,7 +1061,7 @@ const MARKET_ID = 'io.github.tester/mkt';
 
 describe('PluginRegistry updates (P1-2)', () => {
   it('更新成功：顺序 = 日志 → 文件 → 投影 → 提交翻转 → 提交钩子 → 删旧目录', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/upd';
     rig.fakes.skill.snapshotDriven = true; // commitUpdate 钩子可见
     const opLog: string[] = [];
@@ -1072,8 +1072,8 @@ describe('PluginRegistry updates (P1-2)', () => {
 
     let duringUpdate: { updateTo: string | null; version: string; oldDirExists: boolean } | null =
       null;
-    rig.fakes.skill.onUpdate = () => {
-      const row = rig.store.get(id)!;
+    rig.fakes.skill.onUpdate = async () => {
+      const row = (await rig.store.get(id))!;
       duringUpdate = {
         updateTo: row.updateTo,
         version: row.version,
@@ -1096,14 +1096,14 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(rig.fakes.skill.committed[0]).toMatchObject({ snapshot: 'snap:skill@1.0.0' });
     // ⑦ 单条 update 翻转一切
     expect(summary).toMatchObject({ version: '2.0.0', state: 'installed' });
-    expect(rig.store.get(id)).toMatchObject({
+    expect(await rig.store.get(id)).toMatchObject({
       version: '2.0.0',
       updateTo: null,
       updateSnapshot: null,
       configJson: '{}',
     });
     // 账本按 rowid：更新新增的 beta 追加在尾部。
-    expect(rig.store.items(id)).toEqual([
+    expect(await rig.store.items(id)).toEqual([
       { kind: 'skill', ref: 'alpha' },
       { kind: 'mail', ref: 'mailtest' },
       { kind: 'skill', ref: 'beta' },
@@ -1126,7 +1126,7 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('禁用插件更新：提交后收敛回禁用（重新投影不泄漏成启用态）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/disableupd';
     const first = await makeFixture({ id, version: '1.0.0', skills: ['alpha'] });
     await rig.registry.install(installArgs(first));
@@ -1139,11 +1139,15 @@ describe('PluginRegistry updates (P1-2)', () => {
 
     expect(rig.fakes.skill.setEnabledCalls.length).toBe(callsBefore + 1);
     expect(rig.fakes.skill.setEnabledCalls.at(-1)).toMatchObject({ enabled: false });
-    expect(rig.store.get(id)).toMatchObject({ version: '1.0.0', enabled: false, updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({
+      version: '1.0.0',
+      enabled: false,
+      updateTo: null,
+    });
   });
 
   it('update 抛错 → 逆序补偿（rollbackUpdate 优先于反向 update）、sameDir 的 .prev 换回、日志清空、重抛原错误', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/rollback';
     const version = '5.0.0'; // 同版本重装 = sameDir → 走 .prev 换入
     rig.fakes.skill.snapshotDriven = true;
@@ -1171,8 +1175,12 @@ describe('PluginRegistry updates (P1-2)', () => {
     // 文件还原：.prev 没了、旧目录回来；日志清空；账本回到旧集合
     expect(existsSync(slotDir)).toBe(true);
     expect(existsSync(prevDir)).toBe(false);
-    expect(rig.store.get(id)).toMatchObject({ version, updateTo: null, updateSnapshot: null });
-    expect(rig.store.items(id)).toEqual([
+    expect(await rig.store.get(id)).toMatchObject({
+      version,
+      updateTo: null,
+      updateSnapshot: null,
+    });
+    expect(await rig.store.items(id)).toEqual([
       { kind: 'skill', ref: 'alpha' },
       { kind: 'mail', ref: 'mailtest' },
     ]);
@@ -1184,7 +1192,7 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('权限扩大且无 acknowledgeDiff → INVALID_INPUT（零写入）；带 acknowledgeDiff 成功', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/diff';
     rig.fakes.skill.inspectItemsFor = (ctx) =>
       ctx.plugin.version === '2.0.0'
@@ -1192,7 +1200,7 @@ describe('PluginRegistry updates (P1-2)', () => {
         : [skillItem('alpha')];
     const first = await makeFixture({ id, version: '1.0.0', skills: ['alpha'] });
     await rig.registry.install(installArgs(first));
-    const before = rig.store.get(id);
+    const before = await rig.store.get(id);
 
     const second = await makeFixture({ id, version: '2.0.0', skills: ['alpha', 'beta'] });
     const refused = await rig.registry.install(installArgs(second)).then(
@@ -1203,7 +1211,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(appError.message).toContain('更新新增了权限');
     expect(appError.details).toMatchObject({ permissionsExpanded: true, added: ['skill:beta'] });
     // 零写入：行、账本、投影器调用、审计都不动
-    expect(rig.store.get(id)).toEqual(before);
+    expect(await rig.store.get(id)).toEqual(before);
     expect(rig.fakes.skill.updates).toEqual([]);
     expect(rig.audits.filter((entry) => entry.action === 'plugin_update')).toEqual([]);
     expect(rig.events).toHaveLength(1);
@@ -1221,7 +1229,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     const done = await rig.registry.install({ ...installArgs(second), acknowledgeDiff: true });
     expect(done).toMatchObject({ version: '2.0.0' });
     // 账本按 rowid：更新新增的 beta 追加在已有行之后。
-    expect(rig.store.items(id)).toEqual([
+    expect(await rig.store.items(id)).toEqual([
       { kind: 'skill', ref: 'alpha' },
       { kind: 'mail', ref: 'mailtest' },
       { kind: 'skill', ref: 'beta' },
@@ -1229,7 +1237,7 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('权限不扩大无需 acknowledgeDiff；本地允许同版本 / 更低版本', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/same';
     rig.fakes.skill.inspectItemsFor = () => [skillItem('alpha')];
     const first = await makeFixture({ id, version: '2.0.0', skills: ['alpha'] });
@@ -1239,7 +1247,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     const same = await makeFixture({ id, version: '2.0.0', skills: ['alpha'] });
     const sameSummary = await rig.registry.install(installArgs(same));
     expect(sameSummary).toMatchObject({ version: '2.0.0' });
-    expect(rig.store.get(id)).toMatchObject({ updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({ updateTo: null });
 
     // 更低版本也允许（本地来源）
     const lower = await makeFixture({ id, version: '1.0.0', skills: ['alpha'] });
@@ -1250,7 +1258,7 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('市场来源：不允许降级 / 同版本；row.marketplace 与当前 endpoint 不符 → 拒；update 对 local 行 → INVALID_INPUT', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const market = makeMarketFake(MARKET_ID, MARKET);
     const marketRig: Rig = {
       ...rig,
@@ -1268,7 +1276,7 @@ describe('PluginRegistry updates (P1-2)', () => {
       }),
     };
     const oldDir = seedDir(marketRig.pluginsDir, MARKET_ID, '2.0.0');
-    marketRig.store.insert(
+    await marketRig.store.insert(
       rowOf(MARKET_ID, {
         version: '2.0.0',
         origin: 'marketplace',
@@ -1341,7 +1349,7 @@ describe('PluginRegistry updates (P1-2)', () => {
 
     // local 行不能走 update RPC；不存在的 id → NOT_FOUND
     const localId = 'io.github.tester/local';
-    marketRig.store.insert(rowOf(localId));
+    await marketRig.store.insert(rowOf(localId));
     const localRefusal = await marketRig.registry
       .update({
         id: localId,
@@ -1373,7 +1381,7 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('市场来源更新成功：版本升高走完整事务（fake 市场提供更高版本）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const market = makeMarketFake(MARKET_ID, MARKET);
     const registry = new PluginRegistry({
       store: rig.store,
@@ -1388,7 +1396,7 @@ describe('PluginRegistry updates (P1-2)', () => {
       audit: { recordSystem: (action, detail) => void rig.audits.push({ action, detail }) },
     });
     seedDir(rig.pluginsDir, MARKET_ID, '1.0.0');
-    rig.store.insert(
+    await rig.store.insert(
       rowOf(MARKET_ID, {
         origin: 'marketplace',
         tier: 'community',
@@ -1396,7 +1404,7 @@ describe('PluginRegistry updates (P1-2)', () => {
         dir: `${MARKET_ID}@1.0.0`.toLowerCase(),
       }),
     );
-    rig.store.addItem(MARKET_ID, 'skill', 'alpha');
+    await rig.store.addItem(MARKET_ID, 'skill', 'alpha');
     const next = await makeFixture({ id: MARKET_ID, version: '3.0.0', skills: ['alpha', 'beta'] });
     market.setDownload(next.path);
     market.setEntry({
@@ -1425,7 +1433,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     // D125：更新事务写 journal 后、替换目录前终止执行型进程（下次调用懒启动新版本）。
     expect(stops).toEqual([MARKET_ID]);
     expect(summary).toMatchObject({ version: '3.0.0', origin: 'marketplace', tier: 'community' });
-    expect(rig.store.get(MARKET_ID)).toMatchObject({
+    expect(await rig.store.get(MARKET_ID)).toMatchObject({
       version: '3.0.0',
       marketplace: MARKET,
       updateTo: null,
@@ -1444,17 +1452,17 @@ describe('PluginRegistry updates (P1-2)', () => {
   });
 
   it('崩溃恢复：newDir 存在 → 按快照补偿回滚；newDir 不存在 → 只清日志', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/crashupd';
     const oldDir = seedDir(rig.pluginsDir, id, '1.0.0');
     rig.fakes.skill.snapshotDriven = true;
-    rig.store.insert(
+    await rig.store.insert(
       rowOf(id, {
         updateTo: '2.0.0',
         updateSnapshot: JSON.stringify({ skill: 'snap:skill@1.0.0' }),
       }),
     );
-    rig.store.addItem(id, 'skill', 'alpha');
+    await rig.store.addItem(id, 'skill', 'alpha');
 
     // 分支一：newDir 已落盘（更新进行到投影 / 提交前崩溃）
     const newDir = seedDir(rig.pluginsDir, id, '2.0.0', 'beta');
@@ -1463,43 +1471,43 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(rig.fakes.skill.rolledBack).toEqual([{ pluginId: id, snapshot: 'snap:skill@1.0.0' }]);
     expect(existsSync(newDir)).toBe(false); // 新目录删除
     expect(existsSync(oldDir)).toBe(true); // 旧目录完好（不同版本 → 无 .prev）
-    expect(rig.store.get(id)).toMatchObject({
+    expect(await rig.store.get(id)).toMatchObject({
       version: '1.0.0',
       updateTo: null,
       updateSnapshot: null,
       configJson: '{}',
     });
-    expect(rig.store.items(id)).toEqual([{ kind: 'skill', ref: 'alpha' }]);
+    expect(await rig.store.items(id)).toEqual([{ kind: 'skill', ref: 'alpha' }]);
     expect(rig.audits.at(-1)).toMatchObject({ action: 'plugin_update', detail: { failed: true } });
 
     // 分支二：newDir 不存在（崩溃发生在文件步之前）→ 只清日志
     rig.fakes.skill.rolledBack.length = 0;
-    rig.store.update(id, { updateTo: '3.0.0', updateSnapshot: JSON.stringify({}) });
+    await rig.store.update(id, { updateTo: '3.0.0', updateSnapshot: JSON.stringify({}) });
     const recovered2 = await rig.registry.recoverInterrupted();
     expect(recovered2).toBe(1);
     expect(rig.fakes.skill.rolledBack).toEqual([]); // 没有投影器被调用
-    expect(rig.store.get(id)).toMatchObject({ version: '1.0.0', updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({ version: '1.0.0', updateTo: null });
     expect(existsSync(oldDir)).toBe(true);
 
     // 分支二变体：sameDir 崩溃留下了 .prev → 换回旧目录并清日志
     const prevDir = `${oldDir}.prev`;
     await (await import('node:fs/promises')).rename(oldDir, prevDir);
-    rig.store.update(id, { updateTo: '1.0.0', updateSnapshot: JSON.stringify({}) });
+    await rig.store.update(id, { updateTo: '1.0.0', updateSnapshot: JSON.stringify({}) });
     await rig.registry.recoverInterrupted();
     expect(existsSync(oldDir)).toBe(true);
     expect(existsSync(prevDir)).toBe(false);
-    expect(rig.store.get(id)).toMatchObject({ updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({ updateTo: null });
   });
 
   it('start() 孤儿目录清理：无行的 {name}@{version} 与失效 .prev 被删，不符模式的目录不动；更新中的 .prev 先被恢复换回', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/orphan';
     const keepDir = seedDir(rig.pluginsDir, id, '1.0.0');
-    rig.store.insert(rowOf(id));
+    await rig.store.insert(rowOf(id));
     // 更新中的行：旧目录已停进 .prev（盘上只有 .prev）→ start() 先恢复换回，再清扫
     const updatingId = 'io.github.tester/orphanupd';
     const updatingSlot = path.join(rig.pluginsDir, `${updatingId}@1.0.0`.toLowerCase());
-    rig.store.insert(rowOf(updatingId, { updateTo: '2.0.0' }));
+    await rig.store.insert(rowOf(updatingId, { updateTo: '2.0.0' }));
     mkdirSync(`${updatingSlot}.prev`, { recursive: true });
     // 孤儿：无行的版本目录、行存在但没在更新的失效 .prev
     const orphan = seedDir(rig.pluginsDir, id, '9.9.9');
@@ -1508,7 +1516,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     // 版本本身以 .prev 结尾的真实目录（如 prerelease 1.0.0-a.prev）→ 在用槽位，不是 .prev 残留
     const prevSuffixId = 'io.github.tester/prevsuffix';
     const prevSuffixDir = seedDir(rig.pluginsDir, prevSuffixId, '1.0.0-a.prev');
-    rig.store.insert(rowOf(prevSuffixId, { version: '1.0.0-a.prev' }));
+    await rig.store.insert(rowOf(prevSuffixId, { version: '1.0.0-a.prev' }));
     // 不符合模式：不应被动
     const foreign = path.join(rig.pluginsDir, 'io.github.tester', 'README.md');
     writeFileSync(foreign, 'keep me');
@@ -1517,7 +1525,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(existsSync(keepDir)).toBe(true); // 有行 → 保留
     expect(existsSync(updatingSlot)).toBe(true); // 更新中的 .prev → 恢复换回旧目录
     expect(existsSync(`${updatingSlot}.prev`)).toBe(false);
-    expect(rig.store.get(updatingId)).toMatchObject({ updateTo: null });
+    expect(await rig.store.get(updatingId)).toMatchObject({ updateTo: null });
     expect(existsSync(orphan)).toBe(false);
     expect(existsSync(stalePrev)).toBe(false);
     expect(existsSync(prevSuffixDir)).toBe(true); // .prev 后缀的真实槽位 → 保留
@@ -1539,7 +1547,7 @@ describe('执行型插件数据目录（D125 补丁）', () => {
     });
 
   it('执行型安装创建 {ns}/{name}；卸载删除', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installFolder(rig, runtimePluginSource('io.github.tester/runtime'));
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'runtime');
     expect(existsSync(dataDir)).toBe(true);
@@ -1549,27 +1557,27 @@ describe('执行型插件数据目录（D125 补丁）', () => {
   });
 
   it('纯数据插件安装不创建数据目录', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await makeFixture();
     await rig.registry.install(installArgs(fixture));
     expect(existsSync(path.join(rig.pluginDataDir, 'io.github.tester', 'reg'))).toBe(false);
   });
 
   it('更新替换安装树但保留数据目录与内容（版本无关）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/runtime-update';
     await installFolder(rig, runtimePluginSource(id, '1.0.0'));
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'runtime-update');
     writeFileSync(path.join(dataDir, 'marker.txt'), 'keep-me');
     await installFolder(rig, runtimePluginSource(id, '2.0.0'));
-    expect(rig.store.get(id)).toMatchObject({ version: '2.0.0', updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({ version: '2.0.0', updateTo: null });
     expect(existsSync(path.join(rig.pluginsDir, `${id}@1.0.0`.toLowerCase()))).toBe(false);
     expect(existsSync(path.join(rig.pluginsDir, `${id}@2.0.0`.toLowerCase()))).toBe(true);
     expect(readFileSync(path.join(dataDir, 'marker.txt'), 'utf8')).toBe('keep-me');
   });
 
   it('更新失败（投影抛错）不删除旧版本数据目录与内容', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/runtime-fail';
     await installFolder(rig, runtimePluginSource(id, '1.0.0'));
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'runtime-fail');
@@ -1581,13 +1589,13 @@ describe('执行型插件数据目录（D125 补丁）', () => {
     );
     expectCode(error, 'INTERNAL');
     // 旧版本仍在，数据目录也不是更新补偿的清理对象。
-    expect(rig.store.get(id)).toMatchObject({ version: '1.0.0', updateTo: null });
+    expect(await rig.store.get(id)).toMatchObject({ version: '1.0.0', updateTo: null });
     expect(existsSync(dataDir)).toBe(true);
     expect(readFileSync(path.join(dataDir, 'marker.txt'), 'utf8')).toBe('keep-me');
   });
 
   it('安装投影失败回滚 → 数据目录随安装一起删除', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     rig.fakes.skill.failProjectAt = 1;
     const id = 'io.github.tester/runtime-rollback';
     const error = await installFolder(rig, runtimePluginSource(id)).then(
@@ -1595,14 +1603,14 @@ describe('执行型插件数据目录（D125 补丁）', () => {
       (caught: unknown) => caught,
     );
     expectCode(error, 'INTERNAL');
-    expect(rig.store.get(id)).toBeNull();
+    expect(await rig.store.get(id)).toBeNull();
     expect(existsSync(path.join(rig.pluginDataDir, 'io.github.tester', 'runtime-rollback'))).toBe(
       false,
     );
   });
 
   it('start() 为改动前已安装的执行型插件补齐数据目录（应用重启即生效）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const id = 'io.github.tester/runtime-existing';
     await installFolder(rig, runtimePluginSource(id, '1.0.0'));
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'runtime-existing');
@@ -1612,12 +1620,12 @@ describe('执行型插件数据目录（D125 补丁）', () => {
 
     await expect(rig.registry.start()).resolves.toBeUndefined();
     expect(existsSync(dataDir)).toBe(true);
-    expect(rig.store.get(id)).toMatchObject({ version: '1.0.0', state: 'installed' });
+    expect(await rig.store.get(id)).toMatchObject({ version: '1.0.0', state: 'installed' });
   });
 
   it('start() 数据目录初始化失败只 warn，不阻断启动与后续注册表操作', async () => {
     const warnings: Array<{ fields: Record<string, unknown>; message: string }> = [];
-    const rig = makeRig({ warnings });
+    const rig = await makeRig({ warnings });
     const id = 'io.github.tester/runtime-warn';
     await installFolder(rig, runtimePluginSource(id, '1.0.0'));
     const dataDir = path.join(rig.pluginDataDir, 'io.github.tester', 'runtime-warn');
@@ -1634,7 +1642,7 @@ describe('执行型插件数据目录（D125 补丁）', () => {
       ),
     ).toBe(true);
     // 启动没有中断：行仍可用，注册表继续接受操作。
-    expect(rig.store.get(id)).toMatchObject({ version: '1.0.0', state: 'installed' });
+    expect(await rig.store.get(id)).toMatchObject({ version: '1.0.0', state: 'installed' });
     await expect(rig.registry.setEnabled(id, false)).resolves.toMatchObject({ enabled: false });
   });
 });

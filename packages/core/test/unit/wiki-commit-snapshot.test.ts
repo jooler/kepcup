@@ -28,9 +28,9 @@ const service = new WikiService({
   paths,
   clock: { now: () => 1_700_000_000_000 },
   logger,
-  jobs: { enqueue: () => '', lastDoneAt: () => 0, lastDoneAtFor: () => 0 },
-  bots: { get: () => null, listActive: () => [] },
-  conversations: { get: () => null, memberBotIds: () => [] },
+  jobs: { enqueue: async () => '', lastDoneAt: async () => 0, lastDoneAtFor: async () => 0 },
+  bots: { get: async () => null, listActive: async () => [] },
+  conversations: { get: async () => null, memberBotIds: async () => [] },
   indexFor: () => {
     throw new Error('snapshot reads never touch the FTS index');
   },
@@ -80,9 +80,9 @@ describe('wiki 历史快照读取（commitTree / readCommitPage）', () => {
       '部署指南 v1',
     );
     // init 提交时该页面还不存在：明确 NOT_FOUND，而不是读到别的什么。
-    await expect(
-      service.readCommitPage(owner, initOid, 'pages/deploy.md'),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.readCommitPage(owner, initOid, 'pages/deploy.md')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
   });
 
   it('越界路径、不存在的提交 / 页面、无 Wiki 的 owner 全部拒绝', async () => {
@@ -94,9 +94,9 @@ describe('wiki 历史快照读取（commitTree / readCommitPage）', () => {
     await expect(service.readCommitPage(owner, oid, 'pages/../index.md')).rejects.toMatchObject({
       code: 'INVALID_INPUT',
     });
-    await expect(
-      service.readCommitPage(owner, oid, 'pages/missing.md'),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.readCommitPage(owner, oid, 'pages/missing.md')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
     await expect(service.commitTree(owner, 'f'.repeat(40))).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });

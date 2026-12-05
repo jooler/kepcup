@@ -405,7 +405,7 @@ async function annotatedStack(
   // Pre-warm the stdio connection so the lazy resolution in capability_search (bounded by
   // CAPABILITY_RESOLVE_TIMEOUT_MS) never depends on a slow CI spawn.
   const mcp = stack.core.services.mcp!;
-  await mcp.listTools(mcp.listServers()[0]!);
+  await mcp.listTools((await mcp.listServers())[0]!);
   const bot = await makeBot(stack.core, '小笔', { runtime: { codemode_enabled: false } });
   await stack.core.rpc.call('bots.update', {
     id: bot.id,
@@ -494,8 +494,8 @@ describe('read-only MCP tools on the turn (W5, D91: via the capability pair)', (
     };
     expect(approvals.approvals).toHaveLength(0);
     // The ledger grades the dispatcher by the tool it called: a read leaves no row.
-    expect(core.services.domain!.effects.listForRun(run.id)).toEqual([]);
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 50);
+    expect(await core.services.domain!.effects.listForRun(run.id)).toEqual([]);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 50);
     const call = audit.find((a) => a.action === 'mcp_tool_call');
     expect(call?.detail).toMatchObject({ toolName: 'list_notes', risk: 'read', approval: 'auto' });
   }, 60_000);
@@ -518,9 +518,9 @@ describe('read-only MCP tools on the turn (W5, D91: via the capability pair)', (
     expect(result?.payload['ok']).toBe(false);
     expect(result?.payload['errorCode']).toBe('MCP_TOOL_NOT_FOUND');
     expect(
-      core.services
-        .domain!.audit.listByConversation(conv.id, 50)
-        .some((a) => a.action === 'mcp_tool_call'),
+      (await core.services.domain!.audit.listByConversation(conv.id, 50)).some(
+        (a) => a.action === 'mcp_tool_call',
+      ),
     ).toBe(false);
   }, 60_000);
 
@@ -618,7 +618,7 @@ describe('read-only MCP tools on the turn (W5, D91: via the capability pair)', (
     expect(mcpApprovals).toHaveLength(1);
     expect(mcpApprovals[0]).toMatchObject({ status: 'approved', autoApproved: true });
     expect(mcpApprovals[0]!.payload['risk']).toBe('write');
-    const audit = core.services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await core.services.domain!.audit.listByConversation(conv.id, 100);
     expect(audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
       toolName: 'create_note',
       risk: 'write',

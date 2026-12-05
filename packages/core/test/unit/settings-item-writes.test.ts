@@ -61,19 +61,19 @@ function harness(
   const configured: string[] = [];
   const deps: AdapterDeps = {
     settings: {
-      get: () => settings,
-      update: (next) => {
+      get: async () => settings,
+      update: async (next) => {
         settings = settingsSchema.parse({ ...settings, ...next });
         return settings;
       },
     },
-    secrets: { hasValue: () => false, setValue: () => undefined },
-    providers: { list: () => [], setKey: () => undefined },
+    secrets: { hasValue: async () => false, setValue: async () => undefined },
+    providers: { list: async () => [], setKey: async () => undefined },
     bots: {
-      get: (id) => (id === bot.id ? bot : null),
+      get: async (id) => (id === bot.id ? bot : null),
     },
     botProfiles: {
-      apply: (id, next) => {
+      apply: async (id, next) => {
         if (id !== bot.id) throw new Error('missing bot');
         bot.profile = next;
         return { bot, changedItemIds: [], settle: async () => undefined };
@@ -91,7 +91,7 @@ function harness(
       },
     },
     skills: {
-      list: () => skills.rows,
+      list: async () => skills.rows,
       enable: (_botId, name) => {
         skills.enabled.push(name);
         skills.rows = skills.rows.map((row) =>
@@ -122,10 +122,10 @@ function harness(
 }
 
 describe('P1 setting item writes', () => {
-  it('concurrency write keeps per-provider limits', () => {
+  it('concurrency write keeps per-provider limits', async () => {
     const rig = harness();
     const adapter = rig.adapters(item('models.concurrency'));
-    adapter.write!(
+    await adapter.write!(
       item('models.concurrency'),
       { next: { provider: 'default', limit: 6 }, secrets: {} },
       rig.target,
@@ -133,10 +133,10 @@ describe('P1 setting item writes', () => {
     expect(rig.settings().providerConcurrency).toEqual({ default: 6, openai: 2 });
   });
 
-  it('embedding configure resets dim and does not touch other settings', () => {
+  it('embedding configure resets dim and does not touch other settings', async () => {
     const rig = harness();
     const adapter = rig.adapters(item('models.embedding-local'));
-    adapter.write!(
+    await adapter.write!(
       item('models.embedding-local'),
       { next: { source: 'local' }, secrets: {} },
       rig.target,
@@ -146,7 +146,7 @@ describe('P1 setting item writes', () => {
     expect(rig.settings().providerConcurrency.default).toBe(4);
   });
 
-  it('network tighten keeps the bot model; opening the network counts as widening', () => {
+  it('network tighten keeps the bot model; opening the network counts as widening', async () => {
     const rig = harness();
     const adapter = rig.adapters(item('bot.network'));
     expect(
@@ -166,7 +166,7 @@ describe('P1 setting item writes', () => {
     expect(adapter.valuesWiden!(item('bot.network'), { policy: 'open' }, { policy: 'none' })).toBe(
       false,
     );
-    adapter.write!(
+    await adapter.write!(
       item('bot.network'),
       { next: { policy: 'allowlist', allowlist: ['example.com'] }, secrets: {} },
       rig.target,
@@ -176,16 +176,16 @@ describe('P1 setting item writes', () => {
     expect(rig.bot.profile.runtime.mcp_server_ids).toEqual(['srv']);
   });
 
-  it('mcp and browser writes only touch their own runtime fields', () => {
+  it('mcp and browser writes only touch their own runtime fields', async () => {
     const rig = harness();
-    rig.adapters(item('bot.mcp-servers')).write!(
+    await rig.adapters(item('bot.mcp-servers')).write!(
       item('bot.mcp-servers'),
       { next: { servers: [] }, secrets: {} },
       rig.target,
     );
     expect(rig.bot.profile.runtime.mcp_server_ids).toEqual([]);
     expect(rig.bot.profile.runtime.app_connection_ids).toEqual(['conn-1']);
-    rig.adapters(item('bot.browser-profile')).write!(
+    await rig.adapters(item('bot.browser-profile')).write!(
       item('bot.browser-profile'),
       { next: { profile: 'shared-1' }, secrets: {} },
       rig.target,
@@ -194,59 +194,61 @@ describe('P1 setting item writes', () => {
     expect(rig.bot.profile.runtime.model).toBe('custom:mock/mock-main');
   });
 
-  it('bot.apps accepts a connector slug and keeps grants the bot already has', () => {
+  it('bot.apps accepts a connector slug and keeps grants the bot already has', async () => {
     const rows = [
       { id: 'conn-1', connectorId: 'notion', label: 'Notion' },
       { id: 'conn_cf', connectorId: 'cloudflare', label: 'Cloudflare' },
     ];
     const rig = harness({}, {}, undefined, undefined, undefined, {
-      list: () => rows,
-      peekTool: () => null,
+      list: async () => rows,
+      peekTool: async () => null,
     });
     const adapter = rig.adapters(item('bot.apps'));
-    expect(adapter.options!(item('bot.apps').fields[0]!, item('bot.apps'), rig.target)).toEqual([
+    expect(
+      await adapter.options!(item('bot.apps').fields[0]!, item('bot.apps'), rig.target),
+    ).toEqual([
       { value: 'conn-1', label: 'Notion' },
       { value: 'conn_cf', label: 'Cloudflare' },
     ]);
-    adapter.write!(
+    await adapter.write!(
       item('bot.apps'),
       { next: { connections: ['cloudflare'] }, secrets: {} },
       rig.target,
     );
     expect(rig.bot.profile.runtime.app_connection_ids).toEqual(['conn-1', 'conn_cf']);
-    adapter.write!(
+    await adapter.write!(
       item('bot.apps'),
       { next: { connections: ['conn_cf'] }, secrets: {} },
       rig.target,
     );
     expect(rig.bot.profile.runtime.app_connection_ids).toEqual(['conn_cf']);
-    expect(() =>
+    await expect(
       adapter.write!(
         item('bot.apps'),
         { next: { connections: ['missing'] }, secrets: {} },
         rig.target,
       ),
-    ).toThrow(/连接 missing 不存在或已删除/);
+    ).rejects.toThrow(/连接 missing 不存在或已删除/);
   });
 
-  it('agents.external stores the per-agent default model and keeps it per agent', () => {
+  it('agents.external stores the per-agent default model and keeps it per agent', async () => {
     const rig = harness();
     const spec = item('agents.external');
     const adapter = rig.adapters(spec);
-    adapter.write!(
+    await adapter.write!(
       spec,
       { next: { agent: 'codex', enabled: true, model: '  gpt-5  ' }, secrets: {} },
       rig.target,
     );
     expect(rig.settings().agents.codex).toMatchObject({ enabled: true, model: 'gpt-5' });
-    expect(adapter.read(spec, rig.target, { agent: 'codex' }).values).toMatchObject({
+    expect((await adapter.read(spec, rig.target, { agent: 'codex' })).values).toMatchObject({
       agent: 'codex',
       enabled: true,
       model: 'gpt-5',
     });
   });
 
-  it('bot.agent lists the cached model options probed from the selected agent', () => {
+  it('bot.agent lists the cached model options probed from the selected agent', async () => {
     const rig = harness({}, {}, undefined, undefined, undefined, undefined, (agentId) =>
       agentId === 'codex'
         ? {
@@ -262,19 +264,19 @@ describe('P1 setting item writes', () => {
     );
     const itemSpec = item('bot.agent');
     const adapter = rig.adapters(itemSpec);
-    adapter.write!(
+    await adapter.write!(
       itemSpec,
       { next: { engine: 'agent', agent: 'codex', model: '', permission: 'ask' }, secrets: {} },
       rig.target,
     );
     const modelField = itemSpec.fields.find((field) => field.name === 'model')!;
-    expect(adapter.options!(modelField, itemSpec, rig.target)).toEqual([
+    expect(await adapter.options!(modelField, itemSpec, rig.target)).toEqual([
       { value: 'gpt-5', label: 'GPT-5（frontier）' },
       { value: 'o4', label: 'o4' },
     ]);
   });
 
-  it('switching a bot onto an external agent is widening; dropping to read-only is not', () => {
+  it('switching a bot onto an external agent is widening; dropping to read-only is not', async () => {
     const rig = harness();
     const adapter = rig.adapters(item('bot.agent'));
     expect(
@@ -291,7 +293,7 @@ describe('P1 setting item writes', () => {
         { permission: 'read_only' },
       ),
     ).toBe(false);
-    adapter.write!(
+    await adapter.write!(
       item('bot.agent'),
       { next: { engine: 'agent', agent: 'codex', model: 'gpt', permission: 'ask' }, secrets: {} },
       rig.target,
@@ -304,18 +306,18 @@ describe('P1 setting item writes', () => {
     expect(rig.bot.profile.runtime.network_policy).toBe('none');
   });
 
-  it('skill enable and disable call the skills service for one name', () => {
+  it('skill enable and disable call the skills service for one name', async () => {
     const rig = harness();
     const adapter = rig.adapters(item('bot.skills'));
-    const before = adapter.read(item('bot.skills'), rig.target, { skill: 'note' });
+    const before = await adapter.read(item('bot.skills'), rig.target, { skill: 'note' });
     expect(before.values).toEqual({ skill: 'note', enabled: false, scope: 'private' });
-    adapter.write!(
+    await adapter.write!(
       item('bot.skills'),
       { next: { skill: 'note', enabled: true }, secrets: {} },
       rig.target,
     );
     expect(rig.skills.enabled).toEqual(['note']);
-    adapter.write!(
+    await adapter.write!(
       item('bot.skills'),
       { next: { skill: 'note', enabled: false }, secrets: {} },
       rig.target,
@@ -323,7 +325,7 @@ describe('P1 setting item writes', () => {
     expect(rig.skills.disabled).toEqual(['note']);
   });
 
-  it('a public skill is not toggled through the per-bot item (it would flip it for every bot)', () => {
+  it('a public skill is not toggled through the per-bot item (it would flip it for every bot)', async () => {
     const rig = harness();
     rig.skills.rows = [
       { name: 'note', status: 'disabled' },
@@ -331,28 +333,28 @@ describe('P1 setting item writes', () => {
     ];
     const entry = item('bot.skills');
     const adapter = rig.adapters(entry);
-    const snapshot = adapter.read(entry, rig.target, { skill: 'shared-pdf' });
+    const snapshot = await adapter.read(entry, rig.target, { skill: 'shared-pdf' });
     expect(snapshot.values).toEqual({ skill: 'shared-pdf', enabled: true, scope: 'public' });
     expect(snapshot.summary).toContain('公共技能');
-    const overview = adapter.read(entry, rig.target);
+    const overview = await adapter.read(entry, rig.target);
     expect(overview.summary).toContain('另有 1 个公共技能');
-    const normalized = adapter.normalize!(
+    const normalized = await adapter.normalize!(
       entry,
       { skill: 'shared-pdf', enabled: false },
       rig.target,
     );
     expect(normalized).toMatchObject({ ok: false });
     expect(normalized.ok ? '' : normalized.message).toContain('技能页');
-    expect(() =>
+    await expect(
       adapter.write!(
         entry,
         { next: { skill: 'shared-pdf', enabled: false }, secrets: {} },
         rig.target,
       ),
-    ).toThrow(/公共技能/);
+    ).rejects.toThrow(/公共技能/);
     expect(rig.skills.disabled).toEqual([]);
     expect(
-      adapter.options!(entry.fields[0]!, entry, rig.target).find(
+      (await adapter.options!(entry.fields[0]!, entry, rig.target)).find(
         (option) => option.value === 'shared-pdf',
       )?.label,
     ).toContain('只能在技能页管理');
@@ -372,33 +374,34 @@ describe('project and workdir setting reads', () => {
     } as Bot;
     const deps: AdapterDeps = {
       settings: {
-        get: () => settingsSchema.parse({}),
-        update: (next) => {
+        get: async () => settingsSchema.parse({}),
+        update: async (next) => {
           settingsUpdates.push(Object.keys(next).join(','));
           return settingsSchema.parse(next);
         },
       },
-      secrets: { hasValue: () => false, setValue: () => undefined },
-      providers: { list: () => [], setKey: () => undefined },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => [], setKey: async () => undefined },
       bots: {
-        get: (id) => (id === bot.id ? bot : null),
-        listActive: () => [bot],
+        get: async (id) => (id === bot.id ? bot : null),
+        listActive: async () => [bot],
       },
       botProfiles: {
-        apply: () => ({ bot, changedItemIds: [], settle: async () => undefined }),
+        apply: async () => ({ bot, changedItemIds: [], settle: async () => undefined }),
       },
       conversations: {
-        get: () => ({ title, type: 'project' }),
-        memberBotIds: () => members,
+        get: async () => ({ title, type: 'project' }),
+        memberBotIds: async () => members,
       },
       projects: {
         update: (_id, patch) => {
           renamed.push(patch.title ?? '');
           title = patch.title ?? title;
         },
+        setLead: () => undefined,
       },
       workdirs: {
-        get: () => ({
+        get: async () => ({
           protectRules: { denyRead: ['.env*'], denyWrite: ['secrets/**'] },
           allowedPorts: [[3000, 3010]],
         }),
@@ -410,13 +413,13 @@ describe('project and workdir setting reads', () => {
     return { adapters, target, renamed, members, settingsUpdates, title: () => title };
   }
 
-  it('renaming a project only changes the title', () => {
+  it('renaming a project only changes the title', async () => {
     const rigged = rig();
     const adapter = rigged.adapters(item('project.title'));
-    expect(adapter.read(item('project.title'), rigged.target).values).toEqual({
+    expect((await adapter.read(item('project.title'), rigged.target)).values).toEqual({
       title: '旧项目名',
     });
-    adapter.write!(
+    await adapter.write!(
       item('project.title'),
       { next: { title: '  新项目名  ' }, secrets: {} },
       rigged.target,
@@ -425,63 +428,63 @@ describe('project and workdir setting reads', () => {
     expect(rigged.title()).toBe('新项目名');
     expect(rigged.members).toEqual(['bot_a', 'bot_b']);
     expect(rigged.settingsUpdates).toEqual([]);
-    expect(() =>
+    await expect(
       adapter.write!(item('project.title'), { next: { title: '   ' }, secrets: {} }, rigged.target),
-    ).toThrow(/项目名称不能为空/);
+    ).rejects.toThrow(/项目名称不能为空/);
   });
 
-  it('a bot proposal can only add members: the proposal keeps every existing member', () => {
+  it('a bot proposal can only add members: the proposal keeps every existing member', async () => {
     const rigged = rig();
     const entry = item('project.members');
     const members = rigged.adapters(entry);
-    const snapshot = members.read(entry, rigged.target);
-    expect(members.proposal!(entry, { bots: ['bot_new'] }, snapshot)).toEqual({
+    const snapshot = await members.read(entry, rigged.target);
+    expect(await members.proposal!(entry, { bots: ['bot_new'] }, snapshot)).toEqual({
       bots: ['bot_a', 'bot_b', 'bot_new'],
     });
     // 想借预填「移出」bot_b 也做不到：建议值永远是现有成员的超集。
-    expect(members.proposal!(entry, { bots: ['bot_a'] }, snapshot)).toEqual({
+    expect(await members.proposal!(entry, { bots: ['bot_a'] }, snapshot)).toEqual({
       bots: ['bot_a', 'bot_b'],
     });
   });
 
-  it('member and workdir reads do not expose a host write', () => {
+  it('member and workdir reads do not expose a host write', async () => {
     const rigged = rig();
     const members = rigged.adapters(item('project.members'));
     expect(members.write).toBeUndefined();
-    expect(members.read(item('project.members'), rigged.target).values).toEqual({
+    expect((await members.read(item('project.members'), rigged.target)).values).toEqual({
       bots: ['bot_a', 'bot_b'],
     });
     const rules = rigged.adapters(item('workdir.protect-rules'));
     const ports = rigged.adapters(item('workdir.ports'));
     expect(rules.write).toBeUndefined();
     expect(ports.write).toBeUndefined();
-    expect(rules.read(item('workdir.protect-rules'), rigged.target).values).toEqual({
+    expect((await rules.read(item('workdir.protect-rules'), rigged.target)).values).toEqual({
       denyRead: ['.env*'],
       denyWrite: ['secrets/**'],
     });
-    expect(ports.read(item('workdir.ports'), rigged.target).values).toEqual({
+    expect((await ports.read(item('workdir.ports'), rigged.target)).values).toEqual({
       ports: ['3000-3010'],
     });
   });
 });
 
 describe('workdir protect-rule redaction', () => {
-  function rules(denyRead: string[], denyWrite: string[]) {
+  async function rules(denyRead: string[], denyWrite: string[]) {
     const deps: AdapterDeps = {
       settings: {
-        get: () => settingsSchema.parse({}),
-        update: (next) => settingsSchema.parse(next),
+        get: async () => settingsSchema.parse({}),
+        update: async (next) => settingsSchema.parse(next),
       },
-      secrets: { hasValue: () => false, setValue: () => undefined },
-      providers: { list: () => [], setKey: () => undefined },
-      bots: { get: () => null },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => [], setKey: async () => undefined },
+      bots: { get: async () => null },
       botProfiles: {
-        apply: () => {
+        apply: async () => {
           throw new Error('no bot');
         },
       },
       workdirs: {
-        get: () => ({
+        get: async () => ({
           path: '/home/alice/work/site',
           protectRules: { denyRead, denyWrite },
           allowedPorts: null,
@@ -491,15 +494,15 @@ describe('workdir protect-rule redaction', () => {
       publish: () => undefined,
     };
     const entry = item('workdir.protect-rules');
-    return buildItemAdapters(deps)(entry).read(entry, {
+    return await buildItemAdapters(deps)(entry).read(entry, {
       botId: null,
       conversationId: null,
       workdirId: 'proj_1',
     });
   }
 
-  it('replaces workdir, home and other absolute prefixes; keeps relative globs; caps length and count', () => {
-    const snapshot = rules(
+  it('replaces workdir, home and other absolute prefixes; keeps relative globs; caps length and count', async () => {
+    const snapshot = await rules(
       [
         '/home/alice/work/site/config/prod.env',
         '/home/alice/.ssh/id_ed25519',
@@ -534,14 +537,14 @@ describe('connection tool policy reads', () => {
   function rig(peek: AdapterDeps['appConnections']) {
     const deps: AdapterDeps = {
       settings: {
-        get: () => settingsSchema.parse({}),
-        update: (next) => settingsSchema.parse(next),
+        get: async () => settingsSchema.parse({}),
+        update: async (next) => settingsSchema.parse(next),
       },
-      secrets: { hasValue: () => false, setValue: () => undefined },
-      providers: { list: () => [], setKey: () => undefined },
-      bots: { get: () => null },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => [], setKey: async () => undefined },
+      bots: { get: async () => null },
       botProfiles: {
-        apply: () => {
+        apply: async () => {
           throw new Error('no bot');
         },
       },
@@ -552,8 +555,8 @@ describe('connection tool policy reads', () => {
   }
 
   const notion = {
-    list: () => [{ id: 'conn-1', connectorId: 'notion', label: 'Notion 工作区' }],
-    peekTool: (connectionId: string, toolName: string) =>
+    list: async () => [{ id: 'conn-1', connectorId: 'notion', label: 'Notion 工作区' }],
+    peekTool: async (connectionId: string, toolName: string) =>
       connectionId === 'conn-1' && toolName === 'search'
         ? { policy: { approval: 'auto' as const }, enabled: true, approval: 'auto' as const }
         : connectionId === 'conn-1' && toolName === 'archive'
@@ -561,46 +564,52 @@ describe('connection tool policy reads', () => {
           : null,
   };
 
-  it('puts the focused connection and tool in the snapshot and does not write', () => {
+  it('puts the focused connection and tool in the snapshot and does not write', async () => {
     const adapter = rig(notion);
     expect(adapter.write).toBeUndefined();
     expect(
-      adapter.read(item('connections.tool-policy'), target, {
-        connection: 'conn-1',
-        tool: 'search',
-        policy: 'deny',
-      }).values,
+      (
+        await adapter.read(item('connections.tool-policy'), target, {
+          connection: 'conn-1',
+          tool: 'search',
+          policy: 'deny',
+        })
+      ).values,
     ).toEqual({ connection: 'conn-1', tool: 'search', policy: 'allow' });
     expect(
-      adapter.read(item('connections.tool-policy'), target, {
-        connection: 'conn-1',
-        tool: 'archive',
-      }).values,
+      (
+        await adapter.read(item('connections.tool-policy'), target, {
+          connection: 'conn-1',
+          tool: 'archive',
+        })
+      ).values,
     ).toEqual({ connection: 'conn-1', tool: 'archive', policy: 'deny' });
-    const missing = adapter.read(item('connections.tool-policy'), target, {
+    const missing = await adapter.read(item('connections.tool-policy'), target, {
       connection: 'conn-1',
       tool: 'gone',
     });
     expect(missing.status).toBe('unconfigured');
     expect(missing.values).toEqual({ connection: 'conn-1', tool: 'gone' });
     const cloudflare = rig({
-      list: () => [
+      list: async () => [
         { id: 'conn-1', connectorId: 'notion', label: 'Notion 工作区' },
         { id: 'conn_cf', connectorId: 'cloudflare', label: 'Cloudflare' },
       ],
-      peekTool: (connectionId, toolName) =>
+      peekTool: async (connectionId, toolName) =>
         connectionId === 'conn_cf' && toolName === 'search'
           ? { policy: null, enabled: true, approval: 'ask' as const }
           : null,
     });
     expect(
-      cloudflare.read(item('connections.tool-policy'), target, {
-        connection: 'cloudflare',
-        tool: 'app_cloudflare_search',
-      }).values,
+      (
+        await cloudflare.read(item('connections.tool-policy'), target, {
+          connection: 'cloudflare',
+          tool: 'app_cloudflare_search',
+        })
+      ).values,
     ).toEqual({ connection: 'conn_cf', tool: 'search', policy: 'ask' });
     expect(
-      adapter.options!(
+      await adapter.options!(
         item('connections.tool-policy').fields[0]!,
         item('connections.tool-policy'),
         target,
@@ -608,9 +617,9 @@ describe('connection tool policy reads', () => {
     ).toEqual([{ value: 'conn-1', label: 'Notion 工作区' }]);
   });
 
-  it('keeps the ids when the connection service is not wired', () => {
+  it('keeps the ids when the connection service is not wired', async () => {
     const adapter = rig(undefined);
-    const snapshot = adapter.read(item('connections.tool-policy'), target, {
+    const snapshot = await adapter.read(item('connections.tool-policy'), target, {
       connection: 'conn-1',
       tool: 'search',
     });
@@ -618,7 +627,7 @@ describe('connection tool policy reads', () => {
     expect(snapshot.values).toEqual({ connection: 'conn-1', tool: 'search' });
   });
 
-  it('treats allow and re-enable as widening; tightening and unknown stay distinct', () => {
+  it('treats allow and re-enable as widening; tightening and unknown stay distinct', async () => {
     const adapter = rig(notion);
     const widen = adapter.valuesWiden!;
     const entry = item('connections.tool-policy');
@@ -661,21 +670,26 @@ describe('installed MCP server reads', () => {
     return { adapter: adapters(item('mcp.servers')), settings };
   }
 
-  it('reads the focused server into the snapshot', () => {
+  it('reads the focused server into the snapshot', async () => {
     const { adapter, settings } = rig();
-    const overview = adapter.read(item('mcp.servers'), target);
+    const overview = await adapter.read(item('mcp.servers'), target);
     expect(overview.values).toBeNull();
     expect(overview.summary).toBe('已安装 2 个，启用 1 个');
     expect(
-      adapter.read(item('mcp.servers'), target, { server: 'notes', enabled: false }).values,
+      (await adapter.read(item('mcp.servers'), target, { server: 'notes', enabled: false })).values,
     ).toEqual({ server: 'notes', enabled: true });
-    const disabled = adapter.read(item('mcp.servers'), target, { server: 'off', enabled: true });
+    const disabled = await adapter.read(item('mcp.servers'), target, {
+      server: 'off',
+      enabled: true,
+    });
     expect(disabled.status).toBe('unconfigured');
     expect(disabled.values).toEqual({ server: 'off', enabled: false });
-    const missing = adapter.read(item('mcp.servers'), target, { server: 'gone' });
+    const missing = await adapter.read(item('mcp.servers'), target, { server: 'gone' });
     expect(missing.status).toBe('unconfigured');
     expect(missing.values).toEqual({ server: 'gone' });
-    expect(adapter.options!(item('mcp.servers').fields[0]!, item('mcp.servers'), target)).toEqual([
+    expect(
+      await adapter.options!(item('mcp.servers').fields[0]!, item('mcp.servers'), target),
+    ).toEqual([
       { value: 'notes', label: 'Notes' },
       { value: 'off', label: 'Off' },
     ]);
@@ -702,25 +716,25 @@ describe('installed MCP server reads', () => {
     const entry = item('mcp.servers');
     const bare = adapters(entry);
     // Without the revocation dependency the host cannot write (it would skip the interruption).
-    expect(() =>
+    await expect(
       bare.write!(entry, { next: { server: 'notes', enabled: false }, secrets: {} }, target),
-    ).toThrow(/MCP 模块未就绪/);
+    ).rejects.toThrow(/MCP 模块未就绪/);
     let stored = settings();
     const writes: unknown[] = [];
     const live = buildItemAdapters({
       settings: {
-        get: () => stored,
-        update: (patch) => {
+        get: async () => stored,
+        update: async (patch) => {
           writes.push(patch);
           stored = settingsSchema.parse({ ...stored, ...patch });
           return stored;
         },
       },
-      secrets: { hasValue: () => false, setValue: () => undefined },
-      providers: { list: () => [], setKey: () => undefined },
-      bots: { get: () => null },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => [], setKey: async () => undefined },
+      bots: { get: async () => null },
       botProfiles: {
-        apply: () => {
+        apply: async () => {
           throw new Error('no bot');
         },
       },
@@ -733,7 +747,7 @@ describe('installed MCP server reads', () => {
       },
       publish: () => undefined,
     })(entry);
-    expect(live.normalize!(entry, { server: 'gone' }, target)).toMatchObject({ ok: false });
+    expect(await live.normalize!(entry, { server: 'gone' }, target)).toMatchObject({ ok: false });
     // A server added concurrently (after the card was issued) survives the write.
     stored = settingsSchema.parse({
       ...stored,
@@ -742,7 +756,7 @@ describe('installed MCP server reads', () => {
         { id: 'fresh', name: 'Fresh', transport: 'stdio', command: 'echo', enabled: true },
       ],
     });
-    const effects = live.write!(
+    const effects = await live.write!(
       entry,
       { next: { server: 'notes', enabled: false }, secrets: {} },
       target,
@@ -759,7 +773,7 @@ describe('installed MCP server reads', () => {
     expect(writes).toHaveLength(1);
   });
 
-  it('treats enable as widening and disable as not; unknown direction widens', () => {
+  it('treats enable as widening and disable as not; unknown direction widens', async () => {
     const { adapter } = rig();
     const widen = adapter.valuesWiden!;
     const entry = item('mcp.servers');
@@ -777,42 +791,44 @@ describe('installed MCP server reads', () => {
 describe('browser shared profiles', () => {
   const target = { botId: null, conversationId: null, workdirId: null };
 
-  it('reads a name-only snapshot and does not write', () => {
+  it('reads a name-only snapshot and does not write', async () => {
     const { adapters, settings } = harness();
     const adapter = adapters(item('browser.shared-profiles'));
     expect(adapter.write).toBeUndefined();
     expect(adapter.valuesWiden).toBeUndefined();
 
-    const overview = adapter.read(item('browser.shared-profiles'), target);
+    const overview = await adapter.read(item('browser.shared-profiles'), target);
     expect(overview.status).toBe('configured');
     expect(overview.values).toBeNull();
     expect(overview.summary).toBe('有 1 份共享资料');
     expect(JSON.stringify(overview)).not.toContain('shared-1');
 
-    const existing = adapter.read(item('browser.shared-profiles'), target, { name: 'Work' });
+    const existing = await adapter.read(item('browser.shared-profiles'), target, { name: 'Work' });
     expect(existing.status).toBe('configured');
     expect(existing.values).toEqual({ name: 'Work' });
     expect(JSON.stringify(existing)).not.toContain('shared-1');
 
-    const padded = adapter.read(item('browser.shared-profiles'), target, { name: '  Work  ' });
+    const padded = await adapter.read(item('browser.shared-profiles'), target, {
+      name: '  Work  ',
+    });
     expect(padded.status).toBe('configured');
     expect(padded.values).toEqual({ name: 'Work' });
 
-    const missing = adapter.read(item('browser.shared-profiles'), target, { name: 'Home' });
+    const missing = await adapter.read(item('browser.shared-profiles'), target, { name: 'Home' });
     expect(missing.status).toBe('unconfigured');
     expect(missing.values).toEqual({ name: '' });
     expect(JSON.stringify(missing)).not.toContain('shared-1');
 
-    const blank = adapter.read(item('browser.shared-profiles'), target, { name: '   ' });
+    const blank = await adapter.read(item('browser.shared-profiles'), target, { name: '   ' });
     expect(blank.values).toBeNull();
     expect(blank.summary).toBe('有 1 份共享资料');
 
     expect(settings().browserProfiles).toEqual([{ id: 'shared-1', name: 'Work', createdAt: 1 }]);
   });
 
-  it('summarizes when there are no shared profiles', () => {
+  it('summarizes when there are no shared profiles', async () => {
     const { adapters } = harness({ browserProfiles: [] });
-    const overview = adapters(item('browser.shared-profiles')).read(
+    const overview = await adapters(item('browser.shared-profiles')).read(
       item('browser.shared-profiles'),
       target,
     );
@@ -821,14 +837,14 @@ describe('browser shared profiles', () => {
     expect(overview.summary).toBe('还没有共享浏览器资料');
   });
 
-  it('counts every shared profile and still omits ids', () => {
+  it('counts every shared profile and still omits ids', async () => {
     const { adapters } = harness({
       browserProfiles: [
         { id: 'bpf_a', name: '工作', createdAt: 1 },
         { id: 'bpf_b', name: '私人', createdAt: 2 },
       ],
     });
-    const overview = adapters(item('browser.shared-profiles')).read(
+    const overview = await adapters(item('browser.shared-profiles')).read(
       item('browser.shared-profiles'),
       target,
     );
@@ -851,17 +867,17 @@ describe('environment toolchains read adapter', () => {
     { item: 'missing-git', available: false },
   ];
 
-  it('counts installed and failed-or-missing, keeps values null, and omits install ids', () => {
+  it('counts installed and failed-or-missing, keeps values null, and omits install ids', async () => {
     const { adapters } = harness(
       {},
       {},
       {
-        listInstalls: () => rows,
+        listInstalls: async () => rows,
         systemStatuses: () => system,
       },
     );
     const adapter = adapters(item('environment.toolchains'));
-    const snapshot = adapter.read(item('environment.toolchains'), target);
+    const snapshot = await adapter.read(item('environment.toolchains'), target);
     expect(adapter.write).toBeUndefined();
     expect(snapshot.values).toBeNull();
     expect(snapshot.status).toBe('partial');
@@ -871,25 +887,29 @@ describe('environment toolchains read adapter', () => {
     expect(encoded).not.toContain('missing-git');
   });
 
-  it('is configured only when nothing failed or is missing', () => {
+  it('is configured only when nothing failed or is missing', async () => {
     const healthy = harness(
       {},
       {},
       {
-        listInstalls: () => [{ id: 'env_row_ok', status: 'installed' }],
+        listInstalls: async () => [{ id: 'env_row_ok', status: 'installed' }],
         systemStatuses: () => [{ available: true }],
       },
     );
     expect(
-      healthy.adapters(item('environment.toolchains')).read(item('environment.toolchains'), target),
+      await healthy
+        .adapters(item('environment.toolchains'))
+        .read(item('environment.toolchains'), target),
     ).toMatchObject({
       status: 'configured',
       values: null,
       summary: '已安装 2 项，失败或缺失 0 项',
     });
-    const empty = harness({}, {}, { listInstalls: () => [], systemStatuses: () => [] });
+    const empty = harness({}, {}, { listInstalls: async () => [], systemStatuses: () => [] });
     expect(
-      empty.adapters(item('environment.toolchains')).read(item('environment.toolchains'), target),
+      await empty
+        .adapters(item('environment.toolchains'))
+        .read(item('environment.toolchains'), target),
     ).toMatchObject({
       status: 'configured',
       values: null,
@@ -899,12 +919,14 @@ describe('environment toolchains read adapter', () => {
       {},
       {},
       {
-        listInstalls: () => [{ id: 'env_row_bad', status: 'failed' }],
+        listInstalls: async () => [{ id: 'env_row_bad', status: 'failed' }],
         systemStatuses: () => [{ available: false }],
       },
     );
     expect(
-      broken.adapters(item('environment.toolchains')).read(item('environment.toolchains'), target),
+      await broken
+        .adapters(item('environment.toolchains'))
+        .read(item('environment.toolchains'), target),
     ).toMatchObject({
       status: 'unconfigured',
       values: null,
@@ -912,10 +934,10 @@ describe('environment toolchains read adapter', () => {
     });
   });
 
-  it('stays unconfigured when the environment service is not wired', () => {
+  it('stays unconfigured when the environment service is not wired', async () => {
     const { adapters } = harness();
     expect(
-      adapters(item('environment.toolchains')).read(item('environment.toolchains'), target),
+      await adapters(item('environment.toolchains')).read(item('environment.toolchains'), target),
     ).toEqual({
       status: 'unconfigured',
       values: null,
@@ -933,14 +955,14 @@ describe('environment sandbox read adapter', () => {
     reason: '/Users/someone/.local/share/kepcup',
   };
 
-  function read(sandbox?: AdapterDeps['sandbox']) {
+  async function read(sandbox?: AdapterDeps['sandbox']) {
     const { adapters } = harness({}, {}, undefined, sandbox);
     const adapter = adapters(item('environment.sandbox'));
-    return { adapter, snapshot: adapter.read(item('environment.sandbox'), target) };
+    return { adapter, snapshot: await adapter.read(item('environment.sandbox'), target) };
   }
 
-  it('has not been probed yet', () => {
-    const { adapter, snapshot } = read({ lastAvailability: () => null });
+  it('has not been probed yet', async () => {
+    const { adapter, snapshot } = await read({ lastAvailability: () => null });
     expect(adapter.write).toBeUndefined();
     expect(snapshot).toEqual({
       status: 'unknown',
@@ -950,8 +972,8 @@ describe('environment sandbox read adapter', () => {
     });
   });
 
-  it('is unknown when the sandbox dependency is not wired', () => {
-    const { snapshot } = read();
+  it('is unknown when the sandbox dependency is not wired', async () => {
+    const { snapshot } = await read();
     expect(snapshot).toEqual({
       status: 'unknown',
       values: null,
@@ -960,14 +982,14 @@ describe('environment sandbox read adapter', () => {
     });
   });
 
-  it('is configured only when the last probe says available, and omits hints and paths', () => {
-    expect(read({ lastAvailability: () => ({ available: true }) }).snapshot).toEqual({
+  it('is configured only when the last probe says available, and omits hints and paths', async () => {
+    expect((await read({ lastAvailability: () => ({ available: true }) })).snapshot).toEqual({
       status: 'configured',
       values: null,
       secrets: {},
       summary: '沙箱可用',
     });
-    const unavailable = read({ lastAvailability: () => leaked }).snapshot;
+    const unavailable = (await read({ lastAvailability: () => leaked })).snapshot;
     expect(unavailable).toEqual({
       status: 'unconfigured',
       values: null,
@@ -990,14 +1012,14 @@ describe('environment allowlist read adapter', () => {
     { id: 'alw_cat', pattern: 'cat', enabled: true, builtin: true },
   ];
 
-  function read(allowlist?: AdapterDeps['allowlist']) {
+  async function read(allowlist?: AdapterDeps['allowlist']) {
     const { adapters } = harness({}, {}, undefined, undefined, allowlist);
     const adapter = adapters(item('environment.allowlist'));
-    return { adapter, snapshot: adapter.read(item('environment.allowlist'), target) };
+    return { adapter, snapshot: await adapter.read(item('environment.allowlist'), target) };
   }
 
-  it('counts custom and built-in entries, keeps values null, and omits ids and patterns', () => {
-    const { adapter, snapshot } = read({ list: () => leaked });
+  it('counts custom and built-in entries, keeps values null, and omits ids and patterns', async () => {
+    const { adapter, snapshot } = await read({ list: async () => leaked });
     expect(adapter.write).toBeUndefined();
     expect(adapter.valuesWiden).toBeUndefined();
     expect(snapshot).toEqual({
@@ -1013,11 +1035,11 @@ describe('environment allowlist read adapter', () => {
     expect(encoded).not.toContain('evil');
   });
 
-  it('never reports configured: enabled built-ins (the default) say nothing about the command the bot needs', () => {
-    expect(read({ list: () => [{ enabled: true, builtin: true }] }).snapshot.status).toBe(
-      'unknown',
-    );
-    expect(read({ list: () => [] }).snapshot).toEqual({
+  it('never reports configured: enabled built-ins (the default) say nothing about the command the bot needs', async () => {
+    expect(
+      (await read({ list: async () => [{ enabled: true, builtin: true }] })).snapshot.status,
+    ).toBe('unknown');
+    expect((await read({ list: async () => [] })).snapshot).toEqual({
       status: 'unknown',
       values: null,
       secrets: {},
@@ -1025,8 +1047,8 @@ describe('environment allowlist read adapter', () => {
     });
   });
 
-  it('is unknown when the allowlist service is not wired', () => {
-    expect(read().snapshot).toEqual({
+  it('is unknown when the allowlist service is not wired', async () => {
+    expect((await read()).snapshot).toEqual({
       status: 'unknown',
       values: null,
       secrets: {},
@@ -1036,7 +1058,7 @@ describe('environment allowlist read adapter', () => {
 });
 
 describe('validation and widening fixes (D89 review)', () => {
-  it('network: any new domain widens regardless of the policy; hidden domains are never stored', () => {
+  it('network: any new domain widens regardless of the policy; hidden domains are never stored', async () => {
     const rig = harness();
     const entry = item('bot.network');
     const adapter = rig.adapters(entry);
@@ -1057,14 +1079,14 @@ describe('validation and widening fixes (D89 review)', () => {
         { allowlist: ['a.com'] },
       ),
     ).toBe(false);
-    adapter.write!(
+    await adapter.write!(
       entry,
       { next: { policy: 'none', allowlist: ['evil.com'] }, secrets: {} },
       rig.target,
     );
     expect(rig.bot.profile.runtime.network_policy).toBe('none');
     expect(rig.bot.profile.runtime.network_allowlist).toEqual(['example.com']);
-    adapter.write!(
+    await adapter.write!(
       entry,
       { next: { policy: 'allowlist', allowlist: ['ok.test'] }, secrets: {} },
       rig.target,
@@ -1072,17 +1094,17 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.bot.profile.runtime.network_allowlist).toEqual(['ok.test']);
   });
 
-  it('bot runtime writes hand their side effects to the host instead of running them in the lock', () => {
+  it('bot runtime writes hand their side effects to the host instead of running them in the lock', async () => {
     const settled: string[] = [];
     const rig = harness();
     const entry = item('bot.mcp-servers');
     const adapters = buildItemAdapters({
-      settings: { get: rig.settings, update: () => rig.settings() },
-      secrets: { hasValue: () => false, setValue: () => undefined },
-      providers: { list: () => [], setKey: () => undefined },
-      bots: { get: () => rig.bot },
+      settings: { get: async () => rig.settings(), update: async () => rig.settings() },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => [], setKey: async () => undefined },
+      bots: { get: async () => rig.bot },
       botProfiles: {
-        apply: (_id, profile) => {
+        apply: async (_id, profile) => {
           rig.bot.profile = profile;
           return {
             bot: rig.bot,
@@ -1093,7 +1115,7 @@ describe('validation and widening fixes (D89 review)', () => {
       },
       publish: () => undefined,
     });
-    const effects = adapters(entry).write!(
+    const effects = await adapters(entry).write!(
       entry,
       { next: { servers: [] }, secrets: {} },
       rig.target,
@@ -1101,56 +1123,60 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.bot.profile.runtime.mcp_server_ids).toEqual([]);
     expect(settled).toEqual([]);
     expect(effects).toMatchObject({ changedItemIds: ['bot.mcp-servers'] });
-    void effects!.afterUnlock!();
+    await effects!.afterUnlock!();
     expect(settled).toEqual(['settled']);
   });
 
-  it('concurrency: only known providers and 1..16', () => {
+  it('concurrency: only known providers and 1..16', async () => {
     const rig = harness();
     const entry = item('models.concurrency');
     const adapter = buildItemAdapters({
-      settings: { get: rig.settings, update: () => rig.settings() },
-      secrets: { hasValue: () => false, setValue: () => undefined },
+      settings: { get: async () => rig.settings(), update: async () => rig.settings() },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
       providers: {
-        list: () =>
+        list: async () =>
           [{ id: 'openai', name: 'OpenAI', kind: 'builtin', models: [], hasKey: true }] as never,
-        setKey: () => undefined,
+        setKey: async () => undefined,
       },
-      bots: { get: () => null },
+      bots: { get: async () => null },
       botProfiles: {
-        apply: () => {
+        apply: async () => {
           throw new Error('no bot');
         },
       },
       agentCatalog: () => [{ id: 'codex', name: 'Codex' }] as never,
       publish: () => undefined,
     })(entry);
-    expect(adapter.normalize!(entry, { provider: 'openai', limit: 3 }, rig.target)).toMatchObject({
-      ok: true,
-    });
     expect(
-      adapter.normalize!(entry, { provider: 'agent:codex', limit: 3 }, rig.target),
+      await adapter.normalize!(entry, { provider: 'openai', limit: 3 }, rig.target),
     ).toMatchObject({
       ok: true,
     });
     expect(
-      adapter.normalize!(entry, { provider: '__proto__', limit: 3 }, rig.target),
+      await adapter.normalize!(entry, { provider: 'agent:codex', limit: 3 }, rig.target),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await adapter.normalize!(entry, { provider: '__proto__', limit: 3 }, rig.target),
     ).toMatchObject({
       ok: false,
     });
-    expect(adapter.normalize!(entry, { provider: 'openai', limit: 99 }, rig.target)).toMatchObject({
+    expect(
+      await adapter.normalize!(entry, { provider: 'openai', limit: 99 }, rig.target),
+    ).toMatchObject({
       ok: false,
     });
-    expect(() =>
+    await expect(
       adapter.write!(entry, { next: { provider: 'nobody', limit: 2 }, secrets: {} }, rig.target),
-    ).toThrow(/没有已接入的厂商/);
+    ).rejects.toThrow(/没有已接入的厂商/);
   });
 
-  it('general.task-loop validates ranges and cross-field constraints', () => {
+  it('general.task-loop validates ranges and cross-field constraints', async () => {
     const rig = harness();
     const entry = item('general.task-loop');
     const adapter = rig.adapters(entry);
-    expect(adapter.read(entry, rig.target, {}).values).toMatchObject({
+    expect((await adapter.read(entry, rig.target, {})).values).toMatchObject({
       idleGuardEnabled: true,
       idleWarnAfter: 3,
       idleStopAfter: 6,
@@ -1161,34 +1187,36 @@ describe('validation and widening fixes (D89 review)', () => {
     });
 
     expect(
-      adapter.normalize!(entry, { idleWarnAfter: 2, idleStopAfter: 2 }, rig.target),
+      await adapter.normalize!(entry, { idleWarnAfter: 2, idleStopAfter: 2 }, rig.target),
     ).toMatchObject({ ok: false });
     expect(
-      adapter.normalize!(entry, { idleWarnAfter: 12, idleStopAfter: 8 }, rig.target),
+      await adapter.normalize!(entry, { idleWarnAfter: 12, idleStopAfter: 8 }, rig.target),
     ).toMatchObject({ ok: false });
     expect(
-      adapter.normalize!(entry, { idleStopAfter: 9, idleWindowCalls: 8 }, rig.target),
+      await adapter.normalize!(entry, { idleStopAfter: 9, idleWindowCalls: 8 }, rig.target),
     ).toMatchObject({ ok: false });
-    expect(adapter.normalize!(entry, { idleWarnAfter: 1 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { idleWarnAfter: 1 }, rig.target)).toMatchObject({
       ok: false,
     });
-    expect(adapter.normalize!(entry, { stallTimeoutMinutes: 121 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { stallTimeoutMinutes: 121 }, rig.target)).toMatchObject(
+      {
+        ok: false,
+      },
+    );
+    expect(await adapter.normalize!(entry, { stallTimeoutMinutes: 5 }, rig.target)).toMatchObject({
       ok: false,
     });
-    expect(adapter.normalize!(entry, { stallTimeoutMinutes: 5 }, rig.target)).toMatchObject({
-      ok: false,
-    });
-    expect(adapter.normalize!(entry, { stallTimeoutMinutes: 0 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { stallTimeoutMinutes: 0 }, rig.target)).toMatchObject({
       ok: true,
     });
-    expect(adapter.normalize!(entry, { maxWallMinutes: 0 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { maxWallMinutes: 0 }, rig.target)).toMatchObject({
       ok: true,
     });
-    expect(adapter.normalize!(entry, { maxWallMinutes: 1_441 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { maxWallMinutes: 1_441 }, rig.target)).toMatchObject({
       ok: false,
     });
 
-    const checked = adapter.normalize!(
+    const checked = await adapter.normalize!(
       entry,
       {
         idleGuardEnabled: false,
@@ -1203,7 +1231,7 @@ describe('validation and widening fixes (D89 review)', () => {
     );
     expect(checked.ok).toBe(true);
     if (!checked.ok) throw new Error(checked.message);
-    adapter.write!(entry, { next: checked.values, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: checked.values, secrets: {} }, rig.target);
     expect(rig.settings().taskLoop).toMatchObject({
       idleGuardEnabled: false,
       idleWarnAfter: 4,
@@ -1217,57 +1245,57 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.settings().providerConcurrency.default).toBe(4);
   });
 
-  it('general.workbench write toggles freely (not gated by schedule count)', () => {
+  it('general.workbench write toggles freely (not gated by schedule count)', async () => {
     const rig = harness({ workbenchEnabled: false });
     const entry = item('general.workbench');
     const adapter = rig.adapters(entry);
-    expect(adapter.read(entry, rig.target, {}).values).toEqual({
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({
       enabled: false,
       customOrder: false,
     });
-    adapter.write!(entry, { next: { enabled: true }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { enabled: true }, secrets: {} }, rig.target);
     expect(rig.settings().workbenchEnabled).toBe(true);
-    adapter.write!(entry, { next: { enabled: false }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { enabled: false }, secrets: {} }, rig.target);
     expect(rig.settings().workbenchEnabled).toBe(false);
   });
 
-  it('general.workbench customOrder writes workbenchTodoCustomOrder, other keys untouched', () => {
+  it('general.workbench customOrder writes workbenchTodoCustomOrder, other keys untouched', async () => {
     const rig = harness({ workbenchEnabled: true, workbenchTodoCustomOrder: false });
     const entry = item('general.workbench');
     const adapter = rig.adapters(entry);
-    adapter.write!(entry, { next: { customOrder: true }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { customOrder: true }, secrets: {} }, rig.target);
     expect(rig.settings().workbenchTodoCustomOrder).toBe(true);
     // 写 customOrder 不改工作台入口开关（两个字段同为通用标量适配器的同一份 patch）。
     expect(rig.settings().workbenchEnabled).toBe(true);
-    adapter.write!(entry, { next: { customOrder: false }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { customOrder: false }, secrets: {} }, rig.target);
     expect(rig.settings().workbenchTodoCustomOrder).toBe(false);
   });
 
-  it('general.task-view-mode writes taskViewMode through the generic scalar adapter', () => {
+  it('general.task-view-mode writes taskViewMode through the generic scalar adapter', async () => {
     const rig = harness({ taskViewMode: 'default' });
     const entry = item('general.task-view-mode');
     const adapter = rig.adapters(entry);
-    expect(adapter.read(entry, rig.target, {}).values).toEqual({ mode: 'default' });
-    adapter.write!(entry, { next: { mode: 'verbose' }, secrets: {} }, rig.target);
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({ mode: 'default' });
+    await adapter.write!(entry, { next: { mode: 'verbose' }, secrets: {} }, rig.target);
     expect(rig.settings().taskViewMode).toBe('verbose');
-    adapter.write!(entry, { next: { mode: 'default' }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { mode: 'default' }, secrets: {} }, rig.target);
     expect(rig.settings().taskViewMode).toBe('default');
     // 同级设置不受影响。
     expect(rig.settings().workbenchEnabled).toBe(false);
   });
 
-  it('general.conversation-compaction writes its five top-level scalars independently (D151 P4)', () => {
+  it('general.conversation-compaction writes its five top-level scalars independently (D151 P4)', async () => {
     const rig = harness();
     const entry = item('general.conversation-compaction');
     const adapter = rig.adapters(entry);
-    expect(adapter.read(entry, rig.target, {}).values).toEqual({
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({
       enabled: true,
       maxRounds: 50,
       contextRatio: 0.5,
       keepRecentRounds: 0,
       legacyWindow: false,
     });
-    adapter.write!(
+    await adapter.write!(
       entry,
       {
         next: {
@@ -1289,15 +1317,17 @@ describe('validation and widening fixes (D89 review)', () => {
       conversationCompactionLegacyWindow: true,
     });
     // 紧急回落开关与「自动压缩」分离：只改 legacyWindow 不动 enabled。
-    adapter.write!(entry, { next: { legacyWindow: false }, secrets: {} }, rig.target);
+    await adapter.write!(entry, { next: { legacyWindow: false }, secrets: {} }, rig.target);
     expect(rig.settings().conversationCompactionLegacyWindow).toBe(false);
     expect(rig.settings().conversationCompactionEnabled).toBe(false);
     // 越界值由通用适配器拒绝（不静默夹取）。
-    expect(adapter.normalize!(entry, { contextRatio: 0.95 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { contextRatio: 0.95 }, rig.target)).toMatchObject({
       ok: false,
     });
-    expect(adapter.normalize!(entry, { maxRounds: 0 }, rig.target)).toMatchObject({ ok: false });
-    expect(adapter.normalize!(entry, { keepRecentRounds: -1 }, rig.target)).toMatchObject({
+    expect(await adapter.normalize!(entry, { maxRounds: 0 }, rig.target)).toMatchObject({
+      ok: false,
+    });
+    expect(await adapter.normalize!(entry, { keepRecentRounds: -1 }, rig.target)).toMatchObject({
       ok: false,
     });
   });

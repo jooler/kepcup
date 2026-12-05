@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -47,20 +48,20 @@ function makeRig(): Rig {
   ).run(conversationId);
   let tick = 0;
   const clock: Clock = { now: () => 1_000_000 + tick++ };
-  return { db, messages: new MessagesService(db, clock), conversationId };
+  return { db, messages: new MessagesService(createSqliteDatabase(db), clock), conversationId };
 }
 
-function withRig(fn: (rig: Rig) => void): void {
+async function withRig(fn: (rig: Rig) => void | Promise<void>): Promise<void> {
   const rig = makeRig();
   try {
-    fn(rig);
+    await fn(rig);
   } finally {
     closeDatabase(rig.db);
   }
 }
 
-function appendUser(rig: Rig, text: string) {
-  return rig.messages.append({
+async function appendUser(rig: Rig, text: string) {
+  return await rig.messages.append({
     conversationId: rig.conversationId,
     senderType: 'user',
     kind: 'text',
@@ -105,8 +106,8 @@ function compactionCount(db: SqliteDatabase, conversationId: string): number {
 }
 
 describe('0089 conversation_compactions migration', () => {
-  it('creates the table, indexes and CHECK, and round-trips a row', () => {
-    withRig(({ db, messages, conversationId }) => {
+  it('creates the table, indexes and CHECK, and round-trips a row', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
       const columns = (
         db.prepare('pragma table_info(conversation_compactions)').all() as Array<{ name: string }>
       ).map((row) => row.name);
@@ -145,7 +146,7 @@ describe('0089 conversation_compactions migration', () => {
                  'run_1', 'partial', 1234)`,
       ).run(conversationId);
 
-      expect(messages.latestCompaction(conversationId)).toEqual({
+      expect(await messages.latestCompaction(conversationId)).toEqual({
         id: 'cc_one',
         conversationId,
         seq: 1,
@@ -175,8 +176,8 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('declares only the conversation FK (cascade) and leaves message ids unconstrained', () => {
-    withRig(({ db, messages, conversationId }) => {
+  it('declares only the conversation FK (cascade) and leaves message ids unconstrained', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
       const fks = db.prepare('pragma foreign_key_list(conversation_compactions)').all() as Array<{
         from: string;
         table: string;
@@ -192,7 +193,7 @@ describe('0089 conversation_compactions migration', () => {
       });
 
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { startMessageId: 'msg_gone', endMessageId: 'msg_gone' }),
         ),
       ).toBe(true);
@@ -205,10 +206,10 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('setCompaction writes the record and the conversation mirror in one transaction', () => {
-    withRig(({ db, messages, conversationId }) => {
-      const user = appendUser({ db, messages, conversationId }, '第一条');
-      const bot = messages.append({
+  it('setCompaction writes the record and the conversation mirror in one transaction', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
+      const user = await appendUser({ db, messages, conversationId }, '第一条');
+      const bot = await messages.append({
         conversationId,
         senderType: 'bot',
         kind: 'text',
@@ -217,7 +218,7 @@ describe('0089 conversation_compactions migration', () => {
       });
 
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, {
             startSeq: user.seq,
             endSeq: bot.seq,
@@ -232,7 +233,7 @@ describe('0089 conversation_compactions migration', () => {
         summary: '滚动摘要',
         summary_upto_seq: bot.seq,
       });
-      expect(messages.latestCompaction(conversationId)).toMatchObject({
+      expect(await messages.latestCompaction(conversationId)).toMatchObject({
         seq: 1,
         summary: '滚动摘要',
         startSeq: user.seq,
@@ -244,34 +245,36 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('rejects an unknown conversation with NOT_FOUND and writes nothing', () => {
-    withRig(({ db, messages }) => {
-      expect(() => messages.setCompaction(compactionInput('conv_missing'))).toThrow(
+  it('rejects an unknown conversation with NOT_FOUND and writes nothing', async () => {
+    await withRig(async ({ db, messages }) => {
+      await expect(messages.setCompaction(compactionInput('conv_missing'))).rejects.toThrow(
         /does not exist/,
       );
       expect(compactionCount(db, 'conv_missing')).toBe(0);
     });
   });
 
-  it('advances a legacy summary marker (no compaction rows yet) and rejects the covered range', () => {
-    withRig(({ db, messages, conversationId }) => {
+  it('advances a legacy summary marker (no compaction rows yet) and rejects the covered range', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
       // Transition period: an existing rolling summary already advanced the marker.
-      messages.setSummary(conversationId, '旧摘要', 3);
+      await messages.setSummary(conversationId, '旧摘要', 3);
 
-      expect(messages.setCompaction(compactionInput(conversationId, { endSeq: 3 }))).toBe(false);
+      expect(await messages.setCompaction(compactionInput(conversationId, { endSeq: 3 }))).toBe(
+        false,
+      );
       expect(compactionCount(db, conversationId)).toBe(0);
-      expect(messages.latestCompaction(conversationId)).toBeNull();
+      expect(await messages.latestCompaction(conversationId)).toBeNull();
       expect(conversationRow(db, conversationId)).toEqual({
         summary: '旧摘要',
         summary_upto_seq: 3,
       });
 
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 1, startSeq: 4, endSeq: 8, summary: '新摘要' }),
         ),
       ).toBe(true);
-      expect(messages.latestCompaction(conversationId)).toMatchObject({
+      expect(await messages.latestCompaction(conversationId)).toMatchObject({
         seq: 1,
         startSeq: 4,
         endSeq: 8,
@@ -284,39 +287,47 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('keeps records scoped to their conversation', () => {
-    withRig(({ db, messages, conversationId }) => {
+  it('keeps records scoped to their conversation', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
       db.prepare(
         "insert into conversations (id, type, direct_bot_id, read_only, created_at) values ('conv_other', 'direct', 'bot_test', 1, 0)",
       ).run();
 
       expect(
-        messages.setCompaction(compactionInput(conversationId, { endSeq: 5, summary: 's1' })),
+        await messages.setCompaction(compactionInput(conversationId, { endSeq: 5, summary: 's1' })),
       ).toBe(true);
       expect(
-        messages.setCompaction(compactionInput('conv_other', { endSeq: 3, summary: 'other' })),
+        await messages.setCompaction(
+          compactionInput('conv_other', { endSeq: 3, summary: 'other' }),
+        ),
       ).toBe(true);
 
-      expect(messages.latestCompaction(conversationId)?.summary).toBe('s1');
-      expect(messages.latestCompaction('conv_other')?.summary).toBe('other');
-      expect(messages.listCompactions(conversationId).map((row) => row.summary)).toEqual(['s1']);
-      expect(messages.listCompactions('conv_other').map((row) => row.summary)).toEqual(['other']);
+      expect((await messages.latestCompaction(conversationId))?.summary).toBe('s1');
+      expect((await messages.latestCompaction('conv_other'))?.summary).toBe('other');
+      expect((await messages.listCompactions(conversationId)).map((row) => row.summary)).toEqual([
+        's1',
+      ]);
+      expect((await messages.listCompactions('conv_other')).map((row) => row.summary)).toEqual([
+        'other',
+      ]);
       expect(conversationRow(db, conversationId)).toEqual({ summary: 's1', summary_upto_seq: 5 });
       expect(conversationRow(db, 'conv_other')).toEqual({ summary: 'other', summary_upto_seq: 3 });
     });
   });
 
-  it('returns false and writes nothing when endSeq is at or below the current marker', () => {
-    withRig(({ db, messages, conversationId }) => {
-      expect(messages.setCompaction(compactionInput(conversationId, { endSeq: 5 }))).toBe(true);
+  it('returns false and writes nothing when endSeq is at or below the current marker', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
+      expect(await messages.setCompaction(compactionInput(conversationId, { endSeq: 5 }))).toBe(
+        true,
+      );
 
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 2, endSeq: 5, summary: '重复覆盖' }),
         ),
       ).toBe(false);
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 2, endSeq: 4, summary: '更旧区间' }),
         ),
       ).toBe(false);
@@ -329,27 +340,28 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('rolls the whole transaction back on a duplicate (conversation_id, seq)', () => {
-    withRig(({ db, messages, conversationId }) => {
+  it('rolls the whole transaction back on a duplicate (conversation_id, seq)', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { endSeq: 5, summary: 'summary 1' }),
         ),
       ).toBe(true);
 
       // endSeq 已越过 marker，因此会走到 insert；唯一索引拒绝后镜像必须保持原值。
-      expect(() =>
-        messages.setCompaction(
-          compactionInput(conversationId, { endSeq: 9, summary: 'summary 2' }),
-        ),
-      ).toThrow();
+      await expect(
+        (async () =>
+          messages.setCompaction(
+            compactionInput(conversationId, { endSeq: 9, summary: 'summary 2' }),
+          ))(),
+      ).rejects.toThrow();
 
       expect(compactionCount(db, conversationId)).toBe(1);
       expect(conversationRow(db, conversationId)).toEqual({
         summary: 'summary 1',
         summary_upto_seq: 5,
       });
-      expect(messages.latestCompaction(conversationId)).toMatchObject({
+      expect(await messages.latestCompaction(conversationId)).toMatchObject({
         seq: 1,
         summary: 'summary 1',
         endSeq: 5,
@@ -357,51 +369,55 @@ describe('0089 conversation_compactions migration', () => {
     });
   });
 
-  it('latestCompaction / listCompactions order by seq desc', () => {
-    withRig(({ messages, conversationId }) => {
+  it('latestCompaction / listCompactions order by seq desc', async () => {
+    await withRig(async ({ messages, conversationId }) => {
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 1, endSeq: 5, summary: 's1' }),
         ),
       ).toBe(true);
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 2, endSeq: 9, summary: 's2' }),
         ),
       ).toBe(true);
       expect(
-        messages.setCompaction(
+        await messages.setCompaction(
           compactionInput(conversationId, { seq: 3, endSeq: 12, summary: 's3' }),
         ),
       ).toBe(true);
 
-      expect(messages.latestCompaction(conversationId)?.seq).toBe(3);
-      expect(messages.listCompactions(conversationId).map((row) => row.seq)).toEqual([3, 2, 1]);
-      expect(messages.listCompactions(conversationId, 2).map((row) => row.seq)).toEqual([3, 2]);
-      expect(messages.latestCompaction('conv_missing')).toBeNull();
-      expect(messages.listCompactions('conv_missing')).toEqual([]);
+      expect((await messages.latestCompaction(conversationId))?.seq).toBe(3);
+      expect((await messages.listCompactions(conversationId)).map((row) => row.seq)).toEqual([
+        3, 2, 1,
+      ]);
+      expect((await messages.listCompactions(conversationId, 2)).map((row) => row.seq)).toEqual([
+        3, 2,
+      ]);
+      expect(await messages.latestCompaction('conv_missing')).toBeNull();
+      expect(await messages.listCompactions('conv_missing')).toEqual([]);
     });
   });
 });
 
 describe('countRoundsSince', () => {
-  it('counts consecutive user messages as one round and honours afterSeq', () => {
-    withRig(({ db, messages, conversationId }) => {
-      appendUser({ db, messages, conversationId }, 'u1');
-      appendUser({ db, messages, conversationId }, 'u2');
-      appendUser({ db, messages, conversationId }, 'u3');
+  it('counts consecutive user messages as one round and honours afterSeq', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
+      await appendUser({ db, messages, conversationId }, 'u1');
+      await appendUser({ db, messages, conversationId }, 'u2');
+      await appendUser({ db, messages, conversationId }, 'u3');
 
-      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
-      expect(messages.countRoundsSince(conversationId, 1)).toBe(0);
+      expect(await messages.countRoundsSince(conversationId, 0)).toBe(1);
+      expect(await messages.countRoundsSince(conversationId, 1)).toBe(0);
     });
   });
 
-  it('counts a new round after a bot, card or system_event message', () => {
+  it('counts a new round after a bot, card or system_event message', async () => {
     for (const middle of ['bot', 'card', 'system_event'] as const) {
-      withRig(({ db, messages, conversationId }) => {
-        appendUser({ db, messages, conversationId }, '第一轮');
+      await withRig(async ({ db, messages, conversationId }) => {
+        await appendUser({ db, messages, conversationId }, '第一轮');
         if (middle === 'bot') {
-          messages.append({
+          await messages.append({
             conversationId,
             senderType: 'bot',
             kind: 'text',
@@ -409,14 +425,14 @@ describe('countRoundsSince', () => {
             senderBotId: 'bot_test',
           });
         } else if (middle === 'card') {
-          messages.append({
+          await messages.append({
             conversationId,
             senderType: 'system',
             kind: 'card',
             cardType: 'info',
           });
         } else {
-          messages.append({
+          await messages.append({
             conversationId,
             senderType: 'system',
             kind: 'system_event',
@@ -424,31 +440,31 @@ describe('countRoundsSince', () => {
             text: '状态',
           });
         }
-        appendUser({ db, messages, conversationId }, '第二轮');
+        await appendUser({ db, messages, conversationId }, '第二轮');
 
-        expect(messages.countRoundsSince(conversationId, 0)).toBe(2);
+        expect(await messages.countRoundsSince(conversationId, 0)).toBe(2);
       });
     }
   });
 
-  it('ignores recalled user messages: they neither count nor break a round', () => {
-    withRig(({ db, messages, conversationId }) => {
-      appendUser({ db, messages, conversationId }, 'u1');
-      const recalled = appendUser({ db, messages, conversationId }, '撤回');
-      appendUser({ db, messages, conversationId }, 'u3');
-      messages.recall(recalled.id);
+  it('ignores recalled user messages: they neither count nor break a round', async () => {
+    await withRig(async ({ db, messages, conversationId }) => {
+      await appendUser({ db, messages, conversationId }, 'u1');
+      const recalled = await appendUser({ db, messages, conversationId }, '撤回');
+      await appendUser({ db, messages, conversationId }, 'u3');
+      await messages.recall(recalled.id);
 
-      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
+      expect(await messages.countRoundsSince(conversationId, 0)).toBe(1);
     });
 
-    withRig(({ db, messages, conversationId }) => {
-      const recalled = appendUser({ db, messages, conversationId }, '只有撤回');
-      messages.recall(recalled.id);
-      expect(messages.countRoundsSince(conversationId, 0)).toBe(0);
+    await withRig(async ({ db, messages, conversationId }) => {
+      const recalled = await appendUser({ db, messages, conversationId }, '只有撤回');
+      await messages.recall(recalled.id);
+      expect(await messages.countRoundsSince(conversationId, 0)).toBe(0);
     });
   });
 
-  it('counts user messages from every origin as rounds (代发 / 委派 / 工作台 / 组件 / 分身)', () => {
+  it('counts user messages from every origin as rounds (代发 / 委派 / 工作台 / 组件 / 分身)', async () => {
     const origins: Array<[string, Partial<AppendMessageInput>]> = [
       [
         'relay',
@@ -460,38 +476,38 @@ describe('countRoundsSince', () => {
       ['avatar', { avatar: { botName: '我的分身' } }],
     ];
     for (const [label, input] of origins) {
-      withRig(({ messages, conversationId }) => {
-        messages.append({
+      await withRig(async ({ messages, conversationId }) => {
+        await messages.append({
           conversationId,
           senderType: 'user',
           kind: 'text',
           text: label,
           ...input,
         });
-        expect(messages.countRoundsSince(conversationId, 0), label).toBe(1);
+        expect(await messages.countRoundsSince(conversationId, 0), label).toBe(1);
       });
     }
   });
 
-  it('只数共享行：私有 task_event / 转发的任务结果既不构成新轮也不打散相邻 user', () => {
-    withRig(({ messages, conversationId }) => {
-      appendUser({ messages, conversationId }, '第一轮');
-      messages.appendTaskEvent({
+  it('只数共享行：私有 task_event / 转发的任务结果既不构成新轮也不打散相邻 user', async () => {
+    await withRig(async ({ messages, conversationId }) => {
+      await appendUser({ messages, conversationId }, '第一轮');
+      await messages.appendTaskEvent({
         conversationId,
         ownerBotId: 'bot_test',
         taskId: 'run_t',
         phase: 'brief',
         text: '交给任务的交代（私有）',
       });
-      appendUser({ messages, conversationId }, '第二轮');
+      await appendUser({ messages, conversationId }, '第二轮');
       // 私有行不参与轮次判定：两条 user 仍是同一轮（与压缩 loop 的共享输入一致）。
-      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
+      expect(await messages.countRoundsSince(conversationId, 0)).toBe(1);
       expect(
-        messages.unsummarized(conversationId, 999).map((message) => message.senderType),
+        (await messages.unsummarized(conversationId, 999)).map((message) => message.senderType),
       ).toEqual(['user', 'user']);
 
       // 转发的任务结果全文（origin=task 的 bot 文本）也排除在共享行之外。
-      messages.append({
+      await messages.append({
         conversationId,
         senderType: 'bot',
         senderBotId: 'bot_test',
@@ -500,10 +516,10 @@ describe('countRoundsSince', () => {
         taskOrigin: { taskId: 'run_t' },
         runId: 'run_turn',
       });
-      appendUser({ messages, conversationId }, '第三轮');
-      expect(messages.countRoundsSince(conversationId, 0)).toBe(1);
+      await appendUser({ messages, conversationId }, '第三轮');
+      expect(await messages.countRoundsSince(conversationId, 0)).toBe(1);
       expect(
-        messages.unsummarized(conversationId, 999).map((message) => message.senderType),
+        (await messages.unsummarized(conversationId, 999)).map((message) => message.senderType),
       ).toEqual(['user', 'user', 'user']);
     });
   });

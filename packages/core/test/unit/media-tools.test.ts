@@ -118,7 +118,7 @@ function speechTools(
     attachments?: Record<string, FakeAttachment>;
     videoPollIntervalMs?: number;
     pluginArtifactDir?: (pluginId: string) => string;
-    resolveWritableTarget?: (target: string) => string;
+    resolveWritableTarget?: (target: string) => Promise<string>;
     checkWritable?: (target: string) => void;
   } = {},
 ) {
@@ -292,7 +292,7 @@ describe('生成产物的确定性投递（GeneratedMediaDelivery）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       delivery: {
-        send: (files, caption) => {
+        send: async (files, caption) => {
           sent.push({ files, caption });
           return { delivered: files, failed: [] };
         },
@@ -321,7 +321,7 @@ describe('生成产物的确定性投递（GeneratedMediaDelivery）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       delivery: {
-        send: (files, caption) => {
+        send: async (files, caption) => {
           sent.push({ files, caption });
           return { delivered: files, failed: [] };
         },
@@ -394,7 +394,7 @@ describe('投递失败时的工具结果（不得谎称已显示）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       delivery: {
-        send: (files) => ({
+        send: async (files) => ({
           delivered: [files[0]!],
           failed: [{ path: files[1]!, reason: '文件过大（31.0MB，附件上限 30.0MB）' }],
         }),
@@ -421,7 +421,7 @@ describe('投递失败时的工具结果（不得谎称已显示）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       delivery: {
-        send: (files) => failedOutcome(files[0]!, '没有读取权限（测试）'),
+        send: async (files) => failedOutcome(files[0]!, '没有读取权限（测试）'),
       },
     });
     const speech = tools.find((tool) => tool.name === 'generate_speech')!;
@@ -443,7 +443,7 @@ describe('投递失败时的工具结果（不得谎称已显示）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       delivery: {
-        send: (files) => failedOutcome(files[0]!, '文件过大（40.0MB，附件上限 30.0MB）'),
+        send: async (files) => failedOutcome(files[0]!, '文件过大（40.0MB，附件上限 30.0MB）'),
       },
     });
     const video = tools.find((tool) => tool.name === 'generate_video')!;
@@ -651,7 +651,7 @@ describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliv
       gateway: gatewayFake(root),
       recordFile: (target) => recorded.push(target),
       delivery: {
-        send: (files) => ({ delivered: files, failed: [] }),
+        send: async (files) => ({ delivered: files, failed: [] }),
       },
     });
     const image = tools.find((tool) => tool.name === 'generate_image')!;
@@ -677,7 +677,7 @@ describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliv
       gateway: gatewayFake(root),
       recordFile: (target) => recorded.push(target),
       delivery: {
-        send: (files) => ({
+        send: async (files) => ({
           delivered: [files[0]!],
           failed: [{ path: files[1]!, reason: '文件过大' }],
         }),
@@ -699,7 +699,10 @@ describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliv
       gateway: gatewayFake(root),
       recordFile: (target) => recorded.push(target),
       delivery: {
-        send: (files) => ({ delivered: [], failed: [{ path: files[0]!, reason: '没有读取权限' }] }),
+        send: async (files) => ({
+          delivered: [],
+          failed: [{ path: files[0]!, reason: '没有读取权限' }],
+        }),
       },
     });
     const speech = tools.find((tool) => tool.name === 'generate_speech')!;
@@ -837,7 +840,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
 
   type Sent = Array<{ files: string[]; caption: string; options?: { hostOwned?: boolean } }>;
   const deliveryRecorder = (sent: Sent) => ({
-    send: (files: string[], caption: string, options?: { hostOwned?: boolean }) => {
+    send: async (files: string[], caption: string, options?: { hostOwned?: boolean }) => {
       sent.push({ files, caption, options });
       return { delivered: files, failed: [] };
     },
@@ -859,7 +862,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       pluginArtifactDir: pluginArtifacts,
-      resolveWritableTarget: (target) => path.resolve(workspace, target),
+      resolveWritableTarget: async (target) => path.resolve(workspace, target),
       checkWritable: (target) => gated.push(target),
       delivery: deliveryRecorder(sent),
     });
@@ -891,7 +894,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       pluginArtifactDir: pluginArtifacts,
-      resolveWritableTarget: (target) => path.resolve(workspace, target),
+      resolveWritableTarget: async (target) => path.resolve(workspace, target),
       checkWritable: (target) => gated.push(target),
       delivery: deliveryRecorder(sent),
     });
@@ -921,9 +924,9 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       pluginArtifactDir: pluginArtifacts,
-      resolveWritableTarget: (target) => path.resolve(workspace, target),
+      resolveWritableTarget: async (target) => path.resolve(workspace, target),
       delivery: {
-        send: (files) => ({
+        send: async (files) => ({
           delivered: [],
           failed: files.map((file) => ({ path: file, reason: '文件过大（30.0MB）' })),
         }),
@@ -954,7 +957,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       workspacePath: path.join(root, 'ws-denied'),
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
-      resolveWritableTarget: () => {
+      resolveWritableTarget: async () => {
         throw new AppError('WRITE_OUT_OF_DOMAIN', '写域之外');
       },
     });
@@ -984,7 +987,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       pluginArtifactDir: pluginArtifacts,
-      resolveWritableTarget: (target) => path.resolve(workspace, target),
+      resolveWritableTarget: async (target) => path.resolve(workspace, target),
       checkWritable: (target) => gated.push(target),
       delivery: deliveryRecorder(sent),
     });
@@ -1009,7 +1012,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       },
       {
         workspace: path.join(root, 'ws-speech-denied'),
-        resolveWritableTarget: () => {
+        resolveWritableTarget: async () => {
           throw new AppError('WRITE_OUT_OF_DOMAIN', '写域之外');
         },
       },
@@ -1032,7 +1035,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       },
       {
         workspace: path.join(root, 'ws-video-denied'),
-        resolveWritableTarget: () => {
+        resolveWritableTarget: async () => {
           throw new AppError('WRITE_OUT_OF_DOMAIN', '写域之外');
         },
       },
@@ -1093,7 +1096,7 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       attachments: attachmentsFake({}),
       gateway: gatewayFake(root),
       pluginArtifactDir: pluginArtifacts,
-      resolveWritableTarget: (target) => path.resolve(workspace, target),
+      resolveWritableTarget: async (target) => path.resolve(workspace, target),
       videoPollIntervalMs: 1,
       checkWritable: (target) => gated.push(target),
       delivery: deliveryRecorder(sent),

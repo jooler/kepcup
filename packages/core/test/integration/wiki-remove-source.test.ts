@@ -138,13 +138,13 @@ beforeAll(async () => {
     '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
     'utf8',
   );
-  stack.core.services
-    .wikiIndexes!.forProject(project.id)
-    .wikiUpsertPage(
-      'pages/seeded.md',
-      '已有页面',
-      '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
-    );
+  await (
+    await stack.core.services.wikiIndexes!.forProject(project.id)
+  ).wikiUpsertPage(
+    'pages/seeded.md',
+    '已有页面',
+    '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
+  );
   await commitWikiTree(root, 'seed');
 });
 
@@ -238,7 +238,9 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
 
     const entry = seedSource(project.id, 'cascade', { kind: 'bot', id: memberM });
     const commitsBefore = await commitCount(project.id);
-    const ftsBefore = stack.core.services.wikiIndexes!.forProject(project.id).wikiPagePaths();
+    const ftsBefore = await (
+      await stack.core.services.wikiIndexes!.forProject(project.id)
+    ).wikiPagePaths();
 
     const changedEvent = waitForEvent<{ owner: { kind: string; id: string } }>(
       stack.core,
@@ -279,9 +281,9 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
       trigger: 'source_removed',
     });
     // FTS 行不变（索引只覆盖 pages/，不索引 raw/ 与台账）。
-    expect(stack.core.services.wikiIndexes!.forProject(project.id).wikiPagePaths()).toEqual(
-      ftsBefore,
-    );
+    expect(
+      await (await stack.core.services.wikiIndexes!.forProject(project.id)).wikiPagePaths(),
+    ).toEqual(ftsBefore);
 
     // 去重：占住 pending 的同名去重键后再删一份，不再产生第二行。
     // 先冻住 jobs runner（500ms tick 在慢节点 / Windows fs 级联的秒级窗口内

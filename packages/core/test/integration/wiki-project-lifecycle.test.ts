@@ -39,7 +39,9 @@ function wikiRootOf(projectId: string): string {
 function ledgerIds(projectId: string): string[] {
   const assetsDir = path.join(wikiRootOf(projectId), 'raw', '_assets');
   try {
-    return readdirSync(assetsDir).filter((n) => n.endsWith('.json')).map((n) => n.replace(/\.json$/, ''));
+    return readdirSync(assetsDir)
+      .filter((n) => n.endsWith('.json'))
+      .map((n) => n.replace(/\.json$/, ''));
   } catch {
     return [];
   }
@@ -62,7 +64,14 @@ async function seedSource(projectId: string, key: string, botId: string): Promis
     storage: 'git',
     rawRelPath,
     createdBy: { kind: 'bot', id: botId },
-    sources: [{ type: 'attachment', ref: `att_${key}`, conversationId: projectId, at: stack.core.services.clock.now() }],
+    sources: [
+      {
+        type: 'attachment',
+        ref: `att_${key}`,
+        conversationId: projectId,
+        at: stack.core.services.clock.now(),
+      },
+    ],
     status: 'maintained',
     createdAt: stack.core.services.clock.now(),
     updatedAt: stack.core.services.clock.now(),
@@ -73,8 +82,12 @@ async function seedSource(projectId: string, key: string, botId: string): Promis
 }
 
 /** A queued (pending, far run_after) wiki_ingest row attributed to `botId`. */
-function enqueuePendingIngest(projectId: string, botId: string, ref: string): string {
-  return stack.core.services.domain!.jobs.enqueue({
+async function enqueuePendingIngest(
+  projectId: string,
+  botId: string,
+  ref: string,
+): Promise<string> {
+  return await stack.core.services.domain!.jobs.enqueue({
     type: 'wiki_ingest',
     botId,
     conversationId: projectId,
@@ -113,11 +126,11 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
     } as never);
     await seedSource(projectId, 'doomed', memberM);
     // 保证池里开着这个连接（wiki.db 由首次 open 创建），随后断言删除时文件与连接一起消失。
-    stack.core.services.wikiIndexes!.forProject(projectId);
+    await stack.core.services.wikiIndexes!.forProject(projectId);
     const openBefore = stack.core.services.wikiIndexes!.openCount;
     expect(existsSync(path.join(projectDir(projectId), 'wiki.db'))).toBe(true);
 
-    const queuedJob = enqueuePendingIngest(projectId, memberN, 'att_doomed');
+    const queuedJob = await enqueuePendingIngest(projectId, memberN, 'att_doomed');
 
     await stack.core.rpc.call('conversations.delete', { id: projectId });
 
@@ -147,7 +160,7 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
       debug() {},
     } as never);
     const entry = await seedSource(projectId, 'kept', memberM);
-    const queuedJob = enqueuePendingIngest(projectId, memberM, 'att_pending_m');
+    const queuedJob = await enqueuePendingIngest(projectId, memberM, 'att_pending_m');
 
     await stack.core.rpc.call('projects.removeMember', {
       conversationId: projectId,
@@ -161,9 +174,9 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
     // 已入库来源与台账保留。
     expect(ledgerIds(projectId)).toContain(entry.id);
     expect(existsSync(path.join(wikiRootOf(projectId), entry.rawRelPath))).toBe(true);
-    const stored = stack.core.services.wiki!.listSources(makeOwner(projectId)).find(
-      (s) => s.id === entry.id,
-    );
+    const stored = stack.core.services
+      .wiki!.listSources(makeOwner(projectId))
+      .find((s) => s.id === entry.id);
     expect(stored?.createdBy).toEqual({ kind: 'bot', id: memberM });
   }, 60_000);
 
@@ -181,7 +194,7 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
       debug() {},
     } as never);
     const entry = await seedSource(projectId, 'gone-bot', memberN);
-    const queuedJob = enqueuePendingIngest(projectId, memberN, 'att_pending_n');
+    const queuedJob = await enqueuePendingIngest(projectId, memberN, 'att_pending_n');
 
     await stack.core.rpc.call('bots.delete', { id: memberN });
 
@@ -190,9 +203,9 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
       .get(queuedJob) as { status: string };
     expect(job.status).toBe('cancelled');
     expect(ledgerIds(projectId)).toContain(entry.id);
-    const stored = stack.core.services.wiki!.listSources(makeOwner(projectId)).find(
-      (s) => s.id === entry.id,
-    );
+    const stored = stack.core.services
+      .wiki!.listSources(makeOwner(projectId))
+      .find((s) => s.id === entry.id);
     expect(stored?.createdBy).toEqual({ kind: 'bot', id: memberN });
     expect(existsSync(path.join(wikiRootOf(projectId), entry.rawRelPath))).toBe(true);
   }, 60_000);

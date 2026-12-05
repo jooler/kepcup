@@ -96,17 +96,17 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 
 async function waitForRunnableJobsSettled(core: CoreHarness, timeoutMs = 15_000): Promise<void> {
   await waitFor(
-    () => {
-      const runnable = core.services
+    async () => {
+      const runnable = (await core.services
         .mainDb!.prepare(
           "select count(*) as n from jobs where status in ('pending','running') and run_after <= ? and type not in ('wiki_suggestion','skill_suggestion')",
         )
-        .get(Date.now() + 1000) as { n: number };
-      const active = core.services
+        .get(Date.now() + 1000)) as { n: number };
+      const active = (await core.services
         .runsDb!.prepare(
           "select count(*) as n from runs where status in ('queued','running','waiting_approval','waiting_lease')",
         )
-        .get() as { n: number };
+        .get()) as { n: number };
       return runnable.n === 0 && active.n === 0 ? true : null;
     },
     { timeoutMs, intervalMs: 50, label: 'background jobs to settle' },
@@ -199,8 +199,8 @@ describe('P07 记忆与画像（集成）', () => {
       await completedRun(stack.core, convB.id);
       // 两个提案 pending（延迟整理在本测试中被冻结在 60s 后）。
       const proposals = await waitFor(
-        () => {
-          const pending = stack.core.services.memory!.profileStore.pendingProposals();
+        async () => {
+          const pending = await stack.core.services.memory!.profileStore.pendingProposals();
           return pending.length === 2 ? pending : null;
         },
         { label: 'two pending proposals' },
@@ -273,7 +273,7 @@ describe('P07 记忆与画像（集成）', () => {
       const conv = await openDirect(stack.core, bot.id);
       // 种子：直接经画像存储（整理任务的同一写入函数）建一条 active 条目。
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'work',
         content: '用户在做记忆系统',
         source: 'inferred',
@@ -281,7 +281,7 @@ describe('P07 记忆与画像（集成）', () => {
         contributedBy: bot.id,
         confidence: 0.9,
       });
-      memory.profileStore.setCard('画像卡片：在做记忆系统');
+      await memory.profileStore.setCard('画像卡片：在做记忆系统');
 
       stack.llm.script('mock-main', [
         step()
@@ -304,7 +304,7 @@ describe('P07 记忆与画像（集成）', () => {
 
       expect(await listProfileItems(stack.core)).toHaveLength(0);
       expect((await getCard(stack.core)).card.content).toBe('画像卡片：（无）');
-      expect(memory.profileStore.getItem(item.id)!.status).toBe('retracted');
+      expect((await memory.profileStore.getItem(item.id))!.status).toBe('retracted');
     } finally {
       await stack.cleanup();
     }
@@ -470,10 +470,10 @@ describe('P07 记忆与画像（集成）', () => {
       expect(status.ready).toBe(true);
       expect(status.dim).toBe(8);
 
-      const store = stack.core.services.memory!.storeFor(bot.id);
-      expect(store.vecDim()).toBe(8);
-      expect(store.vecModelId()).toBe('fake:test');
-      expect(store.allActiveWithRowids()).toHaveLength(1);
+      const store = await stack.core.services.memory!.storeFor(bot.id);
+      expect(await store.vecDim()).toBe(8);
+      expect(await store.vecModelId()).toBe('fake:test');
+      expect(await store.allActiveWithRowids()).toHaveLength(1);
 
       stack.llm.script('mock-main', [step().replyText('好')]);
       await sendDrafts(stack.core, conv.id, [{ text: '项目代号是什么' }]);
@@ -731,8 +731,8 @@ describe('P07 记忆与画像（集成）', () => {
     const stack = await createTestStack({ env: TEST_ENV });
     try {
       const bot = await makeBot(stack.core, '阿标');
-      const store = stack.core.services.memory!.storeFor(bot.id);
-      const item = store.insert({
+      const store = await stack.core.services.memory!.storeFor(bot.id);
+      const item = await store.insert({
         kind: 'fact',
         content: '用户在杭州工作',
         source: 'explicit',
@@ -840,12 +840,12 @@ describe('P07 记忆与画像（集成）', () => {
         { label: 'memory_vec_rebuild done' },
       );
 
-      const store = memory.storeFor(bot.id);
-      expect(store.vecDim()).toBe(8);
-      expect(store.vecModelId()).toBe('provider:dashscope/text-embedding-v4');
+      const store = await memory.storeFor(bot.id);
+      expect(await store.vecDim()).toBe(8);
+      expect(await store.vecModelId()).toBe('provider:dashscope/text-embedding-v4');
 
       // 写入的条目可被 KNN 检出：用与 mock 端点相同的确定性向量查询。
-      const hits = store.knn(mockEmbedding('用户的项目代号是蓝鲸计划'), 5);
+      const hits = await store.knn(mockEmbedding('用户的项目代号是蓝鲸计划'), 5);
       expect(hits.map((entry) => entry.id)).toContain(written.item!.id);
 
       // 混合检索端到端走厂商 embedder（修复前 knn 分支永不进入）。
@@ -1004,7 +1004,7 @@ describe('P07 记忆与画像（集成）', () => {
     try {
       await makeBot(stack.core, '阿卡');
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'boundaries',
         content: '用户不吃香菜',
         source: 'explicit',
@@ -1012,8 +1012,8 @@ describe('P07 记忆与画像（集成）', () => {
         contributedBy: null,
         confidence: 1,
       });
-      memory.profileStore.setCard('画像卡片：不吃香菜');
-      await waitPastMs(memory.profileStore.getCard().compiledAt as number);
+      await memory.profileStore.setCard('画像卡片：不吃香菜');
+      await waitPastMs((await memory.profileStore.getCard()).compiledAt as number);
 
       stack.llm.script('mock-main', [
         step()
@@ -1035,7 +1035,7 @@ describe('P07 记忆与画像（集成）', () => {
       await stack.core.rpc.call('profile.retract', { id: item.id });
       await waitForRunnableJobsSettled(stack.core);
       expect((await getCard(stack.core)).card.content).toBe('画像卡片：（无）');
-      expect(memory.profileStore.cardIsStale()).toBe(false);
+      expect(await memory.profileStore.cardIsStale()).toBe(false);
 
       // 内容未变不重复调度整理。
       stack.core.services.domain!.jobs.enqueue({

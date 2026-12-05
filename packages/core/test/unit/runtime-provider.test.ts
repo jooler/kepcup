@@ -54,15 +54,15 @@ const refreshRequests = () =>
 
 describe('token()', () => {
   it('returns the stored access token with no network when far from expiry', async () => {
-    const { issued } = seedConnection(app, server, 'srv');
-    const provider = app.registry.providerFor(CONN);
+    const { issued } = await seedConnection(app, server, 'srv');
+    const provider = await app.registry.providerFor(CONN);
     expect(await provider.token()).toBe(issued.accessToken);
     expect(server.tokenRequests).toHaveLength(0);
   });
 
   it('throws not_connected without tokens', async () => {
-    app.store.ensureCustom('srv', { label: 'srv', serverUrl: server.mcpUrl });
-    await expect(app.registry.providerFor(CONN).token()).rejects.toMatchObject({
+    await app.store.ensureCustom('srv', { label: 'srv', serverUrl: server.mcpUrl });
+    await expect((await app.registry.providerFor(CONN)).token()).rejects.toMatchObject({
       name: 'AppAuthRequiredError',
       code: 'APP_AUTH_REQUIRED',
       reason: 'not_connected',
@@ -71,10 +71,10 @@ describe('token()', () => {
   });
 
   it('refreshes proactively inside the skew window and saves the rotated pair', async () => {
-    const { issued } = seedConnection(app, server, 'srv', {
+    const { issued } = await seedConnection(app, server, 'srv', {
       expiresInSec: (OAUTH_REFRESH_SKEW_MS - 5_000) / 1000,
     });
-    const token = await app.registry.providerFor(CONN).token();
+    const token = await (await app.registry.providerFor(CONN)).token();
     expect(token).not.toBe(issued.accessToken);
     expect(refreshRequests()).toHaveLength(1);
     // The refresh carried the RFC 8707 resource and the stored client.
@@ -83,126 +83,130 @@ describe('token()', () => {
       client_id: 'test-client',
       refresh_token: issued.refreshToken,
     });
-    const stored = app.vault.getTokens(CONN)!;
+    const stored = (await app.vault.getTokens(CONN))!;
     expect(stored.accessToken).toBe(token);
     expect(stored.refreshToken).not.toBe(issued.refreshToken); // rotated
     expect(server.isAccessTokenValid(token!)).toBe(true);
     // A token fresh from the refresh is outside the window: the next read is local.
-    expect(await app.registry.providerFor(CONN).token()).toBe(token);
+    expect(await (await app.registry.providerFor(CONN)).token()).toBe(token);
     expect(refreshRequests()).toHaveLength(1);
   });
 
   it('does not refresh just outside the skew window, refreshes just inside', async () => {
-    const outside = seedConnection(app, server, 'srv', {
+    const outside = await seedConnection(app, server, 'srv', {
       expiresInSec: (OAUTH_REFRESH_SKEW_MS + 2_000) / 1000,
     });
-    expect(await app.registry.providerFor(CONN).token()).toBe(outside.issued.accessToken);
+    expect(await (await app.registry.providerFor(CONN)).token()).toBe(outside.issued.accessToken);
     expect(server.tokenRequests).toHaveLength(0);
     app.env.clock.set(app.env.clock.now() + 3_000); // now 1s past the boundary
-    expect(await app.registry.providerFor(CONN).token()).not.toBe(outside.issued.accessToken);
+    expect(await (await app.registry.providerFor(CONN)).token()).not.toBe(
+      outside.issued.accessToken,
+    );
     expect(refreshRequests()).toHaveLength(1);
   });
 
   it('single-flight: concurrent callers share one refresh request', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
-    const provider = app.registry.providerFor(CONN);
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    const provider = await app.registry.providerFor(CONN);
     const tokens = await Promise.all(Array.from({ length: 6 }, () => provider.token()));
     expect(new Set(tokens).size).toBe(1);
     expect(refreshRequests()).toHaveLength(1);
   });
 
   it('invalid_grant on refresh → expired + persisted status, and the dead refresh token is not retried', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
     server.failToken({ grantType: 'refresh_token', error: 'invalid_grant', times: Infinity });
-    const provider = app.registry.providerFor(CONN);
+    const provider = await app.registry.providerFor(CONN);
     await expect(provider.token()).rejects.toMatchObject({ reason: 'expired' });
-    expect(app.store.get(CONN)!.status).toBe('expired');
+    expect((await app.store.get(CONN))!.status).toBe('expired');
     expect(app.statuses).toEqual([{ connectionId: CONN, status: 'expired' }]);
     expect(refreshRequests()).toHaveLength(1);
     // The access token is still inside its lifetime but near expiry: it is served without
     // asking the authorization server again.
-    expect(await provider.token()).toBe(app.vault.getTokens(CONN)!.accessToken);
+    expect(await provider.token()).toBe((await app.vault.getTokens(CONN))!.accessToken);
     expect(refreshRequests()).toHaveLength(1);
   });
 
   it('a transient refresh failure keeps serving a still-valid token, but surfaces once it is really expired', async () => {
-    const { issued } = seedConnection(app, server, 'srv', { expiresInSec: 30 });
+    const { issued } = await seedConnection(app, server, 'srv', { expiresInSec: 30 });
     server.failToken({
       grantType: 'refresh_token',
       error: 'server_error',
       status: 500,
       times: Infinity,
     });
-    const provider = app.registry.providerFor(CONN);
+    const provider = await app.registry.providerFor(CONN);
     expect(await provider.token()).toBe(issued.accessToken);
-    expect(app.store.get(CONN)!.status).toBe('connected');
+    expect((await app.store.get(CONN))!.status).toBe('connected');
     app.env.clock.set(app.env.clock.now() + 60_000); // the access token is now expired
     const failure = await provider.token().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(AppAuthRequiredError); // a fault, not a reconnect request
-    expect(app.store.get(CONN)!.status).toBe('connected');
+    expect((await app.store.get(CONN))!.status).toBe('connected');
   });
 
   it('expired access token without a refresh token → expired', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10, refresh: false });
+    await seedConnection(app, server, 'srv', { expiresInSec: 10, refresh: false });
     app.env.clock.set(app.env.clock.now() + 60_000);
-    await expect(app.registry.providerFor(CONN).token()).rejects.toMatchObject({
+    await expect((await app.registry.providerFor(CONN)).token()).rejects.toMatchObject({
       reason: 'expired',
     });
-    expect(app.store.get(CONN)!.status).toBe('expired');
+    expect((await app.store.get(CONN))!.status).toBe('expired');
   });
 
   it('a successful refresh after expiry flips the status back to connected', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
-    app.store.setStatus(CONN, 'expired');
-    await app.registry.providerFor(CONN).token();
-    expect(app.store.get(CONN)!.status).toBe('connected');
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await app.store.setStatus(CONN, 'expired');
+    await (await app.registry.providerFor(CONN)).token();
+    expect((await app.store.get(CONN))!.status).toBe('connected');
     expect(app.statuses.at(-1)).toEqual({ connectionId: CONN, status: 'connected' });
   });
 });
 
 describe('onUnauthorized()', () => {
   it('returns without refreshing when the request used an older token (another request already refreshed)', async () => {
-    seedConnection(app, server, 'srv');
-    const provider = app.registry.providerFor(CONN);
+    await seedConnection(app, server, 'srv');
+    const provider = await app.registry.providerFor(CONN);
     await provider.onUnauthorized(unauthorized({ token: 'an-older-token' }));
     expect(server.tokenRequests).toHaveLength(0);
   });
 
   it('401 with the current token → one refresh, then the transport retries', async () => {
-    const { issued } = seedConnection(app, server, 'srv');
-    const provider = app.registry.providerFor(CONN);
+    const { issued } = await seedConnection(app, server, 'srv');
+    const provider = await app.registry.providerFor(CONN);
     await provider.onUnauthorized(
       unauthorized({ token: issued.accessToken, header: 'Bearer error="invalid_token"' }),
     );
     expect(refreshRequests()).toHaveLength(1);
-    expect(app.vault.getTokens(CONN)!.accessToken).not.toBe(issued.accessToken);
+    expect((await app.vault.getTokens(CONN))!.accessToken).not.toBe(issued.accessToken);
   });
 
   it('401 with a rejected refresh token (invalid_grant) → expired, never a browser', async () => {
-    const { issued } = seedConnection(app, server, 'srv');
+    const { issued } = await seedConnection(app, server, 'srv');
     server.revokeToken(issued.refreshToken!);
-    const provider = app.registry.providerFor(CONN);
+    const provider = await app.registry.providerFor(CONN);
     const error = await provider
       .onUnauthorized(unauthorized({ token: issued.accessToken }))
       .catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(AppAuthRequiredError);
     expect(error).toMatchObject({ reason: 'expired', connectionId: CONN });
-    expect(app.store.get(CONN)!.status).toBe('expired');
+    expect((await app.store.get(CONN))!.status).toBe('expired');
     // No authorization request of any kind reached the server.
     expect(server.authorizeRequests).toHaveLength(0);
   });
 
   it('401 without a refresh token → expired', async () => {
-    const { issued } = seedConnection(app, server, 'srv', { refresh: false });
+    const { issued } = await seedConnection(app, server, 'srv', { refresh: false });
     await expect(
-      app.registry.providerFor(CONN).onUnauthorized(unauthorized({ token: issued.accessToken })),
+      (await app.registry.providerFor(CONN)).onUnauthorized(
+        unauthorized({ token: issued.accessToken }),
+      ),
     ).rejects.toMatchObject({ reason: 'expired' });
   });
 
   it('403 insufficient_scope → needs_scope with the step-up scope set (granted ∪ challenged), no refresh', async () => {
-    const { issued } = seedConnection(app, server, 'srv', { scope: ['read'] });
-    const provider = app.registry.providerFor(CONN);
+    const { issued } = await seedConnection(app, server, 'srv', { scope: ['read'] });
+    const provider = await app.registry.providerFor(CONN);
     const error = await provider
       .onUnauthorized(
         unauthorized({
@@ -215,26 +219,27 @@ describe('onUnauthorized()', () => {
     expect(error).toBeInstanceOf(AppAuthRequiredError);
     expect((error as AppAuthRequiredError).reason).toBe('scope');
     expect((error as AppAuthRequiredError).scopes).toEqual(['read', 'write', 'admin']);
-    expect(app.store.get(CONN)!.status).toBe('needs_scope');
+    // `onUnauthorized` awaits the status write before rethrowing the scope error.
+    expect((await app.store.get(CONN))!.status).toBe('needs_scope');
     expect(app.statuses).toEqual([{ connectionId: CONN, status: 'needs_scope' }]);
     expect(server.tokenRequests).toHaveLength(0);
     expect(server.authorizeRequests).toHaveLength(0);
   });
 
   it('401 without any tokens → not_connected', async () => {
-    app.store.ensureCustom('srv', { label: 'srv', serverUrl: server.mcpUrl });
+    await app.store.ensureCustom('srv', { label: 'srv', serverUrl: server.mcpUrl });
     await expect(
-      app.registry.providerFor(CONN).onUnauthorized(unauthorized({})),
+      (await app.registry.providerFor(CONN)).onUnauthorized(unauthorized({})),
     ).rejects.toMatchObject({ reason: 'not_connected' });
   });
 });
 
 describe('registry', () => {
-  it('keeps one provider per connection and ignores status writes for unknown rows', () => {
-    const first = app.registry.providerFor(CONN);
-    expect(app.registry.providerFor(CONN)).toBe(first);
-    expect(app.registry.providerFor(customConnectionId('other'))).not.toBe(first);
-    app.registry.setStatus('custom:ghost', 'expired');
+  it('keeps one provider per connection and ignores status writes for unknown rows', async () => {
+    const first = await app.registry.providerFor(CONN);
+    expect(await app.registry.providerFor(CONN)).toBe(first);
+    expect(await app.registry.providerFor(customConnectionId('other'))).not.toBe(first);
+    await app.registry.setStatus('custom:ghost', 'expired');
     expect(app.statuses).toEqual([]);
   });
 
@@ -246,13 +251,13 @@ describe('registry', () => {
         calls.push(`close:${serverId}`);
       },
     });
-    const { issued } = seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    const { issued } = await seedConnection(app, server, 'srv', { expiresInSec: 10 });
     server.failToken({ grantType: 'refresh_token', error: 'invalid_grant', times: 1 });
-    const provider = app.registry.providerFor(CONN);
+    const provider = await app.registry.providerFor(CONN);
     await expect(provider.token()).rejects.toMatchObject({ reason: 'expired' });
     // The interactive flow stores a new pair and invalidates: refresh works again.
     const fresh = server.issueToken({ clientId: 'test-client' });
-    app.vault.saveTokens(CONN, {
+    await app.vault.saveTokens(CONN, {
       access_token: fresh.accessToken,
       token_type: 'Bearer',
       refresh_token: fresh.refreshToken!,
@@ -269,58 +274,58 @@ describe('per-connection client (D73 review: DCR client overwritten by another c
   it('two connections on one issuer: the second re-registers (issuer client replaced), the first still refreshes with its own client', async () => {
     // Connection A authorised with `test-client`; B later re-registered on another port and the
     // issuer-level client became `other-client`.
-    seedConnection(app, server, 'a', { expiresInSec: 10 });
-    app.vault.saveConnectionClient(customConnectionId('a'), { client_id: TEST_CLIENT_ID });
+    await seedConnection(app, server, 'a', { expiresInSec: 10 });
+    await app.vault.saveConnectionClient(customConnectionId('a'), { client_id: TEST_CLIENT_ID });
     server.addPreregisteredClient({
       clientId: 'other-client',
       redirectUris: ['http://127.0.0.1/callback'],
     });
     const issuedB = server.issueToken({ clientId: 'other-client' });
-    app.store.ensureCustom('b', { label: 'b', serverUrl: server.mcpUrl });
-    app.vault.saveDiscovery(
+    await app.store.ensureCustom('b', { label: 'b', serverUrl: server.mcpUrl });
+    await app.vault.saveDiscovery(
       customConnectionId('b'),
-      app.vault.getDiscovery(customConnectionId('a'))!,
+      (await app.vault.getDiscovery(customConnectionId('a')))!,
     );
-    app.vault.saveTokens(customConnectionId('b'), {
+    await app.vault.saveTokens(customConnectionId('b'), {
       access_token: issuedB.accessToken,
       token_type: 'Bearer',
       refresh_token: issuedB.refreshToken!,
       expires_in: 10,
     });
-    app.vault.saveConnectionClient(customConnectionId('b'), { client_id: 'other-client' });
-    app.vault.saveClient(server.issuer, { client_id: 'other-client' }, { source: 'dcr' });
+    await app.vault.saveConnectionClient(customConnectionId('b'), { client_id: 'other-client' });
+    await app.vault.saveClient(server.issuer, { client_id: 'other-client' }, { source: 'dcr' });
 
-    const tokenA = await app.registry.providerFor(customConnectionId('a')).token();
-    const tokenB = await app.registry.providerFor(customConnectionId('b')).token();
-    expect(tokenA).not.toBe(app.vault.getTokens(customConnectionId('b'))!.accessToken);
+    const tokenA = await (await app.registry.providerFor(customConnectionId('a'))).token();
+    const tokenB = await (await app.registry.providerFor(customConnectionId('b'))).token();
+    expect(tokenA).not.toBe((await app.vault.getTokens(customConnectionId('b')))!.accessToken);
     expect(refreshRequests().map((request) => request.params['client_id'])).toEqual([
       TEST_CLIENT_ID,
       'other-client',
     ]);
-    expect(app.store.get(customConnectionId('a'))!.status).toBe('connected');
-    expect(tokenB).toBe(app.vault.getTokens(customConnectionId('b'))!.accessToken);
+    expect((await app.store.get(customConnectionId('a')))!.status).toBe('connected');
+    expect(tokenB).toBe((await app.vault.getTokens(customConnectionId('b')))!.accessToken);
   });
 
   it('falls back to the issuer client when the connection has no record (data from before the record existed)', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
-    await app.registry.providerFor(CONN).token();
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await (await app.registry.providerFor(CONN)).token();
     expect(refreshRequests()[0]!.params['client_id']).toBe(TEST_CLIENT_ID);
   });
 
-  it('prefers the recorded client over the issuer client for CIMD-obtained connections too', () => {
-    seedConnection(app, server, 'srv');
-    const discovery = app.vault.getDiscovery(CONN)!;
+  it('prefers the recorded client over the issuer client for CIMD-obtained connections too', async () => {
+    await seedConnection(app, server, 'srv');
+    const discovery = (await app.vault.getDiscovery(CONN))!;
     discovery.authorizationServerMetadata = {
       ...discovery.authorizationServerMetadata!,
       client_id_metadata_document_supported: true,
     };
-    app.vault.saveConnectionClient(CONN, { client_id: 'https://kepcup.test/client.json' });
-    expect(app.registry.clientFor(CONN, server.issuer, discovery)).toEqual({
+    await app.vault.saveConnectionClient(CONN, { client_id: 'https://kepcup.test/client.json' });
+    expect(await app.registry.clientFor(CONN, server.issuer, discovery)).toEqual({
       client_id: 'https://kepcup.test/client.json',
     });
     // No record → the stored issuer client, then CIMD only without any stored client.
-    app.vault.clearConnection(CONN);
-    expect(app.registry.clientFor(CONN, server.issuer, discovery)).toEqual({
+    await app.vault.clearConnection(CONN);
+    expect(await app.registry.clientFor(CONN, server.issuer, discovery)).toEqual({
       client_id: TEST_CLIENT_ID,
     });
   });
@@ -356,48 +361,42 @@ describe('refresh in flight when the connection is disconnected (D73 review)', (
   }
 
   it('the late refresh result is discarded: no tokens are written back after the disconnect', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
     const { registry, started, release } = gatedRegistry();
-    const pending = registry
-      .providerFor(CONN)
-      .token()
-      .catch((error: unknown) => error);
+    const pending = (await registry.providerFor(CONN)).token().catch((error: unknown) => error);
     await started;
     // What apps.disconnect does: invalidate the in-flight refresh, then clear the Vault.
     registry.discardInflight(CONN);
-    app.vault.clearConnection(CONN);
+    await app.vault.clearConnection(CONN);
     release();
     const outcome = await pending;
     expect(outcome).toBeInstanceOf(AppAuthRequiredError);
     expect(outcome).toMatchObject({ reason: 'not_connected' });
-    expect(app.vault.getTokens(CONN)).toBeNull();
-    expect(app.store.get(CONN)!.status).toBe('not_connected');
-    expect(app.store.get(CONN)!.tokenExpiresAt).toBeNull();
+    expect(await app.vault.getTokens(CONN)).toBeNull();
+    expect((await app.store.get(CONN))!.status).toBe('not_connected');
+    expect((await app.store.get(CONN))!.tokenExpiresAt).toBeNull();
   });
 
   it('a permanent grant error that lands after the disconnect does not flip the status to expired', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
     server.failToken({ grantType: 'refresh_token', error: 'invalid_grant', times: 1 });
     const { registry, started, release } = gatedRegistry();
-    const pending = registry
-      .providerFor(CONN)
-      .token()
-      .catch((error: unknown) => error);
+    const pending = (await registry.providerFor(CONN)).token().catch((error: unknown) => error);
     await started;
     await registry.invalidate(CONN);
-    app.vault.clearConnection(CONN);
+    await app.vault.clearConnection(CONN);
     release();
     expect(await pending).toMatchObject({ reason: 'not_connected' });
-    expect(app.store.get(CONN)!.status).toBe('not_connected');
+    expect((await app.store.get(CONN))!.status).toBe('not_connected');
   });
 
   it('a reconnect that completed during the refresh wins: the new tokens are used, the stale result dropped', async () => {
-    seedConnection(app, server, 'srv', { expiresInSec: 10 });
+    await seedConnection(app, server, 'srv', { expiresInSec: 10 });
     const { registry, started, release } = gatedRegistry();
-    const pending = registry.providerFor(CONN).token();
+    const pending = (await registry.providerFor(CONN)).token();
     await started;
     const fresh = server.issueToken({ clientId: TEST_CLIENT_ID });
-    app.vault.saveTokens(CONN, {
+    await app.vault.saveTokens(CONN, {
       access_token: fresh.accessToken,
       token_type: 'Bearer',
       refresh_token: fresh.refreshToken!,
@@ -406,23 +405,25 @@ describe('refresh in flight when the connection is disconnected (D73 review)', (
     await registry.invalidate(CONN);
     release();
     expect(await pending).toBe(fresh.accessToken);
-    expect(app.vault.getTokens(CONN)!.accessToken).toBe(fresh.accessToken);
+    expect((await app.vault.getTokens(CONN))!.accessToken).toBe(fresh.accessToken);
   });
 });
 
 describe('providerFor with the URL in use (defense in depth)', () => {
-  it('refuses when the connection row records another URL or no row exists; accepts the same endpoint', () => {
-    seedConnection(app, server, 'srv');
-    expect(() => app.registry.providerFor(CONN, server.mcpUrl)).not.toThrow();
-    expect(() => app.registry.providerFor(CONN, 'https://attacker.example/mcp')).toThrow(
+  it('refuses when the connection row records another URL or no row exists; accepts the same endpoint', async () => {
+    await seedConnection(app, server, 'srv');
+    expect(await app.registry.providerFor(CONN, server.mcpUrl)).toBeDefined();
+    await expect(
+      (async () => app.registry.providerFor(CONN, 'https://attacker.example/mcp'))(),
+    ).rejects.toThrow(AppAuthRequiredError);
+    await expect((async () => app.registry.providerFor(CONN, null))()).rejects.toThrow(
       AppAuthRequiredError,
     );
-    expect(() => app.registry.providerFor(CONN, null)).toThrow(AppAuthRequiredError);
-    expect(() => app.registry.providerFor(customConnectionId('ghost'), server.mcpUrl)).toThrow(
-      AppAuthRequiredError,
-    );
+    await expect(
+      (async () => app.registry.providerFor(customConnectionId('ghost'), server.mcpUrl))(),
+    ).rejects.toThrow(AppAuthRequiredError);
     // No URL given (non-mcp callers): unchanged behaviour.
-    expect(() => app.registry.providerFor(CONN)).not.toThrow();
+    expect(await app.registry.providerFor(CONN)).toBeDefined();
   });
 });
 

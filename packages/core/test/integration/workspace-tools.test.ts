@@ -243,7 +243,7 @@ describe('workspace and coding tools', () => {
       await sendBatch(core, conv.id, ['记录审计']);
       await waitForTask(core, conv.id);
 
-      const rows = core.services.domain!.audit.listByConversation(conv.id, 50);
+      const rows = await core.services.domain!.audit.listByConversation(conv.id, 50);
       expect(
         rows.some((r) => r.action === 'fs_write' && String(r.detail['path']).endsWith('a.txt')),
       ).toBe(true);

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type McpServer, type Settings, type SecretsService } from '@kepcup/shared';
 import { TestClock } from '@kepcup/testkit';
 import { McpService, type McpServiceDeps } from '../../src/mcp/service.js';
+import type { SettingsService } from '../../src/domain/settings.js';
 import { buildMcpTools } from '../../src/mcp/tools.js';
 import { decideMcpTool } from '../../src/mcp/policy.js';
 import { ToolGateway, type GatewayDeps } from '../../src/gateway/index.js';
@@ -93,7 +94,9 @@ function makeDeps(overrides?: Partial<McpServiceDeps>): McpServiceDeps {
     redact: (text: string) => text,
   } as unknown as SecretsService;
   return {
-    settings: { get: () => ({ mcpServers: [] }) as Settings },
+    settings: {
+      get: async () => ({ mcpServers: [] as McpServer[] }) as Settings,
+    } as SettingsService,
     secrets,
     logger,
     clock: new TestClock(1_000),
@@ -259,27 +262,35 @@ describe('mcp stdio integration', () => {
           res.writeHead(202).end();
           const msg = JSON.parse(raw) as { id?: number; method?: string };
           if (msg.method === 'initialize') {
-            sink.write(`event: message\ndata: ${JSON.stringify({
-              jsonrpc: '2.0',
-              id: msg.id,
-              result: {
-                protocolVersion: '2024-11-05',
-                capabilities: { tools: {} },
-                serverInfo: { name: 'sse-fake', version: '1.0.0' },
-              },
-            })}\n\n`);
+            sink.write(
+              `event: message\ndata: ${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  protocolVersion: '2024-11-05',
+                  capabilities: { tools: {} },
+                  serverInfo: { name: 'sse-fake', version: '1.0.0' },
+                },
+              })}\n\n`,
+            );
             return;
           }
           if (msg.method === 'tools/list') {
-            sink.write(`event: message\ndata: ${JSON.stringify({
-              jsonrpc: '2.0',
-              id: msg.id,
-              result: {
-                tools: [
-                  { name: 'echo', description: '回显', inputSchema: { type: 'object', properties: {} } },
-                ],
-              },
-            })}\n\n`);
+            sink.write(
+              `event: message\ndata: ${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  tools: [
+                    {
+                      name: 'echo',
+                      description: '回显',
+                      inputSchema: { type: 'object', properties: {} },
+                    },
+                  ],
+                },
+              })}\n\n`,
+            );
           }
         });
         return;
@@ -327,9 +338,9 @@ describe('mcp stdio integration', () => {
 
   it('hints at Bearer header setup when http test hits 401', async () => {
     const server = createServer((req, res) => {
-      res.writeHead(401, { 'content-type': 'application/json' }).end(
-        JSON.stringify({ error: 'Missing or invalid Authorization' }),
-      );
+      res
+        .writeHead(401, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: 'Missing or invalid Authorization' }));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers.push(server);
@@ -450,7 +461,9 @@ async function makeHarness(
 ): Promise<Harness> {
   let current = initial;
   const service = new McpService(
-    makeDeps({ settings: { get: () => ({ mcpServers: [current] }) as unknown as Settings } as never }),
+    makeDeps({
+      settings: { get: () => ({ mcpServers: [current] }) as unknown as Settings } as never,
+    }),
   );
   services.push(service);
   const approvalRequests: Harness['approvalRequests'] = [];
@@ -500,8 +513,18 @@ async function makeHarness(
   };
 }
 
-const taskIdentity: RunIdentity = { runId: 'run_task', botId: 'bot_1', conversationId: 'conv_1', loopType: 'task' };
-const turnIdentity: RunIdentity = { runId: 'run_turn', botId: 'bot_1', conversationId: 'conv_1', loopType: 'turn' };
+const taskIdentity: RunIdentity = {
+  runId: 'run_task',
+  botId: 'bot_1',
+  conversationId: 'conv_1',
+  loopType: 'task',
+};
+const turnIdentity: RunIdentity = {
+  runId: 'run_turn',
+  botId: 'bot_1',
+  conversationId: 'conv_1',
+  loopType: 'turn',
+};
 
 describe('mcp risk tiers and per-tool policies (W5)', () => {
   it('classifies annotated tools; toolRisks keeps policies of vanished tools as missing', async () => {
@@ -511,7 +534,11 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     const { service } = await makeHarness(server);
     const report = await service.toolRisks('ann');
     const byName = Object.fromEntries(report.tools.map((t) => [t.name, t]));
-    expect(byName['list_notes']).toMatchObject({ risk: 'read', source: 'annotation', missing: false });
+    expect(byName['list_notes']).toMatchObject({
+      risk: 'read',
+      source: 'annotation',
+      missing: false,
+    });
     expect(byName['create_note']).toMatchObject({ risk: 'write', source: 'annotation' });
     expect(byName['purge']).toMatchObject({ risk: 'destructive', source: 'default' });
     expect(byName['get_status']).toMatchObject({ risk: 'read', source: 'name' });
@@ -520,7 +547,10 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     expect(report.error).toBeUndefined();
     // riskOf answers synchronously from the cached annotations.
     expect(service.riskOf('ann', 'create_note')).toEqual({ risk: 'write', source: 'annotation' });
-    expect(service.riskOf('ann', 'never_listed')).toEqual({ risk: 'destructive', source: 'default' });
+    expect(service.riskOf('ann', 'never_listed')).toEqual({
+      risk: 'destructive',
+      source: 'default',
+    });
   });
 
   it('read tools run without a card; write tools ask with risk in the payload; audit records the risk', async () => {
@@ -544,16 +574,23 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     expect(read.content.startsWith('<untrusted>')).toBe(true);
     expect(h.approvalRequests).toHaveLength(0);
 
-    const write = await byName.get('mcp_ann_create_note')!.execute({}, identityContext(taskIdentity));
+    const write = await byName
+      .get('mcp_ann_create_note')!
+      .execute({}, identityContext(taskIdentity));
     expect(write.ok).toBe(true);
     expect(h.approvalRequests).toEqual([
-      expect.objectContaining({ kind: 'mcp_tool', payload: expect.objectContaining({ toolName: 'create_note', risk: 'write' }) }),
+      expect.objectContaining({
+        kind: 'mcp_tool',
+        payload: expect.objectContaining({ toolName: 'create_note', risk: 'write' }),
+      }),
     ]);
     await byName.get('mcp_ann_purge')!.execute({}, identityContext(taskIdentity));
     expect(h.approvalRequests[1]!.payload['risk']).toBe('destructive');
 
     const calls = h.audit.filter((a) => a.action === 'mcp_tool_call');
-    expect(calls.map((c) => [c.detail['toolName'], c.detail['risk'], c.detail['approval']])).toEqual([
+    expect(
+      calls.map((c) => [c.detail['toolName'], c.detail['risk'], c.detail['approval']]),
+    ).toEqual([
       ['list_notes', 'read', 'auto'],
       ['create_note', 'write', 'user'],
       ['purge', 'destructive', 'user'],
@@ -584,7 +621,9 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     expect(h.approvalRequests.map((r) => r.payload['toolName'])).toEqual(['purge', 'list_notes']);
     // Disabled at call time (settings changed mid-run): refused.
     h.setServer({ ...server, toolPolicies: { create_note: { enabled: false } } });
-    await expect(h.gateway.mcpToolCall(taskIdentity, server, 'create_note', {})).rejects.toMatchObject({
+    await expect(
+      h.gateway.mcpToolCall(taskIdentity, server, 'create_note', {}),
+    ).rejects.toMatchObject({
       code: 'MCP_TOOL_NOT_FOUND',
     });
   });
@@ -630,7 +669,9 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
   it('a denied write approval maps to APPROVAL_DENIED', async () => {
     const server = await makeAnnotatedServer();
     const h = await makeHarness(server, 'denied');
-    await expect(h.gateway.mcpToolCall(taskIdentity, server, 'create_note', {})).rejects.toMatchObject({
+    await expect(
+      h.gateway.mcpToolCall(taskIdentity, server, 'create_note', {}),
+    ).rejects.toMatchObject({
       code: 'APPROVAL_DENIED',
     });
   });
@@ -658,13 +699,20 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     expect(first.content).toContain('called:list_notes');
 
     // A write tool called from a turn (not on its surface, but called anyway) is refused.
-    await expect(h.gateway.mcpToolCall(turnIdentity, server, 'create_note', {})).rejects.toMatchObject({
+    await expect(
+      h.gateway.mcpToolCall(turnIdentity, server, 'create_note', {}),
+    ).rejects.toMatchObject({
       code: 'RUN_READ_ONLY',
       message: '该工具需要在任务中执行，请用 start_task',
     });
     // Same for a delegate_task sub run (read-only research surface).
     await expect(
-      h.gateway.mcpToolCall({ ...turnIdentity, runId: 'run_sub', loopType: 'subagent' }, server, 'purge', {}),
+      h.gateway.mcpToolCall(
+        { ...turnIdentity, runId: 'run_sub', loopType: 'subagent' },
+        server,
+        'purge',
+        {},
+      ),
     ).rejects.toMatchObject({ code: 'RUN_READ_ONLY' });
 
     // The server flips list_notes to readOnlyHint:false (tools/list_changed): the
@@ -676,7 +724,10 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
     expect(second.ok).toBe(false);
     expect(second.errorCode).toBe('RUN_READ_ONLY');
     expect(second.content).toContain('start_task');
-    expect(h.service.riskOf('ann', 'list_notes')).toEqual({ risk: 'destructive', source: 'annotation' });
+    expect(h.service.riskOf('ann', 'list_notes')).toEqual({
+      risk: 'destructive',
+      source: 'annotation',
+    });
     expect(h.approvalRequests).toHaveLength(0);
 
     // A read tool the user switched to ask leaves the read-only surface.
@@ -695,7 +746,9 @@ describe('mcp risk tiers and per-tool policies (W5)', () => {
       surface: 'readOnly',
     });
     expect(again.map((t) => t.name)).toEqual(['mcp_ann_flip']);
-    await expect(h.gateway.mcpToolCall(turnIdentity, asked, 'get_status', {})).rejects.toMatchObject({
+    await expect(
+      h.gateway.mcpToolCall(turnIdentity, asked, 'get_status', {}),
+    ).rejects.toMatchObject({
       code: 'RUN_READ_ONLY',
     });
   });

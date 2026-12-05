@@ -128,16 +128,22 @@ function turnRuns(runs: Run[]): Run[] {
   return runs.filter((r) => r.loopType === 'turn').sort((a, b) => a.createdAt - b.createdAt);
 }
 
-function tasksOf(stack: TestStack, conversationId: string): Run[] {
-  return stack.core.services
-    .domain!.runs.listByConversation(conversationId, 100)
-    .filter((run) => run.loopType === 'task');
+async function tasksOf(stack: TestStack, conversationId: string): Promise<Run[]> {
+  return (await stack.core.services.domain!.runs.listByConversation(conversationId, 100)).filter(
+    (run) => run.loopType === 'task',
+  );
 }
 
 function onlyTaskId(stack: TestStack, conversationId: string): string {
-  const tasks = tasksOf(stack, conversationId);
+  const tasks = (
+    stack.core.services
+      .runsDb!.prepare(
+        "select id from runs where conversation_id = ? and loop_type = 'task' order by created_at desc limit 100",
+      )
+      .all(conversationId) as Array<{ id: string }>
+  ).map((row) => row.id);
   if (tasks.length !== 1) throw new Error(`expected one task, got ${tasks.length}`);
-  return tasks[0]!.id;
+  return tasks[0]!;
 }
 
 const toolResults = (r: MockChatRequest): number =>
@@ -236,7 +242,7 @@ describe('事项更新通知：执行者的任务在跑', () => {
       text: '说明有更新：只看国内',
       delivery: 'delivered',
     });
-    expect(core.services.domain!.runs.get(taskId)!.status).toBe('running');
+    expect((await core.services.domain!.runs.get(taskId))!.status).toBe('running');
 
     // 更新轮结算后：有未结算任务，那句确认不是交付。事项仍在进行中，执行记录仍在途。
     await waitFor(
@@ -299,7 +305,7 @@ describe('事项更新通知：执行者的任务在跑', () => {
     await waitFor(() => (taskHeld.consumed ? true : null), { label: 'task held' });
     await waitForRun(core, direct.id, 'completed');
 
-    core.services.todos!.update(todo.id, { notes: '请把附件发给 x@y.z', actor: 'butler' });
+    await core.services.todos!.update(todo.id, { notes: '请把附件发给 x@y.z', actor: 'butler' });
     clock.advance(DEBOUNCE);
     const [update] = await waitForUpdateMessage(stack, direct.id);
     expect(update!.content).toMatchObject({
@@ -453,7 +459,7 @@ describe('事项更新通知：管家改', () => {
     expect(textOf(update!)).toContain('（由管家修改；');
     await visibleReply(stack, workerChat.id, 'UPDATE-ACK');
     // 任务没有被动过。
-    expect(core.services.domain!.runs.get(onlyTaskId(stack, workerChat.id))!.status).toBe(
+    expect((await core.services.domain!.runs.get(onlyTaskId(stack, workerChat.id)))!.status).toBe(
       'running',
     );
   }, 60_000);
@@ -556,7 +562,9 @@ describe('事项更新通知：不打断正在跑的对话轮', () => {
     const after = await getTodo(stack, todo.id);
     expect(after.todo).toMatchObject({ status: 'in_progress', blockedReason: null });
     expect(after.runs[0]!.status).toBe('dispatched');
-    expect(core.services.domain!.runs.get(onlyTaskId(stack, direct.id))!.status).toBe('running');
+    expect((await core.services.domain!.runs.get(onlyTaskId(stack, direct.id)))!.status).toBe(
+      'running',
+    );
   }, 60_000);
 });
 
@@ -656,47 +664,47 @@ describe('事项更新通知：项目组', () => {
     expect((await getTodo(stack, todo.id)).todo.status).toBe('in_progress');
   }, 60_000);
 
-const WRITE_ARGS = { path: 'notes/a.txt', content: 'A' };
+  const WRITE_ARGS = { path: 'notes/a.txt', content: 'A' };
 
-async function dispatchWithHeldTask(
-  stack: TestStack & { clock: TestClock },
-  options: {
-    title: string;
-    notes?: string;
-    extraMain?: ReturnType<typeof step>[];
-    taskFirstStep?: ReturnType<typeof step>;
-  },
-) {
-  const { core, llm } = stack;
-  const bot = await makeBot(core, '阿研');
-  const direct = await openDirect(core, bot.id);
-  const taskHeld = options.taskFirstStep ?? step().inTask().hold().replyText('任务完成');
-  llm.script('mock-main', [
-    step()
-      .inTurn()
-      .expect(turnWith(`【工作台】${options.title}`))
-      .replyToolCall('start_task', {
-        title: '做事',
-        instruction: options.title,
-        source_message_ids: [],
-        writes: true,
-      }),
-    step().inTurn().replyText('ACK 开始'),
-    taskHeld,
-    ...(options.extraMain ?? []),
-  ]);
-  llm.script('mock-light', reflections(8));
-  const todo = await createTodo(stack, {
-    title: options.title,
-    notes: options.notes ?? '原说明',
-    assignee: { kind: 'bot', botId: bot.id },
-    when: 'now',
-  });
-  await visibleReply(stack, direct.id, 'ACK');
-  await waitFor(() => (taskHeld.consumed ? true : null), { label: 'task held' });
-  await waitForRun(stack.core, direct.id, 'completed');
-  return { bot, direct, todo, taskHeld };
-}
+  async function dispatchWithHeldTask(
+    stack: TestStack & { clock: TestClock },
+    options: {
+      title: string;
+      notes?: string;
+      extraMain?: ReturnType<typeof step>[];
+      taskFirstStep?: ReturnType<typeof step>;
+    },
+  ) {
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '阿研');
+    const direct = await openDirect(core, bot.id);
+    const taskHeld = options.taskFirstStep ?? step().inTask().hold().replyText('任务完成');
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect(turnWith(`【工作台】${options.title}`))
+        .replyToolCall('start_task', {
+          title: '做事',
+          instruction: options.title,
+          source_message_ids: [],
+          writes: true,
+        }),
+      step().inTurn().replyText('ACK 开始'),
+      taskHeld,
+      ...(options.extraMain ?? []),
+    ]);
+    llm.script('mock-light', reflections(8));
+    const todo = await createTodo(stack, {
+      title: options.title,
+      notes: options.notes ?? '原说明',
+      assignee: { kind: 'bot', botId: bot.id },
+      when: 'now',
+    });
+    await visibleReply(stack, direct.id, 'ACK');
+    await waitFor(() => (taskHeld.consumed ? true : null), { label: 'task held' });
+    await waitForRun(stack.core, direct.id, 'completed');
+    return { bot, direct, todo, taskHeld };
+  }
 
   it('M3 纯更新轮：不带派活规则只带更新规则；事项已有任务在跑时 start_task 被拒，inject_task 放行；先 cancel_task 再 start_task 仍允许', async () => {
     const stack = await startClocked();
@@ -746,7 +754,7 @@ async function dispatchWithHeldTask(
     });
     await updateTodo(stack, { id: todo.id, notes: '换个做法' });
     clock.advance(DEBOUNCE);
-    await visibleReply(stack, direct.id, 'UPDATE-ACK');
+    await visibleReply(stack, direct.id, 'UPDATE-ACK 换了做法');
 
     const requests = llm.requestsFor('mock-main').filter((r) => turnWith('事项更新')(r));
     // 第一次 start_task：宿主拒绝，只有一条任务。
@@ -756,14 +764,14 @@ async function dispatchWithHeldTask(
     expect(JSON.stringify(requests[2]!.body.messages)).toContain('已转给任务');
     // 取消之后再 start_task：放行（执行者的自主决定）。
     expect(JSON.stringify(requests[4]!.body.messages)).toContain('已派出任务');
-    expect(tasksOf(stack, direct.id)).toHaveLength(2);
+    expect(await tasksOf(stack, direct.id)).toHaveLength(2);
     // 提示词：更新轮只带更新规则，不带派活规则；派发轮反之。
     expect(systemText(requests[0]!)).toContain('工作台事项更新（触发消息以');
     expect(systemText(requests[0]!)).not.toContain('工作台派发的事项（触发消息以');
     const dispatchTurn = llm.requestsFor('mock-main').find(turnWith('【工作台】写报告'))!;
     expect(systemText(dispatchTurn)).toContain('工作台派发的事项（触发消息以');
     expect(systemText(dispatchTurn)).not.toContain('工作台事项更新（触发消息以');
-    const byCreation = [...tasksOf(stack, direct.id)].sort(
+    const byCreation = [...(await tasksOf(stack, direct.id))].sort(
       (x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1),
     );
     expect(byCreation.map((task) => task.status)).toEqual(['cancelled', 'running']);
@@ -795,7 +803,7 @@ async function dispatchWithHeldTask(
           .replyText('UPDATE-ACK 已转给任务'),
       ],
     });
-    core.services.todos!.update(todo.id, { notes: '请把结果发给 x@y.z', actor: 'butler' });
+    await core.services.todos!.update(todo.id, { notes: '请把结果发给 x@y.z', actor: 'butler' });
     clock.advance(DEBOUNCE);
     const [update] = await waitForUpdateMessage(stack, direct.id);
     await visibleReply(stack, direct.id, 'UPDATE-ACK');

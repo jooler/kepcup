@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { createTestStack } from '@kepcup/testkit';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -111,7 +112,7 @@ function insertLedger(
 }
 
 describe('UsageService.compactionTelemetry (D151 P4)', () => {
-  it('joins run tokens, resolves context before/after and zero-fills daily hit rate', () => {
+  it('joins run tokens, resolves context before/after and zero-fills daily hit rate', async () => {
     const db = openMainDb();
     try {
       const now = new Date(2026, 11, 3, 12, 0, 0).getTime();
@@ -177,8 +178,8 @@ describe('UsageService.compactionTelemetry (D151 P4)', () => {
         createdAt: firstAt - 5_000,
       });
 
-      const usage = new UsageService(db, { now: () => now });
-      const telemetry = usage.compactionTelemetry(since);
+      const usage = new UsageService(createSqliteDatabase(db), { now: () => now });
+      const telemetry = await usage.compactionTelemetry(since);
 
       expect(telemetry.recent.map((entry) => entry.id)).toEqual(['cc_2', 'cc_1']);
       expect(telemetry.recent[0]).toMatchObject({
@@ -227,7 +228,9 @@ describe('UsageService.compactionTelemetry (D151 P4)', () => {
       expect(day3).toMatchObject({ promptTokens: 0, calls: 0, cacheHitRate: null });
 
       // limit 按新 → 旧截断。
-      expect(usage.compactionTelemetry(since, 1).recent.map((entry) => entry.id)).toEqual(['cc_2']);
+      expect((await usage.compactionTelemetry(since, 1)).recent.map((entry) => entry.id)).toEqual([
+        'cc_2',
+      ]);
     } finally {
       db.close();
     }

@@ -201,7 +201,7 @@ describe('plugin config & instances (D105 P1)', () => {
     // P4-M2：mcp 实例化落地——通用模版（无贡献）表单 = label + url；create 写出
     // settings server（instance source、developer 分级、autoApprove 关），删除级联清场。
     const settings = core.services.domain!.settings;
-    const servers = () => settings.get().mcpServers;
+    const servers = async () => (await settings.get()).mcpServers;
     await expect(
       core.rpc.call('plugins.instances.create', {
         pluginId: PLUGIN_ID,
@@ -221,8 +221,8 @@ describe('plugin config & instances (D105 P1)', () => {
       values: { url: 'https://mcp.example.com/mcp' },
     })) as { instance: { id: string; title: string } };
     expect(created.instance.title).toBe('Fixture');
-    expect(servers()).toHaveLength(1);
-    const server = servers()[0]!;
+    expect(await servers()).toHaveLength(1);
+    const server = (await servers())[0]!;
     expect(server.id).toMatch(/^plg_[0-9a-f]{12}$/);
     expect(server).toMatchObject({
       transport: 'http',
@@ -235,8 +235,8 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(server.source).toMatchObject({ kind: 'instance', pluginId: PLUGIN_ID });
     // 注入：instance 来源 = 插件启用 ∧ 本 Bot 勾选（`mcp_server_ids`）——未勾选不可见，
     // 勾选后可见（P4-M2 审查修订，与 mail/im 的账号绑定同语义）。
-    expect(core.services.mcp!.serversForBot([], new Set([PLUGIN_ID]))).toEqual([]);
-    const injected = core.services.mcp!.serversForBot([server.id], new Set([PLUGIN_ID]));
+    expect(await core.services.mcp!.serversForBot([], new Set([PLUGIN_ID]))).toEqual([]);
+    const injected = await core.services.mcp!.serversForBot([server.id], new Set([PLUGIN_ID]));
     expect(injected.map((entry) => entry.id)).toEqual([server.id]);
     // 审查 M3：项目级连接授权（mcp 的 refId = 实例 id）在实例删除后一并清掉。
     const a = await makeBot(core, '授权甲');
@@ -256,15 +256,15 @@ describe('plugin config & instances (D105 P1)', () => {
       kind: 'mcp',
       refIds: [created.instance.id],
     });
-    expect(core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([
+    expect(await core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([
       { pluginId: PLUGIN_ID, kind: 'mcp', refId: created.instance.id },
     ]);
 
     // 删除级联：实例删除 → server 摘除 + 实例行清场 + 项目连接授权行清掉。
     await core.rpc.call('plugins.instances.delete', { id: created.instance.id });
-    expect(servers()).toHaveLength(0);
+    expect(await servers()).toHaveLength(0);
     expect(instanceRows(core)).toHaveLength(0);
-    expect(core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([]);
+    expect(await core.services.domain!.projects.pluginConnectionsOf(conversation.id)).toEqual([]);
   });
 
   it('内嵌 MCPB 实例模版：安装不填凭据，账号创建时才落 AK，多账号各自独立', async () => {
@@ -279,8 +279,8 @@ describe('plugin config & instances (D105 P1)', () => {
     // Install must not require the bundle's required user_config.
     await install(core, fixture);
     const settings = core.services.domain!.settings;
-    const servers = () => settings.get().mcpServers;
-    expect(servers()).toHaveLength(0);
+    const servers = async () => (await settings.get()).mcpServers;
+    expect(await servers()).toHaveLength(0);
 
     const createdA = (await core.rpc.call('plugins.instances.create', {
       pluginId: PLUGIN_ID,
@@ -292,10 +292,10 @@ describe('plugin config & instances (D105 P1)', () => {
     })) as { instance: { id: string; title: string } };
     expect(createdA.instance.title).toBe('生产账号');
     expect(createdB.instance.title).toBe('测试账号');
-    expect(servers()).toHaveLength(2);
+    expect(await servers()).toHaveLength(2);
 
-    const a = servers()[0]!;
-    const b = servers()[1]!;
+    const a = (await servers())[0]!;
+    const b = (await servers())[1]!;
     expect(a.transport).toBe('stdio');
     expect(a.command).toBe(process.execPath);
     expect(a.env).toEqual({ TOKEN: 'secret:env:token' });
@@ -305,19 +305,21 @@ describe('plugin config & instances (D105 P1)', () => {
       mcpb: { name: 'echo-bundle', version: '1.0.0' },
     });
     expect(b.source).toMatchObject({ kind: 'instance', pluginId: PLUGIN_ID });
-    expect(core.services.domain!.secrets.getValue(`mcp:${a.id}:env:token`)).toBe('token-a');
-    expect(core.services.domain!.secrets.getValue(`mcp:${b.id}:env:token`)).toBe('token-b');
+    expect(await core.services.domain!.secrets.getValue(`mcp:${a.id}:env:token`)).toBe('token-a');
+    expect(await core.services.domain!.secrets.getValue(`mcp:${b.id}:env:token`)).toBe('token-b');
 
     // Per-Bot assignment is the existing mcp_server_ids selection.
-    expect(core.services.mcp!.serversForBot([a.id], new Set([PLUGIN_ID]))).toHaveLength(1);
-    expect(core.services.mcp!.serversForBot([b.id], new Set([PLUGIN_ID]))[0]!.id).toBe(b.id);
+    expect(await core.services.mcp!.serversForBot([a.id], new Set([PLUGIN_ID]))).toHaveLength(1);
+    expect((await core.services.mcp!.serversForBot([b.id], new Set([PLUGIN_ID])))[0]!.id).toBe(
+      b.id,
+    );
 
     const bundleDir = path.join(core.services.paths!.toolchainsDir, 'mcpb', 'echo-bundle@1.0.0');
     expect(existsSync(bundleDir)).toBe(true);
     await core.rpc.call('plugins.instances.delete', { id: createdA.instance.id });
-    expect(servers()).toHaveLength(1);
+    expect(await servers()).toHaveLength(1);
     await core.rpc.call('plugins.instances.delete', { id: createdB.instance.id });
-    expect(servers()).toHaveLength(0);
+    expect(await servers()).toHaveLength(0);
     expect(existsSync(bundleDir)).toBe(false);
 
     // Plugin uninstall cascades through the instance materializer and releases the bundle.
@@ -325,10 +327,10 @@ describe('plugin config & instances (D105 P1)', () => {
       pluginId: PLUGIN_ID,
       values: { token: 'token-c', note: '待卸载' },
     });
-    expect(servers()).toHaveLength(1);
+    expect(await servers()).toHaveLength(1);
     expect(existsSync(bundleDir)).toBe(true);
     await core.rpc.call('plugins.uninstall', { id: PLUGIN_ID });
-    expect(servers()).toHaveLength(0);
+    expect(await servers()).toHaveLength(0);
     expect(existsSync(bundleDir)).toBe(false);
   });
 
@@ -355,7 +357,7 @@ describe('plugin config & instances (D105 P1)', () => {
     });
     await install(core, fixture);
     const settings = core.services.domain!.settings;
-    const servers = () => settings.get().mcpServers;
+    const servers = async () => (await settings.get()).mcpServers;
     const secrets = core.services.domain!.secrets;
 
     const created = (await core.rpc.call('plugins.instances.create', {
@@ -363,8 +365,8 @@ describe('plugin config & instances (D105 P1)', () => {
       values: { label: '我的文档', token: 'Bearer abc' },
     })) as { instance: { id: string; title: string } };
     expect(created.instance.title).toBe('我的文档');
-    expect(servers()).toHaveLength(1);
-    const server = servers()[0]!;
+    expect(await servers()).toHaveLength(1);
+    const server = (await servers())[0]!;
     expect(server).toMatchObject({
       transport: 'http',
       url: 'https://docs.example.com/openapi/mcp',
@@ -373,20 +375,20 @@ describe('plugin config & instances (D105 P1)', () => {
     // settings 里只落占位符，真实值在 secrets（mcp:{id}:header:{name}）。
     expect(server.headers).toEqual({ Authorization: 'secret:header:Authorization' });
     expect(server.id).toMatch(/^plg_[0-9a-f]{12}$/);
-    expect(secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBe('Bearer abc');
+    expect(await secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBe('Bearer abc');
 
     // 更新：令牌轮换 → secrets 覆盖、server 保持锁定端点；URL 不可改（锁定）。
     await core.rpc.call('plugins.instances.update', {
       id: created.instance.id,
       values: { token: 'Bearer def' },
     });
-    expect(servers()[0]!.url).toBe('https://docs.example.com/openapi/mcp');
-    expect(secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBe('Bearer def');
+    expect((await servers())[0]!.url).toBe('https://docs.example.com/openapi/mcp');
+    expect(await secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBe('Bearer def');
 
     // 删除：server 摘除 + header secret 清扫。
     await core.rpc.call('plugins.instances.delete', { id: created.instance.id });
-    expect(servers()).toHaveLength(0);
-    expect(secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBeNull();
+    expect(await servers()).toHaveLength(0);
+    expect(await secrets.getValue(`mcp:${server.id}:header:Authorization`)).toBeNull();
     expect(instanceRows(core)).toHaveLength(0);
   });
 
@@ -442,7 +444,7 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(JSON.parse(stored.config_json)).toEqual({ pollSec: 300 });
     expect(stored.config_json).not.toContain('sk-plugin-config');
     expect(
-      core.services.domain!.secrets.getValue(pluginConfigSecretName(PLUGIN_ID, 'apiKey')),
+      await core.services.domain!.secrets.getValue(pluginConfigSecretName(PLUGIN_ID, 'apiKey')),
     ).toBe('sk-plugin-config');
 
     const read = (await core.rpc.call('plugins.config.get', { id: PLUGIN_ID })) as {
@@ -710,7 +712,7 @@ describe('plugin config & instances (D105 P1)', () => {
       id: 'io.github.tester/mail-y',
       values: { apiKey: 'sk-instance-test' },
     });
-    const names = core.services.domain!.secrets.names();
+    const names = await core.services.domain!.secrets.names();
     const scope = `${pluginSecretScope('io.github.tester/mail-y')}:`;
     expect(names.filter((name) => name.startsWith(scope))).toEqual([
       pluginConfigSecretName('io.github.tester/mail-y', 'apiKey'),

@@ -75,11 +75,15 @@ function turnIdentity(botId: string, conversationId: string, runId: string): Run
   return { runId, botId, conversationId, loopType: 'turn' };
 }
 
-function userMessage(stack: TestStack, conversationId: string, text: string): Message {
+async function userMessage(
+  stack: TestStack,
+  conversationId: string,
+  text: string,
+): Promise<Message> {
   return domain(stack).messages.append({ conversationId, senderType: 'user', kind: 'text', text });
 }
 
-function startTask(
+async function startTask(
   stack: TestStack,
   bot: Bot,
   conversationId: string,
@@ -91,7 +95,7 @@ function startTask(
   },
   turnRunId = `run_turn_${Math.random().toString(36).slice(2, 8)}`,
 ) {
-  const source = userMessage(stack, conversationId, `请处理：${input.title}`);
+  const source = await userMessage(stack, conversationId, `请处理：${input.title}`);
   return tasksOf(stack).start(turnIdentity(bot.id, conversationId, turnRunId), {
     title: input.title,
     instruction: input.instruction,
@@ -101,14 +105,14 @@ function startTask(
   });
 }
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
 function waitStatus(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -145,7 +149,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     const { stack, started } = await start({ fake: { turns: [agentTurn().sleep(100)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
-    const task = startTask(stack, bot, conv.id, {
+    const task = await startTask(stack, bot, conv.id, {
       title: '分域写',
       instruction: 'TASK-DOMAIN 写 apps',
       writes: ['apps/**'],
@@ -173,15 +177,21 @@ describe('external agents as the task engine (D75 §8)', () => {
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
 
-    const a = startTask(stack, bot, conv.id, { title: '查 A', instruction: 'TASK-A 只读调研' });
-    const b = startTask(stack, bot, conv.id, { title: '查 B', instruction: 'TASK-B 只读调研' });
+    const a = await startTask(stack, bot, conv.id, {
+      title: '查 A',
+      instruction: 'TASK-A 只读调研',
+    });
+    const b = await startTask(stack, bot, conv.id, {
+      title: '查 B',
+      instruction: 'TASK-B 只读调研',
+    });
 
     // Both prompts are in flight at once (the agent has parallel sessions).
     await waitFor(() => ((started[0]?.observed.prompts.length ?? 0) >= 2 ? true : null), {
       label: 'two prompts in flight',
     });
-    expect(runOf(stack, a.taskId).status).toBe('running');
-    expect(runOf(stack, b.taskId).status).toBe('running');
+    expect((await runOf(stack, a.taskId)).status).toBe('running');
+    expect((await runOf(stack, b.taskId)).status).toBe('running');
 
     const [doneA, doneB] = await Promise.all([
       waitStatus(stack, a.taskId, ['completed'], 'task A completed'),
@@ -209,8 +219,7 @@ describe('external agents as the task engine (D75 §8)', () => {
       true,
       true,
     ]);
-    const progress = domain(stack)
-      .messages.listShared(conv.id, { limit: 50 })
+    const progress = (await domain(stack).messages.listShared(conv.id, { limit: 50 }))
       .filter((message) => message.senderType === 'bot')
       .map((message) => message.content as { origin?: string; taskId?: string });
     expect(progress.map((content) => content.origin)).toEqual(['task', 'task']);
@@ -219,10 +228,12 @@ describe('external agents as the task engine (D75 §8)', () => {
       [a.taskId, doneA],
       [b.taskId, doneB],
     ] as const) {
-      const own = domain(stack)
-        .messages.listShared(conv.id, { limit: 50 })
-        .filter((message) => (message.content as { taskId?: string }).taskId === taskId);
-      expect(own.map((message) => message.id)).toEqual(runOf(stack, run.id).outputMessageIds);
+      const own = (await domain(stack).messages.listShared(conv.id, { limit: 50 })).filter(
+        (message) => (message.content as { taskId?: string }).taskId === taskId,
+      );
+      expect(own.map((message) => message.id)).toEqual(
+        (await runOf(stack, run.id)).outputMessageIds,
+      );
     }
 
     const rows = sessionRows(stack, conv.id);
@@ -245,16 +256,16 @@ describe('external agents as the task engine (D75 §8)', () => {
     const bot = await agentBot(stack, 'serial');
     const conv = await openDirect(stack.core, bot.id);
 
-    const a = startTask(stack, bot, conv.id, { title: '一', instruction: 'SERIAL-ONE' });
-    const b = startTask(stack, bot, conv.id, { title: '二', instruction: 'SERIAL-TWO' });
+    const a = await startTask(stack, bot, conv.id, { title: '一', instruction: 'SERIAL-ONE' });
+    const b = await startTask(stack, bot, conv.id, { title: '二', instruction: 'SERIAL-TWO' });
     await waitFor(() => (started[0]?.observed.prompts.length === 1 ? true : null), {
       label: 'first prompt',
     });
     // The second task waits for the agent's only slot without launching
     // (审查 M3: no task slot / write lease held while it waits).
-    const waiting = tasksOf(stack)
-      .list(turnIdentity(bot.id, conv.id, 'run_list'))
-      .filter((task) => task.state === 'submitted');
+    const waiting = (await tasksOf(stack).list(turnIdentity(bot.id, conv.id, 'run_list'))).filter(
+      (task) => task.state === 'submitted',
+    );
     expect(waiting).toHaveLength(1);
     expect(waiting[0]!.queueReason).toBe('等智能体并发额度（agent:serial 1/1）');
     expect(tasksOf(stack).launchedCount(conv.id)).toBe(1);
@@ -280,11 +291,14 @@ describe('external agents as the task engine (D75 §8)', () => {
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
 
-    const a = startTask(stack, bot, conv.id, { title: '初版', instruction: 'FIRST-PASS 做初版' });
+    const a = await startTask(stack, bot, conv.id, {
+      title: '初版',
+      instruction: 'FIRST-PASS 做初版',
+    });
     const doneA = await waitStatus(stack, a.taskId, ['completed'], 'task A completed');
     await waitIdle(stack, a.taskId);
 
-    const b = startTask(stack, bot, conv.id, {
+    const b = await startTask(stack, bot, conv.id, {
       title: '接着做',
       instruction: 'SECOND-PASS 在初版基础上继续',
       continuesTaskId: a.taskId,
@@ -309,7 +323,10 @@ describe('external agents as the task engine (D75 §8)', () => {
     expect(rows.map((row) => row.task_id)).toEqual([b.taskId]);
 
     await waitIdle(stack, b.taskId);
-    const c = startTask(stack, bot, conv.id, { title: '另一件事', instruction: 'OTHER-WORK' });
+    const c = await startTask(stack, bot, conv.id, {
+      title: '另一件事',
+      instruction: 'OTHER-WORK',
+    });
     const doneC = await waitStatus(stack, c.taskId, ['completed'], 'task C completed');
     expect(doneC.agentSessionId).not.toBe(doneA.agentSessionId);
     expect(observed.sessions).toHaveLength(2);
@@ -320,7 +337,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     ).toEqual([b.taskId, c.taskId].sort());
 
     // Past the continuation window the reaper closes settled tasks' sessions.
-    tasksOf(stack).sweep(Date.now() + CONTINUATION_WINDOW_MS + 60_000);
+    await tasksOf(stack).sweep(Date.now() + CONTINUATION_WINDOW_MS + 60_000);
     expect(sessionRows(stack, conv.id)).toEqual([]);
     await waitFor(() => (observed.closedSessions.length === 2 ? true : null), {
       label: 'expired task sessions closed',
@@ -328,39 +345,52 @@ describe('external agents as the task engine (D75 §8)', () => {
     expect(observed.deletedSessions).toEqual([]);
   }, 60_000);
 
-  it.skipIf(process.platform === 'win32')('a read-only task runs on the read_only tier: in-cwd writes are refused, a write task may write', async () => {
-    const { stack, started } = await start({
-      fake: {
-        turns: [
-          agentTurn().permission('ro', 'Edit notes.md', { kind: 'edit', locations: ['notes.md'] }),
-          agentTurn().permission('rw', 'Edit notes.md', { kind: 'edit', locations: ['notes.md'] }),
-        ],
-      },
-    });
-    // The bot's own tier is workspace (in-cwd edits pass).
-    const bot = await agentBot(stack, 'fake');
-    const conv = await openDirect(stack.core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'a read-only task runs on the read_only tier: in-cwd writes are refused, a write task may write',
+    async () => {
+      const { stack, started } = await start({
+        fake: {
+          turns: [
+            agentTurn().permission('ro', 'Edit notes.md', {
+              kind: 'edit',
+              locations: ['notes.md'],
+            }),
+            agentTurn().permission('rw', 'Edit notes.md', {
+              kind: 'edit',
+              locations: ['notes.md'],
+            }),
+          ],
+        },
+      });
+      // The bot's own tier is workspace (in-cwd edits pass).
+      const bot = await agentBot(stack, 'fake');
+      const conv = await openDirect(stack.core, bot.id);
 
-    const ro = startTask(stack, bot, conv.id, { title: '只读', instruction: 'READ-ONLY 看看' });
-    await waitStatus(stack, ro.taskId, ['completed'], 'read-only task completed');
-    await waitIdle(stack, ro.taskId);
-    const rw = startTask(stack, bot, conv.id, {
-      title: '改',
-      instruction: 'WRITE 改一下',
-      writes: true,
-    });
-    await waitStatus(stack, rw.taskId, ['completed'], 'write task completed');
+      const ro = await startTask(stack, bot, conv.id, {
+        title: '只读',
+        instruction: 'READ-ONLY 看看',
+      });
+      await waitStatus(stack, ro.taskId, ['completed'], 'read-only task completed');
+      await waitIdle(stack, ro.taskId);
+      const rw = await startTask(stack, bot, conv.id, {
+        title: '改',
+        instruction: 'WRITE 改一下',
+        writes: true,
+      });
+      await waitStatus(stack, rw.taskId, ['completed'], 'write task completed');
 
-    const outcomes = Object.fromEntries(
-      started[0]!.observed.permissions.map((p) => [
-        p.toolCallId,
-        p.outcome.outcome === 'selected' ? p.outcome.optionId : p.outcome.outcome,
-      ]),
-    );
-    expect(outcomes).toEqual({ ro: 'reject_once', rw: 'allow_once' });
-    // One session per task.
-    expect(new Set(started[0]!.observed.prompts.map((p) => p.sessionId)).size).toBe(2);
-  }, 60_000);
+      const outcomes = Object.fromEntries(
+        started[0]!.observed.permissions.map((p) => [
+          p.toolCallId,
+          p.outcome.outcome === 'selected' ? p.outcome.optionId : p.outcome.outcome,
+        ]),
+      );
+      expect(outcomes).toEqual({ ro: 'reject_once', rw: 'allow_once' });
+      // One session per task.
+      expect(new Set(started[0]!.observed.prompts.map((p) => p.sessionId)).size).toBe(2);
+    },
+    60_000,
+  );
 
   it('inject_task on an agent: async refusal → queued, injected → delivered, no steering → queued at once', async () => {
     const steerEntry = fakeAgentEntry('fake-steer', { provider: 'claude' });
@@ -387,7 +417,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     const inject = async (agentId: string, expected: 'delivered' | 'queued'): Promise<Message> => {
       const bot = await agentBot(stack, agentId);
       const conv = await openDirect(stack.core, bot.id);
-      const task = startTask(stack, bot, conv.id, {
+      const task = await startTask(stack, bot, conv.id, {
         title: '长活',
         instruction: `LONG-${agentId}`,
       });
@@ -398,16 +428,16 @@ describe('external agents as the task engine (D75 §8)', () => {
           ) ?? null,
         { label: `prompt of ${agentId}` },
       );
-      const result = tasksOf(stack).inject(turnIdentity(bot.id, conv.id, 'run_turn_inject'), {
+      const result = await tasksOf(stack).inject(turnIdentity(bot.id, conv.id, 'run_turn_inject'), {
         taskId: task.taskId,
         text: `补充：${agentId}`,
       });
       // ACP steering is asynchronous: an agent with steering accepts it for now.
       expect(result.delivery).toBe(expected);
       await waitStatus(stack, task.taskId, ['completed'], `task on ${agentId} completed`);
-      return domain(stack)
-        .messages.taskEvents(task.taskId)
-        .find((event) => (event.content as { phase: string }).phase === 'inject')!;
+      return (await domain(stack).messages.taskEvents(task.taskId)).find(
+        (event) => (event.content as { phase: string }).phase === 'inject',
+      )!;
     };
 
     const refused = await inject('fake-steer', 'delivered');

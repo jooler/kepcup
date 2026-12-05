@@ -83,7 +83,7 @@ function setup(entry: AgentCatalogEntry, script: FakeAgentScript) {
     logger,
     redact: (text) => text,
     appVersion: '1.0.0',
-    resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+    resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
     spawn: ((input: { entry: { id: string }; launch: { env: Record<string, string> } }) => {
       launches.push(input.launch);
       return spawner(input);

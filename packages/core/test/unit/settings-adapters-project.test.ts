@@ -25,31 +25,34 @@ interface ConversationRow {
 }
 
 function harness(conversations: ConversationRow[], members: Record<string, string[]> = {}) {
-  const bots = new Map<string, { id: string; name: string; status: string; systemRole: string | null }>(
-    [
-      ['bot_lead', { id: 'bot_lead', name: '负责人甲', status: 'active', systemRole: null }],
-      ['bot_member', { id: 'bot_member', name: '成员乙', status: 'active', systemRole: null }],
-      ['bot_butler', { id: 'bot_butler', name: '管家', status: 'active', systemRole: 'butler' }],
-      ['bot_out', { id: 'bot_out', name: '组外人', status: 'active', systemRole: null }],
-    ],
-  );
+  const bots = new Map<
+    string,
+    { id: string; name: string; status: string; systemRole: string | null }
+  >([
+    ['bot_lead', { id: 'bot_lead', name: '负责人甲', status: 'active', systemRole: null }],
+    ['bot_member', { id: 'bot_member', name: '成员乙', status: 'active', systemRole: null }],
+    ['bot_butler', { id: 'bot_butler', name: '管家', status: 'active', systemRole: 'butler' }],
+    ['bot_out', { id: 'bot_out', name: '组外人', status: 'active', systemRole: null }],
+  ]);
   const updates: Array<{ conversationId: string; patch: Record<string, unknown> }> = [];
   const leads: Array<{ conversationId: string; botId: string }> = [];
   const deps: AdapterDeps = {
-    settings: { get: () => ({}) as never, update: () => ({}) as never },
-    secrets: { hasValue: () => false, setValue: () => undefined },
-    providers: { list: () => [], setKey: () => undefined },
+    settings: { get: async () => ({}) as never, update: async () => ({}) as never },
+    secrets: { hasValue: async () => false, setValue: async () => undefined },
+    providers: { list: async () => [], setKey: async () => undefined },
     bots: {
-      get: (id) => (bots.get(id) as never) ?? null,
-      listActive: () => [...bots.values()] as never,
+      get: async (id) => (bots.get(id) as never) ?? null,
+      listActive: async () => [...bots.values()] as never,
     },
-    botProfiles: { apply: () => ({ bot: {} as never, changedItemIds: [], settle: async () => undefined }) },
+    botProfiles: {
+      apply: async () => ({ bot: {} as never, changedItemIds: [], settle: async () => undefined }),
+    },
     conversations: {
-      get: (id) => {
+      get: async (id) => {
         const conversation = conversations.find((row) => row.id === id);
         return conversation ?? null;
       },
-      memberBotIds: (id) => members[id] ?? [],
+      memberBotIds: async (id) => members[id] ?? [],
     },
     projects: {
       update: (conversationId, patch) => {
@@ -86,56 +89,88 @@ const project = (): ConversationRow => ({
 });
 
 describe('project.title / project.goal 适配器（WP4 §3.D.5）', () => {
-  it('读：标题与目标（脱敏摘要）；写：经 projects.update', () => {
+  it('读：标题与目标（脱敏摘要）；写：经 projects.update', async () => {
     const { adapters, projectTarget, updates } = harness([project()]);
-    const title = adapterOf(adapters, 'project.title').read(item('project.title'), projectTarget);
+    const title = await adapterOf(adapters, 'project.title').read(
+      item('project.title'),
+      projectTarget,
+    );
     expect(title.status).toBe('configured');
     expect(title.values).toEqual({ title: '发布项目组' });
-    const goal = adapterOf(adapters, 'project.goal').read(item('project.goal'), projectTarget);
+    const goal = await adapterOf(adapters, 'project.goal').read(
+      item('project.goal'),
+      projectTarget,
+    );
     expect(goal.values).toEqual({ goal: '按时发布' });
 
-    adapterOf(adapters, 'project.title').write?.(item('project.title'), {
-      next: { title: '新名字' },
-      secrets: {},
-    }, projectTarget);
-    adapterOf(adapters, 'project.goal').write?.(item('project.goal'), {
-      next: { goal: '新目标' },
-      secrets: {},
-    }, projectTarget);
+    await adapterOf(adapters, 'project.title').write?.(
+      item('project.title'),
+      {
+        next: { title: '新名字' },
+        secrets: {},
+      },
+      projectTarget,
+    );
+    await adapterOf(adapters, 'project.goal').write?.(
+      item('project.goal'),
+      {
+        next: { goal: '新目标' },
+        secrets: {},
+      },
+      projectTarget,
+    );
     expect(updates).toEqual([
       { conversationId: 'conv_p', patch: { title: '新名字' } },
       { conversationId: 'conv_p', patch: { goal: '新目标' } },
     ]);
   });
 
-  it('写校验：空标题 / 空目标拒绝', () => {
+  it('写校验：空标题 / 空目标拒绝', async () => {
     const { adapters, projectTarget } = harness([project()]);
     expect(
-      adapterOf(adapters, 'project.title').normalize?.(item('project.title'), { title: '  ' }, projectTarget),
+      await adapterOf(adapters, 'project.title').normalize?.(
+        item('project.title'),
+        { title: '  ' },
+        projectTarget,
+      ),
     ).toEqual({ ok: false, message: '项目名称不能为空' });
     expect(
-      adapterOf(adapters, 'project.goal').normalize?.(item('project.goal'), { goal: '' }, projectTarget),
+      await adapterOf(adapters, 'project.goal').normalize?.(
+        item('project.goal'),
+        { goal: '' },
+        projectTarget,
+      ),
     ).toEqual({ ok: false, message: '项目目标不能为空' });
   });
 });
 
 describe('project.members 适配器（WP4 §3.D.5）', () => {
-  it('读：现有成员；提议 = 现有成员 ∪ 提议的 Bot（预填不删人）；选项不含管家', () => {
+  it('读：现有成员；提议 = 现有成员 ∪ 提议的 Bot（预填不删人）；选项不含管家', async () => {
     const { adapters, projectTarget } = harness([project()], {
       conv_p: ['bot_lead', 'bot_member'],
     });
     const adapter = adapterOf(adapters, 'project.members');
-    const snapshot = adapter.read(item('project.members'), projectTarget);
+    const snapshot = await adapter.read(item('project.members'), projectTarget);
     expect(snapshot.values).toEqual({ bots: ['bot_lead', 'bot_member'] });
 
-    const proposed = adapter.proposal?.(
+    const proposed = (await adapter.proposal?.(
       item('project.members'),
       { bots: ['bot_out', 'bot_lead'] },
-      { status: 'configured', values: { bots: ['bot_lead', 'bot_member'] }, secrets: {}, summary: '' },
-    ) as SettingValues;
+      {
+        status: 'configured',
+        values: { bots: ['bot_lead', 'bot_member'] },
+        secrets: {},
+        summary: '',
+      },
+    )) as SettingValues;
     expect(proposed).toEqual({ bots: ['bot_lead', 'bot_member', 'bot_out'] });
 
-    const options = adapter.options?.(item('project.members').fields[0]!, item('project.members'), projectTarget) ?? [];
+    const options =
+      (await adapter.options?.(
+        item('project.members').fields[0]!,
+        item('project.members'),
+        projectTarget,
+      )) ?? [];
     const ids = options.map((option) => option.value).sort();
     expect(ids).toEqual(['bot_lead', 'bot_member', 'bot_out']);
     expect(ids).not.toContain('bot_butler');
@@ -143,44 +178,51 @@ describe('project.members 适配器（WP4 §3.D.5）', () => {
 });
 
 describe('project.lead 适配器（WP4 §3.D.5）', () => {
-  it('读：当前负责人名；写：经 projects.setLead', () => {
+  it('读：当前负责人名；写：经 projects.setLead', async () => {
     const { adapters, projectTarget, leads } = harness([project()], {
       conv_p: ['bot_lead', 'bot_member'],
     });
     const adapter = adapterOf(adapters, 'project.lead');
-    const snapshot = adapter.read(item('project.lead'), projectTarget);
+    const snapshot = await adapter.read(item('project.lead'), projectTarget);
     expect(snapshot.summary).toBe('负责人甲');
     expect(snapshot.values).toEqual({ botId: 'bot_lead' });
 
-    adapter.normalize?.(item('project.lead'), { botId: 'bot_member' }, projectTarget);
-    adapter.write?.(item('project.lead'), { next: { botId: 'bot_member' }, secrets: {} }, projectTarget);
+    await adapter.normalize?.(item('project.lead'), { botId: 'bot_member' }, projectTarget);
+    await adapter.write?.(
+      item('project.lead'),
+      { next: { botId: 'bot_member' }, secrets: {} },
+      projectTarget,
+    );
     expect(leads).toEqual([{ conversationId: 'conv_p', botId: 'bot_member' }]);
   });
 
-  it('normalize：非成员 / 管家 / 不存在的 Bot 拒绝', () => {
+  it('normalize：非成员 / 管家 / 不存在的 Bot 拒绝', async () => {
     const { adapters, projectTarget } = harness([project()], {
       conv_p: ['bot_lead', 'bot_member'],
     });
     const adapter = adapterOf(adapters, 'project.lead');
     expect(
-      adapter.normalize?.(item('project.lead'), { botId: 'bot_out' }, projectTarget),
-    ).toEqual({ ok: false, message: '负责人必须是项目组成员' });
+      await adapter.normalize?.(item('project.lead'), { botId: 'bot_out' }, projectTarget),
+    ).toEqual({
+      ok: false,
+      message: '负责人必须是项目组成员',
+    });
     expect(
-      adapter.normalize?.(item('project.lead'), { botId: 'bot_butler' }, projectTarget),
+      await adapter.normalize?.(item('project.lead'), { botId: 'bot_butler' }, projectTarget),
     ).toEqual({ ok: false, message: '管家不能当项目负责人' });
     expect(
-      adapter.normalize?.(item('project.lead'), { botId: 'bot_gone' }, projectTarget),
+      await adapter.normalize?.(item('project.lead'), { botId: 'bot_gone' }, projectTarget),
     ).toEqual({ ok: false, message: '负责人 Bot 不存在' });
   });
 });
 
 describe('非项目组会话拒绝（WP4 §3.D.5）', () => {
-  it('direct 会话：读回 unknown「该会话不是项目组」', () => {
+  it('direct 会话：读回 unknown「该会话不是项目组」', async () => {
     const { adapters, projectTarget } = harness([
       { id: 'conv_p', type: 'direct', title: null, goal: null, leadBotId: null, readOnly: false },
     ]);
     for (const id of ['project.title', 'project.goal', 'project.members', 'project.lead']) {
-      const snapshot = adapterOf(adapters, id).read(item(id), projectTarget);
+      const snapshot = await adapterOf(adapters, id).read(item(id), projectTarget);
       expect(snapshot.status).toBe('unknown');
       expect(snapshot.summary).toBe('该会话不是项目组');
     }

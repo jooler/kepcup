@@ -103,15 +103,14 @@ async function botMessages(stack: TestStack, conversationId: string, botId: stri
 }
 
 /** The terminal entry (`result` / `failure`) of a task. */
-function terminalEntry(stack: TestStack, taskId: string): TaskEventContent | null {
-  const entry = domain(stack).messages.terminalTaskEvent(taskId);
+async function terminalEntry(stack: TestStack, taskId: string): Promise<TaskEventContent | null> {
+  const entry = await domain(stack).messages.terminalTaskEvent(taskId);
   return entry === null ? null : (entry.content as TaskEventContent);
 }
 
 /** The conversation's turns, oldest first. */
-function turnsOf(stack: TestStack, conversationId: string): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function turnsOf(stack: TestStack, conversationId: string): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'turn')
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -126,20 +125,24 @@ const isWake = (req: MockChatRequest): boolean =>
  * engine (the fake agent, so no `inTask` steps); a non-empty result / a
  * failure wakes a turn that relays it (`relay`, null = no waking turn).
  */
-function turnStartsTask(
+async function turnStartsTask(
   stack: TestStack,
   conversationId: string,
   input: { instruction: string; writes?: boolean; ack?: string; relay?: string | null },
-): MockLlmStep[] {
+): Promise<MockLlmStep[]> {
   return [
     step()
       .inTurn()
       .expect((req) => !isWake(req))
       .replyToolCall('start_task', () => {
-        const source = domain(stack)
-          .messages.listShared(conversationId, { limit: 20 })
-          .filter((message) => message.senderType === 'user')
-          .at(-1)!;
+        // mock 的工具参数回调是同步的：在回调执行时（用户消息已落库）读最新一条
+        // user 消息的 id，等价于原先的 listShared(...).filter(user).at(-1)。
+        const source = stack.core.services
+          .mainDb!.prepare(
+            "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq desc limit 1",
+          )
+          .get(conversationId) as { id: string } | undefined;
+        if (source === undefined) throw new Error(`no user message in ${conversationId}`);
         return {
           title: '处理请求',
           instruction: input.instruction,
@@ -208,7 +211,7 @@ describe('external agent engine (P1, fake agent)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'LOOKUP 查答案', relay: '答案是 42。' }),
+      await turnStartsTask(stack, conv.id, { instruction: 'LOOKUP 查答案', relay: '答案是 42。' }),
     );
 
     await sendBatch(stack.core, conv.id, ['帮我查一下答案']);
@@ -220,13 +223,13 @@ describe('external agent engine (P1, fake agent)', () => {
       model: 'agent:fake/smart',
       agentSessionId: 'fake-session-1',
     });
-    const [turn] = turnsOf(stack, conv.id);
+    const [turn] = await turnsOf(stack, conv.id);
     expect(turn).toMatchObject({ engine: 'builtin' });
     expect(turn!.provider?.startsWith('agent:')).toBe(false);
     expect(task.originRunId).toBe(turn!.id);
 
     // The final text is the task's private result, relayed by a woken turn.
-    expect(terminalEntry(stack, task.id)).toMatchObject({
+    expect(await terminalEntry(stack, task.id)).toMatchObject({
       phase: 'result',
       text: '查好了：答案是 42。',
     });
@@ -281,7 +284,10 @@ describe('external agent engine (P1, fake agent)', () => {
     const builtin = await makeBot(stack.core, '内置');
     const builtinConv = await openDirect(stack.core, builtin.id);
     stack.llm.script('mock-main', [
-      ...turnStartsTask(stack, builtinConv.id, { instruction: 'BUILTIN 开始', relay: '好了' }),
+      ...(await turnStartsTask(stack, builtinConv.id, {
+        instruction: 'BUILTIN 开始',
+        relay: '好了',
+      })),
       step().inTask().replyTextAndToolCall('先说一句。', 'search_messages', { query: 'x' }),
       step().inTask().replyText('完成。'),
     ]);
@@ -291,7 +297,7 @@ describe('external agent engine (P1, fake agent)', () => {
     });
     expect(builtinTask.engine).toBe('builtin');
     expect(builtinTask.agentSessionId).toBeNull();
-    await waitFor(() => (turnsOf(stack, builtinConv.id).length === 2 ? true : null), {
+    await waitFor(async () => ((await turnsOf(stack, builtinConv.id)).length === 2 ? true : null), {
       label: 'built-in relay turn',
     });
 
@@ -299,7 +305,7 @@ describe('external agent engine (P1, fake agent)', () => {
     const agentConv = await openDirect(stack.core, agentBot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, agentConv.id, { instruction: 'AGENT 开始', relay: '好了' }),
+      await turnStartsTask(stack, agentConv.id, { instruction: 'AGENT 开始', relay: '好了' }),
     );
     await sendBatch(stack.core, agentConv.id, ['开始']);
     const agentTask = await waitForRun(stack.core, agentConv.id, 'completed', {
@@ -326,18 +332,24 @@ describe('external agent engine (P1, fake agent)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'HELLO 打个招呼', relay: '任务没跑起来。' }),
+      await turnStartsTask(stack, conv.id, {
+        instruction: 'HELLO 打个招呼',
+        relay: '任务没跑起来。',
+      }),
     );
     await sendBatch(stack.core, conv.id, ['在吗']);
     const task = await waitForRun(stack.core, conv.id, 'failed', { loopType: 'task' });
     expect(task.error).toContain('未启用');
     // (No engine ran: the gate refuses before the task's engine is recorded.)
     expect(task.setup).toMatchObject({ kind: 'agent', agentId: 'fake' });
-    expect(terminalEntry(stack, task.id)).toMatchObject({ phase: 'failure', status: 'failed' });
+    expect(await terminalEntry(stack, task.id)).toMatchObject({
+      phase: 'failure',
+      status: 'failed',
+    });
     // The turns ran on the built-in model, unaffected: the failure woke one.
     const turns = await waitFor(
-      () => {
-        const all = turnsOf(stack, conv.id);
+      async () => {
+        const all = await turnsOf(stack, conv.id);
         return all.length === 2 && all.every((t) => t.status === 'completed') ? all : null;
       },
       { label: 'dispatching and woken turns completed' },
@@ -355,7 +367,7 @@ describe('external agent engine (P1, fake agent)', () => {
     const embedder: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async (texts: string[]) => {
         if (holdNext) {
           holdNext = false;
@@ -395,7 +407,7 @@ describe('external agent engine (P1, fake agent)', () => {
     const conv = await openDirect(stack.core, bot.id);
 
     // The first turn's dispatch (driven directly: its only embed is the task's).
-    const first = domain(stack).messages.append({
+    const first = await domain(stack).messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -408,7 +420,7 @@ describe('external agent engine (P1, fake agent)', () => {
       loopType: 'turn',
     };
     holdNext = true;
-    const task = stack.core.services.orchestrator!.tasks.start(turn, {
+    const task = await stack.core.services.orchestrator!.tasks.start(turn, {
       title: '处理',
       instruction: 'FIRST-BRIEF 处理第一条',
       sourceMessageIds: [first.id],
@@ -430,15 +442,16 @@ describe('external agent engine (P1, fake agent)', () => {
     ]);
     await sendBatch(stack.core, conv.id, ['第二条']);
     await waitFor(
-      () => (turnsOf(stack, conv.id).some((t) => t.status === 'completed') ? true : null),
+      async () =>
+        (await turnsOf(stack, conv.id)).some((t) => t.status === 'completed') ? true : null,
       { label: 'inject turn completed' },
     );
     expect(started).toHaveLength(0);
     gate!();
 
     const done = await waitFor(
-      () => {
-        const run = domain(stack).runs.get(task.taskId);
+      async () => {
+        const run = await domain(stack).runs.get(task.taskId);
         return run?.status === 'completed' ? run : null;
       },
       { label: 'task completed' },
@@ -449,17 +462,16 @@ describe('external agent engine (P1, fake agent)', () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]!.text).toContain('FIRST-BRIEF');
     expect(prompts[0]!.text).toContain('SECOND-INJECT');
-    const injects = domain(stack)
-      .messages.taskEvents(task.taskId)
+    const injects = (await domain(stack).messages.taskEvents(task.taskId))
       .map((m) => m.content as TaskEventContent)
       .filter((content) => content.phase === 'inject');
     expect(injects).toMatchObject([{ text: 'SECOND-INJECT 还有第二条', delivery: 'delivered' }]);
     expect(
-      domain(stack)
-        .runs.listByConversation(conv.id, 50)
-        .filter((r) => r.loopType === 'task'),
+      (await domain(stack).runs.listByConversation(conv.id, 50)).filter(
+        (r) => r.loopType === 'task',
+      ),
     ).toHaveLength(1);
-    expect(terminalEntry(stack, task.taskId)).toMatchObject({
+    expect(await terminalEntry(stack, task.taskId)).toMatchObject({
       phase: 'result',
       text: '两条都收到。',
     });
@@ -489,12 +501,18 @@ describe('external agent engine (P1, fake agent)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'HELLO 打招呼', relay: '它说第二个也行。' }),
+      await turnStartsTask(stack, conv.id, {
+        instruction: 'HELLO 打招呼',
+        relay: '它说第二个也行。',
+      }),
     );
     await sendBatch(stack.core, conv.id, ['你好']);
     const task = await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
     expect(task.engine).toBe('agent:fake-alt');
-    expect(terminalEntry(stack, task.id)).toMatchObject({ phase: 'result', text: '第二个也行。' });
+    expect(await terminalEntry(stack, task.id)).toMatchObject({
+      phase: 'result',
+      text: '第二个也行。',
+    });
   }, 20_000);
 });
 
@@ -525,7 +543,7 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'REMEMBER 记下偏好', relay: '记好了。' }),
+      await turnStartsTask(stack, conv.id, { instruction: 'REMEMBER 记下偏好', relay: '记好了。' }),
     );
     await sendBatch(stack.core, conv.id, ['记住我喜欢猫']);
     const task = await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
@@ -536,8 +554,13 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     );
     expect(sent).toHaveLength(1);
     expect(sent[0]!.content).toMatchObject({ origin: 'task', taskId: task.id });
-    expect(terminalEntry(stack, task.id)).toMatchObject({ phase: 'result', text: '还有别的吗？' });
-    const memories = stack.core.services.memory!.storeFor(bot.id).allActiveWithRowids();
+    expect(await terminalEntry(stack, task.id)).toMatchObject({
+      phase: 'result',
+      text: '还有别的吗？',
+    });
+    const memories = await (
+      await stack.core.services.memory!.storeFor(bot.id)
+    ).allActiveWithRowids();
     expect(JSON.stringify(memories)).toContain('用户喜欢猫');
 
     const record = stack.record();
@@ -580,9 +603,9 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     ]);
     expect(runSteps.filter((s) => s.type === 'tool_result')).toHaveLength(2);
 
-    const audit = domain(stack)
-      .audit.listByConversation(conv.id, 50)
-      .filter((entry) => entry.action === 'agent_bridge_tool_call');
+    const audit = (await domain(stack).audit.listByConversation(conv.id, 50)).filter(
+      (entry) => entry.action === 'agent_bridge_tool_call',
+    );
     expect(audit.map((entry) => entry.detail.toolName).sort()).toEqual([
       'remember',
       'send_message',
@@ -600,7 +623,7 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'HELLO 打招呼', relay: '好' }),
+      await turnStartsTask(stack, conv.id, { instruction: 'HELLO 打招呼', relay: '好' }),
     );
     await sendBatch(stack.core, conv.id, ['你好']);
     await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
@@ -626,7 +649,7 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, {
+      await turnStartsTask(stack, conv.id, {
         instruction: 'DRAW 画猫',
         writes: true,
         relay: '画图需要先配置模型。',
@@ -635,7 +658,10 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     await sendBatch(stack.core, conv.id, ['帮我画一只猫']);
     const failed = await waitForRun(stack.core, conv.id, 'failed', { loopType: 'task' });
     expect(failed.setup).toEqual({ kind: 'capability-model', capability: 'image' });
-    expect(terminalEntry(stack, failed.id)).toMatchObject({ phase: 'failure', status: 'failed' });
+    expect(await terminalEntry(stack, failed.id)).toMatchObject({
+      phase: 'failure',
+      status: 'failed',
+    });
     expect(stack.record().cancels.length).toBeGreaterThan(0);
   }, 30_000);
 
@@ -648,15 +674,15 @@ describe('external agent capability injection (P2, host MCP bridge)', () => {
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script(
       'mock-main',
-      turnStartsTask(stack, conv.id, { instruction: 'MAYBE 看看要不要回', relay: null }),
+      await turnStartsTask(stack, conv.id, { instruction: 'MAYBE 看看要不要回', relay: null }),
     );
     await sendBatch(stack.core, conv.id, ['嗯']);
     const task = await waitForRun(stack.core, conv.id, 'completed', { loopType: 'task' });
     expect(task.error).toBeNull();
-    expect(terminalEntry(stack, task.id)).toMatchObject({ phase: 'result', text: '' });
+    expect(await terminalEntry(stack, task.id)).toMatchObject({ phase: 'result', text: '' });
     // Only the turn's acknowledgement: no task output, no woken turn (§3.3).
     expect((await botMessages(stack, conv.id, bot.id)).map(textOf)).toEqual(['好的，我去处理。']);
-    expect(turnsOf(stack, conv.id)).toHaveLength(1);
+    expect(await turnsOf(stack, conv.id)).toHaveLength(1);
     expect(stack.llm.requests().some(isWake)).toBe(false);
   }, 30_000);
 

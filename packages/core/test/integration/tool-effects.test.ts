@@ -248,8 +248,8 @@ describe('W2 tool effect ledger (integration)', () => {
       botId = bot.id;
       conversationId = conv.id;
       const { runs, messages, effects } = first.core.services.domain!;
-      const seed = (title: string, status: 'running' | 'failed', continues?: string) => {
-        const task = runs.create({
+      const seed = async (title: string, status: 'running' | 'failed', continues?: string) => {
+        const task = await runs.create({
           botId,
           conversationId,
           loopType: 'task',
@@ -260,7 +260,7 @@ describe('W2 tool effect ledger (integration)', () => {
           originRunId: 'run_turn_old',
           ...(continues !== undefined ? { continuedFromRunIds: [continues] } : {}),
         });
-        messages.appendTaskEvent({
+        await messages.appendTaskEvent({
           conversationId,
           ownerBotId: botId,
           taskId: task.id,
@@ -269,32 +269,32 @@ describe('W2 tool effect ledger (integration)', () => {
           title,
           writes: true,
         });
-        return runs.update(task.id, { status });
+        return await runs.update(task.id, { status });
       };
       // A failed earlier attempt (settled rows) continued by B, which crashes mid-click.
-      taskA = seed('TASK-A', 'failed').id;
-      const a1 = effects.open({
+      taskA = (await seed('TASK-A', 'failed')).id;
+      const a1 = await effects.open({
         runId: taskA,
         toolCallId: 'call_a1',
         toolName: 'browser_click',
         argsHash: 'h_a1',
         summary: 'browser_click {"ref":"e1"}',
       });
-      effects.settle(a1.id, { status: 'completed' });
-      taskB = seed('TASK-B', 'running', taskA).id;
-      runs.appendStep({
+      await effects.settle(a1.id, { status: 'completed' });
+      taskB = (await seed('TASK-B', 'running', taskA)).id;
+      await runs.appendStep({
         runId: taskB,
         type: 'tool_call',
         payload: { toolCallId: 'call_b1', toolName: 'browser_click', args: { ref: 'e7' } },
       });
-      effects.open({
+      await effects.open({
         runId: taskB,
         toolCallId: 'call_b1',
         toolName: 'browser_click',
         argsHash: 'h_b1',
         summary: 'browser_click {"ref":"e7"}',
       });
-      expect(effects.listForRun(taskB).map((e) => e.status)).toEqual(['executing']);
+      expect((await effects.listForRun(taskB)).map((e) => e.status)).toEqual(['executing']);
     } finally {
       // "Crash": the executing row is never settled by this process.
       await first.close();
@@ -303,7 +303,7 @@ describe('W2 tool effect ledger (integration)', () => {
     const second = await boot();
     try {
       const { runs, messages } = second.core.services.domain!;
-      expect(runs.getOrThrow(taskB).status).toBe('interrupted');
+      expect((await runs.getOrThrow(taskB)).status).toBe('interrupted');
       const effects = await effectsOf(second.core, taskB);
       expect(effects.map((e) => [e.runId, e.toolCallId, e.status])).toEqual([
         [taskA, 'call_a1', 'completed'],
@@ -312,8 +312,7 @@ describe('W2 tool effect ledger (integration)', () => {
       expect(await effectsOf(second.core, taskA)).toHaveLength(1);
       expect(await effectsOf(second.core, 'run_unknown')).toEqual([]);
       // The interrupted task's failure entry carries the 「结果未知」 line.
-      const failure = messages
-        .taskEvents(taskB)
+      const failure = (await messages.taskEvents(taskB))
         .map((m) => m.content as TaskEventContent)
         .find((c) => c.phase === 'failure');
       expect(failure?.text).toContain('[结果未知] browser_click({"ref":"e7"})');

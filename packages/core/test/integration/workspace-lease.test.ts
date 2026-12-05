@@ -33,14 +33,14 @@ async function start(): Promise<TestStack> {
 }
 
 /** A running task run row + its identity (what TaskHost will create). */
-function taskIdentity(
+async function taskIdentity(
   stack: TestStack,
   botId: string,
   conversationId: string,
   writes: boolean,
-): RunIdentity {
+): Promise<RunIdentity> {
   const runs = stack.core.services.domain!.runs;
-  const run = runs.create({
+  const run = await runs.create({
     botId,
     conversationId,
     loopType: 'task',
@@ -51,7 +51,7 @@ function taskIdentity(
     taskCwd: null,
     originRunId: null,
   });
-  runs.update(run.id, { status: 'running' });
+  await runs.update(run.id, { status: 'running' });
   return { runId: run.id, botId, conversationId, loopType: 'task' };
 }
 
@@ -64,25 +64,33 @@ describe('workspace write lease (D75 §5.2; D140-1 shared)', () => {
     const runtime = core.services.workdirRuntime!;
     const runs = core.services.domain!.runs;
     const workspace = workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id);
-    const a = taskIdentity(stack, bot.id, conv.id, true);
-    const b = taskIdentity(stack, bot.id, conv.id, true);
+    const a = await taskIdentity(stack, bot.id, conv.id, true);
+    const b = await taskIdentity(stack, bot.id, conv.id, true);
 
     // A pins the workspace root for the whole task (W1-A contract), shared.
     const held = await runtime.ensureWriteLease(a, workspace, { pin: true, shared: true });
     expect(held).toEqual({ key: `ws:${bot.id}:${conv.id}`, workdir: null });
     // Re-acquiring (any path inside the same workspace) passes straight through.
     await expect(
-      runtime.ensureWriteLease(a, path.join(workspace, 'sub', 'f.txt'), { pin: true, shared: true }),
+      runtime.ensureWriteLease(a, path.join(workspace, 'sub', 'f.txt'), {
+        pin: true,
+        shared: true,
+      }),
     ).resolves.toEqual(held);
 
     // D140-1: B's shared lease is granted at once — both hold the workspace.
     const bTarget = await runtime.ensureWriteLease(b, workspace, { pin: true, shared: true });
     expect(bTarget).toEqual({ key: `ws:${bot.id}:${conv.id}`, workdir: null });
-    expect(runs.get(b.runId)?.status).toBe('running');
+    expect((await runs.get(b.runId))?.status).toBe('running');
 
     // An exclusive acquirer (host operation / non-task acquire) still waits:
     // shared × exclusive conflicts.
-    const host: RunIdentity = { runId: 'run_host_ws', botId: bot.id, conversationId: conv.id, loopType: 'host' };
+    const host: RunIdentity = {
+      runId: 'run_host_ws',
+      botId: bot.id,
+      conversationId: conv.id,
+      loopType: 'host',
+    };
     const waiting = waitForEvent<{ runId: string; path: string; holder: { runId: string } }>(
       core,
       'lease.waiting',
@@ -101,7 +109,7 @@ describe('workspace write lease (D75 §5.2; D140-1 shared)', () => {
     await runtime.releaseRun(b.runId);
     await expect(hostAcquire).resolves.toEqual({ key: `ws:${bot.id}:${conv.id}`, workdir: null });
     // No checkpoint for workspaces: releasing records no run_changes.
-    expect(runtime.changesOf(b.runId)).toBeNull();
+    expect(await runtime.changesOf(b.runId)).toBeNull();
     await runtime.releaseRun(host.runId);
   }, 60_000);
 
@@ -112,8 +120,8 @@ describe('workspace write lease (D75 §5.2; D140-1 shared)', () => {
     const conv = await openDirect(core, bot.id);
     const runtime = core.services.workdirRuntime!;
     const workspace = workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id);
-    const a = taskIdentity(stack, bot.id, conv.id, true);
-    const b = taskIdentity(stack, bot.id, conv.id, true);
+    const a = await taskIdentity(stack, bot.id, conv.id, true);
+    const b = await taskIdentity(stack, bot.id, conv.id, true);
     await runtime.ensureWriteLease(a, workspace, { pin: true, shared: true });
     const controller = new AbortController();
     const queued = runtime.ensureWriteLease(b, workspace, { signal: controller.signal });
@@ -139,15 +147,15 @@ describe('workspace write lease (D75 §5.2; D140-1 shared)', () => {
       conversationId: convX.id,
       path: workdirDir,
     })) as { workdir: { path: string } };
-    const x = taskIdentity(stack, botX.id, convX.id, true);
-    const y = taskIdentity(stack, botY.id, convY.id, true);
+    const x = await taskIdentity(stack, botX.id, convX.id, true);
+    const y = await taskIdentity(stack, botY.id, convY.id, true);
     await runtime.ensureWriteLease(x, workspacePathFor(home, botX.id, convX.id), { pin: true });
     await expect(
       runtime.ensureWriteLease(y, workspacePathFor(home, botY.id, convY.id), { pin: true }),
     ).resolves.toMatchObject({ key: `ws:${botY.id}:${convY.id}` });
 
     // Another bot's workspace is not a lease target of this identity.
-    const z = taskIdentity(stack, botX.id, convX.id, true);
+    const z = await taskIdentity(stack, botX.id, convX.id, true);
     await expect(
       runtime.ensureWriteLease(z, workspacePathFor(home, botY.id, convY.id)),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
@@ -172,9 +180,16 @@ describe('workspace write lease (D75 §5.2; D140-1 shared)', () => {
     const conv = await openDirect(core, bot.id);
     const runtime = core.services.workdirRuntime!;
     const workspace = workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id);
-    const readTask = taskIdentity(stack, bot.id, conv.id, false);
-    const turn: RunIdentity = { runId: 'run_turn_x', botId: bot.id, conversationId: conv.id, loopType: 'turn' };
-    await expect(runtime.ensureWriteLease(readTask, workspace, { pin: true })).rejects.toMatchObject({
+    const readTask = await taskIdentity(stack, bot.id, conv.id, false);
+    const turn: RunIdentity = {
+      runId: 'run_turn_x',
+      botId: bot.id,
+      conversationId: conv.id,
+      loopType: 'turn',
+    };
+    await expect(
+      runtime.ensureWriteLease(readTask, workspace, { pin: true }),
+    ).rejects.toMatchObject({
       code: 'RUN_READ_ONLY',
     });
     await expect(runtime.ensureWriteLease(turn, workspace)).rejects.toMatchObject({

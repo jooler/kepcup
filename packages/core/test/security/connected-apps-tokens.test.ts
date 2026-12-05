@@ -88,9 +88,12 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     };
     const events: string[] = [];
     for (const name of RPC_EVENT_NAMES) {
-      services.events.on(name as never, ((payload: unknown) => {
-        events.push(`${name} ${JSON.stringify(payload)}`);
-      }) as never);
+      services.events.on(
+        name as never,
+        ((payload: unknown) => {
+          events.push(`${name} ${JSON.stringify(payload)}`);
+        }) as never,
+      );
     }
     const shellCalls: string[] = [];
     services.shellRpc.bindFacade({
@@ -102,8 +105,8 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
 
     // --- tokens we must never see again -----------------------------------
     const known = new Set<string>([CLIENT_SECRET]);
-    const sample = (): void => {
-      const tokens = apps.vault.getTokens(CONN);
+    const sample = async (): Promise<void> => {
+      const tokens = await apps.vault.getTokens(CONN);
       if (tokens !== null) {
         known.add(tokens.accessToken);
         if (tokens.refreshToken !== undefined) known.add(tokens.refreshToken);
@@ -111,10 +114,10 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
       for (const entry of server.toolCalls) if (entry.token !== null) known.add(entry.token);
     };
 
-    const connect = (expiresInSec = 3600) => {
-      apps.store.ensureCustom(SERVER_ID, { label: '连接应用', serverUrl: server.mcpUrl });
-      apps.vault.saveDiscovery(CONN, discoveryOf(server));
-      apps.vault.saveClient(
+    const connect = async (expiresInSec = 3600) => {
+      await apps.store.ensureCustom(SERVER_ID, { label: '连接应用', serverUrl: server.mcpUrl });
+      await apps.vault.saveDiscovery(CONN, discoveryOf(server));
+      await apps.vault.saveClient(
         server.issuer,
         { client_id: CLIENT_ID, client_secret: CLIENT_SECRET },
         { source: 'manual' },
@@ -125,14 +128,14 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
         redirectUris: ['http://127.0.0.1/callback'],
       });
       const issued = server.issueToken({ clientId: CLIENT_ID });
-      apps.vault.saveTokens(CONN, {
+      await apps.vault.saveTokens(CONN, {
         access_token: issued.accessToken,
         token_type: 'Bearer',
         refresh_token: issued.refreshToken!,
         expires_in: expiresInSec,
       });
-      apps.store.setStatus(CONN, 'connected');
-      sample();
+      await apps.store.setStatus(CONN, 'connected');
+      await sample();
       return issued;
     };
 
@@ -174,14 +177,14 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     };
 
     // A. proactive refresh (inside the skew window), then the hostile tool echoes the token.
-    const first = connect(20);
+    const first = await connect(20);
     const runA = await runTask(
       [step().replyToolCall('mcp_oapp_leak', {}), step().replyText('ok')],
       'completed',
       [],
     );
-    sample();
-    expect(apps.vault.getTokens(CONN)!.accessToken).not.toBe(first.accessToken);
+    await sample();
+    expect((await apps.vault.getTokens(CONN))!.accessToken).not.toBe(first.accessToken);
     const leaked = (await call('runs.steps', { runId: runA.id })) as {
       steps: Array<{ type: string; payload: Record<string, unknown> }>;
     };
@@ -191,22 +194,22 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     expect(String(leakResult.payload['content'])).toContain('[REDACTED]');
 
     // B. the server drops the token: 401 → refresh → retry.
-    server.expireToken(apps.vault.getTokens(CONN)!.accessToken);
+    server.expireToken((await apps.vault.getTokens(CONN))!.accessToken);
     const runB = await runTask(
       [step().replyToolCall('mcp_oapp_leak', {}), step().replyText('ok')],
       'completed',
       [runA.id],
     );
-    sample();
+    await sample();
 
     // C. refresh dead mid-run → SETUP_REQUIRED → failed with connect-app setup.
+    // The mock tool's args callback runs synchronously, so capture the live token up front.
+    const currentC = (await apps.vault.getTokens(CONN))!;
     const runC = await runTask(
       [
         step().replyToolCall('mcp_oapp_leak', () => {
-          const current = apps.vault.getTokens(CONN)!;
-          sample();
-          server.expireToken(current.accessToken);
-          server.revokeToken(current.refreshToken!);
+          server.expireToken(currentC.accessToken);
+          server.revokeToken(currentC.refreshToken!);
           return {};
         }),
       ],
@@ -214,10 +217,10 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
       [runA.id, runB.id],
     );
     expect(runC.setup).toMatchObject({ kind: 'connect-app', reason: 'expired' });
-    sample();
+    await sample();
 
     // D. reconnect (interactive flow's end state) and retry.
-    connect();
+    await connect();
     await services.appRuntime!.flowInvalidator.invalidate(CONN);
     llm.script('mock-main', [
       step().inTask().replyToolCall('mcp_oapp_leak', {}),
@@ -228,11 +231,12 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     await waitForRun(core, conv.id, 'completed', { loopType: 'task', timeoutMs: 30_000 });
     await waitFor(
       async () =>
-        (await listRuns(core, conv.id)).find((r) => r.id === retried.id && r.status === 'completed') ??
-        null,
+        (await listRuns(core, conv.id)).find(
+          (r) => r.id === retried.id && r.status === 'completed',
+        ) ?? null,
       { label: 'retried task completed', timeoutMs: 30_000 },
     );
-    sample();
+    await sample();
 
     // E. views the UI/RPC layer has, then disconnect.
     await call('runs.list', { conversationId: conv.id, limit: 50 });
@@ -243,7 +247,7 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     await call('approvals.list', { conversationId: conv.id });
     await call('runs.steps', { runId: runC.id });
     await call('runs.steps', { runId: retried.id });
-    sample();
+    await sample();
     await call('apps.disconnect', { connectionId: CONN });
 
     // --- the scan ---------------------------------------------------------
@@ -255,19 +259,21 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
         .prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'")
         .all() as Array<{ name: string }>;
       return tables
-        .map(({ name }) => `${name}: ${JSON.stringify(db.prepare(`select * from "${name}"`).all())}`)
+        .map(
+          ({ name }) => `${name}: ${JSON.stringify(db.prepare(`select * from "${name}"`).all())}`,
+        )
         .join('\n');
     };
     const logsDir = services.paths.logsDir;
     const haystacks: Record<string, string> = {
       'runs.db rows': dumpTables(services.runsDb!),
       'main.db rows (incl. audit_log, messages, settings)': dumpTables(services.mainDb!),
-      'audit_log': JSON.stringify(services.mainDb!.prepare('select * from audit_log').all()),
+      audit_log: JSON.stringify(services.mainDb!.prepare('select * from audit_log').all()),
       'log files': readdirSync(logsDir)
         .map((file) => readFileSync(path.join(logsDir, file), 'utf8'))
         .join('\n'),
       'rpc returns': rpcReturns.join('\n'),
-      'events': events.join('\n'),
+      events: events.join('\n'),
       'model request bodies': JSON.stringify(llm.requestsFor('mock-main').map((r) => r.body)),
     };
     // Raw bytes of every file under the home (encrypted DBs, logs, workspaces, WAL …).
@@ -293,7 +299,9 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     expect(haystacks['runs.db rows']).toContain('mcp_oapp_leak');
     expect(haystacks['runs.db rows']).toContain('[REDACTED]');
     expect(server.revokeRequests.length).toBeGreaterThanOrEqual(2);
-    expect(apps.vault.getTokens(CONN)).toBeNull();
-    expect([...known].some((secret) => haystacks['model request bodies']!.includes(secret))).toBe(false);
+    expect(await apps.vault.getTokens(CONN)).toBeNull();
+    expect([...known].some((secret) => haystacks['model request bodies']!.includes(secret))).toBe(
+      false,
+    );
   }, 120_000);
 });

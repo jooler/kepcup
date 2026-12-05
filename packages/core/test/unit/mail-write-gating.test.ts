@@ -24,13 +24,15 @@ function mailStub(calls: string[]): MailService {
       calls.push('sendMessage');
       return 'ok';
     },
-    accountsForBot: () => [{ id: 'mal_1', label: '邮箱', address: 'me@example.com', pluginId: null }],
+    accountsForBot: () => [
+      { id: 'mal_1', label: '邮箱', address: 'me@example.com', pluginId: null },
+    ],
   } as unknown as MailService;
 }
 
 function toolsFor(
   loopType: RunIdentity['loopType'],
-  writeDenial: (identity: RunIdentity) => string | null,
+  writeDenial: (identity: RunIdentity) => Promise<string | null>,
 ): ToolDefinition[] {
   return buildMailTools({
     identity: identityOf(loopType),
@@ -55,28 +57,37 @@ function toolOf(tools: ToolDefinition[], name: string): ToolDefinition {
 
 describe('D144 mailbox write gating', () => {
   it('allows mark in a conversation turn even though the gateway would refuse workspace writes', async () => {
-    const tools = toolsFor('turn', () => '对话轮是只读的，不能写工作区');
-    const result = await toolOf(tools, 'mail_mark').execute({ uids: [1], seen: true } as never, {
-      signal: new AbortController().signal,
-    } as never);
+    const tools = toolsFor('turn', async () => '对话轮是只读的，不能写工作区');
+    const result = await toolOf(tools, 'mail_mark').execute(
+      { uids: [1], seen: true } as never,
+      {
+        signal: new AbortController().signal,
+      } as never,
+    );
     expect(result.ok).toBe(true);
     expect(calls).toEqual(['markMessages']);
   });
 
   it('refuses mark in a read-only task with RUN_READ_ONLY and never touches the service', async () => {
-    const tools = toolsFor('task', () => '任务未申请写权限');
-    const result = await toolOf(tools, 'mail_mark').execute({ uids: [1], seen: true } as never, {
-      signal: new AbortController().signal,
-    } as never);
+    const tools = toolsFor('task', async () => '任务未申请写权限');
+    const result = await toolOf(tools, 'mail_mark').execute(
+      { uids: [1], seen: true } as never,
+      {
+        signal: new AbortController().signal,
+      } as never,
+    );
     expect(result).toMatchObject({ ok: false, errorCode: 'RUN_READ_ONLY' });
     expect(calls).toEqual([]);
   });
 
   it('allows mark in a write task and refuses mail_send there without approval flow', async () => {
-    const tools = toolsFor('task', () => null);
-    const mark = await toolOf(tools, 'mail_mark').execute({ uids: [1], seen: true } as never, {
-      signal: new AbortController().signal,
-    } as never);
+    const tools = toolsFor('task', async () => null);
+    const mark = await toolOf(tools, 'mail_mark').execute(
+      { uids: [1], seen: true } as never,
+      {
+        signal: new AbortController().signal,
+      } as never,
+    );
     expect(mark.ok).toBe(true);
     expect(calls).toEqual(['markMessages']);
     // mail_send 的拒绝发生在 service 的审批层；工具层这里只确认没有 readOnlyRefusal 拦它。
@@ -85,7 +96,7 @@ describe('D144 mailbox write gating', () => {
   });
 
   it('refuses a read-only subagent whose parent chain denies writes', async () => {
-    const tools = toolsFor('subagent', () => '父任务是只读的');
+    const tools = toolsFor('subagent', async () => '父任务是只读的');
     const result = await toolOf(tools, 'mail_move').execute(
       { uids: [1], destination: 'Archive' } as never,
       { signal: new AbortController().signal } as never,
@@ -95,7 +106,7 @@ describe('D144 mailbox write gating', () => {
   });
 
   it('keeps mail_send refused in a conversation turn (unchanged behavior)', async () => {
-    const tools = toolsFor('turn', () => '对话轮是只读的，不能写工作区');
+    const tools = toolsFor('turn', async () => '对话轮是只读的，不能写工作区');
     const result = await toolOf(tools, 'mail_send').execute(
       { to: ['a@example.com'], subject: 's', text: 'x' } as never,
       { signal: new AbortController().signal } as never,

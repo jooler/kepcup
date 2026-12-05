@@ -2,6 +2,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runMigrations } from '../../src/infra/migrate.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { ProfileStore } from '../../src/memory/profile-store.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
 import type { ProfileItem } from '@kepcup/shared';
@@ -31,11 +32,11 @@ afterEach(async () => {
 });
 
 function makeStore(): { store: ProfileStore; advance: (ms: number) => void } {
-  const db = new Database(':memory:') as SqliteDatabase;
+  const db = new Database(':memory:');
   runMigrations(db, mainMigrations);
   openDbs.push(db);
   let now = 1_000_000;
-  const store = new ProfileStore({ db, clock: () => now });
+  const store = new ProfileStore({ db: createSqliteDatabase(db), clock: () => now });
   return {
     store,
     advance: (ms) => {
@@ -47,12 +48,12 @@ function makeStore(): { store: ProfileStore; advance: (ms: number) => void } {
 const PR_A = 'pr_AAA';
 const PR_B = 'pr_BBB';
 
-function seed(
+async function seed(
   store: ProfileStore,
   content: string,
   principalKey = '',
-): ReturnType<ProfileStore['insert']> {
-  return store.insert(
+): Promise<ReturnType<ProfileStore['insert']>> {
+  return await store.insert(
     {
       category: 'boundaries',
       content,
@@ -66,92 +67,92 @@ function seed(
 }
 
 describe('ProfileStore per-principal buckets (C11)', () => {
-  it('keeps two principals’ entries in disjoint buckets', () => {
+  it('keeps two principals’ entries in disjoint buckets', async () => {
     const { store } = makeStore();
-    const shared = seed(store, '单用户条目');
-    const a = seed(store, 'A 不吃香菜', PR_A);
-    const b = seed(store, 'B 不吃花生', PR_B);
+    const shared = await seed(store, '单用户条目');
+    const a = await seed(store, 'A 不吃香菜', PR_A);
+    const b = await seed(store, 'B 不吃花生', PR_B);
 
-    expect(store.list('active').map((item) => item.id)).toEqual([shared.id]);
-    expect(store.list('active', undefined, PR_A).map((item) => item.id)).toEqual([a.id]);
-    expect(store.list('active', undefined, PR_B).map((item) => item.id)).toEqual([b.id]);
+    expect((await store.list('active')).map((item) => item.id)).toEqual([shared.id]);
+    expect((await store.list('active', undefined, PR_A)).map((item) => item.id)).toEqual([a.id]);
+    expect((await store.list('active', undefined, PR_B)).map((item) => item.id)).toEqual([b.id]);
     // Every entry carries its bucket key; ids stay unique across buckets.
-    expect(store.getItem(a.id)!.principalKey).toBe(PR_A);
-    expect(store.getItem(b.id)!.principalKey).toBe(PR_B);
-    expect(store.getItem(shared.id)!.principalKey).toBe('');
+    expect((await store.getItem(a.id))!.principalKey).toBe(PR_A);
+    expect((await store.getItem(b.id))!.principalKey).toBe(PR_B);
+    expect((await store.getItem(shared.id))!.principalKey).toBe('');
     // A category filter composes with the bucket.
-    expect(store.list('active', 'boundaries', PR_B).map((item) => item.id)).toEqual([b.id]);
+    expect((await store.list('active', 'boundaries', PR_B)).map((item) => item.id)).toEqual([b.id]);
   });
 
-  it('compiles and staleness-checks the card per principal', () => {
+  it('compiles and staleness-checks the card per principal', async () => {
     const { store, advance } = makeStore();
-    const a = seed(store, 'A 不吃香菜', PR_A);
-    const b = seed(store, 'B 不吃花生', PR_B);
+    const a = await seed(store, 'A 不吃香菜', PR_A);
+    const b = await seed(store, 'B 不吃花生', PR_B);
 
     // A compiles: A's card goes fresh, B's bucket was never compiled.
-    store.setCard('A 的卡片', PR_A);
-    expect(store.getCard(PR_A).content).toBe('A 的卡片');
-    expect(store.cardIsStale(PR_A)).toBe(false);
-    expect(store.getCard(PR_B).content).toBeNull();
-    expect(store.cardIsStale(PR_B)).toBe(true);
-    expect(store.getCard().content).toBeNull();
+    await store.setCard('A 的卡片', PR_A);
+    expect((await store.getCard(PR_A)).content).toBe('A 的卡片');
+    expect(await store.cardIsStale(PR_A)).toBe(false);
+    expect((await store.getCard(PR_B)).content).toBeNull();
+    expect(await store.cardIsStale(PR_B)).toBe(true);
+    expect((await store.getCard()).content).toBeNull();
 
     // A direct edit stales only A's card; B stays untouched.
     advance(1);
-    store.updateContent(a.id, 'A 对坚果过敏', PR_A);
-    expect(store.cardIsStale(PR_A)).toBe(true);
-    expect(store.cardIsStale(PR_B)).toBe(true); // never compiled
-    store.setCard('B 的卡片', PR_B);
+    await store.updateContent(a.id, 'A 对坚果过敏', PR_A);
+    expect(await store.cardIsStale(PR_A)).toBe(true);
+    expect(await store.cardIsStale(PR_B)).toBe(true); // never compiled
+    await store.setCard('B 的卡片', PR_B);
     advance(1);
-    store.retract(b.id, PR_B);
-    expect(store.cardIsStale(PR_B)).toBe(true);
-    expect(store.cardIsStale(PR_A)).toBe(true); // still stale from A's edit
-    store.setCard('A 的新卡片', PR_A);
-    expect(store.cardIsStale(PR_A)).toBe(false);
+    await store.retract(b.id, PR_B);
+    expect(await store.cardIsStale(PR_B)).toBe(true);
+    expect(await store.cardIsStale(PR_A)).toBe(true); // still stale from A's edit
+    await store.setCard('A 的新卡片', PR_A);
+    expect(await store.cardIsStale(PR_A)).toBe(false);
     // The single-user bucket is unaffected by both principals' activity.
-    expect(store.cardIsStale()).toBe(false); // no entries in '' at all
+    expect(await store.cardIsStale()).toBe(false); // no entries in '' at all
   });
 
-  it('scopes mutations to the principal bucket (wrong key = no-op)', () => {
+  it('scopes mutations to the principal bucket (wrong key = no-op)', async () => {
     const { store, advance } = makeStore();
-    const a = seed(store, 'A 条目', PR_A);
-    seed(store, 'B 条目', PR_B);
+    const a = await seed(store, 'A 条目', PR_A);
+    await seed(store, 'B 条目', PR_B);
 
     advance(1);
     // A wrong-key update rewrites nothing: the item keeps its content.
-    const unchanged = store.updateContent(a.id, '跨主体改写', PR_B);
+    const unchanged = await store.updateContent(a.id, '跨主体改写', PR_B);
     expect(unchanged.content).toBe('A 条目');
-    expect(store.getItem(a.id)!.content).toBe('A 条目');
+    expect((await store.getItem(a.id))!.content).toBe('A 条目');
     // The right key rewrites it.
-    expect(store.updateContent(a.id, 'A 条目 v2', PR_A).content).toBe('A 条目 v2');
+    expect((await store.updateContent(a.id, 'A 条目 v2', PR_A)).content).toBe('A 条目 v2');
 
     // Category move + retract follow the same rule.
-    expect(store.updateCategory(a.id, 'work', PR_B).category).toBe('boundaries');
-    expect(store.updateCategory(a.id, 'work', PR_A).category).toBe('work');
-    store.retract(a.id, PR_B);
-    expect(store.getItem(a.id)!.status).toBe('active');
-    store.retract(a.id, PR_A);
-    expect(store.getItem(a.id)!.status).toBe('retracted');
+    expect((await store.updateCategory(a.id, 'work', PR_B)).category).toBe('boundaries');
+    expect((await store.updateCategory(a.id, 'work', PR_A)).category).toBe('work');
+    await store.retract(a.id, PR_B);
+    expect((await store.getItem(a.id))!.status).toBe('active');
+    await store.retract(a.id, PR_A);
+    expect((await store.getItem(a.id))!.status).toBe('retracted');
     // The FTS row of the retracted entry is gone; the other bucket is intact.
-    expect(store.list('active', undefined, PR_B)).toHaveLength(1);
+    expect(await store.list('active', undefined, PR_B)).toHaveLength(1);
   });
 
-  it('files proposals per principal bucket', () => {
+  it('files proposals per principal bucket', async () => {
     const { store } = makeStore();
-    const forA = store.insertProposal(
+    const forA = await store.insertProposal(
       { botId: 'bot_1', op: 'add', payload: { content: 'A 的提议' } },
       PR_A,
     );
-    const shared = store.insertProposal({ botId: null, op: 'retract', payload: {} });
+    const shared = await store.insertProposal({ botId: null, op: 'retract', payload: {} });
 
-    expect(store.pendingProposals(PR_A).map((p) => p.id)).toEqual([forA.id]);
-    expect(store.pendingProposals()).toHaveLength(1);
-    expect(store.pendingProposals(PR_B)).toHaveLength(0);
-    expect(store.getProposal(forA.id)!.principalKey).toBe(PR_A);
-    expect(store.getProposal(shared.id)!.principalKey).toBe('');
+    expect((await store.pendingProposals(PR_A)).map((p) => p.id)).toEqual([forA.id]);
+    expect(await store.pendingProposals()).toHaveLength(1);
+    expect(await store.pendingProposals(PR_B)).toHaveLength(0);
+    expect((await store.getProposal(forA.id))!.principalKey).toBe(PR_A);
+    expect((await store.getProposal(shared.id))!.principalKey).toBe('');
     // Marking is id-based (the curation job only sees its own bucket's list).
-    store.markProposal(forA.id, 'applied', { op: 'add' });
-    expect(store.pendingProposals(PR_A)).toHaveLength(0);
+    await store.markProposal(forA.id, 'applied', { op: 'add' });
+    expect(await store.pendingProposals(PR_A)).toHaveLength(0);
   });
 });
 
@@ -194,10 +195,12 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     const core = stack.core;
     const bot = await makeBot(core, '阿档');
     const memory = core.services.memory!;
-    const convA = core.services.domain!.conversations.openDirect(bot.id, {
-      ownerPrincipalId: PR_A,
-    }).conversation;
-    const msgA = core.services.domain!.messages.append({
+    const convA = (
+      await core.services.domain!.conversations.openDirect(bot.id, {
+        ownerPrincipalId: PR_A,
+      })
+    ).conversation;
+    const msgA = await core.services.domain!.messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -206,7 +209,7 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       senderName: '成员A',
     });
 
-    const outcome = memory.submitProfileProposal(
+    const outcome = await memory.submitProfileProposal(
       bot.id,
       {
         category: 'work',
@@ -221,9 +224,9 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     );
     expect(outcome.ok).toBe(true);
     // The proposal and its curation job belong to pr_A's domain only.
-    expect(memory.profileStore.pendingProposals(PR_A)).toHaveLength(1);
-    expect(memory.profileStore.pendingProposals('')).toHaveLength(0);
-    expect(memory.profileStore.pendingProposals(PR_B)).toHaveLength(0);
+    expect(await memory.profileStore.pendingProposals(PR_A)).toHaveLength(1);
+    expect(await memory.profileStore.pendingProposals('')).toHaveLength(0);
+    expect(await memory.profileStore.pendingProposals(PR_B)).toHaveLength(0);
     const jobs = core.services
       .mainDb!.prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
       .all() as Array<{ dedupe_key: string; payload_json: string }>;
@@ -238,8 +241,8 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
     const messages = core.services.domain!.messages;
-    const convA = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
-    const msgA = messages.append({
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const msgA = await messages.append({
       conversationId: convA.id,
       senderType: 'user',
       kind: 'text',
@@ -258,11 +261,11 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       sensitivity: 'normal' as const,
       immediate: false,
     };
-    expect(memory.submitProfileProposal(bot.id, candidate, PR_B).ok).toBe(false);
-    expect(memory.profileStore.pendingProposals(PR_B)).toHaveLength(0);
+    expect((await memory.submitProfileProposal(bot.id, candidate, PR_B)).ok).toBe(false);
+    expect(await memory.profileStore.pendingProposals(PR_B)).toHaveLength(0);
     // The matching principal accepts the same evidence.
-    expect(memory.submitProfileProposal(bot.id, candidate, PR_A).ok).toBe(true);
-    expect(memory.profileStore.pendingProposals(PR_A)).toHaveLength(1);
+    expect((await memory.submitProfileProposal(bot.id, candidate, PR_A)).ok).toBe(true);
+    expect(await memory.profileStore.pendingProposals(PR_A)).toHaveLength(1);
   });
 
   it('keeps the single-user path identical: no key ⇒ the empty bucket', async () => {
@@ -272,15 +275,15 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
     const messages = core.services.domain!.messages;
-    const conv = conversations.openDirect(bot.id).conversation;
-    const msg = messages.append({
+    const conv = (await conversations.openDirect(bot.id)).conversation;
+    const msg = await messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
       text: '我住在北京',
     });
     expect(msg.senderPrincipalId ?? null).toBeNull();
-    const outcome = memory.submitProfileProposal(bot.id, {
+    const outcome = await memory.submitProfileProposal(bot.id, {
       category: 'basic',
       content: '用户住在北京',
       source: 'explicit',
@@ -291,7 +294,7 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     expect(outcome.ok).toBe(true);
     // The default-argument path lands on the legacy bucket and the legacy
     // dedupe key (pre-team-server jobs dedupe into the same slot).
-    expect(memory.profileStore.pendingProposals('')).toHaveLength(1);
+    expect(await memory.profileStore.pendingProposals('')).toHaveLength(1);
     const jobs = core.services
       .mainDb!.prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
       .all() as Array<{ dedupe_key: string; payload_json: string }>;
@@ -306,8 +309,8 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     const memory = core.services.memory!;
     const conversations = core.services.domain!.conversations;
     const messages = core.services.domain!.messages;
-    const conv = conversations.openDirect(bot.id, { ownerPrincipalId: PR_A }).conversation;
-    const msgA = messages.append({
+    const conv = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const msgA = await messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -315,7 +318,7 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       senderPrincipalId: PR_A,
       senderName: '成员A',
     });
-    const msgB = messages.append({
+    const msgB = await messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -323,7 +326,7 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       senderPrincipalId: PR_B,
       senderName: '成员B',
     });
-    const proposalA = memory.submitProfileProposal(
+    const proposalA = await memory.submitProfileProposal(
       bot.id,
       {
         category: 'work',
@@ -335,7 +338,7 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       },
       PR_A,
     );
-    const proposalB = memory.submitProfileProposal(
+    const proposalB = await memory.submitProfileProposal(
       bot.id,
       {
         category: 'work',
@@ -348,8 +351,8 @@ describe('MemoryService profile proposals per principal (C11)', () => {
       PR_B,
     );
     expect(proposalA.ok && proposalB.ok).toBe(true);
-    const pendingA = memory.profileStore.pendingProposals(PR_A)[0]!.id;
-    const pendingB = memory.profileStore.pendingProposals(PR_B)[0]!.id;
+    const pendingA = (await memory.profileStore.pendingProposals(PR_A))[0]!.id;
+    const pendingB = (await memory.profileStore.pendingProposals(PR_B))[0]!.id;
 
     // A's immediate job sees ONLY A's proposals (the prompt proves the scope);
     // the model applies A's proposal and recompiles A's card.
@@ -358,19 +361,25 @@ describe('MemoryService profile proposals per principal (C11)', () => {
         .expect((req) => req.lastUserText().includes('A 的工作是大模型'))
         .expect((req) => !req.lastUserText().includes('B 的工作是前端'))
         .replyJson({
-          operations: [{ op: 'add', proposalId: pendingA, category: 'work', content: 'A 从事大模型' }],
+          operations: [
+            { op: 'add', proposalId: pendingA, category: 'work', content: 'A 从事大模型' },
+          ],
           card: 'A 卡：从事大模型',
         }),
     ]);
     memory.scheduleCuration(true, PR_A);
-    await waitFor(() => (memory.profileStore.list('active', undefined, PR_A).length === 1 ? true : null), {
-      label: 'pr_A item curated',
-    });
+    await waitFor(
+      async () =>
+        (await memory.profileStore.list('active', undefined, PR_A)).length === 1 ? true : null,
+      {
+        label: 'pr_A item curated',
+      },
+    );
     // B's bucket was not touched: its proposal is still pending and its card
     // was never compiled.
-    expect(memory.profileStore.pendingProposals(PR_B).map((p) => p.id)).toEqual([pendingB]);
-    expect(memory.profileStore.getCard(PR_B).content).toBeNull();
-    expect(memory.profileStore.getCard(PR_A).content).toBe('A 卡：从事大模型');
+    expect((await memory.profileStore.pendingProposals(PR_B)).map((p) => p.id)).toEqual([pendingB]);
+    expect((await memory.profileStore.getCard(PR_B)).content).toBeNull();
+    expect((await memory.profileStore.getCard(PR_A)).content).toBe('A 卡：从事大模型');
   });
 
   it('profile.* bindings with a caller act on the caller’s own domain', async () => {
@@ -378,20 +387,22 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     const core = stack.core;
     await makeBot(core, '阿绑');
     const memory = core.services.memory!;
-    const shared = seed(memory.profileStore, '单用户条目');
-    const ownedA = seed(memory.profileStore, 'A 的边界', PR_A);
+    const shared = await seed(memory.profileStore, '单用户条目');
+    const ownedA = await seed(memory.profileStore, 'A 的边界', PR_A);
 
     // No caller: the whole single-user bucket (status quo).
-    expect((await callAs(core, 'profile.list') as { items: ProfileItem[] }).items).toHaveLength(1);
+    expect(((await callAs(core, 'profile.list')) as { items: ProfileItem[] }).items).toHaveLength(
+      1,
+    );
     // Caller pr_A: only their own entries.
     const listA = (await callAs(core, 'profile.list', undefined, PR_A)) as {
       items: ProfileItem[];
     };
     expect(listA.items.map((item) => item.id)).toEqual([ownedA.id]);
     // Cross-domain edits report NOT_FOUND (no existence leak).
-    await expect(callAs(core, 'profile.update', { id: shared.id, content: 'x' }, PR_A)).rejects.toMatchObject(
-      { code: 'NOT_FOUND' },
-    );
+    await expect(
+      callAs(core, 'profile.update', { id: shared.id, content: 'x' }, PR_A),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(callAs(core, 'profile.retract', { id: shared.id }, PR_A)).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
@@ -404,8 +415,11 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     // The card endpoint is caller-scoped: pr_A's domain has no card yet, and
     // the single-user card is empty as well.
     expect(
-      ((await callAs(core, 'profile.card', undefined, PR_A)) as { card: { content: string | null } })
-        .card.content,
+      (
+        (await callAs(core, 'profile.card', undefined, PR_A)) as {
+          card: { content: string | null };
+        }
+      ).card.content,
     ).toBeNull();
     expect(
       ((await callAs(core, 'profile.card')) as { card: { content: string | null } }).card.content,
@@ -431,7 +445,7 @@ describe('get_user_profile tool per principal (C11)', () => {
     const facade: MemoryToolFacade = {
       writeMemory: async () => ({ ok: false, item: null, deduped: false, reason: '' }),
       recall: async () => ({ items: [], text: '', truncated: false }),
-      getUserProfile: (opts) => {
+      getUserProfile: async (opts) => {
         seenKeys.push(opts?.principalKey ?? null);
         seenCategories.push(opts?.category);
         return opts?.principalKey === PR_A
@@ -441,13 +455,13 @@ describe('get_user_profile tool per principal (C11)', () => {
             ]
           : [];
       },
-      profileCard: (principalKey) => ({
+      profileCard: async (principalKey) => ({
         content: principalKey === PR_A ? 'A 卡' : principalKey === PR_B ? 'B 卡' : null,
         compiledAt: null,
       }),
-      listCommitments: () => [],
-      feedback: () => ({ ok: false, message: '' }),
-      forget: () => ({ retracted: [], proposed: [] }),
+      listCommitments: async () => [],
+      feedback: async () => ({ ok: false, message: '' }),
+      forget: async () => ({ retracted: [], proposed: [] }),
       requestProfileChange: async () => ({ approved: false, note: '' }),
       triggerMessages: () => [],
     };

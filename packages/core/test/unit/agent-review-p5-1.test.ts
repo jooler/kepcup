@@ -131,7 +131,7 @@ describe('DeepSeek Harness (H2 / LOW)', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ [entry.id]: script }, started) as never,
     });
     hosts.push(host);
@@ -144,7 +144,7 @@ describe('DeepSeek Harness (H2 / LOW)', () => {
           decision: 'rejected',
         };
       },
-      isolationFor: () => ({ dataHome: '/d', denyRead: [], allowRead: [], denyWrite: [] }),
+      isolationFor: async () => ({ dataHome: '/d', denyRead: [], allowRead: [], denyWrite: [] }),
       audit: () => {},
     };
     const engine = new ExternalAgentEngine({
@@ -228,7 +228,7 @@ describe('agent process cwd (M1)', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: ((input: { entry: { id: string }; cwd: string }) => {
         cwds.push(input.cwd);
         return spawner(input);

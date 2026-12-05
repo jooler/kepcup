@@ -207,14 +207,18 @@ function turnStartsTask(
       .inTurn()
       .expect((req) => !isWake(req))
       .replyToolCall('start_task', () => {
+        // The mock model resolves tool args synchronously while it composes the
+        // response, so read the latest user row through the DB handle (the
+        // message service accessor is async now).
         const source = env.core.services
-          .domain!.messages.listShared(conversationId, { limit: 20 })
-          .filter((message) => message.senderType === 'user')
-          .at(-1)!;
+          .mainDb!.prepare(
+            "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+          )
+          .get(conversationId) as { id: string } | undefined;
         return {
           title: '处理请求',
           instruction: input.instruction,
-          source_message_ids: [source.id],
+          source_message_ids: [source!.id],
           writes: input.writes ?? false,
           capabilities: ['app:notes'],
         };
@@ -364,7 +368,7 @@ describe('§5.11 ACP: an external-agent Bot with the apps pack', () => {
       { toolName: 'app_notes_list_notes', capability: 'apps' },
       { toolName: 'app_notes_create_note', capability: 'apps' },
     ]);
-    const audit = services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await services.domain!.audit.listByConversation(conv.id, 100);
     expect(
       audit
         .filter((a) => a.action === 'agent_bridge_tool_call')
@@ -394,7 +398,7 @@ describe('§5.11 Bot validation and global tool-name dedupe', () => {
     fake.configure({ idTokenClaims: { sub: 'acct-2', email: 'second@example.com' } });
     const second = await connectApp(env);
     expect(second).not.toBe(first);
-    expect(services.apps!.store.get(second)).toMatchObject({
+    expect(await services.apps!.store.get(second)).toMatchObject({
       connectorId: 'notes',
       label: 'second@example.com',
     });
@@ -422,21 +426,21 @@ describe('§5.11 Bot validation and global tool-name dedupe', () => {
 
     // Grants for both Bots on the first connection; deleting Bot 乙 revokes only its grants.
     const grants = services.appToolGrants!;
-    const ga = grants.create({ botId: a.id, connectionId: first, toolName: 'create_note' });
-    const gb = grants.create({ botId: b.id, connectionId: first, toolName: 'create_note' });
+    const ga = await grants.create({ botId: a.id, connectionId: first, toolName: 'create_note' });
+    const gb = await grants.create({ botId: b.id, connectionId: first, toolName: 'create_note' });
     await core.rpc.call('bots.delete', { id: b.id });
-    expect(grants.get(gb.id)?.revokedAt).not.toBeNull();
-    expect(grants.get(ga.id)?.revokedAt).toBeNull();
-    expect(services.domain!.bots.listAppConnectionHolders(first).map((bot) => bot.id)).toEqual([
-      a.id,
-    ]);
+    expect((await grants.get(gb.id))?.revokedAt).not.toBeNull();
+    expect((await grants.get(ga.id))?.revokedAt).toBeNull();
+    expect(
+      (await services.domain!.bots.listAppConnectionHolders(first)).map((bot) => bot.id),
+    ).toEqual([a.id]);
 
     // Deleting the connection removes it from every Bot and takes its grants along.
     await core.rpc.call('apps.disconnect', { connectionId: first });
     expect((await botOf(env, a.id)).profile.runtime.app_connection_ids).toEqual([]);
-    expect(grants.list({ connectionId: first, includeRevoked: true })).toEqual([]);
-    expect(services.apps!.store.get(first)).toBeNull();
-    expect(services.apps!.store.get(second)).not.toBeNull();
+    expect(await grants.list({ connectionId: first, includeRevoked: true })).toEqual([]);
+    expect(await services.apps!.store.get(first)).toBeNull();
+    expect(await services.apps!.store.get(second)).not.toBeNull();
     // The removed id can no longer be authorized.
     await expect(withConnections(env, await botOf(env, a.id), [first])).rejects.toMatchObject({
       code: 'INVALID_INPUT',

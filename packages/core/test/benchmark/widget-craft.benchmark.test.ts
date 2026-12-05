@@ -135,7 +135,9 @@ describe.skipIf(MODEL === '' || API_KEY === '')('widget craft benchmark (real mo
           threshold: {
             ratio: 0.8,
             met: summary('full').delivered / Math.max(1, summary('full').runs) >= 0.8,
-            voiceDelivered: rows.filter((row) => row.mode === 'full' && row.brief.startsWith('voice')).filter((row) => row.delivered).length,
+            voiceDelivered: rows
+              .filter((row) => row.mode === 'full' && row.brief.startsWith('voice'))
+              .filter((row) => row.delivered).length,
             voiceTotal: briefs.filter((brief) => brief.microApp === true).length,
           },
           rows,
@@ -170,9 +172,9 @@ describe.skipIf(MODEL === '' || API_KEY === '')('widget craft benchmark (real mo
           ...(mode === 'baseline' ? { limits: { fixRounds: 0, reviewRounds: 0 } } : {}),
         });
         const ms = Date.now() - started;
-        const stageRuns = domain.runs
-          .listByConversation(conv.id, 200)
-          .filter((run) => run.parentRunId === runId);
+        const stageRuns = (await domain.runs.listByConversation(conv.id, 200)).filter(
+          (run) => run.parentRunId === runId,
+        );
         const tokens = Number(
           (
             core.services

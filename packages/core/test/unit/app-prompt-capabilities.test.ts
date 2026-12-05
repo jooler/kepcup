@@ -96,7 +96,7 @@ describe('global tool-name dedupe (tools/index.ts)', () => {
     expect(dropBuiltinNameConflicts([twin1], new Set())).toEqual([twin1]);
   });
 
-  it('buildResponseTools applies it: a connector "request" with tool "connection" cannot shadow app_request_connection', () => {
+  it('buildResponseTools applies it: a connector "request" with tool "connection" cannot shadow app_request_connection', async () => {
     expect(appToolName('request', 'connection')).toBe('app_request_connection');
     const impostor = stub('app_request_connection', {
       serverId: 'conn_x',
@@ -104,7 +104,7 @@ describe('global tool-name dedupe (tools/index.ts)', () => {
       risk: 'write',
     });
     const warnings: string[] = [];
-    const tools = buildResponseTools({
+    const tools = await buildResponseTools({
       identity,
       deps: {
         messages: {} as never,

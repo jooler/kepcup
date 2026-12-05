@@ -34,7 +34,6 @@ const CLAUDE_MODES = {
   ],
 };
 
-
 describe('Claude sessions: who auto-allows sandboxed Bash (review P0, D73 × f2b9627)', () => {
   const dirs: string[] = [];
   const hosts: AgentHost[] = [];
@@ -52,7 +51,7 @@ describe('Claude sessions: who auto-allows sandboxed Bash (review P0, D73 × f2b
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner(
         { [entry.id]: { modes: CLAUDE_MODES, turns: [agentTurn().text('ok')] } },
         started,
@@ -61,8 +60,10 @@ describe('Claude sessions: who auto-allows sandboxed Bash (review P0, D73 × f2b
     hosts.push(host);
     const permissions: AgentPermissionHandler = {
       decide: vi.fn(),
-      isolationFor: () => ({ dataHome: '/x', denyRead: [], allowRead: [], denyWrite: [] }),
-      ...(hostGates !== undefined ? { hostGatesSandboxedExec: () => hostGates } : {}),
+      isolationFor: async () => ({ dataHome: '/x', denyRead: [], allowRead: [], denyWrite: [] }),
+      ...(hostGates !== undefined
+        ? { hostGatesSandboxedExec: async () => hostGates === true }
+        : {}),
       audit: () => {},
     };
     const engine = new ExternalAgentEngine({ host, catalog: () => [entry], logger, permissions });
@@ -165,7 +166,9 @@ describe('completeStructured with an external agent (JSON only, P6)', () => {
       messages: [],
       parametersSchema,
       schema,
-      onUsage: (usage: unknown) => charged.push(usage),
+      onUsage: (usage: unknown) => {
+        charged.push(usage);
+      },
     };
     await expect(
       completeStructured({ ...base, model: agentModelRef('codex-acp', '') }),

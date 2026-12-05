@@ -5,7 +5,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createTestStack, makeBot, openDirect, startFileServer, waitFor, type TestStack } from '@kepcup/testkit';
+import {
+  createTestStack,
+  makeBot,
+  openDirect,
+  startFileServer,
+  waitFor,
+  type TestStack,
+} from '@kepcup/testkit';
 import type { EnvInstall } from '@kepcup/shared';
 import type { Catalog } from '../../src/env/catalog.js';
 import type { DistroToolchainInstaller } from '../../src/env/distro.js';
@@ -46,7 +53,13 @@ function fakeNodeArchive(dir: string): { buffer: Buffer; sha256: string } {
 interface RecordingInstaller extends DistroToolchainInstaller {
   extracts: Array<{ hostDir: string; distroDir: string }>;
   uvInstalls: Array<{ pythonVersion: string; distroDir: string }>;
-  verifies: Array<{ command: string; expect: string; binName: string; binDir: string; targetDir: string }>;
+  verifies: Array<{
+    command: string;
+    expect: string;
+    binName: string;
+    binDir: string;
+    targetDir: string;
+  }>;
   removes: string[];
   ready: boolean;
 }
@@ -103,7 +116,11 @@ function distroCatalog(archiveUrl: string, sha256: string, sizeBytes: number): C
   ];
 }
 
-async function requestNodeInstall(core: CoreHarness, botId: string, conversationId: string): Promise<void> {
+async function requestNodeInstall(
+  core: CoreHarness,
+  botId: string,
+  conversationId: string,
+): Promise<void> {
   const outcome = await core.services.environment!.request(
     { runId: 'run_distro', botId, conversationId, loopType: 'turn' },
     { item: 'node', reason: 'distro toolchain' },
@@ -120,7 +137,9 @@ function waitForInstall(core: CoreHarness, status: 'installed' | 'failed'): Prom
       const result = (await core.rpc.call('environment.list', void 0)) as {
         installs: EnvInstall[];
       };
-      return result.installs.find((entry) => entry.item === 'node' && entry.status === status) ?? null;
+      return (
+        result.installs.find((entry) => entry.item === 'node' && entry.status === status) ?? null
+      );
     },
     { label: `distro install ${status}`, timeoutMs: 60_000 },
   );
@@ -156,7 +175,7 @@ describe('P12 发行版内工具链安装（fake distroInstaller + platform win3
     expect(installer.verifies[0]!.expect).toBe('node 1.0.0');
 
     // WSL 后端的 PATH 前缀拿到发行版 bin 目录。
-    const prefix = stack.core.services.environment!.distroToolchainPathPrefix();
+    const prefix = await stack.core.services.environment!.distroToolchainPathPrefix();
     expect(prefix).toBe('/opt/kepcup/toolchains/node/1.0.0/bin');
   }, 60_000);
 
@@ -200,10 +219,9 @@ describe('P12 发行版内工具链安装（fake distroInstaller + platform win3
     await requestNodeInstall(stack.core, bot.id, conversation.id);
     const install = await waitForInstall(stack.core, 'installed');
     await stack.core.rpc.call('environment.remove', { id: install.id });
-    await waitFor(
-      async () => (installer.removes.length > 0 ? installer.removes : null),
-      { label: 'distro removeDir called' },
-    );
+    await waitFor(async () => (installer.removes.length > 0 ? installer.removes : null), {
+      label: 'distro removeDir called',
+    });
     expect(installer.removes[0]).toBe('/opt/kepcup/toolchains/node/1.0.0');
   }, 60_000);
 });

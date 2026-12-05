@@ -36,9 +36,9 @@ async function start(): Promise<TestStack> {
   return stack;
 }
 
-function seedAccount(mail: MailService, id: string): void {
+async function seedAccount(mail: MailService, id: string): Promise<void> {
   const now = Date.now();
-  mail.store.insert({
+  await mail.store.insert({
     id,
     address: `${id}@example.com`,
     label: id,
@@ -72,13 +72,13 @@ describe('MailService single bindings + retargetPendingAlerts', () => {
     const mail = stack.core.services.mail!;
     const a = await makeBot(stack.core, '甲');
     const b = await makeBot(stack.core, '乙');
-    seedAccount(mail, 'mal_1');
-    mail.setBots('mal_1', [a.id]);
-    mail.store.setAlertState('mal_1', a.id, true, [1, 2]);
-    expect(mail.addBinding('mal_1', b.id).botIds).toEqual([a.id, b.id]);
+    await seedAccount(mail, 'mal_1');
+    await mail.setBots('mal_1', [a.id]);
+    await mail.store.setAlertState('mal_1', a.id, true, [1, 2]);
+    expect((await mail.addBinding('mal_1', b.id)).botIds).toEqual([a.id, b.id]);
     // 已绑定再加：不变，A 的暂停状态保留。
-    mail.addBinding('mal_1', a.id);
-    const bindings = mail.store.bindings('mal_1');
+    await mail.addBinding('mal_1', a.id);
+    const bindings = await mail.store.bindings('mal_1');
     expect(bindings.find((x) => x.botId === a.id)).toMatchObject({
       alertsPaused: true,
       alertTimes: [1, 2],
@@ -87,9 +87,9 @@ describe('MailService single bindings + retargetPendingAlerts', () => {
       alertsPaused: false,
       alertTimes: [],
     });
-    expect(mail.removeBinding('mal_1', a.id).botIds).toEqual([b.id]);
-    expect(mail.removeBinding('mal_1', a.id).botIds).toEqual([b.id]);
-    expect(() => mail.addBinding('mal_1', 'bot_missing')).toThrow();
+    expect((await mail.removeBinding('mal_1', a.id)).botIds).toEqual([b.id]);
+    expect((await mail.removeBinding('mal_1', a.id)).botIds).toEqual([b.id]);
+    await expect(mail.addBinding('mal_1', 'bot_missing')).rejects.toThrow();
   });
 
   it('moves A’s queued mail_alert jobs to B under B’s dedupe key; running / other jobs untouched', async () => {
@@ -100,9 +100,9 @@ describe('MailService single bindings + retargetPendingAlerts', () => {
     const a = await makeBot(core, '甲');
     const b = await makeBot(core, '乙');
     const c = await makeBot(core, '丙');
-    seedAccount(mail, 'mal_1');
-    seedAccount(mail, 'mal_2');
-    mail.setBots('mal_1', [a.id, c.id]);
+    await seedAccount(mail, 'mal_1');
+    await seedAccount(mail, 'mal_2');
+    await mail.setBots('mal_1', [a.id, c.id]);
     const later = Date.now() + 60 * 60 * 1000;
     const enqueue = (accountId: string, uid: number, botId: string) =>
       jobs.enqueue({
@@ -128,10 +128,10 @@ describe('MailService single bindings + retargetPendingAlerts', () => {
     enqueue('mal_1', 5, c.id);
     enqueue('mal_2', 5, a.id);
     // B 还没绑定：拒绝（否则 runAlertJob 会把改投的提醒丢掉）。
-    expect(() => mail.retargetPendingAlerts('mal_1', a.id, b.id)).toThrow(/还没有绑定/);
-    mail.addBinding('mal_1', b.id);
-    expect(mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(2);
-    expect(mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(0);
+    await expect(mail.retargetPendingAlerts('mal_1', a.id, b.id)).rejects.toThrow(/还没有绑定/);
+    await mail.addBinding('mal_1', b.id);
+    expect(await mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(2);
+    expect(await mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(0);
     const rows = core.services
       .mainDb!.prepare(
         "select bot_id, status, dedupe_key, run_after, conversation_id from jobs where type = 'mail_alert' order by dedupe_key",
@@ -179,7 +179,7 @@ describe('ScheduleService.transferTo', () => {
     const directA = await openDirect(core, a.id);
     const directB = await openDirect(core, b.id);
     const runAt = Date.now() + 2 * 60 * 60 * 1000;
-    const source = schedules.createOnce({
+    const source = await schedules.createOnce({
       botId: a.id,
       conversationId: directA.id,
       runAt,
@@ -187,8 +187,8 @@ describe('ScheduleService.transferTo', () => {
       title: '房租',
       origin: 'offer',
     });
-    expect(schedules.transferredTo(source.id, b.id)).toBe(false);
-    const moved = schedules.transferTo(source.id, {
+    expect(await schedules.transferredTo(source.id, b.id)).toBe(false);
+    const moved = await schedules.transferTo(source.id, {
       botId: b.id,
       botName: '乙',
       conversationId: directB.id,
@@ -204,27 +204,31 @@ describe('ScheduleService.transferTo', () => {
       status: 'active',
       nextFireAt: runAt,
     });
-    expect(schedules.store.get(source.id)!.status).toBe('cancelled');
-    expect(schedules.transferredTo(source.id, b.id)).toBe(true);
+    expect((await schedules.store.get(source.id))!.status).toBe('cancelled');
+    expect(await schedules.transferredTo(source.id, b.id)).toBe(true);
     // offer 来源也出新回执卡（移交总要让接手方看到）。
     const bCards = receipts(await listAllMessages(core, directB.id));
     expect(bCards.map((m) => (m.content as { schedule?: { id: string } }).schedule?.id)).toEqual([
       moved.id,
     ]);
     // 已取消的不能再移交；目标不在对话里的拒绝。
-    expect(() =>
-      schedules.transferTo(source.id, { botId: b.id, botName: '乙', conversationId: directB.id }),
-    ).toThrow(/已结束/);
-    const other = schedules.createOnce({
+    await expect(
+      schedules.transferTo(source.id, {
+        botId: b.id,
+        botName: '乙',
+        conversationId: directB.id,
+      }),
+    ).rejects.toThrow(/已结束/);
+    const other = await schedules.createOnce({
       botId: a.id,
       conversationId: directA.id,
       runAt,
       note: 'x',
     });
-    expect(() =>
+    await expect(
       schedules.transferTo(other.id, { botId: b.id, botName: '乙', conversationId: directA.id }),
-    ).toThrow(/不在该对话/);
-    expect(schedules.store.get(other.id)!.status).toBe('active');
+    ).rejects.toThrow(/不在该对话/);
+    expect((await schedules.store.get(other.id))!.status).toBe('active');
   });
 });
 
@@ -238,7 +242,7 @@ describe('ScheduleService.transferTo — queued occurrence (审查 #8)', () => {
     const b = await makeBot(core, '乙');
     const directA = await openDirect(core, a.id);
     const directB = await openDirect(core, b.id);
-    const source = schedules.createFromWhen({
+    const source = await schedules.createFromWhen({
       botId: a.id,
       conversationId: directA.id,
       when: '0 9 * * *',
@@ -261,7 +265,7 @@ describe('ScheduleService.transferTo — queued occurrence (审查 #8)', () => {
     core.services
       .mainDb!.prepare('update schedules set next_fire_at = ? where id = ?')
       .run(later, source.id);
-    const moved = schedules.transferTo(source.id, {
+    const moved = await schedules.transferTo(source.id, {
       botId: b.id,
       botName: '乙',
       conversationId: directB.id,
@@ -303,7 +307,7 @@ describe('new target「与来源相同」with an empty source runtime (审查 #3
       conversationId: ensured.conversationId,
       loopType: 'turn' as const,
     };
-    const proposed = host.propose(identity, {
+    const proposed = await host.propose(identity, {
       fromBotId: ensured.bot.id,
       target: {
         kind: 'new',
@@ -322,17 +326,18 @@ describe('new target「与来源相同」with an empty source runtime (审查 #3
       note: '',
     });
     expect(proposed.ok).toBe(true);
-    const approval = core.services
-      .domain!.approvals.list(ensured.conversationId)
-      .find((a: Approval) => a.kind === 'bot_handover' && a.status === 'pending')!;
+    const approval = (await core.services.domain!.approvals.list(ensured.conversationId)).find(
+      (a: Approval) => a.kind === 'bot_handover' && a.status === 'pending',
+    )!;
     expect(botHandoverPayloadSchema.parse(approval.payload).target).toMatchObject({
       kind: 'new',
       bot: { modelLabel: expect.stringContaining('跟随设置默认') },
     });
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     const created = await waitFor(
-      () =>
-        core.services.domain!.bots.listActive().find((bot) => bot.name === '新管家助理') ?? null,
+      async () =>
+        (await core.services.domain!.bots.listActive()).find((bot) => bot.name === '新管家助理') ??
+        null,
     );
     expect(created.profile.runtime).toMatchObject({ model: '', agent: { id: '' } });
   });

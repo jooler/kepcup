@@ -33,15 +33,19 @@ const last = (req: MockChatRequest) => req.lastUserText();
 
 function routeCards(messages: Message[]): Message[] {
   return messages.filter(
-    (m) => m.kind === 'system_event' && 'event' in m.content && m.content.event === ROUTE_SUGGESTION_EVENT,
+    (m) =>
+      m.kind === 'system_event' &&
+      'event' in m.content &&
+      m.content.event === ROUTE_SUGGESTION_EVENT,
   );
 }
 
-function delegations(stack: TestStack): Delegation[] {
+async function delegations(stack: TestStack): Promise<Delegation[]> {
   const service = stack.core.services.domain!.delegations;
-  return (
-    stack.core.services.mainDb!.prepare('select id from delegations').all() as Array<{ id: string }>
-  ).map((row) => service.getOrThrow(row.id));
+  const rows = stack.core.services.mainDb!.prepare('select id from delegations').all() as Array<{
+    id: string;
+  }>;
+  return Promise.all(rows.map(async (row) => service.getOrThrow(row.id)));
 }
 
 describe('butler routing (D70 P4)', () => {
@@ -71,19 +75,25 @@ describe('butler routing (D70 P4)', () => {
     expect((card.content as { text: string }).text).toContain('文书');
     // 先卡后办：没点之前没有任何委派。
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(delegations(stack)).toHaveLength(0);
+    expect(await delegations(stack)).toHaveLength(0);
 
     llm.script('mock-main', [
       step()
         .expect((req) => last(req).includes('你安排吧'))
         .replyToolCall('delegate_to_bot', { bot_id: writer.id, task: '请写本周周报' }),
       step()
-        .expect((req) => last(req).includes('你安排吧') && JSON.stringify(req.body.messages).includes('delegation_id'))
+        .expect(
+          (req) =>
+            last(req).includes('你安排吧') &&
+            JSON.stringify(req.body.messages).includes('delegation_id'),
+        )
         .replyText('已经交给文书了。'),
       step()
         .expect((req) => last(req).includes('<trigger reason="delegation"'))
         .replyText('本周周报：……'),
-      step().expect((req) => last(req).includes('委派结果通知')).replyText('文书写好了。'),
+      step()
+        .expect((req) => last(req).includes('委派结果通知'))
+        .replyText('文书写好了。'),
     ]);
     const accepted = (await core.rpc.call('butler.acceptRoute', { messageId: card.id })) as {
       message: Message;
@@ -92,7 +102,7 @@ describe('butler routing (D70 P4)', () => {
     expect((accepted.message.content as { text: string }).text).toContain('你安排吧');
 
     const done = await waitFor(
-      () => delegations(stack).find((d) => d.status === 'completed') ?? null,
+      async () => (await delegations(stack)).find((d) => d.status === 'completed') ?? null,
       { timeoutMs: 20_000 },
     );
     expect(done.fromBotId).toBe(butler.id);
@@ -116,9 +126,9 @@ describe('butler routing (D70 P4)', () => {
     await sendBatch(core, conversationId, ['代码报错了']);
     const card = await waitFor(async () => routeCards(await listMessages(core, conversationId))[0]);
     expect(card.content).toMatchObject({ route: { kind: 'bot', botId: coder.id } });
-    await expect(
-      core.rpc.call('butler.acceptRoute', { messageId: card.id }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(core.rpc.call('butler.acceptRoute', { messageId: card.id })).rejects.toMatchObject(
+      { code: 'INVALID_INPUT' },
+    );
   }, 30_000);
 
   it('suggest_route 只给管家；目标不存在时工具报错且不出卡', async () => {
@@ -131,12 +141,15 @@ describe('butler routing (D70 P4)', () => {
       step()
         .expect((req) => last(req).includes('随便'))
         .replyToolCall('suggest_route', { route: 'bot', bot_id: 'bot_nope', reason: '瞎猜' }),
-      step().expect((req) => JSON.stringify(req.body.messages).includes('不存在或不可用')).replyText('我查一下通讯录。'),
+      step()
+        .expect((req) => JSON.stringify(req.body.messages).includes('不存在或不可用'))
+        .replyText('我查一下通讯录。'),
     ]);
     await sendBatch(core, conversationId, ['随便找个人']);
     await waitFor(async () =>
       (await listMessages(core, conversationId)).find(
-        (m) => m.senderType === 'bot' && (m.content as { text?: string }).text === '我查一下通讯录。',
+        (m) =>
+          m.senderType === 'bot' && (m.content as { text?: string }).text === '我查一下通讯录。',
       ),
     );
     expect(routeCards(await listMessages(core, conversationId))).toHaveLength(0);
@@ -145,7 +158,11 @@ describe('butler routing (D70 P4)', () => {
     const conv = (await core.rpc.call('conversations.openDirect', { botId: plain.id })) as {
       conversation: { id: string };
     };
-    llm.script('mock-main', [step().expect((req) => last(req).includes('你好')).replyText('你好')]);
+    llm.script('mock-main', [
+      step()
+        .expect((req) => last(req).includes('你好'))
+        .replyText('你好'),
+    ]);
     await sendBatch(core, conv.conversation.id, ['你好']);
     await waitFor(async () =>
       (await listMessages(core, conv.conversation.id)).find((m) => m.senderType === 'bot'),

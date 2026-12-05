@@ -146,7 +146,7 @@ describe('the clamp end to end (fake agent refusing concurrent prompts)', () => 
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ [SERIAL.id]: script }, started) as never,
     });
     hosts.push(host);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, type BotTemplate } from '@kepcup/shared';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -51,23 +52,24 @@ function makeRig(agentSelectable?: (agentId: string) => boolean): Rig {
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
   });
   runMigrations(db, migrationsUrl('main'));
+  const data = createSqliteDatabase(db);
   let tick = 0;
   const clock: Clock = { now: () => 1_000_000 + tick++ };
-  const bots = new BotsService(db, clock);
+  const bots = new BotsService(data, clock);
   const avatars = new BotAvatarService({ paths, clock, bots });
   const skills = new SkillsService({
     paths,
-    db,
+    db: data,
     clock,
     logger: stubLogger,
     bots: {
-      get: (id) => {
-        const bot = bots.get(id);
+      get: async (id) => {
+        const bot = await bots.get(id);
         return bot === null ? null : { id: bot.id, name: bot.name, status: bot.status };
       },
     },
     publish: () => {},
-    jobs: { enqueue: () => 'job_x' },
+    jobs: { enqueue: async () => 'job_x' },
   });
   const templates = new BotTemplateService({
     paths,
@@ -90,17 +92,17 @@ async function authorSkill(rig: Rig, botId: string, name: string): Promise<void>
   );
   writeFileSync(path.join(draft, 'scripts', 'run.sh'), '#!/usr/bin/env bash\necho ok\n');
   await rig.skills.promoteAuthored({ botId, name, draftDir: draft });
-  rig.skills.activateAuthored(botId, name);
+  await rig.skills.activateAuthored(botId, name);
 }
 
-function installImported(rig: Rig, botId: string, name: string): void {
+async function installImported(rig: Rig, botId: string, name: string): Promise<void> {
   const stagingDir = path.join(rig.paths.cacheDir, 'staging', `${name}-${botId}`);
   mkdirSync(stagingDir, { recursive: true });
   writeFileSync(
     path.join(stagingDir, 'SKILL.md'),
     `---\nname: ${name}\ndescription: ${name} 的描述\n---\n正文`,
   );
-  rig.skills.installImported({
+  await rig.skills.installImported({
     botId,
     conversationId: 'conv_x',
     name,
@@ -147,9 +149,9 @@ function writeTemplateJson(mutate: (template: BotTemplate) => void): string {
 }
 
 describe('Bot 模板导出', () => {
-  it('runtime 本机引用清空；模型/网络模式/能力包保留；preset 头像原样', () => {
+  it('runtime 本机引用清空；模型/网络模式/能力包保留；preset 头像原样', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({
+    const bot = await rig.bots.create({
       identity: { name: '小秘', bio: '整理助手', avatar: 'preset:circle:blue' },
       persona: { personality: '细致', tone: '温和', style: '', values: '', sample_dialogues: '' },
       runtime: {
@@ -165,7 +167,7 @@ describe('Bot 模板导出', () => {
         agent: { id: '', model: '', effort: '', permission: 'workspace', capabilities: ['web'] },
       },
     });
-    const template = rig.templates.buildTemplate(bot.id);
+    const template = await rig.templates.buildTemplate(bot.id);
     expect(template.profile.runtime).toMatchObject({
       model: 'zhipu/glm-4.7',
       network_policy: 'allowlist',
@@ -179,7 +181,7 @@ describe('Bot 模板导出', () => {
     expect(template.profile.identity.avatar).toBe('preset:circle:blue');
     expect(template.avatar).toBeUndefined();
     // preview 摘要给出剥离计数，确认页据此提示。
-    const preview = rig.templates.preview(bot.id);
+    const preview = await rig.templates.preview(bot.id);
     expect(preview.stripped).toEqual({
       mcpServers: 1,
       appConnections: 0,
@@ -192,14 +194,14 @@ describe('Bot 模板导出', () => {
 
   it('upload 头像内嵌字节、Profile 里剥离引用；自写技能带文件、已导入只记来源', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '猫猫', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '猫猫', bio: '' } });
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-    rig.avatars.upload(bot.id, 'image/png', png);
+    await rig.avatars.upload(bot.id, 'image/png', png);
     await authorSkill(rig, bot.id, 'weekly-report');
-    rig.skills.disable(bot.id, 'weekly-report');
-    installImported(rig, bot.id, 'deploy');
+    await rig.skills.disable(bot.id, 'weekly-report');
+    await installImported(rig, bot.id, 'deploy');
 
-    const template = rig.templates.buildTemplate(bot.id);
+    const template = await rig.templates.buildTemplate(bot.id);
     expect(template.profile.identity.avatar).toBeUndefined();
     expect(template.avatar).toEqual({ mime: 'image/png', base64: png.toString('base64') });
     expect(template.skills.authored).toEqual([
@@ -219,10 +221,10 @@ describe('Bot 模板导出', () => {
 
   it('导出写文件且 JSON 可读（格式/版本字段齐全）', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '导出者', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '导出者', bio: '' } });
     await authorSkill(rig, bot.id, 'hello');
     const target = path.join(dir, `export-${Math.random().toString(36).slice(2, 8)}.json`);
-    const result = rig.templates.exportTo(bot.id, target);
+    const result = await rig.templates.exportTo(bot.id, target);
     expect(result.counts).toEqual({ authoredSkills: 1, importedSkills: 0, hasAvatar: false });
     const parsed = JSON.parse(readFileSync(target, 'utf8'));
     expect(parsed.format).toBe(BOT_TEMPLATE_FORMAT);
@@ -234,14 +236,14 @@ describe('Bot 模板导出', () => {
 describe('Bot 模板导入', () => {
   it('跨设备往返：新 Bot 人设一致、自写技能落盘且 active、已导入技能只列清单', async () => {
     const source = makeRig();
-    const bot = source.bots.create({
+    const bot = await source.bots.create({
       identity: { name: '原机', bio: 'bio' },
       persona: { personality: '沉稳', tone: '', style: '', values: '', sample_dialogues: '' },
     });
     await authorSkill(source, bot.id, 'weekly-report');
-    installImported(source, bot.id, 'deploy');
+    await installImported(source, bot.id, 'deploy');
     const file = path.join(dir, `roundtrip-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(bot.id, file);
+    await source.templates.exportTo(bot.id, file);
 
     // 另一台设备：全新的 home/db。
     const target = makeRig();
@@ -254,7 +256,7 @@ describe('Bot 模板导入', () => {
     ]);
     expect(result.failedSkills).toEqual([]);
 
-    const created = target.bots.getOrThrow(result.botId);
+    const created = await target.bots.getOrThrow(result.botId);
     expect(created.profile.identity.name).toBe('原机');
     expect(created.profile.persona.personality).toBe('沉稳');
     expect(created.profile.runtime.mcp_server_ids).toEqual([]);
@@ -264,81 +266,81 @@ describe('Bot 模板导入', () => {
     expect(readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8')).toContain(
       '自己写的 weekly-report',
     );
-    expect(target.skills.botSkillRow(result.botId, 'weekly-report')).toMatchObject({
+    expect(await target.skills.botSkillRow(result.botId, 'weekly-report')).toMatchObject({
       kind: 'authored',
       status: 'active',
     });
     // deploy 未安装。
-    expect(target.skills.botSkillRow(result.botId, 'deploy')).toBeNull();
+    expect(await target.skills.botSkillRow(result.botId, 'deploy')).toBeNull();
   });
 
   it('上传头像的圆角方遮罩随模板导出/导入；圆形（默认）不写入模板', async () => {
     const source = makeRig();
-    const rounded = source.bots.create({ identity: { name: '圆角', bio: '' } });
+    const rounded = await source.bots.create({ identity: { name: '圆角', bio: '' } });
     const png = Buffer.from([9, 8, 7, 6]);
-    source.avatars.upload(rounded.id, 'image/png', png);
-    source.bots.setAvatarMask(rounded.id, 'rounded');
+    await source.avatars.upload(rounded.id, 'image/png', png);
+    await source.bots.setAvatarMask(rounded.id, 'rounded');
 
-    const circle = source.bots.create({ identity: { name: '圆形', bio: '' } });
-    source.avatars.upload(circle.id, 'image/png', png);
+    const circle = await source.bots.create({ identity: { name: '圆形', bio: '' } });
+    await source.avatars.upload(circle.id, 'image/png', png);
 
-    const roundedTemplate = source.templates.buildTemplate(rounded.id);
+    const roundedTemplate = await source.templates.buildTemplate(rounded.id);
     expect(roundedTemplate.avatarMask).toBe('rounded');
-    expect(source.templates.buildTemplate(circle.id).avatarMask).toBeUndefined();
+    expect((await source.templates.buildTemplate(circle.id)).avatarMask).toBeUndefined();
 
     const file = path.join(dir, `mask-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(rounded.id, file);
+    await source.templates.exportTo(rounded.id, file);
 
     const target = makeRig();
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
-    expect(target.bots.getOrThrow(result.botId).avatarMask).toBe('rounded');
+    expect((await target.bots.getOrThrow(result.botId)).avatarMask).toBe('rounded');
   });
 
   it('上传头像的非零内边距随模板导出/导入；0（默认）不写入模板', async () => {
     const source = makeRig();
-    const padded = source.bots.create({ identity: { name: '有边距', bio: '' } });
+    const padded = await source.bots.create({ identity: { name: '有边距', bio: '' } });
     const png = Buffer.from([9, 8, 7, 6]);
-    source.avatars.upload(padded.id, 'image/png', png);
-    source.bots.setAvatarPadding(padded.id, 4);
+    await source.avatars.upload(padded.id, 'image/png', png);
+    await source.bots.setAvatarPadding(padded.id, 4);
 
-    const plain = source.bots.create({ identity: { name: '无边距', bio: '' } });
-    source.avatars.upload(plain.id, 'image/png', png);
+    const plain = await source.bots.create({ identity: { name: '无边距', bio: '' } });
+    await source.avatars.upload(plain.id, 'image/png', png);
 
-    const paddedTemplate = source.templates.buildTemplate(padded.id);
+    const paddedTemplate = await source.templates.buildTemplate(padded.id);
     expect(paddedTemplate.avatarPadding).toBe(4);
-    expect(source.templates.buildTemplate(plain.id).avatarPadding).toBeUndefined();
+    expect((await source.templates.buildTemplate(plain.id)).avatarPadding).toBeUndefined();
 
     const file = path.join(dir, `padding-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(padded.id, file);
+    await source.templates.exportTo(padded.id, file);
 
     const target = makeRig();
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
-    expect(target.bots.getOrThrow(result.botId).avatarPadding).toBe(4);
+    expect((await target.bots.getOrThrow(result.botId)).avatarPadding).toBe(4);
   });
 
   it('强调色（accentColor）随模板导出/导入；默认 mono 与旧模板缺项都不写', async () => {
     const source = makeRig();
     const png = Buffer.from([9, 8, 7, 6]);
-    const colored = source.bots.create({ identity: { name: '有强调色', bio: '' } });
-    source.avatars.upload(colored.id, 'image/png', png);
-    source.bots.setAccentColor(colored.id, 'blue');
+    const colored = await source.bots.create({ identity: { name: '有强调色', bio: '' } });
+    await source.avatars.upload(colored.id, 'image/png', png);
+    await source.bots.setAccentColor(colored.id, 'blue');
 
-    const plain = source.bots.create({ identity: { name: '默认色', bio: '' } });
-    source.avatars.upload(plain.id, 'image/png', png);
+    const plain = await source.bots.create({ identity: { name: '默认色', bio: '' } });
+    await source.avatars.upload(plain.id, 'image/png', png);
 
-    expect(source.templates.buildTemplate(colored.id).accentColor).toBe('blue');
-    expect(source.templates.buildTemplate(plain.id).accentColor).toBeUndefined();
+    expect((await source.templates.buildTemplate(colored.id)).accentColor).toBe('blue');
+    expect((await source.templates.buildTemplate(plain.id)).accentColor).toBeUndefined();
 
     const file = path.join(dir, `accent-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(colored.id, file);
+    await source.templates.exportTo(colored.id, file);
 
     const target = makeRig();
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
     // 上传头像的 Bot：强调色只能来自模板，不能靠预置串推导。
-    expect(target.bots.getOrThrow(result.botId).accentColor).toBe('blue');
+    expect((await target.bots.getOrThrow(result.botId)).accentColor).toBe('blue');
 
     // 旧模板（没有 accentColor 字段）照常导入，强调色留空由渲染端回退。
     const legacy = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
@@ -351,28 +353,28 @@ describe('Bot 模板导入', () => {
     const legacyTarget = makeRig();
     const legacyInspect = legacyTarget.templates.inspect(legacyFile);
     const legacyResult = await legacyTarget.templates.importFrom(legacyFile, legacyInspect.sha256);
-    expect(legacyTarget.bots.getOrThrow(legacyResult.botId).accentColor).toBeUndefined();
+    expect((await legacyTarget.bots.getOrThrow(legacyResult.botId)).accentColor).toBeUndefined();
   });
 
   it('分类（kind）随模板导出/导入；未分类与旧模板缺项都不写', async () => {
     const source = makeRig();
-    const coding = source.bots.create(
+    const coding = await source.bots.create(
       { identity: { name: '编程搭档', bio: '' } },
       { interview: true },
     );
-    source.bots.setKindDuringSetup(coding.id, 'Coding'); // 内置 id 归一为 coding
-    const plain = source.bots.create({ identity: { name: '未分类', bio: '' } });
+    await source.bots.setKindDuringSetup(coding.id, 'Coding'); // 内置 id 归一为 coding
+    const plain = await source.bots.create({ identity: { name: '未分类', bio: '' } });
 
-    expect(source.templates.buildTemplate(coding.id).kind).toBe('coding');
-    expect(source.templates.buildTemplate(plain.id).kind).toBeUndefined();
+    expect((await source.templates.buildTemplate(coding.id)).kind).toBe('coding');
+    expect((await source.templates.buildTemplate(plain.id)).kind).toBeUndefined();
 
     const file = path.join(dir, `kind-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(coding.id, file);
+    await source.templates.exportTo(coding.id, file);
 
     const target = makeRig();
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
-    expect(target.bots.getOrThrow(result.botId).kind).toBe('coding');
+    expect((await target.bots.getOrThrow(result.botId)).kind).toBe('coding');
 
     // 旧模板（没有 kind 字段）照常导入：保持未分类，由消费方回退画像关键词。
     const legacy = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
@@ -382,12 +384,12 @@ describe('Bot 模板导入', () => {
     const legacyTarget = makeRig();
     const legacyInspect = legacyTarget.templates.inspect(legacyFile);
     const legacyResult = await legacyTarget.templates.importFrom(legacyFile, legacyInspect.sha256);
-    expect(legacyTarget.bots.getOrThrow(legacyResult.botId).kind).toBeNull();
+    expect((await legacyTarget.bots.getOrThrow(legacyResult.botId)).kind).toBeNull();
   });
 
   it('upload 头像随模板恢复；agent 引擎在本机不可用回退内置', async () => {
     const source = makeRig();
-    const bot = source.bots.create({
+    const bot = await source.bots.create({
       identity: { name: '带图', bio: '' },
       runtime: {
         agent: {
@@ -400,14 +402,14 @@ describe('Bot 模板导入', () => {
       },
     });
     const png = Buffer.from([1, 2, 3, 4]);
-    source.avatars.upload(bot.id, 'image/png', png);
+    await source.avatars.upload(bot.id, 'image/png', png);
     const file = path.join(dir, `agent-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(bot.id, file);
+    await source.templates.exportTo(bot.id, file);
 
     const target = makeRig(() => false); // 本机没有任何可用智能体
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
-    const created = target.bots.getOrThrow(result.botId);
+    const created = await target.bots.getOrThrow(result.botId);
     // 2026-11 修订三态：不可用的外部智能体回退**显式内置**（'' 已是「跟随应用
     // 默认」，不保证内置），任务模型清空、档位与能力包保留（应用级语义）。
     expect(created.profile.runtime.agent.id).toBe('builtin');
@@ -416,13 +418,13 @@ describe('Bot 模板导入', () => {
     expect(created.profile.runtime.agent.capabilities).toEqual(['web']);
     // 头像恢复为 upload: 引用且字节可读。
     expect(created.avatar?.startsWith('upload:')).toBe(true);
-    const read = target.avatars.read(result.botId, created.avatar!.slice('upload:'.length));
+    const read = await target.avatars.read(result.botId, created.avatar!.slice('upload:'.length));
     expect(Buffer.from(read.base64, 'base64')).toEqual(png);
   });
 
   it("模板携带 'builtin' 任务引擎直通（含任务模型），不受可选性校验影响", async () => {
     const source = makeRig();
-    const bot = source.bots.create({
+    const bot = await source.bots.create({
       identity: { name: '内置任务', bio: '' },
       runtime: {
         agent: {
@@ -435,12 +437,12 @@ describe('Bot 模板导入', () => {
       },
     });
     const file = path.join(dir, `builtin-${Math.random().toString(36).slice(2, 8)}.json`);
-    source.templates.exportTo(bot.id, file);
+    await source.templates.exportTo(bot.id, file);
 
     const target = makeRig(() => false); // 本机没有任何可用外部智能体
     const { sha256 } = target.templates.inspect(file);
     const result = await target.templates.importFrom(file, sha256);
-    const created = target.bots.getOrThrow(result.botId);
+    const created = await target.bots.getOrThrow(result.botId);
     expect(created.profile.runtime.agent).toMatchObject({
       id: 'builtin',
       model: 'custom:mock/mock-main',
@@ -515,7 +517,7 @@ describe('Bot 模板导入', () => {
       'too-big',
       'wrong-name',
     ]);
-    expect(rig.bots.getOrThrow(result.botId).profile.identity.name).toBe('模板Bot');
+    expect((await rig.bots.getOrThrow(result.botId)).profile.identity.name).toBe('模板Bot');
   });
 
   it('模板里残留的本机引用在导入时被强制清空（防御纵深）', async () => {
@@ -531,7 +533,7 @@ describe('Bot 模板导入', () => {
     });
     const { sha256 } = rig.templates.inspect(file);
     const result = await rig.templates.importFrom(file, sha256);
-    const runtime = rig.bots.getOrThrow(result.botId).profile.runtime;
+    const runtime = (await rig.bots.getOrThrow(result.botId)).profile.runtime;
     expect(runtime.mcp_server_ids).toEqual([]);
     expect(runtime.browser_profile).toBe('');
     expect(runtime.inkcop_agent_keys).toEqual([]);
@@ -544,48 +546,50 @@ describe('Bot 模板导入', () => {
 describe('Bot 模板边界与限额', () => {
   it('头像只保留可移植的 preset 引用：脏值 / 超长值 / 裸 upload 引用全部丢弃', async () => {
     const rig = makeRig();
-    const dirty = rig.bots.create({
+    const dirty = await rig.bots.create({
       identity: { name: '脏头像', bio: '', avatar: 'not-a-preset' as unknown as string },
     });
-    expect(rig.templates.buildTemplate(dirty.id).profile.identity.avatar).toBeUndefined();
+    expect((await rig.templates.buildTemplate(dirty.id)).profile.identity.avatar).toBeUndefined();
 
-    const huge = rig.bots.create({
+    const huge = await rig.bots.create({
       identity: { name: '超长头像', bio: '', avatar: `preset:${'x'.repeat(5000)}` },
     });
-    expect(rig.templates.buildTemplate(huge.id).profile.identity.avatar).toBeUndefined();
+    expect((await rig.templates.buildTemplate(huge.id)).profile.identity.avatar).toBeUndefined();
 
-    const legacy = rig.bots.create({
+    const legacy = await rig.bots.create({
       identity: { name: '旧相对路径', bio: '', avatar: 'avatars/legacy.png' },
     });
-    expect(rig.templates.buildTemplate(legacy.id).profile.identity.avatar).toBeUndefined();
+    expect((await rig.templates.buildTemplate(legacy.id)).profile.identity.avatar).toBeUndefined();
 
-    const preset = rig.bots.create({
+    const preset = await rig.bots.create({
       identity: { name: '正常预置', bio: '', avatar: 'preset:hex:red' },
     });
-    expect(rig.templates.buildTemplate(preset.id).profile.identity.avatar).toBe('preset:hex:red');
+    expect((await rig.templates.buildTemplate(preset.id)).profile.identity.avatar).toBe(
+      'preset:hex:red',
+    );
   });
 
   it('imported 技能 library_id 为 null 时 sourceUrl 为 null，不抛错', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '来源', bio: '' } });
-    installImported(rig, bot.id, 'deploy');
+    const bot = await rig.bots.create({ identity: { name: '来源', bio: '' } });
+    await installImported(rig, bot.id, 'deploy');
     rig.db.prepare("update bot_skills set library_id = null where name = 'deploy'").run();
-    const template = rig.templates.buildTemplate(bot.id);
+    const template = await rig.templates.buildTemplate(bot.id);
     expect(template.skills.imported).toEqual([{ name: 'deploy', sourceUrl: null }]);
   });
 
   it('authored 技能目录已不在磁盘（外部删除）时静默跳过', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '目录丢失', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '目录丢失', bio: '' } });
     await authorSkill(rig, bot.id, 'vanished');
     rmSync(botSkillDir(rig.paths, bot.id, 'vanished'), { recursive: true, force: true });
-    const template = rig.templates.buildTemplate(bot.id);
+    const template = await rig.templates.buildTemplate(bot.id);
     expect(template.skills.authored).toEqual([]);
   });
 
   it('模板序列化超过 jsonBytes 上限时 exportTo 拒绝（不静默截断）', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '大模板', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '大模板', bio: '' } });
     // 5 个技能 × 3 个 256KB 文件 ≈ 3.9MB 二进制 → base64 ≈ 5.2MB > 4MB JSON 上限。
     for (let i = 0; i < 5; i++) {
       const name = `bulky-${i}`;
@@ -599,46 +603,56 @@ describe('Bot 模板边界与限额', () => {
         writeFileSync(path.join(draft, `blob-${j}.bin`), Buffer.alloc(256 * 1024, i * 3 + j));
       }
       await rig.skills.promoteAuthored({ botId: bot.id, name, draftDir: draft });
-      rig.skills.activateAuthored(bot.id, name);
+      await rig.skills.activateAuthored(bot.id, name);
     }
     const target = path.join(dir, `too-big-${Math.random().toString(36).slice(2, 8)}.json`);
-    expect(() => rig.templates.exportTo(bot.id, target)).toThrowError(/上限/);
-    expect(rig.templates.buildTemplate(bot.id).skills.authored).toHaveLength(5);
+    await expect((async () => rig.templates.exportTo(bot.id, target))()).rejects.toThrowError(
+      /上限/,
+    );
+    expect((await rig.templates.buildTemplate(bot.id)).skills.authored).toHaveLength(5);
   });
 
   it('exportTo 目标路径的父目录是文件时抛错，不产生半截文件', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '坏路径', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '坏路径', bio: '' } });
     const notADir = path.join(dir, `plain-${Math.random().toString(36).slice(2, 8)}.txt`);
     writeFileSync(notADir, '占位', 'utf8');
-    expect(() => rig.templates.exportTo(bot.id, path.join(notADir, 'out.json'))).toThrow();
+    await expect(
+      (async () => rig.templates.exportTo(bot.id, path.join(notADir, 'out.json')))(),
+    ).rejects.toThrow();
     // mkdirSync 在写临时文件之前就失败：占位文件原样、目标从未被创建。
     expect(readFileSync(notADir, 'utf8')).toBe('占位');
   });
 
   it('技能目录含点文件 / 中文文件名时报可读错误并列出路径（不是 INTERNAL）', async () => {
     const rig = makeRig();
-    const dotfile = rig.bots.create({ identity: { name: '点文件', bio: '' } });
+    const dotfile = await rig.bots.create({ identity: { name: '点文件', bio: '' } });
     await authorSkill(rig, dotfile.id, 'with-dotfile');
     writeFileSync(path.join(botSkillDir(rig.paths, dotfile.id, 'with-dotfile'), '.gitignore'), 'x');
     // buildTemplate / preview / exportTo 都是同步抛 AppError（不是裸 ZodError）。
-    expect(() => rig.templates.buildTemplate(dotfile.id)).toThrowError(/\.gitignore.*不可移植/s);
-    expect(() => rig.templates.preview(dotfile.id)).toThrowError(/\.gitignore/);
+    await expect((async () => rig.templates.buildTemplate(dotfile.id))()).rejects.toThrowError(
+      /\.gitignore.*不可移植/s,
+    );
+    await expect((async () => rig.templates.preview(dotfile.id))()).rejects.toThrowError(
+      /\.gitignore/,
+    );
 
-    const cjk = rig.bots.create({ identity: { name: '中文名', bio: '' } });
+    const cjk = await rig.bots.create({ identity: { name: '中文名', bio: '' } });
     await authorSkill(rig, cjk.id, 'with-cjk');
     writeFileSync(path.join(botSkillDir(rig.paths, cjk.id, 'with-cjk'), '说明.md'), '说明');
-    expect(() => rig.templates.exportTo(cjk.id, path.join(dir, 'cjk.json'))).toThrowError(
-      /说明\.md/,
-    );
+    await expect(
+      (async () => rig.templates.exportTo(cjk.id, path.join(dir, 'cjk.json')))(),
+    ).rejects.toThrowError(/说明\.md/);
   });
 
   it('自写技能超过 20 个时导出拒绝（不静默截断）', async () => {
     const rig = makeRig();
-    const bot = rig.bots.create({ identity: { name: '多技能', bio: '' } });
+    const bot = await rig.bots.create({ identity: { name: '多技能', bio: '' } });
     for (let i = 0; i < 21; i++) {
       await authorSkill(rig, bot.id, `tiny-${i}`);
     }
-    expect(() => rig.templates.buildTemplate(bot.id)).toThrowError(/超过 20 个/);
+    await expect((async () => rig.templates.buildTemplate(bot.id))()).rejects.toThrowError(
+      /超过 20 个/,
+    );
   });
 });

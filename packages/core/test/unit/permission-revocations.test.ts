@@ -120,16 +120,16 @@ describe('serversRemovedFromBot', () => {
 });
 
 describe('PermissionRevocations', () => {
-  it('sums listener counts, survives a throwing listener, ignores events without bots', () => {
+  it('sums listener counts, survives a throwing listener, ignores events without bots', async () => {
     const events = new PermissionRevocations();
     events.on(() => 2);
     events.on(() => {
       throw new Error('boom');
     });
     const off = events.on(() => 1);
-    expect(events.emit({ scope: 'path', conversationId: 'c', botIds: ['b'] })).toBe(3);
+    expect(await events.emit({ scope: 'path', conversationId: 'c', botIds: ['b'] })).toBe(3);
     off();
-    expect(events.emit({ scope: 'mcp', botIds: ['b'], serverId: 's' })).toBe(2);
-    expect(events.emit({ scope: 'mcp', botIds: [], serverId: 's' })).toBe(0);
+    expect(await events.emit({ scope: 'mcp', botIds: ['b'], serverId: 's' })).toBe(2);
+    expect(await events.emit({ scope: 'mcp', botIds: [], serverId: 's' })).toBe(0);
   });
 });

@@ -13,33 +13,33 @@ afterEach(() => {
 const LOGGER = { info() {}, warn() {}, error() {}, debug() {} } as never;
 
 describe('recoverInterruptedConnections', () => {
-  it('drops catalog scratch rows without tokens; resets custom rows; keeps token holders', () => {
+  it('drops catalog scratch rows without tokens; resets custom rows; keeps token holders', async () => {
     app = openAppAuthEnv();
     const { store, vault, env } = app;
-    const scratch = store.create({
+    const scratch = await store.create({
       connectorId: 'notion',
       label: 'tmp',
       serverUrl: 'https://x/mcp',
       status: 'connecting',
     });
-    const custom = store.ensureCustom('mine', {
+    const custom = await store.ensureCustom('mine', {
       label: 'mine',
       serverUrl: 'https://y/mcp',
       status: 'connecting',
     });
-    const withTokens = store.create({
+    const withTokens = await store.create({
       connectorId: 'notion',
       label: 'ok',
       serverUrl: 'https://x/mcp',
       status: 'connecting',
     });
-    vault.saveTokens(withTokens.id, {
+    await vault.saveTokens(withTokens.id, {
       access_token: 'tok-access-1',
       token_type: 'Bearer',
       refresh_token: 'tok-refresh-1',
     });
 
-    const recovered = recoverInterruptedConnections({
+    const recovered = await recoverInterruptedConnections({
       store,
       vault,
       clock: env.clock,
@@ -47,8 +47,8 @@ describe('recoverInterruptedConnections', () => {
     });
 
     expect(recovered.sort()).toEqual([scratch.id, custom.id, withTokens.id].sort());
-    expect(store.get(scratch.id)).toBeNull();
-    expect(store.get(custom.id)!.status).toBe('not_connected');
-    expect(store.get(withTokens.id)!.status).toBe('connected');
+    expect(await store.get(scratch.id)).toBeNull();
+    expect((await store.get(custom.id))!.status).toBe('not_connected');
+    expect((await store.get(withTokens.id))!.status).toBe('connected');
   });
 });

@@ -36,7 +36,11 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
     const bot = await makeBot(stack.core, '阿检');
     botId = bot.id;
     conversationId = (await openDirect(stack.core, bot.id)).id;
-    workspace = workspacePathFor(resolvePaths(stack.core.services.paths.home), botId, conversationId);
+    workspace = workspacePathFor(
+      resolvePaths(stack.core.services.paths.home),
+      botId,
+      conversationId,
+    );
   });
 
   afterAll(async () => {
@@ -44,15 +48,17 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
   });
 
   const ingestJobs = (): JobRowLite[] =>
-    stack.core.services.mainDb!
-      .prepare("select id, status, last_error, payload_json from jobs where type = 'wiki_ingest'")
+    stack.core.services
+      .mainDb!.prepare(
+        "select id, status, last_error, payload_json from jobs where type = 'wiki_ingest'",
+      )
       .all() as JobRowLite[];
 
-  const enqueueSuggestion = (
+  const enqueueSuggestion = async (
     payload: Record<string, unknown>,
     conversation: string | null = conversationId,
-  ): string =>
-    stack.core.services.domain!.jobs.enqueue({
+  ): Promise<string> =>
+    await stack.core.services.domain!.jobs.enqueue({
       type: 'wiki_suggestion',
       botId,
       conversationId: conversation,
@@ -63,8 +69,8 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
   const waitSuggestionDone = async (jobId: string): Promise<void> => {
     await waitFor(
       () => {
-        const row = stack.core.services.mainDb!
-          .prepare('select status from jobs where id = ?')
+        const row = stack.core.services
+          .mainDb!.prepare('select status from jobs where id = ?')
           .get(jobId) as { status: string } | undefined;
         return row?.status === 'done' ? true : null;
       },
@@ -82,7 +88,11 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
     });
     try {
       await waitSuggestionDone(
-        enqueueSuggestion({ sourceType: 'workspace_file', ref: dir, note: '目录不能直接入库' }),
+        await enqueueSuggestion({
+          sourceType: 'workspace_file',
+          ref: dir,
+          note: '目录不能直接入库',
+        }),
       );
       // 留一个调度窗口，确认丢弃之后 runner 没有继续登记。
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -98,7 +108,7 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
     writeFileSync(file, '# 资料\n\n真实文件内容。\n', 'utf8');
     const before = ingestJobs().length;
     await waitSuggestionDone(
-      enqueueSuggestion({ sourceType: 'workspace_file', ref: file, note: '真实文件' }),
+      await enqueueSuggestion({ sourceType: 'workspace_file', ref: file, note: '真实文件' }),
     );
     const fresh = await waitFor(
       () => {
@@ -118,7 +128,7 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
     const file = path.join(workspace, 'suggest-real.md');
     const before = ingestJobs().length;
     await waitSuggestionDone(
-      enqueueSuggestion({ sourceType: 'workspace_file', ref: file, note: '没有对话' }, null),
+      await enqueueSuggestion({ sourceType: 'workspace_file', ref: file, note: '没有对话' }, null),
     );
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(ingestJobs().length).toBe(before);

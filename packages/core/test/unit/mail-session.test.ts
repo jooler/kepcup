@@ -84,11 +84,11 @@ function harness(overrides: Partial<MailAccountRecord> = {}): Harness {
       h.clients.push(result);
       return result;
     },
-    load: () => h.record,
-    password: () => 'secret',
-    onReady: (_id, listen, mailbox) => h.ready.push({ listen, mailbox }),
-    onMessages: (_id, messages) => h.messages.push(messages),
-    onFailure: (_id, error, streak, info) => h.failures.push({ error, streak, info }),
+    load: async () => h.record,
+    password: async () => 'secret',
+    onReady: async (_id, listen, mailbox) => void h.ready.push({ listen, mailbox }),
+    onMessages: async (_id, messages) => void h.messages.push(messages),
+    onFailure: async (_id, error, streak, info) => void h.failures.push({ error, streak, info }),
     logger,
     backoffMs: (n) => {
       h.backoffArgs.push(n);
@@ -109,7 +109,10 @@ function authError(text = 'Invalid credentials'): Error {
 
 /** imapflow 对任何 LOGIN 的 NO 都会设 authenticationFailed，没有 serverResponseCode 的版本。 */
 function loginNo(text: string): Error {
-  return Object.assign(new Error('Command failed'), { authenticationFailed: true, responseText: text });
+  return Object.assign(new Error('Command failed'), {
+    authenticationFailed: true,
+    responseText: text,
+  });
 }
 
 describe('failure streak (review #2)', () => {
@@ -263,11 +266,11 @@ describe('authentication failure (review #8)', () => {
       open: async () => {
         throw new Error('should not connect without a password');
       },
-      load: () => h.record,
-      password: () => null,
-      onReady: () => undefined,
-      onMessages: () => undefined,
-      onFailure: (_id, error, streak, info) => h.failures.push({ error, streak, info }),
+      load: async () => h.record,
+      password: async () => null,
+      onReady: async () => undefined,
+      onMessages: async () => undefined,
+      onFailure: async (_id, error, streak, info) => void h.failures.push({ error, streak, info }),
       logger,
       backoffMs: () => 5,
     });

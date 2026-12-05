@@ -17,6 +17,12 @@ const stacks: TestStack[] = [];
 afterEach(async () => {
   for (const stack of stacks.splice(0)) {
     stack.llm.releaseAll();
+    // 释放剧本后等执行体收尾（finish 里的 #pump 是异步的），避免清理关库后
+    // 后台还在读库产生 DB_CLOSED。
+    await waitFor(
+      () => (stack.core.services.orchestrator!.tasks.launchedCount() === 0 ? true : null),
+      { label: 'tasks finished', timeoutMs: 5_000 },
+    );
     await stack.cleanup();
   }
 });
@@ -44,8 +50,8 @@ function taskIdentity(taskId: string, botId: string, conversationId: string): Ru
 
 function waitStatus(stack: TestStack, taskId: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(taskId);
+    async () => {
+      const run = await domain(stack).runs.get(taskId);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -59,7 +65,7 @@ async function startTask(
   marker: string,
   writes: boolean | string[],
 ) {
-  const started = host(stack).start(
+  const started = await host(stack).start(
     { runId: 'run_turn_1', botId, conversationId, loopType: 'turn' },
     { title: 'peer', instruction: marker, sourceMessageIds: [], writes },
   );
@@ -76,7 +82,7 @@ describe('D123 runtime claims', () => {
     llm.script('mock-main', [step().expect(isTaskRequest('TASK-CLAIM')).hold().replyText('ok')]);
     const identity = await startTask(stack, bot.id, conv.id, 'TASK-CLAIM', ['apps/**']);
 
-    const first = host(stack).claim(identity, {
+    const first = await host(stack).claim(identity, {
       paths: ['./apps/shared/', 'apps/shared/**'],
       reason: '要改公共组件',
     });
@@ -85,13 +91,13 @@ describe('D123 runtime claims', () => {
 
     // A second claim merges into the existing set (design §5: re-claiming the
     // same path is idempotent, it must not silently drop the earlier paths).
-    const again = host(stack).claim(identity, {
+    const again = await host(stack).claim(identity, {
       paths: ['apps/shared'],
       reason: '再确认一下',
     });
     expect(again.paths).toEqual(['apps/shared', 'apps/shared/**']);
 
-    const view = host(stack).view(identity.runId)!;
+    const view = (await host(stack).view(identity.runId))!;
     expect(view.writeDomains).toEqual(['apps/**']);
     expect(view.claims).toEqual([
       {
@@ -102,13 +108,15 @@ describe('D123 runtime claims', () => {
     ]);
 
     // Release one path, then everything.
-    expect(host(stack).release(identity, { paths: ['apps/shared'] })).toEqual(['apps/shared']);
-    expect(host(stack).view(identity.runId)!.claims).toEqual([
+    expect(await host(stack).release(identity, { paths: ['apps/shared'] })).toEqual([
+      'apps/shared',
+    ]);
+    expect((await host(stack).view(identity.runId))!.claims).toEqual([
       { paths: ['apps/shared/**'], reason: '再确认一下', since: expect.any(Number) },
     ]);
-    host(stack).claim(identity, { paths: ['apps/shared/**'], reason: 'x' });
-    expect(host(stack).release(identity, {})).toEqual(['apps/shared/**']);
-    expect(host(stack).view(identity.runId)!.claims).toEqual([]);
+    await host(stack).claim(identity, { paths: ['apps/shared/**'], reason: 'x' });
+    expect(await host(stack).release(identity, {})).toEqual(['apps/shared/**']);
+    expect((await host(stack).view(identity.runId))!.claims).toEqual([]);
     llm.releaseAll();
   }, 30_000);
 
@@ -122,19 +130,19 @@ describe('D123 runtime claims', () => {
       step().expect(isTaskRequest('TASK-R')).hold().replyText('R'),
     ]);
     const scoped = await startTask(stack, bot.id, conv.id, 'TASK-A', ['apps/**']);
-    expect(() => host(stack).claim(scoped, { paths: ['lib/**'], reason: 'x' })).toThrow(
+    await expect(host(stack).claim(scoped, { paths: ['lib/**'], reason: 'x' })).rejects.toThrow(
       /写域内/,
     );
-    expect(() => host(stack).claim(scoped, { paths: ['/etc/passwd'], reason: 'x' })).toThrow(
-      /绝对路径/,
-    );
-    expect(() => host(stack).claim(scoped, { paths: ['../outside/**'], reason: 'x' })).toThrow(
-      /\.\./,
-    );
-    expect(host(stack).view(scoped.runId)!.claims).toEqual([]);
+    await expect(
+      host(stack).claim(scoped, { paths: ['/etc/passwd'], reason: 'x' }),
+    ).rejects.toThrow(/绝对路径/);
+    await expect(
+      host(stack).claim(scoped, { paths: ['../outside/**'], reason: 'x' }),
+    ).rejects.toThrow(/\.\./);
+    expect((await host(stack).view(scoped.runId))!.claims).toEqual([]);
 
     const readOnly = await startTask(stack, bot.id, conv.id, 'TASK-R', false);
-    expect(() => host(stack).claim(readOnly, { paths: ['apps/**'], reason: 'x' })).toThrow(
+    await expect(host(stack).claim(readOnly, { paths: ['apps/**'], reason: 'x' })).rejects.toThrow(
       /只读任务/,
     );
     llm.releaseAll();
@@ -147,14 +155,14 @@ describe('D123 runtime claims', () => {
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [step().expect(isTaskRequest('TASK-S')).hold().replyText('S')]);
     const identity = await startTask(stack, bot.id, conv.id, 'TASK-S', ['apps/**']);
-    host(stack).claim(identity, { paths: ['apps/shared/**'], reason: 'x' });
-    expect(host(stack).view(identity.runId)!.claims).toHaveLength(1);
+    await host(stack).claim(identity, { paths: ['apps/shared/**'], reason: 'x' });
+    expect((await host(stack).view(identity.runId))!.claims).toHaveLength(1);
 
-    host(stack).cancel({ runId: 'run_turn_1', botId: bot.id, conversationId: conv.id, loopType: 'turn' }, {
-      taskId: identity.runId,
-      reason: '用户取消',
-    });
+    await host(stack).cancel(
+      { runId: 'run_turn_1', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
+      { taskId: identity.runId, reason: '用户取消' },
+    );
     await waitStatus(stack, identity.runId, ['cancelled'], 'task cancelled');
-    expect(host(stack).view(identity.runId)!.claims).toEqual([]);
+    expect((await host(stack).view(identity.runId))!.claims).toEqual([]);
   }, 30_000);
 });

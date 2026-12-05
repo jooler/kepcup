@@ -65,21 +65,19 @@ describe('62.11 C9 workdir 根约束', () => {
     // 直接走 domain 落一个根外的绑定（绕过 select 的校验，模拟宿主配置变更 /
     // 既有数据），start_task 以 cwd:'workdir' 派任务时被 resolveCwd 断言拦下。
     const domain = stack.core.services.domain!;
-    const workdir = domain.workdirs.ensureByPath(outside, stack.core.services.paths.home);
+    const workdir = await domain.workdirs.ensureByPath(outside, stack.core.services.paths.home);
     domain.conversations.setWorkdir(conversationId, workdir.id);
 
     const before = (await stack.core.rpc.call('runs.list', { conversationId, limit: 50 })) as {
       runs: Array<{ loopType: string }>;
     };
     stack.llm.script('mock-main', [
-      step()
-        .inTurn()
-        .replyToolCall('start_task', {
-          instruction: '看看目录里有什么',
-          source_message_ids: [],
-          cwd: 'workdir',
-          writes: false,
-        }),
+      step().inTurn().replyToolCall('start_task', {
+        instruction: '看看目录里有什么',
+        source_message_ids: [],
+        cwd: 'workdir',
+        writes: false,
+      }),
       step().inTurn().replyText('任务派失败了，我直接说明。'),
     ]);
     await sendBatch(stack.core, conversationId, ['看看目录']);
@@ -88,17 +86,17 @@ describe('62.11 C9 workdir 根约束', () => {
     const after = (await stack.core.rpc.call('runs.list', { conversationId, limit: 50 })) as {
       runs: Array<{ loopType: string }>;
     };
-    expect(
-      after.runs.filter((r) => r.loopType === 'task').length,
-    ).toBe(before.runs.filter((r) => r.loopType === 'task').length);
+    expect(after.runs.filter((r) => r.loopType === 'task').length).toBe(
+      before.runs.filter((r) => r.loopType === 'task').length,
+    );
   });
 
-  it('provisionWorkdir：在 roots[0] 下建目录并绑定', () => {
+  it('provisionWorkdir：在 roots[0] 下建目录并绑定', async () => {
     const ops = stack.core.services.principalOps!;
-    const workdir = ops.provisionWorkdir(conversationId, '报表 项目!');
+    const workdir = await ops.provisionWorkdir(conversationId, '报表 项目!');
     expect(workdir.path.startsWith(root)).toBe(true);
     expect(workdir.status).toBe('available');
-    const bound = stack.core.services.domain!.conversations.get(conversationId);
+    const bound = await stack.core.services.domain!.conversations.get(conversationId);
     expect(bound?.workdirId).toBe(workdir.id);
   });
 });
@@ -126,11 +124,8 @@ describe('62.11 C9 未配置根 = 现状', () => {
       path: outside,
     })) as { workdir: { path: string } };
     expect(result.workdir.path).toBe(outside);
-    try {
-      stack.core.services.principalOps!.provisionWorkdir(conversationId, '随便');
-      expect.unreachable('provisionWorkdir should fail without roots');
-    } catch (error) {
-      expect((error as { code?: string }).code).toBe('INVALID_INPUT');
-    }
+    await expect(
+      stack.core.services.principalOps!.provisionWorkdir(conversationId, '随便'),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   });
 });

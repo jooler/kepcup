@@ -244,7 +244,7 @@ describe('§6.2 污点外发控制', () => {
     // A plain approval is「仅这一次」: no duration recorded, no allowance armed.
     const decided = await egressCards(env, conv.id);
     expect(decided.find((a) => a.id === fetchCard.id)!.decision).toBeNull();
-    expect(services.taint!.isTainted(bot.id, conv.id)).toBe(true);
+    expect(await services.taint!.isTainted(bot.id, conv.id)).toBe(true);
 
     // 2. A later task of the same conversation: still tainted → web_search carded; deny stops it.
     llm.script(
@@ -321,7 +321,7 @@ describe('§6.2 污点外发控制', () => {
     await sendDrafts(core, group.id, [{ text: '抓一下', mentions: [bot.id] }]);
     await nextTask(env, group.id, 'completed', seen);
     expect(await egressCards(env, group.id)).toEqual([]);
-    expect(services.taint!.isTainted(bot.id, group.id)).toBe(false);
+    expect(await services.taint!.isTainted(bot.id, group.id)).toBe(false);
 
     // 6. A failed run that read app data, then runs.retry: the retry's web_fetch is carded.
     llm.script('mock-main', [
@@ -334,7 +334,7 @@ describe('§6.2 污点外发控制', () => {
     ]);
     await sendDrafts(core, group.id, [{ text: '读笔记', mentions: [bot.id] }]);
     const failed = await nextTask(env, group.id, 'failed', seen);
-    expect(services.taint!.isTainted(bot.id, group.id)).toBe(true);
+    expect(await services.taint!.isTainted(bot.id, group.id)).toBe(true);
     llm.script('mock-main', [
       step().inTask().replyToolCall('web_fetch', { url: LEAK_URL }),
       step().inTask().replyText('重试完成'),
@@ -383,9 +383,9 @@ describe('§6.2 污点外发控制', () => {
     );
     expect(autoMcp).toHaveLength(1);
     expect(autoMcp[0]!.payload).toMatchObject({ tainted: true });
-    const audited = services
-      .domain!.audit.listByConversation(conv.id, 200)
-      .filter((a) => a.action === 'egress_tainted');
+    const audited = (await services.domain!.audit.listByConversation(conv.id, 200)).filter(
+      (a) => a.action === 'egress_tainted',
+    );
     // The tainted mcp_tool approval is audited as an app_tool channel with the tool + full args.
     expect(audited.map((a) => a.detail['channel']).sort()).toEqual([
       'app_tool',
@@ -457,7 +457,11 @@ describe('§6.2 污点外发控制', () => {
     );
     await sendBatch(core, conv.id, ['读一下笔记再发出去']);
     const fetchCard = await pendingEgress(env, conv.id, 'web_fetch');
-    await env.call('approvals.decide', { id: fetchCard.id, approve: true, duration: 'conversation' });
+    await env.call('approvals.decide', {
+      id: fetchCard.id,
+      approve: true,
+      duration: 'conversation',
+    });
     await nextTask(env, conv.id, 'completed', seen);
     const decided = await egressCards(env, conv.id);
     expect(decided.find((a) => a.id === fetchCard.id)!.decision).toEqual({
@@ -571,7 +575,7 @@ describe('§6.2 污点外发控制', () => {
     ]);
     await sendBatch(core, aConv, ['读一下笔记']);
     await nextTask(env, aConv, 'completed', seen);
-    expect(services.taint!.isTainted(a.id, aConv)).toBe(true);
+    expect(await services.taint!.isTainted(a.id, aConv)).toBe(true);
 
     const isDelegated = (req: { lastUserText(): string }) =>
       req.lastUserText().includes('<trigger reason="delegation"');
@@ -604,16 +608,16 @@ describe('§6.2 污点外发控制', () => {
     ]);
     await sendBatch(core, aConv, ['转交给小乙']);
     const delegation = await waitFor(
-      () =>
-        services
-          .domain!.delegations.listActive()
-          .find((d) => d.fromBotId === a.id && d.toConversationId !== null) ?? null,
+      async () =>
+        (await services.domain!.delegations.listActive()).find(
+          (d) => d.fromBotId === a.id && d.toConversationId !== null,
+        ) ?? null,
       { label: 'delegation delivered', timeoutMs: 30_000 },
     );
     const exchange = delegation.exchangeConversationId!;
     // B never read app data, yet its execution home — the exchange conversation
     // where the delegated turn and its task run (v2.3) — inherited A's taint ...
-    expect(services.taint!.isTainted(b.id, exchange)).toBe(true);
+    expect(await services.taint!.isTainted(b.id, exchange)).toBe(true);
     // ... so its web_fetch is carded, the card landing in the issuer's chat.
     const card = await pendingEgress(env, aConv, 'web_fetch');
     expect(card.payload['target']).toBe(LEAK_URL);

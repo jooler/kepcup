@@ -78,7 +78,10 @@ function service(): WorktreeService {
 /** git worktree list uses long forward-slash paths; Node may have 8.3 names. */
 function listHasPath(listed: string, worktreePath: string): boolean {
   const normalize = (value: string) =>
-    value.replaceAll('\\', '/').replace(/^\/\/\?\//, '').toLowerCase();
+    value
+      .replaceAll('\\', '/')
+      .replace(/^\/\/\?\//, '')
+      .toLowerCase();
   const listedNorm = normalize(listed);
   const candidates = new Set([worktreePath]);
   try {
@@ -173,8 +176,15 @@ describe('D140-4 WorktreeService', () => {
     // symlinks are skipped (a link target outside the tree must never be copied)
     if (process.platform !== 'win32') {
       writeFileSync(path.join(workdir, 'link-target.txt'), 'target\n');
-      spawnSync('ln', ['-s', path.join(workdir, 'link-target.txt'), path.join(workdir, 'dist', 'link')]);
-      spawnSync('sh', ['-c', `printf 'dist/link\\n' >> ${JSON.stringify(path.join(workdir, '.worktreeinclude'))}`]);
+      spawnSync('ln', [
+        '-s',
+        path.join(workdir, 'link-target.txt'),
+        path.join(workdir, 'dist', 'link'),
+      ]);
+      spawnSync('sh', [
+        '-c',
+        `printf 'dist/link\\n' >> ${JSON.stringify(path.join(workdir, '.worktreeinclude'))}`,
+      ]);
     }
     const info = await service().create({ workdirPath: workdir, runId: 'run_clean_state' });
     expect(info.baseOid).toBe(git(workdir, ['rev-parse', 'HEAD']).trim());
@@ -244,10 +254,12 @@ describe('D140-4 WorktreeService', () => {
     // The real index was never touched: nothing staged, the user's edit is
     // still unstaged and the merged file is not staged either.
     expect(git(workdir, ['diff', '--cached', '--name-only']).trim()).toBe('');
-    expect(git(workdir, ['status', '--porcelain']).split('\n').filter((line) => line !== '').sort()).toEqual([
-      ' M doc.txt',
-      '?? new-from-task.txt',
-    ]);
+    expect(
+      git(workdir, ['status', '--porcelain'])
+        .split('\n')
+        .filter((line) => line !== '')
+        .sort(),
+    ).toEqual([' M doc.txt', '?? new-from-task.txt']);
   }, 60_000);
 
   it('a user deletion of a file the task modified is a conflict and stays deleted', async () => {
@@ -372,9 +384,9 @@ describe('D140-4 WorktreeService', () => {
     git(workdir, ['add', '-A']);
     git(workdir, ['commit', '-q', '-m', 'init']);
     expect(worktreePathFor(realpathSync(workdir), 'run_long_0001').length).toBeGreaterThan(200);
-    await expect(service().create({ workdirPath: workdir, runId: 'run_long_0001' })).rejects.toThrow(
-      /路径过长/,
-    );
+    await expect(
+      service().create({ workdirPath: workdir, runId: 'run_long_0001' }),
+    ).rejects.toThrow(/路径过长/);
   }, 60_000);
 
   it('never overwrites a leftover directory with the same name (random suffix instead)', async () => {
@@ -401,7 +413,8 @@ describe('D140-4 WorktreeService', () => {
     const active = await svc.create({ workdirPath: workdir, runId: 'run_active_0002' });
     const mounted = await svc.create({ workdirPath: workdir, runId: 'run_mounted_003' });
     const old = Date.now() - 30 * 24 * 60 * 60_000;
-    for (const info of [orphan, active, mounted]) utimesSync(info.path, new Date(old), new Date(old));
+    for (const info of [orphan, active, mounted])
+      utimesSync(info.path, new Date(old), new Date(old));
 
     const activeRun = {
       id: 'run_active_0002',
@@ -412,7 +425,7 @@ describe('D140-4 WorktreeService', () => {
     const reaped = await svc.reap({
       workdirs: [workdir],
       activeTasks: [activeRun],
-      isMounted: (candidate) => candidate === mounted.path,
+      isMounted: async (candidate) => candidate === mounted.path,
       now: Date.now(),
     });
     expect(reaped).toEqual([orphan.path]);
@@ -548,7 +561,7 @@ describe('D140-4 WorktreeService', () => {
     const reaped = await svc.reap({
       workdirs: [workdir],
       activeTasks: [],
-      isMounted: () => false,
+      isMounted: async () => false,
       now: Date.now(),
     });
     expect(reaped).toEqual([]);

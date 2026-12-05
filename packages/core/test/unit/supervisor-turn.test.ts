@@ -41,31 +41,39 @@ function message(text: string, extra: Partial<Message> = {}): Message {
   } as unknown as Message;
 }
 
-function batch(reason: TriggerBatch['reason'], messages: Message[], extra: Partial<TriggerBatch> = {}): TriggerBatch {
+function batch(
+  reason: TriggerBatch['reason'],
+  messages: Message[],
+  extra: Partial<TriggerBatch> = {},
+): TriggerBatch {
   return { conversationId: 'conv_1', botId: 'bot_1', messages, reason, ...extra };
 }
 
 describe('Mailbox (D75: buffer, never steer)', () => {
-  it('starts a turn when idle, buffers while running and starts the merged next turn on release', () => {
+  it('starts a turn when idle, buffers while running and starts the merged next turn on release', async () => {
     const started: TriggerBatch[] = [];
     const mailbox = new Mailbox('bot_1:conv_1', {
-      startRun: (b) => {
+      startRun: async (b) => {
         started.push(b);
         return `run_${started.length}`;
       },
     });
     const m1 = message('第一条');
-    expect(mailbox.deliver(batch('direct', [m1]))).toBe('run_1');
+    expect(await mailbox.deliver(batch('direct', [m1]))).toBe('run_1');
     expect(mailbox.isRunning).toBe(true);
     const m2 = message('第二条');
-    const result = message('结果', { kind: 'task_event', taskId: 'run_t', ownerBotId: 'bot_1' } as Partial<Message>);
-    expect(mailbox.deliver(batch('direct', [m2]))).toBeNull();
-    expect(mailbox.deliver(batch('task', [result]))).toBeNull();
-    expect(mailbox.deliver(batch('direct', []))).toBeNull(); // empty batches are ignored
+    const result = message('结果', {
+      kind: 'task_event',
+      taskId: 'run_t',
+      ownerBotId: 'bot_1',
+    } as Partial<Message>);
+    expect(await mailbox.deliver(batch('direct', [m2]))).toBeNull();
+    expect(await mailbox.deliver(batch('task', [result]))).toBeNull();
+    expect(await mailbox.deliver(batch('direct', []))).toBeNull(); // empty batches are ignored
     expect(mailbox.bufferedCount).toBe(2);
     expect(started).toHaveLength(1);
 
-    expect(mailbox.release()).toBe('run_2');
+    expect(await mailbox.release()).toBe('run_2');
     expect(mailbox.isRunning).toBe(true);
     expect(mailbox.bufferedCount).toBe(0);
     const next = started[1]!;
@@ -73,43 +81,52 @@ describe('Mailbox (D75: buffer, never steer)', () => {
     expect(next.reason).toBe('direct');
     expect(next.parts?.map((p) => p.reason)).toEqual(['direct', 'task']);
 
-    expect(mailbox.release()).toBeNull();
+    expect(await mailbox.release()).toBeNull();
     expect(mailbox.isRunning).toBe(false);
   });
 
-  it('a failing startRun does not leave the mailbox held', () => {
+  it('a failing startRun does not leave the mailbox held', async () => {
     let fail = true;
     const mailbox = new Mailbox('k', {
-      startRun: () => {
+      startRun: async () => {
         if (fail) throw new Error('db closed');
         return 'run_ok';
       },
     });
-    expect(() => mailbox.deliver(batch('direct', [message('x')]))).toThrow('db closed');
+    await expect(mailbox.deliver(batch('direct', [message('x')]))).rejects.toThrow('db closed');
     expect(mailbox.isRunning).toBe(false);
     fail = false;
-    expect(mailbox.deliver(batch('direct', [message('y')]))).toBe('run_ok');
+    expect(await mailbox.deliver(batch('direct', [message('y')]))).toBe('run_ok');
   });
 
-  it('buffers an edit of a seen message as a message_edited event for the next turn', () => {
+  it('buffers an edit of a seen message as a message_edited event for the next turn', async () => {
     const started: TriggerBatch[] = [];
-    const mailbox = new Mailbox('k', { startRun: (b) => (started.push(b), 'run') });
+    const mailbox = new Mailbox('k', { startRun: async (b) => (started.push(b), 'run') });
     const edited = message('改过的');
-    expect(mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: edited })).toBe(false);
-    mailbox.deliver(batch('direct', [message('x')]));
-    expect(mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: edited })).toBe(true);
-    mailbox.release();
-    expect(started[1]).toMatchObject({ reason: 'event', extraAttributes: { event: 'message_edited' } });
+    expect(
+      mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: edited }),
+    ).toBe(false);
+    await mailbox.deliver(batch('direct', [message('x')]));
+    expect(
+      mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: edited }),
+    ).toBe(true);
+    await mailbox.release();
+    expect(started[1]).toMatchObject({
+      reason: 'event',
+      extraAttributes: { event: 'message_edited' },
+    });
   });
 
-  it('registry clearWhere drops buffers by bot / conversation', () => {
-    const registry = new MailboxRegistry((key) => new Mailbox(key, { startRun: () => 'run' }));
+  it('registry clearWhere drops buffers by bot / conversation', async () => {
+    const registry = new MailboxRegistry(
+      (key) => new Mailbox(key, { startRun: async () => 'run' }),
+    );
     const a = registry.for('bot_a', 'conv_1');
     const b = registry.for('bot_b', 'conv_1');
     const c = registry.for('bot_a', 'conv_2');
     for (const mailbox of [a, b, c]) {
-      mailbox.deliver(batch('direct', [message('1')]));
-      mailbox.deliver(batch('direct', [message('2')]));
+      await mailbox.deliver(batch('direct', [message('1')]));
+      await mailbox.deliver(batch('direct', [message('2')]));
     }
     registry.clearWhere({ conversationId: 'conv_1' });
     expect([a.bufferedCount, b.bufferedCount, c.bufferedCount]).toEqual([0, 0, 1]);
@@ -125,7 +142,10 @@ describe('mergeTriggerBatches', () => {
     const u = message('用户');
     const merged = mergeTriggerBatches([
       batch('task', [r1]),
-      batch('bot_mention', [u], { episode: { id: 'epi_1', hop: 1 }, extraAttributes: { from_bot: 'X' } }),
+      batch('bot_mention', [u], {
+        episode: { id: 'epi_1', hop: 1 },
+        extraAttributes: { from_bot: 'X' },
+      }),
       batch('task', [r2]),
       batch('routed', [u], { afterNote: '在你之前…' }),
     ]);
@@ -141,7 +161,10 @@ describe('mergeTriggerBatches', () => {
   });
 
   it('two task results become one part (one <trigger reason="task">)', () => {
-    const merged = mergeTriggerBatches([batch('task', [message('a')]), batch('task', [message('b')])]);
+    const merged = mergeTriggerBatches([
+      batch('task', [message('a')]),
+      batch('task', [message('b')]),
+    ]);
     expect(merged.parts).toBeUndefined();
     expect(merged.reason).toBe('task');
     expect(merged.messages).toHaveLength(2);
@@ -152,7 +175,7 @@ describe('which batches share a turn (D75 审查 M1 / M2)', () => {
   const started: TriggerBatch[] = [];
   const mailbox = (): Mailbox =>
     new Mailbox('bot_1:conv_1', {
-      startRun: (b) => {
+      startRun: async (b) => {
         started.push(b);
         return `run_${started.length}`;
       },
@@ -178,7 +201,7 @@ describe('which batches share a turn (D75 审查 M1 / M2)', () => {
     expect(canShareTurn(episodeA, { ...episodeA, messages: [message('A2')] })).toBe(true);
   });
 
-  it('D90 workbench: a dispatch batch has a turn of its own; update notices of the same todo may merge, nothing else', () => {
+  it('D90 workbench: a dispatch batch has a turn of its own; update notices of the same todo may merge, nothing else', async () => {
     const wb = (todoId: string, update: boolean, runId = 'tdr_1') =>
       batch(
         'direct',
@@ -222,30 +245,38 @@ describe('which batches share a turn (D75 审查 M1 / M2)', () => {
     // Buffered behind a running turn: a dispatch of another todo, an update and the user's message are three turns.
     const started: TriggerBatch[] = [];
     const box = new Mailbox('bot_1:conv_1', {
-      startRun: (b) => {
+      startRun: async (b) => {
         started.push(b);
         return `run_${started.length}`;
       },
     });
-    box.deliver(user);
-    box.deliver(updateA1);
-    box.deliver(updateA2);
-    box.deliver(updateB);
-    box.deliver(dispatch);
-    box.release();
-    expect(started[1]!.messages.map((m) => m.id)).toEqual([...updateA1.messages, ...updateA2.messages].map((m) => m.id));
-    box.release();
+    await box.deliver(user);
+    await box.deliver(updateA1);
+    await box.deliver(updateA2);
+    await box.deliver(updateB);
+    await box.deliver(dispatch);
+    await box.release();
+    expect(started[1]!.messages.map((m) => m.id)).toEqual(
+      [...updateA1.messages, ...updateA2.messages].map((m) => m.id),
+    );
+    await box.release();
     expect(started[2]!.messages).toEqual(updateB.messages);
-    box.release();
+    await box.release();
     expect(started[3]!.messages).toEqual(dispatch.messages);
   });
 
-  it("a person's words never join an episode-bound batch; system batches may (审查 L-5)", () => {
+  it("a person's words never join an episode-bound batch; system batches may (审查 L-5)", async () => {
     const user = batch('direct', [message('用户')]);
-    const edit = batch('event', [message('改过的')], { extraAttributes: { event: 'message_edited' } });
-    const episodeA = batch('bot_mention', [message('A', { senderType: 'bot', senderBotId: 'bot_2' })], {
-      episode: { id: 'epi_a', hop: 4 },
+    const edit = batch('event', [message('改过的')], {
+      extraAttributes: { event: 'message_edited' },
     });
+    const episodeA = batch(
+      'bot_mention',
+      [message('A', { senderType: 'bot', senderBotId: 'bot_2' })],
+      {
+        episode: { id: 'epi_a', hop: 4 },
+      },
+    );
     const taskResult = batch('task', [
       message('结果', { senderType: 'system', kind: 'task_event', taskId: 'run_t1' }),
     ]);
@@ -259,79 +290,96 @@ describe('which batches share a turn (D75 审查 M1 / M2)', () => {
     expect(canShareTurn(merged, user)).toBe(false);
     // An episode's turn beginning absorbs the buffered task result, not the user's message.
     const box = mailbox();
-    box.deliver(episodeA);
-    box.deliver(user);
-    box.deliver(taskResult);
+    await box.deliver(episodeA);
+    await box.deliver(user);
+    await box.deliver(taskResult);
     expect(box.takeBuffered(episodeA)).toEqual([taskResult]);
     expect(box.bufferedCount).toBe(1);
   });
 
-  it('takeBuffered leaves what cannot join the running turn; release starts one compatible group at a time', () => {
+  it('takeBuffered leaves what cannot join the running turn; release starts one compatible group at a time', async () => {
     started.length = 0;
     const box = mailbox();
     const delegated = batch('delegation', [message('代发')]);
-    box.deliver(delegated);
+    await box.deliver(delegated);
     const user = batch('direct', [message('用户插话')]);
-    const episodeA = batch('bot_mention', [message('A 接力')], { episode: { id: 'epi_a', hop: 1 } });
-    const episodeB = batch('bot_mention', [message('B 接力')], { episode: { id: 'epi_b', hop: 2 } });
-    box.deliver(user);
-    box.deliver(episodeA);
-    box.deliver(episodeB);
+    const episodeA = batch('bot_mention', [message('A 接力')], {
+      episode: { id: 'epi_a', hop: 1 },
+    });
+    const episodeB = batch('bot_mention', [message('B 接力')], {
+      episode: { id: 'epi_b', hop: 2 },
+    });
+    await box.deliver(user);
+    await box.deliver(episodeA);
+    await box.deliver(episodeB);
     // The delegated turn absorbs nothing.
     expect(box.takeBuffered(delegated)).toEqual([]);
     expect(box.bufferedCount).toBe(3);
     // Next turn: the user message alone (episode-less, 审查 L-5); each episode gets a turn after.
-    box.release();
+    await box.release();
     expect(started[1]!.messages.map((m) => (m.content as { text: string }).text)).toEqual([
       '用户插话',
     ]);
     expect(started[1]!.episode).toBeUndefined();
     expect(box.bufferedCount).toBe(2);
     expect(box.takeBuffered(started[1]!)).toEqual([]);
-    box.release();
+    await box.release();
     expect(started[2]!.episode).toEqual({ id: 'epi_a', hop: 1 });
     expect(box.bufferedCount).toBe(1);
-    box.release();
+    await box.release();
     expect(started[3]!.episode).toEqual({ id: 'epi_b', hop: 2 });
     expect(box.bufferedCount).toBe(0);
   });
 });
 
 describe('edits reach the next turn as their latest snapshot (审查 M3)', () => {
-  it('an edit of a buffered message the running turn never saw: the next turn gets the edited text once', () => {
+  it('an edit of a buffered message the running turn never saw: the next turn gets the edited text once', async () => {
     const started: TriggerBatch[] = [];
-    const mailbox = new Mailbox('k', { startRun: (b) => (started.push(b), `run_${started.length}`) });
-    mailbox.deliver(batch('direct', [message('正在处理的')]));
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+    });
+    await mailbox.deliver(batch('direct', [message('正在处理的')]));
     const original = message('原文');
-    mailbox.deliver(batch('direct', [original]));
+    await mailbox.deliver(batch('direct', [original]));
     const edited = { ...original, content: { text: '改过的原文' }, status: 'edited' } as Message;
     // editMessage: no running turn saw it → a fresh message_edited trigger (buffered).
-    mailbox.deliver(batch('event', [edited], { extraAttributes: { event: 'message_edited' } }));
-    mailbox.release();
+    await mailbox.deliver(
+      batch('event', [edited], { extraAttributes: { event: 'message_edited' } }),
+    );
+    await mailbox.release();
     const next = started[1]!;
     expect(next.messages).toHaveLength(1);
     expect(next.messages[0]!.content).toEqual({ text: '改过的原文' });
     expect(next.reason).toBe('direct');
   });
 
-  it('two edits of a message the running turn saw: the next turn gets the second one', () => {
+  it('two edits of a message the running turn saw: the next turn gets the second one', async () => {
     const started: TriggerBatch[] = [];
-    const mailbox = new Mailbox('k', { startRun: (b) => (started.push(b), `run_${started.length}`) });
+    const mailbox = new Mailbox('k', {
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
+    });
     const seen = message('第一版');
-    mailbox.deliver(batch('direct', [seen]));
+    await mailbox.deliver(batch('direct', [seen]));
     const v2 = { ...seen, content: { text: '第二版' }, status: 'edited' } as Message;
     const v3 = { ...seen, content: { text: '第三版' }, status: 'edited' } as Message;
     mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: v2 });
     mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: v3 });
-    mailbox.release();
+    await mailbox.release();
     expect(started[1]!.messages.map((m) => m.content)).toEqual([{ text: '第三版' }]);
-    expect(started[1]).toMatchObject({ reason: 'event', extraAttributes: { event: 'message_edited' } });
+    expect(started[1]).toMatchObject({
+      reason: 'event',
+      extraAttributes: { event: 'message_edited' },
+    });
   });
 
   it('refreshTriggerBatch re-reads every message, drops recalled ones and empty parts', () => {
     const a = message('a');
     const b = message('b');
-    const r = message('结果', { kind: 'task_event', taskId: 'run_t', ownerBotId: 'bot_1' } as Partial<Message>);
+    const r = message('结果', {
+      kind: 'task_event',
+      taskId: 'run_t',
+      ownerBotId: 'bot_1',
+    } as Partial<Message>);
     const merged = mergeTriggerBatches([batch('direct', [a, b]), batch('task', [r])]);
     const db = new Map<string, Message>([
       [a.id, { ...a, content: { text: 'a（已改）' }, status: 'edited' } as Message],
@@ -353,39 +401,60 @@ describe('edits reach the next turn as their latest snapshot (审查 M3)', () =>
     expect(withoutDirect.parts).toBeUndefined();
   });
 
-  it('D147 P1: peekShareable / takeBufferedWhere / isPreSendInterruptBatch selectively isolate compatible interrupting batches', () => {
+  it('D147 P1: peekShareable / takeBufferedWhere / isPreSendInterruptBatch selectively isolate compatible interrupting batches', async () => {
     const started: TriggerBatch[] = [];
     const mailbox = new Mailbox('k', {
-      startRun: (b) => (started.push(b), `run_${started.length}`),
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
     });
 
     const initialUser = message('初始消息');
     const followupUser = message('补充消息');
-    const editedNotice = { ...initialUser, content: { text: '初始（修改）' }, status: 'edited' } as Message;
+    const editedNotice = {
+      ...initialUser,
+      content: { text: '初始（修改）' },
+      status: 'edited',
+    } as Message;
     const taskResult = message('任务结束', {
       senderType: 'system',
       kind: 'task_event',
       taskId: 'run_t',
       ownerBotId: 'bot_1',
     } as Partial<Message>);
-    const schedNote = message('定时触发', { senderType: 'system', kind: 'system_event' } as Partial<Message>);
-    const delegationMsg = message('委派请求', { senderType: 'bot', senderBotId: 'bot_2' } as Partial<Message>);
-    const episodeMention = message('@我 继续', { senderType: 'bot', senderBotId: 'bot_2' } as Partial<Message>);
+    const schedNote = message('定时触发', {
+      senderType: 'system',
+      kind: 'system_event',
+    } as Partial<Message>);
+    const delegationMsg = message('委派请求', {
+      senderType: 'bot',
+      senderBotId: 'bot_2',
+    } as Partial<Message>);
+    const episodeMention = message('@我 继续', {
+      senderType: 'bot',
+      senderBotId: 'bot_2',
+    } as Partial<Message>);
 
     const current = batch('direct', [initialUser]);
-    expect(mailbox.deliver(current)).toBe('run_1');
+    expect(await mailbox.deliver(current)).toBe('run_1');
     expect(mailbox.isRunning).toBe(true);
 
     // Deliver mixed batches while run_1 is active
-    mailbox.deliver(batch('task', [taskResult]));
-    mailbox.deliver(batch('scheduled', [schedNote]));
-    mailbox.deliver(batch('delegation', [delegationMsg]));
-    mailbox.deliver(batch('direct', [followupUser]));
+    await mailbox.deliver(batch('task', [taskResult]));
+    await mailbox.deliver(batch('scheduled', [schedNote]));
+    await mailbox.deliver(batch('delegation', [delegationMsg]));
+    await mailbox.deliver(batch('direct', [followupUser]));
     mailbox.bufferMessageEdit({ conversationId: 'conv_1', botId: 'bot_1', message: editedNotice });
-    mailbox.deliver({ ...batch('bot_mention', [episodeMention]), episode: { id: 'epi_1', hop: 1 } });
+    await mailbox.deliver({
+      ...batch('bot_mention', [episodeMention]),
+      episode: { id: 'epi_1', hop: 1 },
+    });
 
     expect(isPreSendInterruptBatch(batch('direct', [followupUser]))).toBe(true);
-    expect(isPreSendInterruptBatch({ ...batch('event', [editedNotice]), extraAttributes: { event: 'message_edited' } })).toBe(true);
+    expect(
+      isPreSendInterruptBatch({
+        ...batch('event', [editedNotice]),
+        extraAttributes: { event: 'message_edited' },
+      }),
+    ).toBe(true);
     expect(isPreSendInterruptBatch(batch('bot_mention', [episodeMention]))).toBe(true);
     expect(isPreSendInterruptBatch(batch('task', [taskResult]))).toBe(false);
     expect(isPreSendInterruptBatch(batch('scheduled', [schedNote]))).toBe(false);
@@ -405,16 +474,22 @@ describe('edits reach the next turn as their latest snapshot (审查 M3)', () =>
 
     // Episode-bound turn rejects unbound user batches (`canShareTurn`), absorbs same-episode bot_mention
     const epBox = new Mailbox('k_ep', {
-      startRun: (b) => (started.push(b), `run_${started.length}`),
+      startRun: async (b) => (started.push(b), `run_${started.length}`),
     });
     const epCurrent: TriggerBatch = {
       ...batch('bot_mention', [episodeMention]),
       episode: { id: 'epi_1', hop: 1 },
     };
-    epBox.deliver(epCurrent);
-    epBox.deliver(batch('direct', [followupUser]));
-    epBox.deliver({ ...batch('bot_mention', [message('同链追问')]), episode: { id: 'epi_2', hop: 1 } });
-    epBox.deliver({ ...batch('bot_mention', [message('同链追问2')]), episode: { id: 'epi_1', hop: 2 } });
+    await epBox.deliver(epCurrent);
+    await epBox.deliver(batch('direct', [followupUser]));
+    await epBox.deliver({
+      ...batch('bot_mention', [message('同链追问')]),
+      episode: { id: 'epi_2', hop: 1 },
+    });
+    await epBox.deliver({
+      ...batch('bot_mention', [message('同链追问2')]),
+      episode: { id: 'epi_1', hop: 2 },
+    });
 
     const epTaken = epBox.takeBufferedWhere(epCurrent, isPreSendInterruptBatch);
     expect(epTaken).toHaveLength(1);
@@ -422,15 +497,15 @@ describe('edits reach the next turn as their latest snapshot (审查 M3)', () =>
     expect(epBox.bufferedCount).toBe(2);
 
     // Once released, buffer flushes remaining batches for the next turn (task + scheduled + episode share one run, delegation separates)
-    const run3 = mailbox.release();
+    const run3 = await mailbox.release();
     expect(run3).toBe('run_3');
     expect(started[2]!.messages.map((m) => m.id)).toEqual([
       taskResult.id,
       schedNote.id,
       episodeMention.id,
     ]);
-    expect(mailbox.release()).toBe('run_4');
-    expect(mailbox.release()).toBeNull();
+    expect(await mailbox.release()).toBe('run_4');
+    expect(await mailbox.release()).toBeNull();
     expect(mailbox.isRunning).toBe(false);
   });
 });
@@ -476,7 +551,13 @@ describe('<tasks> segment (design 30 §4.2)', () => {
           writeDomains: ['apps/**'],
           createdAt: now - 90 * 60_000,
         }),
-        summary({ taskId: 'run_t4', title: '已完成', state: 'completed', status: 'completed', injectable: false }),
+        summary({
+          taskId: 'run_t4',
+          title: '已完成',
+          state: 'completed',
+          status: 'completed',
+          injectable: false,
+        }),
       ],
       now,
     );

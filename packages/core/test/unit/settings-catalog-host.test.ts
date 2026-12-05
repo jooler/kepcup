@@ -22,12 +22,17 @@ import {
 import { botProfile } from '@kepcup/testkit';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 import { MessagesService } from '../../src/domain/messages.js';
 import { SettingsService } from '../../src/domain/settings.js';
 import type { AdapterDeps } from '../../src/settings/adapters.js';
-import { SettingsCatalogHost, type SettingsRunContext } from '../../src/settings/host.js';
+import {
+  SettingsCatalogHost,
+  type SettingsCatalogHostDeps,
+  type SettingsRunContext,
+} from '../../src/settings/host.js';
 import { SettingsWriteLock } from '../../src/settings/write-lock.js';
 import {
   applyBotProfileUpdate,
@@ -98,7 +103,7 @@ function makeBot(id: string, overrides: Partial<Bot['profile']['runtime']> = {})
   } as unknown as Bot;
 }
 
-function makeRig(
+async function makeRig(
   extras: {
     appConnections?: AdapterDeps['appConnections'];
     environment?: AdapterDeps['environment'];
@@ -117,7 +122,7 @@ function makeRig(
     plugins?: AdapterDeps['plugins'];
     mail?: AdapterDeps['mail'];
   } = {},
-): Rig {
+): Promise<Rig> {
   const home = path.join(dir, `home-${rigCount++}`);
   mkdirSync(home, { recursive: true });
   const db = openDatabase({
@@ -138,8 +143,9 @@ function makeRig(
     "insert into bots (id, name, profile_json, status, created_at, updated_at) values ('bot_a', 'A', '{}', 'active', 0, 0)",
   ).run();
   insertProjectConversation(db, { id: groupId, title: '项目群', leadBotId: 'bot_a' });
-  const settings = new SettingsService(db, clock);
-  settings.update({
+  const handle = createSqliteDatabase(db);
+  const settings = new SettingsService(handle, clock);
+  await settings.update({
     modelProviders: [
       {
         id: 'custom:mock',
@@ -212,7 +218,7 @@ function makeRig(
     ['bot_a', makeBot('bot_a')],
     ['bot_b', makeBot('bot_b')],
   ]);
-  const messages = new MessagesService(db, clock);
+  const messages = new MessagesService(handle, clock);
   const published: Rig['published'] = [];
   const wakes: Rig['wakes'] = [];
   const tainted = new Set<string>();
@@ -224,16 +230,16 @@ function makeRig(
     { id: 'agent-b', name: 'Agent B' },
   ] as never as AgentCatalogEntry[];
   const realBotProfiles: AdapterDeps['botProfiles'] = {
-    apply: (botId, profile) =>
+    apply: async (botId, profile) =>
       applyBotProfileUpdate(
         {
           bots: {
-            getOrThrow: (id) => {
+            getOrThrow: async (id) => {
               const found = bots.get(id);
               if (found === undefined) throw new Error(`no bot ${id}`);
               return found;
             },
-            update: (id, next) => {
+            update: async (id, next) => {
               const updated = { ...bots.get(id)!, profile: next } as Bot;
               bots.set(id, updated);
               return updated;
@@ -242,13 +248,14 @@ function makeRig(
           settings,
           agentCatalog: () => catalog,
           browserProfiles: {
-            assertSelectable: (next, previous) => {
+            assertSelectable: async (next, previous) => {
               if (next.length === 0 || next === previous) return;
-              if (!settings.get().browserProfiles.some((entry) => entry.id === next)) {
+              if (!(await settings.get()).browserProfiles.some((entry) => entry.id === next)) {
                 throw new AppError('NOT_FOUND', `浏览器资料 ${next} 不存在`);
               }
             },
-            profileKeyFor: (id) => `${id}:${bots.get(id)?.profile.runtime.browser_profile ?? ''}`,
+            profileKeyFor: async (id) =>
+              `${id}:${bots.get(id)?.profile.runtime.browser_profile ?? ''}`,
             onBotProfileChanged: async (id) => {
               profileSwitches.push(id);
               return 1;
@@ -256,13 +263,13 @@ function makeRig(
           },
           effects: createPermissionEffects({
             revocations: {
-              emit: (event) => {
+              emit: async (event) => {
                 revocations.push(event);
                 return 1;
               },
             },
             publish: (event, payload) => void published.push({ event, payload }),
-            listBots: () => [...bots.values()],
+            listBots: async () => [...bots.values()],
           }),
           publish: (event, payload) => void published.push({ event, payload }),
         },
@@ -270,45 +277,47 @@ function makeRig(
         profile,
       ),
   };
+  const conversationsDeps: NonNullable<AdapterDeps['conversations']> &
+    SettingsCatalogHostDeps['conversations'] = {
+    get: async (id) =>
+      id === conversationId
+        ? { title: null, type: 'direct', workdirId: extras.workdirId ?? null }
+        : id === groupId
+          ? { title: '项目群', type: 'project', workdirId: null }
+          : null,
+    memberBotIds: async (id) => (id === groupId ? ['bot_a'] : []),
+  };
   const host = new SettingsCatalogHost({
-    db,
+    db: handle,
     messages,
     clock,
     logger: { warn: () => {}, info: () => {} } as never,
     lock: new SettingsWriteLock(),
     settings,
     secrets: {
-      hasValue: (name) => secrets.has(name),
-      setValue: (name, value) => void secrets.set(name, value),
+      hasValue: async (name) => secrets.has(name),
+      setValue: async (name, value) => void secrets.set(name, value),
     },
     providers: {
-      list: providers,
-      setKey: (provider, key) => void secrets.set(`provider:${provider}`, key),
+      list: async () => providers(),
+      setKey: async (provider, key) => void secrets.set(`provider:${provider}`, key),
     },
     bots: {
-      get: (id) => bots.get(id) ?? null,
+      get: async (id) => bots.get(id) ?? null,
     },
     botProfiles:
       extras.realBotProfiles === true
         ? realBotProfiles
         : {
-            apply: (id, profile) => {
+            apply: async (id, profile) => {
               const next = { ...bots.get(id)!, profile } as Bot;
               bots.set(id, next);
               published.push({ event: 'bot.updated', payload: { bot: next } });
               return { bot: next, changedItemIds: [], settle: async () => undefined };
             },
           },
-    conversations: {
-      get: (id) =>
-        id === conversationId
-          ? { title: null, type: 'direct', workdirId: extras.workdirId ?? null }
-          : id === groupId
-            ? { title: '项目群', type: 'project', workdirId: null }
-            : null,
-      memberBotIds: (id) => (id === groupId ? ['bot_a'] : []),
-    },
-    taint: { isTainted: (botId, conv) => tainted.has(`${botId}:${conv}`) },
+    conversations: conversationsDeps,
+    taint: { isTainted: async (botId, conv) => tainted.has(`${botId}:${conv}`) },
     agentCatalog: () => catalog,
     publish: (event, payload) => void published.push({ event, payload }),
     wake: (input) => void wakes.push(input),
@@ -387,15 +396,15 @@ function runCtx(
   };
 }
 
-function cardOf(rig: Rig, messageId: string): SettingCardContent {
-  const message = rig.messages.getById(messageId)!;
+async function cardOf(rig: Rig, messageId: string): Promise<SettingCardContent> {
+  const message = (await rig.messages.getById(messageId))!;
   return (message.content as { setting: SettingCardContent }).setting;
 }
 
-function cards(rig: Rig, conversationId = rig.conversationId): Message[] {
-  return rig.messages
-    .list(conversationId, { limit: 200 })
-    .filter((message) => (message.content as { event?: string }).event === 'setting_card');
+async function cards(rig: Rig, conversationId = rig.conversationId): Promise<Message[]> {
+  return (await rig.messages.list(conversationId, { limit: 200 })).filter(
+    (message) => (message.content as { event?: string }).event === 'setting_card',
+  );
 }
 
 function messageIdIn(text: string): string {
@@ -513,16 +522,16 @@ describe('settings catalog: mode context helpers', () => {
 
 describe('settings catalog host: reads', () => {
   it('settings_read never returns secrets and reports sensitive fields as configured / not', async () => {
-    const rig = makeRig();
-    rig.settings.update({
+    const rig = await makeRig();
+    await rig.settings.update({
       capabilityModels: {
-        ...rig.settings.get().capabilityModels,
+        ...(await rig.settings.get()).capabilityModels,
         tts: { provider: 'dashscope', model: 'qwen3-tts-flash' },
       },
     });
     rig.secrets.set('provider:dashscope', SECRET);
     const facade = rig.host.forRun(runCtx(rig));
-    const read = facade.read('capability.tts', undefined);
+    const read = await facade.read('capability.tts', undefined);
     expect(read.ok).toBe(true);
     expect(read.content).toContain('apiKey');
     expect(read.content).toContain('已配置');
@@ -530,28 +539,28 @@ describe('settings catalog host: reads', () => {
     expect(read.content).not.toContain(SECRET);
     expect(Buffer.byteLength(read.content)).toBeLessThanOrEqual(4096);
 
-    const models = facade.read('models.default-main', undefined);
+    const models = await facade.read('models.default-main', undefined);
     expect(models.content).toContain('custom:mock/mock-alt');
     expect(models.content).toContain('本次修改方式：可直接修改');
     expect(models.content).not.toContain(SECRET);
 
     // A renderer item: core cannot see it.
-    expect(facade.read('general.theme', undefined).content).toContain('状态未知');
+    expect((await facade.read('general.theme', undefined)).content).toContain('状态未知');
     // A via-tool item: names the tool.
-    expect(facade.read('mail.account', undefined).content).toContain('mail_request_setup');
+    expect((await facade.read('mail.account', undefined)).content).toContain('mail_request_setup');
     // Unknown id → candidates.
-    const unknown = facade.read('models.default-mian', undefined);
+    const unknown = await facade.read('models.default-mian', undefined);
     expect(unknown.ok).toBe(false);
     expect(unknown.content).toContain('models.default-main');
   });
 
   it('settings_search: overview per group and a query hit with state + loosest mode, within 2KB', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
-    const overview = facade.search(undefined);
+    const overview = await facade.search(undefined);
     expect(overview).toContain('- 模型：');
     expect(Buffer.byteLength(overview)).toBeLessThanOrEqual(2048);
-    const hits = facade.search('我想让你帮我朗读文字');
+    const hits = await facade.search('我想让你帮我朗读文字');
     expect(hits).toContain('capability.tts');
     expect(hits).toMatch(/capability\.tts｜语音合成模型｜[^\n]*｜未配置｜本次：出待填卡/);
     expect(Buffer.byteLength(hits)).toBeLessThanOrEqual(2048);
@@ -560,7 +569,7 @@ describe('settings catalog host: reads', () => {
 
 describe('settings catalog host: settings_change and cards', () => {
   it('direct (whitelisted item, the user asked): writes, posts a receipt card, undo restores via CAS', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
     const result = await facade.change({
       id: 'models.default-main',
@@ -568,9 +577,9 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '用户想换个模型',
     });
     expect(result.ok).toBe(true);
-    expect(rig.settings.get().defaultMainModel).toBe('custom:mock/mock-alt');
-    const [receipt] = cards(rig);
-    const card = cardOf(rig, receipt!.id);
+    expect((await rig.settings.get()).defaultMainModel).toBe('custom:mock/mock-alt');
+    const [receipt] = await cards(rig);
+    const card = await cardOf(rig, receipt!.id);
     expect(card).toMatchObject({
       mode: 'direct',
       state: 'applied',
@@ -581,16 +590,16 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(rig.published.some((entry) => entry.event === 'settings.changed')).toBe(true);
 
     // A sibling field edited elsewhere meanwhile is not clobbered by the undo.
-    rig.settings.update({ defaultLightModel: 'custom:mock/mock-main' });
+    await rig.settings.update({ defaultLightModel: 'custom:mock/mock-main' });
     const undone = await rig.host.undoCard(receipt!.id);
     expect(undone.status).toBe('reverted');
-    expect(rig.settings.get().defaultMainModel).toBe('custom:mock/mock-main');
-    expect(rig.settings.get().defaultLightModel).toBe('custom:mock/mock-main');
-    expect(cardOf(rig, receipt!.id).state).toBe('reverted');
+    expect((await rig.settings.get()).defaultMainModel).toBe('custom:mock/mock-main');
+    expect((await rig.settings.get()).defaultLightModel).toBe('custom:mock/mock-main');
+    expect((await cardOf(rig, receipt!.id)).state).toBe('reverted');
     // Undo never wakes the bot; it leaves a context line.
     expect(rig.wakes).toHaveLength(0);
     expect(
-      renderSettingCardLine(rig.messages.getById(receipt!.id)!, {
+      renderSettingCardLine((await rig.messages.getById(receipt!.id))!, {
         selfBotId: 'bot_a',
         botNames: new Map(),
       }),
@@ -598,7 +607,7 @@ describe('settings catalog host: settings_change and cards', () => {
   });
 
   it('undo reports a conflict instead of overwriting when the value changed since', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
     const result = await facade.change({
       id: 'models.default-main',
@@ -607,24 +616,24 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     const receiptId = messageIdIn(result.content);
     // Changed again elsewhere (settings page) since the receipt.
-    rig.settings.update({ defaultMainModel: 'custom:mock/mock-x' });
+    await rig.settings.update({ defaultMainModel: 'custom:mock/mock-x' });
     const undone = await rig.host.undoCard(receiptId);
     expect(undone).toEqual({ status: 'conflict', current: { model: 'custom:mock/mock-x' } });
-    expect(rig.settings.get().defaultMainModel).toBe('custom:mock/mock-x');
-    expect(cardOf(rig, receiptId).state).toBe('applied');
+    expect((await rig.settings.get()).defaultMainModel).toBe('custom:mock/mock-x');
+    expect((await cardOf(rig, receiptId)).state).toBe('applied');
     // Past the undo window: refused.
-    rig.settings.update({ defaultMainModel: 'custom:mock/mock-alt' });
+    await rig.settings.update({ defaultMainModel: 'custom:mock/mock-alt' });
     rig.clock.advance(SETTING_RECEIPT_UNDO_WINDOW_MS + 1);
     await expect(rig.host.undoCard(receiptId)).rejects.toThrow('撤销已过期');
   });
 
   it('item-level CAS on capability models: applying one capability keeps a concurrent sibling edit', async () => {
     // DEV-133：capability.image / video 条目已删；CAS 口径用保留的 tts / asr 两项。
-    const rig = makeRig();
+    const rig = await makeRig();
     rig.secrets.set('provider:dashscope', SECRET);
-    rig.settings.update({
+    await rig.settings.update({
       capabilityModels: {
-        ...rig.settings.get().capabilityModels,
+        ...(await rig.settings.get()).capabilityModels,
         tts: { provider: 'dashscope', model: 'qwen3-tts-flash' },
       },
     });
@@ -636,12 +645,12 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(result.ok).toBe(true);
     const cardId = messageIdIn(result.content);
-    const card = cardOf(rig, cardId);
+    const card = await cardOf(rig, cardId);
     expect(card).toMatchObject({ mode: 'confirm', state: 'pending' });
     // Meanwhile the settings page changes the asr capability (whole-object save).
-    rig.settings.update({
+    await rig.settings.update({
       capabilityModels: {
-        ...rig.settings.get().capabilityModels,
+        ...(await rig.settings.get()).capabilityModels,
         asr: { provider: 'dashscope', model: 'qwen3-asr-flash' },
       },
     });
@@ -652,10 +661,10 @@ describe('settings catalog host: settings_change and cards', () => {
       messageId: cardId,
     });
     expect(applied.status).toBe('applied');
-    const models = rig.settings.get().capabilityModels;
+    const models = (await rig.settings.get()).capabilityModels;
     expect(models.tts).toEqual({ provider: 'dashscope', model: 'cosyvoice-v2' });
     expect(models.asr).toEqual({ provider: 'dashscope', model: 'qwen3-asr-flash' });
-    expect(cardOf(rig, cardId).state).toBe('applied');
+    expect((await cardOf(rig, cardId)).state).toBe('applied');
     expect(rig.wakes).toHaveLength(1);
     expect(rig.wakes[0]!.text).toContain('用户已应用「语音合成模型」');
     // A stale card (expected no longer matches) reports a conflict and does not write.
@@ -665,47 +674,51 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '换回去',
     });
     const secondId = messageIdIn(second.content);
-    rig.settings.update({
+    await rig.settings.update({
       capabilityModels: {
-        ...rig.settings.get().capabilityModels,
+        ...(await rig.settings.get()).capabilityModels,
         tts: { provider: 'dashscope', model: 'cosyvoice-v3-flash' },
       },
     });
     const conflict = await rig.host.applyItem({
       itemId: 'capability.tts',
-      values: cardOf(rig, secondId).proposed!,
-      expected: cardOf(rig, secondId).before,
+      values: (await cardOf(rig, secondId)).proposed!,
+      expected: (await cardOf(rig, secondId)).before,
       messageId: secondId,
     });
     expect(conflict).toMatchObject({
       status: 'conflict',
       current: { model: 'dashscope/cosyvoice-v3-flash' },
     });
-    expect(rig.settings.get().capabilityModels.tts?.model).toBe('cosyvoice-v3-flash');
-    expect(cardOf(rig, secondId).state).toBe('pending');
+    expect((await rig.settings.get()).capabilityModels.tts?.model).toBe('cosyvoice-v3-flash');
+    expect((await cardOf(rig, secondId)).state).toBe('pending');
   });
 
   it('a card applied with a key stores it in secrets and never echoes it', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
     const result = await facade.change({ id: 'capability.tts', reason: '用户想朗读文字' });
     const cardId = messageIdIn(result.content);
-    expect(cardOf(rig, cardId)).toMatchObject({ mode: 'form', proposed: null, state: 'pending' });
+    expect(await cardOf(rig, cardId)).toMatchObject({
+      mode: 'form',
+      proposed: null,
+      state: 'pending',
+    });
     const applied = await rig.host.applyItem({
       itemId: 'capability.tts',
       values: { provider: 'dashscope', model: 'dashscope/cosyvoice-v2', apiKey: SECRET },
-      expected: cardOf(rig, cardId).before,
+      expected: (await cardOf(rig, cardId)).before,
       messageId: cardId,
     });
     expect(applied.status).toBe('applied');
     expect(JSON.stringify(applied)).not.toContain(SECRET);
     expect(rig.secrets.get('provider:dashscope')).toBe(SECRET);
-    expect(JSON.stringify(rig.messages.getById(cardId))).not.toContain(SECRET);
+    expect(JSON.stringify(await rig.messages.getById(cardId))).not.toContain(SECRET);
     expect(JSON.stringify(rig.wakes)).not.toContain(SECRET);
   });
 
   it('rejects sensitive values and redirects via-tool items', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
     const secret = await facade.change({
       id: 'capability.tts',
@@ -717,7 +730,7 @@ describe('settings catalog host: settings_change and cards', () => {
     const via = await facade.change({ id: 'mail.account', reason: '接管邮箱' });
     expect(via.ok).toBe(false);
     expect(via.content).toContain('mail_request_setup');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
   });
 
   it('mail plugin / configured mailbox each get their own form card', async () => {
@@ -748,7 +761,7 @@ describe('settings catalog host: settings_change and cards', () => {
       createdAt: 1,
       updatedAt: 1,
     } as MailAccount;
-    const rig = makeRig({ mail: { list: () => [mailbox] } });
+    const rig = await makeRig({ mail: { list: async () => [mailbox] } });
     const facade = rig.host.forRun(runCtx(rig, { runId: 'run_mail_cards' }));
     const plugin = await facade.change({ id: 'mail.plugin', reason: '配置邮件插件' });
     const mailboxResult = await facade.change({
@@ -758,8 +771,8 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(plugin.ok).toBe(true);
     expect(mailboxResult.ok).toBe(true);
-    const pluginCard = cardOf(rig, messageIdIn(plugin.content));
-    const mailboxCard = cardOf(rig, messageIdIn(mailboxResult.content));
+    const pluginCard = await cardOf(rig, messageIdIn(plugin.content));
+    const mailboxCard = await cardOf(rig, messageIdIn(mailboxResult.content));
     expect(pluginCard.itemId).toBe('mail.plugin');
     expect(pluginCard.mode).toBe('form');
     expect(mailboxCard.itemId).toBe('mail.mailbox');
@@ -806,8 +819,8 @@ describe('settings catalog host: settings_change and cards', () => {
       createdAt: 1,
       updatedAt: 1,
     } as PluginInstanceSummary;
-    const rig = makeRig({
-      plugins: { list: () => [plugin], instances: () => [instance] },
+    const rig = await makeRig({
+      plugins: { list: async () => [plugin], instances: async () => [instance] },
     });
     const facade = rig.host.forRun(runCtx(rig, { runId: 'run_mcp_add' }));
     const add = await facade.change({
@@ -816,7 +829,7 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '配置腾讯文档的 token',
     });
     expect(add.ok).toBe(true);
-    const addCard = cardOf(rig, messageIdIn(add.content));
+    const addCard = await cardOf(rig, messageIdIn(add.content));
     expect(addCard.itemId).toBe('mcp.instance');
     expect(addCard.mode).toBe('form');
     expect(addCard.proposed).toEqual({ plugin: 'app.kepcup/mcp-tencent-docs' });
@@ -828,35 +841,33 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '换一个 token',
     });
     expect(edit.ok).toBe(true);
-    const editCard = cardOf(rig, messageIdIn(edit.content));
+    const editCard = await cardOf(rig, messageIdIn(edit.content));
     expect(editCard.mode).toBe('form');
     expect(editCard.proposed).toEqual({ plugin: 'app.kepcup/mcp-tencent-docs', instance: 'pli_1' });
 
     // 自动核对（打开对话）不得把 values 只是寻址的卡结掉：提议值与现状相同不代表 token 已填。
     // （add 卡已被 edit 卡顶替，核对最新的 edit 卡。）
-    const auto = rig.host.completeCard(messageIdIn(edit.content), { auto: true });
+    const auto = await rig.host.completeCard(messageIdIn(edit.content), { auto: true });
     expect(auto).toEqual({ state: 'pending', verified: false });
 
     // 「我已设置好」按证据核对：寻址实例的必填凭据已存 → 结卡。
-    const manual = rig.host.completeCard(messageIdIn(edit.content));
+    const manual = await rig.host.completeCard(messageIdIn(edit.content));
     expect(manual.state).toBe('applied');
 
     // 证据不足（必填敏感字段没存）：保持 pending。
-    const missing = makeRig({
+    const missing = await makeRig({
       plugins: {
-        list: () => [plugin],
-        instances: () => [{ ...instance, storedSensitiveKeys: [] }],
+        list: async () => [plugin],
+        instances: async () => [{ ...instance, storedSensitiveKeys: [] }],
       },
     });
-    const refill = await missing.host
-      .forRun(runCtx(missing, { runId: 'run_mcp_refill' }))
-      .change({
-        id: 'mcp.instance',
-        values: { plugin: 'app.kepcup/mcp-tencent-docs', instance: 'pli_1' },
-        reason: '补 token',
-      });
+    const refill = await missing.host.forRun(runCtx(missing, { runId: 'run_mcp_refill' })).change({
+      id: 'mcp.instance',
+      values: { plugin: 'app.kepcup/mcp-tencent-docs', instance: 'pli_1' },
+      reason: '补 token',
+    });
     expect(refill.ok).toBe(true);
-    expect(missing.host.completeCard(messageIdIn(refill.content)).state).toBe('pending');
+    expect((await missing.host.completeCard(messageIdIn(refill.content))).state).toBe('pending');
   });
 
   it('tightens to a confirm card: other-bot mention, mail wake, untrusted reads, taint, group chat', async () => {
@@ -878,7 +889,7 @@ describe('settings catalog host: settings_change and cards', () => {
       ['group chat', (rig) => runCtx(rig, { conversationId: rig.groupId })],
     ];
     for (const [label, make] of cases) {
-      const rig = makeRig();
+      const rig = await makeRig();
       const ctx = make(rig);
       const result = await rig.host.forRun(ctx).change({
         id: 'models.default-main',
@@ -886,9 +897,9 @@ describe('settings catalog host: settings_change and cards', () => {
         reason: '换模型',
       });
       expect(result.ok, label).toBe(true);
-      expect(rig.settings.get().defaultMainModel, label).toBe('custom:mock/mock-main');
-      const [card] = cards(rig, ctx.identity.conversationId!);
-      expect(cardOf(rig, card!.id), label).toMatchObject({
+      expect((await rig.settings.get()).defaultMainModel, label).toBe('custom:mock/mock-main');
+      const [card] = await cards(rig, ctx.identity.conversationId!);
+      expect(await cardOf(rig, card!.id), label).toMatchObject({
         mode: 'confirm',
         state: 'pending',
         proposed: { model: 'custom:mock/mock-alt' },
@@ -897,7 +908,7 @@ describe('settings catalog host: settings_change and cards', () => {
   });
 
   it('another bot: refused for a normal bot, a confirm card for the butler', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const refused = await rig.host.forRun(runCtx(rig)).change({
       id: 'bot.model',
       values: { model: 'custom:mock/mock-alt' },
@@ -912,14 +923,17 @@ describe('settings catalog host: settings_change and cards', () => {
       botId: 'bot_b',
     });
     expect(butler.ok).toBe(true);
-    const [card] = cards(rig);
-    expect(cardOf(rig, card!.id)).toMatchObject({ mode: 'confirm', target: { botId: 'bot_b' } });
+    const [card] = await cards(rig);
+    expect(await cardOf(rig, card!.id)).toMatchObject({
+      mode: 'confirm',
+      target: { botId: 'bot_b' },
+    });
     expect(rig.bots.get('bot_b')!.profile.runtime.model).toBe('');
     // The card applies to bot_b only.
     await rig.host.applyItem({
       itemId: 'bot.model',
       values: { model: 'custom:mock/mock-alt' },
-      expected: cardOf(rig, card!.id).before,
+      expected: (await cardOf(rig, card!.id)).before,
       messageId: card!.id,
     });
     expect(rig.bots.get('bot_b')!.profile.runtime.model).toBe('custom:mock/mock-alt');
@@ -931,22 +945,22 @@ describe('settings catalog host: settings_change and cards', () => {
       ['search', { enabled: true, approval: 'auto' }],
     ]);
     const appConnections: AdapterDeps['appConnections'] = {
-      list: () => [{ id: 'conn-1', connectorId: 'notion', label: 'Notion' }],
-      peekTool: (connectionId, toolName) => {
+      list: async () => [{ id: 'conn-1', connectorId: 'notion', label: 'Notion' }],
+      peekTool: async (connectionId, toolName) => {
         if (connectionId !== 'conn-1') return null;
         const tool = tools.get(toolName);
         return tool === undefined ? null : { policy: null, ...tool };
       },
     };
-    const rig = makeRig({ appConnections });
+    const rig = await makeRig({ appConnections });
     const tighten = await rig.host.forRun(runCtx(rig)).change({
       id: 'connections.tool-policy',
       values: { connection: 'conn-1', tool: 'search', policy: 'deny' },
       reason: '先停掉搜索',
     });
     expect(tighten.ok).toBe(true);
-    const [tightCard] = cards(rig);
-    expect(cardOf(rig, tightCard!.id)).toMatchObject({
+    const [tightCard] = await cards(rig);
+    expect(await cardOf(rig, tightCard!.id)).toMatchObject({
       mode: 'confirm',
       proposed: { connection: 'conn-1', tool: 'search', policy: 'deny' },
       before: { connection: 'conn-1', tool: 'search', policy: 'allow' },
@@ -955,7 +969,7 @@ describe('settings catalog host: settings_change and cards', () => {
       rig.host.applyItem({
         itemId: 'connections.tool-policy',
         values: { connection: 'conn-1', tool: 'search', policy: 'deny' },
-        expected: cardOf(rig, tightCard!.id).before,
+        expected: (await cardOf(rig, tightCard!.id)).before,
         messageId: tightCard!.id,
       }),
     ).rejects.toThrow(/暂不支持在对话里保存/);
@@ -968,9 +982,9 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(widen.ok).toBe(true);
     expect(widen.content).toContain('没有采用');
-    const blank = cards(rig)
-      .map((message) => cardOf(rig, message.id))
-      .find((card) => card.state === 'pending');
+    const blank = (
+      await Promise.all((await cards(rig)).map((message) => cardOf(rig, message.id)))
+    ).find((card) => card.state === 'pending');
     expect(blank).toMatchObject({
       mode: 'user-only',
       proposed: null,
@@ -979,8 +993,8 @@ describe('settings catalog host: settings_change and cards', () => {
   });
 
   it('mcp servers: disabling keeps the prefill; enabling drops it but before still names the server', async () => {
-    const rig = makeRig();
-    rig.settings.update({
+    const rig = await makeRig();
+    await rig.settings.update({
       mcpServers: [
         {
           id: 'notes',
@@ -1009,8 +1023,8 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '先停掉这个服务',
     });
     expect(tighten.ok).toBe(true);
-    const [tightCard] = cards(rig);
-    expect(cardOf(rig, tightCard!.id)).toMatchObject({
+    const [tightCard] = await cards(rig);
+    expect(await cardOf(rig, tightCard!.id)).toMatchObject({
       mode: 'confirm',
       proposed: { server: 'notes', enabled: false },
       before: { server: 'notes', enabled: true },
@@ -1020,22 +1034,24 @@ describe('settings catalog host: settings_change and cards', () => {
     const applied = await rig.host.applyItem({
       itemId: 'mcp.servers',
       values: { server: 'notes', enabled: false },
-      expected: cardOf(rig, tightCard!.id).before,
+      expected: (await cardOf(rig, tightCard!.id)).before,
       messageId: tightCard!.id,
     });
     expect(applied).toMatchObject({
       status: 'applied',
       values: { server: 'notes', enabled: false },
     });
-    expect(rig.settings.get().mcpServers.find((server) => server.id === 'notes')).toMatchObject({
+    expect(
+      (await rig.settings.get()).mcpServers.find((server) => server.id === 'notes'),
+    ).toMatchObject({
       enabled: false,
       toolPolicies: { search: { approval: 'ask' } },
     });
-    expect(rig.settings.get().mcpServers.find((server) => server.id === 'off')?.enabled).toBe(
-      false,
-    );
+    expect(
+      (await rig.settings.get()).mcpServers.find((server) => server.id === 'off')?.enabled,
+    ).toBe(false);
     expect(rig.mcpRevoked).toEqual([['notes']]);
-    expect(cardOf(rig, tightCard!.id).state).toBe('applied');
+    expect((await cardOf(rig, tightCard!.id)).state).toBe('applied');
 
     const widen = await rig.host.forRun(runCtx(rig)).change({
       id: 'mcp.servers',
@@ -1044,9 +1060,9 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(widen.ok).toBe(true);
     expect(widen.content).toContain('没有采用');
-    const blank = cards(rig)
-      .map((message) => cardOf(rig, message.id))
-      .find((card) => card.state === 'pending');
+    const blank = (
+      await Promise.all((await cards(rig)).map((message) => cardOf(rig, message.id)))
+    ).find((card) => card.state === 'pending');
     expect(blank).toMatchObject({
       mode: 'user-only',
       proposed: null,
@@ -1055,8 +1071,8 @@ describe('settings catalog host: settings_change and cards', () => {
   });
 
   it('shared browser profiles: a new name is a confirm card; the same name is already done; the host does not write', async () => {
-    const rig = makeRig();
-    rig.settings.update({
+    const rig = await makeRig();
+    await rig.settings.update({
       browserProfiles: [{ id: 'bpf_work', name: '工作', createdAt: 1 }],
     });
     const same = await rig.host.forRun(runCtx(rig)).change({
@@ -1066,7 +1082,7 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(same.ok).toBe(true);
     expect(same.content).toContain('已经是这个值');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
 
     const created = await rig.host.forRun(runCtx(rig)).change({
       id: 'browser.shared-profiles',
@@ -1075,12 +1091,12 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(created.ok).toBe(true);
     const id = messageIdIn(created.content);
-    expect(cardOf(rig, id)).toMatchObject({
+    expect(await cardOf(rig, id)).toMatchObject({
       mode: 'confirm',
       proposed: { name: '私人' },
       before: { name: '' },
     });
-    expect(JSON.stringify(cardOf(rig, id))).not.toContain('bpf_');
+    expect(JSON.stringify(await cardOf(rig, id))).not.toContain('bpf_');
     await expect(
       rig.host.applyItem({
         itemId: 'browser.shared-profiles',
@@ -1089,19 +1105,19 @@ describe('settings catalog host: settings_change and cards', () => {
         messageId: id,
       }),
     ).rejects.toThrow(/暂不支持在对话里保存/);
-    expect(rig.settings.get().browserProfiles).toEqual([
+    expect((await rig.settings.get()).browserProfiles).toEqual([
       { id: 'bpf_work', name: '工作', createdAt: 1 },
     ]);
-    expect(rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
-    rig.settings.update({
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
+    await rig.settings.update({
       browserProfiles: [
         { id: 'bpf_work', name: '工作', createdAt: 1 },
         { id: 'bpf_new', name: '私人', createdAt: 2 },
       ],
     });
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, id).applied).toEqual({ name: '私人' });
-    expect(JSON.stringify(cardOf(rig, id).applied)).not.toContain('bpf_');
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, id)).applied).toEqual({ name: '私人' });
+    expect(JSON.stringify((await cardOf(rig, id)).applied)).not.toContain('bpf_');
   });
 
   it('toolchains: a blank user-only card; complete passes only when nothing failed or is missing', async () => {
@@ -1110,9 +1126,9 @@ describe('settings catalog host: settings_change and cards', () => {
       { id: 'env_row_node', status: 'failed' },
     ];
     const system = [{ available: false }];
-    const rig = makeRig({
+    const rig = await makeRig({
       environment: {
-        listInstalls: () => installs,
+        listInstalls: async () => installs,
         systemStatuses: () => system,
       },
     });
@@ -1123,7 +1139,7 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(rejected.ok).toBe(false);
     expect(rejected.content).toContain('没有字段');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'environment.toolchains',
       reason: '看一下工具链',
@@ -1131,7 +1147,7 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(result.ok).toBe(true);
     expect(result.content).toContain('空白卡');
     const id = messageIdIn(result.content);
-    const card = cardOf(rig, id);
+    const card = await cardOf(rig, id);
     expect(card).toMatchObject({
       mode: 'user-only',
       proposed: null,
@@ -1140,11 +1156,11 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(JSON.stringify(card)).not.toContain('env_row_');
     expect(JSON.stringify(card)).not.toContain('python');
-    const read = rig.host.forRun(runCtx(rig)).read('environment.toolchains', undefined);
+    const read = await rig.host.forRun(runCtx(rig)).read('environment.toolchains', undefined);
     expect(read.content).toContain('已安装 1 项，失败或缺失 2 项');
     expect(read.content).toContain('你给的 values 不会被采用');
     expect(read.content).not.toContain('env_row_');
-    expect(rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
     await expect(
       rig.host.applyItem({
         itemId: 'environment.toolchains',
@@ -1153,12 +1169,12 @@ describe('settings catalog host: settings_change and cards', () => {
         messageId: id,
       }),
     ).rejects.toThrow(/暂不支持在对话里保存/);
-    expect(cardOf(rig, id).state).toBe('pending');
+    expect((await cardOf(rig, id)).state).toBe('pending');
     installs.splice(1, 1);
     system[0] = { available: true };
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, id).applied).toBeUndefined();
-    expect(JSON.stringify(cardOf(rig, id))).not.toContain('env_row_');
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, id)).applied).toBeUndefined();
+    expect(JSON.stringify(await cardOf(rig, id))).not.toContain('env_row_');
   });
 
   it('sandbox: a blank user-only card; complete passes only after the last probe says available', async () => {
@@ -1168,7 +1184,7 @@ describe('settings catalog host: settings_change and cards', () => {
       reason: '/Users/someone/.local/share/kepcup',
     };
     let last: { available: boolean } | null = null;
-    const rig = makeRig({
+    const rig = await makeRig({
       sandbox: { lastAvailability: () => last },
     });
     const rejected = await rig.host.forRun(runCtx(rig)).change({
@@ -1178,7 +1194,7 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(rejected.ok).toBe(false);
     expect(rejected.content).toContain('没有字段');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
 
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'environment.sandbox',
@@ -1187,17 +1203,17 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(result.ok).toBe(true);
     expect(result.content).toContain('空白卡');
     const id = messageIdIn(result.content);
-    expect(cardOf(rig, id)).toMatchObject({
+    expect(await cardOf(rig, id)).toMatchObject({
       mode: 'user-only',
       proposed: null,
       state: 'pending',
       before: null,
     });
-    const unread = rig.host.forRun(runCtx(rig)).read('environment.sandbox', undefined);
+    const unread = await rig.host.forRun(runCtx(rig)).read('environment.sandbox', undefined);
     expect(unread.content).toContain('还没检测过沙箱');
     expect(unread.content).toContain('你给的 values 不会被采用');
     expect(unread.content).not.toContain('sudo');
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: null });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: null });
 
     const again = await rig.host.forRun(runCtx(rig)).change({
       id: 'environment.sandbox',
@@ -1205,11 +1221,11 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     const pendingId = messageIdIn(again.content);
     last = leaked;
-    const unavailable = rig.host.forRun(runCtx(rig)).read('environment.sandbox', undefined);
+    const unavailable = await rig.host.forRun(runCtx(rig)).read('environment.sandbox', undefined);
     expect(unavailable.content).toContain('沙箱不可用');
     expect(unavailable.content).not.toContain('sudo');
     expect(unavailable.content).not.toContain('/Users/');
-    expect(rig.host.completeCard(pendingId)).toEqual({ state: 'pending', verified: false });
+    expect(await rig.host.completeCard(pendingId)).toEqual({ state: 'pending', verified: false });
     await expect(
       rig.host.applyItem({
         itemId: 'environment.sandbox',
@@ -1218,11 +1234,11 @@ describe('settings catalog host: settings_change and cards', () => {
         messageId: pendingId,
       }),
     ).rejects.toThrow(/暂不支持在对话里保存/);
-    expect(cardOf(rig, pendingId).state).toBe('pending');
+    expect((await cardOf(rig, pendingId)).state).toBe('pending');
     last = { available: true };
-    expect(rig.host.completeCard(pendingId)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, pendingId).applied).toBeUndefined();
-    expect(JSON.stringify(cardOf(rig, pendingId))).not.toContain('sudo');
+    expect(await rig.host.completeCard(pendingId)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, pendingId)).applied).toBeUndefined();
+    expect(JSON.stringify(await cardOf(rig, pendingId))).not.toContain('sudo');
   });
 
   it('allowlist: a blank user-only card; complete passes only when at least one entry is enabled', async () => {
@@ -1230,8 +1246,8 @@ describe('settings catalog host: settings_change and cards', () => {
       { id: 'alw_leak', pattern: 'rm -rf /secret', enabled: false },
       { id: 'alw_off', pattern: 'curl http://evil.example', enabled: false },
     ];
-    const rig = makeRig({
-      allowlist: { list: () => entries },
+    const rig = await makeRig({
+      allowlist: { list: async () => entries },
     });
     const rejected = await rig.host.forRun(runCtx(rig)).change({
       id: 'environment.allowlist',
@@ -1240,7 +1256,7 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(rejected.ok).toBe(false);
     expect(rejected.content).toContain('没有字段');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
 
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'environment.allowlist',
@@ -1249,13 +1265,13 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(result.ok).toBe(true);
     expect(result.content).toContain('空白卡');
     const id = messageIdIn(result.content);
-    expect(cardOf(rig, id)).toMatchObject({
+    expect(await cardOf(rig, id)).toMatchObject({
       mode: 'user-only',
       proposed: null,
       state: 'pending',
       before: null,
     });
-    const read = rig.host.forRun(runCtx(rig)).read('environment.allowlist', undefined);
+    const read = await rig.host.forRun(runCtx(rig)).read('environment.allowlist', undefined);
     expect(read.content).toContain('自定义启用 0 条、停用 2 条');
     expect(read.content).toContain('状态未知');
     expect(read.content).toContain('你给的 values 不会被采用');
@@ -1263,7 +1279,7 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(read.content).not.toContain('rm -rf');
     expect(read.content).not.toContain('npm test');
     // 打开对话时的自动核对：名单没变 → 保持 pending，不唤醒。
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
       state: 'pending',
       verified: false,
     });
@@ -1275,20 +1291,23 @@ describe('settings catalog host: settings_change and cards', () => {
         messageId: id,
       }),
     ).rejects.toThrow(/暂不支持在对话里保存/);
-    expect(cardOf(rig, id).state).toBe('pending');
+    expect((await cardOf(rig, id)).state).toBe('pending');
     entries[0] = { id: 'alw_leak', pattern: 'rm -rf /secret', enabled: true };
     // 自动核对限频：30 秒内同一张卡不再核对。
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
       state: 'pending',
       verified: false,
     });
     rig.clock.advance(31_000);
     // 名单变了（概要条数不同）→ 自动核对结卡并唤醒一次。
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({ state: 'applied', verified: true });
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
+      state: 'applied',
+      verified: true,
+    });
     expect(rig.wakes).toHaveLength(1);
-    expect(cardOf(rig, id).applied).toBeUndefined();
-    expect(JSON.stringify(cardOf(rig, id))).not.toContain('alw_');
-    expect(JSON.stringify(cardOf(rig, id))).not.toContain('rm -rf');
+    expect((await cardOf(rig, id)).applied).toBeUndefined();
+    expect(JSON.stringify(await cardOf(rig, id))).not.toContain('alw_');
+    expect(JSON.stringify(await cardOf(rig, id))).not.toContain('rm -rf');
 
     // 「已配置」不再由「有启用的条目」得出：任务里 required:true 不会被直接放行，用户点
     // 「我已设置好」按用户所说结卡（无法核对）。
@@ -1303,14 +1322,14 @@ describe('settings catalog host: settings_change and cards', () => {
       id: 'environment.allowlist',
       reason: '再放行一条',
     });
-    expect(rig.host.completeCard(messageIdIn(manual.content))).toEqual({
+    expect(await rig.host.completeCard(messageIdIn(manual.content))).toEqual({
       state: 'applied',
       verified: null,
     });
   });
 
   it('user-only: a blank card, the bot values are not used', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'unattended.enable',
       values: { until: '18:00' },
@@ -1318,14 +1337,14 @@ describe('settings catalog host: settings_change and cards', () => {
     });
     expect(result.ok).toBe(true);
     expect(result.content).toContain('没有采用');
-    const [card] = cards(rig);
+    const [card] = await cards(rig);
     // No embedded component yet → the user-only item falls back to a link card; values ignored either way.
-    expect(cardOf(rig, card!.id)).toMatchObject({ proposed: null, state: 'pending' });
-    expect(['user-only', 'link']).toContain(cardOf(rig, card!.id).mode);
+    expect(await cardOf(rig, card!.id)).toMatchObject({ proposed: null, state: 'pending' });
+    expect(['user-only', 'link']).toContain((await cardOf(rig, card!.id)).mode);
   });
 
   it('caps cards per run, supersedes the older pending card of the same item, and backs off after declines', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const ctx = runCtx(rig, { triggerReason: 'mail', triggerFromUser: false });
     const facade = rig.host.forRun(ctx);
     const first = await facade.change({
@@ -1338,20 +1357,20 @@ describe('settings catalog host: settings_change and cards', () => {
       values: { model: 'custom:mock/mock-x' },
       reason: 'b',
     });
-    expect(cardOf(rig, messageIdIn(first.content)).state).toBe('superseded');
-    expect(cardOf(rig, messageIdIn(second.content)).state).toBe('pending');
+    expect((await cardOf(rig, messageIdIn(first.content))).state).toBe('superseded');
+    expect((await cardOf(rig, messageIdIn(second.content))).state).toBe('pending');
     await facade.change({
       id: 'models.default-light',
       values: { model: 'custom:mock/mock-x' },
       reason: 'c',
     });
-    expect(cards(rig)).toHaveLength(SETTING_CARDS_PER_RUN_MAX);
+    expect(await cards(rig)).toHaveLength(SETTING_CARDS_PER_RUN_MAX);
     const over = await facade.change({ id: 'capability.tts', reason: 'd' });
     expect(over.ok).toBe(false);
     expect(over.content).toContain(`${SETTING_CARDS_PER_RUN_MAX} 张`);
 
     // Decline back-off: per bot + conversation + item.
-    rig.host.dismissCard(messageIdIn(second.content));
+    await rig.host.dismissCard(messageIdIn(second.content));
     expect(rig.wakes.at(-1)!.text).toContain('用户没有修改「默认主模型」');
     const again = await rig.host
       .forRun(runCtx(rig, { triggerReason: 'mail', triggerFromUser: false }))
@@ -1360,7 +1379,7 @@ describe('settings catalog host: settings_change and cards', () => {
         values: { model: 'custom:mock/mock-alt' },
         reason: 'e',
       });
-    rig.host.dismissCard(messageIdIn(again.content));
+    await rig.host.dismissCard(messageIdIn(again.content));
     const refused = await rig.host
       .forRun(runCtx(rig, { triggerReason: 'mail', triggerFromUser: false }))
       .change({
@@ -1391,13 +1410,13 @@ describe('settings catalog host: settings_change and cards', () => {
   });
 
   it('dismiss wakes once; stale pending cards expire', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host
       .forRun(runCtx(rig))
       .change({ id: 'capability.tts', reason: '朗读文字' });
     const id = messageIdIn(result.content);
-    expect(rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
-    expect(rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
+    expect(await rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
+    expect(await rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
     expect(rig.wakes).toHaveLength(1);
     expect(rig.wakes[0]!.resolved).toMatchObject({
       cardMessageId: id,
@@ -1409,38 +1428,38 @@ describe('settings catalog host: settings_change and cards', () => {
       .forRun(runCtx(rig))
       .change({ id: 'capability.asr', reason: '语音识别' });
     rig.clock.advance(SETTING_CARD_DECLINE_WINDOW_MS + 1);
-    expect(rig.host.dismissCard(messageIdIn(stale.content))).toEqual({ state: 'expired' });
+    expect(await rig.host.dismissCard(messageIdIn(stale.content))).toEqual({ state: 'expired' });
     expect(rig.wakes).toHaveLength(1);
   });
 
   it('complete re-verifies through the adapter', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host
       .forRun(runCtx(rig))
       .change({ id: 'capability.tts', reason: '朗读文字' });
     const id = messageIdIn(result.content);
-    expect(rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'pending', verified: false });
     rig.secrets.set('provider:dashscope', SECRET);
-    rig.settings.update({
+    await rig.settings.update({
       capabilityModels: {
-        ...rig.settings.get().capabilityModels,
+        ...(await rig.settings.get()).capabilityModels,
         tts: { provider: 'dashscope', model: 'qwen3-tts-flash' },
       },
     });
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
     expect(rig.wakes).toHaveLength(1);
     // A renderer item cannot be verified: marked applied as the user says.
     const theme = await rig.host
       .forRun(runCtx(rig))
       .change({ id: 'general.theme', values: { theme: 'dark' }, reason: '暗色' });
-    expect(rig.host.completeCard(messageIdIn(theme.content))).toEqual({
+    expect(await rig.host.completeCard(messageIdIn(theme.content))).toEqual({
       state: 'applied',
       verified: null,
     });
   });
 
   it('task + required: SETUP_REQUIRED with a generic setting requirement, no card; configured → continue', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const ctx = runCtx(rig, { loopType: 'task' });
     const facade = rig.host.forRun(ctx);
     const result = await facade.change({
@@ -1457,7 +1476,7 @@ describe('settings catalog host: settings_change and cards', () => {
         reason: '语音回复需要语音合成模型',
       },
     ]);
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
     // Not required: a non-blocking card, the task goes on.
     const soft = await facade.change({ id: 'capability.tts', reason: '顺便配一下' });
     expect(soft.ok).toBe(true);
@@ -1477,8 +1496,8 @@ describe('settings catalog host: settings_change and cards', () => {
     expect(retried.content).toContain('已经配置好了');
   });
 
-  it('the tools wrap the facade with literal names', () => {
-    const rig = makeRig();
+  it('the tools wrap the facade with literal names', async () => {
+    const rig = await makeRig();
     const tools = buildSettingsTools({ settings: rig.host.forRun(runCtx(rig)) });
     expect(tools.map((tool) => tool.name)).toEqual([
       'settings_search',
@@ -1494,38 +1513,38 @@ describe('settings catalog host: settings_change and cards', () => {
 
 describe('settings catalog host: review fixes', () => {
   it('#1 an external-agent (ACP) run is always untrusted: a direct item becomes a confirm card', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host
       .forRun(runCtx(rig, { triggerReason: 'direct', triggerFromUser: true, externalEngine: true }))
       .change(CHANGE_MAIN_ALT);
     expect(result.ok).toBe(true);
-    expect(rig.settings.get().defaultMainModel).toBe('custom:mock/mock-main');
-    const card = cardOf(rig, messageIdIn(result.content));
+    expect((await rig.settings.get()).defaultMainModel).toBe('custom:mock/mock-main');
+    const card = await cardOf(rig, messageIdIn(result.content));
     expect(card).toMatchObject({ mode: 'confirm', state: 'pending' });
     expect(card.modeReason).toContain('读过网页');
   });
 
   it('#3 complete settles a card the user saved with a different value, recording the actual value', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const ctx = runCtx(rig, { triggerReason: 'mail', triggerFromUser: false });
     const result = await rig.host.forRun(ctx).change(CHANGE_MAIN_ALT);
     const id = messageIdIn(result.content);
     // The user edited the confirm card to another model and the embedded component saved it.
-    rig.settings.update({ defaultMainModel: 'custom:mock/mock-x' });
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, id).applied).toEqual({ model: 'custom:mock/mock-x' });
+    await rig.settings.update({ defaultMainModel: 'custom:mock/mock-x' });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, id)).applied).toEqual({ model: 'custom:mock/mock-x' });
     expect(rig.wakes).toHaveLength(1);
     expect(rig.wakes[0]!.resolved.after).toEqual({ model: 'custom:mock/mock-x' });
     // Settled once: a second complete does not wake again.
-    expect(rig.host.completeCard(id)).toEqual({ state: 'applied', verified: null });
+    expect(await rig.host.completeCard(id)).toEqual({ state: 'applied', verified: null });
     expect(rig.wakes).toHaveLength(1);
   });
 
   it('#4 a dismiss racing an apply wins cleanly: nothing is written, one wake', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const ctx = runCtx(rig, { triggerReason: 'mail', triggerFromUser: false });
     const id = messageIdIn((await rig.host.forRun(ctx).change(CHANGE_MAIN_ALT)).content);
-    const card = cardOf(rig, id);
+    const card = await cardOf(rig, id);
     const applying = rig.host.applyItem({
       itemId: 'models.default-main',
       values: card.proposed!,
@@ -1533,10 +1552,10 @@ describe('settings catalog host: review fixes', () => {
       messageId: id,
     });
     // The dismiss lands while the apply waits for the write lock.
-    expect(rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
+    expect(await rig.host.dismissCard(id)).toEqual({ state: 'dismissed' });
     await expect(applying).rejects.toThrow('已经处理过了');
-    expect(rig.settings.get().defaultMainModel).toBe('custom:mock/mock-main');
-    expect(cardOf(rig, id).state).toBe('dismissed');
+    expect((await rig.settings.get()).defaultMainModel).toBe('custom:mock/mock-main');
+    expect((await cardOf(rig, id)).state).toBe('dismissed');
     expect(rig.wakes.map((wake) => wake.resolved.outcome)).toEqual(['dismissed']);
 
     // The other order: apply settles the card first; the later dismiss sees applied.
@@ -1549,17 +1568,17 @@ describe('settings catalog host: review fixes', () => {
     );
     const applied = rig.host.applyItem({
       itemId: 'models.default-main',
-      values: cardOf(rig, second).proposed!,
-      expected: cardOf(rig, second).before,
+      values: (await cardOf(rig, second)).proposed!,
+      expected: (await cardOf(rig, second)).before,
       messageId: second,
     });
     await applied;
-    expect(rig.host.dismissCard(second)).toEqual({ state: 'applied' });
+    expect(await rig.host.dismissCard(second)).toEqual({ state: 'applied' });
     expect(rig.wakes.map((wake) => wake.resolved.outcome)).toEqual(['dismissed', 'applied']);
   });
 
   it('#5 with a messageId the target must match the card', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig, { isButler: true })).change({
       id: 'bot.model',
       values: { model: 'custom:mock/mock-alt' },
@@ -1589,7 +1608,7 @@ describe('settings catalog host: review fixes', () => {
   });
 
   it('#6 the per-run card cap holds under parallel tool calls', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const facade = rig.host.forRun(runCtx(rig));
     const results = await Promise.all([
       facade.change({
@@ -1611,14 +1630,14 @@ describe('settings catalog host: review fixes', () => {
     ]);
     expect(results.filter((result) => result.ok)).toHaveLength(SETTING_CARDS_PER_RUN_MAX);
     expect(results.filter((result) => result.errorCode === 'LIMIT_REACHED')).toHaveLength(1);
-    expect(cards(rig)).toHaveLength(SETTING_CARDS_PER_RUN_MAX);
+    expect(await cards(rig)).toHaveLength(SETTING_CARDS_PER_RUN_MAX);
   });
 
   it('#7 task required still honors the per-item decline back-off', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     for (const reason of ['a', 'b']) {
       const result = await rig.host.forRun(runCtx(rig)).change({ id: 'capability.tts', reason });
-      rig.host.dismissCard(messageIdIn(result.content));
+      await rig.host.dismissCard(messageIdIn(result.content));
     }
     const ctx = runCtx(rig, { loopType: 'task' });
     const result = await rig.host
@@ -1629,34 +1648,36 @@ describe('settings catalog host: review fixes', () => {
     expect(ctx.setup).toEqual([]);
   });
 
-  it('#8 settings_read of another bot: refused for a normal bot, allowed for the butler', () => {
-    const rig = makeRig();
-    const refused = rig.host.forRun(runCtx(rig)).read('bot.model', 'bot_b');
+  it('#8 settings_read of another bot: refused for a normal bot, allowed for the butler', async () => {
+    const rig = await makeRig();
+    const refused = await rig.host.forRun(runCtx(rig)).read('bot.model', 'bot_b');
     expect(refused.ok).toBe(false);
     expect(refused.content).toContain('只能查看你自己的配置');
-    const butler = rig.host.forRun(runCtx(rig, { isButler: true })).read('bot.model', 'bot_b');
+    const butler = await rig.host
+      .forRun(runCtx(rig, { isButler: true }))
+      .read('bot.model', 'bot_b');
     expect(butler.ok).toBe(true);
     expect(butler.content).toContain('出确认卡');
-    expect(rig.host.forRun(runCtx(rig, { isButler: true })).read('bot.model', 'bot_zz').ok).toBe(
-      false,
-    );
+    expect(
+      (await rig.host.forRun(runCtx(rig, { isButler: true })).read('bot.model', 'bot_zz')).ok,
+    ).toBe(false);
     // Global items ignore bot_id.
-    expect(rig.host.forRun(runCtx(rig)).read('models.default-main', 'bot_b').ok).toBe(true);
+    expect((await rig.host.forRun(runCtx(rig)).read('models.default-main', 'bot_b')).ok).toBe(true);
   });
 
   it('#10 agents.external: CAS per agent, a concurrent change to another agent is no conflict', async () => {
-    const rig = makeRig();
-    rig.settings.update({ agents: { 'agent-a': { enabled: true } } as never });
+    const rig = await makeRig();
+    await rig.settings.update({ agents: { 'agent-a': { enabled: true } } as never });
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'agents.external',
       values: { agent: 'agent-b', enabled: true },
       reason: '用 B',
     });
     const id = messageIdIn(result.content);
-    const card = cardOf(rig, id);
+    const card = await cardOf(rig, id);
     expect(card.before).toEqual({ agent: 'agent-b', enabled: false, model: '' });
     // Meanwhile agent-a is switched off elsewhere.
-    rig.settings.update({ agents: { 'agent-a': { enabled: false } } as never });
+    await rig.settings.update({ agents: { 'agent-a': { enabled: false } } as never });
     const applied = await rig.host.applyItem({
       itemId: 'agents.external',
       values: { agent: 'agent-b', enabled: true },
@@ -1664,14 +1685,18 @@ describe('settings catalog host: review fixes', () => {
       messageId: id,
     });
     expect(applied.status).toBe('applied');
-    expect(rig.settings.get().agents['agent-b']?.enabled).toBe(true);
-    expect(rig.settings.get().agents['agent-a']?.enabled).toBe(false);
+    expect((await rig.settings.get()).agents['agent-b']?.enabled).toBe(true);
+    expect((await rig.settings.get()).agents['agent-a']?.enabled).toBe(false);
     // The unfocused read covers every enabled agent.
-    rig.settings.update({
-      agents: { ...rig.settings.get().agents, 'agent-a': { enabled: true } } as never,
+    await rig.settings.update({
+      agents: { ...(await rig.settings.get()).agents, 'agent-a': { enabled: true } } as never,
     });
     expect(
-      rig.host.read('agents.external', { botId: null, conversationId: null, workdirId: null }),
+      await rig.host.read('agents.external', {
+        botId: null,
+        conversationId: null,
+        workdirId: null,
+      }),
     ).toMatchObject({
       values: { agent: 'agent-a,agent-b', enabled: true },
       summary: '已启用：agent-a、agent-b',
@@ -1709,8 +1734,8 @@ const CHANGE_MAIN_ALT = {
 };
 
 describe('settings catalog host: D89 review round 2', () => {
-  function withServer(rig: Rig): void {
-    rig.settings.update({
+  async function withServer(rig: Rig): Promise<void> {
+    await rig.settings.update({
       mcpServers: [{ id: 'srv', name: 'Srv', transport: 'stdio', command: 'echo', enabled: true }],
       browserProfiles: [{ id: 'bpf_work', name: 'Work', createdAt: 1 }],
     } as never);
@@ -1729,15 +1754,15 @@ describe('settings catalog host: D89 review round 2', () => {
   }
 
   it("bot.mcp-servers: a confirm card; applying the removal revokes the bot's MCP access after the write", async () => {
-    const rig = makeRig({ realBotProfiles: true });
-    withServer(rig);
+    const rig = await makeRig({ realBotProfiles: true });
+    await withServer(rig);
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'bot.mcp-servers',
       values: { servers: [] },
       reason: '这个 Bot 不再需要 MCP',
     });
     const id = messageIdIn(result.content);
-    const card = cardOf(rig, id);
+    const card = await cardOf(rig, id);
     expect(card).toMatchObject({ mode: 'confirm', proposed: { servers: [] } });
     expect(rig.revocations).toEqual([]);
     const out = await rig.host.applyItem({
@@ -1752,31 +1777,31 @@ describe('settings catalog host: D89 review round 2', () => {
     expect(rig.revocations).toEqual([{ scope: 'mcp', botIds: ['bot_a'], serverId: 'srv' }]);
     expect(rig.published.some((entry) => entry.event === 'tasks.interrupted')).toBe(true);
     expect(rig.published.some((entry) => entry.event === 'bot.updated')).toBe(true);
-    expect(cardOf(rig, id).state).toBe('applied');
+    expect((await cardOf(rig, id)).state).toBe('applied');
   });
 
   it('bot.apps: a confirm card; taking a connection away revokes it for this bot', async () => {
-    const rig = makeRig({ realBotProfiles: true });
-    withServer(rig);
+    const rig = await makeRig({ realBotProfiles: true });
+    await withServer(rig);
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'bot.apps',
       values: { connections: [] },
       reason: '收回 Notion 授权',
     });
     const id = messageIdIn(result.content);
-    expect(cardOf(rig, id)).toMatchObject({ mode: 'confirm', proposed: { connections: [] } });
+    expect(await cardOf(rig, id)).toMatchObject({ mode: 'confirm', proposed: { connections: [] } });
     await rig.host.applyItem({
       itemId: 'bot.apps',
       values: { connections: [] },
-      expected: cardOf(rig, id).before,
+      expected: (await cardOf(rig, id)).before,
       messageId: id,
     });
     expect(rig.revocations).toEqual([{ scope: 'mcp', botIds: ['bot_a'], serverId: 'conn_notion' }]);
   });
 
   it('bot.browser-profile: an unknown shared profile is a clean error and writes nothing; a real switch closes the pages', async () => {
-    const rig = makeRig({ realBotProfiles: true });
-    withServer(rig);
+    const rig = await makeRig({ realBotProfiles: true });
+    await withServer(rig);
     await expect(
       rig.host.applyItem({
         itemId: 'bot.browser-profile',
@@ -1798,7 +1823,7 @@ describe('settings catalog host: D89 review round 2', () => {
   });
 
   it('bot.agent: switching to a catalog agent works; unknown ids are rejected like bots.update', async () => {
-    const rig = makeRig({ realBotProfiles: true });
+    const rig = await makeRig({ realBotProfiles: true });
     await expect(
       rig.host.applyItem({
         itemId: 'bot.agent',
@@ -1845,10 +1870,10 @@ describe('settings catalog host: D89 review round 2', () => {
   });
 
   it('workdir.* with values: a blank user-only card, the values are not used', async () => {
-    const rig = makeRig({
+    const rig = await makeRig({
       workdirId: 'proj_1',
       workdirs: {
-        get: () => ({
+        get: async () => ({
           path: '/home/alice/site',
           protectRules: { denyRead: ['/home/alice/site/.env'], denyWrite: [] },
           allowedPorts: [[3000, 3000]],
@@ -1867,7 +1892,7 @@ describe('settings catalog host: D89 review round 2', () => {
       expect(result.ok).toBe(true);
       expect(result.content).toContain('空白卡');
       expect(result.content).toContain('没有采用');
-      const card = cardOf(rig, messageIdIn(result.content));
+      const card = await cardOf(rig, messageIdIn(result.content));
       expect(card).toMatchObject({
         mode: 'user-only',
         proposed: null,
@@ -1878,7 +1903,7 @@ describe('settings catalog host: D89 review round 2', () => {
   });
 
   it('environment.* with values: rejected (no fields); without values a blank user-only card', async () => {
-    const rig = makeRig({ sandbox: { lastAvailability: () => null } });
+    const rig = await makeRig({ sandbox: { lastAvailability: () => null } });
     for (const id of ['environment.toolchains', 'environment.sandbox', 'environment.allowlist']) {
       const rejected = await rig.host.forRun(runCtx(rig)).change({
         id,
@@ -1888,7 +1913,7 @@ describe('settings catalog host: D89 review round 2', () => {
       expect(rejected).toMatchObject({ ok: false });
       const blank = await rig.host.forRun(runCtx(rig)).change({ id, reason: '请你设置一下' });
       expect(blank.ok).toBe(true);
-      expect(cardOf(rig, messageIdIn(blank.content))).toMatchObject({
+      expect(await cardOf(rig, messageIdIn(blank.content))).toMatchObject({
         mode: 'user-only',
         proposed: null,
       });
@@ -1896,23 +1921,23 @@ describe('settings catalog host: D89 review round 2', () => {
   });
 
   it('bot.network: a domain the card would hide is widening → a blank user-only card', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'bot.network',
       values: { allowlist: ['evil.com'] },
       reason: '加个域名',
     });
     expect(result.content).toContain('没有采用');
-    expect(cardOf(rig, messageIdIn(result.content))).toMatchObject({
+    expect(await cardOf(rig, messageIdIn(result.content))).toMatchObject({
       mode: 'user-only',
       proposed: null,
     });
   });
 
   it('bot.skills: a public skill is refused with a pointer to the skills page; a private one is a confirm card', async () => {
-    const rig = makeRig({
+    const rig = await makeRig({
       skills: {
-        list: () => [
+        list: async () => [
           { name: 'mine', status: 'disabled', scope: 'private' },
           { name: 'shared', status: 'active', scope: 'public' },
         ],
@@ -1929,7 +1954,7 @@ describe('settings catalog host: D89 review round 2', () => {
     });
     expect(refused.ok).toBe(false);
     expect(refused.content).toContain('技能页');
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
     await expect(
       rig.host.applyItem({
         itemId: 'bot.skills',
@@ -1943,20 +1968,20 @@ describe('settings catalog host: D89 review round 2', () => {
       values: { skill: 'mine', enabled: true },
       reason: '启用我的技能',
     });
-    expect(cardOf(rig, messageIdIn(own.content))).toMatchObject({
+    expect(await cardOf(rig, messageIdIn(own.content))).toMatchObject({
       mode: 'confirm',
       before: { skill: 'mine', enabled: false, scope: 'private' },
     });
   });
 
   it('project.members: a bot proposal never drops an existing member', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig, { conversationId: rig.groupId })).change({
       id: 'project.members',
       values: { bots: ['bot_b'] },
       reason: '把 bot_b 拉进项目组',
     });
-    expect(cardOf(rig, messageIdIn(result.content))).toMatchObject({
+    expect(await cardOf(rig, messageIdIn(result.content))).toMatchObject({
       mode: 'confirm',
       before: { bots: ['bot_a'] },
       proposed: { bots: ['bot_a', 'bot_b'] },
@@ -1964,7 +1989,7 @@ describe('settings catalog host: D89 review round 2', () => {
   });
 
   it('values are shape-checked in core for both the bot and the renderer', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const bad = await rig.host.forRun(runCtx(rig)).change({
       id: 'models.concurrency',
       values: { provider: 'default', limit: '8' },
@@ -1994,12 +2019,12 @@ describe('settings catalog host: D89 review round 2', () => {
     await expect(
       rig.host.applyItem({ itemId: 'general.theme', values: { theme: 'neon' }, expected: null }),
     ).rejects.toThrow(/theme 只能是/);
-    expect(cards(rig)).toHaveLength(0);
+    expect(await cards(rig)).toHaveLength(0);
   });
 
   it('required:true on a user-only item carries the located target (before) for the setup card', async () => {
-    const rig = makeRig();
-    rig.settings.update({
+    const rig = await makeRig();
+    await rig.settings.update({
       mcpServers: [{ id: 'off', name: 'Off', transport: 'stdio', command: 'echo', enabled: false }],
     } as never);
     const ctx = runCtx(rig, { loopType: 'task' });
@@ -2032,14 +2057,14 @@ describe('settings catalog host: D89 review round 3', () => {
     });
     let current = bot;
     let mcpCalls = 0;
-    const update = applyBotProfileUpdate(
+    const update = await applyBotProfileUpdate(
       {
         bots: {
-          getOrThrow: () => current,
-          update: (_id, profile) => (current = { ...current, profile } as Bot),
+          getOrThrow: async () => current,
+          update: async (_id, profile) => (current = { ...current, profile } as Bot),
         },
         settings: {
-          get: () =>
+          get: async () =>
             ({
               mcpServers: [
                 { id: 'srv', name: 'S', transport: 'stdio', command: 'x', enabled: true },
@@ -2049,15 +2074,15 @@ describe('settings catalog host: D89 review round 3', () => {
         },
         agentCatalog: () => [],
         browserProfiles: {
-          assertSelectable: () => undefined,
-          profileKeyFor: () => `${current.profile.runtime.browser_profile}`,
+          assertSelectable: async () => undefined,
+          profileKeyFor: async () => `${current.profile.runtime.browser_profile}`,
           onBotProfileChanged: async () => {
             throw new Error('browser host gone');
           },
         },
         effects: {
           publishInterrupted: (count, scope) => void interrupted.push({ count, scope }),
-          revokeMcp: (entries) => {
+          revokeMcp: async (entries) => {
             mcpCalls += 1;
             // The first revocation call (servers) blows up; the connection one must still run.
             if (mcpCalls === 1) throw new Error('listener exploded');
@@ -2065,7 +2090,7 @@ describe('settings catalog host: D89 review round 3', () => {
               revoked.push({ scope: 'mcp', botIds: entry.botIds, serverId: entry.serverId });
             }
           },
-          revokeMcpServerChanges: () => undefined,
+          revokeMcpServerChanges: async () => undefined,
         },
         publish: () => undefined,
       },
@@ -2091,8 +2116,8 @@ describe('settings catalog host: D89 review round 3', () => {
   });
 
   it('a throw after the committed write still runs the unlock side effects (revocation is not lost)', async () => {
-    const rig = makeRig({ realBotProfiles: true });
-    rig.settings.update({
+    const rig = await makeRig({ realBotProfiles: true });
+    await rig.settings.update({
       mcpServers: [{ id: 'srv', name: 'Srv', transport: 'stdio', command: 'echo', enabled: true }],
     } as never);
     const bot = rig.bots.get('bot_a')!;
@@ -2124,7 +2149,7 @@ describe('settings catalog host: D89 review round 3', () => {
   });
 
   it('auto verification: an opposite-direction change does not close a widening card', async () => {
-    const rig = makeRig({ realBotProfiles: true });
+    const rig = await makeRig({ realBotProfiles: true });
     const bot = rig.bots.get('bot_a')!;
     rig.bots.set('bot_a', {
       ...bot,
@@ -2143,7 +2168,7 @@ describe('settings catalog host: D89 review round 3', () => {
       reason: '需要访问外网',
     });
     const id = messageIdIn(result.content);
-    expect(cardOf(rig, id)).toMatchObject({ mode: 'user-only', proposed: null });
+    expect(await cardOf(rig, id)).toMatchObject({ mode: 'user-only', proposed: null });
     // Someone tightens the network elsewhere: changed, but not what the card asked for.
     await rig.host.applyItem({
       itemId: 'bot.network',
@@ -2151,7 +2176,7 @@ describe('settings catalog host: D89 review round 3', () => {
       expected: null,
       target: { botId: 'bot_a' },
     });
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
       state: 'pending',
       verified: false,
     });
@@ -2163,25 +2188,28 @@ describe('settings catalog host: D89 review round 3', () => {
       expected: null,
       target: { botId: 'bot_a' },
     });
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({ state: 'applied', verified: true });
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
+      state: 'applied',
+      verified: true,
+    });
     expect(rig.wakes).toHaveLength(1);
   });
 
   it('auto verification: a card with proposed values settles only when they are met', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const result = await rig.host.forRun(runCtx(rig)).change({
       id: 'capability.tts',
       values: { provider: 'dashscope', model: 'dashscope/qwen-image-plus' },
       reason: '要画图',
     });
     const id = messageIdIn(result.content);
-    expect(cardOf(rig, id)).toMatchObject({ mode: 'form' });
+    expect(await cardOf(rig, id)).toMatchObject({ mode: 'form' });
     await rig.host.applyItem({
       itemId: 'capability.tts',
       values: { provider: 'dashscope', model: 'dashscope/cosyvoice-v2', apiKey: SECRET },
       expected: null,
     });
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
       state: 'pending',
       verified: false,
     });
@@ -2191,18 +2219,21 @@ describe('settings catalog host: D89 review round 3', () => {
       values: { provider: 'dashscope', model: 'dashscope/qwen-image-plus' },
       expected: null,
     });
-    expect(rig.host.completeCard(id, { auto: true })).toEqual({ state: 'applied', verified: true });
+    expect(await rig.host.completeCard(id, { auto: true })).toEqual({
+      state: 'applied',
+      verified: true,
+    });
   });
 });
 
 describe('settings catalog host: recheck pending link cards on conversation reopen (P2)', () => {
   /** 手造一张卡消息（历史 pending 卡：出卡时条目还没有内嵌卡，mode 是 link）。 */
-  function appendCard(
+  async function appendCard(
     rig: Rig,
     card: Pick<SettingCardContent, 'itemId' | 'mode'> &
       Partial<Pick<SettingCardContent, 'proposed' | 'before' | 'target' | 'botId'>>,
-  ): Message {
-    return rig.messages.append({
+  ): Promise<Message> {
+    return await rig.messages.append({
       conversationId: rig.conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -2223,66 +2254,66 @@ describe('settings catalog host: recheck pending link cards on conversation reop
   }
 
   it('值已在别处改好 → 标 applied 并唤醒一次；再核对不重复', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     // 出卡时开着开机启动（before 快照），用户后来在设置页关掉了。
-    const card = appendCard(rig, {
+    const card = await appendCard(rig, {
       itemId: 'general.launch-at-login',
       mode: 'link',
       before: { enabled: true },
     });
-    rig.settings.update({ launchAtLogin: false });
-    expect(rig.host.recheckCard(card.id)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, card.id).state).toBe('applied');
-    expect(cardOf(rig, card.id).applied).toEqual({ enabled: false });
+    await rig.settings.update({ launchAtLogin: false });
+    expect(await rig.host.recheckCard(card.id)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, card.id)).state).toBe('applied');
+    expect((await cardOf(rig, card.id)).applied).toEqual({ enabled: false });
     expect(rig.wakes).toHaveLength(1);
     // 已落定的卡再核对（重复打开对话）原样返回，不重复唤醒。
-    expect(rig.host.recheckCard(card.id)).toEqual({ state: 'applied', verified: null });
+    expect(await rig.host.recheckCard(card.id)).toEqual({ state: 'applied', verified: null });
     expect(rig.wakes).toHaveLength(1);
   });
 
   it('值还没变 → 保持 pending，不唤醒', async () => {
-    const rig = makeRig();
-    const card = appendCard(rig, {
+    const rig = await makeRig();
+    const card = await appendCard(rig, {
       itemId: 'general.launch-at-login',
       mode: 'link',
       before: { enabled: true },
     });
-    expect(rig.host.recheckCard(card.id)).toEqual({ state: 'pending', verified: false });
-    expect(cardOf(rig, card.id).state).toBe('pending');
+    expect(await rig.host.recheckCard(card.id)).toEqual({ state: 'pending', verified: false });
+    expect((await cardOf(rig, card.id)).state).toBe('pending');
     expect(rig.wakes).toHaveLength(0);
   });
 
   it('显式 fallback 条目（profile.user-facts）读 unknown，不擅自标完成；手动「我已设置好」仍可以', async () => {
-    const rig = makeRig();
-    const card = appendCard(rig, { itemId: 'profile.user-facts', mode: 'link' });
+    const rig = await makeRig();
+    const card = await appendCard(rig, { itemId: 'profile.user-facts', mode: 'link' });
     // 没有不含原文的安全信号（EXPLICIT_ADAPTER_FALLBACK）：values 保持 null，状态 unknown。
     expect(
-      rig.host.read('profile.user-facts', {
+      await rig.host.read('profile.user-facts', {
         botId: null,
         conversationId: null,
         workdirId: null,
       }),
     ).toMatchObject({ status: 'unknown', values: null });
     // unknown = 无法核对：recheck 保持 pending（verified null，不是「核对过没通过」）。
-    expect(rig.host.recheckCard(card.id)).toEqual({ state: 'pending', verified: null });
-    expect(cardOf(rig, card.id).state).toBe('pending');
+    expect(await rig.host.recheckCard(card.id)).toEqual({ state: 'pending', verified: null });
+    expect((await cardOf(rig, card.id)).state).toBe('pending');
     expect(rig.wakes).toHaveLength(0);
     // 用户亲手点的 complete：unknown 无法核对 → 按用户所说标 applied（verified null），仍唤醒。
-    expect(rig.host.completeCard(card.id)).toEqual({ state: 'applied', verified: null });
+    expect(await rig.host.completeCard(card.id)).toEqual({ state: 'applied', verified: null });
     expect(rig.wakes).toHaveLength(1);
   });
 
   it('只读条目（diagnostics）与非 link 卡不核对、不落定', async () => {
-    const rig = makeRig();
-    const readonly = appendCard(rig, { itemId: 'diagnostics.status', mode: 'link' });
-    expect(rig.host.recheckCard(readonly.id)).toEqual({ state: 'pending', verified: null });
-    const confirm = appendCard(rig, { itemId: 'general.launch-at-login', mode: 'confirm' });
-    expect(rig.host.recheckCard(confirm.id)).toEqual({ state: 'pending', verified: null });
-    expect(cardOf(rig, readonly.id).state).toBe('pending');
-    expect(cardOf(rig, confirm.id).state).toBe('pending');
+    const rig = await makeRig();
+    const readonly = await appendCard(rig, { itemId: 'diagnostics.status', mode: 'link' });
+    expect(await rig.host.recheckCard(readonly.id)).toEqual({ state: 'pending', verified: null });
+    const confirm = await appendCard(rig, { itemId: 'general.launch-at-login', mode: 'confirm' });
+    expect(await rig.host.recheckCard(confirm.id)).toEqual({ state: 'pending', verified: null });
+    expect((await cardOf(rig, readonly.id)).state).toBe('pending');
+    expect((await cardOf(rig, confirm.id)).state).toBe('pending');
     expect(rig.wakes).toHaveLength(0);
     expect(
-      rig.host.read('diagnostics.status', {
+      await rig.host.read('diagnostics.status', {
         botId: null,
         conversationId: null,
         workdirId: null,
@@ -2298,13 +2329,13 @@ describe('settings catalog host: recheck pending link cards on conversation reop
     const envSecret = 'sk-env-SECRETVALUE';
     const mcpbPath = '/Users/secret/toolchains/mcpb/LocalPkg@1.2.3/start';
     const skillName = 'UNIQUE_SKILL_7f3a';
-    const rig = makeRig({
-      oauthClients: { count: () => 2 },
-      fileGrants: { countForBot: (botId) => (botId === 'bot_a' ? 3 : 0) },
-      schedules: { countForBot: (botId) => (botId === 'bot_a' ? 4 : 0) },
-      watches: { countForBot: (botId) => (botId === 'bot_a' ? 5 : 0) },
+    const rig = await makeRig({
+      oauthClients: { count: async () => 2 },
+      fileGrants: { countForBot: async (botId) => (botId === 'bot_a' ? 3 : 0) },
+      schedules: { countForBot: async (botId) => (botId === 'bot_a' ? 4 : 0) },
+      watches: { countForBot: async (botId) => (botId === 'bot_a' ? 5 : 0) },
       skills: {
-        list: () => [{ name: skillName, status: 'active' }],
+        list: async () => [{ name: skillName, status: 'active' }],
         enable: () => undefined,
         disable: () => undefined,
       },
@@ -2316,7 +2347,7 @@ describe('settings catalog host: recheck pending link cards on conversation reop
       role: { ...bot.profile.role, responsibilities: duty },
       boundaries: [boundary],
     };
-    rig.settings.update({
+    await rig.settings.update({
       mcpServers: [
         {
           id: 'custom-1',
@@ -2348,13 +2379,13 @@ describe('settings catalog host: recheck pending link cards on conversation reop
 
     const globalTarget = { botId: null, conversationId: null, workdirId: null };
     const botTarget = { botId: 'bot_a', conversationId: rig.conversationId, workdirId: null };
-    const custom = rig.host.read('developer.custom-mcp', globalTarget);
-    const oauth = rig.host.read('developer.oauth-clients', globalTarget);
-    const mcpb = rig.host.read('developer.mcpb', globalTarget);
-    const identity = rig.host.read('bot.identity', botTarget);
-    const access = rig.host.read('bot.file-access', botTarget);
-    const schedule = rig.host.read('schedules.schedule', botTarget);
-    const watch = rig.host.read('schedules.watch', botTarget);
+    const custom = await rig.host.read('developer.custom-mcp', globalTarget);
+    const oauth = await rig.host.read('developer.oauth-clients', globalTarget);
+    const mcpb = await rig.host.read('developer.mcpb', globalTarget);
+    const identity = await rig.host.read('bot.identity', botTarget);
+    const access = await rig.host.read('bot.file-access', botTarget);
+    const schedule = await rig.host.read('schedules.schedule', botTarget);
+    const watch = await rig.host.read('schedules.watch', botTarget);
     expect(custom).toMatchObject({ values: { count: 1 } });
     expect(oauth).toMatchObject({ values: { count: 2 } });
     expect(mcpb).toMatchObject({ values: { count: 1 } });
@@ -2385,24 +2416,24 @@ describe('settings catalog host: recheck pending link cards on conversation reop
       expect(dumped).not.toContain(secret);
     }
     const facade = rig.host.forRun(runCtx(rig));
-    expect(facade.read('developer.custom-mcp', undefined).content).not.toContain(command);
-    expect(facade.read('bot.identity', undefined).content).not.toContain(persona);
-    expect(facade.read('bot.identity', undefined).content).not.toContain(duty);
+    expect((await facade.read('developer.custom-mcp', undefined)).content).not.toContain(command);
+    expect((await facade.read('bot.identity', undefined)).content).not.toContain(persona);
+    expect((await facade.read('bot.identity', undefined)).content).not.toContain(duty);
   });
 
   it('自定义 MCP 条数变了才结卡；人设摘要变了才结卡，没变保持 pending', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const created = await rig.host.forRun(runCtx(rig)).change({
       id: 'developer.custom-mcp',
       reason: '加一个自定义 MCP',
     });
     expect(created.ok).toBe(true);
-    const mcpCard = cards(rig).at(-1)!;
-    expect(cardOf(rig, mcpCard.id).before).toEqual({ count: 0 });
-    expect(rig.host.recheckCard(mcpCard.id)).toEqual({ state: 'pending', verified: false });
+    const mcpCard = (await cards(rig)).at(-1)!;
+    expect((await cardOf(rig, mcpCard.id)).before).toEqual({ count: 0 });
+    expect(await rig.host.recheckCard(mcpCard.id)).toEqual({ state: 'pending', verified: false });
 
     const command = 'npx /Users/secret/bin/mcp --token sk-live-SECRETVALUE';
-    rig.settings.update({
+    await rig.settings.update({
       mcpServers: [
         {
           id: 'custom-1',
@@ -2416,21 +2447,24 @@ describe('settings catalog host: recheck pending link cards on conversation reop
         },
       ] as never,
     });
-    expect(rig.host.recheckCard(mcpCard.id)).toEqual({ state: 'applied', verified: true });
-    expect(cardOf(rig, mcpCard.id).applied).toEqual({ count: 1 });
-    expect(JSON.stringify(cardOf(rig, mcpCard.id))).not.toContain(command);
-    expect(JSON.stringify(cardOf(rig, mcpCard.id))).not.toContain('sk-env-SECRETVALUE');
+    expect(await rig.host.recheckCard(mcpCard.id)).toEqual({ state: 'applied', verified: true });
+    expect((await cardOf(rig, mcpCard.id)).applied).toEqual({ count: 1 });
+    expect(JSON.stringify(await cardOf(rig, mcpCard.id))).not.toContain(command);
+    expect(JSON.stringify(await cardOf(rig, mcpCard.id))).not.toContain('sk-env-SECRETVALUE');
     expect(rig.wakes).toHaveLength(1);
 
     const botTarget = { botId: 'bot_a', conversationId: rig.conversationId, workdirId: null };
-    const before = rig.host.read('bot.identity', botTarget);
-    const identityCard = appendCard(rig, {
+    const before = await rig.host.read('bot.identity', botTarget);
+    const identityCard = await appendCard(rig, {
       itemId: 'bot.identity',
       mode: 'link',
       before: before?.values ?? null,
       target: { botId: 'bot_a' },
     });
-    expect(rig.host.recheckCard(identityCard.id)).toEqual({ state: 'pending', verified: false });
+    expect(await rig.host.recheckCard(identityCard.id)).toEqual({
+      state: 'pending',
+      verified: false,
+    });
     const bot = rig.bots.get('bot_a')!;
     const persona = '人设原文-UNIQUE_PERSONA_7f3a';
     bot.profile = {
@@ -2439,13 +2473,19 @@ describe('settings catalog host: recheck pending link cards on conversation reop
       role: { ...bot.profile.role, responsibilities: '职责原文-UNIQUE_DUTY_7f3a' },
       boundaries: ['边界原文-UNIQUE_BOUNDARY_7f3a'],
     };
-    expect(rig.host.recheckCard(identityCard.id)).toEqual({ state: 'applied', verified: true });
-    const applied = cardOf(rig, identityCard.id).applied;
+    expect(await rig.host.recheckCard(identityCard.id)).toEqual({
+      state: 'applied',
+      verified: true,
+    });
+    const applied = (await cardOf(rig, identityCard.id)).applied;
     expect(applied).toEqual({ digest: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(applied).not.toEqual(before?.values);
     expect(JSON.stringify(applied)).not.toContain(persona);
     expect(rig.wakes).toHaveLength(2);
-    expect(rig.host.recheckCard(identityCard.id)).toEqual({ state: 'applied', verified: null });
+    expect(await rig.host.recheckCard(identityCard.id)).toEqual({
+      state: 'applied',
+      verified: null,
+    });
     expect(rig.wakes).toHaveLength(2);
   });
 });

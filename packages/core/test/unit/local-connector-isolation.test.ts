@@ -60,38 +60,38 @@ function localEntry(
 const bundled = (slug: string) => fakeCatalogEntry({ slug, url: `https://mcp.${slug}.test/mcp` });
 
 describe('ConnectorCatalog local() source', () => {
-  it('is appended after the builtin/plugin entries and tagged origin=local', () => {
+  it('is appended after the builtin/plugin entries and tagged origin=local', async () => {
     const local = localEntry();
     const slug = connectorMetaOf(local).slug;
     const catalog = new ConnectorCatalog({
       source: { entries: [bundled('alpha'), bundled('beta')], iconsDir: null },
     });
-    catalog.attachLocal({ revision: () => 1, entries: () => [local] });
-    expect(catalog.list().map((entry) => connectorMetaOf(entry).slug)).toEqual([
+    catalog.attachLocal({ revision: () => 1, entries: async () => [local] });
+    expect((await catalog.list()).map((entry) => connectorMetaOf(entry).slug)).toEqual([
       'alpha',
       'beta',
       slug,
     ]);
-    expect(catalog.originOf('alpha')).toBe('plugin');
-    expect(catalog.originOf(slug)).toBe('local');
-    expect(catalog.isLocal(slug)).toBe(true);
-    expect(catalog.isLocal('alpha')).toBe(false);
-    expect(catalog.get(slug)).toBe(local);
+    expect(await catalog.originOf('alpha')).toBe('plugin');
+    expect(await catalog.originOf(slug)).toBe('local');
+    expect(await catalog.isLocal(slug)).toBe(true);
+    expect(await catalog.isLocal('alpha')).toBe(false);
+    expect(await catalog.get(slug)).toBe(local);
   });
 
-  it('picks up changes by revision (add / remove) without rebuilding the catalog', () => {
+  it('picks up changes by revision (add / remove) without rebuilding the catalog', async () => {
     let revision = 0;
     let entries: ConnectorCatalogEntry[] = [];
     const catalog = new ConnectorCatalog({ source: { entries: [], iconsDir: null } });
-    catalog.attachLocal({ revision: () => revision, entries: () => entries });
-    expect(catalog.list()).toEqual([]);
+    catalog.attachLocal({ revision: () => revision, entries: async () => entries });
+    expect(await catalog.list()).toEqual([]);
     entries = [localEntry()];
-    expect(catalog.list()).toEqual([]); // revision unchanged → cached
+    expect(await catalog.list()).toEqual([]); // revision unchanged → cached
     revision = 1;
-    expect(catalog.list()).toHaveLength(1);
+    expect(await catalog.list()).toHaveLength(1);
     entries = [];
     revision = 2;
-    expect(catalog.list()).toEqual([]);
+    expect(await catalog.list()).toEqual([]);
   });
 
   it('never shadows an existing entry: a slug or name collision drops the LOCAL one', () => {
@@ -119,7 +119,7 @@ describe('ConnectorCatalog local() source', () => {
     expect(warnings.length).toBe(2);
   });
 
-  it('has no icon file: iconSvg is null even when a file with the placeholder name exists', () => {
+  it('has no icon file: iconSvg is null even when a file with the placeholder name exists', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'lc-icons-'));
     dirs.push(dir);
     writeFileSync(
@@ -128,7 +128,7 @@ describe('ConnectorCatalog local() source', () => {
     );
     const local = localEntry();
     const catalog = new ConnectorCatalog({ source: { entries: [], iconsDir: dir } });
-    catalog.attachLocal({ revision: () => 1, entries: () => [local] });
-    expect(catalog.iconSvg(connectorMetaOf(local).slug)).toBeNull();
+    catalog.attachLocal({ revision: () => 1, entries: async () => [local] });
+    expect(await catalog.iconSvg(connectorMetaOf(local).slug)).toBeNull();
   });
 });

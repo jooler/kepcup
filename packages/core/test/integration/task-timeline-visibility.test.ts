@@ -102,9 +102,9 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
     const t3 = 'run_task_three';
 
     // --- fixture: X's private round-trips interleaved with shared rows -------
-    const user = (text: string): Message =>
+    const user = async (text: string): Promise<Message> =>
       domain.messages.append({ conversationId: cid, senderType: 'user', kind: 'text', text });
-    const privateEntry = (
+    const privateEntry = async (
       taskId: string,
       phase: 'brief' | 'inject' | 'cancel' | 'question' | 'result' | 'failure' | 'peer_message',
       text: string,
@@ -115,19 +115,23 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
         fromTaskId?: string;
         fromTitle?: string;
       } = {},
-    ): Message =>
-      domain.messages.appendTaskEvent({
-        conversationId: cid,
-        ownerBotId: x.id,
-        taskId,
-        phase,
-        text,
-        ...extra,
-      }).message;
+    ): Promise<Message> =>
+      (
+        await domain.messages.appendTaskEvent({
+          conversationId: cid,
+          ownerBotId: x.id,
+          taskId,
+          phase,
+          text,
+          ...extra,
+        })
+      ).message;
 
-    const u1 = user('zebra user_first 请调研斑马');
-    const brief = privateEntry(t1, 'brief', 'zebra leak_brief 查斑马分布', { title: '斑马调研' });
-    domain.messages.append({
+    const u1 = await user('zebra user_first 请调研斑马');
+    const brief = await privateEntry(t1, 'brief', 'zebra leak_brief 查斑马分布', {
+      title: '斑马调研',
+    });
+    await domain.messages.append({
       conversationId: cid,
       senderType: 'bot',
       senderBotId: x.id,
@@ -135,22 +139,22 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
       text: 'zebra progress_visible 正在查资料',
       taskOrigin: { taskId: t1 },
     });
-    privateEntry(t1, 'inject', 'zebra leak_inject 顺便查习性');
-    privateEntry(t1, 'question', 'zebra leak_question 要查哪个洲');
+    await privateEntry(t1, 'inject', 'zebra leak_inject 顺便查习性');
+    await privateEntry(t1, 'question', 'zebra leak_question 要查哪个洲');
     // D123: a peer message is the receiving task's private entry too.
-    privateEntry(t1, 'peer_message', 'zebra leak_peer 兄弟任务来讯', {
+    await privateEntry(t1, 'peer_message', 'zebra leak_peer 兄弟任务来讯', {
       fromTaskId: 'run_peer',
       fromTitle: '兄弟',
     });
-    const result = privateEntry(t1, 'result', 'zebra leak_result 斑马分布在非洲');
-    privateEntry(t2, 'brief', 'zebra leak_brief_two 画分布图');
-    privateEntry(t2, 'cancel', 'zebra leak_cancel 用户不要图了');
-    const failure = privateEntry(t2, 'failure', 'zebra leak_failure 最后在画图', {
+    const result = await privateEntry(t1, 'result', 'zebra leak_result 斑马分布在非洲');
+    await privateEntry(t2, 'brief', 'zebra leak_brief_two 画分布图');
+    await privateEntry(t2, 'cancel', 'zebra leak_cancel 用户不要图了');
+    const failure = await privateEntry(t2, 'failure', 'zebra leak_failure 最后在画图', {
       status: 'cancelled',
       error: 'leak_error',
     });
-    const u2 = user('zebra user_second 还有别的吗');
-    privateEntry(t3, 'brief', 'zebra leak_tail 收尾任务');
+    const u2 = await user('zebra user_second 还有别的吗');
+    await privateEntry(t3, 'brief', 'zebra leak_tail 收尾任务');
 
     // --- user: messages.list RPC, preview, unread ----------------------------
     const visible = await listMessages(core, cid);
@@ -231,8 +235,8 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
     expect(yTools[2]).toContain('消息不存在');
 
     // --- reflection input: only the owner's private rows ----------------------
-    const probeY = user('reflect_probe_y 我喜欢斑马');
-    const probeX = user('reflect_probe_x 我也喜欢长颈鹿');
+    const probeY = await user('reflect_probe_y 我喜欢斑马');
+    const probeX = await user('reflect_probe_x 我也喜欢长颈鹿');
     const privateIds = [brief.id, result.id, failure.id];
     for (const [botId, probe] of [
       [y.id, probeY],
@@ -296,7 +300,7 @@ describe('私有时间线泄露契约（D75 §2.4.3）', () => {
     domain.jobs.enqueue({
       type: 'conversation_summary',
       conversationId: cid,
-      payload: { targetSeq: domain.conversations.get(cid)!.lastSeq },
+      payload: { targetSeq: (await domain.conversations.get(cid))!.lastSeq },
       priority: 2,
       dedupeKey: `conversation_summary:${cid}`,
     });

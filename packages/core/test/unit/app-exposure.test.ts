@@ -50,7 +50,7 @@ function setup(
   } = {},
 ) {
   env = openRealMainDb();
-  const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+  const store = new AppConnectionStore({ db: env.data, clock: env.clock });
   const entries = options.entries ?? [
     connectorEntry('github', { title: 'GitHub', description: '代码托管与协作' }),
     connectorEntry('notion', { title: 'Notion', description: '笔记与知识库' }),
@@ -60,22 +60,22 @@ function setup(
     source: { entries, iconsDir: null },
     approvedGates: null,
   });
-  const toolLock = new ToolLockService({ db: env.db, clock: env.clock, store, logger });
+  const toolLock = new ToolLockService({ db: env.data, clock: env.clock, store, logger });
   // The McpService stand-in: the same synthesis contract B2's McpService implements.
   const mcp = {
-    serverFor: (id: string): McpServer | undefined => {
-      const connection = store.get(id);
+    serverFor: async (id: string): Promise<McpServer | undefined> => {
+      const connection = await store.get(id);
       if (connection === null) return undefined;
       return (
         connectionToMcpServer(connection, {
-          appName: catalog.get(connection.connectorId)?.title,
+          appName: (await catalog.get(connection.connectorId))?.title,
           toolPolicies: {},
         }) ?? undefined
       );
     },
   };
   const apps = new ConnectedApps({ store, mcp, catalog, toolLock });
-  const connect = (
+  const connect = async (
     id: string,
     slug: string,
     label: string,
@@ -92,11 +92,11 @@ function setup(
 }
 
 describe('ConnectedApps.forBot: which connections expose tools', () => {
-  it('connected connections become synthesized servers (id = connection id); the rest only get a status line', () => {
+  it('connected connections become synthesized servers (id = connection id); the rest only get a status line', async () => {
     const { apps, connect } = setup();
     connect('conn_gh', 'github', 'work');
     connect('conn_nt', 'notion', 'me', 'expired');
-    const exposure = apps.forBot(['conn_gh', 'conn_nt'], new Set());
+    const exposure = await apps.forBot(['conn_gh', 'conn_nt'], new Set());
     expect(exposure.servers.map((server) => server.id)).toEqual(['conn_gh']);
     expect(exposure.servers[0]).toMatchObject({
       name: 'GitHub（work）',
@@ -121,19 +121,19 @@ describe('ConnectedApps.forBot: which connections expose tools', () => {
     ['not_connected', false],
     ['connecting', false],
     ['disabled', false],
-  ] as const)('status %s exposes tools: %s', (status, exposable) => {
+  ] as const)('status %s exposes tools: %s', async (status, exposable) => {
     const { apps, connect } = setup();
     connect('conn_x', 'github', 'work', status);
     expect(isExposableStatus(status)).toBe(exposable);
-    expect(apps.forBot(['conn_x'], new Set()).servers).toHaveLength(exposable ? 1 : 0);
-    expect(apps.forBot(['conn_x'], new Set()).views).toHaveLength(1); // always a status line
+    expect((await apps.forBot(['conn_x'], new Set())).servers).toHaveLength(exposable ? 1 : 0);
+    expect((await apps.forBot(['conn_x'], new Set())).views).toHaveLength(1); // always a status line
   });
 
-  it('skips unknown / deleted / custom ids and connectors that are no longer in the catalog', () => {
+  it('skips unknown / deleted / custom ids and connectors that are no longer in the catalog', async () => {
     const { apps, connect } = setup({ entries: [connectorEntry('github')] });
     connect('conn_gh', 'github', 'work');
     connect('conn_orphan', 'notion', 'me'); // notion was gated out of the catalog
-    const exposure = apps.forBot([
+    const exposure = await apps.forBot([
       'conn_missing',
       'custom:srv',
       'conn_orphan',
@@ -146,20 +146,22 @@ describe('ConnectedApps.forBot: which connections expose tools', () => {
 });
 
 describe('ConnectedApps.pluginOwnerOfConnection: 项目连接授权的属主解析（D105 P2 / 复审 M3-b）', () => {
-  it('已连接账号解析出属主插件；临时行（connecting scratch）恒 null', () => {
+  it('已连接账号解析出属主插件；临时行（connecting scratch）恒 null', async () => {
     const { apps, connect } = setup();
-    apps.attachPluginOwnerOf((slug) => (slug === 'github' ? 'io.github.tester/github' : null));
+    await apps.attachPluginOwnerOf((slug) =>
+      slug === 'github' ? 'io.github.tester/github' : null,
+    );
     connect('conn_ok', 'github', 'work');
     connect('conn_scratch', 'github', 'work', 'connecting');
     connect('conn_local', 'notion', 'me');
 
-    expect(apps.pluginOwnerOfConnection('conn_ok')).toBe('io.github.tester/github');
+    expect(await apps.pluginOwnerOfConnection('conn_ok')).toBe('io.github.tester/github');
     // 授权流程未走完的临时行：还不是账号，三条删除路径都绕过 disconnector → 不可授权。
-    expect(apps.pluginOwnerOfConnection('conn_scratch')).toBeNull();
+    expect(await apps.pluginOwnerOfConnection('conn_scratch')).toBeNull();
     // 不存在 / 自定义连接 / 无属主插件的本地连接器都是 null（fail-closed）。
-    expect(apps.pluginOwnerOfConnection('conn_missing')).toBeNull();
-    expect(apps.pluginOwnerOfConnection('custom:srv')).toBeNull();
-    expect(apps.pluginOwnerOfConnection('conn_local')).toBeNull();
+    expect(await apps.pluginOwnerOfConnection('conn_missing')).toBeNull();
+    expect(await apps.pluginOwnerOfConnection('custom:srv')).toBeNull();
+    expect(await apps.pluginOwnerOfConnection('conn_local')).toBeNull();
   });
 });
 
@@ -172,17 +174,17 @@ describe('resolveMcpToolEntries with app bindings', () => {
     extraServers: McpServer[] = [],
   ) {
     const warnings: string[] = [];
-    const exposure = apps.forBot(ids);
+    const exposure = await apps.forBot(ids);
     const result = await resolveMcpToolEntries({
       servers: [...extraServers, ...exposure.servers],
       mcp: { listTools: async (server: McpServer) => toolsOf(server) } as never,
       logger: { warn: (_fields, msg) => warnings.push(msg) },
       // Only catalog connections are locked here; the plain custom server passes through.
-      toolFilter: (key, tools) =>
+      toolFilter: async (key, tools) =>
         key.startsWith('conn_')
-          ? (toolLock.partition(key, tools as never) as never)
+          ? await (toolLock.partition(key, tools as never) as never)
           : { exposed: tools, locked: [] },
-      appBindingFor: (server) => apps.bindingFor(server.id),
+      appBindingFor: async (server) => apps.bindingFor(server.id),
     });
     return { ...result, warnings };
   }
@@ -190,9 +192,9 @@ describe('resolveMcpToolEntries with app bindings', () => {
   it('exposes only approved, enabled tools, named app_{slug}_{tool} with the connection context', async () => {
     const { apps, toolLock, connect } = setup();
     connect('conn_gh', 'github', 'work');
-    toolLock.refresh('conn_gh', TOOLS as never);
-    toolLock.approve('conn_gh', ['list_repos', 'create_issue', 'delete_repo', 'hidden_tool']);
-    toolLock.setUserPolicy('conn_gh', 'hidden_tool', { enabled: false });
+    await toolLock.refresh('conn_gh', TOOLS as never);
+    await toolLock.approve('conn_gh', ['list_repos', 'create_issue', 'delete_repo', 'hidden_tool']);
+    await toolLock.setUserPolicy('conn_gh', 'hidden_tool', { enabled: false });
     const { entries, locked } = await resolve(apps, toolLock, ['conn_gh'], () => TOOLS);
     expect(entries.map((entry) => entry.name)).toEqual([
       'app_github_list_repos',
@@ -218,14 +220,14 @@ describe('resolveMcpToolEntries with app bindings', () => {
   it('tools that are new or changed since approval are not exposed (tool lock)', async () => {
     const { apps, toolLock, connect } = setup();
     connect('conn_gh', 'github', 'work');
-    toolLock.refresh('conn_gh', TOOLS.slice(0, 2) as never);
-    toolLock.approve('conn_gh', 'all');
+    await toolLock.refresh('conn_gh', TOOLS.slice(0, 2) as never);
+    await toolLock.approve('conn_gh', 'all');
     const changed = [
       tool('list_repos', { description: 'now does something else' }),
       TOOLS[1]!,
       tool('brand_new'),
     ];
-    toolLock.refresh('conn_gh', changed as never);
+    await toolLock.refresh('conn_gh', changed as never);
     const { entries, locked } = await resolve(apps, toolLock, ['conn_gh'], () => changed);
     expect(entries.map((entry) => entry.name)).toEqual(['app_github_create_issue']);
     expect(locked[0]!.tools).toEqual(
@@ -258,9 +260,9 @@ describe('resolveMcpToolEntries with app bindings', () => {
       ],
     });
     connect('conn_gh', 'github', 'work');
-    toolLock.refresh('conn_gh', TOOLS as never);
-    toolLock.approve('conn_gh', 'all');
-    toolLock.setUserPolicy('conn_gh', 'create_issue', { approval: 'auto' });
+    await toolLock.refresh('conn_gh', TOOLS as never);
+    await toolLock.approve('conn_gh', 'all');
+    await toolLock.setUserPolicy('conn_gh', 'create_issue', { approval: 'auto' });
     const { entries } = await resolve(apps, toolLock, ['conn_gh'], () => TOOLS);
     const byName = Object.fromEntries(entries.map((entry) => [entry.name, entry.decision]));
     // list_repos: readOnlyHint → read; the catalog raises it to write → asks.
@@ -282,8 +284,8 @@ describe('resolveMcpToolEntries with app bindings', () => {
       tool('a.b', { annotations: { readOnlyHint: true } }),
       tool('a_b', { annotations: { readOnlyHint: true } }),
     ];
-    toolLock.refresh('conn_gh', tools as never);
-    toolLock.approve('conn_gh', 'all');
+    await toolLock.refresh('conn_gh', tools as never);
+    await toolLock.approve('conn_gh', 'all');
     const custom: McpServer = {
       id: 'srv',
       name: 'custom',
@@ -310,37 +312,37 @@ describe('resolveMcpToolEntries with app bindings', () => {
 });
 
 describe('ConnectedApps.decisionFor (gateway call time)', () => {
-  it('applies the catalog overlay on top of the W5 judgement and the user policy', () => {
+  it('applies the catalog overlay on top of the W5 judgement and the user policy', async () => {
     const { apps, toolLock, connect } = setup({
       entries: [connectorEntry('github', { toolPolicy: { list_repos: { risk: 'destructive' } } })],
     });
     connect('conn_gh', 'github', 'work');
-    toolLock.refresh('conn_gh', TOOLS as never);
+    await toolLock.refresh('conn_gh', TOOLS as never);
     expect(
-      apps.decisionFor('conn_gh', 'list_repos', { risk: 'read', source: 'annotation' }),
+      await apps.decisionFor('conn_gh', 'list_repos', { risk: 'read', source: 'annotation' }),
     ).toMatchObject({
       risk: 'destructive',
       approval: 'ask',
       enabled: true,
     });
-    toolLock.setUserPolicy('conn_gh', 'create_issue', { enabled: false });
+    await toolLock.setUserPolicy('conn_gh', 'create_issue', { enabled: false });
     expect(
-      apps.decisionFor('conn_gh', 'create_issue', { risk: 'write', source: 'annotation' }),
+      await apps.decisionFor('conn_gh', 'create_issue', { risk: 'write', source: 'annotation' }),
     ).toMatchObject({
       enabled: false,
     });
-    expect(apps.decisionFor('conn_none', 'x', { risk: 'read', source: 'name' })).toBeNull();
+    expect(await apps.decisionFor('conn_none', 'x', { risk: 'read', source: 'name' })).toBeNull();
   });
 });
 
 describe('prompt sections', () => {
   /** D91: the `<capabilities>` body of a bot that selected the given connections (turn surface). */
-  function capabilitiesBody(
+  async function capabilitiesBody(
     apps: ConnectedApps,
     ids: string[],
     unavailable: Parameters<typeof markUnavailable>[1] = [],
-  ): string {
-    const catalog = buildCapabilityCatalog({
+  ): Promise<string> {
+    const catalog = await buildCapabilityCatalog({
       connectedApps: apps,
       mcp: null,
       appConnectionIds: ids,
@@ -353,11 +355,11 @@ describe('prompt sections', () => {
     });
   }
 
-  it('<capabilities> lists every authorized connection with id, app, account, status and description', () => {
+  it('<capabilities> lists every authorized connection with id, app, account, status and description', async () => {
     const { apps, connect } = setup();
     connect('conn_gh', 'github', 'work@example.com');
     connect('conn_nt', 'notion', 'me', 'expired');
-    const body = capabilitiesBody(apps, ['conn_gh', 'conn_nt']);
+    const body = await capabilitiesBody(apps, ['conn_gh', 'conn_nt']);
     expect(body).toContain('- app:github（GitHub，账号 work@example.com）：可用 —— 代码托管与协作');
     expect(body).toContain(
       '- app:notion（Notion，账号 me）：授权已失效，需重新连接（connection_id: conn_nt） —— 笔记与知识库',
@@ -368,18 +370,18 @@ describe('prompt sections', () => {
     expect(body).not.toMatch(/\d+ 个/);
   });
 
-  it('a healthy-only list has no reconnect instruction; nothing authorized → empty', () => {
+  it('a healthy-only list has no reconnect instruction; nothing authorized → empty', async () => {
     const { apps, connect } = setup();
     connect('conn_gh', 'github', 'work');
-    const body = capabilitiesBody(apps, ['conn_gh']);
+    const body = await capabilitiesBody(apps, ['conn_gh']);
     expect(body).not.toContain('app_request_connection');
-    expect(capabilitiesBody(apps, [])).toBe('');
+    expect(await capabilitiesBody(apps, [])).toBe('');
   });
 
-  it('a run-time auth failure on a connected capability overrides its stored status', () => {
+  it('a run-time auth failure on a connected capability overrides its stored status', async () => {
     const { apps, connect } = setup();
     connect('conn_gh', 'github', 'work');
-    const body = capabilitiesBody(
+    const body = await capabilitiesBody(
       apps,
       ['conn_gh'],
       [
@@ -397,14 +399,14 @@ describe('prompt sections', () => {
     expect(body).toContain('app_request_connection');
   });
 
-  it('<available_apps> lists catalog apps the bot has no connection for, capped at 30', () => {
+  it('<available_apps> lists catalog apps the bot has no connection for, capped at 30', async () => {
     const entries = Array.from({ length: AVAILABLE_APPS_MAX + 5 }, (_, index) =>
       connectorEntry(`app${String(index).padStart(2, '0')}`, { title: `App ${index}` }),
     );
     const { apps, connect } = setup({ entries });
     connect('conn_0', 'app00', 'me');
-    const views = apps.forBot(['conn_0'], new Set()).views;
-    const available = apps.availableFor(views, new Set());
+    const views = (await apps.forBot(['conn_0'], new Set())).views;
+    const available = await apps.availableFor(views, new Set());
     expect(available).toHaveLength(AVAILABLE_APPS_MAX);
     expect(available.map((entry) => entry.title)).not.toContain('App 0');
     const body = availableAppsPromptBody(available);

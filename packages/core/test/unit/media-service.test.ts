@@ -79,30 +79,28 @@ describe('厂商注册表（buildModelRegistry / providerInfoList）', () => {
     const models = buildModelRegistry({ settings, secrets: fakeSecrets({}), logger: LOGGER });
     const provider = models.getProvider('volcengine');
     expect(provider).toBeDefined();
-    expect(models.getModels('volcengine').map((m) => m.id)).toEqual([
-      'doubao-seed-2-1-pro-260915',
-    ]);
+    expect(models.getModels('volcengine').map((m) => m.id)).toEqual(['doubao-seed-2-1-pro-260915']);
     expect(models.getModel('volcengine', 'doubao-seed-2-1-pro-260915')).toBeDefined();
   });
 
-  it('未建实例的内置厂商也列出 ProviderInfo（能力槽位需要 key 状态），但模型为空', () => {
+  it('未建实例的内置厂商也列出 ProviderInfo（能力槽位需要 key 状态），但模型为空', async () => {
     const settings = makeSettings({ modelProviders: [] });
     const models = buildModelRegistry({ settings, secrets: fakeSecrets({}), logger: LOGGER });
     expect(models.getProvider('dashscope')).toBeUndefined();
-    const infos = providerInfoList(models, settings, fakeSecrets({}));
+    const infos = await providerInfoList(models, settings, fakeSecrets({}));
     const info = infos.find((p) => p.id === 'dashscope');
     expect(info).toMatchObject({ kind: 'vendor', vendor: 'dashscope', hasKey: false });
     expect(info?.models).toEqual([]);
   });
 
-  it('providerInfoList：厂商条目带 baseUrl 与对话模型；hasKey 跟随 secrets', () => {
+  it('providerInfoList：厂商条目带 baseUrl 与对话模型；hasKey 跟随 secrets', async () => {
     const settings = makeSettings({
       modelProviders: [
         { ...structuredClone(VOLCENGINE_INSTANCE), baseUrl: 'https://ark.alt.example/api/v3' },
       ],
     });
     const models = buildModelRegistry({ settings, secrets: fakeSecrets({}), logger: LOGGER });
-    const infos = providerInfoList(
+    const infos = await providerInfoList(
       models,
       settings,
       fakeSecrets({ 'provider:volcengine': 'sk-1' }),
@@ -170,13 +168,16 @@ describe('MediaService 路由（capabilityModels）', () => {
     });
   });
 
-  it('capabilityConfigured 只看配置存在与否，不发网络请求', () => {
+  it('capabilityConfigured 只看配置存在与否，不发网络请求', async () => {
     const configured = makeSettings({
-      capabilityModels: { ...SETTINGS.capabilityModels, tts: { provider: 'dashscope', model: 'qwen3-tts-flash' } },
+      capabilityModels: {
+        ...SETTINGS.capabilityModels,
+        tts: { provider: 'dashscope', model: 'qwen3-tts-flash' },
+      },
     });
     const service = mediaService(configured, KEYS);
-    expect(service.capabilityConfigured('tts')).toBe(true);
-    expect(service.capabilityConfigured('asr')).toBe(false);
+    expect(await service.capabilityConfigured('tts')).toBe(true);
+    expect(await service.capabilityConfigured('asr')).toBe(false);
   });
 
   it('方舟的 tts/asr 为 NOT_IMPLEMENTED；描述符能力矩阵与适配器一致', async () => {
@@ -273,25 +274,27 @@ describe('MediaService 路由（capabilityModels）', () => {
         multimodal: { provider: 'dashscope', model: 'qwen3-vl-plus' },
       },
     });
-    const result = await mediaService(settings, { 'provider:dashscope': 'k' }, fetchImpl).understandImage(
-      {
-        images: ['data:image/png;base64,xxx'],
-        prompt: '图中是什么',
-      },
-    );
+    const result = await mediaService(
+      settings,
+      { 'provider:dashscope': 'k' },
+      fetchImpl,
+    ).understandImage({
+      images: ['data:image/png;base64,xxx'],
+      prompt: '图中是什么',
+    });
     expect(result.text).toBe('一张图');
   });
 
-  it('embeddingReady：配置与 key 齐备为 true，缺一为 false（不发网络请求）', () => {
+  it('embeddingReady：配置与 key 齐备为 true，缺一为 false（不发网络请求）', async () => {
     const ready = makeSettings({
       capabilityModels: {
         ...SETTINGS.capabilityModels,
         embedding: { provider: 'volcengine', model: 'doubao-embedding-vision-251215' },
       },
     });
-    expect(mediaService(ready, KEYS).embeddingReady()).toBe(true);
-    expect(mediaService(ready, {}).embeddingReady()).toBe(false);
-    expect(mediaService(SETTINGS, KEYS).embeddingReady()).toBe(false);
+    expect(await mediaService(ready, KEYS).embeddingReady()).toBe(true);
+    expect(await mediaService(ready, {}).embeddingReady()).toBe(false);
+    expect(await mediaService(SETTINGS, KEYS).embeddingReady()).toBe(false);
   });
 });
 
@@ -422,13 +425,10 @@ describe('按能力连通性测试（testCapability）', () => {
     ]);
     // qwen3-tts：parameters.voice 默认 Cherry；asr：input_audio data URI 的
     // WAV 头尺寸与内容一致（44 字节头 + 静音样本）。
-    expect(
-      (requests[0]!.body!.parameters as Record<string, unknown>).voice,
-    ).toBe('Cherry');
+    expect((requests[0]!.body!.parameters as Record<string, unknown>).voice).toBe('Cherry');
     const content = (
-      (requests[1]!.body!.messages as Array<{ content: Array<Record<string, string>> }>)[0]!
-        .content
-    );
+      requests[1]!.body!.messages as Array<{ content: Array<Record<string, string>> }>
+    )[0]!.content;
     const dataUri = content.find((part) => part.type === 'input_audio')!.input_audio.data;
     const wav = Buffer.from(dataUri.slice(dataUri.indexOf(',') + 1), 'base64');
     expect(wav.length).toBeGreaterThan(44);
@@ -509,9 +509,7 @@ describe('ProvidersService.test 厂商缺省路由', () => {
 
   it('显式 capability：路由到实例的能力探测', async () => {
     const fetchImpl = (async (url: RequestInfo | URL) => {
-      expect(String(url)).toBe(
-        'https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal',
-      );
+      expect(String(url)).toBe('https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal');
       return new Response(JSON.stringify({ data: { embedding: [0.1] } }));
     }) as unknown as typeof fetch;
     const service = providersService(makeSettings({}), KEYS, fetchImpl);
@@ -538,7 +536,11 @@ describe('厂商向量（网关 → 适配器）', () => {
       makeSettings({}),
       { 'provider:dashscope': 'k' },
       fetchImpl,
-    ).embedTexts('dashscope', 'text-embedding-v4', Array.from({ length: 16 }, (_, i) => `t${i}`));
+    ).embedTexts(
+      'dashscope',
+      'text-embedding-v4',
+      Array.from({ length: 16 }, (_, i) => `t${i}`),
+    );
     expect(batchSizes).toEqual([10, 6]);
     expect(result).toHaveLength(16);
     expect(result[0]).toEqual([10, 0]);

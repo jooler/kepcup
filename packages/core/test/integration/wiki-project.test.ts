@@ -55,9 +55,13 @@ async function commitCount(core: CoreHarness, projectId: string): Promise<number
   const root = projectWikiRoot(core, projectId);
   if (!existsSync(path.join(root, '.git'))) return 0;
   const { spawnSync } = await import('node:child_process');
-  const rev = spawnSync('git', ['--git-dir', path.join(root, '.git'), 'rev-list', '--count', 'HEAD'], {
-    encoding: 'utf8',
-  });
+  const rev = spawnSync(
+    'git',
+    ['--git-dir', path.join(root, '.git'), 'rev-list', '--count', 'HEAD'],
+    {
+      encoding: 'utf8',
+    },
+  );
   return Number(rev.stdout.trim()) || 0;
 }
 async function maintenanceRuns(
@@ -72,10 +76,10 @@ async function maintenanceRuns(
 }
 async function waitJobDone(core: CoreHarness, type: string, count: number): Promise<void> {
   await waitFor(
-    () => {
-      const rows = core.services
+    async () => {
+      const rows = (await core.services
         .mainDb!.prepare('select status from jobs where type = ? order by created_at')
-        .all(type) as Array<{ status: string }>;
+        .all(type)) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
     { label: `${count} ${type} job(s) done`, timeoutMs: 90_000 },
@@ -121,7 +125,7 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
       '# N 的资料\n\nNDocKeyword：只属于 N 的入库内容。',
     );
 
-    const enqueue = stack.core.services.wiki!.enqueueIngest({
+    const enqueue = await stack.core.services.wiki!.enqueueIngest({
       owner: projectOwner(project.id),
       botId: memberM,
       conversationId: project.id,
@@ -131,7 +135,7 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     expect(enqueue.ok).toBe(true);
 
     // N 的入库在 M 的维护持有互斥锁期间入队：观测第二个不并发进锁。
-    stack.core.services.wiki!.enqueueIngest({
+    await stack.core.services.wiki!.enqueueIngest({
       owner: projectOwner(project.id),
       botId: memberN,
       conversationId: project.id,
@@ -159,7 +163,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
         .expect((req) => JSON.stringify(req.body).includes('MDocKeyword'))
         .replyToolCall('write', {
           path: 'log.md',
-          content: '# 变更日志\n\n<!-- 只追加：日期 | 来源 | 改动的页面 -->\n- 20261017 | 附件 m-doc.md | pages/m-doc.md',
+          content:
+            '# 变更日志\n\n<!-- 只追加：日期 | 来源 | 改动的页面 -->\n- 20261017 | 附件 m-doc.md | pages/m-doc.md',
         }),
       step()
         .expect((req) => JSON.stringify(req.body).includes('MDocKeyword'))
@@ -175,7 +180,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
         .expect((req) => JSON.stringify(req.body).includes('NDocKeyword'))
         .replyToolCall('write', {
           path: 'log.md',
-          content: '# 变更日志\n\n<!-- 只追加：日期 | 来源 | 改动的页面 -->\n- 20261017 | 附件 n-doc.md | pages/n-doc.md',
+          content:
+            '# 变更日志\n\n<!-- 只追加：日期 | 来源 | 改动的页面 -->\n- 20261017 | 附件 n-doc.md | pages/n-doc.md',
         }),
       step()
         .expect((req) => JSON.stringify(req.body).includes('NDocKeyword'))
@@ -214,7 +220,9 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     expect(runs[1]!.created_at).toBeGreaterThanOrEqual(runs[0]!.created_at);
     // job 行：bot_id = 执行者，conversation_id = 项目 id。
     const jobs = stack.core.services
-      .mainDb!.prepare("select bot_id, conversation_id from jobs where type = 'wiki_ingest' order by created_at")
+      .mainDb!.prepare(
+        "select bot_id, conversation_id from jobs where type = 'wiki_ingest' order by created_at",
+      )
       .all() as Array<{ bot_id: string; conversation_id: string }>;
     expect(jobs.map((j) => j.bot_id)).toEqual([memberM, memberN]);
     expect(jobs.every((j) => j.conversation_id === project.id)).toBe(true);
@@ -223,17 +231,21 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
   it('台账：两份来源各有 raw/_assets/ast_….json，createdBy 分别为 M / N；用量记在执行者名下', async () => {
     const files = ledgerFiles(stack.core, project.id);
     expect(files).toHaveLength(2);
-    const entries = files.map((name) =>
-      JSON.parse(
-        readFileSync(path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name), 'utf8'),
-      ) as {
-        id: string;
-        sha256: string;
-        createdBy: { kind: string; id?: string };
-        sources: Array<{ type: string; ref: string }>;
-        storage: string;
-        status: string;
-      },
+    const entries = files.map(
+      (name) =>
+        JSON.parse(
+          readFileSync(
+            path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name),
+            'utf8',
+          ),
+        ) as {
+          id: string;
+          sha256: string;
+          createdBy: { kind: string; id?: string };
+          sources: Array<{ type: string; ref: string }>;
+          storage: string;
+          status: string;
+        },
     );
     const byCreator = new Map(entries.map((e) => [e.createdBy.id ?? 'user', e]));
     expect(byCreator.get(memberM)!.createdBy).toEqual({ kind: 'bot', id: memberM });
@@ -250,7 +262,9 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     const rawDir = path.join(projectWikiRoot(stack.core, project.id), 'raw');
     const rawNames = readdirSync(rawDir).filter((n) => !n.startsWith('_'));
     const rawBytes = rawNames.map((n) => readFileSync(path.join(rawDir, n)));
-    expect(rawBytes.map((b) => createHash('sha256').update(b).digest('hex'))).toContain(mEntry.sha256);
+    expect(rawBytes.map((b) => createHash('sha256').update(b).digest('hex'))).toContain(
+      mEntry.sha256,
+    );
 
     // 执行者付费：维护 run 的 bot_id / conversation_id 是执行者与项目 id；
     // usage_ledger 里 M 的维护用量记在 M 名下、N 的记在 N 名下。
@@ -280,12 +294,18 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     expect(ledgerFiles(stack.core, project.id)).toEqual(before);
     const mFile = before.find((name) => {
       const entry = JSON.parse(
-        readFileSync(path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name), 'utf8'),
+        readFileSync(
+          path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name),
+          'utf8',
+        ),
       ) as { createdBy: { id?: string } };
       return entry.createdBy.id === memberM;
     })!;
     const entry = JSON.parse(
-      readFileSync(path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', mFile), 'utf8'),
+      readFileSync(
+        path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', mFile),
+        'utf8',
+      ),
     ) as { createdBy: { id?: string }; sources: Array<{ ref: string }> };
     expect(entry.createdBy).toEqual({ kind: 'bot', id: memberM });
     expect(entry.sources).toHaveLength(2);
@@ -300,7 +320,7 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
       existsSync(path.join(stack.core.services.paths.home, 'projects', project.id, 'wiki.db')),
     ).toBe(true);
     for (const botId of [lead, memberM, memberN]) {
-      expect(stack.core.services.memory!.storeFor(botId).wikiPagePaths()).toEqual([]);
+      expect(await (await stack.core.services.memory!.storeFor(botId)).wikiPagePaths()).toEqual([]);
     }
     const search = (await stack.core.rpc.call('wiki.search', {
       owner: projectOwner(project.id),
@@ -346,10 +366,14 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     expect(userJob.bot_id).toBe(lead);
     // 台账：createdBy 是用户。
     const userEntry = ledgerFiles(stack.core, project.id)
-      .map((name) =>
-        JSON.parse(
-          readFileSync(path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name), 'utf8'),
-        ) as { createdBy: { kind: string }; sources: Array<{ ref: string }> },
+      .map(
+        (name) =>
+          JSON.parse(
+            readFileSync(
+              path.join(projectWikiRoot(stack.core, project.id), 'raw', '_assets', name),
+              'utf8',
+            ),
+          ) as { createdBy: { kind: string }; sources: Array<{ ref: string }> },
       )
       .find((entry) => entry.createdBy.kind === 'user');
     expect(userEntry).toBeDefined();
@@ -447,12 +471,12 @@ describe('D92 T1b WP9：Bot 个人 wiki 隔离与未初始化读路径', () => {
     // 存储隔离：目录与索引库不同。
     const botWiki = path.join(stack.core.services.paths.home, 'bots', memberM, 'wiki');
     expect(existsSync(path.join(botWiki, 'pages/private.md'))).toBe(true);
-    expect(
-      existsSync(path.join(projectWikiRoot(stack.core, project.id), 'pages/private.md')),
-    ).toBe(false);
+    expect(existsSync(path.join(projectWikiRoot(stack.core, project.id), 'pages/private.md'))).toBe(
+      false,
+    );
     // 项目 wiki 的页面不在 M 的 memory.db（那里只有 M 自己的私有页面）；
     // 私有页面不在项目的 wiki.db。
-    expect(stack.core.services.memory!.storeFor(memberM).wikiPagePaths()).toEqual([
+    expect(await (await stack.core.services.memory!.storeFor(memberM)).wikiPagePaths()).toEqual([
       'pages/private.md',
     ]);
     const projectSearch = (await stack.core.rpc.call('wiki.search', {
@@ -470,14 +494,19 @@ describe('D92 T1b WP9：Bot 个人 wiki 隔离与未初始化读路径', () => {
   it('项目 wiki 未初始化时读路径安全返回空（tree / search / sourceCount）', async () => {
     const fresh = await makeProject(stack.core, '空项目', [lead, memberM], { leadBotId: lead });
     expect(
-      ((await stack.core.rpc.call('wiki.tree', { owner: projectOwner(fresh.id) })) as { pages: unknown[] })
-        .pages,
+      (
+        (await stack.core.rpc.call('wiki.tree', { owner: projectOwner(fresh.id) })) as {
+          pages: unknown[];
+        }
+      ).pages,
     ).toEqual([]);
     expect(
-      ((await stack.core.rpc.call('wiki.search', {
-        owner: projectOwner(fresh.id),
-        query: ' anything ',
-      })) as { hits: unknown[] }).hits,
+      (
+        (await stack.core.rpc.call('wiki.search', {
+          owner: projectOwner(fresh.id),
+          query: ' anything ',
+        })) as { hits: unknown[] }
+      ).hits,
     ).toEqual([]);
     expect(stack.core.services.wiki!.sourceCount(projectOwner(fresh.id))).toBe(0);
     // 读路径不创建 wiki 目录 / 索引库。
@@ -521,7 +550,7 @@ describe('D92 T1b WP9：项目 wiki 启动 FTS 对账', () => {
       ]);
       await waitJobDone(first.core, 'wiki_ingest', 1);
       // 模拟提交与 FTS 更新之间中断：清空项目索引库的行。
-      first.core.services.wikiIndexes!.forProject(proj.id).wikiClearPages();
+      await (await first.core.services.wikiIndexes!.forProject(proj.id)).wikiClearPages();
       await first.cleanup();
 
       // 重启：启动对账发现磁盘 pages 与项目索引库不符，全量重建。

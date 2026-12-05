@@ -9,6 +9,7 @@ import {
   type Conversation,
 } from '@kepcup/shared';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -78,7 +79,7 @@ function makeHarness(options: {
   ).run(CONV_ID, BOT_ID);
 
   const clock: Clock = { now: () => NOW };
-  const messages = new MessagesService(db, clock);
+  const messages = new MessagesService(createSqliteDatabase(db), clock);
 
   const conversations = {
     get: (id: string): Conversation | null => {
@@ -201,14 +202,14 @@ function makeHarness(options: {
   };
 }
 
-function appendRound(messages: MessagesService, ordinal: number) {
-  const user = messages.append({
+async function appendRound(messages: MessagesService, ordinal: number) {
+  const user = await messages.append({
     conversationId: CONV_ID,
     senderType: 'user',
     kind: 'text',
     text: `用户第 ${ordinal} 轮`,
   });
-  const bot = messages.append({
+  const bot = await messages.append({
     conversationId: CONV_ID,
     senderType: 'bot',
     senderBotId: BOT_ID,
@@ -226,10 +227,10 @@ describe('conversation_compaction loop', () => {
   it('失败不落 compaction 行、不推进 marker；run failed', async () => {
     const harness = makeHarness({ reply: () => Promise.reject(new Error('boom')) });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await expect(runConversationCompactionJob(harness.deps)).rejects.toThrow('boom');
-      expect(harness.messages.latestCompaction(CONV_ID)).toBeNull();
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.latestCompaction(CONV_ID)).toBeNull();
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       const row = harness.db
         .prepare('select summary, summary_upto_seq from conversations where id = ?')
         .get(CONV_ID) as { summary: string | null; summary_upto_seq: number };
@@ -243,11 +244,11 @@ describe('conversation_compaction loop', () => {
   it('end_seq <= marker：正常结束，不调模型不写库', async () => {
     const harness = makeHarness({ reply: '不该被调用' });
     try {
-      appendRound(harness.messages, 1);
-      harness.messages.setSummary(CONV_ID, '已有摘要', 2);
+      await appendRound(harness.messages, 1);
+      await harness.messages.setSummary(CONV_ID, '已有摘要', 2);
       await runConversationCompactionJob(harness.deps);
       expect(harness.requests).toHaveLength(0);
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       expect(harness.runs[0]?.status).toBe('completed');
     } finally {
       closeAll(harness);
@@ -257,13 +258,13 @@ describe('conversation_compaction loop', () => {
   it('成功落行：summary / 镜像 / rounds / status / tokenEstimate 正确', async () => {
     const harness = makeHarness({ reply: '用户在测试压缩。' });
     try {
-      const first = appendRound(harness.messages, 1);
-      const second = appendRound(harness.messages, 2);
-      const before = harness.messages.latestCompaction(CONV_ID);
+      const first = await appendRound(harness.messages, 1);
+      const second = await appendRound(harness.messages, 2);
+      const before = await harness.messages.latestCompaction(CONV_ID);
       expect(before).toBeNull();
       await runConversationCompactionJob(harness.deps);
 
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction).not.toBeNull();
       expect(compaction).toMatchObject({
         seq: 1,
@@ -300,9 +301,9 @@ describe('conversation_compaction loop', () => {
   it('摘要超长：硬截到上限并标 partial', async () => {
     const harness = makeHarness({ reply: '长'.repeat(COMPACTION_SUMMARY_MAX_CHARS + 500) });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await runConversationCompactionJob(harness.deps);
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction?.status).toBe('partial');
       expect(Array.from(compaction?.summary ?? '')).toHaveLength(COMPACTION_SUMMARY_MAX_CHARS);
       expect(compaction?.tokenEstimate).toBe(COMPACTION_SUMMARY_MAX_CHARS);
@@ -314,9 +315,10 @@ describe('conversation_compaction loop', () => {
   it('超过 COMPACTION_MAX_ROUNDS_PER_JOB：模型只看最近 N 轮 + 更早轮次确定性摘录', async () => {
     const harness = makeHarness({ reply: '合并摘要' });
     try {
-      const rounds = Array.from({ length: 51 }, (_unused, index) =>
-        appendRound(harness.messages, index + 1),
-      );
+      const rounds = [];
+      for (let index = 0; index < 51; index += 1) {
+        rounds.push(await appendRound(harness.messages, index + 1));
+      }
       await runConversationCompactionJob(harness.deps);
 
       const content = harness.requests[0]!.messages.at(-1)?.content as string;
@@ -328,7 +330,7 @@ describe('conversation_compaction loop', () => {
       expect(content).toContain(`[${rounds[1]!.user.id} |`);
       expect(content).not.toContain(`[${rounds[0]!.user.id} |`);
 
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction).toMatchObject({ rounds: 51, endSeq: 102, status: 'partial' });
     } finally {
       closeAll(harness);
@@ -338,7 +340,7 @@ describe('conversation_compaction loop', () => {
   it('放弃轮：摘要尾部确定性追加「该轮无结果（已放弃）」并标 partial', async () => {
     const harness = makeHarness({ reply: '模型摘要' });
     try {
-      const user = harness.messages.append({
+      const user = await harness.messages.append({
         conversationId: CONV_ID,
         senderType: 'user',
         kind: 'text',
@@ -349,7 +351,7 @@ describe('conversation_compaction loop', () => {
         .run(NOW - 25 * 60 * 60 * 1000, user.id);
       await runConversationCompactionJob(harness.deps);
 
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction?.status).toBe('partial');
       expect(compaction?.summary).toContain('模型摘要');
       expect(compaction?.summary).toContain('该轮无结果（已放弃）');
@@ -364,12 +366,12 @@ describe('conversation_compaction loop', () => {
   it('重复执行：第二条记录 seq / startSeq 链式递增，上一条摘要进入 previous_summary', async () => {
     const harness = makeHarness({ reply: '第一条摘要' });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await runConversationCompactionJob(harness.deps);
-      expect(harness.messages.latestCompaction(CONV_ID)?.seq).toBe(1);
+      expect((await harness.messages.latestCompaction(CONV_ID))?.seq).toBe(1);
 
       harness.requests.length = 0;
-      const second = appendRound(harness.messages, 2);
+      const second = await appendRound(harness.messages, 2);
       // 第二次换一个引擎答复：直接改 harness deps 里的 engine。
       const secondEngine = {
         complete: async (request: CompletionRequest) => {
@@ -386,7 +388,7 @@ describe('conversation_compaction loop', () => {
 
       const content = harness.requests[0]!.messages.at(-1)?.content as string;
       expect(content).toContain('<previous_summary>\n第一条摘要\n</previous_summary>');
-      const latest = harness.messages.latestCompaction(CONV_ID);
+      const latest = await harness.messages.latestCompaction(CONV_ID);
       expect(latest).toMatchObject({
         seq: 2,
         summary: '第二条摘要',
@@ -395,7 +397,9 @@ describe('conversation_compaction loop', () => {
         endSeq: 4,
         endMessageId: second.bot.id,
       });
-      expect(harness.messages.listCompactions(CONV_ID).map((entry) => entry.seq)).toEqual([2, 1]);
+      expect((await harness.messages.listCompactions(CONV_ID)).map((entry) => entry.seq)).toEqual([
+        2, 1,
+      ]);
     } finally {
       closeAll(harness);
     }
@@ -404,11 +408,11 @@ describe('conversation_compaction loop', () => {
   it('压缩期间新到的消息留在尾部：endSeq 只到快照内的闭环轮', async () => {
     const harness = makeHarness({ reply: '快照摘要' });
     try {
-      const first = appendRound(harness.messages, 1);
+      const first = await appendRound(harness.messages, 1);
       harness.deps.engine = {
         complete: async () => {
           // 模型调用期间用户又发了一轮：它必须留在压缩边界之后。
-          appendRound(harness.messages, 2);
+          await appendRound(harness.messages, 2);
           return {
             text: '',
             toolCalls: [{ name: 'submit', arguments: { summary: '快照摘要' } }],
@@ -420,7 +424,7 @@ describe('conversation_compaction loop', () => {
 
       await runConversationCompactionJob(harness.deps);
 
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction).toMatchObject({
         rounds: 1,
         endSeq: first.bot.seq,
@@ -438,7 +442,7 @@ describe('conversation_compaction loop', () => {
   it('摘要提示词含必须保留 / 可丢弃 / 来源标记 / 不编造要求', async () => {
     const harness = makeHarness({ reply: '摘要' });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await runConversationCompactionJob(harness.deps);
       const prompt = harness.requests[0]!.systemPrompt;
       expect(prompt).toContain('Must keep');
@@ -454,11 +458,11 @@ describe('conversation_compaction loop', () => {
   it('没有可用后台模型：不建 run、不调模型、不写库（下一轮结算再试）', async () => {
     const harness = makeHarness({ reply: '不该被调用', noModel: true });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await runConversationCompactionJob(harness.deps);
       expect(harness.runs).toEqual([]);
       expect(harness.requests).toEqual([]);
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       const row = harness.db
         .prepare('select summary, summary_upto_seq from conversations where id = ?')
         .get(CONV_ID) as { summary: string | null; summary_upto_seq: number };
@@ -471,11 +475,11 @@ describe('conversation_compaction loop', () => {
   it('并发已推进 marker：setCompaction 返回 false → warn 并正常结束，不重复写', async () => {
     const harness = makeHarness({ reply: '本轮摘要' });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       // 模型调用期间另一条压缩先落库（模拟并发 / 遗留 job 抢先）。
       harness.deps.engine = {
         complete: async () => {
-          harness.messages.setSummary(CONV_ID, '并发摘要', 2);
+          await harness.messages.setSummary(CONV_ID, '并发摘要', 2);
           return {
             text: '',
             toolCalls: [{ name: 'submit', arguments: { summary: '本轮摘要' } }],
@@ -487,7 +491,7 @@ describe('conversation_compaction loop', () => {
 
       await runConversationCompactionJob(harness.deps);
 
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       expect(harness.warnings).toHaveLength(1);
       const row = harness.db
         .prepare('select summary, summary_upto_seq from conversations where id = ?')
@@ -503,7 +507,7 @@ describe('conversation_compaction loop', () => {
     vi.useFakeTimers();
     const harness = makeHarness({ reply: '不该被调用' });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       harness.deps.engine = {
         complete: (request: CompletionRequest) =>
           new Promise((_resolve, reject) => {
@@ -516,7 +520,7 @@ describe('conversation_compaction loop', () => {
       await vi.advanceTimersByTimeAsync(COMPACTION_SUMMARY_TIMEOUT_MS);
       await rejection;
 
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       const row = harness.db
         .prepare('select summary, summary_upto_seq from conversations where id = ?')
         .get(CONV_ID) as { summary: string | null; summary_upto_seq: number };
@@ -532,15 +536,15 @@ describe('conversation_compaction loop', () => {
     const harness = makeHarness({ reply: '新摘要' });
     try {
       // 旧摘要已覆盖前两条消息（marker=2），之后新来一轮。
-      appendRound(harness.messages, 1);
-      harness.messages.setSummary(CONV_ID, '旧滚动摘要', 2);
-      const user = harness.messages.append({
+      await appendRound(harness.messages, 1);
+      await harness.messages.setSummary(CONV_ID, '旧滚动摘要', 2);
+      const user = await harness.messages.append({
         conversationId: CONV_ID,
         senderType: 'user',
         kind: 'text',
         text: '续问',
       });
-      harness.messages.append({
+      await harness.messages.append({
         conversationId: CONV_ID,
         senderType: 'bot',
         senderBotId: BOT_ID,
@@ -551,7 +555,7 @@ describe('conversation_compaction loop', () => {
 
       const content = harness.requests[0]!.messages.at(-1)?.content as string;
       expect(content).toContain('<previous_summary>\n旧滚动摘要\n</previous_summary>');
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction).toMatchObject({
         seq: 1,
         startSeq: 3,
@@ -567,11 +571,11 @@ describe('conversation_compaction loop', () => {
   it('keepRecentRounds 从尾部留 N 个闭环轮不压（只回退 endSeq）', async () => {
     const harness = makeHarness({ reply: '保守摘要', keepRecentRounds: 1 });
     try {
-      const first = appendRound(harness.messages, 1);
-      appendRound(harness.messages, 2);
+      const first = await appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 2);
       await runConversationCompactionJob(harness.deps);
 
-      const compaction = harness.messages.latestCompaction(CONV_ID);
+      const compaction = await harness.messages.latestCompaction(CONV_ID);
       expect(compaction).toMatchObject({ rounds: 1, endSeq: first.bot.seq });
       expect(compaction?.endMessageId).toBe(first.bot.id);
     } finally {
@@ -582,17 +586,17 @@ describe('conversation_compaction loop', () => {
   it('进行中的 run 即使不在最近 1000 条窗口里，也阻止压掉它那一轮', async () => {
     const harness = makeHarness({ reply: '不该被调用', omitRecentRuns: true });
     try {
-      const { user } = appendRound(harness.messages, 1);
+      const { user } = await appendRound(harness.messages, 1);
       const runsMock = harness.deps.runs as unknown as {
         create(input: { loopType: string; triggerMessageIds: string[] }): { id: string };
       };
       const task = runsMock.create({ loopType: 'task', triggerMessageIds: [user.id] });
-      harness.deps.runs.update(task.id, { status: 'running' });
+      await harness.deps.runs.update(task.id, { status: 'running' });
 
       await runConversationCompactionJob(harness.deps);
 
       expect(harness.requests).toEqual([]);
-      expect(harness.messages.listCompactions(CONV_ID)).toEqual([]);
+      expect(await harness.messages.listCompactions(CONV_ID)).toEqual([]);
       expect(harness.runs[0]?.status).toBe('completed');
     } finally {
       closeAll(harness);
@@ -602,9 +606,9 @@ describe('conversation_compaction loop', () => {
   it('摘要超长按 code point 截断：不切坏代理对', async () => {
     const harness = makeHarness({ reply: '😀'.repeat(COMPACTION_SUMMARY_MAX_CHARS + 5) });
     try {
-      appendRound(harness.messages, 1);
+      await appendRound(harness.messages, 1);
       await runConversationCompactionJob(harness.deps);
-      const summary = harness.messages.latestCompaction(CONV_ID)?.summary ?? '';
+      const summary = (await harness.messages.latestCompaction(CONV_ID))?.summary ?? '';
       expect(Array.from(summary)).toHaveLength(COMPACTION_SUMMARY_MAX_CHARS);
       // 每个码点都是完整的 emoji（没有孤立代理项）。
       expect(summary.length).toBe(COMPACTION_SUMMARY_MAX_CHARS * 2);

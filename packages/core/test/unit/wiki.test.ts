@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
 import { openDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, memoryDbKeyInfo } from '../../src/infra/crypto.js';
 import { runMemoryMigrations } from '../../src/memory/manager.js';
 import { MemoryStore } from '../../src/memory/store.js';
@@ -134,9 +135,9 @@ describe('P09 wiki：来源哈希与 raw 文件命名（source.ts）', () => {
 
 describe('P09 wiki：URL 抓取网络策略裁决（fetchPolicyFor）', () => {
   it('none 模式拒绝；allowlist 模式只放行名单内主机（含子域）', () => {
-    expect(
-      fetchPolicyFor('https://example.com/a', { mode: 'none', allowDomains: [] }).ok,
-    ).toBe(false);
+    expect(fetchPolicyFor('https://example.com/a', { mode: 'none', allowDomains: [] }).ok).toBe(
+      false,
+    );
     const allow = fetchPolicyFor('https://example.com/a', {
       mode: 'allowlist',
       allowDomains: ['example.com'],
@@ -270,39 +271,47 @@ describe('P09 wiki：wiki_fts 增量索引（MemoryStore，经 text-segment）',
       key: deriveKey(randomBytes(32), memoryDbKeyInfo('bot_wiki')),
     });
     runMemoryMigrations(db);
-    const store = new MemoryStore({ db, clock });
+    const store = new MemoryStore({ db: createSqliteDatabase(db), clock });
     store.setBot('bot_wiki');
     return store;
   }
 
-  it('upsert/search/snippet/delete/count 全链路；中文查询 OR 命中', () => {
+  it('upsert/search/snippet/delete/count 全链路；中文查询 OR 命中', async () => {
     const store = newStore();
-    store.wikiUpsertPage('pages/go-generics.md', 'Go 泛型', 'Go 泛型从 1.18 开始支持，约束用 interface 表示。');
-    store.wikiUpsertPage('pages/checkpoint.md', '检查点设计', '影子仓库 + 写入租约保证一致性。');
+    await store.wikiUpsertPage(
+      'pages/go-generics.md',
+      'Go 泛型',
+      'Go 泛型从 1.18 开始支持，约束用 interface 表示。',
+    );
+    await store.wikiUpsertPage(
+      'pages/checkpoint.md',
+      '检查点设计',
+      '影子仓库 + 写入租约保证一致性。',
+    );
 
-    const hits = store.wikiSearch('Go 泛型', 10);
+    const hits = await store.wikiSearch('Go 泛型', 10);
     expect(hits.length).toBeGreaterThanOrEqual(1);
     expect(hits[0]!.path).toBe('pages/go-generics.md');
     expect(hits[0]!.title).toBe('Go 泛型');
     expect(hits[0]!.snippet.length).toBeGreaterThan(0);
 
     // 增量更新：同一路径重写不产生重复行。
-    store.wikiUpsertPage('pages/go-generics.md', 'Go 泛型', '更新后的内容：性能更佳。');
-    const again = store.wikiSearch('性能', 10);
+    await store.wikiUpsertPage('pages/go-generics.md', 'Go 泛型', '更新后的内容：性能更佳。');
+    const again = await store.wikiSearch('性能', 10);
     expect(again.map((h) => h.path)).toEqual(['pages/go-generics.md']);
 
-    expect(store.wikiPageCount()).toBe(2);
-    store.wikiDeletePage('pages/checkpoint.md');
-    expect(store.wikiPageCount()).toBe(1);
-    expect(store.wikiSearch('影子仓库', 10)).toEqual([]);
+    expect(await store.wikiPageCount()).toBe(2);
+    await store.wikiDeletePage('pages/checkpoint.md');
+    expect(await store.wikiPageCount()).toBe(1);
+    expect(await store.wikiSearch('影子仓库', 10)).toEqual([]);
 
-    store.wikiClearPages();
-    expect(store.wikiPageCount()).toBe(0);
+    await store.wikiClearPages();
+    expect(await store.wikiPageCount()).toBe(0);
   });
 
-  it('垃圾输入不注入 FTS 语法，返回空结果', () => {
+  it('垃圾输入不注入 FTS 语法，返回空结果', async () => {
     const store = newStore();
-    expect(store.wikiSearch('" AND 1=1 -- OR', 10)).toEqual([]);
-    expect(store.wikiSearch('   ', 10)).toEqual([]);
+    expect(await store.wikiSearch('" AND 1=1 -- OR', 10)).toEqual([]);
+    expect(await store.wikiSearch('   ', 10)).toEqual([]);
   });
 });

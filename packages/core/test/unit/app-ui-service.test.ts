@@ -279,7 +279,7 @@ describe('McpAppUiService.onToolResult', () => {
           appended.push(input);
           return { id: `msg_${appended.length}`, conversationId: input.conversationId } as never;
         },
-        getById: () => null,
+        getById: async () => null,
       },
       publishMessage: (message) => published.push(message),
       secrets: { redact: (text) => text.replace(/sk-secret/g, '[REDACTED]') },
@@ -304,9 +304,9 @@ describe('McpAppUiService.onToolResult', () => {
   };
   const result = { content: [{ type: 'text' as const, text: 'hello sk-secret' }] };
 
-  it('emits a redacted descriptor card and publishes it', () => {
+  it('emits a redacted descriptor card and publishes it', async () => {
     const { service, appended, published } = make();
-    const message = service.onToolResult({
+    const message = await service.onToolResult({
       identity,
       server,
       tool: tool as never,
@@ -334,10 +334,10 @@ describe('McpAppUiService.onToolResult', () => {
 
   it('uiAllowed=false (local connector / developer tier, ui:false): no card is emitted and a stale card cannot be opened', async () => {
     const allowed = make();
-    allowed.service.onToolResult({ identity, server, tool: tool as never, args: {}, result });
+    await allowed.service.onToolResult({ identity, server, tool: tool as never, args: {}, result });
     const card = allowed.appended[0]!['cardAppUi'];
     const blocked = make({
-      uiAllowed: () => false,
+      uiAllowed: async () => false,
       mcp: { serverFor: () => server } as never,
       messages: {
         append: () => {
@@ -353,7 +353,13 @@ describe('McpAppUiService.onToolResult', () => {
       },
     });
     expect(
-      blocked.service.onToolResult({ identity, server, tool: tool as never, args: {}, result }),
+      await blocked.service.onToolResult({
+        identity,
+        server,
+        tool: tool as never,
+        args: {},
+        result,
+      }),
     ).toBeNull();
     expect(blocked.published).toHaveLength(0);
     // A card that already exists (e.g. from before the entry was classified) still cannot load HTML.
@@ -362,11 +368,11 @@ describe('McpAppUiService.onToolResult', () => {
     });
   });
 
-  it('uses the result _meta as a fallback, and skips errors, non-ui:// uris and runs without a conversation', () => {
+  it('uses the result _meta as a fallback, and skips errors, non-ui:// uris and runs without a conversation', async () => {
     const { service, appended } = make();
     const plain = { name: 't', inputSchema: {} };
     expect(
-      service.onToolResult({
+      await service.onToolResult({
         identity,
         server,
         tool: plain as never,
@@ -375,7 +381,7 @@ describe('McpAppUiService.onToolResult', () => {
       }),
     ).not.toBeNull();
     expect(
-      service.onToolResult({
+      await service.onToolResult({
         identity,
         server,
         tool: plain as never,
@@ -384,7 +390,7 @@ describe('McpAppUiService.onToolResult', () => {
       }),
     ).toBeNull();
     expect(
-      service.onToolResult({
+      await service.onToolResult({
         identity,
         server,
         tool: tool as never,
@@ -393,7 +399,7 @@ describe('McpAppUiService.onToolResult', () => {
       }),
     ).toBeNull();
     expect(
-      service.onToolResult({
+      await service.onToolResult({
         identity: { ...identity, conversationId: null },
         server,
         tool: tool as never,
@@ -404,27 +410,33 @@ describe('McpAppUiService.onToolResult', () => {
     expect(appended).toHaveLength(1);
   });
 
-  it('caps the cards per run and never throws', () => {
+  it('caps the cards per run and never throws', async () => {
     const { service, appended } = make();
     for (let i = 0; i < 20; i += 1)
-      service.onToolResult({ identity, server, tool: tool as never, args: {}, result });
+      await service.onToolResult({ identity, server, tool: tool as never, args: {}, result });
     expect(appended).toHaveLength(8);
     const failing = make({
       messages: {
         append: () => {
           throw new Error('db gone');
         },
-        getById: () => null,
+        getById: async () => null,
       },
     });
     expect(
-      failing.service.onToolResult({ identity, server, tool: tool as never, args: {}, result }),
+      await failing.service.onToolResult({
+        identity,
+        server,
+        tool: tool as never,
+        args: {},
+        result,
+      }),
     ).toBeNull();
   });
 
-  it('drops oversized tool input instead of storing it', () => {
+  it('drops oversized tool input instead of storing it', async () => {
     const { service, appended } = make();
-    service.onToolResult({
+    await service.onToolResult({
       identity,
       server,
       tool: tool as never,

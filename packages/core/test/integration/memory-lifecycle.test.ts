@@ -142,7 +142,7 @@ describe('P07 生命周期级联（docs/dev/03-data-model.md 删除级联）', (
       expect(existsSync(memoryPath)).toBe(true);
 
       // Bot 贡献的画像条目（先经提案入画像）。
-      const proposals = stack.core.services.memory!.submitProfileProposal(bot.id, {
+      const proposals = await stack.core.services.memory!.submitProfileProposal(bot.id, {
         category: 'work',
         content: '用户的工作与大模型相关',
         source: 'explicit',
@@ -164,7 +164,8 @@ describe('P07 生命周期级联（docs/dev/03-data-model.md 删除级联）', (
             operations: [
               {
                 op: 'add',
-                proposalId: stack.core.services.memory!.profileStore.pendingProposals()[0]!.id,
+                proposalId: (await stack.core.services.memory!.profileStore.pendingProposals())[0]!
+                  .id,
                 category: 'work',
                 content: '用户的工作与大模型相关',
               },
@@ -172,10 +173,10 @@ describe('P07 生命周期级联（docs/dev/03-data-model.md 删除级联）', (
             card: '画像卡片：工作与大模型相关',
           }),
       ]);
-      stack.core.services.memory!.scheduleCuration(true);
+      await stack.core.services.memory!.scheduleCuration(true);
       await waitFor(
-        () => {
-          const items = stack.core.services.memory!.profileStore.list('active');
+        async () => {
+          const items = await stack.core.services.memory!.profileStore.list('active');
           return items.length === 1 ? items : null;
         },
         { label: 'profile item curated' },

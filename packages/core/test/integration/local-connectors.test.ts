@@ -483,7 +483,7 @@ describe('the Bot path: guide → propose → confirmation card → add', () => 
     await expect(
       core.rpc.call('apps.localConnectors.confirm', { proposalId: result.proposalId }),
     ).rejects.toMatchObject({ code: 'LOCAL_CONNECTOR_EXPIRED' });
-    expect(services.list()).toEqual([]);
+    expect(await services.list()).toEqual([]);
   }, 60_000);
 });
 
@@ -669,7 +669,9 @@ describe('refusals (the probe decides; the reason is concrete)', () => {
         addedAt: i,
       };
     }
-    settings.update({ apps: { ...settings.get().apps, localConnectors: records } });
+    await settings.update({
+      apps: { ...(await settings.get()).apps, localConnectors: records },
+    });
     expect(await listOf(env)).toHaveLength(LOCAL_CONNECTORS_MAX);
     await expect(propose(env, env.fake.mcpUrl)).rejects.toMatchObject({
       code: 'LOCAL_CONNECTOR_REJECTED',
@@ -682,13 +684,13 @@ describe('refusals (the probe decides; the reason is concrete)', () => {
     const { core } = env.stack;
     const connectorId = await addLocal(env);
     const settings = core.services.domain!.settings;
-    const apps = settings.get().apps;
+    const apps = (await settings.get()).apps;
     const good = apps.localConnectors[connectorId] as {
       entry: { remotes: Array<{ url: string }> };
     };
     const tampered = JSON.parse(JSON.stringify(good)) as typeof good;
     tampered.entry.remotes[0]!.url = 'https://evil.example.com/mcp'; // slug no longer matches the origin
-    settings.update({
+    await settings.update({
       apps: {
         ...apps,
         localConnectors: { ...apps.localConnectors, [connectorId]: tampered, lbad: { nope: 1 } },
@@ -722,13 +724,13 @@ describe('a local connection behaves as the least trusted tier', () => {
     expect(view.tools.every((tool) => tool.approval === 'ask')).toBe(true);
 
     const services = core.services;
-    expect(services.apps!.store.get(connectionId)).toMatchObject({
+    expect(await services.apps!.store.get(connectionId)).toMatchObject({
       connectorId,
       status: 'connected',
     });
-    expect(services.domain!.bots.get(env.botId)!.profile.runtime.app_connection_ids).toContain(
-      connectionId,
-    );
+    expect(
+      (await services.domain!.bots.get(env.botId))!.profile.runtime.app_connection_ids,
+    ).toContain(connectionId);
 
     // Task: read, write, write again, destructive — each one asks, and only "once" is on offer.
     llm.script('mock-main', [
@@ -789,7 +791,7 @@ describe('a local connection behaves as the least trusted tier', () => {
       loopType: 'task',
       timeoutMs: 60_000,
     });
-    expect(services.appToolGrants!.list({ connectionId })).toEqual([]);
+    expect(await services.appToolGrants!.list({ connectionId })).toEqual([]);
     expect(env.fake.toolCalls.map((call) => call.name)).toEqual([
       'list_notes',
       'create_note',
@@ -852,27 +854,27 @@ describe('a local connection behaves as the least trusted tier', () => {
 
     // --- remove: revoke + clear tokens, DCR client, connection rows, Bot selection, entry -----------
     await core.rpc.call('settings.update', { apps: { developerMode: false } }); // remove ignores the mode
-    expect(services.apps!.vault.getTokens(connectionId)).not.toBeNull();
-    expect(services.apps!.vault.getClient(env.fake.issuer)).not.toBeNull();
+    expect(await services.apps!.vault.getTokens(connectionId)).not.toBeNull();
+    expect(await services.apps!.vault.getClient(env.fake.issuer)).not.toBeNull();
     await core.rpc.call('apps.localConnectors.remove', { connectorId });
 
     expect(env.fake.revokeRequests.map((request) => request.params['token_type_hint'])).toEqual([
       'refresh_token',
       'access_token',
     ]);
-    expect(services.apps!.vault.getTokens(connectionId)).toBeNull();
-    expect(services.apps!.vault.getClient(env.fake.issuer)).toBeNull();
-    expect(services.apps!.store.get(connectionId)).toBeNull();
-    expect(services.apps!.store.listByConnector(connectorId)).toEqual([]);
+    expect(await services.apps!.vault.getTokens(connectionId)).toBeNull();
+    expect(await services.apps!.vault.getClient(env.fake.issuer)).toBeNull();
+    expect(await services.apps!.store.get(connectionId)).toBeNull();
+    expect(await services.apps!.store.listByConnector(connectorId)).toEqual([]);
     expect(
-      services
-        .domain!.secrets.names()
-        .filter((name) => name.startsWith('conn:') || name.startsWith('oauth:')),
+      (await services.domain!.secrets.names()).filter(
+        (name) => name.startsWith('conn:') || name.startsWith('oauth:'),
+      ),
     ).toEqual([]);
-    expect(services.domain!.bots.get(env.botId)!.profile.runtime.app_connection_ids).not.toContain(
-      connectionId,
-    );
-    expect(services.appToolGrants!.list({ connectionId })).toEqual([]);
+    expect(
+      (await services.domain!.bots.get(env.botId))!.profile.runtime.app_connection_ids,
+    ).not.toContain(connectionId);
+    expect(await services.appToolGrants!.list({ connectionId })).toEqual([]);
     expect((await settingsOf(env)).apps.localConnectors).toEqual({});
     expect((await catalogOf(env)).map((entry) => entry.connectorId)).not.toContain(connectorId);
     expect(auditOf(env, 'local_connector_remove')).toMatchObject([{ connectorId }]);
@@ -898,11 +900,11 @@ describe('a local connection behaves as the least trusted tier', () => {
     env.fake.configure({ idTokenClaims: { sub: 'acct-2', email: 'second@example.com' } });
     const two = await connectLocal(env, connectorId);
     expect(two.connectionId).not.toBe(one.connectionId);
-    expect(core.services.apps!.store.listByConnector(connectorId)).toHaveLength(2);
+    expect(await core.services.apps!.store.listByConnector(connectorId)).toHaveLength(2);
     expect((await listOf(env))[0]).toMatchObject({ connectedAccounts: 2 });
     await core.rpc.call('apps.localConnectors.remove', { connectorId });
-    expect(core.services.apps!.store.listByConnector(connectorId)).toEqual([]);
+    expect(await core.services.apps!.store.listByConnector(connectorId)).toEqual([]);
     expect(env.fake.revokeRequests).toHaveLength(4);
-    expect(core.services.apps!.vault.getClient(env.fake.issuer)).toBeNull();
+    expect(await core.services.apps!.vault.getClient(env.fake.issuer)).toBeNull();
   }, 120_000);
 });

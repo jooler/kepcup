@@ -41,7 +41,8 @@ const okArkVision = (async () =>
   )) as unknown as typeof fetch;
 
 /** 任意二进制成功响应（openai-compatible 语音合成的 audio/speech 用）。 */
-const okAudioBytes = (async () => new Response(Buffer.from('fake-mp3-bytes'))) as unknown as typeof fetch;
+const okAudioBytes = (async () =>
+  new Response(Buffer.from('fake-mp3-bytes'))) as unknown as typeof fetch;
 
 function fakeSecrets(values: Record<string, string | null>): SecretsService {
   return {
@@ -106,13 +107,13 @@ function fakeSource(
       return capabilities.includes(capability) ? entries : [];
     },
     entryOf: async () => null,
-    instancesOf: () => ['pli_a', 'pli_b'],
-    instanceCredential: (_pluginId, instanceId, _key, keyOverride) => {
+    instancesOf: async () => ['pli_a', 'pli_b'],
+    instanceCredential: async (_pluginId, instanceId, _key, keyOverride) => {
       if (keyOverride !== undefined) return keyOverride;
       return instanceId === 'pli_nocred' ? null : 'sk-plugin';
     },
     // openai-compatible 引擎的 baseUrl 是必填实例字段；缺省给一个兼容根。
-    instanceConfig: () => ({ baseUrl: 'https://plugin.example/v1' }),
+    instanceConfig: async () => ({ baseUrl: 'https://plugin.example/v1' }),
     capabilityInstanceOf: async () => ({
       pluginId: 'io.kepcup/compatible',
       engine: 'openai-compatible',
@@ -137,7 +138,7 @@ describe('MediaService 条目解析链（D124：条目 > 全局槽位 > 未配�
     const service = makeService(
       fetchImpl,
       fakeSource(ENTRIES, {
-        instanceConfig: () => ({ baseUrl: 'https://plugin.example/v1' }),
+        instanceConfig: async () => ({ baseUrl: 'https://plugin.example/v1' }),
       }),
     );
     const result = await service.synthesizeSpeech(
@@ -226,7 +227,7 @@ describe('MediaService 条目解析链（D124：条目 > 全局槽位 > 未配�
           model: 'ghost-model',
           engine: 'missing-engine',
         }),
-        instancesOf: () => [],
+        instancesOf: async () => [],
         hostedAdapterOf: async () => null,
       }),
     );
@@ -238,21 +239,29 @@ describe('MediaService 条目解析链（D124：条目 > 全局槽位 > 未配�
   it('① DEV-133：image / video 无全局槽位——条目为空时抛插件导向的 CAPABILITY_NOT_CONFIGURED', async () => {
     const service = makeService(okArkVision, fakeSource([]));
     await expect(
-      service.generateImage({ prompt: '图' }, { loopType: 'task', botId: 'bot_1' }, { botId: 'bot_1' }),
+      service.generateImage(
+        { prompt: '图' },
+        { loopType: 'task', botId: 'bot_1' },
+        { botId: 'bot_1' },
+      ),
     ).rejects.toMatchObject({
       code: 'CAPABILITY_NOT_CONFIGURED',
       message: expect.stringContaining('插件条目'),
     });
     await expect(
-      service.generateVideo({ prompt: 'v' }, { loopType: 'task', botId: 'bot_1' }, { botId: 'bot_1' }),
+      service.generateVideo(
+        { prompt: 'v' },
+        { loopType: 'task', botId: 'bot_1' },
+        { botId: 'bot_1' },
+      ),
     ).rejects.toMatchObject({
       code: 'CAPABILITY_NOT_CONFIGURED',
       message: expect.stringContaining('插件条目'),
     });
     // resolve 缺省（无 botId）同样没有全局路径可回退。
-    await expect(service.generateImage({ prompt: '图' }, { loopType: 'task' })).rejects.toMatchObject(
-      { code: 'CAPABILITY_NOT_CONFIGURED' },
-    );
+    await expect(
+      service.generateImage({ prompt: '图' }, { loopType: 'task' }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_NOT_CONFIGURED' });
   });
 
   it('② 条目仓库返回空 → 原全局槽位路径生效（settings 实例 + 全局模型；保留键）', async () => {
@@ -294,8 +303,8 @@ describe('MediaService 条目解析链（D124：条目 > 全局槽位 > 未配�
       okArkVision,
       fakeSource([], {
         entriesFor: async (_botId, capability) => (capability === 'video' ? [videoEntry] : []),
-        instanceCredential: () => 'sk-plugin',
-        instanceConfig: () => ({}),
+        instanceCredential: async () => 'sk-plugin',
+        instanceConfig: async () => ({}),
       }),
     );
     await expect(
@@ -415,7 +424,7 @@ describe('D125 P2 执行型条目（source: plugin → HostedAdapter 分支）',
     const entry = { id: 'hosted-image', capability: 'image' as const, model: 'hosted-model-1' };
     const source = fakeSource([], {
       entryOf: async () => entry,
-      instancesOf: () => ['pli_h'],
+      instancesOf: async () => ['pli_h'],
       hostedAdapterOf: async () => adapter as never,
     });
     const service = makeService(okArkVision, source);
@@ -432,7 +441,7 @@ describe('D125 P2 执行型条目（source: plugin → HostedAdapter 分支）',
         capability: 'image',
         model: 'hosted-model-1',
       }),
-      instancesOf: () => ['pli_h'],
+      instancesOf: async () => ['pli_h'],
       hostedAdapterOf: async () => null,
     });
     const service = makeService(okArkVision, source);
@@ -483,8 +492,8 @@ describe('D125 P2 执行型条目（source: plugin → HostedAdapter 分支）',
           entryId: 'seedance',
           model: 'doubao-seedance-2-0',
         }),
-        instanceCredential: () => 'sk-plugin',
-        instanceConfig: () => ({}),
+        instanceCredential: async () => 'sk-plugin',
+        instanceConfig: async () => ({}),
       }),
     );
     await expect(service.videoStatus('pli_s', 'task-9')).rejects.toMatchObject({

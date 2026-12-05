@@ -134,7 +134,7 @@ async function harness(answer: { duration?: ApprovalDuration } = {}, tool = deci
   for (const id of ['conv_1', 'conv_2']) {
     insertProjectConversation(env.db, { id, leadBotId: 'bot_lead' });
   }
-  const grants = new AppToolGrants({ db: env.db, clock: env.clock });
+  const grants = new AppToolGrants({ db: env.data, clock: env.clock });
   const requests: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const home = await mkdtemp(path.join(tmpdir(), 'app-tier-'));
   tempDirs.push(home);
@@ -200,7 +200,7 @@ describe('gateway: community write card', () => {
     const h = await harness({ duration: 'bot' });
     const result = await call(h, 'community');
     expect(result.approvedBy).toBe('user');
-    expect(h.grants.list()).toEqual([]);
+    expect(await h.grants.list()).toEqual([]);
     // the next call asks again
     await call(h, 'community');
     expect(h.requests).toHaveLength(2);
@@ -209,7 +209,9 @@ describe('gateway: community write card', () => {
   it('a conversation grant is still available and applies to that conversation only', async () => {
     const h = await harness({ duration: 'conversation' });
     await call(h, 'community');
-    expect(h.grants.list()).toMatchObject([{ conversationId: 'conv_1', toolName: 'create_issue' }]);
+    expect(await h.grants.list()).toMatchObject([
+      { conversationId: 'conv_1', toolName: 'create_issue' },
+    ]);
     await call(h, 'community'); // covered by the grant: no second card
     expect(h.requests).toHaveLength(1);
     await call(h, 'community', { ...task, conversationId: 'conv_2' });
@@ -227,7 +229,7 @@ describe('gateway: community write card', () => {
 
   it('ignores a bot-level grant left over from before a demotion to community', async () => {
     const h = await harness();
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
     await call(h, 'verified');
     expect(h.requests).toHaveLength(0); // covered while verified
     await call(h, 'community');
@@ -238,43 +240,48 @@ describe('gateway: community write card', () => {
 describe('AppToolGrants: defensive tier checks', () => {
   it('create() refuses a bot-level grant on a community connection, allows conversation-level', async () => {
     const h = await harness();
-    expect(() =>
-      h.grants.create({
-        botId: 'bot_1',
-        connectionId: 'conn_gh',
-        toolName: 'create_issue',
-        connectionTier: 'community',
-      }),
-    ).toThrow(/总是允许/);
+    await expect(
+      (async () =>
+        h.grants.create({
+          botId: 'bot_1',
+          connectionId: 'conn_gh',
+          toolName: 'create_issue',
+          connectionTier: 'community',
+        }))(),
+    ).rejects.toThrow(/总是允许/);
     expect(
-      h.grants.create({
-        botId: 'bot_1',
-        connectionId: 'conn_gh',
-        toolName: 'create_issue',
-        conversationId: 'conv_1',
-        connectionTier: 'community',
-      }).conversationId,
+      (
+        await h.grants.create({
+          botId: 'bot_1',
+          connectionId: 'conn_gh',
+          toolName: 'create_issue',
+          conversationId: 'conv_1',
+          connectionTier: 'community',
+        })
+      ).conversationId,
     ).toBe('conv_1');
     expect(
-      h.grants.create({
-        botId: 'bot_1',
-        connectionId: 'conn_gh',
-        toolName: 'other',
-        connectionTier: 'verified',
-      }).conversationId,
+      (
+        await h.grants.create({
+          botId: 'bot_1',
+          connectionId: 'conn_gh',
+          toolName: 'other',
+          connectionTier: 'verified',
+        })
+      ).conversationId,
     ).toBeNull();
   });
 
   it('find() can exclude bot-level grants', async () => {
     const h = await harness();
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 't' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 't' });
     const key = {
       botId: 'bot_1',
       connectionId: 'conn_gh',
       toolName: 't',
       conversationId: 'conv_1',
     };
-    expect(h.grants.find(key)).not.toBeNull();
-    expect(h.grants.find({ ...key, excludeBotLevel: true })).toBeNull();
+    expect(await h.grants.find(key)).not.toBeNull();
+    expect(await h.grants.find({ ...key, excludeBotLevel: true })).toBeNull();
   });
 });

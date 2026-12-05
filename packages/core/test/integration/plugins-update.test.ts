@@ -15,6 +15,7 @@ import {
 
 import { createMemoryKeystore } from '../../src/infra/keystore.js';
 import { PluginPackager } from '../../src/plugins/package.js';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { PluginStore } from '../../src/plugins/store.js';
 import { pluginServerId } from '../../src/plugins/ids.js';
 import type { PluginProjector } from '../../src/plugins/projectors/index.js';
@@ -194,10 +195,10 @@ async function publish(
 const pluginsList = async (stack: TestStack): Promise<PluginSummary[]> =>
   ((await stack.core.rpc.call('plugins.list', undefined)) as { plugins: PluginSummary[] }).plugins;
 
-const pluginServers = (stack: TestStack) =>
-  stack.core.services
-    .domain!.settings.get()
-    .mcpServers.filter((server) => server.source?.kind === 'plugin');
+const pluginServers = async (stack: TestStack) =>
+  (await stack.core.services.domain!.settings.get()).mcpServers.filter(
+    (server) => server.source?.kind === 'plugin',
+  );
 
 /** 单包发布（手动 publish 的回滚 / 撤销 / 重启用例共用）。 */
 async function publishOne(
@@ -248,23 +249,21 @@ describe('plugins update integration (P1-2)', () => {
     // 用户状态：改 toolPolicy、停用 http server；给连接器造一条连接（端点不变 → 保留）
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
     const httpId = pluginServerId(PLUGIN_ID, 'docs');
-    core.services.domain!.settings.update({
-      mcpServers: core.services
-        .domain!.settings.get()
-        .mcpServers.map((server) =>
-          server.id === stdioId
-            ? { ...server, autoApprove: true, toolPolicies: { echo: { approval: 'ask' } } }
-            : server.id === httpId
-              ? { ...server, enabled: false }
-              : server,
-        ),
+    await core.services.domain!.settings.update({
+      mcpServers: (await core.services.domain!.settings.get()).mcpServers.map((server) =>
+        server.id === stdioId
+          ? { ...server, autoApprove: true, toolPolicies: { echo: { approval: 'ask' } } }
+          : server.id === httpId
+            ? { ...server, enabled: false }
+            : server,
+      ),
     });
-    const connection = core.services.apps!.store.create({
+    const connection = await core.services.apps!.store.create({
       connectorId: 'plgconn',
       label: '保留用连接',
     });
     const skills = core.services.skills!;
-    const oldAlphaLibrary = skills.publicSkillRow('plg-alpha')!.library_id;
+    const oldAlphaLibrary = (await skills.publicSkillRow('plg-alpha'))!.library_id;
 
     await publish(rig, T2, [{ fixture: v2 }]);
     const inspect2 = (await core.rpc.call('plugins.inspect', {
@@ -290,11 +289,11 @@ describe('plugins update integration (P1-2)', () => {
       updateAvailable: null,
     });
     // 技能内容换新（库新行、旧行被回收）
-    const alpha = skills.publicSkillRow('plg-alpha')!;
+    const alpha = (await skills.publicSkillRow('plg-alpha'))!;
     expect(alpha.library_id).not.toBe(oldAlphaLibrary);
-    expect(skills.libraryGet(oldAlphaLibrary)).toBeNull();
+    expect(await skills.libraryGet(oldAlphaLibrary)).toBeNull();
     // MCP：id 不变、toolPolicies 保留、autoApprove 重置、enabled 保留、secret 未变
-    const servers = pluginServers(rig.stack);
+    const servers = await pluginServers(rig.stack);
     const stdio = servers.find((server) => server.id === stdioId)!;
     expect(stdio).toMatchObject({
       autoApprove: false,
@@ -311,7 +310,7 @@ describe('plugins update integration (P1-2)', () => {
     expect(existsSync(path.join(toolchains, 'echo-bundle@2.0.0'))).toBe(true);
     expect(existsSync(path.join(toolchains, 'echo-bundle@1.0.0'))).toBe(false);
     // 端点不变的连接保留
-    expect(rig.stack.core.services.apps!.store.get(connection.id)).not.toBeNull();
+    expect(await rig.stack.core.services.apps!.store.get(connection.id)).not.toBeNull();
   }, 120_000);
 
   it('连接器端点变化 → 既有连接被断开（连接行删除）', async () => {
@@ -333,7 +332,7 @@ describe('plugins update integration (P1-2)', () => {
       sha256: v1.sha256,
       userConfig: { [MCPB_KEY]: { api_key: 'sk-x' } },
     });
-    const connection = core.services.apps!.store.create({
+    const connection = await core.services.apps!.store.create({
       connectorId: 'plgconn',
       label: '将被断开',
     });
@@ -346,7 +345,7 @@ describe('plugins update integration (P1-2)', () => {
       userConfig: {},
       acknowledgeDiff: true,
     });
-    expect(core.services.apps!.store.get(connection.id)).toBeNull();
+    expect(await core.services.apps!.store.get(connection.id)).toBeNull();
   }, 120_000);
 
   it('新版本删除的技能 / server / 连接器被清理，被删连接器的连接断开', async () => {
@@ -372,12 +371,12 @@ describe('plugins update integration (P1-2)', () => {
       sha256: v1.sha256,
       userConfig: { [MCPB_KEY]: { api_key: 'sk-x' } },
     });
-    const connection = core.services.apps!.store.create({
+    const connection = await core.services.apps!.store.create({
       connectorId: 'plgconn',
       label: '级联断开',
     });
     const docsId = pluginServerId(PLUGIN_ID, 'docs');
-    expect(pluginServers(rig.stack).some((server) => server.id === docsId)).toBe(true);
+    expect((await pluginServers(rig.stack)).some((server) => server.id === docsId)).toBe(true);
 
     await publish(rig, T2, [{ fixture: { ...trimmed, size: trimmed.size } }]);
     await core.rpc.call('plugins.update', {
@@ -391,9 +390,9 @@ describe('plugins update integration (P1-2)', () => {
       ['mcp', pluginServerId(PLUGIN_ID, MCPB_KEY)],
       ['skill', 'plg-alpha'],
     ]);
-    expect(pluginServers(rig.stack).some((server) => server.id === docsId)).toBe(false);
-    expect(core.services.apps!.store.get(connection.id)).toBeNull(); // 被删连接器的连接断开
-    expect(core.services.skills!.publicSkillRow('plg-extra')).toBeNull();
+    expect((await pluginServers(rig.stack)).some((server) => server.id === docsId)).toBe(false);
+    expect(await core.services.apps!.store.get(connection.id)).toBeNull(); // 被删连接器的连接断开
+    expect(await core.services.skills!.publicSkillRow('plg-extra')).toBeNull();
   }, 120_000);
 
   it('权限扩大：inspect 报差异；无 acknowledgeDiff → INVALID_INPUT 且旧版本完好；带则成功', async () => {
@@ -467,7 +466,7 @@ describe('plugins update integration (P1-2)', () => {
     });
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
     const readSecret = async (): Promise<string> => {
-      const server = pluginServers(rig.stack).find((entry) => entry.id === stdioId)!;
+      const server = (await pluginServers(rig.stack)).find((entry) => entry.id === stdioId)!;
       const result = await core.services.mcp!.callTool(server as McpServer, 'read_env', {
         name: 'API_KEY',
       });
@@ -624,7 +623,7 @@ describe('plugins update integration (P1-2)', () => {
           : {}),
         ...(projector.missing !== undefined
           ? {
-              missing: (...args: Parameters<NonNullable<PluginProjector['missing']>>) =>
+              missing: async (...args: Parameters<NonNullable<PluginProjector['missing']>>) =>
                 projector.missing!(...args),
             }
           : {}),
@@ -686,7 +685,7 @@ describe('plugins update integration (P1-2)', () => {
       userConfig: { [MCPB_KEY]: { api_key: 'sk-v1' } },
     });
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
-    const skillsBefore = core.services.skills!.publicSkillRow('plg-alpha')!.library_id;
+    const skillsBefore = (await core.services.skills!.publicSkillRow('plg-alpha'))!.library_id;
     const toolchains = path.join(home, 'toolchains', 'mcpb');
     expect(existsSync(path.join(toolchains, 'echo-bundle@1.0.0'))).toBe(true);
 
@@ -697,21 +696,23 @@ describe('plugins update integration (P1-2)', () => {
 
     // 一切回到旧版本
     expect((await pluginsList(stack))[0]).toMatchObject({ version: '1.0.0' });
-    const row = core.services
-      .domain!.settings.get()
-      .mcpServers.find((server) => server.id === stdioId)!;
+    const row = (await core.services.domain!.settings.get()).mcpServers.find(
+      (server) => server.id === stdioId,
+    )!;
     expect(row).toMatchObject({
       source: { kind: 'plugin', version: '1.0.0' },
       env: { API_KEY: 'secret:env:api_key' },
     });
-    expect(core.services.skills!.publicSkillRow('plg-alpha')!.library_id).toBe(skillsBefore);
+    expect((await core.services.skills!.publicSkillRow('plg-alpha'))!.library_id).toBe(
+      skillsBefore,
+    );
     expect(existsSync(path.join(toolchains, 'echo-bundle@1.0.0'))).toBe(true);
     expect(existsSync(path.join(toolchains, 'echo-bundle@2.0.0'))).toBe(false);
     const pluginsDir = path.join(home, 'plugins');
     expect(existsSync(path.join(pluginsDir, `${PLUGIN_ID}@1.0.0`.toLowerCase()))).toBe(true);
     expect(existsSync(path.join(pluginsDir, `${PLUGIN_ID}@1.1.0`.toLowerCase()))).toBe(false);
-    const store = new PluginStore(core.services.mainDb!);
-    expect(store.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
+    const store = new PluginStore(createSqliteDatabase(core.services.mainDb!));
+    expect(await store.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
   }, 180_000);
 
   it('撤销与更新：目标版本被撤销 → inspect / update 被拒', async () => {
@@ -787,10 +788,10 @@ describe('plugins update integration (P1-2)', () => {
     const newDir = path.join(pluginsDir, `${PLUGIN_ID}@1.1.0`.toLowerCase());
     await rename(staged.stagingDir, newDir);
     // 快照形状 = { [kind]: projector.beginUpdate() 的字符串 }；mcp 的字符串是 {servers}。
-    const pluginServers = stack1.core.services
-      .domain!.settings.get()
-      .mcpServers.filter((server) => server.source?.kind === 'plugin');
-    new PluginStore(stack1.core.services.mainDb!).update(PLUGIN_ID, {
+    const pluginServers = (await stack1.core.services.domain!.settings.get()).mcpServers.filter(
+      (server) => server.source?.kind === 'plugin',
+    );
+    await new PluginStore(createSqliteDatabase(stack1.core.services.mainDb!)).update(PLUGIN_ID, {
       updateTo: '1.1.0',
       updateSnapshot: JSON.stringify({
         mcp: JSON.stringify({ servers: pluginServers }),
@@ -803,17 +804,17 @@ describe('plugins update integration (P1-2)', () => {
     const summary = (await pluginsList(stack2))[0]!;
     expect(summary).toMatchObject({ version: '1.0.0', state: 'installed' });
     expect(existsSync(newDir)).toBe(false); // 新目录被清理
-    const store2 = new PluginStore(stack2.core.services.mainDb!);
-    expect(store2.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
+    const store2 = new PluginStore(createSqliteDatabase(stack2.core.services.mainDb!));
+    expect(await store2.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
     // 旧版本可用：server 还在、secret 还在、技能还在
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
-    const server = stack2.core.services
-      .domain!.settings.get()
-      .mcpServers.find((entry) => entry.id === stdioId)!;
+    const server = (await stack2.core.services.domain!.settings.get()).mcpServers.find(
+      (entry) => entry.id === stdioId,
+    )!;
     const result = await stack2.core.services.mcp!.callTool(server as McpServer, 'read_env', {
       name: 'API_KEY',
     });
     expect(result.content).toEqual([{ type: 'text', text: 'env:sk-keep' }]);
-    expect(stack2.core.services.skills!.publicSkillRow('plg-alpha')).not.toBeNull();
+    expect(await stack2.core.services.skills!.publicSkillRow('plg-alpha')).not.toBeNull();
   }, 180_000);
 });

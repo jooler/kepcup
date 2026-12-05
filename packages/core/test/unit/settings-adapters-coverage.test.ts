@@ -18,14 +18,14 @@ import type { AdapterDeps } from '../../src/settings/adapters.js';
 
 const deps: AdapterDeps = {
   settings: {
-    get: () => settingsSchema.parse({}),
-    update: (patch) => settingsSchema.parse(patch),
+    get: async () => settingsSchema.parse({}),
+    update: async (patch) => settingsSchema.parse(patch),
   },
-  secrets: { hasValue: () => false, setValue: () => undefined },
-  providers: { list: () => [], setKey: () => undefined },
-  bots: { get: () => null },
+  secrets: { hasValue: async () => false, setValue: async () => undefined },
+  providers: { list: async () => [], setKey: async () => undefined },
+  bots: { get: async () => null },
   botProfiles: {
-    apply: () => {
+    apply: async () => {
       throw new Error('not used');
     },
   },
@@ -62,14 +62,14 @@ describe('settings adapter coverage', () => {
 });
 
 describe('buildItemAdapters assembly', () => {
-  it('unregistered core items read as unknown, never configured', () => {
+  it('unregistered core items read as unknown, never configured', async () => {
     const adapterOf = buildItemAdapters(deps);
     const ghost = {
       ...getSettingItem('general.workbench')!,
       id: 'general.ghost',
       store: { kind: 'settings', paths: ['x'] },
     };
-    const snapshot = adapterOf(ghost).read(ghost, {
+    const snapshot = await adapterOf(ghost).read(ghost, {
       botId: null,
       conversationId: null,
       workdirId: null,
@@ -92,10 +92,10 @@ describe('buildItemAdapters assembly', () => {
     expect(() => assembleAdapters(duplicate, deps)).toThrow('重复的设置适配器：general.task-loop');
   });
 
-  it('generic settings items are served by the generic adapter without a contribution', () => {
+  it('generic settings items are served by the generic adapter without a contribution', async () => {
     const adapterOf = buildItemAdapters(deps);
     const workbench = getSettingItem('general.workbench')!;
-    const snapshot = adapterOf(workbench).read(workbench, {
+    const snapshot = await adapterOf(workbench).read(workbench, {
       botId: null,
       conversationId: null,
       workdirId: null,

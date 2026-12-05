@@ -46,72 +46,84 @@ const DESTRUCTIVE = tool('delete_all', {
   annotations: { readOnlyHint: false, destructiveHint: true },
 });
 
-function setup(tier: 'builtin' | 'developer') {
+async function setup(tier: 'builtin' | 'developer') {
   env = openRealMainDb();
-  const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+  const store = new AppConnectionStore({ db: env.data, clock: env.clock });
   const catalog = new ConnectorCatalog({
     env: {},
     source: { entries: [connectorEntry('notes', { tier })], iconsDir: null },
     approvedGates: null,
   });
-  const toolLock = new ToolLockService({ db: env.db, clock: env.clock, store, logger });
+  const toolLock = new ToolLockService({ db: env.data, clock: env.clock, store, logger });
   const mcp = {
-    serverFor: (id: string): McpServer | undefined => {
-      const connection = store.get(id);
+    serverFor: async (id: string): Promise<McpServer | undefined> => {
+      const connection = await store.get(id);
       return connection === null ? undefined : (connectionToMcpServer(connection) ?? undefined);
     },
   };
   const apps = new ConnectedApps({ store, mcp, catalog, toolLock });
-  store.create({
+  await store.create({
     id: 'conn_n',
     connectorId: 'notes',
     label: 'me',
     serverUrl: 'https://mcp.notes.test/mcp',
     status: 'connected',
   });
-  toolLock.refresh('conn_n', [READ, WRITE, DESTRUCTIVE] as never);
-  return { apps, toolLock, binding: apps.bindingFor('conn_n')! };
+  await toolLock.refresh('conn_n', [READ, WRITE, DESTRUCTIVE] as never);
+  return { apps, toolLock, binding: (await apps.bindingFor('conn_n'))! };
 }
 
 describe('tier=developer on a catalog connection', () => {
-  it('builtin keeps the default (reads run free) — control', () => {
-    const { binding } = setup('builtin');
-    expect(binding.decide(READ)).toMatchObject({ risk: 'read', approval: 'auto' });
-    expect(binding.decide(WRITE)).toMatchObject({ risk: 'write', approval: 'ask' });
+  it('builtin keeps the default (reads run free) — control', async () => {
+    const { binding } = await setup('builtin');
+    expect(await binding.decide(READ)).toMatchObject({ risk: 'read', approval: 'auto' });
+    expect(await binding.decide(WRITE)).toMatchObject({ risk: 'write', approval: 'ask' });
   });
 
-  it('every tool asks by default — reads included — through both decision paths', () => {
-    const { binding, apps } = setup('developer');
+  it('every tool asks by default — reads included — through both decision paths', async () => {
+    const { binding, apps } = await setup('developer');
     expect(binding.tier).toBe('developer');
-    expect(binding.decide(READ)).toMatchObject({
+    expect(await binding.decide(READ)).toMatchObject({
       risk: 'read',
       approval: 'ask',
       approvalSource: 'default',
     });
-    expect(binding.decide(WRITE)).toMatchObject({ risk: 'write', approval: 'ask' });
-    expect(binding.decide(DESTRUCTIVE)).toMatchObject({ risk: 'destructive', approval: 'ask' });
+    expect(await binding.decide(WRITE)).toMatchObject({ risk: 'write', approval: 'ask' });
+    expect(await binding.decide(DESTRUCTIVE)).toMatchObject({
+      risk: 'destructive',
+      approval: 'ask',
+    });
     // The gateway's call-time path agrees.
     expect(
-      apps.decisionFor('conn_n', 'list_notes', { risk: 'read', source: 'annotation' }),
+      await apps.decisionFor('conn_n', 'list_notes', { risk: 'read', source: 'annotation' }),
     ).toMatchObject({
       approval: 'ask',
     });
   });
 
-  it('the user can relax a tool individually, but a destructive tool always asks', () => {
-    const { binding, toolLock, apps } = setup('developer');
-    toolLock.setUserPolicy('conn_n', 'list_notes', { approval: 'auto' });
-    toolLock.setUserPolicy('conn_n', 'create_note', { approval: 'auto' });
-    toolLock.setUserPolicy('conn_n', 'delete_all', { approval: 'auto' });
-    expect(binding.decide(READ)).toMatchObject({ approval: 'auto', approvalSource: 'policy' });
-    expect(binding.decide(WRITE)).toMatchObject({ approval: 'auto', approvalSource: 'policy' });
-    expect(binding.decide(DESTRUCTIVE)).toMatchObject({ risk: 'destructive', approval: 'ask' });
+  it('the user can relax a tool individually, but a destructive tool always asks', async () => {
+    const { binding, toolLock, apps } = await setup('developer');
+    await toolLock.setUserPolicy('conn_n', 'list_notes', { approval: 'auto' });
+    await toolLock.setUserPolicy('conn_n', 'create_note', { approval: 'auto' });
+    await toolLock.setUserPolicy('conn_n', 'delete_all', { approval: 'auto' });
+    expect(await binding.decide(READ)).toMatchObject({
+      approval: 'auto',
+      approvalSource: 'policy',
+    });
+    expect(await binding.decide(WRITE)).toMatchObject({
+      approval: 'auto',
+      approvalSource: 'policy',
+    });
+    expect(await binding.decide(DESTRUCTIVE)).toMatchObject({
+      risk: 'destructive',
+      approval: 'ask',
+    });
     expect(
-      apps.decisionFor('conn_n', 'delete_all', { risk: 'destructive', source: 'default' }),
+      await apps.decisionFor('conn_n', 'delete_all', { risk: 'destructive', source: 'default' }),
     ).toMatchObject({ approval: 'ask' });
     // Disabling still works.
-    toolLock.setUserPolicy('conn_n', 'create_note', { enabled: false });
-    expect(binding.decide(WRITE).enabled).toBe(false);
+    await toolLock.setUserPolicy('conn_n', 'create_note', { enabled: false });
+    expect((await binding.decide(WRITE)).enabled).toBe(false);
   });
 });
 

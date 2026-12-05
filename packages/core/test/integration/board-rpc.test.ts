@@ -70,7 +70,11 @@ describe('board RPC', () => {
       columnId: column.id,
       text: 'RPC 执行',
     });
-    await expectCode('board.cards.assign', { cardId: created.card.id, botId: 'bot_missing' }, 'BOARD_ASSIGNEE_INVALID');
+    await expectCode(
+      'board.cards.assign',
+      { cardId: created.card.id, botId: 'bot_missing' },
+      'BOARD_ASSIGNEE_INVALID',
+    );
     const assigned = await call<{ card: BoardCard; warnings: string[] }>('board.cards.assign', {
       cardId: created.card.id,
       botId: memberId,
@@ -249,7 +253,7 @@ describe('board RPC', () => {
         conversation: { id: string };
       }
     ).conversation.id;
-    const direct = stack.core.services.schedules!.createFromWhen({
+    const direct = await stack.core.services.schedules!.createFromWhen({
       botId: memberId,
       conversationId: directId,
       when: '2099-05-01T00:00:00.000Z',
@@ -264,26 +268,26 @@ describe('board RPC', () => {
         transferTo: () => {
           throw new Error('transferred');
         },
-        transferredTo: () => false,
+        transferredTo: async () => false,
         describeWhen: (row) => stack.core.services.schedules!.describeWhen(row),
       },
       conversations: {
         get: (id) => stack.core.services.domain!.conversations.get(id),
         memberBotIds: (id) => stack.core.services.domain!.conversations.memberBotIds(id),
-        directIdFor: (botId) =>
-          stack.core.services.domain!.conversations.openDirect(botId).conversation.id,
+        directIdFor: async (botId) =>
+          (await stack.core.services.domain!.conversations.openDirect(botId)).conversation.id,
       },
       todos: {
-        onScheduleTransferred: () => undefined,
+        onScheduleTransferred: async () => undefined,
         isBoardTodo: (todoId) => stack.core.services.todos!.isBoardTodo(todoId),
       },
     });
-    const keys = adapter.inventory(memberId).map((entry) => entry.key);
+    const keys = (await adapter.inventory(memberId)).map((entry) => entry.key);
     expect(keys).toContain(`schedule:${direct.id}`);
     expect(keys).not.toContain(`schedule:${boardScheduleId}`);
-    const from = stack.core.services.domain!.bots.get(memberId)!;
+    const from = (await stack.core.services.domain!.bots.get(memberId))!;
     expect(
-      adapter.validate(
+      await adapter.validate(
         { handoverId: 'hov_test', fromBot: from, toBot: null, toName: '接手' },
         `schedule:${boardScheduleId}`,
         'move',
@@ -295,8 +299,10 @@ describe('board RPC', () => {
         `schedule:${boardScheduleId}`,
       ),
     ).rejects.toThrow(/不随移交带走/);
-    expect(stack.core.services.schedules!.store.get(boardScheduleId!)?.botId).toBe(memberId);
-    const card = stack.core.services.board!.get(ownProjectId, undefined, 'user').cards.find(
+    expect((await stack.core.services.schedules!.store.get(boardScheduleId!))?.botId).toBe(
+      memberId,
+    );
+    const card = (await stack.core.services.board!.get(ownProjectId, undefined, 'user')).cards.find(
       (row) => row.id === created.card.id,
     )!;
     expect(card.todo.assignee?.botId).toBe(memberId);
@@ -304,9 +310,11 @@ describe('board RPC', () => {
     expect(card.todo.blockedReason).toBeNull();
     expect(card.todo.schedule?.id).toBe(boardScheduleId);
     expect(card.conversationId).not.toBeNull();
-    expect(stack.core.services.domain!.conversations.get(card.conversationId!)?.readOnly).toBe(
-      false,
+    expect(
+      (await stack.core.services.domain!.conversations.get(card.conversationId!))?.readOnly,
+    ).toBe(false);
+    expect((await stack.core.services.schedules!.store.get(boardScheduleId!))?.status).toBe(
+      'active',
     );
-    expect(stack.core.services.schedules!.store.get(boardScheduleId!)?.status).toBe('active');
   });
 });

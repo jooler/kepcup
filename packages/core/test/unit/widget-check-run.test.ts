@@ -31,7 +31,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const allowAll = (): string | null => null;
+const allowAll = async (): Promise<string | null> => null;
 
 describe('runWidgetCheck', () => {
   it('missing or blank index.html → html.missing (blocking), S1 skipped, never throws', async () => {
@@ -98,7 +98,7 @@ describe('runWidgetCheck', () => {
 
   it('a query rejected by the validator is reported verbatim', async () => {
     const seen: WidgetQueryDef[][] = [];
-    const validate = (defs: WidgetQueryDef[]): string | null => {
+    const validate = async (defs: WidgetQueryDef[]): Promise<string | null> => {
       seen.push(defs);
       return '查询「count」只能读取 widget_kv / conversation_messages';
     };

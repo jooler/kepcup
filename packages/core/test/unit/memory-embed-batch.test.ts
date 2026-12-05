@@ -35,7 +35,7 @@ function fakeEmbedder(ready = true): Embedder {
   return {
     id: 'fake:8',
     dim: 8,
-    ready: () => ready,
+    ready: async () => ready,
     embed: async (texts: string[]) =>
       texts.map((text) => {
         const vector = new Float32Array(8);
@@ -133,7 +133,7 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
     const embedder: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async () => {
         calls += 1;
         return [];
@@ -142,22 +142,22 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
     const configured = serviceWith(embedder);
     expect(await configured.embedTexts([])).toEqual([]);
     expect(calls).toBe(0);
-    configured.closeAll();
+    await configured.closeAll();
 
     // Unconfigured must not turn the empty batch into null.
     const unconfigured = serviceWith(undefined);
     expect(await unconfigured.embedTexts([])).toEqual([]);
-    unconfigured.closeAll();
+    await unconfigured.closeAll();
   });
 
   it('returns null (never throws) without a configured / ready embedder', async () => {
     const unconfigured = serviceWith(undefined);
     expect(await unconfigured.embedTexts(['一', '二'])).toBeNull();
-    unconfigured.closeAll();
+    await unconfigured.closeAll();
 
     const notReady = serviceWith(fakeEmbedder(false));
     expect(await notReady.embedTexts(['一', '二'])).toBeNull();
-    notReady.closeAll();
+    await notReady.closeAll();
   });
 
   it('returns one finite vector per text for a ready embedder', async () => {
@@ -170,7 +170,7 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
       expect(vector).toHaveLength(8);
       expect(vector.every((value) => Number.isFinite(value))).toBe(true);
     }
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null when any vector has a wrong dimension or a non-finite value', async () => {
@@ -190,14 +190,14 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
       const embedder: Embedder = {
         id: `fake:${name}`,
         dim,
-        ready: () => true,
+        ready: async () => true,
         embed: async () => vectors,
       };
       const service = serviceWith(embedder);
       const input =
         name === 'wrong vector count' ? ['一', '二'] : ['一', '二'].slice(0, vectors.length);
       expect(await service.embedTexts(input), name).toBeNull();
-      service.closeAll();
+      await service.closeAll();
     }
   });
 
@@ -205,14 +205,14 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
     const failing: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async () => {
         throw new Error('provider down');
       },
     };
     const service = serviceWith(failing);
     expect(await service.embedTexts(['任意文本', '另一条'])).toBeNull();
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('records the observed dimension in settings (provider source, no override)', async () => {
@@ -220,14 +220,14 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
       // GatewayEmbedder normalizes [3, 4] to [0.6, 0.8]; dim becomes 2.
       embed: async (texts) => texts.map(() => [3, 4]),
     });
-    expect(service.embeddingStatus().dim).toBeNull();
+    expect((await service.embeddingStatus()).dim).toBeNull();
 
     const vectors = await service.embedTexts(['一', '二', '三']);
     expect(vectors).toHaveLength(3);
     expect(vectors![0]).toHaveLength(2);
     expect(state.embedding.dim).toBe(2);
-    expect(service.embeddingStatus().dim).toBe(2);
-    service.closeAll();
+    expect((await service.embeddingStatus()).dim).toBe(2);
+    await service.closeAll();
   });
 
   it('never persists the dimension on the embedderOverride test path', async () => {
@@ -235,7 +235,7 @@ describe('MemoryService.embedTexts (M4.5 rebuild batches)', () => {
     const service = serviceWith(fakeEmbedder(), state);
     expect(await service.embedTexts(['一'])).toHaveLength(1);
     expect(state.embedding.dim).toBeNull();
-    service.closeAll();
+    await service.closeAll();
   });
 });
 
@@ -260,14 +260,14 @@ describe('MemoryService.onEmbeddingModelChanged (M4.5 P1 厂商向量模型切�
     });
   }
 
-  it('clears the old model dimension and enqueues one rebuild for the new model', () => {
+  it('clears the old model dimension and enqueues one rebuild for the new model', async () => {
     const state = vendorState(1024);
     const { service, jobs } = modelChangeRig(state);
-    expect(service.embeddingStatus().dim).toBe(1024);
+    expect((await service.embeddingStatus()).dim).toBe(1024);
 
     // 设置适配器先写入新的 capabilityModels.embedding，再调用本方法。
     state.capabilityModels.embedding = { provider: 'dashscope', model: 'text-embedding-v4' };
-    const status = service.onEmbeddingModelChanged();
+    const status = await service.onEmbeddingModelChanged();
 
     expect(state.embedding).toEqual({ source: 'provider', dim: null });
     expect(status).toMatchObject({
@@ -284,20 +284,20 @@ describe('MemoryService.onEmbeddingModelChanged (M4.5 P1 厂商向量模型切�
         dedupeKey: 'memory_vec_rebuild',
       },
     ]);
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('still enqueues when the dim is already null (dedupeKey merges repeats)', () => {
+  it('still enqueues when the dim is already null (dedupeKey merges repeats)', async () => {
     const state = vendorState(null);
     const { service, jobs } = modelChangeRig(state);
-    service.onEmbeddingModelChanged();
-    service.onEmbeddingModelChanged();
+    await service.onEmbeddingModelChanged();
+    await service.onEmbeddingModelChanged();
     expect(state.embedding.dim).toBeNull();
     expect(state.embedding.source).toBe('provider');
     expect(jobs).toHaveLength(2);
     expect(
       jobs.every((job) => (job as { dedupeKey?: string }).dedupeKey === 'memory_vec_rebuild'),
     ).toBe(true);
-    service.closeAll();
+    await service.closeAll();
   });
 });

@@ -47,15 +47,22 @@ function turnIdentity(botId: string, conversationId: string): RunIdentity {
 }
 
 function subIdentity(sub: Run): RunIdentity {
-  return { runId: sub.id, botId: sub.botId, conversationId: sub.conversationId, loopType: 'subagent' };
+  return {
+    runId: sub.id,
+    botId: sub.botId,
+    conversationId: sub.conversationId,
+    loopType: 'subagent',
+  };
 }
 
 async function subRunOf(stack: TestStack, taskId: string): Promise<Run> {
+  const domain = stack.core.services.domain!;
+  const task = await domain.runs.getOrThrow(taskId);
   return waitFor(
-    () =>
-      stack.core.services
-        .domain!.runs.listByConversation(stack.core.services.domain!.runs.getOrThrow(taskId).conversationId!, 50)
-        .find((r) => r.loopType === 'subagent' && r.parentRunId === taskId) ?? null,
+    async () =>
+      (await domain.runs.listByConversation(task.conversationId!, 50)).find(
+        (r) => r.loopType === 'subagent' && r.parentRunId === taskId,
+      ) ?? null,
     { label: 'sub run of the task', timeoutMs: 15_000 },
   );
 }
@@ -69,8 +76,12 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
     const conv = await openDirect(core, bot.id);
 
     llm.script('mock-main', [
-      step().expect(isTaskRequest('TASK-RO')).replyToolCall('delegate_task', { task: 'SUB-RO 写文件' }),
-      step().expect(isSubRequest('SUB-RO')).replyToolCall('bash', { command: 'echo x > ro-proof.txt' }),
+      step()
+        .expect(isTaskRequest('TASK-RO'))
+        .replyToolCall('delegate_task', { task: 'SUB-RO 写文件' }),
+      step()
+        .expect(isSubRequest('SUB-RO'))
+        .replyToolCall('bash', { command: 'echo x > ro-proof.txt' }),
       step().replyText('子代理完成'),
       step().expect(isTaskRequest('TASK-RO')).replyText('RESULT-RO'),
       step().replyText('任务结果已知悉'),
@@ -81,7 +92,7 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
         .replyText('压缩后的结论'),
     ]);
 
-    const started = core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
+    const started = await core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
       title: '只读调研',
       instruction: 'TASK-RO 调研一下',
       sourceMessageIds: [],
@@ -89,22 +100,22 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
     });
     const sub = await subRunOf(stack, started.taskId);
     await waitFor(
-      () => {
-        const run = core.services.domain!.runs.get(started.taskId);
+      async () => {
+        const run = await core.services.domain!.runs.get(started.taskId);
         return run !== null && run.status === 'completed' ? run : null;
       },
       { label: 'task completed', timeoutMs: 20_000 },
     );
 
     // The rule resolves through parent_run_id to the read-only task.
-    expect(core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toContain('只读任务');
+    expect(await core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toContain('只读任务');
     // The sub run's bash wrote nothing (RUN_READ_ONLY without a sandbox, or a
     // read-only mount with one).
     const workspace = workspacePathFor(core.services.paths, bot.id, conv.id);
     expect(existsSync(path.join(workspace, 'ro-proof.txt'))).toBe(false);
-    const bashResult = core.services
-      .domain!.runs.stepsFor(sub.id)
-      .find((s) => s.type === 'tool_result' && s.payload['toolName'] === 'bash');
+    const bashResult = (await core.services.domain!.runs.stepsFor(sub.id)).find(
+      (s) => s.type === 'tool_result' && s.payload['toolName'] === 'bash',
+    );
     expect(bashResult).toBeDefined();
   }, 40_000);
 
@@ -117,7 +128,9 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
 
     const held = step().expect(isSubRequest('SUB-RW')).hold().replyText('子代理完成');
     llm.script('mock-main', [
-      step().expect(isTaskRequest('TASK-RW')).replyToolCall('delegate_task', { task: 'SUB-RW 改文件' }),
+      step()
+        .expect(isTaskRequest('TASK-RW'))
+        .replyToolCall('delegate_task', { task: 'SUB-RW 改文件' }),
       held,
       step().expect(isTaskRequest('TASK-RW')).replyText('RESULT-RW'),
       step().replyText('任务结果已知悉'),
@@ -128,7 +141,7 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
         .replyText('压缩后的结论'),
     ]);
 
-    const started = core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
+    const started = await core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
       title: '写任务',
       instruction: 'TASK-RW 改一下',
       sourceMessageIds: [],
@@ -138,16 +151,18 @@ describe('delegate_task inside a task follows the task write rule (D75 review H1
     await waitFor(() => (llm.requestsFor('mock-main').some(isSubRequest('SUB-RW')) ? true : null), {
       label: 'sub run request held',
     });
-    expect(core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toBeNull();
+    expect(await core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toBeNull();
     held.release();
     await waitFor(
-      () => {
-        const run = core.services.domain!.runs.get(started.taskId);
+      async () => {
+        const run = await core.services.domain!.runs.get(started.taskId);
         return run !== null && run.status === 'completed' ? run : null;
       },
       { label: 'task completed', timeoutMs: 20_000 },
     );
-    expect(core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toContain('写任务已经结束');
+    expect(await core.services.workdirRuntime!.writeDenial(subIdentity(sub))).toContain(
+      '写任务已经结束',
+    );
   }, 40_000);
 });
 
@@ -219,7 +234,9 @@ describe('read-only MCP tools on the subagent surface (W5)', () => {
     const conv = await openDirect(core, bot.id);
 
     llm.script('mock-main', [
-      step().expect(isTaskRequest('TASK-MCP')).replyToolCall('delegate_task', { task: 'SUB-MCP 查笔记' }),
+      step()
+        .expect(isTaskRequest('TASK-MCP'))
+        .replyToolCall('delegate_task', { task: 'SUB-MCP 查笔记' }),
       step().expect(isSubRequest('SUB-MCP')).replyToolCall('mcp_srv1_list_notes', {}),
       step().replyText('子代理查到了'),
       step().expect(isTaskRequest('TASK-MCP')).replyText('RESULT-MCP'),
@@ -231,7 +248,7 @@ describe('read-only MCP tools on the subagent surface (W5)', () => {
         .replyText('压缩后的结论'),
     ]);
 
-    const started = core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
+    const started = await core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
       title: '只读调研',
       instruction: 'TASK-MCP 查一下笔记',
       sourceMessageIds: [],
@@ -240,8 +257,8 @@ describe('read-only MCP tools on the subagent surface (W5)', () => {
     });
     const sub = await subRunOf(stack, started.taskId);
     await waitFor(
-      () => {
-        const run = core.services.domain!.runs.get(started.taskId);
+      async () => {
+        const run = await core.services.domain!.runs.get(started.taskId);
         return run !== null && run.status === 'completed' ? run : null;
       },
       { label: 'task completed', timeoutMs: 20_000 },
@@ -257,12 +274,11 @@ describe('read-only MCP tools on the subagent surface (W5)', () => {
     );
     expect(taskTools).toContain('mcp_srv1_create_note');
 
-    const result = core.services
-      .domain!.runs.stepsFor(sub.id)
-      .find((s) => s.type === 'tool_result' && s.payload['toolName'] === 'mcp_srv1_list_notes');
+    const result = (await core.services.domain!.runs.stepsFor(sub.id)).find(
+      (s) => s.type === 'tool_result' && s.payload['toolName'] === 'mcp_srv1_list_notes',
+    );
     expect(result?.payload['ok']).toBe(true);
     expect(String(result?.payload['content'])).toContain('SUB-NOTES:list_notes');
     expect(String(result?.payload['content']).startsWith('<untrusted>')).toBe(true);
-
   }, 40_000);
 });

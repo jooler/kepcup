@@ -16,8 +16,8 @@ function makeContext(
   botConversations: string[] = ['conv_a'],
 ): WriteCheckContext {
   return {
-    getMessage: (id) => messages[id] ?? null,
-    botConversationIds: () => new Set(botConversations),
+    getMessage: async (id) => messages[id] ?? null,
+    botConversationIds: async () => new Set(botConversations),
   };
 }
 
@@ -50,75 +50,94 @@ function profileCandidate(overrides: Partial<Parameters<typeof checkProfileCandi
 }
 
 describe('write validation (P07 写入校验，每条规则正反例)', () => {
-  it('accepts a well-formed memory candidate', () => {
-    expect(checkMemoryCandidate(memoryCandidate(), 'bot_1', baseCtx)).toEqual({
+  it('accepts a well-formed memory candidate', async () => {
+    expect(await checkMemoryCandidate(memoryCandidate(), 'bot_1', baseCtx)).toEqual({
       verdict: 'write',
       reason: '',
     });
   });
 
-  it('rule 1: evidence must exist, not be recalled and belong to the bot', () => {
+  it('rule 1: evidence must exist, not be recalled and belong to the bot', async () => {
     const missing = makeContext({});
-    expect(
-      checkMemoryCandidate(memoryCandidate(), 'bot_1', missing).verdict,
-    ).toBe('drop');
+    expect((await checkMemoryCandidate(memoryCandidate(), 'bot_1', missing)).verdict).toBe('drop');
 
     const recalled = makeContext({
-      [USER_MSG]: { id: USER_MSG, conversationId: 'conv_a', senderType: 'user', status: 'recalled' },
+      [USER_MSG]: {
+        id: USER_MSG,
+        conversationId: 'conv_a',
+        senderType: 'user',
+        status: 'recalled',
+      },
     });
-    expect(
-      checkMemoryCandidate(memoryCandidate(), 'bot_1', recalled).verdict,
-    ).toBe('drop');
+    expect((await checkMemoryCandidate(memoryCandidate(), 'bot_1', recalled)).verdict).toBe('drop');
 
     const otherConversation = makeContext(
       {
-        [USER_MSG]: { id: USER_MSG, conversationId: 'conv_other', senderType: 'user', status: 'normal' },
+        [USER_MSG]: {
+          id: USER_MSG,
+          conversationId: 'conv_other',
+          senderType: 'user',
+          status: 'normal',
+        },
       },
       ['conv_a'],
     );
-    const result = checkMemoryCandidate(memoryCandidate(), 'bot_1', otherConversation);
+    const result = await checkMemoryCandidate(memoryCandidate(), 'bot_1', otherConversation);
     expect(result.verdict).toBe('drop');
     expect(result.reason).toContain("outside this bot's conversations");
   });
 
-  it('rule 2: fact/preference require a user message in evidence', () => {
+  it('rule 2: fact/preference require a user message in evidence', async () => {
     expect(
-      checkMemoryCandidate(memoryCandidate({ kind: 'fact' }), 'bot_1', baseCtx).verdict,
+      (await checkMemoryCandidate(memoryCandidate({ kind: 'fact' }), 'bot_1', baseCtx)).verdict,
     ).toBe('write');
     expect(
-      checkMemoryCandidate(
-        memoryCandidate({ kind: 'fact', evidenceMessageIds: [BOT_MSG] }),
-        'bot_1',
-        baseCtx,
+      (
+        await checkMemoryCandidate(
+          memoryCandidate({ kind: 'fact', evidenceMessageIds: [BOT_MSG] }),
+          'bot_1',
+          baseCtx,
+        )
       ).verdict,
     ).toBe('drop');
     expect(
-      checkMemoryCandidate(
-        memoryCandidate({ kind: 'preference', evidenceMessageIds: [BOT_MSG] }),
-        'bot_1',
-        baseCtx,
+      (
+        await checkMemoryCandidate(
+          memoryCandidate({ kind: 'preference', evidenceMessageIds: [BOT_MSG] }),
+          'bot_1',
+          baseCtx,
+        )
       ).verdict,
     ).toBe('drop');
     // Other kinds may rest on bot messages alone (lessons, self notes).
     expect(
-      checkMemoryCandidate(
-        memoryCandidate({ kind: 'lesson', evidenceMessageIds: [BOT_MSG] }),
-        'bot_1',
-        baseCtx,
+      (
+        await checkMemoryCandidate(
+          memoryCandidate({ kind: 'lesson', evidenceMessageIds: [BOT_MSG] }),
+          'bot_1',
+          baseCtx,
+        )
       ).verdict,
     ).toBe('write');
   });
 
-  it('rule 3: sensitive proposals downgrade to bot-private memory', () => {
+  it('rule 3: sensitive proposals downgrade to bot-private memory', async () => {
     expect(
-      checkProfileCandidate(profileCandidate({ sensitivity: 'sensitive' }), 'bot_1', baseCtx)
-        .verdict,
+      (
+        await checkProfileCandidate(
+          profileCandidate({ sensitivity: 'sensitive' }),
+          'bot_1',
+          baseCtx,
+        )
+      ).verdict,
     ).toBe('private-only');
-    expect(checkProfileCandidate(profileCandidate(), 'bot_1', baseCtx).verdict).toBe('write');
+    expect((await checkProfileCandidate(profileCandidate(), 'bot_1', baseCtx)).verdict).toBe(
+      'write',
+    );
   });
 
-  it('rule 3b: every profile proposal requires user evidence — from other bots it is dropped', () => {
-    const result = checkProfileCandidate(
+  it('rule 3b: every profile proposal requires user evidence — from other bots it is dropped', async () => {
+    const result = await checkProfileCandidate(
       profileCandidate({ evidenceMessageIds: [BOT_MSG] }),
       'bot_1',
       baseCtx,
@@ -127,36 +146,45 @@ describe('write validation (P07 写入校验，每条规则正反例)', () => {
     expect(result.reason).toContain('user message');
   });
 
-  it('rule 4: credential-shaped content is dropped for memories and proposals', () => {
-    const result = checkMemoryCandidate(
+  it('rule 4: credential-shaped content is dropped for memories and proposals', async () => {
+    const result = await checkMemoryCandidate(
       memoryCandidate({ content: '用户的密码是abc123456' }),
       'bot_1',
       baseCtx,
     );
     expect(result.verdict).toBe('drop');
     expect(
-      checkProfileCandidate(profileCandidate({ content: 'key: sk-abcdefghij1234567890' }), 'bot_1', baseCtx)
-        .verdict,
+      (
+        await checkProfileCandidate(
+          profileCandidate({ content: 'key: sk-abcdefghij1234567890' }),
+          'bot_1',
+          baseCtx,
+        )
+      ).verdict,
     ).toBe('drop');
   });
 
-  it('rule 5: low-confidence inferred items are dropped', () => {
+  it('rule 5: low-confidence inferred items are dropped', async () => {
     expect(
-      checkMemoryCandidate(memoryCandidate({ confidence: 0.4 }), 'bot_1', baseCtx).verdict,
+      (await checkMemoryCandidate(memoryCandidate({ confidence: 0.4 }), 'bot_1', baseCtx)).verdict,
     ).toBe('drop');
     // Explicit items are never dropped for confidence.
     expect(
-      checkMemoryCandidate(
-        memoryCandidate({ confidence: 0.2, source: 'explicit' }),
-        'bot_1',
-        baseCtx,
+      (
+        await checkMemoryCandidate(
+          memoryCandidate({ confidence: 0.2, source: 'explicit' }),
+          'bot_1',
+          baseCtx,
+        )
       ).verdict,
     ).toBe('write');
     expect(
-      checkProfileCandidate(
-        profileCandidate({ confidence: 0.4, source: 'inferred' }),
-        'bot_1',
-        baseCtx,
+      (
+        await checkProfileCandidate(
+          profileCandidate({ confidence: 0.4, source: 'inferred' }),
+          'bot_1',
+          baseCtx,
+        )
       ).verdict,
     ).toBe('drop');
   });

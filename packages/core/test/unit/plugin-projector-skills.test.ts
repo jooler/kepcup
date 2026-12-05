@@ -4,10 +4,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { pluginManifestSchema, type PluginManifest, type PluginItemKind } from '@kepcup/shared';
 
-import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
+import type { Database } from '../../src/data/types.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { hashDirectory } from '../../src/skills/library.js';
@@ -43,37 +41,34 @@ const stubLogger = {
 
 class MemLedger implements PluginLedger {
   readonly #items = new Map<PluginItemKind, string[]>();
-  add(kind: PluginItemKind, ref: string): void {
+  async add(kind: PluginItemKind, ref: string): Promise<void> {
     const list = this.#items.get(kind) ?? [];
     if (!list.includes(ref)) list.push(ref);
     this.#items.set(kind, list);
   }
-  remove(kind: PluginItemKind, ref: string): void {
+  async remove(kind: PluginItemKind, ref: string): Promise<void> {
     this.#items.set(
       kind,
       (this.#items.get(kind) ?? []).filter((entry) => entry !== ref),
     );
   }
-  list(kind: PluginItemKind): string[] {
+  async list(kind: PluginItemKind): Promise<string[]> {
     return [...(this.#items.get(kind) ?? [])];
   }
 }
 
 interface Rig {
   skills: SkillsService;
-  db: SqliteDatabase;
+  db: Database;
   projector: SkillsProjector;
 }
 
-function makeRig(depAvailable?: (dep: string) => boolean): Rig {
+async function makeRig(depAvailable?: (dep: string) => boolean): Promise<Rig> {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   let tick = 0;
   const clock: Clock = { now: () => 2_000_000 + tick++ };
   const skills = new SkillsService({
@@ -82,14 +77,16 @@ function makeRig(depAvailable?: (dep: string) => boolean): Rig {
     clock,
     logger: stubLogger,
     bots: {
-      get: (id) => (id === 'bot_a' ? { id, name: id, status: 'active' } : null),
+      get: async (id) => (id === 'bot_a' ? { id, name: id, status: 'active' } : null),
     },
     publish: () => {},
   });
   const projector = new SkillsProjector({
     skills,
     logger: stubLogger,
-    ...(depAvailable !== undefined ? { environment: { depAvailable } } : {}),
+    ...(depAvailable !== undefined
+      ? { environment: { depAvailable: async (dep: string) => depAvailable(dep) } }
+      : {}),
   });
   return { skills, db, projector };
 }
@@ -143,11 +140,11 @@ function ctxOf(
 }
 
 /** 直接往公共域装一份技能（模拟预置 / 其它来源），返回其库行 id。 */
-function installPublicFrom(
+async function installPublicFrom(
   rig: Rig,
   input: { name: string; dir: string; sourceUrl: string; commitOid?: string },
-): string {
-  rig.skills.installPublic({
+): Promise<string> {
+  await rig.skills.installPublic({
     name: input.name,
     scan: {
       compatibility: 'compatible',
@@ -161,7 +158,7 @@ function installPublicFrom(
     contentHash: hashDirectory(input.dir),
     stagingDir: input.dir,
   });
-  return rig.skills.publicSkillRow(input.name)!.library_id;
+  return (await rig.skills.publicSkillRow(input.name))!.library_id;
 }
 
 const STARTER_SOURCE = 'plugin://com.kepcup/starter-skills/beta';
@@ -169,10 +166,10 @@ const OWN_SOURCE = 'plugin://io.github.tester/skills/beta';
 
 describe('SkillsProjector', () => {
   it('inspect：同名公共技能冲突（任何来源），Bot 私有同名不算；无法解析进 blockers', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'alpha' }, { name: 'beta', script: 'echo hi' }]);
     // 预置来源的同名公共技能 → 冲突
-    rig.skills.installPublic({
+    await rig.skills.installPublic({
       name: 'beta',
       scan: {
         compatibility: 'compatible',
@@ -187,7 +184,7 @@ describe('SkillsProjector', () => {
       stagingDir: path.join(contentDir, 'skills', 'beta'),
     });
     // Bot 私有同名技能只是遮蔽，不冲突
-    rig.db
+    await rig.db
       .prepare(
         "insert into bot_skills (bot_id, name, kind, library_id, status, status_reason, created_at, updated_at) values ('bot_a', 'alpha', 'authored', null, 'active', null, 1, 1)",
       )
@@ -209,9 +206,9 @@ describe('SkillsProjector', () => {
   });
 
   it('inspect：其它可安装插件的同名公共技能仍是冲突（收编只认保留命名空间）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'beta' }]);
-    installPublicFrom(rig, {
+    await installPublicFrom(rig, {
       name: 'beta',
       dir: path.join(makeContentDir([{ name: 'beta', description: '别家插件' }]), 'skills', 'beta'),
       sourceUrl: 'plugin://io.github.other/pack/beta',
@@ -225,7 +222,7 @@ describe('SkillsProjector', () => {
   });
 
   it('收编：内置预置装的同名公共技能不算冲突，project 换成插件来源并回收旧版本，之后卸载能删', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'beta' }]);
     // 插件系统上线前从技能市场装的预置（0054 迁移后的来源标记），内容是另一个版本
     const presetDir = path.join(
@@ -233,7 +230,7 @@ describe('SkillsProjector', () => {
       'skills',
       'beta',
     );
-    const presetLibraryId = installPublicFrom(rig, {
+    const presetLibraryId = await installPublicFrom(rig, {
       name: 'beta',
       dir: presetDir,
       sourceUrl: STARTER_SOURCE,
@@ -244,35 +241,35 @@ describe('SkillsProjector', () => {
     expect((await rig.projector.inspect(ctx)).conflicts).toEqual([]);
 
     await rig.projector.project(ctx);
-    const row = rig.skills.publicSkillRow('beta')!;
-    const library = rig.skills.libraryGet(row.library_id)!;
+    const row = (await rig.skills.publicSkillRow('beta'))!;
+    const library = (await rig.skills.libraryGet(row.library_id))!;
     expect(library.source_url).toBe(OWN_SOURCE);
     expect(library.content_hash).toBe(hashDirectory(path.join(contentDir, 'skills', 'beta')));
-    expect(ledger.list('skill')).toEqual(['beta']);
+    expect(await ledger.list('skill')).toEqual(['beta']);
     // 旧预置版本无人引用：行与目录都回收
-    expect(rig.skills.libraryGet(presetLibraryId)).toBeNull();
+    expect(await rig.skills.libraryGet(presetLibraryId)).toBeNull();
     expect(
       existsSync(rig.skills.libraryDirOf({ name: 'beta', content_hash: hashDirectory(presetDir) })),
     ).toBe(false);
 
     // 归属已在插件名下：卸载插件删得掉（之前 source_url 不匹配会被跳过而留下孤儿）
     await rig.projector.unproject(identity, ['beta'], ledger);
-    expect(rig.skills.publicSkillRow('beta')).toBeNull();
-    expect(ledger.list('skill')).toEqual([]);
+    expect(await rig.skills.publicSkillRow('beta')).toBeNull();
+    expect(await ledger.list('skill')).toEqual([]);
   });
 
   it('收编同内容预置且有 Bot 私有引用：库行保留，来源标记与版本改成插件的', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'beta' }]);
     const skillDir = path.join(contentDir, 'skills', 'beta');
-    const libraryId = installPublicFrom(rig, {
+    const libraryId = await installPublicFrom(rig, {
       name: 'beta',
       dir: skillDir,
       sourceUrl: STARTER_SOURCE,
       commitOid: '0.9.0',
     });
     // bot_a 私有导入了同一份内容（同一库行）
-    rig.db
+    await rig.db
       .prepare(
         "insert into bot_skills (bot_id, name, kind, library_id, status, status_reason, created_at, updated_at) values ('bot_a', 'beta', 'imported', ?, 'active', null, 1, 1)",
       )
@@ -280,21 +277,21 @@ describe('SkillsProjector', () => {
 
     const ledger = new MemLedger();
     await rig.projector.project(ctxOf(rig, contentDir, manifestOf(['beta']), ledger));
-    const library = rig.skills.libraryGet(libraryId)!;
+    const library = (await rig.skills.libraryGet(libraryId))!;
     expect(library.source_url).toBe(OWN_SOURCE);
     expect(library.commit_oid).toBe(identity.version);
     expect(existsSync(rig.skills.libraryDirOf(library))).toBe(true);
-    expect(rig.skills.publicSkillRow('beta')!.library_id).toBe(libraryId);
+    expect((await rig.skills.publicSkillRow('beta'))!.library_id).toBe(libraryId);
 
     // 卸载插件：公共行删掉；库行因 Bot 私有引用保留
     await rig.projector.unproject(identity, ['beta'], ledger);
-    expect(rig.skills.publicSkillRow('beta')).toBeNull();
-    expect(rig.skills.libraryGet(libraryId)).not.toBeNull();
+    expect(await rig.skills.publicSkillRow('beta')).toBeNull();
+    expect(await rig.skills.libraryGet(libraryId)).not.toBeNull();
     expect(existsSync(rig.skills.libraryDirOf(library))).toBe(true);
   });
 
   it('inspect：SKILL.md 解析失败 → blocker；运行时依赖出现在条目里', async () => {
-    const rig = makeRig(() => true);
+    const rig = await makeRig(() => true);
     const contentDir = makeContentDir([
       { name: 'good', script: '#!/usr/bin/env python3\nprint(1)' },
     ]);
@@ -310,25 +307,25 @@ describe('SkillsProjector', () => {
   });
 
   it('project 后 public_skills 行存在且 skill_library.source_url 是 plugin://…；unproject 只删自己的', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'alpha' }, { name: 'beta' }]);
     const manifest = manifestOf(['alpha', 'beta']);
     const ledger = new MemLedger();
     const ctx = ctxOf(rig, contentDir, manifest, ledger);
     await rig.projector.project(ctx);
-    expect(rig.skills.publicSkillRow('alpha')).not.toBeNull();
-    expect(rig.skills.publicSkillRow('beta')).not.toBeNull();
-    expect(ledger.list('skill')).toEqual(['alpha', 'beta']);
-    const sourceUrls = rig.db
+    expect(await rig.skills.publicSkillRow('alpha')).not.toBeNull();
+    expect(await rig.skills.publicSkillRow('beta')).not.toBeNull();
+    expect(await ledger.list('skill')).toEqual(['alpha', 'beta']);
+    const sourceUrls = (await rig.db
       .prepare("select source_url from skill_library where name in ('alpha','beta')")
-      .all() as Array<{ source_url: string }>;
+      .all()) as Array<{ source_url: string }>;
     expect(sourceUrls.map((row) => row.source_url).sort()).toEqual([
       'plugin://io.github.tester/skills/alpha',
       'plugin://io.github.tester/skills/beta',
     ]);
 
     // 另一来源装同名公共技能，并硬塞进账本：unproject 绝不删别人的
-    rig.skills.installPublic({
+    await rig.skills.installPublic({
       name: 'gamma',
       scan: {
         compatibility: 'compatible',
@@ -342,45 +339,45 @@ describe('SkillsProjector', () => {
       contentHash: `hash-gamma-${Math.random()}`,
       stagingDir: makeContentDir([{ name: 'gamma' }]) + '/skills/gamma',
     });
-    ledger.add('skill', 'gamma');
-    await rig.projector.unproject(identity, ledger.list('skill'), ledger);
-    expect(rig.skills.publicSkillRow('alpha')).toBeNull();
-    expect(rig.skills.publicSkillRow('beta')).toBeNull();
-    expect(rig.skills.publicSkillRow('gamma')).not.toBeNull(); // 别人的技能安然无恙
-    expect(ledger.list('skill')).toEqual([]);
+    await ledger.add('skill', 'gamma');
+    await rig.projector.unproject(identity, await ledger.list('skill'), ledger);
+    expect(await rig.skills.publicSkillRow('alpha')).toBeNull();
+    expect(await rig.skills.publicSkillRow('beta')).toBeNull();
+    expect(await rig.skills.publicSkillRow('gamma')).not.toBeNull(); // 别人的技能安然无恙
+    expect(await ledger.list('skill')).toEqual([]);
     // 幂等：再跑一遍不抛
     await rig.projector.unproject(identity, ['alpha'], ledger);
   });
 
   it('setEnabled 往返：false 摘掉公共行（账本不动），true 重新投影', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'alpha' }]);
     const manifest = manifestOf(['alpha']);
     const ledger = new MemLedger();
     const ctx = ctxOf(rig, contentDir, manifest, ledger);
     await rig.projector.project(ctx);
-    expect(rig.skills.publicSkillRow('alpha')).not.toBeNull();
+    expect(await rig.skills.publicSkillRow('alpha')).not.toBeNull();
 
     await rig.projector.setEnabled(ctx, ['alpha'], false);
-    expect(rig.skills.publicSkillRow('alpha')).toBeNull();
-    expect(ledger.list('skill')).toEqual(['alpha']);
+    expect(await rig.skills.publicSkillRow('alpha')).toBeNull();
+    expect(await ledger.list('skill')).toEqual(['alpha']);
 
     await rig.projector.setEnabled(ctx, ['alpha'], true);
-    expect(rig.skills.publicSkillRow('alpha')).not.toBeNull();
+    expect(await rig.skills.publicSkillRow('alpha')).not.toBeNull();
   });
 
   it('missing：行不存在或目录被应用外删除时报告', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const contentDir = makeContentDir([{ name: 'alpha' }]);
     const manifest = manifestOf(['alpha']);
     const ledger = new MemLedger();
     await rig.projector.project(ctxOf(rig, contentDir, manifest, ledger));
-    expect(rig.projector.missing(identity, ['alpha', 'ghost'])).toEqual(['ghost']);
+    expect(await rig.projector.missing(identity, ['alpha', 'ghost'])).toEqual(['ghost']);
 
     // 内容在应用外被删除
-    const row = rig.skills.publicSkillRow('alpha')!;
-    const library = rig.skills.libraryGet(row.library_id)!;
+    const row = (await rig.skills.publicSkillRow('alpha'))!;
+    const library = (await rig.skills.libraryGet(row.library_id))!;
     rmSync(rig.skills.libraryDirOf(library), { recursive: true, force: true });
-    expect(rig.projector.missing(identity, ['alpha'])).toEqual(['alpha']);
+    expect(await rig.projector.missing(identity, ['alpha'])).toEqual(['alpha']);
   });
 });

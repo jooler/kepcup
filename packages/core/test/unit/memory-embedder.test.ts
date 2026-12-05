@@ -4,14 +4,14 @@ import { GatewayEmbedder, LocalEmbedder, normalize } from '../../src/memory/embe
 
 describe('GatewayEmbedder（厂商向量经媒体网关路由）', () => {
   it('无持久化维度时首帧 embed 记录 dim 并做归一化', async () => {
-    const embedder = new GatewayEmbedder({
+    const embedder = await GatewayEmbedder.create({
       provider: 'dashscope',
       model: 'text-embedding-v4',
-      ready: () => true,
-      embed: async (texts) => texts.map(() => [3, 4]),
+      ready: async () => true,
+      embed: async (texts: string[]) => texts.map(() => [3, 4]),
     });
     expect(embedder.id).toBe('provider:dashscope/text-embedding-v4');
-    expect(embedder.ready()).toBe(true);
+    expect(await embedder.ready()).toBe(true);
     expect(embedder.dim).toBeNull();
 
     const [vector] = await embedder.embed(['检索文本']);
@@ -22,25 +22,25 @@ describe('GatewayEmbedder（厂商向量经媒体网关路由）', () => {
     expect(embedder.dim).toBe(2);
   });
 
-  it('持久化维度存在时直接起步（settings.embedding.dim，BR-P07-001）', () => {
-    const embedder = new GatewayEmbedder({
+  it('持久化维度存在时直接起步（settings.embedding.dim，BR-P07-001）', async () => {
+    const embedder = await GatewayEmbedder.create({
       provider: 'dashscope',
       model: 'text-embedding-v4',
-      ready: () => true,
-      embed: async (texts) => texts.map(() => [1]),
-      getPersistedDim: () => 8,
+      ready: async () => true,
+      embed: async (texts: string[]) => texts.map(() => [1]),
+      getPersistedDim: async () => 8,
     });
     expect(embedder.dim).toBe(8);
   });
 
-  it('ready 委托网关检查（未配置 / 缺 key 返回 false）', () => {
-    const embedder = new GatewayEmbedder({
+  it('ready 委托网关检查（未配置 / 缺 key 返回 false）', async () => {
+    const embedder = await GatewayEmbedder.create({
       provider: 'dashscope',
       model: 'text-embedding-v4',
-      ready: () => false,
+      ready: async () => false,
       embed: async () => [],
     });
-    expect(embedder.ready()).toBe(false);
+    expect(await embedder.ready()).toBe(false);
   });
 
   it('normalize：零向量原样返回，非零向量单位化', () => {
@@ -65,7 +65,7 @@ describe('LocalEmbedder（未安装时）', () => {
       logger: noop,
     });
     expect(embedder.id).toBe('local:jina-embeddings-v2-base-zh@2.0.0');
-    expect(embedder.ready()).toBe(false);
+    expect(await embedder.ready()).toBe(false);
     expect(embedder.dim).toBeNull();
     await expect(embedder.embed(['x'])).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
   });

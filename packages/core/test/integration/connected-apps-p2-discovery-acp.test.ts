@@ -194,14 +194,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
           const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+            .mainDb!.prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '处理请求',
             instruction: '把 bug 记到 Notes',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: true,
           };
         }),
@@ -279,14 +282,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
           const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+            .mainDb!.prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '看看',
             instruction: '看看能用什么',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: false,
           };
         }),
@@ -326,14 +332,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
           const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+            .mainDb!.prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '盘点',
             instruction: '盘点能用的工具',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: false,
           };
         }),

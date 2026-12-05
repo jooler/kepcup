@@ -75,7 +75,7 @@ async function harness(options: {
   for (const id of ['conv_1', 'conv_2']) {
     insertProjectConversation(env.db, { id, leadBotId: 'bot_lead' });
   }
-  const grants = new AppToolGrants({ db: env.db, clock: env.clock });
+  const grants = new AppToolGrants({ db: env.data, clock: env.clock });
   const requests: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const audit: Array<{ action: string; detail: Record<string, unknown> }> = [];
   const home = await mkdtemp(path.join(tmpdir(), 'app-gw-'));
@@ -148,7 +148,7 @@ describe('write tool card', () => {
     });
     const outcome = await call(h);
     expect(outcome.approvedBy).toBe('user');
-    expect(h.grants.list()).toEqual([]);
+    expect(await h.grants.list()).toEqual([]);
     expect(h.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
       connectionId: 'conn_gh',
       connectorSlug: 'github',
@@ -164,7 +164,7 @@ describe('write tool card', () => {
       answer: { decision: 'approved', duration: 'conversation' },
     });
     await call(h);
-    expect(h.grants.list()).toMatchObject([
+    expect(await h.grants.list()).toMatchObject([
       {
         botId: 'bot_1',
         connectionId: 'conn_gh',
@@ -181,7 +181,7 @@ describe('write tool card', () => {
       answer: { decision: 'approved', duration: 'bot' },
     });
     await call(h);
-    expect(h.grants.list()).toMatchObject([{ conversationId: null, approvalId: 'apr_1' }]);
+    expect(await h.grants.list()).toMatchObject([{ conversationId: null, approvalId: 'apr_1' }]);
   });
 
   it('a denied card creates nothing', async () => {
@@ -190,14 +190,14 @@ describe('write tool card', () => {
       answer: { decision: 'denied', duration: 'bot' },
     });
     await expect(call(h)).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
-    expect(h.grants.list()).toEqual([]);
+    expect(await h.grants.list()).toEqual([]);
   });
 });
 
 describe('grant hit skips the card', () => {
   it('a conversation grant covers only that conversation; a bot grant covers all', async () => {
     const h = await harness({ decision: decision() });
-    h.grants.create({
+    await h.grants.create({
       botId: 'bot_1',
       connectionId: 'conn_gh',
       toolName: 'create_issue',
@@ -215,29 +215,29 @@ describe('grant hit skips the card', () => {
     await call(h, {}, { ...task, conversationId: 'conv_2' });
     expect(h.requests).toHaveLength(1);
     // A bot-wide grant then covers it.
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
     expect((await call(h, {}, { ...task, conversationId: 'conv_2' })).approvedBy).toBe('grant');
     expect(h.requests).toHaveLength(1);
   });
 
   it('a revoked grant, another tool, another connection or another bot does not hit', async () => {
     const h = await harness({ decision: decision() });
-    const grant = h.grants.create({
+    const grant = await h.grants.create({
       botId: 'bot_1',
       connectionId: 'conn_gh',
       toolName: 'create_issue',
     });
-    h.grants.revoke(grant.id);
+    await h.grants.revoke(grant.id);
     await call(h);
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'other_tool' });
-    h.grants.create({ botId: 'bot_2', connectionId: 'conn_gh', toolName: 'create_issue' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'other_tool' });
+    await h.grants.create({ botId: 'bot_2', connectionId: 'conn_gh', toolName: 'create_issue' });
     await call(h);
     expect(h.requests).toHaveLength(2);
   });
 
   it('a per-tool 「每次确认」 policy overrides a standing grant and the longer durations', async () => {
     const h = await harness({ decision: decision({ approvalSource: 'policy' }) });
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
     await call(h);
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0]!.payload['durations']).toEqual(['once']);
@@ -250,7 +250,7 @@ describe('destructive tool card', () => {
       decision: decision({ risk: 'destructive', riskSource: 'default' }),
       answer: { decision: 'approved', duration: 'bot' }, // a forged choice the card never offered
     });
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'delete_repo' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'delete_repo' });
     const args = { repo: 'a/b', note: 'x'.repeat(600) };
     await call(h, args, task, 'delete_repo');
     expect(h.requests).toHaveLength(1); // the grant was not honoured
@@ -261,7 +261,7 @@ describe('destructive tool card', () => {
     expect(String(payload['argsSummary']).length).toBeLessThan(450);
     expect(JSON.parse(String(payload['argsFull']))).toEqual(args);
     // Only the pre-existing grant remains (no new one from the forged duration).
-    expect(h.grants.list()).toHaveLength(1);
+    expect(await h.grants.list()).toHaveLength(1);
   });
 });
 
@@ -274,7 +274,7 @@ describe('unattended mode', () => {
       });
       const outcome = await call(h);
       expect(outcome.approvedBy).toBe(risk === 'read' ? 'auto' : 'unattended');
-      expect(h.grants.list()).toEqual([]);
+      expect(await h.grants.list()).toEqual([]);
       expect(h.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
         risk,
         accountLabel: 'jyy@example.com',
@@ -289,7 +289,7 @@ describe('unattended mode', () => {
 describe('plain MCP tools are unchanged', () => {
   it('no connection → no durations, no grants lookup, no identity in the payload', async () => {
     const h = await harness({ decision: decision() });
-    h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
+    await h.grants.create({ botId: 'bot_1', connectionId: 'conn_gh', toolName: 'create_issue' });
     await h.gateway.mcpToolCall(task, { id: 'srv', name: '笔记服务器' }, 'create_issue', {});
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0]!.payload).not.toHaveProperty('durations');

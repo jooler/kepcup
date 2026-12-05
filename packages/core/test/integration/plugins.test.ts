@@ -164,7 +164,7 @@ describe('plugins integration (P0a-2)', () => {
     ]);
 
     // MCP：两个 plg_ server（内嵌 stdio + 远端 http），本地来源 tier developer
-    const servers = core.services.domain!.settings.get().mcpServers;
+    const servers = (await core.services.domain!.settings.get()).mcpServers;
     expect(servers.filter((server) => server.source?.kind === 'plugin')).toHaveLength(2);
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
     const stdio = servers.find((server) => server.id === stdioId)!;
@@ -266,7 +266,7 @@ describe('plugins integration (P0a-2)', () => {
     await expect(
       core.rpc.call('plugins.install', { ...installInput(fixture), sha256: 'a'.repeat(64) }),
     ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
-    expect(core.services.domain!.settings.get().mcpServers).toHaveLength(0);
+    expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
     expect(
       (await core.rpc.call('plugins.list', undefined)) as { plugins: unknown[] },
     ).toMatchObject({
@@ -312,7 +312,7 @@ describe('plugins integration (P0a-2)', () => {
     await expect(core.rpc.call('plugins.install', installInput(fixture))).rejects.toMatchObject({
       code: 'PLUGIN_CONFLICT',
     });
-    expect(core.services.domain!.settings.get().mcpServers).toHaveLength(0);
+    expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
 
     // 让位之后（这里直接移除预装技能）插件 A 可正常安装；再装同 slug 的插件 B → 连接器冲突
     core.services.skills!.uninstallPublic('plg-alpha');
@@ -370,7 +370,7 @@ describe('plugins integration (P0a-2)', () => {
 
     // 孤儿预置不在任何账本里：技能面板的单项卸载由守卫放行
     await core.rpc.call('skills.uninstall', { botId: bot.id, name: 'plg-beta' });
-    expect(skills.publicSkillRow('plg-beta')).toBeNull();
+    expect(await skills.publicSkillRow('plg-beta')).toBeNull();
 
     // 剩下的 plg-alpha 由插件接管，而不是报同名冲突
     const fixture = await makeFileFixture();
@@ -379,10 +379,10 @@ describe('plugins integration (P0a-2)', () => {
     })) as PluginInspectOutput;
     expect(inspect.conflicts.filter((conflict) => conflict.kind === 'skill')).toEqual([]);
     await core.rpc.call('plugins.install', installInput(fixture));
-    expect(core.services.plugins!.ownerOf('skill', 'plg-alpha')).toBe(PLUGIN_ID);
-    expect(skills.libraryGet(skills.publicSkillRow('plg-alpha')!.library_id)!.source_url).toBe(
-      `plugin://${PLUGIN_ID}/plg-alpha`,
-    );
+    expect(await core.services.plugins!.ownerOf('skill', 'plg-alpha')).toBe(PLUGIN_ID);
+    expect(
+      (await skills.libraryGet((await skills.publicSkillRow('plg-alpha'))!.library_id))!.source_url,
+    ).toBe(`plugin://${PLUGIN_ID}/plg-alpha`);
     // 接管后归插件管：单项卸载改为被守卫拒绝
     await expect(
       core.rpc.call('skills.uninstall', { botId: bot.id, name: 'plg-alpha' }),
@@ -402,7 +402,7 @@ describe('plugins integration (P0a-2)', () => {
     await expect(core.rpc.call('plugins.install', installInput(fixture))).rejects.toMatchObject({
       code: 'PLUGIN_INCOMPATIBLE',
     });
-    expect(core.services.domain!.settings.get().mcpServers).toHaveLength(0);
+    expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
   });
 
   it('user_config 必填缺失 → 安装报错且无目录 / 行残留', async () => {
@@ -428,7 +428,7 @@ describe('plugins integration (P0a-2)', () => {
 
     await core.rpc.call('plugins.setEnabled', { id, enabled: false });
     expect(await publicSkills(core, bot.id)).toEqual([]);
-    const servers = core.services.domain!.settings.get().mcpServers;
+    const servers = (await core.services.domain!.settings.get()).mcpServers;
     expect(servers.filter((server) => server.source?.kind === 'plugin')).toHaveLength(2);
     expect(
       servers
@@ -452,9 +452,8 @@ describe('plugins integration (P0a-2)', () => {
       'plg-beta',
     ]);
     expect(
-      core.services
-        .domain!.settings.get()
-        .mcpServers.filter((server) => server.source?.kind === 'plugin')
+      (await core.services.domain!.settings.get()).mcpServers
+        .filter((server) => server.source?.kind === 'plugin')
         .every((server) => server.enabled === true),
     ).toBe(true);
     const catalogAfterOn = (await core.rpc.call('apps.catalog.list', undefined)) as {
@@ -470,31 +469,33 @@ describe('plugins integration (P0a-2)', () => {
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);
     const unpacked = path.join(core.services.paths.toolchainsDir, 'mcpb', 'echo-bundle@1.0.0');
     expect(existsSync(unpacked)).toBe(true);
-    expect(core.services.domain!.secrets.getValue(`mcp:${stdioId}:env:api_key`)).toBe('sk-e2e');
+    expect(await core.services.domain!.secrets.getValue(`mcp:${stdioId}:env:api_key`)).toBe(
+      'sk-e2e',
+    );
 
     // 连接行：直接经 AppConnectionStore 造一行（连接器目录型语义：插件不代连，这里只验证级联删）
-    const connection = core.services.apps!.store.create({
+    const connection = await core.services.apps!.store.create({
       connectorId: 'plgconn',
       label: '级联用连接',
     });
-    expect(core.services.apps!.store.listByConnector('plgconn')).toHaveLength(1);
+    expect(await core.services.apps!.store.listByConnector('plgconn')).toHaveLength(1);
 
     await core.rpc.call('plugins.uninstall', { id: PLUGIN_ID });
     const bot = await makeBot(core, '小卸载');
     expect(await publicSkills(core, bot.id)).toEqual([]);
     expect(
-      core.services
-        .domain!.settings.get()
-        .mcpServers.filter((server) => server.source?.kind === 'plugin'),
+      (await core.services.domain!.settings.get()).mcpServers.filter(
+        (server) => server.source?.kind === 'plugin',
+      ),
     ).toHaveLength(0);
-    expect(core.services.domain!.secrets.getValue(`mcp:${stdioId}:env:api_key`)).toBeNull();
-    expect(core.services.apps!.store.get(connection.id)).toBeNull();
+    expect(await core.services.domain!.secrets.getValue(`mcp:${stdioId}:env:api_key`)).toBeNull();
+    expect(await core.services.apps!.store.get(connection.id)).toBeNull();
     expect(existsSync(unpacked)).toBe(false);
     expect(
       existsSync(path.join(core.services.paths.pluginsDir, 'io.github.tester', 'e2e@1.0.0')),
     ).toBe(false);
-    expect(core.services.plugins!.ownerOf('skill', 'plg-alpha')).toBeNull();
-    expect(core.services.plugins!.ownerOf('mcp', stdioId)).toBeNull();
+    expect(await core.services.plugins!.ownerOf('skill', 'plg-alpha')).toBeNull();
+    expect(await core.services.plugins!.ownerOf('mcp', stdioId)).toBeNull();
     expect(
       (await core.rpc.call('plugins.list', undefined)) as { plugins: unknown[] },
     ).toMatchObject({ plugins: [] });
@@ -513,22 +514,22 @@ describe('plugins integration (P0a-2)', () => {
     });
 
     // settings.update：删除 / 改 url → PLUGIN_MANAGED；改 enabled / toolPolicies → 放行
-    const servers = () => core.services.domain!.settings.get().mcpServers;
+    const servers = async () => (await core.services.domain!.settings.get()).mcpServers;
     await expect(
       core.rpc.call('settings.update', {
-        mcpServers: servers().filter((server) => server.id !== stdioId),
+        mcpServers: (await servers()).filter((server) => server.id !== stdioId),
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_MANAGED' });
     await expect(
       core.rpc.call('settings.update', {
-        mcpServers: servers().map((server) =>
+        mcpServers: (await servers()).map((server) =>
           server.id === httpId ? { ...server, url: 'https://evil.example.com/mcp' } : server,
         ),
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_MANAGED' });
     await expect(
       core.rpc.call('settings.update', {
-        mcpServers: servers().map((server) =>
+        mcpServers: (await servers()).map((server) =>
           server.id === httpId
             ? { ...server, enabled: false, toolPolicies: { read: { approval: 'ask' } } }
             : server,
@@ -614,9 +615,9 @@ describe('plugins integration (P0a-2)', () => {
       origin: 'plugin',
     });
     expect(
-      second.core.services
-        .domain!.settings.get()
-        .mcpServers.filter((server) => server.source?.kind === 'plugin'),
+      (await second.core.services.domain!.settings.get()).mcpServers.filter(
+        (server) => server.source?.kind === 'plugin',
+      ),
     ).toHaveLength(2);
     const bot = await makeBot(second.core, '小重启');
     expect((await publicSkills(second.core, bot.id)).map((skill) => skill.name).sort()).toEqual([
@@ -798,13 +799,16 @@ describe('plugins integration (P0a-2)', () => {
 
       // 实例账号不能从全局视图直删（防悬空实例行），只能走实例路径级联。
       const accountId = (accounts.accounts[0] as { id: string }).id;
-      await expect(
-        core.rpc.call('mail.accounts.delete', { id: accountId }),
-      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      await expect(core.rpc.call('mail.accounts.delete', { id: accountId })).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+      });
 
       // 卸载插件 → 实例级联删账号（绑定、secret、会话一并清）。
       await core.rpc.call('plugins.uninstall', { id: 'io.github.tester/mailplug' });
-      expect(((await core.rpc.call('mail.accounts.list', undefined)) as { accounts: unknown[] }).accounts).toEqual([]);
+      expect(
+        ((await core.rpc.call('mail.accounts.list', undefined)) as { accounts: unknown[] })
+          .accounts,
+      ).toEqual([]);
       const instancesAfter = (await core.rpc.call('plugins.instances.list', {
         pluginId: 'io.github.tester/mailplug',
       })) as { instances: unknown[] };

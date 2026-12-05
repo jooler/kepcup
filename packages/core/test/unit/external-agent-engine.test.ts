@@ -549,7 +549,7 @@ describe('ExternalAgentEngine', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => options.realSpawn ?? { command: 'unused', args: [], env: {} },
+      resolveLaunch: async () => options.realSpawn ?? { command: 'unused', args: [], env: {} },
       ...(options.realSpawn === undefined
         ? { spawn: fakeAgentSpawner({ [entry.id]: scripts }, started) as never }
         : {}),

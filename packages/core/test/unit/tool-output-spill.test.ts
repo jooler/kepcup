@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -27,27 +35,27 @@ afterEach(() => {
 });
 
 describe('ToolOutputSpill', () => {
-  it('小输出不落盘', () => {
+  it('小输出不落盘', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({ workspacePath, runId: 'run_1', maxChars: 100 });
-    expect(spill.spill('short')).toBeNull();
+    expect(await spill.spill('short')).toBeNull();
   });
 
-  it('D123: a run that may not write the spill dir falls back to truncation', () => {
+  it('D123: a run that may not write the spill dir falls back to truncation', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({
       workspacePath,
       runId: 'run_1',
       maxChars: 100,
-      canWrite: () => false,
+      canWrite: async () => false,
     });
-    expect(spill.spill('x'.repeat(500))).toBeNull();
+    expect(await spill.spill('x'.repeat(500))).toBeNull();
     expect(existsSync(path.join(workspacePath, '.tool-output'))).toBe(false);
   });
 
-  it('超长输出写文件并返回头 + 尾 + 路径 + 字符数', () => {
+  it('超长输出写文件并返回头 + 尾 + 路径 + 字符数', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({
@@ -58,7 +66,7 @@ describe('ToolOutputSpill', () => {
       tailChars: 20,
     });
     const text = `${'A'.repeat(1_000)}MIDDLE${'Z'.repeat(1_000)}`;
-    const result = spill.spill(text);
+    const result = await spill.spill(text);
 
     expect(result).not.toBeNull();
     expect(result!.totalChars).toBe(text.length);
@@ -72,35 +80,35 @@ describe('ToolOutputSpill', () => {
     expect(result!.text.length).toBeLessThan(text.length);
   });
 
-  it('同一 run 的文件序号递增', () => {
+  it('同一 run 的文件序号递增', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({ workspacePath, runId: 'run_1', maxChars: 5 });
-    const first = spill.spill('123456');
-    const second = spill.spill('abcdef');
+    const first = await spill.spill('123456');
+    const second = await spill.spill('abcdef');
     expect(path.basename(first!.path)).toBe('0.txt');
     expect(path.basename(second!.path)).toBe('1.txt');
     expect(first!.path.endsWith(path.join('run_1', '0.txt'))).toBe(true);
     expect(second!.path.endsWith(path.join('run_1', '1.txt'))).toBe(true);
   });
 
-  it('写失败退回 null（调用方走现有截断）', () => {
+  it('写失败退回 null（调用方走现有截断）', async () => {
     const spill = new ToolOutputSpill({
       workspacePath: path.join(tmpdir(), 'kepcup-missing-workspace', String(Date.now())),
       runId: 'run_1',
       maxChars: 5,
     });
-    expect(spill.spill('123456')).toBeNull();
+    expect(await spill.spill('123456')).toBeNull();
   });
 
-  it('不写穿 .tool-output 符号链接', () => {
+  it('不写穿 .tool-output 符号链接', async () => {
     const workspacePath = tempWorkspace();
     const outside = mkdtempSync(path.join(tmpdir(), 'kepcup-spill-outside-'));
     roots.push(outside);
     mkdirSync(workspacePath, { recursive: true });
     symlinkSync(outside, path.join(workspacePath, '.tool-output'));
     const spill = new ToolOutputSpill({ workspacePath, runId: 'run_1', maxChars: 5 });
-    expect(spill.spill('123456')).toBeNull();
+    expect(await spill.spill('123456')).toBeNull();
     let wroteOutside = false;
     try {
       readFileSync(path.join(outside, 'run_1', '0.txt'));
@@ -113,11 +121,11 @@ describe('ToolOutputSpill', () => {
 });
 
 describe('clearToolOutputSpill', () => {
-  it('删除本 run 的落盘文件，可重复调用', () => {
+  it('删除本 run 的落盘文件，可重复调用', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({ workspacePath, runId: 'run_1', maxChars: 5 });
-    const result = spill.spill('123456');
+    const result = await spill.spill('123456');
     expect(result).not.toBeNull();
     writeFileSync(path.join(workspacePath, '.tool-output', 'keep.txt'), 'x');
 
@@ -129,7 +137,7 @@ describe('clearToolOutputSpill', () => {
 });
 
 describe('spillToolResult', () => {
-  it('保留 <untrusted> 包裹并把内容换成摘要', () => {
+  it('保留 <untrusted> 包裹并把内容换成摘要', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({
@@ -140,18 +148,18 @@ describe('spillToolResult', () => {
       tailChars: 10,
     });
     const content = `<untrusted>\n${'x'.repeat(40_000)}\n</untrusted>`;
-    const result = spillToolResult({ ok: true, content }, spill);
+    const result = await spillToolResult({ ok: true, content }, spill);
     expect(result.content.startsWith('<untrusted>\n')).toBe(true);
     expect(result.content.endsWith('\n</untrusted>')).toBe(true);
     expect(result.content).toContain('.tool-output');
     expect(result.content.length).toBeLessThan(content.length);
   });
 
-  it('短结果原样返回', () => {
+  it('短结果原样返回', async () => {
     const workspacePath = tempWorkspace();
     mkdirSync(workspacePath, { recursive: true });
     const spill = new ToolOutputSpill({ workspacePath, runId: 'run_1' });
     const result = { ok: true, content: 'short' };
-    expect(spillToolResult(result, spill)).toBe(result);
+    expect(await spillToolResult(result, spill)).toBe(result);
   });
 });

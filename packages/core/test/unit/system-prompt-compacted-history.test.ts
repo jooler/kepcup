@@ -287,9 +287,9 @@ describe('工具面未变化（D151 P3 验收）', () => {
     } as unknown as ResponseToolDeps;
   }
 
-  it('两个消息查询工具各只有一个，描述未改，且没有新增压缩 / 反查工具', () => {
+  it('两个消息查询工具各只有一个，描述未改，且没有新增压缩 / 反查工具', async () => {
     for (const identity of [turn, task]) {
-      const tools = buildResponseTools({ identity, deps: deps() });
+      const tools = await buildResponseTools({ identity, deps: deps() });
       const names = tools.map((tool) => tool.name);
       expect(names.filter((name) => name === 'search_messages')).toHaveLength(1);
       expect(names.filter((name) => name === 'get_messages_around')).toHaveLength(1);

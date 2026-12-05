@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteProvider } from '../../src/data/index.js';
 import { MemoryService, type MemoryServiceDeps } from '../../src/memory/service.js';
 import { runMemoryMigrations } from '../../src/memory/manager.js';
 import type { ScopedMemoryItem } from '../../src/memory/store.js';
@@ -39,7 +40,7 @@ function fakeEmbedder(ready = true): Embedder {
   return {
     id: 'fake:8',
     dim: 8,
-    ready: () => ready,
+    ready: async () => ready,
     embed: async (texts: string[]) =>
       texts.map((text) => {
         const vector = new Float32Array(8);
@@ -60,7 +61,7 @@ const clock = { value: 1_000_000 };
 function serviceWith(embedder: Embedder | undefined): MemoryService {
   const deps = {
     paths,
-    masterKey: randomBytes(32),
+    provider: createSqliteProvider({ paths, masterKey: randomBytes(32) }),
     mainDb: {} as never,
     runsDb: {} as never,
     clock: { now: () => clock.value },
@@ -81,9 +82,13 @@ function serviceWith(embedder: Embedder | undefined): MemoryService {
   return new MemoryService(deps);
 }
 
-function insertFact(service: MemoryService, botId: string, content: string): ScopedMemoryItem {
+async function insertFact(
+  service: MemoryService,
+  botId: string,
+  content: string,
+): Promise<ScopedMemoryItem> {
   clock.value += 1;
-  return service.storeFor(botId).insert({
+  return (await await service.storeFor(botId)).insert({
     kind: 'fact',
     content,
     source: 'explicit',
@@ -96,26 +101,26 @@ function insertFact(service: MemoryService, botId: string, content: string): Sco
 }
 
 describe('MemoryStore.listPage (M4.5 P3)', () => {
-  it('walks every row in (updated_at, id) order with hasMore at page boundaries', () => {
+  it('walks every row in (updated_at, id) order with hasMore at page boundaries', async () => {
     const service = serviceWith(undefined);
-    const store = service.storeFor('bot_page');
+    const store = await service.storeFor('bot_page');
     const ids: string[] = [];
     for (let index = 0; index < 5; index += 1) {
-      ids.push(insertFact(service, 'bot_page', `条目 ${index}`).id);
+      ids.push((await insertFact(service, 'bot_page', `条目 ${index}`)).id);
     }
 
-    const first = store.listPage({ limit: 2 });
+    const first = await store.listPage({ limit: 2 });
     expect(first.rows.map((row) => row.id)).toEqual(ids.slice(0, 2));
     expect(first.hasMore).toBe(true);
 
-    const second = store.listPage({
+    const second = await store.listPage({
       after: { updatedAt: first.rows[1]!.updatedAt, id: first.rows[1]!.id },
       limit: 2,
     });
     expect(second.rows.map((row) => row.id)).toEqual(ids.slice(2, 4));
     expect(second.hasMore).toBe(true);
 
-    const last = store.listPage({
+    const last = await store.listPage({
       after: { updatedAt: second.rows[1]!.updatedAt, id: second.rows[1]!.id },
       limit: 2,
     });
@@ -123,85 +128,97 @@ describe('MemoryStore.listPage (M4.5 P3)', () => {
     expect(last.hasMore).toBe(false);
 
     // Exact boundary: limit == row count is not "has more".
-    expect(store.listPage({ limit: 5 }).hasMore).toBe(false);
-    expect(store.listPage({ limit: 4 }).hasMore).toBe(true);
-    expect(store.count()).toBe(5);
-    service.closeAll();
+    expect((await store.listPage({ limit: 5 })).hasMore).toBe(false);
+    expect((await store.listPage({ limit: 4 })).hasMore).toBe(true);
+    expect(await store.count()).toBe(5);
+    await service.closeAll();
   });
 
-  it('breaks updated_at ties by id and includes the since watermark', () => {
+  it('breaks updated_at ties by id and includes the since watermark', async () => {
     const service = serviceWith(undefined);
-    const store = service.storeFor('bot_ties');
+    const store = await service.storeFor('bot_ties');
     clock.value = 2_000_000;
-    const ids = Array.from({ length: 3 }, (_, index) =>
-      store.insert({
-        kind: 'fact',
-        content: `同一毫秒 ${index}`,
-        source: 'explicit',
-        evidence: [],
-        origin: 'private',
-        originConversationId: 'conv_1',
-        confidence: 1,
-        sensitivity: 'normal',
-      }).id,
+    const ids = await Promise.all(
+      Array.from(
+        { length: 3 },
+        async (_, index) =>
+          (
+            await store.insert({
+              kind: 'fact',
+              content: `同一毫秒 ${index}`,
+              source: 'explicit',
+              evidence: [],
+              origin: 'private',
+              originConversationId: 'conv_1',
+              confidence: 1,
+              sensitivity: 'normal',
+            })
+          ).id,
+      ),
     );
-    const stamp = store.getItem(ids[0]!)!.updatedAt;
+    const stamp = (await store.getItem(ids[0]!))!.updatedAt;
     expect(stamp).toBe(2_000_000);
     const expected = [...ids].sort();
     const seen: string[] = [];
     let cursor: { updatedAt: number; id: string } | undefined;
     for (;;) {
-      const page = store.listPage({ ...(cursor !== undefined ? { after: cursor } : {}), limit: 1 });
+      const page = await store.listPage({
+        ...(cursor !== undefined ? { after: cursor } : {}),
+        limit: 1,
+      });
       seen.push(...page.rows.map((row) => row.id));
       if (!page.hasMore) break;
       const last = page.rows[0]!;
       cursor = { updatedAt: last.updatedAt, id: last.id };
     }
     expect(seen).toEqual(expected);
-    expect(store.listPage({ since: stamp, limit: 10 }).rows).toHaveLength(3);
-    expect(store.listPage({ since: stamp + 1, limit: 10 }).rows).toHaveLength(0);
-    service.closeAll();
+    expect((await store.listPage({ since: stamp, limit: 10 })).rows).toHaveLength(3);
+    expect((await store.listPage({ since: stamp + 1, limit: 10 })).rows).toHaveLength(0);
+    await service.closeAll();
   });
 
-  it('combines since and cursor (cursor is the stricter position)', () => {
+  it('combines since and cursor (cursor is the stricter position)', async () => {
     const service = serviceWith(undefined);
-    const store = service.storeFor('bot_since_cursor');
-    const items = Array.from({ length: 5 }, (_, index) =>
-      insertFact(service, 'bot_since_cursor', `条目 ${index}`),
-    );
-    const first = store.listPage({ limit: 2 });
-    const page = store.listPage({
+    const store = await service.storeFor('bot_since_cursor');
+    const items: ScopedMemoryItem[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      items.push(await insertFact(service, 'bot_since_cursor', `条目 ${index}`));
+    }
+    const first = await store.listPage({ limit: 2 });
+    const page = await store.listPage({
       since: items[2]!.updatedAt,
       after: { updatedAt: first.rows[1]!.updatedAt, id: first.rows[1]!.id },
       limit: 10,
     });
     expect(page.rows.map((row) => row.id)).toEqual([items[2]!.id, items[3]!.id, items[4]!.id]);
     expect(page.hasMore).toBe(false);
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('rejects invalid limits and cursor shapes', () => {
+  it('rejects invalid limits and cursor shapes', async () => {
     const service = serviceWith(undefined);
-    const store = service.storeFor('bot_invalid_page');
-    insertFact(service, 'bot_invalid_page', '一');
-    expect(() => store.listPage({ limit: 0 })).toThrow(RangeError);
-    expect(() => store.listPage({ limit: 501 })).toThrow(RangeError);
-    expect(() => store.listPage({ limit: 1.5 })).toThrow(RangeError);
-    expect(() => store.listPage({ after: { updatedAt: Number.NaN, id: 'x' }, limit: 1 })).toThrow(
+    const store = await service.storeFor('bot_invalid_page');
+    await insertFact(service, 'bot_invalid_page', '一');
+    await expect(store.listPage({ limit: 0 })).rejects.toThrow(RangeError);
+    await expect(store.listPage({ limit: 501 })).rejects.toThrow(RangeError);
+    await expect(store.listPage({ limit: 1.5 })).rejects.toThrow(RangeError);
+    await expect(
+      store.listPage({ after: { updatedAt: Number.NaN, id: 'x' }, limit: 1 }),
+    ).rejects.toThrow(RangeError);
+    await expect(store.listPage({ after: { updatedAt: 1, id: '' }, limit: 1 })).rejects.toThrow(
       RangeError,
     );
-    expect(() => store.listPage({ after: { updatedAt: 1, id: '' }, limit: 1 })).toThrow(RangeError);
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('answers hasAnchor from the exact (updated_at, id) pair', () => {
+  it('answers hasAnchor from the exact (updated_at, id) pair', async () => {
     const service = serviceWith(undefined);
-    const store = service.storeFor('bot_anchor');
-    const item = insertFact(service, 'bot_anchor', '锚点');
-    expect(store.hasAnchor({ updatedAt: item.updatedAt, id: item.id })).toBe(true);
-    expect(store.hasAnchor({ updatedAt: item.updatedAt, id: 'mem_missing' })).toBe(false);
-    expect(store.hasAnchor({ updatedAt: item.updatedAt + 1, id: item.id })).toBe(false);
-    service.closeAll();
+    const store = await service.storeFor('bot_anchor');
+    const item = await insertFact(service, 'bot_anchor', '锚点');
+    expect(await store.hasAnchor({ updatedAt: item.updatedAt, id: item.id })).toBe(true);
+    expect(await store.hasAnchor({ updatedAt: item.updatedAt, id: 'mem_missing' })).toBe(false);
+    expect(await store.hasAnchor({ updatedAt: item.updatedAt + 1, id: item.id })).toBe(false);
+    await service.closeAll();
   });
 });
 
@@ -209,49 +226,50 @@ describe('MemoryStore.vectorsForIds (M4.5 P3)', () => {
   it('exports only the requested ids and tolerates missing vectors', async () => {
     const embedder = fakeEmbedder();
     const service = serviceWith(embedder);
-    const store = service.storeFor('bot_vec_ids');
-    const first = insertFact(service, 'bot_vec_ids', '第一条');
-    const second = insertFact(service, 'bot_vec_ids', '第二条');
-    insertFact(service, 'bot_vec_ids', '没有向量');
+    const store = await service.storeFor('bot_vec_ids');
+    const first = await insertFact(service, 'bot_vec_ids', '第一条');
+    const second = await insertFact(service, 'bot_vec_ids', '第二条');
+    await insertFact(service, 'bot_vec_ids', '没有向量');
     const [vector] = await embedder.embed(['第一条']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    store.upsertVec(store.rowidOf(first.id)!, vector!);
+    await store.upsertVec((await store.rowidOf(first.id))!, vector!);
 
-    const exported = store.vectorsForIds([first.id, second.id]);
+    const exported = await store.vectorsForIds([first.id, second.id]);
     expect(Object.keys(exported)).toEqual([first.id]);
     expect(exported[first.id]).toHaveLength(8);
-    expect(store.vectorsForIds([])).toEqual({});
-    service.closeAll();
+    expect(await store.vectorsForIds([])).toEqual({});
+    await service.closeAll();
   });
 
-  it('answers an empty map without a vector table', () => {
+  it('answers an empty map without a vector table', async () => {
     const service = serviceWith(fakeEmbedder());
-    const store = service.storeFor('bot_no_vec_ids');
-    const item = insertFact(service, 'bot_no_vec_ids', '无向量表');
-    expect(store.vectorsForIds([item.id])).toEqual({});
-    service.closeAll();
+    const store = await service.storeFor('bot_no_vec_ids');
+    const item = await insertFact(service, 'bot_no_vec_ids', '无向量表');
+    expect(await store.vectorsForIds([item.id])).toEqual({});
+    await service.closeAll();
   });
 });
 
 describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
-  it('returns null without a memory.db', () => {
+  it('returns null without a memory.db', async () => {
     const service = serviceWith(fakeEmbedder());
-    expect(service.exportSnapshotPage('bot_missing_page')).toBeNull();
-    service.closeAll();
+    expect(await service.exportSnapshotPage('bot_missing_page')).toBeNull();
+    await service.closeAll();
   });
 
   it('serves bounded pages with per-page vectors and a next cursor', async () => {
     const embedder = fakeEmbedder();
     const service = serviceWith(embedder);
-    const items = Array.from({ length: 3 }, (_, index) =>
-      insertFact(service, 'bot_page_export', `分页 ${index}`),
-    );
-    const store = service.storeFor('bot_page_export');
+    const items: ScopedMemoryItem[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      items.push(await insertFact(service, 'bot_page_export', `分页 ${index}`));
+    }
+    const store = await service.storeFor('bot_page_export');
     const [vector] = await embedder.embed(['分页 0']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    store.upsertVec(store.rowidOf(items[0]!.id)!, vector!);
+    await store.upsertVec((await store.rowidOf(items[0]!.id))!, vector!);
 
-    const first = service.exportSnapshotPage('bot_page_export', { limit: 2 });
+    const first = await service.exportSnapshotPage('bot_page_export', { limit: 2 });
     expect(first).not.toBeNull();
     expect(first!.items.map((item) => item.id)).toEqual([items[0]!.id, items[1]!.id]);
     expect(first!.total).toBe(3);
@@ -263,7 +281,7 @@ describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
     expect(Object.keys(first!.vectors)).toEqual([items[0]!.id]);
     expect(first!.staleCursor).toBeUndefined();
 
-    const second = service.exportSnapshotPage('bot_page_export', {
+    const second = await service.exportSnapshotPage('bot_page_export', {
       cursor: first!.nextCursor!,
       limit: 2,
     });
@@ -271,15 +289,16 @@ describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
     expect(second!.hasMore).toBe(false);
     expect(second!.nextCursor).toBeNull();
     expect(second!.vectors).toEqual({});
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('marks a cursor stale when the anchor row moved or disappeared', () => {
+  it('marks a cursor stale when the anchor row moved or disappeared', async () => {
     const service = serviceWith(fakeEmbedder());
-    const items = Array.from({ length: 3 }, (_, index) =>
-      insertFact(service, 'bot_stale', `陈旧 ${index}`),
-    );
-    const missing = service.exportSnapshotPage('bot_stale', {
+    const items: ScopedMemoryItem[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      items.push(await insertFact(service, 'bot_stale', `陈旧 ${index}`));
+    }
+    const missing = await service.exportSnapshotPage('bot_stale', {
       cursor: { updatedAt: items[0]!.updatedAt, id: 'mem_removed' },
       limit: 2,
     });
@@ -291,58 +310,69 @@ describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
       total: 3,
       staleCursor: true,
     });
-    const moved = service.exportSnapshotPage('bot_stale', {
+    const moved = await service.exportSnapshotPage('bot_stale', {
       cursor: { updatedAt: items[0]!.updatedAt + 1, id: items[0]!.id },
       limit: 2,
     });
     expect(moved!.staleCursor).toBe(true);
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('applies since and defaults the page size to 100', () => {
+  it('applies since and defaults the page size to 100', async () => {
     const service = serviceWith(fakeEmbedder());
-    const items = Array.from({ length: 105 }, (_, index) =>
-      insertFact(service, 'bot_default_page', `条目 ${index}`),
-    );
-    const first = service.exportSnapshotPage('bot_default_page');
+    const items: ScopedMemoryItem[] = [];
+    for (let index = 0; index < 105; index += 1) {
+      items.push(await insertFact(service, 'bot_default_page', `条目 ${index}`));
+    }
+    const first = await service.exportSnapshotPage('bot_default_page');
     expect(first!.items).toHaveLength(100);
     expect(first!.hasMore).toBe(true);
     expect(first!.total).toBe(105);
-    const sincePage = service.exportSnapshotPage('bot_default_page', {
+    const sincePage = await service.exportSnapshotPage('bot_default_page', {
       since: items[104]!.updatedAt,
     });
     expect(sincePage!.items.map((item) => item.id)).toEqual([items[104]!.id]);
 
-    expect(() => service.exportSnapshotPage('bot_default_page', { limit: 0 })).toThrow(/1-500/);
-    expect(() => service.exportSnapshotPage('bot_default_page', { limit: 501 })).toThrow(/1-500/);
-    service.closeAll();
+    await expect(service.exportSnapshotPage('bot_default_page', { limit: 0 })).rejects.toThrow(
+      /1-500/,
+    );
+    await expect(service.exportSnapshotPage('bot_default_page', { limit: 501 })).rejects.toThrow(
+      /1-500/,
+    );
+    await service.closeAll();
   });
 
-  it('keeps the legacy exportSnapshot returning the full set', () => {
+  it('keeps the legacy exportSnapshot returning the full set', async () => {
     const service = serviceWith(fakeEmbedder());
-    const items = Array.from({ length: 105 }, (_, index) =>
-      insertFact(service, 'bot_legacy_full', `旧接口 ${index}`),
-    );
-    const snapshot = service.exportSnapshot('bot_legacy_full');
+    const items: ScopedMemoryItem[] = [];
+    for (let index = 0; index < 105; index += 1) {
+      items.push(await insertFact(service, 'bot_legacy_full', `旧接口 ${index}`));
+    }
+    const snapshot = await service.exportSnapshot('bot_legacy_full');
     expect(snapshot).not.toBeNull();
     expect(snapshot!.items).toHaveLength(105);
-    expect(new Set(snapshot!.items.map((item) => item.id))).toEqual(new Set(items.map((i) => i.id)));
+    expect(new Set(snapshot!.items.map((item) => item.id))).toEqual(
+      new Set(items.map((i) => i.id)),
+    );
     // The same store still pages: >100 rows means the legacy call really is
     // the unbounded surface, not a renamed first page.
-    const page = service.exportSnapshotPage('bot_legacy_full');
+    const page = await service.exportSnapshotPage('bot_legacy_full');
     expect(page!.items).toHaveLength(100);
     expect(page!.hasMore).toBe(true);
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('skips the count(*) diagnostic on follow-up pages when includeTotal is false', () => {
+  it('skips the count(*) diagnostic on follow-up pages when includeTotal is false', async () => {
     const service = serviceWith(fakeEmbedder());
     for (let index = 0; index < 5; index += 1) {
-      insertFact(service, 'bot_total_skip', `条目 ${index}`);
+      await insertFact(service, 'bot_total_skip', `条目 ${index}`);
     }
-    const first = service.exportSnapshotPage('bot_total_skip', { limit: 2, includeTotal: false });
+    const first = await service.exportSnapshotPage('bot_total_skip', {
+      limit: 2,
+      includeTotal: false,
+    });
     expect(first!.total).toBe(0);
-    const second = service.exportSnapshotPage('bot_total_skip', {
+    const second = await service.exportSnapshotPage('bot_total_skip', {
       cursor: first!.nextCursor!,
       limit: 2,
       includeTotal: false,
@@ -350,8 +380,8 @@ describe('MemoryService.exportSnapshotPage (M4.5 P3)', () => {
     expect(second!.items).toHaveLength(2);
     expect(second!.total).toBe(0);
     // The default stays true for direct callers.
-    expect(service.exportSnapshotPage('bot_total_skip')!.total).toBe(5);
-    service.closeAll();
+    expect((await service.exportSnapshotPage('bot_total_skip'))!.total).toBe(5);
+    await service.closeAll();
   });
 });
 
@@ -363,7 +393,9 @@ describe('memory paging schema (M4.5 P3)', () => {
     const key = deriveKey(randomBytes(32), memoryDbKeyInfo(botId));
     const indexOf = (db: ReturnType<typeof openDatabase>): { sql: string } | undefined =>
       db
-        .prepare("select sql from sqlite_master where type = 'index' and name = 'memory_items_updated'")
+        .prepare(
+          "select sql from sqlite_master where type = 'index' and name = 'memory_items_updated'",
+        )
         .get() as { sql: string } | undefined;
 
     let db = openDatabase({ path: databasePath, key });

@@ -114,6 +114,18 @@ const sleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+/** A promise that never settles: what the callback of a stuck transaction awaits. */
+const never = new Promise<never>(() => {});
+
+/** A promise the test settles by hand. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 /** An unencrypted in-memory database with one table, as raw drivers go. */
 function openMemoryRaw(): SqliteDatabase {
   const raw = new Driver(':memory:') as SqliteDatabase;
@@ -1341,7 +1353,9 @@ describe('SQLite adapter: close', () => {
   it('does not flag a quiet transaction that only has a close waiting for it', async () => {
     const raw = openMemoryRaw();
     const { logger, errors, warns } = recordingLogger();
-    const db = createSqliteDatabase(raw, { logger, stallMs: 20 });
+    // The pause outlasts one stall timeout; the close must still be waiting
+    // when it is over, so the stall timeout stays clear of its bound (three).
+    const db = createSqliteDatabase(raw, { logger, stallMs: 100 });
     // Quiet for longer than the stall timeout, with nothing queued but the close.
     const inFlight = db.transaction(async (tx) => {
       await sleep(45);
@@ -1353,6 +1367,158 @@ describe('SQLite adapter: close', () => {
     expect(errors).toEqual([]);
     expect(warns).toEqual([]);
     expect(raw.open).toBe(false);
+  });
+
+  describe('the wait of a close is bounded', () => {
+    /**
+     * Opens a transaction that writes a row and then waits for `hold`, which
+     * never settles unless the test says so. `begun` resolves once the
+     * callback is in that wait; `tx` is only readable after that.
+     */
+    function stuckTransaction(
+      db: Database,
+      hold: Promise<unknown> = never,
+    ): { inFlight: Promise<unknown>; begun: Promise<void>; tx: () => Database } {
+      let handle: Database | undefined;
+      const begun = deferred();
+      const inFlight = db.transaction(async (tx) => {
+        handle = tx;
+        await tx.prepare("insert into t (v) values ('uncommitted')").run();
+        begun.resolve();
+        await hold;
+      });
+      return {
+        inFlight,
+        begun: begun.promise,
+        tx: () => {
+          if (handle === undefined) throw new Error('the transaction has not begun');
+          return handle;
+        },
+      };
+    }
+
+    it('gives up on a callback that never settles: the connection is closed under it and the close fails', async () => {
+      const raw = openMemoryRaw();
+      const { logger, errors, warns } = recordingLogger();
+      // Three stall timeouts: 60 ms.
+      const db = createSqliteDatabase(raw, { logger, stallMs: 20 });
+      const stuck = stuckTransaction(db);
+      await stuck.begun;
+      // The first close reports the give-up. One asked for after it resolves
+      // with the connection, as a close queued behind a close always does.
+      const startedAt = Date.now();
+      const closing = db.close();
+      const other = db.close();
+      await expect(closing).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+      const waitedMs = Date.now() - startedAt;
+      expect(waitedMs).toBeGreaterThanOrEqual(50);
+      expect(waitedMs).toBeLessThan(900);
+      await expect(other).resolves.toBeUndefined();
+
+      expect(raw.open).toBe(false);
+      // A closed connection is in no transaction, whatever its callback still does.
+      expect(db.inTransaction).toBe(false);
+      // The callback is still running, on a handle that no longer reaches anything.
+      expect(() => stuck.tx().prepare('select 1')).toThrow(/closed/);
+      await expect(stuck.tx().transaction(async () => 1)).rejects.toMatchObject({
+        code: 'DB_CLOSED',
+      });
+      await expect(db.close()).resolves.toBeUndefined();
+
+      // A close alone is nothing the stall guard reports.
+      expect(warns).toEqual([]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.message).toContain('gave up waiting for the transaction in flight');
+      const record = errors[0]!.record as { waitedMs: number; transactionStack: string };
+      expect(record.waitedMs).toBe(60);
+      expect(record.transactionStack).toContain('stuckTransaction');
+    });
+
+    it('refuses the requests and transactions queued behind the transaction', async () => {
+      const raw = openMemoryRaw();
+      const db = createSqliteDatabase(raw, { logger: recordingLogger().logger, stallMs: 20 });
+      const stuck = stuckTransaction(db);
+      await stuck.begun;
+      // Queued after the close, so that the close is what answers them.
+      const closing = db.close();
+      const call = codeOf(db.prepare('select count(*) as n from t').get());
+      const transaction = codeOf(db.transaction(async () => 'later'));
+      await expect(closing).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+      expect(await call).toBe('DB_CLOSED');
+      expect(await transaction).toBe('DB_CLOSED');
+      expect(raw.open).toBe(false);
+    });
+
+    it('rolls back what the interrupted transaction had written', async () => {
+      const home = await mkdtemp(path.join(tmpdir(), 'kepcup-sqlite-close-bound-'));
+      try {
+        const dbPath = path.join(home, 'close.db');
+        const raw = new Driver(dbPath) as SqliteDatabase;
+        const db = createSqliteDatabase(raw, { logger: recordingLogger().logger, stallMs: 20 });
+        await db.exec('create table t (id integer primary key, v text not null)');
+        const stuck = stuckTransaction(db);
+        await stuck.begun;
+        expect(raw.prepare('select count(*) as n from t').get()).toEqual({ n: 1 });
+        await expect(db.close()).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+        expect(raw.open).toBe(false);
+
+        const reopened = new Driver(dbPath) as SqliteDatabase;
+        try {
+          expect(reopened.prepare('select count(*) as n from t').get()).toEqual({ n: 0 });
+        } finally {
+          reopened.close();
+        }
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
+    it('fails the transaction with DB_CLOSED when its callback settles after the close gave up', async () => {
+      const raw = openMemoryRaw();
+      const db = createSqliteDatabase(raw, { logger: recordingLogger().logger, stallMs: 20 });
+      const hold = deferred();
+      const stuck = stuckTransaction(db, hold.promise);
+      await stuck.begun;
+      await expect(db.close()).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+      hold.resolve();
+      // Not a driver error about a connection that is not open: the
+      // transaction is told that it was closed under.
+      await expect(stuck.inFlight).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    });
+
+    it('fails a nested transaction the same way, once the one around it was closed under', async () => {
+      const raw = openMemoryRaw();
+      const db = createSqliteDatabase(raw, { logger: recordingLogger().logger, stallMs: 20 });
+      const begun = deferred();
+      const hold = deferred();
+      const inFlight = db.transaction(async (tx) => {
+        await tx.transaction(async (inner) => {
+          await inner.prepare("insert into t (v) values ('nested')").run();
+          begun.resolve();
+          await hold.promise;
+        });
+      });
+      await begun.promise;
+      await expect(db.close()).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+      hold.resolve();
+      await expect(inFlight).rejects.toMatchObject({ code: 'DB_CLOSED' });
+    });
+
+    it('never waits longer than a second, however long the stall timeout is', async () => {
+      const raw = openMemoryRaw();
+      const db = createSqliteDatabase(raw, {
+        logger: recordingLogger().logger,
+        stallMs: 60_000,
+      });
+      const stuck = stuckTransaction(db);
+      await stuck.begun;
+      const startedAt = Date.now();
+      await expect(db.close()).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+      const waitedMs = Date.now() - startedAt;
+      // One second, not the three stall timeouts this would otherwise be.
+      expect(waitedMs).toBeGreaterThanOrEqual(950);
+      expect(waitedMs).toBeLessThan(4_000);
+    });
   });
 
   it('notifies once when the connection is closed', async () => {
@@ -1566,6 +1732,40 @@ describe('SQLite provider', () => {
       .prepare("select value_json from settings where key = 'survives'")
       .get();
     expect(stored).toEqual({ value_json: '1' });
+  });
+
+  it('closes the other handles when one waits for a transaction that never ends, and fails with that one', async () => {
+    // Three stall timeouts: 60 ms.
+    process.env.KEPCUP_DB_TX_STALL_MS = '20';
+    const recorded = recordingCoreLogger();
+    const paths = await newHome('kepcup-provider-stuck-');
+    const provider = newProvider({ paths, masterKey, logger: recorded.logger });
+    const main = await provider.openMain();
+    const runs = await provider.openRuns();
+    const memory = await provider.openMemory('bot_01J9ZSTUCK');
+    const begun = deferred();
+    void memory.transaction(async (tx) => {
+      await tx.prepare('select 1 as one').get();
+      begun.resolve();
+      await never;
+    });
+    await begun.promise;
+    await expect(provider.close()).rejects.toMatchObject({ code: 'DB_TX_SCOPE' });
+    // The first failure is reported, and every handle is closed all the same.
+    expect(sqliteRaw(main).open).toBe(false);
+    expect(sqliteRaw(runs).open).toBe(false);
+    expect(sqliteRaw(memory).open).toBe(false);
+    expect(recorded.errors.map((error) => error.message)).toEqual([
+      'sqlite: close() gave up waiting for the transaction in flight; the connection was closed under it and the transaction is rolled back',
+    ]);
+    expect(recorded.warns.map((warn) => warn.message)).toEqual([
+      'closing a database handle failed',
+    ]);
+
+    // Usable again, as after any close.
+    const again = await provider.openMain();
+    expect(await again.prepare('select 1 as one').get()).toEqual({ one: 1 });
+    await provider.close();
   });
 });
 
@@ -1815,28 +2015,24 @@ describe('createCoreServices: database assembly', () => {
     cores.splice(cores.indexOf(core), 1);
   }
 
-  it('exposes the provider and the async handles behind the synchronous ones', async () => {
+  it('exposes the provider behind the synchronous handles and closes through it', async () => {
     const core = await start({ home: await newHome(), keystore: createMemoryKeystore() });
     const { services } = core;
     expect(services.status).toBe('ready');
     expect(services.dbProvider).not.toBeNull();
-    expect(services.dbHandles?.main.dialect).toBe('sqlite');
-    expect(services.dbHandles?.runs.dialect).toBe('sqlite');
-    // P1 transition bridge: the services' synchronous handles are the raw
-    // connections of the async ones.
-    expect(sqliteRaw(services.dbHandles!.main)).toBe(services.mainDb);
-    expect(sqliteRaw(services.dbHandles!.runs)).toBe(services.runsDb);
-    expect(await services.dbHandles!.main.prepare('select 1 as one').get()).toEqual({ one: 1 });
-    expect(services.dbHandles?.main.inTransaction).toBe(false);
-
+    // P1 transition: the synchronous handles are SQLite connections; the
+    // services that already take the async contract get theirs from the provider.
     const mainRaw = services.mainDb!;
     const runsRaw = services.runsDb!;
+    expect(mainRaw.open).toBe(true);
+    expect(runsRaw.open).toBe(true);
+    expect(mainRaw.prepare('select 1 as one').get()).toEqual({ one: 1 });
+
     await dismiss(core);
     expect(mainRaw.open).toBe(false);
     expect(runsRaw.open).toBe(false);
     expect(services.mainDb).toBeNull();
     expect(services.runsDb).toBeNull();
-    expect(services.dbHandles).toBeNull();
     expect(services.dbProvider).toBeNull();
   });
 
@@ -1849,7 +2045,6 @@ describe('createCoreServices: database assembly', () => {
     const locked = await start({ home, keystore });
     expect(locked.services.status).toBe('locked');
     expect(locked.services.dbProvider).toBeNull();
-    expect(locked.services.dbHandles).toBeNull();
     expect(locked.services.mainDb).toBeNull();
   });
 
@@ -1923,7 +2118,6 @@ describe('createCoreServices: database assembly', () => {
     expect(core.services.status).toBe('error');
     expect(core.services.statusReason).toContain('runs database unavailable');
     expect(core.services.dbProvider).toBe(failing);
-    expect(core.services.dbHandles).toBeNull();
     expect(sqliteRaw(opened!).open).toBe(true);
 
     await dismiss(core);

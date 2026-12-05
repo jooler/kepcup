@@ -52,12 +52,12 @@ describe('flow: catalog entry whose clientRef is missing from the table', () => 
     cleanups.push(() => env.dispose());
     const fake = await startFakeOAuthMcpServer({ dcrEnabled: true, cimdSupported: false });
     cleanups.push(() => fake.stop());
-    const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+    const store = new AppConnectionStore({ db: env.data, clock: env.clock });
     const vault = new TokenVault({ secrets: env.secrets, store, clock: env.clock });
     const events: AppConnectFlowPayload[] = [];
     const host: CatalogFlowHost = {
-      begin: () => {
-        const row = store.create({
+      begin: async () => {
+        const row = await store.create({
           connectorId: 'bigco',
           label: 'BigCo',
           serverUrl: fake.mcpUrl,
@@ -74,8 +74,8 @@ describe('flow: catalog entry whose clientRef is missing from the table', () => 
           existingScopes: [],
         };
       },
-      abandon: (id) => {
-        store.delete(id);
+      abandon: async (id) => {
+        await store.delete(id);
       },
       settle: () => Promise.reject(new Error('unexpected')),
       confirm: () => Promise.resolve(),
@@ -100,7 +100,7 @@ describe('flow: catalog entry whose clientRef is missing from the table', () => 
     cleanups.push(() => flows.shutdown());
     flows.attachCatalogHost(host);
 
-    const { flowId } = flows.start({ target: { kind: 'catalog', connectorId: 'bigco' } });
+    const { flowId } = await flows.start({ target: { kind: 'catalog', connectorId: 'bigco' } });
     const deadline = Date.now() + 8000;
     while (!events.some((e) => e.phase === 'failed') && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 10));

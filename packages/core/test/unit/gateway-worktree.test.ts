@@ -84,7 +84,9 @@ function makeGatewayDeps(sandbox: SandboxBackend, enhanced?: SandboxBackend): Ga
       listEffective: () => [],
       noteOnceUse() {},
     } as unknown as GatewayDeps['grants'],
-    allowlist: { match: () => ({ exempt: false, reason: 'stub' }) } as unknown as GatewayDeps['allowlist'],
+    allowlist: {
+      match: () => ({ exempt: false, reason: 'stub' }),
+    } as unknown as GatewayDeps['allowlist'],
     unattended: {
       effective: () => ({ enabled: false, until: null, enabledAt: null }),
     } as unknown as GatewayDeps['unattended'],
@@ -119,7 +121,7 @@ function makeGatewayDeps(sandbox: SandboxBackend, enhanced?: SandboxBackend): Ga
       },
     } as unknown as GatewayDeps['workdirs'],
     ...(enhanced !== undefined
-      ? { enhanced, enhancedRouting: { requiredForBot: () => true } }
+      ? { enhanced, enhancedRouting: { requiredForBot: async () => true } }
       : {}),
     platform: 'linux',
     readOnlyRootsOverride: [],
@@ -149,54 +151,65 @@ beforeEach(() => {
 });
 
 describe('D140-4 gateway worktree branch', () => {
-  it('resolves relative paths against the tree and reads/writes it under the task lease', () => {
-    const read = gateway.checkPath(identity, 'src/app.ts', 'read');
-    expect(read).toMatchObject({ kind: 'allowed', resolvedPath: path.join(worktreePath, 'src/app.ts') });
-    const write = gateway.checkPath(identity, 'src/app.ts', 'write');
-    expect(write).toMatchObject({ kind: 'allowed', resolvedPath: path.join(worktreePath, 'src/app.ts') });
+  it('resolves relative paths against the tree and reads/writes it under the task lease', async () => {
+    const read = await gateway.checkPath(identity, 'src/app.ts', 'read');
+    expect(read).toMatchObject({
+      kind: 'allowed',
+      resolvedPath: path.join(worktreePath, 'src/app.ts'),
+    });
+    const write = await gateway.checkPath(identity, 'src/app.ts', 'write');
+    expect(write).toMatchObject({
+      kind: 'allowed',
+      resolvedPath: path.join(worktreePath, 'src/app.ts'),
+    });
     leaseHeld = false;
-    const unleased = gateway.checkPath(identity, 'src/app.ts', 'write');
+    const unleased = await gateway.checkPath(identity, 'src/app.ts', 'write');
     expect(unleased.kind).toBe('needs_lease');
     if (unleased.kind === 'needs_lease') expect(unleased.reason).toContain('隔离目录');
     // Reads never need the lease.
-    expect(gateway.checkPath(identity, 'src/app.ts', 'read').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, 'src/app.ts', 'read')).kind).toBe('allowed');
   });
 
-  it('keeps the workdir protect rules anchored at the tree (.env unreadable, workdir write not granted by the tree lease)', () => {
-    const readEnv = gateway.checkPath(identity, '.env', 'read');
+  it('keeps the workdir protect rules anchored at the tree (.env unreadable, workdir write not granted by the tree lease)', async () => {
+    const readEnv = await gateway.checkPath(identity, '.env', 'read');
     expect(readEnv.kind).toBe('forbidden');
     expect(readEnv.kind === 'forbidden' ? readEnv.reason : '').toContain('保护规则');
     // The default protect rules only deny reads; writes follow the workdir
     // semantics (allowed under the lease) — parity with a plain workdir task.
-    expect(gateway.checkPath(identity, '.env', 'write').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, '.env', 'write')).kind).toBe('allowed');
     // Nested sensitive files are covered at any depth.
-    const nested = gateway.checkPath(identity, 'apps/api/.env.local', 'read');
+    const nested = await gateway.checkPath(identity, 'apps/api/.env.local', 'read');
     expect(nested.kind).toBe('forbidden');
     // A normal file is still fine.
-    expect(gateway.checkPath(identity, 'apps/api/main.ts', 'read').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, 'apps/api/main.ts', 'read')).kind).toBe('allowed');
     // The workdir itself: readable, but writes go through the apply card —
     // never a lease (the tree lease is keyed on the tree).
-    expect(gateway.checkPath(identity, workdirPath, 'read').kind).toBe('allowed');
-    const workdirWrite = gateway.checkPath(identity, path.join(workdirPath, 'x.ts'), 'write');
+    expect((await gateway.checkPath(identity, workdirPath, 'read')).kind).toBe('allowed');
+    const workdirWrite = await gateway.checkPath(identity, path.join(workdirPath, 'x.ts'), 'write');
     expect(workdirWrite.kind).toBe('forbidden');
     expect(workdirWrite.kind === 'forbidden' ? workdirWrite.reason : '').toContain('隔离目录');
   });
 
-  it('routes writes to the tree git-control files through the grant decision', () => {
-    const pointer = gateway.checkPath(identity, '.git', 'write');
+  it('routes writes to the tree git-control files through the grant decision', async () => {
+    const pointer = await gateway.checkPath(identity, '.git', 'write');
     expect(pointer.kind).toBe('needs_grant');
     if (pointer.kind === 'needs_grant') expect(pointer.sensitive).toBe(true);
     // Reading the pointer file is fine.
-    expect(gateway.checkPath(identity, '.git', 'read').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, '.git', 'read')).kind).toBe('allowed');
   });
 
   it('runs the command in the tree with the two-root policy', async () => {
-    await gateway.exec(identity, { command: 'git status', network: { mode: 'none', allowDomains: [] } });
+    await gateway.exec(identity, {
+      command: 'git status',
+      network: { mode: 'none', allowDomains: [] },
+    });
     expect(execs).toHaveLength(1);
     const request = execs[0]!;
     expect(request.cwd).toBe(worktreePath);
     expect(request.policy.readWrite).toContain(worktreePath);
-    expect(request.policy.readWrite).toContain(path.join(gitCommonDir, 'worktrees', 'proj-3f9a1c2d'));
+    expect(request.policy.readWrite).toContain(
+      path.join(gitCommonDir, 'worktrees', 'proj-3f9a1c2d'),
+    );
     expect(request.policy.readWrite).toContain(path.join(gitCommonDir, 'objects'));
     expect(request.policy.readOnly).toContain(workdirPath);
     expect(request.policy.denyRead).toContain(`${worktreePath}/.env`);
@@ -221,46 +234,48 @@ describe('D140-4 gateway worktree branch', () => {
     expect(enhancedRequests).toEqual([]);
   });
 
-  it('never lets a worktree task write the main workdir (the apply card is the only path)', () => {
+  it('never lets a worktree task write the main workdir (the apply card is the only path)', async () => {
     // Absolute, relative and `..` variants all resolve to the workdir.
     for (const candidate of [
       path.join(workdirPath, 'x.ts'),
       path.join(workdirPath, 'src', 'x.ts'),
       '../../proj/x.ts',
     ]) {
-      const write = gateway.checkPath(identity, candidate, 'write');
+      const write = await gateway.checkPath(identity, candidate, 'write');
       expect(write.kind, candidate).toBe('forbidden');
       expect(write.kind === 'forbidden' ? write.reason : '').toContain('隔离目录');
     }
     // Reads stay allowed (the workdir is the read-only reference).
-    expect(gateway.checkPath(identity, path.join(workdirPath, 'x.ts'), 'read').kind).toBe(
+    expect((await gateway.checkPath(identity, path.join(workdirPath, 'x.ts'), 'read')).kind).toBe(
       'allowed',
     );
-    expect(gateway.checkPath(identity, '../../proj/x.ts', 'read').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, '../../proj/x.ts', 'read')).kind).toBe('allowed');
     // A path escaping the tree in the other direction is grantable, never
     // silently allowed by the tree branch.
-    expect(gateway.checkPath(identity, '../../elsewhere/x.ts', 'write').kind).toBe('needs_grant');
+    expect((await gateway.checkPath(identity, '../../elsewhere/x.ts', 'write')).kind).toBe(
+      'needs_grant',
+    );
   });
 
-  it('refuses a tree that resolves inside the data home (red line holds in this branch too)', () => {
+  it('refuses a tree that resolves inside the data home (red line holds in this branch too)', async () => {
     const inside = path.join(dataHome, '.worktree', 'proj-deadbeef');
     mkdirSync(inside, { recursive: true });
     writeFileSync(path.join(inside, '.env'), 'SECRET=1\n');
     worktreePath = inside;
-    const read = gateway.checkPath(identity, 'x.ts', 'read');
+    const read = await gateway.checkPath(identity, 'x.ts', 'read');
     expect(read.kind).toBe('forbidden');
     expect(read.kind === 'forbidden' ? read.reason : '').toContain('应用数据目录');
-    const write = gateway.checkPath(identity, 'x.ts', 'write');
+    const write = await gateway.checkPath(identity, 'x.ts', 'write');
     expect(write.kind).toBe('forbidden');
     expect(write.kind === 'forbidden' ? write.reason : '').toContain('应用数据目录');
   });
 
-  it('forbids the shared .worktree home of the bound workdir (another task’s tree)', () => {
-    const own = gateway.checkPath(identity, 'x.ts', 'read');
+  it('forbids the shared .worktree home of the bound workdir (another task’s tree)', async () => {
+    const own = await gateway.checkPath(identity, 'x.ts', 'read');
     expect(own.kind).toBe('allowed');
     const sibling = path.join(base, '.worktree', 'other-abcd1234', 'copied.env');
     for (const mode of ['read', 'write'] as const) {
-      const verdict = gateway.checkPath(identity, sibling, mode);
+      const verdict = await gateway.checkPath(identity, sibling, mode);
       expect(verdict.kind, mode).toBe('forbidden');
       expect(verdict.kind === 'forbidden' ? verdict.reason : '').toContain('其他任务');
     }

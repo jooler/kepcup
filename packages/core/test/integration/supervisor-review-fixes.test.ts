@@ -49,9 +49,12 @@ function orchestrator(stack: { core: CoreHarness }) {
   return stack.core.services.orchestrator!;
 }
 
-function runsOf(stack: TestStack, conversationId: string, loopType: Run['loopType']): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function runsOf(
+  stack: TestStack,
+  conversationId: string,
+  loopType: Run['loopType'],
+): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === loopType)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -100,9 +103,14 @@ const turnWith = (fragment: string) => (req: MockChatRequest) =>
  * A task of `botId` that settled with `text` as its result and was never
  * consumed (the state the reconciliation re-delivers, design 30 §3.2).
  */
-function settledTask(stack: TestStack, botId: string, conversationId: string, text: string): string {
+async function settledTask(
+  stack: TestStack,
+  botId: string,
+  conversationId: string,
+  text: string,
+): Promise<string> {
   const d = domain(stack);
-  const task = d.runs.create({
+  const task = await d.runs.create({
     botId,
     conversationId,
     loopType: 'task',
@@ -113,7 +121,7 @@ function settledTask(stack: TestStack, botId: string, conversationId: string, te
     taskCwd: null,
     originRunId: null,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -122,7 +130,7 @@ function settledTask(stack: TestStack, botId: string, conversationId: string, te
     title: `任务-${text.length}`,
     writes: false,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -130,7 +138,7 @@ function settledTask(stack: TestStack, botId: string, conversationId: string, te
     text,
     status: 'completed',
   });
-  d.runs.update(task.id, { status: 'completed' });
+  await d.runs.update(task.id, { status: 'completed' });
   return task.id;
 }
 
@@ -164,12 +172,12 @@ describe('M1: a turn absorbs what was buffered for it before it began', () => {
     const [first] = await sendBatch(core, conv.id, ['第一条']);
     const [second] = await sendBatch(core, conv.id, ['第二条']);
     // The turn of the first message waits for the slot; the second is buffered.
-    expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
+    expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(1);
     held.release();
 
     await waitVisible(stack, conv.id, 'BOTH');
     await waitIdle(stack, bot.id, conv.id);
-    const turns = runsOf(stack, conv.id, 'turn');
+    const turns = await runsOf(stack, conv.id, 'turn');
     expect(turns).toHaveLength(1);
     expect(turns[0]!.triggerMessageIds).toEqual([first!.id, second!.id]);
     // Both are trigger messages, not context (the context layer excludes them).
@@ -201,7 +209,7 @@ describe('M1: a turn absorbs what was buffered for it before it began', () => {
     held.release();
     await waitVisible(stack, conv.id, 'EDITED-SEEN');
     await waitIdle(stack, bot.id, conv.id);
-    expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
+    expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(1);
   }, 40_000);
 
   it('task results re-delivered in one pass wake one turn whose context does not repeat them', async () => {
@@ -218,24 +226,30 @@ describe('M1: a turn absorbs what was buffered for it before it began', () => {
         )
         .replyText('RELAY 两个结果'),
     ]);
-    const taskA = settledTask(stack, bot.id, conv.id, 'RESULT-A 甲');
-    const taskB = settledTask(stack, bot.id, conv.id, 'RESULT-B 乙');
-    orchestrator(stack).tasks.sweep();
+    const taskA = await settledTask(stack, bot.id, conv.id, 'RESULT-A 甲');
+    const taskB = await settledTask(stack, bot.id, conv.id, 'RESULT-B 乙');
+    await orchestrator(stack).tasks.sweep();
 
     await waitVisible(stack, conv.id, 'RELAY');
     await waitIdle(stack, bot.id, conv.id);
-    const turns = runsOf(stack, conv.id, 'turn');
+    const turns = await runsOf(stack, conv.id, 'turn');
     expect(turns).toHaveLength(1);
     expect(turns[0]!.triggerReason).toBe('task');
-    const entries = [taskA, taskB].map((id) => domain(stack).messages.terminalTaskEvent(id)!.id);
+    const entries = await Promise.all(
+      [taskA, taskB].map(async (id) => (await domain(stack).messages.terminalTaskEvent(id))!.id),
+    );
     expect([...turns[0]!.triggerMessageIds].sort()).toEqual([...entries].sort());
     // Each result appears once in the request: in the trigger, not the context.
     const request = llm.requestsFor('mock-main')[0]!;
     expect(request.lastUserText().split('RESULT-A').length - 1).toBe(1);
     expect(request.lastUserText().split('RESULT-B').length - 1).toBe(1);
     await waitFor(
-      () =>
-        [taskA, taskB].every((id) => domain(stack).runs.getOrThrow(id).resultConsumedAt !== null)
+      async () =>
+        (
+          await Promise.all(
+            [taskA, taskB].map(async (id) => await domain(stack).runs.getOrThrow(id)),
+          )
+        ).every((run) => run.resultConsumedAt !== null)
           ? true
           : null,
       { label: 'both consumed' },
@@ -257,15 +271,15 @@ describe('M2: only a turn that handled its trigger consumes task results', () =>
     await sendBatch(core, blockConv.id, ['占住名额']);
     await waitRequest(stack, turnWith('占住名额'), 'blocker holds the slot');
 
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-Q 结果');
-    orchestrator(stack).tasks.sweep();
-    const [turn] = runsOf(stack, conv.id, 'turn');
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-Q 结果');
+    await orchestrator(stack).tasks.sweep();
+    const [turn] = await runsOf(stack, conv.id, 'turn');
     expect(turn).toMatchObject({ status: 'queued', triggerReason: 'task' });
     orchestrator(stack).cancelRun(turn!.id);
     held.release();
     await waitIdle(stack, bot.id, conv.id);
-    expect(domain(stack).runs.getOrThrow(turn!.id).status).toBe('cancelled');
-    expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
+    expect((await domain(stack).runs.getOrThrow(turn!.id)).status).toBe('cancelled');
+    expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
   }, 40_000);
 
   it('the update gate (cancelAllActive) cancelling a running turn does not consume its results', async () => {
@@ -273,18 +287,22 @@ describe('M2: only a turn that handled its trigger consumes task results', () =>
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
-    const held = step().inTurn().expect((req) => req.lastUserText().includes('RESULT-U')).hold().replyText('never');
+    const held = step()
+      .inTurn()
+      .expect((req) => req.lastUserText().includes('RESULT-U'))
+      .hold()
+      .replyText('never');
     llm.script('mock-main', [held]);
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-U 结果');
-    orchestrator(stack).tasks.sweep();
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-U 结果');
+    await orchestrator(stack).tasks.sweep();
     await waitRequest(stack, (req) => req.lastUserText().includes('RESULT-U'), 'turn running');
 
-    const { cancelled } = orchestrator(stack).cancelAllActive('update');
+    const { cancelled } = await orchestrator(stack).cancelAllActive('update');
     expect(cancelled.length).toBeGreaterThan(0);
     await waitIdle(stack, bot.id, conv.id);
-    const [turn] = runsOf(stack, conv.id, 'turn');
+    const [turn] = await runsOf(stack, conv.id, 'turn');
     expect(turn!.status).toBe('cancelled');
-    expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
+    expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
   }, 40_000);
 
   it('a completed turn consumes them', async () => {
@@ -293,11 +311,12 @@ describe('M2: only a turn that handled its trigger consumes task results', () =>
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
     llm.script('mock-main', [step().inTurn().replyText('RELAY 好了')]);
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-C 结果');
-    orchestrator(stack).tasks.sweep();
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-C 结果');
+    await orchestrator(stack).tasks.sweep();
     await waitVisible(stack, conv.id, 'RELAY');
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(taskId).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt !== null ? true : null,
       { label: 'consumed' },
     );
   }, 40_000);
@@ -326,12 +345,13 @@ describe('L3 / L6: retrying a failed turn', () => {
     await waitRequest(stack, turnWith('占住名额'), 'blocker holds the slot');
 
     await sendBatch(core, conv.id, ['再补一句']);
-    settledTask(stack, bot.id, conv.id, 'RESULT-R 结果');
-    orchestrator(stack).tasks.sweep();
+    await settledTask(stack, bot.id, conv.id, 'RESULT-R 结果');
+    await orchestrator(stack).tasks.sweep();
     held.release();
 
     const failed = await waitFor(
-      () => runsOf(stack, conv.id, 'turn').find((run) => run.status === 'failed') ?? null,
+      async () =>
+        (await runsOf(stack, conv.id, 'turn')).find((run) => run.status === 'failed') ?? null,
       { label: 'merged turn failed', timeoutMs: 20_000 },
     );
     await waitIdle(stack, bot.id, conv.id);
@@ -364,18 +384,19 @@ describe('L3 / L6: retrying a failed turn', () => {
     ]);
     await sendBatch(core, conv.id, ['帮我整理资料']);
     const failed = await waitFor(
-      () => runsOf(stack, conv.id, 'turn').find((run) => run.status === 'failed') ?? null,
+      async () =>
+        (await runsOf(stack, conv.id, 'turn')).find((run) => run.status === 'failed') ?? null,
       { label: 'turn failed after start_task', timeoutMs: 20_000 },
     );
     await waitIdle(stack, bot.id, conv.id);
-    expect(runsOf(stack, conv.id, 'task')).toHaveLength(1);
+    expect(await runsOf(stack, conv.id, 'task')).toHaveLength(1);
 
     await core.rpc.call('runs.retry', { runId: failed.id });
     await waitVisible(stack, conv.id, 'DEDUPED');
-    const tasks = runsOf(stack, conv.id, 'task');
+    const tasks = await runsOf(stack, conv.id, 'task');
     expect(tasks).toHaveLength(1);
     expect(tasks[0]!.originRunId).toBe(failed.id);
-    expect(runsOf(stack, conv.id, 'turn').filter(isTerminal)).toHaveLength(2);
+    expect((await runsOf(stack, conv.id, 'turn')).filter(isTerminal)).toHaveLength(2);
   }, 40_000);
 
   it('a retried turn matches same-title tasks one by one (two distinct tasks are not collapsed)', async () => {
@@ -413,16 +434,17 @@ describe('L3 / L6: retrying a failed turn', () => {
     ]);
     await sendBatch(core, conv.id, ['帮我整理两份资料']);
     const failed = await waitFor(
-      () => runsOf(stack, conv.id, 'turn').find((run) => run.status === 'failed') ?? null,
+      async () =>
+        (await runsOf(stack, conv.id, 'turn')).find((run) => run.status === 'failed') ?? null,
       { label: 'turn failed after two start_task calls', timeoutMs: 20_000 },
     );
     await waitIdle(stack, bot.id, conv.id);
-    expect(runsOf(stack, conv.id, 'task')).toHaveLength(2);
-    taskIds.push(...runsOf(stack, conv.id, 'task').map((task) => task.id));
+    expect(await runsOf(stack, conv.id, 'task')).toHaveLength(2);
+    taskIds.push(...(await runsOf(stack, conv.id, 'task')).map((task) => task.id));
 
     await core.rpc.call('runs.retry', { runId: failed.id });
     await waitVisible(stack, conv.id, 'DEDUPED-BOTH');
-    const tasks = runsOf(stack, conv.id, 'task');
+    const tasks = await runsOf(stack, conv.id, 'task');
     expect(tasks).toHaveLength(2);
     expect(tasks.every((task) => task.originRunId === failed.id)).toBe(true);
   }, 40_000);
@@ -452,13 +474,13 @@ describe('an external-agent task records its engine even when it fails before st
       })) as { bot: Bot }
     ).bot;
     const conv = await openDirect(stack.core, bot.id);
-    const started = orchestrator(stack).tasks.start(
+    const started = await orchestrator(stack).tasks.start(
       { runId: 'run_turn_x', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
       { title: '外援的活', instruction: '做点事', sourceMessageIds: [], writes: false },
     );
     const failed = await waitFor(
-      () => {
-        const run = domain(stack).runs.get(started.taskId);
+      async () => {
+        const run = await domain(stack).runs.get(started.taskId);
         return run !== null && run.status === 'failed' ? run : null;
       },
       { label: 'agent task failed at the gate', timeoutMs: 20_000 },

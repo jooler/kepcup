@@ -105,7 +105,7 @@ async function setup(options: SetupOptions = {}): Promise<Ctx> {
   cleanups.push(() => env.dispose());
   const fake = await startFakeOAuthMcpServer(options.fake);
   cleanups.push(() => fake.stop());
-  const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+  const store = new AppConnectionStore({ db: env.data, clock: env.clock });
   const vault = new TokenVault({ secrets: env.secrets, store, clock: env.clock });
   const ports = await freePorts(3);
 
@@ -204,7 +204,7 @@ async function setup(options: SetupOptions = {}): Promise<Ctx> {
 
 /** 发起连接并等到流程结束（终态或被清理）。 */
 async function connect(ctx: Ctx): Promise<{ flowId: string; last: AppConnectFlowPayload }> {
-  const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+  const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
   await until(() => !ctx.flows.activeFlowIds().includes(flowId));
   const mine = ctx.flowEvents.filter((e) => e.flowId === flowId);
   return { flowId, last: mine[mine.length - 1] as AppConnectFlowPayload };
@@ -284,7 +284,7 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
     expect(ctx.fake.tokenRequests[0]?.params.resource).toBe(ctx.fake.mcpUrl);
     expect(ctx.fake.tokenRequests[0]?.params.client_id).toBe(clientId);
     // CIMD 客户端不落 Vault。
-    expect(ctx.vault.getClient(ctx.fake.issuer)).toBeNull();
+    expect(await ctx.vault.getClient(ctx.fake.issuer)).toBeNull();
   });
 
   it('DCR 路径：application_type=native，一次登记全部固定端口，客户端按 issuer 存入 Vault 并被复用', async () => {
@@ -304,7 +304,7 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
     });
-    const stored = ctx.vault.getClient(ctx.fake.issuer);
+    const stored = await ctx.vault.getClient(ctx.fake.issuer);
     expect(stored?.source).toBe('dcr');
     expect(stored?.info.client_id).toBe(registration.clientId);
     expect(stored?.redirectUris).toEqual(registration.redirectUris);
@@ -324,7 +324,7 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
       redirectUris: ['http://127.0.0.1/callback'],
     });
 
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     const required = await until(() =>
       ctx.flowEvents.find((e) => e.flowId === flowId && e.error?.code === 'OAUTH_CLIENT_REQUIRED'),
     );
@@ -336,11 +336,11 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
     // 流程停放，仍可接续。
     expect(ctx.flows.activeFlowIds()).toContain(flowId);
 
-    ctx.flows.setClientCredentials(flowId, 'manual-client-1', 'manual-secret-xyz');
+    await ctx.flows.setClientCredentials(flowId, 'manual-client-1', 'manual-secret-xyz');
     // 界面紧接着再 apps.connect 同一目标：与进行中的流程去重（同一 flowId），重发的是进行中阶段。
-    expect(ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } }).flowId).toBe(
-      flowId,
-    );
+    expect(
+      (await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } })).flowId,
+    ).toBe(flowId);
     expect(ctx.flowEvents.at(-1)).toMatchObject({ flowId, phase: 'discovering' });
     expect(ctx.flowEvents.at(-1)?.error).toBeUndefined();
     await until(() => !ctx.flows.activeFlowIds().includes(flowId));
@@ -355,8 +355,8 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
       tokenRequest.authorization !== undefined || tokenRequest.params.client_secret !== undefined,
     ).toBe(true);
     // 凭据只写 Vault；不进事件。
-    expect(ctx.vault.getClient(ctx.fake.issuer)?.source).toBe('manual');
-    expect(ctx.env.secrets.getValue(clientSecretSecretName(ctx.fake.issuer))).toBe(
+    expect((await ctx.vault.getClient(ctx.fake.issuer))?.source).toBe('manual');
+    expect(await ctx.env.secrets.getValue(clientSecretSecretName(ctx.fake.issuer))).toBe(
       'manual-secret-xyz',
     );
     expect(JSON.stringify(ctx.events)).not.toContain('manual-secret-xyz');
@@ -368,13 +368,13 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
       clientId: 'manual-3',
       redirectUris: ['http://127.0.0.1/callback'],
     });
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.flowEvents.find((e) => e.error?.code === 'OAUTH_CLIENT_REQUIRED'));
-    ctx.flows.setClientCredentials(flowId, 'manual-3');
+    await ctx.flows.setClientCredentials(flowId, 'manual-3');
     await until(() => ctx.shellCalls.length === 1);
     ctx.flows.cancel(flowId);
     await until(() => !ctx.flows.activeFlowIds().includes(flowId));
-    const again = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const again = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     expect(again.flowId).not.toBe(flowId);
     await until(() => ctx.shellCalls.length === 2); // 不再索取凭据
     expect(ctx.fake.authorizeRequests).toHaveLength(0);
@@ -383,9 +383,9 @@ describe('客户端身份：CIMD / DCR / 手填 / 已有客户端', () => {
 
   it('手填凭据的流程不存在 / 未在等待凭据时被拒绝', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true } });
-    expect(() => ctx.flows.setClientCredentials('flow_nope', 'a')).toThrow(/不存在/);
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
-    expect(() => ctx.flows.setClientCredentials(flowId, 'a')).toThrow();
+    await expect(ctx.flows.setClientCredentials('flow_nope', 'a')).rejects.toThrow(/不存在/);
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    await expect(ctx.flows.setClientCredentials(flowId, 'a')).rejects.toThrow();
     await until(() => !ctx.flows.activeFlowIds().includes(flowId));
   });
 });
@@ -397,12 +397,12 @@ describe('回调校验', () => {
     expect(last.phase).toBe('failed');
     expect(last.error?.code).toBe('OAUTH_ISSUER_MISMATCH');
     expect(ctx.fake.tokenRequests).toHaveLength(0);
-    expect(ctx.vault.getTokens(CONNECTION_ID)).toBeNull();
+    expect(await ctx.vault.getTokens(CONNECTION_ID)).toBeNull();
     const page = (await Promise.all(ctx.browserRuns))[0]!;
     expect(page.callbackStatus).toBe(200);
     expect(page.callbackBody).toContain('连接失败');
     expect(page.callbackBody).not.toContain('已连接，可回到 KepCup');
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
   });
 
   it('授权服务器声明支持 iss 却缺失 → 失败；未声明支持时缺失可接受', async () => {
@@ -421,7 +421,7 @@ describe('回调校验', () => {
 
   it('state 不符与伪造 Host 的回调被拒（400），不消耗流程；随后合法回调完成授权', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.shellCalls.length === 1);
     const authorizationUrl = new URL(ctx.shellCalls[0] as string);
     const redirect = new URL(authorizationUrl.searchParams.get('redirect_uri') as string);
@@ -455,7 +455,7 @@ describe('回调校验', () => {
     expect(last.error?.code).toBe('OAUTH_FLOW_FAILED');
     expect(last.error?.message).toContain('拒绝');
     expect(ctx.fake.tokenRequests).toHaveLength(0);
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
     expect(statusEvents(ctx)).toEqual(['connecting', 'not_connected']);
     const page = (await Promise.all(ctx.browserRuns))[0]!;
     expect(page.callbackBody).toContain('连接失败');
@@ -483,7 +483,7 @@ describe('端口', () => {
     ]);
     expect(ctx.fake.authorizeRequests[1]?.clientSource).toBe('dcr');
     // Vault 里的客户端换成了新注册的那个，并记下新的 redirect_uris。
-    const stored = ctx.vault.getClient(ctx.fake.issuer);
+    const stored = await ctx.vault.getClient(ctx.fake.issuer);
     expect(stored?.info.client_id).toBe(reregistered.clientId);
     expect(stored?.redirectUris).toContain(fallback.href);
   });
@@ -503,7 +503,7 @@ describe('端口', () => {
       clientId: 'manual-2',
       redirectUris: ['http://127.0.0.1/callback'],
     });
-    ctx.vault.saveClient(
+    await ctx.vault.saveClient(
       ctx.fake.issuer,
       { client_id: 'manual-2' },
       { source: 'manual', redirectUris: [] },
@@ -550,7 +550,7 @@ describe('协议失败', () => {
     expect(pages[0]?.callbackBody).toContain('重新注册');
     expect(pages[1]?.callbackBody).toContain('已连接，可回到 KepCup');
     // 用的是第二次注册的客户端。
-    expect(ctx.vault.getClient(ctx.fake.issuer)?.info.client_id).toBe(
+    expect((await ctx.vault.getClient(ctx.fake.issuer))?.info.client_id).toBe(
       ctx.fake.registrations[1]?.clientId,
     );
   });
@@ -567,7 +567,7 @@ describe('协议失败', () => {
     expect(last.phase).toBe('failed');
     expect(last.error?.code).toBe('OAUTH_FLOW_FAILED');
     expect(ctx.fake.registrations).toHaveLength(2);
-    expect(ctx.vault.getTokens(CONNECTION_ID)).toBeNull();
+    expect(await ctx.vault.getTokens(CONNECTION_ID)).toBeNull();
   });
 
   it('端点安全：非 https 的 server 地址、解析到私网的 IP、跨主机的明文授权服务器都被拒绝', async () => {
@@ -609,7 +609,7 @@ describe('超时 / 取消 / 去重', () => {
       new URL(ctx.shellCalls[0] as string).searchParams.get('redirect_uri') as string,
     );
     expect(await portIsFree(Number(redirect.port))).toBe(true);
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
     expect(ctx.flows.activeFlowIds()).toEqual([]);
   });
 
@@ -626,7 +626,7 @@ describe('超时 / 取消 / 去重', () => {
 
   it('等待浏览器时取消 → cancelled，回调服务关闭（迟到的回调连不上），不留 verifier 路径', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.shellCalls.length === 1);
     const authorizationUrl = new URL(ctx.shellCalls[0] as string);
     const redirect = new URL(authorizationUrl.searchParams.get('redirect_uri') as string);
@@ -638,7 +638,7 @@ describe('超时 / 取消 / 去重', () => {
     expect(await portIsFree(Number(redirect.port))).toBe(true);
     await expect(simulateBrowser(authorizationUrl)).rejects.toBeDefined();
     expect(ctx.fake.tokenRequests).toHaveLength(0);
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
     // 幂等：对已结束 / 不存在的流程取消不报错。
     ctx.flows.cancel(flowId);
     ctx.flows.cancel('flow_unknown');
@@ -646,7 +646,7 @@ describe('超时 / 取消 / 去重', () => {
 
   it('确认授权主机之前取消 → cancelled；continue 对不存在的流程报错', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, autoContinue: false });
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     const consent = await until(() => ctx.flowEvents.find((e) => e.phase === 'awaiting_consent'));
     // 同意页带完整授权 URL 与醒目的主机，供用户核对（不含令牌）。
     expect(consent.authorizationHost).toBe(ctx.fake.url.replace('http://', ''));
@@ -660,11 +660,11 @@ describe('超时 / 取消 / 去重', () => {
 
   it('同一目标并发去重：重复 start 返回同一 flowId，不会起第二个授权', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
-    const a = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
-    const b = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const a = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const b = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     expect(b.flowId).toBe(a.flowId);
     await until(() => ctx.shellCalls.length === 1);
-    const c = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const c = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     expect(c.flowId).toBe(a.flowId);
     // 后到者订阅同一流程：当前阶段事件被重发。
     expect(ctx.flowEvents.at(-1)).toMatchObject({ flowId: a.flowId, phase: 'awaiting_browser' });
@@ -676,7 +676,7 @@ describe('超时 / 取消 / 去重', () => {
     expect(ctx.flowEvents.at(-1)?.phase).toBe('done');
 
     // 结束后再次发起是新的流程（重新连接）。
-    const d = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const d = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     expect(d.flowId).not.toBe(a.flowId);
     ctx.flows.cancel(d.flowId);
     await until(() => ctx.flows.activeFlowIds().length === 0);
@@ -692,8 +692,8 @@ describe('超时 / 取消 / 去重', () => {
       `access-zone-${i}.write`,
     ]).flat();
     ctx.flows.attachCatalogHost({
-      begin: ({ connectorId }) => {
-        const row = ctx.store.create({
+      begin: async ({ connectorId }) => {
+        const row = await ctx.store.create({
           connectorId,
           connectorVer: '1.0.0',
           label: 'Stub',
@@ -705,14 +705,15 @@ describe('超时 / 取消 / 去重', () => {
           title: 'Stub',
           serverUrl: ctx.fake.mcpUrl,
           defaultScopes: [],
+          clientRef: null,
           connectionId: row.id,
           reconnectTo: 'conn_reconnect_target',
           existingScopes: grantedScopes,
         };
       },
-      abandon: (connectionId) => {
-        if (ctx.store.get(connectionId) !== null) {
-          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+      abandon: async (connectionId) => {
+        if ((await ctx.store.get(connectionId)) !== null) {
+          await ctx.vault.clearConnection(connectionId, { deleteRow: true });
         }
       },
       settle: async ({ connectionId }) => ({
@@ -723,13 +724,13 @@ describe('超时 / 取消 / 去重', () => {
       }),
       confirm: async () => undefined,
       reject: async ({ connectionId }) => {
-        if (ctx.store.get(connectionId) !== null) {
-          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+        if ((await ctx.store.get(connectionId)) !== null) {
+          await ctx.vault.clearConnection(connectionId, { deleteRow: true });
         }
       },
     });
     const target = { kind: 'catalog', connectorId: 'stub' } as const;
-    const { flowId } = ctx.flows.start({ target, connectionId: 'conn_reconnect_target' });
+    const { flowId } = await ctx.flows.start({ target, connectionId: 'conn_reconnect_target' });
     await until(() => ctx.shellCalls.length === 1);
     // 设计要求不丢 scope → 授权 URL 超过旧 8192 上限。
     expect((ctx.shellCalls[0] as string).length).toBeGreaterThan(8192);
@@ -751,8 +752,8 @@ describe('超时 / 取消 / 去重', () => {
       release = r;
     });
     ctx.flows.attachCatalogHost({
-      begin: ({ connectorId }) => {
-        const row = ctx.store.create({
+      begin: async ({ connectorId }) => {
+        const row = await ctx.store.create({
           connectorId,
           connectorVer: '1.0.0',
           label: 'Stub',
@@ -764,14 +765,15 @@ describe('超时 / 取消 / 去重', () => {
           title: 'Stub',
           serverUrl: ctx.fake.mcpUrl,
           defaultScopes: [],
+          clientRef: null,
           connectionId: row.id,
           reconnectTo: null,
           existingScopes: [],
         };
       },
-      abandon: (connectionId) => {
-        if (ctx.store.get(connectionId) !== null) {
-          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+      abandon: async (connectionId) => {
+        if ((await ctx.store.get(connectionId)) !== null) {
+          await ctx.vault.clearConnection(connectionId, { deleteRow: true });
         }
       },
       settle: async ({ connectionId }) => ({
@@ -785,18 +787,18 @@ describe('超时 / 取消 / 去重', () => {
         await gate;
       },
       reject: async ({ connectionId }) => {
-        if (ctx.store.get(connectionId) !== null) {
-          ctx.vault.clearConnection(connectionId, { deleteRow: true });
+        if ((await ctx.store.get(connectionId)) !== null) {
+          await ctx.vault.clearConnection(connectionId, { deleteRow: true });
         }
       },
     });
     const target = { kind: 'catalog', connectorId: 'stub' } as const;
 
-    const first = ctx.flows.start({ target, grantBotId: 'bot_a' });
+    const first = await ctx.flows.start({ target, grantBotId: 'bot_a' });
     // 并发接入：同一 flowId；带 grantBotId 的并入集合，不带的只是订阅；重复的 Bot 不重复。
-    expect(ctx.flows.start({ target, grantBotId: 'bot_b' }).flowId).toBe(first.flowId);
-    expect(ctx.flows.start({ target }).flowId).toBe(first.flowId);
-    expect(ctx.flows.start({ target, grantBotId: 'bot_a' }).flowId).toBe(first.flowId);
+    expect((await ctx.flows.start({ target, grantBotId: 'bot_b' })).flowId).toBe(first.flowId);
+    expect((await ctx.flows.start({ target })).flowId).toBe(first.flowId);
+    expect((await ctx.flows.start({ target, grantBotId: 'bot_a' })).flowId).toBe(first.flowId);
     await until(() => ctx.shellCalls.length === 1);
     await simulateBrowser(ctx.shellCalls[0] as string);
     await until(() => confirmed.length === 1);
@@ -805,8 +807,8 @@ describe('超时 / 取消 / 去重', () => {
     // 授权已开始（confirm 进行中，流程尚未清理）：再带 grantBotId 来不并入——开始新流程；
     // 不带 grantBotId 的仍订阅原流程。
     expect(ctx.flows.activeFlowIds()).toContain(first.flowId);
-    expect(ctx.flows.start({ target }).flowId).toBe(first.flowId);
-    const second = ctx.flows.start({ target, grantBotId: 'bot_c' });
+    expect((await ctx.flows.start({ target })).flowId).toBe(first.flowId);
+    const second = await ctx.flows.start({ target, grantBotId: 'bot_c' });
     expect(second.flowId).not.toBe(first.flowId);
     release();
     await until(() => !ctx.flows.activeFlowIds().includes(first.flowId));
@@ -820,7 +822,7 @@ describe('超时 / 取消 / 去重', () => {
 
   it('应用退出（shutdown）取消所有进行中的流程并关闭回调服务', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
-    ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.shellCalls.length === 1);
     const redirect = new URL(
       new URL(ctx.shellCalls[0] as string).searchParams.get('redirect_uri') as string,
@@ -829,21 +831,23 @@ describe('超时 / 取消 / 去重', () => {
     expect(ctx.flows.activeFlowIds()).toEqual([]);
     expect(await portIsFree(Number(redirect.port))).toBe(true);
     expect(ctx.flowEvents.at(-1)?.phase).toBe('cancelled');
-    expect(() => ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } })).toThrow();
+    await expect(
+      ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } }),
+    ).rejects.toThrow();
   });
 });
 
 describe('入口校验', () => {
   it('目录目标需要接入目录模块（未接入时报错；接入后的行为见 catalog-connect 集成测试）；未知 / 非 OAuth 的 server 被拒绝', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true } });
-    expect(() => ctx.flows.start({ target: { kind: 'catalog', connectorId: 'x' } })).toThrow(
-      /目录模块未就绪/,
-    );
+    await expect(
+      ctx.flows.start({ target: { kind: 'catalog', connectorId: 'x' } }),
+    ).rejects.toThrow(/目录模块未就绪/);
     ctx.setServer({ auth: 'none' });
-    expect(() => ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } })).toThrow(
-      /OAuth/,
-    );
-    expect(() => ctx.flows.start({ target: { kind: 'custom', serverId: 'nope' } })).toThrow(
+    await expect(
+      ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } }),
+    ).rejects.toThrow(/OAuth/);
+    await expect(ctx.flows.start({ target: { kind: 'custom', serverId: 'nope' } })).rejects.toThrow(
       /不存在/,
     );
   });
@@ -851,7 +855,7 @@ describe('入口校验', () => {
   it('非测试环境的 CIMD URL 必须是 https', () => {
     const env = openRealMainDb();
     cleanups.push(() => env.dispose());
-    const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+    const store = new AppConnectionStore({ db: env.data, clock: env.clock });
     const vault = new TokenVault({ secrets: env.secrets, store, clock: env.clock });
     const deps = {
       store,
@@ -885,13 +889,13 @@ describe('落盘与安全', () => {
     const { flowId, last } = await connect(ctx);
     expect(last).toMatchObject({ phase: 'done', connectionId: CONNECTION_ID });
 
-    const row = ctx.store.getRequired(CONNECTION_ID);
+    const row = await ctx.store.getRequired(CONNECTION_ID);
     expect(row.status).toBe('connected');
     expect(row.issuer).toBe(ctx.fake.issuer);
     expect(row.serverUrl).toBe(ctx.fake.mcpUrl);
     expect(row.scopes).toEqual(['notes.read', 'notes.write']);
     expect(row.tokenExpiresAt).not.toBeNull();
-    const tokens = ctx.vault.getTokens(CONNECTION_ID)!;
+    const tokens = (await ctx.vault.getTokens(CONNECTION_ID))!;
     expect(ctx.fake.isAccessTokenValid(tokens.accessToken)).toBe(true);
     expect(tokens.refreshToken).toBeDefined();
     expect(ctx.invalidated).toEqual([CONNECTION_ID]);
@@ -907,7 +911,7 @@ describe('落盘与安全', () => {
 
   it('显式 scopes 优先于服务端提示（追加授权用旧 ∪ 新）', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true, challengeScope: 'notes.read' } });
-    const { flowId } = ctx.flows.start({
+    const { flowId } = await ctx.flows.start({
       target: { kind: 'custom', serverId: SERVER_ID },
       scopes: ['notes.read', 'notes.write'],
     });
@@ -918,11 +922,11 @@ describe('落盘与安全', () => {
   it('重新连接失败不会毁掉已有连接：状态恢复为原状态，旧令牌保留', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true } });
     expect((await connect(ctx)).last.phase).toBe('done');
-    const before = ctx.vault.getTokens(CONNECTION_ID)!.accessToken;
+    const before = (await ctx.vault.getTokens(CONNECTION_ID))!.accessToken;
     ctx.fake.configure({ authorizeError: 'access_denied' });
     expect((await connect(ctx)).last.phase).toBe('failed');
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('connected');
-    expect(ctx.vault.getTokens(CONNECTION_ID)?.accessToken).toBe(before);
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('connected');
+    expect((await ctx.vault.getTokens(CONNECTION_ID))?.accessToken).toBe(before);
   });
 
   it('令牌 / code / verifier / 客户端密钥不出现在任何事件或日志里（成功与失败流程）', async () => {
@@ -933,7 +937,7 @@ describe('落盘与安全', () => {
       redirectUris: ['http://127.0.0.1/callback'],
     });
     expect((await connect(ok)).last.phase).toBe('done');
-    const tokens = ok.vault.getTokens(CONNECTION_ID)!;
+    const tokens = (await ok.vault.getTokens(CONNECTION_ID))!;
     const code = new URL(ok.fake.authorizeRequests[0]!.location as string).searchParams.get(
       'code',
     )!;
@@ -961,9 +965,11 @@ describe('落盘与安全', () => {
       clientSecret: 'leak-client-secret-2-ab7',
       redirectUris: ['http://127.0.0.1/callback'],
     });
-    const { flowId } = manual.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await manual.flows.start({
+      target: { kind: 'custom', serverId: SERVER_ID },
+    });
     await until(() => manual.flowEvents.some((e) => e.error?.code === 'OAUTH_CLIENT_REQUIRED'));
-    manual.flows.setClientCredentials(flowId, 'leak-client-2', 'leak-client-secret-2-ab7');
+    await manual.flows.setClientCredentials(flowId, 'leak-client-2', 'leak-client-secret-2-ab7');
     await until(() => !manual.flows.activeFlowIds().includes(flowId));
     expect(manual.flowEvents.at(-1)?.phase).toBe('done');
     expect(JSON.stringify(manual.events) + manual.logs.join('\n')).not.toContain(
@@ -976,18 +982,18 @@ describe('复查修复（D73 P0 review）', () => {
   it('记录每个连接授权时用的客户端（DCR 与 CIMD 都记），随断开一并清除', async () => {
     const dcr = await setup({ fake: { dcrEnabled: true } });
     expect((await connect(dcr)).last.phase).toBe('done');
-    expect(dcr.vault.getConnectionClient(CONNECTION_ID)).toEqual({
+    expect(await dcr.vault.getConnectionClient(CONNECTION_ID)).toEqual({
       client_id: dcr.fake.registrations[0]?.clientId,
     });
-    dcr.vault.clearConnection(CONNECTION_ID);
-    expect(dcr.vault.getConnectionClient(CONNECTION_ID)).toBeNull();
+    await dcr.vault.clearConnection(CONNECTION_ID);
+    expect(await dcr.vault.getConnectionClient(CONNECTION_ID)).toBeNull();
 
     const files = await startFileServer({});
     cleanups.push(() => files.stop());
     const { clientId: cimdUrl } = publishCimdDocument(files);
     const cimd = await setup({ fake: { cimdSupported: true }, cimdUrl });
     expect((await connect(cimd)).last.phase).toBe('done');
-    expect(cimd.vault.getConnectionClient(CONNECTION_ID)).toEqual({ client_id: cimdUrl });
+    expect(await cimd.vault.getConnectionClient(CONNECTION_ID)).toEqual({ client_id: cimdUrl });
   });
 
   it('invalid_client 重试后重新计时：停放在 OAUTH_CLIENT_REQUIRED 的流程到总时限会超时，不会永远存活', async () => {
@@ -1002,13 +1008,13 @@ describe('复查修复（D73 P0 review）', () => {
       status: 401,
       times: 1,
     });
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     const required = () =>
       ctx.flowEvents.filter(
         (e) => e.flowId === flowId && e.error?.code === 'OAUTH_CLIENT_REQUIRED',
       );
     await until(() => required().length === 1);
-    ctx.flows.setClientCredentials(flowId, 'manual-x');
+    await ctx.flows.setClientCredentials(flowId, 'manual-x');
     // 令牌端点拒绝手填客户端 → 清除并重新索取凭据（第二次停放）。
     await until(() => required().length === 2);
     // 总时限从停放时重新计时；之前（换令牌阶段清掉了计时器）这里会永远停放。
@@ -1016,7 +1022,7 @@ describe('复查修复（D73 P0 review）', () => {
     expect(ctx.flowEvents.filter((e) => e.flowId === flowId).at(-1)?.error?.code).toBe(
       'OAUTH_FLOW_TIMEOUT',
     );
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
   });
 
   it('invalid_client 重试时授权主机变了：重新进入 awaiting_consent，用户确认前不打开浏览器', async () => {
@@ -1041,7 +1047,7 @@ describe('复查修复（D73 P0 review）', () => {
       times: 1,
     });
 
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     const consents = () =>
       ctx.flowEvents.filter((e) => e.flowId === flowId && e.phase === 'awaiting_consent');
     await until(() => consents().length === 1);
@@ -1062,18 +1068,18 @@ describe('复查修复（D73 P0 review）', () => {
 
   it('cancelForConnection：取消并等流程收尾，状态落在 not_connected 而不是恢复成流程开始前的 connected', async () => {
     const ctx = await setup({ fake: { dcrEnabled: true }, browser: 'manual' });
-    ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.shellCalls.length === 1);
     await simulateBrowser(ctx.shellCalls[0] as string);
     await until(() => ctx.flows.activeFlowIds().length === 0);
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('connected');
 
-    const { flowId } = ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
+    const { flowId } = await ctx.flows.start({ target: { kind: 'custom', serverId: SERVER_ID } });
     await until(() => ctx.shellCalls.length === 2);
     await ctx.flows.cancelForConnection(CONNECTION_ID);
     expect(ctx.flows.activeFlowIds()).toEqual([]);
     expect(phases(ctx, flowId).at(-1)).toBe('cancelled');
-    expect(ctx.store.get(CONNECTION_ID)?.status).toBe('not_connected');
+    expect((await ctx.store.get(CONNECTION_ID))?.status).toBe('not_connected');
     await ctx.flows.cancelForConnection(CONNECTION_ID); // 幂等
     await ctx.flows.cancelForConnection('custom:nobody');
   });

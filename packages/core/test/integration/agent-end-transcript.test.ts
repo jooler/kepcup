@@ -49,7 +49,7 @@ describe('pi 1.x agent_end transcript settle', () => {
     // 完整转录的间接证据：两次请求（两轮），第二轮请求的转录里带得动第一轮
     // 的工具结果文本（search_messages 无命中时的固定文案）；助手步骤按序
     // 落库，最后一条是 stop。
-    const steps = core.services.domain!.runs.stepsFor(run.id);
+    const steps = await core.services.domain!.runs.stepsFor(run.id);
     const requests = steps.filter((s) => s.type === 'request');
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[1]!.payload)).toContain('search_messages');

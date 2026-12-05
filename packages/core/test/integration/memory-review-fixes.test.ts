@@ -36,17 +36,17 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 
 async function waitForRunnableJobsSettled(core: CoreHarness, timeoutMs = 15_000): Promise<void> {
   await waitFor(
-    () => {
-      const runnable = core.services
+    async () => {
+      const runnable = (await core.services
         .mainDb!.prepare(
           "select count(*) as n from jobs where status in ('pending','running') and run_after <= ? and type not in ('wiki_suggestion','skill_suggestion')",
         )
-        .get(Date.now() + 1000) as { n: number };
-      const active = core.services
+        .get(Date.now() + 1000)) as { n: number };
+      const active = (await core.services
         .runsDb!.prepare(
           "select count(*) as n from runs where status in ('queued','running','waiting_approval','waiting_lease')",
         )
-        .get() as { n: number };
+        .get()) as { n: number };
       return runnable.n === 0 && active.n === 0 ? true : null;
     },
     { timeoutMs, intervalMs: 50, label: 'background jobs to settle' },
@@ -59,7 +59,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     try {
       const bot = await makeBot(stack.core, '阿快');
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'work',
         content: '用户在做记忆系统',
         source: 'inferred',
@@ -67,10 +67,10 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
         contributedBy: bot.id,
         confidence: 0.9,
       });
-      memory.profileStore.setCard('画像卡片：在做记忆系统');
+      await memory.profileStore.setCard('画像卡片：在做记忆系统');
 
       // 先产生一个被 60s 延迟去重键合并的 pending 任务（修复前它会被等待）。
-      memory.scheduleCuration(false);
+      await memory.scheduleCuration(false);
       const pendingBefore = stack.core.services
         .mainDb!.prepare(
           "select run_after from jobs where type = 'profile_curation' and status = 'pending'",
@@ -88,7 +88,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
             card: '画像卡片：（无）',
           }),
       ]);
-      const outcome = memory.forget(bot.id, [item.id]);
+      const outcome = await memory.forget(bot.id, [item.id]);
       expect(outcome.proposed).toEqual([item.id]);
 
       // 立即语义：同键 pending 任务的 run_after 被提前到现在，而不是被丢弃。
@@ -100,8 +100,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       expect(pendingAfter.run_after).toBeLessThanOrEqual(Date.now());
 
       await waitForRunnableJobsSettled(stack.core);
-      expect(memory.profileStore.getItem(item.id)!.status).toBe('retracted');
-      expect(memory.profileStore.getCard().content).toBe('画像卡片：（无）');
+      expect((await memory.profileStore.getItem(item.id))!.status).toBe('retracted');
+      expect((await memory.profileStore.getCard()).content).toBe('画像卡片：（无）');
     } finally {
       await stack.cleanup();
     }
@@ -112,7 +112,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     try {
       const bot = await makeBot(stack.core, '阿闸');
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'work',
         content: '用户在做记忆系统',
         source: 'inferred',
@@ -120,7 +120,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
         contributedBy: bot.id,
         confidence: 0.9,
       });
-      const proposal = memory.profileStore.insertProposal({
+      const proposal = await memory.profileStore.insertProposal({
         botId: bot.id,
         op: 'add',
         payload: {
@@ -146,12 +146,12 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
             card: '画像卡片：在做记忆系统',
           }),
       ]);
-      memory.scheduleCuration(true);
+      await memory.scheduleCuration(true);
       await waitForRunnableJobsSettled(stack.core);
 
       // 条目保持原内容；提案按凭据命中被拒绝（不是 applied）。
-      expect(memory.profileStore.getItem(item.id)!.content).toBe('用户在做记忆系统');
-      const decided = memory.profileStore.getProposal(proposal.id)!;
+      expect((await memory.profileStore.getItem(item.id))!.content).toBe('用户在做记忆系统');
+      const decided = (await memory.profileStore.getProposal(proposal.id))!;
       expect(decided.status).toBe('rejected');
       expect(decided.result).toMatchObject({ reason: 'credential pattern' });
     } finally {
@@ -178,7 +178,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     const embedder: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async (texts: string[]) => {
         if (holdArmed) {
           holdArmed = false;
@@ -219,7 +219,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       expect(result.ok).toBe(true);
       expect(result.item!.content).toBe('池底之蛙的记忆');
       for (let i = 0; i < 10; i++) {
-        const items = memory.listMemory(bots[i]!.id);
+        const items = await memory.listMemory(bots[i]!.id);
         expect(items.some((entry) => entry.status === 'active')).toBe(true);
       }
     } finally {

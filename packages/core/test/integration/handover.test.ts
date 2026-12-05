@@ -53,7 +53,12 @@ function mailOf(stack: TestStack): MailService {
 }
 
 /** A mail account row without an IMAP session (no server needed: alerts are ingested directly). */
-function seedMailAccount(stack: TestStack, id: string, address: string, botIds: string[]): void {
+async function seedMailAccount(
+  stack: TestStack,
+  id: string,
+  address: string,
+  botIds: string[],
+): Promise<void> {
   const mail = mailOf(stack);
   const now = Date.now();
   const row: MailAccountRecord = {
@@ -82,25 +87,24 @@ function seedMailAccount(stack: TestStack, id: string, address: string, botIds: 
     updatedAt: now,
     deletedAt: null,
   };
-  mail.store.insert(row);
-  mail.setBots(id, botIds);
+  await mail.store.insert(row);
+  await mail.setBots(id, botIds);
 }
 
-function boundBots(stack: TestStack, accountId: string): string[] {
-  return mailOf(stack)
-    .store.bindings(accountId)
-    .map((binding) => binding.botId);
+async function boundBots(stack: TestStack, accountId: string): Promise<string[]> {
+  return (await mailOf(stack).store.bindings(accountId)).map((binding) => binding.botId);
 }
 
-function handoverApprovals(stack: TestStack, conversationId: string): Approval[] {
-  return stack.core.services
-    .domain!.approvals.list(conversationId)
-    .filter((approval) => approval.kind === 'bot_handover');
+async function handoverApprovals(stack: TestStack, conversationId: string): Promise<Approval[]> {
+  return (await stack.core.services.domain!.approvals.list(conversationId)).filter(
+    (approval) => approval.kind === 'bot_handover',
+  );
 }
 
 async function pendingHandover(stack: TestStack, conversationId: string): Promise<Approval> {
   return waitFor(
-    () => handoverApprovals(stack, conversationId).find((a) => a.status === 'pending') ?? null,
+    async () =>
+      (await handoverApprovals(stack, conversationId)).find((a) => a.status === 'pending') ?? null,
     { label: 'pending bot_handover card' },
   );
 }
@@ -108,8 +112,8 @@ async function pendingHandover(stack: TestStack, conversationId: string): Promis
 async function settled(stack: TestStack, approvalId: string) {
   const host = stack.core.services.handover!;
   return waitFor(
-    () => {
-      const view = host.view(approvalId);
+    async () => {
+      const view = await host.view(approvalId);
       return view !== null && view.status !== 'proposed' && view.status !== 'applying'
         ? view
         : null;
@@ -156,11 +160,11 @@ describe('bot asset handover (D88 P0)', () => {
     const stack = await start();
     const { core, llm } = stack;
     const { butler, conversationId } = await ensureButler(stack);
-    seedMailAccount(stack, 'mal_work', 'work@example.com', [butler.id]);
+    await seedMailAccount(stack, 'mal_work', 'work@example.com', [butler.id]);
     // 管家名下一条还在排队的提醒（免打扰停放）：移交时要改投新 Bot。
     const domain = core.services.domain!;
     const butlerDirect = conversationId;
-    domain.jobs.enqueue({
+    await domain.jobs.enqueue({
       type: 'mail_alert',
       botId: butler.id,
       conversationId: butlerDirect,
@@ -178,7 +182,7 @@ describe('bot asset handover (D88 P0)', () => {
       dedupeKey: mailAlertDedupeKey('mal_work', 9, butler.id),
       runAfter: Date.now() + 60 * 60 * 1000,
     });
-    expect(mailOf(stack).contextSection(butler.id)).toContain('work@example.com');
+    expect(await mailOf(stack).contextSection(butler.id)).toContain('work@example.com');
 
     llm.script('mock-main', [
       step().replyToolCall('inspect_bot_assets', { bot_id: butler.id }),
@@ -218,9 +222,8 @@ describe('bot asset handover (D88 P0)', () => {
     ]);
     expect(payload.items[0]!.blocked).toBeUndefined();
     // 确认前什么都没变。
-    expect(boundBots(stack, 'mal_work')).toEqual([butler.id]);
-    expect(domain.bots.listActive().map((bot) => bot.name)).not.toContain('邮件助理');
-
+    expect(await boundBots(stack, 'mal_work')).toEqual([butler.id]);
+    expect((await domain.bots.listActive()).map((bot) => bot.name)).not.toContain('邮件助理');
     llm.script('mock-main', [step().replyText('邮件助理建好了，邮箱也交给它了。')]);
     const decided = (await core.rpc.call('approvals.decide', {
       id: approval.id,
@@ -231,16 +234,16 @@ describe('bot asset handover (D88 P0)', () => {
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('completed');
 
-    const helper = domain.bots.listActive().find((bot) => bot.name === '邮件助理')!;
+    const helper = (await domain.bots.listActive()).find((bot) => bot.name === '邮件助理')!;
     expect(helper).toBeDefined();
     expect(view.toBotId).toBe(helper.id);
     expect(helper.profile.role.responsibilities).toBe('负责 work@example.com 的收发与整理');
     // 新 Bot 继承管家当下的模型设置。
     expect(helper.profile.runtime.model).toBe(butler.profile.runtime.model);
     // M 只绑新 Bot；管家的 <mail_accounts> 段消失。
-    expect(boundBots(stack, 'mal_work')).toEqual([helper.id]);
-    expect(mailOf(stack).contextSection(butler.id)).toBe('');
-    expect(mailOf(stack).contextSection(helper.id)).toContain('work@example.com');
+    expect(await boundBots(stack, 'mal_work')).toEqual([helper.id]);
+    expect(await mailOf(stack).contextSection(butler.id)).toBe('');
+    expect(await mailOf(stack).contextSection(helper.id)).toContain('work@example.com');
 
     // 排队中的提醒改投新 Bot，旧作业取消。
     const jobs = core.services
@@ -262,7 +265,7 @@ describe('bot asset handover (D88 P0)', () => {
     ]);
 
     // 两侧交接说明。
-    const helperDirect = domain.conversations.listDirectByBot(helper.id)[0]!;
+    const helperDirect = (await domain.conversations.listDirectByBot(helper.id))[0]!;
     const helperNotes = eventsOf(await listAllMessages(core, helperDirect.id), BOT_HANDOVER_EVENT);
     expect(helperNotes).toHaveLength(1);
     expect(helperNotes[0]!.content).toMatchObject({
@@ -301,7 +304,7 @@ describe('bot asset handover (D88 P0)', () => {
 
     // 新信只给新 Bot 入队 mail_alert。
     llm.script('mock-main', [step().replyText('收到新邮件。')]);
-    mailOf(stack).ingest('mal_work', [
+    await mailOf(stack).ingest('mal_work', [
       {
         uid: 11,
         from: 'boss@example.com',
@@ -346,7 +349,7 @@ describe('bot asset handover (D88 P0)', () => {
     const alphaDirect = await openDirect(core, alpha.id);
     const group = await makeProject(core, '周报项目组', [alpha.id, other.id]);
     const schedules = core.services.schedules!;
-    const daily = schedules.createFromWhen({
+    const daily = await schedules.createFromWhen({
       botId: alpha.id,
       conversationId: alphaDirect.id,
       when: '0 9 * * *',
@@ -354,7 +357,7 @@ describe('bot asset handover (D88 P0)', () => {
       note: '整理昨天的工作写日报',
       origin: 'tool',
     });
-    const weekly = schedules.createFromWhen({
+    const weekly = await schedules.createFromWhen({
       botId: alpha.id,
       conversationId: group.id,
       when: '0 10 * * 1',
@@ -404,18 +407,18 @@ describe('bot asset handover (D88 P0)', () => {
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('completed');
 
-    const alphaNow = domain.bots.get(alpha.id)!;
-    const betaNow = domain.bots.get(beta.id)!;
+    const alphaNow = (await domain.bots.get(alpha.id))!;
+    const betaNow = (await domain.bots.get(beta.id))!;
     // 共享：A 保留，B 获得。
     expect(alphaNow.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
     expect(betaNow.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
     expect(betaNow.profile.role.responsibilities).toBe('写日报；用 Notion 记笔记');
     expect(alphaNow.profile.role.responsibilities).toBe('管 Notion 笔记');
     // 日报：A 侧取消，在 B 私聊重建（原字段）；项目组里的周报不动。
-    expect(schedules.store.get(daily.id)!.status).toBe('cancelled');
-    expect(schedules.store.get(weekly.id)!.status).toBe('active');
-    const betaDirect = domain.conversations.listDirectByBot(beta.id)[0]!;
-    const rebuilt = schedules.listForBotInConversation(beta.id, betaDirect.id);
+    expect((await schedules.store.get(daily.id))!.status).toBe('cancelled');
+    expect((await schedules.store.get(weekly.id))!.status).toBe('active');
+    const betaDirect = (await domain.conversations.listDirectByBot(beta.id))[0]!;
+    const rebuilt = await schedules.listForBotInConversation(beta.id, betaDirect.id);
     expect(rebuilt).toHaveLength(1);
     expect(rebuilt[0]).toMatchObject({
       kind: 'cron',
@@ -461,7 +464,7 @@ describe('bot asset handover (D88 P0)', () => {
     const { conversationId } = await ensureButler(stack);
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
     for (const [bot, text] of [
       [alpha, '管邮件；写周报'],
       [beta, '写日报'],
@@ -484,7 +487,7 @@ describe('bot asset handover (D88 P0)', () => {
     const approval = await pendingHandover(stack, conversationId);
     await waitForRun(core, conversationId, 'completed');
     // 用户在确认前改了贝塔的职责。
-    const betaNow = core.services.domain!.bots.get(beta.id)!;
+    const betaNow = (await core.services.domain!.bots.get(beta.id))!;
     await core.rpc.call('bots.update', {
       id: beta.id,
       profile: {
@@ -501,8 +504,12 @@ describe('bot asset handover (D88 P0)', () => {
       error: '职责描述在提议后已被修改',
     });
     expect(view.items.find((item) => item.key === 'resp:from')?.status).toBe('done');
-    expect(core.services.domain!.bots.get(beta.id)!.profile.role.responsibilities).toBe('只写日报');
-    expect(core.services.domain!.bots.get(alpha.id)!.profile.role.responsibilities).toBe('写周报');
+    expect((await core.services.domain!.bots.get(beta.id))!.profile.role.responsibilities).toBe(
+      '只写日报',
+    );
+    expect((await core.services.domain!.bots.get(alpha.id))!.profile.role.responsibilities).toBe(
+      '写周报',
+    );
   }, 40_000);
 
   it('审查 #6：来源在确认前被删除——新建目标不会被建出来', async () => {
@@ -510,7 +517,7 @@ describe('bot asset handover (D88 P0)', () => {
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
     const alpha = await makeBot(core, '阿尔法');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
     llm.script('mock-main', [
       step().replyToolCall('propose_handover', {
         from_bot_id: alpha.id,
@@ -536,7 +543,9 @@ describe('bot asset handover (D88 P0)', () => {
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('failed');
     expect(view.toBotId).toBeNull();
-    expect(core.services.domain!.bots.listActive().map((bot) => bot.name)).not.toContain('接班人');
+    expect((await core.services.domain!.bots.listActive()).map((bot) => bot.name)).not.toContain(
+      '接班人',
+    );
   }, 40_000);
 
   it('审查 #9a / #9d：新 Bot 建好后崩溃——恢复补建缺的例行事项（不重复），丢失的结果通知补发一次', async () => {
@@ -585,12 +594,12 @@ describe('bot asset handover (D88 P0)', () => {
          values (?, ?, ?, ?, 'pending', ?)`,
       ).run(handoverId, key, type, action, Date.now());
     }
-    const helper = domain.bots.create({
+    const helper = await domain.bots.create({
       identity: { name: '日程助理', bio: '' },
       role: { expertise: '', responsibilities: '管日程' },
     });
     const helperDirect = await openDirect(core, helper.id);
-    schedules.createFromWhen({
+    await schedules.createFromWhen({
       botId: helper.id,
       conversationId: helperDirect.id,
       when: '0 9 * * *',
@@ -604,11 +613,10 @@ describe('bot asset handover (D88 P0)', () => {
     );
 
     llm.script('mock-main', [step().replyText('日程助理建好了。'), step().replyText('（补发）')]);
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('completed');
-    const titles = schedules
-      .listForBotInConversation(helper.id, helperDirect.id)
+    const titles = (await schedules.listForBotInConversation(helper.id, helperDirect.id))
       .map((row) => row.title)
       .sort();
     expect(titles).toEqual(['早报', '晚报'].sort());
@@ -619,9 +627,9 @@ describe('bot asset handover (D88 P0)', () => {
 
     // 结果通知丢了（崩溃在结算与通知之间）：恢复补发一次，再恢复不重复。
     db.prepare('update bot_handovers set notified_at = null where id = ?').run(handoverId);
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     await waitFor(async () => ((await followUps()).length === 2 ? true : null));
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(await followUps()).toHaveLength(2);
   }, 40_000);
@@ -633,8 +641,8 @@ describe('bot asset handover (D88 P0)', () => {
     await core.rpc.call('unattended.enable', { acknowledgeRisk: true });
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
-    seedMailAccount(stack, 'mal_b', 'b@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_b', 'b@example.com', [alpha.id]);
     const propose = () =>
       step().replyToolCall('propose_handover', {
         from_bot_id: alpha.id,
@@ -649,7 +657,7 @@ describe('bot asset handover (D88 P0)', () => {
     // 无人值守：照常挂起等用户。
     expect(first.autoApproved).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(core.services.domain!.approvals.get(first.id)!.status).toBe('pending');
+    expect((await core.services.domain!.approvals.get(first.id))!.status).toBe('pending');
 
     // 拒绝：什么都不变，管家收到「未采纳」。
     llm.script('mock-main', [step().replyText('好的，不移交了。')]);
@@ -662,8 +670,8 @@ describe('bot asset handover (D88 P0)', () => {
         eventsOf(await listAllMessages(core, conversationId), BOT_HANDOVER_FOLLOWUP_EVENT)[0],
     );
     expect((followUp.content as { text: string }).text).toContain('没有采纳');
-    expect(boundBots(stack, 'mal_a')).toEqual([alpha.id]);
-    expect(core.services.handover!.view(first.id)?.status).toBe('denied');
+    expect(await boundBots(stack, 'mal_a')).toEqual([alpha.id]);
+    expect((await core.services.handover!.view(first.id))?.status).toBe('denied');
     await botSaid(stack, conversationId, '不移交了');
 
     // 再提一次，只勾 mal_b（共享）。
@@ -680,8 +688,8 @@ describe('bot asset handover (D88 P0)', () => {
     expect(view.status).toBe('completed');
     await botSaid(stack, conversationId, '已共享 b 邮箱');
     expect(view.items.map((item) => item.key)).not.toContain('mail:mal_a');
-    expect(boundBots(stack, 'mal_a')).toEqual([alpha.id]);
-    expect(boundBots(stack, 'mal_b').sort()).toEqual([alpha.id, beta.id].sort());
+    expect(await boundBots(stack, 'mal_a')).toEqual([alpha.id]);
+    expect((await boundBots(stack, 'mal_b')).sort()).toEqual([alpha.id, beta.id].sort());
 
     // 一项不留（目标已有）= 拒绝。
     llm.script('mock-main', [propose()]);
@@ -702,7 +710,7 @@ describe('bot asset handover (D88 P0)', () => {
     const { conversationId } = await ensureButler(stack);
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
 
     llm.script('mock-main', [
       step().replyToolCall('propose_handover', {
@@ -745,9 +753,9 @@ describe('bot asset handover (D88 P0)', () => {
         (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('上一张卡'),
       ),
     );
-    expect(handoverApprovals(stack, conversationId).filter((a) => a.status === 'pending')).toEqual([
-      expect.objectContaining({ id: pending.id }),
-    ]);
+    expect(
+      (await handoverApprovals(stack, conversationId)).filter((a) => a.status === 'pending'),
+    ).toEqual([expect.objectContaining({ id: pending.id })]);
     const stacked = JSON.stringify(llm.requestsFor('mock-main').at(-1)!.body.messages);
     expect(stacked).toContain('已有一张移交卡或提议卡在等用户确认');
     expect(stacked).toContain('已有一张提议卡在等用户确认');
@@ -810,10 +818,10 @@ describe('bot asset handover (D88 P0)', () => {
     const domain = core.services.domain!;
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
     const alphaDirect = await openDirect(core, alpha.id);
     const schedules = core.services.schedules!;
-    const daily = schedules.createFromWhen({
+    const daily = await schedules.createFromWhen({
       botId: alpha.id,
       conversationId: alphaDirect.id,
       when: '0 9 * * *',
@@ -853,32 +861,32 @@ describe('bot asset handover (D88 P0)', () => {
       ).run(handoverId, key, type, action, now);
     }
     db.prepare("update bot_handovers set status = 'applying' where id = ?").run(handoverId);
-    mailOf(stack).addBinding('mal_a', beta.id);
-    mailOf(stack).removeBinding('mal_a', alpha.id);
+    await mailOf(stack).addBinding('mal_a', beta.id);
+    await mailOf(stack).removeBinding('mal_a', alpha.id);
     const betaDirect = await openDirect(core, beta.id);
-    schedules.transferTo(daily.id, {
+    await schedules.transferTo(daily.id, {
       botId: beta.id,
       botName: '贝塔',
       conversationId: betaDirect.id,
     });
 
     llm.script('mock-main', [step().replyText('恢复后完成了。')]);
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     const view = await settled(stack, approval.id);
     expect(view.status).toBe('completed');
     expect(view.items.every((item) => item.status === 'done')).toBe(true);
-    expect(boundBots(stack, 'mal_a')).toEqual([beta.id]);
-    expect(schedules.listForBotInConversation(beta.id, betaDirect.id)).toHaveLength(1);
+    expect(await boundBots(stack, 'mal_a')).toEqual([beta.id]);
+    expect(await schedules.listForBotInConversation(beta.id, betaDirect.id)).toHaveLength(1);
     expect(eventsOf(await listAllMessages(core, betaDirect.id), BOT_HANDOVER_EVENT)).toHaveLength(
       1,
     );
     // 再恢复一次：什么都不重复。
-    core.services.handover!.recover();
+    await core.services.handover!.recover();
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(eventsOf(await listAllMessages(core, betaDirect.id), BOT_HANDOVER_EVENT)).toHaveLength(
       1,
     );
-    expect(domain.bots.listActive().filter((bot) => bot.name === '贝塔')).toHaveLength(1);
+    expect((await domain.bots.listActive()).filter((bot) => bot.name === '贝塔')).toHaveLength(1);
   }, 40_000);
 
   it('重启后待定的移交卡取消，对应移交记为 cancelled', async () => {
@@ -887,7 +895,7 @@ describe('bot asset handover (D88 P0)', () => {
     const { conversationId } = await ensureButler(stack);
     const alpha = await makeBot(core, '阿尔法');
     const beta = await makeBot(core, '贝塔');
-    seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
+    await seedMailAccount(stack, 'mal_a', 'a@example.com', [alpha.id]);
     llm.script('mock-main', [
       step().replyToolCall('propose_handover', {
         from_bot_id: alpha.id,
@@ -900,10 +908,10 @@ describe('bot asset handover (D88 P0)', () => {
     const approval = await pendingHandover(stack, conversationId);
     await waitForRun(core, conversationId, 'completed');
     // 启动恢复：审批先全部取消（无回调），再由 recover() 收尾。
-    core.services.domain!.approvals.cancelAllPending();
-    core.services.handover!.recover();
-    expect(core.services.handover!.view(approval.id)?.status).toBe('cancelled');
-    expect(boundBots(stack, 'mal_a')).toEqual([alpha.id]);
+    await core.services.domain!.approvals.cancelAllPending();
+    await core.services.handover!.recover();
+    expect((await core.services.handover!.view(approval.id))?.status).toBe('cancelled');
+    expect(await boundBots(stack, 'mal_a')).toEqual([alpha.id]);
   }, 40_000);
 
   it('propose_bot 可指定模型（可用列表里的 ref），不在列表里的被退回', async () => {
@@ -911,9 +919,9 @@ describe('bot asset handover (D88 P0)', () => {
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
     // 与 Bot 详情模型下拉同源：只有存了 Key 的厂商的模型才可选。
-    expect(core.services.handover!.modelOptions()).toEqual([]);
+    expect(await core.services.handover!.modelOptions()).toEqual([]);
     await core.rpc.call('providers.setKey', { provider: 'custom:mock', key: 'sk-test' });
-    const options = core.services.handover!.modelOptions();
+    const options = await core.services.handover!.modelOptions();
     expect(options.length).toBeGreaterThan(0);
     const ref = options[0]!.ref;
     llm.script('mock-main', [
@@ -942,16 +950,17 @@ describe('bot asset handover (D88 P0)', () => {
     ]);
     await sendBatch(core, conversationId, ['建一个用某模型的 Bot']);
     const approval = await waitFor(
-      () =>
-        core.services
-          .domain!.approvals.list(conversationId)
-          .find((a) => a.kind === 'butler_proposal' && a.status === 'pending') ?? null,
+      async () =>
+        (await core.services.domain!.approvals.list(conversationId)).find(
+          (a) => a.kind === 'butler_proposal' && a.status === 'pending',
+        ) ?? null,
     );
     await waitForRun(core, conversationId, 'completed');
     llm.script('mock-main', [step().replyText('建好了。')]);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     const created = await waitFor(
-      () => core.services.domain!.bots.listActive().find((bot) => bot.name === '甲') ?? null,
+      async () =>
+        (await core.services.domain!.bots.listActive()).find((bot) => bot.name === '甲') ?? null,
     );
     expect(created.profile.runtime.model).toBe(ref);
   }, 40_000);
@@ -961,7 +970,7 @@ describe('bot asset handover (D88 P0)', () => {
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
     await core.rpc.call('providers.setKey', { provider: 'custom:mock', key: 'sk-test' });
-    const ref = core.services.handover!.modelOptions()[0]!.ref;
+    const ref = (await core.services.handover!.modelOptions())[0]!.ref;
     llm.script('mock-main', [
       step().replyToolCall('propose_bot', {
         bot: {
@@ -976,17 +985,18 @@ describe('bot asset handover (D88 P0)', () => {
     ]);
     await sendBatch(core, conversationId, ['建一个用某模型的 Bot']);
     const approval = await waitFor(
-      () =>
-        core.services
-          .domain!.approvals.list(conversationId)
-          .find((a) => a.kind === 'butler_proposal' && a.status === 'pending') ?? null,
+      async () =>
+        (await core.services.domain!.approvals.list(conversationId)).find(
+          (a) => a.kind === 'butler_proposal' && a.status === 'pending',
+        ) ?? null,
     );
     await waitForRun(core, conversationId, 'completed');
     expect(approval.payload).toMatchObject({ bots: [{ model: ref }] });
     await core.rpc.call('providers.removeKey', { provider: 'custom:mock' });
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     const created = await waitFor(
-      () => core.services.domain!.bots.listActive().find((bot) => bot.name === '乙') ?? null,
+      async () =>
+        (await core.services.domain!.bots.listActive()).find((bot) => bot.name === '乙') ?? null,
     );
     expect(created.profile.runtime.model).toBe('');
     const followUp = await waitFor(async () =>

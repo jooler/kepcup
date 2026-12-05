@@ -24,16 +24,17 @@ function descriptions(): Record<string, string> {
         cancel: () => {
           throw new Error('unused');
         },
-        list: () => [],
+        list: async () => [],
       },
     }),
     ...buildDelegationTools({
       identity,
       delegation: {
-        delegate: () => ({ ok: true, message: '' }),
-        cancelFromTool: () => ({ ok: true, message: '' }),
-        updateFromTool: () => ({ ok: true, message: '' }),
-        listFromTool: () => ({ ok: true, message: '' }),
+        delegate: async () => ({ ok: true, message: '' }),
+        relay: async () => ({ ok: true, message: '' }),
+        cancelFromTool: async () => ({ ok: true, message: '' }),
+        updateFromTool: async () => ({ ok: true, message: '' }),
+        listFromTool: async () => ({ ok: true, message: '' }),
       },
     }),
   ];

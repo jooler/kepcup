@@ -120,7 +120,7 @@ async function start(specs: ServerSpec[]) {
   });
   // Pre-warm so lazy resolution never depends on a slow spawn.
   const mcp = core.services.mcp!;
-  for (const server of mcp.listServers()) await mcp.listTools(server);
+  for (const server of await mcp.listServers()) await mcp.listTools(server);
   const bot = await makeBot(core, '小艾');
   await core.rpc.call('bots.update', {
     id: bot.id,
@@ -156,8 +156,8 @@ function runsOf(stack: TestStack) {
 
 function waitDone(stack: TestStack, id: string): Promise<Run> {
   return waitFor(
-    () => {
-      const run = runsOf(stack).get(id);
+    async () => {
+      const run = await runsOf(stack).get(id);
       return run !== null &&
         ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)
         ? run
@@ -167,14 +167,14 @@ function waitDone(stack: TestStack, id: string): Promise<Run> {
   );
 }
 
-function briefOf(stack: TestStack, taskId: string): TaskEventContent {
-  const events = stack.core.services
-    .domain!.messages.taskEvents(taskId)
-    .map((m: Message) => m.content as TaskEventContent);
+async function briefOf(stack: TestStack, taskId: string): Promise<TaskEventContent> {
+  const events = (await stack.core.services.domain!.messages.taskEvents(taskId)).map(
+    (m: Message) => m.content as TaskEventContent,
+  );
   return events.find((e) => e.phase === 'brief')!;
 }
 
-function stepsOf(stack: TestStack, runId: string) {
+async function stepsOf(stack: TestStack, runId: string) {
   return runsOf(stack).stepsFor(runId);
 }
 
@@ -185,7 +185,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().expect(isTaskRequest('TASK-A')).replyText('RESULT-A'),
       step().replyText('ok'),
     ]);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: '声明 alpha',
       instruction: 'TASK-A',
       sourceMessageIds: [],
@@ -194,11 +194,13 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     });
     await waitDone(stack, started.taskId);
 
-    expect(runsOf(stack).getOrThrow(started.taskId).taskCapabilities).toEqual(['mcp:alpha']);
-    expect(briefOf(stack, started.taskId).capabilities).toEqual(['mcp:alpha']);
-    expect(host.view(started.taskId)?.capabilities).toEqual(['mcp:alpha']);
+    expect((await runsOf(stack).getOrThrow(started.taskId)).taskCapabilities).toEqual([
+      'mcp:alpha',
+    ]);
+    expect((await briefOf(stack, started.taskId)).capabilities).toEqual(['mcp:alpha']);
+    expect((await host.view(started.taskId))?.capabilities).toEqual(['mcp:alpha']);
     expect(
-      host.list(turnIdentity(bot.id, conv.id)).find((t) => t.taskId === started.taskId)
+      (await host.list(turnIdentity(bot.id, conv.id))).find((t) => t.taskId === started.taskId)
         ?.capabilities,
     ).toEqual(['mcp:alpha']);
 
@@ -227,7 +229,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().replyText('RESULT-N'),
       step().replyText('ok'),
     ]);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: '未声明',
       instruction: 'TASK-N',
       sourceMessageIds: [],
@@ -235,15 +237,15 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     });
     await waitDone(stack, started.taskId);
 
-    expect(runsOf(stack).getOrThrow(started.taskId).taskCapabilities).toBeNull();
-    expect(briefOf(stack, started.taskId).capabilities).toBeUndefined();
+    expect((await runsOf(stack).getOrThrow(started.taskId)).taskCapabilities).toBeNull();
+    expect((await briefOf(stack, started.taskId)).capabilities).toBeUndefined();
     const request = llm.requestsFor('mock-main').find(isTaskRequest('TASK-N'))!;
     const tools = toolsOf(request);
     expect(tools).not.toContain('mcp_alpha_');
     expect(tools).not.toContain('mcp_beta_');
     expect(tools).toContain('capability_search');
     expect(systemOf(request)).not.toContain('本任务已挂上');
-    const call = stepsOf(stack, started.taskId).find(
+    const call = (await stepsOf(stack, started.taskId)).find(
       (s) => s.type === 'tool_result' && s.payload['toolName'] === 'capability_call',
     );
     expect(call?.payload['ok']).toBe(true);
@@ -258,7 +260,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().replyText('RESULT-BIG'),
       step().replyText('ok'),
     ]);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: '大服务器',
       instruction: 'TASK-BIG',
       sourceMessageIds: [],
@@ -272,7 +274,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     expect(tools).not.toContain('mcp_alpha_');
     expect(tools).toContain('capability_search');
     expect(systemOf(request)).not.toContain('本任务已挂上');
-    const call = stepsOf(stack, started.taskId).find(
+    const call = (await stepsOf(stack, started.taskId)).find(
       (s) => s.type === 'tool_result' && s.payload['toolName'] === 'capability_call',
     );
     expect(call?.payload['ok']).toBe(true);
@@ -281,7 +283,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
 
   it('a declared id that is not in the bot catalog is INVALID_INPUT and lists the available ids; nothing is created', async () => {
     const { stack, bot, conv, host } = await start([ALPHA, BETA]);
-    expect(() =>
+    await expect(
       host.start(turnIdentity(bot.id, conv.id), {
         title: 'x',
         instruction: 'TASK-X',
@@ -289,8 +291,10 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         writes: false,
         capabilities: ['mcp:alpha', 'mcp:nope'],
       }),
-    ).toThrow(/不存在的能力 id：mcp:nope.*mcp:alpha、mcp:beta/);
-    expect(runsOf(stack).listTasks({ conversationId: conv.id, botId: bot.id })).toHaveLength(0);
+    ).rejects.toThrow(/不存在的能力 id：mcp:nope.*mcp:alpha、mcp:beta/);
+    expect(await runsOf(stack).listTasks({ conversationId: conv.id, botId: bot.id })).toHaveLength(
+      0,
+    );
 
     // Through the tool: the same failure comes back as a tool error.
     const tools = buildTaskTools({ identity: turnIdentity(bot.id, conv.id), tasks: host });
@@ -311,7 +315,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
 
   it('a bot without any external capability: declaring one lists "none available"', async () => {
     const { bot, conv, host } = await start([]);
-    expect(() =>
+    await expect(
       host.start(turnIdentity(bot.id, conv.id), {
         title: 'x',
         instruction: 'TASK-X',
@@ -319,7 +323,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         writes: false,
         capabilities: ['mcp:alpha'],
       }),
-    ).toThrow(/没有接入外部能力/);
+    ).rejects.toThrow(/没有接入外部能力/);
   }, 40_000);
 
   it('continues_task_id: the new task gets the union of the continued task capabilities and its own', async () => {
@@ -331,7 +335,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().replyText('ok'),
     ]);
     const turn = turnIdentity(bot.id, conv.id);
-    const first = host.start(turn, {
+    const first = await host.start(turn, {
       title: 'c1',
       instruction: 'TASK-C1',
       sourceMessageIds: [],
@@ -339,7 +343,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       capabilities: ['mcp:alpha'],
     });
     await waitDone(stack, first.taskId);
-    const second = host.start(turnIdentity(bot.id, conv.id, 'run_turn_cap2'), {
+    const second = await host.start(turnIdentity(bot.id, conv.id, 'run_turn_cap2'), {
       title: 'c2',
       instruction: 'TASK-C2',
       sourceMessageIds: [],
@@ -348,7 +352,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       capabilities: ['mcp:beta'],
     });
     await waitDone(stack, second.taskId);
-    expect(runsOf(stack).getOrThrow(second.taskId).taskCapabilities).toEqual([
+    expect((await runsOf(stack).getOrThrow(second.taskId)).taskCapabilities).toEqual([
       'mcp:alpha',
       'mcp:beta',
     ]);
@@ -376,13 +380,13 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().inTurn().replyText('ok'),
     ]);
     const turn = turnIdentity(bot.id, conv.id);
-    const w1 = host.start(turn, {
+    const w1 = await host.start(turn, {
       title: 'q1',
       instruction: 'TASK-Q1',
       sourceMessageIds: [],
       writes: true,
     });
-    const w2 = host.start(turn, {
+    const w2 = await host.start(turn, {
       title: 'q2',
       instruction: 'TASK-Q2',
       sourceMessageIds: [],
@@ -394,11 +398,11 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     // write-lease wait reason is transient — a shared lease is granted at
     // once, then the launched task parks on the provider slot).
     await waitFor(
-      () =>
-        (host.view(w2.taskId)?.queueReason ?? '').includes('并发额度') ? true : null,
+      async () =>
+        ((await host.view(w2.taskId))?.queueReason ?? '').includes('并发额度') ? true : null,
       { label: 'q2 waits for the model slot' },
     );
-    expect(runsOf(stack).getOrThrow(w2.taskId).status).toBe('queued');
+    expect((await runsOf(stack).getOrThrow(w2.taskId)).status).toBe('queued');
     await waitFor(() => (llm.requestsFor('mock-main').length >= 1 ? true : null), {
       label: 'w1 request held',
     });
@@ -418,7 +422,10 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     held.release();
     await waitDone(stack, w2.taskId);
     // The row still says what was declared; the mount follows the catalog at launch time.
-    expect(runsOf(stack).getOrThrow(w2.taskId).taskCapabilities).toEqual(['mcp:alpha', 'mcp:beta']);
+    expect((await runsOf(stack).getOrThrow(w2.taskId)).taskCapabilities).toEqual([
+      'mcp:alpha',
+      'mcp:beta',
+    ]);
     const request = llm.requestsFor('mock-main').find(isTaskRequest('TASK-Q2'))!;
     const tools = toolsOf(request);
     expect(tools).not.toContain('mcp_alpha_');
@@ -432,7 +439,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       step().expect(isTaskRequest('TASK-R')).replyText('RESULT-R'),
       step().replyText('ok'),
     ]);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: 'retry',
       instruction: 'TASK-R',
       sourceMessageIds: [],
@@ -441,26 +448,26 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     });
     await waitDone(stack, started.taskId);
     // Make it look failed (a crash / gate failure) so it can be retried.
-    runsOf(stack).update(started.taskId, { status: 'failed', error: 'boom' });
+    await runsOf(stack).update(started.taskId, { status: 'failed', error: 'boom' });
     llm.script('mock-main', [
       step().expect(isTaskRequest('TASK-R')).replyText('RESULT-R2'),
       step().replyText('ok'),
     ]);
-    const retried = host.retry(started.taskId);
+    const retried = await host.retry(started.taskId);
     await waitDone(stack, retried.id);
-    expect(runsOf(stack).getOrThrow(retried.id).taskCapabilities).toEqual(['mcp:beta']);
-    expect(briefOf(stack, retried.id).capabilities).toEqual(['mcp:beta']);
+    expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual(['mcp:beta']);
+    expect((await briefOf(stack, retried.id)).capabilities).toEqual(['mcp:beta']);
     const requests = llm.requestsFor('mock-main').filter(isTaskRequest('TASK-R'));
     expect(toolsOf(requests.at(-1)!)).toContain('mcp_beta_read_b');
   }, 40_000);
 
   describe('retry after connect-app (D91 follow-up): the newly connected capability is declared', () => {
-    const failWithSetup = (
+    const failWithSetup = async (
       stack: TestStack,
       taskId: string,
       setup: SetupRequirement,
-    ): void => {
-      runsOf(stack).update(taskId, { status: 'failed', error: 'setup', setup });
+    ): Promise<void> => {
+      await runsOf(stack).update(taskId, { status: 'failed', error: 'setup', setup });
     };
 
     it('custom OAuth target: mcp:{serverId} is merged into the retried task (row + brief), mounted inline', async () => {
@@ -469,7 +476,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C1')).replyText('RESULT'),
         step().replyText('ok'),
       ]);
-      const started = host.start(turnIdentity(bot.id, conv.id), {
+      const started = await host.start(turnIdentity(bot.id, conv.id), {
         title: 'c1',
         instruction: 'TASK-C1',
         sourceMessageIds: [],
@@ -477,7 +484,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         capabilities: ['mcp:alpha'],
       });
       await waitDone(stack, started.taskId);
-      failWithSetup(stack, started.taskId, {
+      await failWithSetup(stack, started.taskId, {
         kind: 'connect-app',
         target: { kind: 'custom', serverId: 'beta' },
         reason: 'not_connected',
@@ -486,13 +493,13 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C1')).replyText('RESULT2'),
         step().replyText('ok'),
       ]);
-      const retried = host.retry(started.taskId);
+      const retried = await host.retry(started.taskId);
       await waitDone(stack, retried.id);
-      expect(runsOf(stack).getOrThrow(retried.id).taskCapabilities).toEqual([
+      expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual([
         'mcp:alpha',
         'mcp:beta',
       ]);
-      expect(briefOf(stack, retried.id).capabilities).toEqual(['mcp:alpha', 'mcp:beta']);
+      expect((await briefOf(stack, retried.id)).capabilities).toEqual(['mcp:alpha', 'mcp:beta']);
       const last = llm.requestsFor('mock-main').filter(isTaskRequest('TASK-C1')).at(-1)!;
       expect(toolsOf(last)).toContain('mcp_alpha_read_a');
       expect(toolsOf(last)).toContain('mcp_beta_read_b');
@@ -504,15 +511,15 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C2')).replyText('RESULT'),
         step().replyText('ok'),
       ]);
-      const started = host.start(turnIdentity(bot.id, conv.id), {
+      const started = await host.start(turnIdentity(bot.id, conv.id), {
         title: 'c2',
         instruction: 'TASK-C2',
         sourceMessageIds: [],
         writes: false,
       });
       await waitDone(stack, started.taskId);
-      expect(runsOf(stack).getOrThrow(started.taskId).taskCapabilities).toBeNull();
-      failWithSetup(stack, started.taskId, {
+      expect((await runsOf(stack).getOrThrow(started.taskId)).taskCapabilities).toBeNull();
+      await failWithSetup(stack, started.taskId, {
         kind: 'connect-app',
         target: { kind: 'catalog', connectorId: 'github' },
         connectionId: 'conn_gh',
@@ -522,10 +529,10 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C2')).replyText('RESULT2'),
         step().replyText('ok'),
       ]);
-      const retried = host.retry(started.taskId);
+      const retried = await host.retry(started.taskId);
       await waitDone(stack, retried.id);
       // Not in the catalog / not ready yet: declared anyway (the mount intersects with ready).
-      expect(runsOf(stack).getOrThrow(retried.id).taskCapabilities).toEqual(['app:github']);
+      expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual(['app:github']);
     }, 40_000);
 
     it('already declared → not duplicated; other setup kinds → declaration untouched', async () => {
@@ -534,7 +541,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C3')).replyText('RESULT'),
         step().replyText('ok'),
       ]);
-      const started = host.start(turnIdentity(bot.id, conv.id), {
+      const started = await host.start(turnIdentity(bot.id, conv.id), {
         title: 'c3',
         instruction: 'TASK-C3',
         sourceMessageIds: [],
@@ -542,7 +549,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         capabilities: ['mcp:beta'],
       });
       await waitDone(stack, started.taskId);
-      failWithSetup(stack, started.taskId, {
+      await failWithSetup(stack, started.taskId, {
         kind: 'connect-app',
         target: { kind: 'custom', serverId: 'beta' },
         reason: 'expired',
@@ -551,19 +558,19 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C3')).replyText('RESULT2'),
         step().replyText('ok'),
       ]);
-      const retried = host.retry(started.taskId);
+      const retried = await host.retry(started.taskId);
       await waitDone(stack, retried.id);
-      expect(runsOf(stack).getOrThrow(retried.id).taskCapabilities).toEqual(['mcp:beta']);
+      expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual(['mcp:beta']);
 
       // A different setup kind (mail) leaves the declaration as it was.
-      failWithSetup(stack, retried.id, { kind: 'mail-account' });
+      await failWithSetup(stack, retried.id, { kind: 'mail-account' });
       llm.script('mock-main', [
         step().expect(isTaskRequest('TASK-C3')).replyText('RESULT3'),
         step().replyText('ok'),
       ]);
-      const again = host.retry(retried.id);
+      const again = await host.retry(retried.id);
       await waitDone(stack, again.id);
-      expect(runsOf(stack).getOrThrow(again.id).taskCapabilities).toEqual(['mcp:beta']);
+      expect((await runsOf(stack).getOrThrow(again.id)).taskCapabilities).toEqual(['mcp:beta']);
     }, 60_000);
 
     it('over TASK_CAPABILITIES_MAX: the connected one is not merged (warn), the old declaration stays', async () => {
@@ -577,7 +584,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C4')).replyText('RESULT'),
         step().replyText('ok'),
       ]);
-      const started = host.start(turnIdentity(bot.id, conv.id), {
+      const started = await host.start(turnIdentity(bot.id, conv.id), {
         title: 'c4',
         instruction: 'TASK-C4',
         sourceMessageIds: [],
@@ -585,7 +592,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         capabilities: declared,
       });
       await waitDone(stack, started.taskId);
-      failWithSetup(stack, started.taskId, {
+      await failWithSetup(stack, started.taskId, {
         kind: 'connect-app',
         target: { kind: 'custom', serverId: `s${TASK_CAPABILITIES_MAX}` },
         reason: 'not_connected',
@@ -594,9 +601,9 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         step().expect(isTaskRequest('TASK-C4')).replyText('RESULT2'),
         step().replyText('ok'),
       ]);
-      const retried = host.retry(started.taskId);
+      const retried = await host.retry(started.taskId);
       await waitDone(stack, retried.id);
-      expect(runsOf(stack).getOrThrow(retried.id).taskCapabilities).toEqual(declared);
+      expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual(declared);
     }, 60_000);
   });
 
@@ -619,7 +626,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
         .expect((req) => req.lastUserText().includes('<process_record>'))
         .replyText('压缩后的结论'),
     ]);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: '子代理',
       instruction: 'TASK-S',
       sourceMessageIds: [],
@@ -633,16 +640,16 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     expect(subTools).not.toContain('mcp_alpha_write_a');
     expect(subTools).not.toContain('mcp_beta_');
     expect(subTools).toContain('capability_search');
-    const sub = runsOf(stack)
-      .listByConversation(conv.id, 50)
-      .find((r) => r.loopType === 'subagent' && r.parentRunId === started.taskId)!;
-    const search = stepsOf(stack, sub.id).find(
+    const sub = (await runsOf(stack).listByConversation(conv.id, 50)).find(
+      (r) => r.loopType === 'subagent' && r.parentRunId === started.taskId,
+    )!;
+    const search = (await stepsOf(stack, sub.id)).find(
       (s) => s.type === 'tool_result' && s.payload['toolName'] === 'capability_search',
     );
     const text = String(search?.payload['content']);
     expect(text).toContain('mcp_beta_read_b');
     expect(text).not.toContain('mcp_beta_write_b');
-    const call = stepsOf(stack, sub.id).find(
+    const call = (await stepsOf(stack, sub.id)).find(
       (s) => s.type === 'tool_result' && s.payload['toolName'] === 'capability_call',
     );
     expect(call?.payload['ok']).toBe(true);

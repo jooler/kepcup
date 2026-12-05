@@ -17,7 +17,9 @@ import { step } from '@kepcup/testkit';
 const stacks: TestStack[] = [];
 
 afterEach(async () => {
-  for (const stack of stacks.splice(0)) await stack.cleanup();
+  for (const stack of stacks.splice(0)) {
+    await stack.cleanup();
+  }
 });
 
 async function start(): Promise<TestStack> {
@@ -142,13 +144,13 @@ describe('conversation compaction', () => {
     const domain = core.services.domain;
     if (domain === null) throw new Error('core domain services unavailable');
     for (let i = 0; i < count; i += 1) {
-      domain.messages.append({
+      await domain.messages.append({
         conversationId,
         senderType: 'user',
         kind: 'text',
         text: `消息 ${i + 1}`,
       });
-      domain.messages.append({
+      await domain.messages.append({
         conversationId,
         senderType: 'bot',
         senderBotId: botId,
@@ -204,7 +206,7 @@ describe('conversation compaction', () => {
     expect(llm.requestsFor('mock-light').length).toBeGreaterThanOrEqual(1);
     const domain = core.services.domain;
     if (domain === null) throw new Error('core domain services unavailable');
-    const compactions = domain.messages.listCompactions(conv.id);
+    const compactions = await domain.messages.listCompactions(conv.id);
     expect(compactions).toHaveLength(1);
     expect(compactions[0]).toMatchObject({
       seq: 1,
@@ -213,7 +215,7 @@ describe('conversation compaction', () => {
       status: 'partial',
     });
     // 旧 conversation_summary enqueue 已下线：结算只登记新 job。
-    expect(domain.jobs.latestByDedupeKey(`conversation_summary:${conv.id}`)).toBeNull();
+    expect(await domain.jobs.latestByDedupeKey(`conversation_summary:${conv.id}`)).toBeNull();
 
     // The next response run sees the summary in its context.
     await sendBatch(core, conv.id, ['继续']);
@@ -264,15 +266,18 @@ describe('conversation compaction', () => {
     await seedClosedRounds(core, conv.id, bot.id, 50);
     await sendBatch(core, conv.id, ['第 51 条']);
     await waitForRun(core, conv.id, 'completed');
-    await waitFor(async () => (domain.messages.latestCompaction(conv.id)?.summary ? true : null), {
-      timeoutMs: 20_000,
-      label: 'partial compaction landed',
-    });
-    const compaction = domain.messages.latestCompaction(conv.id)!;
+    await waitFor(
+      async () => ((await domain.messages.latestCompaction(conv.id))?.summary ? true : null),
+      {
+        timeoutMs: 20_000,
+        label: 'partial compaction landed',
+      },
+    );
+    const compaction = (await domain.messages.latestCompaction(conv.id))!;
     const marker = compaction.endSeq;
-    const tail = domain.messages
-      .list(conv.id, { limit: 500 })
-      .filter((message) => message.seq > marker);
+    const tail = (await domain.messages.list(conv.id, { limit: 500 })).filter(
+      (message) => message.seq > marker,
+    );
     expect(tail.length).toBeGreaterThan(30);
     const oldestTail = tail[0]!;
 
@@ -307,13 +312,13 @@ describe('conversation compaction', () => {
 
     // 手工落一条覆盖 [seq 1..2] 的压缩记录（marker=2），再在 marker 之后
     // 写 520 条（500 页 + 20 页）：分页游标必须刚好跨过第一页边界。
-    const first = domain.messages.append({
+    const first = await domain.messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
       text: '起点',
     });
-    const second = domain.messages.append({
+    const second = await domain.messages.append({
       conversationId: conv.id,
       senderType: 'bot',
       senderBotId: bot.id,
@@ -321,7 +326,7 @@ describe('conversation compaction', () => {
       text: '起点回复',
     });
     expect(
-      domain.messages.setCompaction({
+      await domain.messages.setCompaction({
         conversationId: conv.id,
         seq: 1,
         summary: '分页测试摘要',
@@ -340,7 +345,7 @@ describe('conversation compaction', () => {
 
     const tailIds: string[] = [];
     for (let i = 0; i < 520; i += 1) {
-      const message = domain.messages.append(
+      const message = await domain.messages.append(
         i % 2 === 0
           ? { conversationId: conv.id, senderType: 'user', kind: 'text', text: `分页消息 ${i}` }
           : {
@@ -386,20 +391,20 @@ describe('conversation compaction', () => {
     const domain = core.services.domain;
     if (domain === null) throw new Error('core domain services unavailable');
 
-    const first = domain.messages.append({
+    const first = await domain.messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
       text: '起点',
     });
-    const second = domain.messages.append({
+    const second = await domain.messages.append({
       conversationId: conv.id,
       senderType: 'bot',
       senderBotId: bot.id,
       kind: 'text',
       text: '起点回复',
     });
-    domain.messages.setCompaction({
+    await domain.messages.setCompaction({
       conversationId: conv.id,
       seq: 1,
       summary: '回滚测试摘要',
@@ -416,9 +421,9 @@ describe('conversation compaction', () => {
     });
     // 40 轮（80 条）> 旧窗口 30 条，但 < 压缩阈值 50 轮 → 不会触发新压缩。
     await seedClosedRounds(core, conv.id, bot.id, 40);
-    const tail = domain.messages
-      .list(conv.id, { limit: 500 })
-      .filter((message) => message.seq > second.seq);
+    const tail = (await domain.messages.list(conv.id, { limit: 500 })).filter(
+      (message) => message.seq > second.seq,
+    );
     expect(tail.length).toBeGreaterThan(30);
     const oldestTail = tail[0]!;
 
@@ -483,7 +488,9 @@ describe('conversation compaction', () => {
           : null,
       { timeoutMs: 20_000, label: 'compaction running' },
     );
-    expect(domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`)).not.toBeNull();
+    expect(
+      await domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`),
+    ).not.toBeNull();
 
     // 压缩卡在模型调用上时，新 turn 仍然完成（单飞只挡重复压缩）。
     await sendBatch(core, conv.id, ['第二条']);
@@ -499,10 +506,13 @@ describe('conversation compaction', () => {
     );
 
     llm.releaseAll();
-    await waitFor(async () => (domain.messages.latestCompaction(conv.id)?.summary ? true : null), {
-      timeoutMs: 20_000,
-      label: 'compaction landed',
-    });
+    await waitFor(
+      async () => ((await domain.messages.latestCompaction(conv.id))?.summary ? true : null),
+      {
+        timeoutMs: 20_000,
+        label: 'compaction landed',
+      },
+    );
     await waitFor(
       async () =>
         (await listRuns(core, conv.id)).filter(
@@ -512,8 +522,8 @@ describe('conversation compaction', () => {
           : null,
       { timeoutMs: 20_000, label: 'single compaction run' },
     );
-    expect(domain.messages.listCompactions(conv.id)).toHaveLength(1);
-    expect(domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
+    expect(await domain.messages.listCompactions(conv.id)).toHaveLength(1);
+    expect(await domain.jobs.activeByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
   }, 40_000);
 
   it('占比阈值：最近 turn run 的 contextTokens 越过窗口 0.5 即入队（1 轮也触发）', async () => {
@@ -537,12 +547,15 @@ describe('conversation compaction', () => {
 
     await sendBatch(core, conv.id, ['只有一轮']);
     await waitForRun(core, conv.id, 'completed');
-    await waitFor(async () => (domain.messages.latestCompaction(conv.id)?.summary ? true : null), {
-      timeoutMs: 20_000,
-      label: 'ratio-triggered compaction',
-    });
+    await waitFor(
+      async () => ((await domain.messages.latestCompaction(conv.id))?.summary ? true : null),
+      {
+        timeoutMs: 20_000,
+        label: 'ratio-triggered compaction',
+      },
+    );
 
-    expect(domain.messages.latestCompaction(conv.id)).toMatchObject({
+    expect(await domain.messages.latestCompaction(conv.id)).toMatchObject({
       seq: 1,
       rounds: 1,
       status: 'ok',
@@ -593,8 +606,8 @@ describe('conversation compaction', () => {
     );
 
     // 轮数只有 1 轮（< 50），占比也不得来自 task run → 不应有压缩 job / run。
-    expect(domain.messages.listCompactions(conv.id)).toEqual([]);
-    expect(domain.jobs.latestByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
+    expect(await domain.messages.listCompactions(conv.id)).toEqual([]);
+    expect(await domain.jobs.latestByDedupeKey(`conversation_compaction:${conv.id}`)).toBeNull();
     expect(
       (await listRuns(core, conv.id)).some(
         (run: { loopType: string }) => run.loopType === 'conversation_compaction',

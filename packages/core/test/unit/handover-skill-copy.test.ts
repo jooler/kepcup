@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { openRepository } from 'es-git';
 
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -47,26 +48,27 @@ function makeRig(): Rig {
   const clock: Clock = { now: () => 1_000_000 + tick++ };
   const skills = new SkillsService({
     paths,
-    db,
+    db: createSqliteDatabase(db),
     clock,
     logger: stubLogger,
     bots: {
-      get: (id) => (id === 'bot_a' || id === 'bot_b' ? { id, name: id, status: 'active' } : null),
+      get: async (id) =>
+        id === 'bot_a' || id === 'bot_b' ? { id, name: id, status: 'active' } : null,
     },
     publish: () => {},
-    jobs: { enqueue: () => 'job_x' },
+    jobs: { enqueue: async () => 'job_x' },
   });
   return { skills, db, paths };
 }
 
-function installImported(rig: Rig, botId: string, name: string): void {
+async function installImported(rig: Rig, botId: string, name: string): Promise<void> {
   const stagingDir = path.join(rig.paths.cacheDir, 'staging', `${name}-${botId}`);
   mkdirSync(stagingDir, { recursive: true });
   writeFileSync(
     path.join(stagingDir, 'SKILL.md'),
     `---\nname: ${name}\ndescription: ${name} 的描述\n---\n正文`,
   );
-  rig.skills.installImported({
+  await rig.skills.installImported({
     botId,
     conversationId: 'conv_x',
     name,
@@ -88,27 +90,27 @@ async function authorSkill(rig: Rig, botId: string, name: string): Promise<void>
   );
   writeFileSync(path.join(draft, 'scripts', 'run.sh'), '#!/usr/bin/env bash\necho ok\n');
   await rig.skills.promoteAuthored({ botId, name, draftDir: draft });
-  rig.skills.activateAuthored(botId, name);
+  await rig.skills.activateAuthored(botId, name);
 }
 
 describe('SkillsService.copyForHandover (D88 P1)', () => {
   it('imported: B gets a row on the same library version; status carries over; idempotent', async () => {
     const rig = makeRig();
-    installImported(rig, 'bot_a', 'deploy');
-    rig.skills.disable('bot_a', 'deploy');
+    await installImported(rig, 'bot_a', 'deploy');
+    await rig.skills.disable('bot_a', 'deploy');
     const libraries = () =>
       (rig.db.prepare('select count(*) as n from skill_library').get() as { n: number }).n;
     expect(libraries()).toBe(1);
 
-    expect(rig.skills.isHandoverCopy('bot_a', 'bot_b', 'deploy')).toBe(false);
+    expect(await rig.skills.isHandoverCopy('bot_a', 'bot_b', 'deploy')).toBe(false);
     await rig.skills.copyForHandover({
       fromBotId: 'bot_a',
       toBotId: 'bot_b',
       name: 'deploy',
       fromName: 'A',
     });
-    const source = rig.skills.botSkillRow('bot_a', 'deploy')!;
-    const copy = rig.skills.botSkillRow('bot_b', 'deploy')!;
+    const source = (await rig.skills.botSkillRow('bot_a', 'deploy'))!;
+    const copy = (await rig.skills.botSkillRow('bot_b', 'deploy'))!;
     expect(copy).toMatchObject({
       kind: 'imported',
       library_id: source.library_id,
@@ -116,7 +118,7 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
     });
     // No re-clone: still one library version, shared by reference.
     expect(libraries()).toBe(1);
-    expect(rig.skills.isHandoverCopy('bot_a', 'bot_b', 'deploy')).toBe(true);
+    expect(await rig.skills.isHandoverCopy('bot_a', 'bot_b', 'deploy')).toBe(true);
     // Re-entrant.
     await rig.skills.copyForHandover({
       fromBotId: 'bot_a',
@@ -124,16 +126,16 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
       name: 'deploy',
       fromName: 'A',
     });
-    expect(rig.skills.rowsForBot('bot_b')).toHaveLength(1);
+    expect(await rig.skills.rowsForBot('bot_b')).toHaveLength(1);
     // A uninstalling keeps B's reference alive (reference-counted library).
-    rig.skills.uninstall('bot_a', 'deploy');
+    await rig.skills.uninstall('bot_a', 'deploy');
     expect(libraries()).toBe(1);
-    expect(rig.skills.entryFor('bot_b', 'deploy')!.description).toContain('deploy');
+    expect((await rig.skills.entryFor('bot_b', 'deploy'))!.description).toContain('deploy');
   });
 
   it('a same-name private skill on B is never overwritten', async () => {
     const rig = makeRig();
-    installImported(rig, 'bot_a', 'deploy');
+    await installImported(rig, 'bot_a', 'deploy');
     await authorSkill(rig, 'bot_b', 'deploy');
     await expect(
       rig.skills.copyForHandover({
@@ -143,7 +145,7 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
         fromName: 'A',
       }),
     ).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
-    expect(rig.skills.botSkillRow('bot_b', 'deploy')!.kind).toBe('authored');
+    expect((await rig.skills.botSkillRow('bot_b', 'deploy'))!.kind).toBe('authored');
   });
 
   it('authored: the directory is copied into B’s repository and committed「从 A 复制」(real git)', async () => {
@@ -159,7 +161,7 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
     const target = botSkillDir(rig.paths, 'bot_b', 'weekly');
     expect(readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toContain('自己写的 weekly');
     expect(existsSync(path.join(target, 'scripts', 'run.sh'))).toBe(true);
-    expect(rig.skills.botSkillRow('bot_b', 'weekly')).toMatchObject({
+    expect(await rig.skills.botSkillRow('bot_b', 'weekly')).toMatchObject({
       kind: 'authored',
       status: 'active',
       library_id: null,
@@ -173,23 +175,23 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
     expect(existsSync(botSkillDir(rig.paths, 'bot_b', 'other'))).toBe(true);
     const repo = await openRepository(botSkillsRoot(rig.paths, 'bot_b'));
     expect(repo.head().target()).toBeTruthy();
-    expect(rig.skills.isHandoverCopy('bot_a', 'bot_b', 'weekly')).toBe(true);
+    expect(await rig.skills.isHandoverCopy('bot_a', 'bot_b', 'weekly')).toBe(true);
     // Edits on one side do not affect the other (an independent copy).
-    rig.skills.disable('bot_a', 'weekly');
-    expect(rig.skills.botSkillRow('bot_b', 'weekly')!.status).toBe('active');
+    await rig.skills.disable('bot_a', 'weekly');
+    expect((await rig.skills.botSkillRow('bot_b', 'weekly'))!.status).toBe('active');
   });
 
   it('authored: a disabled skill stays disabled on B', async () => {
     const rig = makeRig();
     await authorSkill(rig, 'bot_a', 'weekly');
-    rig.skills.disable('bot_a', 'weekly');
+    await rig.skills.disable('bot_a', 'weekly');
     await rig.skills.copyForHandover({
       fromBotId: 'bot_a',
       toBotId: 'bot_b',
       name: 'weekly',
       fromName: 'A',
     });
-    expect(rig.skills.botSkillRow('bot_b', 'weekly')).toMatchObject({
+    expect(await rig.skills.botSkillRow('bot_b', 'weekly')).toMatchObject({
       kind: 'authored',
       status: 'disabled',
     });
@@ -211,6 +213,6 @@ describe('SkillsService.copyForHandover (D88 P1)', () => {
       fromName: 'A',
     });
     expect(readFileSync(path.join(target, 'SKILL.md'), 'utf8')).toContain('自己写的 weekly');
-    expect(rig.skills.isHandoverCopy('bot_a', 'bot_b', 'weekly')).toBe(true);
+    expect(await rig.skills.isHandoverCopy('bot_a', 'bot_b', 'weekly')).toBe(true);
   });
 });

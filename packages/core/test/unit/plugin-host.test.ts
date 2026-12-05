@@ -20,10 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pluginManifestSchema, type PluginRuntimeStatePayload } from '@kepcup/shared';
 import { BotsService } from '../../src/domain/bots.js';
 import { MediaService } from '../../src/media/service.js';
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { systemClock } from '../../src/infra/clock.js';
 import { createCapabilityModelMaterializer } from '../../src/plugins/materializers/capability-model.js';
@@ -137,11 +134,11 @@ function makeLogger() {
 function makeSecrets() {
   const values = new Map<string, string>();
   return {
-    hasValue: (name: string) => values.has(name),
-    getValue: (name: string) => values.get(name) ?? null,
-    setValue: (name: string, value: string) => void values.set(name, value),
-    removeValue: (name: string) => void values.delete(name),
-    names: () => [...values.keys()],
+    hasValue: async (name: string) => values.has(name),
+    getValue: async (name: string) => values.get(name) ?? null,
+    setValue: async (name: string, value: string) => void values.set(name, value),
+    removeValue: async (name: string) => void values.delete(name),
+    names: async () => [...values.keys()],
   };
 }
 
@@ -191,15 +188,12 @@ interface RigOptions {
   rssWarnBytes?: number;
 }
 
-function makeRig(options: RigOptions = {}) {
+async function makeRig(options: RigOptions = {}) {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   const { logger, logs } = makeLogger();
   const clock = systemClock;
   const secrets = makeSecrets();
@@ -242,7 +236,9 @@ function makeRig(options: RigOptions = {}) {
   registry.attachInstanceTeardown((pluginId) => pluginInstances.deleteAllOf(pluginId));
   pluginInstances.registerMaterializer('capability-model', createCapabilityModelMaterializer());
   const bots = new BotsService(db, clock);
-  bots.attachPluginDirectory({ installed: (pluginId) => store.get(pluginId) !== null });
+  bots.attachPluginDirectory({
+    installed: async (pluginId) => (await store.get(pluginId)) !== null,
+  });
   const storage = new PluginStorageStore({ db, clock });
   const bridge = new CapabilityBridge({
     registry,
@@ -273,9 +269,9 @@ function makeRig(options: RigOptions = {}) {
     ...(options.rssWarnBytes !== undefined ? { rssWarnBytes: options.rssWarnBytes } : {}),
   });
   registry.attachRuntimeStop((pluginId) => host.dispose(pluginId));
-  registry.attachRuntimeTeardown((pluginId) => {
+  registry.attachRuntimeTeardown(async (pluginId) => {
     host.dispose(pluginId);
-    bridge.clearStorage(pluginId);
+    await bridge.clearStorage(pluginId);
   });
   const settings = {
     get: () => ({
@@ -302,7 +298,7 @@ function makeRig(options: RigOptions = {}) {
       registry,
       instances: instanceStore,
       secrets: { getValue: secrets.getValue },
-      botRuntimeOf: (botId) => bots.get(botId)?.profile.runtime ?? null,
+      botRuntimeOf: async (botId) => (await bots.get(botId))?.profile.runtime ?? null,
       logger: logger as never,
       hostedAdapterOf: (pluginId) => host.adapterFor(pluginId),
     }),
@@ -336,7 +332,7 @@ function makeRig(options: RigOptions = {}) {
   };
 }
 
-type Rig = ReturnType<typeof makeRig>;
+type Rig = Awaited<ReturnType<typeof makeRig>>;
 
 const RUNTIME_EVENTS = (rig: Rig): PluginRuntimeStatePayload[] =>
   rig.events
@@ -476,7 +472,7 @@ function dataPluginSource(): string {
 
 /** 安装探针 + 建一个实例（探针无凭据字段），返回插件 id 对应的 rig。 */
 async function withProbe(options: RigOptions = {}) {
-  const rig = makeRig(options);
+  const rig = await makeRig(options);
   await rig.installSource(probeSource());
   const instance = await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
   return { rig, instanceId: instance.id };
@@ -513,12 +509,12 @@ async function callProbe(
 describe('PluginHost 真实子进程（D125 P2）', () => {
   it('参考插件端到端：Bot 绑定条目 → media.generateImage 走子进程出 1×1 PNG；假视频任务轮询成功', async () => {
     // 参考插件的假实现耗时 2.2s（两次 1.1s 延迟）：这里用契约默认超时。
-    const rig = makeRig({ callTimeoutOverride: {} });
+    const rig = await makeRig({ callTimeoutOverride: {} });
     await rig.installSource(referenceSource());
     const instance = await rig.pluginInstances.create(REFERENCE_ID, {}, 'capability-model');
-    const bot = rig.bots.create({ identity: { name: '参考插件 Bot' } });
-    rig.bots.setPluginIds(bot.id, [REFERENCE_ID]);
-    rig.bots.setCapabilityEntries(bot.id, [
+    const bot = await rig.bots.create({ identity: { name: '参考插件 Bot' } });
+    await rig.bots.setPluginIds(bot.id, [REFERENCE_ID]);
+    await rig.bots.setCapabilityEntries(bot.id, [
       { plugin: REFERENCE_ID, entry: 'reference-image' },
       { plugin: REFERENCE_ID, entry: 'reference-video' },
     ]);
@@ -634,11 +630,11 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }) as typeof fetch;
-    const rig = makeRig({ fetchImpl, callTimeoutOverride: {} });
+    const rig = await makeRig({ fetchImpl, callTimeoutOverride: {} });
     await rig.installSource(pilotSource());
 
     // 实例字段声明面：apiKey 敏感必填 → 实例表单 + secrets（DEV-114 与试点同一条链）。
-    const summary = rig.registry.list().find((plugin) => plugin.id === PILOT_ID);
+    const summary = (await rig.registry.list()).find((plugin) => plugin.id === PILOT_ID);
     expect(summary?.instanceFields.map((field) => field.key)).toEqual(['apiKey']);
     // PILOT_MODEL 必须与插件清单条目一致：manifest 换 model 而测试仍断言旧 id 会让
     // 真机协议错误漏测（DEV-124 的 url error 教训）。
@@ -663,14 +659,14 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       { apiKey: 'sk-pilot' },
       'capability-model',
     );
-    expect(rig.secrets.getValue(pluginInstanceSecretName(PILOT_ID, instance.id, 'apiKey'))).toBe(
-      'sk-pilot',
-    );
+    expect(
+      await rig.secrets.getValue(pluginInstanceSecretName(PILOT_ID, instance.id, 'apiKey')),
+    ).toBe('sk-pilot');
 
     // Bot 绑定执行型条目 → MediaService 解析到托管适配器。
-    const bot = rig.bots.create({ identity: { name: '百炼试点 Bot' } });
-    rig.bots.setPluginIds(bot.id, [PILOT_ID]);
-    rig.bots.setCapabilityEntries(bot.id, [{ plugin: PILOT_ID, entry: PILOT_ENTRY_ID }]);
+    const bot = await rig.bots.create({ identity: { name: '百炼试点 Bot' } });
+    await rig.bots.setPluginIds(bot.id, [PILOT_ID]);
+    await rig.bots.setCapabilityEntries(bot.id, [{ plugin: PILOT_ID, entry: PILOT_ENTRY_ID }]);
     const phases: string[] = [];
     const image = await rig.media.generateImage(
       { prompt: '一只在窗台上的橘猫' },
@@ -736,7 +732,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
         { status, headers: { 'content-type': 'application/json' } },
       );
     }) as typeof fetch;
-    const rig = makeRig({ fetchImpl, callTimeoutOverride: {} });
+    const rig = await makeRig({ fetchImpl, callTimeoutOverride: {} });
     await rig.installSource(pilotSource());
     const instance = await rig.pluginInstances.create(
       PILOT_ID,
@@ -779,7 +775,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       }
       return new Response(JSON.stringify({ output: { task_status: 'PENDING' } }), { status: 200 });
     }) as typeof fetch;
-    const rig = makeRig({
+    const rig = await makeRig({
       fetchImpl,
       callTimeoutOverride: { 'media.generateImage': 8_000 },
     });
@@ -855,7 +851,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
         { status: 200 },
       );
     }) as typeof fetch;
-    const rig = makeRig({ fetchImpl: pluginFetch, callTimeoutOverride: {} });
+    const rig = await makeRig({ fetchImpl: pluginFetch, callTimeoutOverride: {} });
     await rig.installSource(pilotSource());
     const instance = await rig.pluginInstances.create(
       PILOT_ID,
@@ -952,10 +948,10 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('数据目录不可用（同名文件占位）：启动失败置 error，调用得到 PLUGIN_CRASHED', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSource());
     await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
-    const botId = bindProbeBot(rig);
+    const botId = await bindProbeBot(rig);
     const dataDir = path.join(rig.home, 'plugin-data', 'io.test', 'runtime-probe');
     rmSync(dataDir, { recursive: true, force: true });
     writeFileSync(dataDir, 'not-a-directory');
@@ -994,9 +990,9 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('实例字段声明（DEV-114）：runtime.instanceFields → 实例表单 / secrets / 子进程 credentials + instanceId', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSourceWithInstanceFields());
-    const summary = rig.registry.list().find((plugin) => plugin.id === PROBE_ID);
+    const summary = (await rig.registry.list()).find((plugin) => plugin.id === PROBE_ID);
     expect(summary?.instanceFields.map((field) => field.key)).toEqual(['apiKey', 'region']);
 
     const instance = await rig.pluginInstances.create(
@@ -1005,9 +1001,9 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       'capability-model',
     );
     // 敏感字段值只进 secrets；实例摘要只报告「已设置」。
-    expect(rig.secrets.getValue(pluginInstanceSecretName(PROBE_ID, instance.id, 'apiKey'))).toBe(
-      'sk-from-form',
-    );
+    expect(
+      await rig.secrets.getValue(pluginInstanceSecretName(PROBE_ID, instance.id, 'apiKey')),
+    ).toBe('sk-from-form');
     expect(instance.values['apiKey']).toBeUndefined();
     expect(instance.storedSensitiveKeys).toContain('apiKey');
     expect(instance.values['region']).toBe('cn-shanghai');
@@ -1025,7 +1021,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('旧 SDK 兼容（D125 P4）：ready 未声明 features → 宿主不发送 instanceId，调用仍成功', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(legacyProbeSource());
     const instance = await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
     const ctx = (await callProbe(rig, instance.id, 'ctx')) as {
@@ -1065,7 +1061,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('更新扩权（D125 P4）：network.allow / 敏感实例字段扩大 → inspect 报差异、无 acknowledgeDiff 拒更新', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(runtimeSourceWithCapabilities({ networkAllow: ['example.invalid'] }));
     const v2 = runtimeSourceWithCapabilities({
       networkAllow: ['example.invalid', 'api.example.com'],
@@ -1098,7 +1094,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       acknowledgeDiff: true,
     });
     expect(updated.id).toBe(PROBE_ID);
-    const summary = rig.registry.list().find((plugin) => plugin.id === PROBE_ID);
+    const summary = (await rig.registry.list()).find((plugin) => plugin.id === PROBE_ID);
     expect(summary?.instanceFields.map((field) => field.key)).toEqual([
       'apiKey',
       'region',
@@ -1121,7 +1117,9 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
         params: { key: 'plugin:io_dtest_sother:instance:pli_x:apiKey' },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(rig.secrets.getValue('plugin:io_dtest_sother:instance:pli_x:apiKey')).toBe('sk-foreign');
+    expect(await rig.secrets.getValue('plugin:io_dtest_sother:instance:pli_x:apiKey')).toBe(
+      'sk-foreign',
+    );
     rig.host.disposeAll();
   });
 
@@ -1175,7 +1173,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
     rig.host.disposeAll();
 
     // 已 abort 的 signal：直接拒绝，不创建进程。
-    const preRig = makeRig();
+    const preRig = await makeRig();
     await preRig.installSource(probeSource());
     const preInstance = await preRig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
     const preAborted = new AbortController();
@@ -1215,7 +1213,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
 
   it('清单声明的调用超时生效：runtime.timeouts 1.5s → hang 在 1.5s 被杀（不是契约 120s）', async () => {
     // 不传 callTimeoutOverride：验证 manifest `runtime.timeouts` 是 host 的取值来源。
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSourceWithDeclaredTimeout(1_500));
     const instance = await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
     const startedAt = Date.now();
@@ -1325,7 +1323,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       })
     ).rig;
     await expect(
-      callProbe(privateRig, privateRig.pluginInstances.list(PROBE_ID)[0]!.id, 'net', {
+      callProbe(privateRig, (await privateRig.pluginInstances.list(PROBE_ID))[0]!.id, 'net', {
         params: { url: 'https://example.invalid/private' },
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_NETWORK_DENIED' });
@@ -1376,7 +1374,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('Host API storage：set/get/list/delete 往返；卸载清空 plugin_storage / secrets / 进程（61 验收）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSourceWithInstanceFields());
     const instance = await rig.pluginInstances.create(
       PROBE_ID,
@@ -1385,20 +1383,20 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
     );
     const instanceId = instance.id;
     const secretName = pluginInstanceSecretName(PROBE_ID, instanceId, 'apiKey');
-    expect(rig.secrets.getValue(secretName)).toBe('sk-uninstall');
+    expect(await rig.secrets.getValue(secretName)).toBe('sk-uninstall');
     const result = (await callProbe(rig, instanceId, 'storage')) as {
       images: Array<{ mimeType: string }>;
     };
     expect(result.images[0]?.mimeType).toBe('image/png+world+1');
     // 探针删除过自己的键，但桥的写入是真实的：直接再写一条，卸载后应清空。
-    rig.bridge.storageSet(PROBE_ID, 'leftover', { kept: true });
-    expect(rig.storage.list(PROBE_ID)).toEqual(['leftover']);
+    await rig.bridge.storageSet(PROBE_ID, 'leftover', { kept: true });
+    expect(await rig.storage.list(PROBE_ID)).toEqual(['leftover']);
     await rig.registry.uninstall(PROBE_ID);
-    expect(rig.storage.list(PROBE_ID)).toEqual([]);
+    expect(await rig.storage.list(PROBE_ID)).toEqual([]);
     // 卸载清理：进程终止、实例行与 secrets 清除（61 验收「卸载清理」）。
     expect(rig.host.statusOf(PROBE_ID).status).toBe('stopped');
-    expect(rig.instanceStore.list(PROBE_ID)).toEqual([]);
-    expect(rig.secrets.getValue(secretName)).toBeNull();
+    expect(await rig.instanceStore.list(PROBE_ID)).toEqual([]);
+    expect(await rig.secrets.getValue(secretName)).toBeNull();
     // 条目残留静默跳过：执行型插件不再出现在运行时列表里。
     expect((await rig.host.list()).some((row) => row.pluginId === PROBE_ID)).toBe(false);
     rig.host.disposeAll();
@@ -1445,7 +1443,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
     const { rig, instanceId } = await withProbe();
     // 同装一个数据型插件（无 runtime 段）：registry 里有它，但运行时列表不得出现。
     await rig.installSource(dataPluginSource());
-    expect(rig.store.get('io.test/data-only')).not.toBeNull();
+    expect(await rig.store.get('io.test/data-only')).not.toBeNull();
     await callProbe(rig, instanceId, 'ok');
     const rows = await rig.host.list();
     expect(rows.map((row) => row.pluginId)).toEqual([PROBE_ID]);
@@ -1526,23 +1524,23 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   // --- D125 P3：进度 / 取消的生产链路（工具 → MediaService → HostedAdapter → Host） ---
 
   /** 建 Bot 并绑定探针条目（MediaService 的条目路径要求 botId + 条目）。 */
-  const bindProbeBot = (
+  const bindProbeBot = async (
     rig: Rig,
     entries: Array<{ plugin: string; entry: string }> = [
       { plugin: PROBE_ID, entry: 'probe-image' },
     ],
-  ): string => {
-    const bot = rig.bots.create({ identity: { name: '探针 Bot' } });
-    rig.bots.setPluginIds(bot.id, [PROBE_ID]);
-    rig.bots.setCapabilityEntries(bot.id, entries);
+  ): Promise<string> => {
+    const bot = await rig.bots.create({ identity: { name: '探针 Bot' } });
+    await rig.bots.setPluginIds(bot.id, [PROBE_ID]);
+    await rig.bots.setCapabilityEntries(bot.id, entries);
     return bot.id;
   };
 
   it('进度链：host.progress 帧 → MediaService resolve.onProgress（宿主限速后透传）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSource());
     await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
-    const botId = bindProbeBot(rig);
+    const botId = await bindProbeBot(rig);
     const progress: unknown[] = [];
     const result = await rig.media.generateImage(
       { prompt: '进度测试' },
@@ -1556,10 +1554,10 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('来源回调（D125 补丁）：执行型插件条目 → onResolved({ pluginId })', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await rig.installSource(probeSource());
     await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
-    const botId = bindProbeBot(rig);
+    const botId = await bindProbeBot(rig);
     const origins: Array<{ pluginId?: string }> = [];
     await rig.media.generateImage(
       { prompt: '来源回调' },
@@ -1571,11 +1569,11 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('取消链（DEV-118）：MediaService resolve.signal → cancel 帧；活动历史标 CANCELLED', async () => {
-    const rig = makeRig({ callTimeoutOverride: { 'media.generateImage': 5_000 } });
+    const rig = await makeRig({ callTimeoutOverride: { 'media.generateImage': 5_000 } });
     await rig.installSource(probeSource());
     await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
     // probe-abort 条目 model = abortable：等宿主 cancel 帧后返回可区分结果。
-    const botId = bindProbeBot(rig, [{ plugin: PROBE_ID, entry: 'probe-abort' }]);
+    const botId = await bindProbeBot(rig, [{ plugin: PROBE_ID, entry: 'probe-abort' }]);
     const controller = new AbortController();
     const pending = rig.media.generateImage(
       { prompt: '取消测试' },
@@ -1631,18 +1629,18 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
   }
 
   it('hostApi 与当前 Host API 不匹配 → 拒装（PLUGIN_UPGRADE_REQUIRED）；语法非法 → PLUGIN_INVALID', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const mismatch = variantDir('hostapi-range', { hostApi: '^2' });
     await expect(rig.installSource(mismatch)).rejects.toMatchObject({
       code: 'PLUGIN_UPGRADE_REQUIRED',
     });
-    expect(rig.store.get(PROBE_ID)).toBeNull();
+    expect(await rig.store.get(PROBE_ID)).toBeNull();
     const invalid = variantDir('hostapi-invalid', { hostApi: 'banana' });
     await expect(rig.installSource(invalid)).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
   });
 
   it('runtime.timeouts 引用未注册契约方法 → 拒装（PLUGIN_INVALID）；合法键通过', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const unknown = variantDir('timeout-unknown', {
       timeouts: { 'media.notAMethod': 60_000 },
     });
@@ -1650,7 +1648,7 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
       code: 'PLUGIN_INVALID',
       message: expect.stringContaining('media.notAMethod'),
     });
-    expect(rig.store.get(PROBE_ID)).toBeNull();
+    expect(await rig.store.get(PROBE_ID)).toBeNull();
     const unknownContract = variantDir('timeout-contract', {
       timeouts: { 'search.query': 60_000 },
     });
@@ -1664,7 +1662,7 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
   });
 
   it('包内含 .node / .wasm / .dll / .so / .exe / 可执行位文件 → 拒装（PLUGIN_INVALID）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     for (const relative of [
       'lib/evil.node',
       'lib/evil.wasm',
@@ -1687,11 +1685,11 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
       ]);
       await expect(rig.installSource(executable)).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
     }
-    expect(rig.store.get(PROBE_ID)).toBeNull();
+    expect(await rig.store.get(PROBE_ID)).toBeNull();
   });
 
   it('runtime.entry 必须是 ESM：.cjs / 无扩展名 / .js 缺 package.json type module / 嵌套 package.json → 拒装', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     for (const relative of ['main.cjs', 'main']) {
       const dir = variantDir(`entry-${relative.replace('.', '-')}`, { entry: relative }, [
         { relative, text: 'globalThis.ok = 1;' },
@@ -1722,12 +1720,12 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
       { relative: 'package.json', text: '{"type":"module"}' },
     ]);
     await expect(rig.installSource(jsEsm)).resolves.toBeUndefined();
-    expect(rig.store.get(PROBE_ID)?.state).toBe('installed');
+    expect((await rig.store.get(PROBE_ID))?.state).toBe('installed');
     rig.host.disposeAll();
   });
 
   it('runtime.entry 指向包外 / 不存在 → 拒装（PLUGIN_INVALID）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const missing = variantDir('missing-entry', { entry: 'dist/missing.mjs' });
     await expect(rig.installSource(missing)).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
     const escape = variantDir('escape-entry', { entry: '../../../etc/passwd' });
@@ -1827,7 +1825,7 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
   });
 
   it('同意卡披露：registry.inspect 的 payload 带 runtime 披露（不含凭据值）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const info = await rig.registry.inspect({ kind: 'folder', path: probeSource() });
     expect(info.runtime).toEqual({
       hostApi: '^1',
@@ -1839,7 +1837,7 @@ describe('执行型插件安装管线（D125 步骤 4：层级 / entry / 包防�
   });
 
   it('同意卡披露：runtime.instanceFields 的敏感键进入 credentialFields（DEV-114）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const info = await rig.registry.inspect({
       kind: 'folder',
       path: probeSourceWithInstanceFields(),

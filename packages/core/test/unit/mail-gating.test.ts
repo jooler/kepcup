@@ -27,15 +27,15 @@ function identityOf(loopType: 'turn' | 'task', botId: string | null = 'bot_1'): 
   return { runId: 'run_1', botId, conversationId: 'conv_1', loopType };
 }
 
-function mailNames(input: {
+async function mailNames(input: {
   loopType: 'turn' | 'task';
   bound: unknown[];
   mailBound?: boolean;
   botId?: string | null;
-}): string[] {
+}): Promise<string[]> {
   const accountsForBot = vi.fn(() => input.bound);
   const mail = { accountsForBot } as unknown as MailService;
-  const tools = buildResponseTools({
+  const tools = await buildResponseTools({
     identity: identityOf(input.loopType, input.botId),
     deps: {
       messages: {} as never,
@@ -60,25 +60,27 @@ function mailNames(input: {
 }
 
 describe.each(['turn', 'task'] as const)('D91 mail gating (%s)', (loopType) => {
-  it('0 bindings → only mail_request_setup', () => {
-    expect(mailNames({ loopType, bound: [] })).toEqual(['mail_request_setup']);
+  it('0 bindings → only mail_request_setup', async () => {
+    expect(await mailNames({ loopType, bound: [] })).toEqual(['mail_request_setup']);
   });
 
-  it('1 binding → all read/write tools plus mail_request_setup (adding more mailboxes stays possible)', () => {
-    const names = mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }] });
+  it('1 binding → all read/write tools plus mail_request_setup (adding more mailboxes stays possible)', async () => {
+    const names = await mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }] });
     expect([...names].sort()).toEqual([...MAIL_TOOLS, 'mail_request_setup'].sort());
   });
 
-  it('an explicit mailBound decision wins over a second lookup', () => {
-    expect(mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }], mailBound: false })).toEqual([
-      'mail_request_setup',
-    ]);
-    expect(mailNames({ loopType, bound: [], mailBound: true })).toHaveLength(MAIL_TOOLS.length + 1);
+  it('an explicit mailBound decision wins over a second lookup', async () => {
+    expect(
+      await mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }], mailBound: false }),
+    ).toEqual(['mail_request_setup']);
+    expect(await mailNames({ loopType, bound: [], mailBound: true })).toHaveLength(
+      MAIL_TOOLS.length + 1,
+    );
   });
 
-  it('no bot context → counts as unbound', () => {
-    expect(mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }], botId: null })).toEqual([
-      'mail_request_setup',
-    ]);
+  it('no bot context → counts as unbound', async () => {
+    expect(
+      await mailNames({ loopType, bound: [{ id: 'mal_1', pluginId: null }], botId: null }),
+    ).toEqual(['mail_request_setup']);
   });
 });

@@ -29,8 +29,10 @@ afterAll(async () => {
 const HTML = '<!DOCTYPE html><html><body></body></html>';
 
 /** 建一个声明了 ai.chat 的微应用并 open 出 resourceId；返回卡片消息 id。 */
-async function createMicroApp(permissions: string[]): Promise<{ widgetId: string; messageId: string }> {
-  const created = core.services.widgets!.create({
+async function createMicroApp(
+  permissions: string[],
+): Promise<{ widgetId: string; messageId: string }> {
+  const created = await core.services.widgets!.create({
     botId,
     conversationId,
     title: '小小英语角',
@@ -106,8 +108,8 @@ describe('microApps.ai（模型平面）', () => {
     const countMessages = (): number =>
       Number(
         (
-          core.services.mainDb!
-            .prepare('select count(*) as n from messages where conversation_id = ?')
+          core.services
+            .mainDb!.prepare('select count(*) as n from messages where conversation_id = ?')
             .get(conversationId) as { n: number | bigint }
         ).n,
       );
@@ -229,7 +231,9 @@ describe('microApps.ai（模型平面）', () => {
     const now = new Date();
     const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     core.services
-      .mainDb!.prepare('insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 999, 999999)')
+      .mainDb!.prepare(
+        'insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 999, 999999)',
+      )
       .run(app.widgetId, day);
     await expect(
       core.rpc.call('microApps.ai.chat', {
@@ -240,7 +244,9 @@ describe('microApps.ai（模型平面）', () => {
       }),
     ).rejects.toMatchObject({ code: 'MICRO_APP_AI_QUOTA' });
     // 清掉顶格数据：不影响后续用例的 Bot 级预算。
-    core.services.mainDb!.prepare('delete from micro_app_usage where widget_id = ?').run(app.widgetId);
+    core.services
+      .mainDb!.prepare('delete from micro_app_usage where widget_id = ?')
+      .run(app.widgetId);
   });
 
   it('dispose：实例收口后并发位释放', async () => {
@@ -322,7 +328,9 @@ describe('microApps.ai（模型平面）', () => {
     const day = new Date();
     const dayKey = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
     core.services
-      .mainDb!.prepare('insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 0, 999999)')
+      .mainDb!.prepare(
+        'insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 0, 999999)',
+      )
       .run(app.widgetId, dayKey);
     const events: Array<{ kind: string; code?: string }> = [];
     const off = core.onEvent('micro-app.stream', (payload) => {
@@ -337,8 +345,17 @@ describe('microApps.ai（模型平面）', () => {
     })) as { streamId: string };
     await new Promise((resolve) => setTimeout(resolve, 150));
     off();
-    core.services.mainDb!.prepare('delete from micro_app_usage where widget_id = ?').run(app.widgetId);
+    core.services
+      .mainDb!.prepare('delete from micro_app_usage where widget_id = ?')
+      .run(app.widgetId);
     expect(started.streamId).toMatch(/^s_/);
-    expect(events).toEqual([{ instanceId: 'mai_t_prefail', streamId: started.streamId, kind: 'error', code: 'MICRO_APP_AI_QUOTA' }]);
+    expect(events).toEqual([
+      {
+        instanceId: 'mai_t_prefail',
+        streamId: started.streamId,
+        kind: 'error',
+        code: 'MICRO_APP_AI_QUOTA',
+      },
+    ]);
   });
 });

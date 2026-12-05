@@ -241,17 +241,15 @@ describe('A1 foreign authorization server', () => {
         acknowledgeCrossSiteIssuer: false,
       }),
     ).rejects.toMatchObject({ code: 'LOCAL_CONNECTOR_ACK_REQUIRED' });
-    expect(local(env).list()).toEqual([]);
+    expect(await local(env).list()).toEqual([]);
     // 缺确认不消耗提案：勾选后可以重试。
     const confirmed = (await core.rpc.call('apps.localConnectors.confirm', {
       proposalId: card.proposalId,
       acknowledgeCrossSiteIssuer: true,
     })) as { connectorId: string };
-    expect(
-      local(env)
-        .list()
-        .map((view) => view.connectorId),
-    ).toEqual([confirmed.connectorId]);
+    expect((await local(env).list()).map((view) => view.connectorId)).toEqual([
+      confirmed.connectorId,
+    ]);
   }, 60_000);
 
   it('a same-site issuer is a normal card (no acknowledgement needed)', async () => {
@@ -294,7 +292,7 @@ describe('A2 authorization server drift', () => {
     cleanups.push(() => other.stop());
     const env = await start();
     const connectorId = await addLocal(env);
-    const stored = env.stack.core.services.domain!.settings.get().apps.localConnectors[
+    const stored = (await env.stack.core.services.domain!.settings.get()).apps.localConnectors[
       connectorId
     ] as {
       entry: { _meta: Record<string, { expectedIssuer?: string }> };
@@ -318,7 +316,7 @@ describe('A2 authorization server drift', () => {
     // Nothing was registered at, or sent to, the replaced server.
     expect(other.registrations).toEqual([]);
     expect(other.authorizeRequests).toEqual([]);
-    expect(core.services.apps!.store.listByConnector(connectorId)).toEqual([]);
+    expect(await core.services.apps!.store.listByConnector(connectorId)).toEqual([]);
   }, 60_000);
 });
 
@@ -363,12 +361,14 @@ describe('A3 hostile text', () => {
     });
     const connectorId = await addLocal(env);
     const { connectionId } = await connectLocal(env, connectorId);
-    const row = env.stack.core.services.apps!.store.get(connectionId)!;
+    const row = (await env.stack.core.services.apps!.store.get(connectionId))!;
     expect(row.label).toBe('Notes #1');
     expect(row.accountSub).toBeNull();
     // A second authorization of the "same" sub is a second numbered account (no sub-based merge).
     const second = await connectLocal(env, connectorId);
-    expect(env.stack.core.services.apps!.store.get(second.connectionId)!.label).toBe('Notes #2');
+    expect((await env.stack.core.services.apps!.store.get(second.connectionId))!.label).toBe(
+      'Notes #2',
+    );
   }, 90_000);
 });
 
@@ -384,7 +384,7 @@ describe('A4 ui:false is enforced', () => {
     await connectLocal(env, connectorId);
     // Let the read tool run without a card per call.
     const { connectionId } = {
-      connectionId: core.services.apps!.store.listByConnector(connectorId)[0]!.id,
+      connectionId: (await core.services.apps!.store.listByConnector(connectorId))[0]!.id,
     };
     await core.rpc.call('apps.connections.setToolPolicy', {
       connectionId,
@@ -571,9 +571,9 @@ describe('A7 <available_apps> reserves slots for local connectors', () => {
     env = undefined;
   });
 
-  it('with 35 bundled entries the local ones still appear (local first, up to 10; 30 total)', () => {
+  it('with 35 bundled entries the local ones still appear (local first, up to 10; 30 total)', async () => {
     env = openRealMainDb();
-    const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+    const store = new AppConnectionStore({ db: env.data, clock: env.clock });
     const bundled = Array.from({ length: 35 }, (_, i) => connectorEntry(`app${i}`));
     const localEntries = Array.from({ length: 3 }, (_, i) =>
       connectorEntry(`lcl${i}`, { tier: 'developer' }),
@@ -587,11 +587,11 @@ describe('A7 <available_apps> reserves slots for local connectors', () => {
     // valid catalog entries and the catalog only needs them to be attached as the local source.
     catalog.attachLocal({
       revision: () => 1,
-      entries: () =>
+      entries: async () =>
         localEntries.map((entry) => ({ ...entry, name: `local.kepcup/${entry.name}` }) as never),
     });
     const toolLock = new ToolLockService({
-      db: env.db,
+      db: env.data,
       clock: env.clock,
       store,
       logger: { info() {}, warn() {} },
@@ -599,15 +599,15 @@ describe('A7 <available_apps> reserves slots for local connectors', () => {
     const apps = new ConnectedApps({
       store,
       mcp: {
-        serverFor: (id: string) => {
-          const connection = store.get(id);
+        serverFor: async (id: string) => {
+          const connection = await store.get(id);
           return connection === null ? undefined : (connectionToMcpServer(connection) ?? undefined);
         },
       },
       catalog,
       toolLock,
     });
-    const available = apps.availableFor([], new Set());
+    const available = await apps.availableFor([], new Set());
     expect(available).toHaveLength(30);
     const slugs = available.map(
       (entry) => (entry._meta['app.kepcup/connector'] as { slug: string }).slug,
@@ -645,7 +645,7 @@ describe('B settings.update does not lose or resurrect local connectors', () => 
     await core.rpc.call('apps.localConnectors.remove', { connectorId });
     parked.release();
     await update;
-    const apps = core.services.domain!.settings.get().apps;
+    const apps = (await core.services.domain!.settings.get()).apps;
     expect(apps.localConnectors).toEqual({});
   }, 60_000);
 
@@ -658,7 +658,7 @@ describe('B settings.update does not lose or resurrect local connectors', () => 
     const connectorId = await addLocal(env);
     parked.release();
     await update;
-    expect(Object.keys(core.services.domain!.settings.get().apps.localConnectors)).toEqual([
+    expect(Object.keys((await core.services.domain!.settings.get()).apps.localConnectors)).toEqual([
       connectorId,
     ]);
   }, 60_000);
@@ -705,12 +705,14 @@ describe('D isolation is behavioural', () => {
     const env = await start();
     const connectorId = await addLocal(env);
     const { core } = env.stack;
-    expect(core.services.connectorCatalog!.list().map((e) => e.name)).toContain(
+    expect((await core.services.connectorCatalog!.list()).map((e) => e.name)).toContain(
       `local.kepcup/${connectorId}`,
     );
-    const entry = core.services
-      .connectorCatalog!.list()
-      .find((e) => e.name === `local.kepcup/${connectorId}`)!;
-    expect(core.services.connectorCatalog!.originOf(connectorMetaOf(entry).slug)).toBe('local');
+    const entry = (await core.services.connectorCatalog!.list()).find(
+      (e) => e.name === `local.kepcup/${connectorId}`,
+    )!;
+    expect(await core.services.connectorCatalog!.originOf(connectorMetaOf(entry).slug)).toBe(
+      'local',
+    );
   }, 60_000);
 });

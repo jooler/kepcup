@@ -319,11 +319,12 @@ describe('HostMcpBridge', () => {
     recorder = { calls: [], results: [], terminated: [], audits: [] };
     // A ledger that settles every call it sees as uncertain (thrown → uncertain).
     const effects: EffectRecorder = {
-      begin: () => ({
+      begin: async () => ({
         escalate: () => {},
         noteApproval: () => {},
-        settle: () => null,
-        settleThrown: () => 'uncertain',
+        settle: async () => null,
+        settleThrown: async () => 'uncertain',
+        dedupeResult: () => null,
       }),
     };
     const bridge = new HostMcpBridge({ logger, appVersion: '9.9.9', effects });

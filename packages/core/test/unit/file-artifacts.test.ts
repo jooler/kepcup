@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -36,7 +37,7 @@ function makeRig(): {
     "insert into bots (id, name, profile_json, status, created_at, updated_at) values ('bot_lead', 'lead', '{}', 'active', 0, 0)",
   ).run();
   insertProjectConversation(db, { id: conversationId, leadBotId: 'bot_lead' });
-  return { db, messages: new MessagesService(db, clock), conversationId };
+  return { db, messages: new MessagesService(createSqliteDatabase(db), clock), conversationId };
 }
 
 describe('run file artifacts', () => {
@@ -53,10 +54,10 @@ describe('run file artifacts', () => {
     expect(state.changesOf('run_1')).toEqual([]);
   });
 
-  it('persists artifacts on the message and exposes the preview path scope', () => {
+  it('persists artifacts on the message and exposes the preview path scope', async () => {
     const rig = makeRig();
     try {
-      const message = rig.messages.append({
+      const message = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
         senderBotId: 'bot_lead',
@@ -68,8 +69,8 @@ describe('run file artifacts', () => {
         text: '改好了',
         artifacts: [{ path: '/tmp/report.md', name: 'report.md', change: 'created' }],
       });
-      expect(rig.messages.hasArtifactPath(rig.conversationId, '/tmp/report.md')).toBe(true);
-      expect(rig.messages.hasArtifactPath(rig.conversationId, '/tmp/other.md')).toBe(false);
+      expect(await rig.messages.hasArtifactPath(rig.conversationId, '/tmp/report.md')).toBe(true);
+      expect(await rig.messages.hasArtifactPath(rig.conversationId, '/tmp/other.md')).toBe(false);
     } finally {
       closeDatabase(rig.db);
     }

@@ -44,10 +44,7 @@ function makeRig(): Rig {
   mkdirSync(home, { recursive: true });
   const enqueued: Rig['enqueued'] = [];
   const conversations = new Map([
-    [
-      PROJECT,
-      { id: PROJECT, type: 'project' as const, leadBotId: 'bot_lead' },
-    ],
+    [PROJECT, { id: PROJECT, type: 'project' as const, leadBotId: 'bot_lead' }],
   ]);
   const members = new Set(['bot_lead', 'bot_member']);
   const clock: Clock = { now: () => Date.UTC(2026, 9, 17, 12, 34, 56) };
@@ -56,20 +53,21 @@ function makeRig(): Rig {
     clock,
     logger: stubLogger,
     jobs: {
-      enqueue: (input) => {
+      enqueue: async (input) => {
         enqueued.push(input);
         return 'job_x';
       },
-      lastDoneAt: () => 0,
-      lastDoneAtFor: () => 0,
+      lastDoneAt: async () => 0,
+      lastDoneAtFor: async () => 0,
     },
     bots: {
-      get: (id) => (id === 'bot_lead' || id === 'bot_member' ? { id, status: 'active' } : null),
-      listActive: () => [],
+      get: async (id) =>
+        id === 'bot_lead' || id === 'bot_member' ? { id, status: 'active' } : null,
+      listActive: async () => [],
     },
     conversations: {
-      get: (id) => conversations.get(id) ?? null,
-      memberBotIds: (id) => (members.has(id) ? [...members] : []),
+      get: async (id) => conversations.get(id) ?? null,
+      memberBotIds: async (id) => (members.has(id) ? [...members] : []),
     },
     indexFor: () => {
       throw new Error('not needed here');
@@ -86,9 +84,9 @@ function textSource(ref: string) {
 }
 
 describe('D92 T1b WP10：text 来源的登记校验（WikiService.enqueueIngest）', () => {
-  it('用户提交：登记 wiki_ingest job，payload 带 text 与 owner', () => {
+  it('用户提交：登记 wiki_ingest job，payload 带 text 与 owner', async () => {
     const rig = makeRig();
-    const outcome = rig.wiki.enqueueIngest({
+    const outcome = await rig.wiki.enqueueIngest({
       owner: projectOwner,
       botId: 'bot_lead',
       conversationId: PROJECT,
@@ -104,12 +102,14 @@ describe('D92 T1b WP10：text 来源的登记校验（WikiService.enqueueIngest�
       sourceType: 'text',
       ref: '这是用户粘贴的正文',
     });
-    expect(rig.enqueued[0]!.dedupeKey).toBe(`wiki_ingest:project:${PROJECT}:text:这是用户粘贴的正文`);
+    expect(rig.enqueued[0]!.dedupeKey).toBe(
+      `wiki_ingest:project:${PROJECT}:text:这是用户粘贴的正文`,
+    );
   });
 
-  it('createdBy 为 Bot 时直接拒绝（text 仅用户可用）', () => {
+  it('createdBy 为 Bot 时直接拒绝（text 仅用户可用）', async () => {
     const rig = makeRig();
-    expect(() =>
+    await expect(
       rig.wiki.enqueueIngest({
         owner: projectOwner,
         botId: 'bot_member',
@@ -117,14 +117,14 @@ describe('D92 T1b WP10：text 来源的登记校验（WikiService.enqueueIngest�
         source: textSource('Bot 想绕过界面粘贴文本'),
         createdBy: { kind: 'bot', id: 'bot_member' },
       }),
-    ).toThrowError(/只能由用户提交/);
+    ).rejects.toThrowError(/只能由用户提交/);
     expect(rig.enqueued).toHaveLength(0);
   });
 
-  it('空串与超长文本被拒', () => {
+  it('空串与超长文本被拒', async () => {
     const rig = makeRig();
     expect(
-      rig.wiki.enqueueIngest({
+      await rig.wiki.enqueueIngest({
         owner: projectOwner,
         botId: 'bot_lead',
         conversationId: PROJECT,
@@ -134,7 +134,7 @@ describe('D92 T1b WP10：text 来源的登记校验（WikiService.enqueueIngest�
     ).toMatchObject({ ok: false });
     const overlong = 'x'.repeat(WIKI_TEXT_SOURCE_MAX_CHARS + 1);
     expect(
-      rig.wiki.enqueueIngest({
+      await rig.wiki.enqueueIngest({
         owner: projectOwner,
         botId: 'bot_lead',
         conversationId: PROJECT,
@@ -180,9 +180,9 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
     writeLedgerEntry(rig.wiki.wikiRoot(projectOwner), entry);
   }
 
-  it('Bot owner → NOT_SUPPORTED；会话不符 → INVALID_INPUT', () => {
+  it('Bot owner → NOT_SUPPORTED；会话不符 → INVALID_INPUT', async () => {
     const rig = makeRig();
-    expect(() =>
+    await expect(
       rig.wiki.enqueueRemoveSource({
         owner: { kind: 'bot', id: 'bot_lead' },
         sourceId: 'ast_x',
@@ -190,8 +190,8 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
         leadBotId: 'bot_lead',
         conversationId: 'conv_direct',
       }),
-    ).toThrowError(/没有来源台账/);
-    expect(() =>
+    ).rejects.toThrowError(/没有来源台账/);
+    await expect(
       rig.wiki.enqueueRemoveSource({
         owner: projectOwner,
         sourceId: 'ast_x',
@@ -199,13 +199,13 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
         leadBotId: 'bot_lead',
         conversationId: 'conv_other',
       }),
-    ).toThrowError(/项目会话/);
+    ).rejects.toThrowError(/项目会话/);
   });
 
-  it('来源不存在 → NOT_FOUND；ACL 不满足 → INVALID_INPUT，均不入队', () => {
+  it('来源不存在 → NOT_FOUND；ACL 不满足 → INVALID_INPUT，均不入队', async () => {
     const rig = makeRig();
     seedSource(rig, 'ast_aaaaaaaaaaaaaaaaaaaaaaaa', { kind: 'bot', id: 'bot_member' });
-    expect(() =>
+    await expect(
       rig.wiki.enqueueRemoveSource({
         owner: projectOwner,
         sourceId: 'ast_000000000000000000000000',
@@ -213,8 +213,8 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
         leadBotId: 'bot_lead',
         conversationId: PROJECT,
       }),
-    ).toThrowError(/不存在或已删除/);
-    expect(() =>
+    ).rejects.toThrowError(/不存在或已删除/);
+    await expect(
       rig.wiki.enqueueRemoveSource({
         owner: projectOwner,
         sourceId: 'ast_aaaaaaaaaaaaaaaaaaaaaaaa',
@@ -222,14 +222,14 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
         leadBotId: 'bot_lead',
         conversationId: PROJECT,
       }),
-    ).toThrowError(/只能删除自己添加的来源/);
+    ).rejects.toThrowError(/只能删除自己添加的来源/);
     expect(rig.enqueued).toHaveLength(0);
   });
 
-  it('通过校验 → 入队 wiki_remove_source（bot_id 为负责人，去重键含 owner 与来源）', () => {
+  it('通过校验 → 入队 wiki_remove_source（bot_id 为负责人，去重键含 owner 与来源）', async () => {
     const rig = makeRig();
     seedSource(rig, 'ast_aaaaaaaaaaaaaaaaaaaaaaaa', { kind: 'bot', id: 'bot_member' });
-    rig.wiki.enqueueRemoveSource({
+    await rig.wiki.enqueueRemoveSource({
       owner: projectOwner,
       sourceId: 'ast_aaaaaaaaaaaaaaaaaaaaaaaa',
       actor: { role: 'lead', botId: 'bot_lead' },
@@ -245,6 +245,8 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
       sourceId: 'ast_aaaaaaaaaaaaaaaaaaaaaaaa',
       actor: { role: 'lead', botId: 'bot_lead' },
     });
-    expect(rig.enqueued[0]!.dedupeKey).toBe(`wiki_remove_source:project:${PROJECT}:ast_aaaaaaaaaaaaaaaaaaaaaaaa`);
+    expect(rig.enqueued[0]!.dedupeKey).toBe(
+      `wiki_remove_source:project:${PROJECT}:ast_aaaaaaaaaaaaaaaaaaaaaaaa`,
+    );
   });
 });
