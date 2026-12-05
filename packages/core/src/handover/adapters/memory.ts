@@ -25,16 +25,16 @@ import { keyId } from './common.js';
  */
 
 export interface HandoverMemoryPort {
-  get(botId: string, itemId: string): MemoryItem | null;
-  activeItems(botId: string): MemoryItem[];
-  search(botId: string, query: string, limit: number): MemoryItem[];
+  get(botId: string, itemId: string): Promise<MemoryItem | null>;
+  activeItems(botId: string): Promise<MemoryItem[]>;
+  search(botId: string, query: string, limit: number): Promise<MemoryItem[]>;
   /** The copy a handover wrote (active first, else the latest; any status). */
-  findCopy(botId: string, handoverId: string, fromItemId: string): MemoryItem | null;
-  activeWithContent(botId: string, content: string): MemoryItem | null;
-  insertCopy(botId: string, item: NewMemoryItem): MemoryItem;
+  findCopy(botId: string, handoverId: string, fromItemId: string): Promise<MemoryItem | null>;
+  activeWithContent(botId: string, content: string): Promise<MemoryItem | null>;
+  insertCopy(botId: string, item: NewMemoryItem): Promise<MemoryItem>;
   /** Best-effort vector sync (never throws). */
   embed(botId: string, item: MemoryItem): Promise<void>;
-  voidCommitment(botId: string, itemId: string): boolean;
+  voidCommitment(botId: string, itemId: string): Promise<boolean>;
 }
 
 export interface MemoryAdapterDeps {
@@ -155,15 +155,15 @@ export class MemoryAdapter implements HandoverAdapter {
   }
 
   /** Candidates only for a query (`*` = the most recent); counts go to `summary`. */
-  inventory(botId: string, query?: InventoryQuery): HandoverEntry[] {
+  async inventory(botId: string, query?: InventoryQuery): Promise<HandoverEntry[]> {
     const text = query?.memoryQuery?.trim() ?? '';
     if (text.length === 0) return [];
     const limit = HANDOVER_MEMORY_QUERY_LIMIT;
     const items =
       text === '*'
-        ? this.#deps.memory.activeItems(botId)
+        ? await this.#deps.memory.activeItems(botId)
         : // Over-fetch: ineligible hits are dropped below.
-          this.#deps.memory.search(botId, text, limit * 2);
+          await this.#deps.memory.search(botId, text, limit * 2);
     const excludeSensitive = query?.excludeSensitiveMemory === true;
     return items
       .filter((item) => this.#eligible(item))
@@ -172,8 +172,10 @@ export class MemoryAdapter implements HandoverAdapter {
       .map((item) => this.#entry(item));
   }
 
-  summary(botId: string): string | null {
-    const items = this.#deps.memory.activeItems(botId).filter((item) => this.#eligible(item));
+  async summary(botId: string): Promise<string | null> {
+    const items = (await this.#deps.memory.activeItems(botId)).filter((item) =>
+      this.#eligible(item),
+    );
     if (items.length === 0) return '可复制的记忆：0 条';
     const byKind = new Map<MemoryKind, number>();
     for (const item of items) byKind.set(item.kind, (byKind.get(item.kind) ?? 0) + 1);
@@ -182,25 +184,32 @@ export class MemoryAdapter implements HandoverAdapter {
     return `可复制的记忆：${items.length} 条（${kinds}${sensitive > 0 ? `；其中敏感 ${sensitive} 条，卡上默认不勾` : ''}）。用 memory_query 检索候选条目（"*" 列最近的）。`;
   }
 
-  refusal(fromBotId: string, key: string): string | null {
-    const item = this.#deps.memory.get(fromBotId, keyId(key, 'memory') ?? '');
+  async refusal(fromBotId: string, key: string): Promise<string | null> {
+    const item = await this.#deps.memory.get(fromBotId, keyId(key, 'memory') ?? '');
     if (item === null) return null;
     return memoryRefusal(item, this.#deps.clock(), '来源 Bot');
   }
 
   /** Any eligible item of the source is a valid key, listed by a query or not. */
-  resolve(fromBotId: string, key: string): HandoverEntry | null {
-    const item = this.#deps.memory.get(fromBotId, keyId(key, 'memory') ?? '');
+  async resolve(fromBotId: string, key: string): Promise<HandoverEntry | null> {
+    const item = await this.#deps.memory.get(fromBotId, keyId(key, 'memory') ?? '');
     return item !== null && this.#eligible(item) ? this.#entry(item) : null;
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'copy') return '记忆只能复制';
-    const item = this.#deps.memory.get(ctx.fromBot.id, keyId(key, 'memory') ?? '');
+    const item = await this.#deps.memory.get(ctx.fromBot.id, keyId(key, 'memory') ?? '');
     if (item === null) return '这条记忆已被删除';
     const refused = memoryRefusal(item, this.#deps.clock(), ctx.fromBot.name);
     if (refused !== null) return refused;
-    if (ctx.toBot !== null && this.#deps.memory.activeWithContent(ctx.toBot.id, item.content)) {
+    if (
+      ctx.toBot !== null &&
+      (await this.#deps.memory.activeWithContent(ctx.toBot.id, item.content))
+    ) {
       return `${ctx.toName} 已经记着同样的内容`;
     }
     return null;
@@ -211,11 +220,11 @@ export class MemoryAdapter implements HandoverAdapter {
     key: string,
   ): Promise<{ result: Record<string, unknown> }> {
     const itemId = keyId(key, 'memory') ?? '';
-    const existing = this.#deps.memory.findCopy(ctx.toBot.id, ctx.handoverId, itemId);
+    const existing = await this.#deps.memory.findCopy(ctx.toBot.id, ctx.handoverId, itemId);
     if (existing !== null) return { result: { itemId: existing.id } };
-    const item = this.#deps.memory.get(ctx.fromBot.id, itemId);
+    const item = await this.#deps.memory.get(ctx.fromBot.id, itemId);
     if (item === null) throw new Error('这条记忆已被删除');
-    const copy = this.#deps.memory.insertCopy(
+    const copy = await this.#deps.memory.insertCopy(
       ctx.toBot.id,
       handoverMemoryCopy(item, { handoverId: ctx.handoverId, fromBotId: ctx.fromBot.id }),
     );
@@ -223,9 +232,13 @@ export class MemoryAdapter implements HandoverAdapter {
     return { result: { itemId: copy.id } };
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): boolean {
+  async isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<boolean> {
     return (
-      this.#deps.memory.findCopy(ctx.toBot.id, ctx.handoverId, keyId(key, 'memory') ?? '') !== null
+      (await this.#deps.memory.findCopy(
+        ctx.toBot.id,
+        ctx.handoverId,
+        keyId(key, 'memory') ?? '',
+      )) !== null
     );
   }
 

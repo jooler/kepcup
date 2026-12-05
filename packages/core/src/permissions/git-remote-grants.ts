@@ -1,6 +1,6 @@
 import { newId } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 /**
  * git 远程操作的持续授权（docs/design/13-permissions.md）：`git_remote` 审批卡上
@@ -62,34 +62,34 @@ function toGrant(row: GrantRow): GitRemoteGrant {
 }
 
 export class GitRemoteGrants {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock }) {
+  constructor(deps: { db: Database; clock: Clock }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
   }
 
   /** 创建授权；同一 (Bot, 操作, 远端, 范围) 已有未撤销的授权则直接返回它（幂等）。 */
-  create(input: {
+  async create(input: {
     botId: string;
     /** 缺省 / null = 对该 Bot 总是允许。 */
     conversationId?: string | null;
     operation: GitRemoteGrantOperation;
     remote: string;
     approvalId?: string | null;
-  }): GitRemoteGrant {
+  }): Promise<GitRemoteGrant> {
     const conversationId = input.conversationId ?? null;
-    const existing = this.#db
+    const existing = (await this.#db
       .prepare(
         `select * from git_remote_grants
           where bot_id = ? and operation = ? and remote = ? and conversation_id is ?
             and revoked_at is null`,
       )
-      .get(input.botId, input.operation, input.remote, conversationId) as GrantRow | undefined;
+      .get(input.botId, input.operation, input.remote, conversationId)) as GrantRow | undefined;
     if (existing !== undefined) return toGrant(existing);
     const id = newId('grg');
-    this.#db
+    await this.#db
       .prepare(
         `insert into git_remote_grants
            (id, bot_id, conversation_id, operation, remote, approval_id, created_at, revoked_at)
@@ -104,18 +104,17 @@ export class GitRemoteGrants {
         input.approvalId ?? null,
         this.#clock.now(),
       );
-    return this.getRequired(id);
+    return await this.getRequired(id);
   }
 
-  get(id: string): GitRemoteGrant | null {
-    const row = this.#db.prepare('select * from git_remote_grants where id = ?').get(id) as
-      | GrantRow
-      | undefined;
+  async get(id: string): Promise<GitRemoteGrant | null> {
+    const row = (await this.#db.prepare('select * from git_remote_grants where id = ?').get(id)) as
+      GrantRow | undefined;
     return row ? toGrant(row) : null;
   }
 
-  getRequired(id: string): GitRemoteGrant {
-    const grant = this.get(id);
+  async getRequired(id: string): Promise<GitRemoteGrant> {
+    const grant = await this.get(id);
     if (grant === null) throw new Error(`git remote grant ${id} not found`);
     return grant;
   }
@@ -125,13 +124,13 @@ export class GitRemoteGrants {
    * Bot 级）且未撤销的授权；两种都有时返回 Bot 级。`conversationId` 为 null（没有对话上下文）
    * 只匹配 Bot 级。
    */
-  find(input: {
+  async find(input: {
     botId: string;
     conversationId: string | null;
     operation: GitRemoteGrantOperation;
     remote: string;
-  }): GitRemoteGrant | null {
-    const row = this.#db
+  }): Promise<GitRemoteGrant | null> {
+    const row = (await this.#db
       .prepare(
         `select * from git_remote_grants
           where bot_id = ? and operation = ? and remote = ? and revoked_at is null
@@ -146,33 +145,43 @@ export class GitRemoteGrants {
         // Bot 级授权始终参与匹配（没有 excludeBotLevel 的场景）。
         0,
         input.conversationId,
-      ) as GrantRow | undefined;
+      )) as GrantRow | undefined;
     return row ? toGrant(row) : null;
   }
 
   /** 撤销一条授权；已撤销 / 不存在返回 false。 */
-  revoke(id: string): boolean {
+  async revoke(id: string): Promise<boolean> {
     return (
-      this.#db
-        .prepare('update git_remote_grants set revoked_at = ? where id = ? and revoked_at is null')
-        .run(this.#clock.now(), id).changes > 0
+      (
+        await this.#db
+          .prepare(
+            'update git_remote_grants set revoked_at = ? where id = ? and revoked_at is null',
+          )
+          .run(this.#clock.now(), id)
+      ).changes > 0
     );
   }
 
   /** Bot 删除：撤销它的全部授权（返回撤销条数）。 */
-  revokeForBot(botId: string): number {
-    return this.#db
-      .prepare('update git_remote_grants set revoked_at = ? where bot_id = ? and revoked_at is null')
-      .run(this.#clock.now(), botId).changes;
+  async revokeForBot(botId: string): Promise<number> {
+    return (
+      await this.#db
+        .prepare(
+          'update git_remote_grants set revoked_at = ? where bot_id = ? and revoked_at is null',
+        )
+        .run(this.#clock.now(), botId)
+    ).changes;
   }
 
   /** Bot 被移出项目组：撤销它在该对话的授权（Bot 级授权不受影响）。 */
-  revokeForBotInConversation(botId: string, conversationId: string): number {
-    return this.#db
-      .prepare(
-        `update git_remote_grants set revoked_at = ?
+  async revokeForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    return (
+      await this.#db
+        .prepare(
+          `update git_remote_grants set revoked_at = ?
           where bot_id = ? and conversation_id = ? and revoked_at is null`,
-      )
-      .run(this.#clock.now(), botId, conversationId).changes;
+        )
+        .run(this.#clock.now(), botId, conversationId)
+    ).changes;
   }
 }

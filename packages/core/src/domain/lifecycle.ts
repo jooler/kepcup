@@ -12,13 +12,13 @@ import type { JobsService } from './jobs.js';
 import type { BotsService } from './bots.js';
 import type { ProjectsService } from './projects.js';
 import type { GrantsService } from '../permissions/grants.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 export interface LifecycleDeps {
   paths: AppPaths;
   logger: CoreLogger;
-  mainDb: SqliteDatabase;
-  runsDb: SqliteDatabase;
+  mainDb: Database;
+  runsDb: Database;
   bots: BotsService;
   conversations: ConversationsService;
   /** Project membership lookups for the lead guard (D92 T1a). */
@@ -32,9 +32,9 @@ export interface LifecycleDeps {
   abortRunsForConversation(conversationId: string): Promise<void>;
   abortRunsForBot(botId: string): Promise<void>;
   /** Cancels one bot's runs in one conversation (P05 member removal). */
-  abortRunsForBotInConversation(botId: string, conversationId: string): void;
+  abortRunsForBotInConversation(botId: string, conversationId: string): void | Promise<void>;
   /** Notifies the project turn coordinator that a member left (P05). */
-  onProjectMemberRemoved(botId: string, conversationId: string): void;
+  onProjectMemberRemoved(botId: string, conversationId: string): void | Promise<void>;
   /**
    * D71 cross-bot delegations: active ones touching the deleted conversation /
    * bot end as `cancelled` (rows kept; B's run aborted). Runs BEFORE the run
@@ -42,8 +42,8 @@ export interface LifecycleDeps {
    */
   delegations?:
     | {
-        onConversationDeleted(conversationId: string): void;
-        prepareBotDeletion(botId: string): void;
+        onConversationDeleted(conversationId: string): void | Promise<void>;
+        prepareBotDeletion(botId: string): void | Promise<void>;
       }
     | undefined;
   /**
@@ -53,8 +53,8 @@ export interface LifecycleDeps {
    */
   appGrants?:
     | {
-        revokeForBot(botId: string): number;
-        revokeForBotInConversation(botId: string, conversationId: string): number;
+        revokeForBot(botId: string): Promise<number>;
+        revokeForBotInConversation(botId: string, conversationId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -63,8 +63,8 @@ export interface LifecycleDeps {
    */
   gitRemoteGrants?:
     | {
-        revokeForBot(botId: string): number;
-        revokeForBotInConversation(botId: string, conversationId: string): number;
+        revokeForBot(botId: string): Promise<number>;
+        revokeForBotInConversation(botId: string, conversationId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -74,35 +74,38 @@ export interface LifecycleDeps {
    */
   taint?:
     | {
-        deleteForConversation(conversationId: string): number;
-        deleteForBotInConversations(botId: string, conversationIds: readonly string[]): number;
+        deleteForConversation(conversationId: string): Promise<number>;
+        deleteForBotInConversations(
+          botId: string,
+          conversationIds: readonly string[],
+        ): Promise<number>;
       }
     | undefined;
   /** P07 memory cascades (承诺 void / 连接关闭), no-op when memory absent. */
   memory?:
     | {
-        onConversationDeleted(conversationId: string, memberBotIds: string[]): void;
-        onProjectMemberRemoved(botId: string, conversationId: string): void;
-        prepareBotDeletion(botId: string): void;
+        onConversationDeleted(conversationId: string, memberBotIds: string[]): void | Promise<void>;
+        onProjectMemberRemoved(botId: string, conversationId: string): void | Promise<void>;
+        prepareBotDeletion(botId: string): void | Promise<void>;
         /** Deletion-dialog count; 0 without opening a missing database. */
-        memoryItemCount(botId: string): number;
+        memoryItemCount(botId: string): Promise<number>;
       }
     | undefined;
   /** P08 skills cascades (bot_skills rows + library GC), no-op when absent. */
   skills?:
     | {
-        prepareBotDeletion(botId: string): void;
+        prepareBotDeletion(botId: string): void | Promise<void>;
         /** Deletion-dialog count. */
-        skillCount(botId: string): number;
+        skillCount(botId: string): Promise<number>;
       }
     | undefined;
   /** P09 wiki cascades (mutex drop + deletion-dialog count), no-op when absent. */
   wiki?:
     | {
-        prepareBotDeletion(botId: string): void;
+        prepareBotDeletion(botId: string): void | Promise<void>;
         /** D92 T1b WP9: drains the project wiki's maintenance mutex. */
         prepareProjectDeletion(projectId: string): Promise<void>;
-        wikiPageCount(botId: string): number;
+        wikiPageCount(botId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -111,15 +114,15 @@ export interface LifecycleDeps {
    */
   wikiIndex?:
     | {
-        closeProject(projectId: string): void;
+        closeProject(projectId: string): Promise<void>;
       }
     | undefined;
   /** P10 schedule cascades (删除/取消任务), no-op when absent. */
   schedules?:
     | {
-        deleteForConversation(conversationId: string): number;
-        prepareBotDeletion(botId: string): number;
-        cancelForBotInConversation(botId: string, conversationId: string): number;
+        deleteForConversation(conversationId: string): Promise<number>;
+        prepareBotDeletion(botId: string): Promise<number>;
+        cancelForBotInConversation(botId: string, conversationId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -129,9 +132,9 @@ export interface LifecycleDeps {
   workbench?:
     | {
         /** Before the conversation row goes (the project FK is `ON DELETE SET NULL`). */
-        onConversationDeleting(conversationId: string): void;
+        onConversationDeleting(conversationId: string): void | Promise<void>;
         /** After the bot / membership change took effect. */
-        onExecutorChanged(): void;
+        onExecutorChanged(): void | Promise<void>;
       }
     | undefined;
   /**
@@ -142,36 +145,36 @@ export interface LifecycleDeps {
   board?:
     | {
         onProjectDeleting(projectId: string): void | Promise<void>;
-        onMemberRemoved?(projectId: string, botId: string): void;
-        onBotDeleting?(botId: string): void;
+        onMemberRemoved?(projectId: string, botId: string): Promise<void>;
+        onBotDeleting?(botId: string): Promise<void>;
       }
     | undefined;
   /** D146 trigger cascades (删除 / 取消触发器), no-op when absent. */
   triggers?:
     | {
-        deleteForConversation(conversationId: string): number;
-        prepareBotDeletion(botId: string): number;
-        cancelForBotInConversation(botId: string, conversationId: string): number;
+        deleteForConversation(conversationId: string): Promise<number>;
+        prepareBotDeletion(botId: string): Promise<number>;
+        cancelForBotInConversation(botId: string, conversationId: string): Promise<number>;
       }
     | undefined;
   /** W7 watch cascades (删除监看), no-op when absent. */
   watches?:
     | {
-        deleteForConversation(conversationId: string): number;
-        prepareBotDeletion(botId: string): number;
-        removeForBotInConversation(botId: string, conversationId: string): number;
+        deleteForConversation(conversationId: string): Promise<number>;
+        prepareBotDeletion(botId: string): Promise<number>;
+        removeForBotInConversation(botId: string, conversationId: string): Promise<number>;
       }
     | undefined;
   /** D84：删除 Bot 时去掉它的邮箱绑定，账号保留。 */
   mail?:
     | {
-        prepareBotDeletion(botId: string): number;
+        prepareBotDeletion(botId: string): Promise<number>;
       }
     | undefined;
   /** D107（54 号文档）：删除 Bot 时去掉它的 IM 绑定，账号保留。 */
   im?:
     | {
-        prepareBotDeletion(botId: string): number;
+        prepareBotDeletion(botId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -181,7 +184,7 @@ export interface LifecycleDeps {
    */
   widgets?:
     | {
-        prepareBotDeletion(botId: string): number;
+        prepareBotDeletion(botId: string): Promise<number>;
       }
     | undefined;
   /**
@@ -191,9 +194,9 @@ export interface LifecycleDeps {
    */
   agentSessions?:
     | {
-        onConversationDeleted(conversationId: string): void;
-        prepareBotDeletion(botId: string): void;
-        onProjectMemberRemoved(botId: string, conversationId: string): void;
+        onConversationDeleted(conversationId: string): void | Promise<void>;
+        prepareBotDeletion(botId: string): void | Promise<void>;
+        onProjectMemberRemoved(botId: string, conversationId: string): void | Promise<void>;
       }
     | undefined;
   /**
@@ -218,10 +221,18 @@ export interface LifecycleDeps {
 export class LifecycleService {
   constructor(private readonly deps: LifecycleDeps) {}
 
-  /** Runs one optional cascade; a failure is logged, never aborts the deletion. */
-  #cascade(message: string, context: Record<string, string>, run: () => void): void {
+  /**
+   * Runs one optional cascade; a failure is logged, never aborts the deletion.
+   * An async cascade is awaited, so a rejection lands here instead of escaping
+   * as an unhandled rejection, and the steps after it do not overtake it.
+   */
+  async #cascade(
+    message: string,
+    context: Record<string, string>,
+    run: () => void | Promise<unknown>,
+  ): Promise<void> {
     try {
-      run();
+      await run();
     } catch (error) {
       this.deps.logger.warn(
         { ...context, error: error instanceof Error ? error.message : String(error) },
@@ -233,12 +244,12 @@ export class LifecycleService {
   /** Physically deletes a conversation and everything scoped to it. */
   async deleteConversation(conversationId: string): Promise<void> {
     const { mainDb, runsDb } = this.deps;
-    const conv = this.deps.conversations.getOrThrow(conversationId);
+    const conv = await this.deps.conversations.getOrThrow(conversationId);
 
     // D71: delegations sent from / delivered into this conversation end first
     // (before the aborts below, so their settle hook does not post cards).
     try {
-      this.deps.delegations?.onConversationDeleted(conversationId);
+      await this.deps.delegations?.onConversationDeleted(conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -247,18 +258,18 @@ export class LifecycleService {
     }
 
     await this.deps.abortRunsForConversation(conversationId);
-    this.#cascade('agent session conversation cascade failed', { conversationId }, () =>
+    await this.#cascade('agent session conversation cascade failed', { conversationId }, () =>
       this.deps.agentSessions?.onConversationDeleted(conversationId),
     );
-    this.#cascade('taint conversation cascade failed', { conversationId }, () =>
+    await this.#cascade('taint conversation cascade failed', { conversationId }, async () =>
       this.deps.taint?.deleteForConversation(conversationId),
     );
 
     // P07: commitments made in this conversation are void for every member
     // (docs/dev/03-data-model.md 删除级联) — while the member rows still exist.
-    const memberBotIds = this.deps.conversations.memberBotIds(conversationId);
+    const memberBotIds = await this.deps.conversations.memberBotIds(conversationId);
     try {
-      this.deps.memory?.onConversationDeleted(conversationId, memberBotIds);
+      await this.deps.memory?.onConversationDeleted(conversationId, memberBotIds);
     } catch (error) {
       this.deps.logger.warn(
         { conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -279,7 +290,7 @@ export class LifecycleService {
 
     // D90: todos assigned to this project (or scheduled in it) fall back to draft before the FK
     // nulls their assignee column and the schedules disappear.
-    this.#cascade('workbench conversation cascade failed', { conversationId }, () =>
+    await this.#cascade('workbench conversation cascade failed', { conversationId }, () =>
       this.deps.workbench?.onConversationDeleting(conversationId),
     );
     // D103: board todos have no FK to the project. Purge them before the row
@@ -299,7 +310,7 @@ export class LifecycleService {
     // P10: the conversation's schedules are deleted (03-data-model 删除级联;
     // the FK also cascades on the conversations row delete below).
     try {
-      this.deps.schedules?.deleteForConversation(conversationId);
+      await this.deps.schedules?.deleteForConversation(conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -309,7 +320,7 @@ export class LifecycleService {
     // W7: the conversation's watches are deleted (FK cascades too; this also
     // tells the interface and re-arms the worker).
     try {
-      this.deps.watches?.deleteForConversation(conversationId);
+      await this.deps.watches?.deleteForConversation(conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -333,29 +344,29 @@ export class LifecycleService {
 
     // Jobs are cancelled BEFORE the run rows: a reflection job claimed in
     // between would otherwise re-create a run row after the delete (P07).
-    this.deps.jobs.cancelByConversation(conversationId);
+    await this.deps.jobs.cancelByConversation(conversationId);
 
     // Runs live in runs.db (cross-database references are id-only).
-    runsDb.prepare('delete from runs where conversation_id = ?').run(conversationId);
+    await runsDb.prepare('delete from runs where conversation_id = ?').run(conversationId);
 
     // FTS is not FK-linked; clear it explicitly, the rest cascades.
-    mainDb.prepare('delete from messages_fts where conversation_id = ?').run(conversationId);
+    await mainDb.prepare('delete from messages_fts where conversation_id = ?').run(conversationId);
     // Approvals have no FK; clean them by hand. Pending ones were already
     // cancelled by abortRunsForConversation. Grants cascade via FK.
-    mainDb.prepare('delete from approvals where conversation_id = ?').run(conversationId);
+    await mainDb.prepare('delete from approvals where conversation_id = ?').run(conversationId);
     // Run-change records (P04) have no FK on conversation_id; the workdir's
     // files and shadow repository are untouched (docs/dev/03-data-model.md).
-    mainDb.prepare('delete from run_changes where conversation_id = ?').run(conversationId);
+    await mainDb.prepare('delete from run_changes where conversation_id = ?').run(conversationId);
     // Episodes and the rest of the conversation-scoped rows cascade via FK
     // (D92 T1a WP2: episodes.conversation_id ON DELETE CASCADE).
-    mainDb.prepare('delete from conversations where id = ?').run(conversationId);
+    await mainDb.prepare('delete from conversations where id = ?').run(conversationId);
     this.deps.attachments.deleteConversationFiles(conversationId);
     this.#deleteConversationWorkspaces(conversationId);
 
     // D92 T1b WP9: the project wiki (git), wiki-store and wiki.db die together
     // with the project; the pooled connection closes BEFORE the file is removed.
     if (conv.type === 'project') {
-      this.#cascade('project wiki index close failed', { conversationId }, () =>
+      await this.#cascade('project wiki index close failed', { conversationId }, async () =>
         this.deps.wikiIndex?.closeProject(conversationId),
       );
       rmSync(projectRoot(this.deps.paths, conversationId), { recursive: true, force: true });
@@ -389,13 +400,13 @@ export class LifecycleService {
    */
   async deleteBot(botId: string): Promise<void> {
     const { runsDb, paths } = this.deps;
-    const bot = this.deps.bots.getOrThrow(botId);
+    const bot = await this.deps.bots.getOrThrow(botId);
     // D70：管家不可删除——在任何级联（含中止 run）之前拒绝。
     if (bot.systemRole === 'butler') {
       throw new AppError('BOT_UNDELETABLE', '管家不能删除');
     }
     // D92 T1a：项目组负责人不可删除——先更换负责人（同管家守卫，任何级联之前）。
-    const ledProjects = this.deps.projects.ledProjectsOf(botId);
+    const ledProjects = await this.deps.projects.ledProjectsOf(botId);
     if (ledProjects.length > 0) {
       throw new AppError('PROJECT_LEAD_REQUIRED', this.#leadBlockMessage(ledProjects), {
         projects: ledProjects,
@@ -404,7 +415,7 @@ export class LifecycleService {
 
     // D71: delegations this bot sent or received end before its runs abort.
     try {
-      this.deps.delegations?.prepareBotDeletion(botId);
+      await this.deps.delegations?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -413,34 +424,36 @@ export class LifecycleService {
     }
 
     await this.deps.abortRunsForBot(botId);
-    this.#cascade('agent session bot cascade failed', { botId }, () =>
+    await this.#cascade('agent session bot cascade failed', { botId }, () =>
       this.deps.agentSessions?.prepareBotDeletion(botId),
     );
 
     // Project memberships go first so the turn coordinator skips the bot in
     // every project it was in (docs/dev/03-data-model.md 删除 Bot, P05 row).
-    const projectIds = this.projectConversationIdsOf(botId);
+    const projectIds = await this.projectConversationIdsOf(botId);
     for (const conversationId of projectIds)
-      this.deps.onProjectMemberRemoved(botId, conversationId);
-    this.deps.mainDb.prepare('delete from conversation_members where bot_id = ?').run(botId);
-    this.#cascade('app tool grant bot cascade failed', { botId }, () =>
+      await this.deps.onProjectMemberRemoved(botId, conversationId);
+    await this.deps.mainDb.prepare('delete from conversation_members where bot_id = ?').run(botId);
+    await this.#cascade('app tool grant bot cascade failed', { botId }, async () =>
       this.deps.appGrants?.revokeForBot(botId),
     );
-    this.#cascade('git remote grant bot cascade failed', { botId }, () =>
+    await this.#cascade('git remote grant bot cascade failed', { botId }, async () =>
       this.deps.gitRemoteGrants?.revokeForBot(botId),
     );
-    this.#cascade('taint bot cascade failed', { botId }, () =>
+    await this.#cascade('taint bot cascade failed', { botId }, async () =>
       this.deps.taint?.deleteForBotInConversations(
         botId,
-        this.deps.conversations.listDirectByBot(botId).map((conv) => conv.id),
+        (await this.deps.conversations.listDirectByBot(botId)).map((conv) => conv.id),
       ),
     );
 
-    for (const conv of this.deps.conversations.listDirectByBot(botId)) {
-      this.deps.conversations.setReadOnly(conv.id, true);
+    for (const conv of await this.deps.conversations.listDirectByBot(botId)) {
+      await this.deps.conversations.setReadOnly(conv.id, true);
     }
     // Board cards this bot executes: clear the assignee. Not the direct-chat loop.
-    this.#cascade('board bot cascade failed', { botId }, () => this.deps.board?.onBotDeleting?.(botId));
+    await this.#cascade('board bot cascade failed', { botId }, async () =>
+      this.deps.board?.onBotDeleting?.(botId),
+    );
 
     // P09: drain + drop the wiki maintenance mutex chain BEFORE the run rows
     // die — an in-flight maintenance loop still appends steps to its run and
@@ -459,16 +472,16 @@ export class LifecycleService {
         'wiki bot cleanup failed',
       );
     }
-    runsDb.prepare('delete from runs where bot_id = ?').run(botId);
+    await runsDb.prepare('delete from runs where bot_id = ?').run(botId);
     // The bot's background jobs go before the data they would write: a
     // skill_authoring job claimed after this point would otherwise re-create
     // bots/{id}/ directories and bot_skills rows (BR-P08-007; the running one
     // is handled by the pre-promote double-check in the authoring loop).
-    this.deps.jobs.cancelByBot(botId);
+    await this.deps.jobs.cancelByBot(botId);
     // P10: the bot's schedules are deleted alongside its jobs
     // (03-data-model.md 删除 Bot: "schedules、jobs | 删除 / 取消").
     try {
-      this.deps.schedules?.prepareBotDeletion(botId);
+      await this.deps.schedules?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -477,7 +490,7 @@ export class LifecycleService {
     }
     // W7: the bot's watches are deleted (its watch_alert jobs were cancelled above).
     try {
-      this.deps.watches?.prepareBotDeletion(botId);
+      await this.deps.watches?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -485,7 +498,7 @@ export class LifecycleService {
       );
     }
     try {
-      this.deps.mail?.prepareBotDeletion(botId);
+      await this.deps.mail?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -493,7 +506,7 @@ export class LifecycleService {
       );
     }
     try {
-      this.deps.im?.prepareBotDeletion(botId);
+      await this.deps.im?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -503,7 +516,7 @@ export class LifecycleService {
     // D81: the bot's widgets (versions / docs cascade with the widgets rows;
     // the bots row turns into a tombstone below, so the FK alone never fires).
     try {
-      this.deps.widgets?.prepareBotDeletion(botId);
+      await this.deps.widgets?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -523,24 +536,26 @@ export class LifecycleService {
     }
     // Approval rows lose their bot context (placeholder bots keep no profile);
     // grants are deleted outright (docs/dev/03-data-model.md 删除级联, P03).
-    this.deps.mainDb.prepare('update approvals set bot_id = null where bot_id = ?').run(botId);
-    this.deps.grants.deleteForBot(botId);
+    await this.deps.mainDb
+      .prepare('update approvals set bot_id = null where bot_id = ?')
+      .run(botId);
+    await this.deps.grants.deleteForBot(botId);
     // P08: bot_skills rows go first; library versions only this bot referenced
     // are collected here (03-data-model.md 删除 Bot, P08 row). The authored
     // skills directory dies with bots/{id}/ below.
     try {
-      this.deps.skills?.prepareBotDeletion(botId);
+      await this.deps.skills?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
         'skills bot cleanup failed',
       );
     }
-    this.deps.bots.markDeleted(botId);
+    await this.deps.bots.markDeleted(botId);
     // P07: close the pooled memory.db connection before the directory (which
     // contains memory.db) is removed. profile_items are kept (shared layer).
     try {
-      this.deps.memory?.prepareBotDeletion(botId);
+      await this.deps.memory?.prepareBotDeletion(botId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -550,7 +565,7 @@ export class LifecycleService {
     rmSync(path.join(paths.home, 'bots', botId), { recursive: true, force: true });
 
     // D90: todos this bot executed (or led) fall back to draft.
-    this.#cascade('workbench bot cascade failed', { botId }, () =>
+    await this.#cascade('workbench bot cascade failed', { botId }, () =>
       this.deps.workbench?.onExecutorChanged(),
     );
     this.deps.logger.info({ botId }, 'bot deleted');
@@ -563,17 +578,19 @@ export class LifecycleService {
    * this pair's workspace. History messages stay (sender keeps its name).
    */
   async removeProjectMember(conversationId: string, botId: string): Promise<void> {
-    this.deps.bots.getOrThrow(botId);
-    this.deps.conversations.getOrThrow(conversationId);
+    await this.deps.bots.getOrThrow(botId);
+    await this.deps.conversations.getOrThrow(conversationId);
 
-    this.deps.onProjectMemberRemoved(botId, conversationId);
-    this.#cascade('agent session project-removal cascade failed', { botId, conversationId }, () =>
-      this.deps.agentSessions?.onProjectMemberRemoved(botId, conversationId),
+    await this.deps.onProjectMemberRemoved(botId, conversationId);
+    await this.#cascade(
+      'agent session project-removal cascade failed',
+      { botId, conversationId },
+      () => this.deps.agentSessions?.onProjectMemberRemoved(botId, conversationId),
     );
 
     // P07: the bot's commitments made in this project are voided.
     try {
-      this.deps.memory?.onProjectMemberRemoved(botId, conversationId);
+      await this.deps.memory?.onProjectMemberRemoved(botId, conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -584,7 +601,7 @@ export class LifecycleService {
     // P10: the bot's schedules in this project are cancelled
     // (03-data-model.md 从项目组中移除 Bot).
     try {
-      this.deps.schedules?.cancelForBotInConversation(botId, conversationId);
+      await this.deps.schedules?.cancelForBotInConversation(botId, conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -593,7 +610,7 @@ export class LifecycleService {
     }
     // D146: the bot's triggers in this project are cancelled.
     try {
-      this.deps.triggers?.cancelForBotInConversation(botId, conversationId);
+      await this.deps.triggers?.cancelForBotInConversation(botId, conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -602,7 +619,7 @@ export class LifecycleService {
     }
     // W7: the bot's watches in this project are deleted.
     try {
-      this.deps.watches?.removeForBotInConversation(botId, conversationId);
+      await this.deps.watches?.removeForBotInConversation(botId, conversationId);
     } catch (error) {
       this.deps.logger.warn(
         { botId, conversationId, error: error instanceof Error ? error.message : String(error) },
@@ -624,21 +641,23 @@ export class LifecycleService {
     // D92 T1b WP9: the removed member's queued project wiki ingests die with
     // the membership; already-ingested sources stay (executor-pays already
     // spent). Its jobs in OTHER conversations are untouched.
-    this.deps.jobs.cancelPendingByBotInConversation(botId, conversationId, 'wiki_ingest');
+    await this.deps.jobs.cancelPendingByBotInConversation(botId, conversationId, 'wiki_ingest');
 
-    this.deps.mainDb
+    await this.deps.mainDb
       .prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
       .run(conversationId, botId);
-    this.deps.grants.revokeForBotInConversation(botId, conversationId);
-    this.#cascade('app tool grant project-removal cascade failed', { botId, conversationId }, () =>
-      this.deps.appGrants?.revokeForBotInConversation(botId, conversationId),
+    await this.deps.grants.revokeForBotInConversation(botId, conversationId);
+    await this.#cascade(
+      'app tool grant project-removal cascade failed',
+      { botId, conversationId },
+      async () => this.deps.appGrants?.revokeForBotInConversation(botId, conversationId),
     );
-    this.#cascade(
+    await this.#cascade(
       'git remote grant project-removal cascade failed',
       { botId, conversationId },
-      () => this.deps.gitRemoteGrants?.revokeForBotInConversation(botId, conversationId),
+      async () => this.deps.gitRemoteGrants?.revokeForBotInConversation(botId, conversationId),
     );
-    this.deps.mainDb
+    await this.deps.mainDb
       .prepare('update approvals set bot_id = null where bot_id = ? and conversation_id = ?')
       .run(botId, conversationId);
     rmSync(workspacePathFor(this.deps.paths, botId, conversationId), {
@@ -646,10 +665,12 @@ export class LifecycleService {
       force: true,
     });
 
-    this.#cascade('board project-removal cascade failed', { botId, conversationId }, () =>
-      this.deps.board?.onMemberRemoved?.(conversationId, botId),
+    await this.#cascade(
+      'board project-removal cascade failed',
+      { botId, conversationId },
+      async () => this.deps.board?.onMemberRemoved?.(conversationId, botId),
     );
-    this.#cascade('workbench project-removal cascade failed', { botId, conversationId }, () =>
+    await this.#cascade('workbench project-removal cascade failed', { botId, conversationId }, () =>
       this.deps.workbench?.onExecutorChanged(),
     );
     this.deps.logger.info({ conversationId, botId }, 'project member removed');
@@ -661,43 +682,43 @@ export class LifecycleService {
    * afterwards the affected projects are unenumerable, yet their open member
    * lists still need a conversation.updated push (deleted bot renders as id).
    */
-  projectConversationIdsOf(botId: string): string[] {
-    const rows = this.deps.mainDb
+  async projectConversationIdsOf(botId: string): Promise<string[]> {
+    const rows = (await this.deps.mainDb
       .prepare(
         "select c.id as id from conversations c join conversation_members m on m.conversation_id = c.id where m.bot_id = ? and c.type = 'project'",
       )
-      .all(botId) as Array<{ id: string }>;
+      .all(botId)) as Array<{ id: string }>;
     return rows.map((r) => r.id);
   }
 
   /** Stats shown in the confirmation dialog before deleting a bot. */
-  deletionPreview(botId: string): {
+  async deletionPreview(botId: string): Promise<{
     conversations: number;
     messages: number;
     memoryItems: number;
     wikiPages: number;
     skills: number;
     ledProjects: Array<{ id: string; title: string | null }>;
-  } {
+  }> {
     const { mainDb } = this.deps;
     // Open direct chats only. A card conversation also has direct_bot_id, and
     // it is hidden from the chat list; counting it would show the user a
     // chat they cannot see.
-    const conversations = mainDb
+    const conversations = (await mainDb
       .prepare(
         "select count(*) as n from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0",
       )
-      .get(botId) as { n: number };
-    const messages = mainDb
+      .get(botId)) as { n: number };
+    const messages = (await mainDb
       .prepare('select count(*) as n from messages where sender_bot_id = ?')
-      .get(botId) as { n: number };
+      .get(botId)) as { n: number };
     return {
       conversations: conversations.n,
       messages: messages.n,
-      memoryItems: this.deps.memory?.memoryItemCount(botId) ?? 0,
-      wikiPages: this.deps.wiki?.wikiPageCount(botId) ?? 0,
-      skills: this.deps.skills?.skillCount(botId) ?? 0,
-      ledProjects: this.deps.projects.ledProjectsOf(botId),
+      memoryItems: (await this.deps.memory?.memoryItemCount(botId)) ?? 0,
+      wikiPages: (await this.deps.wiki?.wikiPageCount(botId)) ?? 0,
+      skills: (await this.deps.skills?.skillCount(botId)) ?? 0,
+      ledProjects: await this.deps.projects.ledProjectsOf(botId),
     };
   }
 

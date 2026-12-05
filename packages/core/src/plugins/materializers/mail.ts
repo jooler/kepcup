@@ -24,7 +24,10 @@ function requiredString(ctx: InstanceMaterializerContext, key: string, label: st
   return value.trim();
 }
 
-function optionalString(values: Readonly<Record<string, PluginFieldValue>>, key: string): string | undefined {
+function optionalString(
+  values: Readonly<Record<string, PluginFieldValue>>,
+  key: string,
+): string | undefined {
   const value = values[key];
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -93,7 +96,7 @@ export function createMailMaterializer(mail: MailService): InstanceMaterializer 
     },
 
     async update(ctx) {
-      const current = mail.accountByInstance(ctx.instanceId);
+      const current = await mail.accountByInstance(ctx.instanceId);
       if (current === null) {
         // 账号已被删（理论上实例删除会级联；这里是防御）：让上层以失败呈现，不静默重建。
         throw new AppError('NOT_FOUND', '该实例的邮箱账号已不存在');
@@ -113,7 +116,8 @@ export function createMailMaterializer(mail: MailService): InstanceMaterializer 
         ? contribution.smtp.host
         : (optionalString(ctx.values, 'smtpHost') ?? current.smtpHost);
       // 授权码：表单未填（sensitive 缺省语义）时读存量 secret 重测连接。
-      const password = optionalString(ctx.values, 'password') ?? ctx.readStoredSecret('password');
+      const password =
+        optionalString(ctx.values, 'password') ?? (await ctx.readStoredSecret('password'));
       if (password === null || password.length === 0) {
         throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在，请重新填写');
       }
@@ -141,7 +145,7 @@ export function createMailMaterializer(mail: MailService): InstanceMaterializer 
 
     async remove(ctx) {
       void ctx;
-      mail.deleteByInstance(ctx.instanceId);
+      await mail.deleteByInstance(ctx.instanceId);
     },
   };
 }
@@ -152,14 +156,17 @@ export function createMailMaterializer(mail: MailService): InstanceMaterializer 
  * 逐行核对 mail 实例：账号不在（软删也算不在）→ 走实例删除清行（幂等，secrets
  * 一并清扫）。
  */
-export function reconcileMailInstanceRows(
+export async function reconcileMailInstanceRows(
   instances: PluginInstanceService,
   mail: MailService,
   logger: CoreLogger,
-): void {
-  for (const row of instances.listKind('mail')) {
-    if (mail.accountByInstance(row.id) !== null) continue;
-    logger.info({ instanceId: row.id, pluginId: row.pluginId }, 'mail instance reconciliation: removing orphan instance row');
+): Promise<void> {
+  for (const row of await instances.listKind('mail')) {
+    if ((await mail.accountByInstance(row.id)) !== null) continue;
+    logger.info(
+      { instanceId: row.id, pluginId: row.pluginId },
+      'mail instance reconciliation: removing orphan instance row',
+    );
     void instances.delete(row.id).catch((error: unknown) => {
       logger.warn(
         {

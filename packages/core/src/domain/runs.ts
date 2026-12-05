@@ -11,7 +11,7 @@ import {
   type SetupRequirement,
   type TriggerReason,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 
@@ -223,7 +223,7 @@ export class RunsService {
   readonly #principalCache = new Map<string, string | null>();
 
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
     /**
      * Logs every transition into `failed`, whatever the loop (turn / task /
@@ -233,7 +233,7 @@ export class RunsService {
     private readonly logger?: Pick<CoreLogger, 'warn'>,
   ) {}
 
-  create(input: {
+  async create(input: {
     botId: string | null;
     conversationId: string | null;
     loopType: LoopType;
@@ -281,7 +281,7 @@ export class RunsService {
      * so task / subagent / widget call sites need no change.
      */
     principalId?: string | null;
-  }): Run {
+  }): Promise<Run> {
     const id = newId('run');
     const now = this.clock.now();
     // 62.11 C7 inheritance: an explicit principalId wins (null included);
@@ -292,9 +292,9 @@ export class RunsService {
         ? input.principalId
         : (input.originRunId ?? input.parentRunId) !== undefined &&
             (input.originRunId ?? input.parentRunId) !== null
-          ? this.principalOf((input.originRunId ?? input.parentRunId) as string)
+          ? await this.principalOf((input.originRunId ?? input.parentRunId) as string)
           : null;
-    this.db
+    await this.db
       .prepare(
         'insert into runs (id, bot_id, conversation_id, loop_type, status, trigger_reason, trigger_message_ids_json, episode_id, episode_hop, parent_run_id, provider, model, engine, task_title, task_writes, task_cwd, task_write_domains, task_capabilities, task_isolation, task_worktree_path, task_worktree_base, origin_run_id, continued_from_run_ids_json, trigger_parts_json, retry_of_run_id, principal_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -343,7 +343,7 @@ export class RunsService {
         principalId,
         now,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -351,7 +351,7 @@ export class RunsService {
    * write-once, so a small LRU keeps the per-usage-record lookups cheap
    * (UsageService resolves it inside `record`; both databases are local).
    */
-  principalOf(runId: string): string | null {
+  async principalOf(runId: string): Promise<string | null> {
     const cached = this.#principalCache.get(runId);
     if (cached !== undefined) {
       // Re-insert to keep the LRU order fresh.
@@ -359,7 +359,7 @@ export class RunsService {
       this.#principalCache.set(runId, cached);
       return cached;
     }
-    const row = this.db.prepare('select principal_id from runs where id = ?').get(runId) as
+    const row = (await this.db.prepare('select principal_id from runs where id = ?').get(runId)) as
       { principal_id: string | null } | undefined;
     const principalId = row?.principal_id ?? null;
     this.#principalCache.set(runId, principalId);
@@ -374,7 +374,7 @@ export class RunsService {
    * A supervisor turn absorbed batches buffered for its mailbox when it began
    * (D75 审查 M1): its trigger becomes the merged batch.
    */
-  setTrigger(
+  async setTrigger(
     id: string,
     trigger: {
       reason: TriggerReason;
@@ -388,8 +388,8 @@ export class RunsService {
        */
       episode?: { id: string; hop: number };
     },
-  ): Run {
-    this.db
+  ): Promise<Run> {
+    await this.db
       .prepare(
         'update runs set trigger_reason = ?, trigger_message_ids_json = ?, trigger_parts_json = ?, retry_of_run_id = coalesce(?, retry_of_run_id), episode_id = coalesce(?, episode_id), episode_hop = coalesce(?, episode_hop) where id = ?',
       )
@@ -402,13 +402,14 @@ export class RunsService {
         trigger.episode?.hop ?? null,
         id,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** The stored trigger parts of a turn (null = none stored: a single-part batch). */
-  triggerPartsOf(id: string): StoredTriggerPart[] | null {
-    const row = this.db.prepare('select trigger_parts_json from runs where id = ?').get(id) as
-      { trigger_parts_json: string | null } | undefined;
+  async triggerPartsOf(id: string): Promise<StoredTriggerPart[] | null> {
+    const row = (await this.db
+      .prepare('select trigger_parts_json from runs where id = ?')
+      .get(id)) as { trigger_parts_json: string | null } | undefined;
     if (row?.trigger_parts_json == null) return null;
     try {
       const parsed = JSON.parse(row.trigger_parts_json) as unknown;
@@ -419,24 +420,25 @@ export class RunsService {
   }
 
   /** The turn a retried turn re-runs (null = not a retry). */
-  retryOfRunId(id: string): string | null {
-    const row = this.db.prepare('select retry_of_run_id from runs where id = ?').get(id) as
+  async retryOfRunId(id: string): Promise<string | null> {
+    const row = (await this.db.prepare('select retry_of_run_id from runs where id = ?').get(id)) as
       { retry_of_run_id: string | null } | undefined;
     return row?.retry_of_run_id ?? null;
   }
 
-  get(id: string): Run | null {
-    const row = this.db.prepare('select * from runs where id = ?').get(id) as RunRow | undefined;
+  async get(id: string): Promise<Run | null> {
+    const row = (await this.db.prepare('select * from runs where id = ?').get(id)) as
+      RunRow | undefined;
     return row ? rowToRun(row) : null;
   }
 
-  getOrThrow(id: string): Run {
-    const run = this.get(id);
+  async getOrThrow(id: string): Promise<Run> {
+    const run = await this.get(id);
     if (!run) throw new AppError('RUN_NOT_FOUND', `Run ${id} does not exist`);
     return run;
   }
 
-  update(
+  async update(
     id: string,
     patch: Partial<
       Pick<
@@ -466,8 +468,8 @@ export class RunsService {
       /** User closed the failure banner; stored inside error_json. */
       failureDismissed?: boolean;
     },
-  ): Run {
-    const existing = this.getOrThrow(id);
+  ): Promise<Run> {
+    const existing = await this.getOrThrow(id);
     const status = patch.status ?? existing.status;
     const now = this.clock.now();
     // 任务失败自动重试：这两列显式 `!== undefined` 合并（不是 `??`），让
@@ -478,7 +480,7 @@ export class RunsService {
         : (existing.taskRetryAttempts ?? 0);
     const taskRetryAt =
       patch.taskRetryAt !== undefined ? patch.taskRetryAt : (existing.taskRetryAt ?? null);
-    this.db
+    await this.db
       .prepare(
         "update runs set status = ?, provider = ?, model = ?, engine = ?, agent_session_id = ?, summary = ?, last_progress = ?, continued_from_run_ids_json = ?, error_json = ?, output_message_ids_json = ?, episode_id = ?, episode_hop = ?, result_consumed_at = ?, awaiting_input = ?, task_retry_attempts = ?, task_retry_at = ?, started_at = coalesce(started_at, ?), ended_at = case when ? in ('completed','failed','cancelled','interrupted') then ? else ended_at end where id = ?",
       )
@@ -508,7 +510,7 @@ export class RunsService {
         now,
         id,
       );
-    const updated = this.getOrThrow(id);
+    const updated = await this.getOrThrow(id);
     if (updated.status === 'failed' && existing.status !== 'failed') {
       this.logger?.warn(
         {
@@ -529,17 +531,17 @@ export class RunsService {
    * 用户关闭失败横幅：在 error_json 里标已读。run 行、步骤和重试来源都保留。
    * 非失败 run 原样返回（没有横幅可关）；不存在则 null。重复关闭是空操作。
    */
-  dismissFailure(id: string): Run | null {
-    const existing = this.get(id);
+  async dismissFailure(id: string): Promise<Run | null> {
+    const existing = await this.get(id);
     if (existing === null) return null;
     if (existing.status !== 'failed' || existing.failureDismissed === true) return existing;
-    return this.update(id, { failureDismissed: true });
+    return await this.update(id, { failureDismissed: true });
   }
 
-  listByConversation(conversationId: string, limit = 20): Run[] {
-    const rows = this.db
+  async listByConversation(conversationId: string, limit = 20): Promise<Run[]> {
+    const rows = (await this.db
       .prepare('select * from runs where conversation_id = ? order by created_at desc limit ?')
-      .all(conversationId, limit) as RunRow[];
+      .all(conversationId, limit)) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -548,27 +550,27 @@ export class RunsService {
    * in SQL (not after a conversation-wide LIMIT) so other members' and
    * background runs cannot crowd the bot's own out of the window.
    */
-  listByBotInConversation(
+  async listByBotInConversation(
     conversationId: string,
     botId: string,
     loopTypes: LoopType[],
     limit = 20,
-  ): Run[] {
+  ): Promise<Run[]> {
     if (loopTypes.length === 0) return [];
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `select * from runs where conversation_id = ? and bot_id = ? and loop_type in (${loopTypes.map(() => '?').join(', ')}) order by created_at desc limit ?`,
       )
-      .all(conversationId, botId, ...loopTypes, limit) as RunRow[];
+      .all(conversationId, botId, ...loopTypes, limit)) as RunRow[];
     return rows.map(rowToRun);
   }
 
-  listActiveByConversation(conversationId: string): Run[] {
-    const rows = this.db
+  async listActiveByConversation(conversationId: string): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         "select * from runs where conversation_id = ? and status in ('queued', 'running', 'waiting_approval', 'waiting_lease')",
       )
-      .all(conversationId) as RunRow[];
+      .all(conversationId)) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -576,9 +578,9 @@ export class RunsService {
    * Task rows (`loop_type='task'`, D75 §3.4), oldest first, optionally narrowed
    * by conversation / bot / statuses.
    */
-  listTasks(
+  async listTasks(
     filter: { conversationId?: string; botId?: string; statuses?: RunStatus[] } = {},
-  ): Run[] {
+  ): Promise<Run[]> {
     const clauses = ["loop_type = 'task'"];
     const params: string[] = [];
     if (filter.conversationId !== undefined) {
@@ -594,9 +596,9 @@ export class RunsService {
       clauses.push(`status in (${filter.statuses.map(() => '?').join(', ')})`);
       params.push(...filter.statuses);
     }
-    const rows = this.db
+    const rows = (await this.db
       .prepare(`select * from runs where ${clauses.join(' and ')} order by created_at asc, id asc`)
-      .all(...params) as RunRow[];
+      .all(...params)) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -604,8 +606,8 @@ export class RunsService {
    * 该 Bot 拉起的任务全集（跨对话，D116 Bot 详情「任务」tab），最新在前、
    * 截断到 `limit`。
    */
-  listTasksByBotRecent(botId: string, limit: number): Run[] {
-    return this.listTasksByBotPage(botId, limit).runs;
+  async listTasksByBotRecent(botId: string, limit: number): Promise<Run[]> {
+    return (await this.listTasksByBotPage(botId, limit)).runs;
   }
 
   /**
@@ -614,19 +616,19 @@ export class RunsService {
    * `hasMore`，不返回给调用方；游标由调用方按返回行的最后一行构造，因此两页
    * 之间插入的新任务（created_at 更大）不会造成漏行或重复。
    */
-  listTasksByBotPage(
+  async listTasksByBotPage(
     botId: string,
     limit: number,
     cursor: { createdAt: number; taskId: string } | null = null,
-  ): { runs: Run[]; hasMore: boolean } {
+  ): Promise<{ runs: Run[]; hasMore: boolean }> {
     const rows = (
       cursor === null
-        ? this.db
+        ? await this.db
             .prepare(
               "select * from runs where loop_type = 'task' and bot_id = ? order by created_at desc, id desc limit ?",
             )
             .all(botId, limit + 1)
-        : this.db
+        : await this.db
             .prepare(
               "select * from runs where loop_type = 'task' and bot_id = ? and (created_at < ? or (created_at = ? and id < ?)) order by created_at desc, id desc limit ?",
             )
@@ -637,20 +639,22 @@ export class RunsService {
     return { runs: page.map(rowToRun), hasMore };
   }
 
-
   /**
    * 一组会话里的任务全集（项目组「任务」页，`tasks.listByProject`）：项目会话
    * 与其看板卡片的 card 会话（调用方解析 projectScopeOf 后给出 id 集合），最新
    * 在前、截断到 `limit`。空集合直接返回 []（不拼 `in ()`）。
    */
-  listTasksByConversationsRecent(conversationIds: readonly string[], limit: number): Run[] {
+  async listTasksByConversationsRecent(
+    conversationIds: readonly string[],
+    limit: number,
+  ): Promise<Run[]> {
     if (conversationIds.length === 0) return [];
     const placeholders = conversationIds.map(() => '?').join(', ');
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `select * from runs where loop_type = 'task' and conversation_id in (${placeholders}) order by created_at desc, id desc limit ?`,
       )
-      .all(...conversationIds, limit) as RunRow[];
+      .all(...conversationIds, limit)) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -658,23 +662,23 @@ export class RunsService {
    * Bots whose supervisor turn was triggered by the message (any part of a merged batch) — in a
    * group: who took a workbench dispatch, so its update notice can @ them.
    */
-  turnBotIdsTriggeredBy(conversationId: string, messageId: string): string[] {
+  async turnBotIdsTriggeredBy(conversationId: string, messageId: string): Promise<string[]> {
     const needle = JSON.stringify(messageId);
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `select bot_id from runs
          where conversation_id = ? and loop_type = 'turn' and bot_id is not null
            and (instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)
          group by bot_id order by min(created_at) asc`,
       )
-      .all(conversationId, needle, needle) as Array<{ bot_id: string }>;
+      .all(conversationId, needle, needle)) as Array<{ bot_id: string }>;
     return rows.map((row) => row.bot_id);
   }
 
   /** Whether any task was started by one of these turns (workbench round tracking). */
-  hasTasksOriginatingFrom(runIds: readonly string[]): boolean {
+  async hasTasksOriginatingFrom(runIds: readonly string[]): Promise<boolean> {
     if (runIds.length === 0) return false;
-    const row = this.db
+    const row = await this.db
       .prepare(
         `select 1 as found from runs where loop_type = 'task' and origin_run_id in (${runIds.map(() => '?').join(', ')}) limit 1`,
       )
@@ -686,22 +690,25 @@ export class RunsService {
    * Whether an earlier turn of the same bot in this conversation already
    * produced visible output messages for any of the given user message ids.
    */
-  hasRepliedTurnForUserMessage(
+  async hasRepliedTurnForUserMessage(
     conversationId: string,
     botId: string,
     userMessageIds: readonly string[],
     excludeRunId: string,
-  ): boolean {
+  ): Promise<boolean> {
     if (userMessageIds.length === 0) return false;
     const matchClauses = userMessageIds
-      .map(() => "(instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)")
+      .map(
+        () =>
+          "(instr(trigger_message_ids_json, ?) > 0 or instr(coalesce(trigger_parts_json, ''), ?) > 0)",
+      )
       .join(' or ');
     const params: string[] = [conversationId, botId, excludeRunId];
     for (const id of userMessageIds) {
       const needle = JSON.stringify(id);
       params.push(needle, needle);
     }
-    const row = this.db
+    const row = await this.db
       .prepare(
         `select 1 as found from runs
          where conversation_id = ? and bot_id = ? and loop_type = 'turn' and id != ?
@@ -714,12 +721,12 @@ export class RunsService {
   }
 
   /** Tasks not yet settled (startup repair, §3.2 / §7.4). */
-  listNonTerminalTasks(): Run[] {
-    const rows = this.db
+  async listNonTerminalTasks(): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         `select * from runs where loop_type = 'task' and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
       )
-      .all() as RunRow[];
+      .all()) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -729,12 +736,12 @@ export class RunsService {
    * 渲染层再用 `task.updated` 增量维护。口径与 `listNonTerminalTasks` 一致
    * （submitted / running / 等待审批 / 等待租约）。
    */
-  listActiveTaskBots(): Array<{ taskId: string; botId: string }> {
-    const rows = this.db
+  async listActiveTaskBots(): Promise<Array<{ taskId: string; botId: string }>> {
+    const rows = (await this.db
       .prepare(
         `select id, bot_id from runs where loop_type = 'task' and bot_id is not null and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
       )
-      .all() as Array<{ id: string; bot_id: string }>;
+      .all()) as Array<{ id: string; bot_id: string }>;
     return rows.map((row) => ({ taskId: row.id, botId: row.bot_id }));
   }
 
@@ -743,7 +750,7 @@ export class RunsService {
    * tree becomes the execution root (`task_cwd`). A row that never reaches
    * this call keeps nulls and fails with WORKTREE_CREATE_FAILED instead.
    */
-  setWorktree(
+  async setWorktree(
     id: string,
     input: {
       worktreePath: string;
@@ -751,22 +758,22 @@ export class RunsService {
       /** The tree replaces the task cwd; null = keep the current cwd. */
       taskCwd?: string | null;
     },
-  ): Run {
-    this.db
+  ): Promise<Run> {
+    await this.db
       .prepare(
         'update runs set task_isolation = ?, task_worktree_path = ?, task_worktree_base = ?, task_cwd = coalesce(?, task_cwd) where id = ?',
       )
       .run('worktree', input.worktreePath, input.worktreeBase, input.taskCwd ?? null, id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** Settled tasks whose result no supervisor turn has consumed yet (§3.2 reconciliation). */
-  listUnconsumedTerminalTasks(): Run[] {
-    const rows = this.db
+  async listUnconsumedTerminalTasks(): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         `select * from runs where loop_type = 'task' and status in ${TERMINAL_STATUSES_SQL} and result_consumed_at is null order by created_at asc, id asc`,
       )
-      .all() as RunRow[];
+      .all()) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -775,21 +782,21 @@ export class RunsService {
    * 「父 resume 先收束或恢复子 run」）：按委派父 run 查询，恢复/收束入口的契约
    * 查询；今天启动恢复仍走整批 markAllActiveInterrupted（D49 ephemeral 路径）。
    */
-  listActiveByParent(parentRunId: string): Run[] {
-    const rows = this.db
+  async listActiveByParent(parentRunId: string): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         "select * from runs where parent_run_id = ? and status in ('queued', 'running', 'waiting_approval', 'waiting_lease')",
       )
-      .all(parentRunId) as RunRow[];
+      .all(parentRunId)) as RunRow[];
     return rows.map(rowToRun);
   }
 
-  listActiveByBot(botId: string): Run[] {
-    const rows = this.db
+  async listActiveByBot(botId: string): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         "select * from runs where bot_id = ? and status in ('queued', 'running', 'waiting_approval', 'waiting_lease')",
       )
-      .all(botId) as RunRow[];
+      .all(botId)) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -798,12 +805,12 @@ export class RunsService {
    * for this to drain before installing — a run in any of these statuses must
    * never be force-interrupted by an update without the user's confirmation.
    */
-  listActive(): Run[] {
-    const rows = this.db
+  async listActive(): Promise<Run[]> {
+    const rows = (await this.db
       .prepare(
         "select * from runs where status in ('queued', 'running', 'waiting_approval', 'waiting_lease') order by created_at asc",
       )
-      .all() as RunRow[];
+      .all()) as RunRow[];
     return rows.map(rowToRun);
   }
 
@@ -812,15 +819,15 @@ export class RunsService {
    * `exceptLoopTypes` leaves those rows alone — tasks (D75 §3.2 / §7.4) are
    * repaired by TaskHost first and their submitted (`queued`) rows re-queued.
    */
-  markAllActiveInterrupted(options: { exceptLoopTypes?: LoopType[] } = {}): Run[] {
+  async markAllActiveInterrupted(options: { exceptLoopTypes?: LoopType[] } = {}): Promise<Run[]> {
     const except = options.exceptLoopTypes ?? [];
     const exceptSql =
       except.length > 0 ? ` and loop_type not in (${except.map(() => '?').join(', ')})` : '';
-    const rows = this.db
+    const rows = (await this.db
       .prepare(`select * from runs where status in ${ACTIVE_STATUSES_SQL}${exceptSql}`)
-      .all(...except) as RunRow[];
+      .all(...except)) as RunRow[];
     const now = this.clock.now();
-    this.db
+    await this.db
       .prepare(
         `update runs set status = 'interrupted', ended_at = ? where status in ${ACTIVE_STATUSES_SQL}${exceptSql}`,
       )
@@ -828,12 +835,12 @@ export class RunsService {
     return rows.map(rowToRun);
   }
 
-  deleteByConversation(conversationId: string): void {
-    this.db.prepare('delete from runs where conversation_id = ?').run(conversationId);
+  async deleteByConversation(conversationId: string): Promise<void> {
+    await this.db.prepare('delete from runs where conversation_id = ?').run(conversationId);
   }
 
-  deleteByBot(botId: string): void {
-    this.db.prepare('delete from runs where bot_id = ?').run(botId);
+  async deleteByBot(botId: string): Promise<void> {
+    await this.db.prepare('delete from runs where bot_id = ?').run(botId);
   }
 
   /**
@@ -841,28 +848,32 @@ export class RunsService {
    * just before its conversation was deleted mid-flight must not survive as an
    * orphan row pointing at a deleted conversation.
    */
-  remove(id: string): void {
-    this.db.prepare('delete from run_steps where run_id = ?').run(id);
-    this.db.prepare('delete from runs where id = ?').run(id);
+  async remove(id: string): Promise<void> {
+    await this.db.prepare('delete from run_steps where run_id = ?').run(id);
+    await this.db.prepare('delete from runs where id = ?').run(id);
   }
 
   // --- steps ---------------------------------------------------------------
 
-  appendStep(input: { runId: string; type: RunStep['type']; payload: unknown }): RunStep {
+  async appendStep(input: {
+    runId: string;
+    type: RunStep['type'];
+    payload: unknown;
+  }): Promise<RunStep> {
     const step: RunStep = {
       id: newId('stp'),
       runId: input.runId,
       seq: (
-        this.db
+        (await this.db
           .prepare('select coalesce(max(seq), -1) + 1 as s from run_steps where run_id = ?')
-          .get(input.runId) as { s: number }
+          .get(input.runId)) as { s: number }
       ).s,
       type: input.type,
       payload: input.payload,
       createdAt: this.clock.now(),
     };
     const parsed = runStepSchema.parse(step);
-    this.db
+    await this.db
       .prepare(
         'insert into run_steps (id, run_id, seq, type, payload_json, created_at) values (?, ?, ?, ?, ?, ?)',
       )
@@ -883,8 +894,8 @@ export class RunsService {
    * into a password field turns out sensitive only after its tool_call step
    * was written — agent/step-persistence.ts).
    */
-  replaceStepPayload(stepId: string, payload: unknown): void {
-    this.db
+  async replaceStepPayload(stepId: string, payload: unknown): Promise<void> {
+    await this.db
       .prepare('update run_steps set payload_json = ? where id = ?')
       .run(JSON.stringify(payload), stepId);
   }
@@ -894,10 +905,10 @@ export class RunsService {
    * `prefix` (e.g. `browser_` — the run used the browser). tool_call steps are
    * written before the tool executes, so an in-flight call counts.
    */
-  hasToolCallWithPrefix(runIds: readonly string[], prefix: string): boolean {
+  async hasToolCallWithPrefix(runIds: readonly string[], prefix: string): Promise<boolean> {
     if (runIds.length === 0) return false;
     const escaped = prefix.replace(/[\\%_]/g, (char) => `\\${char}`);
-    const row = this.db
+    const row = await this.db
       .prepare(
         `select 1 from run_steps where run_id in (${runIds.map(() => '?').join(', ')}) and type = 'tool_call' and json_extract(payload_json, '$.toolName') like ? escape '\\' limit 1`,
       )
@@ -905,10 +916,10 @@ export class RunsService {
     return row !== undefined;
   }
 
-  stepsFor(runId: string): RunStep[] {
-    const rows = this.db
+  async stepsFor(runId: string): Promise<RunStep[]> {
+    const rows = (await this.db
       .prepare('select * from run_steps where run_id = ? order by seq')
-      .all(runId) as StepRow[];
+      .all(runId)) as StepRow[];
     return rows.map((row) => ({
       id: row.id,
       runId: row.run_id,

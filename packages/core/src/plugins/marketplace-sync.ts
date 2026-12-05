@@ -81,7 +81,7 @@ export interface MarketplaceSyncDeps {
   clock: Clock;
   logger: CoreLogger;
   /** 只控制定时拉取（`start()` 的循环）；`sync()` / `entries()` / `download()` 不看它。 */
-  enabled?: () => boolean;
+  enabled?: () => boolean | Promise<boolean>;
   intervalMs?: number;
   retryMs?: number;
   initialDelayMs?: number;
@@ -345,17 +345,16 @@ export class MarketplaceSync {
   }
 
   async #tick(): Promise<void> {
-    if (this.#enabledNow()) {
-      try {
-        await this.sync();
-      } catch (error) {
-        this.#deps.logger.warn({ error: String(error) }, 'marketplace sync crashed');
-      }
+    try {
+      if (!(await this.#enabledNow())) return;
+      await this.sync();
+    } catch (error) {
+      this.#deps.logger.warn({ error: String(error) }, 'marketplace sync crashed');
     }
   }
 
-  #enabledNow(): boolean {
-    return this.#deps.enabled?.() ?? true;
+  async #enabledNow(): Promise<boolean> {
+    return (await this.#deps.enabled?.()) ?? true;
   }
 
   /** 采纳新索引（revision 前进）后广播一次；缓存装载（构造期）不算。 */

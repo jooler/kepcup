@@ -85,28 +85,52 @@ export interface ItemAdapter {
    * `focus`：条目内「按键寻址」时的键（如 agents.external 的 `agent`）——有就读这一个键对应的值，
    * CAS 只比对它，兄弟键（别的智能体）的并发修改不算冲突。宿主传本次的建议值 / 期望值。
    */
-  read(item: SettingItem, target: SettingTargetRef, focus?: SettingValues): ItemSnapshot;
+  read(item: SettingItem, target: SettingTargetRef, focus?: SettingValues): Promise<ItemSnapshot>;
   /** 动态可选值（`options` 不是 static 的字段）；缺省 = 没有可列的选项。 */
-  options?(field: SettingFieldSpec, item: SettingItem, target: SettingTargetRef): SettingOption[];
+  options?(
+    field: SettingFieldSpec,
+    item: SettingItem,
+    target: SettingTargetRef,
+  ): Promise<SettingOption[]>;
   /** 校验并规范化 Bot / 卡片给的非敏感值（如模型引用补全厂商前缀）。缺省 = 原样接受。 */
-  normalize?(item: SettingItem, values: SettingValues, target: SettingTargetRef): NormalizeResult;
+  normalize?(
+    item: SettingItem,
+    values: SettingValues,
+    target: SettingTargetRef,
+  ): Promise<NormalizeResult>;
   /**
-   * 写入（在写锁内、CAS 之后调用；必须是同步的）。缺省 = 这一项不能由宿主写，只能出卡 / 跳转。
-   * 返回的收尾由宿主在释放写锁之后执行。
+   * 写入（在写锁内、CAS 之后调用；宿主会 `await` 它，写锁在此期间保持）。缺省 = 这一项不能由宿主
+   * 写，只能出卡 / 跳转。返回的收尾由宿主在释放写锁之后执行。
    */
-  write?(item: SettingItem, write: ItemWrite, target: SettingTargetRef): void | ItemWriteEffects;
+  write?(
+    item: SettingItem,
+    write: ItemWrite,
+    target: SettingTargetRef,
+  ): Promise<void | ItemWriteEffects>;
   /**
    * 只用于 Bot 的提议（`settings_change`）：把 Bot 给的值整理成「建议值」——例如项目成员只能加、
    * 不能借预填移除。用户在卡上亲手保存（`settings.items.apply`）不经过这里。
    */
-  proposal?(item: SettingItem, values: SettingValues, snapshot: ItemSnapshot): SettingValues;
+  proposal?(
+    item: SettingItem,
+    values: SettingValues,
+    snapshot: ItemSnapshot,
+  ): Promise<SettingValues>;
   /** 这次修改需要用户自填敏感字段（缺 Key、新厂商……）→ 至少 form。 */
-  needsSensitiveInput?(item: SettingItem, proposed: SettingValues, snapshot: ItemSnapshot): boolean;
+  needsSensitiveInput?(
+    item: SettingItem,
+    proposed: SettingValues,
+    snapshot: ItemSnapshot,
+  ): Promise<boolean>;
   /**
    * 值没变也要出待填卡：条目的可填内容（token 等敏感凭据）不在 values 里，Bot 给的 values
    * 只是「寻址」；缺省 = 值相同且已配置就按「无需修改」短路，不出卡。
    */
-  requiresForm?(item: SettingItem, proposed: SettingValues, snapshot: ItemSnapshot): boolean;
+  requiresForm?(
+    item: SettingItem,
+    proposed: SettingValues,
+    snapshot: ItemSnapshot,
+  ): Promise<boolean>;
   /**
    * 「卡上要的事做成了」的硬证据（「我已设置好」核对用）：true = 完成、false = 未完成
    * （保持 pending）、null = 核对不了（宿主按现有启发式兜底）。values 只是寻址
@@ -116,7 +140,7 @@ export interface ItemAdapter {
     item: SettingItem,
     proposed: SettingValues | null,
     snapshot: ItemSnapshot,
-  ): boolean | null;
+  ): Promise<boolean | null>;
   /** 这次修改是不是放宽方向（只对带 `wideningMode` 的条目有意义）；缺省 = 未知（按放宽处理）。 */
   valuesWiden?(item: SettingItem, before: SettingValues | null, proposed: SettingValues): boolean;
 }
@@ -129,13 +153,19 @@ export interface CatalogToolPolicyView {
 }
 
 export interface AdapterDeps {
-  settings: { get(): Settings; update(patch: Partial<Settings>): Settings };
-  secrets: { hasValue(name: string): boolean; setValue(name: string, value: string): void };
-  providers: { list(): ProviderInfo[]; setKey(provider: string, key: string): void };
+  settings: { get(): Promise<Settings>; update(patch: Partial<Settings>): Promise<Settings> };
+  secrets: {
+    hasValue(name: string): Promise<boolean>;
+    setValue(name: string, value: string): Promise<void>;
+  };
+  providers: {
+    list(): Promise<ProviderInfo[]>;
+    setKey(provider: string, key: string): Promise<void>;
+  };
   bots: {
-    get(id: string): Bot | null;
+    get(id: string): Promise<Bot | null>;
     /** 项目成员选项。缺省时卡片仍用通讯录，读适配器不列可选值。 */
-    listActive?(): readonly Bot[];
+    listActive?(): Promise<readonly Bot[]>;
   };
   /**
    * 写 Bot 配置的唯一入口：生产装配为 `applyBotProfileUpdate`（与 `bots.update` RPC 同一个函数：
@@ -146,12 +176,12 @@ export interface AdapterDeps {
     apply(
       botId: string,
       profile: Bot['profile'],
-    ): {
+    ): Promise<{
       bot: Bot;
       changedItemIds: readonly string[];
       /** 锁外收尾；返回各步的失败说明。 */
       settle(): Promise<readonly string[] | void>;
-    };
+    }>;
   };
   /**
    * 已安装 MCP 服务变化后的撤销（与 `settings.update` 同一套 `mcpRevocationsBetween`）：停用正在
@@ -161,27 +191,30 @@ export interface AdapterDeps {
     revokeChanges(previous: readonly McpServer[], next: readonly McpServer[]): void;
   };
   conversations?: {
-    get(id: string): {
+    get(id: string): Promise<{
       title: string | null;
       type: string;
       goal?: string | null;
       leadBotId?: string | null;
-    } | null;
-    memberBotIds?(id: string): readonly string[];
+    } | null>;
+    memberBotIds?(id: string): Promise<readonly string[]>;
   };
   /** 项目组名称 / 目标 / 负责人。与设置页的 projects.* RPC 同一方法；缺省时不能由宿主写。 */
   projects?: {
-    update(conversationId: string, patch: { title?: string; goal?: string | null }): void;
-    setLead(conversationId: string, botId: string): void;
+    update(
+      conversationId: string,
+      patch: { title?: string; goal?: string | null },
+    ): void | Promise<void>;
+    setLead(conversationId: string, botId: string): void | Promise<void>;
   };
   /** 工作目录保护规则与端口（只读；写入留在工作目录设置组件）。 */
   workdirs?: {
-    get(id: string): {
+    get(id: string): Promise<{
       /** 工作目录（只用于把规则里的绝对路径脱敏成 `<workdir>/…`，不进快照）。 */
       path?: string | null;
       protectRules: { denyRead: readonly string[]; denyWrite: readonly string[] };
       allowedPorts: ReadonlyArray<readonly [number, number]> | null;
-    } | null;
+    } | null>;
   };
   /** 用户家目录（只用于脱敏：规则里的家目录路径显示成 `~/…`）；缺省取 `os.homedir()`。 */
   homeDir?: string;
@@ -190,10 +223,13 @@ export interface AdapterDeps {
    * 那条 RPC 在策略变严时会中断正在使用该连接的任务，写锁里只调服务方法会丢掉这段。
    */
   appConnections?: {
-    list(): ReadonlyArray<{ id: string; label: string; connectorId: string }>;
-    peekTool(connectionId: string, toolName: string): CatalogToolPolicyView | null;
+    list(): Promise<ReadonlyArray<{ id: string; label: string; connectorId: string }>>;
+    peekTool(connectionId: string, toolName: string): Promise<CatalogToolPolicyView | null>;
   };
-  unattended?: { effective(): UnattendedState; disable(reason?: string): UnattendedState };
+  unattended?: {
+    effective(): Promise<UnattendedState>;
+    disable(reason?: string): Promise<UnattendedState>;
+  };
   agentCatalog?: () => readonly AgentCatalogEntry[];
   /** 最近一次探测缓存的模型 / 推理强度选项（未探测 = null）。 */
   agentOptions?: (agentId: string) => AgentOptions | null;
@@ -202,45 +238,47 @@ export interface AdapterDeps {
    * 缺省时只写 `settings.embedding.source`。
    */
   embedding?: {
-    configure(input: { source: 'local' | 'provider' }): void;
+    configure(input: { source: 'local' | 'provider' }): void | Promise<void>;
     /**
      * `capabilityModels.embedding` 的厂商 / 模型被改后调用：清掉旧模型记录的维度并
      * 入队一次 memory_vec_rebuild（与 configureEmbedding 同一 job 形状 / dedupeKey）。
      * 缺省（精简单测装配）时适配器直接清 `settings.embedding.dim`。
      */
-    modelChanged?(): void;
+    modelChanged?(): void | Promise<void>;
   };
   /**
    * 技能启停，与设置页 `skills.enable` / `skills.disable` 同一方法。`scope`：`private` = 这个 Bot
    * 自己的技能（bot_skills 行）；`public` = 公共技能（所有 Bot 共用，启停是全局的）。
    */
   skills?: {
-    list(botId: string): ReadonlyArray<{ name: string; status: string; scope?: string }>;
-    enable(botId: string, name: string): void;
-    disable(botId: string, name: string): void;
+    list(botId: string): Promise<ReadonlyArray<{ name: string; status: string; scope?: string }>>;
+    enable(botId: string, name: string): void | Promise<void>;
+    disable(botId: string, name: string): void | Promise<void>;
   };
   /**
    * 本机技能（`~/.agents/skills` 等的扫描结果），与扩展中心「本机技能」页同一服务。
    * `list` 只读表（不强制重扫）；启停 / 可见性写入留在卡片自己的保存调用里。
    */
   localSkills?: {
-    list(): ReadonlyArray<{
-      name: string;
-      description: string;
-      status: string;
-      statusReason: string | null;
-      updateAvailable: boolean;
-      botIds: readonly string[];
-    }>;
-    setEnabled(name: string, enabled: boolean): void;
-    setBots(name: string, botIds: string[]): void;
+    list(): Promise<
+      ReadonlyArray<{
+        name: string;
+        description: string;
+        status: string;
+        statusReason: string | null;
+        updateAvailable: boolean;
+        botIds: readonly string[];
+      }>
+    >;
+    setEnabled(name: string, enabled: boolean): void | Promise<void>;
+    setBots(name: string, botIds: string[]): void | Promise<void>;
   };
   /**
    * 工具链安装行与系统项检测（只读概要）。写入留在环境页和原来的安装审批；
    * 适配器只数状态，不把安装记录 id 放进快照。
    */
   environment?: {
-    listInstalls(): ReadonlyArray<{ status: string }>;
+    listInstalls(): Promise<ReadonlyArray<{ status: string }>>;
     systemStatuses(): ReadonlyArray<{ available: boolean }>;
   };
   /**
@@ -256,52 +294,52 @@ export interface AdapterDeps {
    * 不提供 write：添加和启停留在组件，走原来的 `allowlist.add` / `allowlist.update`。
    */
   allowlist?: {
-    list(): ReadonlyArray<{ enabled: boolean; builtin?: boolean }>;
+    list(): Promise<ReadonlyArray<{ enabled: boolean; builtin?: boolean }>>;
   };
   /**
    * OAuth 客户端条数（只读）。只数个数，不把 client id / secret 放进快照。
    * 缺省时 `developer.oauth-clients` 回 unknown（recheck 不结卡）。
    */
   oauthClients?: {
-    count(): number;
+    count(): Promise<number>;
   };
   /**
    * 一个 Bot 当前有效的目录授权条数（只读）。不把路径放进快照。
    * 缺省时 `bot.file-access` 回 unknown。
    */
   fileGrants?: {
-    countForBot(botId: string): number;
+    countForBot(botId: string): Promise<number>;
   };
   /** 一个 Bot 的 active 定时任务条数（只读）。不把标题放进快照。缺省时回 unknown。 */
   schedules?: {
-    countForBot(botId: string): number;
+    countForBot(botId: string): Promise<number>;
   };
   /** 一个 Bot 未停止的网页监看条数（只读）。不把地址放进快照。缺省时回 unknown。 */
   watches?: {
-    countForBot(botId: string): number;
+    countForBot(botId: string): Promise<number>;
   };
   /** D146：一个 Bot 进行中 + 已暂停的触发器条数（只读）。缺省时回 unknown。 */
   triggers?: {
-    countForBot(botId: string): number;
+    countForBot(botId: string): Promise<number>;
   };
   /**
    * 已安装插件概要（只读）：邮件插件条目用它列候选、判断插件是否启用。
    * 缺省时 `mail.plugin` 回 unknown（不误判成「没装邮件插件」）。
    */
   plugins?: {
-    list(): readonly PluginSummary[];
+    list(): Promise<readonly PluginSummary[]>;
     /**
      * 一个插件的实例概要（安全投影，凭据只回「已存」键；`plugins.instances.list` 同源）。
      * 缺省时 `mcp.instance` 回 unknown。
      */
-    instances?(pluginId: string): readonly PluginInstanceSummary[];
+    instances?(pluginId: string): Promise<readonly PluginInstanceSummary[]>;
   };
   /**
    * 邮箱账号概要（只读）：已配置邮箱的绑定 / 暂停状态。
    * 缺省时 `mail.mailbox` 回 unknown。
    */
   mail?: {
-    list(): readonly MailAccount[];
+    list(): Promise<readonly MailAccount[]>;
   };
   /**
    * D96 远程遥控设备概要（只读）：只数个数与在线状态，不把 deviceId /
@@ -309,7 +347,7 @@ export interface AdapterDeps {
    *（`remote.confirmPairing` / `remote.revokeDevice`），适配器不提供 write。
    */
   remote?: {
-    devices(): ReadonlyArray<{ online: boolean; revoked: boolean }>;
+    devices(): Promise<ReadonlyArray<{ online: boolean; revoked: boolean }>>;
   };
   /** Bot 改动后广播（bot.updated）/ 开机启动变化（platform.autostart）。 */
   publish(event: string, payload: unknown): void;
@@ -347,8 +385,8 @@ function intIn(value: unknown, min: number, max: number): number | undefined {
 const NETWORK_RANK: Readonly<Record<string, number>> = { none: 0, allowlist: 1, open: 2 };
 const PERMISSION_RANK: Readonly<Record<string, number>> = { read_only: 0, ask: 1, workspace: 2 };
 
-function requireBot(deps: AdapterDeps, target: SettingTargetRef): Bot {
-  const bot = target.botId !== null ? deps.bots.get(target.botId) : null;
+async function requireBot(deps: AdapterDeps, target: SettingTargetRef): Promise<Bot> {
+  const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
   if (bot === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
   return bot;
 }
@@ -357,13 +395,13 @@ function requireBot(deps: AdapterDeps, target: SettingTargetRef): Bot {
  * Bot runtime 的条目写入：在最新 Profile 上只改本条目的字段，经 `botProfiles.apply`（与
  * `bots.update` RPC 同一条路径）写入；写后的任务中断 / 授权收回交给宿主在锁外执行。
  */
-function writeRuntime(
+async function writeRuntime(
   deps: AdapterDeps,
   target: SettingTargetRef,
   patch: (runtime: Bot['profile']['runtime']) => Bot['profile']['runtime'],
-): ItemWriteEffects {
-  const bot = requireBot(deps, target);
-  const update = deps.botProfiles.apply(bot.id, {
+): Promise<ItemWriteEffects> {
+  const bot = await requireBot(deps, target);
+  const update = await deps.botProfiles.apply(bot.id, {
     ...bot.profile,
     runtime: patch(bot.profile.runtime),
   });
@@ -460,8 +498,8 @@ function normalizeChatModel(
   return { ok: true, values: { ...values, model: ref } };
 }
 
-function chatModelOptionsOf(deps: AdapterDeps): SettingOption[] {
-  return chatModelOptions(deps.providers.list()).map((option) => ({
+async function chatModelOptionsOf(deps: AdapterDeps): Promise<SettingOption[]> {
+  return chatModelOptions(await deps.providers.list()).map((option) => ({
     value: option.ref,
     label: clean(option.label),
   }));
@@ -479,9 +517,9 @@ export function settingsModelAdapter(
   emptyMeaning: string | null,
 ): ItemAdapter {
   return {
-    read: () => {
-      const ref = deps.settings.get()[key];
-      const providers = deps.providers.list();
+    read: async () => {
+      const ref = (await deps.settings.get())[key];
+      const providers = await deps.providers.list();
       if (ref.length === 0) {
         return snapshot(
           emptyMeaning !== null ? 'configured' : 'unconfigured',
@@ -494,15 +532,16 @@ export function settingsModelAdapter(
         ? snapshot('partial', { model: ref }, `${label}（厂商缺 Key）`)
         : snapshot('configured', { model: ref }, label);
     },
-    options: (field) => (field.type === 'model' ? chatModelOptionsOf(deps) : staticOptions(field)),
-    normalize: (_item, values) =>
-      normalizeChatModel(values, deps.providers.list(), emptyMeaning !== null),
-    write: (_item, { next }) => {
+    options: async (field) =>
+      field.type === 'model' ? await chatModelOptionsOf(deps) : staticOptions(field),
+    normalize: async (_item, values) =>
+      normalizeChatModel(values, await deps.providers.list(), emptyMeaning !== null),
+    write: async (_item, { next }) => {
       const ref = str(next.model) ?? '';
-      deps.settings.update({ [key]: ref } as Partial<Settings>);
+      await deps.settings.update({ [key]: ref } as Partial<Settings>);
     },
-    needsSensitiveInput: (_item, proposed) =>
-      modelNeedsKey(str(proposed.model) ?? '', deps.providers.list()),
+    needsSensitiveInput: async (_item, proposed) =>
+      modelNeedsKey(str(proposed.model) ?? '', await deps.providers.list()),
   };
 }
 
@@ -512,11 +551,11 @@ export function botModelAdapter(
   key: 'model' | 'light_model' | 'background_model',
 ): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const bot = target.botId !== null ? deps.bots.get(target.botId) : null;
+    read: async (_item, target) => {
+      const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
       if (bot === null) return snapshot('unknown', null, 'Bot 不存在');
       const ref = bot.profile.runtime[key];
-      const providers = deps.providers.list();
+      const providers = await deps.providers.list();
       if (ref.length === 0) {
         return snapshot(
           'configured',
@@ -533,12 +572,14 @@ export function botModelAdapter(
         ? snapshot('partial', { model: ref }, `${label}（厂商缺 Key）`)
         : snapshot('configured', { model: ref }, label);
     },
-    options: (field) => (field.type === 'model' ? chatModelOptionsOf(deps) : staticOptions(field)),
-    normalize: (_item, values) => normalizeChatModel(values, deps.providers.list(), true),
-    write: (_item, { next }, target) =>
+    options: async (field) =>
+      field.type === 'model' ? await chatModelOptionsOf(deps) : staticOptions(field),
+    normalize: async (_item, values) =>
+      normalizeChatModel(values, await deps.providers.list(), true),
+    write: async (_item, { next }, target) =>
       writeRuntime(deps, target, (runtime) => ({ ...runtime, [key]: str(next.model) ?? '' })),
-    needsSensitiveInput: (_item, proposed) =>
-      modelNeedsKey(str(proposed.model) ?? '', deps.providers.list()),
+    needsSensitiveInput: async (_item, proposed) =>
+      modelNeedsKey(str(proposed.model) ?? '', await deps.providers.list()),
   };
 }
 
@@ -551,21 +592,21 @@ function capabilityOf(item: SettingItem): CapabilityModelKey | null {
 
 export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
   // 是否已配 Key 以 providers.list 为准（同一供应商可有多个 Key）。
-  const keyed = (provider: string): boolean =>
+  const keyed = async (provider: string): Promise<boolean> =>
     provider.length > 0 &&
-    (deps.providers.list().find((entry) => entry.id === provider)?.hasKey ?? false);
-  const providerName = (id: string): string =>
-    deps.providers.list().find((p) => p.id === id)?.name ?? id;
+    ((await deps.providers.list()).find((entry) => entry.id === provider)?.hasKey ?? false);
+  const providerName = async (id: string): Promise<string> =>
+    (await deps.providers.list()).find((p) => p.id === id)?.name ?? id;
 
   /** 支持该能力的供应商实例：内置厂商按描述符能力矩阵，自定义实例限有事实
    *  标准的 OpenAI 兼容接口（向量 / TTS / ASR，DEV-133 起语音也是标准端点）；
    *  停用的实例不进候选。 */
-  const capableProviders = (capability: CapabilityModelKey): ProviderInfo[] => {
+  const capableProviders = async (capability: CapabilityModelKey): Promise<ProviderInfo[]> => {
     // Anthropic 协议端点没有 OpenAI 兼容的媒体接口，候选要排除。
     const apiById = new Map(
-      deps.settings.get().modelProviders.map((p) => [p.id, p.api] as const),
+      (await deps.settings.get()).modelProviders.map((p) => [p.id, p.api] as const),
     );
-    const providers = deps.providers.list();
+    const providers = await deps.providers.list();
     const keyedIds = new Set(providers.filter((provider) => provider.hasKey).map((p) => p.id));
     return providers
       .filter((provider) => {
@@ -574,9 +615,7 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
           return VENDOR_DESCRIPTORS[provider.vendor].capabilities.includes(capability);
         }
         return (
-          (capability === 'embedding' ||
-            capability === 'tts' ||
-            capability === 'asr') &&
+          (capability === 'embedding' || capability === 'tts' || capability === 'asr') &&
           apiById.get(provider.id) !== 'anthropic-messages'
         );
       })
@@ -584,14 +623,14 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
   };
 
   return {
-    read: (item) => {
+    read: async (item) => {
       const capability = capabilityOf(item)!;
-      const config = deps.settings.get().capabilityModels[capability];
+      const config = (await deps.settings.get()).capabilityModels[capability];
       if (config === null) {
         return snapshot('unconfigured', { provider: '', model: '' }, '未配置', { apiKey: false });
       }
-      const hasKey = keyed(config.provider);
-      const label = `${providerName(config.provider)} · ${config.model}`;
+      const hasKey = await keyed(config.provider);
+      const label = `${await providerName(config.provider)} · ${config.model}`;
       return snapshot(
         hasKey ? 'configured' : 'partial',
         { provider: config.provider, model: `${config.provider}/${config.model}` },
@@ -599,13 +638,16 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
         { apiKey: hasKey },
       );
     },
-    options: (field, item) => {
+    options: async (field, item) => {
       const capability = capabilityOf(item)!;
-      const candidates = capableProviders(capability);
+      const candidates = await capableProviders(capability);
       if (field.name === 'provider') {
+        const keyedIds = new Set(
+          (await deps.providers.list()).filter((provider) => provider.hasKey).map((p) => p.id),
+        );
         return candidates.map((provider) => ({
           value: provider.id,
-          label: `${provider.name}${keyed(provider.id) ? '' : '（未配 Key）'}`,
+          label: `${provider.name}${keyedIds.has(provider.id) ? '' : '（未配 Key）'}`,
         }));
       }
       if (field.name === 'model') {
@@ -614,7 +656,10 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
         return candidates.flatMap((provider) => {
           const declared = provider.models
             .filter((m) => m.capabilities.includes(capability))
-            .map((m) => ({ value: `${provider.id}/${m.id}`, label: `${provider.name} · ${m.name}` }));
+            .map((m) => ({
+              value: `${provider.id}/${m.id}`,
+              label: `${provider.name} · ${m.name}`,
+            }));
           const declaredIds = new Set(declared.map((option) => option.value));
           const presets = (
             provider.vendor !== undefined
@@ -622,15 +667,18 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
               : []
           )
             .filter((model) => !declaredIds.has(`${provider.id}/${model}`))
-            .map((model) => ({ value: `${provider.id}/${model}`, label: `${provider.name} · ${model}` }));
+            .map((model) => ({
+              value: `${provider.id}/${model}`,
+              label: `${provider.name} · ${model}`,
+            }));
           return [...declared, ...presets];
         });
       }
       return [];
     },
-    normalize: (item, values) => {
+    normalize: async (item, values) => {
       const capability = capabilityOf(item)!;
-      const current = deps.settings.get().capabilityModels[capability];
+      const current = (await deps.settings.get()).capabilityModels[capability];
       let provider = str(values.provider);
       let model = str(values.model);
       if (model !== undefined && model.includes('/')) {
@@ -643,12 +691,12 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       }
       if (provider === undefined && model === undefined) return { ok: true, values };
       provider ??= current?.provider ?? '';
-      const candidate = capableProviders(capability).find((p) => p.id === provider);
+      const candidate = (await capableProviders(capability)).find((p) => p.id === provider);
       if (candidate === undefined) {
         return {
           ok: false,
-          message: `供应商「${clean(provider)}」不支持这项能力：可选 ${capableProviders(
-            capability,
+          message: `供应商「${clean(provider)}」不支持这项能力：可选 ${(
+            await capableProviders(capability)
           )
             .map((p) => p.id)
             .join(' / ')}`,
@@ -667,7 +715,7 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return { ok: true, values: { ...values, provider, model: `${provider}/${model}` } };
     },
-    write: (item, { next, secrets }) => {
+    write: async (item, { next, secrets }) => {
       const capability = capabilityOf(item)!;
       const provider = str(next.provider) ?? '';
       const ref = str(next.model) ?? '';
@@ -676,14 +724,14 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
         throw new AppError('INVALID_INPUT', '需要选择供应商与模型');
       }
       // 旧值要在任何写入之前取：写完后要靠它判断向量模型是否真的换了。
-      const previous = deps.settings.get().capabilityModels[capability];
+      const previous = (await deps.settings.get()).capabilityModels[capability];
       const apiKey = str(secrets.apiKey);
-      if (apiKey !== undefined && apiKey.length > 0) deps.providers.setKey(provider, apiKey);
+      if (apiKey !== undefined && apiKey.length > 0) await deps.providers.setKey(provider, apiKey);
       // 内置厂商实例可能尚不存在（providers.list 里的占位条目也可被选中）：
       // 先落地实例（预填预置对话模型）并把该模型补登记为声明能力，避免写出
       // 读路径会被置空的悬空引用（normalizeModelProviders 会清掉指向不存在
       // 实例的能力配置）。
-      const settings = deps.settings.get();
+      const settings = await deps.settings.get();
       if (isVendorId(provider)) {
         let instance = settings.modelProviders.find((p) => p.id === provider);
         let modelProviders = settings.modelProviders;
@@ -707,11 +755,11 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
               : p,
           );
         }
-        deps.settings.update({ modelProviders });
+        await deps.settings.update({ modelProviders });
       }
       // 只改这一项能力：在最新设置上合并（兄弟能力的并发修改不被覆盖）。
-      const latest = deps.settings.get().capabilityModels;
-      deps.settings.update({
+      const latest = (await deps.settings.get()).capabilityModels;
+      await deps.settings.update({
         capabilityModels: { ...latest, [capability]: { provider, model } },
       });
       // 换了厂商向量模型：旧模型记录的维度失效。生产装配经 memory 服务清维度并
@@ -722,18 +770,18 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
         (previous?.provider !== provider || previous?.model !== model)
       ) {
         if (deps.embedding?.modelChanged !== undefined) {
-          deps.embedding.modelChanged();
+          await deps.embedding.modelChanged();
         } else {
-          const current = deps.settings.get().embedding;
+          const current = (await deps.settings.get()).embedding;
           if (current.dim !== null) {
-            deps.settings.update({ embedding: { ...current, dim: null } });
+            await deps.settings.update({ embedding: { ...current, dim: null } });
           }
         }
       }
     },
-    needsSensitiveInput: (item, proposed, current) => {
+    needsSensitiveInput: async (item, proposed, current) => {
       const provider = str(proposed.provider) ?? str(current.values?.provider) ?? '';
-      return provider.length === 0 || !keyed(provider);
+      return provider.length === 0 || !(await keyed(provider));
     },
   };
 }
@@ -741,15 +789,15 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
 // --- 联网检索 ---------------------------------------------------------------------
 
 export function webSearchAdapter(deps: AdapterDeps): ItemAdapter {
-  const keyed = (provider: string): boolean =>
-    provider.length > 0 && deps.secrets.hasValue(`websearch:${provider}`);
+  const keyed = async (provider: string): Promise<boolean> =>
+    provider.length > 0 && (await deps.secrets.hasValue(`websearch:${provider}`));
   return {
-    read: () => {
-      const provider = deps.settings.get().webSearch.provider;
+    read: async () => {
+      const provider = (await deps.settings.get()).webSearch.provider;
       if (provider === null) {
         return snapshot('unconfigured', { provider: '' }, '未配置', { apiKey: false });
       }
-      const hasKey = keyed(provider);
+      const hasKey = await keyed(provider);
       return snapshot(
         hasKey ? 'configured' : 'partial',
         { provider },
@@ -757,32 +805,36 @@ export function webSearchAdapter(deps: AdapterDeps): ItemAdapter {
         { apiKey: hasKey },
       );
     },
-    options: (field) =>
-      field.name === 'provider'
-        ? webSearchProviderSchema.options.map((provider) => ({
-            value: provider,
-            label: `${provider}${keyed(provider) ? '' : '（未配 Key）'}`,
-          }))
-        : [],
-    normalize: (_item, values) => {
+    options: async (field) => {
+      if (field.name !== 'provider') return [];
+      const options: SettingOption[] = [];
+      for (const provider of webSearchProviderSchema.options) {
+        options.push({
+          value: provider,
+          label: `${provider}${(await keyed(provider)) ? '' : '（未配 Key）'}`,
+        });
+      }
+      return options;
+    },
+    normalize: async (_item, values) => {
       const provider = str(values.provider);
       if (provider === undefined) return { ok: true, values };
       return webSearchProviderSchema.safeParse(provider).success
         ? { ok: true, values: { ...values, provider } }
         : { ok: false, message: `检索供应商只能是 ${webSearchProviderSchema.options.join(' / ')}` };
     },
-    write: (_item, { next, secrets }) => {
+    write: async (_item, { next, secrets }) => {
       const parsed = webSearchProviderSchema.safeParse(str(next.provider));
       if (!parsed.success) throw new AppError('INVALID_INPUT', '需要选择检索供应商');
       const apiKey = str(secrets.apiKey);
       if (apiKey !== undefined && apiKey.length > 0) {
-        deps.secrets.setValue(`websearch:${parsed.data}`, apiKey);
+        await deps.secrets.setValue(`websearch:${parsed.data}`, apiKey);
       }
-      const latest = deps.settings.get().webSearch;
-      deps.settings.update({ webSearch: { ...latest, provider: parsed.data } });
+      const latest = (await deps.settings.get()).webSearch;
+      await deps.settings.update({ webSearch: { ...latest, provider: parsed.data } });
     },
-    needsSensitiveInput: (_item, proposed, current) =>
-      !keyed(str(proposed.provider) ?? str(current.values?.provider) ?? ''),
+    needsSensitiveInput: async (_item, proposed, current) =>
+      !(await keyed(str(proposed.provider) ?? str(current.values?.provider) ?? '')),
   };
 }
 
@@ -790,8 +842,8 @@ export function webSearchAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function providerKeyAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const providers = deps.providers.list();
+    read: async () => {
+      const providers = await deps.providers.list();
       const keyedNames = providers
         .filter((provider) => provider.hasKey)
         .map((p) => clean(p.name, 30));
@@ -801,31 +853,37 @@ export function providerKeyAdapter(deps: AdapterDeps): ItemAdapter {
           })
         : snapshot('unconfigured', { provider: '' }, '还没有接入任何模型厂商', { apiKey: false });
     },
-    options: (field) =>
+    options: async (field) =>
       field.name === 'provider'
-        ? deps.providers.list().map((provider) => ({ value: provider.id, label: provider.name }))
+        ? (await deps.providers.list()).map((provider) => ({
+            value: provider.id,
+            label: provider.name,
+          }))
         : [],
-    write: (_item, { next, secrets }) => {
+    write: async (_item, { next, secrets }) => {
       const provider = str(next.provider) ?? '';
       const apiKey = str(secrets.apiKey) ?? '';
       if (provider.length === 0 || apiKey.length === 0) {
         throw new AppError('INVALID_INPUT', '需要选择供应商并填写 API Key');
       }
-      deps.providers.setKey(provider, apiKey);
+      await deps.providers.setKey(provider, apiKey);
       // 内置厂商：确保有实例（预填预置对话模型），之后设置页里登记/调整模型。
       if (isVendorId(provider)) {
-        const latest = deps.settings.get().modelProviders;
+        const latest = (await deps.settings.get()).modelProviders;
         if (!latest.some((p) => p.id === provider)) {
-          deps.settings.update({
+          await deps.settings.update({
             modelProviders: [
               ...latest,
-              createInstanceFromTemplate(latest.map((p) => p.id), provider),
+              createInstanceFromTemplate(
+                latest.map((p) => p.id),
+                provider,
+              ),
             ],
           });
         }
       }
     },
-    needsSensitiveInput: () => true,
+    needsSensitiveInput: async () => true,
   };
 }
 
@@ -833,18 +891,18 @@ export function providerKeyAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function launchAtLoginAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const enabled = deps.settings.get().launchAtLogin;
+    read: async () => {
+      const enabled = (await deps.settings.get()).launchAtLogin;
       return snapshot('configured', { enabled }, enabled ? '已开启' : '已关闭');
     },
-    normalize: (_item, values) =>
+    normalize: async (_item, values) =>
       'enabled' in values && bool(values.enabled) === undefined
         ? { ok: false, message: 'enabled 应为 true / false' }
         : { ok: true, values },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const enabled = bool(next.enabled) ?? true;
-      const previous = deps.settings.get().launchAtLogin;
-      deps.settings.update({ launchAtLogin: enabled });
+      const previous = (await deps.settings.get()).launchAtLogin;
+      await deps.settings.update({ launchAtLogin: enabled });
       if (previous !== enabled) deps.publish('platform.autostart', { enabled });
     },
   };
@@ -907,8 +965,8 @@ export function taskLoopAdapter(deps: AdapterDeps): ItemAdapter {
   };
 
   return {
-    read: () => {
-      const taskLoop = deps.settings.get().taskLoop;
+    read: async () => {
+      const taskLoop = (await deps.settings.get()).taskLoop;
       const summary = [
         taskLoop.idleGuardEnabled
           ? `空转检测 ${taskLoop.idleWarnAfter}/${taskLoop.idleStopAfter}/${taskLoop.idleWindowCalls}`
@@ -919,11 +977,12 @@ export function taskLoopAdapter(deps: AdapterDeps): ItemAdapter {
       ].join('；');
       return snapshot('configured', { ...taskLoop }, summary);
     },
-    normalize: (_item, values) => normalizeValues(deps.settings.get().taskLoop, values),
-    write: (_item, { next }) => {
-      const normalized = normalizeValues(deps.settings.get().taskLoop, next);
+    normalize: async (_item, values) =>
+      normalizeValues((await deps.settings.get()).taskLoop, values),
+    write: async (_item, { next }) => {
+      const normalized = normalizeValues((await deps.settings.get()).taskLoop, next);
       if (!normalized.ok) throw new AppError('INVALID_INPUT', normalized.message);
-      deps.settings.update({ taskLoop: normalized.values as Settings['taskLoop'] });
+      await deps.settings.update({ taskLoop: normalized.values as Settings['taskLoop'] });
     },
     valuesWiden: () => false,
   };
@@ -932,23 +991,23 @@ export function taskLoopAdapter(deps: AdapterDeps): ItemAdapter {
 /** 默认任务执行引擎（settings.defaultTaskAgentId；'' = 内置智能体）。 */
 export function defaultTaskEngineAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const agent = deps.settings.get().defaultTaskAgentId;
+    read: async () => {
+      const agent = (await deps.settings.get()).defaultTaskAgentId;
       return agent.length > 0
         ? snapshot('configured', { agent }, `任务默认由外部智能体执行（${clean(agent, 40)}）`)
         : snapshot('unconfigured', { agent: '' }, '内置智能体');
     },
-    options: () =>
+    options: async () =>
       (deps.agentCatalog?.() ?? []).map((entry) => ({ value: entry.id, label: clean(entry.name) })),
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       const agent = str(values.agent);
       if (agent === undefined || agent.length === 0) return { ok: true, values };
       return (deps.agentCatalog?.() ?? []).some((entry) => entry.id === agent)
         ? { ok: true, values }
         : { ok: false, message: `智能体「${clean(agent)}」不在目录中` };
     },
-    write: (_item, { next }) => {
-      deps.settings.update({ defaultTaskAgentId: str(next.agent) ?? '' });
+    write: async (_item, { next }) => {
+      await deps.settings.update({ defaultTaskAgentId: str(next.agent) ?? '' });
     },
   };
 }
@@ -957,8 +1016,8 @@ export function externalAgentsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     // 按智能体寻址（focus.agent）：值是「这一个智能体是否启用」；概况列出全部已启用的。
     // 不给 focus 时值是「已启用的全部智能体」（排序后以逗号连接），CAS 覆盖整个集合。
-    read: (_item, _target, focus) => {
-      const agents = deps.settings.get().agents;
+    read: async (_item, _target, focus) => {
+      const agents = (await deps.settings.get()).agents;
       const enabled = Object.entries(agents)
         .filter(([, value]) => value.enabled)
         .map(([id]) => id)
@@ -985,26 +1044,26 @@ export function externalAgentsAdapter(deps: AdapterDeps): ItemAdapter {
         login: enabled.length > 0,
       });
     },
-    options: (field) =>
+    options: async (field) =>
       field.options === 'agents'
         ? (deps.agentCatalog?.() ?? []).map((entry) => ({
             value: entry.id,
             label: clean(entry.name),
           }))
         : staticOptions(field),
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       const next = { ...values };
       if ('model' in next && typeof next.model === 'string') next.model = next.model.trim();
       return { ok: true, values: next };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const agent = str(next.agent) ?? '';
       if (agent.length === 0) throw new AppError('INVALID_INPUT', '需要选择智能体');
       if (!(deps.agentCatalog?.() ?? []).some((entry) => entry.id === agent)) {
         throw new AppError('INVALID_INPUT', `智能体「${clean(agent)}」不在目录中`);
       }
       // 只改这一个智能体的 enabled / 默认模型（installedVersion / source 由 core 的 agents.* 维护）。
-      const latest = deps.settings.get().agents;
+      const latest = (await deps.settings.get()).agents;
       const previous = latest[agent] ?? {
         enabled: false,
         source: 'managed' as const,
@@ -1013,7 +1072,7 @@ export function externalAgentsAdapter(deps: AdapterDeps): ItemAdapter {
         model: '',
       };
       const model = str(next.model);
-      deps.settings.update({
+      await deps.settings.update({
         agents: {
           ...latest,
           [agent]: {
@@ -1025,19 +1084,19 @@ export function externalAgentsAdapter(deps: AdapterDeps): ItemAdapter {
       });
     },
     // 登录由用户在卡片里完成：一律需要用户自己操作。
-    needsSensitiveInput: () => true,
+    needsSensitiveInput: async () => true,
   };
 }
 
 export function taintGuardAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const enabled = deps.settings.get().apps.taintGuard;
+    read: async () => {
+      const enabled = (await deps.settings.get()).apps.taintGuard;
       return snapshot('configured', { enabled }, enabled ? '已开启' : '已关闭');
     },
-    write: (_item, { next }) => {
-      const latest = deps.settings.get().apps;
-      deps.settings.update({
+    write: async (_item, { next }) => {
+      const latest = (await deps.settings.get()).apps;
+      await deps.settings.update({
         apps: { ...latest, taintGuard: bool(next.enabled) ?? latest.taintGuard },
       });
     },
@@ -1046,10 +1105,11 @@ export function taintGuardAdapter(deps: AdapterDeps): ItemAdapter {
 }
 
 export function unattendedAdapter(deps: AdapterDeps, kind: 'enable' | 'disable'): ItemAdapter {
-  const state = (): UnattendedState | null => deps.unattended?.effective() ?? null;
+  const state = async (): Promise<UnattendedState | null> =>
+    (await deps.unattended?.effective()) ?? null;
   return {
-    read: () => {
-      const current = state();
+    read: async () => {
+      const current = await state();
       if (current === null) return snapshot('unknown', null, '状态未知');
       const values = { enabled: current.enabled };
       return snapshot(
@@ -1061,10 +1121,10 @@ export function unattendedAdapter(deps: AdapterDeps, kind: 'enable' | 'disable')
     // 开启只能由用户在设置页亲手完成（风险确认在组件里）；关闭可以由宿主执行。
     ...(kind === 'disable'
       ? {
-          write: () => {
+          write: async () => {
             if (deps.unattended === undefined)
               throw new AppError('NOT_IMPLEMENTED', '无人值守服务未就绪');
-            deps.unattended.disable('用户在设置卡上关闭');
+            await deps.unattended.disable('用户在设置卡上关闭');
           },
         }
       : {}),
@@ -1078,35 +1138,35 @@ const CONCURRENCY_MAX = 16;
 
 export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
   // 键空间与 `providerConcurrency` 一致：default、已接入的厂商 id、外部智能体（`agent:{id}`）。
-  const knownConcurrencyProvider = (provider: string): boolean =>
+  const knownConcurrencyProvider = async (provider: string): Promise<boolean> =>
     provider.length === 0 ||
     provider === 'default' ||
-    deps.providers.list().some((entry) => entry.id === provider) ||
+    (await deps.providers.list()).some((entry) => entry.id === provider) ||
     (provider.startsWith('agent:') &&
       (deps.agentCatalog?.() ?? []).some((entry) => `agent:${entry.id}` === provider));
   return {
-    read: () => {
-      const concurrency = deps.settings.get().providerConcurrency;
+    read: async () => {
+      const concurrency = (await deps.settings.get()).providerConcurrency;
       const limit = concurrency.default;
       return snapshot('configured', { provider: 'default', limit }, `默认每家 ${limit} 个并发`);
     },
-    options: (field) =>
+    options: async (field) =>
       field.name === 'provider'
         ? [
             { value: 'default', label: '默认（每家厂商）' },
-            ...deps.providers.list().map((provider) => ({
+            ...(await deps.providers.list()).map((provider) => ({
               value: provider.id,
               label: clean(provider.name),
             })),
           ]
         : staticOptions(field),
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if ('limit' in values && intIn(values.limit, 1, CONCURRENCY_MAX) === undefined) {
         return { ok: false, message: `limit 应为 1 到 ${CONCURRENCY_MAX} 的整数` };
       }
       if ('provider' in values) {
         const provider = str(values.provider) ?? '';
-        if (!knownConcurrencyProvider(provider)) {
+        if (!(await knownConcurrencyProvider(provider))) {
           return {
             ok: false,
             message: `没有已接入的厂商「${clean(provider, 40)}」：provider 填 default 或 settings_read 给出的厂商 id`,
@@ -1116,18 +1176,18 @@ export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return { ok: true, values };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const limit = intIn(next.limit, 1, CONCURRENCY_MAX);
       if (limit === undefined) {
         throw new AppError('INVALID_INPUT', `limit 应为 1 到 ${CONCURRENCY_MAX} 的整数`);
       }
       const provider = str(next.provider) ?? 'default';
       // 写锁里再核对一次：只给已接入的厂商写上限，不让任意字符串进 providerConcurrency。
-      if (!knownConcurrencyProvider(provider)) {
+      if (!(await knownConcurrencyProvider(provider))) {
         throw new AppError('INVALID_INPUT', `没有已接入的厂商「${clean(provider, 40)}」`);
       }
-      const latest = deps.settings.get().providerConcurrency;
-      deps.settings.update({
+      const latest = (await deps.settings.get()).providerConcurrency;
+      await deps.settings.update({
         providerConcurrency:
           provider.length === 0 || provider === 'default'
             ? { ...latest, default: limit }
@@ -1139,64 +1199,67 @@ export function concurrencyAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function embeddingLocalAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const source = deps.settings.get().embedding.source;
+    read: async () => {
+      const source = (await deps.settings.get()).embedding.source;
       return source === ''
         ? snapshot('unconfigured', { source: '' }, '未配置（记忆检索退化为全文搜索）')
         : snapshot('configured', { source }, source === 'local' ? '本地模型' : '厂商接口');
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('source' in values)) return { ok: true, values };
       const source = str(values.source) ?? '';
       return source === 'local' || source === 'provider'
         ? { ok: true, values: { ...values, source } }
         : { ok: false, message: 'source 应为 local（本地模型）或 provider（厂商接口）' };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const source = str(next.source);
       if (source !== 'local' && source !== 'provider') {
         throw new AppError('INVALID_INPUT', '需要选择本地模型或厂商接口');
       }
       if (deps.embedding !== undefined) {
-        deps.embedding.configure({ source });
+        await deps.embedding.configure({ source });
         return;
       }
-      const current = deps.settings.get().embedding;
-      deps.settings.update({ embedding: { ...current, source } });
+      const current = (await deps.settings.get()).embedding;
+      await deps.settings.update({ embedding: { ...current, source } });
     },
   };
 }
 
 export function browserProfileAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const profileId = botField(deps, target, (bot) => bot.profile.runtime.browser_profile);
+    read: async (_item, target) => {
+      const profileId = await botField(deps, target, (bot) => bot.profile.runtime.browser_profile);
       if (profileId === null) return snapshot('unknown', null, 'Bot 不存在');
       if (profileId.length === 0) return snapshot('configured', { profile: '' }, '私有资料');
-      const shared = deps.settings
-        .get()
-        .browserProfiles.find((profile) => profile.id === profileId);
+      const shared = (await deps.settings.get()).browserProfiles.find(
+        (profile) => profile.id === profileId,
+      );
       return snapshot(
         'configured',
         { profile: profileId },
         `共享资料「${clean(shared?.name ?? profileId, 30)}」`,
       );
     },
-    options: () => [
+    options: async () => [
       { value: '', label: '私有资料' },
-      ...deps.settings.get().browserProfiles.map((profile) => ({
+      ...(await deps.settings.get()).browserProfiles.map((profile) => ({
         value: profile.id,
         label: clean(profile.name),
       })),
     ],
-    normalize: (_item, values) =>
+    normalize: async (_item, values) =>
       'profile' in values && str(values.profile) === undefined && typeof values.profile !== 'string'
         ? { ok: false, message: 'profile 应为资料 id，空串表示私有资料' }
         : { ok: true, values },
     // 资料是否存在由 `botProfiles.apply` 的 `assertSelectable` 校验（与 bots.update 同一处）。
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const profile = str(next.profile) ?? '';
-      return writeRuntime(deps, target, (runtime) => ({ ...runtime, browser_profile: profile }));
+      return await writeRuntime(deps, target, (runtime) => ({
+        ...runtime,
+        browser_profile: profile,
+      }));
     },
   };
 }
@@ -1211,8 +1274,8 @@ export function browserProfileAdapter(deps: AdapterDeps): ItemAdapter {
  */
 export function browserSharedProfilesAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, _target, focus) => {
-      const profiles = deps.settings.get().browserProfiles;
+    read: async (_item, _target, focus) => {
+      const profiles = (await deps.settings.get()).browserProfiles;
       const name = str(focus?.name);
       if (name === undefined || name.length === 0) {
         return snapshot(
@@ -1232,8 +1295,8 @@ export function browserSharedProfilesAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function networkAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const runtime = botField(deps, target, (bot) => bot.profile.runtime);
+    read: async (_item, target) => {
+      const runtime = await botField(deps, target, (bot) => bot.profile.runtime);
       if (runtime === null) return snapshot('unknown', null, 'Bot 不存在');
       const label =
         { none: '不联网', allowlist: '白名单', open: '开放' }[runtime.network_policy] ??
@@ -1247,7 +1310,7 @@ export function networkAdapter(deps: AdapterDeps): ItemAdapter {
         label,
       );
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       const next = { ...values };
       if ('policy' in next) {
         const policy = str(next.policy);
@@ -1263,7 +1326,7 @@ export function networkAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return { ok: true, values: next };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const policy = str(next.policy);
       if (policy !== 'none' && policy !== 'allowlist' && policy !== 'open') {
         throw new AppError('INVALID_INPUT', '需要选择网络策略');
@@ -1271,7 +1334,7 @@ export function networkAdapter(deps: AdapterDeps): ItemAdapter {
       // 白名单只在「白名单」策略下可见（卡片与右栏都只在这一档露出输入框）：别的策略下保持已存的
       // 白名单不动，不存用户在卡上看不到的域名——否则之后切到白名单时它们会悄悄生效。
       const allowlist = policy === 'allowlist' ? (asStringList(next.allowlist) ?? []) : null;
-      return writeRuntime(deps, target, (runtime) => ({
+      return await writeRuntime(deps, target, (runtime) => ({
         ...runtime,
         network_policy: policy,
         network_allowlist: allowlist ?? runtime.network_allowlist,
@@ -1294,8 +1357,8 @@ export function networkAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function botMcpAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const ids = botField(deps, target, (bot) => bot.profile.runtime.mcp_server_ids);
+    read: async (_item, target) => {
+      const ids = await botField(deps, target, (bot) => bot.profile.runtime.mcp_server_ids);
       if (ids === null) return snapshot('unknown', null, 'Bot 不存在');
       return snapshot(
         ids.length > 0 ? 'configured' : 'unconfigured',
@@ -1303,42 +1366,43 @@ export function botMcpAdapter(deps: AdapterDeps): ItemAdapter {
         `启用 ${ids.length} 个 MCP 服务`,
       );
     },
-    options: () =>
-      deps.settings
-        .get()
-        .mcpServers.filter((server) => server.enabled !== false)
+    options: async () =>
+      (await deps.settings.get()).mcpServers
+        .filter((server) => server.enabled !== false)
         .map((server) => ({ value: server.id, label: clean(server.name) })),
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('servers' in values)) return { ok: true, values };
       const servers = asStringList(values.servers);
       return servers === undefined
         ? { ok: false, message: 'servers 应为 MCP 服务 id 列表' }
         : { ok: true, values: { ...values, servers } };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const servers = asStringList(next.servers);
       if (servers === undefined) throw new AppError('INVALID_INPUT', '需要给出 MCP 服务列表');
       const known = new Set(
-        deps.settings
-          .get()
-          .mcpServers.filter((server) => server.enabled !== false)
+        (await deps.settings.get()).mcpServers
+          .filter((server) => server.enabled !== false)
           .map((server) => server.id),
       );
-      const current = requireBot(deps, target).profile.runtime.mcp_server_ids;
+      const current = (await requireBot(deps, target)).profile.runtime.mcp_server_ids;
       for (const id of current) known.add(id);
       const unknown = servers.find((id) => !known.has(id));
       if (unknown !== undefined) {
         throw new AppError('INVALID_INPUT', `没有已安装的 MCP 服务「${clean(unknown)}」`);
       }
-      return writeRuntime(deps, target, (runtime) => ({ ...runtime, mcp_server_ids: servers }));
+      return await writeRuntime(deps, target, (runtime) => ({
+        ...runtime,
+        mcp_server_ids: servers,
+      }));
     },
   };
 }
 
 export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const ids = botField(deps, target, (bot) => bot.profile.runtime.app_connection_ids);
+    read: async (_item, target) => {
+      const ids = await botField(deps, target, (bot) => bot.profile.runtime.app_connection_ids);
       if (ids === null) return snapshot('unknown', null, 'Bot 不存在');
       return snapshot(
         ids.length > 0 ? 'configured' : 'unconfigured',
@@ -1346,29 +1410,29 @@ export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
         `授权了 ${ids.length} 个连接`,
       );
     },
-    options: (field) => {
+    options: async (field) => {
       if (field.options !== 'connections' || deps.appConnections === undefined) return [];
-      return deps.appConnections.list().map((row) => ({
+      return (await deps.appConnections.list()).map((row) => ({
         value: row.id,
         label: clean(row.label.length > 0 ? row.label : row.connectorId),
       }));
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('connections' in values)) return { ok: true, values };
       const connections = asStringList(values.connections);
       return connections === undefined
         ? { ok: false, message: 'connections 应为连接 id 列表' }
         : { ok: true, values: { ...values, connections } };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const connections = asStringList(next.connections);
       if (connections === undefined) throw new AppError('INVALID_INPUT', '需要给出连接列表');
-      const rows = deps.appConnections?.list();
+      const rows = await deps.appConnections?.list();
       // 模型常把目录 slug（如 cloudflare）填进 connections。能唯一对上已连接账号时解析成
       // 连接 id，并追加到现有授权上；全是连接 id 时仍按完整名单替换。
       let ids = connections;
       if (rows !== undefined) {
-        const bot = requireBot(deps, target);
+        const bot = await requireBot(deps, target);
         const interpreted = interpretAppConnectionSelection(
           bot.profile.runtime.app_connection_ids,
           connections,
@@ -1385,7 +1449,7 @@ export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
         }
         ids = interpreted.ids;
       }
-      return writeRuntime(deps, target, (runtime) => ({
+      return await writeRuntime(deps, target, (runtime) => ({
         ...runtime,
         app_connection_ids: ids,
       }));
@@ -1400,8 +1464,8 @@ export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
  */
 export function botCodemodeAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const enabled = botField(deps, target, (bot) => bot.profile.runtime.codemode_enabled);
+    read: async (_item, target) => {
+      const enabled = await botField(deps, target, (bot) => bot.profile.runtime.codemode_enabled);
       if (enabled === null) return snapshot('unknown', null, 'Bot 不存在');
       return snapshot(
         'configured',
@@ -1409,17 +1473,20 @@ export function botCodemodeAdapter(deps: AdapterDeps): ItemAdapter {
         enabled ? '任务里可用脚本批量调用工具' : '已关闭（只按单次工具调用执行任务）',
       );
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('enabled' in values)) return { ok: true, values };
       const enabled = bool(values.enabled);
       return enabled === undefined
         ? { ok: false, message: 'enabled 应为布尔值' }
         : { ok: true, values: { ...values, enabled } };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const enabled = bool(next.enabled);
       if (enabled === undefined) throw new AppError('INVALID_INPUT', '需要给出 enabled 开关值');
-      return writeRuntime(deps, target, (runtime) => ({ ...runtime, codemode_enabled: enabled }));
+      return await writeRuntime(deps, target, (runtime) => ({
+        ...runtime,
+        codemode_enabled: enabled,
+      }));
     },
   };
 }
@@ -1429,22 +1496,27 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
   const engineOf = (id: string): 'default' | 'builtin' | 'agent' =>
     id === 'builtin' ? 'builtin' : id.length > 0 ? 'agent' : 'default';
   return {
-    read: (_item, target) => {
-      const agent = botField(deps, target, (bot) => bot.profile.runtime.agent);
+    read: async (_item, target) => {
+      const agent = await botField(deps, target, (bot) => bot.profile.runtime.agent);
       if (agent === null) return snapshot('unknown', null, 'Bot 不存在');
       const engine = engineOf(agent.id);
-      const values = { engine, agent: engine === 'agent' ? agent.id : '', model: agent.model, permission: agent.permission };
+      const values = {
+        engine,
+        agent: engine === 'agent' ? agent.id : '',
+        model: agent.model,
+        permission: agent.permission,
+      };
       return engine === 'default'
         ? snapshot(
             'configured',
             values,
-            `跟随应用默认（${(deps.settings.get().defaultTaskAgentId ?? '').length > 0 ? '外部智能体' : '内置智能体'}）`,
+            `跟随应用默认（${((await deps.settings.get()).defaultTaskAgentId ?? '').length > 0 ? '外部智能体' : '内置智能体'}）`,
           )
         : engine === 'builtin'
           ? snapshot('configured', values, '内置智能体')
           : snapshot('configured', values, `外部智能体 ${clean(agent.id, 30)}`);
     },
-    options: (field, _item, target) => {
+    options: async (field, _item, target) => {
       if (field.name === 'agent') {
         return (deps.agentCatalog?.() ?? []).map((entry) => ({
           value: entry.id,
@@ -1452,7 +1524,7 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
         }));
       }
       if (field.name === 'model') {
-        const bot = target.botId !== null ? deps.bots.get(target.botId) : null;
+        const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
         const id = bot?.profile.runtime.agent.id ?? '';
         if (engineOf(id) === 'agent') {
           const options = id.length > 0 ? (deps.agentOptions?.(id) ?? null) : null;
@@ -1465,11 +1537,11 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
           }));
         }
         // 内置引擎的任务模型：内置对话模型列表。
-        return chatModelOptionsOf(deps);
+        return await chatModelOptionsOf(deps);
       }
       return staticOptions(field);
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       const next = { ...values };
       if ('engine' in next) {
         const engine = str(next.engine);
@@ -1489,20 +1561,20 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
       if ('model' in next && typeof next.model === 'string') next.model = next.model.trim();
       return { ok: true, values: next };
     },
-    write: (_item, { next }, target) => {
-      const bot = requireBot(deps, target);
+    write: async (_item, { next }, target) => {
+      const bot = await requireBot(deps, target);
       const current = bot.profile.runtime.agent;
       const engine = str(next.engine) ?? engineOf(current.id);
       // 换成另一个外部智能体时的实验开关与目录校验在 `botProfiles.apply` 里（与 bots.update 同一处）。
       if (engine === 'default') {
-        return writeRuntime(deps, target, (runtime) => ({
+        return await writeRuntime(deps, target, (runtime) => ({
           ...runtime,
           agent: { id: '', model: '', effort: '', permission: 'workspace', capabilities: null },
         }));
       }
       if (engine === 'builtin') {
         const model = str(next.model) ?? (engineOf(current.id) === 'builtin' ? current.model : '');
-        return writeRuntime(deps, target, (runtime) => ({
+        return await writeRuntime(deps, target, (runtime) => ({
           ...runtime,
           agent: { id: 'builtin', model, effort: '', permission: 'workspace', capabilities: null },
         }));
@@ -1513,7 +1585,7 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
         throw new AppError('INVALID_INPUT', '权限档位无效');
       }
       const sameAgent = id === current.id;
-      return writeRuntime(deps, target, (runtime) => ({
+      return await writeRuntime(deps, target, (runtime) => ({
         ...runtime,
         agent: {
           ...runtime.agent,
@@ -1545,17 +1617,19 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
  * 去技能页管理，不让一张「这个 Bot」的卡改全局状态。快照带 `scope`（public / private）。
  */
 export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
-  const listed = (botId: string): ReadonlyArray<{ name: string; status: string; scope?: string }> =>
-    deps.skills?.list(botId) ?? [];
+  const listed = async (
+    botId: string,
+  ): Promise<ReadonlyArray<{ name: string; status: string; scope?: string }>> =>
+    (await deps.skills?.list(botId)) ?? [];
   const isPublic = (skill: { scope?: string } | undefined): boolean => skill?.scope === 'public';
   const publicRefusal = (name: string): string =>
     `「${clean(name, 40)}」是公共技能，启停会影响所有 Bot，不能在这个 Bot 的设置卡上改；请在技能页（扩展中心「Skills」）管理公共技能`;
   return {
-    read: (_item, target, focus) => {
+    read: async (_item, target, focus) => {
       if (deps.skills === undefined || target.botId === null) {
         return snapshot('unknown', null, '状态未知');
       }
-      const skills = listed(target.botId);
+      const skills = await listed(target.botId);
       const own = skills.filter((skill) => !isPublic(skill));
       const enabled = own.filter((skill) => skill.status === 'active').map((skill) => skill.name);
       const publicCount = skills.length - own.length;
@@ -1582,22 +1656,22 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return snapshot(own.length > 0 ? 'configured' : 'unconfigured', null, summary);
     },
-    options: (_field, _item, target) =>
+    options: async (_field, _item, target) =>
       target.botId === null
         ? []
-        : listed(target.botId).map((skill) => ({
+        : (await listed(target.botId)).map((skill) => ({
             value: skill.name,
             label: isPublic(skill)
               ? `${clean(skill.name)}（公共技能，只能在技能页管理）`
               : clean(skill.name),
           })),
-    normalize: (_item, values, target) => {
+    normalize: async (_item, values, target) => {
       if ('enabled' in values && bool(values.enabled) === undefined) {
         return { ok: false, message: 'enabled 应为 true / false' };
       }
       const name = str(values.skill);
       if (name !== undefined && name.length > 0 && target.botId !== null) {
-        const skill = listed(target.botId).find((entry) => entry.name === name);
+        const skill = (await listed(target.botId)).find((entry) => entry.name === name);
         if (skill === undefined) {
           return { ok: false, message: `这个 Bot 没有技能「${clean(name, 40)}」` };
         }
@@ -1605,7 +1679,7 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return { ok: true, values };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       if (deps.skills === undefined || target.botId === null) {
         throw new AppError('NOT_IMPLEMENTED', '技能服务未就绪');
       }
@@ -1614,13 +1688,13 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
         throw new AppError('INVALID_INPUT', '需要选择技能');
       }
       // 写锁里再查一次：读快照之后才变成公共技能（或私有行被删）时同样拒绝，不碰公共行。
-      const row = listed(target.botId).find((entry) => entry.name === skill);
+      const row = (await listed(target.botId)).find((entry) => entry.name === skill);
       if (row === undefined) {
         throw new AppError('INVALID_INPUT', `这个 Bot 没有技能「${clean(skill, 40)}」`);
       }
       if (isPublic(row)) throw new AppError('INVALID_INPUT', publicRefusal(skill));
-      if (bool(next.enabled) === false) deps.skills.disable(target.botId, skill);
-      else deps.skills.enable(target.botId, skill);
+      if (bool(next.enabled) === false) await deps.skills.disable(target.botId, skill);
+      else await deps.skills.enable(target.botId, skill);
     },
   };
 }
@@ -1657,10 +1731,10 @@ function toolPolicyWidens(before: SettingValues | null, proposed: SettingValues)
  */
 export function toolPolicyAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, _target, focus) => {
+    read: async (_item, _target, focus) => {
       const rawConnection = str(focus?.connection);
       const rawTool = str(focus?.tool);
-      const rows = deps.appConnections?.list() ?? null;
+      const rows = (await deps.appConnections?.list()) ?? null;
       let connection = rawConnection;
       let connectorId: string | undefined;
       if (rawConnection !== undefined && rows !== null) {
@@ -1696,7 +1770,7 @@ export function toolPolicyAdapter(deps: AdapterDeps): ItemAdapter {
       let found: CatalogToolPolicyView | null = null;
       let matchedTool = String(located.tool);
       for (const name of toolNames) {
-        const candidate = deps.appConnections.peekTool(String(located.connection), name);
+        const candidate = await deps.appConnections.peekTool(String(located.connection), name);
         if (candidate !== null) {
           found = candidate;
           matchedTool = name;
@@ -1709,9 +1783,9 @@ export function toolPolicyAdapter(deps: AdapterDeps): ItemAdapter {
       const word = policy === 'allow' ? '直接允许' : policy === 'deny' ? '已禁用' : '每次询问';
       return snapshot('configured', { ...located, policy }, `「${clean(matchedTool, 40)}」${word}`);
     },
-    options: (field) => {
+    options: async (field) => {
       if (field.options !== 'connections' || deps.appConnections === undefined) return [];
-      return deps.appConnections.list().map((row) => ({
+      return (await deps.appConnections.list()).map((row) => ({
         value: row.id,
         label: clean(row.label.length > 0 ? row.label : row.id),
       }));
@@ -1721,38 +1795,38 @@ export function toolPolicyAdapter(deps: AdapterDeps): ItemAdapter {
 }
 
 /** The project conversation of this target, or null (not a project / no conversation). */
-function projectConversation(
+async function projectConversation(
   deps: AdapterDeps,
   target: SettingTargetRef,
-): {
+): Promise<{
   title: string | null;
   type: string;
   goal?: string | null;
   leadBotId?: string | null;
-} | null {
+} | null> {
   if (target.conversationId === null) return null;
-  const conversation = deps.conversations?.get(target.conversationId) ?? null;
+  const conversation = (await deps.conversations?.get(target.conversationId)) ?? null;
   return conversation !== null && conversation.type === 'project' ? conversation : null;
 }
 
 export function projectTitleAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const conversation = projectConversation(deps, target);
+    read: async (_item, target) => {
+      const conversation = await projectConversation(deps, target);
       if (conversation === null) {
         return snapshot('unknown', null, '该会话不是项目组');
       }
       const title = clean(conversation.title ?? '', 60);
       return snapshot('configured', { title }, title.length > 0 ? title : '（未命名）');
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('title' in values)) return { ok: true, values };
       const title = str(values.title);
       return title !== undefined && title.length > 0
         ? { ok: true, values: { ...values, title } }
         : { ok: false, message: '项目名称不能为空' };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const title = str(next.title);
       if (title === undefined || title.length === 0) {
         throw new AppError('INVALID_INPUT', '项目名称不能为空');
@@ -1760,29 +1834,29 @@ export function projectTitleAdapter(deps: AdapterDeps): ItemAdapter {
       if (target.conversationId === null || deps.projects === undefined) {
         throw new AppError('NOT_IMPLEMENTED', '项目组服务未就绪');
       }
-      deps.projects.update(target.conversationId, { title });
+      await deps.projects.update(target.conversationId, { title });
     },
   };
 }
 
 export function projectGoalAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const conversation = projectConversation(deps, target);
+    read: async (_item, target) => {
+      const conversation = await projectConversation(deps, target);
       if (conversation === null) {
         return snapshot('unknown', null, '该会话不是项目组');
       }
       const goal = clean(conversation.goal ?? '', 200);
       return snapshot('configured', { goal }, goal.length > 0 ? goal : '（未填写）');
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('goal' in values)) return { ok: true, values };
       const goal = str(values.goal);
       return goal !== undefined && goal.length > 0
         ? { ok: true, values: { ...values, goal } }
         : { ok: false, message: '项目目标不能为空' };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const goal = str(next.goal);
       if (goal === undefined || goal.length === 0) {
         throw new AppError('INVALID_INPUT', '项目目标不能为空');
@@ -1790,32 +1864,36 @@ export function projectGoalAdapter(deps: AdapterDeps): ItemAdapter {
       if (target.conversationId === null || deps.projects === undefined) {
         throw new AppError('NOT_IMPLEMENTED', '项目组服务未就绪');
       }
-      deps.projects.update(target.conversationId, { goal });
+      await deps.projects.update(target.conversationId, { goal });
     },
   };
 }
 
 export function projectMembersAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const conversation = projectConversation(deps, target);
+    read: async (_item, target) => {
+      const conversation = await projectConversation(deps, target);
       if (conversation === null || target.conversationId === null) {
         return snapshot('unknown', null, '该会话不是项目组');
       }
-      const ids = deps.conversations?.memberBotIds?.(target.conversationId);
+      const ids = await deps.conversations?.memberBotIds?.(target.conversationId);
       if (ids === undefined) return snapshot('unknown', null, '状态未知');
-      const names = ids.map((id) => clean(deps.bots.get(id)?.name ?? id, 30));
+      const names: string[] = [];
+      for (const id of ids) {
+        const bot = await deps.bots.get(id);
+        names.push(clean(bot?.name ?? id, 30));
+      }
       const summary = names.length === 0 ? '还没有成员' : clean(names.join('、'), SUMMARY_MAX);
       return snapshot('configured', { bots: [...ids] }, summary);
     },
-    options: () =>
+    options: async () =>
       // 管家不加入项目组（D92 T1a）：可选项只有领域 Bot。
-      (deps.bots.listActive?.() ?? [])
+      ((await deps.bots.listActive?.()) ?? [])
         .filter((bot) => bot.systemRole !== 'butler')
         .map((bot) => ({ value: bot.id, label: clean(bot.name) })),
     // Bot 只能提议「拉谁进项目组」：建议值 = 现有成员 ∪ Bot 给的。移出成员只能由用户在卡上亲手
     // 取消勾选（卡片把「将移出」单独列出来），预填永远不会少掉现有成员。
-    proposal: (_item, values, current) => {
+    proposal: async (_item, values, current) => {
       if (!('bots' in values)) return values;
       const existing = Array.isArray(current.values?.bots)
         ? current.values.bots.filter((id): id is string => typeof id === 'string')
@@ -1828,45 +1906,50 @@ export function projectMembersAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function projectLeadAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const conversation = projectConversation(deps, target);
+    read: async (_item, target) => {
+      const conversation = await projectConversation(deps, target);
       if (conversation === null || target.conversationId === null) {
         return snapshot('unknown', null, '该会话不是项目组');
       }
       const leadBotId = conversation.leadBotId ?? null;
-      const name = leadBotId !== null ? (deps.bots.get(leadBotId)?.name ?? leadBotId) : null;
+      const name =
+        leadBotId !== null ? ((await deps.bots.get(leadBotId))?.name ?? leadBotId) : null;
       return snapshot(
         'configured',
         leadBotId === null ? null : { botId: leadBotId },
         name ?? '（未设置）',
       );
     },
-    options: (_field, _item, target) => {
+    options: async (_field, _item, target) => {
       if (target.conversationId === null) return [];
-      const ids = deps.conversations?.memberBotIds?.(target.conversationId) ?? [];
+      const ids = (await deps.conversations?.memberBotIds?.(target.conversationId)) ?? [];
       // 选项 = 本项目成员（管家不加入项目组，天然不在成员里）。
-      return ids
-        .map((id) => ({ value: id, label: clean(deps.bots.get(id)?.name ?? id) }))
-        .filter((option) => deps.bots.get(option.value)?.systemRole !== 'butler');
+      const options: SettingOption[] = [];
+      for (const id of ids) {
+        const bot = await deps.bots.get(id);
+        if (bot?.systemRole === 'butler') continue;
+        options.push({ value: id, label: clean(bot?.name ?? id) });
+      }
+      return options;
     },
-    normalize: (_item, values, target) => {
+    normalize: async (_item, values, target) => {
       if (!('botId' in values)) return { ok: true, values };
       const botId = str(values.botId);
       if (botId === undefined) return { ok: false, message: '缺少负责人 botId' };
-      const bot = deps.bots.get(botId);
+      const bot = await deps.bots.get(botId);
       if (bot === null) return { ok: false, message: '负责人 Bot 不存在' };
       if (bot.systemRole === 'butler') {
         return { ok: false, message: '管家不能当项目负责人' };
       }
       if (
         target.conversationId !== null &&
-        !deps.conversations?.memberBotIds?.(target.conversationId)?.includes(botId)
+        !(await deps.conversations?.memberBotIds?.(target.conversationId))?.includes(botId)
       ) {
         return { ok: false, message: '负责人必须是项目组成员' };
       }
       return { ok: true, values: { ...values, botId } };
     },
-    write: (_item, { next }, target) => {
+    write: async (_item, { next }, target) => {
       const botId = str(next.botId);
       if (botId === undefined || botId.length === 0) {
         throw new AppError('INVALID_INPUT', '缺少负责人 botId');
@@ -1874,7 +1957,7 @@ export function projectLeadAdapter(deps: AdapterDeps): ItemAdapter {
       if (target.conversationId === null || deps.projects === undefined) {
         throw new AppError('NOT_IMPLEMENTED', '项目组服务未就绪');
       }
-      deps.projects.setLead(target.conversationId, botId);
+      await deps.projects.setLead(target.conversationId, botId);
     },
   };
 }
@@ -1927,9 +2010,9 @@ export function redactPathPattern(
 
 export function workdirRulesAdapter(deps: AdapterDeps, kind: 'rules' | 'ports'): ItemAdapter {
   return {
-    read: (_item, target) => {
+    read: async (_item, target) => {
       const workdir =
-        target.workdirId !== null ? (deps.workdirs?.get(target.workdirId) ?? null) : null;
+        target.workdirId !== null ? ((await deps.workdirs?.get(target.workdirId)) ?? null) : null;
       if (workdir === null) return snapshot('unknown', null, '当前对话没有绑定工作目录');
       if (kind === 'ports') {
         const ports = (workdir.allowedPorts ?? []).map(([from, to]) =>
@@ -1982,8 +2065,8 @@ function mcpServerWidens(before: SettingValues | null, proposed: SettingValues):
  */
 export function mcpServersAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, _target, focus) => {
-      const servers = deps.settings.get().mcpServers;
+    read: async (_item, _target, focus) => {
+      const servers = (await deps.settings.get()).mcpServers;
       const enabledCount = servers.filter((server) => server.enabled === true).length;
       const overview =
         servers.length === 0
@@ -2004,21 +2087,21 @@ export function mcpServersAdapter(deps: AdapterDeps): ItemAdapter {
         `「${clean(server.name, 40)}」${on ? '已启用' : '已停用'}`,
       );
     },
-    options: (field) => {
+    options: async (field) => {
       if (field.options !== 'mcp-servers') return [];
-      return deps.settings.get().mcpServers.map((server) => ({
+      return (await deps.settings.get()).mcpServers.map((server) => ({
         value: server.id,
         label: clean(server.name),
       }));
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if (!('server' in values)) return { ok: true, values };
       const serverId = str(values.server) ?? '';
-      return deps.settings.get().mcpServers.some((server) => server.id === serverId)
+      return (await deps.settings.get()).mcpServers.some((server) => server.id === serverId)
         ? { ok: true, values: { ...values, server: serverId } }
         : { ok: false, message: `没有已安装的 MCP 服务「${clean(serverId)}」` };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const revoke = deps.mcpServers;
       if (revoke === undefined) throw new AppError('NOT_IMPLEMENTED', 'MCP 模块未就绪');
       const serverId = str(next.server) ?? '';
@@ -2026,14 +2109,14 @@ export function mcpServersAdapter(deps: AdapterDeps): ItemAdapter {
       if (serverId.length === 0 || enabled === undefined) {
         throw new AppError('INVALID_INPUT', '需要指定 MCP 服务和启用状态');
       }
-      const previous = deps.settings.get().mcpServers;
+      const previous = (await deps.settings.get()).mcpServers;
       if (!previous.some((server) => server.id === serverId)) {
         throw new AppError('INVALID_INPUT', `没有已安装的 MCP 服务「${clean(serverId)}」`);
       }
       const updated = previous.map((server) =>
         server.id === serverId ? { ...server, enabled } : server,
       );
-      deps.settings.update({ mcpServers: updated });
+      await deps.settings.update({ mcpServers: updated });
       return { afterUnlock: () => revoke.revokeChanges(previous, updated) };
     },
     valuesWiden: (_item, before, proposed) => mcpServerWidens(before, proposed),
@@ -2050,12 +2133,12 @@ export function mcpServersAdapter(deps: AdapterDeps): ItemAdapter {
  */
 export function environmentToolchainsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
+    read: async () => {
       const environment = deps.environment;
       if (environment === undefined) return snapshot('unconfigured', null, '还看不到工具链状态');
       let installed = 0;
       let problems = 0;
-      for (const row of environment.listInstalls()) {
+      for (const row of await environment.listInstalls()) {
         if (row.status === 'installed') installed += 1;
         else if (row.status === 'failed') problems += 1;
       }
@@ -2077,7 +2160,7 @@ export function environmentToolchainsAdapter(deps: AdapterDeps): ItemAdapter {
  */
 export function environmentSandboxAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
+    read: async () => {
       const last = deps.sandbox?.lastAvailability() ?? null;
       if (last === null) return snapshot('unknown', null, '还没检测过沙箱');
       return last.available
@@ -2100,14 +2183,14 @@ export function environmentSandboxAdapter(deps: AdapterDeps): ItemAdapter {
  */
 export function environmentAllowlistAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
+    read: async () => {
       const allowlist = deps.allowlist;
       if (allowlist === undefined) return snapshot('unknown', null, '还看不到命令白名单');
       let customEnabled = 0;
       let customDisabled = 0;
       let builtinEnabled = 0;
       let builtinDisabled = 0;
-      for (const entry of allowlist.list()) {
+      for (const entry of await allowlist.list()) {
         if (entry.builtin === true) {
           if (entry.enabled) builtinEnabled += 1;
           else builtinDisabled += 1;
@@ -2165,8 +2248,8 @@ function identityFilled(profile: Bot['profile']): boolean {
 
 export function botIdentityAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const profile = botField(deps, target, (bot) => bot.profile);
+    read: async (_item, target) => {
+      const profile = await botField(deps, target, (bot) => bot.profile);
       if (profile === null) return snapshot('unknown', null, 'Bot 不存在');
       return snapshot(
         'configured',
@@ -2179,11 +2262,11 @@ export function botIdentityAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function botFileAccessAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
+    read: async (_item, target) => {
       if (deps.fileGrants === undefined || target.botId === null) {
         return snapshot('unknown', null, '还看不到目录授权');
       }
-      const count = deps.fileGrants.countForBot(target.botId);
+      const count = await deps.fileGrants.countForBot(target.botId);
       return counted(count, '还没有目录授权', `授权 ${count} 条`);
     },
   };
@@ -2191,11 +2274,11 @@ export function botFileAccessAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function scheduleCountAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
+    read: async (_item, target) => {
       if (deps.schedules === undefined || target.botId === null) {
         return snapshot('unknown', null, '还看不到定时任务');
       }
-      const count = deps.schedules.countForBot(target.botId);
+      const count = await deps.schedules.countForBot(target.botId);
       return counted(count, '还没有定时任务', `${count} 个定时任务`);
     },
   };
@@ -2203,11 +2286,11 @@ export function scheduleCountAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function triggerCountAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
+    read: async (_item, target) => {
       if (deps.triggers === undefined || target.botId === null) {
         return snapshot('unknown', null, '还看不到条件触发器');
       }
-      const count = deps.triggers.countForBot(target.botId);
+      const count = await deps.triggers.countForBot(target.botId);
       return counted(count, '还没有条件触发器', `${count} 个条件触发器`);
     },
   };
@@ -2215,11 +2298,11 @@ export function triggerCountAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function watchCountAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
+    read: async (_item, target) => {
       if (deps.watches === undefined || target.botId === null) {
         return snapshot('unknown', null, '还看不到网页监看');
       }
-      const count = deps.watches.countForBot(target.botId);
+      const count = await deps.watches.countForBot(target.botId);
       return counted(count, '还没有网页监看', `${count} 个网页监看`);
     },
   };
@@ -2227,8 +2310,8 @@ export function watchCountAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function inkcopLocalCollabAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const collab = deps.settings.get().inkcopLocalCollab;
+    read: async () => {
+      const collab = (await deps.settings.get()).inkcopLocalCollab;
       const hasKey = collab.apiKey.trim().length > 0;
       const status = !collab.enabled ? 'unconfigured' : hasKey ? 'configured' : 'partial';
       const summary = !collab.enabled
@@ -2243,8 +2326,8 @@ export function inkcopLocalCollabAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function botInkcopAgentsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: (_item, target) => {
-      const keys = botField(deps, target, (bot) => bot.profile.runtime.inkcop_agent_keys);
+    read: async (_item, target) => {
+      const keys = await botField(deps, target, (bot) => bot.profile.runtime.inkcop_agent_keys);
       if (keys === null) return snapshot('unknown', null, 'Bot 不存在');
       return keys.length === 0
         ? snapshot('unconfigured', { agents: [] }, '未关联 InkCop 智能体')
@@ -2255,10 +2338,10 @@ export function botInkcopAgentsAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function developerCustomMcpAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const count = deps.settings
-        .get()
-        .mcpServers.filter((server) => server.source?.kind !== 'mcpb').length;
+    read: async () => {
+      const count = (await deps.settings.get()).mcpServers.filter(
+        (server) => server.source?.kind !== 'mcpb',
+      ).length;
       return counted(count, '还没有自定义 MCP', `${count} 个自定义 MCP`);
     },
   };
@@ -2266,11 +2349,11 @@ export function developerCustomMcpAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function developerOauthClientsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
+    read: async () => {
       if (deps.oauthClients === undefined) {
         return snapshot('unknown', null, '还看不到 OAuth 客户端');
       }
-      const count = deps.oauthClients.count();
+      const count = await deps.oauthClients.count();
       return counted(count, '还没有 OAuth 客户端', `${count} 个 OAuth 客户端`);
     },
   };
@@ -2278,17 +2361,21 @@ export function developerOauthClientsAdapter(deps: AdapterDeps): ItemAdapter {
 
 export function developerMcpbAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
-      const count = deps.settings
-        .get()
-        .mcpServers.filter((server) => server.source?.kind === 'mcpb').length;
+    read: async () => {
+      const count = (await deps.settings.get()).mcpServers.filter(
+        (server) => server.source?.kind === 'mcpb',
+      ).length;
       return counted(count, '还没有 .mcpb 包', `${count} 个 .mcpb 包`);
     },
   };
 }
 
-function botField<T>(deps: AdapterDeps, target: SettingTargetRef, pick: (bot: Bot) => T): T | null {
-  const bot = target.botId !== null ? deps.bots.get(target.botId) : null;
+async function botField<T>(
+  deps: AdapterDeps,
+  target: SettingTargetRef,
+  pick: (bot: Bot) => T,
+): Promise<T | null> {
+  const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
   return bot === null ? null : pick(bot);
 }
 
@@ -2300,11 +2387,11 @@ function botField<T>(deps: AdapterDeps, target: SettingTargetRef, pick: (bot: Bo
  */
 export function remoteDevicesAdapter(deps: AdapterDeps): ItemAdapter {
   return {
-    read: () => {
+    read: async () => {
       if (deps.remote === undefined) {
         return snapshot('unknown', null, '还看不到遥控设备状态');
       }
-      const devices = deps.remote.devices();
+      const devices = await deps.remote.devices();
       const active = devices.filter((device) => !device.revoked);
       const online = active.filter((device) => device.online).length;
       const status = active.length > 0 ? 'configured' : 'unconfigured';
@@ -2318,16 +2405,16 @@ export function remoteDevicesAdapter(deps: AdapterDeps): ItemAdapter {
 }
 
 export const RENDERER_ADAPTER: ItemAdapter = {
-  read: () => snapshot('unknown', null, '状态未知（只在本机界面可见）'),
+  read: async () => snapshot('unknown', null, '状态未知（只在本机界面可见）'),
 };
 
 export const READONLY_ITEM_ADAPTER: ItemAdapter = {
-  read: () => snapshot('readonly', null, '只能在设置中查看'),
+  read: async () => snapshot('readonly', null, '只能在设置中查看'),
 };
 
 /** 经专门工具的条目：只给一句话，修改一律改用该工具。 */
 export function viaToolAdapter(tool: string): ItemAdapter {
-  return { read: () => snapshot('configured', null, `由 ${tool} 工具管理`) };
+  return { read: async () => snapshot('configured', null, `由 ${tool} 工具管理`) };
 }
 
 /**
@@ -2343,7 +2430,7 @@ export function viaToolAdapter(tool: string): ItemAdapter {
  * 扩展中心「本机技能」页调同一批 RPC；这里给 `settings_read` / `settings_change` 用的是同一个服务。
  */
 export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
-  const listed = () => deps.localSkills?.list() ?? [];
+  const listed = async () => (await deps.localSkills?.list()) ?? [];
   const statusText = (skill: { status: string; statusReason: string | null }): string => {
     switch (skill.status) {
       case 'active':
@@ -2359,9 +2446,9 @@ export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
     }
   };
   return {
-    read: (_item, _target, focus) => {
+    read: async (_item, _target, focus) => {
       if (deps.localSkills === undefined) return snapshot('unknown', null, '状态未知');
-      const all = listed();
+      const all = await listed();
       const active = all.filter((skill) => skill.status === 'active');
       const summary =
         all.length === 0
@@ -2386,26 +2473,26 @@ export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
         needsAttention > 0 ? `${summary}；${needsAttention} 个有更新` : summary,
       );
     },
-    options: (field) => {
+    options: async (field) => {
       if (field.options !== 'bots') return [];
-      return (deps.bots.listActive?.() ?? []).map((bot) => ({
+      return ((await deps.bots.listActive?.()) ?? []).map((bot) => ({
         value: bot.id,
         label: clean(bot.name),
       }));
     },
-    normalize: (_item, values) => {
+    normalize: async (_item, values) => {
       if ('enabled' in values && bool(values.enabled) === undefined) {
         return { ok: false, message: 'enabled 应为 true / false' };
       }
       const name = str(values.skill);
       if (name === undefined || name.length === 0) return { ok: true, values };
-      const skill = listed().find((entry) => entry.name === name);
+      const skill = (await listed()).find((entry) => entry.name === name);
       if (skill === undefined) {
         return { ok: false, message: `没有扫描到本机技能「${clean(name, 40)}」` };
       }
       if ('bots' in values) {
         const ids = asStringList(values.bots) ?? [];
-        const active = new Set((deps.bots.listActive?.() ?? []).map((bot) => bot.id));
+        const active = new Set(((await deps.bots.listActive?.()) ?? []).map((bot) => bot.id));
         const unknown = ids.find((id) => !active.has(id));
         if (unknown !== undefined) {
           return { ok: false, message: 'Bot 列表里有不存在或已停用的 Bot' };
@@ -2413,7 +2500,7 @@ export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       }
       return { ok: true, values };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       if (deps.localSkills === undefined) {
         throw new AppError('NOT_IMPLEMENTED', '本机技能服务未就绪');
       }
@@ -2421,14 +2508,14 @@ export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       if (name === undefined || name.length === 0) {
         throw new AppError('INVALID_INPUT', '需要选择本机技能');
       }
-      const skill = listed().find((entry) => entry.name === name);
+      const skill = (await listed()).find((entry) => entry.name === name);
       if (skill === undefined) {
         throw new AppError('INVALID_INPUT', `没有扫描到本机技能「${clean(name, 40)}」`);
       }
       // 先落可见 Bot 列表，再启停：启用时会按这份列表给每个 Bot 写技能行。
-      if ('bots' in next) deps.localSkills.setBots(name, asStringList(next.bots) ?? []);
+      if ('bots' in next) await deps.localSkills.setBots(name, asStringList(next.bots) ?? []);
       if ('enabled' in next) {
-        deps.localSkills.setEnabled(name, bool(next.enabled) ?? skill.status === 'active');
+        await deps.localSkills.setEnabled(name, bool(next.enabled) ?? skill.status === 'active');
       }
     },
   };

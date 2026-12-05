@@ -1,5 +1,11 @@
 import { MY_STATE_COMMITMENT_HORIZON_MS, type Conversation, type Run } from '@kepcup/shared';
-import { passesAudience, type RetrievalAudience } from './retrieve.js';
+import {
+  passesAudience,
+  prefetchProjectScopes,
+  projectScopeIdsOf,
+  type ProjectScopeResolver,
+  type RetrievalAudience,
+} from './retrieve.js';
 import type { MemoryStore } from './store.js';
 
 export interface MyStateInput {
@@ -11,9 +17,9 @@ export interface MyStateInput {
   /** Active runs of the bot (status filter applied here). */
   activeRuns: Run[];
   /** Loads a conversation (null = deleted). */
-  getConversation(id: string): Conversation | null;
+  getConversation(id: string): Promise<Conversation | null>;
   /** Loads a trigger message of a run (for the 30-char preview). */
-  getMessage(id: string): { content: unknown } | null;
+  getMessage(id: string): Promise<{ content: unknown } | null>;
   /**
    * C12 audience (62.05 §3): commitments are filtered by the same audience
    * rule as retrieval, and in-flight runs are narrowed to conversations inside
@@ -22,8 +28,11 @@ export interface MyStateInput {
    * single-user status quo (no narrowing).
    */
   audience?: RetrievalAudience;
-  /** Maps a conversation id to its project (card → parent); used for run narrowing. */
-  resolveProjectScope?: (conversationId: string) => string | null;
+  /**
+   * Maps a conversation id to its project (card → parent); used for run
+   * narrowing. Reads the conversation, so it is awaited.
+   */
+  resolveProjectScope?: ProjectScopeResolver;
 }
 
 /**
@@ -32,21 +41,25 @@ export interface MyStateInput {
  * (conversation name + first 30 chars of the trigger message — titles only,
  * never content, docs/design/04-memory.md "自我状态").
  */
-export function buildMyState(input: MyStateInput): string[] {
+export async function buildMyState(input: MyStateInput): Promise<string[]> {
   const lines: string[] = [];
   const horizon = input.now + MY_STATE_COMMITMENT_HORIZON_MS;
-  const commitments = input.store
-    .commitments()
-    .filter((item) => item.dueAt !== null && item.dueAt > input.now && item.dueAt <= horizon)
-    .filter((item) =>
-      input.audience === undefined
-        ? true
-        : passesAudience(item, input.audience, input.resolveProjectScope),
-    )
+  const audience = input.audience;
+  const due = (await input.store.commitments()).filter(
+    (item) => item.dueAt !== null && item.dueAt > input.now && item.dueAt <= horizon,
+  );
+  // The audience rule reads the project of an entry's origin conversation (a
+  // database access): read every scope first, then filter in one pass.
+  const scopeOf =
+    audience === undefined || input.resolveProjectScope === undefined
+      ? undefined
+      : await prefetchProjectScopes(projectScopeIdsOf(due), input.resolveProjectScope);
+  const commitments = due
+    .filter((item) => (audience === undefined ? true : passesAudience(item, audience, scopeOf)))
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
   for (const item of commitments) {
-    const due = new Date(item.dueAt!).toISOString().slice(0, 10);
-    lines.push(`- 承诺（${due} 前）：${item.content}`);
+    const dueDate = new Date(item.dueAt!).toISOString().slice(0, 10);
+    lines.push(`- 承诺（${dueDate} 前）：${item.content}`);
   }
 
   const elsewhere = input.activeRuns.filter(
@@ -61,22 +74,21 @@ export function buildMyState(input: MyStateInput): string[] {
   // C12 run narrowing: only when a principal is actually in play (the audience
   // carries a principal id) — otherwise the cross-conversation listing stays
   // exactly as before (dormancy).
-  const audience = input.audience;
-  const inAudience = (conversationId: string): boolean => {
+  const inAudience = async (conversationId: string): Promise<boolean> => {
     if (audience === undefined || audience.principalId === null || audience.principalId === '') {
       return true;
     }
     if (audience.projectConversationId !== null) {
-      const scope =
-        input.resolveProjectScope?.(conversationId) ?? conversationId;
+      const scope = (await input.resolveProjectScope?.(conversationId)) ?? conversationId;
       return scope === audience.projectConversationId;
     }
     // Direct chat: the audience conversation itself.
     return conversationId === audience.conversationId;
   };
   for (const run of elsewhere) {
-    if (!inAudience(run.conversationId!)) continue;
-    const conversation = input.getConversation(run.conversationId!);
+    const conversationId = run.conversationId;
+    if (conversationId === null || !(await inAudience(conversationId))) continue;
+    const conversation = await input.getConversation(conversationId);
     if (conversation === null) continue;
     const name =
       conversation.type === 'project'
@@ -86,10 +98,16 @@ export function buildMyState(input: MyStateInput): string[] {
           : conversation.type === 'bot_direct'
             ? '与其他 Bot 的委托对话'
             : '与用户的单聊';
-    const trigger: { content: unknown } | null | undefined = run.triggerMessageIds
-      .map((id) => input.getMessage(id))
-      .find((m) => m !== null);
-    const preview = first30(triggerText(trigger ?? null));
+    // The first trigger message that still exists gives the preview.
+    let trigger: { content: unknown } | null = null;
+    for (const id of run.triggerMessageIds) {
+      const message = await input.getMessage(id);
+      if (message !== null) {
+        trigger = message;
+        break;
+      }
+    }
+    const preview = first30(triggerText(trigger));
     const statusLabel = run.status === 'running' ? '进行中' : '等待中';
     lines.push(`- ${statusLabel}：${name} — ${preview}`);
   }

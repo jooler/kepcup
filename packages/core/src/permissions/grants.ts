@@ -1,5 +1,5 @@
 import { GRANT_ABSOLUTE_TTL_MS, newId, type Grant, type GrantAccess } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { currentToolCall, type ToolCallScope } from './tool-call-scope.js';
 import type { Clock } from '../infra/clock.js';
 import type { RunIdentity } from '../agent/types.js';
@@ -60,21 +60,30 @@ function rowToGrant(row: GrantRow): Grant {
  * panel can refresh; user revocations publish at the RPC layer.
  */
 export class GrantsService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
   /** Owning tool call of each claimed once grant (in memory; cleared on revoke). */
   readonly #onceOwners = new Map<string, ToolCallScope>();
-  readonly #autoRevokeListeners = new Set<(conversationId: string) => void>();
+  readonly #autoRevokeListeners = new Set<(conversationId: string) => void | Promise<void>>();
   /** Conversations with an auto revocation not yet reported (flushed in a microtask). */
   readonly #pendingAutoRevoke = new Set<string>();
 
   /** W3: user revocations are announced here (TaskHost interrupts running tasks). */
   readonly #revocations: PermissionRevocations | null;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock; revocations?: PermissionRevocations }) {
+  /** Where a failed `onAutoRevoke` listener goes (absent = silent). */
+  readonly #onListenerError: ((error: unknown, conversationId: string) => void) | undefined;
+
+  constructor(deps: {
+    db: Database;
+    clock: Clock;
+    revocations?: PermissionRevocations;
+    onListenerError?: (error: unknown, conversationId: string) => void;
+  }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#revocations = deps.revocations ?? null;
+    this.#onListenerError = deps.onListenerError;
   }
 
   /**
@@ -82,14 +91,14 @@ export class GrantsService {
    * consumed by their tool call, TTL expiry, run end). Bursts are coalesced:
    * one call per conversation per microtask. Returns the unsubscribe.
    */
-  onAutoRevoke(listener: (conversationId: string) => void): () => void {
+  onAutoRevoke(listener: (conversationId: string) => void | Promise<void>): () => void {
     this.#autoRevokeListeners.add(listener);
     return () => {
       this.#autoRevokeListeners.delete(listener);
     };
   }
 
-  create(input: {
+  async create(input: {
     botId: string;
     conversationId: string;
     path: string;
@@ -97,9 +106,9 @@ export class GrantsService {
     duration: Grant['duration'];
     runId?: string | null;
     approvalId?: string | null;
-  }): Grant {
+  }): Promise<Grant> {
     const id = newId('grt');
-    this.#db
+    await this.#db
       .prepare(
         'insert into grants (id, bot_id, conversation_id, path, access, duration, run_id, approval_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -117,27 +126,26 @@ export class GrantsService {
     if (input.duration === 'once') {
       // Push the TTL expiry to listeners even when nothing lists grants then
       // (listings expire lazily too). Best effort: the core may be closed.
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
-          this.#expireOverdueOnce();
+          await this.#expireOverdueOnce();
         } catch {
           // database closed (core shut down) — nothing left to refresh
         }
       }, GRANT_ABSOLUTE_TTL_MS + 1_000).unref?.();
     }
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  getOrThrow(id: string): Grant {
-    const grant = this.get(id);
+  async getOrThrow(id: string): Promise<Grant> {
+    const grant = await this.get(id);
     if (!grant) throw new Error(`Grant ${id} does not exist`);
     return grant;
   }
 
-  get(id: string): Grant | null {
-    const row = this.#db.prepare('select * from grants where id = ?').get(id) as
-      | GrantRow
-      | undefined;
+  async get(id: string): Promise<Grant | null> {
+    const row = (await this.#db.prepare('select * from grants where id = ?').get(id)) as
+      GrantRow | undefined;
     return row ? rowToGrant(row) : null;
   }
 
@@ -145,22 +153,22 @@ export class GrantsService {
    * Active grants of one bot across conversations. Only the count — callers
    * that feed setting snapshots must not receive paths.
    */
-  countActiveForBot(botId: string): number {
-    this.#expireOverdueOnce();
-    const row = this.#db
+  async countActiveForBot(botId: string): Promise<number> {
+    await this.#expireOverdueOnce();
+    const row = (await this.#db
       .prepare('select count(*) as n from grants where bot_id = ? and revoked_at is null')
-      .get(botId) as { n: number };
+      .get(botId)) as { n: number };
     return row.n;
   }
 
   /** Active grants of one conversation, newest first (right panel). */
-  listActive(conversationId: string): Grant[] {
-    this.#expireOverdueOnce();
-    const rows = this.#db
+  async listActive(conversationId: string): Promise<Grant[]> {
+    await this.#expireOverdueOnce();
+    const rows = (await this.#db
       .prepare(
         'select * from grants where conversation_id = ? and revoked_at is null order by created_at desc',
       )
-      .all(conversationId) as GrantRow[];
+      .all(conversationId)) as GrantRow[];
     return rows.map(rowToGrant);
   }
 
@@ -169,11 +177,11 @@ export class GrantsService {
    * mount registration source — only these may ever be mounted into the
    * sandbox VM).
    */
-  listActivePaths(): string[] {
-    this.#expireOverdueOnce();
-    const rows = this.#db
+  async listActivePaths(): Promise<string[]> {
+    await this.#expireOverdueOnce();
+    const rows = (await this.#db
       .prepare('select distinct path from grants where revoked_at is null')
-      .all() as Array<{ path: string }>;
+      .all()) as Array<{ path: string }>;
     return rows.map((row) => row.path);
   }
 
@@ -186,10 +194,10 @@ export class GrantsService {
    * claims it via noteOnceUse). The single predicate for both the file-path
    * check and the sandbox policy (BR-P03-003).
    */
-  listEffective(identity: RunIdentity): Grant[] {
+  async listEffective(identity: RunIdentity): Promise<Grant[]> {
     if (identity.botId === null || identity.conversationId === null) return [];
     const scope = currentToolCall();
-    return this.listActive(identity.conversationId).filter(
+    return (await this.listActive(identity.conversationId)).filter(
       (g) =>
         g.botId === identity.botId &&
         (g.duration === 'conversation' ||
@@ -210,14 +218,14 @@ export class GrantsService {
    * with enough access. Write grants satisfy reads; read grants never
    * satisfy writes.
    */
-  hasEffectiveGrant(
+  async hasEffectiveGrant(
     identity: RunIdentity,
     resolvedPath: string,
     mode: 'read' | 'write',
     matches: (grantPath: string, candidate: string) => boolean,
-  ): Grant | null {
+  ): Promise<Grant | null> {
     // Longest covering path wins so nested grants report precisely.
-    const covering = this.listEffective(identity)
+    const covering = (await this.listEffective(identity))
       .filter((g) => matches(g.path, resolvedPath))
       .sort((a, b) => b.path.length - a.path.length);
     if (mode === 'read') return covering[0] ?? null;
@@ -234,30 +242,30 @@ export class GrantsService {
    * whole run), already revoked ones and once grants owned by another call
    * (listEffective never hands those out).
    */
-  noteOnceUse(grant: Grant): void {
+  async noteOnceUse(grant: Grant): Promise<void> {
     if (grant.duration !== 'once' || grant.revokedAt !== null) return;
     const scope = currentToolCall();
     const owner = this.#onceOwners.get(grant.id);
     if (owner !== undefined && owner !== scope) return;
     if (scope === undefined || scope.ended) {
-      this.#autoRevoke(grant.id);
+      await this.#autoRevoke(grant.id);
       return;
     }
     if (owner === scope) return;
     this.#onceOwners.set(grant.id, scope);
-    scope.onEnd.set(`grant:${grant.id}`, () => {
-      this.#autoRevoke(grant.id);
+    scope.onEnd.set(`grant:${grant.id}`, async () => {
+      await this.#autoRevoke(grant.id);
     });
   }
 
-  revoke(id: string): Grant | null {
+  async revoke(id: string): Promise<Grant | null> {
     this.#onceOwners.delete(id);
-    const grant = this.get(id);
+    const grant = await this.get(id);
     if (!grant || grant.revokedAt !== null) return grant;
-    this.#db
+    await this.#db
       .prepare('update grants set revoked_at = ? where id = ?')
       .run(this.#clock.now(), id);
-    return this.get(id);
+    return await this.get(id);
   }
 
   /**
@@ -267,14 +275,15 @@ export class GrantsService {
    * bot's running tasks in that conversation are interrupted. Returns the
    * grant and how many tasks were interrupted (0 when it was not active).
    */
-  revokeByUser(id: string): { grant: Grant | null; interruptedTasks: number } {
-    const before = this.get(id);
-    const grant = this.revoke(id);
+  async revokeByUser(id: string): Promise<{ grant: Grant | null; interruptedTasks: number }> {
+    const before = await this.get(id);
+    const grant = await this.revoke(id);
     if (before === null || before.revokedAt !== null || grant === null) {
       return { grant, interruptedTasks: 0 };
     }
+    // The interruption is awaited: the count is final before the caller is told.
     const interruptedTasks =
-      this.#revocations?.emit({
+      (await this.#revocations?.emit({
         scope: 'path',
         conversationId: grant.conversationId,
         botIds: [grant.botId],
@@ -284,14 +293,14 @@ export class GrantsService {
         ...(grant.duration !== 'conversation' && grant.runId !== null
           ? { runId: grant.runId }
           : {}),
-      }) ?? 0;
+      })) ?? 0;
     return { grant, interruptedTasks };
   }
 
   /** Revocation by the service itself: reported to onAutoRevoke listeners. */
-  #autoRevoke(id: string): void {
-    const before = this.get(id);
-    const after = this.revoke(id);
+  async #autoRevoke(id: string): Promise<void> {
+    const before = await this.get(id);
+    const after = await this.revoke(id);
     if (before !== null && before.revokedAt === null && after !== null) {
       this.#noteAutoRevoked(after.conversationId);
     }
@@ -303,18 +312,37 @@ export class GrantsService {
     this.#pendingAutoRevoke.add(conversationId);
     if (scheduled) return;
     queueMicrotask(() => {
-      const conversations = [...this.#pendingAutoRevoke];
-      this.#pendingAutoRevoke.clear();
-      for (const conversation of conversations) {
-        for (const listener of this.#autoRevokeListeners) {
+      void this.#flushAutoRevoked();
+    });
+  }
+
+  /**
+   * Delivers one coalesced batch of auto revocations. Listeners are awaited in
+   * subscription order: a slow listener no longer interleaves with the next
+   * one, and a rejection is reported through `onListenerError` instead of
+   * becoming an unhandled rejection. The revocation itself was committed
+   * before this microtask was scheduled (`#autoRevoke` awaits it), so a caller
+   * awaiting the tool call already sees the once grant gone — this pass only
+   * notifies the panels.
+   */
+  async #flushAutoRevoked(): Promise<void> {
+    const conversations = [...this.#pendingAutoRevoke];
+    this.#pendingAutoRevoke.clear();
+    for (const conversation of conversations) {
+      for (const listener of [...this.#autoRevokeListeners]) {
+        try {
+          await listener(conversation);
+        } catch (error) {
+          // A listener failure must never break a revocation, and a failing
+          // error sink must not turn this detached pass into an unhandled one.
           try {
-            listener(conversation);
+            this.#onListenerError?.(error, conversation);
           } catch {
-            // A listener failure must never break a revocation.
+            // Nothing left to report to.
           }
         }
       }
-    });
+    }
   }
 
   /**
@@ -322,15 +350,15 @@ export class GrantsService {
    * revoked (revoked_at = the moment they expired) before every listing, so
    * the right panel, the sandbox mounts and the effective set agree.
    */
-  #expireOverdueOnce(): void {
+  async #expireOverdueOnce(): Promise<void> {
     const now = this.#clock.now();
-    const overdue = this.#db
+    const overdue = (await this.#db
       .prepare(
         "select id, conversation_id from grants where duration = 'once' and revoked_at is null and created_at + ? <= ?",
       )
-      .all(GRANT_ABSOLUTE_TTL_MS, now) as Array<{ id: string; conversation_id: string }>;
+      .all(GRANT_ABSOLUTE_TTL_MS, now)) as Array<{ id: string; conversation_id: string }>;
     if (overdue.length === 0) return;
-    this.#db
+    await this.#db
       .prepare(
         "update grants set revoked_at = created_at + ? where duration = 'once' and revoked_at is null and created_at + ? <= ?",
       )
@@ -345,14 +373,14 @@ export class GrantsService {
    * `once` and `task` grants (still unused once grants included) expire when
    * their run ends (D140 §1.2: a task grant lives exactly as long as its run).
    */
-  expireForRun(runId: string): number {
-    const live = this.#db
+  async expireForRun(runId: string): Promise<number> {
+    const live = (await this.#db
       .prepare(
         "select id, conversation_id from grants where run_id = ? and revoked_at is null and duration in ('once','task')",
       )
-      .all(runId) as Array<{ id: string; conversation_id: string }>;
+      .all(runId)) as Array<{ id: string; conversation_id: string }>;
     if (live.length === 0) return 0;
-    const result = this.#db
+    const result = await this.#db
       .prepare(
         "update grants set revoked_at = ? where run_id = ? and revoked_at is null and duration in ('once','task')",
       )
@@ -364,21 +392,21 @@ export class GrantsService {
     return result.changes;
   }
 
-  revokeForConversation(conversationId: string): void {
-    this.#db
+  async revokeForConversation(conversationId: string): Promise<void> {
+    await this.#db
       .prepare('update grants set revoked_at = ? where conversation_id = ? and revoked_at is null')
       .run(this.#clock.now(), conversationId);
   }
 
-  revokeForBot(botId: string): void {
-    this.#db
+  async revokeForBot(botId: string): Promise<void> {
+    await this.#db
       .prepare('update grants set revoked_at = ? where bot_id = ? and revoked_at is null')
       .run(this.#clock.now(), botId);
   }
 
   /** Bot removed from one conversation (P05 group cascade): revoke that pair only. */
-  revokeForBotInConversation(botId: string, conversationId: string): number {
-    const result = this.#db
+  async revokeForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    const result = await this.#db
       .prepare(
         'update grants set revoked_at = ? where bot_id = ? and conversation_id = ? and revoked_at is null',
       )
@@ -386,11 +414,11 @@ export class GrantsService {
     return result.changes;
   }
 
-  deleteForConversation(conversationId: string): void {
-    this.#db.prepare('delete from grants where conversation_id = ?').run(conversationId);
+  async deleteForConversation(conversationId: string): Promise<void> {
+    await this.#db.prepare('delete from grants where conversation_id = ?').run(conversationId);
   }
 
-  deleteForBot(botId: string): void {
-    this.#db.prepare('delete from grants where bot_id = ?').run(botId);
+  async deleteForBot(botId: string): Promise<void> {
+    await this.#db.prepare('delete from grants where bot_id = ?').run(botId);
   }
 }

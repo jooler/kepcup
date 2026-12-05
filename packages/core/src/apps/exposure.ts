@@ -72,7 +72,7 @@ export interface AppToolContext {
 /** `resolveMcpToolEntries` 为目录连接 server 使用的绑定。 */
 export interface AppServerBinding extends AppToolContext {
   /** 工具的风险（W5 分级 + 目录叠加）与有效审批（用户逐工具策略 > 风险档默认）。 */
-  decide(tool: McpTool): McpToolDecision;
+  decide(tool: McpTool): Promise<McpToolDecision>;
 }
 
 export interface BotAppsExposure {
@@ -95,7 +95,7 @@ export interface ConnectedAppsDeps {
    * P2 注入模型：连接器 slug 的属主插件（`PluginRegistry.ownerOf('connector', slug)`）。
    * 缺省 = 查不到属主（无插件连接器，`forBot` 的过滤恒放行——现状语义）。
    */
-  pluginOwnerOf?: ((connectorSlug: string) => string | null) | undefined;
+  pluginOwnerOf?: ((connectorSlug: string) => string | null | Promise<string | null>) | undefined;
 }
 
 function catalogPolicyOf(entry: ConnectorCatalogEntry): CatalogToolPolicyInput {
@@ -115,11 +115,13 @@ export class ConnectedApps {
    * `registry.ownerOf('connector', slug)`；McpService 先于插件系统构造，同 attach 模式）。
    */
   /** Owning plugin id of a catalog connector slug (null = local / no plugin owner). */
-  pluginOwnerOfEntry(connectorSlug: string): string | null {
-    return this.#deps.pluginOwnerOf?.(connectorSlug) ?? null;
+  async pluginOwnerOfEntry(connectorSlug: string): Promise<string | null> {
+    return (await this.#deps.pluginOwnerOf?.(connectorSlug)) ?? null;
   }
 
-  attachPluginOwnerOf(query: (connectorSlug: string) => string | null): void {
+  async attachPluginOwnerOf(
+    query: (connectorSlug: string) => (string | null) | Promise<string | null>,
+  ): Promise<void> {
     this.#deps.pluginOwnerOf = query;
   }
 
@@ -131,35 +133,35 @@ export class ConnectedApps {
    * （授权放弃、同账号合并、启动恢复）都绕过 disconnector，一旦被授权就留下不会自愈的
    * 授权行。UI 本就不列它，这里堵住直调 RPC 的路径。
    */
-  pluginOwnerOfConnection(connectionId: string): string | null {
-    const view = this.view(connectionId);
+  async pluginOwnerOfConnection(connectionId: string): Promise<string | null> {
+    const view = await this.view(connectionId);
     if (view === null || isUnsettledScratch(view.connection)) return null;
-    return this.pluginOwnerOfEntry(view.slug);
+    return await this.pluginOwnerOfEntry(view.slug);
   }
 
   /**
    * 目录条目：连接行的 `connector_id` 是目录 slug（兼容存清单 `name` 的行）。被发行门禁挡掉 /
    * 不在目录里 = null（连接成孤儿，不暴露）。
    */
-  entryOf(connectorId: string): ConnectorCatalogEntry | null {
+  async entryOf(connectorId: string): Promise<ConnectorCatalogEntry | null> {
     return (
-      this.#deps.catalog.get(connectorId) ??
-      this.#deps.catalog.list().find((entry) => entry.name === connectorId) ??
+      (await this.#deps.catalog.get(connectorId)) ??
+      (await this.#deps.catalog.list()).find((entry) => entry.name === connectorId) ??
       null
     );
   }
 
   /** 按目录 slug 取（门禁过滤后）的条目。 */
-  entryBySlug(slug: string): ConnectorCatalogEntry | null {
-    return this.#deps.catalog.get(slug);
+  async entryBySlug(slug: string): Promise<ConnectorCatalogEntry | null> {
+    return await this.#deps.catalog.get(slug);
   }
 
   /** 目录连接的视图；不存在 / 自定义连接 / 条目不在目录里 = null。 */
-  view(connectionId: string): ConnectedAppView | null {
+  async view(connectionId: string): Promise<ConnectedAppView | null> {
     if (isCustomConnectionId(connectionId)) return null;
-    const connection = this.#deps.store.get(connectionId);
+    const connection = await this.#deps.store.get(connectionId);
     if (connection === null) return null;
-    const entry = this.entryOf(connection.connectorId);
+    const entry = await this.entryOf(connection.connectorId);
     if (entry === null) return null;
     return {
       connection,
@@ -176,13 +178,13 @@ export class ConnectedApps {
    * 连接行此刻的状态（目录连接与 `custom:{serverId}` 自定义连接都可查）；没有连接行 = null。
    * 纯读取，供能力目录（D91）给自定义 OAuth MCP 定状态。
    */
-  connectionStatus(connectionId: string): AppConnectionStatus | null {
-    return this.#deps.store.get(connectionId)?.status ?? null;
+  async connectionStatus(connectionId: string): Promise<AppConnectionStatus | null> {
+    return (await this.#deps.store.get(connectionId))?.status ?? null;
   }
 
   /** 是否是（可解析的）目录连接 id。 */
-  isAppConnection(connectionId: string): boolean {
-    return this.view(connectionId) !== null;
+  async isAppConnection(connectionId: string): Promise<boolean> {
+    return (await this.view(connectionId)) !== null;
   }
 
   /**
@@ -193,28 +195,31 @@ export class ConnectedApps {
    * 的旧口径）下，连接器贡献插件（经 {@link ConnectedAppsDeps.pluginOwnerOf} 查属主）
    * ∉ 启用集的连接整个不进视图与 server 列表（`app_connection_ids` 细选保留，属主放行才生效）。
    */
-  forBot(connectionIds: readonly string[], extraPluginIds: ReadonlySet<string>): BotAppsExposure {
+  async forBot(
+    connectionIds: readonly string[],
+    extraPluginIds: ReadonlySet<string>,
+  ): Promise<BotAppsExposure> {
     const views: ConnectedAppView[] = [];
     const servers: McpServer[] = [];
     const seen = new Set<string>();
     for (const id of connectionIds) {
       if (seen.has(id)) continue;
       seen.add(id);
-      const view = this.view(id);
+      const view = await this.view(id);
       if (view === null) continue;
-      const owner = this.#deps.pluginOwnerOf?.(view.slug) ?? null;
+      const owner = (await this.#deps.pluginOwnerOf?.(view.slug)) ?? null;
       if (owner !== null && !extraPluginIds.has(owner)) continue;
       views.push(view);
       if (!isExposableStatus(view.connection.status)) continue;
-      const server = this.#deps.mcp.serverFor(id);
+      const server = await this.#deps.mcp.serverFor(id);
       if (server !== undefined && server.enabled) servers.push(server);
     }
     return { servers, views };
   }
 
   /** `catalogPolicyFor`：工具锁定计算风险时叠加目录 `toolPolicy`（目录连接才有）。 */
-  catalogPolicyFor(connectionId: string): CatalogToolPolicyInput | undefined {
-    const view = this.view(connectionId);
+  async catalogPolicyFor(connectionId: string): Promise<CatalogToolPolicyInput | undefined> {
+    const view = await this.view(connectionId);
     return view === null ? undefined : catalogPolicyOf(view.entry);
   }
 
@@ -231,13 +236,13 @@ export class ConnectedApps {
   }
 
   /** 供 `resolveMcpToolEntries` 使用的绑定；非目录连接 server = undefined。 */
-  bindingFor(serverId: string): AppServerBinding | undefined {
-    const view = this.view(serverId);
+  async bindingFor(serverId: string): Promise<AppServerBinding | undefined> {
+    const view = await this.view(serverId);
     if (view === null) return undefined;
     const policy = catalogPolicyOf(view.entry);
     return {
       ...this.contextOf(view),
-      decide: (tool) =>
+      decide: async (tool) =>
         this.#decide(view.connection.id, tool.name, classifyAppToolRisk(tool, policy), view.tier),
     };
   }
@@ -246,14 +251,14 @@ export class ConnectedApps {
    * 调用时的决定（网关 `mcpToolDecision`）：W5 判定 `base`（`McpService.riskOf`）叠加目录规则，
    * 再按用户逐工具策略（`app_connection_tools.user_policy`）> 风险档默认得出有效审批。
    */
-  decisionFor(
+  async decisionFor(
     connectionId: string,
     toolName: string,
     base: ToolRiskDetail,
-  ): McpToolDecision | null {
-    const view = this.view(connectionId);
+  ): Promise<McpToolDecision | null> {
+    const view = await this.view(connectionId);
     if (view === null) return null;
-    return this.#decide(
+    return await this.#decide(
       connectionId,
       toolName,
       applyCatalogOverlay(base, toolName, catalogPolicyOf(view.entry)),
@@ -266,13 +271,13 @@ export class ConnectedApps {
    * `mcp/policy.ts` 的 `isDeveloperTier` 走：所有工具默认每次确认（只读也是），用户可逐工具放宽，
    * 破坏性恒每次确认（设计 29 §11.3；P2 起此前只对 MCPB server 生效，目录连接在本机连接上线时补齐）。
    */
-  #decide(
+  async #decide(
     connectionId: string,
     toolName: string,
     detail: ToolRiskDetail,
     tier: string,
-  ): McpToolDecision {
-    const policy = this.#deps.toolLock.getUserPolicy(connectionId, toolName);
+  ): Promise<McpToolDecision> {
+    const policy = await this.#deps.toolLock.getUserPolicy(connectionId, toolName);
     return decideMcpTool(
       {
         autoApprove: false,
@@ -288,25 +293,29 @@ export class ConnectedApps {
    * `<available_apps>`：目录里**这个 Bot 还没有授权连接**的已发行条目（含用户已连接过、但没勾给
    * 这个 Bot 的应用——请求连接的卡片同样能把已有账号授权给它），≤ {@link AVAILABLE_APPS_MAX} 条。
    */
-  availableFor(
+  async availableFor(
     authorized: readonly ConnectedAppView[],
     extraPluginIds: ReadonlySet<string>,
-  ): ConnectorCatalogEntry[] {
+  ): Promise<ConnectorCatalogEntry[]> {
     const taken = new Set(authorized.map((view) => view.slug));
-    const open = this.#deps.catalog
-      .list()
-      .filter((entry) => !taken.has(connectorMetaOf(entry).slug))
+    const open: ConnectorCatalogEntry[] = [];
+    for (const entry of await this.#deps.catalog.list()) {
+      if (taken.has(connectorMetaOf(entry).slug)) continue;
       // D105 P2 §3.4：未启用插件的目录条目不进推荐位（本机连接无属主，恒放行）。
-      .filter((entry) => {
-        const owner = this.#deps.pluginOwnerOf?.(connectorMetaOf(entry).slug) ?? null;
-        return owner === null || extraPluginIds.has(owner);
-      });
+      const owner = (await this.#deps.pluginOwnerOf?.(connectorMetaOf(entry).slug)) ?? null;
+      if (owner !== null && !extraPluginIds.has(owner)) continue;
+      open.push(entry);
+    }
     // 本机连接（用户刚添加、Bot 要帮着连的）永远占位：先放至多 {@link AVAILABLE_LOCAL_MAX} 个，再用
     // 预置 / 目录条目补满上限——预置条目再多也不会把它们挤出提示词。
-    const isLocal = (entry: ConnectorCatalogEntry): boolean =>
-      this.#deps.catalog.isLocal?.(connectorMetaOf(entry).slug) === true;
-    const local = open.filter(isLocal).slice(0, AVAILABLE_LOCAL_MAX);
-    const rest = open.filter((entry) => !isLocal(entry)).slice(0, AVAILABLE_APPS_MAX - local.length);
+    const localEntries: ConnectorCatalogEntry[] = [];
+    const restEntries: ConnectorCatalogEntry[] = [];
+    for (const entry of open) {
+      const isLocal = (await this.#deps.catalog.isLocal?.(connectorMetaOf(entry).slug)) === true;
+      (isLocal ? localEntries : restEntries).push(entry);
+    }
+    const local = localEntries.slice(0, AVAILABLE_LOCAL_MAX);
+    const rest = restEntries.slice(0, AVAILABLE_APPS_MAX - local.length);
     return [...local, ...rest];
   }
 }

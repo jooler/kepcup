@@ -9,7 +9,12 @@ import { hostPathWithCommonDirs } from '../infra/paths.js';
 
 import { srtFilesystemFor, srtNetworkConfigFor } from './backend-srt.js';
 import { encodeExecRequest, parseExecResponse } from './wsl/protocol.js';
-import { resolvePolicyMounts, type MountRegistration, type PolicyRejection, type ResolvedMount } from './wsl/mounts.js';
+import {
+  resolvePolicyMounts,
+  type MountRegistration,
+  type PolicyRejection,
+  type ResolvedMount,
+} from './wsl/mounts.js';
 import { DISTRO_BASE_ENV, WSL_SHIM_BIN, WSL_USER } from './wsl/constants.js';
 import { isInsideWindowsPath } from './wsl/paths.js';
 import { isInsidePath, readOnlyRoots } from './sensitive-paths.js';
@@ -82,7 +87,11 @@ export interface ContainerBackendOptions {
 }
 
 /** CLI existence + version probe (injected in tests). */
-async function commandAvailable(runner: CliRunner, command: string, args: string[]): Promise<boolean> {
+async function commandAvailable(
+  runner: CliRunner,
+  command: string,
+  args: string[],
+): Promise<boolean> {
   const result = await runner.run([command, ...args], { timeoutMs: 15_000 });
   return result.error === undefined && result.exitCode === 0;
 }
@@ -142,7 +151,7 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
     // (D140-2: the policy no longer re-allows ~/.CFUserTextEncoding — the
     // home is not read-denied anymore, so no skipReadOnlyRoots carve-out is
     // needed here.)
-    const resolved = resolvePolicyMounts(req.policy, {
+    const resolved = await resolvePolicyMounts(req.policy, {
       cwd: req.cwd,
       registration: this.opts.registration,
       trustedReadOnlyRoots: readOnlyRoots(this.opts.platform),
@@ -152,7 +161,9 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
       const detail = [...resolved.rejections, ...rejections]
         .map((entry) => `${entry.kind}:${entry.path}（${entry.reason}）`)
         .join('；');
-      throw new Error(`SANDBOX_POLICY_DENIED: 策略中包含未登记的主机路径，拒绝在增强沙箱内执行：${detail}`);
+      throw new Error(
+        `SANDBOX_POLICY_DENIED: 策略中包含未登记的主机路径，拒绝在增强沙箱内执行：${detail}`,
+      );
     }
 
     const env = this.#distroEnv(req.policy);
@@ -178,7 +189,10 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
     if (run.error !== undefined) {
       throw new Error(`SANDBOX_EXEC_FAILED: 无法启动增强沙箱进程：${run.error}`);
     }
-    const { result, stdout, stderr } = parseExecResponse({ stdout: run.stdout, stderr: run.stderr }, { expectedNonce: nonce });
+    const { result, stdout, stderr } = parseExecResponse(
+      { stdout: run.stdout, stderr: run.stderr },
+      { expectedNonce: nonce },
+    );
     return {
       exitCode: result.exitCode,
       stdout,
@@ -242,7 +256,11 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
  * (isInsidePath / isInsideWindowsPath) — the previous hand-written prefix
  * compare violated the path red line convention (P09 先例).
  */
-export function cwdCoverageRejections(cwd: string, mounts: readonly ResolvedMount[], platform: string): PolicyRejection[] {
+export function cwdCoverageRejections(
+  cwd: string,
+  mounts: readonly ResolvedMount[],
+  platform: string,
+): PolicyRejection[] {
   const posix = platform !== 'win32';
   // The "not absolute" escape hatch must use the flavor's own rules: the
   // default `path` module is the HOST's (a Windows path is not absolute on a
@@ -273,13 +291,16 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
       : {
           available: false,
           reason: '未安装 rootless Podman，增强沙箱不可用',
-          fixHint: '安装 rootless Podman（如 sudo apt install podman / sudo dnf install podman），或经设置页的环境管理器安装',
+          fixHint:
+            '安装 rootless Podman（如 sudo apt install podman / sudo dnf install podman），或经设置页的环境管理器安装',
           state: 'cli_missing',
         };
   }
 
   protected async instanceReady(): Promise<SandboxAvailability> {
-    const image = await this.runner.run(['podman', 'image', 'exists', PODMAN_IMAGE], { timeoutMs: 15_000 });
+    const image = await this.runner.run(['podman', 'image', 'exists', PODMAN_IMAGE], {
+      timeoutMs: 15_000,
+    });
     if (image.exitCode !== 0) {
       return {
         backend: 'podman',
@@ -399,7 +420,16 @@ export class LimaSandboxBackend extends ContainerSandboxBackend {
     // only needs the workdir. `limactl shell` is the Lima 2.x command (there
     // is no `limactl exec`); stdin carries the shim protocol.
     void _mounts;
-    return ['limactl', 'shell', '--tty=false', '--workdir', req.cwd, LIMA_VM_NAME, '--', LIMA_SHIM_BIN];
+    return [
+      'limactl',
+      'shell',
+      '--tty=false',
+      '--workdir',
+      req.cwd,
+      LIMA_VM_NAME,
+      '--',
+      LIMA_SHIM_BIN,
+    ];
   }
 }
 
@@ -417,7 +447,12 @@ export function spawnCliRunner(): CliRunner {
             env: { ...process.env, PATH: hostPathWithCommonDirs() },
           });
         } catch (error) {
-          resolve({ exitCode: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: String(error) });
+          resolve({
+            exitCode: null,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+            error: String(error),
+          });
           return;
         }
         const stdout: Buffer[] = [];
@@ -432,7 +467,8 @@ export function spawnCliRunner(): CliRunner {
             child.kill('SIGKILL');
           }
         };
-        const timeoutHandle = options.timeoutMs !== undefined ? setTimeout(killTree, options.timeoutMs) : undefined;
+        const timeoutHandle =
+          options.timeoutMs !== undefined ? setTimeout(killTree, options.timeoutMs) : undefined;
         timeoutHandle?.unref?.();
         const onAbort = (): void => killTree();
         options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -443,7 +479,12 @@ export function spawnCliRunner(): CliRunner {
           settled = true;
           clearTimeout(timeoutHandle);
           options.signal?.removeEventListener('abort', onAbort);
-          resolve({ exitCode: null, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), error: String(error) });
+          resolve({
+            exitCode: null,
+            stdout: Buffer.concat(stdout),
+            stderr: Buffer.concat(stderr),
+            error: String(error),
+          });
         });
         child.on('close', (code) => {
           if (settled) return;

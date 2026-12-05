@@ -13,10 +13,10 @@ export interface AppAdapterDeps {
   bots: HandoverBotWriter;
   /** 连接目录（`AppConnectionStore` 的子集）。 */
   connections: {
-    get(connectionId: string): { id: string; connectorId: string; label: string } | null;
+    get(connectionId: string): Promise<{ id: string; connectorId: string; label: string } | null>;
   };
   /** 目录应用名（`ConnectedApps.view(id).appName`）；不在目录里 = null（回退到 connector id）。 */
-  appName(connectionId: string): string | null;
+  appName(connectionId: string): Promise<string | null>;
   revoke: RevokeMcp;
 }
 
@@ -33,22 +33,22 @@ export class AppAdapter implements HandoverAdapter {
     return keyId(key, 'app') !== null;
   }
 
-  #label(connection: { id: string; connectorId: string; label: string }): string {
-    const app = this.#deps.appName(connection.id) ?? connection.connectorId;
+  async #label(connection: { id: string; connectorId: string; label: string }): Promise<string> {
+    const app = (await this.#deps.appName(connection.id)) ?? connection.connectorId;
     return connection.label.length > 0 ? `${app}（${connection.label}）` : app;
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    const bot = this.#deps.bots.get(botId);
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null) return [];
     const entries: HandoverEntry[] = [];
     for (const id of bot.profile.runtime.app_connection_ids) {
-      const connection = this.#deps.connections.get(id);
+      const connection = await this.#deps.connections.get(id);
       if (connection === null) continue;
       entries.push({
         key: `app:${id}`,
         type: 'app',
-        label: this.#label(connection),
+        label: await this.#label(connection),
         detail: '',
         actions: ['share', 'move'],
         defaultAction: 'share',
@@ -59,22 +59,29 @@ export class AppAdapter implements HandoverAdapter {
     return entries;
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'share' && action !== 'move') return '连接应用只能共享或移交';
     const id = keyId(key, 'app') ?? '';
-    const connection = this.#deps.connections.get(id);
+    const connection = await this.#deps.connections.get(id);
     if (connection === null) return '这个连接已被删除';
     if (!ctx.fromBot.profile.runtime.app_connection_ids.includes(id)) {
       return `${ctx.fromBot.name} 已不再使用这个连接`;
     }
     if (ctx.toBot === null) return null;
-    const other = ctx.toBot.profile.runtime.app_connection_ids.find(
-      (candidate) =>
-        candidate !== id &&
-        this.#deps.connections.get(candidate)?.connectorId === connection.connectorId,
-    );
+    let other: string | undefined;
+    for (const candidate of ctx.toBot.profile.runtime.app_connection_ids) {
+      if (candidate === id) continue;
+      if ((await this.#deps.connections.get(candidate))?.connectorId === connection.connectorId) {
+        other = candidate;
+        break;
+      }
+    }
     if (other !== undefined) {
-      const app = this.#deps.appName(id) ?? connection.connectorId;
+      const app = (await this.#deps.appName(id)) ?? connection.connectorId;
       return `${ctx.toName} 已连接另一个 ${app} 账号（同一应用只能授权一个账号，需要的话到 ${ctx.toName} 的详情页切换）`;
     }
     return null;
@@ -82,7 +89,7 @@ export class AppAdapter implements HandoverAdapter {
 
   async apply(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<Record<string, never>> {
     const id = keyId(key, 'app') ?? '';
-    this.#deps.bots.updateProfile(ctx.toBot.id, (profile) =>
+    await this.#deps.bots.updateProfile(ctx.toBot.id, (profile) =>
       profile.runtime.app_connection_ids.includes(id)
         ? profile
         : {
@@ -98,9 +105,9 @@ export class AppAdapter implements HandoverAdapter {
 
   async release(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<{ notes?: string[] }> {
     const id = keyId(key, 'app') ?? '';
-    const current = this.#deps.bots.get(ctx.fromBot.id);
+    const current = await this.#deps.bots.get(ctx.fromBot.id);
     if (current === null || !current.profile.runtime.app_connection_ids.includes(id)) return {};
-    this.#deps.bots.updateProfile(ctx.fromBot.id, (profile) => ({
+    await this.#deps.bots.updateProfile(ctx.fromBot.id, (profile) => ({
       ...profile,
       runtime: {
         ...profile.runtime,
@@ -114,10 +121,14 @@ export class AppAdapter implements HandoverAdapter {
     return {};
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string, action: HandoverAction): boolean {
+  async isApplied(
+    ctx: HandoverContext & { toBot: Bot },
+    key: string,
+    action: HandoverAction,
+  ): Promise<boolean> {
     const id = keyId(key, 'app') ?? '';
-    const to = this.#deps.bots.get(ctx.toBot.id);
-    const from = this.#deps.bots.get(ctx.fromBot.id);
+    const to = await this.#deps.bots.get(ctx.toBot.id);
+    const from = await this.#deps.bots.get(ctx.fromBot.id);
     const toHas = to?.profile.runtime.app_connection_ids.includes(id) === true;
     if (action === 'share') return toHas;
     return toHas && from?.profile.runtime.app_connection_ids.includes(id) !== true;
@@ -129,7 +140,11 @@ export class AppAdapter implements HandoverAdapter {
       : `与 ${toName} 共享连接应用 ${entry.label}`;
   }
 
-  warnings(ctx: HandoverContext, _entry: HandoverEntry, action: HandoverAction): string[] {
+  async warnings(
+    ctx: HandoverContext,
+    _entry: HandoverEntry,
+    action: HandoverAction,
+  ): Promise<string[]> {
     return [
       `不带写授权：${ctx.toName} 第一次用它做写操作时仍会请你确认`,
       ...(action === 'move' ? [`${ctx.fromBot.name} 正在用它的任务会被中断`] : []),

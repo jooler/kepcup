@@ -18,7 +18,7 @@ import {
   type RunStatus,
   type TodoStatus,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from '../domain/bots.js';
@@ -34,23 +34,23 @@ import type { BoardCardRecord, BoardColumnRecord, BoardStore } from './board-sto
 import { placeItem } from './positions.js';
 
 export interface BoardServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   store: BoardStore;
   todos: TodoService;
   conversations: ConversationsService;
   bots: BotsService;
-  approvals: { pendingCount(conversationId: string): number };
+  approvals: { pendingCount(conversationId: string): Promise<number> };
   tasks: {
     activeOf(
       conversationId: string,
-    ): Array<{ status: RunStatus; queueReason: string | null; awaitingInput: boolean }>;
+    ): Promise<Array<{ status: RunStatus; queueReason: string | null; awaitingInput: boolean }>>;
   };
   /** Zone used when judging cron gaps. Same zone the schedule service fires in. */
   timeZone: string;
   /** Cancels live workbench schedules of a card before its conversation goes. */
-  schedules: { cancelForTodo(todoId: string): void };
+  schedules: { cancelForTodo(todoId: string): Promise<void> };
   /**
    * Deletes one conversation through the lifecycle service (runs, FTS,
    * attachments). Card rows have no FK onto the todo, so this is required.
@@ -77,56 +77,59 @@ export class BoardService {
    * principal's `conversation_reads` row instead of the conversation-wide
    * `last_read_seq` (missing row = 0).
    */
-  get(
+  async get(
     projectId: string,
     seedTitles: readonly string[] | undefined,
     actor: ProjectActor,
     principalId?: string | null | undefined,
-  ): { columns: BoardColumn[]; cards: BoardCard[] } {
-    this.#project(projectId);
+  ): Promise<{ columns: BoardColumn[]; cards: BoardCard[] }> {
+    await this.#project(projectId);
     if (
-      this.#deps.store.countColumns(projectId) === 0 &&
+      (await this.#deps.store.countColumns(projectId)) === 0 &&
       seedTitles !== undefined &&
       seedTitles.length > 0
     ) {
       const titles = cleanSeedTitles(seedTitles);
       if (titles.length > 0) {
-        this.#write(projectId, actor);
+        await this.#write(projectId, actor);
         let seeded = false;
-        this.#deps.db.transaction(() => {
-          if (this.#deps.store.countColumns(projectId) > 0) return;
-          titles.forEach((title, index) => {
-            this.#deps.store.insertColumn({
-              projectId,
-              title,
-              position: BOARD_POSITION_STEP * (index + 1),
-            });
-          });
+        await this.#deps.db.transaction(async (tx) => {
+          if ((await this.#deps.store.countColumns(projectId, tx)) > 0) return;
+          for (const [index, title] of titles.entries()) {
+            await this.#deps.store.insertColumn(
+              {
+                projectId,
+                title,
+                position: BOARD_POSITION_STEP * (index + 1),
+              },
+              tx,
+            );
+          }
           seeded = true;
-        })();
+        });
         if (seeded) this.#changed({ projectId });
       }
     }
-    return this.#snapshot(projectId, principalId);
+    return await this.#snapshot(projectId, principalId);
   }
 
-  createColumn(
+  async createColumn(
     projectId: string,
     title: string,
     beforeColumnId: string | null | undefined,
     actor: ProjectActor,
-  ): BoardColumn {
-    this.#write(projectId, actor);
+  ): Promise<BoardColumn> {
+    await this.#write(projectId, actor);
     const cleaned = normalizeColumnTitle(title);
     const anchor = beforeColumnId ?? null;
-    const column = this.#deps.db.transaction(() => {
-      if (this.#deps.store.countColumns(projectId) >= BOARD_MAX_COLUMNS) {
+    const column = await this.#deps.db.transaction(async (tx) => {
+      if ((await this.#deps.store.countColumns(projectId, tx)) >= BOARD_MAX_COLUMNS) {
         throw new AppError(
           'BOARD_LIMIT_COLUMNS',
           'This board already has the maximum number of columns',
         );
       }
-      const columns = this.#deps.store.listColumns(projectId);
+      const columns = await this.#deps.store.listColumns(projectId, tx);
       this.#assertAnchor(columns, anchor, 'Anchor column is not in this project');
       const id = newId('bcol');
       const placed = placeItem(
@@ -135,40 +138,47 @@ export class BoardService {
         anchor,
       );
       const position = placed.items.find((item) => item.id === id)!.position;
-      const created = this.#deps.store.insertColumn({
-        id,
-        projectId,
-        title: cleaned,
-        position,
-      });
-      if (placed.renumbered) this.#writeColumnPositions(placed.items, id);
+      const created = await this.#deps.store.insertColumn(
+        {
+          id,
+          projectId,
+          title: cleaned,
+          position,
+        },
+        tx,
+      );
+      if (placed.renumbered) await this.#writeColumnPositions(placed.items, id, tx);
       return created;
-    })();
+    });
     this.#changed({ projectId, columnId: column.id });
     return toColumn(column);
   }
 
-  updateColumn(columnId: string, title: string, actor: ProjectActor): BoardColumn {
-    const column = this.#requireColumn(columnId);
-    this.#write(column.projectId, actor);
+  async updateColumn(columnId: string, title: string, actor: ProjectActor): Promise<BoardColumn> {
+    const column = await this.#requireColumn(columnId);
+    await this.#write(column.projectId, actor);
     const cleaned = normalizeColumnTitle(title);
-    this.#deps.store.updateColumnTitle(columnId, cleaned);
+    await this.#deps.store.updateColumnTitle(columnId, cleaned);
     this.#changed({ projectId: column.projectId, columnId });
-    return toColumn(this.#requireColumn(columnId));
+    return toColumn(await this.#requireColumn(columnId));
   }
 
   /**
    * Move a column before `beforeColumnId` (`null` = end). Returns every column
    * in order. A no-op move does not publish.
    */
-  moveColumn(columnId: string, beforeColumnId: string | null, actor: ProjectActor): BoardColumn[] {
-    const column = this.#requireColumn(columnId);
-    this.#write(column.projectId, actor);
+  async moveColumn(
+    columnId: string,
+    beforeColumnId: string | null,
+    actor: ProjectActor,
+  ): Promise<BoardColumn[]> {
+    const column = await this.#requireColumn(columnId);
+    await this.#write(column.projectId, actor);
     if (beforeColumnId === columnId) {
       throw new AppError('INVALID_INPUT', 'A column cannot be anchored on itself');
     }
-    const changed = this.#deps.db.transaction(() => {
-      const columns = this.#deps.store.listColumns(column.projectId);
+    const changed = await this.#deps.db.transaction(async (tx) => {
+      const columns = await this.#deps.store.listColumns(column.projectId, tx);
       this.#assertAnchor(columns, beforeColumnId, 'Anchor column is not in this project');
       const placed = placeItem(
         columns.map((item) => ({ id: item.id, position: item.position })),
@@ -176,11 +186,12 @@ export class BoardService {
         beforeColumnId,
       );
       if (!placed.changed) return false;
-      for (const item of placed.items) this.#deps.store.setColumnPosition(item.id, item.position);
+      for (const item of placed.items)
+        await this.#deps.store.setColumnPosition(item.id, item.position, tx);
       return true;
-    })();
+    });
     if (changed) this.#changed({ projectId: column.projectId, columnId });
-    return this.#deps.store.listColumns(column.projectId).map(toColumn);
+    return (await this.#deps.store.listColumns(column.projectId)).map(toColumn);
   }
 
   /**
@@ -192,12 +203,12 @@ export class BoardService {
     deleteCards: boolean | undefined,
     actor: ProjectActor,
   ): Promise<void> {
-    const column = this.#requireColumn(columnId);
-    this.#write(column.projectId, actor);
-    if (this.#deps.store.countColumns(column.projectId) <= 1) {
+    const column = await this.#requireColumn(columnId);
+    await this.#write(column.projectId, actor);
+    if ((await this.#deps.store.countColumns(column.projectId)) <= 1) {
       throw new AppError('BOARD_LAST_COLUMN', 'The last column cannot be deleted');
     }
-    const cards = this.#deps.store.listCardsInColumn(columnId);
+    const cards = await this.#deps.store.listCardsInColumn(columnId);
     if (cards.length > 0 && deleteCards !== true) {
       throw new AppError('BOARD_COLUMN_NOT_EMPTY', 'Delete the cards in this column first');
     }
@@ -206,7 +217,7 @@ export class BoardService {
     await this.#deps.todos.withoutBoardEvents(async () => {
       for (const card of cards) await this.#deleteCardData(card.todoId);
     });
-    this.#deps.store.deleteColumn(columnId);
+    await this.#deps.store.deleteColumn(columnId);
     this.#changed({ projectId: column.projectId, columnId });
     this.#deps.logger.info({ projectId: column.projectId, columnId }, 'board column deleted');
   }
@@ -216,53 +227,55 @@ export class BoardService {
    * (`null` appends). The todo (`draft`, `source: 'user'`, `actor: 'board'`)
    * and the side row are inserted in one transaction.
    */
-  createCard(
+  async createCard(
     projectId: string,
     columnId: string,
     text: string,
     beforeCardId: string | null | undefined,
     actor: ProjectActor,
-  ): BoardCard {
-    this.#write(projectId, actor);
-    const column = this.#requireColumn(columnId);
+  ): Promise<BoardCard> {
+    await this.#write(projectId, actor);
+    const column = await this.#requireColumn(columnId);
     if (column.projectId !== projectId) {
       throw new AppError('INVALID_INPUT', 'Column is not in this project');
     }
     const notes = normalizeCardText(text);
     const title = cardTitle(notes);
-    const record = this.#deps.db.transaction(() => {
-      if (this.#deps.store.countCards(projectId) >= BOARD_MAX_CARDS) {
+    const record = await this.#deps.db.transaction(async (tx) => {
+      if ((await this.#deps.store.countCards(projectId, tx)) >= BOARD_MAX_CARDS) {
         throw new AppError(
           'BOARD_LIMIT_CARDS',
           'This board already has the maximum number of cards',
         );
       }
-      const cards = this.#deps.store.listCardsInColumn(columnId);
+      const cards = await this.#deps.store.listCardsInColumn(columnId, tx);
       const anchor = createAnchor(cards, beforeCardId);
-      const todo = this.#deps.todos.insertBoardDraft({ title, notes });
+      const todo = await this.#deps.todos.insertBoardDraft({ title, notes }, tx);
       const placed = placeItem(
         cards.map((item) => ({ id: item.todoId, position: item.position })),
         todo.id,
         anchor,
       );
       const position = placed.items.find((item) => item.id === todo.id)!.position;
-      this.#deps.store.insertCard({ todoId: todo.id, projectId, columnId, position });
-      if (placed.renumbered) this.#writeCardPositions(placed.items);
-      return this.#deps.store.getCard(todo.id)!;
-    })();
+      await this.#deps.store.insertCard({ todoId: todo.id, projectId, columnId, position }, tx);
+      if (placed.renumbered) await this.#writeCardPositions(placed.items, tx);
+      const created = await this.#deps.store.getCard(todo.id, tx);
+      if (created === null) throw new AppError('NOT_FOUND', 'Card not found');
+      return created;
+    });
     this.#changed({ projectId, cardId: record.todoId, columnId });
-    return this.#toCard(record);
+    return await this.#toCard(record);
   }
 
-  updateCard(cardId: string, text: string, actor: ProjectActor): BoardCard {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
+  async updateCard(cardId: string, text: string, actor: ProjectActor): Promise<BoardCard> {
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
     const notes = normalizeCardText(text);
     // updateBoardText emits the one board.changed. A second publish here
     // would deliver the same payload twice.
-    this.#deps.todos.updateBoardText(cardId, { title: cardTitle(notes), notes });
-    this.#deps.conversations.setCardTitle(cardId, cardTitle(notes));
-    return this.#toCard(this.#deps.store.getCard(cardId)!);
+    await this.#deps.todos.updateBoardText(cardId, { title: cardTitle(notes), notes });
+    await this.#deps.conversations.setCardTitle(cardId, cardTitle(notes));
+    return await this.#toCard(await this.#requireCard(cardId));
   }
 
   /**
@@ -271,23 +284,23 @@ export class BoardService {
    * the current slot does not publish. `renumbered` is the whole target
    * column when the gap was too small to split.
    */
-  moveCard(
+  async moveCard(
     cardId: string,
     columnId: string,
     beforeCardId: string | null,
     actor: ProjectActor,
-  ): { card: BoardCard; renumbered?: BoardCard[] } {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
-    const target = this.#requireColumn(columnId);
+  ): Promise<{ card: BoardCard; renumbered?: BoardCard[] }> {
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
+    const target = await this.#requireColumn(columnId);
     if (target.projectId !== card.projectId) {
       throw new AppError('INVALID_INPUT', 'Cannot move a card to another project');
     }
     if (beforeCardId === cardId) {
       throw new AppError('INVALID_INPUT', 'A card cannot be anchored on itself');
     }
-    const result = this.#deps.db.transaction(() => {
-      const inColumn = this.#deps.store.listCardsInColumn(columnId);
+    const result = await this.#deps.db.transaction(async (tx) => {
+      const inColumn = await this.#deps.store.listCardsInColumn(columnId, tx);
       if (
         beforeCardId !== null &&
         !inColumn.some((item) => item.todoId === beforeCardId && item.todoId !== cardId)
@@ -303,34 +316,36 @@ export class BoardService {
         return { changed: false as const };
       }
       const position = placed.items.find((item) => item.id === cardId)!.position;
-      this.#deps.store.moveCard(cardId, columnId, position);
-      if (placed.renumbered) this.#writeCardPositions(placed.items);
-      const renumbered = placed.renumbered
-        ? placed.items.map((item) => this.#toCard(this.#deps.store.getCard(item.id)!))
-        : undefined;
-      return { changed: true as const, renumbered };
-    })();
-    const fresh = this.#toCard(this.#deps.store.getCard(cardId)!);
+      await this.#deps.store.moveCard(cardId, columnId, position, tx);
+      if (placed.renumbered) await this.#writeCardPositions(placed.items, tx);
+      const renumberedIds = placed.renumbered ? placed.items.map((item) => item.id) : [];
+      return { changed: true as const, renumberedIds };
+    });
+    const fresh = await this.#toCard(await this.#requireCard(cardId));
     if (!result.changed) return { card: fresh };
     this.#changed({ projectId: card.projectId, cardId, columnId });
-    return result.renumbered !== undefined
-      ? { card: fresh, renumbered: result.renumbered }
-      : { card: fresh };
+    if (result.renumberedIds.length === 0) return { card: fresh };
+    const renumbered: BoardCard[] = [];
+    for (const id of result.renumberedIds) {
+      const row = await this.#deps.store.getCard(id);
+      if (row !== null) renumbered.push(await this.#toCard(row));
+    }
+    return { card: fresh, renumbered };
   }
 
   /**
    * Current card facts for a card conversation's prompt. Read on every run.
    * Null when `conversationId` is not a card chat or the card is gone.
    */
-  cardContext(conversationId: string): {
+  async cardContext(conversationId: string): Promise<{
     projectName: string;
     goal: string | null;
     text: string;
     statusLabel: string;
     columnName: string;
     scheduleWhen: string | null;
-  } | null {
-    const conversation = this.#deps.conversations.get(conversationId);
+  } | null> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (
       conversation === null ||
       conversation.type !== 'card' ||
@@ -339,11 +354,11 @@ export class BoardService {
     ) {
       return null;
     }
-    const card = this.#deps.store.getCard(conversation.cardTodoId);
+    const card = await this.#deps.store.getCard(conversation.cardTodoId);
     if (card === null) return null;
-    const column = this.#deps.store.getColumn(card.columnId);
-    const project = this.#deps.conversations.get(conversation.parentProjectId);
-    const entry = this.#deps.todos.get(card.todoId).todo;
+    const column = await this.#deps.store.getColumn(card.columnId);
+    const project = await this.#deps.conversations.get(conversation.parentProjectId);
+    const entry = (await this.#deps.todos.get(card.todoId)).todo;
     const schedule = entry.schedule;
     return {
       projectName: project?.title ?? '',
@@ -370,37 +385,43 @@ export class BoardService {
    * Assign the card to an active non-butler member, or clear the assignee.
    * An existing schedule moves onto the new card conversation.
    */
-  assign(
+  async assign(
     cardId: string,
     botId: string | null,
     actor: ProjectActor,
-  ): { card: BoardCard; warnings: string[] } {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
-    const entry = this.#deps.todos.get(cardId).todo;
+  ): Promise<{ card: BoardCard; warnings: string[] }> {
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
+    const entry = (await this.#deps.todos.get(cardId)).todo;
     assertUnlocked(entry.status);
     if (botId === null) {
       // Close the conversation before the one board.changed. update() would
       // publish while the chat is still open.
-      const updated = this.#deps.todos.omitBoardEvents(() =>
+      const updated = await this.#deps.todos.omitBoardEvents(async () =>
         this.#deps.todos.update(cardId, { assignee: null, actor: 'board' }),
       );
-      this.#deps.conversations.closeOpenCardConversations(cardId);
+      await this.#deps.conversations.closeOpenCardConversations(cardId);
       this.#changed({ projectId: card.projectId, cardId, columnId: card.columnId });
-      return { card: this.#toCard(this.#requireCard(cardId)), warnings: updated.warnings };
+      return {
+        card: await this.#toCard(await this.#requireCard(cardId)),
+        warnings: updated.warnings,
+      };
     }
-    this.#assertExecutor(card.projectId, botId);
-    this.#deps.conversations.ensureCardConversation({
+    await this.#assertExecutor(card.projectId, botId);
+    await this.#deps.conversations.ensureCardConversation({
       projectId: card.projectId,
       todoId: cardId,
       botId,
       title: cardTitle(card.notes),
     });
-    const updated = this.#deps.todos.update(cardId, {
+    const updated = await this.#deps.todos.update(cardId, {
       assignee: { kind: 'project', projectId: card.projectId, leadBotId: botId },
       actor: 'board',
     });
-    return { card: this.#toCard(this.#requireCard(cardId)), warnings: updated.warnings };
+    return {
+      card: await this.#toCard(await this.#requireCard(cardId)),
+      warnings: updated.warnings,
+    };
   }
 
   /**
@@ -409,60 +430,71 @@ export class BoardService {
    * then parked on the draft todo (Todo.pendingWhen) and turns into a real
    * schedule the moment an executor is assigned.
    */
-  schedule(
+  async schedule(
     cardId: string,
     when: string | null,
     actor: ProjectActor,
-  ): { card: BoardCard; warnings: string[] } {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
-    const entry = this.#deps.todos.get(cardId).todo;
+  ): Promise<{ card: BoardCard; warnings: string[] }> {
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
+    const entry = (await this.#deps.todos.get(cardId)).todo;
     assertUnlocked(entry.status);
     // A one-off/cron time may wait for an assignee; 「现在」 dispatches and needs one.
     if (when === 'now' && entry.assignee === null) {
       throw new AppError('BOARD_ASSIGNEE_INVALID', '设置时间前请先选择执行成员');
     }
     if (when !== null) assertBoardCronGap(when, this.#deps.timeZone, this.#deps.clock.now());
-    const updated = this.#deps.todos.update(cardId, { when, actor: 'board' });
-    return { card: this.#toCard(this.#requireCard(cardId)), warnings: updated.warnings };
+    const updated = await this.#deps.todos.update(cardId, { when, actor: 'board' });
+    return {
+      card: await this.#toCard(await this.#requireCard(cardId)),
+      warnings: updated.warnings,
+    };
   }
 
-  start(cardId: string, actor: ProjectActor): BoardCard {
-    return this.#transition(cardId, actor, (id) => this.#deps.todos.start(id, 'board'));
+  async start(cardId: string, actor: ProjectActor): Promise<BoardCard> {
+    return await this.#transition(cardId, actor, async (id) => this.#deps.todos.start(id, 'board'));
   }
 
-  complete(cardId: string, actor: ProjectActor): BoardCard {
-    return this.#transition(cardId, actor, (id) => this.#deps.todos.complete(id, 'board'));
+  async complete(cardId: string, actor: ProjectActor): Promise<BoardCard> {
+    return await this.#transition(cardId, actor, async (id) =>
+      this.#deps.todos.complete(id, 'board'),
+    );
   }
 
-  cancel(cardId: string, actor: ProjectActor): BoardCard {
-    return this.#transition(cardId, actor, (id) => this.#deps.todos.cancel(id, 'board'));
+  async cancel(cardId: string, actor: ProjectActor): Promise<BoardCard> {
+    return await this.#transition(cardId, actor, async (id) =>
+      this.#deps.todos.cancel(id, 'board'),
+    );
   }
 
-  reopen(cardId: string, actor: ProjectActor): BoardCard {
-    return this.#transition(cardId, actor, (id) => this.#deps.todos.reopen(id, 'board'));
+  async reopen(cardId: string, actor: ProjectActor): Promise<BoardCard> {
+    return await this.#transition(cardId, actor, async (id) =>
+      this.#deps.todos.reopen(id, 'board'),
+    );
   }
 
   /**
    * The card's open conversation. Creates it when the card is assigned and
    * the conversation is missing. Unassigned cards throw.
    */
-  conversation(cardId: string, actor: ProjectActor): string {
-    const card = this.#requireCard(cardId);
-    const entry = this.#deps.todos.get(cardId).todo;
+  async conversation(cardId: string, actor: ProjectActor): Promise<string> {
+    const card = await this.#requireCard(cardId);
+    const entry = (await this.#deps.todos.get(cardId)).todo;
     const botId = entry.assignee?.kind === 'project' ? entry.assignee.leadBotId : null;
     if (botId === null) {
       throw new AppError('BOARD_ASSIGNEE_INVALID', '这张卡片还没有执行成员');
     }
-    const open = this.#deps.conversations.openCardConversation(cardId);
+    const open = await this.#deps.conversations.openCardConversation(cardId);
     if (open !== null) return open.id;
-    this.#write(card.projectId, actor);
-    return this.#deps.conversations.ensureCardConversation({
-      projectId: card.projectId,
-      todoId: cardId,
-      botId,
-      title: cardTitle(card.notes),
-    }).conversation.id;
+    await this.#write(card.projectId, actor);
+    return (
+      await this.#deps.conversations.ensureCardConversation({
+        projectId: card.projectId,
+        todoId: cardId,
+        botId,
+        title: cardTitle(card.notes),
+      })
+    ).conversation.id;
   }
 
   /**
@@ -471,23 +503,23 @@ export class BoardService {
    * principal's `conversation_reads` row instead of the conversation-wide
    * `last_read_seq` (missing row = 0, i.e. everything unread).
    */
-  summary(
+  async summary(
     projectId: string,
     principalId?: string | null | undefined,
-  ): { unread: number; pendingApprovals: number; delivered: number } {
-    this.#project(projectId);
+  ): Promise<{ unread: number; pendingApprovals: number; delivered: number }> {
+    await this.#project(projectId);
     let unread = 0;
     let pendingApprovals = 0;
     let delivered = 0;
-    for (const card of this.#deps.store.listCards(projectId)) {
+    for (const card of await this.#deps.store.listCards(projectId)) {
       if (card.status === 'delivered') delivered += 1;
       // The open thread, or — when the executor has left — the latest
       // read-only thread the dialog can still open and mark read. Older
       // history behind a new assignee has no entry, so it stays out.
-      const conversation = this.#visibleConversation(card.todoId, card.blockedReason);
+      const conversation = await this.#visibleConversation(card.todoId, card.blockedReason);
       if (conversation === null) continue;
-      unread += this.#unreadOf(conversation, principalId);
-      pendingApprovals += this.#deps.approvals.pendingCount(conversation.id);
+      unread += await this.#unreadOf(conversation, principalId);
+      pendingApprovals += await this.#deps.approvals.pendingCount(conversation.id);
     }
     return { unread, pendingApprovals, delivered };
   }
@@ -497,10 +529,13 @@ export class BoardService {
    * from the principal's read row when a principal is given (62.11 C5),
    * otherwise the conversation-wide column.
    */
-  #unreadOf(conversation: Conversation, principalId?: string | null | undefined): number {
+  async #unreadOf(
+    conversation: Conversation,
+    principalId?: string | null | undefined,
+  ): Promise<number> {
     const lastReadSeq =
       principalId != null && principalId.length > 0
-        ? this.#deps.conversations.lastReadSeqOf(conversation.id, principalId)
+        ? await this.#deps.conversations.lastReadSeqOf(conversation.id, principalId)
         : conversation.lastReadSeq;
     return Math.max(0, conversation.lastSeq - lastReadSeq);
   }
@@ -511,8 +546,8 @@ export class BoardService {
    * side row disappeared. Publishing again here would duplicate that event.
    */
   async deleteCard(cardId: string, actor: ProjectActor): Promise<void> {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
     const deleted = await this.#deleteCardData(cardId);
     if (!deleted) throw new AppError('NOT_FOUND', 'Card not found');
     this.#deps.logger.info({ projectId: card.projectId, cardId }, 'board card deleted');
@@ -523,7 +558,7 @@ export class BoardService {
    * and side rows then cascade with the conversation; the todos would not.
    */
   async onProjectDeleting(projectId: string): Promise<void> {
-    const ids = this.#deps.store.listCardIdsByProject(projectId);
+    const ids = await this.#deps.store.listCardIdsByProject(projectId);
     if (ids.length === 0) return;
     // Conversations first (runs / FTS / attachments), then the todos. The
     // project conversation row is deleted by the caller after this returns.
@@ -534,46 +569,49 @@ export class BoardService {
   }
 
   /** Cards this bot executes in the project go back to draft. */
-  onMemberRemoved(projectId: string, botId: string): void {
-    this.#releaseExecutors(
-      this.#deps.store.listCards(projectId).map((card) => card.todoId),
+  async onMemberRemoved(projectId: string, botId: string): Promise<void> {
+    await this.#releaseExecutors(
+      (await this.#deps.store.listCards(projectId)).map((card) => card.todoId),
       botId,
       BLOCKED_EXECUTOR_LEFT,
     );
   }
 
   /** Every card this bot executes, in any project. */
-  onBotDeleting(botId: string): void {
-    const rows = this.#deps.db
+  async onBotDeleting(botId: string): Promise<void> {
+    const rows = (await this.#deps.db
       .prepare(
         `select c.todo_id as id from board_cards c
          join todos t on t.id = c.todo_id
          where t.assignee_bot_id = ?`,
       )
-      .all(botId) as Array<{ id: string }>;
-    for (const row of rows) this.#deps.todos.releaseExecutor(row.id, BLOCKED_EXECUTOR_DELETED);
+      .all(botId)) as Array<{ id: string }>;
+    for (const row of rows)
+      await this.#deps.todos.releaseExecutor(row.id, BLOCKED_EXECUTOR_DELETED);
   }
 
-  #snapshot(
+  async #snapshot(
     projectId: string,
     principalId?: string | null | undefined,
-  ): { columns: BoardColumn[]; cards: BoardCard[] } {
+  ): Promise<{ columns: BoardColumn[]; cards: BoardCard[] }> {
     return {
-      columns: this.#deps.store.listColumns(projectId).map(toColumn),
-      cards: this.#deps.store.listCards(projectId).map((row) => this.#toCard(row, principalId)),
+      columns: (await this.#deps.store.listColumns(projectId)).map(toColumn),
+      cards: await Promise.all(
+        (await this.#deps.store.listCards(projectId)).map((row) => this.#toCard(row, principalId)),
+      ),
     };
   }
 
-  #project(projectId: string): Conversation {
-    const project = this.#deps.conversations.get(projectId);
+  async #project(projectId: string): Promise<Conversation> {
+    const project = await this.#deps.conversations.get(projectId);
     if (project === null || project.type !== 'project') {
       throw new AppError('NOT_FOUND', 'Project not found');
     }
     return project;
   }
 
-  #write(projectId: string, actor: ProjectActor): Conversation {
-    const project = this.#project(projectId);
+  async #write(projectId: string, actor: ProjectActor): Promise<Conversation> {
+    const project = await this.#project(projectId);
     if (project.readOnly) {
       throw new AppError('BOARD_PROJECT_READ_ONLY', 'This project is read-only');
     }
@@ -583,14 +621,14 @@ export class BoardService {
     return project;
   }
 
-  #requireColumn(columnId: string): BoardColumnRecord {
-    const column = this.#deps.store.getColumn(columnId);
+  async #requireColumn(columnId: string): Promise<BoardColumnRecord> {
+    const column = await this.#deps.store.getColumn(columnId);
     if (column === null) throw new AppError('NOT_FOUND', 'Column not found');
     return column;
   }
 
-  #requireCard(cardId: string): BoardCardRecord {
-    const card = this.#deps.store.getCard(cardId);
+  async #requireCard(cardId: string): Promise<BoardCardRecord> {
+    const card = await this.#deps.store.getCard(cardId);
     if (card === null) throw new AppError('NOT_FOUND', 'Card not found');
     return card;
   }
@@ -605,15 +643,22 @@ export class BoardService {
     }
   }
 
-  #writeColumnPositions(items: readonly { id: string; position: number }[], skipId?: string): void {
+  async #writeColumnPositions(
+    items: readonly { id: string; position: number }[],
+    skipId?: string,
+    db: Database = this.#deps.db,
+  ): Promise<void> {
     for (const item of items) {
       if (item.id === skipId) continue;
-      this.#deps.store.setColumnPosition(item.id, item.position);
+      await this.#deps.store.setColumnPosition(item.id, item.position, db);
     }
   }
 
-  #writeCardPositions(items: readonly { id: string; position: number }[]): void {
-    for (const item of items) this.#deps.store.setCardPosition(item.id, item.position);
+  async #writeCardPositions(
+    items: readonly { id: string; position: number }[],
+    db: Database = this.#deps.db,
+  ): Promise<void> {
+    for (const item of items) await this.#deps.store.setCardPosition(item.id, item.position, db);
   }
 
   /**
@@ -621,19 +666,23 @@ export class BoardService {
    * service, then purge the todo. Returns false when the todo was already gone.
    */
   async #deleteCardData(cardId: string): Promise<boolean> {
-    this.#deps.schedules.cancelForTodo(cardId);
-    const conversations = this.#deps.conversations.cardConversations({ todoId: cardId });
+    await this.#deps.schedules.cancelForTodo(cardId);
+    const conversations = await this.#deps.conversations.cardConversations({ todoId: cardId });
     for (const conversation of conversations) {
       await this.#deps.deleteConversation(conversation.id);
     }
     return this.#deps.todos.purge(cardId, 'board');
   }
 
-  #releaseExecutors(todoIds: readonly string[], botId: string, reason: string): void {
+  async #releaseExecutors(
+    todoIds: readonly string[],
+    botId: string,
+    reason: string,
+  ): Promise<void> {
     for (const todoId of todoIds) {
-      const entry = this.#deps.todos.get(todoId).todo;
+      const entry = (await this.#deps.todos.get(todoId)).todo;
       if (entry.assignee?.kind === 'project' && entry.assignee.leadBotId === botId) {
-        this.#deps.todos.releaseExecutor(todoId, reason);
+        await this.#deps.todos.releaseExecutor(todoId, reason);
       }
     }
   }
@@ -642,19 +691,23 @@ export class BoardService {
     this.#deps.todos.deliverBoardChanged(payload);
   }
 
-  #transition(cardId: string, actor: ProjectActor, run: (cardId: string) => unknown): BoardCard {
-    const card = this.#requireCard(cardId);
-    this.#write(card.projectId, actor);
-    run(cardId);
-    return this.#toCard(this.#requireCard(cardId));
+  async #transition(
+    cardId: string,
+    actor: ProjectActor,
+    run: (cardId: string) => unknown,
+  ): Promise<BoardCard> {
+    const card = await this.#requireCard(cardId);
+    await this.#write(card.projectId, actor);
+    await run(cardId);
+    return await this.#toCard(await this.#requireCard(cardId));
   }
 
-  #assertExecutor(projectId: string, botId: string): void {
-    const bot = this.#deps.bots.get(botId);
+  async #assertExecutor(projectId: string, botId: string): Promise<void> {
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null || bot.status !== 'active' || bot.systemRole === 'butler') {
       throw new AppError('BOARD_ASSIGNEE_INVALID', '执行成员必须是项目里的活跃 Bot，不能是管家');
     }
-    if (!this.#deps.conversations.memberBotIds(projectId).includes(botId)) {
+    if (!(await this.#deps.conversations.memberBotIds(projectId)).includes(botId)) {
       throw new AppError('BOARD_ASSIGNEE_INVALID', '执行成员不在这个项目组里');
     }
   }
@@ -666,14 +719,17 @@ export class BoardService {
    * purpose does not set `blockedReason`, so that history stays hidden.
    * Older threads than the latest one stay hidden either way.
    */
-  #visibleConversation(todoId: string, blockedReason: string | null): Conversation | null {
-    const open = this.#deps.conversations.openCardConversation(todoId);
+  async #visibleConversation(
+    todoId: string,
+    blockedReason: string | null,
+  ): Promise<Conversation | null> {
+    const open = await this.#deps.conversations.openCardConversation(todoId);
     if (open !== null) return open;
     if (blockedReason === null || blockedReason.trim().length === 0) return null;
     // The row created last is not always the thread just closed: reassigning
     // back to an earlier bot reopens the older row. Prefer the one that
     // spoke most recently, then the newer row.
-    const history = this.#deps.conversations.readOnlyCardConversationsOf({ todoId });
+    const history = await this.#deps.conversations.readOnlyCardConversationsOf({ todoId });
     let latest: Conversation | null = null;
     for (const row of history) {
       if (latest === null || laterCardThread(row, latest)) latest = row;
@@ -681,17 +737,19 @@ export class BoardService {
     return latest;
   }
 
-  #toCard(row: BoardCardRecord, principalId?: string | null | undefined): BoardCard {
-    const entry = this.#deps.todos.get(row.todoId).todo;
-    const conversation = this.#visibleConversation(row.todoId, row.blockedReason);
+  async #toCard(row: BoardCardRecord, principalId?: string | null | undefined): Promise<BoardCard> {
+    const entry = (await this.#deps.todos.get(row.todoId)).todo;
+    const conversation = await this.#visibleConversation(row.todoId, row.blockedReason);
     const assignee =
       entry.assignee?.kind === 'project' && entry.assignee.leadBotId !== null
         ? {
             botId: entry.assignee.leadBotId,
-            name: this.#deps.bots.get(entry.assignee.leadBotId)?.name ?? entry.assignee.leadBotId,
+            name:
+              (await this.#deps.bots.get(entry.assignee.leadBotId))?.name ??
+              entry.assignee.leadBotId,
           }
         : null;
-    const views = conversation === null ? [] : this.#deps.tasks.activeOf(conversation.id);
+    const views = conversation === null ? [] : await this.#deps.tasks.activeOf(conversation.id);
     return {
       id: row.todoId,
       projectId: row.projectId,
@@ -709,9 +767,9 @@ export class BoardService {
         lastRun: entry.lastRun,
       },
       conversationId: conversation?.id ?? null,
-      unreadCount: conversation === null ? 0 : this.#unreadOf(conversation, principalId),
+      unreadCount: conversation === null ? 0 : await this.#unreadOf(conversation, principalId),
       pendingApprovals:
-        conversation === null ? 0 : this.#deps.approvals.pendingCount(conversation.id),
+        conversation === null ? 0 : await this.#deps.approvals.pendingCount(conversation.id),
       task: taskProjection(views),
     };
   }

@@ -29,7 +29,7 @@ import {
   type AppPaths,
 } from '../infra/paths.js';
 import { KeyedMutex } from '../infra/keyed-mutex.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { truncateToBudget } from '../agent/tokens.js';
@@ -38,7 +38,7 @@ import { parseSkillDir, readSkillMarkdown, sanitizeSkillName } from './parse.js'
 
 export interface SkillsDeps {
   paths: AppPaths;
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   /** Published UI events (`skills.changed`). */
@@ -61,16 +61,16 @@ export interface JobsFacade {
     payload: Record<string, unknown>;
     priority: number;
     dedupeKey?: string | null;
-  }): string;
+  }): Promise<string>;
 }
 
 export interface BotsFacade {
-  get(id: string): { id: string; name: string; status: string } | null;
+  get(id: string): Promise<{ id: string; name: string; status: string } | null>;
 }
 
 export interface DepCheckerFacade {
   /** True when the runtime dependency is usable on this machine. */
-  depAvailable(dep: string): boolean;
+  depAvailable(dep: string): Promise<boolean>;
 }
 
 /**
@@ -199,7 +199,8 @@ export function resolveEffectiveCompatibility(
     compatibility: 'incompatible',
     requiresEnhanced: true,
     incompatible: true,
-    installHint: '该技能需要增强沙箱。当前机器尚未安装增强沙箱，可在设置页或让 Bot 通过环境管理器按需安装（macOS：Lima；Linux：Podman；Windows：WSL2 发行版）。',
+    installHint:
+      '该技能需要增强沙箱。当前机器尚未安装增强沙箱，可在设置页或让 Bot 通过环境管理器按需安装（macOS：Lima；Linux：Podman；Windows：WSL2 发行版）。',
   };
 }
 
@@ -219,7 +220,7 @@ export class SkillsService {
    * plugin, not by single-item deletion. `uninstallPublic` itself stays unguarded
    * (the plugin projector and the preset update flow call it directly).
    */
-  #publicUninstallGuard: ((name: string) => void) | null = null;
+  #publicUninstallGuard: ((name: string) => Promise<void>) | null = null;
   /**
    * One bot's authored-skill git repository is a shared mutable resource:
    * promote (authoring loop, background concurrency 2) and rollback (RPC)
@@ -233,7 +234,7 @@ export class SkillsService {
     this.#deps = deps;
   }
 
-  get #db(): SqliteDatabase {
+  get #db(): Database {
     return this.#deps.db;
   }
 
@@ -276,9 +277,9 @@ export class SkillsService {
     this.#deps.publish('skills.missing', input);
   }
 
-  #reportMissingPrivate(botId: string, row: BotSkillRow): void {
+  async #reportMissingPrivate(botId: string, row: BotSkillRow): Promise<void> {
     if (row.kind !== 'imported' || row.library_id === null) return;
-    const library = this.libraryGet(row.library_id);
+    const library = await this.libraryGet(row.library_id);
     if (library === null) return;
     this.reportMissing({
       name: row.name,
@@ -289,8 +290,8 @@ export class SkillsService {
     });
   }
 
-  #reportMissingPublic(row: PublicSkillRow): void {
-    const library = this.libraryGet(row.library_id);
+  async #reportMissingPublic(row: PublicSkillRow): Promise<void> {
+    const library = await this.libraryGet(row.library_id);
     if (library === null) return;
     this.reportMissing({
       name: row.name,
@@ -305,17 +306,17 @@ export class SkillsService {
    * 用户确认后清理：删掉所有「目录确实不存在」的同名库版本及引用它们的
    * bot_skills / public_skills 行。目录还在的版本不动。返回清掉的版本数。
    */
-  purgeMissing(name: string): number {
-    const libraries = this.#db
+  async purgeMissing(name: string): Promise<number> {
+    const libraries = (await this.#db
       .prepare('select * from skill_library where name = ?')
-      .all(name) as LibraryRow[];
+      .all(name)) as LibraryRow[];
     let purged = 0;
     for (const library of libraries) {
       const dir = this.libraryDirOf(library);
       if (existsSync(dir)) continue;
-      this.#db.prepare('delete from bot_skills where library_id = ?').run(library.id);
-      this.#db.prepare('delete from public_skills where library_id = ?').run(library.id);
-      this.#db.prepare('delete from skill_library where id = ?').run(library.id);
+      await this.#db.prepare('delete from bot_skills where library_id = ?').run(library.id);
+      await this.#db.prepare('delete from public_skills where library_id = ?').run(library.id);
+      await this.#db.prepare('delete from skill_library where id = ?').run(library.id);
       purged += 1;
       this.#deps.logger.warn(
         { skill: name, libraryId: library.id, dir },
@@ -334,25 +335,24 @@ export class SkillsService {
    * 历史也没有库版本，行删掉即无残留。面板列表与 skills.read 都会经过这里，
    * 同名行不该再留在列表里。
    */
-  #purgeDanglingDraft(botId: string, name: string): void {
-    this.#db.prepare('delete from bot_skills where bot_id = ? and name = ?').run(botId, name);
+  async #purgeDanglingDraft(botId: string, name: string): Promise<void> {
+    await this.#db.prepare('delete from bot_skills where bot_id = ? and name = ?').run(botId, name);
     this.#deps.logger.warn({ botId, skill: name }, 'draft directory missing: draft row purged');
     this.publishChanged(botId);
   }
 
   // --- library ------------------------------------------------------------
 
-  libraryByNameAndHash(name: string, contentHash: string): LibraryRow | null {
-    const row = this.#db
+  async libraryByNameAndHash(name: string, contentHash: string): Promise<LibraryRow | null> {
+    const row = (await this.#db
       .prepare('select * from skill_library where name = ? and content_hash = ?')
-      .get(name, contentHash) as LibraryRow | undefined;
+      .get(name, contentHash)) as LibraryRow | undefined;
     return row ?? null;
   }
 
-  libraryGet(id: string): LibraryRow | null {
-    const row = this.#db.prepare('select * from skill_library where id = ?').get(id) as
-      | LibraryRow
-      | undefined;
+  async libraryGet(id: string): Promise<LibraryRow | null> {
+    const row = (await this.#db.prepare('select * from skill_library where id = ?').get(id)) as
+      LibraryRow | undefined;
     return row ?? null;
   }
 
@@ -367,7 +367,7 @@ export class SkillsService {
    * for the target bot. The library directory is content-addressed
    * (`{name}@{hash}`) and shared by reference between bots.
    */
-  installImported(input: {
+  async installImported(input: {
     botId: string;
     conversationId: string;
     name: string;
@@ -383,17 +383,17 @@ export class SkillsService {
      * 技能仍然按 ALREADY_EXISTS 拒绝——这里只开一条口子，不放宽现有同名规则。
      */
     replaceLocal?: boolean;
-  }): void {
-    if (this.#deps.bots.get(input.botId) === null) {
+  }): Promise<void> {
+    if ((await this.#deps.bots.get(input.botId)) === null) {
       throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
     }
     // Same-name conflict rule (任务 4): a different library version under a
     // name the bot already has is rejected; re-importing the identical
     // content (same hash) just re-activates the reference.
-    const existingRow = this.botSkillRow(input.botId, input.name);
+    const existingRow = await this.botSkillRow(input.botId, input.name);
     if (existingRow !== null && existingRow.status !== 'draft') {
       const existingLibrary =
-        existingRow.library_id !== null ? this.libraryGet(existingRow.library_id) : null;
+        existingRow.library_id !== null ? await this.libraryGet(existingRow.library_id) : null;
       const existingHash = existingLibrary?.content_hash ?? null;
       if (existingHash !== input.contentHash) {
         const localReplaceAllowed =
@@ -405,7 +405,7 @@ export class SkillsService {
         }
       }
     }
-    const library = this.#ensureLibrary(input);
+    const library = await this.#ensureLibrary(input);
     // P12: an effectively incompatible scan installs as `incompatible` (with
     // the install hint as status reason) instead of activating — the task
     // book's 未安装 → 技能 incompatible. A later availability flip is picked
@@ -413,9 +413,11 @@ export class SkillsService {
     const effective = resolveEffectiveCompatibility(input.scan, this.#enhancedAvailable());
     const status: BotSkillStatus = effective.incompatible ? 'incompatible' : 'active';
     const statusReason = effective.incompatible
-      ? [input.scan.compatibilityReasons.join('；'), effective.installHint].filter((part) => part !== null && part.length > 0).join(' ')
+      ? [input.scan.compatibilityReasons.join('；'), effective.installHint]
+          .filter((part) => part !== null && part.length > 0)
+          .join(' ')
       : null;
-    this.#upsertBotSkill(input.botId, {
+    await this.#upsertBotSkill(input.botId, {
       name: input.name,
       kind: 'imported',
       libraryId: library.id,
@@ -430,15 +432,16 @@ export class SkillsService {
 
   // --- public skills（技能市场 → 公共技能）---------------------------------
 
-  publicSkillRow(name: string): PublicSkillRow | null {
-    const row = this.#db.prepare('select * from public_skills where name = ?').get(name) as
-      | PublicSkillRow
-      | undefined;
+  async publicSkillRow(name: string): Promise<PublicSkillRow | null> {
+    const row = (await this.#db.prepare('select * from public_skills where name = ?').get(name)) as
+      PublicSkillRow | undefined;
     return row ?? null;
   }
 
-  publicRows(): PublicSkillRow[] {
-    return this.#db.prepare('select * from public_skills order by name').all() as PublicSkillRow[];
+  async publicRows(): Promise<PublicSkillRow[]> {
+    return (await this.#db
+      .prepare('select * from public_skills order by name')
+      .all()) as PublicSkillRow[];
   }
 
   /**
@@ -451,37 +454,39 @@ export class SkillsService {
    * re-marked with the caller's source: the public name belongs to whoever
    * installed it last, and plugin ownership checks read `source_url`.
    */
-  installPublic(input: {
+  async installPublic(input: {
     name: string;
     scan: SkillScan;
     sourceUrl: string;
     commitOid: string;
     contentHash: string;
     stagingDir: string;
-  }): void {
-    const existingRow = this.publicSkillRow(input.name);
+  }): Promise<void> {
+    const existingRow = await this.publicSkillRow(input.name);
     if (existingRow !== null) {
-      const existingHash = this.libraryGet(existingRow.library_id)?.content_hash ?? null;
+      const existingHash = (await this.libraryGet(existingRow.library_id))?.content_hash ?? null;
       if (existingHash !== input.contentHash) {
         throw new AppError('ALREADY_EXISTS', `已存在同名公共技能 ${input.name}，请先卸载`);
       }
     }
-    const library = this.#ensureLibrary(input);
+    const library = await this.#ensureLibrary(input);
     if (library.source_url !== input.sourceUrl || library.commit_oid !== input.commitOid) {
       // Identical content may already sit in the library under another marker — a bot's
       // private import, or a builtin preset a plugin takes over while a bot still
       // references the version (so `uninstallPublic` kept the row).
-      this.#db
+      await this.#db
         .prepare('update skill_library set source_url = ?, commit_oid = ? where id = ?')
         .run(input.sourceUrl, input.commitOid, library.id);
     }
     const effective = resolveEffectiveCompatibility(input.scan, this.#enhancedAvailable());
     const status: BotSkillStatus = effective.incompatible ? 'incompatible' : 'active';
     const statusReason = effective.incompatible
-      ? [input.scan.compatibilityReasons.join('；'), effective.installHint].filter((part) => part !== null && part.length > 0).join(' ')
+      ? [input.scan.compatibilityReasons.join('；'), effective.installHint]
+          .filter((part) => part !== null && part.length > 0)
+          .join(' ')
       : null;
     const now = this.#deps.clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `insert into public_skills (name, library_id, status, status_reason, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?)
@@ -490,23 +495,30 @@ export class SkillsService {
       )
       .run(input.name, library.id, status, statusReason, now, now);
     this.#deps.logger.info(
-      { skill: input.name, libraryId: library.id, hash: input.contentHash, status, statusReason, sourceUrl: input.sourceUrl },
+      {
+        skill: input.name,
+        libraryId: library.id,
+        hash: input.contentHash,
+        status,
+        statusReason,
+        sourceUrl: input.sourceUrl,
+      },
       'public skill installed',
     );
     this.publishChangedAll();
   }
 
   /** Global uninstall of a public skill (from any bot's panel or the marketplace). */
-  uninstallPublic(name: string): void {
-    const row = this.#requirePublicRow(name);
-    this.#db.prepare('delete from public_skills where name = ?').run(name);
-    this.#collectUnreferenced(row.library_id);
+  async uninstallPublic(name: string): Promise<void> {
+    const row = await this.#requirePublicRow(name);
+    await this.#db.prepare('delete from public_skills where name = ?').run(name);
+    await this.#collectUnreferenced(row.library_id);
     this.publishChangedAll();
   }
 
   /** Library directory of one public skill (null when the content is gone). */
-  #publicDirOf(row: PublicSkillRow): string | null {
-    const library = this.libraryGet(row.library_id);
+  async #publicDirOf(row: PublicSkillRow): Promise<string | null> {
+    const library = await this.libraryGet(row.library_id);
     if (library === null) return null;
     const dir = this.libraryDirOf(library);
     return existsSync(dir) ? dir : null;
@@ -516,8 +528,8 @@ export class SkillsService {
    * P2 注入模型：公共技能行的属主插件（`skill_library.source_url` 的 `plugin://`
    * 标记）。无标记 = 系统公共技能，视为无属主、恒入选。
    */
-  #pluginOwnerOfPublic(row: PublicSkillRow): string | null {
-    const library = this.libraryGet(row.library_id);
+  async #pluginOwnerOfPublic(row: PublicSkillRow): Promise<string | null> {
+    const library = await this.libraryGet(row.library_id);
     if (library === null) return null;
     return parsePluginSkillSource(library.source_url)?.pluginId ?? null;
   }
@@ -533,16 +545,19 @@ export class SkillsService {
    * `extraPluginIds` 缺省（undefined）只允许来自 `listForBot` 的 UI 清单语境（无会话语境，
    * 恒显全量）；run 装配点（promptSection / readableDirs / activeSkills）类型上必传集合。
    */
-  #publicSkillVisible(row: PublicSkillRow, extraPluginIds: ReadonlySet<string> | undefined): boolean {
+  async #publicSkillVisible(
+    row: PublicSkillRow,
+    extraPluginIds: ReadonlySet<string> | undefined,
+  ): Promise<boolean> {
     if (extraPluginIds === undefined) return true;
-    const owner = this.#pluginOwnerOfPublic(row);
+    const owner = await this.#pluginOwnerOfPublic(row);
     if (owner === null) return true;
     if (isReservedPluginNamespace(pluginNamespaceOf(owner))) return true;
     return extraPluginIds.has(owner);
   }
 
-  #requirePublicRow(name: string): PublicSkillRow {
-    const row = this.publicSkillRow(name);
+  async #requirePublicRow(name: string): Promise<PublicSkillRow> {
+    const row = await this.publicSkillRow(name);
     if (row === null) {
       throw new AppError('NOT_FOUND', `公共技能 ${name} 未安装`);
     }
@@ -550,15 +565,15 @@ export class SkillsService {
   }
 
   /** Creates the library entry for `name@hash` unless identical content exists. */
-  #ensureLibrary(input: {
+  async #ensureLibrary(input: {
     name: string;
     scan: SkillScan;
     sourceUrl: string;
     commitOid: string;
     contentHash: string;
     stagingDir: string;
-  }): LibraryRow {
-    const existing = this.libraryByNameAndHash(input.name, input.contentHash);
+  }): Promise<LibraryRow> {
+    const existing = await this.libraryByNameAndHash(input.name, input.contentHash);
     if (existing !== null) return existing;
     const id = newId('skl');
     const dir = librarySkillDir(this.#paths, input.name, input.contentHash);
@@ -567,7 +582,7 @@ export class SkillsService {
       rmSync(dir, { recursive: true, force: true });
     }
     copySkillTree(input.stagingDir, dir);
-    this.#db
+    await this.#db
       .prepare(
         'insert into skill_library (id, name, source_url, commit_oid, content_hash, rel_path, scan_json, imported_at) values (?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -581,7 +596,7 @@ export class SkillsService {
         JSON.stringify(input.scan),
         this.#deps.clock.now(),
       );
-    const library = this.libraryGet(id);
+    const library = await this.libraryGet(id);
     if (library === null) {
       throw new AppError('SKILL_IMPORT_FAILED', `技能库条目写入失败：${input.name}`);
     }
@@ -594,7 +609,7 @@ export class SkillsService {
 
   // --- bot_skills state ------------------------------------------------------
 
-  #upsertBotSkill(
+  async #upsertBotSkill(
     botId: string,
     input: {
       name: string;
@@ -603,65 +618,74 @@ export class SkillsService {
       status: BotSkillStatus;
       statusReason: string | null;
     },
-  ): void {
+  ): Promise<void> {
     const now = this.#deps.clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `insert into bot_skills (bot_id, name, kind, library_id, status, status_reason, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(bot_id, name) do update set kind = excluded.kind, library_id = excluded.library_id,
            status = excluded.status, status_reason = excluded.status_reason, updated_at = excluded.updated_at`,
       )
-      .run(botId, input.name, input.kind, input.libraryId, input.status, input.statusReason, now, now);
+      .run(
+        botId,
+        input.name,
+        input.kind,
+        input.libraryId,
+        input.status,
+        input.statusReason,
+        now,
+        now,
+      );
   }
 
-  botSkillRow(botId: string, name: string): BotSkillRow | null {
-    const row = this.#db
+  async botSkillRow(botId: string, name: string): Promise<BotSkillRow | null> {
+    const row = (await this.#db
       .prepare('select * from bot_skills where bot_id = ? and name = ?')
-      .get(botId, name) as BotSkillRow | undefined;
+      .get(botId, name)) as BotSkillRow | undefined;
     return row ?? null;
   }
 
   /** Exposed for the authoring loop's imported-name guard. */
-  isImported(botId: string, name: string): boolean {
-    const row = this.botSkillRow(botId, name);
+  async isImported(botId: string, name: string): Promise<boolean> {
+    const row = await this.botSkillRow(botId, name);
     return row !== null && row.kind === 'imported' && row.status !== 'draft';
   }
 
-  rowsForBot(botId: string): BotSkillRow[] {
-    return this.#db
+  async rowsForBot(botId: string): Promise<BotSkillRow[]> {
+    return (await this.#db
       .prepare('select * from bot_skills where bot_id = ? order by name')
-      .all(botId) as BotSkillRow[];
+      .all(botId)) as BotSkillRow[];
   }
 
   /**
    * 启用：优先该 Bot 的私有行；没有私有行而名字命中公共技能时，对公共行做
    * 全局启停（从任意 Bot 的技能面板管理公共技能）。fail-closed 闸两路一致。
    */
-  enable(botId: string, name: string): SkillEntry {
-    const row = this.botSkillRow(botId, name);
+  async enable(botId: string, name: string): Promise<SkillEntry> {
+    const row = await this.botSkillRow(botId, name);
     if (row === null) {
-      const pub = this.#requirePublicRow(name);
-      if (this.#effectiveIncompatibleLibrary(pub.library_id)) {
-        const entry = this.#publicEntry(botId, pub);
+      const pub = await this.#requirePublicRow(name);
+      if (await this.#effectiveIncompatibleLibrary(pub.library_id)) {
+        const entry = await this.#publicEntry(botId, pub);
         throw new AppError(
           'INVALID_INPUT',
           `不兼容的技能不能启用：${entry?.enhancedInstallHint ?? '该技能与当前环境不兼容'}`,
         );
       }
-      this.#db
+      await this.#db
         .prepare(
           "update public_skills set status = 'active', status_reason = null, updated_at = ? where name = ?",
         )
         .run(this.#deps.clock.now(), name);
       this.publishChangedAll();
-      return this.#publicEntry(botId, this.#requirePublicRow(name))!;
+      return (await this.#publicEntry(botId, await this.#requirePublicRow(name)))!;
     }
     // 草稿行 fail-closed：草稿内容仍在 `_drafts/{name}`（校验未通过、从未转正），
     // 翻成 active 后 dirOf 解析不到目录——提示词/沙箱看不见它，skills.read 也会
     // 落空（幽灵启用）。启用只对已转正的行有意义（disabled 反思技能走这里启用）。
     if (row.status === 'draft') {
-      const entry = this.entryFor(botId, name);
+      const entry = await this.entryFor(botId, name);
       throw new AppError(
         'INVALID_INPUT',
         `草稿技能不能启用：${entry?.statusReason ?? '生成未通过校验，请先查看失败原因'}`,
@@ -675,41 +699,46 @@ export class SkillsService {
     // `active` back, so activeSkills/readableDirs/routing see the row). A
     // still-incompatible row (backend gone again, or any other incompatible
     // reason) stays rejected — fail-closed, BR-P08-003 semantics.
-    if (this.#effectiveIncompatible(row)) {
-      const entry = this.entryFor(botId, name);
+    if (await this.#effectiveIncompatible(row)) {
+      const entry = await this.entryFor(botId, name);
       throw new AppError(
         'INVALID_INPUT',
         `不兼容的技能不能启用：${entry?.enhancedInstallHint ?? '该技能与当前环境不兼容'}`,
       );
     }
-    this.#db
+    await this.#db
       .prepare(
         "update bot_skills set status = 'active', status_reason = null, updated_at = ? where bot_id = ? and name = ?",
       )
       .run(this.#deps.clock.now(), botId, name);
     this.publishChanged(botId);
-    return this.entryFor(botId, name)!;
+    return (await this.entryFor(botId, name))!;
   }
 
-  disable(botId: string, name: string): SkillEntry {
-    if (this.botSkillRow(botId, name) === null) {
-      const pub = this.#requirePublicRow(name);
-      this.#db
+  async disable(botId: string, name: string): Promise<SkillEntry> {
+    if ((await this.botSkillRow(botId, name)) === null) {
+      const pub = await this.#requirePublicRow(name);
+      await this.#db
         .prepare("update public_skills set status = 'disabled', updated_at = ? where name = ?")
         .run(this.#deps.clock.now(), name);
       this.publishChangedAll();
-      return this.#publicEntry(botId, pub)!;
+      return (await this.#publicEntry(botId, pub))!;
     }
-    this.#requireRow(botId, name);
-    this.#db
-      .prepare("update bot_skills set status = 'disabled', updated_at = ? where bot_id = ? and name = ?")
+    await this.#requireRow(botId, name);
+    await this.#db
+      .prepare(
+        "update bot_skills set status = 'disabled', updated_at = ? where bot_id = ? and name = ?",
+      )
       .run(this.#deps.clock.now(), botId, name);
     this.publishChanged(botId);
-    return this.entryFor(botId, name)!;
+    return (await this.entryFor(botId, name))!;
   }
 
-  /** 接入「插件管理的公共技能不许单项删除」守卫（`start.ts`，D104）。 */
-  attachPublicUninstallGuard(guard: (name: string) => void): void {
+  /**
+   * 接入「插件管理的公共技能不许单项删除」守卫（`start.ts`，D104）。守卫是 async
+   * 的：`uninstall` 会 `await` 它——靠抛错中止卸载的语义要求等它结算，不能 fire-and-forget。
+   */
+  attachPublicUninstallGuard(guard: (name: string) => Promise<void>): void {
     this.#publicUninstallGuard = guard;
   }
 
@@ -723,22 +752,22 @@ export class SkillsService {
    * no history — its `_drafts/{name}` directory goes with the row so an RPC
    * uninstall leaves nothing dangling (BR-P08-011).
    */
-  uninstall(botId: string, name: string): SkillEntry[] {
-    const row = this.botSkillRow(botId, name);
+  async uninstall(botId: string, name: string): Promise<SkillEntry[]> {
+    const row = await this.botSkillRow(botId, name);
     if (row === null) {
-      this.#publicUninstallGuard?.(name);
-      this.uninstallPublic(name);
-      return this.listForBot(botId);
+      await this.#publicUninstallGuard?.(name);
+      await this.uninstallPublic(name);
+      return await this.listForBot(botId);
     }
-    this.#db.prepare('delete from bot_skills where bot_id = ? and name = ?').run(botId, name);
+    await this.#db.prepare('delete from bot_skills where bot_id = ? and name = ?').run(botId, name);
     if (row.kind === 'imported' && row.library_id !== null) {
-      this.#collectUnreferenced(row.library_id);
+      await this.#collectUnreferenced(row.library_id);
     }
     if (row.status === 'draft') {
       rmSync(botSkillDraftDir(this.#paths, botId, name), { recursive: true, force: true });
     }
     this.publishChanged(botId);
-    return this.listForBot(botId);
+    return await this.listForBot(botId);
   }
 
   /**
@@ -746,20 +775,31 @@ export class SkillsService {
    * public_skills references count too — a publicly-installed version is
    * never collected just because every bot's private reference went away.
    */
-  #collectUnreferenced(libraryId: string): void {
+  async #collectUnreferenced(libraryId: string): Promise<void> {
     const still =
-      (this.#db.prepare('select count(*) as n from bot_skills where library_id = ?').get(libraryId) as { n: number }).n +
-      (this.#db.prepare('select count(*) as n from public_skills where library_id = ?').get(libraryId) as { n: number }).n;
+      (
+        (await this.#db
+          .prepare('select count(*) as n from bot_skills where library_id = ?')
+          .get(libraryId)) as { n: number }
+      ).n +
+      (
+        (await this.#db
+          .prepare('select count(*) as n from public_skills where library_id = ?')
+          .get(libraryId)) as { n: number }
+      ).n;
     if (still > 0) return;
-    const library = this.libraryGet(libraryId);
+    const library = await this.libraryGet(libraryId);
     if (library === null) return;
-    this.#db.prepare('delete from skill_library where id = ?').run(libraryId);
+    await this.#db.prepare('delete from skill_library where id = ?').run(libraryId);
     rmSync(this.libraryDirOf(library), { recursive: true, force: true });
-    this.#deps.logger.info({ skill: library.name, libraryId }, 'unreferenced library version collected');
+    this.#deps.logger.info(
+      { skill: library.name, libraryId },
+      'unreferenced library version collected',
+    );
   }
 
-  #requireRow(botId: string, name: string): BotSkillRow {
-    const row = this.botSkillRow(botId, name);
+  async #requireRow(botId: string, name: string): Promise<BotSkillRow> {
+    const row = await this.botSkillRow(botId, name);
     if (row === null) {
       throw new AppError('NOT_FOUND', `技能 ${name} 未安装在该 Bot 上`);
     }
@@ -769,10 +809,10 @@ export class SkillsService {
   // --- listing / loading ------------------------------------------------------
 
   /** Directory of one installed skill (null when the content is gone). */
-  dirOf(row: BotSkillRow): string | null {
+  async dirOf(row: BotSkillRow): Promise<string | null> {
     if (row.kind === 'imported') {
       if (row.library_id === null) return null;
-      const library = this.libraryGet(row.library_id);
+      const library = await this.libraryGet(row.library_id);
       if (library === null) return null;
       const dir = this.libraryDirOf(library);
       return existsSync(dir) ? dir : null;
@@ -784,19 +824,19 @@ export class SkillsService {
     return null; // builtins are not shipped in this phase
   }
 
-  entryFor(botId: string, name: string): SkillEntry | null {
-    const row = this.botSkillRow(botId, name);
-    if (row !== null) return this.#privateEntry(botId, row);
-    const pub = this.publicSkillRow(name);
+  async entryFor(botId: string, name: string): Promise<SkillEntry | null> {
+    const row = await this.botSkillRow(botId, name);
+    if (row !== null) return await this.#privateEntry(botId, row);
+    const pub = await this.publicSkillRow(name);
     if (pub === null) return null;
-    return this.#publicEntry(botId, pub);
+    return await this.#publicEntry(botId, pub);
   }
 
   /** 该 Bot 私有行的条目（bot_skills + 库元数据）。 */
-  #privateEntry(botId: string, row: BotSkillRow): SkillEntry {
-    const library = row.library_id !== null ? this.libraryGet(row.library_id) : null;
-    const dir = this.dirOf(row);
-    if (dir === null && library !== null) this.#reportMissingPrivate(botId, row);
+  async #privateEntry(botId: string, row: BotSkillRow): Promise<SkillEntry> {
+    const library = row.library_id !== null ? await this.libraryGet(row.library_id) : null;
+    const dir = await this.dirOf(row);
+    if (dir === null && library !== null) await this.#reportMissingPrivate(botId, row);
     const parsed = dir !== null ? parseSkillDir(dir) : null;
     const scan = library !== null ? safeParseScan(library.scan_json) : null;
     const effective = resolveEffectiveCompatibility(scan, this.#enhancedAvailable());
@@ -813,7 +853,7 @@ export class SkillsService {
       sourceUrl: library?.source_url ?? null,
       commitOid: library?.commit_oid ?? null,
       relPath: library?.rel_path ?? null,
-      missingDeps: scan !== null ? scan.runtimeDeps.filter((dep) => !this.#depAvailable(dep)) : [],
+      missingDeps: await this.#missingDeps(scan),
       enhancedRequired: effective.requiresEnhanced,
       enhancedInstallHint: effective.installHint,
       createdAt: row.created_at,
@@ -822,10 +862,10 @@ export class SkillsService {
   }
 
   /** 公共技能条目（botId 仅为响应形状保留；数据是全局的）。 */
-  #publicEntry(botId: string, row: PublicSkillRow): SkillEntry | null {
-    const library = this.libraryGet(row.library_id);
-    const dir = this.#publicDirOf(row);
-    if (dir === null && library !== null) this.#reportMissingPublic(row);
+  async #publicEntry(botId: string, row: PublicSkillRow): Promise<SkillEntry | null> {
+    const library = await this.libraryGet(row.library_id);
+    const dir = await this.#publicDirOf(row);
+    if (dir === null && library !== null) await this.#reportMissingPublic(row);
     const parsed = dir !== null ? parseSkillDir(dir) : null;
     const scan = library !== null ? safeParseScan(library.scan_json) : null;
     const effective = resolveEffectiveCompatibility(scan, this.#enhancedAvailable());
@@ -842,7 +882,7 @@ export class SkillsService {
       sourceUrl: library?.source_url ?? null,
       commitOid: library?.commit_oid ?? null,
       relPath: library?.rel_path ?? null,
-      missingDeps: scan !== null ? scan.runtimeDeps.filter((dep) => !this.#depAvailable(dep)) : [],
+      missingDeps: await this.#missingDeps(scan),
       enhancedRequired: effective.requiresEnhanced,
       enhancedInstallHint: effective.installHint,
       createdAt: row.created_at,
@@ -857,8 +897,8 @@ export class SkillsService {
    * （UI 清单没有会话语境，恒显全量；run 侧的 promptSection / readableDirs 才按启用集过滤），
    * 所以参数保持可选。
    */
-  listForBot(botId: string, extraPluginIds?: ReadonlySet<string>): SkillEntry[] {
-    const rows = this.rowsForBot(botId);
+  async listForBot(botId: string, extraPluginIds?: ReadonlySet<string>): Promise<SkillEntry[]> {
+    const rows = await this.rowsForBot(botId);
     const ownNames = new Set(rows.map((row) => row.name));
     const entries: SkillEntry[] = [];
     for (const row of rows) {
@@ -868,16 +908,16 @@ export class SkillsService {
         row.status === 'draft' &&
         !existsSync(botSkillDraftDir(this.#paths, botId, row.name))
       ) {
-        this.#purgeDanglingDraft(botId, row.name);
+        await this.#purgeDanglingDraft(botId, row.name);
         continue;
       }
-      const entry = this.#privateEntry(botId, row);
+      const entry = await this.#privateEntry(botId, row);
       if (entry !== null) entries.push(entry);
     }
-    for (const pub of this.publicRows()) {
+    for (const pub of await this.publicRows()) {
       if (ownNames.has(pub.name)) continue;
-      if (!this.#publicSkillVisible(pub, extraPluginIds)) continue;
-      const entry = this.#publicEntry(botId, pub);
+      if (!(await this.#publicSkillVisible(pub, extraPluginIds))) continue;
+      const entry = await this.#publicEntry(botId, pub);
       if (entry !== null) entries.push(entry);
     }
     return entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -890,28 +930,28 @@ export class SkillsService {
    * since uninstalled — P12 fail-closed) stay invisible to the prompt
    * (BR-P08-003 semantics, availability-aware).
    */
-  activeSkills(botId: string, extraPluginIds: ReadonlySet<string>): Skill[] {
-    const ownNames = new Set(this.rowsForBot(botId).map((row) => row.name));
+  async activeSkills(botId: string, extraPluginIds: ReadonlySet<string>): Promise<Skill[]> {
+    const ownNames = new Set((await this.rowsForBot(botId)).map((row) => row.name));
     const skills: Skill[] = [];
-    for (const row of this.rowsForBot(botId)) {
+    for (const row of await this.rowsForBot(botId)) {
       if (row.status !== 'active') continue;
-      if (this.#effectiveIncompatible(row)) continue;
-      const dir = this.dirOf(row);
+      if (await this.#effectiveIncompatible(row)) continue;
+      const dir = await this.dirOf(row);
       if (dir === null) {
-        this.#reportMissingPrivate(botId, row);
+        await this.#reportMissingPrivate(botId, row);
         continue;
       }
       const loaded = loadSkillsFromDir({ dir, source: row.kind });
       skills.push(...loaded.skills);
     }
-    for (const pub of this.publicRows()) {
+    for (const pub of await this.publicRows()) {
       if (ownNames.has(pub.name)) continue; // 私有遮蔽公共
       if (pub.status !== 'active') continue;
-      if (this.#effectiveIncompatibleLibrary(pub.library_id)) continue;
-      if (!this.#publicSkillVisible(pub, extraPluginIds)) continue;
-      const dir = this.#publicDirOf(pub);
+      if (await this.#effectiveIncompatibleLibrary(pub.library_id)) continue;
+      if (!(await this.#publicSkillVisible(pub, extraPluginIds))) continue;
+      const dir = await this.#publicDirOf(pub);
       if (dir === null) {
-        this.#reportMissingPublic(pub);
+        await this.#reportMissingPublic(pub);
         continue;
       }
       const loaded = loadSkillsFromDir({ dir, source: 'imported' });
@@ -928,8 +968,8 @@ export class SkillsService {
    * opens with a data-not-instructions boundary line (BR-P08-005, same
    * posture as BR-P07-007).
    */
-  promptSection(botId: string, extraPluginIds: ReadonlySet<string>): string {
-    const skills = this.activeSkills(botId, extraPluginIds);
+  async promptSection(botId: string, extraPluginIds: ReadonlySet<string>): Promise<string> {
+    const skills = await this.activeSkills(botId, extraPluginIds);
     if (skills.length === 0) return '';
     const bounded = skills.map((skill) => ({
       ...skill,
@@ -948,21 +988,21 @@ export class SkillsService {
    * had not). P12: an effectively-incompatible row (enhanced backend gone)
    * drops out here too.
    */
-  readableDirs(botId: string, extraPluginIds: ReadonlySet<string>): string[] {
-    const ownNames = new Set(this.rowsForBot(botId).map((row) => row.name));
+  async readableDirs(botId: string, extraPluginIds: ReadonlySet<string>): Promise<string[]> {
+    const ownNames = new Set((await this.rowsForBot(botId)).map((row) => row.name));
     const dirs: string[] = [];
-    for (const row of this.rowsForBot(botId)) {
+    for (const row of await this.rowsForBot(botId)) {
       if (row.status !== 'active') continue;
-      if (this.#effectiveIncompatible(row)) continue;
-      const dir = this.dirOf(row);
+      if (await this.#effectiveIncompatible(row)) continue;
+      const dir = await this.dirOf(row);
       if (dir !== null) dirs.push(dir);
     }
-    for (const pub of this.publicRows()) {
+    for (const pub of await this.publicRows()) {
       if (ownNames.has(pub.name)) continue; // 私有遮蔽公共
       if (pub.status !== 'active') continue;
-      if (this.#effectiveIncompatibleLibrary(pub.library_id)) continue;
-      if (!this.#publicSkillVisible(pub, extraPluginIds)) continue;
-      const dir = this.#publicDirOf(pub);
+      if (await this.#effectiveIncompatibleLibrary(pub.library_id)) continue;
+      if (!(await this.#publicSkillVisible(pub, extraPluginIds))) continue;
+      const dir = await this.#publicDirOf(pub);
       if (dir !== null) dirs.push(dir);
     }
     return dirs;
@@ -975,9 +1015,9 @@ export class SkillsService {
   }
 
   /** Effective verdict of one private row under the current backend availability. */
-  #effectiveIncompatible(row: BotSkillRow): boolean {
+  async #effectiveIncompatible(row: BotSkillRow): Promise<boolean> {
     if (row.kind !== 'imported' || row.library_id === null) return false;
-    return this.#effectiveIncompatibleLibrary(row.library_id);
+    return await this.#effectiveIncompatibleLibrary(row.library_id);
   }
 
   /**
@@ -986,22 +1026,22 @@ export class SkillsService {
    * through the enhanced backend. Effectively-incompatible rows (backend
    * missing) never route.
    */
-  enhancedSandboxRequired(botId: string): boolean {
-    const ownNames = new Set(this.rowsForBot(botId).map((row) => row.name));
-    for (const row of this.rowsForBot(botId)) {
+  async enhancedSandboxRequired(botId: string): Promise<boolean> {
+    const ownNames = new Set((await this.rowsForBot(botId)).map((row) => row.name));
+    for (const row of await this.rowsForBot(botId)) {
       if (row.status !== 'active') continue;
-      if (this.#effectiveIncompatible(row)) continue;
+      if (await this.#effectiveIncompatible(row)) continue;
       if (row.kind !== 'imported' || row.library_id === null) continue;
-      const library = this.libraryGet(row.library_id);
+      const library = await this.libraryGet(row.library_id);
       if (library === null) continue;
       const scan = safeParseScan(library.scan_json);
       const effective = resolveEffectiveCompatibility(scan, this.#enhancedAvailable());
       if (effective.requiresEnhanced && !effective.incompatible) return true;
     }
-    for (const pub of this.publicRows()) {
+    for (const pub of await this.publicRows()) {
       if (ownNames.has(pub.name)) continue; // 私有遮蔽公共
       if (pub.status !== 'active') continue;
-      const library = this.libraryGet(pub.library_id);
+      const library = await this.libraryGet(pub.library_id);
       if (library === null) continue;
       const scan = safeParseScan(library.scan_json);
       const effective = resolveEffectiveCompatibility(scan, this.#enhancedAvailable());
@@ -1011,16 +1051,29 @@ export class SkillsService {
   }
 
   /** Effective incompatible verdict of a library row under current availability. */
-  #effectiveIncompatibleLibrary(libraryId: string | null): boolean {
+  async #effectiveIncompatibleLibrary(libraryId: string | null): Promise<boolean> {
     if (libraryId === null) return false;
-    const library = this.libraryGet(libraryId);
+    const library = await this.libraryGet(libraryId);
     if (library === null) return false;
     const scan = safeParseScan(library.scan_json);
     return resolveEffectiveCompatibility(scan, this.#enhancedAvailable()).incompatible;
   }
 
-  #depAvailable(dep: string): boolean {
-    return this.#deps.environment?.depAvailable(dep) ?? defaultDepAvailable(dep);
+  async #depAvailable(dep: string): Promise<boolean> {
+    return (await this.#deps.environment?.depAvailable(dep)) ?? defaultDepAvailable(dep);
+  }
+
+  /**
+   * Runtime dependencies of a scan this machine cannot satisfy (an undefined
+   * scan has none). Availability checks are reads, so they run concurrently
+   * and the stored order is kept.
+   */
+  async #missingDeps(scan: SkillScan | null): Promise<string[]> {
+    if (scan === null) return [];
+    const checks = await Promise.all(
+      scan.runtimeDeps.map(async (dep) => ({ dep, available: await this.#depAvailable(dep) })),
+    );
+    return checks.filter((check) => !check.available).map((check) => check.dep);
   }
 
   // --- authored skills ----------------------------------------------------------
@@ -1031,11 +1084,7 @@ export class SkillsService {
    * per bot: two background authoring jobs converging on the same repository
    * must not interleave their git operations (BR-P08-006).
    */
-  async promoteAuthored(input: {
-    botId: string;
-    name: string;
-    draftDir: string;
-  }): Promise<string> {
+  async promoteAuthored(input: { botId: string; name: string; draftDir: string }): Promise<string> {
     return this.#authoredRepos.run(input.botId, async () => {
       const root = botSkillsRoot(this.#paths, input.botId);
       mkdirSync(root, { recursive: true });
@@ -1047,13 +1096,13 @@ export class SkillsService {
   }
 
   /** Keeps the bot_skills row after a failed authoring attempt (draft stays). */
-  ensureDraftRow(botId: string, name: string, reason: string): void {
-    const existing = this.botSkillRow(botId, name);
+  async ensureDraftRow(botId: string, name: string, reason: string): Promise<void> {
+    const existing = await this.botSkillRow(botId, name);
     if (existing !== null && existing.kind === 'authored' && existing.status === 'active') {
       // An improvement attempt failed: the previous version stays active.
       return;
     }
-    this.#upsertBotSkill(botId, {
+    await this.#upsertBotSkill(botId, {
       name,
       kind: 'authored',
       libraryId: null,
@@ -1065,8 +1114,8 @@ export class SkillsService {
   }
 
   /** Marks an authored skill active after a successful generation run. */
-  activateAuthored(botId: string, name: string): void {
-    this.#upsertBotSkill(botId, {
+  async activateAuthored(botId: string, name: string): Promise<void> {
+    await this.#upsertBotSkill(botId, {
       name,
       kind: 'authored',
       libraryId: null,
@@ -1084,10 +1133,10 @@ export class SkillsService {
    * posture as the failed-attempt path, which keeps the previous version
    * active).
    */
-  parkAuthored(botId: string, name: string, reason: string): void {
-    const existing = this.botSkillRow(botId, name);
+  async parkAuthored(botId: string, name: string, reason: string): Promise<void> {
+    const existing = await this.botSkillRow(botId, name);
     if (existing !== null && existing.kind === 'authored' && existing.status === 'active') return;
-    this.#upsertBotSkill(botId, {
+    await this.#upsertBotSkill(botId, {
       name,
       kind: 'authored',
       libraryId: null,
@@ -1102,25 +1151,25 @@ export class SkillsService {
    * skill name keeps one pending attempt). The name is sanitized here so the
    * loop never starts on an impossible directory name.
    */
-  requestAuthoring(input: {
+  async requestAuthoring(input: {
     botId: string;
     conversationId: string;
     name: string;
     description: string;
     reason: string;
-  }): { ok: boolean; message: string } {
+  }): Promise<{ ok: boolean; message: string }> {
     const cleaned = sanitizeSkillName(input.name);
     if (cleaned === null) {
       return { ok: false, message: '技能名只能包含小写字母、数字和连字符（1–64 字符）' };
     }
-    const existing = this.botSkillRow(input.botId, cleaned);
+    const existing = await this.botSkillRow(input.botId, cleaned);
     if (existing !== null && existing.kind === 'imported') {
       return {
         ok: false,
         message: `${cleaned} 是导入的技能，不能修改；如需改进请换一个名字生成自己的版本`,
       };
     }
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'skill_authoring',
       botId: input.botId,
       conversationId: input.conversationId,
@@ -1204,15 +1253,22 @@ export class SkillsService {
       if (existsSync(target)) rmSync(target, { recursive: true, force: true });
       // Pathspec-limited checkout: only skills/{name} is written back.
       repo.checkoutTree(commit.asObject(), { force: true, path: name });
-      await authoredGitCommit(root, `rollback ${name} to ${commitOid.slice(0, 10)}`, this.#deps.logger);
+      await authoredGitCommit(
+        root,
+        `rollback ${name} to ${commitOid.slice(0, 10)}`,
+        this.#deps.logger,
+      );
       this.publishChanged(botId);
-      return this.entryFor(botId, name)!;
+      return (await this.entryFor(botId, name))!;
     });
   }
 
   /** skills.read: the raw SKILL.md of one installed skill (private or public). */
-  readSkill(botId: string, name: string): { name: string; content: string; dirPath: string } {
-    const row = this.botSkillRow(botId, name);
+  async readSkill(
+    botId: string,
+    name: string,
+  ): Promise<{ name: string; content: string; dirPath: string }> {
+    const row = await this.botSkillRow(botId, name);
     if (row !== null) {
       // 草稿行：内容在 `_drafts/{name}`（没有已转正目录，也没有 git 历史）。
       // 目录已消失的草稿行是死数据（草稿无历史可回），直接清理（BR-P08-011
@@ -1222,21 +1278,24 @@ export class SkillsService {
         if (existsSync(draftDir)) {
           return { name, content: readSkillMarkdown(draftDir), dirPath: draftDir };
         }
-        this.#purgeDanglingDraft(botId, name);
-        throw new AppError('SKILL_DRAFT_MISSING', `草稿目录不存在（可能已被删除或回收），条目已清理：${name}`);
+        await this.#purgeDanglingDraft(botId, name);
+        throw new AppError(
+          'SKILL_DRAFT_MISSING',
+          `草稿目录不存在（可能已被删除或回收），条目已清理：${name}`,
+        );
       }
-      const dir = this.dirOf(row);
+      const dir = await this.dirOf(row);
       if (dir === null) {
-        this.#reportMissingPrivate(botId, row);
+        await this.#reportMissingPrivate(botId, row);
         throw new AppError('SKILL_IMPORT_FAILED', '技能目录不存在（可能已被删除或回收）');
       }
       return { name, content: readSkillMarkdown(dir), dirPath: dir };
     }
     // 公共技能：全局内容，从库目录读取。
-    const pub = this.#requirePublicRow(name);
-    const dir = this.#publicDirOf(pub);
+    const pub = await this.#requirePublicRow(name);
+    const dir = await this.#publicDirOf(pub);
     if (dir === null) {
-      this.#reportMissingPublic(pub);
+      await this.#reportMissingPublic(pub);
       throw new AppError('SKILL_IMPORT_FAILED', '技能目录不存在（可能已被删除或回收）');
     }
     return { name, content: readSkillMarkdown(dir), dirPath: dir };
@@ -1263,18 +1322,21 @@ export class SkillsService {
     name: string;
     fromName: string;
   }): Promise<void> {
-    const source = this.botSkillRow(input.fromBotId, input.name);
+    const source = await this.botSkillRow(input.fromBotId, input.name);
     if (source === null || source.status === 'draft') {
       throw new AppError('NOT_FOUND', `技能 ${input.name} 已不在来源 Bot 上`);
     }
-    const existing = this.botSkillRow(input.toBotId, input.name);
-    if (existing !== null && !this.isHandoverCopy(input.fromBotId, input.toBotId, input.name)) {
+    const existing = await this.botSkillRow(input.toBotId, input.name);
+    if (
+      existing !== null &&
+      !(await this.isHandoverCopy(input.fromBotId, input.toBotId, input.name))
+    ) {
       throw new AppError('ALREADY_EXISTS', `接手方已有同名技能 ${input.name}`);
     }
-    const dir = this.dirOf(source);
+    const dir = await this.dirOf(source);
     if (dir === null) throw new AppError('NOT_FOUND', `技能 ${input.name} 的内容已不存在`);
     if (source.kind === 'imported') {
-      this.#upsertBotSkill(input.toBotId, {
+      await this.#upsertBotSkill(input.toBotId, {
         name: input.name,
         kind: 'imported',
         libraryId: source.library_id,
@@ -1288,13 +1350,9 @@ export class SkillsService {
         const target = botSkillDir(this.#paths, input.toBotId, input.name);
         if (existsSync(target)) rmSync(target, { recursive: true, force: true });
         copySkillTree(dir, target);
-        await authoredGitCommit(
-          root,
-          `从 ${input.fromName} 复制 ${input.name}`,
-          this.#deps.logger,
-        );
+        await authoredGitCommit(root, `从 ${input.fromName} 复制 ${input.name}`, this.#deps.logger);
       });
-      this.#upsertBotSkill(input.toBotId, {
+      await this.#upsertBotSkill(input.toBotId, {
         name: input.name,
         kind: 'authored',
         libraryId: null,
@@ -1311,33 +1369,35 @@ export class SkillsService {
    * Whether `toBotId`'s row `name` is a copy of `fromBotId`'s (crash recovery of a
    * handover): imported → the same library version; authored → identical directory content.
    */
-  isHandoverCopy(fromBotId: string, toBotId: string, name: string): boolean {
-    const source = this.botSkillRow(fromBotId, name);
-    const copy = this.botSkillRow(toBotId, name);
+  async isHandoverCopy(fromBotId: string, toBotId: string, name: string): Promise<boolean> {
+    const source = await this.botSkillRow(fromBotId, name);
+    const copy = await this.botSkillRow(toBotId, name);
     if (source === null || copy === null || copy.kind !== source.kind) return false;
     if (source.kind === 'imported') return copy.library_id === source.library_id;
     if (source.kind !== 'authored') return false;
-    const from = this.dirOf(source);
-    const to = this.dirOf(copy);
+    const from = await this.dirOf(source);
+    const to = await this.dirOf(copy);
     return from !== null && to !== null && hashDirectory(from) === hashDirectory(to);
   }
 
   // --- lifecycle hooks (03-data-model.md 删除级联) ------------------------------
 
   /** Bot deletion: drop its references, collect now-unreferenced versions. */
-  prepareBotDeletion(botId: string): void {
-    const rows = this.rowsForBot(botId);
+  async prepareBotDeletion(botId: string): Promise<void> {
+    const rows = await this.rowsForBot(botId);
     for (const row of rows) {
-      this.#db.prepare('delete from bot_skills where bot_id = ? and name = ?').run(botId, row.name);
+      await this.#db
+        .prepare('delete from bot_skills where bot_id = ? and name = ?')
+        .run(botId, row.name);
       if (row.kind === 'imported' && row.library_id !== null) {
-        this.#collectUnreferenced(row.library_id);
+        await this.#collectUnreferenced(row.library_id);
       }
     }
   }
 
   /** Deletion-dialog count. */
-  skillCount(botId: string): number {
-    return this.rowsForBot(botId).length;
+  async skillCount(botId: string): Promise<number> {
+    return (await this.rowsForBot(botId)).length;
   }
 }
 

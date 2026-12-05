@@ -378,7 +378,7 @@ import {
   type MemoryItem,
   type Settings,
 } from '@kepcup/shared';
-import { visibleToCaller } from '../memory/retrieve.js';
+import { prefetchProjectScopes, visibleToCaller } from '../memory/retrieve.js';
 import type { CoreServices } from '../start.js';
 import type { RemoteHub } from '../remote/hub.js';
 import type { DraftService } from '../collab/drafts.js';
@@ -514,50 +514,55 @@ function callerPrincipal(): string | null {
  * caller's enrolled projects (conversation_principals rosters) + the
  * {@link visibleToCaller} predicate over one bot's items.
  */
-function memoryItemsVisibleToCaller(
+async function memoryItemsVisibleToCaller(
   services: CoreServices,
   botId: string,
   callerPrincipalId: string,
-): MemoryItem[] {
+): Promise<MemoryItem[]> {
   const domain = services.domain!;
   const callerProjectIds = new Set(
-    domain.conversations
-      .listForPrincipal(callerPrincipalId)
+    (await domain.conversations.listForPrincipal(callerPrincipalId))
       .filter((conversation) => conversation.type === 'project')
       .map((conversation) => conversation.id),
   );
-  const resolveScope = (conversationId: string): string | null => {
-    const conversation = domain.conversations.get(conversationId);
+  const resolveScope = async (conversationId: string): Promise<string | null> => {
+    const conversation = await domain.conversations.get(conversationId);
     if (conversation === null) return null;
     if (conversation.type === 'project') return conversation.id;
     return conversation.type === 'card' ? conversation.parentProjectId : null;
   };
-  return services
-    .memory!.listMemory(botId)
-    .filter((item) => visibleToCaller(item, callerPrincipalId, callerProjectIds, resolveScope));
+  const items = await services.memory!.listMemory(botId);
+  // 受众谓词是同步的：先把条目来源会话的项目归属一次性解析成查表。
+  const scopes = await prefetchProjectScopes(
+    items.flatMap((item) =>
+      item.originConversationId !== null ? [item.originConversationId] : [],
+    ),
+    resolveScope,
+  );
+  return items.filter((item) => visibleToCaller(item, callerPrincipalId, callerProjectIds, scopes));
 }
 
 /** The unfiltered list when there is no caller, the visible slice otherwise. */
-function memoryItemsForList(
+async function memoryItemsForList(
   services: CoreServices,
   botId: string,
   callerPrincipalId: string | null,
-): MemoryItem[] {
+): Promise<MemoryItem[]> {
   return callerPrincipalId === null
-    ? services.memory!.listMemory(botId)
-    : memoryItemsVisibleToCaller(services, botId, callerPrincipalId);
+    ? await services.memory!.listMemory(botId)
+    : await memoryItemsVisibleToCaller(services, botId, callerPrincipalId);
 }
 
 /** memory.update / memory.retract: an invisible entry reports NOT_FOUND (no leak). */
-function assertMemoryVisibleToCaller(
+async function assertMemoryVisibleToCaller(
   services: CoreServices,
   botId: string,
   itemId: string,
   callerPrincipalId: string,
-): void {
-  const item = services.memory!.getItemFor(botId, itemId);
+): Promise<void> {
+  const item = await services.memory!.getItemFor(botId, itemId);
   if (item === null) return; // the service throws its own NOT_FOUND below
-  const visible = memoryItemsVisibleToCaller(services, botId, callerPrincipalId).some(
+  const visible = (await memoryItemsVisibleToCaller(services, botId, callerPrincipalId)).some(
     (entry) => entry.id === itemId,
   );
   if (!visible) throw new AppError('NOT_FOUND', `记忆条目 ${itemId} 不存在`);
@@ -576,9 +581,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
    * D92 T1b WP9: a project wiki owner must be a live project conversation —
    * anything else is NOT_FOUND (bot owners need no lookup).
    */
-  const wikiOwnerOf = (owner: WikiOwner): WikiOwner => {
+  const wikiOwnerOf = async (owner: WikiOwner): Promise<WikiOwner> => {
     if (owner.kind === 'project') {
-      const conversation = domain.conversations.get(owner.id);
+      const conversation = await domain.conversations.get(owner.id);
       if (conversation === null || conversation.type !== 'project') {
         throw new AppError('NOT_FOUND', '项目组不存在');
       }
@@ -592,7 +597,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
   const permissionEffects = createPermissionEffects({
     revocations: domain.revocations,
     publish,
-    listBots: () => domain.bots.listActive(),
+    listBots: async () => domain.bots.listActive(),
     mcpRiskOf: (serverId, toolName) =>
       services.mcp?.riskOf(serverId, toolName).risk ?? 'destructive',
     mcpKnownTools: (serverId) => services.mcp?.knownToolNames(serverId) ?? null,
@@ -619,14 +624,14 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
    * `last_read_seq`; dm conversations carry their principal roster
    * (`peerPrincipalIds`, for the renderer's member cards).
    */
-  const conversationView = (
+  const conversationView = async (
     conversation: Conversation,
     options?: { principalId?: string | null },
-  ): Conversation => {
+  ): Promise<Conversation> => {
     const principalId = options?.principalId ?? null;
     const lastReadSeq =
       principalId !== null
-        ? domain.conversations.lastReadSeqOf(conversation.id, principalId)
+        ? await domain.conversations.lastReadSeqOf(conversation.id, principalId)
         : conversation.lastReadSeq;
     return {
       ...conversation,
@@ -634,27 +639,27 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // internal events advance last_seq but are never shown).
       unreadCount:
         conversation.lastSeq > lastReadSeq
-          ? domain.messages.countVisibleAfter(conversation.id, lastReadSeq)
+          ? await domain.messages.countVisibleAfter(conversation.id, lastReadSeq)
           : 0,
       runningBotIds: orchestrator.runningBotIds(conversation.id),
       bot:
         conversation.directBotId !== null
-          ? (domain.bots.get(conversation.directBotId) ?? null)
+          ? ((await domain.bots.get(conversation.directBotId)) ?? null)
           : null,
       ...(conversation.type === 'project'
         ? {
-            memberPreviews: domain.projects.memberPreviews(conversation.id),
+            memberPreviews: await domain.projects.memberPreviews(conversation.id),
             // P2 注入模型：项目详情输出叠加授权的插件（project_plugins 表）。
-            plugins: domain.projects.pluginsOf(conversation.id),
+            plugins: await domain.projects.pluginsOf(conversation.id),
             // P2 扩展：项目级精确连接授权（project_plugin_connections 表）。
-            pluginConnections: domain.projects.pluginConnectionsOf(conversation.id),
+            pluginConnections: await domain.projects.pluginConnectionsOf(conversation.id),
           }
         : {}),
       ...(conversation.type === 'dm'
         ? {
-            peerPrincipalIds: domain.conversations
-              .principals(conversation.id)
-              .map((p) => p.principalId),
+            peerPrincipalIds: (await domain.conversations.principals(conversation.id)).map(
+              (p) => p.principalId,
+            ),
           }
         : {}),
     };
@@ -697,7 +702,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       settingsUpdateInputSchema,
       settingsGetOutputSchema,
       async (rawInput) => {
-        const previous = domain.settings.get();
+        const previous = await domain.settings.get();
         const { base, ...patch } = rawInput;
         /** 补丁按最新设置三方合并后的样子（`base` 缺省时就是补丁本身）。 */
         const resolve = (latest: Settings): typeof patch =>
@@ -737,8 +742,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         }
         // 合并一律基于锁内读到的**最新**设置（上面有 await：期间 core 自有字段，如
         // `apps.localConnectors`、agents 的安装状态，可能被别的路径改过，拿旧快照回写会丢改动）。
-        const { current, next } = await settingsLocked(() => {
-          const current = domain.settings.get();
+        const { current, next } = await settingsLocked(async () => {
+          const current = await domain.settings.get();
           const {
             onboarding: onboardingPatch,
             apps: appsPatch,
@@ -755,7 +760,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           const latestApps = current.apps;
           // P13 任务 4: the onboarding patch is partial; store the merged state so
           // a step writing one flag never erases the others.
-          const next = domain.settings.update({
+          const next = await domain.settings.update({
             ...rest,
             ...(onboardingPatch !== undefined
               ? { onboarding: { ...current.onboarding, ...onboardingPatch } }
@@ -816,7 +821,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         if (input.mcpServers !== undefined) {
           // W3（D78）: server switched off / removed, autoApprove on → off, a tool
           // policy auto → ask or disabled — the bots using it lose their running tasks.
-          permissionEffects.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+          await permissionEffects.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
         }
         if (input.launchAtLogin !== undefined && input.launchAtLogin !== previous.launchAtLogin) {
           // P13 任务 3: the main process applies the OS login item on this event
@@ -837,21 +842,21 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
 
     'providers.list': method(voidInput, providersListOutputSchema, async () => ({
-      providers: domain.providers.list(),
+      providers: await domain.providers.list(),
     })),
     'providers.setKey': method(providersSetKeyInputSchema, okOutputSchema, async (input) => {
-      domain.providers.setKey(input.provider, input.key);
+      await domain.providers.setKey(input.provider, input.key);
       return { ok: true as const };
     }),
     'providers.addKey': method(providersAddKeyInputSchema, okOutputSchema, async (input) => {
-      domain.providers.addKey(input.provider, input.key);
+      await domain.providers.addKey(input.provider, input.key);
       return { ok: true as const };
     }),
     'providers.removeKeyAt': method(
       providersRemoveKeyAtInputSchema,
       okOutputSchema,
       async (input) => {
-        domain.providers.removeKeyAt(input.provider, input.index);
+        await domain.providers.removeKeyAt(input.provider, input.index);
         return { ok: true as const };
       },
     ),
@@ -859,7 +864,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       providersSetKeyMetaInputSchema,
       okOutputSchema,
       async (input) => {
-        domain.providers.setKeyMeta(input.provider, input.index, {
+        await domain.providers.setKeyMeta(input.provider, input.index, {
           ...(input.alias !== undefined ? { alias: input.alias } : {}),
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         });
@@ -867,7 +872,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       },
     ),
     'providers.removeKey': method(providerNameInputSchema, okOutputSchema, async (input) => {
-      domain.providers.removeKey(input.provider);
+      await domain.providers.removeKey(input.provider);
       return { ok: true as const };
     }),
     'providers.test': method(providersTestInputSchema, okOutputSchema, async (input) => {
@@ -918,9 +923,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // P4-M2：实例 server 的凭据只能走实例表单（plugins.instances.update）——直写
       // secrets 会绕过厂商模版的锁定值与占位符契约。固定投影（plugin 来源）同样拒绝，
       // 与 settings.update 的 PLUGIN_MANAGED 口径一致。
-      const managed = services
-        .domain!.settings.get()
-        .mcpServers.find((server) => server.id === input.serverId);
+      const managed = (await services.domain!.settings.get()).mcpServers.find(
+        (server) => server.id === input.serverId,
+      );
       if (managed?.source?.kind === 'instance') {
         throw new AppError(
           'PLUGIN_MANAGED',
@@ -933,7 +938,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           `「${managed.name}」由插件 ${managed.source.pluginId} 管理，请在扩展中心「已安装」里卸载该插件`,
         );
       }
-      services.domain!.secrets.setValue(
+      await services.domain!.secrets.setValue(
         `mcp:${input.serverId}:${input.kind}:${input.name}`,
         input.value,
       );
@@ -941,9 +946,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
     'mcp.removeSecret': method(mcpRemoveSecretInputSchema, okOutputSchema, async (input) => {
       if (!services.mcp) throw new AppError('NOT_IMPLEMENTED', 'MCP 模块未就绪');
-      const managed = services
-        .domain!.settings.get()
-        .mcpServers.find((server) => server.id === input.serverId);
+      const managed = (await services.domain!.settings.get()).mcpServers.find(
+        (server) => server.id === input.serverId,
+      );
       if (managed?.source?.kind === 'instance') {
         throw new AppError(
           'PLUGIN_MANAGED',
@@ -956,7 +961,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           `「${managed.name}」由插件 ${managed.source.pluginId} 管理，请在扩展中心「已安装」里卸载该插件`,
         );
       }
-      services.domain!.secrets.removeValue(`mcp:${input.serverId}:${input.kind}:${input.name}`);
+      await services.domain!.secrets.removeValue(
+        `mcp:${input.serverId}:${input.kind}:${input.name}`,
+      );
       return { ok: true as const };
     }),
     // W5：设置页逐工具策略——工具名、风险档与判定来源。
@@ -972,17 +979,17 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
     'websearch.setKey': method(webSearchSetKeyInputSchema, okOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
-      services.search.setKey(input.provider, input.key);
+      await services.search.setKey(input.provider, input.key);
       return { ok: true as const };
     }),
     'websearch.removeKey': method(webSearchRemoveKeyInputSchema, okOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
-      services.search.removeKey(input.provider);
+      await services.search.removeKey(input.provider);
       return { ok: true as const };
     }),
 
     'inkcop.health': method(z.object({}).default({}), inkcopHealthOutputSchema, async () => {
-      const settings = domain.settings.get();
+      const settings = await domain.settings.get();
       const discovered = readInkcopEndpoint();
       const discoveredApiKey = discovered.ok ? discovered.endpoint.token : undefined;
       const discoveredBaseUrl = discovered.ok ? inkcopBaseUrl(discovered.endpoint) : undefined;
@@ -1022,7 +1029,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       z.object({}).default({}),
       inkcopListAgentsOutputSchema,
       async () => {
-        const client = inkcopClientFromSettings(domain.settings.get());
+        const client = inkcopClientFromSettings(await domain.settings.get());
         try {
           await client.health();
         } catch (error) {
@@ -1067,10 +1074,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       },
     ),
     'bots.list': method(voidInput, botsListOutputSchema, async () => ({
-      bots: domain.bots.listActive(),
+      bots: await domain.bots.listActive(),
     })),
     'bots.get': method(botIdInputSchema, botGetOutputSchema, async (input) => ({
-      bot: domain.bots.get(input.id),
+      bot: await domain.bots.get(input.id),
     })),
     'bots.create': method(botsCreateInputSchema, botGetOutputSchema, async (input) => {
       assertAgentSelectable(services.agents?.catalog() ?? [], input.profile.runtime.agent.id);
@@ -1085,8 +1092,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         );
       }
       // W8: only an existing shared browser profile ('' = private).
-      domain.browserProfiles.assertSelectable(input.profile.runtime.browser_profile);
-      const bot = domain.bots.create(input.profile, { interview: input.interview });
+      await domain.browserProfiles.assertSelectable(input.profile.runtime.browser_profile);
+      const bot = await domain.bots.create(input.profile, { interview: input.interview });
       publish('bot.updated', { bot });
       return { bot };
     }),
@@ -1105,19 +1112,19 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'butler.acceptRoute': method(
       butlerAcceptRouteInputSchema,
       butlerAcceptRouteOutputSchema,
-      async (input) => ({ message: orchestrator.acceptRoute(input.messageId) }),
+      async (input) => ({ message: await orchestrator.acceptRoute(input.messageId) }),
     ),
     'bots.interview.start': method(botIdInputSchema, interviewStartOutputSchema, async (input) => {
-      const bot = domain.bots.getOrThrow(input.id);
+      const bot = await domain.bots.getOrThrow(input.id);
       if (bot.status !== 'active') {
         throw new AppError('CONVERSATION_READ_ONLY', `Bot ${input.id} has been deleted`);
       }
       if (bot.setupState !== 'interviewing') {
         throw new AppError('INVALID_INPUT', `Bot ${input.id} is not in setup interview`);
       }
-      const { conversation, created } = domain.conversations.openDirect(bot.id);
+      const { conversation, created } = await domain.conversations.openDirect(bot.id);
       if (created) publish('conversation.updated', { conversation });
-      orchestrator.beginSetupInterview(bot.id, conversation.id);
+      await orchestrator.beginSetupInterview(bot.id, conversation.id);
       return { conversationId: conversation.id };
     }),
     /**
@@ -1128,7 +1135,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerInputSchema,
       interviewAnswerOutputSchema,
       async (input) => {
-        const message = orchestrator.answerSetupQuestion(input.conversationId, input.text);
+        const message = await orchestrator.answerSetupQuestion(input.conversationId, input.text);
         return { message };
       },
     ),
@@ -1140,7 +1147,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerPathInputSchema,
       interviewAnswerPathOutputSchema,
       async (input) => {
-        const message = orchestrator.answerSetupPath(input.conversationId, input.path);
+        const message = await orchestrator.answerSetupPath(input.conversationId, input.path);
         return { message };
       },
     ),
@@ -1148,7 +1155,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // bot.updated；锁外再中断任务 / 关页面 / 收回 MCP 与连接授权。带 `base` 时与最新 Profile
     // 三方合并，右栏过期的整表单不再覆盖 Bot 刚直改的字段。
     'bots.update': method(botsUpdateInputSchema, botGetOutputSchema, async (input) => {
-      const update = await settingsLocked(() =>
+      const update = await settingsLocked(async () =>
         applyBotProfileUpdate(botProfileDeps, input.id, input.profile, input.base),
       );
       publishSettingsChanged(update.changedItemIds);
@@ -1162,7 +1169,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsAvatarUploadInputSchema,
       botsAvatarUploadOutputSchema,
       async (input) => {
-        const bot = domain.avatars.upload(
+        const bot = await domain.avatars.upload(
           input.id,
           input.mime,
           Buffer.from(input.bytesBase64, 'base64'),
@@ -1175,13 +1182,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsAvatarDataInputSchema,
       botsAvatarDataOutputSchema,
       async (input) => {
-        const data = domain.avatars.read(input.id, input.file);
+        const data = await domain.avatars.read(input.id, input.file);
         return { mime: data.mime, base64: data.base64 };
       },
     ),
     // 遮罩形状只写 `bots.avatar_mask`（不是 Profile 字段），与头像上传分开。
     'bots.avatar.mask': method(botsAvatarMaskInputSchema, botGetOutputSchema, async (input) => {
-      const bot = domain.bots.setAvatarMask(input.id, input.mask);
+      const bot = await domain.bots.setAvatarMask(input.id, input.mask);
       publish('bot.updated', { bot });
       return { bot };
     }),
@@ -1190,7 +1197,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsAvatarPaddingInputSchema,
       botGetOutputSchema,
       async (input) => {
-        const bot = domain.bots.setAvatarPadding(input.id, input.padding);
+        const bot = await domain.bots.setAvatarPadding(input.id, input.padding);
         publish('bot.updated', { bot });
         return { bot };
       },
@@ -1198,7 +1205,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // 强调色同遮罩：只写 `bots.accent_color`（不是 Profile 字段），单独发布
     // bot.updated。与上传头像解耦——上传 / 裁切 / 遮罩 / 内边距都不改它。
     'bots.accent.color': method(botsAccentColorInputSchema, botGetOutputSchema, async (input) => {
-      const bot = domain.bots.setAccentColor(input.id, input.color);
+      const bot = await domain.bots.setAccentColor(input.id, input.color);
       publish('bot.updated', { bot });
       return { bot };
     }),
@@ -1208,7 +1215,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       userAvatarUploadInputSchema,
       userAvatarUploadOutputSchema,
       async (input) => {
-        const avatar = await settingsLocked(() =>
+        const avatar = await settingsLocked(async () =>
           domain.userProfileAvatars.upload(input.mime, Buffer.from(input.bytesBase64, 'base64')),
         );
         publishSettingsChanged(itemIdsForSettingsPaths(['userProfileAvatar']));
@@ -1219,7 +1226,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       userAvatarDataInputSchema,
       userAvatarDataOutputSchema,
       async (input) => {
-        const data = domain.userProfileAvatars.read(input.file);
+        const data = await domain.userProfileAvatars.read(input.file);
         return { mime: data.mime, base64: data.base64 };
       },
     ),
@@ -1228,15 +1235,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // affected projects are unenumerable afterwards — their open member lists
       // still need the push (deleted bot leaves the cards / @ popup and its
       // history messages render under its id, docs/design/01-conversation.md).
-      const projectIds = domain.lifecycle.projectConversationIdsOf(input.id);
+      const projectIds = await domain.lifecycle.projectConversationIdsOf(input.id);
       await domain.lifecycle.deleteBot(input.id);
       publish('bot.deleted', { id: input.id });
       // Direct conversations just turned read-only; push their new state.
-      for (const conversation of domain.conversations.listDirectByBot(input.id)) {
+      for (const conversation of await domain.conversations.listDirectByBot(input.id)) {
         publish('conversation.updated', { conversation });
       }
       for (const conversationId of projectIds) {
-        const conversation = domain.conversations.get(conversationId);
+        const conversation = await domain.conversations.get(conversationId);
         if (conversation) publish('conversation.updated', { conversation });
       }
       return { ok: true as const };
@@ -1253,9 +1260,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsComposeReplyInputSchema,
       botsComposeReplyOutputSchema,
       async (input) => {
-        const bot = domain.bots.get(input.botId);
+        const bot = await domain.bots.get(input.botId);
         if (bot === null) throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
-        const route = services.llmRouter?.resolveForBot(input.botId, 'triage') ?? null;
+        const route = (await services.llmRouter?.resolveForBot(input.botId, 'triage')) ?? null;
         return composeBotReply(
           {
             route,
@@ -1289,7 +1296,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsTemplateImportOutputSchema,
       async (input) => {
         const result = await domain.botTemplates.importFrom(input.path, input.sha256);
-        const bot = domain.bots.get(result.botId);
+        const bot = await domain.bots.get(result.botId);
         if (bot) publish('bot.updated', { bot });
         return result;
       },
@@ -1299,20 +1306,22 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // 62.11 C3：有调用者时只返回其 owner / 参与的会话；无调用者 = 现状。
       const principalId = callerPrincipal();
       const visible = await (principalId !== null
-        ? domain.conversations.listForPrincipal(principalId, { visibleOnly: true })
-        : domain.conversations.listVisible());
+        ? await domain.conversations.listForPrincipal(principalId, { visibleOnly: true })
+        : await domain.conversations.listVisible());
       // 左栏预览（每个会话最后一条可预览消息：文本或卡片摘要）随列表一并
       // 下发：启动时不逐个打开会话也能看到「最后一条消息」。
-      const previews = domain.messages.latestPreviewByConversation();
+      const previews = await domain.messages.latestPreviewByConversation();
       return {
         // 已归档（已从对话列表移除）的会话不进列表，但仍留在通讯录里可恢复。
-        conversations: visible.map((conversation) => {
-          const view = conversationView(conversation, { principalId });
-          const preview = previews[conversation.id];
-          return preview === undefined
-            ? view
-            : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq };
-        }),
+        conversations: await Promise.all(
+          visible.map(async (conversation) => {
+            const view = await conversationView(conversation, { principalId });
+            const preview = previews[conversation.id];
+            return preview === undefined
+              ? view
+              : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq };
+          }),
+        ),
       };
     }),
     /** 通讯录名册：所有会话（含已从对话列表移除的归档会话）。 */
@@ -1321,11 +1330,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       // 无调用者的 list()）；无调用者 = 现状。
       const principalId = callerPrincipal();
       const conversations = await (principalId !== null
-        ? domain.conversations.listForPrincipal(principalId, { visibleOnly: false })
-        : domain.conversations.list());
+        ? await domain.conversations.listForPrincipal(principalId, { visibleOnly: false })
+        : await domain.conversations.list());
       return {
-        conversations: conversations.map((conversation) =>
-          conversationView(conversation, { principalId }),
+        conversations: await Promise.all(
+          conversations.map(async (conversation) =>
+            conversationView(conversation, { principalId }),
+          ),
         ),
       };
     }),
@@ -1336,9 +1347,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         // 62.11 C3：有调用者时先资格校验，无资格 NOT_FOUND（不泄露存在性）。
         const principalId = callerPrincipal();
         if (principalId !== null) await assertConversationAccessible(input.id, principalId);
-        const conversation = domain.conversations.get(input.id);
+        const conversation = await domain.conversations.get(input.id);
         return {
-          conversation: conversation ? conversationView(conversation, { principalId }) : null,
+          conversation: conversation ? await conversationView(conversation, { principalId }) : null,
         };
       },
     ),
@@ -1346,23 +1357,23 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       conversationsOpenDirectInputSchema,
       conversationsOpenDirectOutputSchema,
       async (input) => {
-        domain.bots.getOrThrow(input.botId);
+        await domain.bots.getOrThrow(input.botId);
         // 62.11 C3：有调用者时按 (Bot, 调用者) 取开直聊；Bot 可见性是团队层
         // (T4) 的职责，core 不在这里拒绝。
         const principalId = callerPrincipal();
-        const { conversation, created } = domain.conversations.openDirect(
+        const { conversation, created } = await domain.conversations.openDirect(
           input.botId,
           principalId !== null ? { ownerPrincipalId: principalId } : undefined,
         );
         // 用户从界面打开某个 Bot 的对话 = 恢复它（此前被从对话列表移除）：
         // 一个 Bot 仍只有一个对话，历史延续。
         const restored = isArchivedConversation(conversation)
-          ? domain.conversations.setArchived(conversation.id, false)
+          ? await domain.conversations.setArchived(conversation.id, false)
           : conversation;
         if (created || restored !== conversation) {
           publish('conversation.updated', { conversation: restored });
         }
-        return { conversation: conversationView(restored, { principalId }), created };
+        return { conversation: await conversationView(restored, { principalId }), created };
       },
     ),
     'conversations.delete': method(
@@ -1385,9 +1396,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         const principalId = callerPrincipal();
         if (principalId !== null) await assertConversationAccessible(input.id, principalId);
-        const conversation = domain.conversations.setArchived(input.id, true);
+        const conversation = await domain.conversations.setArchived(input.id, true);
         publish('conversation.updated', { conversation });
-        return { conversation: conversationView(conversation, { principalId }) };
+        return { conversation: await conversationView(conversation, { principalId }) };
       },
     ),
     /** 恢复已归档的会话：回到对话列表。 */
@@ -1397,9 +1408,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         const principalId = callerPrincipal();
         if (principalId !== null) await assertConversationAccessible(input.id, principalId);
-        const conversation = domain.conversations.setArchived(input.id, false);
+        const conversation = await domain.conversations.setArchived(input.id, false);
         publish('conversation.updated', { conversation });
-        return { conversation: conversationView(conversation, { principalId }) };
+        return { conversation: await conversationView(conversation, { principalId }) };
       },
     ),
     'conversations.markRead': method(
@@ -1410,11 +1421,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const principalId = callerPrincipal();
         if (principalId !== null) {
           await assertConversationAccessible(input.conversationId, principalId);
-          domain.conversations.markRead(input.conversationId, input.seq, principalId);
+          await domain.conversations.markRead(input.conversationId, input.seq, principalId);
         } else {
-          domain.conversations.markRead(input.conversationId, input.seq);
+          await domain.conversations.markRead(input.conversationId, input.seq);
         }
-        const conversation = domain.conversations.get(input.conversationId);
+        const conversation = await domain.conversations.get(input.conversationId);
         if (conversation) {
           publish('conversation.updated', { conversation });
         }
@@ -1434,7 +1445,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         if (principalId !== null) {
           await assertConversationAccessible(input.conversationId, principalId);
         }
-        const conversation = domain.conversations.getOrThrow(input.conversationId);
+        const conversation = await domain.conversations.getOrThrow(input.conversationId);
         // 语音对话模式只存在于私聊 / 卡片对话（入口本身也只在非项目组会话显示）：
         // 项目组会让每个成员都拿到语音规则并回语音气泡，直接拒绝。dm（成员 ↔
         // 成员，无 Bot 参与回合）同样没有可朗读的 Bot 回复，一并排除。
@@ -1454,7 +1465,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         if (principalId !== null) {
           await assertConversationAccessible(input.conversationId, principalId);
         }
-        return { members: domain.projects.members(input.conversationId) };
+        return { members: await domain.projects.members(input.conversationId) };
       },
     ),
 
@@ -1466,7 +1477,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         // 传入的其它 principalIds 原样透传（团队层 T4 起会忽略它们，加人只走
         // team.projects.addMembers）。
         const principalId = callerPrincipal();
-        const conversation = domain.projects.create(
+        const conversation = await domain.projects.create(
           input,
           principalId !== null ? { leadPrincipalId: principalId } : undefined,
         );
@@ -1477,14 +1488,14 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       projectsSetLeadInputSchema,
       projectsSetLeadOutputSchema,
       async (input) => ({
-        conversation: domain.projects.setLead(input.conversationId, input.botId),
+        conversation: await domain.projects.setLead(input.conversationId, input.botId),
       }),
     ),
     'projects.update': method(
       projectsUpdateInputSchema,
       projectsUpdateOutputSchema,
       async (input) => ({
-        conversation: domain.projects.update(input.conversationId, {
+        conversation: await domain.projects.update(input.conversationId, {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.goal !== undefined ? { goal: input.goal } : {}),
         }),
@@ -1507,7 +1518,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
     /** P2 注入模型：整体替换项目组的叠加授权插件集（事件由领域层广播：conversation.updated + plugins.changed）。 */
     'projects.plugins.set': method(projectsPluginsSetInputSchema, okOutputSchema, async (input) => {
-      domain.projects.setPlugins(input.conversationId, input.pluginIds);
+      await domain.projects.setPlugins(input.conversationId, input.pluginIds);
       return { ok: true as const };
     }),
     /** P2 扩展：整体替换项目组对某插件某 kind 的授权连接集（事件由领域层广播）。 */
@@ -1515,7 +1526,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       projectsPluginsSetConnectionsInputSchema,
       okOutputSchema,
       async (input) => {
-        domain.projects.setPluginConnections(
+        await domain.projects.setPluginConnections(
           input.conversationId,
           input.pluginId,
           input.kind,
@@ -1525,7 +1536,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       },
     ),
     'episodes.get': method(episodesGetInputSchema, episodesGetOutputSchema, async (input) => {
-      const episode = orchestrator.episodes.get(input.id);
+      const episode = await orchestrator.episodes.get(input.id);
       if (episode === null) throw new AppError('NOT_FOUND', `协作回合 ${input.id} 不存在`);
       return { episode };
     }),
@@ -1533,11 +1544,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       episodesResumeInputSchema,
       episodesResumeOutputSchema,
       async (input) => ({
-        episode: orchestrator.episodes.resume(input.id),
+        episode: await orchestrator.episodes.resume(input.id),
       }),
     ),
     'episodes.stop': method(episodesStopInputSchema, episodesStopOutputSchema, async (input) => ({
-      episode: orchestrator.episodes.stop(input.id),
+      episode: await orchestrator.episodes.stop(input.id),
     })),
 
     'messages.list': method(messagesListInputSchema, messagesListOutputSchema, async (input) => {
@@ -1567,7 +1578,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         // 内部事务事件在 SQL 层（listVisible，isVisibleToUser 的存储层镜像）
         // 就被排除：分页计数只含可见消息，短页不会截断历史
         // （docs/design/01-conversation.md 消息原则）。
-        messages: domain.messages.listVisible(input.conversationId, {
+        messages: await domain.messages.listVisible(input.conversationId, {
           beforeSeq: input.beforeSeq,
           limit: input.limit,
         }),
@@ -1628,7 +1639,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // 内容、不参与团队同步；emoji 白名单由 ReactionsService 二次校验，null =
     // 取消。不校验消息存在（团队消息可能不在本机库）。 ---
     'messages.react': method(messagesReactInputSchema, messagesReactOutputSchema, async (input) => {
-      domain.reactions.set(
+      await domain.reactions.set(
         input.scope,
         input.conversationId,
         input.messageId,
@@ -1636,14 +1647,14 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         input.emoji,
       );
       return {
-        reactions: domain.reactions.list(input.scope, input.conversationId, input.clientId),
+        reactions: await domain.reactions.list(input.scope, input.conversationId, input.clientId),
       };
     }),
     'messages.reactions': method(
       messagesReactionsInputSchema,
       messagesReactionsOutputSchema,
       async (input) => ({
-        reactions: domain.reactions.list(input.scope, input.conversationId, input.clientId),
+        reactions: await domain.reactions.list(input.scope, input.conversationId, input.clientId),
       }),
     ),
 
@@ -1661,7 +1672,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       attachmentsUploadOutputSchema,
       async (input) => {
         const bytes = Buffer.from(input.bytesBase64, 'base64');
-        const attachment = domain.attachments.upload({
+        const attachment = await domain.attachments.upload({
           conversationId: input.conversationId,
           fileName: input.fileName,
           mime: input.mime,
@@ -1674,7 +1685,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       attachmentsGetInputSchema,
       attachmentsGetOutputSchema,
       async (input) => {
-        const attachment = domain.attachments.getOrThrow(input.id);
+        const attachment = await domain.attachments.getOrThrow(input.id);
         return {
           attachment,
           dataBase64: domain.attachments.readBytes(attachment).toString('base64'),
@@ -1685,14 +1696,14 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       attachmentsStatusInputSchema,
       attachmentsStatusOutputSchema,
       async (input) => ({
-        statuses: domain.attachments.statusOf(input.ids, input.conversationId),
+        statuses: await domain.attachments.statusOf(input.ids, input.conversationId),
       }),
     ),
     'attachments.detach': method(
       attachmentsDetachInputSchema,
       attachmentsDetachOutputSchema,
       async (input) => {
-        domain.attachments.detach(input.id);
+        await domain.attachments.detach(input.id);
         return { ok: true } as const;
       },
     ),
@@ -1700,7 +1711,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const resolved = canonicalPath(input.path);
       // Only files this conversation surfaced in a file card. This is also the
       // symlink guard: the resolved target must equal the stored path.
-      if (!domain.messages.hasArtifactPath(input.conversationId, resolved)) {
+      if (!(await domain.messages.hasArtifactPath(input.conversationId, resolved))) {
         throw new AppError('PATH_OUT_OF_SCOPE', '该文件不在本对话的文件卡内');
       }
       let stats;
@@ -1733,12 +1744,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
 
     'runs.cancel': method(runIdInputSchema, runsCancelOutputSchema, async (input) => ({
-      run: orchestrator.cancelRun(input.runId, { userInitiated: true }),
+      run: await orchestrator.cancelRun(input.runId, { userInitiated: true }),
     })),
     // W3（D78）: `reviewed` comes only from the task card's review panel (the
     // user ticked 我已核实); no model tool reaches retryRun.
     'runs.retry': method(runsRetryInputSchema, runsRetryOutputSchema, async (input) => ({
-      run: orchestrator.retryRun(
+      run: await orchestrator.retryRun(
         input.runId,
         input.reviewed !== undefined ? { reviewed: input.reviewed } : {},
       ),
@@ -1749,24 +1760,24 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       runIdInputSchema,
       runsSetupDismissedOutputSchema,
       async (input) => ({
-        notified: orchestrator.notifySetupDismissed(input.runId),
+        notified: await orchestrator.notifySetupDismissed(input.runId),
       }),
     ),
     'runs.dismissFailure': method(
       runIdInputSchema,
       runsDismissFailureOutputSchema,
       async (input) => ({
-        run: orchestrator.dismissFailure(input.runId),
+        run: await orchestrator.dismissFailure(input.runId),
       }),
     ),
     'runs.steps': method(runIdInputSchema, runsStepsOutputSchema, async (input) => ({
-      steps: orchestrator.stepsFor(input.runId),
+      steps: await orchestrator.stepsFor(input.runId),
     })),
     'runs.list': method(runsListInputSchema, runsListOutputSchema, async (input) => ({
       runs:
         input.active === true
-          ? orchestrator.listActiveByConversation(input.conversationId)
-          : orchestrator.listByConversation(input.conversationId, input.limit),
+          ? await orchestrator.listActiveByConversation(input.conversationId)
+          : await orchestrator.listByConversation(input.conversationId, input.limit),
     })),
 
     'sandbox.status': method(sandboxStatusInputSchema, sandboxStatusOutputSchema, async (input) => {
@@ -1866,15 +1877,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         // 会话（listVisibleIn），同一条行、同一次决定。
         approvals:
           input.conversationId !== undefined
-            ? domain.approvals.listVisibleIn(input.conversationId)
-            : domain.approvals.list(),
+            ? await domain.approvals.listVisibleIn(input.conversationId)
+            : await domain.approvals.list(),
       }),
     ),
     'approvals.decide': method(
       approvalsDecideInputSchema,
       approvalsDecideOutputSchema,
       async (input) => ({
-        approval: domain.approvals.decide(
+        approval: await domain.approvals.decide(
           input.id,
           input.approve,
           input.duration,
@@ -1892,47 +1903,47 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       delegationIdInputSchema,
       delegationGetOutputSchema,
       async (input) => ({
-        delegation: orchestrator.getDelegation(input.id),
+        delegation: await orchestrator.getDelegation(input.id),
       }),
     ),
     'delegations.cancel': method(
       delegationIdInputSchema,
       delegationGetOutputSchema,
-      async (input) => ({ delegation: orchestrator.cancelDelegation(input.id) }),
+      async (input) => ({ delegation: await orchestrator.cancelDelegation(input.id) }),
     ),
 
     // D88: execution progress of a handover card (renders after a reload; live updates
     // arrive as handover.updated).
     'handovers.get': method(handoversGetInputSchema, handoversGetOutputSchema, async (input) => ({
-      handover: services.handover?.view(input.approvalId) ?? null,
+      handover: (await services.handover?.view(input.approvalId)) ?? null,
     })),
 
     // D75 W3 (design 30 §4.3 / §2.4.6): task cards, the status line, question cards.
     'tasks.get': method(taskIdInputSchema, taskGetOutputSchema, async (input) => ({
-      task: orchestrator.tasks.view(input.taskId),
+      task: await orchestrator.tasks.view(input.taskId),
     })),
     'tasks.active': method(tasksActiveInputSchema, tasksActiveOutputSchema, async (input) => ({
-      tasks: orchestrator.tasks.activeViews(input.conversationId),
+      tasks: await orchestrator.tasks.activeViews(input.conversationId),
     })),
     // 左栏 Bot 条目的「进行中任务数」徽标：跨对话的进行中任务归属（只给
     // taskId + botId，渲染层用 task.updated 增量维护计数）。
     'tasks.activeByBot': method(
       tasksActiveByBotInputSchema,
       tasksActiveByBotOutputSchema,
-      async () => ({ tasks: orchestrator.tasks.activeByBot() }),
+      async () => ({ tasks: await orchestrator.tasks.activeByBot() }),
     ),
     'tasks.answer': method(tasksAnswerInputSchema, okOutputSchema, async (input) => {
-      orchestrator.tasks.answerQuestion(input.messageId, input.answer, input.values);
+      await orchestrator.tasks.answerQuestion(input.messageId, input.answer, input.values);
       return { ok: true as const };
     }),
     // 对话提问卡（`ask_user` 的对话轮形态）：作答后唤醒发问的 Bot。
     'questions.answer': method(questionsAnswerInputSchema, okOutputSchema, async (input) => {
       const principalId = callerPrincipal();
       if (principalId !== null) {
-        const card = domain.messages.getById(input.messageId);
+        const card = await domain.messages.getById(input.messageId);
         if (card !== null) await assertConversationAccessible(card.conversationId, principalId);
       }
-      orchestrator.answerUserQuestion(
+      await orchestrator.answerUserQuestion(
         input.messageId,
         input.answer,
         input.values,
@@ -1959,39 +1970,40 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       tasksListByProjectInputSchema,
       tasksListByProjectOutputSchema,
       async (input) => ({
-        tasks: orchestrator.tasks.listByProjectViews(input.projectId, input.limit),
+        tasks: await orchestrator.tasks.listByProjectViews(input.projectId, input.limit),
       }),
     ),
     // 任务详情页的上下文用量：账本按 run_id（= task.id）聚合。上下文窗口按最近
     // 一次主循环的 provider/model 从模型目录查（内置目录 + 供应商实例都覆盖）；
     // 查不到留空——前端只显示 token 数，不套默认窗口。
-    'tasks.usage': method(taskIdInputSchema, tasksUsageOutputSchema, async (input) => ({
-      usage: services.domain!.usage.usageForRun(input.taskId, (provider, model) => {
-        try {
-          const info = services.domain!.providers.list().find((entry) => entry.id === provider);
+    'tasks.usage': method(taskIdInputSchema, tasksUsageOutputSchema, async (input) => {
+      // usageForRun 的解析器是同步的（domain/usage.ts 本切片冻结）：先取模型
+      // 目录快照，再在回调里查表；目录读失败与原来的 catch 一样返回 null。
+      const catalog = await services.domain!.providers.list().catch(() => []);
+      return {
+        usage: await services.domain!.usage.usageForRun(input.taskId, (provider, model) => {
+          const info = catalog.find((entry) => entry.id === provider);
           const found = info?.models.find((entry) => entry.id === model);
           return found !== undefined ? found.contextWindow : null;
-        } catch {
-          return null;
-        }
-      }),
-    })),
+        }),
+      };
+    }),
     // W2 外部副作用台账（W3 检查后重试面板）：任务沿续接链的 tool_effects 行。
     'effects.list': method(taskIdInputSchema, effectsListOutputSchema, async (input) => ({
-      effects: domain.effects.listForTask(input.taskId),
+      effects: await domain.effects.listForTask(input.taskId),
     })),
 
     'grants.list': method(grantsListInputSchema, grantsListOutputSchema, async (input) => ({
-      grants: domain.grants.listActive(input.conversationId),
+      grants: await domain.grants.listActive(input.conversationId),
     })),
     'grants.revoke': method(grantIdInputSchema, okOutputSchema, async (input) => {
       // W3（D78）: the user's revocation interrupts the grant's bot's running
       // tasks in that conversation (permission.revoked → TaskHost).
-      const { grant, interruptedTasks } = domain.grants.revokeByUser(input.id);
+      const { grant, interruptedTasks } = await domain.grants.revokeByUser(input.id);
       if (grant) {
         publish('grant.changed', {
           conversationId: grant.conversationId,
-          grants: domain.grants.listActive(grant.conversationId),
+          grants: await domain.grants.listActive(grant.conversationId),
         });
       }
       publishInterrupted(interruptedTasks, 'path');
@@ -1999,20 +2011,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
 
     'allowlist.list': method(voidInput, allowlistListOutputSchema, async () => ({
-      entries: domain.allowlist.list(),
+      entries: await domain.allowlist.list(),
     })),
     'allowlist.add': method(allowlistAddInputSchema, allowlistListOutputSchema, async (input) => ({
-      entries: domain.allowlist.add(input.pattern),
+      entries: await domain.allowlist.add(input.pattern),
     })),
     'allowlist.update': method(
       allowlistUpdateInputSchema,
       allowlistListOutputSchema,
       async (input) => ({
-        entries: domain.allowlist.update(input.id, input.enabled),
+        entries: await domain.allowlist.update(input.id, input.enabled),
       }),
     ),
     'allowlist.reset': method(voidInput, allowlistListOutputSchema, async () => ({
-      entries: domain.allowlist.reset(),
+      entries: await domain.allowlist.reset(),
     })),
 
     'unattended.get': method(voidInput, unattendedGetOutputSchema, async () =>
@@ -2035,7 +2047,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'unattended.summary': method(
       unattendedSummaryInputSchema,
       unattendedSummaryOutputSchema,
-      async (input) => ({ items: domain.approvals.summary(input.since) }),
+      async (input) => ({ items: await domain.approvals.summary(input.since) }),
     ),
 
     'permissions.mode.get': method(
@@ -2056,29 +2068,29 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
 
     'workdirs.list': method(voidInput, workdirsListOutputSchema, async () => ({
-      workdirs: domain.workdirs.listRecent(),
+      workdirs: await domain.workdirs.listRecent(),
     })),
     'workdirs.get': method(workdirsGetInputSchema, workdirsGetOutputSchema, async (input) => {
-      const workdir = domain.workdirs.get(input.id);
-      return { workdir: workdir !== null ? domain.workdirs.refreshStatus(workdir.id) : null };
+      const workdir = await domain.workdirs.get(input.id);
+      return { workdir: workdir !== null ? await domain.workdirs.refreshStatus(workdir.id) : null };
     }),
     'workdirs.select': method(
       workdirsSelectInputSchema,
       workdirsSelectOutputSchema,
       async (input) => ({
         // 绑定事件的广播在 WorkdirRuntime.select 里（访谈目录卡也走同一条路）。
-        workdir: services.workdirRuntime!.select(input.conversationId, input.path),
+        workdir: await services.workdirRuntime!.select(input.conversationId, input.path),
       }),
     ),
     'workdirs.unbind': method(workdirsUnbindInputSchema, okOutputSchema, async (input) => {
-      services.workdirRuntime!.unbind(input.conversationId);
+      await services.workdirRuntime!.unbind(input.conversationId);
       return { ok: true as const };
     }),
     'workdirs.update': method(
       workdirsUpdateInputSchema,
       workdirsGetOutputSchema,
       async (input) => ({
-        workdir: services.workdirRuntime!.update(input.id, {
+        workdir: await services.workdirRuntime!.update(input.id, {
           ...(input.protectRules !== undefined ? { protectRules: input.protectRules } : {}),
           ...(input.allowedPorts !== undefined ? { allowedPorts: input.allowedPorts } : {}),
         }),
@@ -2105,7 +2117,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
 
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({
-      installs: services.environment!.listInstalls(),
+      installs: await services.environment!.listInstalls(),
       system: services.environment!.systemStatuses(),
     })),
     'environment.recheck': method(voidInput, environmentListOutputSchema, async () => ({
@@ -2113,7 +2125,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       system: services.environment!.systemStatuses(),
     })),
     'environment.remove': method(environmentInstallIdInputSchema, okOutputSchema, async (input) => {
-      services.environment!.remove(input.id);
+      await services.environment!.remove(input.id);
       return { ok: true as const };
     }),
     'environment.reinstall': method(
@@ -2153,9 +2165,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // caller the full list is returned (single-user status quo).
     'memory.list': method(memoryListInputSchema, memoryListOutputSchema, async (input) => {
       const caller = callerPrincipal();
-      if (caller === null) return { items: services.memory!.listMemory(input.botId) };
+      if (caller === null) return { items: await services.memory!.listMemory(input.botId) };
       return {
-        items: memoryItemsVisibleToCaller(services, input.botId, caller),
+        items: await memoryItemsVisibleToCaller(services, input.botId, caller),
       };
     }),
     'memory.update': method(memoryUpdateInputSchema, memoryListOutputSchema, async (input) => {
@@ -2163,24 +2175,26 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         throw new AppError('INVALID_INPUT', 'memory.update 需要提供 content');
       }
       const caller = callerPrincipal();
-      if (caller !== null) assertMemoryVisibleToCaller(services, input.botId, input.id, caller);
-      services.memory!.updateMemory(input.botId, input.id, { content: input.content });
-      return { items: memoryItemsForList(services, input.botId, caller) };
+      if (caller !== null)
+        await assertMemoryVisibleToCaller(services, input.botId, input.id, caller);
+      await services.memory!.updateMemory(input.botId, input.id, { content: input.content });
+      return { items: await memoryItemsForList(services, input.botId, caller) };
     }),
     'memory.retract': method(memoryRetractInputSchema, memoryListOutputSchema, async (input) => {
       const caller = callerPrincipal();
-      if (caller !== null) assertMemoryVisibleToCaller(services, input.botId, input.id, caller);
-      services.memory!.retractMemory(input.botId, input.id);
-      return { items: memoryItemsForList(services, input.botId, caller) };
+      if (caller !== null)
+        await assertMemoryVisibleToCaller(services, input.botId, input.id, caller);
+      await services.memory!.retractMemory(input.botId, input.id);
+      return { items: await memoryItemsForList(services, input.botId, caller) };
     }),
 
     // C11 (62.05 §2): with a caller principal these act on the caller's own
     // profile domain; without one, the single-user bucket (status quo).
     'profile.list': method(voidInput, profileListOutputSchema, async () => ({
-      items: services.memory!.listProfile(callerPrincipal() ?? ''),
+      items: await services.memory!.listProfile(callerPrincipal() ?? ''),
     })),
     'profile.update': method(profileUpdateInputSchema, profileListOutputSchema, async (input) => {
-      services.memory!.updateProfile(
+      await services.memory!.updateProfile(
         input.id,
         {
           ...(input.content !== undefined ? { content: input.content } : {}),
@@ -2188,14 +2202,14 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         },
         callerPrincipal() ?? '',
       );
-      return { items: services.memory!.listProfile(callerPrincipal() ?? '') };
+      return { items: await services.memory!.listProfile(callerPrincipal() ?? '') };
     }),
     'profile.retract': method(profileRetractInputSchema, profileListOutputSchema, async (input) => {
-      services.memory!.retractProfile(input.id, callerPrincipal() ?? '');
-      return { items: services.memory!.listProfile(callerPrincipal() ?? '') };
+      await services.memory!.retractProfile(input.id, callerPrincipal() ?? '');
+      return { items: await services.memory!.listProfile(callerPrincipal() ?? '') };
     }),
     'profile.card': method(voidInput, profileCardOutputSchema, async () => ({
-      card: services.memory!.profileCard(callerPrincipal() ?? ''),
+      card: await services.memory!.profileCard(callerPrincipal() ?? ''),
     })),
 
     'usage.summary': method(usageSummaryInputSchema, usageSummaryOutputSchema, async (input) => {
@@ -2218,7 +2232,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
           calls: number;
         }
       >();
-      for (const entry of services.domain!.usage.entriesSince(since)) {
+      for (const entry of await services.domain!.usage.entriesSince(since)) {
         const date = localDateKey(new Date(entry.createdAt), timeZone);
         // D72 P5: external agents (subscription usage) get their own rows.
         const agentId = entry.provider.startsWith('agent:')
@@ -2269,7 +2283,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const today = localDateKey(new Date(now), timeZone);
         const startDate = addLocalDays(today, -(days - 1));
         const since = localDateStart(startDate, timeZone);
-        const telemetry = services.domain!.usage.compactionTelemetry(since);
+        const telemetry = await services.domain!.usage.compactionTelemetry(since);
         return {
           days,
           startDate: telemetry.daily[0]?.date ?? startDate,
@@ -2294,15 +2308,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
 
     // --- skills (P08) ------------------------------------------------------
     'skills.list': method(skillsListInputSchema, skillsListOutputSchema, async (input) => ({
-      skills: services.skills!.listForBot(input.botId),
+      skills: await services.skills!.listForBot(input.botId),
     })),
     'skills.import': method(skillsImportInputSchema, skillsImportOutputSchema, async (input) => {
-      const bot = domain.bots.getOrThrow(input.botId);
+      const bot = await domain.bots.getOrThrow(input.botId);
       let conversationId = input.conversationId;
       if (conversationId === undefined) {
-        conversationId = domain.conversations.openDirect(bot.id).conversation.id;
+        conversationId = (await domain.conversations.openDirect(bot.id)).conversation.id;
       } else {
-        domain.conversations.getOrThrow(conversationId);
+        await domain.conversations.getOrThrow(conversationId);
       }
       return services.skillImporter!.import({
         botId: input.botId,
@@ -2313,15 +2327,15 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       });
     }),
     'skills.enable': method(skillsSetNameInputSchema, skillsListOutputSchema, async (input) => {
-      services.skills!.enable(input.botId, input.name);
-      return { skills: services.skills!.listForBot(input.botId) };
+      await services.skills!.enable(input.botId, input.name);
+      return { skills: await services.skills!.listForBot(input.botId) };
     }),
     'skills.disable': method(skillsSetNameInputSchema, skillsListOutputSchema, async (input) => {
-      services.skills!.disable(input.botId, input.name);
-      return { skills: services.skills!.listForBot(input.botId) };
+      await services.skills!.disable(input.botId, input.name);
+      return { skills: await services.skills!.listForBot(input.botId) };
     }),
     'skills.uninstall': method(skillsSetNameInputSchema, skillsListOutputSchema, async (input) => ({
-      skills: services.skills!.uninstall(input.botId, input.name),
+      skills: await services.skills!.uninstall(input.botId, input.name),
     })),
     'skills.history': method(
       skillsSetNameInputSchema,
@@ -2340,7 +2354,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'skills.purgeMissing': method(
       skillsPurgeMissingInputSchema,
       skillsPurgeMissingOutputSchema,
-      async (input) => ({ purged: services.skills!.purgeMissing(input.name) }),
+      async (input) => ({ purged: await services.skills!.purgeMissing(input.name) }),
     ),
 
     // --- 本机技能（~/.agents/skills 等；扩展中心「本机技能」页） ------------------
@@ -2377,30 +2391,34 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // live project conversation; from RPC the actor is the user, so the
     // entry-level ACL does not apply to deletePage / rollback) ----------------
     'wiki.tree': method(wikiOwnerInputSchema, wikiTreeOutputSchema, async (input) => ({
-      pages: services.wiki!.tree(wikiOwnerOf(input.owner)),
+      pages: services.wiki!.tree(await wikiOwnerOf(input.owner)),
     })),
     'wiki.page': method(wikiPageInputSchema, wikiPageOutputSchema, async (input) =>
-      services.wiki!.readPage(wikiOwnerOf(input.owner), input.path),
+      services.wiki!.readPage(await wikiOwnerOf(input.owner), input.path),
     ),
     'wiki.search': method(wikiSearchInputSchema, wikiSearchOutputSchema, async (input) => ({
-      hits: services.wiki!.search(wikiOwnerOf(input.owner), input.query, input.limit ?? 20),
+      hits: await services.wiki!.search(
+        await wikiOwnerOf(input.owner),
+        input.query,
+        input.limit ?? 20,
+      ),
     })),
     'wiki.history': method(wikiOwnerInputSchema, wikiHistoryOutputSchema, async (input) => ({
-      history: await services.wiki!.history(wikiOwnerOf(input.owner)),
+      history: await services.wiki!.history(await wikiOwnerOf(input.owner)),
     })),
     // 历史快照（只读，从 git 对象读）：历史条目点开后浏览当时的页面与内容，
     // 用户据此判断要不要回滚。
     'wiki.commitTree': method(wikiCommitInputSchema, wikiCommitTreeOutputSchema, async (input) => ({
-      pages: await services.wiki!.commitTree(wikiOwnerOf(input.owner), input.commitOid),
+      pages: await services.wiki!.commitTree(await wikiOwnerOf(input.owner), input.commitOid),
     })),
     'wiki.commitPage': method(
       wikiCommitPageInputSchema,
       wikiCommitPageOutputSchema,
       async (input) =>
-        services.wiki!.readCommitPage(wikiOwnerOf(input.owner), input.commitOid, input.path),
+        services.wiki!.readCommitPage(await wikiOwnerOf(input.owner), input.commitOid, input.path),
     ),
     'wiki.rollback': method(wikiRollbackInputSchema, wikiRollbackOutputSchema, async (input) => {
-      await services.wiki!.rollback(wikiOwnerOf(input.owner), input.commitOid);
+      await services.wiki!.rollback(await wikiOwnerOf(input.owner), input.commitOid);
       return { ok: true as const };
     }),
     // 用户在右栏删除一页：同样是追加式新提交（可回滚恢复），与维护互斥。
@@ -2408,7 +2426,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       wikiDeletePageInputSchema,
       wikiDeletePageOutputSchema,
       async (input) => {
-        await services.wiki!.deletePage(wikiOwnerOf(input.owner), input.path);
+        await services.wiki!.deletePage(await wikiOwnerOf(input.owner), input.path);
         return { ok: true as const };
       },
     ),
@@ -2416,11 +2434,19 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- wiki sources (D92 T1b WP10): the project wiki's source ledger. The RPC
     // caller is the USER (no bot-identity checks); bot owners have no ledger.
     'wiki.sources': method(wikiOwnerInputSchema, wikiSourcesOutputSchema, async (input) => {
-      const owner = wikiOwnerOf(input.owner);
+      const owner = await wikiOwnerOf(input.owner);
       if (owner.kind !== 'project') {
         throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
       }
-      const sources = services.wiki!.listSources(owner).map((entry) => ({
+      const entries = services.wiki!.listSources(owner);
+      // Bot 名是异步读：先按 id 去重预取，再在同步 map 里查表。
+      const botNames = new Map<string, string | null>();
+      for (const entry of entries) {
+        if (entry.createdBy.kind !== 'bot') continue;
+        const botId = entry.createdBy.id;
+        if (!botNames.has(botId)) botNames.set(botId, (await domain.bots.get(botId))?.name ?? null);
+      }
+      const sources = entries.map((entry) => ({
         id: entry.id,
         fileName: entry.fileName,
         bytes: entry.bytes,
@@ -2431,7 +2457,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             : {
                 kind: 'bot' as const,
                 id: entry.createdBy.id,
-                name: domain.bots.get(entry.createdBy.id)?.name ?? null,
+                name: botNames.get(entry.createdBy.id) ?? null,
               },
         sources: entry.sources.map((source) => ({
           type: source.type,
@@ -2443,16 +2469,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       return { sources };
     }),
     'wiki.addSource': method(wikiAddSourceInputSchema, wikiAddSourceOutputSchema, async (input) => {
-      const owner = wikiOwnerOf(input.owner);
+      const owner = await wikiOwnerOf(input.owner);
       if (owner.kind !== 'project') {
         throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
       }
       // 用户来源的执行者是项目负责人（执行者付费，D92 T1b WP9 同一口径）。
-      const leadBotId = domain.conversations.get(owner.id)?.leadBotId ?? null;
+      const leadBotId = (await domain.conversations.get(owner.id))?.leadBotId ?? null;
       if (leadBotId === null) {
         throw new AppError('INVALID_INPUT', '项目组没有负责人');
       }
-      const outcome = services.wiki!.enqueueIngest({
+      const outcome = await services.wiki!.enqueueIngest({
         owner,
         botId: leadBotId,
         conversationId: owner.id,
@@ -2468,16 +2494,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       wikiDeleteSourceInputSchema,
       wikiDeleteSourceOutputSchema,
       async (input) => {
-        const owner = wikiOwnerOf(input.owner);
+        const owner = await wikiOwnerOf(input.owner);
         if (owner.kind !== 'project') {
           throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
         }
-        const leadBotId = domain.conversations.get(owner.id)?.leadBotId ?? null;
+        const leadBotId = (await domain.conversations.get(owner.id))?.leadBotId ?? null;
         if (leadBotId === null) {
           throw new AppError('INVALID_INPUT', '项目组没有负责人');
         }
         // 异步托管：立即返回，删除由 wiki_remove_source job 在互斥锁内完成。
-        services.wiki!.enqueueRemoveSource({
+        await services.wiki!.enqueueRemoveSource({
           owner,
           sourceId: input.sourceId,
           actor: { role: 'user' },
@@ -2498,7 +2524,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       boardColumnsCreateInputSchema,
       boardColumnOutputSchema,
       async (input) => ({
-        column: requireBoard(services).createColumn(
+        column: await requireBoard(services).createColumn(
           input.projectId,
           input.title,
           input.beforeColumnId,
@@ -2510,14 +2536,18 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       boardColumnsUpdateInputSchema,
       boardColumnOutputSchema,
       async (input) => ({
-        column: requireBoard(services).updateColumn(input.columnId, input.title, 'user'),
+        column: await requireBoard(services).updateColumn(input.columnId, input.title, 'user'),
       }),
     ),
     'board.columns.move': method(
       boardColumnsMoveInputSchema,
       boardColumnsOutputSchema,
       async (input) => ({
-        columns: requireBoard(services).moveColumn(input.columnId, input.beforeColumnId, 'user'),
+        columns: await requireBoard(services).moveColumn(
+          input.columnId,
+          input.beforeColumnId,
+          'user',
+        ),
       }),
     ),
     'board.columns.delete': method(
@@ -2532,7 +2562,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       boardCardsCreateInputSchema,
       boardCardOutputSchema,
       async (input) => ({
-        card: requireBoard(services).createCard(
+        card: await requireBoard(services).createCard(
           input.projectId,
           input.columnId,
           input.text,
@@ -2545,7 +2575,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       boardCardsUpdateInputSchema,
       boardCardOutputSchema,
       async (input) => ({
-        card: requireBoard(services).updateCard(input.cardId, input.text, 'user'),
+        card: await requireBoard(services).updateCard(input.cardId, input.text, 'user'),
       }),
     ),
     'board.cards.move': method(
@@ -2568,26 +2598,26 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => requireBoard(services).schedule(input.cardId, input.when, 'user'),
     ),
     'board.cards.start': method(boardCardIdInputSchema, boardCardOutputSchema, async (input) => ({
-      card: requireBoard(services).start(input.cardId, 'user'),
+      card: await requireBoard(services).start(input.cardId, 'user'),
     })),
     'board.cards.complete': method(
       boardCardIdInputSchema,
       boardCardOutputSchema,
       async (input) => ({
-        card: requireBoard(services).complete(input.cardId, 'user'),
+        card: await requireBoard(services).complete(input.cardId, 'user'),
       }),
     ),
     'board.cards.cancel': method(boardCardIdInputSchema, boardCardOutputSchema, async (input) => ({
-      card: requireBoard(services).cancel(input.cardId, 'user'),
+      card: await requireBoard(services).cancel(input.cardId, 'user'),
     })),
     'board.cards.reopen': method(boardCardIdInputSchema, boardCardOutputSchema, async (input) => ({
-      card: requireBoard(services).reopen(input.cardId, 'user'),
+      card: await requireBoard(services).reopen(input.cardId, 'user'),
     })),
     'board.cards.conversation': method(
       boardCardIdInputSchema,
       boardCardsConversationOutputSchema,
       async (input) => ({
-        conversationId: requireBoard(services).conversation(input.cardId, 'user'),
+        conversationId: await requireBoard(services).conversation(input.cardId, 'user'),
       }),
     ),
     'board.cards.delete': method(boardCardIdInputSchema, boardEmptyOutputSchema, async (input) => {
@@ -2601,10 +2631,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const principalId = callerPrincipal();
       return {
         schedules:
-          services.schedules?.listEntries(
+          (await services.schedules?.listEntries(
             input.conversationId,
             principalId !== null ? principalId : undefined,
-          ) ?? [],
+          )) ?? [],
       };
     }),
     'schedules.cancel': method(
@@ -2612,7 +2642,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       schedulesCancelOutputSchema,
       async (input) => {
         // 62.11 C13：有调用者时按归属校验（不符 NOT_FOUND）；无调用者 = 现状。
-        services.schedules?.cancel(input.id, {}, callerPrincipal());
+        await services.schedules?.cancel(input.id, {}, callerPrincipal());
         return { ok: true as const };
       },
     ),
@@ -2623,7 +2653,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'todos.list': method(todosListInputSchema, todosListOutputSchema, async (input) => {
       const principalId = callerPrincipal();
       return {
-        todos: requireTodos(services).list({
+        todos: await requireTodos(services).list({
           ...(input.statuses !== undefined ? { statuses: input.statuses } : {}),
           ...(input.query !== undefined ? { query: input.query } : {}),
           ...(input.includeClosed !== undefined ? { includeClosed: input.includeClosed } : {}),
@@ -2660,19 +2690,19 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       ),
     ),
     'todos.start': method(todosIdInputSchema, todosTransitionOutputSchema, async (input) => ({
-      todo: requireTodos(services).start(input.id, 'user', callerPrincipal()),
+      todo: await requireTodos(services).start(input.id, 'user', callerPrincipal()),
     })),
     'todos.complete': method(todosIdInputSchema, todosTransitionOutputSchema, async (input) => ({
-      todo: requireTodos(services).complete(input.id, 'user', callerPrincipal()),
+      todo: await requireTodos(services).complete(input.id, 'user', callerPrincipal()),
     })),
     'todos.cancel': method(todosIdInputSchema, todosTransitionOutputSchema, async (input) => ({
-      todo: requireTodos(services).cancel(input.id, 'user', callerPrincipal()),
+      todo: await requireTodos(services).cancel(input.id, 'user', callerPrincipal()),
     })),
     'todos.reopen': method(todosIdInputSchema, todosTransitionOutputSchema, async (input) => ({
-      todo: requireTodos(services).reopen(input.id, 'user', callerPrincipal()),
+      todo: await requireTodos(services).reopen(input.id, 'user', callerPrincipal()),
     })),
     'todos.move': method(todosMoveInputSchema, todosMoveOutputSchema, async (input) => ({
-      todo: requireTodos(services).move(
+      todo: await requireTodos(services).move(
         input.id,
         {
           beforeId: input.beforeId,
@@ -2685,18 +2715,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'memos.list': method(memosListInputSchema, memosListOutputSchema, async (input) => {
       const principalId = callerPrincipal();
       return {
-        memos: requireMemos(services).list({
+        memos: await requireMemos(services).list({
           ...(input.query !== undefined ? { query: input.query } : {}),
           ...(input.trashed !== undefined ? { trashed: input.trashed } : {}),
           ...(principalId !== null ? { ownerPrincipalId: principalId } : {}),
         }),
         // 回收站视图照旧不出分组；正常视图按调用者过滤分组（无调用者 = 全部）。
         groups:
-          input.trashed === true ? [] : requireMemos(services).listGroups(principalId ?? undefined),
+          input.trashed === true
+            ? []
+            : await requireMemos(services).listGroups(principalId ?? undefined),
       };
     }),
     'memos.create': method(memosCreateInputSchema, memosMemoOutputSchema, async (input) => ({
-      memo: requireMemos(services).create({
+      memo: await requireMemos(services).create({
         body: input.body,
         source: 'user',
         ...(input.groupId !== undefined ? { groupId: input.groupId } : {}),
@@ -2704,7 +2736,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       }),
     })),
     'memos.update': method(memosUpdateInputSchema, memosMemoOutputSchema, async (input) => ({
-      memo: requireMemos(services).update(
+      memo: await requireMemos(services).update(
         input.id,
         {
           ...(input.body !== undefined ? { body: input.body } : {}),
@@ -2714,38 +2746,43 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       ),
     })),
     'memos.delete': method(memosIdInputSchema, memosMemoOutputSchema, async (input) => ({
-      memo: requireMemos(services).delete(input.id, callerPrincipal()),
+      memo: await requireMemos(services).delete(input.id, callerPrincipal()),
     })),
     'memos.restore': method(memosIdInputSchema, memosMemoOutputSchema, async (input) => ({
-      memo: requireMemos(services).restore(input.id, callerPrincipal()),
+      memo: await requireMemos(services).restore(input.id, callerPrincipal()),
     })),
     'memos.groups.create': method(
       memosGroupsCreateInputSchema,
       memosGroupOutputSchema,
       async (input) => ({
-        group: requireMemos(services).createGroup(input.title, callerPrincipal()),
+        group: await requireMemos(services).createGroup(input.title, callerPrincipal()),
       }),
     ),
     'memos.groups.rename': method(
       memosGroupsRenameInputSchema,
       memosGroupOutputSchema,
       async (input) => ({
-        group: requireMemos(services).renameGroup(input.id, input.title, callerPrincipal()),
+        group: await requireMemos(services).renameGroup(input.id, input.title, callerPrincipal()),
       }),
     ),
     'memos.groups.move': method(
       memosGroupsMoveInputSchema,
       memosGroupOutputSchema,
       async (input) => ({
-        group: requireMemos(services).moveGroup(input.id, input.beforeId, callerPrincipal()),
+        group: await requireMemos(services).moveGroup(input.id, input.beforeId, callerPrincipal()),
       }),
     ),
     'memos.groups.delete': method(memosGroupsDeleteInputSchema, okOutputSchema, async (input) => {
-      requireMemos(services).deleteGroup(input.id, callerPrincipal());
+      await requireMemos(services).deleteGroup(input.id, callerPrincipal());
       return { ok: true as const };
     }),
     'memos.move': method(memosMoveInputSchema, memosMoveOutputSchema, async (input) => ({
-      memo: requireMemos(services).move(input.id, input.groupId, input.beforeId, callerPrincipal()),
+      memo: await requireMemos(services).move(
+        input.id,
+        input.groupId,
+        input.beforeId,
+        callerPrincipal(),
+      ),
     })),
 
     // --- 辅助阅读便签（main.db stickies；删除对话随 conversations FK 级联）。
@@ -2753,15 +2790,17 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // 过滤、按 id 写操作校验）；会话作用域便签照旧。无调用者 = 现状。 ---
     'stickies.list': method(stickiesListInputSchema, stickiesListOutputSchema, async () => {
       const principalId = callerPrincipal();
-      return { stickies: domain.stickies.list(principalId !== null ? principalId : undefined) };
+      return {
+        stickies: await domain.stickies.list(principalId !== null ? principalId : undefined),
+      };
     }),
     'stickies.create': method(
       stickiesCreateInputSchema,
       stickiesCreateOutputSchema,
       async (input) => {
-        domain.conversations.getOrThrow(input.conversationId);
+        await domain.conversations.getOrThrow(input.conversationId);
         return {
-          stickie: domain.stickies.create({ ...input, ownerPrincipalId: callerPrincipal() }),
+          stickie: await domain.stickies.create({ ...input, ownerPrincipalId: callerPrincipal() }),
         };
       },
     ),
@@ -2770,37 +2809,37 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       stickiesUpdateOutputSchema,
       async (input) => {
         const { id, ...patch } = input;
-        return { stickie: domain.stickies.update(id, patch, callerPrincipal()) };
+        return { stickie: await domain.stickies.update(id, patch, callerPrincipal()) };
       },
     ),
     'stickies.delete': method(
       stickiesDeleteInputSchema,
       stickiesDeleteOutputSchema,
       async (input) => {
-        domain.stickies.remove(input.id, callerPrincipal());
+        await domain.stickies.remove(input.id, callerPrincipal());
         return { ok: true as const };
       },
     ),
 
     // --- conversation notes（右栏 Bot 详情「便签」tab） ----------------------
     'notes.list': method(notesListInputSchema, notesListOutputSchema, async (input) => ({
-      notes: domain.conversationNotes.list(input.conversationId),
+      notes: await domain.conversationNotes.list(input.conversationId),
     })),
     'notes.create': method(notesCreateInputSchema, notesCreateOutputSchema, async (input) => {
-      domain.conversations.getOrThrow(input.conversationId);
-      return { note: domain.conversationNotes.create(input) };
+      await domain.conversations.getOrThrow(input.conversationId);
+      return { note: await domain.conversationNotes.create(input) };
     }),
     'notes.update': method(notesUpdateInputSchema, notesUpdateOutputSchema, async (input) => ({
-      note: domain.conversationNotes.update(input.id, input.text),
+      note: await domain.conversationNotes.update(input.id, input.text),
     })),
     'notes.delete': method(notesDeleteInputSchema, notesDeleteOutputSchema, async (input) => {
-      domain.conversationNotes.remove(input.id);
+      await domain.conversationNotes.remove(input.id);
       return { ok: true as const };
     }),
 
     // --- 左栏对话分组（main.db sidebar_sections / conversation_sidebar） ---
     'sidebar.get': method(sidebarGetInputSchema, sidebarLayoutOutputSchema, async () => ({
-      layout: domain.sidebar.layout(),
+      layout: await domain.sidebar.layout(),
     })),
     'sidebar.sections.create': method(
       sidebarSectionsCreateInputSchema,
@@ -2810,37 +2849,37 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'sidebar.sections.rename': method(
       sidebarSectionsRenameInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: domain.sidebar.rename(input.id, input.name) }),
+      async (input) => ({ layout: await domain.sidebar.rename(input.id, input.name) }),
     ),
     'sidebar.sections.delete': method(
       sidebarSectionsDeleteInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: domain.sidebar.remove(input.id) }),
+      async (input) => ({ layout: await domain.sidebar.remove(input.id) }),
     ),
     'sidebar.sections.move': method(
       sidebarSectionsMoveInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: domain.sidebar.move(input.id, input.beforeId) }),
+      async (input) => ({ layout: await domain.sidebar.move(input.id, input.beforeId) }),
     ),
     'sidebar.sections.collapse': method(
       sidebarSectionsCollapseInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: domain.sidebar.setCollapsed(input.id, input.collapsed) }),
+      async (input) => ({ layout: await domain.sidebar.setCollapsed(input.id, input.collapsed) }),
     ),
     'sidebar.assign': method(
       sidebarAssignInputSchema,
       sidebarLayoutOutputSchema,
       async (input) => ({
-        layout: domain.sidebar.assign(input.conversationId, input.sectionId),
+        layout: await domain.sidebar.assign(input.conversationId, input.sectionId),
       }),
     ),
     'sidebar.unassign': method(
       sidebarUnassignInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: domain.sidebar.unassign(input.conversationId) }),
+      async (input) => ({ layout: await domain.sidebar.unassign(input.conversationId) }),
     ),
     'sidebar.pin': method(sidebarPinInputSchema, sidebarLayoutOutputSchema, async (input) => ({
-      layout: domain.sidebar.setPinned(input.conversationId, input.pinned),
+      layout: await domain.sidebar.setPinned(input.conversationId, input.pinned),
     })),
     'sidebar.import': method(sidebarImportInputSchema, sidebarImportOutputSchema, async (input) =>
       domain.sidebar.importLayout(input.layout),
@@ -2851,29 +2890,29 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const principalId = callerPrincipal();
       return {
         watches:
-          services.watches?.listEntries(
+          (await services.watches?.listEntries(
             input.conversationId,
             principalId !== null ? principalId : undefined,
-          ) ?? [],
+          )) ?? [],
       };
     }),
     'watches.get': method(watchIdInputSchema, watchGetOutputSchema, async (input) => ({
-      watch: services.watches?.get(input.id) ?? null,
+      watch: (await services.watches?.get(input.id)) ?? null,
     })),
     'watches.pause': method(watchIdInputSchema, watchMutateOutputSchema, async (input) => {
       const watches = requireWatches(services);
-      watches.pauseWatch(input.id, callerPrincipal());
-      return { watch: watches.get(input.id)! };
+      await watches.pauseWatch(input.id, callerPrincipal());
+      return { watch: await watchAfterMutation(watches, input.id) };
     }),
     'watches.resume': method(watchIdInputSchema, watchMutateOutputSchema, async (input) => {
       const watches = requireWatches(services);
-      watches.resumeWatch(input.id, callerPrincipal());
-      return { watch: watches.get(input.id)! };
+      await watches.resumeWatch(input.id, callerPrincipal());
+      return { watch: await watchAfterMutation(watches, input.id) };
     }),
     'watches.stop': method(watchIdInputSchema, watchMutateOutputSchema, async (input) => {
       const watches = requireWatches(services);
-      watches.stopWatch(input.id, callerPrincipal());
-      return { watch: watches.get(input.id)! };
+      await watches.stopWatch(input.id, callerPrincipal());
+      return { watch: await watchAfterMutation(watches, input.id) };
     }),
 
     // --- triggers (D146)。62.11 C13：按调用者归属（同 watches 口径）。 ---
@@ -2881,45 +2920,45 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const principalId = callerPrincipal();
       return {
         triggers:
-          services.triggers?.listEntries(
+          (await services.triggers?.listEntries(
             input.conversationId,
             principalId !== null ? principalId : undefined,
-          ) ?? [],
+          )) ?? [],
       };
     }),
     'triggers.get': method(triggerIdInputSchema, triggerGetOutputSchema, async (input) => ({
-      trigger: services.triggers?.get(input.id) ?? null,
+      trigger: (await services.triggers?.get(input.id)) ?? null,
     })),
     'triggers.pause': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: triggers.pause(input.id, callerPrincipal()) };
+      return { trigger: await triggers.pause(input.id, callerPrincipal()) };
     }),
     'triggers.resume': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: triggers.resume(input.id, callerPrincipal()) };
+      return { trigger: await triggers.resume(input.id, callerPrincipal()) };
     }),
     'triggers.cancel': method(triggerIdInputSchema, triggerMutateOutputSchema, async (input) => {
       const triggers = requireTriggers(services);
-      return { trigger: triggers.cancel(input.id, callerPrincipal()) };
+      return { trigger: await triggers.cancel(input.id, callerPrincipal()) };
     }),
 
     // --- W8 共享浏览器资料 ---------------------------------------------------
     'browserProfiles.list': method(voidInput, browserProfilesListOutputSchema, async () => ({
-      profiles: domain.browserProfiles.list(),
+      profiles: await domain.browserProfiles.list(),
     })),
     'browserProfiles.create': method(
       browserProfilesCreateInputSchema,
       browserProfilesCreateOutputSchema,
       async (input) => {
-        const profile = domain.browserProfiles.create(input.name);
-        return { profile, profiles: domain.browserProfiles.list() };
+        const profile = await domain.browserProfiles.create(input.name);
+        return { profile, profiles: await domain.browserProfiles.list() };
       },
     ),
     'browserProfiles.rename': method(
       browserProfilesRenameInputSchema,
       browserProfilesMutateOutputSchema,
       async (input) => {
-        const profiles = domain.browserProfiles.rename(input.id, input.name);
+        const profiles = await domain.browserProfiles.rename(input.id, input.name);
         return { profiles };
       },
     ),
@@ -2929,7 +2968,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         const { movedBotIds, interrupted } = await domain.browserProfiles.delete(input.id);
         publishInterrupted(interrupted, 'browser_profile');
-        return { profiles: domain.browserProfiles.list(), movedBotIds, interrupted };
+        return { profiles: await domain.browserProfiles.list(), movedBotIds, interrupted };
       },
     ),
     'browserProfiles.clear': method(
@@ -2937,7 +2976,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       browserProfilesMutateOutputSchema,
       async (input) => {
         await domain.browserProfiles.clear(input.id);
-        return { profiles: domain.browserProfiles.list() };
+        return { profiles: await domain.browserProfiles.list() };
       },
     ),
     // D80 offer cards: deterministic creation / decline, no bot wake-up.
@@ -2947,7 +2986,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         if (!services.schedules) throw new AppError('NOT_IMPLEMENTED', '定时服务未就绪');
         // 62.11 C13：有调用者时新建排期落调用者（并做会话资格校验）。
-        return { schedule: services.schedules.acceptOffer(input.messageId, callerPrincipal()) };
+        return {
+          schedule: await services.schedules.acceptOffer(input.messageId, callerPrincipal()),
+        };
       },
     ),
     'schedules.declineOffer': method(
@@ -2955,7 +2996,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       schedulesDeclineOfferOutputSchema,
       async (input) => {
         if (!services.schedules) throw new AppError('NOT_IMPLEMENTED', '定时服务未就绪');
-        services.schedules.declineOffer(input.messageId);
+        await services.schedules.declineOffer(input.messageId);
         return { ok: true as const };
       },
     ),
@@ -2964,7 +3005,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'share.failed.list': method(
       shareFailedListInputSchema,
       shareFailedListOutputSchema,
-      async () => ({ items: requireShare(services).listFailed() }),
+      async () => ({ items: await requireShare(services).listFailed() }),
     ),
     'share.failed.retry': method(
       shareFailedRetryInputSchema,
@@ -2972,7 +3013,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => requireShare(services).retry(input),
     ),
     'share.failed.discard': method(shareFailedDiscardInputSchema, okOutputSchema, async (input) => {
-      requireShare(services).discard(input);
+      await requireShare(services).discard(input);
       return { ok: true as const };
     }),
     // D96 远程遥控：全部委托给收发中枢（remote/hub.ts）；handlers 对本机与
@@ -2991,7 +3032,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'remote.revokeDevice': method(
       remoteRevokeDeviceInputSchema,
       remoteRevokeDeviceOutputSchema,
-      async (input) => ({ device: requireRemote(services).revokeDevice(input.deviceId) }),
+      async (input) => ({ device: await requireRemote(services).revokeDevice(input.deviceId) }),
     ),
     'remote.devices': method(voidInput, remoteDevicesOutputSchema, async () =>
       requireRemote(services).devices(),
@@ -3113,6 +3154,19 @@ function requireMemos(services: CoreServices): MemoService {
 function requireWatches(services: CoreServices): WatchService {
   if (!services.watches) throw new AppError('NOT_IMPLEMENTED', '监看服务未就绪');
   return services.watches;
+}
+
+/**
+ * 变更类 watches 方法回读监看：调用刚返回，行应存在；不存在说明并发删除，
+ * 按契约（mutate 输出要求非 null）报 NOT_FOUND，而不是把 null 塞给前端。
+ */
+async function watchAfterMutation(
+  watches: WatchService,
+  id: string,
+): Promise<NonNullable<Awaited<ReturnType<WatchService['get']>>>> {
+  const watch = await watches.get(id);
+  if (watch === null) throw new AppError('NOT_FOUND', '监看不存在');
+  return watch;
 }
 
 /** D146: 条件触发器服务。 */

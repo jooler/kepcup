@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  */
 export interface ToolCallScope {
   /** Finalizers keyed for dedupe; run once when the tool call ends. */
-  readonly onEnd: Map<string, () => void>;
+  readonly onEnd: Map<string, () => void | Promise<void>>;
   /**
    * True once the call returned. Work the tool left running in the background
    * still sees this scope; it must finalize on the spot instead of queueing.
@@ -41,7 +41,7 @@ export interface ToolCallEffectHooks {
    * 提示）。null = 照常审批（无台账行、不在任务里、别的 run、参数含脱敏占位、
    * 没有可比的更早行）。
    */
-  approvalGate?(runId?: string, kind?: string): EffectApprovalGate | null;
+  approvalGate?(runId?: string, kind?: string): Promise<EffectApprovalGate | null>;
   /** W4: the call now waits on the user's decision — its ledger row is `intended`. */
   approvalWaiting?(runId?: string): void;
   /** W4: the approval was granted — the row goes back to `executing`. */
@@ -71,10 +71,20 @@ export interface EffectApprovalGate {
 
 const storage = new AsyncLocalStorage<ToolCallScope>();
 
-/** Runs `fn` as one tool call; finalizers run after it settles (success or throw). */
+/**
+ * Runs `fn` as one tool call; finalizers run after it settles (success or
+ * throw), in registration order and **awaited**: a once grant's revocation is
+ * committed before the call is considered over. A failing finalizer is
+ * reported through `onFinalizerError` and otherwise ignored — it must never
+ * replace the call's own result or error.
+ */
 export async function runInToolCall<T>(
   fn: () => Promise<T>,
-  options: { effect?: ToolCallEffectHooks } = {},
+  options: {
+    effect?: ToolCallEffectHooks;
+    /** Where a failed finalizer goes (it never affects the call's outcome). */
+    onFinalizerError?: (error: unknown) => void;
+  } = {},
 ): Promise<T> {
   const scope: ToolCallScope = {
     onEnd: new Map(),
@@ -87,9 +97,15 @@ export async function runInToolCall<T>(
     scope.ended = true;
     for (const finalize of scope.onEnd.values()) {
       try {
-        finalize();
-      } catch {
-        // A finalizer failure must never turn into a tool failure.
+        await finalize();
+      } catch (error) {
+        // A finalizer failure must never turn into a tool failure — nor mask
+        // the tool's own result / error (this is a `finally`).
+        try {
+          options.onFinalizerError?.(error);
+        } catch {
+          // Reporting must not fail the call either.
+        }
       }
     }
   }

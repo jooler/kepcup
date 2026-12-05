@@ -75,7 +75,7 @@ async function existsChecked(
   p: string,
   toolName: string,
 ): Promise<boolean> {
-  const decision = gateway.checkPath(identity, p, 'read');
+  const decision = await gateway.checkPath(identity, p, 'read');
   if (decision.kind === 'needs_grant') {
     const resolved = await checked(identity, gateway, p, 'read', toolName);
     return existsSync(resolved);
@@ -90,13 +90,13 @@ async function existsChecked(
  * D123: a target outside the task's declared write domain is refused with
  * WRITE_OUT_OF_DOMAIN at the same front gate.
  */
-function assertMayWrite(
+async function assertMayWrite(
   identity: ToolContext['identity'],
   gateway: ToolGateway,
   target?: string,
-): void {
+): Promise<void> {
   if (target !== undefined) {
-    const decision = gateway.checkPath(identity, target, 'write');
+    const decision = await gateway.checkPath(identity, target, 'write');
     if (decision.kind === 'forbidden' && decision.claimed === true) {
       throw new AppError('WRITE_CLAIMED', decision.reason);
     }
@@ -108,7 +108,7 @@ function assertMayWrite(
     }
     return;
   }
-  const denial = gateway.writeDenial(identity);
+  const denial = await gateway.writeDenial(identity);
   if (denial !== null) throw new AppError('RUN_READ_ONLY', denial);
 }
 
@@ -194,7 +194,7 @@ interface PiToolLike {
 
 interface WrapOptions {
   /** Runs before the underlying tool (status-line progress, D75 write guard); an AppError it throws becomes the tool error. */
-  before?(params: unknown, ctx: ToolContext): void;
+  before?(params: unknown, ctx: ToolContext): void | Promise<void>;
   /** D93 P3: spill oversized output to the workspace (task runs only). */
   spill?: ToolOutputSpill | undefined;
 }
@@ -212,7 +212,9 @@ export function wrapPiTool(
     parameters: def.parameters,
     execute: async (params, ctx): Promise<ToolResult> => {
       try {
-        options?.before?.(params, ctx);
+        // The write guard is async (gateway.checkPath): its rejection must
+        // become this tool's error, not an unhandled rejection.
+        await options?.before?.(params, ctx);
         const result = (await def.execute('call', params, ctx.signal, undefined, {
           cwd: workspacePath,
         })) as PiToolResult;
@@ -249,7 +251,7 @@ export function wrapPiTool(
         // D93 P3: a huge output goes to the workspace; the model only gets a
         // head/tail summary + the file path. Write failure falls back to the
         // existing truncation below.
-        const spilled = nested ? null : (options?.spill?.spill(redacted) ?? null);
+        const spilled = nested ? null : ((await options?.spill?.spill(redacted)) ?? null);
         const truncated = nested
           ? { text: redacted, truncated: false }
           : truncateToBudget(redacted, TOOL_OUTPUT_MAX_CHARS);
@@ -349,7 +351,7 @@ export function extractViolationPaths(violations: Array<{ line: string }>): stri
 type BlockedWriteClass = 'domain' | 'claim' | 'readOnly' | 'grantable';
 
 function classifyBlockedWrite(
-  verdict: ReturnType<ToolGateway['checkPath']> | null,
+  verdict: Awaited<ReturnType<ToolGateway['checkPath']>> | null,
 ): BlockedWriteClass {
   if (verdict === null || verdict.kind !== 'forbidden') return 'grantable';
   if (verdict.outOfDomain === true) return 'domain';
@@ -418,16 +420,16 @@ export function buildCodingTools(
         change: existed ? 'modified' : 'created',
         ...(size !== undefined ? { size } : {}),
       });
-      gateway.audit(identity, 'fs_write', { path: resolved, tool: 'write' });
+      await gateway.audit(identity, 'fs_write', { path: resolved, tool: 'write' });
       // D140-1: first writer wins — the successful write auto-claims the path.
-      gateway.noteFileWritten(identity, resolved);
+      await gateway.noteFileWritten(identity, resolved);
     },
     mkdir: async (dir: string) => {
       const resolved = await checked(identity, gateway, dir, 'write', 'write');
       mkdirSync(resolved, { recursive: true });
-      gateway.audit(identity, 'fs_write', { path: resolved, tool: 'write', op: 'mkdir' });
+      await gateway.audit(identity, 'fs_write', { path: resolved, tool: 'write', op: 'mkdir' });
       // D140-1: claiming the created directory keeps peers out of its subtree.
-      gateway.noteFileWritten(identity, resolved);
+      await gateway.noteFileWritten(identity, resolved);
     },
   };
 
@@ -499,7 +501,7 @@ export function buildCodingTools(
         void cwd; // commands always run in the workspace
         // 任务派发摩擦③：对话轮的 bash 只放行只读命令。写入 / 状态变更 /
         // 联网 / 执行语义的命令直接拒绝，并引导拉任务（不在这里排队）。
-        if (readOnlyBash && !isReadOnlyCommand(command)) {
+        if (readOnlyBash && !(await isReadOnlyCommand(command))) {
           options.onData(
             Buffer.from(
               `[对话轮只执行只读命令] \`${shortCommand(command)}\` 不是只读命令（会修改文件/状态或需要联网/执行代码）。` +
@@ -554,7 +556,9 @@ export function buildCodingTools(
             };
             for (const item of blocked) {
               const verdict =
-                item.mode === 'write' ? gateway.checkPath(identity, item.path, 'write') : null;
+                item.mode === 'write'
+                  ? await gateway.checkPath(identity, item.path, 'write')
+                  : null;
               buckets[classifyBlockedWrite(verdict)].push(item.path);
             }
             const { domain, claim, readOnly, grantable } = buckets;
@@ -596,17 +600,21 @@ export function buildCodingTools(
             // single access card (`ensurePathAccessBatch`) — one decision
             // grants them all with the same duration.
             if (identity.loopType !== 'turn' && result.exitCode !== 0) {
-              const grantableItems = blocked
-                .filter(
-                  (violation) =>
-                    gateway.checkPath(identity, violation.path, violation.mode).kind ===
-                    'needs_grant',
-                )
-                .map((violation) => ({
+              // checkPath 是异步的：先逐个判定 needs_grant，再组装这一批卡。
+              const grantableItems: Array<{
+                path: string;
+                mode: 'read' | 'write';
+                reason: string;
+              }> = [];
+              for (const violation of blocked) {
+                const verdict = await gateway.checkPath(identity, violation.path, violation.mode);
+                if (verdict.kind !== 'needs_grant') continue;
+                grantableItems.push({
                   path: violation.path,
                   mode: violation.mode,
                   reason: '执行 bash 需要访问该路径',
-                }));
+                });
+              }
               const granted: string[] = [];
               const refused: string[] = [];
               let approvedDuration: 'once' | 'task' | 'conversation' | undefined;
@@ -634,9 +642,7 @@ export function buildCodingTools(
                     : approvedDuration === 'conversation'
                       ? '本对话内一直有效'
                       : '授权仅对下一次工具调用有效';
-                notes.push(
-                  `[授权] 用户已允许${granted.join('、')}；${hold}，请重新执行命令。`,
-                );
+                notes.push(`[授权] 用户已允许${granted.join('、')}；${hold}，请重新执行命令。`);
               }
               if (refused.length > 0) {
                 notes.push(
@@ -656,17 +662,17 @@ export function buildCodingTools(
   const codingTools = [
     wrapPiTool(read, baseDir, secrets, spillOption(deps.toolOutputSpill)),
     wrapPiTool(write, baseDir, secrets, {
-      before: (params, ctx) => {
+      before: async (params, ctx) => {
         const target = (params as { path?: string }).path;
-        assertMayWrite(identity, gateway, target);
+        await assertMayWrite(identity, gateway, target);
         if (target !== undefined) ctx.progress(`正在写入 ${shortCommand(target)}`);
       },
       ...(deps.toolOutputSpill !== undefined ? { spill: deps.toolOutputSpill } : {}),
     }),
     wrapPiTool(edit, baseDir, secrets, {
-      before: (params, ctx) => {
+      before: async (params, ctx) => {
         const target = (params as { path?: string }).path;
-        assertMayWrite(identity, gateway, target);
+        await assertMayWrite(identity, gateway, target);
         if (target !== undefined) ctx.progress(`正在编辑 ${shortCommand(target)}`);
       },
       ...(deps.toolOutputSpill !== undefined ? { spill: deps.toolOutputSpill } : {}),

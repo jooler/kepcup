@@ -23,7 +23,10 @@
  * is never swept into a transaction someone else rolls back, which is what a
  * pooled PostgreSQL adapter does by construction. A `transaction` or `close`
  * requested on the root handle meanwhile waits in the same queue, in order.
- * `close` waits for the transaction in flight before it closes the connection.
+ * `close` waits for the transaction in flight before it closes the connection,
+ * but no longer than `CLOSE_WAIT_MAX_MS`: a callback that has not returned by
+ * then has the connection closed under it, is rolled back and fails with
+ * `DB_CLOSED`.
  *
  * The callback must do its database work through the `tx` handle it receives;
  * `tx.transaction` nests through `SAVEPOINT kepcup_sp_<n>` (a name that never
@@ -71,7 +74,8 @@
  * for that long waits on something that is not database work or that never
  * completes: other code cannot wait on it for good, and running its requests
  * inside a transaction that may never commit would not help it either. The
- * transaction itself is left to its callback, and a close keeps waiting for it.
+ * transaction itself is left to its callback; only `close` puts an end to it
+ * (see "Transactions").
  *
  * A transaction that has done database work in the meantime is not flagged: the
  * timer starts over. So requests from inside are flagged whenever the
@@ -80,10 +84,11 @@
  * production fallback then equals what synchronous code does today. The
  * timeout must therefore sit far above any pause the process can take,
  * synchronous ones included: they delay the transaction and its timer alike. A
- * queued `close` alone is never flagged, it just waits. Being `unref`'d, the
- * timer only fires while something else keeps the event loop alive. The timeout
- * is 2000 ms where `__KEPCUP_TEST_HOOKS__` is on and 10000 ms in the packaged
- * bundle; `KEPCUP_DB_TX_STALL_MS` overrides both.
+ * queued `close` alone is never flagged, it just waits, up to the bound that
+ * `close` has of its own. Being `unref`'d, the timer only fires while
+ * something else keeps the event loop alive. The timeout is 2000 ms where
+ * `__KEPCUP_TEST_HOOKS__` is on and 10000 ms in the packaged bundle;
+ * `KEPCUP_DB_TX_STALL_MS` overrides both.
  *
  * ## External transactions (transition period only)
  * Code not yet converted opens transactions on the raw handle with
@@ -141,7 +146,8 @@ export interface SqliteDatabaseOptions {
   logger?: SqliteAdapterLogger | undefined;
   /**
    * Stall-guard timeout in milliseconds (see the module doc). `KEPCUP_DB_TX_STALL_MS`
-   * applies when omitted.
+   * applies when omitted. Also bounds how long `close` waits, at most
+   * `CLOSE_WAIT_MAX_MS`.
    */
   stallMs?: number | undefined;
   /**
@@ -257,6 +263,25 @@ const STALL_MS_PRODUCTION = 10_000;
  * tests.
  */
 const STALL_LONG_STOP_WINDOWS = 3;
+/**
+ * Longest a `close` waits for the transaction in flight, whatever the stall
+ * timeout is: the wait is `STALL_LONG_STOP_WINDOWS` stall timeouts at most,
+ * and this value when that is more. One second, because:
+ *
+ * - a callback that keeps to its database work is over in milliseconds, every
+ *   statement being synchronous, so the wait normally ends as soon as the
+ *   callback does and the bound costs nothing;
+ * - the desktop gives the whole core 5 s to shut down before it kills the
+ *   process (`CORE_SHUTDOWN_TIMEOUT_MS`), and core closes its handles one
+ *   after the other (memory databases, wiki indexes, main, runs), so no single
+ *   handle may take a large share of that;
+ * - `STALL_LONG_STOP_WINDOWS` stall timeouts would be 30 s in production and
+ *   6 s where `__KEPCUP_TEST_HOOKS__` is on, both past that budget.
+ *
+ * What the interrupted transaction had written is rolled back, exactly as it
+ * would be by the process kill the bound stands in for.
+ */
+const CLOSE_WAIT_MAX_MS = 1_000;
 /** Stack frames captured for the stall guard (the callers' frames follow this adapter's). */
 const STACK_FRAMES = 30;
 /** Stack frames shown per transaction origin and queued request, after the adapter's are dropped. */
@@ -389,32 +414,51 @@ class SqliteHandle implements Database {
   /**
    * Closes the connection once the transaction in flight, if any, has ended,
    * which is what makes that transaction's commit survive the close. The wait
-   * has no upper bound: it lasts as long as the callback of that transaction,
-   * so a callback awaiting what never comes keeps the connection open.
+   * is bounded (`CLOSE_WAIT_MAX_MS`): a callback that has not returned by then
+   * is not waited for any longer. The connection is closed under it, which
+   * rolls back what it had written, an error naming where the transaction was
+   * opened is logged, and this close fails with `DB_TX_SCOPE`.
    */
   close(): Promise<void> {
     const { connection } = this;
     if (this.scope !== null) return Promise.reject(scopeCloseError());
     if (connection.closed) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
+      let timer: NodeJS.Timeout | null = null;
+      const settle = (error?: unknown): void => {
+        if (timer !== null) clearTimeout(timer);
+        if (error === undefined) resolve();
+        else reject(error);
+      };
       const start = (): void => {
         if (connection.closed) {
-          resolve();
+          settle();
           return;
         }
         try {
           closeConnection(connection);
-          resolve();
+          settle();
         } catch (error) {
-          reject(error);
+          settle(error);
         }
       };
-      if (connection.tx !== null) {
-        // A close alone is nothing the stall guard acts on: it simply waits.
-        connection.queue.push({ kind: 'close', run: start });
-      } else {
+      if (connection.tx === null) {
         start();
+        return;
       }
+      // A close alone is nothing the stall guard acts on, so it would wait for
+      // good: its own timer puts an end to that.
+      const entry: QueuedClose = { kind: 'close', run: start };
+      connection.queue.push(entry);
+      // Not `unref`'d: a close is something its caller waits for, and must
+      // get an answer from even when nothing else keeps the process alive.
+      timer = setTimeout(
+        closeUnderTransaction,
+        closeWaitLimitMs(connection),
+        connection,
+        entry,
+        settle,
+      );
     });
   }
 }
@@ -593,13 +637,16 @@ async function runBegin<T>(
       fn(new SqliteHandle(connection, scope)),
     );
     scope.done = true;
+    // Closed under the transaction by a close that stopped waiting: there is
+    // nothing left to commit, the close rolled the transaction back.
+    if (connection.closed) throw closedUnderTransactionError();
     connection.raw.exec('COMMIT');
     return result;
   } catch (error) {
     scope.done = true;
     // Same recovery as better-sqlite3: undo what is left of the transaction (a
     // failed COMMIT may have ended it already). Not in a transaction that is
-    // not this one.
+    // not this one, which a closed connection no longer is.
     if (inSameTransaction(connection, scope)) {
       try {
         connection.raw.exec('ROLLBACK');
@@ -639,6 +686,9 @@ async function runSavepoint<T>(
     const result = await inCallbackContext(connection, () =>
       fn(new SqliteHandle(connection, scope)),
     );
+    // Closed under the transaction by a close that stopped waiting: nothing
+    // is released on a closed connection, and nothing was committed.
+    if (connection.closed) throw closedUnderTransactionError();
     if (!inSameTransaction(connection, scope)) {
       // Outside its transaction, RELEASE would fail, or end a transaction
       // this savepoint is not part of.
@@ -699,6 +749,12 @@ function dequeueNext(connection: Connection): void {
 function closeConnection(connection: Connection): void {
   connection.closed = true;
   disarmStall(connection);
+  // Reached with a transaction open only when a close gave up waiting for it:
+  // for this connection that transaction is over; its callback, should it
+  // still be running, finds the connection closed.
+  connection.tx = null;
+  connection.txOrigin = null;
+  connection.quietWindows = 0;
   for (const entry of connection.queue.splice(0)) {
     if (entry.kind === 'close') entry.run();
     else entry.reject(handleClosedError());
@@ -709,6 +765,38 @@ function closeConnection(connection: Connection): void {
     if (connection.raw.open) closeDatabase(connection.raw);
   } finally {
     connection.onClosed?.();
+  }
+}
+
+/** How long a `close` waits at most for the transaction in flight. */
+function closeWaitLimitMs(connection: Connection): number {
+  return Math.min(STALL_LONG_STOP_WINDOWS * stallTimeoutMs(connection), CLOSE_WAIT_MAX_MS);
+}
+
+/**
+ * Ends the wait of the close `entry`: the transaction in flight on
+ * `connection` is still not over, so the connection is closed under it and
+ * that close fails. `settle` ends the close; it is called once, the entry
+ * being taken out of both queues first.
+ */
+function closeUnderTransaction(
+  connection: Connection,
+  entry: QueuedClose,
+  settle: (error?: unknown) => void,
+): void {
+  connection.queue = connection.queue.filter((queued) => queued !== entry);
+  connection.lockWaiters = connection.lockWaiters.filter((run) => run !== entry.run);
+  const waitedMs = closeWaitLimitMs(connection);
+  connection.logger.error(
+    { waitedMs, transactionStack: stackOf(connection.txOrigin) },
+    'sqlite: close() gave up waiting for the transaction in flight; the connection was closed under it and the transaction is rolled back',
+  );
+  try {
+    // Runs the other closes waiting behind the transaction, and refuses everything else queued.
+    closeConnection(connection);
+    settle(closeTimedOutError(waitedMs));
+  } catch (error) {
+    settle(error);
   }
 }
 
@@ -835,6 +923,20 @@ function handleClosedError(): AppError {
 
 function scopeEndedError(): AppError {
   return new AppError('DB_CLOSED', 'This transaction has ended; its handle can no longer be used.');
+}
+
+function closedUnderTransactionError(): AppError {
+  return new AppError(
+    'DB_CLOSED',
+    'The database was closed while this transaction was in flight; it was not committed.',
+  );
+}
+
+function closeTimedOutError(waitedMs: number): AppError {
+  return new AppError(
+    'DB_TX_SCOPE',
+    `close() waited ${waitedMs} ms for the transaction in flight and gave up: the connection was closed under it and the transaction is rolled back.`,
+  );
 }
 
 function scopeCloseError(): AppError {

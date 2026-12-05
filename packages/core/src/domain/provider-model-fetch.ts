@@ -174,9 +174,7 @@ export async function fetchProviderModels(deps: {
   try {
     body = JSON.parse(await response.text());
   } catch {
-    throw mapProviderError(
-      new Error('模型列表响应不是 JSON，请检查 Base URL 与数据风格是否匹配'),
-    );
+    throw mapProviderError(new Error('模型列表响应不是 JSON，请检查 Base URL 与数据风格是否匹配'));
   }
   try {
     return parseModelsResponse(body);

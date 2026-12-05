@@ -3,7 +3,12 @@ import type { CoreLogger } from '../infra/logger.js';
 import { SrtSandboxBackend } from './backend-srt.js';
 import { WslSandboxBackend } from './backend-wsl.js';
 import type { WslRunner, WslSetup } from './wsl/setup.js';
-import { LimaSandboxBackend, PodmanSandboxBackend, type ContainerBackendOptions } from './backend-container.js';
+import type { MountRegistration } from './wsl/mounts.js';
+import {
+  LimaSandboxBackend,
+  PodmanSandboxBackend,
+  type ContainerBackendOptions,
+} from './backend-container.js';
 import { UnavailableSandboxBackend, type SandboxBackend } from './types.js';
 
 export type {
@@ -18,17 +23,18 @@ export { buildSandboxPolicy, alwaysDeniedAddresses } from './policy.js';
 export { readOnlyRoots, sensitivePaths, isInsidePath } from './sensitive-paths.js';
 export { WslSetup, createWslRunner, type WslRunner } from './wsl/setup.js';
 export { LimaSetup } from './lima/setup.js';
-export type {
-  LimaSetupAction,
-  LimaSetupPhase,
-  LimaStatusReport,
-} from './lima/setup.js';
+export type { LimaSetupAction, LimaSetupPhase, LimaStatusReport } from './lima/setup.js';
 export { LIMA_VM_NAME } from './lima/constants.js';
 
 /** Test/ops hook: `KEPCUP_SANDBOX=off` disables command execution entirely. */
 function sandboxDisabled(env: NodeJS.ProcessEnv): boolean {
   return env.KEPCUP_SANDBOX === 'off';
 }
+
+/** Nothing is mountable until start.ts wires the real registration (fail closed). */
+const EMPTY_MOUNT_REGISTRATION: MountRegistration = {
+  registeredWindowsPaths: async () => [],
+};
 
 export interface CreateSandboxBackendInput {
   paths: AppPaths;
@@ -41,9 +47,9 @@ export interface CreateSandboxBackendInput {
    * `setRegistration` once the domain services exist, and until then the
    * default registration is empty (probe-independent; exec fails closed).
    */
-  mountRegistration?: { registeredWindowsPaths(): readonly string[] };
-  /** P06 distro toolchain PATH prefix provider (WSL backend, Windows). */
-  distroToolchainPrefix?: () => string | null;
+  mountRegistration?: MountRegistration;
+  /** P06 distro toolchain PATH prefix provider (WSL backend, Windows; async — reads settings). */
+  distroToolchainPrefix?: () => Promise<string | null>;
   /**
    * P12-B test seam (e2e): replaces the production wsl.exe runner so the
    * wizard state machine is drivable on non-Windows dev machines. The default
@@ -66,7 +72,9 @@ export interface CreateSandboxBackendInput {
 export function createSandboxBackend(input: CreateSandboxBackendInput): SandboxBackend {
   const platform = input.platform ?? process.platform;
   if (sandboxDisabled(input.env)) {
-    return new UnavailableSandboxBackend('沙箱已在环境中被禁用（KEPCUP_SANDBOX=off），命令不会执行');
+    return new UnavailableSandboxBackend(
+      '沙箱已在环境中被禁用（KEPCUP_SANDBOX=off），命令不会执行',
+    );
   }
   if (platform === 'win32') {
     return new WslSandboxBackend({
@@ -74,7 +82,7 @@ export function createSandboxBackend(input: CreateSandboxBackendInput): SandboxB
       logger: input.logger,
       platform,
       cacheDirs: wslCacheDirs(input.paths),
-      registration: input.mountRegistration ?? { registeredWindowsPaths: () => [] },
+      registration: input.mountRegistration ?? EMPTY_MOUNT_REGISTRATION,
       ...(input.distroToolchainPrefix !== undefined
         ? { distroToolchainPrefix: input.distroToolchainPrefix }
         : {}),
@@ -103,7 +111,7 @@ export function createEnhancedSandboxBackend(input: {
   logger: CoreLogger;
   env: NodeJS.ProcessEnv;
   platform?: string;
-  mountRegistration?: { registeredWindowsPaths(): readonly string[] };
+  mountRegistration?: MountRegistration;
 }): SandboxBackend | null {
   const platform = input.platform ?? process.platform;
   if (sandboxDisabled(input.env)) return null;
@@ -111,10 +119,12 @@ export function createEnhancedSandboxBackend(input: {
   const containerOpts: ContainerBackendOptions = {
     logger: input.logger,
     platform,
-    registration: input.mountRegistration ?? { registeredWindowsPaths: () => [] },
+    registration: input.mountRegistration ?? EMPTY_MOUNT_REGISTRATION,
     dataHome: input.paths.home,
   };
-  return platform === 'darwin' ? new LimaSandboxBackend(containerOpts) : new PodmanSandboxBackend(containerOpts);
+  return platform === 'darwin'
+    ? new LimaSandboxBackend(containerOpts)
+    : new PodmanSandboxBackend(containerOpts);
 }
 
 /** Windows cache directories rewritten to the in-distro cache root (WSL). */

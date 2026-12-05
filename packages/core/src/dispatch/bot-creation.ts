@@ -42,25 +42,23 @@ export interface CreatedBotRecord {
  * `ownerPrincipalId`（62.11 C3）：提议确认发生在某个会话里——新建 Bot 的私聊
  * 归该会话的 owner（缺省 / null = 单用户桶，行为不变）。
  */
-export function createProposedBotRecord(
+export async function createProposedBotRecord(
   deps: Pick<ProposedBotDeps, 'bots' | 'conversations'>,
   item: ButlerProposedBot,
   slot: number,
   runtime?: Partial<Pick<BotProfile['runtime'], 'model' | 'light_model' | 'agent'>>,
   ownerPrincipalId?: string | null,
-): CreatedBotRecord {
+): Promise<CreatedBotRecord> {
   // 只写 Profile 的配置值（'' = 跟随设置默认）；选取仍由 llm-router 负责。
   const overrides = runtime ?? (item.model.length > 0 ? { model: item.model } : undefined);
-  const bot = deps.bots.create({
+  const bot = await deps.bots.create({
     identity: { name: item.name, bio: item.bio, avatar: proposedBotAvatar(slot) },
     role: { expertise: item.expertise, responsibilities: item.responsibilities },
     ...(overrides !== undefined ? { runtime: { ...overrides } as BotProfile['runtime'] } : {}),
   });
-  const { conversation, created } = deps.conversations.openDirect(
+  const { conversation, created } = await deps.conversations.openDirect(
     bot.id,
-    ownerPrincipalId != null && ownerPrincipalId.length > 0
-      ? { ownerPrincipalId }
-      : undefined,
+    ownerPrincipalId != null && ownerPrincipalId.length > 0 ? { ownerPrincipalId } : undefined,
   );
   return { bot, conversation, opened: created };
 }
@@ -84,13 +82,13 @@ export function announceCreatedBot(
  * D80: the kept routines go into the new bot's direct chat (their receipt cards are the
  * first thing the user sees there). Returns one line per created / failed routine.
  */
-export function createProposedRoutines(
+export async function createProposedRoutines(
   deps: Pick<ProposedBotDeps, 'schedule' | 'logger'>,
   record: CreatedBotRecord,
   item: ButlerProposedBot,
   keep: (routineIndex: number) => boolean,
   logContext: Record<string, unknown>,
-): { lines: string[]; failures: string[] } {
+): Promise<{ lines: string[]; failures: string[] }> {
   const lines: string[] = [];
   const failures: string[] = [];
   const schedule = deps.schedule;
@@ -101,7 +99,7 @@ export function createProposedRoutines(
       continue;
     }
     try {
-      const row = schedule.createFromWhen({
+      const row = await schedule.createFromWhen({
         botId: record.bot.id,
         conversationId: record.conversation.id,
         when: routine.when,

@@ -18,11 +18,15 @@ import { formatBytes } from './wiki.js';
  */
 
 export interface HandoverWidgetPort {
-  candidates(botId: string): WidgetHandoverCandidate[];
-  conversationScopedCount(botId: string): number;
-  findCopy(widgetId: string, toBotId: string): string | null;
-  blocker(widgetId: string, toBotId: string, toName: string): string | null;
-  copy(widgetId: string, toBotId: string, toName: string): { widgetId: string; versions: number };
+  candidates(botId: string): Promise<WidgetHandoverCandidate[]>;
+  conversationScopedCount(botId: string): Promise<number>;
+  findCopy(widgetId: string, toBotId: string): Promise<string | null>;
+  blocker(widgetId: string, toBotId: string, toName: string): Promise<string | null>;
+  copy(
+    widgetId: string,
+    toBotId: string,
+    toName: string,
+  ): Promise<{ widgetId: string; versions: number }>;
 }
 
 export interface WidgetAdapterDeps {
@@ -50,9 +54,9 @@ export class WidgetAdapter implements HandoverAdapter {
     return keyId(key, 'widget') !== null;
   }
 
-  #candidate(botId: string, key: string): WidgetHandoverCandidate | null {
+  async #candidate(botId: string, key: string): Promise<WidgetHandoverCandidate | null> {
     const id = keyId(key, 'widget') ?? '';
-    return this.#deps.widgets.candidates(botId).find((w) => w.widgetId === id) ?? null;
+    return (await this.#deps.widgets.candidates(botId)).find((w) => w.widgetId === id) ?? null;
   }
 
   #entry(widget: WidgetHandoverCandidate): HandoverEntry {
@@ -75,23 +79,27 @@ export class WidgetAdapter implements HandoverAdapter {
     };
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    return this.#deps.widgets.candidates(botId).map((widget) => this.#entry(widget));
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    return (await this.#deps.widgets.candidates(botId)).map((widget) => this.#entry(widget));
   }
 
-  summary(botId: string): string | null {
-    const scoped = this.#deps.widgets.conversationScopedCount(botId);
+  async summary(botId: string): Promise<string | null> {
+    const scoped = await this.#deps.widgets.conversationScopedCount(botId);
     return scoped > 0
       ? `另有 ${scoped} 个会话级组件只属于所在对话，不移交（只有 Bot 级组件可以复制）`
       : null;
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'copy') return '组件只能复制';
-    const widget = this.#candidate(ctx.fromBot.id, key);
+    const widget = await this.#candidate(ctx.fromBot.id, key);
     if (widget === null) return `${ctx.fromBot.name} 已没有这个 Bot 级组件`;
     if (ctx.toBot === null) return null;
-    return this.#deps.widgets.blocker(widget.widgetId, ctx.toBot.id, ctx.toName);
+    return await this.#deps.widgets.blocker(widget.widgetId, ctx.toBot.id, ctx.toName);
   }
 
   async apply(
@@ -99,12 +107,12 @@ export class WidgetAdapter implements HandoverAdapter {
     key: string,
   ): Promise<{ result: Record<string, unknown> }> {
     const id = keyId(key, 'widget') ?? '';
-    const copy = this.#deps.widgets.copy(id, ctx.toBot.id, ctx.toName);
+    const copy = await this.#deps.widgets.copy(id, ctx.toBot.id, ctx.toName);
     return { result: { widgetId: copy.widgetId, copiedCount: copy.versions } };
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): boolean {
-    return this.#deps.widgets.findCopy(keyId(key, 'widget') ?? '', ctx.toBot.id) !== null;
+  async isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<boolean> {
+    return (await this.#deps.widgets.findCopy(keyId(key, 'widget') ?? '', ctx.toBot.id)) !== null;
   }
 
   describe(entry: HandoverEntry, _action: HandoverAction, toName: string): string {

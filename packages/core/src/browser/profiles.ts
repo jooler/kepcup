@@ -55,9 +55,9 @@ export class BrowserProfilesService {
   }
 
   /** Profiles with the (active) bots currently on each. */
-  list(): BrowserProfileEntry[] {
-    const profiles = this.#deps.settings.get().browserProfiles;
-    const bots = this.#deps.bots.listActive();
+  async list(): Promise<BrowserProfileEntry[]> {
+    const profiles = (await this.#deps.settings.get()).browserProfiles;
+    const bots = await this.#deps.bots.listActive();
     return profiles.map((profile) => ({
       ...profile,
       botIds: bots
@@ -67,43 +67,43 @@ export class BrowserProfilesService {
   }
 
   /** The profile key of the bot's pages right now. */
-  profileKeyFor(botId: string): string {
-    const profiles = this.#deps.settings.get().browserProfiles;
+  async profileKeyFor(botId: string): Promise<string> {
+    const profiles = (await this.#deps.settings.get()).browserProfiles;
     return browserProfileKey(
       botId,
-      effectiveBrowserProfileId(this.#deps.bots.get(botId), profiles),
+      effectiveBrowserProfileId(await this.#deps.bots.get(botId), profiles),
     );
   }
 
-  create(name: string): BrowserProfileEntry {
+  async create(name: string): Promise<BrowserProfileEntry> {
     const profile: BrowserProfile = {
       id: newId('bpf'),
       name: cleanName(name),
       createdAt: this.#deps.clock.now(),
     };
-    const settings = this.#deps.settings.get();
-    this.#deps.settings.update({ browserProfiles: [...settings.browserProfiles, profile] });
+    const settings = await this.#deps.settings.get();
+    await this.#deps.settings.update({ browserProfiles: [...settings.browserProfiles, profile] });
     return { ...profile, botIds: [] };
   }
 
-  rename(id: string, name: string): BrowserProfileEntry[] {
-    const settings = this.#deps.settings.get();
+  async rename(id: string, name: string): Promise<BrowserProfileEntry[]> {
+    const settings = await this.#deps.settings.get();
     this.#find(settings.browserProfiles, id);
-    this.#deps.settings.update({
+    await this.#deps.settings.update({
       browserProfiles: settings.browserProfiles.map((profile) =>
         profile.id === id ? { ...profile, name: cleanName(name) } : profile,
       ),
     });
-    return this.list();
+    return await this.list();
   }
 
   /**
    * `bots.create` / `bots.update`: a bot may only be put on an existing shared
    * profile ('' = private is always fine; an unchanged id is left alone).
    */
-  assertSelectable(nextId: string, previousId?: string): void {
+  async assertSelectable(nextId: string, previousId?: string): Promise<void> {
     if (nextId.length === 0 || nextId === previousId) return;
-    this.#find(this.#deps.settings.get().browserProfiles, nextId);
+    this.#find((await this.#deps.settings.get()).browserProfiles, nextId);
   }
 
   /**
@@ -134,13 +134,13 @@ export class BrowserProfilesService {
    * partition directory removed (tombstoned like clearBotData).
    */
   async delete(id: string): Promise<{ movedBotIds: string[]; interrupted: number }> {
-    const settings = this.#deps.settings.get();
+    const settings = await this.#deps.settings.get();
     this.#find(settings.browserProfiles, id);
     const movedBotIds: string[] = [];
     let interrupted = 0;
-    for (const bot of this.#deps.bots.listActive()) {
+    for (const bot of await this.#deps.bots.listActive()) {
       if (bot.profile.runtime.browser_profile !== id) continue;
-      const updated = this.#deps.bots.update(bot.id, {
+      const updated = await this.#deps.bots.update(bot.id, {
         ...bot.profile,
         runtime: { ...bot.profile.runtime, browser_profile: '' },
       });
@@ -149,10 +149,10 @@ export class BrowserProfilesService {
       interrupted += await this.onBotProfileChanged(bot.id);
     }
     // Deleted bots keep their (inert) reference; they never browse again.
-    this.#deps.settings.update({
-      browserProfiles: this.#deps.settings
-        .get()
-        .browserProfiles.filter((profile) => profile.id !== id),
+    await this.#deps.settings.update({
+      browserProfiles: (await this.#deps.settings.get()).browserProfiles.filter(
+        (profile) => profile.id !== id,
+      ),
     });
     try {
       await this.#deps.browser.clearProfileData({ profileId: id, remove: true });
@@ -173,7 +173,7 @@ export class BrowserProfilesService {
 
   /** 清除数据: wipes the shared profile's storage; the entry and its bots stay. */
   async clear(id: string): Promise<void> {
-    this.#find(this.#deps.settings.get().browserProfiles, id);
+    this.#find((await this.#deps.settings.get()).browserProfiles, id);
     await this.#deps.browser.clearProfileData({ profileId: id });
   }
 

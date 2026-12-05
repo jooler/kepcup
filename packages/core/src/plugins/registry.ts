@@ -103,13 +103,13 @@ export interface PluginRegistryDeps {
    */
   secrets?:
     | {
-        hasValue(name: string): boolean;
+        hasValue(name: string): Promise<boolean>;
         /** 敏感 config 值的读回点（commandEnvFor 注入用；现解现注、不落盘）。 */
-        getValue?(name: string): string | null;
-        setValue?(name: string, value: string): void;
-        removeValue?(name: string): void;
+        getValue?(name: string): Promise<string | null>;
+        setValue?(name: string, value: string): Promise<void>;
+        removeValue?(name: string): Promise<void>;
         /** 卸载时按作用域前缀清理 config / 实例 secret（D125 收口审查）。 */
-        names?(): string[];
+        names?(): Promise<string[]>;
         /** 把非 secret 存储的注入值登记进 redact 名单（commandEnvFor 用）。 */
         registerRedactValue?(value: string): void;
       }
@@ -121,7 +121,7 @@ export interface PluginRegistryDeps {
    * `instanceCounts.mail` reports (soft-deleted rows and legacy unowned accounts don't
    * count). Wired from the mail store in start.ts; absent in tests without mail.
    */
-  mailInstanceCount?: ((pluginId: string) => number) | undefined;
+  mailInstanceCount?: ((pluginId: string) => Promise<number>) | undefined;
   pluginsDir: string;
   /**
    * Private writable data root of execution-type plugins (D125 补丁):
@@ -176,10 +176,14 @@ interface InspectStagedResult {
 }
 
 class NullLedger implements PluginLedger {
-  add(): void {}
-  remove(): void {}
-  list(): string[] {
-    return [];
+  add(): Promise<void> {
+    return Promise.resolve();
+  }
+  remove(): Promise<void> {
+    return Promise.resolve();
+  }
+  list(): Promise<string[]> {
+    return Promise.resolve([]);
   }
 }
 
@@ -210,13 +214,13 @@ export class PluginRegistry {
    * Reference cleanup (D105 P2): strip the plugin id from every bot's plugin_ids and
    * every project_plugins row on uninstall — write paths stay strict, nothing dangles.
    */
-  #referenceCleanup: ((pluginId: string) => void) | null = null;
+  #referenceCleanup: ((pluginId: string) => Promise<void>) | null = null;
   /**
    * D125 P2：运行时停止钩子（停用即时 kill switch，61 §7）与卸载钩子（kill +
    * plugin_storage 清除）。start.ts 在 PluginHost 构造后接线。
    */
-  #runtimeStop: ((pluginId: string) => void) | null = null;
-  #runtimeTeardown: ((pluginId: string) => void) | null = null;
+  #runtimeStop: ((pluginId: string) => void | Promise<void>) | null = null;
+  #runtimeTeardown: ((pluginId: string) => Promise<void>) | null = null;
   /**
    * D125：停用 / 卸载进行中立即从「可消费」集合摘掉——`setEnabled(false)` 的投影
    * 回滚是异步的，若只依赖 store 行的 enabled 翻转，窗口内排队中的执行型调用会
@@ -270,18 +274,30 @@ export class PluginRegistry {
     this.#instanceTeardown = fn;
   }
 
-  /** Wires the uninstall-time reference cleanup (bots' plugin_ids + project_plugins). */
-  attachReferenceCleanup(fn: (pluginId: string) => void): void {
+  /**
+   * Wires the uninstall-time reference cleanup (bots' plugin_ids + project_plugins).
+   * Async: `#uninstallLocked` awaits it, so the reference faces are clean before the
+   * uninstall reports success (and a failure surfaces to the caller).
+   */
+  attachReferenceCleanup(fn: (pluginId: string) => Promise<void>): void {
     this.#referenceCleanup = fn;
   }
 
-  /** D125：插件停用（kill switch）时终止其执行型进程（PluginHost.dispose）。 */
-  attachRuntimeStop(fn: (pluginId: string) => void): void {
+  /**
+   * D125：插件停用（kill switch）时终止其执行型进程（PluginHost.dispose）。Async: callers
+   * await the stop — the update path aborts when it throws (the directory must not be
+   * swapped under a still-running process).
+   */
+  attachRuntimeStop(fn: (pluginId: string) => void | Promise<void>): void {
     this.#runtimeStop = fn;
   }
 
-  /** D125：卸载 / 回滚时终止进程并清 plugin_storage（PluginHost.dispose + bridge.clearStorage）。 */
-  attachRuntimeTeardown(fn: (pluginId: string) => void): void {
+  /**
+   * D125：卸载 / 回滚时终止进程并清 plugin_storage（PluginHost.dispose + bridge.clearStorage）。
+   * Async: `#teardown` awaits it before the directory is removed (an open handle blocks
+   * rm on Windows).
+   */
+  attachRuntimeTeardown(fn: (pluginId: string) => Promise<void>): void {
     this.#runtimeTeardown = fn;
   }
 
@@ -302,7 +318,7 @@ export class PluginRegistry {
       this.#deps.logger.info({ recovered }, 'plugin registry recovered interrupted rows');
     }
     await this.#sweepOrphanDirs();
-    for (const row of this.#deps.store.list()) {
+    for (const row of await this.#deps.store.list()) {
       if (row.state !== 'installed') continue;
       const manifest = await this.#readManifestFromDir(this.#dirOf(row.id, row.version));
       if (manifest === null) {
@@ -353,7 +369,7 @@ export class PluginRegistry {
   async recoverInterrupted(): Promise<number> {
     return this.#runExclusive(async () => {
       let recovered = 0;
-      for (const row of this.#deps.store.listUpdating()) {
+      for (const row of await this.#deps.store.listUpdating()) {
         this.#deps.logger.info(
           { plugin: row.id, updateTo: row.updateTo },
           '恢复中断的更新（按日志回滚）',
@@ -361,7 +377,7 @@ export class PluginRegistry {
         await this.#recoverUpdatingRow(row);
         recovered += 1;
       }
-      for (const row of this.#deps.store.list()) {
+      for (const row of await this.#deps.store.list()) {
         if (row.state !== 'installing' && row.state !== 'uninstalling') continue;
         this.#deps.logger.info(
           { plugin: row.id, state: row.state },
@@ -376,10 +392,14 @@ export class PluginRegistry {
 
   // --- queries ------------------------------------------------------------------
 
-  list(): PluginSummary[] {
+  async list(): Promise<PluginSummary[]> {
     // Builtin plugins first (read-only, never in the store), then installed ones.
     const builtins = this.#deps.builtin?.summaries() ?? [];
-    return [...builtins, ...this.#deps.store.list().map((row) => this.#summaryOf(row))];
+    // Read-only per row, so the summaries build concurrently (order preserved).
+    const installed = await Promise.all(
+      (await this.#deps.store.list()).map((row) => this.#summaryOf(row)),
+    );
+    return [...builtins, ...installed];
   }
 
   /** Is this id a read-only builtin plugin (disable / uninstall refused)? */
@@ -397,8 +417,8 @@ export class PluginRegistry {
     return this.#isBuiltin(id);
   }
 
-  ownerOf(kind: PluginItemKind, ref: string): string | null {
-    return this.#deps.store.ownerOf(kind, ref);
+  async ownerOf(kind: PluginItemKind, ref: string): Promise<string | null> {
+    return await this.#deps.store.ownerOf(kind, ref);
   }
 
   /**
@@ -410,9 +430,9 @@ export class PluginRegistry {
    * 诊断面（testCapabilityEntry 的条目 / 实例解析）不经过本判定。
    * 内置只读目录插件（D124 P4）恒可消费（`isBuiltin`）。
    */
-  isConsumable(id: string): boolean {
+  async isConsumable(id: string): Promise<boolean> {
     if (this.#isBuiltin(id)) return true;
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row === null) return false;
     // 执行型插件在停用 / 卸载 / 更新事务窗口内不可消费；数据型插件不受影响
     // （D124 的条目解析 / 软引用语义逐字节不变）。
@@ -431,7 +451,7 @@ export class PluginRegistry {
    * builtin 目录时不存在，行为与从前一致）。未装 / 目录不可解析 = null。
    */
   async runtimeDirOf(id: string): Promise<string | null> {
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row === null) return this.#deps.builtin?.get(id)?.dir ?? null;
     try {
       return this.#slotDirOf(row);
@@ -448,7 +468,7 @@ export class PluginRegistry {
    * 实例表单都经这里取 builtin 清单。目录不存在时与今日逐字节一致。
    */
   async manifestOf(id: string): Promise<PluginManifest | null> {
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     let manifest: PluginManifest | null;
     if (row === null) {
       manifest = this.#deps.builtin?.get(id)?.manifest ?? null;
@@ -470,8 +490,8 @@ export class PluginRegistry {
    * e.g. an MCPB template). Null for builtin-only / unknown ids — builtins cannot own
    * instance rows.
    */
-  pluginDirOf(id: string): string | null {
-    const row = this.#deps.store.get(id);
+  async pluginDirOf(id: string): Promise<string | null> {
+    const row = await this.#deps.store.get(id);
     return row === null ? null : this.#dirOf(row.id, row.version);
   }
 
@@ -480,19 +500,20 @@ export class PluginRegistry {
    * 运行时按清单直读；不再有「模板 overlay」读取口。
    */
   async contributionsOf(id: string): Promise<PluginManifest['contributions'] | null> {
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row === null) return null;
     const manifest = await this.#readManifestFromDir(this.#dirOf(row.id, row.version));
     return manifest?.contributions ?? null;
   }
 
   /**
-   * Sync display-name lookup for the mail owner decoration (P3): the cached manifest's
+   * Display-name lookup for the mail owner decoration (P3): the cached manifest's
    * name, null when the cache is cold or the plugin unknown (caller falls back to the
-   * id). Registry startup / install warm the cache for installed rows.
+   * id). Registry startup / install warm the cache for installed rows. The version
+   * that keys the cache comes from the ledger row, hence the await.
    */
-  displayNameOf(pluginId: string): string | null {
-    const row = this.#deps.store.get(pluginId);
+  async displayNameOf(pluginId: string): Promise<string | null> {
+    const row = await this.#deps.store.get(pluginId);
     if (row === null) return null;
     return this.#manifests.get(`${row.id}@${row.version}`)?.name ?? null;
   }
@@ -505,7 +526,7 @@ export class PluginRegistry {
     storedSensitiveKeys: string[];
   }> {
     return this.#runExclusive(async () => {
-      const row = this.#deps.store.get(id);
+      const row = await this.#deps.store.get(id);
       if (row === null) throw new AppError('NOT_FOUND', `没有已安装的插件：${id}`);
       const fields = await this.#configFieldsOf(id);
       let stored: Record<string, PluginFieldValue> = {};
@@ -525,11 +546,12 @@ export class PluginRegistry {
       const values = Object.fromEntries(
         Object.entries(stored).filter(([key]) => declared.has(key)),
       );
-      const storedSensitiveKeys = fields
-        .filter(
-          (field) => this.#deps.secrets?.hasValue(pluginConfigSecretName(id, field.key)) === true,
-        )
-        .map((field) => field.key);
+      const storedSensitiveKeys: string[] = [];
+      for (const field of fields) {
+        if ((await this.#deps.secrets?.hasValue(pluginConfigSecretName(id, field.key))) === true) {
+          storedSensitiveKeys.push(field.key);
+        }
+      }
       return { values, storedSensitiveKeys };
     });
   }
@@ -542,26 +564,26 @@ export class PluginRegistry {
    */
   setConfig(id: string, values: Readonly<Record<string, PluginFieldValue>>): Promise<void> {
     return this.#runExclusive(async () => {
-      const row = this.#deps.store.get(id);
+      const row = await this.#deps.store.get(id);
       if (row === null) throw new AppError('NOT_FOUND', `没有已安装的插件：${id}`);
       if (row.state !== 'installed') {
         throw new AppError('INVALID_INPUT', `插件当前状态（${row.state}）不允许修改配置`);
       }
       const fields = await this.#configFieldsOf(id);
-      const split = validatePluginFieldValues(fields, values, {
-        hasStoredSecret: (key) =>
-          this.#deps.secrets?.hasValue(pluginConfigSecretName(id, key)) === true,
+      const split = await validatePluginFieldValues(fields, values, {
+        hasStoredSecret: async (key) =>
+          (await this.#deps.secrets?.hasValue(pluginConfigSecretName(id, key))) === true,
       });
       if (Object.keys(split.sensitive).length > 0 && this.#deps.secrets?.setValue === undefined) {
         // Better an explicit refusal than validation passing while the value vanishes.
         throw new AppError('INVALID_INPUT', '当前环境无法安全保存敏感配置');
       }
-      this.#deps.store.update(id, {
+      await this.#deps.store.update(id, {
         configJson: JSON.stringify(split.nonSensitive),
         updatedAt: this.#deps.clock.now(),
       });
       for (const [key, value] of Object.entries(split.sensitive)) {
-        this.#deps.secrets?.setValue?.(pluginConfigSecretName(id, key), value);
+        await this.#deps.secrets?.setValue?.(pluginConfigSecretName(id, key), value);
       }
       // Values never reach the audit trail (only the plugin identity).
       this.#deps.audit?.recordSystem('plugin_config_set', { pluginId: id });
@@ -583,8 +605,8 @@ export class PluginRegistry {
   async commandEnvFor(pluginIds: Iterable<string>): Promise<Record<string, string>> {
     const env: Record<string, string> = {};
     for (const id of pluginIds) {
-      if (!this.isConsumable(id)) continue;
-      const row = this.#deps.store.get(id);
+      if (!(await this.isConsumable(id))) continue;
+      const row = await this.#deps.store.get(id);
       if (row === null) continue; // builtin：无 config 存储，env 无值源（见方法注释）
       let stored: Record<string, PluginFieldValue> = {};
       try {
@@ -611,7 +633,7 @@ export class PluginRegistry {
         }
         let value: string;
         if (field.sensitive) {
-          const raw = this.#deps.secrets?.getValue?.(pluginConfigSecretName(id, field.key));
+          const raw = await this.#deps.secrets?.getValue?.(pluginConfigSecretName(id, field.key));
           if (raw === null || raw === undefined) {
             skipped.push({ env: field.env, reason: 'no-secret' });
             continue;
@@ -636,10 +658,7 @@ export class PluginRegistry {
         this.#deps.secrets?.registerRedactValue?.(value);
       }
       if (injected.length > 0 || skipped.length > 0) {
-        this.#deps.logger.info(
-          { plugin: id, injected, skipped },
-          'plugin command env assembled',
-        );
+        this.#deps.logger.info({ plugin: id, injected, skipped }, 'plugin command env assembled');
       }
     }
     return env;
@@ -698,7 +717,7 @@ export class PluginRegistry {
   async #resolveSource(source: PluginSource): Promise<ResolvedSource> {
     if (source.kind !== 'marketplace') return { stageSource: source, marketplace: null };
     const service = this.#deps.marketplace;
-    const sync = service?.current() ?? null;
+    const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) {
       throw new AppError('PLUGIN_INVALID', '插件市场未启用');
     }
@@ -719,7 +738,7 @@ export class PluginRegistry {
     const filePath = await sync.download(entry);
     return {
       stageSource: { kind: 'file', path: filePath },
-      marketplace: { entry, endpointId: service.endpointId() },
+      marketplace: { entry, endpointId: await service.endpointId() },
     };
   }
 
@@ -731,10 +750,10 @@ export class PluginRegistry {
   applyRevocations(): Promise<void> {
     return this.#runExclusive(async () => {
       const service = this.#deps.marketplace;
-      const sync = service?.current() ?? null;
+      const sync = (await service?.current()) ?? null;
       if (service === undefined || sync === null) return;
-      const endpointId = service.endpointId();
-      for (const row of this.#deps.store.list()) {
+      const endpointId = await service.endpointId();
+      for (const row of await this.#deps.store.list()) {
         if (row.origin !== 'marketplace' || row.marketplace !== endpointId) continue;
         if (sync.revocationOf(row.id, row.version) !== 'disable') continue;
         if (!row.enabled || row.state !== 'installed') continue;
@@ -751,9 +770,9 @@ export class PluginRegistry {
   }
 
   /** Marketplace list view for `plugins.marketplace.list` (one row per id, best version). */
-  marketplaceEntries(): PluginMarketEntry[] {
+  async marketplaceEntries(): Promise<PluginMarketEntry[]> {
     const service = this.#deps.marketplace;
-    const sync = service?.current() ?? null;
+    const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) return [];
     const platform = this.#platform();
     const byId = new Map<string, PluginIndexEntry[]>();
@@ -762,7 +781,7 @@ export class PluginRegistry {
       if (list === undefined) byId.set(entry.id, [entry]);
       else list.push(entry);
     }
-    const rows = new Map(this.#deps.store.list().map((row) => [row.id, row]));
+    const rows = new Map((await this.#deps.store.list()).map((row) => [row.id, row]));
     const entries: PluginMarketEntry[] = [];
     for (const [id, candidates] of byId) {
       const compatible = sync.find(id, { appVersion: this.#appVersion(), platform });
@@ -802,7 +821,7 @@ export class PluginRegistry {
             ? null
             : {
                 version: row.version,
-                updateAvailable: this.#marketUpdateOf(row) !== null,
+                updateAvailable: (await this.#marketUpdateOf(row)) !== null,
               },
         revoked,
       });
@@ -811,11 +830,12 @@ export class PluginRegistry {
   }
 
   /** Update marker for an installed marketplace plugin from the current market's index. */
-  #marketUpdateOf(row: PluginRow): { version: string } | null {
+  async #marketUpdateOf(row: PluginRow): Promise<{ version: string } | null> {
     const service = this.#deps.marketplace;
-    const sync = service?.current() ?? null;
+    const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) return null;
-    if (row.origin !== 'marketplace' || row.marketplace !== service.endpointId()) return null;
+    if (row.origin !== 'marketplace' || row.marketplace !== (await service.endpointId()))
+      return null;
     const latest = sync.find(row.id, {
       appVersion: this.#appVersion(),
       platform: this.#platform(),
@@ -827,11 +847,12 @@ export class PluginRegistry {
   }
 
   /** Revocation marker for an installed marketplace plugin from the current market's index. */
-  #marketRevocationOf(row: PluginRow): 'warn' | 'disable' | null {
+  async #marketRevocationOf(row: PluginRow): Promise<'warn' | 'disable' | null> {
     const service = this.#deps.marketplace;
-    const sync = service?.current() ?? null;
+    const sync = (await service?.current()) ?? null;
     if (service === undefined || sync === null) return null;
-    if (row.origin !== 'marketplace' || row.marketplace !== service.endpointId()) return null;
+    if (row.origin !== 'marketplace' || row.marketplace !== (await service.endpointId()))
+      return null;
     return sync.revocationOf(row.id, row.version);
   }
 
@@ -861,7 +882,7 @@ export class PluginRegistry {
         dir: staged.stagingDir,
         tier: runtimeTierOf(resolved.marketplace),
       });
-      const row = this.#deps.store.get(id);
+      const row = await this.#deps.store.get(id);
       if (row !== null) {
         // P1-2: reinstalling the SAME id from a local source IS the update flow (design 51
         // §6.2 — same version / lower version allowed). Every other combination conflicts.
@@ -915,7 +936,7 @@ export class PluginRegistry {
       staged.stagingDir = ''; // `discard` becomes a no-op below
 
       const now = this.#deps.clock.now();
-      this.#deps.store.insert({
+      await this.#deps.store.insert({
         id,
         version,
         origin,
@@ -935,7 +956,7 @@ export class PluginRegistry {
       this.#manifests.set(`${id}@${version}`, manifest);
       if (manifest.runtime !== undefined) this.#runtimeManifestIds.add(id);
       else this.#runtimeManifestIds.delete(id);
-      const insertedRow = this.#deps.store.get(id)!;
+      const insertedRow = (await this.#deps.store.get(id))!;
       const ctx = await this.#contextFor(insertedRow, manifest, input.userConfig);
       try {
         // D125 补丁：执行型插件安装后第一时间初始化私有数据目录（0700，版本无关）。
@@ -960,7 +981,7 @@ export class PluginRegistry {
         );
       }
 
-      this.#deps.store.update(id, { state: 'installed', updatedAt: this.#deps.clock.now() });
+      await this.#deps.store.update(id, { state: 'installed', updatedAt: this.#deps.clock.now() });
       this.#deps.audit?.recordSystem('plugin_install', {
         pluginId: id,
         version,
@@ -970,7 +991,7 @@ export class PluginRegistry {
         ...(resolved.marketplace !== null ? { marketplace: resolved.marketplace.endpointId } : {}),
       });
       this.#deps.events.emit('plugins.changed', { ids: [id] });
-      return this.#summaryOf(this.#deps.store.get(id)!);
+      return this.#summaryOf((await this.#deps.store.get(id))!);
     } finally {
       await this.#deps.packager.discard(staged);
     }
@@ -984,16 +1005,16 @@ export class PluginRegistry {
   }
 
   async #updateLocked(input: PluginUpdateInput): Promise<PluginSummary> {
-    const row = this.#deps.store.get(input.id);
+    const row = await this.#deps.store.get(input.id);
     if (row === null) throw new AppError('NOT_FOUND', `没有已安装的插件：${input.id}`);
     if (row.origin === 'local') {
       throw new AppError('INVALID_INPUT', '本地插件请重新选择文件或目录安装');
     }
     const service = this.#deps.marketplace;
-    if (service === undefined || (service.current() ?? null) === null) {
+    if (service === undefined || ((await service.current()) ?? null) === null) {
       throw new AppError('PLUGIN_INVALID', '插件市场未启用');
     }
-    if (row.marketplace !== service.endpointId()) {
+    if (row.marketplace !== (await service.endpointId())) {
       throw new AppError('INVALID_INPUT', '该插件来自另一个市场（当前市场地址已更改），不能更新');
     }
     const resolved = await this.#resolveSource({
@@ -1061,7 +1082,7 @@ export class PluginRegistry {
     const sameDir = oldDir === newDir;
 
     // ③ inspections + gates (nothing persistent has been written yet)
-    const owned = this.#ownedFor(row.id);
+    const owned = await this.#ownedFor(row.id);
     const oldManifest = await this.#readManifestFromDir(oldDir);
     if (oldManifest === null) {
       throw new AppError('PLUGIN_INVALID', '已安装插件的内容不可读，无法更新；如需移除请卸载');
@@ -1085,7 +1106,7 @@ export class PluginRegistry {
     if (newInspection.blockers.length > 0) {
       throw new AppError('PLUGIN_INCOMPATIBLE', newInspection.blockers.join('；'));
     }
-    this.#prevalidateUpdateUserConfig(manifest, newInspection, input.userConfig, row.id);
+    await this.#prevalidateUpdateUserConfig(manifest, newInspection, input.userConfig, row.id);
     // D125 P4：执行型插件的网络域名 / 敏感实例字段也进扩权 diff（扩大 → 重新同意）。
     const oldRuntimeDisclosure = await runtimeDisclosureOf(oldManifest, {
       dir: oldDir,
@@ -1138,7 +1159,7 @@ export class PluginRegistry {
       }
       snapshots[projector.kind] = await projector.beginUpdate(this.#identityOf(row));
     }
-    this.#deps.store.update(row.id, {
+    await this.#deps.store.update(row.id, {
       updateTo: manifest.version,
       updateSnapshot: JSON.stringify(snapshots),
       updatedAt: now,
@@ -1149,11 +1170,11 @@ export class PluginRegistry {
     // 此后的 isConsumable 因 updateTo != null 为 false，排队调用不会趁机拉起旧版本；
     // 注意用 stop 而不是 teardown：更新不能清空 plugin_storage。
     try {
-      this.#runtimeStop?.(row.id);
+      await this.#runtimeStop?.(row.id);
     } catch (error) {
       // 旧进程没能终止就不能继续替换目录 / 提交新版本（否则旧代码可能继续服务）。
       // 文件尚未改动，清掉 journal 即回到正常状态。
-      this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+      await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
       throw new AppError('INTERNAL', '插件更新失败：无法终止旧的执行型进程', {
         reason: error instanceof Error ? error.message : String(error),
       });
@@ -1173,7 +1194,7 @@ export class PluginRegistry {
     } catch (error) {
       // The journal is down but no projector ran: restore the files and clear it.
       await this.#restoreFiles({ sameDir, oldDir, prevDir, newDir });
-      this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+      await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
       throw error;
     }
     const oldCtxDir = sameDir && prevDir !== null ? prevDir : oldDir;
@@ -1232,7 +1253,7 @@ export class PluginRegistry {
     }
 
     // ⑦ commit — ONE store update flips everything at once
-    this.#deps.store.update(row.id, {
+    await this.#deps.store.update(row.id, {
       version: manifest.version,
       tier,
       packageSha256: staged.packageSha256,
@@ -1276,7 +1297,7 @@ export class PluginRegistry {
       permissionsExpanded: diff.expanded,
     });
     this.#deps.events.emit('plugins.changed', { ids: [row.id] });
-    return this.#summaryOf(this.#deps.store.get(row.id)!);
+    return this.#summaryOf((await this.#deps.store.get(row.id))!);
   }
 
   /**
@@ -1344,10 +1365,10 @@ export class PluginRegistry {
     // `update` path already does most of this — the resync is idempotent and also covers
     // `rollbackUpdate` projectors, which never touch the ledger).
     if (context.oldCtx !== null) {
-      this.#resyncLedgerTo(row.id, context.oldCtx.owned);
+      await this.#resyncLedgerTo(row.id, context.oldCtx.owned);
     }
     await this.#restoreFiles(context);
-    this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+    await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
     this.#deps.audit?.recordSystem('plugin_update', {
       pluginId: row.id,
       from: row.version,
@@ -1395,7 +1416,7 @@ export class PluginRegistry {
   async #recoverUpdatingRow(row: PluginRow): Promise<void> {
     const newVersion = row.updateTo;
     if (newVersion === null) {
-      this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+      await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
       return;
     }
     const oldDir = this.#slotDirOf(row);
@@ -1407,13 +1428,13 @@ export class PluginRegistry {
         { plugin: row.id, error: error instanceof Error ? error.message : String(error) },
         'plugin update recovery: invalid target version, clearing journal',
       );
-      this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+      await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
       return;
     }
     const prevDir = pluginPrevDirOf(oldDir);
     if (!existsSync(newDir)) {
       if (existsSync(prevDir)) await rename(prevDir, oldDir);
-      this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
+      await this.#deps.store.update(row.id, { updateTo: null, updateSnapshot: null });
       return;
     }
     const sameDir = oldDir === newDir;
@@ -1435,7 +1456,7 @@ export class PluginRegistry {
       );
     }
     const origin = row.origin;
-    const owned = this.#ownedFor(row.id);
+    const owned = await this.#ownedFor(row.id);
     const ledger = this.#ledgerFor(row.id);
     const oldCtx: PluginProjectionContext | null =
       oldManifest === null
@@ -1500,7 +1521,7 @@ export class PluginRegistry {
     } catch {
       return;
     }
-    const rows = this.#deps.store.list();
+    const rows = await this.#deps.store.list();
     const occupied = new Set(rows.map((row) => row.dir.toLowerCase()));
     let removed = 0;
     for (const namespace of namespaces) {
@@ -1544,11 +1565,11 @@ export class PluginRegistry {
    * commit converges the state; idempotent for projectors that kept their disabled state.
    */
   async #convergeDisabled(pluginId: string, manifest: PluginManifest): Promise<void> {
-    const row = this.#deps.store.get(pluginId);
+    const row = await this.#deps.store.get(pluginId);
     if (row === null || row.enabled) return;
     const ctx = await this.#contextFor(row, manifest, {});
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = this.#deps.store.refs(pluginId, kind);
+      const refs = await this.#deps.store.refs(pluginId, kind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1621,12 +1642,12 @@ export class PluginRegistry {
    * counts (same rule as `validateUserConfig` on first install), and a required sensitive
    * field with a stored secret counts as satisfied (P1-2 keep-secrets).
    */
-  #prevalidateUpdateUserConfig(
+  async #prevalidateUpdateUserConfig(
     manifest: PluginManifest,
     inspection: { items: ConsentItems },
     userConfig: Record<string, Record<string, McpbUserConfigValue>>,
     pluginId: string,
-  ): void {
+  ): Promise<void> {
     const isEmpty = (value: McpbUserConfigValue | undefined): boolean =>
       value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
     for (const contribution of manifest.contributions.mcp) {
@@ -1643,7 +1664,7 @@ export class PluginRegistry {
         if (!isEmpty(provided[field.key] ?? field.default)) continue;
         if (
           field.sensitive &&
-          this.#deps.secrets?.hasValue(`mcp:${serverId}:env:${field.key}`) === true
+          (await this.#deps.secrets?.hasValue(`mcp:${serverId}:env:${field.key}`)) === true
         ) {
           continue;
         }
@@ -1671,16 +1692,16 @@ export class PluginRegistry {
   }
 
   /** Restores exactly the pre-update ledger refs (idempotent; never touches other plugins). */
-  #resyncLedgerTo(
+  async #resyncLedgerTo(
     pluginId: string,
     owned: Readonly<Record<ProjectedKind, ReadonlySet<string>>>,
-  ): void {
+  ): Promise<void> {
     for (const kind of PLUGIN_PROJECTOR_ORDER) {
       const desired = owned[kind];
-      for (const ref of this.#deps.store.refs(pluginId, kind)) {
-        if (!desired.has(ref)) this.#deps.store.removeItem(pluginId, kind, ref);
+      for (const ref of await this.#deps.store.refs(pluginId, kind)) {
+        if (!desired.has(ref)) await this.#deps.store.removeItem(pluginId, kind, ref);
       }
-      for (const ref of desired) this.#deps.store.addItem(pluginId, kind, ref);
+      for (const ref of desired) await this.#deps.store.addItem(pluginId, kind, ref);
     }
   }
 
@@ -1696,7 +1717,7 @@ export class PluginRegistry {
     if (this.#isBuiltin(id)) {
       throw new AppError('INVALID_INPUT', '内置插件不能停用或卸载');
     }
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `没有已安装的插件：${id}`);
     if (row.updateTo !== null) {
       // Unreachable under normal operation (the mutex serialises updates); a defensive
@@ -1713,7 +1734,7 @@ export class PluginRegistry {
     if (!enabled) {
       this.#runtimeHalted.add(id);
       try {
-        this.#runtimeStop?.(id);
+        await this.#runtimeStop?.(id);
       } catch (error) {
         this.#deps.logger.warn(
           { plugin: id, error: error instanceof Error ? error.message : String(error) },
@@ -1733,13 +1754,13 @@ export class PluginRegistry {
       // Disable unwinds in reverse projection order, enable re-projects forward.
       const order = enabled ? [...PLUGIN_PROJECTOR_ORDER] : [...PLUGIN_PROJECTOR_ORDER].reverse();
       for (const kind of order) {
-        const refs = this.#deps.store.refs(id, kind);
+        const refs = await this.#deps.store.refs(id, kind);
         if (refs.length === 0) continue;
         const projector = this.#projectorOf(kind);
         if (projector === undefined) continue;
         await projector.setEnabled(ctx, refs, enabled);
       }
-      this.#deps.store.update(id, { enabled, updatedAt: this.#deps.clock.now() });
+      await this.#deps.store.update(id, { enabled, updatedAt: this.#deps.clock.now() });
       this.#deps.audit?.recordSystem('plugin_set_enabled', {
         pluginId: id,
         version: row.version,
@@ -1748,7 +1769,7 @@ export class PluginRegistry {
         ...(options.auditReason !== undefined ? { reason: options.auditReason } : {}),
       });
       this.#deps.events.emit('plugins.changed', { ids: [id] });
-      return this.#summaryOf(this.#deps.store.get(id)!);
+      return this.#summaryOf((await this.#deps.store.get(id))!);
     } finally {
       if (!enabled) this.#runtimeHalted.delete(id);
     }
@@ -1762,7 +1783,7 @@ export class PluginRegistry {
     if (this.#isBuiltin(id)) {
       throw new AppError('INVALID_INPUT', '内置插件不能停用或卸载');
     }
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `没有已安装的插件：${id}`);
     // Best effort: the row is gone either way, so audit + event fire even when a
     // projector failed and the first error is rethrown afterwards.
@@ -1774,7 +1795,7 @@ export class PluginRegistry {
     }
     // Reference faces first (idempotent): stale ids in bot profiles / project overlays
     // would otherwise deadlock every whole-set write (write paths validate existence).
-    this.#referenceCleanup?.(id);
+    await this.#referenceCleanup?.(id);
     this.#deps.audit?.recordSystem('plugin_uninstall', {
       pluginId: id,
       version: row.version,
@@ -1802,7 +1823,7 @@ export class PluginRegistry {
     this.#runtimeHalted.add(id);
     // D125：执行型进程必须先终止（目录即将被删；Windows 上打开的文件句柄会阻塞 rm）。
     try {
-      this.#runtimeTeardown?.(id);
+      await this.#runtimeTeardown?.(id);
     } catch (error) {
       this.#deps.logger.warn(
         { plugin: id, error: error instanceof Error ? error.message : String(error) },
@@ -1828,10 +1849,10 @@ export class PluginRegistry {
     const pluginSecrets = this.#deps.secrets;
     if (pluginSecrets?.names !== undefined && pluginSecrets.removeValue !== undefined) {
       const prefix = `${pluginSecretScope(id)}:`;
-      for (const name of pluginSecrets.names()) {
+      for (const name of await pluginSecrets.names()) {
         if (!name.startsWith(prefix)) continue;
         try {
-          pluginSecrets.removeValue(name);
+          await pluginSecrets.removeValue(name);
         } catch (error) {
           this.#deps.logger.warn(
             { plugin: id, name, error: error instanceof Error ? error.message : String(error) },
@@ -1840,14 +1861,14 @@ export class PluginRegistry {
         }
       }
     }
-    const row = this.#deps.store.get(id);
+    const row = await this.#deps.store.get(id);
     if (row !== null && row.state !== 'uninstalling') {
-      this.#deps.store.update(id, { state: 'uninstalling' });
+      await this.#deps.store.update(id, { state: 'uninstalling' });
     }
     const ledger = this.#ledgerFor(id);
     const errors: unknown[] = [];
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = this.#deps.store.refs(id, kind);
+      const refs = await this.#deps.store.refs(id, kind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1880,7 +1901,7 @@ export class PluginRegistry {
         'plugin teardown: data dir removal failed',
       );
     }
-    this.#deps.store.delete(id);
+    await this.#deps.store.delete(id);
     this.#manifests.delete(`${id}@${identity.version}`);
     this.#runtimeHalted.delete(id);
     this.#runtimeManifestIds.delete(id);
@@ -1912,9 +1933,9 @@ export class PluginRegistry {
   #ledgerFor(pluginId: string): PluginLedger {
     const store = this.#deps.store;
     return {
-      add: (kind, ref) => store.addItem(pluginId, kind, ref),
-      remove: (kind, ref) => store.removeItem(pluginId, kind, ref),
-      list: (kind) => store.refs(pluginId, kind),
+      add: async (kind, ref) => store.addItem(pluginId, kind, ref),
+      remove: async (kind, ref) => store.removeItem(pluginId, kind, ref),
+      list: async (kind) => store.refs(pluginId, kind),
     };
   }
 
@@ -1929,12 +1950,12 @@ export class PluginRegistry {
       dir: this.#dirOf(row.id, row.version),
       userConfig,
       ledger: this.#ledgerFor(row.id),
-      owned: this.#ownedFor(row.id),
+      owned: await this.#ownedFor(row.id),
     };
   }
 
   /** The plugin's ledger refs per projected kind — the `owned` conflict-exclusion set. */
-  #ownedFor(pluginId: string): Readonly<Record<ProjectedKind, ReadonlySet<string>>> {
+  async #ownedFor(pluginId: string): Promise<Readonly<Record<ProjectedKind, ReadonlySet<string>>>> {
     const owned: Record<ProjectedKind, Set<string>> = {
       skill: new Set(),
       connector: new Set(),
@@ -1943,7 +1964,7 @@ export class PluginRegistry {
       im: new Set(),
       'capability-model': new Set(),
     };
-    for (const item of this.#deps.store.items(pluginId)) {
+    for (const item of await this.#deps.store.items(pluginId)) {
       if (item.kind === 'disabled_connection') continue;
       owned[item.kind].add(item.ref);
     }
@@ -2055,8 +2076,8 @@ export class PluginRegistry {
             tier: marketplace.entry.tier,
           };
     const manifest = staged.manifest;
-    const existingRow = this.#deps.store.get(manifest.id);
-    const owned = existingRow === null ? emptyOwned() : this.#ownedFor(existingRow.id);
+    const existingRow = await this.#deps.store.get(manifest.id);
+    const owned = existingRow === null ? emptyOwned() : await this.#ownedFor(existingRow.id);
     const inspection = await this.#inspectStaged(staged, identity, owned);
     const blockers = [...inspection.blockers];
     // D125 P2：执行型插件的能力披露（同意卡数据面）+ 阻断列表（层级 / entry / 包防护 /
@@ -2116,7 +2137,7 @@ export class PluginRegistry {
       // DIFFERENT plugin must not rename-collide with an installed plugin's directory
       // (design 51 §5 — one slot per id on case-insensitive file systems).
       const slot = pluginDirName(manifest.id, manifest.version);
-      const slotOwner = this.#deps.store.list().find((row) => row.dir === slot);
+      const slotOwner = (await this.#deps.store.list()).find((row) => row.dir === slot);
       if (slotOwner !== undefined) {
         inspection.conflicts.push({
           kind: 'plugin',
@@ -2152,22 +2173,22 @@ export class PluginRegistry {
     };
   }
 
-  #summaryOf(row: PluginRow): PluginSummary {
+  async #summaryOf(row: PluginRow): Promise<PluginSummary> {
     const identity = this.#identityOf(row);
     const items: PluginItemRef[] = [];
     const counts = { skills: 0, connectors: 0, mcp: 0, mail: 0, im: 0 };
     // Connector yields come from the connectors projector (which owns the catalog view).
-    const yielded = this.#yieldedSlugs();
+    const yielded = await this.#yieldedSlugs();
     for (const adapter of CAPABILITY_KINDS) {
       const kind = adapter.kind;
       // D124：capability-model 条目不进插件卡的 counts / items（共享契约的固定五键），
       // 条目清单走 `plugins.listCapabilityEntries`；账本行仍由投影器维护。
       if (kind === 'capability-model') continue;
-      const refs = this.#deps.store.refs(row.id, kind);
+      const refs = await this.#deps.store.refs(row.id, kind);
       // kind 排除 capability-model 后 consentKey 必在固定五键内（跨属性关系 TS 不可推断）。
       counts[adapter.consentKey as keyof typeof counts] = refs.length;
       if (refs.length === 0) continue;
-      const missing = new Set(this.#projectorOf(kind)?.missing?.(identity, refs) ?? []);
+      const missing = new Set((await this.#projectorOf(kind)?.missing?.(identity, refs)) ?? []);
       for (const ref of refs) {
         items.push({
           kind,
@@ -2192,7 +2213,7 @@ export class PluginRegistry {
         : (manifest.instances ?? []).flatMap((kind) =>
             capabilityKindOf(kind).instanceFields(manifest).map(pluginFieldSummaryOf),
           );
-    const instanceRowCounts = this.#deps.instanceStore?.countsOf(row.id) ?? {
+    const instanceRowCounts = (await this.#deps.instanceStore?.countsOf(row.id)) ?? {
       mail: 0,
       mcp: 0,
       im: 0,
@@ -2201,7 +2222,7 @@ export class PluginRegistry {
       configFields: (manifest?.config?.fields ?? []).map(pluginFieldSummaryOf),
       instanceFields,
       instanceCounts: {
-        mail: this.#deps.mailInstanceCount?.(row.id) ?? instanceRowCounts.mail,
+        mail: (await this.#deps.mailInstanceCount?.(row.id)) ?? instanceRowCounts.mail,
         mcp: instanceRowCounts.mcp,
         // D107：im 账号全部挂实例，行数即活跃账号数（无遗留账号口径要处理）。
         im: instanceRowCounts.im,
@@ -2224,17 +2245,19 @@ export class PluginRegistry {
       updatedAt: row.updatedAt,
       counts,
       items,
-      updateAvailable: this.#marketUpdateOf(row),
-      revoked: this.#marketRevocationOf(row),
+      updateAvailable: await this.#marketUpdateOf(row),
+      revoked: await this.#marketRevocationOf(row),
     };
   }
 
   /** The connectors projector's yield set, reached structurally (no catalog dependency). */
-  #yieldedSlugs(): ReadonlySet<string> {
+  async #yieldedSlugs(): Promise<ReadonlySet<string>> {
     const connectors = this.#projectors.find(
-      (projector): projector is PluginProjector & { yieldedSlugs(): ReadonlySet<string> } =>
+      (
+        projector,
+      ): projector is PluginProjector & { yieldedSlugs(): Promise<ReadonlySet<string>> } =>
         projector.kind === 'connector' && 'yieldedSlugs' in projector,
     );
-    return connectors?.yieldedSlugs() ?? new Set<string>();
+    return (await connectors?.yieldedSlugs()) ?? new Set<string>();
   }
 }

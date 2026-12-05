@@ -192,12 +192,15 @@ export interface TaskSummary {
  * them into tool errors.
  */
 export interface TaskToolFacade {
-  start(identity: RunIdentity, input: StartTaskInput): StartTaskResult;
-  inject(identity: RunIdentity, input: InjectTaskInput): InjectTaskResult;
-  cancel(identity: RunIdentity, input: { taskId: string; reason: string }): CancelTaskResult;
-  list(identity: RunIdentity): TaskSummary[];
+  start(identity: RunIdentity, input: StartTaskInput): Promise<StartTaskResult>;
+  inject(identity: RunIdentity, input: InjectTaskInput): Promise<InjectTaskResult>;
+  cancel(
+    identity: RunIdentity,
+    input: { taskId: string; reason: string },
+  ): Promise<CancelTaskResult>;
+  list(identity: RunIdentity): Promise<TaskSummary[]>;
   /** D123 (task surface only): message a sibling task. */
-  send?(identity: RunIdentity, input: SendToTaskInput): InjectTaskResult;
+  send?(identity: RunIdentity, input: SendToTaskInput): Promise<InjectTaskResult>;
   /** D123 (task surface only): wait for a sibling task's terminal state. */
   wait?(
     identity: RunIdentity,
@@ -205,9 +208,9 @@ export interface TaskToolFacade {
     signal: AbortSignal,
   ): Promise<WaitForTaskResult>;
   /** D123 (task surface only): claim a path subset inside the write domain. */
-  claim?(identity: RunIdentity, input: ClaimTaskInput): ClaimTaskResult;
+  claim?(identity: RunIdentity, input: ClaimTaskInput): Promise<ClaimTaskResult>;
   /** D123 (task surface only): release claimed paths (no paths = all). */
-  release?(identity: RunIdentity, input: ReleaseTaskInput): string[];
+  release?(identity: RunIdentity, input: ReleaseTaskInput): Promise<string[]>;
   /**
    * §2.4.6 (task side): asks the user on a visible question card and waits for
    * the answer (a card option, or the turn's inject_task). Optional: only the
@@ -239,11 +242,11 @@ export interface AskUserQuestionInput {
 export type AskUserTurnHandler = (
   identity: RunIdentity,
   input: AskUserQuestionInput,
-) => { messageId: string };
+) => Promise<{ messageId: string }>;
 
 /** Host facade for a conversation turn's `ask_user` (posts the card, no waiting). */
 export interface ConversationQuestionFacade {
-  ask(identity: RunIdentity, input: AskUserQuestionInput): { messageId: string };
+  ask(identity: RunIdentity, input: AskUserQuestionInput): Promise<{ messageId: string }>;
 }
 
 /**
@@ -341,7 +344,7 @@ export function buildAskUserTool(input: {
         }
         if (!isTask) {
           try {
-            askTurn!(identity, { question, options: [], mode, fields: fields.data });
+            await askTurn!(identity, { question, options: [], mode, fields: fields.data });
             return {
               ok: true,
               content: '问题卡已发给用户，本轮结束；用户回答后会以一条新消息回到你。',
@@ -393,7 +396,7 @@ export function buildAskUserTool(input: {
       }
       if (!isTask) {
         try {
-          askTurn!(identity, { question, options, mode });
+          await askTurn!(identity, { question, options, mode });
           return {
             ok: true,
             content: '问题卡已发给用户，本轮结束；用户回答后会以一条新消息回到你。',
@@ -423,9 +426,9 @@ function fail(code: string, message: string): ToolResult {
   return { ok: false, content: message, errorCode: code };
 }
 
-function guarded(run: () => ToolResult): ToolResult {
+async function guarded(run: () => Promise<ToolResult | Promise<ToolResult>>): Promise<ToolResult> {
   try {
-    return run();
+    return await run();
   } catch (error) {
     if (error instanceof AppError) return fail(String(error.code), error.message);
     return fail('INTERNAL', error instanceof Error ? error.message : String(error));
@@ -576,7 +579,7 @@ export function buildTaskTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
+      guarded(async () => {
         // Depth 1 (§2.2): checked at execution time, not only by registration.
         if (identity.loopType === 'task') {
           return fail('NOT_SUPPORTED', '任务内不能再派任务；需要并行的子问题请用 delegate_task');
@@ -601,7 +604,7 @@ export function buildTaskTools(input: {
         }
         const capabilities = capabilityIds(params.capabilities);
         if (typeof capabilities === 'string') return fail('INVALID_INPUT', capabilities);
-        const started = tasks.start(identity, {
+        const started = await tasks.start(identity, {
           title: nonEmpty(params.title, 'title', TASK_TITLE_MAX_CHARS),
           instruction: nonEmpty(params.instruction, 'instruction', TASK_INSTRUCTION_MAX_CHARS),
           sourceMessageIds: ids,
@@ -669,7 +672,7 @@ export function buildTaskTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
+      guarded(async () => {
         const given = sourceIds(params.source_message_ids);
         if (typeof given === 'string') return fail('INVALID_INPUT', given);
         // D90: relaying a 「事项更新」 — the notice itself travels with the injection (original text and
@@ -678,7 +681,7 @@ export function buildTaskTools(input: {
           0,
           TASK_SOURCE_MESSAGES_MAX,
         );
-        const result = tasks.inject(identity, {
+        const result = await tasks.inject(identity, {
           taskId: nonEmpty(params.task_id, 'task_id', 200),
           text: nonEmpty(params.text, 'text', TASK_INSTRUCTION_MAX_CHARS),
           sourceMessageIds: ids,
@@ -709,8 +712,8 @@ export function buildTaskTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
-        const result = tasks.cancel(identity, {
+      guarded(async () => {
+        const result = await tasks.cancel(identity, {
           taskId: nonEmpty(params.task_id, 'task_id', 200),
           reason: nonEmpty(params.reason, 'reason', TASK_INSTRUCTION_MAX_CHARS),
         });
@@ -724,8 +727,8 @@ export function buildTaskTools(input: {
       '列出本对话中你的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入）。',
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async () =>
-      guarded(() => {
-        const summaries = tasks.list(identity);
+      guarded(async () => {
+        const summaries = await tasks.list(identity);
         if (summaries.length === 0) return { ok: true, content: '本对话没有任务。' };
         return { ok: true, content: summaries.map(stateLine).join('\n') };
       }),
@@ -780,13 +783,13 @@ export function buildPeerTaskTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
+      guarded(async () => {
         if (identity.loopType !== 'task') {
           return fail('NOT_SUPPORTED', '只有任务之间可以互发消息');
         }
         const ids = sourceIds(params.source_message_ids);
         if (typeof ids === 'string') return fail('INVALID_INPUT', ids);
-        const result = tasks.send!(identity, {
+        const result = await tasks.send!(identity, {
           taskId: nonEmpty(params.task_id, 'task_id', 200),
           text: nonEmpty(params.text, 'text', TASK_PEER_MESSAGE_MAX_CHARS),
           ...(ids.length > 0 ? { sourceMessageIds: ids } : {}),
@@ -876,12 +879,12 @@ export function buildClaimTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
+      guarded(async () => {
         if (identity.loopType !== 'task') return fail('NOT_SUPPORTED', '只有任务可以认领路径');
         if (!Array.isArray(params.paths) || params.paths.length === 0) {
           return fail('INVALID_INPUT', 'paths 不能为空');
         }
-        const result = tasks.claim!(identity, {
+        const result = await tasks.claim!(identity, {
           paths: params.paths.filter((path): path is string => typeof path === 'string'),
           reason: nonEmpty(params.reason, 'reason', 200),
         });
@@ -904,9 +907,9 @@ export function buildClaimTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      guarded(() => {
+      guarded(async () => {
         if (identity.loopType !== 'task') return fail('NOT_SUPPORTED', '只有任务可以释放认领');
-        const released = tasks.release!(identity, {
+        const released = await tasks.release!(identity, {
           ...(Array.isArray(params.paths)
             ? { paths: params.paths.filter((path): path is string => typeof path === 'string') }
             : {}),

@@ -370,7 +370,7 @@ export function storedTriggerParts(batch: TriggerBatch): Array<{
 
 export interface MailboxHooks {
   /** No turn is running for this mailbox: start one with this batch. */
-  startRun(batch: TriggerBatch): string | null;
+  startRun(batch: TriggerBatch): Promise<string | null>;
 }
 
 /**
@@ -414,7 +414,7 @@ export class Mailbox {
    * Delivers the batch: starts a turn when idle (returns its run id), else
    * buffers it for the next turn (returns null).
    */
-  deliver(batch: TriggerBatch): string | null {
+  async deliver(batch: TriggerBatch): Promise<string | null> {
     if (batch.messages.length === 0) return null;
     if (this.#running) {
       this.#buffer.push(batch);
@@ -422,7 +422,7 @@ export class Mailbox {
     }
     this.#running = true;
     try {
-      return this.#hooks.startRun(batch);
+      return await this.#hooks.startRun(batch);
     } catch (error) {
       this.#running = false;
       throw error;
@@ -485,11 +485,11 @@ export class Mailbox {
    * Batches that cannot share a turn with them (`canShareTurn`) stay
    * buffered for the turn after.
    */
-  release(): string | null {
+  async release(): Promise<string | null> {
     this.#running = false;
     if (this.#buffer.length === 0) return null;
     const merged = mergeTriggerBatches(takeShareable(this.#buffer));
-    return this.deliver(merged);
+    return await this.deliver(merged);
   }
 
   /** Drops the buffered batches (conversation / bot teardown). */

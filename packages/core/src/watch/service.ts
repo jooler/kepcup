@@ -23,7 +23,7 @@ import {
   type WatchSource,
 } from '@kepcup/shared';
 import { isBrowserHostUnavailable } from '../browser/facade.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { neutralizeUntrusted, untrustedBlock } from '../infra/data-boundary.js';
@@ -56,7 +56,7 @@ export interface WatchFetcher {
 
 export interface WatchServiceDeps {
   /** main.db (watches, messages, jobs share it: one transaction per edge). */
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   timers?: TimerScheduler | undefined;
   logger: CoreLogger;
@@ -66,9 +66,9 @@ export interface WatchServiceDeps {
   jobs: JobsService;
   fetcher: WatchFetcher;
   /** W8: the bot's effective browser profile key (`bot:{id}` / `shared:{id}`). */
-  profileKeyFor: (botId: string) => string;
+  profileKeyFor: (botId: string) => Promise<string>;
   /** Browser network rule: loopback only with a bound workdir (design 14 网络). */
-  allowLoopback: (conversationId: string) => boolean;
+  allowLoopback: (conversationId: string) => Promise<boolean>;
   /**
    * Wakes one turn of the bot (internal `watch_alert` event, reason `watch`).
    * 62.11 C13：`ownerPrincipalId`（监看归属）传入时随唤醒走——提醒触发的 run
@@ -79,7 +79,7 @@ export interface WatchServiceDeps {
     conversationId: string;
     text: string;
     ownerPrincipalId?: string | null;
-  }) => void;
+  }) => void | Promise<void>;
   publish: (event: string, payload: unknown) => void;
   /** 应用状态提示（监看被系统暂停）：弹一条轻量提示，不落库、不进对话。 */
   notice: (notice: AppNoticePayload) => void;
@@ -169,10 +169,10 @@ export class WatchService {
 
   // --- lifecycle ---------------------------------------------------------------
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
-    this.#reload();
+    await this.#reload();
   }
 
   stop(): void {
@@ -201,13 +201,13 @@ export class WatchService {
     if (this.#started) this.#kick();
   }
 
-  #reload(): void {
+  async #reload(): Promise<void> {
     this.#timerCancel?.();
     this.#timerCancel = null;
     if (!this.#started) return;
     let next: number | null;
     try {
-      next = this.store.earliestActive();
+      next = await this.store.earliestActive();
     } catch (error) {
       this.#deps.logger.error(
         { error: error instanceof Error ? error.message : String(error) },
@@ -241,7 +241,7 @@ export class WatchService {
       .catch(() => {
         end = 'error';
       })
-      .finally(() => {
+      .finally(async () => {
         this.#pass = null;
         if (this.#again) {
           this.#again = false;
@@ -258,7 +258,7 @@ export class WatchService {
           this.#timerCancel?.();
           this.#arm(TICK_ERROR_RETRY_MS);
         } else {
-          this.#reload();
+          await this.#reload();
         }
       });
   }
@@ -267,7 +267,7 @@ export class WatchService {
     for (;;) {
       let due: StoredWatch[];
       try {
-        due = this.store.due(this.#deps.clock.now(), DUE_BATCH);
+        due = await this.store.due(this.#deps.clock.now(), DUE_BATCH);
       } catch (error) {
         this.#deps.logger.error(
           { error: error instanceof Error ? error.message : String(error) },
@@ -284,7 +284,7 @@ export class WatchService {
         // changed one comes back fresh in the next due query if still due).
         let row: StoredWatch | null;
         try {
-          row = this.store.get(snapshot.id);
+          row = await this.store.get(snapshot.id);
         } catch {
           return 'error';
         }
@@ -307,9 +307,9 @@ export class WatchService {
           );
           try {
             if (
-              this.store.cas(row.id, row.version, {
+              (await this.store.cas(row.id, row.version, {
                 nextCheckAt: this.#deps.clock.now() + row.intervalSec * 1000,
-              }) === null
+              })) === null
             ) {
               return 'error';
             }
@@ -324,9 +324,9 @@ export class WatchService {
   // --- creation & user actions -------------------------------------------------
 
   /** `watch_create` tool: validates, caps, inserts (first check right away), posts the card. */
-  create(input: CreateWatchInput): StoredWatch {
-    this.#assertTarget(input.botId, input.conversationId);
-    this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
+  async create(input: CreateWatchInput): Promise<StoredWatch> {
+    await this.#assertTarget(input.botId, input.conversationId);
+    await this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
     const source = parseOrThrow(watchSourceSchema, input.source, '监看来源');
     const condition = parseOrThrow(watchConditionSchema, input.condition, '监看条件');
     if (!Number.isFinite(input.intervalSec) || input.intervalSec < WATCH_MIN_INTERVAL_SEC) {
@@ -337,19 +337,19 @@ export class WatchService {
       Math.round(input.intervalSec),
       '检查间隔',
     );
-    if (this.store.countLive(input.botId) >= WATCH_MAX_PER_BOT) {
+    if ((await this.store.countLive(input.botId)) >= WATCH_MAX_PER_BOT) {
       throw new AppError(
         'INVALID_INPUT',
         `每个 Bot 最多 ${WATCH_MAX_PER_BOT} 个监看（含已暂停的），请先停止不再需要的监看`,
       );
     }
-    if (this.store.countLive() >= WATCH_MAX_GLOBAL) {
+    if ((await this.store.countLive()) >= WATCH_MAX_GLOBAL) {
       throw new AppError(
         'INVALID_INPUT',
         `监看总数已达上限 ${WATCH_MAX_GLOBAL}，请先停止不再需要的监看`,
       );
     }
-    const row = this.store.insert({
+    const row = await this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
       source,
@@ -359,27 +359,27 @@ export class WatchService {
       nextCheckAt: this.#deps.clock.now(),
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     });
-    this.#appendCard(row, { watchId: row.id, watchEvent: 'created' });
-    this.#publishWatch(row);
+    await this.#appendCard(row, { watchId: row.id, watchEvent: 'created' });
+    await this.#publishWatch(row);
     if (this.#started) this.#kick();
     return row;
   }
 
-  pauseWatch(id: string, ownerPrincipalId?: string | null): Watch {
-    const row = this.#getOrThrow(id);
+  async pauseWatch(id: string, ownerPrincipalId?: string | null): Promise<Watch> {
+    const row = await this.#getOrThrow(id);
     this.#assertOwned(row, ownerPrincipalId);
     if (row.status !== 'active') throw new AppError('INVALID_INPUT', '只有进行中的监看可以暂停');
-    return this.#userWrite(row, { status: 'paused' });
+    return await this.#userWrite(row, { status: 'paused' });
   }
 
   /** Resume: failures reset, checks right away. */
-  resumeWatch(id: string, ownerPrincipalId?: string | null): Watch {
-    const row = this.#getOrThrow(id);
+  async resumeWatch(id: string, ownerPrincipalId?: string | null): Promise<Watch> {
+    const row = await this.#getOrThrow(id);
     this.#assertOwned(row, ownerPrincipalId);
     if (row.status !== 'paused') throw new AppError('INVALID_INPUT', '只有已暂停的监看可以恢复');
-    this.#assertTarget(row.botId, row.conversationId);
+    await this.#assertTarget(row.botId, row.conversationId);
     this.#dismissPausedNotice(row.id);
-    const updated = this.#userWrite(row, {
+    const updated = await this.#userWrite(row, {
       status: 'active',
       failures: 0,
       lastError: null,
@@ -391,22 +391,22 @@ export class WatchService {
     return updated;
   }
 
-  stopWatch(id: string, ownerPrincipalId?: string | null): Watch {
-    const row = this.#getOrThrow(id);
+  async stopWatch(id: string, ownerPrincipalId?: string | null): Promise<Watch> {
+    const row = await this.#getOrThrow(id);
     this.#assertOwned(row, ownerPrincipalId);
     if (row.status === 'stopped') return publicWatch(row);
     this.#dismissPausedNotice(row.id);
-    return this.#userWrite(row, { status: 'stopped' });
+    return await this.#userWrite(row, { status: 'stopped' });
   }
 
   /** `watch_stop` tool: a bot only stops its own watches of this conversation. */
-  stopOwn(
+  async stopOwn(
     botId: string,
     conversationId: string,
     id: string,
     ownerPrincipalId?: string | null,
-  ): { ok: boolean; message: string } {
-    const row = this.store.get(id);
+  ): Promise<{ ok: boolean; message: string }> {
+    const row = await this.store.get(id);
     if (row === null || row.botId !== botId || row.conversationId !== conversationId) {
       return { ok: false, message: '监看不存在，或不是你在本对话创建的监看' };
     }
@@ -419,7 +419,7 @@ export class WatchService {
       return { ok: false, message: '监看不存在，或不是你在本对话创建的监看' };
     }
     if (row.status === 'stopped') return { ok: true, message: '该监看已经停止' };
-    this.#userWrite(row, { status: 'stopped' });
+    await this.#userWrite(row, { status: 'stopped' });
     return { ok: true, message: '已停止该监看' };
   }
 
@@ -435,13 +435,19 @@ export class WatchService {
    * last_quiet_hash：接手方的第一次检查只建基线，不会因为「换了资料」而误报「页面变化」；
    * last_matched 保留（数值 / 包含类条件已满足的不重复提醒）。
    */
-  transferTo(id: string, target: { botId: string; conversationId: string }): StoredWatch {
-    let current: StoredWatch | null = this.#getOrThrow(id);
+  async transferTo(
+    id: string,
+    target: { botId: string; conversationId: string },
+  ): Promise<StoredWatch> {
+    let current: StoredWatch | null = await this.#getOrThrow(id);
     if (current.botId === target.botId && current.conversationId === target.conversationId) {
       return current;
     }
-    this.#assertTarget(target.botId, target.conversationId);
-    if (current.status !== 'stopped' && this.store.countLive(target.botId) >= WATCH_MAX_PER_BOT) {
+    await this.#assertTarget(target.botId, target.conversationId);
+    if (
+      current.status !== 'stopped' &&
+      (await this.store.countLive(target.botId)) >= WATCH_MAX_PER_BOT
+    ) {
       throw new AppError(
         'INVALID_INPUT',
         `接手方的监看已达上限（每个 Bot 最多 ${WATCH_MAX_PER_BOT} 个）`,
@@ -451,99 +457,105 @@ export class WatchService {
       const from: StoredWatch = current;
       const moved = from.conversationId !== target.conversationId;
       const resetBaseline =
-        this.#deps.profileKeyFor(from.botId) !== this.#deps.profileKeyFor(target.botId);
+        (await this.profileKeyFor(from.botId)) !== (await this.profileKeyFor(target.botId));
       let updated: StoredWatch | null = null;
       let card: Message | null = null;
-      this.#deps.db.transaction(() => {
-        updated = this.store.reassign(from.id, from.version, target, { resetBaseline });
+      await this.#deps.db.transaction(async (tx) => {
+        updated = await this.store.reassign(from.id, from.version, target, { resetBaseline }, tx);
         if (updated === null) return;
-        this.#deps.db
+        await tx
           .prepare(
             `update jobs set bot_id = ?, conversation_id = ?
              where type = 'watch_alert' and status = 'pending' and dedupe_key like ?`,
           )
           .run(target.botId, target.conversationId, `watch:${from.id}:%`);
         if (moved) {
-          card = this.#deps.messages.append({
-            conversationId: target.conversationId,
-            senderType: 'system',
-            kind: 'card',
-            cardType: WATCH_CARD_TYPE,
-            cardWatch: { watchId: from.id, watchEvent: 'created' },
-          });
+          card = await this.#deps.messages.append(
+            {
+              conversationId: target.conversationId,
+              senderType: 'system',
+              kind: 'card',
+              cardType: WATCH_CARD_TYPE,
+              cardWatch: { watchId: from.id, watchEvent: 'created' },
+            },
+            tx,
+          );
         }
-      })();
+      });
       const done = updated as StoredWatch | null;
       if (done !== null) {
-        if (card !== null) this.#publishCard(card);
-        this.#publishWatch(done);
-        this.#reload();
+        if (card !== null) await this.#publishCard(card);
+        await this.#publishWatch(done);
+        await this.#reload();
         return done;
       }
-      current = this.store.get(id);
+      current = await this.store.get(id);
     }
     throw new AppError('INTERNAL', '监看状态刚刚变化，请重试');
   }
 
   /** D88 盘点：一个 Bot 在所有对话里未停止的监看（建得早的在前）。 */
-  listLiveForBot(botId: string): Watch[] {
-    return this.store
-      .listForBot(botId)
+  async listLiveForBot(botId: string): Promise<Watch[]> {
+    return (await this.store.listForBot(botId))
       .filter((row) => row.status !== 'stopped')
       .sort((a, b) => a.createdAt - b.createdAt)
       .map(publicWatch);
   }
 
   /** D88 校验：接手方未停止的监看数（每个 Bot 有上限）。 */
-  countLiveForBot(botId: string): number {
-    return this.store.countLive(botId);
+  async countLiveForBot(botId: string): Promise<number> {
+    return await this.store.countLive(botId);
   }
 
   /** D88 提示：Bot 实际使用的浏览器资料（两边不同 = 登录态不随监看移交）。 */
-  profileKeyFor(botId: string): string {
-    return this.#deps.profileKeyFor(botId);
+  async profileKeyFor(botId: string): Promise<string> {
+    return await this.#deps.profileKeyFor(botId);
   }
 
   /** D88 校验：在这个对话里检查网页时能否访问本机地址（工作目录绑定决定）。 */
-  allowsLoopback(conversationId: string): boolean {
-    return this.#deps.allowLoopback(conversationId);
+  async allowsLoopback(conversationId: string): Promise<boolean> {
+    return await this.#deps.allowLoopback(conversationId);
   }
 
   /** A user action wins over an in-flight check (CAS: the check's write then conflicts). */
-  #userWrite(row: StoredWatch, patch: WatchPatch): Watch {
+  async #userWrite(row: StoredWatch, patch: WatchPatch): Promise<Watch> {
     // Retry on a concurrent check's write: re-read and re-apply the user's intent.
     let current: StoredWatch | null = row;
     for (let attempt = 0; attempt < 3 && current !== null; attempt += 1) {
-      const updated = this.store.cas(current.id, current.version, patch);
+      const updated = await this.store.cas(current.id, current.version, patch);
       if (updated !== null) {
-        this.#publishWatch(updated);
-        this.#reload();
+        await this.#publishWatch(updated);
+        await this.#reload();
         return publicWatch(updated);
       }
-      current = this.store.get(row.id);
+      current = await this.store.get(row.id);
     }
     throw new AppError('INTERNAL', '监看状态刚刚变化，请重试');
   }
 
   // --- queries -------------------------------------------------------------------
 
-  get(id: string): WatchEntry | null {
-    const row = this.store.get(id);
-    return row === null ? null : this.#entry(row);
+  async get(id: string): Promise<WatchEntry | null> {
+    const row = await this.store.get(id);
+    return row === null ? null : await this.#entry(row);
   }
 
-  listEntries(conversationId?: string, ownerPrincipalId?: string): WatchEntry[] {
-    return this.store.listLive(conversationId, ownerPrincipalId).map((row) => this.#entry(row));
+  async listEntries(conversationId?: string, ownerPrincipalId?: string): Promise<WatchEntry[]> {
+    const entries: WatchEntry[] = [];
+    for (const row of await this.store.listLive(conversationId, ownerPrincipalId)) {
+      entries.push(await this.#entry(row));
+    }
+    return entries;
   }
 
   /** `watch_list` tool: the bot's live watches in this conversation. */
-  listForBotInConversation(botId: string, conversationId: string): Watch[] {
-    return this.store.listLiveForBotInConversation(botId, conversationId).map(publicWatch);
+  async listForBotInConversation(botId: string, conversationId: string): Promise<Watch[]> {
+    return (await this.store.listLiveForBotInConversation(botId, conversationId)).map(publicWatch);
   }
 
   /** `<watches>` context section: the bot's live watches here ('' = none). */
-  contextSection(botId: string, conversationId: string): string {
-    const rows = this.store.listLiveForBotInConversation(botId, conversationId);
+  async contextSection(botId: string, conversationId: string): Promise<string> {
+    const rows = await this.store.listLiveForBotInConversation(botId, conversationId);
     if (rows.length === 0) return '';
     return [
       '你在本对话中的网页监看（检查不花模型调用；条件满足时你会被 reason="watch" 唤醒；已有的不要重复创建）：',
@@ -551,19 +563,19 @@ export class WatchService {
     ].join('\n');
   }
 
-  #entry(row: StoredWatch): WatchEntry {
-    const bot = this.#deps.bots.get(row.botId);
+  async #entry(row: StoredWatch): Promise<WatchEntry> {
+    const bot = await this.#deps.bots.get(row.botId);
     return { ...publicWatch(row), botName: bot?.profile.identity.name || bot?.name || null };
   }
 
-  #getOrThrow(id: string): StoredWatch {
-    const row = this.store.get(id);
+  async #getOrThrow(id: string): Promise<StoredWatch> {
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `监看 ${id} 不存在`);
     return row;
   }
 
-  #assertTarget(botId: string, conversationId: string): void {
-    if (!this.#targetAlive(botId, conversationId)) {
+  async #assertTarget(botId: string, conversationId: string): Promise<void> {
+    if (!(await this.#targetAlive(botId, conversationId))) {
       throw new AppError('NOT_FOUND', 'Bot 或对话不存在，或 Bot 已不在该对话中');
     }
   }
@@ -573,21 +585,24 @@ export class WatchService {
    * 看板卡按父项目在册）。监看同时带 owner 与 conversation_id 时必须一致
    * （提醒 run 的主体应能在该会话看到结果）。
    */
-  #ownerEligible(ownerPrincipalId: string, conversationId: string): boolean {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #ownerEligible(ownerPrincipalId: string, conversationId: string): Promise<boolean> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null) return false;
     if (conversation.ownerPrincipalId === ownerPrincipalId) return true;
-    if (this.#deps.conversations.hasPrincipal(conversationId, ownerPrincipalId)) return true;
+    if (await this.#deps.conversations.hasPrincipal(conversationId, ownerPrincipalId)) return true;
     return (
       conversation.type === 'card' &&
       conversation.parentProjectId !== null &&
-      this.#deps.conversations.hasPrincipal(conversation.parentProjectId, ownerPrincipalId)
+      (await this.#deps.conversations.hasPrincipal(conversation.parentProjectId, ownerPrincipalId))
     );
   }
 
-  #assertOwnerEligible(ownerPrincipalId: string | null | undefined, conversationId: string): void {
+  async #assertOwnerEligible(
+    ownerPrincipalId: string | null | undefined,
+    conversationId: string,
+  ): Promise<void> {
     if (ownerPrincipalId == null || ownerPrincipalId.length === 0) return;
-    if (!this.#ownerEligible(ownerPrincipalId, conversationId)) {
+    if (!(await this.#ownerEligible(ownerPrincipalId, conversationId))) {
       // 从该主体的视角这个会话不可见：NOT_FOUND（不泄露存在性）。
       throw new AppError('NOT_FOUND', '对话不存在或无访问权限');
     }
@@ -601,12 +616,12 @@ export class WatchService {
     }
   }
 
-  #targetAlive(botId: string, conversationId: string): boolean {
-    const bot = this.#deps.bots.get(botId);
+  async #targetAlive(botId: string, conversationId: string): Promise<boolean> {
+    const bot = await this.#deps.bots.get(botId);
     if (!bot || bot.status !== 'active') return false;
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (!conversation || conversation.readOnly) return false;
-    return this.#deps.conversations.memberBotIds(conversationId).includes(botId);
+    return (await this.#deps.conversations.memberBotIds(conversationId)).includes(botId);
   }
 
   // --- checking ------------------------------------------------------------------
@@ -614,8 +629,8 @@ export class WatchService {
   async #check(row: StoredWatch): Promise<'done' | 'host_unavailable'> {
     // Watches of deleted bots / conversations (or a bot removed from the
     // group) can never fire again: they are removed, not retried.
-    if (!this.#targetAlive(row.botId, row.conversationId)) {
-      this.#remove(row);
+    if (!(await this.#targetAlive(row.botId, row.conversationId))) {
+      await this.#remove(row);
       return 'done';
     }
     const source = row.source;
@@ -629,8 +644,8 @@ export class WatchService {
       fetched = await this.#deps.fetcher.fetchText({
         botId: row.botId,
         watchId: row.id,
-        profileKey: this.#deps.profileKeyFor(row.botId),
-        networkContext: { allowLoopback: this.#deps.allowLoopback(row.conversationId) },
+        profileKey: await this.profileKeyFor(row.botId),
+        networkContext: { allowLoopback: await this.allowsLoopback(row.conversationId) },
         url: source.url,
         ...(source.selector !== undefined ? { selector: source.selector } : {}),
         ...(numberSelector !== undefined ? { extraSelectors: [numberSelector] } : {}),
@@ -647,14 +662,14 @@ export class WatchService {
         );
         return 'host_unavailable';
       }
-      this.#recordFailure(row, errorMessage(error));
+      await this.#recordFailure(row, errorMessage(error));
       return 'done';
     }
     // The core shut down while the page loaded: nothing is written any more.
     if (!this.#started) return 'done';
     const lines = pageLines(fetched.text);
     if (lines.length === 0) {
-      this.#recordFailure(
+      await this.#recordFailure(
         row,
         source.selector !== undefined ? `元素 ${source.selector} 没有文本内容` : '页面没有文本内容',
       );
@@ -665,18 +680,18 @@ export class WatchService {
       numberText: numberSelector !== undefined ? (fetched.extraTexts?.[0] ?? null) : undefined,
     });
     if (!verdict.ok) {
-      this.#recordFailure(row, verdict.error);
+      await this.#recordFailure(row, verdict.error);
       return 'done';
     }
-    this.#recordSuccess(row, lines, verdict);
+    await this.#recordSuccess(row, lines, verdict);
     return 'done';
   }
 
-  #recordSuccess(
+  async #recordSuccess(
     row: StoredWatch,
     lines: string[],
     verdict: { matched: boolean; detail: string },
-  ): void {
+  ): Promise<void> {
     const now = this.#deps.clock.now();
     const hash = pageHash(lines);
     const quiet = quietHash(lines);
@@ -706,8 +721,8 @@ export class WatchService {
       patch.lastError = WATCH_TOO_FREQUENT_TEXT;
     }
     let updated: StoredWatch | null = null;
-    this.#deps.db.transaction(() => {
-      updated = this.store.cas(row.id, row.version, patch);
+    await this.#deps.db.transaction(async (tx) => {
+      updated = await this.store.cas(row.id, row.version, patch, tx);
       if (updated === null || !edge || capped) return;
       const key = watchAlertKey(row.id, seq, quiet);
       const payload: AlertJobPayload = {
@@ -717,15 +732,18 @@ export class WatchService {
         detail: verdict.detail,
         summary: alertSummary(row, lines, verdict.detail),
       };
-      this.#deps.jobs.enqueue({
-        type: 'watch_alert',
-        botId: row.botId,
-        conversationId: row.conversationId,
-        payload: { ...payload },
-        priority: 2,
-        dedupeKey: key,
-      });
-    })();
+      await this.#deps.jobs.enqueue(
+        {
+          type: 'watch_alert',
+          botId: row.botId,
+          conversationId: row.conversationId,
+          payload: { ...payload },
+          priority: 2,
+          dedupeKey: key,
+        },
+        tx,
+      );
+    });
     if (updated === null) {
       // CAS conflict: the user paused / resumed / stopped the watch while the
       // page loaded — their write wins, this observation is dropped.
@@ -739,14 +757,14 @@ export class WatchService {
       );
       this.#noticePaused(row, 'too_frequent');
     }
-    this.#publishWatch(updated);
+    await this.#publishWatch(updated);
   }
 
-  #recordFailure(row: StoredWatch, error: string): void {
+  async #recordFailure(row: StoredWatch, error: string): Promise<void> {
     const now = this.#deps.clock.now();
     const failures = row.failures + 1;
     const pause = shouldPause(failures);
-    const updated = this.store.cas(row.id, row.version, {
+    const updated = await this.store.cas(row.id, row.version, {
       failures,
       lastError: error.slice(0, 500),
       lastCheckedAt: now,
@@ -758,7 +776,7 @@ export class WatchService {
       return;
     }
     if (pause) this.#noticePaused(row, 'failures', failures);
-    this.#publishWatch(updated);
+    await this.#publishWatch(updated);
     this.#deps.logger.info(
       { watchId: row.id, failures, paused: pause, error },
       'watch check failed',
@@ -770,7 +788,12 @@ export class WatchService {
    * 不进对话上下文。右栏「定时与监看」里的监看行（watch.updated）随时可见并可恢复。
    */
   #dismissPausedNotice(watchId: string): void {
-    this.#deps.notice({ key: watchPausedNoticeKey(watchId), level: 'info', text: '', dismiss: true });
+    this.#deps.notice({
+      key: watchPausedNoticeKey(watchId),
+      level: 'info',
+      text: '',
+      dismiss: true,
+    });
   }
 
   #noticePaused(row: StoredWatch, reason: WatchPauseReason, failures?: number): void {
@@ -786,32 +809,32 @@ export class WatchService {
     });
   }
 
-  #cardExists(conversationId: string, key: string): boolean {
+  async #cardExists(conversationId: string, key: string): Promise<boolean> {
     return (
-      this.#deps.db
+      (await this.#deps.db
         .prepare(
           `select 1 from messages
            where conversation_id = ? and kind = 'card'
              and json_extract(content_json, '$.watchKey') = ? limit 1`,
         )
-        .get(conversationId, key) !== undefined
+        .get(conversationId, key)) !== undefined
     );
   }
 
   // --- alert delivery (jobs-runner `watch_alert`) -------------------------------
 
   /** The bot's wake for alert `seq` was recorded (internal `watch_alert` message). */
-  #wakeExists(conversationId: string, watchId: string, seq: number): boolean {
+  async #wakeExists(conversationId: string, watchId: string, seq: number): Promise<boolean> {
     const prefix = wakePrefix(watchId, seq);
     return (
-      this.#deps.db
+      (await this.#deps.db
         .prepare(
           `select 1 from messages
            where conversation_id = ? and kind = 'system_event'
              and json_extract(content_json, '$.event') = ?
              and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
         )
-        .get(conversationId, WATCH_ALERT_EVENT, prefix.length, prefix) !== undefined
+        .get(conversationId, WATCH_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );
   }
 
@@ -821,7 +844,7 @@ export class WatchService {
    * `watch_alert` message) and only does what is missing — a crash between
    * the card and the wake no longer loses the wake.
    */
-  runAlertJob(job: JobRow): void {
+  async runAlertJob(job: JobRow): Promise<void> {
     const payload = JSON.parse(job.payload_json) as Partial<AlertJobPayload>;
     if (
       typeof payload.watchId !== 'string' ||
@@ -831,17 +854,17 @@ export class WatchService {
       this.#deps.logger.warn({ jobId: job.id }, 'watch_alert job with malformed payload');
       return;
     }
-    const row = this.store.get(payload.watchId);
+    const row = await this.store.get(payload.watchId);
     if (row === null || row.status === 'stopped') return;
-    if (!this.#targetAlive(row.botId, row.conversationId)) return;
-    const hasCard = this.#cardExists(row.conversationId, payload.key);
-    const hasWake = this.#wakeExists(row.conversationId, row.id, payload.seq);
+    if (!(await this.#targetAlive(row.botId, row.conversationId))) return;
+    const hasCard = await this.#cardExists(row.conversationId, payload.key);
+    const hasWake = await this.#wakeExists(row.conversationId, row.id, payload.seq);
     if (hasCard && hasWake) return;
     const summary = typeof payload.summary === 'string' ? payload.summary : '';
     const detail = typeof payload.detail === 'string' ? payload.detail : '';
-    if (!hasCard) this.#postAlertCard(row, payload.seq, payload.key, summary);
+    if (!hasCard) await this.#postAlertCard(row, payload.seq, payload.key, summary);
     if (!hasWake) {
-      this.#deps.deliverAlert({
+      await this.#deps.deliverAlert({
         botId: row.botId,
         conversationId: row.conversationId,
         text: wakeText(row, payload.seq, detail, summary),
@@ -851,8 +874,8 @@ export class WatchService {
     }
   }
 
-  #postAlertCard(row: StoredWatch, seq: number, key: string, summary: string): void {
-    const card = this.#deps.messages.append({
+  async #postAlertCard(row: StoredWatch, seq: number, key: string, summary: string): Promise<void> {
+    const card = await this.#deps.messages.append({
       conversationId: row.conversationId,
       senderType: 'system',
       kind: 'card',
@@ -865,24 +888,24 @@ export class WatchService {
         watchSummary: summary,
       },
     });
-    this.#publishCard(card);
+    await this.#publishCard(card);
   }
 
   // --- rendering -----------------------------------------------------------------
 
   /** One context line for a watch card (orchestrator renderCard). */
-  renderContextLine(message: Message): string {
+  async renderContextLine(message: Message): Promise<string> {
     const content = message.content as {
       watchId?: string;
       watchEvent?: string;
       watchSeq?: number;
     };
-    const row = this.store.get(String(content.watchId ?? ''));
+    const row = await this.store.get(String(content.watchId ?? ''));
     if (row === null) return '（监看记录已清理）';
     const target = untrustedLine(`${row.source.url}（${describeCondition(row.condition)}）`);
     // D88：私聊里的监看移交给了别的 Bot（行已改到对方私聊）——这张旧卡只说明去向。
     if (row.conversationId !== message.conversationId) {
-      const owner = this.#deps.bots.get(row.botId);
+      const owner = await this.#deps.bots.get(row.botId);
       return `[系统] 网页监看 ${row.id} 已移交给 ${owner?.profile.identity.name || owner?.name || row.botId}，由它继续检查：${target}`;
     }
     switch (content.watchEvent) {
@@ -896,65 +919,68 @@ export class WatchService {
   // --- deletion cascades (03-data-model.md 删除级联) ------------------------------
 
   /** 删除对话：监看删除（FK 也会级联）。 */
-  deleteForConversation(conversationId: string): number {
-    const rows = this.store.listForConversation(conversationId);
-    for (const row of rows) this.#remove(row);
-    return rows.length + this.store.deleteRemaining({ conversationId });
+  async deleteForConversation(conversationId: string): Promise<number> {
+    const rows = await this.store.listForConversation(conversationId);
+    for (const row of rows) await this.#remove(row);
+    return rows.length + (await this.store.deleteRemaining({ conversationId }));
   }
 
   /** 删除 Bot：监看删除（watch_alert 作业已由 jobs.cancelByBot 取消）。 */
-  prepareBotDeletion(botId: string): number {
-    const rows = this.store.listForBot(botId);
-    for (const row of rows) this.#remove(row);
-    return rows.length + this.store.deleteRemaining({ botId });
+  async prepareBotDeletion(botId: string): Promise<number> {
+    const rows = await this.store.listForBot(botId);
+    for (const row of rows) await this.#remove(row);
+    return rows.length + (await this.store.deleteRemaining({ botId }));
   }
 
   /** 移出项目组：该 Bot 在此项目组的监看删除。 */
-  removeForBotInConversation(botId: string, conversationId: string): number {
-    const rows = this.store.listForBot(botId, conversationId);
-    for (const row of rows) this.#remove(row);
-    return rows.length + this.store.deleteRemaining({ botId, conversationId });
+  async removeForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    const rows = await this.store.listForBot(botId, conversationId);
+    for (const row of rows) await this.#remove(row);
+    return rows.length + (await this.store.deleteRemaining({ botId, conversationId }));
   }
 
-  #remove(row: StoredWatch): void {
-    if (!this.store.delete(row.id)) return;
+  async #remove(row: StoredWatch): Promise<void> {
+    if (!(await this.store.delete(row.id))) return;
     this.#dismissPausedNotice(row.id);
     this.#deps.publish('watch.updated', {
-      watch: this.#entry(row),
+      watch: await this.#entry(row),
       removed: true,
       // 62.11 C13：有归属才带 ownerPrincipalId；无归属 = 单用户现状载荷不变。
       ...(row.ownerPrincipalId !== null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
     });
-    this.#reload();
+    await this.#reload();
   }
 
   // --- publishing ------------------------------------------------------------------
 
-  #appendCard(row: StoredWatch, cardWatch: { watchId: string; watchEvent: 'created' }): void {
+  async #appendCard(
+    row: StoredWatch,
+    cardWatch: { watchId: string; watchEvent: 'created' },
+  ): Promise<void> {
     try {
-      const card = this.#deps.messages.append({
+      const card = await this.#deps.messages.append({
         conversationId: row.conversationId,
         senderType: 'system',
         kind: 'card',
         cardType: WATCH_CARD_TYPE,
         cardWatch,
       });
-      this.#publishCard(card);
+      await this.#publishCard(card);
     } catch (error) {
       // The watch exists either way; a missing card is cosmetic.
       this.#deps.logger.warn({ watchId: row.id, error: errorMessage(error) }, 'watch card failed');
     }
   }
 
-  #publishCard(card: Message): void {
+  async #publishCard(card: Message): Promise<void> {
     this.#deps.publish('message.created', { conversationId: card.conversationId, message: card });
-    const conversation = this.#deps.conversations.get(card.conversationId);
+    const conversation = await this.#deps.conversations.get(card.conversationId);
     if (conversation !== null) this.#deps.publish('conversation.updated', { conversation });
   }
 
-  #publishWatch(row: StoredWatch): void {
+  async #publishWatch(row: StoredWatch): Promise<void> {
     this.#deps.publish('watch.updated', {
-      watch: this.#entry(row),
+      watch: await this.#entry(row),
       // 62.11 C13：有归属才带 ownerPrincipalId；无归属 = 单用户现状载荷不变。
       ...(row.ownerPrincipalId !== null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
     });

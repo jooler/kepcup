@@ -1,6 +1,12 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { AppError, WIKI_SOURCE_MAX_BYTES, WIKI_TEXT_SOURCE_MAX_CHARS, wikiOwnerSchema, type WikiOwner } from '@kepcup/shared';
+import {
+  AppError,
+  WIKI_SOURCE_MAX_BYTES,
+  WIKI_TEXT_SOURCE_MAX_CHARS,
+  wikiOwnerSchema,
+  type WikiOwner,
+} from '@kepcup/shared';
 
 import { wikiRawDir, wikiRoot } from '../infra/paths.js';
 import type { ConversationsService } from '../domain/conversations.js';
@@ -82,7 +88,7 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
     throw new AppError('INVALID_INPUT', 'wiki ingest requires a bot');
   }
   const botId = job.bot_id; // the executor (member bot for a project wiki)
-  const bot = deps.bots.get(botId);
+  const bot = await deps.bots.get(botId);
   if (bot === null || bot.status !== 'active') return; // deleted mid-queue
 
   const payload = parsePayload(job.payload_json);
@@ -92,8 +98,8 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
   // enqueueing loses its queued ingests; cancelPendingByBotInConversation
   // covers the queued rows, this covers the claim window).
   if (owner.kind === 'project') {
-    if (deps.conversations.get(owner.id) === null) return; // project deleted mid-queue
-    if (!deps.conversations.memberBotIds(owner.id).includes(botId)) {
+    if ((await deps.conversations.get(owner.id)) === null) return; // project deleted mid-queue
+    if (!(await deps.conversations.memberBotIds(owner.id)).includes(botId)) {
       throw new AppError('INVALID_INPUT', '执行者已不是该项目组的成员，入库作废');
     }
   }
@@ -102,7 +108,7 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
   // notification falls back to the bot's direct chat (authoring precedent).
   // For a project wiki it is the project conversation itself.
   const triggerConversationId =
-    job.conversation_id !== null && deps.conversations.get(job.conversation_id) !== null
+    job.conversation_id !== null && (await deps.conversations.get(job.conversation_id)) !== null
       ? job.conversation_id
       : null;
 
@@ -161,7 +167,7 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
             'wiki ingest skipped: same source hash',
           );
           const fallbackConversation =
-            triggerConversationId ?? deps.conversations.openDirect(botId).conversation.id;
+            triggerConversationId ?? (await deps.conversations.openDirect(botId)).conversation.id;
           deps.publish('wiki_ingested', {
             owner,
             botId,
@@ -230,7 +236,7 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
                 submitterLabel:
                   payload.createdBy.kind === 'user'
                     ? '用户'
-                    : (deps.bots.get(payload.createdBy.id)?.name ?? payload.createdBy.id),
+                    : ((await deps.bots.get(payload.createdBy.id))?.name ?? payload.createdBy.id),
               }
             : {}),
         },
@@ -241,7 +247,7 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
       // 成功不产生对话消息、不触发回应 run——之后 wiki_search 直接可用。UI 状态
       // 由下面的 wiki_ingested / wiki_changed 总线事件驱动。
       const targetConversation =
-        triggerConversationId ?? deps.conversations.openDirect(botId).conversation.id;
+        triggerConversationId ?? (await deps.conversations.openDirect(botId)).conversation.id;
       deps.publish('wiki_ingested', {
         owner,
         botId,
@@ -275,7 +281,11 @@ export async function runWikiIngestJob(deps: WikiIngestJobDeps): Promise<void> {
         });
       } catch (notifyError) {
         deps.logger.warn(
-          { botId, jobId: job.id, error: notifyError instanceof Error ? notifyError.message : String(notifyError) },
+          {
+            botId,
+            jobId: job.id,
+            error: notifyError instanceof Error ? notifyError.message : String(notifyError),
+          },
           'wiki ingest failure notification failed',
         );
       }
@@ -312,7 +322,9 @@ function parsePayload(payloadJson: string): IngestPayload {
   const createdBy: WikiAssetCreator | null =
     createdByRaw?.kind === 'user'
       ? { kind: 'user' }
-      : createdByRaw?.kind === 'bot' && typeof createdByRaw.id === 'string' && createdByRaw.id.length > 0
+      : createdByRaw?.kind === 'bot' &&
+          typeof createdByRaw.id === 'string' &&
+          createdByRaw.id.length > 0
         ? { kind: 'bot', id: createdByRaw.id }
         : null;
   if (createdBy === null) {
@@ -349,7 +361,12 @@ interface LedgerInput {
   bytes: number;
   rawRelPath: string;
   createdBy: WikiAssetCreator;
-  sourceRecord: { type: 'attachment' | 'file' | 'url' | 'text'; ref: string; conversationId: string | null; at: number };
+  sourceRecord: {
+    type: 'attachment' | 'file' | 'url' | 'text';
+    ref: string;
+    conversationId: string | null;
+    at: number;
+  };
   now: number;
 }
 
@@ -358,7 +375,10 @@ interface LedgerInput {
  * file / URL sources; for a pasted `text` source only an 80-char preview —
  * the body itself lives in `raw/`, the ledger must not duplicate it.
  */
-export function ledgerRefOf(sourceType: 'attachment' | 'file' | 'url' | 'text', ref: string): string {
+export function ledgerRefOf(
+  sourceType: 'attachment' | 'file' | 'url' | 'text',
+  ref: string,
+): string {
   return sourceType === 'text' ? ref.trim().slice(0, 80) : ref;
 }
 
@@ -380,7 +400,10 @@ export function textSourceFileName(date: Date): string {
  * Persists via {@link writeLedgerEntry}; `appended` is true when a new source
  * record was added (an exact repeat only rewrites identical bytes).
  */
-function ensureLedgerEntry(root: string, input: LedgerInput): { entry: WikiAssetEntry; appended: boolean } {
+function ensureLedgerEntry(
+  root: string,
+  input: LedgerInput,
+): { entry: WikiAssetEntry; appended: boolean } {
   const existing = readLedger(root).find((entry) => entry.id === input.assetId);
   const entry: WikiAssetEntry = existing ?? {
     id: input.assetId,
@@ -443,21 +466,18 @@ async function resolveSource(
   }
 
   if (input.sourceType === 'attachment') {
-    const attachment = deps.attachments.get(input.ref);
+    const attachment = await deps.attachments.get(input.ref);
     if (attachment === null) {
       throw new AppError('NOT_FOUND', `附件 ${input.ref} 不存在（可能已随消息删除）`);
     }
-    if (
-      input.conversationId !== null &&
-      attachment.conversationId !== input.conversationId
-    ) {
+    if (input.conversationId !== null && attachment.conversationId !== input.conversationId) {
       throw new AppError('INVALID_INPUT', '附件不属于发起入库的对话');
     }
     // BR-P09-002: the source message may have been recalled between enqueue
     // and this claim. Recalled material must never enter raw/ — check the
     // source message status (BR-P07-006 / BR-P08-007 precedent).
     if (attachment.messageId !== null) {
-      const message = deps.messages.getById(attachment.messageId);
+      const message = await deps.messages.getById(attachment.messageId);
       if (message === null || message.status === 'recalled') {
         throw new AppError('NOT_FOUND', '来源消息已撤回，停止入库');
       }
@@ -488,7 +508,7 @@ async function resolveSource(
     };
     // 判定 + 读字节走共用口径（file-source-check.ts）：目录 / 不存在的路径
     // 在这里就报人话，不再以 EISDIR / ENOENT 的形式落到失败通知上。
-    const { bytes } = readEnqueueFileSource({
+    const { bytes } = await readEnqueueFileSource({
       gateway: deps.gateway,
       identity,
       ref: input.ref,
@@ -507,7 +527,7 @@ async function resolveSource(
   }
 
   // URL：在沙箱中抓取（受网络策略约束；无沙箱 fail-closed）。
-  const bot = deps.bots.get(input.botId);
+  const bot = await deps.bots.get(input.botId);
   const network = {
     mode: bot?.profile.runtime.network_policy ?? 'open',
     allowDomains: bot?.profile.runtime.network_allowlist ?? [],
@@ -540,7 +560,10 @@ async function resolveSource(
 
 function assertSize(bytes: number, what: string): void {
   if (bytes > WIKI_SOURCE_MAX_BYTES) {
-    throw new AppError('INVALID_INPUT', `${what} 超过入库大小上限（${WIKI_SOURCE_MAX_BYTES} 字节）`);
+    throw new AppError(
+      'INVALID_INPUT',
+      `${what} 超过入库大小上限（${WIKI_SOURCE_MAX_BYTES} 字节）`,
+    );
   }
 }
 

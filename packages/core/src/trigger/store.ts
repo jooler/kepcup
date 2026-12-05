@@ -5,7 +5,7 @@ import {
   type TriggerKind,
   type TriggerStatus,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface TriggerRow {
@@ -109,14 +109,14 @@ const PATCH_COLUMNS: Record<keyof UpdateTriggerPatch, string> = {
  */
 export class TriggersStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  insert(input: InsertTriggerInput): StoredTrigger {
+  async insert(input: InsertTriggerInput): Promise<StoredTrigger> {
     const id = newId('trg');
     const now = this.clock.now();
-    this.db
+    await this.db
       .prepare(
         `insert into triggers
            (id, bot_id, conversation_id, kind, source_json, title, note, once,
@@ -138,19 +138,18 @@ export class TriggersStore {
         now,
         now,
       );
-    const row = this.get(id);
+    const row = await this.get(id);
     if (row === null) throw new Error(`trigger ${id} disappeared after insert`);
     return row;
   }
 
-  get(id: string): StoredTrigger | null {
-    const row = this.db.prepare('select * from triggers where id = ?').get(id) as
-      | TriggerRow
-      | undefined;
+  async get(id: string): Promise<StoredTrigger | null> {
+    const row = (await this.db.prepare('select * from triggers where id = ?').get(id)) as
+      TriggerRow | undefined;
     return row ? rowToTrigger(row) : null;
   }
 
-  update(id: string, patch: UpdateTriggerPatch): StoredTrigger | null {
+  async update(id: string, patch: UpdateTriggerPatch): Promise<StoredTrigger | null> {
     const sets: string[] = [];
     const values: unknown[] = [];
     for (const [key, column] of Object.entries(PATCH_COLUMNS) as Array<
@@ -160,26 +159,29 @@ export class TriggersStore {
       sets.push(`${column} = ?`);
       values.push(patch[key] ?? null);
     }
-    if (sets.length === 0) return this.get(id);
+    if (sets.length === 0) return await this.get(id);
     sets.push('updated_at = ?');
     values.push(this.clock.now(), id);
-    const changes = this.db
-      .prepare(`update triggers set ${sets.join(', ')} where id = ?`)
-      .run(...values).changes;
-    return changes === 0 ? null : this.get(id);
+    const changes = (
+      await this.db.prepare(`update triggers set ${sets.join(', ')} where id = ?`).run(...values)
+    ).changes;
+    return changes === 0 ? null : await this.get(id);
   }
 
   /** Every active row of one kind (app_start evaluation). */
-  listActiveByKind(kind: TriggerKind): StoredTrigger[] {
-    return this.#rows(
-      'select * from triggers where status = \'active\' and kind = ? order by created_at',
+  async listActiveByKind(kind: TriggerKind): Promise<StoredTrigger[]> {
+    return await this.#rows(
+      "select * from triggers where status = 'active' and kind = ? order by created_at",
       kind,
     );
   }
 
   /** Live (active + paused) triggers of one bot in one conversation (list tool / context). */
-  listLiveForBotInConversation(botId: string, conversationId: string): StoredTrigger[] {
-    return this.#rows(
+  async listLiveForBotInConversation(
+    botId: string,
+    conversationId: string,
+  ): Promise<StoredTrigger[]> {
+    return await this.#rows(
       "select * from triggers where status in ('active','paused') and bot_id = ? and conversation_id = ? order by created_at",
       botId,
       conversationId,
@@ -187,8 +189,8 @@ export class TriggersStore {
   }
 
   /** Live triggers of one bot across its conversations (D88 handover inventory). */
-  listLiveForBot(botId: string): StoredTrigger[] {
-    return this.#rows(
+  async listLiveForBot(botId: string): Promise<StoredTrigger[]> {
+    return await this.#rows(
       "select * from triggers where status in ('active','paused') and bot_id = ? order by created_at",
       botId,
     );
@@ -198,7 +200,7 @@ export class TriggersStore {
    * Live triggers, optionally of one conversation. 62.11 C13：传入主体时只返回该主体
    * 拥有的行；缺省 = 不过滤（单用户现状）。
    */
-  listLive(conversationId?: string, ownerPrincipalId?: string): StoredTrigger[] {
+  async listLive(conversationId?: string, ownerPrincipalId?: string): Promise<StoredTrigger[]> {
     const where = ["status in ('active','paused')"];
     const params: string[] = [];
     if (conversationId !== undefined) {
@@ -209,17 +211,19 @@ export class TriggersStore {
       where.push('owner_principal_id = ?');
       params.push(ownerPrincipalId);
     }
-    return this.#rows(
+    return await this.#rows(
       `select * from triggers where ${where.join(' and ')} order by created_at desc`,
       ...params,
     );
   }
 
   /** Live (active + paused) count of one bot (settings card / handover cap). */
-  countLiveForBot(botId: string): number {
-    const row = this.db
-      .prepare("select count(*) as n from triggers where status in ('active','paused') and bot_id = ?")
-      .get(botId) as { n: number };
+  async countLiveForBot(botId: string): Promise<number> {
+    const row = (await this.db
+      .prepare(
+        "select count(*) as n from triggers where status in ('active','paused') and bot_id = ?",
+      )
+      .get(botId)) as { n: number };
     return row.n;
   }
 
@@ -227,36 +231,44 @@ export class TriggersStore {
    * D88 移交：把触发器改到另一个 Bot / 对话名下。统计列（fire_count / last_fired_at）
    * 原样保留，接手方不会把已经触发过的一次再触发一遍。
    */
-  reassign(id: string, target: { botId: string; conversationId: string }): StoredTrigger | null {
-    const changes = this.db
-      .prepare('update triggers set bot_id = ?, conversation_id = ?, updated_at = ? where id = ?')
-      .run(target.botId, target.conversationId, this.clock.now(), id).changes;
-    return changes === 0 ? null : this.get(id);
+  async reassign(
+    id: string,
+    target: { botId: string; conversationId: string },
+  ): Promise<StoredTrigger | null> {
+    const changes = (
+      await this.db
+        .prepare('update triggers set bot_id = ?, conversation_id = ?, updated_at = ? where id = ?')
+        .run(target.botId, target.conversationId, this.clock.now(), id)
+    ).changes;
+    return changes === 0 ? null : await this.get(id);
   }
 
   /** 删除对话：该对话的触发器删除（FK 亦级联，双保险）。 */
-  deleteForConversation(conversationId: string): number {
-    return this.db.prepare('delete from triggers where conversation_id = ?').run(conversationId)
-      .changes;
+  async deleteForConversation(conversationId: string): Promise<number> {
+    return (
+      await this.db.prepare('delete from triggers where conversation_id = ?').run(conversationId)
+    ).changes;
   }
 
   /** 删除 Bot：触发器删除（03-data-model 删除级联）。 */
-  deleteForBot(botId: string): number {
-    return this.db.prepare('delete from triggers where bot_id = ?').run(botId).changes;
+  async deleteForBot(botId: string): Promise<number> {
+    return (await this.db.prepare('delete from triggers where bot_id = ?').run(botId)).changes;
   }
 
   /** 移出项目组：该 Bot 在此对话的触发器取消。 */
-  cancelForBotInConversation(botId: string, conversationId: string): number {
-    return this.db
-      .prepare(
-        "update triggers set status = 'cancelled', updated_at = ? where bot_id = ? and conversation_id = ? and status in ('active','paused')",
-      )
-      .run(this.clock.now(), botId, conversationId).changes;
+  async cancelForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "update triggers set status = 'cancelled', updated_at = ? where bot_id = ? and conversation_id = ? and status in ('active','paused')",
+        )
+        .run(this.clock.now(), botId, conversationId)
+    ).changes;
   }
 
-  #rows(sql: string, ...params: string[]): StoredTrigger[] {
+  async #rows(sql: string, ...params: string[]): Promise<StoredTrigger[]> {
     const out: StoredTrigger[] = [];
-    for (const row of this.db.prepare(sql).all(...params) as TriggerRow[]) {
+    for (const row of (await this.db.prepare(sql).all(...params)) as TriggerRow[]) {
       const trigger = rowToTrigger(row);
       if (trigger !== null) out.push(trigger);
     }
@@ -291,42 +303,42 @@ function rowToBoot(row: HostBootRow): HostBoot {
 /** Data access for main.db `host_boots`: one row per process start. */
 export class HostBootsStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
   /** Records this start and returns its boot id (`boot_...`). */
-  record(version: string | null): HostBoot {
+  async record(version: string | null): Promise<HostBoot> {
     const id = newId('boot');
     const now = this.clock.now();
-    this.db
+    await this.db
       .prepare('insert into host_boots (id, started_at, version, clean_exit) values (?, ?, ?, 0)')
       .run(id, now, version);
     return { id, startedAt: now, version, cleanExit: false };
   }
 
-  get(id: string): HostBoot | null {
-    const row = this.db.prepare('select * from host_boots where id = ?').get(id) as
-      | HostBootRow
-      | undefined;
+  async get(id: string): Promise<HostBoot | null> {
+    const row = (await this.db.prepare('select * from host_boots where id = ?').get(id)) as
+      HostBootRow | undefined;
     return row ? rowToBoot(row) : null;
   }
 
   /** Starts at or after `since`, oldest first (storm suppression window). */
-  since(at: number): HostBoot[] {
+  async since(at: number): Promise<HostBoot[]> {
     return (
-      this.db
+      (await this.db
         .prepare('select * from host_boots where started_at >= ? order by started_at')
-        .all(at) as HostBootRow[]
+        .all(at)) as HostBootRow[]
     ).map(rowToBoot);
   }
 
-  markCleanExit(id: string): void {
-    this.db.prepare('update host_boots set clean_exit = 1 where id = ?').run(id);
+  async markCleanExit(id: string): Promise<void> {
+    await this.db.prepare('update host_boots set clean_exit = 1 where id = ?').run(id);
   }
 
   /** Drops boot rows older than `before` (best-effort housekeeping at startup). */
-  pruneBefore(before: number): number {
-    return this.db.prepare('delete from host_boots where started_at < ?').run(before).changes;
+  async pruneBefore(before: number): Promise<number> {
+    return (await this.db.prepare('delete from host_boots where started_at < ?').run(before))
+      .changes;
   }
 }

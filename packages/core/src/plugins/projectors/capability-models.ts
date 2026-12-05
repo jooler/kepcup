@@ -30,21 +30,21 @@ export class CapabilityModelsProjector implements PluginProjector<CapabilityMode
 
   async project(ctx: PluginProjectionContext): Promise<void> {
     for (const entry of ctx.manifest.contributions.capabilityModels ?? []) {
-      ctx.ledger.add('capability-model', entry.id);
+      await ctx.ledger.add('capability-model', entry.id);
     }
   }
 
   /** Update: the ledger IS the projection — sync adds and removals only. */
   async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
     for (const entry of newCtx.manifest.contributions.capabilityModels ?? []) {
-      newCtx.ledger.add('capability-model', entry.id);
+      await newCtx.ledger.add('capability-model', entry.id);
     }
     const kept = new Set(
       (newCtx.manifest.contributions.capabilityModels ?? []).map((entry) => entry.id),
     );
     for (const entry of oldCtx.manifest.contributions.capabilityModels ?? []) {
       if (kept.has(entry.id)) continue;
-      oldCtx.ledger.remove('capability-model', entry.id);
+      await oldCtx.ledger.remove('capability-model', entry.id);
     }
   }
 
@@ -54,7 +54,7 @@ export class CapabilityModelsProjector implements PluginProjector<CapabilityMode
     ledger: PluginLedger,
   ): Promise<void> {
     void plugin;
-    for (const id of refs) ledger.remove('capability-model', id);
+    for (const id of refs) await ledger.remove('capability-model', id);
   }
 
   async setEnabled(

@@ -12,9 +12,9 @@ import type { ToolDefinition, ToolResult } from '../agent/types.js';
  */
 export interface SettingsToolFacade {
   /** 无 query：各组一行就绪概况；有 query：≤10 个条目（≤2KB）。 */
-  search(query: string | undefined): string;
+  search(query: string | undefined): Promise<string>;
   /** 一个条目的详情（≤4KB）；未知 id 给最接近的候选（ok:false）。 */
-  read(id: string, botId: string | undefined): ToolResult;
+  read(id: string, botId: string | undefined): Promise<ToolResult>;
   /** 修改或出卡；任务里 required 且需要用户处理时返回 SETUP_REQUIRED（run 随即暂停）。 */
   change(input: {
     id: string;
@@ -42,7 +42,7 @@ export function buildSettingsTools(input: { settings: SettingsToolFacade }): Too
       const query = params.query?.trim();
       return {
         ok: true,
-        content: settings.search(query !== undefined && query.length > 0 ? query : undefined),
+        content: await settings.search(query !== undefined && query.length > 0 ? query : undefined),
       };
     },
   };

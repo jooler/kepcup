@@ -1,6 +1,6 @@
 import { AppError, newId } from '@kepcup/shared';
 import { deriveKey, KEY_INFO, open as openSealed, seal } from '../infra/crypto.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 
@@ -20,7 +20,7 @@ export const REDACT_ONLY_MAX = 512;
  * returns them (docs/design/11-storage.md).
  */
 export class SecretsService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #masterKey: Uint8Array;
   readonly #clock: Clock;
   readonly #logger: CoreLogger;
@@ -35,12 +35,7 @@ export class SecretsService {
   readonly #redactOnly = new Map<string, true>();
   #modelSessionKey: Buffer | undefined;
 
-  constructor(deps: {
-    db: SqliteDatabase;
-    masterKey: Uint8Array;
-    clock: Clock;
-    logger: CoreLogger;
-  }) {
+  constructor(deps: { db: Database; masterKey: Uint8Array; clock: Clock; logger: CoreLogger }) {
     this.#db = deps.db;
     this.#masterKey = deps.masterKey;
     this.#clock = deps.clock;
@@ -65,25 +60,24 @@ export class SecretsService {
   }
 
   /** Current plaintext of a stored secret for retiring it; never throws. */
-  #currentValue(name: string): string | undefined {
+  async #currentValue(name: string): Promise<string | undefined> {
     const cached = this.#knownValues.get(name);
     if (cached !== undefined) return cached;
     try {
-      return this.getValue(name) ?? undefined;
+      return (await this.getValue(name)) ?? undefined;
     } catch {
       return undefined;
     }
   }
 
-  setValue(name: string, value: string): void {
+  async setValue(name: string, value: string): Promise<void> {
     if (!SECRET_NAME_PATTERN.test(name)) {
       throw new AppError('INVALID_INPUT', `Invalid secret name "${name}"`);
     }
-    const existing = this.#db.prepare('select id from secrets where name = ?').get(name) as
-      | { id: string }
-      | undefined;
+    const existing = (await this.#db.prepare('select id from secrets where name = ?').get(name)) as
+      { id: string } | undefined;
     // The overwritten value stays masked (the cache may not hold it after a restart).
-    const previous = existing ? this.#currentValue(name) : undefined;
+    const previous = existing ? await this.#currentValue(name) : undefined;
     const now = this.#clock.now();
     const id = existing?.id ?? newId('sec');
     const sealed = seal(this.#key(id), value, id);
@@ -91,11 +85,11 @@ export class SecretsService {
     const tag = sealed.subarray(12, 28);
     const ciphertext = sealed.subarray(28);
     if (existing) {
-      this.#db
+      await this.#db
         .prepare('update secrets set ciphertext = ?, iv = ?, tag = ?, updated_at = ? where id = ?')
         .run(ciphertext, iv, tag, now, id);
     } else {
-      this.#db
+      await this.#db
         .prepare(
           'insert into secrets (id, name, ciphertext, iv, tag, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)',
         )
@@ -107,12 +101,10 @@ export class SecretsService {
   }
 
   /** Returns null when no value is stored for the name. */
-  getValue(name: string): string | null {
-    const row = this.#db
+  async getValue(name: string): Promise<string | null> {
+    const row = (await this.#db
       .prepare('select id, ciphertext, iv, tag from secrets where name = ?')
-      .get(name) as
-      | { id: string; ciphertext: Buffer; iv: Buffer; tag: Buffer }
-      | undefined;
+      .get(name)) as { id: string; ciphertext: Buffer; iv: Buffer; tag: Buffer } | undefined;
     if (!row) return null;
     const sealed = Buffer.concat([row.iv, row.tag, row.ciphertext]);
     let value: string;
@@ -127,15 +119,16 @@ export class SecretsService {
     return value;
   }
 
-  hasValue(name: string): boolean {
+  async hasValue(name: string): Promise<boolean> {
     return (
-      (this.#db.prepare('select 1 from secrets where name = ?').get(name) as unknown) !== undefined
+      (await (this.#db.prepare('select 1 from secrets where name = ?').get(name) as unknown)) !==
+      undefined
     );
   }
 
-  removeValue(name: string): void {
-    const previous = this.#currentValue(name);
-    this.#db.prepare('delete from secrets where name = ?').run(name);
+  async removeValue(name: string): Promise<void> {
+    const previous = await this.#currentValue(name);
+    await this.#db.prepare('delete from secrets where name = ?').run(name);
     this.#knownValues.delete(name);
     this.#retireValue(previous);
     this.#logger.info({ secret: name }, 'secret removed');
@@ -146,19 +139,19 @@ export class SecretsService {
    * `mcp:{id}:`) and returns the removed names. The removed values stay masked
    * by `redact` until the process ends.
    */
-  removeByPrefix(prefix: string): string[] {
+  async removeByPrefix(prefix: string): Promise<string[]> {
     if (!SECRET_PREFIX_PATTERN.test(prefix)) {
       throw new AppError('INVALID_INPUT', `Invalid secret name prefix "${prefix}"`);
     }
     // substr comparison, not LIKE: `_` in names is a LIKE wildcard.
     const names = (
-      this.#db
+      (await this.#db
         .prepare('select name from secrets where substr(name, 1, ?) = ? order by name')
-        .all(prefix.length, prefix) as Array<{ name: string }>
+        .all(prefix.length, prefix)) as Array<{ name: string }>
     ).map((row) => row.name);
     for (const name of names) {
-      const previous = this.#currentValue(name);
-      this.#db.prepare('delete from secrets where name = ?').run(name);
+      const previous = await this.#currentValue(name);
+      await this.#db.prepare('delete from secrets where name = ?').run(name);
       this.#knownValues.delete(name);
       this.#retireValue(previous);
     }
@@ -180,8 +173,8 @@ export class SecretsService {
   }
 
   /** Names of all stored secrets (no values). */
-  names(): string[] {
-    const rows = this.#db.prepare('select name from secrets order by name').all() as Array<{
+  async names(): Promise<string[]> {
+    const rows = (await this.#db.prepare('select name from secrets order by name').all()) as Array<{
       name: string;
     }>;
     return rows.map((r) => r.name);

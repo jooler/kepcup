@@ -17,12 +17,12 @@ export function preSendCheckExtension(wiring: KepcupRunWiring): InlineExtension 
     hidden: true,
     factory: (pi) => {
       if (check === undefined) return;
-      pi.on('turn_end', (event) => {
+      pi.on('turn_end', async (event) => {
         if (event.outcome !== 'completed') return undefined;
         if (wiring.isTerminated() || !wiring.canContinueTurn()) return undefined;
         const msg = event.message as { role?: string; stopReason?: string };
         if (msg.role !== 'assistant' || msg.stopReason !== 'stop') return undefined;
-        const absorbed = check();
+        const absorbed = await check();
         if (absorbed === null) return undefined;
         return {
           entries: [

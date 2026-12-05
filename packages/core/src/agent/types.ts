@@ -145,9 +145,9 @@ export interface RunCompactionSpec {
   /** 摘要调用使用的引擎；缺省为当前 PiEngine（外部 Agent 路由时由调用方传入）。 */
   engine?: AgentEngine;
   /** 路由是否仍指向 `modelRef`（设置 / Bot 改模型后不再重试旧厂商）。 */
-  isRouteCurrent?: () => boolean;
-  /** 摘要调用用量：记入本 run 的 usage_ledger（loopType 仍为 task / subagent）。 */
-  onUsage?: (usage: EngineUsage[]) => void;
+  isRouteCurrent?: () => boolean | Promise<boolean>;
+  /** 摘要调用用量：记入本 run 的 usage_ledger（loopType 仍为 task / subagent）。调用方 await。 */
+  onUsage?: (usage: EngineUsage[]) => void | Promise<void>;
 }
 
 export interface RunSpec {
@@ -182,7 +182,7 @@ export interface RunSpec {
    * Whether `model` is still what this run's Bot would use. PiEngine stops
    * retrying the old provider once it flips to false. Omitted = never stale.
    */
-  isRouteCurrent?: () => boolean;
+  isRouteCurrent?: () => boolean | Promise<boolean>;
   /**
    * The model ref this run should use now (`''` / `null` = none). When given,
    * PiEngine compares it with the model the request was sent to instead of
@@ -191,15 +191,16 @@ export interface RunSpec {
    * (nothing was streamed by the aborted attempt). This is what makes "改 Bot
    * 模型" during a 429 countdown take effect at once rather than after the wait.
    */
-  currentModelRef?: () => string | null;
+  currentModelRef?: () => string | null | Promise<string | null>;
   /**
-   * D147 P1 (§3.4): synchronous pre-send mailbox check for supervisor turns,
-   * invoked at Pi's `turn_end` boundary before a final reply settles.
+   * D147 P1 (§3.4): pre-send mailbox check for supervisor turns, invoked at
+   * Pi's `turn_end` boundary before a final reply settles (the extension
+   * awaits it; the mailbox read is async).
    */
-  beforeSendCheck?: () => {
+  beforeSendCheck?: () => Promise<{
     content: string;
     images?: Array<{ mimeType: string; base64: string }>;
-  } | null;
+  } | null>;
   // Cancellation goes through RunHandle.abort() (pi's agent.abort); a spec
   // signal would be dead wiring — the engine never polls it.
   //
@@ -260,12 +261,12 @@ export interface ExternalRunSpec {
    * Agent 会话建立后回报其 sessionId（落 `runs.agent_session_id`）与建立方式
    * （P5：new / reused / resumed / loaded）。
    */
-  onSession?: (agentSessionId: string, mode: AgentSessionMode) => void;
+  onSession?: (agentSessionId: string, mode: AgentSessionMode) => void | Promise<void>;
   /**
    * 第一个 prompt 实际发出（P5 审查 #1）：orchestrator 此时才把本 run 的已展示
    * 消息记为会话已见、推进复用状态。
    */
-  onPromptSent?: () => void;
+  onPromptSent?: () => void | Promise<void>;
   /** 「加载我的个人配置」（`settings.agents[id].loadUserConfig`，默认 false）。 */
   loadUserConfig?: boolean;
   /**
@@ -420,7 +421,10 @@ export interface RunHandle {
    */
   steer(
     text: string,
-    opts?: { images?: Array<{ mimeType: string; base64: string }>; attachments?: SteerAttachment[] },
+    opts?: {
+      images?: Array<{ mimeType: string; base64: string }>;
+      attachments?: SteerAttachment[];
+    },
   ): boolean;
   abort(reason: string): void;
   onEvent(listener: (e: EngineEvent) => void): () => void;
@@ -448,8 +452,11 @@ export interface CompletionRequest {
    * the current one. PiEngine stops same-model HTTP retries once it returns
    * false and throws `ModelRouteChangedError`; the caller that owns the route
    * re-resolves and issues a fresh request. Omitted = never stale.
+   *
+   * 路由解析本身是异步的（设置 / Bot 行是异步读），所以这里也接受 Promise：
+   * 重试循环在每次调度前 await 它。
    */
-  isRouteCurrent?: () => boolean;
+  isRouteCurrent?: () => boolean | Promise<boolean>;
 }
 
 export interface CompletionToolCall {

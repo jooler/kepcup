@@ -84,8 +84,8 @@ export interface PluginRuntimePolicy {
 
 export interface CapabilityBridgeDeps {
   registry: Pick<PluginRegistry, 'manifestOf'>;
-  instances: { list(pluginId: string): PluginInstanceRow[] };
-  secrets: { getValue(name: string): string | null; names(): string[] };
+  instances: { list(pluginId: string): Promise<PluginInstanceRow[]> };
+  secrets: { getValue(name: string): Promise<string | null>; names(): Promise<string[]> };
   storage: PluginStorageStore;
   logger: CoreLogger;
   /** 测试缝：注入 fetch（不走 SSRF dispatcher；白名单仍强制）。 */
@@ -183,12 +183,12 @@ export class CapabilityBridge {
    * 删字段也不会漏掉已存值（与 PluginInstanceService 的清理口径一致）。调用方保证
    * 这些值只进 invoke 帧的 `context.credentials`，**不得进入任何日志 / 历史 / 错误**。
    */
-  credentialsFor(pluginId: string, instanceId: string): Record<string, string> {
+  async credentialsFor(pluginId: string, instanceId: string): Promise<Record<string, string>> {
     const prefix = `${pluginSecretScope(pluginId)}:instance:${instanceId}:`;
     const credentials: Record<string, string> = {};
-    for (const name of this.#deps.secrets.names()) {
+    for (const name of await this.#deps.secrets.names()) {
       if (!name.startsWith(prefix)) continue;
-      const value = this.#deps.secrets.getValue(name);
+      const value = await this.#deps.secrets.getValue(name);
       if (value === null) continue;
       credentials[name.slice(prefix.length)] = value;
     }
@@ -200,16 +200,20 @@ export class CapabilityBridge {
    * 字段）。实例 `ready()` 需要长期持有的数据从这一帧拿；每次调用仍会注入该实例的
    * 最新凭据。
    */
-  instancesFor(pluginId: string): Array<{ instanceId: string; fields: Record<string, string> }> {
-    return this.#deps.instances.list(pluginId).map((row) => {
+  async instancesFor(
+    pluginId: string,
+  ): Promise<Array<{ instanceId: string; fields: Record<string, string> }>> {
+    const result: Array<{ instanceId: string; fields: Record<string, string> }> = [];
+    for (const row of await this.#deps.instances.list(pluginId)) {
       const fields: Record<string, string> = {};
       for (const [key, value] of Object.entries(this.#configOf(row))) {
         const text = scalarText(value);
         if (text !== null) fields[key] = text;
       }
-      Object.assign(fields, this.credentialsFor(pluginId, row.id));
-      return { instanceId: row.id, fields };
-    });
+      Object.assign(fields, await this.credentialsFor(pluginId, row.id));
+      result.push({ instanceId: row.id, fields });
+    }
+    return result;
   }
 
   // --- secrets ----------------------------------------------------------------
@@ -221,21 +225,21 @@ export class CapabilityBridge {
    * 明文形态会被翻译成本插件的存储前缀后再查（不直接拿明文查库，避免把文档
    * 承诺变成永远返回 null）；其它插件 / 命名空间一律拒绝。
    */
-  secretsGet(pluginId: string, key: string): string | null {
+  async secretsGet(pluginId: string, key: string): Promise<string | null> {
     const storagePrefix = `${pluginSecretScope(pluginId)}:instance:`;
-    if (key.startsWith(storagePrefix)) return this.#deps.secrets.getValue(key);
+    if (key.startsWith(storagePrefix)) return await this.#deps.secrets.getValue(key);
     const documentedPrefix = `plugin:${pluginId}:instance:`;
     if (key.startsWith(documentedPrefix)) {
       const storageKey = `${storagePrefix}${key.slice(documentedPrefix.length)}`;
-      return this.#deps.secrets.getValue(storageKey);
+      return await this.#deps.secrets.getValue(storageKey);
     }
     throw new AppError('INVALID_INPUT', '只能读取本插件的实例密钥（plugin:{pluginId}:instance:*）');
   }
 
   // --- storage ----------------------------------------------------------------
 
-  storageGet(pluginId: string, key: string): unknown {
-    const entry = this.#deps.storage.get(pluginId, key);
+  async storageGet(pluginId: string, key: string): Promise<unknown> {
+    const entry = await this.#deps.storage.get(pluginId, key);
     if (entry === null) return null;
     try {
       return JSON.parse(entry.valueJson) as unknown;
@@ -244,7 +248,7 @@ export class CapabilityBridge {
     }
   }
 
-  storageSet(pluginId: string, key: string, value: unknown): void {
+  async storageSet(pluginId: string, key: string, value: unknown): Promise<void> {
     let text: string | undefined;
     try {
       text = JSON.stringify(value);
@@ -254,24 +258,24 @@ export class CapabilityBridge {
     if (text === undefined) {
       throw new AppError('INVALID_INPUT', 'storage 的值必须是 JSON 兼容数据');
     }
-    this.#deps.storage.set(pluginId, key, text);
+    await this.#deps.storage.set(pluginId, key, text);
   }
 
-  storageDelete(pluginId: string, key: string): void {
-    this.#deps.storage.delete(pluginId, key);
+  async storageDelete(pluginId: string, key: string): Promise<void> {
+    await this.#deps.storage.delete(pluginId, key);
   }
 
-  storageList(pluginId: string, prefix?: string): string[] {
-    return this.#deps.storage.list(pluginId, prefix);
+  async storageList(pluginId: string, prefix?: string): Promise<string[]> {
+    return await this.#deps.storage.list(pluginId, prefix);
   }
 
-  storageUsage(pluginId: string): number {
-    return this.#deps.storage.usageBytes(pluginId);
+  async storageUsage(pluginId: string): Promise<number> {
+    return await this.#deps.storage.usageBytes(pluginId);
   }
 
   /** 卸载 / 回滚清除（注册表 teardown 钩子调用；幂等）。 */
-  clearStorage(pluginId: string): void {
-    this.#deps.storage.clear(pluginId);
+  async clearStorage(pluginId: string): Promise<void> {
+    await this.#deps.storage.clear(pluginId);
     this.#audit.delete(pluginId);
   }
 

@@ -10,7 +10,7 @@ import {
   type EnvSystemStatus,
 } from '@kepcup/shared';
 import { toolchainPathFor, type AppPaths } from '../infra/paths.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { RunIdentity } from '../agent/types.js';
@@ -69,7 +69,7 @@ interface InstallRow {
 }
 
 export interface EnvManagerDeps {
-  db: SqliteDatabase;
+  db: Database;
   paths: AppPaths;
   clock: Clock;
   logger: CoreLogger;
@@ -173,7 +173,7 @@ export class EnvManager {
     this.#notifyBot = fn;
   }
 
-  get #db(): SqliteDatabase {
+  get #db(): Database {
     return this.#deps.db;
   }
 
@@ -207,7 +207,7 @@ export class EnvManager {
     const platform = entry.platforms[key]!;
 
     // Already usable? Installed rows first, then system items.
-    const existing = this.activeRowFor(input.item);
+    const existing = await this.activeRowFor(input.item);
     if (existing) {
       if (existing.status === 'installed') {
         return {
@@ -247,13 +247,13 @@ export class EnvManager {
     }
 
     // One undecided card per item: a second request reuses the first (BR-P06-004).
-    const pending = this.#deps.approvals.pendingEnvironmentFor(input.item);
+    const pending = await this.#deps.approvals.pendingEnvironmentFor(input.item);
     if (pending !== null) {
       return { status: 'submitted', item: input.item, approvalId: pending.id };
     }
 
     const payload = this.#bundleAwarePayload(entry, platform, input.reason);
-    const approval = this.#deps.approvals.submitNonBlocking(
+    const approval = await this.#deps.approvals.submitNonBlocking(
       identity,
       'environment',
       payload,
@@ -314,7 +314,7 @@ export class EnvManager {
       conversationId: input.conversationId,
       loopType: 'host',
     };
-    if (this.#deps.conversations.get(input.conversationId) === null) {
+    if ((await this.#deps.conversations.get(input.conversationId)) === null) {
       throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
     }
     const entry = this.catalogEntry(input.item);
@@ -327,7 +327,7 @@ export class EnvManager {
     }
     const platform = entry.platforms[key]!;
 
-    const existing = this.activeRowFor(input.item);
+    const existing = await this.activeRowFor(input.item);
     if (existing?.status === 'installed') {
       return {
         status: 'installed',
@@ -343,13 +343,13 @@ export class EnvManager {
       return { status: 'installing', item: existing.item };
     }
 
-    const pending = this.#deps.approvals.pendingEnvironmentFor(input.item);
+    const pending = await this.#deps.approvals.pendingEnvironmentFor(input.item);
     if (pending !== null) {
       return { status: 'submitted', item: input.item, approvalId: pending.id };
     }
 
     const payload = this.#bundleAwarePayload(entry, platform, input.reason);
-    const approval = this.#deps.approvals.submitNonBlocking(
+    const approval = await this.#deps.approvals.submitNonBlocking(
       identity,
       'environment',
       payload,
@@ -403,12 +403,12 @@ export class EnvManager {
         `${entry.displayName} 为系统级条目，请按设置页「环境」的指引安装`,
       );
     }
-    const active = this.activeRowFor(item);
+    const active = await this.activeRowFor(item);
     if (active !== null) return this.getInstall(active.id);
-    const pending = this.#deps.approvals.pendingEnvironmentFor(item);
+    const pending = await this.#deps.approvals.pendingEnvironmentFor(item);
     if (pending !== null) {
       try {
-        this.#deps.approvals.decide(pending.id, true);
+        await this.#deps.approvals.decide(pending.id, true);
       } catch (error) {
         this.#deps.logger.warn(
           { item, error: error instanceof Error ? error.message : String(error) },
@@ -417,7 +417,7 @@ export class EnvManager {
       }
       // decide() runs the approval callback synchronously up to its first
       // await — the install row exists by now unless the decide raced.
-      const settled = this.activeRowFor(item);
+      const settled = await this.activeRowFor(item);
       if (settled !== null) return this.getInstall(settled.id);
     }
     const identity: RunIdentity = {
@@ -426,14 +426,14 @@ export class EnvManager {
       conversationId: null,
       loopType: 'host',
     };
-    const failed = this.#db
+    const failed = (await this.#db
       .prepare(
         "select * from env_installs where item = ? and status = 'failed' order by rowid desc limit 1",
       )
-      .get(item) as InstallRow | undefined;
-    const rowId = failed?.id ?? this.#createRow(entry, identity, null);
-    this.#updateRow(rowId, { status: 'installing' });
-    this.#publishChanged();
+      .get(item)) as InstallRow | undefined;
+    const rowId = failed?.id ?? (await this.#createRow(entry, identity, null));
+    await this.#updateRow(rowId, { status: 'installing' });
+    await this.#publishChanged();
     void this.#installAfterApproval(identity, entry, { existingRowId: rowId });
     return this.getInstall(rowId);
   }
@@ -493,7 +493,7 @@ export class EnvManager {
       { internal: true },
     );
     this.#deps.publish('environment.changed', {
-      installs: this.listInstalls(),
+      installs: await this.listInstalls(),
       system: this.systemStatuses(),
     });
   }
@@ -535,7 +535,7 @@ export class EnvManager {
 
   /** Reuses an existing row so the settings list keeps one entry per item. */
   async reinstall(rowId: string): Promise<EnvInstall | null> {
-    const row = this.getRow(rowId);
+    const row = await this.getRow(rowId);
     if (!row) return null;
     const entry = this.catalogEntry(row.item);
     const identity: RunIdentity = {
@@ -544,8 +544,8 @@ export class EnvManager {
       conversationId: null,
       loopType: 'host',
     };
-    this.#updateRow(row.id, { status: 'installing' });
-    this.#publishChanged();
+    await this.#updateRow(row.id, { status: 'installing' });
+    await this.#publishChanged();
     void this.#installAfterApproval(identity, entry, { existingRowId: row.id });
     return this.getInstall(row.id);
   }
@@ -571,7 +571,8 @@ export class EnvManager {
     if (entry.wslDistro === true && (this.#deps.platform ?? process.platform) === 'win32') {
       return this.#installIntoDistro(identity, entry, links);
     }
-    const rowId = links.existingRowId ?? this.#createRow(entry, identity, links.approvalId ?? null);
+    const rowId =
+      links.existingRowId ?? (await this.#createRow(entry, identity, links.approvalId ?? null));
     const targetDir = toolchainPathFor(paths, entry.item, entry.version);
 
     try {
@@ -597,7 +598,7 @@ export class EnvManager {
         onProgress: (stage, extra) => this.#onProgress(rowId, entry, stage, extra),
       });
       if (!result.ok || result.binDir === null) {
-        this.#updateRow(rowId, { status: 'failed' });
+        await this.#updateRow(rowId, { status: 'failed' });
         this.#notifyBot(
           identity.botId ?? '',
           identity.conversationId ?? '',
@@ -605,10 +606,10 @@ export class EnvManager {
           `环境 ${entry.displayName} ${entry.version} 安装失败：${result.error ?? '未知原因'}。如果有因等待它而搁置的任务，改用其它可行方案完成；必要时用一句话向用户说明任务受到的影响，不要复述安装细节。`,
           { internal: true },
         );
-        this.#publishChanged();
+        await this.#publishChanged();
         return;
       }
-      this.#updateRow(rowId, {
+      await this.#updateRow(rowId, {
         status: 'installed',
         installed_at: clock.now(),
         size_bytes: directorySize(targetDir),
@@ -631,12 +632,12 @@ export class EnvManager {
           );
         }
       }
-      this.#publishChanged();
+      await this.#publishChanged();
     } catch (error) {
       // Orchestration exceptions (e.g. the uv prerequisite) are failures the
       // requesting bot must hear about — the tool promised a notification.
       const message = error instanceof AppError ? `${error.code}: ${error.message}` : String(error);
-      this.#updateRow(rowId, { status: 'failed' });
+      await this.#updateRow(rowId, { status: 'failed' });
       this.#deps.logger.warn({ item: entry.item, error: message }, 'install orchestration failed');
       this.#notifyBot(
         identity.botId ?? '',
@@ -645,7 +646,7 @@ export class EnvManager {
         `环境 ${entry.displayName} ${entry.version} 安装失败：${message}。如果有因等待它而搁置的任务，改用其它可行方案完成；必要时用一句话向用户说明任务受到的影响，不要复述安装细节。`,
         { internal: true },
       );
-      this.#publishChanged();
+      await this.#publishChanged();
     }
   }
 
@@ -660,16 +661,16 @@ export class EnvManager {
     parentRowId: string,
   ): Promise<void> {
     const entry = this.catalogEntry(item);
-    const existing = this.activeRowFor(item);
+    const existing = await this.activeRowFor(item);
     if (existing?.status === 'installed') return;
     const key = platformKey(process.platform, process.arch);
     const platform = key !== null ? entry.platforms[key] : undefined;
     if (key === null || platform === undefined) {
       throw new AppError('ENV_ITEM_UNSUPPORTED_PLATFORM', `当前平台无法安装 ${entry.displayName}`);
     }
-    const rowId = existing?.id ?? this.#createRow(entry, identity, null);
-    if (existing === undefined) this.#updateRow(rowId, { status: 'installing' });
-    this.#publishChanged();
+    const rowId = existing?.id ?? (await this.#createRow(entry, identity, null));
+    if (existing === undefined) await this.#updateRow(rowId, { status: 'installing' });
+    await this.#publishChanged();
     const targetDir = toolchainPathFor(this.#deps.paths, entry.item, entry.version);
     const result = await this.#installer.enqueue({
       installId: `${parentRowId}:${item}`,
@@ -683,19 +684,19 @@ export class EnvManager {
       },
     });
     if (!result.ok || result.binDir === null) {
-      this.#updateRow(rowId, { status: 'failed' });
-      this.#publishChanged();
+      await this.#updateRow(rowId, { status: 'failed' });
+      await this.#publishChanged();
       throw new AppError(
         'ENV_INSTALL_FAILED',
         `前置依赖 ${entry.displayName} 安装失败：${result.error ?? '未知原因'}`,
       );
     }
-    this.#updateRow(rowId, {
+    await this.#updateRow(rowId, {
       status: 'installed',
       installed_at: this.#deps.clock.now(),
       size_bytes: directorySize(targetDir),
     });
-    this.#publishChanged();
+    await this.#publishChanged();
   }
 
   /** uv for python installs: reuse an installed uv or install it inline. */
@@ -705,7 +706,7 @@ export class EnvManager {
     parentRowId: string,
   ): Promise<string> {
     const uvEntry = this.catalogEntry('uv');
-    const existing = this.activeRowFor('uv');
+    const existing = await this.activeRowFor('uv');
     if (existing?.status === 'installed') {
       const dirs = this.binDirsForRow(existing);
       const bin =
@@ -722,8 +723,8 @@ export class EnvManager {
     // The chained uv install gets its own row: toolchains are shared, so the
     // PATH prefix and the settings list must include it (approval covered by
     // the python card, docs 任务 1 "先确保 uv").
-    const uvRowId = existing?.id ?? this.#createRow(uvEntry, identity, null);
-    if (existing === undefined) this.#updateRow(uvRowId, { status: 'installing' });
+    const uvRowId = existing?.id ?? (await this.#createRow(uvEntry, identity, null));
+    if (existing === undefined) await this.#updateRow(uvRowId, { status: 'installing' });
     const targetDir = toolchainPathFor(this.#deps.paths, uvEntry.item, uvEntry.version);
     const result = await this.#installer.enqueue({
       installId: `${parentRowId}:uv`,
@@ -737,18 +738,18 @@ export class EnvManager {
       },
     });
     if (!result.ok || result.binDir === null) {
-      this.#updateRow(uvRowId, { status: 'failed' });
+      await this.#updateRow(uvRowId, { status: 'failed' });
       throw new AppError(
         'ENV_INSTALL_FAILED',
         `前置依赖 uv 安装失败：${result.error ?? '未知原因'}`,
       );
     }
-    this.#updateRow(uvRowId, {
+    await this.#updateRow(uvRowId, {
       status: 'installed',
       installed_at: this.#deps.clock.now(),
       size_bytes: directorySize(targetDir),
     });
-    this.#publishChanged();
+    await this.#publishChanged();
     return path.join(result.binDir, process.platform === 'win32' ? 'uv.exe' : 'uv');
   }
 
@@ -768,9 +769,10 @@ export class EnvManager {
   ): Promise<void> {
     const { clock, paths } = this.#deps;
     const installer = this.#deps.distroInstaller;
-    const rowId = links.existingRowId ?? this.#createRow(entry, identity, links.approvalId ?? null);
+    const rowId =
+      links.existingRowId ?? (await this.#createRow(entry, identity, links.approvalId ?? null));
     const fail = async (message: string): Promise<void> => {
-      this.#updateRow(rowId, { status: 'failed' });
+      await this.#updateRow(rowId, { status: 'failed' });
       this.#deps.logger.warn({ item: entry.item, error: message }, 'distro install failed');
       this.#notifyBot(
         identity.botId ?? '',
@@ -779,7 +781,7 @@ export class EnvManager {
         `环境 ${entry.displayName} ${entry.version} 安装失败：${message}。如果有因等待它而搁置的任务，改用其它可行方案完成；必要时用一句话向用户说明任务受到的影响，不要复述安装细节。`,
         { internal: true },
       );
-      this.#publishChanged();
+      await this.#publishChanged();
     };
     if (installer === undefined || !(await installer.available())) {
       await fail('WSL2 发行版未就绪，无法安装发行版内工具链（先在设置页完成 Windows 沙箱准备）');
@@ -833,7 +835,7 @@ export class EnvManager {
           });
         }
       }
-      this.#db
+      await this.#db
         .prepare('update env_installs set status = ?, rel_path = ?, installed_at = ? where id = ?')
         .run('installed', distroBinDir, clock.now(), rowId);
       this.#notifyBot(
@@ -843,7 +845,7 @@ export class EnvManager {
         `环境 ${entry.displayName} ${entry.version} 已在 Windows 沙箱（WSL2 发行版）中就绪。如果有因等待它而搁置的任务，继续完成；没有的话不必向用户汇报环境状态。`,
         { internal: true },
       );
-      this.#publishChanged();
+      await this.#publishChanged();
     } catch (error) {
       await fail(error instanceof AppError ? `${error.code}: ${error.message}` : String(error));
     }
@@ -869,12 +871,12 @@ export class EnvManager {
   // --- health / doctor ------------------------------------------------------
 
   /** Startup recovery: an interrupted process can't have finished an install. */
-  recoverInterrupted(): number {
-    const rows = this.#db
+  async recoverInterrupted(): Promise<number> {
+    const rows = (await this.#db
       .prepare("select * from env_installs where status = 'installing'")
-      .all() as InstallRow[];
+      .all()) as InstallRow[];
     for (const row of rows) {
-      this.#updateRow(row.id, { status: 'failed' });
+      await this.#updateRow(row.id, { status: 'failed' });
       rmSync(toolchainPathFor(this.#deps.paths, row.item, row.version), {
         recursive: true,
         force: true,
@@ -882,14 +884,14 @@ export class EnvManager {
     }
     if (rows.length > 0) {
       this.#deps.logger.info({ rows: rows.length }, 'recovered interrupted env installs');
-      this.#publishChanged();
+      await this.#publishChanged();
     }
     return rows.length;
   }
 
   /** Doctor run: verify installed rows + re-detect system items. */
   async recheck(): Promise<EnvInstall[]> {
-    const rows = this.listRows().filter((row) => row.status === 'installed');
+    const rows = (await this.listRows()).filter((row) => row.status === 'installed');
     for (const row of rows) {
       // P12 distro rows are verified in-distro at install time; the host
       // cannot execute their binaries, so the doctor skips them.
@@ -899,13 +901,13 @@ export class EnvManager {
       const binDirs = this.binDirsForRow(row);
       const binDir = binDirs[0] ?? targetDir;
       if (entry === undefined) {
-        this.#updateRow(row.id, { status: 'failed' });
+        await this.#updateRow(row.id, { status: 'failed' });
         continue;
       }
       const health = await checkInstallHealth(entry, binDir, targetDir);
       // A broken install becomes a failed row: the settings page offers
       // reinstall (docs 任务 6), PATH injection drops it automatically.
-      this.#updateRow(row.id, { status: health.healthy ? 'installed' : 'failed' });
+      await this.#updateRow(row.id, { status: health.healthy ? 'installed' : 'failed' });
     }
     await this.#refreshSystemStatus();
     // Users finish the OS installer asynchronously — every recheck (startup,
@@ -913,7 +915,7 @@ export class EnvManager {
     for (const [item, status] of this.#systemStatus) {
       this.#resolveSystemWaiters(item, status);
     }
-    this.#publishChanged();
+    await this.#publishChanged();
     return this.listInstalls();
   }
 
@@ -931,26 +933,25 @@ export class EnvManager {
 
   // --- queries --------------------------------------------------------------
 
-  listRows(): InstallRow[] {
-    return this.#db
+  async listRows(): Promise<InstallRow[]> {
+    return (await this.#db
       .prepare('select * from env_installs order by installed_at is not null desc, rowid desc')
-      .all() as InstallRow[];
+      .all()) as InstallRow[];
   }
 
-  getRow(id: string): InstallRow | null {
-    return (
-      (this.#db.prepare('select * from env_installs where id = ?').get(id) as
-        InstallRow | undefined) ?? null
-    );
+  async getRow(id: string): Promise<InstallRow | null> {
+    const row = (await this.#db.prepare('select * from env_installs where id = ?').get(id)) as
+      InstallRow | undefined;
+    return row ?? null;
   }
 
-  getInstall(id: string): EnvInstall | null {
-    const row = this.getRow(id);
+  async getInstall(id: string): Promise<EnvInstall | null> {
+    const row = await this.getRow(id);
     return row ? this.toInstall(row) : null;
   }
 
-  listInstalls(): EnvInstall[] {
-    return this.listRows().map((row) => this.toInstall(row));
+  async listInstalls(): Promise<EnvInstall[]> {
+    return (await this.listRows()).map((row) => this.toInstall(row));
   }
 
   toInstall(row: InstallRow): EnvInstall {
@@ -976,9 +977,9 @@ export class EnvManager {
   }
 
   /** Installed toolchains for the sandbox policy and the workspace prompt. */
-  installedToolchains(): InstalledToolchain[] {
+  async installedToolchains(): Promise<InstalledToolchain[]> {
     const result: InstalledToolchain[] = [];
-    for (const row of this.listRows()) {
+    for (const row of await this.listRows()) {
       if (row.status !== 'installed') continue;
       const binDirs = this.binDirsForRow(row);
       if (binDirs.length === 0) continue;
@@ -999,9 +1000,9 @@ export class EnvManager {
    * (an unknown dependency is reported missing so the bot/user can request it
    * via request_environment).
    */
-  depAvailable(dep: string): boolean {
+  async depAvailable(dep: string): Promise<boolean> {
     if (dep === 'bash' || dep === 'sh') return process.platform !== 'win32';
-    const row = this.activeRowFor(dep);
+    const row = await this.activeRowFor(dep);
     if (row !== null && row.status === 'installed') return true;
     if (this.#systemStatus.get(dep)?.available === true) return true;
     // Live probe for common system runtimes: keeps the check honest when the
@@ -1016,8 +1017,8 @@ export class EnvManager {
   }
 
   /** PATH prefix for sandbox + confirm mode; null when nothing is installed. */
-  toolchainPathPrefix(platform: string): string | null {
-    const dirs = this.installedToolchains().flatMap((toolchain) =>
+  async toolchainPathPrefix(platform: string): Promise<string | null> {
+    const dirs = (await this.installedToolchains()).flatMap((toolchain) =>
       toolchain.binDirs.filter((dir) => existsSync(dir)),
     );
     if (dirs.length === 0) return null;
@@ -1025,11 +1026,11 @@ export class EnvManager {
   }
 
   /** Throttled last_used_at bump (policy builds are per command). */
-  noteToolchainUse(): void {
+  async noteToolchainUse(): Promise<void> {
     const now = this.#deps.clock.now();
     if (now - this.#lastUseNote < LAST_USED_THROTTLE_MS) return;
     this.#lastUseNote = now;
-    this.#db
+    await this.#db
       .prepare("update env_installs set last_used_at = ? where status = 'installed'")
       .run(now);
   }
@@ -1037,14 +1038,14 @@ export class EnvManager {
   // --- removal ---------------------------------------------------------------
 
   /** `environment.remove`: the only removal path; toolchains are shared. */
-  remove(id: string): void {
-    const row = this.getRow(id);
+  async remove(id: string): Promise<void> {
+    const row = await this.getRow(id);
     if (!row) throw new AppError('NOT_FOUND', `安装记录 ${id} 不存在`);
     if (row.status === 'installing') {
       throw new AppError('INVALID_INPUT', '该项正在安装，请等待完成后再删除');
     }
     if (row.status === 'removed') return;
-    this.#updateRow(id, { status: 'removed' });
+    await this.#updateRow(id, { status: 'removed' });
     if (isDistroRow(row.rel_path)) {
       // P12: distro rows are removed inside the distro (best-effort — a
       // removed row always drops out of PATH injection and the list).
@@ -1063,7 +1064,7 @@ export class EnvManager {
       });
     }
     this.#deps.logger.info({ item: row.item, version: row.version }, 'environment removed');
-    this.#publishChanged();
+    await this.#publishChanged();
   }
 
   // --- internals -------------------------------------------------------------
@@ -1081,12 +1082,12 @@ export class EnvManager {
     return entry;
   }
 
-  activeRowFor(item: string): InstallRow | null {
-    const row = this.#db
+  async activeRowFor(item: string): Promise<InstallRow | null> {
+    const row = (await this.#db
       .prepare(
         "select * from env_installs where item = ? and status in ('installed', 'installing') order by rowid desc limit 1",
       )
-      .get(item) as InstallRow | undefined;
+      .get(item)) as InstallRow | undefined;
     return row ?? null;
   }
 
@@ -1094,8 +1095,8 @@ export class EnvManager {
    * P07: 已安装条目的落位目录与版本（MemoryService 组装 LocalEmbedder 用）。
    * 仅认 'installed' 行；安装中/失败/未装返回 null——调用方以未安装处理。
    */
-  installedFor(item: string): { dir: string; version: string } | null {
-    const row = this.activeRowFor(item);
+  async installedFor(item: string): Promise<{ dir: string; version: string } | null> {
+    const row = await this.activeRowFor(item);
     if (row === null || row.status !== 'installed') return null;
     return {
       dir: toolchainPathFor(this.#deps.paths, row.item, row.version),
@@ -1123,13 +1124,13 @@ export class EnvManager {
   async #ensureToolchainOnce(item: string): Promise<string> {
     // An install started elsewhere (approval card / reinstall): wait for it.
     const deadline = Date.now() + ENSURE_WAIT_MAX_MS;
-    while (this.activeRowFor(item)?.status === 'installing') {
+    while ((await this.activeRowFor(item))?.status === 'installing') {
       if (Date.now() > deadline) {
         throw new AppError('ENV_INSTALL_FAILED', `等待 ${item} 安装超时`);
       }
       await new Promise((resolve) => setTimeout(resolve, ENSURE_POLL_MS));
     }
-    if (this.activeRowFor(item)?.status !== 'installed') {
+    if ((await this.activeRowFor(item))?.status !== 'installed') {
       const identity: RunIdentity = {
         runId: '',
         botId: null,
@@ -1138,7 +1139,7 @@ export class EnvManager {
       };
       await this.#ensureChainedItem(item, identity, `prereq:${item}`);
     }
-    const row = this.activeRowFor(item);
+    const row = await this.activeRowFor(item);
     const binDir = row !== null ? this.binDirsForRow(row)[0] : undefined;
     if (binDir === undefined) {
       throw new AppError('ENV_VERIFY_FAILED', `${item} 安装后未找到可执行目录`);
@@ -1168,16 +1169,20 @@ export class EnvManager {
    * P12: PATH prefix of the toolchains installed INSIDE the WSL distro
    * (POSIX separator) — wired onto the WSL backend for its in-distro policy.
    */
-  distroToolchainPathPrefix(): string | null {
-    const dirs = this.listRows()
+  async distroToolchainPathPrefix(): Promise<string | null> {
+    const dirs = (await this.listRows())
       .filter((row) => row.status === 'installed' && isDistroRow(row.rel_path))
       .flatMap((row) => this.binDirsForRow(row));
     return dirs.length > 0 ? dirs.join(':') : null;
   }
 
-  #createRow(entry: CatalogEntry, identity: RunIdentity, approvalId: string | null): string {
+  async #createRow(
+    entry: CatalogEntry,
+    identity: RunIdentity,
+    approvalId: string | null,
+  ): Promise<string> {
     const id = newId('env');
-    this.#db
+    await this.#db
       .prepare(
         "insert into env_installs (id, item, version, rel_path, status, requested_by, approval_id) values (?, ?, ?, ?, 'installing', ?, ?)",
       )
@@ -1192,10 +1197,10 @@ export class EnvManager {
     return id;
   }
 
-  #updateRow(
+  async #updateRow(
     id: string,
     patch: Partial<Pick<InstallRow, 'status' | 'installed_at' | 'size_bytes'>>,
-  ): void {
+  ): Promise<void> {
     const sets: string[] = [];
     const params: Array<string | number | null> = [];
     if (patch.status !== undefined) {
@@ -1212,7 +1217,9 @@ export class EnvManager {
     }
     if (sets.length === 0) return;
     params.push(id);
-    this.#db.prepare(`update env_installs set ${sets.join(', ')} where id = ?`).run(...params);
+    await this.#db
+      .prepare(`update env_installs set ${sets.join(', ')} where id = ?`)
+      .run(...params);
   }
 
   approvalPayload(
@@ -1263,7 +1270,7 @@ export class EnvManager {
     };
   }
 
-  #publishChanged(): void {
-    this.#deps.publish('environment.changed', { installs: this.listInstalls() });
+  async #publishChanged(): Promise<void> {
+    this.#deps.publish('environment.changed', { installs: await this.listInstalls() });
   }
 }

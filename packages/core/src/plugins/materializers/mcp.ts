@@ -12,11 +12,18 @@ import path from 'node:path';
 import type { CoreLogger } from '../../infra/logger.js';
 import type { AppDisconnector } from '../../apps/disconnect.js';
 import type { AppToolsReviewTrigger } from '../../apps/audit.js';
+import type { Database } from '../../data/types.js';
+import type { SettingsService } from '../../domain/settings.js';
+import { mutateSettings } from '../../settings/write-lock.js';
 import type { McpService } from '../../mcp/service.js';
 import type { McpbInstaller } from '../../apps/mcpb/install.js';
 import { mcpDescriptionFor, mcpTierFor } from '../projectors/mcp.js';
 import { pluginServerId } from '../ids.js';
-import type { PluginInstanceService, InstanceMaterializer, InstanceMaterializerContext } from '../instances.js';
+import type {
+  PluginInstanceService,
+  InstanceMaterializer,
+  InstanceMaterializerContext,
+} from '../instances.js';
 
 /**
  * MCP instance materializer (P4-M2): an mcp instance IS a `settings.mcpServers` entry —
@@ -27,30 +34,43 @@ import type { PluginInstanceService, InstanceMaterializer, InstanceMaterializerC
  * them through its existing secret plumbing. Server ids are deterministic
  * (`pluginServerId(pluginId, instanceId)`) so capabilities / per-tool policies survive
  * updates. All `settings.mcpServers` writes happen read-latest → mutate → update inside
- * ONE synchronous section (same discipline as `McpProjector`); secrets writes sit before
- * the settings flip with an exact restore on failure, and network side effects
- * (`closeServer`) stay outside the section.
+ * ONE read-modify-write transaction (`mutateSettings`, same discipline as `McpProjector`);
+ * secrets writes sit before the settings flip with an exact restore on failure, and
+ * network side effects (`closeServer`) stay outside the section.
  */
 
 export interface PluginMcpMaterializerDeps {
-  settings: { get(): Settings; update(patch: Partial<Settings>): Settings };
-  secrets: { getValue(name: string): string | null; setValue(name: string, value: string): void; removeValue(name: string): void };
+  /** The settings database handle; `settings.mcpServers` read-modify-writes run in its transaction. */
+  db: Database;
+  settings: Pick<SettingsService, 'get' | 'update'>;
+  secrets: {
+    getValue(name: string): Promise<string | null>;
+    setValue(name: string, value: string): Promise<void>;
+    removeValue(name: string): Promise<void>;
+  };
   mcp: Pick<McpService, 'closeServer'>;
   /** Bundled-MCPB template support (local stdio servers). */
   mcpb: Pick<McpbInstaller, 'inspect' | 'prepareInstanceLaunch' | 'afterServerRemoved'>;
   disconnector: Pick<AppDisconnector, 'removeCustomServer'>;
   /** W3 revocation effect: bots using changed servers lose their running tasks. */
-  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): void;
+  /**
+   * Awaited by the caller: returns once the affected bots' running tasks are
+   * interrupted (the implementation `await`s every revocation listener).
+   */
+  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): Promise<void>;
   /**
    * 配置完成后的自动启用（连接 → 列工具 → 批准全部，`AppConnectionsService.enableAllTools`）：
    * create/update 成功落地后 fire-and-forget 调用——注册表互斥锁内不得等待网络。失败由实现方
    * 记日志即可（工具保持锁定，手动「测试 → 批准」仍然可用）。
    */
   autoEnable?:
-    | ((serverId: string, trigger: Extract<AppToolsReviewTrigger, 'instance-create' | 'instance-update'>) => Promise<unknown>)
+    | ((
+        serverId: string,
+        trigger: Extract<AppToolsReviewTrigger, 'instance-create' | 'instance-update'>,
+      ) => Promise<unknown>)
     | undefined;
   /** Registry row tier; null (unknown / mid-uninstall) fails closed to `developer`. */
-  tierOf(pluginId: string): 'verified' | 'community' | 'developer' | null;
+  tierOf(pluginId: string): Promise<'verified' | 'community' | 'developer' | null>;
   logger: Pick<CoreLogger, 'info' | 'warn' | 'error'>;
 }
 
@@ -119,10 +139,10 @@ function mcpbEnvSecretName(serverId: string, key: string): string {
  * (instance-only extras such as `label` / `note` never reach it), with sensitive fields
  * that the form omitted resolved from the instance secret (`readStoredSecret`).
  */
-function mcpbUserConfigOf(
+async function mcpbUserConfigOf(
   ctx: InstanceMaterializerContext,
   fields: readonly { key: string; sensitive: boolean }[],
-): Record<string, string | number | boolean | string[]> {
+): Promise<Record<string, string | number | boolean | string[]>> {
   const values: Record<string, string | number | boolean | string[]> = {};
   for (const field of fields) {
     const submitted = ctx.values[field.key];
@@ -131,14 +151,15 @@ function mcpbUserConfigOf(
       continue;
     }
     if (!field.sensitive) continue;
-    const stored = ctx.readStoredSecret(field.key);
+    const stored = await ctx.readStoredSecret(field.key);
     if (stored !== null) values[field.key] = stored;
   }
   return values;
 }
 
 export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): InstanceMaterializer {
-  const tierOf = (ctx: InstanceMaterializerContext) => deps.tierOf(ctx.pluginId) ?? 'developer';
+  const tierOf = async (ctx: InstanceMaterializerContext) =>
+    (await deps.tierOf(ctx.pluginId)) ?? 'developer';
 
   /** 配置落地成功后的自动启用（fire-and-forget：互斥锁内不等网络，失败不影响保存结果）。 */
   const autoEnable = (
@@ -154,6 +175,27 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
     });
   };
 
+  /**
+   * Read-latest → mutate → write of `settings.mcpServers` in one transaction (`mutate`
+   * is pure: it runs inside the write transaction; throwing rolls back). Resolves to
+   * the row before and after.
+   */
+  const mutateServers = (
+    mutate: (servers: readonly McpServer[]) => McpServer[],
+  ): Promise<{ previous: Settings; next: Settings }> =>
+    mutateSettings(deps.db, deps.settings, (current) => ({
+      mcpServers: mutate(current.mcpServers),
+    }));
+
+  /** Appends `server`; a same-id entry already present is a conflict (rolls back). */
+  const appendServer = (server: McpServer): Promise<{ previous: Settings; next: Settings }> =>
+    mutateServers((servers) => {
+      if (servers.some((existing) => existing.id === server.id)) {
+        throw new AppError('PLUGIN_CONFLICT', `已有同 id 的 MCP 服务器：${server.id}`);
+      }
+      return [...servers, server];
+    });
+
   /** One planned secret mutation: empty `value` = removal; `previousValue` drives rollback. */
   interface McpSecretWrite {
     secretName: string;
@@ -167,11 +209,11 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
    * names land in `headers` for `buildServer`. `writes` carries the secret mutations
    * (including stale optional-header removals and dropped declarations) for rollback.
    */
-  const headerPlanOf = (
+  const headerPlanOf = async (
     ctx: InstanceMaterializerContext,
     spec: McpTemplateSpec,
     current: McpServer | undefined,
-  ): { writes: McpSecretWrite[]; headers: Record<string, string> } => {
+  ): Promise<{ writes: McpSecretWrite[]; headers: Record<string, string> }> => {
     const headers = spec.contribution?.kind === 'http' ? (spec.contribution.headers ?? []) : [];
     const writes: McpSecretWrite[] = [];
     // Null-prototype map: header names are wire keys (`__proto__`, `constructor`, … must
@@ -182,7 +224,8 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       // Update flows: a new input wins; an absent value keeps the stored secret
       // (`validatePluginFieldValues` already exempts required sensitive fields with
       // a stored value from the required check).
-      const input = optionalString(ctx.values, key) ?? ctx.readStoredSecret(key) ?? undefined;
+      const input =
+        optionalString(ctx.values, key) ?? (await ctx.readStoredSecret(key)) ?? undefined;
       // Whitespace-only (including a stored empty string) counts as absent: it must not
       // produce a header whose secret is immediately removed.
       const present = input !== undefined && input.trim() !== '';
@@ -196,7 +239,7 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         // Defensive: a same-name declaration that already set the header wins — a removal
         // must never undo a set for a name the server still references.
         if (header.name in effective) continue;
-        const previousValue = deps.secrets.getValue(secretName);
+        const previousValue = await deps.secrets.getValue(secretName);
         if (previousValue !== null) {
           writes.push({ secretName, value: '', previousValue });
         }
@@ -206,7 +249,7 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       // `Bearer `，发送侧统一补前缀，避免出现 `Bearer Bearer x`。未声明的 header
       // （API key 等）与以前完全一样，值原样写入。顺带把旧记录里的前缀在下次更新时归一。
       const value = normalizeMcpHeaderValueForStorage(header.scheme, input);
-      writes.push({ secretName, value, previousValue: deps.secrets.getValue(secretName) });
+      writes.push({ secretName, value, previousValue: await deps.secrets.getValue(secretName) });
       effective[header.name] = `secret:header:${header.name}`;
     }
     // Headers dropped by a template change lose their mcp-side secrets (restored on
@@ -220,42 +263,42 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       writes.push({
         secretName,
         value: '',
-        previousValue: deps.secrets.getValue(secretName),
+        previousValue: await deps.secrets.getValue(secretName),
       });
     }
     return { writes, headers: effective };
   };
 
-  const applySecretWrites = (writes: McpSecretWrite[]): void => {
+  const applySecretWrites = async (writes: McpSecretWrite[]): Promise<void> => {
     for (const write of writes) {
       if (write.value === '') {
-        deps.secrets.removeValue(write.secretName);
+        await deps.secrets.removeValue(write.secretName);
       } else {
-        deps.secrets.setValue(write.secretName, write.value);
+        await deps.secrets.setValue(write.secretName, write.value);
       }
     }
   };
 
-  const revertSecretWrites = (writes: McpSecretWrite[]): void => {
+  const revertSecretWrites = async (writes: McpSecretWrite[]): Promise<void> => {
     for (const write of writes) {
       if (write.previousValue === null) {
-        deps.secrets.removeValue(write.secretName);
+        await deps.secrets.removeValue(write.secretName);
       } else {
-        deps.secrets.setValue(write.secretName, write.previousValue);
+        await deps.secrets.setValue(write.secretName, write.previousValue);
       }
     }
   };
 
-  const buildServer = (
+  const buildServer = async (
     ctx: InstanceMaterializerContext,
     spec: McpTemplateSpec,
     url: string,
     keep: McpServer | undefined,
     effectiveHeaders: Record<string, string>,
-  ): McpServer => {
+  ): Promise<McpServer> => {
     const hasHeaders = Object.keys(effectiveHeaders).length > 0;
-    const tier = mcpTierFor(tierOf(ctx));
-    const description = mcpDescriptionFor(tierOf(ctx), spec.contribution?.description);
+    const tier = mcpTierFor(await tierOf(ctx));
+    const description = mcpDescriptionFor(await tierOf(ctx), spec.contribution?.description);
     const server = mcpServerSchema.parse({
       id: spec.serverId,
       name: spec.displayName,
@@ -283,17 +326,17 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
     const info = await deps.mcpb.inspect(file);
     const launch = await deps.mcpb.prepareInstanceLaunch({
       filePath: file,
-      values: mcpbUserConfigOf(ctx, info.userConfigFields),
+      values: await mcpbUserConfigOf(ctx, info.userConfigFields),
     });
     return { file, contribution, launch, fields: info.userConfigFields };
   };
 
   /** Mirror submitted sensitive user_config values to the mcp-side env secrets. */
-  const mcpbWritesOf = (
+  const mcpbWritesOf = async (
     ctx: InstanceMaterializerContext,
     spec: McpTemplateSpec,
     fields: readonly { key: string; sensitive: boolean }[],
-  ): { secretName: string; value: string; previousValue: string | null }[] => {
+  ): Promise<{ secretName: string; value: string; previousValue: string | null }[]> => {
     const writes: { secretName: string; value: string; previousValue: string | null }[] = [];
     for (const field of fields) {
       if (!field.sensitive) continue;
@@ -305,20 +348,20 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       writes.push({
         secretName,
         value: String(submitted),
-        previousValue: deps.secrets.getValue(secretName),
+        previousValue: await deps.secrets.getValue(secretName),
       });
     }
     return writes;
   };
 
-  const buildMcpbServer = (
+  const buildMcpbServer = async (
     ctx: InstanceMaterializerContext,
     spec: McpTemplateSpec,
     launch: Awaited<ReturnType<typeof mcpbLaunchFor>>['launch'],
     keep: McpServer | undefined,
-  ): McpServer => {
-    const tier = mcpTierFor(tierOf(ctx));
-    const description = mcpDescriptionFor(tierOf(ctx), spec.contribution?.description);
+  ): Promise<McpServer> => {
+    const tier = mcpTierFor(await tierOf(ctx));
+    const description = mcpDescriptionFor(await tierOf(ctx), spec.contribution?.description);
     const server = mcpServerSchema.parse({
       id: spec.serverId,
       name: spec.displayName,
@@ -349,17 +392,13 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         // Local bundled MCPB per account: unpack (once, shared) + render this account's
         // launch env, then register a stdio server just like a fixed MCPB projection.
         const { launch, fields } = await mcpbLaunchFor(ctx, spec);
-        const writes = mcpbWritesOf(ctx, spec, fields);
-        const server = buildMcpbServer(ctx, spec, launch, undefined);
+        const writes = await mcpbWritesOf(ctx, spec, fields);
+        const server = await buildMcpbServer(ctx, spec, launch, undefined);
         try {
-          applySecretWrites(writes);
-          const previous = deps.settings.get();
-          if (previous.mcpServers.some((existing) => existing.id === spec.serverId)) {
-            throw new AppError('PLUGIN_CONFLICT', `已有同 id 的 MCP 服务器：${spec.serverId}`);
-          }
-          deps.settings.update({ mcpServers: [...previous.mcpServers, server] });
+          await applySecretWrites(writes);
+          await appendServer(server);
         } catch (error) {
-          revertSecretWrites(writes);
+          await revertSecretWrites(writes);
           throw error;
         }
         autoEnable(spec.serverId, 'instance-create');
@@ -371,23 +410,19 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         };
       }
       const url = resolveUrl(spec, ctx, '');
-      const plan = headerPlanOf(ctx, spec, undefined);
-      const server = buildServer(ctx, spec, url, undefined, plan.headers);
+      const plan = await headerPlanOf(ctx, spec, undefined);
+      const server = await buildServer(ctx, spec, url, undefined, plan.headers);
       try {
         // Header secrets land before the settings flip (same shape as update); a
         // failure anywhere in this block restores every header secret to its
         // previous value — PluginInstanceService's own create compensation only
         // removes the instance-secret namespace, so the `mcp:{serverId}:header:*`
         // mirror is this materializer's responsibility.
-        applySecretWrites(plan.writes);
-        // Synchronous section (atomic without a lock — same discipline as McpProjector).
-        const previous = deps.settings.get();
-        if (previous.mcpServers.some((existing) => existing.id === spec.serverId)) {
-          throw new AppError('PLUGIN_CONFLICT', `已有同 id 的 MCP 服务器：${spec.serverId}`);
-        }
-        deps.settings.update({ mcpServers: [...previous.mcpServers, server] });
+        await applySecretWrites(plan.writes);
+        // Read-modify-write section (one transaction — same discipline as McpProjector).
+        await appendServer(server);
       } catch (error) {
-        revertSecretWrites(plan.writes);
+        await revertSecretWrites(plan.writes);
         throw error;
       }
       // 配置完成即自动启用（连接 → 列工具 → 批准全部）：Bot 分配后立即可用，无需手动复核。
@@ -397,33 +432,28 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
 
     async update(ctx) {
       const spec = templateOf(ctx);
-      const current = deps.settings
-        .get()
-        .mcpServers.find(
-          (server) =>
-            server.id === spec.serverId &&
-            server.source?.kind === 'instance' &&
-            server.source.instanceId === ctx.instanceId,
-        );
+      const current = (await deps.settings.get()).mcpServers.find(
+        (server) =>
+          server.id === spec.serverId &&
+          server.source?.kind === 'instance' &&
+          server.source.instanceId === ctx.instanceId,
+      );
       if (current === undefined) {
         // Defensive (the instance row owns this server); never silently re-create.
         throw new AppError('NOT_FOUND', 'MCP 服务实例不存在或已被移除');
       }
       if (spec.contribution?.kind === 'mcpb') {
         const { launch, fields } = await mcpbLaunchFor(ctx, spec);
-        const writes = mcpbWritesOf(ctx, spec, fields);
-        const server = buildMcpbServer(ctx, spec, launch, current);
+        const writes = await mcpbWritesOf(ctx, spec, fields);
+        const server = await buildMcpbServer(ctx, spec, launch, current);
         try {
-          applySecretWrites(writes);
-          const previous = deps.settings.get();
-          const next = deps.settings.update({
-            mcpServers: previous.mcpServers.map((existing) =>
-              existing.id === spec.serverId ? server : existing,
-            ),
-          });
-          deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+          await applySecretWrites(writes);
+          const { previous, next } = await mutateServers((servers) =>
+            servers.map((existing) => (existing.id === spec.serverId ? server : existing)),
+          );
+          await deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
         } catch (error) {
-          revertSecretWrites(writes);
+          await revertSecretWrites(writes);
           throw error;
         }
         await deps.mcp.closeServer(spec.serverId);
@@ -436,23 +466,20 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         };
       }
       const url = resolveUrl(spec, ctx, current.url ?? '');
-      const plan = headerPlanOf(ctx, spec, current);
-      const server = buildServer(ctx, spec, url, current, plan.headers);
+      const plan = await headerPlanOf(ctx, spec, current);
+      const server = await buildServer(ctx, spec, url, current, plan.headers);
       try {
         // Secrets land before the settings flip; any failure inside this block
         // restores every header secret to its previous value (create has the same
         // shape — PluginInstanceService's own compensation only covers the instance
         // secret namespace, so the `mcp:{serverId}:header:*` mirror is reverted here).
-        applySecretWrites(plan.writes);
-        const previous = deps.settings.get();
-        const next = deps.settings.update({
-          mcpServers: previous.mcpServers.map((existing) =>
-            existing.id === spec.serverId ? server : existing,
-          ),
-        });
-        deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+        await applySecretWrites(plan.writes);
+        const { previous, next } = await mutateServers((servers) =>
+          servers.map((existing) => (existing.id === spec.serverId ? server : existing)),
+        );
+        await deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
       } catch (error) {
-        revertSecretWrites(plan.writes);
+        await revertSecretWrites(plan.writes);
         throw error;
       }
       // Network side effect outside the section: drop the cached connection so the
@@ -468,13 +495,14 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       const serverId = pluginServerId(ctx.pluginId, ctx.instanceId);
       // Mirrors `mcp.removeServer` / `McpProjector.#removeOne`, best effort — an
       // uninstall cascade must finish.
-      const previous = deps.settings.get();
+      let previousServers: readonly McpServer[] = [];
       try {
-        if (previous.mcpServers.some((server) => server.id === serverId)) {
-          const next = deps.settings.update({
-            mcpServers: previous.mcpServers.filter((server) => server.id !== serverId),
-          });
-          deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+        const { previous, next } = await mutateServers((servers) =>
+          servers.filter((server) => server.id !== serverId),
+        );
+        previousServers = previous.mcpServers;
+        if (previousServers.some((server) => server.id === serverId)) {
+          await deps.revokeMcpServerChanges(previousServers, next.mcpServers);
         }
       } catch (error) {
         deps.logger.warn(
@@ -512,7 +540,7 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       try {
         // Reference-counted: removes the extracted bundle only when the last instance
         // referencing it is gone (plugin-owned fixed MCPB servers keep their slot).
-        await deps.mcpb.afterServerRemoved(previous.mcpServers, serverId);
+        await deps.mcpb.afterServerRemoved(previousServers, serverId);
       } catch (error) {
         deps.logger.warn(
           {
@@ -531,13 +559,13 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
  * create flow's "instance row written, server landing failed" crash window leaves an
  * orphan instance row whose `settings.mcpServers` entry is gone — sweep it on boot.
  */
-export function reconcileMcpInstanceRows(
+export async function reconcileMcpInstanceRows(
   instances: PluginInstanceService,
-  settings: { get(): Settings },
+  settings: { get(): Promise<Settings> },
   logger: CoreLogger,
-): void {
-  const present = new Set(settings.get().mcpServers.map((server) => server.id));
-  for (const row of instances.listKind('mcp')) {
+): Promise<void> {
+  const present = new Set((await settings.get()).mcpServers.map((server) => server.id));
+  for (const row of await instances.listKind('mcp')) {
     if (present.has(pluginServerId(row.pluginId, row.id))) continue;
     logger.info(
       { instanceId: row.id, pluginId: row.pluginId },

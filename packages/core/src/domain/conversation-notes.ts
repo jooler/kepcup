@@ -4,7 +4,7 @@ import {
   newId,
   type ConversationNote,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface ConversationNoteRow {
@@ -32,44 +32,48 @@ function rowToNote(row: ConversationNoteRow): ConversationNote {
  */
 export class ConversationNotesService {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  list(conversationId: string): ConversationNote[] {
-    const rows = this.db
+  async list(conversationId: string): Promise<ConversationNote[]> {
+    const rows = (await this.db
       .prepare('select * from conversation_notes where conversation_id = ? order by created_at, id')
-      .all(conversationId) as ConversationNoteRow[];
+      .all(conversationId)) as ConversationNoteRow[];
     return rows.map(rowToNote);
   }
 
-  create(input: { id?: string; conversationId: string; text: string }): ConversationNote {
+  async create(input: {
+    id?: string;
+    conversationId: string;
+    text: string;
+  }): Promise<ConversationNote> {
     const text = assertText(input.text);
     const now = this.clock.now();
     const id = input.id ?? newId('note');
-    this.db
+    await this.db
       .prepare(
         `insert into conversation_notes (id, conversation_id, text, created_at, updated_at)
          values (?, ?, ?, ?, ?)`,
       )
       .run(id, input.conversationId, text, now, now);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  update(id: string, text: string): ConversationNote {
-    this.getOrThrow(id);
-    this.db
+  async update(id: string, text: string): Promise<ConversationNote> {
+    await this.getOrThrow(id);
+    await this.db
       .prepare('update conversation_notes set text = ?, updated_at = ? where id = ?')
       .run(assertText(text), this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  remove(id: string): void {
-    this.db.prepare('delete from conversation_notes where id = ?').run(id);
+  async remove(id: string): Promise<void> {
+    await this.db.prepare('delete from conversation_notes where id = ?').run(id);
   }
 
-  getOrThrow(id: string): ConversationNote {
-    const row = this.db.prepare('select * from conversation_notes where id = ?').get(id) as
+  async getOrThrow(id: string): Promise<ConversationNote> {
+    const row = (await this.db.prepare('select * from conversation_notes where id = ?').get(id)) as
       ConversationNoteRow | undefined;
     if (row === undefined) {
       throw new AppError('NOT_FOUND', '该便签不存在或已被删除');

@@ -1,6 +1,6 @@
 import type { TodoSource, TodoStatus } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface ColumnRow {
@@ -79,129 +79,148 @@ const CARD_SELECT = `select c.todo_id, c.project_id, c.column_id, c.position,
 /**
  * Persistence for board_columns / board_cards. No service dependencies, so
  * TodoService can look cards up without a cycle.
+ *
+ * Every method takes an optional `db` tail parameter so a caller inside a
+ * transaction can hand in its `tx`; the default is this store's own handle.
  */
 export class BoardStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
   /** Board location of a todo, or null when it is not a card. */
-  locationOf(todoId: string): { projectId: string; columnId: string } | null {
-    const row = this.db
+  async locationOf(
+    todoId: string,
+    db: Database = this.db,
+  ): Promise<{ projectId: string; columnId: string } | null> {
+    const row = (await db
       .prepare('select project_id, column_id from board_cards where todo_id = ?')
-      .get(todoId) as { project_id: string; column_id: string } | undefined;
+      .get(todoId)) as { project_id: string; column_id: string } | undefined;
     if (row === undefined) return null;
     return { projectId: row.project_id, columnId: row.column_id };
   }
 
-  listColumns(projectId: string): BoardColumnRecord[] {
+  async listColumns(projectId: string, db: Database = this.db): Promise<BoardColumnRecord[]> {
     return (
-      this.db
+      (await db
         .prepare('select * from board_columns where project_id = ? order by position asc, id asc')
-        .all(projectId) as ColumnRow[]
+        .all(projectId)) as ColumnRow[]
     ).map(columnFromRow);
   }
 
-  getColumn(id: string): BoardColumnRecord | null {
-    const row = this.db.prepare('select * from board_columns where id = ?').get(id) as
+  async getColumn(id: string, db: Database = this.db): Promise<BoardColumnRecord | null> {
+    const row = (await db.prepare('select * from board_columns where id = ?').get(id)) as
       ColumnRow | undefined;
     return row === undefined ? null : columnFromRow(row);
   }
 
-  countColumns(projectId: string): number {
-    const row = this.db
+  async countColumns(projectId: string, db: Database = this.db): Promise<number> {
+    const row = (await db
       .prepare('select count(*) as n from board_columns where project_id = ?')
-      .get(projectId) as { n: number };
+      .get(projectId)) as { n: number };
     return row.n;
   }
 
-  insertColumn(input: {
-    id?: string | undefined;
-    projectId: string;
-    title: string;
-    position: number;
-  }): BoardColumnRecord {
+  async insertColumn(
+    input: {
+      id?: string | undefined;
+      projectId: string;
+      title: string;
+      position: number;
+    },
+    db: Database = this.db,
+  ): Promise<BoardColumnRecord> {
     const id = input.id ?? newId('bcol');
     const now = this.clock.now();
-    this.db
+    await db
       .prepare(
         'insert into board_columns (id, project_id, title, position, created_at) values (?, ?, ?, ?, ?)',
       )
       .run(id, input.projectId, input.title, input.position, now);
-    return this.getColumn(id)!;
+    const created = await this.getColumn(id, db);
+    if (created === null) throw new Error(`board column ${id} disappeared after insert`);
+    return created;
   }
 
-  updateColumnTitle(id: string, title: string): void {
-    this.db.prepare('update board_columns set title = ? where id = ?').run(title, id);
+  async updateColumnTitle(id: string, title: string, db: Database = this.db): Promise<void> {
+    await db.prepare('update board_columns set title = ? where id = ?').run(title, id);
   }
 
-  setColumnPosition(id: string, position: number): void {
-    this.db.prepare('update board_columns set position = ? where id = ?').run(position, id);
+  async setColumnPosition(id: string, position: number, db: Database = this.db): Promise<void> {
+    await db.prepare('update board_columns set position = ? where id = ?').run(position, id);
   }
 
-  deleteColumn(id: string): void {
-    this.db.prepare('delete from board_columns where id = ?').run(id);
+  async deleteColumn(id: string, db: Database = this.db): Promise<void> {
+    await db.prepare('delete from board_columns where id = ?').run(id);
   }
 
-  listCards(projectId: string): BoardCardRecord[] {
+  async listCards(projectId: string, db: Database = this.db): Promise<BoardCardRecord[]> {
     return (
-      this.db
+      (await db
         .prepare(`${CARD_SELECT} where c.project_id = ? order by c.position asc, c.todo_id asc`)
-        .all(projectId) as CardJoinRow[]
+        .all(projectId)) as CardJoinRow[]
     ).map(cardFromRow);
   }
 
-  listCardsInColumn(columnId: string): BoardCardRecord[] {
+  async listCardsInColumn(columnId: string, db: Database = this.db): Promise<BoardCardRecord[]> {
     return (
-      this.db
+      (await db
         .prepare(`${CARD_SELECT} where c.column_id = ? order by c.position asc, c.todo_id asc`)
-        .all(columnId) as CardJoinRow[]
+        .all(columnId)) as CardJoinRow[]
     ).map(cardFromRow);
   }
 
-  getCard(todoId: string): BoardCardRecord | null {
-    const row = this.db.prepare(`${CARD_SELECT} where c.todo_id = ?`).get(todoId) as
+  async getCard(todoId: string, db: Database = this.db): Promise<BoardCardRecord | null> {
+    const row = (await db.prepare(`${CARD_SELECT} where c.todo_id = ?`).get(todoId)) as
       CardJoinRow | undefined;
     return row === undefined ? null : cardFromRow(row);
   }
 
-  countCards(projectId: string): number {
-    const row = this.db
+  async countCards(projectId: string, db: Database = this.db): Promise<number> {
+    const row = (await db
       .prepare('select count(*) as n from board_cards where project_id = ?')
-      .get(projectId) as { n: number };
+      .get(projectId)) as { n: number };
     return row.n;
   }
 
-  listCardIdsByProject(projectId: string): string[] {
+  async listCardIdsByProject(projectId: string, db: Database = this.db): Promise<string[]> {
     return (
-      this.db
+      (await db
         .prepare(
           'select todo_id from board_cards where project_id = ? order by created_at asc, todo_id asc',
         )
-        .all(projectId) as Array<{ todo_id: string }>
+        .all(projectId)) as Array<{ todo_id: string }>
     ).map((row) => row.todo_id);
   }
 
-  insertCard(input: {
-    todoId: string;
-    projectId: string;
-    columnId: string;
-    position: number;
-  }): void {
-    this.db
+  async insertCard(
+    input: {
+      todoId: string;
+      projectId: string;
+      columnId: string;
+      position: number;
+    },
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare(
         'insert into board_cards (todo_id, project_id, column_id, position, created_at) values (?, ?, ?, ?, ?)',
       )
       .run(input.todoId, input.projectId, input.columnId, input.position, this.clock.now());
   }
 
-  setCardPosition(todoId: string, position: number): void {
-    this.db.prepare('update board_cards set position = ? where todo_id = ?').run(position, todoId);
+  async setCardPosition(todoId: string, position: number, db: Database = this.db): Promise<void> {
+    await db.prepare('update board_cards set position = ? where todo_id = ?').run(position, todoId);
   }
 
-  moveCard(todoId: string, columnId: string, position: number): void {
-    this.db
+  async moveCard(
+    todoId: string,
+    columnId: string,
+    position: number,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare('update board_cards set column_id = ?, position = ? where todo_id = ?')
       .run(columnId, position, todoId);
   }

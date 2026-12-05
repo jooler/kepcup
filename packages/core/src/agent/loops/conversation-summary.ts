@@ -58,7 +58,7 @@ export async function runConversationSummaryJob(deps: {
   if (job.conversation_id === null) {
     throw new AppError('INVALID_INPUT', 'Summary job has no conversation');
   }
-  const conv = deps.conversations.get(job.conversation_id);
+  const conv = await deps.conversations.get(job.conversation_id);
   if (!conv) throw new AppError('NOT_FOUND', 'Conversation no longer exists');
 
   const payload = JSON.parse(job.payload_json) as { targetSeq?: number };
@@ -67,7 +67,7 @@ export async function runConversationSummaryJob(deps: {
   // （未摘要的消息留给下一次，摘要覆盖到届时的 targetSeq）。
   // 直聊的摘要按该 Bot 的后台任务模型链解析。
   const ownerBotId = job.bot_id ?? conv.directBotId ?? null;
-  const route = routeFor(deps, 'summary', ownerBotId);
+  const route = await routeFor(deps, 'summary', ownerBotId);
   if (route === null) {
     deps.logger.info(
       { conversationId: job.conversation_id },
@@ -75,26 +75,26 @@ export async function runConversationSummaryJob(deps: {
     );
     return;
   }
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId: job.bot_id,
     conversationId: job.conversation_id,
     loopType: 'conversation_summary',
     triggerReason: 'background',
     triggerMessageIds: [],
   });
-  deps.runs.update(run.id, { status: 'running' });
+  await deps.runs.update(run.id, { status: 'running' });
 
   try {
-    const pending = deps.messages.unsummarized(job.conversation_id, targetSeq);
+    const pending = await deps.messages.unsummarized(job.conversation_id, targetSeq);
     if (pending.length === 0) {
-      deps.runs.update(run.id, { status: 'completed' });
+      await deps.runs.update(run.id, { status: 'completed' });
       return;
     }
 
     const lightRef = route.modelRef;
     const result = await completeStructured({
       complete: (req) => route.engine.complete(req),
-      resolveRoute: () => routeFor(deps, 'summary', ownerBotId),
+      resolveRoute: async () => routeFor(deps, 'summary', ownerBotId),
       identity: {
         runId: run.id,
         botId: job.bot_id,
@@ -112,9 +112,9 @@ export async function runConversationSummaryJob(deps: {
       ],
       parametersSchema: summaryParametersSchema,
       schema: summaryOutputSchema,
-      onUsage: (usage) => {
+      onUsage: async (usage) => {
         if (!usage) return;
-        deps.usage.record({
+        await deps.usage.record({
           runId: run.id,
           botId: job.bot_id,
           conversationId: job.conversation_id,
@@ -131,10 +131,10 @@ export async function runConversationSummaryJob(deps: {
     });
 
     const covered = Math.max(...pending.map((m) => m.seq));
-    deps.messages.setSummary(job.conversation_id, result.summary, covered);
-    deps.runs.update(run.id, { status: 'completed' });
+    await deps.messages.setSummary(job.conversation_id, result.summary, covered);
+    await deps.runs.update(run.id, { status: 'completed' });
   } catch (error) {
-    deps.runs.update(run.id, {
+    await deps.runs.update(run.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });

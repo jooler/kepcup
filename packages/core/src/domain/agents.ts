@@ -215,7 +215,7 @@ export interface AgentsServiceDeps {
   launchOverride?: (entry: AgentCatalogEntry) => LaunchTarget | null;
   runLogin?: LoginRunner;
   /** providerConcurrency 改动后让调度器生效（start.ts 装配）。 */
-  onConcurrencyChanged?(): void;
+  onConcurrencyChanged?(): void | Promise<void>;
   timeouts?: { testMs?: number; probeMs?: number; loginMs?: number; forceSettleMs?: number };
   now?: () => number;
 }
@@ -224,7 +224,7 @@ interface LoginSession extends AgentLoginState {
   kill?: () => void;
   write?: (line: string) => void;
   /** Settles the session exactly once (exit, forced timeout or dispose). */
-  finish?: (code: number | null) => void;
+  finish?: (code: number | null) => Promise<void>;
 }
 
 interface InstallJob {
@@ -322,18 +322,18 @@ export class AgentsService {
     return entry;
   }
 
-  #setting(agentId: string): AgentSetting | null {
-    return this.#deps.settings.get().agents[agentId] ?? null;
+  async #setting(agentId: string): Promise<AgentSetting | null> {
+    return (await this.#deps.settings.get()).agents[agentId] ?? null;
   }
 
-  #saveSetting(agentId: string, patch: Partial<AgentSetting> | null): void {
-    const agents = { ...this.#deps.settings.get().agents };
+  async #saveSetting(agentId: string, patch: Partial<AgentSetting> | null): Promise<void> {
+    const agents = { ...(await this.#deps.settings.get()).agents };
     if (patch === null) {
       delete agents[agentId];
     } else {
       agents[agentId] = agentSettingSchema.parse({ ...(agents[agentId] ?? {}), ...patch });
     }
-    this.#deps.settings.update({ agents });
+    await this.#deps.settings.update({ agents });
   }
 
   /** 生效来源：没有本平台 managed 分发而有 system 分发时只能是 system。 */
@@ -345,10 +345,10 @@ export class AgentsService {
     return setting?.source ?? 'managed';
   }
 
-  #hasApiKey(entry: AgentCatalogEntry): boolean {
+  async #hasApiKey(entry: AgentCatalogEntry): Promise<boolean> {
     return (
       entry.auth.apiKeyEnv !== undefined &&
-      this.#deps.secrets.hasValue(agentApiKeySecretName(entry.id))
+      (await this.#deps.secrets.hasValue(agentApiKeySecretName(entry.id)))
     );
   }
 
@@ -356,10 +356,10 @@ export class AgentsService {
     (this.#deps.host as { clearAuthStatus?(id: string): void }).clearAuthStatus?.(agentId);
   }
 
-  #authState(entry: AgentCatalogEntry): AuthState {
+  async #authState(entry: AgentCatalogEntry): Promise<AuthState> {
     if (entry.auth.kinds.length === 0) return 'ok';
     const apiKeyOnly = entry.auth.kinds.every((kind) => kind === 'api-key');
-    if (apiKeyOnly && entry.auth.apiKeyEnv !== undefined && !this.#hasApiKey(entry)) {
+    if (apiKeyOnly && entry.auth.apiKeyEnv !== undefined && !(await this.#hasApiKey(entry))) {
       return 'required';
     }
     const own = this.#auth.get(entry.id);
@@ -380,7 +380,7 @@ export class AgentsService {
     }
     if (own !== undefined && own !== 'unknown') return own;
     if (pushed !== null) return pushed.kind === 'none' ? 'required' : 'ok';
-    return apiKeyOnly && this.#hasApiKey(entry) ? 'ok' : 'unknown';
+    return apiKeyOnly && (await this.#hasApiKey(entry)) ? 'ok' : 'unknown';
   }
 
   /** managed 来源当前可用的已安装版本（设置记录的版本优先，其次目录版本）。 */
@@ -393,16 +393,15 @@ export class AgentsService {
     return null;
   }
 
-  #usedBy(agentId: string): AgentBotRef[] {
-    return this.#deps.bots
-      .listActive()
+  async #usedBy(agentId: string): Promise<AgentBotRef[]> {
+    return (await this.#deps.bots.listActive())
       .filter((bot) => bot.profile.runtime.agent.id === agentId)
       .map((bot) => ({ id: bot.id, name: bot.profile.identity.name || bot.id }));
   }
 
-  view(agentId: string): AgentView {
+  async view(agentId: string): Promise<AgentView> {
     const entry = this.#entry(agentId);
-    const settings = this.#deps.settings.get();
+    const settings = await this.#deps.settings.get();
     const setting = settings.agents[agentId] ?? null;
     const source = this.#source(entry, setting);
     const installer = this.#deps.installer;
@@ -414,7 +413,7 @@ export class AgentsService {
     const installedVersion = source === 'managed' ? this.#installedVersion(entry, setting) : null;
     const overridden = Boolean(this.#deps.launchOverride?.(entry));
     const systemCli = overridden ? null : (this.#systemCli.get(agentId) ?? null);
-    const auth = this.#authState(entry);
+    const auth = await this.#authState(entry);
     const { status, detail } = synthesizeAgentStatus({
       kind,
       enabled: setting?.enabled === true,
@@ -458,8 +457,7 @@ export class AgentsService {
       installedVersion: setting?.installedVersion ?? installedVersion,
       source,
       loadUserConfig: setting?.loadUserConfig === true,
-      isolatesLocalAuth:
-        providerFor(entry, this.#providers).features.isolatesLocalAuth === true,
+      isolatesLocalAuth: providerFor(entry, this.#providers).features.isolatesLocalAuth === true,
       reuseLocalAuth: setting?.reuseLocalAuth === true,
       defaultModel: setting?.model ?? '',
       // Effective limit (the scheduler's): 1 for agents without parallel sessions.
@@ -468,7 +466,7 @@ export class AgentsService {
         entry,
         this.#deps.providers ?? PROVIDERS,
       ),
-      hasApiKey: this.#hasApiKey(entry),
+      hasApiKey: await this.#hasApiKey(entry),
       install: {
         item: agentEngineKey(entry.id),
         kind: installKind,
@@ -497,7 +495,7 @@ export class AgentsService {
               exitCode: login.exitCode,
               error: login.error,
             },
-      usedBy: this.#usedBy(agentId),
+      usedBy: await this.#usedBy(agentId),
       probing: this.#probes.has(agentId),
     };
   }
@@ -507,8 +505,8 @@ export class AgentsService {
    * 来源、许可、条款提示。设置页的安装确认卡展示同样的信息（`view().install`）；
    * 对话内设置卡（D58，P4 后续）发起安装时用它提交审批。
    */
-  approvalPayload(agentId: string, reason: string): EnvironmentApprovalPayload {
-    const view = this.view(agentId);
+  async approvalPayload(agentId: string, reason: string): Promise<EnvironmentApprovalPayload> {
+    const view = await this.view(agentId);
     return environmentApprovalPayloadSchema.parse({
       item: view.install.item,
       version: view.version,
@@ -525,8 +523,10 @@ export class AgentsService {
 
   async list(): Promise<{ agents: AgentView[] }> {
     const entries = this.#deps.catalog();
+    // Reads only (settings, secrets, the bot roster), so every agent is refreshed and
+    // built in parallel rather than one after the other.
     await Promise.all(entries.map((entry) => this.#refreshSystemCli(entry, false)));
-    return { agents: entries.map((entry) => this.view(entry.id)) };
+    return { agents: await Promise.all(entries.map((entry) => this.view(entry.id))) };
   }
 
   async #refreshSystemCli(
@@ -552,10 +552,10 @@ export class AgentsService {
     }
   }
 
-  #publish(agentId: string): void {
+  async #publish(agentId: string): Promise<void> {
     if (this.#disposed) return;
     try {
-      this.#deps.publish('agent.status', { agent: this.view(agentId) });
+      this.#deps.publish('agent.status', { agent: await this.view(agentId) });
     } catch (error) {
       this.#deps.logger.warn(
         { agentId, error: errorMessage(error) },
@@ -564,12 +564,15 @@ export class AgentsService {
     }
   }
 
-  /** Coalesces bursts (download progress, login output) to ≤ 1 event / 250 ms. */
+  /**
+   * Coalesces bursts (download progress, login output) to ≤ 1 event / 250 ms.
+   * The timer callback is awaited by nobody; `#publish` logs what fails.
+   */
   #publishSoon(agentId: string): void {
     if (this.#publishTimers.has(agentId)) return;
     const timer = setTimeout(() => {
       this.#publishTimers.delete(agentId);
-      this.#publish(agentId);
+      void this.#publish(agentId);
     }, 250);
     timer.unref?.();
     this.#publishTimers.set(agentId, timer);
@@ -578,11 +581,11 @@ export class AgentsService {
   // --- launch ---------------------------------------------------------------------
 
   /** 可执行调用（不含 API key）；未安装 / 未找到抛 AGENT_UNAVAILABLE。 */
-  #invocation(entry: AgentCatalogEntry): AgentInvocation {
+  async #invocation(entry: AgentCatalogEntry): Promise<AgentInvocation> {
     const override = this.#deps.launchOverride?.(entry);
     if (override)
       return { command: override.command, prefixArgs: [], args: override.args, env: override.env };
-    const setting = this.#setting(entry.id);
+    const setting = await this.#setting(entry.id);
     const installer = this.#deps.installer;
     if (this.#source(entry, setting) === 'system') {
       const invocation = installer.systemInvocation(entry);
@@ -604,10 +607,10 @@ export class AgentsService {
     return installer.invocation(installed);
   }
 
-  #apiKeyEnv(entry: AgentCatalogEntry): Record<string, string> {
+  async #apiKeyEnv(entry: AgentCatalogEntry): Promise<Record<string, string>> {
     const name = entry.auth.apiKeyEnv;
     if (name === undefined) return {};
-    const value = this.#deps.secrets.getValue(agentApiKeySecretName(entry.id));
+    const value = await this.#deps.secrets.getValue(agentApiKeySecretName(entry.id));
     return value === null ? {} : { [name]: value };
   }
 
@@ -615,19 +618,19 @@ export class AgentsService {
    * AgentHost 的启动解析（start.ts 装配）：已安装可执行入口 + 目录参数，
    * 外加 API key 环境变量（按目录 `auth.apiKeyEnv`）。
    */
-  resolveLaunch(entry: AgentCatalogEntry): LaunchTarget {
-    const invocation = this.#invocation(entry);
+  async resolveLaunch(entry: AgentCatalogEntry): Promise<LaunchTarget> {
+    const invocation = await this.#invocation(entry);
     return {
       command: invocation.command,
       args: [...invocation.prefixArgs, ...invocation.args],
-      env: { ...invocation.env, ...this.#apiKeyEnv(entry) },
+      env: { ...invocation.env, ...(await this.#apiKeyEnv(entry)) },
     };
   }
 
   /** A short-lived agent process for control traffic (probe / authenticate / logout). */
-  #spawnControl(entry: AgentCatalogEntry): AgentProcess {
+  async #spawnControl(entry: AgentCatalogEntry): Promise<AgentProcess> {
     const provider = providerFor(entry, this.#providers);
-    const target = this.resolveLaunch(entry);
+    const target = await this.resolveLaunch(entry);
     const launch = provider.launch({
       entry,
       target,
@@ -636,8 +639,8 @@ export class AgentsService {
       ...(this.#deps.stateDirFor !== undefined
         ? { stateDir: this.#deps.stateDirFor(entry.id) }
         : {}),
-      loadUserConfig: this.#deps.settings.get().agents[entry.id]?.loadUserConfig === true,
-      reuseLocalAuth: this.#deps.settings.get().agents[entry.id]?.reuseLocalAuth === true,
+      loadUserConfig: (await this.#deps.settings.get()).agents[entry.id]?.loadUserConfig === true,
+      reuseLocalAuth: (await this.#deps.settings.get()).agents[entry.id]?.reuseLocalAuth === true,
     });
     const spawn = this.#deps.spawn ?? spawnAgentProcess;
     // Same private cwd as the run processes (审查 M1).
@@ -665,7 +668,7 @@ export class AgentsService {
     onProcess?: (proc: AgentProcess) => void,
   ): Promise<T> {
     if (this.#disposed) throw new AppError('AGENT_UNAVAILABLE', '核心服务正在关闭');
-    const proc = this.#spawnControl(entry);
+    const proc = await this.#spawnControl(entry);
     this.#controls.add(proc);
     onProcess?.(proc);
     const pushed: { kind: string | null } = { kind: null };
@@ -699,10 +702,10 @@ export class AgentsService {
    * 探测 / 测试会话的 `_meta`（经 Provider，与 run 同样不加载 Agent 侧配置、
    * 只读档、不注入能力）。
    */
-  #probeSessionMeta(
+  async #probeSessionMeta(
     entry: AgentCatalogEntry,
     provider: AgentProvider,
-  ): Record<string, unknown> | undefined {
+  ): Promise<Record<string, unknown> | undefined> {
     return provider.sessionNew({
       entry,
       cwd: this.#deps.workDir,
@@ -710,7 +713,7 @@ export class AgentsService {
       capabilities: [],
       sessionPrompt: null,
       maxTurns: 1,
-      loadUserConfig: this.#setting(entry.id)?.loadUserConfig === true,
+      loadUserConfig: (await this.#setting(entry.id))?.loadUserConfig === true,
     })._meta;
   }
 
@@ -731,7 +734,7 @@ export class AgentsService {
           describeAuthMethods(provider.authMethods ? provider.authMethods(advertised) : advertised),
         );
         try {
-          const meta = this.#probeSessionMeta(entry, provider);
+          const meta = await this.#probeSessionMeta(entry, provider);
           const created = await session.newSession(this.#deps.workDir, meta);
           this.#options.set(entry.id, agentOptionsFrom(created.configOptions, this.#now));
           try {
@@ -789,59 +792,75 @@ export class AgentsService {
 
   async enable(agentId: string, source?: 'managed' | 'system'): Promise<AgentView> {
     const entry = this.#entry(agentId);
-    // Concurrent enables share the one install in flight.
+    // Concurrent enables share the one install in flight. The slot is claimed
+    // **synchronously, before the first await**: two enables in the same tick
+    // both passed the old post-await check and started two installs.
     if (this.#installJobs.has(agentId)) return this.view(agentId);
-    const setting = this.#setting(agentId);
-    const wanted = this.#source(entry, {
-      ...(setting ?? agentSettingSchema.parse({})),
-      ...(source !== undefined ? { source } : {}),
-    });
-    this.#errors.delete(agentId);
-
-    if (wanted === 'system' && !this.#deps.launchOverride?.(entry)) {
-      const detected = await this.#refreshSystemCli(entry, true);
-      if (detected === null || !detected.found) {
-        throw systemCliMissingError(
-          entry.distribution.system?.cmd ?? entry.name,
-          this.#deps.installer.managedKind(entry) !== null,
-          { dockHint: true },
-        );
-      }
-      if (!detected.compatible) {
-        throw new AppError(
-          'AGENT_INCOMPATIBLE',
-          `系统中的 ${entry.distribution.system?.cmd} 版本 ${detected.version ?? '未知'} 不在兼容范围 ${detected.versionRange ?? ''}`,
-        );
-      }
-      this.#saveSetting(agentId, { enabled: true, source: 'system', installedVersion: undefined });
-      this.#afterChange(entry);
-      return this.view(agentId);
-    }
-
-    if (
-      this.#deps.launchOverride?.(entry) ||
-      this.#deps.installer.installed(agentId, entry.version) !== null
-    ) {
-      this.#saveSetting(agentId, {
-        enabled: true,
-        source: wanted,
-        installedVersion: entry.version,
+    const placeholder: InstallJob = { controller: new AbortController(), cancelled: false };
+    this.#installJobs.set(agentId, placeholder);
+    try {
+      const setting = await this.#setting(agentId);
+      const wanted = this.#source(entry, {
+        ...(setting ?? agentSettingSchema.parse({})),
+        ...(source !== undefined ? { source } : {}),
       });
-      this.#afterChange(entry);
+      this.#errors.delete(agentId);
+
+      if (wanted === 'system' && !this.#deps.launchOverride?.(entry)) {
+        const detected = await this.#refreshSystemCli(entry, true);
+        if (detected === null || !detected.found) {
+          throw systemCliMissingError(
+            entry.distribution.system?.cmd ?? entry.name,
+            this.#deps.installer.managedKind(entry) !== null,
+            { dockHint: true },
+          );
+        }
+        if (!detected.compatible) {
+          throw new AppError(
+            'AGENT_INCOMPATIBLE',
+            `系统中的 ${entry.distribution.system?.cmd} 版本 ${detected.version ?? '未知'} 不在兼容范围 ${detected.versionRange ?? ''}`,
+          );
+        }
+        await this.#saveSetting(agentId, {
+          enabled: true,
+          source: 'system',
+          installedVersion: undefined,
+        });
+        await this.#afterChange(entry);
+        return this.view(agentId);
+      }
+
+      if (
+        this.#deps.launchOverride?.(entry) ||
+        this.#deps.installer.installed(agentId, entry.version) !== null
+      ) {
+        await this.#saveSetting(agentId, {
+          enabled: true,
+          source: wanted,
+          installedVersion: entry.version,
+        });
+        await this.#afterChange(entry);
+        return this.view(agentId);
+      }
+      if (this.#deps.installer.managedKind(entry) === null) {
+        throw new AppError('AGENT_INCOMPATIBLE', `智能体「${entry.name}」没有适用于本平台的安装包`);
+      }
+      // A disable / dispose that arrived during the awaits above wins.
+      if (placeholder.cancelled || this.#disposed) return this.view(agentId);
+      const job: InstallJob = { controller: new AbortController(), cancelled: false };
+      this.#installJobs.set(agentId, job);
+      this.#installing.set(agentId, { stage: 'preparing' });
+      void this.#install(entry, job);
       return this.view(agentId);
+    } finally {
+      // Only the placeholder is released here: a real job owns the slot until
+      // #install finishes (it deletes it itself).
+      if (this.#installJobs.get(agentId) === placeholder) this.#installJobs.delete(agentId);
     }
-    if (this.#deps.installer.managedKind(entry) === null) {
-      throw new AppError('AGENT_INCOMPATIBLE', `智能体「${entry.name}」没有适用于本平台的安装包`);
-    }
-    const job: InstallJob = { controller: new AbortController(), cancelled: false };
-    this.#installJobs.set(agentId, job);
-    this.#installing.set(agentId, { stage: 'preparing' });
-    void this.#install(entry, job);
-    return this.view(agentId);
   }
 
   async #install(entry: AgentCatalogEntry, job: InstallJob): Promise<void> {
-    this.#publish(entry.id);
+    await this.#publish(entry.id);
     let failed = false;
     try {
       await this.#deps.installer.install(entry, {
@@ -856,7 +875,7 @@ export class AgentsService {
       // uninstall removes every version. A disable / dispose that arrived
       // meanwhile wins: the finished install must not re-enable the agent.
       if (!job.cancelled && !this.#disposed) {
-        this.#saveSetting(entry.id, {
+        await this.#saveSetting(entry.id, {
           enabled: true,
           source: 'managed',
           installedVersion: entry.version,
@@ -881,10 +900,10 @@ export class AgentsService {
     }
     if (this.#disposed) return;
     if (failed || job.cancelled) {
-      this.#publish(entry.id);
+      await this.#publish(entry.id);
       return;
     }
-    this.#afterChange(entry);
+    await this.#afterChange(entry);
   }
 
   /** Cancels an install in flight (its result is discarded). */
@@ -903,40 +922,45 @@ export class AgentsService {
    * (the in-chat setup card does not treat a not-yet-probed `ready` as usable:
    * the login state is still unknown right after an install / login).
    */
-  #afterChange(entry: AgentCatalogEntry): void {
+  async #afterChange(entry: AgentCatalogEntry): Promise<void> {
     if (this.#disposed) return;
     this.#clearEfforts(entry.id);
     this.#deps.host.stop(entry.id);
     const probe = this.#probeQuietly(entry);
-    this.#publish(entry.id);
-    void probe.then(() => this.#publish(entry.id));
+    await this.#publish(entry.id);
+    void probe.then(async () => this.#publish(entry.id));
   }
 
   async #affecting(
     agentId: string,
     confirm: boolean | undefined,
-    apply: (entry: AgentCatalogEntry) => void,
+    /** May be async; it is awaited before the result is reported as applied. */
+    apply: (entry: AgentCatalogEntry) => void | Promise<void>,
   ): Promise<{ agent: AgentView; affectedBots: AgentBotRef[]; applied: boolean }> {
     const entry = this.#entry(agentId);
-    const affectedBots = this.#usedBy(agentId);
+    const affectedBots = await this.#usedBy(agentId);
     if (affectedBots.length > 0 && confirm !== true) {
-      return { agent: this.view(agentId), affectedBots, applied: false };
+      return { agent: await this.view(agentId), affectedBots, applied: false };
     }
-    apply(entry);
+    await apply(entry);
     this.#deps.host.stop(agentId);
-    this.#publish(agentId);
-    return { agent: this.view(agentId), affectedBots, applied: true };
+    await this.#publish(agentId);
+    return { agent: await this.view(agentId), affectedBots, applied: true };
   }
 
   /**
    * 停用：保留安装，Bot 不可选；有 Bot 在用时须确认（受影响的 Bot 走对话内
    * 设置卡）。安装进行中则取消安装。不要求实验开关：关闭实验功能后仍可清理。
    */
-  disable(agentId: string, confirm?: boolean) {
-    return this.#affecting(agentId, confirm, () => {
+  disable(
+    agentId: string,
+    confirm?: boolean,
+  ): Promise<{ agent: AgentView; affectedBots: AgentBotRef[]; applied: boolean }> {
+    return this.#affecting(agentId, confirm, async () => {
       this.#cancelInstall(agentId);
       this.#errors.delete(agentId);
-      if (this.#setting(agentId) !== null) this.#saveSetting(agentId, { enabled: false });
+      if ((await this.#setting(agentId)) !== null)
+        await this.#saveSetting(agentId, { enabled: false });
     });
   }
 
@@ -945,8 +969,11 @@ export class AgentsService {
    * 拒绝（删除正被执行的文件在 Windows 上会半删）；安装中则先取消安装。不
    * 要求实验开关（同停用）。
    */
-  uninstall(agentId: string, confirm?: boolean) {
-    return this.#affecting(agentId, confirm, (entry) => {
+  uninstall(
+    agentId: string,
+    confirm?: boolean,
+  ): Promise<{ agent: AgentView; affectedBots: AgentBotRef[]; applied: boolean }> {
+    return this.#affecting(agentId, confirm, async (entry) => {
       if (this.#deps.host.inUse(agentId)) {
         throw new AppError('INVALID_INPUT', '该智能体正在执行任务，请等任务结束后再卸载');
       }
@@ -954,10 +981,10 @@ export class AgentsService {
       this.#cancelLogin(agentId);
       this.#deps.host.stop(agentId);
       this.#deps.installer.uninstall(agentId);
-      if (this.#deps.secrets.hasValue(agentApiKeySecretName(agentId))) {
-        this.#deps.secrets.removeValue(agentApiKeySecretName(agentId));
+      if (await this.#deps.secrets.hasValue(agentApiKeySecretName(agentId))) {
+        await this.#deps.secrets.removeValue(agentApiKeySecretName(agentId));
       }
-      this.#saveSetting(agentId, null);
+      await this.#saveSetting(agentId, null);
       for (const cache of [
         this.#errors,
         this.#auth,
@@ -975,22 +1002,22 @@ export class AgentsService {
   }
 
   /** 高级设置（逐 Agent 合并写入，不经渲染端整表回写 settings.agents）。 */
-  configure(input: {
+  async configure(input: {
     id: string;
     loadUserConfig?: boolean | undefined;
     reuseLocalAuth?: boolean | undefined;
     concurrency?: number | undefined;
     model?: string | undefined;
-  }): AgentView {
+  }): Promise<AgentView> {
     const entry = this.#entry(input.id);
     if (input.loadUserConfig !== undefined) {
-      this.#saveSetting(entry.id, { loadUserConfig: input.loadUserConfig });
+      await this.#saveSetting(entry.id, { loadUserConfig: input.loadUserConfig });
       // The process-level config of a running agent depends on it.
       this.#deps.host.stop(entry.id);
     }
     if (input.reuseLocalAuth !== undefined) {
-      const previous = this.#setting(entry.id)?.reuseLocalAuth === true;
-      this.#saveSetting(entry.id, { reuseLocalAuth: input.reuseLocalAuth });
+      const previous = (await this.#setting(entry.id))?.reuseLocalAuth === true;
+      await this.#saveSetting(entry.id, { reuseLocalAuth: input.reuseLocalAuth });
       if (input.reuseLocalAuth !== previous) {
         this.#cancelLogin(entry.id);
         this.#logins.delete(entry.id);
@@ -1000,21 +1027,21 @@ export class AgentsService {
         this.#clearAuthStatus(entry.id);
         // The login root (e.g. GEMINI_HOME) of every process depends on it:
         // restart idle processes and re-probe to reflect local auth state immediately.
-        this.#afterChange(entry);
+        await this.#afterChange(entry);
       }
     }
     if (input.model !== undefined) {
-      this.#saveSetting(entry.id, { model: input.model.trim() });
+      await this.#saveSetting(entry.id, { model: input.model.trim() });
     }
     if (input.concurrency !== undefined) {
-      const current = this.#deps.settings.get().providerConcurrency;
-      this.#deps.settings.update({
+      const current = (await this.#deps.settings.get()).providerConcurrency;
+      await this.#deps.settings.update({
         providerConcurrency: { ...current, [agentEngineKey(entry.id)]: input.concurrency },
       });
-      this.#deps.onConcurrencyChanged?.();
+      await this.#deps.onConcurrencyChanged?.();
     }
-    this.#publish(entry.id);
-    return this.view(entry.id);
+    await this.#publish(entry.id);
+    return await this.view(entry.id);
   }
 
   // --- login / logout -----------------------------------------------------------------
@@ -1042,7 +1069,7 @@ export class AgentsService {
       }
       const key = input.apiKey.trim();
       if (key.length === 0) throw new AppError('INVALID_INPUT', 'API key 不能为空');
-      this.#deps.secrets.setValue(agentApiKeySecretName(entry.id), key);
+      await this.#deps.secrets.setValue(agentApiKeySecretName(entry.id), key);
       // An api-key-only agent is usable once the key is stored; others keep
       // their state until the next probe / run tells. The old process (old
       // key in its environment) retires after its current runs.
@@ -1058,7 +1085,7 @@ export class AgentsService {
       this.#auth.delete(entry.id);
       this.#authNotedAt.delete(entry.id);
       this.#clearAuthStatus(entry.id);
-      this.#afterChange(entry);
+      await this.#afterChange(entry);
       return this.view(entry.id);
     }
 
@@ -1080,7 +1107,7 @@ export class AgentsService {
       method.type === 'agent' &&
       /api[-_]key/i.test(method.id) &&
       entry.auth.apiKeyEnv !== undefined &&
-      !this.#hasApiKey(entry)
+      !(await this.#hasApiKey(entry))
     ) {
       throw new AppError('INVALID_INPUT', `请先配置并保存 ${entry.auth.apiKeyEnv} API key`);
     }
@@ -1092,27 +1119,27 @@ export class AgentsService {
       error: null,
     };
     this.#logins.set(entry.id, session);
-    if (method.type === 'terminal') this.#runTerminalLogin(entry, method, session);
+    if (method.type === 'terminal') await this.#runTerminalLogin(entry, method, session);
     else void this.#runAgentLogin(entry, method, session);
     return this.view(entry.id);
   }
 
-  #runTerminalLogin(
+  async #runTerminalLogin(
     entry: AgentCatalogEntry,
     method: AgentLoginMethod,
     session: LoginSession,
-  ): void {
+  ): Promise<void> {
     let command: { command: string; args: string[]; env: Record<string, string> };
     try {
-      command = terminalLoginCommand(this.#invocation(entry), method);
+      command = terminalLoginCommand(await this.#invocation(entry), method);
     } catch (error) {
       session.running = false;
       session.error = errorMessage(error);
-      this.#publish(entry.id);
+      await this.#publish(entry.id);
       return;
     }
     mkdirSync(this.#deps.workDir, { recursive: true });
-    const env = buildAgentEnv(process.env, { ...command.env, ...this.#apiKeyEnv(entry) });
+    const env = buildAgentEnv(process.env, { ...command.env, ...(await this.#apiKeyEnv(entry)) });
     this.#deps.logger.info(
       { agentId: entry.id, methodId: method.id },
       'agent terminal login started',
@@ -1158,7 +1185,7 @@ export class AgentsService {
     session.write = handle.write;
     let timeout: NodeJS.Timeout | null = null;
     let forced: NodeJS.Timeout | null = null;
-    session.finish = (code) => {
+    session.finish = async (code) => {
       if (!session.running) return;
       if (timeout !== null) clearTimeout(timeout);
       if (forced !== null) clearTimeout(forced);
@@ -1179,8 +1206,8 @@ export class AgentsService {
         'agent terminal login finished',
       );
       if (this.#disposed) return;
-      if (code === 0 && session.error === null) this.#afterChange(entry);
-      else this.#publish(entry.id);
+      if (code === 0 && session.error === null) await this.#afterChange(entry);
+      else await this.#publish(entry.id);
     };
     // Kill the whole tree; if it still has not exited after the SIGKILL
     // escalation window, settle the session anyway (never stuck "running").
@@ -1188,7 +1215,7 @@ export class AgentsService {
       handle.kill();
       if (forced === null) {
         forced = setTimeout(
-          () => session.finish?.(null),
+          () => this.#settleLogin(entry, method, session, null),
           this.#deps.timeouts?.forceSettleMs ?? LOGIN_FORCE_SETTLE_MS,
         );
         forced.unref?.();
@@ -1199,7 +1226,27 @@ export class AgentsService {
       session.kill?.();
     }, this.#deps.timeouts?.loginMs ?? LOGIN_TIMEOUT_MS);
     timeout.unref?.();
-    void handle.exited.then((code) => session.finish?.(code));
+    void handle.exited.then((code) => this.#settleLogin(entry, method, session, code));
+  }
+
+  /**
+   * Settles a terminal-login session from the process exit or the force-settle
+   * timer, where nobody awaits it: a settle that fails is logged instead of
+   * turning into an unhandled rejection. `session.finish` runs at most once
+   * (it clears itself).
+   */
+  #settleLogin(
+    entry: AgentCatalogEntry,
+    method: AgentLoginMethod,
+    session: LoginSession,
+    code: number | null,
+  ): void {
+    void session.finish?.(code)?.catch((error: unknown) => {
+      this.#deps.logger.warn(
+        { agentId: entry.id, methodId: method.id, error: errorMessage(error) },
+        'agent terminal login could not be settled',
+      );
+    });
   }
 
   async #runAgentLogin(
@@ -1207,7 +1254,7 @@ export class AgentsService {
     method: AgentLoginMethod,
     session: LoginSession,
   ): Promise<void> {
-    this.#publish(entry.id);
+    await this.#publish(entry.id);
     try {
       await this.#withControl(
         entry,
@@ -1229,7 +1276,7 @@ export class AgentsService {
         const keyMethodWithoutCredential =
           /api[-_]key/i.test(method.id) &&
           entry.auth.apiKeyEnv !== undefined &&
-          !this.#hasApiKey(entry);
+          !(await this.#hasApiKey(entry));
         if (keyMethodWithoutCredential) {
           session.error = `请先配置并保存 ${entry.auth.apiKeyEnv} API key`;
         } else {
@@ -1250,8 +1297,8 @@ export class AgentsService {
       delete session.kill;
     }
     if (this.#disposed) return;
-    if (session.error === null) this.#afterChange(entry);
-    else this.#publish(entry.id);
+    if (session.error === null) await this.#afterChange(entry);
+    else await this.#publish(entry.id);
   }
 
   #cancelLogin(agentId: string): void {
@@ -1312,8 +1359,8 @@ export class AgentsService {
   async logout(agentId: string): Promise<AgentView> {
     const entry = this.#entry(agentId);
     this.#cancelLogin(agentId);
-    if (this.#deps.secrets.hasValue(agentApiKeySecretName(agentId))) {
-      this.#deps.secrets.removeValue(agentApiKeySecretName(agentId));
+    if (await this.#deps.secrets.hasValue(agentApiKeySecretName(agentId))) {
+      await this.#deps.secrets.removeValue(agentApiKeySecretName(agentId));
     }
     if (entry.auth.kinds.some((kind) => kind !== 'api-key' && kind !== 'anonymous')) {
       try {
@@ -1337,7 +1384,7 @@ export class AgentsService {
     this.#authNotedAt.delete(agentId);
     this.#clearAuthStatus(agentId);
     this.#deps.host.stop(agentId);
-    this.#publish(agentId);
+    await this.#publish(agentId);
     return this.view(agentId);
   }
 
@@ -1360,13 +1407,13 @@ export class AgentsService {
           try {
             phase = 'session_new';
             mkdirSync(this.#deps.workDir, { recursive: true });
+            // The probe is async: await it before building the input. Spreading
+            // the IIFE's Promise used to drop `_meta` silently.
+            const meta = await this.#probeSessionMeta(entry, lease.provider);
             const created = await lease.connection.newSession({
               cwd: this.#deps.workDir,
               mcpServers: [],
-              ...(() => {
-                const meta = this.#probeSessionMeta(entry, lease.provider);
-                return meta !== undefined ? { _meta: meta } : {};
-              })(),
+              ...(meta !== undefined ? { _meta: meta } : {}),
             });
             sessionId = created.sessionId;
             this.#options.set(entry.id, agentOptionsFrom(created.configOptions, this.#now));
@@ -1435,8 +1482,8 @@ export class AgentsService {
         errorCode: appError.code,
       };
     }
-    this.#publish(entry.id);
-    return { agent: this.view(entry.id), result };
+    await this.#publish(entry.id);
+    return { agent: await this.view(entry.id), result };
   }
 
   /**
@@ -1444,14 +1491,14 @@ export class AgentsService {
    * 记为未登录（需要登录的条目），状态变为 `needs_auth` 并推送——对话内设置卡
    * 据此展示登录入口，下一次发消息在开跑前即被门禁拦下。
    */
-  noteRunError(agentId: string, code: string): void {
+  async noteRunError(agentId: string, code: string): Promise<void> {
     if (code !== 'AGENT_AUTH_REQUIRED') return;
     const entry = findAgentEntry(this.#deps.catalog(), agentId);
     if (entry === null || entry.auth.kinds.length === 0) return;
     this.#authNotedAt.set(agentId, Date.now());
     if (this.#auth.get(agentId) === 'required') return;
     this.#auth.set(agentId, 'required');
-    this.#publish(agentId);
+    await this.#publish(agentId);
   }
 
   /** 已缓存的模型 / 推理强度选项（不触发探测；`null` = 尚未成功探测）。 */
@@ -1486,17 +1533,14 @@ export class AgentsService {
     return efforts;
   }
 
-  async #probeEfforts(
-    entry: AgentCatalogEntry,
-    model: string,
-  ): Promise<AgentOptionChoice[]> {
+  async #probeEfforts(entry: AgentCatalogEntry, model: string): Promise<AgentOptionChoice[]> {
     const provider = providerFor(entry, this.#providers);
     return this.#withControl(
       entry,
       this.#deps.timeouts?.probeMs ?? PROBE_TIMEOUT_MS,
       async (session) => {
         await session.initialize();
-        const meta = this.#probeSessionMeta(entry, provider);
+        const meta = await this.#probeSessionMeta(entry, provider);
         const created = await session.newSession(this.#deps.workDir, meta);
         try {
           let configOptions: readonly AcpSessionConfigOption[] = created.configOptions ?? [];
@@ -1538,7 +1582,7 @@ export class AgentsService {
     const cached = this.#options.get(agentId);
     if (!refresh && cached !== undefined && cached.fetchedAt !== null) return cached;
     await this.#probeQuietly(entry);
-    this.#publish(agentId);
+    await this.#publish(agentId);
     return this.#options.get(agentId) ?? { models: [], efforts: [], fetchedAt: null, error: null };
   }
 

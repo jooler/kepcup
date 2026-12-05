@@ -19,7 +19,7 @@ import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { EventBus } from '../infra/events.js';
 import type { CoreEventsMap } from '../start-types.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { AuditService } from '../domain/audit.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
@@ -88,7 +88,7 @@ export interface RemoteHostOptions {
 }
 
 export interface RemoteHubDeps extends RemoteHostOptions {
-  db: SqliteDatabase;
+  db: Database;
   secrets: SecretsService;
   settings: SettingsService;
   events: EventBus<CoreEventsMap>;
@@ -185,7 +185,7 @@ export class RemoteHub {
     this.#pendingLeftCleanup.clear();
     this.#cancelLinger();
     this.#cancelOfferTimer();
-    for (const endpoint of this.#endpoints.values()) this.#dropEndpoint(endpoint.deviceId);
+    for (const endpoint of this.#endpoints.values()) await this.#dropEndpoint(endpoint.deviceId);
     if (this.#coalesceTimer !== null) {
       clearTimeout(this.#coalesceTimer);
       this.#coalesceTimer = null;
@@ -199,23 +199,23 @@ export class RemoteHub {
    * （原实现开着就常驻，24/7 与中转空转）。
    */
   async syncConfig(): Promise<void> {
-    this.#evaluateRelay();
+    await this.#evaluateRelay();
   }
 
-  #evaluateRelay(): void {
+  async #evaluateRelay(): Promise<void> {
     if (this.#closed) return;
-    const settings = this.#deps.settings.get();
+    const settings = await this.#deps.settings.get();
     if (!settings.remoteEnabled) {
-      this.#dropRelay('off');
+      await this.#dropRelay('off');
       return;
     }
     if (this.#endpoints.size > 0 || this.pairing.hasActiveOffer() || this.#deps.alwaysOn === true) {
       this.#cancelLinger();
-      this.#ensureRelayConnection();
+      await this.#ensureRelayConnection();
       return;
     }
     if (this.#relay === null) {
-      this.#setAnchorState('idle');
+      await this.#setAnchorState('idle');
       return;
     }
     // 连着但已无人要用：驻留窗内保持现状（手机重连 / done→hello 自举都落在窗里），
@@ -224,8 +224,8 @@ export class RemoteHub {
   }
 
   /** 确保中转客户端存在且指向当前配置地址（原 syncConfig 建连段）。 */
-  #ensureRelayConnection(): void {
-    const settings = this.#deps.settings.get();
+  async #ensureRelayConnection(): Promise<void> {
+    const settings = await this.#deps.settings.get();
     // 存储值不合法时回退默认并留痕（审查修复：原先 .catch 静默吞掉，配置坏了
     // 只会表现为「连的不是我以为的地址」）。
     const parsedUrl = relayEndpointSchema.safeParse(settings.remoteRelayUrl);
@@ -236,7 +236,7 @@ export class RemoteHub {
       );
     }
     const relayUrl = parsedUrl.success ? parsedUrl.data : DEFAULT_RELAY_URL;
-    const sessionId = this.pairing.sessionUlid();
+    const sessionId = await this.pairing.sessionUlid();
     if (this.#relay !== null) {
       // 地址没变就不折腾；变了先断（close 会回 off，connect 走 connecting→online）。
       if (this.#relay.url.startsWith(`${relayUrl.replace(/\/+$/, '')}/`)) {
@@ -256,23 +256,47 @@ export class RemoteHub {
             sessionId,
             clock: this.#deps.clock,
             logger: this.#deps.logger,
-            onStateChange: (state, reason) => this.#setAnchorState(state, reason),
-            onFrame: (envelope) => this.#onRelayFrame(envelope),
+            onStateChange: (state, reason) =>
+              this.#setAnchorState(state, reason).catch((error: unknown) => {
+                this.#deps.logger.warn(
+                  { error: error instanceof Error ? error.message : String(error) },
+                  'relay state change failed',
+                );
+              }),
+            onFrame: (envelope) =>
+              this.#onRelayFrame(envelope).catch((error: unknown) => {
+                this.#deps.logger.warn(
+                  { error: error instanceof Error ? error.message : String(error) },
+                  'relay frame dispatch failed',
+                );
+              }),
           })
         : new RelayClient({
             relayUrl,
             sessionId,
             clock: this.#deps.clock,
             logger: this.#deps.logger,
-            onStateChange: (state, reason) => this.#setAnchorState(state, reason),
-            onFrame: (envelope) => this.#onRelayFrame(envelope),
+            onStateChange: (state, reason) =>
+              this.#setAnchorState(state, reason).catch((error: unknown) => {
+                this.#deps.logger.warn(
+                  { error: error instanceof Error ? error.message : String(error) },
+                  'relay state change failed',
+                );
+              }),
+            onFrame: (envelope) =>
+              this.#onRelayFrame(envelope).catch((error: unknown) => {
+                this.#deps.logger.warn(
+                  { error: error instanceof Error ? error.message : String(error) },
+                  'relay frame dispatch failed',
+                );
+              }),
           });
     this.#relay = relay;
     relay.connect();
   }
 
   /** 拆掉中转连接与所有端点（开关关 → 'off'；按需策略下无人用 → 'idle'）。 */
-  #dropRelay(state: RemoteAnchorState): void {
+  async #dropRelay(state: RemoteAnchorState): Promise<void> {
     this.#cancelLinger();
     const relay = this.#relay;
     this.#relay = null;
@@ -286,8 +310,8 @@ export class RemoteHub {
     }
     for (const timer of this.#pendingLeftCleanup.values()) clearTimeout(timer);
     this.#pendingLeftCleanup.clear();
-    for (const endpoint of this.#endpoints.values()) this.#dropEndpoint(endpoint.deviceId);
-    this.#setAnchorState(state);
+    for (const endpoint of this.#endpoints.values()) await this.#dropEndpoint(endpoint.deviceId);
+    await this.#setAnchorState(state);
   }
 
   #startLinger(): void {
@@ -295,11 +319,15 @@ export class RemoteHub {
       this.#lingerTimer = null;
       // 到点仍无人用（无码、无设备）即拆；期间来了码 / 设备则重估走建连分支。
       // 不能回到 evaluate 的「再驻留一次」分支，否则无人用也会无限续期。
-      if (this.#endpoints.size > 0 || this.pairing.hasActiveOffer()) {
-        this.#evaluateRelay();
-        return;
-      }
-      this.#dropRelay('idle');
+      void (async () => {
+        if (this.#endpoints.size > 0 || this.pairing.hasActiveOffer()) {
+          await this.#evaluateRelay();
+          return;
+        }
+        await this.#dropRelay('idle');
+      })().catch((error) => {
+        this.#deps.logger.warn({ error }, 'relay linger cleanup failed');
+      });
     }, RELAY_IDLE_LINGER_MS);
     // 纯内存重估定时器：不该拖住进程退出。
     this.#lingerTimer.unref?.();
@@ -318,7 +346,9 @@ export class RemoteHub {
     this.#offerTimer = setTimeout(() => {
       this.#offerTimer = null;
       // 配对码窗口结束：无设备在线即断开（有设备走端点/驻留路径，不受影响）。
-      this.#evaluateRelay();
+      void this.#evaluateRelay().catch((error) => {
+        this.#deps.logger.warn({ error }, 'relay offer timer evaluation failed');
+      });
     }, delay);
     this.#offerTimer.unref?.();
   }
@@ -332,80 +362,82 @@ export class RemoteHub {
 
   // --- remote.* RPC handlers（bindings.ts 委托到这里）--------------------------
 
-  status(): RemoteStatusOutput {
-    const settings = this.#deps.settings.get();
+  async status(): Promise<RemoteStatusOutput> {
+    const settings = await this.#deps.settings.get();
     const onlineDeviceIds = [...this.#endpoints.keys()];
     return {
       enabled: settings.remoteEnabled,
       relayUrl: settings.remoteRelayUrl,
       anchor: this.#anchorState,
       ...(this.#anchorReason !== undefined ? { anchorReason: this.#anchorReason } : {}),
-      sessionId: settings.remoteEnabled ? this.pairing.sessionUlid() : null,
+      sessionId: settings.remoteEnabled ? await this.pairing.sessionUlid() : null,
       onlineDeviceIds,
       pendingPairing: this.pairing.pendingRequests(),
     };
   }
 
-  createPairing(): PairingOffer {
-    const settings = this.#deps.settings.get();
+  async createPairing(): Promise<PairingOffer> {
+    const settings = await this.#deps.settings.get();
     if (!settings.remoteEnabled) {
       throw new AppError('INVALID_STATE', '远程遥控未开启（先打开总开关）');
     }
-    const offer = this.pairing.createOffer(settings.remoteRelayUrl);
+    const offer = await this.pairing.createOffer(settings.remoteRelayUrl);
     // 按需连接：配对码窗口开启才算「有用」，此刻才去连中转（手机随时可能扫码）。
     this.#armOfferTimer(offer.expiresAt);
-    this.#evaluateRelay();
+    await this.#evaluateRelay();
     return offer;
   }
 
-  confirmPairing(
+  async confirmPairing(
     requestId: string,
     accept: boolean,
-  ): { status: 'paired'; device: PairedDevice } | { status: 'declined' } | { status: 'gone' } {
+  ): Promise<
+    { status: 'paired'; device: PairedDevice } | { status: 'declined' } | { status: 'gone' }
+  > {
     // 与 createPairing 对称的门槛（审查修复）：开关关着时回执帧必无处可发
     //（relay 已按需拆线），确认只会登记出手机永远收不到 done 的设备行。
-    if (!this.#deps.settings.get().remoteEnabled) {
+    if (!(await this.#deps.settings.get()).remoteEnabled) {
       throw new AppError('INVALID_STATE', '远程遥控未开启（先打开总开关）');
     }
-    const outcome = this.pairing.confirm(requestId, accept);
+    const outcome = await this.pairing.confirm(requestId, accept);
     for (const frames of outcome.frames) this.#sendOutcome(frames);
     if (outcome.status === 'paired' && outcome.device !== undefined) {
       // 配对码已消耗但手机的 hello 还在路上：重估会进驻留窗（而非立刻断开），
       // 覆盖 done → hello 的自举间隙。
       this.#cancelOfferTimer();
-      this.#evaluateRelay();
+      await this.#evaluateRelay();
       return { status: 'paired', device: outcome.device };
     }
     if (outcome.status === 'declined') return { status: 'declined' };
     return { status: 'gone' };
   }
 
-  revokeDevice(deviceId: string): PairedDevice {
-    const device = this.pairing.revoke(deviceId);
+  async revokeDevice(deviceId: string): Promise<PairedDevice> {
+    const device = await this.pairing.revoke(deviceId);
     const endpoint = this.#endpoints.get(deviceId);
     if (endpoint !== undefined) {
       // 先发密文 kick（设备侧知道原因并自行断开），再清端点。
       this.#sendTo(endpoint, 'kick', { reason: 'revoked' } satisfies { reason: 'revoked' });
-      this.#dropEndpoint(deviceId);
+      await this.#dropEndpoint(deviceId);
     }
-    this.#publishAnchorState();
+    await this.#publishAnchorState();
     return device;
   }
 
-  devices(): { devices: PairedDevice[] } {
-    return { devices: this.pairing.listDevices((deviceId) => this.#endpoints.has(deviceId)) };
+  async devices(): Promise<{ devices: PairedDevice[] }> {
+    return { devices: await this.pairing.listDevices((deviceId) => this.#endpoints.has(deviceId)) };
   }
 
-  configGet(): { enabled: boolean; relayUrl: string } {
-    const settings = this.#deps.settings.get();
+  async configGet(): Promise<{ enabled: boolean; relayUrl: string }> {
+    const settings = await this.#deps.settings.get();
     return { enabled: settings.remoteEnabled, relayUrl: settings.remoteRelayUrl };
   }
 
-  configSet(patch: { enabled?: boolean; relayUrl?: string }): {
+  async configSet(patch: { enabled?: boolean; relayUrl?: string }): Promise<{
     enabled: boolean;
     relayUrl: string;
-  } {
-    const settings = this.#deps.settings.update({
+  }> {
+    const settings = await this.#deps.settings.update({
       ...(patch.enabled !== undefined ? { remoteEnabled: patch.enabled } : {}),
       ...(patch.relayUrl !== undefined ? { remoteRelayUrl: patch.relayUrl } : {}),
     });
@@ -415,7 +447,7 @@ export class RemoteHub {
 
   // --- 中转帧入口（RelayClient.onFrame）---------------------------------------
 
-  #onRelayFrame(envelope: RelayEnvelope): void {
+  async #onRelayFrame(envelope: RelayEnvelope): Promise<void> {
     if (this.#closed || this.#relay === null) return;
     if (envelope.type === 'signal') {
       // viewer_left（WP6 加固，DO → anchor 定向）：设备断开，宽限后清端点——
@@ -443,14 +475,14 @@ export class RemoteHub {
       return;
     }
     if (envelope.type === 'rpc' || envelope.type === 'hello' || envelope.type === 'event') {
-      this.#deliverEncrypted(envelope, did);
+      await this.#deliverEncrypted(envelope, did);
       return;
     }
     // kick / pong / ping 不应到达 anchor（DO 处理或发给 viewer）。
   }
 
   /** 解密并投递 viewer → anchor 的密文帧（hello / rpc / event 回流）。 */
-  #deliverEncrypted(envelope: RelayEnvelope, did: string): void {
+  async #deliverEncrypted(envelope: RelayEnvelope, did: string): Promise<void> {
     let endpoint = this.#endpoints.get(did);
     let replaced: Endpoint | null = null;
     if (endpoint !== undefined && envelope.type === 'hello') {
@@ -460,26 +492,26 @@ export class RemoteHub {
       // 保留——同一条捕获的 hello 无法被不可信中转重放）。旧端点保持到 hello
       // 校验通过才关闭：重放与撤销都不会打断在途 RPC。viewer 密钥流整体重启
       // （桌面重启 / 重装，无旧 codec 可移植）由 viewer 侧入站窗口每连接重建兜底。
-      const keys = this.pairing.deviceKeys(did);
+      const keys = await this.pairing.deviceKeys(did);
       if (keys === null) {
         // 配对被撤销 / 密钥已清：踢掉旧端点。
         this.#sendTo(endpoint, 'kick', { reason: 'auth_failed' });
-        this.#dropEndpoint(did);
+        await this.#dropEndpoint(did);
         return;
       }
       replaced = endpoint;
-      endpoint = this.#createEndpoint(did, keys);
+      endpoint = await this.#createEndpoint(did, keys);
       endpoint.codec.adoptCountersFrom(replaced.codec);
     } else if (endpoint === undefined) {
       if (envelope.type !== 'hello') return; // 未自举先说话：忽略
-      const keys = this.pairing.deviceKeys(did);
+      const keys = await this.pairing.deviceKeys(did);
       if (keys === null) {
         // 未配对 / 已撤销的设备发来密文帧 → 无从解密，忽略（DO 侧它仍在会话里，
         // 若其行为异常会触发限流；设备侧拿不到任何明文）。
         this.#deps.logger.warn({ did }, 'remote: frame from unknown device ignored');
         return;
       }
-      endpoint = this.#createEndpoint(did, keys);
+      endpoint = await this.#createEndpoint(did, keys);
     }
     let opened: { complete: boolean; payload?: unknown };
     try {
@@ -489,7 +521,7 @@ export class RemoteHub {
         this.#deps.logger.warn({ did, code: error.code }, 'remote frame rejected');
         if (error.code === 'AUTH_FAILED') {
           this.#sendTo(endpoint, 'kick', { reason: 'auth_failed' });
-          this.#dropEndpoint(did);
+          await this.#dropEndpoint(did);
         }
         this.#closeReplaced(replaced);
         return;
@@ -514,10 +546,10 @@ export class RemoteHub {
         this.#closeReplaced(replaced);
         return;
       }
-      const verdict = this.pairing.verifyReconnect(did, hello.data.token);
+      const verdict = await this.pairing.verifyReconnect(did, hello.data.token);
       if (!verdict.ok) {
         this.#sendTo(endpoint, 'kick', { reason: verdict.reason });
-        this.#dropEndpoint(did);
+        await this.#dropEndpoint(did);
         this.#closeReplaced(replaced);
         return;
       }
@@ -528,7 +560,7 @@ export class RemoteHub {
         change: 'online',
         device: { ...verdict.device, online: true },
       });
-      this.#publishAnchorState();
+      await this.#publishAnchorState();
       return;
     }
     this.#closeReplaced(replaced);
@@ -548,8 +580,8 @@ export class RemoteHub {
 
   // --- 端点生命周期 ------------------------------------------------------------
 
-  #createEndpoint(deviceId: string, keys: SessionKeys): Endpoint {
-    const sid = this.pairing.sessionUlid();
+  async #createEndpoint(deviceId: string, keys: SessionKeys): Promise<Endpoint> {
+    const sid = await this.pairing.sessionUlid();
     const codec = new FrameCodec(keys, sid, 'anchor');
     const endpoint: Endpoint = {
       deviceId,
@@ -570,7 +602,7 @@ export class RemoteHub {
             if (endpoint.onData === handler) endpoint.onData = null;
           };
         },
-        close: () => this.#dropEndpoint(deviceId),
+        close: async () => this.#dropEndpoint(deviceId),
       },
     };
     // 同一份 handlers，包一层远程来源标记（审计带 remote:{deviceId}，§5.3）。
@@ -600,11 +632,11 @@ export class RemoteHub {
     });
     this.#endpoints.set(deviceId, endpoint);
     // 端点建立即「有用」：取消驻留窗（设备回来了就不拆连接）。
-    if (!this.#closed) this.#evaluateRelay();
+    if (!this.#closed) await this.#evaluateRelay();
     return endpoint;
   }
 
-  #dropEndpoint(deviceId: string): void {
+  async #dropEndpoint(deviceId: string): Promise<void> {
     const endpoint = this.#endpoints.get(deviceId);
     if (endpoint === undefined) return;
     this.#endpoints.delete(deviceId);
@@ -615,17 +647,17 @@ export class RemoteHub {
     } catch {
       // 关闭中的 birpc 再关会抛，忽略。
     }
-    const device = this.pairing.deviceView(deviceId);
+    const device = await this.pairing.deviceView(deviceId);
     if (device !== null) {
       this.#deps.events.emit('remote.deviceChanged', {
         change: 'offline',
         device: { ...device, online: false },
       });
     }
-    this.#publishAnchorState();
+    await this.#publishAnchorState();
     // 最后一个端点也没了且连接还在 → 重估（多半进驻留窗，到点仍无人用即断开）。
     // relay 为 null（拆连接途中）时不再递归重估。
-    if (!this.#closed && this.#relay !== null) this.#evaluateRelay();
+    if (!this.#closed && this.#relay !== null) await this.#evaluateRelay();
   }
 
   // --- 出站帧 ------------------------------------------------------------------
@@ -708,7 +740,11 @@ export class RemoteHub {
     if (existing !== undefined) clearTimeout(existing);
     const timer = setTimeout(() => {
       this.#pendingLeftCleanup.delete(deviceId);
-      if (this.#endpoints.has(deviceId)) this.#dropEndpoint(deviceId);
+      void (async () => {
+        if (this.#endpoints.has(deviceId)) await this.#dropEndpoint(deviceId);
+      })().catch((error) => {
+        this.#deps.logger.warn({ error, deviceId }, 'relay viewer-left cleanup failed');
+      });
     }, VIEWER_LEFT_GRACE_MS);
     this.#pendingLeftCleanup.set(deviceId, timer);
   }
@@ -734,16 +770,16 @@ export class RemoteHub {
 
   // --- 状态发布 ----------------------------------------------------------------
 
-  #setAnchorState(state: RemoteAnchorState, reason?: string): void {
+  async #setAnchorState(state: RemoteAnchorState, reason?: string): Promise<void> {
     if (this.#suppressRelayState) return;
     // 按需策略下重估变频繁，同状态同原因不重复广播（error 同因重试同样算重复）。
     if (this.#anchorState === state && this.#anchorReason === reason) return;
     this.#anchorState = state;
     this.#anchorReason = reason;
-    this.#publishAnchorState();
+    await this.#publishAnchorState();
   }
 
-  #publishAnchorState(): void {
+  async #publishAnchorState(): Promise<void> {
     const payload = {
       state: this.#anchorState,
       ...(this.#anchorReason !== undefined ? { reason: this.#anchorReason } : {}),
@@ -753,7 +789,7 @@ export class RemoteHub {
     // 托盘（端口 B）：同一时刻的多带 enabled 的副本（platformEventSchemas）。
     this.#deps.events.emit('platform.remoteState', {
       ...payload,
-      enabled: this.#deps.settings.get().remoteEnabled,
+      enabled: (await this.#deps.settings.get()).remoteEnabled,
     });
   }
 

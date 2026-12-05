@@ -79,40 +79,40 @@ export class MarketplaceService {
   }
 
   /** 当前生效的市场同步；公钥解析不出（官方列表空 / 自建未填公钥）= null。 */
-  current(): MarketplaceSync | null {
-    this.#resolve();
+  async current(): Promise<MarketplaceSync | null> {
+    await this.#resolve();
     return this.#current;
   }
 
   /** 市场状态；关闭时 `disabled` + 关闭原因。 */
-  status(): PluginMarketStatus {
-    this.#resolve();
+  async status(): Promise<PluginMarketStatus> {
+    await this.#resolve();
     if (this.#current === null) {
       return {
         state: 'disabled',
-        disabledReason: this.#reasonOf(),
+        disabledReason: await this.#reasonOf(),
         lastSync: null,
         generatedAt: null,
         error: null,
-        endpoint: this.isOfficial() ? 'official' : 'custom',
+        endpoint: (await this.isOfficial()) ? 'official' : 'custom',
       };
     }
     return this.#current.status();
   }
 
   /** 已装插件行里记的来源标识（官方即 base URL）。 */
-  endpointId(): string {
-    const url = this.#settingsUrl();
+  async endpointId(): Promise<string> {
+    const url = await this.#settingsUrl();
     return url === '' ? this.#official.baseUrl : url.replace(/\/+$/, '');
   }
 
-  isOfficial(): boolean {
-    return this.#settingsUrl() === '';
+  async isOfficial(): Promise<boolean> {
+    return (await this.#settingsUrl()) === '';
   }
 
-  start(): void {
+  async start(): Promise<void> {
     this.#stopped = false;
-    this.#resolve();
+    await this.#resolve();
     this.#current?.start();
   }
 
@@ -121,23 +121,23 @@ export class MarketplaceService {
     this.#current?.stop();
   }
 
-  #settingsUrl(): string {
-    return this.#deps.settings.get().pluginMarketplaceUrl;
+  async #settingsUrl(): Promise<string> {
+    return (await this.#deps.settings.get()).pluginMarketplaceUrl;
   }
 
-  #reasonOf(): 'no_keys' | 'no_custom_key' | null {
-    return this.#settingsUrl() === ''
+  async #reasonOf(): Promise<'no_keys' | 'no_custom_key' | null> {
+    return (await this.#settingsUrl()) === ''
       ? this.#official.keys.length === 0
         ? 'no_keys'
         : null
-      : this.#deps.settings.get().pluginMarketplacePublicKey === ''
+      : (await this.#deps.settings.get()).pluginMarketplacePublicKey === ''
         ? 'no_custom_key'
         : null;
   }
 
   /** 每次读 current() / status() 前解析：设置里的 url / publicKey 变了就停旧建新。 */
-  #resolve(): void {
-    const settings = this.#deps.settings.get();
+  async #resolve(): Promise<void> {
+    const settings = await this.#deps.settings.get();
     const url = settings.pluginMarketplaceUrl;
     const publicKey = settings.pluginMarketplacePublicKey;
     const official = this.#official;
@@ -202,7 +202,7 @@ export class MarketplaceService {
         : {}),
       clock: this.#deps.clock,
       logger: this.#deps.logger,
-      enabled: () => this.#deps.settings.get().pluginAutoCheckUpdates,
+      enabled: async () => (await this.#deps.settings.get()).pluginAutoCheckUpdates,
       events: this.#deps.events,
       onAdopted: () => {
         for (const handler of [...this.#adoptedHandlers]) handler();

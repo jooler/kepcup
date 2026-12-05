@@ -32,12 +32,12 @@ export class UserProfileAvatarService {
   }
 
   /** 当前头像引用（settings.userProfileAvatar）。 */
-  avatarRef(): string {
-    return this.deps.settings.get().userProfileAvatar;
+  async avatarRef(): Promise<string> {
+    return (await this.deps.settings.get()).userProfileAvatar;
   }
 
   /** 落盘新头像并更新 `userProfileAvatar`；返回新的头像引用。调用方需持有设置写锁。 */
-  upload(mime: string, bytes: Buffer): string {
+  async upload(mime: string, bytes: Buffer): Promise<string> {
     const ext = EXT_BY_MIME[mime];
     if (!ext) throw new AppError('INVALID_INPUT', `Unsupported avatar mime: ${mime}`);
     if (bytes.byteLength === 0) throw new AppError('INVALID_INPUT', 'Avatar file is empty');
@@ -60,15 +60,15 @@ export class UserProfileAvatarService {
       if (entry !== fileName) rmSync(path.join(dir, entry), { force: true });
     }
     const ref = `upload:${fileName}`;
-    this.deps.settings.update({ userProfileAvatar: ref });
+    await this.deps.settings.update({ userProfileAvatar: ref });
     return ref;
   }
 
-  read(file: string): { mime: string; base64: string } {
+  async read(file: string): Promise<{ mime: string; base64: string }> {
     if (!FILE_NAME_RE.test(file) || file.includes('..')) {
       throw new AppError('INVALID_INPUT', 'Invalid avatar file name');
     }
-    const previous = this.avatarRef();
+    const previous = await this.avatarRef();
     if (previous !== `upload:${file}`) {
       throw new AppError('NOT_FOUND', `Avatar ${file} is not the current user avatar`);
     }

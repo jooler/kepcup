@@ -22,7 +22,7 @@ import {
   type Message,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { sanitizeClientName } from './client-name.js';
 import { TokenBucket } from './rate-limit.js';
 
@@ -60,7 +60,7 @@ export interface DraftSendInput {
 }
 
 export interface DraftServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   publish: <K extends keyof DraftServiceEvents>(name: K, payload: DraftServiceEvents[K]) => void;
   /** 与 messages.send 同一条落库 / 路由路径（orchestrator.sendMessage）。 */
@@ -69,7 +69,7 @@ export interface DraftServiceDeps {
     input: DraftSendInput,
     /** 在消息事务内执行：删除草稿行与消息落库同生共死。 */
     onPersisted: () => void,
-  ) => { message: Message; runId: string | null };
+  ) => Promise<{ message: Message; runId: string | null }>;
 }
 
 interface DraftRow {
@@ -111,9 +111,9 @@ function splitDraftKey(key: string): { conversationId: string; principalKey: str
 }
 
 /** The event payload's optional principalKey: present only for a non-empty bucket. */
-function eventPrincipalKey(principalKey: string | null | undefined):
-  | { principalKey: string }
-  | Record<string, never> {
+function eventPrincipalKey(
+  principalKey: string | null | undefined,
+): { principalKey: string } | Record<string, never> {
   const key = principalKey ?? '';
   return key.length > 0 ? { principalKey: key } : {};
 }
@@ -190,16 +190,16 @@ export class DraftService {
   }
 
   /** 草稿与租约读取。`principalKey` 缺省 '' = 单用户桶（62.11 C5）。 */
-  get(
+  async get(
     conversationId: string,
     principalKey?: string | null | undefined,
-  ): { draft: CollabDraft; lease: CollabLease | null } {
+  ): Promise<{ draft: CollabDraft; lease: CollabLease | null }> {
     const key = draftKey(conversationId, principalKey);
     this.#expireLease(key);
-    return { draft: this.#read(key), lease: this.#leaseView(key) };
+    return { draft: await this.#read(key), lease: this.#leaseView(key) };
   }
 
-  claim(input: {
+  async claim(input: {
     conversationId: string;
     clientId: string;
     clientName: string;
@@ -207,7 +207,7 @@ export class DraftService {
     force?: boolean;
     /** 62.11 C5：草稿桶（缺省 '' = 单用户桶）。 */
     principalKey?: string;
-  }): { draft: CollabDraft; lease: CollabLease } {
+  }): Promise<{ draft: CollabDraft; lease: CollabLease }> {
     const key = draftKey(input.conversationId, input.principalKey);
     if (!this.#claimBucket.take(input.clientId)) throw rateLimited();
     this.#expireLease(key);
@@ -238,12 +238,12 @@ export class DraftService {
     this.#leases.set(key, lease);
     if (changed) this.#publishOwner(key, lease);
     return {
-      draft: this.#read(key),
+      draft: await this.#read(key),
       lease: this.#leaseView(key)!,
     };
   }
 
-  update(input: {
+  async update(input: {
     conversationId: string;
     clientId: string;
     connectionId?: string;
@@ -254,11 +254,11 @@ export class DraftService {
     attachments?: CollabDraftAttachment[];
     /** 62.11 C5：草稿桶（缺省 '' = 单用户桶）。 */
     principalKey?: string;
-  }): { version: number; updatedAt: number } {
+  }): Promise<{ version: number; updatedAt: number }> {
     const key = draftKey(input.conversationId, input.principalKey);
     if (!this.#updateBucket.take(input.clientId)) throw rateLimited();
     this.#requireOwner(key, input.clientId, input.connectionId);
-    const current = this.#read(key);
+    const current = await this.#read(key);
     if (input.baseVersion !== current.version) {
       throw new AppError('DRAFT_STALE', '草稿已被更新，请重新加载', {
         version: current.version,
@@ -272,7 +272,7 @@ export class DraftService {
     const now = this.#deps.clock.now();
     const version = current.version + 1;
     try {
-      this.#deps.db
+      await this.#deps.db
         .prepare(
           `insert into composer_drafts
              (conversation_id, principal_key, doc_json, mentions_json, reply_to, attachments_json, version, updated_at)
@@ -346,7 +346,7 @@ export class DraftService {
     }
   }
 
-  send(input: {
+  async send(input: {
     conversationId: string;
     clientId: string;
     connectionId?: string;
@@ -360,10 +360,10 @@ export class DraftService {
     client?: CollabClientRef;
     /** 62.11 C5：草稿桶（缺省 '' = 单用户桶）；发送只清本桶草稿。 */
     principalKey?: string;
-  }): { message: Message; runId: string | null } {
+  }): Promise<{ message: Message; runId: string | null }> {
     const key = draftKey(input.conversationId, input.principalKey);
     this.#requireOwner(key, input.clientId, input.connectionId);
-    const current = this.#read(key);
+    const current = await this.#read(key);
     if (input.baseVersion !== current.version) {
       throw new AppError('DRAFT_STALE', '草稿已被更新，请重新加载', {
         version: current.version,
@@ -384,10 +384,14 @@ export class DraftService {
           ? { principalKey: input.principalKey }
           : {}),
       },
-      () => this.#deleteRow(input.conversationId, input.principalKey),
+      () => {
+        // orchestrator 的消息事务不等待这个回调（`() => void`）：先发起删除，
+        // 失败不抛（下面的兜底删除在消息提交后再删一次，那是权威的收口）。
+        void this.#deleteRow(input.conversationId, input.principalKey).catch(() => undefined);
+      },
     );
     // 兜底：宿主实现可能没有调用回调（旧注入 / 测试假实现）。
-    this.#deleteRow(input.conversationId, input.principalKey);
+    await this.#deleteRow(input.conversationId, input.principalKey);
     this.#leases.delete(key);
     if (this.#flushTimer !== null) {
       this.#dirty.delete(key);
@@ -406,7 +410,7 @@ export class DraftService {
   }
 
   /** 立即冲刷待广播的草稿快照（测试 / 关闭前）。 */
-  flushNow(): void {
+  async flushNow(): Promise<void> {
     if (this.#flushTimer !== null) {
       clearTimeout(this.#flushTimer);
       this.#flushTimer = null;
@@ -418,7 +422,7 @@ export class DraftService {
       const { conversationId, principalKey } = splitDraftKey(key);
       this.#deps.publish('collab.draftChanged', {
         conversationId,
-        draft: this.#read(key),
+        draft: await this.#read(key),
         ...eventPrincipalKey(principalKey),
       });
     }
@@ -440,14 +444,14 @@ export class DraftService {
     this.#updateBucket.clear();
   }
 
-  #read(key: string): CollabDraft {
+  async #read(key: string): Promise<CollabDraft> {
     const { conversationId, principalKey } = splitDraftKey(key);
-    const row = this.#deps.db
+    const row = (await this.#deps.db
       .prepare(
         `select doc_json, mentions_json, reply_to, attachments_json, version, updated_at
            from composer_drafts where conversation_id = ? and principal_key = ?`,
       )
-      .get(conversationId, principalKey) as DraftRow | undefined;
+      .get(conversationId, principalKey)) as DraftRow | undefined;
     if (row === undefined) {
       return {
         conversationId,
@@ -503,8 +507,8 @@ export class DraftService {
   }
 
   /** Deletes one bucket's row (62.11 C5): other principals' drafts stay. */
-  #deleteRow(conversationId: string, principalKey?: string | null): void {
-    this.#deps.db
+  async #deleteRow(conversationId: string, principalKey?: string | null): Promise<void> {
+    await this.#deps.db
       .prepare('delete from composer_drafts where conversation_id = ? and principal_key = ?')
       .run(conversationId, principalKey ?? '');
   }
@@ -594,7 +598,9 @@ export class DraftService {
     this.#flushDelayMs = delay;
     this.#flushTimer = setTimeout(() => {
       this.#flushTimer = null;
-      this.flushNow();
+      // Timer callbacks are not awaited by anyone: an error exit is mandatory. A
+      // failed broadcast drops this snapshot only; the next edit re-arms the timer.
+      void this.flushNow().catch(() => undefined);
     }, delay);
     this.#flushTimer.unref?.();
   }

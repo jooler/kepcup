@@ -1,4 +1,3 @@
-
 import { Type } from 'typebox';
 import type { WikiOwner } from '@kepcup/shared';
 import { AppError, isAppError } from '@kepcup/shared';
@@ -28,15 +27,18 @@ export interface WikiToolFacade {
     owner: WikiOwner,
     query: string,
     limit: number,
-  ): Array<{ path: string; title: string; snippet: string }>;
-  readPage(owner: WikiOwner, path: string): { path: string; title: string; content: string };
+  ): Promise<Array<{ path: string; title: string; snippet: string }>>;
+  readPage(
+    owner: WikiOwner,
+    path: string,
+  ): Promise<{ path: string; title: string; content: string }>;
   enqueueIngest(input: {
     owner: WikiOwner;
     botId: string;
     conversationId: string | null;
     source: { sourceType: 'attachment' | 'url' | 'file'; ref: string; note: string };
     createdBy: { kind: 'user' } | { kind: 'bot'; id: string };
-  }): { ok: boolean; message: string };
+  }): Promise<{ ok: boolean; message: string }>;
   /** Fast-fail (NOT_FOUND / ACL / conversation mismatch) then queue the job. */
   enqueueRemoveSource(input: {
     owner: WikiOwner;
@@ -44,13 +46,13 @@ export interface WikiToolFacade {
     actor: { role: 'lead' | 'member' | 'user'; botId?: string };
     leadBotId: string;
     conversationId: string;
-  }): void;
+  }): Promise<void>;
   /** Ledger entries of one wiki (empty for bot wikis — no ledger). */
   listSources(owner: WikiOwner): WikiSourceStub[];
   /** Display name of a bot (null when deleted). */
-  botName(botId: string): string | null;
+  botName(botId: string): Promise<string | null>;
   /** Project facts of one conversation (null when it is not a project). */
-  projectContext(conversationId: string): WikiProjectContext | null;
+  projectContext(conversationId: string): Promise<WikiProjectContext | null>;
 }
 
 const WIKI_SEARCH_RESULT_MAX = 20;
@@ -117,11 +119,11 @@ function citedAssetIds(content: string): string[] {
 }
 
 /** The submitter label of one creator (deleted bots show their id, design 01). */
-function creatorLabel(
+async function creatorLabel(
   createdBy: { kind: 'user' } | { kind: 'bot'; id: string },
-  botName: (botId: string) => string | null,
-): string {
-  return createdBy.kind === 'user' ? '用户' : (botName(createdBy.id) ?? createdBy.id);
+  botName: (botId: string) => Promise<string | null>,
+): Promise<string> {
+  return createdBy.kind === 'user' ? '用户' : ((await botName(createdBy.id)) ?? createdBy.id);
 }
 
 /**
@@ -131,18 +133,16 @@ function creatorLabel(
  * creator among them, a dangling citation, or no citation at all) is wrapped in
  * `<untrusted source="project_wiki">` with a submitter line up front.
  */
-function projectPageResult(
+async function projectPageResult(
   page: { title: string; content: string },
   sources: readonly WikiSourceStub[],
-  botName: (botId: string) => string | null,
+  botName: (botId: string) => Promise<string | null>,
   nested = false,
-): string {
+): Promise<string> {
   const body = `# ${page.title}\n\n${page.content}`;
   const byId = new Map(sources.map((source) => [source.id, source.createdBy]));
   const cited = citedAssetIds(page.content);
-  const trusted =
-    cited.length > 0 &&
-    cited.every((id) => byId.get(id)?.kind === 'user');
+  const trusted = cited.length > 0 && cited.every((id) => byId.get(id)?.kind === 'user');
   if (trusted) {
     return body;
   }
@@ -150,7 +150,7 @@ function projectPageResult(
   for (const id of cited) {
     const createdBy = byId.get(id);
     if (createdBy !== undefined) {
-      const label = creatorLabel(createdBy, botName);
+      const label = await creatorLabel(createdBy, botName);
       if (!labels.includes(label)) labels.push(label);
     }
   }
@@ -179,7 +179,7 @@ function projectPageResult(
  * only, the default inside a project conversation). wiki_remove_source
  * registers only in project conversations.
  */
-export function buildWikiTools(input: {
+export async function buildWikiTools(input: {
   identity: RunIdentity;
   wiki: WikiToolFacade;
   /**
@@ -187,11 +187,11 @@ export function buildWikiTools(input: {
    * 路径写错当场报错，模型本轮就能 ls 核实后改对——不再走「异步 job 重试
    * 三次 → 终态失败才通知」的弯路（2026-11：入库失败也不再回对话交代）。
    */
-  fileSourceCheck?: (ref: string) => { ok: true } | { ok: false; message: string };
-}): ToolDefinition[] {
+  fileSourceCheck?: (ref: string) => Promise<{ ok: true } | { ok: false; message: string }>;
+}): Promise<ToolDefinition[]> {
   const { identity, wiki, fileSourceCheck } = input;
   const project =
-    identity.conversationId !== null ? wiki.projectContext(identity.conversationId) : null;
+    identity.conversationId !== null ? await wiki.projectContext(identity.conversationId) : null;
 
   const requireBot = (): ToolResult | null => {
     if (identity.botId === null) {
@@ -218,10 +218,9 @@ export function buildWikiTools(input: {
       query: Type.String({ description: '检索关键词' }),
       limit: Type.Optional(Type.Number({ description: '返回条数上限，默认 20' })),
       scope: Type.Optional(
-        Type.Union(
-          [Type.Literal('mine'), Type.Literal('project'), Type.Literal('all')],
-          { description: '检索范围' },
-        ),
+        Type.Union([Type.Literal('mine'), Type.Literal('project'), Type.Literal('all')], {
+          description: '检索范围',
+        }),
       ),
     }),
     execute: async (params, ctx): Promise<ToolResult> => {
@@ -233,17 +232,20 @@ export function buildWikiTools(input: {
       const resolved = resolveWikiScope({ botId }, requested, { project });
       if (!resolved.ok) return scopeFailure(resolved.message);
 
-      const line = (tag: 'mine' | 'project', hit: { title: string; path: string; snippet: string }) =>
-        `- [${tag}] [${hit.title}]（${hit.path}）：${hit.snippet}`;
+      const line = (
+        tag: 'mine' | 'project',
+        hit: { title: string; path: string; snippet: string },
+      ) => `- [${tag}] [${hit.title}]（${hit.path}）：${hit.snippet}`;
       // D145 M2：codemode 嵌套调用拿原始行（不包裹）；顶层照常包裹。
-      const wrapped = (body: string): string => (ctx?.nested === true ? body : untrustedBlock(body));
+      const wrapped = (body: string): string =>
+        ctx?.nested === true ? body : untrustedBlock(body);
       if (resolved.scope === 'mine') {
-        const hits = wiki.search({ kind: 'bot', id: botId }, params.query, limit);
+        const hits = await wiki.search({ kind: 'bot', id: botId }, params.query, limit);
         if (hits.length === 0) return { ok: true, content: 'Wiki 中没有匹配的页面。' };
         return { ok: true, content: wrapped(hits.map((hit) => line('mine', hit)).join('\n')) };
       }
       // 'project' / 'all': project results first (WP10 §4 步骤 2).
-      const projectHits = wiki.search(resolved.owner, params.query, limit);
+      const projectHits = await wiki.search(resolved.owner, params.query, limit);
       if (resolved.scope === 'project') {
         if (projectHits.length === 0) return { ok: true, content: '项目 Wiki 中没有匹配的页面。' };
         return {
@@ -251,7 +253,7 @@ export function buildWikiTools(input: {
           content: wrapped(projectHits.map((hit) => line('project', hit)).join('\n')),
         };
       }
-      const mineHits = wiki.search({ kind: 'bot', id: botId }, params.query, limit);
+      const mineHits = await wiki.search({ kind: 'bot', id: botId }, params.query, limit);
       const lines = [
         ...projectHits.map((hit) => line('project', hit)),
         ...mineHits.map((hit) => line('mine', hit)),
@@ -281,10 +283,10 @@ export function buildWikiTools(input: {
         const projectResolved = resolveWikiScope({ botId }, 'project', { project });
         if (projectResolved.ok && projectResolved.scope !== 'mine') {
           try {
-            const page = wiki.readPage(projectResolved.owner, params.path);
+            const page = await wiki.readPage(projectResolved.owner, params.path);
             return {
               ok: true,
-              content: projectPageResult(
+              content: await projectPageResult(
                 page,
                 wiki.listSources(projectResolved.owner),
                 wiki.botName,
@@ -304,7 +306,7 @@ export function buildWikiTools(input: {
       if (!resolved.ok) return scopeFailure(resolved.message);
       try {
         if (resolved.scope === 'mine') {
-          const page = wiki.readPage({ kind: 'bot', id: botId }, params.path);
+          const page = await wiki.readPage({ kind: 'bot', id: botId }, params.path);
           return {
             ok: true,
             // D145 M2：codemode 嵌套调用拿原始正文（不包裹）。
@@ -315,10 +317,10 @@ export function buildWikiTools(input: {
           };
         }
         // Project pages carry a conservative trust wrap (WP10 §7).
-        const page = wiki.readPage(resolved.owner, params.path);
+        const page = await wiki.readPage(resolved.owner, params.path);
         return {
           ok: true,
-          content: projectPageResult(
+          content: await projectPageResult(
             page,
             wiki.listSources(resolved.owner),
             wiki.botName,
@@ -373,7 +375,7 @@ export function buildWikiTools(input: {
       // file 来源先同步校验（装配了 fileSourceCheck 才有）：路径错就在本轮
       // 报给模型修正，不排队、不烧后台重试。
       if (params.source_type === 'file' && fileSourceCheck !== undefined) {
-        const verdict = fileSourceCheck(params.ref.trim());
+        const verdict = await fileSourceCheck(params.ref.trim());
         if (!verdict.ok) {
           return { ok: false, content: verdict.message, errorCode: 'INVALID_INPUT' };
         }
@@ -381,7 +383,7 @@ export function buildWikiTools(input: {
       try {
         const owner: WikiOwner =
           resolved.scope === 'project' ? resolved.owner : { kind: 'bot', id: botId };
-        const outcome = wiki.enqueueIngest({
+        const outcome = await wiki.enqueueIngest({
           owner,
           botId,
           conversationId: identity.conversationId,
@@ -426,7 +428,7 @@ export function buildWikiTools(input: {
               return scopeFailure('项目组没有负责人，无法登记删除');
             }
             try {
-              wiki.enqueueRemoveSource({
+              await wiki.enqueueRemoveSource({
                 owner: resolved.owner,
                 sourceId: params.source_id,
                 actor: { role: resolved.role, botId },

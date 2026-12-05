@@ -50,39 +50,47 @@ export interface WorkbenchTodoInput {
 
 export interface WorkbenchToolFacade {
   /** 宿主侧二次校验：调用者是管家。 */
-  isButler(botId: string): boolean;
+  isButler(botId: string): Promise<boolean>;
   listTodos(filter: {
     statuses?: readonly TodoStatus[] | undefined;
     query?: string | undefined;
     includeClosed?: boolean | undefined;
     /** 62.11 C13：传入时只列该主体的事项。 */
     ownerPrincipalId?: string | undefined;
-  }): TodoEntry[];
-  getTodo(id: string): TodoEntry;
+  }): Promise<TodoEntry[]>;
+  getTodo(id: string): Promise<TodoEntry>;
   createTodo(
     input: WorkbenchTodoInput & { title: string; memoId?: string | undefined; source: 'butler' },
-  ): { todo: TodoEntry; warnings: string[] };
+  ): Promise<{ todo: TodoEntry; warnings: string[] }>;
   updateTodo(
     id: string,
     input: WorkbenchTodoInput,
-  ): { todo: TodoEntry; warnings: string[]; notified?: boolean };
+  ): Promise<{ todo: TodoEntry; warnings: string[]; notified?: boolean }>;
   /** 立即开始一条草案 / 已排期事项（周期事项保留周期，只是额外执行一次）。 */
-  startTodo(id: string, actor: 'user' | 'butler', ownerPrincipalId?: string | null): TodoEntry;
-  completeTodo(id: string, ownerPrincipalId?: string | null): TodoEntry;
-  cancelTodo(id: string, ownerPrincipalId?: string | null): TodoEntry;
+  startTodo(
+    id: string,
+    actor: 'user' | 'butler',
+    ownerPrincipalId?: string | null,
+  ): Promise<TodoEntry>;
+  completeTodo(id: string, ownerPrincipalId?: string | null): Promise<TodoEntry>;
+  cancelTodo(id: string, ownerPrincipalId?: string | null): Promise<TodoEntry>;
   listMemos(filter: {
     query?: string | undefined;
     trashed?: boolean | undefined;
     /** 62.11 C13：传入时只列该主体的备忘。 */
     ownerPrincipalId?: string | undefined;
-  }): Memo[];
-  createMemo(input: { body: string; source: 'butler'; ownerPrincipalId?: string | null }): Memo;
+  }): Promise<Memo[]>;
+  createMemo(input: {
+    body: string;
+    source: 'butler';
+    ownerPrincipalId?: string | null;
+  }): Promise<Memo>;
   updateMemo(
     id: string,
     patch: { body?: string | undefined; pinned?: boolean | undefined },
     ownerPrincipalId?: string | null,
-  ): Memo;
-  deleteMemo(id: string, ownerPrincipalId?: string | null): Memo;
+  ): Promise<Memo>;
+  deleteMemo(id: string, ownerPrincipalId?: string | null): Promise<Memo>;
   /** 排期的人话写法（「每个工作日 09:00」）。 */
   describeWhen(row: {
     kind: 'once' | 'cron';
@@ -93,9 +101,9 @@ export interface WorkbenchToolFacade {
   /** 某个时刻的人话写法（「今天 10:12」，用户时区）。 */
   describeTime(ms: number): string;
   /** `<workbench>` 上下文段；'' = 没什么可说。 */
-  contextSection(): string;
+  contextSection(): Promise<string>;
   /** D73 污点：该 (Bot, 对话) 读过连接应用数据后的 24 小时内为真。 */
-  isTainted(botId: string, conversationId: string): boolean;
+  isTainted(botId: string, conversationId: string): Promise<boolean>;
   /** 当前时刻（UTC 毫秒，宿主时钟）；create_todo(now) 的重复派发判断用。 */
   now(): number;
 }
@@ -351,8 +359,8 @@ export function buildWorkbenchTools(input: {
   const owner = input.principalId ?? null;
 
   /** 宿主二次校验：只有管家能用；返回 null = 通过。 */
-  const butlerOnly = (): ToolResult | null => {
-    if (identity.botId === null || !workbench.isButler(identity.botId)) {
+  const butlerOnly = async (): Promise<ToolResult | null> => {
+    if (identity.botId === null || !(await workbench.isButler(identity.botId))) {
       return { ok: false, content: '只有管家可以使用工作台工具', errorCode: 'INVALID_INPUT' };
     }
     return null;
@@ -366,12 +374,12 @@ export function buildWorkbenchTools(input: {
    * 「让别的员工动起来 / 收尾 / 删东西」的闸门（§6.2）：必须是用户本人触发的一轮，且本轮没有读过
    * 外部内容（那样的话要先向用户复述、等用户确认）。null = 放行。
    */
-  const actionGate = (): ToolResult | null => {
+  const actionGate = async (): Promise<ToolResult | null> => {
     if (!triggerFromUser) return needsUser();
     const tainted =
       identity.botId !== null &&
       identity.conversationId !== null &&
-      workbench.isTainted(identity.botId, identity.conversationId);
+      (await workbench.isTainted(identity.botId, identity.conversationId));
     if (touchedExternal() || tainted) {
       return {
         ok: false,
@@ -408,7 +416,7 @@ export function buildWorkbenchTools(input: {
       ),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       let status: TodoStatus | undefined;
       if (params.status !== undefined && params.status !== '') {
@@ -418,7 +426,7 @@ export function buildWorkbenchTools(input: {
         status = params.status as TodoStatus;
       }
       try {
-        let todos = workbench.listTodos({
+        let todos = await workbench.listTodos({
           ...(status !== undefined ? { statuses: [status] } : {}),
           ...(params.query !== undefined ? { query: params.query } : {}),
           ...(status === 'done' || status === 'cancelled' ? { includeClosed: true } : {}),
@@ -481,7 +489,7 @@ export function buildWorkbenchTools(input: {
       ),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       const assignee = parseAssignee(params.assignee);
       if (typeof assignee === 'string') return invalid(assignee);
@@ -494,7 +502,7 @@ export function buildWorkbenchTools(input: {
         return invalid('title 不能为空');
       // 只能建草案，除非闸门放行：有执行者或有时间就是指派 / 排期 / 立即开始。
       if (assignee !== undefined || when !== undefined) {
-        const blocked = actionGate();
+        const blocked = await actionGate();
         if (blocked !== null) return blocked;
       }
       try {
@@ -503,18 +511,18 @@ export function buildWorkbenchTools(input: {
         if (when === 'now' && assignee !== undefined) {
           const title = params.title.trim();
           const cutoff = workbench.now() - DUPLICATE_DISPATCH_WINDOW_MS;
-          const duplicate = workbench
-            .listTodos({
+          const duplicate = (
+            await workbench.listTodos({
               statuses: ['in_progress', 'delivered'],
               ...(owner !== null ? { ownerPrincipalId: owner } : {}),
             })
-            .find(
-              (item) =>
-                item.source === 'butler' &&
-                item.createdAt >= cutoff &&
-                item.title.trim() === title &&
-                sameAssignee(item.assignee, assignee),
-            );
+          ).find(
+            (item) =>
+              item.source === 'butler' &&
+              item.createdAt >= cutoff &&
+              item.title.trim() === title &&
+              sameAssignee(item.assignee, assignee),
+          );
           if (duplicate !== undefined) {
             return {
               ok: true,
@@ -522,7 +530,7 @@ export function buildWorkbenchTools(input: {
             };
           }
         }
-        const { todo, warnings } = workbench.createTodo({
+        const { todo, warnings } = await workbench.createTodo({
           title: params.title,
           ...(params.notes !== undefined ? { notes: params.notes } : {}),
           ...(assignee !== undefined ? { assignee } : {}),
@@ -580,7 +588,7 @@ export function buildWorkbenchTools(input: {
       ),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
       // 本轮是这条事项的「事项更新」通知：不得回头再改它的文字（会循环通知）。
@@ -608,7 +616,7 @@ export function buildWorkbenchTools(input: {
         (params.clear_assignee === true || params.clear_when === true || assigneeIn !== undefined)
       ) {
         try {
-          if (workbench.getTodo(params.id).schedule?.kind === 'cron') {
+          if ((await workbench.getTodo(params.id)).schedule?.kind === 'cron') {
             return invalid(PERIODIC_NOW_COMBINATION_MESSAGE);
           }
         } catch (error) {
@@ -634,16 +642,16 @@ export function buildWorkbenchTools(input: {
       }
       try {
         if (timingTouched) {
-          const blocked = actionGate();
+          const blocked = await actionGate();
           if (blocked !== null) return blocked;
         } else {
           // 只改标题 / 说明：草案（有无执行者都行）、已排期、进行中的事项任何一轮都放行。文字改动
           // 只是补充说明——排期的到点时带上新内容，进行中的由宿主发一条「事项更新」给执行者，执行者
           // 自行判断是否调整做法，不打断它。防线：管家改过文字后事项 source='butler'，派发与更新
           // 通知都按不可信内容包裹。已交付 / 已完成 / 已取消的事项仍走闸门（core 本身拒绝改已关闭的）。
-          const current = workbench.getTodo(params.id);
+          const current = await workbench.getTodo(params.id);
           if (!TEXT_EDIT_OPEN_STATUSES.has(current.status)) {
-            const blocked = actionGate();
+            const blocked = await actionGate();
             if (blocked !== null) return blocked;
           }
         }
@@ -654,19 +662,21 @@ export function buildWorkbenchTools(input: {
         };
         // 周期事项上的 when="now"：额外执行一次、保留周期（core 的 update(when:'now') 是「把重复改成
         // 立即」，会结束周期——界面上的语义；工具这里刻意不同，别让管家误停了用户的周期事项）。
-        if (when === 'now' && workbench.getTodo(params.id).schedule?.kind === 'cron') {
+        if (when === 'now' && (await workbench.getTodo(params.id)).schedule?.kind === 'cron') {
           let warnings: string[] = [];
           const edited = Object.keys(fields).length > 0;
           if (edited) {
-            warnings = workbench.updateTodo(params.id, {
-              ...fields,
-              actor: 'butler',
-              ...(owner !== null ? { ownerPrincipalId: owner } : {}),
-            }).warnings;
+            warnings = (
+              await workbench.updateTodo(params.id, {
+                ...fields,
+                actor: 'butler',
+                ...(owner !== null ? { ownerPrincipalId: owner } : {}),
+              })
+            ).warnings;
           }
           let todo: TodoEntry;
           try {
-            todo = workbench.startTodo(params.id, 'butler', owner);
+            todo = await workbench.startTodo(params.id, 'butler', owner);
           } catch (error) {
             if (!edited) throw error;
             // 先改后开始：开始失败时别让模型以为什么都没改。
@@ -688,7 +698,7 @@ export function buildWorkbenchTools(input: {
             ].join('\n'),
           };
         }
-        const { todo, warnings, notified } = workbench.updateTodo(params.id, {
+        const { todo, warnings, notified } = await workbench.updateTodo(params.id, {
           ...fields,
           ...(when !== undefined ? { when } : {}),
           actor: 'butler',
@@ -726,19 +736,19 @@ export function buildWorkbenchTools(input: {
       ),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       if (params.outcome !== 'done' && params.outcome !== 'cancelled') {
         return invalid('outcome 只能是 done 或 cancelled');
       }
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
-      const blocked = actionGate();
+      const blocked = await actionGate();
       if (blocked !== null) return blocked;
       try {
         const todo =
           params.outcome === 'done'
-            ? workbench.completeTodo(params.id, owner)
-            : workbench.cancelTodo(params.id, owner);
+            ? await workbench.completeTodo(params.id, owner)
+            : await workbench.cancelTodo(params.id, owner);
         const reason =
           params.reason !== undefined && params.reason.trim() !== ''
             ? `（${params.reason.trim()}）`
@@ -769,15 +779,15 @@ export function buildWorkbenchTools(input: {
       ),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       try {
         const query = params.query !== undefined ? { query: params.query } : {};
         const scope = owner !== null ? { ownerPrincipalId: owner } : {};
-        const live = workbench.listMemos({ ...query, ...scope });
+        const live = await workbench.listMemos({ ...query, ...scope });
         const trashed =
           params.include_trashed === true
-            ? workbench.listMemos({ ...query, trashed: true, ...scope })
+            ? await workbench.listMemos({ ...query, trashed: true, ...scope })
             : [];
         const all = [...live, ...trashed];
         if (all.length === 0) return { ok: true, content: '没有符合条件的备忘。' };
@@ -806,11 +816,11 @@ export function buildWorkbenchTools(input: {
       }),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       if (typeof params.body !== 'string') return invalid('body 不能为空');
       try {
-        const memo = workbench.createMemo({
+        const memo = await workbench.createMemo({
           body: params.body,
           source: 'butler',
           ...(owner !== null ? { ownerPrincipalId: owner } : {}),
@@ -834,7 +844,7 @@ export function buildWorkbenchTools(input: {
       pinned: Type.Optional(Type.Boolean({ description: '是否置顶' })),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
       if (params.body === undefined && params.pinned === undefined) {
@@ -843,11 +853,11 @@ export function buildWorkbenchTools(input: {
       // 整段覆盖不可恢复（比删除进回收站更危险）：改正文走派活同一道闸门（非本人触发的一轮、
       // 或读过外部内容的一轮都拒绝）；置顶任何一轮都放行。
       if (params.body !== undefined) {
-        const blocked = actionGate();
+        const blocked = await actionGate();
         if (blocked !== null) return blocked;
       }
       try {
-        const memo = workbench.updateMemo(
+        const memo = await workbench.updateMemo(
           params.id,
           {
             ...(params.body !== undefined ? { body: params.body } : {}),
@@ -873,13 +883,13 @@ export function buildWorkbenchTools(input: {
       id: Type.String({ description: '备忘 id（形如 memo_...）' }),
     }),
     execute: async (params) => {
-      const denied = butlerOnly();
+      const denied = await butlerOnly();
       if (denied !== null) return denied;
       if (typeof params.id !== 'string' || params.id.trim() === '') return invalid('id 不能为空');
-      const blocked = actionGate();
+      const blocked = await actionGate();
       if (blocked !== null) return blocked;
       try {
-        const memo = workbench.deleteMemo(params.id, owner);
+        const memo = await workbench.deleteMemo(params.id, owner);
         return {
           ok: true,
           content: `已把备忘（id：${memo.id}）移入最近删除，用户可在工作台恢复。`,

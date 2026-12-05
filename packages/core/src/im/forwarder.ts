@@ -28,9 +28,9 @@ export class ImForwarder {
   }
 
   /** message.created 信号入口（start.ts 订阅事件总线后转发到这里）。 */
-  handleMessage(message: Message): void {
+  async handleMessage(message: Message): Promise<void> {
     try {
-      this.#handle(message);
+      await this.#handle(message);
     } catch (error) {
       // 转发排队失败不影响对话主链路。
       this.#deps.logger.warn(
@@ -40,16 +40,16 @@ export class ImForwarder {
     }
   }
 
-  #handle(message: Message): void {
+  async #handle(message: Message): Promise<void> {
     if (message.senderType !== 'bot' || message.senderBotId === null) return;
     if (message.kind !== 'text' || message.status !== 'normal') return;
     const text = (message.content as { text?: string } | undefined)?.text ?? '';
     if (text.trim() === '') return;
-    const conversation = this.#deps.conversations.get(message.conversationId);
+    const conversation = await this.#deps.conversations.get(message.conversationId);
     if (conversation === null) return;
     // 只镜像「用户 ↔ 该 Bot」的私聊；项目组 / 卡片会话不是通道语义（54 §6）。
     if (conversation.type !== 'direct' || conversation.directBotId !== message.senderBotId) return;
-    this.#deps.im.enqueueForwards({
+    await this.#deps.im.enqueueForwards({
       conversationId: message.conversationId,
       messageId: message.id,
       botId: message.senderBotId,
@@ -82,7 +82,9 @@ export function renderForwardText(markdown: string): string {
     line = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, '[$1]');
     line = line.replace(/\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, '$1（$2）');
     line = line.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1');
-    line = line.replace(/(^|\W)\*([^*\s][^*]*)\*/g, '$1$2').replace(/(^|\W)_([^_\s][^_]*)_/g, '$1$2');
+    line = line
+      .replace(/(^|\W)\*([^*\s][^*]*)\*/g, '$1$2')
+      .replace(/(^|\W)_([^_\s][^_]*)_/g, '$1$2');
     line = line.replace(/^\s*>\s?/, '» ');
     out.push(line);
   }

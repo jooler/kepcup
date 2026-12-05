@@ -84,9 +84,9 @@ export interface SetupToolFacade {
     botId: string,
     changes: Array<{ field: string; value: string }>,
     kind?: string,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   /** Clears setup_state ('interviewing' → null) + publishes bot.updated. */
-  finishSetup(botId: string): { ok: boolean; message: string };
+  finishSetup(botId: string): Promise<{ ok: boolean; message: string }>;
   /**
    * Persists one interview question (optional acknowledgement bubble + question
    * card with candidate options) and reports progress against the question cap.
@@ -101,7 +101,7 @@ export interface SetupToolFacade {
       options: string[];
       mode?: 'single' | 'multi';
     },
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
 }
 
 export const SETUP_PROFILE_FIELDS = ['identity.name', ...PROFILE_CHANGE_FIELDS] as const;
@@ -187,7 +187,7 @@ export function buildSetupTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const result = setup.saveProfile(identity.botId, changes, kind);
+      const result = await setup.saveProfile(identity.botId, changes, kind);
       return result.ok
         ? { ok: true, content: result.message }
         : { ok: false, content: result.message, errorCode: 'INVALID_INPUT' };
@@ -262,7 +262,7 @@ export function buildSetupTools(input: {
       if (identity.botId === null) {
         return { ok: false, content: '当前执行没有 Bot 上下文', errorCode: 'INVALID_INPUT' };
       }
-      const result = setup.finishSetup(identity.botId);
+      const result = await setup.finishSetup(identity.botId);
       return result.ok
         ? { ok: true, content: result.message }
         : { ok: false, content: result.message, errorCode: 'INVALID_INPUT' };

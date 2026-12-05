@@ -1,7 +1,7 @@
 import { AppError, newId, type AppConnection, type AppConnectionStatus } from '@kepcup/shared';
 import type { OAuthServerInfo } from '@earendil-works/pi-mcp/oauth';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 /**
  * `app_connections` / `oauth_clients` 的行级访问（D73 P0，design 29 §12）。
@@ -164,7 +164,7 @@ function parseRedirectUris(value: string): string[] {
 }
 
 export class AppConnectionStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
   /**
    * 运行时 step-up 挑战要求、尚未授予的 scope（D73 P2 §6.1）。进程内：没有合适的列，且迁移
@@ -174,20 +174,22 @@ export class AppConnectionStore {
   /** 自定义 server 的 URL 换了源（origin）之后的清理接入点（令牌、客户端、审计在运行时一侧）。 */
   #originChanged: ((info: { connectionId: string; before: AppConnection }) => void) | undefined;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock }) {
+  constructor(deps: { db: Database; clock: Clock }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
   }
 
   /** 接入「自定义 server 换源」的清理（`createAppRuntime`）：清 Token Vault 里该连接的令牌等。 */
-  onCustomOriginChanged(handler: (info: { connectionId: string; before: AppConnection }) => void): void {
+  onCustomOriginChanged(
+    handler: (info: { connectionId: string; before: AppConnection }) => void,
+  ): void {
     this.#originChanged = handler;
   }
 
-  create(input: NewAppConnection): AppConnection {
+  async create(input: NewAppConnection): Promise<AppConnection> {
     const id = input.id ?? newId('conn');
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `insert into app_connections
            (id, connector_id, connector_ver, label, account_sub, server_url, issuer, scopes,
@@ -208,21 +210,21 @@ export class AppConnectionStore {
         now,
         now,
       );
-    return this.getRequired(id);
+    return await this.getRequired(id);
   }
 
   /**
    * 自定义 server 的唯一连接行：不存在则以 `init.status`（缺省 `not_connected`）创建，存在则只同步
    * `serverUrl`（server 的 URL 被编辑后保持一致）与可选的标签，其余不动——**换源**例外：见下。
    */
-  ensureCustom(
+  async ensureCustom(
     serverId: string,
     init: { label: string; serverUrl: string | null; status?: AppConnectionStatus },
-  ): AppConnection {
+  ): Promise<AppConnection> {
     const id = customConnectionId(serverId);
-    const existing = this.get(id);
+    const existing = await this.get(id);
     if (!existing) {
-      return this.create({
+      return await this.create({
         id,
         connectorId: id,
         label: init.label,
@@ -237,22 +239,22 @@ export class AppConnectionStore {
       // Vault 里的令牌（不向旧授权服务器发吊销：那会带着新 URL 的上下文）。同源（仅路径 / 查询
       // 变化）保持原样。
       if (originOf(existing.serverUrl) !== originOf(init.serverUrl)) {
-        if (existing.issuer !== null || existing.accountSub !== null) this.disconnect(id);
+        if (existing.issuer !== null || existing.accountSub !== null) await this.disconnect(id);
         this.#originChanged?.({ connectionId: id, before: existing });
       }
-      return this.update(id, { serverUrl: init.serverUrl });
+      return await this.update(id, { serverUrl: init.serverUrl });
     }
     return existing;
   }
 
-  get(id: string): AppConnection | null {
-    const row = this.#db.prepare('select * from app_connections where id = ?').get(id) as
+  async get(id: string): Promise<AppConnection | null> {
+    const row = (await this.#db.prepare('select * from app_connections where id = ?').get(id)) as
       ConnectionRow | undefined;
     return row ? toConnection(row) : null;
   }
 
-  getRequired(id: string): AppConnection {
-    const found = this.get(id);
+  async getRequired(id: string): Promise<AppConnection> {
+    const found = await this.get(id);
     if (!found) {
       throw new AppError('APP_CONNECTION_NOT_FOUND', `Connection "${id}" not found`, {
         connectionId: id,
@@ -262,13 +264,16 @@ export class AppConnectionStore {
   }
 
   /** 按 Connector（+ 账号）查找；`accountSub` 省略 = 该 Connector 的任意一行（按创建顺序）。 */
-  findByConnector(connectorId: string, accountSub?: string | null): AppConnection | null {
+  async findByConnector(
+    connectorId: string,
+    accountSub?: string | null,
+  ): Promise<AppConnection | null> {
     const row = (
       accountSub === undefined
-        ? this.#db
+        ? await this.#db
             .prepare('select * from app_connections where connector_id = ? order by created_at, id')
             .get(connectorId)
-        : this.#db
+        : await this.#db
             .prepare(
               'select * from app_connections where connector_id = ? and account_sub is ? order by created_at, id',
             )
@@ -278,19 +283,19 @@ export class AppConnectionStore {
   }
 
   /** 某目录条目（slug）下的全部连接（多账号），按创建顺序。 */
-  listByConnector(connectorId: string): AppConnection[] {
-    const rows = this.#db
+  async listByConnector(connectorId: string): Promise<AppConnection[]> {
+    const rows = (await this.#db
       .prepare('select * from app_connections where connector_id = ? order by created_at, id')
-      .all(connectorId) as ConnectionRow[];
+      .all(connectorId)) as ConnectionRow[];
     return rows.map(toConnection);
   }
 
   /** 默认不含 `custom:` 行（`apps.connections.list` 的 `includeCustom`）。 */
-  list(options: { includeCustom?: boolean } = {}): AppConnection[] {
+  async list(options: { includeCustom?: boolean } = {}): Promise<AppConnection[]> {
     const rows = (
       options.includeCustom === true
-        ? this.#db.prepare('select * from app_connections order by created_at, id').all()
-        : this.#db
+        ? await this.#db.prepare('select * from app_connections order by created_at, id').all()
+        : await this.#db
             .prepare(
               'select * from app_connections where substr(id, 1, ?) != ? order by created_at, id',
             )
@@ -309,8 +314,8 @@ export class AppConnectionStore {
     return [...(this.#pendingScopes.get(id) ?? [])];
   }
 
-  update(id: string, patch: AppConnectionPatch): AppConnection {
-    this.getRequired(id);
+  async update(id: string, patch: AppConnectionPatch): Promise<AppConnection> {
+    await this.getRequired(id);
     if (patch.status === 'connected') this.#pendingScopes.delete(id);
     const sets: string[] = [];
     const values: Array<string | number | null> = [];
@@ -328,42 +333,42 @@ export class AppConnectionStore {
     if (patch.status !== undefined) set('status', patch.status);
     if (patch.lastUsedAt !== undefined) set('last_used_at', patch.lastUsedAt);
     set('updated_at', this.#clock.now());
-    this.#db
+    await this.#db
       .prepare(`update app_connections set ${sets.join(', ')} where id = ?`)
       .run(...values, id);
-    return this.getRequired(id);
+    return await this.getRequired(id);
   }
 
-  setStatus(id: string, status: AppConnectionStatus): AppConnection {
-    return this.update(id, { status });
+  async setStatus(id: string, status: AppConnectionStatus): Promise<AppConnection> {
+    return await this.update(id, { status });
   }
 
   /** 存量基线标记（P1 工具锁定，迁移 0025）：true = 首次拉取到的工具直接批准。 */
-  setBaselinePending(id: string, pending: boolean): void {
-    this.#db
+  async setBaselinePending(id: string, pending: boolean, db: Database = this.#db): Promise<void> {
+    await db
       .prepare('update app_connections set baseline_pending = ? where id = ?')
       .run(pending ? 1 : 0, id);
   }
 
-  isBaselinePending(id: string): boolean {
-    const row = this.#db
+  async isBaselinePending(id: string): Promise<boolean> {
+    const row = (await this.#db
       .prepare('select baseline_pending as pending from app_connections where id = ?')
-      .get(id) as { pending: number } | undefined;
+      .get(id)) as { pending: number } | undefined;
     return row?.pending === 1;
   }
 
   /** 工具调用成功后记录最近使用时间。 */
-  touch(id: string): void {
+  async touch(id: string): Promise<void> {
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare('update app_connections set last_used_at = ?, updated_at = ? where id = ?')
       .run(now, now, id);
   }
 
   /** 删除一行（`mcp.removeServer` 用于 `custom:` 行；目录连接的最终删除）。 */
-  delete(id: string): boolean {
+  async delete(id: string): Promise<boolean> {
     this.#pendingScopes.delete(id);
-    return this.#db.prepare('delete from app_connections where id = ?').run(id).changes > 0;
+    return (await this.#db.prepare('delete from app_connections where id = ?').run(id)).changes > 0;
   }
 
   /**
@@ -371,14 +376,14 @@ export class AppConnectionStore {
    * 相关的元数据（issuer、scope、到期、发现缓存），保留 server URL 与标签；其余
    * 连接删除整行。令牌 secrets 由 `TokenVault.clearConnection` 清理。
    */
-  disconnect(id: string): 'reset' | 'deleted' | 'missing' {
-    if (this.get(id) === null) return 'missing';
+  async disconnect(id: string): Promise<'reset' | 'deleted' | 'missing'> {
+    if ((await this.get(id)) === null) return 'missing';
     this.#pendingScopes.delete(id);
     if (!isCustomConnectionId(id)) {
-      this.delete(id);
+      await this.delete(id);
       return 'deleted';
     }
-    this.#db
+    await this.#db
       .prepare(
         `update app_connections
             set status = 'not_connected', account_sub = null, issuer = null, scopes = '',
@@ -390,19 +395,19 @@ export class AppConnectionStore {
   }
 
   /** 引用某 issuer 的连接数（`clearIssuerClientIfUnused` 判定用）。 */
-  countByIssuer(issuer: string): number {
+  async countByIssuer(issuer: string): Promise<number> {
     // 末尾斜杠不同的写法是同一个 issuer（与客户端表的键一致）。
     const base = issuer.trim().replace(/\/+$/, '');
-    const row = this.#db
+    const row = (await this.#db
       .prepare('select count(*) as n from app_connections where issuer = ? or issuer = ?')
-      .get(base, `${base}/`) as { n: number };
+      .get(base, `${base}/`)) as { n: number };
     return row.n;
   }
 
-  getDiscovery(id: string): OAuthServerInfo | null {
-    const row = this.#db
+  async getDiscovery(id: string): Promise<OAuthServerInfo | null> {
+    const row = (await this.#db
       .prepare('select discovery_json from app_connections where id = ?')
-      .get(id) as { discovery_json: string | null } | undefined;
+      .get(id)) as { discovery_json: string | null } | undefined;
     if (!row?.discovery_json) return null;
     try {
       const parsed: unknown = JSON.parse(row.discovery_json);
@@ -413,9 +418,9 @@ export class AppConnectionStore {
   }
 
   /** 写发现结果缓存；`issuer` 一并更新（发现元数据里的 issuer，否则授权服务器 URL）。 */
-  setDiscovery(id: string, info: OAuthServerInfo, issuer: string): void {
-    this.getRequired(id);
-    this.#db
+  async setDiscovery(id: string, info: OAuthServerInfo, issuer: string): Promise<void> {
+    await this.getRequired(id);
+    await this.#db
       .prepare(
         'update app_connections set discovery_json = ?, issuer = ?, updated_at = ? where id = ?',
       )
@@ -424,10 +429,10 @@ export class AppConnectionStore {
 
   // --- oauth_clients ---------------------------------------------------------
 
-  getClientMeta(issuerHash: string): OAuthClientMeta | null {
-    const row = this.#db
+  async getClientMeta(issuerHash: string): Promise<OAuthClientMeta | null> {
+    const row = (await this.#db
       .prepare('select * from oauth_clients where issuer_hash = ?')
-      .get(issuerHash) as ClientRow | undefined;
+      .get(issuerHash)) as ClientRow | undefined;
     if (!row) return null;
     return {
       issuerHash: row.issuer_hash,
@@ -440,10 +445,10 @@ export class AppConnectionStore {
   }
 
   /** 全部已存客户端的元数据（BYO 客户端列表）。 */
-  listClientMetas(): OAuthClientMeta[] {
-    const rows = this.#db
+  async listClientMetas(): Promise<OAuthClientMeta[]> {
+    const rows = (await this.#db
       .prepare('select * from oauth_clients order by created_at, issuer_hash')
-      .all() as ClientRow[];
+      .all()) as ClientRow[];
     return rows.map((row) => ({
       issuerHash: row.issuer_hash,
       issuer: row.issuer,
@@ -454,14 +459,14 @@ export class AppConnectionStore {
     }));
   }
 
-  putClientMeta(meta: {
+  async putClientMeta(meta: {
     issuerHash: string;
     issuer: string;
     source: OAuthClientSource;
     redirectUris: string[];
-  }): void {
+  }): Promise<void> {
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `insert into oauth_clients (issuer_hash, issuer, source, redirect_uris, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?)
@@ -472,10 +477,10 @@ export class AppConnectionStore {
       .run(meta.issuerHash, meta.issuer, meta.source, JSON.stringify(meta.redirectUris), now, now);
   }
 
-  deleteClientMeta(issuerHash: string): boolean {
+  async deleteClientMeta(issuerHash: string): Promise<boolean> {
     return (
-      this.#db.prepare('delete from oauth_clients where issuer_hash = ?').run(issuerHash).changes >
-      0
+      (await this.#db.prepare('delete from oauth_clients where issuer_hash = ?').run(issuerHash))
+        .changes > 0
     );
   }
 }

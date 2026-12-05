@@ -1,5 +1,5 @@
 import { newId, type LoopType } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 export interface UsageRecordInput {
@@ -233,31 +233,33 @@ export class UsageService {
    * Runs-principal source (62.11 C7): `RunsService.principalOf`, attached by
    * the composition root once both services exist. Usage rows live in main.db
    * and runs in runs.db, so attribution is resolved at write time instead of
-   * joining across databases. Absent (stripped test setups) = NULL.
+   * joining across databases. Async: the lookup goes through runs.db, a
+   * different handle (and connection) from the main.db this service writes.
+   * Absent (stripped test setups) = NULL.
    */
-  #principalSource: ((runId: string) => string | null) | null = null;
+  #principalSource: ((runId: string) => Promise<string | null>) | null = null;
 
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
-    principalSource?: (runId: string) => string | null,
+    principalSource?: (runId: string) => Promise<string | null>,
   ) {
     this.#principalSource = principalSource ?? null;
   }
 
   /** Late attachment for compositions that build the runs service after this one. */
-  attachPrincipalSource(source: (runId: string) => string | null): void {
+  attachPrincipalSource(source: (runId: string) => Promise<string | null>): void {
     this.#principalSource = source;
   }
 
-  record(input: UsageRecordInput): void {
+  async record(input: UsageRecordInput): Promise<void> {
     // 62.11 C7: attribution defaults to the run's principal (explicit null
     // skips the lookup; no source / no match = NULL, the single-user shape).
     const principalId =
       input.principalId !== undefined
         ? input.principalId
-        : (this.#principalSource?.(input.runId) ?? null);
-    this.db
+        : ((await this.#principalSource?.(input.runId)) ?? null);
+    await this.db
       .prepare(
         'insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, capability, model_entry_id, principal_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -282,8 +284,8 @@ export class UsageService {
   }
 
   /** 按工具的内置任务上下文消耗：一次工具调用一行（仅 task loop）。 */
-  recordTool(input: ToolUsageRecordInput): void {
-    this.db
+  async recordTool(input: ToolUsageRecordInput): Promise<void> {
+    await this.db
       .prepare(
         'insert into tool_usage_ledger (id, run_id, bot_id, conversation_id, loop_type, tool_name, call_tokens, result_tokens, calls, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -301,12 +303,12 @@ export class UsageService {
       );
   }
 
-  totalByRun(runId: string): { input: number; output: number } {
-    const row = this.db
+  async totalByRun(runId: string): Promise<{ input: number; output: number }> {
+    const row = (await this.db
       .prepare(
         'select coalesce(sum(input_tokens), 0) as i, coalesce(sum(output_tokens), 0) as o from usage_ledger where run_id = ?',
       )
-      .get(runId) as { i: number; o: number };
+      .get(runId)) as { i: number; o: number };
     return { input: row.i, output: row.o };
   }
 
@@ -324,11 +326,11 @@ export class UsageService {
    * - `contextWindow` 由调用方按该行的 provider+model 解析（UsageService 不依赖
    *   模型注册表）；查不到留 null，不猜默认窗口。
    */
-  usageForRun(
+  async usageForRun(
     runId: string,
     resolveContextWindow?: (provider: string, model: string) => number | null,
-  ): RunUsageTotals | null {
-    const totals = this.db
+  ): Promise<RunUsageTotals | null> {
+    const totals = (await this.db
       .prepare(
         `select coalesce(sum(input_tokens), 0) as i,
                 coalesce(sum(output_tokens), 0) as o,
@@ -338,9 +340,9 @@ export class UsageService {
            from usage_ledger
           where run_id = ?`,
       )
-      .get(runId) as { i: number; o: number; cr: number; cw: number; calls: number };
+      .get(runId)) as { i: number; o: number; cr: number; cw: number; calls: number };
     if (totals.calls === 0) return null;
-    const latest = this.db
+    const latest = (await this.db
       .prepare(
         `select provider, model, input_tokens, cache_read_tokens, cache_write_tokens
            from usage_ledger
@@ -348,7 +350,7 @@ export class UsageService {
           order by case when loop_type = 'task' then 0 else 1 end, created_at desc, rowid desc
           limit 1`,
       )
-      .get(runId) as
+      .get(runId)) as
       | {
           provider: string;
           model: string;
@@ -390,16 +392,16 @@ export class UsageService {
    *   口径 = ΣcacheRead / (Σinput + ΣcacheRead + ΣcacheWrite)，只取对话主循环
    *   （`loop_type='turn'`）；任务 loop 不混入。分母为 0 时命中率为 null。
    */
-  compactionTelemetry(since: number, limit = 20): CompactionTelemetry {
+  async compactionTelemetry(since: number, limit = 20): Promise<CompactionTelemetry> {
     const cappedLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-    const rows = this.db
+    const rows = (await this.db
       .prepare(
         `select id, conversation_id, seq, rounds, status, created_at, provider, model, run_id
            from conversation_compactions
           order by created_at desc, rowid desc
           limit ?`,
       )
-      .all(cappedLimit) as Array<{
+      .all(cappedLimit)) as Array<{
       id: string;
       conversation_id: string;
       seq: number;
@@ -431,32 +433,35 @@ export class UsageService {
         order by created_at asc, rowid asc
         limit 1`,
     );
-    const recent = rows.map((row): CompactionTelemetryEntry => {
-      const tokens =
-        row.run_id === null
-          ? { i: 0, o: 0, calls: 0 }
-          : (runTokens.get(row.run_id) as { i: number; o: number; calls: number });
-      const before = contextBefore.get(row.conversation_id, row.created_at) as
-        { tokens: number } | undefined;
-      const after = contextAfter.get(row.conversation_id, row.created_at) as
-        { tokens: number } | undefined;
-      return {
-        id: row.id,
-        conversationId: row.conversation_id,
-        seq: row.seq,
-        rounds: row.rounds,
-        status: row.status,
-        createdAt: row.created_at,
-        provider: row.provider,
-        model: row.model,
-        inputTokens: tokens.calls > 0 ? tokens.i : null,
-        outputTokens: tokens.calls > 0 ? tokens.o : null,
-        contextBefore: before?.tokens ?? null,
-        contextAfter: after?.tokens ?? null,
-      };
-    });
+    // Read-only per-row lookups, so the rows are resolved concurrently.
+    const recent = await Promise.all(
+      rows.map(async (row): Promise<CompactionTelemetryEntry> => {
+        const tokens =
+          row.run_id === null
+            ? { i: 0, o: 0, calls: 0 }
+            : ((await runTokens.get(row.run_id)) as { i: number; o: number; calls: number });
+        const before = (await contextBefore.get(row.conversation_id, row.created_at)) as
+          { tokens: number } | undefined;
+        const after = (await contextAfter.get(row.conversation_id, row.created_at)) as
+          { tokens: number } | undefined;
+        return {
+          id: row.id,
+          conversationId: row.conversation_id,
+          seq: row.seq,
+          rounds: row.rounds,
+          status: row.status,
+          createdAt: row.created_at,
+          provider: row.provider,
+          model: row.model,
+          inputTokens: tokens.calls > 0 ? tokens.i : null,
+          outputTokens: tokens.calls > 0 ? tokens.o : null,
+          contextBefore: before?.tokens ?? null,
+          contextAfter: after?.tokens ?? null,
+        };
+      }),
+    );
 
-    const dailyRows = this.db
+    const dailyRows = (await this.db
       .prepare(
         `select ${LOCAL_DAY} as day,
                 coalesce(sum(input_tokens), 0) as i,
@@ -468,15 +473,15 @@ export class UsageService {
           group by day
           order by day`,
       )
-      .all(since) as Array<{ day: string; i: number; cr: number; cw: number; calls: number }>;
+      .all(since)) as Array<{ day: string; i: number; cr: number; cw: number; calls: number }>;
     const byDate = new Map(dailyRows.map((row) => [row.day, row]));
     // 日期边界同样走 SQLite localtime，避免 JS / SQLite 时区口径不一致。
-    const bounds = this.db
+    const bounds = (await this.db
       .prepare(
         `select date(? / 1000, 'unixepoch', 'localtime') as start,
                 date(? / 1000, 'unixepoch', 'localtime') as end`,
       )
-      .get(since, this.clock.now()) as { start: string; end: string };
+      .get(since, this.clock.now())) as { start: string; end: string };
     const daily = enumerateLocalDayKeys(bounds.start, bounds.end).map(
       (date): CompactionDailyHitRate => {
         const row = byDate.get(date);
@@ -504,11 +509,11 @@ export class UsageService {
    * 传入时 inner join `conversations` 按 type 过滤（`conversation_id` 为 NULL 的行
    * 在带 filter 时被排除——它们不属于任何会话域）。纯 SQL 聚合，不写库。
    */
-  sumByPrincipal(
+  async sumByPrincipal(
     principalId: string,
     range: { from: number; to: number },
     filter?: { conversationTypes?: readonly string[] },
-  ): PrincipalUsageDay[] {
+  ): Promise<PrincipalUsageDay[]> {
     const hasTypes = filter?.conversationTypes !== undefined && filter.conversationTypes.length > 0;
     const types = hasTypes ? (filter!.conversationTypes as readonly string[]) : [];
     // join conversations 时 created_at 两表都有：一律用 u. 限定（本地日口径与
@@ -527,13 +532,13 @@ export class UsageService {
         ${hasTypes ? `and c.type in (${types.map(() => '?').join(', ')})` : ''}
        group by day
        order by day`;
-    const rows = this.db
+    const rows = (await this.db
       .prepare(sql)
       .all(
         ...(hasTypes
           ? [principalId, range.from, range.to, ...types]
           : [principalId, range.from, range.to]),
-      ) as Array<{
+      )) as Array<{
       day: string;
       calls: number;
       inputTokens: number;
@@ -550,8 +555,8 @@ export class UsageService {
    * 团队层分摊 job 以此增量拉新账行（每批 limit 行，循环到不足一批）；纯
    * SELECT，不写库、不注册 RPC（APP_METHODS 计数不变）。
    */
-  ledgerSince(afterRowid: number, limit: number): UsageLedgerRow[] {
-    const rows = this.db
+  async ledgerSince(afterRowid: number, limit: number): Promise<UsageLedgerRow[]> {
+    const rows = (await this.db
       .prepare(
         `select rowid as rowid, id, run_id, bot_id, conversation_id, loop_type, principal_id,
                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, created_at
@@ -560,7 +565,7 @@ export class UsageService {
           order by rowid
           limit ?`,
       )
-      .all(afterRowid, limit) as Array<{
+      .all(afterRowid, limit)) as Array<{
       rowid: number;
       id: string;
       run_id: string;
@@ -593,20 +598,22 @@ export class UsageService {
   }
 
   /** Raw entries since a point in time (usage.summary aggregation, P07). */
-  entriesSince(since: number): Array<{
-    botId: string | null;
-    loopType: LoopType;
-    provider: string;
-    inputTokens: number;
-    outputTokens: number;
-    costUsd: number | null;
-    createdAt: number;
-  }> {
-    const rows = this.db
+  async entriesSince(since: number): Promise<
+    Array<{
+      botId: string | null;
+      loopType: LoopType;
+      provider: string;
+      inputTokens: number;
+      outputTokens: number;
+      costUsd: number | null;
+      createdAt: number;
+    }>
+  > {
+    const rows = (await this.db
       .prepare(
         'select bot_id, loop_type, provider, input_tokens, output_tokens, cost_usd, created_at from usage_ledger where created_at >= ? order by created_at',
       )
-      .all(since) as Array<{
+      .all(since)) as Array<{
       bot_id: string | null;
       loop_type: LoopType;
       provider: string;
@@ -630,8 +637,8 @@ export class UsageService {
    * Daily totals for the whole ledger (usage.stats KPI / heatmap / streak).
    * One row per local day — no token row ever leaves SQLite.
    */
-  dailyTotals(): UsageDailyTotal[] {
-    const rows = this.db
+  async dailyTotals(): Promise<UsageDailyTotal[]> {
+    const rows = (await this.db
       .prepare(
         `select ${LOCAL_DAY} as day,
                 coalesce(sum(input_tokens), 0) as i,
@@ -644,7 +651,7 @@ export class UsageService {
           group by day
           order by day`,
       )
-      .all() as Array<{
+      .all()) as Array<{
       day: string;
       i: number;
       o: number;
@@ -666,8 +673,8 @@ export class UsageService {
   }
 
   /** Per-model totals since `since` (range trend / donut). */
-  modelTotals(since: number): UsageModelTotalRow[] {
-    const rows = this.db
+  async modelTotals(since: number): Promise<UsageModelTotalRow[]> {
+    const rows = (await this.db
       .prepare(
         `select provider,
                 model,
@@ -680,7 +687,7 @@ export class UsageService {
           group by provider, model
           order by (sum(input_tokens) + sum(output_tokens)) desc, provider, model`,
       )
-      .all(since) as Array<{
+      .all(since)) as Array<{
       provider: string;
       model: string;
       i: number;
@@ -700,8 +707,8 @@ export class UsageService {
   }
 
   /** Per-model daily tokens since `since` (multi-line trend chart). */
-  dailyByModel(since: number): UsageDailyModelRow[] {
-    const rows = this.db
+  async dailyByModel(since: number): Promise<UsageDailyModelRow[]> {
+    const rows = (await this.db
       .prepare(
         `select ${LOCAL_DAY} as day,
                 provider,
@@ -713,7 +720,7 @@ export class UsageService {
           group by day, provider, model
           order by day`,
       )
-      .all(since) as Array<{
+      .all(since)) as Array<{
       day: string;
       provider: string;
       model: string;
@@ -731,8 +738,8 @@ export class UsageService {
   }
 
   /** Per loop type totals since `since` (composition card). */
-  loopTotals(since: number): UsageLoopTotalRow[] {
-    const rows = this.db
+  async loopTotals(since: number): Promise<UsageLoopTotalRow[]> {
+    const rows = (await this.db
       .prepare(
         `select loop_type,
                 coalesce(sum(input_tokens), 0) as i,
@@ -743,7 +750,7 @@ export class UsageService {
           group by loop_type
           order by (sum(input_tokens) + sum(output_tokens)) desc, loop_type`,
       )
-      .all(since) as Array<{ loop_type: LoopType; i: number; o: number; calls: number }>;
+      .all(since)) as Array<{ loop_type: LoopType; i: number; o: number; calls: number }>;
     return rows.map((row) => ({
       loopType: row.loop_type,
       inputTokens: row.i,
@@ -754,8 +761,8 @@ export class UsageService {
   }
 
   /** Per bot totals since `since` (composition card). */
-  botTotals(since: number): UsageBotTotalRow[] {
-    const rows = this.db
+  async botTotals(since: number): Promise<UsageBotTotalRow[]> {
+    const rows = (await this.db
       .prepare(
         `select bot_id,
                 coalesce(sum(input_tokens), 0) as i,
@@ -766,7 +773,7 @@ export class UsageService {
           group by bot_id
           order by (sum(input_tokens) + sum(output_tokens)) desc, bot_id`,
       )
-      .all(since) as Array<{ bot_id: string | null; i: number; o: number; calls: number }>;
+      .all(since)) as Array<{ bot_id: string | null; i: number; o: number; calls: number }>;
     return rows.map((row) => ({
       botId: row.bot_id,
       inputTokens: row.i,
@@ -782,8 +789,8 @@ export class UsageService {
    * 外部 Agent 的工具内容只是宿主侧渲染，不记账；查询仍显式限定
    * `loop_type='task'`，防止其他调用方写进来的行混进页签。
    */
-  toolTotals(since: number): UsageToolTotalRow[] {
-    const rows = this.db
+  async toolTotals(since: number): Promise<UsageToolTotalRow[]> {
+    const rows = (await this.db
       .prepare(
         `select tool_name,
                 coalesce(sum(result_tokens), 0) as r,
@@ -794,7 +801,7 @@ export class UsageService {
           group by tool_name
           order by (sum(result_tokens) + sum(call_tokens)) desc, tool_name`,
       )
-      .all(since) as Array<{ tool_name: string; r: number; c: number; n: number }>;
+      .all(since)) as Array<{ tool_name: string; r: number; c: number; n: number }>;
     return rows.map((row) => ({
       toolName: row.tool_name,
       resultTokens: row.r,
@@ -810,8 +817,8 @@ export class UsageService {
    * `CHAT_SESSION_GAP_MS` apart. The session span (last − first message) is the
    * "chat duration"; single-message sessions (span 0) are ignored.
    */
-  longestChatSession(): UsageChatSessionRow | null {
-    const row = this.db
+  async longestChatSession(): Promise<UsageChatSessionRow | null> {
+    const row = (await this.db
       .prepare(
         `with marked as (
            select conversation_id,
@@ -850,7 +857,7 @@ export class UsageService {
           order by (spans.ended_at - spans.started_at) desc
           limit 1`,
       )
-      .get(CHAT_SESSION_GAP_MS) as
+      .get(CHAT_SESSION_GAP_MS)) as
       | { conversation_id: string; started_at: number; ended_at: number; bot_id: string | null }
       | undefined;
     if (row === undefined) return null;

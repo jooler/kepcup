@@ -16,7 +16,7 @@ import type { AgentEngine } from '../agent/types.js';
 import type { UsageService } from '../domain/usage.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Settings } from '@kepcup/shared';
 
 /**
@@ -71,16 +71,16 @@ export interface MicroAppAiContext {
 }
 
 /** 从 WidgetService 拿微应用上下文（resourceId 反查 + 生效版本清单）。 */
-export type MicroAppContextResolver = (resourceId: string) => MicroAppAiContext | null;
+export type MicroAppContextResolver = (resourceId: string) => Promise<MicroAppAiContext | null>;
 
 export interface MicroAppAiGatewayDeps {
-  db: SqliteDatabase;
+  db: Database;
   /** resourceId → 微应用上下文（WidgetService.microAppContextOf）。 */
   resolveContext: MicroAppContextResolver;
-  settings: { get(): Settings };
-  secrets: { getValue(name: string): string | null };
+  settings: { get(): Promise<Settings> };
+  secrets: { getValue(name: string): Promise<string | null> };
   engine: AgentEngine;
-  bots: { get(id: string): Bot | null };
+  bots: { get(id: string): Promise<Bot | null> };
   usage: UsageService;
   /** `micro-app.stream` 事件出口（start.ts 的 events.emit）。 */
   emitStream(event: MicroAppStreamEvent): void;
@@ -119,11 +119,11 @@ export class MicroAppAiGateway {
 
   /** 实例结束（卡片关闭 / 桥断开）：取消在途、释放会话与预算计数。归属不符抛错
    * （静默 no-op 会让跨实例拆除在测试里不可见——二轮 F2）。 */
-  disposeInstance(instanceId: string, resourceId?: string): void {
+  async disposeInstance(instanceId: string, resourceId?: string): Promise<void> {
     if (
       resourceId !== undefined &&
       this.#bindings.has(instanceId) &&
-      !this.#bindingMatches(instanceId, resourceId)
+      !(await this.#bindingMatches(instanceId, resourceId))
     ) {
       throw new AppError('MICRO_APP_CAPABILITY_DENIED', '实例与资源不匹配，拒绝执行');
     }
@@ -138,35 +138,54 @@ export class MicroAppAiGateway {
 
   /** core 关闭：全部实例收口。 */
   dispose(): void {
-    for (const instanceId of [...this.#instances.keys()]) this.disposeInstance(instanceId);
+    for (const instanceId of [...this.#instances.keys()]) this.#disposeQuietly(instanceId);
+  }
+
+  /**
+   * Detached teardown (shutdown, eviction): the instance is removed from the
+   * maps synchronously and the async rest settles on its own; a closed
+   * database must stay silent, anything else is logged.
+   */
+  #disposeQuietly(instanceId: string): void {
+    void this.disposeInstance(instanceId).catch((error: unknown) => {
+      if (error instanceof AppError && error.code === 'DB_CLOSED') return;
+      this.#deps.logger.warn(
+        { instanceId, error: error instanceof Error ? error.message : String(error) },
+        'disposing a micro-app AI instance failed',
+      );
+    });
   }
 
   /** 归属匹配（不落绑定）：资源解析出的 widgetId 与已绑定的一致。 */
-  #bindingMatches(instanceId: string, resourceId: string): boolean {
+  async #bindingMatches(instanceId: string, resourceId: string): Promise<boolean> {
     const bound = this.#bindings.get(instanceId);
     if (bound === undefined) return true;
-    const ctx = this.#deps.resolveContext(resourceId);
+    const ctx = await this.#deps.resolveContext(resourceId);
     return ctx !== null && ctx.widgetId === bound;
   }
 
   /** 归属绑定：首次使用登记 instanceId → widgetId；续期换 resourceId 不影响。 */
-  #requireBinding(instanceId: string, resourceId: string): boolean {
+  async #requireBinding(instanceId: string, resourceId: string): Promise<boolean> {
     const bound = this.#bindings.get(instanceId);
     if (bound === undefined) {
-      const ctx = this.#deps.resolveContext(resourceId);
+      const ctx = await this.#deps.resolveContext(resourceId);
       if (ctx === null) return false;
       this.#bindings.set(instanceId, ctx.widgetId);
       return true;
     }
-    return this.#bindingMatches(instanceId, resourceId);
+    return await this.#bindingMatches(instanceId, resourceId);
   }
 
   /** 归属校验（带能力检查的入口统一走这里）。 */
-  #contextFor(instanceId: string, resourceId: string, capability: string): MicroAppAiContext {
-    if (!this.#requireBinding(instanceId, resourceId)) {
+  async #contextFor(
+    instanceId: string,
+    resourceId: string,
+    capability: string,
+  ): Promise<MicroAppAiContext> {
+    if (!(await this.#requireBinding(instanceId, resourceId))) {
       throw new AppError('MICRO_APP_CAPABILITY_DENIED', '实例与资源不匹配，拒绝执行');
     }
-    return this.#context(resourceId, capability);
+    return await this.#context(resourceId, capability);
   }
 
   // --- ai.chat ----------------------------------------------------------------------
@@ -177,7 +196,7 @@ export class MicroAppAiGateway {
     messages: MicroAppAiMessage[];
     stream: boolean;
   }): Promise<{ stream: false; text: string } | { stream: true; streamId: string }> {
-    const ctx = this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+    const ctx = await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     const { system, messages } = splitSystem(input.messages);
     // 流式：回执（ack）立即带 streamId 返回，增量经事件投递——垫片的迭代器靠事件喂数据，
     // 不能等整条流跑完才 ack（否则先到的 delta 无处落）。
@@ -196,16 +215,17 @@ export class MicroAppAiGateway {
 
   // --- ai.session -------------------------------------------------------------------
 
-  sessionCreate(input: {
+  async sessionCreate(input: {
     resourceId: string;
     instanceId: string;
     id?: string;
     system?: string;
     maxTurns?: number;
-  }): { sessionId: string } {
-    this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+  }): Promise<{ sessionId: string }> {
+    await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     this.#touchInstance(input.instanceId);
-    const sessionId = input.id?.trim() !== '' && input.id !== undefined ? input.id : `sess_${newId('use')}`;
+    const sessionId =
+      input.id?.trim() !== '' && input.id !== undefined ? input.id : `sess_${newId('use')}`;
     let sessions = this.#sessions.get(input.instanceId);
     if (sessions === undefined) {
       sessions = new Map();
@@ -230,7 +250,7 @@ export class MicroAppAiGateway {
     text: string;
     stream: boolean;
   }): Promise<{ stream: false; text: string } | { stream: true; streamId: string }> {
-    const ctx = this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+    const ctx = await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     const session = this.#requireSession(input.instanceId, input.sessionId);
     if (session.history.length >= session.maxTurns * 2) {
       throw new AppError(
@@ -253,25 +273,36 @@ export class MicroAppAiGateway {
     const flight = this.#begin(input.instanceId, `s_${newId('use')}`);
     try {
       const reply = await this.#run(ctx, input.instanceId, session.system, messages, null, flight);
-      session.history.push({ role: 'user', content: input.text }, { role: 'assistant', content: reply });
+      session.history.push(
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      );
       return { stream: false, text: reply };
     } finally {
       this.#end(input.instanceId);
     }
   }
 
-  sessionHistory(input: { resourceId: string; instanceId: string; sessionId: string }): MicroAppAiMessage[] {
-    this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+  async sessionHistory(input: {
+    resourceId: string;
+    instanceId: string;
+    sessionId: string;
+  }): Promise<MicroAppAiMessage[]> {
+    await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     return [...this.#requireSession(input.instanceId, input.sessionId).history];
   }
 
-  sessionReset(input: { resourceId: string; instanceId: string; sessionId: string }): void {
-    this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+  async sessionReset(input: {
+    resourceId: string;
+    instanceId: string;
+    sessionId: string;
+  }): Promise<void> {
+    await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     this.#requireSession(input.instanceId, input.sessionId).history = [];
   }
 
-  cancel(input: { resourceId: string; instanceId: string; target: string }): void {
-    this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
+  async cancel(input: { resourceId: string; instanceId: string; target: string }): Promise<void> {
+    await this.#contextFor(input.instanceId, input.resourceId, 'ai.chat');
     const flight = this.#inFlight.get(input.instanceId);
     if (flight !== undefined && (flight.streamId === input.target || input.target === '*')) {
       flight.controller.abort();
@@ -282,9 +313,9 @@ export class MicroAppAiGateway {
    * 预检探针（`microApps.preflight` 的 `ai.chat` 探测）：当前模型路由是否解析得到
    * 内置模型。不发起网络调用。
    */
-  modelAvailable(): boolean {
+  async modelAvailable(): Promise<boolean> {
     // 无 Bot 上下文的快速探测：走默认解析链（Bot 级微调在真正调用时再算）。
-    const route = routeFor(
+    const route = await routeFor(
       { engine: this.#deps.engine, settings: this.#deps.settings, bots: this.#deps.bots },
       'micro_app',
       null,
@@ -293,9 +324,12 @@ export class MicroAppAiGateway {
   }
 
   /** `micro_app_usage` 的媒体列累计（`microApps.media.*` 成功后由绑定调用）。 */
-  recordMediaUsage(widgetId: string, delta: { asrMs?: number; ttsChars?: number }): void {
+  async recordMediaUsage(
+    widgetId: string,
+    delta: { asrMs?: number; ttsChars?: number },
+  ): Promise<void> {
     const day = dayOf(this.#deps.clock.now());
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         `insert into micro_app_usage (widget_id, day, asr_ms, tts_chars) values (?, ?, ?, ?)
          on conflict(widget_id, day) do update set
@@ -342,8 +376,8 @@ export class MicroAppAiGateway {
 
   // --- 内部 -------------------------------------------------------------------------
 
-  #context(resourceId: string, capability: string): MicroAppAiContext {
-    const ctx = this.#deps.resolveContext(resourceId);
+  async #context(resourceId: string, capability: string): Promise<MicroAppAiContext> {
+    const ctx = await this.#deps.resolveContext(resourceId);
     if (ctx === null) {
       throw new AppError('WIDGET_RESOURCE_EXPIRED', '微应用界面已关闭或资源已过期，请重新打开');
     }
@@ -361,7 +395,7 @@ export class MicroAppAiGateway {
     this.#instances.set(instanceId, this.#deps.clock.now());
     while (this.#instances.size > 64) {
       const oldest = this.#instances.keys().next().value ?? '';
-      this.disposeInstance(oldest);
+      this.#disposeQuietly(oldest);
     }
   }
 
@@ -389,29 +423,35 @@ export class MicroAppAiGateway {
   }
 
   /** 预算三档预检（§8.3）：会话 / 微应用每日 / Bot 每日。 */
-  #assertBudget(ctx: MicroAppAiContext, instanceId: string): void {
+  async #assertBudget(ctx: MicroAppAiContext, instanceId: string): Promise<void> {
     const sessionUsed = this.#sessionTokens.get(instanceId) ?? 0;
-    const perSession = Math.min(ctx.maxTokensPerSession || 20_000, MICRO_APP_TOKENS_PER_SESSION_MAX);
+    const perSession = Math.min(
+      ctx.maxTokensPerSession || 20_000,
+      MICRO_APP_TOKENS_PER_SESSION_MAX,
+    );
     if (sessionUsed >= perSession) {
       throw quotaError(`本次打开的模型用量已达会话上限（${perSession} token）`);
     }
     const day = dayOf(this.#deps.clock.now());
-    const appRow = this.#deps.db
+    const appRow = (await this.#deps.db
       .prepare('select ai_tokens from micro_app_usage where widget_id = ? and day = ?')
-      .get(ctx.widgetId, day) as { ai_tokens: number | bigint } | undefined;
+      .get(ctx.widgetId, day)) as { ai_tokens: number | bigint } | undefined;
     if (Number(appRow?.ai_tokens ?? 0) >= MICRO_APP_TOKENS_PER_APP_PER_DAY) {
-      throw quotaError(`这个微应用今日模型用量已达上限（${MICRO_APP_TOKENS_PER_APP_PER_DAY} token）`);
+      throw quotaError(
+        `这个微应用今日模型用量已达上限（${MICRO_APP_TOKENS_PER_APP_PER_DAY} token）`,
+      );
     }
     const botRow =
       ctx.botId === null
         ? // bot_id 为空的行理论上不存在（widgets.bot_id NOT NULL）；防口径漂移：跳过
           // Bot 级聚合但记审计（审查修复 F9）。
-          (this.#deps.logger.warn({ widgetId: ctx.widgetId }, 'micro-app usage without bot owner'), null)
-        : ((this.#deps.db
+          (this.#deps.logger.warn({ widgetId: ctx.widgetId }, 'micro-app usage without bot owner'),
+          null)
+        : ((await this.#deps.db
             .prepare(
               'select coalesce(sum(u.ai_tokens), 0) as tokens from micro_app_usage u join widgets w on w.id = u.widget_id where w.bot_id = ? and u.day = ?',
             )
-            .get(ctx.botId, day) as { tokens: number | bigint } | undefined));
+            .get(ctx.botId, day)) as { tokens: number | bigint } | undefined);
     if (botRow != null && Number(botRow.tokens ?? 0) >= MICRO_APP_TOKENS_PER_BOT_PER_DAY) {
       throw quotaError('编写这个微应用的 Bot 今日微应用模型用量已达上限（跨其全部微应用合计）');
     }
@@ -426,9 +466,9 @@ export class MicroAppAiGateway {
     streamId: string | null,
     flight: InFlight,
   ): Promise<string> {
-    this.#assertBudget(ctx, instanceId);
+    await this.#assertBudget(ctx, instanceId);
     this.#touchInstance(instanceId);
-    const route = routeFor(
+    const route = await routeFor(
       { engine: this.#deps.engine, settings: this.#deps.settings, bots: this.#deps.bots },
       'micro_app',
       ctx.botId,
@@ -440,7 +480,7 @@ export class MicroAppAiGateway {
     }
     const systemPrompt = this.#wrapSystemPrompt(ctx, microAppSystem);
     const models = buildModelRegistry({
-      settings: this.#deps.settings.get(),
+      settings: await this.#deps.settings.get(),
       secrets: this.#deps.secrets as never,
       logger: this.#deps.logger,
     });
@@ -522,7 +562,12 @@ export class MicroAppAiGateway {
         // 取消：流以 error 收口（微应用侧的 iterator 已 break）。用户主动取消不是
         // 「忙」——用桥关闭码，作者侧 hint 也更贴切（二轮 F5）。
         if (streamId !== null) {
-          this.#deps.emitStream({ instanceId, streamId, kind: 'error', code: 'MICRO_APP_BRIDGE_CLOSED' });
+          this.#deps.emitStream({
+            instanceId,
+            streamId,
+            kind: 'error',
+            code: 'MICRO_APP_BRIDGE_CLOSED',
+          });
         }
         throw new AppError('MICRO_APP_BRIDGE_CLOSED', '调用已取消');
       }
@@ -532,7 +577,15 @@ export class MicroAppAiGateway {
       throw error;
     }
     if (streamId !== null) this.#deps.emitStream({ instanceId, streamId, kind: 'done' });
-    this.#record(ctx, instanceId, route.provider, route.modelRef, inputTokens, outputTokens, costUsd);
+    await this.#record(
+      ctx,
+      instanceId,
+      route.provider,
+      route.modelRef,
+      inputTokens,
+      outputTokens,
+      costUsd,
+    );
     return text;
   }
 
@@ -558,7 +611,7 @@ export class MicroAppAiGateway {
     return `${wrapped}${HOST_BOUNDARY_PROMPT}`;
   }
 
-  #record(
+  async #record(
     ctx: MicroAppAiContext,
     instanceId: string,
     provider: string,
@@ -566,17 +619,17 @@ export class MicroAppAiGateway {
     inputTokens: number,
     outputTokens: number,
     costUsd: number | null,
-  ): void {
+  ): Promise<void> {
     const tokens = inputTokens + outputTokens;
     this.#sessionTokens.set(instanceId, (this.#sessionTokens.get(instanceId) ?? 0) + tokens);
     const day = dayOf(this.#deps.clock.now());
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         `insert into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 1, ?)
          on conflict(widget_id, day) do update set ai_calls = ai_calls + 1, ai_tokens = ai_tokens + excluded.ai_tokens`,
       )
       .run(ctx.widgetId, day, tokens);
-    this.#deps.usage.record({
+    await this.#deps.usage.record({
       runId: `mai_${newId('use')}`,
       botId: ctx.botId,
       conversationId: null,
@@ -591,7 +644,9 @@ export class MicroAppAiGateway {
 }
 
 function quotaError(message: string): AppError {
-  return new AppError('MICRO_APP_AI_QUOTA', message, { hint: microAppErrorHintOf('MICRO_APP_AI_QUOTA') });
+  return new AppError('MICRO_APP_AI_QUOTA', message, {
+    hint: microAppErrorHintOf('MICRO_APP_AI_QUOTA'),
+  });
 }
 
 /** pi AssistantMessage 的文本部分拼接（thinking / toolCall 不进微应用的回执）。 */
@@ -608,7 +663,10 @@ function errorCodeOf(error: unknown): string {
 }
 
 /** system 消息抽出来统一包装（多条合并）；其余保留 user / assistant。 */
-function splitSystem(messages: MicroAppAiMessage[]): { system: string; messages: MicroAppAiMessage[] } {
+function splitSystem(messages: MicroAppAiMessage[]): {
+  system: string;
+  messages: MicroAppAiMessage[];
+} {
   const system: string[] = [];
   const rest: MicroAppAiMessage[] = [];
   for (const message of messages) {

@@ -15,7 +15,7 @@ import {
   type ScheduleOrigin,
   type ScheduleReceiptSnapshot,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { localDayStart, nextLocalMidnight } from '../memory/local-date.js';
@@ -41,9 +41,9 @@ import {
 
 export interface ScheduleServiceDeps {
   /** main.db (schedules table). */
-  db: SqliteDatabase;
+  db: Database;
   /** runs.db (daily-cap counting over scheduled response runs). */
-  runsDb: SqliteDatabase;
+  runsDb: Database;
   clock: Clock;
   /** Injectable timer arming; tests drive it virtually. */
   timers?: TimerScheduler | undefined;
@@ -127,7 +127,7 @@ export interface WorkbenchDispatchPort {
     fireAt: number;
     /** >1 minute late (missed while the app was closed / asleep), else null. */
     lateByMs: number | null;
-  }): void;
+  }): Promise<void>;
 }
 
 /** Creates a workbench todo's schedule (D90): `when` is ISO 8601 or cron (never 'now'). */
@@ -204,10 +204,10 @@ export class ScheduleService {
   }
 
   /** Loads active schedules and arms the single timer (startup). */
-  start(): void {
+  async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
-    this.#reload();
+    await this.#reload();
   }
 
   stop(): void {
@@ -223,13 +223,13 @@ export class ScheduleService {
   }
 
   /** Re-arms the single timer at the nearest next_fire_at (触发后重新计算). */
-  #reload(): void {
+  async #reload(): Promise<void> {
     this.#timerCancel?.();
     this.#timerCancel = null;
     if (!this.#started) return;
-    let next: ReturnType<SchedulesStore['earliestActive']>;
+    let next: StoredSchedule | null;
     try {
-      next = this.store.earliestActive();
+      next = await this.store.earliestActive();
     } catch (error) {
       // Even a failing store read must not kill the timer chain (BR-P10-003):
       // retry after the backoff instead of never arming again.
@@ -241,7 +241,10 @@ export class ScheduleService {
       return;
     }
     if (next === null || next.nextFireAt === null) return;
-    const delay = Math.min(Math.max(0, next.nextFireAt - this.#deps.clock.now()), TIMER_MAX_DELAY_MS);
+    const delay = Math.min(
+      Math.max(0, next.nextFireAt - this.#deps.clock.now()),
+      TIMER_MAX_DELAY_MS,
+    );
     this.#arm(delay);
   }
 
@@ -249,10 +252,10 @@ export class ScheduleService {
     // A failed tick backs off (the failing rows keep their due fire time, so
     // the naive delay would be 0 and a persistent failure would hot-loop).
     const effective = this.#tickFailed ? Math.max(delay, TICK_ERROR_RETRY_MS) : delay;
-    this.#timerCancel = this.#timers.setTimer(effective, () => {
+    this.#timerCancel = this.#timers.setTimer(effective, async () => {
       this.#timerCancel = null;
       try {
-        this.#onDue();
+        await this.#onDue();
         this.#tickFailed = false;
       } catch (error) {
         // One failed pass (store read / jobs enqueue) must not stop the
@@ -263,7 +266,7 @@ export class ScheduleService {
           'schedule tick failed; retrying after backoff',
         );
       } finally {
-        this.#reload();
+        await this.#reload();
       }
     });
   }
@@ -271,14 +274,14 @@ export class ScheduleService {
   // --- creation ---------------------------------------------------------------
 
   /** `schedule` tool / commitment linkage: one-shot task at an absolute time. */
-  createOnce(input: CreateOnceInput): Schedule {
-    this.#assertFireable(input.botId, input.conversationId);
-    this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
+  async createOnce(input: CreateOnceInput): Promise<Schedule> {
+    await this.#assertFireable(input.botId, input.conversationId);
+    await this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
     const note = this.#cleanNote(input.note);
     if (!input.allowPast && input.runAt <= this.#deps.clock.now()) {
       throw new AppError('INVALID_INPUT', '时间在过去，无法创建定时任务');
     }
-    const row = this.store.insert({
+    const row = await this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
       kind: 'once',
@@ -293,15 +296,15 @@ export class ScheduleService {
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
       nextFireAt: input.runAt,
     });
-    this.#reload();
-    this.#afterCreate(row);
+    await this.#reload();
+    await this.#afterCreate(row);
     return row;
   }
 
   /** `schedule` tool: recurring task on a cron expression in a time zone. */
-  createCron(input: CreateCronInput): Schedule {
-    this.#assertFireable(input.botId, input.conversationId);
-    this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
+  async createCron(input: CreateCronInput): Promise<Schedule> {
+    await this.#assertFireable(input.botId, input.conversationId);
+    await this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
     const expression = input.expression.trim();
     if (!isValidCron(expression)) {
       throw new AppError('INVALID_INPUT', `无法识别的 cron 表达式：${expression}`);
@@ -315,7 +318,7 @@ export class ScheduleService {
     if (next === null) {
       throw new AppError('INVALID_INPUT', `无法计算 cron 表达式的下次触发时间：${expression}`);
     }
-    const row = this.store.insert({
+    const row = await this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
       kind: 'cron',
@@ -330,8 +333,8 @@ export class ScheduleService {
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
       nextFireAt: next,
     });
-    this.#reload();
-    this.#afterCreate(row);
+    await this.#reload();
+    await this.#afterCreate(row);
     return row;
   }
 
@@ -366,7 +369,7 @@ export class ScheduleService {
   }
 
   /** Creates from an ISO 8601 / cron `when` (D80: tool, offer card, butler routine). */
-  createFromWhen(input: CreateFromWhenInput): Schedule {
+  async createFromWhen(input: CreateFromWhenInput): Promise<Schedule> {
     const parsed = this.validateWhen(input.when, input.timezone);
     const common = {
       botId: input.botId,
@@ -377,8 +380,12 @@ export class ScheduleService {
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     };
     return parsed.kind === 'once'
-      ? this.createOnce({ ...common, runAt: parsed.runAt })
-      : this.createCron({ ...common, expression: parsed.expression, timezone: parsed.timezone });
+      ? await this.createOnce({ ...common, runAt: parsed.runAt })
+      : await this.createCron({
+          ...common,
+          expression: parsed.expression,
+          timezone: parsed.timezone,
+        });
   }
 
   /**
@@ -387,16 +394,16 @@ export class ScheduleService {
    * `#assertFireable`'s checks run here (a group without a lead bot has no bot id at all).
    * The receipt card in the target conversation reads 「工作台安排：「标题」· 时间」.
    */
-  createForTodo(input: CreateForTodoInput): Schedule {
+  async createForTodo(input: CreateForTodoInput): Promise<Schedule> {
     const parsed = this.validateWhen(input.when, input.timezone);
-    const conversation = this.#deps.conversations.get(input.conversationId);
+    const conversation = await this.#deps.conversations.get(input.conversationId);
     if (!conversation || conversation.readOnly) {
       throw new AppError('NOT_FOUND', '对话不存在或已删除');
     }
-    this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
+    await this.#assertOwnerEligible(input.ownerPrincipalId, input.conversationId);
     const title = input.title.trim().replace(/\s+/g, ' ');
     if (title.length === 0) throw new AppError('INVALID_INPUT', '事项标题不能为空');
-    const row = this.store.insert({
+    const row = await this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
       kind: parsed.kind,
@@ -410,8 +417,8 @@ export class ScheduleService {
       todoId: input.todoId,
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     });
-    this.#reload();
-    this.#afterCreate(row);
+    await this.#reload();
+    await this.#afterCreate(row);
     return row;
   }
 
@@ -419,12 +426,12 @@ export class ScheduleService {
    * D90: moves an active workbench schedule to a new time in place (no cancel + rebuild:
    * the timeline keeps one receipt card), then rewrites the card's time and text.
    */
-  reschedule(id: string, when: string, timezone?: string | null): Schedule {
-    const row = this.store.get(id);
+  async reschedule(id: string, when: string, timezone?: string | null): Promise<Schedule> {
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `定时任务 ${id} 不存在`);
     if (row.status !== 'active') throw new AppError('INVALID_INPUT', '该任务已结束，无法改期');
     const parsed = this.validateWhen(when, timezone);
-    const updated = this.store.updateTiming(
+    const updated = await this.store.updateTiming(
       id,
       parsed.kind === 'once'
         ? {
@@ -445,25 +452,25 @@ export class ScheduleService {
     if (updated === null) throw new AppError('NOT_FOUND', `定时任务 ${id} 不存在`);
     // An occurrence of the OLD time may already sit in the job queue (the timer enqueued it,
     // the runner has not picked it up): it must not fire after the move (cf. transferTo).
-    for (const job of this.#deps.jobs.pendingByDedupePrefix(`schedule_fire:${id}:`)) {
-      if (job.type === 'schedule_fire') this.#deps.jobs.cancelPending(job.id);
+    for (const job of await this.#deps.jobs.pendingByDedupePrefix(`schedule_fire:${id}:`)) {
+      if (job.type === 'schedule_fire') await this.#deps.jobs.cancelPending(job.id);
     }
-    this.#syncCards(updated);
-    this.#reload();
+    await this.#syncCards(updated);
+    await this.#reload();
     return updated;
   }
 
   /** D90: the todo was renamed — the schedule title (and its receipt card) follows. */
-  retitle(id: string, title: string, note?: string): Schedule | null {
-    const row = this.store.get(id);
+  async retitle(id: string, title: string, note?: string): Promise<Schedule | null> {
+    const row = await this.store.get(id);
     if (row === null) return null;
     const cleaned = title.trim().replace(/\s+/g, ' ');
     if (cleaned.length === 0) return row;
-    const updated = this.store.updateTiming(id, {
+    const updated = await this.store.updateTiming(id, {
       title: cleaned,
       ...(note !== undefined ? { note: workbenchNote(note, cleaned) } : {}),
     });
-    if (updated !== null && updated.status === 'active') this.#syncCards(updated);
+    if (updated !== null && updated.status === 'active') await this.#syncCards(updated);
     return updated;
   }
 
@@ -480,8 +487,8 @@ export class ScheduleService {
    * proactive switch is off, or the first occurrence falls in quiet hours
    * (deferred to the quiet end). The tool result relays these to the user.
    */
-  fireabilityWarnings(row: Schedule): string[] {
-    const bot = row.botId === null ? null : this.#deps.bots.get(row.botId);
+  async fireabilityWarnings(row: Schedule): Promise<string[]> {
+    const bot = row.botId === null ? null : await this.#deps.bots.get(row.botId);
     if (bot === null) return [];
     const behavior = bot.profile.behavior;
     const warnings: string[] = [];
@@ -489,10 +496,16 @@ export class ScheduleService {
     // quiet hours do not hold them back — quiet hours only get a heads-up.
     const workbench = row.origin === 'workbench';
     if (!behavior.proactive && !workbench) {
-      warnings.push('该 Bot 已关闭主动消息：到点不会发消息，需要用户在 Bot 设置里打开「主动消息」。');
+      warnings.push(
+        '该 Bot 已关闭主动消息：到点不会发消息，需要用户在 Bot 设置里打开「主动消息」。',
+      );
     }
     const window = parseQuietHours(behavior.quiet_hours);
-    if (window !== null && row.nextFireAt !== null && inQuietHours(row.nextFireAt, window, this.#deps.timeZone)) {
+    if (
+      window !== null &&
+      row.nextFireAt !== null &&
+      inQuietHours(row.nextFireAt, window, this.#deps.timeZone)
+    ) {
       const [start, end] = behavior.quiet_hours ?? ['', ''];
       warnings.push(
         workbench
@@ -503,16 +516,16 @@ export class ScheduleService {
     return warnings;
   }
 
-  #assertFireable(botId: string, conversationId: string): void {
-    const bot = this.#deps.bots.get(botId);
+  async #assertFireable(botId: string, conversationId: string): Promise<void> {
+    const bot = await this.#deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
       throw new AppError('NOT_FOUND', 'Bot 不存在或已删除');
     }
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (!conversation || conversation.readOnly) {
       throw new AppError('NOT_FOUND', '对话不存在或已删除');
     }
-    if (!this.#deps.conversations.memberBotIds(conversationId).includes(botId)) {
+    if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       throw new AppError('INVALID_INPUT', 'Bot 不在该对话中');
     }
   }
@@ -522,21 +535,24 @@ export class ScheduleService {
    * （`conversation_principals`，未离开）、看板卡按其父项目在册。排期 / 监看同时
    * 带 owner 与 conversation_id 时必须一致（到期 run 的主体应能在该会话看到结果）。
    */
-  #ownerEligible(ownerPrincipalId: string, conversationId: string): boolean {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #ownerEligible(ownerPrincipalId: string, conversationId: string): Promise<boolean> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null) return false;
     if (conversation.ownerPrincipalId === ownerPrincipalId) return true;
-    if (this.#deps.conversations.hasPrincipal(conversationId, ownerPrincipalId)) return true;
+    if (await this.#deps.conversations.hasPrincipal(conversationId, ownerPrincipalId)) return true;
     return (
       conversation.type === 'card' &&
       conversation.parentProjectId !== null &&
-      this.#deps.conversations.hasPrincipal(conversation.parentProjectId, ownerPrincipalId)
+      (await this.#deps.conversations.hasPrincipal(conversation.parentProjectId, ownerPrincipalId))
     );
   }
 
-  #assertOwnerEligible(ownerPrincipalId: string | null | undefined, conversationId: string): void {
+  async #assertOwnerEligible(
+    ownerPrincipalId: string | null | undefined,
+    conversationId: string,
+  ): Promise<void> {
     if (ownerPrincipalId == null || ownerPrincipalId.length === 0) return;
-    if (!this.#ownerEligible(ownerPrincipalId, conversationId)) {
+    if (!(await this.#ownerEligible(ownerPrincipalId, conversationId))) {
       // 从该主体的视角这个会话不可见：NOT_FOUND（不泄露存在性，与会话资格校验同口径）。
       throw new AppError('NOT_FOUND', '对话不存在或无访问权限');
     }
@@ -546,9 +562,9 @@ export class ScheduleService {
    * 62.11 C13：按 id 写操作的归属校验（传入且不符 → NOT_FOUND）；
    * 不传 / null = 现状零校验。
    */
-  #assertOwned(scheduleId: string, ownerPrincipalId?: string | null): void {
+  async #assertOwned(scheduleId: string, ownerPrincipalId?: string | null): Promise<void> {
     if (ownerPrincipalId == null || ownerPrincipalId.length === 0) return;
-    const row = this.store.get(scheduleId);
+    const row = await this.store.get(scheduleId);
     if (row === null || row.ownerPrincipalId !== ownerPrincipalId) {
       throw new AppError('NOT_FOUND', `定时任务 ${scheduleId} 不存在`);
     }
@@ -570,17 +586,22 @@ export class ScheduleService {
    * After a creation: the receipt card (offers turn their own card into the
    * receipt instead) and the list refresh event.
    */
-  #afterCreate(row: Schedule): void {
+  async #afterCreate(row: Schedule): Promise<void> {
     if (row.origin !== 'offer') {
       // The user said yes in words and the bot scheduled it directly: the
       // pending offer for the same thing must not create a second one later.
       // (A workbench row is the user's own todo, not a bot's answer to an offer.)
       if (row.botId !== null && row.origin !== 'workbench') {
-        this.#resolvePendingOffers(row.botId, row.conversationId, 'superseded', scheduleDisplayTitle(row));
+        await this.#resolvePendingOffers(
+          row.botId,
+          row.conversationId,
+          'superseded',
+          scheduleDisplayTitle(row),
+        );
       }
-      this.#appendReceipt(row);
+      await this.#appendReceipt(row);
     }
-    this.#publishChanged(row);
+    await this.#publishChanged(row);
   }
 
   #snapshot(row: Schedule): ScheduleReceiptSnapshot {
@@ -614,11 +635,11 @@ export class ScheduleService {
       : `已设置定时任务「${title}」：${when}`;
   }
 
-  #appendReceipt(row: Schedule): void {
+  async #appendReceipt(row: Schedule): Promise<void> {
     const messages = this.#deps.messages;
     if (messages === undefined) return;
     try {
-      const message = messages.append({
+      const message = await messages.append({
         conversationId: row.conversationId,
         senderType: 'system',
         kind: 'system_event',
@@ -627,7 +648,7 @@ export class ScheduleService {
         schedule: this.#snapshot(row),
       });
       this.#deps.publish?.('message.created', { conversationId: row.conversationId, message });
-      this.#publishConversation(row.conversationId);
+      await this.#publishConversation(row.conversationId);
     } catch (error) {
       // The schedule exists either way; a missing card is cosmetic.
       this.#deps.logger.warn(
@@ -638,27 +659,28 @@ export class ScheduleService {
   }
 
   /** Status change of one row: persists, then writes back the receipt / offer card. */
-  #setStatus(row: Schedule, status: 'done' | 'cancelled'): void {
-    this.store.update(row.id, { status, nextFireAt: null });
-    this.#syncCards({ ...row, status });
+  async #setStatus(row: Schedule, status: 'done' | 'cancelled'): Promise<void> {
+    await this.store.update(row.id, { status, nextFireAt: null });
+    await this.#syncCards({ ...row, status });
   }
 
   /** Receipt and accepted-offer cards carry `schedule.id`; their status follows the row. */
-  #syncCards(row: Schedule, cardText?: string): void {
-    this.#publishChanged(row);
+  async #syncCards(row: Schedule, cardText?: string): Promise<void> {
+    await this.#publishChanged(row);
     if (this.#deps.messages === undefined) return;
     try {
-      const ids = this.#deps.db
+      const ids = (await this.#deps.db
         .prepare(
           `select id from messages
            where conversation_id = ? and kind = 'system_event'
              and json_extract(content_json, '$.schedule.id') = ?`,
         )
-        .all(row.conversationId, row.id) as Array<{ id: string }>;
+        .all(row.conversationId, row.id)) as Array<{ id: string }>;
       for (const { id } of ids) {
-        const card = this.#deps.messages.getById(id);
-        const isOffer = (card?.content as { event?: string } | undefined)?.event === SCHEDULE_OFFER_EVENT;
-        this.#deps.db
+        const card = await this.#deps.messages.getById(id);
+        const isOffer =
+          (card?.content as { event?: string } | undefined)?.event === SCHEDULE_OFFER_EVENT;
+        await this.#deps.db
           .prepare(
             `update messages set content_json = json_set(content_json,
                '$.schedule.status', ?, '$.schedule.kind', ?, '$.schedule.runAt', ?,
@@ -677,7 +699,7 @@ export class ScheduleService {
               : (cardText ?? this.#receiptText(row, row.status)),
             id,
           );
-        this.#publishMessageUpdated(id);
+        await this.#publishMessageUpdated(id);
       }
     } catch (error) {
       this.#deps.logger.warn(
@@ -687,23 +709,26 @@ export class ScheduleService {
     }
   }
 
-  #publishMessageUpdated(messageId: string): void {
-    const updated = this.#deps.messages?.getById(messageId) ?? null;
+  async #publishMessageUpdated(messageId: string): Promise<void> {
+    const updated = (await this.#deps.messages?.getById(messageId)) ?? null;
     if (updated !== null) {
-      this.#deps.publish?.('message.updated', { conversationId: updated.conversationId, message: updated });
+      this.#deps.publish?.('message.updated', {
+        conversationId: updated.conversationId,
+        message: updated,
+      });
     }
   }
 
   /** Sidebar preview / ordering follow a new card (orchestrator #publishConversation). */
-  #publishConversation(conversationId: string): void {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #publishConversation(conversationId: string): Promise<void> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation !== null) this.#deps.publish?.('conversation.updated', { conversation });
   }
 
-  #publishChanged(row: Schedule): void {
+  async #publishChanged(row: Schedule): Promise<void> {
     // 62.11 C13：有归属才带 ownerPrincipalId（团队层据此只下发给归属成员）；
     // 无归属 = 单用户现状载荷不变。
-    const ownerPrincipalId = this.store.get(row.id)?.ownerPrincipalId ?? null;
+    const ownerPrincipalId = (await this.store.get(row.id))?.ownerPrincipalId ?? null;
     this.#deps.publish?.('schedules.changed', {
       conversationId: row.conversationId,
       scheduleId: row.id,
@@ -715,9 +740,9 @@ export class ScheduleService {
    * `<schedules>` context section (D80 §3.4): this bot's active schedules in
    * this conversation, plus recent declined offers. '' = nothing to say.
    */
-  contextSection(botId: string, conversationId: string): string {
-    const rows = this.store.listActiveForBotInConversation(botId, conversationId);
-    const declined = this.recentDeclinedOffers(botId, conversationId);
+  async contextSection(botId: string, conversationId: string): Promise<string> {
+    const rows = await this.store.listActiveForBotInConversation(botId, conversationId);
+    const declined = await this.recentDeclinedOffers(botId, conversationId);
     if (rows.length === 0 && declined === 0) return '';
     const lines: string[] = [];
     if (rows.length > 0) {
@@ -734,7 +759,8 @@ export class ScheduleService {
             .join('\n'),
         ),
       );
-      if (rows.length > shown.length) lines.push(`（另有 ${rows.length - shown.length} 个，用 list_schedules 查看）`);
+      if (rows.length > shown.length)
+        lines.push(`（另有 ${rows.length - shown.length} 个，用 list_schedules 查看）`);
     } else {
       lines.push('你在本对话中没有有效的定时任务。');
     }
@@ -751,9 +777,9 @@ export class ScheduleService {
   // --- offer cards (D80 §3.5) --------------------------------------------------
 
   /** Offers of this bot in this conversation the user declined within the window. */
-  recentDeclinedOffers(botId: string, conversationId: string): number {
+  async recentDeclinedOffers(botId: string, conversationId: string): Promise<number> {
     const since = this.#deps.clock.now() - SCHEDULE_OFFER_DECLINE_WINDOW_MS;
-    const row = this.#deps.db
+    const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
          where conversation_id = ? and kind = 'system_event'
@@ -762,7 +788,7 @@ export class ScheduleService {
            and json_extract(content_json, '$.offer.status') = 'declined'
            and coalesce(json_extract(content_json, '$.offer.decidedAt'), created_at) >= ?`,
       )
-      .get(conversationId, SCHEDULE_OFFER_EVENT, botId, since) as { n: number };
+      .get(conversationId, SCHEDULE_OFFER_EVENT, botId, since)) as { n: number };
     return row.n;
   }
 
@@ -795,7 +821,7 @@ export class ScheduleService {
    * duplicate check, supersedes this bot's pending offers here, then posts
    * the card. The card is the question — the model must not ask again in text.
    */
-  createOffer(input: {
+  async createOffer(input: {
     botId: string;
     conversationId: string;
     when: string;
@@ -803,11 +829,11 @@ export class ScheduleService {
     title: string;
     note: string;
     question: string;
-  }): { ok: boolean; message: string } {
+  }): Promise<{ ok: boolean; message: string }> {
     const messages = this.#deps.messages;
     if (messages === undefined) return { ok: false, message: '当前环境不支持定时提议卡' };
-    this.#assertFireable(input.botId, input.conversationId);
-    const declined = this.recentDeclinedOffers(input.botId, input.conversationId);
+    await this.#assertFireable(input.botId, input.conversationId);
+    const declined = await this.recentDeclinedOffers(input.botId, input.conversationId);
     if (declined >= SCHEDULE_OFFER_DECLINE_MAX) {
       return {
         ok: false,
@@ -820,16 +846,16 @@ export class ScheduleService {
     const question = input.question.trim().slice(0, QUESTION_MAX_CHARS);
     if (question.length === 0) return { ok: false, message: 'question 不能为空' };
     const parsed = this.validateWhen(input.when, input.timezone);
-    const duplicate = this.store
-      .listActiveForBotInConversation(input.botId, input.conversationId)
-      .find((row) => scheduleDisplayTitle(row) === title);
+    const duplicate = (
+      await this.store.listActiveForBotInConversation(input.botId, input.conversationId)
+    ).find((row) => scheduleDisplayTitle(row) === title);
     if (duplicate !== undefined) {
       return {
         ok: false,
         message: `本对话已有同名的定时任务「${title}」（${duplicate.id}，${this.describeWhen(duplicate)}），不要重复提议。`,
       };
     }
-    this.#supersedePendingOffers(input.botId, input.conversationId);
+    await this.#supersedePendingOffers(input.botId, input.conversationId);
     const offer: ScheduleOfferContent = {
       botId: input.botId,
       title,
@@ -839,7 +865,7 @@ export class ScheduleService {
       question,
       status: 'pending',
     };
-    const message = messages.append({
+    const message = await messages.append({
       conversationId: input.conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -848,19 +874,29 @@ export class ScheduleService {
       offer,
     });
     this.#deps.publish?.('message.created', { conversationId: input.conversationId, message });
-    this.#publishConversation(input.conversationId);
+    await this.#publishConversation(input.conversationId);
     const when =
       parsed.kind === 'once'
-        ? this.describeWhen({ kind: 'once', runAt: parsed.runAt, cron: null, timezone: parsed.timezone })
-        : this.describeWhen({ kind: 'cron', runAt: null, cron: parsed.expression, timezone: parsed.timezone });
+        ? this.describeWhen({
+            kind: 'once',
+            runAt: parsed.runAt,
+            cron: null,
+            timezone: parsed.timezone,
+          })
+        : this.describeWhen({
+            kind: 'cron',
+            runAt: null,
+            cron: parsed.expression,
+            timezone: parsed.timezone,
+          });
     return {
       ok: true,
       message: `提议卡已展示给用户（${when}）。不要再用文字重复问；用户点「设置」或「不用了」后卡片会显示结果，你下一轮从时间线看到。用户想换时间会直接回复你，届时再提一次或直接用 schedule 创建。`,
     };
   }
 
-  #supersedePendingOffers(botId: string, conversationId: string): void {
-    this.#resolvePendingOffers(botId, conversationId, 'superseded');
+  async #supersedePendingOffers(botId: string, conversationId: string): Promise<void> {
+    await this.#resolvePendingOffers(botId, conversationId, 'superseded');
   }
 
   /**
@@ -869,15 +905,15 @@ export class ScheduleService {
    * expired once the bot can no longer act on them (removed / deleted).
    * `conversationId` null = every conversation (bot deletion).
    */
-  #resolvePendingOffers(
+  async #resolvePendingOffers(
     botId: string,
     conversationId: string | null,
     status: 'superseded' | 'expired',
     title?: string,
-  ): void {
+  ): Promise<void> {
     if (this.#deps.messages === undefined) return;
     try {
-      const ids = this.#deps.db
+      const ids = (await this.#deps.db
         .prepare(
           `select id from messages
            where (? is null or conversation_id = ?) and kind = 'system_event'
@@ -893,8 +929,8 @@ export class ScheduleService {
           botId,
           title ?? null,
           title ?? null,
-        ) as Array<{ id: string }>;
-      for (const { id } of ids) this.#setOfferStatus(id, status);
+        )) as Array<{ id: string }>;
+      for (const { id } of ids) await this.#setOfferStatus(id, status);
     } catch (error) {
       this.#deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -903,17 +939,17 @@ export class ScheduleService {
     }
   }
 
-  #setOfferStatus(
+  async #setOfferStatus(
     messageId: string,
     status: ScheduleOfferContent['status'],
     extra: { schedule?: Schedule } = {},
-  ): void {
-    const card = this.#deps.messages?.getById(messageId) ?? null;
+  ): Promise<void> {
+    const card = (await this.#deps.messages?.getById(messageId)) ?? null;
     const offer = (card?.content as { offer?: ScheduleOfferContent } | undefined)?.offer;
     if (card === null || offer === undefined) return;
     const now = this.#deps.clock.now();
     const schedule = extra.schedule;
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         schedule !== undefined
           ? `update messages set content_json = json_set(content_json,
@@ -934,11 +970,11 @@ export class ScheduleService {
             ]
           : [status, now, this.#offerText(offer, status), messageId]),
       );
-    this.#publishMessageUpdated(messageId);
+    await this.#publishMessageUpdated(messageId);
   }
 
-  #pendingOffer(messageId: string): { card: Message; offer: ScheduleOfferContent } {
-    const card = this.#deps.messages?.getById(messageId) ?? null;
+  async #pendingOffer(messageId: string): Promise<{ card: Message; offer: ScheduleOfferContent }> {
+    const card = (await this.#deps.messages?.getById(messageId)) ?? null;
     const content = card?.content as { event?: string; offer?: ScheduleOfferContent } | undefined;
     if (card === null || content?.event !== SCHEDULE_OFFER_EVENT || content.offer === undefined) {
       throw new AppError('INVALID_INPUT', '不是定时提议卡');
@@ -957,20 +993,20 @@ export class ScheduleService {
    * 62.11 C13：`ownerPrincipalId`（RPC 调用者）传入时落到新建的排期上并做
    * 会话资格校验；缺省 = 现状（无归属）。
    */
-  acceptOffer(messageId: string, ownerPrincipalId?: string | null): Schedule {
-    const { card, offer } = this.#pendingOffer(messageId);
+  async acceptOffer(messageId: string, ownerPrincipalId?: string | null): Promise<Schedule> {
+    const { card, offer } = await this.#pendingOffer(messageId);
     // Already scheduled under the same name (e.g. via the schedule tool after
     // the user agreed in words): point the card at it instead of duplicating.
-    const existing = this.store
-      .listActiveForBotInConversation(offer.botId, card.conversationId)
-      .find((row) => scheduleDisplayTitle(row) === offer.title);
+    const existing = (
+      await this.store.listActiveForBotInConversation(offer.botId, card.conversationId)
+    ).find((row) => scheduleDisplayTitle(row) === offer.title);
     if (existing !== undefined) {
-      this.#setOfferStatus(messageId, 'accepted', { schedule: existing });
+      await this.#setOfferStatus(messageId, 'accepted', { schedule: existing });
       return existing;
     }
     let created: Schedule;
     try {
-      created = this.createFromWhen({
+      created = await this.createFromWhen({
         botId: offer.botId,
         conversationId: card.conversationId,
         when: offer.when,
@@ -983,56 +1019,63 @@ export class ScheduleService {
     } catch (error) {
       // Past time, bot gone / no longer a member, conversation read-only: the
       // offer can never be honoured — close the card instead of leaving live buttons.
-      if (error instanceof AppError) this.#setOfferStatus(messageId, 'expired');
+      if (error instanceof AppError) await this.#setOfferStatus(messageId, 'expired');
       throw error;
     }
-    this.#setOfferStatus(messageId, 'accepted', { schedule: created });
+    await this.#setOfferStatus(messageId, 'accepted', { schedule: created });
     this.#deps.logger.info({ scheduleId: created.id, origin: 'offer' }, 'schedule offer accepted');
     return created;
   }
 
   /** 「不用了」 on an offer card: counts towards the decline back-off. */
-  declineOffer(messageId: string): void {
-    const { offer } = this.#pendingOffer(messageId);
-    this.#setOfferStatus(messageId, 'declined');
+  async declineOffer(messageId: string): Promise<void> {
+    const { offer } = await this.#pendingOffer(messageId);
+    await this.#setOfferStatus(messageId, 'declined');
     this.#deps.logger.info({ botId: offer.botId, title: offer.title }, 'schedule offer declined');
   }
 
   // --- firing -----------------------------------------------------------------
 
   /** Enqueues `schedule_fire` jobs for every due occurrence, then re-arms. */
-  #onDue(): number {
+  async #onDue(): Promise<number> {
     const now = this.#deps.clock.now();
     let enqueued = 0;
-    for (const row of this.store.due(now)) {
+    for (const row of await this.store.due(now)) {
       const fireAt = row.nextFireAt;
       if (fireAt === null) continue;
-      this.#enqueueFireJob(row, fireAt);
+      await this.#enqueueFireJob(row, fireAt);
       enqueued += 1;
       // Advance the row in the same synchronous step as the enqueue: the job
       // (persisted) and the row (advanced) together leave no fire window.
       if (row.kind === 'cron') {
-        this.store.update(row.id, {
+        await this.store.update(row.id, {
           nextFireAt: nextCronFireAt(row.cron ?? '', row.timezone, now),
         });
       } else {
-        this.store.update(row.id, { nextFireAt: null });
+        await this.store.update(row.id, { nextFireAt: null });
       }
     }
-    this.#reload();
+    await this.#reload();
     return enqueued;
   }
 
-  #enqueueFireJob(row: Schedule, fireAt: number): void {
-    this.#deps.jobs.enqueue({
-      type: 'schedule_fire',
-      botId: row.botId,
-      conversationId: row.conversationId,
-      payload: { scheduleId: row.id, fireAt },
-      priority: 2,
-      dedupeKey: `schedule_fire:${row.id}:${fireAt}`,
-      runAfter: Math.min(fireAt, this.#deps.clock.now()),
-    });
+  async #enqueueFireJob(
+    row: Schedule,
+    fireAt: number,
+    db: Database = this.#deps.db,
+  ): Promise<void> {
+    await this.#deps.jobs.enqueue(
+      {
+        type: 'schedule_fire',
+        botId: row.botId,
+        conversationId: row.conversationId,
+        payload: { scheduleId: row.id, fireAt },
+        priority: 2,
+        dedupeKey: `schedule_fire:${row.id}:${fireAt}`,
+        runAfter: Math.min(fireAt, this.#deps.clock.now()),
+      },
+      db,
+    );
   }
 
   /** jobs-runner `schedule_fire` branch. */
@@ -1042,9 +1085,9 @@ export class ScheduleService {
       this.#deps.logger.warn({ jobId: job.id }, 'schedule_fire job with malformed payload');
       return;
     }
-    const row = this.store.get(payload.scheduleId);
+    const row = await this.store.get(payload.scheduleId);
     if (row === null || row.status !== 'active') return;
-    this.#fire(row, payload.fireAt);
+    await this.#fire(row, payload.fireAt);
   }
 
   /**
@@ -1053,21 +1096,21 @@ export class ScheduleService {
    * `schedule_fired` event; the once → done / cron → next-occurrence advance is the same.
    * Must run before the null-bot check below: a group todo without a lead bot has no bot id.
    */
-  #fireWorkbench(row: StoredSchedule, fireAt: number): void {
+  async #fireWorkbench(row: StoredSchedule, fireAt: number): Promise<void> {
     const port = this.#workbench;
     if (port === null || row.todoId === null) {
       this.#deps.logger.warn(
         { scheduleId: row.id },
         'workbench schedule fired without a dispatcher or todo; cancelling',
       );
-      this.#setStatus(row, 'cancelled');
-      this.#reload();
+      await this.#setStatus(row, 'cancelled');
+      await this.#reload();
       return;
     }
     const now = this.#deps.clock.now();
     const lateByMs = now - fireAt;
     try {
-      port.dispatchScheduled({
+      await port.dispatchScheduled({
         todoId: row.todoId,
         scheduleId: row.id,
         fireAt,
@@ -1077,37 +1120,41 @@ export class ScheduleService {
       // The todo can no longer be dispatched (gone / cancelled / executor deleted):
       // TodoService already moved it back to draft; this schedule can never fire again.
       this.#deps.logger.warn(
-        { scheduleId: row.id, todoId: row.todoId, error: error instanceof Error ? error.message : String(error) },
+        {
+          scheduleId: row.id,
+          todoId: row.todoId,
+          error: error instanceof Error ? error.message : String(error),
+        },
         'workbench dispatch failed; cancelling schedule',
       );
-      this.#setStatus(row, 'cancelled');
-      this.#reload();
+      await this.#setStatus(row, 'cancelled');
+      await this.#reload();
       return;
     }
-    this.store.update(row.id, { lastFiredAt: now });
+    await this.store.update(row.id, { lastFiredAt: now });
     if (row.kind === 'once') {
-      this.#setStatus(row, 'done');
+      await this.#setStatus(row, 'done');
     } else {
-      this.store.update(row.id, {
+      await this.store.update(row.id, {
         nextFireAt: nextCronFireAt(row.cron ?? '', row.timezone, now),
       });
     }
-    this.#reload();
+    await this.#reload();
   }
 
-  #fire(row: StoredSchedule, fireAt: number): void {
+  async #fire(row: StoredSchedule, fireAt: number): Promise<void> {
     try {
       if (row.origin === 'workbench') {
-        this.#fireWorkbench(row, fireAt);
+        await this.#fireWorkbench(row, fireAt);
         return;
       }
       const botId = row.botId;
-      const bot = botId === null ? null : this.#deps.bots.get(botId);
-      const conversation = this.#deps.conversations.get(row.conversationId);
+      const bot = botId === null ? null : await this.#deps.bots.get(botId);
+      const conversation = await this.#deps.conversations.get(row.conversationId);
       const isMember =
         conversation !== null &&
         botId !== null &&
-        this.#deps.conversations.memberBotIds(row.conversationId).includes(botId);
+        (await this.#deps.conversations.memberBotIds(row.conversationId)).includes(botId);
       if (
         botId === null ||
         bot === null ||
@@ -1118,17 +1165,17 @@ export class ScheduleService {
       ) {
         // The target is gone for good (deleted bot / removed from group /
         // deleted conversation): the task can never fire again.
-        this.#setStatus(row, 'cancelled');
-        this.#reload();
+        await this.#setStatus(row, 'cancelled');
+        await this.#reload();
         return;
       }
 
       // 承诺作废/撤回后任务取消（任务 6；事件之外的双查兜底）。
       if (row.commitmentId !== null) {
-        const commitment = this.#deps.memory.getItemFor(botId, row.commitmentId);
+        const commitment = await this.#deps.memory.getItemFor(botId, row.commitmentId);
         if (commitment === null || commitment.status !== 'active') {
-          this.#setStatus(row, 'cancelled');
-          this.#reload();
+          await this.#setStatus(row, 'cancelled');
+          await this.#reload();
           return;
         }
       }
@@ -1140,13 +1187,13 @@ export class ScheduleService {
         timeZone: this.#deps.timeZone,
         // 62.11 C13：每日上限按 (Bot, 排期归属主体) 计数（一个成员的排期不挤占
         // 他人的配额）；无归属 = 按 Bot 全量（单用户现状）。
-        sentToday: this.sentProactiveCount(botId, row.ownerPrincipalId),
+        sentToday: await this.sentProactiveCount(botId, row.ownerPrincipalId),
         isEvent: false,
       });
       if (verdict.kind === 'defer') {
         const retryAt = Math.max(verdict.retryAt, now + 1);
-        this.store.update(row.id, { nextFireAt: retryAt });
-        this.#reload();
+        await this.store.update(row.id, { nextFireAt: retryAt });
+        await this.#reload();
         this.#deps.logger.info(
           { scheduleId: row.id, reason: verdict.reason, retryAt },
           'schedule fire deferred by guardrails',
@@ -1157,13 +1204,13 @@ export class ScheduleService {
       const lateByMs = now - fireAt;
       const commitmentContent =
         row.commitmentId !== null
-          ? (this.#deps.memory.getItemFor(botId, row.commitmentId)?.content ?? null)
+          ? ((await this.#deps.memory.getItemFor(botId, row.commitmentId))?.content ?? null)
           : null;
       const text =
         row.commitmentId !== null
           ? `承诺到期：${commitmentContent ?? row.note}`
           : `定时任务触发：${row.note}`;
-      this.#deps.orchestrator.deliverScheduleToBot({
+      await this.#deps.orchestrator.deliverScheduleToBot({
         botId,
         conversationId: row.conversationId,
         scheduleId: row.id,
@@ -1172,15 +1219,15 @@ export class ScheduleService {
         // 62.11 C13：到期 run 的主体 = 排期归属。
         ...(row.ownerPrincipalId != null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
       });
-      this.store.update(row.id, { lastFiredAt: now });
+      await this.store.update(row.id, { lastFiredAt: now });
       if (row.kind === 'once') {
-        this.#setStatus(row, 'done');
+        await this.#setStatus(row, 'done');
       } else {
-        this.store.update(row.id, {
+        await this.store.update(row.id, {
           nextFireAt: nextCronFireAt(row.cron ?? '', row.timezone, now),
         });
       }
-      this.#reload();
+      await this.#reload();
     } catch (error) {
       // A fire that throws repeatedly would leave an invisible zombie row
       // (once tasks sit with next_fire_at = null); cancel it visibly instead.
@@ -1188,8 +1235,8 @@ export class ScheduleService {
         { scheduleId: row.id, error: error instanceof Error ? error.message : String(error) },
         'schedule fire failed; cancelling task',
       );
-      this.#setStatus(row, 'cancelled');
-      this.#reload();
+      await this.#setStatus(row, 'cancelled');
+      await this.#reload();
     }
   }
 
@@ -1199,8 +1246,8 @@ export class ScheduleService {
    * several occurrences fire once and resume from the first occurrence after
    * now. Returns the number of catch-up jobs enqueued.
    */
-  catchUpMissed(): number {
-    return this.#onDue();
+  async catchUpMissed(): Promise<number> {
+    return await this.#onDue();
   }
 
   /**
@@ -1214,12 +1261,12 @@ export class ScheduleService {
    * 62.11 C13：`principalId` 传入时按 (Bot, 主体) 计数（一个成员的排期不挤占
    * 他人的配额）；缺省 / null = 按 Bot 全量（单用户现状）。
    */
-  sentProactiveCount(botId: string, principalId?: string | null): number {
+  async sentProactiveCount(botId: string, principalId?: string | null): Promise<number> {
     const now = this.#deps.clock.now();
     const timeZone = this.#deps.timeZone;
     const dayStart = localDayStart(now, timeZone);
     const dayEnd = nextLocalMidnight(now, timeZone);
-    const row = this.#deps.runsDb
+    const row = (await this.#deps.runsDb
       .prepare(
         `select count(*) as n from runs
          where bot_id = ? and trigger_reason = 'scheduled'
@@ -1232,27 +1279,29 @@ export class ScheduleService {
         ...(principalId != null && principalId.length > 0
           ? [botId, dayStart, dayEnd, principalId]
           : [botId, dayStart, dayEnd]),
-      ) as { n: number };
+      )) as { n: number };
     return row.n;
   }
 
   // --- commitment linkage (docs/design/04-memory.md, P10 任务 6) ---------------
 
   /** Event-bus subscriber: a commitment with a due date creates a one-shot task. */
-  onCommitmentCreated(input: {
+  async onCommitmentCreated(input: {
     botId: string;
     conversationId: string | null;
     item: { id: string; kind: string; dueAt: number | null; content: string };
-  }): Schedule | null {
+  }): Promise<Schedule | null> {
     if (input.item.kind !== 'commitment' || input.item.dueAt === null) return null;
     if (input.conversationId === null) return null;
-    const conversation = this.#deps.conversations.get(input.conversationId);
+    const conversation = await this.#deps.conversations.get(input.conversationId);
     if (!conversation || conversation.readOnly) return null;
-    if (!this.#deps.conversations.memberBotIds(input.conversationId).includes(input.botId)) {
+    if (
+      !(await this.#deps.conversations.memberBotIds(input.conversationId)).includes(input.botId)
+    ) {
       return null;
     }
     try {
-      return this.createOnce({
+      return await this.createOnce({
         botId: input.botId,
         conversationId: input.conversationId,
         runAt: input.item.dueAt,
@@ -1264,7 +1313,11 @@ export class ScheduleService {
       });
     } catch (error) {
       this.#deps.logger.warn(
-        { botId: input.botId, item: input.item.id, error: error instanceof Error ? error.message : String(error) },
+        {
+          botId: input.botId,
+          item: input.item.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
         'commitment schedule creation failed',
       );
       return null;
@@ -1272,15 +1325,15 @@ export class ScheduleService {
   }
 
   /** Event-bus subscriber: void / retracted commitments cancel their tasks. */
-  onCommitmentInvalidated(botId: string, commitmentId: string): number {
-    const cancelled = this.store.cancelByCommitment(botId, commitmentId);
+  async onCommitmentInvalidated(botId: string, commitmentId: string): Promise<number> {
+    const cancelled = await this.store.cancelByCommitment(botId, commitmentId);
     if (cancelled.length > 0) {
       this.#deps.logger.info(
         { botId, commitmentId, cancelled: cancelled.length },
         'commitment schedules cancelled',
       );
-      for (const row of cancelled) this.#syncCards(row);
-      this.#reload();
+      for (const row of cancelled) await this.#syncCards(row);
+      await this.#reload();
     }
     return cancelled.length;
   }
@@ -1288,50 +1341,54 @@ export class ScheduleService {
   // --- lifecycle (03-data-model.md 删除级联) -----------------------------------
 
   /** 删除对话：任务删除。 */
-  deleteForConversation(conversationId: string): number {
-    const deleted = this.store.deleteForConversation(conversationId);
-    if (deleted > 0) this.#reload();
+  async deleteForConversation(conversationId: string): Promise<number> {
+    const deleted = await this.store.deleteForConversation(conversationId);
+    if (deleted > 0) await this.#reload();
     return deleted;
   }
 
   /** 删除 Bot：任务删除（schedule_fire jobs 已由 jobs.cancelByBot 取消）。 */
-  prepareBotDeletion(botId: string): number {
-    this.#resolvePendingOffers(botId, null, 'expired');
-    const deleted = this.store.deleteForBot(botId);
-    if (deleted > 0) this.#reload();
+  async prepareBotDeletion(botId: string): Promise<number> {
+    await this.#resolvePendingOffers(botId, null, 'expired');
+    const deleted = await this.store.deleteForBot(botId);
+    if (deleted > 0) await this.#reload();
     return deleted;
   }
 
   /** 移出项目组：该 Bot 在此项目组的任务取消。 */
-  cancelForBotInConversation(botId: string, conversationId: string): number {
-    this.#resolvePendingOffers(botId, conversationId, 'expired');
-    const cancelled = this.store.cancelForBotInConversation(botId, conversationId);
+  async cancelForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    await this.#resolvePendingOffers(botId, conversationId, 'expired');
+    const cancelled = await this.store.cancelForBotInConversation(botId, conversationId);
     if (cancelled.length > 0) {
-      for (const row of cancelled) this.#syncCards(row);
-      this.#reload();
+      for (const row of cancelled) await this.#syncCards(row);
+      await this.#reload();
     }
     return cancelled.length;
   }
 
   // --- queries & RPC -----------------------------------------------------------
 
-  cancel(id: string, options: { reassigned?: boolean } = {}, ownerPrincipalId?: string | null): Schedule {
-    this.#assertOwned(id, ownerPrincipalId);
-    const row = this.store.get(id);
+  async cancel(
+    id: string,
+    options: { reassigned?: boolean } = {},
+    ownerPrincipalId?: string | null,
+  ): Promise<Schedule> {
+    await this.#assertOwned(id, ownerPrincipalId);
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `定时任务 ${id} 不存在`);
     if (row.status !== 'active') throw new AppError('INVALID_INPUT', '该任务已结束，无法取消');
     if (options.reassigned === true && row.origin === 'workbench') {
       // D90: a reassigned todo's old receipt card reads 「已改派」, not 「已取消」.
-      this.store.update(row.id, { status: 'cancelled', nextFireAt: null });
-      this.#syncCards(
+      await this.store.update(row.id, { status: 'cancelled', nextFireAt: null });
+      await this.#syncCards(
         { ...row, status: 'cancelled' },
         `工作台安排：「${scheduleDisplayTitle(row)}」· ${this.describeWhen(row)}（已改派）`,
       );
     } else {
-      this.#setStatus(row, 'cancelled');
+      await this.#setStatus(row, 'cancelled');
     }
-    this.#reload();
-    return this.store.get(id) ?? row;
+    await this.#reload();
+    return (await this.store.get(id)) ?? row;
   }
 
   /**
@@ -1346,11 +1403,11 @@ export class ScheduleService {
    * 传接手方的那一条，重建的任务接到它上面；原任务的承诺由调用方在之后作废。没给
    * `commitmentId` 的承诺任务拒绝移交（不能让重建的任务指向别人的记忆）。
    */
-  transferTo(
+  async transferTo(
     scheduleId: string,
     target: { botId: string; botName: string; conversationId: string; commitmentId?: string },
-  ): Schedule {
-    const row = this.store.get(scheduleId);
+  ): Promise<Schedule> {
+    const row = await this.store.get(scheduleId);
     if (row === null) throw new AppError('NOT_FOUND', `定时任务 ${scheduleId} 不存在`);
     if (row.status !== 'active') throw new AppError('INVALID_INPUT', '该任务已结束，无法移交');
     if (row.commitmentId !== null && (target.commitmentId ?? '').length === 0) {
@@ -1360,16 +1417,21 @@ export class ScheduleService {
       throw new AppError('INVALID_INPUT', '这条定时任务没有关联承诺');
     }
     if (row.botId === target.botId) throw new AppError('INVALID_INPUT', '任务已经属于该 Bot');
-    this.#assertFireable(target.botId, target.conversationId);
+    await this.#assertFireable(target.botId, target.conversationId);
     const handedOverTo = { botId: target.botId, name: target.botName };
+    // The handover keeps the owner only while the target chat still sees that principal.
+    // Looked up before the transaction: it reads conversations through a root handle.
+    const keepOwner =
+      row.ownerPrincipalId != null &&
+      (await this.#ownerEligible(row.ownerPrincipalId, target.conversationId));
     let created: Schedule | null = null;
     let cardIds: string[] = [];
     let receipt: Message | null = null;
-    this.#deps.db.transaction(() => {
+    await this.#deps.db.transaction(async (tx) => {
       // 到期时 #onDue 先入队作业、再推进 next_fire_at：已入队的那一次跟着作业走。
-      const queued = this.#deps.jobs
-        .pendingByDedupePrefix(`schedule_fire:${row.id}:`)
-        .filter((job) => job.type === 'schedule_fire');
+      const queued = (
+        await this.#deps.jobs.pendingByDedupePrefix(`schedule_fire:${row.id}:`, tx)
+      ).filter((job) => job.type === 'schedule_fire');
       const nextFireAt =
         row.nextFireAt ??
         (queued.length > 0
@@ -1377,46 +1439,48 @@ export class ScheduleService {
           : row.kind === 'cron' && row.cron !== null
             ? nextCronFireAt(row.cron, row.timezone, this.#deps.clock.now())
             : row.runAt);
-      const inserted = this.store.insert({
-        botId: target.botId,
-        conversationId: target.conversationId,
-        kind: row.kind,
-        runAt: row.runAt,
-        cron: row.cron,
-        timezone: row.timezone,
-        note: row.note,
-        title: row.title,
-        origin: row.origin,
-        commitmentId: target.commitmentId ?? null,
-        todoId: row.todoId,
-        nextFireAt,
-        // 62.11 C13：归属随行——但接手方会话必须仍对该主体可见（D88 移交的接手
-        // 对话不经建立时校验）；不可见时降为无归属（宁可无归属也不错归属）。
-        ...(row.ownerPrincipalId != null &&
-        this.#ownerEligible(row.ownerPrincipalId, target.conversationId)
-          ? { ownerPrincipalId: row.ownerPrincipalId }
-          : {}),
-      });
+      const inserted = await this.store.insert(
+        {
+          botId: target.botId,
+          conversationId: target.conversationId,
+          kind: row.kind,
+          runAt: row.runAt,
+          cron: row.cron,
+          timezone: row.timezone,
+          note: row.note,
+          title: row.title,
+          origin: row.origin,
+          commitmentId: target.commitmentId ?? null,
+          todoId: row.todoId,
+          nextFireAt,
+          // 62.11 C13：归属随行——但接手方会话必须仍对该主体可见（D88 移交的接手
+          // 对话不经建立时校验）；不可见时降为无归属（宁可无归属也不错归属）。
+          ...(keepOwner && row.ownerPrincipalId != null
+            ? { ownerPrincipalId: row.ownerPrincipalId }
+            : {}),
+        },
+        tx,
+      );
       created = inserted;
       for (const job of queued) {
         const fireAt = (JSON.parse(job.payload_json) as { fireAt?: unknown }).fireAt;
-        if (typeof fireAt === 'number') this.#enqueueFireJob(inserted, fireAt);
-        this.#deps.jobs.cancelPending(job.id);
+        if (typeof fireAt === 'number') await this.#enqueueFireJob(inserted, fireAt, tx);
+        await this.#deps.jobs.cancelPending(job.id, tx);
       }
-      this.store.update(row.id, { status: 'cancelled', nextFireAt: null });
+      await this.store.update(row.id, { status: 'cancelled', nextFireAt: null }, tx);
       if (this.#deps.messages !== undefined) {
         cardIds = (
-          this.#deps.db
+          (await tx
             .prepare(
               `select id from messages
                where conversation_id = ? and kind = 'system_event'
                  and json_extract(content_json, '$.schedule.id') = ?`,
             )
-            .all(row.conversationId, row.id) as Array<{ id: string }>
+            .all(row.conversationId, row.id)) as Array<{ id: string }>
         ).map((entry) => entry.id);
         const text = `定时任务「${scheduleDisplayTitle(row)}」（${this.describeWhen(row)}）已移交给 ${target.botName}`;
         for (const id of cardIds) {
-          this.#deps.db
+          await tx
             .prepare(
               `update messages set content_json = json_set(content_json,
                  '$.schedule.status', 'cancelled', '$.schedule.handedOverTo', json(?), '$.text', ?)
@@ -1425,27 +1489,33 @@ export class ScheduleService {
             .run(JSON.stringify(handedOverTo), text, id);
         }
         // 接手方的回执卡（总是出，含 offer 来源）：与重建同一事务，恢复时不会缺。
-        receipt = this.#deps.messages.append({
-          conversationId: target.conversationId,
-          senderType: 'system',
-          kind: 'system_event',
-          event: SCHEDULE_CREATED_EVENT,
-          text: this.#receiptText(inserted, inserted.status),
-          schedule: this.#snapshot(inserted),
-        });
+        receipt = await this.#deps.messages.append(
+          {
+            conversationId: target.conversationId,
+            senderType: 'system',
+            kind: 'system_event',
+            event: SCHEDULE_CREATED_EVENT,
+            text: this.#receiptText(inserted, inserted.status),
+            schedule: this.#snapshot(inserted),
+          },
+          tx,
+        );
       }
-    })();
+    });
     const fresh = created as Schedule | null;
     if (fresh === null) throw new AppError('INTERNAL', '定时任务移交失败');
-    for (const id of cardIds) this.#publishMessageUpdated(id);
-    this.#publishChanged({ ...row, status: 'cancelled' });
+    for (const id of cardIds) await this.#publishMessageUpdated(id);
+    await this.#publishChanged({ ...row, status: 'cancelled' });
     const card = receipt as Message | null;
     if (card !== null) {
-      this.#deps.publish?.('message.created', { conversationId: card.conversationId, message: card });
-      this.#publishConversation(card.conversationId);
+      this.#deps.publish?.('message.created', {
+        conversationId: card.conversationId,
+        message: card,
+      });
+      await this.#publishConversation(card.conversationId);
     }
-    this.#publishChanged(fresh);
-    this.#reload();
+    await this.#publishChanged(fresh);
+    await this.#reload();
     return fresh;
   }
 
@@ -1454,10 +1524,10 @@ export class ScheduleService {
    * 记账之间时据此判定「已完成」，不重复重建。依据：原回执卡带 `handedOverTo`；没有回执卡
    * 的老任务 / offer 卡任务，退而看 B 名下是否有一条原字段一致、在原任务之后建的任务。
    */
-  transferredTo(scheduleId: string, botId: string): boolean {
-    const row = this.store.get(scheduleId);
+  async transferredTo(scheduleId: string, botId: string): Promise<boolean> {
+    const row = await this.store.get(scheduleId);
     if (row === null || row.status !== 'cancelled') return false;
-    const marked = this.#deps.db
+    const marked = await this.#deps.db
       .prepare(
         `select 1 from messages
          where conversation_id = ? and kind = 'system_event'
@@ -1467,7 +1537,7 @@ export class ScheduleService {
       )
       .get(row.conversationId, row.id, botId);
     if (marked !== undefined) return true;
-    const rebuilt = this.#deps.db
+    const rebuilt = await this.#deps.db
       .prepare(
         `select 1 from schedules
          where bot_id = ? and id != ? and kind = ? and note = ? and title = ? and origin = ?
@@ -1490,17 +1560,17 @@ export class ScheduleService {
   }
 
   /** D88 盘点：一个 Bot 在所有对话里的 active 定时任务。 */
-  listActiveForBot(botId: string): Schedule[] {
-    return this.store.listActiveForBot(botId);
+  async listActiveForBot(botId: string): Promise<Schedule[]> {
+    return await this.store.listActiveForBot(botId);
   }
 
   /** cancel_schedule tool: a bot may only cancel its own tasks. */
-  cancelOwn(
+  async cancelOwn(
     botId: string,
     scheduleId: string,
     ownerPrincipalId?: string | null,
-  ): { ok: boolean; message: string } {
-    const row = this.store.get(scheduleId);
+  ): Promise<{ ok: boolean; message: string }> {
+    const row = await this.store.get(scheduleId);
     if (row === null || row.botId !== botId) {
       return { ok: false, message: '定时任务不存在，或不是你创建的任务' };
     }
@@ -1517,65 +1587,70 @@ export class ScheduleService {
       return { ok: false, message: '这是用户在工作台派的事项，不能自行取消' };
     }
     if (row.status !== 'active') return { ok: false, message: '该任务已结束' };
-    this.#setStatus(row, 'cancelled');
-    this.#reload();
+    await this.#setStatus(row, 'cancelled');
+    await this.#reload();
     return { ok: true, message: '已取消该定时任务' };
   }
 
-  listEntries(conversationId?: string | undefined, ownerPrincipalId?: string): ScheduleEntry[] {
+  async listEntries(
+    conversationId?: string | undefined,
+    ownerPrincipalId?: string,
+  ): Promise<ScheduleEntry[]> {
     const rows =
       conversationId === undefined
-        ? this.store.listActive(ownerPrincipalId)
-        : this.#deps.conversations.get(conversationId)?.type === 'project'
-          ? this.store.listActiveForConversationScope(conversationId, ownerPrincipalId)
-          : this.store.listActiveForConversation(conversationId, ownerPrincipalId);
+        ? await this.store.listActive(ownerPrincipalId)
+        : (await this.#deps.conversations.get(conversationId))?.type === 'project'
+          ? await this.store.listActiveForConversationScope(conversationId, ownerPrincipalId)
+          : await this.store.listActiveForConversation(conversationId, ownerPrincipalId);
     const now = this.#deps.clock.now();
-    return rows.map((row) => {
-      const bot = row.botId === null ? null : this.#deps.bots.get(row.botId);
-      return {
+    const entries: ScheduleEntry[] = [];
+    for (const row of rows) {
+      const bot = row.botId === null ? null : await this.#deps.bots.get(row.botId);
+      entries.push({
         ...row,
         botName: bot?.profile.identity.name ?? bot?.name ?? null,
-        deferredReason: this.#deferredReason(row, bot?.profile ?? null, now),
-      };
-    });
+        deferredReason: await this.#deferredReason(row, bot?.profile ?? null, now),
+      });
+    }
+    return entries;
   }
 
   /** Display title of a schedule (D80: the 「⏰ 标题」 tag of a scheduled turn's reply). */
-  displayTitle(scheduleId: string): string | null {
-    const row = this.store.get(scheduleId);
+  async displayTitle(scheduleId: string): Promise<string | null> {
+    const row = await this.store.get(scheduleId);
     return row === null ? null : scheduleDisplayTitle(row);
   }
 
   /** list_schedules tool: the bot's own active tasks in one conversation. */
-  listForBotInConversation(botId: string, conversationId: string): Schedule[] {
-    return this.store.listActiveForBotInConversation(botId, conversationId);
+  async listForBotInConversation(botId: string, conversationId: string): Promise<Schedule[]> {
+    return await this.store.listActiveForBotInConversation(botId, conversationId);
   }
 
   /** Live guard verdict for an active task that cannot fire right now. */
-  #deferredReason(
+  async #deferredReason(
     row: StoredSchedule,
     profile: BotProfile | null,
     now: number,
-  ): string | null {
+  ): Promise<string | null> {
     // Workbench rows are not held back by the proactive guardrails (D90).
     if (row.status !== 'active' || profile === null || row.botId === null) return null;
     if (row.origin === 'workbench') return null;
-    const verdict = this.#verdictFor(profile, row.botId, now, row.ownerPrincipalId ?? null);
+    const verdict = await this.#verdictFor(profile, row.botId, now, row.ownerPrincipalId ?? null);
     return verdict.kind === 'defer' ? guardReasonText(verdict.reason) : null;
   }
 
-  #verdictFor(
+  async #verdictFor(
     profile: BotProfile,
     botId: string,
     now: number,
     ownerPrincipalId?: string | null,
-  ): GuardVerdict {
+  ): Promise<GuardVerdict> {
     return evaluateGuard({
       behavior: profile.behavior,
       now,
       timeZone: this.#deps.timeZone,
       // 62.11 C13：上限预检与实际触发同一 (Bot, 主体) 口径。
-      sentToday: this.sentProactiveCount(botId, ownerPrincipalId ?? null),
+      sentToday: await this.sentProactiveCount(botId, ownerPrincipalId ?? null),
       isEvent: false,
     });
   }

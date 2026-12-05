@@ -22,7 +22,7 @@ import {
 } from '@kepcup/shared';
 import { rmSync } from '../infra/fs-rm.js';
 import { shareInboxDir, shareInboxRoot, type AppPaths } from '../infra/paths.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { AttachmentsService } from '../domain/attachments.js';
@@ -69,7 +69,7 @@ export interface ShareSweepResult {
 }
 
 export interface ShareIntakeServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   paths: AppPaths;
   clock: Clock;
   logger: CoreLogger;
@@ -82,7 +82,7 @@ export interface ShareIntakeServiceDeps {
 }
 
 export class ShareIntakeService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #paths: AppPaths;
   readonly #clock: Clock;
   readonly #logger: CoreLogger;
@@ -110,15 +110,14 @@ export class ShareIntakeService {
    * 分享目标快照（`share.targets`）：只有 id、显示名、类型与归档状态——不含
    * 密钥、消息、备注与头像文件。管家作为 Bot 出现在列表里。
    */
-  targets(): ShareTargets {
-    const bots = this.#bots.listActive().map((bot) => ({
+  async targets(): Promise<ShareTargets> {
+    const bots = (await this.#bots.listActive()).map((bot) => ({
       id: bot.id,
       name: bot.name,
       kind: 'bot' as const,
       archived: false,
     }));
-    const projects = this.#conversations
-      .list()
+    const projects = (await this.#conversations.list())
       .filter((conversation) => conversation.type === 'project')
       .map((conversation) => ({
         id: conversation.id,
@@ -136,12 +135,12 @@ export class ShareIntakeService {
    * 有一条消息。失败不丢文件——状态写 `failed_target` / `failed`，文件留在
    * core inbox 等恢复面板重试或删除。
    */
-  consume(input: ShareConsumeInput): ShareConsumeOutput {
+  async consume(input: ShareConsumeInput): Promise<ShareConsumeOutput> {
     const intakeId = input.intakeId;
     if (!isShareIntakeId(intakeId)) {
       throw new AppError('SHARE_INTAKE_INVALID', '分享批次 id 非法');
     }
-    const existing = this.#row(intakeId);
+    const existing = await this.#row(intakeId);
     if (existing !== null) {
       if (existing.state === 'done') {
         return {
@@ -178,32 +177,39 @@ export class ShareIntakeService {
     let prepared: {
       message: { id: string; attachments: Array<{ id: string }> };
       conversationId: string;
-      wake: () => { runId: string | null };
+      wake: () => Promise<{ runId: string | null }>;
     };
     try {
       const files = this.#validateFiles(intakeId, input.files);
-      const tx = this.#db.transaction(() => {
-        this.#upsertIntake(intakeId, input.target);
-        const conversationId = this.#resolveTarget(input.target);
-        const attachmentIds = files.map((file) =>
-          this.#uploadAttachment(conversationId, file.bytes, file.originalName, file.mime),
+      // 事务里只落库：目标解析、附件上传、消息发送都是副作用，按「提交后再做」的
+      // 规则放在事务外；`processing` 先落库，崩溃后由 sweep 打回重试。
+      await this.#upsertIntake(intakeId, input.target);
+      const conversationId = await this.#resolveTarget(input.target);
+      const attachmentIds: string[] = [];
+      for (const file of files) {
+        attachmentIds.push(
+          await this.#uploadAttachment(conversationId, file.bytes, file.originalName, file.mime),
         );
-        const sent = this.#orchestrator.sendShareMessage(conversationId, {
-          text: input.note,
-          attachmentIds,
-          shareIntakeId: intakeId,
-        });
-        this.#db
-          .prepare(
-            'update share_intakes set state = ?, message_id = ?, conversation_id = ?, error_code = NULL, error_message = NULL, updated_at = ? where id = ?',
-          )
-          .run('done', sent.message.id, conversationId, this.#clock.now(), intakeId);
-        return { message: sent.message, conversationId, wake: sent.wake };
+      }
+      const sent = await this.#orchestrator.sendShareMessage(conversationId, {
+        text: input.note,
+        attachmentIds,
+        shareIntakeId: intakeId,
       });
-      prepared = tx.immediate();
+      await this.#db.transaction(
+        async (tx) => {
+          await tx
+            .prepare(
+              'update share_intakes set state = ?, message_id = ?, conversation_id = ?, error_code = NULL, error_message = NULL, updated_at = ? where id = ?',
+            )
+            .run('done', sent.message.id, conversationId, this.#clock.now(), intakeId);
+        },
+        { mode: 'immediate' },
+      );
+      prepared = { message: sent.message, conversationId, wake: sent.wake };
     } catch (error) {
       const failure = classifyFailure(error);
-      this.#markFailed(intakeId, input.target, failure);
+      await this.#markFailed(intakeId, input.target, failure);
       this.#logger.warn(
         {
           intakeId,
@@ -222,7 +228,7 @@ export class ShareIntakeService {
 
     // 提交后：唤醒既有路由（项目组走 D92，私聊走目录闸门）。
     try {
-      prepared.wake();
+      await prepared.wake();
     } catch (error) {
       // 投递失败不回滚消息（与 sendMessage 同一约定）。
       this.#logger.warn(
@@ -243,12 +249,12 @@ export class ShareIntakeService {
   // --- 失败恢复 -------------------------------------------------------------
 
   /** 失败列表（`share.failed.list`）：失败与目标失效的批次。 */
-  listFailed(): ShareFailedItem[] {
-    const rows = this.#db
+  async listFailed(): Promise<ShareFailedItem[]> {
+    const rows = (await this.#db
       .prepare(
         "select * from share_intakes where state in ('failed_target', 'failed') order by created_at",
       )
-      .all() as ShareIntakeRow[];
+      .all()) as ShareIntakeRow[];
     return rows.map((row) => {
       const manifest = this.#manifestOf(row.id);
       return {
@@ -269,8 +275,8 @@ export class ShareIntakeService {
   }
 
   /** 重选目标并重试（`share.failed.retry`）。 */
-  retry(input: ShareFailedRetryInput): ShareFailedRetryOutput {
-    const row = this.#row(input.intakeId);
+  async retry(input: ShareFailedRetryInput): Promise<ShareFailedRetryOutput> {
+    const row = await this.#row(input.intakeId);
     if (row === null) {
       throw new AppError('NOT_FOUND', `分享批次 ${input.intakeId} 不存在`);
     }
@@ -286,7 +292,7 @@ export class ShareIntakeService {
       throw new AppError('SHARE_INTAKE_INVALID', '分享文件已丢失，无法重试');
     }
     const dir = shareInboxDir(this.#paths, input.intakeId);
-    const result = this.consume({
+    const result = await this.consume({
       intakeId: input.intakeId,
       target: input.target,
       note: manifest.note,
@@ -309,14 +315,16 @@ export class ShareIntakeService {
 
   /** 删除失败批次（`share.failed.discard`）：行与 core inbox 一起删；已发出的
    * 消息属于会话历史，不回收。 */
-  discard(input: { intakeId: string }): void {
+  async discard(input: { intakeId: string }): Promise<void> {
     if (!isShareIntakeId(input.intakeId)) {
       throw new AppError('SHARE_INTAKE_INVALID', '分享批次 id 非法');
     }
-    const tx = this.#db.transaction(() => {
-      this.#db.prepare('delete from share_intakes where id = ?').run(input.intakeId);
-    });
-    tx.immediate();
+    await this.#db.transaction(
+      async (tx) => {
+        await tx.prepare('delete from share_intakes where id = ?').run(input.intakeId);
+      },
+      { mode: 'immediate' },
+    );
     this.#cleanupInbox(input.intakeId);
   }
 
@@ -329,7 +337,7 @@ export class ShareIntakeService {
    * 补消费掉——否则 received 行既不进恢复面板（listFailed 只列 failed*）也没
    * 有别的出口，会永久滞留（黑洞）。
    */
-  scanInbox(): string[] {
+  async scanInbox(): Promise<string[]> {
     const root = shareInboxRoot(this.#paths);
     let names: string[];
     try {
@@ -342,12 +350,12 @@ export class ShareIntakeService {
     const recovered: string[] = [];
     for (const name of names) {
       if (!isShareIntakeId(name)) continue;
-      const row = this.#row(name);
+      const row = await this.#row(name);
       if (row !== null && row.state !== 'received') continue;
       const manifest = this.#manifestOf(name);
       if (manifest === null) continue;
       const dir = shareInboxDir(this.#paths, name);
-      const result = this.consume({
+      const result = await this.consume({
         intakeId: name,
         target: manifest.target,
         note: manifest.note,
@@ -370,7 +378,7 @@ export class ShareIntakeService {
    * 始终没被补消费掉的（目录已丢或反复崩溃）也在 7 天 TTL 里连同目录清理，
    * 不留永久滞留行。
    */
-  sweep(): ShareSweepResult {
+  async sweep(): Promise<ShareSweepResult> {
     const now = this.#clock.now();
     const result: ShareSweepResult = {
       resetProcessing: 0,
@@ -380,91 +388,97 @@ export class ShareIntakeService {
       orphanInboxDirs: 0,
     };
 
-    const stale = this.#db
+    const stale = (await this.#db
       .prepare("select id from share_intakes where state = 'processing' and updated_at < ?")
-      .all(now - SHARE_PROCESSING_STALE_MS) as Array<{ id: string }>;
+      .all(now - SHARE_PROCESSING_STALE_MS)) as Array<{ id: string }>;
     for (const row of stale) {
-      this.#db
+      await this.#db
         .prepare("update share_intakes set state = 'received', updated_at = ? where id = ?")
         .run(now, row.id);
       result.resetProcessing += 1;
     }
 
-    const expired = this.#db
+    const expired = (await this.#db
       .prepare(
         "select id, state from share_intakes where state in ('failed_target', 'failed', 'done', 'received') and created_at < ?",
       )
-      .all(now - SHARE_FAILED_TTL_MS) as Array<{ id: string; state: string }>;
+      .all(now - SHARE_FAILED_TTL_MS)) as Array<{ id: string; state: string }>;
     for (const row of expired) {
-      this.#db.prepare('delete from share_intakes where id = ?').run(row.id);
+      await this.#db.prepare('delete from share_intakes where id = ?').run(row.id);
       if (row.state === 'done') result.expiredDone += 1;
       else if (row.state === 'received') result.expiredReceived += 1;
       else result.expiredFailed += 1;
       this.#cleanupInbox(row.id);
     }
 
-    result.orphanInboxDirs = this.#sweepOrphanInboxDirs(now);
+    result.orphanInboxDirs = await this.#sweepOrphanInboxDirs(now);
     return result;
   }
 
   // --- 内部 -----------------------------------------------------------------
 
-  #row(intakeId: string): ShareIntakeRow | null {
-    const row = this.#db.prepare('select * from share_intakes where id = ?').get(intakeId) as
+  async #row(intakeId: string, db: Database = this.#db): Promise<ShareIntakeRow | null> {
+    const row = (await db.prepare('select * from share_intakes where id = ?').get(intakeId)) as
       ShareIntakeRow | undefined;
     return row ?? null;
   }
 
-  #upsertIntake(intakeId: string, target: ShareTarget): void {
+  async #upsertIntake(
+    intakeId: string,
+    target: ShareTarget,
+    db: Database = this.#db,
+  ): Promise<void> {
     const now = this.#clock.now();
-    const existing = this.#row(intakeId);
+    const existing = await this.#row(intakeId, db);
     if (existing === null) {
-      this.#db
+      await db
         .prepare(
           'insert into share_intakes (id, state, target_kind, target_id, attempts, created_at, updated_at) values (?, ?, ?, ?, 0, ?, ?)',
         )
         .run(intakeId, 'processing', target.kind, target.id, now, now);
       return;
     }
-    this.#db
+    await db
       .prepare(
         'update share_intakes set state = ?, target_kind = ?, target_id = ?, attempts = attempts + 1, error_code = NULL, error_message = NULL, updated_at = ? where id = ?',
       )
       .run('processing', target.kind, target.id, now, intakeId);
   }
 
-  #markFailed(
+  async #markFailed(
     intakeId: string,
     target: ShareTarget,
     failure: { state: 'failed_target' | 'failed'; code: string; message: string },
-  ): void {
+  ): Promise<void> {
     const now = this.#clock.now();
-    const tx = this.#db.transaction(() => {
-      const existing = this.#row(intakeId);
-      if (existing === null) {
-        this.#db
+    await this.#db.transaction(
+      async (tx) => {
+        const existing = await this.#row(intakeId, tx);
+        if (existing === null) {
+          await tx
+            .prepare(
+              'insert into share_intakes (id, state, target_kind, target_id, attempts, error_code, error_message, created_at, updated_at) values (?, ?, ?, ?, 0, ?, ?, ?, ?)',
+            )
+            .run(
+              intakeId,
+              failure.state,
+              target.kind,
+              target.id,
+              failure.code,
+              failure.message,
+              now,
+              now,
+            );
+          return;
+        }
+        await tx
           .prepare(
-            'insert into share_intakes (id, state, target_kind, target_id, attempts, error_code, error_message, created_at, updated_at) values (?, ?, ?, ?, 0, ?, ?, ?, ?)',
+            'update share_intakes set state = ?, target_kind = ?, target_id = ?, attempts = attempts + 1, error_code = ?, error_message = ?, updated_at = ? where id = ?',
           )
-          .run(
-            intakeId,
-            failure.state,
-            target.kind,
-            target.id,
-            failure.code,
-            failure.message,
-            now,
-            now,
-          );
-        return;
-      }
-      this.#db
-        .prepare(
-          'update share_intakes set state = ?, target_kind = ?, target_id = ?, attempts = attempts + 1, error_code = ?, error_message = ?, updated_at = ? where id = ?',
-        )
-        .run(failure.state, target.kind, target.id, failure.code, failure.message, now, intakeId);
-    });
-    tx.immediate();
+          .run(failure.state, target.kind, target.id, failure.code, failure.message, now, intakeId);
+      },
+      { mode: 'immediate' },
+    );
     this.#publish('share.failed.changed', { intakeId, state: failure.state });
   }
 
@@ -472,23 +486,23 @@ export class ShareIntakeService {
    * 目标解析：Bot → 私聊（没有就建；已归档就取消归档），项目组 → 项目根会话。
    * 目标已删 / 只读 → 失败，不发送。
    */
-  #resolveTarget(target: ShareTarget): string {
+  async #resolveTarget(target: ShareTarget): Promise<string> {
     if (target.kind === 'bot') {
-      const bot = this.#bots.get(target.id);
+      const bot = await this.#bots.get(target.id);
       if (bot === null || bot.status !== 'active') {
         throw new AppError('SHARE_TARGET_NOT_FOUND', '目标 Bot 不存在或已删除');
       }
-      const direct = this.#conversations.listDirectByBot(bot.id);
+      const direct = await this.#conversations.listDirectByBot(bot.id);
       if (direct.length > 0 && direct.every((conversation) => conversation.readOnly)) {
         throw new AppError('SHARE_TARGET_READ_ONLY', '目标对话为只读');
       }
-      const { conversation } = this.#conversations.openDirect(bot.id);
+      const { conversation } = await this.#conversations.openDirect(bot.id);
       if (conversation.archivedAt !== null && conversation.archivedAt !== undefined) {
-        this.#conversations.setArchived(conversation.id, false);
+        await this.#conversations.setArchived(conversation.id, false);
       }
       return conversation.id;
     }
-    const conversation = this.#conversations.get(target.id);
+    const conversation = await this.#conversations.get(target.id);
     if (conversation === null || conversation.type !== 'project') {
       throw new AppError('SHARE_TARGET_NOT_FOUND', '目标项目组不存在或已删除');
     }
@@ -496,7 +510,7 @@ export class ShareIntakeService {
       throw new AppError('SHARE_TARGET_READ_ONLY', '目标对话为只读');
     }
     if (conversation.archivedAt !== null && conversation.archivedAt !== undefined) {
-      this.#conversations.setArchived(conversation.id, false);
+      await this.#conversations.setArchived(conversation.id, false);
     }
     return conversation.id;
   }
@@ -561,13 +575,13 @@ export class ShareIntakeService {
     return validated;
   }
 
-  #uploadAttachment(
+  async #uploadAttachment(
     conversationId: string,
     bytes: Buffer,
     fileName: string,
     mime: string,
-  ): string {
-    const attachment = this.#attachments.upload({
+  ): Promise<string> {
+    const attachment = await this.#attachments.upload({
       conversationId,
       fileName,
       mime,
@@ -596,7 +610,7 @@ export class ShareIntakeService {
   }
 
   /** core inbox 里没有 DB 行、且过期的目录：清掉（崩溃遗留）。 */
-  #sweepOrphanInboxDirs(now: number): number {
+  async #sweepOrphanInboxDirs(now: number): Promise<number> {
     const root = shareInboxRoot(this.#paths);
     let names: string[];
     try {
@@ -608,7 +622,7 @@ export class ShareIntakeService {
     }
     let removed = 0;
     for (const name of names) {
-      if (this.#row(name) !== null) continue;
+      if ((await this.#row(name)) !== null) continue;
       const dir = path.join(root, name);
       try {
         const stat = statSync(dir);

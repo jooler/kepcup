@@ -77,21 +77,21 @@ export interface HandoverAdapter {
    * 盘点源 Bot 名下的这类资产。按条复制的资产（记忆）只在给了查询时列条目；没有查询时
    * 返回空，统计走 `summary`。
    */
-  inventory(botId: string, query?: InventoryQuery): HandoverEntry[];
+  inventory(botId: string, query?: InventoryQuery): Promise<HandoverEntry[]>;
   /** 盘点结果里这类资产的一行统计（如记忆的数量与按 kind 分布）；null = 不出。 */
-  summary?(botId: string): string | null;
+  summary?(botId: string): Promise<string | null>;
   /**
    * 存在、但永远不能移交的 key 的拒绝原因（如 `self_note` 记忆）：提议里出现即退回并
    * 说明原因，而不是当作编造的 key。null = 不是这种情况。
    */
-  refusal?(fromBotId: string, key: string): string | null;
+  refusal?(fromBotId: string, key: string): Promise<string | null>;
   /**
    * 盘点之外仍合法的 key（如 `model:<ref>`：可用模型列表里的任何 ref）。返回条目 =
    * 合法；null = 编造的 key。缺省只认盘点里的。
    */
-  resolve?(fromBotId: string, key: string): HandoverEntry | null;
+  resolve?(fromBotId: string, key: string): Promise<HandoverEntry | null>;
   /** 针对目标的校验：null = 可执行，否则是不可执行的原因（卡上置灰 / 执行时跳过）。 */
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null;
+  validate(ctx: HandoverContext, key: string, action: HandoverAction): Promise<string | null>;
   /**
    * 执行（阶段 2–4 的那部分：让 B 获得）。必须可重入：重复执行不重复建、不重复绑。
    * 失败抛错（错误文案进结果通知）。
@@ -110,13 +110,17 @@ export interface HandoverAdapter {
    * 崩溃恢复：这一项是否已经完整生效（例如邮箱已只绑 B）。为真则直接记 done，不再校验 /
    * 执行。缺省 = 依赖 `apply` 自身可重入。
    */
-  isApplied?(ctx: HandoverContext & { toBot: Bot }, key: string, action: HandoverAction): boolean;
+  isApplied?(
+    ctx: HandoverContext & { toBot: Bot },
+    key: string,
+    action: HandoverAction,
+  ): Promise<boolean>;
   /**
    * 执行时这一项没做成（重新校验不成立 → skipped，或 `apply` 抛错 → failed）：撤掉本次
    * 移交在接手方那边留下的半成品（如承诺联动的定时任务没移交成，B 的承诺副本要作废）。
    * best-effort、可重入；宿主吞掉它的异常。
    */
-  abandon?(ctx: HandoverContext & { toBot: Bot }, key: string): void;
+  abandon?(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<void>;
   /**
    * 后台条目的批量执行（Wiki：N 页一次提交）。宿主已对每项做过 `isApplied` / 校验，只传
    * 仍要执行的 key；返回每个 key 的结果（缺的记 failed）。必须可重入：重跑时已经做过的
@@ -130,5 +134,5 @@ export interface HandoverAdapter {
   /** 卡片与结果通知里的一行（「把邮箱 x 移交给 B」）。 */
   describe(entry: HandoverEntry, action: HandoverAction, toName: string): string;
   /** 卡片上的风险提示（如 A 正在运行的任务会被中断）。 */
-  warnings?(ctx: HandoverContext, entry: HandoverEntry, action: HandoverAction): string[];
+  warnings?(ctx: HandoverContext, entry: HandoverEntry, action: HandoverAction): Promise<string[]>;
 }

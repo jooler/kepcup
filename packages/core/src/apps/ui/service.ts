@@ -70,17 +70,17 @@ export interface McpAppUiDeps {
       cardType: string;
       cardAppUi: AppUiCard;
       runId?: string | null;
-    }): Message;
-    getById(id: string): Message | null;
+    }): Promise<Message>;
+    getById(id: string): Promise<Message | null>;
   };
   publishMessage(message: Message): void;
   /** 目录连接的工具上下文（审批卡的账号 / 应用名）；自定义 server 为 undefined。 */
-  appContextFor?: ((serverId: string) => AppToolContext | undefined) | undefined;
+  appContextFor?: ((serverId: string) => Promise<AppToolContext | undefined>) | undefined;
   /**
    * 该 server 是否允许显示 MCP Apps 界面（缺省 = 允许）。本机连接 / `developer` 分级的条目声明
    * `ui: false`：它们返回的 HTML 不可信，core 不发卡、不取资源、不服务页面（评审 A4）。
    */
-  uiAllowed?: ((serverId: string) => boolean) | undefined;
+  uiAllowed?: ((serverId: string) => Promise<boolean>) | undefined;
   secrets: { redact(text: string): string };
   shell: { openExternal(input: { url: string }): Promise<{ ok: boolean }> };
   clock: Clock;
@@ -192,9 +192,9 @@ export class McpAppUiService {
    * 工具成功返回后调用（`mcp/tools.ts`）。绝不抛错、绝不影响工具结果：任何失败只记 warn。
    * 返回发出的卡片消息（没有 UI 资源 / 无会话 / 超出每 run 上限则 null）。
    */
-  onToolResult(input: UiToolResultInput): Message | null {
+  async onToolResult(input: UiToolResultInput): Promise<Message | null> {
     try {
-      return this.#emitCard(input);
+      return await this.#emitCard(input);
     } catch (error) {
       this.#deps.logger.warn(
         {
@@ -207,12 +207,12 @@ export class McpAppUiService {
     }
   }
 
-  #emitCard(input: UiToolResultInput): Message | null {
+  async #emitCard(input: UiToolResultInput): Promise<Message | null> {
     const { identity, server, tool, result } = input;
     if (result.isError === true) return null;
     const resourceUri = mcpAppResourceUriOf(tool._meta) ?? mcpAppResourceUriOf(result._meta);
     if (resourceUri === null) return null;
-    if (this.#deps.uiAllowed?.(server.id) === false) return null;
+    if ((await this.#deps.uiAllowed?.(server.id)) === false) return null;
     if (identity.conversationId === null) return null;
     const emitted = this.#cardsByRun.get(identity.runId) ?? 0;
     if (identity.runId !== '' && emitted >= CARDS_PER_RUN_MAX) return null;
@@ -245,7 +245,7 @@ export class McpAppUiService {
       toolResult: toUiToolResult(result, redact, MCP_APP_RESULT_MAX_CHARS),
       ...(inputTruncated ? { inputTruncated: true } : {}),
     };
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: identity.conversationId,
       senderType: 'system',
       kind: 'card',
@@ -260,8 +260,8 @@ export class McpAppUiService {
   // --- 卡片挂载：登记资源 -------------------------------------------------------
 
   /** 卡片消息里的描述符（校验过；不是 `mcp_app` 卡则抛 NOT_FOUND）。 */
-  cardOf(messageId: string): { message: Message; card: AppUiCard } {
-    const message = this.#deps.messages.getById(messageId);
+  async cardOf(messageId: string): Promise<{ message: Message; card: AppUiCard }> {
+    const message = await this.#deps.messages.getById(messageId);
     const content = message?.content as { cardType?: unknown; appUi?: unknown } | undefined;
     if (
       message === null ||
@@ -276,12 +276,12 @@ export class McpAppUiService {
     return { message, card: parsed.data };
   }
 
-  #liveServer(serverId: string): McpServer {
-    const server = this.#deps.mcp.serverFor(serverId);
+  async #liveServer(serverId: string): Promise<McpServer> {
+    const server = await this.#deps.mcp.serverFor(serverId);
     if (server === undefined || !server.enabled) {
       throw new AppError('APP_UI_EXPIRED', '这个应用已断开或被停用，请重新连接后再试');
     }
-    if (this.#deps.uiAllowed?.(serverId) === false) {
+    if ((await this.#deps.uiAllowed?.(serverId)) === false) {
       throw new AppError('APP_UI_INVALID', '这个应用（未审核的本机连接）不允许显示界面');
     }
     return server;
@@ -292,8 +292,8 @@ export class McpAppUiService {
     input: { messageId: string },
     options: { signal?: AbortSignal } = {},
   ): Promise<AppsUiOpenOutput> {
-    const { message, card } = this.cardOf(input.messageId);
-    const server = this.#liveServer(card.serverId);
+    const { message, card } = await this.cardOf(input.messageId);
+    const server = await this.#liveServer(card.serverId);
     const read = await this.#deps.mcp.readResource(server, card.resourceUri, options);
     const parsed = parseUiResource(read, card.resourceUri, {
       loopbackOrigin: loopbackOriginOf(server.url),
@@ -332,12 +332,14 @@ export class McpAppUiService {
   async #appToolNames(server: McpServer): Promise<string[]> {
     try {
       const tools = await this.#deps.mcp.listTools(server, { countFailure: false });
-      return tools
-        .filter(
-          (tool) =>
-            isToolVisibleToApp(tool._meta) && this.#deps.mcp.toolApproved(server, tool.name),
-        )
-        .map((tool) => tool.name);
+      const names: string[] = [];
+      for (const tool of tools) {
+        if (!isToolVisibleToApp(tool._meta)) continue;
+        // The approval check reads the tool-lock / policy tables: async now,
+        // and a Promise used as a predicate would let every tool through.
+        if (await this.#deps.mcp.toolApproved(server, tool.name)) names.push(tool.name);
+      }
+      return names;
     } catch {
       return [];
     }
@@ -346,7 +348,11 @@ export class McpAppUiService {
   // --- 协议处理器取页面（平台方法 apps.ui.resource） -----------------------------
 
   /** 主进程协议处理器取已登记的页面：id 存在、未过期、host 匹配、所属应用仍在线。 */
-  resource(input: { resourceId: string; host: string; path?: string | undefined }): { html: string; csp: string } {
+  async resource(input: {
+    resourceId: string;
+    host: string;
+    path?: string | undefined;
+  }): Promise<{ html: string; csp: string }> {
     // D112 P2 审查修复：`/{resourceId}/{path}` 只对微应用包生效；MCP 应用页没有包子
     // 资源面，带 path 的 URL 维持原来「不接受」的行为（不静默回入口 HTML）。
     if (input.path !== undefined && input.path !== '') {
@@ -360,7 +366,7 @@ export class McpAppUiService {
     ) {
       throw new AppError('NOT_FOUND', '应用界面资源不存在或已过期');
     }
-    this.#liveServer(entry.serverId);
+    await this.#liveServer(entry.serverId);
     return { html: entry.html, csp: entry.csp };
   }
 
@@ -374,7 +380,7 @@ export class McpAppUiService {
     if (entry === undefined) {
       throw new AppError('APP_UI_EXPIRED', '应用界面已过期，请重新打开这张卡片');
     }
-    let server = this.#liveServer(entry.serverId);
+    let server = await this.#liveServer(entry.serverId);
     const argsJson = JSON.stringify(input.arguments);
     if (argsJson.length > MCP_APP_CALL_ARGS_MAX_CHARS) {
       throw new AppError('INVALID_INPUT', '工具参数过大');
@@ -396,7 +402,7 @@ export class McpAppUiService {
       if (
         tool === undefined ||
         !isToolVisibleToApp(tool._meta) ||
-        !this.#deps.mcp.toolApproved(server, input.toolName)
+        !(await this.#deps.mcp.toolApproved(server, input.toolName))
       ) {
         throw new AppError(
           'APP_UI_TOOL_NOT_ALLOWED',
@@ -425,7 +431,7 @@ export class McpAppUiService {
         conversationId: entry.conversationId,
         loopType: 'host',
       };
-      const context = this.#deps.appContextFor?.(server.id);
+      const context = await this.#deps.appContextFor?.(server.id);
       // 与模型调用同一条审批路径（策略 / 风险档 / 污点外发 / 工具停用），但来源是应用界面：写入类
       // 一律要人点（无人值守也不自动批准）、不认持续授权、只给「仅这一次」。
       try {
@@ -452,7 +458,7 @@ export class McpAppUiService {
       if (entry.abort.signal.aborted || this.store.get(entry.id) !== entry) {
         throw new AppError('APP_UI_EXPIRED', '应用界面已关闭，操作未执行');
       }
-      server = this.#liveServer(entry.serverId);
+      server = await this.#liveServer(entry.serverId);
       const result = await this.#deps.mcp.callTool(server, input.toolName, args, { signal });
       if (context !== undefined && result.isError !== true)
         this.#deps.gateway.markAppTaint(identity);

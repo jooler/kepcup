@@ -82,7 +82,7 @@ export function bindAgentMethods(services: CoreServices): Record<string, RpcMeth
       }),
     ),
     'agents.configure': method(agentsConfigureInputSchema, agentOutputSchema, async (input) => ({
-      agent: agents().configure(input),
+      agent: await agents().configure(input),
     })),
   };
 }

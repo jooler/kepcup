@@ -5,8 +5,12 @@ import {
   type AllowlistEntry,
   type AllowlistPlatform,
 } from '@kepcup/shared';
-import { matchAllowlistCommand, type AllowlistCheckContext, type AllowlistVerdict } from './allowlist-match.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import {
+  matchAllowlistCommand,
+  type AllowlistCheckContext,
+  type AllowlistVerdict,
+} from './allowlist-match.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface AllowlistRow {
@@ -51,35 +55,90 @@ function rowToEntry(row: AllowlistRow): AllowlistEntry {
 export const BUILTIN_PATTERNS: Record<AllowlistPlatform, string[]> = {
   posix: [
     // Inspect / list
-    'ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'file', 'stat', 'du', 'tree',
-    'which', 'grep', 'rg', 'find',
-    'echo', 'printf', 'true', 'false', 'dirname', 'basename', 'realpath', 'readlink',
+    'ls',
+    'pwd',
+    'cat',
+    'head',
+    'tail',
+    'wc',
+    'file',
+    'stat',
+    'du',
+    'tree',
+    'which',
+    'grep',
+    'rg',
+    'find',
+    'echo',
+    'printf',
+    'true',
+    'false',
+    'dirname',
+    'basename',
+    'realpath',
+    'readlink',
     'uname',
     // Read-only git (`git branch` is listing-only in allowlist-match; repository
     // config that runs programs makes exempt git commands ask, see the gateway)
-    'git status', 'git diff', 'git log', 'git show',
-    'git branch', 'git rev-parse', 'git describe', 'git blame',
-    'git ls-files', 'git ls-tree', 'git shortlog',
+    'git status',
+    'git diff',
+    'git log',
+    'git show',
+    'git branch',
+    'git rev-parse',
+    'git describe',
+    'git blame',
+    'git ls-files',
+    'git ls-tree',
+    'git shortlog',
     // Version probes only (exact prefix; never bare `npm` / `node`)
-    'node --version', 'node -v',
-    'npm --version', 'npm -v',
-    'python --version', 'python -V',
-    'python3 --version', 'python3 -V',
-    'pip --version', 'pip3 --version',
-    'tsc --version', 'eslint --version', 'prettier --version',
-    'ruby --version', 'php --version',
+    'node --version',
+    'node -v',
+    'npm --version',
+    'npm -v',
+    'python --version',
+    'python -V',
+    'python3 --version',
+    'python3 -V',
+    'pip --version',
+    'pip3 --version',
+    'tsc --version',
+    'eslint --version',
+    'prettier --version',
+    'ruby --version',
+    'php --version',
   ],
   windows: [
-    'dir', 'type', 'Get-ChildItem', 'Get-Content', 'Select-String', 'Get-Location',
-    'echo', 'Write-Output',
-    'git status', 'git diff', 'git log', 'git show',
-    'git branch', 'git rev-parse', 'git describe', 'git blame',
-    'git ls-files', 'git ls-tree', 'git shortlog',
-    'node --version', 'node -v',
-    'npm --version', 'npm -v',
-    'python --version', 'python -V',
-    'python3 --version', 'python3 -V',
-    'tsc --version', 'eslint --version', 'prettier --version',
+    'dir',
+    'type',
+    'Get-ChildItem',
+    'Get-Content',
+    'Select-String',
+    'Get-Location',
+    'echo',
+    'Write-Output',
+    'git status',
+    'git diff',
+    'git log',
+    'git show',
+    'git branch',
+    'git rev-parse',
+    'git describe',
+    'git blame',
+    'git ls-files',
+    'git ls-tree',
+    'git shortlog',
+    'node --version',
+    'node -v',
+    'npm --version',
+    'npm -v',
+    'python --version',
+    'python -V',
+    'python3 --version',
+    'python3 -V',
+    'tsc --version',
+    'eslint --version',
+    'prettier --version',
   ],
 };
 
@@ -90,8 +149,13 @@ export const BUILTIN_PATTERNS: Record<AllowlistPlatform, string[]> = {
  */
 export const RETIRED_BUILTIN_PATTERNS: Record<AllowlistPlatform, string[]> = {
   posix: [
-    'pnpm --version', 'pnpm -v', 'yarn --version', 'yarn -v',
-    'cargo --version', 'rustc --version', 'go version',
+    'pnpm --version',
+    'pnpm -v',
+    'yarn --version',
+    'yarn -v',
+    'cargo --version',
+    'rustc --version',
+    'go version',
   ],
   windows: ['pnpm --version', 'pnpm -v', 'yarn --version', 'yarn -v', 'go version'],
 };
@@ -105,29 +169,35 @@ export function platformOf(osPlatform: string): AllowlistPlatform {
  * platform; users add custom prefixes at their own risk (设置页提示).
  */
 export class AllowlistService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
   readonly #platform: AllowlistPlatform;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock; osPlatform: string }) {
+  /**
+   * 内建条目种子的完成信号：构造函数不能 await，而所有公开方法（含 match）
+   * 都应看到「已经种好」的表，所以每个入口先 await 它一次。
+   */
+  readonly #ready: Promise<void>;
+
+  constructor(deps: { db: Database; clock: Clock; osPlatform: string }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#platform = platformOf(deps.osPlatform);
-    this.#seed();
+    this.#ready = this.#seed();
   }
 
   get platform(): AllowlistPlatform {
     return this.#platform;
   }
 
-  #seed(): void {
+  async #seed(): Promise<void> {
     // Retired built-ins go away (their rows were seeded enabled; a user-added
     // custom row with the same text stays — that one is the user's decision).
     const retire = this.#db.prepare(
       'delete from command_allowlist where platform = ? and pattern = ? and builtin = 1',
     );
     for (const pattern of RETIRED_BUILTIN_PATTERNS[this.#platform]) {
-      retire.run(this.#platform, pattern);
+      await retire.run(this.#platform, pattern);
     }
     // Insert any missing built-ins (first install and later list expansions).
     // Never re-enable a built-in the user turned off: match on platform+pattern.
@@ -140,22 +210,24 @@ export class AllowlistService {
       'select 1 as ok from command_allowlist where platform = ? and pattern = ? limit 1',
     );
     for (const pattern of BUILTIN_PATTERNS[this.#platform]) {
-      if (exists.get(this.#platform, pattern) !== undefined) continue;
-      insert.run(newId('alw'), this.#platform, pattern, this.#clock.now());
+      if ((await exists.get(this.#platform, pattern)) !== undefined) continue;
+      await insert.run(newId('alw'), this.#platform, pattern, this.#clock.now());
     }
   }
 
-  list(): AllowlistEntry[] {
-    const rows = this.#db
+  async list(): Promise<AllowlistEntry[]> {
+    await this.#ready;
+    const rows = (await this.#db
       .prepare('select * from command_allowlist order by builtin desc, pattern')
-      .all() as AllowlistRow[];
+      .all()) as AllowlistRow[];
     return rows.map(rowToEntry);
   }
 
-  listEnabled(platform: AllowlistPlatform = this.#platform): string[] {
-    const rows = this.#db
+  async listEnabled(platform: AllowlistPlatform = this.#platform): Promise<string[]> {
+    await this.#ready;
+    const rows = (await this.#db
       .prepare('select * from command_allowlist where platform = ? and enabled = 1')
-      .all(platform) as AllowlistRow[];
+      .all(platform)) as AllowlistRow[];
     return rows.map((r) => r.pattern);
   }
 
@@ -164,34 +236,37 @@ export class AllowlistService {
    * the prefix would exempt arbitrary code, network or destructive commands —
    * the shared `allowlistPatternRefusal` the approval card also uses.
    */
-  add(pattern: string): AllowlistEntry[] {
+  async add(pattern: string): Promise<AllowlistEntry[]> {
+    await this.#ready;
     const trimmed = pattern.trim();
     const refusal = allowlistPatternRefusal(trimmed);
     if (refusal !== null) throw new AppError('INVALID_INPUT', refusal);
-    this.#db
+    await this.#db
       .prepare(
         'insert into command_allowlist (id, platform, pattern, builtin, enabled, created_at) values (?, ?, ?, 0, 1, ?)',
       )
       .run(newId('alw'), this.#platform, trimmed, this.#clock.now());
-    return this.list();
+    return await this.list();
   }
 
-  update(id: string, enabled: boolean): AllowlistEntry[] {
-    this.#db
+  async update(id: string, enabled: boolean): Promise<AllowlistEntry[]> {
+    await this.#ready;
+    await this.#db
       .prepare('update command_allowlist set enabled = ? where id = ?')
       .run(enabled ? 1 : 0, id);
-    return this.list();
+    return await this.list();
   }
 
   /** Restores the defaults: custom rows gone, built-ins re-enabled. */
-  reset(): AllowlistEntry[] {
-    this.#db
+  async reset(): Promise<AllowlistEntry[]> {
+    await this.#ready;
+    await this.#db
       .prepare('delete from command_allowlist where platform = ? and builtin = 0')
       .run(this.#platform);
-    this.#db
+    await this.#db
       .prepare('update command_allowlist set enabled = 1 where platform = ?')
       .run(this.#platform);
-    return this.list();
+    return await this.list();
   }
 
   /**
@@ -200,20 +275,21 @@ export class AllowlistService {
    * entry — those are not proven read-only, so callers keep the D75 read-only
    * and D73 taint guards for them (review P1).
    */
-  match(
+  async match(
     command: string,
     ctx: Omit<AllowlistCheckContext, 'platform' | 'entries'>,
-  ): AllowlistVerdict & { custom: boolean } {
-    const rows = this.#db
+  ): Promise<AllowlistVerdict & { custom: boolean }> {
+    await this.#ready;
+    const rows = (await this.#db
       .prepare('select pattern, builtin from command_allowlist where platform = ? and enabled = 1')
-      .all(this.#platform) as Array<{ pattern: string; builtin: number }>;
+      .all(this.#platform)) as Array<{ pattern: string; builtin: number }>;
     const norm = (p: string) => p.trim().split(/\s+/).join(' ');
     const builtins = new Set(rows.filter((r) => r.builtin === 1).map((r) => norm(r.pattern)));
     const ordered = [
       ...rows.filter((r) => r.builtin === 1),
       ...rows.filter((r) => r.builtin !== 1),
     ].map((r) => r.pattern);
-    const verdict = matchAllowlistCommand(command, {
+    const verdict = await matchAllowlistCommand(command, {
       platform: this.#platform,
       entries: ordered,
       ...ctx,

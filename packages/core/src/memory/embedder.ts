@@ -19,7 +19,12 @@ export interface Embedder {
   id: string;
   /** Vector dimension; null until the first successful embed (vendor). */
   dim: number | null;
-  ready(): boolean;
+  /**
+   * Whether the source can embed right now. A probe, not a cached flag: the
+   * vendor source answers from configuration that lives in the database, so
+   * the answer is awaited (the local source only checks files).
+   */
+  ready(): Promise<boolean>;
   embed(texts: string[]): Promise<Float32Array[]>;
 }
 
@@ -32,18 +37,29 @@ export interface Embedder {
 export interface GatewayEmbedderDeps {
   provider: string;
   model: string;
-  ready(): boolean;
+  ready(): Promise<boolean>;
   embed(texts: string[]): Promise<number[][]>;
-  getPersistedDim?: () => number | null;
+  /** The dimension recorded in settings — a database read, so awaited. */
+  getPersistedDim?: () => Promise<number | null>;
 }
 
 export class GatewayEmbedder implements Embedder {
   readonly #deps: GatewayEmbedderDeps;
   #dim: number | null;
 
-  constructor(deps: GatewayEmbedderDeps) {
+  private constructor(deps: GatewayEmbedderDeps, persistedDim: number | null) {
     this.#deps = deps;
-    this.#dim = deps.getPersistedDim?.() ?? null;
+    this.#dim = persistedDim;
+  }
+
+  /**
+   * Builds the embedder after reading the persisted dimension. A factory
+   * instead of a constructor because that read is a database access: `dim` is
+   * a getter and cannot be awaited, so the value has to be in hand before the
+   * instance exists.
+   */
+  static async create(deps: GatewayEmbedderDeps): Promise<GatewayEmbedder> {
+    return new GatewayEmbedder(deps, (await deps.getPersistedDim?.()) ?? null);
   }
 
   get id(): string {
@@ -54,8 +70,8 @@ export class GatewayEmbedder implements Embedder {
     return this.#dim;
   }
 
-  ready(): boolean {
-    return this.#deps.ready();
+  async ready(): Promise<boolean> {
+    return await this.#deps.ready();
   }
 
   async embed(texts: string[]): Promise<Float32Array[]> {
@@ -162,7 +178,7 @@ export class LocalEmbedder implements Embedder {
     }
   }
 
-  ready(): boolean {
+  async ready(): Promise<boolean> {
     const { modelDir, runtimeDir } = this.#options;
     if (modelDir === null || runtimeDir === null) return false;
     try {
@@ -178,7 +194,7 @@ export class LocalEmbedder implements Embedder {
   }
 
   async embed(texts: string[]): Promise<Float32Array[]> {
-    if (!this.ready()) {
+    if (!(await this.ready())) {
       throw new AppError(
         'PROVIDER_UNAVAILABLE',
         '本地向量模型或 ONNX 运行库未安装（设置-向量来源可查看状态）',

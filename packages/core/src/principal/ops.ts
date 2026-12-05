@@ -1,5 +1,5 @@
 import { AppError, newId, type Message, type Workdir } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type {
@@ -40,7 +40,7 @@ export interface PrincipalCardPatch {
 }
 
 export interface PrincipalOpsDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   conversations: ConversationsService;
@@ -79,8 +79,8 @@ export class PrincipalOps {
     return this.#deps.principals?.describe(principalId)?.name || principalId;
   }
 
-  #requireRosterConversation(conversationId: string, action: string): void {
-    const conversation = this.#deps.conversations.getOrThrow(conversationId);
+  async #requireRosterConversation(conversationId: string, action: string): Promise<void> {
+    const conversation = await this.#deps.conversations.getOrThrow(conversationId);
     // The roster table only backs dm / project conversations (62.11 C3): a
     // direct chat's single principal lives in `owner_principal_id` instead.
     if (conversation.type !== 'project' && conversation.type !== 'dm') {
@@ -92,15 +92,19 @@ export class PrincipalOps {
   }
 
   /** Marks the row active again (or creates it) and announces the join. */
-  join(conversationId: string, principalId: string, role: ConversationPrincipalRole): void {
-    this.#requireRosterConversation(conversationId, '加入会话');
+  async join(
+    conversationId: string,
+    principalId: string,
+    role: ConversationPrincipalRole,
+  ): Promise<void> {
+    await this.#requireRosterConversation(conversationId, '加入会话');
     const id = principalId.trim();
     if (id.length === 0) throw new AppError('INVALID_INPUT', '缺少主体 id');
-    if (this.#deps.conversations.hasPrincipal(conversationId, id)) {
+    if (await this.#deps.conversations.hasPrincipal(conversationId, id)) {
       throw new AppError('INVALID_INPUT', '主体已在本会话中');
     }
     const now = this.#deps.clock.now();
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         `insert into conversation_principals (conversation_id, principal_id, role, joined_at, left_at)
          values (?, ?, ?, ?, null)
@@ -109,27 +113,37 @@ export class PrincipalOps {
       )
       .run(conversationId, id, role, now);
     this.#deps.logger.info({ conversationId, principalId: id, role }, 'principal joined');
-    this.#deps.orchestrator.appendHostSystemMessage(conversationId, `${this.#nameOf(id)} 已加入`);
+    await this.#deps.orchestrator.appendHostSystemMessage(
+      conversationId,
+      `${this.#nameOf(id)} 已加入`,
+    );
   }
 
   /** Writes `left_at` (the row stays for audit trails) and announces the leave. */
-  leave(conversationId: string, principalId: string): void {
-    this.#requireRosterConversation(conversationId, '离开会话');
+  async leave(conversationId: string, principalId: string): Promise<void> {
+    await this.#requireRosterConversation(conversationId, '离开会话');
     const id = principalId.trim();
-    const result = this.#deps.db
+    const result = await this.#deps.db
       .prepare(
         'update conversation_principals set left_at = ? where conversation_id = ? and principal_id = ? and left_at is null',
       )
       .run(this.#deps.clock.now(), conversationId, id);
     if (result.changes === 0) return;
     this.#deps.logger.info({ conversationId, principalId: id }, 'principal left');
-    this.#deps.orchestrator.appendHostSystemMessage(conversationId, `${this.#nameOf(id)} 已离开`);
+    await this.#deps.orchestrator.appendHostSystemMessage(
+      conversationId,
+      `${this.#nameOf(id)} 已离开`,
+    );
   }
 
   /** Updates the role of an active principal; inactive rows are not resurrected. */
-  setRole(conversationId: string, principalId: string, role: ConversationPrincipalRole): void {
-    this.#requireRosterConversation(conversationId, '设置会话角色');
-    const result = this.#deps.db
+  async setRole(
+    conversationId: string,
+    principalId: string,
+    role: ConversationPrincipalRole,
+  ): Promise<void> {
+    await this.#requireRosterConversation(conversationId, '设置会话角色');
+    const result = await this.#deps.db
       .prepare(
         'update conversation_principals set role = ? where conversation_id = ? and principal_id = ? and left_at is null',
       )
@@ -138,29 +152,29 @@ export class PrincipalOps {
       throw new AppError('NOT_FOUND', '主体不在本会话的在册名单中');
     }
     this.#deps.publish('conversation.updated', {
-      conversation: this.#deps.conversations.getOrThrow(conversationId),
+      conversation: await this.#deps.conversations.getOrThrow(conversationId),
     });
   }
 
   /** Active (not left) principals of the conversation, in join order. */
-  list(conversationId: string): ConversationPrincipal[] {
-    return this.#deps.conversations.principals(conversationId);
+  async list(conversationId: string): Promise<ConversationPrincipal[]> {
+    return await this.#deps.conversations.principals(conversationId);
   }
 
   /** Whether the principal is an active participant (left rows excluded). */
-  hasPrincipal(conversationId: string, principalId: string): boolean {
-    return this.#deps.conversations.hasPrincipal(conversationId, principalId);
+  async hasPrincipal(conversationId: string, principalId: string): Promise<boolean> {
+    return await this.#deps.conversations.hasPrincipal(conversationId, principalId);
   }
 
   /** Reuses the T1 dm opener (existing dm reused, otherwise created). */
-  openDm(principalIds: string[]): { conversationId: string; created: boolean } {
-    const { conversation, created } = this.#deps.conversations.openDm(principalIds);
+  async openDm(principalIds: string[]): Promise<{ conversationId: string; created: boolean }> {
+    const { conversation, created } = await this.#deps.conversations.openDm(principalIds);
     return { conversationId: conversation.id, created };
   }
 
   /** Host-written system message (`host_notice`, user-visible). */
-  appendSystemMessage(conversationId: string, text: string): Message {
-    return this.#deps.orchestrator.appendHostSystemMessage(conversationId, text);
+  async appendSystemMessage(conversationId: string, text: string): Promise<Message> {
+    return await this.#deps.orchestrator.appendHostSystemMessage(conversationId, text);
   }
 
   /**
@@ -169,70 +183,72 @@ export class PrincipalOps {
    * card rows (seq / preview bump); the payload is host-defined, so the write
    * stays in this seam instead of growing a generic slot on MessagesService.
    */
-  appendCard(conversationId: string, card: PrincipalCardInput): Message {
+  async appendCard(conversationId: string, card: PrincipalCardInput): Promise<Message> {
     const now = this.#deps.clock.now();
     const id = newId('msg');
     const created: { message: Message | null } = { message: null };
-    const run = this.#deps.db.transaction(() => {
-      const row = this.#deps.db
-        .prepare('select last_seq from conversations where id = ?')
-        .get(conversationId) as { last_seq: number } | undefined;
-      if (row === undefined) {
-        throw new AppError('NOT_FOUND', `Conversation ${conversationId} does not exist`);
-      }
-      const seq = row.last_seq + 1;
-      // Content shape: a `card` row whose payload rides the schema-known
-      // `hostCard` slot (shared cardContentSchema) — a bare top-level `text`
-      // would make the message parse as a text row and lose the payload.
-      const contentJson = JSON.stringify({
-        cardType: card.cardType,
-        hostCard: {
-          ...(card.text !== undefined ? { text: card.text } : {}),
-          data: card.data,
-        },
-      });
-      this.#deps.db
-        .prepare(
-          "insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, 'system', null, 'card', ?, null, '[]', null, null, 'normal', ?, null, null, null, null)",
-        )
-        .run(id, conversationId, seq, contentJson, now);
-      // A host card is conversation content: advance seq and the preview time
-      // (mirrors messages.append for non-ephemeral cards).
-      this.#deps.db
-        .prepare(
-          'update conversations set last_seq = ?, last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
-        )
-        .run(seq, now, conversationId);
-      created.message = {
-        id,
-        conversationId,
-        seq,
-        senderType: 'system',
-        senderBotId: null,
-        kind: 'card',
-        content: JSON.parse(contentJson) as Message['content'],
-        replyTo: null,
-        mentions: [],
-        attachments: [],
-        batchId: null,
-        runId: null,
-        status: 'normal',
-        editedAt: null,
-        createdAt: now,
-        ownerBotId: null,
-        taskId: null,
-        senderPrincipalId: null,
-        senderName: null,
-      } as Message;
-    });
-    run.immediate();
+    await this.#deps.db.transaction(
+      async (tx) => {
+        const row = (await tx
+          .prepare('select last_seq from conversations where id = ?')
+          .get(conversationId)) as { last_seq: number } | undefined;
+        if (row === undefined) {
+          throw new AppError('NOT_FOUND', `Conversation ${conversationId} does not exist`);
+        }
+        const seq = row.last_seq + 1;
+        // Content shape: a `card` row whose payload rides the schema-known
+        // `hostCard` slot (shared cardContentSchema) — a bare top-level `text`
+        // would make the message parse as a text row and lose the payload.
+        const contentJson = JSON.stringify({
+          cardType: card.cardType,
+          hostCard: {
+            ...(card.text !== undefined ? { text: card.text } : {}),
+            data: card.data,
+          },
+        });
+        await tx
+          .prepare(
+            "insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, 'system', null, 'card', ?, null, '[]', null, null, 'normal', ?, null, null, null, null)",
+          )
+          .run(id, conversationId, seq, contentJson, now);
+        // A host card is conversation content: advance seq and the preview time
+        // (mirrors messages.append for non-ephemeral cards).
+        await tx
+          .prepare(
+            'update conversations set last_seq = ?, last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
+          )
+          .run(seq, now, conversationId);
+        created.message = {
+          id,
+          conversationId,
+          seq,
+          senderType: 'system',
+          senderBotId: null,
+          kind: 'card',
+          content: JSON.parse(contentJson) as Message['content'],
+          replyTo: null,
+          mentions: [],
+          attachments: [],
+          batchId: null,
+          runId: null,
+          status: 'normal',
+          editedAt: null,
+          createdAt: now,
+          ownerBotId: null,
+          taskId: null,
+          senderPrincipalId: null,
+          senderName: null,
+        } as Message;
+      },
+      { mode: 'immediate' },
+    );
     const message = created.message;
     if (message === null) {
       throw new AppError('INTERNAL', '宿主卡片写入失败（事务未产出消息行）');
     }
     this.#deps.publish('message.created', { conversationId, message });
     this.#deps.publish('conversation.updated', {
-      conversation: this.#deps.conversations.getOrThrow(conversationId),
+      conversation: await this.#deps.conversations.getOrThrow(conversationId),
     });
     return message;
   }
@@ -242,8 +258,8 @@ export class PrincipalOps {
    * settings/host.ts) and publishes `message.updated`. Only rows this seam
    * wrote (host cards carry the `hostCard` slot) can be patched.
    */
-  updateCard(messageId: string, patch: PrincipalCardPatch): Message {
-    const existing = this.#deps.messages.getById(messageId);
+  async updateCard(messageId: string, patch: PrincipalCardPatch): Promise<Message> {
+    const existing = await this.#deps.messages.getById(messageId);
     const content = existing?.content as
       | { cardType?: unknown; hostCard?: { text?: string; data: Record<string, unknown> } }
       | undefined;
@@ -266,10 +282,10 @@ export class PrincipalOps {
         data: nextData,
       },
     });
-    this.#deps.db
+    await this.#deps.db
       .prepare('update messages set content_json = ? where id = ?')
       .run(contentJson, messageId);
-    const updated = this.#deps.messages.getById(messageId);
+    const updated = await this.#deps.messages.getById(messageId);
     if (updated === null) throw new AppError('NOT_FOUND', `Message ${messageId} does not exist`);
     this.#deps.publish('message.updated', {
       conversationId: updated.conversationId,
@@ -283,12 +299,17 @@ export class PrincipalOps {
    * preserving `deliverEventToBot` semantics: member / read-only / quiet-hours
    * handling included (a quiet-hours delivery is parked to the quiet end).
    */
-  wakeBot(conversationId: string, botId: string, eventText: string): void {
-    this.#deps.orchestrator.deliverEventToBot(botId, conversationId, HOST_WAKE_EVENT, eventText);
+  async wakeBot(conversationId: string, botId: string, eventText: string): Promise<void> {
+    await this.#deps.orchestrator.deliverEventToBot(
+      botId,
+      conversationId,
+      HOST_WAKE_EVENT,
+      eventText,
+    );
   }
 
   /** Creates a directory under the first workdir root and binds it (C9). */
-  provisionWorkdir(conversationId: string, name: string): Workdir {
-    return this.#deps.workdirRuntime.provisionWorkdir(conversationId, name);
+  async provisionWorkdir(conversationId: string, name: string): Promise<Workdir> {
+    return await this.#deps.workdirRuntime.provisionWorkdir(conversationId, name);
   }
 }

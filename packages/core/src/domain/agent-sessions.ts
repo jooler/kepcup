@@ -1,4 +1,4 @@
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 /**
  * 外部智能体会话复用记录（D72 P5，design 28 §7，表建于 main 0017；D75 按任务
@@ -54,19 +54,19 @@ function toRow(row: Row): AgentSessionRow {
 }
 
 export class AgentSessionsStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly db: Database) {}
 
-  get(
+  async get(
     botId: string,
     conversationId: string,
     agentId: string,
     taskId: string | null,
-  ): AgentSessionRow | null {
-    const row = this.db
+  ): Promise<AgentSessionRow | null> {
+    const row = (await this.db
       .prepare(
         'select * from agent_sessions where bot_id = ? and conversation_id = ? and agent_id = ? and task_id = ?',
       )
-      .get(botId, conversationId, agentId, taskId ?? '') as Row | undefined;
+      .get(botId, conversationId, agentId, taskId ?? '')) as Row | undefined;
     return row !== undefined ? toRow(row) : null;
   }
 
@@ -75,87 +75,101 @@ export class AgentSessionsStore {
    * the new task — one UPDATE; null when the source has no row or the new
    * task already has one (the caller then starts a new session).
    */
-  inheritTask(
+  async inheritTask(
     botId: string,
     conversationId: string,
     agentId: string,
     fromTaskId: string,
     toTaskId: string,
-  ): AgentSessionRow | null {
+  ): Promise<AgentSessionRow | null> {
     try {
-      const changed = this.db
-        .prepare(
-          'update agent_sessions set task_id = ? where bot_id = ? and conversation_id = ? and agent_id = ? and task_id = ?',
-        )
-        .run(toTaskId, botId, conversationId, agentId, fromTaskId).changes;
+      const changed = (
+        await this.db
+          .prepare(
+            'update agent_sessions set task_id = ? where bot_id = ? and conversation_id = ? and agent_id = ? and task_id = ?',
+          )
+          .run(toTaskId, botId, conversationId, agentId, fromTaskId)
+      ).changes;
       if (changed === 0) return null;
     } catch {
       // The new task has a row already (unique key): keep both as they are.
       return null;
     }
-    return this.get(botId, conversationId, agentId, toTaskId);
+    return await this.get(botId, conversationId, agentId, toTaskId);
   }
 
-  getById(id: string): AgentSessionRow | null {
-    const row = this.db.prepare('select * from agent_sessions where id = ?').get(id) as
+  async getById(id: string): Promise<AgentSessionRow | null> {
+    const row = (await this.db.prepare('select * from agent_sessions where id = ?').get(id)) as
       Row | undefined;
     return row !== undefined ? toRow(row) : null;
   }
 
   /** Removes the rows of one agent session (invalidated by the engine); returns them. */
-  deleteByAgentSession(agentId: string, agentSessionId: string): AgentSessionRow[] {
+  async deleteByAgentSession(agentId: string, agentSessionId: string): Promise<AgentSessionRow[]> {
     const rows = (
-      this.db
+      (await this.db
         .prepare('select * from agent_sessions where agent_id = ? and agent_session_id = ?')
-        .all(agentId, agentSessionId) as Row[]
+        .all(agentId, agentSessionId)) as Row[]
     ).map(toRow);
-    for (const row of rows) this.delete(row.id);
+    for (const row of rows) await this.delete(row.id);
     return rows;
   }
 
   /** Inserts or replaces the (Bot, conversation, Agent, task) row. */
-  upsert(row: AgentSessionRow): void {
-    this.db
+  async upsert(row: AgentSessionRow): Promise<void> {
+    await this.db
       .prepare(
         `insert into agent_sessions (id, bot_id, conversation_id, agent_id, task_id, agent_session_id, fingerprint, last_run_id, last_used_at, created_at)
-         values (@id, @botId, @conversationId, @agentId, @taskId, @agentSessionId, @fingerprint, @lastRunId, @lastUsedAt, @createdAt)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (bot_id, conversation_id, agent_id, task_id) do update set
            id = excluded.id, agent_session_id = excluded.agent_session_id,
            fingerprint = excluded.fingerprint, last_run_id = excluded.last_run_id,
            last_used_at = excluded.last_used_at, created_at = excluded.created_at`,
       )
-      .run({ ...row, taskId: row.taskId ?? '' });
+      // Column order of the INSERT; named parameters are not part of the contract.
+      .run(
+        row.id,
+        row.botId,
+        row.conversationId,
+        row.agentId,
+        row.taskId ?? '',
+        row.agentSessionId,
+        row.fingerprint,
+        row.lastRunId,
+        row.lastUsedAt,
+        row.createdAt,
+      );
   }
 
   /** A run of the session ended (the reuse window counts from here). */
-  touch(id: string, lastRunId: string, lastUsedAt: number): void {
-    this.db
+  async touch(id: string, lastRunId: string, lastUsedAt: number): Promise<void> {
+    await this.db
       .prepare('update agent_sessions set last_run_id = ?, last_used_at = ? where id = ?')
       .run(lastRunId, lastUsedAt, id);
   }
 
-  delete(id: string): void {
-    this.db.prepare('delete from agent_sessions where id = ?').run(id);
+  async delete(id: string): Promise<void> {
+    await this.db.prepare('delete from agent_sessions where id = ?').run(id);
   }
 
-  listByConversation(conversationId: string): AgentSessionRow[] {
+  async listByConversation(conversationId: string): Promise<AgentSessionRow[]> {
     return (
-      this.db
+      (await this.db
         .prepare('select * from agent_sessions where conversation_id = ?')
-        .all(conversationId) as Row[]
+        .all(conversationId)) as Row[]
     ).map(toRow);
   }
 
   /** Rows of task sessions (the reaper closes expired ones, design 30 §8.5). */
-  listTaskSessions(): AgentSessionRow[] {
-    return (this.db.prepare("select * from agent_sessions where task_id != ''").all() as Row[]).map(
-      toRow,
-    );
+  async listTaskSessions(): Promise<AgentSessionRow[]> {
+    return (
+      (await this.db.prepare("select * from agent_sessions where task_id != ''").all()) as Row[]
+    ).map(toRow);
   }
 
-  listByBot(botId: string): AgentSessionRow[] {
+  async listByBot(botId: string): Promise<AgentSessionRow[]> {
     return (
-      this.db.prepare('select * from agent_sessions where bot_id = ?').all(botId) as Row[]
+      (await this.db.prepare('select * from agent_sessions where bot_id = ?').all(botId)) as Row[]
     ).map(toRow);
   }
 }

@@ -81,9 +81,12 @@ export class ConnectionAuthRegistry {
    * `serverUrl` 与之不一致就拒绝（`AppAuthRequiredError` not_connected）——令牌的受众是连接行记录的
    * URL，绝不能发给别的地址（纵深防御，上游 `mcp.test` 另有同样的前置校验）。
    */
-  providerFor(connectionId: string, serverUrl?: string | null): ConnectionAuthProvider {
+  async providerFor(
+    connectionId: string,
+    serverUrl?: string | null,
+  ): Promise<ConnectionAuthProvider> {
     if (serverUrl !== undefined) {
-      const row = this.#deps.store.get(connectionId);
+      const row = await this.#deps.store.get(connectionId);
       if (row === null || !sameEndpoint(row.serverUrl, serverUrl)) {
         throw new AppAuthRequiredError({ connectionId, reason: 'not_connected' });
       }
@@ -97,9 +100,9 @@ export class ConnectionAuthRegistry {
         clock: this.#deps.clock,
         logger: this.#deps.logger,
         fetchFor: (serverUrl) => this.#fetchFor(serverUrl),
-        clientFor: (issuer, discovery) => this.#clientFor(connectionId, issuer, discovery),
+        clientFor: async (issuer, discovery) => this.#clientFor(connectionId, issuer, discovery),
         epoch: () => this.#epochs.get(connectionId) ?? 0,
-        setStatus: (id, status) => this.setStatus(id, status),
+        setStatus: async (id, status) => this.setStatus(id, status),
         ...(this.#deps.refreshSkewMs !== undefined
           ? { refreshSkewMs: this.#deps.refreshSkewMs }
           : {}),
@@ -110,20 +113,20 @@ export class ConnectionAuthRegistry {
   }
 
   /** 是否已有令牌（设置页测试在未连接时不发起任何请求）。 */
-  hasTokens(connectionId: string): boolean {
-    return this.#deps.vault.getTokens(connectionId) !== null;
+  async hasTokens(connectionId: string): Promise<boolean> {
+    return (await this.#deps.vault.getTokens(connectionId)) !== null;
   }
 
   /** 持久化连接状态并（有变化时）广播；连接行不存在则忽略。 */
-  setStatus(connectionId: string, status: AppConnectionStatus): void {
-    const row = this.#deps.store.get(connectionId);
+  async setStatus(connectionId: string, status: AppConnectionStatus): Promise<void> {
+    const row = await this.#deps.store.get(connectionId);
     if (row === null || row.status === status) return;
-    this.#deps.store.setStatus(connectionId, status);
+    await this.#deps.store.setStatus(connectionId, status);
     this.#deps.onStatus?.({ connectionId, status });
   }
 
-  markExpired(connectionId: string): void {
-    this.setStatus(connectionId, 'expired');
+  async markExpired(connectionId: string): Promise<void> {
+    await this.setStatus(connectionId, 'expired');
   }
 
   /**
@@ -171,14 +174,14 @@ export class ConnectionAuthRegistry {
    * 2. Vault 里该 issuer 的客户端（旧数据没有记录时）；
    * 3. 授权服务器声明支持 CIMD 时 KepCup 的 CIMD `client_id`（公共客户端，无 secret）。
    */
-  #clientFor(
+  async #clientFor(
     connectionId: string,
     issuer: string,
     discovery: OAuthServerInfo,
-  ): OAuthClientInformation | undefined {
-    const recorded = this.#deps.vault.getConnectionClient(connectionId);
+  ): Promise<OAuthClientInformation | undefined> {
+    const recorded = await this.#deps.vault.getConnectionClient(connectionId);
     if (recorded !== null) return recorded;
-    const stored = this.#deps.vault.getClient(issuer);
+    const stored = await this.#deps.vault.getClient(issuer);
     if (stored !== null) return stored.info;
     if (discovery.authorizationServerMetadata?.client_id_metadata_document_supported === true) {
       return { client_id: this.#deps.cimdClientId ?? KEPCUP_OAUTH_CLIENT_ID };
@@ -187,11 +190,11 @@ export class ConnectionAuthRegistry {
   }
 
   /** 供断开（吊销请求）取同一份客户端身份。 */
-  clientFor(
+  async clientFor(
     connectionId: string,
     issuer: string,
     discovery: OAuthServerInfo,
-  ): OAuthClientInformation | undefined {
-    return this.#clientFor(connectionId, issuer, discovery);
+  ): Promise<OAuthClientInformation | undefined> {
+    return await this.#clientFor(connectionId, issuer, discovery);
   }
 }

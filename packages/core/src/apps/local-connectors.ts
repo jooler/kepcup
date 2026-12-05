@@ -113,8 +113,8 @@ export type ProposeResult =
 
 /** 冲突检查需要的目录视图（`ConnectorCatalog` 满足）。 */
 export interface LocalConnectorsCatalog {
-  list(): readonly ConnectorCatalogEntry[];
-  isLocal(slug: string): boolean;
+  list(): Promise<readonly ConnectorCatalogEntry[]>;
+  isLocal(slug: string): Promise<boolean>;
 }
 
 export class LocalConnectors implements LocalConnectorSource {
@@ -154,13 +154,13 @@ export class LocalConnectors implements LocalConnectorSource {
     this.#bump();
   }
 
-  entries(): readonly ConnectorCatalogEntry[] {
-    return this.#records().map((record) => record.entry);
+  async entries(): Promise<readonly ConnectorCatalogEntry[]> {
+    return (await this.#records()).map((record) => record.entry);
   }
 
   /** 读设置并逐条校验（至多 {@link LOCAL_CONNECTORS_MAX} 条，量很小；不缓存，设置是唯一事实来源）。 */
-  #records(): LocalConnectorRecord[] {
-    const stored = this.#deps.settings.get().apps.localConnectors;
+  async #records(): Promise<LocalConnectorRecord[]> {
+    const stored = (await this.#deps.settings.get()).apps.localConnectors;
     const records: LocalConnectorRecord[] = [];
     for (const [slug, raw] of Object.entries(stored)) {
       const parsed = this.#schema.safeParse(raw);
@@ -187,12 +187,13 @@ export class LocalConnectors implements LocalConnectorSource {
 
   // --- 读 -------------------------------------------------------------------------------
 
-  list(): LocalConnectorView[] {
-    return this.#records().map((record) => {
+  async list(): Promise<LocalConnectorView[]> {
+    const views: LocalConnectorView[] = [];
+    for (const record of await this.#records()) {
       const meta = connectorMetaOf(record.entry);
-      const connections = this.#deps.store.listByConnector(meta.slug);
+      const connections = await this.#deps.store.listByConnector(meta.slug);
       const url = connectorRemoteOf(record.entry)!.url;
-      return {
+      views.push({
         connectorId: meta.slug,
         title: record.entry.title,
         description: record.entry.description,
@@ -203,8 +204,9 @@ export class LocalConnectors implements LocalConnectorSource {
         ...(record.sourceDocUrl !== undefined ? { sourceDocUrl: record.sourceDocUrl } : {}),
         connectedAccounts: connections.length,
         connectionIds: connections.map((connection) => connection.id),
-      };
-    });
+      });
+    }
+    return views;
   }
 
   // --- 提案 -----------------------------------------------------------------------------
@@ -233,7 +235,9 @@ export class LocalConnectors implements LocalConnectorSource {
     const slug = localConnectorSlug(origin);
 
     // 同一 origin 已添加：返回已有条目（不再发确认卡），并带上已存地址（路径可能不同）。
-    const existing = this.#records().find((record) => connectorMetaOf(record.entry).slug === slug);
+    const existing = (await this.#records()).find(
+      (record) => connectorMetaOf(record.entry).slug === slug,
+    );
     if (existing !== undefined) {
       const storedUrl = connectorRemoteOf(existing.entry)!.url;
       return {
@@ -245,12 +249,12 @@ export class LocalConnectors implements LocalConnectorSource {
       };
     }
     this.#sweepExpired();
-    if (this.#records().length >= LOCAL_CONNECTORS_MAX) {
+    if ((await this.#records()).length >= LOCAL_CONNECTORS_MAX) {
       throw reject(`本机连接已达上限（${LOCAL_CONNECTORS_MAX} 个），请先在扩展中心删除不用的`);
     }
     // 目录里已有同一服务（打包 / 远端条目）：直接用那个，不再生成未审核的副本。
-    for (const entry of this.catalog.list()) {
-      if (this.catalog.isLocal(connectorMetaOf(entry).slug)) continue;
+    for (const entry of await this.catalog.list()) {
+      if (await this.catalog.isLocal(connectorMetaOf(entry).slug)) continue;
       const remote = connectorRemoteOf(entry);
       if (remote !== null && localConnectorOrigin(remote.url) === origin) {
         throw reject(
@@ -322,8 +326,8 @@ export class LocalConnectors implements LocalConnectorSource {
       throw reject('生成的条目未通过校验，已拒绝');
     }
     // 与目录里其它条目的 slug / name 冲突（理论上不会：本机 slug 以 l 开头加 12 位十六进制）。
-    for (const other of this.catalog.list()) {
-      if (this.catalog.isLocal(connectorMetaOf(other).slug)) continue;
+    for (const other of await this.catalog.list()) {
+      if (await this.catalog.isLocal(connectorMetaOf(other).slug)) continue;
       if (connectorMetaOf(other).slug === slug || other.name === entry.name) {
         throw reject('与应用目录里已有条目的标识冲突，已拒绝');
       }
@@ -374,10 +378,10 @@ export class LocalConnectors implements LocalConnectorSource {
    * 用户在确认卡上点「添加」：一次性消费提案并落库。
    * 提案不存在 / 已用过 / 过期 → `LOCAL_CONNECTOR_EXPIRED`。
    */
-  confirm(
+  async confirm(
     proposalId: string,
     options: { acknowledgeCrossSiteIssuer?: boolean | undefined } = {},
-  ): { connectorId: string; title: string } {
+  ): Promise<{ connectorId: string; title: string }> {
     const proposal = this.#proposals.get(proposalId);
     if (proposal === undefined || proposal.expiresAt <= this.#deps.clock.now()) {
       this.#proposals.delete(proposalId);
@@ -396,18 +400,20 @@ export class LocalConnectors implements LocalConnectorSource {
     // 一次性：此后无论成败都不能再用同一个 id。
     this.#proposals.delete(proposalId);
     const meta = connectorMetaOf(proposal.record.entry);
-    const current = this.#deps.settings.get().apps;
-    const already = this.#records().find((item) => connectorMetaOf(item.entry).slug === meta.slug);
+    const current = (await this.#deps.settings.get()).apps;
+    const already = (await this.#records()).find(
+      (item) => connectorMetaOf(item.entry).slug === meta.slug,
+    );
     if (already !== undefined) return { connectorId: meta.slug, title: already.entry.title };
-    if (this.#records().length >= LOCAL_CONNECTORS_MAX) {
+    if ((await this.#records()).length >= LOCAL_CONNECTORS_MAX) {
       throw new AppError(
         'LOCAL_CONNECTOR_REJECTED',
         `本机连接已达上限（${LOCAL_CONNECTORS_MAX} 个）`,
       );
     }
     // 提案之后目录可能新增了同服务的条目（远端同步）：落库前再核一次。
-    for (const entry of this.catalog.list()) {
-      if (this.catalog.isLocal(connectorMetaOf(entry).slug)) continue;
+    for (const entry of await this.catalog.list()) {
+      if (await this.catalog.isLocal(connectorMetaOf(entry).slug)) continue;
       const remote = connectorRemoteOf(entry);
       const origin = localConnectorOrigin(connectorRemoteOf(proposal.record.entry)!.url);
       if (
@@ -421,7 +427,7 @@ export class LocalConnectors implements LocalConnectorSource {
         );
       }
     }
-    this.#deps.settings.update({
+    await this.#deps.settings.update({
       apps: {
         ...current,
         localConnectors: { ...current.localConnectors, [meta.slug]: proposal.record },
@@ -447,23 +453,25 @@ export class LocalConnectors implements LocalConnectorSource {
    * 任何时候都可用。幂等：条目不存在 → `NOT_FOUND`。
    */
   async remove(connectorId: string): Promise<void> {
-    const current = this.#deps.settings.get().apps;
+    const current = (await this.#deps.settings.get()).apps;
     // 以存储为准（损坏的记录也要能删掉），不以校验后的视图为准。
     if (current.localConnectors[connectorId] === undefined) {
       throw new AppError('NOT_FOUND', `没有本机连接「${connectorId}」`);
     }
-    const record = this.#records().find((item) => connectorMetaOf(item.entry).slug === connectorId);
+    const record = (await this.#records()).find(
+      (item) => connectorMetaOf(item.entry).slug === connectorId,
+    );
     const host =
       record !== undefined ? new URL(connectorRemoteOf(record.entry)!.url).host : '(invalid)';
     const sweep = async (): Promise<void> => {
-      for (const connection of this.#deps.store.listByConnector(connectorId)) {
+      for (const connection of await this.#deps.store.listByConnector(connectorId)) {
         await this.#deps.disconnector.disconnect(connection.id, { removeRow: true });
       }
     };
     await sweep();
-    const latest = this.#deps.settings.get().apps;
+    const latest = (await this.#deps.settings.get()).apps;
     const { [connectorId]: _removed, ...rest } = latest.localConnectors;
-    this.#deps.settings.update({ apps: { ...latest, localConnectors: rest } });
+    await this.#deps.settings.update({ apps: { ...latest, localConnectors: rest } });
     this.#bump();
     // 删除条目的瞬间若有新连接（刚好在授权完成）落地，一并收掉，避免孤儿。
     await sweep();

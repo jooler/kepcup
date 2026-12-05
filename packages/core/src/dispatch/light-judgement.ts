@@ -1,13 +1,13 @@
 import type { TSchema } from 'typebox';
 import type { ZodType } from 'zod';
-import {
-  TRIAGE_RECENT_MESSAGES,
-  TRIAGE_TIMEOUT_MS,
-  type Bot,
-  type Message,
-} from '@kepcup/shared';
+import { TRIAGE_RECENT_MESSAGES, TRIAGE_TIMEOUT_MS, type Bot, type Message } from '@kepcup/shared';
 import { completeStructured } from '../agent/structured.js';
-import { builtinModelRef, builtinRoute, type LlmRouter } from '../agent/llm-router.js';
+import {
+  builtinModelRef,
+  builtinRoute,
+  type LlmRoute,
+  type LlmRouter,
+} from '../agent/llm-router.js';
 import type { AgentEngine, RunIdentity } from '../agent/types.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import type { BotsService } from '../domain/bots.js';
@@ -52,7 +52,7 @@ export interface LightJudgementSpec<T> {
    * Builds the user message; `recent` is the bot's own view (shared rows + its
    * private task entries), excluding the batch.
    */
-  buildUserMessage(ctx: { bot: Bot; recent: Message[] }): string;
+  buildUserMessage(ctx: { bot: Bot; recent: Message[] }): Promise<string>;
   /** TypeBox schema, for the submit tool. */
   parametersSchema: TSchema;
   /** zod schema, for parsing. */
@@ -83,8 +83,48 @@ function lastUserPrincipalOf(messages: readonly Message[]): string | null {
 }
 
 /** Never rejects — every failure mode resolves with `spec.fallback`. */
-export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
-  return new Promise<T>((resolve) => {
+export async function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
+  // Route resolution reads settings / the bot row (and the router may query an external
+  // agent): it happens before the submission, so the timeout still counts from submit.
+  let route: LlmRoute | null;
+  try {
+    route =
+      spec.router !== undefined
+        ? await spec.router.resolveForBot(spec.botId, 'triage')
+        : builtinRoute(
+            spec.engine,
+            builtinModelRef('triage', await spec.settings.get(), await spec.bots.get(spec.botId)),
+          );
+  } catch (error) {
+    spec.logger.warn(
+      {
+        botId: spec.botId,
+        conversationId: spec.conversationId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      'light judgement route resolution failed -> fallback',
+    );
+    return spec.fallback;
+  }
+  if (route === null) {
+    // D72 P4 / P6：没有内置模型、也没有可用于后台的外部 Agent（或已关闭 /
+    // 选了「项目组仅 @ 响应」）时轻量判断跳过（每个 Bot 只记一次 info，避免
+    // 每条项目消息刷日志）。
+    if (!judgementSkipLogged.has(spec.botId)) {
+      judgementSkipLogged.add(spec.botId);
+      spec.logger.info(
+        { botId: spec.botId },
+        'light judgement skipped: no model for background calls',
+      );
+    }
+    return spec.fallback;
+  }
+  const { modelRef, provider } = route;
+  const routeEngine = route.engine;
+  const bot = await spec.bots.get(spec.botId);
+  const timeoutMs = spec.timeoutMs ?? TRIAGE_TIMEOUT_MS;
+  const key = `${spec.keyPrefix}:${spec.conversationId}:${spec.botId}:${spec.batchId}`;
+  return await new Promise<T>((resolve) => {
     let settled = false;
     const finish = (result: T) => {
       if (!settled) {
@@ -92,33 +132,6 @@ export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
         resolve(result);
       }
     };
-
-    const route =
-      spec.router !== undefined
-        ? spec.router.resolveForBot(spec.botId, 'triage')
-        : builtinRoute(
-            spec.engine,
-            builtinModelRef('triage', spec.settings.get(), spec.bots.get(spec.botId)),
-          );
-    if (route === null) {
-      // D72 P4 / P6：没有内置模型、也没有可用于后台的外部 Agent（或已关闭 /
-      // 选了「项目组仅 @ 响应」）时轻量判断跳过（每个 Bot 只记一次 info，避免
-      // 每条项目消息刷日志）。
-      if (!judgementSkipLogged.has(spec.botId)) {
-        judgementSkipLogged.add(spec.botId);
-        spec.logger.info(
-          { botId: spec.botId },
-          'light judgement skipped: no model for background calls',
-        );
-      }
-      finish(spec.fallback);
-      return;
-    }
-    const { modelRef, provider } = route;
-    const bot = spec.bots.get(spec.botId);
-    const timeoutMs = spec.timeoutMs ?? TRIAGE_TIMEOUT_MS;
-
-    const key = `${spec.keyPrefix}:${spec.conversationId}:${spec.botId}:${spec.batchId}`;
     const controller = new AbortController();
     let started = false;
     // The timeout counts from submission, not from the start (D75 审查 M6):
@@ -145,37 +158,58 @@ export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
           clearTimeout(timeout);
           return;
         }
-        const run = spec.runs.create({
-          botId: spec.botId,
-          conversationId: spec.conversationId,
-          loopType: 'triage',
-          triggerReason: spec.triggerReason,
-          triggerMessageIds: spec.batchMessages.map((m) => m.id),
-          // 62.11 C7: triage judges the same batch the following turn will run
-          // on — the last user speaker is its principal (null when the batch
-          // has none, the single-user shape).
-          principalId: lastUserPrincipalOf(spec.batchMessages),
-        });
+        // Scheduler run body: a rejection here has no caller to catch it — the run row
+        // creation failure resolves the judgement with its fallback instead.
+        let run: Awaited<ReturnType<RunsService['create']>>;
+        try {
+          run = await spec.runs.create({
+            botId: spec.botId,
+            conversationId: spec.conversationId,
+            loopType: 'triage',
+            triggerReason: spec.triggerReason,
+            triggerMessageIds: spec.batchMessages.map((m) => m.id),
+            // 62.11 C7: triage judges the same batch the following turn will run
+            // on — the last user speaker is its principal (null when the batch
+            // has none, the single-user shape).
+            principalId: lastUserPrincipalOf(spec.batchMessages),
+          });
+        } catch (error) {
+          spec.logger.warn(
+            {
+              botId: spec.botId,
+              conversationId: spec.conversationId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'light judgement run row creation failed -> fallback',
+          );
+          finish(spec.fallback);
+          clearTimeout(timeout);
+          return;
+        }
         try {
           if (!bot) throw new Error('judgement target vanished');
-          spec.runs.update(run.id, { status: 'running' });
+          await spec.runs.update(run.id, { status: 'running' });
 
           // D75 §2.4.3: the judging bot's view — shared rows + its own
           // private task entries, never another member's.
-          const recent = spec.messages.listForBot(spec.conversationId, spec.botId, {
+          const recent = await spec.messages.listForBot(spec.conversationId, spec.botId, {
             limit: TRIAGE_RECENT_MESSAGES,
           });
           const recentFiltered = recent.filter(
             (m) => !spec.batchMessages.some((b) => b.id === m.id) && m.status !== 'recalled',
           );
           const result = await completeStructured({
-            complete: (req) => route.engine.complete(req),
-            resolveRoute: () =>
+            complete: (req) => routeEngine.complete(req),
+            resolveRoute: async () =>
               spec.router !== undefined
-                ? spec.router.resolveForBot(spec.botId, 'triage')
+                ? await spec.router.resolveForBot(spec.botId, 'triage')
                 : builtinRoute(
                     spec.engine,
-                    builtinModelRef('triage', spec.settings.get(), spec.bots.get(spec.botId)),
+                    builtinModelRef(
+                      'triage',
+                      await spec.settings.get(),
+                      await spec.bots.get(spec.botId),
+                    ),
                   ),
             identity: {
               runId: run.id,
@@ -188,16 +222,16 @@ export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
             messages: [
               {
                 role: 'user',
-                content: spec.buildUserMessage({ bot, recent: recentFiltered }),
+                content: await spec.buildUserMessage({ bot, recent: recentFiltered }),
                 timestamp: Date.now(),
               },
             ],
             parametersSchema: spec.parametersSchema,
             schema: spec.schema,
             signal: controller.signal,
-            onUsage: (usage) => {
+            onUsage: async (usage) => {
               if (!usage) return;
-              spec.usage.record({
+              await spec.usage.record({
                 runId: run.id,
                 botId: spec.botId,
                 conversationId: spec.conversationId,
@@ -212,7 +246,7 @@ export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
               });
             },
           });
-          spec.runs.update(run.id, { status: 'completed' });
+          await spec.runs.update(run.id, { status: 'completed' });
           finish(result);
         } catch (error) {
           spec.logger.warn(
@@ -224,7 +258,7 @@ export function runLightJudgement<T>(spec: LightJudgementSpec<T>): Promise<T> {
             'light judgement failed -> fallback',
           );
           try {
-            spec.runs.update(run.id, {
+            await spec.runs.update(run.id, {
               status: 'failed',
               error: error instanceof Error ? error.message : String(error),
             });

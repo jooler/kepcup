@@ -46,11 +46,7 @@ import { capabilityIdOfSetup } from '../capabilities/catalog.js';
 import { claimWithinDomain } from '../workdir/domains.js';
 import type { TaskClaimRegistry } from '../workdir/claims.js';
 import type { WorktreeService } from '../workdir/worktree.js';
-import {
-  formatWriteDomain,
-  inspectDeclaredDomains,
-  type AbsDomain,
-} from '../workdir/domains.js';
+import { formatWriteDomain, inspectDeclaredDomains, type AbsDomain } from '../workdir/domains.js';
 import { buildRunDigest, type DigestEffect } from '../agent/context/continuation.js';
 import { shownAttachmentsNote } from '../agent/context/conversation.js';
 import type { ToolEffectsStore } from '../agent/effects/store.js';
@@ -68,7 +64,7 @@ import type { ConversationsService } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type {
   CancelTaskResult,
@@ -107,12 +103,24 @@ import type {
  * 之后执行体的 settle 是空操作（终态不可逆）。
  */
 
+/**
+ * A background write refused because the database closed under it (shutdown): the close
+ * paths stay silent about it (same convention as the run-db teardown), so a fire-and-forget
+ * pump / finish does not surface it as an unhandled rejection.
+ */
+function isDbClosedError(error: unknown): boolean {
+  return error instanceof AppError && error.code === 'DB_CLOSED';
+}
+
 /** A run handle as the task host needs it (steering = inject, abort = cancel). */
 export interface TaskRunHandle {
   /** `opts` 携带注入直带的图片字节与附件元数据（D115 附件直注，引擎判定图像输入）。 */
   steer(
     text: string,
-    opts?: { images?: Array<{ mimeType: string; base64: string }>; attachments?: SteerAttachment[] },
+    opts?: {
+      images?: Array<{ mimeType: string; base64: string }>;
+      attachments?: SteerAttachment[];
+    },
   ): boolean;
   abort(reason: string): void;
   /** D93: execution activity heartbeat for the no-progress watchdog. */
@@ -146,7 +154,7 @@ export interface TaskRunControl {
   /** Aborted when the host stops the task (cancel, forced failure, teardown). */
   readonly signal: AbortSignal;
   /** The brief (null = the brief entry is missing: a crash before it was written). */
-  brief(): TaskBrief | null;
+  brief(): Promise<TaskBrief | null>;
   /** The engine run started: injects are steered into it from now on. */
   attach(handle: TaskRunHandle): void;
   /** The engine run ended: later injects can no longer reach this execution. */
@@ -164,7 +172,7 @@ export interface TaskRunControl {
    * Returns the inject's source message ids — the run has now shown them (an
    * agent session records them as seen, P5 审查 #3); [] when not known.
    */
-  steerConfirmed(text: string): string[];
+  steerConfirmed(text: string): Promise<string[]>;
   /**
    * Why the launched task is still `queued` (waiting for its write lease / a
    * provider slot); null once it runs. Shown as the queue reason (§3.1).
@@ -193,6 +201,13 @@ export interface TaskOutcome {
  * profile switch — the identity the task browsed with changed under it).
  */
 export type TaskInterruptReason = 'permission_revoked' | 'browser_profile_changed';
+
+/** A reconciliation pass's collected wake: one merged trigger batch per (bot, conversation). */
+interface PendingWake {
+  botId: string;
+  conversationId: string;
+  entries: Array<{ runId: string; entry: Message }>;
+}
 
 /**
  * W4 复查 S4: a task over the wall clock while it waited on a card flagged
@@ -274,7 +289,7 @@ export interface TaskHostLimits {
 
 export interface TaskHostDeps {
   /** main.db (terminal task entries, the question / task files lookups). */
-  db: SqliteDatabase;
+  db: Database;
   runs: RunsService;
   /** W2 外部副作用台账：失败摘要据此标「结果未知」；缺省（单测）不查。 */
   effects?: ToolEffectsStore;
@@ -284,8 +299,17 @@ export interface TaskHostDeps {
    * 缺省 = 无（单测）：带 attachmentIds 的注入直接拒绝（INVALID_INPUT）。
    */
   attachments?: {
-    get(id: string): Attachment | null;
-    claimForMessage(ids: readonly string[], conversationId: string, messageId: string): void;
+    get(id: string): Promise<Attachment | null>;
+    /**
+     * Binds already-uploaded attachments to the inject entry. `db` is the caller's
+     * transaction handle: the entry and the claim commit (or roll back) together.
+     */
+    claimForMessage(
+      ids: readonly string[],
+      conversationId: string,
+      messageId: string,
+      db?: Database,
+    ): Promise<void>;
     readBytes(attachment: Attachment): Buffer;
   };
   conversations: ConversationsService;
@@ -294,9 +318,13 @@ export interface TaskHostDeps {
   logger: CoreLogger;
   timeZone: string;
   /** D93: live limits from settings; omitted = the fixed `limits` / constants. */
-  taskLoopLimits?: () => { maxWallMs: number; stallTimeoutMs: number };
-  /** Render options of the bot's view (source / inject lines). */
-  renderOptions(selfBotId: string): RenderMessageOptions;
+  taskLoopLimits?: () => Promise<{ maxWallMs: number; stallTimeoutMs: number }>;
+  /**
+   * Render options of the bot's view (source / inject lines). `messages` are the rows the
+   * caller is about to render: the host prefetches their reply targets, because the
+   * renderer's `resolveReplyTarget` callback is synchronous.
+   */
+  renderOptions(selfBotId: string, messages: readonly Message[]): Promise<RenderMessageOptions>;
   publishRunStatus(run: Run): void;
   /** Starts executing a launched task (orchestrator: scheduler key `task:{id}`). */
   execute(task: Run, control: TaskRunControl): void;
@@ -304,22 +332,32 @@ export interface TaskHostDeps {
    * Wakes the bot with the task's terminal entry (§3.2 投递). This wave: the
    * entry goes to the (bot, conversation) mailbox as a `reason:'task'` batch.
    */
-  wake(botId: string, conversationId: string, entry: Message): void;
+  wake(botId: string, conversationId: string, entry: Message): Promise<void>;
+  /**
+   * Wakes the bot with several terminal entries **in one merged batch** (M1): the reaper
+   * re-delivers every pending result of a conversation in one pass, and they must land in
+   * ONE turn (one trigger batch), not one per entry. Absent = fall back to `wake` per entry.
+   */
+  wakeBatch?(botId: string, conversationId: string, entries: readonly Message[]): Promise<void>;
   /** Resolves the task's cwd root (bound workdir or the workspace). */
-  resolveCwd(botId: string, conversationId: string, requested?: 'workspace' | 'workdir'): string;
+  resolveCwd(
+    botId: string,
+    conversationId: string,
+    requested?: 'workspace' | 'workdir',
+  ): Promise<string>;
   /**
    * v2.3 (D71 v2) §3.7 执行归属映射：委派执行中需要用户操作的产物（ask_user
    * 提问卡）落在发起方 A 与用户的私聊——谁发出委派，用户就在谁的对话里操作。
    * 任务本身（任务卡 / task_event 往返）住在 run 自己的会话（交换会话），
    * 不经本映射。返回该 run 的用户归属会话 id；缺省 = run 自己的会话。
    */
-  userHomeOf?(identity: RunIdentity): string | null;
+  userHomeOf?(identity: RunIdentity): Promise<string | null>;
   /**
    * Terminal cleanup of the run (once-grants, pending approvals, run.status).
    * `executorActive`: the execution is still unwinding — it releases its own
    * write lease when it ends; otherwise the cleanup releases it.
    */
-  onSettled(run: Run, executorActive: boolean): void;
+  onSettled(run: Run, executorActive: boolean): Promise<void>;
   /** Releases an execution's write lease / per-run state (an evicted stuck executor). */
   releaseExecution(runId: string): void;
   /** D123 §5: in-memory path claims (shared with the gateway's write check). */
@@ -338,33 +376,36 @@ export interface TaskHostDeps {
    * scheduler reserves a slot for them). Tasks over the limit stay submitted
    * — no write lease, no task slot — instead of launching to wait.
    */
-  launchSlot?(task: Run): { key: string; limit: number } | null;
+  launchSlot?(task: Run): Promise<{ key: string; limit: number } | null>;
   /**
    * The engine a task of the bot will run on (`agent:{id}` for an external
    * agent; null = built-in): recorded on the row at creation so a task that
    * fails before its engine starts still shows the right engine.
    */
-  taskEngine?(botId: string): string | null;
+  taskEngine?(botId: string): Promise<string | null>;
   /**
    * D115 附件直注：任务执行器将用的模型 ref（Bot 的模型 → 默认主模型）。run 行
    * 的 model 在引擎真正启动时才落库——排队中的任务视图据此回退，附件键的
    * 图像输入预检不误报。
    */
-  taskModelRef?(botId: string): string | null;
+  taskModelRef?(botId: string): Promise<string | null>;
   /**
    * D91 (design 40 §4.1): the bot's current capability catalog, reduced to what `start_task`
    * validation needs (id + whether it is `ready`). Narrow on purpose — the host never depends on
    * the orchestrator. Absent = no catalog: a task declaring capabilities is refused.
    */
   /** D91: the bot's current capability catalog (P2: conversation-scoped — project overlays apply). */
-  capabilitiesOf?(botId: string, conversationId: string): Array<{ id: string; ready: boolean }>;
+  capabilitiesOf?(
+    botId: string,
+    conversationId: string,
+  ): Promise<Array<{ id: string; ready: boolean }>>;
   /**
    * D75 W3 (design 30 §4.3): pushes a task's card / status-line view
    * (`task.updated`). Absent = no UI (unit tests).
    */
   publishTask?(view: TaskView): void;
   /** Pushes a visible message the host wrote (task card, question card) — created or updated. */
-  publishMessage?(message: Message, change: 'created' | 'updated'): void;
+  publishMessage?(message: Message, change: 'created' | 'updated'): void | Promise<void>;
   /**
    * Where the task works and what it left behind (cancel card, §4.3 / §5.2):
    * workdir tasks have a checkpoint summary, workspace tasks only the files
@@ -373,7 +414,7 @@ export interface TaskHostDeps {
   describeCwd?(
     task: Run,
     withChanges: boolean,
-  ): { kind: 'workdir' | 'workspace'; changes: TaskChanges | null };
+  ): Promise<{ kind: 'workdir' | 'workspace'; changes: TaskChanges | null }>;
   /**
    * Files this task's file tools created / modified. Read once at settlement and
    * stored on the terminal entry; absent = no tracking (unit tests).
@@ -393,20 +434,20 @@ export interface TaskHostDeps {
    * turn. The reconciliation leaves it there — no re-delivery, no recount,
    * no give-up while held. Absent = never.
    */
-  heldByTurn?(taskId: string): boolean;
+  heldByTurn?(taskId: string): Promise<boolean>;
   /**
    * W3 interrupt: cancels the pending approvals of these runs (the task and
    * its sub runs) before the task settles. Absent = only the task's own
    * (onSettled). Returns the ids of the approvals it cancelled.
    */
-  cancelPendingApprovals?(runIds: readonly string[]): string[];
+  cancelPendingApprovals?(runIds: readonly string[]): Promise<string[]>;
   /**
    * W4 复查 S4: whether these runs (the task and its sub runs) wait on a
    * pending approval card flagged「上次同样的操作结果未知」— such a card is
    * never auto-approved (§5 护栏 7), so a task over the wall clock fails with
    * a specific reason instead of the generic timeout. Absent = never.
    */
-  pendingUncertainRepeat?(runIds: readonly string[]): boolean;
+  pendingUncertainRepeat?(runIds: readonly string[]): Promise<boolean>;
   /** Test overrides of the D75 constants. */
   limits?: Partial<TaskHostLimits>;
   /**
@@ -416,12 +457,12 @@ export interface TaskHostDeps {
    */
   autoRetryDelaysMs?: readonly number[];
   /** Runs at the end of every reaper pass (`sweep`, same `now`): the orchestrator's cleanup. */
-  onSweep?: (now: number) => void;
+  onSweep?: (now: number) => Promise<void>;
   /**
    * W6: tasks whose results were just marked consumed (a delegation waiting
    * on a failed task settles now instead of on the next sweep).
    */
-  onConsumed?: (taskIds: string[]) => void;
+  onConsumed?: (taskIds: string[]) => Promise<void>;
 }
 
 interface LaunchedTask {
@@ -819,7 +860,12 @@ export function buildTaskAnswer(
     text,
     ...attachments.map(attachmentLine),
     ...(sources.length > 0
-      ? ['<source_messages>', ...sources, '</source_messages>', '（以上是用户的原话；转交的回答与原话不一致时以原话为准）']
+      ? [
+          '<source_messages>',
+          ...sources,
+          '</source_messages>',
+          '（以上是用户的原话；转交的回答与原话不一致时以原话为准）',
+        ]
       : ['（以上是用户的回答；附件按 att_ id 可用 get_attachment / understand_image 读取）']),
   ].join('\n');
 }
@@ -885,6 +931,14 @@ export class TaskHost implements TaskToolFacade {
    * retries the settlement — never a terminal task without its entry.
    */
   readonly #unsettled = new Map<string, TaskOutcome>();
+  /**
+   * Tasks with a host stop decision in flight (`#stop` registered the intent
+   * before its first await): `#pump` must not pick them up again while their
+   * settlement is still writing (the row can still read `queued` meanwhile).
+   * A count, not a set: two concurrent stops (cancel + timeout) must not clear
+   * the marker while the other settlement is still in flight.
+   */
+  readonly #stopped = new Map<string, number>();
   /**
    * Tasks whose visible settlement landed but whose tail has not run yet
    * (subagent close / shadow snapshot sit in between): `settleTail` clears it,
@@ -955,12 +1009,12 @@ export class TaskHost implements TaskToolFacade {
 
   // --- routing (§4.1) --------------------------------------------------------
 
-  start(identity: RunIdentity, input: StartTaskInput): StartTaskResult {
+  async start(identity: RunIdentity, input: StartTaskInput): Promise<StartTaskResult> {
     if (identity.loopType === 'task') {
       throw new AppError('NOT_SUPPORTED', '任务内不能再派任务（深度 1）');
     }
     const { botId, conversationId } = this.#scope(identity);
-    if (!this.#canWake(botId, conversationId)) {
+    if (!(await this.#canWake(botId, conversationId))) {
       throw new AppError('INVALID_INPUT', '对话不可用（只读、已删除，或你已不在其中）');
     }
     const title = input.title.trim();
@@ -968,12 +1022,12 @@ export class TaskHost implements TaskToolFacade {
     if (title.length === 0 || instruction.length === 0) {
       throw new AppError('INVALID_INPUT', 'title 与 instruction 不能为空');
     }
-    const ownTasks = this.#deps.runs.listTasks({ conversationId, botId });
+    const ownTasks = await this.#deps.runs.listTasks({ conversationId, botId });
     // A retried turn (审查 L6: e.g. it failed after its start_task calls)
     // does not start again what the turn it re-runs already started: the same
     // title from a turn of its retry chain is that task —
     // unless that one ended without a result (failed / cancelled / interrupted).
-    const retried = this.#retryChain(identity.runId);
+    const retried = await this.#retryChain(identity.runId);
     if (retried.length > 0) {
       // Same-title tasks of the retry chain are claimed one per start_task
       // call, in start order: two distinct tasks sharing a title are not
@@ -992,7 +1046,7 @@ export class TaskHost implements TaskToolFacade {
         return {
           taskId: existing.id,
           state: existing.status === 'queued' ? 'submitted' : taskState(existing.status),
-          queueReason: existing.status === 'queued' ? this.#queueReason(existing) : null,
+          queueReason: existing.status === 'queued' ? await this.#queueReason(existing) : null,
           alreadyStarted: true,
         };
       }
@@ -1004,10 +1058,10 @@ export class TaskHost implements TaskToolFacade {
         `本轮最多派出 ${this.#limits.perTurn} 个任务；其余的请等这些任务有结果后再派，或合并成一个任务`,
       );
     }
-    const sources = this.#sourceMessages(conversationId, input.sourceMessageIds);
+    const sources = await this.#sourceMessages(conversationId, input.sourceMessageIds);
     let continues: Run | null = null;
     if (input.continuesTaskId !== undefined) {
-      continues = this.#ownTask(botId, conversationId, input.continuesTaskId);
+      continues = await this.#ownTask(botId, conversationId, input.continuesTaskId);
       if (!isTerminalStatus(continues.status)) {
         throw new AppError(
           'INVALID_INPUT',
@@ -1019,7 +1073,7 @@ export class TaskHost implements TaskToolFacade {
     // accepted but not mounted — the tool result says so); a continuation inherits the continued
     // task's capabilities (design 40 §4.1).
     const declared = input.capabilities ?? [];
-    const catalog = this.#deps.capabilitiesOf?.(botId, conversationId) ?? [];
+    const catalog = (await this.#deps.capabilitiesOf?.(botId, conversationId)) ?? [];
     const unknown = declared.filter((id) => !catalog.some((entry) => entry.id === id));
     if (unknown.length > 0) {
       throw new AppError(
@@ -1063,7 +1117,7 @@ export class TaskHost implements TaskToolFacade {
           'worktree 隔离需要 cwd 为绑定的工作目录（不能用 workspace）',
         );
       }
-      if ((this.#deps.taskEngine?.(botId) ?? null) !== null) {
+      if ((await this.#deps.taskEngine?.(botId)) != null) {
         throw new AppError(
           'INVALID_INPUT',
           'worktree 隔离只支持内置引擎：外部智能体任务不能使用 isolation: "worktree"',
@@ -1073,11 +1127,11 @@ export class TaskHost implements TaskToolFacade {
         throw new AppError('INVALID_INPUT', '当前环境不支持 worktree 隔离');
       }
     }
-    const cwd = this.#deps.resolveCwd(botId, conversationId, input.cwd);
+    const cwd = await this.#deps.resolveCwd(botId, conversationId, input.cwd);
     if (isolation !== null) {
       let workdirPath: string | null;
       try {
-        workdirPath = this.#deps.resolveCwd(botId, conversationId, 'workdir');
+        workdirPath = await this.#deps.resolveCwd(botId, conversationId, 'workdir');
       } catch {
         workdirPath = null;
       }
@@ -1087,7 +1141,7 @@ export class TaskHost implements TaskToolFacade {
     }
     // Persist first (§3.1): a crash after this line leaves a submitted row that
     // is re-queued on restart; a crash before it means no task at all.
-    const task = this.#deps.runs.create({
+    const task = await this.#deps.runs.create({
       botId,
       conversationId,
       loopType: 'task',
@@ -1100,11 +1154,11 @@ export class TaskHost implements TaskToolFacade {
       ...(isolation !== null ? { isolation } : {}),
       ...(capabilities.length > 0 ? { taskCapabilities: capabilities } : {}),
       originRunId: identity.runId,
-      ...this.#engineFields(botId),
+      ...(await this.#engineFields(botId)),
       ...(continues !== null ? { continuedFromRunIds: [continues.id] } : {}),
     });
     this.#deps.publishRunStatus(task);
-    this.#deps.messages.appendTaskEvent({
+    await this.#deps.messages.appendTaskEvent({
       conversationId,
       ownerBotId: botId,
       taskId: task.id,
@@ -1117,17 +1171,17 @@ export class TaskHost implements TaskToolFacade {
       ...(capabilities.length > 0 ? { capabilities } : {}),
     });
     this.#appendCard(task);
-    this.#pump();
+    await this.#pump();
     this.publishUpdate(task.id);
     // The row's true state: launched tasks still wait for their write lease /
     // a provider slot while `queued`; one settled synchronously reports its
     // terminal state (its entry tells the rest).
-    const current = this.#deps.runs.get(task.id) ?? task;
+    const current = (await this.#deps.runs.get(task.id)) ?? task;
     if (current.status === 'queued') {
       return {
         taskId: task.id,
         state: 'submitted',
-        queueReason: this.#queueReason(current),
+        queueReason: await this.#queueReason(current),
         ...(notReady.length > 0 ? { notReadyCapabilities: notReady } : {}),
       };
     }
@@ -1178,60 +1232,80 @@ export class TaskHost implements TaskToolFacade {
    * run after all — refused asynchronously, or buffered for an engine run
    * that never took it. A synchronous `queued` is the caller's to handle.
    */
-  inject(
+  async inject(
     identity: RunIdentity,
     input: InjectTaskInput,
     options: { onNotDelivered?: () => void } = {},
-  ): InjectTaskResult {
+  ): Promise<InjectTaskResult> {
     const { botId, conversationId } = this.#scope(identity);
-    const task = this.#ownTask(botId, conversationId, input.taskId);
+    const task = await this.#ownTask(botId, conversationId, input.taskId);
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${task.id} 已结束（${task.status}）`);
     }
     const text = input.text.trim();
-    const { attachments: injectAttachments, ids: attachmentIds, meta } = this.#injectAttachments(
-      conversationId,
-      input.attachmentIds,
-    );
+    const {
+      attachments: injectAttachments,
+      ids: attachmentIds,
+      meta,
+    } = await this.#injectAttachments(conversationId, input.attachmentIds);
     if (text.length === 0 && injectAttachments.length === 0) {
       throw new AppError('INVALID_INPUT', 'text 与 attachmentIds 不能同时为空');
     }
-    const sources = this.#sourceMessages(conversationId, input.sourceMessageIds ?? []);
+    const sources = await this.#sourceMessages(conversationId, input.sourceMessageIds ?? []);
     const question = this.#questions.get(task.id);
     if (question !== undefined) {
       // The task is blocked on its question card (§2.4.6): the turn relays the
       // user's free-text answer — it is the answer, not a steer.
       // 落库与 claim 同事务（审查 P1-1）：要么条目带附件转正，要么都不发生。
-      this.#deps.db.transaction(() => {
-        const { message } = this.#deps.messages.appendTaskEvent({
-          conversationId,
-          ownerBotId: botId,
-          taskId: task.id,
-          phase: 'inject',
-          text,
-          sourceMessageIds: sources.map((message) => message.id),
-          delivery: 'delivered',
-        });
+      await this.#deps.db.transaction(async (tx) => {
+        const { message } = await this.#deps.messages.appendTaskEvent(
+          {
+            conversationId,
+            ownerBotId: botId,
+            taskId: task.id,
+            phase: 'inject',
+            text,
+            sourceMessageIds: sources.map((message) => message.id),
+            delivery: 'delivered',
+          },
+          tx,
+        );
         // 直带附件绑定到注入条目（claim 重校验归属；附件随对话历史保留）。
         if (injectAttachments.length > 0) {
-          this.#deps.attachments?.claimForMessage(attachmentIds, conversationId, message.id);
+          await this.#deps.attachments?.claimForMessage(
+            attachmentIds,
+            conversationId,
+            message.id,
+            tx,
+          );
         }
         return message;
-      })();
+      });
       // The relayed answer carries the user's originals (attachments,
       // images as attachment lines) like any inject (审查 M5).
-      this.#resolveQuestion(
+      await this.#resolveQuestion(
         task.id,
         question,
         text,
-        buildTaskAnswer(text, sources, this.#deps.renderOptions(botId), injectAttachments),
+        buildTaskAnswer(
+          text,
+          sources,
+          await this.#deps.renderOptions(botId, sources),
+          injectAttachments,
+        ),
       );
       this.#noteDeliveredInject(identity);
       return { delivery: 'delivered' };
     }
     const launched = this.#launched.get(task.id);
-    const steerText = (): string =>
-      buildTaskInjection(text, sources, this.#deps.renderOptions(botId), input.note, injectAttachments);
+    const steerText = async (): Promise<string> =>
+      buildTaskInjection(
+        text,
+        sources,
+        await this.#deps.renderOptions(botId, sources),
+        input.note,
+        injectAttachments,
+      );
     let delivery: 'delivered' | 'queued' = 'delivered';
     let buffer = false;
     let steered: string | null = null;
@@ -1239,7 +1313,7 @@ export class TaskHost implements TaskToolFacade {
     // queued 时丢弃，启动时由 #triggerImages 重读（审查 P2-2，避免双重预读）。
     let images: Array<{ mimeType: string; base64: string }> = [];
     if (launched?.handle) {
-      const text = steerText();
+      const text = await steerText();
       images = this.#injectImages(injectAttachments);
       if (launched.handle.steer(text, { images, attachments: meta })) steered = text;
       else delivery = 'queued';
@@ -1255,29 +1329,37 @@ export class TaskHost implements TaskToolFacade {
     // brief when the task starts (TaskBrief.injects).
     // 落库与 claim 同事务（审查 P1-1）：claim 竞态失败时条目与绑定一起回滚，
     // RPC 以 INVALID_INPUT 失败，不会留下「条目已送达、附件成孤儿」的终态。
-    const { message: entry } = this.#deps.db.transaction(() => {
-      const { message } = this.#deps.messages.appendTaskEvent({
-        conversationId,
-        ownerBotId: botId,
-        taskId: task.id,
-        phase: 'inject',
-        text,
-        sourceMessageIds: sources.map((message) => message.id),
-        delivery,
-      });
+    const { message: entry } = await this.#deps.db.transaction(async (tx) => {
+      const { message } = await this.#deps.messages.appendTaskEvent(
+        {
+          conversationId,
+          ownerBotId: botId,
+          taskId: task.id,
+          phase: 'inject',
+          text,
+          sourceMessageIds: sources.map((message) => message.id),
+          delivery,
+        },
+        tx,
+      );
       // 直带附件绑定到注入条目（claim 重校验归属；附件随对话历史保留，简报
       // 重建按条目回读）。
       if (injectAttachments.length > 0) {
-        this.#deps.attachments?.claimForMessage(attachmentIds, conversationId, message.id);
+        await this.#deps.attachments?.claimForMessage(
+          attachmentIds,
+          conversationId,
+          message.id,
+          tx,
+        );
       }
       return { message };
-    })();
+    });
     const fallback =
       options.onNotDelivered !== undefined ? { onNotDelivered: options.onNotDelivered } : {};
     // Steered at attach; a failure there downgrades the entry to queued.
     if (buffer && launched !== undefined) {
       launched.buffered.push({
-        text: steerText(),
+        text: await steerText(),
         entryId: entry.id,
         ...(images.length > 0 ? { images } : {}),
         ...(meta.length > 0 ? { attachments: meta } : {}),
@@ -1298,7 +1380,7 @@ export class TaskHost implements TaskToolFacade {
     // #resolveQuestion（本进程已没有在等的问题——重启后 / 问题已在别处作废），
     // 只清标志也照样要推 run.status，与回答路径同一口径（提示行 / 详情页兜底
     // 都读这两条推送）。
-    this.#clearAwaitingInput(task.id);
+    await this.#clearAwaitingInput(task.id);
     this.publishUpdate(task.id);
     if (delivery === 'delivered') this.#noteDeliveredInject(identity);
     return { delivery };
@@ -1324,18 +1406,21 @@ export class TaskHost implements TaskToolFacade {
    * id 列表（claim 用同一份，重复 id 否则会在 claim 阶段必然命中「已被占用」，
    * 审查 P1-2）。图片字节由 #injectImages 惰性读取。
    */
-  #injectAttachments(conversationId: string, ids?: string[]): {
+  async #injectAttachments(
+    conversationId: string,
+    ids?: string[],
+  ): Promise<{
     attachments: Attachment[];
     ids: string[];
     meta: SteerAttachment[];
-  } {
+  }> {
     const wanted = [...new Set(ids ?? [])];
     if (wanted.length === 0) return { attachments: [], ids: [], meta: [] };
     const store = this.#deps.attachments;
     if (store === undefined) throw new AppError('INVALID_INPUT', '附件直注未启用');
     const attachments: Attachment[] = [];
     for (const id of wanted) {
-      const attachment = store.get(id);
+      const attachment = await store.get(id);
       if (attachment === null || attachment.conversationId !== conversationId) {
         throw new AppError('INVALID_INPUT', `附件 ${id} 不存在或不属于当前对话`);
       }
@@ -1397,18 +1482,18 @@ export class TaskHost implements TaskToolFacade {
    * are ordinary queue entries there. The receiving task's private timeline
    * records a `peer_message` entry owned by its bot.
    */
-  send(identity: RunIdentity, input: SendToTaskInput): InjectTaskResult {
+  async send(identity: RunIdentity, input: SendToTaskInput): Promise<InjectTaskResult> {
     if (identity.loopType !== 'task') {
       throw new AppError('NOT_SUPPORTED', '只有任务之间可以互发消息');
     }
-    const self = this.#deps.runs.get(identity.runId);
+    const self = await this.#deps.runs.get(identity.runId);
     if (self === null || self.loopType !== 'task' || isTerminalStatus(self.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', '当前任务已结束');
     }
     if (input.taskId === self.id) {
       throw new AppError('INVALID_INPUT', '不能给自己发消息');
     }
-    const target = this.#deps.runs.get(input.taskId);
+    const target = await this.#deps.runs.get(input.taskId);
     if (
       target === null ||
       target.loopType !== 'task' ||
@@ -1434,14 +1519,14 @@ export class TaskHost implements TaskToolFacade {
     }
     const conversationId = self.conversationId ?? '';
     const botId = self.botId ?? '';
-    const sources = this.#sourceMessages(conversationId, input.sourceMessageIds ?? []);
+    const sources = await this.#sourceMessages(conversationId, input.sourceMessageIds ?? []);
     const fromTitle = self.taskTitle ?? '';
     const steerText = buildPeerMessage({
       text,
       fromTaskId: self.id,
       fromTitle,
       sources,
-      options: this.#deps.renderOptions(botId),
+      options: await this.#deps.renderOptions(botId, sources),
     });
     const launched = this.#launched.get(target.id);
     let delivery: 'delivered' | 'queued' = 'delivered';
@@ -1460,7 +1545,7 @@ export class TaskHost implements TaskToolFacade {
       // so the honest receipt is 'queued' (§4.2).
       delivery = 'queued';
     }
-    const { message: entry } = this.#deps.messages.appendTaskEvent({
+    const { message: entry } = await this.#deps.messages.appendTaskEvent({
       conversationId,
       ownerBotId: botId,
       taskId: target.id,
@@ -1499,11 +1584,11 @@ export class TaskHost implements TaskToolFacade {
     if (identity.loopType !== 'task') {
       throw new AppError('NOT_SUPPORTED', '只有任务可以等待其他任务');
     }
-    const self = this.#deps.runs.get(identity.runId);
+    const self = await this.#deps.runs.get(identity.runId);
     if (self === null || self.loopType !== 'task' || isTerminalStatus(self.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', '当前任务已结束');
     }
-    const target = this.#deps.runs.get(input.taskId);
+    const target = await this.#deps.runs.get(input.taskId);
     if (
       target === null ||
       target.loopType !== 'task' ||
@@ -1534,12 +1619,27 @@ export class TaskHost implements TaskToolFacade {
     const outcome = new Promise<WaitForTaskResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#removePeerWait(target.id, self.id);
-        const current = this.#deps.runs.get(target.id) ?? target;
-        const reason = this.#queueReason(current);
-        resolve({
-          status: 'still_running',
-          ...(reason !== null ? { queueReason: reason } : {}),
-        });
+        // Timer callback: the row / queue-reason reads are async now — resolve with the
+        // degraded "still running, no reason" answer instead of leaving a rejection.
+        void (async () => {
+          try {
+            const current = (await this.#deps.runs.get(target.id)) ?? target;
+            const reason = await this.#queueReason(current);
+            resolve({
+              status: 'still_running',
+              ...(reason !== null ? { queueReason: reason } : {}),
+            });
+          } catch (error) {
+            this.#deps.logger.warn(
+              {
+                taskId: target.id,
+                error: error instanceof Error ? error.message : String(error),
+              },
+              'peer wait timeout lookup failed',
+            );
+            resolve({ status: 'still_running' });
+          }
+        })();
       }, timeoutMs);
       const onAbort = (): void => {
         this.#removePeerWait(target.id, self.id);
@@ -1575,7 +1675,7 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** The terminal digest a waiter receives (design 59 §4.3). */
-  #terminalWaitResult(task: Run): WaitForTaskResult {
+  async #terminalWaitResult(task: Run): Promise<WaitForTaskResult> {
     const status: PeerTaskStatus =
       task.status === 'completed' ||
       task.status === 'failed' ||
@@ -1583,14 +1683,15 @@ export class TaskHost implements TaskToolFacade {
       task.status === 'interrupted'
         ? task.status
         : 'still_running';
-    const entry = this.#deps.messages.terminalTaskEvent(task.id);
+    const entry = await this.#deps.messages.terminalTaskEvent(task.id);
     const content = entry !== null ? taskEventOf(entry) : null;
     const digest = (content?.text ?? task.error ?? '').trim();
     // 兄弟任务读不到彼此的私有条目，摘要是它认识结果的唯一窗口：把「已投递
     // 附件」的宿主备注并进摘要（与对话轮读到的同一句），等待方转述时不会把
     // 同一文件再发一遍。备注与对话轮同款：正文截断之后追加。
     const note = content !== null ? shownAttachmentsNote(content) : '';
-    const summary = `${digest.length > 0 ? clip(digest, TASK_PEER_WAIT_RESULT_MAX_CHARS) : ''}${note}`.trim();
+    const summary =
+      `${digest.length > 0 ? clip(digest, TASK_PEER_WAIT_RESULT_MAX_CHARS) : ''}${note}`.trim();
     return {
       status,
       ...(summary.length > 0 ? { resultDigest: summary } : {}),
@@ -1636,11 +1737,11 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** A settled target resolves every task waiting on it (settle path). */
-  #resolvePeerWaits(task: Run): void {
+  async #resolvePeerWaits(task: Run): Promise<void> {
     const waiters = this.#peerWaits.get(task.id);
     if (waiters === undefined) return;
     this.#peerWaits.delete(task.id);
-    const result = this.#terminalWaitResult(task);
+    const result = await this.#terminalWaitResult(task);
     for (const waiter of waiters) {
       this.#detachPeerWait(waiter);
       waiter.resolve(result);
@@ -1666,8 +1767,8 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** D123 §5: claims a path subset inside the task's own write domain. */
-  claim(identity: RunIdentity, input: ClaimTaskInput): ClaimTaskResult {
-    const task = this.#claimableTask(identity);
+  async claim(identity: RunIdentity, input: ClaimTaskInput): Promise<ClaimTaskResult> {
+    const task = await this.#claimableTask(identity);
     const root = task.taskCwd;
     if (root === null) throw new AppError('INVALID_INPUT', '任务缺少工作目录，无法认领路径');
     const registry = this.#deps.claims;
@@ -1714,8 +1815,8 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** D123 §5: releases claimed paths (no paths = everything). */
-  release(identity: RunIdentity, input: ReleaseTaskInput): string[] {
-    const task = this.#claimableTask(identity);
+  async release(identity: RunIdentity, input: ReleaseTaskInput): Promise<string[]> {
+    const task = await this.#claimableTask(identity);
     const registry = this.#deps.claims;
     if (registry === undefined) return [];
     if (input.paths !== undefined && input.paths.length > 0) {
@@ -1724,11 +1825,11 @@ export class TaskHost implements TaskToolFacade {
     return registry.release(task.id);
   }
 
-  #claimableTask(identity: RunIdentity): Run {
+  async #claimableTask(identity: RunIdentity): Promise<Run> {
     if (identity.loopType !== 'task') {
       throw new AppError('NOT_SUPPORTED', '只有任务可以认领路径');
     }
-    const task = this.#deps.runs.get(identity.runId);
+    const task = await this.#deps.runs.get(identity.runId);
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', '当前任务已结束');
     }
@@ -1738,21 +1839,24 @@ export class TaskHost implements TaskToolFacade {
     return task;
   }
 
-  cancel(identity: RunIdentity, input: { taskId: string; reason: string }): CancelTaskResult {
+  async cancel(
+    identity: RunIdentity,
+    input: { taskId: string; reason: string },
+  ): Promise<CancelTaskResult> {
     const { botId, conversationId } = this.#scope(identity);
-    const task = this.#ownTask(botId, conversationId, input.taskId);
+    const task = await this.#ownTask(botId, conversationId, input.taskId);
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${task.id} 已结束（${task.status}）`);
     }
     const reason = input.reason.trim() || '取消';
-    this.#deps.messages.appendTaskEvent({
+    await this.#deps.messages.appendTaskEvent({
       conversationId,
       ownerBotId: botId,
       taskId: task.id,
       phase: 'cancel',
       text: reason,
     });
-    const settled = this.#stop(task.id, 'cancelled', `已取消：${reason}`);
+    const settled = await this.#stop(task.id, 'cancelled', `已取消：${reason}`);
     const writes = task.taskWrites === true;
     return {
       taskId: task.id,
@@ -1765,16 +1869,16 @@ export class TaskHost implements TaskToolFacade {
    * The user cancelled a task from outside the tools (runs.cancel RPC, update
    * gate): same settlement as cancel_task, recorded as the user's decision.
    */
-  cancelById(
+  async cancelById(
     taskId: string,
     reason: string,
     options: { userInitiated?: boolean } = {},
-  ): Run | null {
-    const task = this.#deps.runs.get(taskId);
+  ): Promise<Run | null> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') return null;
     if (isTerminalStatus(task.status)) return task;
     if (task.botId !== null && task.conversationId !== null) {
-      this.#safeAppend({
+      await this.#safeAppend({
         conversationId: task.conversationId,
         ownerBotId: task.botId,
         taskId,
@@ -1783,7 +1887,7 @@ export class TaskHost implements TaskToolFacade {
         ...(options.userInitiated === true ? { errorReason: 'user_cancelled' as const } : {}),
       });
     }
-    return this.#stop(
+    return await this.#stop(
       taskId,
       'cancelled',
       reason,
@@ -1797,8 +1901,12 @@ export class TaskHost implements TaskToolFacade {
    * 不经过对话轮；语义零改动地复用 `inject()`（等问即回答 / steer / 入简报 /
    * queued），注入条目照旧写 Bot 私有时间线。不产生对话消息。
    */
-  injectById(taskId: string, text: string, attachmentIds?: string[]): InjectTaskResult {
-    const task = this.#deps.runs.get(taskId);
+  async injectById(
+    taskId: string,
+    text: string,
+    attachmentIds?: string[],
+  ): Promise<InjectTaskResult> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') {
       throw new AppError('NOT_FOUND', `找不到任务 ${taskId}`);
     }
@@ -1808,23 +1916,22 @@ export class TaskHost implements TaskToolFacade {
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${taskId} 已结束（${task.status}）`);
     }
-    return this.inject(
+    return await this.inject(
       { runId: task.id, botId: task.botId, conversationId: task.conversationId, loopType: 'task' },
       { taskId, text, attachmentIds },
     );
   }
 
-  list(identity: RunIdentity): TaskSummary[] {
+  async list(identity: RunIdentity): Promise<TaskSummary[]> {
     const { botId, conversationId } = this.#scope(identity);
     const now = this.#deps.clock.now();
-    return this.#deps.runs
-      .listTasks({ conversationId, botId })
-      .filter(
-        (task) =>
-          !isTerminalStatus(task.status) ||
-          (task.endedAt !== null && now - task.endedAt <= TASK_LIST_SETTLED_WINDOW_MS),
-      )
-      .map((task) => this.#summary(task));
+    const tasks = (await this.#deps.runs.listTasks({ conversationId, botId })).filter(
+      (task) =>
+        !isTerminalStatus(task.status) ||
+        (task.endedAt !== null && now - task.endedAt <= TASK_LIST_SETTLED_WINDOW_MS),
+    );
+    // #summary 读库（legacy 进度行），逐条取；Promise.all 保持列表顺序。
+    return await Promise.all(tasks.map(async (task) => await this.#summary(task)));
   }
 
   /**
@@ -1832,11 +1939,14 @@ export class TaskHost implements TaskToolFacade {
    * to the visible question card; the task stays running with awaiting_input.
    * Never wakes the bot — the user's answer drives the next step.
    */
-  recordQuestion(taskId: string, input: { text: string; questionMessageId: string }): void {
-    const task = this.#deps.runs.get(taskId);
+  async recordQuestion(
+    taskId: string,
+    input: { text: string; questionMessageId: string },
+  ): Promise<void> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) return;
     if (task.botId === null || task.conversationId === null) return;
-    this.#deps.messages.appendTaskEvent({
+    await this.#deps.messages.appendTaskEvent({
       conversationId: task.conversationId,
       ownerBotId: task.botId,
       taskId,
@@ -1847,7 +1957,7 @@ export class TaskHost implements TaskToolFacade {
     // 置位与清除同一口径：run 行进 awaiting_input，run.status 与 task.updated
     // 都推——渲染端详情页的提示行只看 task.updated（缺了它就得靠某个无关的
     // 可见变化顺带刷新）。
-    this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: true }));
+    this.#deps.publishRunStatus(await this.#deps.runs.update(taskId, { awaitingInput: true }));
     this.publishUpdate(taskId);
   }
 
@@ -1856,11 +1966,11 @@ export class TaskHost implements TaskToolFacade {
    * 启动修复都走这里。run 行与对外视图必须同时落到 false，`run.status` /
    * `task.updated` 两条推送保持一致（详情页提示行只读 task.updated）。
    */
-  #clearAwaitingInput(taskId: string): void {
-    const task = this.#deps.runs.get(taskId);
+  async #clearAwaitingInput(taskId: string): Promise<void> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || !task.awaitingInput) return;
-    this.#safely(() =>
-      this.#deps.publishRunStatus(this.#deps.runs.update(taskId, { awaitingInput: false })),
+    this.#safely(async () =>
+      this.#deps.publishRunStatus(await this.#deps.runs.update(taskId, { awaitingInput: false })),
     );
   }
 
@@ -1871,7 +1981,7 @@ export class TaskHost implements TaskToolFacade {
    * (`answerQuestion`, straight into the task) or the turn relays a free-text
    * answer with inject_task. Rejects when `signal` aborts (the task stopped).
    */
-  ask(
+  async ask(
     identity: RunIdentity,
     input: {
       question: string;
@@ -1885,7 +1995,7 @@ export class TaskHost implements TaskToolFacade {
     if (identity.loopType !== 'task') {
       throw new AppError('NOT_SUPPORTED', '只有任务可以向用户提问（对话轮直接在回复里问）');
     }
-    const task = this.#deps.runs.get(identity.runId);
+    const task = await this.#deps.runs.get(identity.runId);
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', '任务已结束');
     }
@@ -1893,7 +2003,7 @@ export class TaskHost implements TaskToolFacade {
     // v2.3 §3.7: a delegated task's question card goes to the issuer's chat —
     // whoever delegated, the user answers in their own conversation with that
     // bot. Everything else (record / void / answer) works by card id.
-    const cardConversationId = this.#deps.userHomeOf?.(identity) ?? conversationId;
+    const cardConversationId = (await this.#deps.userHomeOf?.(identity)) ?? conversationId;
     if (this.#questions.has(task.id)) {
       throw new AppError('INVALID_INPUT', '上一个问题还没有回答');
     }
@@ -1903,7 +2013,7 @@ export class TaskHost implements TaskToolFacade {
     // The tool bounds the options; the host caps their length too (each one
     // is a line in every bot's context, 审查 H1).
     const options = input.options.map((option) => clip(option.trim(), ASK_USER_OPTION_MAX_CHARS));
-    const card = this.#deps.messages.append({
+    const card = await this.#deps.messages.append({
       conversationId: cardConversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -1922,7 +2032,7 @@ export class TaskHost implements TaskToolFacade {
     // written the card is voided instead of staying clickable for a question
     // nobody waits on.
     try {
-      this.recordQuestion(task.id, { text: question, questionMessageId: card.id });
+      await this.recordQuestion(task.id, { text: question, questionMessageId: card.id });
     } catch (error) {
       this.#voidQuestionCard(card.id, '（提问没有成功，问题作废）', false);
       throw error;
@@ -1977,15 +2087,15 @@ export class TaskHost implements TaskToolFacade {
 
   /** Marks a question card answered with `text` (void / expired) so it is no longer clickable. */
   #voidQuestionCard(messageId: string, text: string, publish: boolean): void {
-    this.#safely(() => {
-      this.#deps.db
+    this.#safely(async () => {
+      await this.#deps.db
         .prepare(
           "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'",
         )
         .run(text, messageId);
       if (!publish) return;
-      const updated = this.#deps.messages.getById(messageId);
-      if (updated !== null) this.#deps.publishMessage?.(updated, 'updated');
+      const updated = await this.#deps.messages.getById(messageId);
+      if (updated !== null) await this.#deps.publishMessage?.(updated, 'updated');
     });
   }
 
@@ -1993,8 +2103,8 @@ export class TaskHost implements TaskToolFacade {
    * The user picked an option on a task question card (§2.4.6): the answer is
    * injected straight into the task (no turn), recorded as an inject entry.
    */
-  answerQuestion(messageId: string, answer: string, values?: AskUserValues): void {
-    const card = this.#deps.messages.getById(messageId);
+  async answerQuestion(messageId: string, answer: string, values?: AskUserValues): Promise<void> {
+    const card = await this.#deps.messages.getById(messageId);
     const content = card?.content as
       | {
           event?: unknown;
@@ -2012,7 +2122,7 @@ export class TaskHost implements TaskToolFacade {
     }
     const taskId = card.taskId ?? '';
     const question = this.#questions.get(taskId);
-    const task = this.#deps.runs.get(taskId);
+    const task = await this.#deps.runs.get(taskId);
     if (question === undefined || question.messageId !== messageId || task === null) {
       throw new AppError('RUN_ALREADY_FINISHED', '任务已不再等待这个问题的回答');
     }
@@ -2034,7 +2144,7 @@ export class TaskHost implements TaskToolFacade {
     }
     if (text.length === 0) throw new AppError('INVALID_INPUT', '回答不能为空');
     if (task.botId !== null && task.conversationId !== null) {
-      this.#deps.messages.appendTaskEvent({
+      await this.#deps.messages.appendTaskEvent({
         conversationId: task.conversationId,
         ownerBotId: task.botId,
         taskId,
@@ -2043,7 +2153,7 @@ export class TaskHost implements TaskToolFacade {
         delivery: 'delivered',
       });
     }
-    this.#resolveQuestion(taskId, question, text, forTask ?? text);
+    await this.#resolveQuestion(taskId, question, text, forTask ?? text);
   }
 
   /**
@@ -2051,7 +2161,7 @@ export class TaskHost implements TaskToolFacade {
    * waiting ask_user call returns — a relayed answer carries the user's
    * originals (审查 M5).
    */
-  #resolveQuestion(
+  async #resolveQuestion(
     taskId: string,
     question: {
       messageId: string;
@@ -2061,10 +2171,10 @@ export class TaskHost implements TaskToolFacade {
     answer: string,
     forTask: string = answer,
     expired = false,
-  ): void {
+  ): Promise<void> {
     this.#questions.delete(taskId);
     this.#voidQuestionCard(question.messageId, answer, true);
-    this.#clearAwaitingInput(taskId);
+    await this.#clearAwaitingInput(taskId);
     if (expired && question.expire !== undefined) question.expire(forTask);
     else question.resolve(forTask);
     this.publishUpdate(taskId);
@@ -2075,8 +2185,8 @@ export class TaskHost implements TaskToolFacade {
    * `runs.last_progress`, pushes `task.updated`. Does not append chat bubbles.
    * Cleared on successful settle; kept on cancel / fail / interrupt.
    */
-  recordStatus(taskId: string, text: string): void {
-    const task = this.#deps.runs.get(taskId);
+  async recordStatus(taskId: string, text: string): Promise<void> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task' || isTerminalStatus(task.status)) return;
     const trimmed = text.trim().replace(/\s+/g, ' ');
     if (trimmed.length === 0) return;
@@ -2085,22 +2195,22 @@ export class TaskHost implements TaskToolFacade {
       this.publishUpdate(taskId);
       return;
     }
-    this.#deps.runs.update(taskId, { lastProgress: line });
+    await this.#deps.runs.update(taskId, { lastProgress: line });
     this.publishUpdate(taskId);
   }
 
   // --- views (D75 W3, design 30 §4.3 / §6.3) ----------------------------------
 
   /** The card / status-line projection of a task (null = not a task). */
-  view(taskId: string): TaskView | null {
-    const task = this.#deps.runs.get(taskId);
+  async view(taskId: string): Promise<TaskView | null> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') return null;
     const terminal = isTerminalStatus(task.status);
     const injects: TaskView['injects'] = [];
     let cancelReason: string | null = null;
     let continuesTaskId: string | null = task.continuedFromRunIds[0] ?? null;
     let questionMessageId: string | null = null;
-    for (const event of this.#deps.messages.taskEvents(task.id)) {
+    for (const event of await this.#deps.messages.taskEvents(task.id)) {
       const content = taskEventOf(event);
       if (content === null) continue;
       if (content.phase === 'inject') {
@@ -2109,7 +2219,7 @@ export class TaskHost implements TaskToolFacade {
           text: content.text,
           delivery: content.delivery ?? 'delivered',
           at: event.createdAt,
-          ...this.#injectAttachmentMeta(event.id),
+          ...(await this.#injectAttachmentMeta(event.id)),
         });
       } else if (content.phase === 'cancel') {
         cancelReason ??= content.text;
@@ -2123,7 +2233,7 @@ export class TaskHost implements TaskToolFacade {
     // detail page (§6.1 2026-11 修订: reports are read there, not in the chat).
     let result: TaskView['result'] = null;
     if (terminal) {
-      const entry = this.#deps.messages.terminalTaskEvent(task.id);
+      const entry = await this.#deps.messages.terminalTaskEvent(task.id);
       const content = entry !== null ? taskEventOf(entry) : null;
       if (content !== null && (content.phase === 'result' || content.phase === 'failure')) {
         result = { text: content.text, status: content.status ?? task.status };
@@ -2133,7 +2243,7 @@ export class TaskHost implements TaskToolFacade {
     try {
       // The change summary is shown on terminal write tasks only (审查 L5:
       // views are rebuilt on every publish — no change lookup while running).
-      cwd = this.#deps.describeCwd?.(task, terminal && task.taskWrites === true) ?? null;
+      cwd = (await this.#deps.describeCwd?.(task, terminal && task.taskWrites === true)) ?? null;
     } catch (error) {
       this.#deps.logger.warn(
         { taskId, error: error instanceof Error ? error.message : String(error) },
@@ -2142,11 +2252,14 @@ export class TaskHost implements TaskToolFacade {
     }
     const continuedBy =
       task.botId !== null && task.conversationId !== null
-        ? (this.#deps.runs
-            .listTasks({ conversationId: task.conversationId, botId: task.botId })
-            .find((candidate) => candidate.continuedFromRunIds.includes(task.id))?.id ?? null)
+        ? ((
+            await this.#deps.runs.listTasks({
+              conversationId: task.conversationId,
+              botId: task.botId,
+            })
+          ).find((candidate) => candidate.continuedFromRunIds.includes(task.id))?.id ?? null)
         : null;
-    const summary = this.#summary(task);
+    const summary = await this.#summary(task);
     // D140-1: auto-claims can hold thousands of paths — the view carries a
     // readable head of the set, the tool surface stays the source of truth.
     const claimEntry = this.#deps.claims?.entryOf(task.id) ?? null;
@@ -2160,12 +2273,12 @@ export class TaskHost implements TaskToolFacade {
     const userConversationId =
       task.conversationId === null
         ? null
-        : (this.#deps.userHomeOf?.({
+        : ((await this.#deps.userHomeOf?.({
             runId: task.id,
             botId: task.botId,
             conversationId: task.conversationId,
             loopType: 'task',
-          }) ?? task.conversationId);
+          })) ?? task.conversationId);
     return {
       taskId: task.id,
       botId: task.botId,
@@ -2179,7 +2292,8 @@ export class TaskHost implements TaskToolFacade {
       // `agent:{id}/…`（渲染层查不到已配置厂商，跳过预检）；bot 未配模型时
       // 回退串是 ''，归一为 null（契约：null = 无法判定执行器模型）。
       model:
-        (task.model ?? (task.botId !== null ? (this.#deps.taskModelRef?.(task.botId) ?? null) : null)) ||
+        (task.model ??
+          (task.botId !== null ? ((await this.#deps.taskModelRef?.(task.botId)) ?? null) : null)) ||
         null,
       writes: task.taskWrites === true,
       // D123: declared write domains + this task's runtime claim.
@@ -2209,33 +2323,32 @@ export class TaskHost implements TaskToolFacade {
       continuedByTaskId: continuedBy,
       ...(task.taskCapabilities !== null ? { capabilities: task.taskCapabilities } : {}),
       errorReason: task.errorReason ?? null,
-      reviewRequired: this.#needsReview(task),
+      reviewRequired: await this.#needsReview(task),
       result,
     };
   }
 
   /** Views of a conversation's non-terminal tasks (status line on conversation open). */
-  activeViews(conversationId: string): TaskView[] {
-    return this.#deps.runs
-      .listTasks({ conversationId, statuses: ACTIVE_STATUSES })
-      .map((task) => this.view(task.id))
-      .filter((view): view is TaskView => view !== null);
+  async activeViews(conversationId: string): Promise<TaskView[]> {
+    const tasks = await this.#deps.runs.listTasks({ conversationId, statuses: ACTIVE_STATUSES });
+    const views = await Promise.all(tasks.map(async (task) => await this.view(task.id)));
+    return views.filter((view): view is TaskView => view !== null);
   }
 
   /**
    * 跨对话的进行中任务归属（`tasks.activeByBot`，左栏 Bot 徽标）：只给
    * taskId + botId，不构视图——徽标只需要计数。
    */
-  activeByBot(): Array<{ taskId: string; botId: string }> {
-    return this.#deps.runs.listActiveTaskBots();
+  async activeByBot(): Promise<Array<{ taskId: string; botId: string }>> {
+    return await this.#deps.runs.listActiveTaskBots();
   }
 
   /**
    * D116（docs/design/56 §2）：该 Bot 拉起的任务全集视图（跨对话），最新在前、
    * 截断到 `limit`。Bot 详情「任务」tab 的数据源。
    */
-  listByBotViews(botId: string, limit: number): TaskView[] {
-    return this.listByBotPageViews(botId, limit, null).tasks;
+  async listByBotViews(botId: string, limit: number): Promise<TaskView[]> {
+    return (await this.listByBotPageViews(botId, limit, null)).tasks;
   }
 
   /**
@@ -2243,23 +2356,21 @@ export class TaskHost implements TaskToolFacade {
    * `hasMore` 与 `nextCursor` 直接来自同一份序列快照——游标取服务端返回行的
    * 最后一行（即使其视图被过滤掉也不改变边界），因此翻页不重不漏。
    */
-  listByBotPageViews(
+  async listByBotPageViews(
     botId: string,
     limit: number,
     cursor: TasksListByBotCursor | null,
-  ): { tasks: TaskView[]; hasMore: boolean; nextCursor: TasksListByBotCursor | null } {
-    const page = this.#deps.runs.listTasksByBotPage(botId, limit, cursor);
+  ): Promise<{ tasks: TaskView[]; hasMore: boolean; nextCursor: TasksListByBotCursor | null }> {
+    const page = await this.#deps.runs.listTasksByBotPage(botId, limit, cursor);
     const last = page.runs.at(-1);
+    const views = await Promise.all(page.runs.map(async (task) => await this.view(task.id)));
     return {
-      tasks: page.runs
-        .map((task) => this.view(task.id))
-        .filter((view): view is TaskView => view !== null),
+      tasks: views.filter((view): view is TaskView => view !== null),
       hasMore: page.hasMore,
       nextCursor:
         page.hasMore && last !== undefined ? { createdAt: last.createdAt, taskId: last.id } : null,
     };
   }
-
 
   /**
    * 项目组「任务」页（`tasks.listByProject`）：该项目会话 + 其成员子会话里拉起
@@ -2271,25 +2382,26 @@ export class TaskHost implements TaskToolFacade {
    * （bot_direct）不在此列：它属于委派发起方与该 Bot 之间的事务，不属于项目组。
    * 成员归属由视图的 `botId` 决定，分组在渲染层做（本方法只给时间倒序的平表）。
    */
-  listByProjectViews(projectId: string, limit: number): TaskView[] {
-    const project = this.#deps.conversations.get(projectId);
+  async listByProjectViews(projectId: string, limit: number): Promise<TaskView[]> {
+    const project = await this.#deps.conversations.get(projectId);
     if (project === null || project.type !== 'project') return [];
     const conversationIds = [
       projectId,
-      ...this.#deps.conversations.cardConversations({ projectId }).map((conversation) => conversation.id),
+      ...(await this.#deps.conversations.cardConversations({ projectId })).map(
+        (conversation) => conversation.id,
+      ),
     ];
-    return this.#deps.runs
-      .listTasksByConversationsRecent(conversationIds, limit)
-      .map((task) => this.view(task.id))
-      .filter((view): view is TaskView => view !== null);
+    const tasks = await this.#deps.runs.listTasksByConversationsRecent(conversationIds, limit);
+    const views = await Promise.all(tasks.map(async (task) => await this.view(task.id)));
+    return views.filter((view): view is TaskView => view !== null);
   }
 
   /** Pushes the task's view (`task.updated`); called on every visible change. */
   publishUpdate(taskId: string): void {
     const publish = this.#deps.publishTask;
     if (publish === undefined) return;
-    this.#safely(() => {
-      const view = this.view(taskId);
+    this.#safely(async () => {
+      const view = await this.view(taskId);
       if (view === null) return;
       if (view.state === 'submitted') this.#publishedReasons.set(taskId, view.queueReason);
       else this.#publishedReasons.delete(taskId);
@@ -2301,8 +2413,10 @@ export class TaskHost implements TaskToolFacade {
    * D115 附件直注：注入条目 claim 过的附件元数据（任务卡 / 详情页 chip）。
    * 无附件返回空对象（TaskView.injects[].attachments 缺省）。
    */
-  #injectAttachmentMeta(messageId: string): { attachments: SteerAttachment[] } | Record<string, never> {
-    const rows = this.#deps.messages.attachmentsFor(messageId);
+  async #injectAttachmentMeta(
+    messageId: string,
+  ): Promise<{ attachments: SteerAttachment[] } | Record<string, never>> {
+    const rows = await this.#deps.messages.attachmentsFor(messageId);
     if (rows.length === 0) return {};
     return {
       attachments: rows.map((attachment) => ({
@@ -2318,8 +2432,8 @@ export class TaskHost implements TaskToolFacade {
   #appendCard(task: Run): void {
     if (task.conversationId === null) return;
     const conversationId = task.conversationId;
-    this.#safely(() => {
-      const card = this.#deps.messages.append({
+    this.#safely(async () => {
+      const card = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'card',
@@ -2327,7 +2441,7 @@ export class TaskHost implements TaskToolFacade {
         cardRunId: task.id,
         taskId: task.id,
       });
-      this.#deps.publishMessage?.(card, 'created');
+      await this.#deps.publishMessage?.(card, 'created');
     });
   }
 
@@ -2342,9 +2456,9 @@ export class TaskHost implements TaskToolFacade {
    * lease release → `settleTail`) so the visible part is not blocked by the
    * teardown behind it; every other caller wants both at once.
    */
-  settle(taskId: string, reported: TaskOutcome): Run | null {
-    const { run, tail } = this.settleVisible(taskId, reported);
-    if (tail) this.settleTail(taskId);
+  async settle(taskId: string, reported: TaskOutcome): Promise<Run | null> {
+    const { run, tail } = await this.settleVisible(taskId, reported);
+    if (tail) await this.settleTail(taskId);
     return run;
   }
 
@@ -2357,8 +2471,11 @@ export class TaskHost implements TaskToolFacade {
    * `tail: true` = the tail is still owed: this call settled the task, or an
    * earlier visible phase never reached its tail (crash / throw in between).
    */
-  settleVisible(taskId: string, reported: TaskOutcome): { run: Run | null; tail: boolean } {
-    const task = this.#deps.runs.get(taskId);
+  async settleVisible(
+    taskId: string,
+    reported: TaskOutcome,
+  ): Promise<{ run: Run | null; tail: boolean }> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') return { run: null, tail: false };
     if (isTerminalStatus(task.status)) {
       this.#unsettled.delete(taskId);
@@ -2374,9 +2491,9 @@ export class TaskHost implements TaskToolFacade {
     // 退避决定优先于 unwind 报告，无 cancel 条目（非用户 / 闸门取消）一律吞掉；
     // 带 cancel 条目的取消照常生效并作废重试计划。
     if (this.#retryPending.has(taskId) || (task.status === 'queued' && task.taskRetryAt != null)) {
-      const cancelled = this.#deps.messages
-        .taskEvents(taskId)
-        .some((event) => taskEventOf(event)?.phase === 'cancel');
+      const cancelled = (await this.#deps.messages.taskEvents(taskId)).some(
+        (event) => taskEventOf(event)?.phase === 'cancel',
+      );
       if (!cancelled) {
         this.#deps.logger.info(
           { taskId, reported: outcome.status },
@@ -2402,15 +2519,15 @@ export class TaskHost implements TaskToolFacade {
       task.botId !== null &&
       task.conversationId !== null
     ) {
-      return { run: this.#armAutoRetry(task, outcome), tail: false };
+      return { run: await this.#armAutoRetry(task, outcome), tail: false };
     }
     let error = outcome.error ?? null;
     let entry: Message | null = null;
     let created = true;
     if (task.botId !== null && task.conversationId !== null) {
       const files = this.#deps.artifactsOf?.(taskId) ?? [];
-      const shown = this.#shownAttachmentsOf(task);
-      const written = this.#safeAppend(
+      const shown = await this.#shownAttachmentsOf(task);
+      const written = await this.#safeAppend(
         outcome.status === 'completed'
           ? {
               conversationId: task.conversationId,
@@ -2427,7 +2544,7 @@ export class TaskHost implements TaskToolFacade {
               ownerBotId: task.botId,
               taskId,
               phase: 'failure',
-              text: this.#failureText(
+              text: await this.#failureText(
                 task,
                 outcome.status,
                 error,
@@ -2441,7 +2558,7 @@ export class TaskHost implements TaskToolFacade {
               ...(shown.length > 0 ? { shownAttachments: shown } : {}),
             },
       );
-      if (written === null && this.#deps.conversations.get(task.conversationId) !== null) {
+      if (written === null && (await this.#deps.conversations.get(task.conversationId)) !== null) {
         // §3.2: no terminal status (and no consumption) without the terminal
         // entry while there is a conversation to hold it — the result would be
         // lost. Stop the execution, keep the outcome, let `sweep` retry.
@@ -2474,10 +2591,10 @@ export class TaskHost implements TaskToolFacade {
     let keepProgress: string | null | undefined;
     if (status === 'completed') {
       keepProgress = null;
-    } else if ((this.#deps.runs.get(taskId)?.lastProgress ?? null) === null) {
-      keepProgress = this.#legacyLastInterim(taskId);
+    } else if (((await this.#deps.runs.get(taskId))?.lastProgress ?? null) === null) {
+      keepProgress = await this.#legacyLastInterim(taskId);
     }
-    const updated = this.#deps.runs.update(taskId, {
+    const updated = await this.#deps.runs.update(taskId, {
       status,
       // 结案即不再等输入：提问的工具调用随任务一起结束（#questions 已清），
       // 行上残留 awaiting_input=1 会让终态视图 / 任务列表 / 看板徽标继续
@@ -2499,7 +2616,7 @@ export class TaskHost implements TaskToolFacade {
     }
     // D123 §4.3: tasks waiting on this one get the terminal digest; this
     // task's own pending waits / send counters / claims are gone with it.
-    this.#resolvePeerWaits(updated);
+    await this.#resolvePeerWaits(updated);
     this.#removeWaitsOfRun(taskId);
     // 终态已定：claim 立刻作废（同步、不阻塞）——谁要写同一路径，当下就该被拒。
     try {
@@ -2522,7 +2639,7 @@ export class TaskHost implements TaskToolFacade {
     // 的 run.status 钩子也会再推一次，幂等；不依赖钩子重入是否把嵌套
     // 的 task.updated 送到渲染端。先推终态、再投递唤醒：渲染端先看到状态。
     this.publishUpdate(taskId);
-    this.#afterTerminal(updated, entry);
+    await this.#afterTerminal(updated, entry);
     // 可见部分已落地，欠一段尾段（临时气泡清理 / 队列 pump）。
     this.#settleTails.add(taskId);
     return { run: updated, tail: true };
@@ -2534,13 +2651,13 @@ export class TaskHost implements TaskToolFacade {
    * is released (`#pump()` starts the next task on it) and never throws into
    * the executor: the settlement is already visible when it runs.
    */
-  settleTail(taskId: string): void {
+  async settleTail(taskId: string): Promise<void> {
     this.#settleTails.delete(taskId);
     // Chat bubbles for interim are obsolete (status lives on the run); purge leftovers.
-    this.#safely(() => {
-      this.#deps.messages.purgeTaskInterim(taskId);
+    this.#safely(async () => {
+      await this.#deps.messages.purgeTaskInterim(taskId);
     });
-    this.#pump();
+    await this.#pump();
   }
 
   /**
@@ -2551,7 +2668,7 @@ export class TaskHost implements TaskToolFacade {
    * settle 由 settle 顶部的「旧报告」闸吞掉。无在途执行（sweep 重放等）时直接
    * 兑现 requeue。
    */
-  #armAutoRetry(task: Run, outcome: TaskOutcome): Run {
+  async #armAutoRetry(task: Run, outcome: TaskOutcome): Promise<Run> {
     this.#unsettled.delete(task.id);
     this.#retryPending.set(task.id, outcome);
     this.#deps.logger.info(
@@ -2560,8 +2677,8 @@ export class TaskHost implements TaskToolFacade {
     );
     const launched = this.#launched.get(task.id);
     if (launched === undefined) {
-      this.#retryRequeueIfPending(task.id);
-      return this.#deps.runs.get(task.id) ?? task;
+      await this.#retryRequeueIfPending(task.id);
+      return (await this.#deps.runs.get(task.id)) ?? task;
     }
     launched.settledAt ??= this.#deps.clock.now();
     launched.controller.abort();
@@ -2576,15 +2693,15 @@ export class TaskHost implements TaskToolFacade {
    * 重启后定时器丢失，由 sweep / resume 的 `#pump()` 按持久化的
    * `task_retry_at` 兜底推进。
    */
-  #retryRequeueIfPending(taskId: string): void {
+  async #retryRequeueIfPending(taskId: string): Promise<void> {
     const outcome = this.#retryPending.get(taskId);
     if (outcome === undefined) return;
     this.#retryPending.delete(taskId);
-    const task = this.#deps.runs.get(taskId);
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || isTerminalStatus(task.status)) return;
     const attempts = task.taskRetryAttempts ?? 0;
     const delayMs = this.#autoRetryDelaysMs[attempts]!;
-    this.#deps.runs.update(taskId, {
+    await this.#deps.runs.update(taskId, {
       status: 'queued',
       ...(outcome.error !== undefined && outcome.error !== null ? { error: outcome.error } : {}),
       ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
@@ -2611,7 +2728,13 @@ export class TaskHost implements TaskToolFacade {
     if (prior !== undefined) clearTimeout(prior);
     const timer = setTimeout(() => {
       this.#retryTimers.delete(taskId);
-      this.#pump();
+      // Timer callback: errors land in the logger instead of an unhandled rejection.
+      void this.#pump().catch((error: unknown) => {
+        this.#deps.logger.warn(
+          { taskId, error: error instanceof Error ? error.message : String(error) },
+          'retry requeue pump failed',
+        );
+      });
     }, delayMs);
     timer.unref?.();
     this.#retryTimers.set(taskId, timer);
@@ -2622,15 +2745,15 @@ export class TaskHost implements TaskToolFacade {
    * them reached a terminal state, §3.2 消费). Non-terminal / unknown ids and
    * already-consumed tasks are ignored.
    */
-  markConsumed(taskIds: Iterable<string>): void {
+  async markConsumed(taskIds: Iterable<string>): Promise<void> {
     const now = this.#deps.clock.now();
     const consumed: string[] = [];
     for (const taskId of new Set(taskIds)) {
       this.#pendingConsumption.delete(taskId);
-      const task = this.#deps.runs.get(taskId);
+      const task = await this.#deps.runs.get(taskId);
       if (task === null || task.loopType !== 'task') continue;
       if (!isTerminalStatus(task.status) || task.resultConsumedAt !== null) continue;
-      this.#deps.runs.update(taskId, { resultConsumedAt: now });
+      await this.#deps.runs.update(taskId, { resultConsumedAt: now });
       consumed.push(taskId);
     }
     const onConsumed = this.#deps.onConsumed;
@@ -2652,8 +2775,8 @@ export class TaskHost implements TaskToolFacade {
    * user-facing RPC (runs.retry from the card) passes it; no model tool
    * reaches this method.
    */
-  retry(taskId: string, options: { reviewed?: boolean } = {}): Run {
-    const task = this.#deps.runs.get(taskId);
+  async retry(taskId: string, options: { reviewed?: boolean } = {}): Promise<Run> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') {
       throw new AppError('RUN_NOT_FOUND', `任务 ${taskId} 不存在`);
     }
@@ -2664,31 +2787,32 @@ export class TaskHost implements TaskToolFacade {
       throw new AppError('INVALID_INPUT', '任务缺少 Bot 或对话，无法重试');
     }
     const { botId, conversationId } = task;
-    const existing = this.#deps.runs
-      .listTasks({ conversationId, botId })
-      .find((candidate) => candidate.continuedFromRunIds.includes(task.id));
+    const existing = (await this.#deps.runs.listTasks({ conversationId, botId })).find(
+      (candidate) => candidate.continuedFromRunIds.includes(task.id),
+    );
     if (existing !== undefined) return existing;
-    if (options.reviewed !== true && this.#needsReview(task)) {
+    if (options.reviewed !== true && (await this.#needsReview(task))) {
       throw new AppError(
         'REVIEW_REQUIRED',
         `任务 ${task.id} 中断前已有外部操作（已完成或结果未知）：请先在任务卡上检查后再重试`,
       );
     }
-    if (!this.#canWake(botId, conversationId)) {
+    if (!(await this.#canWake(botId, conversationId))) {
       throw new AppError('INVALID_INPUT', '对话不可用（只读、已删除，或 Bot 已不在其中）');
     }
-    const events = this.#deps.messages
-      .taskEvents(task.id)
+    const events = (await this.#deps.messages.taskEvents(task.id))
       .map((event) => taskEventOf(event))
       .filter((content): content is TaskEventContent => content !== null);
     const brief = events.find((content) => content.phase === 'brief');
     if (brief === undefined) {
       throw new AppError('INVALID_INPUT', '任务的交代条目缺失，无法重试：请让 Bot 重新派出');
     }
-    const sourceIds = (brief.sourceMessageIds ?? []).filter((id) => {
-      const message = this.#deps.messages.getById(id);
-      return message !== null && message.status !== 'recalled';
-    });
+    // 来源消息重读（已撤回的丢掉）：逐条取，保留原顺序。
+    const sourceIds: string[] = [];
+    for (const id of brief.sourceMessageIds ?? []) {
+      const message = await this.#deps.messages.getById(id);
+      if (message !== null && message.status !== 'recalled') sourceIds.push(id);
+    }
     const title = task.taskTitle ?? brief.title ?? '';
     const writes = task.taskWrites === true;
     const capabilities = this.#retryCapabilities(task);
@@ -2698,14 +2822,14 @@ export class TaskHost implements TaskToolFacade {
     let retryCwd = task.taskCwd;
     if (task.isolation === 'worktree') {
       try {
-        retryCwd = this.#deps.resolveCwd(botId, conversationId, 'workdir');
+        retryCwd = await this.#deps.resolveCwd(botId, conversationId, 'workdir');
       } catch {
         // No usable workdir right now: the row is still created and the start
         // fails with WORKTREE_CREATE_FAILED — never pointing at another tree.
         retryCwd = null;
       }
     }
-    const retried = this.#deps.runs.create({
+    const retried = await this.#deps.runs.create({
       botId,
       conversationId,
       loopType: 'task',
@@ -2723,11 +2847,11 @@ export class TaskHost implements TaskToolFacade {
       // connected, see #retryCapabilities).
       ...(capabilities.length > 0 ? { taskCapabilities: capabilities } : {}),
       originRunId: task.originRunId,
-      ...this.#engineFields(botId),
+      ...(await this.#engineFields(botId)),
       continuedFromRunIds: [task.id],
     });
     this.#deps.publishRunStatus(retried);
-    this.#deps.messages.appendTaskEvent({
+    await this.#deps.messages.appendTaskEvent({
       conversationId,
       ownerBotId: botId,
       taskId: retried.id,
@@ -2742,7 +2866,7 @@ export class TaskHost implements TaskToolFacade {
     // Later instructions the failed task got (folded into the new brief).
     for (const inject of events) {
       if (inject.phase !== 'inject') continue;
-      this.#deps.messages.appendTaskEvent({
+      await this.#deps.messages.appendTaskEvent({
         conversationId,
         ownerBotId: botId,
         taskId: retried.id,
@@ -2752,10 +2876,10 @@ export class TaskHost implements TaskToolFacade {
       });
     }
     this.#appendCard(retried);
-    this.#pump();
+    await this.#pump();
     this.publishUpdate(retried.id);
     this.publishUpdate(task.id);
-    return this.#deps.runs.get(retried.id) ?? retried;
+    return (await this.#deps.runs.get(retried.id)) ?? retried;
   }
 
   /**
@@ -2788,17 +2912,17 @@ export class TaskHost implements TaskToolFacade {
    * entry first and then `interrupted`. Submitted (`queued`) tasks never
    * started and are left for `resume()` to re-queue. Returns the repaired runs.
    */
-  recover(): Run[] {
+  async recover(): Promise<Run[]> {
     const repaired: Run[] = [];
-    for (const task of this.#deps.runs.listNonTerminalTasks()) {
+    for (const task of await this.#deps.runs.listNonTerminalTasks()) {
       try {
-        const existing = this.#deps.messages.terminalTaskEvent(task.id);
+        const existing = await this.#deps.messages.terminalTaskEvent(task.id);
         if (existing !== null) {
           const status = statusOfTerminalEntry(existing);
           const error = taskEventOf(existing)?.error;
           const errorReason = taskEventOf(existing)?.errorReason;
           repaired.push(
-            this.#deps.runs.update(task.id, {
+            await this.#deps.runs.update(task.id, {
               status,
               // 崩溃前在等提问的任务：进程已丢在等的问题，卡片永远无法回答，
               // 标志必须跟着终态一起清（否则项目组任务列表 / 看板徽标一直报「等待用户回答」）。
@@ -2811,16 +2935,16 @@ export class TaskHost implements TaskToolFacade {
         }
         // Cancelled (cancel entry written) but the crash came before the
         // settlement: honour the cancel — never re-launch or wake for it.
-        const cancelEntry = this.#deps.messages
-          .taskEvents(task.id)
-          .find((event) => taskEventOf(event)?.phase === 'cancel');
+        const cancelEntry = (await this.#deps.messages.taskEvents(task.id)).find(
+          (event) => taskEventOf(event)?.phase === 'cancel',
+        );
         if (cancelEntry !== undefined) {
           const reason = `已取消：${taskEventOf(cancelEntry)?.text ?? ''}`;
           const cancelReason =
             taskEventOf(cancelEntry)?.errorReason === 'user_cancelled'
               ? ('user_cancelled' as const)
               : undefined;
-          const settled = this.#recoverySettle(task, {
+          const settled = await this.#recoverySettle(task, {
             status: 'cancelled',
             error: reason,
             ...(cancelReason !== undefined ? { errorReason: cancelReason } : {}),
@@ -2831,7 +2955,7 @@ export class TaskHost implements TaskToolFacade {
         }
         if (task.status === 'queued') continue;
         const error = '应用退出，任务中断';
-        const settled = this.#recoverySettle(task, { status: 'interrupted', error });
+        const settled = await this.#recoverySettle(task, { status: 'interrupted', error });
         if (settled !== null) repaired.push(settled);
       } catch (error) {
         this.#deps.logger.warn(
@@ -2853,29 +2977,29 @@ export class TaskHost implements TaskToolFacade {
    * the row stays as it is and the outcome waits in #unsettled for `sweep`
    * (never re-launched meanwhile). Null = left pending.
    */
-  #recoverySettle(
+  async #recoverySettle(
     task: Run,
     outcome: { status: 'cancelled' | 'interrupted'; error: string; errorReason?: TaskErrorReason },
-  ): Run | null {
+  ): Promise<Run | null> {
     if (task.botId !== null && task.conversationId !== null) {
-      const shown = this.#shownAttachmentsOf(task);
-      const written = this.#safeAppend({
+      const shown = await this.#shownAttachmentsOf(task);
+      const written = await this.#safeAppend({
         conversationId: task.conversationId,
         ownerBotId: task.botId,
         taskId: task.id,
         phase: 'failure',
-        text: this.#failureText(task, outcome.status, outcome.error, outcome.errorReason),
+        text: await this.#failureText(task, outcome.status, outcome.error, outcome.errorReason),
         status: outcome.status,
         error: outcome.error,
         ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
         ...(shown.length > 0 ? { shownAttachments: shown } : {}),
       });
-      if (written === null && this.#deps.conversations.get(task.conversationId) !== null) {
+      if (written === null && (await this.#deps.conversations.get(task.conversationId)) !== null) {
         this.#unsettled.set(task.id, outcome);
         return null;
       }
     }
-    return this.#deps.runs.update(task.id, {
+    return await this.#deps.runs.update(task.id, {
       status: outcome.status,
       awaitingInput: false,
       error: outcome.error,
@@ -2888,9 +3012,9 @@ export class TaskHost implements TaskToolFacade {
    * cleanup): re-queue submitted tasks, then re-deliver terminal unconsumed
    * results that should wake the bot.
    */
-  resume(): void {
-    this.#pump();
-    this.#reconcile();
+  async resume(): Promise<void> {
+    await this.#pump();
+    await this.#reconcile();
   }
 
   /**
@@ -2898,11 +3022,11 @@ export class TaskHost implements TaskToolFacade {
    * clock to `failed`, then reconciles unconsumed results.
    * `now` overrides the clock (tests).
    */
-  sweep(now: number = this.#deps.clock.now()): void {
-    this.#expireQuestions(now);
+  async sweep(now: number = this.#deps.clock.now()): Promise<void> {
+    await this.#expireQuestions(now);
     for (const [taskId, outcome] of [...this.#unsettled]) {
       try {
-        this.settle(taskId, outcome);
+        await this.settle(taskId, outcome);
       } catch (error) {
         this.#deps.logger.warn(
           { taskId, error: error instanceof Error ? error.message : String(error) },
@@ -2922,15 +3046,15 @@ export class TaskHost implements TaskToolFacade {
         }
         continue;
       }
-      const since = launched.attachedAt ?? this.#runningSince(launched);
+      const since = launched.attachedAt ?? (await this.#runningSince(launched));
       // Time spent waiting on the user's answer is not running time (审查 M3).
       const waited =
         launched.questionWaitMs +
         (launched.questionSince !== null ? Math.max(0, now - launched.questionSince) : 0) +
         launched.waitWaitMs +
         (launched.waitSince !== null ? Math.max(0, now - launched.waitSince) : 0);
-      const limits = this.#liveLimits();
-      const task = this.#deps.runs.get(launched.taskId);
+      const limits = await this.#liveLimits();
+      const task = await this.#deps.runs.get(launched.taskId);
       // D93: a task that is not actually running (waiting for an approval, a
       // lease, the user's answer, or the executor's teardown) must not look
       // stalled when it resumes. Keep the activity anchor fresh for the whole
@@ -2955,7 +3079,7 @@ export class TaskHost implements TaskToolFacade {
       ) {
         const last = launched.lastActivityAt ?? since;
         if (now - last > limits.stallTimeoutMs) {
-          this.#stop(
+          await this.#stop(
             launched.taskId,
             'failed',
             `任务长时间没有进展（${Math.round(limits.stallTimeoutMs / 60_000)} 分钟没有新的执行活动），已强制结束`,
@@ -2965,17 +3089,28 @@ export class TaskHost implements TaskToolFacade {
         }
       }
       if (limits.maxWallMs > 0 && since !== null && now - since - waited > limits.maxWallMs) {
+        // 判定要读审批表（异步）：失败按「没有待定的未知结果卡」处理，不中断整趟 sweep。
         let flagged = false;
-        this.#safely(() => {
-          flagged = this.#deps.pendingUncertainRepeat?.(this.#runIdsOf(launched.taskId)) === true;
-        });
+        try {
+          flagged =
+            (await this.#deps.pendingUncertainRepeat?.(await this.#runIdsOf(launched.taskId))) ===
+            true;
+        } catch (error) {
+          this.#deps.logger.warn(
+            {
+              taskId: launched.taskId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'pending uncertain repeat lookup failed',
+          );
+        }
         if (flagged) {
-          this.#stop(launched.taskId, 'failed', TASK_UNCERTAIN_REPEAT_TIMEOUT_MESSAGE, {
+          await this.#stop(launched.taskId, 'failed', TASK_UNCERTAIN_REPEAT_TIMEOUT_MESSAGE, {
             errorReason: 'uncertain_repeat_timeout',
           });
           continue;
         }
-        this.#stop(
+        await this.#stop(
           launched.taskId,
           'failed',
           `任务运行超过时限（${Math.round(limits.maxWallMs / 60_000)} 分钟），已强制结束`,
@@ -2988,25 +3123,37 @@ export class TaskHost implements TaskToolFacade {
     // 兑现等待中的退避 requeue。
     for (const taskId of [...this.#retryPending.keys()]) {
       if (this.#launched.has(taskId)) continue;
-      this.#safely(() => this.#retryRequeueIfPending(taskId));
+      this.#safely(async () => this.#retryRequeueIfPending(taskId));
     }
-    this.#pump();
-    this.#reconcile(now);
+    await this.#pump();
+    await this.#reconcile(now);
+    // The reaper's cleanup (kept agent sessions past the continuation window,
+    // delegation follow-ups) must finish before `sweep()` resolves: callers
+    // treat the pass as complete. A failure only logs, it never breaks the pass.
     const onSweep = this.#deps.onSweep;
-    if (onSweep !== undefined) this.#safely(() => onSweep(now));
+    if (onSweep !== undefined) {
+      try {
+        await onSweep(now);
+      } catch (error) {
+        this.#deps.logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'task sweep cleanup failed',
+        );
+      }
+    }
   }
 
   /**
    * Open questions past TASK_QUESTION_TTL_MS (审查 M3): the task is told the
    * user did not answer and goes on; the card shows it expired.
    */
-  #expireQuestions(now: number): void {
+  async #expireQuestions(now: number): Promise<void> {
     for (const [taskId, question] of [...this.#questions]) {
       if (now - question.askedAt <= this.#limits.questionTtlMs) continue;
       const hours = Math.round(this.#limits.questionTtlMs / 3_600_000);
-      const task = this.#deps.runs.get(taskId);
+      const task = await this.#deps.runs.get(taskId);
       if (task?.botId != null && task.conversationId !== null) {
-        this.#safeAppend({
+        await this.#safeAppend({
           conversationId: task.conversationId,
           ownerBotId: task.botId,
           taskId,
@@ -3015,13 +3162,17 @@ export class TaskHost implements TaskToolFacade {
           delivery: 'delivered',
         });
       }
-      this.#resolveQuestion(
+      await this.#resolveQuestion(
         taskId,
         question,
         '（超时未回答）',
         `用户未回答（等了 ${hours} 小时）。按你自己的判断继续：选最稳妥、可撤销的做法，并在结果里说明哪些事需要用户确认。`,
         true,
       );
+      // 问题过期后任务继续跑：刷新活动锚点。否则同趟 sweep 的 stall 检查会拿
+      // 等待期（或更早）的旧锚点判定「长时间没有进展」，把刚恢复的任务杀掉。
+      const launched = this.#launched.get(taskId);
+      if (launched !== undefined) launched.lastActivityAt = now;
     }
   }
 
@@ -3038,23 +3189,32 @@ export class TaskHost implements TaskToolFacade {
   // --- lifecycle --------------------------------------------------------------
 
   /** Conversation deleted: its tasks are cancelled (no wake: nobody to wake). */
-  abortForConversation(conversationId: string, reason = 'conversation deleted'): void {
-    this.#stopAll(this.#deps.runs.listTasks({ conversationId, statuses: ACTIVE_STATUSES }), reason);
+  async abortForConversation(
+    conversationId: string,
+    reason = 'conversation deleted',
+  ): Promise<void> {
+    await this.#stopAll(
+      await this.#deps.runs.listTasks({ conversationId, statuses: ACTIVE_STATUSES }),
+      reason,
+    );
   }
 
   /** Bot deleted: all its tasks are cancelled. */
-  abortForBot(botId: string, reason = 'bot deleted'): void {
-    this.#stopAll(this.#deps.runs.listTasks({ botId, statuses: ACTIVE_STATUSES }), reason);
+  async abortForBot(botId: string, reason = 'bot deleted'): Promise<void> {
+    await this.#stopAll(
+      await this.#deps.runs.listTasks({ botId, statuses: ACTIVE_STATUSES }),
+      reason,
+    );
   }
 
   /** Bot removed from a group: its tasks in that conversation are cancelled. */
-  abortForBotInConversation(
+  async abortForBotInConversation(
     botId: string,
     conversationId: string,
     reason = 'removed from group',
-  ): void {
-    this.#stopAll(
-      this.#deps.runs.listTasks({ botId, conversationId, statuses: ACTIVE_STATUSES }),
+  ): Promise<void> {
+    await this.#stopAll(
+      await this.#deps.runs.listTasks({ botId, conversationId, statuses: ACTIVE_STATUSES }),
       reason,
     );
   }
@@ -3071,25 +3231,32 @@ export class TaskHost implements TaskToolFacade {
    * the reason, and goes through 检查后重试. Terminal tasks are left as they
    * are (idempotent). Returns the row, or null for an unknown / non-task id.
    */
-  interrupt(taskId: string, reason: TaskInterruptReason): Run | null {
-    const task = this.#deps.runs.get(taskId);
+  async interrupt(taskId: string, reason: TaskInterruptReason): Promise<Run | null> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null || task.loopType !== 'task') return null;
     if (isTerminalStatus(task.status)) return task;
-    return this.#stop(taskId, 'interrupted', TASK_INTERRUPT_MESSAGES[reason], {
+    return await this.#stop(taskId, 'interrupted', TASK_INTERRUPT_MESSAGES[reason], {
       errorReason: reason,
-      beforeSettle: () => {
-        const runIds = this.#runIdsOf(taskId);
+      beforeSettle: async () => {
+        const runIds = await this.#runIdsOf(taskId);
+        // Cancelling the cards reads / writes the approval table: awaited, and a failure
+        // must not abort the interrupt (the task still settles).
         let cancelled: string[] = [];
-        this.#safely(() => {
-          cancelled = this.#deps.cancelPendingApprovals?.(runIds) ?? [];
-        });
+        try {
+          cancelled = (await this.#deps.cancelPendingApprovals?.(runIds)) ?? [];
+        } catch (error) {
+          this.#deps.logger.warn(
+            { taskId, error: error instanceof Error ? error.message : String(error) },
+            'cancelling pending approvals failed',
+          );
+        }
         // A call still waiting on its (now cancelled) approval never ran:
         // denied, not uncertain — before the blanket executing → uncertain.
-        this.#safely(() => {
-          this.#deps.effects?.settleUnapproved(runIds, cancelled);
+        this.#safely(async () => {
+          await this.#deps.effects?.settleUnapproved(runIds, cancelled);
         });
-        this.#safely(() => {
-          this.#deps.effects?.markExecutingUncertain(runIds);
+        this.#safely(async () => {
+          await this.#deps.effects?.markExecutingUncertain(runIds);
         });
       },
     });
@@ -3103,7 +3270,7 @@ export class TaskHost implements TaskToolFacade {
    * under the new permissions); turns are never interrupted. Returns how
    * many tasks this call interrupted (0 for duplicates — idempotent).
    */
-  interruptForRevocation(event: PermissionRevokedEvent): number {
+  async interruptForRevocation(event: PermissionRevokedEvent): Promise<number> {
     const statuses: RunStatus[] = ['running', 'waiting_approval', 'waiting_lease'];
     // W8: a browser profile switch only concerns the tasks that used the browser.
     const browserScope = event.scope === 'browser_profile';
@@ -3114,7 +3281,7 @@ export class TaskHost implements TaskToolFacade {
     this.#pumpHeld += 1;
     try {
       for (const botId of new Set(event.botIds)) {
-        const tasks = this.#deps.runs.listTasks({
+        const tasks = await this.#deps.runs.listTasks({
           botId,
           statuses,
           ...(event.scope === 'path' && event.conversationId !== undefined
@@ -3122,12 +3289,12 @@ export class TaskHost implements TaskToolFacade {
             : {}),
         });
         // A once grant's owning run: only its task (none for a turn's grant).
-        const owner = event.runId !== undefined ? this.#owningTaskId(event.runId) : undefined;
+        const owner = event.runId !== undefined ? await this.#owningTaskId(event.runId) : undefined;
         for (const task of tasks) {
           if (owner !== undefined && task.id !== owner) continue;
-          if (browserScope && !this.usedBrowser(task.id)) continue;
+          if (browserScope && !(await this.usedBrowser(task.id))) continue;
           try {
-            const settled = this.interrupt(task.id, reason);
+            const settled = await this.interrupt(task.id, reason);
             if (settled?.status === 'interrupted') count += 1;
           } catch (error) {
             this.#deps.logger.warn(
@@ -3140,7 +3307,7 @@ export class TaskHost implements TaskToolFacade {
     } finally {
       this.#pumpHeld -= 1;
     }
-    this.#pump();
+    await this.#pump();
     if (count > 0) {
       this.#deps.logger.info(
         { scope: event.scope, serverId: event.serverId, toolName: event.toolName, count },
@@ -3156,9 +3323,12 @@ export class TaskHost implements TaskToolFacade {
    * runs, so a call in flight counts). Persistent and engine-agnostic — unlike
    * "has an open page", which is per bot + conversation, not per task.
    */
-  usedBrowser(taskId: string): boolean {
+  async usedBrowser(taskId: string): Promise<boolean> {
     try {
-      return this.#deps.runs.hasToolCallWithPrefix(this.#runIdsOf(taskId), BROWSER_TOOL_PREFIX);
+      return await this.#deps.runs.hasToolCallWithPrefix(
+        await this.#runIdsOf(taskId),
+        BROWSER_TOOL_PREFIX,
+      );
     } catch {
       return false;
     }
@@ -3174,8 +3344,8 @@ export class TaskHost implements TaskToolFacade {
    * notified within BROWSER_HANDBACK_COALESCE_MS is skipped (take over / hand
    * back repeatedly = one notice). Returns how many tasks were notified.
    */
-  notifyBrowserHandback(botId: string, conversationId: string): number {
-    const tasks = this.#deps.runs.listTasks({
+  async notifyBrowserHandback(botId: string, conversationId: string): Promise<number> {
+    const tasks = await this.#deps.runs.listTasks({
       botId,
       conversationId,
       statuses: ['running', 'waiting_approval', 'waiting_lease'],
@@ -3187,9 +3357,9 @@ export class TaskHost implements TaskToolFacade {
     }
     for (const task of tasks) {
       if (this.#questions.has(task.id) || this.#lastHandback.has(task.id)) continue;
-      if (!this.usedBrowser(task.id)) continue;
+      if (!(await this.usedBrowser(task.id))) continue;
       try {
-        this.inject(
+        await this.inject(
           { runId: task.id, botId, conversationId, loopType: 'task' },
           { taskId: task.id, text: BROWSER_HANDBACK_TEXT },
         );
@@ -3206,14 +3376,14 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** Cancels a set of tasks without starting their queued siblings mid-loop. */
-  #stopAll(tasks: Run[], reason: string): void {
+  async #stopAll(tasks: Run[], reason: string): Promise<void> {
     this.#pumpHeld += 1;
     try {
-      for (const task of tasks) this.#stop(task.id, 'cancelled', reason);
+      for (const task of tasks) await this.#stop(task.id, 'cancelled', reason);
     } finally {
       this.#pumpHeld -= 1;
     }
-    this.#pump();
+    await this.#pump();
   }
 
   /** Tasks launched in this process (executing, about to, or still unwinding). */
@@ -3228,10 +3398,10 @@ export class TaskHost implements TaskToolFacade {
   // --- internals --------------------------------------------------------------
 
   /** Engine / provider of a new task row (an external agent's key, else the default). */
-  #engineFields(botId: string): { engine?: string; provider?: string } {
+  async #engineFields(botId: string): Promise<{ engine?: string; provider?: string }> {
     let engine: string | null;
     try {
-      engine = this.#deps.taskEngine?.(botId) ?? null;
+      engine = (await this.#deps.taskEngine?.(botId)) ?? null;
     } catch {
       engine = null;
     }
@@ -3239,12 +3409,12 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** The turns `runId` re-runs (its retry chain, nearest first; [] = not a retry). */
-  #retryChain(runId: string): string[] {
+  async #retryChain(runId: string): Promise<string[]> {
     const chain: string[] = [];
-    let current = this.#deps.runs.retryOfRunId(runId);
+    let current = await this.#deps.runs.retryOfRunId(runId);
     while (current !== null && !chain.includes(current) && chain.length < 16) {
       chain.push(current);
-      current = this.#deps.runs.retryOfRunId(current);
+      current = await this.#deps.runs.retryOfRunId(current);
     }
     return chain;
   }
@@ -3259,8 +3429,8 @@ export class TaskHost implements TaskToolFacade {
     return { botId: identity.botId, conversationId: identity.conversationId };
   }
 
-  #ownTask(botId: string, conversationId: string, taskId: string): Run {
-    const task = this.#deps.runs.get(taskId);
+  async #ownTask(botId: string, conversationId: string, taskId: string): Promise<Run> {
+    const task = await this.#deps.runs.get(taskId);
     if (
       task === null ||
       task.loopType !== 'task' ||
@@ -3276,10 +3446,10 @@ export class TaskHost implements TaskToolFacade {
    * Source messages must be shared rows of the conversation (§2.4.5: the
    * brief carries the user's originals, never private task entries).
    */
-  #sourceMessages(conversationId: string, ids: string[]): Message[] {
+  async #sourceMessages(conversationId: string, ids: string[]): Promise<Message[]> {
     const messages: Message[] = [];
     for (const id of [...new Set(ids)]) {
-      const message = this.#deps.messages.getById(id);
+      const message = await this.#deps.messages.getById(id);
       if (message === null || message.conversationId !== conversationId) {
         throw new AppError('INVALID_INPUT', `消息 ${id} 不属于本对话`);
       }
@@ -3291,19 +3461,19 @@ export class TaskHost implements TaskToolFacade {
     return messages.sort((a, b) => a.seq - b.seq);
   }
 
-  #canWake(botId: string, conversationId: string): boolean {
-    const conversation = this.#deps.conversations.get(conversationId);
-    const bot = this.#deps.bots.get(botId);
+  async #canWake(botId: string, conversationId: string): Promise<boolean> {
+    const conversation = await this.#deps.conversations.get(conversationId);
+    const bot = await this.#deps.bots.get(botId);
     if (conversation === null || conversation.readOnly) return false;
     if (bot === null || bot.status !== 'active') return false;
     return (
       conversation.directBotId === botId ||
-      this.#deps.conversations.memberBotIds(conversationId).includes(botId)
+      (await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)
     );
   }
 
   /** Starts submitted tasks while the concurrency caps and write targets allow (FIFO). */
-  #pump(): void {
+  async #pump(): Promise<void> {
     if (this.#pumpHeld > 0) return;
     if (this.#pumping) {
       this.#pumpAgain = true;
@@ -3313,37 +3483,43 @@ export class TaskHost implements TaskToolFacade {
     try {
       do {
         this.#pumpAgain = false;
-        for (const task of this.#deps.runs.listTasks({ statuses: ['queued'] })) {
+        for (const task of await this.#deps.runs.listTasks({ statuses: ['queued'] })) {
           if (this.#launched.has(task.id)) continue;
           // Stopped, its settlement pending (#unsettled): never launched again.
           if (this.#unsettled.has(task.id)) continue;
+          // A host stop is in flight (#stop): its settlement still writes the row.
+          if (this.#stopped.has(task.id)) continue;
           // 任务失败自动重试：还在退避等待期的任务不到点不启动（定时器或
           // sweep 的 #pump 到点后会再次走到这里）。
           if (task.taskRetryAt != null && task.taskRetryAt > this.#deps.clock.now()) continue;
           if (this.#launched.size >= this.#limits.global) break;
-          if (this.#blockedBy(task) !== null) continue;
-          this.#launch(task);
+          if ((await this.#blockedBy(task)) !== null) continue;
+          await this.#launch(task);
         }
       } while (this.#pumpAgain);
+      await this.#publishQueueReasons();
+    } catch (error) {
+      // The database closed under a background pump (shutdown): there is nothing
+      // left to start — stay silent (the rest of the close paths are too).
+      if (!isDbClosedError(error)) throw error;
     } finally {
       this.#pumping = false;
     }
-    this.#publishQueueReasons();
   }
 
   /** Republishes submitted tasks whose queue reason changed (a slot / the lease moved). */
-  #publishQueueReasons(): void {
+  async #publishQueueReasons(): Promise<void> {
     const publish = this.#deps.publishTask !== undefined;
     let queued: Run[];
     try {
-      queued = this.#deps.runs.listTasks({ statuses: ['queued'] });
+      queued = await this.#deps.runs.listTasks({ statuses: ['queued'] });
     } catch {
       return;
     }
     const seen = new Set<string>();
     for (const task of queued) {
       seen.add(task.id);
-      const reason = this.#queueReason(task);
+      const reason = await this.#queueReason(task);
       // D123 ③: the queue trace is what the task itself reads later, so it must
       // not depend on a UI publisher being wired (headless / test hosts).
       this.#noteQueueReason(task, reason);
@@ -3373,7 +3549,7 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** Why a submitted task cannot launch right now (null = it can). */
-  #blockedBy(task: Run): string | null {
+  async #blockedBy(task: Run): Promise<string | null> {
     if (this.#launched.size >= this.#limits.global) {
       return `等并发额度（全局 ${this.#launched.size}/${this.#limits.global}）`;
     }
@@ -3381,7 +3557,7 @@ export class TaskHost implements TaskToolFacade {
     if (inConversation >= this.#limits.perConversation) {
       return `等并发额度（本对话 ${inConversation}/${this.#limits.perConversation}）`;
     }
-    const slot = this.#launchSlot(task);
+    const slot = await this.#launchSlot(task);
     if (slot !== null) {
       let onSlot = 0;
       for (const launched of this.#launched.values()) {
@@ -3394,11 +3570,11 @@ export class TaskHost implements TaskToolFacade {
     return null;
   }
 
-  #launchSlot(task: Run): { key: string; limit: number } | null {
+  async #launchSlot(task: Run): Promise<{ key: string; limit: number } | null> {
     const resolve = this.#deps.launchSlot;
     if (resolve === undefined) return null;
     try {
-      return resolve(task);
+      return await resolve(task);
     } catch (error) {
       this.#deps.logger.warn(
         { taskId: task.id, error: error instanceof Error ? error.message : String(error) },
@@ -3431,7 +3607,7 @@ export class TaskHost implements TaskToolFacade {
     return best;
   }
 
-  #queueReason(task: Run): string | null {
+  async #queueReason(task: Run): Promise<string | null> {
     if (isTerminalStatus(task.status)) return null;
     const launched = this.#launched.get(task.id);
     if (launched !== undefined) {
@@ -3447,12 +3623,12 @@ export class TaskHost implements TaskToolFacade {
         return `第 ${task.taskRetryAttempts ?? 0} 次执行失败，${wait}后自动重试`;
       }
     }
-    return this.#blockedBy(task) ?? '等待启动';
+    return (await this.#blockedBy(task)) ?? '等待启动';
   }
 
-  #launch(task: Run): void {
+  async #launch(task: Run): Promise<void> {
     if (task.botId === null || task.conversationId === null) {
-      this.settle(task.id, { status: 'failed', error: '任务缺少 Bot 或对话' });
+      await this.settle(task.id, { status: 'failed', error: '任务缺少 Bot 或对话' });
       return;
     }
     // 任务失败自动重试：真正启动即清退避计时（attempts 保留，供下一次失败
@@ -3464,7 +3640,7 @@ export class TaskHost implements TaskToolFacade {
         clearTimeout(timer);
         this.#retryTimers.delete(task.id);
       }
-      this.#deps.runs.update(task.id, { taskRetryAt: null });
+      await this.#deps.runs.update(task.id, { taskRetryAt: null });
     }
     // D123 ③: the submit-time queue (the only phase without a model call) is
     // transferred to the launch snapshot, so the task can see what it waited on.
@@ -3481,7 +3657,7 @@ export class TaskHost implements TaskToolFacade {
         task.taskWrites === true && task.taskCwd !== null
           ? { root: task.taskCwd, patterns: task.taskWriteDomains ?? ['**'] }
           : null,
-      slotKey: this.#launchSlot(task)?.key ?? null,
+      slotKey: (await this.#launchSlot(task))?.key ?? null,
       launchedAt,
       attachedAt: null,
       settledAt: null,
@@ -3514,7 +3690,7 @@ export class TaskHost implements TaskToolFacade {
     const control: TaskRunControl = {
       taskId: task.id,
       signal: launched.controller.signal,
-      brief: () => this.#brief(task.id),
+      brief: async () => this.#brief(task.id),
       attach: (handle) => this.#attach(task.id, handle),
       detach: () => {
         launched.unsubscribeActivity?.();
@@ -3554,34 +3730,35 @@ export class TaskHost implements TaskToolFacade {
         if (index === -1) return;
         this.#injectsNotDelivered(task.id, launched.steered.splice(index, 1));
       },
-      steerConfirmed: (text) => {
+      steerConfirmed: async (text) => {
         const index = launched.steered.findIndex((item) => item.text === text);
         if (index === -1) {
           launched.confirmedEarly.push(text);
           return [];
         }
         const [item] = launched.steered.splice(index, 1);
-        const entry = this.#deps.messages.getById(item!.entryId);
+        const entry = await this.#deps.messages.getById(item!.entryId);
         return (entry !== null ? taskEventOf(entry)?.sourceMessageIds : undefined) ?? [];
       },
       finish: () => {
-        launched.unsubscribeActivity?.();
-        launched.unsubscribeActivity = null;
-        // Buffered injects that never reached an engine run.
-        this.#injectsNotDelivered(task.id, launched.buffered.splice(0));
-        this.#evicted.delete(task.id);
-        if (this.#launched.get(task.id) !== launched) return;
-        this.#queueTrace.delete(launched.taskId);
-        this.#launched.delete(launched.taskId);
-        // 任务失败自动重试：执行体真正收尾了，兑现等待中的退避 requeue。
-        this.#retryRequeueIfPending(launched.taskId);
-        this.#pump();
+        // The executor calls this as a sync `void` hook: the async tail's rejection
+        // (e.g. the database closed under the trailing pump) must not escape unhandled.
+        void this.#finishLaunch(launched).catch((error: unknown) => {
+          if (isDbClosedError(error)) return;
+          this.#deps.logger.warn(
+            {
+              taskId: launched.taskId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'task finish failed',
+          );
+        });
       },
     };
     try {
       this.#deps.execute(task, control);
     } catch (error) {
-      this.settle(task.id, {
+      await this.settle(task.id, {
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
@@ -3602,17 +3779,22 @@ export class TaskHost implements TaskToolFacade {
     }
   }
 
-  #brief(taskId: string): TaskBrief | null {
-    const task = this.#deps.runs.get(taskId);
+  async #brief(taskId: string): Promise<TaskBrief | null> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null) return null;
     const launched = this.#launched.get(taskId);
     if (launched !== undefined) launched.briefBuilt = true;
     let brief: TaskBrief | null = null;
-    const resolve = (ids: string[] | undefined): Message[] =>
-      (ids ?? [])
-        .map((id) => this.#deps.messages.getById(id))
-        .filter((message): message is Message => message !== null && message.status !== 'recalled');
-    for (const event of this.#deps.messages.taskEvents(taskId)) {
+    // 来源消息按 id 重读（已撤回的丢掉），逐条取、保序。
+    const resolve = async (ids: string[] | undefined): Promise<Message[]> => {
+      const messages: Message[] = [];
+      for (const id of ids ?? []) {
+        const message = await this.#deps.messages.getById(id);
+        if (message !== null && message.status !== 'recalled') messages.push(message);
+      }
+      return messages;
+    };
+    for (const event of await this.#deps.messages.taskEvents(taskId)) {
       const content = taskEventOf(event);
       if (content === null) continue;
       if (content.phase === 'brief' && brief === null) {
@@ -3622,16 +3804,16 @@ export class TaskHost implements TaskToolFacade {
           instruction: content.text,
           writes: content.writes ?? task.taskWrites === true,
           writeDomains: task.taskWriteDomains,
-          sourceMessages: resolve(content.sourceMessageIds),
+          sourceMessages: await resolve(content.sourceMessageIds),
           injects: [],
           continuesTaskId: content.continuesTaskId ?? null,
         };
       } else if (content.phase === 'inject' && brief !== null) {
         brief.injects.push({
           text: content.text,
-          sourceMessages: resolve(content.sourceMessageIds),
+          sourceMessages: await resolve(content.sourceMessageIds),
           // D115 附件直注：注入条目 claim 过的附件随条目回读（文本行 + 启动视觉通道）。
-          attachments: this.#deps.messages.attachmentsFor(event.id),
+          attachments: await this.#deps.messages.attachmentsFor(event.id),
           at: event.createdAt,
         });
       } else if (
@@ -3647,7 +3829,7 @@ export class TaskHost implements TaskToolFacade {
             fromTaskId: content.fromTaskId,
             fromTitle: content.fromTitle ?? '',
             sources: [],
-            options: this.#deps.renderOptions(task.botId ?? ''),
+            options: await this.#deps.renderOptions(task.botId ?? '', []),
           }),
           sourceMessages: [],
           attachments: [],
@@ -3656,6 +3838,25 @@ export class TaskHost implements TaskToolFacade {
       }
     }
     return brief;
+  }
+
+  /**
+   * The async tail of `control.finish` (the executor calls it as a sync `void` hook):
+   * unsubscribes activity, downgrades buffered injects that never reached an engine run,
+   * frees the launch entry and pumps the next submitted task.
+   */
+  async #finishLaunch(launched: LaunchedTask): Promise<void> {
+    launched.unsubscribeActivity?.();
+    launched.unsubscribeActivity = null;
+    // Buffered injects that never reached an engine run.
+    this.#injectsNotDelivered(launched.taskId, launched.buffered.splice(0));
+    this.#evicted.delete(launched.taskId);
+    if (this.#launched.get(launched.taskId) !== launched) return;
+    this.#queueTrace.delete(launched.taskId);
+    this.#launched.delete(launched.taskId);
+    // 任务失败自动重试：执行体真正收尾了，兑现等待中的退避 requeue。
+    await this.#retryRequeueIfPending(launched.taskId);
+    await this.#pump();
   }
 
   #attach(taskId: string, handle: TaskRunHandle): void {
@@ -3695,8 +3896,8 @@ export class TaskHost implements TaskToolFacade {
   #injectsNotDelivered(taskId: string, items: PendingInject[]): void {
     if (items.length === 0) return;
     for (const item of items) {
-      this.#safely(() => {
-        this.#deps.db
+      this.#safely(async () => {
+        await this.#deps.db
           .prepare(
             "update messages set content_json = json_set(content_json, '$.delivery', 'queued') where id = ? and kind = 'task_event'",
           )
@@ -3709,18 +3910,18 @@ export class TaskHost implements TaskToolFacade {
     this.publishUpdate(taskId);
   }
 
-  #heldByTurn(taskId: string): boolean {
+  async #heldByTurn(taskId: string): Promise<boolean> {
     try {
-      return this.#deps.heldByTurn?.(taskId) ?? false;
+      return (await this.#deps.heldByTurn?.(taskId)) ?? false;
     } catch {
       return false;
     }
   }
 
   /** D93: settings may change while a task runs; fall back to the fixed limits. */
-  #liveLimits(): { maxWallMs: number; stallTimeoutMs: number } {
+  async #liveLimits(): Promise<{ maxWallMs: number; stallTimeoutMs: number }> {
     try {
-      const live = this.#deps.taskLoopLimits?.();
+      const live = await this.#deps.taskLoopLimits?.();
       if (live !== undefined) return live;
     } catch (error) {
       this.#deps.logger.warn(
@@ -3731,8 +3932,8 @@ export class TaskHost implements TaskToolFacade {
     return { maxWallMs: this.#limits.maxWallMs, stallTimeoutMs: this.#limits.stallTimeoutMs };
   }
 
-  #runningSince(launched: LaunchedTask): number | null {
-    const task = this.#deps.runs.get(launched.taskId);
+  async #runningSince(launched: LaunchedTask): Promise<number | null> {
+    const task = await this.#deps.runs.get(launched.taskId);
     // Still queued = waiting for the write lease / a provider slot: not running yet.
     if (task === null || task.status === 'queued') return null;
     return launched.launchedAt;
@@ -3742,50 +3943,61 @@ export class TaskHost implements TaskToolFacade {
    * The host stops a task: abort its execution and settle it right away.
    * `beforeSettle` runs between the abort and the terminal write (W3 interrupt).
    */
-  #stop(
+  async #stop(
     taskId: string,
     status: 'cancelled' | 'failed' | 'interrupted',
     reason: string,
     options: { errorReason?: TaskErrorReason; beforeSettle?: () => void } = {},
-  ): Run | null {
-    const launched = this.#launched.get(taskId);
-    if (launched !== undefined) {
-      launched.controller.abort();
-      try {
-        launched.handle?.abort(reason);
-      } catch (error) {
-        this.#deps.logger.warn(
-          { taskId, error: error instanceof Error ? error.message : String(error) },
-          'task abort failed',
-        );
+  ): Promise<Run | null> {
+    // 停止意图先登记、再 await 任何东西：queued 任务不在 `#launched` 里，而 settle
+    // 是一串异步写；期间的 `#pump` 若读到仍是 `queued` 的行会把它重新拉起。
+    this.#stopped.set(taskId, (this.#stopped.get(taskId) ?? 0) + 1);
+    try {
+      const launched = this.#launched.get(taskId);
+      if (launched !== undefined) {
+        launched.controller.abort();
+        try {
+          launched.handle?.abort(reason);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { taskId, error: error instanceof Error ? error.message : String(error) },
+            'task abort failed',
+          );
+        }
       }
+      options.beforeSettle?.();
+      return await this.settle(taskId, {
+        status,
+        error: reason,
+        ...(options.errorReason !== undefined ? { errorReason: options.errorReason } : {}),
+      });
+    } finally {
+      // settle 写完终态（或登记 `#unsettled` 由 sweep 重试）之后才放开；并发的
+      // 第二次停止各自持有一份登记。
+      const left = (this.#stopped.get(taskId) ?? 1) - 1;
+      if (left <= 0) this.#stopped.delete(taskId);
+      else this.#stopped.set(taskId, left);
     }
-    options.beforeSettle?.();
-    return this.settle(taskId, {
-      status,
-      error: reason,
-      ...(options.errorReason !== undefined ? { errorReason: options.errorReason } : {}),
-    });
   }
 
   /**
    * The task a run belongs to: the task itself, or the task a SubAgent sub run
    * (transitively) hangs under; null for a turn or anything else.
    */
-  #owningTaskId(runId: string): string | null {
-    let current = this.#deps.runs.get(runId);
+  async #owningTaskId(runId: string): Promise<string | null> {
+    let current = await this.#deps.runs.get(runId);
     for (let depth = 0; current !== null && depth < 8; depth += 1) {
       if (current.loopType === 'task') return current.id;
       if (current.parentRunId === null) return null;
-      current = this.#deps.runs.get(current.parentRunId);
+      current = await this.#deps.runs.get(current.parentRunId);
     }
     return null;
   }
 
   /** The task and its SubAgent sub runs (the ledger's chain walk); [task] without a ledger. */
-  #runIdsOf(taskId: string): string[] {
+  async #runIdsOf(taskId: string): Promise<string[]> {
     try {
-      const ids = this.#deps.effects?.chainRunIds(taskId) ?? [];
+      const ids = (await this.#deps.effects?.chainRunIds(taskId)) ?? [];
       return ids.length > 0 ? ids : [taskId];
     } catch {
       return [taskId];
@@ -3797,10 +4009,10 @@ export class TaskHost implements TaskToolFacade {
    * completed or may have (effectsNeedingReview). No ledger (old tasks, unit
    * tests) = no review.
    */
-  #needsReview(task: Run): boolean {
+  async #needsReview(task: Run): Promise<boolean> {
     if (task.status !== 'interrupted' || this.#deps.effects === undefined) return false;
     try {
-      return effectsNeedingReview(this.#deps.effects.listForTask(task.id)).length > 0;
+      return effectsNeedingReview(await this.#deps.effects.listForTask(task.id)).length > 0;
     } catch (error) {
       this.#deps.logger.warn(
         { taskId: task.id, error: error instanceof Error ? error.message : String(error) },
@@ -3814,34 +4026,50 @@ export class TaskHost implements TaskToolFacade {
     this.#safely(() => this.#deps.onSettled(run, executorActive));
   }
 
-  #safely(run: () => void): void {
-    try {
-      run();
-    } catch (error) {
+  /**
+   * Runs a cleanup step without letting its failure escape. The step may be async now
+   * (several deps became database-backed promises): the returned promise is chained into
+   * the same error exit instead of becoming an unhandled rejection.
+   */
+  #safely(run: () => void | Promise<void>): void {
+    const failed = (error: unknown): void => {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'task cleanup failed',
       );
+    };
+    try {
+      void Promise.resolve(run()).catch(failed);
+    } catch (error) {
+      failed(error);
     }
   }
 
-  /** Wake decision (§3.3) + delivery, or consumption right away. */
-  #afterTerminal(run: Run, entry: Message | null): void {
+  /**
+   * Wake decision (§3.3) + delivery, or consumption right away. `pending` (reconciliation
+   * only) collects the entries to wake instead of waking each one: the reaper's whole pass
+   * lands as one merged trigger batch (M1).
+   */
+  async #afterTerminal(
+    run: Run,
+    entry: Message | null,
+    pending?: Map<string, PendingWake>,
+  ): Promise<void> {
     if (
       entry === null &&
       run.botId !== null &&
       run.conversationId !== null &&
-      this.#deps.conversations.get(run.conversationId) !== null
+      (await this.#deps.conversations.get(run.conversationId)) !== null
     ) {
       // The entry is missing but could still be written: never consume
       // without it — the reconciliation writes it and delivers (§3.2).
       return;
     }
     if (entry === null || !this.#shouldWake(run, entry)) {
-      this.markConsumed([run.id]);
+      await this.markConsumed([run.id]);
       return;
     }
-    this.#deliver(run, entry);
+    await this.#deliver(run, entry, pending);
   }
 
   #shouldWake(run: Run, entry: Message): boolean {
@@ -3856,24 +4084,38 @@ export class TaskHost implements TaskToolFacade {
     return run.status === 'failed' || run.status === 'interrupted';
   }
 
-  #deliver(run: Run, entry: Message): void {
+  async #deliver(run: Run, entry: Message, pending?: Map<string, PendingWake>): Promise<void> {
     if (run.botId === null || run.conversationId === null) return;
-    if (!this.#canWake(run.botId, run.conversationId)) {
+    if (!(await this.#canWake(run.botId, run.conversationId))) {
       // No one to wake (conversation read-only / deleted, bot gone or removed).
-      this.markConsumed([run.id]);
+      await this.markConsumed([run.id]);
       return;
     }
     // Bounded at-least-once (审查 M4): a result whose turns keep failing
     // before they handle it (never consumed) is not re-delivered forever —
     // past the cap it is consumed with a visible notice.
-    const attempts = this.#deliveryAttempts(entry.id);
+    const attempts = await this.#deliveryAttempts(entry.id);
     if (attempts >= this.#limits.redeliverMaxAttempts) {
-      this.#giveUpDelivery(run, attempts);
+      await this.#giveUpDelivery(run, attempts);
       return;
     }
     this.#pendingConsumption.set(run.id, this.#deps.clock.now());
+    if (pending !== undefined) {
+      // 对账一趟里的条目先收集：同一 (bot, conversation) 的条目合并成一次唤醒
+      // （一个合并触发批 = 一轮），否则先投的条目会先把那一轮开起来。
+      const key = `${run.botId}\u0000${run.conversationId}`;
+      const group = pending.get(key);
+      if (group !== undefined) group.entries.push({ runId: run.id, entry });
+      else
+        pending.set(key, {
+          botId: run.botId,
+          conversationId: run.conversationId,
+          entries: [{ runId: run.id, entry }],
+        });
+      return;
+    }
     try {
-      this.#deps.wake(run.botId, run.conversationId, entry);
+      await this.#deps.wake(run.botId, run.conversationId, entry);
     } catch (error) {
       // Not handed over (审查 L-3): not a delivery attempt either.
       this.#pendingConsumption.delete(run.id);
@@ -3883,8 +4125,46 @@ export class TaskHost implements TaskToolFacade {
       );
       return;
     }
-    this.#safely(() => {
-      this.#deps.db
+    this.#countDelivery(entry);
+  }
+
+  /** Wakes every collected reconciliation group (one merged batch per conversation). */
+  async #flushPendingWakes(pending: Map<string, PendingWake>): Promise<void> {
+    for (const group of pending.values()) {
+      try {
+        if (this.#deps.wakeBatch !== undefined) {
+          await this.#deps.wakeBatch(
+            group.botId,
+            group.conversationId,
+            group.entries.map((item) => item.entry),
+          );
+        } else {
+          // 精简装配 / 单测的假 wake：逐条投递（没有合并 API 可用）。
+          for (const item of group.entries) {
+            await this.#deps.wake(group.botId, group.conversationId, item.entry);
+          }
+        }
+      } catch (error) {
+        // Not handed over: not delivery attempts either (the reaper retries).
+        for (const item of group.entries) this.#pendingConsumption.delete(item.runId);
+        this.#deps.logger.warn(
+          {
+            conversationId: group.conversationId,
+            taskIds: group.entries.map((item) => item.runId),
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'task result delivery failed; the reaper retries',
+        );
+        continue;
+      }
+      for (const item of group.entries) this.#countDelivery(item.entry);
+    }
+  }
+
+  /** Counts one hand-over on the terminal entry (the at-least-once cap). */
+  #countDelivery(entry: Message): void {
+    this.#safely(async () => {
+      await this.#deps.db
         .prepare(
           "update messages set content_json = json_set(content_json, '$.deliveries', coalesce(json_extract(content_json, '$.deliveries'), 0) + 1) where id = ? and kind = 'task_event'",
         )
@@ -3893,19 +4173,19 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** How many times the terminal entry was handed to the bot (persisted on the entry). */
-  #deliveryAttempts(entryId: string): number {
-    const row = this.#deps.db
+  async #deliveryAttempts(entryId: string): Promise<number> {
+    const row = (await this.#deps.db
       .prepare(
         "select json_extract(content_json, '$.deliveries') as n from messages where id = ? and kind = 'task_event'",
       )
-      .get(entryId) as { n: number | null } | undefined;
+      .get(entryId)) as { n: number | null } | undefined;
     return typeof row?.n === 'number' ? row.n : 0;
   }
 
   /** The delivery cap was reached (审查 M4): consume, and tell the user in the conversation. */
-  #giveUpDelivery(run: Run, attempts: number): void {
+  async #giveUpDelivery(run: Run, attempts: number): Promise<void> {
     this.#deps.logger.warn({ taskId: run.id, attempts }, 'task result delivery given up');
-    this.markConsumed([run.id]);
+    await this.markConsumed([run.id]);
     if (run.conversationId === null) return;
     const conversationId = run.conversationId;
     const title = run.taskTitle ?? run.id;
@@ -3913,8 +4193,8 @@ export class TaskHost implements TaskToolFacade {
       run.status === 'completed'
         ? '已经完成，但它的结果'
         : `${run.status === 'interrupted' ? '中断' : '失败'}了，这个情况`;
-    this.#safely(() => {
-      const notice = this.#deps.messages.append({
+    this.#safely(async () => {
+      const notice = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'system_event',
@@ -3923,40 +4203,45 @@ export class TaskHost implements TaskToolFacade {
         taskId: run.id,
         runId: run.id,
       });
-      this.#deps.publishMessage?.(notice, 'created');
+      await this.#deps.publishMessage?.(notice, 'created');
     });
   }
 
   /** Re-delivers terminal, unconsumed results (startup and reaper, §3.2 对账). */
-  #reconcile(now: number = this.#deps.clock.now()): void {
-    for (const task of this.#deps.runs.listUnconsumedTerminalTasks()) {
+  async #reconcile(now: number = this.#deps.clock.now()): Promise<void> {
+    // 一趟对账的投递先收集、最后合并唤醒：同一对话的多个任务只开一轮（M1），
+    // 否则先 `await` 的第一条投递会立刻把那一轮开起来，后面的条目只能排到下一轮。
+    const pending = new Map<string, PendingWake>();
+    for (const task of await this.#deps.runs.listUnconsumedTerminalTasks()) {
       // Held by a live turn (it carries the entry in its trigger, 审查 M4):
       // that turn consumes it — re-delivering would relay it twice.
-      if (this.#heldByTurn(task.id)) continue;
+      if (await this.#heldByTurn(task.id)) continue;
       // Delivered and awaiting its consuming turn — unless that was long ago
       // (the delivery got lost): then deliver again (at-least-once).
       const deliveredAt = this.#pendingConsumption.get(task.id);
       if (deliveredAt !== undefined && now - deliveredAt <= TASK_REDELIVER_AFTER_MS) continue;
       try {
-        let entry = this.#deps.messages.terminalTaskEvent(task.id);
+        let entry = await this.#deps.messages.terminalTaskEvent(task.id);
         if (entry === null && task.botId !== null && task.conversationId !== null) {
           // Settled outside the task host (should not happen): give the bot a
           // failure entry rather than silence.
           const status = task.status === 'completed' ? 'failed' : task.status;
-          const shown = this.#shownAttachmentsOf(task);
+          const shown = await this.#shownAttachmentsOf(task);
           entry =
-            this.#safeAppend({
-              conversationId: task.conversationId,
-              ownerBotId: task.botId,
-              taskId: task.id,
-              phase: 'failure',
-              text: this.#failureText(task, status, task.error ?? '任务的结算记录缺失'),
-              status,
-              error: task.error ?? '任务的结算记录缺失',
-              ...(shown.length > 0 ? { shownAttachments: shown } : {}),
-            })?.message ?? null;
+            (
+              await this.#safeAppend({
+                conversationId: task.conversationId,
+                ownerBotId: task.botId,
+                taskId: task.id,
+                phase: 'failure',
+                text: await this.#failureText(task, status, task.error ?? '任务的结算记录缺失'),
+                status,
+                error: task.error ?? '任务的结算记录缺失',
+                ...(shown.length > 0 ? { shownAttachments: shown } : {}),
+              })
+            )?.message ?? null;
         }
-        this.#afterTerminal(task, entry);
+        await this.#afterTerminal(task, entry, pending);
       } catch (error) {
         this.#deps.logger.warn(
           { taskId: task.id, error: error instanceof Error ? error.message : String(error) },
@@ -3964,25 +4249,26 @@ export class TaskHost implements TaskToolFacade {
         );
       }
     }
+    await this.#flushPendingWakes(pending);
   }
 
-  #failureText(
+  async #failureText(
     task: Run,
     status: RunStatus,
     error: string | null,
     reason?: TaskErrorReason,
     setup?: SetupRequirement,
-  ): string {
+  ): Promise<string> {
     const label = status === 'cancelled' ? '已取消' : status === 'interrupted' ? '已中断' : '失败';
     let digest = '';
     try {
       digest = buildRunDigest({
         run: { ...task, status, endedAt: task.endedAt ?? this.#deps.clock.now() },
-        steps: this.#deps.runs.stepsFor(task.id),
+        steps: await this.#deps.runs.stepsFor(task.id),
         timeZone: this.#deps.timeZone,
         budgetTokens: TASK_FAILURE_DIGEST_TOKEN_BUDGET,
         ...(this.#deps.effects !== undefined
-          ? { effects: this.#deps.effects.listForRun(task.id) }
+          ? { effects: await this.#deps.effects.listForRun(task.id) }
           : {}),
       });
     } catch {
@@ -4026,11 +4312,11 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** appendTaskEvent that never throws (a conversation deleted under us). */
-  #safeAppend(
+  async #safeAppend(
     input: Parameters<MessagesService['appendTaskEvent']>[0],
-  ): { message: Message; created: boolean } | null {
+  ): Promise<{ message: Message; created: boolean } | null> {
     try {
-      return this.#deps.messages.appendTaskEvent(input);
+      return await this.#deps.messages.appendTaskEvent(input);
     } catch (error) {
       this.#deps.logger.warn(
         {
@@ -4054,11 +4340,11 @@ export class TaskHost implements TaskToolFacade {
    * 从尾部倒序读（与 #legacyLastInterim 同款）：附件大概率在靠后的消息里，
    * 早凑满早退出。
    */
-  #shownAttachmentsOf(task: Run): string[] {
+  async #shownAttachmentsOf(task: Run): Promise<string[]> {
     const names = new Set<string>();
     for (let i = task.outputMessageIds.length - 1; i >= 0; i -= 1) {
       if (names.size >= TASK_SHOWN_ATTACHMENT_NAMES_MAX) break;
-      const message = this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
+      const message = await this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
       if (message === null || message.status === 'recalled') continue;
       for (const attachment of message.attachments) {
         if (names.size >= TASK_SHOWN_ATTACHMENT_NAMES_MAX) break;
@@ -4069,11 +4355,11 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** Last interim chat bubble text for a task (legacy D54 stacking). */
-  #legacyLastInterim(taskId: string): string | null {
-    const task = this.#deps.runs.get(taskId);
+  async #legacyLastInterim(taskId: string): Promise<string | null> {
+    const task = await this.#deps.runs.get(taskId);
     if (task === null) return null;
     for (let i = task.outputMessageIds.length - 1; i >= 0; i -= 1) {
-      const message = this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
+      const message = await this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
       const content = message?.content as { text?: unknown; interim?: unknown } | undefined;
       if (content?.interim !== true) continue;
       if (typeof content.text === 'string' && content.text.trim().length > 0) {
@@ -4083,10 +4369,10 @@ export class TaskHost implements TaskToolFacade {
     return null;
   }
 
-  #summary(task: Run): TaskSummary {
+  async #summary(task: Run): Promise<TaskSummary> {
     const terminal = isTerminalStatus(task.status);
     const launched = this.#launched.get(task.id);
-    const queueReason = terminal ? null : this.#queueReason(task);
+    const queueReason = terminal ? null : await this.#queueReason(task);
     // Reading a task's summary is also how it gets observed as queued (③).
     if (queueReason !== null) this.#noteQueueReason(task, queueReason);
     // Successful delivery clears the status overlay; incomplete keeps the last line.
@@ -4095,7 +4381,7 @@ export class TaskHost implements TaskToolFacade {
     // Legacy fallback: stacked interim chat bubbles (pre single-status).
     if (lastProgress === null && task.status !== 'completed') {
       for (let i = task.outputMessageIds.length - 1; i >= 0 && lastProgress === null; i -= 1) {
-        const message = this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
+        const message = await this.#deps.messages.getById(task.outputMessageIds[i] ?? '');
         const content = message?.content as { text?: unknown; interim?: unknown } | undefined;
         if (content?.interim !== true) continue;
         if (typeof content?.text === 'string' && content.text.trim().length > 0) {
@@ -4132,7 +4418,10 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /** D140-1: the capped claim-path head shown to peers (plus a "more" flag). */
-  #peerClaimPaths(task: Run, terminal: boolean): { claimedPaths?: string[]; claimedPathsMore?: boolean } {
+  #peerClaimPaths(
+    task: Run,
+    terminal: boolean,
+  ): { claimedPaths?: string[]; claimedPathsMore?: boolean } {
     if (this.#deps.claims === undefined || terminal) return {};
     const paths = this.#deps.claims.entryOf(task.id)?.paths ?? [];
     const head = paths.slice(0, TASK_PEER_CLAIM_PATHS_MAX);

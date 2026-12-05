@@ -19,7 +19,7 @@ import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { EventBus } from '../infra/events.js';
 import type { CoreEventsMap } from '../start-types.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { AuditService } from '../domain/audit.js';
 import type { SecretsService } from '../domain/secrets.js';
 import {
@@ -89,7 +89,7 @@ export function pairingQrUrl(relayUrl: string, sessionId: string, secret: string
 }
 
 export class PairingService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #secrets: SecretsService;
   readonly #clock: Clock;
   readonly #logger: CoreLogger;
@@ -110,7 +110,7 @@ export class PairingService {
   readonly #pending = new Map<string, PendingRequest>();
 
   constructor(deps: {
-    db: SqliteDatabase;
+    db: Database;
     secrets: SecretsService;
     clock: Clock;
     logger: CoreLogger;
@@ -126,18 +126,18 @@ export class PairingService {
   }
 
   /** 桌面会话 id：secrets `remote:session`，缺则生成（一次生成、永久稳定）。 */
-  sessionUlid(): string {
-    const existing = this.#secrets.getValue('remote:session');
+  async sessionUlid(): Promise<string> {
+    const existing = await this.#secrets.getValue('remote:session');
     if (existing !== null && existing.length > 0) return existing;
     const sessionId = newUlid();
-    this.#secrets.setValue('remote:session', sessionId);
+    await this.#secrets.setValue('remote:session', sessionId);
     return sessionId;
   }
 
   /** `remote.createPairing`：生成一次性配对码与二维码内容（5 分钟有效）。 */
-  createOffer(relayUrl: string): PairingOffer {
+  async createOffer(relayUrl: string): Promise<PairingOffer> {
     const now = this.#clock.now();
-    const sessionId = this.sessionUlid();
+    const sessionId = await this.sessionUlid();
     const offer = {
       offerId: newUlid(),
       sessionId,
@@ -288,14 +288,14 @@ export class PairingService {
    * `remote.confirmPairing`：拒绝 → reject 帧；允许 → anchor 临时密钥对 +
    * ECDH + HKDF 派生会话密钥、登记设备、下发 token（done 帧用新密钥加密）。
    */
-  confirm(
+  async confirm(
     requestId: string,
     accept: boolean,
-  ): {
+  ): Promise<{
     status: 'paired' | 'declined' | 'gone';
     device?: PairedDevice;
     frames: PairingOutcomeFrames[];
-  } {
+  }> {
     const request = this.#pending.get(requestId);
     if (request === undefined || this.#clock.now() > request.requestedAt + PAIRING_TTL_MS) {
       this.#pending.delete(requestId);
@@ -312,7 +312,7 @@ export class PairingService {
               this.#plainFrame(
                 'pairing',
                 { kind: 'reject', reason: 'declined' },
-                this.sessionUlid(),
+                await this.sessionUlid(),
                 request.deviceId,
               ),
             ],
@@ -355,8 +355,8 @@ export class PairingService {
     const tokenHash = sha256Hex(token);
     const now = this.#clock.now();
 
-    this.#secrets.setValue(`remote:${request.deviceId}`, serializeSessionKeys(keys));
-    this.#db
+    await this.#secrets.setValue(`remote:${request.deviceId}`, serializeSessionKeys(keys));
+    await this.#db
       .prepare(
         `insert into remote_devices (device_id, name, key_fingerprint, psk_mode, token_hash, created_at, last_seen_at, revoked_at)
          values (?, ?, ?, ?, ?, ?, ?, null)
@@ -387,7 +387,7 @@ export class PairingService {
       change: 'paired',
       device: { ...device, online: undefined },
     });
-    this.#audit.recordSystem('remote.device_paired', {
+    await this.#audit.recordSystem('remote.device_paired', {
       deviceId: request.deviceId,
       name: request.deviceName,
       pskMode,
@@ -427,28 +427,30 @@ export class PairingService {
    * 重连校验（hello 帧解密成功后）：token 哈希比对 + 未撤销。通过则刷新
    * lastSeen 并返回设备行；失败返回原因（hub 发 kick 后断开）。
    */
-  verifyReconnect(
+  async verifyReconnect(
     deviceId: string,
     token: string,
-  ): { ok: true; device: PairedDevice } | { ok: false; reason: 'auth_failed' | 'revoked' } {
-    const row = this.#deviceRow(deviceId);
+  ): Promise<
+    { ok: true; device: PairedDevice } | { ok: false; reason: 'auth_failed' | 'revoked' }
+  > {
+    const row = await this.#deviceRow(deviceId);
     if (row === null) return { ok: false, reason: 'auth_failed' };
     if (row.revoked_at !== null) return { ok: false, reason: 'revoked' };
     if (row.token_hash === null || !tokenHashMatches(token, row.token_hash)) {
       return { ok: false, reason: 'auth_failed' };
     }
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare('update remote_devices set last_seen_at = ? where device_id = ?')
       .run(now, deviceId);
     return { ok: true, device: rowToDevice({ ...row, last_seen_at: now }) };
   }
 
   /** 设备会话密钥（secrets `remote:{deviceId}`）；撤销 / 不存在返回 null。 */
-  deviceKeys(deviceId: string): SessionKeys | null {
-    const row = this.#deviceRow(deviceId);
+  async deviceKeys(deviceId: string): Promise<SessionKeys | null> {
+    const row = await this.#deviceRow(deviceId);
     if (row === null || row.revoked_at !== null) return null;
-    const stored = this.#secrets.getValue(`remote:${deviceId}`);
+    const stored = await this.#secrets.getValue(`remote:${deviceId}`);
     if (stored === null) return null;
     try {
       return parseSessionKeys(stored);
@@ -458,27 +460,27 @@ export class PairingService {
   }
 
   /** 撤销：作废行（保留审计）、删密钥与 token 哈希；kick 由 hub 发。 */
-  revoke(deviceId: string): PairedDevice {
-    const row = this.#deviceRow(deviceId);
+  async revoke(deviceId: string): Promise<PairedDevice> {
+    const row = await this.#deviceRow(deviceId);
     if (row === null) throw new AppError('NOT_FOUND', '设备不存在');
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare('update remote_devices set revoked_at = ?, token_hash = null where device_id = ?')
       .run(now, deviceId);
-    this.#secrets.removeValue(`remote:${deviceId}`);
+    await this.#secrets.removeValue(`remote:${deviceId}`);
     this.#pending.clear();
     const device: PairedDevice = { ...rowToDevice(row), revokedAt: now };
     this.#events.emit('remote.deviceChanged', { change: 'revoked', device });
-    this.#audit.recordSystem('remote.device_revoked', { deviceId, name: row.name });
+    await this.#audit.recordSystem('remote.device_revoked', { deviceId, name: row.name });
     return device;
   }
 
-  listDevices(online: (deviceId: string) => boolean): PairedDevice[] {
-    const rows = this.#db
+  async listDevices(online: (deviceId: string) => boolean): Promise<PairedDevice[]> {
+    const rows = (await this.#db
       .prepare(
         'select * from remote_devices order by revoked_at is not null, last_seen_at is null, last_seen_at desc',
       )
-      .all() as unknown as DeviceRow[];
+      .all()) as unknown as DeviceRow[];
     return rows.map((row) => ({ ...rowToDevice(row), online: online(row.device_id) }));
   }
 
@@ -491,16 +493,16 @@ export class PairingService {
   }
 
   /** 设备行视图（hub 的 offline 事件用）；不存在返回 null。 */
-  deviceView(deviceId: string): PairedDevice | null {
-    const row = this.#deviceRow(deviceId);
+  async deviceView(deviceId: string): Promise<PairedDevice | null> {
+    const row = await this.#deviceRow(deviceId);
     return row === null ? null : rowToDevice(row);
   }
 
-  #deviceRow(deviceId: string): DeviceRow | null {
-    return (
-      (this.#db.prepare('select * from remote_devices where device_id = ?').get(deviceId) as
-        DeviceRow | undefined) ?? null
-    );
+  async #deviceRow(deviceId: string): Promise<DeviceRow | null> {
+    const row = (await this.#db
+      .prepare('select * from remote_devices where device_id = ?')
+      .get(deviceId)) as DeviceRow | undefined;
+    return row ?? null;
   }
 
   #plainFrame(

@@ -16,6 +16,7 @@ import {
   REPORT_PAYLOAD_MAX_BYTES,
   REPORT_REPLY_TO_TEXT_MAX_BYTES,
   REPORT_SCHEMA_VERSION,
+  type Bot,
   type Conversation,
   type Message,
   type ReportBotRuntime,
@@ -23,7 +24,7 @@ import {
   type ReportTeamSnapshot,
 } from '@kepcup/shared';
 
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { reportsSubmitInputSchema } from '@kepcup/shared';
@@ -136,7 +137,9 @@ export function solveChallenge(
   }
   for (let i = 0; i < maxIterations; i += 1) {
     const solution = i.toString(36);
-    const digest = createHash('sha256').update(Buffer.from(`${nonce}:${solution}`, 'utf8')).digest();
+    const digest = createHash('sha256')
+      .update(Buffer.from(`${nonce}:${solution}`, 'utf8'))
+      .digest();
     if (leadingZeroBits(digest) >= difficulty) return solution;
   }
   throw new Error(`pow: unsolved after ${maxIterations} iterations (difficulty ${difficulty})`);
@@ -205,7 +208,12 @@ interface OutboxRow {
  * 侧实现必须在这些边界上也产出同一字节串。
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+  if (
+    value === null ||
+    typeof value === 'boolean' ||
+    typeof value === 'number' ||
+    typeof value === 'string'
+  ) {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -337,7 +345,7 @@ interface Collected {
 }
 
 export interface ReportServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: Pick<CoreLogger, 'info' | 'warn' | 'error'>;
   bots: BotsService;
@@ -370,7 +378,7 @@ export interface ReportServiceDeps {
  * - 日志只记 reportId / status / 错误码，禁止正文 / clientId（§8）。
  */
 export class ReportService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
   readonly #logger: ReportServiceDeps['logger'];
   readonly #bots: BotsService;
@@ -410,9 +418,9 @@ export class ReportService {
    * 校验并构建举报 payload、入队。同步返回：`queued`（已入队）/ `duplicate`
    * （同 client 同 hash 同桶已存在）/ `rejected`（不是可举报的 Bot 消息）。
    */
-  submit(
+  async submit(
     input: ReportSubmitInput,
-  ): { status: 'queued' | 'duplicate' | 'rejected'; reason?: string } {
+  ): Promise<{ status: 'queued' | 'duplicate' | 'rejected'; reason?: string }> {
     const now = this.#clock.now();
     // 深嵌套内容（恶意 / 异常卡片 JSON）会让递归清洗或 canonicalJson 触发
     // RangeError：按 rejected 收口，submit 不因内容形状向外抛错（团队快照的
@@ -421,9 +429,9 @@ export class ReportService {
     let payload: ReportPayload;
     let payloadJson: string;
     try {
-      collected = this.#collect(input);
+      collected = await this.#collect(input);
       if (collected === null) return { status: 'rejected', reason: 'not_reportable' };
-      payload = this.#buildPayload(input, collected, now);
+      payload = await this.#buildPayload(input, collected, now);
       payloadJson = canonicalJson(payload);
     } catch (error) {
       if (error instanceof RangeError) {
@@ -439,15 +447,15 @@ export class ReportService {
     // next_attempt_at + 60s 与 now + 60s 取较大者；首条立即。sent 行也在内：
     // 服务端同样 60s/client 限流，紧挨着发只会吃 429。failed 行不计（§6.4：
     // 失败行不重试，也不该把新举报顶到陈旧的未来时间点之后）。
-    const last = this.#db
+    const last = (await this.#db
       .prepare(
         "select max(next_attempt_at) as last from report_outbox where client_id = ? and status != 'failed'",
       )
-      .get(input.clientId) as { last: number | null };
+      .get(input.clientId)) as { last: number | null };
     const nextAttemptAt =
       last.last === null ? now : Math.max(last.last + QUEUE_STEP_MS, now + QUEUE_STEP_MS);
 
-    const result = this.#db
+    const result = await this.#db
       .prepare(
         `insert or ignore into report_outbox
            (id, client_id, message_id, conversation_id, content_hash, content_bucket,
@@ -485,19 +493,19 @@ export class ReportService {
    * 已进入发送流程的行（sending / sent）不可撤；兜底查询按 client 过滤，不
    * 泄露他人举报的存在性（不同 client 只能得到 not_revocable/none）。
    */
-  cancel(
+  async cancel(
     clientId: string,
     messageId: string,
-  ): { status: 'cancelled' | 'not_revocable'; reason?: 'sent' | 'sending' | 'none' } {
-    const deleted = this.#db
+  ): Promise<{ status: 'cancelled' | 'not_revocable'; reason?: 'sent' | 'sending' | 'none' }> {
+    const deleted = await this.#db
       .prepare(
         "delete from report_outbox where client_id = ? and message_id = ? and status in ('pending','failed')",
       )
       .run(clientId, messageId);
     if (deleted.changes > 0) return { status: 'cancelled' };
-    const row = this.#db
+    const row = (await this.#db
       .prepare('select status from report_outbox where client_id = ? and message_id = ? limit 1')
-      .get(clientId, messageId) as { status: 'sending' | 'sent' } | undefined;
+      .get(clientId, messageId)) as { status: 'sending' | 'sent' } | undefined;
     return row === undefined
       ? { status: 'not_revocable', reason: 'none' }
       : { status: 'not_revocable', reason: row.status };
@@ -505,7 +513,11 @@ export class ReportService {
 
   // --- payload 构建 / 双 hash（§5.4）------------------------------------------
 
-  #buildPayload(input: ReportSubmitInput, collected: Collected, now: number): ReportPayload {
+  async #buildPayload(
+    input: ReportSubmitInput,
+    collected: Collected,
+    now: number,
+  ): Promise<ReportPayload> {
     const payload: ReportPayload = {
       schemaVersion: REPORT_SCHEMA_VERSION,
       reportId: newId('rep'),
@@ -518,7 +530,7 @@ export class ReportService {
         platform: process.platform,
         arch: process.arch,
         osVersion: os.release(),
-        locale: this.#settings.get().appLanguage,
+        locale: (await this.#settings.get()).appLanguage,
       },
       source: input.source,
       conversation: collected.conversation,
@@ -552,13 +564,15 @@ export class ReportService {
 
   // --- 信息收集 ---------------------------------------------------------------
 
-  #collect(input: ReportSubmitInput): Collected | null {
-    return input.source.kind === 'team' ? this.#collectTeam(input) : this.#collectLocal(input);
+  async #collect(input: ReportSubmitInput): Promise<Collected | null> {
+    return input.source.kind === 'team'
+      ? await this.#collectTeam(input)
+      : await this.#collectLocal(input);
   }
 
   /** local 来源：全部字段从本地 DB 重读，渲染层正文只用于定位 id（§5.2）。 */
-  #collectLocal(input: ReportSubmitInput): Collected | null {
-    const message = this.#messages.getById(input.messageId);
+  async #collectLocal(input: ReportSubmitInput): Promise<Collected | null> {
+    const message = await this.#messages.getById(input.messageId);
     if (
       message === null ||
       message.conversationId !== input.conversationId ||
@@ -568,12 +582,12 @@ export class ReportService {
     ) {
       return null;
     }
-    const conversation = this.#conversations.get(input.conversationId);
-    const bot = message.senderBotId !== null ? this.#bots.get(message.senderBotId) : null;
+    const conversation = await this.#conversations.get(input.conversationId);
+    const bot = message.senderBotId !== null ? await this.#bots.get(message.senderBotId) : null;
     const runId = message.runId;
 
     const built = this.#buildMessage(message);
-    const usage = runId === null ? [] : this.#usageOf(runId);
+    const usage = runId === null ? [] : await this.#usageOf(runId);
     const excluded = new Set(input.excludedMessageIds ?? []);
     return {
       conversation: { id: input.conversationId, type: conversation?.type ?? 'direct' },
@@ -582,17 +596,17 @@ export class ReportService {
       contentSource: built.contentSource,
       replyTo:
         message.replyTo !== null && !excluded.has(message.replyTo)
-          ? this.#replyToOf(message.replyTo)
+          ? await this.#replyToOf(message.replyTo)
           : null,
-      context: this.#contextOf(message, excluded),
+      context: await this.#contextOf(message, excluded),
       usage,
-      tools: runId === null ? [] : this.#toolsOf(runId),
-      providers: this.#providersOf(usage),
+      tools: runId === null ? [] : await this.#toolsOf(runId),
+      providers: await this.#providersOf(usage),
     };
   }
 
   /** team 来源：消息不在本地 DB，只能信渲染层快照（模型信息可能缺失，不阻塞）。 */
-  #collectTeam(input: ReportSubmitInput): Collected | null {
+  async #collectTeam(input: ReportSubmitInput): Promise<Collected | null> {
     const snapshot: ReportTeamSnapshot | undefined = input.snapshot;
     if (snapshot === undefined) return null;
     const message = snapshot.message;
@@ -605,7 +619,9 @@ export class ReportService {
     // 会话类型：快照带 type 优先（§5.2）；否则本地查（团队会话 id 一般不在本机
     // conversations 表，reaction 用 team:<hash> scope 隔离），最后回退 'dm'。
     const conversationType =
-      snapshot.conversation?.type ?? this.#conversations.get(input.conversationId)?.type ?? 'dm';
+      snapshot.conversation?.type ??
+      (await this.#conversations.get(input.conversationId))?.type ??
+      'dm';
 
     const sb = snapshot.bot;
     const runtime: ReportBotRuntime = sb.runtime ?? {
@@ -621,7 +637,10 @@ export class ReportService {
         name: sb.name ?? '',
         systemRole: sb.systemRole ?? null,
         runtime,
-        profile: this.#truncateTree(this.#cleanTree(sb.profile ?? {}), REPORT_BOT_PROFILE_MAX_BYTES),
+        profile: this.#truncateTree(
+          this.#cleanTree(sb.profile ?? {}),
+          REPORT_BOT_PROFILE_MAX_BYTES,
+        ),
       },
       message: built.message,
       contentSource: built.contentSource,
@@ -651,7 +670,10 @@ export class ReportService {
     const text = this.#clip(messageTextOf(message), REPORT_MESSAGE_TEXT_MAX_BYTES);
     const content = isText
       ? null
-      : this.#truncateTree(this.#cleanTree(message.content ?? {}), REPORT_MESSAGE_CONTENT_MAX_BYTES);
+      : this.#truncateTree(
+          this.#cleanTree(message.content ?? {}),
+          REPORT_MESSAGE_CONTENT_MAX_BYTES,
+        );
     const built: ReportPayload['message'] = {
       id: message.id,
       seq: message.seq,
@@ -673,14 +695,18 @@ export class ReportService {
   }
 
   /** 团队快照消息同样过 redact / 清洗 / 截断（快照来自渲染层，不可全信）。 */
-  #buildMessageFromSnapshot(
-    message: ReportTeamSnapshot['message'],
-  ): { message: ReportPayload['message']; contentSource: string } {
+  #buildMessageFromSnapshot(message: ReportTeamSnapshot['message']): {
+    message: ReportPayload['message'];
+    contentSource: string;
+  } {
     const isText = message.kind === 'text';
     const text = this.#clip(message.text, REPORT_MESSAGE_TEXT_MAX_BYTES);
     const content = isText
       ? null
-      : this.#truncateTree(this.#cleanTree(message.content ?? {}), REPORT_MESSAGE_CONTENT_MAX_BYTES);
+      : this.#truncateTree(
+          this.#cleanTree(message.content ?? {}),
+          REPORT_MESSAGE_CONTENT_MAX_BYTES,
+        );
     const built: ReportPayload['message'] = {
       id: message.id,
       seq: message.seq,
@@ -702,7 +728,7 @@ export class ReportService {
   }
 
   /** Bot 段（§5.2）：已删除的 Bot 仍可举报——名字尽力取，profile 为空对象（§9）。 */
-  #botOf(bot: ReturnType<BotsService['get']>, senderBotId: string | null): ReportPayload['bot'] {
+  #botOf(bot: Bot | null, senderBotId: string | null): ReportPayload['bot'] {
     if (bot === null || bot.status === 'deleted') {
       return {
         id: bot?.id ?? senderBotId ?? '',
@@ -752,8 +778,8 @@ export class ReportService {
     return this.#truncateTree(trimmed, REPORT_BOT_PROFILE_MAX_BYTES);
   }
 
-  #replyToOf(messageId: string): ReportPayload['replyTo'] {
-    const reply = this.#messages.getById(messageId);
+  async #replyToOf(messageId: string): Promise<ReportPayload['replyTo']> {
+    const reply = await this.#messages.getById(messageId);
     if (reply === null) return null;
     return this.#replyToItem(messageId, messageTextOf(reply));
   }
@@ -767,9 +793,16 @@ export class ReportService {
    * task_event（listVisible 已在 SQL 层排除 task_event 与内部事件，这里再去掉
    * system 发送者），各截 2KB。多取几条再裁最近 4 条：中间夹系统事件也能凑满。
    */
-  #contextOf(message: Message, excluded: ReadonlySet<string>): ReportPayload['context'] {
-    const rows = this.#messages
-      .listVisible(message.conversationId, { beforeSeq: message.seq, limit: 16 })
+  async #contextOf(
+    message: Message,
+    excluded: ReadonlySet<string>,
+  ): Promise<ReportPayload['context']> {
+    const rows = (
+      await this.#messages.listVisible(message.conversationId, {
+        beforeSeq: message.seq,
+        limit: 16,
+      })
+    )
       .filter((row) => row.senderType !== 'system' && !excluded.has(row.id))
       .slice(-REPORT_CONTEXT_MAX_ITEMS);
     return rows.map((row) => ({
@@ -782,34 +815,33 @@ export class ReportService {
   }
 
   /** usage（§5.2）：usage_ledger 按 (provider, model, loop_type) 分组。 */
-  #usageOf(runId: string): ReportPayload['usage'] {
-    return this.#db
+  async #usageOf(runId: string): Promise<ReportPayload['usage']> {
+    return (await this.#db
       .prepare(
         `select provider, model, loop_type as loopType,
                 count(*) as calls, sum(input_tokens) as inputTokens, sum(output_tokens) as outputTokens
          from usage_ledger where run_id = ? group by provider, model, loop_type
          order by provider, model, loop_type`,
       )
-      .all(runId) as ReportPayload['usage'];
+      .all(runId)) as ReportPayload['usage'];
   }
 
   /** tools（§5.2）：tool_usage_ledger 只带工具名与次数，不带输出全文。 */
-  #toolsOf(runId: string): ReportPayload['tools'] {
-    return this.#db
+  async #toolsOf(runId: string): Promise<ReportPayload['tools']> {
+    return (await this.#db
       .prepare(
         `select tool_name as name, sum(calls) as calls
          from tool_usage_ledger where run_id = ? group by tool_name order by tool_name`,
       )
-      .all(runId) as ReportPayload['tools'];
+      .all(runId)) as ReportPayload['tools'];
   }
 
   /** providers（§5.2）：usage 命中的 settings.modelProviders 实例，不带 baseUrl / Key。 */
-  #providersOf(usage: ReportPayload['usage']): ReportPayload['providers'] {
+  async #providersOf(usage: ReportPayload['usage']): Promise<ReportPayload['providers']> {
     if (usage.length === 0) return [];
     const used = new Set(usage.map((row) => row.provider));
-    return this.#settings
-      .get()
-      .modelProviders.filter((provider) => used.has(provider.id))
+    return (await this.#settings.get()).modelProviders
+      .filter((provider) => used.has(provider.id))
       .map((provider) => ({
         id: provider.id,
         name: provider.name,
@@ -906,23 +938,28 @@ export class ReportService {
   /** 取一行到期行并发送；返回是否处理过一行（false = 没有到期行，结束循环）。 */
   async #tickOnce(): Promise<boolean> {
     const now = this.#clock.now();
-    const row = this.#db
+    const row = (await this.#db
       .prepare(
         "select * from report_outbox where status = 'pending' and next_attempt_at <= ? " +
           'order by next_attempt_at asc, created_at asc limit 1',
       )
-      .get(now) as OutboxRow | undefined;
+      .get(now)) as OutboxRow | undefined;
     if (row === undefined) return false;
     if (row.attempts >= MAX_ATTEMPTS) {
       // 达上限的残留 pending 行：不再发请求，直接落 failed。
-      this.#db
-        .prepare("update report_outbox set status = 'failed', last_error = 'max_attempts' where id = ?")
+      await this.#db
+        .prepare(
+          "update report_outbox set status = 'failed', last_error = 'max_attempts' where id = ?",
+        )
         .run(row.id);
-      this.#logger.info({ reportId: row.id, status: 'failed', code: 'max_attempts' }, 'report outbox');
+      this.#logger.info(
+        { reportId: row.id, status: 'failed', code: 'max_attempts' },
+        'report outbox',
+      );
       return true;
     }
     // 条件 UPDATE 抢占：并发 tick 已认领 → 跳过（§6.2）。
-    const claimed = this.#db
+    const claimed = await this.#db
       .prepare("update report_outbox set status = 'sending' where id = ? and status = 'pending'")
       .run(row.id);
     if (claimed.changes === 0) return true;
@@ -936,7 +973,7 @@ export class ReportService {
       for (;;) {
         const code = response.status;
         if (response.ok) {
-          this.#finish(row, 'sent', null);
+          await this.#finish(row, 'sent', null);
           return true;
         }
         const retryAfterMs = code === 429 ? await readRetryAfterMs(response) : null;
@@ -961,20 +998,20 @@ export class ReportService {
         }
         if (code === 429) {
           // 服务端限流：按 Retry-After / retryAfterMs 退避，下限 60s（§6.2）。
-          this.#retry(row, Math.max(retryAfterMs ?? 0, RETRY_FLOOR_MS), `HTTP ${code}`);
+          await this.#retry(row, Math.max(retryAfterMs ?? 0, RETRY_FLOOR_MS), `HTTP ${code}`);
         } else if (code === 408 || code === 425 || code >= 500) {
           // 可重试：指数退避，保持 pending。
-          this.#retry(row, backoffDelay(row.attempts + 1), `HTTP ${code}`);
+          await this.#retry(row, backoffDelay(row.attempts + 1), `HTTP ${code}`);
         } else {
           // 其余 4xx / 3xx：schema 不兼容 / 端点配错，重试无意义 → failed（§6.4）。
-          this.#finish(row, 'failed', `HTTP ${code}`);
+          await this.#finish(row, 'failed', `HTTP ${code}`);
         }
         return true;
       }
     } catch {
       // 网络错误 / 超时 / challenge GET 5xx·429 / 求解超上限：留在本机队列，
       // 指数退避（§9 离线行为）。
-      this.#retry(row, backoffDelay(row.attempts + 1), 'network');
+      await this.#retry(row, backoffDelay(row.attempts + 1), 'network');
       return true;
     }
   }
@@ -1012,7 +1049,12 @@ export class ReportService {
       } catch {
         // body 读取失败不影响分支判断。
       }
-      if (response.status === 429 || response.status === 408 || response.status === 425 || response.status >= 500) {
+      if (
+        response.status === 429 ||
+        response.status === 408 ||
+        response.status === 425 ||
+        response.status >= 500
+      ) {
         throw new Error(`challenge HTTP ${response.status}`);
       }
       return null; // 其他 4xx：服务端无 challenge 端点（旧版本）→ 无 proof 直发。
@@ -1036,14 +1078,14 @@ export class ReportService {
   }
 
   /** 失败重试：attempts+1；到上限置 failed，否则保持 pending 定下次时间。 */
-  #retry(row: OutboxRow, delayMs: number, errorCode: string): void {
+  async #retry(row: OutboxRow, delayMs: number, errorCode: string): Promise<void> {
     const attempts = row.attempts + 1;
     if (attempts >= MAX_ATTEMPTS) {
-      this.#finish(row, 'failed', errorCode);
+      await this.#finish(row, 'failed', errorCode);
       return;
     }
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare(
         "update report_outbox set status = 'pending', attempts = ?, last_error = ?, next_attempt_at = ? where id = ?",
       )
@@ -1052,10 +1094,16 @@ export class ReportService {
   }
 
   /** 终态（sent / failed）：同样消耗一次尝试（attempts+1）。 */
-  #finish(row: OutboxRow, status: 'sent' | 'failed', errorCode: string | null): void {
+  async #finish(
+    row: OutboxRow,
+    status: 'sent' | 'failed',
+    errorCode: string | null,
+  ): Promise<void> {
     const now = this.#clock.now();
-    this.#db
-      .prepare('update report_outbox set status = ?, attempts = ?, last_error = ?, sent_at = ? where id = ?')
+    await this.#db
+      .prepare(
+        'update report_outbox set status = ?, attempts = ?, last_error = ?, sent_at = ? where id = ?',
+      )
       .run(status, row.attempts + 1, errorCode, status === 'sent' ? now : null, row.id);
     this.#logger.info(
       {
@@ -1070,10 +1118,12 @@ export class ReportService {
   // --- 生命周期（§6.2 职责 3）--------------------------------------------------
 
   /** 崩溃恢复（sending → pending）+ 启动轮询 + 立即 tick 一次。 */
-  start(): void {
+  async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
-    this.#db.prepare("update report_outbox set status = 'pending' where status = 'sending'").run();
+    await this.#db
+      .prepare("update report_outbox set status = 'pending' where status = 'sending'")
+      .run();
     this.#armPoll();
     void this.drain();
   }
@@ -1102,13 +1152,15 @@ export class ReportService {
   }
 
   /** 队列摘要（不含 payload，§6.2 职责 4）。 */
-  listPending(): Array<{ id: string; status: string; attempts: number; nextAttemptAt: number }> {
+  async listPending(): Promise<
+    Array<{ id: string; status: string; attempts: number; nextAttemptAt: number }>
+  > {
     return (
-      this.#db
+      (await this.#db
         .prepare(
           'select id, status, attempts, next_attempt_at from report_outbox order by next_attempt_at asc',
         )
-        .all() as Array<Pick<OutboxRow, 'id' | 'status' | 'attempts' | 'next_attempt_at'>>
+        .all()) as Array<Pick<OutboxRow, 'id' | 'status' | 'attempts' | 'next_attempt_at'>>
     ).map((row) => ({
       id: row.id,
       status: row.status,

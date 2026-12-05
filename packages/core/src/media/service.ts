@@ -100,16 +100,16 @@ export interface MediaEntrySource {
   /** 单个条目定义（清单投影；null = 插件 / 条目不存在）。 */
   entryOf(pluginId: string, entryId: string): Promise<CapabilityModelEntry | null>;
   /** 插件当前的 capability-model 实例 id 全集（条目测试的实例解析用）。 */
-  instancesOf(pluginId: string): string[];
+  instancesOf(pluginId: string): Promise<string[]>;
   /** 实例敏感凭据（secrets；keyOverride 支持未保存先测）。null = 缺失。 */
   instanceCredential(
     pluginId: string,
     instanceId: string,
     key: string,
     keyOverride?: string,
-  ): string | null;
+  ): Promise<string | null>;
   /** 实例非敏感配置（config_json；无行 = null）。 */
-  instanceConfig(pluginId: string, instanceId: string): Record<string, unknown> | null;
+  instanceConfig(pluginId: string, instanceId: string): Promise<Record<string, unknown> | null>;
   /**
    * D125：执行型插件的实例敏感字段键（`runtime.instanceFields` 里 `sensitive: true`
    * 的键，声明序）。条目级「未保存先测」把 keyOverride 映射到这些键；可选（数据型
@@ -186,8 +186,8 @@ interface ResolvedProvider {
   context: VendorCallContext;
   adapter: VendorAdapter;
   /** 条目命中时携带（用量记账写 capability / model_entry_id，provider 记插件 id）。 */
-  entry?: { pluginId: string; entryId: string; capability: Exclude<ModelCapability, 'chat'> } |
-    undefined;
+  entry?:
+    { pluginId: string; entryId: string; capability: Exclude<ModelCapability, 'chat'> } | undefined;
   /**
    * D125 补丁：仅托管路径（`#hostedProvider`）设置——执行型插件 id。工具据此把
    * 产物默认写进该插件的数据目录（不是任务写域门槛能覆盖的位置）；数据型条目 /
@@ -252,7 +252,7 @@ export class MediaService {
       negativePrompt: input.negativePrompt,
       seed: input.seed,
     });
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
   }
 
@@ -270,7 +270,7 @@ export class MediaService {
       format: input.format,
       speed: input.speed,
     });
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
   }
 
@@ -287,7 +287,7 @@ export class MediaService {
       audioMime: input.audioMime,
       language: input.language,
     });
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
   }
 
@@ -312,7 +312,7 @@ export class MediaService {
       duration: input.duration,
     });
     // 记在提交成功处：一次任务一行，轮询状态不计。
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return { provider: resolved.instanceId, taskId: handle.taskId };
   }
 
@@ -343,7 +343,7 @@ export class MediaService {
       documents: input.documents,
       topN: input.topN,
     });
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
   }
 
@@ -359,7 +359,7 @@ export class MediaService {
       images: input.images,
       prompt: input.prompt,
     });
-    this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, resolved.modelId, usage, resolved.entry);
     return result;
   }
 
@@ -387,8 +387,8 @@ export class MediaService {
   // --- 向量（memory 的 GatewayEmbedder 与 embedding 探测共用） --------------
 
   /** 能力是否已有配置（不发网络请求；Key 是否有效另说）。 */
-  capabilityConfigured(capability: CapabilityModelKey): boolean {
-    return this.#settings.get().capabilityModels[capability] !== null;
+  async capabilityConfigured(capability: CapabilityModelKey): Promise<boolean> {
+    return (await this.#settings.get()).capabilityModels[capability] !== null;
   }
 
   /** 供应商实例向量调用：适配器按实例路由（内置厂商原生端点 / 自定义兼容端点）。 */
@@ -398,18 +398,18 @@ export class MediaService {
     texts: string[],
     usage?: MediaUsageContext | null,
   ): Promise<number[][]> {
-    const resolved = this.#resolveProvider(provider);
+    const resolved = await this.#resolveProvider(provider);
     const vectors = await resolved.adapter.embed(resolved.context, model, texts);
-    this.#recordUsage(resolved.instanceId, model, usage, resolved.entry);
+    await this.#recordUsage(resolved.instanceId, model, usage, resolved.entry);
     return vectors;
   }
 
   /** 向量来源是否可用（capabilityModels.embedding + key 齐备，不发网络请求）。 */
-  embeddingReady(): boolean {
-    const config = this.#settings.get().capabilityModels.embedding;
+  async embeddingReady(): Promise<boolean> {
+    const config = (await this.#settings.get()).capabilityModels.embedding;
     if (config === null) return false;
     try {
-      this.#resolveProvider(config.provider);
+      await this.#resolveProvider(config.provider);
       return true;
     } catch {
       return false;
@@ -431,7 +431,7 @@ export class MediaService {
     target: { provider: string; model: string },
     options: { keyOverride?: string } = {},
   ): Promise<void> {
-    const resolved = this.#resolveProvider(target.provider, options.keyOverride);
+    const resolved = await this.#resolveProvider(target.provider, options.keyOverride);
     resolved.modelId = target.model;
     // 内置厂商实例还要过描述符能力矩阵（方舟没有 Rerank / TTS / ASR）；
     // 自定义实例的能力边界就是适配器实现的方法。
@@ -492,10 +492,10 @@ export class MediaService {
       throw new AppError('NOT_FOUND', `插件 ${pluginId} 没有条目「${entryId}」`);
     }
     // 实例解析（入参 > 条目 instance > 唯一实例；多实例未指定拒绝）。
-    const resolveInstanceId = (): string => {
+    const resolveInstanceId = async (): Promise<string> => {
       const explicit = options.instanceId ?? entry.instance;
       if (explicit !== undefined) return explicit;
-      const rows = source.instancesOf(pluginId);
+      const rows = await source.instancesOf(pluginId);
       if (rows.length === 1) return rows[0]!;
       if (rows.length > 1) {
         throw new AppError(
@@ -520,7 +520,7 @@ export class MediaService {
           `插件 ${pluginId} 的托管运行时未装配，无法探测执行型条目「${entryId}」`,
         );
       }
-      const instanceId = resolveInstanceId();
+      const instanceId = await resolveInstanceId();
       // 未保存先测：把表单里尚未保存的敏感值覆盖到该实例的 secrets 键上（宿主注入
       // 时同名覆盖；真实调用路径不带这个字段）。没有声明面 / 没给值时保持已存凭据。
       const sensitiveKeys = (await source.sensitiveFieldKeysOf?.(pluginId)) ?? [];
@@ -529,7 +529,7 @@ export class MediaService {
         override !== undefined && sensitiveKeys.length > 0
           ? Object.fromEntries(sensitiveKeys.map((key) => [key, override]))
           : undefined;
-      const resolved = this.#hostedProvider(
+      const resolved = await this.#hostedProvider(
         pluginId,
         entryId,
         instanceId,
@@ -550,8 +550,13 @@ export class MediaService {
         `条目「${entryId}」绑定的引擎「${entry.engine}」未注册`,
       );
     }
-    const instanceId = resolveInstanceId();
-    const resolved = this.#resolvePluginInstance(pluginId, instanceId, engine, options.keyOverride);
+    const instanceId = await resolveInstanceId();
+    const resolved = await this.#resolvePluginInstance(
+      pluginId,
+      instanceId,
+      engine,
+      options.keyOverride,
+    );
     resolved.modelId = entry.model;
     // 引擎能力矩阵（安装期已保证引擎注册；这里防御引擎不支持条目声明的能力）。
     if (!engine.capabilities.includes(entry.capability)) {
@@ -661,15 +666,15 @@ export class MediaService {
    * D124 条目命中时改记插件 id，并写 capability / model_entry_id 两列
    * （'{pluginId}/{entryId}'）——全局槽位路径两列为 NULL（迁移 0075）。
    */
-  #recordUsage(
+  async #recordUsage(
     provider: string,
     modelId: string,
     usage: MediaUsageContext | null | undefined,
     entry?: ResolvedProvider['entry'],
-  ): void {
+  ): Promise<void> {
     if (this.#usage === undefined || usage === undefined || usage === null) return;
     try {
-      this.#usage.record({
+      await this.#usage.record({
         runId: usage.runId ?? `media_${newId('use')}`,
         botId: usage.botId ?? null,
         conversationId: usage.conversationId ?? null,
@@ -720,10 +725,10 @@ export class MediaService {
           resolve,
         );
       } else {
-        resolved = this.#resolveGlobal(capability, modelId);
+        resolved = await this.#resolveGlobal(capability, modelId);
       }
     } else {
-      resolved = this.#resolveGlobal(capability, modelId);
+      resolved = await this.#resolveGlobal(capability, modelId);
     }
     this.#notifyResolved(resolved, resolve);
     return resolved;
@@ -802,7 +807,7 @@ export class MediaService {
     if (entry.source === 'plugin') {
       const instanceId = this.#entryInstanceOf(entry);
       const adapter = await this.#hostedAdapterOf(entry.pluginId);
-      const resolved = this.#hostedProvider(
+      const resolved = await this.#hostedProvider(
         entry.pluginId,
         entry.entryId,
         instanceId,
@@ -825,7 +830,7 @@ export class MediaService {
       );
     }
     const instanceId = this.#entryInstanceOf(entry);
-    const resolved = this.#resolvePluginInstance(entry.pluginId, instanceId, engine);
+    const resolved = await this.#resolvePluginInstance(entry.pluginId, instanceId, engine);
     resolved.modelId = entry.model;
     this.#requireAdapterCapability(resolved, capability);
     // 条目级参数覆盖：原样进调用上下文（适配器本期不读；引擎逐键白名单消费，60 §7）。
@@ -855,7 +860,7 @@ export class MediaService {
    * 执行型条目的解析结果：托管适配器不需要厂商根 / Key（凭据在宿主侧按实例注入），
    * 上下文只带条目与实例定位 + locale（46 号 §4 的 invoke.context）。
    */
-  #hostedProvider(
+  async #hostedProvider(
     pluginId: string,
     entryId: string,
     instanceId: string,
@@ -863,7 +868,7 @@ export class MediaService {
     adapter: VendorAdapter,
     resolve?: MediaResolveOptions,
     credentialOverrides?: Readonly<Record<string, string>>,
-  ): ResolvedProvider {
+  ): Promise<ResolvedProvider> {
     return {
       vendor: 'custom',
       instanceId,
@@ -876,7 +881,7 @@ export class MediaService {
         logger: this.#logger,
         entryRef: { pluginId, entryId },
         instanceId,
-        locale: this.#settings.get().appLanguage,
+        locale: (await this.#settings.get()).appLanguage,
         ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
         // D125 P3：取消 / 进度只走托管路径（内置引擎不读取这两个字段）。
         ...(resolve?.signal !== undefined ? { signal: resolve.signal } : {}),
@@ -911,18 +916,18 @@ export class MediaService {
    * secrets，非敏感字段读 config_json；缺 required → CAPABILITY_NOT_CONFIGURED
    * （details 带插件与实例定位）。
    */
-  #resolvePluginInstance(
+  async #resolvePluginInstance(
     pluginId: string,
     instanceId: string,
     engine: MediaEngine,
     keyOverride?: string,
-  ): ResolvedProvider {
+  ): Promise<ResolvedProvider> {
     const source = this.#requireEntrySource();
-    const config = source.instanceConfig(pluginId, instanceId) ?? {};
+    const config = (await source.instanceConfig(pluginId, instanceId)) ?? {};
     let apiKey: string | null = null;
     for (const field of engine.credentialFields) {
       const raw = field.sensitive
-        ? source.instanceCredential(pluginId, instanceId, field.key, keyOverride)
+        ? await source.instanceCredential(pluginId, instanceId, field.key, keyOverride)
         : (config[field.key] ?? null);
       if (field.required && (raw === null || raw === '')) {
         throw this.#entryNotConfigured(
@@ -961,8 +966,8 @@ export class MediaService {
   }
 
   /** 全局槽位路径（D124 前的原 #resolve，逐字节保留）。 */
-  #resolveGlobal(capability: MediaCapability, modelId?: string): ResolvedProvider {
-    const config = this.#settings.get().capabilityModels[capability];
+  async #resolveGlobal(capability: MediaCapability, modelId?: string): Promise<ResolvedProvider> {
+    const config = (await this.#settings.get()).capabilityModels[capability];
     if (config === null) {
       // 专用错误码（而非 INVALID_INPUT）：调用方（Bot 工具、inline setup）
       // 据此判定"缺的是用户配置"并给出设置引导（docs/design/18-inline-setup.md）。
@@ -971,10 +976,10 @@ export class MediaService {
         `未配置「${capability}」模型，请在设置-模型中选择并配置`,
       );
     }
-    const resolved = this.#resolveProvider(config.provider);
+    const resolved = await this.#resolveProvider(config.provider);
     // Anthropic 协议端点没有 OpenAI 兼容的媒体接口（通用适配器无从调用）；
     // UI 的能力候选已排除，这里兜底。
-    const instance = findProviderInstance(this.#settings.get(), config.provider);
+    const instance = findProviderInstance(await this.#settings.get(), config.provider);
     if (
       resolved.vendor === 'custom' &&
       instance !== undefined &&
@@ -1002,12 +1007,12 @@ export class MediaService {
    * keyOverride：未保存先测（providers.test）用入参 key，不读密钥表。
    * 保持同步：embeddingReady 等同步判定面依赖它按现状抛错。
    */
-  #resolveProvider(instanceId: string, keyOverride?: string): ResolvedProvider {
-    const instance = findProviderInstance(this.#settings.get(), instanceId);
+  async #resolveProvider(instanceId: string, keyOverride?: string): Promise<ResolvedProvider> {
+    const instance = findProviderInstance(await this.#settings.get(), instanceId);
     if (instance === undefined) {
       throw new AppError('NOT_FOUND', `供应商实例 "${instanceId}" 不存在`);
     }
-    const apiKey = keyOverride ?? nextProviderApiKey(this.#secrets, instance.id);
+    const apiKey = keyOverride ?? (await nextProviderApiKey(this.#secrets, instance.id));
     if (apiKey === null) {
       throw new AppError('PROVIDER_AUTH_FAILED', `供应商 ${instance.name} 未配置 API Key`);
     }
@@ -1039,9 +1044,10 @@ export class MediaService {
       const pluginInstance = await this.#entrySource.capabilityInstanceOf(provider);
       if (pluginInstance !== null && pluginInstance.source === 'plugin') {
         // D125 执行型条目：轮询 / 取消走托管适配器（凭据由宿主按实例注入）。
-        const adapter = (await this.#entrySource.hostedAdapterOf?.(pluginInstance.pluginId)) ?? null;
+        const adapter =
+          (await this.#entrySource.hostedAdapterOf?.(pluginInstance.pluginId)) ?? null;
         if (adapter !== null) {
-          const resolved = this.#hostedProvider(
+          const resolved = await this.#hostedProvider(
             pluginInstance.pluginId,
             pluginInstance.entryId,
             provider,
@@ -1059,7 +1065,7 @@ export class MediaService {
       }
       const engine = pluginInstance === null ? undefined : MEDIA_ENGINES[pluginInstance.engine];
       if (pluginInstance !== null && engine !== undefined) {
-        return this.#resolvePluginInstance(pluginInstance.pluginId, provider, engine);
+        return await this.#resolvePluginInstance(pluginInstance.pluginId, provider, engine);
       }
     }
     throw new AppError('NOT_FOUND', `视频任务实例 "${provider}" 不存在`);

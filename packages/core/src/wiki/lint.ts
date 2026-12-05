@@ -31,7 +31,7 @@ export async function runWikiLintJob(deps: WikiLintJobDeps): Promise<void> {
     throw new AppError('INVALID_INPUT', 'wiki lint requires a bot');
   }
   const botId = job.bot_id; // the executor (project lead for a project wiki)
-  const bot = deps.bots.get(botId);
+  const bot = await deps.bots.get(botId);
   if (bot === null || bot.status !== 'active') return; // deleted mid-queue
 
   const raw = JSON.parse(job.payload_json) as { owner?: unknown; trigger?: unknown };
@@ -43,13 +43,13 @@ export async function runWikiLintJob(deps: WikiLintJobDeps): Promise<void> {
 
   // D72 P4 / P6：没有内置模型时改走后台 Agent；也没有（或已关闭）时跳过本周
   // 巡检，不产生失败 run。
-  if (routeFor(deps, 'wiki_maintenance', botId) === null) {
+  if ((await routeFor(deps, 'wiki_maintenance', botId)) === null) {
     deps.logger.info({ botId }, 'wiki lint skipped: no model for background calls');
     return;
   }
 
   await deps.wiki.runExclusively(wikiOwner, async () => {
-    initWiki(deps.paths, wikiOwner, deps.logger);
+    await initWiki(deps.paths, wikiOwner, deps.logger);
     const maintenance = await runWikiMaintenance(deps, {
       kind: 'lint',
       input: {

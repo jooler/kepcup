@@ -15,7 +15,7 @@ export interface AllowlistCheckContext {
   /** Enabled entries for the platform ("cat", "git status", ...). */
   entries: string[];
   /** Read check for candidate path args; false = fail closed. */
-  isPathAllowed: (absoluteOrRelative: string) => boolean;
+  isPathAllowed: (absoluteOrRelative: string) => Promise<boolean>;
 }
 
 export interface AllowlistVerdict {
@@ -41,7 +41,17 @@ export interface AllowlistVerdict {
  * cluster short flags, any cluster containing the letter (`sed -ni`).
  */
 const DANGEROUS_OPTIONS: Record<string, string[]> = {
-  find: ['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fls', '-fprint', '-fprint0', '-fprintf'],
+  find: [
+    '-exec',
+    '-execdir',
+    '-ok',
+    '-okdir',
+    '-delete',
+    '-fls',
+    '-fprint',
+    '-fprint0',
+    '-fprintf',
+  ],
   // `-C` switches git's working directory, `--git-dir`/`--work-tree` re-point
   // git at another repository — all change which paths the arguments refer to,
   // so our per-argument path check would judge the wrong locations (宁可漏判).
@@ -164,7 +174,11 @@ function segmentsOf(node: unknown, out: Segment[]): Segment[] | null {
       if (hasExpansion(name)) return null;
       const segment: Segment = { name: name.text, args: [], redirects: [] };
       for (const word of (n['suffix'] ?? []) as unknown[]) {
-        const w = word as WordNode & { op?: { text?: string }; file?: WordNode; numberIo?: unknown };
+        const w = word as WordNode & {
+          op?: { text?: string };
+          file?: WordNode;
+          numberIo?: unknown;
+        };
         if (w.type === 'Redirect') {
           const op = w.op?.text ?? '';
           const file = w.file;
@@ -271,7 +285,8 @@ export function gitBranchArgsReason(args: readonly string[]): string | null {
       return `参数 ${arg} 可能修改分支（git branch 只豁免列出），不豁免`;
     }
     if (arg.startsWith('-') && arg.length > 1) {
-      if (!/^-[arvl]+$/.test(arg)) return `参数 ${arg} 可能修改分支（git branch 只豁免列出），不豁免`;
+      if (!/^-[arvl]+$/.test(arg))
+        return `参数 ${arg} 可能修改分支（git branch 只豁免列出），不豁免`;
       if (arg.includes('l')) listing = true;
       continue;
     }
@@ -283,12 +298,12 @@ export function gitBranchArgsReason(args: readonly string[]): string | null {
   return null;
 }
 
-function checkPosixSegment(
+async function checkPosixSegment(
   segment: Segment,
   entries: string[][],
   ctx: AllowlistCheckContext,
   matched: string[],
-): string | null {
+): Promise<string | null> {
   const words = [segment.name, ...segment.args];
   const entry = entries.find((candidate) => entryMatches(words, candidate));
   if (entry === undefined) return `命令不在白名单中：${segment.name}`;
@@ -318,16 +333,20 @@ function checkPosixSegment(
     if (arg.startsWith('-')) {
       // `--file=/some/path`: the value is a path candidate too.
       const value = optionValuePath(arg);
-      if (value !== null && !ctx.isPathAllowed(value)) return `参数路径超出可访问范围：${value}`;
+      if (value !== null && !(await ctx.isPathAllowed(value))) {
+        return `参数路径超出可访问范围：${value}`;
+      }
       continue;
     }
     // Non-option argument: treat as a path candidate (sub-commands like
     // "status" are consumed by the entry prefix; relative junk resolves
     // inside the workspace and passes harmlessly).
-    if (!ctx.isPathAllowed(arg)) return `参数路径超出可访问范围：${arg}`;
+    if (!(await ctx.isPathAllowed(arg))) return `参数路径超出可访问范围：${arg}`;
   }
   for (const redirect of segment.redirects) {
-    if (!ctx.isPathAllowed(redirect.file)) return `重定向路径超出可访问范围：${redirect.file}`;
+    if (!(await ctx.isPathAllowed(redirect.file))) {
+      return `重定向路径超出可访问范围：${redirect.file}`;
+    }
   }
   return null;
 }
@@ -342,18 +361,24 @@ function isGitBranchEntry(entry: readonly string[]): boolean {
 }
 
 /** Windows: only bare single commands (no pipes, redirections, substitution). */
-function checkWindows(
+async function checkWindows(
   command: string,
   entries: string[][],
   ctx: AllowlistCheckContext,
   matched: string[],
-): string | null {
+): Promise<string | null> {
   const risky = /[|&;<>()`$\n]|\btry\b\s*\{/i;
   if (risky.test(command)) return '命令包含管道、重定向或替换结构，不豁免';
-  const words = command.trim().split(/\s+/).map((w) => w.replace(/^"(.*)"$/, '$1'));
+  const words = command
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/^"(.*)"$/, '$1'));
   if (words.length === 0) return '空命令';
   const entry = entries.find((candidate) =>
-    entryMatches(words.map((w) => w.toLowerCase()), candidate.map((w) => w.toLowerCase())),
+    entryMatches(
+      words.map((w) => w.toLowerCase()),
+      candidate.map((w) => w.toLowerCase()),
+    ),
   );
   if (entry === undefined) return `命令不在白名单中：${words[0] ?? ''}`;
   if (isCompleteEntry(entry) && words.length !== entry.length) {
@@ -369,7 +394,7 @@ function checkWindows(
     }
     if (arg.startsWith('-')) continue;
     if (/^[a-zA-Z]:[\\/]/.test(arg) || arg.startsWith('\\\\') || arg.startsWith('/')) {
-      if (!ctx.isPathAllowed(arg)) return `参数路径超出可访问范围：${arg}`;
+      if (!(await ctx.isPathAllowed(arg))) return `参数路径超出可访问范围：${arg}`;
     }
   }
   return null;
@@ -385,7 +410,10 @@ export function optionValuePath(arg: string): string | null {
   if (eq >= 0) value = arg.slice(eq + 1);
   else if (!arg.startsWith('--') && arg.length > 2) value = arg.slice(2);
   if (value === null || value.length === 0) return null;
-  return value.includes('/') || value.includes('\\') || value.startsWith('~') || value.startsWith('.')
+  return value.includes('/') ||
+    value.includes('\\') ||
+    value.startsWith('~') ||
+    value.startsWith('.')
     ? value
     : null;
 }
@@ -456,28 +484,36 @@ export function literalCommandSegments(command: string): LiteralSegment[] | null
  * Verdict for one command line. Never throws; a parse error or any doubt
  * means "needs confirmation".
  */
-export function matchAllowlistCommand(
+export async function matchAllowlistCommand(
   command: string,
   ctx: AllowlistCheckContext,
-): AllowlistVerdict {
+): Promise<AllowlistVerdict> {
   const entries = ctx.entries
-    .map((pattern) => pattern.trim().split(/\s+/).filter((w) => w.length > 0))
+    .map((pattern) =>
+      pattern
+        .trim()
+        .split(/\s+/)
+        .filter((w) => w.length > 0),
+    )
     .filter((words) => words.length > 0);
   const matched: string[] = [];
   const programOf = (pattern: string) => (pattern.split(' ')[0] ?? '').toLowerCase();
   try {
     if (ctx.platform === 'windows') {
-      const reason = checkWindows(command, entries, ctx, matched);
+      const reason = await checkWindows(command, entries, ctx, matched);
       return reason === null
         ? { exempt: true, matched, programs: matched.map(programOf) }
         : { exempt: false, reason };
     }
     const segments: Segment[] = [];
     if (segmentsOf(parse(command), segments) === null) {
-      return { exempt: false, reason: '命令包含白名单不允许的结构（管道段、替换、赋值前缀、重定向等）' };
+      return {
+        exempt: false,
+        reason: '命令包含白名单不允许的结构（管道段、替换、赋值前缀、重定向等）',
+      };
     }
     for (const segment of segments) {
-      const reason = checkPosixSegment(segment, entries, ctx, matched);
+      const reason = await checkPosixSegment(segment, entries, ctx, matched);
       if (reason !== null) return { exempt: false, reason };
     }
     return { exempt: true, matched, programs: matched.map(programOf) };

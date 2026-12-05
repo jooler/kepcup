@@ -11,6 +11,9 @@ import {
 import type { CoreLogger } from '../../infra/logger.js';
 import type { AppDisconnector } from '../../apps/disconnect.js';
 import { isSafeDirectoryRemoteUrl } from '@kepcup/shared';
+import type { Database } from '../../data/types.js';
+import type { SettingsService } from '../../domain/settings.js';
+import { mutateSettings } from '../../settings/write-lock.js';
 import { mcpbPackageOf, type McpbInstaller, type McpbPackageRef } from '../../apps/mcpb/install.js';
 import type { McpService } from '../../mcp/service.js';
 import { oneLine } from '../../apps/prompt.js';
@@ -29,17 +32,24 @@ import type {
  * contributions register a plain `streamable-http` custom server. Server ids are
  * deterministic (`plg_` + sha256 prefix) so capabilities and tool policies survive
  * updates. All `settings.mcpServers` writes happen read-latest → mutate → update
- * inside ONE synchronous section (atomic without a lock); network side effects
- * (disconnect, secret revocation, connection close) stay outside that section.
+ * inside ONE read-modify-write transaction (`mutateSettings`: atomic on every dialect,
+ * no lock); network side effects (disconnect, secret revocation, connection close) stay
+ * outside that section.
  */
 
 export interface PluginMcpDeps {
-  settings: { get(): Settings; update(patch: Partial<Settings>): Settings };
+  /** The settings database handle; `settings.mcpServers` read-modify-writes run in its transaction. */
+  db: Database;
+  settings: Pick<SettingsService, 'get' | 'update'>;
   mcpb: McpbInstaller;
   mcp: Pick<McpService, 'closeServer'>;
   disconnector: Pick<AppDisconnector, 'removeCustomServer'>;
   /** W3 revocation effect: bots using changed servers lose their running tasks. */
-  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): void;
+  /**
+   * Awaited by the caller: returns once the affected bots' running tasks are
+   * interrupted (the implementation `await`s every revocation listener).
+   */
+  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): Promise<void>;
   /**
    * 首次安装落地后的自动启用（连接 → 列工具 → 批准全部，`AppConnectionsService.enableAllTools`）：
    * `project()` 成功登记后 fire-and-forget 调用——注册表互斥锁内不得等待网络。仅安装触发；
@@ -100,6 +110,18 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
     this.#deps = deps;
   }
 
+  /**
+   * Read-latest → mutate → write of `settings.mcpServers` in one transaction (`mutate`
+   * is pure: it runs inside the write transaction). Resolves to the row before and after.
+   */
+  #mutateServers(
+    mutate: (servers: readonly McpServer[]) => McpServer[],
+  ): Promise<{ previous: Settings; next: Settings }> {
+    return mutateSettings(this.#deps.db, this.#deps.settings, (current) => ({
+      mcpServers: mutate(current.mcpServers),
+    }));
+  }
+
   /** 安装落地后的自动启用（fire-and-forget：互斥锁内不等网络，失败不影响安装结果）。 */
   #autoEnable(serverId: string): void {
     if (this.#deps.autoEnable === undefined) return;
@@ -122,7 +144,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       // Templates never claim a server id, so they cannot conflict.
       if (
         !isTemplate(ctx.manifest) &&
-        this.#deps.settings.get().mcpServers.some((server) => server.id === serverId) &&
+        (await this.#deps.settings.get()).mcpServers.some((server) => server.id === serverId) &&
         !ctx.owned.mcp.has(serverId)
       ) {
         conflicts.push({
@@ -157,7 +179,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
             `「${displayName}」需要 ${runtimeLabel(r.runtime.kind)} 运行时，本机未检测到。请先安装后重试（设置 → 环境，或官网下载）`,
           );
         }
-        const slot = this.#deps.mcpb.slotConflict(r.name, r.version, r.sha256, {
+        const slot = await this.#deps.mcpb.slotConflict(r.name, r.version, r.sha256, {
           ignoreInstancePluginId: ctx.plugin.id,
         });
         if (slot !== null && !ctx.owned.mcp.has(slot.serverId)) {
@@ -201,7 +223,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       // their own servers through the materializer, so nothing to register here.
       if (isTemplate(ctx.manifest)) continue;
       const serverId = pluginServerId(ctx.plugin.id, contribution.id);
-      ctx.ledger.add('mcp', serverId);
+      await ctx.ledger.add('mcp', serverId);
       if (contribution.kind === 'mcpb') {
         const file = path.join(ctx.dir, ...contribution.file.split('/'));
         const r = await this.#deps.mcpb.inspect(file);
@@ -224,10 +246,11 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
           },
         });
       } else {
-        const server = this.#httpServer(ctx, contribution, serverId);
-        // Synchronous section: read latest → mutate → write, no await in between.
-        const current = this.#deps.settings.get();
-        this.#deps.settings.update({ mcpServers: [...current.mcpServers, server] });
+        // Read-modify-write section: append inside one transaction.
+        await this.#mutateServers((servers) => [
+          ...servers,
+          this.#httpServer(ctx, contribution, serverId),
+        ]);
       }
       // 安装即配置完成：自动启用（连接 → 列工具 → 批准全部），fire-and-forget —— 注册表
       // 互斥锁内不得等待网络。仅安装触发；update() 引入的工具变化仍走锁定复核（D73 防 rug-pull）。
@@ -244,14 +267,14 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
    * connection is closed and the change fan-out runs once for the whole update.
    */
   async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
-    const previous = this.#deps.settings.get().mcpServers;
+    const previous = (await this.#deps.settings.get()).mcpServers;
     const touched: string[] = [];
     for (const contribution of newCtx.manifest.contributions.mcp) {
       // P4-M2: template contributions register nothing (instances land their own
       // servers); a fixed server demoted to a template is removed below.
       if (isTemplate(newCtx.manifest)) continue;
       const serverId = pluginServerId(newCtx.plugin.id, contribution.id);
-      newCtx.ledger.add('mcp', serverId);
+      await newCtx.ledger.add('mcp', serverId);
       const wasOwned = oldCtx.owned.mcp.has(serverId);
       if (contribution.kind === 'mcpb') {
         const file = path.join(newCtx.dir, ...contribution.file.split('/'));
@@ -277,18 +300,14 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
         });
         if (wasOwned) touched.push(serverId);
       } else {
-        // Synchronous section: an owned http server is replaced in place (array position,
-        // `enabled` and `toolPolicies` kept; `autoApprove` reset); otherwise appended.
-        const current = this.#deps.settings.get();
-        const existing = wasOwned
-          ? current.mcpServers.find((entry) => entry.id === serverId)
-          : undefined;
-        const server = this.#httpServer(newCtx, contribution, serverId, existing);
-        this.#deps.settings.update({
-          mcpServers:
-            existing !== undefined
-              ? current.mcpServers.map((entry) => (entry.id === serverId ? server : entry))
-              : [...current.mcpServers, server],
+        // Read-modify-write section: an owned http server is replaced in place (array
+        // position, `enabled` and `toolPolicies` kept; `autoApprove` reset); otherwise appended.
+        await this.#mutateServers((servers) => {
+          const existing = wasOwned ? servers.find((entry) => entry.id === serverId) : undefined;
+          const server = this.#httpServer(newCtx, contribution, serverId, existing);
+          return existing !== undefined
+            ? servers.map((entry) => (entry.id === serverId ? server : entry))
+            : [...servers, server];
         });
         if (wasOwned) touched.push(serverId);
       }
@@ -300,10 +319,10 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       if (next !== undefined && !isTemplate(newCtx.manifest)) continue;
       const serverId = pluginServerId(oldCtx.plugin.id, contribution.id);
       await this.#removeOne(serverId);
-      oldCtx.ledger.remove('mcp', serverId);
+      await oldCtx.ledger.remove('mcp', serverId);
       touched.push(serverId);
     }
-    this.#deps.revokeMcpServerChanges(previous, this.#deps.settings.get().mcpServers);
+    await this.#deps.revokeMcpServerChanges(previous, (await this.#deps.settings.get()).mcpServers);
     for (const serverId of touched) {
       try {
         await this.#deps.mcp.closeServer(serverId);
@@ -318,7 +337,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
 
   /** The plugin's current server entries — the only state a reverse update cannot rebuild. */
   async beginUpdate(plugin: PluginIdentity): Promise<string | null> {
-    const servers = this.#pluginServers(plugin.id);
+    const servers = await this.#pluginServers(plugin.id);
     // `env` holds only `secret:env:KEY` placeholders — no secret values in the snapshot.
     return JSON.stringify({ servers });
   }
@@ -356,7 +375,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
    * package trees released). A null snapshot means the update started from "no servers".
    */
   async rollbackUpdate(plugin: PluginIdentity, snapshot: string | null): Promise<void> {
-    const previous = this.#deps.settings.get().mcpServers;
+    const previous = (await this.#deps.settings.get()).mcpServers;
     const desired = snapshot === null ? [] : serversSnapshotOf(snapshot);
     const desiredIds = new Set(desired.map((server) => server.id));
     const isMine = (server: McpServer): boolean =>
@@ -389,23 +408,24 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
         replacedPackages.push(currentPkg);
       }
     }
-    // Synchronous section: read latest → restore → write, no await in between.
-    const current = this.#deps.settings.get();
-    const restored: McpServer[] = [];
-    for (const server of current.mcpServers) {
-      if (!isMine(server)) {
-        restored.push(server);
-        continue;
+    // Read-modify-write section: restore inside one transaction.
+    const { next } = await this.#mutateServers((servers) => {
+      const restored: McpServer[] = [];
+      for (const server of servers) {
+        if (!isMine(server)) {
+          restored.push(server);
+          continue;
+        }
+        const snapshotServer = desired.find((entry) => entry.id === server.id);
+        if (snapshotServer !== undefined) restored.push(snapshotServer);
+        // Not in the snapshot: dropped below.
       }
-      const snapshotServer = desired.find((entry) => entry.id === server.id);
-      if (snapshotServer !== undefined) restored.push(snapshotServer);
-      // Not in the snapshot: dropped below.
-    }
-    for (const server of desired) {
-      if (!restored.some((entry) => entry.id === server.id)) restored.push(server);
-    }
-    const next = this.#deps.settings.update({ mcpServers: restored }).mcpServers;
-    this.#deps.revokeMcpServerChanges(previous, next);
+      for (const server of desired) {
+        if (!restored.some((entry) => entry.id === server.id)) restored.push(server);
+      }
+      return restored;
+    });
+    await this.#deps.revokeMcpServerChanges(previous, next.mcpServers);
     // Network side effects outside the synchronous section. First bring the snapshot
     // packages' parked trees back: a same-slot replace overwrote the slot with the new
     // content, and the rolled-back server still launches from that exact path.
@@ -473,7 +493,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
   ): Promise<void> {
     for (const serverId of refs) {
       await this.#removeOne(serverId);
-      ledger.remove('mcp', serverId);
+      await ledger.remove('mcp', serverId);
     }
   }
 
@@ -483,14 +503,11 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
     enabled: boolean,
   ): Promise<void> {
     const ids = new Set(refs);
-    // Synchronous section first; network side effects (closing cached connections)
-    // and the revocation fan-out stay outside it.
-    const previous = this.#deps.settings.get();
-    const next = this.#deps.settings.update({
-      mcpServers: previous.mcpServers.map((server) =>
-        ids.has(server.id) ? { ...server, enabled } : server,
-      ),
-    });
+    // Read-modify-write section first; network side effects (closing cached
+    // connections) and the revocation fan-out stay outside it.
+    const { previous, next } = await this.#mutateServers((servers) =>
+      servers.map((server) => (ids.has(server.id) ? { ...server, enabled } : server)),
+    );
     if (enabled) return;
     for (const serverId of refs) {
       try {
@@ -502,7 +519,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
         );
       }
     }
-    this.#deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+    await this.#deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
   }
 
   /**
@@ -511,9 +528,11 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
    * bundles is `McpbInstaller.verify`'s startup job, not repeated here. (Covers http
    * contributions with the same rule — a vanished settings entry is missing either way.)
    */
-  missing(plugin: PluginIdentity, refs: readonly string[]): string[] {
+  async missing(plugin: PluginIdentity, refs: readonly string[]): Promise<string[]> {
     void plugin;
-    const present = new Set(this.#deps.settings.get().mcpServers.map((server) => server.id));
+    const present = new Set(
+      (await this.#deps.settings.get()).mcpServers.map((server) => server.id),
+    );
     return refs.filter((serverId) => !present.has(serverId));
   }
 
@@ -549,12 +568,10 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
     return server;
   }
 
-  #pluginServers(pluginId: string): McpServer[] {
-    return this.#deps.settings
-      .get()
-      .mcpServers.filter(
-        (server) => server.source?.kind === 'plugin' && server.source.pluginId === pluginId,
-      );
+  async #pluginServers(pluginId: string): Promise<McpServer[]> {
+    return (await this.#deps.settings.get()).mcpServers.filter(
+      (server) => server.source?.kind === 'plugin' && server.source.pluginId === pluginId,
+    );
   }
 
   /**
@@ -562,16 +579,15 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
    * effort: every step logs a warning and continues — an uninstall must finish.
    */
   async #removeOne(serverId: string): Promise<void> {
-    // ① settings entry + revocations (synchronous section)
+    // ① settings entry + revocations (read-modify-write section)
     let previousServers: readonly McpServer[] = [];
     try {
-      const previous = this.#deps.settings.get();
+      const { previous, next } = await this.#mutateServers((servers) =>
+        servers.filter((server) => server.id !== serverId),
+      );
       previousServers = previous.mcpServers;
-      if (previous.mcpServers.some((server) => server.id === serverId)) {
-        const next = this.#deps.settings.update({
-          mcpServers: previous.mcpServers.filter((server) => server.id !== serverId),
-        });
-        this.#deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
+      if (previousServers.some((server) => server.id === serverId)) {
+        await this.#deps.revokeMcpServerChanges(previousServers, next.mcpServers);
       }
     } catch (error) {
       this.#deps.logger.warn(

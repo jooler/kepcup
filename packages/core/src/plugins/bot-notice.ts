@@ -55,15 +55,23 @@ export interface PluginBotNoticeDeps {
   timers: TimerScheduler;
   logger: { warn(obj: unknown, msg?: string): void };
   /** 当前启用集（`profile.runtime.plugin_ids`，缺失为空）。 */
-  enabledPluginIds(botId: string): string[];
+  enabledPluginIds(botId: string): Promise<string[]>;
   /** 该 Bot 的状态快照（只含当前启用项）；无法解析的插件直接跳过。 */
-  snapshot(botId: string, pluginIds: readonly string[]): { enabled: PluginActivationEntry[] };
+  snapshot(
+    botId: string,
+    pluginIds: readonly string[],
+  ): Promise<{ enabled: PluginActivationEntry[] }>;
   /** 已移除插件的展示名（插件可能已卸载，注册表查得到就返回，否则回落 id）。 */
-  displayNameOf(pluginId: string): string;
+  displayNameOf(pluginId: string): Promise<string>;
   /** 该 Bot 的通报落点；null = 无法落点（只记日志，不推进基线）。 */
-  conversationFor(botId: string): string | null;
+  conversationFor(botId: string): Promise<string | null>;
   /** 构造时闭包调用 orchestrator.deliverEventToBot（internal event）。 */
-  deliver(input: { botId: string; conversationId: string; event: string; text: string }): void;
+  deliver(input: {
+    botId: string;
+    conversationId: string;
+    event: string;
+    text: string;
+  }): void | Promise<void>;
 }
 
 interface PendingNotice {
@@ -118,7 +126,7 @@ export class PluginBotNotice {
     const existing = this.#pending.get(botId);
     if (existing !== undefined) existing.cancel();
     const pending: PendingNotice = {
-      cancel: this.#deps.timers.setTimer(PLUGIN_ACTIVATION_NOTICE_DEBOUNCE_MS, () =>
+      cancel: this.#deps.timers.setTimer(PLUGIN_ACTIVATION_NOTICE_DEBOUNCE_MS, async () =>
         this.#flush(botId),
       ),
     };
@@ -136,24 +144,25 @@ export class PluginBotNotice {
     this.#pending.clear();
   }
 
-  #flush(botId: string): void {
+  async #flush(botId: string): Promise<void> {
     this.#pending.delete(botId);
     if (this.#closed) return;
     try {
-      const current = this.#deps.enabledPluginIds(botId);
+      const current = await this.#deps.enabledPluginIds(botId);
       const previous = this.#lastEnabled.get(botId) ?? [];
       const currentSet = new Set(current);
       const removedIds = previous.filter((id) => !currentSet.has(id));
-      const { enabled } = this.#deps.snapshot(botId, current);
+      const { enabled } = await this.#deps.snapshot(botId, current);
       for (const entry of enabled) this.#knownNames.set(entry.id, entry.name);
-      const removed = removedIds.map(
-        (id) => this.#knownNames.get(id) ?? this.#deps.displayNameOf(id),
-      );
+      const removed: string[] = [];
+      for (const id of removedIds) {
+        removed.push(this.#knownNames.get(id) ?? (await this.#deps.displayNameOf(id)));
+      }
       const snapshot: PluginActivationSnapshot = { enabled, removed };
       const signature = signatureOf(snapshot);
       // 状态签名相同（含「只绑定账号但还没真正变化」的重复触发）：不唤醒，不推进基线。
       if (this.#lastSignature.get(botId) === signature) return;
-      const conversationId = this.#deps.conversationFor(botId);
+      const conversationId = await this.#deps.conversationFor(botId);
       if (conversationId === null) {
         // 没有落点（Bot 已删除 / 不是活跃成员等）：保留基线，等下一次操作再试。
         this.#deps.logger.warn(
@@ -163,7 +172,7 @@ export class PluginBotNotice {
         return;
       }
       const text = composePluginActivationNotice(snapshot);
-      this.#deps.deliver({
+      await this.#deps.deliver({
         botId,
         conversationId,
         event: PLUGIN_ACTIVATION_EVENT,

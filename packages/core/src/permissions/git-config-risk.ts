@@ -174,7 +174,11 @@ export function runBounded(
 }
 
 /** Alternate object directories of `objectsDir` (recursively, bounded). */
-export function alternateObjectDirs(objectsDir: string, depth = 0, seen = new Set<string>()): string[] {
+export function alternateObjectDirs(
+  objectsDir: string,
+  depth = 0,
+  seen = new Set<string>(),
+): string[] {
   if (depth > 5 || seen.has(objectsDir)) return [];
   seen.add(objectsDir);
   const file = path.join(objectsDir, 'info', 'alternates');
@@ -201,7 +205,7 @@ export interface GitExemptionContext {
   env: NodeJS.ProcessEnv;
   platform: string;
   /** The gateway's read verdict for a path (resolved, symlinks followed). */
-  isReadable: (absolutePath: string) => boolean;
+  isReadable: (absolutePath: string) => Promise<boolean>;
   timeoutMs?: number;
 }
 
@@ -219,7 +223,8 @@ export async function gitExemptionRisk(ctx: GitExemptionContext): Promise<string
   const opts = { cwd: ctx.cwd, env: ctx.env, timeoutMs };
 
   const dirs = await runBounded(git, ['rev-parse', '--absolute-git-dir', '--git-common-dir'], opts);
-  if (dirs.error !== undefined) return `无法确认 git 仓库位置（${dirs.error}），白名单 git 命令不豁免`;
+  if (dirs.error !== undefined)
+    return `无法确认 git 仓库位置（${dirs.error}），白名单 git 命令不豁免`;
   if (dirs.status !== 0) {
     // Not inside a repository: git reads no repository (commands like
     // `git diff --no-index a b` only read their path arguments, checked already).
@@ -233,13 +238,14 @@ export async function gitExemptionRisk(ctx: GitExemptionContext): Promise<string
   const gitDir = path.resolve(ctx.cwd, gitDirLine);
   const commonDir = path.resolve(ctx.cwd, commonLine);
   for (const dir of [gitDir, commonDir, ...alternateObjectDirs(path.join(commonDir, 'objects'))]) {
-    if (dir === '<unreadable alternates>' || !ctx.isReadable(dir)) {
+    if (dir === '<unreadable alternates>' || !(await ctx.isReadable(dir))) {
       return `git 会读取可访问范围之外的仓库（${dir}），白名单 git 命令不豁免`;
     }
   }
 
   const config = await runBounded(git, ['config', '--list', '--show-scope', '-z'], opts);
-  if (config.error !== undefined) return `无法读取仓库的 git 配置（${config.error}），白名单 git 命令不豁免`;
+  if (config.error !== undefined)
+    return `无法读取仓库的 git 配置（${config.error}），白名单 git 命令不豁免`;
   if (config.status !== 0) {
     return `无法读取仓库的 git 配置（git config 退出码 ${String(config.status)}），白名单 git 命令不豁免`;
   }

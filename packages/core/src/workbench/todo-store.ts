@@ -7,7 +7,7 @@ import type {
   TodoStatus,
 } from '@kepcup/shared';
 import { WORKBENCH_POSITION_STEP, newId } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface TodoRow {
@@ -186,16 +186,16 @@ export function likePattern(query: string): string {
  */
 export class TodoStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  insert(input: InsertTodoInput): StoredTodo {
+  async insert(input: InsertTodoInput, db: Database = this.db): Promise<StoredTodo> {
     const id = newId('todo');
     const now = this.clock.now();
     const status = input.status ?? 'draft';
     const { botId, projectId } = assigneeToColumns(input.assignee ?? null);
-    this.db
+    await db
       .prepare(
         `insert into todos
            (id, title, notes, assignee_bot_id, assignee_project_id, status, source,
@@ -217,26 +217,31 @@ export class TodoStore {
         now,
         now,
         CLOSED_TODO_STATUSES.includes(status) ? now : null,
-        this.#nextLanePosition(input.assignee ?? null),
+        await this.#nextLanePosition(input.assignee ?? null, db),
         input.ownerPrincipalId ?? null,
       );
-    return this.#getOrThrow(id);
+    return await this.#getOrThrow(id, db);
   }
 
-  get(id: string): StoredTodo | null {
-    const row = this.db.prepare('select * from todos where id = ?').get(id) as TodoRow | undefined;
+  async get(id: string, db: Database = this.db): Promise<StoredTodo | null> {
+    const row = (await db.prepare('select * from todos where id = ?').get(id)) as
+      TodoRow | undefined;
     return row ? rowToTodo(row) : null;
   }
 
-  #getOrThrow(id: string): StoredTodo {
-    const todo = this.get(id);
+  async #getOrThrow(id: string, db: Database = this.db): Promise<StoredTodo> {
+    const todo = await this.get(id, db);
     if (todo === null) throw new Error(`todo ${id} disappeared after insert`);
     return todo;
   }
 
   /** Partial update; bumps `updated_at`. Returns null when the todo does not exist. */
-  update(id: string, patch: UpdateTodoPatch): StoredTodo | null {
-    const current = this.get(id);
+  async update(
+    id: string,
+    patch: UpdateTodoPatch,
+    db: Database = this.db,
+  ): Promise<StoredTodo | null> {
+    const current = await this.get(id, db);
     if (current === null) return null;
     const assignee = patch.assignee !== undefined ? patch.assignee : current.assignee;
     const { botId, projectId } = assigneeToColumns(assignee);
@@ -250,7 +255,7 @@ export class TodoStore {
         ? current.closedAt
         : now;
     const closedAt = patch.closedAt !== undefined ? patch.closedAt : derivedClosedAt;
-    this.db
+    await db
       .prepare(
         `update todos set title = ?, notes = ?, assignee_bot_id = ?, assignee_project_id = ?,
            status = ?, source = ?, blocked_reason = ?, pending_when = ?, closed_at = ?, updated_at = ?
@@ -269,30 +274,34 @@ export class TodoStore {
         now,
         id,
       );
-    return this.get(id);
+    return await this.get(id, db);
   }
 
   /**
    * Who last set the todo's schedule ('user' | 'butler'); null = never scheduled. Kept out of the
    * shared `Todo` — it only decides how a due dispatch is attributed. Does not bump `updated_at`.
    */
-  scheduledBy(id: string): TodoSource | null {
-    const row = this.db.prepare('select scheduled_by from todos where id = ?').get(id) as
+  async scheduledBy(id: string, db: Database = this.db): Promise<TodoSource | null> {
+    const row = (await db.prepare('select scheduled_by from todos where id = ?').get(id)) as
       { scheduled_by: TodoSource | null } | undefined;
     return row?.scheduled_by ?? null;
   }
 
-  setScheduledBy(id: string, actor: TodoSource | null): void {
-    this.db.prepare('update todos set scheduled_by = ? where id = ?').run(actor, id);
+  async setScheduledBy(
+    id: string,
+    actor: TodoSource | null,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db.prepare('update todos set scheduled_by = ? where id = ?').run(actor, id);
   }
 
   /** Hard delete (cascades todo_runs; schedules.todo_id is set null). Tools never call it. */
-  delete(id: string): boolean {
-    return this.db.prepare('delete from todos where id = ?').run(id).changes > 0;
+  async delete(id: string, db: Database = this.db): Promise<boolean> {
+    return (await db.prepare('delete from todos where id = ?').run(id)).changes > 0;
   }
 
   /** Most recently updated first. */
-  list(filter: ListTodosFilter = {}): StoredTodo[] {
+  async list(filter: ListTodosFilter = {}, db: Database = this.db): Promise<StoredTodo[]> {
     const where: string[] = [];
     const params: Array<string | number> = [];
     if (filter.statuses !== undefined) {
@@ -318,9 +327,9 @@ export class TodoStore {
     }
     const clause = where.length > 0 ? `where ${where.join(' and ')}` : '';
     return (
-      this.db
+      (await db
         .prepare(`select * from todos ${clause} order by updated_at desc, id desc`)
-        .all(...params) as TodoRow[]
+        .all(...params)) as TodoRow[]
     ).map(rowToTodo);
   }
 
@@ -332,7 +341,10 @@ export class TodoStore {
       return { where: 'assignee_bot_id is null and assignee_project_id is null', params: [] };
     }
     if (assignee.kind === 'bot') {
-      return { where: 'assignee_bot_id = ? and assignee_project_id is null', params: [assignee.botId] };
+      return {
+        where: 'assignee_bot_id = ? and assignee_project_id is null',
+        params: [assignee.botId],
+      };
     }
     return { where: 'assignee_project_id = ?', params: [assignee.projectId] };
   }
@@ -341,59 +353,62 @@ export class TodoStore {
    * One lane's open todos as the workbench shows them (no board cards), ordered
    * by the manual drag key ascending (backfilled from the status order).
    */
-  listLaneOpen(assignee: TodoAssignee | null): StoredTodo[] {
+  async listLaneOpen(assignee: TodoAssignee | null, db: Database = this.db): Promise<StoredTodo[]> {
     const lane = this.#laneWhere(assignee);
     return (
-      this.db
+      (await db
         .prepare(
           `select * from todos where ${lane.where}
              and status not in ('done', 'cancelled')
              and id not in (select todo_id from board_cards)
            order by position asc, id desc`,
         )
-        .all(...lane.params) as TodoRow[]
+        .all(...lane.params)) as TodoRow[]
     ).map(rowToTodo);
   }
 
   /** Persist a whole renumbered (or partially recomputed) position list. */
-  updatePositions(pairs: ReadonlyArray<{ id: string; position: number }>): void {
-    this.db.transaction(() => {
-      const stmt = this.db.prepare('update todos set position = ? where id = ?');
-      for (const pair of pairs) stmt.run(pair.position, pair.id);
-    })();
+  async updatePositions(
+    pairs: ReadonlyArray<{ id: string; position: number }>,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      const stmt = tx.prepare('update todos set position = ? where id = ?');
+      for (const pair of pairs) await stmt.run(pair.position, pair.id);
+    });
   }
 
   /** 新事项插到道顶：取道内最小 position 之前（道空则从步长起步）。 */
-  #nextLanePosition(assignee: TodoAssignee | null): number {
+  async #nextLanePosition(assignee: TodoAssignee | null, db: Database = this.db): Promise<number> {
     const lane = this.#laneWhere(assignee);
-    const row = this.db
+    const row = (await db
       .prepare(
         `select min(position) as m from todos
          where ${lane.where}
            and status not in ('done', 'cancelled')
            and id not in (select todo_id from board_cards)`,
       )
-      .get(...lane.params) as { m: number | null };
+      .get(...lane.params)) as { m: number | null };
     return row.m === null ? WORKBENCH_POSITION_STEP : row.m - WORKBENCH_POSITION_STEP;
   }
 
   /** Todos whose executor is this bot (bot assignee or project lead override). */
-  listByAssigneeBot(botId: string): StoredTodo[] {
+  async listByAssigneeBot(botId: string, db: Database = this.db): Promise<StoredTodo[]> {
     return (
-      this.db
+      (await db
         .prepare('select * from todos where assignee_bot_id = ? order by updated_at desc, id desc')
-        .all(botId) as TodoRow[]
+        .all(botId)) as TodoRow[]
     ).map(rowToTodo);
   }
 
   /** Todos assigned to this project conversation. */
-  listByAssigneeProject(projectId: string): StoredTodo[] {
+  async listByAssigneeProject(projectId: string, db: Database = this.db): Promise<StoredTodo[]> {
     return (
-      this.db
+      (await db
         .prepare(
           'select * from todos where assignee_project_id = ? order by updated_at desc, id desc',
         )
-        .all(projectId) as TodoRow[]
+        .all(projectId)) as TodoRow[]
     ).map(rowToTodo);
   }
 
@@ -401,20 +416,22 @@ export class TodoStore {
    * D88 handover: move every open todo of `fromBotId` (bot executor or lead override) to `toBotId`.
    * Closed (done / cancelled) todos keep their historical executor.
    */
-  reassignBot(fromBotId: string, toBotId: string): number {
-    return this.db
-      .prepare(
-        `update todos set assignee_bot_id = ?, updated_at = ?
+  async reassignBot(fromBotId: string, toBotId: string, db: Database = this.db): Promise<number> {
+    return (
+      await db
+        .prepare(
+          `update todos set assignee_bot_id = ?, updated_at = ?
          where assignee_bot_id = ? and status not in ('done', 'cancelled')`,
-      )
-      .run(toBotId, this.clock.now(), fromBotId).changes;
+        )
+        .run(toBotId, this.clock.now(), fromBotId)
+    ).changes;
   }
 
   // --- todo_runs -------------------------------------------------------------
 
-  insertRun(input: InsertTodoRunInput): TodoRun {
+  async insertRun(input: InsertTodoRunInput, db: Database = this.db): Promise<TodoRun> {
     const id = newId('tdr');
-    this.db
+    await db
       .prepare(
         `insert into todo_runs
            (id, todo_id, conversation_id, message_id, status, result_message_id,
@@ -429,19 +446,23 @@ export class TodoStore {
         input.status ?? 'dispatched',
         this.clock.now(),
       );
-    const run = this.getRun(id);
+    const run = await this.getRun(id, db);
     if (run === null) throw new Error(`todo run ${id} disappeared after insert`);
     return run;
   }
 
-  getRun(id: string): TodoRun | null {
-    const row = this.db.prepare('select * from todo_runs where id = ?').get(id) as
+  async getRun(id: string, db: Database = this.db): Promise<TodoRun | null> {
+    const row = (await db.prepare('select * from todo_runs where id = ?').get(id)) as
       TodoRunRow | undefined;
     return row ? rowToTodoRun(row) : null;
   }
 
-  updateRun(id: string, patch: UpdateTodoRunPatch): TodoRun | null {
-    const current = this.getRun(id);
+  async updateRun(
+    id: string,
+    patch: UpdateTodoRunPatch,
+    db: Database = this.db,
+  ): Promise<TodoRun | null> {
+    const current = await this.getRun(id, db);
     if (current === null) return null;
     // settled_at follows the status: stamped when the run first leaves `dispatched`, cleared
     // if it goes back (an explicit patch value wins).
@@ -450,7 +471,7 @@ export class TodoStore {
     if (nextStatus === 'dispatched') settledAt = null;
     else if (settledAt === null) settledAt = this.clock.now();
     if (patch.settledAt !== undefined) settledAt = patch.settledAt;
-    this.db
+    await db
       .prepare(
         `update todo_runs set message_id = ?, status = ?, result_message_id = ?, settled_at = ?
          where id = ?`,
@@ -462,35 +483,38 @@ export class TodoStore {
         settledAt,
         id,
       );
-    return this.getRun(id);
+    return await this.getRun(id, db);
   }
 
   /** Every run of a todo, newest dispatch first. */
-  listRuns(todoId: string): TodoRun[] {
+  async listRuns(todoId: string, db: Database = this.db): Promise<TodoRun[]> {
     return (
-      this.db
+      (await db
         .prepare('select * from todo_runs where todo_id = ? order by dispatched_at desc, id desc')
-        .all(todoId) as TodoRunRow[]
+        .all(todoId)) as TodoRunRow[]
     ).map(rowToTodoRun);
   }
 
-  lastRun(todoId: string): TodoRun | null {
-    const row = this.db
+  async lastRun(todoId: string, db: Database = this.db): Promise<TodoRun | null> {
+    const row = (await db
       .prepare(
         'select * from todo_runs where todo_id = ? order by dispatched_at desc, id desc limit 1',
       )
-      .get(todoId) as TodoRunRow | undefined;
+      .get(todoId)) as TodoRunRow | undefined;
     return row ? rowToTodoRun(row) : null;
   }
 
   /** Runs dispatched into one conversation that are not settled yet (delivery tracking). */
-  listOpenRunsForConversation(conversationId: string): TodoRun[] {
+  async listOpenRunsForConversation(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<TodoRun[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "select * from todo_runs where conversation_id = ? and status = 'dispatched' order by dispatched_at, id",
         )
-        .all(conversationId) as TodoRunRow[]
+        .all(conversationId)) as TodoRunRow[]
     ).map(rowToTodoRun);
   }
 }

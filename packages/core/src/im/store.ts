@@ -1,5 +1,5 @@
 import type { ImStatus, ImTransport } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 /**
  * IM 账号与绑定（D107，54 号文档 §3）。一个插件实例 = 一个 IM 账号（卸载级联：
@@ -103,12 +103,12 @@ const BINDING_COLUMNS = `account_id, bot_id, forward_enabled, forward_updated_at
   alert_times_json, created_at`;
 
 export class ImStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly db: Database) {}
 
-  listActive(): ImAccountRecord[] {
-    const rows = this.db
+  async listActive(): Promise<ImAccountRecord[]> {
+    const rows = (await this.db
       .prepare(`select ${ACCOUNT_COLUMNS} from im_accounts order by created_at`)
-      .all() as AccountSqlRow[];
+      .all()) as AccountSqlRow[];
     return rows.map(accountFromRow);
   }
 
@@ -116,33 +116,33 @@ export class ImStore {
    * `PluginSummary.instanceCounts.im` 的口径：im 账号全部挂实例（无遗留账号），
    * 按归属本插件的活跃实例行计数。
    */
-  countActiveForPlugin(pluginId: string): number {
-    const row = this.db
+  async countActiveForPlugin(pluginId: string): Promise<number> {
+    const row = (await this.db
       .prepare(
         `select count(*) as n from im_accounts
          where instance_id in (select id from plugin_instances where plugin_id = ? and kind = 'im')`,
       )
-      .get(pluginId) as { n: number };
+      .get(pluginId)) as { n: number };
     return row.n;
   }
 
   /** 一个插件实例落地的账号 id（materializer 拆除 / 更新时定位）；无则 null。 */
-  idByInstance(instanceId: string): string | null {
-    const row = this.db
+  async idByInstance(instanceId: string): Promise<string | null> {
+    const row = (await this.db
       .prepare('select id from im_accounts where instance_id = ? limit 1')
-      .get(instanceId) as { id: string } | undefined;
+      .get(instanceId)) as { id: string } | undefined;
     return row === undefined ? null : row.id;
   }
 
-  get(id: string): ImAccountRecord | null {
-    const row = this.db
+  async get(id: string): Promise<ImAccountRecord | null> {
+    const row = (await this.db
       .prepare(`select ${ACCOUNT_COLUMNS} from im_accounts where id = ?`)
-      .get(id) as AccountSqlRow | undefined;
+      .get(id)) as AccountSqlRow | undefined;
     return row === undefined ? null : accountFromRow(row);
   }
 
-  insert(row: ImAccountRecord): void {
-    this.db
+  async insert(row: ImAccountRecord): Promise<void> {
+    await this.db
       .prepare(
         `insert into im_accounts (
            id, instance_id, transport, api_base, label, status, last_error, last_inbound_at,
@@ -166,7 +166,7 @@ export class ImStore {
   }
 
   /** 局部更新；只写给出的列。 */
-  patch(
+  async patch(
     id: string,
     patch: Partial<
       Pick<
@@ -180,7 +180,7 @@ export class ImStore {
         | 'updatedAt'
       >
     >,
-  ): void {
+  ): Promise<void> {
     const columns: Record<string, unknown> = {
       label: patch.label,
       status: patch.status,
@@ -200,42 +200,48 @@ export class ImStore {
     }
     if (sets.length === 0) return;
     values.push(id);
-    this.db.prepare(`update im_accounts set ${sets.join(', ')} where id = ?`).run(...values);
+    await this.db.prepare(`update im_accounts set ${sets.join(', ')} where id = ?`).run(...values);
   }
 
-  delete(id: string): void {
-    this.db.prepare('delete from im_accounts where id = ?').run(id);
+  async delete(id: string): Promise<void> {
+    await this.db.prepare('delete from im_accounts where id = ?').run(id);
   }
 
   // --- 绑定 -----------------------------------------------------------------------
 
-  bindings(accountId: string): ImBindingRecord[] {
-    const rows = this.db
-      .prepare(`select ${BINDING_COLUMNS} from im_account_bots where account_id = ? order by created_at`)
-      .all(accountId) as BindingSqlRow[];
+  async bindings(accountId: string): Promise<ImBindingRecord[]> {
+    const rows = (await this.db
+      .prepare(
+        `select ${BINDING_COLUMNS} from im_account_bots where account_id = ? order by created_at`,
+      )
+      .all(accountId)) as BindingSqlRow[];
     return rows.map(bindingFromRow);
   }
 
-  bindingsForBot(botId: string): ImBindingRecord[] {
-    const rows = this.db
-      .prepare(`select ${BINDING_COLUMNS} from im_account_bots where bot_id = ? order by created_at`)
-      .all(botId) as BindingSqlRow[];
+  async bindingsForBot(botId: string): Promise<ImBindingRecord[]> {
+    const rows = (await this.db
+      .prepare(
+        `select ${BINDING_COLUMNS} from im_account_bots where bot_id = ? order by created_at`,
+      )
+      .all(botId)) as BindingSqlRow[];
     return rows.map(bindingFromRow);
   }
 
   /** 整集替换某账号的绑定（保留既有行的开关 / 暂停状态，同 mail replaceBots）。 */
-  replaceBots(accountId: string, botIds: readonly string[], now: number): void {
-    const existing = new Map(this.bindings(accountId).map((binding) => [binding.botId, binding]));
+  async replaceBots(accountId: string, botIds: readonly string[], now: number): Promise<void> {
+    const existing = new Map(
+      (await this.bindings(accountId)).map((binding) => [binding.botId, binding]),
+    );
     const next = [...new Set(botIds)];
-    this.db.transaction(() => {
-      this.db.prepare('delete from im_account_bots where account_id = ?').run(accountId);
-      const insert = this.db.prepare(
+    await this.db.transaction(async (tx) => {
+      await tx.prepare('delete from im_account_bots where account_id = ?').run(accountId);
+      const insert = tx.prepare(
         `insert into im_account_bots (account_id, bot_id, forward_enabled, forward_updated_at, alerts_paused, alert_times_json, created_at)
          values (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const botId of next) {
         const previous = existing.get(botId);
-        insert.run(
+        await insert.run(
           accountId,
           botId,
           previous?.forwardEnabled === true ? 1 : 0,
@@ -245,15 +251,20 @@ export class ImStore {
           previous?.createdAt ?? now,
         );
       }
-    })();
+    });
   }
 
   /** D111 开关写入。返回是否真的改了值（幂等调用不更新 forward_updated_at）。 */
-  setForward(accountId: string, botId: string, enabled: boolean, now: number): boolean {
-    const binding = this.bindings(accountId).find((row) => row.botId === botId);
+  async setForward(
+    accountId: string,
+    botId: string,
+    enabled: boolean,
+    now: number,
+  ): Promise<boolean> {
+    const binding = (await this.bindings(accountId)).find((row) => row.botId === botId);
     if (binding === undefined) return false;
     if (binding.forwardEnabled === enabled) return false;
-    this.db
+    await this.db
       .prepare(
         'update im_account_bots set forward_enabled = ?, forward_updated_at = ? where account_id = ? and bot_id = ?',
       )
@@ -261,19 +272,25 @@ export class ImStore {
     return true;
   }
 
-  setAlertState(accountId: string, botId: string, paused: boolean, times: readonly number[]): void {
-    this.db
+  async setAlertState(
+    accountId: string,
+    botId: string,
+    paused: boolean,
+    times: readonly number[],
+  ): Promise<void> {
+    await this.db
       .prepare(
         'update im_account_bots set alerts_paused = ?, alert_times_json = ? where account_id = ? and bot_id = ?',
       )
       .run(paused ? 1 : 0, JSON.stringify(times), accountId, botId);
   }
 
-  deleteBindingsForBot(botId: string): number {
-    return this.db.prepare('delete from im_account_bots where bot_id = ?').run(botId).changes;
+  async deleteBindingsForBot(botId: string): Promise<number> {
+    return (await this.db.prepare('delete from im_account_bots where bot_id = ?').run(botId))
+      .changes;
   }
 
-  deleteBindings(accountId: string): void {
-    this.db.prepare('delete from im_account_bots where account_id = ?').run(accountId);
+  async deleteBindings(accountId: string): Promise<void> {
+    await this.db.prepare('delete from im_account_bots where account_id = ?').run(accountId);
   }
 }

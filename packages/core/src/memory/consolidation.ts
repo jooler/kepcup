@@ -14,7 +14,7 @@ import {
   type ConsolidationOutput,
 } from './schemas.js';
 import type { MemoryService } from './service.js';
-import type { MemoryStore } from './store.js';
+import type { MemoryStore, ScopedMemoryItem } from './store.js';
 import { localDateKey } from './local-date.js';
 import { recordLoopUsage, type LoopUsageDeps } from './loop-utils.js';
 import { routeFor, type LlmRouter } from '../agent/llm-router.js';
@@ -54,15 +54,15 @@ export async function runConsolidationJob(deps: ConsolidationJobDeps): Promise<v
   if (botId === null) throw new Error('memory_consolidation job requires a bot');
   if (!deps.memory.hasMemoryDb(botId)) return; // nothing to consolidate
 
-  const store = deps.memory.storeFor(botId);
+  const store = await deps.memory.storeFor(botId);
   // D72 P4 / P6：没有内置模型、也没有可用于后台的外部 Agent 时只做不经模型的
   // 过期失效，跳过合并（不建 run）。
-  const route = routeFor(deps, 'consolidation', botId);
+  const route = await routeFor(deps, 'consolidation', botId);
   if (route === null) {
-    const expired = store.expirePastValidUntil(deps.clock.now());
+    const expired = await store.expirePastValidUntil(deps.clock.now());
     // Recorded like a finished consolidation: the hourly scheduler only
     // deduplicates pending jobs and would otherwise re-enqueue every hour.
-    store.setMeta(
+    await store.setMeta(
       'last_consolidation_date',
       localDateKey(new Date(deps.clock.now()), deps.timeZone),
     );
@@ -72,30 +72,30 @@ export async function runConsolidationJob(deps: ConsolidationJobDeps): Promise<v
     );
     return;
   }
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId,
     conversationId: null,
     loopType: 'memory_consolidation',
     triggerReason: 'background',
     triggerMessageIds: [],
   });
-  deps.runs.update(run.id, { status: 'running' });
+  await deps.runs.update(run.id, { status: 'running' });
 
   try {
     // 过期条目直接失效，不经模型（任务 9）。
     const now = deps.clock.now();
-    const expired = store.expirePastValidUntil(now);
+    const expired = await store.expirePastValidUntil(now);
     if (expired > 0) {
       deps.logger.info({ botId, expired }, 'consolidation expired items');
     }
 
     const lightRef = route.modelRef;
     for (const kind of CONSOLIDATION_KINDS) {
-      const batch = store.activeByKind(kind, MEMORY_CONSOLIDATION_BATCH);
+      const batch = await store.activeByKind(kind, MEMORY_CONSOLIDATION_BATCH);
       if (batch.length < 2) continue; // nothing to merge in this batch
       const output = await completeStructured<ConsolidationOutput>({
         complete: (req) => route.engine.complete(req),
-        resolveRoute: () => routeFor(deps, 'consolidation', botId),
+        resolveRoute: async () => routeFor(deps, 'consolidation', botId),
         identity: { runId: run.id, botId, conversationId: null, loopType: 'memory_consolidation' },
         model: lightRef,
         systemPrompt: CONSOLIDATION_PROMPT,
@@ -113,7 +113,7 @@ export async function runConsolidationJob(deps: ConsolidationJobDeps): Promise<v
         ],
         parametersSchema: consolidationParametersSchema,
         schema: consolidationOutputSchema,
-        onUsage: (usage) =>
+        onUsage: async (usage) =>
           recordLoopUsage(deps, run.id, 'memory_consolidation', lightRef, usage, botId),
       });
       // Awaited: the job (and the date below) settles only after the merges and
@@ -121,13 +121,13 @@ export async function runConsolidationJob(deps: ConsolidationJobDeps): Promise<v
       await applyOperations(deps, botId, output);
     }
 
-    store.setMeta(
+    await store.setMeta(
       'last_consolidation_date',
       localDateKey(new Date(deps.clock.now()), deps.timeZone),
     );
-    deps.runs.update(run.id, { status: 'completed' });
+    await deps.runs.update(run.id, { status: 'completed' });
   } catch (error) {
-    deps.runs.update(run.id, {
+    await deps.runs.update(run.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });
@@ -150,15 +150,12 @@ function latestOf(
  * one principal's private content into an entry visible in another's
  * audience; off-batch entries are left active for their own group's next pass.
  */
-function sameSourceBatch(
-  itemIds: string[],
-  store: MemoryStore,
-): Array<NonNullable<ReturnType<MemoryStore['getItem']>>> {
-  const fetched = itemIds
-    .map((id) => store.getItem(id))
-    .filter((item): item is NonNullable<ReturnType<MemoryStore['getItem']>> =>
-      Boolean(item && item.status === 'active'),
-    );
+async function sameSourceBatch(itemIds: string[], store: MemoryStore): Promise<ScopedMemoryItem[]> {
+  const fetched: ScopedMemoryItem[] = [];
+  for (const id of itemIds) {
+    const item = await store.getItem(id);
+    if (item !== null && item.status === 'active') fetched.push(item);
+  }
   if (fetched.length === 0) return [];
   const source = fetched[0]!.sourcePrincipalId ?? null;
   return fetched.filter((item) => (item.sourcePrincipalId ?? null) === source);
@@ -178,13 +175,13 @@ async function applyOperations(
   for (const operation of output.operations) {
     // Re-acquired per operation: embedItem awaits the embedder in between and
     // the db pool may evict (close) the connection (BR-P07-005).
-    const store = deps.memory.storeFor(botId);
+    const store = await deps.memory.storeFor(botId);
     switch (operation.op) {
       case 'merge': {
-        const items = sameSourceBatch(operation.itemIds, store);
+        const items = await sameSourceBatch(operation.itemIds, store);
         if (items.length < 2) continue;
-        for (const item of items) store.supersede(item.id);
-        const merged = store.insert({
+        for (const item of items) await store.supersede(item.id);
+        const merged = await store.insert({
           kind: items[0]!.kind,
           content: operation.content,
           subject: null,
@@ -209,16 +206,16 @@ async function applyOperations(
       }
       case 'expire': {
         for (const id of operation.itemIds) {
-          const item = store.getItem(id);
-          if (item !== null && item.status === 'active') store.supersede(id);
+          const item = await store.getItem(id);
+          if (item !== null && item.status === 'active') await store.supersede(id);
         }
         break;
       }
       case 'summarize_episodes': {
-        const items = sameSourceBatch(operation.itemIds, store);
+        const items = await sameSourceBatch(operation.itemIds, store);
         if (items.length === 0) continue;
-        for (const item of items) store.supersede(item.id);
-        const summarized = store.insert({
+        for (const item of items) await store.supersede(item.id);
+        const summarized = await store.insert({
           kind: 'episode',
           content: operation.content,
           subject: null,

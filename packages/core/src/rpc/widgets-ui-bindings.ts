@@ -58,8 +58,10 @@ export function bindWidgetsUiMethods(services: CoreServices): {
   };
   return {
     app: {
-      'widgets.ui.open': method(widgetsUiOpenInputSchema, widgetsUiOpenOutputSchema, async (input) =>
-        ui().open(input),
+      'widgets.ui.open': method(
+        widgetsUiOpenInputSchema,
+        widgetsUiOpenOutputSchema,
+        async (input) => ui().open(input),
       ),
       'widgets.ui.close': method(widgetsUiCloseInputSchema, okOutputSchema, async (input) => {
         ui().close(input.resourceId);
@@ -86,33 +88,38 @@ export function bindWidgetsUiMethods(services: CoreServices): {
         async (input) => ui().openLink(input),
       ),
       // D87 P4 L3：用户确认后，组件文字作为用户消息发进卡片所在对话（带 origin 'widget'）。
-      'widgets.ui.reply': method(widgetsUiReplyInputSchema, widgetsUiReplyOutputSchema, async (input) => {
-        const reply = ui().prepareReply(input);
-        if (services.orchestrator === null) throw new AppError('NOT_IMPLEMENTED', '对话模块未就绪');
-        const sent = services.orchestrator.sendMessage(reply.conversationId, {
-          text: reply.text,
-          widgetOrigin: { widgetId: reply.widgetId, version: reply.version },
-        });
-        return { ok: true, messageId: sent.message.id };
-      }),
+      'widgets.ui.reply': method(
+        widgetsUiReplyInputSchema,
+        widgetsUiReplyOutputSchema,
+        async (input) => {
+          const reply = await ui().prepareReply(input);
+          if (services.orchestrator === null)
+            throw new AppError('NOT_IMPLEMENTED', '对话模块未就绪');
+          const sent = await services.orchestrator.sendMessage(reply.conversationId, {
+            text: reply.text,
+            widgetOrigin: { widgetId: reply.widgetId, version: reply.version },
+          });
+          return { ok: true, messageId: sent.message.id };
+        },
+      ),
       'widgets.ui.query': method(
         widgetsUiQueryInputSchema,
         widgetsUiQueryOutputSchema,
         async (input) => ui().query(input),
       ),
       'widgets.list': method(widgetsListInputSchema, widgetsListOutputSchema, async (input) => ({
-        widgets: ui().listForBot(input.botId),
+        widgets: await ui().listForBot(input.botId),
       })),
       'widgets.delete': method(
         widgetsDeleteInputSchema,
         widgetsDeleteOutputSchema,
-        async (input) => ({ ok: ui().delete(input.botId, input.widgetId) }),
+        async (input) => ({ ok: await ui().delete(input.botId, input.widgetId) }),
       ),
       'widgets.publish': method(
         widgetsPublishInputSchema,
         widgetsPublishOutputSchema,
         async (input) => {
-          const result = ui().publish({ ...input, runId: null });
+          const result = await ui().publish({ ...input, runId: null });
           if (!result.ok) return { ok: false, message: result.message };
           const { cardMessageId } = result;
           return {
@@ -123,8 +130,10 @@ export function bindWidgetsUiMethods(services: CoreServices): {
       ),
       // D117 组件直接运行（Bot 详情「组件」tab 卡片点击，docs/design/56 §3）：
       // 不落消息行，构建描述符登记虚拟卡片登记表，渲染端沿 widgetViewer 打开。
-      'widgets.runCard': method(widgetsRunCardInputSchema, widgetsRunCardOutputSchema, async (input) =>
-        ui().runCard(input),
+      'widgets.runCard': method(
+        widgetsRunCardInputSchema,
+        widgetsRunCardOutputSchema,
+        async (input) => ui().runCard(input),
       ),
     },
     platform: {

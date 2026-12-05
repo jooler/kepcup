@@ -17,12 +17,12 @@ import type { Delegation } from '@kepcup/shared';
  */
 
 interface AudienceRuns {
-  get(id: string): { conversationId: string | null } | null;
+  get(id: string): Promise<{ conversationId: string | null } | null>;
 }
 
 interface AudienceDelegations {
-  byExchange(conversationId: string): Delegation | null;
-  workingByRun(runId: string): Delegation | null;
+  byExchange(conversationId: string): Promise<Delegation | null>;
+  workingByRun(runId: string): Promise<Delegation | null>;
 }
 
 export interface ApprovalAudienceDeps {
@@ -33,14 +33,14 @@ export interface ApprovalAudienceDeps {
 /** Depth guard for nested delegations (delegation depth is capped at 3). */
 const MAX_HOPS = 5;
 
-export function approvalAudienceOf(
+export async function approvalAudienceOf(
   deps: ApprovalAudienceDeps,
   input: { runId: string | null; conversationId: string | null },
-): string[] {
+): Promise<string[]> {
   const ids = new Set<string>();
   if (input.conversationId !== null) ids.add(input.conversationId);
   const runConversation =
-    input.runId !== null ? (deps.runs.get(input.runId)?.conversationId ?? null) : null;
+    input.runId !== null ? ((await deps.runs.get(input.runId))?.conversationId ?? null) : null;
   if (runConversation !== null) ids.add(runConversation);
   let current: string | null = runConversation ?? input.conversationId;
   let runId: string | null = input.runId;
@@ -56,11 +56,11 @@ export function approvalAudienceOf(
     }
     let delegation: Delegation | null = null;
     if (runId !== null) {
-      delegation = deps.delegations.workingByRun(runId);
+      delegation = await deps.delegations.workingByRun(runId);
       runId = null;
     }
     if (delegation === null && current !== null) {
-      delegation = deps.delegations.byExchange(current);
+      delegation = await deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
     ids.add(delegation.fromConversationId);

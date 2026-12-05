@@ -24,11 +24,16 @@ export interface PluginIdentity {
   tier: 'verified' | 'community' | 'developer';
 }
 
-/** Ledger handle bound to one plugin. Add before writing; unproject / rollback via the ledger. */
+/**
+ * Ledger handle bound to one plugin. Add before writing; unproject / rollback via the
+ * ledger. Every member is async (the ledger is a table): callers `await` them — an
+ * `add` must be committed before its item is projected, and an `unproject` must not
+ * report success while its `remove` is still in flight.
+ */
 export interface PluginLedger {
-  add(kind: PluginItemKind, ref: string): void;
-  remove(kind: PluginItemKind, ref: string): void;
-  list(kind: PluginItemKind): string[];
+  add(kind: PluginItemKind, ref: string): Promise<void>;
+  remove(kind: PluginItemKind, ref: string): Promise<void>;
+  list(kind: PluginItemKind): Promise<string[]>;
 }
 
 export interface PluginProjectionContext {
@@ -82,7 +87,7 @@ export interface PluginProjector<T = unknown> {
    */
   activate?(ctx: PluginProjectionContext): Promise<void>;
   /** Refs whose content was deleted outside the app (`plugins.list`'s `missing` flag). */
-  missing?(plugin: PluginIdentity, refs: readonly string[]): string[];
+  missing?(plugin: PluginIdentity, refs: readonly string[]): Promise<string[]>;
   /**
    * Update (D104 P1-2): moves runtime state from the oldCtx version to the newCtx version,
    * keeping user state (enabled / policies / connections). Re-entrant: after a failure the

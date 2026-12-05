@@ -4,7 +4,15 @@ import path from 'node:path';
 import { WSL_MOUNT_ROOT, WSL_USER_HOME } from './constants.js';
 import { distroCachePath } from './paths.js';
 import { isInsidePath } from '../sensitive-paths.js';
-import { isInsideWindowsPath, isWindowsAbsolutePath, mountpointFor, normalizeWindowsKey, sameWindowsPath, windowsToDistroPath, type DistroMount } from './paths.js';
+import {
+  isInsideWindowsPath,
+  isWindowsAbsolutePath,
+  mountpointFor,
+  normalizeWindowsKey,
+  sameWindowsPath,
+  windowsToDistroPath,
+  type DistroMount,
+} from './paths.js';
 import type { SandboxPolicy } from '../types.js';
 
 /**
@@ -40,7 +48,7 @@ import type { SandboxPolicy } from '../types.js';
  * paths via isInsidePath.
  */
 export interface MountRegistration {
-  registeredWindowsPaths(): readonly string[];
+  registeredWindowsPaths(): Promise<readonly string[]>;
 }
 
 /** Shared authorization walk output (one entry per planned bind). */
@@ -91,13 +99,18 @@ export interface ResolvedPolicyMounts {
  * Walks the policy's readWrite/readOnly entries and resolves each into a
  * bind or a rejection. Never spawns anything.
  */
-export function resolvePolicyMounts(policy: SandboxPolicy, options: ResolveOptions): ResolvedPolicyMounts {
+export async function resolvePolicyMounts(
+  policy: SandboxPolicy,
+  options: ResolveOptions,
+): Promise<ResolvedPolicyMounts> {
   const home = options.homeDir ?? homedir();
   const sameOrInside = (candidate: string, root: string): boolean =>
-    isWindowsCandidate(options.cwd, candidate) ? isInsideWindowsPath(candidate, root) : isInsidePath(candidate, root);
+    isWindowsCandidate(options.cwd, candidate)
+      ? isInsideWindowsPath(candidate, root)
+      : isInsidePath(candidate, root);
 
-  const authorizedRoot = (candidate: string): string | null => {
-    for (const root of options.registration.registeredWindowsPaths()) {
+  const authorizedRoot = async (candidate: string): Promise<string | null> => {
+    for (const root of await options.registration.registeredWindowsPaths()) {
       if (sameOrInside(candidate, root)) return root;
     }
     return null;
@@ -145,7 +158,7 @@ export function resolvePolicyMounts(policy: SandboxPolicy, options: ResolveOptio
     // Authorization against the registration; the mounted source is the
     // policy entry itself (e.g. the workspace directory), never its
     // registered ancestor — mounting the data home would expose everything.
-    if (authorizedRoot(entry) === null) {
+    if ((await authorizedRoot(entry)) === null) {
       rejections.push({
         path: entry,
         kind: 'readWrite',
@@ -160,13 +173,15 @@ export function resolvePolicyMounts(policy: SandboxPolicy, options: ResolveOptio
     if (cacheFor(entry) !== null) continue;
     if ((options.skipReadOnlyRoots ?? []).some((root2) => sameOrInside(entry, root2))) continue;
     if (isSystemRoot(entry)) continue; // image ships its own system
-    if (authorizedRoot(entry) !== null) {
+    if ((await authorizedRoot(entry)) !== null) {
       addEntry(entry, 'ro', 'grant');
       continue;
     }
     // Static read-only roots (home toolchain dirs etc.) mount ro without
     // registration: they are app-owned constants, not model-reachable.
-    const trusted = (options.trustedReadOnlyRoots ?? []).some((root2) => sameOrInside(entry, root2));
+    const trusted = (options.trustedReadOnlyRoots ?? []).some((root2) =>
+      sameOrInside(entry, root2),
+    );
     if (trusted) {
       addEntry(entry, 'ro', 'app-root');
       continue;
@@ -187,7 +202,12 @@ export function resolvePolicyMounts(policy: SandboxPolicy, options: ResolveOptio
  * one flavor per machine, so this keeps the pure helpers self-describing.
  */
 function isWindowsCandidate(cwd: string, candidate: string): boolean {
-  return process.platform === 'win32' || isWindowsAbsolutePath(candidate) || /^[a-zA-Z]:[\\/]/.test(cwd) || cwd.startsWith('\\\\');
+  return (
+    process.platform === 'win32' ||
+    isWindowsAbsolutePath(candidate) ||
+    /^[a-zA-Z]:[\\/]/.test(cwd) ||
+    cwd.startsWith('\\\\')
+  );
 }
 
 // --- WSL plan (hash mountpoints under /mnt/kepcup) -----------------------------------
@@ -226,14 +246,19 @@ export function decodeMountSource(encoded: string): string {
  * The cwd must be covered by a planned mount or be distro-internal already;
  * anything else produces a rejection and the backend refuses to run.
  */
-export function planMounts(policy: SandboxPolicy, options: ResolveOptions): MountPlan {
-  const resolved = resolvePolicyMounts(policy, options);
-  const mounts: Array<DistroMount & { role: ResolvedMount['role'] }> = resolved.entries.map((entry) => ({
-    source: entry.source,
-    mode: entry.mode,
-    role: entry.role,
-    mountpoint: mountpointFor(entry.source),
-  }));
+export async function planMounts(
+  policy: SandboxPolicy,
+  options: ResolveOptions,
+): Promise<MountPlan> {
+  const resolved = await resolvePolicyMounts(policy, options);
+  const mounts: Array<DistroMount & { role: ResolvedMount['role'] }> = resolved.entries.map(
+    (entry) => ({
+      source: entry.source,
+      mode: entry.mode,
+      role: entry.role,
+      mountpoint: mountpointFor(entry.source),
+    }),
+  );
 
   const distroReadWrites: string[] = [];
   const distroReadOnlys: string[] = [];

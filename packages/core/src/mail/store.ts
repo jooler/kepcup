@@ -8,7 +8,7 @@ import {
   type MailSecure,
   type MailStatus,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -178,7 +178,9 @@ export function toPublicAccount(
     lastOkAt: row.lastOkAt,
     unseenCount: row.unseenCount,
     botIds: bindings.map((binding) => binding.botId),
-    alertPausedBotIds: bindings.filter((binding) => binding.alertsPaused).map((binding) => binding.botId),
+    alertPausedBotIds: bindings
+      .filter((binding) => binding.alertsPaused)
+      .map((binding) => binding.botId),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -189,12 +191,14 @@ const ACCOUNT_COLUMNS = `id, address, label, provider, instance_id, imap_host, i
   last_ok_at, failure_streak, created_at, updated_at, deleted_at`;
 
 export class MailStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly db: Database) {}
 
-  listActive(): MailAccountRecord[] {
-    const rows = this.db
-      .prepare(`select ${ACCOUNT_COLUMNS} from mail_accounts where deleted_at is null order by created_at`)
-      .all() as AccountSqlRow[];
+  async listActive(db: Database = this.db): Promise<MailAccountRecord[]> {
+    const rows = (await db
+      .prepare(
+        `select ${ACCOUNT_COLUMNS} from mail_accounts where deleted_at is null order by created_at`,
+      )
+      .all()) as AccountSqlRow[];
     return rows.map(accountFromRow);
   }
 
@@ -202,34 +206,34 @@ export class MailStore {
    * Active（未软删）且归属本插件的账号数——`PluginSummary.instanceCounts.mail` 的口径
    * （P3）：软删的与遗留无主的都不算。
    */
-  countActiveForPlugin(pluginId: string): number {
-    const row = this.db
+  async countActiveForPlugin(pluginId: string, db: Database = this.db): Promise<number> {
+    const row = (await db
       .prepare(
         `select count(*) as n from mail_accounts
          where deleted_at is null
            and instance_id in (select id from plugin_instances where plugin_id = ? and kind = 'mail')`,
       )
-      .get(pluginId) as { n: number };
+      .get(pluginId)) as { n: number };
     return row.n;
   }
 
   /** 一个插件实例落地的活跃账号 id（materializer 拆除 / 更新时定位）；无则 null。 */
-  idByInstance(instanceId: string): string | null {
-    const row = this.db
+  async idByInstance(instanceId: string, db: Database = this.db): Promise<string | null> {
+    const row = (await db
       .prepare('select id from mail_accounts where instance_id = ? and deleted_at is null limit 1')
-      .get(instanceId) as { id: string } | undefined;
+      .get(instanceId)) as { id: string } | undefined;
     return row === undefined ? null : row.id;
   }
 
-  get(id: string): MailAccountRecord | null {
-    const row = this.db
+  async get(id: string, db: Database = this.db): Promise<MailAccountRecord | null> {
+    const row = (await db
       .prepare(`select ${ACCOUNT_COLUMNS} from mail_accounts where id = ? and deleted_at is null`)
-      .get(id) as AccountSqlRow | undefined;
+      .get(id)) as AccountSqlRow | undefined;
     return row === undefined ? null : accountFromRow(row);
   }
 
-  insert(row: MailAccountRecord): void {
-    this.db
+  async insert(row: MailAccountRecord, db: Database = this.db): Promise<void> {
+    await db
       .prepare(
         `insert into mail_accounts (
            id, address, label, provider, instance_id, imap_host, imap_port, imap_secure, smtp_host, smtp_port, smtp_secure,
@@ -267,7 +271,7 @@ export class MailStore {
   }
 
   /** 局部更新。调用方先改内存里的记录再整行写回会丢并发；这里只写给出的列。 */
-  patch(
+  async patch(
     id: string,
     patch: Partial<
       Pick<
@@ -295,7 +299,8 @@ export class MailStore {
         | 'deletedAt'
       >
     >,
-  ): void {
+    db: Database = this.db,
+  ): Promise<void> {
     const columns: Record<string, unknown> = {
       instance_id: patch.instanceId,
       label: patch.label,
@@ -329,41 +334,48 @@ export class MailStore {
     }
     if (sets.length === 0) return;
     values.push(id);
-    this.db.prepare(`update mail_accounts set ${sets.join(', ')} where id = ?`).run(...values);
+    await db.prepare(`update mail_accounts set ${sets.join(', ')} where id = ?`).run(...values);
   }
 
-  bindings(accountId: string): MailBindingRecord[] {
-    const rows = this.db
+  async bindings(accountId: string, db: Database = this.db): Promise<MailBindingRecord[]> {
+    const rows = (await db
       .prepare(
         `select account_id, bot_id, alerts_paused, alert_times_json, created_at
          from mail_account_bots where account_id = ? order by created_at`,
       )
-      .all(accountId) as BindingSqlRow[];
+      .all(accountId)) as BindingSqlRow[];
     return rows.map(bindingFromRow);
   }
 
-  bindingsForBot(botId: string): MailBindingRecord[] {
-    const rows = this.db
+  async bindingsForBot(botId: string, db: Database = this.db): Promise<MailBindingRecord[]> {
+    const rows = (await db
       .prepare(
         `select account_id, bot_id, alerts_paused, alert_times_json, created_at
          from mail_account_bots where bot_id = ? order by created_at`,
       )
-      .all(botId) as BindingSqlRow[];
+      .all(botId)) as BindingSqlRow[];
     return rows.map(bindingFromRow);
   }
 
-  replaceBots(accountId: string, botIds: readonly string[], now: number): void {
-    const existing = new Map(this.bindings(accountId).map((binding) => [binding.botId, binding]));
+  async replaceBots(
+    accountId: string,
+    botIds: readonly string[],
+    now: number,
+    db: Database = this.db,
+  ): Promise<void> {
     const next = [...new Set(botIds)];
-    this.db.transaction(() => {
-      this.db.prepare('delete from mail_account_bots where account_id = ?').run(accountId);
-      const insert = this.db.prepare(
+    await db.transaction(async (tx) => {
+      const existing = new Map(
+        (await this.bindings(accountId, tx)).map((binding) => [binding.botId, binding]),
+      );
+      await tx.prepare('delete from mail_account_bots where account_id = ?').run(accountId);
+      const insert = tx.prepare(
         `insert into mail_account_bots (account_id, bot_id, alerts_paused, alert_times_json, created_at)
          values (?, ?, ?, ?, ?)`,
       );
       for (const botId of next) {
         const previous = existing.get(botId);
-        insert.run(
+        await insert.run(
           accountId,
           botId,
           previous?.alertsPaused === true ? 1 : 0,
@@ -371,25 +383,32 @@ export class MailStore {
           previous?.createdAt ?? now,
         );
       }
-    })();
+    });
   }
 
   /**
    * 全量替换某个 Bot 的邮箱绑定。其它 Bot 的绑定不动；保留下来的绑定沿用原有的
    * 暂停状态、唤醒时间和创建时间（与 replaceBots 一致）——保存一次绑定不能悄悄解除风暴暂停。
    */
-  replaceAccountsForBot(botId: string, accountIds: readonly string[], now: number): void {
+  async replaceAccountsForBot(
+    botId: string,
+    accountIds: readonly string[],
+    now: number,
+    db: Database = this.db,
+  ): Promise<void> {
     const next = [...new Set(accountIds)];
-    const existing = new Map(this.bindingsForBot(botId).map((binding) => [binding.accountId, binding]));
-    this.db.transaction(() => {
-      this.db.prepare('delete from mail_account_bots where bot_id = ?').run(botId);
-      const insert = this.db.prepare(
+    await db.transaction(async (tx) => {
+      const existing = new Map(
+        (await this.bindingsForBot(botId, tx)).map((binding) => [binding.accountId, binding]),
+      );
+      await tx.prepare('delete from mail_account_bots where bot_id = ?').run(botId);
+      const insert = tx.prepare(
         `insert into mail_account_bots (account_id, bot_id, alerts_paused, alert_times_json, created_at)
          values (?, ?, ?, ?, ?)`,
       );
       for (const accountId of next) {
         const previous = existing.get(accountId);
-        insert.run(
+        await insert.run(
           accountId,
           botId,
           previous?.alertsPaused === true ? 1 : 0,
@@ -397,47 +416,62 @@ export class MailStore {
           previous?.createdAt ?? now,
         );
       }
-    })();
+    });
   }
 
   /**
    * D88 移交：单条增加绑定（已存在则不动——保留其唤醒状态）。返回是否新插入。新绑定的唤醒
    * 状态从零开始（未暂停、无唤醒记录），其他 Bot 的绑定不受影响。
    */
-  addBinding(accountId: string, botId: string, now: number): boolean {
+  async addBinding(
+    accountId: string,
+    botId: string,
+    now: number,
+    db: Database = this.db,
+  ): Promise<boolean> {
     return (
-      this.db
-        .prepare(
-          `insert into mail_account_bots (account_id, bot_id, alerts_paused, alert_times_json, created_at)
+      (
+        await db
+          .prepare(
+            `insert into mail_account_bots (account_id, bot_id, alerts_paused, alert_times_json, created_at)
            values (?, ?, 0, '[]', ?)
            on conflict(account_id, bot_id) do nothing`,
-        )
-        .run(accountId, botId, now).changes > 0
+          )
+          .run(accountId, botId, now)
+      ).changes > 0
     );
   }
 
   /** D88 移交：单条删除绑定。返回是否删掉了一行。 */
-  removeBinding(accountId: string, botId: string): boolean {
+  async removeBinding(accountId: string, botId: string, db: Database = this.db): Promise<boolean> {
     return (
-      this.db
-        .prepare('delete from mail_account_bots where account_id = ? and bot_id = ?')
-        .run(accountId, botId).changes > 0
+      (
+        await db
+          .prepare('delete from mail_account_bots where account_id = ? and bot_id = ?')
+          .run(accountId, botId)
+      ).changes > 0
     );
   }
 
-  setAlertState(accountId: string, botId: string, paused: boolean, times: readonly number[]): void {
-    this.db
+  async setAlertState(
+    accountId: string,
+    botId: string,
+    paused: boolean,
+    times: readonly number[],
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare(
         `update mail_account_bots set alerts_paused = ?, alert_times_json = ? where account_id = ? and bot_id = ?`,
       )
       .run(paused ? 1 : 0, JSON.stringify(times), accountId, botId);
   }
 
-  deleteBindingsForBot(botId: string): number {
-    return this.db.prepare('delete from mail_account_bots where bot_id = ?').run(botId).changes;
+  async deleteBindingsForBot(botId: string, db: Database = this.db): Promise<number> {
+    return (await db.prepare('delete from mail_account_bots where bot_id = ?').run(botId)).changes;
   }
 
-  deleteBindings(accountId: string): void {
-    this.db.prepare('delete from mail_account_bots where account_id = ?').run(accountId);
+  async deleteBindings(accountId: string, db: Database = this.db): Promise<void> {
+    await db.prepare('delete from mail_account_bots where account_id = ?').run(accountId);
   }
 }

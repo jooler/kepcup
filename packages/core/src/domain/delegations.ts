@@ -5,7 +5,7 @@ import {
   type DelegationIntent,
   type DelegationStatus,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 /**
@@ -118,22 +118,25 @@ export class DelegationsService {
   }
 
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  create(input: {
-    fromBotId: string;
-    toBotId: string;
-    fromConversationId: string;
-    taskText: string;
-    depth: number;
-    fromRunId: string | null;
-    intent?: DelegationIntent;
-  }): Delegation {
+  async create(
+    input: {
+      fromBotId: string;
+      toBotId: string;
+      fromConversationId: string;
+      taskText: string;
+      depth: number;
+      fromRunId: string | null;
+      intent?: DelegationIntent;
+    },
+    db: Database = this.db,
+  ): Promise<Delegation> {
     const id = newId('dlg');
     const now = this.clock.now();
-    this.db
+    await db
       .prepare(
         "insert into delegations (id, from_bot_id, to_bot_id, from_conversation_id, task_text, status, depth, from_run_id, intent, created_at, updated_at) values (?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?)",
       )
@@ -149,18 +152,17 @@ export class DelegationsService {
         now,
         now,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  get(id: string): Delegation | null {
-    const row = this.db.prepare('select * from delegations where id = ?').get(id) as
-      | DelegationRow
-      | undefined;
+  async get(id: string, db: Database = this.db): Promise<Delegation | null> {
+    const row = (await db.prepare('select * from delegations where id = ?').get(id)) as
+      DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
-  getOrThrow(id: string): Delegation {
-    const delegation = this.get(id);
+  async getOrThrow(id: string, db: Database = this.db): Promise<Delegation> {
+    const delegation = await this.get(id, db);
     if (!delegation) throw new AppError('NOT_FOUND', `委派 ${id} 不存在`);
     return delegation;
   }
@@ -170,20 +172,20 @@ export class DelegationsService {
    * tasks of a delegated execution live there). Resolves the issuer's chat for
    * user-facing cards; newest wins defensively (one delegation per exchange).
    */
-  byExchange(conversationId: string): Delegation | null {
-    const row = this.db
+  async byExchange(conversationId: string, db: Database = this.db): Promise<Delegation | null> {
+    const row = (await db
       .prepare(
         'select * from delegations where exchange_conversation_id = ? order by created_at desc, id desc limit 1',
       )
-      .get(conversationId) as DelegationRow | undefined;
+      .get(conversationId)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
   /** The `working` delegation B's run `runId` is executing (single-hop guard + settle hook). */
-  workingByRun(runId: string): Delegation | null {
-    const row = this.db
+  async workingByRun(runId: string, db: Database = this.db): Promise<Delegation | null> {
+    const row = (await db
       .prepare("select * from delegations where run_id = ? and status = 'working'")
-      .get(runId) as DelegationRow | undefined;
+      .get(runId)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
@@ -191,21 +193,23 @@ export class DelegationsService {
    * The delegation whose delegated run `runId` is, in any status (single-hop
    * guard: a delegated turn stays delegated after an fyi settled on delivery).
    */
-  anyByRun(runId: string): Delegation | null {
-    const row = this.db
+  async anyByRun(runId: string, db: Database = this.db): Promise<Delegation | null> {
+    const row = (await db
       .prepare('select * from delegations where run_id = ? order by created_at limit 1')
-      .get(runId) as DelegationRow | undefined;
+      .get(runId)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
   /** W6: delegations waiting for B's tasks, optionally only those to one bot. */
-  listAwaitingTasks(toBotId?: string): Delegation[] {
+  async listAwaitingTasks(toBotId?: string, db: Database = this.db): Promise<Delegation[]> {
     const rows =
       toBotId === undefined
-        ? this.db
-            .prepare("select * from delegations where status = 'awaiting_tasks' order by created_at, id")
+        ? await db
+            .prepare(
+              "select * from delegations where status = 'awaiting_tasks' order by created_at, id",
+            )
             .all()
-        : this.db
+        : await db
             .prepare(
               "select * from delegations where status = 'awaiting_tasks' and to_bot_id = ? order by created_at, id",
             )
@@ -214,13 +218,13 @@ export class DelegationsService {
   }
 
   /** Undelivered delegations to one bot, oldest first (FIFO delivery). */
-  submittedFor(toBotId: string): Delegation[] {
+  async submittedFor(toBotId: string, db: Database = this.db): Promise<Delegation[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "select * from delegations where to_bot_id = ? and status = 'submitted' order by created_at, id",
         )
-        .all(toBotId) as DelegationRow[]
+        .all(toBotId)) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
@@ -229,24 +233,22 @@ export class DelegationsService {
    * run id — the crash hit between the append+working transaction and the
    * run-id backfill). Recovery re-delivers their existing message.
    */
-  stalledFor(toBotId: string): Delegation[] {
+  async stalledFor(toBotId: string, db: Database = this.db): Promise<Delegation[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "select * from delegations where to_bot_id = ? and status = 'working' and run_id is null order by created_at, id",
         )
-        .all(toBotId) as DelegationRow[]
+        .all(toBotId)) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
   /** Every non-terminal delegation (startup recovery). */
-  listActive(): Delegation[] {
+  async listActive(db: Database = this.db): Promise<Delegation[]> {
     return (
-      this.db
-        .prepare(
-          `select * from delegations where status in ${ACTIVE_SQL} order by created_at, id`,
-        )
-        .all() as DelegationRow[]
+      (await db
+        .prepare(`select * from delegations where status in ${ACTIVE_SQL} order by created_at, id`)
+        .all()) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
@@ -255,10 +257,11 @@ export class DelegationsService {
    * (the `list_delegations` tool's data source), newest first. `status` and
    * `peerBotId` filter in SQL so the limit window never hides matching rows.
    */
-  listByBot(
+  async listByBot(
     botId: string,
     options: { status?: 'active' | 'done' | 'all'; peerBotId?: string; limit?: number } = {},
-  ): Delegation[] {
+    db: Database = this.db,
+  ): Promise<Delegation[]> {
     const clauses = ['(from_bot_id = ? or to_bot_id = ?)'];
     const params: unknown[] = [botId, botId];
     if (options.peerBotId !== undefined) {
@@ -269,71 +272,87 @@ export class DelegationsService {
     else if (options.status === 'done') clauses.push(`status not in ${ACTIVE_SQL}`);
     params.push(options.limit ?? 20);
     return (
-      this.db
+      (await db
         .prepare(
           `select * from delegations where ${clauses.join(' and ')} order by created_at desc, id desc limit ?`,
         )
-        .all(...params) as DelegationRow[]
+        .all(...params)) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
   /** Non-terminal delegations touching a conversation on either side (lifecycle). */
-  listActiveForConversation(conversationId: string): Delegation[] {
+  async listActiveForConversation(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<Delegation[]> {
     return (
-      this.db
+      (await db
         .prepare(
           `select * from delegations where status in ${ACTIVE_SQL} and (from_conversation_id = ? or to_conversation_id = ? or exchange_conversation_id = ?)`,
         )
-        .all(conversationId, conversationId, conversationId) as DelegationRow[]
+        .all(conversationId, conversationId, conversationId)) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
   /** Non-terminal delegations where the bot is A or B (lifecycle). */
-  listActiveForBot(botId: string): Delegation[] {
+  async listActiveForBot(botId: string, db: Database = this.db): Promise<Delegation[]> {
     return (
-      this.db
+      (await db
         .prepare(
           `select * from delegations where status in ${ACTIVE_SQL} and (from_bot_id = ? or to_bot_id = ?)`,
         )
-        .all(botId, botId) as DelegationRow[]
+        .all(botId, botId)) as DelegationRow[]
     ).map(rowToDelegation);
   }
 
   /** Non-terminal delegation from one A conversation to one B (duplicate guard). */
-  activeBetween(fromConversationId: string, toBotId: string): Delegation | null {
+  async activeBetween(
+    fromConversationId: string,
+    toBotId: string,
+    db: Database = this.db,
+  ): Promise<Delegation | null> {
     // W6: a queued fyi (still `submitted` while B is busy) waits for no result
     // and does not block a request / question to the same bot.
-    const row = this.db
+    const row = (await db
       .prepare(
         `select * from delegations where status in ${ACTIVE_SQL} and intent <> 'fyi' and from_conversation_id = ? and to_bot_id = ? limit 1`,
       )
-      .get(fromConversationId, toBotId) as DelegationRow | undefined;
+      .get(fromConversationId, toBotId)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
   /** W6 fyi throttle: a still-queued fyi from `fromBotId` to `toBotId` with the same text. */
-  queuedFyiWithText(fromBotId: string, toBotId: string, taskText: string): Delegation | null {
-    const row = this.db
+  async queuedFyiWithText(
+    fromBotId: string,
+    toBotId: string,
+    taskText: string,
+    db: Database = this.db,
+  ): Promise<Delegation | null> {
+    const row = (await db
       .prepare(
         "select * from delegations where status = 'submitted' and intent = 'fyi' and from_bot_id = ? and to_bot_id = ? and task_text = ? limit 1",
       )
-      .get(fromBotId, toBotId, taskText) as DelegationRow | undefined;
+      .get(fromBotId, toBotId, taskText)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
   }
 
   /** W6 fyi throttle: how many fyi one run of A has sent to `toBotId` (any status). */
-  countFyiFromRun(fromRunId: string, toBotId: string): number {
-    const row = this.db
+  async countFyiFromRun(
+    fromRunId: string,
+    toBotId: string,
+    db: Database = this.db,
+  ): Promise<number> {
+    const row = (await db
       .prepare(
         "select count(*) as n from delegations where intent = 'fyi' and from_run_id = ? and to_bot_id = ?",
       )
-      .get(fromRunId, toBotId) as { n: number };
+      .get(fromRunId, toBotId)) as { n: number };
     return row.n;
   }
 
   /** Whether a run created at least one delegation (`from_run_id`). */
-  hasFromRun(fromRunId: string): boolean {
-    const row = this.db
+  async hasFromRun(fromRunId: string, db: Database = this.db): Promise<boolean> {
+    const row = await db
       .prepare('select 1 as found from delegations where from_run_id = ? limit 1')
       .get(fromRunId);
     return row !== undefined;
@@ -344,14 +363,17 @@ export class DelegationsService {
    * one of `from`. Returns the updated row, or null when the row was already
    * elsewhere — callers racing the same delegation (cancel vs settle) lose
    * quietly instead of overwriting a terminal state.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  transition(
+  async transition(
     id: string,
     from: DelegationStatus[],
     status: DelegationStatus,
     patch: DelegationPatch = {},
-  ): Delegation | null {
-    const current = this.get(id);
+    db: Database = this.db,
+  ): Promise<Delegation | null> {
+    const current = await this.get(id, db);
     if (current === null || !from.includes(current.status)) return null;
     const sets = ['status = ?', 'updated_at = ?'];
     const params: unknown[] = [status, this.clock.now()];
@@ -367,13 +389,13 @@ export class DelegationsService {
       params.push(JSON.stringify(patch.taskIds));
     }
     const placeholders = from.map(() => '?').join(', ');
-    const result = this.db
+    const result = await db
       .prepare(
         `update delegations set ${sets.join(', ')} where id = ? and status in (${placeholders})`,
       )
       .run(...params, id, ...from);
     if (result.changes === 0) return null;
-    const updated = this.getOrThrow(id);
+    const updated = await this.getOrThrow(id, db);
     try {
       this.#onMoved?.(updated);
     } catch {
@@ -383,8 +405,11 @@ export class DelegationsService {
   }
 
   /** Patches bookkeeping columns without a status change (e.g. the sent card id). */
-  patch(id: string, patch: DelegationPatch): Delegation {
-    const current = this.getOrThrow(id);
-    return this.transition(id, [current.status], current.status, patch) ?? this.getOrThrow(id);
+  async patch(id: string, patch: DelegationPatch, db: Database = this.db): Promise<Delegation> {
+    const current = await this.getOrThrow(id, db);
+    return (
+      (await this.transition(id, [current.status], current.status, patch, db)) ??
+      (await this.getOrThrow(id, db))
+    );
   }
 }

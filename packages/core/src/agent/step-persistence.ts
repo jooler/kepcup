@@ -1,7 +1,7 @@
 import { redactStepPayload, stripImageBlocks } from '../infra/redact.js';
 import type { RunsService } from '../domain/runs.js';
 import type { SecretsService } from '../domain/secrets.js';
-import type { RunHandle } from './types.js';
+import type { EngineEvent, RunHandle } from './types.js';
 
 /**
  * The sensitive flag as the model may send it: pi coerces `"true"` / `1` to
@@ -176,6 +176,12 @@ export function persistEngineSteps(input: {
   handle: RunHandle;
   /** Progress forwarding (run.progress events); omitted for quiet sub runs. */
   onProgress?: (progress: { toolName?: string; text?: string }) => void;
+  /**
+   * Where a failed step write goes. Engine events are emitted synchronously and
+   * cannot wait, so the listener has no caller to receive a rejection; without
+   * this hook the failure is dropped (the run itself is unaffected either way).
+   */
+  onError?: (error: unknown) => void;
 }): () => void {
   const { runs, secrets, runId, handle, onProgress } = input;
   // W1: this run's sensitive values, the tool_call steps still waiting for
@@ -207,7 +213,7 @@ export function persistEngineSteps(input: {
     }
   };
   /** Registers values; when new ones arrive, rewrites already-written steps. */
-  const register = (entries: readonly SensitiveEntry[]): void => {
+  const register = async (entries: readonly SensitiveEntry[]): Promise<void> => {
     let added = false;
     for (const entry of entries) {
       const key = `${entry.param}\u0000${entry.value}`;
@@ -219,22 +225,22 @@ export function persistEngineSteps(input: {
     for (const [stepId, payload] of rescrubbable) {
       const next = scrubCall(payload);
       if (JSON.stringify(next) === JSON.stringify(payload)) continue;
-      runs.replaceStepPayload(stepId, next);
+      await runs.replaceStepPayload(stepId, next);
       rescrubbable.set(stepId, next);
     }
     if (lastAssistant !== null) {
       const next = scrub(lastAssistant.payload);
       if (JSON.stringify(next) !== JSON.stringify(lastAssistant.payload)) {
-        runs.replaceStepPayload(lastAssistant.id, next);
+        await runs.replaceStepPayload(lastAssistant.id, next);
         lastAssistant = { id: lastAssistant.id, payload: next };
       }
     }
   };
 
-  return handle.onEvent((event) => {
+  const handleEvent = async (event: EngineEvent): Promise<void> => {
     switch (event.type) {
       case 'request':
-        runs.appendStep({
+        await runs.appendStep({
           runId,
           type: 'request',
           payload: scrub(redactJson(stripImageBlocks(event.payload))),
@@ -242,17 +248,17 @@ export function persistEngineSteps(input: {
         return;
       case 'assistant': {
         const payload = scrub(event.payload);
-        const step = runs.appendStep({ runId, type: 'assistant', payload });
+        const step = await runs.appendStep({ runId, type: 'assistant', payload });
         lastAssistant = { id: step.id, payload };
         return;
       }
       case 'tool_call': {
         const redacted = redactToolArgs(event.payload.toolName, event.payload.args);
-        register(redacted.entries);
+        await register(redacted.entries);
         const payload = scrubCall(
           redactJson({ ...event.payload, args: redacted.args }) as Record<string, unknown>,
         );
-        const step = runs.appendStep({ runId, type: 'tool_call', payload });
+        const step = await runs.appendStep({ runId, type: 'tool_call', payload });
         keepCall(step.id, payload);
         pendingCalls.set(event.payload.toolCallId, {
           stepId: step.id,
@@ -278,14 +284,14 @@ export function persistEngineSteps(input: {
           // Found sensitive only while executing (browser_type into a password
           // field, or a coerced flag): rewrite the already-persisted tool_call.
           const redacted = redactToolArgs(event.payload.toolName, call.event['args'], late);
-          register(redacted.entries);
+          await register(redacted.entries);
           const payload = scrubCall(
             redactJson({ ...call.event, args: redacted.args }) as Record<string, unknown>,
           );
-          runs.replaceStepPayload(call.stepId, payload);
+          await runs.replaceStepPayload(call.stepId, payload);
           if (rescrubbable.has(call.stepId)) rescrubbable.set(call.stepId, payload);
         }
-        runs.appendStep({
+        await runs.appendStep({
           runId,
           type: 'tool_result',
           payload: {
@@ -301,14 +307,24 @@ export function persistEngineSteps(input: {
         // 工具执行进度（「正在执行命令 …」）只服务状态行：落库会把每次调用再
         // 复述一遍，任务时间线 / 续接记录里都是噪声。
         if (event.payload.transient !== true) {
-          runs.appendStep({ runId, type: 'progress', payload: { ...event.payload, text } });
+          await runs.appendStep({ runId, type: 'progress', payload: { ...event.payload, text } });
         }
         if (onProgress !== undefined && text.length > 0) onProgress({ text });
         return;
       }
       case 'steer':
-        runs.appendStep({ runId, type: 'steer', payload: event.payload });
+        await runs.appendStep({ runId, type: 'steer', payload: event.payload });
         return;
     }
+  };
+  // Events arrive synchronously and persistence is asynchronous: chain them so
+  // the steps keep the emission order, and route a failure to the error hook.
+  let pending: Promise<void> = Promise.resolve();
+  return handle.onEvent((event) => {
+    pending = pending
+      .then(() => handleEvent(event))
+      .catch((error: unknown) => {
+        input.onError?.(error);
+      });
   });
 }

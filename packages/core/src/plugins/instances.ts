@@ -9,7 +9,7 @@ import {
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { pluginServerId } from './ids.js';
 import { capabilityKindOf } from './kinds.js';
 import type { PluginRegistry } from './registry.js';
@@ -108,11 +108,11 @@ function checkScalar(field: PluginField, value: unknown): void {
  * from the submission keeps its stored secret (`hasStoredSecret`); a required field must
  * resolve to a submitted value, a declared default, or (sensitive) a stored secret.
  */
-export function validatePluginFieldValues(
+export async function validatePluginFieldValues(
   fields: readonly PluginField[],
   submitted: Readonly<Record<string, PluginFieldValue>>,
-  options: { hasStoredSecret: (key: string) => boolean },
-): SplitFieldValues {
+  options: { hasStoredSecret: (key: string) => Promise<boolean> },
+): Promise<SplitFieldValues> {
   const byKey = new Map(fields.map((field) => [field.key, field]));
   for (const key of Object.keys(submitted)) {
     if (!byKey.has(key)) throw new AppError('INVALID_INPUT', `未声明的配置项：${key}`);
@@ -124,7 +124,7 @@ export function validatePluginFieldValues(
       const satisfied =
         !field.required ||
         !isEmptyValue(field.default) ||
-        (field.sensitive && options.hasStoredSecret(field.key));
+        (field.sensitive && (await options.hasStoredSecret(field.key)));
       if (!satisfied) {
         throw new AppError('INVALID_INPUT', `请填写必填配置项：${field.title}`);
       }
@@ -181,34 +181,34 @@ function instanceFromRow(row: InstanceDbRow): PluginInstanceRow {
 }
 
 export class PluginInstanceStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
 
-  constructor(db: SqliteDatabase) {
+  constructor(db: Database) {
     this.#db = db;
   }
 
-  list(pluginId: string): PluginInstanceRow[] {
-    const rows = this.#db
+  async list(pluginId: string): Promise<PluginInstanceRow[]> {
+    const rows = (await this.#db
       .prepare('select * from plugin_instances where plugin_id = ? order by created_at asc, id asc')
-      .all(pluginId) as InstanceDbRow[];
+      .all(pluginId)) as InstanceDbRow[];
     return rows.map(instanceFromRow);
   }
 
-  listKind(kind: PluginInstanceKind): PluginInstanceRow[] {
-    const rows = this.#db
+  async listKind(kind: PluginInstanceKind): Promise<PluginInstanceRow[]> {
+    const rows = (await this.#db
       .prepare('select * from plugin_instances where kind = ? order by created_at asc, id asc')
-      .all(kind) as InstanceDbRow[];
+      .all(kind)) as InstanceDbRow[];
     return rows.map(instanceFromRow);
   }
 
-  get(id: string): PluginInstanceRow | null {
-    const row = this.#db.prepare('select * from plugin_instances where id = ?').get(id) as
+  async get(id: string): Promise<PluginInstanceRow | null> {
+    const row = (await this.#db.prepare('select * from plugin_instances where id = ?').get(id)) as
       InstanceDbRow | undefined;
     return row === undefined ? null : instanceFromRow(row);
   }
 
-  insert(row: PluginInstanceRow): void {
-    this.#db
+  async insert(row: PluginInstanceRow): Promise<void> {
+    await this.#db
       .prepare(
         `insert into plugin_instances (id, plugin_id, kind, title, config_json, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?)`,
@@ -216,7 +216,10 @@ export class PluginInstanceStore {
       .run(row.id, row.pluginId, row.kind, row.title, row.configJson, row.createdAt, row.updatedAt);
   }
 
-  update(id: string, patch: { title?: string; configJson?: string; updatedAt: number }): void {
+  async update(
+    id: string,
+    patch: { title?: string; configJson?: string; updatedAt: number },
+  ): Promise<void> {
     const columns: string[] = ['updated_at = ?'];
     const values: Array<string | number> = [patch.updatedAt];
     if (patch.title !== undefined) {
@@ -227,22 +230,22 @@ export class PluginInstanceStore {
       columns.push('config_json = ?');
       values.push(patch.configJson);
     }
-    this.#db
+    await this.#db
       .prepare(`update plugin_instances set ${columns.join(', ')} where id = ?`)
       .run(...values, id);
   }
 
-  delete(id: string): void {
-    this.#db.prepare('delete from plugin_instances where id = ?').run(id);
+  async delete(id: string): Promise<void> {
+    await this.#db.prepare('delete from plugin_instances where id = ?').run(id);
   }
 
   /** Live instance count per instantiable kind (drives `PluginSummary.instanceCounts`). */
-  countsOf(pluginId: string): { mail: number; mcp: number; im: number } {
-    const rows = this.#db
+  async countsOf(pluginId: string): Promise<{ mail: number; mcp: number; im: number }> {
+    const rows = (await this.#db
       .prepare(
         "select kind, count(*) as n from plugin_instances where plugin_id = ? and kind in ('mail','mcp','im') group by kind",
       )
-      .all(pluginId) as Array<{ kind: string; n: number }>;
+      .all(pluginId)) as Array<{ kind: string; n: number }>;
     const counts = { mail: 0, mcp: 0, im: 0 };
     for (const row of rows) {
       if (row.kind === 'mail' || row.kind === 'mcp' || row.kind === 'im') counts[row.kind] = row.n;
@@ -271,7 +274,7 @@ export interface InstanceMaterializerContext {
    * Reads one of this instance's stored secrets (null = none). Update flows that
    * re-test a connection need the CURRENT credential when the form omitted it.
    */
-  readStoredSecret(key: string): string | null;
+  readStoredSecret(key: string): Promise<string | null>;
 }
 
 export interface InstanceMaterializer {
@@ -301,12 +304,12 @@ export interface PluginInstanceServiceDeps {
   pluginStore: PluginStore;
   store: PluginInstanceStore;
   secrets: {
-    hasValue(name: string): boolean;
-    getValue(name: string): string | null;
-    setValue(name: string, value: string): void;
-    removeValue(name: string): void;
+    hasValue(name: string): Promise<boolean>;
+    getValue(name: string): Promise<string | null>;
+    setValue(name: string, value: string): Promise<void>;
+    removeValue(name: string): Promise<void>;
     /** All stored secret names (prefix scans for instance-secret enumeration / cleanup). */
-    names(): string[];
+    names(): Promise<string[]>;
   };
   clock: Clock;
   logger: CoreLogger;
@@ -331,21 +334,27 @@ export class PluginInstanceService {
   }
 
   /** Unknown / uninstalled plugin → []（卸载后界面残留调用幂等返回空，不报错）。 */
-  list(pluginId: string): PluginInstanceSummary[] {
-    return this.#deps.store.list(pluginId).map((row) => this.#summaryOf(row));
+  async list(pluginId: string): Promise<PluginInstanceSummary[]> {
+    const rows: PluginInstanceSummary[] = [];
+    for (const row of await this.#deps.store.list(pluginId)) {
+      rows.push(await this.#summaryOf(row));
+    }
+    return rows;
   }
 
   /** One kind's rows across all plugins (P3: the mail startup reconciliation). */
-  listKind(kind: PluginInstanceKind): PluginInstanceRow[] {
-    return this.#deps.store.listKind(kind);
+  async listKind(kind: PluginInstanceKind): Promise<PluginInstanceRow[]> {
+    return await this.#deps.store.listKind(kind);
   }
 
   /**
    * Owning plugin of one instance (mail's password / poll-bounds resolution and the
    * mail→plugin decoration in start.ts read through this). Null = no such instance.
    */
-  ownerOf(instanceId: string): { pluginId: string; kind: PluginInstanceKind } | null {
-    const row = this.#deps.store.get(instanceId);
+  async ownerOf(
+    instanceId: string,
+  ): Promise<{ pluginId: string; kind: PluginInstanceKind } | null> {
+    const row = await this.#deps.store.get(instanceId);
     return row === null ? null : { pluginId: row.pluginId, kind: row.kind };
   }
 
@@ -366,12 +375,12 @@ export class PluginInstanceService {
     const kind = this.#resolveKind(manifest.instances ?? [], kindHint);
     const materializer = this.#materializerOf(kind);
     const fields = capabilityKindOf(kind).instanceFields(manifest);
-    const split = validatePluginFieldValues(fields, values, {
-      hasStoredSecret: () => false,
+    const split = await validatePluginFieldValues(fields, values, {
+      hasStoredSecret: async () => false,
     });
     const now = this.#deps.clock.now();
     const instanceId = newId('pli');
-    this.#deps.store.insert({
+    await this.#deps.store.insert({
       id: instanceId,
       pluginId,
       kind,
@@ -384,8 +393,8 @@ export class PluginInstanceService {
     // secrets (the mail materializer starts a session that reads the password back).
     // Failure compensation removes exactly what was written (row + secrets) — the
     // materializer cleans its own domain data, so nothing survives a failed create.
-    this.#writeInstanceSecrets(pluginId, instanceId, split.sensitive);
-    const instance = this.#deps.store.get(instanceId)!;
+    await this.#writeInstanceSecrets(pluginId, instanceId, split.sensitive);
+    const instance = (await this.#deps.store.get(instanceId))!;
     try {
       const result = await materializer.create({
         pluginId,
@@ -394,21 +403,21 @@ export class PluginInstanceService {
         title: instance.title,
         manifest,
         values: { ...split.nonSensitive, ...split.sensitive },
-        pluginDir: this.#deps.registry.pluginDirOf(pluginId) ?? undefined,
-        readStoredSecret: (key) =>
+        pluginDir: (await this.#deps.registry.pluginDirOf(pluginId)) ?? undefined,
+        readStoredSecret: async (key) =>
           this.#deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key)),
       });
       if (result.title !== undefined && result.title !== instance.title) {
-        this.#deps.store.update(instanceId, { title: result.title, updatedAt: now });
+        await this.#deps.store.update(instanceId, { title: result.title, updatedAt: now });
       }
     } catch (error) {
-      this.#removeInstanceSecrets(pluginId, instanceId);
-      this.#deps.store.delete(instanceId);
+      await this.#removeInstanceSecrets(pluginId, instanceId);
+      await this.#deps.store.delete(instanceId);
       throw error;
     }
     this.#deps.audit?.recordSystem('plugin_instance_create', { pluginId, instanceId, kind });
     this.#deps.events.emit('plugins.changed', { ids: [pluginId] });
-    return this.#summaryOf(this.#deps.store.get(instanceId)!);
+    return this.#summaryOf((await this.#deps.store.get(instanceId))!);
   }
 
   update(
@@ -422,15 +431,15 @@ export class PluginInstanceService {
     id: string,
     values: Readonly<Record<string, PluginFieldValue>>,
   ): Promise<PluginInstanceSummary> {
-    const instance = this.#deps.store.get(id);
+    const instance = await this.#deps.store.get(id);
     if (instance === null) throw new AppError('NOT_FOUND', `没有这个实例：${id}`);
     const manifest = await this.#deps.registry.manifestOf(instance.pluginId);
     if (manifest === null) {
       throw new AppError('PLUGIN_INVALID', '插件内容不可读，无法修改实例');
     }
     const fields = capabilityKindOf(instance.kind).instanceFields(manifest);
-    const split = validatePluginFieldValues(fields, values, {
-      hasStoredSecret: (key) =>
+    const split = await validatePluginFieldValues(fields, values, {
+      hasStoredSecret: async (key) =>
         this.#deps.secrets.hasValue(pluginInstanceSecretName(instance.pluginId, instance.id, key)),
     });
     // Materializer FIRST (same ordering as update has always had): a failure leaves the
@@ -448,27 +457,27 @@ export class PluginInstanceService {
         title: instance.title,
         manifest,
         values: { ...merged, ...split.sensitive },
-        pluginDir: this.#deps.registry.pluginDirOf(instance.pluginId) ?? undefined,
-        readStoredSecret: (key) =>
+        pluginDir: (await this.#deps.registry.pluginDirOf(instance.pluginId)) ?? undefined,
+        readStoredSecret: async (key) =>
           this.#deps.secrets.getValue(
             pluginInstanceSecretName(instance.pluginId, instance.id, key),
           ),
       });
       if (result.title !== undefined) title = result.title;
     }
-    this.#deps.store.update(id, {
+    await this.#deps.store.update(id, {
       ...(title !== instance.title ? { title } : {}),
       configJson: JSON.stringify(merged),
       updatedAt: now,
     });
-    this.#writeInstanceSecrets(instance.pluginId, instance.id, split.sensitive);
+    await this.#writeInstanceSecrets(instance.pluginId, instance.id, split.sensitive);
     this.#deps.audit?.recordSystem('plugin_instance_update', {
       pluginId: instance.pluginId,
       instanceId: instance.id,
       kind: instance.kind,
     });
     this.#deps.events.emit('plugins.changed', { ids: [instance.pluginId] });
-    return this.#summaryOf(this.#deps.store.get(id)!);
+    return this.#summaryOf((await this.#deps.store.get(id))!);
   }
 
   delete(id: string): Promise<void> {
@@ -476,7 +485,7 @@ export class PluginInstanceService {
   }
 
   async #deleteLocked(id: string, bestEffort: boolean): Promise<void> {
-    const instance = this.#deps.store.get(id);
+    const instance = await this.#deps.store.get(id);
     if (instance === null) return;
     const materializer = this.#materializers.get(instance.kind);
     if (materializer !== undefined) {
@@ -501,8 +510,8 @@ export class PluginInstanceService {
         );
       }
     }
-    this.#removeInstanceSecrets(instance.pluginId, instance.id);
-    this.#deps.store.delete(instance.id);
+    await this.#removeInstanceSecrets(instance.pluginId, instance.id);
+    await this.#deps.store.delete(instance.id);
     this.#deps.audit?.recordSystem('plugin_instance_delete', {
       pluginId: instance.pluginId,
       instanceId: instance.id,
@@ -516,7 +525,7 @@ export class PluginInstanceService {
    * first (idempotent, best effort), then the rows; FK CASCADE covers the rest.
    */
   async deleteAllOf(pluginId: string): Promise<void> {
-    const instances = this.#deps.store.list(pluginId);
+    const instances = await this.#deps.store.list(pluginId);
     if (instances.length === 0) return;
     for (const instance of instances) {
       await this.#deleteLocked(instance.id, true);
@@ -530,7 +539,7 @@ export class PluginInstanceService {
     row: { id: string };
     manifest: NonNullable<Awaited<ReturnType<PluginRegistry['manifestOf']>>>;
   }> {
-    const row = this.#deps.pluginStore.get(pluginId);
+    const row = await this.#deps.pluginStore.get(pluginId);
     // 注意：builtin 只读目录插件（D124 P4）在这里与未知插件同待遇（NOT_FOUND）——
     // `plugin_instances.plugin_id` 外键引用 `plugins(id)`（0056/0075），而 D104 内置
     // 插件不入该表，实例行无处挂靠。builtin 数据包的完整实例面（凭据 / 测试连接）
@@ -585,13 +594,13 @@ export class PluginInstanceService {
     }
   }
 
-  #writeInstanceSecrets(
+  async #writeInstanceSecrets(
     pluginId: string,
     instanceId: string,
     sensitive: Record<string, string>,
-  ): void {
+  ): Promise<void> {
     for (const [key, value] of Object.entries(sensitive)) {
-      this.#deps.secrets.setValue(pluginInstanceSecretName(pluginId, instanceId, key), value);
+      await this.#deps.secrets.setValue(pluginInstanceSecretName(pluginId, instanceId, key), value);
     }
   }
 
@@ -600,24 +609,26 @@ export class PluginInstanceService {
    * table (not by the declared field set): a manifest update that renames or drops a
    * field can never strand a secret, and cleanup enumerates exactly what exists.
    */
-  #storedInstanceSecretKeys(pluginId: string, instanceId: string): string[] {
+  async #storedInstanceSecretKeys(pluginId: string, instanceId: string): Promise<string[]> {
     const prefix = `${pluginSecretScope(pluginId)}:instance:${instanceId}:`;
-    return this.#deps.secrets
-      .names()
+    return (await this.#deps.secrets.names())
       .filter((name) => name.startsWith(prefix))
       .map((name) => name.slice(prefix.length))
       .sort();
   }
 
-  #removeInstanceSecrets(pluginId: string, instanceId: string): void {
+  async #removeInstanceSecrets(pluginId: string, instanceId: string): Promise<void> {
     const prefix = `${pluginSecretScope(pluginId)}:instance:${instanceId}:`;
-    for (const name of this.#deps.secrets.names()) {
-      if (name.startsWith(prefix)) this.#deps.secrets.removeValue(name);
+    for (const name of await this.#deps.secrets.names()) {
+      if (name.startsWith(prefix)) await this.#deps.secrets.removeValue(name);
     }
   }
 
-  #summaryOf(instance: PluginInstanceRow): PluginInstanceSummary {
-    const storedSensitiveKeys = this.#storedInstanceSecretKeys(instance.pluginId, instance.id);
+  async #summaryOf(instance: PluginInstanceRow): Promise<PluginInstanceSummary> {
+    const storedSensitiveKeys = await this.#storedInstanceSecretKeys(
+      instance.pluginId,
+      instance.id,
+    );
     return {
       id: instance.id,
       pluginId: instance.pluginId,

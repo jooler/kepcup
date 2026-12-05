@@ -15,18 +15,20 @@ const SESSION_PAUSE_MS = 60 * 60 * 1000;
 const MAX_EXPIRED_CYCLES = 3;
 
 export interface ImSessionHubDeps {
-  load: (accountId: string) => ImAccountRecord | null;
-  token: (accountId: string) => string | null;
-  saveCursor: (accountId: string, cursor: string) => void;
+  load: (accountId: string) => Promise<ImAccountRecord | null>;
+  token: (accountId: string) => Promise<string | null>;
+  saveCursor: (accountId: string, cursor: string) => void | Promise<void>;
   /** 长轮询正常返回（含空批）：连接就绪。 */
-  onReady: (accountId: string) => void;
-  onMessages: (accountId: string, messages: ILinkMessage[]) => void;
+  onReady: (accountId: string) => void | Promise<void>;
+  onMessages: (accountId: string, messages: ILinkMessage[]) => void | Promise<void>;
   /** 一般失败（退避重连）；streak 从 1 计。 */
-  onFailure: (accountId: string, error: string, streak: number) => void;
+  onFailure: (accountId: string, error: string, streak: number) => void | Promise<void>;
   /** 会话失效（-14）：本调用方已置 paused，一小时后由 hub 自动重试。 */
-  onSessionExpired: (accountId: string) => void;
+  onSessionExpired: (accountId: string) => void | Promise<void>;
   /** 连续多轮 -14：token 失效，等用户重扫（status='auth_failed'，停止自动重试）。 */
-  onAuthFailed: (accountId: string) => void;
+  onAuthFailed: (accountId: string) => void | Promise<void>;
+  /** 会话循环自身失败（数据库在关停中关闭等）：循环已结束，只做记录。 */
+  onLoopError?: ((accountId: string, error: unknown) => void) | undefined;
   /** 会话实现（每账号一个客户端：transport 隔离点实例化）。 */
   openClient: (account: ImAccountRecord) => ILinkClient;
   /** 测试注入：缩短退避 / 暂停。 */
@@ -77,7 +79,11 @@ export class ImSessionHub {
       done: Promise.resolve(),
     };
     this.#loops.set(accountId, state);
-    state.done = this.#run(accountId, state);
+    // The loop runs detached; a rejection must not become unhandled (a closed
+    // database during shutdown is the realistic case).
+    state.done = this.#run(accountId, state).catch((error: unknown) => {
+      this.#deps.onLoopError?.(accountId, error);
+    });
   }
 
   stop(accountId: string): void {
@@ -107,19 +113,19 @@ export class ImSessionHub {
     const backoff = this.#deps.backoffMs;
     while (this.#alive(accountId, state, generation)) {
       state.readyAt = null;
-      const account = this.#deps.load(accountId);
+      const account = await this.#deps.load(accountId);
       if (account === null) return;
-      const token = this.#deps.token(accountId);
+      const token = await this.#deps.token(accountId);
       if (token === null) {
         // 无 token（secrets 已被清）：等用户重扫，不再空转。
-        this.#deps.onAuthFailed(accountId);
+        await this.#deps.onAuthFailed(accountId);
         return;
       }
       const client = this.#deps.openClient(account);
       try {
         await client.notify(token, 'start');
         while (this.#alive(accountId, state, generation)) {
-          const current = this.#deps.load(accountId);
+          const current = await this.#deps.load(accountId);
           if (current === null) return;
           let batch: { cursor: string; msgs: ILinkMessage[] } | null = null;
           try {
@@ -136,10 +142,10 @@ export class ImSessionHub {
           this.#expiredCycles.delete(accountId);
           if (state.readyAt === null) state.readyAt = Date.now();
           if (batch.cursor !== readCursor(current)) {
-            this.#deps.saveCursor(accountId, batch.cursor);
+            await this.#deps.saveCursor(accountId, batch.cursor);
           }
-          this.#deps.onReady(accountId);
-          if (batch.msgs.length > 0) this.#deps.onMessages(accountId, batch.msgs);
+          await this.#deps.onReady(accountId);
+          if (batch.msgs.length > 0) await this.#deps.onMessages(accountId, batch.msgs);
         }
         // aborted：外层 while 判定存活后按需重启。
       } catch (error) {
@@ -149,10 +155,10 @@ export class ImSessionHub {
           this.#expiredCycles.set(accountId, expiredCycles);
           if (expiredCycles >= MAX_EXPIRED_CYCLES) {
             this.#expiredCycles.delete(accountId);
-            this.#deps.onAuthFailed(accountId);
+            await this.#deps.onAuthFailed(accountId);
             return;
           }
-          this.#deps.onSessionExpired(accountId);
+          await this.#deps.onSessionExpired(accountId);
           // 一小时后自动重试一次（协议的一小时暂停）。
           const pauseMs = this.#deps.sessionPauseMs ?? SESSION_PAUSE_MS;
           const timer = setTimeout(() => {
@@ -167,7 +173,7 @@ export class ImSessionHub {
         // 抖动放大退避：稳定运行过则回到 1 秒起。
         const effectiveStreak = lasted !== null && lasted >= STABLE_LOOP_MS ? 1 : state.streak;
         const message = error instanceof Error ? error.message : String(error);
-        this.#deps.onFailure(accountId, message, effectiveStreak);
+        await this.#deps.onFailure(accountId, message, effectiveStreak);
         if (state.tick.signal.aborted) state.tick = new AbortController();
         await delay((backoff ?? defaultBackoff)(effectiveStreak), state.tick.signal);
       }
@@ -178,7 +184,9 @@ export class ImSessionHub {
   }
 
   #alive(accountId: string, state: LoopState, generation: number): boolean {
-    return !this.#stopped && this.#loops.get(accountId) === state && state.generation === generation;
+    return (
+      !this.#stopped && this.#loops.get(accountId) === state && state.generation === generation
+    );
   }
 }
 

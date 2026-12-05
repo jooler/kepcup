@@ -43,22 +43,23 @@ export interface ProjectTurnDeps {
    * absorbed the batch (fresh run or an already-running one it was steered
    * into), or null when it was buffered for a later run.
    */
-  deliver(batch: TriggerBatch): string | null;
+  deliver(batch: TriggerBatch): Promise<string | null>;
   isMailboxRunning(botId: string, conversationId: string): boolean;
   publish<K extends keyof CoreEventsMap>(event: K, payload: CoreEventsMap[K]): void;
   /** Reports how a round ended (workbench delivery tracking); optional in stripped setups. */
   onRoundEnded?: ((info: ProjectRoundEnd) => void) | undefined;
   /** The conversation's lead (`conversations.leadBotId`); null only in transient states. */
-  leadOf(conversationId: string): string | null;
+  leadOf(conversationId: string): Promise<string | null>;
   /** Latest visible bot reply in the conversation (routing's "last replier"). */
-  lastReplier(conversationId: string): { botId: string; at: number } | null;
+  lastReplier(conversationId: string): Promise<{ botId: string; at: number } | null>;
   /**
    * 这个 run 是否派出了后台任务 / 委派（D148）。对话轮的工具旁文字只是临时状态、
    * 不落库，成员「只派了任务、最终回复为空」时 `outputMessageIds` 为 0，但任务卡 /
    * 委托药丸已经在对话里：算已回应，不能触发 `lead_fallback` 让负责人重答一遍。
    * 缺省（精简装配）= 不算。
    */
-  startedAsyncWork?: ((runId: string) => boolean) | undefined;
+  /** Async: the orchestrator checks the run row / its tasks (database). */
+  startedAsyncWork?: ((runId: string) => Promise<boolean>) | undefined;
   /** The last replier P's continuation check (a lightweight structured call). */
   judgeContinuation(input: {
     botId: string;
@@ -150,12 +151,12 @@ export class ProjectTurnCoordinator {
   }
 
   /** A flushed user batch in a project conversation. */
-  onUserBatch(
+  async onUserBatch(
     conversationId: string,
     batchId: string,
     messages: Message[],
     options: { forcedTarget?: string } = {},
-  ): void {
+  ): Promise<void> {
     const pending: PendingBatch = {
       batchId,
       messages,
@@ -172,14 +173,14 @@ export class ProjectTurnCoordinator {
       this.#publishTurnState(conversationId);
       return;
     }
-    this.#dispatch(conversationId, pending);
+    await this.#dispatch(conversationId, pending);
   }
 
   /**
    * Terminal state of a run; drives turn advancement (any status advances).
    * Only the exact run the turn delivered to advances it (BR-P05-002).
    */
-  onRunSettled(run: Run): void {
+  async onRunSettled(run: Run): Promise<void> {
     if (run.conversationId === null || run.botId === null) return;
     const turn = this.#turns.get(run.conversationId);
     if (!turn) return;
@@ -198,9 +199,9 @@ export class ProjectTurnCoordinator {
       run.status === 'completed' &&
       (run.outputMessageIds.length > 0 ||
         turn.visibleOutput !== null ||
-        this.#deps.startedAsyncWork?.(run.id) === true)
+        (await this.#deps.startedAsyncWork?.(run.id)) === true)
     ) {
-      turn.lastReplier = turn.visibleOutput ?? this.#botName(run.botId);
+      turn.lastReplier = turn.visibleOutput ?? (await this.#botName(run.botId));
     } else if (run.status === 'failed') {
       turn.failure = { kind: 'failed', error: run.error };
     } else if (run.status === 'interrupted') {
@@ -208,25 +209,25 @@ export class ProjectTurnCoordinator {
     } else if (run.status === 'cancelled') {
       turn.failure = { kind: 'cancelled' };
     }
-    this.#completeCurrent(turn);
+    await this.#completeCurrent(turn);
   }
 
   /**
    * The current target's mailbox became free (BR-P05-002): deliver the turn's
    * batch now as a fresh run instead of having steered it into a foreign one.
    */
-  onMailboxIdle(botId: string, conversationId: string): void {
+  async onMailboxIdle(botId: string, conversationId: string): Promise<void> {
     const turn = this.#turns.get(conversationId);
     if (!turn || !turn.awaitingIdle) return;
     const target = turn.targets[turn.index];
     if (!target || target.botId !== botId) return;
     if (this.#deps.isMailboxRunning(botId, conversationId)) return; // re-buffered delivery
-    if (!this.#isDispatchable(conversationId, botId)) {
+    if (!(await this.#isDispatchable(conversationId, botId))) {
       // Removed while waiting: skip like a settled (cancelled) run would.
-      this.#completeCurrent(turn);
+      await this.#completeCurrent(turn);
       return;
     }
-    this.#deliverToTarget(turn, target);
+    await this.#deliverToTarget(turn, target);
   }
 
   /**
@@ -290,11 +291,11 @@ export class ProjectTurnCoordinator {
 
   // --- internals -------------------------------------------------------------
 
-  #dispatch(conversationId: string, pending: PendingBatch): void {
-    const members = this.#activeMembers(conversationId);
+  async #dispatch(conversationId: string, pending: PendingBatch): Promise<void> {
+    const members = await this.#activeMembers(conversationId);
     if (pending.forcedTarget !== undefined) {
       if (members.has(pending.forcedTarget)) {
-        this.#startTurn(
+        await this.#startTurn(
           conversationId,
           pending.batchId,
           pending.messages,
@@ -306,21 +307,21 @@ export class ProjectTurnCoordinator {
       }
       return;
     }
-    const targets = explicitTargets(pending.messages, members, (id) =>
+    const targets = await explicitTargets(pending.messages, members, async (id) =>
       this.#deps.messages.getById(id),
     );
     if (targets.length > 0) {
-      this.#startTurn(conversationId, pending.batchId, pending.messages, targets, {
+      await this.#startTurn(conversationId, pending.batchId, pending.messages, targets, {
         guarded: false,
       });
       return;
     }
-    this.#startRouting(conversationId, pending);
+    await this.#startRouting(conversationId, pending);
   }
 
-  #startRouting(conversationId: string, pending: PendingBatch): void {
-    const lead = this.#deps.leadOf(conversationId);
-    if (lead === null || !this.#activeMembers(conversationId).has(lead)) {
+  async #startRouting(conversationId: string, pending: PendingBatch): Promise<void> {
+    const lead = await this.#deps.leadOf(conversationId);
+    if (lead === null || !(await this.#activeMembers(conversationId)).has(lead)) {
       // The DB CHECK guarantees a lead; an inactive one is a transient state —
       // end the round without a reply.
       this.#deps.logger.error({ conversationId }, 'project has no usable lead; message not routed');
@@ -331,19 +332,47 @@ export class ProjectTurnCoordinator {
         runIds: [],
         outcome: 'silent',
       });
-      this.#drainPending(conversationId);
+      await this.#drainPending(conversationId);
       return;
     }
     this.#routing.add(conversationId);
     this.#publishTurnState(conversationId);
-    void this.#route(conversationId, pending, lead);
+    void this.#route(conversationId, pending, lead).catch(async (error: unknown) => {
+      // The judgement deps read the database now: a rejection must not become an
+      // unhandled rejection (nor leave the conversation stuck "routing").
+      this.#deps.logger.warn(
+        { conversationId, error: error instanceof Error ? error.message : String(error) },
+        'project routing failed',
+      );
+      // Nothing was delivered yet (the routing flag is only cleared when a turn
+      // starts): fall back to the lead answering — never drop the batch silently.
+      if (!this.#routing.has(conversationId)) return;
+      try {
+        await this.#finishRouting(
+          conversationId,
+          pending,
+          [{ botId: lead, reason: 'lead_fallback' }],
+          false,
+        );
+      } catch (fallbackError) {
+        this.#deps.logger.warn(
+          {
+            conversationId,
+            error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+          },
+          'project routing fallback failed; the batch was not delivered',
+        );
+        this.#routing.delete(conversationId);
+        this.#publishTurnState(conversationId);
+      }
+    });
   }
 
   async #route(conversationId: string, pending: PendingBatch, lead: string): Promise<void> {
     // P: the last replier, if it is a present non-lead member inside the
     // continuation window. P being the lead / absent / stale skips ①.
-    const members = this.#activeMembers(conversationId);
-    const last = this.#deps.lastReplier(conversationId);
+    const members = await this.#activeMembers(conversationId);
+    const last = await this.#deps.lastReplier(conversationId);
     const p =
       last !== null &&
       last.botId !== lead &&
@@ -372,7 +401,12 @@ export class ProjectTurnCoordinator {
         continuation.decision === 'respond' &&
         continuation.confidence >= ROUTING_CONTINUATION_MIN_CONFIDENCE
       ) {
-        this.#finishRouting(conversationId, pending, [{ botId: p, reason: 'continuation' }], true);
+        await this.#finishRouting(
+          conversationId,
+          pending,
+          [{ botId: p, reason: 'continuation' }],
+          true,
+        );
         return;
       }
     }
@@ -390,7 +424,7 @@ export class ProjectTurnCoordinator {
     if (!this.#routing.has(conversationId)) return;
     // Host-side hardening: the model may name anyone — re-check against the
     // members present right now (membership may have changed during the call).
-    const nowMembers = this.#activeMembers(conversationId);
+    const nowMembers = await this.#activeMembers(conversationId);
     const targets =
       gate.decision === 'route'
         ? gate.targets
@@ -408,11 +442,11 @@ export class ProjectTurnCoordinator {
         outcome: 'silent',
       });
       this.#publishTurnState(conversationId);
-      this.#drainPending(conversationId);
+      await this.#drainPending(conversationId);
       return;
     }
     if (gate.decision === 'route' && targets.length > 0) {
-      this.#finishRouting(
+      await this.#finishRouting(
         conversationId,
         pending,
         targets.map((botId, i) => ({
@@ -423,7 +457,12 @@ export class ProjectTurnCoordinator {
       );
       return;
     }
-    this.#finishRouting(conversationId, pending, [{ botId: lead, reason: 'lead_fallback' }], false);
+    await this.#finishRouting(
+      conversationId,
+      pending,
+      [{ botId: lead, reason: 'lead_fallback' }],
+      false,
+    );
   }
 
   #safely<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
@@ -437,23 +476,23 @@ export class ProjectTurnCoordinator {
     });
   }
 
-  #finishRouting(
+  async #finishRouting(
     conversationId: string,
     pending: PendingBatch,
     targets: DispatchTarget[],
     guarded: boolean,
-  ): void {
+  ): Promise<void> {
     this.#routing.delete(conversationId);
-    this.#startTurn(conversationId, pending.batchId, pending.messages, targets, { guarded });
+    await this.#startTurn(conversationId, pending.batchId, pending.messages, targets, { guarded });
   }
 
-  #startTurn(
+  async #startTurn(
     conversationId: string,
     batchId: string,
     messages: Message[],
     targets: DispatchTarget[],
     options: { guarded: boolean; runIds?: string[] },
-  ): void {
+  ): Promise<void> {
     const turn: Turn = {
       conversationId,
       batchId,
@@ -470,19 +509,19 @@ export class ProjectTurnCoordinator {
       guarded: options.guarded,
     };
     this.#turns.set(conversationId, turn);
-    this.#advance(turn);
+    await this.#advance(turn);
   }
 
-  #advance(turn: Turn): void {
+  async #advance(turn: Turn): Promise<void> {
     turn.index += 1;
     while (turn.index < turn.targets.length) {
       const candidate = turn.targets[turn.index];
-      if (candidate && this.#isDispatchable(turn.conversationId, candidate.botId)) break;
+      if (candidate && (await this.#isDispatchable(turn.conversationId, candidate.botId))) break;
       turn.index += 1;
     }
     const target = turn.targets[turn.index];
     if (!target) {
-      this.#endTurn(turn);
+      await this.#endTurn(turn);
       return;
     }
     if (this.#deps.isMailboxRunning(target.botId, turn.conversationId)) {
@@ -493,17 +532,17 @@ export class ProjectTurnCoordinator {
       this.#publishTurnState(turn.conversationId);
       return;
     }
-    this.#deliverToTarget(turn, target);
+    await this.#deliverToTarget(turn, target);
   }
 
-  #deliverToTarget(turn: Turn, target: DispatchTarget): void {
+  async #deliverToTarget(turn: Turn, target: DispatchTarget): Promise<void> {
     turn.awaitingIdle = false;
     turn.visibleOutput = null;
     const afterNote =
       turn.lastReplier !== null
         ? `在你之前，${turn.lastReplier}已经回复（见最近消息）。如果你没有需要补充的，调用 skip_reply。`
         : undefined;
-    turn.awaitingRunId = this.#deps.deliver({
+    turn.awaitingRunId = await this.#deps.deliver({
       conversationId: turn.conversationId,
       botId: target.botId,
       messages: turn.messages,
@@ -514,22 +553,22 @@ export class ProjectTurnCoordinator {
     this.#publishTurnState(turn.conversationId);
   }
 
-  #completeCurrent(turn: Turn): void {
+  async #completeCurrent(turn: Turn): Promise<void> {
     turn.awaitingRunId = null;
     turn.awaitingIdle = false;
-    this.#advance(turn);
+    await this.#advance(turn);
   }
 
-  #endTurn(turn: Turn): void {
+  async #endTurn(turn: Turn): Promise<void> {
     this.#turns.delete(turn.conversationId);
     // A routed / continued round that produced no visible reply and did not
     // fail: the lead answers it (once). The fallback round itself is unguarded
     // — no reply there ends the round as `silent`, never a third turn. A failed
     // / cancelled round keeps the existing failure UI + retry instead.
     if (turn.guarded && turn.lastReplier === null && turn.failure === null) {
-      const lead = this.#deps.leadOf(turn.conversationId);
-      if (lead !== null && this.#isDispatchable(turn.conversationId, lead)) {
-        this.#startTurn(
+      const lead = await this.#deps.leadOf(turn.conversationId);
+      if (lead !== null && (await this.#isDispatchable(turn.conversationId, lead))) {
+        await this.#startTurn(
           turn.conversationId,
           turn.batchId,
           turn.messages,
@@ -553,7 +592,7 @@ export class ProjectTurnCoordinator {
           : { ...base, outcome: 'silent' },
     );
     this.#publishTurnState(turn.conversationId);
-    this.#drainPending(turn.conversationId);
+    await this.#drainPending(turn.conversationId);
   }
 
   #reportRoundEnd(info: ProjectRoundEnd): void {
@@ -568,11 +607,11 @@ export class ProjectTurnCoordinator {
     }
   }
 
-  #drainPending(conversationId: string): void {
+  async #drainPending(conversationId: string): Promise<void> {
     if (this.#turns.has(conversationId) || this.#routing.has(conversationId)) return;
     const queue = this.#pending.get(conversationId);
     const next = queue?.shift();
-    if (next) this.#dispatch(conversationId, next);
+    if (next) await this.#dispatch(conversationId, next);
   }
 
   #enqueuePending(conversationId: string, pending: PendingBatch): void {
@@ -581,21 +620,21 @@ export class ProjectTurnCoordinator {
     this.#pending.set(conversationId, queue);
   }
 
-  #activeMembers(conversationId: string): Set<string> {
+  async #activeMembers(conversationId: string): Promise<Set<string>> {
     const members = new Set<string>();
-    for (const botId of this.#deps.conversations.memberBotIds(conversationId)) {
-      const bot = this.#deps.bots.get(botId);
+    for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
+      const bot = await this.#deps.bots.get(botId);
       if (bot && bot.status === 'active') members.add(botId);
     }
     return members;
   }
 
-  #isDispatchable(conversationId: string, botId: string): boolean {
-    return this.#activeMembers(conversationId).has(botId);
+  async #isDispatchable(conversationId: string, botId: string): Promise<boolean> {
+    return (await this.#activeMembers(conversationId)).has(botId);
   }
 
-  #botName(botId: string): string {
-    const bot = this.#deps.bots.get(botId);
+  async #botName(botId: string): Promise<string> {
+    const bot = await this.#deps.bots.get(botId);
     return bot ? bot.profile.identity.name || bot.name : botId;
   }
 

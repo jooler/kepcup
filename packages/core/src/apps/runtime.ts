@@ -71,20 +71,24 @@ export function createAppRuntime(deps: {
   // 兜底（见 AppConnectionStore.ensureCustom）：自定义 server 的 URL 换了源 → 连接行已重置，
   // 这里清令牌 / 密钥 / 缓存的提供者并审计；不吊销（旧授权服务器与新 URL 无关）。
   apps.store.onCustomOriginChanged(({ connectionId, before }) => {
-    const hadTokens = apps.vault.getTokens(connectionId) !== null;
-    if (!hadTokens && before.issuer === null) return;
-    deps.secrets.removeByPrefix(`conn:${connectionId}:`);
-    if (before.issuer !== null) apps.vault.clearIssuerClientIfUnused(before.issuer);
-    registry.discardInflight(connectionId);
-    void registry.invalidate(connectionId);
-    onStatus({ connectionId, status: 'not_connected' });
-    auditor.auditAppDisconnect({
-      connectionId,
-      connectorId: before.connectorId,
-      issuer: before.issuer,
-      scopes: before.scopes,
-      revoked: { refresh: false, access: false },
-      removed: false,
+    void (async () => {
+      const hadTokens = (await apps.vault.getTokens(connectionId)) !== null;
+      if (!hadTokens && before.issuer === null) return;
+      await deps.secrets.removeByPrefix(`conn:${connectionId}:`);
+      if (before.issuer !== null) await apps.vault.clearIssuerClientIfUnused(before.issuer);
+      registry.discardInflight(connectionId);
+      await registry.invalidate(connectionId);
+      onStatus({ connectionId, status: 'not_connected' });
+      auditor.auditAppDisconnect({
+        connectionId,
+        connectorId: before.connectorId,
+        issuer: before.issuer,
+        scopes: before.scopes,
+        revoked: { refresh: false, access: false },
+        removed: false,
+      });
+    })().catch((error) => {
+      deps.logger.warn({ error, connectionId }, 'custom server origin change cleanup failed');
     });
   });
   mcp.attachAuth(registry);
@@ -93,7 +97,7 @@ export function createAppRuntime(deps: {
     invalidate: async (connectionId: string): Promise<void> => {
       await registry.invalidate(connectionId);
       // 交互授权成功（连接 / 重新连接 / 追加权限）——审计一次（不含令牌）。
-      const row = apps.store.get(connectionId);
+      const row = await apps.store.get(connectionId);
       if (row !== null) {
         auditor.auditAppConnect({
           connectionId,

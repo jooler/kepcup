@@ -7,11 +7,11 @@
  * SQLite adapter (`./sqlite.ts`).
  *
  * Every `openX` call opens a new handle. Caching the per-bot memory and
- * per-project wiki connections stays with `MemoryDbManager` and
- * `WikiIndexManager` until they take the provider. The provider remembers the
- * handles it opened; a handle drops out as soon as it is closed, by the
- * provider or by its user, and `close()` closes the ones still open. A provider
- * can be used again after `close()`.
+ * per-project wiki connections is left to `MemoryDbManager` and
+ * `WikiIndexManager`, which call `openMemory` / `openWiki` through this
+ * provider. The provider remembers the handles it opened; a handle drops out
+ * as soon as it is closed, by the provider or by its user, and `close()`
+ * closes the ones still open. A provider can be used again after `close()`.
  */
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -27,8 +27,7 @@ import { closeDatabase, openDatabase, type SqliteDatabase } from '../infra/db.js
 import type { CoreLogger } from '../infra/logger.js';
 import { migrationTargetVersion, readUserVersion, runMigrations } from '../infra/migrate.js';
 import { botMemoryDbPath, projectWikiDbPath, type AppPaths } from '../infra/paths.js';
-// `wiki_fts` has one DDL, kept next to the code that has always applied it.
-import { WIKI_FTS_DDL } from '../wiki/index-manager.js';
+import { WIKI_DB_USER_VERSION, WIKI_FTS_DDL } from './sqlite-schema.js';
 import { createSqliteDatabase } from './sqlite.js';
 import type { Database, DatabaseProvider } from './types.js';
 
@@ -50,9 +49,6 @@ export interface SqliteProviderOptions {
    */
   restoreBackup?: typeof restoreDatabaseBackup;
 }
-
-/** `user_version` stamped on a project wiki index; the same value `WikiIndexManager` writes. */
-const WIKI_DB_USER_VERSION = 1;
 
 /** `migrations/<kind>/` next to the compiled module. This file sits one level below `start.ts`. */
 function defaultMigrationsDir(kind: 'main' | 'runs' | 'memory'): string {

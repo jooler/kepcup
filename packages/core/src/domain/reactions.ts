@@ -1,7 +1,7 @@
 import { AppError, MESSAGE_REACTION_EMOJIS, MESSAGE_REACTION_SCOPE_PATTERN } from '@kepcup/shared';
 import type { ReactionSummary } from '@kepcup/shared';
 
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface ReactionRow {
@@ -32,10 +32,10 @@ function assertId(value: string, label: string): void {
  * reaction——本期有意保留（撤回的消息原内容仍可被追诉），需要时再加清理。
  */
 export class ReactionsService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(db: SqliteDatabase, clock: Clock) {
+  constructor(db: Database, clock: Clock) {
     this.#db = db;
     this.#clock = clock;
   }
@@ -45,27 +45,29 @@ export class ReactionsService {
    * 属于 MESSAGE_REACTION_EMOJIS 固定集合（服务端二次校验；RPC schema 已挡一层），
    * null = 取消。
    */
-  set(
+  async set(
     scope: string,
     conversationId: string,
     messageId: string,
     clientId: string,
     emoji: string | null,
-  ): void {
+  ): Promise<void> {
     this.#assertScope(scope);
     assertId(conversationId, 'conversationId');
     assertId(messageId, 'messageId');
     assertId(clientId, 'clientId');
     if (emoji === null) {
-      this.#db
-        .prepare('delete from message_reactions where scope = ? and message_id = ? and client_id = ?')
+      await this.#db
+        .prepare(
+          'delete from message_reactions where scope = ? and message_id = ? and client_id = ?',
+        )
         .run(scope, messageId, clientId);
       return;
     }
     if (!(MESSAGE_REACTION_EMOJIS as readonly string[]).includes(emoji)) {
       throw new AppError('INVALID_INPUT', '不支持的 reaction 表情');
     }
-    this.#db
+    await this.#db
       .prepare(
         `insert into message_reactions (scope, message_id, conversation_id, client_id, emoji, created_at)
          values (?, ?, ?, ?, ?, ?)
@@ -80,17 +82,17 @@ export class ReactionsService {
    * 整个 conversation 的聚合（§6.6）：按 (message_id, emoji) GROUP BY，count +
    * mine（当前 client 是否点过，chip 高亮用）。
    */
-  list(scope: string, conversationId: string, clientId: string): ReactionSummary[] {
+  async list(scope: string, conversationId: string, clientId: string): Promise<ReactionSummary[]> {
     this.#assertScope(scope);
     assertId(conversationId, 'conversationId');
     assertId(clientId, 'clientId');
-    const rows = this.#db
+    const rows = (await this.#db
       .prepare(
         `select message_id, emoji, count(*) as count, max(client_id = ?) as mine
          from message_reactions where scope = ? and conversation_id = ?
          group by message_id, emoji order by message_id asc, emoji asc`,
       )
-      .all(clientId, scope, conversationId) as ReactionRow[];
+      .all(clientId, scope, conversationId)) as ReactionRow[];
     return rows.map((row) => ({
       messageId: row.message_id,
       emoji: row.emoji,

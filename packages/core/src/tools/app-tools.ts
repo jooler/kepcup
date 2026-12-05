@@ -48,10 +48,10 @@ export interface AppToolFacade {
     connectionId?: string;
     serverId?: string;
     reason?: string;
-  }): {
+  }): Promise<{
     ok: boolean;
     message: string;
-  };
+  }>;
   /** 本机连接工具。 */
   localConnectors?: LocalConnectorToolFacade | undefined;
 }
@@ -95,7 +95,7 @@ export function buildAppTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const result = apps.requestConnection({
+      const result = await apps.requestConnection({
         ...(connector !== undefined ? { connector } : {}),
         ...(connectionId !== undefined ? { connectionId } : {}),
         ...(serverId !== undefined ? { serverId } : {}),

@@ -8,12 +8,12 @@ import type { ToolGateway } from '../gateway/index.js';
  * one — with RUN_READ_ONLY and the readable reason plus what was refused.
  * Null when the run may write.
  */
-export function readOnlyRefusal(
+export async function readOnlyRefusal(
   gateway: Pick<ToolGateway, 'writeDenial'>,
   identity: RunIdentity,
   refused: string,
-): ToolResult | null {
-  const denial = gateway.writeDenial(identity);
+): Promise<ToolResult | null> {
+  const denial = await gateway.writeDenial(identity);
   if (denial === null) return null;
   return { ok: false, content: `${denial}（${refused}）`, errorCode: 'RUN_READ_ONLY' };
 }

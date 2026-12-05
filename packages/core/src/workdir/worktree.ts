@@ -243,7 +243,9 @@ function inspectWorktreeMeta(worktreePath: string): WorktreeMetaResult {
   }
   if (backlink.length === 0) return { ok: false, reason: 'gitdir backlink is empty' };
   const expected = canonicalPath(pointer);
-  const named = canonicalPath(path.isAbsolute(backlink) ? backlink : path.resolve(metaDir, backlink));
+  const named = canonicalPath(
+    path.isAbsolute(backlink) ? backlink : path.resolve(metaDir, backlink),
+  );
   if (!sameCanonicalPath(named, expected)) {
     return { ok: false, reason: `gitdir backlink mismatch: ${named} vs ${expected}` };
   }
@@ -252,7 +254,10 @@ function inspectWorktreeMeta(worktreePath: string): WorktreeMetaResult {
 
 /** BOM / CRLF / surrounding quotes, first non-empty line (git metadata files). */
 function normalizeGitText(content: string): string {
-  return content.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return content
+    .replace(/^\uFEFF/, '')
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n');
 }
 
 function firstGitPathLine(content: string): string {
@@ -310,8 +315,15 @@ function worktreePointerError(worktreePath: string): string {
   const pointer = path.join(worktreePath, '.git');
   try {
     const stat = lstatSync(pointer);
-    const kind = stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : stat.isSymbolicLink() ? 'symlink' : 'other';
-    const content = stat.isFile() || stat.isSymbolicLink() ? readFileSync(pointer, 'utf8').slice(0, 400) : '';
+    const kind = stat.isFile()
+      ? 'file'
+      : stat.isDirectory()
+        ? 'directory'
+        : stat.isSymbolicLink()
+          ? 'symlink'
+          : 'other';
+    const content =
+      stat.isFile() || stat.isSymbolicLink() ? readFileSync(pointer, 'utf8').slice(0, 400) : '';
     return `worktree .git pointer unreadable (${kind}): ${JSON.stringify(content)} — ${inspected.reason}`;
   } catch (error) {
     return `worktree .git pointer missing (${error instanceof Error ? error.message : String(error)})`;
@@ -407,7 +419,11 @@ function parseCommitOid(text: string): string {
 function gitFailure(result: GitResult): string {
   const text = `${result.stderr}\n${result.stdout}`.trim();
   if (text.length === 0) return `git exited with ${String(result.code)}`;
-  return text.split(/\r?\n/).filter((line) => line.trim().length > 0).slice(-4).join(' / ');
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(-4)
+    .join(' / ');
 }
 
 export class WorktreeService {
@@ -457,10 +473,7 @@ export class WorktreeService {
     // one; `stash create` prints the commit oid and writes nothing.
     const stash = await git(['-C', workdirPath, 'stash', 'create']);
     if (stash.code !== 0) {
-      throw new AppError(
-        'WORKTREE_CREATE_FAILED',
-        `读取工作区当前状态失败：${gitFailure(stash)}`,
-      );
+      throw new AppError('WORKTREE_CREATE_FAILED', `读取工作区当前状态失败：${gitFailure(stash)}`);
     }
     let baseOid = parseCommitOid(stash.stdout);
     if (baseOid.length === 0) {
@@ -654,10 +667,7 @@ export class WorktreeService {
       '--',
     ]);
     if (patch.code !== 0) {
-      throw new AppError(
-        'WORKTREE_NOT_AVAILABLE',
-        `读取隔离目录改动失败：${gitFailure(patch)}`,
-      );
+      throw new AppError('WORKTREE_NOT_AVAILABLE', `读取隔离目录改动失败：${gitFailure(patch)}`);
     }
     if (patch.stdout.trim().length === 0) return { ok: true, empty: true };
     // A private directory (0700, random name) keeps a local attacker from
@@ -856,10 +866,14 @@ export class WorktreeService {
       } catch {
         return false;
       }
-      hashed = await git(['-C', workdirPath, 'hash-object', '-w', '--no-filters', '--stdin'], undefined, {
-        env,
-        stdin: target,
-      });
+      hashed = await git(
+        ['-C', workdirPath, 'hash-object', '-w', '--no-filters', '--stdin'],
+        undefined,
+        {
+          env,
+          stdin: target,
+        },
+      );
     } else {
       mode = (stat.mode & 0o111) !== 0 ? '100755' : '100644';
       hashed = await git(
@@ -910,7 +924,7 @@ export class WorktreeService {
   async reap(input: {
     workdirs: readonly string[];
     activeTasks: readonly Run[];
-    isMounted: (candidate: string) => boolean;
+    isMounted: (candidate: string) => Promise<boolean>;
     now: number;
     retentionMs?: number;
   }): Promise<string[]> {
@@ -947,7 +961,7 @@ export class WorktreeService {
         const canonical = canonicalPath(candidate);
         if (input.now - stat.mtimeMs < retention) continue;
         if (active.has(canonical)) continue;
-        if (input.isMounted(canonical)) continue;
+        if (await input.isMounted(canonical)) continue;
         // Only our own layout: `<basename>-<run tail>`, optionally with the
         // collision suffix (`-<6 chars>`) appended by #uniquePath.
         if (!/^[^/]+-[A-Za-z0-9]{4,8}(?:-[A-Za-z0-9]{4,8})?$/.test(entry)) continue;
@@ -956,7 +970,10 @@ export class WorktreeService {
           reaped.push(canonical);
         } catch (error) {
           this.#logger?.warn(
-            { worktreePath: canonical, error: error instanceof Error ? error.message : String(error) },
+            {
+              worktreePath: canonical,
+              error: error instanceof Error ? error.message : String(error),
+            },
             'orphan worktree removal failed',
           );
         }
@@ -969,14 +986,7 @@ export class WorktreeService {
     const meta = readWorktreeMeta(worktreePath);
     if (meta !== null) {
       const mainWorkdir = path.dirname(meta.gitCommonDir);
-      const removed = await git([
-        '-C',
-        mainWorkdir,
-        'worktree',
-        'remove',
-        '--force',
-        worktreePath,
-      ]);
+      const removed = await git(['-C', mainWorkdir, 'worktree', 'remove', '--force', worktreePath]);
       if (removed.code !== 0) {
         // The main checkout may be gone / renamed: remove by metadata path.
         const byGitDir = await git([
@@ -1165,7 +1175,8 @@ interface RestorePoint {
  * could not be backed up (oversized, unreadable, not a regular file) is
  * `skip` — restoring must never delete a user file it failed to snapshot.
  */
-type RestoreEntry = { rel: string; action: 'restore'; slot: string } | { rel: string; action: 'delete' | 'skip' };
+type RestoreEntry =
+  { rel: string; action: 'restore'; slot: string } | { rel: string; action: 'delete' | 'skip' };
 
 /**
  * Snapshot of the files an apply may touch plus the index file. `files` are

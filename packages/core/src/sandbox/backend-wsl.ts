@@ -4,7 +4,12 @@ import { randomBytes } from 'node:crypto';
 import { srtFilesystemFor, srtNetworkConfigFor } from './backend-srt.js';
 import { WslSetup, createWslRunner, type WslRunner } from './wsl/setup.js';
 import { encodeExecRequest, parseExecResponse } from './wsl/protocol.js';
-import { encodeMountSource, isValidMountpoint, planMounts, type MountRegistration } from './wsl/mounts.js';
+import {
+  encodeMountSource,
+  isValidMountpoint,
+  planMounts,
+  type MountRegistration,
+} from './wsl/mounts.js';
 import { distroCachePath, distroToWindowsPath, type DistroMount } from './wsl/paths.js';
 import { DISTRO_BASE_ENV, WSL_DISTRO_NAME, WSL_SHIM_BIN, WSL_USER } from './wsl/constants.js';
 import { readOnlyRoots } from './sensitive-paths.js';
@@ -32,9 +37,10 @@ export interface WslBackendOptions {
   registration: MountRegistration;
   /**
    * P06 distro toolchains: PATH prefix of the toolchains installed INSIDE the
-   * distro (EnvManager.distroToolchainPathPrefix, wired by start.ts).
+   * distro (EnvManager.distroToolchainPathPrefix, wired by start.ts). Async:
+   * the provider reads settings; `#distroEnv` awaits it when building a request.
    */
-  distroToolchainPrefix?: () => string | null;
+  distroToolchainPrefix?: () => Promise<string | null>;
   /** Injectable runner (tests); defaults to the production wsl.exe runner. */
   runner?: WslRunner;
   /**
@@ -127,7 +133,7 @@ export class WslSandboxBackend implements SandboxBackend {
 
     // 红线：plan the mounts against the registration; any rejection refuses
     // the whole command (mounts.ts).
-    const plan = planMounts(req.policy, {
+    const plan = await planMounts(req.policy, {
       cwd: req.cwd,
       registration: this.#opts.registration,
       cacheDirs: this.#opts.cacheDirs,
@@ -139,8 +145,12 @@ export class WslSandboxBackend implements SandboxBackend {
       skipReadOnlyRoots: readOnlyRoots(this.#opts.platform),
     });
     if (plan.rejections.length > 0 || plan.distroCwd === null) {
-      const detail = plan.rejections.map((entry) => `${entry.kind}:${entry.path}（${entry.reason}）`).join('；');
-      throw new Error(`SANDBOX_POLICY_DENIED: 策略中包含未登记的 Windows 路径，拒绝在发行版内执行：${detail}`);
+      const detail = plan.rejections
+        .map((entry) => `${entry.kind}:${entry.path}（${entry.reason}）`)
+        .join('；');
+      throw new Error(
+        `SANDBOX_POLICY_DENIED: 策略中包含未登记的 Windows 路径，拒绝在发行版内执行：${detail}`,
+      );
     }
 
     await this.#ensureMounts(plan.mounts, req.signal);
@@ -156,7 +166,7 @@ export class WslSandboxBackend implements SandboxBackend {
         readOnly: plan.distroReadOnlys,
         denyRead: plan.distroDenyReads,
         network: req.policy.network,
-        env: this.#distroEnv(req.policy),
+        env: await this.#distroEnv(req.policy),
       };
 
       // BR-P12-005: the result record must echo this one-time nonce —
@@ -182,7 +192,10 @@ export class WslSandboxBackend implements SandboxBackend {
       if (run.error !== undefined) {
         throw new Error(`SANDBOX_EXEC_FAILED: 无法启动发行版内沙箱进程：${run.error}`);
       }
-      const { result, stdout, stderr } = parseExecResponse({ stdout: run.stdout, stderr: run.stderr }, { expectedNonce: nonce });
+      const { result, stdout, stderr } = parseExecResponse(
+        { stdout: run.stdout, stderr: run.stderr },
+        { expectedNonce: nonce },
+      );
       return {
         exitCode: result.exitCode,
         stdout,
@@ -206,16 +219,21 @@ export class WslSandboxBackend implements SandboxBackend {
   readonly #mountRefs = new Map<string, number>();
 
   /** Idempotently mounts every planned directory (root script via kepcup-mount). */
-  async #ensureMounts(
-    mounts: readonly DistroMount[],
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async #ensureMounts(mounts: readonly DistroMount[], signal?: AbortSignal): Promise<void> {
     for (const mount of mounts) {
       if (!isValidMountpoint(mount.mountpoint)) {
         throw new Error(`SANDBOX_POLICY_DENIED: 挂载点形状非法：${mount.mountpoint}`);
       }
       const result = await this.#setup.runMount(
-        ['mount', '--src-b64', encodeMountSource(mount.source), '--mountpoint', mount.mountpoint, '--mode', mount.mode],
+        [
+          'mount',
+          '--src-b64',
+          encodeMountSource(mount.source),
+          '--mountpoint',
+          mount.mountpoint,
+          '--mode',
+          mount.mode,
+        ],
         { signal },
       );
       if (result.exitCode !== 0) {
@@ -255,7 +273,10 @@ export class WslSandboxBackend implements SandboxBackend {
       } catch (error) {
         try {
           this.#opts.logger.warn(
-            { mountpoint: mount.mountpoint, error: error instanceof Error ? error.message : String(error) },
+            {
+              mountpoint: mount.mountpoint,
+              error: error instanceof Error ? error.message : String(error),
+            },
             'kepcup-mount umount failed (best-effort cleanup)',
           );
         } catch {
@@ -270,14 +291,14 @@ export class WslSandboxBackend implements SandboxBackend {
    * request — the policy's own PATH and cache variables win, and the host
    * PATH never crosses into the distro. Same allowlist semantics as the srt
    * backend's childEnvFor (BR-P02-008). */
-  #distroEnv(policy: SandboxPolicy): Record<string, string> {
+  async #distroEnv(policy: SandboxPolicy): Promise<Record<string, string>> {
     const env: Record<string, string> = { ...DISTRO_BASE_ENV };
     for (const [key, value] of Object.entries(policy.env)) {
       if (key === 'PATH') {
         // In-distro PATH: distro toolchain bins (P06 linux entries) + the
         // rootfs system paths. The Windows PATH never crosses into the
         // distro (interop.appendWindowsPath=false also hides it).
-        const prefix = this.#opts.distroToolchainPrefix?.() ?? null;
+        const prefix = (await this.#opts.distroToolchainPrefix?.()) ?? null;
         env[key] = prefix !== null ? `${prefix}:${DISTRO_BASE_PATH}` : DISTRO_BASE_PATH;
         continue;
       }

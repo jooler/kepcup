@@ -25,22 +25,20 @@ const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * `preset:{shape}:{color}` values never touch the disk here.
  */
 export class BotAvatarService {
-  constructor(
-    private readonly deps: { paths: AppPaths; clock: Clock; bots: BotsService },
-  ) {}
+  constructor(private readonly deps: { paths: AppPaths; clock: Clock; bots: BotsService }) {}
 
   #avatarDir(botId: string): string {
     return path.join(this.deps.paths.home, 'bots', botId, 'avatar');
   }
 
-  upload(botId: string, mime: string, bytes: Buffer): Bot {
+  async upload(botId: string, mime: string, bytes: Buffer): Promise<Bot> {
     const ext = EXT_BY_MIME[mime];
     if (!ext) throw new AppError('INVALID_INPUT', `Unsupported avatar mime: ${mime}`);
     if (bytes.byteLength === 0) throw new AppError('INVALID_INPUT', 'Avatar file is empty');
     if (bytes.byteLength > MAX_AVATAR_BYTES) {
       throw new AppError('INVALID_INPUT', 'Avatar file is too large (max 3 MB)');
     }
-    const bot = this.deps.bots.getOrThrow(botId);
+    const bot = await this.deps.bots.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
@@ -62,14 +60,14 @@ export class BotAvatarService {
       if (entry !== fileName) rmSync(path.join(dir, entry), { force: true });
     }
     // setAvatar（非 update）：访谈期间上传头像不得提前改写 bots.name。
-    return this.deps.bots.setAvatar(botId, `upload:${fileName}`);
+    return await this.deps.bots.setAvatar(botId, `upload:${fileName}`);
   }
 
-  read(botId: string, file: string): { mime: string; base64: string } {
+  async read(botId: string, file: string): Promise<{ mime: string; base64: string }> {
     if (!FILE_NAME_RE.test(file) || file.includes('..')) {
       throw new AppError('INVALID_INPUT', 'Invalid avatar file name');
     }
-    const previous = this.deps.bots.get(botId)?.avatar ?? null;
+    const previous = (await this.deps.bots.get(botId))?.avatar ?? null;
     if (previous !== `upload:${file}`) {
       throw new AppError('NOT_FOUND', `Avatar ${file} is not current for bot ${botId}`);
     }

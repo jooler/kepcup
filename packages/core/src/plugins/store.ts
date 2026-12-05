@@ -1,5 +1,5 @@
 import type { PluginItemKind } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 /**
  * Ledger for the plugin system (D104, docs/design/51-plugin-system.md §7):
@@ -92,38 +92,38 @@ function pluginFromRow(row: PluginDbRow): PluginRow {
 }
 
 export class PluginStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
 
-  constructor(db: SqliteDatabase) {
+  constructor(db: Database) {
     this.#db = db;
   }
 
   /** All plugins, oldest install first (stable for the UI list). */
-  list(): PluginRow[] {
-    const rows = this.#db
+  async list(): Promise<PluginRow[]> {
+    const rows = (await this.#db
       .prepare('select * from plugins order by installed_at asc, id asc')
-      .all() as PluginDbRow[];
+      .all()) as PluginDbRow[];
     return rows.map(pluginFromRow);
   }
 
-  get(id: string): PluginRow | null {
-    const row = this.#db.prepare('select * from plugins where id = ?').get(id) as
+  async get(id: string): Promise<PluginRow | null> {
+    const row = (await this.#db.prepare('select * from plugins where id = ?').get(id)) as
       PluginDbRow | undefined;
     return row === undefined ? null : pluginFromRow(row);
   }
 
   /** Rows with an update in flight (`update_to IS NOT NULL`) — crash recovery reads these first. */
-  listUpdating(): PluginRow[] {
-    const rows = this.#db
+  async listUpdating(): Promise<PluginRow[]> {
+    const rows = (await this.#db
       .prepare(
         'select * from plugins where update_to is not null order by installed_at asc, id asc',
       )
-      .all() as PluginDbRow[];
+      .all()) as PluginDbRow[];
     return rows.map(pluginFromRow);
   }
 
-  insert(row: PluginRow): void {
-    this.#db
+  async insert(row: PluginRow): Promise<void> {
+    await this.#db
       .prepare(
         `insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -146,7 +146,7 @@ export class PluginStore {
       );
   }
 
-  update(id: string, patch: PluginRowPatch): void {
+  async update(id: string, patch: PluginRowPatch): Promise<void> {
     const columns: string[] = [];
     const values: Array<string | number | null> = [];
     if (patch.version !== undefined) {
@@ -194,48 +194,50 @@ export class PluginStore {
       values.push(patch.updatedAt);
     }
     if (columns.length === 0) return;
-    this.#db.prepare(`update plugins set ${columns.join(', ')} where id = ?`).run(...values, id);
+    await this.#db
+      .prepare(`update plugins set ${columns.join(', ')} where id = ?`)
+      .run(...values, id);
   }
 
   /** Deletes the plugin row; `plugin_items` rows go with it (FK ON DELETE CASCADE). */
-  delete(id: string): void {
-    this.#db.prepare('delete from plugins where id = ?').run(id);
+  async delete(id: string): Promise<void> {
+    await this.#db.prepare('delete from plugins where id = ?').run(id);
   }
 
   /** Every ledger item of one plugin (all kinds, insertion order). */
-  items(pluginId: string): Array<{ kind: PluginItemKind; ref: string }> {
-    const rows = this.#db
+  async items(pluginId: string): Promise<Array<{ kind: PluginItemKind; ref: string }>> {
+    const rows = (await this.#db
       .prepare('select kind, ref from plugin_items where plugin_id = ? order by rowid asc')
-      .all(pluginId) as ItemDbRow[];
+      .all(pluginId)) as ItemDbRow[];
     return rows.map((row) => ({ kind: row.kind as PluginItemKind, ref: row.ref }));
   }
 
   /** Ledger refs of one kind, in insertion order (rowid). */
-  refs(pluginId: string, kind: PluginItemKind): string[] {
-    const rows = this.#db
+  async refs(pluginId: string, kind: PluginItemKind): Promise<string[]> {
+    const rows = (await this.#db
       .prepare('select ref from plugin_items where plugin_id = ? and kind = ? order by rowid asc')
-      .all(pluginId, kind) as Array<{ ref: string }>;
+      .all(pluginId, kind)) as Array<{ ref: string }>;
     return rows.map((row) => row.ref);
   }
 
   /** Registers a projected item BEFORE it is written; idempotent. */
-  addItem(pluginId: string, kind: PluginItemKind, ref: string): void {
-    this.#db
+  async addItem(pluginId: string, kind: PluginItemKind, ref: string): Promise<void> {
+    await this.#db
       .prepare('insert or ignore into plugin_items (plugin_id, kind, ref) values (?, ?, ?)')
       .run(pluginId, kind, ref);
   }
 
-  removeItem(pluginId: string, kind: PluginItemKind, ref: string): void {
-    this.#db
+  async removeItem(pluginId: string, kind: PluginItemKind, ref: string): Promise<void> {
+    await this.#db
       .prepare('delete from plugin_items where plugin_id = ? and kind = ? and ref = ?')
       .run(pluginId, kind, ref);
   }
 
   /** Which plugin owns a projected item (the `plugin_items_ref` index serves this lookup). */
-  ownerOf(kind: PluginItemKind, ref: string): string | null {
-    const row = this.#db
+  async ownerOf(kind: PluginItemKind, ref: string): Promise<string | null> {
+    const row = (await this.#db
       .prepare('select plugin_id from plugin_items where kind = ? and ref = ? limit 1')
-      .get(kind, ref) as { plugin_id: string } | undefined;
+      .get(kind, ref)) as { plugin_id: string } | undefined;
     return row === undefined ? null : row.plugin_id;
   }
 }

@@ -13,7 +13,7 @@ import {
   type ProjectPluginConnection,
   type ProjectPluginConnectionKind,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from './bots.js';
@@ -26,7 +26,7 @@ export interface ProjectMember {
 
 /** 注入模型校验用的插件目录（`PluginStore` 的子集，由 start.ts 接线）。 */
 export interface PluginDirectory {
-  installed(id: string): boolean;
+  installed(id: string): Promise<boolean>;
 }
 
 /**
@@ -35,21 +35,22 @@ export interface PluginDirectory {
  * 各连接表，写入校验与读路径保持解耦。
  */
 export interface ProjectConnectionDirectory {
-  ownerOf(kind: ProjectPluginConnectionKind, refId: string): string | null;
+  ownerOf(kind: ProjectPluginConnectionKind, refId: string): Promise<string | null>;
 }
 
 export interface ProjectsDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   conversations: ConversationsService;
   bots: BotsService;
   /** Removal cascade (workspace / grants / approvals / runs) lives in lifecycle. */
   removeMemberCascade(conversationId: string, botId: string): Promise<void>;
-  publishConversation(conversationId: string): void;
+  /** Re-reads the conversation and broadcasts it; awaited so a failed publish surfaces. */
+  publishConversation(conversationId: string): Promise<void>;
   /** Visible (non-internal) system message in the conversation; Bots see it in context. */
-  appendSystemEvent(input: { conversationId: string; event: string; text: string }): void;
+  appendSystemEvent(input: { conversationId: string; event: string; text: string }): Promise<void>;
   /** Label of the conversation's bound workdir (for the "member joined" message), or null. */
-  workdirLabelOf(conversationId: string): string | null;
+  workdirLabelOf(conversationId: string): Promise<string | null>;
   /** P2 注入模型：`projects.plugins.set` 写后广播（扩展中心 / 右栏刷新）。 */
   emitPluginsChanged(pluginIds: string[]): void;
   /** 数据卫生清理失败只记日志（不能反向让删除动作报错）；未接线时静默。 */
@@ -85,7 +86,7 @@ export class ProjectsService {
     this.#connectionDirectory = directory;
   }
 
-  create(
+  async create(
     input: {
       title: string;
       goal?: string | null;
@@ -95,7 +96,7 @@ export class ProjectsService {
       principalIds?: string[] | undefined;
     },
     opts?: { leadPrincipalId?: string | null } | undefined,
-  ): Conversation {
+  ): Promise<Conversation> {
     const title = input.title.trim();
     if (title.length === 0) {
       throw new AppError('INVALID_INPUT', '项目组名称不能为空');
@@ -114,7 +115,7 @@ export class ProjectsService {
       throw new AppError('INVALID_INPUT', '负责人必须是项目成员');
     }
     for (const botId of unique) {
-      const bot = this.deps.bots.get(botId);
+      const bot = await this.deps.bots.get(botId);
       if (!bot || bot.status !== 'active') {
         throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
       }
@@ -136,157 +137,168 @@ export class ProjectsService {
 
     const id = newId('conv');
     const now = this.deps.clock.now();
-    const run = this.deps.db.transaction(() => {
-      this.deps.db
-        .prepare(
-          "insert into conversations (id, type, title, goal, lead_bot_id, created_at) values (?, 'project', ?, ?, ?, ?)",
-        )
-        .run(id, title, input.goal?.trim() || null, input.leadBotId, now);
-      for (const botId of unique) {
-        this.deps.db
+    await this.deps.db.transaction(
+      async (tx) => {
+        await tx
           .prepare(
-            'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+            "insert into conversations (id, type, title, goal, lead_bot_id, created_at) values (?, 'project', ?, ?, ?, ?)",
           )
-          .run(id, botId, now);
-      }
-      if (hasPrincipalRoster) {
-        if (leadPrincipalId !== null) {
-          this.deps.db
+          .run(id, title, input.goal?.trim() || null, input.leadBotId, now);
+        for (const botId of unique) {
+          await tx
             .prepare(
-              "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'lead', ?)",
+              'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
             )
-            .run(id, leadPrincipalId, now);
+            .run(id, botId, now);
         }
-        for (const principalId of memberPrincipalIds) {
-          this.deps.db
-            .prepare(
-              "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
-            )
-            .run(id, principalId.trim(), now);
+        if (hasPrincipalRoster) {
+          if (leadPrincipalId !== null) {
+            await tx
+              .prepare(
+                "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'lead', ?)",
+              )
+              .run(id, leadPrincipalId, now);
+          }
+          for (const principalId of memberPrincipalIds) {
+            await tx
+              .prepare(
+                "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
+              )
+              .run(id, principalId.trim(), now);
+          }
         }
-      }
-    });
-    run.immediate();
-    const conversation = this.deps.conversations.getOrThrow(id);
-    this.deps.publishConversation(id);
+      },
+      { mode: 'immediate' },
+    );
+    const conversation = await this.deps.conversations.getOrThrow(id);
+    await this.deps.publishConversation(id);
     return conversation;
   }
 
   /** Replaces the lead with an existing member (a visible system event follows). */
-  setLead(conversationId: string, botId: string): Conversation {
-    const conversation = this.#requireProject(conversationId);
-    const bot = this.deps.bots.get(botId);
+  async setLead(conversationId: string, botId: string): Promise<Conversation> {
+    const conversation = await this.#requireProject(conversationId);
+    const bot = await this.deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
       throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
     }
     if (bot.systemRole === 'butler') {
       throw new AppError('INVALID_INPUT', '管家不能加入项目组');
     }
-    if (!this.deps.conversations.memberBotIds(conversationId).includes(botId)) {
+    if (!(await this.deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       throw new AppError('NOT_FOUND', '该 Bot 不是项目成员');
     }
     if (conversation.leadBotId === botId) return conversation;
 
-    this.deps.db
+    await this.deps.db
       .prepare('update conversations set lead_bot_id = ? where id = ?')
       .run(botId, conversationId);
     const name = bot.profile.identity.name || bot.name;
-    this.deps.appendSystemEvent({
+    await this.deps.appendSystemEvent({
       conversationId,
       event: 'project_lead_changed',
       text: `负责人已更换为 ${name}`,
     });
-    const updated = this.deps.conversations.getOrThrow(conversationId);
-    this.deps.publishConversation(conversationId);
+    const updated = await this.deps.conversations.getOrThrow(conversationId);
+    await this.deps.publishConversation(conversationId);
     return updated;
   }
 
-  update(conversationId: string, patch: { title?: string; goal?: string | null }): Conversation {
-    this.#requireProject(conversationId);
+  async update(
+    conversationId: string,
+    patch: { title?: string; goal?: string | null },
+  ): Promise<Conversation> {
+    await this.#requireProject(conversationId);
     if (patch.title !== undefined) {
       const title = patch.title.trim();
       if (title.length === 0) {
         throw new AppError('INVALID_INPUT', '项目组名称不能为空');
       }
-      this.deps.db
+      await this.deps.db
         .prepare('update conversations set title = ? where id = ?')
         .run(title, conversationId);
     }
     if (patch.goal !== undefined) {
       this.#validateGoal(patch.goal);
-      this.deps.db
+      await this.deps.db
         .prepare('update conversations set goal = ? where id = ?')
         .run(patch.goal?.trim() || null, conversationId);
     }
-    const conversation = this.deps.conversations.getOrThrow(conversationId);
-    this.deps.publishConversation(conversationId);
+    const conversation = await this.deps.conversations.getOrThrow(conversationId);
+    await this.deps.publishConversation(conversationId);
     return conversation;
   }
 
-  addMembers(conversationId: string, botIds: string[]): ProjectMember[] {
-    this.#requireProject(conversationId);
-    const existing = new Set(this.deps.conversations.memberBotIds(conversationId));
+  async addMembers(conversationId: string, botIds: string[]): Promise<ProjectMember[]> {
+    await this.#requireProject(conversationId);
+    const existing = new Set(await this.deps.conversations.memberBotIds(conversationId));
     const now = this.deps.clock.now();
     const joined: string[] = [];
-    const run = this.deps.db.transaction(() => {
-      for (const botId of [...new Set(botIds)]) {
-        if (existing.has(botId)) continue;
-        const bot = this.deps.bots.get(botId);
-        if (!bot || bot.status !== 'active') {
-          throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
+    await this.deps.db.transaction(
+      async (tx) => {
+        for (const botId of [...new Set(botIds)]) {
+          if (existing.has(botId)) continue;
+          const bot = await this.deps.bots.get(botId, tx);
+          if (!bot || bot.status !== 'active') {
+            throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
+          }
+          if (bot.systemRole === 'butler') {
+            throw new AppError('INVALID_INPUT', '管家不能加入项目组');
+          }
+          await tx
+            .prepare(
+              'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+            )
+            .run(conversationId, botId, now);
+          joined.push(botId);
         }
-        if (bot.systemRole === 'butler') {
-          throw new AppError('INVALID_INPUT', '管家不能加入项目组');
-        }
-        this.deps.db
-          .prepare(
-            'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
-          )
-          .run(conversationId, botId, now);
-        joined.push(botId);
-      }
-    });
-    run.immediate();
+      },
+      { mode: 'immediate' },
+    );
     // One visible system event per new member (Bots see it in context).
-    const workdirLabel = this.deps.workdirLabelOf(conversationId);
+    const workdirLabel = await this.deps.workdirLabelOf(conversationId);
     for (const botId of joined) {
-      const bot = this.deps.bots.get(botId);
+      const bot = await this.deps.bots.get(botId);
       const name = bot ? bot.profile.identity.name || bot.name : botId;
       const text =
         workdirLabel === null
           ? `${name} 已加入项目组`
           : `${name} 已加入项目组，获得工作目录「${workdirLabel}」的读写权限`;
-      this.deps.appendSystemEvent({ conversationId, event: 'project_member_joined', text });
+      await this.deps.appendSystemEvent({
+        conversationId,
+        event: 'project_member_joined',
+        text,
+      });
     }
-    const members = this.members(conversationId);
-    this.deps.publishConversation(conversationId);
+    const members = await this.members(conversationId);
+    await this.deps.publishConversation(conversationId);
     return members;
   }
 
   /** Validates membership, then runs the removal cascade (03-data-model.md). */
   async removeMember(conversationId: string, botId: string): Promise<void> {
-    const conversation = this.#requireProject(conversationId);
-    if (!this.deps.conversations.memberBotIds(conversationId).includes(botId)) {
+    const conversation = await this.#requireProject(conversationId);
+    if (!(await this.deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       throw new AppError('NOT_FOUND', '该 Bot 不是项目成员');
     }
     if (conversation.leadBotId === botId) {
       throw new AppError('PROJECT_LEAD_REQUIRED', '请先更换项目负责人');
     }
     await this.deps.removeMemberCascade(conversationId, botId);
-    this.deps.publishConversation(conversationId);
+    await this.deps.publishConversation(conversationId);
   }
 
-  members(conversationId: string): ProjectMember[] {
-    const rows = this.deps.db
+  async members(conversationId: string): Promise<ProjectMember[]> {
+    const rows = (await this.deps.db
       .prepare(
         // bot_id breaks join-time ties (a project's founders share one joined_at)
         // so this order matches memberPreviews() — the avatar layout seeds on it.
         'select m.bot_id as bot_id, m.joined_at as joined_at from conversation_members m where m.conversation_id = ? order by m.joined_at, m.bot_id',
       )
-      .all(conversationId) as MemberRow[];
+      .all(conversationId)) as MemberRow[];
     const members: ProjectMember[] = [];
     for (const row of rows) {
-      const bot = this.deps.bots.get(row.bot_id);
+      const bot = await this.deps.bots.get(row.bot_id);
       if (bot) members.push({ bot, joinedAt: row.joined_at });
     }
     return members;
@@ -297,23 +309,25 @@ export class ProjectsService {
    * `limit` members in join order, from one joined query — no per-member
    * `bots.get` / profile parse on every `conversations.list`.
    */
-  memberPreviews(
+  async memberPreviews(
     conversationId: string,
     limit: number = PROJECT_MEMBER_PREVIEW_MAX,
-  ): Array<{
-    id: string;
-    name: string;
-    avatar: string | null;
-    avatarMask: BotAvatarMask;
-    avatarPadding: number;
-    /** 成员 Bot 的强调色；未显式设置时不带该字段（渲染端回退预置头像色）。 */
-    accentColor?: BotAccentColor;
-  }> {
-    const rows = this.deps.db
+  ): Promise<
+    Array<{
+      id: string;
+      name: string;
+      avatar: string | null;
+      avatarMask: BotAvatarMask;
+      avatarPadding: number;
+      /** 成员 Bot 的强调色；未显式设置时不带该字段（渲染端回退预置头像色）。 */
+      accentColor?: BotAccentColor;
+    }>
+  > {
+    const rows = (await this.deps.db
       .prepare(
         'select b.id as id, b.name as name, b.avatar as avatar, b.avatar_mask as avatarMask, b.avatar_padding as avatarPadding, b.accent_color as accentColor from conversation_members m join bots b on b.id = m.bot_id where m.conversation_id = ? order by m.joined_at, m.bot_id limit ?',
       )
-      .all(conversationId, limit) as Array<{
+      .all(conversationId, limit)) as Array<{
       id: string;
       name: string;
       avatar: string | null;
@@ -336,10 +350,10 @@ export class ProjectsService {
    * P2 注入模型：该项目会话内叠加授权的插件 id（`project_plugins`，按 plugin_id
    * 排序稳定）。读路径——运行时装配一次读取，不进缓存。
    */
-  pluginsOf(conversationId: string): string[] {
-    const rows = this.deps.db
+  async pluginsOf(conversationId: string): Promise<string[]> {
+    const rows = (await this.deps.db
       .prepare('select plugin_id from project_plugins where conversation_id = ? order by plugin_id')
-      .all(conversationId) as Array<{ plugin_id: string }>;
+      .all(conversationId)) as Array<{ plugin_id: string }>;
     return rows.map((row) => row.plugin_id);
   }
 
@@ -348,37 +362,39 @@ export class ProjectsService {
    * 项目组；每个 pluginId 都须已安装（经注入的插件目录）。只对「该项目会话内的
    * 对话轮与任务」生效，不修改成员 Bot 的个人配置。
    */
-  setPlugins(conversationId: string, pluginIds: string[]): string[] {
-    this.#requireProject(conversationId);
+  async setPlugins(conversationId: string, pluginIds: string[]): Promise<string[]> {
+    await this.#requireProject(conversationId);
     const unique = [...new Set(pluginIds)].sort();
     // 与 setBotPlugins 一致：新旧并集广播，被移除的插件视图同样要刷新。
-    const previous = new Set(this.pluginsOf(conversationId));
+    const previous = new Set(await this.pluginsOf(conversationId));
     for (const pluginId of unique) {
-      if (!this.#pluginDirectory?.installed(pluginId)) {
+      if (!(await this.#pluginDirectory?.installed(pluginId))) {
         throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能授权给项目组`);
       }
     }
     const removed = [...previous].filter((pluginId) => !unique.includes(pluginId));
-    const run = this.deps.db.transaction(() => {
-      this.deps.db
-        .prepare('delete from project_plugins where conversation_id = ?')
-        .run(conversationId);
-      for (const pluginId of unique) {
-        this.deps.db
-          .prepare('insert into project_plugins (conversation_id, plugin_id) values (?, ?)')
-          .run(conversationId, pluginId);
-      }
-      // 插件从项目停用时，它的连接授权一并清掉：重新启用不会静默恢复旧选择。
-      for (const pluginId of removed) {
-        this.deps.db
-          .prepare(
-            'delete from project_plugin_connections where conversation_id = ? and plugin_id = ?',
-          )
-          .run(conversationId, pluginId);
-      }
-    });
-    run.immediate();
-    this.deps.publishConversation(conversationId);
+    await this.deps.db.transaction(
+      async (tx) => {
+        await tx
+          .prepare('delete from project_plugins where conversation_id = ?')
+          .run(conversationId);
+        for (const pluginId of unique) {
+          await tx
+            .prepare('insert into project_plugins (conversation_id, plugin_id) values (?, ?)')
+            .run(conversationId, pluginId);
+        }
+        // 插件从项目停用时，它的连接授权一并清掉：重新启用不会静默恢复旧选择。
+        for (const pluginId of removed) {
+          await tx
+            .prepare(
+              'delete from project_plugin_connections where conversation_id = ? and plugin_id = ?',
+            )
+            .run(conversationId, pluginId);
+        }
+      },
+      { mode: 'immediate' },
+    );
+    await this.deps.publishConversation(conversationId);
     this.deps.emitPluginsChanged([...new Set([...unique, ...previous])]);
     return unique;
   }
@@ -388,13 +404,13 @@ export class ProjectsService {
    * （`project_plugin_connections`；按 plugin_id / kind / ref_id 排序稳定）。读路径——
    * 运行时装配一次读取，不进缓存。
    */
-  pluginConnectionsOf(conversationId: string): ProjectPluginConnection[] {
-    return this.deps.db
+  async pluginConnectionsOf(conversationId: string): Promise<ProjectPluginConnection[]> {
+    return (await this.deps.db
       .prepare(
         `select plugin_id as pluginId, kind, ref_id as refId from project_plugin_connections
          where conversation_id = ? order by plugin_id, kind, ref_id`,
       )
-      .all(conversationId) as ProjectPluginConnection[];
+      .all(conversationId)) as ProjectPluginConnection[];
   }
 
   /**
@@ -403,20 +419,20 @@ export class ProjectsService {
    * 必须属于该插件的该 kind 连接（属主经注入的连接目录解析）。只对「该项目会话内的
    * 对话轮与任务」生效，不修改成员 Bot 的个人配置。
    */
-  setPluginConnections(
+  async setPluginConnections(
     conversationId: string,
     pluginId: string,
     kind: ProjectPluginConnectionKind,
     refIds: string[],
-  ): string[] {
-    this.#requireProject(conversationId);
-    if (!this.#pluginDirectory?.installed(pluginId)) {
+  ): Promise<string[]> {
+    await this.#requireProject(conversationId);
+    if (!(await this.#pluginDirectory?.installed(pluginId))) {
       throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能授权给项目组`);
     }
     // 与 UI 的禁用门槛同一口径（审查 M1）：插件必须已在本项目启用。否则直调 RPC 可以
     // 为「项目没启用」的插件建授权行，而成员 Bot 个人启用该插件时它会额外生效，
     // 等于绕过 `extraPluginIds = 个人插件 ∪ 项目插件` 这道门。
-    const enabled = this.deps.db
+    const enabled = await this.deps.db
       .prepare('select 1 from project_plugins where conversation_id = ? and plugin_id = ?')
       .get(conversationId, pluginId);
     if (enabled === undefined) {
@@ -428,32 +444,31 @@ export class ProjectsService {
     }
     const unique = [...new Set(refIds)].sort();
     for (const refId of unique) {
-      const owner = directory.ownerOf(kind, refId);
+      const owner = await directory.ownerOf(kind, refId);
       if (owner !== pluginId) {
-        throw new AppError(
-          'INVALID_INPUT',
-          `连接 ${refId} 不属于插件 ${pluginId} 的 ${kind} 连接`,
-        );
+        throw new AppError('INVALID_INPUT', `连接 ${refId} 不属于插件 ${pluginId} 的 ${kind} 连接`);
       }
     }
     const now = this.deps.clock.now();
-    const run = this.deps.db.transaction(() => {
-      this.deps.db
-        .prepare(
-          'delete from project_plugin_connections where conversation_id = ? and plugin_id = ? and kind = ?',
-        )
-        .run(conversationId, pluginId, kind);
-      for (const refId of unique) {
-        this.deps.db
+    await this.deps.db.transaction(
+      async (tx) => {
+        await tx
           .prepare(
-            `insert into project_plugin_connections (conversation_id, plugin_id, kind, ref_id, created_at)
-             values (?, ?, ?, ?, ?)`,
+            'delete from project_plugin_connections where conversation_id = ? and plugin_id = ? and kind = ?',
           )
-          .run(conversationId, pluginId, kind, refId, now);
-      }
-    });
-    run.immediate();
-    this.deps.publishConversation(conversationId);
+          .run(conversationId, pluginId, kind);
+        for (const refId of unique) {
+          await tx
+            .prepare(
+              `insert into project_plugin_connections (conversation_id, plugin_id, kind, ref_id, created_at)
+             values (?, ?, ?, ?, ?)`,
+            )
+            .run(conversationId, pluginId, kind, refId, now);
+        }
+      },
+      { mode: 'immediate' },
+    );
+    await this.deps.publishConversation(conversationId);
     this.deps.emitPluginsChanged([pluginId]);
     return unique;
   }
@@ -469,36 +484,46 @@ export class ProjectsService {
    * 三个 kind 串行清理，第一个失败会连带后面的一起跳过。所以这里失败只 warn 并返回 0，
    * 保留残留行（与修之前的表现一致）而不是回滚 / 阻断删除。
    */
-  purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+  async purgeConnections(
+    kind: ProjectPluginConnectionKind,
+    refIds: readonly string[],
+  ): Promise<number> {
     try {
-      return this.#purgeConnections(kind, refIds);
+      return await this.#purgeConnections(kind, refIds);
     } catch (error) {
       this.deps.logger?.warn(
-        { kind, refIds: refIds.length, error: error instanceof Error ? error.message : String(error) },
+        {
+          kind,
+          refIds: refIds.length,
+          error: error instanceof Error ? error.message : String(error),
+        },
         'project connection purge failed (leftover rows kept)',
       );
       return 0;
     }
   }
 
-  #purgeConnections(kind: ProjectPluginConnectionKind, refIds: readonly string[]): number {
+  async #purgeConnections(
+    kind: ProjectPluginConnectionKind,
+    refIds: readonly string[],
+  ): Promise<number> {
     const unique = [...new Set(refIds)].filter((refId) => refId.length > 0);
     if (unique.length === 0) return 0;
     const placeholders = unique.map(() => '?').join(', ');
-    const affected = this.deps.db
+    const affected = (await this.deps.db
       .prepare(
         `select distinct conversation_id from project_plugin_connections
          where kind = ? and ref_id in (${placeholders})`,
       )
-      .all(kind, ...unique) as Array<{ conversation_id: string }>;
+      .all(kind, ...unique)) as Array<{ conversation_id: string }>;
     if (affected.length === 0) return 0;
     // 单条语句删除即可；悬空 refId 本来也不会在运行时装进授权集。
-    this.deps.db
+    await this.deps.db
       .prepare(
         `delete from project_plugin_connections where kind = ? and ref_id in (${placeholders})`,
       )
       .run(kind, ...unique);
-    for (const row of affected) this.deps.publishConversation(row.conversation_id);
+    for (const row of affected) await this.deps.publishConversation(row.conversation_id);
     return affected.length;
   }
 
@@ -506,35 +531,37 @@ export class ProjectsService {
    * D105 P2：插件卸载时清掉所有项目对该 id 的叠加授权（幂等；行级删除即可，
    * 各项目视图经 conversation 事件刷新）。
    */
-  removePluginFromAll(pluginId: string): void {
-    const rows = this.deps.db
+  async removePluginFromAll(pluginId: string): Promise<void> {
+    const rows = (await this.deps.db
       .prepare(
         `select distinct conversation_id from project_plugins where plugin_id = ?
          union select distinct conversation_id from project_plugin_connections where plugin_id = ?`,
       )
-      .all(pluginId, pluginId) as Array<{ conversation_id: string }>;
-    this.deps.db.prepare('delete from project_plugins where plugin_id = ?').run(pluginId);
-    this.deps.db.prepare('delete from project_plugin_connections where plugin_id = ?').run(pluginId);
-    for (const row of rows) this.deps.publishConversation(row.conversation_id);
+      .all(pluginId, pluginId)) as Array<{ conversation_id: string }>;
+    await this.deps.db.prepare('delete from project_plugins where plugin_id = ?').run(pluginId);
+    await this.deps.db
+      .prepare('delete from project_plugin_connections where plugin_id = ?')
+      .run(pluginId);
+    for (const row of rows) await this.deps.publishConversation(row.conversation_id);
   }
 
-  leadOf(conversationId: string): string | null {
-    const row = this.deps.db
+  async leadOf(conversationId: string): Promise<string | null> {
+    const row = (await this.deps.db
       .prepare('select lead_bot_id as lead_bot_id from conversations where id = ?')
-      .get(conversationId) as { lead_bot_id: string | null } | undefined;
+      .get(conversationId)) as { lead_bot_id: string | null } | undefined;
     return row?.lead_bot_id ?? null;
   }
 
-  ledProjectsOf(botId: string): Array<{ id: string; title: string | null }> {
-    return this.deps.db
+  async ledProjectsOf(botId: string): Promise<Array<{ id: string; title: string | null }>> {
+    return (await this.deps.db
       .prepare(
         "select id, title from conversations where type = 'project' and lead_bot_id = ? order by created_at",
       )
-      .all(botId) as Array<{ id: string; title: string | null }>;
+      .all(botId)) as Array<{ id: string; title: string | null }>;
   }
 
-  #requireProject(conversationId: string): Conversation {
-    const conversation = this.deps.conversations.getOrThrow(conversationId);
+  async #requireProject(conversationId: string): Promise<Conversation> {
+    const conversation = await this.deps.conversations.getOrThrow(conversationId);
     if (conversation.type !== 'project') {
       throw new AppError('INVALID_INPUT', '该会话不是项目组');
     }

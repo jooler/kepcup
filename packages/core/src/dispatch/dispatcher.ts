@@ -40,11 +40,11 @@ export interface ContinuationDecision {
  * dropped (a removed bot can no longer be @-ed). Replying to a user message
  * is not a target.
  */
-export function explicitTargets(
+export async function explicitTargets(
   messages: Message[],
   members: ReadonlySet<string>,
-  resolveMessage: (id: string) => Message | null,
-): DispatchTarget[] {
+  resolveMessage: (id: string) => (Message | null) | Promise<Message | null>,
+): Promise<DispatchTarget[]> {
   const targets: DispatchTarget[] = [];
   const seen = new Set<string>();
   const add = (botId: string, reason: DispatchTarget['reason']): void => {
@@ -56,7 +56,7 @@ export function explicitTargets(
     if (message.status === 'recalled') continue;
     for (const botId of message.mentions) add(botId, 'mention');
     if (message.replyTo !== null) {
-      const replied = resolveMessage(message.replyTo);
+      const replied = await resolveMessage(message.replyTo);
       if (replied !== null && replied.senderType === 'bot' && replied.senderBotId !== null) {
         add(replied.senderBotId, 'reply');
       } else if (
@@ -73,6 +73,24 @@ export function explicitTargets(
     }
   }
   return targets;
+}
+
+/**
+ * Sync reply-target resolver over a prefetched map. `renderMessageLine` is synchronous and
+ * its `resolveReplyTarget` callback cannot await a DB read, so a caller that renders a
+ * known message list fetches every `replyTo` row first and hands the renderer a lookup
+ * over that map (null = not found / not prefetched, rendered as the degraded id line).
+ */
+export async function prefetchReplyTargets(
+  messages: readonly Message[],
+  getById: (id: string) => Promise<Message | null>,
+): Promise<(id: string) => Message | null> {
+  const targets = new Map<string, Message | null>();
+  for (const message of messages) {
+    if (message.replyTo === null || targets.has(message.replyTo)) continue;
+    targets.set(message.replyTo, await getById(message.replyTo));
+  }
+  return (id: string) => targets.get(id) ?? null;
 }
 
 // --- continuation check (上一位回话者的续接判断, D92 T1a routing) -------------
@@ -137,12 +155,12 @@ export interface ContinuationInput {
 }
 
 /** Light-model ref for the routing judgements: profile light → settings light → main model. */
-export function lightModelRefForBot(
+export async function lightModelRefForBot(
   bots: BotsService,
   settings: SettingsService,
   botId: string,
-): string {
-  return builtinModelRef('triage', settings.get(), bots.get(botId));
+): Promise<string> {
+  return builtinModelRef('triage', await settings.get(), await bots.get(botId));
 }
 
 /**
@@ -177,7 +195,7 @@ export function judgeContinuation(input: ContinuationInput): Promise<Continuatio
     triggerReason: 'continuation',
     keyPrefix: 'continuation',
     systemPrompt: CONTINUATION_SYSTEM_PROMPT,
-    buildUserMessage: ({ bot, recent }) =>
+    buildUserMessage: async ({ bot, recent }) =>
       buildContinuationUserMessage({
         botName: bot.profile.identity.name || bot.name,
         expertise: bot.profile.role.expertise,
@@ -200,7 +218,7 @@ export function judgeContinuation(input: ContinuationInput): Promise<Continuatio
   return decision.then((result) => ({ botId: input.botId, ...result }));
 }
 
-function buildContinuationUserMessage(input: {
+async function buildContinuationUserMessage(input: {
   botName: string;
   expertise: string;
   responsibilities: string;
@@ -212,16 +230,20 @@ function buildContinuationUserMessage(input: {
   bots: BotsService;
   messages: MessagesService;
   describePrincipal?: (id: string) => { name: string; note?: string } | null;
-}): string {
+}): Promise<string> {
   const names = new Map<string, string>();
-  for (const bot of input.bots.listActive())
+  for (const bot of await input.bots.listActive())
     names.set(bot.id, bot.profile.identity.name || bot.name);
   const options = {
     selfBotId: input.botId,
     timeZone: input.timeZone,
     botNames: names,
     // 引用回复标注：续接判断也要看得出消息回复的是哪条（图片引用尤其依赖）。
-    resolveReplyTarget: (id: string) => input.messages.getById(id),
+    // 渲染是同步的：被引用行先取好，resolver 只读预取表。
+    resolveReplyTarget: await prefetchReplyTargets(
+      [...input.recent, ...input.batch],
+      async (id) => await input.messages.getById(id),
+    ),
     // 62.11 C2：人类发送主体的显示名（未注入 = 「用户」字面量现状）。
     describePrincipal: input.describePrincipal,
   };

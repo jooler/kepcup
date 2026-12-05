@@ -1,6 +1,6 @@
 import { newId } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { assertGrantAllowedForTier } from './tier.js';
 
 /**
@@ -66,31 +66,32 @@ function toGrant(row: GrantRow): AppToolGrant {
 }
 
 export class AppToolGrants {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock }) {
+  constructor(deps: { db: Database; clock: Clock }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
   }
 
   /** 创建授权；同一 (Bot, 连接, 工具, 范围) 已有未撤销的授权则直接返回它（幂等）。 */
-  create(input: NewAppToolGrant): AppToolGrant {
+  async create(input: NewAppToolGrant): Promise<AppToolGrant> {
     const conversationId = input.conversationId ?? null;
     // 网关总会带分级；直接调用（测试 / 管理路径）不带 = 不核对。
     if (input.connectionTier !== undefined) {
       assertGrantAllowedForTier({ tier: input.connectionTier, conversationId });
     }
-    const existing = this.#db
+    const existing = (await this.#db
       .prepare(
         `select * from app_tool_grants
           where bot_id = ? and connection_id = ? and tool_name = ? and conversation_id is ?
             and revoked_at is null`,
       )
-      .get(input.botId, input.connectionId, input.toolName, conversationId) as GrantRow | undefined;
+      .get(input.botId, input.connectionId, input.toolName, conversationId)) as
+      GrantRow | undefined;
     if (existing !== undefined) return toGrant(existing);
     const id = newId('atg');
-    this.#db
+    await this.#db
       .prepare(
         `insert into app_tool_grants
            (id, bot_id, connection_id, tool_name, conversation_id, approval_id, created_at, revoked_at)
@@ -105,17 +106,17 @@ export class AppToolGrants {
         input.approvalId ?? null,
         this.#clock.now(),
       );
-    return this.getRequired(id);
+    return await this.getRequired(id);
   }
 
-  get(id: string): AppToolGrant | null {
-    const row = this.#db.prepare('select * from app_tool_grants where id = ?').get(id) as
+  async get(id: string): Promise<AppToolGrant | null> {
+    const row = (await this.#db.prepare('select * from app_tool_grants where id = ?').get(id)) as
       GrantRow | undefined;
     return row ? toGrant(row) : null;
   }
 
-  getRequired(id: string): AppToolGrant {
-    const grant = this.get(id);
+  async getRequired(id: string): Promise<AppToolGrant> {
+    const grant = await this.get(id);
     if (grant === null) throw new Error(`app tool grant ${id} not found`);
     return grant;
   }
@@ -125,14 +126,14 @@ export class AppToolGrants {
    * 级）且未撤销的授权；两种都有时返回 Bot 级。`conversationId` 为 null（没有对话上下文）只
    * 匹配 Bot 级。
    */
-  find(
+  async find(
     input: AppToolGrantKey & {
       conversationId: string | null;
       /** 忽略 Bot 级授权（受限分级的连接：此前留下的 Bot 级授权不再生效，D73 P3 §7.2）。 */
       excludeBotLevel?: boolean | undefined;
     },
-  ): AppToolGrant | null {
-    const row = this.#db
+  ): Promise<AppToolGrant | null> {
+    const row = (await this.#db
       .prepare(
         `select * from app_tool_grants
           where bot_id = ? and connection_id = ? and tool_name = ? and revoked_at is null
@@ -146,13 +147,13 @@ export class AppToolGrants {
         input.toolName,
         input.excludeBotLevel === true ? 1 : 0,
         input.conversationId,
-      ) as GrantRow | undefined;
+      )) as GrantRow | undefined;
     return row ? toGrant(row) : null;
   }
 
-  list(
+  async list(
     filter: { connectionId?: string; botId?: string; includeRevoked?: boolean } = {},
-  ): AppToolGrant[] {
+  ): Promise<AppToolGrant[]> {
     const where: string[] = [];
     const values: string[] = [];
     if (filter.connectionId !== undefined) {
@@ -164,48 +165,58 @@ export class AppToolGrants {
       values.push(filter.botId);
     }
     if (filter.includeRevoked !== true) where.push('revoked_at is null');
-    const rows = this.#db
+    const rows = (await this.#db
       .prepare(
         `select * from app_tool_grants ${where.length > 0 ? `where ${where.join(' and ')}` : ''}
           order by created_at, id`,
       )
-      .all(...values) as GrantRow[];
+      .all(...values)) as GrantRow[];
     return rows.map(toGrant);
   }
 
   /** 撤销一条授权；已撤销 / 不存在返回 false。 */
-  revoke(id: string): boolean {
+  async revoke(id: string): Promise<boolean> {
     return (
-      this.#db
-        .prepare('update app_tool_grants set revoked_at = ? where id = ? and revoked_at is null')
-        .run(this.#clock.now(), id).changes > 0
+      (
+        await this.#db
+          .prepare('update app_tool_grants set revoked_at = ? where id = ? and revoked_at is null')
+          .run(this.#clock.now(), id)
+      ).changes > 0
     );
   }
 
   /** Bot 删除：撤销它的全部授权（返回撤销条数）。 */
-  revokeForBot(botId: string): number {
-    return this.#db
-      .prepare('update app_tool_grants set revoked_at = ? where bot_id = ? and revoked_at is null')
-      .run(this.#clock.now(), botId).changes;
+  async revokeForBot(botId: string): Promise<number> {
+    return (
+      await this.#db
+        .prepare(
+          'update app_tool_grants set revoked_at = ? where bot_id = ? and revoked_at is null',
+        )
+        .run(this.#clock.now(), botId)
+    ).changes;
   }
 
   /** Bot 被移出项目组：撤销它在该对话的授权（Bot 级授权不受影响）。 */
-  revokeForBotInConversation(botId: string, conversationId: string): number {
-    return this.#db
-      .prepare(
-        `update app_tool_grants set revoked_at = ?
+  async revokeForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    return (
+      await this.#db
+        .prepare(
+          `update app_tool_grants set revoked_at = ?
           where bot_id = ? and conversation_id = ? and revoked_at is null`,
-      )
-      .run(this.#clock.now(), botId, conversationId).changes;
+        )
+        .run(this.#clock.now(), botId, conversationId)
+    ).changes;
   }
 
   /** 某工具的全部授权（例如工具被停用 / 重新复核时收回）。 */
-  revokeForTool(connectionId: string, toolName: string): number {
-    return this.#db
-      .prepare(
-        `update app_tool_grants set revoked_at = ?
+  async revokeForTool(connectionId: string, toolName: string): Promise<number> {
+    return (
+      await this.#db
+        .prepare(
+          `update app_tool_grants set revoked_at = ?
           where connection_id = ? and tool_name = ? and revoked_at is null`,
-      )
-      .run(this.#clock.now(), connectionId, toolName).changes;
+        )
+        .run(this.#clock.now(), connectionId, toolName)
+    ).changes;
   }
 }

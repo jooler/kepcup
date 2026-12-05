@@ -19,7 +19,7 @@ import {
 import type { RunIdentity } from '../agent/types.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { JobRow, JobsService } from '../domain/jobs.js';
@@ -100,7 +100,8 @@ const MAIL_TAG_ATOM = /^[A-Za-z0-9!#$&'+./:;<=>?@^_`|~-]+$/;
 function cleanMailTag(value: string, label: string): string {
   const tag = value.trim();
   if (tag.length === 0) throw new AppError('INVALID_INPUT', `${label}不能为空`);
-  if (tag.startsWith('\\')) throw new AppError('INVALID_INPUT', `${label}不能用 \\ 开头（系统旗标）：${tag}`);
+  if (tag.startsWith('\\'))
+    throw new AppError('INVALID_INPUT', `${label}不能用 \\ 开头（系统旗标）：${tag}`);
   if (tag.length > MAIL_TAG_MAX_CHARS || !MAIL_TAG_ATOM.test(tag)) {
     throw new AppError(
       'INVALID_INPUT',
@@ -117,7 +118,10 @@ function cleanFolderPath(value: string | undefined, label: string): string {
   if (path.length > 128) throw new AppError('INVALID_INPUT', `${label}过长（≤128 字符）`);
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(path)) {
-    throw new AppError('INVALID_INPUT', `${label}不能包含控制字符或换行：${oneLineMailField(path, 64)}`);
+    throw new AppError(
+      'INVALID_INPUT',
+      `${label}不能包含控制字符或换行：${oneLineMailField(path, 64)}`,
+    );
   }
   return path;
 }
@@ -135,7 +139,12 @@ function assertFolderMutable(path: string, specialUse: string | null): void {
 
 function folderLine(folder: MailFolderInfo): string {
   const label = folder.specialUse !== null ? (SPECIAL_USE_LABELS[folder.specialUse] ?? '') : '';
-  const flag = label !== '' ? `（${label}${folder.selectable ? '' : '，不可选中'}）` : folder.selectable ? '' : '（不可选中）';
+  const flag =
+    label !== ''
+      ? `（${label}${folder.selectable ? '' : '，不可选中'}）`
+      : folder.selectable
+        ? ''
+        : '（不可选中）';
   return `- ${folder.path}${flag}`;
 }
 
@@ -170,7 +179,10 @@ function cleanUids(value: number[] | undefined, label: string): number[] {
   const out: number[] = [];
   for (const uid of raw) {
     if (!Number.isSafeInteger(uid) || uid < 1 || uid > 0xffffffff) {
-      throw new AppError('INVALID_INPUT', `${label}必须是 1–4294967295 的整数 UID（来自 mail_list / mail_search）：${String(uid)}`);
+      throw new AppError(
+        'INVALID_INPUT',
+        `${label}必须是 1–4294967295 的整数 UID（来自 mail_list / mail_search）：${String(uid)}`,
+      );
     }
     if (!seen.has(uid)) {
       seen.add(uid);
@@ -207,9 +219,9 @@ export function visibleMailAccounts(
  */
 export interface MailInstanceOwnerPort {
   /** 实例所属插件；实例不存在 / 已删 = null。 */
-  ownerOf(instanceId: string): { pluginId: string } | null;
+  ownerOf(instanceId: string): Promise<{ pluginId: string } | null>;
   /** 插件展示名（用于账号列表的归属显示）；未知 = null。 */
-  pluginName(pluginId: string): string | null;
+  pluginName(pluginId: string): Promise<string | null>;
   /** 实例账号的密码 secret 名。 */
   passwordSecretName(pluginId: string, instanceId: string): string;
   /** 轮询间隔下限 / 缺省（来自插件贡献声明；清单不可读时回落全局硬限）。 */
@@ -252,7 +264,7 @@ export interface MailEndpointTestInput {
 }
 
 export interface MailServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   secrets: SecretsService;
@@ -260,14 +272,21 @@ export interface MailServiceDeps {
   conversations: ConversationsService;
   messages: MessagesService;
   jobs: JobsService;
-  taint: { mark(botId: string, conversationId: string): void; guard(botId: string | null, conversationId: string | null): { firstAt: number } | null };
+  taint: {
+    mark(botId: string, conversationId: string): Promise<void>;
+    guard(botId: string | null, conversationId: string | null): Promise<{ firstAt: number } | null>;
+  };
   requestApproval: (
     identity: RunIdentity,
     kind: 'mail_send',
     payload: MailSendApprovalPayload,
     options?: { signal?: AbortSignal; requireHuman?: boolean },
   ) => Promise<{ decision: string }>;
-  deliverAlert: (input: { botId: string; conversationId: string; text: string }) => void;
+  deliverAlert: (input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+  }) => void | Promise<void>;
   publishAccount: (account: MailAccount | null, accountId: string) => void;
   publishMessage: (message: Message) => void;
   /** 应用状态提示（连接中断、提醒暂停）：弹一条轻量提示，不落库、不进对话。 */
@@ -312,22 +331,25 @@ export class MailService {
     this.store = new MailStore(deps.db);
     this.#hub = new MailSessionHub({
       open: deps.openImap ?? createImapflowOpener(),
-      load: (id) => this.store.get(id),
+      load: async (id) => this.store.get(id),
       // P3：实例账号的密码在实例 secret（经 #passwordName 解析）；无主账号在旧键。
-      password: (id) => {
-        const row = this.store.get(id);
-        return row === null ? null : this.#deps.secrets.getValue(this.#passwordName(row));
+      password: async (id) => {
+        const row = await this.store.get(id);
+        return row === null
+          ? null
+          : await this.#deps.secrets.getValue(await this.#passwordName(row));
       },
-      onReady: (id, listen, mailbox) => this.#markReady(id, listen, mailbox),
-      onMessages: (id, messages) => this.ingest(id, messages),
-      onFailure: (id, error, streak, info) => this.#markFailure(id, error, streak, info.fatal),
+      onReady: async (id, listen, mailbox) => this.#markReady(id, listen, mailbox),
+      onMessages: async (id, messages) => this.ingest(id, messages),
+      onFailure: async (id, error, streak, info) =>
+        this.#markFailure(id, error, streak, info.fatal),
       logger: deps.logger,
       ...(deps.sessionBackoffMs !== undefined ? { backoffMs: deps.sessionBackoffMs } : {}),
     });
   }
 
-  start(): void {
-    this.#hub.startAll(this.store.listActive());
+  async start(): Promise<void> {
+    this.#hub.startAll(await this.store.listActive());
   }
 
   stop(): void {
@@ -338,12 +360,13 @@ export class MailService {
     this.#hub.wake();
   }
 
-  list(): MailAccount[] {
-    return this.store.listActive().map((row) => this.#public(row));
+  async list(): Promise<MailAccount[]> {
+    // 归属展示 / 绑定都是只读：并发取（保序）。
+    return Promise.all((await this.store.listActive()).map((row) => this.#public(row)));
   }
 
-  get(id: string): MailAccount {
-    return this.#public(this.#require(id));
+  async get(id: string): Promise<MailAccount> {
+    return await this.#public(await this.#require(id));
   }
 
   async test(input: MailEndpointTestInput): Promise<{ ok: true; idle: boolean; smtp: boolean }> {
@@ -377,9 +400,9 @@ export class MailService {
     const endpoint = resolveInstanceEndpoint(input);
     // 一个邮箱 = 一个账号（旧 create 的防重语义收严到全局）：同一地址两个账号会让
     // 新信提醒翻倍，也让按地址解析账号有歧义。实例创建在注册表互斥内串行，无竞态。
-    const same = this.store
-      .listActive()
-      .find((account) => account.address.toLowerCase() === endpoint.address.toLowerCase());
+    const same = (await this.store.listActive()).find(
+      (account) => account.address.toLowerCase() === endpoint.address.toLowerCase(),
+    );
     if (same !== undefined) {
       throw new AppError('INVALID_INPUT', `邮箱 ${same.address} 已添加，不用重复添加`, {
         accountId: same.id,
@@ -406,7 +429,10 @@ export class MailService {
       smtpSecure: endpoint.smtpSecure,
       username: endpoint.username,
       mode: input.mode ?? 'auto',
-      pollIntervalSec: clampMailPollInterval(input.pollIntervalSec ?? bounds.defaultPollSec, bounds),
+      pollIntervalSec: clampMailPollInterval(
+        input.pollIntervalSec ?? bounds.defaultPollSec,
+        bounds,
+      ),
       status: 'idle',
       listen: null,
       lastUid: null,
@@ -419,24 +445,24 @@ export class MailService {
       updatedAt: now,
       deletedAt: null,
     };
-    this.store.insert(row);
+    await this.store.insert(row);
     try {
-      this.#deps.secrets.setValue(this.#passwordName(row), input.password);
+      await this.#deps.secrets.setValue(await this.#passwordName(row), input.password);
     } catch (error) {
       // 落库后写 secret 失败：软删回滚（全新 id，不存在需保护的旧值）；同时松开
       // 实例引用——上层补偿要删实例行，引用留着会 FK 卡死（0058 也有 ON DELETE
       // SET NULL 兜底，这里显式置空让补偿语义自足）。
-      this.store.patch(id, { instanceId: null, deletedAt: now, updatedAt: now });
+      await this.store.patch(id, { instanceId: null, deletedAt: now, updatedAt: now });
       throw error;
     }
     this.#hub.start(id);
-    const account = this.get(id);
+    const account = await this.get(id);
     this.#deps.publishAccount(account, id);
     return account;
   }
 
   async update(input: MailAccountUpdateInput): Promise<MailAccount> {
-    const current = this.#require(input.id);
+    const current = await this.#require(input.id);
     // 实例账号的端点 / 登录名只能走实例路径（插件卡实例表单 → plugins.instances.update →
     // updateInstanceAccount），全局视图只保留 label / 模式 / 间隔 / 授权码——防止绕过贡献锁
     // 改厂商端点。
@@ -450,7 +476,10 @@ export class MailService {
         input.smtpPort !== undefined ||
         input.smtpSecure !== undefined;
       if (touchesLocked) {
-        throw new AppError('INVALID_INPUT', '实例账号的服务器与登录信息由所属插件管理；如需更换，请删除该账号后重新添加');
+        throw new AppError(
+          'INVALID_INPUT',
+          '实例账号的服务器与登录信息由所属插件管理；如需更换，请删除该账号后重新添加',
+        );
       }
     }
     return this.#applyAccountUpdate(current, {
@@ -484,7 +513,7 @@ export class MailService {
     smtpPort: number;
     smtpSecure: MailSecure;
   }): Promise<MailAccount> {
-    const current = this.#require(input.id);
+    const current = await this.#require(input.id);
     return this.#applyAccountUpdate(current, {
       username: input.username,
       password: input.password,
@@ -524,8 +553,8 @@ export class MailService {
       smtpPort: patch.smtpPort ?? current.smtpPort,
       smtpSecure: patch.smtpSecure ?? current.smtpSecure,
     });
-    const passwordName = this.#passwordName(current);
-    const password = patch.password ?? this.#deps.secrets.getValue(passwordName);
+    const passwordName = await this.#passwordName(current);
+    const password = patch.password ?? (await this.#deps.secrets.getValue(passwordName));
     if (password === null) throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在，请重新填写');
     const serversChanged =
       endpoint.imapHost !== current.imapHost ||
@@ -550,7 +579,7 @@ export class MailService {
       });
     }
     if (patch.password !== undefined) {
-      this.#deps.secrets.setValue(passwordName, patch.password);
+      await this.#deps.secrets.setValue(passwordName, patch.password);
     }
     const now = this.#deps.clock.now();
     // 收信地址（服务器 / 端口 / 加密 / 登录名）变了，可能已经是另一个邮箱：旧 UID 游标与 UIDVALIDITY
@@ -560,7 +589,7 @@ export class MailService {
       endpoint.imapPort !== current.imapPort ||
       endpoint.imapSecure !== current.imapSecure ||
       endpoint.username !== current.username;
-    this.store.patch(current.id, {
+    await this.store.patch(current.id, {
       ...(inboxChanged ? { lastUid: null, uidValidity: null, unseenCount: null } : {}),
       label: patch.label?.trim() || current.label,
       username: endpoint.username,
@@ -577,22 +606,22 @@ export class MailService {
       smtpSecure: endpoint.smtpSecure,
       updatedAt: now,
     });
-    if (current.status !== 'paused') this.#hub.restart(current.id);
-    const account = this.get(current.id);
+    if (current.status !== 'paused') await this.#hub.restart(current.id);
+    const account = await this.get(current.id);
     this.#deps.publishAccount(account, current.id);
     return account;
   }
 
-  delete(id: string): MailAccount {
-    const current = this.#require(id);
+  async delete(id: string): Promise<MailAccount> {
+    const current = await this.#require(id);
     this.#hub.stop(id);
-    this.#deps.jobs.cancelByDedupePrefix(`mail:${id}:`);
-    this.#deps.secrets.removeValue(this.#passwordName(current));
-    this.store.deleteBindings(id);
+    await this.#deps.jobs.cancelByDedupePrefix(`mail:${id}:`);
+    await this.#deps.secrets.removeValue(await this.#passwordName(current));
+    await this.store.deleteBindings(id);
     const now = this.#deps.clock.now();
     // 软删的同时松开实例引用：mail_accounts.instance_id 是真外键，留着会让
     // plugin_instances 行（进而插件行）永远删不掉。
-    this.store.patch(id, {
+    await this.store.patch(id, {
       instanceId: null,
       deletedAt: now,
       updatedAt: now,
@@ -604,22 +633,25 @@ export class MailService {
     return toPublicAccount({ ...current, instanceId: null, deletedAt: now, status: 'paused' }, []);
   }
 
-  setBots(accountId: string, botIds: readonly string[]): MailAccount {
-    this.#require(accountId);
-    this.#assertBots(botIds);
-    this.store.replaceBots(accountId, botIds, this.#deps.clock.now());
-    const account = this.get(accountId);
+  async setBots(accountId: string, botIds: readonly string[]): Promise<MailAccount> {
+    await this.#require(accountId);
+    await this.#assertBots(botIds);
+    await this.store.replaceBots(accountId, botIds, this.#deps.clock.now());
+    const account = await this.get(accountId);
     this.#deps.publishAccount(account, accountId);
     return account;
   }
 
-  setAccountsForBot(botId: string, accountIds: readonly string[]): void {
-    if (this.#deps.bots.get(botId) === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
-    for (const accountId of accountIds) this.#require(accountId);
-    this.store.replaceAccountsForBot(botId, accountIds, this.#deps.clock.now());
-    for (const accountId of new Set([...accountIds, ...this.store.listActive().map((row) => row.id)])) {
-      const row = this.store.get(accountId);
-      if (row !== null) this.#deps.publishAccount(this.#public(row), accountId);
+  async setAccountsForBot(botId: string, accountIds: readonly string[]): Promise<void> {
+    if ((await this.#deps.bots.get(botId)) === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
+    for (const accountId of accountIds) await this.#require(accountId);
+    await this.store.replaceAccountsForBot(botId, accountIds, this.#deps.clock.now());
+    for (const accountId of new Set([
+      ...accountIds,
+      ...(await this.store.listActive()).map((row) => row.id),
+    ])) {
+      const row = await this.store.get(accountId);
+      if (row !== null) this.#deps.publishAccount(await this.#public(row), accountId);
     }
   }
 
@@ -627,23 +659,28 @@ export class MailService {
    * D88 移交：给邮箱单条加一个绑定 Bot（已绑定则不变，保留其唤醒状态）。新绑定的唤醒状态
    * 从零开始；其他 Bot 的绑定不受影响。
    */
-  addBinding(accountId: string, botId: string): MailAccount {
-    this.#require(accountId);
-    this.#assertBots([botId]);
-    this.store.addBinding(accountId, botId, this.#deps.clock.now());
-    const account = this.get(accountId);
+  async addBinding(accountId: string, botId: string): Promise<MailAccount> {
+    await this.#require(accountId);
+    await this.#assertBots([botId]);
+    await this.store.addBinding(accountId, botId, this.#deps.clock.now());
+    const account = await this.get(accountId);
     this.#deps.publishAccount(account, accountId);
     return account;
   }
 
   /** D88 移交：解除一个 Bot 对邮箱的绑定（没有绑定则不变）。其他绑定不受影响。 */
-  removeBinding(accountId: string, botId: string): MailAccount {
-    this.#require(accountId);
-    if (this.store.removeBinding(accountId, botId)) {
+  async removeBinding(accountId: string, botId: string): Promise<MailAccount> {
+    await this.#require(accountId);
+    if (await this.store.removeBinding(accountId, botId)) {
       // 解绑后不再有该绑定的「已暂停提醒」提示。
-      this.#deps.notice({ key: pausedNoticeKey(accountId, botId), level: 'info', text: '', dismiss: true });
+      this.#deps.notice({
+        key: pausedNoticeKey(accountId, botId),
+        level: 'info',
+        text: '',
+        dismiss: true,
+      });
     }
-    const account = this.get(accountId);
+    const account = await this.get(accountId);
     this.#deps.publishAccount(account, accountId);
     return account;
   }
@@ -654,75 +691,94 @@ export class MailService {
    * `runAlertJob` 遇到绑定已不存在的作业会静默丢弃，这些信就两边都收不到提醒了。
    * B 必须已绑定该邮箱。返回改投的作业数。
    */
-  retargetPendingAlerts(accountId: string, fromBotId: string, toBotId: string): number {
-    this.#require(accountId);
-    if (!this.store.bindings(accountId).some((binding) => binding.botId === toBotId)) {
+  async retargetPendingAlerts(
+    accountId: string,
+    fromBotId: string,
+    toBotId: string,
+  ): Promise<number> {
+    await this.#require(accountId);
+    if (!(await this.store.bindings(accountId)).some((binding) => binding.botId === toBotId)) {
       throw new AppError('MAIL_NOT_BOUND', '接手的 Bot 还没有绑定该邮箱');
     }
     const prefix = `mail:${accountId}:`;
     const suffix = `:${fromBotId}`;
     let moved = 0;
-    this.#deps.db.transaction(() => {
-      for (const job of this.#deps.jobs.pendingByDedupePrefix(prefix)) {
-        if (job.type !== 'mail_alert' || job.dedupe_key?.endsWith(suffix) !== true) continue;
-        const payload = parseAlert(job.payload_json);
-        if (payload === null || payload.botId !== fromBotId) continue;
-        const key = mailAlertDedupeKey(accountId, payload.uid, toBotId);
-        const owner = this.#channelOwner(accountId);
-        this.#deps.jobs.enqueue({
-          type: 'mail_alert',
-          botId: toBotId,
-          conversationId: this.#deps.conversations.openDirect(
+    // 读待投递作业 → 入队新作业 → 取消旧作业：读后写，用 immediate 事务；事务里只碰 tx。
+    await this.#deps.db.transaction(
+      async (tx) => {
+        for (const job of await this.#deps.jobs.pendingByDedupePrefix(prefix, tx)) {
+          if (job.type !== 'mail_alert' || job.dedupe_key?.endsWith(suffix) !== true) continue;
+          const payload = parseAlert(job.payload_json);
+          if (payload === null || payload.botId !== fromBotId) continue;
+          const key = mailAlertDedupeKey(accountId, payload.uid, toBotId);
+          const owner = this.#channelOwner(accountId);
+          // 接手方 Bot 的直聊：随本事务落库（tx = SAVEPOINT）；回滚时一并撤销。
+          const { conversation } = await this.#deps.conversations.openDirect(
             toBotId,
             owner !== null ? { ownerPrincipalId: owner } : undefined,
-          ).conversation.id,
-          payload: { ...payload, botId: toBotId, key },
-          priority: job.priority,
-          dedupeKey: key,
-          runAfter: job.run_after,
-        });
-        this.#deps.jobs.cancelPending(job.id);
-        moved += 1;
-      }
-    })();
+            tx,
+          );
+          await this.#deps.jobs.enqueue(
+            {
+              type: 'mail_alert',
+              botId: toBotId,
+              conversationId: conversation.id,
+              payload: { ...payload, botId: toBotId, key },
+              priority: job.priority,
+              dedupeKey: key,
+              runAfter: job.run_after,
+            },
+            tx,
+          );
+          await this.#deps.jobs.cancelPending(job.id, tx);
+          moved += 1;
+        }
+      },
+      { mode: 'immediate' },
+    );
     return moved;
   }
 
-  pause(id: string): MailAccount {
-    const current = this.#require(id);
+  async pause(id: string): Promise<MailAccount> {
+    const current = await this.#require(id);
     this.#hub.stop(id);
     this.#dismissOutage(id);
-    this.store.patch(id, {
+    await this.store.patch(id, {
       status: 'paused',
       listen: null,
       updatedAt: this.#deps.clock.now(),
     });
-    const account = this.get(current.id);
+    const account = await this.get(current.id);
     this.#deps.publishAccount(account, current.id);
     return account;
   }
 
-  resume(id: string): MailAccount {
-    const current = this.#require(id);
-    this.store.patch(id, {
+  async resume(id: string): Promise<MailAccount> {
+    const current = await this.#require(id);
+    await this.store.patch(id, {
       status: 'idle',
       lastError: null,
       failureStreak: 0,
       updatedAt: this.#deps.clock.now(),
     });
     this.#hub.start(id);
-    const account = this.get(current.id);
+    const account = await this.get(current.id);
     this.#deps.publishAccount(account, current.id);
     return account;
   }
 
-  resumeAlerts(accountId: string, botId: string): MailAccount {
-    this.#require(accountId);
-    const binding = this.store.bindings(accountId).find((item) => item.botId === botId);
+  async resumeAlerts(accountId: string, botId: string): Promise<MailAccount> {
+    await this.#require(accountId);
+    const binding = (await this.store.bindings(accountId)).find((item) => item.botId === botId);
     if (binding === undefined) throw new AppError('MAIL_NOT_BOUND', '这个 Bot 没有接管该邮箱');
-    this.store.setAlertState(accountId, botId, false, []);
-    this.#deps.notice({ key: pausedNoticeKey(accountId, botId), level: 'info', text: '', dismiss: true });
-    const account = this.get(accountId);
+    await this.store.setAlertState(accountId, botId, false, []);
+    this.#deps.notice({
+      key: pausedNoticeKey(accountId, botId),
+      level: 'info',
+      text: '',
+      dismiss: true,
+    });
+    const account = await this.get(accountId);
     this.#deps.publishAccount(account, accountId);
     return account;
   }
@@ -731,33 +787,33 @@ export class MailService {
    * 交给该 Bot 的邮箱：绑定集 ∪ 项目级授权集（`extraAccountIds`，仅项目会话由
    * orchestrator 传入；不写 Bot 自己的绑定）。同一账号只出现一次。
    */
-  accountsForBot(botId: string, extraAccountIds?: ReadonlySet<string>): MailAccount[] {
-    const bound = this.store
-      .bindingsForBot(botId)
-      .map((binding) => this.store.get(binding.accountId))
-      .filter((row): row is MailAccountRecord => row !== null);
+  async accountsForBot(
+    botId: string,
+    extraAccountIds?: ReadonlySet<string>,
+  ): Promise<MailAccount[]> {
+    const bound = await this.#boundAccountsOf(botId);
     const seen = new Set(bound.map((row) => row.id));
-    const extra =
+    const extraIds =
       extraAccountIds === undefined
         ? []
-        : [...extraAccountIds]
-            .filter((accountId) => !seen.has(accountId))
-            .map((accountId) => this.store.get(accountId))
-            .filter((row): row is MailAccountRecord => row !== null);
-    return [...bound, ...extra].map((row) => this.#public(row));
+        : [...extraAccountIds].filter((accountId) => !seen.has(accountId));
+    const extra = (
+      await Promise.all(extraIds.map((accountId) => this.store.get(accountId)))
+    ).filter((row): row is MailAccountRecord => row !== null);
+    return Promise.all([...bound, ...extra].map((row) => this.#public(row)));
   }
 
   /**
    * `<mail_accounts>` 段。P2 §3.5（P4 落地过滤体）：与工具注册同源——`extraPluginIds`
    * （有效启用集，必传）里没有属主插件的实例账号不进段；无 `pluginId` 的系统账号恒放行。
    */
-  contextSection(
+  async contextSection(
     botId: string,
     extraPluginIds: ReadonlySet<string>,
     extraAccountIds?: ReadonlySet<string>,
-  ): string {
+  ): Promise<string> {
     const accounts = visibleMailAccounts(
-      this.accountsForBot(botId, extraAccountIds),
+      await this.accountsForBot(botId, extraAccountIds),
       extraPluginIds,
     );
     if (accounts.length === 0) return '';
@@ -807,94 +863,111 @@ export class MailService {
   }
 
   /** 新 UID。账号游标前进；每个未暂停的绑定入队一封，去重键含 botId。 */
-  ingest(accountId: string, messages: readonly FetchedMail[]): void {
+  async ingest(accountId: string, messages: readonly FetchedMail[]): Promise<void> {
     const sorted = [...messages].sort((left, right) => left.uid - right.uid);
     for (const message of sorted) {
-      const account = this.store.get(accountId);
-      if (account === null || (account.lastUid !== null && message.uid <= account.lastUid)) continue;
-      const bindings = this.store.bindings(accountId);
-      const targets = bindings.flatMap((binding) => {
-        const bot = this.#deps.bots.get(binding.botId);
-        if (bot === null || bot.status !== 'active') return [];
-        const owner = this.#channelOwner(accountId);
-        return [
-          {
-            binding,
-            conversationId: this.#deps.conversations.openDirect(
-              binding.botId,
-              owner !== null ? { ownerPrincipalId: owner } : undefined,
-            ).conversation.id,
-          },
-        ];
-      });
+      const account = await this.store.get(accountId);
+      if (account === null || (account.lastUid !== null && message.uid <= account.lastUid))
+        continue;
+      // 提醒的落点（各绑定 Bot 的直聊）在游标事务之外先开好：openDirect 自带事务，不是
+      // 游标事务的一部分（与异步化之前的顺序一致——先开直聊，再写游标）。
+      const owner = this.#channelOwner(accountId);
+      const targets: Array<{ botId: string; conversationId: string }> = [];
+      for (const binding of await this.store.bindings(accountId)) {
+        const bot = await this.#deps.bots.get(binding.botId);
+        if (bot === null || bot.status !== 'active') continue;
+        const { conversation } = await this.#deps.conversations.openDirect(
+          binding.botId,
+          owner !== null ? { ownerPrincipalId: owner } : undefined,
+        );
+        targets.push({ botId: binding.botId, conversationId: conversation.id });
+      }
       const notices: AppNoticePayload[] = [];
-      this.#deps.db.transaction(() => {
-        const latest = this.store.get(accountId);
-        if (latest === null || (latest.lastUid !== null && message.uid <= latest.lastUid)) return;
-        const now = this.#deps.clock.now();
-        this.store.patch(accountId, { lastUid: message.uid, lastOkAt: now, updatedAt: now });
-        for (const target of targets) {
-          const fresh = this.store.bindings(accountId).find((item) => item.botId === target.binding.botId);
-          if (fresh === undefined || fresh.alertsPaused) continue;
-          const recent = recentMailAlerts(fresh.alertTimes, now);
-          if (mailAlertsExceeded(recent.length)) {
-            this.store.setAlertState(accountId, fresh.botId, true, recent);
-            const botName = this.#deps.bots.get(fresh.botId)?.name ?? 'Bot';
-            notices.push({
-              key: pausedNoticeKey(accountId, fresh.botId),
-              level: 'warning',
-              text: `${account.label} 一小时内的新信超过 ${recent.length} 封，已暂停提醒「${botName}」。之后的新信仍会计入，恢复后不会重放。`,
-              action: 'open_mail_settings',
-            });
-            continue;
+      // 游标「读 → 判重 → 前进」是本账号新信的串行点：immediate 事务 + 事务内重读 lastUid，
+      // 两条会话世代重叠补拉同一封时只有一条能前进游标（作业另有 dedupeKey 兜底）。
+      await this.#deps.db.transaction(
+        async (tx) => {
+          const latest = await this.store.get(accountId, tx);
+          if (latest === null || (latest.lastUid !== null && message.uid <= latest.lastUid)) return;
+          const now = this.#deps.clock.now();
+          await this.store.patch(
+            accountId,
+            { lastUid: message.uid, lastOkAt: now, updatedAt: now },
+            tx,
+          );
+          for (const target of targets) {
+            const fresh = (await this.store.bindings(accountId, tx)).find(
+              (item) => item.botId === target.botId,
+            );
+            if (fresh === undefined || fresh.alertsPaused) continue;
+            const recent = recentMailAlerts(fresh.alertTimes, now);
+            if (mailAlertsExceeded(recent.length)) {
+              await this.store.setAlertState(accountId, fresh.botId, true, recent, tx);
+              const botName = (await this.#deps.bots.get(fresh.botId, tx))?.name ?? 'Bot';
+              notices.push({
+                key: pausedNoticeKey(accountId, fresh.botId),
+                level: 'warning',
+                text: `${account.label} 一小时内的新信超过 ${recent.length} 封，已暂停提醒「${botName}」。之后的新信仍会计入，恢复后不会重放。`,
+                action: 'open_mail_settings',
+              });
+              continue;
+            }
+            await this.store.setAlertState(accountId, fresh.botId, false, [...recent, now], tx);
+            const key = mailAlertDedupeKey(accountId, message.uid, fresh.botId);
+            await this.#deps.jobs.enqueue(
+              {
+                type: 'mail_alert',
+                botId: fresh.botId,
+                conversationId: target.conversationId,
+                payload: {
+                  accountId,
+                  botId: fresh.botId,
+                  uid: message.uid,
+                  key,
+                  from: oneLineMailField(message.from, MAIL_FROM_MAX_CHARS),
+                  subject: oneLineMailField(message.subject, MAIL_SUBJECT_MAX_CHARS),
+                  date: oneLineMailField(message.date, 40),
+                  snippet: mailSnippet(message.text),
+                },
+                priority: 2,
+                dedupeKey: key,
+              },
+              tx,
+            );
           }
-          this.store.setAlertState(accountId, fresh.botId, false, [...recent, now]);
-          const key = mailAlertDedupeKey(accountId, message.uid, fresh.botId);
-          this.#deps.jobs.enqueue({
-            type: 'mail_alert',
-            botId: fresh.botId,
-            conversationId: target.conversationId,
-            payload: {
-              accountId,
-              botId: fresh.botId,
-              uid: message.uid,
-              key,
-              from: oneLineMailField(message.from, MAIL_FROM_MAX_CHARS),
-              subject: oneLineMailField(message.subject, MAIL_SUBJECT_MAX_CHARS),
-              date: oneLineMailField(message.date, 40),
-              snippet: mailSnippet(message.text),
-            },
-            priority: 2,
-            dedupeKey: key,
-          });
-        }
-      })();
+        },
+        { mode: 'immediate' },
+      );
+      // 提示是事务外的副作用：提交之后再发。
       for (const notice of notices) this.#deps.notice(notice);
     }
   }
 
-  runAlertJob(job: JobRow): void {
+  async runAlertJob(job: JobRow): Promise<void> {
     const payload = parseAlert(job.payload_json);
     if (payload === null) {
       this.#deps.logger.warn({ jobId: job.id }, 'mail_alert job with malformed payload');
       return;
     }
-    const account = this.store.get(payload.accountId);
+    const account = await this.store.get(payload.accountId);
     if (account === null) return;
-    if (!this.store.bindings(account.id).some((binding) => binding.botId === payload.botId)) return;
+    if (!(await this.store.bindings(account.id)).some((binding) => binding.botId === payload.botId))
+      return;
     const owner = this.#channelOwner(account.id);
     const conversationId =
       job.conversation_id ??
-      this.#deps.conversations.openDirect(
-        payload.botId,
-        owner !== null ? { ownerPrincipalId: owner } : undefined,
+      (
+        await this.#deps.conversations.openDirect(
+          payload.botId,
+          owner !== null ? { ownerPrincipalId: owner } : undefined,
+        )
       ).conversation.id;
     // 入队时已经清理过；队列里的旧任务可能是清理前写的，这里再来一遍（幂等）。
     const from = oneLineMailField(payload.from, MAIL_FROM_MAX_CHARS);
     const subject = oneLineMailField(payload.subject, MAIL_SUBJECT_MAX_CHARS);
     const date = oneLineMailField(payload.date, 40);
-    if (!this.#cardExists(conversationId, payload.key)) {
-      const card = this.#deps.messages.append({
+    if (!(await this.#cardExists(conversationId, payload.key))) {
+      const card = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'card',
@@ -912,8 +985,8 @@ export class MailService {
       });
       this.#deps.publishMessage(card);
     }
-    this.#deps.taint.mark(payload.botId, conversationId);
-    if (this.#wakeExists(conversationId, payload.accountId, payload.uid)) return;
+    await this.#deps.taint.mark(payload.botId, conversationId);
+    if (await this.#wakeExists(conversationId, payload.accountId, payload.uid)) return;
     // 发件人、主题、时间、摘要全是外部内容：整块放进 <untrusted>，平台文字只留事实。
     const text = [
       `mail_alert ${payload.accountId} ${payload.uid}`,
@@ -928,18 +1001,25 @@ export class MailService {
         ].join('\n'),
       ),
     ].join('\n');
-    this.#deps.deliverAlert({ botId: payload.botId, conversationId, text });
+    await this.#deps.deliverAlert({ botId: payload.botId, conversationId, text });
   }
 
   async listMessages(
     botId: string,
     conversationId: string,
-    input: { accountId?: string | undefined; folder?: string | undefined; unseen?: boolean; limit?: number },
+    input: {
+      accountId?: string | undefined;
+      folder?: string | undefined;
+      unseen?: boolean;
+      limit?: number;
+    },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const limit = Math.min(LIST_MAX, Math.max(1, input.limit ?? LIST_DEFAULT));
     const messages = await this.#withFolder(account, input.folder, async (client) => {
-      const uids = (await client.search({ unseen: input.unseen === true })).sort((a, b) => b - a).slice(0, limit);
+      const uids = (await client.search({ unseen: input.unseen === true }))
+        .sort((a, b) => b - a)
+        .slice(0, limit);
       return client.fetch(uids, false);
     });
     return this.#envelopeListing(botId, conversationId, account, messages, input.folder);
@@ -950,16 +1030,21 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined; folder?: string | undefined; uid: number },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
-    const [message] = await this.#withFolder(account, input.folder, (client) => client.fetch([input.uid], true));
+    const account = await this.#bound(botId, input.accountId);
+    const [message] = await this.#withFolder(account, input.folder, (client) =>
+      client.fetch([input.uid], true),
+    );
     if (message === undefined) {
       throw new AppError(
         'NOT_FOUND',
         `在 ${account.address}（${account.id}）${folderName(input.folder)}里没有取到 UID ${input.uid}。账号是存在的，连接也在；不是「邮箱不存在」。UID 会随文件夹与时间变化，请先用 mail_list 重新取。`,
       );
     }
-    this.#deps.taint.mark(botId, conversationId);
-    const text = message.text.length > READ_TEXT_MAX ? `${message.text.slice(0, READ_TEXT_MAX)}…（正文已截断）` : message.text;
+    await this.#deps.taint.mark(botId, conversationId);
+    const text =
+      message.text.length > READ_TEXT_MAX
+        ? `${message.text.slice(0, READ_TEXT_MAX)}…（正文已截断）`
+        : message.text;
     const attachments =
       message.attachments.length === 0
         ? '附件：无'
@@ -985,15 +1070,22 @@ export class MailService {
   async searchMessages(
     botId: string,
     conversationId: string,
-    input: { accountId?: string | undefined; folder?: string | undefined; query: MailSearchQuery; limit?: number },
+    input: {
+      accountId?: string | undefined;
+      folder?: string | undefined;
+      query: MailSearchQuery;
+      limit?: number;
+    },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const limit = Math.min(LIST_MAX, Math.max(1, input.limit ?? LIST_DEFAULT));
     // keyword 是 IMAP atom：先按标签校验拦成 INVALID_INPUT，别让 imapflow 的
     // InvalidSearchQuery 落进 #wrap 变成误导性的「连接失败」。
     const query: MailSearchQuery = {
       ...input.query,
-      ...(input.query.keyword !== undefined ? { keyword: cleanMailTag(input.query.keyword, 'keyword 标签') } : {}),
+      ...(input.query.keyword !== undefined
+        ? { keyword: cleanMailTag(input.query.keyword, 'keyword 标签') }
+        : {}),
     };
     const messages = await this.#withFolder(account, input.folder, async (client) => {
       const uids = (await client.search(query)).sort((a, b) => b - a).slice(0, limit);
@@ -1016,7 +1108,7 @@ export class MailService {
       flagged?: boolean | undefined;
     },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const uids = cleanUids(input.uids, 'uids');
     const additions: string[] = [];
     const removals: string[] = [];
@@ -1042,7 +1134,10 @@ export class MailService {
     const parts: string[] = [];
     if (additions.length > 0) parts.push(`置上 ${additions.join('、')}`);
     if (removals.length > 0) parts.push(`取下 ${removals.join('、')}`);
-    return this.#writeReceipt(account, `${folderName(input.folder)}的 ${uids.length} 封邮件已${parts.join('并')}`);
+    return this.#writeReceipt(
+      account,
+      `${folderName(input.folder)}的 ${uids.length} 封邮件已${parts.join('并')}`,
+    );
   }
 
   /** 给邮件加 / 删自定义标签（IMAP keyword）；uids 省略时列出该文件夹已知标签。 */
@@ -1057,14 +1152,16 @@ export class MailService {
       remove?: string[] | undefined;
     },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const add = (input.add ?? []).map((tag) => cleanMailTag(tag, '标签'));
     const remove = (input.remove ?? []).map((tag) => cleanMailTag(tag, '标签'));
     if (input.uids === undefined) {
       if (add.length > 0 || remove.length > 0) {
         throw new AppError('INVALID_INPUT', '加 / 删标签必须给 uids；省略 uids 是「列出已知标签」');
       }
-      const tags = await this.#withFolder(account, input.folder, (client) => this.#knownTags(client));
+      const tags = await this.#withFolder(account, input.folder, (client) =>
+        this.#knownTags(client),
+      );
       return this.#writeReceipt(
         account,
         tags.length === 0
@@ -1078,7 +1175,10 @@ export class MailService {
     const uids = cleanUids(input.uids, 'uids');
     await this.#withFolder(account, input.folder, async (client) => {
       if (add.length > 0 && !(await client.storeFlags(uids, 'add', add))) {
-        throw new AppError('MAIL_CAPABILITY', `服务器没有接受标签 ${add.join('、')}（可能不支持自定义关键字）`);
+        throw new AppError(
+          'MAIL_CAPABILITY',
+          `服务器没有接受标签 ${add.join('、')}（可能不支持自定义关键字）`,
+        );
       }
       if (remove.length > 0 && !(await client.storeFlags(uids, 'remove', remove))) {
         throw new AppError('MAIL_CAPABILITY', `服务器没有接受移除标签 ${remove.join('、')}`);
@@ -1087,7 +1187,10 @@ export class MailService {
     const parts: string[] = [];
     if (add.length > 0) parts.push(`加标签 ${add.join('、')}`);
     if (remove.length > 0) parts.push(`移除标签 ${remove.join('、')}`);
-    return this.#writeReceipt(account, `${folderName(input.folder)}的 ${uids.length} 封邮件已${parts.join('并')}`);
+    return this.#writeReceipt(
+      account,
+      `${folderName(input.folder)}的 ${uids.length} 封邮件已${parts.join('并')}`,
+    );
   }
 
   /** 把邮件移到别的文件夹。目标必须存在（服务器 NONEXISTENT 会包成可读错误）。 */
@@ -1101,7 +1204,7 @@ export class MailService {
       destination: string;
     },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const uids = cleanUids(input.uids, 'uids');
     const destination = cleanFolderPath(input.destination, '目标文件夹');
     const result = await this.#withFolder(account, input.folder, async (client) => {
@@ -1117,9 +1220,15 @@ export class MailService {
     });
     const mapNote =
       result.uidMap !== null
-        ? `新 UID：${uids.map((uid) => `${uid}→${result.uidMap?.[uid] ?? '?'} `).join('').trim()}`
+        ? `新 UID：${uids
+            .map((uid) => `${uid}→${result.uidMap?.[uid] ?? '?'} `)
+            .join('')
+            .trim()}`
         : '服务器未回新 UID 对照，用 mail_folders 确认目标文件夹后再读。';
-    return this.#writeReceipt(account, `已把${folderName(input.folder)}的 ${uids.length} 封邮件移到 ${destination}。${mapNote}`);
+    return this.#writeReceipt(
+      account,
+      `已把${folderName(input.folder)}的 ${uids.length} 封邮件移到 ${destination}。${mapNote}`,
+    );
   }
 
   /** 硬删除（\Deleted + EXPUNGE）。UIDPLUS 缺失时拒绝，避免误删其他客户端的待删邮件。 */
@@ -1128,7 +1237,7 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined; folder?: string | undefined; uids: number[] },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const uids = cleanUids(input.uids, 'uids');
     await this.#withFolder(account, input.folder, async (client) => {
       if (!client.capabilities.includes('UIDPLUS')) {
@@ -1141,7 +1250,10 @@ export class MailService {
         throw new AppError('MAIL_CAPABILITY', '服务器没有接受删除（可能邮箱只读）');
       }
     });
-    return this.#writeReceipt(account, `${folderName(input.folder)}的 ${uids.length} 封邮件已永久删除`);
+    return this.#writeReceipt(
+      account,
+      `${folderName(input.folder)}的 ${uids.length} 封邮件已永久删除`,
+    );
   }
 
   /** 撰写并保存草稿（APPEND \Draft 到草稿箱）。不出审批卡：草稿不出你的邮箱。 */
@@ -1159,7 +1271,7 @@ export class MailService {
     if (identity.botId === null || identity.conversationId === null) {
       throw new AppError('INVALID_INPUT', '当前执行没有对话上下文，无法保存草稿');
     }
-    const account = this.#bound(identity.botId, input.accountId);
+    const account = await this.#bound(identity.botId, input.accountId);
     const to = cleanAddresses(input.to, '收件人');
     const cc = cleanAddresses(input.cc ?? [], '抄送');
     const bcc = cleanAddresses(input.bcc ?? [], '密送');
@@ -1197,7 +1309,7 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const folders = await this.#withAccount(account, (client) => client.listFolders());
     const body =
       folders.length === 0
@@ -1216,7 +1328,7 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined; path: string },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const path = cleanFolderPath(input.path, '文件夹名');
     const result = await this.#withAccount(account, (client) => client.createFolder(path));
     return this.#writeReceipt(
@@ -1230,7 +1342,7 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined; path: string; newPath: string },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const newPath = cleanFolderPath(input.newPath, '新文件夹名');
     const target = await this.#mutableFolder(account, input.path, '原文件夹名');
     await this.#withAccount(account, (client) => client.renameFolder(target.path, newPath));
@@ -1242,24 +1354,24 @@ export class MailService {
     conversationId: string,
     input: { accountId?: string | undefined; path: string },
   ): Promise<string> {
-    const account = this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId);
     const target = await this.#mutableFolder(account, input.path, '文件夹名');
     await this.#withAccount(account, (client) => client.deleteFolder(target.path));
     return this.#writeReceipt(account, `文件夹 ${target.path} 已删除（里面的邮件一并删除）。`);
   }
 
   /** list / search 的输出。信封（发件人、主题）是外部内容：返回就标记污染，与 mail_read 一致。 */
-  #envelopeListing(
+  async #envelopeListing(
     botId: string,
     conversationId: string,
     account: MailAccountRecord,
     messages: readonly FetchedMail[],
     folder?: string | undefined,
-  ): string {
+  ): Promise<string> {
     if (messages.length === 0) {
       return `账号 ${account.id} <${account.address}> 的${folderName(folder)}里没有符合条件的邮件。`;
     }
-    this.#deps.taint.mark(botId, conversationId);
+    await this.#deps.taint.mark(botId, conversationId);
     return [
       `账号 ${account.id} <${account.address}> 的${folderName(folder)}`,
       ...messages.map((message) => {
@@ -1349,7 +1461,10 @@ export class MailService {
       }
     }
     if (meta === null) {
-      throw new AppError('NOT_FOUND', `服务器上没有文件夹「${path}」。先用 mail_folders 列出，有些服务器会给路径加前缀。`);
+      throw new AppError(
+        'NOT_FOUND',
+        `服务器上没有文件夹「${path}」。先用 mail_folders 列出，有些服务器会给路径加前缀。`,
+      );
     }
     assertFolderMutable(meta.path, meta.specialUse);
     return meta;
@@ -1370,7 +1485,7 @@ export class MailService {
     if (identity.botId === null || identity.conversationId === null) {
       throw new AppError('INVALID_INPUT', '当前执行没有对话上下文，无法发信');
     }
-    const account = this.#bound(identity.botId, input.accountId);
+    const account = await this.#bound(identity.botId, input.accountId);
     const to = cleanAddresses(input.to, '收件人');
     const cc = cleanAddresses(input.cc ?? [], '抄送');
     const bcc = cleanAddresses(input.bcc ?? [], '密送');
@@ -1378,10 +1493,10 @@ export class MailService {
       throw new AppError('INVALID_INPUT', '至少要有一个收件人');
     }
     // 提前失败，省得用户批准了一封发不出去的信。真正用的授权码在批准之后再取。
-    if (this.#deps.secrets.getValue(this.#passwordName(account)) === null) {
+    if ((await this.#deps.secrets.getValue(await this.#passwordName(account))) === null) {
       throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在，请重新填写');
     }
-    const taint = this.#deps.taint.guard(identity.botId, identity.conversationId);
+    const taint = await this.#deps.taint.guard(identity.botId, identity.conversationId);
     const payload: MailSendApprovalPayload = {
       accountId: account.id,
       accountLabel: account.label,
@@ -1402,8 +1517,8 @@ export class MailService {
       throw new AppError('APPROVAL_DENIED', '用户未批准发送这封邮件');
     }
     // 审批可能挂了很久：账号可能已被删除或解绑，授权码和服务器也可能已更新。以现在的状态为准。
-    const current = this.#bound(identity.botId, account.id);
-    const password = this.#deps.secrets.getValue(this.#passwordName(current));
+    const current = await this.#bound(identity.botId, account.id);
+    const password = await this.#deps.secrets.getValue(await this.#passwordName(current));
     if (password === null) throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在，请重新填写');
     try {
       await sendSmtp({
@@ -1425,33 +1540,33 @@ export class MailService {
     return `已发送。收件人：${formatAddressList([...to, ...cc, ...bcc])}`;
   }
 
-  prepareBotDeletion(botId: string): number {
-    return this.store.deleteBindingsForBot(botId);
+  async prepareBotDeletion(botId: string): Promise<number> {
+    return await this.store.deleteBindingsForBot(botId);
   }
 
   // --- 实例（P3，materializer 专用） ------------------------------------------------
 
   /** 一个插件实例落地的活跃账号（无 / 已删 = null，materializer 据此幂等）。 */
-  accountByInstance(instanceId: string): MailAccount | null {
-    const id = this.store.idByInstance(instanceId);
-    return id === null ? null : this.#public(this.#require(id));
+  async accountByInstance(instanceId: string): Promise<MailAccount | null> {
+    const id = await this.store.idByInstance(instanceId);
+    return id === null ? null : await this.#public(await this.#require(id));
   }
 
   /**
    * 实例拆除：按 instance_id 找到账号并走既有删除级联（绑定、secret、作业、会话）。
    * 找不到账号 = 已被删除，幂等成功。
    */
-  deleteByInstance(instanceId: string): void {
-    const id = this.store.idByInstance(instanceId);
-    if (id !== null) this.delete(id);
+  async deleteByInstance(instanceId: string): Promise<void> {
+    const id = await this.store.idByInstance(instanceId);
+    if (id !== null) await this.delete(id);
   }
 
   /** 账号密码的 secret 名：实例账号 = 实例 secret（单一事实来源，授权码更新经实例
    * 路径或本服务写入同一把键）；无主账号 = 旧键 `mail:{id}:password`。
    */
-  #passwordName(account: { id: string; instanceId: string | null }): string {
+  async #passwordName(account: { id: string; instanceId: string | null }): Promise<string> {
     if (account.instanceId === null) return mailPasswordName(account.id);
-    const owner = this.#deps.instanceOwner?.ownerOf(account.instanceId) ?? null;
+    const owner = (await this.#deps.instanceOwner?.ownerOf(account.instanceId)) ?? null;
     if (owner === null) return mailPasswordName(account.id);
     return this.#deps.instanceOwner!.passwordSecretName(owner.pluginId, account.instanceId);
   }
@@ -1463,25 +1578,28 @@ export class MailService {
   }> {
     if (account.instanceId === null) return LEGACY_POLL_BOUNDS;
     const port = this.#deps.instanceOwner;
-    const owner = port?.ownerOf(account.instanceId) ?? null;
+    const owner = (await port?.ownerOf(account.instanceId)) ?? null;
     if (port === undefined || owner === null) return LEGACY_POLL_BOUNDS;
     return port.pollBounds(owner.pluginId);
   }
 
   /** 账号列表的归属展示（pluginId / pluginName）；无主账号两列为 null。 */
-  #ownerLabel(account: MailAccount): MailAccount {
+  async #ownerLabel(account: MailAccount): Promise<MailAccount> {
     if (account.instanceId === null) return account;
     const port = this.#deps.instanceOwner;
-    const owner = port?.ownerOf(account.instanceId) ?? null;
+    const owner = (await port?.ownerOf(account.instanceId)) ?? null;
     if (port === undefined || owner === null) return account;
     return {
       ...account,
       pluginId: owner.pluginId,
-      pluginName: port.pluginName(owner.pluginId) ?? owner.pluginId,
+      pluginName: (await port.pluginName(owner.pluginId)) ?? owner.pluginId,
     };
   }
 
-  async #withAccount<T>(account: MailAccountRecord, fn: (client: MailImap) => Promise<T>): Promise<T> {
+  async #withAccount<T>(
+    account: MailAccountRecord,
+    fn: (client: MailImap) => Promise<T>,
+  ): Promise<T> {
     try {
       return await this.#hub.use(account, fn);
     } catch (error) {
@@ -1489,10 +1607,7 @@ export class MailService {
     }
   }
 
-  async #open(
-    endpoint: ResolvedEndpoint,
-    password: string,
-  ): Promise<MailImap> {
+  async #open(endpoint: ResolvedEndpoint, password: string): Promise<MailImap> {
     try {
       return await (this.#deps.openImap ?? createImapflowOpener())({
         host: endpoint.imapHost,
@@ -1510,7 +1625,10 @@ export class MailService {
     if (error instanceof AppError) return error;
     const fields = mailErrorFields(error);
     const text = this.#deps.secrets.redact(String(fields.detail ?? '')).slice(0, 500);
-    this.#deps.logger.warn({ accountError: fields.code ?? fields.name, message: text.slice(0, 200) }, 'mail connect failed');
+    this.#deps.logger.warn(
+      { accountError: fields.code ?? fields.name, message: text.slice(0, 200) },
+      'mail connect failed',
+    );
     // D144：文件夹操作把用户自选的名字带进错误文本（比如叫 "Passwords" 的文件夹），
     // auth 文本启发式会把它们误判成登录失败。先按结构化信号归类：
     // - mailboxMissing / NONEXISTENT → NOT_FOUND（可读，不是「连接失败」）；
@@ -1532,7 +1650,10 @@ export class MailService {
     // isMailAuthError 看结构化字段（EAUTH / 535 / AUTHENTICATIONFAILED / 文本模式）；
     // 纯文本命中只在服务器没给响应码（或响应码本身是 auth 系）时才采信。
     const codeIsAuthy = serverCode === '' || serverCode.includes('AUTH');
-    if (isMailAuthError(error) || (codeIsAuthy && /auth|login|credential|password|authentication/i.test(text))) {
+    if (
+      isMailAuthError(error) ||
+      (codeIsAuthy && /auth|login|credential|password|authentication/i.test(text))
+    ) {
       return new AppError(
         'MAIL_AUTH_FAILED',
         '登录失败。请到邮箱网页里开启 IMAP/SMTP，并填写授权码或应用专用密码，不要填写登录密码。',
@@ -1546,7 +1667,10 @@ export class MailService {
     if (error instanceof AppError) return error;
     const fields = mailErrorFields(error);
     const text = oneLineMailField(this.#deps.secrets.redact(fields.detail), 200);
-    this.#deps.logger.warn({ smtpError: fields.code ?? fields.name, message: text.slice(0, 200) }, 'mail send failed');
+    this.#deps.logger.warn(
+      { smtpError: fields.code ?? fields.name, message: text.slice(0, 200) },
+      'mail send failed',
+    );
     if (isMailAuthError(error)) {
       return new AppError(
         'MAIL_AUTH_FAILED',
@@ -1557,53 +1681,89 @@ export class MailService {
     return new AppError('MAIL_CONNECT_FAILED', `发送失败${code}：${text || '服务器没有返回原因'}`);
   }
 
-  #markReady(accountId: string, listen: MailListen, box: MailboxState): void {
-    const row = this.store.get(accountId);
-    // 迟到的就绪回调（暂停 / 删除发生在连接建立期间）不能把状态改回 running。
-    if (row === null || row.status === 'paused') return;
+  async #markReady(accountId: string, listen: MailListen, box: MailboxState): Promise<void> {
     const now = this.#deps.clock.now();
-    // UID 游标只在同一个 UIDVALIDITY 下有意义。无游标（首次）、UIDVALIDITY 变了（服务器重建邮箱、
-    // 账号换了另一个邮箱）、或游标跑到了 UIDNEXT 前面：重新取基线，之前的邮件不当新信提醒。
-    const validityChanged =
-      box.uidValidity !== null && row.uidValidity !== null && box.uidValidity !== row.uidValidity;
-    const cursorAhead = row.lastUid !== null && row.lastUid >= box.uidNext;
-    const rebaseline = row.lastUid === null || validityChanged || cursorAhead;
-    this.store.patch(accountId, {
-      status: 'running',
-      listen,
-      unseenCount: box.unseen,
-      lastError: null,
-      lastOkAt: now,
-      failureStreak: 0,
-      updatedAt: now,
-      ...(rebaseline ? { lastUid: Math.max(0, box.uidNext - 1) } : {}),
-      ...(box.uidValidity !== null ? { uidValidity: box.uidValidity } : {}),
-    });
-    if (rebaseline) {
-      const log = row.lastUid === null ? 'info' : 'warn';
+    // 判定与写回在同一个 immediate 事务里：读行（paused？）与 patch 之间不能被 pause() 插入，
+    // 否则迟到的就绪回调会把已暂停的账号改回 running。
+    const rebaselined = await this.#deps.db.transaction(
+      async (tx) => {
+        const row = await this.store.get(accountId, tx);
+        // 迟到的就绪回调（暂停 / 删除发生在连接建立期间）不能把状态改回 running。
+        if (row === null || row.status === 'paused') return null;
+        // UID 游标只在同一个 UIDVALIDITY 下有意义。无游标（首次）、UIDVALIDITY 变了（服务器重建
+        // 邮箱、账号换了另一个邮箱）、或游标跑到了 UIDNEXT 前面：重新取基线，之前的邮件不当新信提醒。
+        const validityChanged =
+          box.uidValidity !== null &&
+          row.uidValidity !== null &&
+          box.uidValidity !== row.uidValidity;
+        const cursorAhead = row.lastUid !== null && row.lastUid >= box.uidNext;
+        const rebaseline = row.lastUid === null || validityChanged || cursorAhead;
+        await this.store.patch(
+          accountId,
+          {
+            status: 'running',
+            listen,
+            unseenCount: box.unseen,
+            lastError: null,
+            lastOkAt: now,
+            failureStreak: 0,
+            updatedAt: now,
+            ...(rebaseline ? { lastUid: Math.max(0, box.uidNext - 1) } : {}),
+            ...(box.uidValidity !== null ? { uidValidity: box.uidValidity } : {}),
+          },
+          tx,
+        );
+        return rebaseline ? { first: row.lastUid === null, validityChanged, cursorAhead } : null;
+      },
+      { mode: 'immediate' },
+    );
+    if (rebaselined !== null) {
+      const log = rebaselined.first ? 'info' : 'warn';
       this.#deps.logger[log](
-        { accountId, uid: Math.max(0, box.uidNext - 1), validityChanged, cursorAhead },
+        {
+          accountId,
+          uid: Math.max(0, box.uidNext - 1),
+          validityChanged: rebaselined.validityChanged,
+          cursorAhead: rebaselined.cursorAhead,
+        },
         'mail inbox baseline set; existing mail is not alerted',
       );
     }
-    this.#emit(accountId);
+    await this.#emit(accountId);
     this.#dismissOutage(accountId);
   }
 
-  #markFailure(accountId: string, error: string, streak: number, fatal: boolean): void {
-    const row = this.store.get(accountId);
-    if (row === null || row.status === 'paused') return;
+  async #markFailure(
+    accountId: string,
+    error: string,
+    streak: number,
+    fatal: boolean,
+  ): Promise<void> {
     const redacted = this.#deps.secrets.redact(error).slice(0, 500);
     const now = this.#deps.clock.now();
     const lastError = fatal ? `登录被服务器拒绝，已停止重试：${redacted}` : redacted;
-    this.store.patch(accountId, {
-      status: 'error',
-      listen: null,
-      lastError,
-      failureStreak: streak,
-      updatedAt: now,
-    });
-    this.#emit(accountId);
+    // 同 #markReady：判定（已暂停的账号不改状态）与写回在同一个 immediate 事务里。
+    const label = await this.#deps.db.transaction(
+      async (tx) => {
+        const row = await this.store.get(accountId, tx);
+        if (row === null || row.status === 'paused') return null;
+        await this.store.patch(
+          accountId,
+          {
+            status: 'error',
+            listen: null,
+            lastError,
+            failureStreak: streak,
+            updatedAt: now,
+          },
+          tx,
+        );
+        return row.label;
+      },
+      { mode: 'immediate' },
+    );
+    if (label === null) return;
+    await this.#emit(accountId);
     // 连接状态只是「现在的应用状态」，不是对话内容：弹一条轻量提示，不落库。
     // 瞬时断线会自己重连，连续失败到阈值才提示；认证被拒不会再重试，立即提示。
     if (fatal) {
@@ -1611,7 +1771,7 @@ export class MailService {
       this.#deps.notice({
         key: connectionNoticeKey(accountId),
         level: 'error',
-        text: `${row.label} 登录被服务器拒绝，已停止自动重试（连续登录失败会被邮箱服务商限流甚至锁定）。请在扩展中心更新授权码。详情：${redacted}`,
+        text: `${label} 登录被服务器拒绝，已停止自动重试（连续登录失败会被邮箱服务商限流甚至锁定）。请在扩展中心更新授权码。详情：${redacted}`,
         action: 'open_mail_settings',
       });
     } else if (streak === CONNECTION_NOTICE_STREAK) {
@@ -1619,7 +1779,7 @@ export class MailService {
       this.#deps.notice({
         key: connectionNoticeKey(accountId),
         level: 'warning',
-        text: `${row.label} 连接中断，正在自动重试：${redacted}`,
+        text: `${label} 连接中断，正在自动重试：${redacted}`,
         action: 'open_mail_settings',
       });
     }
@@ -1628,65 +1788,74 @@ export class MailService {
   /** 连接恢复 / 暂停 / 删除：撤掉之前的「连接中断」提示。 */
   #dismissOutage(accountId: string): void {
     if (!this.#noticedOutage.delete(accountId)) return;
-    this.#deps.notice({ key: connectionNoticeKey(accountId), level: 'info', text: '', dismiss: true });
+    this.#deps.notice({
+      key: connectionNoticeKey(accountId),
+      level: 'info',
+      text: '',
+      dismiss: true,
+    });
   }
 
-  #cardExists(conversationId: string, key: string): boolean {
+  async #cardExists(conversationId: string, key: string): Promise<boolean> {
     return (
-      this.#deps.db
+      (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'card'
            and json_extract(content_json, '$.mailKey') = ? limit 1`,
         )
-        .get(conversationId, key) !== undefined
+        .get(conversationId, key)) !== undefined
     );
   }
 
-  #wakeExists(conversationId: string, accountId: string, uid: number): boolean {
+  async #wakeExists(conversationId: string, accountId: string, uid: number): Promise<boolean> {
     const prefix = `mail_alert ${accountId} ${uid}`;
     return (
-      this.#deps.db
+      (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'system_event'
            and json_extract(content_json, '$.event') = ?
            and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
         )
-        .get(conversationId, MAIL_ALERT_EVENT, prefix.length, prefix) !== undefined
+        .get(conversationId, MAIL_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );
   }
 
-  #bound(botId: string, raw: string | undefined): MailAccountRecord {
-    const bound = this.store
-      .bindingsForBot(botId)
-      .map((binding) => this.store.get(binding.accountId))
-      .filter((row): row is MailAccountRecord => row !== null);
-    const resolved = resolveBoundAccount(bound, raw);
+  /** 该 Bot 绑定的邮箱账号行（绑定已删 / 账号已删的不出现），保持绑定顺序。只读 → 并发取。 */
+  async #boundAccountsOf(botId: string): Promise<MailAccountRecord[]> {
+    const rows = await Promise.all(
+      (await this.store.bindingsForBot(botId)).map((binding) => this.store.get(binding.accountId)),
+    );
+    return rows.filter((row): row is MailAccountRecord => row !== null);
+  }
+
+  async #bound(botId: string, raw: string | undefined): Promise<MailAccountRecord> {
+    const resolved = resolveBoundAccount(await this.#boundAccountsOf(botId), raw);
     if (resolved.ok) {
       return resolved.account;
     }
     throw new AppError(resolved.code, resolved.message);
   }
 
-  #require(id: string): MailAccountRecord {
-    const row = this.store.get(id);
+  async #require(id: string): Promise<MailAccountRecord> {
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', '邮箱不存在');
     return row;
   }
 
-  #assertBots(botIds: readonly string[]): void {
+  async #assertBots(botIds: readonly string[]): Promise<void> {
     for (const botId of botIds) {
-      const bot = this.#deps.bots.get(botId);
+      const bot = await this.#deps.bots.get(botId);
       if (bot === null || bot.status !== 'active') throw new AppError('NOT_FOUND', 'Bot 不存在');
     }
   }
 
-  #public(row: MailAccountRecord): MailAccount {
-    return this.#ownerLabel(toPublicAccount(row, this.store.bindings(row.id)));
+  async #public(row: MailAccountRecord): Promise<MailAccount> {
+    return this.#ownerLabel(toPublicAccount(row, await this.store.bindings(row.id)));
   }
 
-  #emit(accountId: string): void {
-    const row = this.store.get(accountId);
-    this.#deps.publishAccount(row === null ? null : this.#public(row), accountId);
+  async #emit(accountId: string): Promise<void> {
+    const row = await this.store.get(accountId);
+    this.#deps.publishAccount(row === null ? null : await this.#public(row), accountId);
   }
 
   #newId(): string {
@@ -1744,7 +1913,8 @@ function cleanAddresses(values: readonly string[], label: string): string[] {
   for (const value of values) {
     const address = value.trim();
     if (address.length === 0) continue;
-    if (!isMailAddress(address)) throw new AppError('INVALID_INPUT', `${label}不是有效的邮箱地址：${address}`);
+    if (!isMailAddress(address))
+      throw new AppError('INVALID_INPUT', `${label}不是有效的邮箱地址：${address}`);
     out.push(address);
   }
   return out;

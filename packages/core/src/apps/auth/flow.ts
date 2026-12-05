@@ -109,7 +109,10 @@ export interface CatalogSettleResult {
  */
 export interface CatalogFlowHost {
   /** 校验目录条目（发行门禁、远程端点、注册方式）并建临时行；不合法抛 AppError。 */
-  begin(input: { connectorId: string; reconnectTo?: string | undefined }): CatalogFlowBegin;
+  begin(input: {
+    connectorId: string;
+    reconnectTo?: string | undefined;
+  }): Promise<CatalogFlowBegin>;
   /** 令牌落盘之前流程就失败 / 取消：删除临时行。 */
   abandon(connectionId: string): void | Promise<void>;
   /**
@@ -301,12 +304,13 @@ export class ConnectFlowManager {
    * 发起（或接入）一个目标的交互授权流程。同一目标进程内同时至多一个流程：重复调用返回
    * 同一 `flowId`，并重发其当前阶段事件（后到的卡片得以订阅同一流程）。
    */
-  start(input: StartFlowInput): { flowId: string } {
+  async start(input: StartFlowInput): Promise<{ flowId: string }> {
     if (this.#shuttingDown) {
       throw new AppError('OAUTH_FLOW_CANCELLED', '应用正在退出，无法发起授权');
     }
-    if (input.target.kind === 'catalog') return this.#startCatalog(input, input.target.connectorId);
-    const server = this.#resolveCustomServer(input.target.serverId);
+    if (input.target.kind === 'catalog')
+      return await this.#startCatalog(input, input.target.connectorId);
+    const server = await this.#resolveCustomServer(input.target.serverId);
     const targetKey = `custom:${server.id}`;
     const existingId = this.#byTarget.get(targetKey);
     const existing = existingId !== undefined ? this.#flows.get(existingId) : undefined;
@@ -316,7 +320,7 @@ export class ConnectFlowManager {
     }
 
     const serverUrl = server.url as string;
-    const connection = this.#deps.store.ensureCustom(server.id, {
+    const connection = await this.#deps.store.ensureCustom(server.id, {
       label: server.name,
       serverUrl,
     });
@@ -332,7 +336,8 @@ export class ConnectFlowManager {
       // A tool-lock row of a server that just became OAuth may read `connected` without any
       // token: a failed / cancelled flow must fall back to `not_connected`, not to that.
       previousStatus:
-        connection.status === 'connecting' || this.#deps.vault.getTokens(connection.id) === null
+        connection.status === 'connecting' ||
+        (await this.#deps.vault.getTokens(connection.id)) === null
           ? 'not_connected'
           : connection.status,
       phase: 'discovering',
@@ -355,7 +360,7 @@ export class ConnectFlowManager {
     this.#byTarget.set(targetKey, flow.id);
     this.#armTimer(flow);
 
-    this.#setStatus(flow.connectionId, 'connecting');
+    await this.#setStatus(flow.connectionId, 'connecting');
     this.#emitFlow(flow, { phase: 'discovering' });
     flow.done = this.#run(flow);
     return { flowId: flow.id };
@@ -366,7 +371,7 @@ export class ConnectFlowManager {
    * 流程的 Bot 集合（完成时一起授权）；流程已在收尾（授权已开始 / 已终止、尚未清理）则不追溯，
    * 为后到者开始新流程。
    */
-  #startCatalog(input: StartFlowInput, connectorId: string): { flowId: string } {
+  async #startCatalog(input: StartFlowInput, connectorId: string): Promise<{ flowId: string }> {
     const host = this.#catalogHost;
     if (host === undefined) throw new AppError('NOT_IMPLEMENTED', '应用目录模块未就绪');
     const targetKey =
@@ -379,7 +384,7 @@ export class ConnectFlowManager {
       return { flowId: existing.id };
     }
     // 先校验并建临时行：目录里没有 / 门禁未放行 / 需要预注册客户端都在这里同步报错。
-    const begin = host.begin({ connectorId, reconnectTo: input.connectionId });
+    const begin = await host.begin({ connectorId, reconnectTo: input.connectionId });
     // 请求的 scope：显式给出的（追加授权）或目录默认，重连时再并上目标行已授予的——从设置里重新
     // 授权绝不能丢掉以前授予 / 追加过的 scope。全空则按服务端提示。
     const scopes = [
@@ -422,7 +427,7 @@ export class ConnectFlowManager {
     this.#flows.set(flow.id, flow);
     this.#byTarget.set(targetKey, flow.id);
     this.#armTimer(flow);
-    this.#setStatus(flow.connectionId, 'connecting');
+    await this.#setStatus(flow.connectionId, 'connecting');
     this.#emitFlow(flow, { phase: 'discovering' });
     flow.done = this.#run(flow);
     return { flowId: flow.id };
@@ -491,12 +496,16 @@ export class ConnectFlowManager {
    * 手填客户端（`OAUTH_CLIENT_REQUIRED` 之后）：写入该流程 issuer 的 Token Vault 并继续流程。
    * 只写不读回。
    */
-  setClientCredentials(flowId: string, clientId: string, clientSecret?: string): void {
+  async setClientCredentials(
+    flowId: string,
+    clientId: string,
+    clientSecret?: string,
+  ): Promise<void> {
     const flow = this.#flows.get(flowId);
     if (flow === undefined || flow.credentials === null || flow.issuer === null) {
       throw new AppError('INVALID_INPUT', '授权流程不存在、已结束或不需要客户端凭据');
     }
-    this.#deps.vault.saveClient(
+    await this.#deps.vault.saveClient(
       flow.issuer,
       {
         client_id: clientId,
@@ -533,8 +542,10 @@ export class ConnectFlowManager {
 
   // --- 流程骨架 -----------------------------------------------------------------
 
-  #resolveCustomServer(serverId: string): McpServer {
-    const server = this.#deps.settings.get().mcpServers.find((entry) => entry.id === serverId);
+  async #resolveCustomServer(serverId: string): Promise<McpServer> {
+    const server = (await this.#deps.settings.get()).mcpServers.find(
+      (entry) => entry.id === serverId,
+    );
     if (server === undefined) {
       throw new AppError('NOT_FOUND', `MCP server「${serverId}」不存在`, { serverId });
     }
@@ -581,7 +592,7 @@ export class ConnectFlowManager {
       flow.ending = true;
       const failure = flow.abortError ?? error;
       await this.#catalogCleanup(flow, failure);
-      this.#finishFailed(flow, failure);
+      await this.#finishFailed(flow, failure);
     } finally {
       flow.ending = true;
       if (flow.timer !== null) clearTimeout(flow.timer);
@@ -661,13 +672,13 @@ export class ConnectFlowManager {
     // `developer` 分级（本机连接 / 未审核来源，评审 A1）：只用 CIMD / DCR——不用 KepCup 预注册客户端
     // （按 issuer 兜底查表会把它发给任意声称该 issuer 的服务），也不用用户为该 issuer 手填的 BYO 客户端。
     const autoOnly = flow.catalog?.begin.tier === 'developer';
-    const resolveIdentity = (): Identity | null => {
+    const resolveIdentity = async (): Promise<Identity | null> => {
+      const storedClient = await this.#deps.vault.getClient(issuer);
       const stored = autoOnly
-        ? (() => {
-            const found = this.#deps.vault.getClient(issuer);
-            return found !== null && found.source === 'dcr' ? found : null;
-          })()
-        : this.#deps.vault.getClient(issuer);
+        ? storedClient !== null && storedClient.source === 'dcr'
+          ? storedClient
+          : null
+        : storedClient;
       const fromStored = (entry: NonNullable<typeof stored>): Identity => ({
         kind: 'stored',
         info: entry.info,
@@ -708,7 +719,7 @@ export class ConnectFlowManager {
       if (metadata?.registration_endpoint !== undefined) return { kind: 'dcr' };
       return null;
     };
-    let identity = resolveIdentity();
+    let identity = await resolveIdentity();
     while (identity === null) {
       // 无任何注册途径：失败事件带 issuer 与需用户登记的回调地址，流程停放等待
       // `apps.setClientCredentials`（或取消 / 超时）。
@@ -724,7 +735,7 @@ export class ConnectFlowManager {
         },
       });
       await this.#race(flow, flow.credentials.promise);
-      identity = resolveIdentity();
+      identity = await resolveIdentity();
     }
 
     // 3. 回调服务 + DCR 端口预判 -----------------------------------------------
@@ -858,19 +869,19 @@ export class ConnectFlowManager {
 
       // 7. 落盘：先写发现结果（issuer），再写令牌，最后置 connected ----------------
       this.#throwIfAborted(flow); // 取消 / 断开与换令牌赛跑：已取消则不落盘
-      this.#deps.vault.saveDiscovery(flow.connectionId, info as OAuthServerInfo);
-      this.#deps.vault.saveTokens(flow.connectionId, {
+      await this.#deps.vault.saveDiscovery(flow.connectionId, info as OAuthServerInfo);
+      await this.#deps.vault.saveTokens(flow.connectionId, {
         ...tokens,
         ...(tokens.scope === undefined && scope !== undefined ? { scope } : {}),
       });
       // 记下这个连接用的客户端：同一 issuer 上别的连接之后重新注册（换端口）会顶掉 issuer
       // 级客户端，刷新 / 吊销只认令牌发给的那个 client_id。
-      this.#deps.vault.saveConnectionClient(flow.connectionId, client);
+      await this.#deps.vault.saveConnectionClient(flow.connectionId, client);
       if (flow.catalog !== undefined) {
         await this.#settleCatalog(flow, hint, delivery);
         return;
       }
-      this.#deps.store.update(flow.connectionId, { status: 'connected' });
+      await this.#deps.store.update(flow.connectionId, { status: 'connected' });
       await this.#invalidate(flow.connectionId);
       this.#deps.events.emit('apps.connection_status', {
         connectionId: flow.connectionId,
@@ -936,7 +947,7 @@ export class ConnectFlowManager {
     // 从这里起 Bot 集合定稿：再来的 grantBotId 走新流程（见 #startCatalog），不会被漏掉也不追溯。
     flow.ending = true;
     await host.confirm({ connectionId: flow.connectionId, grantBotIds: [...catalog.grantBotIds] });
-    const row = this.#deps.store.get(flow.connectionId);
+    const row = await this.#deps.store.get(flow.connectionId);
     this.#deps.events.emit('apps.connection_status', {
       connectionId: flow.connectionId,
       status: row?.status ?? 'connected',
@@ -1125,9 +1136,9 @@ export class ConnectFlowManager {
     );
     // DCR 往返期间用户可能经 `apps.oauthClients.set` 登记了自带客户端：不能被覆盖。
     // 本次流程仍用刚注册的客户端（对授权服务器有效），只是不写入 issuer 级存储。
-    const current = this.#deps.vault.getClient(ctx.issuer);
+    const current = await this.#deps.vault.getClient(ctx.issuer);
     if (current === null || current.source === 'dcr') {
-      this.#deps.vault.saveClient(ctx.issuer, registered, {
+      await this.#deps.vault.saveClient(ctx.issuer, registered, {
         source: 'dcr',
         redirectUris: registered.redirect_uris.length > 0 ? registered.redirect_uris : redirectUris,
       });
@@ -1172,7 +1183,7 @@ export class ConnectFlowManager {
       ) {
         // DCR 客户端被授权服务器清理 / 手填凭据有误：清除后重新走客户端身份（DCR 重新注册，
         // 手填则重新向用户索取）。
-        this.#deps.vault.clearIssuerClient(ctx.issuer);
+        await this.#deps.vault.clearIssuerClient(ctx.issuer);
         throw new ClientRejectedSignal();
       }
       throw error;
@@ -1181,11 +1192,11 @@ export class ConnectFlowManager {
 
   // --- 终态 / 事件 ----------------------------------------------------------------
 
-  #finishFailed(flow: Flow, error: unknown): void {
+  async #finishFailed(flow: Flow, error: unknown): Promise<void> {
     const described = this.#describe(error);
     // 流程未成功：恢复开始前的连接状态（成功路径已把 previousStatus 置为 connected）。目录连接
     // 不恢复：临时行已由 `#catalogCleanup` 删除，既有行从未被改动。
-    if (flow.catalog === undefined) this.#setStatus(flow.connectionId, flow.previousStatus);
+    if (flow.catalog === undefined) await this.#setStatus(flow.connectionId, flow.previousStatus);
     if (described.code === 'OAUTH_FLOW_CANCELLED') {
       this.#emitFlow(flow, { phase: 'cancelled' });
       this.#deps.logger.info(
@@ -1259,11 +1270,11 @@ export class ConnectFlowManager {
     this.#log.record(flow.serverId, { at: this.#deps.clock.now(), flowId: flow.id, ...entry });
   }
 
-  #setStatus(connectionId: string, status: AppConnectionStatus): void {
+  async #setStatus(connectionId: string, status: AppConnectionStatus): Promise<void> {
     try {
-      const current = this.#deps.store.get(connectionId);
+      const current = await this.#deps.store.get(connectionId);
       if (current === null) return;
-      if (current.status !== status) this.#deps.store.setStatus(connectionId, status);
+      if (current.status !== status) await this.#deps.store.setStatus(connectionId, status);
       this.#deps.events.emit('apps.connection_status', { connectionId, status });
     } catch (error) {
       this.#deps.logger.warn(

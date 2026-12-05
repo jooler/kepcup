@@ -15,7 +15,7 @@ import {
   type Trigger,
   type TriggerEntry,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { localDayStart } from '../memory/local-date.js';
@@ -30,9 +30,9 @@ import { HostBootsStore, TriggersStore, type HostBoot, type StoredTrigger } from
 
 export interface TriggerServiceDeps {
   /** main.db (triggers / host_boots). */
-  db: SqliteDatabase;
+  db: Database;
   /** runs.db (per-day / per-hour wake counting over trigger-reason runs). */
-  runsDb: SqliteDatabase;
+  runsDb: Database;
   clock: Clock;
   logger: CoreLogger;
   timeZone: string;
@@ -109,20 +109,20 @@ export class TriggerService {
   // --- lifecycle -------------------------------------------------------------
 
   /** Records this process start; returns the boot id used by app_start dedupe keys. */
-  recordBoot(): string {
-    const boot = this.boots.record(this.#deps.version ?? null);
+  async recordBoot(): Promise<string> {
+    const boot = await this.boots.record(this.#deps.version ?? null);
     this.#bootId = boot.id;
     const now = this.#deps.clock.now();
     // Housekeeping: boot rows only matter for the storm window and diagnostics.
     try {
-      this.boots.pruneBefore(now - 30 * 24 * 60 * 60 * 1000);
+      await this.boots.pruneBefore(now - 30 * 24 * 60 * 60 * 1000);
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'host_boots prune failed',
       );
     }
-    const recent = this.boots.since(now - TRIGGER_STORM_WINDOW_MS);
+    const recent = await this.boots.since(now - TRIGGER_STORM_WINDOW_MS);
     if (recent.length >= TRIGGER_STORM_BOOT_THRESHOLD) {
       this.#stormSuppressed = true;
       this.#deps.logger.warn(
@@ -141,10 +141,10 @@ export class TriggerService {
   }
 
   /** close(): writes host_boots.clean_exit = 1 for this process start. */
-  markCleanExit(): void {
+  async markCleanExit(): Promise<void> {
     if (this.#bootId === null) return;
     try {
-      this.boots.markCleanExit(this.#bootId);
+      await this.boots.markCleanExit(this.#bootId);
     } catch {
       // Diagnostics only; a closed db must not fail shutdown.
     }
@@ -152,7 +152,7 @@ export class TriggerService {
 
   #armStormRelease(boot: HostBoot): void {
     this.#stormTimer?.();
-    this.#stormTimer = this.#timers.setTimer(TRIGGER_STORM_WINDOW_MS, () => {
+    this.#stormTimer = this.#timers.setTimer(TRIGGER_STORM_WINDOW_MS, async () => {
       this.#stormTimer = null;
       if (this.#bootId !== boot.id) return;
       this.#stormSuppressed = false;
@@ -161,7 +161,7 @@ export class TriggerService {
         'app_start triggers resumed after a stable run window',
       );
       try {
-        this.evaluateAppStart(boot.id);
+        await this.evaluateAppStart(boot.id);
       } catch (error) {
         this.#deps.logger.warn(
           { error: error instanceof Error ? error.message : String(error) },
@@ -178,23 +178,23 @@ export class TriggerService {
    * fired during this boot. Only enqueues — the wake itself runs in jobs-runner, so a
    * failing evaluation never blocks startup (callers still wrap it in try/catch).
    */
-  evaluateAppStart(bootId: string): number {
+  async evaluateAppStart(bootId: string): Promise<number> {
     if (this.#stormSuppressed) {
       this.#deps.logger.warn({ bootId }, 'app_start evaluation suppressed (crash loop)');
       return 0;
     }
-    const boot = this.boots.get(bootId);
+    const boot = await this.boots.get(bootId);
     if (boot === null) return 0;
     const now = this.#deps.clock.now();
     let enqueued = 0;
-    for (const row of this.store.listActiveByKind('app_start')) {
+    for (const row of await this.store.listActiveByKind('app_start')) {
       try {
         if (row.expiresAt !== null && row.expiresAt <= now) {
-          this.#setStatus(row, 'done');
+          await this.#setStatus(row, 'done');
           continue;
         }
         if (row.lastFiredAt !== null && row.lastFiredAt >= boot.startedAt) continue;
-        this.#enqueueFire(row, bootId);
+        await this.#enqueueFire(row, bootId);
         enqueued += 1;
       } catch (error) {
         // One broken row (or a failed enqueue) must not stop the others.
@@ -217,8 +217,13 @@ export class TriggerService {
    * Enqueues a fire job. `runAfter` / `dedupeKeyOverride` are only used by the failure
    * retry (§5.4 backoff) — execution never parks for quiet hours.
    */
-  #enqueueFire(row: Trigger, bootId: string, runAfter?: number, dedupeKeyOverride?: string): void {
-    this.#deps.jobs.enqueue({
+  async #enqueueFire(
+    row: Trigger,
+    bootId: string,
+    runAfter?: number,
+    dedupeKeyOverride?: string,
+  ): Promise<void> {
+    await this.#deps.jobs.enqueue({
       type: 'trigger_fire',
       botId: row.botId,
       conversationId: row.conversationId,
@@ -238,30 +243,30 @@ export class TriggerService {
       this.#deps.logger.warn({ jobId: job.id }, 'trigger_fire job with malformed payload');
       return;
     }
-    const row = this.store.get(payload.triggerId);
+    const row = await this.store.get(payload.triggerId);
     if (row === null || row.status !== 'active') return;
-    const boot = this.boots.get(payload.bootId);
+    const boot = await this.boots.get(payload.bootId);
     if (boot === null) return;
     try {
-      this.#fire(row, boot);
+      await this.#fire(row, boot);
     } catch (error) {
-      this.#fail(row, error);
+      await this.#fail(row, error);
     }
   }
 
-  #fire(row: StoredTrigger, boot: HostBoot): void {
+  async #fire(row: StoredTrigger, boot: HostBoot): Promise<void> {
     const now = this.#deps.clock.now();
     // Idempotency: one trigger per boot (a crashed replay finds lastFiredAt set).
     if (row.lastFiredAt !== null && row.lastFiredAt >= boot.startedAt) return;
     if (row.expiresAt !== null && row.expiresAt <= now) {
-      this.#setStatus(row, 'done');
+      await this.#setStatus(row, 'done');
       return;
     }
     // 唯一会推迟执行的是**失败退避**（§5.4）：上一轮投递失败过、退避未结束 →
     // 排一次重试，而不是投递（否则连续失败会把每次启动都变成一次新的失败）。
     // `nextEligibleAt` 只由失败退避写入（冷却字段已于 2026-12-01 删除）。
     if (row.failures > 0 && row.nextEligibleAt !== null && row.nextEligibleAt > now) {
-      this.#enqueueFire(
+      await this.#enqueueFire(
         row,
         boot.id,
         row.nextEligibleAt,
@@ -274,11 +279,11 @@ export class TriggerService {
       return;
     }
 
-    const bot = this.#deps.bots.get(row.botId);
-    const conversation = this.#deps.conversations.get(row.conversationId);
+    const bot = await this.#deps.bots.get(row.botId);
+    const conversation = await this.#deps.conversations.get(row.conversationId);
     const isMember =
       conversation !== null &&
-      this.#deps.conversations.memberBotIds(row.conversationId).includes(row.botId);
+      (await this.#deps.conversations.memberBotIds(row.conversationId)).includes(row.botId);
     if (
       bot === null ||
       bot.status !== 'active' ||
@@ -288,7 +293,7 @@ export class TriggerService {
     ) {
       // The target is gone for good (deleted bot / removed from group / deleted
       // conversation): the trigger can never fire again.
-      this.#setStatus(row, 'cancelled');
+      await this.#setStatus(row, 'cancelled');
       return;
     }
 
@@ -311,7 +316,7 @@ export class TriggerService {
     }
 
     const hourAgo = now - 60 * 60 * 1000;
-    if (this.sentCount(row.botId, hourAgo, null) >= TRIGGER_MAX_PER_HOUR) {
+    if ((await this.sentCount(row.botId, hourAgo, null)) >= TRIGGER_MAX_PER_HOUR) {
       this.#deps.logger.warn(
         { triggerId: row.id, botId: row.botId },
         'trigger fire dropped: hourly wake cap reached',
@@ -319,7 +324,10 @@ export class TriggerService {
       return;
     }
     const dayStart = localDayStart(now, this.#deps.timeZone);
-    if (this.sentCount(row.botId, dayStart, row.ownerPrincipalId ?? null) >= TRIGGER_MAX_PER_DAY) {
+    if (
+      (await this.sentCount(row.botId, dayStart, row.ownerPrincipalId ?? null)) >=
+      TRIGGER_MAX_PER_DAY
+    ) {
       this.#deps.logger.info(
         { triggerId: row.id, botId: row.botId },
         'trigger fire skipped: daily wake cap reached',
@@ -327,7 +335,7 @@ export class TriggerService {
       return;
     }
 
-    this.#deps.orchestrator.deliverTriggerToBot({
+    await this.#deps.orchestrator.deliverTriggerToBot({
       botId: row.botId,
       conversationId: row.conversationId,
       triggerId: row.id,
@@ -336,23 +344,23 @@ export class TriggerService {
       note: row.note,
       ...(row.ownerPrincipalId != null ? { ownerPrincipalId: row.ownerPrincipalId } : {}),
     });
-    this.store.update(row.id, {
+    await this.store.update(row.id, {
       lastFiredAt: now,
       fireCount: row.fireCount + 1,
       failures: 0,
       lastError: null,
       ...(row.once ? { status: 'done' as const } : {}),
     });
-    const updated = this.store.get(row.id);
+    const updated = await this.store.get(row.id);
     if (updated !== null) this.#publishChanged(updated);
   }
 
-  #fail(row: StoredTrigger, error: unknown): void {
+  async #fail(row: StoredTrigger, error: unknown): Promise<void> {
     const failures = row.failures + 1;
     const message = error instanceof Error ? error.message : String(error);
     const now = this.#deps.clock.now();
     this.#deps.logger.error({ triggerId: row.id, failures, error: message }, 'trigger fire failed');
-    const updated = this.store.update(row.id, {
+    const updated = await this.store.update(row.id, {
       failures,
       lastError: message.slice(0, 500),
       nextEligibleAt: now + triggerFailureBackoffMs(failures),
@@ -368,9 +376,9 @@ export class TriggerService {
    * is created synchronously by the delivery), same convention as the proactive cap.
    * `principalId` scopes the daily count per owner; the hourly cap passes null.
    */
-  sentCount(botId: string, since: number, principalId: string | null): number {
+  async sentCount(botId: string, since: number, principalId: string | null): Promise<number> {
     const now = this.#deps.clock.now();
-    const row = this.#deps.runsDb
+    const row = (await this.#deps.runsDb
       .prepare(
         `select count(*) as n from runs
          where bot_id = ? and trigger_reason = 'trigger'
@@ -383,13 +391,13 @@ export class TriggerService {
         ...(principalId != null && principalId.length > 0
           ? [botId, since, now, principalId]
           : [botId, since, now]),
-      ) as { n: number };
+      )) as { n: number };
     return row.n;
   }
 
   // --- CRUD -----------------------------------------------------------------------
 
-  create(input: CreateTriggerInput): Trigger {
+  async create(input: CreateTriggerInput): Promise<Trigger> {
     const note = input.note.trim();
     if (note.length === 0) throw new AppError('INVALID_INPUT', '触发器的说明不能为空');
     if (input.kind !== 'app_start') {
@@ -401,14 +409,14 @@ export class TriggerService {
     if (expiresAt !== null && expiresAt <= now) {
       throw new AppError('INVALID_INPUT', '过期时间必须晚于现在');
     }
-    this.#assertFireable(input.botId, input.conversationId);
-    if (this.store.countLiveForBot(input.botId) >= TRIGGER_MAX_PER_BOT) {
+    await this.#assertFireable(input.botId, input.conversationId);
+    if ((await this.store.countLiveForBot(input.botId)) >= TRIGGER_MAX_PER_BOT) {
       throw new AppError(
         'INVALID_INPUT',
         `这个 Bot 的触发器已达上限（最多 ${TRIGGER_MAX_PER_BOT} 个）`,
       );
     }
-    const row = this.store.insert({
+    const row = await this.store.insert({
       botId: input.botId,
       conversationId: input.conversationId,
       kind: input.kind,
@@ -419,35 +427,36 @@ export class TriggerService {
       expiresAt,
       ownerPrincipalId: input.ownerPrincipalId ?? null,
     });
-    this.#appendReceipt(row);
+    await this.#appendReceipt(row);
     this.#publishChanged(row);
     return publicTrigger(row);
   }
 
   /** One row with the bot name (RPC shape). */
-  #entry(row: StoredTrigger): TriggerEntry {
-    return { ...publicTrigger(row), botName: this.#deps.bots.get(row.botId)?.name ?? null };
+  async #entry(row: StoredTrigger): Promise<TriggerEntry> {
+    return { ...publicTrigger(row), botName: (await this.#deps.bots.get(row.botId))?.name ?? null };
   }
 
-  get(id: string): TriggerEntry | null {
-    const row = this.store.get(id);
-    return row === null ? null : this.#entry(row);
+  async get(id: string): Promise<TriggerEntry | null> {
+    const row = await this.store.get(id);
+    return row === null ? null : await this.#entry(row);
   }
 
-  listForBotInConversation(botId: string, conversationId: string): Trigger[] {
-    return this.store
-      .listLiveForBotInConversation(botId, conversationId)
-      .map((row) => publicTrigger(row));
+  async listForBotInConversation(botId: string, conversationId: string): Promise<Trigger[]> {
+    return (await this.store.listLiveForBotInConversation(botId, conversationId)).map((row) =>
+      publicTrigger(row),
+    );
   }
 
   /** triggers.list: live rows with the bot name (panel). */
-  listEntries(conversationId?: string, ownerPrincipalId?: string): TriggerEntry[] {
-    return this.store.listLive(conversationId, ownerPrincipalId).map((row) => this.#entry(row));
+  async listEntries(conversationId?: string, ownerPrincipalId?: string): Promise<TriggerEntry[]> {
+    const rows = await this.store.listLive(conversationId, ownerPrincipalId);
+    return await Promise.all(rows.map(async (row) => this.#entry(row)));
   }
 
   /** 62.11 C13：按 id 写操作的归属校验（传入且不符 → NOT_FOUND）。 */
-  #assertOwned(id: string, ownerPrincipalId?: string | null): StoredTrigger {
-    const row = this.store.get(id);
+  async #assertOwned(id: string, ownerPrincipalId?: string | null): Promise<StoredTrigger> {
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     if (ownerPrincipalId != null && ownerPrincipalId.length > 0) {
       if (row.ownerPrincipalId !== ownerPrincipalId) {
@@ -457,101 +466,104 @@ export class TriggerService {
     return row;
   }
 
-  pause(id: string, ownerPrincipalId?: string | null): TriggerEntry {
-    const row = this.#assertOwned(id, ownerPrincipalId);
+  async pause(id: string, ownerPrincipalId?: string | null): Promise<TriggerEntry> {
+    const row = await this.#assertOwned(id, ownerPrincipalId);
     if (row.status !== 'active') throw new AppError('INVALID_INPUT', '这个触发器当前不在进行中');
-    const updated = this.store.update(id, { status: 'paused' });
+    const updated = await this.store.update(id, { status: 'paused' });
     if (updated === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     this.#publishChanged(updated);
-    return this.#entry(updated);
+    return await this.#entry(updated);
   }
 
-  resume(id: string, ownerPrincipalId?: string | null): TriggerEntry {
-    const row = this.#assertOwned(id, ownerPrincipalId);
+  async resume(id: string, ownerPrincipalId?: string | null): Promise<TriggerEntry> {
+    const row = await this.#assertOwned(id, ownerPrincipalId);
     if (row.status !== 'paused') throw new AppError('INVALID_INPUT', '这个触发器当前不是暂停状态');
     if (row.expiresAt !== null && row.expiresAt <= this.#deps.clock.now()) {
       throw new AppError('INVALID_INPUT', '这个触发器已过期');
     }
-    const updated = this.store.update(id, { status: 'active' });
+    const updated = await this.store.update(id, { status: 'active' });
     if (updated === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     this.#publishChanged(updated);
-    return this.#entry(updated);
+    return await this.#entry(updated);
   }
 
-  cancel(id: string, ownerPrincipalId?: string | null): TriggerEntry {
-    this.#assertOwned(id, ownerPrincipalId);
-    const updated = this.store.update(id, { status: 'cancelled' });
+  async cancel(id: string, ownerPrincipalId?: string | null): Promise<TriggerEntry> {
+    await this.#assertOwned(id, ownerPrincipalId);
+    const updated = await this.store.update(id, { status: 'cancelled' });
     if (updated === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     this.#publishChanged(updated);
-    return this.#entry(updated);
+    return await this.#entry(updated);
   }
 
   /** `trigger_cancel` tool: only this bot's own trigger of this conversation. */
-  cancelOwn(
+  async cancelOwn(
     botId: string,
     conversationId: string,
     triggerId: string,
-  ): { ok: boolean; message: string } {
-    const row = this.store.get(triggerId);
+  ): Promise<{ ok: boolean; message: string }> {
+    const row = await this.store.get(triggerId);
     if (row === null || row.botId !== botId || row.conversationId !== conversationId) {
       return { ok: false, message: `触发器 ${triggerId} 不存在或不属于你` };
     }
     if (row.status === 'cancelled' || row.status === 'done') {
       return { ok: false, message: `触发器 ${triggerId} 已经结束（${row.status}）` };
     }
-    this.store.update(triggerId, { status: 'cancelled' });
-    const updated = this.store.get(triggerId);
+    await this.store.update(triggerId, { status: 'cancelled' });
+    const updated = await this.store.get(triggerId);
     if (updated !== null) this.#publishChanged(updated);
     return { ok: true, message: `已取消触发器「${triggerDisplayTitle(row)}」` };
   }
 
   // --- delivery cascades / handover ----------------------------------------------
 
-  deleteForConversation(conversationId: string): number {
-    const deleted = this.store.deleteForConversation(conversationId);
+  async deleteForConversation(conversationId: string): Promise<number> {
+    const deleted = await this.store.deleteForConversation(conversationId);
     if (deleted > 0) this.#deps.publish?.('triggers.changed', { conversationId, triggerId: '' });
     return deleted;
   }
 
   /** 删除 Bot 前的清理（03-data-model 删除级联）。 */
-  prepareBotDeletion(botId: string): number {
-    return this.store.deleteForBot(botId);
+  async prepareBotDeletion(botId: string): Promise<number> {
+    return await this.store.deleteForBot(botId);
   }
 
   /** 移出项目组：该 Bot 在此对话的触发器取消。 */
-  cancelForBotInConversation(botId: string, conversationId: string): number {
-    const changed = this.store.cancelForBotInConversation(botId, conversationId);
+  async cancelForBotInConversation(botId: string, conversationId: string): Promise<number> {
+    const changed = await this.store.cancelForBotInConversation(botId, conversationId);
     if (changed > 0) this.#deps.publish?.('triggers.changed', { conversationId, triggerId: '' });
     return changed;
   }
 
   /** D88 移交：就地改归属（同一 id）。 */
-  transferTo(id: string, target: { botId: string; conversationId: string }): Trigger {
-    const row = this.store.get(id);
+  async transferTo(
+    id: string,
+    target: { botId: string; conversationId: string },
+  ): Promise<Trigger> {
+    const row = await this.store.get(id);
     if (row === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     if (row.botId === target.botId && row.conversationId === target.conversationId) {
       return publicTrigger(row);
     }
-    this.#assertFireable(target.botId, target.conversationId);
-    const updated = this.store.reassign(id, target);
+    await this.#assertFireable(target.botId, target.conversationId);
+    const updated = await this.store.reassign(id, target);
     if (updated === null) throw new AppError('NOT_FOUND', `触发器 ${id} 不存在`);
     this.#publishChanged(updated);
     return publicTrigger(updated);
   }
 
-  listLiveForBot(botId: string): Trigger[] {
-    return this.store.listLiveForBot(botId).map((row) => publicTrigger(row));
+  async listLiveForBot(botId: string): Promise<Trigger[]> {
+    return (await this.store.listLiveForBot(botId)).map((row) => publicTrigger(row));
   }
 
-  countLiveForBot(botId: string): number {
-    return this.store.countLiveForBot(botId);
+  async countLiveForBot(botId: string): Promise<number> {
+    return await this.store.countLiveForBot(botId);
   }
 
   // --- context ---------------------------------------------------------------------
 
   /** `<triggers>` context section: this bot's live triggers here. '' = nothing to say. */
-  contextSection(botId: string, conversationId: string): string {
-    const rows = this.store.listLiveForBotInConversation(botId, conversationId);
+  async contextSection(botId: string, conversationId: string): Promise<string> {
+    const rows = await this.store.listLiveForBotInConversation(botId, conversationId);
     if (rows.length === 0) return '';
     const shown = rows.slice(0, TRIGGER_CONTEXT_MAX);
     const lines = [
@@ -582,8 +594,8 @@ export class TriggerService {
   }
 
   /** 护栏提示（创建时给 Bot 一句提醒；不阻断创建）。 */
-  fireabilityWarnings(botId: string, conversationId: string): string[] {
-    const bot = this.#deps.bots.get(botId);
+  async fireabilityWarnings(botId: string, conversationId: string): Promise<string[]> {
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null) return [];
     const warnings: string[] = [];
     if (!bot.profile.behavior.proactive) {
@@ -601,30 +613,30 @@ export class TriggerService {
 
   // --- internals ---------------------------------------------------------------------
 
-  #assertFireable(botId: string, conversationId: string): void {
-    const bot = this.#deps.bots.get(botId);
+  async #assertFireable(botId: string, conversationId: string): Promise<void> {
+    const bot = await this.#deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
       throw new AppError('NOT_FOUND', 'Bot 不存在或已删除');
     }
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (!conversation || conversation.readOnly) {
       throw new AppError('NOT_FOUND', '对话不存在或已删除');
     }
-    if (!this.#deps.conversations.memberBotIds(conversationId).includes(botId)) {
+    if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       throw new AppError('INVALID_INPUT', 'Bot 不在该对话中');
     }
   }
 
-  #setStatus(row: StoredTrigger, status: 'done' | 'cancelled'): void {
-    const updated = this.store.update(row.id, { status });
+  async #setStatus(row: StoredTrigger, status: 'done' | 'cancelled'): Promise<void> {
+    const updated = await this.store.update(row.id, { status });
     if (updated !== null) this.#publishChanged(updated);
   }
 
-  #appendReceipt(row: StoredTrigger): void {
+  async #appendReceipt(row: StoredTrigger): Promise<void> {
     const messages = this.#deps.messages;
     if (messages === undefined) return;
     try {
-      const card = messages.append({
+      const card = await messages.append({
         conversationId: row.conversationId,
         senderType: 'system',
         kind: 'card',

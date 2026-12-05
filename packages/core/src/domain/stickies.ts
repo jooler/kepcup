@@ -1,5 +1,5 @@
 import { AppError, newId, type Stickie } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface StickieRow {
@@ -50,7 +50,7 @@ function rowToStickie(row: StickieRow): StoredStickie {
  */
 export class StickiesService {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
@@ -58,19 +58,19 @@ export class StickiesService {
    * 传入主体时：全局便签只返回该主体拥有的行；会话作用域行照旧全量返回
    * （它们随各自会话的可见性走）。缺省 = 不过滤（单用户现状）。
    */
-  list(ownerPrincipalId?: string): StoredStickie[] {
+  async list(ownerPrincipalId?: string): Promise<StoredStickie[]> {
     const rows =
       ownerPrincipalId === undefined
-        ? (this.db.prepare('select * from stickies order by z').all() as StickieRow[])
-        : (this.db
+        ? ((await this.db.prepare('select * from stickies order by z').all()) as StickieRow[])
+        : ((await this.db
             .prepare(
               "select * from stickies where scope != 'global' or owner_principal_id = ? order by z",
             )
-            .all(ownerPrincipalId) as StickieRow[]);
+            .all(ownerPrincipalId)) as StickieRow[]);
     return rows.map(rowToStickie);
   }
 
-  create(input: {
+  async create(input: {
     /** 渲染层乐观上屏时已生成的 id；缺省时由 core 生成（后续 update/delete 按它定位）。 */
     id?: string;
     text: string;
@@ -83,10 +83,10 @@ export class StickiesService {
      * 便签随会话可见性，不落归属）；缺省 / null = 单用户现状（NULL 行）。
      */
     ownerPrincipalId?: string | null | undefined;
-  }): StoredStickie {
+  }): Promise<StoredStickie> {
     const now = this.clock.now();
     const id = input.id ?? newId('stc');
-    this.db
+    await this.db
       .prepare(
         'insert into stickies (id, conversation_id, scope, text, pos_x, pos_y, z, created_at, updated_at, owner_principal_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -102,33 +102,33 @@ export class StickiesService {
         now,
         input.scope === 'global' ? (input.ownerPrincipalId ?? null) : null,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  update(
+  async update(
     id: string,
     patch: { position?: Stickie['position']; scope?: Stickie['scope']; z?: number },
     ownerPrincipalId?: string | null,
-  ): StoredStickie {
-    const current = this.getOrThrow(id);
+  ): Promise<StoredStickie> {
+    const current = await this.getOrThrow(id);
     this.#assertOwned(current, id, ownerPrincipalId);
     const position = patch.position !== undefined ? patch.position : current.position;
     const scope = patch.scope ?? current.scope;
     const z = patch.z ?? current.z;
-    this.db
+    await this.db
       .prepare(
         'update stickies set pos_x = ?, pos_y = ?, scope = ?, z = ?, updated_at = ? where id = ?',
       )
       .run(position?.x ?? null, position?.y ?? null, scope, z, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** Delete keeps its historical silent no-op on a missing row. */
-  remove(id: string, ownerPrincipalId?: string | null): void {
-    const current = this.#get(id);
+  async remove(id: string, ownerPrincipalId?: string | null): Promise<void> {
+    const current = await this.#get(id);
     if (current === null) return;
     this.#assertOwned(current, id, ownerPrincipalId);
-    this.db.prepare('delete from stickies where id = ?').run(id);
+    await this.db.prepare('delete from stickies where id = ?').run(id);
   }
 
   /**
@@ -143,18 +143,17 @@ export class StickiesService {
     }
   }
 
-  getOrThrow(id: string): StoredStickie {
-    const row = this.#get(id);
+  async getOrThrow(id: string): Promise<StoredStickie> {
+    const row = await this.#get(id);
     if (row === null) {
       throw new AppError('NOT_FOUND', '该便签不存在或已被删除');
     }
     return row;
   }
 
-  #get(id: string): StoredStickie | null {
-    const row = this.db.prepare('select * from stickies where id = ?').get(id) as
-      | StickieRow
-      | undefined;
+  async #get(id: string): Promise<StoredStickie | null> {
+    const row = (await this.db.prepare('select * from stickies where id = ?').get(id)) as
+      StickieRow | undefined;
     return row === undefined ? null : rowToStickie(row);
   }
 }

@@ -43,19 +43,19 @@ export class MailProjector implements PluginProjector<PluginConsentMail> {
 
   async project(ctx: PluginProjectionContext): Promise<void> {
     for (const template of ctx.manifest.contributions.mail) {
-      ctx.ledger.add('mail', template.id);
+      await ctx.ledger.add('mail', template.id);
     }
   }
 
   /** Update: the ledger IS the projection — sync adds and removals only. */
   async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
     for (const template of newCtx.manifest.contributions.mail) {
-      newCtx.ledger.add('mail', template.id);
+      await newCtx.ledger.add('mail', template.id);
     }
     const kept = new Set(newCtx.manifest.contributions.mail.map((template) => template.id));
     for (const template of oldCtx.manifest.contributions.mail) {
       if (kept.has(template.id)) continue;
-      oldCtx.ledger.remove('mail', template.id);
+      await oldCtx.ledger.remove('mail', template.id);
     }
   }
 
@@ -65,7 +65,7 @@ export class MailProjector implements PluginProjector<PluginConsentMail> {
     ledger: PluginLedger,
   ): Promise<void> {
     void plugin;
-    for (const id of refs) ledger.remove('mail', id);
+    for (const id of refs) await ledger.remove('mail', id);
   }
 
   async setEnabled(

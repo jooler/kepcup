@@ -40,11 +40,14 @@ export interface ConnectionAuthProviderDeps {
   /** 刷新请求用的 fetch（SSRF 防护版，见 apps/auth/safe-fetch.ts），按连接的 server URL 构造。 */
   fetchFor: (serverUrl: string | null) => McpFetch;
   /** 刷新用的客户端身份：Vault 里的客户端，或 CIMD 的 client_id；没有则无法刷新。 */
-  clientFor: (issuer: string, discovery: OAuthServerInfo) => OAuthClientInformation | undefined;
+  clientFor: (
+    issuer: string,
+    discovery: OAuthServerInfo,
+  ) => Promise<OAuthClientInformation | undefined>;
   /** 当前世代号（registry 在令牌被替换 / 断开时递增）：刷新落盘前核对，变了就丢弃结果。 */
   epoch?: () => number;
   /** 持久化并广播连接状态（仅在变化时调用方才会发事件）。 */
-  setStatus: (connectionId: string, status: AppConnectionStatus) => void;
+  setStatus: (connectionId: string, status: AppConnectionStatus) => void | Promise<void>;
   /** 默认 `OAUTH_REFRESH_SKEW_MS`。 */
   refreshSkewMs?: number;
 }
@@ -78,7 +81,7 @@ export class ConnectionAuthProvider implements AuthProvider {
   }
 
   async token(): Promise<string | undefined> {
-    const tokens = this.#deps.vault.getTokens(this.#deps.connectionId);
+    const tokens = await this.#deps.vault.getTokens(this.#deps.connectionId);
     if (tokens === null) throw this.#required('not_connected');
     const now = this.#deps.clock.now();
     const nearExpiry = tokens.expiresAt !== null && tokens.expiresAt - now < this.#skew;
@@ -101,7 +104,7 @@ export class ConnectionAuthProvider implements AuthProvider {
       }
     }
     if (tokens.expiresAt !== null && tokens.expiresAt <= now) {
-      this.#markExpired();
+      await this.#markExpired();
       throw this.#required('expired');
     }
     return tokens.accessToken;
@@ -110,7 +113,7 @@ export class ConnectionAuthProvider implements AuthProvider {
   async onUnauthorized(context: UnauthorizedContext): Promise<void> {
     const connectionId = this.#deps.connectionId;
     const challenge = parseWwwAuthenticate(context.response.headers.get('www-authenticate'));
-    const stored = this.#deps.vault.getTokens(connectionId);
+    const stored = await this.#deps.vault.getTokens(connectionId);
 
     if (challenge.error === 'insufficient_scope') {
       const granted = stored?.scopes.join(' ');
@@ -120,7 +123,7 @@ export class ConnectionAuthProvider implements AuthProvider {
       if (scopes !== undefined && scopes.length > 0) {
         this.#deps.vault.setPendingScopes(connectionId, scopes);
       }
-      this.#deps.setStatus(connectionId, 'needs_scope');
+      await this.#deps.setStatus(connectionId, 'needs_scope');
       throw this.#required('scope', scopes !== undefined && scopes.length > 0 ? scopes : undefined);
     }
 
@@ -129,7 +132,7 @@ export class ConnectionAuthProvider implements AuthProvider {
     if (context.token !== undefined && context.token !== stored.accessToken) return;
 
     if (!this.#canRefresh(stored)) {
-      this.#markExpired();
+      await this.#markExpired();
       throw this.#required('expired');
     }
     // 成功：传输层带新令牌重试一次；永久失败抛 AppAuthRequiredError；临时故障原样抛出。
@@ -148,8 +151,8 @@ export class ConnectionAuthProvider implements AuthProvider {
     });
   }
 
-  #markExpired(): void {
-    this.#deps.setStatus(this.#deps.connectionId, 'expired');
+  async #markExpired(): Promise<void> {
+    await this.#deps.setStatus(this.#deps.connectionId, 'expired');
   }
 
   /** single-flight：同一时刻只有一个刷新请求，并发的调用方共享结果。 */
@@ -161,8 +164,8 @@ export class ConnectionAuthProvider implements AuthProvider {
   }
 
   /** 刷新期间世代变了：Vault 里若已有新授权的令牌就用它，否则（已断开）需要重新连接。 */
-  #supersededResult(stale: StoredTokens): StoredTokens {
-    const latest = this.#deps.vault.getTokens(this.#deps.connectionId);
+  async #supersededResult(stale: StoredTokens): Promise<StoredTokens> {
+    const latest = await this.#deps.vault.getTokens(this.#deps.connectionId);
     if (latest === null || latest.accessToken === stale.accessToken) {
       throw this.#required('not_connected');
     }
@@ -174,26 +177,28 @@ export class ConnectionAuthProvider implements AuthProvider {
     const epoch = this.#deps.epoch?.() ?? 0;
     const superseded = (): boolean => (this.#deps.epoch?.() ?? 0) !== epoch;
     // 排队期间别处可能已经换了令牌：用最新的（轮换 refresh token 时不能拿旧的再刷一次）。
-    const current = vault.getTokens(connectionId) ?? stale;
+    const current = (await vault.getTokens(connectionId)) ?? stale;
     if (current.accessToken !== stale.accessToken) return current;
     const refreshToken = current.refreshToken;
     if (refreshToken === undefined || refreshToken === this.#deadRefreshToken) {
-      this.#markExpired();
+      await this.#markExpired();
       throw this.#required('expired');
     }
 
-    const row = store.get(connectionId);
-    const discovery = vault.getDiscovery(connectionId);
+    const row = await store.get(connectionId);
+    const discovery = await vault.getDiscovery(connectionId);
     const issuer =
       row?.issuer ??
       discovery?.authorizationServerMetadata?.issuer ??
       discovery?.authorizationServerUrl ??
       null;
     const client =
-      discovery !== null && issuer !== null ? this.#deps.clientFor(issuer, discovery) : undefined;
+      discovery !== null && issuer !== null
+        ? await this.#deps.clientFor(issuer, discovery)
+        : undefined;
     if (row === null || discovery === null || client === undefined) {
       // 缺少刷新所需的发现结果 / 客户端：无法静默续期，需要重新连接。
-      this.#markExpired();
+      await this.#markExpired();
       throw this.#required('expired');
     }
 
@@ -219,14 +224,14 @@ export class ConnectionAuthProvider implements AuthProvider {
       // 刷新期间连接被断开 / 重新授权：这份结果属于旧世代，丢弃（不写回令牌）。
       if (superseded()) return this.#supersededResult(current);
       // pi-mcp 已把旧 refresh token 并进结果（服务端不轮换时保持不变）。
-      vault.saveTokens(connectionId, refreshed);
-      if (row.status === 'expired') this.#deps.setStatus(connectionId, 'connected');
-      return vault.getTokens(connectionId) ?? current;
+      await vault.saveTokens(connectionId, refreshed);
+      if (row.status === 'expired') await this.#deps.setStatus(connectionId, 'connected');
+      return (await vault.getTokens(connectionId)) ?? current;
     } catch (error) {
       if (superseded()) return this.#supersededResult(current);
       if (isPermanentGrantError(error)) {
         this.#deadRefreshToken = refreshToken;
-        this.#markExpired();
+        await this.#markExpired();
         this.#deps.logger.info(
           { connectionId, error: errorSummary(error) },
           'token refresh rejected; reconnect required',

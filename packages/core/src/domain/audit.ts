@@ -1,5 +1,5 @@
 import { newId, type AuditEntry } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { RunIdentity } from '../agent/types.js';
 import { currentRemoteSource } from '../remote/audit.js';
@@ -31,21 +31,25 @@ function rowToEntry(row: AuditRow): AuditEntry {
  * Detail payloads must already be redacted by the caller.
  */
 export class AuditService {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock }) {
+  constructor(deps: { db: Database; clock: Clock }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
   }
 
-  record(identity: RunIdentity, action: string, detail: Record<string, unknown>): AuditEntry {
+  async record(
+    identity: RunIdentity,
+    action: string,
+    detail: Record<string, unknown>,
+  ): Promise<AuditEntry> {
     const id = newId('aud');
     const now = this.#clock.now();
     // D96：远程端点发起的动作带 `source: remote:{deviceId}`（remote/audit.ts 的调用链上下文）。
     const remoteSource = currentRemoteSource();
     const detailWithSource = remoteSource === null ? detail : { ...detail, source: remoteSource };
-    this.#db
+    await this.#db
       .prepare(
         'insert into audit_log (id, run_id, bot_id, conversation_id, action, detail_json, created_at) values (?, ?, ?, ?, ?, ?, ?)',
       )
@@ -70,13 +74,13 @@ export class AuditService {
   }
 
   /** Audit entry with no run context (user-initiated, e.g. connected-app connect / disconnect). */
-  recordSystem(action: string, detail: Record<string, unknown>): AuditEntry {
+  async recordSystem(action: string, detail: Record<string, unknown>): Promise<AuditEntry> {
     const id = newId('aud');
     const now = this.#clock.now();
     // 同 record：远程端点的动作（remote.* 的撤销 / 配置等）带来源标记。
     const remoteSource = currentRemoteSource();
     const detailWithSource = remoteSource === null ? detail : { ...detail, source: remoteSource };
-    this.#db
+    await this.#db
       .prepare(
         'insert into audit_log (id, run_id, bot_id, conversation_id, action, detail_json, created_at) values (?, null, null, null, ?, ?, ?)',
       )
@@ -96,25 +100,25 @@ export class AuditService {
    * D73 P2: the `egress_tainted` audits of one Bot (unattended auto-approvals of outbound actions
    * while tainted by connected-app data) — total count and the most recent entries.
    */
-  egressTainted(
+  async egressTainted(
     botId: string,
     limit = 10,
-  ): { total: number; refused: number; recent: AuditEntry[] } {
+  ): Promise<{ total: number; refused: number; recent: AuditEntry[] }> {
     // `total` counts what was let through; `refused` the unattended floor's refusals
     // (`approved: false`, e.g. a tainted command that touches the data directory).
-    const counts = this.#db
+    const counts = (await this.#db
       .prepare(
         `select
            coalesce(sum(case when json_extract(detail_json, '$.approved') = 0 then 0 else 1 end), 0) as total,
            coalesce(sum(case when json_extract(detail_json, '$.approved') = 0 then 1 else 0 end), 0) as refused
          from audit_log where bot_id = ? and action = 'egress_tainted'`,
       )
-      .get(botId) as { total: number; refused: number };
-    const rows = this.#db
+      .get(botId)) as { total: number; refused: number };
+    const rows = (await this.#db
       .prepare(
         "select * from audit_log where bot_id = ? and action = 'egress_tainted' order by created_at desc limit ?",
       )
-      .all(botId, limit) as AuditRow[];
+      .all(botId, limit)) as AuditRow[];
     return { total: counts.total, refused: counts.refused, recent: rows.map(rowToEntry) };
   }
 
@@ -122,17 +126,17 @@ export class AuditService {
    * 用户在 Bot 详情关闭「污点外发」汇总 = 删除该 Bot 的 `egress_tainted` 审计（唯一的
    * 非追加写路径；这些行只被 `egressTainted` 汇总消费，删除即"标记已读"）。返回删除条数。
    */
-  clearEgressTainted(botId: string): number {
-    const result = this.#db
+  async clearEgressTainted(botId: string): Promise<number> {
+    const result = await this.#db
       .prepare("delete from audit_log where bot_id = ? and action = 'egress_tainted'")
       .run(botId);
     return Number(result.changes);
   }
 
-  listByConversation(conversationId: string, limit = 100): AuditEntry[] {
-    const rows = this.#db
+  async listByConversation(conversationId: string, limit = 100): Promise<AuditEntry[]> {
+    const rows = (await this.#db
       .prepare('select * from audit_log where conversation_id = ? order by created_at desc limit ?')
-      .all(conversationId, limit) as AuditRow[];
+      .all(conversationId, limit)) as AuditRow[];
     return rows.map(rowToEntry);
   }
 }

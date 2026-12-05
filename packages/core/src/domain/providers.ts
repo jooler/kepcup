@@ -31,13 +31,7 @@ import type { CoreLogger } from '../infra/logger.js';
  * 无对话模型的实例做连通性测试时，按能力配置的引用顺序探测第一种能力。
  * DEV-133：image / video 槽位已删（生成能力走插件条目），不再参与探测。
  */
-const CAPABILITY_PROBE_ORDER = [
-  'embedding',
-  'rerank',
-  'multimodal',
-  'asr',
-  'tts',
-] as const;
+const CAPABILITY_PROBE_ORDER = ['embedding', 'rerank', 'multimodal', 'asr', 'tts'] as const;
 
 /** Provider management behind the `providers.*` RPC methods. */
 export class ProvidersService {
@@ -59,44 +53,44 @@ export class ProvidersService {
     this.#media = deps.media ?? null;
   }
 
-  list(): ProviderInfo[] {
+  async list(): Promise<ProviderInfo[]> {
     const models = buildModelRegistry({
-      settings: this.#settings.get(),
+      settings: await this.#settings.get(),
       secrets: this.#secrets,
       logger: this.#logger,
     });
-    return providerInfoList(models, this.#settings.get(), this.#secrets);
+    return await providerInfoList(models, await this.#settings.get(), this.#secrets);
   }
 
-  setKey(provider: string, key: string): void {
-    this.#assertProviderExists(provider);
-    replaceProviderKeys(this.#secrets, provider, [{ key, enabled: true }]);
+  async setKey(provider: string, key: string): Promise<void> {
+    await this.#assertProviderExists(provider);
+    await replaceProviderKeys(this.#secrets, provider, [{ key, enabled: true }]);
   }
 
   /** 追加一个 Key（同一供应商多 Key 轮询）；setKey 仍是整体替换。 */
-  addKey(provider: string, key: string): void {
-    this.#assertProviderExists(provider);
-    addProviderKey(this.#secrets, provider, key);
+  async addKey(provider: string, key: string): Promise<void> {
+    await this.#assertProviderExists(provider);
+    await addProviderKey(this.#secrets, provider, key);
   }
 
-  removeKeyAt(provider: string, index: number): void {
-    this.#assertProviderExists(provider);
-    removeProviderKeyAt(this.#secrets, provider, index);
+  async removeKeyAt(provider: string, index: number): Promise<void> {
+    await this.#assertProviderExists(provider);
+    await removeProviderKeyAt(this.#secrets, provider, index);
   }
 
   /** 更新单个 Key 的标注：别名（空串清除）与启停；停用的 Key 调用时跳过。 */
-  setKeyMeta(
+  async setKeyMeta(
     provider: string,
     index: number,
     patch: { alias?: string; enabled?: boolean },
-  ): void {
-    this.#assertProviderExists(provider);
-    updateProviderKeyMeta(this.#secrets, provider, index, patch);
+  ): Promise<void> {
+    await this.#assertProviderExists(provider);
+    await updateProviderKeyMeta(this.#secrets, provider, index, patch);
   }
 
-  removeKey(provider: string): void {
-    this.#assertProviderExists(provider);
-    replaceProviderKeys(this.#secrets, provider, []);
+  async removeKey(provider: string): Promise<void> {
+    await this.#assertProviderExists(provider);
+    await replaceProviderKeys(this.#secrets, provider, []);
   }
 
   /**
@@ -114,7 +108,7 @@ export class ProvidersService {
     capability?: ModelCapability,
     keyOverride?: string,
   ): Promise<void> {
-    const settings = this.#settings.get();
+    const settings = await this.#settings.get();
     const instance = findProviderInstance(settings, provider);
     const chatModels = instance?.models.filter((m) => m.capabilities.includes('chat'));
 
@@ -125,7 +119,10 @@ export class ProvidersService {
       );
       const config = capabilityKey !== undefined ? settings.capabilityModels[capabilityKey] : null;
       if (config === null) {
-        throw new AppError('NOT_FOUND', `供应商 ${instance?.name ?? provider} 尚未配置对话或能力模型`);
+        throw new AppError(
+          'NOT_FOUND',
+          `供应商 ${instance?.name ?? provider} 尚未配置对话或能力模型`,
+        );
       }
       capability = capabilityKey;
       modelId ??= config.model;
@@ -136,7 +133,7 @@ export class ProvidersService {
       }
       const model =
         modelId ??
-        this.#settings.get().capabilityModels[capability as CapabilityModelKey]?.model ??
+        (await this.#settings.get()).capabilityModels[capability as CapabilityModelKey]?.model ??
         null;
       if (model === null) {
         throw new AppError('NOT_FOUND', `未指定模型，且未配置「${capability}」能力模型`);
@@ -145,7 +142,7 @@ export class ProvidersService {
       return;
     }
     const models = buildModelRegistry({
-      settings: this.#settings.get(),
+      settings: await this.#settings.get(),
       secrets: this.#secrets,
       logger: this.#logger,
     });
@@ -188,19 +185,19 @@ export class ProvidersService {
       input.keyOverride !== undefined && input.keyOverride.length > 0
         ? input.keyOverride
         : input.provider !== undefined
-          ? (readProviderEntries(this.#secrets, input.provider).find((e) => e.enabled)?.key ??
-            null)
+          ? ((await readProviderEntries(this.#secrets, input.provider)).find((e) => e.enabled)
+              ?.key ?? null)
           : null;
     return fetchProviderModels({ baseUrl: input.baseUrl, api: input.api, key });
   }
 
-  #assertProviderExists(provider: string): void {
+  async #assertProviderExists(provider: string): Promise<void> {
     // 内置 pi 厂商与未建实例的国内厂商始终接受（key 可先于实例存在）；
     // 自定义实例必须已存在。'unknown' 是历史占位，保持接受。
     if (!provider.startsWith('custom:') || provider === 'unknown') {
       return;
     }
-    if (findProviderInstance(this.#settings.get(), provider)) return;
+    if (findProviderInstance(await this.#settings.get(), provider)) return;
     throw new AppError('NOT_FOUND', `Unknown provider "${provider}"`);
   }
 }

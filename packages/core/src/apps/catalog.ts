@@ -45,7 +45,7 @@ export interface ConnectorCatalogOptions {
 /** 本机连接的来源：`revision()` 变化 = 条目变了，目录需要重新合并。 */
 export interface LocalConnectorSource {
   revision(): number;
-  entries(): readonly ConnectorCatalogEntry[];
+  entries(): Promise<readonly ConnectorCatalogEntry[]>;
 }
 
 /** 插件贡献的连接器条目（已由连接器投影器改写过 tier / toolPolicy / packages）。 */
@@ -208,7 +208,6 @@ export class ConnectorCatalog {
     this.#iconsDir = this.#source.iconsDir;
     this.#options = options;
     this.#local = options.local;
-    this.#refresh();
   }
 
   /** 接入本机连接来源（`start.ts`；注入的测试目录同样适用）。条目变化在下一次读取时合并。 */
@@ -223,16 +222,17 @@ export class ConnectorCatalog {
     this.#revision = '';
   }
 
-  #refresh(): void {
+  async #refresh(): Promise<void> {
     const revision = `${this.#local?.revision() ?? 0}:${this.#plugins?.revision() ?? 0}`;
     if (revision === this.#revision) return;
-    this.#revision = revision;
     const built = buildConnectorCatalog({
       ...this.#options,
       source: this.#source,
-      ...(this.#local !== undefined ? { local: this.#local.entries() } : {}),
+      ...(this.#local !== undefined ? { local: await this.#local.entries() } : {}),
       ...(this.#plugins !== undefined ? { plugin: this.#plugins.entries() } : {}),
     });
+    // 构建失败不记 revision：下一次读取会重试（构造期已不再预取，首个异步读取即入口）。
+    this.#revision = revision;
     this.#entries = built.entries;
     this.#localSlugs = built.localSlugs;
     this.#pluginSlugs = built.pluginSlugs;
@@ -242,8 +242,8 @@ export class ConnectorCatalog {
   }
 
   /** 全部条目（目录顺序）。 */
-  list(): readonly ConnectorCatalogEntry[] {
-    this.#refresh();
+  async list(): Promise<readonly ConnectorCatalogEntry[]> {
+    await this.#refresh();
     return this.#entries;
   }
 
@@ -251,50 +251,50 @@ export class ConnectorCatalog {
    * 该条目是否需要「目录级」的端点再校验（连接前重新断言为公网 https，永不给回环例外）：
    * 插件贡献的条目——其端点来自未经审核的包。`apps/connections.ts` 的连接入口调用它。
    */
-  isDirectorySourced(slug: string): boolean {
-    this.#refresh();
+  async isDirectorySourced(slug: string): Promise<boolean> {
+    await this.#refresh();
     return this.#pluginSlugs.has(slug);
   }
 
   /** 该条目是否是本机连接（Bot 读文档生成、只在本机、永不外传）。 */
-  isLocal(slug: string): boolean {
-    this.#refresh();
+  async isLocal(slug: string): Promise<boolean> {
+    await this.#refresh();
     return this.#localSlugs.has(slug);
   }
 
   /** 该条目是否是插件贡献（D104）。 */
-  isPlugin(slug: string): boolean {
-    this.#refresh();
+  async isPlugin(slug: string): Promise<boolean> {
+    await this.#refresh();
     return this.#pluginSlugs.has(slug);
   }
 
   /** 插件条目的归属插件 id；非插件条目 = null。 */
-  pluginIdOf(slug: string): string | null {
-    this.#refresh();
+  async pluginIdOf(slug: string): Promise<string | null> {
+    await this.#refresh();
     return this.#pluginOwners.get(slug) ?? null;
   }
 
   /** 因 slug / name 冲突而让位的插件条目 slug（「已安装」页标「冲突，已让位」）。 */
-  yieldedPluginSlugs(): ReadonlySet<string> {
-    this.#refresh();
+  async yieldedPluginSlugs(): Promise<ReadonlySet<string>> {
+    await this.#refresh();
     return this.#yieldedPluginSlugs;
   }
 
   /** 条目来源：`apps.catalog.list` 的 `origin`。 */
-  originOf(slug: string): ConnectorOrigin {
-    this.#refresh();
+  async originOf(slug: string): Promise<ConnectorOrigin> {
+    await this.#refresh();
     return this.#localSlugs.has(slug) ? 'local' : 'plugin';
   }
 
   /** 按 slug 查（过滤后）；不在目录 = null。 */
-  get(slug: string): ConnectorCatalogEntry | null {
-    this.#refresh();
+  async get(slug: string): Promise<ConnectorCatalogEntry | null> {
+    await this.#refresh();
     return findConnectorBySlug(this.#entries, slug);
   }
 
   /** 图标 SVG 文本（供界面内联成 data URI）；非 svg / 缺失 = null。 */
-  iconSvg(slug: string): string | null {
-    const entry = this.get(slug);
+  async iconSvg(slug: string): Promise<string | null> {
+    const entry = await this.get(slug);
     if (entry === null) return null;
     // 内置插件条目的图标与 server.json 同目录（D104 P0b，iconPaths 由加载器确认存在）。
     const iconPath = this.#source.iconPaths?.get(slug);

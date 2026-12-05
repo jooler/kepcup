@@ -35,7 +35,7 @@ import { canonicalPath, expandTilde, workspacePathFor, type AppPaths } from '../
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -106,7 +106,7 @@ export interface ApprovalOutcome {
 }
 
 export interface ApprovalsDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   /** Test hook: virtual timers (the approval TTL). Defaults to real timers. */
   timers?: TimerScheduler | undefined;
@@ -125,10 +125,10 @@ export interface ApprovalsDeps {
    * In-memory.
    */
   permissionMode?: {
-    effective(conversationId: string | null): {
+    effective(conversationId: string | null): Promise<{
       mode: PermissionMode;
       source: PermissionModeSource;
-    };
+    }>;
   };
   /** Core event bus (approval.created / approval.resolved / run.status ...). */
   publish: (event: string, payload: unknown) => void;
@@ -141,7 +141,7 @@ export interface ApprovalsDeps {
    * approvals, batched (ToolEffectsStore.forApprovals). Optional: without it
    * approvals carry no `effect`.
    */
-  effects?: { forApprovals(approvalIds: readonly string[]): Map<string, ToolEffect> };
+  effects?: { forApprovals(approvalIds: readonly string[]): Promise<Map<string, ToolEffect>> };
 }
 
 type Resolver = (outcome: ApprovalOutcome) => void;
@@ -230,14 +230,15 @@ export class ApprovalsService {
    * 在发起方 A 与用户的私聊——谁发出委派，用户就在谁的对话里操作。orchestrator
    * 在构建委派宿主后注册；未注册时保持 run 自己的会话（所有既有调用方不受影响）。
    */
-  #userConversationResolver: ((identity: RunIdentity) => string | null) | null = null;
+  #userConversationResolver: ((identity: RunIdentity) => Promise<string | null>) | null = null;
   /**
    * 读取时给审批附上「还应在哪些会话里显示」（委派链路：发起方 A、执行方 B、
    * 交换会话）。orchestrator 在构建委派宿主后注册；未注册时审批仍只在
    * `conversation_id` 里出现（既有行为）。
    */
   #conversationAudienceResolver:
-    ((input: { runId: string | null; conversationId: string | null }) => string[]) | null = null;
+    ((input: { runId: string | null; conversationId: string | null }) => Promise<string[]>) | null =
+    null;
 
   constructor(deps: ApprovalsDeps) {
     this.#deps = deps;
@@ -245,18 +246,20 @@ export class ApprovalsService {
   }
 
   /** Registers the execution-home resolver (see the field comment). */
-  setUserConversationResolver(resolver: (identity: RunIdentity) => string | null): void {
+  async setUserConversationResolver(
+    resolver: (identity: RunIdentity) => Promise<string | null>,
+  ): Promise<void> {
     this.#userConversationResolver = resolver;
   }
 
   /** Registers the audience resolver (see the field comment). */
-  setConversationAudienceResolver(
-    resolver: (input: { runId: string | null; conversationId: string | null }) => string[],
-  ): void {
+  async setConversationAudienceResolver(
+    resolver: (input: { runId: string | null; conversationId: string | null }) => Promise<string[]>,
+  ): Promise<void> {
     this.#conversationAudienceResolver = resolver;
   }
 
-  get #db(): SqliteDatabase {
+  get #db(): Database {
     return this.#deps.db;
   }
 
@@ -265,9 +268,11 @@ export class ApprovalsService {
    * board-card chat resolves to the conversation that holds the setting, so
    * delegated work never widens (or narrows) its origin's level.
    */
-  #tier(identity: RunIdentity): { mode: PermissionMode; source: PermissionModeSource } {
+  async #tier(
+    identity: RunIdentity,
+  ): Promise<{ mode: PermissionMode; source: PermissionModeSource }> {
     return (
-      this.#deps.permissionMode?.effective(identity.conversationId) ?? {
+      (await this.#deps.permissionMode?.effective(identity.conversationId)) ?? {
         mode: 'manual',
         source: 'conversation',
       }
@@ -315,12 +320,12 @@ export class ApprovalsService {
     const gate =
       gateKind === null
         ? null
-        : (activeEffectHooks()?.approvalGate?.(identity.runId, gateKind) ?? null);
+        : ((await activeEffectHooks()?.approvalGate?.(identity.runId, gateKind)) ?? null);
     if (gate !== null && (gate.verdict === 'completed' || gate.verdict === 'denied')) {
       return this.#dedupedOutcome(identity, kind, payload, gate);
     }
     const flagged = gate !== null ? { ...payload, priorEffect: priorEffectOf(gate) } : payload;
-    const tier = this.#tier(identity);
+    const tier = await this.#tier(identity);
     // A flagged repeat (uncertain earlier attempt, or a non-MCP operation
     // that already completed) is never decided automatically (§5 护栏 7
     // 「任何结果未知都不得自动重放」; a completed duplicate is never auto-approved
@@ -431,36 +436,43 @@ export class ApprovalsService {
     return { approval: { ...stub, status: 'denied' }, decision: 'denied', duplicate };
   }
 
-  #requestAndWait(
+  async #requestAndWait(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
     options: { signal?: AbortSignal },
   ): Promise<ApprovalOutcome> {
-    const approval = this.#insert(identity, kind, payload, { status: 'pending' });
-    const card = this.#insertCard(approval);
-    const withCard = this.#linkCard(approval, card);
-    this.#publishApproval('approval.created', withCard);
-    this.#publishConversation(approval.conversationId);
-    this.#deps.notify(withCard, this.describe(withCard));
+    const approval = await this.#insert(identity, kind, payload, { status: 'pending' });
+    const card = await this.#insertCard(approval);
+    const withCard = await this.#linkCard(approval, card);
+    await this.#publishApproval('approval.created', withCard);
+    await this.#publishConversation(approval.conversationId);
+    this.#deps.notify(withCard, await this.describe(withCard));
 
     if (approval.runId !== null) {
-      this.#setRunStatus(approval.runId, 'waiting_approval');
+      await this.#setRunStatus(approval.runId, 'waiting_approval');
     }
 
     return new Promise<ApprovalOutcome>((resolve) => {
       let cancelTtl: (() => void) | null = null;
-      const onAbort = () => {
+      const onAbort = async () => {
         options.signal?.removeEventListener('abort', onAbort);
         cancelTtl?.();
         let cancelled: Approval;
         try {
-          cancelled = this.#markCancelled(approval.id);
+          cancelled = await this.#markCancelled(approval.id);
         } catch (error) {
           // A run released during shutdown aborts after the database closed:
-          // nothing is left to cancel, and throwing here is an unhandled error.
-          if (!this.#db.open) return;
-          throw error;
+          // nothing is left to cancel, and an abort listener has no caller to
+          // receive the rejection.
+          this.#deps.logger.warn(
+            {
+              approvalId: approval.id,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            'approval abort cancel failed',
+          );
+          return;
         }
         this.#resolvePending(approval.id, { approval: cancelled, decision: 'cancelled' });
       };
@@ -470,20 +482,47 @@ export class ApprovalsService {
       this.#waiters.set(approval.id, (outcome) => {
         options.signal?.removeEventListener('abort', onAbort);
         cancelTtl?.();
-        this.#afterResolution(outcome);
-        resolve(outcome);
+        // The wait must end even when the post-resolution work fails (a closed
+        // database during shutdown): otherwise the awaiting run hangs and the
+        // rejection has no caller to receive it.
+        void (async () => {
+          try {
+            await this.#afterResolution(outcome);
+          } catch (error) {
+            this.#deps.logger.warn(
+              {
+                approvalId: approval.id,
+                err: error instanceof Error ? error.message : String(error),
+              },
+              'approval post-resolution work failed',
+            );
+          }
+          resolve(outcome);
+        })();
       });
       // A card the user never sees must not hang the run (or burn a task's
       // wall clock): expire it into a normal cancelled outcome whose tool
       // result says the wait timed out.
-      cancelTtl = this.#timers.setTimer(APPROVAL_TTL_MS, () => {
+      cancelTtl = this.#timers.setTimer(APPROVAL_TTL_MS, async () => {
         cancelTtl = null;
-        if (!this.#db.open) return;
-        const current = this.get(approval.id);
+        let current: Approval | null;
+        try {
+          current = await this.get(approval.id);
+        } catch (error) {
+          // The database closed during shutdown: nothing left to expire.
+          this.#deps.logger.warn(
+            {
+              approvalId: approval.id,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            'approval TTL lookup failed',
+          );
+          return;
+        }
         if (current === null || current.status !== 'pending') return;
         let cancelled: Approval;
         try {
-          cancelled = this.#markCancelled(approval.id);
+          cancelled = await this.#markCancelled(approval.id);
         } catch (error) {
           this.#deps.logger.warn(
             {
@@ -518,47 +557,61 @@ export class ApprovalsService {
    * run — the tool returns "已提交申请" immediately. Unattended mode routes
    * through the same auto-decision as `request`.
    */
-  submitNonBlocking(
+  async submitNonBlocking(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
-    onDecided: (outcome: ApprovalOutcome) => void,
-  ): Approval {
-    const tier = this.#tier(identity);
+    onDecided: (outcome: ApprovalOutcome) => void | Promise<void>,
+  ): Promise<Approval> {
+    const tier = await this.#tier(identity);
     if (tierAutoDecides(tier.mode, kind) && !NEVER_AUTO_DECIDED.has(kind)) {
-      const outcome = this.#autoDecideSync(identity, kind, payload, viaOf(tier));
-      onDecided(outcome);
+      const outcome = await this.#autoDecideSync(identity, kind, payload, viaOf(tier));
+      await onDecided(outcome);
       return outcome.approval;
     }
-    const approval = this.#insert(identity, kind, payload, { status: 'pending' });
-    const card = this.#insertCard(approval);
-    const withCard = this.#linkCard(approval, card);
-    this.#publishApproval('approval.created', withCard);
-    this.#publishConversation(approval.conversationId);
-    this.#deps.notify(withCard, this.describe(withCard));
+    const approval = await this.#insert(identity, kind, payload, { status: 'pending' });
+    const card = await this.#insertCard(approval);
+    const withCard = await this.#linkCard(approval, card);
+    await this.#publishApproval('approval.created', withCard);
+    await this.#publishConversation(approval.conversationId);
+    this.#deps.notify(withCard, await this.describe(withCard));
     this.#decisionCallbacks.set(approval.id, (outcome) => {
-      this.#afterResolution(outcome);
-      onDecided(outcome);
+      // Best effort, like the waiter above: the decision is already persisted
+      // and the follow-up must not turn into an unhandled rejection.
+      void (async () => {
+        try {
+          await this.#afterResolution(outcome);
+          await onDecided(outcome);
+        } catch (error) {
+          this.#deps.logger.warn(
+            {
+              approvalId: approval.id,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            'approval decision follow-up failed',
+          );
+        }
+      })();
     });
     return withCard;
   }
 
   /** Unattended / auto / bypass mode: decide without a card (data dir floor aside). */
-  #autoDecide(
+  async #autoDecide(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
     via: AutoVia,
   ): Promise<ApprovalOutcome> {
-    return Promise.resolve(this.#autoDecideSync(identity, kind, payload, via));
+    return Promise.resolve(await this.#autoDecideSync(identity, kind, payload, via));
   }
 
-  #autoDecideSync(
+  async #autoDecideSync(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
     via: AutoVia,
-  ): ApprovalOutcome {
+  ): Promise<ApprovalOutcome> {
     // Security review round 2: unsandboxed / confirm-mode commands are only
     // auto-approved when a static analysis can vouch for them (literal words,
     // `auto` never reaches command kinds（tiers.ts 的集合里没有它们）；无人值守
@@ -632,7 +685,7 @@ export class ApprovalsService {
       ? false
       : touchesDataDir || gitRemoteTouchesDataDir || agentToolTouches;
     const status: ApprovalStatus = touches ? 'denied' : 'approved';
-    const approval = this.#insert(identity, kind, payload, {
+    const approval = await this.#insert(identity, kind, payload, {
       status,
       autoApproved: true,
       // Auto-approved access is「仅这一次」(design 13): no grant outlives the mode.
@@ -648,10 +701,10 @@ export class ApprovalsService {
             }
           : null,
     });
-    const card = this.#insertCard(approval);
-    const withCard = this.#linkCard(approval, card);
-    this.#publishApproval('approval.created', withCard);
-    this.#publishApproval('approval.resolved', withCard);
+    const card = await this.#insertCard(approval);
+    const withCard = await this.#linkCard(approval, card);
+    await this.#publishApproval('approval.created', withCard);
+    await this.#publishApproval('approval.resolved', withCard);
     this.#deps.audit(identity, 'approval_auto', {
       approvalId: approval.id,
       kind,
@@ -683,7 +736,7 @@ export class ApprovalsService {
       { approvalId: approval.id, kind, via, approved: status === 'approved' },
       'automatic approval decision',
     );
-    this.#publishConversation(approval.conversationId);
+    await this.#publishConversation(approval.conversationId);
     if (status === 'denied') {
       return { approval: withCard, decision: 'denied' };
     }
@@ -693,7 +746,7 @@ export class ApprovalsService {
   // --- deciding -------------------------------------------------------------
 
   /** RPC entry: the user's decision on a pending approval. */
-  decide(
+  async decide(
     id: string,
     approveInput: boolean,
     duration?: ApprovalDuration,
@@ -707,8 +760,8 @@ export class ApprovalsService {
     leadBotId?: string,
     /** D121: the client (device) that made this decision; null for host-side decisions. */
     client?: CollabClientRef,
-  ): Approval {
-    const approval = this.get(id);
+  ): Promise<Approval> {
+    const approval = await this.get(id);
     if (!approval) throw new AppError('APPROVAL_NOT_FOUND', `审批 ${id} 不存在`);
     if (approval.status !== 'pending') {
       throw new AppError(
@@ -825,10 +878,10 @@ export class ApprovalsService {
       decision =
         decision === null ? { decidedBy: attributed } : { ...decision, decidedBy: attributed };
     }
-    this.#db
+    await this.#db
       .prepare('update approvals set status = ?, decision_json = ?, decided_at = ? where id = ?')
       .run(approve ? 'approved' : 'denied', decision ? JSON.stringify(decision) : null, now, id);
-    const updated = this.getOrThrow(id);
+    const updated = await this.getOrThrow(id);
     const waiter = this.#waiters.get(id);
     if (waiter) {
       this.#waiters.delete(id);
@@ -841,11 +894,14 @@ export class ApprovalsService {
       } else {
         // Nobody waits (e.g. a decision arriving after the run died): finish the
         // lifecycle inline so events and conversation marks stay correct.
-        this.#afterResolution({ approval: updated, decision: approve ? 'approved' : 'denied' });
+        await this.#afterResolution({
+          approval: updated,
+          decision: approve ? 'approved' : 'denied',
+        });
       }
     }
-    const settled = this.getOrThrow(id);
-    return this.#project([settled])[0] ?? settled;
+    const settled = await this.getOrThrow(id);
+    return (await this.#project([settled]))[0] ?? settled;
   }
 
   /**
@@ -853,10 +909,10 @@ export class ApprovalsService {
    * `onSettled`): the card's receipt line changed — the approval goes out
    * again on `approval.resolved` (the renderer upserts by id).
    */
-  publishEffect(approvalId: string): void {
-    const approval = this.get(approvalId);
+  async publishEffect(approvalId: string): Promise<void> {
+    const approval = await this.get(approvalId);
     if (approval === null || approval.status === 'pending') return;
-    this.#publishApproval('approval.resolved', approval);
+    await this.#publishApproval('approval.resolved', approval);
   }
 
   /**
@@ -866,33 +922,33 @@ export class ApprovalsService {
    * honest terminal state beats a card that reads as successfully approved.
    * Not valid for pending rows (those are cancelled, not failed).
    */
-  fail(id: string, reason: string): Approval {
-    const approval = this.get(id);
+  async fail(id: string, reason: string): Promise<Approval> {
+    const approval = await this.get(id);
     if (!approval) throw new AppError('APPROVAL_NOT_FOUND', `审批 ${id} 不存在`);
     if (approval.status === 'pending') {
       throw new AppError('INVALID_INPUT', '待处理的审批不能标记为失败（应走取消）');
     }
-    this.#db
+    await this.#db
       .prepare(
         "update approvals set status = 'failed', decision_json = ?, decided_at = ? where id = ?",
       )
       .run(JSON.stringify({ error: reason.slice(0, 500) }), this.#deps.clock.now(), id);
-    const updated = this.getOrThrow(id);
-    this.#publishApproval('approval.resolved', updated);
-    this.#publishConversation(updated.conversationId);
+    const updated = await this.getOrThrow(id);
+    await this.#publishApproval('approval.resolved', updated);
+    await this.#publishConversation(updated.conversationId);
     return updated;
   }
 
   /** Runs after the promise resolves (or inline when no one is waiting). */
-  #afterResolution(outcome: ApprovalOutcome): void {
-    this.#publishApproval('approval.resolved', outcome.approval);
-    this.#publishConversation(outcome.approval.conversationId);
+  async #afterResolution(outcome: ApprovalOutcome): Promise<void> {
+    await this.#publishApproval('approval.resolved', outcome.approval);
+    await this.#publishConversation(outcome.approval.conversationId);
     if (
       outcome.approval.runId !== null &&
       (outcome.approval.status !== 'cancelled' || outcome.expired === true) &&
-      this.#deps.runs.get(outcome.approval.runId)?.status === 'waiting_approval'
+      (await this.#deps.runs.get(outcome.approval.runId))?.status === 'waiting_approval'
     ) {
-      this.#setRunStatus(outcome.approval.runId, 'running');
+      await this.#setRunStatus(outcome.approval.runId, 'running');
     }
   }
 
@@ -906,84 +962,84 @@ export class ApprovalsService {
    * applies).
    */
   /** Returns the ids of the approvals it cancelled (W3: their calls never ran). */
-  cancelPendingForRun(runId: string): string[] {
+  async cancelPendingForRun(runId: string): Promise<string[]> {
     // Non-blocking submissions (`submitNonBlocking`, e.g. a supervisor turn's
     // propose_profile_change, D75 审查 M4) never hold the run: the tool
     // returned at once, so the card outlives the run whatever its kind.
-    const rows = this.#listPending({ runId }, { excludeKinds: SURVIVES_RUN }).filter(
+    const rows = (await this.#listPending({ runId }, { excludeKinds: SURVIVES_RUN })).filter(
       (row) => !this.#decisionCallbacks.has(row.id),
     );
     for (const row of rows)
       this.#resolvePending(row.id, {
-        approval: this.#markCancelled(row.id),
+        approval: await this.#markCancelled(row.id),
         decision: 'cancelled',
       });
     return rows.map((row) => row.id);
   }
 
-  cancelPendingForConversation(conversationId: string): void {
-    for (const row of this.#listPending({ conversationId })) {
+  async cancelPendingForConversation(conversationId: string): Promise<void> {
+    for (const row of await this.#listPending({ conversationId })) {
       this.#resolvePending(row.id, {
-        approval: this.#markCancelled(row.id),
+        approval: await this.#markCancelled(row.id),
         decision: 'cancelled',
       });
     }
   }
 
-  cancelPendingForBot(botId: string): void {
-    for (const row of this.#listPending({ botId })) {
+  async cancelPendingForBot(botId: string): Promise<void> {
+    for (const row of await this.#listPending({ botId })) {
       this.#resolvePending(row.id, {
-        approval: this.#markCancelled(row.id),
+        approval: await this.#markCancelled(row.id),
         decision: 'cancelled',
       });
     }
   }
 
   /** Bot removed from one conversation (P05): cancel that pair's pendings only. */
-  cancelPendingForBotInConversation(botId: string, conversationId: string): void {
-    for (const row of this.#listPending({ botId, conversationId })) {
+  async cancelPendingForBotInConversation(botId: string, conversationId: string): Promise<void> {
+    for (const row of await this.#listPending({ botId, conversationId })) {
       this.#resolvePending(row.id, {
-        approval: this.#markCancelled(row.id),
+        approval: await this.#markCancelled(row.id),
         decision: 'cancelled',
       });
     }
   }
 
   /** Startup recovery: nothing survives a restart (docs: 待确认审批 → cancelled). */
-  cancelAllPending(): number {
-    const rows = this.#listPending({});
+  async cancelAllPending(): Promise<number> {
+    const rows = await this.#listPending({});
     for (const row of rows) {
-      this.#markCancelled(row.id);
-      if (row.conversation_id !== null) this.#publishConversation(row.conversation_id);
+      await this.#markCancelled(row.id);
+      if (row.conversation_id !== null) await this.#publishConversation(row.conversation_id);
     }
     return rows.length;
   }
 
   // --- queries --------------------------------------------------------------
 
-  get(id: string): Approval | null {
-    const row = this.#db.prepare('select * from approvals where id = ?').get(id) as
+  async get(id: string): Promise<Approval | null> {
+    const row = (await this.#db.prepare('select * from approvals where id = ?').get(id)) as
       ApprovalRow | undefined;
     return row ? rowToApproval(row) : null;
   }
 
-  getOrThrow(id: string): Approval {
-    const approval = this.get(id);
+  async getOrThrow(id: string): Promise<Approval> {
+    const approval = await this.get(id);
     if (!approval) throw new AppError('APPROVAL_NOT_FOUND', `审批 ${id} 不存在`);
     return approval;
   }
 
-  list(conversationId?: string): Approval[] {
+  async list(conversationId?: string): Promise<Approval[]> {
     const rows = (
       conversationId !== undefined
-        ? this.#db
+        ? await this.#db
             .prepare(
               'select * from approvals where conversation_id = ? order by created_at desc limit 200',
             )
             .all(conversationId)
-        : this.#db.prepare('select * from approvals order by created_at desc limit 200').all()
+        : await this.#db.prepare('select * from approvals order by created_at desc limit 200').all()
     ) as ApprovalRow[];
-    return this.#project(rows.map(rowToApproval));
+    return await this.#project(rows.map(rowToApproval));
   }
 
   /**
@@ -996,26 +1052,26 @@ export class ApprovalsService {
    * 历史仍按 200 条取；pending 单独全取（有 approvals_pending 索引，且阻塞中
    * 的审批数量受并发额度约束），保证任何一张待处理的卡都不会被历史挤掉。
    */
-  listVisibleIn(conversationId: string): Approval[] {
-    const own = this.#db
+  async listVisibleIn(conversationId: string): Promise<Approval[]> {
+    const own = (await this.#db
       .prepare(
         'select * from approvals where conversation_id = ? order by created_at desc limit 200',
       )
-      .all(conversationId) as ApprovalRow[];
-    const pending = this.#db
+      .all(conversationId)) as ApprovalRow[];
+    const pending = (await this.#db
       .prepare("select * from approvals where status = 'pending' order by created_at desc")
-      .all() as ApprovalRow[];
+      .all()) as ApprovalRow[];
     // 最近结束的行也要带上：事件丢失 / 另一端已处理时，reload 靠它把待处理
     // 卡片更新成终态；只取最近 200 次结束，避免把历史全量拉进来。
-    const settled = this.#db
+    const settled = (await this.#db
       .prepare(
         "select * from approvals where status <> 'pending' order by coalesce(decided_at, created_at) desc limit 200",
       )
-      .all() as ApprovalRow[];
+      .all()) as ApprovalRow[];
     const byId = new Map<string, ApprovalRow>();
     for (const row of [...pending, ...settled, ...own]) byId.set(row.id, row);
     const rows = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-    return this.#project(rows.map(rowToApproval)).filter(
+    return (await this.#project(rows.map(rowToApproval))).filter(
       (approval) =>
         approval.conversationId === conversationId ||
         (approval.visibleConversationIds?.includes(conversationId) ?? false),
@@ -1023,28 +1079,34 @@ export class ApprovalsService {
   }
 
   /** W4 receipts + v2.3 可见会话投影（读取时计算，不落库）。 */
-  #project(approvals: Approval[]): Approval[] {
-    const withEffects = this.#withEffects(approvals);
+  async #project(approvals: Approval[]): Promise<Approval[]> {
+    const withEffects = await this.#withEffects(approvals);
     if (this.#conversationAudienceResolver === null) return withEffects;
-    return withEffects.map((approval) => {
-      let visible: string[];
-      try {
-        visible = this.#conversationAudienceResolver!({
-          runId: approval.runId,
-          conversationId: approval.conversationId,
-        }).filter((id) => id !== approval.conversationId);
-      } catch (error) {
-        this.#deps.logger.warn(
-          {
-            approvalId: approval.id,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          'approval audience lookup failed',
-        );
-        return approval;
-      }
-      return visible.length > 0 ? { ...approval, visibleConversationIds: visible } : approval;
-    });
+    // 投影是读路径；逐个 await（与原来同步 map 的调用顺序一致），单个失败只
+    // 记日志并保留原审批。
+    return await Promise.all(
+      withEffects.map(async (approval) => {
+        let visible: string[];
+        try {
+          visible = (
+            await this.#conversationAudienceResolver!({
+              runId: approval.runId,
+              conversationId: approval.conversationId,
+            })
+          ).filter((id) => id !== approval.conversationId);
+        } catch (error) {
+          this.#deps.logger.warn(
+            {
+              approvalId: approval.id,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'approval audience lookup failed',
+          );
+          return approval;
+        }
+        return visible.length > 0 ? { ...approval, visibleConversationIds: visible } : approval;
+      }),
+    );
   }
 
   /**
@@ -1052,12 +1114,12 @@ export class ApprovalsService {
    * (`effect`), one batched cross-database lookup for the whole list. Old
    * approvals / non-external calls have no row and stay as they are.
    */
-  #withEffects(approvals: Approval[]): Approval[] {
+  async #withEffects(approvals: Approval[]): Promise<Approval[]> {
     const lookup = this.#deps.effects;
     if (lookup === undefined || approvals.length === 0) return approvals;
     let effects: Map<string, ToolEffect>;
     try {
-      effects = lookup.forApprovals(approvals.map((approval) => approval.id));
+      effects = await lookup.forApprovals(approvals.map((approval) => approval.id));
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -1072,10 +1134,13 @@ export class ApprovalsService {
   }
 
   /** approval.created / approval.resolved with the receipt attached (W4). */
-  #publishApproval(event: 'approval.created' | 'approval.resolved', approval: Approval): void {
+  async #publishApproval(
+    event: 'approval.created' | 'approval.resolved',
+    approval: Approval,
+  ): Promise<void> {
     this.#deps.publish(event, {
       conversationId: approval.conversationId,
-      approval: this.#project([approval])[0] ?? approval,
+      approval: (await this.#project([approval]))[0] ?? approval,
       ...(approval.decision?.decidedBy !== undefined
         ? { decidedBy: approval.decision.decidedBy }
         : {}),
@@ -1086,9 +1151,9 @@ export class ApprovalsService {
    * W4 复查 S4: a pending card of these runs flagged「上次同样的操作结果未知」
    * (payload.priorEffect.status = 'uncertain').
    */
-  hasPendingUncertainRepeat(runIds: readonly string[]): boolean {
+  async hasPendingUncertainRepeat(runIds: readonly string[]): Promise<boolean> {
     if (runIds.length === 0) return false;
-    const row = this.#db
+    const row = await this.#db
       .prepare(
         `select 1 from approvals
           where status = 'pending'
@@ -1105,41 +1170,41 @@ export class ApprovalsService {
    * 'denied', decided by hand (not unattended's floor, not cancelled). Only
    * such rows make the dedupe gate answer「用户已拒绝相同操作」.
    */
-  userDeniedIds(ids: readonly string[]): Set<string> {
+  async userDeniedIds(ids: readonly string[]): Promise<Set<string>> {
     const out = new Set<string>();
     const unique = [...new Set(ids.filter((id) => id.length > 0))];
     for (let start = 0; start < unique.length; start += 200) {
       const chunk = unique.slice(start, start + 200);
-      const rows = this.#db
+      const rows = (await this.#db
         .prepare(
           `select id from approvals
             where status = 'denied' and auto_approved = 0 and decided_at is not null
               and id in (${chunk.map(() => '?').join(', ')})`,
         )
-        .all(...chunk) as Array<{ id: string }>;
+        .all(...chunk)) as Array<{ id: string }>;
       for (const row of rows) out.add(row.id);
     }
     return out;
   }
 
-  pendingCount(conversationId: string): number {
+  async pendingCount(conversationId: string): Promise<number> {
     return (
-      this.#db
+      (await this.#db
         .prepare(
           "select count(*) as n from approvals where conversation_id = ? and status = 'pending'",
         )
-        .get(conversationId) as { n: number }
+        .get(conversationId)) as { n: number }
     ).n;
   }
 
   /** Pending approvals of one kind in one conversation (butler proposal dedupe, D70). */
-  pendingOfKind(conversationId: string, kind: ApprovalKind): Approval[] {
+  async pendingOfKind(conversationId: string, kind: ApprovalKind): Promise<Approval[]> {
     return (
-      this.#db
+      (await this.#db
         .prepare(
           "select * from approvals where status = 'pending' and conversation_id = ? and kind = ? order by created_at",
         )
-        .all(conversationId, kind) as ApprovalRow[]
+        .all(conversationId, kind)) as ApprovalRow[]
     ).map(rowToApproval);
   }
 
@@ -1149,13 +1214,13 @@ export class ApprovalsService {
    * Targeted by subtype (not capped by other approvals, review L6);
    * unattended auto-approvals never count as remembered (review M2).
    */
-  approvedAgentConfigs(conversationId: string, botId: string): Approval[] {
+  async approvedAgentConfigs(conversationId: string, botId: string): Promise<Approval[]> {
     return (
-      this.#db
+      (await this.#db
         .prepare(
           "select * from approvals where kind = 'agent_tool' and status = 'approved' and auto_approved = 0 and conversation_id = ? and bot_id = ? and json_extract(payload_json, '$.kind') = 'config' order by created_at desc limit 50",
         )
-        .all(conversationId, botId) as ApprovalRow[]
+        .all(conversationId, botId)) as ApprovalRow[]
     ).map(rowToApproval);
   }
 
@@ -1164,12 +1229,12 @@ export class ApprovalsService {
    * or null. A second request for the same item while the first card is
    * undecided must reuse it instead of stacking cards.
    */
-  pendingEnvironmentFor(item: string): Approval | null {
-    const rows = this.#db
+  async pendingEnvironmentFor(item: string): Promise<Approval | null> {
+    const rows = (await this.#db
       .prepare(
         "select * from approvals where status = 'pending' and kind = 'environment' order by created_at desc",
       )
-      .all() as ApprovalRow[];
+      .all()) as ApprovalRow[];
     for (const row of rows) {
       const approval = rowToApproval(row);
       if (String(approval.payload['item'] ?? '') === item) return approval;
@@ -1178,9 +1243,11 @@ export class ApprovalsService {
   }
 
   /** One-line description for context rendering, notifications and summaries. */
-  describe(approval: Approval): string {
+  async describe(approval: Approval): Promise<string> {
     const botName =
-      approval.botId !== null ? (this.#deps.bots.get(approval.botId)?.name ?? approval.botId) : '';
+      approval.botId !== null
+        ? ((await this.#deps.bots.get(approval.botId))?.name ?? approval.botId)
+        : '';
     switch (approval.kind) {
       case 'access': {
         const payload = accessApprovalPayloadSchema.safeParse(approval.payload);
@@ -1280,9 +1347,11 @@ export class ApprovalsService {
   }
 
   /** Renders the folded card line shown in the conversation context. */
-  renderContextLine(approval: Approval): string {
+  async renderContextLine(approval: Approval): Promise<string> {
     const botName =
-      approval.botId !== null ? (this.#deps.bots.get(approval.botId)?.name ?? approval.botId) : '';
+      approval.botId !== null
+        ? ((await this.#deps.bots.get(approval.botId))?.name ?? approval.botId)
+        : '';
     if (approval.kind === 'access') {
       const parsed = accessApprovalPayloadSchema.safeParse(approval.payload);
       const verb = parsed.success ? accessVerbText(parsed.data) : '访问';
@@ -1569,37 +1638,42 @@ export class ApprovalsService {
   }
 
   /** Auto-approvals for the unattended summary dialog. */
-  summary(since?: number): Array<{
-    approvalId: string;
-    kind: string;
-    conversationId: string | null;
-    botId: string | null;
-    detail: string;
-    createdAt: number;
-    effectStatus?: ToolEffect['status'];
-  }> {
+  async summary(since?: number): Promise<
+    Array<{
+      approvalId: string;
+      kind: string;
+      conversationId: string | null;
+      botId: string | null;
+      detail: string;
+      createdAt: number;
+      effectStatus?: ToolEffect['status'];
+    }>
+  > {
     const rows = (
       since !== undefined
-        ? this.#db
+        ? await this.#db
             .prepare(
               'select * from approvals where auto_approved = 1 and created_at > ? order by created_at desc limit 500',
             )
             .all(since)
-        : this.#db
+        : await this.#db
             .prepare(
               'select * from approvals where auto_approved = 1 order by created_at desc limit 500',
             )
             .all()
     ) as ApprovalRow[];
-    return this.#withEffects(rows.map(rowToApproval)).map((approval) => ({
-      approvalId: approval.id,
-      kind: approval.kind,
-      conversationId: approval.conversationId,
-      botId: approval.botId,
-      detail: this.describe(approval),
-      createdAt: approval.createdAt,
-      ...(approval.effect !== undefined ? { effectStatus: approval.effect.status } : {}),
-    }));
+    const withEffects = await this.#withEffects(rows.map(rowToApproval));
+    return await Promise.all(
+      withEffects.map(async (approval) => ({
+        approvalId: approval.id,
+        kind: approval.kind,
+        conversationId: approval.conversationId,
+        botId: approval.botId,
+        detail: await this.describe(approval),
+        createdAt: approval.createdAt,
+        ...(approval.effect !== undefined ? { effectStatus: approval.effect.status } : {}),
+      })),
+    );
   }
 
   /** Called by the gateway when a file access was satisfied by a grant. */
@@ -1631,14 +1705,14 @@ export class ApprovalsService {
     }
   }
 
-  #markCancelled(id: string): Approval {
-    const current = this.get(id);
-    if (!current || current.status !== 'pending') return current ?? this.getOrThrow(id);
-    this.#db
+  async #markCancelled(id: string): Promise<Approval> {
+    const current = await this.get(id);
+    if (!current || current.status !== 'pending') return current ?? (await this.getOrThrow(id));
+    await this.#db
       .prepare("update approvals set status = 'cancelled', decided_at = ? where id = ?")
       .run(this.#deps.clock.now(), id);
-    const updated = this.getOrThrow(id);
-    this.#publishApproval('approval.resolved', updated);
+    const updated = await this.getOrThrow(id);
+    await this.#publishApproval('approval.resolved', updated);
     return updated;
   }
 
@@ -1666,20 +1740,20 @@ export class ApprovalsService {
     return { approval: stub, decision: 'cancelled' };
   }
 
-  #insert(
+  async #insert(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
     opts: { status: ApprovalStatus; autoApproved?: boolean; decision?: ApprovalDecision | null },
-  ): Approval {
+  ): Promise<Approval> {
     const id = newId('apr');
     // v2.3 §3.7: a delegated execution's cards go to the issuer's chat, not
     // the exchange conversation the run occupies.
     const conversationId =
       this.#userConversationResolver !== null
-        ? this.#userConversationResolver(identity)
+        ? await this.#userConversationResolver(identity)
         : identity.conversationId;
-    this.#db
+    await this.#db
       .prepare(
         'insert into approvals (id, kind, bot_id, conversation_id, run_id, payload_json, status, decision_json, auto_approved, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -1697,19 +1771,19 @@ export class ApprovalsService {
       );
     // W2: the effect ledger links the calling tool call's row to its approval.
     activeEffectHooks()?.noteApproval(id, identity.runId);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  #updateRow(id: string, patch: { messageId?: string | null }): Approval {
-    const current = this.getOrThrow(id);
-    this.#db
+  async #updateRow(id: string, patch: { messageId?: string | null }): Promise<Approval> {
+    const current = await this.getOrThrow(id);
+    await this.#db
       .prepare('update approvals set message_id = ? where id = ?')
       .run(patch.messageId ?? current.messageId, id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** Card notification: content links to the approval; payload stays on the row. */
-  #insertCard(approval: Approval) {
+  async #insertCard(approval: Approval) {
     // Mid-turn permission cards never become conversation content. While the
     // decision waits the dock is the popup; afterwards an automatic decision
     // (unattended — it never reached the dock) or an egress / taint-flagged
@@ -1734,8 +1808,8 @@ export class ApprovalsService {
     };
     const ephemeral = isEphemeralApprovalCardType(approval.kind);
     const card = ephemeral
-      ? this.#deps.messages.appendEphemeralCard(input)
-      : this.#deps.messages.append(input);
+      ? await this.#deps.messages.appendEphemeralCard(input)
+      : await this.#deps.messages.append(input);
     this.#deps.publish('message.created', {
       conversationId: card.conversationId,
       message: card,
@@ -1744,30 +1818,30 @@ export class ApprovalsService {
   }
 
   /** Stores the persisted card's message id (in-memory cards stay unlinkable). */
-  #linkCard(approval: Approval, card: { id: string }): Approval {
+  async #linkCard(approval: Approval, card: { id: string }): Promise<Approval> {
     if (isEphemeralApprovalCardType(approval.kind)) return approval;
-    return this.#updateRow(approval.id, { messageId: card.id });
+    return await this.#updateRow(approval.id, { messageId: card.id });
   }
 
-  #setRunStatus(runId: string, status: Run['status']): void {
-    const run = this.#deps.runs.get(runId);
+  async #setRunStatus(runId: string, status: Run['status']): Promise<void> {
+    const run = await this.#deps.runs.get(runId);
     if (!run) return;
     if (status === 'waiting_approval' && run.status !== 'running') return;
     if (status === 'running' && run.status !== 'waiting_approval') return;
-    const updated = this.#deps.runs.update(runId, { status });
+    const updated = await this.#deps.runs.update(runId, { status });
     this.#deps.publish('run.status', { run: updated });
   }
 
-  #publishConversation(conversationId: string | null): void {
+  async #publishConversation(conversationId: string | null): Promise<void> {
     if (conversationId === null) return;
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation) this.#deps.publish('conversation.updated', { conversation });
   }
 
-  #listPending(
+  async #listPending(
     filter: { runId?: string; conversationId?: string; botId?: string },
     options: { excludeKinds?: ApprovalKind[] } = {},
-  ): ApprovalRow[] {
+  ): Promise<ApprovalRow[]> {
     const clauses = ["status = 'pending'"];
     const params: string[] = [];
     if (filter.runId !== undefined) {
@@ -1786,9 +1860,9 @@ export class ApprovalsService {
       clauses.push('kind != ?');
       params.push(kind);
     }
-    return this.#db
+    return (await this.#db
       .prepare(`select * from approvals where ${clauses.join(' and ')}`)
-      .all(...params) as ApprovalRow[];
+      .all(...params)) as ApprovalRow[];
   }
 }
 

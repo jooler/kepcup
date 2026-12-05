@@ -84,26 +84,26 @@ export interface JobsFacade {
     payload: Record<string, unknown>;
     priority: number;
     dedupeKey?: string | null;
-  }): string;
+  }): Promise<string>;
   /** Latest completion time of the given done job types for one bot. */
-  lastDoneAt(botId: string, types: readonly string[]): number;
+  lastDoneAt(botId: string, types: readonly string[]): Promise<number>;
   /** Same by wiki owner (project rows filter on payload.owner.kind = 'project'). */
-  lastDoneAtFor(owner: WikiOwner, types: readonly string[]): number;
+  lastDoneAtFor(owner: WikiOwner, types: readonly string[]): Promise<number>;
 }
 
 export interface BotsFacade {
-  get(id: string): { id: string; status: string } | null;
-  listActive(): Array<{ id: string }>;
+  get(id: string): Promise<{ id: string; status: string } | null>;
+  listActive(): Promise<Array<{ id: string }>>;
 }
 
 export interface ConversationsFacade {
-  get(id: string): {
+  get(id: string): Promise<{
     id: string;
     type: ConversationType;
     leadBotId?: string | null;
     parentProjectId?: string | null;
-  } | null;
-  memberBotIds(conversationId: string): string[];
+  } | null>;
+  memberBotIds(conversationId: string): Promise<string[]>;
 }
 
 /** Result of {@link WikiService.copyForHandover}. */
@@ -249,15 +249,15 @@ export class WikiService {
    * is still pending. `botId` is the EXECUTOR (a member for a project wiki —
    * executor-pays, design 41 §8.4); `createdBy` names the submitter.
    */
-  enqueueIngest(input: {
+  async enqueueIngest(input: {
     owner: WikiOwner;
     botId: string;
     conversationId: string | null;
     source: WikiEnqueueSource;
     createdBy: WikiAssetCreator;
-  }): { ok: boolean; message: string } {
+  }): Promise<{ ok: boolean; message: string }> {
     const { owner, source } = input;
-    if (owner.kind === 'project' && !this.#inProjectScope(input.conversationId, owner.id)) {
+    if (owner.kind === 'project' && !(await this.#inProjectScope(input.conversationId, owner.id))) {
       throw new AppError('INVALID_INPUT', '项目 Wiki 的入库必须登记在项目会话里');
     }
     const cleanedRef = input.source.ref.trim();
@@ -284,7 +284,7 @@ export class WikiService {
         return { ok: false, message: 'URL 无法解析' };
       }
     }
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'wiki_ingest',
       botId: input.botId,
       conversationId: input.conversationId,
@@ -310,13 +310,15 @@ export class WikiService {
   // --- reads (response loop + RPC) ---------------------------------------------
 
   /** wiki_search / wiki.search: full-text hits over the owner's wiki_fts. */
-  search(
+  async search(
     owner: WikiOwner,
     query: string,
     limit = 20,
-  ): Array<{ path: string; title: string; snippet: string }> {
+  ): Promise<Array<{ path: string; title: string; snippet: string }>> {
     if (!this.exists(owner)) return [];
-    return this.#deps.indexFor(owner).wikiSearch(query, Math.min(50, Math.max(1, limit)));
+    return await (
+      await this.#deps.indexFor(owner)
+    ).wikiSearch(query, Math.min(50, Math.max(1, limit)));
   }
 
   /**
@@ -469,10 +471,7 @@ export class WikiService {
     }
     const entry = commit.tree().getPath(rel);
     if (entry === null || entry.type() !== 'Blob') {
-      throw new AppError(
-        'NOT_FOUND',
-        `页面在提交 ${commitOid.slice(0, 10)} 中不存在：${pagePath}`,
-      );
+      throw new AppError('NOT_FOUND', `页面在提交 ${commitOid.slice(0, 10)} 中不存在：${pagePath}`);
     }
     const content = new TextDecoder().decode(entry.toObject(repo).peelToBlob().content());
     return {
@@ -544,7 +543,7 @@ export class WikiService {
       );
       await commitWikiTree(root, `rollback to ${commitOid.slice(0, 10)}`);
       // Pages may have changed wholesale: rebuild the FTS index from disk.
-      this.#reindexAllFromDisk(owner);
+      await this.#reindexAllFromDisk(owner);
       this.#deps.logger.info(
         { owner: wikiOwnerKey(owner), commitOid },
         'wiki rolled back (new commit)',
@@ -553,12 +552,12 @@ export class WikiService {
   }
 
   /** Full FTS rebuild from the pages/ directory (rollback path). */
-  #reindexAllFromDisk(owner: WikiOwner): void {
-    const index = this.#deps.indexFor(owner);
-    index.wikiClearPages();
+  async #reindexAllFromDisk(owner: WikiOwner): Promise<void> {
+    const index = await this.#deps.indexFor(owner);
+    await index.wikiClearPages();
     for (const page of this.tree(owner)) {
       const content = readFileSync(path.join(this.wikiRoot(owner), page.path), 'utf8');
-      index.wikiUpsertPage(page.path, page.title, content);
+      await index.wikiUpsertPage(page.path, page.title, content);
     }
   }
 
@@ -601,7 +600,7 @@ export class WikiService {
         'utf8',
       );
       await commitWikiTree(root, `wiki: delete ${relPosix}`);
-      this.#deps.indexFor(owner).wikiDeletePage(relPosix);
+      await (await this.#deps.indexFor(owner)).wikiDeletePage(relPosix);
       this.#deps.logger.info(
         { owner: wikiOwnerKey(owner), page: relPosix },
         'wiki page deleted by user',
@@ -665,7 +664,9 @@ export class WikiService {
       const logBefore = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
       const date = new Date(this.#deps.clock.now()).toISOString().slice(0, 10).replaceAll('-', '');
       const operator =
-        actor.role === 'user' ? '用户' : `${actor.role === 'lead' ? '负责人' : '成员'} ${actor.botId ?? ''}`.trim();
+        actor.role === 'user'
+          ? '用户'
+          : `${actor.role === 'lead' ? '负责人' : '成员'} ${actor.botId ?? ''}`.trim();
       writeFileSync(
         logPath,
         `${logBefore}${logBefore.endsWith('\n') || logBefore.length === 0 ? '' : '\n'}- ${date} | 删除来源 | ${entry.fileName} | ${operator}\n`,
@@ -673,9 +674,9 @@ export class WikiService {
       );
       await commitWikiTree(root, `wiki: remove source ${entry.id}`);
       // Dangling citations are cleaned by the lead's next lint (deduped).
-      const lead = this.#deps.conversations.get(owner.id)?.leadBotId ?? null;
+      const lead = (await this.#deps.conversations.get(owner.id))?.leadBotId ?? null;
       if (lead !== null) {
-        this.#deps.jobs.enqueue({
+        await this.#deps.jobs.enqueue({
           type: 'wiki_lint',
           botId: lead,
           conversationId: owner.id,
@@ -700,18 +701,18 @@ export class WikiService {
    * under the mutex at execution time. `bot_id` of the job is the project lead
    * (attribution only — the job calls no model).
    */
-  enqueueRemoveSource(input: {
+  async enqueueRemoveSource(input: {
     owner: WikiOwner;
     sourceId: string;
     actor: { role: WikiActorRole; botId?: string };
     leadBotId: string;
     conversationId: string;
-  }): void {
+  }): Promise<void> {
     const { owner, sourceId, actor } = input;
     if (owner.kind !== 'project') {
       throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
     }
-    if (!this.#inProjectScope(input.conversationId, owner.id)) {
+    if (!(await this.#inProjectScope(input.conversationId, owner.id))) {
       throw new AppError('INVALID_INPUT', '来源删除必须登记在项目会话里');
     }
     const entry = readLedger(this.wikiRoot(owner), this.#deps.logger).find(
@@ -723,7 +724,7 @@ export class WikiService {
     if (!canManageEntry('wiki', actor.role, entry.createdBy, actor.botId)) {
       throw new AppError('INVALID_INPUT', '只能删除自己添加的来源');
     }
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'wiki_remove_source',
       botId: input.leadBotId,
       conversationId: input.conversationId,
@@ -868,126 +869,134 @@ export class WikiService {
     const handoverSource = { type: 'handover', handoverId, fromBotId };
     try {
       // Phase 1 — snapshot under the source lock (A is only read).
-      const snapshot = await this.#mutex.run(wikiOwnerKey({ kind: 'bot', id: fromBotId }), async () => {
-        rmSync(staging, { recursive: true, force: true });
-        mkdirSync(stagedWiki, { recursive: true });
-        const pages: string[] = [];
-        const missing: string[] = [];
-        const skippedAssets: string[] = [];
-        /** Per page: the staged wiki files (raw / manifests / derived) and store files it references. */
-        const refsOf = new Map<
-          string,
-          { files: string[]; storeFiles: string[]; assets: string[] }
-        >();
-        const stagedFiles = new Map<string, boolean>();
-        const stageWikiFile = async (rel: string): Promise<boolean> => {
-          const known = stagedFiles.get(rel);
-          if (known !== undefined) return known;
-          const src = resolveInside(fromRoot, rel);
-          const ok = src !== null && existsSync(src) && statSync(src).isFile();
-          if (ok) {
-            await copyFileAsync(src, path.join(stagedWiki, rel));
-            await breathe();
-          }
-          stagedFiles.set(rel, ok);
-          return ok;
-        };
-        const assetFiles = new Map<string, { files: string[]; storeFiles: string[] } | null>();
-        const storeRoot = wikiStoreRoot(this.#paths, { kind: 'bot', id: fromBotId });
-        /** Stages one finished D85 asset once; null = nothing of it exists / not finished. */
-        const stageAsset = async (
-          id: string,
-        ): Promise<{ files: string[]; storeFiles: string[] } | null> => {
-          if (assetFiles.has(id)) return assetFiles.get(id)!;
-          const storeDir = path.join(storeRoot, id);
-          const storeUsable = isRealDirectory(storeRoot) && isRealDirectory(storeDir);
-          const manifestPath = resolveInside(fromRoot, `raw/_assets/${id}.json`);
-          const manifest = readJsonObject(manifestPath);
-          const state = storeUsable ? readJsonObject(path.join(storeDir, 'state.json')) : null;
-          // Design 36 §3.2: only `derived` / `maintained` assets are finished. Anything else
-          // (deriving, blocked, stored, failed) or without a readable manifest stays behind:
-          // its derive pipeline / staging state belongs to A.
-          const status = state?.['status'] ?? manifest?.['status'];
-          if (manifest === null || !FINISHED_ASSET_STATES.has(String(status))) {
-            skippedAssets.push(id);
-            assetFiles.set(id, null);
-            return null;
-          }
-          const files: string[] = [];
-          const add = async (rel: string): Promise<void> => {
-            if ((await stageWikiFile(rel)) && !files.includes(rel)) files.push(rel);
-          };
-          await add(`raw/_assets/${id}.json`);
-          // B's copy names the handover as its source, not A's conversations / attachments.
-          writeFileSync(
-            path.join(stagedWiki, `raw/_assets/${id}.json`),
-            `${JSON.stringify({ ...manifest, sources: [handoverSource] }, null, 2)}\n`,
-            'utf8',
-          );
-          // Text originals of `storage: "git"` assets and the readable layers.
-          const candidates = [
-            manifest['rawRelPath'],
-            ...(Array.isArray(manifest['readable']) ? (manifest['readable'] as unknown[]) : []),
-          ];
-          for (const candidate of candidates) {
-            if (typeof candidate === 'string' && candidate.startsWith('raw/')) await add(candidate);
-          }
-          const derived = resolveInside(fromRoot, `raw/_derived/${id}`);
-          if (derived !== null && existsSync(derived) && statSync(derived).isDirectory()) {
-            for (const rel of listFilesRecursive(derived)) await add(`raw/_derived/${id}/${rel}`);
-          }
-          const storeFiles: string[] = [];
-          // Real directories only: a symlinked store root / asset dir is never followed.
-          if (storeUsable) {
-            for (const rel of listFilesRecursive(storeDir, ['staging'])) {
-              const from = path.join(storeDir, rel);
-              const to = path.join(stagedStore, id, rel);
-              if (rel === 'state.json') {
-                // The live status file is rewritten in place by D85: never share its inode;
-                // and B's copy carries the handover source.
-                mkdirSync(path.dirname(to), { recursive: true });
-                writeFileSync(
-                  to,
-                  `${JSON.stringify({ ...(state ?? {}), sources: [handoverSource] }, null, 2)}\n`,
-                  'utf8',
-                );
-              } else {
-                await linkOrCopyAsync(from, to);
-              }
-              storeFiles.push(`${id}/${rel}`);
+      const snapshot = await this.#mutex.run(
+        wikiOwnerKey({ kind: 'bot', id: fromBotId }),
+        async () => {
+          rmSync(staging, { recursive: true, force: true });
+          mkdirSync(stagedWiki, { recursive: true });
+          const pages: string[] = [];
+          const missing: string[] = [];
+          const skippedAssets: string[] = [];
+          /** Per page: the staged wiki files (raw / manifests / derived) and store files it references. */
+          const refsOf = new Map<
+            string,
+            { files: string[]; storeFiles: string[]; assets: string[] }
+          >();
+          const stagedFiles = new Map<string, boolean>();
+          const stageWikiFile = async (rel: string): Promise<boolean> => {
+            const known = stagedFiles.get(rel);
+            if (known !== undefined) return known;
+            const src = resolveInside(fromRoot, rel);
+            const ok = src !== null && existsSync(src) && statSync(src).isFile();
+            if (ok) {
+              await copyFileAsync(src, path.join(stagedWiki, rel));
               await breathe();
             }
+            stagedFiles.set(rel, ok);
+            return ok;
+          };
+          const assetFiles = new Map<string, { files: string[]; storeFiles: string[] } | null>();
+          const storeRoot = wikiStoreRoot(this.#paths, { kind: 'bot', id: fromBotId });
+          /** Stages one finished D85 asset once; null = nothing of it exists / not finished. */
+          const stageAsset = async (
+            id: string,
+          ): Promise<{ files: string[]; storeFiles: string[] } | null> => {
+            if (assetFiles.has(id)) return assetFiles.get(id)!;
+            const storeDir = path.join(storeRoot, id);
+            const storeUsable = isRealDirectory(storeRoot) && isRealDirectory(storeDir);
+            const manifestPath = resolveInside(fromRoot, `raw/_assets/${id}.json`);
+            const manifest = readJsonObject(manifestPath);
+            const state = storeUsable ? readJsonObject(path.join(storeDir, 'state.json')) : null;
+            // Design 36 §3.2: only `derived` / `maintained` assets are finished. Anything else
+            // (deriving, blocked, stored, failed) or without a readable manifest stays behind:
+            // its derive pipeline / staging state belongs to A.
+            const status = state?.['status'] ?? manifest?.['status'];
+            if (manifest === null || !FINISHED_ASSET_STATES.has(String(status))) {
+              skippedAssets.push(id);
+              assetFiles.set(id, null);
+              return null;
+            }
+            const files: string[] = [];
+            const add = async (rel: string): Promise<void> => {
+              if ((await stageWikiFile(rel)) && !files.includes(rel)) files.push(rel);
+            };
+            await add(`raw/_assets/${id}.json`);
+            // B's copy names the handover as its source, not A's conversations / attachments.
+            writeFileSync(
+              path.join(stagedWiki, `raw/_assets/${id}.json`),
+              `${JSON.stringify({ ...manifest, sources: [handoverSource] }, null, 2)}\n`,
+              'utf8',
+            );
+            // Text originals of `storage: "git"` assets and the readable layers.
+            const candidates = [
+              manifest['rawRelPath'],
+              ...(Array.isArray(manifest['readable']) ? (manifest['readable'] as unknown[]) : []),
+            ];
+            for (const candidate of candidates) {
+              if (typeof candidate === 'string' && candidate.startsWith('raw/'))
+                await add(candidate);
+            }
+            const derived = resolveInside(fromRoot, `raw/_derived/${id}`);
+            if (derived !== null && existsSync(derived) && statSync(derived).isDirectory()) {
+              for (const rel of listFilesRecursive(derived)) await add(`raw/_derived/${id}/${rel}`);
+            }
+            const storeFiles: string[] = [];
+            // Real directories only: a symlinked store root / asset dir is never followed.
+            if (storeUsable) {
+              for (const rel of listFilesRecursive(storeDir, ['staging'])) {
+                const from = path.join(storeDir, rel);
+                const to = path.join(stagedStore, id, rel);
+                if (rel === 'state.json') {
+                  // The live status file is rewritten in place by D85: never share its inode;
+                  // and B's copy carries the handover source.
+                  mkdirSync(path.dirname(to), { recursive: true });
+                  writeFileSync(
+                    to,
+                    `${JSON.stringify({ ...(state ?? {}), sources: [handoverSource] }, null, 2)}\n`,
+                    'utf8',
+                  );
+                } else {
+                  await linkOrCopyAsync(from, to);
+                }
+                storeFiles.push(`${id}/${rel}`);
+                await breathe();
+              }
+            }
+            const staged = { files, storeFiles };
+            assetFiles.set(id, staged);
+            return staged;
+          };
+          for (const rel of [...new Set(input.pages)]) {
+            const src = isWikiPagePath(rel) ? resolveInside(fromRoot, rel) : null;
+            if (src === null || !existsSync(src) || !statSync(src).isFile()) {
+              missing.push(rel);
+              continue;
+            }
+            const bytes = await fsp.readFile(src);
+            await fsp.mkdir(path.dirname(path.join(stagedWiki, rel)), { recursive: true });
+            await fsp.writeFile(path.join(stagedWiki, rel), bytes);
+            pages.push(rel);
+            const refs: WikiPageReferences = { rawFiles: new Set(), assetIds: new Set() };
+            pageReferences(rel, bytes.toString('utf8'), refs);
+            const own = {
+              files: [] as string[],
+              storeFiles: [] as string[],
+              assets: [] as string[],
+            };
+            for (const raw of refs.rawFiles) if (await stageWikiFile(raw)) own.files.push(raw);
+            for (const id of refs.assetIds) {
+              const asset = await stageAsset(id);
+              if (asset === null) continue;
+              own.files.push(...asset.files);
+              own.storeFiles.push(...asset.storeFiles);
+              own.assets.push(id);
+            }
+            refsOf.set(rel, own);
+            await breathe();
           }
-          const staged = { files, storeFiles };
-          assetFiles.set(id, staged);
-          return staged;
-        };
-        for (const rel of [...new Set(input.pages)]) {
-          const src = isWikiPagePath(rel) ? resolveInside(fromRoot, rel) : null;
-          if (src === null || !existsSync(src) || !statSync(src).isFile()) {
-            missing.push(rel);
-            continue;
-          }
-          const bytes = await fsp.readFile(src);
-          await fsp.mkdir(path.dirname(path.join(stagedWiki, rel)), { recursive: true });
-          await fsp.writeFile(path.join(stagedWiki, rel), bytes);
-          pages.push(rel);
-          const refs: WikiPageReferences = { rawFiles: new Set(), assetIds: new Set() };
-          pageReferences(rel, bytes.toString('utf8'), refs);
-          const own = { files: [] as string[], storeFiles: [] as string[], assets: [] as string[] };
-          for (const raw of refs.rawFiles) if (await stageWikiFile(raw)) own.files.push(raw);
-          for (const id of refs.assetIds) {
-            const asset = await stageAsset(id);
-            if (asset === null) continue;
-            own.files.push(...asset.files);
-            own.storeFiles.push(...asset.storeFiles);
-            own.assets.push(id);
-          }
-          refsOf.set(rel, own);
-          await breathe();
-        }
-        return { pages, missing, refsOf, skippedAssets };
-      });
+          return { pages, missing, refsOf, skippedAssets };
+        },
+      );
 
       // Phase 2 — place under the target lock.
       return await this.#mutex.run(wikiOwnerKey({ kind: 'bot', id: toBotId }), async () => {
@@ -996,13 +1005,13 @@ export class WikiService {
          * bots/{B}/ later): re-checked before the first write and after every await, so
          * nothing recreates the directory of a bot being deleted.
          */
-        const assertTargetAlive = (): void => {
-          const bot = this.#deps.bots.get(toBotId);
+        const assertTargetAlive = async (): Promise<void> => {
+          const bot = await this.#deps.bots.get(toBotId);
           if (bot === null || bot.status !== 'active' || this.#deleting.has(`bot:${toBotId}`)) {
             throw new AppError('NOT_FOUND', '接手方 Bot 已被删除');
           }
         };
-        assertTargetAlive();
+        await assertTargetAlive();
         const empty: WikiCopyOutcome = {
           copied: [],
           conflicts: [],
@@ -1017,7 +1026,7 @@ export class WikiService {
         };
         if (snapshot.pages.length === 0) return empty;
         await initWiki(this.#paths, { kind: 'bot', id: toBotId }, this.#deps.logger);
-        assertTargetAlive();
+        await assertTargetAlive();
         const logPath = path.join(toRoot, 'log.md');
         const logBefore = existsSync(logPath) ? readFileSync(logPath, 'utf8') : null;
         // Pages this handover placed in an earlier (crashed) run: already copied even when
@@ -1035,7 +1044,7 @@ export class WikiService {
           if (existsSync(dest)) {
             return (await sameFileContentAsync(staged, dest)) ? 'same' : 'conflict';
           }
-          assertTargetAlive();
+          await assertTargetAlive();
           await fsp.mkdir(path.dirname(dest), { recursive: true });
           await fsp.rename(staged, dest);
           placed.push(dest);
@@ -1096,20 +1105,20 @@ export class WikiService {
             const dest = path.join(storeRoot, rel);
             // Content-addressed: an existing asset file is the same content.
             if (existsSync(dest)) continue;
-            assertTargetAlive();
+            await assertTargetAlive();
             await fsp.mkdir(path.dirname(dest), { recursive: true });
             await fsp.rename(path.join(stagedStore, rel), dest);
             placed.push(dest);
             await breathe();
           }
           if (copied.length > 0) {
-            assertTargetAlive();
+            await assertTargetAlive();
             this.#appendHandoverLog(toBotId, input.fromName, handoverId, copied);
             commit = await commitWikiTreeIfChanged(
               toRoot,
               `从 ${input.fromName} 复制 ${copied.length} 页`,
             );
-            assertTargetAlive();
+            await assertTargetAlive();
           }
         } catch (error) {
           // Nothing committed: take back what this run placed so the target's worktree is
@@ -1122,12 +1131,12 @@ export class WikiService {
           // The commit landed: FTS / lint problems never fail the copy (the startup
           // reconciliation rebuilds a divergent index, BR-P09-009).
           try {
-            const index = this.#deps.indexFor({ kind: 'bot', id: toBotId });
+            const index = await this.#deps.indexFor({ kind: 'bot', id: toBotId });
             for (const rel of copied) {
               const content = readFileSync(path.join(toRoot, rel), 'utf8');
-              index.wikiUpsertPage(rel, pageTitleOf(content, rel), content);
+              await index.wikiUpsertPage(rel, pageTitleOf(content, rel), content);
             }
-            this.reconcileFtsFor({ kind: 'bot', id: toBotId });
+            await this.reconcileFtsFor({ kind: 'bot', id: toBotId });
           } catch (error) {
             this.#deps.logger.warn(
               {
@@ -1140,7 +1149,7 @@ export class WikiService {
           }
           try {
             // B integrates the new pages into its own index.md / links on its next lint.
-            this.#deps.jobs.enqueue({
+            await this.#deps.jobs.enqueue({
               type: 'wiki_lint',
               botId: toBotId,
               payload: { owner: { kind: 'bot', id: toBotId }, trigger: 'handover', handoverId },
@@ -1247,10 +1256,10 @@ export class WikiService {
    * A project wiki write is allowed from the project conversation or from a
    * card conversation whose parent is that project.
    */
-  #inProjectScope(conversationId: string | null, projectId: string): boolean {
+  async #inProjectScope(conversationId: string | null, projectId: string): Promise<boolean> {
     if (conversationId === null) return false;
     if (conversationId === projectId) return true;
-    return projectScopeOf(this.#deps.conversations.get(conversationId)) === projectId;
+    return projectScopeOf(await this.#deps.conversations.get(conversationId)) === projectId;
   }
 
   // --- prompt section ------------------------------------------------------------
@@ -1275,12 +1284,9 @@ export class WikiService {
     const formatted = formatWikiTopics(topics);
     const budget = options?.budget ?? WIKI_TOPICS_TOKEN_BUDGET;
     const body =
-      budget === null
-        ? { text: formatted, truncated: false }
-        : truncateToBudget(formatted, budget);
+      budget === null ? { text: formatted, truncated: false } : truncateToBudget(formatted, budget);
     const suffix = body.truncated ? '\n（目录已按预算截断）' : '';
-    const boundary =
-      owner.kind === 'project' ? PROJECT_WIKI_TOPICS_BOUNDARY : WIKI_TOPICS_BOUNDARY;
+    const boundary = owner.kind === 'project' ? PROJECT_WIKI_TOPICS_BOUNDARY : WIKI_TOPICS_BOUNDARY;
     return `${boundary}\n${body.text}${suffix}`;
   }
 
@@ -1305,13 +1311,13 @@ export class WikiService {
   async enqueueDueLints(): Promise<number> {
     const now = this.#deps.clock.now();
     let scheduled = 0;
-    for (const bot of this.#deps.bots.listActive()) {
+    for (const bot of await this.#deps.bots.listActive()) {
       const owner: WikiOwner = { kind: 'bot', id: bot.id };
       if (!this.exists(owner)) continue;
-      let last = this.#deps.jobs.lastDoneAtFor(owner, ['wiki_lint']);
+      let last = await this.#deps.jobs.lastDoneAtFor(owner, ['wiki_lint']);
       if (last === 0) last = await this.#wikiCreatedAt(owner);
       if (now - last < WIKI_LINT_WEEK_MS) continue;
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'wiki_lint',
         botId: bot.id,
         payload: { owner, trigger: 'weekly' },
@@ -1321,15 +1327,15 @@ export class WikiService {
       scheduled += 1;
     }
     for (const projectId of this.#projectIdsWithWiki()) {
-      const conversation = this.#deps.conversations.get(projectId);
+      const conversation = await this.#deps.conversations.get(projectId);
       if (conversation === null || conversation.type !== 'project') continue; // deleted project
       const leadBotId = conversation.leadBotId ?? null;
       if (leadBotId === null) continue;
       const owner: WikiOwner = { kind: 'project', id: projectId };
-      let last = this.#deps.jobs.lastDoneAtFor(owner, ['wiki_lint']);
+      let last = await this.#deps.jobs.lastDoneAtFor(owner, ['wiki_lint']);
       if (last === 0) last = await this.#wikiCreatedAt(owner);
       if (now - last < WIKI_LINT_WEEK_MS) continue;
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'wiki_lint',
         botId: leadBotId,
         conversationId: projectId,
@@ -1357,11 +1363,11 @@ export class WikiService {
    * comparison; a mismatch triggers the full rebuild (same path as rollback).
    */
   async reconcileFts(): Promise<void> {
-    for (const bot of this.#deps.bots.listActive()) {
-      this.reconcileFtsFor({ kind: 'bot', id: bot.id });
+    for (const bot of await this.#deps.bots.listActive()) {
+      await this.reconcileFtsFor({ kind: 'bot', id: bot.id });
     }
     for (const projectId of this.#projectIdsWithWiki()) {
-      this.reconcileFtsFor({ kind: 'project', id: projectId });
+      await this.reconcileFtsFor({ kind: 'project', id: projectId });
     }
   }
 
@@ -1369,10 +1375,10 @@ export class WikiService {
    * One owner's disk-vs-index comparison (startup reconciliation, and D88 P2 after a
    * handover copy wrote pages into the bot's wiki). Returns true when the index was rebuilt.
    */
-  reconcileFtsFor(owner: WikiOwner): boolean {
+  async reconcileFtsFor(owner: WikiOwner): Promise<boolean> {
     if (!this.exists(owner)) return false;
-    const index = this.#deps.indexFor(owner);
-    const indexed = new Set(index.wikiPagePaths());
+    const index = await this.#deps.indexFor(owner);
+    const indexed = new Set(await index.wikiPagePaths());
     const onDisk = new Set(this.tree(owner).map((page) => page.path));
     const same = indexed.size === onDisk.size && [...onDisk].every((p) => indexed.has(p));
     if (same) return false;
@@ -1380,15 +1386,15 @@ export class WikiService {
       { owner: wikiOwnerKey(owner), diskPages: onDisk.size, indexedPages: indexed.size },
       'wiki_fts out of sync with git worktree; rebuilding',
     );
-    this.#reindexAllFromDisk(owner);
+    await this.#reindexAllFromDisk(owner);
     return true;
   }
 
   /** Deletion-dialog count: indexed wiki pages (0 without a wiki). */
-  pageCount(owner: WikiOwner): number {
+  async pageCount(owner: WikiOwner): Promise<number> {
     if (!this.exists(owner)) return 0;
     try {
-      return this.#deps.indexFor(owner).wikiPageCount();
+      return await (await this.#deps.indexFor(owner)).wikiPageCount();
     } catch {
       return this.tree(owner).length;
     }
