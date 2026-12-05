@@ -14,6 +14,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * episodes.* RPC（D92 T1a WP2，todo/project/WP2-episodes.md 步骤 3.6）：
  * episodes.get（找不到 → NOT_FOUND）、episodes.resume（非暂停 → INVALID_INPUT；
@@ -56,8 +58,8 @@ interface EpisodeRow {
 }
 
 function episodeRows(core: CoreHarness, conversationId: string): EpisodeRow[] {
-  return core.services
-    .mainDb!.prepare('select * from episodes where conversation_id = ?')
+  return rawMain(core.services)
+    .prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as EpisodeRow[];
 }
 

@@ -25,6 +25,8 @@ import {
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D140-4 worktree isolation end to end (real git repositories, real core):
  * creation from the working state, execution root, parallel main-workdir
@@ -774,8 +776,8 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(git(workdir, ['worktree', 'list'])).not.toContain(orphan.path);
     const auditRows = await waitFor(
       () => {
-        const rows = second.core.services
-          .mainDb!.prepare("select detail_json from audit_log where action = 'worktree_reaped'")
+        const rows = rawMain(second.core.services)
+          .prepare("select detail_json from audit_log where action = 'worktree_reaped'")
           .all() as Array<{ detail_json: string }>;
         return rows.length > 0 ? rows : null;
       },

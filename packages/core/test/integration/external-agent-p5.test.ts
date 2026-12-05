@@ -26,6 +26,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * P5 第二部分经 orchestrator 的端到端（todo §8.1 / §8.2「30 分钟内连续两问
  * 复用会话」），按 D75 改写（design 30 §8.1 / §8.5）：对话轮固定内置引擎
@@ -93,8 +95,8 @@ async function tasksIn(stack: TestStack, conversationId: string): Promise<Run[]>
 
 /** mock 的 tool-call 参数回调是同步的：任务序位直接从库里按同一排序取。 */
 function taskAt(stack: TestStack, conversationId: string, index: number): string {
-  const row = stack.core.services
-    .runsDb!.prepare(
+  const row = rawRuns(stack.core.services)
+    .prepare(
       "select id from runs where conversation_id = ? and loop_type = 'task' order by created_at asc, id asc limit 1 offset ?",
     )
     .get(conversationId, index) as { id: string } | undefined;
@@ -150,8 +152,8 @@ const userTurn =
 function userMessageId(stack: TestStack, conversationId: string, fragment: string): string {
   // mock 的 tool-call 参数回调是同步的：按同一可见性条件（user + text，最早一条）
   // 直接读库取 id。
-  const row = stack.core.services
-    .mainDb!.prepare(
+  const row = rawMain(stack.core.services)
+    .prepare(
       "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' and coalesce(json_extract(content_json, '$.text'), '') like ? order by seq asc limit 1",
     )
     .get(conversationId, `%${fragment}%`) as { id: string } | undefined;
@@ -193,10 +195,8 @@ function relay(text: string): MockLlmStep {
 }
 
 function sessionRows(stack: TestStack, conversationId: string) {
-  return stack.core.services
-    .mainDb!.prepare(
-      'select id, task_id, agent_session_id from agent_sessions where conversation_id = ?',
-    )
+  return rawMain(stack.core.services)
+    .prepare('select id, task_id, agent_session_id from agent_sessions where conversation_id = ?')
     .all(conversationId) as Array<{ id: string; task_id: string; agent_session_id: string }>;
 }
 
@@ -711,8 +711,8 @@ describe('agent sessions of tasks (P5-2 re-review 复审 #1, #7; D75 §8.5)', ()
     });
     const taskId = taskAt(stack, group.id, 0);
     // Removed without reaching the task (the race the check closes).
-    stack.core.services
-      .mainDb!.prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
+    rawMain(stack.core.services)
+      .prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
       .run(group.id, bot.id);
     await waitFor(
       async () =>
@@ -797,13 +797,11 @@ describe('agent sessions of tasks (P5-2 re-review 复审 #1, #7; D75 §8.5)', ()
         { label: `session/${restore} sent` },
       );
       // Removed without reaching the task or the cascade (the race the check closes).
-      stack.core.services
-        .mainDb!.prepare(
-          'delete from conversation_members where conversation_id = ? and bot_id = ?',
-        )
+      rawMain(stack.core.services)
+        .prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
         .run(group.id, bot.id);
-      stack.core.services
-        .mainDb!.prepare('delete from agent_sessions where conversation_id = ?')
+      rawMain(stack.core.services)
+        .prepare('delete from agent_sessions where conversation_id = ?')
         .run(group.id);
       await waitFor(() => (started[1]!.observed.deletedSessions.length === 1 ? true : null), {
         label: 'session/delete',

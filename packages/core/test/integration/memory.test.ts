@@ -15,6 +15,8 @@ import {
 import type { Bot, Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 const TEST_ENV = {
   KEPCUP_PROFILE_CURATION_DELAY_MS: '50',
   KEPCUP_REFLECTION_DEBOUNCE_MS: '0',
@@ -97,13 +99,13 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 async function waitForRunnableJobsSettled(core: CoreHarness, timeoutMs = 15_000): Promise<void> {
   await waitFor(
     async () => {
-      const runnable = (await core.services
-        .mainDb!.prepare(
+      const runnable = (await rawMain(core.services)
+        .prepare(
           "select count(*) as n from jobs where status in ('pending','running') and run_after <= ? and type not in ('wiki_suggestion','skill_suggestion')",
         )
         .get(Date.now() + 1000)) as { n: number };
-      const active = (await core.services
-        .runsDb!.prepare(
+      const active = (await rawRuns(core.services)
+        .prepare(
           "select count(*) as n from runs where status in ('queued','running','waiting_approval','waiting_lease')",
         )
         .get()) as { n: number };
@@ -505,16 +507,16 @@ describe('P07 记忆与画像（集成）', () => {
 
       await waitFor(
         () => {
-          const job = stack.core.services
-            .mainDb!.prepare("select * from jobs where type = 'memory_vec_rebuild'")
+          const job = rawMain(stack.core.services)
+            .prepare("select * from jobs where type = 'memory_vec_rebuild'")
             .get() as { status: string } | undefined;
           return job ?? null;
         },
         { label: 'rebuild job registered' },
       );
       await new Promise((resolve) => setTimeout(resolve, 900));
-      const job = stack.core.services
-        .mainDb!.prepare("select * from jobs where type = 'memory_vec_rebuild'")
+      const job = rawMain(stack.core.services)
+        .prepare("select * from jobs where type = 'memory_vec_rebuild'")
         .get() as { status: string; attempts: number };
       expect(job.status).toBe('pending');
       expect(job.attempts).toBeLessThanOrEqual(1);
@@ -832,8 +834,8 @@ describe('P07 记忆与画像（集成）', () => {
       // memory_vec_rebuild 任务终态 done（修复前恒 PROVIDER_UNAVAILABLE 永久 defer）。
       await waitFor(
         () => {
-          const job = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'memory_vec_rebuild'")
+          const job = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'memory_vec_rebuild'")
             .get() as { status: string } | undefined;
           return job?.status === 'done' ? job : null;
         },
@@ -853,8 +855,8 @@ describe('P07 记忆与画像（集成）', () => {
       expect(recalled.items.some((entry) => entry.id === written.item!.id)).toBe(true);
 
       // 向量调用记入 usage_ledger：每次 embed 一行，loop_type = memory，token 为 0。
-      const ledger = stack.core.services
-        .mainDb!.prepare(
+      const ledger = rawMain(stack.core.services)
+        .prepare(
           "select loop_type, provider, model, input_tokens, output_tokens, run_id from usage_ledger where loop_type = 'memory'",
         )
         .all() as Array<{
@@ -1045,8 +1047,8 @@ describe('P07 记忆与画像（集成）', () => {
         dedupeKey: 'probe_profile_curation',
       });
       const before = (
-        stack.core.services
-          .mainDb!.prepare("select count(*) as n from jobs where type = 'profile_curation'")
+        rawMain(stack.core.services)
+          .prepare("select count(*) as n from jobs where type = 'profile_curation'")
           .get() as { n: number }
       ).n;
       await stack.core.rpc.call('profile.update', {
@@ -1054,8 +1056,8 @@ describe('P07 记忆与画像（集成）', () => {
         content: '用户对坚果过敏',
       });
       const after = (
-        stack.core.services
-          .mainDb!.prepare("select count(*) as n from jobs where type = 'profile_curation'")
+        rawMain(stack.core.services)
+          .prepare("select count(*) as n from jobs where type = 'profile_curation'")
           .get() as { n: number }
       ).n;
       expect(after).toBe(before);

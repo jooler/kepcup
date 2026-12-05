@@ -4,6 +4,8 @@ import type { Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 import type { Embedder } from '../../src/memory/embedder.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 // 整理延迟冻结在 60s：只有「立即整理」路径能在测试时限内触发模型调用。
 const TEST_ENV = {
   KEPCUP_PROFILE_CURATION_DELAY_MS: '60000',
@@ -37,13 +39,13 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 async function waitForRunnableJobsSettled(core: CoreHarness, timeoutMs = 15_000): Promise<void> {
   await waitFor(
     async () => {
-      const runnable = (await core.services
-        .mainDb!.prepare(
+      const runnable = (await rawMain(core.services)
+        .prepare(
           "select count(*) as n from jobs where status in ('pending','running') and run_after <= ? and type not in ('wiki_suggestion','skill_suggestion')",
         )
         .get(Date.now() + 1000)) as { n: number };
-      const active = (await core.services
-        .runsDb!.prepare(
+      const active = (await rawRuns(core.services)
+        .prepare(
           "select count(*) as n from runs where status in ('queued','running','waiting_approval','waiting_lease')",
         )
         .get()) as { n: number };
@@ -71,8 +73,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
 
       // 先产生一个被 60s 延迟去重键合并的 pending 任务（修复前它会被等待）。
       await memory.scheduleCuration(false);
-      const pendingBefore = stack.core.services
-        .mainDb!.prepare(
+      const pendingBefore = rawMain(stack.core.services)
+        .prepare(
           "select run_after from jobs where type = 'profile_curation' and status = 'pending'",
         )
         .get() as { run_after: number } | undefined;
@@ -92,8 +94,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       expect(outcome.proposed).toEqual([item.id]);
 
       // 立即语义：同键 pending 任务的 run_after 被提前到现在，而不是被丢弃。
-      const pendingAfter = stack.core.services
-        .mainDb!.prepare(
+      const pendingAfter = rawMain(stack.core.services)
+        .prepare(
           "select run_after from jobs where type = 'profile_curation' and status = 'pending'",
         )
         .get() as { run_after: number };
@@ -239,8 +241,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       await completedRun(stack.core, conv.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'reflection'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection'")
             .all() as Array<{ status: string }>;
           return rows.length >= 1 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -279,8 +281,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
 
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'reflection'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection'")
             .all() as Array<{ status: string }>;
           return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -293,8 +295,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       };
       expect(items.items).toHaveLength(0);
       // 无孤儿 run 行：级联删除之后反思不再重建/保留该对话的 run。
-      const orphanRuns = stack.core.services
-        .runsDb!.prepare('select count(*) as n from runs where conversation_id = ?')
+      const orphanRuns = rawRuns(stack.core.services)
+        .prepare('select count(*) as n from runs where conversation_id = ?')
         .get(conv.id) as { n: number };
       expect(orphanRuns.n).toBe(0);
     } finally {

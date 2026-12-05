@@ -17,6 +17,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawRuns } from '../support/raw-db.js';
+
 /**
  * D90 事项更新通知（集成，真实 core + mock 模型）：已派发、仍在途的事项改了标题 / 说明后，宿主在
  * 派发所在对话追加一条可见的 user 消息（`todoUpdate`，带那次派发的 todoRunId），走用户消息的
@@ -136,8 +138,8 @@ async function tasksOf(stack: TestStack, conversationId: string): Promise<Run[]>
 
 function onlyTaskId(stack: TestStack, conversationId: string): string {
   const tasks = (
-    stack.core.services
-      .runsDb!.prepare(
+    rawRuns(stack.core.services)
+      .prepare(
         "select id from runs where conversation_id = ? and loop_type = 'task' order by created_at desc limit 100",
       )
       .all(conversationId) as Array<{ id: string }>

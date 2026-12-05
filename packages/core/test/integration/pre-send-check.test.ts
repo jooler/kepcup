@@ -18,6 +18,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D147 P1 发前必检新消息（todo/bot-speech-model.md §3.4 / §5 P1）：
  * 1. turn_end 边界拦截：新用户消息到达时拦截草稿，模型重写 / 补充 / skip_reply；下轮不重发
@@ -244,8 +246,8 @@ describe('P1 pre-send new message check (§3.4)', () => {
     // Wait deterministically until the schedule job fires into the mailbox buffer
     await waitFor(
       () => {
-        const row = stack.core.services
-          .mainDb!.prepare('select last_fired_at from schedules where bot_id = ?')
+        const row = rawMain(stack.core.services)
+          .prepare('select last_fired_at from schedules where bot_id = ?')
           .get(bot.id) as { last_fired_at: number | null } | undefined;
         return row?.last_fired_at !== null && row?.last_fired_at !== undefined ? true : null;
       },

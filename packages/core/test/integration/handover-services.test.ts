@@ -18,6 +18,8 @@ import {
 } from '@kepcup/testkit';
 import type { MailService } from '../../src/mail/service.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D88 移交用到的服务层新入口（todo/bot-handover.md §3.4 / §3.7）：`MailService` 的单条
  * 增删绑定与 `retargetPendingAlerts`、`ScheduleService.transferTo` / `transferredTo`。
@@ -132,8 +134,8 @@ describe('MailService single bindings + retargetPendingAlerts', () => {
     await mail.addBinding('mal_1', b.id);
     expect(await mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(2);
     expect(await mail.retargetPendingAlerts('mal_1', a.id, b.id)).toBe(0);
-    const rows = core.services
-      .mainDb!.prepare(
+    const rows = rawMain(core.services)
+      .prepare(
         "select bot_id, status, dedupe_key, run_after, conversation_id from jobs where type = 'mail_alert' order by dedupe_key",
       )
       .all() as Array<{
@@ -262,8 +264,8 @@ describe('ScheduleService.transferTo — queued occurrence (审查 #8)', () => {
       dedupeKey: `schedule_fire:${source.id}:${fireAt}`,
       runAfter: fireAt,
     });
-    core.services
-      .mainDb!.prepare('update schedules set next_fire_at = ? where id = ?')
+    rawMain(core.services)
+      .prepare('update schedules set next_fire_at = ? where id = ?')
       .run(later, source.id);
     const moved = await schedules.transferTo(source.id, {
       botId: b.id,
@@ -271,8 +273,8 @@ describe('ScheduleService.transferTo — queued occurrence (审查 #8)', () => {
       conversationId: directB.id,
     });
     expect(moved.nextFireAt).toBe(later);
-    const rows = core.services
-      .mainDb!.prepare(
+    const rows = rawMain(core.services)
+      .prepare(
         "select bot_id, status, dedupe_key from jobs where type = 'schedule_fire' order by created_at",
       )
       .all() as Array<{ bot_id: string; status: string; dedupe_key: string }>;

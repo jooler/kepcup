@@ -20,7 +20,6 @@ import {
   type FakeAgentScript,
   type TestStack,
 } from '@kepcup/testkit';
-import { createSqliteDatabase } from '@kepcup/core';
 import { TaskHost, type TaskRunControl, type TaskRunHandle } from '../../src/dispatch/tasks.js';
 import { ExternalAgentEngine } from '../../src/agent/external/engine.js';
 import type { RunHandle, RunIdentity, RunSpec } from '../../src/agent/types.js';
@@ -80,7 +79,7 @@ function handDrivenHost(
   const d = domain(stack);
   const controls = new Map<string, TaskRunControl>();
   const host = new TaskHost({
-    db: createSqliteDatabase(stack.core.services.mainDb!),
+    db: stack.core.services.mainDb!,
     runs: d.runs,
     messages: d.messages,
     conversations: d.conversations,

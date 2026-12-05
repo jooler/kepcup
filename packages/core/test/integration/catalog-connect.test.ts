@@ -8,6 +8,8 @@ import {
   type CatalogEnv,
 } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P1 §5.4：目录连接——真实 core（加密 main.db、真实工具锁定与 Bot 授权）+ testkit 假授权 / MCP 服务器
  * + 假目录 + 假浏览器。覆盖客户端注册（CIMD / DCR）、多账号、账号识别（id_token / whoami / 自动编号）、
@@ -397,8 +399,8 @@ describe('catalog connect: first-connect tool review', () => {
       (await env.core.services.domain!.secrets.names()).filter((n) => n.startsWith('conn:')),
     ).toEqual([]);
     expect(
-      await env.core.services
-        .mainDb!.prepare('select count(*) as n from app_connection_tools')
+      await rawMain(env.core.services)
+        .prepare('select count(*) as n from app_connection_tools')
         .get(),
     ).toEqual({ n: 0 });
     // The UI is told the (temporary) connection is gone.

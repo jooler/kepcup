@@ -11,6 +11,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 管家路由（D70 §2.4，todo P4）：suggest_route 出路由卡（先卡后办）；用户
  * 点「交给它处理」= 一条用户消息，管家此时才 delegate_to_bot；结果按 D71
@@ -42,7 +44,7 @@ function routeCards(messages: Message[]): Message[] {
 
 async function delegations(stack: TestStack): Promise<Delegation[]> {
   const service = stack.core.services.domain!.delegations;
-  const rows = stack.core.services.mainDb!.prepare('select id from delegations').all() as Array<{
+  const rows = rawMain(stack.core.services).prepare('select id from delegations').all() as Array<{
     id: string;
   }>;
   return Promise.all(rows.map(async (row) => service.getOrThrow(row.id)));

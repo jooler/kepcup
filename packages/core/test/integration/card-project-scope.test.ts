@@ -14,6 +14,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * A card chat uses its parent project's wiki, memory origin, reflection
  * owner, and workdir. The same bot's direct chat does not.
@@ -94,8 +96,8 @@ function ingestJobs(): Array<{
   conversation_id: string | null;
   payload_json: string;
 }> {
-  return stack.core.services
-    .mainDb!.prepare(
+  return rawMain(stack.core.services)
+    .prepare(
       "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
     )
     .all() as Array<{ bot_id: string; conversation_id: string | null; payload_json: string }>;

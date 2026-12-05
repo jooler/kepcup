@@ -14,6 +14,8 @@ import {
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D75 W4 外部 Agent 作任务引擎（docs/design/30-supervisor-and-tasks.md §8）：
  * 任务各占自己的会话（§8.5，agent_sessions 按任务分行、桥 token 各自签发）、
@@ -120,8 +122,8 @@ function waitStatus(stack: TestStack, id: string, statuses: Run['status'][], lab
 }
 
 function sessionRows(stack: TestStack, conversationId: string) {
-  return stack.core.services
-    .mainDb!.prepare(
+  return rawMain(stack.core.services)
+    .prepare(
       'select id, task_id, agent_session_id, last_used_at from agent_sessions where conversation_id = ? order by created_at',
     )
     .all(conversationId) as Array<{

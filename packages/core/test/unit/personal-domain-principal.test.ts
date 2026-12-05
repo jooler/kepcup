@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AppError, type TodoEntry, type Memo, type Schedule, type Watch } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, TestClock, type TestStack } from '@kepcup/testkit';
+import { rawMain } from '../support/raw-db.js';
 import { buildWorkbenchTools, type WorkbenchToolFacade } from '../../src/tools/workbench-tools.js';
 import { buildScheduleTools, type ScheduleToolFacade } from '../../src/tools/schedule-tools.js';
 import { buildWatchTools, type WatchToolFacade } from '../../src/tools/watch-tools.js';
@@ -435,7 +436,7 @@ describe('个人域按主体归属（62.11 C13）', () => {
     const core = stack.core;
     const bot = await makeBot(core, '用量执行者');
     const usage = core.services.domain!.usage;
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     const conv = (
       await core.services.domain!.conversations.openDirect(bot.id, {
         ownerPrincipalId: PR_A,
@@ -502,8 +503,8 @@ describe('个人域按主体归属（62.11 C13）', () => {
       (row) => row.ownerPrincipalId === PR_A,
     );
     expect(directA).toBeTruthy();
-    const runRow = core.services
-      .mainDb!.prepare('select conversation_id as id from todo_runs where todo_id = ?')
+    const runRow = rawMain(core.services)
+      .prepare('select conversation_id as id from todo_runs where todo_id = ?')
       .get(dispatched.todo.id) as { id: string };
     expect(runRow.id).toBe(directA!.id);
 
@@ -519,8 +520,8 @@ describe('个人域按主体归属（62.11 C13）', () => {
       (row) => row.ownerPrincipalId == null,
     );
     expect(plainDirect).toBeTruthy();
-    const plainRun = core.services
-      .mainDb!.prepare('select conversation_id as id from todo_runs where todo_id = ?')
+    const plainRun = rawMain(core.services)
+      .prepare('select conversation_id as id from todo_runs where todo_id = ?')
       .get(plain.todo.id) as { id: string };
     expect(plainRun.id).toBe(plainDirect!.id);
 
@@ -533,8 +534,8 @@ describe('个人域按主体归属（62.11 C13）', () => {
       actor: 'user',
       ownerPrincipalId: PR_A,
     });
-    const scheduleRow = core.services
-      .mainDb!.prepare(
+    const scheduleRow = rawMain(core.services)
+      .prepare(
         "select id, owner_principal_id as owner from schedules where todo_id = ? and status = 'active'",
       )
       .get(scheduled.todo.id) as { id: string; owner: string | null };

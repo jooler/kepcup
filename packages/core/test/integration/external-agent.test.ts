@@ -29,6 +29,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 外部智能体引擎 P1 最小闭环与 P2 能力注入（todo/acp-external-agents.md §4.2，
  * D72），按 D75 语义（docs/design/30-supervisor-and-tasks.md §8.1）：外部
@@ -137,8 +139,8 @@ async function turnStartsTask(
       .replyToolCall('start_task', () => {
         // mock 的工具参数回调是同步的：在回调执行时（用户消息已落库）读最新一条
         // user 消息的 id，等价于原先的 listShared(...).filter(user).at(-1)。
-        const source = stack.core.services
-          .mainDb!.prepare(
+        const source = rawMain(stack.core.services)
+          .prepare(
             "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq desc limit 1",
           )
           .get(conversationId) as { id: string } | undefined;

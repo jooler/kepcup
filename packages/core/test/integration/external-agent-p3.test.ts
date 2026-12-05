@@ -33,6 +33,8 @@ import {
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 外部智能体 P3：权限与隔离（todo/acp-external-agents.md §6.2，D72）。真库 +
  * 子进程假 Agent：权限桥分级（工作目录内写放行、越界写弹卡 → 拒绝 →
@@ -132,8 +134,8 @@ async function turnStartsTask(
       .replyToolCall('start_task', () => {
         // mock 的工具参数回调是同步的：在回调执行时（用户消息已落库）读最新一条
         // user 消息，等价于原先的 listShared(...).filter(user).at(-1)。
-        const source = stack.core.services
-          .mainDb!.prepare(
+        const source = rawMain(stack.core.services)
+          .prepare(
             "select id, content_json from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq desc limit 1",
           )
           .get(conversationId) as { id: string; content_json: string } | undefined;

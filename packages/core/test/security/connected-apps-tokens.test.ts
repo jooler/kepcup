@@ -18,7 +18,10 @@ import {
 } from '@kepcup/testkit';
 
 import { customConnectionId } from '../../src/apps/connection-store.js';
+import type { SqliteDatabase } from '../../src/infra/db.js';
 import { discoveryOf } from '../support/app-auth-env.js';
+
+import { rawMain, rawRuns } from '../support/raw-db.js';
 
 // D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
 // 脚本可达）。本组测试锁定的是**直接调用面**下的「令牌零明文」边界（W2 / W4 /
@@ -254,7 +257,7 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     expect(known.size).toBeGreaterThanOrEqual(7); // client secret + several rotated access / refresh tokens
     expect(shellCalls).toEqual([]);
 
-    const dumpTables = (db: NonNullable<typeof services.mainDb>): string => {
+    const dumpTables = (db: SqliteDatabase): string => {
       const tables = db
         .prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'")
         .all() as Array<{ name: string }>;
@@ -266,9 +269,9 @@ describe('connected apps: token plaintext never leaves the Token Vault', () => {
     };
     const logsDir = services.paths.logsDir;
     const haystacks: Record<string, string> = {
-      'runs.db rows': dumpTables(services.runsDb!),
-      'main.db rows (incl. audit_log, messages, settings)': dumpTables(services.mainDb!),
-      audit_log: JSON.stringify(services.mainDb!.prepare('select * from audit_log').all()),
+      'runs.db rows': dumpTables(rawRuns(services)),
+      'main.db rows (incl. audit_log, messages, settings)': dumpTables(rawMain(services)),
+      audit_log: JSON.stringify(rawMain(services).prepare('select * from audit_log').all()),
       'log files': readdirSync(logsDir)
         .map((file) => readFileSync(path.join(logsDir, file), 'utf8'))
         .join('\n'),

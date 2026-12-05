@@ -27,6 +27,8 @@ import {
 import type { MailService } from '../../src/mail/service.js';
 import type { MailAccountRecord } from '../../src/mail/store.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D88 Bot 资产移交 P0（docs/design/37，todo/bot-handover.md §3.7）：管家盘点 →
  * propose_handover 出一张移交卡（非阻塞、无人值守不自动批、可勾选）→ 确认后宿主按清单
@@ -246,8 +248,8 @@ describe('bot asset handover (D88 P0)', () => {
     expect(await mailOf(stack).contextSection(helper.id)).toContain('work@example.com');
 
     // 排队中的提醒改投新 Bot，旧作业取消。
-    const jobs = core.services
-      .mainDb!.prepare(
+    const jobs = rawMain(core.services)
+      .prepare(
         "select bot_id, status, dedupe_key from jobs where type = 'mail_alert' order by created_at",
       )
       .all() as Array<{ bot_id: string; status: string; dedupe_key: string }>;
@@ -315,8 +317,8 @@ describe('bot asset handover (D88 P0)', () => {
         attachments: [],
       },
     ]);
-    const fresh = core.services
-      .mainDb!.prepare(
+    const fresh = rawMain(core.services)
+      .prepare(
         "select bot_id from jobs where type = 'mail_alert' and dedupe_key like 'mail:mal_work:11:%'",
       )
       .all() as Array<{ bot_id: string }>;
@@ -580,7 +582,7 @@ describe('bot asset handover (D88 P0)', () => {
     const handoverId = botHandoverPayloadSchema.parse(approval.payload).handoverId;
 
     // 模拟「新 Bot 行已提交（含 to_bot_id 回填）、早报已建，然后崩溃」。
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     db.prepare("update approvals set status = 'approved', decided_at = ? where id = ?").run(
       Date.now(),
       approval.id,
@@ -844,7 +846,7 @@ describe('bot asset handover (D88 P0)', () => {
 
     // 模拟「批准后执行到一半崩溃」：卡已批准、条目已落库为 pending；邮箱与定时任务其实
     // 已经生效（apply 完成、还没来得及记账）。
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     db.prepare("update approvals set status = 'approved', decided_at = ? where id = ?").run(
       Date.now(),
       approval.id,

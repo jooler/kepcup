@@ -15,7 +15,6 @@ import {
 
 import { createMemoryKeystore } from '../../src/infra/keystore.js';
 import { PluginPackager } from '../../src/plugins/package.js';
-import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { PluginStore } from '../../src/plugins/store.js';
 import { pluginServerId } from '../../src/plugins/ids.js';
 import type { PluginProjector } from '../../src/plugins/projectors/index.js';
@@ -711,7 +710,7 @@ describe('plugins update integration (P1-2)', () => {
     const pluginsDir = path.join(home, 'plugins');
     expect(existsSync(path.join(pluginsDir, `${PLUGIN_ID}@1.0.0`.toLowerCase()))).toBe(true);
     expect(existsSync(path.join(pluginsDir, `${PLUGIN_ID}@1.1.0`.toLowerCase()))).toBe(false);
-    const store = new PluginStore(createSqliteDatabase(core.services.mainDb!));
+    const store = new PluginStore(core.services.mainDb!);
     expect(await store.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
   }, 180_000);
 
@@ -791,7 +790,7 @@ describe('plugins update integration (P1-2)', () => {
     const pluginServers = (await stack1.core.services.domain!.settings.get()).mcpServers.filter(
       (server) => server.source?.kind === 'plugin',
     );
-    await new PluginStore(createSqliteDatabase(stack1.core.services.mainDb!)).update(PLUGIN_ID, {
+    await new PluginStore(stack1.core.services.mainDb!).update(PLUGIN_ID, {
       updateTo: '1.1.0',
       updateSnapshot: JSON.stringify({
         mcp: JSON.stringify({ servers: pluginServers }),
@@ -804,7 +803,7 @@ describe('plugins update integration (P1-2)', () => {
     const summary = (await pluginsList(stack2))[0]!;
     expect(summary).toMatchObject({ version: '1.0.0', state: 'installed' });
     expect(existsSync(newDir)).toBe(false); // 新目录被清理
-    const store2 = new PluginStore(createSqliteDatabase(stack2.core.services.mainDb!));
+    const store2 = new PluginStore(stack2.core.services.mainDb!);
     expect(await store2.get(PLUGIN_ID)).toMatchObject({ version: '1.0.0', updateTo: null });
     // 旧版本可用：server 还在、secret 还在、技能还在
     const stdioId = pluginServerId(PLUGIN_ID, MCPB_KEY);

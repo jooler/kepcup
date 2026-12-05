@@ -10,6 +10,7 @@ import { AppError } from '@kepcup/shared';
 import { buildMemoryTools, type MemoryToolFacade } from '../../src/tools/memory-tools.js';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, step, waitFor, type TestStack } from '@kepcup/testkit';
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * C11 profile-per-principal (62.11, docs/design/62-team-server/
@@ -227,8 +228,8 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     expect(await memory.profileStore.pendingProposals(PR_A)).toHaveLength(1);
     expect(await memory.profileStore.pendingProposals('')).toHaveLength(0);
     expect(await memory.profileStore.pendingProposals(PR_B)).toHaveLength(0);
-    const jobs = core.services
-      .mainDb!.prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
+    const jobs = rawMain(core.services)
+      .prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
       .all() as Array<{ dedupe_key: string; payload_json: string }>;
     expect(jobs.map((row) => row.dedupe_key)).toEqual([`profile_curation:${PR_A}`]);
     expect(JSON.parse(jobs[0]!.payload_json)).toEqual({ principalKey: PR_A });
@@ -295,8 +296,8 @@ describe('MemoryService profile proposals per principal (C11)', () => {
     // The default-argument path lands on the legacy bucket and the legacy
     // dedupe key (pre-team-server jobs dedupe into the same slot).
     expect(await memory.profileStore.pendingProposals('')).toHaveLength(1);
-    const jobs = core.services
-      .mainDb!.prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
+    const jobs = rawMain(core.services)
+      .prepare("select dedupe_key, payload_json from jobs where type = 'profile_curation'")
       .all() as Array<{ dedupe_key: string; payload_json: string }>;
     expect(jobs.map((row) => row.dedupe_key)).toEqual(['profile_curation']);
     expect(JSON.parse(jobs[0]!.payload_json)).toEqual({ principalKey: '' });

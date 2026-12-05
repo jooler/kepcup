@@ -20,6 +20,8 @@ import {
 import { customConnectionId } from '../../src/apps/connection-store.js';
 import { discoveryOf } from '../support/app-auth-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 // D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
 // 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
 // Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
@@ -246,8 +248,8 @@ describe('connected app tool calls', () => {
     await h.connect();
     await h.services.appRuntime!.flowInvalidator.invalidate(CONN);
     // The flow's completion is audited (connection / issuer / scopes only).
-    const connectAudit = h.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'app_connect'")
+    const connectAudit = rawMain(h.services)
+      .prepare("select detail_json from audit_log where action = 'app_connect'")
       .all() as Array<{ detail_json: string }>;
     expect(connectAudit).toHaveLength(1);
     expect(JSON.parse(connectAudit[0]!.detail_json)).toMatchObject({
@@ -414,8 +416,8 @@ describe('disconnect and removal', () => {
       core.services.mcp!.listTools((await core.services.mcp!.listServers())[0]!),
     ).rejects.toMatchObject({ reason: 'not_connected' });
     // Audit: app_disconnect, without any token.
-    const audit = core.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'app_disconnect'")
+    const audit = rawMain(core.services)
+      .prepare("select detail_json from audit_log where action = 'app_disconnect'")
       .all() as Array<{ detail_json: string }>;
     expect(audit).toHaveLength(1);
     const detail = JSON.parse(audit[0]!.detail_json) as Record<string, unknown>;
@@ -496,8 +498,8 @@ describe('disconnect and removal', () => {
     expect(h.server.revokeRequests).toHaveLength(2);
     expect(
       (
-        core.services
-          .mainDb!.prepare("select count(*) as n from audit_log where action = 'app_disconnect'")
+        rawMain(core.services)
+          .prepare("select count(*) as n from audit_log where action = 'app_disconnect'")
           .get() as { n: number }
       ).n,
     ).toBe(1);
@@ -530,8 +532,8 @@ describe('settings.update that changes a connected OAuth server (token audience 
       issuer: null,
     });
     expect(h.statuses.at(-1)).toEqual({ connectionId: CONN, status: 'not_connected' });
-    const audit = h.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'app_disconnect'")
+    const audit = rawMain(h.services)
+      .prepare("select detail_json from audit_log where action = 'app_disconnect'")
       .all() as Array<{ detail_json: string }>;
     expect(audit).toHaveLength(1);
     expect(audit[0]!.detail_json).not.toContain(issued.accessToken);
@@ -607,8 +609,8 @@ describe('settings.update that changes a connected OAuth server (token audience 
     expect(h.server.revokeRequests).toEqual([]);
     expect(
       (
-        h.services
-          .mainDb!.prepare("select count(*) as n from audit_log where action = 'app_disconnect'")
+        rawMain(h.services)
+          .prepare("select count(*) as n from audit_log where action = 'app_disconnect'")
           .get() as { n: number }
       ).n,
     ).toBe(0);

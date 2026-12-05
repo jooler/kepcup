@@ -14,7 +14,6 @@ import {
 import { TaskHost, type TaskRunControl } from '../../src/dispatch/tasks.js';
 import { TaskClaimRegistry } from '../../src/workdir/claims.js';
 import type { RunIdentity } from '../../src/agent/types.js';
-import { createSqliteDatabase } from '@kepcup/core';
 
 /**
  * 结算与收尾解耦（收尾时序缺陷）：最后一条 LLM 消息返回后，终态 / 状态推送 /
@@ -87,7 +86,7 @@ function handDrivenHost(
   const published: TaskView[] = [];
   const claims = new TaskClaimRegistry();
   const host = new TaskHost({
-    db: createSqliteDatabase(stack.core.services.mainDb!),
+    db: stack.core.services.mainDb!,
     runs: d.runs,
     messages: d.messages,
     conversations: d.conversations,

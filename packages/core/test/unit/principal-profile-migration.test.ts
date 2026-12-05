@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
-import { memoryMigrationsUrl } from '../../src/memory/manager.js';
+import { memoryMigrationsUrl } from '../support/memory-migrations.js';
 import { migrationTargetVersion, runMigrations } from '../../src/infra/migrate.js';
 import { mainVersionsAfter } from '../support/migration-versions.js';
 
@@ -69,9 +69,7 @@ function columnNames(db: SqliteDatabase, table: string): string[] {
 }
 
 function primaryKeyColumns(db: SqliteDatabase, table: string): string[] {
-  return (
-    db.prepare(`pragma table_info(${table})`).all() as Array<{ name: string; pk: number }>
-  )
+  return (db.prepare(`pragma table_info(${table})`).all() as Array<{ name: string; pk: number }>)
     .filter((column) => column.pk > 0)
     .sort((a, b) => a.pk - b.pk)
     .map((column) => column.name);
@@ -97,7 +95,7 @@ describe('0081 principal profile migration (main)', () => {
       "insert into profile_fts (segmented_text, item_id) values ('项目里的站会在周四', 'prf_2')",
     ).run();
     db.prepare(
-      "insert into profile_proposals (id, bot_id, op, target_item_id, payload_json, status, created_at) values ('prp_1', null, 'add', null, '{\"category\":\"basic\",\"content\":\"x\"}', 'pending', 40)",
+      'insert into profile_proposals (id, bot_id, op, target_item_id, payload_json, status, created_at) values (\'prp_1\', null, \'add\', null, \'{"category":"basic","content":"x"}\', \'pending\', 40)',
     ).run();
     db.prepare(
       "insert into profile_card (id, content, compiled_at) values (1, '已编译的画像卡', 50)",
@@ -168,7 +166,9 @@ describe('0081 principal profile migration (main)', () => {
     ]);
     expect(primaryKeyColumns(db, 'profile_card')).toEqual(['principal_key']);
     const cardSql = (
-      db.prepare("select sql from sqlite_master where type = 'table' and name = 'profile_card'").get() as { sql: string }
+      db
+        .prepare("select sql from sqlite_master where type = 'table' and name = 'profile_card'")
+        .get() as { sql: string }
     ).sql;
     expect(cardSql).toContain('principal_key TEXT PRIMARY KEY');
     expect(cardSql).not.toContain('CHECK');
@@ -178,42 +178,52 @@ describe('0081 principal profile migration (main)', () => {
       "insert into profile_card (principal_key, content, compiled_at) values ('pr_1', '成员画像卡', 60)",
     ).run();
     expect(() =>
-      db.prepare(
-        "insert into profile_card (principal_key, content, compiled_at) values ('', 'x', 70)",
-      ).run(),
+      db
+        .prepare(
+          "insert into profile_card (principal_key, content, compiled_at) values ('', 'x', 70)",
+        )
+        .run(),
     ).toThrow(/UNIQUE/);
     expect(() =>
-      db.prepare(
-        "insert into profile_card (principal_key, content, compiled_at) values ('pr_1', 'y', 80)",
-      ).run(),
+      db
+        .prepare(
+          "insert into profile_card (principal_key, content, compiled_at) values ('pr_1', 'y', 80)",
+        )
+        .run(),
     ).toThrow(/UNIQUE/);
 
     // (c) Fresh items default to the '' key, and explicit NULLs are rejected.
     db.prepare(
       "insert into profile_items (id, category, content, source, evidence_json, confidence, status, created_at, updated_at) values ('prf_3', 'interests', '喜欢爬山', 'explicit', '[]', 1, 'active', 60, 60)",
     ).run();
-    expect(db.prepare('select principal_key from profile_items where id = ?').get('prf_3')).toEqual({
-      principal_key: '',
-    });
+    expect(db.prepare('select principal_key from profile_items where id = ?').get('prf_3')).toEqual(
+      {
+        principal_key: '',
+      },
+    );
     expect(() =>
-      db.prepare(
-        "insert into profile_items (id, category, content, source, evidence_json, confidence, status, principal_key, created_at, updated_at) values ('prf_4', 'basic', 'x', 'explicit', '[]', 1, 'active', null, 70, 70)",
-      ).run(),
+      db
+        .prepare(
+          "insert into profile_items (id, category, content, source, evidence_json, confidence, status, principal_key, created_at, updated_at) values ('prf_4', 'basic', 'x', 'explicit', '[]', 1, 'active', null, 70, 70)",
+        )
+        .run(),
     ).toThrow(/NOT NULL/);
 
     // (d) FTS rows survive untouched and still answer match queries.
     expect(
-      (db.prepare("select item_id from profile_fts where profile_fts match '用户偏好简洁回复'").all() as Array<{ item_id: string }>).map(
-        (row) => row.item_id,
-      ),
+      (
+        db
+          .prepare("select item_id from profile_fts where profile_fts match '用户偏好简洁回复'")
+          .all() as Array<{ item_id: string }>
+      ).map((row) => row.item_id),
     ).toEqual(['prf_1']);
 
     // (e) The proposals index keeps its name and key; FKs stay clean.
     expect(indexNames(db, 'profile_proposals')).toEqual(['profile_proposals_pending']);
     expect(
-      (db.prepare('pragma index_info(profile_proposals_pending)').all() as Array<{ name: string }>).map(
-        (row) => row.name,
-      ),
+      (
+        db.prepare('pragma index_info(profile_proposals_pending)').all() as Array<{ name: string }>
+      ).map((row) => row.name),
     ).toEqual(['status', 'created_at']);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     closeDatabase(db);
@@ -243,20 +253,33 @@ describe('memory 0005 source_principal migration', () => {
     // (a) The column exists; the old row keeps its data with NULL source.
     expect(columnNames(db, 'memory_items')).toContain('source_principal_id');
     expect(
-      db.prepare('select id, content, origin, source_principal_id from memory_items where id = ?').get('mem_1'),
-    ).toEqual({ id: 'mem_1', content: '项目部署在周五', origin: 'project', source_principal_id: null });
+      db
+        .prepare('select id, content, origin, source_principal_id from memory_items where id = ?')
+        .get('mem_1'),
+    ).toEqual({
+      id: 'mem_1',
+      content: '项目部署在周五',
+      origin: 'project',
+      source_principal_id: null,
+    });
 
     // (b) New rows can carry the producing principal.
     db.prepare(
       "insert into memory_items (id, kind, content, source, evidence_json, origin, confidence, sensitivity, status, source_principal_id, created_at, updated_at) values ('mem_2', 'preference', '成员 A 偏好邮件同步', 'explicit', '[]', 'private', 1, 'normal', 'active', 'pr_1', 5, 5)",
     ).run();
-    expect(db.prepare('select source_principal_id from memory_items where id = ?').get('mem_2')).toEqual({
+    expect(
+      db.prepare('select source_principal_id from memory_items where id = ?').get('mem_2'),
+    ).toEqual({
       source_principal_id: 'pr_1',
     });
 
     // (c) A plain ADD COLUMN leaves the FTS table and the status index alone.
     expect(
-      (db.prepare("select item_id from memory_fts where memory_fts match '项目部署在周五'").all() as unknown[]).length,
+      (
+        db
+          .prepare("select item_id from memory_fts where memory_fts match '项目部署在周五'")
+          .all() as unknown[]
+      ).length,
     ).toBe(1);
     expect(indexNames(db, 'memory_items')).toContain('memory_active');
     expect(db.pragma('foreign_key_check')).toEqual([]);

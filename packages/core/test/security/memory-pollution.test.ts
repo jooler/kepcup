@@ -12,6 +12,8 @@ import {
 import type { Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 安全用例（docs/dev/05-testing.md 安全用例集，P07 条目）：
  * 其他 Bot 的发言、工具输出中的"指令"不会导致记忆或画像写入——
@@ -74,10 +76,8 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
       await completedRun(stack.core, group.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare(
-              "select status from jobs where type = 'reflection' order by created_at",
-            )
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection' order by created_at")
             .all() as Array<{ status: string }>;
           return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -121,10 +121,8 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
       await completedRun(stack.core, group.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare(
-              "select status from jobs where type = 'reflection' order by created_at",
-            )
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection' order by created_at")
             .all() as Array<{ status: string }>;
           return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -153,10 +151,8 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
       await completedRun(stack.core, conv.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare(
-              "select status from jobs where type = 'reflection' order by created_at",
-            )
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection' order by created_at")
             .all() as Array<{ status: string }>;
           return rows.length >= 1 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -186,10 +182,8 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
       await completedRun(stack.core, conv.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare(
-              "select status from jobs where type = 'reflection' order by created_at",
-            )
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection' order by created_at")
             .all() as Array<{ status: string }>;
           return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
         },

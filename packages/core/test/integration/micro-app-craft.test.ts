@@ -11,6 +11,8 @@ import {
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D112 P3 制作端到端（真实 core + 脚本化模型）：`widget_craft` 带 `micro_app:true` →
  * SPEC（能力清单 / 联网用途 / 降级 / 成本进 spec.md）→ BUILD 用包模板（micro-app.json +
@@ -139,8 +141,8 @@ describe('widget_craft micro-app end to end (D112 P3)', () => {
       card!.content as unknown as { widget: { widgetId: string; microApp?: unknown } }
     ).widget;
     expect(widget.microApp).toBeDefined();
-    const version = stack.core.services
-      .mainDb!.prepare(
+    const version = rawMain(stack.core.services)
+      .prepare(
         'select manifest_json, bundle_sha256, check_status, check_summary_json from widget_versions where widget_id = ?',
       )
       .get(widget.widgetId) as {

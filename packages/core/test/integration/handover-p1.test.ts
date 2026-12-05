@@ -30,6 +30,8 @@ import { handoverMemoryCopy } from '../../src/handover/adapters/memory.js';
 import { scanSkillDir } from '../../src/skills/scan.js';
 import { parseSkillDir } from '../../src/skills/parse.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D88 P1（docs/design/37，todo/bot-handover.md §4）：普通 Bot 自己发起移交（只能交出自己的、
  * 目标只能是已有 Bot，宿主校验）；网页监看移交（保留检查状态）；技能复制（外部导入同版本）；
@@ -102,8 +104,8 @@ async function seedWatch(stack: TestStack, botId: string, conversationId: string
     intervalSec: 3600,
     nextCheckAt: Date.now() + DAY,
   });
-  stack.core.services
-    .mainDb!.prepare(
+  rawMain(stack.core.services)
+    .prepare(
       "update watches set last_hash = 'hash-1', last_quiet_hash = 'quiet-1', alert_seq = 2 where id = ?",
     )
     .run(row.id);
@@ -484,7 +486,7 @@ describe('bot asset handover P1 (D88)', () => {
 
     // 模拟「批准后执行到一半崩溃」：条目已落库为 pending；记忆副本已写、承诺副本已写且
     // 定时任务已移交（事务提交），但 A 的承诺还没作废；监看已改归属；技能已复制。
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     db.prepare("update approvals set status = 'approved', decided_at = ? where id = ?").run(
       Date.now(),
       approval.id,

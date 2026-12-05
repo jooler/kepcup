@@ -8,6 +8,8 @@ import { resolvePaths } from '../../src/infra/paths.js';
 import { migrationTargetVersion } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 const harnesses: CoreHarness[] = [];
 const homes: string[] = [];
 
@@ -72,8 +74,8 @@ describe('createCore (integration)', () => {
   it('applies the settings migration', async () => {
     const core = await start();
     const services = core.services;
-    const tables = (await services
-      .mainDb!.prepare("select name from sqlite_master where type='table'")
+    const tables = (await rawMain(services)
+      .prepare("select name from sqlite_master where type='table'")
       .all()) as Array<{ name: string }>;
     expect(tables.map((t) => t.name)).toContain('settings');
     // P01 tables (docs/dev/03-data-model.md, tables marked P01).
@@ -125,11 +127,11 @@ describe('createCore (integration)', () => {
     // 0042 = D92 T1a WP4（todos 执行者列）；0043 = D73 P2 后续（egress_allows）。
     // 0050 = D103 看板表；0051 = D103 卡片会话（conversations 重建，type 增 card）。
     // ... 0083 = D140 W0（approvals / grants 的 task 时长与多路径 payload）。
-    expect(services.mainDb!.pragma('user_version', { simple: true })).toBe(
+    expect(rawMain(services).pragma('user_version', { simple: true })).toBe(
       migrationTargetVersion(migrationsUrl('main')),
     );
     const versionColumns = (
-      (await services.mainDb!.prepare('pragma table_info(widget_versions)').all()) as Array<{
+      (await rawMain(services).prepare('pragma table_info(widget_versions)').all()) as Array<{
         name: string;
         dflt_value: string | null;
       }>
@@ -152,11 +154,11 @@ describe('createCore (integration)', () => {
     // + 0017 runs.principal_id（62.11 C7 运行归属主体，团队服务器 T1）
     // + 0018 任务的 worktree 隔离列（D140-4：worktree_path / worktree_base / task_cwd）。
     // 与 main 同口径：从迁移目录推导，不写死版本号。
-    expect(services.runsDb!.pragma('user_version', { simple: true })).toBe(
+    expect(rawRuns(services).pragma('user_version', { simple: true })).toBe(
       migrationTargetVersion(migrationsUrl('runs')),
     );
-    const runsTables = (await services
-      .runsDb!.prepare("select name from sqlite_master where type='table'")
+    const runsTables = (await rawRuns(services)
+      .prepare("select name from sqlite_master where type='table'")
       .all()) as Array<{ name: string }>;
     expect(runsTables.map((t) => t.name)).toContain('runs');
     expect(runsTables.map((t) => t.name)).toContain('run_steps');

@@ -18,6 +18,8 @@ import {
 import { createMemoryKeystore } from '@kepcup/core';
 import { step } from '@kepcup/testkit';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 const stacks: TestStack[] = [];
 
 afterEach(async () => {
@@ -84,7 +86,7 @@ describe('startup recovery', () => {
 
     const second = await createTestCore({ home, keystore });
     try {
-      const rows = second.services.mainDb!.prepare('select status from jobs').all() as Array<{
+      const rows = rawMain(second.services).prepare('select status from jobs').all() as Array<{
         status: string;
       }>;
       expect(rows[0]?.status).toBe('pending');
@@ -119,23 +121,23 @@ describe('delete conversation cascade', () => {
 
     // Everything scoped to the conversation is gone.
     expect(
-      core.services
-        .mainDb!.prepare('select count(*) as n from messages where conversation_id = ?')
+      rawMain(core.services)
+        .prepare('select count(*) as n from messages where conversation_id = ?')
         .get(conv.id),
     ).toEqual({ n: 0 });
     expect(
-      core.services
-        .mainDb!.prepare('select count(*) as n from attachments where conversation_id = ?')
+      rawMain(core.services)
+        .prepare('select count(*) as n from attachments where conversation_id = ?')
         .get(conv.id),
     ).toEqual({ n: 0 });
     expect(
-      core.services
-        .mainDb!.prepare('select count(*) as n from conversations where id = ?')
+      rawMain(core.services)
+        .prepare('select count(*) as n from conversations where id = ?')
         .get(conv.id),
     ).toEqual({ n: 0 });
     expect(
-      core.services
-        .runsDb!.prepare('select count(*) as n from runs where conversation_id = ?')
+      rawRuns(core.services)
+        .prepare('select count(*) as n from runs where conversation_id = ?')
         .get(conv.id),
     ).toEqual({ n: 0 });
     expect(existsSync(attachmentDir)).toBe(false);
@@ -191,8 +193,8 @@ describe('delete bot cascade', () => {
     // Address book no longer lists the bot; the row survives as a placeholder.
     const bots = (await core.rpc.call('bots.list')) as { bots: Array<{ id: string }> };
     expect(bots.bots).toHaveLength(0);
-    const row = core.services
-      .mainDb!.prepare('select status, name, profile_json from bots where id = ?')
+    const row = rawMain(core.services)
+      .prepare('select status, name, profile_json from bots where id = ?')
       .get(bot.id) as {
       status: string;
       name: string;
@@ -215,7 +217,7 @@ describe('delete bot cascade', () => {
 
     // Runs of the bot are gone; messages stay; directory removed.
     expect(
-      core.services.runsDb!.prepare('select count(*) as n from runs where bot_id = ?').get(bot.id),
+      rawRuns(core.services).prepare('select count(*) as n from runs where bot_id = ?').get(bot.id),
     ).toEqual({ n: 0 });
     const messages = await listMessages(core, conv.id);
     expect(messages.length).toBeGreaterThan(0);

@@ -11,6 +11,8 @@ import {
   type CoreHarness,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D87 P3c 效果基准（todo/bot-widgets-authoring.md §5.4；D112 P3 扩到 13 条，含 3 条语音/对话）：
  * 用一个真实模型把每条需求各跑两组——
@@ -177,8 +179,8 @@ describe.skipIf(MODEL === '' || API_KEY === '')('widget craft benchmark (real mo
         );
         const tokens = Number(
           (
-            core.services
-              .mainDb!.prepare(
+            rawMain(core.services)
+              .prepare(
                 `select coalesce(sum(input_tokens + output_tokens), 0) as n from usage_ledger where run_id in (${
                   stageRuns.map(() => '?').join(',') || "''"
                 })`,
@@ -186,8 +188,8 @@ describe.skipIf(MODEL === '' || API_KEY === '')('widget craft benchmark (real mo
               .get(...stageRuns.map((run) => run.id)) as { n: number | bigint }
           ).n,
         );
-        const card = core.services
-          .mainDb!.prepare(
+        const card = rawMain(core.services)
+          .prepare(
             `select v.check_status as status, v.check_summary_json as summary
                from widgets w join widget_versions v on v.widget_id = w.id and v.version = w.latest_version
                where w.bot_id = ?`,

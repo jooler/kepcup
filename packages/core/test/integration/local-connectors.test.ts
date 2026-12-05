@@ -36,6 +36,8 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 // D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
 // 脚本可达）。本组测试锁定直接调用面语义（mock 脚本按工具名直调、等 mcp_tool
 // 审批卡）——给 Bot 关掉 codemode 保持直调路径；映射行为由 core 的
@@ -154,8 +156,8 @@ const listOf = async (env: Env): Promise<LocalConnectorView[]> =>
   ).connectors;
 const auditOf = (env: Env, action: string): Array<Record<string, unknown>> =>
   (
-    env.stack.core.services
-      .mainDb!.prepare('select detail_json from audit_log where action = ?')
+    rawMain(env.stack.core.services)
+      .prepare('select detail_json from audit_log where action = ?')
       .all(action) as Array<{ detail_json: string }>
   ).map((row) => JSON.parse(row.detail_json) as Record<string, unknown>);
 

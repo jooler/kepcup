@@ -33,7 +33,8 @@ import {
   resolvePaths,
   type AppPaths,
 } from '../../src/infra/paths.js';
-import { memoryMigrationsUrl } from '../../src/memory/manager.js';
+import { memoryMigrationsUrl } from '../support/memory-migrations.js';
+import { rawMain, rawRuns } from '../support/raw-db.js';
 import { migrationsUrl } from '../../src/start.js';
 
 /**
@@ -2015,15 +2016,15 @@ describe('createCoreServices: database assembly', () => {
     cores.splice(cores.indexOf(core), 1);
   }
 
-  it('exposes the provider behind the synchronous handles and closes through it', async () => {
+  it('exposes the provider behind the handles and closes through it', async () => {
     const core = await start({ home: await newHome(), keystore: createMemoryKeystore() });
     const { services } = core;
     expect(services.status).toBe('ready');
     expect(services.dbProvider).not.toBeNull();
-    // P1 transition: the synchronous handles are SQLite connections; the
-    // services that already take the async contract get theirs from the provider.
-    const mainRaw = services.mainDb!;
-    const runsRaw = services.runsDb!;
+    // services.mainDb / runsDb are the async handles; the test peers at the
+    // raw SQLite connections behind them.
+    const mainRaw = rawMain(services);
+    const runsRaw = rawRuns(services);
     expect(mainRaw.open).toBe(true);
     expect(runsRaw.open).toBe(true);
     expect(mainRaw.prepare('select 1 as one').get()).toEqual({ one: 1 });

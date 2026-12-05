@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, makeProject, type TestStack } from '@kepcup/testkit';
 import type { BoardService } from '../../src/board/board-service.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Deleting a card, a column, or the project removes the card conversation
  * and its runs, FTS rows, schedule, and todo. Member removal and bot deletion
@@ -37,7 +39,9 @@ async function projectWithCard(text: string): Promise<{
 }
 
 function count(sql: string, ...params: string[]): number {
-  const row = stack.core.services.mainDb!.prepare(sql).get(...params) as { n: number };
+  const row = rawMain(stack.core.services)
+    .prepare(sql)
+    .get(...params) as { n: number };
   return row.n;
 }
 

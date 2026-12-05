@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { createSqliteProvider } from '../../src/data/index.js';
 import { MemoryService, type MemoryServiceDeps } from '../../src/memory/service.js';
-import { runMemoryMigrations } from '../../src/memory/manager.js';
+import { runMemoryMigrations } from '../support/memory-migrations.js';
 import type { ScopedMemoryItem } from '../../src/memory/store.js';
 import type { Embedder } from '../../src/memory/embedder.js';
 import { deriveKey, memoryDbKeyInfo } from '../../src/infra/crypto.js';

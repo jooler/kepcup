@@ -4,6 +4,8 @@ import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Principalized projects.create (62.11 C3): a non-empty principalIds list
  * relaxes the bot-member floor from 2 to 1 (humans keep the group
@@ -53,8 +55,8 @@ interface PrincipalRow {
 }
 
 async function principalRows(core: CoreHarness, conversationId: string): Promise<PrincipalRow[]> {
-  return (await core.services
-    .mainDb!.prepare('select * from conversation_principals where conversation_id = ?')
+  return (await rawMain(core.services)
+    .prepare('select * from conversation_principals where conversation_id = ?')
     .all(conversationId)) as PrincipalRow[];
 }
 

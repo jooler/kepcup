@@ -7,10 +7,11 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { createSqliteDatabase, createSqliteProvider } from '../../src/data/index.js';
+import { WIKI_FTS_DDL } from '../../src/data/sqlite-schema.js';
 import { deriveKey, generateMasterKey, wikiDbKeyInfo } from '../../src/infra/crypto.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { MemoryStore } from '../../src/memory/store.js';
-import { WIKI_FTS_DDL, WikiIndexManager } from '../../src/wiki/index-manager.js';
+import { WikiIndexManager } from '../../src/wiki/index-manager.js';
 import { WikiIndexStore } from '../../src/wiki/index-store.js';
 
 /**

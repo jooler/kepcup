@@ -24,6 +24,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D75 审查批 E（W3 UI + 修复批 D 之后的审查）：
  * - H1 任务提问卡在其他 Bot 的上下文里标明是哪个 Bot 的任务在问，并整段 <untrusted>；
@@ -377,7 +379,7 @@ describe('M2: a delegation has a turn of its own', () => {
     await waitFor(() => (afterDelegate.consumed ? true : null), { label: 'A holds the slot' });
     const delegationRow = await waitFor(
       async () => {
-        const row = stack.core.services.mainDb!.prepare('select id from delegations').get() as
+        const row = rawMain(stack.core.services).prepare('select id from delegations').get() as
           { id: string } | undefined;
         const found: Delegation | null =
           row !== undefined ? await domain(stack).delegations.getOrThrow(row.id) : null;
@@ -645,7 +647,7 @@ describe('L5 / L6: task views and question cards', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿写');
     const conv = await openDirect(core, bot.id);
-    const db = stack.core.services.mainDb!;
+    const db = rawMain(stack.core.services);
     const queries: string[] = [];
     const prepare = db.prepare.bind(db);
     (db as { prepare: typeof db.prepare }).prepare = ((sql: string) => {

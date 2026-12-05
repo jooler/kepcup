@@ -13,7 +13,6 @@ import {
   type MockChatRequest,
   type TestStack,
 } from '@kepcup/testkit';
-import { createSqliteDatabase } from '@kepcup/core';
 import { TaskHost, type TaskRunControl, type TaskRunHandle } from '../../src/dispatch/tasks.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 
@@ -97,7 +96,7 @@ function handDrivenHost(stack: TestStack, execute?: (task: Run, control: TaskRun
   const controls = new Map<string, TaskRunControl>();
   const woken: Message[] = [];
   const host = new TaskHost({
-    db: createSqliteDatabase(stack.core.services.mainDb!),
+    db: stack.core.services.mainDb!,
     runs: d.runs,
     messages: d.messages,
     conversations: d.conversations,

@@ -14,6 +14,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 协作熔断端到端（D92 T1a WP2，todo/project/WP2-episodes.md §5）：经
  * KEPCUP_EPISODE_PAIR_BREAKER 注入小阈值，脚本化两个 Bot 来回 @——第 3 次
@@ -55,8 +57,8 @@ async function turnRunsOf(stack: TestStack, conversationId: string, botId: strin
 }
 
 function episodeRows(core: CoreHarness, conversationId: string): EpisodeRow[] {
-  return core.services
-    .mainDb!.prepare('select * from episodes where conversation_id = ?')
+  return rawMain(core.services)
+    .prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as EpisodeRow[];
 }
 

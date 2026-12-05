@@ -8,6 +8,7 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 import type { CoreHarness, ScheduleService } from '@kepcup/core';
+import { rawRuns } from '../support/raw-db.js';
 
 /**
  * 62.11 C13（T6 步骤 1.4 / 1.6，docs/design/62-team-server/07-delivery-and-presence.md
@@ -61,7 +62,7 @@ describe('主动消息上限与排期归属（62.11 C13）', () => {
     const schedules = schedulesOf(core);
     // 直接铺 runs 行（同一本地日内）：A 两笔、B 一笔、无主一笔。
     const at = clock.now();
-    const insert = core.services.runsDb!.prepare(
+    const insert = rawRuns(core.services).prepare(
       `insert into runs (id, bot_id, conversation_id, loop_type, status, trigger_reason,
                          output_message_ids_json, principal_id, created_at)
        values (?, ?, null, 'turn', 'completed', 'scheduled', ?, ?, ?)`,
@@ -115,8 +116,8 @@ describe('主动消息上限与排期归属（62.11 C13）', () => {
     clock.advance(90_000);
     const runsOf = (conversationId: string): Array<string | null> =>
       (
-        core.services
-          .runsDb!.prepare(
+        rawRuns(core.services)
+          .prepare(
             "select principal_id as p from runs where conversation_id = ? and trigger_reason = 'scheduled'",
           )
           .all(conversationId) as Array<{ p: string | null }>

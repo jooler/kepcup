@@ -24,6 +24,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 跨 Bot 委派 A→B（D71 v2 / D113，docs/design/27 §3）：异步工具、免打扰排队、
  * 交换会话（bot_direct）里 A 的任务消息与 B 的回复、双侧药丸卡（B 私聊没有任何
@@ -76,8 +78,8 @@ async function pair(stack: TestStack): Promise<Pair> {
 
 async function delegationsOf(stack: TestStack): Promise<Delegation[]> {
   const db = stack.core.services.domain!.delegations;
-  const rows = stack.core.services
-    .mainDb!.prepare('select id from delegations order by created_at')
+  const rows = rawMain(stack.core.services)
+    .prepare('select id from delegations order by created_at')
     .all() as Array<{ id: string }>;
   const out: Delegation[] = [];
   for (const row of rows) out.push(await db.getOrThrow(row.id));
@@ -382,10 +384,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     await waitForRun(core, aConv, 'completed');
     const job = await waitFor(
       () =>
-        (stack.core.services
-          .mainDb!.prepare(
-            "select * from jobs where type = 'delegation_delivery' and status = 'pending'",
-          )
+        (rawMain(stack.core.services)
+          .prepare("select * from jobs where type = 'delegation_delivery' and status = 'pending'")
           .get() as { id: string; bot_id: string; run_after: number } | undefined) ?? null,
     );
     expect(job.bot_id).toBe(b.id);

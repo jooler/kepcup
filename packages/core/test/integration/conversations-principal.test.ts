@@ -4,6 +4,8 @@ import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Principalized conversations bindings (62.11 C3 / C5): per-principal direct
  * chats, dm dedup, eligibility-gated reads/writes and per-principal read state
@@ -202,8 +204,8 @@ describe('conversations bindings with a caller principal', () => {
     expect(await unreadOf('mbr_A')).toBe(0);
     expect(await unreadOf('mbr_B')).toBeGreaterThan(0);
 
-    const reads = core.services
-      .mainDb!.prepare('select * from conversation_reads where conversation_id = ?')
+    const reads = rawMain(core.services)
+      .prepare('select * from conversation_reads where conversation_id = ?')
       .all(dm.id) as Array<{ principal_id: string; last_read_seq: number }>;
     expect(reads).toEqual([
       { conversation_id: dm.id, principal_id: 'mbr_A', last_read_seq: sent.message.seq },
@@ -236,12 +238,12 @@ describe('conversations bindings with a caller principal', () => {
     // Dormant markRead writes the old column, not conversation_reads.
     const conv = first.conversation;
     await callAs(core, 'conversations.markRead', { conversationId: conv.id, seq: conv.lastSeq });
-    const row = core.services
-      .mainDb!.prepare('select last_read_seq from conversations where id = ?')
+    const row = rawMain(core.services)
+      .prepare('select last_read_seq from conversations where id = ?')
       .get(conv.id) as { last_read_seq: number };
     expect(row.last_read_seq).toBe(conv.lastSeq);
-    const reads = core.services
-      .mainDb!.prepare('select count(*) as n from conversation_reads where conversation_id = ?')
+    const reads = rawMain(core.services)
+      .prepare('select count(*) as n from conversation_reads where conversation_id = ?')
       .get(conv.id) as { n: number };
     expect(reads.n).toBe(0);
   });

@@ -22,6 +22,8 @@ import type { Run } from '@kepcup/shared';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { SandboxPolicy } from '../../src/sandbox/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 const stacks: TestStack[] = [];
 const workdirDirs: string[] = [];
 const stoppers: Array<() => void> = [];
@@ -998,7 +1000,7 @@ describe('workdirs (P04)', () => {
     expect(existsSync(path.join(workdir.path, 'gone.txt'))).toBe(true);
 
     await core.rpc.call('conversations.delete', { id: conv.id });
-    const mainDb = core.services.mainDb!;
+    const mainDb = rawMain(core.services);
     const remaining = mainDb
       .prepare('select count(*) as n from run_changes where conversation_id = ?')
       .get(conv.id) as { n: number };

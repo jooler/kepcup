@@ -10,6 +10,7 @@ import { MemoryDbManager } from '../../src/memory/manager.js';
 import { retrieveRelevant } from '../../src/memory/retrieve.js';
 import type { Embedder } from '../../src/memory/embedder.js';
 import { withCaller, type CoreHarness } from '@kepcup/core';
+import { rawMain } from '../support/raw-db.js';
 import { createTestStack, makeBot, makeProject, type TestStack } from '@kepcup/testkit';
 
 /**
@@ -448,15 +449,15 @@ describe('MemoryService audience scoping (C12)', () => {
     const project = await makeProject(core, '发布项目', [bot.id, otherBot.id]);
     const convP = project.id;
     // pr_A participates in the project (the host's roster write).
-    core.services
-      .mainDb!.prepare(
+    rawMain(core.services)
+      .prepare(
         "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
       )
       .run(convP, PR_A, Date.now());
     // A card conversation of the project (host-managed; direct row insert).
     const convCard = 'conv_card_test';
-    core.services
-      .mainDb!.prepare(
+    rawMain(core.services)
+      .prepare(
         "insert into conversations (id, type, parent_project_id, card_todo_id, direct_bot_id, created_at) values (?, 'card', ?, ?, ?, ?)",
       )
       .run(convCard, convP, 'todo_x', bot.id, Date.now());
@@ -607,8 +608,8 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
     // Project P: pr_A enrolled; project Q: not enrolled.
     const projectP = (await makeProject(core, '项目P', [bot.id, otherBot.id])).id;
     const projectQ = (await makeProject(core, '项目Q', [bot.id, otherBot.id])).id;
-    core.services
-      .mainDb!.prepare(
+    rawMain(core.services)
+      .prepare(
         "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
       )
       .run(projectP, PR_A, Date.now());

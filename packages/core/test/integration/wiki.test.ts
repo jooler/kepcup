@@ -28,6 +28,8 @@ import type { CoreHarness } from '@kepcup/core';
 import type { Run } from '@kepcup/shared';
 import { WIKI_LOG_TEMPLATE } from '../../src/wiki/init.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * P09 Wiki 集成（docs/dev/phases/P09-wiki.md 测试要求）：mock 模型驱动维护
  * loop 写页面。URL 抓取见 wiki-url.test.ts（本地 http server 夹具，绝不触真
@@ -125,8 +127,8 @@ async function commitCount(core: CoreHarness, botId: string): Promise<number> {
 async function waitJobDone(core: CoreHarness, type: string, count: number): Promise<void> {
   await waitFor(
     async () => {
-      const rows = (await core.services
-        .mainDb!.prepare('select status from jobs where type = ? order by created_at')
+      const rows = (await rawMain(core.services)
+        .prepare('select status from jobs where type = ? order by created_at')
         .all(type)) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
@@ -502,8 +504,8 @@ describe('P09 Wiki：同一 Bot 两个入库任务串行', () => {
     // 两个任务都被认领（running），第一个挂在 mock 上：第二个 loop 未开始。
     await waitFor(
       () => {
-        const rows = stack.core.services
-          .mainDb!.prepare("select status from jobs where type = 'wiki_ingest' order by created_at")
+        const rows = rawMain(stack.core.services)
+          .prepare("select status from jobs where type = 'wiki_ingest' order by created_at")
           .all() as Array<{ status: string }>;
         return rows.length >= 2 && rows.every((row) => row.status === 'running') ? true : null;
       },
@@ -704,10 +706,8 @@ describe('P09 Wiki：每周体检调度（BR-P09-003：入库不重置体检时�
 
       // 刚建好的 Wiki（从未体检、创建时间就在刚才）：不登记（创建时间基线）。
       expect(await stack.core.services.wiki!.enqueueDueLints()).toBe(0);
-      const pendingBefore = stack.core.services
-        .mainDb!.prepare(
-          "select count(*) as n from jobs where type = 'wiki_lint' and status = 'pending'",
-        )
+      const pendingBefore = rawMain(stack.core.services)
+        .prepare("select count(*) as n from jobs where type = 'wiki_lint' and status = 'pending'")
         .get() as { n: number };
       expect(pendingBefore.n).toBe(0);
 
@@ -722,28 +722,26 @@ describe('P09 Wiki：每周体检调度（BR-P09-003：入库不重置体检时�
         dedupeKey: `wiki_lint:${bot.id}:seed`,
       });
       await stack.core.services.domain!.jobs.complete(seed);
-      stack.core.services
-        .mainDb!.prepare('update jobs set updated_at = ? where id = ?')
+      rawMain(stack.core.services)
+        .prepare('update jobs set updated_at = ? where id = ?')
         .run(Date.now() - weekMs - 24 * 60 * 60 * 1000, seed);
       expect(await stack.core.services.wiki!.enqueueDueLints()).toBe(1);
       // 重复调用：dedupe 键生效，pending 行仍只有一条（返回值计数为登记尝试）。
       await stack.core.services.wiki!.enqueueDueLints();
-      const rows = stack.core.services
-        .mainDb!.prepare(
-          "select payload_json from jobs where type = 'wiki_lint' and status = 'pending'",
-        )
+      const rows = rawMain(stack.core.services)
+        .prepare("select payload_json from jobs where type = 'wiki_lint' and status = 'pending'")
         .all() as Array<{ payload_json: string }>;
       expect(rows).toHaveLength(1);
       expect(JSON.parse(rows[0]!.payload_json).trigger).toBe('weekly');
 
       // 上次体检在 1 天前（入库刚完成）：不登记。
-      stack.core.services
-        .mainDb!.prepare(
+      rawMain(stack.core.services)
+        .prepare(
           "update jobs set status = 'cancelled' where type = 'wiki_lint' and status = 'pending'",
         )
         .run();
-      stack.core.services
-        .mainDb!.prepare('update jobs set updated_at = ? where id = ?')
+      rawMain(stack.core.services)
+        .prepare('update jobs set updated_at = ? where id = ?')
         .run(Date.now() - 24 * 60 * 60 * 1000, seed);
       expect(await stack.core.services.wiki!.enqueueDueLints()).toBe(0);
     } finally {
@@ -814,8 +812,8 @@ describe('P09 Wiki：维护 loop 步骤脱敏与 <untrusted> 边界（BR-P09-001
       await waitJobDone(stack.core, 'wiki_ingest', 1);
 
       // BR-P09-001: 维护 run 的步骤（runs.db）没有明文 key，且出现 [REDACTED]。
-      const steps = stack.core.services
-        .runsDb!.prepare(
+      const steps = rawRuns(stack.core.services)
+        .prepare(
           "select rs.type, rs.payload_json from run_steps rs join runs r on r.id = rs.run_id where r.bot_id = ? and r.loop_type = 'wiki_maintenance'",
         )
         .all(bot.id) as Array<{ type: string; payload_json: string }>;
@@ -955,16 +953,16 @@ describe('P09 Wiki：来源消息为遗留已撤回状态时的入库任务防�
       })) as { message: Message; runId: string | null };
       const userMessage = flush.message.senderType === 'user' ? flush.message : null;
       if (userMessage === null) throw new Error('send did not create the user message');
-      stack.core.services
-        .mainDb!.prepare('update attachments set message_id = ? where id = ?')
+      rawMain(stack.core.services)
+        .prepare('update attachments set message_id = ? where id = ?')
         .run(userMessage.id, upload.attachment.id);
-      stack.core.services
-        .mainDb!.prepare("update messages set status = 'recalled' where id = ?")
+      rawMain(stack.core.services)
+        .prepare("update messages set status = 'recalled' where id = ?")
         .run(userMessage.id);
       // 把任务置为立即可认领，覆盖「级联已不可用、只剩 resolveSource 双查
       // 能拦住」的路径。
-      stack.core.services
-        .mainDb!.prepare("update jobs set status = 'pending', run_after = ? where id = ?")
+      rawMain(stack.core.services)
+        .prepare("update jobs set status = 'pending', run_after = ? where id = ?")
         .run(Date.now(), jobId);
       // 三次尝试后到达 failed 终态时的对话通知（BR-P09-005）应有事件 run 应答。
       stack.llm.script('mock-main', [
@@ -976,8 +974,8 @@ describe('P09 Wiki：来源消息为遗留已撤回状态时的入库任务防�
       // 三次尝试后到达 failed 终态，raw/ 与页面都不存在。
       await waitFor(
         () => {
-          const row = stack.core.services
-            .mainDb!.prepare('select status from jobs where id = ?')
+          const row = rawMain(stack.core.services)
+            .prepare('select status from jobs where id = ?')
             .get(jobId) as { status: string } | undefined;
           return row?.status === 'failed' ? true : null;
         },
@@ -1538,8 +1536,8 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
       text: '登记一个不存在的文件',
     });
     await waitForRun(stack.core, conversationId, 'completed', { timeoutMs: 30_000 });
-    const rows = stack.core.services
-      .mainDb!.prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+    const rows = rawMain(stack.core.services)
+      .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
       .all() as Array<{ c: number }>;
     expect(rows[0]!.c).toBe(0);
   }, 60_000);
@@ -1608,8 +1606,8 @@ describe('P09 Wiki：file 来源登记的同步路径校验（2026-11，错路�
     mkdirSync(path.join(workspace, 'dir-case'), { recursive: true });
     const jobCount = (): number =>
       (
-        stack.core.services
-          .mainDb!.prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
+        rawMain(stack.core.services)
+          .prepare("select count(*) as c from jobs where type = 'wiki_ingest'")
           .all() as Array<{ c: number }>
       )[0]!.c;
     const before = jobCount();

@@ -4,6 +4,8 @@ import type { Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 import type { Embedder } from '../../src/memory/embedder.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 const TEST_ENV = {
   KEPCUP_PROFILE_CURATION_DELAY_MS: '60000',
   KEPCUP_REFLECTION_DEBOUNCE_MS: '0',
@@ -64,8 +66,8 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       await completedRun(stack.core, conv.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'reflection'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection'")
             .all() as Array<{ status: string }>;
           return rows.length >= 1 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -133,8 +135,8 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
 
       await waitFor(
         () => {
-          const job = stack.core.services
-            .mainDb!.prepare(
+          const job = rawMain(stack.core.services)
+            .prepare(
               "select status, attempts, last_error from jobs where type = 'memory_consolidation'",
             )
             .get() as { status: string; attempts: number; last_error: string | null } | undefined;
@@ -144,8 +146,8 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
         },
         { label: 'consolidation job settled' },
       );
-      const job = stack.core.services
-        .mainDb!.prepare(
+      const job = rawMain(stack.core.services)
+        .prepare(
           "select status, attempts, last_error from jobs where type = 'memory_consolidation'",
         )
         .get() as { status: string; attempts: number; last_error: string | null };
@@ -214,10 +216,8 @@ describe('P07 记忆整理（consolidation，每 Bot 每天一次）', () => {
       });
       const job = await waitFor(
         () => {
-          const row = stack.core.services
-            .mainDb!.prepare(
-              "select status, last_error from jobs where type = 'memory_consolidation'",
-            )
+          const row = rawMain(stack.core.services)
+            .prepare("select status, last_error from jobs where type = 'memory_consolidation'")
             .get() as { status: string; last_error: string | null } | undefined;
           return row !== undefined && (row.status === 'done' || row.status === 'failed')
             ? row

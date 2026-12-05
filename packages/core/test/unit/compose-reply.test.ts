@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, step, type TestStack } from '@kepcup/testkit';
+import { rawMain, rawRuns } from '../support/raw-db.js';
 
 /**
  * T10 `bots.composeReply`（62.06 §3 分身代答的 core 通用能力）：以 Bot 人设做
@@ -85,7 +86,9 @@ describe('bots.composeReply（T10）', () => {
         .expect((req) => !JSON.stringify(req.body.messages ?? []).includes('<relevant_memories>'))
         .expect((req) => !JSON.stringify(req.body.messages ?? []).includes('<user_profile>'))
         .expect((req) => !JSON.stringify(req.body.messages ?? []).includes('PRIVATE-MEMORY-MARKER'))
-        .expect((req) => !JSON.stringify(req.body.messages ?? []).includes('PRIVATE-PROFILE-MARKER'))
+        .expect(
+          (req) => !JSON.stringify(req.body.messages ?? []).includes('PRIVATE-PROFILE-MARKER'),
+        )
         .replyText('收到。'),
     ]);
     const result = await compose(stack, {
@@ -110,22 +113,31 @@ describe('bots.composeReply（T10）', () => {
       instructions: '回复一句。',
     });
     // run 行：conversation_id NULL + loop_type triage（先于模型调用创建）。
-    const runsDb = stack.core.services.runsDb!;
+    const runsDb = rawRuns(stack.core.services);
     const run = runsDb
       .prepare(
         'select id, conversation_id, loop_type, status, bot_id from runs where bot_id = ? order by created_at desc limit 1',
       )
-      .get(bot.id) as { id: string; conversation_id: string | null; loop_type: string; status: string };
+      .get(bot.id) as {
+      id: string;
+      conversation_id: string | null;
+      loop_type: string;
+      status: string;
+    };
     expect(run.loop_type).toBe('triage');
     expect(run.conversation_id).toBeNull();
     expect(run.status).toBe('completed');
     // 账行：run_id 非空且指向刚建的 run；conversation_id NULL（团队层按
     // 「NULL conversation = 平台/宿主消耗」兜底，core 不解释）。
-    const ledger = stack.core.services.mainDb!
+    const ledger = rawMain(stack.core.services)
       .prepare(
         'select run_id, conversation_id, bot_id, input_tokens, output_tokens from usage_ledger where run_id = ?',
       )
-      .all(run.id) as Array<{ run_id: string; conversation_id: string | null; input_tokens: number }>;
+      .all(run.id) as Array<{
+      run_id: string;
+      conversation_id: string | null;
+      input_tokens: number;
+    }>;
     expect(ledger).toHaveLength(1);
     expect(ledger[0]!.run_id).toBe(run.id);
     expect(ledger[0]!.conversation_id).toBeNull();
@@ -144,7 +156,7 @@ describe('bots.composeReply（T10）', () => {
         instructions: '回复一句。',
       }),
     ).rejects.toMatchObject({});
-    const runsDb = stack.core.services.runsDb!;
+    const runsDb = rawRuns(stack.core.services);
     const run = runsDb
       .prepare('select status from runs where bot_id = ? order by created_at desc limit 1')
       .get(bot.id) as { status: string };
@@ -157,7 +169,9 @@ describe('bots.composeReply（T10）', () => {
     const bot = await makeBot(stack.core, '校验测试机');
     const longText = '长'.repeat(4001);
     const longInstructions = '长'.repeat(2001);
-    await expect(compose(stack, { botId: bot.id, transcript: [], instructions: 'x' })).rejects.toMatchObject({
+    await expect(
+      compose(stack, { botId: bot.id, transcript: [], instructions: 'x' }),
+    ).rejects.toMatchObject({
       code: 'INVALID_INPUT',
     });
     await expect(
@@ -168,10 +182,18 @@ describe('bots.composeReply（T10）', () => {
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     await expect(
-      compose(stack, { botId: bot.id, transcript: [{ speaker: 'a', text: longText }], instructions: 'x' }),
+      compose(stack, {
+        botId: bot.id,
+        transcript: [{ speaker: 'a', text: longText }],
+        instructions: 'x',
+      }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     await expect(
-      compose(stack, { botId: bot.id, transcript: [{ speaker: 'a', text: 'x' }], instructions: longInstructions }),
+      compose(stack, {
+        botId: bot.id,
+        transcript: [{ speaker: 'a', text: 'x' }],
+        instructions: longInstructions,
+      }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     await expect(
       compose(stack, {

@@ -10,6 +10,8 @@ import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { listBackups } from '../../src/infra/backup.js';
 import { readUserVersion } from '../../src/infra/migrate.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * P13 任务 5 (docs/dev/phases/P13-release.md 迁移与备份): a failing data
  * migration at startup must restore the automatic pre-migration backup of
@@ -56,7 +58,7 @@ describe('pre-migration backup and rollback (P13 任务 5)', () => {
     const first = await createCore({ home, keystore });
     expect(first.services.status).toBe('ready');
     await first.rpc.call('settings.update', { launchAtLogin: false });
-    const mainDbVersion = readUserVersion(first.services.mainDb!);
+    const mainDbVersion = readUserVersion(rawMain(first.services));
     expect(mainDbVersion).toBeGreaterThanOrEqual(11);
     await first.close();
 
@@ -169,7 +171,7 @@ describe('pre-migration backup and rollback (P13 任务 5)', () => {
 
     const first = await createCore({ home, keystore });
     expect(first.services.status).toBe('ready');
-    const version = readUserVersion(first.services.mainDb!);
+    const version = readUserVersion(rawMain(first.services));
     await first.close();
 
     const masterKey = Buffer.from(keystore.getSecret()!, 'base64');

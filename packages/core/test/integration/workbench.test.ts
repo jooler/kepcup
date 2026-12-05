@@ -27,6 +27,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D90 工作台（集成，真实 core + mock 模型）：事项派发（私聊 / 项目组）、不受主动消息护栏约束、
  * 交付追踪（直接回复 / 派生任务后再回复 / 项目组无人认领）、回执卡与改期、Bot 工具面不能动用户派的活、
@@ -785,8 +787,8 @@ describe('工作台对账：删 Bot / 删对话 / 移出项目组', () => {
       when,
     });
     // 绕过服务（应用关闭期间的外部改动）。
-    core.services
-      .mainDb!.prepare("update schedules set status = 'cancelled' where id = ?")
+    rawMain(core.services)
+      .prepare("update schedules set status = 'cancelled' where id = ?")
       .run(todo.schedule!.id);
     expect((await getTodo(stack, todo.id)).todo.status).toBe('scheduled');
     expect(await core.services.todos!.reconcile()).toEqual([todo.id]);
@@ -1041,8 +1043,8 @@ describe('工作台派发：审查修复', () => {
     // 负责人守卫（D92 T1a）拦住 RPC 删除；直接把行置为墓碑，模拟遗留 /
     // 竞态下的「无 active 成员」项目组。
     await core.rpc.call('bots.delete', { id: b.id });
-    core.services
-      .mainDb!.prepare("update bots set status = 'deleted', updated_at = 0 where id = ?")
+    rawMain(core.services)
+      .prepare("update bots set status = 'deleted', updated_at = 0 where id = ?")
       .run(a.id);
     const { todo } = await createTodo(stack, {
       title: '没人在的项目组',

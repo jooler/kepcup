@@ -20,6 +20,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 任务执行引擎三态（2026-11 修订，design 28 §8 / §3）：`runtime.agent.id` 的
  * `''` = 跟随应用默认（`settings.defaultTaskAgentId`，经 `agentRunGate` 不可用
@@ -130,8 +132,8 @@ function sharedUserIds(stack: TestStack, conversationId: string): () => string[]
   // user 消息一致（此刻还没有转发的任务结果）。
   return () =>
     (
-      stack.core.services
-        .mainDb!.prepare(
+      rawMain(stack.core.services)
+        .prepare(
           "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
         )
         .all(conversationId) as Array<{ id: string }>

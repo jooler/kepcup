@@ -8,6 +8,8 @@ import { commitWikiTree } from '../../src/wiki/git.js';
 import { initWiki } from '../../src/wiki/init.js';
 import { ledgerPath, writeLedgerEntry, type WikiAssetEntry } from '../../src/wiki/assets.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1b WP10 步骤 1：`wiki_remove_source` job（异步托管动作）。入队即时的
  * ACL 快速失败；job 执行真正删除（互斥锁内、wiki_changed 事件）；执行时 ACL
@@ -90,8 +92,8 @@ function enqueueRemoval(input: {
 /** The jobs row of one dedupe key (null when absent). */
 function jobRow(dedupeKey: string): { status: string; attempts: number } | null {
   return (
-    (stack.core.services
-      .mainDb!.prepare(
+    (rawMain(stack.core.services)
+      .prepare(
         'select status, attempts from jobs where dedupe_key = ? order by created_at desc limit 1',
       )
       .get(dedupeKey) as { status: string; attempts: number } | undefined) ?? null
@@ -157,8 +159,8 @@ describe('D92 T1b WP10：wiki_remove_source job', () => {
     expect(existsSync(path.join(wikiRootOf(project.id), entry.rawRelPath))).toBe(false);
     expect(existsSync(ledgerPath(wikiRootOf(project.id), entry.id))).toBe(false);
     // 执行者是 job.bot_id = 负责人（仅记账）。
-    const row = stack.core.services
-      .mainDb!.prepare(
+    const row = rawMain(stack.core.services)
+      .prepare(
         'select bot_id, conversation_id from jobs where dedupe_key = ? order by created_at desc limit 1',
       )
       .get(`wiki_remove_source:project:${project.id}:${entry.id}`) as {

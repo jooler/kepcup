@@ -14,6 +14,8 @@ import {
 import { createMemoryKeystore, type CoreHarness } from '@kepcup/core';
 import { assetIdOf } from '../../src/wiki/assets.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * D92 T1b WP9 项目 wiki 全链路（经完整 core + mock LLM）：项目组（负责人 L、
  * 成员 M、N）——成员入库（执行者付费）、串行维护队列、来源台账（createdBy /
@@ -68,8 +70,8 @@ async function maintenanceRuns(
   core: CoreHarness,
   projectId: string,
 ): Promise<Array<{ bot_id: string; status: string; created_at: number }>> {
-  return core.services
-    .runsDb!.prepare(
+  return rawRuns(core.services)
+    .prepare(
       "select bot_id, status, created_at from runs where conversation_id = ? and loop_type = 'wiki_maintenance' order by created_at",
     )
     .all(projectId) as Array<{ bot_id: string; status: string; created_at: number }>;
@@ -77,8 +79,8 @@ async function maintenanceRuns(
 async function waitJobDone(core: CoreHarness, type: string, count: number): Promise<void> {
   await waitFor(
     async () => {
-      const rows = (await core.services
-        .mainDb!.prepare('select status from jobs where type = ? order by created_at')
+      const rows = (await rawMain(core.services)
+        .prepare('select status from jobs where type = ? order by created_at')
         .all(type)) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
@@ -198,8 +200,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     );
     const nClaimed = await waitFor(
       () => {
-        const row = stack.core.services
-          .mainDb!.prepare(
+        const row = rawMain(stack.core.services)
+          .prepare(
             "select status from jobs where type = 'wiki_ingest' and bot_id = ? order by created_at desc limit 1",
           )
           .get(memberN) as { status: string } | undefined;
@@ -219,8 +221,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     expect(runs.map((r) => r.bot_id)).toEqual([memberM, memberN]);
     expect(runs[1]!.created_at).toBeGreaterThanOrEqual(runs[0]!.created_at);
     // job 行：bot_id = 执行者，conversation_id = 项目 id。
-    const jobs = stack.core.services
-      .mainDb!.prepare(
+    const jobs = rawMain(stack.core.services)
+      .prepare(
         "select bot_id, conversation_id from jobs where type = 'wiki_ingest' order by created_at",
       )
       .all() as Array<{ bot_id: string; conversation_id: string }>;
@@ -268,8 +270,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
 
     // 执行者付费：维护 run 的 bot_id / conversation_id 是执行者与项目 id；
     // usage_ledger 里 M 的维护用量记在 M 名下、N 的记在 N 名下。
-    const usage = stack.core.services
-      .mainDb!.prepare(
+    const usage = rawMain(stack.core.services)
+      .prepare(
         "select bot_id, count(*) as n from usage_ledger where loop_type = 'wiki_maintenance' and conversation_id = ? group by bot_id",
       )
       .all(project.id) as Array<{ bot_id: string; n: number }>;
@@ -358,8 +360,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
       step().replyText('用户资料入库完成'),
     ]);
     await waitJobDone(stack.core, 'wiki_ingest', 4);
-    const userJob = stack.core.services
-      .mainDb!.prepare(
+    const userJob = rawMain(stack.core.services)
+      .prepare(
         "select bot_id from jobs where type = 'wiki_ingest' order by created_at desc limit 1",
       )
       .get() as { bot_id: string };
@@ -382,8 +384,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
     // 定期体检：项目 wiki 刚建（最老提交不足一周）不会到点——把上次体检
     // 回拨到八天前（done 行参与 lastDoneAtFor 基线），使本周体检到点。
     const eightDaysAgo = stack.core.services.clock.now() - 8 * 24 * 60 * 60 * 1000;
-    stack.core.services
-      .mainDb!.prepare(
+    rawMain(stack.core.services)
+      .prepare(
         "insert into jobs (id, type, bot_id, conversation_id, payload_json, priority, status, attempts, run_after, dedupe_key, created_at, updated_at) values ('job_backdate_lint', 'wiki_lint', ?, ?, ?, 2, 'done', 1, 0, NULL, ?, ?)",
       )
       .run(
@@ -395,8 +397,8 @@ describe('D92 T1b WP9：项目 wiki 全链路', () => {
       );
     const scheduled = await stack.core.services.wiki!.enqueueDueLints();
     expect(scheduled).toBeGreaterThanOrEqual(1);
-    const lintJob = stack.core.services
-      .mainDb!.prepare(
+    const lintJob = rawMain(stack.core.services)
+      .prepare(
         "select bot_id, conversation_id, dedupe_key, payload_json from jobs where type = 'wiki_lint' and dedupe_key = ?",
       )
       .get(`wiki_lint:project:${project.id}:weekly`) as {

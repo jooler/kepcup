@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { openDatabase } from '../../src/infra/db.js';
 import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, memoryDbKeyInfo } from '../../src/infra/crypto.js';
-import { runMemoryMigrations } from '../../src/memory/manager.js';
+import { runMemoryMigrations } from '../support/memory-migrations.js';
 import { MemoryStore } from '../../src/memory/store.js';
 import {
   WIKI_INDEX_TEMPLATE,

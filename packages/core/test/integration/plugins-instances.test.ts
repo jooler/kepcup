@@ -11,6 +11,8 @@ import {
   type InstanceMaterializer,
 } from '../../src/plugins/instances.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 插件配置与实例机制（D105 P1）：纯实例清单、PLUGIN_UPGRADE_REQUIRED、config 的
  * secrets / config_json 落点与审计不含值、实例 CRUD + materializer 失败回滚、
@@ -160,7 +162,7 @@ async function mcpbTemplateFixture(): Promise<{ path: string; sha256: string }> 
 const MAIL_VALUES = { address: 'bot@example.com', password: 'authcode' };
 
 const instanceRows = (core: TestStack['core']) =>
-  core.services.mainDb!.prepare('select * from plugin_instances').all() as Array<
+  rawMain(core.services).prepare('select * from plugin_instances').all() as Array<
     Record<string, unknown>
   >;
 
@@ -438,8 +440,8 @@ describe('plugin config & instances (D105 P1)', () => {
       }),
     ).resolves.toMatchObject({ ok: true });
 
-    const stored = core.services
-      .mainDb!.prepare('select config_json from plugins where id = ?')
+    const stored = rawMain(core.services)
+      .prepare('select config_json from plugins where id = ?')
       .get(PLUGIN_ID) as { config_json: string };
     expect(JSON.parse(stored.config_json)).toEqual({ pollSec: 300 });
     expect(stored.config_json).not.toContain('sk-plugin-config');
@@ -473,8 +475,8 @@ describe('plugin config & instances (D105 P1)', () => {
       core.rpc.call('plugins.config.set', { id: PLUGIN_ID, values: {} }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
 
-    const audits = core.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'plugin_config_set'")
+    const audits = rawMain(core.services)
+      .prepare("select detail_json from audit_log where action = 'plugin_config_set'")
       .all() as Array<{ detail_json: string }>;
     expect(audits.length).toBeGreaterThanOrEqual(1);
     for (const row of audits) {
@@ -503,8 +505,8 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(
       JSON.parse(
         (
-          core.services
-            .mainDb!.prepare('select config_json from plugins where id = ?')
+          rawMain(core.services)
+            .prepare('select config_json from plugins where id = ?')
             .get(PLUGIN_ID) as {
             config_json: string;
           }
@@ -530,8 +532,8 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(
       JSON.parse(
         (
-          core.services
-            .mainDb!.prepare('select config_json from plugins where id = ?')
+          rawMain(core.services)
+            .prepare('select config_json from plugins where id = ?')
             .get(PLUGIN_ID) as {
             config_json: string;
           }
@@ -610,7 +612,7 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(materializer.calls).toContain(`remove:${instance.id}`);
     expect(instanceRows(core)).toHaveLength(0);
     expect(
-      core.services.mainDb!.prepare('select 1 from plugins where id = ?').get(PLUGIN_ID),
+      rawMain(core.services).prepare('select 1 from plugins where id = ?').get(PLUGIN_ID),
     ).toBeUndefined();
   });
 
@@ -626,8 +628,8 @@ describe('plugin config & instances (D105 P1)', () => {
     })) as { instance: PluginInstanceSummary };
 
     // 模拟：卸载把行标成 uninstalling 后进程死亡。
-    core.services
-      .mainDb!.prepare("update plugins set state = 'uninstalling' where id = ?")
+    rawMain(core.services)
+      .prepare("update plugins set state = 'uninstalling' where id = ?")
       .run(PLUGIN_ID);
 
     const recovered = await core.services.plugins!.recoverInterrupted();
@@ -635,7 +637,7 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(materializer.calls).toContain(`remove:${instance.id}`);
     expect(instanceRows(core)).toHaveLength(0);
     expect(
-      core.services.mainDb!.prepare('select 1 from plugins where id = ?').get(PLUGIN_ID),
+      rawMain(core.services).prepare('select 1 from plugins where id = ?').get(PLUGIN_ID),
     ).toBeUndefined();
   });
 
@@ -660,8 +662,8 @@ describe('plugin config & instances (D105 P1)', () => {
     await expect(
       core.rpc.call('plugins.instances.update', { id: instance.id, values: MAIL_VALUES }),
     ).rejects.toMatchObject({ code: 'INTERNAL' });
-    const row = core.services
-      .mainDb!.prepare('select config_json, updated_at from plugin_instances where id = ?')
+    const row = rawMain(core.services)
+      .prepare('select config_json, updated_at from plugin_instances where id = ?')
       .get(instance.id) as { config_json: string; updated_at: number };
     expect(JSON.parse(row.config_json)).toEqual(instance.values);
 
@@ -680,7 +682,7 @@ describe('plugin config & instances (D105 P1)', () => {
     core.services.pluginInstances!.registerMaterializer('mail', fakeMaterializer());
     await core.rpc.call('plugins.instances.create', { pluginId: PLUGIN_ID, values: MAIL_VALUES });
     expect(instanceRows(core)).toHaveLength(1);
-    core.services.mainDb!.prepare('delete from plugins where id = ?').run(PLUGIN_ID);
+    rawMain(core.services).prepare('delete from plugins where id = ?').run(PLUGIN_ID);
     expect(instanceRows(core)).toHaveLength(0);
   });
 

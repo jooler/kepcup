@@ -22,6 +22,8 @@ import {
 } from '@kepcup/testkit';
 import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * D75 W2 对话轮（docs/design/30-supervisor-and-tasks.md §2.1、§3.2–§3.3、§4、
  * §6.2、§7.1）端到端：对话轮派任务并立即回复、结算后马上能处理新消息、任务
@@ -417,8 +419,8 @@ describe('D75 supervisor turns (W2)', () => {
           // Tool args resolve synchronously; read the latest task id through the
           // DB handle (the run accessors are async now).
           task_id: (
-            stack.core.services
-              .runsDb!.prepare(
+            rawRuns(stack.core.services)
+              .prepare(
                 "select id from runs where conversation_id = ? and loop_type = 'task' order by created_at desc limit 1",
               )
               .get(conv.id) as { id: string }
@@ -445,8 +447,8 @@ describe('D75 supervisor turns (W2)', () => {
         .expect(turnWith('不用查了'))
         .replyToolCall('cancel_task', () => ({
           task_id: (
-            stack.core.services
-              .runsDb!.prepare(
+            rawRuns(stack.core.services)
+              .prepare(
                 "select id from runs where conversation_id = ? and loop_type = 'task' and task_title = ? order by created_at desc limit 1",
               )
               .get(conv.id, '查资料') as { id: string }
@@ -631,8 +633,8 @@ describe('D75 supervisor turns (W2)', () => {
           // Tool args resolve synchronously; read the user rows through the DB
           // handle (the message accessor is async now).
           source_message_ids: (
-            stack.core.services
-              .mainDb!.prepare(
+            rawMain(stack.core.services)
+              .prepare(
                 "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 10",
               )
               .all(conv.id) as Array<{ id: string }>

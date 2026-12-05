@@ -6,6 +6,8 @@ import { createTestStack, makeBot, openDirect, waitFor } from '@kepcup/testkit';
 
 import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * file 来源的登记前预检（2026-12，修「Wiki 入库失败：… (EISDIR)」反复出现）。
  *
@@ -48,10 +50,8 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
   });
 
   const ingestJobs = (): JobRowLite[] =>
-    stack.core.services
-      .mainDb!.prepare(
-        "select id, status, last_error, payload_json from jobs where type = 'wiki_ingest'",
-      )
+    rawMain(stack.core.services)
+      .prepare("select id, status, last_error, payload_json from jobs where type = 'wiki_ingest'")
       .all() as JobRowLite[];
 
   const enqueueSuggestion = async (
@@ -69,8 +69,8 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
   const waitSuggestionDone = async (jobId: string): Promise<void> => {
     await waitFor(
       () => {
-        const row = stack.core.services
-          .mainDb!.prepare('select status from jobs where id = ?')
+        const row = rawMain(stack.core.services)
+          .prepare('select status from jobs where id = ?')
           .get(jobId) as { status: string } | undefined;
         return row?.status === 'done' ? true : null;
       },

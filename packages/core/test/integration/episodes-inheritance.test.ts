@@ -13,6 +13,8 @@ import {
 } from '@kepcup/testkit';
 import type { Run } from '@kepcup/shared';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1a WP2 回归：任务结算唤醒的对话轮**继承**发起轮的协作回合（修复
  * 「任务唤醒不带回合、隔任务即新开」的缺口），且绑定在唤醒时解析——发起
@@ -50,8 +52,8 @@ async function runsOf(core: CoreHarness, conversationId: string): Promise<Run[]>
 }
 
 function episodesOf(core: CoreHarness, conversationId: string) {
-  return core.services
-    .mainDb!.prepare('select * from episodes where conversation_id = ?')
+  return rawMain(core.services)
+    .prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as Array<{
     id: string;
     status: string;

@@ -31,6 +31,8 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P1 gate (todo §5.11), second half — ACP and Bot validation, fakes only:
  *
@@ -210,8 +212,8 @@ function turnStartsTask(
         // The mock model resolves tool args synchronously while it composes the
         // response, so read the latest user row through the DB handle (the
         // message service accessor is async now).
-        const source = env.core.services
-          .mainDb!.prepare(
+        const source = rawMain(env.core.services)
+          .prepare(
             "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
           )
           .get(conversationId) as { id: string } | undefined;

@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { memoryMigrationsUrl } from '../../src/memory/manager.js';
+import { memoryMigrationsUrl } from '../support/memory-migrations.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 
 /**
@@ -38,12 +38,7 @@ function memoryMigrationsUpTo(maxVersion: number): string {
   return target;
 }
 
-function insertItem(
-  db: SqliteDatabase,
-  id: string,
-  origin: string,
-  content: string,
-): void {
+function insertItem(db: SqliteDatabase, id: string, origin: string, content: string): void {
   db.prepare(
     `insert into memory_items
        (id, kind, content, subject, source, evidence_json, origin, origin_conversation_id,
@@ -82,13 +77,16 @@ describe('memory 0003 origin project (WP4 §3.E)', () => {
     ]);
 
     // FTS 行保留（按 item_id 关联，不经外键）。
-    const fts = db
-      .prepare('select item_id from memory_fts order by item_id')
-      .all() as Array<{ item_id: string }>;
+    const fts = db.prepare('select item_id from memory_fts order by item_id').all() as Array<{
+      item_id: string;
+    }>;
     expect(fts.map((row) => row.item_id)).toEqual(['mem_group', 'mem_private']);
     expect(
-      (db.prepare("select item_id from memory_fts where memory_fts match '站会'").all() as unknown[])
-        .length,
+      (
+        db
+          .prepare("select item_id from memory_fts where memory_fts match '站会'")
+          .all() as unknown[]
+      ).length,
     ).toBe(1);
 
     // 索引重建。
@@ -108,9 +106,7 @@ describe('memory 0003 origin project (WP4 §3.E)', () => {
     expect(applied.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
     const check = (
       db
-        .prepare(
-          "select sql from sqlite_master where type = 'table' and name = 'memory_items'",
-        )
+        .prepare("select sql from sqlite_master where type = 'table' and name = 'memory_items'")
         .get() as { sql: string }
     ).sql;
     expect(check).toContain("origin IN ('private', 'project')");

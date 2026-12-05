@@ -3,7 +3,6 @@ import type { TaskEventContent } from '@kepcup/shared';
 import { createTestStack, makeBot, openDirect, waitFor, type TestStack } from '@kepcup/testkit';
 import { TaskHost, type TaskRunControl } from '../../src/dispatch/tasks.js';
 import type { RunIdentity } from '../../src/agent/types.js';
-import { createSqliteDatabase } from '@kepcup/core';
 
 /**
  * D123 ③ 独立审查修复：任务读到的「启动前排队时长与原因」。上报的原因必须是
@@ -30,7 +29,7 @@ function handDrivenHost(stack: TestStack, limits?: { perConversation?: number })
   const clock = { t: 1_000_000, now: () => clock.t };
   const controls = new Map<string, TaskRunControl>();
   const host = new TaskHost({
-    db: createSqliteDatabase(stack.core.services.mainDb!),
+    db: stack.core.services.mainDb!,
     runs: d.runs,
     messages: d.messages,
     conversations: d.conversations,

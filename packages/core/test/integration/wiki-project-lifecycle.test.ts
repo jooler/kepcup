@@ -9,6 +9,8 @@ import { commitWikiTree } from '../../src/wiki/git.js';
 import { initWiki } from '../../src/wiki/init.js';
 import { assetIdOf, writeLedgerEntry, type WikiAssetEntry } from '../../src/wiki/assets.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1b WP9 项目 wiki 的生命周期级联：删除项目（目录 + wiki.db + 排队
  * wiki job + 连接）、移出成员（排队入库取消、已入库来源保留）、删除成员
@@ -136,8 +138,8 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
 
     expect(existsSync(projectDir(projectId))).toBe(false);
     expect(existsSync(path.join(projectDir(projectId), 'wiki.db'))).toBe(false);
-    const job = stack.core.services
-      .mainDb!.prepare('select status from jobs where id = ?')
+    const job = rawMain(stack.core.services)
+      .prepare('select status from jobs where id = ?')
       .get(queuedJob) as { status: string };
     expect(job.status).toBe('cancelled');
     expect(stack.core.services.wikiIndexes!.openCount).toBe(openBefore - 1);
@@ -167,8 +169,8 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
       botId: memberM,
     });
 
-    const job = stack.core.services
-      .mainDb!.prepare('select status from jobs where id = ?')
+    const job = rawMain(stack.core.services)
+      .prepare('select status from jobs where id = ?')
       .get(queuedJob) as { status: string };
     expect(job.status).toBe('cancelled');
     // 已入库来源与台账保留。
@@ -198,8 +200,8 @@ describe('D92 T1b WP9：项目 wiki 生命周期', () => {
 
     await stack.core.rpc.call('bots.delete', { id: memberN });
 
-    const job = stack.core.services
-      .mainDb!.prepare('select status from jobs where id = ?')
+    const job = rawMain(stack.core.services)
+      .prepare('select status from jobs where id = ?')
       .get(queuedJob) as { status: string };
     expect(job.status).toBe('cancelled');
     expect(ledgerIds(projectId)).toContain(entry.id);

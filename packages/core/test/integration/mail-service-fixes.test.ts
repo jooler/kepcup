@@ -11,7 +11,6 @@ import type { AppNoticePayload, Message } from '@kepcup/shared';
 import type { JobRow, JobsService, EnqueueJobInput } from '../../src/domain/jobs.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { FetchedMail } from '../../src/mail/message.js';
-import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { MailService, mailPasswordName, type MailServiceDeps } from '../../src/mail/service.js';
 import type { MailAccountRecord } from '../../src/mail/store.js';
 import {
@@ -21,6 +20,8 @@ import {
   type FakeImapOptions,
 } from '../support/fake-mail-server.js';
 import { MockImap, deferred, sleep, until } from '../support/mock-mail-imap.js';
+
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * 邮件通道复审修复的服务层回归（D84）。MailService 的第二个实例挂在测试 core 的真实数据库、Bot、
@@ -71,7 +72,7 @@ async function setup(
     cancelByDedupePrefix: () => 0,
   } as unknown as JobsService;
   const mail = new MailService({
-    db: createSqliteDatabase(services.mainDb),
+    db: services.mainDb,
     clock: options.mail?.clock ?? clock,
     logger: services.logger,
     secrets: domain.secrets,
@@ -118,8 +119,7 @@ async function setup(
  * （插件行幂等插入，实例行每次一颗）。
  */
 async function seedMailInstance(local: Local): Promise<string> {
-  const db = local.stack.core.services.mainDb;
-  if (db === null) throw new Error('core db not ready');
+  const db = rawMain(local.stack.core.services);
   db.prepare(
     `insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at)
      values ('io.github.tester/maildom', '1.0.0', 'local', 'developer', 'installed', 1, 'seeded', NULL, 'io.github.tester/maildom@1.0.0', NULL, NULL, '{}', 0, 0)
@@ -614,7 +614,7 @@ describe('instance creation failure rollback (review P0-1, P3)', () => {
       },
     };
     const broken = new MailService({
-      db: createSqliteDatabase(local.stack.core.services.mainDb!),
+      db: local.stack.core.services.mainDb!,
       clock: local.clock,
       logger: local.stack.core.services.logger,
       secrets: failingSecrets,
@@ -631,7 +631,7 @@ describe('instance creation failure rollback (review P0-1, P3)', () => {
       notice: () => undefined,
       sessionBackoffMs: () => 15,
     });
-    const db = local.stack.core.services.mainDb!;
+    const db = rawMain(local.stack.core.services);
     await expect(
       broken.createForInstance({
         address: 'bot@example.com',
@@ -670,7 +670,7 @@ describe('instance creation failure rollback (review P0-1, P3)', () => {
       smtpSecure: 'ssl',
       instanceId,
     });
-    const db = local.stack.core.services.mainDb!;
+    const db = rawMain(local.stack.core.services);
     db.prepare('delete from plugin_instances where id = ?').run(instanceId);
     const row = db
       .prepare('select instance_id from mail_accounts where id = ?')
@@ -829,8 +829,7 @@ describe('项目连接授权的 mail 清理（审查 M3 / 复审补测）', () =
    * 走 plugins.instances.delete 时会被入参 schema 拦掉）。
    */
   function seedInstance(local: Local): string {
-    const db = local.stack.core.services.mainDb;
-    if (db === null) throw new Error('core db not ready');
+    const db = rawMain(local.stack.core.services);
     db.prepare(
       'insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at) ' +
         "values ('io.github.tester/maildom', '1.0.0', 'local', 'developer', 'installed', 1, 'seeded', NULL, 'io.github.tester/maildom@1.0.0', NULL, NULL, '{}', 0, 0) " +
@@ -907,8 +906,7 @@ describe('项目连接授权的 mail 清理（审查 M3 / 复审补测）', () =
     await local.stack.core.rpc.call('plugins.instances.delete', { id: instanceId });
 
     expect(await connectionsOf(local, conversationId)).toEqual([]);
-    const db = local.stack.core.services.mainDb;
-    if (db === null) throw new Error('db not ready');
+    const db = rawMain(local.stack.core.services);
     const row = db.prepare('select deleted_at from mail_accounts where id = ?').get(accountId) as
       { deleted_at: number | null } | undefined;
     expect(row === undefined || row.deleted_at !== null).toBe(true);
@@ -918,8 +916,7 @@ describe('项目连接授权的 mail 清理（审查 M3 / 复审补测）', () =
     const local = await setup();
     const { accountId } = await instanceAccount(local);
     const conversationId = await authorize(local, accountId);
-    const db = local.stack.core.services.mainDb;
-    if (db === null) throw new Error('db not ready');
+    const db = rawMain(local.stack.core.services);
     // plugin_instances 行被删时 mail_accounts.instance_id 走 ON DELETE SET NULL（0058）：
     // 账号还在、pluginId 变 null，此刻只有 mail.accounts.delete 能清授权行。
     db.prepare('update mail_accounts set instance_id = null where id = ?').run(accountId);

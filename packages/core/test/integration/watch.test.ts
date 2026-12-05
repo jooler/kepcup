@@ -22,6 +22,8 @@ import { AppError, type AppNoticePayload, type Message, type WatchEntry } from '
 import { createMemoryKeystore, type WatchService } from '@kepcup/core';
 import type { JobRow } from '../../src/domain/jobs.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * W7 确定性监看（集成，TestClock + 假后台页）：todo/borrowings-from-personal-agents.md
  * W7 测试与验收——同一变化不重复唤醒、重启不重复提醒、价格 100→90（<95）唤醒一次、
@@ -242,7 +244,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       await expectAlerts(stack, conv.id, watch.id, 1);
 
       // A crash after the card was posted re-runs the job: its card is found, nothing new.
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       const job = db
         .prepare("select * from jobs where type = 'watch_alert' order by created_at desc limit 1")
         .get() as JobRow;
@@ -604,7 +606,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         intervalSec: 300,
       });
       await watches.whenIdle();
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       // 23 alerts in the last 24 h (+ 5 older ones that no longer count).
       const now = clock.now();
       const times = [
@@ -689,7 +691,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       expect(after.lastHash).toBeNull();
       expect(after.alertSeq).toBe(0);
       expect(after.version).toBe(before.version + 1);
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       expect(db.prepare("select count(*) as n from jobs where type = 'watch_alert'").get()).toEqual(
         { n: 0 },
       );

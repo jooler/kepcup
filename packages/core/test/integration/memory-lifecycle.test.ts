@@ -12,6 +12,8 @@ import {
 } from '@kepcup/testkit';
 import type { Run } from '@kepcup/shared';
 
+import { rawMain } from '../support/raw-db.js';
+
 const TEST_ENV = {
   KEPCUP_PROFILE_CURATION_DELAY_MS: '60000',
   KEPCUP_REFLECTION_DEBOUNCE_MS: '0',
@@ -152,10 +154,8 @@ describe('P07 生命周期级联（docs/dev/03-data-model.md 删除级联）', (
       });
       expect(proposals.ok).toBe(true);
       // 冻结的延迟整理任务（60s 后）占用 dedupe 键：清掉后立即触发。
-      stack.core.services
-        .mainDb!.prepare(
-          "delete from jobs where dedupe_key = 'profile_curation' and status = 'pending'",
-        )
+      rawMain(stack.core.services)
+        .prepare("delete from jobs where dedupe_key = 'profile_curation' and status = 'pending'")
         .run();
       stack.llm.script('mock-main', [
         step()

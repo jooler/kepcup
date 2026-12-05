@@ -4,6 +4,8 @@ import type { CoreHarness, TestStack } from '@kepcup/testkit';
 import { buildConversationContext } from '../../src/agent/context/conversation.js';
 import { widgetUiHostFor } from '../../src/widgets/resource-store.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 微应用 P2（D112，设计 55 §4 / §8.5 / §9.4 / §10 / §14）：多文件包与路径子资源、
  * collections、query 分页、context.update（last-wins + 注入 + 手势时机）、运行时诊断
@@ -259,14 +261,14 @@ describe('P2 诊断回流（55 §9.4）', () => {
     };
     expect(after2.messages.length).toBe(after.messages.length + 1);
     // §15.14：表里只有 code / 阶段 / 位置 / 次数——没有 message 列。
-    const cols = core.services
-      .mainDb!.prepare('pragma table_info(micro_app_diagnostics)')
+    const cols = rawMain(core.services)
+      .prepare('pragma table_info(micro_app_diagnostics)')
       .all() as Array<{ name: string }>;
     expect(cols.map((col) => col.name)).not.toContain('message');
     // 推送去重登记持久化（审查 P1-3）：同 (widget, version, code) 当天一条登记，
     // core 重启 / 标记溢出后仍不重推。
-    const pushes = core.services
-      .mainDb!.prepare('select code from micro_app_diag_pushes where widget_id = ?')
+    const pushes = rawMain(core.services)
+      .prepare('select code from micro_app_diag_pushes where widget_id = ?')
       .all(app.widgetId) as Array<{ code: string }>;
     expect(pushes.map((row) => row.code).sort()).toEqual(['MICRO_APP_AI_QUOTA', 'TypeError']);
   });
@@ -349,13 +351,11 @@ describe('P2 query 分页', () => {
     const app = await createMicroApp(['storage.kv']);
     const resourceId = await openResource(app.messageId);
     // 预置查询模板（conversation_messages 视图）。
-    core.services
-      .mainDb!.prepare(
-        'insert into widget_queries (widget_id, version, name, sql) values (?, ?, ?, ?)',
-      )
+    rawMain(core.services)
+      .prepare('insert into widget_queries (widget_id, version, name, sql) values (?, ?, ?, ?)')
       .run(app.widgetId, 1, 'all_texts', 'select id, text from conversation_messages order by seq');
     // 造足够的文本消息（conversation_messages 视图只暴露 kind='text'）。
-    const insert = core.services.mainDb!.prepare(
+    const insert = rawMain(core.services).prepare(
       "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, status, created_at) values (?, ?, ?, 'user', 'text', ?, 'normal', ?)",
     );
     for (let i = 0; i < 12; i += 1) {
@@ -422,8 +422,8 @@ describe('P2 collections 配额（审查 P1-2：按 UTF-8 字节）', () => {
     const ref = { resourceId, instanceId: 'mai_p2_bytes' };
     // 直接种一个「字符数 < 5M、字节数 ≈ 4.7MB」的 CJK 大文档（旧实现按字符数会漏判）。
     const big = '中'.repeat(1_560_000); // ≈ 4.68MB UTF-8 / 1.56M 字符
-    core.services
-      .mainDb!.prepare(
+    rawMain(core.services)
+      .prepare(
         'insert into micro_app_collections (widget_id, name, id, doc_json, updated_at) values (?, ?, ?, ?, ?)',
       )
       .run(app.widgetId, 'huge', 'seed', JSON.stringify({ id: 'seed', v: big }), 1);
@@ -452,8 +452,8 @@ describe('P2 诊断推送闸（审查 P1-1 / P2-1）', () => {
     const countSystem = (): number =>
       Number(
         (
-          core.services
-            .mainDb!.prepare(
+          rawMain(core.services)
+            .prepare(
               "select count(*) as n from messages where conversation_id = ? and sender_type = 'system'",
             )
             .get(conversationId) as { n: number | bigint }
@@ -467,8 +467,8 @@ describe('P2 诊断推送闸（审查 P1-1 / P2-1）', () => {
       code: 'E'.repeat(80),
       detail: 'd'.repeat(200),
     });
-    const row = core.services
-      .mainDb!.prepare(
+    const row = rawMain(core.services)
+      .prepare(
         "select content_json from messages where conversation_id = ? and sender_type = 'system' order by seq desc limit 1",
       )
       .get(conversationId) as { content_json: string };
@@ -495,8 +495,8 @@ describe('P2 诊断推送闸（审查 P1-1 / P2-1）', () => {
     expect(countSystem()).toBe(before + 5);
     const pushes = Number(
       (
-        core.services
-          .mainDb!.prepare('select count(*) as n from micro_app_diag_pushes where widget_id = ?')
+        rawMain(core.services)
+          .prepare('select count(*) as n from micro_app_diag_pushes where widget_id = ?')
           .get(app.widgetId) as { n: number | bigint }
       ).n,
     );
@@ -538,13 +538,11 @@ describe('P2 query 分页（审查 P1-5：runner 级截断续页）', () => {
     const opened = (await core.rpc.call('widgets.ui.open', { messageId: card.id })) as {
       resourceId: string;
     };
-    core.services
-      .mainDb!.prepare(
-        'insert into widget_queries (widget_id, version, name, sql) values (?, ?, ?, ?)',
-      )
+    rawMain(core.services)
+      .prepare('insert into widget_queries (widget_id, version, name, sql) values (?, ?, ?, ?)')
       .run(created.widgetId, 1, 'big', 'select id, text from conversation_messages order by seq');
     // 1050 行小消息：runner 内部上限 1000 → 必须靠续页游标取完。
-    const insert = core.services.mainDb!.prepare(
+    const insert = rawMain(core.services).prepare(
       "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, status, created_at) values (?, ?, ?, 'user', 'text', ?, 'normal', ?)",
     );
     for (let i = 0; i < 1050; i += 1) {

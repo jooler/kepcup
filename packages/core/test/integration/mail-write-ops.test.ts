@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, openDirect, waitFor, type TestStack } from '@kepcup/testkit';
 import type { AppNoticePayload } from '@kepcup/shared';
 import type { JobsService, EnqueueJobInput } from '../../src/domain/jobs.js';
-import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { MailService } from '../../src/mail/service.js';
 import {
   FakeImapServer,
@@ -10,6 +9,8 @@ import {
   sampleMessage,
   type FakeImapOptions,
 } from '../support/fake-mail-server.js';
+
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * D144 邮箱内部写操作的服务层端到端：MailService 挂测试 core 的真实数据库与 secrets，
@@ -57,7 +58,7 @@ async function setup(options: { imap?: FakeImapOptions } = {}): Promise<Local> {
     cancelByDedupePrefix: () => 0,
   } as unknown as JobsService;
   const mail = new MailService({
-    db: createSqliteDatabase(services.mainDb),
+    db: services.mainDb,
     clock,
     logger: services.logger,
     secrets: domain.secrets,
@@ -99,8 +100,7 @@ async function setup(options: { imap?: FakeImapOptions } = {}): Promise<Local> {
 }
 
 async function accountFor(local: Local, botId: string): Promise<string> {
-  const db = local.stack.core.services.mainDb;
-  if (db === null) throw new Error('core db not ready');
+  const db = rawMain(local.stack.core.services);
   db.prepare(
     `insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at)
      values ('io.github.tester/maildom', '1.0.0', 'local', 'developer', 'installed', 1, 'seeded', NULL, 'io.github.tester/maildom@1.0.0', NULL, NULL, '{}', 0, 0)

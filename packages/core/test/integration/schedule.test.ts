@@ -19,6 +19,8 @@ import { SCHEDULE_CREATED_EVENT, type Message, type Run } from '@kepcup/shared';
 import { createMemoryKeystore, type CoreHarness, type ScheduleService } from '@kepcup/core';
 import { nextLocalMidnight } from '../../src/memory/local-date.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * P10 主动消息与调度（集成）。时间全部走 TestClock + 虚拟定时器：任务的
  * 定时器、fire job 的 run_after、护栏的重试时刻都以虚拟时钟计算，测试中
@@ -446,7 +448,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           behavior: { proactive: true, quiet_hours: null, max_proactive_per_day: 1 },
         },
       });
-      const runs = stack.core.services.runsDb!;
+      const runs = rawRuns(stack.core.services);
       // 种一条今天已完成且发出过消息的 scheduled 执行 → 该 Bot 计数 = 1。
       // （runs.db 是全局的：按 bot 过滤，避免把上面静音 Bot 的 run 计进来。）
       const seed = await stack.core.services.domain!.runs.create({
@@ -624,8 +626,8 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       );
       expect(cancelled).toBeUndefined();
       // store 行状态为 cancelled（保留可追溯）
-      const allForGroup = stack.core.services
-        .mainDb!.prepare('select status from schedules where bot_id = ? and conversation_id = ?')
+      const allForGroup = rawMain(stack.core.services)
+        .prepare('select status from schedules where bot_id = ? and conversation_id = ?')
         .all(member.id, group.id) as Array<{ status: string }>;
       expect(allForGroup).toEqual([{ status: 'cancelled' }]);
 
@@ -638,13 +640,13 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       });
       expect((await service.listForBotInConversation(victim.id, victimConv.id)).length).toBe(2);
       await stack.core.rpc.call('bots.delete', { id: victim.id });
-      const victimRows = stack.core.services
-        .mainDb!.prepare('select count(*) as n from schedules where bot_id = ?')
+      const victimRows = rawMain(stack.core.services)
+        .prepare('select count(*) as n from schedules where bot_id = ?')
         .get(victim.id) as { n: number };
       expect(victimRows.n).toBe(0);
       // 该 Bot 的 schedule_fire jobs 也被取消
-      const victimJobs = stack.core.services
-        .mainDb!.prepare(
+      const victimJobs = rawMain(stack.core.services)
+        .prepare(
           "select count(*) as n from jobs where bot_id = ? and type = 'schedule_fire' and status in ('pending','running')",
         )
         .get(victim.id) as { n: number };
@@ -919,8 +921,8 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       clock.advance(30_000);
       await waitForScheduledRun(stack.core, conv.id);
 
-      const fireJobs = stack.core.services
-        .mainDb!.prepare("select id from jobs where type = 'schedule_fire'")
+      const fireJobs = rawMain(stack.core.services)
+        .prepare("select id from jobs where type = 'schedule_fire'")
         .all() as Array<{ id: string }>;
       expect(fireJobs.length).toBeGreaterThan(0);
       for (const job of fireJobs) {
@@ -980,10 +982,8 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         },
         { label: 'event message recorded' },
       );
-      const parked = first.core.services
-        .mainDb!.prepare(
-          "select run_after from jobs where type = 'event_delivery' and status = 'pending'",
-        )
+      const parked = rawMain(first.core.services)
+        .prepare("select run_after from jobs where type = 'event_delivery' and status = 'pending'")
         .all() as Array<{ run_after: number }>;
       expect(parked).toHaveLength(1);
       expect(Math.abs(parked[0]!.run_after - (clock.now() + 30 * 60_000))).toBeLessThanOrEqual(

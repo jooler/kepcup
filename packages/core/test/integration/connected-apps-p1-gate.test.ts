@@ -30,6 +30,8 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 // D145 M3（O4）：任务面 MCP 工具的 exposure 缺省映射是 codemode（不声明给模型，
 // 脚本可达）。本组测试锁定 D73 / W5 的**直接调用面**语义（审批 / 污点 / 锁定 /
 // Apps 卡），mock 脚本按工具名直调——给 Bot 关掉 codemode 保持直调路径；映射
@@ -573,10 +575,8 @@ describe('§5.11 tool lock', () => {
     expect(fifth.found).toContain('app_notes_search_notes');
     expect((await services.apps!.store.get(connectionId))!.status).toBe('connected');
     // Reviews are audited.
-    const audit = services
-      .mainDb!.prepare(
-        "select detail_json from audit_log where action = 'app_tools_review' order by rowid",
-      )
+    const audit = rawMain(services)
+      .prepare("select detail_json from audit_log where action = 'app_tools_review' order by rowid")
       .all() as Array<{ detail_json: string }>;
     expect(
       audit.map((r) => (JSON.parse(r.detail_json) as { approved: string[] }).approved),

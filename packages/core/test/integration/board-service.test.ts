@@ -13,6 +13,8 @@ import {
 import { createTestStack, makeBot, makeProject, type TestStack } from '@kepcup/testkit';
 import type { BoardService } from '../../src/board/board-service.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * BoardService against a real database (P1 step 3 / step 5).
  */
@@ -56,7 +58,7 @@ async function cardIds(projectId: string): Promise<string[]> {
  * TodoStore / BoardStore write (draft, source user, no assignee).
  */
 function seedBoardCards(projectId: string, columnId: string, count: number): void {
-  const db = stack.core.services.mainDb!;
+  const db = rawMain(stack.core.services);
   const now = Date.now();
   const insertTodo = db.prepare(
     `insert into todos
@@ -123,8 +125,8 @@ describe('BoardService', () => {
     expect(card.unreadCount).toBe(0);
     expect(card.pendingApprovals).toBe(0);
     expect(card.task).toBeNull();
-    const row = stack.core.services
-      .mainDb!.prepare('select title, notes from todos where id = ?')
+    const row = rawMain(stack.core.services)
+      .prepare('select title, notes from todos where id = ?')
       .get(card.id) as { title: string; notes: string };
     expect(row.notes).toBe(text);
     expect(row.title).toBe(deriveCardTitle(text));
@@ -186,7 +188,7 @@ describe('BoardService', () => {
     await board().deleteColumn(extra.id, true, 'user');
     expect(await cardIds(projectId)).toEqual([]);
     expect(
-      stack.core.services.mainDb!.prepare('select id from todos where id = ?').get(card.id),
+      rawMain(stack.core.services).prepare('select id from todos where id = ?').get(card.id),
     ).toBeUndefined();
     expect(
       (await board().get(projectId, undefined, 'user')).columns.map((column) => column.id),
@@ -286,7 +288,7 @@ describe('BoardService', () => {
 
   it('publishes one board.changed after the write commits', async () => {
     const projectId = await freshProject('once');
-    const db = stack.core.services.mainDb!;
+    const db = rawMain(stack.core.services);
     const seeded = await board().get(projectId, ['Todo', 'Doing'], 'user');
     const columnId = seeded.columns[0]!.id;
     const otherId = seeded.columns[1]!.id;
@@ -351,7 +353,7 @@ describe('BoardService', () => {
 
   it('drops board.changed when the surrounding transaction rolls back', async () => {
     const projectId = await freshProject('rollback');
-    const db = stack.core.services.mainDb!;
+    const db = rawMain(stack.core.services);
     const columnId = (await board().get(projectId, ['Todo'], 'user')).columns[0]!.id;
     const card = await board().createCard(projectId, columnId, 'keep', undefined, 'user');
     const boardEvents: BoardChangedPayload[] = [];
@@ -416,8 +418,8 @@ describe('BoardService', () => {
     expect(pending.todo.status).toBe('draft');
     expect(pending.todo.schedule).toMatchObject({ kind: 'once', runAt: Date.parse(when) });
     const pendingRow = () =>
-      stack.core.services
-        .mainDb!.prepare('select pending_when from todos where id = ?')
+      rawMain(stack.core.services)
+        .prepare('select pending_when from todos where id = ?')
         .get(card.id);
     expect(pendingRow()).toEqual({ pending_when: when });
 
@@ -426,8 +428,8 @@ describe('BoardService', () => {
     expect(assigned.todo.schedule).toMatchObject({ kind: 'once', runAt: Date.parse(when) });
     expect(pendingRow()).toEqual({ pending_when: null });
     expect(
-      stack.core.services
-        .mainDb!.prepare('select count(*) as n from schedules where todo_id = ?')
+      rawMain(stack.core.services)
+        .prepare('select count(*) as n from schedules where todo_id = ?')
         .get(card.id),
     ).toEqual({ n: 1 });
   });
@@ -437,7 +439,7 @@ describe('BoardService', () => {
     const columnId = (await board().get(projectId, ['Todo'], 'user')).columns[0]!.id;
     const card = await board().createCard(projectId, columnId, 'gone', undefined, 'user');
     await stack.core.services.domain!.lifecycle.deleteConversation(projectId);
-    const db = stack.core.services.mainDb!;
+    const db = rawMain(stack.core.services);
     expect(db.prepare('select id from todos where id = ?').get(card.id)).toBeUndefined();
     expect(
       db.prepare('select count(*) as n from board_cards where project_id = ?').get(projectId),

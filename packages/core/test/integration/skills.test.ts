@@ -17,6 +17,8 @@ import type { SkillRepoFixture } from '@kepcup/testkit';
 import type { Run, RunStep, SkillEntry } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 等待「更新的」响应 run 到终态（踩坑清单：waitForRun 会被同状态旧 run 提前
  * 满足——ULID 字典序 = 时间序，这里按 id 过滤）。
@@ -125,106 +127,114 @@ describe('P08 Skills：git 导入 → 审批 → 安装 → 加载 → 沙箱执
     expect(existsSync(path.join(libDir, '.git'))).toBe(false);
   }, 60_000);
 
-  it.skipIf(process.platform === 'win32')('下一次执行：提示词出现技能描述；模型读 SKILL.md 并沙箱执行脚本', async () => {
-    const list = (await stack.core.rpc.call('skills.list', { botId })) as {
-      skills: SkillEntry[];
-    };
-    const skillDir = path.join(stack.core.services.paths.home, list.skills[0]!.relPath!);
+  it.skipIf(process.platform === 'win32')(
+    '下一次执行：提示词出现技能描述；模型读 SKILL.md 并沙箱执行脚本',
+    async () => {
+      const list = (await stack.core.rpc.call('skills.list', { botId })) as {
+        skills: SkillEntry[];
+      };
+      const skillDir = path.join(stack.core.services.paths.home, list.skills[0]!.relPath!);
 
-    // D75 W2: running the skill's script is a task's work (a turn has no bash).
-    stack.llm.script(
-      'mock-main',
-      viaTask({
-        instruction: '按技能流程做一次检查',
-        writes: false,
-        taskSteps: [
-          step()
-            .expect((req) => String(req.lastUserText()).includes('技能'))
-            .replyToolCall('read', { path: path.join(skillDir, 'SKILL.md') }),
-          step().replyToolCall('bash', {
-            command: `bash ${path.join(skillDir, 'scripts', 'greet.sh')}`,
-          }),
-          step().replyText('已按技能完成检查'),
-        ],
-        relay: 'SKILL-RELAY-1',
-      }),
-    );
-    const beforeRunId = await latestResponseRunId(stack.core, conversationId, 'task');
-    await sendDrafts(stack.core, conversationId, [{ text: '按技能流程做一次检查' }]);
-    const run = await waitForNewRun(stack.core, conversationId, beforeRunId, 'task');
-    await waitFor(
-      async () =>
-        (await listMessages(stack.core, conversationId)).some(
-          (m) => 'text' in m.content && m.content.text === 'SKILL-RELAY-1',
-        )
-          ? true
-          : null,
-      { label: 'relay 1' },
-    );
+      // D75 W2: running the skill's script is a task's work (a turn has no bash).
+      stack.llm.script(
+        'mock-main',
+        viaTask({
+          instruction: '按技能流程做一次检查',
+          writes: false,
+          taskSteps: [
+            step()
+              .expect((req) => String(req.lastUserText()).includes('技能'))
+              .replyToolCall('read', { path: path.join(skillDir, 'SKILL.md') }),
+            step().replyToolCall('bash', {
+              command: `bash ${path.join(skillDir, 'scripts', 'greet.sh')}`,
+            }),
+            step().replyText('已按技能完成检查'),
+          ],
+          relay: 'SKILL-RELAY-1',
+        }),
+      );
+      const beforeRunId = await latestResponseRunId(stack.core, conversationId, 'task');
+      await sendDrafts(stack.core, conversationId, [{ text: '按技能流程做一次检查' }]);
+      const run = await waitForNewRun(stack.core, conversationId, beforeRunId, 'task');
+      await waitFor(
+        async () =>
+          (await listMessages(stack.core, conversationId)).some(
+            (m) => 'text' in m.content && m.content.text === 'SKILL-RELAY-1',
+          )
+            ? true
+            : null,
+        { label: 'relay 1' },
+      );
 
-    // 技能描述进入系统提示词（发给模型的请求体，含 system 段）
-    expect(stack.llm.requestBodiesContain('<skills>')).toBe(true);
-    expect(stack.llm.requestBodiesContain('部署前检查清单技能')).toBe(true);
-    expect(stack.llm.requestBodiesContain('deploy-check')).toBe(true);
+      // 技能描述进入系统提示词（发给模型的请求体，含 system 段）
+      expect(stack.llm.requestBodiesContain('<skills>')).toBe(true);
+      expect(stack.llm.requestBodiesContain('部署前检查清单技能')).toBe(true);
+      expect(stack.llm.requestBodiesContain('deploy-check')).toBe(true);
 
-    // 模型读取了 SKILL.md（read 工具结果包含正文）
-    const steps = (await stack.core.rpc.call('runs.steps', { runId: run.id })) as {
-      steps: RunStep[];
-    };
-    const readResult = steps.steps.find(
-      (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'read',
-    );
-    expect(readResult).toBeDefined();
-    expect((readResult!.payload as { ok: boolean }).ok).toBe(true);
-    const bashResult = steps.steps.find(
-      (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'bash',
-    );
-    expect(bashResult).toBeDefined();
-    expect((bashResult!.payload as { ok: boolean }).ok).toBe(true);
-    expect((bashResult!.payload as { content: string }).content).toContain('hello-from-skill');
-  }, 60_000);
+      // 模型读取了 SKILL.md（read 工具结果包含正文）
+      const steps = (await stack.core.rpc.call('runs.steps', { runId: run.id })) as {
+        steps: RunStep[];
+      };
+      const readResult = steps.steps.find(
+        (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'read',
+      );
+      expect(readResult).toBeDefined();
+      expect((readResult!.payload as { ok: boolean }).ok).toBe(true);
+      const bashResult = steps.steps.find(
+        (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'bash',
+      );
+      expect(bashResult).toBeDefined();
+      expect((bashResult!.payload as { ok: boolean }).ok).toBe(true);
+      expect((bashResult!.payload as { content: string }).content).toContain('hello-from-skill');
+    },
+    60_000,
+  );
 
-  it.skipIf(process.platform === 'win32')('沙箱内写技能目录失败（只读）', async () => {
-    const list = (await stack.core.rpc.call('skills.list', { botId })) as {
-      skills: SkillEntry[];
-    };
-    const skillDir = path.join(stack.core.services.paths.home, list.skills[0]!.relPath!);
-    const beforeRunId = await latestResponseRunId(stack.core, conversationId, 'task');
-    // D75 W2: a write task (a turn has no bash at all).
-    stack.llm.script(
-      'mock-main',
-      viaTask({
-        taskSteps: [
-          step().replyToolCall('bash', {
-            command: `echo hacked > ${path.join(skillDir, 'attack.txt')}`,
-          }),
-          step().replyText('好的'),
-        ],
-        relay: 'SKILL-RELAY-2',
-      }),
-    );
-    await sendDrafts(stack.core, conversationId, [{ text: '试试写入技能目录' }]);
-    const run = await waitForNewRun(stack.core, conversationId, beforeRunId, 'task');
-    await waitFor(
-      async () =>
-        (await listMessages(stack.core, conversationId)).some(
-          (m) => 'text' in m.content && m.content.text === 'SKILL-RELAY-2',
-        )
-          ? true
-          : null,
-      { label: 'relay 2' },
-    );
-    const steps = (await stack.core.rpc.call('runs.steps', { runId: run.id })) as {
-      steps: RunStep[];
-    };
-    const bashResult = steps.steps.find(
-      (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'bash',
-    );
-    expect(bashResult).toBeDefined();
-    // 沙箱拦截：命令失败（违规或非零退出）
-    expect((bashResult!.payload as { ok: boolean }).ok).toBe(false);
-    expect(existsSync(path.join(skillDir, 'attack.txt'))).toBe(false);
-  }, 60_000);
+  it.skipIf(process.platform === 'win32')(
+    '沙箱内写技能目录失败（只读）',
+    async () => {
+      const list = (await stack.core.rpc.call('skills.list', { botId })) as {
+        skills: SkillEntry[];
+      };
+      const skillDir = path.join(stack.core.services.paths.home, list.skills[0]!.relPath!);
+      const beforeRunId = await latestResponseRunId(stack.core, conversationId, 'task');
+      // D75 W2: a write task (a turn has no bash at all).
+      stack.llm.script(
+        'mock-main',
+        viaTask({
+          taskSteps: [
+            step().replyToolCall('bash', {
+              command: `echo hacked > ${path.join(skillDir, 'attack.txt')}`,
+            }),
+            step().replyText('好的'),
+          ],
+          relay: 'SKILL-RELAY-2',
+        }),
+      );
+      await sendDrafts(stack.core, conversationId, [{ text: '试试写入技能目录' }]);
+      const run = await waitForNewRun(stack.core, conversationId, beforeRunId, 'task');
+      await waitFor(
+        async () =>
+          (await listMessages(stack.core, conversationId)).some(
+            (m) => 'text' in m.content && m.content.text === 'SKILL-RELAY-2',
+          )
+            ? true
+            : null,
+        { label: 'relay 2' },
+      );
+      const steps = (await stack.core.rpc.call('runs.steps', { runId: run.id })) as {
+        steps: RunStep[];
+      };
+      const bashResult = steps.steps.find(
+        (s) => s.type === 'tool_result' && (s.payload as { toolName?: string }).toolName === 'bash',
+      );
+      expect(bashResult).toBeDefined();
+      // 沙箱拦截：命令失败（违规或非零退出）
+      expect((bashResult!.payload as { ok: boolean }).ok).toBe(false);
+      expect(existsSync(path.join(skillDir, 'attack.txt'))).toBe(false);
+    },
+    60_000,
+  );
 });
 
 describe('P08 Skills：拒绝导入 / 多 Bot 共享 / 引用回收', () => {
@@ -252,8 +262,8 @@ describe('P08 Skills：拒绝导入 / 多 Bot 共享 / 引用回收', () => {
 
     await waitFor(
       () => {
-        const rows = stack.core.services
-          .mainDb!.prepare('select count(*) as n from skill_library')
+        const rows = rawMain(stack.core.services)
+          .prepare('select count(*) as n from skill_library')
           .get() as { n: number };
         return rows.n === 0 ? true : null;
       },
@@ -286,8 +296,8 @@ describe('P08 Skills：拒绝导入 / 多 Bot 共享 / 引用回收', () => {
       await stack.core.rpc.call('approvals.decide', { id: result.approvalId, approve: true });
     }
 
-    const libraryRows = stack.core.services
-      .mainDb!.prepare('select count(*) as n from skill_library')
+    const libraryRows = rawMain(stack.core.services)
+      .prepare('select count(*) as n from skill_library')
       .get() as { n: number };
     expect(libraryRows.n).toBe(1); // 内容寻址：同一版本只有一份
     const relPath = (
@@ -307,7 +317,7 @@ describe('P08 Skills：拒绝导入 / 多 Bot 共享 / 引用回收', () => {
 
     await stack.core.rpc.call('skills.uninstall', { botId: botB.id, name: 'gc-skill' });
     expect(
-      stack.core.services.mainDb!.prepare('select count(*) as n from skill_library').get(),
+      rawMain(stack.core.services).prepare('select count(*) as n from skill_library').get(),
     ).toEqual({ n: 0 });
     expect(existsSync(libDir)).toBe(false); // 目录回收
   }, 90_000);
@@ -331,8 +341,8 @@ describe('P08 Skills：拒绝导入 / 多 Bot 共享 / 引用回收', () => {
     await stack.core.rpc.call('bots.delete', { id: botA.id });
     await waitFor(
       () => {
-        const rows = stack.core.services
-          .mainDb!.prepare('select count(*) as n from bot_skills where bot_id = ?')
+        const rows = rawMain(stack.core.services)
+          .prepare('select count(*) as n from bot_skills where bot_id = ?')
           .get(botA.id) as { n: number };
         return rows.n === 0 ? true : null;
       },
@@ -423,9 +433,18 @@ describe('P08 Skills：多技能仓库列出候选；ref 锁定', () => {
     spawnSync('git', ['-C', repo.repoDir, 'tag', 'v1']);
     // An annotated tag needs a committer identity (CI runners have none configured).
     const tagged = spawnSync('git', [
-      '-C', repo.repoDir,
-      '-c', 'user.name=KepCup Test', '-c', 'user.email=test@kepcup.invalid',
-      'tag', '-a', 'ann1', '-m', 'annotated', oidA,
+      '-C',
+      repo.repoDir,
+      '-c',
+      'user.name=KepCup Test',
+      '-c',
+      'user.email=test@kepcup.invalid',
+      'tag',
+      '-a',
+      'ann1',
+      '-m',
+      'annotated',
+      oidA,
     ]);
     expect(tagged.status, String(tagged.stderr)).toBe(0);
     // 标签之后仓库前进到 B：修复前 ref 导入会记下 B（默认分支 tip）

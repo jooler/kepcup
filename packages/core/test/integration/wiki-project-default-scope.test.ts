@@ -11,6 +11,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 回归（D92 T1b WP10 的收口修正）：项目组对话里 Bot 调 `wiki_enqueue` 不传
  * `scope` 时，资料沉淀到**共享的项目 wiki**，而不是散落到各 Bot 的个人 wiki
@@ -74,8 +76,8 @@ function ingestJobs(): Array<{
   conversation_id: string;
   payload_json: string;
 }> {
-  return stack.core.services
-    .mainDb!.prepare(
+  return rawMain(stack.core.services)
+    .prepare(
       "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
     )
     .all() as Array<{ bot_id: string; conversation_id: string; payload_json: string }>;
@@ -84,8 +86,8 @@ function ingestJobs(): Array<{
 async function waitJobDone(type: string, count: number): Promise<void> {
   await waitFor(
     () => {
-      const rows = stack.core.services
-        .mainDb!.prepare('select status from jobs where type = ? order by created_at')
+      const rows = rawMain(stack.core.services)
+        .prepare('select status from jobs where type = ? order by created_at')
         .all(type) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
@@ -138,8 +140,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
     // 入库 job 的 owner 是项目（不是成员的个人 wiki）。
     await waitFor(
       () => {
-        const rows = stack.core.services
-          .mainDb!.prepare(
+        const rows = rawMain(stack.core.services)
+          .prepare(
             "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest'",
           )
           .all() as Array<{ bot_id: string; conversation_id: string; payload_json: string }>;
@@ -147,10 +149,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
       },
       { label: 'wiki_ingest job enqueued', timeoutMs: 30_000 },
     );
-    const jobs = stack.core.services
-      .mainDb!.prepare(
-        "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest'",
-      )
+    const jobs = rawMain(stack.core.services)
+      .prepare("select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest'")
       .all() as Array<{ bot_id: string; conversation_id: string; payload_json: string }>;
     expect(jobs).toHaveLength(1);
     // 执行者是成员（executor-pays），会话是项目 id，owner 是项目 wiki。
@@ -218,8 +218,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
 
     await waitFor(
       () => {
-        const rows = stack.core.services
-          .mainDb!.prepare(
+        const rows = rawMain(stack.core.services)
+          .prepare(
             "select bot_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
           )
           .all() as Array<{ bot_id: string; payload_json: string }>;
@@ -229,8 +229,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
       { label: 'wiki_ingest job for the bot owner', timeoutMs: 30_000 },
     );
     const mine = (
-      stack.core.services
-        .mainDb!.prepare(
+      rawMain(stack.core.services)
+        .prepare(
           "select bot_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
         )
         .all() as Array<{ bot_id: string; payload_json: string }>
@@ -244,8 +244,8 @@ describe('项目组里的 wiki 默认归属（D92 T1b WP10 收口）', () => {
 
   it('项目组里的反思建议（wiki_suggestion）同样落进项目 wiki，不进成员的个人 wiki', async () => {
     const before = (
-      stack.core.services
-        .mainDb!.prepare("select count(*) as n from jobs where type = 'wiki_ingest'")
+      rawMain(stack.core.services)
+        .prepare("select count(*) as n from jobs where type = 'wiki_ingest'")
         .get() as { n: number }
     ).n;
     // 成员的一轮（正文）+ 该轮的反思（带一条 wiki 建议）。

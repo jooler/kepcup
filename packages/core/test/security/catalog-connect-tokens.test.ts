@@ -2,7 +2,10 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RPC_EVENT_NAMES } from '@kepcup/shared';
+import type { SqliteDatabase } from '../../src/infra/db.js';
 import { startCatalogEnv, whoamiTool, type CatalogEnv } from '../support/catalog-connect-env.js';
+
+import { rawMain, rawRuns } from '../support/raw-db.js';
 
 /**
  * D73 P1 security gate (catalog connections): after a catalog connection that identifies the
@@ -106,13 +109,13 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     await call('apps.disconnect', { connectionId: two.last.connectionId });
 
     // --- the scan -----------------------------------------------------------
-    const dumpTables = async (db: NonNullable<typeof services.mainDb>): Promise<string> =>
+    const dumpTables = (db: SqliteDatabase): string =>
       (
-        (await db
+        db
           .prepare(
             "select name from sqlite_master where type = 'table' and name not like 'sqlite_%'",
           )
-          .all()) as Array<{ name: string }>
+          .all() as Array<{ name: string }>
       )
         .map(
           ({ name }) => `${name}: ${JSON.stringify(db.prepare(`select * from "${name}"`).all())}`,
@@ -122,8 +125,8 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     const secretValues = secretNames.map((n) => services.domain!.secrets.getValue(n) ?? '');
     const logsDir = services.paths.logsDir;
     const haystacks: Record<string, string> = {
-      'main.db rows': await dumpTables(services.mainDb!),
-      'runs.db rows': await dumpTables(services.runsDb!),
+      'main.db rows': dumpTables(rawMain(services)),
+      'runs.db rows': dumpTables(rawRuns(services)),
       'secret names': secretNames.join('\n'),
       'secret values': secretValues.join('\n'),
       'log files': readdirSync(logsDir)

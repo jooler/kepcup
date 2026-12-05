@@ -16,6 +16,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawRuns } from '../support/raw-db.js';
+
 /**
  * D148 状态覆盖：对话轮工具旁文字走 run.progress.narration，不落消息；
  * 任务轮仍刷新任务卡。取代已删除的 ack / speechModelV2 用例。
@@ -262,8 +264,8 @@ describe('D148 派出后的本轮收尾', () => {
         .replyToolCall('inject_task', () => {
           // mock 的工具参数回调是同步的：按 listByConversation 的排序直接读库。
           const task = (
-            stack.core.services
-              .runsDb!.prepare(
+            rawRuns(stack.core.services)
+              .prepare(
                 "select id, status from runs where conversation_id = ? and loop_type = 'task' order by created_at desc limit 20",
               )
               .all(conv.id) as Array<{ id: string; status: string }>

@@ -4,6 +4,8 @@ import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, openDirect, waitForRun, type TestStack } from '@kepcup/testkit';
 import { step } from '@kepcup/testkit';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * Principal attribution on runs and usage (62.11 C7): a direct-chat turn run
  * carries the conversation owner as principal_id, and usage_ledger rows resolve
@@ -60,13 +62,13 @@ describe('run / usage principal attribution', () => {
     await callAs(core, 'messages.send', { conversationId: conv.id, text: '在吗' }, 'mbr_A');
     const run = await waitForRun(core, conv.id, 'completed');
 
-    const runRow = core.services
-      .runsDb!.prepare('select principal_id from runs where id = ?')
+    const runRow = rawRuns(core.services)
+      .prepare('select principal_id from runs where id = ?')
       .get(run.id) as { principal_id: string | null };
     expect(runRow.principal_id).toBe('mbr_A');
 
-    const ledger = core.services
-      .mainDb!.prepare('select principal_id from usage_ledger where run_id = ?')
+    const ledger = rawMain(core.services)
+      .prepare('select principal_id from usage_ledger where run_id = ?')
       .all(run.id) as Array<{ principal_id: string | null }>;
     expect(ledger.length).toBeGreaterThan(0);
     expect(ledger.every((row) => row.principal_id === 'mbr_A')).toBe(true);
@@ -84,8 +86,8 @@ describe('run / usage principal attribution', () => {
       inputTokens: 3,
       outputTokens: 4,
     });
-    const row = core.services
-      .mainDb!.prepare('select principal_id from usage_ledger where run_id = ?')
+    const row = rawMain(core.services)
+      .prepare('select principal_id from usage_ledger where run_id = ?')
       .get('run_does_not_exist') as { principal_id: string | null };
     // The run cannot be resolved → no principal (not a crash, not a guess).
     expect(row.principal_id).toBeNull();
@@ -107,13 +109,13 @@ describe('run / usage principal attribution', () => {
     expect(sent.message.senderPrincipalId ?? null).toBeNull();
     const run = await waitForRun(core, conv.id, 'completed');
 
-    const runRow = core.services
-      .runsDb!.prepare('select principal_id from runs where id = ?')
+    const runRow = rawRuns(core.services)
+      .prepare('select principal_id from runs where id = ?')
       .get(run.id) as { principal_id: string | null };
     expect(runRow.principal_id).toBeNull();
 
-    const ledger = core.services
-      .mainDb!.prepare('select principal_id from usage_ledger where run_id = ?')
+    const ledger = rawMain(core.services)
+      .prepare('select principal_id from usage_ledger where run_id = ?')
       .all(run.id) as Array<{ principal_id: string | null }>;
     expect(ledger.length).toBeGreaterThan(0);
     expect(ledger.every((row) => row.principal_id === null)).toBe(true);

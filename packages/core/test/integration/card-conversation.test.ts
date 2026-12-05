@@ -4,6 +4,8 @@ import { createTestStack, makeBot, makeProject, waitFor, type TestStack } from '
 import type { BoardService } from '../../src/board/board-service.js';
 import type { ConversationsService } from '../../src/domain/conversations.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Card conversations (P2 B2): one open chat per card, hidden from lists,
  * the address book, direct-chat queries, and share targets.
@@ -35,8 +37,8 @@ function conversations(): ConversationsService {
 }
 
 function openCount(cardTodoId: string): number {
-  const row = stack.core.services
-    .mainDb!.prepare(
+  const row = rawMain(stack.core.services)
+    .prepare(
       "select count(*) as n from conversations where type = 'card' and card_todo_id = ? and read_only = 0",
     )
     .get(cardTodoId) as { n: number };
@@ -77,8 +79,8 @@ describe('ensureCardConversation', () => {
       { label: 'conversation.updated for the card chat' },
     );
     expect(events.map((conversation) => conversation.id)).toContain(created.conversation.id);
-    const member = stack.core.services
-      .mainDb!.prepare('select bot_id from conversation_members where conversation_id = ?')
+    const member = rawMain(stack.core.services)
+      .prepare('select bot_id from conversation_members where conversation_id = ?')
       .get(created.conversation.id) as { bot_id: string };
     expect(member.bot_id).toBe(leadId);
 
@@ -136,8 +138,8 @@ describe('ensureCardConversation', () => {
     const open = await conversations().openCardConversation(todoId);
     expect(open).not.toBeNull();
     expect(() => {
-      stack.core.services
-        .mainDb!.prepare(
+      rawMain(stack.core.services)
+        .prepare(
           `insert into conversations
            (id, type, title, direct_bot_id, parent_project_id, card_todo_id, created_at)
          values ('conv_second_open', 'card', 'x', ?, ?, ?, 1)`,

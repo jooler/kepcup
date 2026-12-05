@@ -11,6 +11,8 @@ import {
   type CatalogEnv,
 } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P1 §5.4：目录连接的管理 RPC 与 McpService 的目录连接来源——`apps.catalog.list`、
  * `apps.connections.update / tools / reviewTools / setToolPolicy / grants`、`apps.grants.revoke`、
@@ -370,8 +372,8 @@ describe('tools, review and policy', () => {
 
     await core.rpc.call('apps.connections.reviewTools', { connectionId: id, accept: ['echo'] });
     expect((await core.services.apps!.store.get(id))!.status).toBe('connected');
-    const audit = (await core.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'app_tools_review'")
+    const audit = (await rawMain(core.services)
+      .prepare("select detail_json from audit_log where action = 'app_tools_review'")
       .all()) as Array<{ detail_json: string }>;
     expect(audit.length).toBeGreaterThanOrEqual(2);
   });
@@ -468,7 +470,7 @@ describe('custom servers: test → save → approve, and orphan cleanup', () => 
     await openServer(env, [ECHO]);
     const server = (await core.services.mcp!.serverFor('open'))!;
     await core.services.mcp!.listTools(server);
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     const count = async (): Promise<number> =>
       (
         (await db

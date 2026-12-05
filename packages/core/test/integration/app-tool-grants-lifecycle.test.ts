@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, makeProject, openDirect, type TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P1 app_tool_grants 的清理级联（真实 core）：Bot 删除撤销其全部授权；Bot 被移出群撤销
  * 其在该对话的授权（Bot 级保留）；对话删除由外键级联删除授权行。
@@ -80,8 +82,8 @@ describe('app tool grants cleanup', () => {
 
     await core.rpc.call('conversations.delete', { id: g1.id });
 
-    const rows = services
-      .mainDb!.prepare('select id from app_tool_grants order by id')
+    const rows = rawMain(services)
+      .prepare('select id from app_tool_grants order by id')
       .all() as Array<{ id: string }>;
     expect(rows.map((row) => row.id).sort()).toEqual([survivor.id, botWide.id].sort());
   });

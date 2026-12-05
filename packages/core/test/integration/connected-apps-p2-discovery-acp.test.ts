@@ -24,6 +24,8 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P2 §6.3 / D91 on the host bridge: an external-agent Bot whose apps carry more than
  * EXTERNAL_TOOLS_INLINE_MAX tools sees only `capability_search` / `capability_call` (+ the request
@@ -196,8 +198,8 @@ describe('§6.3 ACP', () => {
         .replyToolCall('start_task', () => {
           // Tool args resolve synchronously in the mock model; read the latest
           // user row through the DB handle (the message accessor is async now).
-          const source = core.services
-            .mainDb!.prepare(
+          const source = rawMain(core.services)
+            .prepare(
               "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
             )
             .get(conv.id) as { id: string } | undefined;
@@ -284,8 +286,8 @@ describe('§6.3 ACP', () => {
         .replyToolCall('start_task', () => {
           // Tool args resolve synchronously in the mock model; read the latest
           // user row through the DB handle (the message accessor is async now).
-          const source = core.services
-            .mainDb!.prepare(
+          const source = rawMain(core.services)
+            .prepare(
               "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
             )
             .get(conv.id) as { id: string } | undefined;
@@ -334,8 +336,8 @@ describe('§6.3 ACP', () => {
         .replyToolCall('start_task', () => {
           // Tool args resolve synchronously in the mock model; read the latest
           // user row through the DB handle (the message accessor is async now).
-          const source = core.services
-            .mainDb!.prepare(
+          const source = rawMain(core.services)
+            .prepare(
               "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
             )
             .get(conv.id) as { id: string } | undefined;

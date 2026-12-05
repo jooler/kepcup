@@ -13,6 +13,8 @@ import {
 import type { RunIdentity } from '../../src/agent/types.js';
 import { WIDGET_TEMPLATES } from '../../src/widgets/templates/index.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D87 制作 loop 端到端（真实 core + 脚本化模型）：任务调 widget_craft → 制作 loop 的 SPEC /
  * BUILD 阶段各是一条 `widget_authoring` 子 run（parent_run_id = 任务）→ 宿主 GATE → 交付
@@ -151,10 +153,8 @@ describe('widget_craft end to end (D87)', () => {
       card!.content as unknown as { widget: { widgetId: string; checkStatus: string } }
     ).widget;
     expect(widget.checkStatus).toBe('unverified');
-    const version = stack.core.services
-      .mainDb!.prepare(
-        'select check_status, check_summary_json from widget_versions where widget_id = ?',
-      )
+    const version = rawMain(stack.core.services)
+      .prepare('select check_status, check_summary_json from widget_versions where widget_id = ?')
       .get(widget.widgetId) as { check_status: string; check_summary_json: string };
     expect(version.check_status).toBe('unverified');
     expect(JSON.parse(version.check_summary_json)).toMatchObject({

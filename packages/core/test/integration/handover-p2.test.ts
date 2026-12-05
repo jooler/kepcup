@@ -25,6 +25,8 @@ import { commitWikiTree } from '../../src/wiki/git.js';
 import { formatInspection } from '../../src/tools/handover-tools.js';
 import { JobRetryLaterError } from '../../src/domain/jobs.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D88 P2（docs/design/37 §3.2、§6；todo/bot-handover.md §5）：Wiki 与组件在后台
  * `handover_copy` 作业里复制——作业完成前卡片保持「执行中」、交接说明不写；页面 + 引用的
@@ -134,7 +136,7 @@ async function seedWidgets(
     runId: 'run_w2',
   });
   if (!updated.ok) throw new Error(updated.message);
-  const db = stack.core.services.mainDb!;
+  const db = rawMain(stack.core.services);
   db.prepare(
     "update widget_versions set queries_reviewed_at = 12345, check_status = 'passed' where widget_id = ? and version = 2",
   ).run(created.widgetId);
@@ -183,8 +185,8 @@ function eventsOf(messages: Message[], event: string): Message[] {
 }
 
 function copyJobs(stack: TestStack): Array<{ id: string; status: string; attempts: number }> {
-  return stack.core.services
-    .mainDb!.prepare(
+  return rawMain(stack.core.services)
+    .prepare(
       "select id, status, attempts from jobs where type = 'handover_copy' order by created_at",
     )
     .all() as Array<{ id: string; status: string; attempts: number }>;
@@ -335,8 +337,8 @@ describe('bot asset handover P2 (D88)', () => {
       hits: Array<{ path: string }>;
     };
     expect(hits.hits.map((hit) => hit.path)).toEqual(['pages/ops/runbook.md']);
-    const lint = core.services
-      .mainDb!.prepare("select payload_json from jobs where type = 'wiki_lint' and bot_id = ?")
+    const lint = rawMain(core.services)
+      .prepare("select payload_json from jobs where type = 'wiki_lint' and bot_id = ?")
       .all(beta.id) as Array<{ payload_json: string }>;
     expect(lint.map((row) => JSON.parse(row.payload_json).trigger)).toContain('handover');
 
@@ -353,7 +355,7 @@ describe('bot asset handover P2 (D88)', () => {
       checkStatus: 'passed',
     });
     expect(copy.widgetId).not.toBe(widgetId);
-    const db = core.services.mainDb!;
+    const db = rawMain(core.services);
     const versions = (id: string) =>
       db
         .prepare(
@@ -405,8 +407,8 @@ describe('bot asset handover P2 (D88)', () => {
     // 模拟「作业认领后、复制到一半时进程崩溃」：作业 running，页已经落进 B 的 Wiki 但没提交；
     // 组件已复制（事务提交了、还没来得及记账）。
     const job = copyJobs(stack)[0]!;
-    core.services
-      .mainDb!.prepare("update jobs set status = 'running', attempts = 1 where id = ?")
+    rawMain(core.services)
+      .prepare("update jobs set status = 'running', attempts = 1 where id = ?")
       .run(job.id);
     await initWiki(core.services.paths, { kind: 'bot', id: beta.id }, {
       info() {},
@@ -524,8 +526,8 @@ describe('bot asset handover P2 (D88)', () => {
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     await waitFor(() => (copyJobs(stack).length > 0 ? true : null), { label: 'handover_copy job' });
     const payloadJson = (
-      core.services
-        .mainDb!.prepare("select payload_json from jobs where type = 'handover_copy'")
+      rawMain(core.services)
+        .prepare("select payload_json from jobs where type = 'handover_copy'")
         .get() as { payload_json: string }
     ).payload_json;
 
@@ -550,8 +552,8 @@ describe('bot asset handover P2 (D88)', () => {
     expect(existsSync(betaHome)).toBe(false);
     const widgetRows = () =>
       (
-        core.services
-          .mainDb!.prepare('select count(*) as n from widgets where bot_id = ?')
+        rawMain(core.services)
+          .prepare('select count(*) as n from widgets where bot_id = ?')
           .get(beta.id) as { n: number }
       ).n;
     expect(widgetRows()).toBe(0);
@@ -581,8 +583,8 @@ describe('bot asset handover P2 (D88)', () => {
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
     await waitFor(() => (copyJobs(stack).length > 0 ? true : null), { label: 'handover_copy job' });
     const job = copyJobs(stack)[0]!;
-    core.services
-      .mainDb!.prepare(
+    rawMain(core.services)
+      .prepare(
         "update jobs set status = 'failed', attempts = 3, last_error = 'process died' where id = ?",
       )
       .run(job.id);
@@ -625,8 +627,8 @@ describe('bot asset handover P2 (D88)', () => {
     core.services.jobsRunner!.start();
     const row = await waitFor(
       () => {
-        const job = core.services
-          .mainDb!.prepare(
+        const job = rawMain(core.services)
+          .prepare(
             "select status, attempts, run_after, payload_json from jobs where type = 'handover_copy'",
           )
           .get() as { status: string; attempts: number; run_after: number; payload_json: string };

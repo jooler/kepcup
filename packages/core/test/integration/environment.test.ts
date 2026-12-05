@@ -34,6 +34,8 @@ import type { Approval, EnvInstall, Run } from '@kepcup/shared';
 import type { Catalog } from '../../src/env/catalog.js';
 import { resolvePaths, toolchainPathFor } from '../../src/infra/paths.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 const stacks: TestStack[] = [];
 const fileServers: Array<{ stop(): Promise<void> }> = [];
 
@@ -862,7 +864,7 @@ describe('environment manager (P06)', () => {
       const { core } = stack;
 
       // 伪造一次崩溃残留：一行 installing + 半个目录。
-      const mainDb = core.services.mainDb!;
+      const mainDb = rawMain(core.services);
       mainDb
         .prepare(
           "insert into env_installs (id, item, version, rel_path, status, requested_by) values ('env_TEST00000000000000000000', 'fakeuv', '1.0.0', 'fakeuv/1.0.0', 'installing', 'bot_X')",

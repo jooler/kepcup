@@ -25,6 +25,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 外部智能体 P4 B 部分（todo/acp-external-agents.md §7.1，D72 + D58）：
  * 结构化 setup 失败 `{kind:'agent', agentId, reason}` → 完成设置 → runs.retry
@@ -136,8 +138,8 @@ describe('external agent in-chat setup (P4-B, D58)', () => {
     // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
       (
-        stack.core.services
-          .mainDb!.prepare(
+        rawMain(stack.core.services)
+          .prepare(
             "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
           )
           .all(conv.id) as Array<{ id: string }>
@@ -217,8 +219,8 @@ describe('external agent in-chat setup (P4-B, D58)', () => {
     // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
       (
-        stack.core.services
-          .mainDb!.prepare(
+        rawMain(stack.core.services)
+          .prepare(
             "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
           )
           .all(conv.id) as Array<{ id: string }>
@@ -311,8 +313,8 @@ describe('agent failures after visible work stay ordinary failures (review #4)',
     // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
       (
-        stack.core.services
-          .mainDb!.prepare(
+        rawMain(stack.core.services)
+          .prepare(
             "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
           )
           .all(conv.id) as Array<{ id: string }>
