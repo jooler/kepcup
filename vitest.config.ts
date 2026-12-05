@@ -26,6 +26,9 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      '@kepcup/core-postgres': fileURLToPath(
+        new URL('./packages/core-postgres/src/index.ts', import.meta.url),
+      ),
       '@kepcup/testkit': fileURLToPath(new URL('./packages/testkit/src/index.ts', import.meta.url)),
     },
   },
@@ -54,6 +57,16 @@ export default defineConfig({
         test: {
           name: 'testkit',
           include: ['packages/testkit/test/**/*.test.ts'],
+          setupFiles: ['./vitest.setup.ts'],
+        },
+      },
+      // P2 dual-database: the PostgreSQL DatabaseProvider (@kepcup/core-postgres).
+      // Real-database cases use the testkit PG helper and skip only when no test
+      // database is reachable (see packages/core-postgres/test/pg.ts).
+      {
+        test: {
+          name: 'core-postgres',
+          include: ['packages/core-postgres/test/**/*.test.ts'],
           setupFiles: ['./vitest.setup.ts'],
         },
       },
