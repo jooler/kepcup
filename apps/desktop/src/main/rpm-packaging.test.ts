@@ -31,7 +31,8 @@ function topLevelBlock(yml: string, key: string): string {
   if (start < 0) throw new Error(`missing top-level ${key}:`);
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {
-    if (/^[A-Za-z]/.test(lines[i])) {
+    const line = lines[i];
+    if (line !== undefined && /^[A-Za-z]/.test(line)) {
       end = i;
       break;
     }
@@ -47,10 +48,11 @@ function indentedList(block: string, key: string): string[] {
   const items: string[] = [];
   for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i];
+    if (line === undefined) continue;
     if (line === '' || line.startsWith('  #') || line.startsWith('    #')) continue;
-    const item = /^ {4}- (.*)$/.exec(line);
-    if (item) {
-      items.push(unquote(item[1]));
+    const value = /^ {4}- (.*)$/.exec(line)?.[1];
+    if (value !== undefined) {
+      items.push(unquote(value));
       continue;
     }
     // 下一个同级键，或顶层注释（rpm 块后面的分节标题）。
