@@ -1204,6 +1204,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taskSweepTimer = null;
       if (worktreeReaperTimer !== null) clearInterval(worktreeReaperTimer);
       worktreeReaperTimer = null;
+      // Environment installs are fire-and-forget (approval callback / settings
+      // download). Drain them (including the post-install publish and the
+      // embedding-model rebuild callback) before memory and the database close,
+      // so they cannot write a row or publish after DB_CLOSED.
+      try {
+        await services.environment?.settle();
+      } catch {
+        // settle() already swallows per-install errors; never block shutdown.
+      }
       try {
         await services.memory?.closeAll();
       } catch {
@@ -1329,6 +1338,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // Assigned before anything is opened: a boot that fails later still goes
     // through close(), which then releases whatever the provider did open.
     services.dbProvider = provider;
+    // File-level pre-migration backup is executed by the SQLite provider's
+    // openMain. An external provider reporting false (PostgreSQL) has no file
+    // to back up or restore; core must not expect backups/ to exist for it.
+    if (provider.supportsFileBackup === false) {
+      logger.info(
+        { supportsFileBackup: false },
+        'database provider has no file-level backup; relying on external snapshots',
+      );
+    }
     const mainDb = await provider.openMain();
     const runsDb = await provider.openRuns();
 

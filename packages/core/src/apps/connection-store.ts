@@ -2,6 +2,7 @@ import { AppError, newId, type AppConnection, type AppConnectionStatus } from '@
 import type { OAuthServerInfo } from '@earendil-works/pi-mcp/oauth';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlIs } from '../domain/dialect.js';
 
 /**
  * `app_connections` / `oauth_clients` 的行级访问（D73 P0，design 29 §12）。
@@ -275,7 +276,7 @@ export class AppConnectionStore {
             .get(connectorId)
         : await this.#db
             .prepare(
-              'select * from app_connections where connector_id = ? and account_sub is ? order by created_at, id',
+              `select * from app_connections where connector_id = ? and ${sqlIs(this.#db.dialect, 'account_sub')} order by created_at, id`,
             )
             .get(connectorId, accountSub)
     ) as ConnectionRow | undefined;

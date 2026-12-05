@@ -86,6 +86,11 @@ export interface ProfileStoreDeps {
  * curation job and the user's direct edits (profile.update/retract RPC) both
  * go through these methods.
  *
+ * `profile_fts` is an FTS5 virtual table, so PostgreSQL has no such table until
+ * P3 builds the search index; the writes below skip it on that dialect instead
+ * of failing every profile edit. Reads never go through it (list/get use
+ * profile_items), so nothing else degrades.
+ *
  * Every read/write is scoped by `principalKey` (62.11 C11): one profile domain
  * per human principal, `''` = the single-user bucket. Defaults keep the
  * pre-principal call sites byte-compatible.
@@ -97,6 +102,11 @@ export class ProfileStore {
   constructor(deps: ProfileStoreDeps) {
     this.#db = deps.db;
     this.#clock = deps.clock;
+  }
+
+  /** `profile_fts` exists on SQLite only until P3 adds the PostgreSQL index. */
+  get #ftsSupported(): boolean {
+    return this.#db.dialect !== 'postgres';
   }
 
   /**
@@ -163,9 +173,11 @@ export class ProfileStore {
         now,
         now,
       );
-    await this.#db
-      .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-      .run(segmentForFts(input.content), id);
+    if (this.#ftsSupported) {
+      await this.#db
+        .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
+        .run(segmentForFts(input.content), id);
+    }
     return await this.#readBack(id);
   }
 
@@ -176,10 +188,12 @@ export class ProfileStore {
         'update profile_items set content = ?, updated_at = ? where id = ? and principal_key = ?',
       )
       .run(content, this.#clock(), id, principalKey);
-    await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
-    await this.#db
-      .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-      .run(segmentForFts(content), id);
+    if (this.#ftsSupported) {
+      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+      await this.#db
+        .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
+        .run(segmentForFts(content), id);
+    }
     return await this.#readBack(id);
   }
 
@@ -203,7 +217,9 @@ export class ProfileStore {
         "update profile_items set status = 'superseded', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    if (this.#ftsSupported) {
+      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    }
   }
 
   async retract(id: string, principalKey = ''): Promise<void> {
@@ -212,7 +228,9 @@ export class ProfileStore {
         "update profile_items set status = 'retracted', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    if (this.#ftsSupported) {
+      await this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    }
   }
 
   // --- card ------------------------------------------------------------------

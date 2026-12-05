@@ -16,6 +16,7 @@ import {
   type ScheduleReceiptSnapshot,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlIs } from '../domain/dialect.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { localDayStart, nextLocalMidnight } from '../memory/local-date.js';
@@ -1541,7 +1542,7 @@ export class ScheduleService {
       .prepare(
         `select 1 from schedules
          where bot_id = ? and id != ? and kind = ? and note = ? and title = ? and origin = ?
-           and run_at is ? and cron is ? and timezone = ? and created_at >= ?
+           and ${sqlIs(this.#deps.db.dialect, 'run_at')} and ${sqlIs(this.#deps.db.dialect, 'cron')} and timezone = ? and created_at >= ?
          limit 1`,
       )
       .get(

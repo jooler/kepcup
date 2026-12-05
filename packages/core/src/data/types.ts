@@ -209,6 +209,17 @@ export interface DatabaseProvider {
    * `runMigrations` migration set.
    */
   openWiki(projectId: string): Promise<Database>;
+  /**
+   * Whether core's file-level pre-migration backup applies to this provider.
+   *
+   * Omitted or `true` means the provider keeps its data in files that can be
+   * snapshotted and restored by the SQLite backup code; `false` means backups
+   * are the deployment's responsibility (for example a PostgreSQL server's
+   * `pg_dump` / managed snapshots), so core must not create or restore a
+   * file-level backup. This is an additive P2 capability flag; providers that
+   * predate it keep the `true` semantics.
+   */
+  readonly supportsFileBackup?: boolean;
   /** Closes every handle this provider opened. */
   close(): Promise<void>;
 }

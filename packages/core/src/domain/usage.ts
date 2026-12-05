@@ -1,5 +1,5 @@
 import { newId, type LoopType } from '@kepcup/shared';
-import type { Database } from '../data/types.js';
+import type { Database, SqlDialect } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 export interface UsageRecordInput {
@@ -209,8 +209,29 @@ function enumerateLocalDayKeys(start: string, end: string): string[] {
 /** A chat session ends after this much silence between two text messages. */
 export const CHAT_SESSION_GAP_MS = 30 * 60 * 1000;
 
-/** Local-day expression shared by every usage aggregation (SQLite localtime). */
-const LOCAL_DAY = "date(created_at / 1000, 'unixepoch', 'localtime')";
+/**
+ * Local-day expression shared by every usage aggregation.
+ *
+ * SQLite renders it with `localtime`; PostgreSQL uses the connection's session
+ * TimeZone (the deployment sets it, e.g. `options=-c timezone=Asia/Shanghai` in
+ * the DSN), so both dialects bucket a ledger row by the app's local date.
+ */
+function localDay(dialect: SqlDialect, column = 'created_at'): string {
+  return dialect === 'postgres'
+    ? `to_char(to_timestamp(${column} / 1000.0), 'YYYY-MM-DD')`
+    : `date(${column} / 1000, 'unixepoch', 'localtime')`;
+}
+
+/**
+ * Integer aggregate. PostgreSQL's `sum(bigint)` is `numeric`, which `pg` hands
+ * back as a string, so it is cast back to `bigint`; SQLite keeps the original
+ * `coalesce(sum(...), 0)` text (a `cast(... as bigint)` could also truncate a
+ * hypothetical REAL sum).
+ */
+function sumOf(dialect: SqlDialect, expr: string): string {
+  const sum = `coalesce(sum(${expr}), 0)`;
+  return dialect === 'postgres' ? `cast(${sum} as bigint)` : sum;
+}
 
 /** One usage ledger row rolled up per run (任务详情页的上下文用量). */
 export interface RunUsageTotals {
@@ -306,7 +327,7 @@ export class UsageService {
   async totalByRun(runId: string): Promise<{ input: number; output: number }> {
     const row = (await this.db
       .prepare(
-        'select coalesce(sum(input_tokens), 0) as i, coalesce(sum(output_tokens), 0) as o from usage_ledger where run_id = ?',
+        `select ${sumOf(this.db.dialect, 'input_tokens')} as i, ${sumOf(this.db.dialect, 'output_tokens')} as o from usage_ledger where run_id = ?`,
       )
       .get(runId)) as { i: number; o: number };
     return { input: row.i, output: row.o };
@@ -332,10 +353,10 @@ export class UsageService {
   ): Promise<RunUsageTotals | null> {
     const totals = (await this.db
       .prepare(
-        `select coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o,
-                coalesce(sum(cache_read_tokens), 0) as cr,
-                coalesce(sum(cache_write_tokens), 0) as cw,
+        `select ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls
            from usage_ledger
           where run_id = ?`,
@@ -413,8 +434,8 @@ export class UsageService {
       run_id: string | null;
     }>;
     const runTokens = this.db.prepare(
-      `select coalesce(sum(input_tokens), 0) as i,
-              coalesce(sum(output_tokens), 0) as o,
+      `select ${sumOf(this.db.dialect, 'input_tokens')} as i,
+              ${sumOf(this.db.dialect, 'output_tokens')} as o,
               count(*) as calls
          from usage_ledger
         where run_id = ? and loop_type = 'conversation_compaction'`,
@@ -463,10 +484,10 @@ export class UsageService {
 
     const dailyRows = (await this.db
       .prepare(
-        `select ${LOCAL_DAY} as day,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(cache_read_tokens), 0) as cr,
-                coalesce(sum(cache_write_tokens), 0) as cw,
+        `select ${localDay(this.db.dialect)} as day,
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls
            from usage_ledger
           where created_at >= ? and loop_type = 'turn'
@@ -478,8 +499,8 @@ export class UsageService {
     // 日期边界同样走 SQLite localtime，避免 JS / SQLite 时区口径不一致。
     const bounds = (await this.db
       .prepare(
-        `select date(? / 1000, 'unixepoch', 'localtime') as start,
-                date(? / 1000, 'unixepoch', 'localtime') as end`,
+        `select ${localDay(this.db.dialect, '?')} as start,
+                ${localDay(this.db.dialect, '?')} as end`,
       )
       .get(since, this.clock.now())) as { start: string; end: string };
     const daily = enumerateLocalDayKeys(bounds.start, bounds.end).map(
@@ -517,14 +538,14 @@ export class UsageService {
     const hasTypes = filter?.conversationTypes !== undefined && filter.conversationTypes.length > 0;
     const types = hasTypes ? (filter!.conversationTypes as readonly string[]) : [];
     // join conversations 时 created_at 两表都有：一律用 u. 限定（本地日口径与
-    // LOCAL_DAY 相同，见 62.11 C7 注释）。
+    // localDay 相同，见 62.11 C7 注释）。
     const sql = `
-      select date(u.created_at / 1000, 'unixepoch', 'localtime') as day,
+      select ${localDay(this.db.dialect, 'u.created_at')} as day,
              count(*) as calls,
-             coalesce(sum(u.input_tokens), 0) as inputTokens,
-             coalesce(sum(u.output_tokens), 0) as outputTokens,
-             coalesce(sum(u.cache_read_tokens), 0) as cacheReadTokens,
-             coalesce(sum(u.cache_write_tokens), 0) as cacheWriteTokens,
+             ${sumOf(this.db.dialect, 'u.input_tokens')} as inputTokens,
+             ${sumOf(this.db.dialect, 'u.output_tokens')} as outputTokens,
+             ${sumOf(this.db.dialect, 'u.cache_read_tokens')} as cacheReadTokens,
+             ${sumOf(this.db.dialect, 'u.cache_write_tokens')} as cacheWriteTokens,
              coalesce(sum(u.cost_usd), 0) as costUsd
         from usage_ledger u
         ${hasTypes ? 'join conversations c on c.id = u.conversation_id' : ''}
@@ -640,11 +661,11 @@ export class UsageService {
   async dailyTotals(): Promise<UsageDailyTotal[]> {
     const rows = (await this.db
       .prepare(
-        `select ${LOCAL_DAY} as day,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o,
-                coalesce(sum(cache_read_tokens), 0) as cr,
-                coalesce(sum(cache_write_tokens), 0) as cw,
+        `select ${localDay(this.db.dialect)} as day,
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
+                ${sumOf(this.db.dialect, 'cache_read_tokens')} as cr,
+                ${sumOf(this.db.dialect, 'cache_write_tokens')} as cw,
                 count(*) as calls,
                 sum(cost_usd) as cost
            from usage_ledger
@@ -678,8 +699,8 @@ export class UsageService {
       .prepare(
         `select provider,
                 model,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o,
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
                 count(*) as calls,
                 sum(cost_usd) as cost
            from usage_ledger
@@ -710,11 +731,11 @@ export class UsageService {
   async dailyByModel(since: number): Promise<UsageDailyModelRow[]> {
     const rows = (await this.db
       .prepare(
-        `select ${LOCAL_DAY} as day,
+        `select ${localDay(this.db.dialect)} as day,
                 provider,
                 model,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o
            from usage_ledger
           where created_at >= ?
           group by day, provider, model
@@ -742,8 +763,8 @@ export class UsageService {
     const rows = (await this.db
       .prepare(
         `select loop_type,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o,
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
                 count(*) as calls
            from usage_ledger
           where created_at >= ?
@@ -765,8 +786,8 @@ export class UsageService {
     const rows = (await this.db
       .prepare(
         `select bot_id,
-                coalesce(sum(input_tokens), 0) as i,
-                coalesce(sum(output_tokens), 0) as o,
+                ${sumOf(this.db.dialect, 'input_tokens')} as i,
+                ${sumOf(this.db.dialect, 'output_tokens')} as o,
                 count(*) as calls
            from usage_ledger
           where created_at >= ?
@@ -793,9 +814,9 @@ export class UsageService {
     const rows = (await this.db
       .prepare(
         `select tool_name,
-                coalesce(sum(result_tokens), 0) as r,
-                coalesce(sum(call_tokens), 0) as c,
-                coalesce(sum(calls), 0) as n
+                ${sumOf(this.db.dialect, 'result_tokens')} as r,
+                ${sumOf(this.db.dialect, 'call_tokens')} as c,
+                ${sumOf(this.db.dialect, 'calls')} as n
            from tool_usage_ledger
           where created_at >= ? and loop_type = 'task'
           group by tool_name

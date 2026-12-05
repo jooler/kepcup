@@ -1,5 +1,6 @@
 import type { PluginItemKind } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { sqlInsertIgnore } from '../domain/dialect.js';
 
 /**
  * Ledger for the plugin system (D104, docs/design/51-plugin-system.md §7):
@@ -223,7 +224,12 @@ export class PluginStore {
   /** Registers a projected item BEFORE it is written; idempotent. */
   async addItem(pluginId: string, kind: PluginItemKind, ref: string): Promise<void> {
     await this.#db
-      .prepare('insert or ignore into plugin_items (plugin_id, kind, ref) values (?, ?, ?)')
+      .prepare(
+        sqlInsertIgnore(
+          this.#db.dialect,
+          'insert into plugin_items (plugin_id, kind, ref) values (?, ?, ?)',
+        ),
+      )
       .run(pluginId, kind, ref);
   }
 

@@ -46,6 +46,7 @@ function newManager(masterKey: Buffer = randomBytes(32)): MemoryDbManager {
   return new MemoryDbManager({
     paths,
     provider: createSqliteProvider({ paths, masterKey }),
+    dialect: 'sqlite',
     clock,
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
   });
@@ -72,8 +73,7 @@ describe('memory store (memory.db 领域层)', () => {
     expect(hits.map((entry) => entry.id)).toContain(item.id);
     expect(await store.searchFts('完全不相关的话题词组', 20)).toHaveLength(0);
 
-    const files = manager.exists('bot_a');
-    expect(files).toBe(true);
+    expect(await manager.exists('bot_a')).toBe(true);
     await manager.closeAll();
   });
 

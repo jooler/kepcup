@@ -2,21 +2,29 @@ import { existsSync } from 'node:fs';
 import { MEMORY_DB_POOL_MAX } from '@kepcup/shared';
 import type { CoreLogger } from '../infra/logger.js';
 import { botMemoryDbPath, type AppPaths } from '../infra/paths.js';
-import type { DatabaseProvider } from '../data/types.js';
+import type { DatabaseProvider, SqlDialect } from '../data/types.js';
 import { MemoryStore } from './store.js';
 
 export interface MemoryDbManagerDeps {
   paths: AppPaths;
   /** Opens the per-bot memory databases, migrations applied. */
   provider: DatabaseProvider;
+  /**
+   * Dialect of the provider's handles: SQLite keeps one `memory.db` file per
+   * bot, PostgreSQL shares one `${prefix}_memory` schema for every bot (so
+   * "has a memory database" means "has rows of its own" there).
+   */
+  dialect: SqlDialect;
   clock: () => number;
   logger: CoreLogger;
 }
 
 /**
- * Opens per-bot memory.db on demand through the provider (encrypted, migrated
- * from migrations/memory/) and keeps at most MEMORY_DB_POOL_MAX connections,
- * closing the least recently used one (docs/dev/phases/P07-memory.md 范围).
+ * Opens the bot memory stores on demand through the provider and keeps at most
+ * MEMORY_DB_POOL_MAX connections, closing the least recently used one
+ * (docs/dev/phases/P07-memory.md 范围). SQLite: one encrypted `memory.db` per
+ * bot, migrated from `migrations/memory/`. PostgreSQL: one shared memory
+ * schema for all bots, every row scoped by `bot_id`.
  */
 export class MemoryDbManager {
   readonly #deps: MemoryDbManagerDeps;
@@ -53,9 +61,29 @@ export class MemoryDbManager {
     return pending;
   }
 
-  /** True when the bot's memory database file exists on disk (no open). */
-  exists(botId: string): boolean {
-    return existsSync(botMemoryDbPath(this.#deps.paths, botId));
+  /**
+   * Whether the bot has memory of its own; never creates a SQLite database.
+   *
+   * SQLite: the bot's `bots/<id>/memory.db` file exists. PostgreSQL: the
+   * `${prefix}_memory` schema is shared by every bot and always exists after
+   * the first open, so the question is whether this bot has written anything
+   * into it — at least one `memory_items` or `memory_meta` row with its
+   * `bot_id`. Opening the PostgreSQL store is harmless: it is one shared
+   * handle for all bots, not a per-bot resource.
+   */
+  async exists(botId: string): Promise<boolean> {
+    if (this.#deps.dialect === 'sqlite') {
+      return existsSync(botMemoryDbPath(this.#deps.paths, botId));
+    }
+    const db = await this.#deps.provider.openMemory(botId);
+    const row = await db
+      .prepare(
+        `select
+           (case when exists (select 1 from memory_items where bot_id = ?) then 1 else 0 end) as has_items,
+           (case when exists (select 1 from memory_meta where bot_id = ?) then 1 else 0 end) as has_meta`,
+      )
+      .get<{ has_items: number; has_meta: number }>(botId, botId);
+    return row !== undefined && (row.has_items === 1 || row.has_meta === 1);
   }
 
   /** Currently open connections (pool cap observable for tests/ops). */

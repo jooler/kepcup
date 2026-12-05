@@ -8,6 +8,7 @@ import type {
   ConversationsService,
 } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
+import { sqlMax } from '../domain/dialect.js';
 import type { Orchestrator } from '../dispatch/orchestrator.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
 import type { PrincipalDirectory } from './types.js';
@@ -215,7 +216,7 @@ export class PrincipalOps {
         // (mirrors messages.append for non-ephemeral cards).
         await tx
           .prepare(
-            'update conversations set last_seq = ?, last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
+            `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
           )
           .run(seq, now, conversationId);
         created.message = {

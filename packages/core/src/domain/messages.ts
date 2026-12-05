@@ -28,8 +28,19 @@ import {
   type WidgetCard,
 } from '@kepcup/shared';
 import { buildFtsQuery, segmentForFts } from '../infra/text-segment.js';
-import type { Database } from '../data/types.js';
+import type { Database, SqlDialect } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import { sqlJsonFlag, sqlJsonText, sqlMax, sqlTrimAsciiWhitespace } from './dialect.js';
+
+/**
+ * Full-text indexing is PostgreSQL P3 work. Until then a PostgreSQL core skips
+ * the `messages_fts` rows (the table does not exist) and `search` returns an
+ * empty result instead of failing: main-path writes stay usable, search is the
+ * documented degraded capability.
+ */
+function ftsSupported(db: Database): boolean {
+  return db.dialect !== 'postgres';
+}
 
 interface MessageRow {
   id: string;
@@ -446,10 +457,14 @@ function viewerFilter(viewerBotId: string | null, alias = ''): { sql: string; pa
  * Bot 上下文排除：中途权限卡（含 record 折叠记录）只是当前会话界面的内存态
  * 提示，从不属于进入模型的对话内容——读取路径与旧版本留下的存量行都不受影响。
  */
-function ephemeralCardExcludeFilter(alias = ''): { sql: string; params: string[] } {
+function ephemeralCardExcludeFilter(
+  dialect: SqlDialect,
+  alias = '',
+): { sql: string; params: string[] } {
   const ephemeralCards = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+  const cardType = sqlJsonText(dialect, `${alias}content_json`, '$.cardType');
   return {
-    sql: `not (${alias}kind = 'card' and coalesce(json_extract(${alias}content_json, '$.cardType'), '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
+    sql: `not (${alias}kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
     params: [...ephemeralCards],
   };
 }
@@ -462,13 +477,18 @@ function ephemeralCardExcludeFilter(alias = ''): { sql: string; params: string[]
  * 需要时经 `get_messages_around` / search 取回。判别式与渲染端
  * （ChatMessageRow）一致：run_id 为空视为任务自己发的行，不算转发。
  */
-function forwardedResultExcludeFilter(alias = ''): { sql: string; params: string[] } {
+function forwardedResultExcludeFilter(
+  dialect: SqlDialect,
+  alias = '',
+): { sql: string; params: string[] } {
   const c = (expr: string) => `${alias}${expr}`;
+  const origin = sqlJsonText(dialect, c('content_json'), '$.origin');
+  const taskId = sqlJsonText(dialect, c('content_json'), '$.taskId');
   return {
     sql:
-      `not (${c('kind')} = 'text' and coalesce(json_extract(${c('content_json')}, '$.origin'), '') = 'task' ` +
-      `and json_extract(${c('content_json')}, '$.taskId') is not null ` +
-      `and ${c('run_id')} is not null and ${c('run_id')} != json_extract(${c('content_json')}, '$.taskId'))`,
+      `not (${c('kind')} = 'text' and coalesce(${origin}, '') = 'task' ` +
+      `and ${taskId} is not null ` +
+      `and ${c('run_id')} is not null and ${c('run_id')} != ${taskId})`,
     params: [],
   };
 }
@@ -490,21 +510,25 @@ function composeFilter(...parts: Array<{ sql: string; params: string[] }>): {
  * 卡（含 record 折叠记录）一律不在此列：它们是发到当前会话界面的内存态
  * 提示，从不落库，切对话 / 重启后自然消失。
  */
-function userVisibleFilter(): { sql: string; params: string[] } {
+function userVisibleFilter(dialect: SqlDialect): { sql: string; params: string[] } {
   const eventNames = [...INTERNAL_SYSTEM_EVENTS];
   const ephemeralCards = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+  const interim = sqlJsonFlag(dialect, 'content_json', '$.interim');
+  const internal = sqlJsonFlag(dialect, 'content_json', '$.internal');
+  const event = sqlJsonText(dialect, 'content_json', '$.event');
+  const cardType = sqlJsonText(dialect, 'content_json', '$.cardType');
   return {
     sql:
       "kind != 'task_event' and owner_bot_id is null and " +
       // Task interim status is a single overlay (task card / status line), not chat bubbles.
-      `not (kind = 'text' and coalesce(json_extract(content_json, '$.interim'), 0) = 1) and ` +
+      `not (kind = 'text' and coalesce(${interim}, 0) = 1) and ` +
       `not (sender_type = 'system' and kind = 'system_event' and (` +
-      `coalesce(json_extract(content_json, '$.internal'), 0) = 1 or ` +
-      `coalesce(json_extract(content_json, '$.event'), '') in (${eventNames.map(() => '?').join(', ')}))) and ` +
+      `coalesce(${internal}, 0) = 1 or ` +
+      `coalesce(${event}, '') in (${eventNames.map(() => '?').join(', ')}))) and ` +
       // Mid-turn permission cards (dock popup + in-session folded records):
       // never conversation content, even legacy `record` rows from older
       // versions.
-      `not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
+      `not (kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
     params: [...eventNames, ...ephemeralCards],
   };
 }
@@ -778,7 +802,7 @@ export class MessagesService {
         if (bumpsPreview) {
           await tx
             .prepare(
-              'update conversations set last_seq = ?, last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
+              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
             )
             .run(seq, now, input.conversationId);
         } else {
@@ -805,7 +829,7 @@ export class MessagesService {
             : input.kind === 'task_event'
               ? (input.taskEvent?.text ?? '')
               : '';
-        if (ftsText.length > 0) {
+        if (ftsText.length > 0 && ftsSupported(tx)) {
           await tx
             .prepare(
               'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
@@ -978,7 +1002,7 @@ export class MessagesService {
   async terminalTaskEvent(taskId: string, db: Database = this.db): Promise<Message | null> {
     const row = (await db
       .prepare(
-        `select * from messages where task_id = ? and kind = 'task_event' and json_extract(content_json, '$.phase') in (${TERMINAL_PHASES_SQL}) limit 1`,
+        `select * from messages where task_id = ? and kind = 'task_event' and ${sqlJsonText(db.dialect, 'content_json', '$.phase')} in (${TERMINAL_PHASES_SQL}) limit 1`,
       )
       .get(taskId)) as MessageRow | undefined;
     return row ? messageRowToMessage(row) : null;
@@ -1015,8 +1039,8 @@ export class MessagesService {
     const rows = (await db
       .prepare(
         "select * from messages where conversation_id = ? and kind = 'system_event' " +
-          "and json_extract(content_json, '$.event') = 'conversation_question' " +
-          "and json_extract(content_json, '$.answer') is null order by seq desc limit ?",
+          `and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = 'conversation_question' ` +
+          `and ${sqlJsonText(db.dialect, 'content_json', '$.answer')} is null order by seq desc limit ?`,
       )
       .all(conversationId, Math.max(1, limit))) as MessageRow[];
     return rows.map(messageRowToMessage);
@@ -1035,7 +1059,7 @@ export class MessagesService {
   ): Promise<boolean> {
     const row = (await db
       .prepare(
-        "select 1 as hit from messages where run_id = ? and kind = 'system_event' and json_extract(content_json, '$.event') = ? limit 1",
+        `select 1 as hit from messages where run_id = ? and kind = 'system_event' and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = ? limit 1`,
       )
       .get(runId, event)) as { hit: number } | undefined;
     return row !== undefined;
@@ -1053,11 +1077,11 @@ export class MessagesService {
     answer: string,
     db: Database = this.db,
   ): Promise<Message | null> {
-    await db
-      .prepare(
-        "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'",
-      )
-      .run(answer, id);
+    const sql =
+      db.dialect === 'postgres'
+        ? "update messages set content_json = jsonb_set(content_json::jsonb, '{answer}', to_jsonb(?::text))::text where id = ? and kind = 'system_event'"
+        : "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'";
+    await db.prepare(sql).run(answer, id);
     return await this.getById(id, db);
   }
 
@@ -1071,12 +1095,17 @@ export class MessagesService {
     path: string,
     db: Database = this.db,
   ): Promise<boolean> {
-    const row = (await db
-      .prepare(
-        "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
-          "where conversation_id = ? and json_extract(value, '$.path') = ? limit 1",
-      )
-      .get(conversationId, path)) as { hit: number } | undefined;
+    const sql =
+      db.dialect === 'postgres'
+        ? `select 1 as hit from messages
+             where conversation_id = ?
+               and exists (
+                 select 1 from jsonb_array_elements(content_json::jsonb -> 'artifacts') artifact
+                  where artifact ->> 'path' = ?
+               ) limit 1`
+        : "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
+          "where conversation_id = ? and json_extract(value, '$.path') = ? limit 1";
+    const row = (await db.prepare(sql).get(conversationId, path)) as { hit: number } | undefined;
     return row !== undefined;
   }
 
@@ -1097,7 +1126,7 @@ export class MessagesService {
       .prepare(
         "select * from messages where conversation_id = ? and owner_bot_id is null and status != 'recalled' " +
           "and ((sender_type = 'bot' and kind = 'text') or " +
-          "(kind = 'system_event' and sender_bot_id is not null and json_extract(content_json, '$.event') = 'conversation_question' and json_extract(content_json, '$.answer') is null)) " +
+          `(kind = 'system_event' and sender_bot_id is not null and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = 'conversation_question' and ${sqlJsonText(db.dialect, 'content_json', '$.answer')} is null)) ` +
           'order by seq desc limit 1',
       )
       .get(conversationId)) as MessageRow | undefined;
@@ -1147,8 +1176,8 @@ export class MessagesService {
       conversationId,
       composeFilter(
         viewerFilter(botId),
-        ephemeralCardExcludeFilter(),
-        forwardedResultExcludeFilter(),
+        ephemeralCardExcludeFilter(db.dialect),
+        forwardedResultExcludeFilter(db.dialect),
       ),
       options,
       db,
@@ -1172,8 +1201,8 @@ export class MessagesService {
       conversationId,
       composeFilter(
         viewerFilter(null),
-        ephemeralCardExcludeFilter(),
-        forwardedResultExcludeFilter(),
+        ephemeralCardExcludeFilter(db.dialect),
+        forwardedResultExcludeFilter(db.dialect),
       ),
       options,
       db,
@@ -1240,7 +1269,7 @@ export class MessagesService {
     options: { beforeSeq?: number; afterSeq?: number; changedSince?: number; limit?: number } = {},
     db: Database = this.db,
   ): Promise<Message[]> {
-    return await this.#listWhere(conversationId, userVisibleFilter(), options, db);
+    return await this.#listWhere(conversationId, userVisibleFilter(db.dialect), options, db);
   }
 
   /**
@@ -1278,14 +1307,14 @@ export class MessagesService {
     afterSeq: number,
     db: Database = this.db,
   ): Promise<number> {
-    const filter = userVisibleFilter();
+    const filter = userVisibleFilter(db.dialect);
     const row = (await db
       .prepare(
         `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ` +
           // D90: the receipt card of a workbench schedule is the user's own action (or the butler's,
           // explained in its chat): visible, but not "unread".
-          `not (kind = 'system_event' and coalesce(json_extract(content_json, '$.event'), '') = 'schedule_created' ` +
-          `and coalesce(json_extract(content_json, '$.schedule.origin'), '') = 'workbench')`,
+          `not (kind = 'system_event' and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.event')}, '') = 'schedule_created' ` +
+          `and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.schedule.origin')}, '') = 'workbench')`,
       )
       .get(conversationId, afterSeq, ...filter.params)) as { n: number };
     return row.n;
@@ -1299,13 +1328,17 @@ export class MessagesService {
   async purgeTaskInterim(taskId: string, db: Database = this.db): Promise<string[]> {
     const rows = (await db
       .prepare(
-        "select id from messages where kind = 'text' and json_extract(content_json, '$.origin') = 'task' and json_extract(content_json, '$.taskId') = ? and coalesce(json_extract(content_json, '$.interim'), 0) = 1",
+        `select id from messages where kind = 'text' and ${sqlJsonText(db.dialect, 'content_json', '$.origin')} = 'task' and ${sqlJsonText(db.dialect, 'content_json', '$.taskId')} = ? and coalesce(${sqlJsonFlag(db.dialect, 'content_json', '$.interim')}, 0) = 1`,
       )
       .all(taskId)) as Array<{ id: string }>;
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const placeholders = ids.map(() => '?').join(', ');
-    await db.prepare(`delete from messages_fts where message_id in (${placeholders})`).run(...ids);
+    if (ftsSupported(db)) {
+      await db
+        .prepare(`delete from messages_fts where message_id in (${placeholders})`)
+        .run(...ids);
+    }
     await db.prepare(`delete from messages where id in (${placeholders})`).run(...ids);
     return ids;
   }
@@ -1326,12 +1359,14 @@ export class MessagesService {
     await db
       .prepare('update messages set content_json = ? where id = ?')
       .run(JSON.stringify(content), id);
-    await db.prepare('delete from messages_fts where message_id = ?').run(id);
-    await db
-      .prepare(
-        'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-      )
-      .run(segmentForFts(text), id, message.conversationId);
+    if (ftsSupported(db)) {
+      await db.prepare('delete from messages_fts where message_id = ?').run(id);
+      await db
+        .prepare(
+          'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
+        )
+        .run(segmentForFts(text), id, message.conversationId);
+    }
     return await this.getOrThrow(id, db);
   }
 
@@ -1367,12 +1402,14 @@ export class MessagesService {
         "update messages set content_json = ?, status = 'edited', edited_at = ? where id = ?",
       )
       .run(JSON.stringify(content), now, id);
-    await db.prepare('delete from messages_fts where message_id = ?').run(id);
-    await db
-      .prepare(
-        'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-      )
-      .run(segmentForFts(text), id, message.conversationId);
+    if (ftsSupported(db)) {
+      await db.prepare('delete from messages_fts where message_id = ?').run(id);
+      await db
+        .prepare(
+          'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
+        )
+        .run(segmentForFts(text), id, message.conversationId);
+    }
     return await this.getOrThrow(id, db);
   }
 
@@ -1399,7 +1436,9 @@ export class MessagesService {
       throw new AppError('NOT_FOUND', `Message ${id} does not exist`);
     }
     await db.prepare("update messages set status = 'recalled' where id = ?").run(id);
-    await db.prepare('delete from messages_fts where message_id = ?').run(id);
+    if (ftsSupported(db)) {
+      await db.prepare('delete from messages_fts where message_id = ?').run(id);
+    }
     return await this.getOrThrow(id, db);
   }
 
@@ -1418,6 +1457,7 @@ export class MessagesService {
     options: { viewerBotId: string | null; limit?: number },
     db: Database = this.db,
   ): Promise<Message[]> {
+    if (!ftsSupported(db)) return [];
     const ftsQuery = buildFtsQuery(query);
     if (!ftsQuery) return [];
     const limit = options.limit ?? 20;
@@ -1426,7 +1466,7 @@ export class MessagesService {
       .prepare(
         'select m.* from messages_fts f join messages m on m.id = f.message_id ' +
           "where f.conversation_id = ? and messages_fts match ? and m.status != 'recalled' " +
-          `and ${viewer.sql} and ${forwardedResultExcludeFilter('m.').sql} order by m.seq limit ?`,
+          `and ${viewer.sql} and ${forwardedResultExcludeFilter(db.dialect, 'm.').sql} order by m.seq limit ?`,
       )
       .all(conversationId, ftsQuery, ...viewer.params, limit)) as MessageRow[];
     return rows.map(messageRowToMessage);
@@ -1452,17 +1492,20 @@ export class MessagesService {
     db: Database = this.db,
   ): Promise<Record<string, { text: string; seq: number }>> {
     const ephemeral = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+    const text = sqlJsonText(db.dialect, 'content_json', '$.text');
+    const cardType = sqlJsonText(db.dialect, 'content_json', '$.cardType');
+    const interim = sqlJsonFlag(db.dialect, 'content_json', '$.interim');
     const candidate = [
       'owner_bot_id is null',
       "status != 'recalled'",
       "kind in ('text', 'card')",
       // trim 的字符集对齐 JS 的 String#trim（ASCII 部分）：纯空白不算预览。
-      "not (kind = 'text' and coalesce(trim(json_extract(content_json, '$.text'), ' \t\n\r'), '') = '')",
+      `not (kind = 'text' and coalesce(${sqlTrimAsciiWhitespace(db.dialect, text)}, '') = '')`,
       // 任务中间进度只是状态浮层，不是对话气泡（与 userVisibleFilter 同口径）。
-      "not (kind = 'text' and coalesce(json_extract(content_json, '$.interim'), 0) = 1)",
-      `not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') in (${ephemeral.map(() => '?').join(', ')}))`,
+      `not (kind = 'text' and coalesce(${interim}, 0) = 1)`,
+      `not (kind = 'card' and coalesce(${cardType}, '') in (${ephemeral.map(() => '?').join(', ')}))`,
       // 改动摘要卡已退役、对话里不再显示，也不该占侧栏预览。
-      "not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') = 'run_changes')",
+      `not (kind = 'card' and coalesce(${cardType}, '') = 'run_changes')`,
     ].join(' and ');
     const rows = (await db
       .prepare(
@@ -1512,8 +1555,8 @@ export class MessagesService {
   ): Promise<Message[]> {
     const viewer = composeFilter(
       viewerFilter(viewerBotId),
-      ephemeralCardExcludeFilter(),
-      forwardedResultExcludeFilter(),
+      ephemeralCardExcludeFilter(db.dialect),
+      forwardedResultExcludeFilter(db.dialect),
     );
     const base = `conversation_id = ? and status != 'recalled' and ${viewer.sql}`;
     const before = (await db
@@ -1582,7 +1625,7 @@ export class MessagesService {
     afterSeq: number,
     db: Database = this.db,
   ): Promise<number> {
-    const exclude = forwardedResultExcludeFilter();
+    const exclude = forwardedResultExcludeFilter(db.dialect);
     // 只扫 marker 之后的行（外加 marker 前的那一条作为「前一条」边界）：
     // 全表窗口函数在长会话里每次结算都要扫全部历史（20 万行约 150 ms），
     // 而结算每个 turn / task 都会走一次。
@@ -1693,7 +1736,7 @@ export class MessagesService {
   ): Promise<Message[]> {
     const rows = (await db
       .prepare(
-        `select * from messages where conversation_id = ? and seq > ? and seq <= ? and status != 'recalled' and owner_bot_id is null and ${forwardedResultExcludeFilter().sql} order by seq`,
+        `select * from messages where conversation_id = ? and seq > ? and seq <= ? and status != 'recalled' and owner_bot_id is null and ${forwardedResultExcludeFilter(db.dialect).sql} order by seq`,
       )
       .all(conversationId, 0, beforeSeq)) as MessageRow[];
     const conv = (await db

@@ -57,7 +57,7 @@ function serviceWith(embedder: Embedder | undefined): MemoryService {
   const deps = {
     paths,
     provider: createSqliteProvider({ paths, masterKey: randomBytes(32) }),
-    mainDb: {} as never,
+    mainDb: { dialect: 'sqlite' } as never,
     runsDb: {} as never,
     clock: { now: () => clockTick++ },
     logger: silentLogger,

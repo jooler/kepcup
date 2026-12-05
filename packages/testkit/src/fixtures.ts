@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCore, type CoreHarness, type Keystore } from '@kepcup/core';
 import type {
+  DatabaseProvider,
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
@@ -37,6 +38,13 @@ export interface CreateTestCoreOptions {
   env?: NodeJS.ProcessEnv;
   /** Shared keystore for tests that restart the core on the same home. */
   keystore?: Keystore;
+  /**
+   * Database provider override (dual-database P2). The SQLite provider on
+   * `home` is the default; pass `createPostgresProvider({ dsn, schemaPrefix })`
+   * to run the same tests on PostgreSQL. The provider is owned by the caller,
+   * while the core's `close()` closes whatever provider it was given.
+   */
+  database?: DatabaseProvider;
   /** P06 test hook: replaces the pinned catalog (never hits real servers). */
   envCatalog?: unknown;
   /** P06 test hooks: system-item action/detection overrides. */
@@ -178,6 +186,7 @@ export async function createTestCore(options: CreateTestCoreOptions = {}): Promi
     appVersion: options.appVersion ?? '0.0.0-test',
     env,
     ...(options.keystore ? { keystore: options.keystore } : {}),
+    ...(options.database !== undefined ? { database: options.database } : {}),
     ...(options.envCatalog !== undefined ? { envCatalog: options.envCatalog as never } : {}),
     ...(options.envManagerHooks !== undefined
       ? { envManagerHooks: options.envManagerHooks as never }
@@ -203,9 +212,7 @@ export async function createTestCore(options: CreateTestCoreOptions = {}): Promi
     ...(options.widgetPreviewRpc !== undefined
       ? { widgetPreviewRpc: options.widgetPreviewRpc as never }
       : {}),
-    ...(options.computerRpc !== undefined
-      ? { computerRpc: options.computerRpc as never }
-      : {}),
+    ...(options.computerRpc !== undefined ? { computerRpc: options.computerRpc as never } : {}),
     ...(options.oauthLoopbackAllowlist !== undefined
       ? { oauthLoopbackAllowlist: options.oauthLoopbackAllowlist }
       : {}),

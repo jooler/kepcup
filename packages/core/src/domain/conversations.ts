@@ -1,6 +1,7 @@
 import { AppError, newId, type Conversation, type ConversationType } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import { sqlMax } from './dialect.js';
 
 interface ConversationRow {
   id: string;
@@ -299,10 +300,16 @@ export class ConversationsService {
     db: Database = this.db,
   ): Promise<{ conversation: Conversation; created: boolean }> {
     const ownerPrincipalId = opts?.ownerPrincipalId ?? null;
+    // SQLite keeps the historical `ifnull` text; PostgreSQL has no `ifnull`, so
+    // both spell the same null-safe lookup with their own function.
+    const ownerKey =
+      db.dialect === 'postgres'
+        ? "coalesce(owner_principal_id, '')"
+        : "ifnull(owner_principal_id, '')";
     const existing = (await db
       .prepare(
         "select * from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 " +
-          "and ifnull(owner_principal_id, '') = ?",
+          `and ${ownerKey} = ?`,
       )
       .get(botId, ownerPrincipalId ?? '')) as ConversationRow | undefined;
     if (existing) {
@@ -518,13 +525,15 @@ export class ConversationsService {
           `insert into conversation_reads (conversation_id, principal_id, last_read_seq)
            values (?, ?, ?)
            on conflict(conversation_id, principal_id) do update set
-             last_read_seq = max(last_read_seq, excluded.last_read_seq)`,
+             last_read_seq = ${sqlMax(db.dialect, 'last_read_seq', 'excluded.last_read_seq')}`,
         )
         .run(conversationId, principalId, seq);
       return;
     }
     await db
-      .prepare('update conversations set last_read_seq = max(last_read_seq, ?) where id = ?')
+      .prepare(
+        `update conversations set last_read_seq = ${sqlMax(db.dialect, 'last_read_seq', '?')} where id = ?`,
+      )
       .run(seq, conversationId);
   }
 
@@ -872,7 +881,7 @@ export class ConversationsService {
   ): Promise<void> {
     await db
       .prepare(
-        'update conversations set last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
+        `update conversations set last_message_at = ${sqlMax(db.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
       )
       .run(at, conversationId);
   }

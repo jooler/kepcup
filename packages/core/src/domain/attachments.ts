@@ -274,10 +274,19 @@ export class AttachmentsService {
     // 共享草稿里仍被引用的附件不算孤儿（D120）：草稿可能长期未发送，7 天 TTL
     // 不能把用户正在写的内容附件清掉。旧库没有该表时跳过。一次读完草稿引用，
     // 按会话建集合——避免每个过期行都重新解析全部草稿 JSON（审查 P3）。
+    // PostgreSQL has no sqlite_master; `to_regclass` resolves the name through
+    // search_path and returns NULL when the migration has not created it.
     const hasDraftTable =
-      (await db
-        .prepare("select 1 from sqlite_master where type = 'table' and name = 'composer_drafts'")
-        .get()) !== undefined;
+      db.dialect === 'postgres'
+        ? ((
+            (await db.prepare('select to_regclass(?) as name').get('composer_drafts')) as
+              { name: string | null } | undefined
+          )?.name ?? null) !== null
+        : (await db
+            .prepare(
+              "select 1 from sqlite_master where type = 'table' and name = 'composer_drafts'",
+            )
+            .get()) !== undefined;
     const draftRefs = new Map<string, Set<string>>();
     if (hasDraftTable) {
       const rows = (await db

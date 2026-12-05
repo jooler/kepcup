@@ -1,6 +1,7 @@
 import { newId } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlIs } from '../domain/dialect.js';
 import { assertGrantAllowedForTier } from './tier.js';
 
 /**
@@ -84,7 +85,7 @@ export class AppToolGrants {
     const existing = (await this.#db
       .prepare(
         `select * from app_tool_grants
-          where bot_id = ? and connection_id = ? and tool_name = ? and conversation_id is ?
+          where bot_id = ? and connection_id = ? and tool_name = ? and ${sqlIs(this.#db.dialect, 'conversation_id')}
             and revoked_at is null`,
       )
       .get(input.botId, input.connectionId, input.toolName, conversationId)) as

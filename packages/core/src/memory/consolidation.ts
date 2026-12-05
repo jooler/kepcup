@@ -52,7 +52,7 @@ const CONSOLIDATION_KINDS: MemoryKind[] = [
 export async function runConsolidationJob(deps: ConsolidationJobDeps): Promise<void> {
   const botId = deps.job.bot_id;
   if (botId === null) throw new Error('memory_consolidation job requires a bot');
-  if (!deps.memory.hasMemoryDb(botId)) return; // nothing to consolidate
+  if (!(await deps.memory.hasMemoryDb(botId))) return; // nothing to consolidate
 
   const store = await deps.memory.storeFor(botId);
   // D72 P4 / P6：没有内置模型、也没有可用于后台的外部 Agent 时只做不经模型的

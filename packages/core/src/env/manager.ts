@@ -99,8 +99,10 @@ export interface EnvManagerDeps {
   /**
    * P07: 本地向量模型（含前置运行库）安装完成后的回调（start.ts 转接到
    * MemoryService#handleEmbeddingModelInstalled，触发一次向量索引重建）。
+   * Async results are awaited so core close's `settle()` also waits for the
+   * rebuild and the callback cannot reject unhandled.
    */
-  onEmbeddingModelInstalled?: () => void;
+  onEmbeddingModelInstalled?: () => void | Promise<void>;
 }
 
 export type RequestOutcome =
@@ -126,6 +128,18 @@ const LAST_USED_THROTTLE_MS = 60_000;
 /** ensureToolchain: polling cadence / cap while another flow installs the item. */
 const ENSURE_POLL_MS = 1_000;
 const ENSURE_WAIT_MAX_MS = 30 * 60_000;
+/**
+ * Upper bound of `settle()`: core close must stay inside the desktop's 5s
+ * close budget even when an install is still downloading (download timeout is
+ * 10 minutes). Late installs finish in the background and are handled by
+ * `#trackInstall` (DB_CLOSED is expected and logged at debug).
+ */
+const SETTLE_TIMEOUT_MS = 5_000;
+
+/** The database was closed while a fire-and-forget install was finishing. */
+function isDatabaseClosed(error: unknown): error is AppError {
+  return error instanceof AppError && error.code === 'DB_CLOSED';
+}
 
 export class EnvManager {
   readonly #deps: EnvManagerDeps;
@@ -148,6 +162,13 @@ export class EnvManager {
   #lastUseNote = 0;
   /** ensureToolchain installs in flight, per item. */
   readonly #ensuring = new Map<string, Promise<string>>();
+  /**
+   * Fire-and-forget installs (`requestAsUser` / `reinstall` / approval
+   * callbacks). Core close drains them with `settle()` before closing the
+   * database; each one catches its own rejection so a late DB_CLOSED cannot
+   * become an unhandled rejection.
+   */
+  readonly #backgroundInstalls = new Set<Promise<void>>();
 
   constructor(deps: EnvManagerDeps) {
     this.#deps = deps;
@@ -158,6 +179,65 @@ export class EnvManager {
       ...(deps.env !== undefined ? { env: deps.env } : {}),
     });
     mkdirSync(deps.paths.toolchainsDir, { recursive: true });
+  }
+
+  /**
+   * Tracks a fire-and-forget install so `settle()` can wait for it. A
+   * DB_CLOSED rejection is the documented shutdown race (the test observed
+   * `installed` and closed the core while the post-install publish was still
+   * running); it is logged at debug and swallowed. Every other error is a
+   * real background failure and is logged at warn.
+   */
+  #trackInstall(task: Promise<void>): void {
+    const tracked = task
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (isDatabaseClosed(error)) {
+          this.#deps.logger.debug(
+            { error: message },
+            'environment install finished after the database closed',
+          );
+          return;
+        }
+        this.#deps.logger.warn({ error: message }, 'environment install background task failed');
+      })
+      .finally(() => {
+        this.#backgroundInstalls.delete(tracked);
+      });
+    this.#backgroundInstalls.add(tracked);
+  }
+
+  /**
+   * Bounded drain of every fire-and-forget install (and its post-install
+   * publish / embedding-model callback). Core close calls this before closing
+   * memory / the database so a completing install normally finishes while the
+   * handles are still open.
+   *
+   * The wait is capped at `timeoutMs` (default 5s — the desktop close budget);
+   * it returns without throwing when the cap is reached, leaving long installs
+   * running in the background. Their later row writes / publishes after the
+   * database closed are expected `DB_CLOSED`, and `#trackInstall` logs them
+   * once at debug and swallows them (other errors still log at warn), so a
+   * late completion can never become an unhandled rejection.
+   */
+  async settle(options: { timeoutMs?: number } = {}): Promise<void> {
+    const requested = options.timeoutMs ?? SETTLE_TIMEOUT_MS;
+    const timeoutMs = Number.isFinite(requested) ? Math.max(0, requested) : SETTLE_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    while (this.#backgroundInstalls.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = await Promise.race([
+        Promise.allSettled([...this.#backgroundInstalls]).then(() => false),
+        new Promise<true>((resolve) => {
+          timer = setTimeout(() => resolve(true), remainingMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+      if (timedOut) return;
+    }
   }
 
   /** Called by start.ts once the orchestrator exists. */
@@ -271,7 +351,9 @@ export class EnvManager {
               );
             });
           } else {
-            void this.#installAfterApproval(identity, entry, { approvalId: outcome.approval.id });
+            this.#trackInstall(
+              this.#installAfterApproval(identity, entry, { approvalId: outcome.approval.id }),
+            );
           }
           return;
         }
@@ -364,7 +446,9 @@ export class EnvManager {
               );
             });
           } else {
-            void this.#installAfterApproval(identity, entry, { approvalId: outcome.approval.id });
+            this.#trackInstall(
+              this.#installAfterApproval(identity, entry, { approvalId: outcome.approval.id }),
+            );
           }
           return;
         }
@@ -434,7 +518,7 @@ export class EnvManager {
     const rowId = failed?.id ?? (await this.#createRow(entry, identity, null));
     await this.#updateRow(rowId, { status: 'installing' });
     await this.#publishChanged();
-    void this.#installAfterApproval(identity, entry, { existingRowId: rowId });
+    this.#trackInstall(this.#installAfterApproval(identity, entry, { existingRowId: rowId }));
     return this.getInstall(rowId);
   }
 
@@ -546,7 +630,7 @@ export class EnvManager {
     };
     await this.#updateRow(row.id, { status: 'installing' });
     await this.#publishChanged();
-    void this.#installAfterApproval(identity, entry, { existingRowId: row.id });
+    this.#trackInstall(this.#installAfterApproval(identity, entry, { existingRowId: row.id }));
     return this.getInstall(row.id);
   }
 
@@ -624,7 +708,7 @@ export class EnvManager {
       // P07: 本地向量模型落位后触发一次向量索引重建（旧条目此前只有 FTS）。
       if (entry.item === 'embedding-model') {
         try {
-          this.#deps.onEmbeddingModelInstalled?.();
+          await this.#deps.onEmbeddingModelInstalled?.();
         } catch (error) {
           this.#deps.logger.warn(
             { error: error instanceof Error ? error.message : String(error) },
@@ -634,6 +718,16 @@ export class EnvManager {
       }
       await this.#publishChanged();
     } catch (error) {
+      // A shutdown race (DB_CLOSED) is expected: core close drains these tasks,
+      // but the database may still win the race. Do not try to write a failed
+      // row or publish into a closed handle; record it once at debug.
+      if (isDatabaseClosed(error)) {
+        this.#deps.logger.debug(
+          { item: entry.item, rowId, error: error.message },
+          'environment install stopped after the database closed',
+        );
+        return;
+      }
       // Orchestration exceptions (e.g. the uv prerequisite) are failures the
       // requesting bot must hear about — the tool promised a notification.
       const message = error instanceof AppError ? `${error.code}: ${error.message}` : String(error);

@@ -33,6 +33,7 @@ import type { ConversationsService } from './conversations.js';
 import type { MessagesService } from './messages.js';
 import type { SecretsService } from './secrets.js';
 import type { SettingsService } from './settings.js';
+import { sqlInsertIgnore } from './dialect.js';
 
 /** RPC 输入（packages/shared reportsSubmitInputSchema，§6.5）。 */
 export type ReportSubmitInput = z.infer<typeof reportsSubmitInputSchema>;
@@ -455,14 +456,16 @@ export class ReportService {
     const nextAttemptAt =
       last.last === null ? now : Math.max(last.last + QUEUE_STEP_MS, now + QUEUE_STEP_MS);
 
+    const insertSql = sqlInsertIgnore(
+      this.#db.dialect,
+      `insert into report_outbox
+         (id, client_id, message_id, conversation_id, content_hash, content_bucket,
+          payload_hash, payload_bucket, payload_json, status, attempts, next_attempt_at,
+          last_error, created_at, sent_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, NULL)`,
+    );
     const result = await this.#db
-      .prepare(
-        `insert or ignore into report_outbox
-           (id, client_id, message_id, conversation_id, content_hash, content_bucket,
-            payload_hash, payload_bucket, payload_json, status, attempts, next_attempt_at,
-            last_error, created_at, sent_at)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, NULL)`,
-      )
+      .prepare(insertSql)
       .run(
         payload.reportId,
         input.clientId,
@@ -816,10 +819,14 @@ export class ReportService {
 
   /** usage（§5.2）：usage_ledger 按 (provider, model, loop_type) 分组。 */
   async #usageOf(runId: string): Promise<ReportPayload['usage']> {
+    // PostgreSQL's sum(bigint) is numeric (a string through `pg`); cast it back
+    // so the reported payload keeps numbers. SQLite keeps the original SQL.
+    const sum = (column: string): string =>
+      this.#db.dialect === 'postgres' ? `cast(sum(${column}) as bigint)` : `sum(${column})`;
     return (await this.#db
       .prepare(
         `select provider, model, loop_type as loopType,
-                count(*) as calls, sum(input_tokens) as inputTokens, sum(output_tokens) as outputTokens
+                count(*) as calls, ${sum('input_tokens')} as inputTokens, ${sum('output_tokens')} as outputTokens
          from usage_ledger where run_id = ? group by provider, model, loop_type
          order by provider, model, loop_type`,
       )

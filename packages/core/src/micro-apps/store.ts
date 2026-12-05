@@ -388,20 +388,23 @@ export class MicroAppStore {
     outcome: 'ok' | 'denied' | 'error' | 'revoked';
     durationMs?: number;
   }): Promise<void> {
-    await this.#deps.db
-      .prepare(
-        'insert into micro_app_audit (id, widget_id, version, instance_id, capability, outcome, duration_ms, at) values (?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        null,
-        input.widgetId,
-        input.version,
-        input.instanceId,
-        input.capability,
-        input.outcome,
-        input.durationMs ?? 0,
-        this.#deps.clock.now(),
-      );
+    // SQLite's INTEGER PRIMARY KEY auto-assigns a rowid when the explicit id is
+    // NULL; PostgreSQL's identity column rejects an explicit NULL, so there the
+    // insert omits the column and lets the identity generate it.
+    const postgres = this.#deps.db.dialect === 'postgres';
+    const sql = postgres
+      ? 'insert into micro_app_audit (widget_id, version, instance_id, capability, outcome, duration_ms, at) values (?, ?, ?, ?, ?, ?, ?)'
+      : 'insert into micro_app_audit (id, widget_id, version, instance_id, capability, outcome, duration_ms, at) values (?, ?, ?, ?, ?, ?, ?, ?)';
+    const values = [
+      input.widgetId,
+      input.version,
+      input.instanceId,
+      input.capability,
+      input.outcome,
+      input.durationMs ?? 0,
+      this.#deps.clock.now(),
+    ];
+    await this.#deps.db.prepare(sql).run(...(postgres ? values : [null, ...values]));
   }
 
   /** 按天修剪诊断（默认 30 天；启动与每次记录时顺带做，幂等）。 */

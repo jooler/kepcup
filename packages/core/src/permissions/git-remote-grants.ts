@@ -1,6 +1,7 @@
 import { newId } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { Database } from '../data/types.js';
+import { sqlIs } from '../domain/dialect.js';
 
 /**
  * git 远程操作的持续授权（docs/design/13-permissions.md）：`git_remote` 审批卡上
@@ -83,7 +84,7 @@ export class GitRemoteGrants {
     const existing = (await this.#db
       .prepare(
         `select * from git_remote_grants
-          where bot_id = ? and operation = ? and remote = ? and conversation_id is ?
+          where bot_id = ? and operation = ? and remote = ? and ${sqlIs(this.#db.dialect, 'conversation_id')}
             and revoked_at is null`,
       )
       .get(input.botId, input.operation, input.remote, conversationId)) as GrantRow | undefined;

@@ -55,6 +55,7 @@ function newManager(): MemoryDbManager {
   return new MemoryDbManager({
     paths,
     provider: createSqliteProvider({ paths, masterKey: randomBytes(32) }),
+    dialect: 'sqlite',
     clock,
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
   });

@@ -189,6 +189,7 @@ export class MemoryService {
     this.#manager = new MemoryDbManager({
       paths: deps.paths,
       provider: deps.provider,
+      dialect: deps.mainDb.dialect,
       clock: () => deps.clock.now(),
       logger: deps.logger,
     });
@@ -203,9 +204,13 @@ export class MemoryService {
     return await this.#manager.for(botId);
   }
 
-  /** True when the bot has a memory database on disk (never creates one). */
-  hasMemoryDb(botId: string): boolean {
-    return this.#manager.exists(botId);
+  /**
+   * Whether the bot has memory of its own (never creates a SQLite database).
+   * SQLite: the per-bot `memory.db` file; PostgreSQL: rows of the shared
+   * memory schema that carry this bot's `bot_id`.
+   */
+  async hasMemoryDb(botId: string): Promise<boolean> {
+    return await this.#manager.exists(botId);
   }
 
   /** P13 任务 6 诊断: per-bot stores currently held open (lazy-open pool). */
@@ -213,14 +218,22 @@ export class MemoryService {
     return this.#manager.openCount;
   }
 
-  /** Closes a bot's pooled connection before its directory is removed. */
+  /**
+   * Closes a bot's pooled connection before its directory is removed. On
+   * PostgreSQL the memory rows live in the shared schema, so the bot's rows
+   * are deleted first (SQLite removes them with the per-bot `memory.db`).
+   */
   async prepareBotDeletion(botId: string): Promise<void> {
+    if (this.#deps.mainDb.dialect === 'postgres') {
+      const store = await this.#manager.for(botId);
+      await store.deleteAll();
+    }
     await this.#manager.closeBot(botId);
   }
 
-  /** Deletion-dialog count; 0 without creating a missing database. */
+  /** Deletion-dialog count; 0 when the bot has no memory (SQLite: no file; PostgreSQL: no rows). */
   async memoryItemCount(botId: string): Promise<number> {
-    if (!this.#manager.exists(botId)) return 0;
+    if (!(await this.#manager.exists(botId))) return 0;
     return (await (await this.storeFor(botId)).list()).length;
   }
 
@@ -395,7 +408,7 @@ export class MemoryService {
     botId: string,
     since?: number,
   ): Promise<{ items: ScopedMemoryItem[]; vectors: Record<string, number[]> } | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     const store = await this.storeFor(botId);
     // One normalized watermark for items and vectors (see exportVectors): a
     // non-finite `since` filters nothing on either side.
@@ -421,7 +434,7 @@ export class MemoryService {
     botId: string,
     options: MemorySnapshotPageOptions = {},
   ): Promise<MemorySnapshotPage | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     const store = await this.storeFor(botId);
     const limit = options.limit === undefined ? MEMORY_SNAPSHOT_PAGE_DEFAULT_LIMIT : options.limit;
     if (!Number.isInteger(limit) || limit < 1 || limit > MEMORY_SNAPSHOT_PAGE_MAX_LIMIT) {
@@ -1073,13 +1086,13 @@ export class MemoryService {
   }
 
   async listCommitments(botId: string): Promise<MemoryItem[]> {
-    if (!this.#manager.exists(botId)) return [];
+    if (!(await this.#manager.exists(botId))) return [];
     return (await await this.storeFor(botId)).commitments();
   }
 
   /** One memory item (schedule service looks up commitment content/status). */
   async getItemFor(botId: string, id: string): Promise<MemoryItem | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     return (await await this.storeFor(botId)).getItem(id);
   }
 
@@ -1089,7 +1102,7 @@ export class MemoryService {
    * the entry's scope).
    */
   async getScopedItemFor(botId: string, id: string): Promise<ScopedMemoryItem | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     return (await await this.storeFor(botId)).getItem(id);
   }
 
@@ -1153,7 +1166,7 @@ export class MemoryService {
         }
         continue;
       }
-      if (!this.#manager.exists(botId)) continue;
+      if (!(await this.#manager.exists(botId))) continue;
       const store = await this.storeFor(botId);
       if ((await store.getItem(id)) !== null) {
         const item = await store.getItem(id);
@@ -1310,7 +1323,7 @@ export class MemoryService {
   ): Promise<string> {
     if ((await this.#deps.bots.get(botId)) === null) return '';
     const conversation = await this.#deps.conversations.get(conversationId);
-    const privateItems = this.#manager.exists(botId)
+    const privateItems = (await this.#manager.exists(botId))
       ? await (await await this.storeFor(botId)).activeItems()
       : [];
     const constraints = collectHardConstraints({
@@ -1355,7 +1368,7 @@ export class MemoryService {
     currentConversationId: string | null,
     principalId?: string | null,
   ): Promise<string> {
-    if (!this.#manager.exists(botId)) return '';
+    if (!(await this.#manager.exists(botId))) return '';
     const audience =
       currentConversationId !== null
         ? await this.#audienceFor(currentConversationId, principalId)
@@ -1386,7 +1399,7 @@ export class MemoryService {
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string> {
-    if (!this.#manager.exists(input.botId)) return '';
+    if (!(await this.#manager.exists(input.botId))) return '';
     const conversation = await this.#deps.conversations.get(input.conversationId);
     const audience =
       input.audience ?? (await this.#audienceFor(input.conversationId, input.principalId));
@@ -1426,7 +1439,7 @@ export class MemoryService {
   /** Deleting a conversation voids every bot's commitments made in it. */
   async onConversationDeleted(conversationId: string, memberBotIds: string[]): Promise<void> {
     for (const botId of memberBotIds) {
-      if (!this.#manager.exists(botId)) continue;
+      if (!(await this.#manager.exists(botId))) continue;
       const store = await this.storeFor(botId);
       const voided = await store.voidCommitmentsOfConversation(conversationId);
       for (const commitmentId of voided) {
@@ -1443,7 +1456,7 @@ export class MemoryService {
 
   /** Removing a bot from a project voids its commitments made in that project. */
   async onProjectMemberRemoved(botId: string, conversationId: string): Promise<void> {
-    if (!this.#manager.exists(botId)) return;
+    if (!(await this.#manager.exists(botId))) return;
     const voided = await (
       await await this.storeFor(botId)
     ).voidCommitmentsOfConversation(conversationId);
@@ -1559,7 +1572,7 @@ export class MemoryService {
     const today = localDateKey(new Date(now), this.#deps.timeZone);
     let scheduled = 0;
     for (const bot of await this.#deps.bots.listActive()) {
-      if (!this.#manager.exists(bot.id)) continue;
+      if (!(await this.#manager.exists(bot.id))) continue;
       const store = await this.storeFor(bot.id);
       if ((await store.getMeta('last_consolidation_date')) === today) continue;
       const localHour = localHourOf(new Date(now), this.#deps.timeZone);
@@ -1580,7 +1593,7 @@ export class MemoryService {
   // --- RPC -----------------------------------------------------------------
 
   async listMemory(botId: string): Promise<MemoryItem[]> {
-    if (!this.#manager.exists(botId)) return [];
+    if (!(await this.#manager.exists(botId))) return [];
     return (await await this.storeFor(botId)).list();
   }
 
@@ -1627,7 +1640,8 @@ export class MemoryService {
     id: string,
     sourcePrincipalId: string | null,
   ): Promise<MemoryItem> {
-    if (!this.#manager.exists(botId)) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
+    if (!(await this.#manager.exists(botId)))
+      throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
     const store = await this.storeFor(botId);
     if ((await store.getItem(id)) === null)
       throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
@@ -1638,13 +1652,13 @@ export class MemoryService {
 
   /** Active entries of a bot (never creates a missing database). */
   async activeItemsFor(botId: string): Promise<MemoryItem[]> {
-    if (!this.#manager.exists(botId)) return [];
+    if (!(await this.#manager.exists(botId))) return [];
     return (await await this.storeFor(botId)).activeItems();
   }
 
   /** FTS candidates of a bot's active entries (never creates a missing database). */
   async searchActiveFor(botId: string, query: string, limit: number): Promise<MemoryItem[]> {
-    if (!this.#manager.exists(botId)) return [];
+    if (!(await this.#manager.exists(botId))) return [];
     return (await await this.storeFor(botId)).searchFts(query, limit);
   }
 
@@ -1654,13 +1668,13 @@ export class MemoryService {
     handoverId: string,
     fromItemId: string,
   ): Promise<MemoryItem | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     return (await await this.storeFor(botId)).findHandoverCopy(handoverId, fromItemId);
   }
 
   /** An active entry of `botId` with exactly this content (handover duplicate check). */
   async activeWithContentFor(botId: string, content: string): Promise<MemoryItem | null> {
-    if (!this.#manager.exists(botId)) return null;
+    if (!(await this.#manager.exists(botId))) return null;
     return (await await this.storeFor(botId)).activeWithContent(content);
   }
 
@@ -1680,7 +1694,7 @@ export class MemoryService {
    * Re-entrant: an already non-active entry is left alone.
    */
   async voidCommitment(botId: string, id: string): Promise<boolean> {
-    if (!this.#manager.exists(botId)) return false;
+    if (!(await this.#manager.exists(botId))) return false;
     const store = await this.storeFor(botId);
     const item = await store.getItem(id);
     if (item === null || !(await store.voidItem(id))) return false;
@@ -1787,7 +1801,7 @@ export class MemoryService {
     let bots = 0;
     let vectors = 0;
     for (const bot of await this.#deps.bots.listActive()) {
-      if (!this.#manager.exists(bot.id)) continue;
+      if (!(await this.#manager.exists(bot.id))) continue;
       const entries = await (await await this.storeFor(bot.id)).allActiveWithRowids();
       const CHUNK = 16;
       for (let i = 0; i < entries.length; i += CHUNK) {

@@ -74,6 +74,8 @@ export function createSqliteProvider(options: SqliteProviderOptions): DatabasePr
 }
 
 class SqliteProvider implements DatabaseProvider {
+  /** SQLite files can be backed up by the P13 pre-migration backup code. */
+  readonly supportsFileBackup = true;
   readonly #paths: AppPaths;
   readonly #masterKey: Uint8Array;
   readonly #dirs: { main: string; runs: string; memory: string };
@@ -106,16 +108,22 @@ class SqliteProvider implements DatabaseProvider {
     // P13 任务 5: the backup MUST happen before ANY migration step runs. A
     // failed migration restores the backup and surfaces a structured error;
     // the caller turns it into core status `error` with the reason.
+    // `supportsFileBackup === false` (the PostgreSQL provider) never reaches
+    // this code; the guard keeps the capability contract explicit and leaves
+    // `backup` null, so the restore branch below cannot touch a nonexistent
+    // backup file.
     let backup: DbBackupRecord | null = null;
     try {
-      backup = await backupBeforeMigration(raw, {
-        dbPath: paths.mainDbPath,
-        backupsDir: paths.backupsDir,
-        currentVersion: readUserVersion(raw),
-        targetVersion: migrationTargetVersion(this.#dirs.main),
-        nowMs: this.#nowMs(),
-        logger,
-      });
+      if (this.supportsFileBackup) {
+        backup = await backupBeforeMigration(raw, {
+          dbPath: paths.mainDbPath,
+          backupsDir: paths.backupsDir,
+          currentVersion: readUserVersion(raw),
+          targetVersion: migrationTargetVersion(this.#dirs.main),
+          nowMs: this.#nowMs(),
+          logger,
+        });
+      }
       runMigrations(raw, this.#dirs.main, { logger });
     } catch (error) {
       closeAfterFailedOpen(raw);

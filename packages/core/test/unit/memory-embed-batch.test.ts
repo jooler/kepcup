@@ -75,7 +75,7 @@ function depsFor(options: {
   return {
     paths,
     masterKey: randomBytes(32),
-    mainDb: {} as never,
+    mainDb: { dialect: 'sqlite' } as never,
     runsDb: {} as never,
     clock: { now: () => 1_000_000 },
     logger: silentLogger,

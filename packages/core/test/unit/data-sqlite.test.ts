@@ -1584,6 +1584,12 @@ describe('SQLite provider', () => {
       .all();
   }
 
+  it('reports file-level backup support', async () => {
+    const paths = await newHome('kepcup-provider-backup-');
+    const provider = newProvider({ paths, masterKey });
+    expect(provider.supportsFileBackup).toBe(true);
+  });
+
   it('opens main.db exactly like openDatabase + runMigrations did', async () => {
     const legacyHome = await newHome('kepcup-provider-legacy-');
     const legacy = openDatabase({
