@@ -73,13 +73,11 @@ import path from 'node:path';
 import { createLogger, type CoreLogger } from './infra/logger.js';
 import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
-import { closeDatabase, openDatabase, type SqliteDatabase } from './infra/db.js';
-import { migrationTargetVersion, readUserVersion, runMigrations } from './infra/migrate.js';
-import {
-  backupBeforeMigration,
-  restoreDatabaseBackup,
-  type DbBackupRecord,
-} from './infra/backup.js';
+import type { SqliteDatabase } from './infra/db.js';
+import { migrationTargetVersion, readUserVersion } from './infra/migrate.js';
+import { restoreDatabaseBackup } from './infra/backup.js';
+import { createSqliteProvider, sqliteRaw } from './data/index.js';
+import type { Database, DatabaseProvider } from './data/types.js';
 import './infra/test-hooks.js';
 import { realTimerScheduler, systemClock, type Clock, type TimerScheduler } from './infra/clock.js';
 import { createEventBus, type EventBus } from './infra/events.js';
@@ -444,6 +442,13 @@ export interface CoreServicesOptions {
   /** P07 test hook: replaces the configured embedder (deterministic vectors). */
   memoryEmbedder?: Embedder;
   /**
+   * Replaces the default SQLite provider; server builds inject the PostgreSQL
+   * one. Until the services take the async `Database` handle (P1B–P1F) only a
+   * SQLite provider can boot core: the transition bridge in `createCoreServices`
+   * unwraps the main and runs handles with `sqliteRaw`.
+   */
+  database?: DatabaseProvider | undefined;
+  /**
    * P13 任务 5 test hook: overrides the migration directories (backup/restore
    * tests point `main` at a directory with an extra broken migration file).
    * The default is `migrationsUrl(kind)` next to the compiled module.
@@ -680,6 +685,18 @@ export interface CoreServices {
   limaSetup: LimaSetup | null;
   mainDb: SqliteDatabase | null;
   runsDb: SqliteDatabase | null;
+  /**
+   * The provider behind `mainDb` / `runsDb`. Set as soon as the databases are
+   * being opened (also when the boot fails afterwards, so `close()` can still
+   * release what was opened); null before that and after `close()`.
+   */
+  dbProvider: DatabaseProvider | null;
+  /**
+   * P1 transition field: the async handles behind `mainDb` / `runsDb`, for the
+   * slices being moved to the async data-access contract. Null until the boot
+   * completes. Removed in P1F together with `mainDb` / `runsDb`.
+   */
+  dbHandles: { readonly main: Database; readonly runs: Database } | null;
   /**
    * P13 任务 6 诊断: which keystore backs the master key ('system' keychain /
    * test-only 'memory'/'file' seams) or 'unavailable' when selection failed.
@@ -1067,6 +1084,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     limaSetup,
     mainDb: null,
     runsDb: null,
+    dbProvider: null,
+    dbHandles: null,
     keystoreKind: 'unavailable',
     domain: null,
     orchestrator: null,
@@ -1225,10 +1244,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       } catch {
         // Timer already gone.
       }
-      if (services.mainDb) closeDatabase(services.mainDb);
-      if (services.runsDb) closeDatabase(services.runsDb);
+      // Closes every handle the provider opened (main and runs first of all);
+      // waits for a transaction still in flight.
+      try {
+        await services.dbProvider?.close();
+      } catch (error) {
+        // Same posture as memory and wiki above: the rest is released regardless.
+        logger.warn({ error: String(error) }, 'closing the database provider failed');
+      }
       services.mainDb = null;
       services.runsDb = null;
+      services.dbHandles = null;
+      services.dbProvider = null;
       events.clear();
       await logger.close();
     },
@@ -1294,73 +1321,26 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       logger.info('loaded master key from keystore');
     }
 
-    const mainDb = openDatabase({
-      path: paths.mainDbPath,
-      key: deriveKey(masterKey, KEY_INFO.mainDb),
-    });
-    // P13 任务 5: the backup MUST happen before ANY migration step runs. A
-    // failed migration restores the backup and surfaces a structured error;
-    // the outer catch turns it into core status `error` with the reason.
-    const migrationDirs = {
-      main: options.migrationsDirs?.main ?? migrationsUrl('main'),
-      runs: options.migrationsDirs?.runs ?? migrationsUrl('runs'),
-    };
-    let mainDbBackup: DbBackupRecord | null = null;
-    try {
-      mainDbBackup = await backupBeforeMigration(mainDb, {
-        dbPath: paths.mainDbPath,
-        backupsDir: paths.backupsDir,
-        currentVersion: readUserVersion(mainDb),
-        targetVersion: migrationTargetVersion(migrationDirs.main),
-        nowMs: clock.now(),
+    const provider =
+      options.database ??
+      createSqliteProvider({
+        paths,
+        masterKey,
+        migrationsDirs: options.migrationsDirs,
         logger,
+        nowMs: () => clock.now(),
+        restoreBackup,
       });
-      runMigrations(mainDb, migrationDirs.main, { logger });
-    } catch (error) {
-      closeDatabase(mainDb);
-      // BR-P13-007: whether the automatic restore succeeded is part of the
-      // truth the surfaced reason must tell — a failed restore is NOT
-      // reported as "your data was put back".
-      let restoreFailed = false;
-      if (mainDbBackup !== null) {
-        try {
-          restoreBackup({
-            dbPath: paths.mainDbPath,
-            backupPath: mainDbBackup.path,
-            logger,
-          });
-        } catch (restoreError) {
-          restoreFailed = true;
-          logger.error(
-            { backup: mainDbBackup.path, error: String(restoreError) },
-            'restoring the pre-migration backup failed',
-          );
-        }
-      }
-      // Structured error paths (P13 任务 5 + BR-P13-007): the surfaced reason
-      // states exactly what happened — restored, or restore ALSO failed (with
-      // a no-further-damage instruction instead of a false reassurance).
-      if (error instanceof AppError && error.code === 'MIGRATION_FAILED' && mainDbBackup !== null) {
-        const backupName = path.basename(mainDbBackup.path);
-        throw restoreFailed
-          ? new AppError(
-              'MIGRATION_FAILED',
-              `数据迁移失败，且自动恢复升级前的备份未成功。请勿改动或删除数据目录（${paths.home}），可从 backups/${backupName} 手动恢复`,
-              { reason: error.message },
-            )
-          : new AppError(
-              'MIGRATION_FAILED',
-              `数据迁移失败，已恢复升级前的 main.db 备份（${backupName}），应用未改动你的数据`,
-              { reason: error.message },
-            );
-      }
-      throw error;
-    }
-    const runsDb = openDatabase({
-      path: paths.runsDbPath,
-      key: deriveKey(masterKey, KEY_INFO.runsDb),
-    });
-    runMigrations(runsDb, migrationDirs.runs, { logger });
+    // Assigned before anything is opened: a boot that fails later still goes
+    // through close(), which then releases whatever the provider did open.
+    services.dbProvider = provider;
+    const mainDbHandle = await provider.openMain();
+    const runsDbHandle = await provider.openRuns();
+
+    // P1 transition: services keep receiving the synchronous driver handle
+    // until their slice is converted (P1B–P1E). Removed in P1F.
+    const mainDb = sqliteRaw(mainDbHandle);
+    const runsDb = sqliteRaw(runsDbHandle);
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
@@ -4221,6 +4201,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     services.mainDb = mainDb;
     services.runsDb = runsDb;
+    services.dbHandles = { main: mainDbHandle, runs: runsDbHandle };
     // D48 Bot 模板：导入时外部智能体引擎在本机不可用（实验开关/目录）→ 回退内置。
     const botTemplates = new BotTemplateService({
       paths,

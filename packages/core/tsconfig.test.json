@@ -1,0 +1,19 @@
+{
+  // The whole package with its tests. Bare `@kepcup/*` imports resolve to
+  // workspace sources, the way vitest resolves them (`vitest.config.ts`),
+  // not to built `dist` folders. `paths` replaces the inherited mapping, so
+  // the better-sqlite3 entry is repeated.
+  "extends": "./tsconfig.contract.json",
+  "compilerOptions": {
+    // Nothing is emitted; the tests only import files from outside the package.
+    "rootDir": "../..",
+    "paths": {
+      "better-sqlite3-multiple-ciphers": [
+        "node_modules/better-sqlite3-multiple-ciphers/index.d.ts"
+      ],
+      "@kepcup/core": ["src/index.ts"],
+      "@kepcup/testkit": ["../testkit/src/index.ts"]
+    }
+  },
+  "include": ["src", "test"]
+}

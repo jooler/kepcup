@@ -1,0 +1,12 @@
+{
+  // The frozen async data-access contract (src/data) together with the SQLite
+  // adapter tests: the part that must keep compiling while the business code
+  // is still on synchronous better-sqlite3. Smaller and faster than the
+  // package typecheck, so it gates the migration slice by slice.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src", "test/unit/data-*.test.ts"]
+}
