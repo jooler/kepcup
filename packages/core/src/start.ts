@@ -73,11 +73,9 @@ import path from 'node:path';
 import { createLogger, type CoreLogger } from './infra/logger.js';
 import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
-import { migrationTargetVersion, readUserVersion } from './infra/migrate.js';
+import { migrationTargetVersion } from './infra/migrate.js';
 import { restoreDatabaseBackup } from './infra/backup.js';
-import type { SqliteDatabase } from './infra/db.js';
-import { createSqliteProvider, sqliteRaw } from './data/index.js';
-import type { DatabaseProvider } from './data/types.js';
+import { createSqliteProvider, type Database, type DatabaseProvider } from './data/index.js';
 import './infra/test-hooks.js';
 import { realTimerScheduler, systemClock, type Clock, type TimerScheduler } from './infra/clock.js';
 import { createEventBus, type EventBus } from './infra/events.js';
@@ -443,9 +441,7 @@ export interface CoreServicesOptions {
   memoryEmbedder?: Embedder;
   /**
    * Replaces the default SQLite provider; server builds inject the PostgreSQL
-   * one. Until the services take the async `Database` handle (P1B–P1F) only a
-   * SQLite provider can boot core: the transition bridge in `createCoreServices`
-   * unwraps the main and runs handles with `sqliteRaw`.
+   * one. The handles it opens are the async `Database` the whole core uses.
    */
   database?: DatabaseProvider | undefined;
   /**
@@ -683,8 +679,14 @@ export interface CoreServices {
    * 虚拟机。非 macOS 为 null（sandbox.lima* 返回 applicable:false）。
    */
   limaSetup: LimaSetup | null;
-  mainDb: SqliteDatabase | null;
-  runsDb: SqliteDatabase | null;
+  /**
+   * The main database handle (async contract): bots, conversations, messages,
+   * settings and most domain tables. Null before boot opens it and after
+   * `close()`; the provider owns its lifecycle.
+   */
+  mainDb: Database | null;
+  /** The runs database handle, same rules as `mainDb` (runs, tasks, tool effects). */
+  runsDb: Database | null;
   /**
    * The provider behind `mainDb` / `runsDb`. Set as soon as the databases are
    * being opened (also when the boot fails afterwards, so `close()` can still
@@ -4280,10 +4282,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     worktreeReaperTimer = setInterval(reapWorktrees, WORKTREE_REAPER_INTERVAL_MS);
     worktreeReaperTimer.unref?.();
 
-    // P1 transition: `services.mainDb` / `runsDb` stay synchronous for the
-    // callers not converted yet (tests, team server); removed in P1F.
-    services.mainDb = sqliteRaw(mainDb);
-    services.runsDb = sqliteRaw(runsDb);
+    // Exposed for diagnostics and tests; the provider opened them and closes
+    // them in `close()`.
+    services.mainDb = mainDb;
+    services.runsDb = runsDb;
     // D48 Bot 模板：导入时外部智能体引擎在本机不可用（实验开关/目录）→ 回退内置。
     const botTemplates = new BotTemplateService({
       paths,
@@ -4798,12 +4800,24 @@ function createSystemMethods(
         const sandboxAvailability = await services.sandbox.probe(false);
         const enhancedAvailability =
           services.sandboxEnhanced !== null ? await services.sandboxEnhanced.probe(false) : null;
+        /**
+         * `PRAGMA user_version` through the async handle. Only SQLite keeps the
+         * migration version there; another dialect omits the row (P2 reports
+         * its own schema version).
+         */
+        const databaseVersion = async (db: Database | null): Promise<number | undefined> => {
+          if (db === null || db.dialect !== 'sqlite') return undefined;
+          const row = await db.prepare('PRAGMA user_version').get<{ user_version: number }>();
+          return row?.user_version ?? 0;
+        };
+        const mainVersion = await databaseVersion(services.mainDb);
+        const runsVersion = await databaseVersion(services.runsDb);
 
         const databases: DiagnosticsDatabaseRow[] = [
           {
             name: 'main.db',
             open: services.mainDb !== null,
-            ...(services.mainDb !== null ? { version: readUserVersion(services.mainDb) } : {}),
+            ...(mainVersion !== undefined ? { version: mainVersion } : {}),
             targetVersion: migrationTargetVersion(migrationsUrl('main')),
             ...fileSizeEntry(paths.mainDbPath),
             ...(services.mainDb === null && services.statusReason !== undefined
@@ -4813,7 +4827,7 @@ function createSystemMethods(
           {
             name: 'runs.db',
             open: services.runsDb !== null,
-            ...(services.runsDb !== null ? { version: readUserVersion(services.runsDb) } : {}),
+            ...(runsVersion !== undefined ? { version: runsVersion } : {}),
             targetVersion: migrationTargetVersion(migrationsUrl('runs')),
             ...fileSizeEntry(paths.runsDbPath),
           },

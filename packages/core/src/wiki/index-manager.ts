@@ -5,10 +5,6 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { DatabaseProvider } from '../data/types.js';
 import { WikiIndexStore } from './index-store.js';
 
-// The DDL moved down to the data layer, next to the provider that applies it;
-// it stays reachable from here for the test that compares it with the migration.
-export { WIKI_FTS_DDL } from '../data/sqlite-schema.js';
-
 export interface WikiIndexManagerDeps {
   paths: AppPaths;
   /** Opens the project index databases, `wiki_fts` already created. */

@@ -1,9 +1,6 @@
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { MEMORY_DB_POOL_MAX } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
 import type { CoreLogger } from '../infra/logger.js';
-import { runMigrations } from '../infra/migrate.js';
 import { botMemoryDbPath, type AppPaths } from '../infra/paths.js';
 import type { DatabaseProvider } from '../data/types.js';
 import { MemoryStore } from './store.js';
@@ -106,25 +103,6 @@ export class MemoryDbManager {
       this.#deps.logger.debug({ botId }, 'evicted memory db from pool');
     }
   }
-}
-
-let memoryMigrationsUrlCache: string | null = null;
-
-/** `migrations/memory/` next to the compiled module (src/ or dist/). */
-export function memoryMigrationsUrl(): string {
-  if (memoryMigrationsUrlCache === null) {
-    memoryMigrationsUrlCache = fileURLToPath(new URL('../../migrations/memory/', import.meta.url));
-  }
-  return memoryMigrationsUrlCache;
-}
-
-/**
- * Applies the memory migrations to a raw connection. The databases core opens
- * are migrated by the provider; this is for tests and tools that prepare a
- * memory.db by hand.
- */
-export function runMemoryMigrations(db: SqliteDatabase): void {
-  runMigrations(db, memoryMigrationsUrl());
 }
 
 /** Waits for an opening to be over, whether it succeeded or failed. */
