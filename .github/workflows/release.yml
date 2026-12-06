@@ -400,8 +400,9 @@ jobs:
   # 构建后由 linux-rpm-verify 在 RHEL 9 / 10 与 Fedora 容器里分别安装验证。
   #
   # es-git 0.7.0 的官方 gnu 预编译绑定引用 glibc 2.38 的 __isoc23_strtol，RHEL 9 上
-  # Node 加载即失败（core 启动就 import es-git）。所以构建前用
-  # scripts/release/rebuild-es-git.sh 从同一 tag 源码重建（Alma 9 的 glibc 2.34）。
+  # Node 加载即失败（core 启动就 import es-git）。构建前跑
+  # scripts/release/rebuild-es-git.sh：官方绑定已能在 Alma 9（glibc 2.34）
+  # 加载则跳过重建（例如 0.6.0）；否则从同一 tag 源码重建。
   linux-rpm:
     name: RPM (${{ matrix.arch }})
     needs: prepare
