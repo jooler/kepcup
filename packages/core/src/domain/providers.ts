@@ -12,6 +12,7 @@ import {
   addProviderKey,
   buildModelRegistry,
   findProviderInstance,
+  mapProviderError,
   providerInfoList,
   readProviderEntries,
   removeProviderKeyAt,
@@ -32,6 +33,13 @@ import type { CoreLogger } from '../infra/logger.js';
  * DEV-133：image / video 槽位已删（生成能力走插件条目），不再参与探测。
  */
 const CAPABILITY_PROBE_ORDER = ['embedding', 'rerank', 'multimodal', 'asr', 'tts'] as const;
+
+/** P5B: one-shot completion used by the team setup wizard's model step. */
+export interface ProviderCompletion {
+  ok: true;
+  text: string;
+  latencyMs: number;
+}
 
 /** Provider management behind the `providers.*` RPC methods. */
 export class ProvidersService {
@@ -112,7 +120,14 @@ export class ProvidersService {
     const instance = findProviderInstance(settings, provider);
     const chatModels = instance?.models.filter((m) => m.capabilities.includes('chat'));
 
-    if (capability === undefined && chatModels !== undefined && chatModels.length === 0) {
+    if (
+      capability === undefined &&
+      chatModels !== undefined &&
+      chatModels.length === 0 &&
+      // pi 内置目录实例的 models 恒为空（清单来自注册表），不能按「无对话
+      // 模型」落到能力探测：下面的 chat 分支会从 pi 目录取模型。
+      instance?.builtinCatalog !== true
+    ) {
       // 无对话模型：落到能力配置引用的第一种能力。
       const capabilityKey = CAPABILITY_PROBE_ORDER.find(
         (key) => settings.capabilityModels[key]?.provider === provider,
@@ -167,6 +182,7 @@ export class ProvidersService {
       models,
       model,
       sessionId: providerTestSessionId(() => this.#secrets.modelSessionKey(), provider),
+      ...(keyOverride !== undefined && keyOverride.length > 0 ? { apiKey: keyOverride } : {}),
     });
   }
 
@@ -191,6 +207,95 @@ export class ProvidersService {
     return fetchProviderModels({ baseUrl: input.baseUrl, api: input.api, key });
   }
 
+  /**
+   * Whether a provider id has at least one usable (enabled) stored key. The
+   * setup wizard needs this per template/instance without exposing masks; it
+   * reads only the encrypted secrets, never the team settings/DB copy.
+   */
+  async hasKey(provider: string): Promise<boolean> {
+    return (await readProviderEntries(this.#secrets, provider)).some((entry) => entry.enabled);
+  }
+
+  /**
+   * P5B: one minimal chat completion through the existing Models registry and
+   * the encrypted provider keys. Creates no run, message, task or tool effect
+   * and never logs the prompt or key. The timeout aborts the provider request
+   * with an AbortSignal; provider failures go through `mapProviderError` so the
+   * caller sees PROVIDER_AUTH_FAILED / PROVIDER_UNREACHABLE /
+   * PROVIDER_RATE_LIMITED / PROVIDER_UNAVAILABLE.
+   */
+  async completeOnce(input: {
+    /** Provider instance id (or vendor id, as the console's modelProviders use). */
+    provider: string;
+    /** Model id registered on that provider. */
+    model: string;
+    /** User message content; defaults to "OK". */
+    prompt?: string;
+    /** Completion cap; defaults to 8 tokens. */
+    maxTokens?: number;
+    /** Abort budget; defaults to 15 seconds. */
+    timeoutMs?: number;
+  }): Promise<ProviderCompletion> {
+    const maxTokens = clampInteger(input.maxTokens, 8, 1, 4_096);
+    const timeoutMs = clampInteger(input.timeoutMs, 15_000, 1, 120_000);
+    const prompt = input.prompt?.trim() ?? '';
+    const settings = await this.#settings.get();
+    const models = buildModelRegistry({
+      settings,
+      secrets: this.#secrets,
+      logger: this.#logger,
+    });
+    const info = models.getProvider(input.provider);
+    if (!info) throw new AppError('NOT_FOUND', `Unknown provider "${input.provider}"`);
+    const model = models.getModel(input.provider, input.model);
+    if (!model) {
+      throw new AppError('NOT_FOUND', `Unknown model "${input.provider}/${input.model}"`);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Never keep the process alive just for this guard (headless setup tests).
+    timer.unref?.();
+    const startedAt = Date.now();
+    let result;
+    try {
+      result = await models.complete(
+        model,
+        {
+          systemPrompt: 'Reply with OK',
+          messages: [
+            { role: 'user', content: prompt.length > 0 ? prompt : 'OK', timestamp: Date.now() },
+          ],
+          tools: [],
+        },
+        { maxTokens, signal: controller.signal },
+      );
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new AppError('PROVIDER_UNREACHABLE', `模型响应超时（${timeoutMs} ms）`);
+      }
+      throw mapProviderError(error);
+    } finally {
+      clearTimeout(timer);
+    }
+    // `models.complete` resolves with an aborted/partial message instead of
+    // rejecting on cancellation; the timer is the only timeout source here.
+    if (controller.signal.aborted) {
+      throw new AppError('PROVIDER_UNREACHABLE', `模型响应超时（${timeoutMs} ms）`);
+    }
+    if (result.stopReason === 'error') {
+      throw mapProviderError(new Error(result.errorMessage ?? 'provider request failed'));
+    }
+    if (result.stopReason === 'aborted') {
+      throw new AppError('PROVIDER_UNREACHABLE', `模型响应超时（${timeoutMs} ms）`);
+    }
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('')
+      .trim();
+    return { ok: true, text, latencyMs: Date.now() - startedAt };
+  }
+
   async #assertProviderExists(provider: string): Promise<void> {
     // 内置 pi 厂商与未建实例的国内厂商始终接受（key 可先于实例存在）；
     // 自定义实例必须已存在。'unknown' 是历史占位，保持接受。
@@ -200,4 +305,15 @@ export class ProvidersService {
     if (findProviderInstance(await this.#settings.get(), provider)) return;
     throw new AppError('NOT_FOUND', `Unknown provider "${provider}"`);
   }
+}
+
+/** No silent fallback for NaN / non-finite values: use the default. */
+function clampInteger(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
 }

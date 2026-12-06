@@ -611,6 +611,11 @@ export async function testProvider(deps: {
   model: AnyModel;
   signal?: AbortSignal;
   /**
+   * Unsaved key from the setup/add-provider form: overrides the stored
+   * credential for this call only (never written anywhere).
+   */
+  apiKey?: string;
+  /**
    * Opaque session id (`providerTestSessionId` in model-session-id.ts). pi-ai
    * sends it to the provider as routing / prompt-cache hints.
    */
@@ -625,7 +630,11 @@ export async function testProvider(deps: {
         messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }],
         tools: [],
       },
-      { maxTokens: 1_024, ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}) },
+      {
+        maxTokens: 1_024,
+        ...(deps.apiKey !== undefined ? { apiKey: deps.apiKey } : {}),
+        ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}),
+      },
     );
   } catch (error) {
     throw mapProviderError(error);
@@ -646,6 +655,15 @@ export function mapProviderError(error: unknown): AppError {
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
+  // SDK provider errors carry the HTTP status even when the message does not
+  // mention it; prefer the status so 401/429 stay classified across adapters.
+  const status = httpStatusOf(error);
+  if (status === 401 || status === 403) {
+    return new AppError('PROVIDER_AUTH_FAILED', message);
+  }
+  if (status === 429) {
+    return new AppError('PROVIDER_RATE_LIMITED', message);
+  }
   if (
     lower.includes('401') ||
     lower.includes('api key') ||
@@ -660,6 +678,8 @@ export function mapProviderError(error: unknown): AppError {
   if (
     lower.includes('econnrefused') ||
     lower.includes('fetch failed') ||
+    lower.includes('connection error') ||
+    lower.includes('bad port') ||
     lower.includes('enotfound') ||
     lower.includes('etimedout') ||
     lower.includes('aborted') ||
@@ -675,4 +695,10 @@ export function mapProviderError(error: unknown): AppError {
     return new AppError('CONTEXT_TOO_LARGE', message);
   }
   return new AppError('PROVIDER_UNAVAILABLE', message);
+}
+
+function httpStatusOf(error: unknown): number | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
 }
