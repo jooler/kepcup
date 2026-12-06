@@ -2,7 +2,9 @@
 
 > 状态：**已实施（2026-11-21）**。上游设计：62 号系列（团队服务器 D126–D138，内部文档，随闭源仓推进）。
 >
-> **2026-12-04 拆分**：Go 实现从 team-server 拆出为独立私有仓 `jooler/kepcup-public-server`，嵌套挂载在 `apps/public-server/`（Go 单二进制 + Core Worker + 管理台），面向公网大型公开服务、独立演进；`apps/team-server/` 恢复为 Go 落地前的 Node 实现，面向小团队 / 内网。本文其余部分描述 team-server 的既有边界；public-server 沿用同一“闭源 + 嵌套私有仓 + 宿主 workspace”的模式（见 `apps/public-server/README.md` 与根 `AGENTS.md`）。
+> **2026-12-04 拆分**：Go 实现从 team-server 拆出为独立私有仓 `jooler/kepcup-public-server`，嵌套挂载在 `apps/public-server/`（Go 单二进制 + Core Worker + 管理台），面向公网大型公开服务、独立演进；`apps/team-server/` 恢复为 Go 落地前的 Node 实现，面向小团队 / 内网。本文其余部分描述 team-server 的既有边界。
+>
+> **2026-12-06 移除**：`apps/public-server/` 的本地目录与 GitHub 远端已删除（删除前已生成 git bundle 备份）。公网服务端未来单独立项；本仓只保留 `apps/team-server/` 这一个闭源嵌套私有仓。
 
 ## 1. 背景与决策
 

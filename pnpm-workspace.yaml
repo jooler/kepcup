@@ -7,11 +7,6 @@ packages:
   - apps/team-server/server
   - apps/team-server/console
   - '!apps/team-server'
-  # 闭源公共服务端（Go 单二进制 + Core Worker + 管理台）：apps/public-server
-  # 是另一个嵌套私有仓的挂载根，注册其子包、排除私有仓根自身。
-  - apps/public-server/server
-  - apps/public-server/console
-  - '!apps/public-server'
 
 # pi-coding-agent 精确依赖 undici（1.6.1 起 8.12.4，含安全修复）与 core 的 ^8.11.2
 # 会把 pi 包分裂成两个实例（双模型目录/双 Agent 类）。统一到 8.12.4 收敛为单实例

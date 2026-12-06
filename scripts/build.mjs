@@ -4,13 +4,11 @@
  *
  *   pnpm build                  → pnpm -r build（保持原行为）
  *   pnpm build --team-server    → 产出 team-server（Node 版，小团队/内网）部署产物
- *   pnpm build --public-server  → 产出 public-server（Go 版，公网服务）部署产物
  *
- * 两个 flag 分别委托给对应闭源仓的 scripts/pack-server.mjs；公开 checkout
+ * 该 flag 委托给 apps/team-server 的 scripts/pack-server.mjs；公开 checkout
  * 没有该目录时会给出明确提示。其余参数原样透传：
  *
  *   pnpm build --team-server --target linux-arm64
- *   pnpm build --public-server --target linux-arm64
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -20,10 +18,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEAM_SERVER_FLAG = '--team-server';
-const PUBLIC_SERVER_FLAG = '--public-server';
 const PACK_TARGETS = {
   [TEAM_SERVER_FLAG]: { dir: 'apps/team-server', label: 'team-server' },
-  [PUBLIC_SERVER_FLAG]: { dir: 'apps/public-server', label: 'public-server' },
 };
 
 function run(command, args, cwd) {
@@ -53,11 +49,6 @@ if (packFlag === undefined) {
     console.error(
       `[build] ${packFlag} 需要闭源私有仓挂载在 ${target.dir}/；当前 checkout 不存在该目录。`,
     );
-    process.exit(1);
-  }
-  const otherFlag = Object.keys(PACK_TARGETS).find((flag) => flag !== packFlag && args.includes(flag));
-  if (otherFlag !== undefined) {
-    console.error(`[build] ${packFlag} 与 ${otherFlag} 不能同时使用。`);
     process.exit(1);
   }
   const packArgs = args.filter((arg) => arg !== packFlag);
