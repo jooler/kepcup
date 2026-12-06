@@ -6,7 +6,7 @@ packages:
   # 排除私有仓根自身的 package.json，避免它被 apps/* 当成宿主 workspace 包。
   - apps/team-server/server
   - apps/team-server/console
-  - apps/team-server/core-postgres
+  - apps/team-server/postgres-adapter
   - '!apps/team-server'
 
 # pi-coding-agent 精确依赖 undici（1.6.1 起 8.12.4，含安全修复）与 core 的 ^8.11.2

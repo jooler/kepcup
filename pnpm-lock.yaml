@@ -334,7 +334,7 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
 
-  apps/team-server/core-postgres:
+  apps/team-server/postgres-adapter:
     dependencies:
       '@kepcup/core':
         specifier: workspace:*
@@ -352,9 +352,9 @@ importers:
       '@kepcup/core':
         specifier: workspace:*
         version: link:../../../packages/core
-      '@kepcup/core-postgres':
+      '@kepcup/postgres-adapter':
         specifier: workspace:*
-        version: link:../core-postgres
+        version: link:../postgres-adapter
       '@kepcup/shared':
         specifier: workspace:*
         version: link:../../../packages/shared

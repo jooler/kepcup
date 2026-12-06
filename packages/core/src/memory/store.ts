@@ -45,7 +45,7 @@ const VEC_DEDUPE_MAX_COSINE_DISTANCE = 0.08;
  * 6): cosine similarity > 0.92 for normalized vectors, equivalently L2² < 0.16
  * (2 - 2·0.92). The two metrics use different scales, so the comparison goes
  * through `VectorIndex.capabilities().metric` rather than assuming sqlite-vec's
- * L2 (`@kepcup/core-postgres` returns cosine distance).
+ * L2 (the PostgreSQL adapter returns cosine distance).
  *
  * Exported for the threshold unit tests; the memory store's dedupe policy.
  */

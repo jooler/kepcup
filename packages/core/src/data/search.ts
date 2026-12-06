@@ -15,7 +15,7 @@
  * writes carry the segmented text (`segmentedText`), queries carry the
  * segmenter's words (`terms`) plus the composition mode. Each implementation
  * escapes the terms for its own dialect (`SearchIndex.upsert*` and `search`);
- * `@kepcup/core-postgres` never imports the segmenter.
+ * the PostgreSQL adapter never imports the segmenter.
  *
  * ## Scope
  *

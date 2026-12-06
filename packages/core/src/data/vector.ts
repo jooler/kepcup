@@ -6,7 +6,7 @@
  * sqlite-vec; PostgreSQL keeps them in pgvector tables (P3C). This module is
  * the seam between `MemoryStore` and that storage: types only, no driver, no
  * SQLite escape hatch, and nothing that imports `better-sqlite3` or `pg`, so
- * `@kepcup/core-postgres` can implement the interface without loading core's
+ * the PostgreSQL adapter can implement the interface without loading core's
  * runtime.
  *
  * ## Item ids, not rowids

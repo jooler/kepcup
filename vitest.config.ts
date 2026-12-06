@@ -21,11 +21,11 @@ const { svelte } = (await import(
 // The PostgreSQL adapter lives in the closed-source team-server repo; a public
 // checkout has no such directory, so its alias/project are registered only
 // when the private clone is mounted.
-const corePostgresIndex = new URL(
-  './apps/team-server/core-postgres/src/index.ts',
+const postgresAdapterIndex = new URL(
+  './apps/team-server/postgres-adapter/src/index.ts',
   import.meta.url,
 );
-const hasCorePostgres = existsSync(corePostgresIndex);
+const hasPostgresAdapter = existsSync(postgresAdapterIndex);
 
 export default defineConfig({
   resolve: {
@@ -35,7 +35,7 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
-      ...(hasCorePostgres ? { '@kepcup/core-postgres': fileURLToPath(corePostgresIndex) } : {}),
+      ...(hasPostgresAdapter ? { '@kepcup/postgres-adapter': fileURLToPath(postgresAdapterIndex) } : {}),
       '@kepcup/testkit': fileURLToPath(new URL('./packages/testkit/src/index.ts', import.meta.url)),
     },
   },
@@ -71,13 +71,13 @@ export default defineConfig({
       // closed-source team-server repo; register it only when that private
       // clone is mounted. Real-database cases use the testkit PG helper and
       // skip only when no test database is reachable
-      // (see apps/team-server/core-postgres/test/pg.ts).
-      ...(hasCorePostgres
+      // (see apps/team-server/postgres-adapter/test/pg.ts).
+      ...(hasPostgresAdapter
         ? [
             {
               test: {
-                name: 'core-postgres',
-                include: ['apps/team-server/core-postgres/test/**/*.test.ts'],
+                name: 'postgres-adapter',
+                include: ['apps/team-server/postgres-adapter/test/**/*.test.ts'],
                 setupFiles: ['./vitest.setup.ts'],
               },
             },
