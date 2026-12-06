@@ -1,0 +1,149 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`kitchen-sink schema > emits deterministic PostgreSQL DDL 1`] = `
+"CREATE TABLE "owners" (
+  "id" TEXT PRIMARY KEY,
+  "name" TEXT NOT NULL,
+  "email" TEXT UNIQUE,
+  "parent_id" TEXT REFERENCES "owners" ("id") ON DELETE SET NULL,
+  "created_at" BIGINT NOT NULL DEFAULT ((extract(epoch from now()) * 1000)::bigint),
+  "active" INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE "widgets" (
+  "owner_id" TEXT NOT NULL,
+  "slug" TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  "display_name" TEXT GENERATED ALWAYS AS (lower(name)) STORED,
+  "description" TEXT,
+  "payload" TEXT NOT NULL DEFAULT '{}',
+  "blob_data" BYTEA,
+  "ratio" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  "view_count" BIGINT NOT NULL DEFAULT 0,
+  "enabled" INTEGER NOT NULL DEFAULT 0,
+  "state" TEXT NOT NULL CHECK (state IN ('draft', 'live', 'archived')),
+  "created_at" BIGINT NOT NULL DEFAULT ((extract(epoch from now()) * 1000)::bigint),
+  "updated_at" BIGINT NOT NULL DEFAULT ((extract(epoch from now()) * 1000)::bigint),
+  "rowid" BIGINT GENERATED ALWAYS AS IDENTITY,
+  PRIMARY KEY ("owner_id", "slug"),
+  UNIQUE ("owner_id", "name"),
+  CONSTRAINT "widgets_owner_fk" FOREIGN KEY ("owner_id") REFERENCES "owners" ("id") ON DELETE CASCADE,
+  CONSTRAINT "widgets_ratio_non_negative" CHECK (ratio >= 0),
+  CONSTRAINT "widgets_name_no_nul" CHECK (true)
+);
+
+CREATE INDEX "widgets_live_by_owner" ON "widgets" ("owner_id") WHERE state = 'live' AND enabled = 1;
+
+CREATE INDEX "widgets_name_expr" ON "widgets" (lower(name));
+
+CREATE FUNCTION "widgets_touch_updated_at"() RETURNS trigger AS $$
+BEGIN
+  NEW."updated_at" := (extract(epoch from now()) * 1000)::bigint;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER "widgets_touch_updated_at"
+  BEFORE UPDATE OF "name", "payload" ON "widgets"
+  FOR EACH ROW EXECUTE FUNCTION "widgets_touch_updated_at"();
+
+CREATE TABLE "widget_tags" (
+  "owner_id" TEXT NOT NULL,
+  "slug" TEXT NOT NULL,
+  "tag" TEXT NOT NULL,
+  PRIMARY KEY ("owner_id", "slug", "tag"),
+  CONSTRAINT "widget_tags_widget_fk" FOREIGN KEY ("owner_id", "slug") REFERENCES "widgets" ("owner_id", "slug") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE TABLE "audit" (
+  "id" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  "owner_id" TEXT NOT NULL,
+  "action" TEXT NOT NULL,
+  "at" BIGINT NOT NULL DEFAULT ((extract(epoch from now()) * 1000)::bigint),
+  "ok" INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX "audit_by_owner_at" ON "audit" ("owner_id", "at");
+
+CREATE INDEX "audit_action_idx" ON "audit" ("action");
+
+CREATE TABLE "kv" (
+  "key" TEXT PRIMARY KEY,
+  "value" TEXT NOT NULL
+);
+"
+`;
+
+exports[`kitchen-sink schema > emits deterministic SQLite DDL 1`] = `
+"CREATE TABLE "owners" (
+  "id" TEXT PRIMARY KEY,
+  "name" TEXT NOT NULL,
+  "email" TEXT UNIQUE,
+  "parent_id" TEXT REFERENCES "owners" ("id") ON DELETE SET NULL,
+  "created_at" INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+  "active" INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE "widgets" (
+  "owner_id" TEXT NOT NULL,
+  "slug" TEXT NOT NULL,
+  "name" TEXT NOT NULL,
+  "display_name" TEXT GENERATED ALWAYS AS (lower(name)) STORED,
+  "description" TEXT,
+  "payload" TEXT NOT NULL DEFAULT '{}',
+  "blob_data" BLOB,
+  "ratio" REAL NOT NULL DEFAULT 0,
+  "view_count" INTEGER NOT NULL DEFAULT 0,
+  "enabled" INTEGER NOT NULL DEFAULT 0,
+  "state" TEXT NOT NULL CHECK (state IN ('draft', 'live', 'archived')),
+  "created_at" INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+  "updated_at" INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+  PRIMARY KEY ("owner_id", "slug"),
+  UNIQUE ("owner_id", "name"),
+  CONSTRAINT "widgets_owner_fk" FOREIGN KEY ("owner_id") REFERENCES "owners" ("id") ON DELETE CASCADE,
+  CONSTRAINT "widgets_ratio_non_negative" CHECK (ratio >= 0),
+  CONSTRAINT "widgets_name_no_nul" CHECK (instr(name, char(0)) = 0)
+);
+
+CREATE INDEX "widgets_live_by_owner" ON "widgets" ("owner_id") WHERE state = 'live';
+
+CREATE INDEX "widgets_name_expr" ON "widgets" (lower(name));
+
+CREATE TRIGGER "widgets_touch_updated_at"
+  AFTER UPDATE OF "name", "payload" ON "widgets"
+BEGIN
+  UPDATE "widgets"
+     SET "updated_at" = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+   WHERE "owner_id" = OLD."owner_id" AND "slug" = OLD."slug";
+END;
+
+CREATE VIRTUAL TABLE "widgets_fts" USING fts5(
+  "name", "description", "owner_id" UNINDEXED, "slug" UNINDEXED, tokenize = 'unicode61'
+);
+
+CREATE TABLE "widget_tags" (
+  "owner_id" TEXT NOT NULL,
+  "slug" TEXT NOT NULL,
+  "tag" TEXT NOT NULL,
+  PRIMARY KEY ("owner_id", "slug", "tag"),
+  CONSTRAINT "widget_tags_widget_fk" FOREIGN KEY ("owner_id", "slug") REFERENCES "widgets" ("owner_id", "slug") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE TABLE "audit" (
+  "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "owner_id" TEXT NOT NULL,
+  "action" TEXT NOT NULL,
+  "at" INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)),
+  "ok" INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX "audit_by_owner_at" ON "audit" ("owner_id", "at");
+
+CREATE INDEX "audit_action_idx" ON "audit" ("action");
+
+CREATE TABLE "kv" (
+  "key" TEXT PRIMARY KEY,
+  "value" TEXT NOT NULL
+) WITHOUT ROWID;
+"
+`;

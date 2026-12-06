@@ -35,7 +35,9 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
-      ...(hasPostgresAdapter ? { '@kepcup/postgres-adapter': fileURLToPath(postgresAdapterIndex) } : {}),
+      ...(hasPostgresAdapter
+        ? { '@kepcup/postgres-adapter': fileURLToPath(postgresAdapterIndex) }
+        : {}),
       '@kepcup/testkit': fileURLToPath(new URL('./packages/testkit/src/index.ts', import.meta.url)),
     },
   },
@@ -51,6 +53,8 @@ export default defineConfig({
       { test: { name: 'shared', include: ['packages/shared/test/**/*.test.ts'] } },
       // D125 P1: @kepcup/plugin-sdk 插件侧运行时客户端（帧 dispatch / cancel / 限速）。
       { test: { name: 'plugin-sdk', include: ['packages/plugin-sdk/test/**/*.test.ts'] } },
+      // Plan A S0a: @kepcup/schema 双方言 schema 模型与 DDL emitter（纯 TS）。
+      { test: { name: 'schema', include: ['packages/schema/test/**/*.test.ts'] } },
       {
         test: {
           name: 'core',
