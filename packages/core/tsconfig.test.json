@@ -12,6 +12,7 @@
         "node_modules/better-sqlite3-multiple-ciphers/index.d.ts"
       ],
       "@kepcup/core": ["src/index.ts"],
+      "@kepcup/schema": ["../schema/src/index.ts"],
       "@kepcup/testkit": ["../testkit/src/index.ts"]
     }
   },

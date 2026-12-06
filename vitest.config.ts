@@ -35,6 +35,9 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      // Plan A S1: the core schema model and its parity test consume the
+      // schema package sources (not its build output).
+      '@kepcup/schema': fileURLToPath(new URL('./packages/schema/src/index.ts', import.meta.url)),
       ...(hasPostgresAdapter
         ? { '@kepcup/postgres-adapter': fileURLToPath(postgresAdapterIndex) }
         : {}),

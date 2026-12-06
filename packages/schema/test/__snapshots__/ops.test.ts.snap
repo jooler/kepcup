@@ -1,0 +1,49 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`createMigrationSql: layout and determinism > combines create, alter, index and raw operations deterministically 1`] = `
+"-- kepcup:foreign-keys=off
+
+-- createTable: widgets
+CREATE TABLE "widgets" (
+  "id" TEXT PRIMARY KEY,
+  "name" TEXT NOT NULL
+);
+
+CREATE INDEX "widgets_name" ON "widgets" ("name");
+
+-- addColumn: widgets
+ALTER TABLE "widgets" ADD COLUMN "enabled" INTEGER NOT NULL DEFAULT 1;
+
+-- createIndex: widgets
+CREATE INDEX "widgets_enabled" ON "widgets" ("enabled");
+
+-- raw: both
+ALTER TABLE "widgets" ADD COLUMN "raw_col" TEXT;
+
+-- raw: sqlite
+CREATE TRIGGER "widgets_touch" AFTER UPDATE ON "widgets" BEGIN SELECT 1; END;
+"
+`;
+
+exports[`createMigrationSql: layout and determinism > combines create, alter, index and raw operations deterministically 2`] = `
+"-- createTable: widgets
+CREATE TABLE "widgets" (
+  "id" TEXT PRIMARY KEY,
+  "name" TEXT NOT NULL
+);
+
+CREATE INDEX "widgets_name" ON "widgets" ("name");
+
+-- addColumn: widgets
+ALTER TABLE "widgets" ADD COLUMN "enabled" INTEGER NOT NULL DEFAULT 1;
+
+-- createIndex: widgets
+CREATE INDEX "widgets_enabled" ON "widgets" ("enabled");
+
+-- raw: both
+ALTER TABLE "widgets" ADD COLUMN "raw_col" TEXT;
+
+-- raw: postgres
+CREATE INDEX "widgets_extra" ON "widgets" ("name");
+"
+`;

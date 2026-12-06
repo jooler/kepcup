@@ -480,6 +480,9 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
+      '@kepcup/schema':
+        specifier: workspace:*
+        version: link:../schema
       '@types/mailparser':
         specifier: 3.9.0
         version: 3.9.0

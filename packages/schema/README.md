@@ -1,9 +1,9 @@
 # @kepcup/schema
 
-Plan A（单一逻辑 schema → SQLite / PostgreSQL DDL）的 S0 基础包：**只做模型与 DDL 文本生成**，不做迁移 ops、bootstrap、parity 检查、迁移文件读写。
+Plan A（单一逻辑 schema → SQLite / PostgreSQL DDL）的基础包：模型与 DDL 文本生成（S0）+ 迁移操作模型与双方言 emitter（S2）；不做 bootstrap、parity 检查、迁移文件读写（S3 做生成器）。
 
 - 纯 TypeScript、零运行时依赖、不 import `@kepcup/core`。
-- 输入是 `TableDef[]` 或 `SchemaDef`，输出是确定性的 `CREATE TABLE` / `CREATE INDEX` / raw SQL 语句。
+- 输入是 `TableDef[]` 或 `SchemaDef`，输出是确定性的 `CREATE TABLE` / `CREATE INDEX` / raw SQL 语句；迁移 ops 输出 `ALTER TABLE` / rebuild SQL。
 - 生成的 SQL 是构建产物，不手改；历史迁移保持不动。
 - 作者只写“单租户视角”的定义；PostgreSQL 共享表用 `scope` 表达租户列，SQLite 每租户一个文件时不出现该列。
 
@@ -265,10 +265,173 @@ pnpm --filter @kepcup/schema test    # 根 runner，project = schema
 
 ## 范围与后续
 
-S0 只提供模型 + DDL emitter + 单元测试。以下留给后续切片：
+S0 提供模型 + DDL emitter + 单元测试；S2 追加迁移 ops（见下）。以下仍留给后续切片：
 
-- 迁移 ops（`ALTER TABLE` / 数据搬迁 / 版本记录）。
+- 迁移文件读写、版本自动分配与 `--check`（S3）。
 - bootstrap（空库建表、在已有库上对齐）。
 - parity（SQLite 与 PostgreSQL 的 schema/数据一致性检查，含 `canonicalSql`）。
 - 自动从现有 `CREATE TABLE` 反解析（S0b spike 在 `/tmp` 验证）。
 - FTS / pgvector 等扩展的模型化封装（目前走 raw）。
+
+## 迁移 ops（S2）
+
+S2 增加“迁移操作模型”：一份逻辑操作列表 → SQLite / PostgreSQL 两个方言的确定性 SQL。S3 再负责文件读写、版本排序与 `--check`；本章只覆盖 `createMigrationSql`。
+
+```ts
+import { createMigrationSql, type MigrationSpec } from '@kepcup/schema';
+
+const migration: MigrationSpec = {
+  name: 'widgets_add_status',
+  versions: { sqlite: 91, postgres: 4 },
+  store: 'main',
+  operations: [
+    {
+      kind: 'addColumn',
+      table: 'widgets',
+      column: {
+        name: 'status',
+        type: 'text',
+        notNull: true,
+        default: { kind: 'literal', value: 'active' },
+      },
+    },
+    {
+      kind: 'createIndex',
+      table: 'widgets',
+      index: { name: 'widgets_status', columns: ['status'] },
+    },
+  ],
+};
+
+createMigrationSql(migration, 'sqlite');
+createMigrationSql(migration, 'postgres');
+```
+
+### spec 是不可变快照
+
+`createTable` / `rebuildTable` 内联完整的 `TableDef`，**不要**指向之后还会变化的 live model 对象。迁移文件是历史取证：模型以后新增列/改索引，不能让旧迁移重新 emit 出不同的 SQL。作者应把当时的表定义复制进 spec（或由 S3 的生成器在写文件时快照）。
+
+### 输出格式
+
+- 每个操作前一行注释：`-- <kind>: <table>`。`renameTable` 写成 `-- renameTable: old -> new`，`dropIndex` 用索引名，`raw` 用 `both` / `sqlite` / `postgres`。
+- 语句之间（包括同一操作内的多条语句和两个操作之间）空一行；整份输出末尾恰好一个 `\n`。
+- `requiresForeignKeysOff: true` 时，SQLite 输出第一行是 `-- kepcup:foreign-keys=off`，空行后接操作；PostgreSQL 忽略该字段。
+- 顺序严格按 `operations`，不自动合并、不重排（作者负责依赖顺序）。
+- 同一 spec + dialect 两次调用字符串完全相等；不修改输入。
+- 操作在当前方言没有语句时（表被 `dialects` 排除、raw 属于另一方言）整块省略；全为空返回空字符串。
+
+### 操作语义
+
+| kind | SQLite | PostgreSQL |
+| --- | --- | --- |
+| `createTable` | 复用 `createTableSql`（表 + 索引 + raw） | 同左 |
+| `dropTable` | `DROP TABLE "x";`（索引随表删除） | 同左 |
+| `addColumn` | `ALTER TABLE "t" ADD COLUMN ...`，受下面的 SQLite 限制 | `ALTER TABLE "t" ADD COLUMN ...` |
+| `dropColumn` | **拒绝**，要求 `rebuildTable` | `ALTER TABLE "t" DROP COLUMN "c";` |
+| `renameColumn` | `ALTER TABLE "t" RENAME COLUMN "a" TO "b";` | 同左 |
+| `renameTable` | `ALTER TABLE "a" RENAME TO "b";` | 同左 |
+| `createIndex` | 复用 `createIndexSql`（只支持 btree） | 复用 `createIndexSql`（GIN / HNSW / opclass） |
+| `dropIndex` | `DROP INDEX "name";` | 同左（PG 索引在 schema 内，不带表名） |
+| `rebuildTable` | 12 步重建（见下） | 默认报错；可用 `postgres: Operation[]` 逃生口 |
+| `raw` | `dialect` 为 `sqlite` / `both` 时原样输出 | `dialect` 为 `postgres` / `both` 时原样输出 |
+
+`createIndex.table` 只是表名字符串（没有 `TableDef`），因此 **不会**自动加 `scope` 租户前缀；带 `scope` 的表需要作者按方言分别写 raw，或显式把租户列写进 `columns`（SQLite 侧会失败，通常应改用 raw）。
+
+### SQLite `addColumn` 限制
+
+SQLite 的 `ALTER TABLE ADD COLUMN` 比模型窄，emitter 在渲染前逐条检查并抛 `SchemaError`：
+
+- 不能加 `PRIMARY KEY`（含 `autoIncrement`）。
+- 不能加 `UNIQUE`；需要唯一约束时另建唯一索引。
+- 不能加 `rowidAlias`（SQLite 的隐式 rowid 不是可新增的列）。
+- `notNull` 必须带非 `NULL` 默认值（`default` 缺省或 `literal: null` 都拒绝）。
+- 不能加 `generated.stored !== false` 的 STORED 生成列；`stored: false`（VIRTUAL）允许。
+- `default: { kind: 'nowMs' }` 是非恒定表达式，SQLite 不接受；请用 `rebuildTable`。
+- `default: { kind: 'sql' }` 由作者保证是常量（SQLite 版本间行为不同，emitter 不猜测）。
+- 带 `references` 的列必须使用 `DEFAULT NULL`（缺省或 `literal: null`）：SQLite 文档要求 foreign keys 开启时如此；非 NULL 默认值会插入违反外键的行（SQLite 3.53 已不直接拒绝该 `ALTER`，但数据仍然不可用）。
+- `CHECK` 可以加在新增列上，但 SQLite **不会回扫旧行**：已有数据可能不满足约束，后续更新/插入才校验。需要验证存量数据时用 `rebuildTable` + 数据检查。
+
+PostgreSQL 没有这些限制；`UNIQUE` 会隐式建索引，`PRIMARY KEY` / identity 列也可以直接加。注意 `addColumn` 的 identity 总会渲染 `PRIMARY KEY`，因此只能用于**尚无主键**的表；已有主键的表新增 identity 列需要 raw（`ADD COLUMN ... GENERATED ... AS IDENTITY`，不带 PK）。
+
+### 方言差异与运行时语义
+
+emitter 只生成 SQL，不执行、不推断数据库现状；以下差异由作者负责：
+
+- **PostgreSQL `ADD COLUMN ... NOT NULL` 无默认值**：表里已有行时执行失败（`column contains null values`）。要么给 `default`，要么先加可空列、回填、再 `SET NOT NULL`（raw）。
+- **`ALTER TABLE ... RENAME`**：SQLite 默认（`legacy_alter_table=OFF`，`runMigrations` 不开启）会同步改写视图/触发器/外键里的引用；开启 legacy 模式时行为不同。迁移只按默认模式编写。
+- **`DROP TABLE`**：PostgreSQL 在被其他表的外键引用时失败（不带 `CASCADE`，本 API 不生成 `CASCADE`）；SQLite 在 `foreign_keys=ON` 时对被引用表执行隐式删除并触发级联。重建/删表前先处理依赖。
+- **`DROP INDEX`**：只适用于显式 `CREATE INDEX` 的索引；主键/UNIQUE 约束隐式创建的索引随约束存在，PostgreSQL 用 `DROP CONSTRAINT`，SQLite 需要 `rebuildTable`。
+- **`rebuildTable` 的 `copy` 缺省**：按**同名列**复制。如果新表有一个旧表不存在的列，`SELECT "新列" FROM "旧表"` 会在执行时报 `no such column`；这种列必须显式给 `copy`（`from: 'NULL'`、常量或表达式）。emitter 看不到旧表定义，不能自动推断。
+- **`createMigrationSql` 只校验目标方言**：SQLite 的 `addColumn` 限制在 emit PostgreSQL 时不会触发。S3 应同时生成两侧文件，让两侧校验都生效。
+
+### SQLite `rebuildTable`（12 步重建）
+
+输出五段（顺序固定）：
+
+1. `CREATE TABLE "<name>__kepcup_new" (...)`：新定义的表结构（含生成列、表级约束），不含索引/raw。
+2. `INSERT INTO "<name>__kepcup_new" (<新列>) SELECT <旧表达式> FROM "<name>";`
+3. `DROP TABLE "<name>";`
+4. `ALTER TABLE "<name>__kepcup_new" RENAME TO "<name>";`
+5. 按声明顺序重建新定义的索引，再输出 `TableDef.raw` 中匹配 `sqlite` / `both` 的块（触发器、FTS 等）。
+
+细节与边界：
+
+- **临时表名**：`<SQLite 物理名>__kepcup_new`（`names.sqlite` 优先），确定性；同一 spec 内两个 rebuild 生成同名、或与 spec 中提到的任何真实表名冲突 → `SchemaError`。
+- **`copy` 缺省**：新表所有“可复制列”按同名复制。可复制列 = 非生成列、且不是 `rowidAlias`。
+- **`copy` 显式给出**：必须覆盖所有可复制列、不得重复、不得引用不存在的新列，也不能引用生成列 / `rowidAlias`。`from` 是旧表 raw SQL 表达式（`NULL`、`0`、`CASE ...` 都可以）；缺省 `from` 用同名列。
+- **列顺序**：INSERT 列与 SELECT 表达式都按 `table.columns` 的声明顺序输出，不受 `copy` 数组顺序影响。
+- **生成列**：不参与 COPY，重建后由 SQLite 重新计算。
+- **`rowidAlias`**：SQLite 侧是隐式 `rowid`，不参与 COPY，重建后 rowid 会重新分配。需要保留旧 rowid 时目前只能用 raw 手写 `INSERT INTO ... ("rowid", ...) SELECT "rowid", ...`。
+- **旧索引 / 旧触发器**：随 `DROP TABLE` 消失；新定义没写的不会恢复。新索引名与库里其他表冲突由作者负责（emitter 没有全库信息）。
+- **外键**：其他表引用被重建的表时，`DROP TABLE` 在 `foreign_keys=ON` 下会级联删行。spec 必须设 `requiresForeignKeysOff: true`（`runMigrations` 在事务外关 pragma、事后 `foreign_key_check`）；emitter 不会自动推断。
+- 自引用外键写在 `TableDef.foreignKeys` 里，临时表定义保留 `REFERENCES "<旧名>"`；rename 回原名后仍指向自己。
+- 重建后的表如果是 `WITHOUT ROWID` / 复合主键等，全部来自新 `TableDef`。
+
+### `rebuildTable` 的 PostgreSQL 规则
+
+选择 **默认报错（b）**：不提供 `postgres` 数组时，`createMigrationSql(spec, 'postgres')` 抛 `SchemaError`。理由：PG 侧自动 drop/recreate 会清空线上数据，且索引/约束/FK 的差异无法从表定义安全推断。
+
+逃生口（a）：`postgres: Operation[]` 按序输出这些 ALTER（每条仍带 `-- <kind>: <table>` 注释）。例如：
+
+```ts
+{
+  kind: 'rebuildTable',
+  table: rebuiltWidgets,
+  copy: [{ column: 'status', from: "'active'" }, { column: 'id' }, { column: 'name' }],
+  postgres: [
+    { kind: 'dropColumn', table: 'widgets', column: 'legacy' },
+    {
+      kind: 'addColumn',
+      table: 'widgets',
+      column: {
+        name: 'status',
+        type: 'text',
+        notNull: true,
+        default: { kind: 'literal', value: 'active' },
+      },
+    },
+    { kind: 'dropIndex', name: 'widgets_name' },
+    { kind: 'createIndex', table: 'widgets', index: { name: 'widgets_status', columns: ['status'] } },
+  ],
+}
+```
+
+`postgres` 数组不能为空；SQLite 侧忽略它。
+
+### 校验
+
+- `name` 匹配 `^[a-z0-9_]+$`；`versions.sqlite` / `versions.postgres` 为正整数；`operations` 非空；`store` ∈ `main | runs | memory | wiki | team`。
+- `createTable` / `rebuildTable` 的 `TableDef` 复用 `analyzeTable` 全套校验；索引复用 `createIndexSql` 的校验（含方言限制）。
+- `CopyMapping` 的覆盖/重复/未知列/生成列/rowidAlias 校验见上。
+- `raw` 空 SQL（trim 后）报错；方言只能是 `sqlite | postgres | both`。
+- 非法 spec / 操作抛 `SchemaError`；所有校验在返回任何 SQL 之前完成，不会输出半份迁移。
+
+### 限制
+
+- 不扫描目录、不分配版本、不做 `--check`（S3）。
+- SQLite 没有 `dropColumn` / 通用 `ALTER COLUMN`，一律走 `rebuildTable`。
+- `dropTable` / `addColumn` / ... 的 `table` 是当前方言的**物理名**字符串；同一逻辑表两侧物理名不同（`names`）时不能靠一份 spec 同时表达，需要按方言拆 spec 或写 raw。
+- `rebuildTable` 的建表语句里外键目标按 `TableDef` 的逻辑名原样输出（单表 ops 没有全 schema，无法解析其他表的 `names`）。
+- `rebuildTable` 只做“按映射复制”，不会自动回填新列的默认值：新列要么在 `copy.from` 里给表达式，要么允许 `SELECT` 同名列（旧表必须有该列）。
+- 不处理 `PRAGMA foreign_keys` 的切换本身，只输出首行指令。
+- `createIndex` 不接受 `TableDef`，带 `scope` 的表没有自动租户前缀。

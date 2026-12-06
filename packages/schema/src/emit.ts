@@ -1091,3 +1091,61 @@ export function createSchemaSql(
 
   return blocks.length === 0 ? '' : `${blocks.join('\n\n')}\n`;
 }
+
+/*
+ * Internal helpers shared with the migration ops (`ops.ts`,
+ * `sqlite-alter.ts`, `postgres-alter.ts`). They are implementation details
+ * marked `@internal`; the documented public surface is the model / DDL API of
+ * this file plus `ops.ts`. They exist so ops reuse the model validation and
+ * column rendering instead of copying it.
+ */
+
+/** Validate a table definition without emitting SQL (`analyzeTable`). @internal */
+export function validateTableDefForOps(table: TableDef): void {
+  analyzeTable(table);
+}
+
+/** Physical table name for a dialect (`TableDef.name` stays logical). @internal */
+export function physicalTableNameForOps(table: TableDef, dialect: Dialect): string {
+  return physicalTableName(table, dialect);
+}
+
+/** Whether a table contributes DDL to a dialect. @internal */
+export function tableEmitsDialectForOps(table: TableDef, dialect: Dialect): boolean {
+  return tableEmitsDialect(table, dialect);
+}
+
+/**
+ * Render one column definition (no leading `ADD COLUMN`), validating it in the
+ * context of its table. Used by `ALTER TABLE ... ADD COLUMN`. @internal
+ */
+export function renderColumnDefinitionForOps(
+  column: ColumnDef,
+  tableName: string,
+  dialect: Dialect,
+  options: EmitOptions = {},
+): string {
+  const analyzed = analyzeTable({ name: tableName, columns: [column] });
+  return renderColumn(analyzed, column, dialect, options, (name) => name);
+}
+
+/**
+ * Render only the `CREATE TABLE` statement of `table`, under `physicalName`.
+ * Indexes and raw blocks are not included (the 12-step rebuild creates them
+ * after the rename). @internal
+ */
+export function renderCreateTableStatementForOps(
+  table: TableDef,
+  physicalName: string,
+  dialect: Dialect,
+  options: EmitOptions = {},
+): string {
+  const renamed: TableDef = { ...table, name: physicalName, names: undefined };
+  const analyzed = analyzeTable(renamed);
+  return renderCreateTable(analyzed, dialect, options, (name) => name);
+}
+
+/** Raw block normalized to exactly one trailing `;`. @internal */
+export function rawSqlForOps(raw: RawDef): string {
+  return rawSql(raw);
+}
