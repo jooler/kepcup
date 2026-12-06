@@ -1,0 +1,15 @@
+{
+  // Type-checks every immutable migration spec. Specs may only `import type`
+  // (Node's type stripping erases it); the bare `@kepcup/schema` path resolves
+  // to the package sources, not to its build output.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@kepcup/schema": ["../packages/schema/src/index.ts"]
+    }
+  },
+  "include": ["**/*.ts"]
+}

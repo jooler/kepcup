@@ -28,6 +28,13 @@ jobs:
       - run: pnpm lint
       # Root typecheck builds shared+core first so dependents resolve @kepcup/* dist types.
       - run: pnpm typecheck
+      # Plan A schema workflow: immutable specs + generated SQL are in sync,
+      # frozen history is intact, and the SQLite migrations still match the
+      # single logical model. PostgreSQL parity is skipped in the public
+      # checkout (closed-source adapter) and never fails the job.
+      - run: pnpm schema:typecheck
+      - run: pnpm schema:generate:check
+      - run: pnpm schema:parity
 
   test:
     name: Tests (${{ matrix.os }})
