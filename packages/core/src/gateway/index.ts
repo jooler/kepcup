@@ -17,6 +17,7 @@ import { isInsidePath, readOnlyRoots, sensitivePaths } from '../sandbox/sensitiv
 import { buildSandboxPolicy } from '../sandbox/policy.js';
 import { executeUnsandboxed, exemptCommandEnv } from '../sandbox/confirm-executor.js';
 import { catastrophicCommandVerdict } from '../permissions/command-guard.js';
+import { confinedCommandVerdict } from '../permissions/confined-command.js';
 import { childEnvFor } from '../sandbox/backend-srt.js';
 import { gitExemptionRisk } from '../permissions/git-config-risk.js';
 import type { SandboxBackend, SandboxExecResult, SandboxNetworkPolicy } from '../sandbox/types.js';
@@ -1458,8 +1459,8 @@ export class ToolGateway {
     // A user-added entry is not proven read-only: it never exempts a read-only
     // run's command (D75) nor a tainted conversation's (D73) — review P1.
     const verdict = await this.#exemptVerdict(identity, req.command, cwd, policyEnv);
-    const customBlocked =
-      verdict.custom && (readOnlyReason !== null || (await this.taintOf(identity)) !== null);
+    const taintNow = await this.taintOf(identity);
+    const customBlocked = verdict.custom && (readOnlyReason !== null || taintNow !== null);
     if (verdict.exempt && !customBlocked) {
       const result = await executeUnsandboxed({
         command: req.command,
@@ -1481,6 +1482,35 @@ export class ToolGateway {
         ...(verdict.custom ? { customEntry: true } : {}),
       });
       return { ...result, policyApplied: false };
+    }
+    // No-sandbox fallback (docs/design/13-permissions.md「沙箱不可用时」):
+    // a literal command whose every statically visible path operand stays
+    // inside the run's working roots runs without a card. Tainted
+    // conversations keep the per-command card (a write must not silently
+    // become an exfiltration path), and read-only runs never take this route.
+    if (readOnlyReason === null && taintNow === null && verdict.withdrawn !== true) {
+      const worktreeRoot = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
+      const roots = [workspace, workdir?.path ?? null, worktreeRoot].filter(
+        (root): root is string => root !== null,
+      );
+      const confined = await this.#confinedVerdict(identity, req.command, cwd, roots, policyEnv);
+      if (confined !== null) {
+        const result = await this.#executeUnsandboxedApproved(
+          identity,
+          req,
+          cwd,
+          'confirm-mode-confined',
+          exemptCommandEnv(policyEnv, this.#platform, await this.#untrustedRoots(identity)),
+        );
+        await this.audit(identity, 'exec_confirm_confined', {
+          command: req.command,
+          cwd,
+          exitCode: result.exitCode,
+          sandboxUnavailable: availability.reason ?? '',
+          paths: confined.length,
+        });
+        return { ...result, policyApplied: false };
+      }
     }
     // Without a sandbox nothing keeps an approved command from writing.
     if (readOnlyReason !== null) {
@@ -1528,7 +1558,7 @@ export class ToolGateway {
     command: string,
     cwd: string,
     policyEnv: Record<string, string>,
-  ): Promise<{ exempt: boolean; custom: boolean; reason?: string }> {
+  ): Promise<{ exempt: boolean; custom: boolean; reason?: string; withdrawn?: boolean }> {
     const verdict = await this.#deps.allowlist.match(command, {
       isPathAllowed: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
     });
@@ -1553,9 +1583,58 @@ export class ToolGateway {
         platform: this.#platform,
         isReadable: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
       });
-      if (risk !== null) return { exempt: false, custom, reason: risk };
+      // `withdrawn` also keeps the no-sandbox fallback away: the risk is in the
+      // repository's config / gitdir indirection, which a command-level path
+      // scan cannot see.
+      if (risk !== null) return { exempt: false, custom, reason: risk, withdrawn: true };
     }
     return { exempt: true, custom };
+  }
+
+  /**
+   * No-sandbox fallback verdict (docs/design/13-permissions.md「沙箱不可用时」):
+   * every statically visible path operand of a literal command stays inside
+   * `roots`, and each path passes BOTH the read and write gates. The read gate
+   * keeps workdir `denyRead` protect rules (`.env`, keys) effective; the write
+   * gate keeps write domains / claims / git control paths effective. A
+   * `needs_lease` result falls back to the confirmation card instead of
+   * taking a write lease for what may be a read-only command. Null = card.
+   */
+  async #confinedVerdict(
+    identity: RunIdentity,
+    command: string,
+    cwd: string,
+    roots: readonly string[],
+    policyEnv: Record<string, string>,
+  ): Promise<string[] | null> {
+    if (roots.length === 0) return null;
+    const verdict = confinedCommandVerdict({ command, cwd, roots, platform: this.#platform });
+    if (!verdict.confined) return null;
+
+    // The allowlist's git guard covers repository config / gitdir indirection
+    // that a path scan cannot see. The fallback must not become a way around it
+    // just because the command is not on the read-only allowlist.
+    if (verdict.programs.includes('git')) {
+      const env = childEnvFor(
+        process.env,
+        exemptCommandEnv(policyEnv, this.#platform, await this.#untrustedRoots(identity)),
+      );
+      const risk = await gitExemptionRisk({
+        cwd,
+        env,
+        platform: this.#platform,
+        isReadable: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
+      });
+      if (risk !== null) return null;
+    }
+
+    for (const candidate of verdict.paths) {
+      const read = await this.checkPath(identity, candidate, 'read');
+      if (read.kind !== 'allowed') return null;
+      const write = await this.checkPath(identity, candidate, 'write');
+      if (write.kind !== 'allowed') return null;
+    }
+    return verdict.paths;
   }
 
   /** Directories the Bot can write: their PATH entries never serve exempt commands. */

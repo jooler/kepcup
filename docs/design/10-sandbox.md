@@ -15,7 +15,7 @@
 ## 默认级：srt
 
 - 核心服务以库的方式调用 `srt` 包装每一条命令；沙箱规则在每条命令执行前按当前授权实时生成，见 [13-permissions.md](13-permissions.md)。
-- 沙箱初始化失败时不执行命令，转入逐条确认模式；**只有在用户对每一条命令明确确认后，才会在沙箱外执行**（例外：命中只读命令白名单的命令不经确认直接在沙箱外执行，用加固环境——`PATH` 只留工作区 / workdir 之外的绝对路径、关闭工具链下载、git 只在要读的仓库在可读范围内且仓库配置不会执行程序时才豁免；自定义条目在只读 run 与污点期间不豁免，见 [13 §只读命令白名单](13-permissions.md#只读命令白名单)）。
+- 沙箱初始化失败时不执行命令，转入降级执行策略；**只有在内置只读白名单、或命令可被静态证明限定在工作路径内时，才会不经确认直接在沙箱外执行，其余命令需用户明确确认**（白名单命令用加固环境——`PATH` 只留工作区 / workdir 之外的绝对路径、关闭工具链下载、git 只在要读的仓库在可读范围内且仓库配置不会执行程序时才豁免；自定义条目在只读 run 与污点期间不豁免，见 [13 §只读命令白名单](13-permissions.md#只读命令白名单) 与 [13 §沙箱不可用时](13-permissions.md#沙箱不可用时降级执行策略)）。
 - `srt` 仍是 0.0.x 研究预览版：锁定版本，封装在我们自己的接口之后，必要时 fork。
 - 应用自带其依赖：`rg`（所有平台），`bwrap`、`socat`（Linux）。
 - `srt` 会记录每条命令的沙箱违规，可在界面中展示。
@@ -58,7 +58,7 @@
 - **protect 规则随树根重锚**：主 workdir 的 `denyReadGlobs` 以树根为前缀重新拼接，`.env` 等拒读规则在副本上同样生效。
 - `.worktree/` home 对绑定该 workdir 的**所有 run** 读禁；worktree 任务自己的树经 srt 的 deny-then-allow（末条命中）精确重开。宿主每次写检查都读树的 `.git` 指针并**结构化校验**（`<commondir>/worktrees/<name>` + `commondir` / `gitdir` 回指一致）——指针被改写时任务失去写挂载，而不是把挂载指到别处。
 - 首次创建 `.worktree/` 时写入内容为 `*` 的 `.gitignore` 并置 0700（已存在则不 chmod、不覆盖）；`.worktreeinclude`（gitignore 语法）列出的**被忽略、存在且非符号链接**的文件从 workdir 复制进树，已存在的目标不覆盖，`node_modules` 不自动复制。
-- **worktree 任务强制 srt**：执行时绕过增强后端（Lima 在 VM 内跑同一套规则，但本期不接树挂载），默认后端为 WSL / Podman / Lima 时任务以 `WORKTREE_NOT_AVAILABLE` 失败；srt 本身不可用时按逐条确认模式运行（命令仍在树根执行、逐条由用户确认，不静默脱离沙箱）；ACP 引擎在派发时即 `INVALID_INPUT`（[28](28-external-agents-acp.md) §6）。
+- **worktree 任务强制 srt**：执行时绕过增强后端（Lima 在 VM 内跑同一套规则，但本期不接树挂载），默认后端为 WSL / Podman / Lima 时任务以 `WORKTREE_NOT_AVAILABLE` 失败；srt 本身不可用时按降级执行策略运行（内置只读白名单与工作路径内可静态证明的命令自动执行，其余逐条确认，不静默脱离沙箱）；ACP 引擎在派发时即 `INVALID_INPUT`（[28](28-external-agents-acp.md) §6）。
 - **DEV-152 残余风险（如实记录）**：放行的是整个 `<git-common-dir>/objects` 子树，其中 `objects/info/alternates`（及 `http-alternates`）也在可写范围内——沙箱内的 shell 可直接写它（文件工具写这些路径会走仓库控制文件的授权卡，shell 不会）。影响仅限「未来 git 读对象时的后备库」：不能改 refs / config / hooks，也不能伪造与已有哈希冲突的对象，但可让主仓在未来读到攻击者预置的、正常不可达的对象。彻底关闭需要给 `SandboxPolicy` 增 `denyWrite` 并透传到 srt，本期未做（独立策略面）。
 
 ### 网络
@@ -80,7 +80,7 @@
 ### 平台注意事项
 
 - **macOS**：`sandbox-exec` 已被标记为废弃，但仍可用，Chrome、Claude Code、Codex 都依赖它。沙箱内禁止 `open` / `osascript`。
-- **Linux**：启动时检测用户命名空间是否可用。Ubuntu 24.04 等发行版受 AppArmor 限制时，引导用户执行一次 sudo 命令解除；解除前处于逐条确认模式。
+- **Linux**：启动时检测用户命名空间是否可用。Ubuntu 24.04 等发行版受 AppArmor 限制时，引导用户执行一次 sudo 命令解除；解除前处于降级执行策略（白名单/工作路径内自动，其余逐条确认）。
 
 ## Windows：私有 WSL2 发行版
 
@@ -90,7 +90,7 @@
 - `wsl.conf` 中关闭自动挂载（`automount`）与 Windows 程序调用（`interop`），否则整个 C 盘会暴露，发行版还能启动沙箱外的 Windows 程序。
 - 只实时挂载当前 workdir 目录，以及用户授权的目录（授权后动态挂载，失效后卸载）。
 - workspace 放在发行版内部的文件系统中以获得更好的性能（实现时验证）。
-- WSL2 尚未启用，或企业策略禁用 WSL 时，处于逐条确认模式并说明原因。
+- WSL2 尚未启用，或企业策略禁用 WSL 时，处于降级执行策略并说明原因（白名单/工作路径内自动，其余逐条确认）。
 - 已知限制：同一台机器上的所有 WSL2 发行版共享一个虚拟机。
 - 沙箱接口保持可替换，WSL 容器（`wslc`）等方案成熟后可以迁移。
 
@@ -98,6 +98,7 @@
 
 - macOS 使用 Lima（支持所有 macOS 版本与 Intel 机器）；Linux 使用 rootless Podman；Windows 与默认使用的方案相同。
 - 按需安装，每次需用户确认。
+- Linux 的增强镜像（`rootfs.tar`）**不随发行包分发**（只随 Windows 安装包提供，默认 srt 不需要它）；需要增强级时另行导入为 `kepcup-sandbox:1`（`podman import rootfs.tar kepcup-sandbox:1`），由设置页探测。这样 Linux 安装包不再多出上百 MB。
 
 ## git
 

@@ -34,6 +34,7 @@ import { AppError, newId } from '@kepcup/shared';
 import { canonicalPath, expandTilde, workspacePathFor, type AppPaths } from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
+import { CHDIR_OPTION, CONTEXT_COMMANDS, DASH_C_COMMANDS } from './command-shape.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
@@ -2068,54 +2069,6 @@ export function agentToolTouchesDataDir(
     platform,
   }).safe;
 }
-
-/** Commands that change the directory or run another command line (round 2). */
-const CONTEXT_COMMANDS = new Set([
-  'cd',
-  'pushd',
-  'popd',
-  'chdir',
-  'env',
-  'eval',
-  'source',
-  '.',
-  'exec',
-  'xargs',
-  'sudo',
-  'su',
-  'doas',
-  'chroot',
-  'bash',
-  'sh',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'csh',
-  'tcsh',
-  'pwsh',
-  'powershell',
-  'cmd',
-  'set-location',
-  'push-location',
-  'invoke-expression',
-  'iex',
-  'start-process',
-]);
-/** Commands whose `-C <dir>` switches the working directory. */
-const DASH_C_COMMANDS = new Set([
-  'git',
-  'make',
-  'gmake',
-  'tar',
-  'gtar',
-  'ninja',
-  'pnpm',
-  'cargo',
-  'cmake',
-]);
-const CHDIR_OPTION =
-  /^-{1,2}(chdir|directory|cwd|dir|work-tree|git-dir|prefix|manifest-path|exec-path)(=|$)/i;
 
 export interface UnattendedCommandVerdict {
   safe: boolean;

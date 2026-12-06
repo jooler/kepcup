@@ -432,6 +432,8 @@ describe('unattended data-directory floor (agent_tool)', () => {
         ['FOO=1 ls', workdir],
         ['(cd .. && ls)', workdir],
         ['rm x', dataHome],
+        // review P0: bash-parser comments at `#` mid-word, shells do not.
+        ['cat decode#/../../../../main.db', workspace],
       ];
       for (const [command, cwd] of bypasses) {
         expect({ command, safe: verdict(command, cwd).safe }).toEqual({ command, safe: false });

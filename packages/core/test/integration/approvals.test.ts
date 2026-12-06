@@ -786,7 +786,7 @@ describe('access approvals for file tools (P03)', () => {
 describe('confirm mode (sandbox unavailable, P03)', () => {
   // `touch` is a POSIX command; Windows runs shell commands in WSL2 (P12), not on the CI host.
   it.skipIf(process.platform === 'win32')(
-    'requires a command approval for non-allowlisted commands and executes after approval',
+    'runs a command confined to the working path without a card',
     async () => {
       const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
       const bot = await makeBot(core, '小确', { runtime: { codemode_enabled: false } });
@@ -795,19 +795,43 @@ describe('confirm mode (sandbox unavailable, P03)', () => {
       llm.script(
         'mock-main',
         inTask([
-          step().replyToolCall('bash', { command: 'touch confirm-marker' }),
+          step().replyToolCall('bash', { command: 'touch confined-marker' }),
           step().replyText('执行过了'),
         ]),
       );
       await sendBatch(core, conv.id, ['建个文件']);
+      await waitForTask(core, conv.id, 'completed');
+      const workspace = workspaceOf(core, bot.id, conv.id);
+      expect(existsSync(path.join(workspace, 'confined-marker'))).toBe(true);
+      const listed = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
+        approvals: Approval[];
+      };
+      expect(listed.approvals).toHaveLength(0);
+    },
+    120_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'requires a command approval when it leaves the working roots, then executes after approval',
+    async () => {
+      const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
+      const bot = await makeBot(core, '小确', { runtime: { codemode_enabled: false } });
+      const conv = await openDirect(core, bot.id);
+      const outsideDir = fsMkdtemp();
+      const command = `touch ${outsideDir}/confirm-marker`;
+
+      llm.script(
+        'mock-main',
+        inTask([step().replyToolCall('bash', { command }), step().replyText('执行过了')]),
+      );
+      await sendBatch(core, conv.id, ['建个文件到外面']);
       const approval = await pendingApproval(core, conv.id);
       expect(approval.kind).toBe('command');
-      expect(String(approval.payload['command'])).toBe('touch confirm-marker');
+      expect(String(approval.payload['command'])).toBe(command);
 
       await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
       await waitForTask(core, conv.id, 'completed');
-      const workspace = workspaceOf(core, bot.id, conv.id);
-      expect(existsSync(path.join(workspace, 'confirm-marker'))).toBe(true);
+      expect(existsSync(path.join(outsideDir, 'confirm-marker'))).toBe(true);
     },
     120_000,
   );

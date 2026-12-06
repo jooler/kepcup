@@ -435,6 +435,11 @@ export interface LiteralSegment {
  * become words).
  */
 export function literalCommandSegments(command: string): LiteralSegment[] | null {
+  // bash-parser starts a comment at ANY `#`, even mid-word, while real shells
+  // only do so at a word start. `cat a#b` would lose `#b` and `d#/../../x`
+  // would be judged as `d` — a silent path-escape primitive for every caller
+  // (allowlist, unattended floor, no-sandbox fallback). Fail closed.
+  if (command.includes('#')) return null;
   const out: LiteralSegment[] = [];
   const literal = (word: WordNode | undefined): string | null => {
     if (word === undefined || typeof word.text !== 'string') return null;
@@ -498,6 +503,11 @@ export async function matchAllowlistCommand(
     .filter((words) => words.length > 0);
   const matched: string[] = [];
   const programOf = (pattern: string) => (pattern.split(' ')[0] ?? '').toLowerCase();
+  // Same `#` truncation as literalCommandSegments: bash-parser comments start
+  // mid-word, the shell's do not. Never exempt such a command.
+  if (command.includes('#')) {
+    return { exempt: false, reason: '命令包含 #，解析结果可能与 shell 不一致，不豁免' };
+  }
   try {
     if (ctx.platform === 'windows') {
       const reason = await checkWindows(command, entries, ctx, matched);

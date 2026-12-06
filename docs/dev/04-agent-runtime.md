@@ -252,7 +252,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 7.5 | `<project_lead_rules>` / `<project_member_rules>`（紧跟 `<conversation_info>`、在 `<workdir>` 之前） | D92：项目组的对话轮按身份注入——负责人 `PROJECT_LEAD_RULES`（未 @ 的消息由你兜底接收；先理解目标再决定自己答还是 `@` 合适的成员并写清交付物；成员能独立完成的不要自己做；收到成员汇报后向用户汇总；权力限于本项目组）/ 成员 `projectMemberRules(leadName)`（`agent/context/system-prompt.ts` 的函数，代入负责人名字：负责人是谁；被用户 / 负责人 `@`、被续接、被路由时响应；完成后 `@` 负责人汇报；共享结论用 `wiki_enqueue`（项目组对话里默认就写进共享的项目 wiki，纯个人经验才显式传 `scope=mine`），只能删自己添加的来源） | — | D92（WP4 / WP10） |
 | 8 | `<workdir>` | 路径、顶层结构、git 状态、`AGENTS.md` / `CLAUDE.md` | `WORKDIR_CONTEXT_TOKEN_BUDGET` | P04 |
 | 9 | `<workspace>` | workspace 路径与顶层文件列表（对话轮注明「这一轮只读，任务可读写」） | — | P02 |
-| 10 | `<access>` | 有效授权；沙箱状态（正常 / 逐条确认模式）只在任务版出现 | — | P03 |
+| 10 | `<access>` | 有效授权；沙箱状态（正常 / 降级执行策略）只在任务版出现 | — | P03 |
 | 11 | `<wiki_topics>` | Wiki 主题目录（Bot 个人） | `WIKI_TOPICS_TOKEN_BUDGET` | P09 |
 | 11.5 | `<project_wiki_topics>` | D92：项目 wiki 的主题目录（项目 `index.md`，首行注明「以下是项目 wiki（团队共享）」），**无预算**（`topicsSection(owner, { budget: null })`）；项目 wiki 未初始化时不出现；任务面与外部智能体会话同样注入 | — | D92（WP10） |
 | 12 | `<skills>` | 技能名字与描述（`formatSkillsForPrompt`） | `SKILLS_LIST_TOKEN_BUDGET` | P08 |
@@ -530,7 +530,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 | `list_my_runs` / `get_run` | conversation | T、K | P01 | 查询自己在当前对话中的对话轮与任务记录摘要 / 某次执行的步骤概要（只看自己的执行） |
 | `read` / `grep` / `find` / `ls` | fs-read | T、K、W、S | P02 | pi 编码工具，经网关做路径检查；对话轮越界当场失败（`PATH_OUT_OF_SCOPE`，DEV-014），不发起审批 |
 | `write` / `edit` | fs-write | K、W、S | P02 | 只读任务执行期拒绝（`RUN_READ_ONLY`） |
-| `bash` | exec | K、S | P02 | 命令在沙箱中执行；无沙箱时进入逐条确认模式（P03）；只读任务以只读挂载执行 |
+| `bash` | exec | K、S | P02 | 命令在沙箱中执行；无沙箱时进入降级执行策略（P03）；只读任务以只读挂载执行 |
 | `request_access` | host | K | P03 | 主动申请访问某路径；参数 `path`、`access`、`reason` |
 | `request_unsandboxed` | host | K | P03 | 申请在沙箱外执行一条命令；参数 `command`、`cwd`、`reason` |
 | `acquire_workdir_write` | host | K | P04 | 申请 workdir 写入租约 |

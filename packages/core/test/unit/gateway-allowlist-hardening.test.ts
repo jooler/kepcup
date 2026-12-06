@@ -6,7 +6,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3-multiple-ciphers';
 
 import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
-import { ToolGateway, isGitControlPath, type GatewayDeps } from '../../src/gateway/index.js';
+import {
+  ToolGateway,
+  isGitControlPath,
+  resolveStandingPath,
+  type GatewayDeps,
+} from '../../src/gateway/index.js';
 import { WorkdirRuntime } from '../../src/workdir/service.js';
 import { GrantsService } from '../../src/permissions/grants.js';
 import { AllowlistService } from '../../src/permissions/allowlist.js';
@@ -51,7 +56,13 @@ let approvals: Array<{ kind: string; payload: Record<string, unknown> }>;
 let tainted: boolean;
 let allowlist: AllowlistService;
 
-function makeGateway(options: { sensitive?: string[] } = {}): ToolGateway {
+function makeGateway(
+  options: {
+    sensitive?: string[];
+    /** Bound workdir used by the no-sandbox fallback tests (denyRead glob). */
+    workdir?: { path: string; denyReadSuffix: string; hasLease?: boolean };
+  } = {},
+): ToolGateway {
   const grantsDb = new Database(':memory:');
   grantsDb.exec(`
     create table grants (
@@ -65,6 +76,28 @@ function makeGateway(options: { sensitive?: string[] } = {}): ToolGateway {
     conversations: { get: () => null },
     leases: { keyOf: (runId: string) => (runId === 'run_write' ? `ws:${BOT}:${CONV}` : null) },
   } as never);
+  if (options.workdir !== undefined) {
+    const realPath = resolveStandingPath(options.workdir.path);
+    const bound = {
+      path: realPath,
+      cwd: realPath,
+      hasLease: options.workdir.hasLease ?? true,
+      denyReadGlobs: [options.workdir.denyReadSuffix],
+      allowReadGlobs: [],
+      allowedPorts: [],
+      worktree: null,
+    };
+    // The real WorkdirRuntime reads these from SQLite; the fallback tests only
+    // need the protect-rule and lease answers.
+    (workdirs as unknown as Record<string, unknown>)['boundWorkdir'] = async () => bound;
+    (workdirs as unknown as Record<string, unknown>)['policyInfo'] = async () => bound;
+    (workdirs as unknown as Record<string, unknown>)['holdsLease'] = () => true;
+    (workdirs as unknown as Record<string, unknown>)['matchesProtectRule'] = (
+      _workdir: unknown,
+      resolved: string,
+      mode: string,
+    ) => mode === 'read' && resolved.endsWith(options.workdir!.denyReadSuffix);
+  }
   const deps: GatewayDeps = {
     paths: resolvePaths(home),
     sandbox: new UnavailableSandboxBackend('test'),
@@ -281,7 +314,12 @@ describe.skipIf(!hasGit)('allowlisted git obeys no program-running repository co
         code: 'APPROVAL_DENIED',
       });
     }
-    expect(approvals.map((a) => a.kind)).toEqual(['command', 'command', 'command']);
+    // Non-allowlisted form (redirect) reaches the fallback; gitExemptionRisk
+    // must still keep it behind the card.
+    await expect(
+      gateway.exec(writeTask, { command: 'git log -p > log.txt', network: none }),
+    ).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
+    expect(approvals.map((a) => a.kind)).toEqual(['command', 'command', 'command', 'command']);
   });
 
   it('review P1-3: objects/info/alternates borrowing another repository makes git ask', async () => {
@@ -401,5 +439,93 @@ describe('exempt command environment (#2)', () => {
     expect(exemptCommandEnv({ PATH: 'C:\\Tools;bin;D:\\x' }, 'win32')['PATH']).toBe(
       'C:\\Tools;D:\\x',
     );
+  });
+});
+
+describe('no-sandbox fallback: workdir-confined commands', () => {
+  it.skipIf(process.platform === 'win32')(
+    'runs a literal command inside the workspace without a card',
+    async () => {
+      const gateway = makeGateway();
+      const result = await gateway.exec(writeTask, {
+        command: 'touch marker-confined',
+        network: none,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(path.join(workspace(), 'marker-confined'))).toBe(true);
+      expect(approvals).toHaveLength(0);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'runs a write redirect whose target stays inside the workspace',
+    async () => {
+      const gateway = makeGateway();
+      const result = await gateway.exec(writeTask, {
+        command: 'echo hi > out.txt',
+        network: none,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(path.join(workspace(), 'out.txt'))).toBe(true);
+      expect(approvals).toHaveLength(0);
+    },
+  );
+
+  it('keeps the card when a path leaves the working roots', async () => {
+    const gateway = makeGateway();
+    await expect(
+      gateway.exec(writeTask, { command: 'touch ../outside.txt', network: none }),
+    ).rejects.toThrow(/未确认/);
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.kind).toBe('command');
+  });
+
+  it('keeps the card for network and inline-code commands', async () => {
+    const gateway = makeGateway();
+    await expect(
+      gateway.exec(writeTask, { command: 'curl https://example.com', network: none }),
+    ).rejects.toThrow(/未确认/);
+    await expect(gateway.exec(writeTask, { command: 'node -e 1', network: none })).rejects.toThrow(
+      /未确认/,
+    );
+    expect(approvals).toHaveLength(2);
+  });
+
+  it('keeps the card while the conversation is tainted', async () => {
+    tainted = true;
+    const gateway = makeGateway();
+    await expect(
+      gateway.exec(writeTask, { command: 'touch marker-tainted', network: none }),
+    ).rejects.toThrow(/未确认/);
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.payload.tainted).toBe(true);
+  });
+
+  it('read-only runs never take the fallback (RUN_READ_ONLY, no card)', async () => {
+    const gateway = makeGateway();
+    await expect(
+      gateway.exec(readTask, { command: 'touch marker-read-only', network: none }),
+    ).rejects.toThrow(/RUN_READ_ONLY|只读/);
+    expect(approvals).toHaveLength(0);
+  });
+
+  it('keeps workdir denyRead protect rules ahead of the fallback (.env)', async () => {
+    const dir = path.join(path.dirname(home), 'bound-workdir');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'a.txt'), 'a');
+    writeFileSync(path.join(dir, '.env'), 'SECRET=1');
+    const gateway = makeGateway({ workdir: { path: dir, denyReadSuffix: '.env' } });
+
+    // `jq` is not on the read-only allowlist: this is the fallback channel.
+    await expect(gateway.exec(writeTask, { command: 'jq . .env', network: none })).rejects.toThrow(
+      /未确认/,
+    );
+    expect(approvals).toHaveLength(1);
+
+    // The same channel still runs a non-protected file (jq may be absent, but
+    // the decision — no card — is what this asserts).
+    const ok = await gateway.exec(writeTask, { command: 'jq . a.txt', network: none });
+    expect(approvals).toHaveLength(1);
+    expect(ok.exitCode).not.toBeNull();
   });
 });

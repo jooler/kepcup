@@ -71,6 +71,12 @@ describe('allowlist matcher (posix)', () => {
     ).toBe(false);
   });
 
+  it('review P0: never exempts # (bash-parser comments mid-word, shells do not)', async () => {
+    expect((await matchAllowlistCommand('cat a#b', ctx())).exempt).toBe(false);
+    expect((await matchAllowlistCommand('cat file # comment', ctx())).exempt).toBe(false);
+    expect((await matchAllowlistCommand('cat file', ctx())).exempt).toBe(true);
+  });
+
   it('review round 2: attached short-option paths are checked; git --text is a plain option', async () => {
     const strict = ctx({ isPathAllowed: async (p) => !p.startsWith('/etc') });
     expect((await matchAllowlistCommand('git diff -O/etc/passwd', strict)).exempt).toBe(false);
