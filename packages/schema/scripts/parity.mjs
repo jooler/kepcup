@@ -32,7 +32,7 @@ import {
   checkWikiStore,
   comparePostgresSnapshots,
 } from './lib/parity-run.mjs';
-import { storeTarget, targetAvailable } from './lib/targets.mjs';
+import { storeTarget, targetAvailable, targetDir, teamMounted } from './lib/targets.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const SQLITE_STORES = ['main', 'runs', 'memory', 'wiki'];
@@ -41,10 +41,14 @@ const DEFAULT_PG_DSN = 'postgres://kepcup:kepcup@127.0.0.1:55432/kepcup_test';
 
 function usage() {
   return [
-    'usage: node packages/schema/scripts/parity.mjs [--store <name>]... [--require-pg]',
+    'usage: node packages/schema/scripts/parity.mjs [--store <name>]... [--team]',
+    '                                                  [--require-pg]',
     '                                                  [--manifest <path>]...',
     '',
     '  --store <name>     main | runs | memory | wiki (repeatable; default: all)',
+    '  --team             also compare the closed-source team schema',
+    '                     (apps/team-server/schema/model.ts). A public',
+    '                     checkout prints a SKIP line and exits 0.',
     '  --require-pg       fail instead of SKIP when PostgreSQL is unavailable',
     '  --manifest <path>  additionally verify a frozen manifest, repeatable or',
     '                     comma-separated (private repo)',
@@ -60,7 +64,7 @@ function addManifests(options, value) {
 }
 
 function parseArgs(argv) {
-  const options = { stores: [], requirePg: false, manifestPaths: [], help: false };
+  const options = { stores: [], team: false, requirePg: false, manifestPaths: [], help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--store') {
@@ -71,7 +75,8 @@ function parseArgs(argv) {
       }
       options.stores.push(value);
       i += 1;
-    } else if (arg === '--require-pg') options.requirePg = true;
+    } else if (arg === '--team') options.team = true;
+    else if (arg === '--require-pg') options.requirePg = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--manifest') {
       const value = argv[i + 1];
@@ -168,6 +173,26 @@ async function main() {
     return 2;
   }
 
+  let team = null;
+  if (options.team) {
+    if (!teamMounted(repoRoot)) {
+      process.stdout.write(
+        'SKIP team: closed-source apps/team-server is not mounted (nothing to compare)\n',
+      );
+    } else {
+      try {
+        const teamModel = path.join(repoRoot, 'apps/team-server/schema/model.ts');
+        ({ TEAM_SCHEMA: team } = await import(pathToFileURL(teamModel).href));
+      } catch (error) {
+        process.stderr.write(
+          `cannot load the team model (apps/team-server/schema/model.ts): ` +
+            `${error instanceof Error ? error.message : String(error)}\n`,
+        );
+        return 2;
+      }
+    }
+  }
+
   const requireFromCore = createRequire(path.join(repoRoot, 'packages/core/package.json'));
   let Database;
   try {
@@ -213,12 +238,43 @@ async function main() {
         );
       }
     }
+
+    if (team !== null) {
+      const teamTarget = storeTarget('team', 'team');
+      const teamDir = targetDir(repoRoot, teamTarget, 'sqlite');
+      try {
+        const report = checkSqliteStore({
+          store: 'team',
+          schema: team,
+          migrationsDir: teamDir,
+          Database,
+          workDir,
+        });
+        if (report.problems.length > 0) {
+          failed = true;
+          printProblems('sqlite team', report.problems);
+        } else {
+          process.stdout.write(`${reportLine('team', report)}\n`);
+        }
+      } catch (error) {
+        failed = true;
+        process.stderr.write(
+          `sqlite team: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      }
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
 
   const pgStores = stores.filter((store) => POSTGRES_STORES.includes(store));
-  if (pgStores.length === 0) return failed ? 1 : 0;
+  // `--team` was requested but the closed-source team checkout is absent: there
+  // is no team store to compare, and `--require-pg --team` must still fail even
+  // with a SQLite-only `--store` selection.
+  const teamMissing = options.team && team === null;
+  if (pgStores.length === 0 && team === null) {
+    return failed || (options.requirePg && teamMissing) ? 1 : 0;
+  }
 
   const adapterDir = path.join(repoRoot, 'apps/team-server/postgres-adapter');
   let createSchemaSql;
@@ -238,12 +294,22 @@ async function main() {
     const target = storeTarget('core', store);
     return target !== null && targetAvailable(repoRoot, target, 'postgres');
   });
-  if (!mounted) {
+  if (pgStores.length > 0 && !mounted) {
     process.stdout.write(
       'SKIP postgres: closed-source apps/team-server/postgres-adapter is not mounted\n',
     );
-    return options.requirePg || failed ? 1 : 0;
   }
+  const teamTarget = team === null ? null : storeTarget('team', 'team');
+  const teamMountedForPg = teamTarget !== null && targetAvailable(repoRoot, teamTarget, 'postgres');
+  if (team !== null && !teamMountedForPg) {
+    process.stdout.write('SKIP team (postgres): closed-source team database is not mounted\n');
+  }
+  // A requested store that could not be compared at all still fails
+  // `--require-pg`, even when the other side of the workspace was available.
+  // `options.team` (not `team`) is the request: an unmounted team checkout
+  // leaves `team === null` but must still count as skipped.
+  const pgSkipped = (pgStores.length > 0 && !mounted) || (options.team && !teamMountedForPg);
+  if (!mounted && !teamMountedForPg) return options.requirePg || failed ? 1 : 0;
   let pg;
   try {
     pg = createRequire(path.join(adapterDir, 'package.json'))('pg');
@@ -271,40 +337,54 @@ async function main() {
   const suffix = Math.random().toString(16).slice(2, 10);
   try {
     const migrationsRoot = path.join(adapterDir, 'migrations');
-    for (const store of pgStores) {
-      const baseName = `kepcup_parity_${suffix}_${store}_base`;
-      const modelName = `kepcup_parity_${suffix}_${store}_model`;
+    const jobs = mounted
+      ? pgStores.map((store) => ({
+          label: store,
+          migrationsDir: path.join(migrationsRoot, store),
+          modelSql: createSchemaSql(core.CORE_SCHEMA[store], 'postgres'),
+        }))
+      : [];
+    if (teamMountedForPg && teamTarget !== null) {
+      jobs.push({
+        label: 'team',
+        migrationsDir: targetDir(repoRoot, teamTarget, 'postgres'),
+        modelSql: createSchemaSql(team, 'postgres'),
+      });
+    }
+    for (const job of jobs) {
+      const baseName = `kepcup_parity_${suffix}_${job.label}_base`;
+      const modelName = `kepcup_parity_${suffix}_${job.label}_model`;
       try {
         const baseline = await applyPostgresMigrations({
           client,
           schemaName: baseName,
-          migrationsDir: path.join(migrationsRoot, store),
+          migrationsDir: job.migrationsDir,
           inspect: inspectPostgres,
         });
         const model = await applyPostgresModel({
           client,
           schemaName: modelName,
-          modelSql: createSchemaSql(core.CORE_SCHEMA[store], 'postgres'),
+          modelSql: job.modelSql,
           inspect: inspectPostgres,
         });
-        const report = comparePostgresSnapshots(store, baseline, model);
+        const report = comparePostgresSnapshots(job.label, baseline, model);
         if (report.problems.length > 0) {
           failed = true;
-          printProblems(`postgres ${store}`, report.problems);
+          printProblems(`postgres ${job.label}`, report.problems);
         } else {
-          process.stdout.write(`${reportLine(`${store} (postgres)`, report)}\n`);
+          process.stdout.write(`${reportLine(`${job.label} (postgres)`, report)}\n`);
         }
       } catch (error) {
         failed = true;
         process.stderr.write(
-          `postgres ${store}: ${error instanceof Error ? error.message : String(error)}\n`,
+          `postgres ${job.label}: ${error instanceof Error ? error.message : String(error)}\n`,
         );
       }
     }
   } finally {
     await client.end();
   }
-  return failed ? 1 : 0;
+  return failed || (options.requirePg && pgSkipped) ? 1 : 0;
 }
 
 try {

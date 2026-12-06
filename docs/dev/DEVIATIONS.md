@@ -2682,3 +2682,30 @@
 - 影响：`packages/schema/scripts/**`、`packages/core/schema/frozen-migrations.json`、`.github/workflows/ci.yml`（仅 schema 步骤）、根 `package.json`（仅 scripts）、`docs/dev/08-schema.md`；闭源侧 `apps/team-server/**` 由 S4 处理。
 - 决定：接受上述边界。公开仓只承诺 SQLite parity + 生成器/frozen 安全 + 无私有依赖的 CI；PG/team 的职责与文件放在闭源仓，公共脚本只做能力注入与跳过。
 - 已更新的文档：本条、[08-schema.md](08-schema.md) §9、[packages/schema/README.md](../../packages/schema/README.md#migration-workflows3)、[migrations-src/README.md](../../migrations-src/README.md)。
+
+### DEV-159 team schema 落在闭源仓与 `--team` 的跳过语义（S4）
+
+- 状态：已落实（S4 按此实现；后续切片若把 team 移入公开仓，更新本条）
+- 阶段：Plan A S4（核心双数据库，2026-12-06）
+- 是否阻塞：否
+- 问题：S4 需要为 team 数据库建立单一逻辑 schema 与 SQLite/PG parity，但 team 的表/列/SQL
+  属闭源资产（`apps/team-server/**`），公开仓不能携带；同时公开 CI 必须在没有私有 clone
+  时保持全绿。S3 的生成器与 parity 只认识 core 的路径，私有冻结清单也没有更新入口。
+- 影响：`packages/schema/scripts/lib/targets.mjs`（新增 `team.team` 输出目录与
+  `TEAM_SPEC_DIR`）、`packages/schema/scripts/lib/generate.mjs`（`srcDirs` / `areas`）、
+  `packages/schema/scripts/generate.mjs`（`--src` / `--team`）、`packages/schema/scripts/parity.mjs`
+  （`--team`）、根 `package.json`（`schema:generate:team` / `schema:parity:team`）；
+  闭源侧 `apps/team-server/schema/**`、`apps/team-server/migrations-src/**`、
+  `apps/team-server/server/test/schema-model.test.ts` 与 `server/package.json` 的 typecheck。
+- 决定：① team 模型、spec、私有冻结清单与生成 SQL 全部留在私有仓；公开仓只保留路径表与
+  通用 CLI 接线，比较器仍只有 `scripts/lib/parity.ts` 一份。② `--team` 只在
+  `apps/team-server/server/package.json` 存在时生效；公开 checkout 下
+  `schema:generate:team` 打印 `SKIP team ...` 并 exit 0，`schema:parity --team` 同样 SKIP，
+  `--require-pg --team` 必须 exit 1。③ `--team` 自动同时校验公开清单与私有清单（合计 137
+  个哈希），team spec 因此同时受 core SQLite 与私有 `core.postgres` / `team.*` 冻结段保护。
+  ④ 公开 `schema:frozen --update` 只重建 `core.sqlite.{main,runs,memory}`；私有清单的
+  `core.postgres` / `team.*` 段由私有仓流程重建并人工核对（没有自动 `--update`）。
+  ⑤ team 与公开 PG parity 的 CLI 约定：DSN 不可达 → SKIP（exit 0），`--require-pg` → exit 1；
+  私有仓测试 `apps/team-server/server/test/schema-model.test.ts` 走 testkit 的
+  `isPgTestAvailable()`，`KEPCUP_TEST_PG_DSN` 显式设置但不可用 → 测试失败（不静默 skip）。
+- 已更新的文档：本条、[08-schema.md](08-schema.md) §1/§2/§3/§4/§5/§7/§8/§9。

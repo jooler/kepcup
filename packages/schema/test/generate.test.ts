@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -681,6 +689,100 @@ describe('schema:generate', () => {
     mkdirSync(path.join(root, 'apps/team-server/postgres-adapter'), { recursive: true });
     writeFileSync(path.join(root, 'apps/team-server/postgres-adapter/package.json'), '{}\n');
     expect(targetAvailable(root, STORE_TARGETS.core.main, 'postgres')).toBe(true);
+  });
+
+  it('scans several --src roots and writes the closed-source team area', async () => {
+    const { root, manifestPath } = createRepo({ withPostgres: false });
+    mkdirSync(path.join(root, 'apps/team-server/server'), { recursive: true });
+    writeFileSync(path.join(root, 'apps/team-server/server/package.json'), '{}\n');
+    for (const dir of ['team', 'team-pg']) {
+      mkdirSync(path.join(root, 'apps/team-server/server/migrations', dir), { recursive: true });
+    }
+    const specRoot = path.join(root, 'team-specs');
+    mkdirSync(path.join(specRoot, 'team/team'), { recursive: true });
+    writeFileSync(
+      path.join(specRoot, 'team/team/0001_team_init.ts'),
+      specSource({ name: 'team_init', store: 'team', sqlite: 1, postgres: 1 }),
+    );
+    // A second root proves multi-root scanning: version planning and the write
+    // guard advance across roots, and repeating the first root de-duplicates.
+    const secondRoot = path.join(root, 'team-specs-next');
+    mkdirSync(path.join(secondRoot, 'team/team'), { recursive: true });
+    writeFileSync(
+      path.join(secondRoot, 'team/team/0002_team_more.ts'),
+      specSource({ name: 'team_more', store: 'team', sqlite: 2, postgres: 2 }),
+    );
+
+    expect(targetAvailable(root, STORE_TARGETS.team.team, 'sqlite')).toBe(true);
+    const srcDirs = [specRoot, secondRoot, specRoot];
+    const result = await planGeneration({
+      repoRoot: root,
+      srcDirs,
+      areas: ['team'],
+      manifestPath,
+      renderMigration: createMigrationSql,
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.writes).toHaveLength(4);
+    applyPlan(result);
+
+    const sqliteDir = path.join(root, 'apps/team-server/server/migrations/team');
+    const postgresDir = path.join(root, 'apps/team-server/server/migrations/team-pg');
+    const sqliteFiles = readdirSync(sqliteDir).sort();
+    expect(sqliteFiles).toEqual(['0001_team_init.sql', '0002_team_more.sql']);
+    expect(readdirSync(postgresDir).sort()).toEqual(sqliteFiles);
+    const generated = readFileSync(path.join(sqliteDir, '0001_team_init.sql'), 'utf8');
+    expect(generated).toContain('source: team-specs/team/team/0001_team_init.ts');
+    expect(generated).toContain('CREATE TABLE "widgets"');
+    const second = readFileSync(path.join(sqliteDir, '0002_team_more.sql'), 'utf8');
+    expect(second).toContain('source: team-specs-next/team/team/0002_team_more.ts');
+
+    // A team-only plan never treats the public generated files as orphans, and
+    // a repeated root is de-duplicated (it would otherwise double the writes).
+    const checked = await planGeneration({
+      repoRoot: root,
+      srcDirs,
+      areas: ['team'],
+      manifestPath,
+      check: true,
+      renderMigration: createMigrationSql,
+    });
+    expect(checked.ok).toBe(true);
+    expect(checked.problems).toEqual([]);
+    expect(checked.orphans).toEqual([]);
+    expect(checked.writes).toHaveLength(4);
+
+    // A plain public plan (default spec root, no areas) must not report the
+    // team-generated files as orphans of the core area.
+    const publicCheck = await planGeneration({
+      repoRoot: root,
+      manifestPath,
+      check: true,
+      renderMigration: createMigrationSql,
+    });
+    expect(publicCheck.ok).toBe(true);
+    expect(publicCheck.orphans).toEqual([]);
+  });
+
+  it('keeps the team target unmounted without the closed-source server package', async () => {
+    const { root, manifestPath } = createRepo({ withPostgres: false });
+    const specRoot = path.join(root, 'team-specs');
+    mkdirSync(path.join(specRoot, 'team/team'), { recursive: true });
+    writeFileSync(
+      path.join(specRoot, 'team/team/0001_team_init.ts'),
+      specSource({ name: 'team_init', store: 'team', sqlite: 1, postgres: 1 }),
+    );
+    expect(targetAvailable(root, STORE_TARGETS.team.team, 'sqlite')).toBe(false);
+    const result = await planGeneration({
+      repoRoot: root,
+      srcDirs: [specRoot],
+      areas: ['team'],
+      manifestPath,
+      renderMigration: createMigrationSql,
+    });
+    expect(result.writes).toEqual([]);
+    expect(result.skipped.join('\n')).toContain('sqlite target is not mounted');
+    expect(result.errors).toEqual([]);
   });
 
   it('applies the generated SQLite SQL to a real database', async () => {

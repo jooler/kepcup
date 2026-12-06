@@ -6,10 +6,10 @@
  * closed-source team-server checkout. A target marked `requires` is only
  * usable when that file/directory exists (public checkout: skip).
  *
- * This is the single extension point for S4: add the `team` area (and its
- * `server/migrations/team{,-pg}` paths) here, with the same
- * "closed-source mount, skip when absent" rule. Nothing else in the
- * generator hard-codes a store path.
+ * This is the single extension point for store paths: core and the
+ * closed-source team area are registered here, and nothing else in the
+ * generator hard-codes a store path. A target marked `requires` is also
+ * skipped when the mount is absent.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -32,10 +32,43 @@ export const STORE_TARGETS = {
     // The project wiki store is created at runtime from WIKI_FTS_DDL; it has
     // no migration sequence.
     wiki: null,
-    // S4 owns the team store (private repository).
+    // The team store is not a core store (S4): it lives under `team.team`.
     team: null,
   },
+  // Closed-source team database (S4). Both dialects are owned by the nested
+  // team-server checkout; a public checkout has no `server/package.json`, so
+  // every team target is unmounted and skipped.
+  team: {
+    team: {
+      sqlite: {
+        dir: 'apps/team-server/server/migrations/team',
+        requires: 'apps/team-server/server/package.json',
+      },
+      postgres: {
+        dir: 'apps/team-server/server/migrations/team-pg',
+        requires: 'apps/team-server/server/package.json',
+      },
+    },
+  },
 };
+
+/**
+ * Immutable spec directory of the closed-source team area. Scanned only when
+ * the team checkout is mounted (or when the caller passes `--src` explicitly),
+ * so the public `schema:generate` behavior is unchanged.
+ */
+export const TEAM_SPEC_DIR = 'apps/team-server/migrations-src';
+const TEAM_MOUNT = 'apps/team-server/server/package.json';
+
+/** Whether the closed-source team-server checkout is mounted. */
+export function teamMounted(repoRoot) {
+  return existsSync(path.join(repoRoot, TEAM_MOUNT));
+}
+
+/** Absolute team spec directory, or null when the private checkout is absent. */
+export function teamSpecDir(repoRoot) {
+  return teamMounted(repoRoot) ? path.join(repoRoot, TEAM_SPEC_DIR) : null;
+}
 
 /** The configured target for `area/store`, or null when the store has no files. */
 export function storeTarget(area, store) {

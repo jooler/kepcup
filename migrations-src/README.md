@@ -18,8 +18,9 @@ migrations-src/
     memory/0007_<name>.ts    → packages/core/migrations/memory/0007_<name>.sql
 ```
 
-`wiki` store 没有迁移文件（运行时由 `WIKI_FTS_DDL` 创建）。`team` store 归闭源仓（S4），
-本目录暂不放置。
+`wiki` store 没有迁移文件（运行时由 `WIKI_FTS_DDL` 创建）。`team` store 归闭源仓：
+spec 放在 `apps/team-server/migrations-src/team/team/`，用 `pnpm schema:generate:team`
+生成（本目录不放置 team spec）。
 
 ## 一个 spec
 

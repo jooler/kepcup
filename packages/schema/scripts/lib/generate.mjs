@@ -191,9 +191,11 @@ function diffSummary(relativePath, onDisk, expected) {
 }
 
 /** Every configured output directory that exists (orphan scan scope). */
-function configuredDirs(repoRoot) {
+function configuredDirs(repoRoot, areas) {
   const dirs = [];
-  for (const stores of Object.values(STORE_TARGETS)) {
+  const wanted = areas === undefined ? null : new Set(areas);
+  for (const [area, stores] of Object.entries(STORE_TARGETS)) {
+    if (wanted !== null && !wanted.has(area)) continue;
     for (const target of Object.values(stores)) {
       if (target === null) continue;
       for (const dialect of DIALECTS) {
@@ -206,9 +208,9 @@ function configuredDirs(repoRoot) {
   return [...new Set(dirs)];
 }
 
-function findOrphans(repoRoot, plannedPaths) {
+function findOrphans(repoRoot, plannedPaths, areas) {
   const orphans = [];
-  for (const dir of configuredDirs(repoRoot)) {
+  for (const dir of configuredDirs(repoRoot, areas)) {
     for (const name of readdirSync(dir)) {
       if (!MIGRATION_FILE_PATTERN.test(name)) continue;
       const file = path.join(dir, name);
@@ -230,8 +232,11 @@ function findOrphans(repoRoot, plannedPaths) {
  * Plans (and optionally checks) the generation.
  *
  * Options:
- * - `repoRoot`, `srcDir`, `manifestPaths` (or the legacy single `manifestPath`),
- *   `check`
+ * - `repoRoot`, `srcDir` / `srcDirs` (one or several immutable-spec roots),
+ *   `manifestPaths` (or the legacy single `manifestPath`), `check`
+ * - `areas` — restrict the orphan scan to these `STORE_TARGETS` areas (the
+ *   `--team` CLI scans only the team output directories, so public generated
+ *   files are never reported as orphans of a team-only plan)
  * - `renderMigration(spec, dialect)` — the real `createMigrationSql` in the
  *   CLI; tests inject the same function from the package sources.
  *
@@ -241,7 +246,9 @@ function findOrphans(repoRoot, plannedPaths) {
  */
 export async function planGeneration({
   repoRoot,
-  srcDir = path.join(repoRoot, 'migrations-src'),
+  srcDir,
+  srcDirs,
+  areas,
   manifestPath,
   manifestPaths,
   check = false,
@@ -250,6 +257,12 @@ export async function planGeneration({
   if (typeof renderMigration !== 'function') {
     throw new Error('planGeneration: renderMigration(spec, dialect) is required');
   }
+  const sourceDirs =
+    srcDirs !== undefined
+      ? Array.isArray(srcDirs)
+        ? srcDirs
+        : [srcDirs]
+      : [srcDir ?? path.join(repoRoot, 'migrations-src')];
   const errors = [];
   const problems = [];
   const writes = [];
@@ -288,13 +301,28 @@ export async function planGeneration({
     }
   }
 
-  const loaded = await loadSpecs({ repoRoot, srcDir });
-  errors.push(...loaded.errors);
+  const records = [];
+  const seenFiles = new Set();
+  for (const dir of sourceDirs) {
+    const loaded = await loadSpecs({ repoRoot, srcDir: dir });
+    errors.push(...loaded.errors);
+    for (const record of loaded.records) {
+      if (seenFiles.has(record.file)) continue;
+      seenFiles.add(record.file);
+      records.push(record);
+    }
+  }
+
+  // Orphan scope follows the planned areas: a public default run only scans
+  // core output directories (team files are checked by `--team`), while an
+  // explicit `--src` root automatically brings its area into the scan.
+  const scanAreas =
+    areas ?? (records.length > 0 ? [...new Set(records.map((record) => record.area))] : ['core']);
 
   // Resolve targets and mounted dialects once; a store owned by another repo is
   // skipped, a closed-source target that is not mounted is skipped per dialect.
   const candidates = [];
-  for (const record of loaded.records) {
+  for (const record of records) {
     const target = storeTarget(record.area, record.store);
     if (target === null || target === undefined) {
       skipped.push(
@@ -485,7 +513,11 @@ export async function planGeneration({
     }
   }
 
-  const orphans = findOrphans(repoRoot, new Set(writes.map((write) => write.absolutePath)));
+  const orphans = findOrphans(
+    repoRoot,
+    new Set(writes.map((write) => write.absolutePath)),
+    scanAreas,
+  );
   const orphanProblems = [];
   if (check) {
     for (const orphan of orphans) {

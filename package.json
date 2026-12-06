@@ -20,7 +20,9 @@
     "schema:typecheck": "tsc -p migrations-src/tsconfig.json --noEmit && tsc -p packages/schema/tsconfig.scripts.json --noEmit",
     "schema:generate": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs",
     "schema:generate:check": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs --check",
+    "schema:generate:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs --team",
     "schema:parity": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs",
+    "schema:parity:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs --team",
     "schema:frozen": "node packages/schema/scripts/frozen.mjs"
   },
   "devDependencies": {

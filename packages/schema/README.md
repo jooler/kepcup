@@ -443,10 +443,12 @@ emitter 只生成 SQL，不执行、不推断数据库现状；以下差异由�
 | `pnpm schema:typecheck` | `migrations-src`（spec）+ `scripts/lib/parity.ts` 类型检查 | 0 / 1 |
 | `pnpm schema:generate` | spec → SQLite/PostgreSQL 迁移文件（先 build 本包） | 0 / 1（安全/渲染/版本错误） / 2（用法或 dist 缺失） |
 | `pnpm schema:generate:check` | 不写盘：内容漂移、孤儿文件、版本跳号/冲突、历史覆盖 | 0 / 1 / 2 |
+| `pnpm schema:generate:team` | 只扫闭源 team spec（`apps/team-server/migrations-src`），公开 + 私有清单一起校验；公开 checkout 打印 SKIP 并 exit 0 | 0 / 1 / 2 |
 | `pnpm schema:frozen` | 校验 frozen manifest 的 sha256 与版本区间 | 0 / 1 / 2 |
 | `pnpm schema:parity` | 回放真实迁移，与模型结构对比（SQLite 4 store；PG 3 schema，闭源挂载时） | 0 / 1 / 2 |
+| `pnpm schema:parity --team` | 追加 team SQLite/PG 对比；team 未挂载时 SKIP（`--require-pg` 时失败） | 0 / 1 / 2 |
 
-生成器 / parity / frozen 的 `--manifest` 都可重复（或逗号分隔）；不传时用 `packages/core/schema/frozen-migrations.json`。每个清单独立校验，生成时按 `area/dialect/store` 跨清单合并 `through`，同一 key 内容冲突 → 失败。`frozen --update` 只接受恰好一个 manifest。
+生成器 / parity / frozen 的 `--manifest` 都可重复（或逗号分隔）；不传时用 `packages/core/schema/frozen-migrations.json`。每个清单独立校验，生成时按 `area/dialect/store` 跨清单合并 `through`，同一 key 内容冲突 → 失败。`frozen --update` 只接受恰好一个 manifest。生成器另有 `--src <dir>`（可重复，替换 spec 扫描根）与 `--team`（闭源便捷开关：私有 spec 根 + 公开/私有双清单 + 只扫 team 孤儿）。
 
 目录与映射：
 
@@ -456,7 +458,7 @@ emitter 只生成 SQL，不执行、不推断数据库现状；以下差异由�
 | `migrations-src/core/runs/...` | `packages/core/migrations/runs/...` | `.../postgres-adapter/migrations/runs/...` |
 | `migrations-src/core/memory/...` | `packages/core/migrations/memory/...` | `.../postgres-adapter/migrations/memory/...` |
 | `wiki` store | 无（运行时 `WIKI_FTS_DDL`） | 无 |
-| `team` store | 闭源仓（S4；`scripts/lib/targets.mjs` 是扩展点） | 同左 |
+| `team` store | `apps/team-server/server/migrations/team/`（闭源仓） | `apps/team-server/server/migrations/team-pg/`（闭源仓） |
 
 规则：
 
