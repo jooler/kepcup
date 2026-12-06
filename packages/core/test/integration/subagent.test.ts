@@ -407,9 +407,13 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
           mode: 'background',
         }),
         subStep,
+        // 父 loop 在后台分支启动后会再要一轮（准备 collect_delegate_results）。
+        // 这一轮必须 hold、不能真的进入 collect：collect 会一直等被 hold 的
+        // 子 run，满载 CI 上常在 close() 之前就开始，把用例拖到测试超时。
         step()
           .expect(isTaskRequestWith('TASK-CRASH', '后台分支已在本次执行内启动'))
-          .replyToolCall('collect_delegate_results', {}),
+          .hold()
+          .replyText('不会发出'),
       ]);
       const bot = await makeBot(first.core, '小崩');
       const conv = await openDirect(first.core, bot.id);
@@ -430,9 +434,9 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     } finally {
       await rm(home, { recursive: true, force: true });
     }
-    // 本地 ~0.3s；这是文件里唯一要起第二个实例（重启 journal replay）的用例，
-    // 满载 CI runner 上 60s 默认线不稳定（r12 ubuntu），120s 仍会超时（r16）。
-  }, 180_000);
+    // 本地 ~0.3s。先前把超时从 60s 放到 180s 仍精确打在上限，是父 loop 进入
+    // collect_delegate_results 后等被 hold 的子 run，不是「再多给一点时间」。
+  }, 30_000);
 });
 
 describe('delegate_task fan-out inside the task (D66 mode C)', () => {
