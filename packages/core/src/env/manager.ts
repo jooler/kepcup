@@ -169,6 +169,13 @@ export class EnvManager {
    * become an unhandled rejection.
    */
   readonly #backgroundInstalls = new Set<Promise<void>>();
+  /**
+   * Rechecks in flight (startup / daily doctor / settings page). They are also
+   * fire-and-forget from the startup path, so close drains them through the
+   * same `settle()` boundary; otherwise a check still reading `env_installs`
+   * would hit a pool that has already ended during shutdown.
+   */
+  readonly #backgroundRechecks = new Set<Promise<void>>();
 
   constructor(deps: EnvManagerDeps) {
     this.#deps = deps;
@@ -209,27 +216,30 @@ export class EnvManager {
 
   /**
    * Bounded drain of every fire-and-forget install (and its post-install
-   * publish / embedding-model callback). Core close calls this before closing
-   * memory / the database so a completing install normally finishes while the
-   * handles are still open.
+   * publish / embedding-model callback) and every in-flight doctor recheck.
+   * Core close calls this before closing memory / the database so a completing
+   * install or check normally finishes while the handles are still open.
    *
    * The wait is capped at `timeoutMs` (default 5s — the desktop close budget);
    * it returns without throwing when the cap is reached, leaving long installs
    * running in the background. Their later row writes / publishes after the
    * database closed are expected `DB_CLOSED`, and `#trackInstall` logs them
    * once at debug and swallows them (other errors still log at warn), so a
-   * late completion can never become an unhandled rejection.
+   * late completion can never become an unhandled rejection. Rechecks are
+   * tracked the same way in `#backgroundRechecks`.
    */
   async settle(options: { timeoutMs?: number } = {}): Promise<void> {
     const requested = options.timeoutMs ?? SETTLE_TIMEOUT_MS;
     const timeoutMs = Number.isFinite(requested) ? Math.max(0, requested) : SETTLE_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
-    while (this.#backgroundInstalls.size > 0) {
+    while (this.#backgroundInstalls.size > 0 || this.#backgroundRechecks.size > 0) {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timedOut = await Promise.race([
-        Promise.allSettled([...this.#backgroundInstalls]).then(() => false),
+        Promise.allSettled([...this.#backgroundInstalls, ...this.#backgroundRechecks]).then(
+          () => false,
+        ),
         new Promise<true>((resolve) => {
           timer = setTimeout(() => resolve(true), remainingMs);
           timer.unref?.();
@@ -984,7 +994,24 @@ export class EnvManager {
   }
 
   /** Doctor run: verify installed rows + re-detect system items. */
-  async recheck(): Promise<EnvInstall[]> {
+  recheck(): Promise<EnvInstall[]> {
+    const task = this.#recheckNow();
+    // Tracked so core close's `settle()` waits for an in-flight check before
+    // the database closes. The tracker never rejects: the caller still gets
+    // the original promise (and its error); this side only drains it.
+    const tracked = task
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        this.#backgroundRechecks.delete(tracked);
+      });
+    this.#backgroundRechecks.add(tracked);
+    return task;
+  }
+
+  async #recheckNow(): Promise<EnvInstall[]> {
     const rows = (await this.listRows()).filter((row) => row.status === 'installed');
     for (const row of rows) {
       // P12 distro rows are verified in-distro at install time; the host

@@ -1067,6 +1067,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
   };
 
+  /**
+   * Bounded wait for one shutdown drain. The timer is a deadline, not a sleep:
+   * a stuck background query must not hold the process past the close budget;
+   * the abandoned task is self-contained (its rejection is handled) and the
+   * pool close rejects it as DB_CLOSED/after-end, never unhandled.
+   */
+  const settleWithin = async (task: Promise<void>, timeoutMs: number): Promise<void> => {
+    // Guard the abandoned branch: if the deadline wins, a later rejection of
+    // `task` is still handled instead of becoming unhandled.
+    const guarded = task.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      guarded,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  };
+
   const services: CoreServices = {
     status,
     statusReason,
@@ -1204,14 +1225,25 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taskSweepTimer = null;
       if (worktreeReaperTimer !== null) clearInterval(worktreeReaperTimer);
       worktreeReaperTimer = null;
-      // Environment installs are fire-and-forget (approval callback / settings
-      // download). Drain them (including the post-install publish and the
-      // embedding-model rebuild callback) before memory and the database close,
-      // so they cannot write a row or publish after DB_CLOSED.
+      // Environment installs and doctor rechecks are fire-and-forget (approval
+      // callback / settings download / startup + daily check). Drain them
+      // (including the post-install publish and the embedding-model rebuild
+      // callback) before memory and the database close, so they cannot write a
+      // row or publish after DB_CLOSED.
       try {
         await services.environment?.settle();
       } catch {
         // settle() already swallows per-install errors; never block shutdown.
+      }
+      // AllowlistService seeds in its constructor (several queries on boot);
+      // a close right after listen can otherwise end the pool mid-seed. The
+      // seed promise is self-contained, but waiting here normally finishes the
+      // work while the handle is still open instead of abandoning it. The wait
+      // is bounded so a stuck query cannot hold shutdown forever.
+      try {
+        await settleWithin(services.domain?.allowlist.settle() ?? Promise.resolve(), 2_000);
+      } catch {
+        // settle() never rejects; never block shutdown.
       }
       try {
         await services.memory?.closeAll();

@@ -176,18 +176,37 @@ export class AllowlistService {
   /**
    * 内建条目种子的完成信号：构造函数不能 await，而所有公开方法（含 match）
    * 都应看到「已经种好」的表，所以每个入口先 await 它一次。
+   *
+   * The promise itself never rejects: a constructor-started task must not
+   * become an unhandled rejection when the database closes mid-seed (team
+   * server shutdown right after listen). The error is kept in `#readyError`
+   * and rethrown by every public entry point, so callers still see the real
+   * failure; `settle()` waits for the attempt without throwing (shutdown).
    */
   readonly #ready: Promise<void>;
+  #readyError: unknown;
 
   constructor(deps: { db: Database; clock: Clock; osPlatform: string }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#platform = platformOf(deps.osPlatform);
-    this.#ready = this.#seed();
+    this.#ready = this.#seed().catch((error: unknown) => {
+      this.#readyError = error;
+    });
   }
 
   get platform(): AllowlistPlatform {
     return this.#platform;
+  }
+
+  /** Shutdown drain: waits for the seed attempt, never rejects. */
+  async settle(): Promise<void> {
+    await this.#ready;
+  }
+
+  async #whenReady(): Promise<void> {
+    await this.#ready;
+    if (this.#readyError !== undefined) throw this.#readyError;
   }
 
   async #seed(): Promise<void> {
@@ -216,7 +235,7 @@ export class AllowlistService {
   }
 
   async list(): Promise<AllowlistEntry[]> {
-    await this.#ready;
+    await this.#whenReady();
     const rows = (await this.#db
       .prepare('select * from command_allowlist order by builtin desc, pattern')
       .all()) as AllowlistRow[];
@@ -224,7 +243,7 @@ export class AllowlistService {
   }
 
   async listEnabled(platform: AllowlistPlatform = this.#platform): Promise<string[]> {
-    await this.#ready;
+    await this.#whenReady();
     const rows = (await this.#db
       .prepare('select * from command_allowlist where platform = ? and enabled = 1')
       .all(platform)) as AllowlistRow[];
@@ -237,7 +256,7 @@ export class AllowlistService {
    * the shared `allowlistPatternRefusal` the approval card also uses.
    */
   async add(pattern: string): Promise<AllowlistEntry[]> {
-    await this.#ready;
+    await this.#whenReady();
     const trimmed = pattern.trim();
     const refusal = allowlistPatternRefusal(trimmed);
     if (refusal !== null) throw new AppError('INVALID_INPUT', refusal);
@@ -250,7 +269,7 @@ export class AllowlistService {
   }
 
   async update(id: string, enabled: boolean): Promise<AllowlistEntry[]> {
-    await this.#ready;
+    await this.#whenReady();
     await this.#db
       .prepare('update command_allowlist set enabled = ? where id = ?')
       .run(enabled ? 1 : 0, id);
@@ -259,7 +278,7 @@ export class AllowlistService {
 
   /** Restores the defaults: custom rows gone, built-ins re-enabled. */
   async reset(): Promise<AllowlistEntry[]> {
-    await this.#ready;
+    await this.#whenReady();
     await this.#db
       .prepare('delete from command_allowlist where platform = ? and builtin = 0')
       .run(this.#platform);
@@ -279,7 +298,7 @@ export class AllowlistService {
     command: string,
     ctx: Omit<AllowlistCheckContext, 'platform' | 'entries'>,
   ): Promise<AllowlistVerdict & { custom: boolean }> {
-    await this.#ready;
+    await this.#whenReady();
     const rows = (await this.#db
       .prepare('select pattern, builtin from command_allowlist where platform = ? and enabled = 1')
       .all(this.#platform)) as Array<{ pattern: string; builtin: number }>;

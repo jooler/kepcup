@@ -378,6 +378,52 @@ describe('AllowlistService seed sync', () => {
       (await service.list()).filter((row) => row.platform === 'posix' && row.builtin),
     ).toHaveLength(BUILTIN_PATTERNS.posix.length);
   });
+
+  /**
+   * P6C: the seed starts in the constructor, so a host that closes the database
+   * right after boot (team server SIGTERM as soon as HTTP is up) used to leave
+   * the rejected #ready promise unhandled. The promise must be self-contained:
+   * no unhandledRejection, the real error still surfaces on use, and settle()
+   * drains it without throwing.
+   */
+  it('does not emit an unhandled rejection when the database closes mid-seed', async () => {
+    let failSeed: (error: Error) => void = () => {};
+    const gate = new Promise<void>((_resolve, reject) => {
+      failSeed = reject;
+    });
+    const statement = {
+      run: async () => {
+        await gate;
+        return { changes: 0 };
+      },
+      get: async () => {
+        await gate;
+        return undefined;
+      },
+      all: async () => {
+        await gate;
+        return [];
+      },
+    };
+    const db = { prepare: () => statement };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const clock: Clock = { now: () => 1_700_000_000_000 };
+      const service = new AllowlistService({ db: db as never, clock, osPlatform: 'linux' });
+      failSeed(new Error('Cannot use a pool after calling end on the pool'));
+      await service.settle();
+      // unhandledRejection is emitted at the end of the turn.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+      await expect(service.list()).rejects.toThrow('Cannot use a pool after calling end');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 function allowlistDb() {
