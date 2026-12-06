@@ -2653,7 +2653,7 @@
 - 阶段：core 双数据库 P2（分支 core-dual-db，2026-12-06）
 - 是否阻塞：否
 - 问题：P2 任务书 §4.2 要求 provider 暴露 `supportsFileBackup=false`，并让启动在迁移前跳过文件级备份、迁移失败后不恢复不存在的备份；P0 冻结的 `DatabaseProvider`（DEV-155）没有该字段。P1A 之后实际的 `backupBeforeMigration` 调用点在 SQLite provider 的 `openMain`（`packages/core/src/data/provider.ts`），`start.ts` 只负责创建 provider 并传递 `restoreBackup` 测试缝，因此需要一个跨 provider 的能力标志，而不是在 `start.ts` 复制备份逻辑。
-- 影响：`packages/core/src/data/types.ts`、`packages/core/src/data/provider.ts`、`packages/core-postgres/src/provider.ts`、`packages/core/src/start.ts`。
+- 影响：`packages/core/src/data/types.ts`、`packages/core/src/data/provider.ts`、`packages/core/src/start.ts`、团队端私有仓的 core-postgres provider（PG 实现已迁入 `apps/team-server/core-postgres`）。
 - 决定：在 `DatabaseProvider` 上增加**可选只读**字段 `supportsFileBackup?: boolean`（缺省 / `true` = 文件级备份可用；`false` = 备份由外部快照负责）；不改 `Database` / `Statement`，旧 provider 缺省保持 `true` 语义。SQLite provider 显式返回 `true`，PostgreSQL provider 返回 `false`。真正的备份调用点（`data/provider.ts` 的 `openMain`）按该字段跳过 `backupBeforeMigration`，此时 `backup === null`，迁移失败分支也不会调用 `restoreBackup`，不会去读不存在的备份文件；`start.ts` 读取该字段并在 `false` 时记录“依赖外部快照”的能力日志，不执行任何备份/恢复。测试：SQLite provider 断言 `true`，PG provider 断言 `false`；备份行为测试仍全部走 SQLite 原路径。
 - 已更新的文档：本条。
 

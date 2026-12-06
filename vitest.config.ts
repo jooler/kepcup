@@ -18,6 +18,15 @@ const { svelte } = (await import(
   pathToFileURL(desktopRequire.resolve('@sveltejs/vite-plugin-svelte')).href
 )) as { svelte: (options?: Record<string, unknown>) => Plugin };
 
+// The PostgreSQL adapter lives in the closed-source team-server repo; a public
+// checkout has no such directory, so its alias/project are registered only
+// when the private clone is mounted.
+const corePostgresIndex = new URL(
+  './apps/team-server/core-postgres/src/index.ts',
+  import.meta.url,
+);
+const hasCorePostgres = existsSync(corePostgresIndex);
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -26,9 +35,7 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
-      '@kepcup/core-postgres': fileURLToPath(
-        new URL('./packages/core-postgres/src/index.ts', import.meta.url),
-      ),
+      ...(hasCorePostgres ? { '@kepcup/core-postgres': fileURLToPath(corePostgresIndex) } : {}),
       '@kepcup/testkit': fileURLToPath(new URL('./packages/testkit/src/index.ts', import.meta.url)),
     },
   },
@@ -60,16 +67,22 @@ export default defineConfig({
           setupFiles: ['./vitest.setup.ts'],
         },
       },
-      // P2 dual-database: the PostgreSQL DatabaseProvider (@kepcup/core-postgres).
-      // Real-database cases use the testkit PG helper and skip only when no test
-      // database is reachable (see packages/core-postgres/test/pg.ts).
-      {
-        test: {
-          name: 'core-postgres',
-          include: ['packages/core-postgres/test/**/*.test.ts'],
-          setupFiles: ['./vitest.setup.ts'],
-        },
-      },
+      // P2 dual-database: the PostgreSQL DatabaseProvider lives in the
+      // closed-source team-server repo; register it only when that private
+      // clone is mounted. Real-database cases use the testkit PG helper and
+      // skip only when no test database is reachable
+      // (see apps/team-server/core-postgres/test/pg.ts).
+      ...(hasCorePostgres
+        ? [
+            {
+              test: {
+                name: 'core-postgres',
+                include: ['apps/team-server/core-postgres/test/**/*.test.ts'],
+                setupFiles: ['./vitest.setup.ts'],
+              },
+            },
+          ]
+        : []),
       {
         test: {
           name: 'app-validator',

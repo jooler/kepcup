@@ -2,10 +2,11 @@ packages:
   - apps/*
   - packages/*
   # 闭源组件（D126 / 63 号设计文档）：apps/team-server 是嵌套私有仓的挂载根，
-  # 两个包物理上在其子目录里；公开仓 checkout 只有占位 README，pnpm 自动跳过。
+  # 三个包物理上在其子目录里；公开仓 checkout 只有占位 README，pnpm 自动跳过。
   # 排除私有仓根自身的 package.json，避免它被 apps/* 当成宿主 workspace 包。
   - apps/team-server/server
   - apps/team-server/console
+  - apps/team-server/core-postgres
   - '!apps/team-server'
 
 # pi-coding-agent 精确依赖 undici（1.6.1 起 8.12.4，含安全修复）与 core 的 ^8.11.2

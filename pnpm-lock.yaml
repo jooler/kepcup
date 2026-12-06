@@ -334,6 +334,19 @@ importers:
         specifier: 4.6.5
         version: 4.6.5
 
+  apps/team-server/core-postgres:
+    dependencies:
+      '@kepcup/core':
+        specifier: workspace:*
+        version: link:../../../packages/core
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.23.1
+
   apps/team-server/server:
     dependencies:
       '@kepcup/core':
@@ -341,7 +354,7 @@ importers:
         version: link:../../../packages/core
       '@kepcup/core-postgres':
         specifier: workspace:*
-        version: link:../../../packages/core-postgres
+        version: link:../core-postgres
       '@kepcup/shared':
         specifier: workspace:*
         version: link:../../../packages/shared
@@ -473,19 +486,6 @@ importers:
       sqlite-vec:
         specifier: 0.1.9
         version: 0.1.9
-
-  packages/core-postgres:
-    dependencies:
-      '@kepcup/core':
-        specifier: workspace:*
-        version: link:../core
-      pg:
-        specifier: ^8.16.3
-        version: 8.23.1
-    devDependencies:
-      '@types/pg':
-        specifier: ^8.15.6
-        version: 8.23.1
 
   packages/package-guard: {}
 
@@ -8629,7 +8629,7 @@ snapshots:
 
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
 
   '@malept/flatpak-bundler@0.4.0(supports-color@10.2.2)':
     dependencies:
@@ -10136,7 +10136,7 @@ snapshots:
       '@types/debug': 4.1.13
       builder-util-runtime: 9.7.0(supports-color@10.2.2)
       chalk: 4.1.2
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       debug: 4.4.3(supports-color@10.2.2)
       fs-extra: 10.1.0
       http-proxy-agent: 7.0.2(supports-color@10.2.2)
