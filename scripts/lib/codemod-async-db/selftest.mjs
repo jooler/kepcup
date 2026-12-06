@@ -9,7 +9,7 @@
  * second pass must change nothing (the rounds converge and are idempotent),
  * and the result must type-check unless the fixture says otherwise.
  */
-import { REPO_ROOT, canonPath } from './program.mjs';
+import { REPO_ROOT, posixPath } from './program.mjs';
 import { CORE_SRC, Scope } from './constants.mjs';
 import { runApply } from './runner.mjs';
 
@@ -1055,7 +1055,7 @@ function firstDiff(expected, actual) {
  * @returns the number of failed fixtures.
  */
 export async function selftest({ repo = REPO_ROOT, verbose = false, log = console.log } = {}) {
-  const root = canonPath(repo);
+  const root = posixPath(repo);
   const configPath = `${root}/packages/core/tsconfig.json`;
   const dir = `${root}/${SELFTEST_DIR}`;
   const targets = [];

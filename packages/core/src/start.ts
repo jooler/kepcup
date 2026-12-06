@@ -1047,8 +1047,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       uid = account.uid;
       gid = account.gid;
     } catch {
-      uid = 0;
-      gid = 0;
+      // userInfo() can fail in some environments; keep uid/gid 0.
     }
     void ensurePodmanSandboxImage({
       runner: spawnCliRunner(),

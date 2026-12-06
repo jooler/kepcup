@@ -646,16 +646,15 @@ describe('bash and git_remote', () => {
 
   it('confirm mode keeps its own command card, flagged tainted (no second card)', async () => {
     const h = await harness();
-    await h.gateway
-      .exec(task, { command: 'ls', network: { mode: 'open', allowDomains: [] } })
-      .catch(() => undefined);
+    // `ls` can take the no-sandbox confined fallback when not tainted; curl cannot.
+    const command = 'curl https://example.com';
+    const network = { mode: 'open' as const, allowDomains: [] };
+    await h.gateway.exec(task, { command, network }).catch(() => undefined);
     expect(h.requests[0]).toMatchObject({ kind: 'command' });
     expect(h.requests[0]!.payload['tainted']).toBeUndefined();
     h.requests.length = 0;
     await h.taint.mark(BOT, CONV);
-    await h.gateway
-      .exec(task, { command: 'ls', network: { mode: 'open', allowDomains: [] } })
-      .catch(() => undefined);
+    await h.gateway.exec(task, { command, network }).catch(() => undefined);
     expect(h.requests.map((r) => r.kind)).toEqual(['command']);
     expect(h.requests[0]!.payload['tainted']).toBe(true);
   });

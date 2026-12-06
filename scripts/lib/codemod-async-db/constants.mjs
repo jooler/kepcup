@@ -5,7 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonPath } from './program.mjs';
+import { canonPath, posixPath } from './program.mjs';
 
 export const CORE_PACKAGE = 'packages/core';
 export const CORE_SRC = 'packages/core/src';
@@ -161,19 +161,19 @@ export class Scope {
     noPropagate = false,
     extraExempt = [],
   }) {
-    this.root = root;
-    this.coreSrc = `${root}/${CORE_SRC}`;
-    this.coreTest = `${root}/${CORE_TEST}`;
-    this.targets = new Set(targets);
-    this.propagateRoots = propagateRoots.map((dir) => `${dir}/`);
-    this.testRoots = testRoots.map((dir) => `${dir}/`);
+    this.root = posixPath(root);
+    this.coreSrc = `${this.root}/${CORE_SRC}`;
+    this.coreTest = `${this.root}/${CORE_TEST}`;
+    this.targets = new Set(targets.map((file) => posixPath(file)));
+    this.propagateRoots = propagateRoots.map((dir) => `${posixPath(dir)}/`);
+    this.testRoots = testRoots.map((dir) => `${posixPath(dir)}/`);
     this.noPropagate = noPropagate;
     this.extraExempt = extraExempt;
   }
 
   /** Path of `file` relative to the repository root, with forward slashes. */
   rel(file) {
-    return path.relative(this.root, file).split(path.sep).join('/');
+    return path.relative(this.root, posixPath(file)).split(path.sep).join('/');
   }
 
   isExempt(file) {
@@ -187,20 +187,27 @@ export class Scope {
 
   /** `packages/core/src`, declarations and tests excluded. */
   isCoreSrc(file) {
-    return (
-      file.startsWith(`${this.coreSrc}/`) && !file.endsWith('.d.ts') && !file.endsWith('.test.ts')
-    );
+    const rel = this.rel(file);
+    return rel.startsWith(`${CORE_SRC}/`) && !rel.endsWith('.d.ts') && !rel.endsWith('.test.ts');
   }
 
   isTest(file) {
+    const normalized = posixPath(file);
     return (
-      file.startsWith(`${this.coreTest}/`) || this.testRoots.some((dir) => file.startsWith(dir))
+      this.rel(file).startsWith(`${CORE_TEST}/`) ||
+      this.testRoots.some((dir) => normalized === dir.slice(0, -1) || normalized.startsWith(dir))
     );
   }
 
   /** Files whose call sites may be rewritten: core source plus `--propagate-roots`. */
   inScope(file) {
-    return this.isCoreSrc(file) || this.propagateRoots.some((dir) => file.startsWith(dir));
+    const normalized = posixPath(file);
+    return (
+      this.isCoreSrc(file) ||
+      this.propagateRoots.some(
+        (dir) => normalized === dir.slice(0, -1) || normalized.startsWith(dir),
+      )
+    );
   }
 
   /** Files the analysis walks: in scope, tests, exempt. */
@@ -215,7 +222,7 @@ export class Scope {
   }
 
   isTarget(file) {
-    return this.targets.has(file) && !this.isExempt(file);
+    return this.targets.has(posixPath(file)) && !this.isExempt(file);
   }
 
   sliceOf(file) {

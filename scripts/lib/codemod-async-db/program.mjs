@@ -29,6 +29,11 @@ export function canonPath(file) {
   return resolved;
 }
 
+/** Absolute path with forward slashes, for comparisons that must work on Windows. */
+export function posixPath(file) {
+  return canonPath(file).split(path.sep).join('/');
+}
+
 function isJsonError(diagnostic) {
   return diagnostic !== undefined && diagnostic.category === ts.DiagnosticCategory.Error;
 }

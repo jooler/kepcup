@@ -29,7 +29,9 @@ export function resolveHostSeccompBinary(
   exists: (file: string) => boolean,
 ): string | null {
   if (arch !== 'x64' && arch !== 'arm64') return null;
-  const packageRoot = path.resolve(path.dirname(resolvedEntry), '..');
+  // join+normalize, not resolve: resolve() would prepend the current drive
+  // on Windows when the fixture (or a path) is drive-relative (`\opt\...`).
+  const packageRoot = path.normalize(path.join(path.dirname(resolvedEntry), '..'));
   const candidate = path.join(packageRoot, 'vendor', 'seccomp', arch, 'apply-seccomp');
   const unpacked = unpackedAsarPath(candidate);
   if (exists(unpacked) && !isInsideAsarArchive(unpacked)) return unpacked;
