@@ -92,8 +92,8 @@ export class PluginInstallRequests {
    * 按 query 切词后对 id / name / description / categories 做大小写不敏感匹配。
    * 市场未启用时返回空数组（搜索本身不改变任何状态，模型只需知道没有结果）。
    */
-  search(query: string): PluginSearchHit[] {
-    const sync = this.#officialSync();
+  async search(query: string): Promise<PluginSearchHit[]> {
+    const sync = await this.#officialSync();
     if (sync === null) return [];
     const terms = query
       .toLowerCase()
@@ -128,16 +128,17 @@ export class PluginInstallRequests {
    * 文案固定、不回显索引原文。顺序：限频 → 市场可用 → 条目存在 → verified → 撤销 / 不兼容
    * → 已装 → 清洗后的需求。
    */
-  request(
+  async request(
     input: { pluginId: string; version?: string | undefined; reason: string },
     context: PluginToolContext,
-  ):
+  ): Promise<
     | { ok: true; requirement: Extract<SetupRequirement, { kind: 'confirm-plugin-install' }> }
-    | { ok: false; message: string } {
+    | { ok: false; message: string }
+  > {
     const limited = this.#rateLimit(context);
     if (limited !== null) return { ok: false, message: limited };
 
-    const sync = this.#officialSync();
+    const sync = await this.#officialSync();
     if (sync === null) {
       return { ok: false, message: '插件市场未启用，或当前不是官方市场。' };
     }
@@ -169,7 +170,7 @@ export class PluginInstallRequests {
     if (sync.incompatibleReason(entry, appVersion, platform) !== null) {
       return { ok: false, message: '该插件与当前 KepCup 版本或操作系统不兼容。' };
     }
-    const installed = this.#deps.registry.list().find((plugin) => plugin.id === entry.id);
+    const installed = (await this.#deps.registry.list()).find((plugin) => plugin.id === entry.id);
     if (installed !== undefined) {
       return {
         ok: false,
@@ -195,9 +196,9 @@ export class PluginInstallRequests {
   }
 
   /** 当前生效的市场同步器；非官方市场或未启用时为 null。 */
-  #officialSync(): MarketplaceSync | null {
-    if (!this.#deps.marketplace.isOfficial()) return null;
-    return this.#deps.marketplace.current();
+  async #officialSync(): Promise<MarketplaceSync | null> {
+    if (!(await this.#deps.marketplace.isOfficial())) return null;
+    return await this.#deps.marketplace.current();
   }
 
   /** 官方索引里 verified / 兼容 / 未被撤销的条目（每个 id 取最高兼容版本）。 */

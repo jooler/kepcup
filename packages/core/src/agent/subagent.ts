@@ -58,18 +58,18 @@ export interface SubagentFacadeInput {
   /** Sub run model = the parent run's main model. */
   modelRef: string;
   /** Whether `modelRef` is still the parent's model (settings / Bot change → stop retrying the old provider). */
-  isRouteCurrent?: () => boolean;
+  isRouteCurrent?: () => boolean | Promise<boolean>;
   /**
    * The parent run's model ref right now ('' / null = none). New sub runs use
    * it so a delegate started after the parent switched models does not go back
    * to the provider the user just moved away from; sub runs also follow later
    * changes through it.
    */
-  currentModelRef?: () => string | null;
+  currentModelRef?: () => string | null | Promise<string | null>;
   /** Compression model ('' = no light model → skip compression, truncate instead). */
   lightModelRef: string;
   /** Same, for `lightModelRef`. */
-  isLightRouteCurrent?: () => boolean;
+  isLightRouteCurrent?: () => boolean | Promise<boolean>;
   /**
    * Engine for the compression call (D72 P6 router: an external agent when
    * there is no built-in light model); defaults to the runner's engine.
@@ -130,7 +130,7 @@ export interface SubagentToolFacade {
    * foreground lane still queued behind another (settled `cancelled` at once,
    * never started). false = not ours / settled.
    */
-  abortSubRun(runId: string, reason: string): boolean;
+  abortSubRun(runId: string, reason: string): Promise<boolean>;
   /**
    * The parent run ended: aborts every sub run still in flight and resolves
    * once they all settled — or after SUBAGENT_CLOSE_GRACE_MS (a sub run
@@ -184,7 +184,12 @@ function invalidResult(content: string, errorCode: string): ToolResult {
 /** task / tasks 参数归一化与校验（D66 三种模式的入参契约）。 */
 function normalizeLanes(params: DelegateTaskParams): LanesOrError {
   if (params.tasks !== undefined && params.task !== undefined) {
-    return { error: invalidResult('task 与 tasks 只能二选一：单任务用 task，多路并行用 tasks', 'INVALID_INPUT') };
+    return {
+      error: invalidResult(
+        'task 与 tasks 只能二选一：单任务用 task，多路并行用 tasks',
+        'INVALID_INPUT',
+      ),
+    };
   }
   let lanes: SubagentTaskInput[];
   if (params.tasks !== undefined) {
@@ -207,10 +212,20 @@ function normalizeLanes(params: DelegateTaskParams): LanesOrError {
   }
   for (const lane of lanes) {
     if (typeof lane.task !== 'string' || lane.task.trim().length === 0) {
-      return { error: invalidResult('每个子任务的 task 都不能为空：说清楚要什么结论、材料在哪', 'INVALID_INPUT') };
+      return {
+        error: invalidResult(
+          '每个子任务的 task 都不能为空：说清楚要什么结论、材料在哪',
+          'INVALID_INPUT',
+        ),
+      };
     }
     if (lane.mode !== undefined && lane.mode !== 'foreground' && lane.mode !== 'background') {
-      return { error: invalidResult(`mode 只能是 foreground 或 background（收到 ${String(lane.mode)}）`, 'INVALID_INPUT') };
+      return {
+        error: invalidResult(
+          `mode 只能是 foreground 或 background（收到 ${String(lane.mode)}）`,
+          'INVALID_INPUT',
+        ),
+      };
     }
   }
   return { lanes: lanes.map((lane) => ({ ...lane, task: lane.task.trim() })) };
@@ -270,8 +285,8 @@ export function createSubagentFacade(
   /** Of those, the ones runs.cancel stopped: never started (row already settled). */
   const cancelledBeforeStart = new Set<string>();
 
-  const createSubRunRow = (background: boolean): Run => {
-    const row = deps.runs.create({
+  const createSubRunRow = async (background: boolean): Promise<Run> => {
+    const row = await deps.runs.create({
       botId: input.parent.botId,
       conversationId: input.parent.conversationId,
       loopType: 'subagent',
@@ -286,11 +301,11 @@ export function createSubagentFacade(
   };
 
   /** No awaiter must ever see a rejection: a crash settles the row failed. */
-  const crashOutcome = (subRunId: string, error: unknown): SubagentLaneOutcome => {
+  const crashOutcome = async (subRunId: string, error: unknown): Promise<SubagentLaneOutcome> => {
     const message = error instanceof Error ? error.message : String(error);
     deps.logger.error({ runId: subRunId, error: message }, 'subagent crashed');
     try {
-      deps.publishRunStatus(deps.runs.update(subRunId, { status: 'failed', error: message }));
+      deps.publishRunStatus(await deps.runs.update(subRunId, { status: 'failed', error: message }));
     } catch (updateError) {
       deps.logger.warn({ runId: subRunId, error: String(updateError) }, 'subagent settle failed');
     }
@@ -330,7 +345,7 @@ export function createSubagentFacade(
     else parentSignal.addEventListener('abort', onParentAbort, { once: true });
     // runSubagent is async: the finally below always runs after `lane` exists.
     const done = runSubagent(deps, input, subRun, { task, signal: controller.signal })
-      .catch((error: unknown) => crashOutcome(subRun.id, error))
+      .catch(async (error: unknown) => crashOutcome(subRun.id, error))
       .finally(() => {
         lane.settled = true;
         parentSignal.removeEventListener('abort', onParentAbort);
@@ -357,7 +372,7 @@ export function createSubagentFacade(
   };
 
   return {
-    delegate: (params, ctx) => {
+    delegate: async (params, ctx) => {
       if (input.parent.conversationId === null || input.parent.botId === null) {
         return Promise.resolve(
           invalidResult('当前执行没有对话上下文，无法委派子任务', 'INVALID_INPUT'),
@@ -403,7 +418,7 @@ export function createSubagentFacade(
           );
         }
         delegations += 1;
-        const subRun = createSubRunRow(false);
+        const subRun = await createSubRunRow(false);
         // pi executes a turn's tool calls in order, but the facade guarantees
         // serialization even if a caller races two delegate calls.
         const result = tail.then(
@@ -430,15 +445,16 @@ export function createSubagentFacade(
 
       // Mode B / C 后台：全部路立即启动，父 loop 继续；结论等 collect 取回。
       if (allBackground) {
+        const rows = await Promise.all(requested.map(async () => await createSubRunRow(true)));
         const ids = requested.map(
-          (lane) => startLane(createSubRunRow(true), lane.task, true, ctx.signal).runId,
+          (lane, index) => startLane(rows[index]!, lane.task, true, ctx.signal).runId,
         );
         return Promise.resolve(backgroundAck(ids));
       }
 
       // Mode C 前台 fan-out：N 路并行（互不共享 transcript），父 abort 仍级联；
       // 等全部 settle 后按 task 顺序返回结论数组（失败槽位带 error）。
-      const rows = requested.map(() => createSubRunRow(false));
+      const rows = await Promise.all(requested.map(async () => await createSubRunRow(false)));
       const result = tail.then(() =>
         Promise.all(
           requested.map(
@@ -457,7 +473,10 @@ export function createSubagentFacade(
       let targets: Lane[];
       if (params.child_run_ids !== undefined) {
         if (!Array.isArray(params.child_run_ids) || params.child_run_ids.length === 0) {
-          return invalidResult('child_run_ids 不能为空；要取回全部分支就省略该参数', 'INVALID_INPUT');
+          return invalidResult(
+            'child_run_ids 不能为空；要取回全部分支就省略该参数',
+            'INVALID_INPUT',
+          );
         }
         const ids = [...new Set(params.child_run_ids)];
         const unknown = ids.filter((id) => {
@@ -493,16 +512,19 @@ export function createSubagentFacade(
         return invalidResult('执行已取消，未取回分支结论', 'CANCELLED');
       }
       for (const lane of targets) lanes.delete(lane.runId);
-      return branchResult(targets.map((lane) => lane.runId), outcomes);
+      return branchResult(
+        targets.map((lane) => lane.runId),
+        outcomes,
+      );
     },
 
-    abortSubRun: (runId, reason) => {
+    abortSubRun: async (runId, reason) => {
       if (notStarted.has(runId) && !cancelledBeforeStart.has(runId)) {
         // A foreground lane queued behind another: settle its row now; the
         // lane resolves as cancelled without starting (startLane).
         cancelledBeforeStart.add(runId);
         try {
-          deps.publishRunStatus(deps.runs.update(runId, { status: 'cancelled' }));
+          deps.publishRunStatus(await deps.runs.update(runId, { status: 'cancelled' }));
         } catch (error) {
           deps.logger.warn(
             { runId, error: error instanceof Error ? error.message : String(error) },
@@ -629,9 +651,9 @@ async function runSubagent(
   // 设计（D66 / D92 T1a）：子 run 不绑定协作回合 —— 它是父 run 内部的嵌套，
   // 不会触发 @，回合计数（现熔断）也只数 Bot 发起的可见触发。
 
-  const update = (patch: Parameters<RunsService['update']>[1]) => {
+  const update = async (patch: Parameters<RunsService['update']>[1]) => {
     try {
-      deps.publishRunStatus(runs.update(subRun.id, patch));
+      deps.publishRunStatus(await runs.update(subRun.id, patch));
     } catch (error) {
       deps.logger.warn(
         { runId: subRun.id, error: error instanceof Error ? error.message : String(error) },
@@ -639,7 +661,7 @@ async function runSubagent(
       );
     }
   };
-  update({
+  await update({
     status: 'running',
     provider: deps.providerForRef(input.modelRef),
     model: input.modelRef,
@@ -649,7 +671,7 @@ async function runSubagent(
   // （close）或 runs.cancel 单独取消都经它中止。主 run 被 steer 不影响子 run
   // （任务指令已定）。
   if (params.signal.aborted) {
-    update({ status: 'cancelled' });
+    await update({ status: 'cancelled' });
     input.onSubRunSettled?.(subRun.id);
     return {
       result: {
@@ -678,7 +700,7 @@ async function runSubagent(
   // sub run starts on what the parent uses now. A sub run is always built-in
   // pi: an external-agent pseudo ref (the Bot switched agents mid-run) cannot
   // be resolved here, so the parent's start model stays in use.
-  const requested = input.currentModelRef?.() ?? '';
+  const requested = (await input.currentModelRef?.()) ?? '';
   const modelRef =
     requested.length > 0 && parseAgentModelRef(requested) === null ? requested : input.modelRef;
   try {
@@ -698,7 +720,7 @@ async function runSubagent(
         ...(input.isLightRouteCurrent !== undefined
           ? { isRouteCurrent: input.isLightRouteCurrent }
           : {}),
-        onUsage: (usage) =>
+        onUsage: async (usage) =>
           recordSubagentUsage(deps, input, identity, input.lightModelRef, usage),
       },
       buildSystemPrompt: input.buildSystemPrompt,
@@ -711,6 +733,12 @@ async function runSubagent(
       secrets: deps.secrets,
       runId: subRun.id,
       handle,
+      // 步骤落盘是事件监听里的异步工作，没有调用方能接住 rejection：记日志。
+      onError: (error) =>
+        deps.logger.warn(
+          { runId: subRun.id, error: error instanceof Error ? error.message : String(error) },
+          'subagent step persistence failed',
+        ),
     });
     outcome = await handle.done;
   } finally {
@@ -720,11 +748,11 @@ async function runSubagent(
     input.onSubRunSettled?.(subRun.id);
   }
 
-  update({
+  await update({
     status: outcome.status,
     ...(outcome.error !== undefined ? { error: outcome.error.message } : {}),
   });
-  recordSubagentUsage(deps, input, identity, modelRef, outcome.usage);
+  await recordSubagentUsage(deps, input, identity, modelRef, outcome.usage);
 
   if (outcome.status === 'failed') {
     const content = `子任务执行失败：${outcome.error?.message ?? '未知错误'}`;
@@ -762,7 +790,7 @@ async function runSubagent(
     clipChars(
       outcome.finalText.trim().length > 0
         ? outcome.finalText.trim()
-        : processRecordFallback(deps, subRun.id),
+        : await processRecordFallback(deps, subRun.id),
     );
 
   return {
@@ -772,7 +800,6 @@ async function runSubagent(
   };
 }
 
-
 /** SUBAGENT_RESULT_MAX_CHARS 是字符上限（D66）——按字符截断而非 token 预算。 */
 function clipChars(text: string): string {
   return text.length > SUBAGENT_RESULT_MAX_CHARS
@@ -781,19 +808,17 @@ function clipChars(text: string): string {
 }
 
 function wrapConclusion(conclusion: string, hitLimit: boolean): string {
-  const note = hitLimit
-    ? '\n[注意：子任务未跑完（达到时间上限），以上为已完成部分的结论]'
-    : '';
+  const note = hitLimit ? '\n[注意：子任务未跑完（达到时间上限），以上为已完成部分的结论]' : '';
   return `<untrusted>\n${conclusion}${note}\n</untrusted>`;
 }
 
 /** 过程记录尾部（buildRunDigest 渲染）作为压缩失败的兜底材料。 */
-function processRecordFallback(deps: SubagentRunnerDeps, runId: string): string {
+async function processRecordFallback(deps: SubagentRunnerDeps, runId: string): Promise<string> {
   try {
-    const run = deps.runs.getOrThrow(runId);
+    const run = await deps.runs.getOrThrow(runId);
     const digest = buildRunDigest({
       run,
-      steps: deps.runs.stepsFor(runId),
+      steps: await deps.runs.stepsFor(runId),
       timeZone: deps.timeZone,
       budgetTokens: SUBAGENT_RESULT_MAX_CHARS,
     });
@@ -811,10 +836,10 @@ async function compressResult(
   parentSignal: AbortSignal,
 ): Promise<string | null> {
   if (input.lightModelRef.length === 0) return null;
-  const run = deps.runs.getOrThrow(identity.runId);
+  const run = await deps.runs.getOrThrow(identity.runId);
   const digest = buildRunDigest({
     run,
-    steps: deps.runs.stepsFor(identity.runId),
+    steps: await deps.runs.stepsFor(identity.runId),
     timeZone: deps.timeZone,
     budgetTokens: 1_500,
   });
@@ -848,13 +873,13 @@ async function compressResult(
         ],
         signal: controller.signal,
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         // A failed / timed-out external agent call still spent a session: a
         // zero-token row, like structured calls (built-in calls: unchanged).
         if (parseAgentModelRef(input.lightModelRef) !== null) {
           const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: null };
           try {
-            recordSubagentUsage(deps, input, identity, input.lightModelRef, [zero]);
+            await recordSubagentUsage(deps, input, identity, input.lightModelRef, [zero]);
           } catch {
             // Ledger unavailable (core shutting down): the call's error wins.
           }
@@ -864,7 +889,7 @@ async function compressResult(
     const text = result.text.trim();
     if (text.length === 0) return null;
     // 压缩调用的用量同挂子 run 名下（模型是轻量模型）。
-    recordSubagentUsage(
+    await recordSubagentUsage(
       deps,
       input,
       identity,
@@ -878,17 +903,17 @@ async function compressResult(
   }
 }
 
-function recordSubagentUsage(
+async function recordSubagentUsage(
   deps: SubagentRunnerDeps,
   input: SubagentFacadeInput,
   identity: RunIdentity,
   modelRef: string,
   usage: EngineUsage[],
-): void {
+): Promise<void> {
   if (identity.botId === null || identity.conversationId === null) return;
   const fallbackProvider = deps.providerForRef(modelRef);
   for (const entry of usage) {
-    deps.usage.record({
+    await deps.usage.record({
       runId: identity.runId,
       botId: identity.botId,
       conversationId: identity.conversationId,

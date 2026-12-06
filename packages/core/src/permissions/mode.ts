@@ -27,9 +27,9 @@ export interface PermissionModeDeps {
    * a delegation exchange (`bot_direct`) inherits from the delegating chat,
    * a board-card chat inherits from its project conversation.
    */
-  resolveScope?: (conversationId: string) => string;
+  resolveScope?: (conversationId: string) => Promise<string>;
   /** Global unattended switch — when on, every conversation runs at `bypass`. */
-  unattended?: { effective(): { enabled: boolean } };
+  unattended?: { effective(): Promise<{ enabled: boolean }> };
   /**
    * Persistent side (main 0090). Absent = memory only (embedded / unit-test
    * call sites keep their old behaviour). Present = load on construction and
@@ -81,18 +81,25 @@ export interface EffectivePermissionMode {
 export class PermissionModeService {
   readonly #deps: PermissionModeDeps;
   readonly #entries = new Map<string, ModeEntry>();
+  /**
+   * Startup restore (async now). Every reader / writer awaits it first: a load
+   * finishing after a `set` would otherwise overwrite the newer level.
+   */
+  readonly #ready: Promise<void>;
 
   constructor(deps: PermissionModeDeps) {
     this.#deps = deps;
-    this.#loadStored();
+    this.#ready = this.#loadStored();
   }
 
-  effective(conversationId: string | null): EffectivePermissionMode {
+  async effective(conversationId: string | null): Promise<EffectivePermissionMode> {
+    await this.#ready;
     const requested = conversationId ?? '';
-    const scope = this.#scopeOf(requested);
-    const entry = requested.length > 0 ? this.#liveEntry(scope) : null;
+    const scope = await this.#scopeOf(requested);
+    const entry = requested.length > 0 ? await this.#liveEntry(scope) : null;
     const inheritedFrom = scope !== requested ? scope : null;
-    if (this.#deps.unattended?.effective().enabled === true) {
+    const unattended = await this.#deps.unattended?.effective();
+    if (unattended?.enabled === true) {
       return {
         mode: 'bypass',
         source: 'unattended',
@@ -120,8 +127,8 @@ export class PermissionModeService {
   }
 
   /** Current state; expired time boxes fall back to `manual` first. */
-  get(conversationId: string | null): PermissionModeState {
-    const effective = this.effective(conversationId);
+  async get(conversationId: string | null): Promise<PermissionModeState> {
+    const effective = await this.effective(conversationId);
     return permissionModeStateSchema.parse({
       conversationId: conversationId ?? '',
       ...effective,
@@ -129,13 +136,13 @@ export class PermissionModeService {
   }
 
   /** The mode the conversation runs at (inheritance and unattended applied). */
-  modeOf(conversationId: string | null): PermissionMode {
-    return this.effective(conversationId).mode;
+  async modeOf(conversationId: string | null): Promise<PermissionMode> {
+    return (await this.effective(conversationId)).mode;
   }
 
   /** True while the conversation runs with every approval skipped. */
-  isBypass(conversationId: string | null): boolean {
-    return this.effective(conversationId).mode === 'bypass';
+  async isBypass(conversationId: string | null): Promise<boolean> {
+    return (await this.effective(conversationId)).mode === 'bypass';
   }
 
   /**
@@ -143,17 +150,18 @@ export class PermissionModeService {
    * acknowledgement the UI dialog sends (`acknowledgeRisk: true`); a
    * programmatic caller cannot widen permissions silently.
    */
-  set(input: {
+  async set(input: {
     conversationId: string;
     mode: PermissionMode;
     hours?: number | null;
     acknowledgeRisk?: true;
-  }): PermissionModeState {
+  }): Promise<PermissionModeState> {
     if (input.conversationId.length === 0) {
       throw new AppError('INVALID_INPUT', '缺少对话 id');
     }
-    const scope = this.#scopeOf(input.conversationId);
-    if (input.mode === 'manual') return this.#clear(scope, input.conversationId);
+    await this.#ready;
+    const scope = await this.#scopeOf(input.conversationId);
+    if (input.mode === 'manual') return await this.#clear(scope, input.conversationId);
     if (input.acknowledgeRisk !== true) {
       throw new AppError('INVALID_INPUT', '提升权限级别需要在弹框中确认风险');
     }
@@ -174,7 +182,7 @@ export class PermissionModeService {
       until: hours !== null ? now + hours * 3_600_000 : null,
     };
     // 先落库再改内存：写库失败时内存与库不出现分叉。
-    this.#deps.store?.upsert({
+    await this.#deps.store?.upsert({
       conversationId: scope,
       mode: entry.mode,
       enabledAt: entry.enabledAt,
@@ -186,7 +194,7 @@ export class PermissionModeService {
       { conversationId: scope, mode: entry.mode, until: entry.until },
       'permission level raised',
     );
-    const state = this.get(input.conversationId);
+    const state = await this.get(input.conversationId);
     this.#deps.publish(state);
     return state;
   }
@@ -200,27 +208,27 @@ export class PermissionModeService {
     this.#entries.clear();
   }
 
-  #clear(scope: string, requested: string): PermissionModeState {
+  async #clear(scope: string, requested: string): Promise<PermissionModeState> {
     // 降回 manual 必须先把行删掉再改内存：反过来的话，删行失败时界面显示
     // manual、库里仍是 auto，重启会静默把权限恢复回去（安全方向相反）。
     // 这里失败就抛给调用方，内存保持原级别。
-    const removed = (this.#deps.store?.delete(scope) ?? 0) > 0;
+    const removed = ((await this.#deps.store?.delete(scope)) ?? 0) > 0;
     const had = this.#entries.delete(scope);
     if (had || removed) {
       this.#deps.logger.info({ conversationId: scope }, 'permission level reset');
     }
-    const state = this.get(requested);
+    const state = await this.get(requested);
     if (had || removed) this.#deps.publish(state);
     return state;
   }
 
   /** Startup: restore persisted levels, dropping expired / over-ceiling rows. */
-  #loadStored(): void {
+  async #loadStored(): Promise<void> {
     const store = this.#deps.store;
     if (store === undefined) return;
     let records: PermissionModeRecord[];
     try {
-      records = store.list();
+      records = await store.list();
     } catch (error) {
       // 持久化只是附加能力：读不出来就按 manual 启动，不要连累宿主启动。
       this.#deps.logger.error(
@@ -233,7 +241,7 @@ export class PermissionModeService {
     const ceiling = this.#deps.ceiling;
     for (const record of records) {
       if (record.until !== null && record.until <= now) {
-        this.#dropStored(record.conversationId);
+        await this.#dropStored(record.conversationId);
         continue;
       }
       if (ceiling !== undefined && MODE_STRENGTH[record.mode] > MODE_STRENGTH[ceiling]) {
@@ -247,7 +255,7 @@ export class PermissionModeService {
           },
           'stored permission level above host ceiling; dropping',
         );
-        this.#dropStored(record.conversationId);
+        await this.#dropStored(record.conversationId);
         continue;
       }
       this.#entries.set(record.conversationId, {
@@ -263,9 +271,9 @@ export class PermissionModeService {
    * or broken DB must not break approval decisions. An expired row that stays
    * behind is ignored by `#loadStored` anyway and retried on the next read.
    */
-  #dropStored(scope: string): boolean {
+  async #dropStored(scope: string): Promise<boolean> {
     try {
-      return (this.#deps.store?.delete(scope) ?? 0) > 0;
+      return ((await this.#deps.store?.delete(scope)) ?? 0) > 0;
     } catch (error) {
       this.#deps.logger.warn(
         {
@@ -278,21 +286,34 @@ export class PermissionModeService {
     }
   }
 
-  #scopeOf(conversationId: string): string {
+  async #scopeOf(conversationId: string): Promise<string> {
     if (conversationId.length === 0) return conversationId;
-    return this.#deps.resolveScope?.(conversationId) ?? conversationId;
+    return (await this.#deps.resolveScope?.(conversationId)) ?? conversationId;
   }
 
-  #liveEntry(scope: string): ModeEntry | null {
+  async #liveEntry(scope: string): Promise<ModeEntry | null> {
     const entry = this.#entries.get(scope);
     if (entry === undefined) return null;
     if (entry.until !== null && this.#deps.clock.now() >= entry.until) {
       this.#entries.delete(scope);
-      this.#dropStored(scope);
+      await this.#dropStored(scope);
       this.#deps.logger.info({ conversationId: scope }, 'permission level expired');
       // 过期发布延后到微任务：`effective()` 常被审批 / 执行路径同步读取，
-      // 不要从读取路径的调用栈中间同步向外发事件。
-      queueMicrotask(() => this.#deps.publish(this.get(scope)));
+      // 不要从读取路径的调用栈中间同步向外发事件。微任务回调不能返回
+      // promise（rejection 无人接收）：读库失败只记日志。
+      queueMicrotask(() => {
+        void this.get(scope)
+          .then((state) => this.#deps.publish(state))
+          .catch((error) => {
+            this.#deps.logger.warn(
+              {
+                conversationId: scope,
+                error: error instanceof Error ? error.message : String(error),
+              },
+              'publishing an expired permission level failed',
+            );
+          });
+      });
       return null;
     }
     return entry;

@@ -12,9 +12,9 @@ import { snapshot } from './adapters.js';
  * 强制 generic 条目不带这些属性）。
  */
 
-function fieldValue(deps: AdapterDeps, field: SettingFieldSpec): unknown {
+async function fieldValue(deps: AdapterDeps, field: SettingFieldSpec): Promise<unknown> {
   const path = field.path ?? field.name;
-  const settings = deps.settings.get() as unknown as Record<string, unknown>;
+  const settings = (await deps.settings.get()) as unknown as Record<string, unknown>;
   return settings[path];
 }
 
@@ -91,12 +91,12 @@ function normalizeField(field: SettingFieldSpec, values: SettingValues): Normali
 export function genericSettingsAdapter(deps: AdapterDeps, item: SettingItem): ItemAdapter {
   const fields = item.fields.filter((field) => !field.sensitive);
   return {
-    read: () => {
+    read: async () => {
       const values: SettingValues = {};
       const states: Array<'configured' | 'unconfigured'> = [];
       const parts: string[] = [];
       for (const field of fields) {
-        const value = fieldValue(deps, field);
+        const value = await fieldValue(deps, field);
         if (field.type === 'toggle' && typeof value === 'boolean') {
           const state = value ? '已开启' : '已关闭';
           // 多个字段时带上字段标签：否则「已关闭；已关闭」读不出是哪一项。
@@ -113,20 +113,20 @@ export function genericSettingsAdapter(deps: AdapterDeps, item: SettingItem): It
           : 'partial';
       return snapshot(status, Object.keys(values).length > 0 ? values : null, parts.join('；'));
     },
-    normalize: (_item, values): NormalizeResult => {
+    normalize: async (_item, values): Promise<NormalizeResult> => {
       for (const field of fields) {
         const problem = normalizeField(field, values);
         if (problem !== null) return problem;
       }
       return { ok: true, values };
     },
-    write: (_item, { next }) => {
+    write: async (_item, { next }) => {
       const patch: Record<string, unknown> = {};
       for (const field of fields) {
         if (!(field.name in next)) continue;
         patch[field.path ?? field.name] = next[field.name];
       }
-      if (Object.keys(patch).length > 0) deps.settings.update(patch as never);
+      if (Object.keys(patch).length > 0) await deps.settings.update(patch as never);
     },
     valuesWiden: () => false,
   };

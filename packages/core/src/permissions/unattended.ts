@@ -33,26 +33,26 @@ export class UnattendedService {
     this.#deps = deps;
   }
 
-  get(): UnattendedState {
-    return this.#deps.settings.get().unattended;
+  async get(): Promise<UnattendedState> {
+    return (await this.#deps.settings.get()).unattended;
   }
 
   /** Current state with the time box applied (auto-off past `until`). */
-  effective(): UnattendedState {
+  async effective(): Promise<UnattendedState> {
     // 62.11 C14: with principals in scope the global switch never applies
     // (read-only short-circuit — no settings write on this path).
     if (this.#deps.principalsActive === true) {
       return unattendedStateSchema.parse({ enabled: false, until: null, enabledAt: null });
     }
-    const state = this.get();
+    const state = await this.get();
     if (!state.enabled) return state;
     if (state.until !== null && this.#deps.clock.now() >= state.until) {
-      return this.disable('时间到，自动关闭');
+      return await this.disable('时间到，自动关闭');
     }
     return state;
   }
 
-  enable(input: { hours: number | null; acknowledgeRisk: true }): UnattendedState {
+  async enable(input: { hours: number | null; acknowledgeRisk: true }): Promise<UnattendedState> {
     if (this.#deps.principalsActive === true) {
       throw new AppError(
         'FORBIDDEN',
@@ -65,27 +65,27 @@ export class UnattendedService {
       until: input.hours !== null ? now + input.hours * 3_600_000 : null,
       enabledAt: now,
     });
-    this.#save(state);
+    await this.#save(state);
     this.#deps.logger.warn({ until: state.until }, 'unattended mode enabled');
     return state;
   }
 
-  disable(reason?: string): UnattendedState {
-    const current = this.get();
+  async disable(reason?: string): Promise<UnattendedState> {
+    const current = await this.get();
     if (!current.enabled) return current;
     const state = unattendedStateSchema.parse({ enabled: false, until: null, enabledAt: null });
-    this.#save(state);
+    await this.#save(state);
     this.#deps.logger.info({ reason: reason ?? 'manual' }, 'unattended mode disabled');
     return state;
   }
 
   /** Expiry check for timers; safe to call when already off. */
-  checkExpiry(): UnattendedState {
-    return this.effective();
+  async checkExpiry(): Promise<UnattendedState> {
+    return await this.effective();
   }
 
-  #save(state: UnattendedState): void {
-    this.#deps.settings.update({ unattended: state });
+  async #save(state: UnattendedState): Promise<void> {
+    await this.#deps.settings.update({ unattended: state });
     this.#deps.publish(state);
   }
 }

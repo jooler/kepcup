@@ -33,10 +33,11 @@ import {
   type TriggerReason,
 } from '@kepcup/shared';
 import type { RunIdentity, ToolResult } from '../agent/types.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { MessagesService } from '../domain/messages.js';
+import { sqlJsonNumber, sqlJsonSet, sqlJsonText } from '../domain/dialect.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import { TOOL_SETUP_REQUIRED } from '../tools/image-tools.js';
 import type { SettingsToolFacade } from '../tools/settings-tools.js';
@@ -82,17 +83,21 @@ const TEXT_MAX = 120;
 
 export interface SettingsCatalogHostDeps extends AdapterDeps {
   /** main.db（messages 表上的卡片查询与状态写回）。 */
-  db: SqliteDatabase;
+  db: Database;
   messages: MessagesService;
   clock: Clock;
   logger: CoreLogger;
   lock: SettingsWriteLock;
   /** 项目组 / 工作目录范围的对象（scope = project / workdir）。 */
   conversations: {
-    get(id: string): { title: string | null; type: string; workdirId: string | null } | null;
+    get(id: string): Promise<{
+      title: string | null;
+      type: string;
+      workdirId: string | null;
+    } | null>;
   };
   /** D73 污点（按（Bot, 对话）计）：与本 run 的「接触过不可信内容」取并集。 */
-  taint?: { isTainted(botId: string, conversationId: string): boolean } | undefined;
+  taint?: { isTainted(botId: string, conversationId: string): Promise<boolean> } | undefined;
   /**
    * 唤醒出卡 Bot 的对话轮（orchestrator.deliverEventToBot，晚绑定）：内部事件
    * `setting_card_resolved`，带结构化的 `settingResolved`。
@@ -210,9 +215,9 @@ export class SettingsCatalogHost {
   }
 
   /** 条目当前状态（脱敏）。 */
-  read(itemId: string, target: SettingTargetRef): ItemSnapshot | null {
+  async read(itemId: string, target: SettingTargetRef): Promise<ItemSnapshot | null> {
     const item = getSettingItem(itemId);
-    return item === null ? null : this.#adapterOf(item).read(item, target);
+    return item === null ? null : await this.#adapterOf(item).read(item, target);
   }
 
   // --- 工具门面 -------------------------------------------------------------------
@@ -220,19 +225,19 @@ export class SettingsCatalogHost {
   forRun(ctx: SettingsRunContext): SettingsToolFacade {
     return {
       search: (query) => this.#search(ctx, query),
-      read: (id, botId) => this.#readTool(ctx, id, botId),
+      read: async (id, botId) => this.#readTool(ctx, id, botId),
       change: (input) => this.#change(ctx, input),
     };
   }
 
-  #targetFor(
+  async #targetFor(
     item: SettingItem,
     ctx: SettingsRunContext,
     botId: string | undefined,
-  ): SettingTargetRef {
+  ): Promise<SettingTargetRef> {
     const conversationId = ctx.identity.conversationId;
     const conversation =
-      conversationId !== null ? this.#deps.conversations.get(conversationId) : null;
+      conversationId !== null ? await this.#deps.conversations.get(conversationId) : null;
     return {
       botId: item.scope === 'bot' ? (botId ?? ctx.identity.botId) : null,
       conversationId: item.scope === 'project' || item.scope === 'bot' ? conversationId : null,
@@ -240,22 +245,22 @@ export class SettingsCatalogHost {
     };
   }
 
-  #decide(
+  async #decide(
     item: SettingItem,
     ctx: SettingsRunContext,
     target: SettingTargetRef,
     snapshot: ItemSnapshot,
     proposed: SettingValues | null,
-  ): SettingModeDecision {
+  ): Promise<SettingModeDecision> {
     const adapter = this.#adapterOf(item);
     const { botId, conversationId } = ctx.identity;
     const tainted =
       botId !== null && conversationId !== null
-        ? (this.#deps.taint?.isTainted(botId, conversationId) ?? false)
+        ? ((await this.#deps.taint?.isTainted(botId, conversationId)) ?? false)
         : false;
     const needsSensitiveInput =
       adapter.needsSensitiveInput !== undefined
-        ? adapter.needsSensitiveInput(item, proposed ?? {}, snapshot)
+        ? await adapter.needsSensitiveInput(item, proposed ?? {}, snapshot)
         : sensitiveFieldNames(item).some((name) => snapshot.secrets[name] !== true);
     const modeCtx: SettingModeContext = {
       triggerReason: ctx.triggerReason,
@@ -274,25 +279,28 @@ export class SettingsCatalogHost {
     return effectiveMode(item, modeCtx);
   }
 
-  #search(ctx: SettingsRunContext, query: string | undefined): string {
+  async #search(ctx: SettingsRunContext, query: string | undefined): Promise<string> {
     if (query === undefined) {
-      const lines = groupOverview().map((group) => {
+      const lines: string[] = [];
+      for (const group of groupOverview()) {
         const parts: Record<string, string[]> = {};
         for (const itemId of group.itemIds) {
           const item = getSettingItem(itemId)!;
           if (item.write.via !== 'catalog' && !item.readOnly) continue;
-          const status = this.#adapterOf(item).read(
+          const snapshot = await this.#adapterOf(item).read(
             item,
-            this.#targetFor(item, ctx, undefined),
-          ).status;
-          (parts[status] ??= []).push(item.title);
+            await this.#targetFor(item, ctx, undefined),
+          );
+          (parts[snapshot.status] ??= []).push(item.title);
         }
         const summary = (['configured', 'partial', 'unconfigured', 'unknown', 'readonly'] as const)
           .filter((status) => (parts[status]?.length ?? 0) > 0)
           .map((status) => `${STATUS_WORDS[status]}：${parts[status]!.join('、')}`)
           .join('；');
-        return `- ${group.title}：${clip(summary.length > 0 ? summary : '由专门工具管理', 150)}`;
-      });
+        lines.push(
+          `- ${group.title}：${clip(summary.length > 0 ? summary : '由专门工具管理', 150)}`,
+        );
+      }
       return withinBytes(
         ['各类设置的就绪概况（用 settings_search 加关键词查具体项）：', ...lines],
         SETTINGS_SEARCH_MAX_BYTES,
@@ -303,16 +311,19 @@ export class SettingsCatalogHost {
     if (hits.length === 0) {
       return `没有找到与「${clip(query, 40)}」相关的设置项。换个说法再查，或不带 query 看概览。`;
     }
-    const lines = hits.map((item) => {
-      const target = this.#targetFor(item, ctx, undefined);
-      const snapshot = this.#adapterOf(item).read(item, target);
-      const decision = this.#decide(item, ctx, target, snapshot, null);
+    const lines: string[] = [];
+    for (const item of hits) {
+      const target = await this.#targetFor(item, ctx, undefined);
+      const snapshot = await this.#adapterOf(item).read(item, target);
+      const decision = await this.#decide(item, ctx, target, snapshot, null);
       const action =
         decision.mode === 'redirect' && decision.tool !== null
           ? `改用 ${decision.tool}`
           : MODE_ACTIONS[decision.mode];
-      return `- ${item.id}｜${item.title}｜${item.summary}｜${STATUS_WORDS[snapshot.status]}｜本次：${action}`;
-    });
+      lines.push(
+        `- ${item.id}｜${item.title}｜${item.summary}｜${STATUS_WORDS[snapshot.status]}｜本次：${action}`,
+      );
+    }
     return withinBytes(
       [
         `与「${clip(query, 40)}」相关的设置项（id｜标题｜作用｜当前状态｜本次可用的修改方式）：`,
@@ -323,7 +334,11 @@ export class SettingsCatalogHost {
     );
   }
 
-  #readTool(ctx: SettingsRunContext, id: string, botId: string | undefined): ToolResult {
+  async #readTool(
+    ctx: SettingsRunContext,
+    id: string,
+    botId: string | undefined,
+  ): Promise<ToolResult> {
     const item = getSettingItem(id);
     if (item === null) {
       return {
@@ -332,7 +347,7 @@ export class SettingsCatalogHost {
         errorCode: 'NOT_FOUND',
       };
     }
-    const target = this.#targetFor(item, ctx, botId);
+    const target = await this.#targetFor(item, ctx, botId);
     if (item.scope === 'bot' && target.botId !== ctx.identity.botId) {
       // 别的 Bot 的配置：普通 Bot 不能看（同 settings_change 的 other-bot-refused）；管家能看的
       // 与它能出的卡一致（脱敏后的当前值）。
@@ -343,7 +358,7 @@ export class SettingsCatalogHost {
           errorCode: 'INVALID_INPUT',
         };
       }
-      if (target.botId === null || this.#deps.bots.get(target.botId) === null) {
+      if (target.botId === null || (await this.#deps.bots.get(target.botId)) === null) {
         return {
           ok: false,
           content: `没有 Bot「${clip(target.botId ?? '', 40)}」`,
@@ -352,8 +367,8 @@ export class SettingsCatalogHost {
       }
     }
     const adapter = this.#adapterOf(item);
-    const snapshot = adapter.read(item, target);
-    const decision = this.#decide(item, ctx, target, snapshot, null);
+    const snapshot = await adapter.read(item, target);
+    const decision = await this.#decide(item, ctx, target, snapshot, null);
     const head = [
       `设置项 ${item.id}「${item.title}」：${item.summary}`,
       `当前状态：${STATUS_WORDS[snapshot.status]}`,
@@ -364,7 +379,8 @@ export class SettingsCatalogHost {
       );
       return { ok: true, content: [...head, untrustedBlock(snapshot.summary)].join('\n') };
     }
-    const fieldLines = item.fields.map((field) => {
+    const fieldLines: string[] = [];
+    for (const field of item.fields) {
       const parts = [
         `- ${field.name}（${field.label}，${field.type}${field.multiple === true ? '，多选' : ''}${field.sensitive ? '，敏感：只能由用户在卡片里填' : ''}）`,
       ];
@@ -377,15 +393,15 @@ export class SettingsCatalogHost {
       const options = (
         field.options === 'static'
           ? (field.staticOptions ?? [])
-          : (adapter.options?.(field, item, target) ?? [])
+          : ((await adapter.options?.(field, item, target)) ?? [])
       ).slice(0, SETTINGS_READ_OPTIONS_MAX);
       if (options.length > 0) {
         parts.push(
           `；可选：${options.map((option) => (option.value === option.label ? option.value : `${option.value}（${clip(option.label, 40)}）`)).join('、')}`,
         );
       }
-      return parts.join('');
-    });
+      fieldLines.push(parts.join(''));
+    }
     const modeLine =
       decision.mode === 'refused'
         ? `本次修改方式：不能修改——${decision.reason ?? ''}`
@@ -453,21 +469,21 @@ export class SettingsCatalogHost {
     const reason = clip(input.reason, REASON_MAX);
     if (reason.length === 0) return reject('reason 不能为空：用一句话说明为什么要改');
 
-    const target = this.#targetFor(item, ctx, input.botId);
+    const target = await this.#targetFor(item, ctx, input.botId);
     const adapter = this.#adapterOf(item);
     let values: SettingValues | null = Object.keys(raw).length > 0 ? { ...raw } : null;
     if (values !== null && adapter.normalize !== undefined) {
-      const normalized = adapter.normalize(item, values, target);
+      const normalized = await adapter.normalize(item, values, target);
       if (!normalized.ok) return reject(normalized.message);
       values = normalized.values;
     }
     // 按键寻址的条目（如 agents.external）读本次涉及的那个键。
-    const snapshot = adapter.read(item, target, values ?? undefined);
+    const snapshot = await adapter.read(item, target, values ?? undefined);
     // Bot 的提议再按条目整理（项目成员只能加、不能借预填移除）。
     if (values !== null && adapter.proposal !== undefined) {
-      values = adapter.proposal(item, values, snapshot);
+      values = await adapter.proposal(item, values, snapshot);
     }
-    const decision = this.#decide(item, ctx, target, snapshot, values);
+    const decision = await this.#decide(item, ctx, target, snapshot, values);
     if (decision.mode === 'refused')
       return reject(`不能修改「${item.title}」：${decision.reason ?? ''}`);
     if (decision.mode === 'redirect') {
@@ -483,7 +499,7 @@ export class SettingsCatalogHost {
     if (
       unchanged &&
       snapshot.status === 'configured' &&
-      adapter.requiresForm?.(item, values ?? {}, snapshot) !== true
+      (await adapter.requiresForm?.(item, values ?? {}, snapshot)) !== true
     ) {
       return { ok: true, content: `「${item.title}」当前已经是这个值，无需修改。` };
     }
@@ -498,7 +514,7 @@ export class SettingsCatalogHost {
     // 按条目的拒绝退避（§6.1）对出卡与任务里的 required（失败续跑卡）一样生效。
     const conversationId = identity.conversationId;
     if (decision.mode !== 'direct') {
-      const declined = this.#recentDeclines(identity.botId, conversationId, item.id);
+      const declined = await this.#recentDeclines(identity.botId, conversationId, item.id);
       if (declined >= SETTING_CARD_DECLINE_MAX) {
         return reject(
           `用户最近 7 天已在本对话拒绝 ${declined} 次「${item.title}」的设置卡，不能再出${
@@ -534,17 +550,18 @@ export class SettingsCatalogHost {
       };
     }
 
-    // 每 run 出卡上限：在第一个 await 之前同步占位（工具可能并行执行）。
+    // 每 run 出卡上限：在第一个 await 之前同步占位（工具可能并行执行）。占位先做，
+    // 再读已落库计数——否则并发的两次请求会在各自的 await 期间都通过检查。
     const runId = identity.runId;
     const reserved = this.#reservedCards.get(runId) ?? 0;
-    if (this.#countRunCards(runId) + reserved >= SETTING_CARDS_PER_RUN_MAX) {
-      return reject(
-        `本轮已经出了 ${SETTING_CARDS_PER_RUN_MAX} 张设置卡，不能再出。先等用户处理已有的卡，或在回复里说明还需要改什么。`,
-        'LIMIT_REACHED',
-      );
-    }
     this.#reservedCards.set(runId, reserved + 1);
     try {
+      if ((await this.#countRunCards(runId)) + reserved >= SETTING_CARDS_PER_RUN_MAX) {
+        return reject(
+          `本轮已经出了 ${SETTING_CARDS_PER_RUN_MAX} 张设置卡，不能再出。先等用户处理已有的卡，或在回复里说明还需要改什么。`,
+          'LIMIT_REACHED',
+        );
+      }
       return await this.#emitCard(ctx, { item, target, values, snapshot, decision, reason });
     } finally {
       const left = (this.#reservedCards.get(runId) ?? 1) - 1;
@@ -589,8 +606,8 @@ export class SettingsCatalogHost {
           'CONFLICT',
         );
       }
-      this.#expireStale(conversationId);
-      this.#supersedePending(conversationId, item.id, target, null);
+      await this.#expireStale(conversationId);
+      await this.#supersedePending(conversationId, item.id, target, null);
       const now = this.#deps.clock.now();
       const card: SettingCardContent = {
         botId,
@@ -600,15 +617,15 @@ export class SettingsCatalogHost {
         target: this.#cardTarget(target),
         proposed: values,
         before: outcome.before,
-        beforeText: this.#valuesLabel(item, outcome.before, target),
-        proposedText: this.#valuesLabel(item, outcome.after, target),
+        beforeText: await this.#valuesLabel(item, outcome.before, target),
+        proposedText: await this.#valuesLabel(item, outcome.after, target),
         reason,
         state: 'applied',
         ...(outcome.after !== null ? { applied: outcome.after } : {}),
         undoUntil: now + SETTING_RECEIPT_UNDO_WINDOW_MS,
         decidedAt: now,
       };
-      const message = this.#appendCard(conversationId, identity.runId, card);
+      const message = await this.#appendCard(conversationId, identity.runId, card);
       return {
         ok: true,
         content: `已把「${item.title}」从 ${card.beforeText} 改为 ${card.proposedText}（回执卡 ${message.id}，用户 24 小时内可在卡上撤销）。回复里一句话告诉用户即可。`,
@@ -616,8 +633,8 @@ export class SettingsCatalogHost {
     }
 
     // 出卡（confirm / form / user-only / link；拒绝退避已在调用方查过）。
-    this.#expireStale(conversationId);
-    this.#supersedePending(conversationId, item.id, target, null);
+    await this.#expireStale(conversationId);
+    await this.#supersedePending(conversationId, item.id, target, null);
     const proposed = decision.acceptValues ? values : null;
     const mode = decision.mode;
     if (mode === 'refused' || mode === 'redirect') {
@@ -634,7 +651,7 @@ export class SettingsCatalogHost {
       beforeText: snapshot.summary,
       ...(proposed !== null
         ? {
-            proposedText: this.#valuesLabel(
+            proposedText: await this.#valuesLabel(
               item,
               { ...(snapshot.values ?? {}), ...proposed },
               target,
@@ -645,7 +662,7 @@ export class SettingsCatalogHost {
       ...(decision.reason !== null ? { modeReason: decision.reason } : {}),
       state: 'pending',
     };
-    const message = this.#appendCard(conversationId, identity.runId, card);
+    const message = await this.#appendCard(conversationId, identity.runId, card);
     const ignored = values !== null && proposed === null;
     const lead =
       mode === 'user-only'
@@ -672,10 +689,13 @@ export class SettingsCatalogHost {
     secrets: Readonly<Record<string, string>>,
     expected: SettingValues | null,
     hooks: {
-      /** 锁内、写之前：抛错即放弃（如设置卡已不再 pending）。 */
-      precheck?: () => void;
-      /** 锁内、写之后（同一个同步关键区）：如把设置卡标 applied。 */
-      onWritten?: (before: SettingValues | null, after: SettingValues | null) => void;
+      /** 锁内、写之前：抛错即放弃（如设置卡已不再 pending）；宿主 await 它。 */
+      precheck?: () => void | Promise<void>;
+      /** 锁内、写之后（同一个锁区，await 完成）：如把设置卡标 applied。 */
+      onWritten?: (
+        before: SettingValues | null,
+        after: SettingValues | null,
+      ) => void | Promise<void>;
     } = {},
   ): Promise<WriteOutcome> {
     const adapter = this.#adapterOf(item);
@@ -688,9 +708,9 @@ export class SettingsCatalogHost {
     let effects: ItemWriteEffects | null = null;
     let outcome: WriteOutcome;
     try {
-      outcome = await this.#deps.lock.run((): WriteOutcome => {
-        hooks.precheck?.();
-        const current = adapter.read(item, target, focus);
+      outcome = await this.#deps.lock.run(async (): Promise<WriteOutcome> => {
+        await hooks.precheck?.();
+        const current = await adapter.read(item, target, focus);
         if (expected !== null) {
           const sensitive = new Set(sensitiveFieldNames(item));
           const mismatch = Object.entries(expected).some(
@@ -699,9 +719,13 @@ export class SettingsCatalogHost {
           if (mismatch) return { status: 'conflict', current: current.values };
         }
         effects =
-          write(item, { next: { ...(current.values ?? {}), ...values }, secrets }, target) ?? null;
-        const after = adapter.read(item, target, focus).values;
-        hooks.onWritten?.(current.values, after);
+          (await write(
+            item,
+            { next: { ...(current.values ?? {}), ...values }, secrets },
+            target,
+          )) ?? null;
+        const after = (await adapter.read(item, target, focus)).values;
+        await hooks.onWritten?.(current.values, after);
         return { status: 'applied', before: current.values, after };
       });
     } finally {
@@ -752,7 +776,7 @@ export class SettingsCatalogHost {
       );
     }
     if (item.readOnly) throw new AppError('INVALID_INPUT', `「${item.title}」是只读项`);
-    const row = input.messageId !== undefined ? this.#pendingCard(input.messageId) : null;
+    const row = input.messageId !== undefined ? await this.#pendingCard(input.messageId) : null;
     if (row !== null && row.card.itemId !== item.id) {
       throw new AppError('INVALID_INPUT', '设置卡与设置项不一致');
     }
@@ -764,7 +788,7 @@ export class SettingsCatalogHost {
       );
       if (mismatch) throw new AppError('INVALID_INPUT', '作用对象与设置卡不一致');
     }
-    const target = this.#resolveTarget(
+    const target = await this.#resolveTarget(
       item,
       row !== null ? (row.card.target ?? {}) : (input.target ?? {}),
       row?.message.conversationId ?? null,
@@ -793,10 +817,10 @@ export class SettingsCatalogHost {
     // 带卡片时：卡片在写锁内、写之前再确认一次仍是 pending（与「不用了」/ 顶替 / 过期竞争时
     // 不写），写完在同一个同步关键区里标 applied（占住卡片），之后的「不用了」只会看到 applied。
     const cardId = row?.message.id ?? null;
-    const claim = (): CardRow | null => {
+    const claim = async (): Promise<CardRow | null> => {
       if (cardId === null) return null;
-      const latest = this.#cardRow(cardId);
-      const current = latest === null ? null : this.#expireIfStale(latest);
+      const latest = await this.#cardRow(cardId);
+      const current = latest === null ? null : await this.#expireIfStale(latest);
       if (current === null || current.card.state !== 'pending') {
         throw new AppError(
           'INVALID_INPUT',
@@ -812,7 +836,7 @@ export class SettingsCatalogHost {
     let after: SettingValues;
     if (item.owner === 'renderer') {
       // core 写不了渲染层条目：渲染层自己保存，这里只结卡（同步，无竞争窗口）。
-      const claimed = claim();
+      const claimed = await claim();
       before = null;
       after = plain;
       if (claimed !== null) settled = { row: claimed, applied: after, before: claimed.card.before };
@@ -821,16 +845,16 @@ export class SettingsCatalogHost {
       const adapter = this.#adapterOf(item);
       let values = plain;
       if (Object.keys(values).length > 0 && adapter.normalize !== undefined) {
-        const normalized = adapter.normalize(item, values, target);
+        const normalized = await adapter.normalize(item, values, target);
         if (!normalized.ok) throw new AppError('INVALID_INPUT', normalized.message);
         values = normalized.values;
       }
       let claimed: CardRow | null = null;
       const outcome = await this.#writeItem(item, target, values, secrets, input.expected, {
-        precheck: () => {
-          claimed = claim();
+        precheck: async () => {
+          claimed = await claim();
         },
-        onWritten: (writtenBefore, writtenAfter) => {
+        onWritten: async (writtenBefore, writtenAfter) => {
           if (claimed === null) return;
           const card: SettingCardContent = {
             ...claimed.card,
@@ -839,7 +863,7 @@ export class SettingsCatalogHost {
             applied: writtenAfter ?? values,
             decidedAt: this.#deps.clock.now(),
           };
-          this.#writeCard(claimed.message, card);
+          await this.#writeCard(claimed.message, card);
           settled = {
             row: { message: claimed.message, card },
             applied: card.applied!,
@@ -860,7 +884,10 @@ export class SettingsCatalogHost {
     } | null;
     if (done !== null) {
       if (done.row.card.state === 'pending') {
-        this.#resolveCard(done.row, 'applied', { applied: done.applied, before: done.before });
+        await this.#resolveCard(done.row, 'applied', {
+          applied: done.applied,
+          before: done.before,
+        });
       } else {
         this.#wakeResolved(done.row, 'applied');
       }
@@ -869,11 +896,11 @@ export class SettingsCatalogHost {
   }
 
   /** 「不用了」（§6.2）：卡片标 dismissed、唤醒 Bot 一次；已落定的卡原样返回其状态。 */
-  dismissCard(messageId: string): { state: SettingCardState } {
-    const row = this.#cardOrThrow(messageId);
-    const current = this.#expireIfStale(row);
+  async dismissCard(messageId: string): Promise<{ state: SettingCardState }> {
+    const row = await this.#cardOrThrow(messageId);
+    const current = await this.#expireIfStale(row);
     if (current.card.state !== 'pending') return { state: current.card.state };
-    this.#resolveCard(current, 'dismissed');
+    await this.#resolveCard(current, 'dismissed');
     return { state: 'dismissed' };
   }
 
@@ -885,9 +912,11 @@ export class SettingsCatalogHost {
    * 设置擅自标完成）一律保持 pending、不唤醒，由用户在卡上「我已设置好」。核对通过才标 applied
    * 并唤醒一次。
    */
-  recheckCard(messageId: string): { state: SettingCardState; verified: boolean | null } {
-    const row = this.#cardOrThrow(messageId);
-    const current = this.#expireIfStale(row);
+  async recheckCard(
+    messageId: string,
+  ): Promise<{ state: SettingCardState; verified: boolean | null }> {
+    const row = await this.#cardOrThrow(messageId);
+    const current = await this.#expireIfStale(row);
     if (current.card.state !== 'pending' || current.card.mode !== 'link') {
       return { state: current.card.state, verified: null };
     }
@@ -895,8 +924,12 @@ export class SettingsCatalogHost {
     if (item === null || item.owner === 'renderer' || item.readOnly) {
       return { state: 'pending', verified: null };
     }
-    const target = this.#resolveTarget(item, current.card.target, current.message.conversationId);
-    const snapshot = this.#adapterOf(item).read(
+    const target = await this.#resolveTarget(
+      item,
+      current.card.target,
+      current.message.conversationId,
+    );
+    const snapshot = await this.#adapterOf(item).read(
       item,
       target,
       current.card.proposed ?? current.card.before ?? undefined,
@@ -912,7 +945,7 @@ export class SettingsCatalogHost {
         )) ||
       (before !== null && snapshot.values !== null && !jsonEqual(before, snapshot.values));
     if (!verified) return { state: 'pending', verified: false };
-    this.#resolveCard(
+    await this.#resolveCard(
       current,
       'applied',
       snapshot.values !== null ? { applied: snapshot.values } : {},
@@ -930,13 +963,13 @@ export class SettingsCatalogHost {
    * 没变化、或同一张卡 {@link AUTO_COMPLETE_INTERVAL_MS} 内已经自动核对过，都原样保持 pending，
    * 不唤醒 Bot。所以它是幂等的，反复打开对话也不会把没动过的卡结掉或刷屏唤醒。
    */
-  completeCard(
+  async completeCard(
     messageId: string,
     options: { auto?: boolean } = {},
-  ): { state: SettingCardState; verified: boolean | null } {
+  ): Promise<{ state: SettingCardState; verified: boolean | null }> {
     const auto = options.auto === true;
-    const row = this.#cardOrThrow(messageId);
-    const current = this.#expireIfStale(row);
+    const row = await this.#cardOrThrow(messageId);
+    const current = await this.#expireIfStale(row);
     if (current.card.state !== 'pending') return { state: current.card.state, verified: null };
     if (auto) {
       if (!AUTO_COMPLETE_MODES.has(current.card.mode)) return { state: 'pending', verified: false };
@@ -954,12 +987,16 @@ export class SettingsCatalogHost {
     const item = getSettingItem(current.card.itemId);
     if (item === null || item.owner === 'renderer' || item.readOnly) {
       if (auto) return { state: 'pending', verified: false };
-      this.#resolveCard(current, 'applied');
+      await this.#resolveCard(current, 'applied');
       return { state: 'applied', verified: null };
     }
-    const target = this.#resolveTarget(item, current.card.target, current.message.conversationId);
+    const target = await this.#resolveTarget(
+      item,
+      current.card.target,
+      current.message.conversationId,
+    );
     const adapter = this.#adapterOf(item);
-    const snapshot = adapter.read(
+    const snapshot = await adapter.read(
       item,
       target,
       current.card.proposed ?? current.card.before ?? undefined,
@@ -987,7 +1024,7 @@ export class SettingsCatalogHost {
       // - 没有建议值的放宽类空白卡（user-only）：变化必须是放宽方向（`valuesWiden`）——别处的
       //   反向收紧不能把「请你放开网络」的卡结成「已应用」，误导被唤醒的 Bot；
       // - 其余：变过即可（概要类条目另要求现在不是未配置 / 部分可用，见上）。
-      const fillable = adapter.requiresForm?.(item, proposed ?? {}, snapshot) === true;
+      const fillable = (await adapter.requiresForm?.(item, proposed ?? {}, snapshot)) === true;
       const directional =
         proposed === null &&
         current.card.mode === 'user-only' &&
@@ -995,13 +1032,14 @@ export class SettingsCatalogHost {
         adapter.valuesWiden !== undefined &&
         before !== null &&
         snapshot.values !== null;
+      const widens =
+        directional && adapter.valuesWiden !== undefined
+          ? await adapter.valuesWiden(item, before, snapshot.values ?? {})
+          : false;
       const done =
-        !fillable &&
-        (proposed !== null
-          ? proposedMet
-          : changed && (!directional || adapter.valuesWiden!(item, before, snapshot.values ?? {})));
+        !fillable && (proposed !== null ? proposedMet : changed && (!directional || widens));
       if (!done) return { state: 'pending', verified: false };
-      this.#resolveCard(
+      await this.#resolveCard(
         current,
         'applied',
         snapshot.values !== null ? { applied: snapshot.values } : {},
@@ -1009,7 +1047,7 @@ export class SettingsCatalogHost {
       return { state: 'applied', verified: true };
     }
     if (snapshot.status === 'unknown' || snapshot.status === 'readonly') {
-      this.#resolveCard(
+      await this.#resolveCard(
         current,
         'applied',
         snapshot.values !== null ? { applied: snapshot.values } : {},
@@ -1021,11 +1059,12 @@ export class SettingsCatalogHost {
     // 适配器能给出硬证据的（verifyComplete，如工具服务的必填凭据已存）以它为准：
     // values 只是寻址的条目，configured / 提议值相同都不代表凭据已填。
     const evidence =
-      adapter.verifyComplete?.(item, proposed ?? current.card.before ?? null, snapshot) ?? null;
+      (await adapter.verifyComplete?.(item, proposed ?? current.card.before ?? null, snapshot)) ??
+      null;
     const verified =
       evidence !== null ? evidence : proposedMet || snapshot.status === 'configured' || changed;
     if (!verified) return { state: 'pending', verified: false };
-    this.#resolveCard(
+    await this.#resolveCard(
       current,
       'applied',
       snapshot.values !== null ? { applied: snapshot.values } : {},
@@ -1038,7 +1077,7 @@ export class SettingsCatalogHost {
    * 不覆盖。成功后卡片标 reverted，不唤醒 Bot（上下文回放里留一行）。
    */
   async undoCard(messageId: string): Promise<SettingsCardsUndoOutput> {
-    const row = this.#cardOrThrow(messageId);
+    const row = await this.#cardOrThrow(messageId);
     const { card } = row;
     if (card.mode !== 'direct') throw new AppError('INVALID_INPUT', '只有回执卡可以撤销');
     if (card.state !== 'applied') throw new AppError('INVALID_INPUT', '这张回执卡已经处理过了');
@@ -1050,11 +1089,11 @@ export class SettingsCatalogHost {
     }
     const item = getSettingItem(card.itemId);
     if (item === null) throw new AppError('NOT_FOUND', `没有设置项「${card.itemId}」`);
-    const target = this.#resolveTarget(item, card.target, row.message.conversationId);
+    const target = await this.#resolveTarget(item, card.target, row.message.conversationId);
     const outcome = await this.#writeItem(item, target, card.before, {}, card.applied);
     if (outcome.status === 'conflict') return { status: 'conflict', current: outcome.current };
-    const latest = this.#cardRow(messageId) ?? row;
-    this.#writeCard(latest.message, {
+    const latest = (await this.#cardRow(messageId)) ?? row;
+    await this.#writeCard(latest.message, {
       ...latest.card,
       state: 'reverted',
       decidedAt: this.#deps.clock.now(),
@@ -1072,14 +1111,14 @@ export class SettingsCatalogHost {
     };
   }
 
-  #resolveTarget(
+  async #resolveTarget(
     item: SettingItem,
     target: SettingTarget,
     conversationId: string | null,
-  ): SettingTargetRef {
+  ): Promise<SettingTargetRef> {
     const conversation =
       (target.conversationId ?? conversationId) !== null
-        ? this.#deps.conversations.get((target.conversationId ?? conversationId)!)
+        ? await this.#deps.conversations.get((target.conversationId ?? conversationId)!)
         : null;
     if (item.scope === 'bot' && target.botId === undefined) {
       throw new AppError('INVALID_INPUT', `「${item.title}」需要指定 Bot（target.botId）`);
@@ -1091,7 +1130,11 @@ export class SettingsCatalogHost {
     };
   }
 
-  #valuesLabel(item: SettingItem, values: SettingValues | null, target: SettingTargetRef): string {
+  async #valuesLabel(
+    item: SettingItem,
+    values: SettingValues | null,
+    target: SettingTargetRef,
+  ): Promise<string> {
     if (values === null) return '（未知）';
     // 模型类字段用适配器的人话（「厂商 · 模型」）；其余按字段名拼。
     const model = typeof values.model === 'string' ? values.model : null;
@@ -1099,13 +1142,13 @@ export class SettingsCatalogHost {
       model !== null &&
       item.fields.some((field) => field.name === 'model' && field.type === 'model')
     ) {
-      const label = this.#adapterOf(item)
-        .options?.(
+      const options =
+        (await this.#adapterOf(item).options?.(
           item.fields.find((field) => field.name === 'model')!,
           item,
           target,
-        )
-        .find((option) => option.value === model)?.label;
+        )) ?? [];
+      const label = options.find((option) => option.value === model)?.label;
       if (model.length === 0) return item.id.startsWith('bot.') ? '跟随默认' : '（空）';
       return clip(label ?? model, 80);
     }
@@ -1130,8 +1173,12 @@ export class SettingsCatalogHost {
     return `设置卡「${title}」：${words[card.state]}`;
   }
 
-  #appendCard(conversationId: string, runId: string, card: SettingCardContent): Message {
-    const message = this.#deps.messages.append({
+  async #appendCard(
+    conversationId: string,
+    runId: string,
+    card: SettingCardContent,
+  ): Promise<Message> {
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -1144,13 +1191,17 @@ export class SettingsCatalogHost {
     return message;
   }
 
-  #writeCard(message: Message, card: SettingCardContent): void {
-    this.#deps.db
+  async #writeCard(message: Message, card: SettingCardContent): Promise<void> {
+    const dialect = this.#deps.db.dialect;
+    await this.#deps.db
       .prepare(
-        `update messages set content_json = json_set(content_json, '$.setting', json(?), '$.text', ?) where id = ?`,
+        `update messages set content_json = ${sqlJsonSet(dialect, 'content_json', [
+          { path: '$.setting', value: '?', json: true },
+          { path: '$.text', value: '?' },
+        ])} where id = ?`,
       )
       .run(JSON.stringify(card), this.#cardText(card), message.id);
-    const updated = this.#deps.messages.getById(message.id);
+    const updated = await this.#deps.messages.getById(message.id);
     if (updated !== null) {
       this.#deps.publish('message.updated', {
         conversationId: updated.conversationId,
@@ -1159,8 +1210,8 @@ export class SettingsCatalogHost {
     }
   }
 
-  #cardRow(messageId: string): CardRow | null {
-    const message = this.#deps.messages.getById(messageId);
+  async #cardRow(messageId: string): Promise<CardRow | null> {
+    const message = await this.#deps.messages.getById(messageId);
     const content = message?.content as
       { event?: string; setting?: SettingCardContent } | undefined;
     if (
@@ -1173,21 +1224,21 @@ export class SettingsCatalogHost {
     return { message, card: content.setting };
   }
 
-  #cardOrThrow(messageId: string): CardRow {
-    const row = this.#cardRow(messageId);
+  async #cardOrThrow(messageId: string): Promise<CardRow> {
+    const row = await this.#cardRow(messageId);
     if (row === null) throw new AppError('INVALID_INPUT', '不是设置卡');
     return row;
   }
 
-  #pendingCard(messageId: string): CardRow {
-    const row = this.#expireIfStale(this.#cardOrThrow(messageId));
+  async #pendingCard(messageId: string): Promise<CardRow> {
+    const row = await this.#expireIfStale(await this.#cardOrThrow(messageId));
     if (row.card.state !== 'pending') {
       throw new AppError('INVALID_INPUT', `这张设置卡已经处理过了（${row.card.state}）`);
     }
     return row;
   }
 
-  #expireIfStale(row: CardRow): CardRow {
+  async #expireIfStale(row: CardRow): Promise<CardRow> {
     if (row.card.state !== 'pending' || row.card.mode === 'direct') return row;
     if (this.#deps.clock.now() - row.message.createdAt <= SETTING_CARD_PENDING_TTL_MS) return row;
     const card: SettingCardContent = {
@@ -1195,16 +1246,16 @@ export class SettingsCatalogHost {
       state: 'expired',
       decidedAt: this.#deps.clock.now(),
     };
-    this.#writeCard(row.message, card);
+    await this.#writeCard(row.message, card);
     return { message: row.message, card };
   }
 
   /** 卡片落定（applied / dismissed）：写回状态并唤醒出卡 Bot 一次。 */
-  #resolveCard(
+  async #resolveCard(
     row: CardRow,
     state: 'applied' | 'dismissed',
     extra: { applied?: SettingValues; before?: SettingValues | null } = {},
-  ): void {
+  ): Promise<void> {
     const card: SettingCardContent = {
       ...row.card,
       state,
@@ -1212,7 +1263,7 @@ export class SettingsCatalogHost {
       ...(extra.applied !== undefined ? { applied: extra.applied } : {}),
       decidedAt: this.#deps.clock.now(),
     };
-    this.#writeCard(row.message, card);
+    await this.#writeCard(row.message, card);
     this.#wakeResolved({ message: row.message, card }, state);
   }
 
@@ -1248,59 +1299,67 @@ export class SettingsCatalogHost {
     }
   }
 
-  #countRunCards(runId: string): number {
-    const row = this.#deps.db
+  async #countRunCards(runId: string): Promise<number> {
+    const dialect = this.#deps.db.dialect;
+    const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
-         where run_id = ? and kind = 'system_event' and json_extract(content_json, '$.event') = ?`,
+         where run_id = ? and kind = 'system_event' and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?`,
       )
-      .get(runId, SETTING_CARD_EVENT) as { n: number };
+      .get(runId, SETTING_CARD_EVENT)) as { n: number };
     return row.n;
   }
 
   /** 同一 Bot 在同一对话里对同一项窗口内被拒的次数（§6.1，参照 D80 按条目计）。 */
-  #recentDeclines(botId: string, conversationId: string, itemId: string): number {
+  async #recentDeclines(botId: string, conversationId: string, itemId: string): Promise<number> {
     const since = this.#deps.clock.now() - SETTING_CARD_DECLINE_WINDOW_MS;
-    const row = this.#deps.db
+    const dialect = this.#deps.db.dialect;
+    const row = (await this.#deps.db
       .prepare(
         `select count(*) as n from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.setting.botId') = ?
-           and json_extract(content_json, '$.setting.itemId') = ?
-           and json_extract(content_json, '$.setting.state') = 'dismissed'
-           and coalesce(json_extract(content_json, '$.setting.decidedAt'), created_at) >= ?`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.botId')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.itemId')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.state')} = 'dismissed'
+           and coalesce(${sqlJsonNumber(dialect, 'content_json', '$.setting.decidedAt')}, created_at) >= ?`,
       )
-      .get(conversationId, SETTING_CARD_EVENT, botId, itemId, since) as { n: number };
+      .get(conversationId, SETTING_CARD_EVENT, botId, itemId, since)) as { n: number };
     return row.n;
   }
 
-  #pendingIds(conversationId: string, itemId: string | null): string[] {
-    const rows = this.#deps.db
+  async #pendingIds(conversationId: string, itemId: string | null): Promise<string[]> {
+    const dialect = this.#deps.db.dialect;
+    const itemFilter =
+      itemId === null ? '' : ` and ${sqlJsonText(dialect, 'content_json', '$.setting.itemId')} = ?`;
+    const params =
+      itemId === null
+        ? [conversationId, SETTING_CARD_EVENT]
+        : [conversationId, SETTING_CARD_EVENT, itemId];
+    const rows = (await this.#deps.db
       .prepare(
         `select id from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.setting.state') = 'pending'
-           and (? is null or json_extract(content_json, '$.setting.itemId') = ?)`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.setting.state')} = 'pending'${itemFilter}`,
       )
-      .all(conversationId, SETTING_CARD_EVENT, itemId, itemId) as Array<{ id: string }>;
+      .all(...params)) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 
   /** 同一对话里同一项（同一作用对象）只保留最新一张 pending 卡：旧卡标 superseded。 */
-  #supersedePending(
+  async #supersedePending(
     conversationId: string,
     itemId: string,
     target: SettingTargetRef,
     keepId: string | null,
-  ): void {
+  ): Promise<void> {
     const wanted = this.#cardTarget(target);
-    for (const id of this.#pendingIds(conversationId, itemId)) {
+    for (const id of await this.#pendingIds(conversationId, itemId)) {
       if (id === keepId) continue;
-      const row = this.#cardRow(id);
+      const row = await this.#cardRow(id);
       if (row === null || !jsonEqual(row.card.target ?? {}, wanted)) continue;
-      this.#writeCard(row.message, {
+      await this.#writeCard(row.message, {
         ...row.card,
         state: 'superseded',
         decidedAt: this.#deps.clock.now(),
@@ -1309,10 +1368,10 @@ export class SettingsCatalogHost {
   }
 
   /** 本对话里放太久的 pending 卡标 expired（出新卡时顺手清）。 */
-  #expireStale(conversationId: string): void {
-    for (const id of this.#pendingIds(conversationId, null)) {
-      const row = this.#cardRow(id);
-      if (row !== null) this.#expireIfStale(row);
+  async #expireStale(conversationId: string): Promise<void> {
+    for (const id of await this.#pendingIds(conversationId, null)) {
+      const row = await this.#cardRow(id);
+      if (row !== null) await this.#expireIfStale(row);
     }
   }
 }

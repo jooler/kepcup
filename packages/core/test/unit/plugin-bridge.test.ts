@@ -3,10 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AppError, pluginManifestSchema, type PluginManifest } from '@kepcup/shared';
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
+import { resolvePaths } from '../../src/infra/paths.js';
 import { systemClock } from '../../src/infra/clock.js';
 import { pluginSecretScope, type PluginInstanceRow } from '../../src/plugins/instances.js';
 import { CapabilityBridge, isHostAllowed } from '../../src/plugins/runtime/bridge.js';
@@ -32,11 +30,11 @@ function makeSecrets() {
   const values = new Map<string, string>();
   return {
     values,
-    hasValue: (name: string) => values.has(name),
-    getValue: (name: string) => values.get(name) ?? null,
-    setValue: (name: string, value: string) => void values.set(name, value),
-    removeValue: (name: string) => void values.delete(name),
-    names: () => [...values.keys()],
+    hasValue: async (name: string) => values.has(name),
+    getValue: async (name: string) => values.get(name) ?? null,
+    setValue: async (name: string, value: string) => void values.set(name, value),
+    removeValue: async (name: string) => void values.delete(name),
+    names: async () => [...values.keys()],
   };
 }
 
@@ -68,14 +66,12 @@ interface BridgeRigOptions {
   instances?: PluginInstanceRow[];
 }
 
-function makeRig(options: BridgeRigOptions = {}) {
+async function makeRig(options: BridgeRigOptions = {}) {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 3), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const paths = resolvePaths(home);
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 3) });
+  const db = await provider.openMain();
   const secrets = makeSecrets();
   const storage = new PluginStorageStore({
     db,
@@ -89,7 +85,7 @@ function makeRig(options: BridgeRigOptions = {}) {
     registry: {
       manifestOf: async (id: string) => manifests.get(id) ?? null,
     } as never,
-    instances: { list: () => options.instances ?? [] },
+    instances: { list: async () => options.instances ?? [] },
     secrets: { getValue: secrets.getValue, names: secrets.names },
     storage,
     logger: noopLogger as never,
@@ -128,7 +124,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   it('白名单命中：文本直返（注入 fetch 与 DNS）；UA 固定不可被插件覆盖', async () => {
     let seen = '';
     let seenHeaders: Headers | null = null;
-    const rig = makeRig({
+    const rig = await makeRig({
       lookup: PUBLIC_LOOKUP,
       fetchImpl: (async (url: string, init?: RequestInit) => {
         seen = String(url);
@@ -165,7 +161,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
           { once: true },
         );
       })) as unknown as typeof fetch;
-    const rig = makeRig({ lookup: PUBLIC_LOOKUP, fetchImpl: slow });
+    const rig = await makeRig({ lookup: PUBLIC_LOOKUP, fetchImpl: slow });
     const startedAt = Date.now();
     await expect(
       rig.bridge.netFetch(PLUGIN, 'https://example.invalid/slow', { timeoutMs: 1_000 }),
@@ -187,7 +183,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
           { once: true },
         );
       })) as unknown as typeof fetch;
-    const rig = makeRig({ lookup: PUBLIC_LOOKUP, fetchImpl: slow });
+    const rig = await makeRig({ lookup: PUBLIC_LOOKUP, fetchImpl: slow });
     const pending = rig.bridge.netFetch(PLUGIN, 'https://example.invalid/slow', {
       timeoutMs: 600_000,
     });
@@ -200,7 +196,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   });
 
   it('白名单外域名 → PLUGIN_NETWORK_DENIED（DNS 之前拦截）', async () => {
-    const rig = makeRig({ lookup: PUBLIC_LOOKUP });
+    const rig = await makeRig({ lookup: PUBLIC_LOOKUP });
     await expect(rig.bridge.netFetch(PLUGIN, 'https://blocked.invalid/x')).rejects.toMatchObject({
       code: 'PLUGIN_NETWORK_DENIED',
       details: { pluginId: PLUGIN, host: 'blocked.invalid' },
@@ -208,24 +204,24 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   });
 
   it('清单无 network.allow（未声明）→ 一律拒绝', async () => {
-    const rig = makeRig({ allow: [] });
+    const rig = await makeRig({ allow: [] });
     await expect(rig.bridge.netFetch(PLUGIN, 'https://example.invalid/x')).rejects.toMatchObject({
       code: 'PLUGIN_NETWORK_DENIED',
     });
   });
 
   it('SSRF：IP 字面量私网 / DNS 解析到私网 → PLUGIN_NETWORK_DENIED', async () => {
-    const ipRig = makeRig({ allow: ['127.0.0.1', 'example.invalid'] });
+    const ipRig = await makeRig({ allow: ['127.0.0.1', 'example.invalid'] });
     await expect(ipRig.bridge.netFetch(PLUGIN, 'http://127.0.0.1:8080/x')).rejects.toMatchObject({
       code: 'PLUGIN_NETWORK_DENIED',
     });
     // 云元数据地址。
-    const metadataRig = makeRig({ allow: ['169.254.169.254'] });
+    const metadataRig = await makeRig({ allow: ['169.254.169.254'] });
     await expect(
       metadataRig.bridge.netFetch(PLUGIN, 'http://169.254.169.254/latest/meta-data'),
     ).rejects.toMatchObject({ code: 'PLUGIN_NETWORK_DENIED' });
     // 域名解析到私网（DNS rebinding 在连接前被拒）。
-    const dnsRig = makeRig({
+    const dnsRig = await makeRig({
       lookup: async () => [{ address: '10.1.2.3' }],
       fetchImpl: textFetch('should-not-fetch'),
     });
@@ -237,7 +233,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   });
 
   it('重定向逐跳复检：跳到白名单外域名 → PLUGIN_NETWORK_DENIED', async () => {
-    const rig = makeRig({
+    const rig = await makeRig({
       lookup: PUBLIC_LOOKUP,
       fetchImpl: (async () =>
         new Response(null, {
@@ -251,7 +247,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   });
 
   it('二进制响应 → base64；content-length 超 20MB → INVALID_INPUT', async () => {
-    const binaryRig = makeRig({
+    const binaryRig = await makeRig({
       lookup: PUBLIC_LOOKUP,
       fetchImpl: (async () =>
         new Response(new Uint8Array([1, 2, 3, 4]), {
@@ -263,7 +259,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
     expect(binary.bodyBase64).toBe(Buffer.from([1, 2, 3, 4]).toString('base64'));
     expect(binary.bodyText).toBeUndefined();
 
-    const bigRig = makeRig({
+    const bigRig = await makeRig({
       lookup: PUBLIC_LOOKUP,
       fetchImpl: (async () =>
         new Response('x', {
@@ -278,7 +274,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
     });
 
     // 无 content-length（chunked）：按实际流读取累计，超过 20MB 即取消并拒绝。
-    const chunkedRig = makeRig({
+    const chunkedRig = await makeRig({
       lookup: PUBLIC_LOOKUP,
       fetchImpl: (async () =>
         new Response(
@@ -300,7 +296,7 @@ describe('CapabilityBridge · net.fetch（D125 P2）', () => {
   });
 
   it('http/https 之外的协议 → PLUGIN_NETWORK_DENIED', async () => {
-    const rig = makeRig({ lookup: PUBLIC_LOOKUP });
+    const rig = await makeRig({ lookup: PUBLIC_LOOKUP });
     await expect(rig.bridge.netFetch(PLUGIN, 'file:///etc/passwd')).rejects.toMatchObject({
       code: 'PLUGIN_NETWORK_DENIED',
     });
@@ -328,28 +324,28 @@ describe('CapabilityBridge · credentials / secrets（只含实例 sensitive 字
     return rows;
   }
 
-  it('credentialsFor 只返回该实例的 sensitive 值（不跨实例 / 不跨插件）', () => {
-    const rig = makeRig();
+  it('credentialsFor 只返回该实例的 sensitive 值（不跨实例 / 不跨插件）', async () => {
+    const rig = await makeRig();
     seedInstances(rig.secrets);
-    expect(rig.bridge.credentialsFor(PLUGIN, 'pli_one')).toEqual({
+    expect(await rig.bridge.credentialsFor(PLUGIN, 'pli_one')).toEqual({
       apiKey: 'sk-one',
       baseUrl: 'https://one.example',
     });
-    expect(rig.bridge.credentialsFor(PLUGIN, 'pli_two')).toEqual({ apiKey: 'sk-two' });
-    expect(rig.bridge.credentialsFor(PLUGIN, 'pli_missing')).toEqual({});
+    expect(await rig.bridge.credentialsFor(PLUGIN, 'pli_two')).toEqual({ apiKey: 'sk-two' });
+    expect(await rig.bridge.credentialsFor(PLUGIN, 'pli_missing')).toEqual({});
   });
 
-  it('instancesFor：非敏感 config 标量 + 实例敏感字段（握手 init 帧）', () => {
-    const rig = makeRig();
+  it('instancesFor：非敏感 config 标量 + 实例敏感字段（握手 init 帧）', async () => {
+    const rig = await makeRig();
     const rows = seedInstances(rig.secrets);
     const bridge = new CapabilityBridge({
       registry: { manifestOf: async () => manifestOf() } as never,
-      instances: { list: () => rows },
+      instances: { list: async () => rows },
       secrets: { getValue: rig.secrets.getValue, names: rig.secrets.names },
       storage: rig.storage,
       logger: noopLogger as never,
     });
-    expect(bridge.instancesFor(PLUGIN)).toEqual([
+    expect(await bridge.instancesFor(PLUGIN)).toEqual([
       {
         instanceId: 'pli_one',
         fields: {
@@ -362,69 +358,71 @@ describe('CapabilityBridge · credentials / secrets（只含实例 sensitive 字
     ]);
   });
 
-  it('secretsGet：只读且只允许本插件的实例前缀；明文键翻译到存储名，越权拒绝', () => {
-    const rig = makeRig();
+  it('secretsGet：只读且只允许本插件的实例前缀；明文键翻译到存储名，越权拒绝', async () => {
+    const rig = await makeRig();
     seedInstances(rig.secrets);
     const encodedKey = `${pluginSecretScope(PLUGIN)}:instance:pli_one:apiKey`;
-    expect(rig.bridge.secretsGet(PLUGIN, encodedKey)).toBe('sk-one');
+    expect(await rig.bridge.secretsGet(PLUGIN, encodedKey)).toBe('sk-one');
     // 固定契约的明文写法（plugin:{pluginId}:instance:{instanceId}:{key}）可用。
-    expect(rig.bridge.secretsGet(PLUGIN, `plugin:${PLUGIN}:instance:pli_one:apiKey`)).toBe(
+    expect(await rig.bridge.secretsGet(PLUGIN, `plugin:${PLUGIN}:instance:pli_one:apiKey`)).toBe(
       'sk-one',
     );
     expect(
-      rig.bridge.secretsGet(PLUGIN, `${pluginSecretScope(PLUGIN)}:instance:pli_one:none`),
+      await rig.bridge.secretsGet(PLUGIN, `${pluginSecretScope(PLUGIN)}:instance:pli_one:none`),
     ).toBeNull();
     // 别的插件 / 别的命名空间一律拒绝。
-    expect(() =>
+    await expect(
       rig.bridge.secretsGet(PLUGIN, `${pluginSecretScope(OTHER)}:instance:pli_x:apiKey`),
-    ).toThrow(AppError);
-    expect(() =>
+    ).rejects.toThrow(AppError);
+    await expect(
       rig.bridge.secretsGet(PLUGIN, `plugin:${OTHER}:instance:pli_x:apiKey`),
-    ).toThrow(AppError);
-    expect(() => rig.bridge.secretsGet(PLUGIN, 'provider:volcengine')).toThrow(/只能读取本插件/);
+    ).rejects.toThrow(AppError);
+    await expect(rig.bridge.secretsGet(PLUGIN, 'provider:volcengine')).rejects.toThrow(
+      /只能读取本插件/,
+    );
   });
 });
 
 describe('CapabilityBridge · storage（配额 / 前缀 / 卸载清除）', () => {
-  it('set / get / list(prefix) / delete 往返；值不是 JSON 兼容数据 → INVALID_INPUT', () => {
-    const rig = makeRig();
-    rig.bridge.storageSet(PLUGIN, 'a', { n: 1 });
-    rig.bridge.storageSet(PLUGIN, 'a_b', ['x']);
-    rig.bridge.storageSet(PLUGIN, 'axb', 'text');
-    expect(rig.bridge.storageGet(PLUGIN, 'a')).toEqual({ n: 1 });
-    expect(rig.bridge.storageGet(PLUGIN, 'missing')).toBeNull();
+  it('set / get / list(prefix) / delete 往返；值不是 JSON 兼容数据 → INVALID_INPUT', async () => {
+    const rig = await makeRig();
+    await rig.bridge.storageSet(PLUGIN, 'a', { n: 1 });
+    await rig.bridge.storageSet(PLUGIN, 'a_b', ['x']);
+    await rig.bridge.storageSet(PLUGIN, 'axb', 'text');
+    expect(await rig.bridge.storageGet(PLUGIN, 'a')).toEqual({ n: 1 });
+    expect(await rig.bridge.storageGet(PLUGIN, 'missing')).toBeNull();
     // LIKE 元字符按字面处理（`_` 不是通配符）。
-    expect(rig.bridge.storageList(PLUGIN, 'a_')).toEqual(['a_b']);
-    expect(rig.bridge.storageList(PLUGIN)).toEqual(['a', 'a_b', 'axb']);
-    rig.bridge.storageDelete(PLUGIN, 'a');
-    expect(rig.bridge.storageList(PLUGIN)).toEqual(['a_b', 'axb']);
-    expect(() => rig.bridge.storageSet(PLUGIN, 'fn', () => undefined)).toThrow(/JSON/);
-    expect(() => rig.bridge.storageSet(PLUGIN, 'big', 1n)).toThrow(/JSON/);
+    expect(await rig.bridge.storageList(PLUGIN, 'a_')).toEqual(['a_b']);
+    expect(await rig.bridge.storageList(PLUGIN)).toEqual(['a', 'a_b', 'axb']);
+    await rig.bridge.storageDelete(PLUGIN, 'a');
+    expect(await rig.bridge.storageList(PLUGIN)).toEqual(['a_b', 'axb']);
+    await expect(rig.bridge.storageSet(PLUGIN, 'fn', () => undefined)).rejects.toThrow(/JSON/);
+    await expect(rig.bridge.storageSet(PLUGIN, 'big', 1n)).rejects.toThrow(/JSON/);
     const cyclic: Record<string, unknown> = {};
     cyclic['self'] = cyclic;
-    expect(() => rig.bridge.storageSet(PLUGIN, 'cyclic', cyclic)).toThrow(/JSON/);
+    await expect(rig.bridge.storageSet(PLUGIN, 'cyclic', cyclic)).rejects.toThrow(/JSON/);
   });
 
-  it('10MB 配额：写前聚合校验（覆盖同键先扣旧值）；超限拒绝', () => {
+  it('10MB 配额：写前聚合校验（覆盖同键先扣旧值）；超限拒绝', async () => {
     // 用小配额模拟 10MB 判定。
-    const rig = makeRig({ quotaBytes: 64 });
-    rig.bridge.storageSet(PLUGIN, 'k', 'a'.repeat(40));
-    expect(rig.bridge.storageUsage(PLUGIN)).toBe(42); // JSON 字符串含引号
+    const rig = await makeRig({ quotaBytes: 64 });
+    await rig.bridge.storageSet(PLUGIN, 'k', 'a'.repeat(40));
+    expect(await rig.bridge.storageUsage(PLUGIN)).toBe(42); // JSON 字符串含引号
     // 超限：40 → 80 字节值 + 引号。
-    expect(() => rig.bridge.storageSet(PLUGIN, 'k', 'b'.repeat(80))).toThrow(/配额/);
+    await expect(rig.bridge.storageSet(PLUGIN, 'k', 'b'.repeat(80))).rejects.toThrow(/配额/);
     // 覆盖同键先扣旧值：等长覆盖允许。
-    rig.bridge.storageSet(PLUGIN, 'k', 'c'.repeat(40));
-    expect(rig.bridge.storageGet(PLUGIN, 'k')).toBe('c'.repeat(40));
+    await rig.bridge.storageSet(PLUGIN, 'k', 'c'.repeat(40));
+    expect(await rig.bridge.storageGet(PLUGIN, 'k')).toBe('c'.repeat(40));
   });
 
-  it('clearStorage 清空该插件全部键（卸载钩子；不动别的插件）', () => {
-    const rig = makeRig();
-    rig.bridge.storageSet(PLUGIN, 'a', 1);
-    rig.bridge.storageSet(OTHER, 'b', 2);
+  it('clearStorage 清空该插件全部键（卸载钩子；不动别的插件）', async () => {
+    const rig = await makeRig();
+    await rig.bridge.storageSet(PLUGIN, 'a', 1);
+    await rig.bridge.storageSet(OTHER, 'b', 2);
     // 跨插件隔离：同 key 在不同 plugin_id 下互不可见。
-    expect(rig.bridge.storageGet(OTHER, 'a')).toBeNull();
-    rig.bridge.clearStorage(PLUGIN);
-    expect(rig.bridge.storageList(PLUGIN)).toEqual([]);
-    expect(rig.bridge.storageGet(OTHER, 'b')).toBe(2);
+    expect(await rig.bridge.storageGet(OTHER, 'a')).toBeNull();
+    await rig.bridge.clearStorage(PLUGIN);
+    expect(await rig.bridge.storageList(PLUGIN)).toEqual([]);
+    expect(await rig.bridge.storageGet(OTHER, 'b')).toBe(2);
   });
 });

@@ -8,7 +8,7 @@ import {
   type SidebarLayout,
   type SidebarSection,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import { placeItem } from '../board/positions.js';
 
@@ -61,16 +61,16 @@ export interface CreateSidebarSectionInput {
  */
 export class SidebarService {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
   /** 完整投影：分组目录、顺序、归属、折叠、置顶。 */
-  layout(): SidebarLayout {
-    const sections = this.#sections();
-    const prefs = this.db
+  async layout(): Promise<SidebarLayout> {
+    const sections = await this.#sections();
+    const prefs = (await this.db
       .prepare('select * from conversation_sidebar order by conversation_id')
-      .all() as ConversationSidebarRow[];
+      .all()) as ConversationSidebarRow[];
     const assignments: Record<string, string> = {};
     const pinned: Record<string, boolean> = {};
     for (const row of prefs) {
@@ -94,137 +94,140 @@ export class SidebarService {
   }
 
   /** 新建分组并排到最前；给了 conversationId 时同事务把会话移进去。 */
-  create(input: CreateSidebarSectionInput): { layout: SidebarLayout; sectionId: string } {
+  async create(
+    input: CreateSidebarSectionInput,
+  ): Promise<{ layout: SidebarLayout; sectionId: string }> {
     const name = cleanName(input.name);
     if (name.length === 0) throw new AppError('INVALID_INPUT', '分组名称不能为空');
     const id = input.id ?? newId('ssc');
     if (!SECTION_ID_PATTERN.test(id) || id === SIDEBAR_UNASSIGNED_ID) {
       throw new AppError('INVALID_INPUT', '分组 id 不合规');
     }
-    if (this.#sectionRow(id) !== null) throw new AppError('INVALID_INPUT', '分组已存在');
-    if (input.conversationId !== undefined) this.#conversationOrThrow(input.conversationId);
+    if ((await this.#sectionRow(id)) !== null) throw new AppError('INVALID_INPUT', '分组已存在');
+    if (input.conversationId !== undefined) await this.#conversationOrThrow(input.conversationId);
 
     const now = this.clock.now();
-    this.db.transaction(() => {
-      const max = this.db.prepare('select max(position) as p from sidebar_sections').get() as {
+    await this.db.transaction(async (tx) => {
+      const max = (await tx.prepare('select max(position) as p from sidebar_sections').get()) as {
         p: number | null;
       };
-      this.db
+      await tx
         .prepare(
           'insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values (?, ?, ?, 0, ?, ?)',
         )
         .run(id, name, (max.p ?? 0) + POSITION_OPTS.step, now, now);
       // 插到最前（旧行为）：第一行之前；没有任何行时落在末尾。
-      const first = this.#sections()[0]?.id ?? null;
-      this.#place(id, first);
-      if (input.conversationId !== undefined) this.#assign(input.conversationId, id);
-    })();
-    return { layout: this.layout(), sectionId: id };
+      const first = (await this.#sections(tx))[0]?.id ?? null;
+      await this.#place(id, first, tx);
+      if (input.conversationId !== undefined) await this.#assign(input.conversationId, id, tx);
+    });
+    return { layout: await this.layout(), sectionId: id };
   }
 
-  rename(id: string, name: string): SidebarLayout {
-    this.#namedSectionOrThrow(id);
+  async rename(id: string, name: string): Promise<SidebarLayout> {
+    await this.#namedSectionOrThrow(id);
     const cleaned = cleanName(name);
     if (cleaned.length === 0) throw new AppError('INVALID_INPUT', '分组名称不能为空');
-    this.db
+    await this.db
       .prepare('update sidebar_sections set name = ?, updated_at = ? where id = ?')
       .run(cleaned, this.clock.now(), id);
-    return this.layout();
+    return await this.layout();
   }
 
   /** 删除分组；组内会话回到「未指定」（FK ON DELETE SET DEFAULT）。 */
-  remove(id: string): SidebarLayout {
-    this.#namedSectionOrThrow(id);
-    this.db.transaction(() => {
-      this.db.prepare('delete from sidebar_sections where id = ?').run(id);
+  async remove(id: string): Promise<SidebarLayout> {
+    await this.#namedSectionOrThrow(id);
+    await this.db.transaction(async (tx) => {
+      await tx.prepare('delete from sidebar_sections where id = ?').run(id);
       // 没有自定义分组时不画组名，「未指定」也不可折叠；顺手清掉折叠标记，
       // 否则下次新建分组时它会一出现就是收起的。
-      const remaining = this.db
+      const remaining = (await tx
         .prepare('select count(*) as n from sidebar_sections where id != ?')
-        .get(SIDEBAR_UNASSIGNED_ID) as { n: number };
+        .get(SIDEBAR_UNASSIGNED_ID)) as { n: number };
       if (remaining.n === 0) {
-        this.db
+        await tx
           .prepare('update sidebar_sections set collapsed = 0, updated_at = ? where id = ?')
           .run(this.clock.now(), SIDEBAR_UNASSIGNED_ID);
       }
-    })();
-    return this.layout();
+    });
+    return await this.layout();
   }
 
   /** 拖拽 / 键盘重排；beforeId 为 null = 末尾。内置「未指定」同样参与排序。 */
-  move(id: string, beforeId: string | null): SidebarLayout {
-    const row = this.#sectionRow(id);
+  async move(id: string, beforeId: string | null): Promise<SidebarLayout> {
+    const row = await this.#sectionRow(id);
     if (row === null) throw new AppError('NOT_FOUND', '分组不存在');
     if (beforeId === id) throw new AppError('INVALID_INPUT', '不能拖到自己前面');
-    if (beforeId !== null && this.#sectionRow(beforeId) === null) {
+    if (beforeId !== null && (await this.#sectionRow(beforeId)) === null) {
       throw new AppError('INVALID_INPUT', '目标分组不存在');
     }
-    this.db.transaction(() => {
-      this.#place(id, beforeId);
-    })();
-    return this.layout();
+    await this.db.transaction(async (tx) => {
+      await this.#place(id, beforeId, tx);
+    });
+    return await this.layout();
   }
 
-  setCollapsed(id: string, collapsed: boolean): SidebarLayout {
-    this.#sectionOrThrow(id);
-    this.db
+  async setCollapsed(id: string, collapsed: boolean): Promise<SidebarLayout> {
+    await this.#sectionOrThrow(id);
+    await this.db
       .prepare('update sidebar_sections set collapsed = ?, updated_at = ? where id = ?')
       .run(collapsed ? 1 : 0, this.clock.now(), id);
-    return this.layout();
+    return await this.layout();
   }
 
   /** 用户把会话移进分组（null = 未指定）；目标折叠时展开，方便看见移动结果。 */
-  assign(conversationId: string, sectionId: string | null): SidebarLayout {
-    this.#conversationOrThrow(conversationId);
+  async assign(conversationId: string, sectionId: string | null): Promise<SidebarLayout> {
+    await this.#conversationOrThrow(conversationId);
     const target = sectionId ?? SIDEBAR_UNASSIGNED_ID;
-    if (this.#sectionRow(target) === null) throw new AppError('INVALID_INPUT', '目标分组不存在');
-    this.db.transaction(() => {
-      this.#assign(conversationId, target);
-      this.db
+    if ((await this.#sectionRow(target)) === null)
+      throw new AppError('INVALID_INPUT', '目标分组不存在');
+    await this.db.transaction(async (tx) => {
+      await this.#assign(conversationId, target, tx);
+      await tx
         .prepare('update sidebar_sections set collapsed = 0 where id = ? and collapsed = 1')
         .run(target);
-    })();
-    return this.layout();
+    });
+    return await this.layout();
   }
 
   /**
    * 后台清理：把会话移回「未指定」，不展开它（不是用户的移动操作，
    * 例如管家被移入过分组后自动纠正）。
    */
-  unassign(conversationId: string): SidebarLayout {
-    this.#conversationOrThrow(conversationId);
-    this.db.transaction(() => {
-      this.#assign(conversationId, SIDEBAR_UNASSIGNED_ID);
-    })();
-    return this.layout();
+  async unassign(conversationId: string): Promise<SidebarLayout> {
+    await this.#conversationOrThrow(conversationId);
+    await this.db.transaction(async (tx) => {
+      await this.#assign(conversationId, SIDEBAR_UNASSIGNED_ID, tx);
+    });
+    return await this.layout();
   }
 
-  setPinned(conversationId: string, pinned: boolean): SidebarLayout {
-    this.#conversationOrThrow(conversationId);
-    const existing = this.#prefRow(conversationId);
+  async setPinned(conversationId: string, pinned: boolean): Promise<SidebarLayout> {
+    await this.#conversationOrThrow(conversationId);
+    const existing = await this.#prefRow(conversationId);
     if (existing === null) {
-      if (!pinned) return this.layout();
+      if (!pinned) return await this.layout();
       const now = this.clock.now();
-      this.db
+      await this.db
         .prepare(
           'insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values (?, ?, 1, ?, ?)',
         )
         .run(conversationId, SIDEBAR_UNASSIGNED_ID, now, now);
-      return this.layout();
+      return await this.layout();
     }
     if (!pinned && existing.section_id === SIDEBAR_UNASSIGNED_ID) {
       // 只为了置顶才存在的行：取消置顶后连行一起删掉。
-      this.db
+      await this.db
         .prepare('delete from conversation_sidebar where conversation_id = ?')
         .run(conversationId);
-      return this.layout();
+      return await this.layout();
     }
-    this.db
+    await this.db
       .prepare(
         'update conversation_sidebar set pinned = ?, updated_at = ? where conversation_id = ?',
       )
       .run(pinned ? 1 : 0, this.clock.now(), conversationId);
-    return this.layout();
+    return await this.layout();
   }
 
   /**
@@ -232,8 +235,8 @@ export class SidebarService {
    * （否则 `imported: false` 并返回现状）。坏条目丢弃：未知 / 重复的分组 id、
    * 指向已不存在会话或分组的归属、不存在的折叠标记；顺序缺「未指定」时补到末尾。
    */
-  importLayout(layout: SidebarLayout): { layout: SidebarLayout; imported: boolean } {
-    if (!this.#isEmpty()) return { layout: this.layout(), imported: false };
+  async importLayout(layout: SidebarLayout): Promise<{ layout: SidebarLayout; imported: boolean }> {
+    if (!(await this.#isEmpty())) return { layout: await this.layout(), imported: false };
 
     const sections: SidebarSection[] = [];
     const known = new Set<string>();
@@ -242,7 +245,7 @@ export class SidebarService {
       const name = cleanName(entry.name);
       if (id === SIDEBAR_UNASSIGNED_ID || name.length === 0) continue;
       if (!SECTION_ID_PATTERN.test(id) || known.has(id)) continue;
-      if (this.#sectionRow(id) !== null) continue;
+      if ((await this.#sectionRow(id)) !== null) continue;
       known.add(id);
       sections.push({ id, name });
     }
@@ -265,26 +268,26 @@ export class SidebarService {
     }
 
     const now = this.clock.now();
-    this.db.transaction(() => {
-      const insert = this.db.prepare(
+    await this.db.transaction(async (tx) => {
+      const insert = tx.prepare(
         'insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values (?, ?, ?, ?, ?, ?)',
       );
-      order.forEach((id, index) => {
+      for (const [index, id] of order.entries()) {
         const position = POSITION_OPTS.step * (index + 1);
         if (id === SIDEBAR_UNASSIGNED_ID) {
-          this.db
+          await tx
             .prepare(
               'update sidebar_sections set position = ?, collapsed = ?, updated_at = ? where id = ?',
             )
             .run(position, collapsed.has(id) ? 1 : 0, now, id);
-          return;
+          continue;
         }
         const section = sections.find((entry) => entry.id === id);
-        if (section === undefined) return;
-        insert.run(id, section.name, position, collapsed.has(id) ? 1 : 0, now, now);
-      });
+        if (section === undefined) continue;
+        await insert.run(id, section.name, position, collapsed.has(id) ? 1 : 0, now, now);
+      }
 
-      const upsert = this.db.prepare(
+      const upsert = tx.prepare(
         `insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at)
          values (?, ?, ?, ?, ?)
          on conflict(conversation_id) do update set
@@ -292,58 +295,59 @@ export class SidebarService {
            pinned = excluded.pinned,
            updated_at = excluded.updated_at`,
       );
-      const existingConversation = this.db.prepare(
-        'select 1 as ok from conversations where id = ?',
-      );
+      const existingConversation = tx.prepare('select 1 as ok from conversations where id = ?');
       const conversationIds = new Set([
         ...Object.keys(layout.assignments),
         ...Object.keys(layout.pinned),
       ]);
       for (const conversationId of conversationIds) {
-        if (existingConversation.get(conversationId) === undefined) continue;
+        if ((await existingConversation.get(conversationId)) === undefined) continue;
         const assigned = layout.assignments[conversationId];
         const sectionId =
           assigned !== undefined && order.includes(assigned) ? assigned : SIDEBAR_UNASSIGNED_ID;
         const pinned = layout.pinned[conversationId] === true;
         if (sectionId === SIDEBAR_UNASSIGNED_ID && !pinned) continue;
-        upsert.run(conversationId, sectionId, pinned ? 1 : 0, now, now);
+        await upsert.run(conversationId, sectionId, pinned ? 1 : 0, now, now);
       }
-    })();
+    });
 
-    return { layout: this.layout(), imported: true };
+    return { layout: await this.layout(), imported: true };
   }
 
-  #sections(): SidebarSectionRow[] {
-    return this.db
+  async #sections(db: Database = this.db): Promise<SidebarSectionRow[]> {
+    return (await db
       .prepare('select * from sidebar_sections order by position asc, id asc')
-      .all() as SidebarSectionRow[];
+      .all()) as SidebarSectionRow[];
   }
 
-  #sectionRow(id: string): SidebarSectionRow | null {
-    const row = this.db.prepare('select * from sidebar_sections where id = ?').get(id) as
+  async #sectionRow(id: string): Promise<SidebarSectionRow | null> {
+    const row = (await this.db.prepare('select * from sidebar_sections where id = ?').get(id)) as
       SidebarSectionRow | undefined;
     return row ?? null;
   }
 
-  #sectionOrThrow(id: string): void {
-    if (this.#sectionRow(id) === null) throw new AppError('NOT_FOUND', '分组不存在');
+  async #sectionOrThrow(id: string): Promise<void> {
+    if ((await this.#sectionRow(id)) === null) throw new AppError('NOT_FOUND', '分组不存在');
   }
 
-  #namedSectionOrThrow(id: string): void {
+  async #namedSectionOrThrow(id: string): Promise<void> {
     if (id === SIDEBAR_UNASSIGNED_ID)
       throw new AppError('INVALID_INPUT', '「未指定」不能重命名或删除');
-    this.#sectionOrThrow(id);
+    await this.#sectionOrThrow(id);
   }
 
-  #prefRow(conversationId: string): ConversationSidebarRow | null {
-    const row = this.db
+  async #prefRow(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<ConversationSidebarRow | null> {
+    const row = (await db
       .prepare('select * from conversation_sidebar where conversation_id = ?')
-      .get(conversationId) as ConversationSidebarRow | undefined;
+      .get(conversationId)) as ConversationSidebarRow | undefined;
     return row ?? null;
   }
 
-  #conversationOrThrow(conversationId: string): void {
-    const row = this.db
+  async #conversationOrThrow(conversationId: string): Promise<void> {
+    const row = await this.db
       .prepare('select 1 as ok from conversations where id = ?')
       .get(conversationId);
     if (row === undefined) throw new AppError('NOT_FOUND', '会话不存在');
@@ -353,12 +357,12 @@ export class SidebarService {
    * 把会话放进 target 分组。没有行时只在目标不是「未指定」才落行；
    * 目标为「未指定」且没有置顶时删行（缺行即未指定）。
    */
-  #assign(conversationId: string, target: string): void {
-    const existing = this.#prefRow(conversationId);
+  async #assign(conversationId: string, target: string, db: Database = this.db): Promise<void> {
+    const existing = await this.#prefRow(conversationId, db);
     const now = this.clock.now();
     if (existing === null) {
       if (target === SIDEBAR_UNASSIGNED_ID) return;
-      this.db
+      await db
         .prepare(
           'insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values (?, ?, 0, ?, ?)',
         )
@@ -366,12 +370,12 @@ export class SidebarService {
       return;
     }
     if (target === SIDEBAR_UNASSIGNED_ID && existing.pinned === 0) {
-      this.db
+      await db
         .prepare('delete from conversation_sidebar where conversation_id = ?')
         .run(conversationId);
       return;
     }
-    this.db
+    await db
       .prepare(
         'update conversation_sidebar set section_id = ?, updated_at = ? where conversation_id = ?',
       )
@@ -382,8 +386,8 @@ export class SidebarService {
    * 把一行挪到 beforeId 之前（null = 末尾）。顺序键不够用时整表重排；
    * 落点和现在一致时不写库。
    */
-  #place(id: string, beforeId: string | null): void {
-    const rows = this.#sections();
+  async #place(id: string, beforeId: string | null, db: Database = this.db): Promise<void> {
+    const rows = await this.#sections(db);
     const placed = placeItem(
       rows.map((row) => ({ id: row.id, position: row.position })),
       id,
@@ -392,27 +396,29 @@ export class SidebarService {
     );
     if (!placed.changed) return;
     const now = this.clock.now();
-    const statement = this.db.prepare(
+    const statement = db.prepare(
       'update sidebar_sections set position = ?, updated_at = ? where id = ?',
     );
     for (const item of placed.items) {
       if (!placed.renumbered && item.id !== id) continue;
-      statement.run(item.position, now, item.id);
+      await statement.run(item.position, now, item.id);
     }
   }
 
-  #isEmpty(): boolean {
-    const custom = this.db
+  async #isEmpty(): Promise<boolean> {
+    const custom = (await this.db
       .prepare('select count(*) as n from sidebar_sections where id != ?')
-      .get(SIDEBAR_UNASSIGNED_ID) as { n: number };
+      .get(SIDEBAR_UNASSIGNED_ID)) as { n: number };
     if (custom.n > 0) return false;
-    const prefs = this.db.prepare('select count(*) as n from conversation_sidebar').get() as {
+    const prefs = (await this.db
+      .prepare('select count(*) as n from conversation_sidebar')
+      .get()) as {
       n: number;
     };
     if (prefs.n > 0) return false;
-    const collapsed = this.db
+    const collapsed = (await this.db
       .prepare('select count(*) as n from sidebar_sections where collapsed = 1')
-      .get() as { n: number };
+      .get()) as { n: number };
     return collapsed.n === 0;
   }
 }

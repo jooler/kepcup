@@ -61,16 +61,16 @@ export class SearchService {
       dispatcher: sharedSafeDispatcher(),
     }) as unknown as Promise<Response>;
 
-  #provider(): WebSearchProviderId {
-    const provider = this.#settings.get().webSearch.provider;
+  async #provider(): Promise<WebSearchProviderId> {
+    const provider = (await this.#settings.get()).webSearch.provider;
     if (provider === null) {
       throw new AppError('CAPABILITY_NOT_CONFIGURED', '未配置联网检索供应商');
     }
     return provider;
   }
 
-  #apiKey(provider: WebSearchProviderId): string {
-    const key = this.#secrets.getValue(`websearch:${provider}`);
+  async #apiKey(provider: WebSearchProviderId): Promise<string> {
+    const key = await this.#secrets.getValue(`websearch:${provider}`);
     if (key === null || key.length === 0) {
       throw new AppError('PROVIDER_AUTH_FAILED', `未配置 ${provider} 的 API key`);
     }
@@ -78,24 +78,24 @@ export class SearchService {
   }
 
   /** 检索供应商是否已选择（key 是否有效由调用/测试判断）。 */
-  isConfigured(): boolean {
-    return this.#settings.get().webSearch.provider !== null;
+  async isConfigured(): Promise<boolean> {
+    return (await this.#settings.get()).webSearch.provider !== null;
   }
 
   /** 保存/清除检索供应商的 API key（密钥表 `websearch:{provider}`）。 */
-  setKey(provider: WebSearchProviderId, key: string): void {
-    this.#secrets.setValue(`websearch:${provider}`, key);
+  async setKey(provider: WebSearchProviderId, key: string): Promise<void> {
+    await this.#secrets.setValue(`websearch:${provider}`, key);
   }
 
-  removeKey(provider: WebSearchProviderId): void {
-    this.#secrets.removeValue(`websearch:${provider}`);
+  async removeKey(provider: WebSearchProviderId): Promise<void> {
+    await this.#secrets.removeValue(`websearch:${provider}`);
   }
 
   async search(query: string, maxResults = 6, signal?: AbortSignal): Promise<SearchHit[]> {
-    const provider = this.#provider();
+    const provider = await this.#provider();
     const adapter = WEB_SEARCH_ADAPTERS[provider];
     const hits = await adapter.search(
-      { apiKey: this.#apiKey(provider), logger: this.#logger, fetchImpl: this.#fetchImpl },
+      { apiKey: await this.#apiKey(provider), logger: this.#logger, fetchImpl: this.#fetchImpl },
       query,
       Math.max(1, Math.min(8, maxResults)),
       signal,
@@ -220,7 +220,7 @@ export class SearchService {
   ): Promise<{ ok: boolean; resultCount?: number; elapsedMs: number; error: string | null }> {
     const started = Date.now();
     try {
-      const key = keyOverride ?? this.#secrets.getValue(`websearch:${provider}`);
+      const key = keyOverride ?? (await this.#secrets.getValue(`websearch:${provider}`));
       if (key === null || key.length === 0) {
         return { ok: false, elapsedMs: Date.now() - started, error: '未配置 API key' };
       }

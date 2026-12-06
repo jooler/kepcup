@@ -215,7 +215,7 @@ describe('§6.1 step-up', () => {
     // Minimal scopes: the first authorization asked for the catalog default only.
     expect(fake.authorizeRequests).toHaveLength(1);
     expect(fake.authorizeRequests[0]!.params['scope']).toBe('read');
-    expect(services.apps!.store.get(connectionId)!.scopes).toEqual(['read']);
+    expect((await services.apps!.store.get(connectionId))!.scopes).toEqual(['read']);
     // Writes ask by default; this test is about scopes, so let them through.
     for (const toolName of ['write_note', 'admin_op']) {
       await env.call('apps.connections.setToolPolicy', {
@@ -251,7 +251,7 @@ describe('§6.1 step-up', () => {
     expect(
       (await toolResults(env, failed.id, 'app_notes_write_note'))[0]!.payload['errorCode'],
     ).toBe('SETUP_REQUIRED');
-    expect(services.apps!.store.get(connectionId)!.status).toBe('needs_scope');
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('needs_scope');
     expect(fake.toolCalls.filter((c) => c.name === 'write_note')).toHaveLength(0);
 
     // 2. The card's connect: the row's scopes ∪ the requested ones, same account, same row.
@@ -270,8 +270,11 @@ describe('§6.1 step-up', () => {
     expect(new Set(String(fake.authorizeRequests[1]!.params['scope']).split(' '))).toEqual(
       new Set(['read', 'write']),
     );
-    expect(services.apps!.store.get(connectionId)!.scopes.sort()).toEqual(['read', 'write']);
-    expect(services.apps!.store.get(connectionId)!.status).toBe('connected');
+    expect((await services.apps!.store.get(connectionId))!.scopes.sort()).toEqual([
+      'read',
+      'write',
+    ]);
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('connected');
 
     // 3. runs.retry: the write works now.
     llm.script('mock-main', [
@@ -361,15 +364,18 @@ describe('§6.1 step-up: a dismissed card is not a dead end', () => {
     expect(failed.setup).toMatchObject({ reason: 'scope', connectionId });
     // The user ignores the card. The runtime remembered what the server asked for.
     expect(services.apps!.vault.getPendingScopes(connectionId).sort()).toEqual(['read', 'write']);
-    expect(services.apps!.store.get(connectionId)!.status).toBe('needs_scope');
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('needs_scope');
 
     // Settings「重新连接」: apps.connect with the connection id and NO scopes.
     await connectApp(env, { connectionId });
     expect(new Set(String(fake.authorizeRequests.at(-1)!.params['scope']).split(' '))).toEqual(
       new Set(['read', 'write']),
     );
-    expect(services.apps!.store.get(connectionId)!.scopes.sort()).toEqual(['read', 'write']);
-    expect(services.apps!.store.get(connectionId)!.status).toBe('connected');
+    expect((await services.apps!.store.get(connectionId))!.scopes.sort()).toEqual([
+      'read',
+      'write',
+    ]);
+    expect((await services.apps!.store.get(connectionId))!.status).toBe('connected');
   }, 180_000);
 });
 
@@ -492,9 +498,9 @@ describe('§6.3 on-demand tool discovery', () => {
     expect(fake.toolCalls.filter((c) => c.name === 'file_issue')).toHaveLength(1);
     expect(fake.toolCalls.filter((c) => c.name === 'archive_all')).toHaveLength(0);
     // Audit names the real tool and the account, like a direct call.
-    const audit = services
-      .domain!.audit.listByConversation(conv.id, 100)
-      .filter((a) => a.action === 'mcp_tool_call');
+    const audit = (await services.domain!.audit.listByConversation(conv.id, 100)).filter(
+      (a) => a.action === 'mcp_tool_call',
+    );
     expect(audit).toHaveLength(1);
     expect(audit[0]!.detail).toMatchObject({
       toolName: 'file_issue',
@@ -511,7 +517,11 @@ describe('§6.3 on-demand tool discovery', () => {
         annotations: { readOnlyHint: true },
       });
     }
-    await until(() => services.apps!.store.get(connectionId)!.status === 'tools_changed', 20_000);
+    await waitFor(
+      async () =>
+        (await services.apps!.store.get(connectionId))!.status === 'tools_changed' ? true : null,
+      { label: 'tools changed', timeoutMs: 20_000 },
+    );
     await env.call('apps.connections.reviewTools', {
       connectionId,
       accept: [0, 1, 2, 3, 4].map((i) => `extra_${i}`),
@@ -531,11 +541,13 @@ describe('§6.3 on-demand tool discovery', () => {
           : tool,
       ),
     );
-    await until(
-      () =>
-        services.toolLock!.list(connectionId).find((t) => t.toolName === 'lookup_03')?.state ===
-        'changed',
-      20_000,
+    await waitFor(
+      async () =>
+        (await services.toolLock!.list(connectionId)).find((t) => t.toolName === 'lookup_03')
+          ?.state === 'changed'
+          ? true
+          : null,
+      { label: 'tool lock changed', timeoutMs: 20_000 },
     );
     let namesRun2: string[] = [];
     llm.script('mock-main', [
@@ -569,7 +581,7 @@ describe('§6.3 on-demand tool discovery', () => {
     ]);
     // Effect ledger: the read dispatched to extra_2 leaves no row (classified by its target);
     // only the unresolved lookup_03 call keeps the conservative `external` class.
-    expect(core.services.domain!.effects.listForRun(run2.id)).toHaveLength(1);
+    expect(await core.services.domain!.effects.listForRun(run2.id)).toHaveLength(1);
     expect(fake.toolCalls.filter((c) => c.name === 'lookup_03')).toHaveLength(0);
     expect(fake.toolCalls.filter((c) => c.name === 'extra_2')).toHaveLength(1);
   }, 300_000);
@@ -664,7 +676,7 @@ describe('D91: connecting an app after a task asked for it → the retry declare
     // bot's `app_connection_ids` by the existing grant path — nothing extra is needed.
     const connectionId = await connectApp(env, { grantBotId: bot.id });
     expect(
-      core.services.domain!.bots.get(bot.id)!.profile.runtime.app_connection_ids,
+      (await core.services.domain!.bots.get(bot.id))!.profile.runtime.app_connection_ids,
     ).toContain(connectionId);
 
     llm.script('mock-main', [
@@ -717,8 +729,7 @@ describe('D91: connecting an app after a task asked for it → the retry declare
     await waitFor(
       async () =>
         (await listRuns(core, conv.id)).find(
-          (r) =>
-            r.loopType === 'turn' && r.status === 'completed' && r.id !== failedTurn.id,
+          (r) => r.loopType === 'turn' && r.status === 'completed' && r.id !== failedTurn.id,
         ) ?? null,
       { label: 'retried turn completes', timeoutMs: 30_000 },
     );

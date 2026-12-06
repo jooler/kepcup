@@ -18,6 +18,8 @@ import {
   waitForRun,
   type TestStack,
 } from '@kepcup/testkit';
+
+import { rawMain } from '../support/raw-db.js';
 const stacks: TestStack[] = [];
 
 afterEach(async () => {
@@ -89,7 +91,9 @@ describe('response loop', () => {
     expect(requests).toHaveLength(2);
     const secondRequest = requests[1]!;
     expect(JSON.stringify(secondRequest.body.messages)).not.toContain('<new_messages>');
-    expect(secondRequest.lastUserText()).toMatch(/<trigger reason="direct">[\s\S]*等一下，先别改配置/);
+    expect(secondRequest.lastUserText()).toMatch(
+      /<trigger reason="direct">[\s\S]*等一下，先别改配置/,
+    );
 
     const visibleTexts = (await listMessages(core, conv.id))
       .filter((m) => m.senderType === 'bot')
@@ -364,7 +368,7 @@ describe('response loop', () => {
     // output.audio.data）；其余请求（mock LLM 等）透传真实 fetch。
     const mp3 = Buffer.from('fake-mp3-bytes');
     const realFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
       if (String(url).includes('/services/aigc/multimodal-generation/generation')) {
         return new Response(
           JSON.stringify({ output: { audio: { data: mp3.toString('base64') } } }),
@@ -387,7 +391,10 @@ describe('response loop', () => {
       llm.script('mock-main', [
         ...viaTask({
           taskSteps: [
-            step().replyToolCall('generate_speech', { text: '读一下这段话', file_name: 'pelican-bicycle' }),
+            step().replyToolCall('generate_speech', {
+              text: '读一下这段话',
+              file_name: 'pelican-bicycle',
+            }),
             step().replyText('音频已经生成好了'),
           ],
         }),
@@ -408,10 +415,13 @@ describe('response loop', () => {
       const created = await createdPromise;
       expect(created.message.attachments).toHaveLength(1);
       await waitForRun(core, conv.id, 'completed', { loopType: 'task' });
-      const withAudio = await waitFor(async () => {
-        const all = await listAllMessages(core, conv.id);
-        return all.find((m) => m.senderBotId === bot.id && m.attachments.length > 0) ?? null;
-      }, { label: 'bot message with audio attachment' });
+      const withAudio = await waitFor(
+        async () => {
+          const all = await listAllMessages(core, conv.id);
+          return all.find((m) => m.senderBotId === bot.id && m.attachments.length > 0) ?? null;
+        },
+        { label: 'bot message with audio attachment' },
+      );
       expect(withAudio?.attachments[0]?.mime).toBe('audio/mpeg');
       // 唤醒触发段带宿主备注：文件已随投递消息展示，不必重发。wake 轮的模型
       // 请求可能在 run 置 completed 之后才落地——等 .expect 回调捕获到触发段
@@ -424,13 +434,15 @@ describe('response loop', () => {
       expect(wakeText).toContain('无需再用 send_message 发送这些文件');
       // 终态条目记录已投递附件的文件名（执行报告的正文不受影响）。
       const taskRun = (await listRuns(core, conv.id)).find((r) => r.loopType === 'task')!;
-      const terminal = core.services.mainDb!.prepare(
-        "select content_json from messages where task_id = ? and kind = 'task_event' and json_extract(content_json, '$.phase') = 'result'",
-      ).get(taskRun.id) as { content_json: string };
+      const terminal = rawMain(core.services)
+        .prepare(
+          "select content_json from messages where task_id = ? and kind = 'task_event' and json_extract(content_json, '$.phase') = 'result'",
+        )
+        .get(taskRun.id) as { content_json: string };
       expect(JSON.parse(terminal.content_json).shownAttachments).toEqual(['pelican-bicycle.mp3']);
       // 媒体工具调用记入所在 task run 的用量：一行、归属 Bot / 对话 / run、token 为 0。
-      const rows = core.services
-        .mainDb!.prepare(
+      const rows = rawMain(core.services)
+        .prepare(
           "select run_id, bot_id, conversation_id, loop_type, provider, model, input_tokens, output_tokens, cost_usd from usage_ledger where provider = 'dashscope'",
         )
         .all();
@@ -521,11 +533,9 @@ describe('response loop', () => {
     await sendBatch(core, conv.id, ['你好']);
     await waitForRun(core, conv.id, 'completed');
 
-    const responseRunId = (await listRuns(core, conv.id)).find(
-      (r) => r.loopType === 'turn',
-    )!.id;
-    const rows = core.services
-      .mainDb!.prepare('select * from usage_ledger where run_id = ?')
+    const responseRunId = (await listRuns(core, conv.id)).find((r) => r.loopType === 'turn')!.id;
+    const rows = rawMain(core.services)
+      .prepare('select * from usage_ledger where run_id = ?')
       .all(responseRunId) as Array<{
       input_tokens: number;
       output_tokens: number;
@@ -606,7 +616,11 @@ describe('response loop', () => {
 
     await sendBatch(core, conv.id, ['长任务']);
     const run = await waitForRun(core, conv.id, 'completed', { loopType: 'task' });
-    await waitForMessage(core, conv.id, (m) => 'text' in m.content && m.content.text === '最终结果');
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) => 'text' in m.content && m.content.text === '最终结果',
+    );
 
     const botMessages = (await listMessages(core, conv.id)).filter((m) => m.senderBotId === bot.id);
     const texts = botMessages.map((m) => ('text' in m.content ? m.content.text : ''));
@@ -717,9 +731,8 @@ describe('loop continuation (Loop 续接, D56 revised by D75)', () => {
       async () => {
         const runs = await listRuns(core, conv.id);
         return (
-          runs.find(
-            (r) => r.id !== runA.id && r.loopType === 'turn' && r.status === 'completed',
-          ) ?? null
+          runs.find((r) => r.id !== runA.id && r.loopType === 'turn' && r.status === 'completed') ??
+          null
         );
       },
       { label: 'run B completed' },

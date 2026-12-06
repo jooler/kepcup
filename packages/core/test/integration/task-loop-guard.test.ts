@@ -29,9 +29,7 @@ function workspaceOf(core: TestStack['core'], botId: string, conversationId: str
 }
 
 function repeatedReads(count: number) {
-  return Array.from({ length: count }, () =>
-    step().replyToolCall('read', { path: 'same.txt' }),
-  );
+  return Array.from({ length: count }, () => step().replyToolCall('read', { path: 'same.txt' }));
 }
 
 async function prepare(): Promise<{
@@ -63,10 +61,7 @@ describe('task idle guard (D93 P2)', () => {
       'mock-main',
       viaTask({
         writes: false,
-        taskSteps: [
-          ...repeatedReads(7),
-          step().replyText('重复被拦下，换一种做法'),
-        ],
+        taskSteps: [...repeatedReads(7), step().replyText('重复被拦下，换一种做法')],
       }),
     );
 
@@ -80,21 +75,17 @@ describe('task idle guard (D93 P2)', () => {
     // 第三次读取的结果带提醒；第 7 次被拦下，返回 LOOP_DETECTED。
     const warned = steps.find(
       (entry) =>
-        entry.type === 'tool_result' &&
-        String(entry.payload['content']).includes('空转提醒'),
+        entry.type === 'tool_result' && String(entry.payload['content']).includes('空转提醒'),
     );
     expect(warned).toBeDefined();
     const blocked = steps.find(
-      (entry) =>
-        entry.type === 'tool_result' &&
-        entry.payload['errorCode'] === 'LOOP_DETECTED',
+      (entry) => entry.type === 'tool_result' && entry.payload['errorCode'] === 'LOOP_DETECTED',
     );
     expect(blocked).toBeDefined();
     expect(
       steps.some(
         (entry) =>
-          entry.type === 'progress' &&
-          String(entry.payload['text']).includes('检测到重复操作'),
+          entry.type === 'progress' && String(entry.payload['text']).includes('检测到重复操作'),
       ),
     ).toBe(true);
     expect(run.status).toBe('completed');
@@ -121,8 +112,8 @@ describe('task idle guard (D93 P2)', () => {
   it('does nothing when the idle guard is switched off', async () => {
     const { stack, conversationId } = await prepare();
     const settings = stack.core.services.domain!.settings;
-    settings.update({
-      taskLoop: { ...settings.get().taskLoop, idleGuardEnabled: false },
+    await settings.update({
+      taskLoop: { ...(await settings.get()).taskLoop, idleGuardEnabled: false },
     });
     stack.llm.script(
       'mock-main',
@@ -140,9 +131,7 @@ describe('task idle guard (D93 P2)', () => {
     const steps = await stepsOf(stack.core, run.id);
     expect(
       steps.some(
-        (entry) =>
-          entry.type === 'tool_result' &&
-          entry.payload['errorCode'] === 'LOOP_DETECTED',
+        (entry) => entry.type === 'tool_result' && entry.payload['errorCode'] === 'LOOP_DETECTED',
       ),
     ).toBe(false);
   }, 180_000);

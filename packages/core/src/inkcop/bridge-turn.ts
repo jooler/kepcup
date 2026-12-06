@@ -55,8 +55,8 @@ export async function executeInkcopBridgeTurn(
   let handled = false;
   const inProgress = deps.inProgressText ?? '正在调用 InkCop 智能体…';
 
-  const markRunning = (): void => {
-    const run = deps.runs.update(runId, { status: 'running' });
+  const markRunning = async (): Promise<void> => {
+    const run = await deps.runs.update(runId, { status: 'running' });
     deps.publish('run.status', { run });
   };
 
@@ -68,8 +68,8 @@ export async function executeInkcopBridgeTurn(
     });
   };
 
-  const appendBot = (text: string): Message => {
-    const message = deps.messages.append({
+  const appendBot = async (text: string): Promise<Message> => {
+    const message = await deps.messages.append({
       conversationId: batch.conversationId,
       senderType: 'bot',
       senderBotId: batch.botId,
@@ -77,11 +77,11 @@ export async function executeInkcopBridgeTurn(
       text,
       runId,
     });
-    const current = deps.runs.get(runId);
-    deps.runs.update(runId, {
+    const current = await deps.runs.get(runId);
+    await deps.runs.update(runId, {
       outputMessageIds: [...(current?.outputMessageIds ?? []), message.id],
     });
-    const full = deps.messages.getById(message.id) ?? message;
+    const full = (await deps.messages.getById(message.id)) ?? message;
     deps.publish('message.created', {
       conversationId: full.conversationId,
       message: full,
@@ -90,8 +90,8 @@ export async function executeInkcopBridgeTurn(
     return full;
   };
 
-  const updateBot = (messageId: string, text: string): Message => {
-    const updated = deps.messages.updateStreamingText(messageId, text);
+  const updateBot = async (messageId: string, text: string): Promise<Message> => {
+    const updated = await deps.messages.updateStreamingText(messageId, text);
     deps.publish('message.updated', {
       conversationId: updated.conversationId,
       message: updated,
@@ -100,7 +100,7 @@ export async function executeInkcopBridgeTurn(
   };
 
   try {
-    markRunning();
+    await markRunning();
     progress(inProgress);
 
     const offlineTip = inkcopOfflineTip(deps.uiLanguage());
@@ -110,13 +110,13 @@ export async function executeInkcopBridgeTurn(
     } catch (error) {
       if (error instanceof InkcopAuthError) {
         handled = true;
-        appendBot(authTip);
+        await appendBot(authTip);
         deps.settleRun(runId, 'failed', authTip);
         return;
       }
       if (error instanceof InkcopOfflineError || error instanceof InkcopHttpError) {
         handled = true;
-        appendBot(offlineTip);
+        await appendBot(offlineTip);
         deps.settleRun(runId, 'failed', offlineTip);
         return;
       }
@@ -126,7 +126,7 @@ export async function executeInkcopBridgeTurn(
     const text = userTextOf(batch);
     if (text.length === 0) {
       handled = true;
-      appendBot('（空消息，未发送到 InkCop）');
+      await appendBot('（空消息，未发送到 InkCop）');
       deps.settleRun(runId, 'completed', null);
       return;
     }
@@ -143,19 +143,19 @@ export async function executeInkcopBridgeTurn(
     } catch (error) {
       if (error instanceof InkcopAuthError) {
         handled = true;
-        appendBot(authTip);
+        await appendBot(authTip);
         deps.settleRun(runId, 'failed', authTip);
         return;
       }
       if (error instanceof InkcopOfflineError) {
         handled = true;
-        appendBot(offlineTip);
+        await appendBot(offlineTip);
         deps.settleRun(runId, 'failed', offlineTip);
         return;
       }
       handled = true;
       const msg = error instanceof Error ? error.message : String(error);
-      appendBot(`连接 InkCop 失败：${msg}`);
+      await appendBot(`连接 InkCop 失败：${msg}`);
       deps.settleRun(runId, 'failed', msg);
       return;
     }
@@ -181,44 +181,47 @@ export async function executeInkcopBridgeTurn(
           onChunk: async (data) => {
             accumulated += data.text;
             if (bubbleId === null) {
-              bubbleId = appendBot(accumulated).id;
+              bubbleId = (await appendBot(accumulated)).id;
             } else {
-              updateBot(bubbleId, accumulated);
+              await updateBot(bubbleId, accumulated);
             }
           },
           onComplete: async (data) => {
             completedText = data.text;
             const finalText = data.text.length > 0 ? data.text : accumulated;
             if (bubbleId === null) {
-              if (finalText.length > 0) appendBot(finalText);
+              if (finalText.length > 0) await appendBot(finalText);
             } else {
-              updateBot(bubbleId, finalText);
+              await updateBot(bubbleId, finalText);
             }
           },
           onError: async (data) => {
             terminalError = data.message ?? data.error;
             const failText = terminalError ?? 'InkCop 返回错误';
             if (bubbleId === null) {
-              appendBot(failText);
+              await appendBot(failText);
             } else {
-              updateBot(bubbleId, accumulated.length > 0 ? `${accumulated}\n\n（失败：${failText}）` : failText);
+              await updateBot(
+                bubbleId,
+                accumulated.length > 0 ? `${accumulated}\n\n（失败：${failText}）` : failText,
+              );
             }
           },
         },
       );
     } catch (error) {
       if (error instanceof InkcopAuthError) {
-        appendBot(authTip);
+        await appendBot(authTip);
         deps.settleRun(runId, 'failed', authTip);
         return;
       }
       if (error instanceof InkcopOfflineError) {
-        appendBot(offlineTip);
+        await appendBot(offlineTip);
         deps.settleRun(runId, 'failed', offlineTip);
         return;
       }
       const msg = error instanceof Error ? error.message : String(error);
-      if (bubbleId === null) appendBot(`InkCop 通讯失败：${msg}`);
+      if (bubbleId === null) await appendBot(`InkCop 通讯失败：${msg}`);
       deps.settleRun(runId, 'failed', msg);
       return;
     }
@@ -229,14 +232,14 @@ export async function executeInkcopBridgeTurn(
     }
     // 无 chunk、仅 complete：上面 onComplete 已落气泡；若 complete 也无字则保持「进行中」结束为空答。
     if (completedText === null && bubbleId === null) {
-      appendBot('（InkCop 未返回内容）');
+      await appendBot('（InkCop 未返回内容）');
     }
     deps.settleRun(runId, 'completed', null);
   } catch (error) {
     deps.logger.error({ runId, err: error }, 'inkcop bridge turn crashed');
     const msg = error instanceof Error ? error.message : String(error);
     try {
-      appendBot(`InkCop 桥接异常：${msg}`);
+      await appendBot(`InkCop 桥接异常：${msg}`);
     } catch {
       // ignore secondary failure
     }

@@ -38,15 +38,15 @@ export async function runProfileCurationJob(deps: CurationJobDeps): Promise<void
   const store = deps.memory.profileStore;
   const payload = safeParsePayload(deps.job.payload_json);
   const principalKey = payload.principalKey ?? '';
-  const pending = store.pendingProposals(principalKey);
-  const activeItems = store.list('active', undefined, principalKey);
+  const pending = await store.pendingProposals(principalKey);
+  const activeItems = await store.list('active', undefined, principalKey);
   // A direct edit / retraction changes entries without a proposal; the card
   // must still be recompiled (docs/design/04-memory.md 画像整理).
-  const stale = store.cardIsStale(principalKey);
+  const stale = await store.cardIsStale(principalKey);
   if (pending.length === 0 && !stale) return;
   // D72 P4 / P6：没有内置模型、也没有可用于后台的外部 Agent 时跳过（提议
   // 留待下次整理），不产生失败 run。
-  const route = routeFor(deps, 'profile_curation', null);
+  const route = await routeFor(deps, 'profile_curation', null);
   if (route === null) {
     deps.logger.info(
       { pending: pending.length, stale, principalKey },
@@ -55,20 +55,20 @@ export async function runProfileCurationJob(deps: CurationJobDeps): Promise<void
     return;
   }
 
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId: null, // 全局唯一写入者（画像整理 loop 无所属 Bot）
     conversationId: null,
     loopType: 'profile_curation',
     triggerReason: 'background',
     triggerMessageIds: [],
   });
-  deps.runs.update(run.id, { status: 'running' });
+  await deps.runs.update(run.id, { status: 'running' });
 
   try {
     const { engine, modelRef: mainRef } = route;
     const output = await completeStructured<CurationOutput>({
       complete: (req) => engine.complete(req),
-      resolveRoute: () => routeFor(deps, 'profile_curation', null),
+      resolveRoute: async () => routeFor(deps, 'profile_curation', null),
       identity: { runId: run.id, botId: null, conversationId: null, loopType: 'profile_curation' },
       model: mainRef,
       systemPrompt: CURATION_PROMPT,
@@ -84,15 +84,15 @@ export async function runProfileCurationJob(deps: CurationJobDeps): Promise<void
       ],
       parametersSchema: curationParametersSchema,
       schema: curationOutputSchema,
-      onUsage: (usage) => recordLoopUsage(deps, run.id, 'profile_curation', mainRef, usage),
+      onUsage: async (usage) => recordLoopUsage(deps, run.id, 'profile_curation', mainRef, usage),
     });
 
-    applyOperations(deps, output, principalKey);
+    await applyOperations(deps, output, principalKey);
     const card = truncateToBudget(output.card, PROFILE_CARD_TOKEN_BUDGET);
-    store.setCard(card.text, principalKey);
-    deps.runs.update(run.id, { status: 'completed' });
+    await store.setCard(card.text, principalKey);
+    await deps.runs.update(run.id, { status: 'completed' });
   } catch (error) {
-    deps.runs.update(run.id, {
+    await deps.runs.update(run.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });
@@ -118,24 +118,30 @@ function safeParsePayload(payloadJson: string): { principalKey?: string } {
  * a valid curation outcome. Every operation is confined to the job's
  * principal bucket: items of another principal are out of reach.
  */
-function applyOperations(deps: CurationJobDeps, output: CurationOutput, principalKey: string): void {
+async function applyOperations(
+  deps: CurationJobDeps,
+  output: CurationOutput,
+  principalKey: string,
+): Promise<void> {
   const store = deps.memory.profileStore;
   /** The item must exist inside this job's principal bucket. */
-  const itemOfBucket = (itemId: string) => {
-    const item = store.getItem(itemId);
+  const itemOfBucket = async (itemId: string) => {
+    const item = await store.getItem(itemId);
     if (item === null || item.principalKey !== principalKey) return null;
     return item;
   };
   /** Evidence with the conversation backfilled from the message (BR-P07-010). */
-  const evidenceOf = (messageIds: string[]) =>
-    messageIds.map((messageId) => ({
-      messageId,
-      conversationId: deps.messages.getById(messageId)?.conversationId ?? null,
-    }));
+  const evidenceOf = async (messageIds: string[]) =>
+    Promise.all(
+      messageIds.map(async (messageId) => ({
+        messageId,
+        conversationId: (await deps.messages.getById(messageId))?.conversationId ?? null,
+      })),
+    );
   for (const operation of output.operations) {
     switch (operation.op) {
       case 'add': {
-        const proposal = store.getProposal(operation.proposalId);
+        const proposal = await store.getProposal(operation.proposalId);
         if (
           proposal === null ||
           proposal.op !== 'add' ||
@@ -154,29 +160,31 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
         };
         // Final gate: credentials never reach the shared profile either.
         if (containsCredential(operation.content)) {
-          store.markProposal(operation.proposalId, 'rejected', { reason: 'credential pattern' });
+          await store.markProposal(operation.proposalId, 'rejected', {
+            reason: 'credential pattern',
+          });
           continue;
         }
-        store.insert(
+        await store.insert(
           {
             category: operation.category,
             content: operation.content,
             source: payload.source ?? 'inferred',
-            evidence: evidenceOf(payload.evidenceMessageIds ?? []),
+            evidence: await evidenceOf(payload.evidenceMessageIds ?? []),
             contributedBy: proposal.botId,
             confidence: payload.confidence ?? 0.5,
             validUntil: payload.validUntil ?? null,
           },
           principalKey,
         );
-        store.markProposal(operation.proposalId, 'applied', {
+        await store.markProposal(operation.proposalId, 'applied', {
           op: 'add',
           category: operation.category,
         });
         break;
       }
       case 'update': {
-        const item = itemOfBucket(operation.itemId);
+        const item = await itemOfBucket(operation.itemId);
         if (item === null) {
           deps.logger.warn({ itemId: operation.itemId }, 'curation update: unknown item');
           continue;
@@ -184,37 +192,41 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
         // Credential gate on every content entry point (BR-P07-004): a hit
         // rejects the whole operation and the item keeps its original content.
         if (containsCredential(operation.content)) {
-          store.markProposal(operation.proposalId, 'rejected', { reason: 'credential pattern' });
+          await store.markProposal(operation.proposalId, 'rejected', {
+            reason: 'credential pattern',
+          });
           continue;
         }
-        store.updateContent(operation.itemId, operation.content, principalKey);
-        store.markProposal(operation.proposalId, 'applied', {
+        await store.updateContent(operation.itemId, operation.content, principalKey);
+        await store.markProposal(operation.proposalId, 'applied', {
           op: 'update',
           itemId: operation.itemId,
         });
         break;
       }
       case 'supersede': {
-        const item = itemOfBucket(operation.itemId);
+        const item = await itemOfBucket(operation.itemId);
         if (item === null) {
           deps.logger.warn({ itemId: operation.itemId }, 'curation supersede: unknown item');
           continue;
         }
         if (containsCredential(operation.content)) {
-          store.markProposal(operation.proposalId, 'rejected', { reason: 'credential pattern' });
+          await store.markProposal(operation.proposalId, 'rejected', {
+            reason: 'credential pattern',
+          });
           continue;
         }
-        const proposal = store.getProposal(operation.proposalId);
+        const proposal = await store.getProposal(operation.proposalId);
         const payload = proposal?.payload as
           | { source?: 'explicit' | 'inferred'; evidenceMessageIds?: string[]; confidence?: number }
           | undefined;
-        store.supersede(operation.itemId, principalKey);
-        store.insert(
+        await store.supersede(operation.itemId, principalKey);
+        await store.insert(
           {
             category: item.category,
             content: operation.content,
             source: payload?.source ?? item.source,
-            evidence: evidenceOf(
+            evidence: await evidenceOf(
               payload?.evidenceMessageIds ??
                 item.evidence.map((e) => e.messageId).filter((id): id is string => id !== null),
             ),
@@ -224,15 +236,15 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
           },
           principalKey,
         );
-        store.markProposal(operation.proposalId, 'applied', {
+        await store.markProposal(operation.proposalId, 'applied', {
           op: 'supersede',
           itemId: operation.itemId,
         });
         break;
       }
       case 'keep_both': {
-        const item = itemOfBucket(operation.itemId);
-        const proposal = store.getProposal(operation.proposalId);
+        const item = await itemOfBucket(operation.itemId);
+        const proposal = await store.getProposal(operation.proposalId);
         if (
           item === null ||
           proposal === null ||
@@ -249,12 +261,12 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
           evidenceMessageIds?: string[];
           confidence?: number;
         };
-        store.insert(
+        await store.insert(
           {
             category: item.category,
             content: payload.content ?? '',
             source: payload.source ?? 'inferred',
-            evidence: evidenceOf(payload.evidenceMessageIds ?? []),
+            evidence: await evidenceOf(payload.evidenceMessageIds ?? []),
             contributedBy: proposal.botId,
             confidence: payload.confidence ?? 0.5,
           },
@@ -274,14 +286,14 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
             sourcePrincipalId: principalKey.length > 0 ? principalKey : null,
           })
           .catch(() => {});
-        store.markProposal(operation.proposalId, 'applied', {
+        await store.markProposal(operation.proposalId, 'applied', {
           op: 'keep_both',
           itemId: operation.itemId,
         });
         break;
       }
       case 'reject': {
-        store.markProposal(operation.proposalId, 'rejected', { reason: operation.reason });
+        await store.markProposal(operation.proposalId, 'rejected', { reason: operation.reason });
         break;
       }
       default: {
@@ -291,15 +303,15 @@ function applyOperations(deps: CurationJobDeps, output: CurationOutput, principa
   }
   // Retract proposals that the model did not mention explicitly (this bucket
   // only — other principals' pending retracts belong to their own jobs).
-  for (const pending of store.pendingProposals(principalKey)) {
+  for (const pending of await store.pendingProposals(principalKey)) {
     if (pending.op === 'retract') {
       const target = pending.targetItemId;
-      const targetItem = target !== null ? itemOfBucket(target) : null;
+      const targetItem = target !== null ? await itemOfBucket(target) : null;
       if (target !== null && targetItem !== null) {
-        store.retract(target, principalKey);
-        store.markProposal(pending.id, 'applied', { op: 'retract', itemId: target });
+        await store.retract(target, principalKey);
+        await store.markProposal(pending.id, 'applied', { op: 'retract', itemId: target });
       } else {
-        store.markProposal(pending.id, 'applied', { op: 'retract', note: 'target gone' });
+        await store.markProposal(pending.id, 'applied', { op: 'retract', note: 'target gone' });
       }
     }
   }

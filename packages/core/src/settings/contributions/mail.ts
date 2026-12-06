@@ -30,8 +30,10 @@ function asStringList(value: unknown): string[] | undefined {
 }
 
 /** 已安装且声明了 mail 实例能力的插件。 */
-function mailPlugins(deps: AdapterDeps): PluginSummary[] {
-  return (deps.plugins?.list() ?? []).filter((plugin) => plugin.providesInstances.includes('mail'));
+async function mailPlugins(deps: AdapterDeps): Promise<PluginSummary[]> {
+  return ((await deps.plugins?.list()) ?? []).filter((plugin) =>
+    plugin.providesInstances.includes('mail'),
+  );
 }
 
 function pluginOptions(plugins: readonly PluginSummary[]): SettingOption[] {
@@ -42,15 +44,15 @@ function pluginOptions(plugins: readonly PluginSummary[]): SettingOption[] {
 }
 
 export const mailPluginAdapter = (deps: AdapterDeps): ItemAdapter => ({
-  read: (_item, target, focus) => {
+  read: async (_item, target, focus) => {
     if (deps.plugins === undefined) {
       return snapshot('unknown', null, '插件模块未就绪');
     }
-    const candidates = mailPlugins(deps);
+    const candidates = await mailPlugins(deps);
     if (candidates.length === 0) {
       return snapshot('unconfigured', null, '还没有安装邮件插件');
     }
-    const bot = target.botId !== null ? deps.bots.get(target.botId) : null;
+    const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
     const enabledIds = new Set(bot?.profile.runtime.plugin_ids ?? []);
     const focused = str(focus?.plugin);
     const selected =
@@ -70,15 +72,15 @@ export const mailPluginAdapter = (deps: AdapterDeps): ItemAdapter => ({
       summary,
     );
   },
-  options: (field) => (field.name === 'plugin' ? pluginOptions(mailPlugins(deps)) : []),
-  normalize: (_item, values) => {
+  options: async (field) => (field.name === 'plugin' ? pluginOptions(await mailPlugins(deps)) : []),
+  normalize: async (_item, values) => {
     if (deps.plugins === undefined) {
       return { ok: false, message: '插件模块未就绪，暂时不能修改邮件插件' };
     }
     if (!('plugin' in values)) return { ok: true, values };
     const pluginId = str(values.plugin);
     if (pluginId === undefined) return { ok: false, message: '缺少邮件插件 id' };
-    if (!mailPlugins(deps).some((plugin) => plugin.id === pluginId)) {
+    if (!(await mailPlugins(deps)).some((plugin) => plugin.id === pluginId)) {
       return { ok: false, message: `没有这个邮件插件：${pluginId}` };
     }
     return { ok: true, values: { ...values, plugin: pluginId } };
@@ -86,11 +88,11 @@ export const mailPluginAdapter = (deps: AdapterDeps): ItemAdapter => ({
 });
 
 export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
-  read: (_item, target, focus) => {
+  read: async (_item, target, focus) => {
     if (deps.mail === undefined) {
       return snapshot('unknown', null, '邮件模块未就绪');
     }
-    const accounts = deps.mail.list();
+    const accounts = await deps.mail.list();
     if (accounts.length === 0) {
       return snapshot('unconfigured', null, '还没有配置好的邮箱');
     }
@@ -111,9 +113,9 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
       summary,
     );
   },
-  options: (field) => {
+  options: async (field) => {
     if (deps.mail === undefined) return [];
-    const accounts = deps.mail.list();
+    const accounts = await deps.mail.list();
     if (field.name === 'account') {
       return accounts.map((account) => ({
         value: account.id,
@@ -121,14 +123,14 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
       }));
     }
     if (field.name === 'bots') {
-      return (deps.bots.listActive?.() ?? []).map((bot) => ({
+      return ((await deps.bots.listActive?.()) ?? []).map((bot) => ({
         value: bot.id,
         label: clean(bot.name),
       }));
     }
     return [];
   },
-  normalize: (_item, values) => {
+  normalize: async (_item, values) => {
     if (deps.mail === undefined) {
       return { ok: false, message: '邮件模块未就绪，暂时不能修改邮箱绑定' };
     }
@@ -136,7 +138,7 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     if ('account' in next) {
       const accountId = str(next.account);
       if (accountId === undefined) return { ok: false, message: '缺少邮箱 id' };
-      if (!deps.mail.list().some((account) => account.id === accountId)) {
+      if (!(await deps.mail.list()).some((account) => account.id === accountId)) {
         return { ok: false, message: `没有这个邮箱：${accountId}` };
       }
       next.account = accountId;
@@ -144,11 +146,12 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     if ('bots' in next) {
       const botIds = asStringList(next.bots);
       if (botIds === undefined) return { ok: false, message: 'bots 应为 Bot id 列表' };
-      const unknown = botIds.find((id) => {
-        const bot = deps.bots.get(id);
-        return bot === null || bot.status !== 'active';
-      });
-      if (unknown !== undefined) return { ok: false, message: `没有这个 Bot：${unknown}` };
+      for (const id of botIds) {
+        const bot = await deps.bots.get(id);
+        if (bot === null || bot.status !== 'active') {
+          return { ok: false, message: `没有这个 Bot：${id}` };
+        }
+      }
       next.bots = botIds;
     }
     return { ok: true, values: next };

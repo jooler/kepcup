@@ -11,7 +11,7 @@ export interface LoopUsageDeps {
  * for external-agent rows whose owning bot is known (审查 C5); built-in rows
  * keep the pre-P6 bot-less attribution.
  */
-export function recordLoopUsage(
+export async function recordLoopUsage(
   deps: LoopUsageDeps,
   runId: string,
   loopType: LoopType,
@@ -24,10 +24,10 @@ export function recordLoopUsage(
     costUsd: number | null;
   } | null,
   botId: string | null = null,
-): void {
+): Promise<void> {
   if (!usage) return;
   const index = modelRef.indexOf('/');
-  deps.usage.record({
+  await deps.usage.record({
     runId,
     botId,
     conversationId: null,

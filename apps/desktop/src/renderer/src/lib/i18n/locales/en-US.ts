@@ -1022,7 +1022,7 @@ export const enUS = {
   'approvals.foldedFailed': 'Failed (no effect)',
   'approvals.focusHint': 'Enter to approve · Esc to deny',
   'chats.confirmModeBanner':
-    'Confirm-each-command mode is on: {reason}. Every bot command needs your approval before it runs.',
+    'Sandbox unavailable ({reason}): allowlisted read-only commands and safe commands confined to the working path run directly; everything else runs outside the sandbox after your approval.',
   'sidebar.pendingSuffix': 'Needs approval',
   'rightPanel.tabAccess': 'Access',
   'rightPanel.grantsEmpty': 'This chat has no active access grants.',
@@ -1110,7 +1110,7 @@ export const enUS = {
     "This command can't be added to the allowlist: {reason}. You can approve just this once.",
   'allowlist.addFailed': "Couldn't add to allowlist",
   'settings.sandboxNoteP03':
-    'When the sandbox is unavailable, confirm-each-command mode turns on: each command runs outside the sandbox after you approve it.',
+    'Sandbox unavailable: allowlisted read-only commands and safe commands confined to the working path run directly; everything else runs outside the sandbox only after you confirm.',
   'workdirs.selector': 'Working directory',
   'workdirs.none': 'Choose a working directory…',
   'workdirs.missingWarning': 'Directory unavailable (moved or deleted)',
@@ -1476,6 +1476,12 @@ export const enUS = {
   'settings.envRecheckDone': 'Check complete',
   'settings.envUnhealthy': 'This installation failed its health check. Try reinstalling.',
   'settings.envActionFailed': 'Action failed',
+  'settings.envAskButler': 'Ask the butler to fix this',
+  'settings.envAskButlerBusy': 'Sending to the butler…',
+  'settings.envAskButlerSent': 'Sent the environment report to the butler',
+  'settings.envAskButlerFailed': 'Could not reach the butler: {reason}',
+  'settings.envAskButlerNeedsSetup':
+    'The butler has no model configured yet. Finish model setup, then try again.',
   'chats.errorCode.ENV_ITEM_UNKNOWN': 'Unknown environment item',
   'chats.errorCode.ENV_ITEM_UNSUPPORTED_PLATFORM':
     'Automatic installation of this item is not supported on the current platform',
@@ -2692,10 +2698,13 @@ export const enUS = {
   'prompt.skip': 'Skip',
   'skills.enhancedHint': 'Requires enhanced sandbox: {hint}',
   'settings.generalSection': 'General',
-  // Collapsed entries (2026-11): advanced task engine + chat display settings (sub views).
+  // Collapsed entries: advanced task / conversation engine + chat display settings (sub views).
   'settings.taskEngineAdvanced': 'Advanced task engine settings',
   'settings.taskEngineAdvancedHint':
-    'Idle-loop guard, inactivity timeout, max run time and token soft budget for long tasks',
+    'How a task run is shown, plus idle-loop guard, inactivity timeout, max run time and token soft budget for long tasks',
+  'settings.conversationEngineAdvanced': 'Advanced conversation engine settings',
+  'settings.conversationEngineAdvancedHint':
+    'Automatic compaction, round and context thresholds, rounds to keep, and the emergency legacy window',
   'settings.chatDisplaySettings': 'Conversation display settings',
   'settings.chatDisplaySettingsHint':
     'Choose what appears in the conversation list: checked notifications and process cards stay visible; unchecked ones still appear while unread',

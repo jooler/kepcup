@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { AppError } from '@kepcup/shared';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 import { ReactionsService } from '../../src/domain/reactions.js';
@@ -31,22 +32,22 @@ function makeRig(): { db: SqliteDatabase; reactions: ReactionsService } {
   });
   runMigrations(db, migrationsUrl('main'));
   const clock: Clock = { now: () => 1_000 };
-  return { db, reactions: new ReactionsService(db, clock) };
+  return { db, reactions: new ReactionsService(createSqliteDatabase(db), clock) };
 }
 
 describe('ReactionsService', () => {
-  it('sets, aggregates and reports mine per (message, emoji)', () => {
+  it('sets, aggregates and reports mine per (message, emoji)', async () => {
     const { db, reactions } = makeRig();
     try {
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
-      reactions.set('local', 'conv_1', 'msg_a', 'client-2', '👍');
-      reactions.set('local', 'conv_1', 'msg_a', 'client-3', '❤️');
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-2', '👍');
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-3', '❤️');
       // emoji 列 BINARY 排序（❤️ U+2764 < 👍 U+1F44D）。
-      expect(reactions.list('local', 'conv_1', 'client-1')).toEqual([
+      expect(await reactions.list('local', 'conv_1', 'client-1')).toEqual([
         { messageId: 'msg_a', emoji: '❤️', count: 1, mine: false },
         { messageId: 'msg_a', emoji: '👍', count: 2, mine: true },
       ]);
-      expect(reactions.list('local', 'conv_1', 'client-3')).toEqual([
+      expect(await reactions.list('local', 'conv_1', 'client-3')).toEqual([
         { messageId: 'msg_a', emoji: '❤️', count: 1, mine: true },
         { messageId: 'msg_a', emoji: '👍', count: 2, mine: false },
       ]);
@@ -66,12 +67,12 @@ describe('ReactionsService', () => {
     }
   });
 
-  it('re-sets switch the emoji (one reaction per client per message)', () => {
+  it('re-sets switch the emoji (one reaction per client per message)', async () => {
     const { db, reactions } = makeRig();
     try {
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', '🎉');
-      expect(reactions.list('local', 'conv_1', 'client-1')).toEqual([
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', '🎉');
+      expect(await reactions.list('local', 'conv_1', 'client-1')).toEqual([
         { messageId: 'msg_a', emoji: '🎉', count: 1, mine: true },
       ]);
     } finally {
@@ -79,74 +80,90 @@ describe('ReactionsService', () => {
     }
   });
 
-  it('null cancels; cancelling a missing reaction is a no-op', () => {
+  it('null cancels; cancelling a missing reaction is a no-op', async () => {
     const { db, reactions } = makeRig();
     try {
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', null);
-      expect(reactions.list('local', 'conv_1', 'client-1')).toEqual([]);
-      expect(() => reactions.set('local', 'conv_1', 'msg_a', 'client-1', null)).not.toThrow();
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', null);
+      expect(await reactions.list('local', 'conv_1', 'client-1')).toEqual([]);
+      await expect(
+        reactions.set('local', 'conv_1', 'msg_a', 'client-1', null),
+      ).resolves.toBeUndefined();
       expect(db.prepare('select count(*) as n from message_reactions').get()).toEqual({ n: 0 });
     } finally {
       closeDatabase(db);
     }
   });
 
-  it('rejects emojis outside the fixed whitelist', () => {
+  it('rejects emojis outside the fixed whitelist', async () => {
     const { db, reactions } = makeRig();
     try {
-      expect(() => reactions.set('local', 'conv_1', 'msg_a', 'client-1', '🤠')).toThrow(AppError);
-      expect(() => reactions.set('local', 'conv_1', 'msg_a', 'client-1', 'thumbs-up')).toThrow(AppError);
-      expect(() => reactions.set('local', 'conv_1', 'msg_a', 'client-1', '')).toThrow(AppError);
+      await expect(reactions.set('local', 'conv_1', 'msg_a', 'client-1', '🤠')).rejects.toThrow(
+        AppError,
+      );
+      await expect(
+        reactions.set('local', 'conv_1', 'msg_a', 'client-1', 'thumbs-up'),
+      ).rejects.toThrow(AppError);
+      await expect(reactions.set('local', 'conv_1', 'msg_a', 'client-1', '')).rejects.toThrow(
+        AppError,
+      );
     } finally {
       closeDatabase(db);
     }
   });
 
-  it('isolates local vs team:<hash> scopes even for identical ids', () => {
+  it('isolates local vs team:<hash> scopes even for identical ids', async () => {
     const { db, reactions } = makeRig();
     try {
-      reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
-      reactions.set('team:0123456789abcdef', 'conv_1', 'msg_a', 'client-1', '👎');
-      expect(reactions.list('local', 'conv_1', 'client-1')).toEqual([
+      await reactions.set('local', 'conv_1', 'msg_a', 'client-1', '👍');
+      await reactions.set('team:0123456789abcdef', 'conv_1', 'msg_a', 'client-1', '👎');
+      expect(await reactions.list('local', 'conv_1', 'client-1')).toEqual([
         { messageId: 'msg_a', emoji: '👍', count: 1, mine: true },
       ]);
-      expect(reactions.list('team:0123456789abcdef', 'conv_1', 'client-1')).toEqual([
+      expect(await reactions.list('team:0123456789abcdef', 'conv_1', 'client-1')).toEqual([
         { messageId: 'msg_a', emoji: '👎', count: 1, mine: true },
       ]);
-      expect(() => reactions.set('team:zzzz', 'conv_1', 'msg_a', 'client-1', '👍')).toThrow(AppError);
-      expect(() => reactions.list('conv_1', 'conv_1', 'client-1')).toThrow(AppError);
+      await expect(reactions.set('team:zzzz', 'conv_1', 'msg_a', 'client-1', '👍')).rejects.toThrow(
+        AppError,
+      );
+      await expect(reactions.list('conv_1', 'conv_1', 'client-1')).rejects.toThrow(AppError);
     } finally {
       closeDatabase(db);
     }
   });
 
-  it('keeps conversations apart and tolerates unknown (team) messages', () => {
+  it('keeps conversations apart and tolerates unknown (team) messages', async () => {
     const { db, reactions } = makeRig();
     try {
       // 团队消息不在本机 messages 表也能点（不校验消息存在，§6.6）。
-      reactions.set('team:fedcba9876543210', 'srv_conv_1', 'srv_msg_1', 'client-1', '✅');
-      reactions.set('team:fedcba9876543210', 'srv_conv_2', 'srv_msg_2', 'client-1', '🔥');
-      expect(reactions.list('team:fedcba9876543210', 'srv_conv_1', 'client-1')).toEqual([
+      await reactions.set('team:fedcba9876543210', 'srv_conv_1', 'srv_msg_1', 'client-1', '✅');
+      await reactions.set('team:fedcba9876543210', 'srv_conv_2', 'srv_msg_2', 'client-1', '🔥');
+      expect(await reactions.list('team:fedcba9876543210', 'srv_conv_1', 'client-1')).toEqual([
         { messageId: 'srv_msg_1', emoji: '✅', count: 1, mine: true },
       ]);
-      expect(reactions.list('team:fedcba9876543210', 'srv_conv_2', 'client-1')).toEqual([
+      expect(await reactions.list('team:fedcba9876543210', 'srv_conv_2', 'client-1')).toEqual([
         { messageId: 'srv_msg_2', emoji: '🔥', count: 1, mine: true },
       ]);
-      expect(reactions.list('team:fedcba9876543210', 'srv_conv_missing', 'client-1')).toEqual([]);
+      expect(await reactions.list('team:fedcba9876543210', 'srv_conv_missing', 'client-1')).toEqual(
+        [],
+      );
     } finally {
       closeDatabase(db);
     }
   });
 
-  it('enforces length limits on scope / ids', () => {
+  it('enforces length limits on scope / ids', async () => {
     const { db, reactions } = makeRig();
     try {
-      expect(() => reactions.set('local', 'c'.repeat(129), 'msg_a', 'client-1', '👍')).toThrow(AppError);
-      expect(() => reactions.set('local', 'conv_1', 'm'.repeat(129), 'client-1', '👍')).toThrow(AppError);
-      expect(() =>
+      await expect(
+        reactions.set('local', 'c'.repeat(129), 'msg_a', 'client-1', '👍'),
+      ).rejects.toThrow(AppError);
+      await expect(
+        reactions.set('local', 'conv_1', 'm'.repeat(129), 'client-1', '👍'),
+      ).rejects.toThrow(AppError);
+      await expect(
         reactions.set(`team:${'a'.repeat(40)}`, 'conv_1', 'msg_a', 'client-1', '👍'),
-      ).toThrow(AppError);
+      ).rejects.toThrow(AppError);
     } finally {
       closeDatabase(db);
     }

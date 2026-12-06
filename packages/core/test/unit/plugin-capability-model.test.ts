@@ -7,10 +7,7 @@ import { buildPluginFixture } from '@kepcup/testkit';
 import { BotsService } from '../../src/domain/bots.js';
 import { MediaService } from '../../src/media/service.js';
 import { bindPluginsMethods } from '../../src/rpc/plugins-bindings.js';
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { createCapabilityModelMaterializer } from '../../src/plugins/materializers/capability-model.js';
 import { createMediaEntrySource } from '../../src/plugins/media-entry-source.js';
@@ -42,24 +39,21 @@ const noopLogger = { info() {}, warn() {}, error() {}, debug() {}, child: () => 
 function makeSecrets() {
   const values = new Map<string, string>();
   return {
-    hasValue: (name: string) => values.has(name),
-    getValue: (name: string) => values.get(name) ?? null,
-    setValue: (name: string, value: string) => void values.set(name, value),
-    removeValue: (name: string) => void values.delete(name),
-    names: () => [...values.keys()],
+    hasValue: async (name: string) => values.has(name),
+    getValue: async (name: string) => values.get(name) ?? null,
+    setValue: async (name: string, value: string) => void values.set(name, value),
+    removeValue: async (name: string) => void values.delete(name),
+    names: async () => [...values.keys()],
     size: () => values.size,
   };
 }
 
-function makeRig() {
+async function makeRig() {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   let tick = 0;
   const clock: Clock = { now: () => 5_000_000 + tick++ };
   const secrets = makeSecrets();
@@ -107,7 +101,9 @@ function makeRig() {
   registry.attachInstanceTeardown((pluginId) => pluginInstances.deleteAllOf(pluginId));
   pluginInstances.registerMaterializer('capability-model', createCapabilityModelMaterializer());
   const bots = new BotsService(db, clock);
-  bots.attachPluginDirectory({ installed: (pluginId) => store.get(pluginId) !== null });
+  bots.attachPluginDirectory({
+    installed: async (pluginId) => (await store.get(pluginId)) !== null,
+  });
   // settings 仅条目路径用到（DEV-133：capabilityModels 无 image / video 键——
   // 生成能力走插件条目，这里不再有全局生成槽位）。
   const settings = {
@@ -141,7 +137,7 @@ function makeRig() {
       registry,
       instances: instanceStore,
       secrets: { getValue: secrets.getValue },
-      botRuntimeOf: (botId) => bots.get(botId)?.profile.runtime ?? null,
+      botRuntimeOf: async (botId) => (await bots.get(botId))?.profile.runtime ?? null,
       logger: noopLogger,
     }),
   );
@@ -281,7 +277,7 @@ function entrySourceOf(rig: Awaited<ReturnType<typeof makeRig>>) {
     registry: rig.registry,
     instances: rig.instanceStore,
     secrets: { getValue: rig.secrets.getValue },
-    botRuntimeOf: (botId) => rig.bots.get(botId)?.profile.runtime ?? null,
+    botRuntimeOf: async (botId) => (await rig.bots.get(botId))?.profile.runtime ?? null,
     logger: noopLogger,
   });
 }
@@ -294,7 +290,7 @@ const okArkVision = (async () =>
 
 describe('capability-model 安装管线（D124）', () => {
   it('条目 engine 未注册 → 拒装（PLUGIN_ENGINE_UNKNOWN，错误信息列出已注册引擎）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await buildPluginFixture({
       dir: path.join(rig.home, 'pkg-unknown'),
       id: 'io.test/unknown',
@@ -326,13 +322,13 @@ describe('capability-model 安装管线（D124）', () => {
         via: 'file',
       }),
     ).rejects.toThrow(/dashscope/);
-    expect(rig.store.get('io.test/unknown')).toBeNull();
+    expect(await rig.store.get('io.test/unknown')).toBeNull();
   });
 
   it('DEV-133：条目能力不在引擎支持范围内 → 拒装（PLUGIN_INVALID）', async () => {
     // 内置厂商引擎不再承载图像 / 视频生成（能力统一归执行型插件条目）——
     // 旧式 manifest 仍把 image / video 条目绑到引擎时安装 / 更新即拒绝。
-    const rig = makeRig();
+    const rig = await makeRig();
     const fixture = await buildPluginFixture({
       dir: path.join(rig.home, 'pkg-mismatch'),
       id: 'io.test/mismatch',
@@ -364,7 +360,7 @@ describe('capability-model 安装管线（D124）', () => {
         via: 'file',
       }),
     ).rejects.toThrow(/条目声明的能力不在引擎支持范围内/);
-    expect(rig.store.get('io.test/mismatch')).toBeNull();
+    expect(await rig.store.get('io.test/mismatch')).toBeNull();
   });
 
   it('DEV-133：更新路径同样拒绝引擎能力错配（本地同 id 重装即更新，已装版本不变）', async () => {
@@ -372,7 +368,7 @@ describe('capability-model 安装管线（D124）', () => {
     // 两个入口都在一切持久化写入之前跑 #assertEnginesKnown——旧式 image 引擎条目
     // 不能借更新混进已装清单。初始版本显式给 0.5.0（夹具缺省是 1.0.0），升级包
     // 1.0.0 被拒后已装行必须原样不动。
-    const rig = makeRig();
+    const rig = await makeRig();
     await installPlugin(rig, {
       ...ARK_MANIFEST,
       version: '0.5.0',
@@ -394,7 +390,12 @@ describe('capability-model 安装管线（D124）', () => {
               model: 'doubao-seed-2-1-pro',
               engine: 'volcengine-ark',
             },
-            { id: 'm2', capability: 'image', model: 'doubao-seedream-4-0', engine: 'volcengine-ark' },
+            {
+              id: 'm2',
+              capability: 'image',
+              model: 'doubao-seedream-4-0',
+              engine: 'volcengine-ark',
+            },
           ],
         },
       } as never,
@@ -408,15 +409,15 @@ describe('capability-model 安装管线（D124）', () => {
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_INVALID' });
     // 校验先于一切写入：已装清单仍是旧版本（条目账本不变）。
-    expect(rig.store.get('io.test/ark')?.version).toBe('0.5.0');
-    expect(rig.store.refs('io.test/ark', 'capability-model')).toEqual(['seedream']);
+    expect((await rig.store.get('io.test/ark'))?.version).toBe('0.5.0');
+    expect(await rig.store.refs('io.test/ark', 'capability-model')).toEqual(['seedream']);
   });
 
   it('已知引擎安装成功：条目记入 plugin_items 账本（kind capability-model）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
-    expect(rig.store.refs('io.test/ark', 'capability-model')).toEqual(['seedream']);
-    const summary = rig.registry.list().find((plugin) => plugin.id === 'io.test/ark');
+    expect(await rig.store.refs('io.test/ark', 'capability-model')).toEqual(['seedream']);
+    const summary = (await rig.registry.list()).find((plugin) => plugin.id === 'io.test/ark');
     expect(summary?.providesInstances).toContain('capability-model');
     // 插件卡的 counts / items 保持固定五键口径（条目清单走 listCapabilityEntries）。
     expect(summary?.items.some((item) => item.kind === ('capability-model' as never))).toBe(false);
@@ -424,9 +425,9 @@ describe('capability-model 安装管线（D124）', () => {
   });
 
   it('更新引入未知引擎条目 → 拒绝（本地同 id 重装 = 更新流；旧版本原样保留）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
-    const before = rig.store.get('io.test/ark');
+    const before = await rig.store.get('io.test/ark');
     expect(before?.version).toBe('1.0.0');
     const fixture = await buildPluginFixture({
       dir: path.join(rig.home, 'pkg-update-unknown'),
@@ -451,7 +452,7 @@ describe('capability-model 安装管线（D124）', () => {
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_UNKNOWN' });
     // 拒绝路径不碰旧版本（任何持久化写入之前拒绝）。
-    const after = rig.store.get('io.test/ark');
+    const after = await rig.store.get('io.test/ark');
     expect(after?.version).toBe('1.0.0');
     expect(after?.state).toBe('installed');
   });
@@ -459,7 +460,7 @@ describe('capability-model 安装管线（D124）', () => {
 
 describe('capability-model 实例 materializer（D124）', () => {
   it('实例落库：config_json 存非敏感值，敏感值入 secrets，标题取插件名', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     const instance = await rig.pluginInstances.create(
       'io.test/ark',
@@ -472,11 +473,11 @@ describe('capability-model 实例 materializer（D124）', () => {
     expect(instance.storedSensitiveKeys).toEqual(['apiKey']);
     // secrets 名沿用 D105 规则：plugin:{pluginId}:instance:{instanceId}:{key}。
     const secretName = `plugin:io_dtest_sark:instance:${instance.id}:apiKey`;
-    expect(rig.secrets.getValue(secretName)).toBe('sk-live');
+    expect(await rig.secrets.getValue(secretName)).toBe('sk-live');
   });
 
   it('实例删除：行与 secrets 一并清掉（前缀扫描）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     const instance = await rig.pluginInstances.create(
       'io.test/ark',
@@ -485,23 +486,23 @@ describe('capability-model 实例 materializer（D124）', () => {
     );
     expect(rig.secrets.size()).toBe(1);
     await rig.pluginInstances.delete(instance.id);
-    expect(rig.instanceStore.list('io.test/ark')).toHaveLength(0);
+    expect(await rig.instanceStore.list('io.test/ark')).toHaveLength(0);
     expect(rig.secrets.size()).toBe(0);
   });
 
   it('卸载插件：实例级联回滚（行 + secrets + 账本条目全部消失）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     await rig.pluginInstances.create('io.test/ark', { apiKey: 'sk-live' }, 'capability-model');
     await rig.registry.uninstall('io.test/ark');
-    expect(rig.store.get('io.test/ark')).toBeNull();
-    expect(rig.instanceStore.list('io.test/ark')).toHaveLength(0);
-    expect(rig.store.refs('io.test/ark', 'capability-model')).toEqual([]);
+    expect(await rig.store.get('io.test/ark')).toBeNull();
+    expect(await rig.instanceStore.list('io.test/ark')).toHaveLength(0);
+    expect(await rig.store.refs('io.test/ark', 'capability-model')).toEqual([]);
     expect(rig.secrets.size()).toBe(0);
   });
 
   it('materializer 直拒未注册引擎（防降级场景）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     const materializer = createCapabilityModelMaterializer();
     await expect(
@@ -519,7 +520,7 @@ describe('capability-model 实例 materializer（D124）', () => {
           },
         } as never,
         values: {},
-        readStoredSecret: () => null,
+        readStoredSecret: async () => null,
       }),
     ).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_UNKNOWN' });
   });
@@ -527,7 +528,7 @@ describe('capability-model 实例 materializer（D124）', () => {
 
 describe('plugins.* 能力模型条目 RPC（D124）', () => {
   it('plugins.testCapabilityEntry：按条目能力走同款探针，keyOverride 未保存先测', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     await rig.pluginInstances.create('io.test/ark', { apiKey: 'sk-saved' }, 'capability-model');
     // 注入 fetch seam（方舟视觉端点返回文本）。
@@ -542,7 +543,7 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
         registry: rig.registry,
         instances: rig.instanceStore,
         secrets: { getValue: rig.secrets.getValue },
-        botRuntimeOf: (botId) => rig.bots.get(botId)?.profile.runtime ?? null,
+        botRuntimeOf: async (botId) => (await rig.bots.get(botId))?.profile.runtime ?? null,
         logger: noopLogger,
       }),
     );
@@ -578,7 +579,7 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('plugins.listCapabilityEntries：实例状态与凭据齐备口径（configured）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
     const before = await rig.bindings['plugins.listCapabilityEntries']!.handle(undefined);
     expect(before.plugins).toHaveLength(1);
@@ -608,9 +609,9 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('plugins.setBotCapabilityEntries：未知 ref 整批拒绝并列出违规项；合法写入 capability_entries', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
-    const bot = rig.bots.create({ identity: { name: '测试 Bot' } });
+    const bot = await rig.bots.create({ identity: { name: '测试 Bot' } });
     // 未知插件 + 已装插件的未知条目：一次性列出，且两种原因分开（未安装 ≠ 条目不存在）。
     const rejection = await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
@@ -634,7 +635,7 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
         { plugin: 'io.test/ark', entry: 'seedream' }, // 重复勾选折叠
       ],
     });
-    expect(rig.bots.get(bot.id)?.profile.runtime.capability_entries).toEqual([
+    expect((await rig.bots.get(bot.id))?.profile.runtime.capability_entries).toEqual([
       { plugin: 'io.test/ark', entry: 'seedream' },
     ]);
     expect(rig.events.some((event) => event.name === 'bot.updated')).toBe(true);
@@ -642,9 +643,9 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('条目解析链端到端：Bot 勾选条目后媒体调用走插件实例凭据（卸载后回退全局槽位）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
-    const bot = rig.bots.create({ identity: { name: '测试 Bot' } });
+    const bot = await rig.bots.create({ identity: { name: '测试 Bot' } });
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       entries: [{ plugin: 'io.test/ark', entry: 'seedream' }],
@@ -664,12 +665,12 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
       registry: rig.registry,
       instances: rig.instanceStore,
       secrets: { getValue: rig.secrets.getValue },
-      botRuntimeOf: (botId) => rig.bots.get(botId)?.profile.runtime ?? null,
+      botRuntimeOf: async (botId) => (await rig.bots.get(botId))?.profile.runtime ?? null,
       logger: noopLogger,
     });
     expect(await source.entriesFor(bot.id, 'multimodal')).toEqual([]);
     // 勾选 plugin_ids 后条目生效（条目 model / 引擎 / 唯一实例解析）。
-    rig.bots.setPluginIds(bot.id, ['io.test/ark']);
+    await rig.bots.setPluginIds(bot.id, ['io.test/ark']);
     const entries = await source.entriesFor(bot.id, 'multimodal');
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
@@ -689,10 +690,10 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('entriesFor 有效集第三闸：全局停用插件 → 条目不消费；重新启用恢复（60 决策 5「已安装启用」）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installArk(rig);
-    const bot = rig.bots.create({ identity: { name: '测试 Bot' } });
-    rig.bots.setPluginIds(bot.id, ['io.test/ark']);
+    const bot = await rig.bots.create({ identity: { name: '测试 Bot' } });
+    await rig.bots.setPluginIds(bot.id, ['io.test/ark']);
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       entries: [{ plugin: 'io.test/ark', entry: 'seedream' }],
@@ -707,10 +708,10 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('entriesFor 输出序：插件内按条目声明序（勾选序不影响回退默认条目，60 §4 ① 内排序）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installPlugin(rig, TWO_MANIFEST);
-    const bot = rig.bots.create({ identity: { name: '测试 Bot' } });
-    rig.bots.setPluginIds(bot.id, ['io.test/two']);
+    const bot = await rig.bots.create({ identity: { name: '测试 Bot' } });
+    await rig.bots.setPluginIds(bot.id, ['io.test/two']);
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       // 勾选序 beta → alpha（与声明序相反）。
@@ -727,7 +728,7 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('capabilityInstanceOf 数据型口径不变：引擎 / 条目取声明序首个（不因能力不同改道）', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installPlugin(rig, MIXED_MANIFEST);
     const instance = await rig.pluginInstances.create(
       'io.test/mixed',
@@ -744,10 +745,10 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
   });
 
   it('混合插件（runtime + 数据型条目）：执行体来源逐条判定，engine 条目不被送进插件进程', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     await installPlugin(rig, MIXED_RUNTIME_MANIFEST, [{ name: 'main.mjs', data: 'export {};\n' }]);
-    const bot = rig.bots.create({ identity: { name: '测试 Bot' } });
-    rig.bots.setPluginIds(bot.id, [MIXED_RUNTIME_ID]);
+    const bot = await rig.bots.create({ identity: { name: '测试 Bot' } });
+    await rig.bots.setPluginIds(bot.id, [MIXED_RUNTIME_ID]);
     await rig.bindings['plugins.setBotCapabilityEntries']!.handle({
       botId: bot.id,
       entries: [
@@ -793,7 +794,9 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
       { entryId: 'plugin-img', engine: null, source: 'plugin', configured: true },
     ]);
     // 删掉插件条目的必填凭据：只有 plugin-img 变「未配置」，引擎条目的 apiKey 不受影响。
-    rig.secrets.removeValue(pluginInstanceSecretName(MIXED_RUNTIME_ID, instance.id, 'pluginKey'));
+    await rig.secrets.removeValue(
+      pluginInstanceSecretName(MIXED_RUNTIME_ID, instance.id, 'pluginKey'),
+    );
     const afterRemoval = (await rig.bindings['plugins.listCapabilityEntries']!.handle(
       undefined,
     )) as typeof listed;
@@ -822,7 +825,7 @@ describe('plugins.* 能力模型条目 RPC（D124）', () => {
         registry: rig.registry,
         instances: rig.instanceStore,
         secrets: { getValue: rig.secrets.getValue },
-        botRuntimeOf: (botId) => rig.bots.get(botId)?.profile.runtime ?? null,
+        botRuntimeOf: async (botId) => (await rig.bots.get(botId))?.profile.runtime ?? null,
         logger: noopLogger,
         hostedAdapterOf: () =>
           ({

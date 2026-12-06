@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { settingsSchema, type ProviderInstance, type Settings, type TaskLoopSettings } from '@kepcup/shared';
+import {
+  settingsSchema,
+  type ProviderInstance,
+  type Settings,
+  type TaskLoopSettings,
+} from '@kepcup/shared';
 import { PiEngine } from '../../src/agent/pi-engine.js';
 import { SCREENSHOT_OMITTED_NOTE } from '../../src/agent/tool-execution.js';
 import type { EffectRecorder } from '../../src/agent/effects/recorder.js';
@@ -173,7 +178,7 @@ function stubFetch(log: FetchLog, answer: (call: number) => Response): void {
 /** Effects recorder that only counts `begin` (ledger rows start before execution). */
 function effectSpy(beginCalls: Array<{ tool: string }>): EffectRecorder {
   return {
-    begin: ({ tool }) => {
+    begin: async ({ tool }) => {
       beginCalls.push({ tool: tool.name });
       return null;
     },
@@ -220,7 +225,10 @@ function collectEvents(handle: ReturnType<PiEngine['startRun']>): EngineEvent[] 
   return events;
 }
 
-const payloadsOf = (events: EngineEvent[], type: EngineEvent['type']): Array<Record<string, unknown>> =>
+const payloadsOf = (
+  events: EngineEvent[],
+  type: EngineEvent['type'],
+): Array<Record<string, unknown>> =>
   events
     .filter((event) => event.type === type)
     .map((event) => event.payload as Record<string, unknown>);
@@ -260,11 +268,7 @@ describe('PiEngine native tool hooks (D145 A0)', () => {
     // 第 5 次 fatal → 任务结算 failed。
     expect(executions).toHaveLength(3);
     // 被前置 block 的调用不进 executeToolSafely → 台账 begin 不发生。
-    expect(beginCalls).toEqual([
-      { tool: 'collect' },
-      { tool: 'collect' },
-      { tool: 'collect' },
-    ]);
+    expect(beginCalls).toEqual([{ tool: 'collect' }, { tool: 'collect' }, { tool: 'collect' }]);
     expect(outcome.status).toBe('failed');
     expect(outcome.status === 'failed' ? outcome.error : null).toEqual({
       code: 'LOOP_DETECTED',
@@ -289,9 +293,7 @@ describe('PiEngine native tool hooks (D145 A0)', () => {
     expect(blocked[1]).toMatchObject({ ok: false, content: FATAL_BLOCK_TEXT });
 
     // warn 后缀（第 2 次执行后）：事件口径不变。
-    const warned = results.filter((payload) =>
-      String(payload['content']).includes('[空转提醒]'),
-    );
+    const warned = results.filter((payload) => String(payload['content']).includes('[空转提醒]'));
     expect(warned).toEqual([
       {
         toolCallId: 'call_1',

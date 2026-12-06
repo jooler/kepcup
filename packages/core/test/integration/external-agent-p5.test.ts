@@ -26,6 +26,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * P5 第二部分经 orchestrator 的端到端（todo §8.1 / §8.2「30 分钟内连续两问
  * 复用会话」），按 D75 改写（design 30 §8.1 / §8.5）：对话轮固定内置引擎
@@ -87,14 +89,19 @@ function textOf(message: Message): string {
 }
 
 /** The conversation's tasks, oldest first. */
-function tasksIn(stack: TestStack, conversationId: string): Run[] {
+async function tasksIn(stack: TestStack, conversationId: string): Promise<Run[]> {
   return domain(stack).runs.listTasks({ conversationId });
 }
 
+/** mock 的 tool-call 参数回调是同步的：任务序位直接从库里按同一排序取。 */
 function taskAt(stack: TestStack, conversationId: string, index: number): string {
-  const task = tasksIn(stack, conversationId)[index];
-  if (task === undefined) throw new Error(`no task #${index}`);
-  return task.id;
+  const row = rawRuns(stack.core.services)
+    .prepare(
+      "select id from runs where conversation_id = ? and loop_type = 'task' order by created_at asc, id asc limit 1 offset ?",
+    )
+    .get(conversationId, index) as { id: string } | undefined;
+  if (row === undefined) throw new Error(`no task #${index}`);
+  return row.id;
 }
 
 function waitTask(
@@ -104,8 +111,8 @@ function waitTask(
   statuses: Run['status'][],
 ): Promise<Run> {
   return waitFor(
-    () => {
-      const task = tasksIn(stack, conversationId)[index];
+    async () => {
+      const task = (await tasksIn(stack, conversationId))[index];
       return task !== undefined && statuses.includes(task.status) ? task : null;
     },
     { label: `task #${index} ${statuses.join('/')}`, timeoutMs: 20_000 },
@@ -143,11 +150,15 @@ const userTurn =
     !isTaskRequest(req) && !isWake(req) && triggerOf(req).includes(fragment);
 
 function userMessageId(stack: TestStack, conversationId: string, fragment: string): string {
-  const message = domain(stack)
-    .messages.listShared(conversationId, { limit: 100 })
-    .find((m) => m.senderType === 'user' && textOf(m).includes(fragment));
-  if (message === undefined) throw new Error(`no user message with ${fragment}`);
-  return message.id;
+  // mock 的 tool-call 参数回调是同步的：按同一可见性条件（user + text，最早一条）
+  // 直接读库取 id。
+  const row = rawMain(stack.core.services)
+    .prepare(
+      "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' and coalesce(json_extract(content_json, '$.text'), '') like ? order by seq asc limit 1",
+    )
+    .get(conversationId, `%${fragment}%`) as { id: string } | undefined;
+  if (row === undefined) throw new Error(`no user message with ${fragment}`);
+  return row.id;
 }
 
 /**
@@ -184,10 +195,8 @@ function relay(text: string): MockLlmStep {
 }
 
 function sessionRows(stack: TestStack, conversationId: string) {
-  return stack.core.services
-    .mainDb!.prepare(
-      'select id, task_id, agent_session_id from agent_sessions where conversation_id = ?',
-    )
+  return rawMain(stack.core.services)
+    .prepare('select id, task_id, agent_session_id from agent_sessions where conversation_id = ?')
     .all(conversationId) as Array<{ id: string; task_id: string; agent_session_id: string }>;
 }
 
@@ -369,8 +378,7 @@ describe('external agent session reuse through task continuation (P5, D75 §8.5)
       label: 'steering attempted',
     });
     const first = await waitTask(stack, conv.id, 0, ['completed']);
-    const inject = domain(stack)
-      .messages.taskEvents(first.id)
+    const inject = (await domain(stack).messages.taskEvents(first.id))
       .map((m) => m.content as TaskEventContent)
       .find((content) => content.phase === 'inject');
     expect(inject).toMatchObject({ delivery: 'queued' });
@@ -381,7 +389,7 @@ describe('external agent session reuse through task continuation (P5, D75 §8.5)
     expect(started[0]!.observed.prompts[1]!.text).toContain('第二条');
     await waitVisible(stack, conv.id, 'RELAY-SECOND');
     // Nothing was re-delivered behind the bot's back: two tasks, both dispatched by turns.
-    expect(tasksIn(stack, conv.id)).toHaveLength(2);
+    expect(await tasksIn(stack, conv.id)).toHaveLength(2);
   }, 40_000);
 });
 
@@ -460,7 +468,7 @@ describe('continuation delta (P5-2 review #2, #3, #5, #12; D75 tasks)', () => {
     const embedder: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async (texts: string[]) => {
         if (holdNext) {
           holdNext = false;
@@ -553,8 +561,10 @@ describe('continuation delta (P5-2 review #2, #3, #5, #12; D75 tasks)', () => {
         const before = await waitTask(first.stack, conv.id, 0, ['completed']);
         await waitVisible(first.stack, conv.id, 'RELAY-BEFORE');
         await waitFor(
-          () =>
-            domain(first.stack).runs.getOrThrow(before.id).resultConsumedAt !== null ? true : null,
+          async () =>
+            (await domain(first.stack).runs.getOrThrow(before.id)).resultConsumedAt !== null
+              ? true
+              : null,
           { label: 'result consumed' },
         );
         await first.stack.cleanup();
@@ -630,7 +640,7 @@ describe('continuation delta (P5-2 review #2, #3, #5, #12; D75 tasks)', () => {
     expect(started[0]!.observed.prompts).toHaveLength(1);
     expect(started[0]!.observed.cancels).toHaveLength(1);
     // The bot's runs (its task included) went with it.
-    expect(tasksIn(stack, conv.id)).toEqual([]);
+    expect(await tasksIn(stack, conv.id)).toEqual([]);
   }, 30_000);
 });
 
@@ -701,12 +711,14 @@ describe('agent sessions of tasks (P5-2 re-review 复审 #1, #7; D75 §8.5)', ()
     });
     const taskId = taskAt(stack, group.id, 0);
     // Removed without reaching the task (the race the check closes).
-    stack.core.services
-      .mainDb!.prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
+    rawMain(stack.core.services)
+      .prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
       .run(group.id, bot.id);
     await waitFor(
-      () =>
-        domain(stack).runs.getOrThrow(taskId).agentSessionId === 'fake-session-1' ? true : null,
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).agentSessionId === 'fake-session-1'
+          ? true
+          : null,
       { label: 'session reported' },
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -743,7 +755,12 @@ describe('agent sessions of tasks (P5-2 re-review 复审 #1, #7; D75 §8.5)', ()
           'fake-restore': [
             // 输出后崩溃（D118）：无输出的崩溃会触发引擎的一次透明重试并多起一个进程，
             // 本用例只验证第三轮 #9 的删除竞态，进程映射须保持确定。
-            { resume: true, history: [], modes: CLAUDE_MODES, turns: [agentTurn().text('半截').crash()] },
+            {
+              resume: true,
+              history: [],
+              modes: CLAUDE_MODES,
+              turns: [agentTurn().text('半截').crash()],
+            },
             restoring,
           ],
         },
@@ -780,13 +797,11 @@ describe('agent sessions of tasks (P5-2 re-review 复审 #1, #7; D75 §8.5)', ()
         { label: `session/${restore} sent` },
       );
       // Removed without reaching the task or the cascade (the race the check closes).
-      stack.core.services
-        .mainDb!.prepare(
-          'delete from conversation_members where conversation_id = ? and bot_id = ?',
-        )
+      rawMain(stack.core.services)
+        .prepare('delete from conversation_members where conversation_id = ? and bot_id = ?')
         .run(group.id, bot.id);
-      stack.core.services
-        .mainDb!.prepare('delete from agent_sessions where conversation_id = ?')
+      rawMain(stack.core.services)
+        .prepare('delete from agent_sessions where conversation_id = ?')
         .run(group.id);
       await waitFor(() => (started[1]!.observed.deletedSessions.length === 1 ? true : null), {
         label: 'session/delete',

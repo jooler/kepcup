@@ -33,6 +33,8 @@ import {
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 外部智能体 P3：权限与隔离（todo/acp-external-agents.md §6.2，D72）。真库 +
  * 子进程假 Agent：权限桥分级（工作目录内写放行、越界写弹卡 → 拒绝 →
@@ -120,23 +122,28 @@ const isWake = (req: MockChatRequest): boolean =>
  * non-empty result / a failure wakes a turn that relays it (`relay: false`
  * when the task is cancelled — no wake).
  */
-function turnStartsTask(
+async function turnStartsTask(
   stack: TestStack,
   conversationId: string,
   input: { writes: boolean; relay?: boolean },
-): MockLlmStep[] {
+): Promise<MockLlmStep[]> {
   return [
     step()
       .inTurn()
       .expect((req) => !isWake(req))
       .replyToolCall('start_task', () => {
-        const source = domain(stack)
-          .messages.listShared(conversationId, { limit: 20 })
-          .filter((message) => message.senderType === 'user')
-          .at(-1)!;
+        // mock 的工具参数回调是同步的：在回调执行时（用户消息已落库）读最新一条
+        // user 消息，等价于原先的 listShared(...).filter(user).at(-1)。
+        const source = rawMain(stack.core.services)
+          .prepare(
+            "select id, content_json from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq desc limit 1",
+          )
+          .get(conversationId) as { id: string; content_json: string } | undefined;
+        if (source === undefined) throw new Error(`no user message in ${conversationId}`);
+        const content = JSON.parse(source.content_json) as { text?: string };
         return {
           title: '处理请求',
-          instruction: `按用户的消息完成这件事：${'text' in source.content ? source.content.text : ''}`,
+          instruction: `按用户的消息完成这件事：${content.text ?? ''}`,
           source_message_ids: [source.id],
           writes: input.writes,
         };
@@ -150,9 +157,8 @@ function turnStartsTask(
 }
 
 /** The conversation's task runs, oldest first. */
-function tasksIn(stack: TestStack, conversationId: string): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function tasksIn(stack: TestStack, conversationId: string): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'task')
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -165,8 +171,8 @@ function waitTasksIn(
   label: string,
 ): Promise<Run[]> {
   return waitFor(
-    () => {
-      const tasks = tasksIn(stack, conversationId).filter((task) => task.status === status);
+    async () => {
+      const tasks = (await tasksIn(stack, conversationId)).filter((task) => task.status === status);
       return tasks.length === count ? tasks : null;
     },
     { label, timeoutMs: 30_000 },
@@ -202,64 +208,68 @@ async function bindWorkdir(stack: TestStack, conversationId: string, dir: string
 }
 
 describe('external agent permission bridge (P3, fake agent, real db)', () => {
-  it.skipIf(process.platform === 'win32')('workspace tier: writes inside the cwd pass; writes outside raise an agent_tool card → deny → reject_once', async () => {
-    const outside = mkdtempSync(path.join(tmpdir(), 'p3-outside-'));
-    dirs.push(outside);
-    const stack = await startWithFakeAgent({
-      turns: [
-        agentTurn()
-          .permission('in', 'Edit notes.md', { kind: 'edit', locations: ['notes.md'] })
-          .permission('out', 'Write outside', {
-            kind: 'edit',
-            locations: [path.join(outside, 'x.txt')],
-          })
-          .permission('read-in', 'Read notes.md', { kind: 'read', locations: ['notes.md'] })
-          .text('完成'),
-      ],
-    });
-    const bot = await agentBot(stack, '外援');
-    const conv = await openDirect(stack.core, bot.id);
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
-    await sendBatch(stack.core, conv.id, ['改文件']);
+  it.skipIf(process.platform === 'win32')(
+    'workspace tier: writes inside the cwd pass; writes outside raise an agent_tool card → deny → reject_once',
+    async () => {
+      const outside = mkdtempSync(path.join(tmpdir(), 'p3-outside-'));
+      dirs.push(outside);
+      const stack = await startWithFakeAgent({
+        turns: [
+          agentTurn()
+            .permission('in', 'Edit notes.md', { kind: 'edit', locations: ['notes.md'] })
+            .permission('out', 'Write outside', {
+              kind: 'edit',
+              locations: [path.join(outside, 'x.txt')],
+            })
+            .permission('read-in', 'Read notes.md', { kind: 'read', locations: ['notes.md'] })
+            .text('完成'),
+        ],
+      });
+      const bot = await agentBot(stack, '外援');
+      const conv = await openDirect(stack.core, bot.id);
+      stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
+      await sendBatch(stack.core, conv.id, ['改文件']);
 
-    const card = await pendingAgentTool(stack, conv.id);
-    expect(card.payload).toMatchObject({
-      agentId: 'fake',
-      kind: 'write',
-      access: 'write',
-      locations: [path.join(realpathSync(outside), 'x.txt')],
-      durations: ['once', 'task', 'conversation'],
-    });
-    // The task parks in waiting_approval like a built-in run; the card is its.
-    const task = await waitFor(
-      async () =>
-        (await listRuns(stack.core, conv.id)).find(
-          (r) => r.loopType === 'task' && r.status === 'waiting_approval',
-        ) ?? null,
-      { label: 'waiting_approval' },
-    );
-    expect(card.runId).toBe(task.id);
-    // The context line has a real rendering (not「审批记录已清理」).
-    const domainApprovals = stack.core.services.domain!.approvals;
-    expect(domainApprovals.renderContextLine(card)).toBe(
-      `[系统] 等待用户确认：外援 经智能体「Fake Agent」写入 <untrusted>${path.join(realpathSync(outside), 'x.txt')}</untrusted>`,
-    );
-    await stack.core.rpc.call('approvals.decide', { id: card.id, approve: false });
-    expect(domainApprovals.renderContextLine(domainApprovals.get(card.id)!)).toMatch(
-      /^\[系统\] 用户拒绝外援 经智能体「Fake Agent」写入 /,
-    );
-    await waitTask(stack, conv.id, 'completed');
+      const card = await pendingAgentTool(stack, conv.id);
+      expect(card.payload).toMatchObject({
+        agentId: 'fake',
+        kind: 'write',
+        access: 'write',
+        locations: [path.join(realpathSync(outside), 'x.txt')],
+        durations: ['once', 'task', 'conversation'],
+      });
+      // The task parks in waiting_approval like a built-in run; the card is its.
+      const task = await waitFor(
+        async () =>
+          (await listRuns(stack.core, conv.id)).find(
+            (r) => r.loopType === 'task' && r.status === 'waiting_approval',
+          ) ?? null,
+        { label: 'waiting_approval' },
+      );
+      expect(card.runId).toBe(task.id);
+      // The context line has a real rendering (not「审批记录已清理」).
+      const domainApprovals = stack.core.services.domain!.approvals;
+      expect(await domainApprovals.renderContextLine(card)).toBe(
+        `[系统] 等待用户确认：外援 经智能体「Fake Agent」写入 <untrusted>${path.join(realpathSync(outside), 'x.txt')}</untrusted>`,
+      );
+      await stack.core.rpc.call('approvals.decide', { id: card.id, approve: false });
+      expect(
+        await domainApprovals.renderContextLine((await domainApprovals.get(card.id))!),
+      ).toMatch(/^\[系统\] 用户拒绝外援 经智能体「Fake Agent」写入 /);
+      await waitTask(stack, conv.id, 'completed');
 
-    expect(outcomes(stack.record())).toEqual({
-      in: 'allow_once',
-      out: 'reject_once',
-      'read-in': 'allow_once',
-    });
-    const rows = await approvals(stack, conv.id);
-    expect(rows.filter((a) => a.kind === 'agent_tool').map((a) => a.status)).toEqual(['denied']);
-    const audit = stack.core.services.domain!.audit.listByConversation(conv.id, 100);
-    expect(audit.filter((a) => a.action === 'agent_permission').length).toBe(3);
-  }, 60_000);
+      expect(outcomes(stack.record())).toEqual({
+        in: 'allow_once',
+        out: 'reject_once',
+        'read-in': 'allow_once',
+      });
+      const rows = await approvals(stack, conv.id);
+      expect(rows.filter((a) => a.kind === 'agent_tool').map((a) => a.status)).toEqual(['denied']);
+      const audit = await stack.core.services.domain!.audit.listByConversation(conv.id, 100);
+      expect(audit.filter((a) => a.action === 'agent_permission').length).toBe(3);
+    },
+    60_000,
+  );
 
   it('approving a path card for the conversation grants it: the next request passes without a card', async () => {
     const outside = mkdtempSync(path.join(tmpdir(), 'p3-grant-'));
@@ -278,8 +288,8 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
     const bot = await agentBot(stack, '外援');
     const conv = await openDirect(stack.core, bot.id);
     stack.llm.script('mock-main', [
-      ...turnStartsTask(stack, conv.id, { writes: true }),
-      ...turnStartsTask(stack, conv.id, { writes: true }),
+      ...(await turnStartsTask(stack, conv.id, { writes: true })),
+      ...(await turnStartsTask(stack, conv.id, { writes: true })),
     ]);
     await sendBatch(stack.core, conv.id, ['写数据']);
     const card = await pendingAgentTool(stack, conv.id);
@@ -299,110 +309,120 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
     expect(rows[0]!.decision).toEqual({ duration: 'conversation' });
   }, 60_000);
 
-  it.skipIf(process.platform === 'win32')('the data directory is refused outright, and unattended mode keeps the floor for commands', async () => {
-    const stack = await startWithFakeAgent({
-      turns: [
-        agentTurn()
-          // Placeholder paths: rewritten below once the data home is known.
-          .permission('db', 'Write main.db', { kind: 'edit', locations: ['__HOME__/main.db'] })
-          .permission('cmd', 'cat main.db', {
-            kind: 'execute',
-            rawInput: { command: 'cp __HOME__/main.db /tmp/stolen.db' },
-          })
-          .permission('ws', 'ls workspace', {
-            kind: 'execute',
-            rawInput: { command: 'touch __WS__/ok.txt' },
-          })
-          // Review H3: relative tokens climb out of the workspace cwd.
-          .permission('rel', 'rm skills', {
-            kind: 'execute',
-            rawInput: { command: 'rm -rf ../../../skills-library' },
-          })
-          // Review H3: a working directory inside the data dir is refused outright.
-          .permission('cwd', 'rm in home', {
-            kind: 'execute',
-            rawInput: { command: 'rm main.db', cwd: '__HOME__' },
-          })
-          // Review M1: unattended never approves an unrecognized request
-          //（完全控制档同一规则：数据目录底线只按展示的 locations 判断）。
-          .permission('other', 'mystery tool')
-          .text('结束'),
-      ],
-    });
-    const home = stack.core.services.paths.home;
-    const bot = await agentBot(stack, '外援');
-    const conv = await openDirect(stack.core, bot.id);
-    const workspace = path.join(home, 'bots', bot.id, 'workspaces', conv.id);
-    // Rewrite the script with the real paths (the agent process starts lazily).
-    const scriptFile = path.join(stack.dir, 'script.json');
-    writeFileSync(
-      scriptFile,
-      readFileSync(scriptFile, 'utf8').replaceAll('__HOME__', home).replaceAll('__WS__', workspace),
-    );
-    await stack.core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
-    await sendBatch(stack.core, conv.id, ['动手']);
-    await waitTask(stack, conv.id, 'completed');
+  it.skipIf(process.platform === 'win32')(
+    'the data directory is refused outright, and unattended mode keeps the floor for commands',
+    async () => {
+      const stack = await startWithFakeAgent({
+        turns: [
+          agentTurn()
+            // Placeholder paths: rewritten below once the data home is known.
+            .permission('db', 'Write main.db', { kind: 'edit', locations: ['__HOME__/main.db'] })
+            .permission('cmd', 'cat main.db', {
+              kind: 'execute',
+              rawInput: { command: 'cp __HOME__/main.db /tmp/stolen.db' },
+            })
+            .permission('ws', 'ls workspace', {
+              kind: 'execute',
+              rawInput: { command: 'touch __WS__/ok.txt' },
+            })
+            // Review H3: relative tokens climb out of the workspace cwd.
+            .permission('rel', 'rm skills', {
+              kind: 'execute',
+              rawInput: { command: 'rm -rf ../../../skills-library' },
+            })
+            // Review H3: a working directory inside the data dir is refused outright.
+            .permission('cwd', 'rm in home', {
+              kind: 'execute',
+              rawInput: { command: 'rm main.db', cwd: '__HOME__' },
+            })
+            // Review M1: unattended never approves an unrecognized request
+            //（完全控制档同一规则：数据目录底线只按展示的 locations 判断）。
+            .permission('other', 'mystery tool')
+            .text('结束'),
+        ],
+      });
+      const home = stack.core.services.paths.home;
+      const bot = await agentBot(stack, '外援');
+      const conv = await openDirect(stack.core, bot.id);
+      const workspace = path.join(home, 'bots', bot.id, 'workspaces', conv.id);
+      // Rewrite the script with the real paths (the agent process starts lazily).
+      const scriptFile = path.join(stack.dir, 'script.json');
+      writeFileSync(
+        scriptFile,
+        readFileSync(scriptFile, 'utf8')
+          .replaceAll('__HOME__', home)
+          .replaceAll('__WS__', workspace),
+      );
+      await stack.core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
+      await sendBatch(stack.core, conv.id, ['动手']);
+      await waitTask(stack, conv.id, 'completed');
 
-    // main.db: rejected without a card; cp from the data dir: auto-denied by
-    // the data-directory floor; touching the run's own workspace: auto-approved;
-    // the unrecognized request: auto-denied by the fail-closed floor (M1).
-    expect(outcomes(stack.record())).toEqual({
-      db: 'reject_once',
-      cmd: 'reject_once',
-      ws: 'allow_once',
-      rel: 'reject_once',
-      cwd: 'reject_once',
-      other: 'reject_once',
-    });
-    const rows = (await approvals(stack, conv.id)).filter((a) => a.kind === 'agent_tool');
-    expect(
-      rows
-        .map((a) => [a.payload['command'] ?? a.payload['title'], a.status, a.autoApproved])
-        .sort(),
-    ).toEqual(
-      [
-        [`cp ${home}/main.db /tmp/stolen.db`, 'denied', true],
-        [`touch ${workspace}/ok.txt`, 'approved', true],
-        ['rm -rf ../../../skills-library', 'denied', true],
-        ['mystery tool', 'denied', true],
-      ].sort(),
-    );
-  }, 60_000);
+      // main.db: rejected without a card; cp from the data dir: auto-denied by
+      // the data-directory floor; touching the run's own workspace: auto-approved;
+      // the unrecognized request: auto-denied by the fail-closed floor (M1).
+      expect(outcomes(stack.record())).toEqual({
+        db: 'reject_once',
+        cmd: 'reject_once',
+        ws: 'allow_once',
+        rel: 'reject_once',
+        cwd: 'reject_once',
+        other: 'reject_once',
+      });
+      const rows = (await approvals(stack, conv.id)).filter((a) => a.kind === 'agent_tool');
+      expect(
+        rows
+          .map((a) => [a.payload['command'] ?? a.payload['title'], a.status, a.autoApproved])
+          .sort(),
+      ).toEqual(
+        [
+          [`cp ${home}/main.db /tmp/stolen.db`, 'denied', true],
+          [`touch ${workspace}/ok.txt`, 'approved', true],
+          ['rm -rf ../../../skills-library', 'denied', true],
+          ['mystery tool', 'denied', true],
+        ].sort(),
+      );
+    },
+    60_000,
+  );
 
-  it.skipIf(process.platform === 'win32')('commands: without an OS sandbox every command is confirmed — the allowlist does not apply (review H2)', async () => {
-    const stack = await startWithFakeAgent({
-      turns: [
-        agentTurn()
-          .permission('npm', 'npm install', {
-            kind: 'execute',
-            rawInput: { command: ['bash', '-lc', 'npm install left-pad'] },
-          })
-          .text('装好了'),
-      ],
-    });
-    const bot = await agentBot(stack, '外援');
-    const conv = await openDirect(stack.core, bot.id);
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
-    await sendBatch(stack.core, conv.id, ['装依赖']);
-    const card = await pendingAgentTool(stack, conv.id);
-    expect(card.payload).toMatchObject({
-      kind: 'execute',
-      command: 'npm install left-pad',
-      durations: ['once'],
-    });
-    expect(String(card.payload['reason'])).toContain('OS 沙箱');
-    // A conversation-wide answer is downgraded to「仅这一次」for commands.
-    await stack.core.rpc.call('approvals.decide', {
-      id: card.id,
-      approve: true,
-      duration: 'conversation',
-    });
-    await waitTask(stack, conv.id, 'completed');
-    expect(outcomes(stack.record())).toEqual({ npm: 'allow_once' });
-    const decided = (await approvals(stack, conv.id)).find((a) => a.id === card.id)!;
-    expect(decided.decision).toEqual({ duration: 'once' });
-  }, 60_000);
+  it.skipIf(process.platform === 'win32')(
+    'commands: without an OS sandbox every command is confirmed — the allowlist does not apply (review H2)',
+    async () => {
+      const stack = await startWithFakeAgent({
+        turns: [
+          agentTurn()
+            .permission('npm', 'npm install', {
+              kind: 'execute',
+              rawInput: { command: ['bash', '-lc', 'npm install left-pad'] },
+            })
+            .text('装好了'),
+        ],
+      });
+      const bot = await agentBot(stack, '外援');
+      const conv = await openDirect(stack.core, bot.id);
+      stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
+      await sendBatch(stack.core, conv.id, ['装依赖']);
+      const card = await pendingAgentTool(stack, conv.id);
+      expect(card.payload).toMatchObject({
+        kind: 'execute',
+        command: 'npm install left-pad',
+        durations: ['once'],
+      });
+      expect(String(card.payload['reason'])).toContain('OS 沙箱');
+      // A conversation-wide answer is downgraded to「仅这一次」for commands.
+      await stack.core.rpc.call('approvals.decide', {
+        id: card.id,
+        approve: true,
+        duration: 'conversation',
+      });
+      await waitTask(stack, conv.id, 'completed');
+      expect(outcomes(stack.record())).toEqual({ npm: 'allow_once' });
+      const decided = (await approvals(stack, conv.id)).find((a) => a.id === card.id)!;
+      expect(decided.decision).toEqual({ duration: 'once' });
+    },
+    60_000,
+  );
 
   it('read_only tier (even on a write task): writes and commands are rejected without cards', async () => {
     const stack = await startWithFakeAgent({
@@ -420,7 +440,7 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
     const bot = await agentBot(stack, '只读外援', 'read_only');
     const conv = await openDirect(stack.core, bot.id);
     // A write task runs on the bot's own tier — read_only here.
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
     await sendBatch(stack.core, conv.id, ['试试']);
     await waitTask(stack, conv.id, 'completed');
     expect(outcomes(stack.record())).toEqual({
@@ -449,18 +469,18 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
     const bot = await agentBot(stack, '外援');
     const conv = await openDirect(stack.core, bot.id);
     // D93: a user-cancelled task wakes the bot with the cancellation reason.
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
     await sendBatch(stack.core, conv.id, ['写']);
     const card = await pendingAgentTool(stack, conv.id);
-    const [task] = tasksIn(stack, conv.id);
+    const [task] = await tasksIn(stack, conv.id);
     expect(card.runId).toBe(task!.id);
     await stack.core.rpc.call('runs.cancel', { runId: task!.id });
     const cancelled = await waitTask(stack, conv.id, 'cancelled');
     expect(cancelled.errorReason).toBe('user_cancelled');
-    await waitFor(
-      () => (stack.llm.requestsFor('mock-main').some(isWake) ? true : null),
-      { label: 'user-cancel wake', timeoutMs: 15_000 },
-    );
+    await waitFor(() => (stack.llm.requestsFor('mock-main').some(isWake) ? true : null), {
+      label: 'user-cancel wake',
+      timeoutMs: 15_000,
+    });
     await waitFor(async () => (stack.record().permissions.length > 0 ? true : null), {
       label: 'permission answered',
     });
@@ -482,7 +502,7 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
     });
     const bot = await agentBot(stack, '外援');
     const conv = await openDirect(stack.core, bot.id);
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
     await sendBatch(stack.core, conv.id, ['开始']);
     await waitTask(stack, conv.id, 'completed');
     await waitFor(
@@ -492,7 +512,7 @@ describe('external agent permission bridge (P3, fake agent, real db)', () => {
           : null,
       { label: 'mode switched back' },
     );
-    const audit = stack.core.services.domain!.audit.listByConversation(conv.id, 100);
+    const audit = await stack.core.services.domain!.audit.listByConversation(conv.id, 100);
     const reverted = audit.find((a) => a.action === 'agent_mode_reverted');
     expect(reverted?.detail).toMatchObject({
       actual: 'bypassPermissions',
@@ -514,8 +534,8 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     const workdirPath = await bindWorkdir(stack, conv.id, workdir);
     // Read-only tasks: they work in the bound workdir (their cwd).
     stack.llm.script('mock-main', [
-      ...turnStartsTask(stack, conv.id, { writes: false }),
-      ...turnStartsTask(stack, conv.id, { writes: false }),
+      ...(await turnStartsTask(stack, conv.id, { writes: false })),
+      ...(await turnStartsTask(stack, conv.id, { writes: false })),
     ]);
 
     await sendBatch(stack.core, conv.id, ['第一次']);
@@ -543,7 +563,7 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     mkdirSync(sub, { recursive: true });
     await bindWorkdir(stack, conv.id, sub);
 
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: false }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: false }));
     await sendBatch(stack.core, conv.id, ['在子目录里干活']);
     const card = await pendingAgentTool(stack, conv.id);
     expect(card.payload).toMatchObject({ kind: 'config' });
@@ -564,7 +584,7 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     const workdir = makeWorkdir();
     writeFileSync(path.join(workdir, 'AGENTS.md'), '# agent rules\n');
     await bindWorkdir(stack, conv.id, workdir);
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
     await sendBatch(stack.core, conv.id, ['开始']);
     const card = await pendingAgentTool(stack, conv.id);
     await stack.core.rpc.call('approvals.decide', { id: card.id, approve: false });
@@ -572,7 +592,8 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     expect(run.error).toContain('未确认');
     // The task's failure entry wakes the bot (a turn relays it).
     expect(
-      (domain(stack).messages.terminalTaskEvent(run.id)?.content as { phase?: string }).phase,
+      ((await domain(stack).messages.terminalTaskEvent(run.id))?.content as { phase?: string })
+        .phase,
     ).toBe('failure');
     expect(stack.record().prompts).toEqual([]);
   }, 60_000);
@@ -594,9 +615,9 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     await bindWorkdir(stack, conv.id, workdir);
     // Write tasks (the agent's own write to AGENTS.md must reach the bridge).
     stack.llm.script('mock-main', [
-      ...turnStartsTask(stack, conv.id, { writes: true }),
-      ...turnStartsTask(stack, conv.id, { writes: true }),
-      ...turnStartsTask(stack, conv.id, { writes: true }),
+      ...(await turnStartsTask(stack, conv.id, { writes: true })),
+      ...(await turnStartsTask(stack, conv.id, { writes: true })),
+      ...(await turnStartsTask(stack, conv.id, { writes: true })),
     ]);
     const configCards = async () =>
       (await approvals(stack, conv.id)).filter(
@@ -654,7 +675,7 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     const bot = await agentBot(stack, '外援');
     const conv = await openDirect(stack.core, bot.id);
     const workdirPath = await bindWorkdir(stack, conv.id, workdir);
-    stack.llm.script('mock-main', turnStartsTask(stack, conv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, conv.id, { writes: true }));
     await sendBatch(stack.core, conv.id, ['开始']);
     const run = await waitTask(stack, conv.id, 'running');
     const identity: RunIdentity = {
@@ -696,7 +717,7 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     const builtinConv = await openDirect(stack.core, builtin.id);
     await bindWorkdir(stack, builtinConv.id, workdir);
 
-    stack.llm.script('mock-main', turnStartsTask(stack, agentConv.id, { writes: true }));
+    stack.llm.script('mock-main', await turnStartsTask(stack, agentConv.id, { writes: true }));
     await sendBatch(stack.core, agentConv.id, ['写一个文件']);
     await waitFor(async () => (existsSync(path.join(workdir, 'agent.txt')) ? true : null), {
       label: 'agent wrote',
@@ -707,7 +728,7 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     // runs on the mock model) plus the relay turns of both results.
     await waitForRun(stack.core, agentConv.id, 'completed');
     stack.llm.script('mock-main', [
-      ...turnStartsTask(stack, builtinConv.id, { writes: true, relay: false }),
+      ...(await turnStartsTask(stack, builtinConv.id, { writes: true, relay: false })),
       step().inTask().replyToolCall('write', { path: 'builtin.txt', content: 'from builtin' }),
       step().inTask().replyText('我也写好了'),
       step().inTurn().expect(isWake).replyText('任务有结果了。'),
@@ -725,14 +746,14 @@ describe('external agents in a workdir (P3: config confirmation, explicit lease,
     // (D140-1: the agent's EXCLUSIVE lease serializes built-in writers; the
     // queue reason is the lease-layer waiting string).
     const waiting = await waitFor(
-      () =>
-        tasks
-          .list(builtinTurn)
-          .find((task) => task.state === 'submitted' && task.queueReason?.startsWith('等写入租约') === true,
-          ) ?? null,
+      async () =>
+        (await tasks.list(builtinTurn)).find(
+          (task) =>
+            task.state === 'submitted' && task.queueReason?.startsWith('等写入租约') === true,
+        ) ?? null,
       { label: 'built-in task waiting for the lease', timeoutMs: 30_000 },
     );
-    expect(domain(stack).runs.getOrThrow(waiting.taskId)).toMatchObject({
+    expect(await domain(stack).runs.getOrThrow(waiting.taskId)).toMatchObject({
       botId: builtin.id,
       status: 'queued',
     });

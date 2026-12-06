@@ -40,18 +40,18 @@ const noopLogger = { info() {}, warn() {}, error() {} };
 
 class MemLedger implements PluginLedger {
   readonly #items = new Map<PluginItemKind, string[]>();
-  add(kind: PluginItemKind, ref: string): void {
+  async add(kind: PluginItemKind, ref: string): Promise<void> {
     const list = this.#items.get(kind) ?? [];
     if (!list.includes(ref)) list.push(ref);
     this.#items.set(kind, list);
   }
-  remove(kind: PluginItemKind, ref: string): void {
+  async remove(kind: PluginItemKind, ref: string): Promise<void> {
     this.#items.set(
       kind,
       (this.#items.get(kind) ?? []).filter((entry) => entry !== ref),
     );
   }
-  list(kind: PluginItemKind): string[] {
+  async list(kind: PluginItemKind): Promise<string[]> {
     return [...(this.#items.get(kind) ?? [])];
   }
 }
@@ -170,7 +170,7 @@ function makeRig(bundledSlugs: string[] = []): Rig {
   const projector = new ConnectorsProjector({
     catalog,
     connectionStore: {
-      listByConnector: (connectorId: string) => {
+      listByConnector: async (connectorId: string) => {
         void connectorId;
         return [...connections.entries()].map(([id, row]) => ({
           id,
@@ -319,13 +319,13 @@ describe('ConnectorsProjector', () => {
     const { ctx, ledger } = withLedger();
     const content = makeContent([{ slug: 'acme', body: rawEntry('acme') }]);
     await rig.projector.project(ctx(content.dir, content.manifest, 'developer'));
-    const entry = rig.catalog.get('acme');
+    const entry = await rig.catalog.get('acme');
     expect(entry).not.toBeNull();
     expect(connectorMetaOf(entry!).tier).toBe('developer');
-    expect(rig.catalog.originOf('acme')).toBe('plugin');
-    expect(rig.catalog.isDirectorySourced('acme')).toBe(true);
-    expect(rig.catalog.iconSvg('acme')).toBe('<svg/>');
-    expect(ledger.list('connector')).toEqual(['acme']);
+    expect(await rig.catalog.originOf('acme')).toBe('plugin');
+    expect(await rig.catalog.isDirectorySourced('acme')).toBe(true);
+    expect(await rig.catalog.iconSvg('acme')).toBe('<svg/>');
+    expect(await ledger.list('connector')).toEqual(['acme']);
     expect(rig.catalogEvents).toEqual([{ connectorId: 'acme', change: 'added' }]);
   });
 
@@ -335,13 +335,13 @@ describe('ConnectorsProjector', () => {
     const content = makeContent([{ slug: 'acme', body: rawEntry('acme') }]);
     await rig.projector.project(ctx(content.dir, content.manifest));
     rig.connections.set('conn_1', { status: 'connected', disabled: false });
-    expect(rig.catalog.get('acme')).not.toBeNull();
+    expect(await rig.catalog.get('acme')).not.toBeNull();
     await rig.projector.unproject(identity(), ['acme'], ledger);
     // The connector's connections are swept twice (second pass catches a connection
     // that landed while the entry was being removed), like `LocalConnectors.remove`.
     expect(rig.disconnectCalls).toEqual(['conn_1', 'conn_1']);
-    expect(rig.catalog.get('acme')).toBeNull();
-    expect(ledger.list('connector')).toEqual([]);
+    expect(await rig.catalog.get('acme')).toBeNull();
+    expect(await ledger.list('connector')).toEqual([]);
     expect(rig.catalogEvents.at(-1)).toEqual({ connectorId: 'acme', change: 'removed' });
   });
 
@@ -355,17 +355,17 @@ describe('ConnectorsProjector', () => {
     rig.connections.set('conn_active', { status: 'connected', disabled: false });
 
     await rig.projector.setEnabled(ctx(content.dir, content.manifest), ['acme'], false);
-    expect(rig.catalog.get('acme')).toBeNull(); // hidden from the catalog
+    expect(await rig.catalog.get('acme')).toBeNull(); // hidden from the catalog
     expect(rig.connections.get('conn_active')!.status).toBe('disabled');
     expect(rig.connections.get('conn_user_off')!.status).toBe('disabled');
-    expect(ledger.list('disabled_connection')).toEqual(['conn_active']); // only the plugin's own disable
+    expect(await ledger.list('disabled_connection')).toEqual(['conn_active']); // only the plugin's own disable
     expect(rig.catalogEvents.at(-1)).toEqual({ connectorId: 'acme', change: 'removed' });
 
     await rig.projector.setEnabled(ctx(content.dir, content.manifest), ['acme'], true);
-    expect(rig.catalog.get('acme')).not.toBeNull();
+    expect(await rig.catalog.get('acme')).not.toBeNull();
     expect(rig.connections.get('conn_active')!.status).toBe('connected'); // restored
     expect(rig.connections.get('conn_user_off')!.status).toBe('disabled'); // untouched
-    expect(ledger.list('disabled_connection')).toEqual([]);
+    expect(await ledger.list('disabled_connection')).toEqual([]);
     expect(rig.catalogEvents.at(-1)).toEqual({ connectorId: 'acme', change: 'added' });
   });
 
@@ -377,7 +377,7 @@ describe('ConnectorsProjector', () => {
       { slug: 'bad', body: '{not json' },
     ]);
     await rig.projector.activate(ctx(content.dir, content.manifest));
-    expect(rig.catalog.get('good')).not.toBeNull();
-    expect(rig.catalog.get('bad')).toBeNull();
+    expect(await rig.catalog.get('good')).not.toBeNull();
+    expect(await rig.catalog.get('bad')).toBeNull();
   });
 });

@@ -15,14 +15,16 @@ import { matchAllowlistCommand } from './allowlist-match.js';
  * 对话轮据此把「只读查询」与「写操作」分开：只读命令在轮内直接跑，其余仍
  * 走 delegate_task / 拉任务，不再一刀切全部排队。
  */
-export function isReadOnlyCommand(
+export async function isReadOnlyCommand(
   command: string,
   osPlatform: string = process.platform,
-): boolean {
+): Promise<boolean> {
   const platform = platformOf(osPlatform);
-  return matchAllowlistCommand(command, {
-    platform,
-    entries: BUILTIN_PATTERNS[platform],
-    isPathAllowed: () => true,
-  }).exempt;
+  return (
+    await matchAllowlistCommand(command, {
+      platform,
+      entries: BUILTIN_PATTERNS[platform],
+      isPathAllowed: async () => true,
+    })
+  ).exempt;
 }

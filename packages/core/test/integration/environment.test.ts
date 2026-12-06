@@ -34,6 +34,8 @@ import type { Approval, EnvInstall, Run } from '@kepcup/shared';
 import type { Catalog } from '../../src/env/catalog.js';
 import { resolvePaths, toolchainPathFor } from '../../src/infra/paths.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 const stacks: TestStack[] = [];
 const fileServers: Array<{ stop(): Promise<void> }> = [];
 
@@ -254,80 +256,87 @@ async function lastToolResult(
 }
 
 describe('environment manager (P06)', () => {
-  it.skipIf(process.platform === 'win32')('approval → download → verify → install → event delivery to the requesting bot', async () => {
-    const { catalog } = await startFakeEnv();
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core, llm } = stack;
-    const bot = await makeBot(core, '小环');
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'approval → download → verify → install → event delivery to the requesting bot',
+    async () => {
+      const { catalog } = await startFakeEnv();
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core, llm } = stack;
+      const bot = await makeBot(core, '小环');
+      const conv = await openDirect(core, bot.id);
 
-    llm.script('mock-main', [
-      ...envTask('装一下 fakeuv', [
-        step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '构建需要' }),
-        step().replyText('已申请，等通知'),
-      ]),
-      step().inTurn().expect(isEventTurn('environment_installed')).replyText('装好了，继续干活'),
-    ]);
-    await sendBatch(core, conv.id, ['装一下 fakeuv']);
+      llm.script('mock-main', [
+        ...envTask('装一下 fakeuv', [
+          step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '构建需要' }),
+          step().replyText('已申请，等通知'),
+        ]),
+        step().inTurn().expect(isEventTurn('environment_installed')).replyText('装好了，继续干活'),
+      ]);
+      await sendBatch(core, conv.id, ['装一下 fakeuv']);
 
-    // 工具立即返回，不阻塞 run（任务书：提交后立即返回）。
-    await waitForTask(core, conv.id);
-    const submitted = await lastToolResult(core, conv.id);
-    expect(submitted['ok']).toBe(true);
-    expect(String(submitted['content'])).toContain('已提交');
+      // 工具立即返回，不阻塞 run（任务书：提交后立即返回）。
+      await waitForTask(core, conv.id);
+      const submitted = await lastToolResult(core, conv.id);
+      expect(submitted['ok']).toBe(true);
+      expect(String(submitted['content'])).toContain('已提交');
 
-    const approval = await pendingEnvironmentApproval(core, conv.id);
-    expect(approval.payload['item']).toBe(FAKE_ITEM);
-    expect(approval.payload['sizeBytes']).toBeGreaterThan(0);
-    expect(String(approval.payload['source'])).toContain('127.0.0.1');
-    // 卡片消息进了对话。
-    const messages = await listMessages(core, conv.id);
-    expect(messages.some((m) => m.kind === 'card' && m.content['approvalId'] === approval.id)).toBe(
-      true,
-    );
+      const approval = await pendingEnvironmentApproval(core, conv.id);
+      expect(approval.payload['item']).toBe(FAKE_ITEM);
+      expect(approval.payload['sizeBytes']).toBeGreaterThan(0);
+      expect(String(approval.payload['source'])).toContain('127.0.0.1');
+      // 卡片消息进了对话。
+      const messages = await listMessages(core, conv.id);
+      expect(
+        messages.some((m) => m.kind === 'card' && m.content['approvalId'] === approval.id),
+      ).toBe(true);
 
-    const changedPromise = waitForEvent<{ installs: EnvInstall[] }>(
-      core,
-      'environment.changed',
-      (payload) => payload.installs.some((i) => i.item === FAKE_ITEM && i.status === 'installed'),
-      { timeoutMs: 60_000 },
-    );
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    const changed = await changedPromise;
-    const install = changed.installs.find((i) => i.item === FAKE_ITEM)!;
-    expect(install.version).toBe(FAKE_VERSION);
-    expect(install.relPath).toBe(`${FAKE_ITEM}/${FAKE_VERSION}`);
-    expect(install.sizeBytes).toBeGreaterThan(0);
-    expect(install.binDirs.length).toBeGreaterThan(0);
-    expect(install.requestedBy).toBe(bot.id);
+      const changedPromise = waitForEvent<{ installs: EnvInstall[] }>(
+        core,
+        'environment.changed',
+        (payload) => payload.installs.some((i) => i.item === FAKE_ITEM && i.status === 'installed'),
+        { timeoutMs: 60_000 },
+      );
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+      const changed = await changedPromise;
+      const install = changed.installs.find((i) => i.item === FAKE_ITEM)!;
+      expect(install.version).toBe(FAKE_VERSION);
+      expect(install.relPath).toBe(`${FAKE_ITEM}/${FAKE_VERSION}`);
+      expect(install.sizeBytes).toBeGreaterThan(0);
+      expect(install.binDirs.length).toBeGreaterThan(0);
+      expect(install.requestedBy).toBe(bot.id);
 
-    const paths = resolvePaths(core.services.paths.home);
-    expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(true);
-    // 目录留在 toolchains/ 下，下载缓存清空（无残留）。
-    expect(readdirSync(paths.toolchainsDir)).toContain(FAKE_ITEM);
-    expect(readdirSync(paths.cacheDownloadsDir)).toEqual([]);
+      const paths = resolvePaths(core.services.paths.home);
+      expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(true);
+      // 目录留在 toolchains/ 下，下载缓存清空（无残留）。
+      expect(readdirSync(paths.toolchainsDir)).toContain(FAKE_ITEM);
+      expect(readdirSync(paths.cacheDownloadsDir)).toEqual([]);
 
-    // 安装完成 → event 触发的 run，Bot 继续工作。
-    const eventRun = await waitFor(
-      async () => {
-        const runs = (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 20 })) as {
-          runs: Run[];
-        };
-        return runs.runs.find((r) => r.triggerReason === 'event') ?? null;
-      },
-      { label: 'event-triggered run', timeoutMs: 30_000 },
-    );
-    await waitForRun(core, conv.id, 'completed', { timeoutMs: 60_000 });
-    expect(eventRun.triggerReason).toBe('event');
-    const continueMessage = await waitForMessage(
-      core,
-      conv.id,
-      (m) =>
-        m.kind === 'text' && m.senderBotId === bot.id && m.content['text'] === '装好了，继续干活',
-    );
-    expect(continueMessage.runId).toBe(eventRun.id);
-  }, 120_000);
+      // 安装完成 → event 触发的 run，Bot 继续工作。
+      const eventRun = await waitFor(
+        async () => {
+          const runs = (await core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 20,
+          })) as {
+            runs: Run[];
+          };
+          return runs.runs.find((r) => r.triggerReason === 'event') ?? null;
+        },
+        { label: 'event-triggered run', timeoutMs: 30_000 },
+      );
+      await waitForRun(core, conv.id, 'completed', { timeoutMs: 60_000 });
+      expect(eventRun.triggerReason).toBe('event');
+      const continueMessage = await waitForMessage(
+        core,
+        conv.id,
+        (m) =>
+          m.kind === 'text' && m.senderBotId === bot.id && m.content['text'] === '装好了，继续干活',
+      );
+      expect(continueMessage.runId).toBe(eventRun.id);
+    },
+    120_000,
+  );
 
   it('checksum mismatch fails the install, leaves no residue and notifies the bot', async () => {
     const { catalog } = await startFakeEnv({ sha256: '0'.repeat(64) });
@@ -376,65 +385,72 @@ describe('environment manager (P06)', () => {
     });
   }, 120_000);
 
-  it.skipIf(process.platform === 'win32')('re-requesting an installed item returns the path immediately without a new approval', async () => {
-    const { catalog } = await startFakeEnv();
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core, llm } = stack;
-    const bot = await makeBot(core, '小重');
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    're-requesting an installed item returns the path immediately without a new approval',
+    async () => {
+      const { catalog } = await startFakeEnv();
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core, llm } = stack;
+      const bot = await makeBot(core, '小重');
+      const conv = await openDirect(core, bot.id);
 
-    llm.script('mock-main', [
-      ...envTask('装一下 fakeuv', [
-        step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '第一次' }),
-        step().replyText('第一次申请'),
-      ]),
-      // event 触发的续跑（安装完成通知）。
-      step().inTurn().expect(isEventTurn('environment_installed')).replyText('装好了，继续干活'),
-      ...envTask('再要一次 fakeuv', [
-        step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '第二次' }),
-        step().replyText('第二次直接拿到'),
-      ]),
-    ]);
-    await sendBatch(core, conv.id, ['装一下 fakeuv']);
-    await waitForTask(core, conv.id);
-    const approval = await pendingEnvironmentApproval(core, conv.id);
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    await installOf(core, FAKE_ITEM);
+      llm.script('mock-main', [
+        ...envTask('装一下 fakeuv', [
+          step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '第一次' }),
+          step().replyText('第一次申请'),
+        ]),
+        // event 触发的续跑（安装完成通知）。
+        step().inTurn().expect(isEventTurn('environment_installed')).replyText('装好了，继续干活'),
+        ...envTask('再要一次 fakeuv', [
+          step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '第二次' }),
+          step().replyText('第二次直接拿到'),
+        ]),
+      ]);
+      await sendBatch(core, conv.id, ['装一下 fakeuv']);
+      await waitForTask(core, conv.id);
+      const approval = await pendingEnvironmentApproval(core, conv.id);
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+      await installOf(core, FAKE_ITEM);
 
-    // 等事件 run 结束且 mailbox 真正释放（runningBotIds 会漏掉注册/收尾窗口，
-    // 那两个窗口里投递会变成 steer 而不是新 run）。谓词必须映射成 true/null：
-    // waitFor 把任何非 null/undefined 值（包括 false）当作已满足。
-    await waitFor(
-      async () =>
-        (core.services.orchestrator?.isMailboxIdle(bot.id, conv.id) ?? false) ? true : null,
-      { label: 'mailbox idle', timeoutMs: 30_000 },
-    );
-    await sendBatch(core, conv.id, ['再要一次 fakeuv']);
-    // 等第二个响应 run 走到终态（waitForRun 会被 run1 的 completed 提前满足）。
-    await waitFor(
-      async () => {
-        const runs = (await core.rpc.call('runs.list', { conversationId: conv.id, limit: 20 })) as {
-          runs: Run[];
-        };
-        const mine = runs.runs
-          .filter((r) => r.loopType === 'task')
-          .sort((a, b) => (a.id < b.id ? 1 : -1));
-        return mine.length >= 2 && ['completed', 'failed'].includes(mine[0]!.status)
-          ? mine[0]
-          : null;
-      },
-      { label: 'second task terminal', timeoutMs: 60_000 },
-    );
-    const second = await lastToolResult(core, conv.id);
-    expect(second['ok']).toBe(true);
-    expect(String(second['content'])).toContain('已可用');
-    // 没有新的审批卡片。
-    const approvals = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
-      approvals: Approval[];
-    };
-    expect(approvals.approvals.filter((a) => a.kind === 'environment').length).toBe(1);
-  }, 120_000);
+      // 等事件 run 结束且 mailbox 真正释放（runningBotIds 会漏掉注册/收尾窗口，
+      // 那两个窗口里投递会变成 steer 而不是新 run）。谓词必须映射成 true/null：
+      // waitFor 把任何非 null/undefined 值（包括 false）当作已满足。
+      await waitFor(
+        async () =>
+          (core.services.orchestrator?.isMailboxIdle(bot.id, conv.id) ?? false) ? true : null,
+        { label: 'mailbox idle', timeoutMs: 30_000 },
+      );
+      await sendBatch(core, conv.id, ['再要一次 fakeuv']);
+      // 等第二个响应 run 走到终态（waitForRun 会被 run1 的 completed 提前满足）。
+      await waitFor(
+        async () => {
+          const runs = (await core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 20,
+          })) as {
+            runs: Run[];
+          };
+          const mine = runs.runs
+            .filter((r) => r.loopType === 'task')
+            .sort((a, b) => (a.id < b.id ? 1 : -1));
+          return mine.length >= 2 && ['completed', 'failed'].includes(mine[0]!.status)
+            ? mine[0]
+            : null;
+        },
+        { label: 'second task terminal', timeoutMs: 60_000 },
+      );
+      const second = await lastToolResult(core, conv.id);
+      expect(second['ok']).toBe(true);
+      expect(String(second['content'])).toContain('已可用');
+      // 没有新的审批卡片。
+      const approvals = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
+        approvals: Approval[];
+      };
+      expect(approvals.approvals.filter((a) => a.kind === 'environment').length).toBe(1);
+    },
+    120_000,
+  );
 
   it(
     'unknown items return ENV_ITEM_UNKNOWN with the offered list',
@@ -472,160 +488,175 @@ describe('environment manager (P06)', () => {
     60_000,
   );
 
-  it.skipIf(process.platform === 'win32')('unattended mode auto-approves environment requests', async () => {
-    const { catalog } = await startFakeEnv();
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core, llm } = stack;
-    const bot = await makeBot(core, '小无');
-    const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+  it.skipIf(process.platform === 'win32')(
+    'unattended mode auto-approves environment requests',
+    async () => {
+      const { catalog } = await startFakeEnv();
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core, llm } = stack;
+      const bot = await makeBot(core, '小无');
+      const conv = await openDirect(core, bot.id);
+      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
 
-    llm.script('mock-main', [
-      ...envTask('装 fakeuv', [
-        step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '无人值守' }),
-        step().replyText('已自动提交'),
-      ]),
-      step().inTurn().expect(isEventTurn('reason="event"')).replyText('无人值守装好了'),
-    ]);
-    await sendBatch(core, conv.id, ['装 fakeuv']);
-    await waitForTask(core, conv.id);
+      llm.script('mock-main', [
+        ...envTask('装 fakeuv', [
+          step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '无人值守' }),
+          step().replyText('已自动提交'),
+        ]),
+        step().inTurn().expect(isEventTurn('reason="event"')).replyText('无人值守装好了'),
+      ]);
+      await sendBatch(core, conv.id, ['装 fakeuv']);
+      await waitForTask(core, conv.id);
 
-    // 不做任何人工决定，安装照样完成。
-    const install = await installOf(core, FAKE_ITEM);
-    expect(install.status).toBe('installed');
-    const approvals = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
-      approvals: Approval[];
-    };
-    const envApproval = approvals.approvals.find((a) => a.kind === 'environment')!;
-    expect(envApproval.autoApproved).toBe(true);
-    expect(envApproval.status).toBe('approved');
-  }, 120_000);
+      // 不做任何人工决定，安装照样完成。
+      const install = await installOf(core, FAKE_ITEM);
+      expect(install.status).toBe('installed');
+      const approvals = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
+        approvals: Approval[];
+      };
+      const envApproval = approvals.approvals.find((a) => a.kind === 'environment')!;
+      expect(envApproval.autoApproved).toBe(true);
+      expect(envApproval.status).toBe('approved');
+    },
+    120_000,
+  );
 
-  it.skipIf(process.platform === 'win32')('the environment approval survives the requesting run settling', async () => {
-    const { catalog } = await startFakeEnv();
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core, llm } = stack;
-    const bot = await makeBot(core, '小存');
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'the environment approval survives the requesting run settling',
+    async () => {
+      const { catalog } = await startFakeEnv();
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core, llm } = stack;
+      const bot = await makeBot(core, '小存');
+      const conv = await openDirect(core, bot.id);
 
-    llm.script('mock-main', [
-      ...envTask('装 fakeuv', [
-        step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '申请后立刻结束' }),
-        step().replyText('先走了'),
-      ]),
-      step().inTurn().expect(isEventTurn('reason="event"')).replyText('回来了'),
-    ]);
-    await sendBatch(core, conv.id, ['装 fakeuv']);
-    await waitForTask(core, conv.id);
+      llm.script('mock-main', [
+        ...envTask('装 fakeuv', [
+          step().replyToolCall('request_environment', {
+            item: FAKE_ITEM,
+            reason: '申请后立刻结束',
+          }),
+          step().replyText('先走了'),
+        ]),
+        step().inTurn().expect(isEventTurn('reason="event"')).replyText('回来了'),
+      ]);
+      await sendBatch(core, conv.id, ['装 fakeuv']);
+      await waitForTask(core, conv.id);
 
-    // run 已结束，审批仍然 pending（非阻塞路径；run 终态不取消 environment 审批）。
-    const approval = await pendingEnvironmentApproval(core, conv.id);
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    const install = await installOf(core, FAKE_ITEM);
-    expect(install.status).toBe('installed');
-  }, 120_000);
+      // run 已结束，审批仍然 pending（非阻塞路径；run 终态不取消 environment 审批）。
+      const approval = await pendingEnvironmentApproval(core, conv.id);
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+      const install = await installOf(core, FAKE_ITEM);
+      expect(install.status).toBe('installed');
+    },
+    120_000,
+  );
 
-  it.skipIf(process.platform === 'win32')('python via uv: ensures uv first, then installs into UV_PYTHON_INSTALL_DIR', async () => {
-    // 假 uv：处理 python install/find，落位 cpython-*/bin/python3（真 uv 的布局）。
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'kepcup-env-fixture-'));
-    const triple =
-      process.platform === 'darwin'
-        ? `macos-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-none`
-        : `${process.platform}-${process.arch}-gnu`;
-    const pythonRelBin = `cpython-3.12.11-${triple}/bin`;
-    const uvRoot = path.join(dir, 'uv-1.0.0-bin');
-    mkdirSync(uvRoot, { recursive: true });
-    const uvScript = path.join(uvRoot, 'uv');
-    writeFileSync(
-      uvScript,
-      [
-        '#!/bin/sh',
-        'if [ "$1" = "python" ] && [ "$2" = "install" ]; then',
-        '  mkdir -p "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '"',
-        '  printf "#!/bin/sh\necho \'Python 3.12.11\'\n" > "$UV_PYTHON_INSTALL_DIR/' +
-          pythonRelBin +
-          '/python3"',
-        '  chmod +x "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '/python3"',
-        '  exit 0',
-        'fi',
-        'if [ "$1" = "python" ] && [ "$2" = "find" ]; then',
-        '  echo "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '/python3"',
-        '  exit 0',
-        'fi',
-        'echo "uv 1.0.0"',
-        'exit 0',
-      ].join('\n'),
-    );
-    chmodSync(uvScript, 0o755);
-    const pyRoot = path.join(dir, 'fakepy-3.12.11-bin');
-    mkdirSync(pyRoot, { recursive: true });
-    // fakepy 包内容不重要（uv python install 才产出 python），占位即可。
-    writeFileSync(path.join(pyRoot, 'placeholder'), 'x');
-    const uvArchive = path.join(dir, 'uv.tar.gz');
-    execFileSync('tar', ['-czf', uvArchive, '-C', dir, 'uv-1.0.0-bin']);
-    const uvBytes = execFileSync('cat', [uvArchive]);
-    const server = await startFileServer({ 'uv.tar.gz': uvBytes });
-    fileServers.push(server);
-    const key = platformKey();
-    const catalog: Catalog = [
-      {
-        item: 'uv',
-        version: '1.0.0',
-        displayName: 'uv',
-        source: 'http://127.0.0.1/fake-release',
-        install: { via: 'archive' },
-        platforms: {
-          [key]: {
-            url: `${server.url}/uv.tar.gz`,
-            sha256: createHash('sha256').update(uvBytes).digest('hex'),
-            sizeBytes: uvBytes.byteLength,
-            kind: 'archive',
+  it.skipIf(process.platform === 'win32')(
+    'python via uv: ensures uv first, then installs into UV_PYTHON_INSTALL_DIR',
+    async () => {
+      // 假 uv：处理 python install/find，落位 cpython-*/bin/python3（真 uv 的布局）。
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'kepcup-env-fixture-'));
+      const triple =
+        process.platform === 'darwin'
+          ? `macos-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-none`
+          : `${process.platform}-${process.arch}-gnu`;
+      const pythonRelBin = `cpython-3.12.11-${triple}/bin`;
+      const uvRoot = path.join(dir, 'uv-1.0.0-bin');
+      mkdirSync(uvRoot, { recursive: true });
+      const uvScript = path.join(uvRoot, 'uv');
+      writeFileSync(
+        uvScript,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "python" ] && [ "$2" = "install" ]; then',
+          '  mkdir -p "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '"',
+          '  printf "#!/bin/sh\necho \'Python 3.12.11\'\n" > "$UV_PYTHON_INSTALL_DIR/' +
+            pythonRelBin +
+            '/python3"',
+          '  chmod +x "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '/python3"',
+          '  exit 0',
+          'fi',
+          'if [ "$1" = "python" ] && [ "$2" = "find" ]; then',
+          '  echo "$UV_PYTHON_INSTALL_DIR/' + pythonRelBin + '/python3"',
+          '  exit 0',
+          'fi',
+          'echo "uv 1.0.0"',
+          'exit 0',
+        ].join('\n'),
+      );
+      chmodSync(uvScript, 0o755);
+      const pyRoot = path.join(dir, 'fakepy-3.12.11-bin');
+      mkdirSync(pyRoot, { recursive: true });
+      // fakepy 包内容不重要（uv python install 才产出 python），占位即可。
+      writeFileSync(path.join(pyRoot, 'placeholder'), 'x');
+      const uvArchive = path.join(dir, 'uv.tar.gz');
+      execFileSync('tar', ['-czf', uvArchive, '-C', dir, 'uv-1.0.0-bin']);
+      const uvBytes = execFileSync('cat', [uvArchive]);
+      const server = await startFileServer({ 'uv.tar.gz': uvBytes });
+      fileServers.push(server);
+      const key = platformKey();
+      const catalog: Catalog = [
+        {
+          item: 'uv',
+          version: '1.0.0',
+          displayName: 'uv',
+          source: 'http://127.0.0.1/fake-release',
+          install: { via: 'archive' },
+          platforms: {
+            [key]: {
+              url: `${server.url}/uv.tar.gz`,
+              sha256: createHash('sha256').update(uvBytes).digest('hex'),
+              sizeBytes: uvBytes.byteLength,
+              kind: 'archive',
+            },
           },
+          verify: { command: '"{bin}" --version', expect: 'uv 1.0.0' },
         },
-        verify: { command: '"{bin}" --version', expect: 'uv 1.0.0' },
-      },
-      {
-        item: 'fakepy',
-        version: '3.12.11',
-        displayName: 'FakePython',
-        source: 'http://127.0.0.1/fake-release',
-        install: { via: 'uv-python', pythonVersion: '3.12.11' },
-        platforms: {
-          [key]: { url: '', sha256: '', sizeBytes: 12_345, kind: 'uv-python' },
+        {
+          item: 'fakepy',
+          version: '3.12.11',
+          displayName: 'FakePython',
+          source: 'http://127.0.0.1/fake-release',
+          install: { via: 'uv-python', pythonVersion: '3.12.11' },
+          platforms: {
+            [key]: { url: '', sha256: '', sizeBytes: 12_345, kind: 'uv-python' },
+          },
+          verify: { command: '"{bin}" --version', expect: 'Python 3.12.11' },
         },
-        verify: { command: '"{bin}" --version', expect: 'Python 3.12.11' },
-      },
-    ];
+      ];
 
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core } = stack;
-    const bot = await makeBot(core, '小链');
-    const conv = await openDirect(core, bot.id);
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
-    await core.services.environment!.request(
-      { runId: 'run_uvpy', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
-      { item: 'fakepy', reason: '链式安装' },
-    );
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core } = stack;
+      const bot = await makeBot(core, '小链');
+      const conv = await openDirect(core, bot.id);
+      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await core.services.environment!.request(
+        { runId: 'run_uvpy', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
+        { item: 'fakepy', reason: '链式安装' },
+      );
 
-    const install = await waitFor(
-      async () => {
-        const installs = await envList(core);
-        return installs.find((i) => i.item === 'fakepy' && i.status !== 'installing') ?? null;
-      },
-      { label: 'fakepy install row', timeoutMs: 60_000 },
-    );
-    expect(install.status).toBe('installed');
-    // uv 作为前置依赖先装好。
-    const uvRow = (await envList(core)).find((i) => i.item === 'uv');
-    expect(uvRow?.status).toBe('installed');
-    // python 的 bin 目录来自 uv python find（cpython-*/bin）。
-    expect(install.binDirs[0]).toContain(`cpython-3.12.11-${triple}/bin`);
-    const paths = resolvePaths(core.services.paths.home);
-    expect(existsSync(toolchainPathFor(paths, 'fakepy', '3.12.11'))).toBe(true);
-  }, 120_000);
+      const install = await waitFor(
+        async () => {
+          const installs = await envList(core);
+          return installs.find((i) => i.item === 'fakepy' && i.status !== 'installing') ?? null;
+        },
+        { label: 'fakepy install row', timeoutMs: 60_000 },
+      );
+      expect(install.status).toBe('installed');
+      // uv 作为前置依赖先装好。
+      const uvRow = (await envList(core)).find((i) => i.item === 'uv');
+      expect(uvRow?.status).toBe('installed');
+      // python 的 bin 目录来自 uv python find（cpython-*/bin）。
+      expect(install.binDirs[0]).toContain(`cpython-3.12.11-${triple}/bin`);
+      const paths = resolvePaths(core.services.paths.home);
+      expect(existsSync(toolchainPathFor(paths, 'fakepy', '3.12.11'))).toBe(true);
+    },
+    120_000,
+  );
 
   it('system item (BR-P06-001): approval runs the OS action, never the archive installer; recheck resolves the waiter', async () => {
     // fixture 目录初始没有可执行文件 → 检测「未安装」。
@@ -833,7 +864,7 @@ describe('environment manager (P06)', () => {
       const { core } = stack;
 
       // 伪造一次崩溃残留：一行 installing + 半个目录。
-      const mainDb = core.services.mainDb!;
+      const mainDb = rawMain(core.services);
       mainDb
         .prepare(
           "insert into env_installs (id, item, version, rel_path, status, requested_by) values ('env_TEST00000000000000000000', 'fakeuv', '1.0.0', 'fakeuv/1.0.0', 'installing', 'bot_X')",
@@ -842,7 +873,7 @@ describe('environment manager (P06)', () => {
       const paths = resolvePaths(core.services.paths.home);
       mkdirSync(toolchainPathFor(paths, 'fakeuv', '1.0.0'), { recursive: true });
 
-      const recovered = core.services.environment!.recoverInterrupted();
+      const recovered = await core.services.environment!.recoverInterrupted();
       expect(recovered).toBe(1);
       const installs = await envList(core);
       expect(installs.find((i) => i.id === 'env_TEST00000000000000000000')?.status).toBe('failed');
@@ -852,53 +883,57 @@ describe('environment manager (P06)', () => {
     60_000,
   );
 
-  it.skipIf(process.platform === 'win32')('settings operations: remove deletes the directory, reinstall works, doctor flags a broken install', async () => {
-    const { catalog } = await startFakeEnv();
-    const stack = await createTestStack({ envCatalog: catalog });
-    stacks.push(stack);
-    const { core } = stack;
-    const bot = await makeBot(core, '小设');
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'settings operations: remove deletes the directory, reinstall works, doctor flags a broken install',
+    async () => {
+      const { catalog } = await startFakeEnv();
+      const stack = await createTestStack({ envCatalog: catalog });
+      stacks.push(stack);
+      const { core } = stack;
+      const bot = await makeBot(core, '小设');
+      const conv = await openDirect(core, bot.id);
 
-    // 无人值守下经工具路径申请（自动批准 → 安装完成）。
-    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
-    await core.services.environment!.request(
-      { runId: 'run_seed', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
-      { item: FAKE_ITEM, reason: 'seed' },
-    );
-    const install = await installOf(core, FAKE_ITEM);
-    expect(install.status).toBe('installed');
-    const paths = resolvePaths(core.services.paths.home);
-    expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(true);
+      // 无人值守下经工具路径申请（自动批准 → 安装完成）。
+      await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+      await core.services.environment!.request(
+        { runId: 'run_seed', botId: bot.id, conversationId: conv.id, loopType: 'turn' },
+        { item: FAKE_ITEM, reason: 'seed' },
+      );
+      const install = await installOf(core, FAKE_ITEM);
+      expect(install.status).toBe('installed');
+      const paths = resolvePaths(core.services.paths.home);
+      expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(true);
 
-    // 删除：状态 removed + 目录删除（删除级联：Bot/对话删除不删共享工具链，
-    // environment.remove 是唯一删除入口）。
-    await core.rpc.call('environment.remove', { id: install.id });
-    expect((await envList(core)).find((i) => i.id === install.id)?.status).toBe('removed');
-    expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(false);
+      // 删除：状态 removed + 目录删除（删除级联：Bot/对话删除不删共享工具链，
+      // environment.remove 是唯一删除入口）。
+      await core.rpc.call('environment.remove', { id: install.id });
+      expect((await envList(core)).find((i) => i.id === install.id)?.status).toBe('removed');
+      expect(existsSync(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION))).toBe(false);
 
-    // reinstall（用户即确认）：重装成功。
-    await core.rpc.call('environment.reinstall', { id: install.id });
-    await waitFor(
-      async () => {
-        const rows = await envList(core);
-        return rows.find((i) => i.id === install.id && i.status === 'installed') ?? null;
-      },
-      { label: 'reinstalled', timeoutMs: 60_000 },
-    );
+      // reinstall（用户即确认）：重装成功。
+      await core.rpc.call('environment.reinstall', { id: install.id });
+      await waitFor(
+        async () => {
+          const rows = await envList(core);
+          return rows.find((i) => i.id === install.id && i.status === 'installed') ?? null;
+        },
+        { label: 'reinstalled', timeoutMs: 60_000 },
+      );
 
-    // 体检：删掉可执行文件后 recheck 判为异常（failed），设置页可再次重装。
-    rmSync(path.join(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION), FAKE_ITEM));
-    await core.rpc.call('environment.recheck');
-    const unhealthy = await waitFor(
-      async () => {
-        const rows = await envList(core);
-        return rows.find((i) => i.id === install.id && i.status === 'failed') ?? null;
-      },
-      { label: 'doctor marks broken install failed' },
-    );
-    expect(unhealthy.status).toBe('failed');
-  }, 120_000);
+      // 体检：删掉可执行文件后 recheck 判为异常（failed），设置页可再次重装。
+      rmSync(path.join(toolchainPathFor(paths, FAKE_ITEM, FAKE_VERSION), FAKE_ITEM));
+      await core.rpc.call('environment.recheck');
+      const unhealthy = await waitFor(
+        async () => {
+          const rows = await envList(core);
+          return rows.find((i) => i.id === install.id && i.status === 'failed') ?? null;
+        },
+        { label: 'doctor marks broken install failed' },
+      );
+      expect(unhealthy.status).toBe('failed');
+    },
+    120_000,
+  );
 
   it('embedding.download（设置页手动下载）：无审批卡直装、已装幂等、待决定卡代批准', async () => {
     const { catalog } = await startFakeEmbeddingEnv();

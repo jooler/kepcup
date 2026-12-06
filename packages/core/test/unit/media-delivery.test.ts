@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Message } from '@kepcup/shared';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -79,12 +80,13 @@ beforeEach(() => {
     "insert into conversations (id, type, created_at) values ('conv_1', 'group', 1)",
   ).run();
   db.pragma('foreign_keys = OFF');
+  const dataDb = createSqliteDatabase(db);
   attachments = new AttachmentsService({
-    db,
+    db: dataDb,
     paths: { home } as AppPaths,
     clock: { now: () => 1000 },
   });
-  realMessages = new MessagesService(db, { now: () => 1000 });
+  realMessages = new MessagesService(dataDb, { now: () => 1000 });
   appended = [];
   published = [];
   warnings = [];
@@ -116,11 +118,11 @@ function delivery(
     gateway: gateway(options.denied),
     attachments,
     messages: {
-      append: (input: AppendMessageInput) => {
+      append: async (input: AppendMessageInput) => {
         if (options.appendThrows === true) throw new Error('db locked');
         options.beforeAppend?.(input);
         appended.push(input);
-        return realMessages.append(input);
+        return await realMessages.append(input);
       },
     },
     onBotMessage: (message) => {
@@ -129,9 +131,7 @@ function delivery(
     },
     logger: { warn: (_fields, msg) => warnings.push(msg) },
     guessMime: () => 'application/octet-stream',
-    ...(options.hostOwnedRoot !== undefined
-      ? { hostArtifactRoot: options.hostOwnedRoot }
-      : {}),
+    ...(options.hostOwnedRoot !== undefined ? { hostArtifactRoot: options.hostOwnedRoot } : {}),
   });
 }
 
@@ -146,10 +146,10 @@ function attachmentRows(): number {
 }
 
 describe('createGeneratedMediaDelivery', () => {
-  it('全部成功：一条消息带全部附件，delivered 列出原路径', () => {
+  it('全部成功：一条消息带全部附件，delivered 列出原路径', async () => {
     const a = write('a.png', 'aaa');
     const b = write('b.png', 'bbb');
-    const outcome = delivery().send([a, b], '');
+    const outcome = await delivery().send([a, b], '');
     expect(outcome).toEqual({ delivered: [a, b], failed: [] });
     expect(appended).toHaveLength(1);
     expect(published).toHaveLength(1);
@@ -162,10 +162,10 @@ describe('createGeneratedMediaDelivery', () => {
     expect(published[0]?.attachments.map((att) => att.fileName)).toEqual(['a.png', 'b.png']);
   });
 
-  it('超过附件上限：该文件进 failed（带 MB 说明），其余照常送达', () => {
+  it('超过附件上限：该文件进 failed（带 MB 说明），其余照常送达', async () => {
     const big = write('big.mp4', Buffer.alloc(MAX_ATTACHMENT_BYTES + 1));
     const small = write('ok.png', 'ok');
-    const outcome = delivery().send([big, small], '');
+    const outcome = await delivery().send([big, small], '');
     expect(outcome.delivered).toEqual([small]);
     expect(outcome.failed).toHaveLength(1);
     expect(outcome.failed[0]?.path).toBe(big);
@@ -174,11 +174,11 @@ describe('createGeneratedMediaDelivery', () => {
     expect(attachmentRows()).toBe(1);
   });
 
-  it('无读取权限 / 文件不存在 / 空文件：逐项失败并带原因，不发消息', () => {
+  it('无读取权限 / 文件不存在 / 空文件：逐项失败并带原因，不发消息', async () => {
     const denied = write('d.png', 'x');
     const empty = write('empty.png', '');
     const missing = path.join(workspace, 'missing.png');
-    const outcome = delivery({ denied: [denied] }).send([denied, missing, empty], '');
+    const outcome = await delivery({ denied: [denied] }).send([denied, missing, empty], '');
     expect(outcome.delivered).toEqual([]);
     expect(outcome.failed.map((f) => f.path)).toEqual([denied, missing, empty]);
     expect(outcome.failed[0]?.reason).toContain('没有读取权限');
@@ -188,25 +188,25 @@ describe('createGeneratedMediaDelivery', () => {
     expect(attachmentRows()).toBe(0);
   });
 
-  it('没有对话上下文：全部失败', () => {
+  it('没有对话上下文：全部失败', async () => {
     const a = write('a.png', 'aaa');
-    const outcome = delivery({ id: { ...identity, conversationId: null } }).send([a], '');
+    const outcome = await delivery({ id: { ...identity, conversationId: null } }).send([a], '');
     expect(outcome.delivered).toEqual([]);
     expect(outcome.failed[0]?.reason).toContain('没有对话上下文');
   });
 
-  it('发消息失败：已上传的附件被回收（不留孤儿行/文件），全部记为失败', () => {
+  it('发消息失败：已上传的附件被回收（不留孤儿行/文件），全部记为失败', async () => {
     const a = write('a.png', 'aaa');
-    const outcome = delivery({ appendThrows: true }).send([a], '');
+    const outcome = await delivery({ appendThrows: true }).send([a], '');
     expect(outcome.delivered).toEqual([]);
     expect(outcome.failed[0]?.reason).toContain('消息发送失败');
     expect(attachmentRows()).toBe(0);
     expect(published).toHaveLength(0);
   });
 
-  it('事件发布抛错：消息已落库、附件已绑定，仍算投递成功（不让模型补发造成重复），只记日志', () => {
+  it('事件发布抛错：消息已落库、附件已绑定，仍算投递成功（不让模型补发造成重复），只记日志', async () => {
     const a = write('a.png', 'aaa');
-    const outcome = delivery({ publishThrows: true }).send([a], '图');
+    const outcome = await delivery({ publishThrows: true }).send([a], '图');
     expect(outcome).toEqual({ delivered: [a], failed: [] });
     expect(warnings).toHaveLength(1);
     const messages = db.prepare('select id from messages').all() as Array<{ id: string }>;
@@ -217,10 +217,10 @@ describe('createGeneratedMediaDelivery', () => {
     expect(rows.map((row) => row.message_id)).toEqual([messages[0]?.id]);
   });
 
-  it('绑定附件失败（append 同事务回滚）：不留下无附件的空 caption 消息，附件被回收', () => {
+  it('绑定附件失败（append 同事务回滚）：不留下无附件的空 caption 消息，附件被回收', async () => {
     const a = write('a.png', 'aaa');
     const b = write('b.png', 'bbb');
-    const outcome = delivery({
+    const outcome = await delivery({
       beforeAppend: (input) => {
         // 模拟其中一个附件行在绑定前消失 → 绑定 update 命中 0 行。
         db.prepare('delete from attachments where id = ?').run(input.attachmentIds?.[1]);
@@ -235,9 +235,9 @@ describe('createGeneratedMediaDelivery', () => {
     expect(published).toHaveLength(0);
   });
 
-  it('任务循环：消息归属当前任务', () => {
+  it('任务循环：消息归属当前任务', async () => {
     const a = write('a.png', 'aaa');
-    delivery({ id: { ...identity, loopType: 'task' } }).send([a], '');
+    await delivery({ id: { ...identity, loopType: 'task' } }).send([a], '');
     expect((appended[0] as { taskOrigin?: { taskId: string } }).taskOrigin).toEqual({
       taskId: 'run_1',
     });
@@ -249,25 +249,25 @@ describe('createGeneratedMediaDelivery', () => {
  * hostOwned 投递只在显式配置的数据根内直接读文件，绝不回落成任意读。
  */
 describe('hostOwned 插件产物投递（D125 补丁）', () => {
-  it('数据根内的文件直接读取并投递（不走 gateway.checkPath）', () => {
+  it('数据根内的文件直接读取并投递（不走 gateway.checkPath）', async () => {
     const pluginRoot = path.join(root, 'plugin-data-hosted');
     const artifactDir = path.join(pluginRoot, 'io.test', 'img', 'artifacts');
     mkdirSync(artifactDir, { recursive: true });
     const file = path.join(artifactDir, 'cat.png');
     writeFileSync(file, 'plugin-png');
     // gateway 对应用数据目录恒拒绝——hostOwned 不应调用它。
-    const outcome = delivery({ denied: [file], hostOwnedRoot: pluginRoot }).send([file], '', {
+    const outcome = await delivery({ denied: [file], hostOwnedRoot: pluginRoot }).send([file], '', {
       hostOwned: true,
     });
     expect(outcome).toEqual({ delivered: [file], failed: [] });
     expect(published).toHaveLength(1);
   });
 
-  it('数据根之外的文件被拒绝，原因说明不是插件产物', () => {
+  it('数据根之外的文件被拒绝，原因说明不是插件产物', async () => {
     const pluginRoot = path.join(root, 'plugin-data-outside');
     mkdirSync(pluginRoot, { recursive: true });
     const file = write('outside.png', 'not-a-plugin-artifact');
-    const outcome = delivery({ hostOwnedRoot: pluginRoot }).send([file], '', {
+    const outcome = await delivery({ hostOwnedRoot: pluginRoot }).send([file], '', {
       hostOwned: true,
     });
     expect(outcome.delivered).toEqual([]);
@@ -276,17 +276,17 @@ describe('hostOwned 插件产物投递（D125 补丁）', () => {
     expect(attachmentRows()).toBe(0);
   });
 
-  it('未配置数据根：hostOwned 投递失败（拒绝任意读）', () => {
+  it('未配置数据根：hostOwned 投递失败（拒绝任意读）', async () => {
     const pluginRoot = path.join(root, 'plugin-data-unconfigured');
     const file = path.join(pluginRoot, 'io.test', 'img', 'artifacts', 'a.png');
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, 'x');
-    const outcome = delivery().send([file], '', { hostOwned: true });
+    const outcome = await delivery().send([file], '', { hostOwned: true });
     expect(outcome.delivered).toEqual([]);
     expect(outcome.failed[0]?.reason).toContain('插件产物目录未配置');
   });
 
-  it('数据根内指向根外的符号链接被拒绝（canonicalPath 解析后再判根）', () => {
+  it('数据根内指向根外的符号链接被拒绝（canonicalPath 解析后再判根）', async () => {
     const pluginRoot = path.join(root, 'plugin-data-symlink');
     const artifactDir = path.join(pluginRoot, 'io.test', 'img', 'artifacts');
     mkdirSync(artifactDir, { recursive: true });
@@ -294,7 +294,7 @@ describe('hostOwned 插件产物投递（D125 补丁）', () => {
     writeFileSync(secret, 'outside-the-root');
     const link = path.join(artifactDir, 'leak.png');
     symlinkSync(secret, link);
-    const outcome = delivery({ hostOwnedRoot: pluginRoot }).send([link], '', {
+    const outcome = await delivery({ hostOwnedRoot: pluginRoot }).send([link], '', {
       hostOwned: true,
     });
     expect(outcome.delivered).toEqual([]);

@@ -1,7 +1,8 @@
 import Database from 'better-sqlite3-multiple-ciphers';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestClock } from '@kepcup/testkit';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { ScheduleService, TICK_ERROR_RETRY_MS } from '../../src/schedule/service.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
@@ -50,7 +51,7 @@ function makeService({ clock, timers, jobs }: ServiceOptions): ScheduleService {
     memberBotIds: () => ['bot_1'],
   };
   return new ScheduleService({
-    db: migratedMainDb(),
+    db: createSqliteDatabase(migratedMainDb()),
     runsDb: {} as never,
     clock,
     timers,
@@ -66,7 +67,7 @@ function makeService({ clock, timers, jobs }: ServiceOptions): ScheduleService {
 }
 
 describe('P10 定时服务：单定时器异常防护（BR-P10-003）', () => {
-  it('一次 enqueue 抛错后仍重臂（带退避，非 0 延迟热循环），下一轮到点仍触发', () => {
+  it('一次 enqueue 抛错后仍重臂（带退避，非 0 延迟热循环），下一轮到点仍触发', async () => {
     const clock = new TestClock();
     let failEnqueue = true;
     const enqueued: Array<{ type: string; dedupeKey: string | null }> = [];
@@ -85,8 +86,8 @@ describe('P10 定时服务：单定时器异常防护（BR-P10-003）', () => {
       },
     };
     const service = makeService({ clock, timers, jobs });
-    service.start();
-    const row = service.createOnce({
+    await service.start();
+    const row = await service.createOnce({
       botId: 'bot_1',
       conversationId: 'conv_1',
       runAt: clock.now() + 120_000,
@@ -98,15 +99,15 @@ describe('P10 定时服务：单定时器异常防护（BR-P10-003）', () => {
     clock.advance(120_000);
     expect(enqueued).toHaveLength(0);
     // 失败行保留过期 next_fire_at（立即重臂 = delay 0 热循环），必须退避
-    expect(armed.at(-1)).toBe(TICK_ERROR_RETRY_MS);
+    await vi.waitFor(() => expect(armed.at(-1)).toBe(TICK_ERROR_RETRY_MS));
     expect(clock.armedTimers).toBe(1);
-    expect(service.store.get(row.id)?.nextFireAt).toBe(row.runAt);
+    expect((await service.store.get(row.id))?.nextFireAt).toBe(row.runAt);
 
     // 故障恢复后：下一轮 tick 正常 enqueue 并推进行状态
     failEnqueue = false;
     clock.advance(TICK_ERROR_RETRY_MS);
-    expect(enqueued).toHaveLength(1);
+    await vi.waitFor(() => expect(enqueued).toHaveLength(1));
     expect(enqueued[0]).toMatchObject({ type: 'schedule_fire' });
-    expect(service.store.get(row.id)?.nextFireAt).toBeNull();
+    expect((await service.store.get(row.id))?.nextFireAt).toBeNull();
   });
 });

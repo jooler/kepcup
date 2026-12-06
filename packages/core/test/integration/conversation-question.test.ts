@@ -128,9 +128,9 @@ describe('对话轮提问卡（ask_user）', () => {
     expect(answerMessage?.content).toMatchObject({ text: '明天', questionAnswer: true });
     // 对话轮提问不建任务。
     expect(
-      domain(stack)
-        .runs.listByConversation(conv.id, 100)
-        .filter((run) => run.loopType === 'task'),
+      (await domain(stack).runs.listByConversation(conv.id, 100)).filter(
+        (run) => run.loopType === 'task',
+      ),
     ).toHaveLength(0);
     // 同一张卡不能重复回答。
     await expect(
@@ -191,7 +191,7 @@ describe('对话轮提问卡（ask_user）', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '小主体');
     const conv = await openDirect(core, bot.id);
-    const card = domain(stack).messages.append({
+    const card = await domain(stack).messages.append({
       conversationId: conv.id,
       senderType: 'system',
       senderBotId: bot.id,
@@ -202,10 +202,15 @@ describe('对话轮提问卡（ask_user）', () => {
       questionBotId: bot.id,
     });
     llm.script('mock-main', [step().inTurn().replyText('REPLY 主体收到')]);
-    const answer = stack.core.services.orchestrator!.answerUserQuestion(card.id, 'B', undefined, {
-      id: 'mbr_A',
-      name: '阿甲',
-    });
+    const answer = await stack.core.services.orchestrator!.answerUserQuestion(
+      card.id,
+      'B',
+      undefined,
+      {
+        id: 'mbr_A',
+        name: '阿甲',
+      },
+    );
     expect(answer).toMatchObject({
       senderPrincipalId: 'mbr_A',
       senderName: '阿甲',
@@ -231,7 +236,7 @@ describe('对话轮提问卡（ask_user）', () => {
     const bot = await makeBot(core, '小多问');
     const conv = await openDirect(core, bot.id);
     const messages = domain(stack).messages;
-    const first = messages.append({
+    const first = await messages.append({
       conversationId: conv.id,
       senderType: 'system',
       senderBotId: bot.id,
@@ -241,7 +246,7 @@ describe('对话轮提问卡（ask_user）', () => {
       options: ['A'],
       questionBotId: bot.id,
     });
-    const second = messages.append({
+    const second = await messages.append({
       conversationId: conv.id,
       senderType: 'system',
       senderBotId: bot.id,
@@ -435,7 +440,9 @@ describe('对话轮提问卡（ask_user）', () => {
         ) ?? null,
       { label: 'question turn completed', timeoutMs: 20_000 },
     );
-    expect(domain(stack).messages.lastVisibleBotMessage(conv.id)?.senderBotId).toBe(member.id);
+    expect((await domain(stack).messages.lastVisibleBotMessage(conv.id))?.senderBotId).toBe(
+      member.id,
+    );
     await sendDrafts(core, conv.id, [{ text: 'B' }]);
     await waitFor(
       async () =>

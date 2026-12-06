@@ -51,14 +51,14 @@ function tasksOf(stack: TestStack) {
   return stack.core.services.orchestrator!.tasks;
 }
 
-function runOf(stack: TestStack, id: string): Run | null {
+function runOf(stack: TestStack, id: string): Promise<Run | null> {
   return domain(stack).runs.get(id);
 }
 
-function entries(stack: TestStack, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((m) => m.content as TaskEventContent);
+async function entries(stack: TestStack, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (m) => m.content as TaskEventContent,
+  );
 }
 
 function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_1'): RunIdentity {
@@ -96,18 +96,22 @@ function handDrivenHost(
     timeZone: 'UTC',
     // 一项任务一个名额：第二个任务停在 queued，尾段放行才启动。
     limits: { global: 1 },
-    renderOptions: (selfBotId) => ({ selfBotId, timeZone: 'UTC', botNames: new Map() }),
+    renderOptions: async (selfBotId, _messages) => ({
+      selfBotId,
+      timeZone: 'UTC',
+      botNames: new Map(),
+    }),
     publishRunStatus: () => {},
     publishTask: (view) => published.push(view),
     execute: (task, control) => {
       controls.set(task.id, control);
     },
-    wake: (_botId, _conversationId, entry) => {
+    wake: async (_botId, _conversationId, entry) => {
       woken.push(entry);
       overrides.wake?.(entry);
     },
-    resolveCwd: () => path.join(tmpdir(), 'tasks-settle-phases-ws'),
-    onSettled: () => {},
+    resolveCwd: async () => path.join(tmpdir(), 'tasks-settle-phases-ws'),
+    onSettled: async () => {},
     releaseExecution: () => {},
     recordVisibleMessage: () => {},
     claims: (overrides.claims ?? claims) as TaskClaimRegistry,
@@ -122,7 +126,7 @@ describe('TaskHost: 结算两段（可见 / 尾段）', () => {
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls, woken, published, claims } = handDrivenHost(stack);
 
-    const { taskId } = host.start(turnIdentity(bot.id, conv.id), {
+    const { taskId } = await host.start(turnIdentity(bot.id, conv.id), {
       title: 'T',
       instruction: '做点事',
       sourceMessageIds: [],
@@ -131,18 +135,18 @@ describe('TaskHost: 结算两段（可见 / 尾段）', () => {
     await waitFor(() => (controls.has(taskId) ? true : null), { label: '任务启动' });
     claims.set({ taskId, paths: ['src/a.ts'], reason: '改文件', since: Date.now() } as never);
 
-    const visible = host.settleVisible(taskId, { status: 'completed', resultText: 'RESULT' });
+    const visible = await host.settleVisible(taskId, { status: 'completed', resultText: 'RESULT' });
     expect(visible.tail).toBe(true);
     // 可见部分：终态行 + 终态条目 + task.updated + 唤醒，claim 同步作废。
-    expect(runOf(stack, taskId)?.status).toBe('completed');
-    expect(entries(stack, taskId).at(-1)?.phase).toBe('result');
+    expect((await runOf(stack, taskId))?.status).toBe('completed');
+    expect((await entries(stack, taskId)).at(-1)?.phase).toBe('result');
     expect(published.some((view) => view.status === 'completed')).toBe(true);
     expect(woken.map((entry) => entry.taskId)).toEqual([taskId]);
     expect(claims.entryOf(taskId)).toBeNull();
 
-    host.settleTail(taskId);
+    await host.settleTail(taskId);
     // 幂等：可见部分再走一次不重复唤醒、也不再欠尾段。
-    const again = host.settleVisible(taskId, { status: 'completed', resultText: 'RESULT' });
+    const again = await host.settleVisible(taskId, { status: 'completed', resultText: 'RESULT' });
     expect(again.tail).toBe(false);
     expect(woken).toHaveLength(1);
 
@@ -158,7 +162,7 @@ describe('TaskHost: 结算两段（可见 / 尾段）', () => {
       throw new Error('purge boom');
     });
 
-    const { taskId } = host.start(turnIdentity(bot.id, conv.id), {
+    const { taskId } = await host.start(turnIdentity(bot.id, conv.id), {
       title: 'T',
       instruction: '做点事',
       sourceMessageIds: [],
@@ -166,9 +170,11 @@ describe('TaskHost: 结算两段（可见 / 尾段）', () => {
     });
     await waitFor(() => (controls.has(taskId) ? true : null), { label: '任务启动' });
 
-    expect(host.settleVisible(taskId, { status: 'completed', resultText: 'R' }).tail).toBe(true);
-    expect(() => host.settleTail(taskId)).not.toThrow();
-    expect(runOf(stack, taskId)?.status).toBe('completed');
+    expect((await host.settleVisible(taskId, { status: 'completed', resultText: 'R' })).tail).toBe(
+      true,
+    );
+    await expect(host.settleTail(taskId)).resolves.toBeUndefined();
+    expect((await runOf(stack, taskId))?.status).toBe('completed');
     expect(woken).toHaveLength(1);
 
     controls.get(taskId)?.finish();
@@ -184,7 +190,7 @@ describe('编排：可见结算先于影子快照', () => {
     const original = runtime.releaseRun.bind(runtime);
     const seen: Array<[string, string | null]> = [];
     vi.spyOn(runtime, 'releaseRun').mockImplementation(async (runId, writes) => {
-      seen.push([runId, runOf(stack, runId)?.status ?? null]);
+      seen.push([runId, (await runOf(stack, runId))?.status ?? null]);
       return original(runId, writes);
     });
 
@@ -192,16 +198,19 @@ describe('编排：可见结算先于影子快照', () => {
       step().expect(isTaskRequest('TASK-ORDER')).replyText('RESULT-ORDER'),
       step().expect(isWakeRequest).replyText('任务完成'),
     ]);
-    const { taskId } = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const { taskId } = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'T',
       instruction: 'TASK-ORDER 做点事',
       sourceMessageIds: [],
       writes: false,
     });
-    await waitFor(() => (runOf(stack, taskId)?.status === 'completed' ? true : null), {
-      label: '任务完成',
-      timeoutMs: 20_000,
-    });
+    await waitFor(
+      async () => ((await runOf(stack, taskId))?.status === 'completed' ? true : null),
+      {
+        label: '任务完成',
+        timeoutMs: 20_000,
+      },
+    );
 
     const calls = seen.filter(([runId]) => runId === taskId);
     expect(calls.length).toBeGreaterThan(0);
@@ -216,7 +225,7 @@ describe('编排：可见结算先于影子快照', () => {
     const runtime = stack.core.services.workdirRuntime!;
     const original = runtime.releaseRun.bind(runtime);
     vi.spyOn(runtime, 'releaseRun').mockImplementation(async (runId, writes) => {
-      if (runOf(stack, runId)?.loopType === 'task') throw new Error('snapshot boom');
+      if ((await runOf(stack, runId))?.loopType === 'task') throw new Error('snapshot boom');
       return original(runId, writes);
     });
 
@@ -224,22 +233,25 @@ describe('编排：可见结算先于影子快照', () => {
       step().expect(isTaskRequest('TASK-BOOM')).replyText('RESULT-BOOM'),
       step().expect(isWakeRequest).replyText('任务完成'),
     ]);
-    const { taskId } = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const { taskId } = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'T',
       instruction: 'TASK-BOOM 做点事',
       sourceMessageIds: [],
       writes: false,
     });
-    await waitFor(() => (runOf(stack, taskId)?.status === 'completed' ? true : null), {
-      label: '任务完成（收尾失败不影响）',
-      timeoutMs: 20_000,
-    });
+    await waitFor(
+      async () => ((await runOf(stack, taskId))?.status === 'completed' ? true : null),
+      {
+        label: '任务完成（收尾失败不影响）',
+        timeoutMs: 20_000,
+      },
+    );
     // 唤醒已投递：唤醒轮真的跑起来了。
     await waitFor(() => (stack.llm.requestsFor('mock-main').some(isWakeRequest) ? true : null), {
       label: '唤醒投递',
       timeoutMs: 20_000,
     });
-    expect(runOf(stack, taskId)?.status).toBe('completed');
-    expect(entries(stack, taskId).at(-1)?.phase).toBe('result');
+    expect((await runOf(stack, taskId))?.status).toBe('completed');
+    expect((await entries(stack, taskId)).at(-1)?.phase).toBe('result');
   });
 });

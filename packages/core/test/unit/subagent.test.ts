@@ -2,14 +2,12 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TestClock } from '@kepcup/testkit';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { RunsService } from '../../src/domain/runs.js';
 import { UsageService } from '../../src/domain/usage.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
-import {
-  createSubagentFacade,
-  type SubagentFacadeInput,
-} from '../../src/agent/subagent.js';
+import { createSubagentFacade, type SubagentFacadeInput } from '../../src/agent/subagent.js';
 import type {
   EngineEvent,
   RunHandle,
@@ -123,8 +121,8 @@ class FakeEngine {
 function makeDeps(engine: FakeEngine, overrides?: Record<string, unknown>) {
   return {
     engine: engine as never,
-    runs: new RunsService(openRunsDb(), new TestClock(1_000)),
-    usage: new UsageService(openMainDb(), new TestClock(1_000)),
+    runs: new RunsService(createSqliteDatabase(openRunsDb()), new TestClock(1_000)),
+    usage: new UsageService(createSqliteDatabase(openMainDb()), new TestClock(1_000)),
     secrets,
     logger,
     clock: new TestClock(1_000),
@@ -142,7 +140,10 @@ const parentIdentity = {
   loopType: 'task' as const,
 };
 
-function makeInput(engine: FakeEngine, overrides?: Partial<SubagentFacadeInput>): SubagentFacadeInput {
+function makeInput(
+  engine: FakeEngine,
+  overrides?: Partial<SubagentFacadeInput>,
+): SubagentFacadeInput {
   void engine;
   return {
     parent: parentIdentity,
@@ -185,10 +186,10 @@ describe('subagent facade', () => {
     expect(result.content.startsWith('<untrusted>')).toBe(true);
 
     // 子 run 落 runs 行：loopType=subagent、completed；过程事件落 run_steps。
-    const [run] = deps.runs.listByConversation('conv_1', 10);
+    const [run] = await deps.runs.listByConversation('conv_1', 10);
     expect(run?.loopType).toBe('subagent');
     expect(run?.status).toBe('completed');
-    expect(deps.runs.stepsFor(run!.id).map((s) => s.type)).toContain('assistant');
+    expect((await deps.runs.stepsFor(run!.id)).map((s) => s.type)).toContain('assistant');
     // 引擎收到的 spec：loopType=subagent、单条任务消息。
     const spec = engine.specs[0]!;
     expect(spec.identity.loopType).toBe('subagent');
@@ -234,7 +235,7 @@ describe('subagent facade', () => {
     expect(result.ok).toBe(true);
     expect(result.content).toContain('已完成部分的结论');
     expect(result.content).toContain('上限');
-    const [run] = deps.runs.listByConversation('conv_1', 10);
+    const [run] = await deps.runs.listByConversation('conv_1', 10);
     expect(run?.status).toBe('cancelled');
   });
 
@@ -255,7 +256,7 @@ describe('subagent facade', () => {
     const result = await pending;
     expect(result.ok).toBe(false);
     expect(result.errorCode).toBe('CANCELLED');
-    const [run] = deps.runs.listByConversation('conv_1', 10);
+    const [run] = await deps.runs.listByConversation('conv_1', 10);
     expect(run?.status).toBe('cancelled');
   });
 
@@ -279,14 +280,14 @@ describe('subagent facade', () => {
     expect(engine.maxConcurrent).toBe(1); // 串行
     expect(results[3]!.ok).toBe(false);
     expect(results[3]!.errorCode).toBe('SUBAGENT_LIMIT_REACHED');
-    expect(deps.runs.listByConversation('conv_1', 10)).toHaveLength(3);
+    expect(await deps.runs.listByConversation('conv_1', 10)).toHaveLength(3);
   });
 
   it('records sub run usage under loopType=subagent', async () => {
     const engine = new FakeEngine();
-    const runs = new RunsService(openRunsDb(), new TestClock(1_000));
+    const runs = new RunsService(createSqliteDatabase(openRunsDb()), new TestClock(1_000));
     const mainDb = openMainDb();
-    const usage = new UsageService(mainDb, new TestClock(1_000));
+    const usage = new UsageService(createSqliteDatabase(mainDb), new TestClock(1_000));
     const facade = createSubagentFacade({ ...makeDeps(engine), runs, usage }, makeInput(engine));
     const { ctx } = makeCtx();
     engine.completed.push({
@@ -309,7 +310,7 @@ describe('subagent facade', () => {
     }>;
     expect(row.loop_type).toBe('subagent');
     expect(row.input_tokens).toBe(100);
-    const [run] = runs.listByConversation('conv_1', 10);
+    const [run] = await runs.listByConversation('conv_1', 10);
     expect(row.run_id).toBe(run!.id);
   });
 
@@ -351,9 +352,9 @@ describe('subagent facade', () => {
 
   it('attributes sub run usage to the model that actually produced it', async () => {
     const engine = new FakeEngine();
-    const runs = new RunsService(openRunsDb(), new TestClock(1_000));
+    const runs = new RunsService(createSqliteDatabase(openRunsDb()), new TestClock(1_000));
     const mainDb = openMainDb();
-    const usage = new UsageService(mainDb, new TestClock(1_000));
+    const usage = new UsageService(createSqliteDatabase(mainDb), new TestClock(1_000));
     const facade = createSubagentFacade({ ...makeDeps(engine), runs, usage }, makeInput(engine));
     engine.completed.push({
       outcome: {
@@ -385,7 +386,7 @@ describe('subagent facade', () => {
       const engine = new FakeEngine();
       engine.completeShouldFail = true;
       const mainDb = openMainDb();
-      const usage = new UsageService(mainDb, new TestClock(1_000));
+      const usage = new UsageService(createSqliteDatabase(mainDb), new TestClock(1_000));
       const facade = createSubagentFacade(
         { ...makeDeps(engine), usage },
         makeInput(engine, { lightModelRef }),
@@ -461,7 +462,7 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     expect(ack.content).toContain('collect_delegate_results');
     const [childId] = childRunIds(ack.content);
 
-    const [run] = deps.runs.listByConversation('conv_1', 10);
+    const [run] = await deps.runs.listByConversation('conv_1', 10);
     expect(run?.id).toBe(childId);
     expect(run?.loopType).toBe('subagent');
     expect(run?.triggerReason).toBe('background');
@@ -483,7 +484,7 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     expect(branchSlots(result.content)).toEqual([
       { child_run_id: childId, ok: true, conclusion: '压缩后的结论' },
     ]);
-    expect(deps.runs.getOrThrow(childId!).status).toBe('completed');
+    expect((await deps.runs.getOrThrow(childId!)).status).toBe('completed');
 
     // 每条结论只交一次：再取回报错，不重复交付。
     const again = await facade.collect({ child_run_ids: [childId!] }, ctx);
@@ -510,7 +511,7 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     const result = await collecting;
     expect(result.errorCode).toBe('CANCELLED');
     await flushAsync();
-    expect(deps.runs.listByConversation('conv_1', 10)[0]?.status).toBe('cancelled');
+    expect((await deps.runs.listByConversation('conv_1', 10))[0]?.status).toBe('cancelled');
   });
 
   it('abortSubRun cancels one branch (runs.cancel); collect reports it as a failed slot', async () => {
@@ -530,8 +531,12 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
       ctx,
     );
     const [cancelledId, okId] = childRunIds(ack.content);
-    expect(facade.abortSubRun(cancelledId!, 'user cancelled')).toBe(true);
-    expect(facade.abortSubRun('run_not_mine', 'user cancelled')).toBe(false);
+    // The lanes' engines start asynchronously after the ack: abort only once
+    // both are running (an abort before start is a different, covered path).
+    await flushAsync();
+    expect(engine.specs).toHaveLength(2);
+    expect(await facade.abortSubRun(cancelledId!, 'user cancelled')).toBe(true);
+    expect(await facade.abortSubRun('run_not_mine', 'user cancelled')).toBe(false);
 
     const result = await facade.collect({ child_run_ids: [cancelledId!, okId!] }, ctx);
     expect(result.ok).toBe(true);
@@ -539,9 +544,9 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     expect(slots.map((slot) => slot.child_run_id)).toEqual([cancelledId, okId]);
     expect(slots[0]).toMatchObject({ ok: false, error: '执行已取消，子任务中止' });
     expect(slots[1]).toMatchObject({ ok: true, conclusion: '压缩后的结论' });
-    expect(deps.runs.getOrThrow(cancelledId!).status).toBe('cancelled');
+    expect((await deps.runs.getOrThrow(cancelledId!)).status).toBe('cancelled');
     // 已结束的分支不能再取消。
-    expect(facade.abortSubRun(okId!, 'late')).toBe(false);
+    expect(await facade.abortSubRun(okId!, 'late')).toBe(false);
   });
 
   it('marks a time-limited branch as partial', async () => {
@@ -610,12 +615,13 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     );
     expect(ack.ok).toBe(true);
     expect(ack.content).toContain('"child_run_ids"');
+    await flushAsync();
     expect(engine.maxConcurrent).toBe(3); // 并行
     const ids = childRunIds(ack.content);
 
     const result = await facade.collect({}, ctx);
     expect(branchSlots(result.content).map((slot) => slot.child_run_id)).toEqual(ids);
-    for (const run of deps.runs.listByConversation('conv_1', 10)) {
+    for (const run of await deps.runs.listByConversation('conv_1', 10)) {
       expect(run.parentRunId).toBe('run_parent');
       expect(run.triggerReason).toBe('background');
       expect(run.status).toBe('completed');
@@ -651,9 +657,14 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
       makeInput(engine, { parent: { ...parentIdentity, runId: 'run_parent_2' } }),
     );
     const otherCtx = makeCtx();
-    expect((await otherParent.delegate({ task: '别的任务的分支', mode: 'background' }, otherCtx.ctx)).ok).toBe(true);
+    expect(
+      (await otherParent.delegate({ task: '别的任务的分支', mode: 'background' }, otherCtx.ctx)).ok,
+    ).toBe(true);
 
     // 前台串行委派不受后台并发封顶约束（mode A 契约不变）。
+    // Let every background lane consume its script first: scripts are shifted
+    // when the engine starts, and starts are asynchronous now.
+    await flushAsync();
     engine.completed.unshift(completedScript('前台结论'));
     const foreground = await facade.delegate({ task: '前台单路' }, ctx);
     expect(foreground.ok).toBe(true);
@@ -679,18 +690,18 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
     );
     const [runningId, doneId] = childRunIds(ack.content);
     await flushAsync();
-    expect(deps.runs.getOrThrow(doneId!).status).toBe('completed');
-    expect(deps.runs.getOrThrow(runningId!).status).toBe('running');
+    expect((await deps.runs.getOrThrow(doneId!)).status).toBe('completed');
+    expect((await deps.runs.getOrThrow(runningId!)).status).toBe('running');
 
     await facade.close('parent run ended');
     // close 返回时分支已 settle（不留悬挂的子 run）。
-    expect(deps.runs.getOrThrow(runningId!).status).toBe('cancelled');
+    expect((await deps.runs.getOrThrow(runningId!)).status).toBe('cancelled');
     // 之后既不能再委派，也取不回任何结论。
     const late = await facade.delegate({ task: '迟到', mode: 'background' }, ctx);
     expect(late.ok).toBe(false);
     expect(late.errorCode).toBe('CANCELLED');
     expect((await facade.collect({}, ctx)).errorCode).toBe('INVALID_INPUT');
-    expect(deps.runs.listByConversation('conv_1', 10)).toHaveLength(2);
+    expect(await deps.runs.listByConversation('conv_1', 10)).toHaveLength(2);
   });
 
   it('abortSubRun and close also stop foreground lanes', async () => {
@@ -702,11 +713,11 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
 
     const pending = facade.delegate({ task: '前台长任务' }, ctx);
     await flushAsync();
-    const [run] = deps.runs.listByConversation('conv_1', 10);
-    expect(facade.abortSubRun(run!.id, 'user cancelled')).toBe(true);
+    const [run] = await deps.runs.listByConversation('conv_1', 10);
+    expect(await facade.abortSubRun(run!.id, 'user cancelled')).toBe(true);
     const result = await pending;
     expect(result.errorCode).toBe('CANCELLED');
-    expect(deps.runs.getOrThrow(run!.id).status).toBe('cancelled');
+    expect((await deps.runs.getOrThrow(run!.id)).status).toBe('cancelled');
   });
 
   it('refuses delegation from a supervisor turn or a subagent (D75 depth / role)', async () => {
@@ -721,11 +732,11 @@ describe('subagent background branches (D66 mode B, D75 §1.2)', () => {
       expect(result.ok).toBe(false);
       expect(result.errorCode).toBe('NOT_SUPPORTED');
     }
-    expect(deps.runs.listByConversation('conv_1', 10)).toHaveLength(0);
+    expect(await deps.runs.listByConversation('conv_1', 10)).toHaveLength(0);
     expect(engine.specs).toHaveLength(0);
   });
 
-  it('rejects collecting ids that are not this run\'s branches', async () => {
+  it("rejects collecting ids that are not this run's branches", async () => {
     const engine = new FakeEngine();
     const facade = createSubagentFacade(makeDeps(engine), makeInput(engine));
     const { ctx } = makeCtx();
@@ -783,7 +794,7 @@ describe('subagent foreground fan-out (D66 mode C)', () => {
     expect(payload[1]).toMatchObject({ ok: true });
     expect(payload[2]).toMatchObject({ ok: false, error: '子任务执行失败：上游挂了' });
     // fan-out 不占前台串行委派次数（SUBAGENT_MAX_PER_RUN 只限 mode A）。
-    const runs = deps.runs.listByConversation('conv_1', 10);
+    const runs = await deps.runs.listByConversation('conv_1', 10);
     expect(runs).toHaveLength(3);
     for (const run of runs) expect(run.triggerReason).toBeNull();
   });
@@ -812,7 +823,7 @@ describe('subagent foreground fan-out (D66 mode C)', () => {
     const result = await pending;
     expect(result.ok).toBe(false);
     expect(result.errorCode).toBe('SUBAGENT_FAILED'); // 全部槽位失败
-    for (const run of deps.runs.listByConversation('conv_1', 10)) {
+    for (const run of await deps.runs.listByConversation('conv_1', 10)) {
       expect(run.status).toBe('cancelled');
     }
   });
@@ -851,7 +862,7 @@ describe('subagent foreground fan-out (D66 mode C)', () => {
     const blank = await facade.delegate({ tasks: [{ task: '  ' }] }, ctx);
     expect(blank.ok).toBe(false);
     expect(blank.errorCode).toBe('INVALID_INPUT');
-    expect(deps.runs.listByConversation('conv_1', 10)).toHaveLength(0);
+    expect(await deps.runs.listByConversation('conv_1', 10)).toHaveLength(0);
   });
 });
 
@@ -871,16 +882,16 @@ describe('subagent facade review fixes (D75 审查 L1–L3)', () => {
     const second = facade.delegate({ task: '二' }, ctx);
     await flushAsync();
     expect(engine.specs).toHaveLength(1);
-    const queued = deps.runs
-      .listByConversation('conv_1', 10)
-      .find((run) => run.status === 'queued')!;
+    const queued = (await deps.runs.listByConversation('conv_1', 10)).find(
+      (run) => run.status === 'queued',
+    )!;
     expect(queued).toBeDefined();
 
-    expect(facade.abortSubRun(queued.id, 'user cancelled')).toBe(true);
+    expect(await facade.abortSubRun(queued.id, 'user cancelled')).toBe(true);
     // Settled right away, while the first lane still runs.
-    expect(deps.runs.getOrThrow(queued.id).status).toBe('cancelled');
+    expect((await deps.runs.getOrThrow(queued.id)).status).toBe('cancelled');
     // A second cancel finds nothing left to stop.
-    expect(facade.abortSubRun(queued.id, 'again')).toBe(false);
+    expect(await facade.abortSubRun(queued.id, 'again')).toBe(false);
 
     engine.release();
     expect((await first).ok).toBe(true);
@@ -888,7 +899,7 @@ describe('subagent facade review fixes (D75 审查 L1–L3)', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
     // Never started: no engine run, the row was not moved back to running.
     expect(engine.specs).toHaveLength(1);
-    expect(deps.runs.getOrThrow(queued.id).status).toBe('cancelled');
+    expect((await deps.runs.getOrThrow(queued.id)).status).toBe('cancelled');
     expect(settled).toContain(queued.id);
   });
 
@@ -900,6 +911,9 @@ describe('subagent facade review fixes (D75 审查 L1–L3)', () => {
     engine.completed.push(completedScript('唯一结论', true));
     const ack = await facade.delegate({ task: '调研', mode: 'background' }, ctx);
     const [childId] = childRunIds(ack.content);
+    // The branch engine starts asynchronously: wait before collecting/releasing.
+    await flushAsync();
+    expect(engine.specs).toHaveLength(1);
 
     const one = facade.collect({}, ctx);
     const two = facade.collect({ child_run_ids: [childId!] }, ctx);
@@ -921,6 +935,9 @@ describe('subagent facade review fixes (D75 审查 L1–L3)', () => {
     const { ctx } = makeCtx();
     engine.completed.push(completedScript('稍后取回', true));
     await facade.delegate({ task: '调研', mode: 'background' }, ctx);
+    // The branch engine starts asynchronously: release() must not be a no-op.
+    await flushAsync();
+    expect(engine.specs).toHaveLength(1);
 
     const aborted = new AbortController();
     const waiting = facade.collect({}, { ...ctx, signal: aborted.signal });
@@ -948,6 +965,6 @@ describe('subagent facade review fixes (D75 审查 L1–L3)', () => {
     // The stuck branch is still unwinding on its own; releasing it settles its row.
     engine.release();
     await flushAsync();
-    expect(deps.runs.listByConversation('conv_1', 10)[0]?.status).toBe('completed');
+    expect((await deps.runs.listByConversation('conv_1', 10))[0]?.status).toBe('completed');
   });
 });

@@ -8,6 +8,8 @@ import { commitWikiTree } from '../../src/wiki/git.js';
 import { initWiki } from '../../src/wiki/init.js';
 import { ledgerPath, writeLedgerEntry, type WikiAssetEntry } from '../../src/wiki/assets.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1b WP10 步骤 1：`wiki_remove_source` job（异步托管动作）。入队即时的
  * ACL 快速失败；job 执行真正删除（互斥锁内、wiki_changed 事件）；执行时 ACL
@@ -65,9 +67,7 @@ function seedSource(
     storage: 'git',
     rawRelPath,
     createdBy,
-    sources: [
-      { type: 'url', ref: `https://example.com/${key}`, conversationId: projectId, at: 0 },
-    ],
+    sources: [{ type: 'url', ref: `https://example.com/${key}`, conversationId: projectId, at: 0 }],
     status: 'maintained',
     createdAt: 0,
     updatedAt: 0,
@@ -79,8 +79,8 @@ function seedSource(
 function enqueueRemoval(input: {
   sourceId: string;
   actor: { role: 'user' | 'lead' | 'member'; botId?: string };
-}): void {
-  stack.core.services.wiki!.enqueueRemoveSource({
+}): Promise<void> {
+  return stack.core.services.wiki!.enqueueRemoveSource({
     owner: projectOwner(project.id),
     sourceId: input.sourceId,
     actor: input.actor,
@@ -92,8 +92,10 @@ function enqueueRemoval(input: {
 /** The jobs row of one dedupe key (null when absent). */
 function jobRow(dedupeKey: string): { status: string; attempts: number } | null {
   return (
-    (stack.core.services.mainDb!
-      .prepare('select status, attempts from jobs where dedupe_key = ? order by created_at desc limit 1')
+    (rawMain(stack.core.services)
+      .prepare(
+        'select status, attempts from jobs where dedupe_key = ? order by created_at desc limit 1',
+      )
       .get(dedupeKey) as { status: string; attempts: number } | undefined) ?? null
   );
 }
@@ -105,7 +107,9 @@ async function waitForJobDone(dedupeKey: string, timeoutMs = 30_000): Promise<vo
     if (row !== null && row.status !== 'pending' && row.status !== 'running') return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error(`job ${dedupeKey} did not settle within ${timeoutMs}ms (last: ${JSON.stringify(jobRow(dedupeKey))})`);
+  throw new Error(
+    `job ${dedupeKey} did not settle within ${timeoutMs}ms (last: ${JSON.stringify(jobRow(dedupeKey))})`,
+  );
 }
 
 beforeAll(async () => {
@@ -131,11 +135,11 @@ beforeAll(async () => {
 });
 
 describe('D92 T1b WP10：wiki_remove_source job', () => {
-  it('入队即时 ACL 失败：成员删他人来源直接抛错，不产生 job 行', () => {
+  it('入队即时 ACL 失败：成员删他人来源直接抛错，不产生 job 行', async () => {
     const entry = seedSource(project.id, 'ownedbym', { kind: 'bot', id: memberM });
-    expect(() =>
+    await expect(
       enqueueRemoval({ sourceId: entry.id, actor: { role: 'member', botId: memberN } }),
-    ).toThrowError(/只能删除自己添加的来源/);
+    ).rejects.toThrowError(/只能删除自己添加的来源/);
     expect(jobRow(`wiki_remove_source:project:${project.id}:${entry.id}`)).toBeNull();
     expect(existsSync(ledgerPath(wikiRootOf(project.id), entry.id))).toBe(true);
   }, 30_000);
@@ -149,15 +153,20 @@ describe('D92 T1b WP10：wiki_remove_source job', () => {
       { timeoutMs: 30_000 },
     );
     // 用户可删全部来源（RPC 路径的 actor 形态）。
-    enqueueRemoval({ sourceId: entry.id, actor: { role: 'user' } });
+    await enqueueRemoval({ sourceId: entry.id, actor: { role: 'user' } });
     expect(await changed).toEqual({ owner: projectOwner(project.id) });
     await waitForJobDone(`wiki_remove_source:project:${project.id}:${entry.id}`);
     expect(existsSync(path.join(wikiRootOf(project.id), entry.rawRelPath))).toBe(false);
     expect(existsSync(ledgerPath(wikiRootOf(project.id), entry.id))).toBe(false);
     // 执行者是 job.bot_id = 负责人（仅记账）。
-    const row = stack.core.services.mainDb!
-      .prepare('select bot_id, conversation_id from jobs where dedupe_key = ? order by created_at desc limit 1')
-      .get(`wiki_remove_source:project:${project.id}:${entry.id}`) as { bot_id: string; conversation_id: string };
+    const row = rawMain(stack.core.services)
+      .prepare(
+        'select bot_id, conversation_id from jobs where dedupe_key = ? order by created_at desc limit 1',
+      )
+      .get(`wiki_remove_source:project:${project.id}:${entry.id}`) as {
+      bot_id: string;
+      conversation_id: string;
+    };
     expect(row.bot_id).toBe(lead);
     expect(row.conversation_id).toBe(project.id);
   }, 60_000);

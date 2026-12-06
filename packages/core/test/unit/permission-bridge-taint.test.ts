@@ -46,12 +46,13 @@ function makeBridge(customEntries: string[] = []) {
   const bridge = new AgentPermissionBridge({
     paths,
     redact: (text) => text.replaceAll('sk-SECRET', '[REDACTED]'),
-    taint: { guard: () => (state.tainted ? { firstAt: 42, expiresAt: 99 } : null) },
-    taintGuardEnabled: () => state.guardOn,
+    taint: { guard: async () => (state.tainted ? { firstAt: 42, expiresAt: 99 } : null) },
+    taintGuardEnabled: async () => state.guardOn,
     gateway: {
-      checkPath: (_identity, input) => ({ kind: 'allowed', resolvedPath: input }),
-      audit: () => undefined,
+      checkPath: async (_identity, input) => ({ kind: 'allowed', resolvedPath: input }),
+      audit: async () => undefined,
       workspacePath: () => workspace,
+      writeDomainDenial: async () => null,
     },
     approvals: {
       request: async (_identity, kind, payload) => {
@@ -63,10 +64,14 @@ function makeBridge(customEntries: string[] = []) {
       },
       publishEvent: () => undefined,
     },
-    grants: { create: () => ({}) as never, listActive: () => [], hasEffectiveGrant: () => null },
+    grants: {
+      create: async () => ({}) as never,
+      listActive: async () => [],
+      hasEffectiveGrant: async () => null,
+    },
     allowlist: {
-      match: (command, ctx) => {
-        const verdict = matchAllowlistCommand(command, {
+      match: async (command, ctx) => {
+        const verdict = await matchAllowlistCommand(command, {
           platform: 'posix',
           entries: [...BUILTIN_PATTERNS.posix, ...customEntries],
           ...ctx,
@@ -77,7 +82,7 @@ function makeBridge(customEntries: string[] = []) {
         };
       },
     },
-    skillDirs: () => [],
+    skillDirs: async () => [],
     logger: { debug() {}, info() {}, warn() {}, error() {} } as never,
     platform: 'linux',
   });
@@ -178,13 +183,16 @@ describe('Claude sandboxed auto-allow × taint (review P0)', () => {
       })._meta as { claudeCode: { options: { sandbox: Record<string, unknown> } } }
     ).claudeCode.options.sandbox;
 
-  it('taint control on → the SDK no longer auto-allows Bash; off → f2b9627 behaviour', () => {
+  it('taint control on → the SDK no longer auto-allows Bash; off → f2b9627 behaviour', async () => {
     const { bridge, state } = makeBridge();
-    expect(bridge.hostGatesSandboxedExec(identity)).toBe(true);
-    expect(sandboxOf(true)).toMatchObject({ autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false });
+    expect(await bridge.hostGatesSandboxedExec(identity)).toBe(true);
+    expect(sandboxOf(true)).toMatchObject({
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+    });
     expect(sandboxOf(true, 'workspace')).toMatchObject({ autoAllowBashIfSandboxed: false });
     state.guardOn = false;
-    expect(bridge.hostGatesSandboxedExec(identity)).toBe(false);
+    expect(await bridge.hostGatesSandboxedExec(identity)).toBe(false);
     expect(sandboxOf(false)).toMatchObject({ autoAllowBashIfSandboxed: true });
     expect(claudeSandboxSettings('read_only', undefined, false)).toMatchObject({
       autoAllowBashIfSandboxed: false,
@@ -194,7 +202,10 @@ describe('Claude sandboxed auto-allow × taint (review P0)', () => {
   it('untainted ask tier: host-gated sandboxed Bash is still automatic (no card)', async () => {
     const { requests, decide } = makeBridge();
     for (const command of ['pnpm test', 'npm run build', 'curl https://registry.npmjs.org']) {
-      const verdict = await decide({ toolCallId: command, kind: 'execute', rawInput: { command } }, 'ask');
+      const verdict = await decide(
+        { toolCallId: command, kind: 'execute', rawInput: { command } },
+        'ask',
+      );
       expect(verdict.decision, command).toBe('allowed');
     }
     expect(requests).toEqual([]);
@@ -211,7 +222,10 @@ describe('Claude sandboxed auto-allow × taint (review P0)', () => {
       'rejected',
     );
     expect(requests).toEqual([
-      expect.objectContaining({ kind: 'egress', payload: expect.objectContaining({ channel: 'bash' }) }),
+      expect.objectContaining({
+        kind: 'egress',
+        payload: expect.objectContaining({ channel: 'bash' }),
+      }),
     ]);
   });
 
@@ -252,4 +266,3 @@ describe('Claude sandboxed auto-allow × taint (review P0)', () => {
     expect(requests.map((r) => r.kind)).toEqual(['egress']);
   });
 });
-

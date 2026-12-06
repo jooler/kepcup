@@ -121,7 +121,7 @@ MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，�
 `.github/workflows/release.yml`：
 
 1. **prepare**：读版本号，判定是否发布（见上文）。
-2. **rootfs**：构建 Windows 包里的 WSL rootfs（P12/P13）——x64 + arm64 双架构（arm64 走 `docker/setup-qemu-action`），产物按架构落 `apps/desktop/resources/wsl/{x64,arm64}/`，由 win build job 经 artifact 消费；electron-builder `from: resources/wsl/${arch}` 保证合并 NSIS 的每个架构负载只带匹配的 rootfs。本地 `pnpm dist --win` 缺产物时默认自建（`scripts/dist.mjs` 步骤 0；`KEPCUP_DIST_SKIP_ROOTFS=1` 跳过）。
+2. **rootfs**：构建 Windows 私有 WSL2 发行版的 rootfs（P12/P13）——x64 + arm64 双架构（arm64 走 `docker/setup-qemu-action`），产物按架构落 `apps/desktop/resources/wsl/{x64,arm64}/`，只由 win build job 经 artifact 消费；electron-builder `from: resources/wsl/${arch}` 保证每个架构负载只带匹配的 rootfs。**Linux 发行包不带 rootfs**：默认 srt 沙箱只用宿主 `bwrap` / `socat`，带 rootfs 只会增大 AppImage/deb/rpm/flatpak/snap 体积；Linux 增强级 Podman 镜像需另行准备。本地 `pnpm dist --win` 缺产物时默认自建（`scripts/dist.mjs` 步骤 0；`KEPCUP_DIST_SKIP_ROOTFS=1` 跳过）。
 3. **build**（5 个 job，统一 `--publish never`，只出文件）：
    - `macos-latest`（arm64）和 `macos-15-intel`（x64）：dmg + zip，签名 + 公证。
    - `windows-latest`：`--x64 --arm64` 在同一次构建里出合并的 NSIS 安装包和唯一的 `latest.yml`（分开构建的话，两个 `latest.yml` 会互相覆盖）。配了商店变量时再单独构建一次 x64 MSIX（`.msix`，不签名；用 Windows 证书签会因为发布者和商店身份不符而失败），输出到 `release-store/`，并跑 `Verify store MSIX` 校验包内身份/版本/架构/资产（见「Microsoft Store」）。
@@ -130,7 +130,7 @@ MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，�
 4. **linux-rpm**（2 个 job：x86_64 / aarch64）：在 `almalinux:9` 容器里 `pnpm install` + `pnpm -r build` + `dist.mjs --linux rpm`，而不是在 Ubuntu 上交叉打包。选 RHEL 9 作基线是因为 glibc 向后兼容（RHEL 10 能跑 2.34 构建的二进制），一份 rpm 同时支持 RHEL 9/10；同时避免 Ubuntu 24.04 的 glibc 2.39 污染原生模块（RHEL 9 加载时报 missing symbol）。构建容器里还要 `dnf install` 与 `rpm.depends` 相同的 Electron 运行时库（`nss` 等）：`afterPack` 会用打包后的二进制做组件查询冒烟，最小镜像里没有 `libnspr4.so`。另外要装 `libxcrypt-compat`（`libcrypt.so.1`）：electron-builder 自带的 fpm Ruby 在 AlmaLinux 9 上缺这个库，冒烟通过后打包会失败。
    - `es-git@0.7.0` 的官方 gnu 预编译绑定引用 glibc 2.38 才有的 `__isoc23_strtol`，RHEL 9 上 Node 加载即失败（core 启动就 import es-git）。所以构建前跑 `scripts/release/rebuild-es-git.sh`，从同一 tag 源码重建。
    - rpm job 产出的 `latest-linux*.yml` 里有 rpm 的 sha512/size；publish 会把它和 AppImage/deb 的清单合并，rpm 安装才能走应用内更新。
-5. **linux-rpm-verify**（4 个 job：RHEL 9/10 × x86_64/aarch64）：下载 rpm 后在对应发行版容器里 `dnf install`，再对 `/opt/KepCup/KepCup` 跑 `ldd` 确认没有 missing shared library。rpm 的 AutoReq 被 fpm 关闭，只校验我们显式声明的 `depends`，所以必须真装一遍。
+5. **linux-rpm-verify**（5 个 job：RHEL 9/10 × x86_64/aarch64 + Fedora x64）：下载 rpm 后在对应发行版容器里 `dnf install`，再对 `/opt/KepCup/KepCup` 跑 `ldd` 确认没有 missing shared library，并断言默认沙箱依赖 `bwrap` / `socat` 已安装。rpm 的 AutoReq 被 fpm 关闭，只校验我们显式声明的 `depends`，所以必须真装一遍。
 6. **linux-flatpak**（x64 / arm64）：Ubuntu runner 上安装 `flatpak` + `flatpak-builder`，从 Flathub 拉 freedesktop `26.08` runtime/sdk 和 `org.electronjs.Electron2.BaseApp`，由 electron-builder 的 `flatpak` target 打 `.flatpak` bundle；构建后用 `flatpak build-import-bundle` 导入一遍验证结构。
 7. **linux-snap**（x64 / arm64）：Ubuntu runner 上 `snap install snapcraft --classic --channel=8.x/stable`（不要装 latest：snapcraft 9.1+ 的 GUI 中介回归会让 `meta/gui/*.desktop` 在 prime 时找不到，见 [canonical/snapcraft#6519](https://github.com/canonical/snapcraft/issues/6519)），electron-builder 生成 `snapcraft.yaml`（core24、classic）并以 `--destructive-mode` 构建（不需要 LXD/Multipass）；构建后用 `unsquashfs -l` 校验 `meta/snap.yaml` 与应用入口。
 8. **publish**：同名文件出现在两个 job 的产物里时直接失败。两个 macOS job 各写了一份 `latest-mac.yml`，用 `scripts/release/merge-update-manifests.mjs` 合并成一份（electron-updater 按文件名里有没有 `arm64` 选架构）；Linux 每个架构的 AppImage/deb 与 rpm 清单同样合并。确认 4 份更新清单齐全后，建草稿 Release、上传全部文件，再转为正式版并标记为 latest。上次中途失败留下的同名草稿会先删掉。
@@ -177,11 +177,15 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 
 三类包都在 release.yml 里随版本构建。RPM 与 AppImage/deb 一样走 electron-updater（见 `latest-linux.yml`）；Flatpak/Snap 是只读安装，无法应用内替换，更新由对应渠道负责。
 
-**RPM（RHEL 9 / RHEL 10）**
+**Linux 包不内置 rootfs**：默认 srt 沙箱只用宿主 `bwrap` / `socat`（由 deb/rpm 的 `depends` 拉取，AppImage 用户自行安装）；增强级 Podman 的镜像（`rootfs.tar`）只随 Windows 安装包分发，Linux 各渠道不再携带，安装包体积因此减小。需要增强级时由用户/管家另行准备镜像（`podman import` 为 `kepcup-sandbox:1`）。
 
-- 在 `almalinux:9` 容器里从源码构建，一份 rpm 同时支持 RHEL 9 与 RHEL 10（glibc 向后兼容），覆盖 x86_64 与 aarch64。不要在 Ubuntu runner 上出 rpm：Ubuntu 24.04 的 glibc 2.39 会让 `npmRebuild` 产出的原生模块依赖 RHEL 9（2.34）没有的符号。构建容器要装上 `electron-builder.yml` 里 `rpm.depends` 的同一组包（AlmaLinux 9 包名），否则 `afterPack` 冒烟加载 Electron 时会缺 `libnspr4.so`。这些包仍然是安装时的 `Requires`，`linux-rpm-verify` 的 `ldd` 检查不变。同一条 `dnf install` 还要带 `libxcrypt-compat`，给 electron-builder 自带的 fpm Ruby 提供 `libcrypt.so.1`。
+**RPM（RHEL 9 / 10、Fedora）**
+
+- 在 `almalinux:9` 容器里从源码构建，一份 rpm 同时支持 RHEL 9 / 10（glibc 向后兼容）与 Fedora，覆盖 x86_64 与 aarch64。不要在 Ubuntu runner 上出 rpm：Ubuntu 24.04 的 glibc 2.39 会让 `npmRebuild` 产出的原生模块依赖 RHEL 9（2.34）没有的符号。构建容器要装上 `electron-builder.yml` 里 `rpm.depends` 的 **Electron 运行时那一组**（AlmaLinux 9 包名；`bubblewrap` / `socat` 是给最终用户的 `Requires`，构建容器不需要），否则 `afterPack` 冒烟加载 Electron 时会缺 `libnspr4.so`。这些包仍然是安装时的 `Requires`，`linux-rpm-verify` 的 `ldd` 检查不变。同一条 `dnf install` 还要带 `libxcrypt-compat`，给 electron-builder 自带的 fpm Ruby 提供 `libcrypt.so.1`。
+- **默认沙箱依赖**：Linux 的 srt 在宿主上跑 `bwrap` + `socat`，包不自带（DEV-003）。`rpm.depends` 必须含 `bubblewrap` 与 `socat`，`linux-rpm` job 会断言 `rpm -qp --requires` 里有这两条；`linux-rpm-verify` 会在 RHEL 9/10 与 Fedora 容器里装包，并断言 `bwrap` / `socat` 已落到 PATH。v0.6.11 漏了这两条，Fedora 上装完提示沙箱不可用；只补装依赖也修不了同版本里 apply-seccomp 在 asar 内导致的退出码 126，需要升级到含 `e8cc34f4` 的版本。
 - `es-git@0.7.0` 的 gnu 预编译绑定引用 `__isoc23_strtol`（glibc 2.38），RHEL 9 上 Node 一加载就失败。构建前用 `scripts/release/rebuild-es-git.sh` 从同一 tag 源码重建；升级 `es-git` 时脚本会自动跟随 `packages/core/package.json` 的版本。若上游源码构建不再可用，CI 会直接失败，不会静默发布一个起不来的包。
-- 安装：`sudo dnf install ./kepcup-<version>.x86_64.rpm`（aarch64 文件名对应 `aarch64`）。安装后应用内更新会按 rpm 类型走 electron-updater（与 deb 一样会弹 pkexec 要密码）。CI 的 `linux-rpm-verify` 会在 RHEL 9 和 RHEL 10 容器里各装一次并检查 `ldd`。
+- 安装：`sudo dnf install ./kepcup-<version>.x86_64.rpm`（aarch64 文件名对应 `aarch64`）。安装后应用内更新会按 rpm 类型走 electron-updater（与 deb 一样会弹 pkexec 要密码）。CI 的 `linux-rpm-verify` 会在 RHEL 9、RHEL 10 与 Fedora 容器里各装一次，检查 `ldd` 与 `bwrap` / `socat`。
+- **不要让包拥有 `/usr/lib/.build-id`**。AlmaLinux 9 的 rpm 4.x 默认给每个 ELF 生成一条 build-id 符号链接，路径只由 GNU build-id 决定。KepCup 自带的 `rg` 与 ZCode、Cursor 等应用里的是同一份预编译二进制（linux-x64 的 BuildID 是 `4d3c2035eb828d86dce13de20f01283b4517d1ef`），链接路径相同，后装的包会被 dnf 拒绝。`electron-builder.yml` 的 `rpm.fpm` 传 `--rpm-rpmbuild-define=_build_id_links none`（fpm 1.17 转成 `rpmbuild --define`）。electron-builder 26.15.3 不会自己加这条；升级构建器之后它若已默认关闭，这条显式参数仍然保持关闭。ELF 内的 build-id 不变，应用不读这些链接。`linux-rpm` job 会检查产物文件列表里没有 `/.build-id/`。
 
 **Flatpak（freedesktop 26.08）**
 
@@ -214,7 +218,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 - [ ] **自动更新端到端**：装 `0.1.0` → 发 `0.1.1` → 三平台确认能收到更新并安装（[todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P13「自动更新端到端」）。
 - [ ] **商店版开机自启**：MSIX 里 `app.setLoginItemSettings` 不生效，需要在清单里声明 StartupTask（electron-builder `appx.customExtensionsPath`），运行时改用 StartupTask API。在此之前，商店版设置页的「开机自启」开关不起作用。
 - [x] **商店版更新界面**（2026-11-30）：`platform.info().updateChannel` 携带 `microsoft-store` / `mac-app-store` / `flatpak` / `snap`；渲染层隐藏设置页的检查/下载/安装入口、侧栏圆钮、进度卡片与版本过低页的检查按钮，设置页只显示「更新由 {store} 提供」；主进程托盘去掉「检查更新…」。普通安装（渠道为 null）行为不变。
-- [ ] **Linux 新渠道首跑**：第一次带 rpm/flatpak/snap 的版本观察 `linux-rpm`（2 个容器 job）、`linux-rpm-verify`（4 个）、`linux-flatpak`、`linux-snap`。重点看 RHEL 9/10 容器里 `dnf install` 的依赖解析、es-git 源码重建耗时（vendored libgit2/openssl，约 10 分钟）、flatpak-builder 在 GitHub runner 上的 bwrap/rofiles-fuse 可用性。失败只影响该版本发布，修好后重跑工作流即可。
+- [ ] **Linux 新渠道首跑**：第一次带 rpm/flatpak/snap 的版本观察 `linux-rpm`（2 个容器 job）、`linux-rpm-verify`（5 个）、`linux-flatpak`、`linux-snap`。重点看 RHEL 9/10 容器里 `dnf install` 的依赖解析、es-git 源码重建耗时（vendored libgit2/openssl，约 10 分钟）、flatpak-builder 在 GitHub runner 上的 bwrap/rofiles-fuse 可用性。失败只影响该版本发布，修好后重跑工作流即可。
 - [x] **Windows arm64 的 WSL rootfs**（2026-10-18 双架构接线解决）：rootfs job 现产 `resources/wsl/{x64,arm64}/` 双目录（arm64 容器跑在 qemu 上，`--platform` 与目标架构一一对应），electron-builder 按 `${arch}` 子目录取件；arm64 安装包不再带 x64 rootfs。**arm64 WSL2 真机自检仍留验证**——见 [todo/cross-platform-acceptance.md](../../todo/cross-platform-acceptance.md) P12。
 - [ ] **品牌信息统一**：`apps/desktop/package.json` 的 `homepage`/`author.email` 用的是 `kepcup.app`，公开站点也是 `kepcup.app`；`kepcup.com` 只托管 OAuth/下载/注册表服务。商店和 Linux 包的元数据都会显示这些值。
 - [x] **隐私政策 URL**（2026-11-30 更新）：`https://kepcup.app/privacy/` 是应用完整隐私政策（含 Store 版本、设备访问、AI 举报数据专节、365 天保留、IP 哈希、用户权利/儿童/政策变更；中英双语 `/zh/privacy/` 同步）。Store 提交的「隐私政策 URL」填它；`kepcup.com/privacy` 目前不是可用页面（营销站是 `kepcup.app`）。产品条款（`/terms/`）已增补 AI 生成内容与举报即同意条款。
@@ -231,6 +235,8 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 | Snap 报 `Failed to generate desktop file .../snap/meta/gui/kepcup.desktop` | snapcraft 9.1+ 回归。`linux-snap` 必须钉 `8.x/stable`，不要改回不带 `--channel` 的 `snap install snapcraft --classic` |
 | RPM 冒烟报 `libnspr4.so: cannot open shared object file` | AlmaLinux 9 构建容器没装 Electron 运行时库。`dnf install` 要包含 `rpm.depends` 那一组（`nss` 带上 `nspr`），不能只写进 spec |
 | RPM 报 `ruby: ... libcrypt.so.1: cannot open shared object file` | fpm 自带的 Ruby 需要 `libxcrypt-compat`。AlmaLinux 9 的 `libxcrypt` 只提供 `libcrypt.so.2` |
+| RPM 装完设置页提示「沙箱不可用」（Fedora / RHEL） | 先看 `rpm -qp --requires` 是否含 `bubblewrap` / `socat`，再 `command -v bwrap socat`。v0.6.11 缺这两条 Requires，且 apply-seccomp 在 asar 内导致自检退出码 126；两者都已在下一版修复，补装依赖不能救 v0.6.11，需要升级 |
+| Fedora / RHEL 上安装报 `file /usr/lib/.build-id/… conflicts with file from package zcode`（或 Cursor 等） | 两个包都拥有同一条 build-id 链接。自带 `rg` 与对方包里的是同一份 ELF。保持 `rpm.fpm` 的 `--rpm-rpmbuild-define=_build_id_links none`，不要改成带空格的单个参数（fpm 认不出） |
 | macOS job 报 notarization 需要 3 个变量 | `APPLE_API_KEY_P8_PATH`/`APPLE_API_KEY_ID`/`APPLE_API_ISSUER` 只填了一部分。同步脚本会拦截这种情况，但 GitHub 网页上手改机密时不会 |
 | 公证失败 `The signature of the binary is invalid` | 证书类型不对（必须是 Developer ID Application），或 `.p12` 导出时没带私钥 |
 | publish job 报 `expected 2 latest-mac.yml` | 某个 macOS job 没产出更新清单。看该 job 日志，通常是签名失败 |

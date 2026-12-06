@@ -24,18 +24,18 @@ const identity: PluginIdentity = {
 
 class MemLedger implements PluginLedger {
   readonly #items = new Map<PluginItemKind, string[]>();
-  add(kind: PluginItemKind, ref: string): void {
+  async add(kind: PluginItemKind, ref: string): Promise<void> {
     const list = this.#items.get(kind) ?? [];
     if (!list.includes(ref)) list.push(ref);
     this.#items.set(kind, list);
   }
-  remove(kind: PluginItemKind, ref: string): void {
+  async remove(kind: PluginItemKind, ref: string): Promise<void> {
     this.#items.set(
       kind,
       (this.#items.get(kind) ?? []).filter((entry) => entry !== ref),
     );
   }
-  list(kind: PluginItemKind): string[] {
+  async list(kind: PluginItemKind): Promise<string[]> {
     return [...(this.#items.get(kind) ?? [])];
   }
 }
@@ -111,15 +111,15 @@ describe('MailProjector（实例供给规范，P3）', () => {
     const ledger = new MemLedger();
     const context = { ...ctx(manifestOf('alpha')), ledger };
     await projector.project(context);
-    expect(ledger.list('mail')).toEqual(['alpha']);
+    expect(await ledger.list('mail')).toEqual(['alpha']);
 
     await projector.setEnabled(context, ['alpha'], false);
-    expect(ledger.list('mail')).toEqual(['alpha']); // untouched
+    expect(await ledger.list('mail')).toEqual(['alpha']); // untouched
 
     await projector.unproject(identity, ['alpha'], ledger);
-    expect(ledger.list('mail')).toEqual([]);
+    expect(await ledger.list('mail')).toEqual([]);
     await projector.unproject(identity, ['alpha'], ledger); // idempotent
-    expect(ledger.list('mail')).toEqual([]);
+    expect(await ledger.list('mail')).toEqual([]);
   });
 
   it('update：新清单补账本，移除的贡献清账本', async () => {
@@ -129,6 +129,6 @@ describe('MailProjector（实例供给规范，P3）', () => {
     await projector.project(oldCtx);
     const newCtx = { ...ctx(manifestOf('new')), ledger };
     await projector.update(oldCtx, newCtx);
-    expect(ledger.list('mail')).toEqual(['new']);
+    expect(await ledger.list('mail')).toEqual(['new']);
   });
 });

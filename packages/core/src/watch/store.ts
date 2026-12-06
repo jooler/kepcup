@@ -7,7 +7,7 @@ import {
   type WatchSource,
   type WatchStatus,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface WatchRow {
@@ -151,7 +151,7 @@ const PATCH_COLUMNS: Record<keyof WatchPatch, string> = {
  */
 export class WatchesStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
     /** A row whose JSON columns do not parse (skipped by every read). */
     private readonly onBadRow: (id: string, error: string) => void = () => {},
@@ -168,10 +168,10 @@ export class WatchesStore {
     return out;
   }
 
-  insert(input: InsertWatchInput): StoredWatch {
+  async insert(input: InsertWatchInput): Promise<StoredWatch> {
     const id = newId('wat');
     const now = this.clock.now();
-    this.db
+    await this.db
       .prepare(
         `insert into watches
            (id, bot_id, conversation_id, source_json, condition_json, interval_sec, status,
@@ -190,13 +190,13 @@ export class WatchesStore {
         now,
         input.ownerPrincipalId ?? null,
       );
-    const row = this.get(id);
+    const row = await this.get(id);
     if (row === null) throw new Error(`watch ${id} disappeared after insert`);
     return row;
   }
 
-  get(id: string): StoredWatch | null {
-    const row = this.db.prepare('select * from watches where id = ?').get(id) as
+  async get(id: string, db: Database = this.db): Promise<StoredWatch | null> {
+    const row = (await db.prepare('select * from watches where id = ?').get(id)) as
       WatchRow | undefined;
     return row ? (this.#rows([row])[0] ?? null) : null;
   }
@@ -206,7 +206,12 @@ export class WatchesStore {
    * `expectedVersion`. Returns the updated row, or null on a conflict (or a
    * vanished row).
    */
-  cas(id: string, expectedVersion: number, patch: WatchPatch): StoredWatch | null {
+  async cas(
+    id: string,
+    expectedVersion: number,
+    patch: WatchPatch,
+    db: Database = this.db,
+  ): Promise<StoredWatch | null> {
     const sets: string[] = [];
     const values: unknown[] = [];
     for (const [key, column] of Object.entries(PATCH_COLUMNS) as Array<
@@ -227,10 +232,12 @@ export class WatchesStore {
     }
     sets.push('version = version + 1', 'updated_at = ?');
     values.push(this.clock.now());
-    const changes = this.db
-      .prepare(`update watches set ${sets.join(', ')} where id = ? and version = ?`)
-      .run(...values, id, expectedVersion).changes;
-    return changes === 1 ? this.get(id) : null;
+    const changes = (
+      await db
+        .prepare(`update watches set ${sets.join(', ')} where id = ? and version = ?`)
+        .run(...values, id, expectedVersion)
+    ).changes;
+    return changes === 1 ? await this.get(id, db) : null;
   }
 
   /**
@@ -239,21 +246,25 @@ export class WatchesStore {
    * 已经提醒过的状态再提醒一次；`resetBaseline` 时清掉两个哈希（浏览器资料不同）。
    * Returns the updated row, or null on a conflict.
    */
-  reassign(
+  async reassign(
     id: string,
     expectedVersion: number,
     target: { botId: string; conversationId: string },
     options: { resetBaseline?: boolean } = {},
-  ): StoredWatch | null {
+    db: Database = this.db,
+  ): Promise<StoredWatch | null> {
     // resetBaseline：两边浏览器资料不同——接手方第一次检查重新建基线（last_matched 保留）。
-    const reset = options.resetBaseline === true ? ', last_hash = null, last_quiet_hash = null' : '';
-    const changes = this.db
-      .prepare(
-        `update watches set bot_id = ?, conversation_id = ?, version = version + 1, updated_at = ?${reset}
+    const reset =
+      options.resetBaseline === true ? ', last_hash = null, last_quiet_hash = null' : '';
+    const changes = (
+      await db
+        .prepare(
+          `update watches set bot_id = ?, conversation_id = ?, version = version + 1, updated_at = ?${reset}
          where id = ? and version = ?`,
-      )
-      .run(target.botId, target.conversationId, this.clock.now(), id, expectedVersion).changes;
-    return changes === 1 ? this.get(id) : null;
+        )
+        .run(target.botId, target.conversationId, this.clock.now(), id, expectedVersion)
+    ).changes;
+    return changes === 1 ? await this.get(id, db) : null;
   }
 
   /**
@@ -261,13 +272,13 @@ export class WatchesStore {
    * parse is paused with an error (it could never be checked, and left
    * active it would stay due forever and spin the worker).
    */
-  due(now: number, limit = 20): StoredWatch[] {
-    const rows = this.db
+  async due(now: number, limit = 20): Promise<StoredWatch[]> {
+    const rows = (await this.db
       .prepare(
         `select * from watches where status = 'active' and next_check_at <= ?
          order by next_check_at limit ?`,
       )
-      .all(now, limit) as WatchRow[];
+      .all(now, limit)) as WatchRow[];
     const out: StoredWatch[] = [];
     for (const row of rows) {
       const watch = rowToWatch(row);
@@ -276,7 +287,7 @@ export class WatchesStore {
         continue;
       }
       this.onBadRow(row.id, watch);
-      this.db
+      await this.db
         .prepare(
           `update watches set status = 'paused', last_error = ?, version = version + 1, updated_at = ?
            where id = ? and version = ?`,
@@ -287,19 +298,19 @@ export class WatchesStore {
   }
 
   /** The nearest deadline among active watches (timer arming). */
-  earliestActive(): number | null {
-    const row = this.db
+  async earliestActive(): Promise<number | null> {
+    const row = (await this.db
       .prepare("select min(next_check_at) as at from watches where status = 'active'")
-      .get() as { at: number | null };
+      .get()) as { at: number | null };
     return row.at;
   }
 
   /** Watches that are not stopped (active + paused), optionally of one bot. */
-  countLive(botId?: string): number {
+  async countLive(botId?: string): Promise<number> {
     const row = (
       botId === undefined
-        ? this.db.prepare("select count(*) as n from watches where status != 'stopped'").get()
-        : this.db
+        ? await this.db.prepare("select count(*) as n from watches where status != 'stopped'").get()
+        : await this.db
             .prepare("select count(*) as n from watches where status != 'stopped' and bot_id = ?")
             .get(botId)
     ) as { n: number };
@@ -311,7 +322,7 @@ export class WatchesStore {
    * 62.11 C13：`ownerPrincipalId` 传入时只返回该主体拥有的行；缺省 = 不过滤
    * （单用户现状）。
    */
-  listLive(conversationId?: string, ownerPrincipalId?: string): StoredWatch[] {
+  async listLive(conversationId?: string, ownerPrincipalId?: string): Promise<StoredWatch[]> {
     const where = ["status != 'stopped'"];
     const params: string[] = [];
     if (conversationId !== undefined) {
@@ -322,42 +333,45 @@ export class WatchesStore {
       where.push('owner_principal_id = ?');
       params.push(ownerPrincipalId);
     }
-    const rows = this.db
+    const rows = await this.db
       .prepare(`select * from watches where ${where.join(' and ')} order by created_at desc`)
       .all(...params);
     return this.#rows(rows as WatchRow[]);
   }
 
-  listLiveForBotInConversation(botId: string, conversationId: string): StoredWatch[] {
+  async listLiveForBotInConversation(
+    botId: string,
+    conversationId: string,
+  ): Promise<StoredWatch[]> {
     return this.#rows(
-      this.db
+      (await this.db
         .prepare(
           "select * from watches where status != 'stopped' and bot_id = ? and conversation_id = ? order by created_at",
         )
-        .all(botId, conversationId) as WatchRow[],
+        .all(botId, conversationId)) as WatchRow[],
     );
   }
 
-  listForConversation(conversationId: string): StoredWatch[] {
+  async listForConversation(conversationId: string): Promise<StoredWatch[]> {
     return this.#rows(
-      this.db
+      (await this.db
         .prepare('select * from watches where conversation_id = ?')
-        .all(conversationId) as WatchRow[],
+        .all(conversationId)) as WatchRow[],
     );
   }
 
-  listForBot(botId: string, conversationId?: string): StoredWatch[] {
+  async listForBot(botId: string, conversationId?: string): Promise<StoredWatch[]> {
     const rows =
       conversationId === undefined
-        ? this.db.prepare('select * from watches where bot_id = ?').all(botId)
-        : this.db
+        ? await this.db.prepare('select * from watches where bot_id = ?').all(botId)
+        : await this.db
             .prepare('select * from watches where bot_id = ? and conversation_id = ?')
             .all(botId, conversationId);
     return this.#rows(rows as WatchRow[]);
   }
 
-  delete(id: string): boolean {
-    return this.db.prepare('delete from watches where id = ?').run(id).changes > 0;
+  async delete(id: string): Promise<boolean> {
+    return (await this.db.prepare('delete from watches where id = ?').run(id)).changes > 0;
   }
 
   /**
@@ -365,7 +379,7 @@ export class WatchesStore {
    * conversation, or a conversation's) watches — rows that did not parse
    * were skipped by the list the cascade walked.
    */
-  deleteRemaining(scope: { botId?: string; conversationId?: string }): number {
+  async deleteRemaining(scope: { botId?: string; conversationId?: string }): Promise<number> {
     const where: string[] = [];
     const values: string[] = [];
     if (scope.botId !== undefined) {
@@ -377,7 +391,8 @@ export class WatchesStore {
       values.push(scope.conversationId);
     }
     if (where.length === 0) return 0;
-    return this.db.prepare(`delete from watches where ${where.join(' and ')}`).run(...values)
-      .changes;
+    return (
+      await this.db.prepare(`delete from watches where ${where.join(' and ')}`).run(...values)
+    ).changes;
   }
 }

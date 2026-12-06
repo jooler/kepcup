@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IndexPublicKey } from '@kepcup/shared';
+import type { IndexPublicKey, Settings } from '@kepcup/shared';
 import { PLUGIN_INDEX_BASE_URL } from '@kepcup/shared';
 import { MarketplaceService } from '../../src/plugins/marketplace-service.js';
 import type { MarketplaceSyncEvents } from '../../src/plugins/marketplace-sync.js';
@@ -89,7 +89,9 @@ function harness(): Harness {
     requests,
     make: (options = {}) =>
       new MarketplaceService({
-        settings: { get: () => ({ ...settings, ...options.settings }) },
+        settings: {
+          get: async () => ({ ...settings, ...options.settings }) as Settings,
+        },
         cacheDir,
         clock,
         logger,
@@ -120,22 +122,22 @@ async function serve(h: Harness, base: string, key: PluginMarketKey, generatedAt
 }
 
 describe('official endpoint', () => {
-  it('resolves the official market when the url is empty', () => {
+  it('resolves the official market when the url is empty', async () => {
     const h = harness();
     const service = h.make();
-    expect(service.isOfficial()).toBe(true);
-    expect(service.endpointId()).toBe('https://official.example.com/plugins/v1');
-    const sync = service.current();
+    expect(await service.isOfficial()).toBe(true);
+    expect(await service.endpointId()).toBe('https://official.example.com/plugins/v1');
+    const sync = await service.current();
     expect(sync).not.toBeNull();
     expect(sync!.endpoint).toBe('official');
-    expect(service.status()).toMatchObject({ state: 'stale', endpoint: 'official' });
+    expect(await service.status()).toMatchObject({ state: 'stale', endpoint: 'official' });
   });
 
-  it('is disabled with no_keys when the official key list is empty', () => {
+  it('is disabled with no_keys when the official key list is empty', async () => {
     const h = harness();
     const service = h.make({ officialKeys: [] });
-    expect(service.current()).toBeNull();
-    expect(service.status()).toMatchObject({
+    expect(await service.current()).toBeNull();
+    expect(await service.status()).toMatchObject({
       state: 'disabled',
       disabledReason: 'no_keys',
       endpoint: 'official',
@@ -144,18 +146,18 @@ describe('official endpoint', () => {
 });
 
 describe('custom endpoint', () => {
-  it('is disabled with no_custom_key when no public key is registered', () => {
+  it('is disabled with no_custom_key when no public key is registered', async () => {
     const h = harness();
     const service = h.make();
     h.setSettings({ pluginMarketplaceUrl: 'https://self.example.com/plugins/v1' });
-    expect(service.current()).toBeNull();
-    expect(service.isOfficial()).toBe(false);
-    expect(service.status()).toMatchObject({
+    expect(await service.current()).toBeNull();
+    expect(await service.isOfficial()).toBe(false);
+    expect(await service.status()).toMatchObject({
       state: 'disabled',
       disabledReason: 'no_custom_key',
       endpoint: 'custom',
     });
-    expect(service.endpointId()).toBe('https://self.example.com/plugins/v1');
+    expect(await service.endpointId()).toBe('https://self.example.com/plugins/v1');
   });
 
   it('verifies with the registered custom key and rejects an official-signed index', async () => {
@@ -166,7 +168,7 @@ describe('custom endpoint', () => {
       pluginMarketplaceUrl: 'https://self.example.com/plugins/v1',
       pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
     });
-    const sync = service.current();
+    const sync = await service.current();
     expect(sync).not.toBeNull();
     expect(sync!.endpoint).toBe('custom');
     expect((await sync!.sync()).state).toBe('ok');
@@ -183,7 +185,7 @@ describe('custom endpoint', () => {
       pluginMarketplaceUrl: 'https://self.example.com/plugins/v1',
       pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
     });
-    const sync = service.current()!;
+    const sync = (await service.current())!;
     // The official keyId is not registered on the custom endpoint → rejected outright.
     expect((await sync.sync()).state).toBe('degraded');
     expect((await sync.sync()).error).toContain('unknown_key');
@@ -198,8 +200,8 @@ describe('endpoint switch', () => {
     await serve(h, 'https://official.example.com/plugins/v1', h.officialKey);
     await serve(h, 'https://self.example.com/plugins/v1', h.customKey);
     const service = h.make();
-    service.start();
-    const official = service.current()!;
+    await service.start();
+    const official = (await service.current())!;
     await vi.advanceTimersByTimeAsync(50);
     const officialRequests = h.requests.get('https://official.example.com/plugins/v1') ?? 0;
     expect(officialRequests).toBeGreaterThan(0);
@@ -208,7 +210,7 @@ describe('endpoint switch', () => {
       pluginMarketplaceUrl: 'https://self.example.com/plugins/v1',
       pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
     });
-    const custom = service.current()!;
+    const custom = (await service.current())!;
     expect(custom).not.toBe(official);
     expect(custom.endpoint).toBe('custom');
     await custom.sync();
@@ -231,27 +233,27 @@ describe('endpoint switch', () => {
       pluginMarketplaceUrl: 'https://self.example.com/plugins/v1',
       pluginMarketplacePublicKey: h.customKey.publicEntry.publicKey,
     });
-    const custom = service.current()!;
+    const custom = (await service.current())!;
     expect(custom.endpoint).toBe('custom');
     h.setSettings({ pluginMarketplaceUrl: '', pluginMarketplacePublicKey: '' });
-    const official = service.current()!;
+    const official = (await service.current())!;
     expect(official).not.toBe(custom);
     expect(official.endpoint).toBe('official');
   });
 });
 
 describe('endpointId normalization', () => {
-  it('trims trailing slashes of a custom url', () => {
+  it('trims trailing slashes of a custom url', async () => {
     const h = harness();
     const service = h.make();
     h.setSettings({ pluginMarketplaceUrl: 'https://self.example.com/plugins/v1///' });
-    expect(service.endpointId()).toBe('https://self.example.com/plugins/v1');
+    expect(await service.endpointId()).toBe('https://self.example.com/plugins/v1');
   });
 
-  it('falls back to the shared official base url constant by default', () => {
+  it('falls back to the shared official base url constant by default', async () => {
     const h = harness();
     const service = h.make({ officialBaseUrl: PLUGIN_INDEX_BASE_URL, officialKeys: [] });
-    expect(service.endpointId()).toBe(PLUGIN_INDEX_BASE_URL);
-    expect(service.status().disabledReason).toBe('no_keys');
+    expect(await service.endpointId()).toBe(PLUGIN_INDEX_BASE_URL);
+    expect((await service.status()).disabledReason).toBe('no_keys');
   });
 });

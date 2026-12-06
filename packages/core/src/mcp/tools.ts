@@ -102,12 +102,13 @@ export interface McpLockedServer {
 
 /**
  * 暴露过滤（D73 P1，`ToolLockService.partition`）：`serverKey` 是锁定行的连接 id；返回
- * 允许暴露的工具与被锁定的工具。在包装（去重、风险分级）之前应用。
+ * 允许暴露的工具与被锁定的工具。在包装（去重、风险分级）之前应用。异步（实现方读库）：
+ * 调用方 await，过滤完成后才包装。
  */
 export type McpToolFilter = (
   serverKey: string,
   tools: McpTool[],
-) => { exposed: McpTool[]; locked: LockedToolInfo[] };
+) => Promise<{ exposed: McpTool[]; locked: LockedToolInfo[] }>;
 
 export interface McpToolResolution {
   entries: McpToolEntry[];
@@ -161,9 +162,9 @@ export async function resolveMcpToolEntries(input: {
    * D73 P1 命名 / 决定选项：目录连接合成的 server 返回绑定——工具名用
    * `appToolName(slug, tool)`（`app_{slug}_{tool}`），风险与审批由绑定给出（W5 分级 + 目录
    * 叠加 + 用户逐工具策略）。返回 undefined 的 server（自定义 MCP）保持 `mcp_{serverId}_{tool}`
-   * 与 W5 分级，行为不变。
+   * 与 W5 分级，行为不变。异步（查连接目录）。
    */
-  appBindingFor?: ((server: McpServer) => AppServerBinding | undefined) | undefined;
+  appBindingFor?: ((server: McpServer) => Promise<AppServerBinding | undefined>) | undefined;
 }): Promise<McpToolResolution> {
   const { servers, mcp, logger } = input;
   const entries: McpToolEntry[] = [];
@@ -200,7 +201,7 @@ export async function resolveMcpToolEntries(input: {
     }
     if (input.toolFilter !== undefined) {
       const key = toolLockKey(server);
-      const filtered = input.toolFilter(key, tools);
+      const filtered = await input.toolFilter(key, tools);
       tools = filtered.exposed;
       if (filtered.locked.length > 0) {
         locked.push({
@@ -211,11 +212,11 @@ export async function resolveMcpToolEntries(input: {
         });
       }
     }
-    const binding = input.appBindingFor?.(server);
+    const binding = await input.appBindingFor?.(server);
     for (const tool of tools) {
       const decision =
         binding !== undefined
-          ? binding.decide(tool)
+          ? await binding.decide(tool)
           : decideMcpTool(
               server,
               tool.name,
@@ -375,7 +376,7 @@ export async function buildMcpTools(input: {
   /** D73 P1：工具定义锁定过滤，每个 server 的工具在包装前先过它。 */
   toolFilter?: McpToolFilter | undefined;
   /** D73 P1：目录连接 server 的命名 / 决定绑定（见 `resolveMcpToolEntries`）。 */
-  appBindingFor?: ((server: McpServer) => AppServerBinding | undefined) | undefined;
+  appBindingFor?: ((server: McpServer) => Promise<AppServerBinding | undefined>) | undefined;
 }): Promise<{
   tools: ToolDefinition[];
   unavailable: McpUnavailableServer[];
@@ -577,7 +578,7 @@ function wrapMcpTool(input: {
       // D73 P2 (design 29 §8.3): a catalog app tool that returned content taints the
       // (bot, conversation) — external egress channels need per-call confirmation for 24 h.
       // Custom MCP tools are channels, not sources.
-      if (app !== undefined && result.isError !== true) gateway.markAppTaint(identity);
+      if (app !== undefined && result.isError !== true) await gateway.markAppTaint(identity);
       // D73 P3 §7.5: an MCP App card (never touches what the model sees below).
       ui?.onToolResult({ identity, server, app, tool, args, result });
       const redacted = secrets.redact(textParts.join('\n'));
@@ -598,9 +599,7 @@ function wrapMcpTool(input: {
       const receipt = result.isError === true ? null : mcpReceiptOf(result, textParts);
       return {
         ok: result.isError !== true,
-        content: nested
-          ? redacted
-          : untrustedBlock(`${truncated.text || '（无输出）'}${suffix}`),
+        content: nested ? redacted : untrustedBlock(`${truncated.text || '（无输出）'}${suffix}`),
         ...(images.length > 0 ? { images } : {}),
         ...(structuredContent !== undefined ? { structuredContent } : {}),
         ...(result.isError === true ? { errorCode: 'MCP_CALL_FAILED' } : {}),

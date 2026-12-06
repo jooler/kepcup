@@ -14,6 +14,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Attachment, Message } from '@kepcup/shared';
 
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -52,11 +53,15 @@ beforeEach(() => {
   db.prepare(
     "insert into conversations (id, type, created_at) values ('conv_1', 'direct', 1)",
   ).run();
-  attachments = new AttachmentsService({ db, paths, clock });
+  attachments = new AttachmentsService({ db: createSqliteDatabase(db), paths, clock });
 });
 
-function upload(bytes: Buffer, fileName = 'chat.zip', mime = 'application/zip'): Attachment {
-  return attachments.upload({ conversationId: 'conv_1', fileName, mime, bytes });
+async function upload(
+  bytes: Buffer,
+  fileName = 'chat.zip',
+  mime = 'application/zip',
+): Promise<Attachment> {
+  return await attachments.upload({ conversationId: 'conv_1', fileName, mime, bytes });
 }
 
 function makeMessage(overrides: Partial<Message> & { id: string }): Message {
@@ -80,8 +85,8 @@ function makeMessage(overrides: Partial<Message> & { id: string }): Message {
 }
 
 describe('ensureShareAttachmentCopy', () => {
-  it('物化到 workspace 的 .attachments 目录，权限 0444', () => {
-    const attachment = upload(Buffer.from('zip-bytes'));
+  it('物化到 workspace 的 .attachments 目录，权限 0444', async () => {
+    const attachment = await upload(Buffer.from('zip-bytes'));
     const workspacePath = path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1');
     const copy = ensureShareAttachmentCopy({ attachments, workspacePath, attachment });
     expect(copy.path).toBe(path.join(workspacePath, '.attachments', `${attachment.id}_chat.zip`));
@@ -91,8 +96,8 @@ describe('ensureShareAttachmentCopy', () => {
     expect(statSync(copy.path).mode & 0o777).toBe(0o444);
   });
 
-  it('第二次调用复用同一份副本', () => {
-    const attachment = upload(Buffer.from('zip-bytes'));
+  it('第二次调用复用同一份副本', async () => {
+    const attachment = await upload(Buffer.from('zip-bytes'));
     const workspacePath = path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1');
     const first = ensureShareAttachmentCopy({ attachments, workspacePath, attachment });
     const second = ensureShareAttachmentCopy({ attachments, workspacePath, attachment });
@@ -100,8 +105,8 @@ describe('ensureShareAttachmentCopy', () => {
     expect(second.path).toBe(first.path);
   });
 
-  it('副本被改写后重建并恢复原始字节', () => {
-    const attachment = upload(Buffer.from('zip-bytes'));
+  it('副本被改写后重建并恢复原始字节', async () => {
+    const attachment = await upload(Buffer.from('zip-bytes'));
     const workspacePath = path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1');
     const first = ensureShareAttachmentCopy({ attachments, workspacePath, attachment });
     chmodSync(first.path, 0o644);
@@ -112,8 +117,8 @@ describe('ensureShareAttachmentCopy', () => {
     expect(statSync(second.path).mode & 0o777).toBe(0o444);
   });
 
-  it('内容与记录的 sha256 不符 → 抛 SHARE_MATERIALIZE_FAILED', () => {
-    const attachment = upload(Buffer.from('zip-bytes'));
+  it('内容与记录的 sha256 不符 → 抛 SHARE_MATERIALIZE_FAILED', async () => {
+    const attachment = await upload(Buffer.from('zip-bytes'));
     const broken: Attachment = { ...attachment, sha256: 'c'.repeat(64) };
     const workspacePath = path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1');
     expect(() =>
@@ -121,8 +126,8 @@ describe('ensureShareAttachmentCopy', () => {
     ).toThrow(/sha256/);
   });
 
-  it('项目组里不同 Bot 各有一份副本，路径互不相同', () => {
-    const attachment = upload(Buffer.from('zip-bytes'));
+  it('项目组里不同 Bot 各有一份副本，路径互不相同', async () => {
+    const attachment = await upload(Buffer.from('zip-bytes'));
     const a = ensureShareAttachmentCopy({
       attachments,
       workspacePath: path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1'),
@@ -138,8 +143,8 @@ describe('ensureShareAttachmentCopy', () => {
     expect(b.path).toContain(path.join('bot_b', 'workspaces', 'conv_1'));
   });
 
-  it('文件名清洗：路径分隔符与控制字符被替换', () => {
-    const attachment = upload(Buffer.from('x'), '../etc/passwd');
+  it('文件名清洗：路径分隔符与控制字符被替换', async () => {
+    const attachment = await upload(Buffer.from('x'), '../etc/passwd');
     const workspacePath = path.join(home, 'bots', 'bot_a', 'workspaces', 'conv_1');
     const copy = ensureShareAttachmentCopy({ attachments, workspacePath, attachment });
     expect(copy.path.startsWith(path.join(workspacePath, '.attachments'))).toBe(true);

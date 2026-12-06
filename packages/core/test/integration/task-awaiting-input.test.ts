@@ -44,9 +44,12 @@ function domain(stack: { core: CoreHarness }) {
   return stack.core.services.domain!;
 }
 
-function runsOf(stack: TestStack, conversationId: string, loopType: Run['loopType']): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
+async function runsOf(
+  stack: TestStack,
+  conversationId: string,
+  loopType: Run['loopType'],
+): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === loopType)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -104,9 +107,12 @@ describe('任务等问标志（awaiting_input）与视图一致', () => {
     ]);
 
     await sendDrafts(core, conv.id, [{ text: '阿组去部署一下', mentions: [bot.id] }]);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
     const card = await waitFor(
       async () => questionCard(await listMessages(core, conv.id), taskId),
       { label: 'question card' },
@@ -115,21 +121,19 @@ describe('任务等问标志（awaiting_input）与视图一致', () => {
 
     await core.rpc.call('tasks.answer', { messageId: card.id, answer: 'B 方案' });
     await waitFor(
-      () => (domain(stack).runs.get(taskId)?.status === 'completed' ? true : null),
+      async () => ((await domain(stack).runs.get(taskId))?.status === 'completed' ? true : null),
       { label: 'task completed' },
     );
     // 任务继续进行过（时间线里有终态原文）：说明回答确实交给了任务。
-    const phases = domain(stack)
-      .messages.taskEvents(taskId)
-      .map((m) => (m.content as TaskEventContent).phase);
+    const phases = (await domain(stack).messages.taskEvents(taskId)).map(
+      (m) => (m.content as TaskEventContent).phase,
+    );
     expect(phases).toContain('inject');
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(false);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(false);
     expect((await taskView(stack, taskId)).awaitingInput).toBe(false);
     // 推送口径：回答后必须有一次 awaitingInput=false 的视图推给渲染端
     // （提示行只看这一份；缺了它详情页就会一直挂着黄条）。
-    expect(
-      views.some((view) => view.taskId === taskId && view.awaitingInput === false),
-    ).toBe(true);
+    expect(views.some((view) => view.taskId === taskId && view.awaitingInput === false)).toBe(true);
   }, 60_000);
 
   it('自由文本回答（注入坞 / 对话转交）同样清掉标志，并推一次 run.status', async () => {
@@ -160,18 +164,24 @@ describe('任务等问标志（awaiting_input）与视图一致', () => {
     ]);
 
     await sendBatch(core, conv.id, ['部署一下']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
-    await waitFor(() => (domain(stack).runs.get(taskId)?.awaitingInput ? true : null), {
-      label: 'question open',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
+    await waitFor(
+      async () => ((await domain(stack).runs.get(taskId))?.awaitingInput ? true : null),
+      {
+        label: 'question open',
+      },
+    );
     await core.rpc.call('tasks.inject', { taskId, text: '今晚' });
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(false);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(false);
     expect((await taskView(stack, taskId)).awaitingInput).toBe(false);
     expect(statuses.some((run) => run.id === taskId)).toBe(true);
     await waitFor(
-      () => (domain(stack).runs.get(taskId)?.status === 'completed' ? true : null),
+      async () => ((await domain(stack).runs.get(taskId))?.status === 'completed' ? true : null),
       { label: 'task completed' },
     );
   }, 60_000);
@@ -196,21 +206,27 @@ describe('任务等问标志（awaiting_input）与视图一致', () => {
     ]);
 
     await sendBatch(core, conv.id, ['部署一下']);
-    const taskId = await waitFor(() => runsOf(stack, conv.id, 'task')[0]?.id ?? null, {
-      label: 'task',
-    });
-    await waitFor(() => (domain(stack).runs.get(taskId)?.awaitingInput ? true : null), {
-      label: 'question open',
-    });
+    const taskId = await waitFor(
+      async () => (await runsOf(stack, conv.id, 'task'))[0]?.id ?? null,
+      {
+        label: 'task',
+      },
+    );
+    await waitFor(
+      async () => ((await domain(stack).runs.get(taskId))?.awaitingInput ? true : null),
+      {
+        label: 'question open',
+      },
+    );
     await core.rpc.call('runs.cancel', { runId: taskId });
     await waitFor(
-      () => {
-        const run = domain(stack).runs.get(taskId);
+      async () => {
+        const run = await domain(stack).runs.get(taskId);
         return run !== null && run.status === 'cancelled' ? true : null;
       },
       { label: 'task cancelled' },
     );
-    expect(domain(stack).runs.getOrThrow(taskId).awaitingInput).toBe(false);
+    expect((await domain(stack).runs.getOrThrow(taskId)).awaitingInput).toBe(false);
     expect((await taskView(stack, taskId)).awaitingInput).toBe(false);
   }, 60_000);
 });

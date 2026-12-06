@@ -38,12 +38,12 @@ type FileSourceResolution =
   | { ok: true; resolvedPath: string }
   | { ok: false; code: 'PATH_OUT_OF_SCOPE' | 'NOT_FOUND' | 'INVALID_INPUT'; message: string };
 
-function resolveFileSource(input: {
+async function resolveFileSource(input: {
   gateway: PathChecker;
   identity: RunIdentity;
   ref: string;
-}): FileSourceResolution {
-  const decision = input.gateway.checkPath(input.identity, input.ref, 'read');
+}): Promise<FileSourceResolution> {
+  const decision = await input.gateway.checkPath(input.identity, input.ref, 'read');
   if (decision.kind !== 'allowed') {
     return {
       ok: false,
@@ -75,12 +75,12 @@ function resolveFileSource(input: {
  * 登记前预检：不读字节，返回判定给调用方当日志 / 工具结果用。
  * 工具侧把 message 原样回给模型，口径不可改。
  */
-export function checkEnqueueFileSource(input: {
+export async function checkEnqueueFileSource(input: {
   gateway: PathChecker;
   identity: RunIdentity;
   ref: string;
-}): FileSourceVerdict {
-  const resolved = resolveFileSource(input);
+}): Promise<FileSourceVerdict> {
+  const resolved = await resolveFileSource(input);
   return resolved.ok ? { ok: true } : { ok: false, message: resolved.message };
 }
 
@@ -88,12 +88,12 @@ export function checkEnqueueFileSource(input: {
  * 入库 job 侧：判定 + 读字节。失败时抛带人话的 AppError（绝不把
  * EISDIR / ENOENT 这类系统错误漏给用户）。
  */
-export function readEnqueueFileSource(input: {
+export async function readEnqueueFileSource(input: {
   gateway: PathChecker;
   identity: RunIdentity;
   ref: string;
-}): { resolvedPath: string; bytes: Buffer } {
-  const resolved = resolveFileSource(input);
+}): Promise<{ resolvedPath: string; bytes: Buffer }> {
+  const resolved = await resolveFileSource(input);
   if (!resolved.ok) throw new AppError(resolved.code, resolved.message);
   return { resolvedPath: resolved.resolvedPath, bytes: readFileSync(resolved.resolvedPath) };
 }

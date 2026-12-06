@@ -32,8 +32,10 @@ interface EnsureResult {
   created: boolean;
 }
 
-function activeButlers(stack: TestStack): Bot[] {
-  return stack.core.services.domain!.bots.listActive().filter((b) => b.systemRole === 'butler');
+async function activeButlers(stack: TestStack): Promise<Bot[]> {
+  return (await stack.core.services.domain!.bots.listActive()).filter(
+    (b) => b.systemRole === 'butler',
+  );
 }
 
 describe('butler (D70) foundation', () => {
@@ -49,13 +51,13 @@ describe('butler (D70) foundation', () => {
     expect(second.created).toBe(false);
     expect(second.bot.id).toBe(first.bot.id);
     expect(second.conversationId).toBe(first.conversationId);
-    expect(activeButlers(stack)).toHaveLength(1);
+    expect(await activeButlers(stack)).toHaveLength(1);
 
     const bots = stack.core.services.domain!.bots;
-    expect(() => bots.create({ identity: { name: '另一个管家' } }, { systemRole: 'butler' })).toThrow(
-      AppError,
-    );
-    expect(activeButlers(stack)).toHaveLength(1);
+    await expect(
+      bots.create({ identity: { name: '另一个管家' } }, { systemRole: 'butler' }),
+    ).rejects.toThrow(AppError);
+    expect(await activeButlers(stack)).toHaveLength(1);
 
     // 普通 Bot 不受影响，也不是管家。
     const plain = await makeBot(stack.core, '小艾');
@@ -70,18 +72,23 @@ describe('butler (D70) foundation', () => {
 
   it('删除管家被拒绝（BOT_UNDELETABLE），管家与私聊原样保留', async () => {
     const stack = await start();
-    const { bot, conversationId } = (await stack.core.rpc.call('butler.ensure', {})) as EnsureResult;
+    const { bot, conversationId } = (await stack.core.rpc.call(
+      'butler.ensure',
+      {},
+    )) as EnsureResult;
     await expect(stack.core.rpc.call('bots.delete', { id: bot.id })).rejects.toMatchObject({
       code: 'BOT_UNDELETABLE',
     });
-    const after = stack.core.services.domain!.bots.get(bot.id)!;
+    const after = (await stack.core.services.domain!.bots.get(bot.id))!;
     expect(after.status).toBe('active');
-    expect(stack.core.services.domain!.conversations.get(conversationId)!.readOnly).toBe(false);
+    expect((await stack.core.services.domain!.conversations.get(conversationId))!.readOnly).toBe(
+      false,
+    );
 
     // 普通 Bot 删除仍按 D18。
     const plain = await makeBot(stack.core, '小艾');
     await stack.core.rpc.call('bots.delete', { id: plain.id });
-    expect(stack.core.services.domain!.bots.get(plain.id)!.status).toBe('deleted');
+    expect((await stack.core.services.domain!.bots.get(plain.id))!.status).toBe('deleted');
   });
 
   it('管家私聊被删后 ensure 重开一个空私聊（置顶入口不消失），不重复欢迎', async () => {
@@ -101,7 +108,7 @@ describe('butler (D70) foundation', () => {
 
     const first = await createTestStack({ home, keystore });
     stacks.push(first);
-    expect(activeButlers(first)).toHaveLength(0);
+    expect(await activeButlers(first)).toHaveLength(0);
     await makeBot(first.core, '老 Bot');
     await first.core.rpc.call('settings.update', { onboarding: { completed: true } });
     await first.cleanup();
@@ -109,7 +116,7 @@ describe('butler (D70) foundation', () => {
 
     const second = await createTestStack({ home, keystore });
     stacks.push(second);
-    const butlers = activeButlers(second);
+    const butlers = await activeButlers(second);
     expect(butlers).toHaveLength(1);
     expect(butlers[0]!.setupState ?? null).toBeNull();
     await second.cleanup();
@@ -118,10 +125,10 @@ describe('butler (D70) foundation', () => {
     // 再次重启不重复建。
     const third = await createTestStack({ home, keystore });
     stacks.push(third);
-    expect(activeButlers(third)).toHaveLength(1);
+    expect(await activeButlers(third)).toHaveLength(1);
 
     // 未完成引导的新库：不建。
     const fresh = await start();
-    expect(activeButlers(fresh)).toHaveLength(0);
+    expect(await activeButlers(fresh)).toHaveLength(0);
   });
 });

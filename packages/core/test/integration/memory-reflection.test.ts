@@ -18,6 +18,8 @@ import {
   type RunIdentity,
 } from '@kepcup/shared';
 
+import { rawMain } from '../support/raw-db.js';
+
 // 反思输出引用真实消息 id：两阶段编排——第一轮产生消息并空反射，
 // 第二轮的反射步骤用第一轮的真实消息 id 作为证据。
 const TEST_ENV = {
@@ -56,10 +58,10 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 
 async function waitForReflectionsDone(core: CoreHarness, count: number): Promise<void> {
   await waitFor(
-    () => {
-      const rows = core.services
-        .mainDb!.prepare("select status from jobs where type = 'reflection' order by created_at")
-        .all() as Array<{ status: string }>;
+    async () => {
+      const rows = (await rawMain(core.services)
+        .prepare("select status from jobs where type = 'reflection' order by created_at")
+        .all()) as Array<{ status: string }>;
       return rows.length >= count && rows.every((row) => row.status === 'done') ? true : null;
     },
     { label: `${count} reflection job(s) done` },
@@ -72,7 +74,7 @@ async function seedTurn(
   conversationId: string,
   text: string,
 ): Promise<TurnMessages> {
-  const before = reflectionCount(stack.core);
+  const before = await reflectionCount(stack.core);
   stack.llm.script('mock-main', [step().replyText('好的')]);
   await sendDrafts(stack.core, conversationId, [{ text }]);
   await completedRun(stack.core, conversationId);
@@ -86,11 +88,11 @@ async function seedTurn(
   };
 }
 
-function reflectionCount(core: CoreHarness): number {
+async function reflectionCount(core: CoreHarness): Promise<number> {
   return (
-    core.services
-      .mainDb!.prepare("select count(*) as n from jobs where type = 'reflection'")
-      .get() as {
+    (await rawMain(core.services)
+      .prepare("select count(*) as n from jobs where type = 'reflection'")
+      .get()) as {
       n: number;
     }
   ).n;
@@ -178,15 +180,15 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       // 合法，不与消费方竞速（BR-P08-009①）。
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'wiki_suggestion'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'wiki_suggestion'")
             .all() as Array<{ status: string }>;
           return rows.length >= 1 && rows.every((row) => row.status === 'done') ? true : null;
         },
         { label: 'wiki_suggestion consumed by P09' },
       );
-      const jobs = stack.core.services
-        .mainDb!.prepare(
+      const jobs = rawMain(stack.core.services)
+        .prepare(
           "select type, status from jobs where type in ('wiki_suggestion','skill_suggestion','wiki_ingest')",
         )
         .all() as Array<{ type: string; status: string }>;
@@ -195,8 +197,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       );
       expect(jobs.some((job) => job.type === 'skill_suggestion')).toBe(true);
       // 入队载荷带代码验证过的证据 run（两次不同的成功）。
-      const suggestion = stack.core.services
-        .mainDb!.prepare("select payload_json from jobs where type = 'skill_suggestion'")
+      const suggestion = rawMain(stack.core.services)
+        .prepare("select payload_json from jobs where type = 'skill_suggestion'")
         .get() as { payload_json: string };
       const evidenceRunIds = (JSON.parse(suggestion.payload_json) as { evidenceRunIds: string[] })
         .evidenceRunIds;
@@ -259,8 +261,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       await completedRun(stack.core, conv.id);
       // 整理延迟冻结在 60s：提案保持 pending，直接断言落库结果。
       const proposals = await waitFor(
-        () => {
-          const pending = stack.core.services.memory!.profileStore.pendingProposals();
+        async () => {
+          const pending = await stack.core.services.memory!.profileStore.pendingProposals();
           return pending.length === 1 ? pending : null;
         },
         { label: 'one pending proposal (user evidence only)' },
@@ -499,8 +501,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const key = `reflection_debounce:${bot.id}:${conv.id}`;
       const job = await waitFor(
         () => {
-          const row = stack.core.services
-            .mainDb!.prepare('select * from jobs where dedupe_key = ?')
+          const row = rawMain(stack.core.services)
+            .prepare('select * from jobs where dedupe_key = ?')
             .get(key) as { status: string; run_after: number; payload_json: string } | undefined;
           if (row === undefined) return null;
           const payload = JSON.parse(row.payload_json) as { entries?: unknown[] };
@@ -577,7 +579,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       stack.llm.script('mock-main', [step().replyText('好')]);
       await sendDrafts(stack.core, conv.id, [{ text: '你好' }]);
       const turn = await completedRun(stack.core, conv.id);
-      stack.core.services.memory!.registerReflection({
+      await stack.core.services.memory!.registerReflection({
         runId: turn.id,
         botId: bot.id,
         conversationId: conv.id,
@@ -587,8 +589,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       });
 
       const key = `reflection_debounce:${bot.id}:${conv.id}`;
-      const row = stack.core.services
-        .mainDb!.prepare('select payload_json from jobs where dedupe_key = ?')
+      const row = rawMain(stack.core.services)
+        .prepare('select payload_json from jobs where dedupe_key = ?')
         .get(key) as { payload_json: string };
       const payload = JSON.parse(row.payload_json) as { entries: Array<{ runId: string }> };
       expect(payload.entries).toHaveLength(1);
@@ -618,7 +620,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const primary = await completedRun(stack.core, conv.id);
       // primary 轮真实存在（反思执行时会 runs.update 它的 summary）；
       // 其余轮用合成 runId 登记即可——去抖合并只按 runId 去重。
-      stack.core.services.memory!.registerReflection({
+      await stack.core.services.memory!.registerReflection({
         runId: primary.id,
         botId: bot.id,
         conversationId: conv.id,
@@ -626,8 +628,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
         batchId: null,
         kind: 'turn',
       });
-      const register = (index: number) =>
-        stack.core.services.memory!.registerReflection({
+      const register = async (index: number) =>
+        await stack.core.services.memory!.registerReflection({
           runId: `run_synthetic_${index}`,
           botId: bot.id,
           conversationId: conv.id,
@@ -639,17 +641,17 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const key = `reflection_debounce:${bot.id}:${conv.id}`;
       // 差一轮满额：窗口不被延长也不提前。
       for (let index = 1; index < REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1; index += 1) {
-        register(index);
+        await register(index);
       }
-      const before = stack.core.services
-        .mainDb!.prepare('select run_after from jobs where dedupe_key = ?')
+      const before = rawMain(stack.core.services)
+        .prepare('select run_after from jobs where dedupe_key = ?')
         .get(key) as { run_after: number };
       expect(before.run_after).toBeGreaterThan(stack.core.services.clock.now());
 
       stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
-      register(REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1); // 第 MAX_RUNS 轮 → hasten
-      const after = stack.core.services
-        .mainDb!.prepare('select run_after, payload_json from jobs where dedupe_key = ?')
+      await register(REFLECTION_TURN_DEBOUNCE_MAX_RUNS - 1); // 第 MAX_RUNS 轮 → hasten
+      const after = rawMain(stack.core.services)
+        .prepare('select run_after, payload_json from jobs where dedupe_key = ?')
         .get(key) as { run_after: number; payload_json: string };
       expect(JSON.parse(after.payload_json).entries).toHaveLength(
         REFLECTION_TURN_DEBOUNCE_MAX_RUNS,
@@ -691,7 +693,7 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
         conversationId: conv.id,
         loopType: 'turn',
       };
-      const started = stack.core.services.orchestrator!.tasks.start(identity, {
+      const started = await stack.core.services.orchestrator!.tasks.start(identity, {
         title: '整理文件',
         instruction: '整理一下 workspace',
         sourceMessageIds: [],
@@ -712,8 +714,8 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
       const key = `reflection_debounce:${bot.id}:${conv.id}`;
       await waitFor(
         () => {
-          const row = stack.core.services
-            .mainDb!.prepare('select status, run_after from jobs where dedupe_key = ?')
+          const row = rawMain(stack.core.services)
+            .prepare('select status, run_after from jobs where dedupe_key = ?')
             .get(key) as { status: string; run_after: number } | undefined;
           if (row === undefined) return null;
           // The task flush pulled the window forward: it is running / done now.

@@ -3,13 +3,12 @@
  * 根目录构建入口。
  *
  *   pnpm build                  → pnpm -r build（保持原行为）
- *   pnpm build --team-server    → 产出 team-server 自包含部署产物（目录 + tar.gz）
+ *   pnpm build --team-server    → 产出 team-server（Node 版，小团队/内网）部署产物
  *
- * `--team-server` 的实现委托给闭源仓脚本 apps/team-server/scripts/pack-server.mjs；
- * 公开 checkout 没有该目录时会给出明确提示。其余参数原样透传：
+ * 该 flag 委托给 apps/team-server 的 scripts/pack-server.mjs；公开 checkout
+ * 没有该目录时会给出明确提示。其余参数原样透传：
  *
  *   pnpm build --team-server --target linux-arm64
- *   pnpm build --team-server --skip-web --no-tar
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -19,6 +18,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEAM_SERVER_FLAG = '--team-server';
+const PACK_TARGETS = {
+  [TEAM_SERVER_FLAG]: { dir: 'apps/team-server', label: 'team-server' },
+};
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit', env: process.env });
@@ -37,16 +39,18 @@ function runPnpm(args, cwd) {
 }
 
 const args = process.argv.slice(2);
-if (!args.includes(TEAM_SERVER_FLAG)) {
+const packFlag = Object.keys(PACK_TARGETS).find((flag) => args.includes(flag));
+if (packFlag === undefined) {
   runPnpm(['-r', 'build', ...args], root);
 } else {
-  const packScript = path.join(root, 'apps/team-server/scripts/pack-server.mjs');
+  const target = PACK_TARGETS[packFlag];
+  const packScript = path.join(root, target.dir, 'scripts/pack-server.mjs');
   if (!existsSync(packScript)) {
     console.error(
-      '[build] --team-server 需要闭源私有仓挂载在 apps/team-server/；当前 checkout 不存在该目录。',
+      `[build] ${packFlag} 需要闭源私有仓挂载在 ${target.dir}/；当前 checkout 不存在该目录。`,
     );
     process.exit(1);
   }
-  const packArgs = args.filter((arg) => arg !== TEAM_SERVER_FLAG);
+  const packArgs = args.filter((arg) => arg !== packFlag);
   run(process.execPath, [packScript, ...packArgs], root);
 }

@@ -167,7 +167,7 @@ describe('hybrid retrieval', () => {
   const embedder: Embedder = {
     id: 'fake',
     dim: 3,
-    ready: () => true,
+    ready: async () => true,
     embed: async () => [Float32Array.from([1, 0, 0])],
   };
 
@@ -200,7 +200,12 @@ describe('hybrid retrieval', () => {
   it('falls back to FTS-only when the embedder is not ready (向量未就绪)', async () => {
     const used: string[] = [];
     const store = makeStore([item({ id: 'a' }), item({ id: 'b' })], [item({ id: 'z' })], used);
-    const notReady: Embedder = { id: 'fake', dim: null, ready: () => false, embed: async () => [] };
+    const notReady: Embedder = {
+      id: 'fake',
+      dim: null,
+      ready: async () => false,
+      embed: async () => [],
+    };
     const result = await retrieveRelevant({
       store,
       embedder: notReady,
@@ -217,7 +222,7 @@ describe('hybrid retrieval', () => {
     const failing: Embedder = {
       id: 'fake',
       dim: null,
-      ready: () => true,
+      ready: async () => true,
       embed: async () => {
         throw new Error('vendor down');
       },
@@ -238,7 +243,7 @@ describe('hybrid retrieval', () => {
     const counting: Embedder = {
       id: 'fake',
       dim: null, // vendor instance: dim unknown until its own first embed
-      ready: () => true,
+      ready: async () => true,
       embed: async () => {
         embedCalls += 1;
         return [Float32Array.from([1, 0, 0])];
@@ -263,7 +268,7 @@ describe('hybrid retrieval', () => {
     let refreshed = false;
     const result = await retrieveRelevant({
       store,
-      refreshStore: () => {
+      refreshStore: async () => {
         refreshed = true;
         return refreshedStore;
       },

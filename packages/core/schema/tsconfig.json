@@ -1,0 +1,16 @@
+{
+  // The logical core schema source: plain data, type-checked against
+  // `@kepcup/schema`. It is not part of the package build (core must not
+  // depend on the schema package at runtime); `tsc -p schema/tsconfig.json`
+  // is chained from `typecheck`.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@kepcup/schema": ["../../schema/src/index.ts"]
+    }
+  },
+  "include": ["."]
+}

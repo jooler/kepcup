@@ -48,20 +48,20 @@ function tasksOf(stack: { core: CoreHarness }) {
   return stack.core.services.orchestrator!.tasks;
 }
 
-function runOf(stack: { core: CoreHarness }, id: string): Run {
+async function runOf(stack: { core: CoreHarness }, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
-function entries(stack: { core: CoreHarness }, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((m) => m.content as TaskEventContent);
+async function entries(stack: { core: CoreHarness }, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (m) => m.content as TaskEventContent,
+  );
 }
 
-function wakeRuns(stack: { core: CoreHarness }, conversationId: string): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 50)
-    .filter((r) => r.loopType === 'turn' && r.triggerReason === 'task');
+async function wakeRuns(stack: { core: CoreHarness }, conversationId: string): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 50)).filter(
+    (r) => r.loopType === 'turn' && r.triggerReason === 'task',
+  );
 }
 
 function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_1') {
@@ -71,8 +71,8 @@ function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_1
 /** 等到任务完成第 N 次失败（task_retry_attempts === N，已进入退避）。 */
 function waitAttempts(stack: { core: CoreHarness }, id: string, n: number) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && run.taskRetryAttempts === n ? run : null;
     },
     { label: `task retry attempt ${n}`, timeoutMs: 15_000 },
@@ -111,7 +111,7 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
       step().replyText('收到'),
     ]);
 
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '总失败',
       instruction: 'TASK-RETRY',
       sourceMessageIds: [],
@@ -123,41 +123,44 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
     expect(first.status).toBe('queued');
     expect(first.taskRetryAt).toBe(clock.now() + TASK_AUTO_RETRY_DELAYS_MS[0]);
     // 对用户静默：只有 brief 条目，没有任何唤醒轮。
-    expect(entries(stack, started.taskId).map((e) => e.phase)).toEqual(['brief']);
-    expect(wakeRuns(stack, conv.id)).toEqual([]);
+    expect((await entries(stack, started.taskId)).map((e) => e.phase)).toEqual(['brief']);
+    expect(await wakeRuns(stack, conv.id)).toEqual([]);
     // 任务卡状态行走「排队中：{queueReason}」展示重试中（无新前端契约）。
-    expect(tasksOf(stack).view(started.taskId)?.queueReason).toContain('自动重试');
+    expect((await tasksOf(stack).view(started.taskId))?.queueReason).toContain('自动重试');
 
     // 逐档推进（sweep 的 #pump 读持久化的 task_retry_at 到点启动）。
     for (let attempt = 2; attempt <= 8; attempt += 1) {
       clock.advance(TASK_AUTO_RETRY_DELAYS_MS[attempt - 2]! + 1_000);
-      tasksOf(stack).sweep();
+      await tasksOf(stack).sweep();
       const retried = await waitAttempts(stack, started.taskId, attempt);
       expect(retried.status).toBe('queued');
       expect(retried.taskRetryAt).toBe(clock.now() + TASK_AUTO_RETRY_DELAYS_MS[attempt - 1]);
     }
     // 中间全程静默。
-    expect(entries(stack, started.taskId).map((e) => e.phase)).toEqual(['brief']);
-    expect(wakeRuns(stack, conv.id)).toEqual([]);
+    expect((await entries(stack, started.taskId)).map((e) => e.phase)).toEqual(['brief']);
+    expect(await wakeRuns(stack, conv.id)).toEqual([]);
 
     // 第 8 次重试（第 9 次执行）仍失败：最终结算 + 唤醒。
     clock.advance(TASK_AUTO_RETRY_DELAYS_MS[7]! + 1_000);
-    tasksOf(stack).sweep();
+    await tasksOf(stack).sweep();
     const settled = await waitFor(
-      () => {
-        const run = domain(stack).runs.get(started.taskId);
+      async () => {
+        const run = await domain(stack).runs.get(started.taskId);
         return run !== null && run.status === 'failed' ? run : null;
       },
       { label: 'final failure settled', timeoutMs: 15_000 },
     );
     expect(settled.taskRetryAttempts).toBe(8);
-    expect(entries(stack, started.taskId).map((e) => e.phase)).toEqual(['brief', 'failure']);
-    const failureEntry = domain(stack).messages.terminalTaskEvent(started.taskId)!;
+    expect((await entries(stack, started.taskId)).map((e) => e.phase)).toEqual([
+      'brief',
+      'failure',
+    ]);
+    const failureEntry = (await domain(stack).messages.terminalTaskEvent(started.taskId))!;
     expect(failureEntry.content).toMatchObject({ status: 'failed' });
     expect((failureEntry.content as TaskEventContent).text).toContain('已自动重试 8 次');
     const wake = await waitFor(
-      () =>
-        wakeRuns(stack, conv.id).find(
+      async () =>
+        (await wakeRuns(stack, conv.id)).find(
           (r) => r.triggerMessageIds[0] === failureEntry.id && r.status === 'completed',
         ) ?? null,
       { label: 'final failure wake run', timeoutMs: 15_000 },
@@ -180,47 +183,47 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
       step().expect(isTaskRequest('TASK-STOP')).hold().replyText('不会到达'),
     ]);
 
-    const setupTask = tasksOf(stack)
-      .start(turnIdentity(bot.id, conv.id, 'run_turn_1'), {
+    const setupTask = (
+      await tasksOf(stack).start(turnIdentity(bot.id, conv.id, 'run_turn_1'), {
         title: '缺设置',
         instruction: 'TASK-SETUP',
         sourceMessageIds: [],
         writes: false,
       })
-      .taskId!;
-    const stopTask = tasksOf(stack)
-      .start(turnIdentity(bot.id, conv.id, 'run_turn_1'), {
+    ).taskId!;
+    const stopTask = (
+      await tasksOf(stack).start(turnIdentity(bot.id, conv.id, 'run_turn_1'), {
         title: '被中断',
         instruction: 'TASK-STOP',
         sourceMessageIds: [],
         writes: false,
       })
-      .taskId!;
+    ).taskId!;
     await waitFor(() => (llm.requestsFor('mock-main').length >= 2 ? true : null), {
       label: 'both tasks held',
     });
 
     // 缺 setup 的失败：正常结算（设置卡接管续跑），不进重试。
-    tasksOf(stack).settle(setupTask, {
+    await tasksOf(stack).settle(setupTask, {
       status: 'failed',
       error: '需要先绑定邮箱',
       setup: { kind: 'mail-account', reason: '需要绑定邮箱' },
     });
-    const afterSetup = runOf(stack, setupTask);
+    const afterSetup = await runOf(stack, setupTask);
     expect(afterSetup.status).toBe('failed');
     expect(afterSetup.taskRetryAttempts ?? 0).toBe(0);
-    expect(entries(stack, setupTask).map((e) => e.phase)).toEqual(['brief', 'failure']);
+    expect((await entries(stack, setupTask)).map((e) => e.phase)).toEqual(['brief', 'failure']);
 
     // interrupted（应用退出 / 授权撤销等）：永不自动重试。
-    tasksOf(stack).settle(stopTask, { status: 'interrupted', error: '应用退出，任务中断' });
-    const afterStop = runOf(stack, stopTask);
+    await tasksOf(stack).settle(stopTask, { status: 'interrupted', error: '应用退出，任务中断' });
+    const afterStop = await runOf(stack, stopTask);
     expect(afterStop.status).toBe('interrupted');
     expect(afterStop.taskRetryAttempts ?? 0).toBe(0);
     // 退避时段过去后两者保持终态，不被重新拉起。
     clock.advance(60 * 60_000);
-    tasksOf(stack).sweep();
-    expect(runOf(stack, setupTask).status).toBe('failed');
-    expect(runOf(stack, stopTask).status).toBe('interrupted');
+    await tasksOf(stack).sweep();
+    expect((await runOf(stack, setupTask)).status).toBe('failed');
+    expect((await runOf(stack, stopTask)).status).toBe('interrupted');
     llm.releaseAll();
   }, 30_000);
 
@@ -239,7 +242,7 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
       step().expect(isWakeRequest).replyText('好的，已取消'),
     ]);
 
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '要取消',
       instruction: 'TASK-CANCEL',
       sourceMessageIds: [],
@@ -247,12 +250,12 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
     });
     await waitAttempts(stack, started.taskId, 1);
 
-    tasksOf(stack).cancelById(started.taskId, '用户从任务卡取消', { userInitiated: true });
-    expect(runOf(stack, started.taskId).status).toBe('cancelled');
+    await tasksOf(stack).cancelById(started.taskId, '用户从任务卡取消', { userInitiated: true });
+    expect((await runOf(stack, started.taskId)).status).toBe('cancelled');
     // 退避到点也不再启动：终态任务不在 queued 列表里。
     clock.advance(TASK_AUTO_RETRY_DELAYS_MS[0]! + 60_000);
-    tasksOf(stack).sweep();
-    const run = runOf(stack, started.taskId);
+    await tasksOf(stack).sweep();
+    const run = await runOf(stack, started.taskId);
     expect(run.status).toBe('cancelled');
     expect(run.taskRetryAttempts).toBe(1);
   }, 30_000);
@@ -273,11 +276,11 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
     ]);
     // D93：把无活动看门狗降到合法最小档（10 分钟；schema 对 <10 静默回退默认
     // 20 分钟）、关闭总时长上限（只测 stall 强制失败路径）。
-    const current = domain(stack).settings.get();
-    domain(stack).settings.update({
+    const current = await domain(stack).settings.get();
+    await domain(stack).settings.update({
       taskLoop: { ...current.taskLoop, stallTimeoutMinutes: 10, maxWallMinutes: 0 },
     });
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '卡住后重试',
       instruction: 'TASK-STALL-RETRY',
       sourceMessageIds: [],
@@ -289,17 +292,17 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
 
     // reaper 越过 stall 超时强制失败：宿主决定重试（入账，行保持 running——
     // 与既有 wall-timeout 用例一致，挂死的执行不会自己 unwind）。
-    tasksOf(stack).sweep(clock.now() + 11 * 60_000);
-    expect(runOf(stack, started.taskId).status).toBe('running');
+    await tasksOf(stack).sweep(clock.now() + 11 * 60_000);
+    expect((await runOf(stack, started.taskId)).status).toBe('running');
     // 驱逐挂死执行体（settledAt + 60s）→ 同一轮 sweep 的兜底兑现退避 requeue。
     clock.advance(TASK_SETTLE_SWEEP_MS + 1_000);
-    tasksOf(stack).sweep();
+    await tasksOf(stack).sweep();
     const requeued = await waitAttempts(stack, started.taskId, 1);
     expect(requeued.status).toBe('queued');
     expect(requeued.taskRetryAt).toBe(clock.now() + TASK_AUTO_RETRY_DELAYS_MS[0]);
     expect(requeued.errorReason).toBe('stalled');
-    expect(entries(stack, started.taskId).map((e) => e.phase)).toEqual(['brief']);
-    expect(wakeRuns(stack, conv.id)).toEqual([]);
+    expect((await entries(stack, started.taskId)).map((e) => e.phase)).toEqual(['brief']);
+    expect(await wakeRuns(stack, conv.id)).toEqual([]);
     // 释放挂死的模型请求：迟到的 unwind cancelled 报告被 queued + task_retry_at
     // 闸吞掉，不破坏退避计划。
     llm.releaseAll();
@@ -307,10 +310,10 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
 
     // 退避到点重跑：再次失败继续入账（第 2 档），依旧静默。
     clock.advance(TASK_AUTO_RETRY_DELAYS_MS[0]! + 60_000);
-    tasksOf(stack).sweep();
+    await tasksOf(stack).sweep();
     const second = await waitAttempts(stack, started.taskId, 2);
     expect(second.status).toBe('queued');
-    expect(entries(stack, started.taskId).map((e) => e.phase)).toEqual(['brief']);
+    expect((await entries(stack, started.taskId)).map((e) => e.phase)).toEqual(['brief']);
   }, 30_000);
 
   it('重启恢复：退避中的任务按持久化的 task_retry_at 推进，到点重试', async () => {
@@ -337,12 +340,15 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
         firstLlm.script('mock-main', [
           step().expect(isTaskRequest('TASK-RESTART')).replyFinish('length', '写到一半'),
         ]);
-        const started = first.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
-          title: '跨重启',
-          instruction: 'TASK-RESTART',
-          sourceMessageIds: [],
-          writes: false,
-        });
+        const started = await first.services.orchestrator!.tasks.start(
+          turnIdentity(bot.id, conv.id),
+          {
+            title: '跨重启',
+            instruction: 'TASK-RESTART',
+            sourceMessageIds: [],
+            writes: false,
+          },
+        );
         const requeued = await waitAttempts({ core: first }, started.taskId!, 1);
         taskId = started.taskId!;
         retryAt = requeued.taskRetryAt!;
@@ -371,7 +377,7 @@ describe('任务失败自动重试（TASK_AUTO_RETRY_DELAYS_MS）', () => {
         expect(retried.status).toBe('queued');
         expect(retried.taskRetryAt).toBe(secondClock.now() + TASK_AUTO_RETRY_DELAYS_MS[1]);
         // 重试失败继续退避，没有提前唤醒。
-        expect(wakeRuns({ core: second }, convId)).toEqual([]);
+        expect(await wakeRuns({ core: second }, convId)).toEqual([]);
       } finally {
         secondLlm.releaseAll();
         await second.close();

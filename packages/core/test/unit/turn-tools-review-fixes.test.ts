@@ -47,9 +47,18 @@ function makeGateway(): ToolGateway {
     );
   `);
   const grants = new GrantsService({ db: db as never, clock: { now: () => Date.now() } });
-  const runRows = new Map<string, { id: string; loopType: string; taskWrites: boolean | null; parentRunId: null; status: string }>([
-    ['run_turn', { id: 'run_turn', loopType: 'turn', taskWrites: null, parentRunId: null, status: 'running' }],
-    ['run_task', { id: 'run_task', loopType: 'task', taskWrites: false, parentRunId: null, status: 'running' }],
+  const runRows = new Map<
+    string,
+    { id: string; loopType: string; taskWrites: boolean | null; parentRunId: null; status: string }
+  >([
+    [
+      'run_turn',
+      { id: 'run_turn', loopType: 'turn', taskWrites: null, parentRunId: null, status: 'running' },
+    ],
+    [
+      'run_task',
+      { id: 'run_task', loopType: 'task', taskWrites: false, parentRunId: null, status: 'running' },
+    ],
   ]);
   const workdirs = new WorkdirRuntime({
     runs: { get: (id: string) => runRows.get(id) ?? null },
@@ -74,7 +83,9 @@ function makeGateway(): ToolGateway {
       },
     } as unknown as GatewayDeps['approvals'],
     grants,
-    allowlist: { match: () => ({ exempt: false, reason: 'stub' }) } as unknown as GatewayDeps['allowlist'],
+    allowlist: {
+      match: () => ({ exempt: false, reason: 'stub' }),
+    } as unknown as GatewayDeps['allowlist'],
     unattended: {} as GatewayDeps['unattended'],
     workdirs,
     platform: 'linux',
@@ -85,7 +96,12 @@ function makeGateway(): ToolGateway {
 }
 
 function ctxFor(identity: RunIdentity): ToolContext {
-  return { identity, signal: new AbortController().signal, terminate: () => {}, progress: () => {} };
+  return {
+    identity,
+    signal: new AbortController().signal,
+    terminate: () => {},
+    progress: () => {},
+  };
 }
 
 interface Harness {
@@ -95,11 +111,11 @@ interface Harness {
   mentioned: string[][];
 }
 
-function responseTools(identity: RunIdentity, runs: Run[] = []): Harness {
+async function responseTools(identity: RunIdentity, runs: Run[] = []): Promise<Harness> {
   const uploads: string[] = [];
   const appended: Harness['appended'] = [];
   const mentioned: string[][] = [];
-  const tools = buildResponseTools({
+  const tools = await buildResponseTools({
     identity,
     deps: {
       messages: {
@@ -132,7 +148,10 @@ function responseTools(identity: RunIdentity, runs: Run[] = []): Harness {
         mentioned.push(ids);
         return '';
       },
-      environment: { request: async () => ({ status: 'installing', item: 'x' }), offeredItems: () => [] },
+      environment: {
+        request: async () => ({ status: 'installing', item: 'x' }),
+        offeredItems: () => [],
+      },
     } as never,
   });
   return { tools: new Map(tools.map((tool) => [tool.name, tool])), uploads, appended, mentioned };
@@ -154,7 +173,7 @@ beforeEach(() => {
 
 describe('send_message attachments need an allowed path (审查 pre-existing HIGH)', () => {
   it('turn: ordinary files upload without a request; a sensitive path is refused', async () => {
-    const { tools, uploads, appended } = responseTools(turn);
+    const { tools, uploads, appended } = await responseTools(turn);
     const send = tools.get('send_message')!;
     // Cross-directory reads are allowed: the ordinary file goes out.
     const ordinary = await executeToolSafely(
@@ -179,7 +198,7 @@ describe('send_message attachments need an allowed path (审查 pre-existing HIG
   });
 
   it('task: asks for a sensitive path first, then uploads it', async () => {
-    const { tools, uploads, appended } = responseTools(task);
+    const { tools, uploads, appended } = await responseTools(task);
     const send = tools.get('send_message')!;
     const result = await executeToolSafely(
       send,
@@ -208,7 +227,7 @@ describe('send_message attachments need an allowed path (审查 pre-existing HIG
 
 describe('tasks never @-mention group members (审查 L1)', () => {
   it('a task send_message has no mention_bot_ids and drops any it is given; a turn keeps them', async () => {
-    const taskHarness = responseTools(task);
+    const taskHarness = await responseTools(task);
     const taskSend = taskHarness.tools.get('send_message')!;
     expect(Object.keys((taskSend.parameters as { properties: object }).properties)).not.toContain(
       'mention_bot_ids',
@@ -222,7 +241,7 @@ describe('tasks never @-mention group members (审查 L1)', () => {
     expect(taskHarness.appended).toEqual([{ text: '进展', mentions: [] }]);
     expect(taskHarness.mentioned).toEqual([]);
 
-    const turnHarness = responseTools(turn);
+    const turnHarness = await responseTools(turn);
     const turnSend = turnHarness.tools.get('send_message')!;
     expect(Object.keys((turnSend.parameters as { properties: object }).properties)).toContain(
       'mention_bot_ids',
@@ -240,7 +259,7 @@ describe('get_run is scoped to the bot (审查 L2)', () => {
       { id: 'run_theirs', botId: OTHER, conversationId: CONV },
       { id: 'run_elsewhere', botId: BOT, conversationId: 'conv_other' },
     ] as Run[];
-    const { tools } = responseTools(turn, runs);
+    const { tools } = await responseTools(turn, runs);
     const getRun = tools.get('get_run')!;
     expect((await executeToolSafely(getRun, { run_id: 'run_mine' }, ctxFor(turn))).ok).toBe(true);
     for (const id of ['run_theirs', 'run_elsewhere']) {

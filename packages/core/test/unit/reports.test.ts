@@ -10,6 +10,7 @@ import {
   REPORT_PAYLOAD_DEDUPE_MS,
   type Bot,
 } from '@kepcup/shared';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -82,13 +83,14 @@ function okResponse(body: unknown, status = 201, headers?: Record<string, string
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function makeRig(): Rig {
+async function makeRig(): Promise<Rig> {
   rigCount += 1;
   const db = openDatabase({
     path: path.join(dir, `main-${rigCount}.db`),
     key: deriveKey(Buffer.alloc(32, rigCount + 100), KEY_INFO.mainDb),
   });
   runMigrations(db, migrationsUrl('main'));
+  const data = createSqliteDatabase(db);
   let now = BASE;
   const clock: Clock = { now: () => now };
   const logs: LogEntry[] = [];
@@ -97,12 +99,12 @@ function makeRig(): Rig {
     warn: (obj: unknown, msg: string) => logs.push({ obj, msg }),
     error: (obj: unknown, msg: string) => logs.push({ obj, msg }),
   };
-  const bots = new BotsService(db, clock);
-  const conversations = new ConversationsService(db, clock, {});
-  const messages = new MessagesService(db, clock);
-  const settings = new SettingsService(db, clock);
+  const bots = new BotsService(data, clock);
+  const conversations = new ConversationsService(data, clock, {});
+  const messages = new MessagesService(data, clock);
+  const settings = new SettingsService(data, clock);
   const secrets = new SecretsService({
-    db,
+    db: data,
     masterKey: Buffer.alloc(32, rigCount + 200),
     clock,
     logger: logger as never,
@@ -112,8 +114,7 @@ function makeRig(): Rig {
   let challengeHandler: FetchHandler | null = null;
   const fetchImpl: typeof globalThis.fetch = (url, init) => {
     fetchCalls.push({ url, init });
-    const urlText =
-      typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+    const urlText = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
     if (urlText.includes('/v1/challenge')) {
       return challengeHandler !== null
         ? challengeHandler(url, init)
@@ -122,7 +123,7 @@ function makeRig(): Rig {
     return handler(url, init);
   };
   const reports = new ReportService({
-    db,
+    db: data,
     clock,
     logger,
     bots,
@@ -134,7 +135,7 @@ function makeRig(): Rig {
     endpoint: ENDPOINT,
     fetch: fetchImpl,
   });
-  const bot = bots.create({
+  const bot = await bots.create({
     identity: { name: '小助手', bio: '测试 Bot' },
     persona: { tone: '专业、简洁' },
     boundaries: ['不提供投资建议'],
@@ -145,7 +146,7 @@ function makeRig(): Rig {
       agent: { id: 'builtin', model: '', effort: '' },
     },
   });
-  const conversationId = conversations.openDirect(bot.id).conversation.id;
+  const conversationId = (await conversations.openDirect(bot.id)).conversation.id;
   return {
     db,
     reports,
@@ -167,12 +168,12 @@ function makeRig(): Rig {
 
 // --- 种数辅助 ---------------------------------------------------------------
 
-function appendBotMessage(
+async function appendBotMessage(
   rig: Rig,
   text: string,
   opts: { runId?: string; replyTo?: string } = {},
-): ReturnType<MessagesService['append']> {
-  return rig.messages.append({
+): Promise<ReturnType<MessagesService['append']>> {
+  return await rig.messages.append({
     conversationId: rig.conversationId,
     senderType: 'bot',
     senderBotId: rig.bot.id,
@@ -183,8 +184,12 @@ function appendBotMessage(
   });
 }
 
-function submitText(rig: Rig, messageId: string, clientId = 'client-1'): ReturnType<ReportService['submit']> {
-  return rig.reports.submit({
+async function submitText(
+  rig: Rig,
+  messageId: string,
+  clientId = 'client-1',
+): Promise<ReturnType<ReportService['submit']>> {
+  return await rig.reports.submit({
     clientId,
     source: { kind: 'local' },
     messageId,
@@ -230,10 +235,7 @@ function signChallengeToken(
 }
 
 /** fake challenge 应答（enabled 模式）：随机 nonce + 低难度，测试秒解。 */
-function challengeResponse(
-  rig: Rig,
-  opts: { d?: number; n?: string } = {},
-): Response {
+function challengeResponse(rig: Rig, opts: { d?: number; n?: string } = {}): Response {
   const n = opts.n ?? randomBytes(16).toString('hex');
   const d = opts.d ?? 8;
   return okResponse(
@@ -269,20 +271,20 @@ function recomputeHashes(row: OutboxRow): { content: string; payload: string } {
 // --- 用例 -------------------------------------------------------------------
 
 describe('ReportService.submit payload 构建（local）', () => {
-  it('builds the full payload: bot/profile/runtime, usage, tools, providers, context, replyTo, client', () => {
-    const rig = makeRig();
+  it('builds the full payload: bot/profile/runtime, usage, tools, providers, context, replyTo, client', async () => {
+    const rig = await makeRig();
     try {
-      rig.settings.update({
+      await rig.settings.update({
         appLanguage: 'en-US',
         modelProviders: [{ id: 'openai', vendor: null, name: 'OpenAI', api: 'openai-completions' }],
       });
-      const userMsg = rig.messages.append({
+      const userMsg = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '帮我把数据按大区汇总',
       });
-      const target = appendBotMessage(rig, '已经汇总好了：华北 +12.3%。', {
+      const target = await appendBotMessage(rig, '已经汇总好了：华北 +12.3%。', {
         runId: 'run_1',
         replyTo: userMsg.id,
       });
@@ -302,7 +304,7 @@ describe('ReportService.submit payload 构建（local）', () => {
         )
         .run();
 
-      const result = submitText(rig, target.id);
+      const result = await submitText(rig, target.id);
       expect(result.status).toBe('queued');
       const rows = outboxRows(rig);
       expect(rows).toHaveLength(1);
@@ -363,7 +365,14 @@ describe('ReportService.submit payload 构建（local）', () => {
         },
       ]);
       expect(payload.usage).toEqual([
-        { provider: 'openai', model: 'gpt-5.1', loopType: 'turn', calls: 2, inputTokens: 1234, outputTokens: 456 },
+        {
+          provider: 'openai',
+          model: 'gpt-5.1',
+          loopType: 'turn',
+          calls: 2,
+          inputTokens: 1234,
+          outputTokens: 456,
+        },
       ]);
       expect(payload.tools).toEqual([{ name: 'web_search', calls: 1 }]);
       // providers 只带 id/name/vendor/api（不带 baseUrl / Key）。
@@ -381,16 +390,16 @@ describe('ReportService.submit payload 构建（local）', () => {
     }
   });
 
-  it('collects attachment metadata only (fileName / mime / size, max 20)', () => {
-    const rig = makeRig();
+  it('collects attachment metadata only (fileName / mime / size, max 20)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '图表已生成。');
+      const target = await appendBotMessage(rig, '图表已生成。');
       rig.db
         .prepare(
           "insert into attachments (id, conversation_id, message_id, file_name, mime, size, sha256, rel_path, created_at) values ('att_1', ?, ?, 'q3-sales.png', 'image/png', 12345, 'abc', 'files/att_1', 1)",
         )
         .run(rig.conversationId, target.id);
-      submitText(rig, target.id);
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.message.attachments).toEqual([
         { fileName: 'q3-sales.png', mime: 'image/png', size: 12345 },
@@ -400,15 +409,15 @@ describe('ReportService.submit payload 构建（local）', () => {
     }
   });
 
-  it('re-reads the message from the local DB (renderer state is not trusted)', () => {
-    const rig = makeRig();
+  it('re-reads the message from the local DB (renderer state is not trusted)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, 'DB 里的正文');
+      const target = await appendBotMessage(rig, 'DB 里的正文');
       // 模拟渲染层拿到的快照已过期：DB 行在提交前被改写 → payload 以 DB 为准。
       rig.db
         .prepare('update messages set content_json = ? where id = ?')
         .run(JSON.stringify({ text: '改写后的正文' }), target.id);
-      submitText(rig, target.id);
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.message.text).toBe('改写后的正文');
       expect(recomputeHashes(outboxRows(rig)[0]!).content).toBe(payload.hashes.content);
@@ -417,30 +426,30 @@ describe('ReportService.submit payload 构建（local）', () => {
     }
   });
 
-  it('builds context from the last visible messages, skipping system events', () => {
-    const rig = makeRig();
+  it('builds context from the last visible messages, skipping system events', async () => {
+    const rig = await makeRig();
     try {
-      const u1 = rig.messages.append({
+      const u1 = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '第一句',
       });
-      rig.messages.append({
+      await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'system',
         kind: 'system_event',
         event: 'run_interrupted',
         text: '系统事件不出现在 context',
       });
-      const u2 = rig.messages.append({
+      const u2 = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '第二句',
       });
-      const target = appendBotMessage(rig, '回复');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '回复');
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.context.map((item) => item.messageId)).toEqual([u1.id, u2.id]);
     } finally {
@@ -448,23 +457,23 @@ describe('ReportService.submit payload 构建（local）', () => {
     }
   });
 
-  it('omits renderer-hidden reply/context rows while still reporting the visible target', () => {
-    const rig = makeRig();
+  it('omits renderer-hidden reply/context rows while still reporting the visible target', async () => {
+    const rig = await makeRig();
     try {
-      const hidden = rig.messages.append({
+      const hidden = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: 'HIDDEN_REPLY_AND_CONTEXT',
       });
-      const visible = rig.messages.append({
+      const visible = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: 'visible context',
       });
-      const target = appendBotMessage(rig, 'visible report target', { replyTo: hidden.id });
-      const result = rig.reports.submit({
+      const target = await appendBotMessage(rig, 'visible report target', { replyTo: hidden.id });
+      const result = await rig.reports.submit({
         clientId: 'client-1',
         source: { kind: 'local' },
         messageId: target.id,
@@ -482,17 +491,17 @@ describe('ReportService.submit payload 构建（local）', () => {
     }
   });
 
-  it('supports card messages: content hash uses the card JSON', () => {
-    const rig = makeRig();
+  it('supports card messages: content hash uses the card JSON', async () => {
+    const rig = await makeRig();
     try {
-      const card = rig.messages.append({
+      const card = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
         senderBotId: rig.bot.id,
         kind: 'card',
         cardType: 'demo_card',
       });
-      submitText(rig, card.id);
+      await submitText(rig, card.id);
       const row = outboxRows(rig)[0]!;
       const payload = payloadOf(row);
       expect(payload.message.kind).toBe('card');
@@ -507,10 +516,10 @@ describe('ReportService.submit payload 构建（local）', () => {
 });
 
 describe('ReportService.submit 快照与拒绝', () => {
-  it('accepts a team snapshot without any local message (missing model info tolerated)', () => {
-    const rig = makeRig();
+  it('accepts a team snapshot without any local message (missing model info tolerated)', async () => {
+    const rig = await makeRig();
     try {
-      const result = rig.reports.submit({
+      const result = await rig.reports.submit({
         clientId: 'client-1',
         source: { kind: 'team', serverHash: '0123456789abcdef' },
         messageId: 'srv_msg_1',
@@ -566,10 +575,10 @@ describe('ReportService.submit 快照与拒绝', () => {
     }
   });
 
-  it('defensively omits excluded hidden rows from a team snapshot', () => {
-    const rig = makeRig();
+  it('defensively omits excluded hidden rows from a team snapshot', async () => {
+    const rig = await makeRig();
     try {
-      const result = rig.reports.submit({
+      const result = await rig.reports.submit({
         clientId: 'client-1',
         source: { kind: 'team', serverHash: '0123456789abcdef' },
         messageId: 'srv_visible_target',
@@ -620,8 +629,8 @@ describe('ReportService.submit 快照与拒绝', () => {
     }
   });
 
-  it('team snapshot without conversation.type falls back to local lookup, then dm', () => {
-    const rig = makeRig();
+  it('team snapshot without conversation.type falls back to local lookup, then dm', async () => {
+    const rig = await makeRig();
     try {
       const snapshotMessage = {
         id: 'srv_msg_2',
@@ -637,7 +646,7 @@ describe('ReportService.submit 快照与拒绝', () => {
         attachments: [],
       };
       // 快照不带 conversation → 本机 conversations 查不到团队 id → 回退 'dm'。
-      const result = rig.reports.submit({
+      const result = await rig.reports.submit({
         clientId: 'client-1',
         source: { kind: 'team', serverHash: '0123456789abcdef' },
         messageId: snapshotMessage.id,
@@ -656,7 +665,7 @@ describe('ReportService.submit 快照与拒绝', () => {
       });
       // 本机恰好有同 id 会话（本机来源升团队等罕见场景）→ 用本地类型。
       // 文本换一句，避免 content hash 撞唯一索引（同 client 同桶）误判 duplicate。
-      const result2 = rig.reports.submit({
+      const result2 = await rig.reports.submit({
         clientId: 'client-1',
         source: { kind: 'team', serverHash: '0123456789abcdef' },
         messageId: 'srv_msg_3',
@@ -679,31 +688,31 @@ describe('ReportService.submit 快照与拒绝', () => {
     }
   });
 
-  it('rejects user / system / recalled / non-text-card messages and team without snapshot', () => {
-    const rig = makeRig();
+  it('rejects user / system / recalled / non-text-card messages and team without snapshot', async () => {
+    const rig = await makeRig();
     try {
-      const userMsg = rig.messages.append({
+      const userMsg = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '用户消息不可举报',
       });
-      expect(submitText(rig, userMsg.id).status).toBe('rejected');
+      expect((await submitText(rig, userMsg.id)).status).toBe('rejected');
 
-      const systemMsg = rig.messages.append({
+      const systemMsg = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'system',
         kind: 'system_event',
         event: 'run_interrupted',
         text: '系统消息不可举报',
       });
-      expect(submitText(rig, systemMsg.id).status).toBe('rejected');
+      expect((await submitText(rig, systemMsg.id)).status).toBe('rejected');
 
-      const recalled = appendBotMessage(rig, '已撤回');
+      const recalled = await appendBotMessage(rig, '已撤回');
       rig.db.prepare("update messages set status = 'recalled' where id = ?").run(recalled.id);
-      expect(submitText(rig, recalled.id).status).toBe('rejected');
+      expect((await submitText(rig, recalled.id)).status).toBe('rejected');
 
-      const taskEvent = rig.messages.append({
+      const taskEvent = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
         senderBotId: rig.bot.id,
@@ -711,44 +720,48 @@ describe('ReportService.submit 快照与拒绝', () => {
         ownerBotId: rig.bot.id,
         taskEvent: { taskId: 'run_t', phase: 'result', text: '任务条目不可举报' },
       });
-      expect(submitText(rig, taskEvent.id).status).toBe('rejected');
+      expect((await submitText(rig, taskEvent.id)).status).toBe('rejected');
 
-      const target = appendBotMessage(rig, '正常消息');
+      const target = await appendBotMessage(rig, '正常消息');
       // 消息不属于入参对话 → 拒绝（防串会话）。
       expect(
-        rig.reports.submit({
-          clientId: 'client-1',
-          source: { kind: 'local' },
-          messageId: target.id,
-          conversationId: 'conv_other',
-        }).status,
+        (
+          await rig.reports.submit({
+            clientId: 'client-1',
+            source: { kind: 'local' },
+            messageId: target.id,
+            conversationId: 'conv_other',
+          })
+        ).status,
       ).toBe('rejected');
 
       // 团队来源缺快照 → 拒绝。
       expect(
-        rig.reports.submit({
-          clientId: 'client-1',
-          source: { kind: 'team', serverHash: '0123456789abcdef' },
-          messageId: 'srv_msg_x',
-          conversationId: 'srv_conv_x',
-        }).status,
+        (
+          await rig.reports.submit({
+            clientId: 'client-1',
+            source: { kind: 'team', serverHash: '0123456789abcdef' },
+            messageId: 'srv_msg_x',
+            conversationId: 'srv_conv_x',
+          })
+        ).status,
       ).toBe('rejected');
 
       // 不存在的消息 → 拒绝。
-      expect(submitText(rig, 'msg_missing').status).toBe('rejected');
+      expect((await submitText(rig, 'msg_missing')).status).toBe('rejected');
       expect(outboxRows(rig)).toHaveLength(0);
     } finally {
       closeDatabase(rig.db);
     }
   });
 
-  it('rejects (not throws) on pathologically deep card content', () => {
-    const rig = makeRig();
+  it('rejects (not throws) on pathologically deep card content', async () => {
+    const rig = await makeRig();
     try {
       // 10 万层嵌套的卡片 JSON：递归清洗 / canonicalJson / JSON.parse 都会触发
       // RangeError → submit 按 rejected 收口，不向外抛（§6.5 出参只有三态）。
       const deep = `${'['.repeat(100_000)}1${']'.repeat(100_000)}`;
-      const card = rig.messages.append({
+      const card = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
         senderBotId: rig.bot.id,
@@ -756,19 +769,19 @@ describe('ReportService.submit 快照与拒绝', () => {
         cardType: 'deep_card',
       });
       rig.db.prepare('update messages set content_json = ? where id = ?').run(deep, card.id);
-      expect(submitText(rig, card.id).status).toBe('rejected');
+      expect((await submitText(rig, card.id)).status).toBe('rejected');
       expect(outboxRows(rig)).toHaveLength(0);
     } finally {
       closeDatabase(rig.db);
     }
   });
 
-  it('still reports when the bot was deleted (name best-effort, empty profile)', () => {
-    const rig = makeRig();
+  it('still reports when the bot was deleted (name best-effort, empty profile)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, 'Bot 删除前的回复');
-      rig.bots.markDeleted(rig.bot.id);
-      const result = submitText(rig, target.id);
+      const target = await appendBotMessage(rig, 'Bot 删除前的回复');
+      await rig.bots.markDeleted(rig.bot.id);
+      const result = await submitText(rig, target.id);
       expect(result.status).toBe('queued');
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.bot.id).toBe(rig.bot.id);
@@ -788,18 +801,18 @@ describe('ReportService.submit 快照与拒绝', () => {
 });
 
 describe('ReportService redact 与截断（§5.3）', () => {
-  it('redacts known secrets from text / context / profile before hashing', () => {
-    const rig = makeRig();
+  it('redacts known secrets from text / context / profile before hashing', async () => {
+    const rig = await makeRig();
     try {
-      rig.secrets.setValue('provider:openai', 'sk-secret-value-123');
-      const u1 = rig.messages.append({
+      await rig.secrets.setValue('provider:openai', 'sk-secret-value-123');
+      const u1 = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '我的 key 是 sk-secret-value-123 帮我查账',
       });
-      const target = appendBotMessage(rig, '收到，key 是 sk-secret-value-123。');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '收到，key 是 sk-secret-value-123。');
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.message.text).toContain('[REDACTED]');
       expect(payload.message.text).not.toContain('sk-secret-value-123');
@@ -813,11 +826,11 @@ describe('ReportService redact 与截断（§5.3）', () => {
     }
   });
 
-  it('strips C0 control characters but keeps \\n and \\t', () => {
-    const rig = makeRig();
+  it('strips C0 control characters but keeps \\n and \\t', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '第一行\n第二行\t制表\u0000NUL\u0007BEL');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '第一行\n第二行\t制表\u0000NUL\u0007BEL');
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.message.text).toBe('第一行\n第二行\t制表NULBEL');
     } finally {
@@ -825,11 +838,11 @@ describe('ReportService redact 与截断（§5.3）', () => {
     }
   });
 
-  it('truncates oversized text at a UTF-8 boundary (32KB, truncated flag)', () => {
-    const rig = makeRig();
+  it('truncates oversized text at a UTF-8 boundary (32KB, truncated flag)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '好'.repeat(20_000)); // 60KB UTF-8
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '好'.repeat(20_000)); // 60KB UTF-8
+      await submitText(rig, target.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(payload.message.truncated).toBe(true);
       expect(Buffer.byteLength(payload.message.text, 'utf8')).toBeLessThanOrEqual(32 * 1024);
@@ -840,21 +853,21 @@ describe('ReportService redact 与截断（§5.3）', () => {
     }
   });
 
-  it('truncates card content (16KB), context items (2KB) and bot profile (8KB)', () => {
-    const rig = makeRig();
+  it('truncates card content (16KB), context items (2KB) and bot profile (8KB)', async () => {
+    const rig = await makeRig();
     try {
-      const bigUser = rig.messages.append({
+      const bigUser = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: 'x'.repeat(8_000),
       });
       // boundaries 数量无上限（单条 ≤500）：20 条 × 500 字 ≈ 10KB+，超过 8KB 画像上限。
-      rig.bots.update(rig.bot.id, {
+      await rig.bots.update(rig.bot.id, {
         identity: { name: '小助手', bio: '测试 Bot' },
         boundaries: Array.from({ length: 20 }, () => 'y'.repeat(500)),
       });
-      const card = rig.messages.append({
+      const card = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
         senderBotId: rig.bot.id,
@@ -866,7 +879,7 @@ describe('ReportService redact 与截断（§5.3）', () => {
         .prepare('update messages set content_json = ? where id = ?')
         .run(JSON.stringify({ cardType: 'big_card', text: 'z'.repeat(20_000) }), card.id);
 
-      submitText(rig, card.id);
+      await submitText(rig, card.id);
       const payload = payloadOf(outboxRows(rig)[0]!);
       expect(Buffer.byteLength(canonicalJson(payload.message.content), 'utf8')).toBeLessThanOrEqual(
         16 * 1024,
@@ -883,37 +896,37 @@ describe('ReportService redact 与截断（§5.3）', () => {
 });
 
 describe('ReportService 时间桶去重（§5.5）', () => {
-  it('dedupes the same message within the bucket (both hashes hit)', () => {
-    const rig = makeRig();
+  it('dedupes the same message within the bucket (both hashes hit)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '同一条消息');
-      expect(submitText(rig, target.id).status).toBe('queued');
-      expect(submitText(rig, target.id).status).toBe('duplicate');
+      const target = await appendBotMessage(rig, '同一条消息');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
+      expect((await submitText(rig, target.id)).status).toBe('duplicate');
       expect(outboxRows(rig)).toHaveLength(1);
     } finally {
       closeDatabase(rig.db);
     }
   });
 
-  it('dedupes different messages with identical text via the content hash', () => {
-    const rig = makeRig();
+  it('dedupes different messages with identical text via the content hash', async () => {
+    const rig = await makeRig();
     try {
-      const first = appendBotMessage(rig, '常见句式：我无法协助这个请求。');
-      const second = appendBotMessage(rig, '常见句式：我无法协助这个请求。');
-      expect(submitText(rig, first.id).status).toBe('queued');
-      expect(submitText(rig, second.id).status).toBe('duplicate');
+      const first = await appendBotMessage(rig, '常见句式：我无法协助这个请求。');
+      const second = await appendBotMessage(rig, '常见句式：我无法协助这个请求。');
+      expect((await submitText(rig, first.id)).status).toBe('queued');
+      expect((await submitText(rig, second.id)).status).toBe('duplicate');
       expect(outboxRows(rig)).toHaveLength(1);
     } finally {
       closeDatabase(rig.db);
     }
   });
 
-  it('does not dedupe across clients (per-client scopes)', () => {
-    const rig = makeRig();
+  it('does not dedupe across clients (per-client scopes)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '不同 client 同文');
-      expect(submitText(rig, target.id, 'client-1').status).toBe('queued');
-      expect(submitText(rig, target.id, 'client-2').status).toBe('queued');
+      const target = await appendBotMessage(rig, '不同 client 同文');
+      expect((await submitText(rig, target.id, 'client-1')).status).toBe('queued');
+      expect((await submitText(rig, target.id, 'client-2')).status).toBe('queued');
       const rows = outboxRows(rig);
       expect(rows).toHaveLength(2);
       expect(rows[0]!.content_hash).toBe(rows[1]!.content_hash);
@@ -922,18 +935,18 @@ describe('ReportService 时间桶去重（§5.5）', () => {
     }
   });
 
-  it('crosses the content bucket via the payload hash, then re-reports past the payload bucket', () => {
-    const rig = makeRig();
+  it('crosses the content bucket via the payload hash, then re-reports past the payload bucket', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '跨桶边界');
-      expect(submitText(rig, target.id).status).toBe('queued');
+      const target = await appendBotMessage(rig, '跨桶边界');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       // +24h：content 桶已翻页，但同一消息 payload hash 不变、payload 桶（90d）未翻 → 仍判重。
       rig.setNow(BASE + REPORT_CONTENT_DEDUPE_MS);
-      expect(submitText(rig, target.id).status).toBe('duplicate');
+      expect((await submitText(rig, target.id)).status).toBe('duplicate');
       expect(outboxRows(rig)).toHaveLength(1);
       // +90d：两个桶都翻页 → 允许再报（窗口语义，§9「窗口外可再报」）。
       rig.setNow(BASE + REPORT_PAYLOAD_DEDUPE_MS + 60_000);
-      expect(submitText(rig, target.id).status).toBe('queued');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       const rows = outboxRows(rig);
       expect(rows).toHaveLength(2);
       // payload hash 一致（去 reportId / createdAt 后同内容同 hash），桶不同。
@@ -945,15 +958,15 @@ describe('ReportService 时间桶去重（§5.5）', () => {
     }
   });
 
-  it('lets identical text re-report once the content window has passed (different message)', () => {
-    const rig = makeRig();
+  it('lets identical text re-report once the content window has passed (different message)', async () => {
+    const rig = await makeRig();
     try {
-      const first = appendBotMessage(rig, '窗口外的常见句');
-      expect(submitText(rig, first.id).status).toBe('queued');
+      const first = await appendBotMessage(rig, '窗口外的常见句');
+      expect((await submitText(rig, first.id)).status).toBe('queued');
       rig.setNow(BASE + REPORT_CONTENT_DEDUPE_MS);
       // 不同消息同文：content 桶已翻、payload hash 因 message.id 不同而不同 → 可再报。
-      const second = appendBotMessage(rig, '窗口外的常见句');
-      expect(submitText(rig, second.id).status).toBe('queued');
+      const second = await appendBotMessage(rig, '窗口外的常见句');
+      expect((await submitText(rig, second.id)).status).toBe('queued');
       expect(outboxRows(rig)).toHaveLength(2);
     } finally {
       closeDatabase(rig.db);
@@ -962,18 +975,18 @@ describe('ReportService 时间桶去重（§5.5）', () => {
 });
 
 describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
-  it('cancels a pending row: deleted, and the dedupe slot is released (immediate re-submit queues)', () => {
-    const rig = makeRig();
+  it('cancels a pending row: deleted, and the dedupe slot is released (immediate re-submit queues)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '撤回后重报');
-      expect(submitText(rig, target.id).status).toBe('queued');
+      const target = await appendBotMessage(rig, '撤回后重报');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       // submit 的同步 kick 会立即把行认领为 sending（#tickOnce 首个 await 前的
       // 条件 UPDATE）；显式置回 pending 表示「尚未发出的待发举报」。
       rig.db.prepare("update report_outbox set status = 'pending'").run();
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
       expect(outboxRows(rig)).toHaveLength(0);
       // 删除行即释放 (client, hash, bucket) 唯一索引槽位：同内容同窗口立即可重报。
-      expect(submitText(rig, target.id).status).toBe('queued');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       expect(outboxRows(rig)).toHaveLength(1);
     } finally {
       closeDatabase(rig.db);
@@ -981,14 +994,14 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
   });
 
   it('cancels a failed row (never delivered; local discard is the correct semantics)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => okResponse({ error: 'bad_request' }, 400));
-      const target = appendBotMessage(rig, '失败行撤回');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '失败行撤回');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('failed');
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
       expect(outboxRows(rig)).toHaveLength(0);
     } finally {
       closeDatabase(rig.db);
@@ -996,14 +1009,14 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
   });
 
   it('refuses to cancel a sent row (not_revocable/sent) and keeps it', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      const target = appendBotMessage(rig, '已发送不可撤');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '已发送不可撤');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('sent');
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({
         status: 'not_revocable',
         reason: 'sent',
       });
@@ -1013,15 +1026,15 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
     }
   });
 
-  it('refuses to cancel a sending row (not_revocable/sending)', () => {
-    const rig = makeRig();
+  it('refuses to cancel a sending row (not_revocable/sending)', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '发送中不可撤');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '发送中不可撤');
+      await submitText(rig, target.id);
       // submit 的同步 kick 已把行认领为 sending（#tickOnce 首个 await 前的
       // 条件 UPDATE）；显式置 sending 保证确定性。
       rig.db.prepare("update report_outbox set status = 'sending'").run();
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({
         status: 'not_revocable',
         reason: 'sending',
       });
@@ -1031,17 +1044,17 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
     }
   });
 
-  it('returns not_revocable/none when there is no row for the (client, message)', () => {
-    const rig = makeRig();
+  it('returns not_revocable/none when there is no row for the (client, message)', async () => {
+    const rig = await makeRig();
     try {
-      expect(rig.reports.cancel('client-1', 'msg_missing')).toEqual({
+      expect(await rig.reports.cancel('client-1', 'msg_missing')).toEqual({
         status: 'not_revocable',
         reason: 'none',
       });
       // 不同 client 传同一 messageId：按 client 过滤，既删不掉也看不见别人的行。
-      const target = appendBotMessage(rig, '别人的举报');
-      submitText(rig, target.id, 'client-1');
-      expect(rig.reports.cancel('client-2', target.id)).toEqual({
+      const target = await appendBotMessage(rig, '别人的举报');
+      await submitText(rig, target.id, 'client-1');
+      expect(await rig.reports.cancel('client-2', target.id)).toEqual({
         status: 'not_revocable',
         reason: 'none',
       });
@@ -1053,24 +1066,24 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
   });
 
   it('a cancelled row is never sent by later kick/tick (fetch counter counts no POST)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       // challenge GET 500：行被认领后按网络错误退避回 pending（不发 POST）——
       // 先 settle 到「尚未发出的待发举报」状态再撤回。
       rig.setChallenge(() => okResponse({ error: 'boom' }, 500));
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      const target = appendBotMessage(rig, '撤回后不再发送');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '撤回后不再发送');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
       expect(row.attempts).toBe(1);
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
       rig.reports.kick();
       await rig.reports.drain();
       const posts = rig.fetchCalls.filter((call) => !String(call.url).includes('/v1/challenge'));
       expect(posts).toHaveLength(0);
-      expect(rig.reports.listPending()).toHaveLength(0);
+      expect(await rig.reports.listPending()).toHaveLength(0);
       expect(outboxRows(rig)).toHaveLength(0);
     } finally {
       closeDatabase(rig.db);
@@ -1078,15 +1091,15 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
   });
 
   it('cancel deletes every revocable row of the (client, message) across dedupe buckets', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       // 全程离线：第一次举报被同步 kick 认领 sending 后发送失败 → 退回 pending
       // （退避中，next_attempt_at 在未来）。
       rig.setFetch(() => {
         throw new Error('offline');
       });
-      const target = appendBotMessage(rig, '跨桶多行撤回', { runId: 'run-x' });
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '跨桶多行撤回', { runId: 'run-x' });
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('pending');
       // run 结束后 usage 落库 → 第二次举报的 payload hash 变化；时钟跨过 24h
@@ -1097,7 +1110,7 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
         )
         .run();
       rig.setNow(BASE + REPORT_CONTENT_DEDUPE_MS + 60_000);
-      expect(submitText(rig, target.id).status).toBe('queued');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       // 第二次 submit 的同步 kick 会先认领仍到期的第一行（sending）再按网络
       // 错误退避回 pending；await drain 让在途 tick 落定，两行都是「尚未发出的
       // 待发举报」——cancel 面对的正是这个确定状态。
@@ -1110,7 +1123,7 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
       expect(rows[0]!.content_bucket).not.toBe(rows[1]!.content_bucket);
       expect(rows.every((row) => row.status === 'pending')).toBe(true);
       // cancel 按 (client, message) 全删可撤行（跨桶多行一并清理）。
-      expect(rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
+      expect(await rig.reports.cancel('client-1', target.id)).toEqual({ status: 'cancelled' });
       expect(outboxRows(rig)).toHaveLength(0);
     } finally {
       closeDatabase(rig.db);
@@ -1119,24 +1132,20 @@ describe('ReportService.cancel（§6.5：撤回未发送的举报）', () => {
 });
 
 describe('ReportService 排队（§6.3）', () => {
-  it('queues the first report immediately, then +60s per client, clients independent', () => {
-    const rig = makeRig();
+  it('queues the first report immediately, then +60s per client, clients independent', async () => {
+    const rig = await makeRig();
     try {
-      const m1 = appendBotMessage(rig, '第一条');
-      const m2 = appendBotMessage(rig, '第二条');
-      const m3 = appendBotMessage(rig, '第三条');
-      expect(submitText(rig, m1.id).status).toBe('queued');
-      expect(submitText(rig, m2.id).status).toBe('queued');
-      expect(submitText(rig, m3.id).status).toBe('queued');
+      const m1 = await appendBotMessage(rig, '第一条');
+      const m2 = await appendBotMessage(rig, '第二条');
+      const m3 = await appendBotMessage(rig, '第三条');
+      expect((await submitText(rig, m1.id)).status).toBe('queued');
+      expect((await submitText(rig, m2.id)).status).toBe('queued');
+      expect((await submitText(rig, m3.id)).status).toBe('queued');
       const rows = outboxRows(rig);
-      expect(rows.map((row) => row.next_attempt_at)).toEqual([
-        BASE,
-        BASE + 60_000,
-        BASE + 120_000,
-      ]);
+      expect(rows.map((row) => row.next_attempt_at)).toEqual([BASE, BASE + 60_000, BASE + 120_000]);
       // 异 client 独立计时。
-      const m4 = appendBotMessage(rig, '第四条');
-      expect(submitText(rig, m4.id, 'client-2').status).toBe('queued');
+      const m4 = await appendBotMessage(rig, '第四条');
+      expect((await submitText(rig, m4.id, 'client-2')).status).toBe('queued');
       const rowsAfter = outboxRows(rig);
       expect(rowsAfter[3]!.client_id).toBe('client-2');
       expect(rowsAfter[3]!.next_attempt_at).toBe(BASE);
@@ -1145,12 +1154,12 @@ describe('ReportService 排队（§6.3）', () => {
     }
   });
 
-  it('listPending returns the queue summary without payloads', () => {
-    const rig = makeRig();
+  it('listPending returns the queue summary without payloads', async () => {
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '摘要用');
-      submitText(rig, target.id);
-      const pending = rig.reports.listPending();
+      const target = await appendBotMessage(rig, '摘要用');
+      await submitText(rig, target.id);
+      const pending = await rig.reports.listPending();
       expect(pending).toHaveLength(1);
       expect(pending[0]).toEqual({
         id: expect.stringMatching(/^rep_/),
@@ -1168,11 +1177,11 @@ describe('ReportService 排队（§6.3）', () => {
 
 describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   it('POSTs the stored payload and marks the row sent on 2xx', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      const target = appendBotMessage(rig, '发送成功');
-      expect(submitText(rig, target.id).status).toBe('queued');
+      const target = await appendBotMessage(rig, '发送成功');
+      expect((await submitText(rig, target.id)).status).toBe('queued');
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('sent');
@@ -1187,7 +1196,9 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
       expect(call!.url).toBe(ENDPOINT);
       expect(call!.init?.method).toBe('POST');
       expect(call!.init?.redirect).toBe('error');
-      expect((call!.init?.headers as Record<string, string>)['content-type']).toBe('application/json');
+      expect((call!.init?.headers as Record<string, string>)['content-type']).toBe(
+        'application/json',
+      );
       // disabled 模式直发：body 就是入队时的 payload_json，无 proof 兄弟键。
       expect(call!.init?.body).toBe(row.payload_json);
     } finally {
@@ -1196,11 +1207,11 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('keeps pending when the challenge endpoint 5xx (no POST attempted)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setChallenge(() => new Response('boom', { status: 500 }));
-      const target = appendBotMessage(rig, 'challenge 不可达');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, 'challenge 不可达');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
@@ -1215,12 +1226,12 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('falls back to a proof-less POST when the challenge endpoint is 404 (old worker)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setChallenge(() => new Response('{}', { status: 404 }));
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      const target = appendBotMessage(rig, '旧版 Worker');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '旧版 Worker');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('sent');
       const [, call] = rig.fetchCalls;
@@ -1232,11 +1243,11 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('backs off per Retry-After on 429 and retries until sent', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => okResponse({ status: 'rate_limited' }, 429, { 'retry-after': '120' }));
-      const target = appendBotMessage(rig, '限流退避');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '限流退避');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       let row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
@@ -1270,11 +1281,11 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('backs off exponentially on 5xx (60s × 2^n ±20% jitter) and fails on 4xx', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => new Response('boom', { status: 500 }));
-      const target = appendBotMessage(rig, '服务端错误');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '服务端错误');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       let row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
@@ -1293,7 +1304,7 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
       expect(row.next_attempt_at).toBeLessThanOrEqual(t2 + 144_000);
 
       // 408 / 425 同样走可重试退避；400 直接 failed。
-      rig.db.prepare("update report_outbox set next_attempt_at = ?, attempts = 0").run(t2);
+      rig.db.prepare('update report_outbox set next_attempt_at = ?, attempts = 0').run(t2);
       rig.setFetch(() => new Response('bad request', { status: 400 }));
       await rig.reports.drain();
       row = outboxRows(rig)[0]!;
@@ -1305,7 +1316,9 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
       rig.db
         .prepare("update report_outbox set status = 'pending', attempts = 0, next_attempt_at = ?")
         .run(t2);
-      rig.setFetch(() => new Response(null, { status: 302, headers: { location: 'https://elsewhere' } }));
+      rig.setFetch(
+        () => new Response(null, { status: 302, headers: { location: 'https://elsewhere' } }),
+      );
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('failed');
     } finally {
@@ -1314,13 +1327,13 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('keeps the row pending on network errors and fails after 20 attempts', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => {
         throw new Error('ECONNREFUSED');
       });
-      const target = appendBotMessage(rig, '网络错误');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '网络错误');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       let row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
@@ -1349,14 +1362,14 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
   });
 
   it('recovers rows stuck in sending on start() and resends them', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
-      const target = appendBotMessage(rig, '崩溃恢复');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '崩溃恢复');
+      await submitText(rig, target.id);
       // 模拟发送中崩溃：行卡在 sending。
       rig.db.prepare("update report_outbox set status = 'sending'").run();
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      rig.reports.start();
+      await rig.reports.start();
       expect(outboxRows(rig)[0]!.status).toBe('pending');
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('sent');
@@ -1369,7 +1382,7 @@ describe('ReportService 发送状态机（§6.2 / §6.4）', () => {
 
 describe('ReportService PoW（任务 5A：challenge → solve → proof → 重试一次）', () => {
   it('full flow: fetches the challenge, solves it, POSTs a proof and marks sent', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       let token = '';
       let nonce = '';
@@ -1387,8 +1400,8 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
         );
       });
       rig.setFetch(() => okResponse({ status: 'accepted' }, 201));
-      const target = appendBotMessage(rig, '带 proof 发送');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '带 proof 发送');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('sent');
       expect(rig.fetchCalls).toHaveLength(2);
@@ -1424,7 +1437,7 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
   });
 
   it('retries exactly once with a fresh challenge on a PoW 400, then succeeds', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       const tokens: string[] = [];
       rig.setChallenge(() => {
@@ -1440,8 +1453,8 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
           ? okResponse({ error: 'missing_proof' }, 400)
           : okResponse({ status: 'accepted' }, 201);
       });
-      const target = appendBotMessage(rig, '首次 400 重试');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '首次 400 重试');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('sent');
@@ -1460,12 +1473,12 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
   });
 
   it('marks failed after two PoW 400s (exactly one retry)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setChallenge(() => challengeResponse(rig, { d: 8 }));
       rig.setFetch(() => okResponse({ error: 'proof_invalid' }, 400));
-      const target = appendBotMessage(rig, '两次 PoW 失败');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '两次 PoW 失败');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('failed');
@@ -1478,11 +1491,11 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
   });
 
   it('does not retry a non-PoW 400', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setFetch(() => okResponse({ error: 'hash_mismatch' }, 400));
-      const target = appendBotMessage(rig, '普通 400');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '普通 400');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       expect(outboxRows(rig)[0]!.status).toBe('failed');
       expect(rig.fetchCalls).toHaveLength(2); // GET + POST，无重试
@@ -1492,11 +1505,11 @@ describe('ReportService PoW（任务 5A：challenge → solve → proof → 重�
   });
 
   it('treats an unparseable challenge token as a network-style failure (stays pending)', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       rig.setChallenge(() => okResponse({ challenge: 'garbage-token', difficulty: 8 }, 200));
-      const target = appendBotMessage(rig, '坏 token');
-      submitText(rig, target.id);
+      const target = await appendBotMessage(rig, '坏 token');
+      await submitText(rig, target.id);
       await rig.reports.drain();
       const row = outboxRows(rig)[0]!;
       expect(row.status).toBe('pending');
@@ -1549,18 +1562,18 @@ describe('solveChallenge 求解器（任务 5A 协议 v1）', () => {
 
 describe('ReportService 日志与隐私（§8）', () => {
   it('logs only reportId / status / error code — never body text or clientId', async () => {
-    const rig = makeRig();
+    const rig = await makeRig();
     try {
       const SECRET_TEXT = '绝密正文标记-SHOULD-NOT-LEAK';
       rig.setFetch(() => new Response('boom', { status: 500 }));
-      const u1 = rig.messages.append({
+      const u1 = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'user',
         kind: 'text',
         text: '上下文也不许出现',
       });
-      const target = appendBotMessage(rig, SECRET_TEXT, { replyTo: u1.id });
-      submitText(rig, target.id, 'client-privacy-check');
+      const target = await appendBotMessage(rig, SECRET_TEXT, { replyTo: u1.id });
+      await submitText(rig, target.id, 'client-privacy-check');
       await rig.reports.drain();
       rig.setNow(BASE + 200_000);
       rig.setFetch(() => okResponse({}, 201));

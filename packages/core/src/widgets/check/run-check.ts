@@ -112,12 +112,14 @@ function sha256(text: string): string {
  */
 export async function runWidgetCheck(input: {
   draftDir: string;
-  validateQueries: (defs: WidgetQueryDef[]) => string | null;
+  validateQueries: (defs: WidgetQueryDef[]) => Promise<string | null>;
   preview?: WidgetPreviewRunner | null;
   now: number;
   signal?: AbortSignal;
   /** D112 P3：宿主能力可用性探针（app.capability-unavailable；缺省不检查）。 */
-  capabilityAvailability?: (capability: string) => { available: boolean; reason?: string } | undefined;
+  capabilityAvailability?: (
+    capability: string,
+  ) => Promise<{ available: boolean; reason?: string } | undefined>;
 }): Promise<WidgetCheckReport> {
   const { draftDir } = input;
   const issues: WidgetCheckIssue[] = [];
@@ -152,7 +154,7 @@ export async function runWidgetCheck(input: {
     issues.push(ruleIssue('query.invalid', { file: 'queries.json', message: queriesJson.message }));
     queryNames = null;
   } else if (queriesJson.kind === 'json') {
-    const denied = input.validateQueries(queriesJson.value as WidgetQueryDef[]);
+    const denied = await input.validateQueries(queriesJson.value as WidgetQueryDef[]);
     // 校验已通过：按 schema 规范化成 {name, sql}（去掉多余字段，摘要与交付侧一致）。交付侧校验
     // 本就保证这一步成立；这里再兜一次底，注入的校验函数宽松时也不抛错。
     const parsed = widgetQueryDefSchema.array().safeParse(queriesJson.value);
@@ -220,20 +222,22 @@ export async function runWidgetCheck(input: {
   const bundle = readMicroAppDraftBundle(draftDir);
   if (bundle !== null) {
     issues.push(
-      ...microAppDraftIssues({
+      ...(await microAppDraftIssues({
         bundle,
         html,
         spec,
         ...(input.capabilityAvailability !== undefined
           ? { capabilityAvailability: input.capabilityAvailability }
           : {}),
-      }),
+      })),
     );
     bundlePaths = bundle.files.map((file) => file.path);
     try {
       const parsed = JSON.parse(bundle.manifestJson) as { permissions?: unknown };
       if (Array.isArray(parsed.permissions)) {
-        microAppPermissions = parsed.permissions.filter((item): item is string => typeof item === 'string');
+        microAppPermissions = parsed.permissions.filter(
+          (item): item is string => typeof item === 'string',
+        );
       }
     } catch {
       // 清单不合法已由 app.manifest-invalid 报告。
@@ -244,12 +248,12 @@ export async function runWidgetCheck(input: {
   if (htmlPresent) {
     try {
       issues.push(
-      ...staticCheck({
-        html,
-        queryNames,
-        ...(bundlePaths.length > 0 ? { bundlePaths } : {}),
-      }),
-    );
+        ...staticCheck({
+          html,
+          queryNames,
+          ...(bundlePaths.length > 0 ? { bundlePaths } : {}),
+        }),
+      );
     } catch (error) {
       stages.S0 = {
         status: 'skipped',

@@ -2,7 +2,7 @@ import { KEPCUP_OAUTH_CLIENT_ID, type PreregisteredClientTable } from '@kepcup/s
 import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { EventBus } from '../infra/events.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { CoreEventsMap } from '../start-types.js';
@@ -61,7 +61,7 @@ export interface AppServicesTestOptions {
 }
 
 export interface CreateAppServicesDeps {
-  db: SqliteDatabase;
+  db: Database;
   secrets: SecretsService;
   settings: Pick<SettingsService, 'get'>;
   clock: Clock;
@@ -79,19 +79,19 @@ export interface CreateAppServicesDeps {
  * 不会有人把它改回来，界面会一直显示「连接中」）：已有令牌 → `connected`（令牌已过期且无
  * refresh token 则 `expired`）；没有令牌 → `not_connected`。返回被修正的连接 id。
  */
-export function recoverInterruptedConnections(deps: {
+export async function recoverInterruptedConnections(deps: {
   store: AppConnectionStore;
   vault: TokenVault;
   clock: Clock;
   logger: CoreLogger;
-}): string[] {
+}): Promise<string[]> {
   const recovered: string[] = [];
-  for (const row of deps.store.list({ includeCustom: true })) {
+  for (const row of await deps.store.list({ includeCustom: true })) {
     if (row.status !== 'connecting') continue;
-    const tokens = deps.vault.getTokens(row.id);
+    const tokens = await deps.vault.getTokens(row.id);
     if (tokens === null && !isCustomConnectionId(row.id)) {
       // 目录连接的临时行（流程中途崩溃）：没有令牌就没有任何价值，直接删除。
-      deps.store.delete(row.id);
+      await deps.store.delete(row.id);
       recovered.push(row.id);
       deps.logger.info({ connectionId: row.id }, 'dropped interrupted catalog connection');
       continue;
@@ -102,14 +102,14 @@ export function recoverInterruptedConnections(deps: {
       tokens.expiresAt !== null &&
       tokens.expiresAt <= deps.clock.now();
     const status = tokens === null ? 'not_connected' : expired ? 'expired' : 'connected';
-    deps.store.setStatus(row.id, status);
+    await deps.store.setStatus(row.id, status);
     recovered.push(row.id);
     deps.logger.info({ connectionId: row.id, status }, 'reset interrupted app connection');
   }
   return recovered;
 }
 
-export function createAppServices(deps: CreateAppServicesDeps): AppServices {
+export async function createAppServices(deps: CreateAppServicesDeps): Promise<AppServices> {
   const testing = deps.testHooks && deps.env.NODE_ENV === 'test';
   const test = testing ? (deps.test ?? {}) : {};
   const cimdClientId = test.cimdUrl ?? KEPCUP_OAUTH_CLIENT_ID;
@@ -121,7 +121,7 @@ export function createAppServices(deps: CreateAppServicesDeps): AppServices {
     loadPreregisteredClients(deps.logger, test.preregisteredClients),
   );
   const oauthClients = new OAuthClientManager({ vault, store });
-  recoverInterruptedConnections({ store, vault, clock: deps.clock, logger: deps.logger });
+  await recoverInterruptedConnections({ store, vault, clock: deps.clock, logger: deps.logger });
   const flows = new ConnectFlowManager({
     store,
     vault,

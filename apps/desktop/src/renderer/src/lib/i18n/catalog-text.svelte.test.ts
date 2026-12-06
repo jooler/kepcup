@@ -50,6 +50,9 @@ describe('目录数据的界面文案', () => {
     expect(sandboxReasonText('沙箱自检命令失败（退出码 2）')).toBe(
       'Sandbox self-test failed (exit code 2)',
     );
+    expect(sandboxReasonText('沙箱自检命令失败（退出码 126）：Not a directory')).toBe(
+      'Sandbox self-test failed (exit code 126)：Not a directory',
+    );
 
     i18n.setLocale('zh-CN');
     expect(presetSkillText('docx', 'name', 'fallback')).toBe('Word 文档');

@@ -149,9 +149,9 @@ class RpcClient {
   }
 }
 
-it('密码模式：RemoteHub 保持关闭（配对端点不建）', () => {
+it('密码模式：RemoteHub 保持关闭（配对端点不建）', async () => {
   expect(server.sessionHub).not.toBeNull();
-  expect(server.services.remote?.status().enabled).toBe(false);
+  expect((await server.services.remote?.status())?.enabled).toBe(false);
   expect(server.directRelay).toBeNull();
 });
 

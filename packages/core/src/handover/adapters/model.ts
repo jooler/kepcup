@@ -29,7 +29,7 @@ export interface HandoverAgentPolicy {
 export interface ModelAdapterDeps {
   bots: HandoverBotWriter;
   /** 可用对话模型（`chatModelOptions(providers.list())`）。 */
-  modelOptions(): ChatModelOption[];
+  modelOptions(): Promise<ChatModelOption[]>;
   agents: HandoverAgentPolicy;
 }
 
@@ -115,14 +115,14 @@ export class ModelAdapter implements HandoverAdapter {
     return keyId(key, 'model') !== null;
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    const bot = this.#deps.bots.get(botId);
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null) return [];
     return [
       {
         key: `model:${MODEL_INHERIT}`,
         type: 'model',
-        label: botModelLabel(bot, this.#deps.modelOptions()),
+        label: botModelLabel(bot, await this.#deps.modelOptions()),
         detail: '让对方使用与它相同的模型',
         actions: ['copy'],
         defaultAction: 'copy',
@@ -131,7 +131,7 @@ export class ModelAdapter implements HandoverAdapter {
     ];
   }
 
-  resolve(_fromBotId: string, key: string): HandoverEntry | null {
+  async resolve(_fromBotId: string, key: string): Promise<HandoverEntry | null> {
     const value = keyId(key, 'model');
     if (value === null || value.length === 0) return null;
     if (value === MODEL_DEFAULT) {
@@ -145,7 +145,7 @@ export class ModelAdapter implements HandoverAdapter {
         external: false,
       };
     }
-    const option = this.#deps.modelOptions().find((candidate) => candidate.ref === value);
+    const option = (await this.#deps.modelOptions()).find((candidate) => candidate.ref === value);
     if (option === undefined) return null;
     return {
       key,
@@ -158,7 +158,11 @@ export class ModelAdapter implements HandoverAdapter {
     };
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'copy') return '模型只能复制';
     if (ctx.toBot === null) return '新建目标的模型在 new_bot.model 里指定';
     const value = keyId(key, 'model') ?? '';
@@ -172,7 +176,7 @@ export class ModelAdapter implements HandoverAdapter {
       const refusal = this.#deps.agents.selectable(agentId);
       return refusal === null ? null : `不能改用${engineLabel(agentId)}：${refusal}`;
     }
-    return this.#deps.modelOptions().some((option) => option.ref === value)
+    return (await this.#deps.modelOptions()).some((option) => option.ref === value)
       ? null
       : `模型「${value}」已不在可用模型列表里`;
   }
@@ -182,7 +186,7 @@ export class ModelAdapter implements HandoverAdapter {
     key: string,
   ): Promise<{ result: Record<string, unknown> }> {
     const value = keyId(key, 'model') ?? '';
-    const updated = this.#deps.bots.updateProfile(ctx.toBot.id, (profile) => {
+    const updated = await this.#deps.bots.updateProfile(ctx.toBot.id, (profile) => {
       const runtime = { ...profile.runtime };
       if (value === MODEL_INHERIT) {
         Object.assign(
@@ -212,7 +216,7 @@ export class ModelAdapter implements HandoverAdapter {
   }
 
   /** 引擎会变的时候在卡上说清楚（内置 ↔ 外部智能体，或换一个外部智能体）。 */
-  warnings(ctx: HandoverContext, entry: HandoverEntry): string[] {
+  async warnings(ctx: HandoverContext, entry: HandoverEntry): Promise<string[]> {
     if (ctx.toBot === null) return [];
     const value = keyId(entry.key, 'model') ?? '';
     const current = ctx.toBot.profile.runtime.agent.id;

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { AppError, APP_TAINT_TTL_MS, type EgressChannel } from '@kepcup/shared';
 import type { ToolResult } from '../agent/types.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import { sqlMax, sqlMin } from '../domain/dialect.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { SettingsService } from '../domain/settings.js';
 
@@ -70,7 +71,7 @@ interface TaintRow {
 }
 
 export interface TaintDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   settings: Pick<SettingsService, 'get'>;
 }
@@ -88,10 +89,10 @@ export class TaintService {
    * 外发放行（`egress_allows`）——「本对话内一直允许」等只对批准时的那个污点窗口有效，
    * 应用数据被再次读取后需要重新确认。
    */
-  mark(botId: string, conversationId: string): void {
+  async mark(botId: string, conversationId: string): Promise<void> {
     const now = this.#deps.clock.now();
-    this.sweepExpired();
-    this.#deps.db
+    await this.sweepExpired();
+    await this.#deps.db
       .prepare(
         `insert into app_taint (bot_id, conversation_id, first_at, expires_at) values (?, ?, ?, ?)
          on conflict(bot_id, conversation_id) do update set
@@ -99,27 +100,31 @@ export class TaintService {
            expires_at = excluded.expires_at`,
       )
       .run(botId, conversationId, now, now + APP_TAINT_TTL_MS, now);
-    this.#deps.db
+    await this.#deps.db
       .prepare('delete from egress_allows where conversation_id = ?')
       .run(conversationId);
   }
 
   /** 该 (Bot, 对话) 此刻是否处于未过期的污点状态（不看开关）。 */
-  isTainted(botId: string, conversationId: string, now: number = this.#deps.clock.now()): boolean {
-    return this.state(botId, conversationId, now) !== null;
-  }
-
-  /** 未过期的污点状态；没有 / 已过期 = null（不看开关）。 */
-  state(
+  async isTainted(
     botId: string,
     conversationId: string,
     now: number = this.#deps.clock.now(),
-  ): TaintState | null {
-    const row = this.#deps.db
+  ): Promise<boolean> {
+    return (await this.state(botId, conversationId, now)) !== null;
+  }
+
+  /** 未过期的污点状态；没有 / 已过期 = null（不看开关）。 */
+  async state(
+    botId: string,
+    conversationId: string,
+    now: number = this.#deps.clock.now(),
+  ): Promise<TaintState | null> {
+    const row = (await this.#deps.db
       .prepare(
         'select first_at, expires_at from app_taint where bot_id = ? and conversation_id = ? and expires_at > ?',
       )
-      .get(botId, conversationId, now) as TaintRow | undefined;
+      .get(botId, conversationId, now)) as TaintRow | undefined;
     return row === undefined ? null : { firstAt: row.first_at, expiresAt: row.expires_at };
   }
 
@@ -128,15 +133,15 @@ export class TaintService {
    * 项目组里 Bot B 会读到 Bot A 的输出（上下文、@ 转交），按 (Bot, 对话) 单看会被「洗掉」污点；
    * 私聊只有一个 Bot，两者等价。
    */
-  conversationState(
+  async conversationState(
     conversationId: string,
     now: number = this.#deps.clock.now(),
-  ): TaintState | null {
-    const row = this.#deps.db
+  ): Promise<TaintState | null> {
+    const row = (await this.#deps.db
       .prepare(
         'select min(first_at) as first_at, max(expires_at) as expires_at from app_taint where conversation_id = ? and expires_at > ?',
       )
-      .get(conversationId, now) as { first_at: number | null; expires_at: number | null };
+      .get(conversationId, now)) as { first_at: number | null; expires_at: number | null };
     return row.first_at === null || row.expires_at === null
       ? null
       : { firstAt: row.first_at, expiresAt: row.expires_at };
@@ -148,16 +153,16 @@ export class TaintService {
    * `expiresAt` 传批准时刻的污点窗口到期时间；`mark()`（应用数据再次读取，污点置位或
    * 续期）会清掉该对话的全部放行——放行不会越过任何一个污点窗口。
    */
-  allowEgress(
+  async allowEgress(
     conversationId: string,
     scope: 'all' | { command: string },
     expiresAt: number,
-  ): void {
-    this.#deps.db
+  ): Promise<void> {
+    await this.#deps.db
       .prepare(
         `insert into egress_allows (conversation_id, scope, expires_at) values (?, ?, ?)
          on conflict(conversation_id, scope) do update set
-           expires_at = max(egress_allows.expires_at, excluded.expires_at)`,
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'egress_allows.expires_at', 'excluded.expires_at')}`,
       )
       .run(
         conversationId,
@@ -170,15 +175,15 @@ export class TaintService {
    * 该对话此刻是否已有覆盖这次外发的放行（`'all'` 行，或 bash 通道的同一命令行，均未过期）。
    * 只看放行表本身；调用方（网关 `egressCheck`）已先确认污点与开关。
    */
-  egressAllowed(
+  async egressAllowed(
     conversationId: string,
     channel: EgressChannel,
     target: string,
     now: number = this.#deps.clock.now(),
-  ): boolean {
-    const rows = this.#deps.db
+  ): Promise<boolean> {
+    const rows = (await this.#deps.db
       .prepare('select scope from egress_allows where conversation_id = ? and expires_at > ?')
-      .all(conversationId, now) as Array<{ scope: string }>;
+      .all(conversationId, now)) as Array<{ scope: string }>;
     if (rows.some((row) => row.scope === 'all')) return true;
     if (channel !== 'bash') return false;
     const commandScope = `cmd:${createHash('sha256').update(target).digest('hex')}`;
@@ -193,23 +198,23 @@ export class TaintService {
    * 给出（批准时刻的污点窗口），这里再向该对话当前的污点窗口夹紧——放行不越过任何污点
    * 窗口；`mark()`（应用数据再次读取）仍会清空全部行（D73 语义保留）。
    */
-  allowNetwork(
+  async allowNetwork(
     identity: { runId: string; conversationId: string | null },
     scope: 'once' | 'task' | 'conversation',
     hosts: readonly string[],
     expiresAt: number,
-  ): void {
+  ): Promise<void> {
     const conversationId = identity.conversationId;
     if (conversationId === null) return;
     const base = scope === 'conversation' ? 'all' : `${scope}:${identity.runId}`;
     const scopeValue = hosts.length > 0 ? `${base}|${hosts.join(',')}` : base;
-    const window = this.conversationState(conversationId);
+    const window = await this.conversationState(conversationId);
     const effective = window === null ? expiresAt : Math.min(expiresAt, window.expiresAt);
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         `insert into egress_allows (conversation_id, scope, expires_at) values (?, ?, ?)
          on conflict(conversation_id, scope) do update set
-           expires_at = max(egress_allows.expires_at, excluded.expires_at)`,
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'egress_allows.expires_at', 'excluded.expires_at')}`,
       )
       .run(conversationId, scopeValue, effective);
   }
@@ -220,15 +225,15 @@ export class TaintService {
    * 任一行不限主机 → 不带 `hosts`（放开全部外网）；否则 `hosts` 为各行主机的并集。
    * 不含主机信息的旧行（`cmd:`）忽略。
    */
-  networkAllowed(
+  async networkAllowed(
     identity: { runId: string; conversationId: string | null },
     now: number = this.#deps.clock.now(),
-  ): { hosts?: string[] } | null {
+  ): Promise<{ hosts?: string[] } | null> {
     const conversationId = identity.conversationId;
     if (conversationId === null) return null;
-    const rows = this.#deps.db
+    const rows = (await this.#deps.db
       .prepare('select scope from egress_allows where conversation_id = ? and expires_at > ?')
-      .all(conversationId, now) as Array<{ scope: string }>;
+      .all(conversationId, now)) as Array<{ scope: string }>;
     let open = false;
     const hosts = new Set<string>();
     for (const row of rows) {
@@ -250,19 +255,22 @@ export class TaintService {
    * 只对一条命令有效）。删除该 run 的全部 once 行（不同主机集合的多次批准一并消费，
    * 安全侧：用过的放行不得继续可用）。
    */
-  consumeOnceNetwork(identity: { runId: string; conversationId: string | null }): void {
+  async consumeOnceNetwork(identity: {
+    runId: string;
+    conversationId: string | null;
+  }): Promise<void> {
     const conversationId = identity.conversationId;
     if (conversationId === null) return;
-    const rows = this.#deps.db
+    const rows = (await this.#deps.db
       .prepare('select scope from egress_allows where conversation_id = ?')
-      .all(conversationId) as Array<{ scope: string }>;
+      .all(conversationId)) as Array<{ scope: string }>;
     const del = this.#deps.db.prepare(
       'delete from egress_allows where conversation_id = ? and scope = ?',
     );
     for (const row of rows) {
       const parsed = parseNetworkScope(row.scope);
       if (parsed !== null && parsed.kind === 'once' && parsed.runId === identity.runId) {
-        del.run(conversationId, row.scope);
+        await del.run(conversationId, row.scope);
       }
     }
   }
@@ -271,16 +279,18 @@ export class TaintService {
    * D140-3：run 终态清理——`task:<runId>` / `once:<runId>` 的网络放行随该 run 结束失效
    * （编排器在 `expireForRun` 的同一位置调用）。`all` 行是对话级的，不在这里动。
    */
-  expireNetworkForRun(runId: string): void {
-    const rows = this.#deps.db
-      .prepare("select conversation_id, scope from egress_allows where scope like 'task:%' or scope like 'once:%'")
-      .all() as Array<{ conversation_id: string; scope: string }>;
+  async expireNetworkForRun(runId: string): Promise<void> {
+    const rows = (await this.#deps.db
+      .prepare(
+        "select conversation_id, scope from egress_allows where scope like 'task:%' or scope like 'once:%'",
+      )
+      .all()) as Array<{ conversation_id: string; scope: string }>;
     const del = this.#deps.db.prepare(
       'delete from egress_allows where conversation_id = ? and scope = ?',
     );
     for (const row of rows) {
       const parsed = parseNetworkScope(row.scope);
-      if (parsed !== null && parsed.runId === runId) del.run(row.conversation_id, row.scope);
+      if (parsed !== null && parsed.runId === runId) await del.run(row.conversation_id, row.scope);
     }
   }
 
@@ -288,62 +298,71 @@ export class TaintService {
    * 外发拦截点的统一入口：开关开着且该对话处于污点状态才返回状态，否则 null。判定按**对话**
    * （见 {@link conversationState}）：项目组里任一成员读过应用数据，所有成员的外发都要确认。
    */
-  guard(botId: string | null, conversationId: string | null): TaintState | null {
+  async guard(botId: string | null, conversationId: string | null): Promise<TaintState | null> {
     if (botId === null || conversationId === null) return null;
-    if (!this.#deps.settings.get().apps.taintGuard) return null;
-    return this.conversationState(conversationId);
+    if (!(await this.#deps.settings.get()).apps.taintGuard) return null;
+    return await this.conversationState(conversationId);
   }
 
   /**
    * 污点随跨 Bot 交接传递（委派投递 / 结果贴回）：来源对话此刻有污点 → 目标 (Bot, 对话) 继承它
    * （保留来源的 `first_at`，`expires_at` 取两者较晚者——不因传递而延长）。不看开关。
    */
-  inherit(
+  async inherit(
     from: { botId: string; conversationId: string },
     to: { botId: string; conversationId: string },
-  ): boolean {
+  ): Promise<boolean> {
     const source =
-      this.state(from.botId, from.conversationId) ?? this.conversationState(from.conversationId);
+      (await this.state(from.botId, from.conversationId)) ??
+      (await this.conversationState(from.conversationId));
     if (source === null) return false;
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         `insert into app_taint (bot_id, conversation_id, first_at, expires_at) values (?, ?, ?, ?)
          on conflict(bot_id, conversation_id) do update set
-           first_at = min(app_taint.first_at, excluded.first_at),
-           expires_at = max(app_taint.expires_at, excluded.expires_at)`,
+           first_at = ${sqlMin(this.#deps.db.dialect, 'app_taint.first_at', 'excluded.first_at')},
+           expires_at = ${sqlMax(this.#deps.db.dialect, 'app_taint.expires_at', 'excluded.expires_at')}`,
       )
       .run(to.botId, to.conversationId, source.firstAt, source.expiresAt);
     return true;
   }
 
   /** 对话删除：该对话所有 Bot 的污点行与外发放行一并删除。 */
-  deleteForConversation(conversationId: string): number {
-    this.#deps.db
+  async deleteForConversation(conversationId: string): Promise<number> {
+    await this.#deps.db
       .prepare('delete from egress_allows where conversation_id = ?')
       .run(conversationId);
-    return this.#deps.db
-      .prepare('delete from app_taint where conversation_id = ?')
-      .run(conversationId).changes;
+    return (
+      await this.#deps.db
+        .prepare('delete from app_taint where conversation_id = ?')
+        .run(conversationId)
+    ).changes;
   }
 
   /**
    * Bot 删除：只删它在 `conversationIds`（它自己的私聊）里的行。它在项目组里的行保留到过期——
    * 项目组里其他成员读到过它的输出，对话级污点不能因它被删而消失。
    */
-  deleteForBotInConversations(botId: string, conversationIds: readonly string[]): number {
+  async deleteForBotInConversations(
+    botId: string,
+    conversationIds: readonly string[],
+  ): Promise<number> {
     let removed = 0;
     for (const conversationId of conversationIds) {
-      removed += this.#deps.db
-        .prepare('delete from app_taint where bot_id = ? and conversation_id = ?')
-        .run(botId, conversationId).changes;
+      removed += (
+        await this.#deps.db
+          .prepare('delete from app_taint where bot_id = ? and conversation_id = ?')
+          .run(botId, conversationId)
+      ).changes;
     }
     return removed;
   }
 
   /** 删除已过期的污点行与放行行，返回污点行删除数。 */
-  sweepExpired(now: number = this.#deps.clock.now()): number {
-    this.#deps.db.prepare('delete from egress_allows where expires_at <= ?').run(now);
-    return this.#deps.db.prepare('delete from app_taint where expires_at <= ?').run(now).changes;
+  async sweepExpired(now: number = this.#deps.clock.now()): Promise<number> {
+    await this.#deps.db.prepare('delete from egress_allows where expires_at <= ?').run(now);
+    return (await this.#deps.db.prepare('delete from app_taint where expires_at <= ?').run(now))
+      .changes;
   }
 }
 

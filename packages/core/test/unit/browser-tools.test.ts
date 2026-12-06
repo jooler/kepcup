@@ -124,9 +124,12 @@ describe('browser tools (tool layer on a fake host)', () => {
       textTruncated: false,
     });
     const result = await execute(
-      buildBrowserTools({ identity, browser: host, workspacePath: '/tmp/ws', workdirPath: null }).find(
-        (t) => t.name === 'browser_open',
-      )!,
+      buildBrowserTools({
+        identity,
+        browser: host,
+        workspacePath: '/tmp/ws',
+        workdirPath: null,
+      }).find((t) => t.name === 'browser_open')!,
       { url: 'https://trusted.example/' },
     );
     expect(result.ok).toBe(true);
@@ -194,7 +197,9 @@ describe('browser tools (tool layer on a fake host)', () => {
     await execute(tool('browser_open'), { url: 'https://x.example/' });
     const ensure = fake.calls.find((c) => c.method === 'browser.ensurePage');
     expect(ensure).toBeDefined();
-    expect((ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext).toEqual({
+    expect(
+      (ensure?.input as { networkContext: { allowLoopback: boolean } }).networkContext,
+    ).toEqual({
       allowLoopback: false,
     });
     expect((ensure?.input as { downloadsDir: string }).downloadsDir).toBe(
@@ -254,9 +259,12 @@ describe('browser tools (tool layer on a fake host)', () => {
     const host = createFakeBrowserHost();
     host.failWith('browser.snapshot', new AppError('BROWSER_PAGE_CLOSED', '浏览器页面已关闭'));
     const result = await execute(
-      buildBrowserTools({ identity, browser: host, workspacePath: '/tmp/ws', workdirPath: null }).find(
-        (t) => t.name === 'browser_open',
-      )!,
+      buildBrowserTools({
+        identity,
+        browser: host,
+        workspacePath: '/tmp/ws',
+        workdirPath: null,
+      }).find((t) => t.name === 'browser_open')!,
       { url: 'https://x.example/' },
     );
     // Navigation went through; only the follow-up snapshot failed.
@@ -281,7 +289,10 @@ describe('browser tools (tool layer on a fake host)', () => {
     test('action ok + snapshot throws → ok:true, completed, tells the model not to repeat', async () => {
       const { AppError } = await import('@kepcup/shared');
       const host = createFakeBrowserHost();
-      host.failWith('browser.snapshot', new AppError('INTERNAL', 'Accessibility.getFullAXTree failed'));
+      host.failWith(
+        'browser.snapshot',
+        new AppError('INTERNAL', 'Accessibility.getFullAXTree failed'),
+      );
       const result = await execute(toolOn(host, 'browser_click'), { ref: 'e1' });
       expect(result.ok).toBe(true);
       expect(result.outcome).toBe('completed');
@@ -296,7 +307,10 @@ describe('browser tools (tool layer on a fake host)', () => {
     test('host error tagged phase=post → BROWSER_OUTCOME_UNKNOWN (uncertain), snapshot first', async () => {
       const { AppError } = await import('@kepcup/shared');
       const host = createFakeBrowserHost();
-      host.failWith('browser.click', new AppError('BROWSER_PAGE_CLOSED', '浏览器页面已关闭', { phase: 'post' }));
+      host.failWith(
+        'browser.click',
+        new AppError('BROWSER_PAGE_CLOSED', '浏览器页面已关闭', { phase: 'post' }),
+      );
       const result = await execute(toolOn(host, 'browser_click'), { ref: 'e1' });
       expect(result.ok).toBe(false);
       expect(result.errorCode).toBe('BROWSER_OUTCOME_UNKNOWN');
@@ -393,7 +407,9 @@ describe('browser tools (tool layer on a fake host)', () => {
 
     test('ref renumbering alone does not count as a page change', async () => {
       const { stripSnapshotRefs } = await import('@kepcup/shared');
-      expect(stripSnapshotRefs('- [e1] button “提交”')).toBe(stripSnapshotRefs('- [e7] button “提交”'));
+      expect(stripSnapshotRefs('- [e1] button “提交”')).toBe(
+        stripSnapshotRefs('- [e7] button “提交”'),
+      );
     });
 
     test('an identical screenshot is not attached again in the same run', async () => {
@@ -416,7 +432,10 @@ describe('browser tools (tool layer on a fake host)', () => {
     test('uncertain wording carries no reopen hint', async () => {
       const { AppError } = await import('@kepcup/shared');
       const host = createFakeBrowserHost();
-      host.failWith('browser.click', new AppError('BROWSER_PAGE_CLOSED', '浏览器页面已关闭', { phase: 'post' }));
+      host.failWith(
+        'browser.click',
+        new AppError('BROWSER_PAGE_CLOSED', '浏览器页面已关闭', { phase: 'post' }),
+      );
       const result = await execute(toolOn(host, 'browser_click'), { ref: 'e1' });
       expect(result.errorCode).toBe('BROWSER_OUTCOME_UNKNOWN');
       expect(result.content).not.toContain('browser_open');
@@ -427,7 +446,10 @@ describe('browser tools (tool layer on a fake host)', () => {
       const host = createFakeBrowserHost();
       host.failWith(
         'browser.type',
-        new AppError('BROWSER_REF_STALE', '元素 e2 当前处于禁用状态', { phase: 'pre', passwordField: true }),
+        new AppError('BROWSER_REF_STALE', '元素 e2 当前处于禁用状态', {
+          phase: 'pre',
+          passwordField: true,
+        }),
       );
       const result = await execute(toolOn(host, 'browser_type'), { ref: 'e2', text: 'pw-9' });
       expect(result.outcome).toBe('not_started');
@@ -446,7 +468,8 @@ describe('browser tools (tool layer on a fake host)', () => {
     });
 
     test('deletion cascade forgets the page state (permanent close / clearBotData)', async () => {
-      const { createBrowserHostRpc, browserPageState } = await import('../../src/browser/facade.js');
+      const { createBrowserHostRpc, browserPageState } =
+        await import('../../src/browser/facade.js');
       const rpc = createBrowserHostRpc();
       rpc.bindFacade(createFakeBrowserHost());
       const key = { botId: identity.botId!, conversationId: identity.conversationId! };
@@ -459,7 +482,8 @@ describe('browser tools (tool layer on a fake host)', () => {
     });
 
     test('W8: a profile change of the page and clearProfileData forget the page state', async () => {
-      const { createBrowserHostRpc, browserPageState } = await import('../../src/browser/facade.js');
+      const { createBrowserHostRpc, browserPageState } =
+        await import('../../src/browser/facade.js');
       const rpc = createBrowserHostRpc();
       rpc.bindFacade(createFakeBrowserHost());
       const key = { botId: identity.botId!, conversationId: identity.conversationId! };
@@ -506,9 +530,19 @@ describe('browser tools (tool layer on a fake host)', () => {
 
     test('a password field forces sensitive handling and reports the param for late redaction', async () => {
       const base = createFakeBrowserHost();
-      const host = { ...base, type: async () => ({ ok: true as const, outcome: 'completed' as const, passwordField: true }) };
+      const host = {
+        ...base,
+        type: async () => ({
+          ok: true as const,
+          outcome: 'completed' as const,
+          passwordField: true,
+        }),
+      };
       base.setSnapshot({ ...page('密码'), text: 'pw: s3cret-pass' });
-      const result = await execute(toolOn(host, 'browser_type'), { ref: 'e1', text: 's3cret-pass' });
+      const result = await execute(toolOn(host, 'browser_type'), {
+        ref: 'e1',
+        text: 's3cret-pass',
+      });
       expect(result.ok).toBe(true);
       expect(result.content).not.toContain('s3cret-pass');
       expect(result.sensitiveParams).toEqual(['text']);
@@ -542,7 +576,10 @@ describe('browser tools (tool layer on a fake host)', () => {
     test('USER_CONTROL: browser_close is refused while the user holds the page (not_started)', async () => {
       const { AppError } = await import('@kepcup/shared');
       const host = createFakeBrowserHost();
-      host.failWith('browser.close', new AppError('BROWSER_USER_CONTROL', '用户正在操作', { phase: 'pre' }));
+      host.failWith(
+        'browser.close',
+        new AppError('BROWSER_USER_CONTROL', '用户正在操作', { phase: 'pre' }),
+      );
       const result = await execute(toolOn(host, 'browser_close'), {});
       expect(result.ok).toBe(false);
       expect(result.errorCode).toBe('BROWSER_USER_CONTROL');
@@ -562,7 +599,10 @@ describe('browser tools (tool layer on a fake host)', () => {
     test('USER_CONTROL: snapshot and screenshot still work while the user has the page', async () => {
       const host = createFakeBrowserHost();
       const { AppError } = await import('@kepcup/shared');
-      host.failWith('browser.click', new AppError('BROWSER_USER_CONTROL', '用户正在操作', { phase: 'pre' }));
+      host.failWith(
+        'browser.click',
+        new AppError('BROWSER_USER_CONTROL', '用户正在操作', { phase: 'pre' }),
+      );
       host.setSnapshot(page('提交'));
       expect((await execute(toolOn(host, 'browser_snapshot'), {})).ok).toBe(true);
       expect((await execute(toolOn(host, 'browser_screenshot'), {})).ok).toBe(true);
@@ -572,7 +612,9 @@ describe('browser tools (tool layer on a fake host)', () => {
       const tools = makeTools();
       for (const name of ['browser_open', 'browser_type']) {
         const description = tools.find((t) => t.name === name)?.description ?? '';
-        expect(description, name).toContain('需要登录 / 验证码时，用 ask_user 请用户在浏览器窗口完成');
+        expect(description, name).toContain(
+          '需要登录 / 验证码时，用 ask_user 请用户在浏览器窗口完成',
+        );
       }
     });
 
@@ -584,7 +626,7 @@ describe('browser tools (tool layer on a fake host)', () => {
         browser: host,
         workspacePath: '/tmp/ws',
         workdirPath: null,
-        profileKey: () => key,
+        profileKey: async () => key,
       });
       const snapshot = tools.find((t) => t.name === 'browser_snapshot') as ToolDefinition;
       await execute(snapshot, {});
@@ -598,8 +640,11 @@ describe('browser tools (tool layer on a fake host)', () => {
       const plain = createFakeBrowserHost();
       await execute(toolOn(plain, 'browser_snapshot'), {});
       expect(
-        (plain.calls.find((c) => c.method === 'browser.ensurePage')?.input as { profileKey: string })
-          .profileKey,
+        (
+          plain.calls.find((c) => c.method === 'browser.ensurePage')?.input as {
+            profileKey: string;
+          }
+        ).profileKey,
       ).toBe('bot:bot_01TEST');
     });
   });

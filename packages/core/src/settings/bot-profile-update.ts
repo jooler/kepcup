@@ -32,9 +32,13 @@ import type { ToolRisk } from '../mcp/risk.js';
 
 /** 撤销授权的副作用依赖（中断任务 + 提示条）。 */
 export interface PermissionEffectsDeps {
-  revocations: { emit(event: PermissionRevokedEvent): number };
+  /**
+   * `PermissionRevocations.emit`：逐个 `await` 监听器，返回被中断的任务数。「撤销在 RPC
+   * 返回前完成中断」的保证依赖调用方 `await` 它。
+   */
+  revocations: { emit(event: PermissionRevokedEvent): Promise<number> };
   publish(event: string, payload: unknown): void;
-  listBots(): readonly Bot[];
+  listBots(): Promise<readonly Bot[]>;
   /** 工具风险档（没有逐工具策略的工具，默认审批档取决于它）；缺省按 destructive。 */
   mcpRiskOf?(serverId: string, toolName: string): ToolRisk;
   /** 已知的工具名（autoApprove 开 → 关时按工具撤销）；缺省 = 不知道，撤销整个服务。 */
@@ -44,12 +48,15 @@ export interface PermissionEffectsDeps {
 export interface PermissionEffects {
   /** W3：中断了几个任务就推一条 `tasks.interrupted`（0 不推）。 */
   publishInterrupted(count: number, scope: 'path' | 'mcp' | 'browser_profile'): void;
-  /** 收回 MCP 服务 / 工具的授权：中断受影响 Bot 的运行中任务。 */
+  /**
+   * 收回 MCP 服务 / 工具的授权：中断受影响 Bot 的运行中任务。调用方 `await`：返回时中断
+   * 已经完成（不是排上队）。
+   */
   revokeMcp(
     revoked: ReadonlyArray<{ serverId: string; toolName?: string; botIds: string[] }>,
-  ): void;
+  ): Promise<void>;
   /** `mcpServers` 旧 → 新：停用 / 删掉 / 免审批关掉 / 逐工具收紧 → 中断用到它的 Bot 的任务。 */
-  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): void;
+  revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): Promise<void>;
 }
 
 export function createPermissionEffects(deps: PermissionEffectsDeps): PermissionEffects {
@@ -61,10 +68,10 @@ export function createPermissionEffects(deps: PermissionEffectsDeps): Permission
       scope,
     });
   };
-  const revokeMcp: PermissionEffects['revokeMcp'] = (revoked) => {
+  const revokeMcp: PermissionEffects['revokeMcp'] = async (revoked) => {
     let count = 0;
     for (const entry of revoked) {
-      count += deps.revocations.emit({
+      count += await deps.revocations.emit({
         scope: 'mcp',
         botIds: entry.botIds,
         serverId: entry.serverId,
@@ -76,9 +83,9 @@ export function createPermissionEffects(deps: PermissionEffectsDeps): Permission
   return {
     publishInterrupted,
     revokeMcp,
-    revokeMcpServerChanges: (previous, next) => {
-      const bots = deps.listBots();
-      revokeMcp(
+    revokeMcpServerChanges: async (previous, next) => {
+      const bots = await deps.listBots();
+      await revokeMcp(
         mcpRevocationsBetween(
           previous,
           next,
@@ -102,14 +109,14 @@ export function changedBotRuntimePaths(
 
 export interface BotProfileUpdateDeps {
   bots: {
-    getOrThrow(id: string): Bot;
-    update(id: string, profile: Bot['profile']): Bot;
+    getOrThrow(id: string): Promise<Bot>;
+    update(id: string, profile: Bot['profile']): Promise<Bot>;
   };
-  settings: { get(): Settings };
+  settings: { get(): Promise<Settings> };
   agentCatalog(): readonly AgentCatalogEntry[];
   browserProfiles: {
-    assertSelectable(nextId: string, previousId?: string): void;
-    profileKeyFor(botId: string): string;
+    assertSelectable(nextId: string, previousId?: string): Promise<void>;
+    profileKeyFor(botId: string): Promise<string>;
     onBotProfileChanged(botId: string): Promise<number>;
   };
   effects: PermissionEffects;
@@ -128,16 +135,20 @@ export interface BotProfileUpdate {
 }
 
 /**
- * 同步完成「校验 → 写 → bot.updated」，返回写后的 Bot 与要在锁外做的收尾。
+ * 完成「校验 → 写 → bot.updated」，返回写后的 Bot 与要在锁外做的收尾。
  * `base` 给了就先与最新的 Profile 三方合并（过期表单只覆盖它自己改过的字段）。
+ *
+ * 读（`getOrThrow`）与写（`update`）之间隔着 await：并发的两次保存按到达顺序落到
+ * `update` 自己的「读最新 → 写」上（领域层），这里的 `previousRuntime` 只用来算「拿掉了哪些
+ * 授权」，少算一次撤销只会让被拿掉的服务在本轮不中断任务，不会多给权限。
  */
-export function applyBotProfileUpdate(
+export async function applyBotProfileUpdate(
   deps: BotProfileUpdateDeps,
   id: string,
   profile: Bot['profile'],
   base?: Readonly<Record<string, unknown>>,
-): BotProfileUpdate {
-  const previous = deps.bots.getOrThrow(id);
+): Promise<BotProfileUpdate> {
+  const previous = await deps.bots.getOrThrow(id);
   const previousRuntime = previous.profile.runtime;
   const next =
     base === undefined
@@ -146,16 +157,20 @@ export function applyBotProfileUpdate(
   // D72：只拦「改成另一个外部 Agent」（'' = 跟随应用默认、'builtin' = 显式内置，
   // 都不是外部智能体，不校验目录）；已在用的 Agent 仍可编辑其余字段。
   const nextAgentId = next.runtime.agent.id;
-  if (nextAgentId !== previousRuntime.agent.id && nextAgentId.length > 0 && nextAgentId !== 'builtin') {
+  if (
+    nextAgentId !== previousRuntime.agent.id &&
+    nextAgentId.length > 0 &&
+    nextAgentId !== 'builtin'
+  ) {
     assertAgentSelectable(deps.agentCatalog(), nextAgentId);
   }
   // W8: the browser profile may only point at an existing shared profile.
-  deps.browserProfiles.assertSelectable(
+  await deps.browserProfiles.assertSelectable(
     next.runtime.browser_profile,
     previousRuntime.browser_profile,
   );
-  const previousProfileKey = deps.browserProfiles.profileKeyFor(id);
-  const bot = deps.bots.update(id, next);
+  const previousProfileKey = await deps.browserProfiles.profileKeyFor(id);
+  const bot = await deps.bots.update(id, next);
   deps.publish('bot.updated', { bot });
   const changedItemIds = itemIdsForBotPaths(
     changedBotRuntimePaths(
@@ -181,18 +196,18 @@ export function applyBotProfileUpdate(
       };
       // 收回授权排在最前、各自独立：后面关浏览器页面失败也不会让 MCP / 连接的授权留在 Bot 手里。
       // W3（D78）: servers taken out of the bot's tool surface interrupt its running tasks.
-      await step('revoke mcp servers', () =>
+      await step('revoke mcp servers', async () =>
         deps.effects.revokeMcp(
           serversRemovedFromBot(
             previousRuntime.mcp_server_ids,
             runtime.mcp_server_ids,
-            deps.settings.get().mcpServers,
+            (await deps.settings.get()).mcpServers,
           ).map((serverId) => ({ serverId, botIds: [bot.id] })),
         ),
       );
       // D73: connections taken off the bot's authorization (their server id is the
       // connection id) interrupt its running tasks the same way.
-      await step('revoke app connections', () =>
+      await step('revoke app connections', async () =>
         deps.effects.revokeMcp(
           previousRuntime.app_connection_ids
             .filter((connectionId) => !runtime.app_connection_ids.includes(connectionId))
@@ -202,7 +217,7 @@ export function applyBotProfileUpdate(
       // W8: a different effective browser profile = the identity changed under
       // the bot's browser-using tasks → interrupted; its pages are closed.
       await step('browser profile switch', async () => {
-        if (deps.browserProfiles.profileKeyFor(bot.id) === previousProfileKey) return;
+        if ((await deps.browserProfiles.profileKeyFor(bot.id)) === previousProfileKey) return;
         deps.effects.publishInterrupted(
           await deps.browserProfiles.onBotProfileChanged(bot.id),
           'browser_profile',

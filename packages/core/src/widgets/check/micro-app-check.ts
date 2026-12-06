@@ -73,14 +73,38 @@ export function readMicroAppDraftBundle(draftDir: string): MicroAppDraftBundle |
  * 与 sdk.md 一致。files.pick / notify / net.fetch 尚未实现（P3+），不进字典。
  */
 const JS_CAPABILITY_PATTERNS: ReadonlyArray<{ capability: string; re: RegExp; usage: string }> = [
-  { capability: 'storage.kv', re: /kepcup\.storage\./, usage: 'kepcup.storage.get/set/delete/list' },
-  { capability: 'storage.collection', re: /kepcup\.collections\./, usage: 'kepcup.collections.put/get/list/delete/query' },
+  {
+    capability: 'storage.kv',
+    re: /kepcup\.storage\./,
+    usage: 'kepcup.storage.get/set/delete/list',
+  },
+  {
+    capability: 'storage.collection',
+    re: /kepcup\.collections\./,
+    usage: 'kepcup.collections.put/get/list/delete/query',
+  },
   { capability: 'host.reply', re: /kepcup\.reply\s*\(/, usage: 'kepcup.reply(text)' },
   { capability: 'host.openLink', re: /kepcup\.openLink\s*\(/, usage: 'kepcup.openLink(url)' },
-  { capability: 'ai.chat', re: /kepcup\.ai\./, usage: 'kepcup.ai.chat(...) / kepcup.ai.session(...)' },
-  { capability: 'media.listen', re: /kepcup\.media\.listen\s*\(/, usage: 'kepcup.media.listen(...)' },
-  { capability: 'media.speak', re: /kepcup\.media\.(speak|stopSpeaking)\s*\(/, usage: 'kepcup.media.speak(...) / kepcup.media.stopSpeaking()' },
-  { capability: 'context.update', re: /kepcup\.context\./, usage: 'kepcup.context.update(...) / kepcup.context.clear()' },
+  {
+    capability: 'ai.chat',
+    re: /kepcup\.ai\./,
+    usage: 'kepcup.ai.chat(...) / kepcup.ai.session(...)',
+  },
+  {
+    capability: 'media.listen',
+    re: /kepcup\.media\.listen\s*\(/,
+    usage: 'kepcup.media.listen(...)',
+  },
+  {
+    capability: 'media.speak',
+    re: /kepcup\.media\.(speak|stopSpeaking)\s*\(/,
+    usage: 'kepcup.media.speak(...) / kepcup.media.stopSpeaking()',
+  },
+  {
+    capability: 'context.update',
+    re: /kepcup\.context\./,
+    usage: 'kepcup.context.update(...) / kepcup.context.clear()',
+  },
 ];
 
 export interface MicroAppDraftScanInput {
@@ -89,14 +113,21 @@ export interface MicroAppDraftScanInput {
   html: string;
   spec: string | null;
   /** 宿主能力可用性探针（缺配置 → warning + 设置深链；55 §11）。 */
-  capabilityAvailability?: (capability: string) => { available: boolean; reason?: string } | undefined;
+  capabilityAvailability?: (
+    capability: string,
+  ) => Promise<{ available: boolean; reason?: string } | undefined>;
 }
 
-export function microAppDraftIssues(input: MicroAppDraftScanInput): WidgetCheckIssue[] {
+export async function microAppDraftIssues(
+  input: MicroAppDraftScanInput,
+): Promise<WidgetCheckIssue[]> {
   const issues: WidgetCheckIssue[] = [];
   let manifest: ValidatedMicroApp;
   try {
-    manifest = validateMicroAppManifest(JSON.parse(input.bundle.manifestJson) as unknown, input.html);
+    manifest = validateMicroAppManifest(
+      JSON.parse(input.bundle.manifestJson) as unknown,
+      input.html,
+    );
   } catch (error) {
     issues.push(
       ruleIssue('app.manifest-invalid', {
@@ -132,7 +163,8 @@ export function microAppDraftIssues(input: MicroAppDraftScanInput): WidgetCheckI
       issues.push(
         ruleIssue('app.bundle-invalid', {
           file: 'micro-app.json',
-          message: 'index.html 是入口 HTML，写在草稿根目录的 index.html（不要放进 micro-app.json 的 files）',
+          message:
+            'index.html 是入口 HTML，写在草稿根目录的 index.html（不要放进 micro-app.json 的 files）',
         }),
       );
     }
@@ -210,7 +242,10 @@ export function microAppDraftIssues(input: MicroAppDraftScanInput): WidgetCheckI
 
   // 成本估算：用了宿主模型就要在 spec.md 里写每轮对话的成本量级（55 §11 SPEC 必答）；
   // spec.md 缺失同样发 warning——四要素不能「没有文件就免检」（P3 审查修复）。
-  if (permissions.includes('ai.chat') && (input.spec === null || !/成本|token|预算/.test(input.spec))) {
+  if (
+    permissions.includes('ai.chat') &&
+    (input.spec === null || !/成本|token|预算/.test(input.spec))
+  ) {
     issues.push(
       ruleIssue('app.cost-estimate-missing', {
         file: 'spec.md',
@@ -223,7 +258,10 @@ export function microAppDraftIssues(input: MicroAppDraftScanInput): WidgetCheckI
   }
 
   // 联网用途：保留默认 open 就要在 spec.md 写用途与失败降级（55 §3.3，P0 注册的规则）。
-  if (manifest.manifest.net.mode === 'open' && (input.spec === null || !/联网|网络|net\.fetch|https?/.test(input.spec))) {
+  if (
+    manifest.manifest.net.mode === 'open' &&
+    (input.spec === null || !/联网|网络|net\.fetch|https?/.test(input.spec))
+  ) {
     issues.push(
       ruleIssue('app.net-open-default', {
         file: 'spec.md',
@@ -239,7 +277,7 @@ export function microAppDraftIssues(input: MicroAppDraftScanInput): WidgetCheckI
   if (input.capabilityAvailability !== undefined) {
     for (const capability of permissions) {
       if (!MICRO_APP_IMPLEMENTED_CAPABILITIES.includes(capability)) continue;
-      const probe = input.capabilityAvailability(capability);
+      const probe = await input.capabilityAvailability(capability);
       if (probe === undefined || probe.available) continue;
       issues.push(
         ruleIssue('app.capability-unavailable', {

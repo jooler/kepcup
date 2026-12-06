@@ -53,7 +53,7 @@ export async function resolveMediaSource(input: {
 }): Promise<ResolvedMediaSource> {
   const { identity, gateway, attachments, source } = input;
   if (source.startsWith('att_')) {
-    const attachment: Attachment | null = attachments.get(source);
+    const attachment: Attachment | null = await attachments.get(source);
     if (!attachment || attachment.conversationId !== identity.conversationId) {
       throw new AppError('NOT_FOUND', `附件不存在或不属于当前对话：${source}`);
     }

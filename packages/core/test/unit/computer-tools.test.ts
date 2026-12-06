@@ -3,7 +3,11 @@ import type { RunIdentity, ToolContext } from '@kepcup/core';
 import { buildComputerTools } from '../../src/tools/computer-tools.js';
 import type { ToolDefinition, ToolResult } from '@kepcup/core';
 import type { ComputerHostRpc } from '../../src/computer/facade.js';
-import type { ApprovalOutcome, Approval, ApprovalsService } from '../../src/permissions/approvals.js';
+import type {
+  ApprovalOutcome,
+  Approval,
+  ApprovalsService,
+} from '../../src/permissions/approvals.js';
 import type { ComputerSnapshotResult, ComputerActionResult } from '@kepcup/shared';
 
 /**
@@ -49,10 +53,17 @@ const snapshot: ComputerSnapshotResult = {
   screenshotStatus: { state: 'skipped', reason: 'no_screenshot_flag' },
 };
 
-function actionResult(verification?: ComputerActionResult['action']['verification']): ComputerActionResult {
+function actionResult(
+  verification?: ComputerActionResult['action']['verification'],
+): ComputerActionResult {
   return {
     ...snapshot,
-    action: { path: 'accessibility', actionName: 'AXPress', delivery: 'background', ...(verification !== undefined ? { verification } : {}) },
+    action: {
+      path: 'accessibility',
+      actionName: 'AXPress',
+      delivery: 'background',
+      ...(verification !== undefined ? { verification } : {}),
+    },
   };
 }
 
@@ -86,7 +97,12 @@ function approvalRecorder(outcome: ApprovalOutcome): ApprovalRecorder {
 
 function approvedOutcome(duration: 'once' | 'conversation' | 'bot' = 'once'): ApprovalOutcome {
   return {
-    approval: { id: 'appr_01', kind: 'computer_control', status: 'approved', decision: { duration } } as Approval,
+    approval: {
+      id: 'appr_01',
+      kind: 'computer_control',
+      status: 'approved',
+      decision: { duration },
+    } as Approval,
     decision: 'approved',
   };
 }
@@ -97,7 +113,7 @@ const deniedOutcome: ApprovalOutcome = {
 };
 
 function fakeApprovals(approved: Approval[] = []): Pick<ApprovalsService, 'list'> {
-  return { list: () => approved };
+  return { list: async () => approved };
 }
 
 function tools(
@@ -213,11 +229,14 @@ describe('computer tools (tool layer on a fake host)', () => {
         },
       },
     });
-    const result = await execute(findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_scroll'), {
-      app: 'Notes',
-      direction: 'down',
-      element_index: 2,
-    });
+    const result = await execute(
+      findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_scroll'),
+      {
+        app: 'Notes',
+        direction: 'down',
+        element_index: 2,
+      },
+    );
     expect(result.outcome).toBe('uncertain');
     expect(result.content).toContain('读回：滚动后内容上移 312pt（41 个元素位置变化）');
     expect(result.content).not.toContain('可能未生效');
@@ -236,10 +255,13 @@ describe('computer tools (tool layer on a fake host)', () => {
         },
       },
     });
-    const result = await execute(findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_scroll'), {
-      app: 'Notes',
-      direction: 'down',
-    });
+    const result = await execute(
+      findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_scroll'),
+      {
+        app: 'Notes',
+        direction: 'down',
+      },
+    );
     expect(result.ok).toBe(true);
     expect(result.content).toContain('读回没有可观测变化');
     expect(result.content).toContain('滚动前后 AX 布局指纹完全一致');
@@ -248,11 +270,14 @@ describe('computer tools (tool layer on a fake host)', () => {
 
   test('verified action verification → completed', async () => {
     const host = fakeHost(actionResult({ state: 'verified', property: 'value' }));
-    const result = await execute(findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_set_value'), {
-      app: 'Notes',
-      element_index: 3,
-      value: 'X',
-    });
+    const result = await execute(
+      findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_set_value'),
+      {
+        app: 'Notes',
+        element_index: 3,
+        value: 'X',
+      },
+    );
     expect(result.outcome).toBe('completed');
   });
 
@@ -332,12 +357,18 @@ describe('computer tools (tool layer on a fake host)', () => {
     const recorder = approvalRecorder(approvedOutcome());
     const defs = tools(host, recorder);
 
-    const typed = await execute(findTool(defs, 'computer_type'), { app: 'Notes', text: 'secret-token-value' });
+    const typed = await execute(findTool(defs, 'computer_type'), {
+      app: 'Notes',
+      text: 'secret-token-value',
+    });
     expect(typed.sensitiveParams).toEqual(['text']);
     expect(typed.content).not.toContain('secret-token-value');
     expect(host.calls[0]?.params).toMatchObject({ text: 'secret-token-value' });
 
-    const pasted = await execute(findTool(defs, 'computer_paste'), { app: 'Notes', text: 'secret-token-value' });
+    const pasted = await execute(findTool(defs, 'computer_paste'), {
+      app: 'Notes',
+      text: 'secret-token-value',
+    });
     expect(pasted.sensitiveParams).toEqual(['text']);
     expect(pasted.content).not.toContain('secret-token-value');
 
@@ -370,12 +401,18 @@ describe('computer tools (tool layer on a fake host)', () => {
     const { AppError } = await import('@kepcup/shared');
     const host = fakeHost(
       null,
-      new AppError('WINDOW_NOT_FOCUSED', 'focus record failed — input may already have been delivered'),
+      new AppError(
+        'WINDOW_NOT_FOCUSED',
+        'focus record failed — input may already have been delivered',
+      ),
     );
-    const result = await execute(findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_click'), {
-      app: 'Notes',
-      element_index: 1,
-    });
+    const result = await execute(
+      findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_click'),
+      {
+        app: 'Notes',
+        element_index: 1,
+      },
+    );
     expect(result.ok).toBe(false);
     expect(result.outcome).toBe('uncertain');
     expect(result.content).toContain('先 computer_get_app_state 观察');
@@ -383,10 +420,16 @@ describe('computer tools (tool layer on a fake host)', () => {
 
   test('PERMISSION_DENIED guidance points at settings and forbids other automation', async () => {
     const { AppError } = await import('@kepcup/shared');
-    const host = fakeHost(null, new AppError('PERMISSION_DENIED', 'Accessibility permission is required'));
-    const result = await execute(findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_get_app_state'), {
-      app: 'Notes',
-    });
+    const host = fakeHost(
+      null,
+      new AppError('PERMISSION_DENIED', 'Accessibility permission is required'),
+    );
+    const result = await execute(
+      findTool(tools(host, approvalRecorder(approvedOutcome())), 'computer_get_app_state'),
+      {
+        app: 'Notes',
+      },
+    );
     expect(result.ok).toBe(false);
     expect(result.errorCode).toBe('PERMISSION_DENIED');
     expect(result.content).toContain('计算机操控');

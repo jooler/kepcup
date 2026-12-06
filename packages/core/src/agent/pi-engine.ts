@@ -185,9 +185,10 @@ function retryNoticeFromEvent(event: {
   errorMessage: string;
 }): ModelRetryNotice {
   const statusMatch = /\b(408|409|429|5\d\d)\b/.exec(event.errorMessage);
-  const codeMatch = /\b(ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_[A-Z_]+)\b/.exec(
-    event.errorMessage,
-  );
+  const codeMatch =
+    /\b(ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_[A-Z_]+)\b/.exec(
+      event.errorMessage,
+    );
   return {
     retry: event.attempt,
     maxRetries: event.maxAttempts,
@@ -230,7 +231,7 @@ export class PiEngine implements AgentEngine {
 
   async complete(req: CompletionRequest): Promise<CompletionResult> {
     const models = buildModelRegistry({
-      settings: this.#deps.settings.get(),
+      settings: await this.#deps.settings.get(),
       secrets: this.#deps.secrets,
       logger: this.#deps.logger,
     });
@@ -302,8 +303,10 @@ class RunHandleImpl implements RunHandle {
   readonly #listeners = new Set<(e: EngineEvent) => void>();
   readonly #usage: EngineUsage[] = [];
   /** Pending steers buffered while the session is being created. */
-  readonly #pendingSteers: Array<{ text: string; images?: Array<{ mimeType: string; base64: string }> }> =
-    [];
+  readonly #pendingSteers: Array<{
+    text: string;
+    images?: Array<{ mimeType: string; base64: string }>;
+  }> = [];
   #session: AgentSession | null = null;
   /** 本 run 的 in-memory settings（pi 内建 compaction 的阈值随模型换算覆写）。 */
   #settingsManager: SettingsManager | null = null;
@@ -328,7 +331,7 @@ class RunHandleImpl implements RunHandle {
   #turns = 0;
   readonly done: Promise<RunOutcome>;
   #resolveDone!: (outcome: RunOutcome) => void;
-  #routeIsCurrentFn: () => boolean = () => true;
+  #routeIsCurrentFn: () => boolean | Promise<boolean> = () => true;
 
   constructor(spec: RunSpec, deps: Deps, engine: PiEngine) {
     this.#spec = spec;
@@ -339,14 +342,14 @@ class RunHandleImpl implements RunHandle {
     });
 
     const trackRoutes = spec.currentModelRef !== undefined || spec.isRouteCurrent !== undefined;
-    this.#routeIsCurrentFn = () => {
+    this.#routeIsCurrentFn = async () => {
       if (!trackRoutes) return true;
       if (spec.currentModelRef !== undefined) {
-        const ref = spec.currentModelRef();
+        const ref = await spec.currentModelRef();
         const model = this.#wiring.currentModel.current;
         return ref !== null && ref.length > 0 && model !== null && ref === modelKey(model);
       }
-      return spec.isRouteCurrent?.() ?? true;
+      return (await spec.isRouteCurrent?.()) ?? true;
     };
 
     // D93 §5.2：任务空转检测。只对内置 pi 任务启用；子代理有轮数 / 时限上限。
@@ -401,7 +404,22 @@ class RunHandleImpl implements RunHandle {
             ? { isRouteCurrent: compaction.isRouteCurrent }
             : {}),
         });
-        if (result.usage !== null) compaction.onUsage?.([result.usage]);
+        if (result.usage !== null) {
+          // The sink writes the usage ledger (async): awaited here so its
+          // rejection cannot escape as an unhandled one, and so the record
+          // lands before the compaction result is used. A closed ledger
+          // (core shutting down) must not discard the summary.
+          try {
+            await compaction.onUsage?.([result.usage]);
+          } catch (error) {
+            if (!(error instanceof AppError && error.code === 'DB_CLOSED')) {
+              this.#deps.logger.warn(
+                { error: error instanceof Error ? error.message : String(error) },
+                'recording compaction usage failed',
+              );
+            }
+          }
+        }
         return { text: result.text, usage: result.usage };
       },
     };
@@ -412,7 +430,7 @@ class RunHandleImpl implements RunHandle {
   async bootstrap(): Promise<void> {
     const spec = this.#spec;
     try {
-      const settings = this.#deps.settings.get();
+      const settings = await this.#deps.settings.get();
       const runtime: ModelRuntime = await buildModelRuntime({
         settings,
         secrets: this.#deps.secrets,
@@ -544,9 +562,7 @@ class RunHandleImpl implements RunHandle {
       turn: AgentTurnContext,
       signal: AbortSignal | undefined,
     ): Promise<AgentTurnDecision | undefined> => {
-      const decision = (await previousFinishTurn?.(turn, signal)) as
-        | AgentTurnDecision
-        | undefined;
+      const decision = (await previousFinishTurn?.(turn, signal)) as AgentTurnDecision | undefined;
       if (decision?.action === 'end') return decision;
       this.#turns += 1;
       if (this.#spec.limits.maxTurns > 0 && this.#turns >= this.#spec.limits.maxTurns) {
@@ -570,7 +586,11 @@ class RunHandleImpl implements RunHandle {
         }
         return;
       }
-      if (event.type === 'message_start' && event.message.role === 'user' && this.#triggerMessage === null) {
+      if (
+        event.type === 'message_start' &&
+        event.message.role === 'user' &&
+        this.#triggerMessage === null
+      ) {
         // prompt() await 到整个 run 结束才返回，触发批消息在这里第一时间捕获
         // （路由重启的图片重建需要它的引用）。
         this.#triggerMessage = event.message as unknown as { role: string; content: unknown };
@@ -599,7 +619,7 @@ class RunHandleImpl implements RunHandle {
         if (
           message.stopReason === 'error' &&
           this.#tracksRoutes() &&
-          !this.#routeIsCurrentFn()
+          !(await this.#routeIsCurrentFn())
         ) {
           return;
         }
@@ -684,8 +704,7 @@ class RunHandleImpl implements RunHandle {
             return;
           }
           const result = event.result as
-            | { tokensBefore?: number; estimatedTokensAfter?: number }
-            | undefined;
+            { tokensBefore?: number; estimatedTokensAfter?: number } | undefined;
           const numbers =
             result !== undefined &&
             typeof result.tokensBefore === 'number' &&
@@ -714,7 +733,11 @@ class RunHandleImpl implements RunHandle {
       this.#settle();
       return;
     }
-    const built = buildUserMessageContent(last.content, last.images, this.#wiring.acceptsImages.current);
+    const built = buildUserMessageContent(
+      last.content,
+      last.images,
+      this.#wiring.acceptsImages.current,
+    );
     const { text, images } = splitUserMessageContent(built);
     // expandPromptTemplates: false——触发文本不是命令（现行不展开）；source:
     // 'extension' 避免交互输入钩子。
@@ -744,18 +767,12 @@ class RunHandleImpl implements RunHandle {
     for (const listener of [...this.#listeners]) listener(event);
   }
 
-  #recordUsage(
-    message: PiAgentMessage & { usage?: UsageShape; stopReason?: unknown },
-  ): void {
+  #recordUsage(message: PiAgentMessage & { usage?: UsageShape; stopReason?: unknown }): void {
     const usage = message.usage;
     if (!usage) return;
     // 首 token 前失败的 attempt（agent 级重试）带全零 usage 的错误消息——旧管线
     // 此时根本没有消息；0 值行是噪声，不记账。流中断的部分用量（>0）照记。
-    if (
-      message.stopReason === 'error' &&
-      (usage.input ?? 0) === 0 &&
-      (usage.output ?? 0) === 0
-    ) {
+    if (message.stopReason === 'error' && (usage.input ?? 0) === 0 && (usage.output ?? 0) === 0) {
       return;
     }
     // Carry the model that actually produced these tokens: a run can switch
@@ -783,7 +800,10 @@ class RunHandleImpl implements RunHandle {
 
   steer(
     text: string,
-    opts?: { images?: Array<{ mimeType: string; base64: string }>; attachments?: SteerAttachment[] },
+    opts?: {
+      images?: Array<{ mimeType: string; base64: string }>;
+      attachments?: SteerAttachment[];
+    },
   ): boolean {
     if (this.#agentEnded) return false;
     this.emit({
@@ -821,7 +841,9 @@ class RunHandleImpl implements RunHandle {
       void session.steer(steerText, imageBlocks).catch(() => {});
       return;
     }
-    const { text: noteText } = splitUserMessageContent(buildUserMessageContent(text, images, false));
+    const { text: noteText } = splitUserMessageContent(
+      buildUserMessageContent(text, images, false),
+    );
     void session.steer(noteText).catch(() => {});
   }
 
@@ -899,9 +921,7 @@ class RunHandleImpl implements RunHandle {
       );
     } else if (used >= budget * 0.8 && !this.#softBudgetWarned && !this.#softBudgetReached) {
       this.#softBudgetWarned = true;
-      steerBudget(
-        'token 预算接近上限：先收敛，把剩余步骤与未完成项写进结果，避免继续扩大范围。',
-      );
+      steerBudget('token 预算接近上限：先收敛，把剩余步骤与未完成项写进结果，避免继续扩大范围。');
     }
   }
 
@@ -924,7 +944,11 @@ class RunHandleImpl implements RunHandle {
     this.#wiring.noRetryHint.current = false;
     if (noRetryHint) {
       this.#deps.logger.warn(
-        { runId: this.#spec.identity.runId, attempt: event.attempt, reason: 'x_should_retry_false' },
+        {
+          runId: this.#spec.identity.runId,
+          attempt: event.attempt,
+          reason: 'x_should_retry_false',
+        },
         'provider declared the response not retryable; not retrying',
       );
       this.#deferredAbortRetry();
@@ -967,7 +991,15 @@ class RunHandleImpl implements RunHandle {
       payload: { text: retryProgressText(retryNoticeFromEvent(event)) },
     });
     if (!this.#tracksRoutes()) return;
-    if (this.#routeIsCurrentFn()) return;
+    // 路由核对要读设置 / Bot（异步）；本事件在同步订阅里，异步部分放到后台并以日志收口。
+    void this.#continueAutoRetry().catch((error) => {
+      this.#deps.logger.warn({ error }, 'auto retry route check failed');
+    });
+  }
+
+  /** `auto_retry_start` 的异步尾巴：路由是否仍指向本 run 的模型（见 {@link #onAutoRetryStart}）。 */
+  async #continueAutoRetry(): Promise<void> {
+    if (await this.#routeIsCurrentFn()) return;
     if (this.#spec.currentModelRef === undefined) {
       // fixed-route caller：不跟随变更，停止重试并以可读原因结算。
       this.#routeRestartFailure = 'fixed';
@@ -1001,7 +1033,7 @@ class RunHandleImpl implements RunHandle {
       this.#deferredAbortRetry();
       return;
     }
-    const ref = spec.currentModelRef?.();
+    const ref = await spec.currentModelRef?.();
     if (ref === null || ref === undefined || ref.length === 0) {
       this.#deps.logger.warn(
         { runId: spec.identity.runId },
@@ -1015,7 +1047,7 @@ class RunHandleImpl implements RunHandle {
       // Settings may have changed (a new provider instance / key), so the
       // registry is rebuilt rather than reusing the run-start snapshot.
       const nextRuntime = await buildModelRuntime({
-        settings: this.#deps.settings.get(),
+        settings: await this.#deps.settings.get(),
         secrets: this.#deps.secrets,
         logger: this.#deps.logger,
       });
@@ -1254,7 +1286,7 @@ class RunHandleImpl implements RunHandle {
 }
 
 function modelAcceptsImages(model: { input?: unknown }): boolean {
-  return ((model.input as readonly string[] | undefined)?.includes('image') === true);
+  return (model.input as readonly string[] | undefined)?.includes('image') === true;
 }
 
 function textOf(content: unknown): string {
@@ -1317,9 +1349,10 @@ export type { EngineMessage };
  * 空 text block（部分厂商对空 text block 直接 400；buildUserMessageContent 的
  * 「空文本不产生空 text block」契约由调用点在此接续）。
  */
-function splitUserMessageContent(
-  built: ReturnType<typeof buildUserMessageContent>,
-): { text: string; images?: ImageContent[] } {
+function splitUserMessageContent(built: ReturnType<typeof buildUserMessageContent>): {
+  text: string;
+  images?: ImageContent[];
+} {
   if (typeof built === 'string') return { text: built };
   const text = built
     .filter((block) => block.type === 'text')

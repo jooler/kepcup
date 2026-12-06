@@ -46,7 +46,9 @@ export function bindAppsRuntimeMethods(
       // D104: a plugin-registered server is managed by the plugin — uninstall the plugin instead.
       // P4-M2: an instance-source server is managed by its plugin instance — edit/delete
       // the instance on the plugin card instead.
-      const target = domain.settings.get().mcpServers.find((server) => server.id === input.serverId);
+      const target = (await domain.settings.get()).mcpServers.find(
+        (server) => server.id === input.serverId,
+      );
       if (target?.source?.kind === 'instance') {
         throw new AppError(
           'PLUGIN_MANAGED',
@@ -59,12 +61,12 @@ export function bindAppsRuntimeMethods(
           `「${target.name}」由插件 ${target.source.pluginId} 管理，请在扩展中心「已安装」里卸载该插件`,
         );
       }
-      const previous = domain.settings.get();
+      const previous = await domain.settings.get();
       if (previous.mcpServers.some((server) => server.id === input.serverId)) {
-        const next = domain.settings.update({
+        const next = await domain.settings.update({
           mcpServers: previous.mcpServers.filter((server) => server.id !== input.serverId),
         });
-        const allBots = domain.bots.listActive();
+        const allBots = await domain.bots.listActive();
         options.revokeMcp(
           mcpRevocationsBetween(
             previous.mcpServers,

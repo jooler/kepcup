@@ -174,11 +174,14 @@ describe('workspace and coding tools', () => {
 
   it('routes commands into confirm mode when the sandbox is disabled (P03)', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
+    // Workspace-confined literals (e.g. `touch marker`) now run without a card
+    // under the no-sandbox fallback; this command leaves the working roots.
+    const command = 'touch ../sandbox-off-marker';
     llm.script(
       'mock-main',
       inWriteTask(
         [
-          step().replyToolCall('bash', { command: 'touch sandbox-off-marker' }),
+          step().replyToolCall('bash', { command }),
           step().replyText('好的'),
         ],
         '命令没执行',
@@ -203,7 +206,7 @@ describe('workspace and coding tools', () => {
       },
       { label: 'command approval', timeoutMs: 30_000 },
     );
-    expect(String(approval!.payload['command'])).toBe('touch sandbox-off-marker');
+    expect(String(approval!.payload['command'])).toBe(command);
 
     // Deny: the tool reports APPROVAL_DENIED and nothing executes.
     await core.rpc.call('approvals.decide', { id: approval!.id, approve: false });
@@ -218,9 +221,9 @@ describe('workspace and coding tools', () => {
     expect(String(bashResult!.payload['content'])).toContain('APPROVAL_DENIED');
     expect(bashResult!.payload['ok']).toBe(false);
 
-    // The workspace contains no marker file: the command never ran.
+    // The command never ran: no marker outside the workspace.
     const workspace = workspaceOf({ core }, bot.id, conv.id);
-    expect(existsSync(path.join(workspace, 'sandbox-off-marker'))).toBe(false);
+    expect(existsSync(path.join(workspace, '..', 'sandbox-off-marker'))).toBe(false);
   }, 90_000);
 
   it.skipIf(process.platform === 'win32')(
@@ -243,7 +246,7 @@ describe('workspace and coding tools', () => {
       await sendBatch(core, conv.id, ['记录审计']);
       await waitForTask(core, conv.id);
 
-      const rows = core.services.domain!.audit.listByConversation(conv.id, 50);
+      const rows = await core.services.domain!.audit.listByConversation(conv.id, 50);
       expect(
         rows.some((r) => r.action === 'fs_write' && String(r.detail['path']).endsWith('a.txt')),
       ).toBe(true);

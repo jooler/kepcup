@@ -1,6 +1,7 @@
 import { newId, type EffectReceipt, type EffectStatus, type ToolEffect } from '@kepcup/shared';
-import type { SqliteDatabase } from '../../infra/db.js';
+import type { Database } from '../../data/types.js';
 import type { Clock } from '../../infra/clock.js';
+import { sqlJsonFlag, sqlJsonText } from '../../domain/dialect.js';
 import { effectKeyOf } from './key.js';
 
 /**
@@ -60,10 +61,10 @@ function rowToEffect(row: EffectRow): ToolEffect {
 const CHAIN_MAX_RUNS = 500;
 
 export class ToolEffectsStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(db: SqliteDatabase, clock: Clock) {
+  constructor(db: Database, clock: Clock) {
     this.#db = db;
     this.#clock = clock;
   }
@@ -74,52 +75,60 @@ export class ToolEffectsStore {
    * and args hash. A tool-call id already used in the run (providers that
    * reuse ids across turns) gets a `#n` suffix instead of failing the insert.
    */
-  open(input: {
+  async open(input: {
     runId: string;
     toolCallId: string;
     toolName: string;
     argsHash: string;
     summary: string;
     approvalId?: string | null;
-  }): ToolEffect {
-    const insert = this.#db.transaction((): string => {
-      const { n } = this.#db
-        .prepare(
-          'select count(*) as n from tool_effects where run_id = ? and tool_name = ? and args_hash = ?',
-        )
-        .get(input.runId, input.toolName, input.argsHash) as { n: number };
-      const taken = this.#db.prepare(
-        'select 1 from tool_effects where run_id = ? and tool_call_id = ?',
-      );
-      let toolCallId = input.toolCallId;
-      for (let suffix = 2; taken.get(input.runId, toolCallId) !== undefined; suffix += 1) {
-        toolCallId = `${input.toolCallId}#${suffix}`;
-      }
-      const id = newId('eff');
-      this.#db
-        .prepare(
-          `insert into tool_effects (id, run_id, tool_call_id, tool_name, effect_key, args_hash, summary, approval_id, status, created_at)
+  }): Promise<ToolEffect> {
+    const insert = (): Promise<string> =>
+      this.#db.transaction(
+        async (tx): Promise<string> => {
+          const { n } = (await tx
+            .prepare(
+              'select count(*) as n from tool_effects where run_id = ? and tool_name = ? and args_hash = ?',
+            )
+            .get(input.runId, input.toolName, input.argsHash)) as { n: number };
+          const taken = tx.prepare(
+            'select 1 from tool_effects where run_id = ? and tool_call_id = ?',
+          );
+          let toolCallId = input.toolCallId;
+          for (
+            let suffix = 2;
+            (await taken.get(input.runId, toolCallId)) !== undefined;
+            suffix += 1
+          ) {
+            toolCallId = `${input.toolCallId}#${suffix}`;
+          }
+          const id = newId('eff');
+          await tx
+            .prepare(
+              `insert into tool_effects (id, run_id, tool_call_id, tool_name, effect_key, args_hash, summary, approval_id, status, created_at)
            values (?, ?, ?, ?, ?, ?, ?, ?, 'executing', ?)`,
-        )
-        .run(
-          id,
-          input.runId,
-          toolCallId,
-          input.toolName,
-          effectKeyOf({
-            runId: input.runId,
-            toolName: input.toolName,
-            argsHash: input.argsHash,
-            occurrence: n + 1,
-          }),
-          input.argsHash,
-          input.summary,
-          input.approvalId ?? null,
-          this.#clock.now(),
-        );
-      return id;
-    });
-    return this.getOrThrow(insert.immediate());
+            )
+            .run(
+              id,
+              input.runId,
+              toolCallId,
+              input.toolName,
+              effectKeyOf({
+                runId: input.runId,
+                toolName: input.toolName,
+                argsHash: input.argsHash,
+                occurrence: n + 1,
+              }),
+              input.argsHash,
+              input.summary,
+              input.approvalId ?? null,
+              this.#clock.now(),
+            );
+          return id;
+        },
+        { mode: 'immediate' },
+      );
+    return await this.getOrThrow(await insert());
   }
 
   /**
@@ -128,7 +137,7 @@ export class ToolEffectsStore {
    * result is better information) — change; anything else is left as is
    * (idempotent).
    */
-  settle(
+  async settle(
     id: string,
     outcome: {
       status: SettledEffectStatus;
@@ -136,8 +145,8 @@ export class ToolEffectsStore {
       summary?: string;
       approvalId?: string | null;
     },
-  ): ToolEffect | null {
-    this.#db
+  ): Promise<ToolEffect | null> {
+    await this.#db
       .prepare(
         `update tool_effects
             set status = ?, settled_at = ?,
@@ -156,7 +165,7 @@ export class ToolEffectsStore {
         outcome.approvalId ?? null,
         id,
       );
-    return this.get(id);
+    return await this.get(id);
   }
 
   /**
@@ -164,8 +173,8 @@ export class ToolEffectsStore {
    * call is still executing / waiting on it (a settled row's approval never
    * changes).
    */
-  noteApproval(id: string, approvalId: string): void {
-    this.#db
+  async noteApproval(id: string, approvalId: string): Promise<void> {
+    await this.#db
       .prepare(
         "update tool_effects set approval_id = ? where id = ? and status in ('executing', 'intended')",
       )
@@ -177,8 +186,8 @@ export class ToolEffectsStore {
    * (`intended` — nothing has reached the outside) / was approved and goes on
    * (`executing`). Only flips between the two live statuses.
    */
-  markIntended(id: string, intended: boolean): void {
-    this.#db
+  async markIntended(id: string, intended: boolean): Promise<void> {
+    await this.#db
       .prepare('update tool_effects set status = ? where id = ? and status = ?')
       .run(intended ? 'intended' : 'executing', id, intended ? 'executing' : 'intended');
   }
@@ -188,8 +197,8 @@ export class ToolEffectsStore {
    * completed in the task chain) never ran — its row is removed instead of
    * settled (the ledger lists what may have happened). Live rows only.
    */
-  discard(id: string): void {
-    this.#db
+  async discard(id: string): Promise<void> {
+    await this.#db
       .prepare("delete from tool_effects where id = ? and status in ('executing', 'intended')")
       .run(id);
   }
@@ -198,24 +207,24 @@ export class ToolEffectsStore {
    * W4 dedupe gate: the rows of `runIds` (a task chain) with the same tool and
    * args hash, oldest first — `excludeId` (the asking call's own row) left out.
    */
-  sameEffectRows(input: {
+  async sameEffectRows(input: {
     runIds: readonly string[];
     toolName: string;
     argsHash: string;
     excludeId: string;
-  }): ToolEffect[] {
+  }): Promise<ToolEffect[]> {
     if (input.runIds.length === 0) return [];
     const rows: EffectRow[] = [];
     for (let start = 0; start < input.runIds.length; start += 200) {
       const chunk = input.runIds.slice(start, start + 200);
       rows.push(
-        ...(this.#db
+        ...((await this.#db
           .prepare(
             `select * from tool_effects
               where tool_name = ? and args_hash = ? and id != ?
                 and run_id in (${chunk.map(() => '?').join(', ')})`,
           )
-          .all(input.toolName, input.argsHash, input.excludeId, ...chunk) as EffectRow[]),
+          .all(input.toolName, input.argsHash, input.excludeId, ...chunk)) as EffectRow[]),
       );
     }
     return rows
@@ -229,19 +238,20 @@ export class ToolEffectsStore {
    * effect that settled before that answer through (「如确需再做一次，用
    * ask_user 征得用户同意」).
    */
-  lastUserAnswerAt(runIds: readonly string[]): number | null {
+  async lastUserAnswerAt(runIds: readonly string[]): Promise<number | null> {
     let latest: number | null = null;
     for (let start = 0; start < runIds.length; start += 200) {
       const chunk = runIds.slice(start, start + 200);
-      const row = this.#db
+      const dialect = this.#db.dialect;
+      const row = (await this.#db
         .prepare(
           `select max(created_at) as at from run_steps
             where type = 'tool_result'
-              and json_extract(payload_json, '$.toolName') = 'ask_user'
-              and json_extract(payload_json, '$.ok') = 1
+              and ${sqlJsonText(dialect, 'payload_json', '$.toolName')} = 'ask_user'
+              and ${sqlJsonFlag(dialect, 'payload_json', '$.ok')} = 1
               and run_id in (${chunk.map(() => '?').join(', ')})`,
         )
-        .get(...chunk) as { at: number | null } | undefined;
+        .get(...chunk)) as { at: number | null } | undefined;
       const at = row?.at ?? null;
       if (at !== null && (latest === null || at > latest)) latest = at;
     }
@@ -254,52 +264,52 @@ export class ToolEffectsStore {
    * query per 200 ids. Several rows for one approval (not expected): the
    * newest wins.
    */
-  forApprovals(approvalIds: readonly string[]): Map<string, ToolEffect> {
+  async forApprovals(approvalIds: readonly string[]): Promise<Map<string, ToolEffect>> {
     const out = new Map<string, ToolEffect>();
     const ids = [...new Set(approvalIds.filter((id) => id.length > 0))];
     for (let start = 0; start < ids.length; start += 200) {
       const chunk = ids.slice(start, start + 200);
-      const rows = this.#db
+      const rows = (await this.#db
         .prepare(
           `select * from tool_effects where approval_id in (${chunk.map(() => '?').join(', ')})
             order by created_at, id`,
         )
-        .all(...chunk) as EffectRow[];
+        .all(...chunk)) as EffectRow[];
       for (const row of rows) out.set(row.approval_id!, rowToEffect(row));
     }
     return out;
   }
 
-  get(id: string): ToolEffect | null {
-    const row = this.#db.prepare('select * from tool_effects where id = ?').get(id) as
+  async get(id: string): Promise<ToolEffect | null> {
+    const row = (await this.#db.prepare('select * from tool_effects where id = ?').get(id)) as
       EffectRow | undefined;
     return row !== undefined ? rowToEffect(row) : null;
   }
 
-  getOrThrow(id: string): ToolEffect {
-    const effect = this.get(id);
+  async getOrThrow(id: string): Promise<ToolEffect> {
+    const effect = await this.get(id);
     if (effect === null) throw new Error(`tool effect ${id} not found`);
     return effect;
   }
 
   /** One run's rows, oldest first. */
-  listForRun(runId: string): ToolEffect[] {
-    return this.listForRuns([runId]);
+  async listForRun(runId: string): Promise<ToolEffect[]> {
+    return await this.listForRuns([runId]);
   }
 
   /** Rows of several runs, oldest first. */
-  listForRuns(runIds: readonly string[]): ToolEffect[] {
+  async listForRuns(runIds: readonly string[]): Promise<ToolEffect[]> {
     if (runIds.length === 0) return [];
     const rows: EffectRow[] = [];
     // SQLite caps bound parameters; chains are short, chunk anyway.
     for (let start = 0; start < runIds.length; start += 200) {
       const chunk = runIds.slice(start, start + 200);
       rows.push(
-        ...(this.#db
+        ...((await this.#db
           .prepare(
             `select * from tool_effects where run_id in (${chunk.map(() => '?').join(', ')})`,
           )
-          .all(...chunk) as EffectRow[]),
+          .all(...chunk)) as EffectRow[]),
       );
     }
     return rows
@@ -313,8 +323,8 @@ export class ToolEffectsStore {
    * SubAgent sub runs (`parent_run_id`) of all of them. Task first, then in
    * discovery order. Unknown task id → [].
    */
-  chainRunIds(taskId: string): string[] {
-    const exists = this.#db.prepare('select 1 from runs where id = ?').get(taskId);
+  async chainRunIds(taskId: string): Promise<string[]> {
+    const exists = await this.#db.prepare('select 1 from runs where id = ?').get(taskId);
     if (exists === undefined) return [];
     const seen = new Set<string>([taskId]);
     const queue = [taskId];
@@ -324,9 +334,9 @@ export class ToolEffectsStore {
     const children = this.#db.prepare('select id from runs where parent_run_id = ?');
     while (queue.length > 0 && seen.size < CHAIN_MAX_RUNS) {
       const current = queue.shift()!;
-      const row = continued.get(current) as { ids: string | null } | undefined;
+      const row = (await continued.get(current)) as { ids: string | null } | undefined;
       const previous = parseIds(row?.ids ?? null);
-      const subRuns = (children.all(current) as Array<{ id: string }>).map((r) => r.id);
+      const subRuns = ((await children.all(current)) as Array<{ id: string }>).map((r) => r.id);
       for (const id of [...previous, ...subRuns]) {
         if (seen.has(id)) continue;
         seen.add(id);
@@ -337,8 +347,8 @@ export class ToolEffectsStore {
   }
 
   /** The task's rows along its continuation chain (see chainRunIds), oldest first. */
-  listForTask(taskId: string): ToolEffect[] {
-    return this.listForRuns(this.chainRunIds(taskId));
+  async listForTask(taskId: string): Promise<ToolEffect[]> {
+    return await this.listForRuns(await this.chainRunIds(taskId));
   }
 
   /**
@@ -348,20 +358,25 @@ export class ToolEffectsStore {
    * turn `uncertain` (a later settle by the unwinding call leaves them as they
    * are). Returns the rows changed.
    */
-  settleUnapproved(runIds: readonly string[], approvalIds: readonly string[]): number {
+  async settleUnapproved(
+    runIds: readonly string[],
+    approvalIds: readonly string[],
+  ): Promise<number> {
     if (runIds.length === 0 || approvalIds.length === 0) return 0;
     const now = this.#clock.now();
     let changed = 0;
     for (let start = 0; start < approvalIds.length; start += 200) {
       const chunk = approvalIds.slice(start, start + 200);
-      changed += this.#db
-        .prepare(
-          `update tool_effects set status = 'denied', settled_at = ?
+      changed += (
+        await this.#db
+          .prepare(
+            `update tool_effects set status = 'denied', settled_at = ?
             where status in ('executing', 'intended')
               and approval_id in (${chunk.map(() => '?').join(', ')})
               and run_id in (${runIds.map(() => '?').join(', ')})`,
-        )
-        .run(now, ...chunk, ...runIds).changes;
+          )
+          .run(now, ...chunk, ...runIds)
+      ).changes;
     }
     return changed;
   }
@@ -375,24 +390,28 @@ export class ToolEffectsStore {
    * every live row (startup — nothing is live yet). Idempotent. Returns the
    * rows changed.
    */
-  markExecutingUncertain(runIds?: readonly string[]): number {
+  async markExecutingUncertain(runIds?: readonly string[]): Promise<number> {
     const now = this.#clock.now();
-    const update = (where: string, params: readonly string[]) =>
-      this.#db
-        .prepare(
-          `update tool_effects set status = 'denied', settled_at = ? where status = 'intended'${where}`,
-        )
-        .run(now, ...params).changes +
-      this.#db
-        .prepare(
-          `update tool_effects set status = 'uncertain', settled_at = ? where status = 'executing'${where}`,
-        )
-        .run(now, ...params).changes;
-    if (runIds === undefined) return update('', []);
+    const update = async (where: string, params: readonly string[]) =>
+      (
+        await this.#db
+          .prepare(
+            `update tool_effects set status = 'denied', settled_at = ? where status = 'intended'${where}`,
+          )
+          .run(now, ...params)
+      ).changes +
+      (
+        await this.#db
+          .prepare(
+            `update tool_effects set status = 'uncertain', settled_at = ? where status = 'executing'${where}`,
+          )
+          .run(now, ...params)
+      ).changes;
+    if (runIds === undefined) return await update('', []);
     let changed = 0;
     for (let start = 0; start < runIds.length; start += 200) {
       const chunk = runIds.slice(start, start + 200);
-      changed += update(` and run_id in (${chunk.map(() => '?').join(', ')})`, chunk);
+      changed += await update(` and run_id in (${chunk.map(() => '?').join(', ')})`, chunk);
     }
     return changed;
   }

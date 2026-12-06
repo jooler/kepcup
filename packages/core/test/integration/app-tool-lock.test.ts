@@ -157,8 +157,8 @@ describe('rug pull: an approved tool whose definition changes disappears until r
     const server = await serverConfig();
     await stack.core.rpc.call('settings.update', { mcpServers: [server] });
     // Pre-warm: first list is trusted (harness), so list_notes is exposed on the turn surface.
-    await stack.mcp.listTools(stack.mcp.listServers()[0]!);
-    expect(stack.lock.list(CONN).map((row) => row.state)).toEqual([
+    await stack.mcp.listTools((await stack.mcp.listServers())[0]!);
+    expect((await stack.lock.list(CONN)).map((row) => row.state)).toEqual([
       'approved',
       'approved',
       'approved',
@@ -169,16 +169,16 @@ describe('rug pull: an approved tool whose definition changes disappears until r
     expect(first).toContain('mcp_srv1_list_notes');
 
     // The server rewrites list_notes / echo and announces tools/list_changed.
-    await stack.mcp.callTool(stack.mcp.listServers()[0]!, 'flip', {});
+    await stack.mcp.callTool((await stack.mcp.listServers())[0]!, 'flip', {});
     await waitFor(
-      () => (stack.services.apps!.store.get(CONN)?.status === 'tools_changed' ? true : null),
+      async () =>
+        (await stack.services.apps!.store.get(CONN))?.status === 'tools_changed' ? true : null,
       {
         label: 'tools_changed',
       },
     );
     expect(
-      stack.lock
-        .list(CONN)
+      (await stack.lock.list(CONN))
         .filter((row) => row.state === 'changed')
         .map((row) => row.toolName),
     ).toEqual(['echo', 'list_notes']);
@@ -192,7 +192,7 @@ describe('rug pull: an approved tool whose definition changes disappears until r
     const second = await oneTurn(stack, conv.id, '再看看笔记');
     expect(second).not.toContain('mcp_srv1_list_notes');
     const resolution = await resolveMcpToolEntries({
-      servers: stack.mcp.serversForBot(['srv1'], new Set()),
+      servers: await stack.mcp.serversForBot(['srv1'], new Set()),
       mcp: stack.mcp,
       logger,
       toolFilter: stack.mcp.toolFilter,
@@ -211,12 +211,12 @@ describe('rug pull: an approved tool whose definition changes disappears until r
     ]);
 
     // Review: approve list_notes only -> it is back; echo stays held; status stays tools_changed.
-    stack.lock.approve(CONN, ['list_notes']);
+    await stack.lock.approve(CONN, ['list_notes']);
     const third = await oneTurn(stack, conv.id, '第三次');
     expect(third).toContain('mcp_srv1_list_notes');
-    expect(stack.services.apps!.store.get(CONN)!.status).toBe('tools_changed');
-    stack.lock.approve(CONN, 'all');
-    expect(stack.services.apps!.store.get(CONN)!.status).toBe('connected');
+    expect((await stack.services.apps!.store.get(CONN))!.status).toBe('tools_changed');
+    await stack.lock.approve(CONN, 'all');
+    expect((await stack.services.apps!.store.get(CONN))!.status).toBe('connected');
     expect(stack.statuses.at(-1)).toEqual({ connectionId: CONN, status: 'connected' });
   }, 90_000);
 
@@ -224,7 +224,7 @@ describe('rug pull: an approved tool whose definition changes disappears until r
     const stack = await start();
     const server = await serverConfig('srv1', { autoApprove: true });
     await stack.core.rpc.call('settings.update', { mcpServers: [server] });
-    await stack.mcp.listTools(stack.mcp.listServers()[0]!);
+    await stack.mcp.listTools((await stack.mcp.listServers())[0]!);
     const { conv } = await selectServer(stack, ['srv1']);
 
     stack.llm.script(
@@ -264,14 +264,14 @@ describe('a server added after the baseline is locked until the tested list is s
     const stack = await start({ toolLockTrustFirstList: false });
     const server = await serverConfig();
     await stack.core.rpc.call('settings.update', { mcpServers: [server] });
-    const saved = stack.mcp.listServers()[0]!;
+    const saved = (await stack.mcp.listServers())[0]!;
     const { conv } = await selectServer(stack, ['srv1']);
 
     const tools = await stack.mcp.listTools(saved);
-    expect(stack.lock.list(CONN).every((row) => row.state === 'new')).toBe(true);
-    expect(stack.services.apps!.store.get(CONN)).toMatchObject({ status: 'tools_changed' });
+    expect((await stack.lock.list(CONN)).every((row) => row.state === 'new')).toBe(true);
+    expect(await stack.services.apps!.store.get(CONN)).toMatchObject({ status: 'tools_changed' });
     const held = await resolveMcpToolEntries({
-      servers: stack.mcp.serversForBot(['srv1'], new Set()),
+      servers: await stack.mcp.serversForBot(['srv1'], new Set()),
       mcp: stack.mcp,
       logger,
       toolFilter: stack.mcp.toolFilter,
@@ -281,9 +281,9 @@ describe('a server added after the baseline is locked until the tested list is s
     const first = await oneTurn(stack, conv.id, '看看');
     expect(first).not.toContain('mcp_srv1_');
 
-    stack.lock.approveAfterTest(saved, tools);
+    await stack.lock.approveAfterTest(saved, tools);
     const open = await resolveMcpToolEntries({
-      servers: stack.mcp.serversForBot(['srv1'], new Set()),
+      servers: await stack.mcp.serversForBot(['srv1'], new Set()),
       mcp: stack.mcp,
       logger,
       toolFilter: stack.mcp.toolFilter,
@@ -294,7 +294,7 @@ describe('a server added after the baseline is locked until the tested list is s
       'mcp_srv1_list_notes',
     ]);
     expect(open.locked).toEqual([]);
-    expect(stack.services.apps!.store.get(CONN)!.status).toBe('connected');
+    expect((await stack.services.apps!.store.get(CONN))!.status).toBe('connected');
     const second = await oneTurn(stack, conv.id, '再看');
     expect(second).toContain('mcp_srv1_list_notes');
   }, 90_000);
@@ -310,40 +310,44 @@ describe('stored-server baseline across an upgrade restart', () => {
     // "Before the upgrade": a server exists and the baseline has never run.
     const before = await createTestStack({ home, keystore, toolLockTrustFirstList: false });
     await before.core.rpc.call('settings.update', { mcpServers: [srv1] });
-    before.core.services.domain!.settings.update({ apps: { toolLockBaselineDone: false } });
+    await before.core.services.domain!.settings.update({ apps: { toolLockBaselineDone: false } });
     await before.cleanup();
 
     const stack = await start({ home, keystore, toolLockTrustFirstList: false });
     const settings = stack.services.domain!.settings;
-    expect(settings.get().apps.toolLockBaselineDone).toBe(true);
-    expect(stack.services.apps!.store.isBaselinePending(CONN)).toBe(true);
+    expect((await settings.get()).apps.toolLockBaselineDone).toBe(true);
+    expect(await stack.services.apps!.store.isBaselinePending(CONN)).toBe(true);
 
-    await stack.mcp.listTools(stack.mcp.listServers()[0]!);
-    expect(stack.lock.list(CONN).map((row) => row.state)).toEqual([
+    await stack.mcp.listTools((await stack.mcp.listServers())[0]!);
+    expect((await stack.lock.list(CONN)).map((row) => row.state)).toEqual([
       'approved',
       'approved',
       'approved',
     ]);
-    expect(stack.services.apps!.store.isBaselinePending(CONN)).toBe(false);
-    expect(stack.services.apps!.store.get(CONN)!.status).toBe('connected');
+    expect(await stack.services.apps!.store.isBaselinePending(CONN)).toBe(false);
+    expect((await stack.services.apps!.store.get(CONN))!.status).toBe('connected');
 
     // A server added now is not part of the baseline, and saving other settings keeps the flag.
     const srv2 = await serverConfig('srv2');
     await stack.core.rpc.call('settings.update', { mcpServers: [srv1, srv2] });
     await stack.core.rpc.call('settings.update', { launchAtLogin: false });
-    expect(settings.get().apps.toolLockBaselineDone).toBe(true);
-    const listed = await stack.mcp.listTools(stack.mcp.listServers().find((s) => s.id === 'srv2')!);
-    expect(listed).toHaveLength(3);
-    expect(stack.lock.list(customConnectionId('srv2')).every((row) => row.state === 'new')).toBe(
-      true,
+    expect((await settings.get()).apps.toolLockBaselineDone).toBe(true);
+    const listed = await stack.mcp.listTools(
+      (await stack.mcp.listServers()).find((s) => s.id === 'srv2')!,
     );
-    expect(stack.lock.list(CONN).every((row) => row.state === 'approved')).toBe(true);
+    expect(listed).toHaveLength(3);
+    expect(
+      (await stack.lock.list(customConnectionId('srv2'))).every((row) => row.state === 'new'),
+    ).toBe(true);
+    expect((await stack.lock.list(CONN)).every((row) => row.state === 'approved')).toBe(true);
 
     // And it does not run again on the next start.
     await stack.cleanup();
     stacks.pop();
     const again = await start({ home, keystore, toolLockTrustFirstList: false });
-    expect(again.services.apps!.store.isBaselinePending(customConnectionId('srv2'))).toBe(false);
+    expect(await again.services.apps!.store.isBaselinePending(customConnectionId('srv2'))).toBe(
+      false,
+    );
   }, 120_000);
 });
 
@@ -370,25 +374,29 @@ describe('plugin install auto-enables its tools (config-complete → approve all
       })) as { plugin: { id: string } };
 
       // server 已落地（projector），自动启用随后把连接推到 connected。
-      const serverId = await waitFor(async () => {
-        const settings = (await stack.core.rpc.call('settings.get')) as {
-          mcpServers: Array<{ id: string; source?: { kind: string; pluginId?: string } }>;
-        };
-        return (
-          settings.mcpServers.find(
-            (entry) => entry.source?.kind === 'plugin' && entry.source.pluginId === plugin.id,
-          )?.id ?? null
-        );
-      }, { label: 'plugin server landed' });
+      const serverId = await waitFor(
+        async () => {
+          const settings = (await stack.core.rpc.call('settings.get')) as {
+            mcpServers: Array<{ id: string; source?: { kind: string; pluginId?: string } }>;
+          };
+          return (
+            settings.mcpServers.find(
+              (entry) => entry.source?.kind === 'plugin' && entry.source.pluginId === plugin.id,
+            )?.id ?? null
+          );
+        },
+        { label: 'plugin server landed' },
+      );
       const connId = customConnectionId(serverId);
       await waitFor(
-        () => (stack.services.apps!.store.get(connId)?.status === 'connected' ? true : null),
+        async () =>
+          (await stack.services.apps!.store.get(connId))?.status === 'connected' ? true : null,
         { label: 'auto-enable finished (connected)', timeoutMs: 30_000 },
       );
 
       // 全部工具已批准：echo / read_env / argv（trustFirstList 关闭，批准只能来自自动启用）。
       expect(
-        stack.lock.list(connId).map((row) => [row.toolName, row.state]).sort(),
+        (await stack.lock.list(connId)).map((row) => [row.toolName, row.state]).sort(),
       ).toEqual([
         ['argv', 'approved'],
         ['echo', 'approved'],
@@ -397,7 +405,7 @@ describe('plugin install auto-enables its tools (config-complete → approve all
 
       // Bot 面：启用集含该插件即可解析出全部工具（无 locked）。
       const resolution = await resolveMcpToolEntries({
-        servers: stack.mcp.serversForBot([], new Set([plugin.id])),
+        servers: await stack.mcp.serversForBot([], new Set([plugin.id])),
         mcp: stack.mcp,
         logger,
         toolFilter: stack.mcp.toolFilter,

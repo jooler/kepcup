@@ -19,6 +19,8 @@ import { SCHEDULE_CREATED_EVENT, type Message, type Run } from '@kepcup/shared';
 import { createMemoryKeystore, type CoreHarness, type ScheduleService } from '@kepcup/core';
 import { nextLocalMidnight } from '../../src/memory/local-date.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 /**
  * P10 主动消息与调度（集成）。时间全部走 TestClock + 虚拟定时器：任务的
  * 定时器、fire job 的 run_after、护栏的重试时刻都以虚拟时钟计算，测试中
@@ -31,14 +33,20 @@ import { nextLocalMidnight } from '../../src/memory/local-date.js';
  * 匹配 JSON.stringify 后的文本，引号被转义，永远匹配不到带引号的子串。
  */
 
-function schedulesOf(stack: { core: { services: { schedules: ScheduleService | null } } }): ScheduleService {
+function schedulesOf(stack: {
+  core: { services: { schedules: ScheduleService | null } };
+}): ScheduleService {
   const service = stack.core.services.schedules;
   if (service === null) throw new Error('schedule service not wired');
   return service;
 }
 
 /** Waits for a completed scheduled response run (any bot) in the conversation. */
-function waitForScheduledRun(core: CoreHarness, conversationId: string, timeoutMs = 15_000): Promise<Run> {
+function waitForScheduledRun(
+  core: CoreHarness,
+  conversationId: string,
+  timeoutMs = 15_000,
+): Promise<Run> {
   return waitFor(
     async () => {
       const result = (await core.rpc.call('runs.list', { conversationId, limit: 100 })) as {
@@ -46,7 +54,8 @@ function waitForScheduledRun(core: CoreHarness, conversationId: string, timeoutM
       };
       return (
         result.runs.find(
-          (r) => r.triggerReason === 'scheduled' && r.loopType === 'turn' && r.status === 'completed',
+          (r) =>
+            r.triggerReason === 'scheduled' && r.loopType === 'turn' && r.status === 'completed',
         ) ?? null
       );
     },
@@ -110,12 +119,18 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           .expect((req) => req.lastUserText().includes('<trigger reason="scheduled"'))
           .replyText('时间到啦，该喝水了'),
       ]);
-      stack.llm.script('mock-light', [step().replyJson(emptyReflection()), step().replyJson(emptyReflection())]);
+      stack.llm.script('mock-light', [
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+      ]);
 
       await sendDrafts(stack.core, conv.id, [{ text: '帮我定个提醒：一分钟内提醒喝水' }]);
       await waitFor(
         async () => {
-          const result = (await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as {
+          const result = (await stack.core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 50,
+          })) as {
             runs: Run[];
           };
           return result.runs.find((r) => r.status === 'completed' && r.loopType === 'turn') ?? null;
@@ -124,7 +139,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       );
 
       const service = schedulesOf(stack);
-      const [row] = service.listForBotInConversation(bot.id, conv.id);
+      const [row] = await service.listForBotInConversation(bot.id, conv.id);
       expect(row).toBeDefined();
       expect(row!.kind).toBe('once');
       expect(row!.nextFireAt).toBe(clock.now() + 60_000);
@@ -141,9 +156,11 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       expect(fireRequest!.lastUserText()).toContain('schedule_id="sch_');
       expect(stack.llm.requestBodiesContain('定时任务触发：提醒喝水')).toBe(true);
       const messages = await listMessages(stack.core, conv.id);
-      expect(messages.some((m) => m.senderType === 'bot' && m.content.text === '时间到啦，该喝水了')).toBe(true);
+      expect(
+        messages.some((m) => m.senderType === 'bot' && m.content.text === '时间到啦，该喝水了'),
+      ).toBe(true);
 
-      const done = service.store.get(row!.id);
+      const done = await service.store.get(row!.id);
       expect(done?.status).toBe('done');
       expect(done?.nextFireAt).toBeNull();
       expect(done?.lastFiredAt).not.toBeNull();
@@ -172,12 +189,18 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           .expect((req) => req.lastUserText().includes('承诺到期：周五之前把反馈整理给用户'))
           .replyText('到时间了：这是整理好的反馈'),
       ]);
-      stack.llm.script('mock-light', [step().replyJson(emptyReflection()), step().replyJson(emptyReflection())]);
+      stack.llm.script('mock-light', [
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+      ]);
 
       await sendDrafts(stack.core, conv.id, [{ text: '答应你周五之前给反馈，到时提醒我' }]);
       await waitFor(
         async () => {
-          const result = (await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as {
+          const result = (await stack.core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 50,
+          })) as {
             runs: Run[];
           };
           return result.runs.find((r) => r.status === 'completed' && r.loopType === 'turn') ?? null;
@@ -192,7 +215,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const commitment = items.items.find((i) => i.kind === 'commitment');
       expect(commitment).toBeDefined();
       // 承诺联动：自动创建一次性任务并写 commitment_id（P10 任务 6）。
-      const rows = service.listForBotInConversation(bot.id, conv.id);
+      const rows = await service.listForBotInConversation(bot.id, conv.id);
       const linked = rows.find((r) => r.commitmentId === commitment!.id);
       expect(linked).toBeDefined();
       expect(linked!.kind).toBe('once');
@@ -210,7 +233,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         items: Array<{ id: string; status: string }>;
       };
       expect(after.items.find((i) => i.id === commitment!.id)?.status).toBe('void');
-      expect(service.store.get(linked!.id)).toBeNull();
+      expect(await service.store.get(linked!.id)).toBeNull();
     } finally {
       await stack.cleanup();
     }
@@ -227,14 +250,14 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const service = schedulesOf(stack);
 
       const onceAt = clock.now() + 60_000;
-      service.createOnce({
+      await service.createOnce({
         botId: onceBot.id,
         conversationId: onceConv.id,
         runAt: onceAt,
         note: '喝水提醒',
       });
       const cronStart = clock.now();
-      service.createCron({
+      await service.createCron({
         botId: cronBot.id,
         conversationId: cronConv.id,
         expression: '0 * * * *',
@@ -249,7 +272,10 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           .expect((req) => req.lastUserText().includes('late_by="2 小时"'))
           .replyText('错过的整点提醒补一次'),
       ]);
-      stack.llm.script('mock-light', [step().replyJson(emptyReflection()), step().replyJson(emptyReflection())]);
+      stack.llm.script('mock-light', [
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+      ]);
 
       // 休眠：停掉定时器（OS 休眠期间定时器不走），时钟前进 3 小时。
       service.disarmTimerForTest();
@@ -276,18 +302,21 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       expect(cronRequest).toBeDefined();
       expect(cronRequest!.lastUserText()).toContain('late_by="2 小时"');
 
-      const cronRuns = (await stack.core.rpc.call('runs.list', { conversationId: cronConv.id, limit: 100 })) as {
+      const cronRuns = (await stack.core.rpc.call('runs.list', {
+        conversationId: cronConv.id,
+        limit: 100,
+      })) as {
         runs: Run[];
       };
       expect(
         cronRuns.runs.filter((r) => r.triggerReason === 'scheduled' && r.loopType === 'turn'),
       ).toHaveLength(1);
       // 周期任务从 now 之后的第一个整点继续。
-      const cronRow = service.listForBotInConversation(cronBot.id, cronConv.id)[0];
+      const cronRow = (await service.listForBotInConversation(cronBot.id, cronConv.id))[0];
       expect(cronRow?.nextFireAt).toBe(cronStart + 4 * 60 * 60_000); // 08:00Z
-      const onceRow = service.listForBotInConversation(onceBot.id, onceConv.id)[0];
+      const onceRow = (await service.listForBotInConversation(onceBot.id, onceConv.id))[0];
       expect(onceRow).toBeUndefined(); // 一次性任务触发后 done，不再列出
-      expect(service.store.listActive().find((r) => r.id === cronRow?.id)).toBeDefined();
+      expect((await service.store.listActive()).find((r) => r.id === cronRow?.id)).toBeDefined();
     } finally {
       await stack.cleanup();
     }
@@ -307,7 +336,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const bot = await makeBot(stack.core, '阿远');
       const conv = await openDirect(stack.core, bot.id);
       // 一年后的任务：原始延迟 > 2^31-1 ms，Node 会把 setTimeout 钳到 1ms。
-      schedulesOf(stack).createOnce({
+      await schedulesOf(stack).createOnce({
         botId: bot.id,
         conversationId: conv.id,
         runAt: clock.now() + 400 * 24 * 60 * 60_000,
@@ -345,10 +374,14 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         id: quietBot.id,
         profile: {
           ...quietBot.profile,
-          behavior: { proactive: true, quiet_hours: [wallTime(quietStartMs), wallTime(quietEndMs)], max_proactive_per_day: null },
+          behavior: {
+            proactive: true,
+            quiet_hours: [wallTime(quietStartMs), wallTime(quietEndMs)],
+            max_proactive_per_day: null,
+          },
         },
       });
-      service.createOnce({
+      await service.createOnce({
         botId: quietBot.id,
         conversationId: quietConv.id,
         runAt: clock.now() + 40 * 60_000, // 窗口内
@@ -369,29 +402,33 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           .expect((req) => req.lastUserText().includes('不用回复的任务'))
           .replyText('第二次触发，这次回复了'),
       ]);
-      stack.llm.script(
-        'mock-light',
-        [step().replyJson(emptyReflection()), step().replyJson(emptyReflection()), step().replyJson(emptyReflection()), step().replyJson(emptyReflection())],
-      );
+      stack.llm.script('mock-light', [
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+      ]);
 
       clock.advance(40 * 60_000);
       await expectNoScheduledRun(stack.core, quietConv.id);
       // 推迟由异步 schedule_fire 任务落地（jobs runner 有轮询延迟，慢 runner
       // 上会先到断言）：轮询推迟态而不是吃固定睡窗。
       const deferred = await waitFor(
-        () => {
-          const row = service.listForBotInConversation(quietBot.id, quietConv.id)[0];
+        async () => {
+          const row = (await service.listForBotInConversation(quietBot.id, quietConv.id))[0];
           return row !== undefined && row.nextFireAt !== null ? row : null;
         },
         { label: 'quiet-hours deferral' },
       );
       expect(deferred.status).toBe('active');
       // 推迟目标 ≈ 免打扰结束时刻（90 分钟处，±2 分钟容忍跨时区取整）
-      expect(Math.abs(deferred.nextFireAt! - (clock.now() - 40 * 60_000 + 90 * 60_000))).toBeLessThanOrEqual(
-        2 * 60_000,
-      );
+      expect(
+        Math.abs(deferred.nextFireAt! - (clock.now() - 40 * 60_000 + 90 * 60_000)),
+      ).toBeLessThanOrEqual(2 * 60_000);
       // 列表 API 给出推迟原因（任务 7 界面口径）
-      const listed = (await stack.core.rpc.call('schedules.list', { conversationId: quietConv.id })) as {
+      const listed = (await stack.core.rpc.call('schedules.list', {
+        conversationId: quietConv.id,
+      })) as {
         schedules: Array<{ deferredReason: string | null }>;
       };
       expect(listed.schedules[0]?.deferredReason).toBe('免打扰时段');
@@ -411,17 +448,17 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           behavior: { proactive: true, quiet_hours: null, max_proactive_per_day: 1 },
         },
       });
-      const runs = stack.core.services.runsDb!;
+      const runs = rawRuns(stack.core.services);
       // 种一条今天已完成且发出过消息的 scheduled 执行 → 该 Bot 计数 = 1。
       // （runs.db 是全局的：按 bot 过滤，避免把上面静音 Bot 的 run 计进来。）
-      const seed = stack.core.services.domain!.runs.create({
+      const seed = await stack.core.services.domain!.runs.create({
         botId: capBot.id,
         conversationId: capConv.id,
         loopType: 'turn',
         triggerReason: 'scheduled',
         triggerMessageIds: [],
       });
-      stack.core.services.domain!.runs.update(seed.id, {
+      await stack.core.services.domain!.runs.update(seed.id, {
         status: 'completed',
         outputMessageIds: ['msg_seed'],
       });
@@ -429,7 +466,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         runs.prepare('select count(*) as n from runs where bot_id = ?').get(capBot.id),
       ).toMatchObject({ n: 1 });
 
-      service.createOnce({
+      await service.createOnce({
         botId: capBot.id,
         conversationId: capConv.id,
         runAt: clock.now() + 5 * 60_000,
@@ -438,8 +475,8 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       clock.advance(5 * 60_000);
       await expectNoScheduledRun(stack.core, capConv.id, 1200, [seed.id]);
       const capDeferred = await waitFor(
-        () => {
-          const row = service.listForBotInConversation(capBot.id, capConv.id)[0];
+        async () => {
+          const row = (await service.listForBotInConversation(capBot.id, capConv.id))[0];
           return row !== undefined && row.nextFireAt !== null ? row : null;
         },
         { label: 'daily-cap deferral' },
@@ -449,11 +486,11 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const capListed = (await stack.core.rpc.call('schedules.list', {})) as {
         schedules: Array<{ deferredReason: string | null }>;
       };
-      expect(
-        capListed.schedules.find((s) => s.deferredReason !== null)?.deferredReason,
-      ).toBe('今日主动消息已达上限');
+      expect(capListed.schedules.find((s) => s.deferredReason !== null)?.deferredReason).toBe(
+        '今日主动消息已达上限',
+      );
       // 清掉推迟的任务，避免虚拟时钟继续前进时它再次尝试
-      service.cancel(capDeferred!.id);
+      await service.cancel(capDeferred!.id);
 
       // --- skip_reply 不计数：不发消息的执行不占每日上限 ---
       const skipBot = await makeBot(stack.core, '阿跳');
@@ -465,7 +502,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           behavior: { proactive: true, quiet_hours: null, max_proactive_per_day: 1 },
         },
       });
-      service.createOnce({
+      await service.createOnce({
         botId: skipBot.id,
         conversationId: skipConv.id,
         runAt: clock.now() + 5 * 60_000,
@@ -477,7 +514,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const skipMessages = await listMessages(stack.core, skipConv.id);
       expect(skipMessages.filter((m) => m.senderType === 'bot')).toHaveLength(0);
       // 第一次执行 skip_reply 后计数仍为 0 → 第二次任务照常触发
-      service.createOnce({
+      await service.createOnce({
         botId: skipBot.id,
         conversationId: skipConv.id,
         runAt: clock.now() + 5 * 60_000,
@@ -486,11 +523,15 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       clock.advance(5 * 60_000);
       await waitFor(
         async () => {
-          const result = (await stack.core.rpc.call('runs.list', { conversationId: skipConv.id, limit: 100 })) as {
+          const result = (await stack.core.rpc.call('runs.list', {
+            conversationId: skipConv.id,
+            limit: 100,
+          })) as {
             runs: Run[];
           };
           const scheduled = result.runs.filter(
-            (r) => r.triggerReason === 'scheduled' && r.loopType === 'turn' && r.status === 'completed',
+            (r) =>
+              r.triggerReason === 'scheduled' && r.loopType === 'turn' && r.status === 'completed',
           );
           return scheduled.length >= 2 ? true : null;
         },
@@ -515,7 +556,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         },
       });
       const service = schedulesOf(stack);
-      service.createOnce({
+      await service.createOnce({
         botId: bot.id,
         conversationId: conv.id,
         runAt: clock.now() + 60_000,
@@ -526,7 +567,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
 
       clock.advance(60_000);
       await expectNoScheduledRun(stack.core, conv.id);
-      const row = service.listForBotInConversation(bot.id, conv.id)[0];
+      const row = (await service.listForBotInConversation(bot.id, conv.id))[0];
       expect(row).toBeDefined();
       expect(row!.status).toBe('active');
       // 护栏推迟（周期性重试），任务没有被丢弃
@@ -534,7 +575,9 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const listed = (await stack.core.rpc.call('schedules.list', {})) as {
         schedules: Array<{ deferredReason: string | null }>;
       };
-      expect(listed.schedules.find((s) => s.id === row!.id)?.deferredReason).toBe('该 Bot 已关闭主动消息');
+      expect(listed.schedules.find((s) => s.id === row!.id)?.deferredReason).toBe(
+        '该 Bot 已关闭主动消息',
+      );
 
       // 再过一个重试周期仍然不触发
       clock.advance(30 * 60_000);
@@ -558,13 +601,13 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const victimConv = await openDirect(stack.core, victim.id);
       const service = schedulesOf(stack);
 
-      service.createOnce({
+      await service.createOnce({
         botId: member.id,
         conversationId: group.id,
         runAt: clock.now() + 60 * 60_000,
         note: '群里的任务',
       });
-      service.createCron({
+      await service.createCron({
         botId: victim.id,
         conversationId: victimConv.id,
         expression: '0 9 * * *',
@@ -572,35 +615,40 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       });
 
       // 移出群：该 Bot 在此群的任务取消（03-data-model 从群中移除 Bot）。
-      await stack.core.rpc.call('projects.removeMember', { conversationId: group.id, botId: member.id });
-      const memberRows = service.store.listActiveForBotInConversation(member.id, group.id);
+      await stack.core.rpc.call('projects.removeMember', {
+        conversationId: group.id,
+        botId: member.id,
+      });
+      const memberRows = await service.store.listActiveForBotInConversation(member.id, group.id);
       expect(memberRows).toHaveLength(0);
-      const cancelled = service.store
-        .listActive()
-        .find((r) => r.botId === member.id && r.conversationId === group.id);
+      const cancelled = (await service.store.listActive()).find(
+        (r) => r.botId === member.id && r.conversationId === group.id,
+      );
       expect(cancelled).toBeUndefined();
       // store 行状态为 cancelled（保留可追溯）
-      const allForGroup = stack.core.services.mainDb!
+      const allForGroup = rawMain(stack.core.services)
         .prepare('select status from schedules where bot_id = ? and conversation_id = ?')
         .all(member.id, group.id) as Array<{ status: string }>;
       expect(allForGroup).toEqual([{ status: 'cancelled' }]);
 
       // 删除 Bot：任务删除（03-data-model 删除 Bot）。
-      service.createOnce({
+      await service.createOnce({
         botId: victim.id,
         conversationId: victimConv.id,
         runAt: clock.now() + 30 * 60_000,
         note: '即将随 Bot 删除',
       });
-      expect(service.listForBotInConversation(victim.id, victimConv.id).length).toBe(2);
+      expect((await service.listForBotInConversation(victim.id, victimConv.id)).length).toBe(2);
       await stack.core.rpc.call('bots.delete', { id: victim.id });
-      const victimRows = stack.core.services.mainDb!
+      const victimRows = rawMain(stack.core.services)
         .prepare('select count(*) as n from schedules where bot_id = ?')
         .get(victim.id) as { n: number };
       expect(victimRows.n).toBe(0);
       // 该 Bot 的 schedule_fire jobs 也被取消
-      const victimJobs = stack.core.services.mainDb!
-        .prepare("select count(*) as n from jobs where bot_id = ? and type = 'schedule_fire' and status in ('pending','running')")
+      const victimJobs = rawMain(stack.core.services)
+        .prepare(
+          "select count(*) as n from jobs where bot_id = ? and type = 'schedule_fire' and status in ('pending','running')",
+        )
         .get(victim.id) as { n: number };
       expect(victimJobs.n).toBe(0);
     } finally {
@@ -642,11 +690,18 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
 
       // 免打扰时段内投递事件：系统消息立即落库，响应触发推迟到时段结束。
-      stack.core.services.orchestrator!.deliverEventToBot(bot.id, conv.id, 'deploy_done', '部署完成了');
+      stack.core.services.orchestrator!.deliverEventToBot(
+        bot.id,
+        conv.id,
+        'deploy_done',
+        '部署完成了',
+      );
       await waitFor(
         async () => {
           const messages = await listMessages(stack.core, conv.id);
-          return messages.some((m) => m.kind === 'system_event' && m.content.event === 'deploy_done')
+          return messages.some(
+            (m) => m.kind === 'system_event' && m.content.event === 'deploy_done',
+          )
             ? true
             : null;
         },
@@ -655,17 +710,25 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       await expectNoScheduledRun(stack.core, conv.id, 600);
       // 注意：事件触发不受每日上限，但受免打扰约束——推迟期间无响应 run。
       expect(
-        ((await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as { runs: Run[] })
-          .runs.filter((r) => r.triggerReason === 'event'),
+        (
+          (await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as {
+            runs: Run[];
+          }
+        ).runs.filter((r) => r.triggerReason === 'event'),
       ).toHaveLength(0);
 
       clock.advance(31 * 60_000);
       const eventRun = await waitFor(
         async () => {
-          const result = (await stack.core.rpc.call('runs.list', { conversationId: conv.id, limit: 50 })) as {
+          const result = (await stack.core.rpc.call('runs.list', {
+            conversationId: conv.id,
+            limit: 50,
+          })) as {
             runs: Run[];
           };
-          return result.runs.find((r) => r.triggerReason === 'event' && r.status === 'completed') ?? null;
+          return (
+            result.runs.find((r) => r.triggerReason === 'event' && r.status === 'completed') ?? null
+          );
         },
         { label: 'deferred event run completed' },
       );
@@ -673,13 +736,15 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
 
       // --- schedules.list / schedules.cancel RPC ---
       const service = schedulesOf(stack);
-      const created = service.createOnce({
+      const created = await service.createOnce({
         botId: bot.id,
         conversationId: conv.id,
         runAt: clock.now() + 60 * 60_000,
         note: '用户可取消的任务',
       });
-      const listOut = (await stack.core.rpc.call('schedules.list', { conversationId: conv.id })) as {
+      const listOut = (await stack.core.rpc.call('schedules.list', {
+        conversationId: conv.id,
+      })) as {
         schedules: Array<{ id: string; botName: string | null; note: string; status: string }>;
       };
       expect(listOut.schedules.find((s) => s.id === created.id)).toMatchObject({
@@ -688,7 +753,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         status: 'active',
       });
       await stack.core.rpc.call('schedules.cancel', { id: created.id });
-      expect(service.store.get(created.id)?.status).toBe('cancelled');
+      expect((await service.store.get(created.id))?.status).toBe('cancelled');
     } finally {
       await stack.cleanup();
     }
@@ -702,7 +767,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const outsider = await makeBot(stack.core, '阿客');
       const group = await makeProject(stack.core, '共有群', [owner.id, outsider.id]);
       const service = schedulesOf(stack);
-      const created = service.createOnce({
+      const created = await service.createOnce({
         botId: owner.id,
         conversationId: group.id,
         runAt: clock.now() + 60 * 60_000,
@@ -710,21 +775,21 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       });
 
       // 非 owner（同对话的另一 Bot）取消：拒绝，行完全不变
-      const stolen = service.cancelOwn(outsider.id, created.id);
+      const stolen = await service.cancelOwn(outsider.id, created.id);
       expect(stolen.ok).toBe(false);
       expect(stolen.message).toBe('定时任务不存在，或不是你创建的任务');
-      const afterSteal = service.store.get(created.id);
+      const afterSteal = await service.store.get(created.id);
       expect(afterSteal?.status).toBe('active');
       expect(afterSteal?.nextFireAt).toBe(created.nextFireAt);
       // 不存在的 id 与非 owner 同文案（不泄露存在性）
-      expect(service.cancelOwn(outsider.id, 'sch_missing')).toEqual(stolen);
+      expect(await service.cancelOwn(outsider.id, 'sch_missing')).toEqual(stolen);
 
       // owner 自己取消：成功
-      const own = service.cancelOwn(owner.id, created.id);
+      const own = await service.cancelOwn(owner.id, created.id);
       expect(own.ok).toBe(true);
-      expect(service.store.get(created.id)?.status).toBe('cancelled');
+      expect((await service.store.get(created.id))?.status).toBe('cancelled');
       // 已取消的任务再取消：拒绝
-      expect(service.cancelOwn(owner.id, created.id).ok).toBe(false);
+      expect((await service.cancelOwn(owner.id, created.id)).ok).toBe(false);
     } finally {
       await stack.cleanup();
     }
@@ -748,12 +813,24 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       });
       const service = schedulesOf(stack);
       const fireAt = clock.now() + 60_000;
-      const rowA = service.createOnce({ botId: bot.id, conversationId: convA.id, runAt: fireAt, note: '任务一' });
-      const rowB = service.createOnce({ botId: bot.id, conversationId: convB.id, runAt: fireAt, note: '任务二' });
+      const rowA = await service.createOnce({
+        botId: bot.id,
+        conversationId: convA.id,
+        runAt: fireAt,
+        note: '任务一',
+      });
+      const rowB = await service.createOnce({
+        botId: bot.id,
+        conversationId: convB.id,
+        runAt: fireAt,
+        note: '任务二',
+      });
 
       stack.llm.script('mock-main', [
         step()
-          .expect((req) => req.lastUserText().includes('任务一') || req.lastUserText().includes('任务二'))
+          .expect(
+            (req) => req.lastUserText().includes('任务一') || req.lastUserText().includes('任务二'),
+          )
           .replyText('其中一个任务触发了'),
       ]);
       stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
@@ -764,11 +841,17 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const winnerRun = await waitFor(
         async () => {
           for (const convId of [convA.id, convB.id]) {
-            const result = (await stack.core.rpc.call('runs.list', { conversationId: convId, limit: 50 })) as {
+            const result = (await stack.core.rpc.call('runs.list', {
+              conversationId: convId,
+              limit: 50,
+            })) as {
               runs: Run[];
             };
             const run = result.runs.find(
-              (r) => r.triggerReason === 'scheduled' && r.loopType === 'turn' && r.status === 'completed',
+              (r) =>
+                r.triggerReason === 'scheduled' &&
+                r.loopType === 'turn' &&
+                r.status === 'completed',
             );
             if (run) return { convId, run };
           }
@@ -781,17 +864,22 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
 
       // 落选任务的对话里没有 scheduled run，行推迟到次日零点
       await expectNoScheduledRun(stack.core, loserConv.id, 1200);
-      const deferredRow = service.store.get(loserRowId);
+      const deferredRow = await service.store.get(loserRowId);
       expect(deferredRow?.status).toBe('active');
       expect(deferredRow?.nextFireAt).toBe(nextLocalMidnight(clock.now(), machineTimeZone()));
       const listed = (await stack.core.rpc.call('schedules.list', {})) as {
         schedules: Array<{ id: string; deferredReason: string | null }>;
       };
-      expect(listed.schedules.find((s) => s.id === loserRowId)?.deferredReason).toBe('今日主动消息已达上限');
+      expect(listed.schedules.find((s) => s.id === loserRowId)?.deferredReason).toBe(
+        '今日主动消息已达上限',
+      );
       // 全部对话里恰好 1 条 scheduled run（赢家）
       let scheduledRuns = 0;
       for (const convId of [convA.id, convB.id]) {
-        const result = (await stack.core.rpc.call('runs.list', { conversationId: convId, limit: 50 })) as {
+        const result = (await stack.core.rpc.call('runs.list', {
+          conversationId: convId,
+          limit: 50,
+        })) as {
           runs: Run[];
         };
         scheduledRuns += result.runs.filter((r) => r.triggerReason === 'scheduled').length;
@@ -824,7 +912,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
           .replyText('到了'),
       ]);
       stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
-      schedulesOf(stack).createOnce({
+      await schedulesOf(stack).createOnce({
         botId: bot.id,
         conversationId: conv.id,
         runAt: clock.now() + 30_000,
@@ -833,7 +921,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       clock.advance(30_000);
       await waitForScheduledRun(stack.core, conv.id);
 
-      const fireJobs = stack.core.services.mainDb!
+      const fireJobs = rawMain(stack.core.services)
         .prepare("select id from jobs where type = 'schedule_fire'")
         .all() as Array<{ id: string }>;
       expect(fireJobs.length).toBeGreaterThan(0);
@@ -877,21 +965,30 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         },
       });
       // 窗口内投递事件：系统消息立即落库，响应触发推迟为持久化 job
-      first.core.services.orchestrator!.deliverEventToBot(bot.id, conv.id, 'deploy_done', '部署完成了');
+      first.core.services.orchestrator!.deliverEventToBot(
+        bot.id,
+        conv.id,
+        'deploy_done',
+        '部署完成了',
+      );
       await waitFor(
         async () => {
           const messages = await listMessages(first.core, conv.id);
-          return messages.some((m) => m.kind === 'system_event' && m.content.event === 'deploy_done')
+          return messages.some(
+            (m) => m.kind === 'system_event' && m.content.event === 'deploy_done',
+          )
             ? true
             : null;
         },
         { label: 'event message recorded' },
       );
-      const parked = first.core.services.mainDb!
+      const parked = rawMain(first.core.services)
         .prepare("select run_after from jobs where type = 'event_delivery' and status = 'pending'")
         .all() as Array<{ run_after: number }>;
       expect(parked).toHaveLength(1);
-      expect(Math.abs(parked[0]!.run_after - (clock.now() + 30 * 60_000))).toBeLessThanOrEqual(2 * 60_000);
+      expect(Math.abs(parked[0]!.run_after - (clock.now() + 30 * 60_000))).toBeLessThanOrEqual(
+        2 * 60_000,
+      );
 
       // 模拟崩溃/重启：窗口未结束，推迟的投递尚未发生
       await first.core.close();
@@ -914,10 +1011,15 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       clock2.advance(31 * 60_000);
       const eventRun = await waitFor(
         async () => {
-          const result = (await second.core.rpc.call('runs.list', { conversationId: convId, limit: 50 })) as {
+          const result = (await second.core.rpc.call('runs.list', {
+            conversationId: convId,
+            limit: 50,
+          })) as {
             runs: Run[];
           };
-          return result.runs.find((r) => r.triggerReason === 'event' && r.status === 'completed') ?? null;
+          return (
+            result.runs.find((r) => r.triggerReason === 'event' && r.status === 'completed') ?? null
+          );
         },
         { label: 'parked event run completed after restart' },
       );
@@ -937,7 +1039,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const bot = await makeBot(stack.core, '阿卡');
       const conv = await openDirect(stack.core, bot.id);
       const service = schedulesOf(stack);
-      const created = service.createOnce({
+      const created = await service.createOnce({
         botId: bot.id,
         conversationId: conv.id,
         runAt: clock.now() + 60 * 60_000,
@@ -965,7 +1067,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       );
       try {
         await stack.core.rpc.call('schedules.cancel', { id: created.id });
-        expect(service.store.get(created.id)?.status).toBe('cancelled');
+        expect((await service.store.get(created.id))?.status).toBe('cancelled');
 
         // ① DB 侧回执卡已回写
         const after = (await listMessages(stack.core, conv.id)).find((m) => m.id === card.id);

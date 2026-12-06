@@ -5,9 +5,9 @@ import type { Bot, BotProfile } from '@kepcup/shared';
  * 由宿主实现（写库 + `bot.updated` 推送）。
  */
 export interface HandoverBotWriter {
-  get(botId: string): Bot | null;
+  get(botId: string): Promise<Bot | null>;
   /** 读最新 Profile → `mutate` → 写回并推送。 */
-  updateProfile(botId: string, mutate: (profile: BotProfile) => BotProfile): Bot;
+  updateProfile(botId: string, mutate: (profile: BotProfile) => BotProfile): Promise<Bot>;
 }
 
 /** 撤掉 Bot 的某个 MCP server / 连接后中断它用到的运行中任务（W3，同 `bots.update`）。 */

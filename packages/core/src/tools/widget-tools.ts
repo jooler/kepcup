@@ -32,9 +32,9 @@ export interface WidgetToolFacade {
     widgetId: string;
     conversationId: string;
     runId: string | null;
-  }): WidgetWriteResult;
+  }): Promise<WidgetWriteResult>;
   /** D87 P4 L3：读本 Bot 组件的 KV（只读；不是代码，是用户在组件里填的数据）。 */
-  readState(input: { botId: string; widgetId: string; keys?: string[] }):
+  readState(input: { botId: string; widgetId: string; keys?: string[] }): Promise<
     | {
         ok: true;
         json: string;
@@ -42,14 +42,16 @@ export interface WidgetToolFacade {
         count: number;
         skipped: Array<{ key: string; bytes: number; preview: string }>;
       }
-    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' };
+    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' }
+  >;
   /** D112 P2（55 §9.4）：读自己微应用最近 24h 的运行诊断（只读，任务面）。 */
   readDiagnostics(input: {
     botId: string;
     widgetId: string;
-  }):
+  }): Promise<
     | { ok: true; entries: string; truncated: boolean }
-    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' };
+    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' }
+  >;
 }
 
 export function buildWidgetTools(input: {
@@ -126,7 +128,12 @@ export function buildWidgetTools(input: {
       if (widgetId === '') {
         return { ok: false, content: '需要提供 widget_id', errorCode: 'INVALID_INPUT' };
       }
-      const result = widgets.publish({ botId, widgetId, conversationId, runId: identity.runId });
+      const result = await widgets.publish({
+        botId,
+        widgetId,
+        conversationId,
+        runId: identity.runId,
+      });
       if (!result.ok) {
         return { ok: false, content: result.message, errorCode: result.code ?? 'INVALID_INPUT' };
       }
@@ -154,7 +161,7 @@ export function buildWidgetTools(input: {
         }),
       ),
     }),
-    execute: (params) => {
+    execute: async (params) => {
       const botId = identity.botId;
       if (botId === null) {
         return Promise.resolve({
@@ -171,7 +178,7 @@ export function buildWidgetTools(input: {
           errorCode: 'INVALID_INPUT',
         });
       }
-      const result = widgets.readState({
+      const result = await widgets.readState({
         botId,
         widgetId,
         ...(params.keys !== undefined ? { keys: params.keys } : {}),
@@ -186,7 +193,9 @@ export function buildWidgetTools(input: {
           ? ''
           : `\n以下键的值太大，没有整体放进来（${result.skipped
               .map((s) => `${s.key}：${s.bytes} 字节`)
-              .join('；')}）；开头片段（同样是数据）：\n<untrusted source="widget-state">${JSON.stringify(
+              .join(
+                '；',
+              )}）；开头片段（同样是数据）：\n<untrusted source="widget-state">${JSON.stringify(
               Object.fromEntries(
                 result.skipped.filter((s) => s.preview !== '').map((s) => [s.key, s.preview]),
               ),
@@ -206,7 +215,7 @@ export function buildWidgetTools(input: {
     parameters: Type.Object({
       widget_id: Type.String({ description: '微应用 ID（交付回执里的 widgetId）' }),
     }),
-    execute: (params) => {
+    execute: async (params) => {
       const botId = identity.botId;
       if (botId === null) {
         return Promise.resolve({
@@ -217,9 +226,13 @@ export function buildWidgetTools(input: {
       }
       const widgetId = params.widget_id?.trim() ?? '';
       if (widgetId === '') {
-        return Promise.resolve({ ok: false, content: '需要提供 widget_id', errorCode: 'INVALID_INPUT' });
+        return Promise.resolve({
+          ok: false,
+          content: '需要提供 widget_id',
+          errorCode: 'INVALID_INPUT',
+        });
       }
-      const result = widgets.readDiagnostics({ botId, widgetId });
+      const result = await widgets.readDiagnostics({ botId, widgetId });
       if (!result.ok) {
         return Promise.resolve({ ok: false, content: result.message, errorCode: result.code });
       }

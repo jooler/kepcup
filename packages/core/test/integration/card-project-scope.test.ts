@@ -14,6 +14,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * A card chat uses its parent project's wiki, memory origin, reflection
  * owner, and workdir. The same bot's direct chat does not.
@@ -34,17 +36,27 @@ beforeAll(async () => {
   leadId = (await makeBot(stack.core, 'Lead')).id;
   memberId = (await makeBot(stack.core, 'Member')).id;
   outsiderId = (await makeBot(stack.core, 'Outsider')).id;
-  projectId = (await makeProject(stack.core, 'Scope project', [leadId, memberId], { leadBotId: leadId }))
+  projectId = (
+    await makeProject(stack.core, 'Scope project', [leadId, memberId], { leadBotId: leadId })
+  ).id;
+  const columnId = (await stack.core.services.board!.get(projectId, ['Todo'], 'user')).columns[0]!
     .id;
-  const columnId = stack.core.services.board!.get(projectId, ['Todo'], 'user').columns[0]!.id;
-  const card = stack.core.services.board!.createCard(projectId, columnId, 'Scope the card', undefined, 'user');
-  todoId = card.id;
-  cardId = stack.core.services.domain!.conversations.ensureCardConversation({
+  const card = await stack.core.services.board!.createCard(
     projectId,
-    todoId: card.id,
-    botId: memberId,
-    title: 'Scope the card',
-  }).conversation.id;
+    columnId,
+    'Scope the card',
+    undefined,
+    'user',
+  );
+  todoId = card.id;
+  cardId = (
+    await stack.core.services.domain!.conversations.ensureCardConversation({
+      projectId,
+      todoId: card.id,
+      botId: memberId,
+      title: 'Scope the card',
+    })
+  ).conversation.id;
   directId = (
     (await stack.core.rpc.call('conversations.openDirect', { botId: memberId })) as {
       conversation: { id: string };
@@ -55,7 +67,11 @@ beforeAll(async () => {
   await stack.core.rpc.call('workdirs.select', { conversationId: projectId, path: dir });
   const indexDir = path.join(stack.core.services.paths.home, 'projects', projectId, 'wiki');
   mkdirSync(indexDir, { recursive: true });
-  writeFileSync(path.join(indexDir, 'index.md'), `- [${TOPIC}](pages/scope.md) 卡片对话要看到的主题\n`, 'utf8');
+  writeFileSync(
+    path.join(indexDir, 'index.md'),
+    `- [${TOPIC}](pages/scope.md) 卡片对话要看到的主题\n`,
+    'utf8',
+  );
 }, 60_000);
 
 afterAll(() => stack.cleanup());
@@ -75,30 +91,36 @@ function emptyReflection() {
   };
 }
 
-function ingestJobs(): Array<{ bot_id: string; conversation_id: string | null; payload_json: string }> {
-  return stack.core.services.mainDb!.prepare(
-    "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
-  ).all() as Array<{ bot_id: string; conversation_id: string | null; payload_json: string }>;
+function ingestJobs(): Array<{
+  bot_id: string;
+  conversation_id: string | null;
+  payload_json: string;
+}> {
+  return rawMain(stack.core.services)
+    .prepare(
+      "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest' order by created_at",
+    )
+    .all() as Array<{ bot_id: string; conversation_id: string | null; payload_json: string }>;
 }
 
 describe('card project scope', () => {
-  it('resolves the workdir through the parent project and leaves the direct chat alone', () => {
-    const project = stack.core.services.workdirRuntime!.boundWorkdir(projectId);
-    const card = stack.core.services.workdirRuntime!.boundWorkdir(cardId);
+  it('resolves the workdir through the parent project and leaves the direct chat alone', async () => {
+    const project = await stack.core.services.workdirRuntime!.boundWorkdir(projectId);
+    const card = await stack.core.services.workdirRuntime!.boundWorkdir(cardId);
     expect(project).not.toBeNull();
     expect(card?.id).toBe(project!.id);
     expect(card?.path).toBe(project!.path);
-    expect(stack.core.services.workdirRuntime!.boundWorkdir(directId)).toBeNull();
+    expect(await stack.core.services.workdirRuntime!.boundWorkdir(directId)).toBeNull();
   });
 
   it('writes memory with project origin in the card chat and private origin in the direct chat', async () => {
-    const cardMessage = stack.core.services.domain!.messages.append({
+    const cardMessage = await stack.core.services.domain!.messages.append({
       conversationId: cardId,
       senderType: 'user',
       kind: 'text',
       text: '记住：卡片里的事实',
     });
-    const directMessage = stack.core.services.domain!.messages.append({
+    const directMessage = await stack.core.services.domain!.messages.append({
       conversationId: directId,
       senderType: 'user',
       kind: 'text',
@@ -120,32 +142,32 @@ describe('card project scope', () => {
     expect(fromDirect.item?.origin).toBe('private');
   });
 
-  it('labels an in-flight card run as a card chat and a direct run as a direct chat', () => {
+  it('labels an in-flight card run as a card chat and a direct run as a direct chat', async () => {
     const runs = stack.core.services.domain!.runs;
-    const cardRun = runs.create({
+    const cardRun = await runs.create({
       botId: memberId,
       conversationId: cardId,
       loopType: 'turn',
       triggerReason: 'direct',
       triggerMessageIds: [],
     });
-    runs.update(cardRun.id, { status: 'running' });
-    const fromDirect = stack.core.services.memory!.myStateSection(memberId, directId);
+    await runs.update(cardRun.id, { status: 'running' });
+    const fromDirect = await stack.core.services.memory!.myStateSection(memberId, directId);
     expect(fromDirect).toContain('项目组卡片对话');
-    runs.update(cardRun.id, { status: 'completed' });
+    await runs.update(cardRun.id, { status: 'completed' });
 
-    const directRun = runs.create({
+    const directRun = await runs.create({
       botId: memberId,
       conversationId: directId,
       loopType: 'turn',
       triggerReason: 'direct',
       triggerMessageIds: [],
     });
-    runs.update(directRun.id, { status: 'running' });
-    const fromCard = stack.core.services.memory!.myStateSection(memberId, cardId);
+    await runs.update(directRun.id, { status: 'running' });
+    const fromCard = await stack.core.services.memory!.myStateSection(memberId, cardId);
     expect(fromCard).toContain('与用户的单聊');
     expect(fromCard).not.toContain('项目组卡片对话');
-    runs.update(directRun.id, { status: 'completed' });
+    await runs.update(directRun.id, { status: 'completed' });
   });
 
   it('injects the project wiki topics and enqueues wiki_enqueue into the project wiki', async () => {
@@ -170,7 +192,9 @@ describe('card project scope', () => {
       () => {
         const fresh = ingestJobs().slice(before);
         return fresh.some((row) => {
-          const payload = JSON.parse(row.payload_json) as { owner?: { kind?: string; id?: string } };
+          const payload = JSON.parse(row.payload_json) as {
+            owner?: { kind?: string; id?: string };
+          };
           return payload.owner?.kind === 'project' && payload.owner.id === projectId;
         })
           ? fresh
@@ -250,26 +274,25 @@ describe('card project scope', () => {
   }, 60_000);
 
   it('refuses project wiki writes from a card chat whose bot is not a member', async () => {
-    const outsiderCardId = stack.core.services.domain!.conversations.ensureCardConversation({
-      projectId,
-      todoId,
-      botId: outsiderId,
-      title: 'Scope the card',
-    }).conversation.id;
+    const outsiderCardId = (
+      await stack.core.services.domain!.conversations.ensureCardConversation({
+        projectId,
+        todoId,
+        botId: outsiderId,
+        title: 'Scope the card',
+      })
+    ).conversation.id;
     const before = ingestJobs().length;
     // 上一条用例的收尾请求如果落在 script() 之后，会吃掉没有 expect 的第一步，
     // 本轮就只剩文本回复，断言里找不到 wiki_enqueue 的 tool_result。两步都钉住
     // 这条用户消息，迟到请求对不上就不会消费队列。
     const outsiderTurn = (req: MockChatRequest) => req.lastUserText().includes('也帮我入库');
     stack.llm.script('mock-main', [
-      step()
-        .expect(outsiderTurn)
-        .inTurn()
-        .replyToolCall('wiki_enqueue', {
-          source_type: 'url',
-          ref: 'https://example.com/outsider',
-          note: '非成员',
-        }),
+      step().expect(outsiderTurn).inTurn().replyToolCall('wiki_enqueue', {
+        source_type: 'url',
+        ref: 'https://example.com/outsider',
+        note: '非成员',
+      }),
       step().expect(outsiderTurn).inTurn().replyText('做不到。'),
     ]);
     stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
@@ -287,4 +310,3 @@ describe('card project scope', () => {
     expect(ingestJobs().length).toBe(before);
   }, 60_000);
 });
-

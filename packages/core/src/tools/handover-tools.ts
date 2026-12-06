@@ -56,13 +56,16 @@ export interface HandoverToolFacade {
   inspect(
     identity: RunIdentity,
     input: { botId: string; memoryQuery?: string | undefined; wikiQuery?: string | undefined },
-  ): { ok: true; inspection: HandoverInspection } | { ok: false; message: string };
+  ): Promise<{ ok: true; inspection: HandoverInspection } | { ok: false; message: string }>;
   /** Submits a bot_handover card (non-blocking); never moves anything itself. */
-  propose(identity: RunIdentity, input: HandoverProposalInput): { ok: boolean; message: string };
+  propose(
+    identity: RunIdentity,
+    input: HandoverProposalInput,
+  ): Promise<{ ok: boolean; message: string }>;
   /** D80 routine `when` check of a new target (null = valid). */
   validateRoutineWhen(when: string, timezone: string | null): string | null;
   /** Available chat models (same source as the Bot detail dropdown). */
-  modelOptions(): ChatModelOption[];
+  modelOptions(): Promise<ChatModelOption[]>;
 }
 
 const ACTION_LABELS: Record<HandoverAction, string> = {
@@ -237,7 +240,7 @@ export function buildHandoverTools(input: {
     ),
     execute: async (params) => {
       const botId = params.bot_id?.trim() ?? '';
-      const result = handover.inspect(identity, {
+      const result = await handover.inspect(identity, {
         botId,
         memoryQuery: params.memory_query,
         wikiQuery: params.wiki_query,
@@ -348,16 +351,16 @@ export function buildHandoverTools(input: {
       if (fresh !== undefined) {
         const rawModel = (fresh.model ?? 'inherit').trim();
         const model = rawModel === 'default' ? '' : rawModel.length === 0 ? 'inherit' : rawModel;
-        const bots = cleanProposedBots(
+        const bots = await cleanProposedBots(
           [{ ...fresh, model: '' }],
           (when, tz) => handover.validateRoutineWhen(when, tz),
-          () => null,
+          async () => null,
         );
         if (typeof bots === 'string') return invalid(bots);
         if (
           model !== 'inherit' &&
           model !== '' &&
-          !handover.modelOptions().some((o) => o.ref === model)
+          !(await handover.modelOptions()).some((o) => o.ref === model)
         ) {
           return invalid(
             `new_bot.model「${model}」不在可用模型列表里：用 "inherit"、"default"，或 inspect_bot_assets 列出的 ref`,
@@ -391,7 +394,7 @@ export function buildHandoverTools(input: {
                 : {}),
             }
           : undefined;
-      const result = handover.propose(identity, {
+      const result = await handover.propose(identity, {
         fromBotId,
         target,
         items: params.items.map((item) => ({ key: item.key.trim(), action: item.action })),

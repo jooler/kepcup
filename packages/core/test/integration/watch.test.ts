@@ -22,6 +22,8 @@ import { AppError, type AppNoticePayload, type Message, type WatchEntry } from '
 import { createMemoryKeystore, type WatchService } from '@kepcup/core';
 import type { JobRow } from '../../src/domain/jobs.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * W7 确定性监看（集成，TestClock + 假后台页）：todo/borrowings-from-personal-agents.md
  * W7 测试与验收——同一变化不重复唤醒、重启不重复提醒、价格 100→90（<95）唤醒一次、
@@ -125,7 +127,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       scriptWakes(stack);
       browser.pageTexts.set(URL_A, '商品 A\n现价 ¥100\n更新于 3 分钟前');
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -137,7 +139,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         1,
       );
       await watches.whenIdle();
-      let row = watches.get(watch.id)!;
+      let row = (await watches.get(watch.id))!;
       expect(row.lastCheckedAt).toBe(clock.now());
       expect(row.lastMatched).toBe(false);
       expect(row.alertSeq).toBe(0);
@@ -156,7 +158,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.pageTexts.set(URL_A, '商品 A\n现价 ¥90\n更新于 1 分钟前');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      row = watches.get(watch.id)!;
+      row = (await watches.get(watch.id))!;
       expect(row.alertSeq).toBe(1);
       expect(row.lastMatched).toBe(true);
       await expectAlerts(stack, conv.id, watch.id, 1);
@@ -196,18 +198,18 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.pageTexts.set(URL_A, '商品 A\n现价 ¥90\n更新于 2 分钟前');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(1);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(1);
       await expectStillAlerts(stack, conv.id, watch.id, 1);
 
       // Back to 100, then 90 again: a second alert.
       browser.pageTexts.set(URL_A, '商品 A\n现价 ¥100');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.lastMatched).toBe(false);
+      expect((await watches.get(watch.id))!.lastMatched).toBe(false);
       browser.pageTexts.set(URL_A, '商品 A\n现价 ¥90');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(2);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(2);
       await expectAlerts(stack, conv.id, watch.id, 2);
     } finally {
       await stack.cleanup();
@@ -221,7 +223,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       scriptWakes(stack);
       browser.pageTexts.set(URL_A, '公告列表\n系统维护通知 3 分钟前');
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -232,22 +234,22 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.pageTexts.set(URL_A, '公告列表\n系统维护通知 4 分钟前');
       clock.advance(10 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(0);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(0);
       await expectStillAlerts(stack, conv.id, watch.id, 0);
 
       browser.pageTexts.set(URL_A, '公告列表\n新版本发布 刚刚\n系统维护通知 15 分钟前');
       clock.advance(10 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(1);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(1);
       await expectAlerts(stack, conv.id, watch.id, 1);
 
       // A crash after the card was posted re-runs the job: its card is found, nothing new.
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       const job = db
         .prepare("select * from jobs where type = 'watch_alert' order by created_at desc limit 1")
         .get() as JobRow;
       expect(job.dedupe_key).toMatch(new RegExp(`^watch:${watch.id}:1:`));
-      watches.runAlertJob(job);
+      await watches.runAlertJob(job);
       await expectStillAlerts(stack, conv.id, watch.id, 1);
 
       // A crash between the card and the wake: the re-run finds the card but
@@ -256,11 +258,11 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         `delete from messages where conversation_id = ? and kind = 'system_event'
            and json_extract(content_json, '$.event') = 'watch_alert'`,
       ).run(conv.id);
-      watches.runAlertJob(job);
+      await watches.runAlertJob(job);
       await waitFor(async () => ((await watchWakeRuns(stack, conv.id)) === 2 ? true : null), {
         label: 'wake re-delivered',
       });
-      watches.runAlertJob(job);
+      await watches.runAlertJob(job);
       await new Promise((r) => setTimeout(r, 800));
       expect(watchCards(await listMessages(stack.core, conv.id), watch.id, 'alert')).toHaveLength(
         1,
@@ -293,13 +295,15 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         const conv = await openDirect(first.core, bot.id);
         convId = conv.id;
         const watches = watchesOf(first);
-        watchId = watches.create({
-          botId: bot.id,
-          conversationId: conv.id,
-          source: { kind: 'web_page', url: URL_A },
-          condition: { kind: 'contains', text: '有货' },
-          intervalSec: 300,
-        }).id;
+        watchId = (
+          await watches.create({
+            botId: bot.id,
+            conversationId: conv.id,
+            source: { kind: 'web_page', url: URL_A },
+            condition: { kind: 'contains', text: '有货' },
+            intervalSec: 300,
+          })
+        ).id;
         await watches.whenIdle();
         browser1.pageTexts.set(URL_A, '库存：有货');
         clock.advance(5 * MINUTE);
@@ -324,7 +328,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         clock.advance(5 * MINUTE);
         await watches.whenIdle();
         expect(browser2.fetchCount()).toBeGreaterThan(0);
-        const row = watches.get(watchId)!;
+        const row = (await watches.get(watchId))!;
         expect(row.alertSeq).toBe(1);
         expect(row.lastMatched).toBe(true);
         await new Promise((r) => setTimeout(r, 1200));
@@ -348,7 +352,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     const notices = collectNotices(stack);
     try {
       browser.pageTexts.set(URL_A, new AppError('BROWSER_BLOCKED', '该地址被网络规则拦截'));
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -358,7 +362,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       await watches.whenIdle();
       const backoffs: number[] = [];
       for (let failures = 1; failures < 5; failures += 1) {
-        const row = watches.get(watch.id)!;
+        const row = (await watches.get(watch.id))!;
         expect(row.failures).toBe(failures);
         expect(row.status).toBe('active');
         expect(row.lastError).toContain('网络规则拦截');
@@ -367,11 +371,13 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         await watches.whenIdle();
       }
       expect(backoffs).toEqual([5, 5, 8, 16]);
-      let row = watches.get(watch.id)!;
+      let row = (await watches.get(watch.id))!;
       expect(row.failures).toBe(5);
       expect(row.status).toBe('paused');
       // 被系统暂停只是应用状态：一条提示，对话里没有卡片。
-      const shown = notices.filter((n) => n.key === `watch-paused:${watch.id}` && n.dismiss !== true);
+      const shown = notices.filter(
+        (n) => n.key === `watch-paused:${watch.id}` && n.dismiss !== true,
+      );
       expect(shown).toHaveLength(1);
       expect(shown[0]).toMatchObject({ level: 'warning', action: 'open_schedules' });
       expect(shown[0]!.text).toContain('连续 5 次检查失败');
@@ -391,14 +397,14 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       expect(resumed.watch.failures).toBe(0);
       expect(notices.at(-1)).toMatchObject({ key: `watch-paused:${watch.id}`, dismiss: true });
       await watches.whenIdle();
-      row = watches.get(watch.id)!;
+      row = (await watches.get(watch.id))!;
       expect(browser.fetchCount()).toBe(fetches + 1);
       expect(row.failures).toBe(0);
       expect(row.lastError).toBeNull();
 
       // pause / stop via RPC; a stopped watch is gone from the list.
       await stack.core.rpc.call('watches.pause', { id: watch.id });
-      expect(watches.get(watch.id)!.status).toBe('paused');
+      expect((await watches.get(watch.id))!.status).toBe('paused');
       await stack.core.rpc.call('watches.stop', { id: watch.id });
       const list = (await stack.core.rpc.call('watches.list', { conversationId: conv.id })) as {
         watches: WatchEntry[];
@@ -428,15 +434,17 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         const bot = await makeBot(first.core, '小盯');
         const conv = await openDirect(first.core, bot.id);
         const watches = watchesOf(first);
-        watchId = watches.create({
-          botId: bot.id,
-          conversationId: conv.id,
-          source: { kind: 'web_page', url: URL_A },
-          condition: { kind: 'contains', text: '有货' },
-          intervalSec: 300,
-        }).id;
+        watchId = (
+          await watches.create({
+            botId: bot.id,
+            conversationId: conv.id,
+            source: { kind: 'web_page', url: URL_A },
+            condition: { kind: 'contains', text: '有货' },
+            intervalSec: 300,
+          })
+        ).id;
         await watches.whenIdle();
-        expect(watches.get(watchId)!.lastCheckedAt).toBe(clock.now());
+        expect((await watches.get(watchId))!.lastCheckedAt).toBe(clock.now());
       } finally {
         await first.cleanup();
       }
@@ -448,7 +456,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       try {
         const watches = watchesOf(second);
         await watches.whenIdle();
-        let row = watches.get(watchId)!;
+        let row = (await watches.get(watchId))!;
         expect(row.failures).toBe(0);
         expect(row.lastError).toBeNull();
         expect(row.status).toBe('active');
@@ -456,7 +464,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         // Retried later without a host: still nothing counted.
         clock.advance(MINUTE);
         await watches.whenIdle();
-        expect(watches.get(watchId)!.failures).toBe(0);
+        expect((await watches.get(watchId))!.failures).toBe(0);
 
         // The host gets bound: the overdue watch is checked right away.
         const browser2 = createFakeBrowserHost();
@@ -466,7 +474,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
           label: 'checked on bind',
         });
         await watches.whenIdle();
-        row = watches.get(watchId)!;
+        row = (await watches.get(watchId))!;
         expect(row.failures).toBe(0);
         expect(row.lastError).toBeNull();
         expect(row.lastCheckedAt).toBe(clock.now());
@@ -484,7 +492,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     const { clock, browser, stack, bot, conv, watches } = await setup();
     try {
       browser.pageTexts.set(URL_A, '内容 1');
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -495,7 +503,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.failWith('browser.fetchText', new AppError('INTERNAL', 'browser host disconnected'));
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      const row = watches.get(watch.id)!;
+      const row = (await watches.get(watch.id))!;
       expect(row.failures).toBe(0);
       expect(row.lastError).toBeNull();
     } finally {
@@ -508,7 +516,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       browser.pageTexts.set(URL_A, '403 Forbidden');
       browser.pageStatuses.set(URL_A, 403);
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -516,7 +524,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         intervalSec: 300,
       });
       await watches.whenIdle();
-      let row = watches.get(watch.id)!;
+      let row = (await watches.get(watch.id))!;
       expect(row.failures).toBe(1);
       expect(row.lastError).toContain('HTTP 403');
       expect(row.lastHash).toBeNull();
@@ -526,7 +534,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.redirects.set(URL_A, 'https://login.example.com/sso?next=%2Fitem%2F1');
       clock.advance(row.nextCheckAt - clock.now());
       await watches.whenIdle();
-      row = watches.get(watch.id)!;
+      row = (await watches.get(watch.id))!;
       expect(row.failures).toBe(2);
       expect(row.lastError).toContain('重定向到 https://login.example.com/sso（可能需要登录）');
       expect(row.lastHash).toBeNull();
@@ -536,7 +544,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.redirects.set(URL_A, `${URL_A}/`);
       clock.advance(row.nextCheckAt - clock.now());
       await watches.whenIdle();
-      row = watches.get(watch.id)!;
+      row = (await watches.get(watch.id))!;
       expect(row.failures).toBe(0);
       expect(row.lastHash).not.toBeNull();
     } finally {
@@ -550,7 +558,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       browser.pageTexts.set(URL_A, '甲');
       browser.pageTexts.set(URL_B, '乙');
-      const create = (url: string) =>
+      const create = async (url: string) =>
         watches.create({
           botId: bot.id,
           conversationId: conv.id,
@@ -558,10 +566,10 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
           condition: { kind: 'changed' },
           intervalSec: 300,
         });
-      const a = create(URL_A);
+      const a = await create(URL_A);
       await watches.whenIdle();
       clock.advance(1000);
-      const b = create(URL_B);
+      const b = await create(URL_B);
       await watches.whenIdle();
       const fetchesOf = (url: string) =>
         browser.calls.filter(
@@ -577,8 +585,8 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.release('browser.fetchText');
       await watches.whenIdle();
       expect(fetchesOf(URL_B)).toBe(1);
-      expect(watches.get(b.id)!.status).toBe('paused');
-      expect(watches.get(a.id)!.lastCheckedAt).toBe(clock.now());
+      expect((await watches.get(b.id))!.status).toBe('paused');
+      expect((await watches.get(a.id))!.lastCheckedAt).toBe(clock.now());
     } finally {
       await stack.cleanup();
     }
@@ -590,7 +598,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       scriptWakes(stack, 2);
       browser.pageTexts.set(URL_A, '版本 0');
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -598,7 +606,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         intervalSec: 300,
       });
       await watches.whenIdle();
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       // 23 alerts in the last 24 h (+ 5 older ones that no longer count).
       const now = clock.now();
       const times = [
@@ -614,22 +622,26 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
       browser.pageTexts.set(URL_A, '版本 1');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(1);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(1);
       await expectAlerts(stack, conv.id, watch.id, 1);
 
       // The 25th: no wake — paused (with a notice) instead.
       browser.pageTexts.set(URL_A, '版本 2');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      const row = watches.get(watch.id)!;
+      const row = (await watches.get(watch.id))!;
       expect(row.status).toBe('paused');
       expect(row.alertSeq).toBe(1);
       expect(row.failures).toBe(0);
       expect(row.lastError).toContain('提醒过于频繁（24 小时内超过 24 次）');
-      const shown = notices.filter((n) => n.key === `watch-paused:${watch.id}` && n.dismiss !== true);
+      const shown = notices.filter(
+        (n) => n.key === `watch-paused:${watch.id}` && n.dismiss !== true,
+      );
       expect(shown).toHaveLength(1);
       expect(shown[0]!.text).toContain('提醒过于频繁');
-      expect(watchCards(await listMessages(stack.core, conv.id), watch.id, 'paused')).toHaveLength(0);
+      expect(watchCards(await listMessages(stack.core, conv.id), watch.id, 'paused')).toHaveLength(
+        0,
+      );
       expect(db.prepare("select count(*) as n from jobs where type = 'watch_alert'").get()).toEqual(
         { n: 1 },
       );
@@ -645,11 +657,11 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
           }
         ).t,
       ).toBe('[]');
-      expect(watches.get(watch.id)!.alertSeq).toBe(1);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(1);
       browser.pageTexts.set(URL_A, '版本 3');
       clock.advance(5 * MINUTE);
       await watches.whenIdle();
-      expect(watches.get(watch.id)!.alertSeq).toBe(2);
+      expect((await watches.get(watch.id))!.alertSeq).toBe(2);
       await expectAlerts(stack, conv.id, watch.id, 2);
     } finally {
       await stack.cleanup();
@@ -661,7 +673,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     try {
       browser.pageTexts.set(URL_A, '价格 ¥90');
       browser.hold('browser.fetchText');
-      const watch = watches.create({
+      const watch = await watches.create({
         botId: bot.id,
         conversationId: conv.id,
         source: { kind: 'web_page', url: URL_A },
@@ -669,17 +681,17 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         intervalSec: 300,
       });
       await waitFor(() => (browser.fetchCount() > 0 ? true : null), { label: 'fetch started' });
-      const before = watches.get(watch.id)!;
+      const before = (await watches.get(watch.id))!;
       await stack.core.rpc.call('watches.pause', { id: watch.id });
       browser.release('browser.fetchText');
       await watches.whenIdle();
-      const after = watches.get(watch.id)!;
+      const after = (await watches.get(watch.id))!;
       expect(after.status).toBe('paused');
       // The check's write lost the CAS: nothing it observed was stored.
       expect(after.lastHash).toBeNull();
       expect(after.alertSeq).toBe(0);
       expect(after.version).toBe(before.version + 1);
-      const db = stack.core.services.mainDb!;
+      const db = rawMain(stack.core.services);
       expect(db.prepare("select count(*) as n from jobs where type = 'watch_alert'").get()).toEqual(
         { n: 0 },
       );
@@ -692,7 +704,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
     const { browser, stack, bot, conv, watches } = await setup();
     try {
       browser.pageTexts.set(URL_A, '内容');
-      const create = (botId: string, conversationId: string) =>
+      const create = async (botId: string, conversationId: string) =>
         watches.create({
           botId,
           conversationId,
@@ -700,29 +712,29 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
           condition: { kind: 'changed' },
           intervalSec: 300,
         });
-      const inDirect = create(bot.id, conv.id);
+      const inDirect = await create(bot.id, conv.id);
       const other = await makeBot(stack.core, '小二');
       const lead = await makeBot(stack.core, '负责人');
       const group = await makeProject(stack.core, '群', [bot.id, other.id, lead.id], {
         leadBotId: lead.id,
       });
-      const inGroupA = create(bot.id, group.id);
-      const inGroupB = create(other.id, group.id);
+      const inGroupA = await create(bot.id, group.id);
+      const inGroupB = await create(other.id, group.id);
       await watches.whenIdle();
 
       await stack.core.rpc.call('conversations.delete', { id: conv.id });
-      expect(watches.get(inDirect.id)).toBeNull();
-      expect(watches.get(inGroupA.id)).not.toBeNull();
+      expect(await watches.get(inDirect.id)).toBeNull();
+      expect(await watches.get(inGroupA.id)).not.toBeNull();
 
       await stack.core.rpc.call('projects.removeMember', {
         conversationId: group.id,
         botId: other.id,
       });
-      expect(watches.get(inGroupB.id)).toBeNull();
+      expect(await watches.get(inGroupB.id)).toBeNull();
 
       await stack.core.rpc.call('bots.delete', { id: bot.id });
-      expect(watches.get(inGroupA.id)).toBeNull();
-      expect(watches.listEntries()).toHaveLength(0);
+      expect(await watches.get(inGroupA.id)).toBeNull();
+      expect(await watches.listEntries()).toHaveLength(0);
     } finally {
       await stack.cleanup();
     }
@@ -737,26 +749,26 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         condition: { kind: 'changed' },
         intervalSec: 300,
       };
-      expect(() =>
+      await expect(
         watches.create({ ...base, source: { kind: 'web_page', url: URL_A }, intervalSec: 120 }),
-      ).toThrow(/不能短于 5 分钟/);
-      expect(() =>
+      ).rejects.toThrow(/不能短于 5 分钟/);
+      await expect(
         watches.create({ ...base, source: { kind: 'web_page', url: 'ftp://x/y' } }),
-      ).toThrow(/http/);
-      expect(() =>
+      ).rejects.toThrow(/http/);
+      await expect(
         watches.create({ ...base, source: { kind: 'sensor', sensor: 'camera' } }),
-      ).toThrow(/监看来源无效/);
+      ).rejects.toThrow(/监看来源无效/);
       for (let i = 0; i < 20; i += 1) {
-        watches.create({ ...base, source: { kind: 'web_page', url: `${URL_A}?n=${i}` } });
+        await watches.create({ ...base, source: { kind: 'web_page', url: `${URL_A}?n=${i}` } });
       }
-      expect(() => watches.create({ ...base, source: { kind: 'web_page', url: URL_A } })).toThrow(
-        /最多 20 个/,
-      );
+      await expect(
+        watches.create({ ...base, source: { kind: 'web_page', url: URL_A } }),
+      ).rejects.toThrow(/最多 20 个/);
       // watch_stop: only the bot's own watch of this conversation.
-      const own = watches.listEntries(conv.id)[0]!;
-      expect(watches.stopOwn(bot.id, 'conv_elsewhere', own.id).ok).toBe(false);
-      expect(watches.stopOwn('bot_other', conv.id, own.id).ok).toBe(false);
-      expect(watches.stopOwn(bot.id, conv.id, own.id).ok).toBe(true);
+      const own = (await watches.listEntries(conv.id))[0]!;
+      expect((await watches.stopOwn(bot.id, 'conv_elsewhere', own.id)).ok).toBe(false);
+      expect((await watches.stopOwn('bot_other', conv.id, own.id)).ok).toBe(false);
+      expect((await watches.stopOwn(bot.id, conv.id, own.id)).ok).toBe(true);
     } finally {
       await stack.cleanup();
     }
@@ -781,7 +793,7 @@ describe('W7 确定性监看（集成，可控时钟 + 假后台页）', () => {
         step().replyText('在盯'),
       ]);
       await sendDrafts(stack.core, conv.id, [{ text: '这个商品降价了告诉我' }]);
-      const created = await waitFor(() => watches.listEntries(conv.id)[0] ?? null, {
+      const created = await waitFor(async () => (await watches.listEntries(conv.id))[0] ?? null, {
         label: 'watch created',
       });
       expect(created.botId).toBe(bot.id);

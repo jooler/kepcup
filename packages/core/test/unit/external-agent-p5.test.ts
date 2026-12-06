@@ -99,7 +99,7 @@ async function setup(
     logger,
     redact: (text) => text,
     appVersion: '1.0.0',
-    resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+    resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
     spawn: fakeAgentSpawner({ [FAKE.id]: scripts }, started) as never,
     ...(options.providers !== undefined ? { providers: options.providers } : {}),
   });
@@ -294,7 +294,9 @@ describe('agent session reuse (P5)', () => {
       turns: [agentTurn().text('一'), agentTurn().text('二')],
     });
     const ids: string[] = [];
-    const onSession = (id: string) => ids.push(id);
+    const onSession = (id: string) => {
+      ids.push(id);
+    };
     await engine.startRun(spec({}, { session: { reuseId: null, fingerprint: 'a' }, onSession }))
       .done;
     await engine.startRun(spec({}, { session: { reuseId: ids[0]!, fingerprint: 'b' }, onSession }))
@@ -431,7 +433,9 @@ describe('agent session reuse (P5)', () => {
       { providers: withFeatures({ resume: true }) },
     );
     const ids: string[] = [];
-    const onSession = (id: string) => ids.push(id);
+    const onSession = (id: string) => {
+      ids.push(id);
+    };
     const first = await engine.startRun(
       spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession }),
     ).done;
@@ -453,7 +457,15 @@ describe('agent session reuse (P5)', () => {
     });
     const ids: string[] = [];
     await engine.startRun(
-      spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession: (id) => ids.push(id) }),
+      spec(
+        {},
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onSession: (id) => {
+            ids.push(id);
+          },
+        },
+      ),
     ).done;
     await engine.discardSession({
       agentId: FAKE.id,
@@ -479,7 +491,15 @@ describe('agent session reuse (P5)', () => {
     });
     const ids: string[] = [];
     const handle = engine.startRun(
-      spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession: (id) => ids.push(id) }),
+      spec(
+        {},
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onSession: (id) => {
+            ids.push(id);
+          },
+        },
+      ),
     );
     await eventually(() => ids.length === 1);
     await engine.discardSession({
@@ -508,7 +528,15 @@ describe('external agent usage (P5)', () => {
     });
     const ids: string[] = [];
     const first = await engine.startRun(
-      spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession: (id) => ids.push(id) }),
+      spec(
+        {},
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onSession: (id) => {
+            ids.push(id);
+          },
+        },
+      ),
     ).done;
     const second = await engine.startRun(
       spec({}, { session: { reuseId: ids[0]!, fingerprint: 'fp' } }),
@@ -533,7 +561,15 @@ describe('external agent usage (P5)', () => {
     );
     const ids: string[] = [];
     await engine.startRun(
-      spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession: (id) => ids.push(id) }),
+      spec(
+        {},
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onSession: (id) => {
+            ids.push(id);
+          },
+        },
+      ),
     ).done;
     const second = await engine.startRun(
       spec({}, { session: { reuseId: ids[0]!, fingerprint: 'fp' } }),
@@ -562,7 +598,6 @@ describe('external agent usage (P5)', () => {
     expect(outcome.usage.every((entry) => entry.input === 0 && entry.costUsd === null)).toBe(true);
     expect(handle.tokensSoFar()).toBe(2 * AGENT_TURN_BUDGET_TOKENS);
   });
-
 });
 
 describe('event mapping details (P5)', () => {
@@ -794,7 +829,7 @@ describe('shim transport (design 28 §10 `connect`)', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ 'fake-shim': { turns: [] } }) as never,
       providers,
     });
@@ -823,7 +858,7 @@ describe('shim transport (design 28 §10 `connect`)', () => {
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner({ 'fake-shim2': { turns: [] } }) as never,
     });
     hosts.push(host);
@@ -922,7 +957,12 @@ describe('kept session trust (P5-2 review #1, #4, #9, #10, #11, #16, #18)', () =
     await harness.engine.startRun(
       harness.spec(
         {},
-        { session: { reuseId: null, fingerprint: 'fp' }, onPromptSent: () => (promptSent += 1) },
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onPromptSent: () => {
+            promptSent += 1;
+          },
+        },
       ),
     ).done;
     expect(promptSent).toBe(1);
@@ -1040,7 +1080,7 @@ describe('kept session trust (P5-2 review #1, #4, #9, #10, #11, #16, #18)', () =
       logger,
       redact: (text) => text,
       appVersion: '1.0.0',
-      resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+      resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
       spawn: fakeAgentSpawner(
         {
           [FAKE.id]: {
@@ -1128,7 +1168,15 @@ describe('kept session trust (P5-2 review #1, #4, #9, #10, #11, #16, #18)', () =
     });
     const ids: string[] = [];
     await engine.startRun(
-      spec({}, { session: { reuseId: null, fingerprint: 'fp' }, onSession: (id) => ids.push(id) }),
+      spec(
+        {},
+        {
+          session: { reuseId: null, fingerprint: 'fp' },
+          onSession: (id) => {
+            ids.push(id);
+          },
+        },
+      ),
     ).done;
     const second = await engine.startRun(
       spec({}, { session: { reuseId: ids[0]!, fingerprint: 'fp' } }),
@@ -1818,6 +1866,8 @@ describe('step persistence redaction (P5-2 review #8)', () => {
       payload: { toolCallId: 't', toolName: 'Bash', args: {}, title: 'curl -H "Bearer sk-SECRET"' },
     });
     listener!({ type: 'progress', payload: { text: '子任务：echo sk-SECRET' } });
+    // Persistence is queued on a promise chain behind the synchronous emit.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(JSON.stringify(steps)).not.toContain('sk-SECRET');
     expect(JSON.stringify(progress)).not.toContain('sk-SECRET');
     expect(progress).toEqual([

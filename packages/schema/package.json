@@ -1,0 +1,17 @@
+{
+  "name": "@kepcup/schema",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dialect-independent schema model and SQLite/PostgreSQL DDL emitters (Plan A).",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node ../../scripts/run-tests.mjs run --project schema"
+  }
+}

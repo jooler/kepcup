@@ -17,7 +17,12 @@ import {
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { RunIdentity } from '../agent/types.js';
 import type { LeaseHolder, LeaseService } from './lease.js';
-import { encodeWriteDomainKey, absolutePatterns, formatWriteDomain, type AbsDomain } from './domains.js';
+import {
+  encodeWriteDomainKey,
+  absolutePatterns,
+  formatWriteDomain,
+  type AbsDomain,
+} from './domains.js';
 import type { CheckpointService } from './checkpoints.js';
 import { buildWorkdirSection, WORKDIR_SECTION_BUDGET } from './context.js';
 import { gitCliAvailable, runGitRemote, type GitRemoteOperation } from './git-remote.js';
@@ -29,14 +34,14 @@ import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import type { BotsService } from '../domain/bots.js';
 import type { GrantsService } from '../permissions/grants.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { canonicalPath, workspacePathFor, type AppPaths } from '../infra/paths.js';
 import type { CoreEventsMap } from '../start-types.js';
 
 export interface WorkdirRuntimeDeps {
-  db: SqliteDatabase;
+  db: Database;
   paths: AppPaths;
   clock: Clock;
   logger: CoreLogger;
@@ -244,22 +249,20 @@ export class WorkdirRuntime {
   // --- lookups ---------------------------------------------------------------
 
   /** The conversation's bound workdir with status refreshed from disk. */
-  boundWorkdir(conversationId: string | null): Workdir | null {
+  async boundWorkdir(conversationId: string | null): Promise<Workdir | null> {
     if (conversationId === null) return null;
-    const conv = this.#deps.conversations.get(conversationId);
+    const conv = await this.#deps.conversations.get(conversationId);
     if (conv === null) return null;
     // A card chat does not copy the workdir; it uses the parent project's.
-    const scoped =
-      conv.type === 'card'
-        ? (() => {
-            const projectId = projectScopeOf(conv);
-            return projectId === null ? null : this.#deps.conversations.get(projectId);
-          })()
-        : conv;
+    let scoped: typeof conv | null = conv;
+    if (conv.type === 'card') {
+      const projectId = projectScopeOf(conv);
+      scoped = projectId === null ? null : await this.#deps.conversations.get(projectId);
+    }
     if (scoped === null || scoped.workdirId === null) return null;
-    const workdir = this.#deps.workdirs.get(scoped.workdirId);
+    const workdir = await this.#deps.workdirs.get(scoped.workdirId);
     if (workdir === null) return null;
-    const refreshed = this.#deps.workdirs.refreshStatus(workdir.id);
+    const refreshed = await this.#deps.workdirs.refreshStatus(workdir.id);
     if (refreshed.status !== workdir.status) {
       this.#deps.publish('workdir.updated', { workdir: refreshed });
     }
@@ -279,14 +282,16 @@ export class WorkdirRuntime {
    * settlement is still pending (审查 round 2 #6). Every other loop type is
    * unaffected.
    */
-  writeDenial(identity: RunIdentity): string | null {
+  async writeDenial(identity: RunIdentity): Promise<string | null> {
     // Identity and run rows use two LoopType unions (core vs shared); this walks both.
     let loopType: RunIdentity['loopType'] | SharedLoopType = identity.loopType;
     let runId = identity.runId;
     for (let depth = 0; loopType === 'subagent'; depth += 1) {
       const parentId =
-        depth < SUBAGENT_PARENT_MAX_DEPTH ? (this.#deps.runs.get(runId)?.parentRunId ?? null) : null;
-      const parent = parentId !== null ? this.#deps.runs.get(parentId) : null;
+        depth < SUBAGENT_PARENT_MAX_DEPTH
+          ? ((await this.#deps.runs.get(runId))?.parentRunId ?? null)
+          : null;
+      const parent = parentId !== null ? await this.#deps.runs.get(parentId) : null;
       if (parent === null) return SUBAGENT_UNRESOLVED_READ_ONLY_REASON;
       loopType = parent.loopType;
       runId = parent.id;
@@ -294,7 +299,7 @@ export class WorkdirRuntime {
     if (loopType === 'turn') return TURN_READ_ONLY_REASON;
     if (this.#revokedPinned.has(runId)) return LEASE_REVOKED_READ_ONLY_REASON;
     if (loopType === 'task') {
-      const task = this.#deps.runs.get(runId);
+      const task = await this.#deps.runs.get(runId);
       if (task?.taskWrites !== true) return TASK_READ_ONLY_REASON;
       if (
         runId !== identity.runId &&
@@ -326,8 +331,8 @@ export class WorkdirRuntime {
    * run row, an unresolved subagent parent, a missing cwd or an unparseable
    * declaration denies the write.
    */
-  writeOutOfDomain(identity: RunIdentity, resolvedPath: string): string | null {
-    const task = this.#writingTask(identity);
+  async writeOutOfDomain(identity: RunIdentity, resolvedPath: string): Promise<string | null> {
+    const task = await this.#writingTask(identity);
     if (task === 'missing') return '无法确认写入任务的写域，已拒绝写入';
     if (task === null || task.taskWrites !== true) return null;
     if (task.taskWriteDomainsCorrupt === true) {
@@ -345,14 +350,14 @@ export class WorkdirRuntime {
   }
 
   /** D123: the task row that writes for `identity` (subagent → owning task). */
-  owningTask(identity: RunIdentity): Run | null {
-    const task = this.#writingTask(identity);
+  async owningTask(identity: RunIdentity): Promise<Run | null> {
+    const task = await this.#writingTask(identity);
     return task === 'missing' ? null : task;
   }
 
   /** D123 §3.6 sandbox input: the declared write domain, null when undeclared. */
-  writeDomain(identity: RunIdentity): AbsDomain | null {
-    const task = this.#writingTask(identity);
+  async writeDomain(identity: RunIdentity): Promise<AbsDomain | null> {
+    const task = await this.#writingTask(identity);
     if (task === 'missing' || task === null || task.taskWrites !== true) return null;
     // A declaration we cannot read must not widen the sandbox: empty patterns
     // are expressible (nothing writable) and leave the task read-only.
@@ -369,32 +374,32 @@ export class WorkdirRuntime {
 
   /** The task row that writes for `identity` (subagent → owning task), or
    * `'missing'` when the subagent chain cannot be resolved. */
-  #writingTask(identity: RunIdentity): Run | null | 'missing' {
+  async #writingTask(identity: RunIdentity): Promise<Run | null | 'missing'> {
     let loopType: RunIdentity['loopType'] | SharedLoopType = identity.loopType;
     let runId = identity.runId;
     for (let depth = 0; loopType === 'subagent'; depth += 1) {
       const parentId =
         depth < SUBAGENT_PARENT_MAX_DEPTH
-          ? (this.#deps.runs.get(runId)?.parentRunId ?? null)
+          ? ((await this.#deps.runs.get(runId))?.parentRunId ?? null)
           : null;
-      const parent = parentId !== null ? this.#deps.runs.get(parentId) : null;
+      const parent = parentId !== null ? await this.#deps.runs.get(parentId) : null;
       if (parent === null) return 'missing';
       loopType = parent.loopType;
       runId = parent.id;
     }
     if (loopType !== 'task') return null;
-    return this.#deps.runs.get(runId) ?? 'missing';
+    return (await this.#deps.runs.get(runId)) ?? 'missing';
   }
 
   /** D140-4: the owning task's isolation mode (null = not a task / not isolated). */
-  #owningIsolation(identity: RunIdentity): Run['isolation'] {
-    const task = this.#writingTask(identity);
+  async #owningIsolation(identity: RunIdentity): Promise<Run['isolation']> {
+    const task = await this.#writingTask(identity);
     if (task === null || task === 'missing') return null;
     return task.isolation;
   }
 
   /** Sandbox policy input for the executing identity (null = no workdir). */
-  policyInfo(identity: RunIdentity): {
+  async policyInfo(identity: RunIdentity): Promise<{
     path: string;
     hasLease: boolean;
     allowedPorts: Workdir['allowedPorts'];
@@ -408,10 +413,10 @@ export class WorkdirRuntime {
      */
     cwd: string | null;
     worktree: TaskWorktree | null;
-  } | null {
-    const workdir = this.boundWorkdir(identity.conversationId);
+  } | null> {
+    const workdir = await this.boundWorkdir(identity.conversationId);
     if (workdir === null || workdir.status === 'missing') return null;
-    const worktree = this.taskWorktree(identity, workdir);
+    const worktree = await this.taskWorktree(identity, workdir);
     return {
       path: workdir.path,
       hasLease: this.holdsLease(identity, workdir.path),
@@ -424,20 +429,23 @@ export class WorkdirRuntime {
   }
 
   /** D140-4: the worktree a task (or its subagent) executes in, null otherwise. */
-  taskWorktree(
+  async taskWorktree(
     identity: RunIdentity,
-    workdir: Workdir | null = this.boundWorkdir(identity.conversationId),
-  ): TaskWorktree | null {
-    if (workdir === null || workdir.status !== 'available') return null;
-    const task = this.#writingTask(identity);
+    workdir?: Workdir | null,
+  ): Promise<TaskWorktree | null> {
+    // 绑定的 workdir 是异步读（默认值不能落在参数里）。显式传 null = 没有 workdir。
+    const bound =
+      workdir !== undefined ? workdir : await this.boundWorkdir(identity.conversationId);
+    if (bound === null || bound.status !== 'available') return null;
+    const task = await this.#writingTask(identity);
     if (task === null || task === 'missing' || task.isolation !== 'worktree') return null;
     if (task.worktreePath === null || task.taskCwd === null) return null;
-    return this.#taskWorktreeOf(workdir, task.worktreePath);
+    return this.#taskWorktreeOf(bound, task.worktreePath);
   }
 
   /** Relative-path base of the identity's tools: its worktree, else null. */
-  taskWorktreePath(identity: RunIdentity): string | null {
-    return this.taskWorktree(identity)?.path ?? null;
+  async taskWorktreePath(identity: RunIdentity): Promise<string | null> {
+    return (await this.taskWorktree(identity))?.path ?? null;
   }
 
   /**
@@ -445,16 +453,16 @@ export class WorkdirRuntime {
    * Row-only (no metadata read): the gateway uses it to keep the main workdir
    * closed even when the tree's own metadata is unreadable.
    */
-  isWorktreeTask(identity: RunIdentity): boolean {
-    return this.#owningIsolation(identity) === 'worktree';
+  async isWorktreeTask(identity: RunIdentity): Promise<boolean> {
+    return (await this.#owningIsolation(identity)) === 'worktree';
   }
 
   /** D140-4: the worktree of an explicit task row (orchestrator / task host). */
-  taskWorktreeOfTask(task: Run): TaskWorktree | null {
+  async taskWorktreeOfTask(task: Run): Promise<TaskWorktree | null> {
     if (task.isolation !== 'worktree' || task.worktreePath === null || task.taskCwd === null) {
       return null;
     }
-    const workdir = this.boundWorkdir(task.conversationId);
+    const workdir = await this.boundWorkdir(task.conversationId);
     if (workdir === null || workdir.status !== 'available') return null;
     return this.#taskWorktreeOf(workdir, task.worktreePath);
   }
@@ -558,7 +566,7 @@ export class WorkdirRuntime {
       domains?: string[] | null;
     } = {},
   ): Promise<LeaseTarget> {
-    const denial = this.writeDenial(identity);
+    const denial = await this.writeDenial(identity);
     if (denial !== null) throw new AppError('RUN_READ_ONLY', denial);
     // A retried run may still be releasing its previous lease/window (the
     // settle path is fire-and-forget): joining it here keeps the early
@@ -566,7 +574,7 @@ export class WorkdirRuntime {
     // released under it.
     const releasing = this.#releasing.get(identity.runId);
     if (releasing !== undefined) await releasing.catch(() => {});
-    const target = this.#leaseTarget(identity, resolvedPath, options.domains ?? null);
+    const target = await this.#leaseTarget(identity, resolvedPath, options.domains ?? null);
     if (target === null) {
       throw new AppError('INVALID_INPUT', '该路径不涉及 workdir 或 workspace，无需写入租约');
     }
@@ -619,8 +627,8 @@ export class WorkdirRuntime {
       signal: options.signal,
       shared: options.shared === true,
       ...(options.reason !== undefined ? { reason: options.reason } : {}),
-      onWaiting: (holder) => {
-        this.#setRunStatus(identity.runId, 'waiting_lease');
+      onWaiting: async (holder) => {
+        await this.#setRunStatus(identity.runId, 'waiting_lease');
         this.#deps.publish('lease.waiting', {
           runId: identity.runId,
           conversationId: identity.conversationId,
@@ -646,7 +654,7 @@ export class WorkdirRuntime {
       ...(options.shared === true ? { shared: true } : {}),
     });
 
-    this.#setRunStatus(identity.runId, 'running');
+    await this.#setRunStatus(identity.runId, 'running');
     return target;
   }
 
@@ -747,7 +755,7 @@ export class WorkdirRuntime {
    */
   async beginTaskWindow(task: Run): Promise<void> {
     if (task.taskWrites !== true || task.conversationId === null) return;
-    const workdir = this.boundWorkdir(task.conversationId);
+    const workdir = await this.boundWorkdir(task.conversationId);
     if (workdir === null || workdir.status !== 'available') return;
     if (task.taskCwd === null || !isInsidePath(task.taskCwd, workdir.path)) return;
     try {
@@ -761,7 +769,11 @@ export class WorkdirRuntime {
       // A missing git / broken shadow repo must not fail the task: the window
       // is bookkeeping, run_changes is simply absent for it.
       this.#deps.logger.warn(
-        { taskId: task.id, workdirId: workdir.id, error: error instanceof Error ? error.message : String(error) },
+        {
+          taskId: task.id,
+          workdirId: workdir.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
         'task window begin snapshot failed',
       );
     }
@@ -811,8 +823,8 @@ export class WorkdirRuntime {
     );
     let workdirForLog: string = window.workdirId;
     try {
-      const task = this.#deps.runs.get(runId);
-      const workdir = this.#deps.workdirs.get(window.workdirId);
+      const task = await this.#deps.runs.get(runId);
+      const workdir = await this.#deps.workdirs.get(window.workdirId);
       if (workdir === null) return;
       workdirForLog = workdir.id;
       const after = await this.#deps.checkpoints.snapshot(workdir);
@@ -851,13 +863,13 @@ export class WorkdirRuntime {
       files.sort((a, b) => a.path.localeCompare(b.path));
       // A retried run (same run id) keeps the union of its attempts' files: the
       // previous row's before-oid stays the earliest, the after-oid advances.
-      const previous = this.#deps.workdirs.getChange(runId);
+      const previous = await this.#deps.workdirs.getChange(runId);
       const merged = new Map<string, RunChangeFile>();
       for (const file of previous?.files ?? []) merged.set(file.path, file);
       for (const file of files) merged.set(file.path, file);
       const allFiles = [...merged.values()].sort((a, b) => a.path.localeCompare(b.path));
       if (allFiles.length > 0) {
-        this.#deps.workdirs.recordChange({
+        await this.#deps.workdirs.recordChange({
           runId,
           workdirId: workdir.id,
           conversationId: task?.conversationId ?? null,
@@ -873,7 +885,11 @@ export class WorkdirRuntime {
       }
     } catch (error) {
       this.#deps.logger.warn(
-        { runId, workdirId: workdirForLog, error: error instanceof Error ? error.message : String(error) },
+        {
+          runId,
+          workdirId: workdirForLog,
+          error: error instanceof Error ? error.message : String(error),
+        },
         'task window end snapshot failed',
       );
     }
@@ -923,60 +939,67 @@ export class WorkdirRuntime {
    * 真实主机路径不出服务端，调用方给「相对成员本人子树的相对地址」，消息只落
    * 该展示值（无括注原名）。缺省（本机 / 管理面）= 现行为 `name（path）`。
    */
-  select(
+  async select(
     conversationId: string,
     dir: string,
     opts?: { displayPath?: string | null } | undefined,
-  ): Workdir {
-    const conv = this.#deps.conversations.getOrThrow(conversationId);
-    this.#assertNoActiveRuns(conversationId);
+  ): Promise<Workdir> {
+    const conv = await this.#deps.conversations.getOrThrow(conversationId);
+    await this.#assertNoActiveRuns(conversationId);
     // C9: validate the canonical path BEFORE the (row-creating) registration
     // so an out-of-scope path leaves no workdirs row behind.
     this.assertInRoots(dir);
-    const workdir = this.#deps.workdirs.ensureByPath(dir, this.#deps.paths.home);
+    const workdir = await this.#deps.workdirs.ensureByPath(dir, this.#deps.paths.home);
     const previousId = conv.workdirId;
-    this.#deps.conversations.setWorkdir(conversationId, workdir.id);
-    const previous = previousId !== null ? this.#deps.workdirs.get(previousId) : null;
+    await this.#deps.conversations.setWorkdir(conversationId, workdir.id);
+    const previous = previousId !== null ? await this.#deps.workdirs.get(previousId) : null;
     const display = opts?.displayPath;
     const label =
-      display != null && display.length > 0
-        ? display
-        : `${workdir.name}（${workdir.path}）`;
+      display != null && display.length > 0 ? display : `${workdir.name}（${workdir.path}）`;
     if (previousId === workdir.id) {
-      this.#systemMessage(conversationId, `工作目录已确认为 ${label}`);
+      await this.#systemMessage(conversationId, `工作目录已确认为 ${label}`);
     } else if (previousId === null) {
       // 只落绑定通知。授权范围（成员可读写、写入按租约串行、敏感文件默认保护）
       // 属于对话配置说明，Bot 无需感知，不再发进消息列表（docs/design/08-workdir.md）。
-      this.#systemMessage(conversationId, `工作目录已绑定为 ${label}`);
+      await this.#systemMessage(conversationId, `工作目录已绑定为 ${label}`);
     } else {
-      this.#systemMessage(conversationId, `工作目录已从 ${previous?.name ?? previousId} 切换为 ${label}`);
+      await this.#systemMessage(
+        conversationId,
+        `工作目录已从 ${previous?.name ?? previousId} 切换为 ${label}`,
+      );
     }
     this.#deps.logger.info({ conversationId, workdirId: workdir.id }, 'workdir bound');
     this.#deps.onBindingChanged?.(conversationId, true);
     this.#deps.publish('workdir.updated', { workdir });
     this.#deps.publish('conversation.updated', {
-      conversation: this.#deps.conversations.getOrThrow(conversationId),
+      conversation: await this.#deps.conversations.getOrThrow(conversationId),
     });
     return workdir;
   }
 
-  unbind(conversationId: string): void {
-    const conv = this.#deps.conversations.getOrThrow(conversationId);
+  async unbind(conversationId: string): Promise<void> {
+    const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.workdirId === null) return;
-    this.#assertNoActiveRuns(conversationId);
-    const workdir = this.#deps.workdirs.get(conv.workdirId);
-    this.#deps.conversations.setWorkdir(conversationId, null);
-    this.#systemMessage(conversationId, `已取消工作目录绑定（${workdir?.name ?? conv.workdirId}）`);
+    await this.#assertNoActiveRuns(conversationId);
+    const workdir = await this.#deps.workdirs.get(conv.workdirId);
+    await this.#deps.conversations.setWorkdir(conversationId, null);
+    await this.#systemMessage(
+      conversationId,
+      `已取消工作目录绑定（${workdir?.name ?? conv.workdirId}）`,
+    );
     // Open pages lose loopback access immediately (P11 setNetworkContext).
     this.#deps.onBindingChanged?.(conversationId, false);
     // Same broadcast contract as select() — see the note there.
     this.#deps.publish('conversation.updated', {
-      conversation: this.#deps.conversations.getOrThrow(conversationId),
+      conversation: await this.#deps.conversations.getOrThrow(conversationId),
     });
   }
 
-  update(workdirId: string, patch: Parameters<WorkdirsService['update']>[1]): Workdir {
-    const workdir = this.#deps.workdirs.update(workdirId, patch);
+  async update(
+    workdirId: string,
+    patch: Parameters<WorkdirsService['update']>[1],
+  ): Promise<Workdir> {
+    const workdir = await this.#deps.workdirs.update(workdirId, patch);
     this.#deps.publish('workdir.updated', { workdir });
     return workdir;
   }
@@ -988,7 +1011,7 @@ export class WorkdirRuntime {
    * are configured (the host must opt in to directory provisioning). The bind
    * goes through {@link select} — the C9 root check passes by construction.
    */
-  provisionWorkdir(conversationId: string, name: string): Workdir {
+  async provisionWorkdir(conversationId: string, name: string): Promise<Workdir> {
     const root = this.#roots[0];
     if (root === undefined) {
       throw new AppError(
@@ -1006,27 +1029,30 @@ export class WorkdirRuntime {
         .replace(/-+$/g, '') || 'workdir';
     const dir = path.join(root, `${slug}-${newUlid().slice(-6)}`);
     mkdirSync(dir, { recursive: true });
-    return this.select(conversationId, dir);
+    return await this.select(conversationId, dir);
   }
 
   /** Remove-from-recent cascade (docs/dev/03-data-model.md): records, checkpoints, bindings. */
   async remove(workdirId: string): Promise<void> {
-    const workdir = this.#deps.workdirs.getOrThrow(workdirId);
-    const bound = this.#deps.workdirs.conversationsBound(workdirId);
+    const workdir = await this.#deps.workdirs.getOrThrow(workdirId);
+    const bound = await this.#deps.workdirs.conversationsBound(workdirId);
     // 与绑定切换同一门闩：执行中的对话不能移除 workdir（BR-P04-002）——
     // 否则进行中写入失去策略、影子仓被删导致 after 快照失败。
     for (const conversationId of bound) {
-      this.#assertNoActiveRuns(conversationId);
+      await this.#assertNoActiveRuns(conversationId);
     }
     for (const conversationId of bound) {
-      this.#deps.conversations.setWorkdir(conversationId, null);
-      this.#systemMessage(conversationId, `工作目录 ${workdir.name} 已从最近列表移除，绑定已取消`);
+      await this.#deps.conversations.setWorkdir(conversationId, null);
+      await this.#systemMessage(
+        conversationId,
+        `工作目录 ${workdir.name} 已从最近列表移除，绑定已取消`,
+      );
       this.#deps.publish('conversation.updated', {
-        conversation: this.#deps.conversations.getOrThrow(conversationId),
+        conversation: await this.#deps.conversations.getOrThrow(conversationId),
       });
     }
     await this.#deps.checkpoints.forget(workdirId);
-    this.#deps.workdirs.remove(workdirId);
+    await this.#deps.workdirs.remove(workdirId);
     this.#deps.publish('workdir.removed', { id: workdirId });
     this.#deps.logger.info({ workdirId }, 'workdir removed');
   }
@@ -1043,20 +1069,24 @@ export class WorkdirRuntime {
    * a pinned lease (BR-P04-001).
    */
   async revokeLease(conversationId: string): Promise<boolean> {
-    const workdir = this.boundWorkdir(conversationId);
+    const workdir = await this.boundWorkdir(conversationId);
     if (workdir === null) return false;
     const holders = this.#deps.leases.conflictingHolders(workdir.path);
     if (holders.length === 0) return false;
-    const sharedTask = holders.find((holder) => {
-      if (!holder.shared) return false;
-      const run = this.#deps.runs.get(holder.runId);
-      return (
+    let sharedTask: (typeof holders)[number] | undefined;
+    for (const holder of holders) {
+      if (!holder.shared) continue;
+      const run = await this.#deps.runs.get(holder.runId);
+      if (
         run !== null &&
         run.loopType === 'task' &&
         run.taskWrites === true &&
         run.conversationId === conversationId
-      );
-    });
+      ) {
+        sharedTask = holder;
+        break;
+      }
+    }
     // No own write task holds the root: the waiter is blocked by an EXCLUSIVE
     // holder (external agent run, host operation). Never pick another
     // conversation's shared task here — shared waiters are not blocked by
@@ -1082,12 +1112,14 @@ export class WorkdirRuntime {
   // --- diff / revert (RPC) ------------------------------------------------------
 
   /** Run-change record for context rendering; null when absent. */
-  changesOf(runId: string) {
-    return this.#deps.workdirs.getChange(runId);
+  async changesOf(runId: string) {
+    return await this.#deps.workdirs.getChange(runId);
   }
 
-  async diff(runId: string): Promise<{ change: ReturnType<WorkdirsService['getChange']>; diffText: string }> {
-    const change = this.#deps.workdirs.getChange(runId);
+  async diff(
+    runId: string,
+  ): Promise<{ change: Awaited<ReturnType<WorkdirsService['getChange']>>; diffText: string }> {
+    const change = await this.#deps.workdirs.getChange(runId);
     if (change === null) return { change: null, diffText: '' };
     if (change.revertedAt !== null || change.afterOid === null) {
       return { change, diffText: '' };
@@ -1110,19 +1142,26 @@ export class WorkdirRuntime {
     }
     return {
       change,
-      diffText: await this.#deps.checkpoints.diffText(change.workdirId, change.beforeOid, change.afterOid),
+      diffText: await this.#deps.checkpoints.diffText(
+        change.workdirId,
+        change.beforeOid,
+        change.afterOid,
+      ),
     };
   }
 
-  async revert(runId: string, force: boolean): Promise<{ ok: boolean; conflicts: string[]; reverted: string[] }> {
-    const change = this.#deps.workdirs.getChange(runId);
+  async revert(
+    runId: string,
+    force: boolean,
+  ): Promise<{ ok: boolean; conflicts: string[]; reverted: string[] }> {
+    const change = await this.#deps.workdirs.getChange(runId);
     if (change === null || change.afterOid === null) {
       throw new AppError('NOT_FOUND', '该执行没有可回退的改动记录');
     }
     if (change.revertedAt !== null) {
       throw new AppError('INVALID_INPUT', '该执行的改动已经回退过');
     }
-    const workdir = this.#deps.workdirs.getOrThrow(change.workdirId);
+    const workdir = await this.#deps.workdirs.getOrThrow(change.workdirId);
     if (!existsSync(workdir.path)) {
       throw new AppError('WORKDIR_MISSING', `工作目录不存在：${workdir.path}`);
     }
@@ -1174,7 +1213,7 @@ export class WorkdirRuntime {
     } finally {
       const after = await this.#deps.checkpoints.snapshot(workdir);
       this.#deps.leases.release(identity.runId);
-      this.#deps.workdirs.recordChange({
+      await this.#deps.workdirs.recordChange({
         runId: identity.runId,
         workdirId: workdir.id,
         conversationId: change.conversationId,
@@ -1186,9 +1225,9 @@ export class WorkdirRuntime {
         })),
       });
     }
-    this.#deps.workdirs.markReverted(runId);
+    await this.#deps.workdirs.markReverted(runId);
     if (change.conversationId !== null) {
-      this.#systemMessage(
+      await this.#systemMessage(
         change.conversationId,
         `已整次回退执行 ${runId} 的 ${reverted.length} 处改动${conflicts.length > 0 ? `（已强制覆盖 ${conflicts.length} 个冲突文件）` : ''}`,
       );
@@ -1201,13 +1240,20 @@ export class WorkdirRuntime {
     files: RunChangeFile[],
     afterOid: string,
   ): Promise<string[]> {
-    const workdirPath = this.#deps.workdirs.getOrThrow(workdirId).path;
+    const workdirPath = (await this.#deps.workdirs.getOrThrow(workdirId)).path;
     const conflicts: string[] = [];
     for (const file of files) {
       const absolute = path.join(workdirPath, file.path);
       const current = existsSync(absolute) ? readFileSync(absolute) : null;
-      const after = await this.#deps.checkpoints.readFileAt(workdirId, file.afterOid ?? afterOid, file.path);
-      if (!((current === null && after === null) || (current !== null && after !== null && current.equals(after)))) {
+      const after = await this.#deps.checkpoints.readFileAt(
+        workdirId,
+        file.afterOid ?? afterOid,
+        file.path,
+      );
+      if (!(
+        (current === null && after === null) ||
+        (current !== null && after !== null && current.equals(after))
+      )) {
         conflicts.push(file.path);
       }
     }
@@ -1219,18 +1265,23 @@ export class WorkdirRuntime {
   async gitRemote(
     identity: RunIdentity,
     input: { operation: GitRemoteOperation; args: string[]; reason: string },
-    options: { signal?: AbortSignal; requestApproval: (payload: Record<string, unknown>) => Promise<'approved' | 'denied' | 'cancelled'> },
+    options: {
+      signal?: AbortSignal;
+      requestApproval: (
+        payload: Record<string, unknown>,
+      ) => Promise<'approved' | 'denied' | 'cancelled'>;
+    },
   ): Promise<{ exitCode: number | null; output: string }> {
     // D140-4: a worktree is a detached HEAD — push / pull / fetch have no
     // meaningful target and would cross the main checkout. Apply the changes
     // first, then operate on the workdir.
-    if (this.#owningIsolation(identity) === 'worktree') {
+    if ((await this.#owningIsolation(identity)) === 'worktree') {
       throw new AppError(
         'INVALID_INPUT',
         'worktree 任务不支持远程操作：请先把改动应用到工作目录，再在主工作目录执行 git 远程操作',
       );
     }
-    const workdir = this.boundWorkdir(identity.conversationId);
+    const workdir = await this.boundWorkdir(identity.conversationId);
     if (workdir === null) {
       throw new AppError('INVALID_INPUT', '当前对话未绑定 workdir，无法执行 git 远程操作');
     }
@@ -1265,7 +1316,7 @@ export class WorkdirRuntime {
     conversationId: string | null,
     options: { skipGuideFiles?: readonly string[]; root?: string | null } = {},
   ): Promise<string | null> {
-    const workdir = this.boundWorkdir(conversationId);
+    const workdir = await this.boundWorkdir(conversationId);
     if (workdir === null || workdir.status !== 'available') return null;
     // D140-4: a worktree task's context is built from its tree (listing, git
     // status, AGENTS.md). Ignore verdicts only come from the workdir's shadow
@@ -1292,32 +1343,29 @@ export class WorkdirRuntime {
 
   /** Background sweep of over-retained checkpoint repos (startup task). */
   applyRetention(): Promise<string[]> {
-    return this.#deps.checkpoints.applyRetention(
-      this.#deps.clock.now(),
-      CHECKPOINT_RETENTION_DAYS,
-    );
+    return this.#deps.checkpoints.applyRetention(this.#deps.clock.now(), CHECKPOINT_RETENTION_DAYS);
   }
 
   // --- internals -----------------------------------------------------------------
 
-  #leaseTarget(
+  async #leaseTarget(
     identity: RunIdentity,
     resolvedPath: string,
     domains: string[] | null = null,
-  ): LeaseTarget | null {
+  ): Promise<LeaseTarget | null> {
     const keyOf = (base: string): string =>
       domains !== null ? encodeWriteDomainKey(base, domains) : base;
     // D140-4: a worktree task leases its own tree root (exclusive, one task
     // per tree). The tree is a sibling of the workdir, so the shared lease of
     // the main workdir never conflicts with it.
-    const worktree = this.taskWorktree(identity);
+    const worktree = await this.taskWorktree(identity);
     if (
       worktree !== null &&
       (resolvedPath === worktree.path || isInsidePath(resolvedPath, worktree.path))
     ) {
       return { key: keyOf(worktree.path), workdir: null };
     }
-    const workdir = this.boundWorkdir(identity.conversationId);
+    const workdir = await this.boundWorkdir(identity.conversationId);
     if (
       workdir !== null &&
       workdir.status === 'available' &&
@@ -1327,7 +1375,7 @@ export class WorkdirRuntime {
       // acquiring that lease here would (a) let the task write — and thus
       // bypass the apply card — and (b) replace its own tree lease (one lease
       // per run), opening the tree to the next task.
-      if (this.#owningIsolation(identity) === 'worktree') {
+      if ((await this.#owningIsolation(identity)) === 'worktree') {
         throw new AppError(
           'INVALID_INPUT',
           'worktree 任务的写入租约就是隔离目录本身：请直接写隔离目录里的相对路径，主工作目录的改动在任务结束后应用',
@@ -1349,23 +1397,20 @@ export class WorkdirRuntime {
       }
     }
     // Outside the workdir: the longest covering write grant defines the key.
-    const grants = this.#deps.grants
-      .listEffective(identity)
+    const grants = (await this.#deps.grants.listEffective(identity))
       .filter((g) => g.access === 'write' && isInsidePath(resolvedPath, g.path))
       .sort((a, b) => b.path.length - a.path.length);
     const grant = grants[0];
     return grant !== undefined ? { key: keyOf(grant.path), workdir: null } : null;
   }
 
-  #assertNoActiveRuns(conversationId: string): void {
+  async #assertNoActiveRuns(conversationId: string): Promise<void> {
     // P07 起：对话 run 之外还有后台反思 run（轻量模型、无工具、不触碰
     // workdir）——只有对话轮与任务（D75，任务可能正写 workdir）应阻止切换 /
     // 移除 workdir。
-    const active = this.#deps.runs
-      .listActiveByConversation(conversationId)
-      .filter(
-        (run) => run.loopType === 'turn' || run.loopType === 'task',
-      );
+    const active = (await this.#deps.runs.listActiveByConversation(conversationId)).filter(
+      (run) => run.loopType === 'turn' || run.loopType === 'task',
+    );
     if (active.length > 0) {
       throw new AppError(
         'WORKDIR_SWITCH_BLOCKED',
@@ -1374,8 +1419,8 @@ export class WorkdirRuntime {
     }
   }
 
-  #systemMessage(conversationId: string, text: string): void {
-    const message = this.#deps.messages.append({
+  async #systemMessage(conversationId: string, text: string): Promise<void> {
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -1385,12 +1430,12 @@ export class WorkdirRuntime {
     this.#deps.publish('message.created', { conversationId, message });
   }
 
-  #setRunStatus(runId: string, status: 'waiting_lease' | 'running'): void {
-    const run = this.#deps.runs.get(runId);
+  async #setRunStatus(runId: string, status: 'waiting_lease' | 'running'): Promise<void> {
+    const run = await this.#deps.runs.get(runId);
     if (!run) return;
     if (status === 'waiting_lease' && run.status !== 'running') return;
     if (status === 'running' && run.status !== 'waiting_lease') return;
-    const updated = this.#deps.runs.update(runId, { status });
+    const updated = await this.#deps.runs.update(runId, { status });
     this.#deps.publish('run.status', { run: updated });
   }
 }
@@ -1428,7 +1473,9 @@ export function matchProtectRule(
   // Explicit user rules come first (review M2): a deny the user added to the
   // workdir always wins, including over the standard-template allowance.
   const builtin: readonly string[] =
-    mode === 'read' ? WORKDIR_DEFAULT_PROTECT_RULES.denyRead : WORKDIR_DEFAULT_PROTECT_RULES.denyWrite;
+    mode === 'read'
+      ? WORKDIR_DEFAULT_PROTECT_RULES.denyRead
+      : WORKDIR_DEFAULT_PROTECT_RULES.denyWrite;
   const isBuiltin = (pattern: string): boolean => builtin.includes(pattern);
   if (patterns.some((pattern) => !isBuiltin(pattern) && matches(pattern))) return true;
   if (!patterns.some((pattern) => isBuiltin(pattern) && matches(pattern))) return false;

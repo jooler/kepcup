@@ -67,23 +67,29 @@ async function setup(name: string): Promise<{ stack: TestStack; botId: string; c
   return { stack, botId: bot.id, convId: conv.id };
 }
 
-function startTask(stack: TestStack, botId: string, convId: string, instruction: string): string {
-  return stack.core.services.orchestrator!.tasks.start(turnIdentity(botId, convId), {
+async function startTask(
+  stack: TestStack,
+  botId: string,
+  convId: string,
+  instruction: string,
+): Promise<string> {
+  const task = await stack.core.services.orchestrator!.tasks.start(turnIdentity(botId, convId), {
     title: '调研',
     instruction,
     sourceMessageIds: [],
     writes: false,
-  }).taskId;
+  });
+  return task.taskId;
 }
 
-function runOf(stack: TestStack, runId: string): Run | null {
+async function runOf(stack: TestStack, runId: string): Promise<Run | null> {
   return stack.core.services.domain!.runs.get(runId);
 }
 
-function subRunsOf(stack: TestStack, convId: string, taskId: string): Run[] {
-  return stack.core.services
-    .domain!.runs.listByConversation(convId, 100)
-    .filter((r) => r.loopType === 'subagent' && r.parentRunId === taskId);
+async function subRunsOf(stack: TestStack, convId: string, taskId: string): Promise<Run[]> {
+  return (await stack.core.services.domain!.runs.listByConversation(convId, 100)).filter(
+    (r) => r.loopType === 'subagent' && r.parentRunId === taskId,
+  );
 }
 
 async function waitSubRuns(
@@ -93,8 +99,8 @@ async function waitSubRuns(
   count = 1,
 ): Promise<Run[]> {
   return waitFor(
-    () => {
-      const subs = subRunsOf(stack, convId, taskId);
+    async () => {
+      const subs = await subRunsOf(stack, convId, taskId);
       return subs.length >= count && subs.every((s) => s.status === 'running') ? subs : null;
     },
     { label: 'running sub runs of the task', timeoutMs: 20_000 },
@@ -103,18 +109,22 @@ async function waitSubRuns(
 
 async function waitStatus(stack: TestStack, runId: string, status: Run['status']): Promise<Run> {
   return waitFor(
-    () => {
-      const run = runOf(stack, runId);
+    async () => {
+      const run = await runOf(stack, runId);
       return run !== null && run.status === status ? run : null;
     },
     { label: `run ${runId} ${status}`, timeoutMs: 20_000 },
   );
 }
 
-function toolResult(stack: TestStack, runId: string, toolName: string): string | null {
-  const found = stack.core.services
-    .domain!.runs.stepsFor(runId)
-    .find((s) => s.type === 'tool_result' && s.payload['toolName'] === toolName);
+async function toolResult(
+  stack: TestStack,
+  runId: string,
+  toolName: string,
+): Promise<string | null> {
+  const found = (await stack.core.services.domain!.runs.stepsFor(runId)).find(
+    (s) => s.type === 'tool_result' && s.payload['toolName'] === toolName,
+  );
   return found === undefined ? null : String(found.payload['content']);
 }
 
@@ -128,7 +138,9 @@ async function expectNoFollowUpInjection(stack: TestStack, convId: string): Prom
   expect(
     all.filter(
       (m) =>
-        (m.senderType === 'system' && 'event' in m.content && m.content.event === 'delegate_result') ||
+        (m.senderType === 'system' &&
+          'event' in m.content &&
+          m.content.event === 'delegate_result') ||
         textOf(m).includes('委派任务结束通知'),
     ),
   ).toEqual([]);
@@ -151,11 +163,11 @@ describe('delegate_task inside a task (D66, D75 §1.2)', () => {
     ]);
     llm.script('mock-light', [compressionStep()]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-FG 帮我读一下材料');
+    const taskId = await startTask(stack, botId, convId, 'TASK-FG 帮我读一下材料');
     await waitStatus(stack, taskId, 'completed');
 
     // 子 run 落库：loopType=subagent、归属父任务、completed、无输出消息。
-    const [subRun] = subRunsOf(stack, convId, taskId);
+    const [subRun] = await subRunsOf(stack, convId, taskId);
     expect(subRun).toBeDefined();
     expect(subRun!.status).toBe('completed');
     expect(subRun!.outputMessageIds).toHaveLength(0);
@@ -163,7 +175,7 @@ describe('delegate_task inside a task (D66, D75 §1.2)', () => {
     expect(subRun!.triggerReason).toBeNull();
 
     // 子 run transcript 完整落 run_steps；减配工具集：无写 / 对话 / 再委派 / 派任务。
-    const subSteps = core.services.domain!.runs.stepsFor(subRun!.id);
+    const subSteps = await core.services.domain!.runs.stepsFor(subRun!.id);
     expect(subSteps.map((s) => s.type)).toContain('request');
     expect(subSteps.map((s) => s.type)).toContain('assistant');
     const requestPayload = JSON.stringify(subSteps.find((s) => s.type === 'request')!.payload);
@@ -179,7 +191,7 @@ describe('delegate_task inside a task (D66, D75 §1.2)', () => {
       expect(requestPayload).not.toContain(forbidden);
     }
     // 任务收到的工具结果是压缩结论。
-    expect(toolResult(stack, taskId, 'delegate_task')).toContain('压缩后的结论');
+    expect(await toolResult(stack, taskId, 'delegate_task')).toContain('压缩后的结论');
 
     // 对话流：无子 run 内容，也无压缩结论原文。
     const visible = (await listMessages(core, convId)).map(textOf).join('\n');
@@ -197,7 +209,7 @@ describe('delegate_task inside a task (D66, D75 §1.2)', () => {
       step().expect(isSubRequest('SUB-CANCEL')).hold().replyText('子任务（被取消前不会返回）'),
     ]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-CANCEL 开始长任务');
+    const taskId = await startTask(stack, botId, convId, 'TASK-CANCEL 开始长任务');
     const [subRun] = await waitSubRuns(stack, convId, taskId);
 
     await core.rpc.call('runs.cancel', { runId: taskId });
@@ -229,26 +241,28 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     ]);
     llm.script('mock-light', [compressionStep()]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-BG 帮我盯一下材料A');
+    const taskId = await startTask(stack, botId, convId, 'TASK-BG 帮我盯一下材料A');
     const [subRun] = await waitSubRuns(stack, convId, taskId);
     expect(subRun!.triggerReason).toBe('background');
     // 父任务第二轮（collect）已发出：ack 之后父任务照常推进。
     await waitFor(
       () =>
-        llm.requestsFor('mock-main').some(isTaskRequestWith('TASK-BG', '后台分支已在本次执行内启动'))
+        llm
+          .requestsFor('mock-main')
+          .some(isTaskRequestWith('TASK-BG', '后台分支已在本次执行内启动'))
           ? true
           : null,
       { label: 'task continued after the background ack', timeoutMs: 20_000 },
     );
     // collect 在等分支：任务仍在运行。
-    expect(runOf(stack, taskId)?.status).toBe('running');
+    expect((await runOf(stack, taskId))?.status).toBe('running');
 
     subStep.release();
     await waitStatus(stack, taskId, 'completed');
-    expect(runOf(stack, subRun!.id)?.status).toBe('completed');
+    expect((await runOf(stack, subRun!.id))?.status).toBe('completed');
 
     // 结论回到父任务（collect 的工具结果带 child_run_id 与压缩结论）。
-    const collected = toolResult(stack, taskId, 'collect_delegate_results');
+    const collected = await toolResult(stack, taskId, 'collect_delegate_results');
     expect(collected).toContain(subRun!.id);
     expect(collected).toContain('压缩后的结论');
 
@@ -271,19 +285,17 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
       .hold()
       .replyText('RESULT-EARLY');
     llm.script('mock-main', [
-      step()
-        .expect(isTaskRequest('TASK-EARLY'))
-        .replyTextAndToolCall('后台查', 'delegate_task', {
-          task: 'SUB-EARLY 长任务',
-          mode: 'background',
-        }),
+      step().expect(isTaskRequest('TASK-EARLY')).replyTextAndToolCall('后台查', 'delegate_task', {
+        task: 'SUB-EARLY 长任务',
+        mode: 'background',
+      }),
       subStep,
       finalStep,
       wakeStep(),
     ]);
     llm.script('mock-light', [compress]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-EARLY 开始');
+    const taskId = await startTask(stack, botId, convId, 'TASK-EARLY 开始');
     const [subRun] = await waitSubRuns(stack, convId, taskId);
     await waitFor(
       () => (llm.requestsFor('mock-main').some(isSubRequest('SUB-EARLY')) ? true : null),
@@ -294,8 +306,8 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     // 中止随收尾完成（≤ SUBAGENT_CLOSE_GRACE_MS，写租约仍只在分支死后释放）。
     const task = await waitStatus(stack, taskId, 'completed');
     const sub = await waitFor(
-      () => {
-        const run = runOf(stack, subRun!.id);
+      async () => {
+        const run = await runOf(stack, subRun!.id);
         return run !== null && run.status === 'cancelled' && run.endedAt !== null ? run : null;
       },
       { label: '分支随收尾中止', timeoutMs: 20_000 },
@@ -318,26 +330,28 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     const { llm, core } = stack;
     const subStep = step().expect(isSubRequest('SUB-ONE')).hold().replyText('挂着');
     llm.script('mock-main', [
-      step()
-        .expect(isTaskRequest('TASK-ONE'))
-        .replyTextAndToolCall('后台查', 'delegate_task', {
-          task: 'SUB-ONE 长任务',
-          mode: 'background',
-        }),
+      step().expect(isTaskRequest('TASK-ONE')).replyTextAndToolCall('后台查', 'delegate_task', {
+        task: 'SUB-ONE 长任务',
+        mode: 'background',
+      }),
       subStep,
       step()
         .expect(isTaskRequestWith('TASK-ONE', '后台分支已在本次执行内启动'))
         .replyToolCall('collect_delegate_results', {}),
-      step().expect(isTaskRequestWith('TASK-ONE', '执行已取消，子任务中止')).replyText('RESULT-ONE'),
+      step()
+        .expect(isTaskRequestWith('TASK-ONE', '执行已取消，子任务中止'))
+        .replyText('RESULT-ONE'),
       wakeStep(),
     ]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-ONE 开始');
+    const taskId = await startTask(stack, botId, convId, 'TASK-ONE 开始');
     const [subRun] = await waitSubRuns(stack, convId, taskId);
     await core.rpc.call('runs.cancel', { runId: subRun!.id });
     await waitStatus(stack, subRun!.id, 'cancelled');
     await waitStatus(stack, taskId, 'completed');
-    expect(toolResult(stack, taskId, 'collect_delegate_results')).toContain('执行已取消，子任务中止');
+    expect(await toolResult(stack, taskId, 'collect_delegate_results')).toContain(
+      '执行已取消，子任务中止',
+    );
     await expectNoFollowUpInjection(stack, convId);
   }, 60_000);
 
@@ -346,12 +360,10 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     const { llm, core } = stack;
     const subStep = step().expect(isSubRequest('SUB-DEL')).hold().replyText('挂着');
     llm.script('mock-main', [
-      step()
-        .expect(isTaskRequest('TASK-DEL'))
-        .replyTextAndToolCall('后台查', 'delegate_task', {
-          task: 'SUB-DEL 长任务',
-          mode: 'background',
-        }),
+      step().expect(isTaskRequest('TASK-DEL')).replyTextAndToolCall('后台查', 'delegate_task', {
+        task: 'SUB-DEL 长任务',
+        mode: 'background',
+      }),
       subStep,
       step()
         .expect(isTaskRequestWith('TASK-DEL', '后台分支已在本次执行内启动'))
@@ -359,7 +371,7 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     ]);
     llm.script('mock-light', [compressionStep()]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-DEL 开始');
+    const taskId = await startTask(stack, botId, convId, 'TASK-DEL 开始');
     await waitSubRuns(stack, convId, taskId);
     await waitFor(
       () => (llm.requestsFor('mock-main').some(isSubRequest('SUB-DEL')) ? true : null),
@@ -375,7 +387,7 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     // 要锁的语义是「删除后 runs 清空 + 不会持续推进」，不是精确请求数。
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(llm.requests().length).toBeLessThanOrEqual(requestsBefore + 1);
-    expect(core.services.domain!.runs.listByConversation(convId, 10)).toHaveLength(0); // 行随对话删除
+    expect(await core.services.domain!.runs.listByConversation(convId, 10)).toHaveLength(0); // 行随对话删除
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(llm.requests().length).toBeLessThanOrEqual(requestsBefore + 1);
   }, 60_000);
@@ -390,20 +402,22 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     try {
       const subStep = step().expect(isSubRequest('SUB-CRASH')).hold().replyText('挂着');
       first.llm.script('mock-main', [
-        step()
-          .expect(isTaskRequest('TASK-CRASH'))
-          .replyTextAndToolCall('后台查', 'delegate_task', {
-            task: 'SUB-CRASH 长任务',
-            mode: 'background',
-          }),
+        step().expect(isTaskRequest('TASK-CRASH')).replyTextAndToolCall('后台查', 'delegate_task', {
+          task: 'SUB-CRASH 长任务',
+          mode: 'background',
+        }),
         subStep,
+        // 父 loop 在后台分支启动后会再要一轮（准备 collect_delegate_results）。
+        // 这一轮必须 hold、不能真的进入 collect：collect 会一直等被 hold 的
+        // 子 run，满载 CI 上常在 close() 之前就开始，把用例拖到测试超时。
         step()
           .expect(isTaskRequestWith('TASK-CRASH', '后台分支已在本次执行内启动'))
-          .replyToolCall('collect_delegate_results', {}),
+          .hold()
+          .replyText('不会发出'),
       ]);
       const bot = await makeBot(first.core, '小崩');
       const conv = await openDirect(first.core, bot.id);
-      const taskId = startTask(first, bot.id, conv.id, 'TASK-CRASH 开始');
+      const taskId = await startTask(first, bot.id, conv.id, 'TASK-CRASH 开始');
       const [subRun] = await waitSubRuns(first, conv.id, taskId);
 
       // 模拟崩溃：不 settle 直接丢弃 core（D67 未落地：ephemeral 走 D49 标中断）。
@@ -412,7 +426,7 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
 
       const second = await createTestStack({ home, keystore });
       try {
-        expect(runOf(second, subRun!.id)?.status).toBe('interrupted');
+        expect((await runOf(second, subRun!.id))?.status).toBe('interrupted');
         await expectNoFollowUpInjection(second, conv.id);
       } finally {
         await second.cleanup();
@@ -420,9 +434,9 @@ describe('delegate_task background branches inside the task (D66 mode B, D75 §1
     } finally {
       await rm(home, { recursive: true, force: true });
     }
-    // 本地 ~0.3s；这是文件里唯一要起第二个实例（重启 journal replay）的用例，
-    // 满载 CI runner 上 60s 默认线不稳定（r12 ubuntu 命中）。
-  }, 120_000);
+    // 本地 ~0.3s。先前把超时从 60s 放到 180s 仍精确打在上限，是父 loop 进入
+    // collect_delegate_results 后等被 hold 的子 run，不是「再多给一点时间」。
+  }, 30_000);
 });
 
 describe('delegate_task fan-out inside the task (D66 mode C)', () => {
@@ -440,17 +454,20 @@ describe('delegate_task fan-out inside the task (D66 mode C)', () => {
       step().expect(isTaskRequestWith('TASK-FAN', '压缩A')).replyText('RESULT-FAN'),
       wakeStep(),
     ]);
-    llm.script('mock-light', [compressionStep('SUB-A', '压缩A'), compressionStep('SUB-B', '压缩B')]);
+    llm.script('mock-light', [
+      compressionStep('SUB-A', '压缩A'),
+      compressionStep('SUB-B', '压缩B'),
+    ]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-FAN 同时查A和B');
+    const taskId = await startTask(stack, botId, convId, 'TASK-FAN 同时查A和B');
     await waitStatus(stack, taskId, 'completed');
 
-    const content = toolResult(stack, taskId, 'delegate_task')!;
+    const content = (await toolResult(stack, taskId, 'delegate_task'))!;
     expect(content).toContain('"index": 0');
     expect(content).toContain('"index": 1');
     expect(content.indexOf('压缩A')).toBeLessThan(content.indexOf('压缩B'));
 
-    const subs = subRunsOf(stack, convId, taskId);
+    const subs = await subRunsOf(stack, convId, taskId);
     expect(subs).toHaveLength(2);
     for (const sub of subs) {
       expect(sub.status).toBe('completed');
@@ -488,7 +505,7 @@ describe('delegate_task fan-out inside the task (D66 mode C)', () => {
       compressionStep('SUB-TRAFFIC', '交通压缩结论'),
     ]);
 
-    const taskId = startTask(stack, botId, convId, 'TASK-BGFAN 天气和交通都查一下');
+    const taskId = await startTask(stack, botId, convId, 'TASK-BGFAN 天气和交通都查一下');
     // 两路立即并行启动。
     const subs = await waitSubRuns(stack, convId, taskId, 2);
     for (const sub of subs) expect(sub.triggerReason).toBe('background');
@@ -498,7 +515,7 @@ describe('delegate_task fan-out inside the task (D66 mode C)', () => {
     await waitStatus(stack, taskId, 'completed');
 
     // collect 按委派顺序返回（与完成先后无关）。
-    const collected = toolResult(stack, taskId, 'collect_delegate_results')!;
+    const collected = (await toolResult(stack, taskId, 'collect_delegate_results'))!;
     expect(collected.indexOf('天气压缩结论')).toBeGreaterThan(-1);
     expect(collected.indexOf('天气压缩结论')).toBeLessThan(collected.indexOf('交通压缩结论'));
     await expectNoFollowUpInjection(stack, convId);

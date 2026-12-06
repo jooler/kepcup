@@ -363,84 +363,92 @@ describe('unattended data-directory floor (agent_tool)', () => {
     ).toBe(true);
   });
 
-  it.skipIf(process.platform === 'win32')('review L5: case-insensitive platforms, ~user and 8.3 short names fail closed', () => {
-    expect(
-      commandTouchesDataDir('cat /Home/U/.KEPCUP/main.db', home, '/home/u', [], {
-        platform: 'darwin',
-      }),
-    ).toBe(true);
-    expect(
-      commandTouchesDataDir('cat /Home/U/.KEPCUP/main.db', home, '/home/u', [], {
-        platform: 'linux',
-      }),
-    ).toBe(false);
-    expect(commandTouchesDataDir('cat ~u/.kepcup/main.db', home, '/home/u')).toBe(true);
-    expect(
-      commandTouchesDataDir(
-        'type C:/Users/u/KEPCUP~1/main.db',
-        'C:/Users/u/.kepcup',
-        'C:/Users/u',
-        [],
-        { platform: 'win32' },
-      ),
-    ).toBe(true);
-    expect(
-      commandTouchesDataDir('git show HEAD~1', home, '/home/u', [], { platform: 'win32' }),
-    ).toBe(false);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'review L5: case-insensitive platforms, ~user and 8.3 short names fail closed',
+    () => {
+      expect(
+        commandTouchesDataDir('cat /Home/U/.KEPCUP/main.db', home, '/home/u', [], {
+          platform: 'darwin',
+        }),
+      ).toBe(true);
+      expect(
+        commandTouchesDataDir('cat /Home/U/.KEPCUP/main.db', home, '/home/u', [], {
+          platform: 'linux',
+        }),
+      ).toBe(false);
+      expect(commandTouchesDataDir('cat ~u/.kepcup/main.db', home, '/home/u')).toBe(true);
+      expect(
+        commandTouchesDataDir(
+          'type C:/Users/u/KEPCUP~1/main.db',
+          'C:/Users/u/.kepcup',
+          'C:/Users/u',
+          [],
+          { platform: 'win32' },
+        ),
+      ).toBe(true);
+      expect(
+        commandTouchesDataDir('git show HEAD~1', home, '/home/u', [], { platform: 'win32' }),
+      ).toBe(false);
+    },
+  );
 
-  it.skipIf(process.platform === 'win32')('review round 2: every reported bypass is refused (fail closed)', () => {
-    // A real tree so symlinks resolve: <root>/u/.kepcup/bots/b/workspaces/c.
-    const userHome = path.join(root, 'u');
-    const dataHome = path.join(userHome, '.kepcup');
-    const workspace = path.join(dataHome, 'bots', 'b', 'workspaces', 'c');
-    const workdir = path.join(userHome, 'proj');
-    mkdirSync(path.join(workspace, 's', 't'), { recursive: true });
-    mkdirSync(path.join(workdir, 'sub'), { recursive: true });
-    if (!existsSync(path.join(workspace, 'l'))) symlinkSync(dataHome, path.join(workspace, 'l'));
-    const verdict = (command: string, cwd: string) =>
-      unattendedCommandVerdict(command, {
-        dataHome,
-        homeDir: userHome,
-        cwd,
-        exemptDirs: [workspace],
-        platform: 'linux',
-      });
-    const bypasses: Array<[string, string]> = [
-      ['mkdir -p s/t; cd s/t && rm -rf ../../../../../../skills', workspace],
-      ['env -C s rm ../../../../../x', workspace],
-      ['rm ../../../../main.db', workspace],
-      ['cd sub && rm ../../.kepcup/main.db', workdir],
-      ["cat ~/.kep'cup'/main.db", workdir],
-      [`cat ${userHome}/.kep""cup/main.db`, workdir],
-      ['cat ~/.kep*/main.db', workdir],
-      [`cat ${userHome}/.kepcu?/main.db`, workdir],
-      ['cat l/main.db', workspace],
-      ['cp x "$HOME"/.kepcup/a', workdir],
-      ['cat ~/.kepcup/main.db', workdir],
-      ['git -C ../.. status', workdir],
-      ['make --directory=/tmp', workdir],
-      ['bash -c "rm x"', workdir],
-      ['xargs rm < list', workdir],
-      ['cat {a,b}', workdir],
-      ['cat ~root/x', workdir],
-      ['FOO=1 ls', workdir],
-      ['(cd .. && ls)', workdir],
-      ['rm x', dataHome],
-    ];
-    for (const [command, cwd] of bypasses) {
-      expect({ command, safe: verdict(command, cwd).safe }).toEqual({ command, safe: false });
-    }
-    for (const [command, cwd] of [
-      ['npm test', workdir],
-      ['git status', workdir],
-      ['ls -la', workspace],
-      ['cat notes.md | grep x > out.txt', workspace],
-      ['rm -rf build && mkdir build', workdir],
-    ] as Array<[string, string]>) {
-      expect({ command, safe: verdict(command, cwd).safe }).toEqual({ command, safe: true });
-    }
-  });
+  it.skipIf(process.platform === 'win32')(
+    'review round 2: every reported bypass is refused (fail closed)',
+    () => {
+      // A real tree so symlinks resolve: <root>/u/.kepcup/bots/b/workspaces/c.
+      const userHome = path.join(root, 'u');
+      const dataHome = path.join(userHome, '.kepcup');
+      const workspace = path.join(dataHome, 'bots', 'b', 'workspaces', 'c');
+      const workdir = path.join(userHome, 'proj');
+      mkdirSync(path.join(workspace, 's', 't'), { recursive: true });
+      mkdirSync(path.join(workdir, 'sub'), { recursive: true });
+      if (!existsSync(path.join(workspace, 'l'))) symlinkSync(dataHome, path.join(workspace, 'l'));
+      const verdict = (command: string, cwd: string) =>
+        unattendedCommandVerdict(command, {
+          dataHome,
+          homeDir: userHome,
+          cwd,
+          exemptDirs: [workspace],
+          platform: 'linux',
+        });
+      const bypasses: Array<[string, string]> = [
+        ['mkdir -p s/t; cd s/t && rm -rf ../../../../../../skills', workspace],
+        ['env -C s rm ../../../../../x', workspace],
+        ['rm ../../../../main.db', workspace],
+        ['cd sub && rm ../../.kepcup/main.db', workdir],
+        ["cat ~/.kep'cup'/main.db", workdir],
+        [`cat ${userHome}/.kep""cup/main.db`, workdir],
+        ['cat ~/.kep*/main.db', workdir],
+        [`cat ${userHome}/.kepcu?/main.db`, workdir],
+        ['cat l/main.db', workspace],
+        ['cp x "$HOME"/.kepcup/a', workdir],
+        ['cat ~/.kepcup/main.db', workdir],
+        ['git -C ../.. status', workdir],
+        ['make --directory=/tmp', workdir],
+        ['bash -c "rm x"', workdir],
+        ['xargs rm < list', workdir],
+        ['cat {a,b}', workdir],
+        ['cat ~root/x', workdir],
+        ['FOO=1 ls', workdir],
+        ['(cd .. && ls)', workdir],
+        ['rm x', dataHome],
+        // review P0: bash-parser comments at `#` mid-word, shells do not.
+        ['cat decode#/../../../../main.db', workspace],
+      ];
+      for (const [command, cwd] of bypasses) {
+        expect({ command, safe: verdict(command, cwd).safe }).toEqual({ command, safe: false });
+      }
+      for (const [command, cwd] of [
+        ['npm test', workdir],
+        ['git status', workdir],
+        ['ls -la', workspace],
+        ['cat notes.md | grep x > out.txt', workspace],
+        ['rm -rf build && mkdir build', workdir],
+      ] as Array<[string, string]>) {
+        expect({ command, safe: verdict(command, cwd).safe }).toEqual({ command, safe: true });
+      }
+    },
+  );
 
   it('review round 2: a write whose target the agent hides is never auto-approved', () => {
     expect(
@@ -485,7 +493,7 @@ describe('AgentPermissionBridge decisions', () => {
     paths,
     redact: (text) => text.replaceAll('sk-SECRET', '[REDACTED]'),
     gateway: {
-      checkPath: (_identity, input) =>
+      checkPath: async (_identity, input) =>
         gatewayKind === 'needs_lease'
           ? { kind: 'needs_lease', resolvedPath: input, reason: 'workdir 写入需要先取得写入租约' }
           : {
@@ -494,8 +502,9 @@ describe('AgentPermissionBridge decisions', () => {
               reason: '位于当前 workspace 与系统目录之外',
               sensitive: false,
             },
-      audit: () => undefined,
+      audit: async () => undefined,
       workspacePath: () => workspace,
+      writeDomainDenial: async () => null,
     },
     approvals: {
       request: async (_identity, _kind, payload) => {
@@ -512,22 +521,24 @@ describe('AgentPermissionBridge decisions', () => {
       publishEvent: () => undefined,
     },
     grants: {
-      create: (input: Record<string, unknown>) => {
+      create: async (input: Record<string, unknown>) => {
         grantCalls.push(input);
         return {} as never;
       },
-      listActive: () => [],
-      hasEffectiveGrant: () => null,
+      listActive: async () => [],
+      hasEffectiveGrant: async () => null,
     },
     allowlist: {
-      match: (command, ctx) =>
-        matchAllowlistCommand(command, {
+      match: async (command, ctx) => {
+        const verdict = await matchAllowlistCommand(command, {
           platform: 'posix',
           entries: BUILTIN_PATTERNS.posix,
           ...ctx,
-        }),
+        });
+        return { ...verdict, custom: false };
+      },
     },
-    skillDirs: () => [skillDir],
+    skillDirs: async () => [skillDir],
     logger: { debug() {}, info() {}, warn() {}, error() {} } as never,
     platform: 'linux',
   });
@@ -616,7 +627,10 @@ describe('AgentPermissionBridge decisions', () => {
         .decision,
     ).toBe('rejected');
     expect(requested).toHaveLength(1);
-    expect(requested[0]).toMatchObject({ kind: 'write', durations: ['once', 'task', 'conversation'] });
+    expect(requested[0]).toMatchObject({
+      kind: 'write',
+      durations: ['once', 'task', 'conversation'],
+    });
   });
 
   it('tiers inside the cwd: read_only refuses, ask confirms', async () => {
@@ -668,130 +682,137 @@ describe('AgentPermissionBridge decisions', () => {
     answer = 'denied';
   });
 
-  it.skipIf(process.platform === 'win32')('commands: allowlist only inside a provider-confirmed sandbox; otherwise a once-only card', async () => {
-    requested.length = 0;
-    // Review H2: without a confirmed sandbox the allowlist would run the
-    // command outside any sandbox — read_only refuses even `ls`.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'ls', kind: 'execute', rawInput: { command: 'ls src' } },
-          'read_only',
-        )
-      ).decision,
-    ).toBe('rejected');
-    expect(
-      (
-        await decide(
-          { toolCallId: 'ls-codex', kind: 'execute', rawInput: { command: 'ls src' } },
-          'read_only',
-          codexProvider,
-        )
-      ).decision,
-    ).toBe('rejected');
-    // Claude confirms its sandbox: the allowlist applies in read_only.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'ls-claude', kind: 'execute', rawInput: { command: 'ls src' } },
-          'read_only',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('allowed');
-    // Allowlisted command reaching into the data dir is not exempt.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'cat', kind: 'execute', rawInput: { command: `cat ${paths.mainDbPath}` } },
-          'read_only',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('rejected');
-    // rg --pre runs a program: not read-only.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'rg', kind: 'execute', rawInput: { command: 'rg --pre=./evil x' } },
-          'read_only',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('rejected');
-    expect(
-      (
-        await decide(
-          { toolCallId: 'npm', kind: 'execute', rawInput: { command: 'npm test' } },
-          'read_only',
-        )
-      ).decision,
-    ).toBe('rejected');
-    expect(requested).toEqual([]);
-    // Review H3: a working directory in the data dir (outside workspace /
-    // skills) is refused outright, even in the workspace tier.
-    expect(
-      (
-        await decide(
-          {
-            toolCallId: 'home',
-            kind: 'execute',
-            rawInput: { command: 'rm main.db', cwd: paths.home },
-          },
-          'workspace',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('rejected');
-    expect(
-      (
-        await decide(
-          {
-            toolCallId: 'up',
-            kind: 'execute',
-            rawInput: { command: 'ls', cwd: `${workspace}/../..` },
-          },
-          'workspace',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('rejected');
-    expect(requested).toEqual([]);
-    // Claude confirms the sandbox; workspace tier passes without a card.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'c', kind: 'execute', rawInput: { command: 'npm test' } },
-          'workspace',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('allowed');
-    expect(requested).toEqual([]);
-    // ask tier: sandboxed exec is also auto (writes still confirm); matches Claude Code auto for bash-in-sandbox.
-    expect(
-      (
-        await decide(
-          { toolCallId: 'c-ask', kind: 'execute', rawInput: { command: 'pnpm test' } },
-          'ask',
-          claudeProvider,
-        )
-      ).decision,
-    ).toBe('allowed');
-    expect(requested).toEqual([]);
-    // Codex never reports sandboxed commands → card.
-    await decide(
-      { toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } },
-      'workspace',
-      codexProvider,
-    );
-    expect(requested).toHaveLength(1);
-    expect(requested[0]).toMatchObject({
-      kind: 'execute',
-      command: 'npm test',
-      durations: ['once'],
-    });
-  });
+  it.skipIf(process.platform === 'win32')(
+    'commands: allowlist only inside a provider-confirmed sandbox; otherwise a once-only card',
+    async () => {
+      requested.length = 0;
+      // Review H2: without a confirmed sandbox the allowlist would run the
+      // command outside any sandbox — read_only refuses even `ls`.
+      expect(
+        (
+          await decide(
+            { toolCallId: 'ls', kind: 'execute', rawInput: { command: 'ls src' } },
+            'read_only',
+          )
+        ).decision,
+      ).toBe('rejected');
+      expect(
+        (
+          await decide(
+            { toolCallId: 'ls-codex', kind: 'execute', rawInput: { command: 'ls src' } },
+            'read_only',
+            codexProvider,
+          )
+        ).decision,
+      ).toBe('rejected');
+      // Claude confirms its sandbox: the allowlist applies in read_only.
+      expect(
+        (
+          await decide(
+            { toolCallId: 'ls-claude', kind: 'execute', rawInput: { command: 'ls src' } },
+            'read_only',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('allowed');
+      // Allowlisted command reaching into the data dir is not exempt.
+      expect(
+        (
+          await decide(
+            {
+              toolCallId: 'cat',
+              kind: 'execute',
+              rawInput: { command: `cat ${paths.mainDbPath}` },
+            },
+            'read_only',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('rejected');
+      // rg --pre runs a program: not read-only.
+      expect(
+        (
+          await decide(
+            { toolCallId: 'rg', kind: 'execute', rawInput: { command: 'rg --pre=./evil x' } },
+            'read_only',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('rejected');
+      expect(
+        (
+          await decide(
+            { toolCallId: 'npm', kind: 'execute', rawInput: { command: 'npm test' } },
+            'read_only',
+          )
+        ).decision,
+      ).toBe('rejected');
+      expect(requested).toEqual([]);
+      // Review H3: a working directory in the data dir (outside workspace /
+      // skills) is refused outright, even in the workspace tier.
+      expect(
+        (
+          await decide(
+            {
+              toolCallId: 'home',
+              kind: 'execute',
+              rawInput: { command: 'rm main.db', cwd: paths.home },
+            },
+            'workspace',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('rejected');
+      expect(
+        (
+          await decide(
+            {
+              toolCallId: 'up',
+              kind: 'execute',
+              rawInput: { command: 'ls', cwd: `${workspace}/../..` },
+            },
+            'workspace',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('rejected');
+      expect(requested).toEqual([]);
+      // Claude confirms the sandbox; workspace tier passes without a card.
+      expect(
+        (
+          await decide(
+            { toolCallId: 'c', kind: 'execute', rawInput: { command: 'npm test' } },
+            'workspace',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('allowed');
+      expect(requested).toEqual([]);
+      // ask tier: sandboxed exec is also auto (writes still confirm); matches Claude Code auto for bash-in-sandbox.
+      expect(
+        (
+          await decide(
+            { toolCallId: 'c-ask', kind: 'execute', rawInput: { command: 'pnpm test' } },
+            'ask',
+            claudeProvider,
+          )
+        ).decision,
+      ).toBe('allowed');
+      expect(requested).toEqual([]);
+      // Codex never reports sandboxed commands → card.
+      await decide(
+        { toolCallId: 'x', kind: 'execute', rawInput: { command: 'npm test' } },
+        'workspace',
+        codexProvider,
+      );
+      expect(requested).toHaveLength(1);
+      expect(requested[0]).toMatchObject({
+        kind: 'execute',
+        command: 'npm test',
+        durations: ['once'],
+      });
+    },
+  );
 
   it('think passes, switch_mode is refused, unknown kinds raise a card (read_only refuses them)', async () => {
     requested.length = 0;
@@ -905,13 +926,13 @@ describe('AgentPermissionBridge decisions', () => {
     expect(String(payload['title']).length).toBeLessThan(260);
   });
 
-  it('isolation: the data dir is unreadable except workspace / skills; toolchains never writable', () => {
-    const inside = bridge.isolationFor(identity, workspace);
+  it('isolation: the data dir is unreadable except workspace / skills; toolchains never writable', async () => {
+    const inside = await bridge.isolationFor(identity, workspace);
     expect(inside.denyRead).toEqual([paths.home]);
     expect(inside.allowRead).toEqual(expect.arrayContaining([workspace, skillDir]));
     expect(inside.denyWrite).toContain(paths.toolchainsDir);
     expect(inside.denyWrite).not.toContain(paths.home);
-    expect(bridge.isolationFor(identity, workdir).denyWrite).toEqual([paths.home]);
+    expect((await bridge.isolationFor(identity, workdir)).denyWrite).toEqual([paths.home]);
   });
 });
 
@@ -933,14 +954,15 @@ describe('unsandboxed commands without the bound workdir lease (D75 审查 M2)',
   const bridge = new AgentPermissionBridge({
     paths,
     gateway: {
-      checkPath: (_identity, input) => ({
+      checkPath: async (_identity, input) => ({
         kind: 'needs_grant',
         resolvedPath: input,
         reason: 'outside',
         sensitive: false,
       }),
-      audit: () => undefined,
+      audit: async () => undefined,
       workspacePath: () => workspace,
+      writeDomainDenial: async () => null,
     },
     approvals: {
       request: async (_identity, _kind, payload) => {
@@ -952,10 +974,14 @@ describe('unsandboxed commands without the bound workdir lease (D75 审查 M2)',
       },
       publishEvent: () => undefined,
     },
-    grants: { create: () => ({}) as never, listActive: () => [], hasEffectiveGrant: () => null },
+    grants: {
+      create: async () => ({}) as never,
+      listActive: async () => [],
+      hasEffectiveGrant: async () => null,
+    },
     allowlist: { match: () => ({ exempt: false }) as never },
-    skillDirs: () => [],
-    unleasedWorkdir: () => unleased(),
+    skillDirs: async () => [],
+    unleasedWorkdir: async () => unleased(),
     homeDir: path.join(root, 'user-home'),
     logger: { debug() {}, info() {}, warn() {}, error() {} } as never,
     platform: 'linux',
@@ -987,25 +1013,28 @@ describe('unsandboxed commands without the bound workdir lease (D75 审查 M2)',
       },
     );
 
-  it.skipIf(process.platform === 'win32')('refuses (no card) commands that reach into the workdir, run in it, or cannot be analysed', async () => {
-    requested.length = 0;
-    unleased = () => workdir;
-    for (const [command, cwd] of [
-      [`rm -rf ${workdir}/src`, undefined],
-      ['touch notes.md', workdir],
-      ['touch src/x', path.join(workdir, 'src')],
-      [`cp out.txt ${path.dirname(workdir)}`, undefined],
-      ['cd .. && touch x', undefined],
-      ['rm -rf "$WORKDIR"', undefined],
-    ] as const) {
-      expect((await exec(command, cwd)).decision, command).toBe('rejected');
-    }
-    // Also in the workspace tier (Codex: unsandboxed → would have been a card).
-    expect((await exec(`rm ${workdir}/README.md`, undefined, 'workspace')).decision).toBe(
-      'rejected',
-    );
-    expect(requested).toEqual([]);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'refuses (no card) commands that reach into the workdir, run in it, or cannot be analysed',
+    async () => {
+      requested.length = 0;
+      unleased = () => workdir;
+      for (const [command, cwd] of [
+        [`rm -rf ${workdir}/src`, undefined],
+        ['touch notes.md', workdir],
+        ['touch src/x', path.join(workdir, 'src')],
+        [`cp out.txt ${path.dirname(workdir)}`, undefined],
+        ['cd .. && touch x', undefined],
+        ['rm -rf "$WORKDIR"', undefined],
+      ] as const) {
+        expect((await exec(command, cwd)).decision, command).toBe('rejected');
+      }
+      // Also in the workspace tier (Codex: unsandboxed → would have been a card).
+      expect((await exec(`rm ${workdir}/README.md`, undefined, 'workspace')).decision).toBe(
+        'rejected',
+      );
+      expect(requested).toEqual([]);
+    },
+  );
 
   it('still asks for commands that provably stay out of the workdir', async () => {
     requested.length = 0;

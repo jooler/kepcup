@@ -32,9 +32,11 @@ function ctx() {
   };
 }
 
-function startTool(result: Partial<ReturnType<TaskToolFacade['start']>> = {}): ToolDefinition {
+function startTool(
+  result: Partial<Awaited<ReturnType<TaskToolFacade['start']>>> = {},
+): ToolDefinition {
   const tasks = {
-    start: (_identity: RunIdentity, _input: StartTaskInput) => ({
+    start: async (_identity: RunIdentity, _input: StartTaskInput) => ({
       taskId: 'run_task',
       state: 'running' as const,
       queueReason: null,
@@ -44,7 +46,10 @@ function startTool(result: Partial<ReturnType<TaskToolFacade['start']>> = {}): T
   return buildTaskTools({ identity, tasks }).find((t) => t.name === 'start_task')!;
 }
 
-async function start(tool: ToolDefinition, extra: Record<string, unknown> = {}): Promise<ToolResult> {
+async function start(
+  tool: ToolDefinition,
+  extra: Record<string, unknown> = {},
+): Promise<ToolResult> {
   return tool.execute(
     { title: 't', instruction: 'i', source_message_ids: [], writes: false, ...extra },
     ctx(),
@@ -140,7 +145,10 @@ function injectTool(
   }).find((t) => t.name === 'inject_task')!;
 }
 
-async function inject(tool: ToolDefinition, extra: Record<string, unknown> = {}): Promise<ToolResult> {
+async function inject(
+  tool: ToolDefinition,
+  extra: Record<string, unknown> = {},
+): Promise<ToolResult> {
   return tool.execute({ task_id: 'run_task', text: '再加一个圆角', ...extra }, ctx());
 }
 

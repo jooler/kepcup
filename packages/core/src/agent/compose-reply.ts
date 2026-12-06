@@ -71,9 +71,7 @@ function personaSystemPrompt(bot: Bot): string {
 
 /** Dialogue transcript + the caller's instructions, rendered as one user turn. */
 function composeUserMessage(input: ComposeReplyInput): string {
-  const transcript = input.transcript
-    .map((entry) => `${entry.speaker}：${entry.text}`)
-    .join('\n');
+  const transcript = input.transcript.map((entry) => `${entry.speaker}：${entry.text}`).join('\n');
   return [
     '<transcript>',
     transcript,
@@ -100,7 +98,7 @@ export async function composeBotReply(
   // The run exists BEFORE the model call so usage_ledger.run_id is never null
   // (T10 验收). conversationId stays NULL: the call has no conversation of its
   // own; the caller renders / forwards the text wherever it belongs.
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId: input.bot.id,
     conversationId: null,
     loopType: 'triage',
@@ -109,7 +107,7 @@ export async function composeBotReply(
     principalId: null,
   });
   try {
-    deps.runs.update(run.id, { status: 'running' });
+    await deps.runs.update(run.id, { status: 'running' });
     const identity = {
       runId: run.id,
       botId: input.bot.id,
@@ -121,12 +119,10 @@ export async function composeBotReply(
       identity,
       model: route.modelRef,
       systemPrompt: personaSystemPrompt(input.bot),
-      messages: [
-        { role: 'user', content: composeUserMessage(input), timestamp: Date.now() },
-      ],
+      messages: [{ role: 'user', content: composeUserMessage(input), timestamp: Date.now() }],
     });
     if (result.usage) {
-      deps.usage.record({
+      await deps.usage.record({
         runId: run.id,
         botId: input.bot.id,
         conversationId: null,
@@ -140,13 +136,16 @@ export async function composeBotReply(
         costUsd: result.usage.costUsd,
       });
     }
-    deps.runs.update(run.id, { status: 'completed' });
+    await deps.runs.update(run.id, { status: 'completed' });
     return { text: result.text };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    deps.logger.warn({ botId: input.bot.id, runId: run.id, error: message }, 'compose reply failed');
+    deps.logger.warn(
+      { botId: input.bot.id, runId: run.id, error: message },
+      'compose reply failed',
+    );
     try {
-      deps.runs.update(run.id, { status: 'failed', error: message });
+      await deps.runs.update(run.id, { status: 'failed', error: message });
     } catch {
       // Core shutting down: recovery marks the run interrupted.
     }

@@ -1,7 +1,9 @@
 import type { ProfileCard, ProfileCategory, ProfileItem, ProfileProposal } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
 import { segmentForFts } from '../infra/text-segment.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex } from '../data/search-index.js';
 
 interface ProfileItemRow {
   id: string;
@@ -75,8 +77,10 @@ export interface NewProfileItem {
 }
 
 export interface ProfileStoreDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: () => number;
+  /** Search-index factory of the provider (P3A); absent = SQLite default. */
+  indexes?: DatabaseIndexFactory | undefined;
 }
 
 /**
@@ -86,52 +90,73 @@ export interface ProfileStoreDeps {
  * curation job and the user's direct edits (profile.update/retract RPC) both
  * go through these methods.
  *
+ * `profile_fts` (SQLite) / `profile_search` (PostgreSQL) is written through the
+ * `SearchIndex` (P3A / P3B), so the two dialects keep the same write paths; a
+ * provider without an index would skip the writes instead of failing every
+ * profile edit. Reads never go through it (list/get use `profile_items`), so
+ * nothing else depends on the index.
+ *
  * Every read/write is scoped by `principalKey` (62.11 C11): one profile domain
  * per human principal, `''` = the single-user bucket. Defaults keep the
  * pre-principal call sites byte-compatible.
  */
 export class ProfileStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: () => number;
+  readonly #search: SearchIndex;
 
   constructor(deps: ProfileStoreDeps) {
     this.#db = deps.db;
     this.#clock = deps.clock;
+    this.#search = resolveSearchIndex(deps.db, deps.indexes);
+  }
+
+  /**
+   * The row just written, read back. Null only when the row vanished between
+   * the write and the read — a broken invariant, reported rather than handed
+   * to the caller as a value.
+   */
+  async #readBack(id: string): Promise<KeyedProfileItem> {
+    const item = await this.getItem(id);
+    if (item === null) throw new Error(`profile item ${id} is missing after its write`);
+    return item;
   }
 
   // --- items -----------------------------------------------------------------
 
   /** One entry by unique id (unscoped — callers compare `principalKey`). */
-  getItem(id: string): KeyedProfileItem | null {
-    const row = this.#db.prepare('select * from profile_items where id = ?').get(id) as
+  async getItem(id: string): Promise<KeyedProfileItem | null> {
+    const row = (await this.#db.prepare('select * from profile_items where id = ?').get(id)) as
       ProfileItemRow | undefined;
     return row ? rowToItem(row) : null;
   }
 
-  list(
+  async list(
     status: ProfileItem['status'] = 'active',
     category?: ProfileCategory,
     principalKey = '',
-  ): KeyedProfileItem[] {
+  ): Promise<KeyedProfileItem[]> {
     const rows = (
       category !== undefined
-        ? this.#db
+        ? await this.#db
             .prepare(
               'select * from profile_items where status = ? and category = ? and principal_key = ? order by created_at',
             )
             .all(status, category, principalKey)
-        : this.#db
-            .prepare('select * from profile_items where status = ? and principal_key = ? order by created_at')
+        : await this.#db
+            .prepare(
+              'select * from profile_items where status = ? and principal_key = ? order by created_at',
+            )
             .all(status, principalKey)
     ) as ProfileItemRow[];
     return rows.map(rowToItem);
   }
 
   /** Curation `add` / user edit insertion (prf_ ids, FTS via text-segment). */
-  insert(input: NewProfileItem, principalKey = ''): KeyedProfileItem {
+  async insert(input: NewProfileItem, principalKey = ''): Promise<KeyedProfileItem> {
     const now = this.#clock();
     const id = newId('prf');
-    this.#db
+    await this.#db
       .prepare(
         'insert into profile_items (id, category, content, source, evidence_json, contributed_by, confidence, valid_until, status, supersedes, principal_key, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -150,68 +175,74 @@ export class ProfileStore {
         now,
         now,
       );
-    this.#db
-      .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-      .run(segmentForFts(input.content), id);
-    return this.getItem(id)!;
+    await this.#search.upsertProfile(
+      { itemId: id, segmentedText: segmentForFts(input.content), principalKey },
+      this.#db,
+    );
+    return await this.#readBack(id);
   }
 
   /** User edit / curation `update`: content rewrite + FTS resync (key-scoped). */
-  updateContent(id: string, content: string, principalKey = ''): KeyedProfileItem {
-    this.#db
+  async updateContent(id: string, content: string, principalKey = ''): Promise<KeyedProfileItem> {
+    await this.#db
       .prepare(
         'update profile_items set content = ?, updated_at = ? where id = ? and principal_key = ?',
       )
       .run(content, this.#clock(), id, principalKey);
-    this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
-    this.#db
-      .prepare('insert into profile_fts (segmented_text, item_id) values (?, ?)')
-      .run(segmentForFts(content), id);
-    return this.getItem(id)!;
+    await this.#search.deleteProfile(id, this.#db);
+    await this.#search.upsertProfile(
+      { itemId: id, segmentedText: segmentForFts(content), principalKey },
+      this.#db,
+    );
+    return await this.#readBack(id);
   }
 
   /** User edit / curation category move (key-scoped). */
-  updateCategory(id: string, category: ProfileCategory, principalKey = ''): KeyedProfileItem {
-    this.#db
+  async updateCategory(
+    id: string,
+    category: ProfileCategory,
+    principalKey = '',
+  ): Promise<KeyedProfileItem> {
+    await this.#db
       .prepare(
         'update profile_items set category = ?, updated_at = ? where id = ? and principal_key = ?',
       )
       .run(category, this.#clock(), id, principalKey);
-    return this.getItem(id)!;
+    return await this.#readBack(id);
   }
 
-  supersede(id: string, principalKey = ''): void {
-    this.#db
+  async supersede(id: string, principalKey = ''): Promise<void> {
+    await this.#db
       .prepare(
         "update profile_items set status = 'superseded', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    await this.#search.deleteProfile(id, this.#db);
   }
 
-  retract(id: string, principalKey = ''): void {
-    this.#db
+  async retract(id: string, principalKey = ''): Promise<void> {
+    await this.#db
       .prepare(
         "update profile_items set status = 'retracted', updated_at = ? where id = ? and principal_key = ?",
       )
       .run(this.#clock(), id, principalKey);
-    this.#db.prepare('delete from profile_fts where item_id = ?').run(id);
+    await this.#search.deleteProfile(id, this.#db);
   }
 
   // --- card ------------------------------------------------------------------
 
   /** The compiled card of one principal bucket (`''` = single user). */
-  getCard(principalKey = ''): ProfileCard {
-    const row = this.#db.prepare('select * from profile_card where principal_key = ?').get(
-      principalKey,
-    ) as { content: string; compiled_at: number } | undefined;
+  async getCard(principalKey = ''): Promise<ProfileCard> {
+    const row = (await this.#db
+      .prepare('select * from profile_card where principal_key = ?')
+      .get(principalKey)) as { content: string; compiled_at: number } | undefined;
     return row
       ? { content: row.content, compiledAt: row.compiled_at }
       : { content: null, compiledAt: null };
   }
 
-  setCard(content: string, principalKey = ''): void {
-    this.#db
+  async setCard(content: string, principalKey = ''): Promise<void> {
+    await this.#db
       .prepare(
         'insert into profile_card (principal_key, content, compiled_at) values (?, ?, ?) on conflict(principal_key) do update set content = excluded.content, compiled_at = excluded.compiled_at',
       )
@@ -226,11 +257,11 @@ export class ProfileStore {
    * user edits bump `updated_at`, so no extra column is needed
    * (docs/design/04-memory.md 画像整理).
    */
-  cardIsStale(principalKey = ''): boolean {
-    const card = this.getCard(principalKey);
-    const row = this.#db
+  async cardIsStale(principalKey = ''): Promise<boolean> {
+    const card = await this.getCard(principalKey);
+    const row = (await this.#db
       .prepare('select max(updated_at) as updated_at from profile_items where principal_key = ?')
-      .get(principalKey) as { updated_at: number | null };
+      .get(principalKey)) as { updated_at: number | null };
     if (row.updated_at === null) return false;
     if (card.compiledAt === null) return true;
     return row.updated_at > card.compiledAt;
@@ -238,7 +269,7 @@ export class ProfileStore {
 
   // --- proposals ---------------------------------------------------------------
 
-  insertProposal(
+  async insertProposal(
     input: {
       botId: string | null;
       op: 'add' | 'retract';
@@ -246,10 +277,10 @@ export class ProfileStore {
       payload: Record<string, unknown>;
     },
     principalKey = '',
-  ): KeyedProfileProposal {
+  ): Promise<KeyedProfileProposal> {
     const id = newId('prp');
     const now = this.#clock();
-    this.#db
+    await this.#db
       .prepare(
         "insert into profile_proposals (id, bot_id, op, target_item_id, payload_json, status, principal_key, created_at) values (?, ?, ?, ?, ?, 'pending', ?, ?)",
       )
@@ -262,28 +293,34 @@ export class ProfileStore {
         principalKey,
         now,
       );
-    return this.getProposal(id)!;
+    const proposal = await this.getProposal(id);
+    if (proposal === null) throw new Error(`profile proposal ${id} is missing after its insert`);
+    return proposal;
   }
 
   /** One proposal by unique id (unscoped — callers compare `principalKey`). */
-  getProposal(id: string): KeyedProfileProposal | null {
-    const row = this.#db.prepare('select * from profile_proposals where id = ?').get(id) as
+  async getProposal(id: string): Promise<KeyedProfileProposal | null> {
+    const row = (await this.#db.prepare('select * from profile_proposals where id = ?').get(id)) as
       ProposalRow | undefined;
     return row ? this.#toProposal(row) : null;
   }
 
   /** Pending proposals of one principal bucket (curation job input). */
-  pendingProposals(principalKey = ''): KeyedProfileProposal[] {
-    const rows = this.#db
+  async pendingProposals(principalKey = ''): Promise<KeyedProfileProposal[]> {
+    const rows = (await this.#db
       .prepare(
         "select * from profile_proposals where status = 'pending' and principal_key = ? order by created_at",
       )
-      .all(principalKey) as ProposalRow[];
+      .all(principalKey)) as ProposalRow[];
     return rows.map((row) => this.#toProposal(row));
   }
 
-  markProposal(id: string, status: 'applied' | 'rejected', result: Record<string, unknown>): void {
-    this.#db
+  async markProposal(
+    id: string,
+    status: 'applied' | 'rejected',
+    result: Record<string, unknown>,
+  ): Promise<void> {
+    await this.#db
       .prepare(
         'update profile_proposals set status = ?, result_json = ?, processed_at = ? where id = ?',
       )

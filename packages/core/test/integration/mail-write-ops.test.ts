@@ -10,6 +10,8 @@ import {
   type FakeImapOptions,
 } from '../support/fake-mail-server.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D144 邮箱内部写操作的服务层端到端：MailService 挂测试 core 的真实数据库与 secrets，
  * 收发走 FakeImapServer / FakeSmtpServer，写命令的状态断言直接读假服务器内存。
@@ -67,13 +69,24 @@ async function setup(options: { imap?: FakeImapOptions } = {}): Promise<Local> {
     taint: services.taint,
     requestApproval: (identity, kind, payload, opts) =>
       domain.approvals.request(identity, kind, payload, opts),
-    deliverAlert: (input) => alerts.push(input),
+    deliverAlert: (input) => {
+      alerts.push(input);
+    },
     publishAccount: () => undefined,
     publishMessage: () => undefined,
     notice: (notice) => notices.push(notice),
     sessionBackoffMs: () => 15,
   });
-  const local: Local = { stack, mail, imap, smtp, jobs, alerts, notices, cleanup: async () => undefined };
+  const local: Local = {
+    stack,
+    mail,
+    imap,
+    smtp,
+    jobs,
+    alerts,
+    notices,
+    cleanup: async () => undefined,
+  };
   local.cleanup = async () => {
     mail.stop();
     await stack.cleanup();
@@ -87,8 +100,7 @@ async function setup(options: { imap?: FakeImapOptions } = {}): Promise<Local> {
 }
 
 async function accountFor(local: Local, botId: string): Promise<string> {
-  const db = local.stack.core.services.mainDb;
-  if (db === null) throw new Error('core db not ready');
+  const db = rawMain(local.stack.core.services);
   db.prepare(
     `insert into plugins (id, version, origin, tier, state, enabled, package_sha256, marketplace, dir, update_to, update_snapshot, config_json, installed_at, updated_at)
      values ('io.github.tester/maildom', '1.0.0', 'local', 'developer', 'installed', 1, 'seeded', NULL, 'io.github.tester/maildom@1.0.0', NULL, NULL, '{}', 0, 0)
@@ -112,10 +124,13 @@ async function accountFor(local: Local, botId: string): Promise<string> {
     smtpSecure: 'ssl',
     instanceId,
   });
-  local.mail.setBots(account.id, [botId]);
-  await waitFor(() => (local.mail.get(account.id).status === 'running' ? true : null), {
-    label: 'account running',
-  });
+  await local.mail.setBots(account.id, [botId]);
+  await waitFor(
+    async () => ((await local.mail.get(account.id)).status === 'running' ? true : null),
+    {
+      label: 'account running',
+    },
+  );
   return account.id;
 }
 
@@ -159,9 +174,9 @@ describe('markMessages (D144)', () => {
     const uid = local.imap.addMessage(sampleMessage('f', 'x'));
     await local.mail.markMessages(bot.id, direct.id, { uids: [uid], flagged: true });
     expect(local.imap.inbox.messages[0]?.flags).toContain('\\Flagged');
-    await expect(
-      local.mail.markMessages(bot.id, direct.id, { uids: [uid] }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(local.mail.markMessages(bot.id, direct.id, { uids: [uid] })).rejects.toMatchObject(
+      { code: 'INVALID_INPUT' },
+    );
     await expect(local.mail.markMessages(bot.id, direct.id, { uids: [] })).rejects.toMatchObject({
       code: 'INVALID_INPUT',
     });
@@ -179,7 +194,9 @@ describe('tagMessages (D144)', () => {
 
     await local.mail.tagMessages(bot.id, direct.id, { uids: [uid], add: ['bill'] });
     expect(local.imap.inbox.messages[0]?.flags).toContain('bill');
-    const found = await local.mail.searchMessages(bot.id, direct.id, { query: { keyword: 'bill' } });
+    const found = await local.mail.searchMessages(bot.id, direct.id, {
+      query: { keyword: 'bill' },
+    });
     expect(found).toContain('tagged');
 
     const tags = await local.mail.tagMessages(bot.id, direct.id, {});
@@ -191,9 +208,9 @@ describe('tagMessages (D144)', () => {
     await expect(
       local.mail.tagMessages(bot.id, direct.id, { uids: [uid], add: ['账单'] }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    await expect(
-      local.mail.tagMessages(bot.id, direct.id, { add: ['x'] }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(local.mail.tagMessages(bot.id, direct.id, { add: ['x'] })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
     // mail_search 的 keyword 同一校验：非法值是 INVALID_INPUT，不是「连接失败」。
     await expect(
       local.mail.searchMessages(bot.id, direct.id, { query: { keyword: '中文标签' } }),
@@ -395,9 +412,7 @@ describe('folders (D144)', () => {
     await expect(
       local.mail.renameFolder(bot.id, direct.id, { path: 'Drafts', newPath: 'My' }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    await expect(
-      local.mail.deleteFolder(bot.id, direct.id, { path: 'Missing' }),
-    ).rejects.toThrow();
+    await expect(local.mail.deleteFolder(bot.id, direct.id, { path: 'Missing' })).rejects.toThrow();
   });
 });
 
@@ -421,13 +436,16 @@ describe('binding and taint (D144)', () => {
     const direct = await openDirect(local.stack.core, bot.id);
     await accountFor(local, bot.id);
     const uid = local.imap.addMessage(sampleMessage('hostile', 'body'));
-    expect(local.stack.core.services.taint?.guard(bot.id, direct.id)).toBeNull();
+    expect(await local.stack.core.services.taint?.guard(bot.id, direct.id)).toBeNull();
     await local.mail.readMessage(bot.id, direct.id, { uid });
-    expect(local.stack.core.services.taint?.guard(bot.id, direct.id)).not.toBeNull();
+    expect(await local.stack.core.services.taint?.guard(bot.id, direct.id)).not.toBeNull();
   });
 });
 
-function identityOf(botId: string, conversationId: string): {
+function identityOf(
+  botId: string,
+  conversationId: string,
+): {
   runId: string;
   botId: string;
   conversationId: string;

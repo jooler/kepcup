@@ -3,9 +3,9 @@ import type { RunIdentity } from '../../src/agent/types.js';
 import { buildSetupTools, type SetupToolFacade } from '../../src/tools/setup-tools.js';
 
 const setup: SetupToolFacade = {
-  saveProfile: () => ({ ok: true, message: 'saved' }),
-  finishSetup: () => ({ ok: true, message: 'done' }),
-  askQuestion: () => ({ ok: true, message: 'asked' }),
+  saveProfile: async () => ({ ok: true, message: 'saved' }),
+  finishSetup: async () => ({ ok: true, message: 'done' }),
+  askQuestion: async () => ({ ok: true, message: 'asked' }),
 };
 const identity: RunIdentity = {
   runId: 'run',
@@ -24,16 +24,16 @@ describe('buildSetupTools surface', () => {
   });
 
   it('only lets a group interview save the profile', () => {
-    expect(buildSetupTools({ identity, setup, surface: 'project' }).map((tool) => tool.name)).toEqual(
-      ['save_profile'],
-    );
+    expect(
+      buildSetupTools({ identity, setup, surface: 'project' }).map((tool) => tool.name),
+    ).toEqual(['save_profile']);
   });
 
   it('ask_question passes mode through (multi for list-style questions)', async () => {
     const seen: Array<{ question: string; options: string[]; mode?: 'single' | 'multi' }> = [];
     const capturing: SetupToolFacade = {
       ...setup,
-      askQuestion: (_botId, input) => {
+      askQuestion: async (_botId, input) => {
         seen.push({ ...input });
         return { ok: true, message: 'asked' };
       },

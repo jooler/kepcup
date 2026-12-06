@@ -352,7 +352,7 @@ describe('conversational app settings', () => {
 
   // --- D89 审查修复（第二轮）--------------------------------------------------
 
-  it('(9) removing an MCP server via the bot\'s setting card interrupts its running task (same path as bots.update)', async () => {
+  it("(9) removing an MCP server via the bot's setting card interrupts its running task (same path as bots.update)", async () => {
     const { core, llm } = await start();
     const server = {
       id: 'srv1',
@@ -387,7 +387,7 @@ describe('conversational app settings', () => {
 
     // A task of this bot that is running with the server.
     const domain = core.services.domain!;
-    const task = domain.runs.create({
+    const task = await domain.runs.create({
       botId: made.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -397,7 +397,7 @@ describe('conversational app settings', () => {
       taskWrites: false,
       originRunId: 'run_turn_seed',
     });
-    domain.messages.appendTaskEvent({
+    await domain.messages.appendTaskEvent({
       conversationId: conv.id,
       ownerBotId: made.id,
       taskId: task.id,
@@ -406,7 +406,7 @@ describe('conversational app settings', () => {
       title: 'USES-SRV1',
       writes: false,
     });
-    domain.runs.update(task.id, { status: 'running' });
+    await domain.runs.update(task.id, { status: 'running' });
     const interrupted: unknown[] = [];
     core.onEvent('tasks.interrupted', (payload) => void interrupted.push(payload));
 
@@ -418,8 +418,8 @@ describe('conversational app settings', () => {
       messageId: message.id,
     })) as { status: string };
     expect(applied.status).toBe('applied');
-    expect(domain.bots.getOrThrow(made.id).profile.runtime.mcp_server_ids).toEqual([]);
-    expect(domain.runs.getOrThrow(task.id)).toMatchObject({
+    expect((await domain.bots.getOrThrow(made.id)).profile.runtime.mcp_server_ids).toEqual([]);
+    expect(await domain.runs.getOrThrow(task.id)).toMatchObject({
       status: 'interrupted',
       errorReason: 'permission_revoked',
     });
@@ -446,15 +446,15 @@ describe('conversational app settings', () => {
         target: { botId: bot.id },
       }),
     ).rejects.toThrow(/不在目录中/);
-    const after = core.services.domain!.bots.getOrThrow(bot.id).profile.runtime;
+    const after = (await core.services.domain!.bots.getOrThrow(bot.id)).profile.runtime;
     expect(after.browser_profile).toBe('');
     expect(after.agent.id).toBe('');
   }, 30_000);
 
-  it('(11) a stale bot form saved with its base keeps the bot\'s direct model change', async () => {
+  it("(11) a stale bot form saved with its base keeps the bot's direct model change", async () => {
     const { core } = await start();
     const bot = await makeBot(core, '小模');
-    const base = core.services.domain!.bots.getOrThrow(bot.id).profile;
+    const base = (await core.services.domain!.bots.getOrThrow(bot.id)).profile;
     // The bot (or a card) changes its own model in the meantime.
     await core.rpc.call('settings.items.apply', {
       itemId: 'bot.model',
@@ -518,7 +518,7 @@ describe('conversational app settings', () => {
     ]);
   }, 30_000);
 
-  it('(13) an MCP editor saved with its open-time base keeps the bot\'s disable', async () => {
+  it("(13) an MCP editor saved with its open-time base keeps the bot's disable", async () => {
     const { core } = await start();
     const initial = {
       id: 'srv',
@@ -565,4 +565,3 @@ describe('conversational app settings', () => {
     });
   }, 30_000);
 });
-

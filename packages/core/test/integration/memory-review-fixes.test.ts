@@ -4,6 +4,8 @@ import type { Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
 import type { Embedder } from '../../src/memory/embedder.js';
 
+import { rawMain, rawRuns } from '../support/raw-db.js';
+
 // 整理延迟冻结在 60s：只有「立即整理」路径能在测试时限内触发模型调用。
 const TEST_ENV = {
   KEPCUP_PROFILE_CURATION_DELAY_MS: '60000',
@@ -36,17 +38,17 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 
 async function waitForRunnableJobsSettled(core: CoreHarness, timeoutMs = 15_000): Promise<void> {
   await waitFor(
-    () => {
-      const runnable = core.services
-        .mainDb!.prepare(
+    async () => {
+      const runnable = (await rawMain(core.services)
+        .prepare(
           "select count(*) as n from jobs where status in ('pending','running') and run_after <= ? and type not in ('wiki_suggestion','skill_suggestion')",
         )
-        .get(Date.now() + 1000) as { n: number };
-      const active = core.services
-        .runsDb!.prepare(
+        .get(Date.now() + 1000)) as { n: number };
+      const active = (await rawRuns(core.services)
+        .prepare(
           "select count(*) as n from runs where status in ('queued','running','waiting_approval','waiting_lease')",
         )
-        .get() as { n: number };
+        .get()) as { n: number };
       return runnable.n === 0 && active.n === 0 ? true : null;
     },
     { timeoutMs, intervalMs: 50, label: 'background jobs to settle' },
@@ -59,7 +61,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     try {
       const bot = await makeBot(stack.core, '阿快');
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'work',
         content: '用户在做记忆系统',
         source: 'inferred',
@@ -67,12 +69,12 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
         contributedBy: bot.id,
         confidence: 0.9,
       });
-      memory.profileStore.setCard('画像卡片：在做记忆系统');
+      await memory.profileStore.setCard('画像卡片：在做记忆系统');
 
       // 先产生一个被 60s 延迟去重键合并的 pending 任务（修复前它会被等待）。
-      memory.scheduleCuration(false);
-      const pendingBefore = stack.core.services
-        .mainDb!.prepare(
+      await memory.scheduleCuration(false);
+      const pendingBefore = rawMain(stack.core.services)
+        .prepare(
           "select run_after from jobs where type = 'profile_curation' and status = 'pending'",
         )
         .get() as { run_after: number } | undefined;
@@ -88,20 +90,20 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
             card: '画像卡片：（无）',
           }),
       ]);
-      const outcome = memory.forget(bot.id, [item.id]);
+      const outcome = await memory.forget(bot.id, [item.id]);
       expect(outcome.proposed).toEqual([item.id]);
 
       // 立即语义：同键 pending 任务的 run_after 被提前到现在，而不是被丢弃。
-      const pendingAfter = stack.core.services
-        .mainDb!.prepare(
+      const pendingAfter = rawMain(stack.core.services)
+        .prepare(
           "select run_after from jobs where type = 'profile_curation' and status = 'pending'",
         )
         .get() as { run_after: number };
       expect(pendingAfter.run_after).toBeLessThanOrEqual(Date.now());
 
       await waitForRunnableJobsSettled(stack.core);
-      expect(memory.profileStore.getItem(item.id)!.status).toBe('retracted');
-      expect(memory.profileStore.getCard().content).toBe('画像卡片：（无）');
+      expect((await memory.profileStore.getItem(item.id))!.status).toBe('retracted');
+      expect((await memory.profileStore.getCard()).content).toBe('画像卡片：（无）');
     } finally {
       await stack.cleanup();
     }
@@ -112,7 +114,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     try {
       const bot = await makeBot(stack.core, '阿闸');
       const memory = stack.core.services.memory!;
-      const item = memory.profileStore.insert({
+      const item = await memory.profileStore.insert({
         category: 'work',
         content: '用户在做记忆系统',
         source: 'inferred',
@@ -120,7 +122,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
         contributedBy: bot.id,
         confidence: 0.9,
       });
-      const proposal = memory.profileStore.insertProposal({
+      const proposal = await memory.profileStore.insertProposal({
         botId: bot.id,
         op: 'add',
         payload: {
@@ -146,12 +148,12 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
             card: '画像卡片：在做记忆系统',
           }),
       ]);
-      memory.scheduleCuration(true);
+      await memory.scheduleCuration(true);
       await waitForRunnableJobsSettled(stack.core);
 
       // 条目保持原内容；提案按凭据命中被拒绝（不是 applied）。
-      expect(memory.profileStore.getItem(item.id)!.content).toBe('用户在做记忆系统');
-      const decided = memory.profileStore.getProposal(proposal.id)!;
+      expect((await memory.profileStore.getItem(item.id))!.content).toBe('用户在做记忆系统');
+      const decided = (await memory.profileStore.getProposal(proposal.id))!;
       expect(decided.status).toBe('rejected');
       expect(decided.result).toMatchObject({ reason: 'credential pattern' });
     } finally {
@@ -178,7 +180,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
     const embedder: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async (texts: string[]) => {
         if (holdArmed) {
           holdArmed = false;
@@ -219,7 +221,7 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       expect(result.ok).toBe(true);
       expect(result.item!.content).toBe('池底之蛙的记忆');
       for (let i = 0; i < 10; i++) {
-        const items = memory.listMemory(bots[i]!.id);
+        const items = await memory.listMemory(bots[i]!.id);
         expect(items.some((entry) => entry.status === 'active')).toBe(true);
       }
     } finally {
@@ -239,8 +241,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       await completedRun(stack.core, conv.id);
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'reflection'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection'")
             .all() as Array<{ status: string }>;
           return rows.length >= 1 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -279,8 +281,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
 
       await waitFor(
         () => {
-          const rows = stack.core.services
-            .mainDb!.prepare("select status from jobs where type = 'reflection'")
+          const rows = rawMain(stack.core.services)
+            .prepare("select status from jobs where type = 'reflection'")
             .all() as Array<{ status: string }>;
           return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
         },
@@ -293,8 +295,8 @@ describe('P07 审查修复回归（BR-P07-003/004/005/006）', () => {
       };
       expect(items.items).toHaveLength(0);
       // 无孤儿 run 行：级联删除之后反思不再重建/保留该对话的 run。
-      const orphanRuns = stack.core.services
-        .runsDb!.prepare('select count(*) as n from runs where conversation_id = ?')
+      const orphanRuns = rawRuns(stack.core.services)
+        .prepare('select count(*) as n from runs where conversation_id = ?')
         .get(conv.id) as { n: number };
       expect(orphanRuns.n).toBe(0);
     } finally {

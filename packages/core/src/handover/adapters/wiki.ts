@@ -35,7 +35,11 @@ export interface HandoverWikiPort {
   tree(botId: string): Array<{ path: string; title: string }>;
   /** One page's title (first heading, else the file name). */
   pageTitle(botId: string, pagePath: string): string;
-  search(botId: string, query: string, limit: number): Array<{ path: string; title: string }>;
+  search(
+    botId: string,
+    query: string,
+    limit: number,
+  ): Promise<Array<{ path: string; title: string }>>;
   /** Bytes a copy of these pages would move (pages + originals + assets). */
   copySize(botId: string, pages: readonly string[]): number;
   pageConflict(
@@ -131,7 +135,7 @@ export class WikiAdapter implements HandoverAdapter {
    * The whole wiki and each topic directory (cheap: stat only); with `wiki_query` also
    * pages (`*` = all, `pages/…` = a directory, else full-text search).
    */
-  inventory(botId: string, query?: InventoryQuery): HandoverEntry[] {
+  async inventory(botId: string, query?: InventoryQuery): Promise<HandoverEntry[]> {
     if (!this.#deps.wiki.exists(botId)) return [];
     const stats = this.#deps.wiki.pageStats(botId);
     if (stats.length === 0) return [];
@@ -159,7 +163,7 @@ export class WikiAdapter implements HandoverAdapter {
       const prefix = text === '*' ? 'pages/' : text;
       hits = this.#deps.wiki.tree(botId).filter((page) => page.path.startsWith(prefix));
     } else {
-      hits = this.#deps.wiki.search(botId, text, HANDOVER_WIKI_QUERY_LIMIT);
+      hits = await this.#deps.wiki.search(botId, text, HANDOVER_WIKI_QUERY_LIMIT);
     }
     return [
       ...dirEntries(),
@@ -172,7 +176,7 @@ export class WikiAdapter implements HandoverAdapter {
     ];
   }
 
-  summary(botId: string): string | null {
+  async summary(botId: string): Promise<string | null> {
     const stats = this.#deps.wiki.exists(botId) ? this.#deps.wiki.pageStats(botId) : [];
     if (stats.length === 0) return '没有页面';
     const bytes = stats.reduce((sum, page) => sum + page.bytes, 0);
@@ -180,7 +184,7 @@ export class WikiAdapter implements HandoverAdapter {
   }
 
   /** Any page / non-empty directory of the source is a valid key, listed by a query or not. */
-  resolve(fromBotId: string, key: string): HandoverEntry | null {
+  async resolve(fromBotId: string, key: string): Promise<HandoverEntry | null> {
     const rel = keyId(key, 'wiki') ?? '';
     const pages = this.#pagesFor(fromBotId, key);
     if (pages.length === 0) return null;
@@ -198,7 +202,11 @@ export class WikiAdapter implements HandoverAdapter {
       .map((page) => page.path);
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'copy') return 'Wiki 只能复制';
     const rel = keyId(key, 'wiki') ?? '';
     const pages = this.#pagesFor(ctx.fromBot.id, key);
@@ -305,7 +313,7 @@ export class WikiAdapter implements HandoverAdapter {
     return `把${what}连同页面引用的原件复制一份给 ${toName}（后台进行，A 不变）；${toName} 已有同路径的页不覆盖，下次 Wiki 体检时会把新页整理进自己的目录`;
   }
 
-  warnings(ctx: HandoverContext, entry: HandoverEntry): string[] {
+  async warnings(ctx: HandoverContext, entry: HandoverEntry): Promise<string[]> {
     const pages = this.#pagesFor(ctx.fromBot.id, entry.key);
     const conflicts = this.#conflicts(ctx, pages);
     if (conflicts.length === 0 || conflicts.length === pages.length) return [];

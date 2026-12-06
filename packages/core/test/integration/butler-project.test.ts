@@ -30,10 +30,10 @@ async function start(): Promise<TestStack> {
   return stack;
 }
 
-function butlerApprovals(stack: TestStack, conversationId: string): Approval[] {
-  return stack.core.services
-    .domain!.approvals.list(conversationId)
-    .filter((a) => a.kind === 'butler_proposal');
+async function butlerApprovals(stack: TestStack, conversationId: string): Promise<Approval[]> {
+  return (await stack.core.services.domain!.approvals.list(conversationId)).filter(
+    (a) => a.kind === 'butler_proposal',
+  );
 }
 
 async function butlerChat(stack: TestStack): Promise<string> {
@@ -49,8 +49,8 @@ function pendingApproval(
   excludeIds: string[] = [],
 ): Promise<Approval> {
   return waitFor(
-    () =>
-      butlerApprovals(stack, conversationId).find(
+    async () =>
+      (await butlerApprovals(stack, conversationId)).find(
         (a) => a.status === 'pending' && !excludeIds.includes(a.id),
       ) ?? null,
     { label: 'pending butler proposal' },
@@ -64,9 +64,9 @@ describe('propose_project（WP4 §4.2）', () => {
     const conversationId = await butlerChat(stack);
     const a = await makeBot(core, '甲');
     const b = await makeBot(core, '乙');
-    const butlerId = core.services.domain!.bots
-      .listActive()
-      .find((bot) => bot.systemRole === 'butler')!.id;
+    const butlerId = (await core.services.domain!.bots.listActive()).find(
+      (bot) => bot.systemRole === 'butler',
+    )!.id;
 
     llm.script('mock-main', [
       // lead_bot_id 不在 member_bot_ids 里。
@@ -97,12 +97,13 @@ describe('propose_project（WP4 §4.2）', () => {
     ]);
     await sendBatch(core, conversationId, ['帮我建个项目组']);
 
-    await waitFor(async () =>
-      (await listAllMessages(core, conversationId)).find(
-        (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('退回'),
-      ) ?? null,
+    await waitFor(
+      async () =>
+        (await listAllMessages(core, conversationId)).find(
+          (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('退回'),
+        ) ?? null,
     );
-    expect(butlerApprovals(stack, conversationId)).toHaveLength(0);
+    expect(await butlerApprovals(stack, conversationId)).toHaveLength(0);
   }, 30_000);
 
   it('成功出卡（载荷带负责人）；用户批准且改了负责人 → 建出的项目组用改后的负责人', async () => {
@@ -139,12 +140,14 @@ describe('propose_project（WP4 §4.2）', () => {
     })) as { approval: Approval };
     expect(decided.approval.decision?.leadBotId).toBe(b.id);
 
-    const project = await waitFor(() =>
-      core.services.domain!.conversations.list().find((c) => c.type === 'project' && c.title === '发布项目组'),
+    const project = await waitFor(async () =>
+      (await core.services.domain!.conversations.list()).find(
+        (c) => c.type === 'project' && c.title === '发布项目组',
+      ),
     );
     expect(project.leadBotId).toBe(b.id);
     expect(project.goal).toBe('负责版本发布的准备与复盘');
-    expect(core.services.domain!.conversations.memberBotIds(project.id).sort()).toEqual(
+    expect((await core.services.domain!.conversations.memberBotIds(project.id)).sort()).toEqual(
       [a.id, b.id].sort(),
     );
   }, 30_000);
@@ -171,7 +174,7 @@ describe('propose_project（WP4 §4.2）', () => {
     await expect(
       core.rpc.call('approvals.decide', { id: projectCard.id, approve: true, leadBotId: c.id }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(core.services.domain!.approvals.get(projectCard.id)!.status).toBe('pending');
+    expect((await core.services.domain!.approvals.get(projectCard.id))!.status).toBe('pending');
     // 拒掉这张卡，才能提下一张（同一对话同时只允许一张待确认提议）。
     llm.script('mock-main', [step().replyText('好的，先不建了。')]);
     await core.rpc.call('approvals.decide', { id: projectCard.id, approve: false });
@@ -191,7 +194,7 @@ describe('propose_project（WP4 §4.2）', () => {
     await expect(
       core.rpc.call('approvals.decide', { id: botsCard.id, approve: true, leadBotId: a.id }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(core.services.domain!.approvals.get(botsCard.id)!.status).toBe('pending');
+    expect((await core.services.domain!.approvals.get(botsCard.id))!.status).toBe('pending');
   }, 30_000);
 });
 
@@ -200,20 +203,29 @@ describe('propose_bots 数量边界（WP4 §4.2，原组队提议工具的行为
     const stack = await start();
     const { core, llm } = stack;
     const conversationId = await butlerChat(stack);
-    const bot = (name: string) => ({ name, bio: 'b', expertise: 'e', responsibilities: 'r', reason: '因为' });
+    const bot = (name: string) => ({
+      name,
+      bio: 'b',
+      expertise: 'e',
+      responsibilities: 'r',
+      reason: '因为',
+    });
     llm.script('mock-main', [
       step().replyToolCall('propose_bots', { bots: [bot('一'), bot('二')] }),
       step().replyText('两个不够。'),
     ]);
     await sendBatch(core, conversationId, ['组个两人团队']);
-    await waitFor(async () =>
-      (await listAllMessages(core, conversationId)).find(
-        (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('不够'),
-      ) ?? null,
+    await waitFor(
+      async () =>
+        (await listAllMessages(core, conversationId)).find(
+          (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('不够'),
+        ) ?? null,
     );
-    expect(butlerApprovals(stack, conversationId)).toHaveLength(0);
+    expect(await butlerApprovals(stack, conversationId)).toHaveLength(0);
 
-    llm.script('mock-main', [step().replyToolCall('propose_bots', { bots: [bot('一'), bot('二'), bot('三')] })]);
+    llm.script('mock-main', [
+      step().replyToolCall('propose_bots', { bots: [bot('一'), bot('二'), bot('三')] }),
+    ]);
     await sendBatch(core, conversationId, ['那就三个']);
     const approval = await pendingApproval(stack, conversationId);
     expect(approval.payload).toMatchObject({ proposalType: 'bots' });
@@ -234,10 +246,11 @@ describe("suggest_route route='project'（WP4 §4.2）", () => {
       step().replyText('少 conversation_id 被退回了。'),
     ]);
     await sendBatch(core, conversationId, ['这件事去哪处理？']);
-    await waitFor(async () =>
-      (await listAllMessages(core, conversationId)).find(
-        (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('退回'),
-      ) ?? null,
+    await waitFor(
+      async () =>
+        (await listAllMessages(core, conversationId)).find(
+          (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('退回'),
+        ) ?? null,
     );
 
     llm.script('mock-main', [
@@ -248,16 +261,18 @@ describe("suggest_route route='project'（WP4 §4.2）", () => {
       }),
     ]);
     await sendBatch(core, conversationId, ['那就去项目组吧']);
-    await waitFor(async () =>
-      (await listAllMessages(core, conversationId)).find(
-        (m) =>
-          m.kind === 'system_event' &&
-          'event' in m.content &&
-          m.content.event === 'route_suggestion',
-      ) ?? null,
+    await waitFor(
+      async () =>
+        (await listAllMessages(core, conversationId)).find(
+          (m) =>
+            m.kind === 'system_event' &&
+            'event' in m.content &&
+            m.content.event === 'route_suggestion',
+        ) ?? null,
     );
     const cards = (await listAllMessages(core, conversationId)).filter(
-      (m) => m.kind === 'system_event' && 'event' in m.content && m.content.event === 'route_suggestion',
+      (m) =>
+        m.kind === 'system_event' && 'event' in m.content && m.content.event === 'route_suggestion',
     );
     expect(cards).toHaveLength(1);
     expect(cards[0]!.content).toMatchObject({

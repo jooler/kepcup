@@ -20,6 +20,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 任务执行引擎三态（2026-11 修订，design 28 §8 / §3）：`runtime.agent.id` 的
  * `''` = 跟随应用默认（`settings.defaultTaskAgentId`，经 `agentRunGate` 不可用
@@ -55,9 +57,12 @@ async function start(script: FakeAgentScript) {
   };
 }
 
-function runsOf(stack: TestStack, conversationId: string, loopType: Run['loopType']): Run[] {
-  return stack.core.services
-    .domain!.runs.listByConversation(conversationId, 100)
+async function runsOf(
+  stack: TestStack,
+  conversationId: string,
+  loopType: Run['loopType'],
+): Promise<Run[]> {
+  return (await stack.core.services.domain!.runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === loopType)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -68,16 +73,16 @@ async function waitSettledTask(
   conversationId: string,
   statuses: Run['status'][],
 ): Promise<Run> {
-  const dump = (): string =>
+  const dump = async (): Promise<string> =>
     JSON.stringify({
-      tasks: runsOf(stack, conversationId, 'task').map((run) => ({
+      tasks: (await runsOf(stack, conversationId, 'task')).map((run) => ({
         s: run.status,
         e: run.error,
         setup: run.setup,
         eng: run.engine,
         model: run.model,
       })),
-      turns: runsOf(stack, conversationId, 'turn').map((run) => ({
+      turns: (await runsOf(stack, conversationId, 'turn')).map((run) => ({
         s: run.status,
         e: run.error,
         eng: run.engine,
@@ -86,8 +91,8 @@ async function waitSettledTask(
     });
   try {
     return await waitFor(
-      () => {
-        const task = runsOf(stack, conversationId, 'task').find((run) =>
+      async () => {
+        const task = (await runsOf(stack, conversationId, 'task')).find((run) =>
           statuses.includes(run.status),
         );
         return task ?? null;
@@ -96,7 +101,7 @@ async function waitSettledTask(
     );
   } catch (error) {
     throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\nSTATE: ${dump()}`,
+      `${error instanceof Error ? error.message : String(error)}\nSTATE: ${await dump()}`,
       { cause: error },
     );
   }
@@ -106,10 +111,7 @@ async function waitSettledTask(
  * 派任务 + 唤醒转述的最小对话轮剧本。`start_task.source_message_ids` 必填：
  * 用 lazy 回调在请求到达时取当前对话里的用户消息 id（消息在 script 之后才发）。
  */
-function dispatchScript(
-  sourceIds: () => string[],
-  taskText: string,
-): MockLlmStep[] {
+function dispatchScript(sourceIds: () => string[], taskText: string): MockLlmStep[] {
   return [
     step()
       .inTurn()
@@ -126,11 +128,16 @@ function dispatchScript(
 }
 
 function sharedUserIds(stack: TestStack, conversationId: string): () => string[] {
+  // mock 的 replyToolCall 回调是同步的：直接读库取 id，语义与 listShared 的
+  // user 消息一致（此刻还没有转发的任务结果）。
   return () =>
-    stack.core.services
-      .domain!.messages.listShared(conversationId, { limit: 50 })
-      .filter((message) => message.senderType === 'user')
-      .map((message) => message.id);
+    (
+      rawMain(stack.core.services)
+        .prepare(
+          "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
+        )
+        .all(conversationId) as Array<{ id: string }>
+    ).map((message) => message.id);
 }
 
 describe('task engine three states (2026-11 revision)', () => {
@@ -150,7 +157,7 @@ describe('task engine three states (2026-11 revision)', () => {
     const task = await waitSettledTask(stack, conv.id, ['completed']);
     // 任务落在外部智能体引擎；对话轮恒内置。
     expect(task.engine).toBe('agent:fake');
-    const [turn] = runsOf(stack, conv.id, 'turn');
+    const [turn] = await runsOf(stack, conv.id, 'turn');
     expect(turn?.engine).toBe('builtin');
     await waitFor(
       async () =>

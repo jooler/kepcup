@@ -153,7 +153,7 @@ interface Gateway {
   ensurePathAccess(id: RunIdentity, path: string, mode: 'read' | 'write', reason: string): Promise<void>;
   // 需要授权时发起审批并挂起，批准后返回，拒绝时抛出 APPROVAL_DENIED
   exec(id: RunIdentity, req: ExecRequest): Promise<ExecResult>;
-  // 有沙箱：生成策略并在沙箱中执行；无沙箱：逐条确认模式（白名单除外）
+  // 有沙箱：生成策略并在沙箱中执行；无沙箱：降级执行策略（白名单/工作路径内自动，其余逐条确认）
   requestApproval(id: RunIdentity, req: ApprovalRequest): Promise<ApprovalDecision>;
   audit(id: RunIdentity, action: string, detail: Record<string, unknown>): void;
 }

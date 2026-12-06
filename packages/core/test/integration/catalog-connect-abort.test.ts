@@ -21,7 +21,8 @@ async function start(options: Parameters<typeof startCatalogEnv>[0] = {}): Promi
   return env;
 }
 
-const storeRows = (env: CatalogEnv): AppConnection[] => env.core.services.apps!.store.list();
+const storeRows = async (env: CatalogEnv): Promise<AppConnection[]> =>
+  env.core.services.apps!.store.list();
 
 async function listed(env: CatalogEnv): Promise<AppConnection[]> {
   return (
@@ -43,11 +44,11 @@ async function startFlow(env: CatalogEnv): Promise<string> {
   return flowId;
 }
 
-function assertClean(env: CatalogEnv): void {
-  expect(storeRows(env)).toHaveLength(0);
-  expect(env.core.services.domain!.secrets.names().filter((n) => n.startsWith('conn:'))).toEqual(
-    [],
-  );
+async function assertClean(env: CatalogEnv): Promise<void> {
+  expect(await storeRows(env)).toHaveLength(0);
+  expect(
+    (await env.core.services.domain!.secrets.names()).filter((n) => n.startsWith('conn:')),
+  ).toEqual([]);
 }
 
 function expectRemovedEvent(env: CatalogEnv, connectionId: string): void {
@@ -68,7 +69,7 @@ describe('目录首次连接没走完：临时行不算账号，收尾后不留�
       'awaiting browser',
     );
     // 临时行存在，但不是账号。
-    const scratch = storeRows(env);
+    const scratch = await storeRows(env);
     expect(scratch).toHaveLength(1);
     expect(scratch[0]!.status).toBe('connecting');
     expect(await listed(env)).toEqual([]);
@@ -80,7 +81,7 @@ describe('目录首次连接没走完：临时行不算账号，收尾后不留�
       10_000,
       'cancelled',
     );
-    assertClean(env);
+    await assertClean(env);
     expect(await accounts(env)).toBe(0);
     expectRemovedEvent(env, scratch[0]!.id);
   });
@@ -94,7 +95,7 @@ describe('目录首次连接没走完：临时行不算账号，收尾后不留�
       'timeout',
     );
     expect(failed.error?.code).toBe('OAUTH_FLOW_TIMEOUT');
-    assertClean(env);
+    await assertClean(env);
     expect(await accounts(env)).toBe(0);
     expect(env.statusEvents.some((e) => e.removed === true)).toBe(true);
   });
@@ -108,7 +109,7 @@ describe('目录首次连接没走完：临时行不算账号，收尾后不留�
       'denied',
     );
     expect(failed.error?.code).toBeDefined();
-    assertClean(env);
+    await assertClean(env);
     expect(await accounts(env)).toBe(0);
     expect(env.statusEvents.some((e) => e.removed === true)).toBe(true);
   });
@@ -117,7 +118,7 @@ describe('目录首次连接没走完：临时行不算账号，收尾后不留�
     const env = await start({ fake: { tools: [{ name: 'echo', description: 'Echo' }] } });
     const outcome = await env.connect({ review: 'cancel' });
     expect(outcome.last.phase).toBe('cancelled');
-    assertClean(env);
+    await assertClean(env);
     expect(await accounts(env)).toBe(0);
     expect(env.statusEvents.some((e) => e.removed === true)).toBe(true);
   });

@@ -164,7 +164,7 @@ export interface RetryingFetchOptions {
    * intended model/route has changed (settings or Bot profile) so remaining
    * same-model attempts stop instead of hammering the old provider.
    */
-  shouldContinueRetry?: () => boolean;
+  shouldContinueRetry?: () => boolean | Promise<boolean>;
   random?: () => number;
   sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
 }
@@ -218,7 +218,7 @@ export function createRetryingFetch(options: RetryingFetchOptions): typeof globa
         if (delayMs === null) throw error;
         // Only a retry we would actually have made is cut short by a route
         // change; a non-retryable failure keeps its own error.
-        if (!isCurrent(stillCurrent)) throwStale(logger, base, retry + 1);
+        if (!(await isCurrent(stillCurrent))) throwStale(logger, base, retry + 1);
         options.onRetry?.({
           retry: retry + 1,
           maxRetries: policy.maxRetries,
@@ -265,7 +265,7 @@ export function createRetryingFetch(options: RetryingFetchOptions): typeof globa
       // Release the connection; the body of an error response is not needed.
       await response.body?.cancel().catch(() => undefined);
       // Route change: stop same-model retries so the caller can re-resolve.
-      if (!isCurrent(stillCurrent)) throwStale(logger, base, retry + 1);
+      if (!(await isCurrent(stillCurrent))) throwStale(logger, base, retry + 1);
       options.onRetry?.({
         retry: retry + 1,
         maxRetries: policy.maxRetries,
@@ -290,15 +290,17 @@ async function isQuotaExhausted(response: Response): Promise<boolean> {
 /** How often a backoff wait re-checks whether the route is still current. */
 const ROUTE_POLL_MS = 1000;
 
-function isCurrent(stillCurrent: (() => boolean) | undefined): boolean {
-  return stillCurrent === undefined || stillCurrent();
+async function isCurrent(
+  stillCurrent: (() => boolean | Promise<boolean>) | undefined,
+): Promise<boolean> {
+  return stillCurrent === undefined || (await stillCurrent());
 }
 
 async function sleepOrStale(
   wait: (ms: number, signal: AbortSignal | undefined) => Promise<void>,
   delayMs: number,
   signal: AbortSignal | undefined,
-  stillCurrent: (() => boolean) | undefined,
+  stillCurrent: (() => boolean | Promise<boolean>) | undefined,
   logger: Pick<CoreLogger, 'warn'>,
   base: Record<string, unknown>,
   attempt: number,
@@ -316,13 +318,13 @@ async function sleepOrStale(
       throwIfAborted(signal);
       return;
     }
-    if (!stillCurrent()) throwStale(logger, base, attempt);
+    if (!(await stillCurrent())) throwStale(logger, base, attempt);
     const step = Math.min(ROUTE_POLL_MS, remaining);
     await wait(step, signal);
     remaining -= step;
   }
   throwIfAborted(signal);
-  if (!stillCurrent()) throwStale(logger, base, attempt);
+  if (!(await stillCurrent())) throwStale(logger, base, attempt);
 }
 
 function throwStale(

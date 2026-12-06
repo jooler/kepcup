@@ -55,6 +55,7 @@ KepCup 的目标是「Bot 就像真人」。定时器、触发器、wiki 落库�
 | [05-testing.md](05-testing.md) | 测试分层、模拟模型服务、端到端测试、平台测试、CI 矩阵 | 所有阶段 |
 | [06-release.md](06-release.md) | 发行渠道、分支与版本、发版步骤、签名与商店凭据、各渠道的更新方式 | 发版、改打包或更新相关代码时 |
 | [07-ci-e2e-stabilization.md](07-ci-e2e-stabilization.md) | CI 端到端失败的根因目录（Windows 句柄/Linux 回环/动效窗口）、平台断言分类、取证方法 | E2E/CI 失败排查与跨平台测试改动 |
+| [08-schema.md](08-schema.md) | 单一逻辑 schema、双方言迁移生成器、parity、历史迁移冻结与改表流程 | 修改数据库结构 / 编写迁移 / schema parity 失败 |
 | [执行型插件开发指引](../../packages/plugin-sdk/README.md) | 执行型插件（D125）：manifest `runtime` 段、`@kepcup/plugin-sdk`（`definePlugin` / `host` / `runPluginRuntime`）、esbuild 单文件打包、实例字段与凭据注入、静态扫描约束 | 编写 / 维护含 `runtime` 的插件时 |
 | [phases/](phases/) | 分阶段开发计划，每个阶段一份文档 | 执行对应阶段时 |
 | [PROGRESS.md](PROGRESS.md) | 阶段进度与验收记录 | 每个阶段开始与结束时更新 |

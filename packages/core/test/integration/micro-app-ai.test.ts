@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, openDirect, step } from '@kepcup/testkit';
 import type { CoreHarness, TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 微应用模型网关（D112，设计 55 §8）：`microApps.ai.*` 的 core 集成路径——
  * 隔离（不进主对话）、预算三档、并发 1、流式事件、记账归编写 Bot、能力路由。
@@ -29,8 +31,10 @@ afterAll(async () => {
 const HTML = '<!DOCTYPE html><html><body></body></html>';
 
 /** 建一个声明了 ai.chat 的微应用并 open 出 resourceId；返回卡片消息 id。 */
-async function createMicroApp(permissions: string[]): Promise<{ widgetId: string; messageId: string }> {
-  const created = core.services.widgets!.create({
+async function createMicroApp(
+  permissions: string[],
+): Promise<{ widgetId: string; messageId: string }> {
+  const created = await core.services.widgets!.create({
     botId,
     conversationId,
     title: '小小英语角',
@@ -85,15 +89,15 @@ describe('microApps.ai（模型平面）', () => {
     })) as { text: string };
     expect(reply.text).toBe('Hello!');
     // 记账：usage_ledger（loop_type=micro_app，归属编写 Bot）+ micro_app_usage。
-    const usageRow = core.services
-      .mainDb!.prepare(
+    const usageRow = rawMain(core.services)
+      .prepare(
         "select * from usage_ledger where loop_type = 'micro_app' and bot_id = ? order by created_at desc limit 1",
       )
       .get(botId) as { provider: string; model: string } | undefined;
     expect(usageRow?.provider).toBe('custom:mock');
     expect(usageRow?.model).toBe('mock-light');
-    const usage = core.services
-      .mainDb!.prepare('select ai_calls, ai_tokens from micro_app_usage where widget_id = ?')
+    const usage = rawMain(core.services)
+      .prepare('select ai_calls, ai_tokens from micro_app_usage where widget_id = ?')
       .get(app.widgetId) as { ai_calls: number; ai_tokens: number };
     expect(usage.ai_calls).toBe(1);
     expect(usage.ai_tokens).toBeGreaterThan(0);
@@ -106,7 +110,7 @@ describe('microApps.ai（模型平面）', () => {
     const countMessages = (): number =>
       Number(
         (
-          core.services.mainDb!
+          rawMain(core.services)
             .prepare('select count(*) as n from messages where conversation_id = ?')
             .get(conversationId) as { n: number | bigint }
         ).n,
@@ -228,8 +232,10 @@ describe('microApps.ai（模型平面）', () => {
     // 直接把当日用量顶到上限（模拟已耗尽的微应用）。本地时区口径与网关一致。
     const now = new Date();
     const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    core.services
-      .mainDb!.prepare('insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 999, 999999)')
+    rawMain(core.services)
+      .prepare(
+        'insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 999, 999999)',
+      )
       .run(app.widgetId, day);
     await expect(
       core.rpc.call('microApps.ai.chat', {
@@ -240,7 +246,9 @@ describe('microApps.ai（模型平面）', () => {
       }),
     ).rejects.toMatchObject({ code: 'MICRO_APP_AI_QUOTA' });
     // 清掉顶格数据：不影响后续用例的 Bot 级预算。
-    core.services.mainDb!.prepare('delete from micro_app_usage where widget_id = ?').run(app.widgetId);
+    rawMain(core.services)
+      .prepare('delete from micro_app_usage where widget_id = ?')
+      .run(app.widgetId);
   });
 
   it('dispose：实例收口后并发位释放', async () => {
@@ -321,8 +329,10 @@ describe('microApps.ai（模型平面）', () => {
     const resourceId = await openResource(app.messageId);
     const day = new Date();
     const dayKey = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-    core.services
-      .mainDb!.prepare('insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 0, 999999)')
+    rawMain(core.services)
+      .prepare(
+        'insert or replace into micro_app_usage (widget_id, day, ai_calls, ai_tokens) values (?, ?, 0, 999999)',
+      )
       .run(app.widgetId, dayKey);
     const events: Array<{ kind: string; code?: string }> = [];
     const off = core.onEvent('micro-app.stream', (payload) => {
@@ -337,8 +347,17 @@ describe('microApps.ai（模型平面）', () => {
     })) as { streamId: string };
     await new Promise((resolve) => setTimeout(resolve, 150));
     off();
-    core.services.mainDb!.prepare('delete from micro_app_usage where widget_id = ?').run(app.widgetId);
+    rawMain(core.services)
+      .prepare('delete from micro_app_usage where widget_id = ?')
+      .run(app.widgetId);
     expect(started.streamId).toMatch(/^s_/);
-    expect(events).toEqual([{ instanceId: 'mai_t_prefail', streamId: started.streamId, kind: 'error', code: 'MICRO_APP_AI_QUOTA' }]);
+    expect(events).toEqual([
+      {
+        instanceId: 'mai_t_prefail',
+        streamId: started.streamId,
+        kind: 'error',
+        code: 'MICRO_APP_AI_QUOTA',
+      },
+    ]);
   });
 });

@@ -70,9 +70,77 @@ export interface RetrievalFilters {
   /**
    * Maps a conversation id to the project it belongs to (card → parent
    * project). Only consulted when `audience` is present, for the
-   * project-membership mapping of card conversations.
+   * project-membership mapping of card conversations. `retrieveRelevant` reads
+   * it once per conversation before it filters; `passesFilters` itself takes
+   * the prefetched form (`ResolvedRetrievalFilters`).
    */
-  projectScopeResolver?: (conversationId: string) => string | null;
+  projectScopeResolver?: ProjectScopeResolver;
+}
+
+/** `RetrievalFilters` whose scope resolver is already a prefetched lookup. */
+export type ResolvedRetrievalFilters = Omit<RetrievalFilters, 'projectScopeResolver'> & {
+  projectScopeResolver?: ProjectScopeLookup;
+};
+
+/**
+ * Maps a conversation id to the project it belongs to (card → its parent
+ * project). Synchronous on purpose: it reads a prefetched table (see
+ * `prefetchProjectScopes`), which is what keeps the audience predicates pure.
+ */
+export type ProjectScopeLookup = (conversationId: string) => string | null;
+
+/**
+ * The same mapping as a data access: the conversation is read from the
+ * database, so the answer is awaited. A synchronous lookup is accepted too
+ * (tests, prefetched callers); `retrieveRelevant` drains it either way.
+ */
+export type ProjectScopeResolver = (
+  conversationId: string,
+) => string | null | Promise<string | null>;
+
+/** The item fields the audience rules read. */
+export type AudienceItem = Pick<MemoryItem, 'origin' | 'originConversationId'> & {
+  sourcePrincipalId?: string | null;
+};
+
+/**
+ * Conversations the audience rules may ask the project scope of: project
+ * entries that carry a source principal. Shared entries (no source) and
+ * private entries are decided without a lookup.
+ */
+export function projectScopeIdsOf(items: readonly AudienceItem[]): string[] {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (
+      (item.sourcePrincipalId ?? null) !== null &&
+      item.origin === 'project' &&
+      item.originConversationId !== null
+    ) {
+      ids.add(item.originConversationId);
+    }
+  }
+  return [...ids];
+}
+
+/**
+ * Reads the project scope of every conversation once and returns a
+ * synchronous lookup over the answers. `passesAudience` / `passesFilters` /
+ * `visibleToCaller` stay synchronous predicates this way while the resolver
+ * behind them may be a database read: resolve up front, filter afterwards. A
+ * conversation the lookup was not prefetched for answers null (the same as a
+ * resolver that found no conversation).
+ */
+export async function prefetchProjectScopes(
+  conversationIds: Iterable<string>,
+  resolve: ProjectScopeResolver,
+): Promise<ProjectScopeLookup> {
+  const scopes = new Map<string, string | null>();
+  await Promise.all(
+    [...new Set(conversationIds)].map(async (conversationId) => {
+      scopes.set(conversationId, (await resolve(conversationId)) ?? null);
+    }),
+  );
+  return (conversationId) => scopes.get(conversationId) ?? null;
 }
 
 /**
@@ -85,11 +153,9 @@ export interface RetrievalFilters {
  *   direct conversations with the bot (never inside a project group).
  */
 export function passesAudience(
-  item: Pick<MemoryItem, 'origin' | 'originConversationId'> & {
-    sourcePrincipalId?: string | null;
-  },
+  item: AudienceItem,
   audience: RetrievalAudience,
-  resolveProjectScope?: (conversationId: string) => string | null,
+  resolveProjectScope?: ProjectScopeLookup,
 ): boolean {
   const source = item.sourcePrincipalId ?? null;
   if (source === null) return true;
@@ -105,7 +171,7 @@ export function passesAudience(
 }
 
 /** status/valid_until/sensitivity filters from the task book, plus C12 audience. */
-export function passesFilters(item: MemoryItem, filters: RetrievalFilters): boolean {
+export function passesFilters(item: MemoryItem, filters: ResolvedRetrievalFilters): boolean {
   if (item.status !== 'active') return false;
   if (item.validUntil !== null && item.validUntil <= filters.now) return false;
   if (filters.isProject && item.sensitivity === 'sensitive') return false;
@@ -123,19 +189,16 @@ export function passesFilters(item: MemoryItem, filters: RetrievalFilters): bool
  * their parent project). Everything else stays hidden.
  */
 export function visibleToCaller(
-  item: Pick<MemoryItem, 'origin' | 'originConversationId'> & {
-    sourcePrincipalId?: string | null;
-  },
+  item: AudienceItem,
   callerPrincipalId: string,
   callerProjectIds: ReadonlySet<string>,
-  resolveProjectScope?: (conversationId: string) => string | null,
+  resolveProjectScope?: ProjectScopeLookup,
 ): boolean {
   const source = item.sourcePrincipalId ?? null;
   if (source === null || source === callerPrincipalId) return true;
   if (item.origin === 'project') {
     if (item.originConversationId === null) return false;
-    const scope =
-      resolveProjectScope?.(item.originConversationId) ?? item.originConversationId;
+    const scope = resolveProjectScope?.(item.originConversationId) ?? item.originConversationId;
     return scope !== null && callerProjectIds.has(scope);
   }
   return false;
@@ -200,7 +263,7 @@ export interface RetrieveInput {
    * Re-acquires the store after awaits (BR-P07-005): the db pool may have
    * evicted the passed connection while an embed request was in flight.
    */
-  refreshStore?: () => MemoryStore;
+  refreshStore?: () => Promise<MemoryStore>;
   /**
    * 可选重排：RRF 融合 + 过滤后的候选（content 为文档）按相关性重排，返回
    * 按相关性降序的候选下标；null / 抛错 = 重排不可用，保持 RRF 顺序。
@@ -215,6 +278,26 @@ export interface RetrievedMemories {
 }
 
 /**
+ * `filters` with the audience's scope resolver drained into a prefetched
+ * lookup, so the candidate loop stays a synchronous filter. No-op without an
+ * audience (dormant installs) or without a resolver (the predicates fall back
+ * to the entry's own conversation id).
+ */
+async function withPrefetchedScopes(
+  filters: RetrievalFilters,
+  items: readonly AudienceItem[],
+): Promise<ResolvedRetrievalFilters> {
+  const { projectScopeResolver: resolve, ...rest } = filters;
+  // Without an audience the resolver is never asked; without a resolver the
+  // predicates fall back to the entry's own conversation id.
+  if (rest.audience === undefined || resolve === undefined) return rest;
+  return {
+    ...rest,
+    projectScopeResolver: await prefetchProjectScopes(projectScopeIdsOf(items), resolve),
+  };
+}
+
+/**
  * Full-text + vector hybrid retrieval. Without a ready embedder (not
  * configured, not installed) this is FTS-only — the documented degradation.
  */
@@ -223,19 +306,20 @@ export async function retrieveRelevant(input: RetrieveInput): Promise<RetrievedM
   const topK = input.topK ?? MEMORY_TOPK;
   const budget = input.budgetTokens ?? RELEVANT_MEMORY_TOKEN_BUDGET;
 
-  const ftsHits = store.searchFts(queryText, RETRIEVAL_FTS_LIMIT);
+  const ftsHits = await store.searchFts(queryText, RETRIEVAL_FTS_LIMIT);
   let vecHits: MemoryItem[] = [];
   // Gate on the store's persisted vector table (BR-P07-001): the embedder's
   // instance dim may be null for vendor sources until its own first embed,
   // which silently disabled vector retrieval. A store without vectors skips
   // the query embed entirely; a dim mismatch throws and is caught below.
-  if (embedder !== null && embedder.ready() && store.vecDim() !== null) {
+  if (embedder !== null && (await embedder.ready()) && (await store.vecDim()) !== null) {
     try {
       const [queryVector] = await embedder.embed([queryText]);
       // Re-acquire: the db pool may have evicted the connection while the
       // embed request was in flight (BR-P07-005).
-      const liveStore = input.refreshStore !== undefined ? input.refreshStore() : store;
-      if (queryVector !== undefined) vecHits = liveStore.knn(queryVector, RETRIEVAL_VEC_LIMIT);
+      const liveStore = input.refreshStore !== undefined ? await input.refreshStore() : store;
+      if (queryVector !== undefined)
+        vecHits = await liveStore.knn(queryVector, RETRIEVAL_VEC_LIMIT);
     } catch {
       // Vector unavailability must never break retrieval: FTS results stand.
     }
@@ -246,12 +330,15 @@ export async function retrieveRelevant(input: RetrieveInput): Promise<RetrievedM
     vecHits.map((item) => item.id),
   );
   const byId = new Map([...ftsHits, ...vecHits].map((item) => [item.id, item]));
+  // The audience rule reads the project of an entry's origin conversation: a
+  // database access, so every scope is read here, before the filter loop.
+  const scoped = await withPrefetchedScopes(filters, [...byId.values()]);
   // 先按 RRF 顺序收集过滤后的候选（上限 RETRIEVAL_RERANK_CANDIDATES），再
   // 视配置重排。重排不可用时保持 RRF 顺序——失败只回退，绝不阻断检索。
   const candidates: MemoryItem[] = [];
   for (const { id } of merged) {
     const item = byId.get(id);
-    if (item !== undefined && passesFilters(item, filters)) candidates.push(item);
+    if (item !== undefined && passesFilters(item, scoped)) candidates.push(item);
     if (candidates.length >= RETRIEVAL_RERANK_CANDIDATES) break;
   }
   let selected = candidates;
@@ -283,9 +370,8 @@ export async function retrieveRelevant(input: RetrieveInput): Promise<RetrievedM
   }
   selected = selected.slice(0, topK);
 
-  (input.refreshStore !== undefined ? input.refreshStore() : store).markUsed(
-    selected.map((item) => item.id),
-  );
+  const usageStore = input.refreshStore !== undefined ? await input.refreshStore() : store;
+  await usageStore.markUsed(selected.map((item) => item.id));
 
   // The section tag itself is added by the prompt assembler (system-prompt
   // section()); the body carries the staleness note, the data-boundary
@@ -293,9 +379,7 @@ export async function retrieveRelevant(input: RetrieveInput): Promise<RetrievedM
   // design/06) and id-carrying lines. Exported so the Go-bridge recall path
   // (team server Worker) builds the exact same body.
   const header = RELEVANT_MEMORY_HEADER;
-  const lines = selected.map((item) =>
-    formatMemoryLine(item, filters.isProject, filters.timeZone),
-  );
+  const lines = selected.map((item) => formatMemoryLine(item, filters.isProject, filters.timeZone));
   const full = `${header}${lines.join('\n')}`;
   const cut = truncateToBudget(full, budget);
   return {

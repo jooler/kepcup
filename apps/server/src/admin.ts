@@ -16,12 +16,12 @@ import {
 
 export interface AdminDeps {
   token: string;
-  pair(): PairingOffer;
-  status(): RemoteStatusOutput;
-  pendingRequests(): PendingPairingRequest[];
-  confirmPairing(requestId: string, accept: boolean): { status: string };
-  devices(): { devices: PairedDevice[] };
-  revoke(deviceId: string): PairedDevice;
+  pair(): Promise<PairingOffer>;
+  status(): Promise<RemoteStatusOutput>;
+  pendingRequests(): Promise<PendingPairingRequest[]>;
+  confirmPairing(requestId: string, accept: boolean): Promise<{ status: string }>;
+  devices(): Promise<{ devices: PairedDevice[] }>;
+  revoke(deviceId: string): Promise<PairedDevice>;
   /** D104 P2: admin-token-guarded local plugin install (the web shell has no file picker). */
   pluginsInspect(input: unknown): Promise<unknown>;
   pluginsInstall(input: unknown): Promise<unknown>;
@@ -66,12 +66,17 @@ function send(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }).end(payload);
 }
 
-export function handleAdminRequest(
+/**
+ * 配对 / 设备接口在 core 侧已异步（P1D），处理器整体 async：逐处 await，失败
+ * 与 plugins 路由同一映射（AppError → 400 带 code；其余 500 + `onInternalError`，
+ * 响应体不泄露细节）。调用方是 http 回调，须以 `void … .catch(…)` 兜住。
+ */
+export async function handleAdminRequest(
   deps: AdminDeps,
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
-): void {
+): Promise<void> {
   if (!isLoopback(req)) {
     send(res, 403, { error: 'admin endpoints are loopback-only' });
     return;
@@ -81,43 +86,68 @@ export function handleAdminRequest(
     send(res, 401, { error: 'invalid admin token' });
     return;
   }
+  const guarded = async (route: () => Promise<void>): Promise<void> => {
+    try {
+      await route();
+    } catch (error) {
+      if (isAppError(error)) {
+        send(res, 400, { error: error.message, code: error.code });
+        return;
+      }
+      deps.onInternalError?.(pathname, error);
+      send(res, 500, { error: 'internal' });
+    }
+  };
   if (pathname === '/admin/status' && req.method === 'GET') {
-    send(res, 200, { remote: deps.status(), pendingPairing: deps.pendingRequests() });
+    await guarded(async () => {
+      const [remote, pendingPairing] = await Promise.all([deps.status(), deps.pendingRequests()]);
+      send(res, 200, { remote, pendingPairing });
+    });
     return;
   }
   if (pathname === '/admin/pair' && req.method === 'POST') {
-    send(res, 200, deps.pair());
+    await guarded(async () => send(res, 200, await deps.pair()));
     return;
   }
   if (pathname === '/admin/pairing/confirm' && req.method === 'POST') {
-    readJson(req)
-      .then((body) => {
-        const requestId = String((body as { requestId?: unknown }).requestId ?? '');
-        const accept = (body as { accept?: unknown }).accept !== false;
-        if (requestId.length === 0) {
-          send(res, 400, { error: 'requestId required' });
-          return;
-        }
-        send(res, 200, deps.confirmPairing(requestId, accept));
-      })
-      .catch((error) => send(res, 400, { error: String(error) }));
+    await guarded(async () => {
+      let body: unknown;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        send(res, 400, { error: String(error) });
+        return;
+      }
+      const requestId = String((body as { requestId?: unknown }).requestId ?? '');
+      const accept = (body as { accept?: unknown }).accept !== false;
+      if (requestId.length === 0) {
+        send(res, 400, { error: 'requestId required' });
+        return;
+      }
+      send(res, 200, await deps.confirmPairing(requestId, accept));
+    });
     return;
   }
   if (pathname === '/admin/devices' && req.method === 'GET') {
-    send(res, 200, deps.devices());
+    await guarded(async () => send(res, 200, await deps.devices()));
     return;
   }
   if (pathname === '/admin/devices/revoke' && req.method === 'POST') {
-    readJson(req)
-      .then((body) => {
-        const deviceId = String((body as { deviceId?: unknown }).deviceId ?? '');
-        if (deviceId.length === 0) {
-          send(res, 400, { error: 'deviceId required' });
-          return;
-        }
-        send(res, 200, deps.revoke(deviceId));
-      })
-      .catch((error) => send(res, 400, { error: String(error) }));
+    await guarded(async () => {
+      let body: unknown;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        send(res, 400, { error: String(error) });
+        return;
+      }
+      const deviceId = String((body as { deviceId?: unknown }).deviceId ?? '');
+      if (deviceId.length === 0) {
+        send(res, 400, { error: 'deviceId required' });
+        return;
+      }
+      send(res, 200, await deps.revoke(deviceId));
+    });
     return;
   }
   if (pathname === '/admin/plugins/inspect' && req.method === 'POST') {

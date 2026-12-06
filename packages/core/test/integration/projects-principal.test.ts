@@ -4,6 +4,8 @@ import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Principalized projects.create (62.11 C3): a non-empty principalIds list
  * relaxes the bot-member floor from 2 to 1 (humans keep the group
@@ -52,10 +54,10 @@ interface PrincipalRow {
   role: string;
 }
 
-function principalRows(core: CoreHarness, conversationId: string): PrincipalRow[] {
-  return core.services.mainDb!
+async function principalRows(core: CoreHarness, conversationId: string): Promise<PrincipalRow[]> {
+  return (await rawMain(core.services)
     .prepare('select * from conversation_principals where conversation_id = ?')
-    .all(conversationId) as PrincipalRow[];
+    .all(conversationId)) as PrincipalRow[];
 }
 
 describe('projects.create with principals', () => {
@@ -104,7 +106,7 @@ describe('projects.create with principals', () => {
       'mbr_A',
     )) as { conversation: Conversation };
 
-    const rows = principalRows(core, created.conversation.id);
+    const rows = await principalRows(core, created.conversation.id);
     const lead = rows.find((row) => row.principal_id === 'mbr_A');
     expect(lead).toBeDefined();
     expect(lead!.role).toBe('lead');
@@ -123,7 +125,7 @@ describe('projects.create with principals', () => {
       memberBotIds: [bot.id],
       principalIds: ['mbr_X'],
     })) as { conversation: Conversation };
-    const rows = principalRows(core, created.conversation.id);
+    const rows = await principalRows(core, created.conversation.id);
     expect(rows.map((row) => [row.principal_id, row.role])).toEqual([['mbr_X', 'member']]);
 
     // Dormant create without principalIds behaves exactly as before: no
@@ -135,7 +137,7 @@ describe('projects.create with principals', () => {
       memberBotIds: [bot.id, otherBot.id],
     })) as { conversation: Conversation };
     expect(legacy.conversation.type).toBe('project');
-    expect(principalRows(core, legacy.conversation.id)).toEqual([]);
+    expect(await principalRows(core, legacy.conversation.id)).toEqual([]);
   });
 
   it('still requires the lead bot to be a member', async () => {

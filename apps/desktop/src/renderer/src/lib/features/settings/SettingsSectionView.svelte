@@ -36,20 +36,36 @@
    * 让滚动条贴应用右缘；其它调用方由外层容器给留白。
    */
   let { section, bleed = false }: { section: SettingsPageSection; bleed?: boolean } = $props();
+
+  /**
+   * 通用分区的二级子视图（任务引擎 / 对话引擎 / 对话信息展示）。进入后收起
+   * 上方的外观，只留该组自己的条目。离开通用分区时复位，回来先看到完整列表。
+   */
+  let generalDrilled = $state(false);
+
+  $effect.pre(() => {
+    if (section !== 'general') generalDrilled = false;
+  });
+
+  function setGeneralDrilled(drilled: boolean): void {
+    generalDrilled = drilled;
+  }
 </script>
 
 {#if section === 'general'}
   <div data-settings-section="general" class="space-y-6">
-    <div data-settings-anchor="appearance">
-      <AppearanceSection />
-    </div>
+    {#if !generalDrilled}
+      <div data-settings-anchor="appearance">
+        <AppearanceSection />
+      </div>
+    {/if}
     <!-- web 端点只保留外观（主题 / 语言是渲染层本地设置，mode-watcher 与 i18n
          均落本地，不依赖 settings.update）：开机自启 / 工作台开关 / 任务 Loop /
          应用更新都是桌面 OS 能力或 admin plane 的 settings 写（成员侧被团队
          服务器拒绝），整块不渲染（2026-11 web 端点通用分区精简）。 -->
     {#if ENDPOINT_KIND === 'desktop'}
       <div data-settings-anchor="general">
-        <GeneralSection />
+        <GeneralSection onDrilled={setGeneralDrilled} />
       </div>
     {/if}
   </div>

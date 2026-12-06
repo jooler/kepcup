@@ -309,7 +309,7 @@ export class PluginHost {
   async list(): Promise<PluginRuntimeState[]> {
     const rows: PluginRuntimeState[] = [];
     const seen = new Set<string>();
-    for (const summary of this.#deps.registry.list()) {
+    for (const summary of await this.#deps.registry.list()) {
       if (seen.has(summary.id)) continue;
       const manifest = await this.#deps.registry.manifestOf(summary.id);
       if (manifest?.runtime === undefined) continue;
@@ -362,7 +362,7 @@ export class PluginHost {
     if (descriptor === null) {
       throw new AppError('NOT_IMPLEMENTED', `插件 ${pluginId} 不是执行型插件`);
     }
-    if (!this.#deps.registry.isConsumable(pluginId)) {
+    if (!(await this.#deps.registry.isConsumable(pluginId))) {
       // 停用 / 卸载 / 更新窗口：顺手终止可能残留的进程（kill switch 兜底）。
       this.dispose(pluginId);
       throw new AppError('PROVIDER_UNAVAILABLE', '插件已停用或未安装');
@@ -429,7 +429,7 @@ export class PluginHost {
     }
     // 队列等待期间插件可能被停用 / 卸载：kill switch 必须拒绝排队中的调用，不能让
     // 队首之后的下一次调用重新拉起进程。
-    if (!this.#deps.registry.isConsumable(pluginId)) {
+    if (!(await this.#deps.registry.isConsumable(pluginId))) {
       this.dispose(pluginId);
       throw new AppError('PROVIDER_UNAVAILABLE', '插件已停用或未安装');
     }
@@ -454,6 +454,35 @@ export class PluginHost {
     const startedAt = Date.now();
     this.#clearIdle(live);
     this.#setStatus(pluginId, 'busy');
+    // 凭据只进帧：不写日志、不进历史、不进错误消息（61 §4）。条目级「未保存
+    // 先测」的覆盖值在实例 secrets 之后合并（同名键以用户刚输入的值优先）。
+    const credentials: Record<string, string> =
+      ctx.instanceId === '' ? {} : await this.#deps.bridge.credentialsFor(pluginId, ctx.instanceId);
+    if (ctx.credentialOverrides !== undefined) {
+      for (const [key, value] of Object.entries(ctx.credentialOverrides)) {
+        credentials[key] = value;
+      }
+    }
+    const frame = pluginRuntimeInvokeFrameSchema.parse({
+      type: 'invoke' as const,
+      callId,
+      contract: contract.id,
+      method,
+      params,
+      context: {
+        entryId: ctx.entryId.length > 0 ? ctx.entryId : 'unknown',
+        model: ctx.model.length > 0 ? ctx.model : 'unknown',
+        locale: ctx.locale ?? 'zh-CN',
+        credentials,
+        // D125 P4（DEV-114）：多实例插件用 instanceId 把凭据与实例的非敏感配置对齐。
+        // 旧 SDK 没有该字段且帧 schema 是 strictObject——只发给在 ready.features 里
+        // 声明认识它的插件，否则旧插件会丢弃整帧、调用挂到超时（兼容面）。
+        ...(ctx.instanceId !== '' && live.features.includes(PLUGIN_RUNTIME_INSTANCE_ID_FEATURE)
+          ? { instanceId: ctx.instanceId }
+          : {}),
+        params: ctx.params ?? {},
+      },
+    });
     const outcome = new Promise<unknown>((resolve, reject) => {
       const pending: PendingCall = {
         callId,
@@ -521,35 +550,6 @@ export class PluginHost {
         // onAbort（不标 cancelled、也不发 cancel 帧，只能等超时白烧一次厂商调用）。
         if (ctx.signal.aborted) onAbort();
       }
-      // 凭据只进帧：不写日志、不进历史、不进错误消息（61 §4）。条目级「未保存
-      // 先测」的覆盖值在实例 secrets 之后合并（同名键以用户刚输入的值优先）。
-      const credentials =
-        ctx.instanceId === '' ? {} : this.#deps.bridge.credentialsFor(pluginId, ctx.instanceId);
-      if (ctx.credentialOverrides !== undefined) {
-        for (const [key, value] of Object.entries(ctx.credentialOverrides)) {
-          credentials[key] = value;
-        }
-      }
-      const frame = pluginRuntimeInvokeFrameSchema.parse({
-        type: 'invoke' as const,
-        callId,
-        contract: contract.id,
-        method,
-        params,
-        context: {
-          entryId: ctx.entryId.length > 0 ? ctx.entryId : 'unknown',
-          model: ctx.model.length > 0 ? ctx.model : 'unknown',
-          locale: ctx.locale ?? 'zh-CN',
-          credentials,
-          // D125 P4（DEV-114）：多实例插件用 instanceId 把凭据与实例的非敏感配置对齐。
-          // 旧 SDK 没有该字段且帧 schema 是 strictObject——只发给在 ready.features 里
-          // 声明认识它的插件，否则旧插件会丢弃整帧、调用挂到超时（兼容面）。
-          ...(ctx.instanceId !== '' && live.features.includes(PLUGIN_RUNTIME_INSTANCE_ID_FEATURE)
-            ? { instanceId: ctx.instanceId }
-            : {}),
-          params: ctx.params ?? {},
-        },
-      });
       try {
         this.#send(live, frame);
       } catch (error) {
@@ -628,7 +628,7 @@ export class PluginHost {
       throw new AppError('NOT_FOUND', `没有执行型插件：${pluginId}`);
     }
     // 停用 = kill switch：restart 不能把已停用 / 未安装的插件重新拉起来。
-    if (!this.#deps.registry.isConsumable(pluginId)) {
+    if (!(await this.#deps.registry.isConsumable(pluginId))) {
       this.dispose(pluginId);
       throw new AppError('PROVIDER_UNAVAILABLE', '插件已停用或未安装');
     }
@@ -852,9 +852,10 @@ export class PluginHost {
           manifestDigest: descriptor.manifestDigest,
           // 协议安全界（不是账号数限制）：实例 row 数由用户决定，这里只截断握手
           // 列表；超出的实例在调用时仍经 context.credentials 注入（见协议常量注释）。
-          instances: this.#deps.bridge
-            .instancesFor(pluginId)
-            .slice(0, PLUGIN_RUNTIME_MAX_INIT_INSTANCES),
+          instances: (await this.#deps.bridge.instancesFor(pluginId)).slice(
+            0,
+            PLUGIN_RUNTIME_MAX_INIT_INSTANCES,
+          ),
         }),
       );
     } catch (error) {
@@ -1208,17 +1209,17 @@ export class PluginHost {
       case 'net.fetch':
         return bridge.netFetch(pluginId, request.url, request.init);
       case 'secrets.get':
-        return { value: bridge.secretsGet(pluginId, request.key) };
+        return { value: await bridge.secretsGet(pluginId, request.key) };
       case 'storage.get':
-        return { value: bridge.storageGet(pluginId, request.key) };
+        return { value: await bridge.storageGet(pluginId, request.key) };
       case 'storage.set':
-        bridge.storageSet(pluginId, request.key, request.value);
+        await bridge.storageSet(pluginId, request.key, request.value);
         return { ok: true };
       case 'storage.delete':
-        bridge.storageDelete(pluginId, request.key);
+        await bridge.storageDelete(pluginId, request.key);
         return { ok: true };
       case 'storage.list':
-        return { keys: bridge.storageList(pluginId, request.prefix) };
+        return { keys: await bridge.storageList(pluginId, request.prefix) };
     }
   }
 

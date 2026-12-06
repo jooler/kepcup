@@ -32,7 +32,7 @@ describe('widget reply (D87 P4 L3)', () => {
     const conv = await openDirect(stack.core, bot.id);
     const widgets = stack.core.services.widgets;
     if (widgets === null) throw new Error('widget service unavailable');
-    const created = widgets.create({
+    const created = await widgets.create({
       botId: bot.id,
       conversationId: conv.id,
       title: '购物清单',

@@ -48,19 +48,19 @@ export class ImProjector implements PluginProjector<PluginConsentIm> {
 
   async project(ctx: PluginProjectionContext): Promise<void> {
     for (const contribution of ctx.manifest.contributions.im) {
-      ctx.ledger.add('im', contribution.id);
+      await ctx.ledger.add('im', contribution.id);
     }
   }
 
   /** Update: the ledger IS the projection — sync adds and removals only. */
   async update(oldCtx: PluginProjectionContext, newCtx: PluginProjectionContext): Promise<void> {
     for (const contribution of newCtx.manifest.contributions.im) {
-      newCtx.ledger.add('im', contribution.id);
+      await newCtx.ledger.add('im', contribution.id);
     }
     const kept = new Set(newCtx.manifest.contributions.im.map((contribution) => contribution.id));
     for (const contribution of oldCtx.manifest.contributions.im) {
       if (kept.has(contribution.id)) continue;
-      oldCtx.ledger.remove('im', contribution.id);
+      await oldCtx.ledger.remove('im', contribution.id);
     }
   }
 
@@ -70,7 +70,7 @@ export class ImProjector implements PluginProjector<PluginConsentIm> {
     ledger: PluginLedger,
   ): Promise<void> {
     void plugin;
-    for (const id of refs) ledger.remove('im', id);
+    for (const id of refs) await ledger.remove('im', id);
   }
 
   async setEnabled(

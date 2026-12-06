@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { AppError, type SkillCompatibility, type SkillScan } from '@kepcup/shared';
 
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { canonicalPath, type AppPaths } from '../infra/paths.js';
@@ -68,13 +68,13 @@ export interface LocalSkillsListing {
 
 export interface LocalSkillsDeps {
   paths: AppPaths;
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   skills: SkillsService;
   bots: {
-    get(id: string): { id: string; status: string } | null;
-    listActive(): ReadonlyArray<{ id: string }>;
+    get(id: string): Promise<{ id: string; status: string } | null>;
+    listActive(): Promise<ReadonlyArray<{ id: string }>>;
   };
   publish: (event: string, payload: unknown) => void;
   /** 测试注入临时 home；缺省 `os.homedir()`。 */
@@ -131,7 +131,7 @@ export class LocalSkillsService {
     this.#deps = deps;
   }
 
-  get #db(): SqliteDatabase {
+  get #db(): Database {
     return this.#deps.db;
   }
 
@@ -146,7 +146,7 @@ export class LocalSkillsService {
   // --- 扫描 ------------------------------------------------------------------
 
   /** 扫描三个来源根并落库；新技能一律 enabled=0，绝不自动启用 / 自动加给 Bot。 */
-  scan(): void {
+  async scan(): Promise<void> {
     const home = this.#home;
     const realHome = canonicalPath(home);
     const now = this.#deps.clock.now();
@@ -183,9 +183,9 @@ export class LocalSkillsService {
     }
 
     for (const entry of found.values()) {
-      const existing = this.#row(entry.name);
+      const existing = await this.#row(entry.name);
       if (existing === null) {
-        this.#db
+        await this.#db
           .prepare(
             `insert into local_skills
                (name, source_path, source_root, content_hash, library_id, enabled, bot_ids,
@@ -205,7 +205,7 @@ export class LocalSkillsService {
         continue;
       }
       // 已存在：只刷新扫描结果，不动启用状态 / Bot 可见性 / 库引用。
-      this.#db
+      await this.#db
         .prepare(
           `update local_skills
              set source_path = ?, source_root = ?, content_hash = ?, scan_json = ?,
@@ -216,10 +216,10 @@ export class LocalSkillsService {
     }
 
     // 来源目录消失：保持库副本与 bot_skills 行不动（Bot 不受影响），只把开关落回停用。
-    for (const row of this.#rows()) {
+    for (const row of await this.#rows()) {
       if (found.has(row.name)) continue;
       if (existsSync(path.join(row.source_path, 'SKILL.md'))) continue;
-      this.#db
+      await this.#db
         .prepare(
           `update local_skills set enabled = 0, last_scanned_at = ?, updated_at = ? where name = ?`,
         )
@@ -261,7 +261,13 @@ export class LocalSkillsService {
       );
     }
     if (parsed === null) {
-      return this.#skipped(dir, root, name, '', 'SKILL.md 缺少 name / description，无法作为技能加载');
+      return this.#skipped(
+        dir,
+        root,
+        name,
+        '',
+        'SKILL.md 缺少 name / description，无法作为技能加载',
+      );
     }
     let hash: string;
     let scan: SkillScan;
@@ -307,12 +313,13 @@ export class LocalSkillsService {
   // --- 查询 ------------------------------------------------------------------
 
   /** 缓存命中即读表；`scan = true` 或超过缓存窗口才重扫。 */
-  list(input: { scan?: boolean } = {}): LocalSkillsListing {
+  async list(input: { scan?: boolean } = {}): Promise<LocalSkillsListing> {
     const now = this.#deps.clock.now();
     if (input.scan === true || now - this.#lastScanAt > this.#scanIntervalMs) {
-      this.scan();
+      await this.scan();
     }
-    const skills = this.#rows().map((row) => this.#view(row));
+    const skills: LocalSkillView[] = [];
+    for (const row of await this.#rows()) skills.push(await this.#view(row));
     const scannedAt = this.#lastScanAt > 0 ? this.#lastScanAt : null;
     return {
       skills,
@@ -324,10 +331,11 @@ export class LocalSkillsService {
     };
   }
 
-  #view(row: LocalSkillRow): LocalSkillView {
+  async #view(row: LocalSkillRow): Promise<LocalSkillView> {
     const stored = parseStored(row.scan_json);
     const sourcePresent = existsSync(path.join(row.source_path, 'SKILL.md'));
-    const library = row.library_id !== null ? this.#deps.skills.libraryGet(row.library_id) : null;
+    const library =
+      row.library_id !== null ? await this.#deps.skills.libraryGet(row.library_id) : null;
     const updateAvailable =
       stored.scan !== undefined && library !== null && library.content_hash !== row.content_hash;
     let status: LocalSkillStatus;
@@ -360,90 +368,92 @@ export class LocalSkillsService {
 
   // --- 启用 / 可见性 / 更新 / 遗忘 ---------------------------------------------
 
-  setEnabled(input: { name: string; enabled: boolean }): LocalSkillsListing {
-    const row = this.#requireRow(input.name);
-    if (input.enabled) this.#enable(row);
-    else this.#disable(row);
-    return this.list();
+  async setEnabled(input: { name: string; enabled: boolean }): Promise<LocalSkillsListing> {
+    const row = await this.#requireRow(input.name);
+    if (input.enabled) await this.#enable(row);
+    else await this.#disable(row);
+    return await this.list();
   }
 
-  setBots(input: { name: string; botIds: string[] }): LocalSkillsListing {
-    const row = this.#requireRow(input.name);
-    const nextIds = this.#validBotIds(input.botIds);
-    const currentIds = parseIds(row.bot_ids).filter((id) => this.#deps.bots.get(id) !== null);
+  async setBots(input: { name: string; botIds: string[] }): Promise<LocalSkillsListing> {
+    const row = await this.#requireRow(input.name);
+    const nextIds = await this.#validBotIds(input.botIds);
+    const currentIds = await this.#existingBotIds(parseIds(row.bot_ids));
     const added = nextIds.filter((id) => !currentIds.includes(id));
     const removed = currentIds.filter((id) => !nextIds.includes(id));
 
     if (row.enabled === 1) {
       for (const botId of added) {
-        if (this.#deps.skills.botSkillRow(botId, row.name) !== null) continue;
-        this.#assertInstallable(botId, row.name, row.content_hash);
+        if ((await this.#deps.skills.botSkillRow(botId, row.name)) !== null) continue;
+        await this.#assertInstallable(botId, row.name, row.content_hash);
         const fresh = this.#freshFromRow(row);
-        this.#installFor(botId, row.name, row.source_path, fresh);
+        await this.#installFor(botId, row.name, row.source_path, fresh);
       }
-      for (const botId of removed) this.#uninstallFor(botId, row.name);
+      for (const botId of removed) await this.#uninstallFor(botId, row.name);
     }
     const now = this.#deps.clock.now();
-    this.#db
+    await this.#db
       .prepare('update local_skills set bot_ids = ?, updated_at = ? where name = ?')
       .run(JSON.stringify(nextIds), now, row.name);
     this.#publish([...added, ...removed]);
-    return this.list();
+    return await this.list();
   }
 
   /** 内容有更新时把各 Bot 的行重指向新库版本。 */
-  update(input: { name: string }): LocalSkillsListing {
-    const row = this.#requireRow(input.name);
+  async update(input: { name: string }): Promise<LocalSkillsListing> {
+    const row = await this.#requireRow(input.name);
     const fresh = this.#refresh(row);
     // 和「已物化的库版本」比，而不是与 content_hash 比：扫描已经刷过 content_hash 时，
     // 后者会掩盖「库版本仍是旧的」这个事实。
-    const materialized = row.library_id !== null ? this.#deps.skills.libraryGet(row.library_id) : null;
+    const materialized =
+      row.library_id !== null ? await this.#deps.skills.libraryGet(row.library_id) : null;
     const changed = fresh.hash !== (materialized?.content_hash ?? row.content_hash);
     let libraryId = row.library_id;
     if (row.enabled === 1 && changed) {
       const botIds = parseIds(row.bot_ids).filter((id) => this.#deps.bots.get(id) !== null);
       for (const botId of botIds) {
-        if (this.#deps.skills.botSkillRow(botId, row.name) !== null) {
-          this.#assertInstallable(botId, row.name, fresh.hash);
+        if ((await this.#deps.skills.botSkillRow(botId, row.name)) !== null) {
+          await this.#assertInstallable(botId, row.name, fresh.hash);
         }
       }
       for (const botId of botIds) {
-        if (this.#deps.skills.botSkillRow(botId, row.name) === null) continue;
-        this.#installFor(botId, row.name, row.source_path, fresh);
+        if ((await this.#deps.skills.botSkillRow(botId, row.name)) === null) continue;
+        await this.#installFor(botId, row.name, row.source_path, fresh);
       }
-      libraryId = this.#deps.skills.libraryByNameAndHash(row.name, fresh.hash)?.id ?? null;
+      libraryId = (await this.#deps.skills.libraryByNameAndHash(row.name, fresh.hash))?.id ?? null;
       this.#publish(botIds);
     }
-    this.#writeRow(row.name, fresh, {
+    await this.#writeRow(row.name, fresh, {
       libraryId,
       enabled: row.enabled === 1,
       botIds: parseIds(row.bot_ids),
     });
-    return this.list();
+    return await this.list();
   }
 
   /** 只删 local_skills 记录（先停用 / 卸载）；绝不删源目录。 */
-  forget(input: { name: string }): LocalSkillsListing {
-    const row = this.#requireRow(input.name);
-    if (row.enabled === 1) this.#disable(row);
-    this.#db.prepare('delete from local_skills where name = ?').run(row.name);
-    return this.list();
+  async forget(input: { name: string }): Promise<LocalSkillsListing> {
+    const row = await this.#requireRow(input.name);
+    if (row.enabled === 1) await this.#disable(row);
+    await this.#db.prepare('delete from local_skills where name = ?').run(row.name);
+    return await this.list();
   }
 
-  #enable(row: LocalSkillRow): void {
+  async #enable(row: LocalSkillRow): Promise<void> {
     const fresh = this.#refresh(row);
-    let botIds = parseIds(row.bot_ids).filter((id) => this.#deps.bots.get(id) !== null);
+    let botIds = await this.#existingBotIds(parseIds(row.bot_ids));
     // 首次启用：默认给当前全部 active Bot 建可见性（不自动扩展给以后新建的 Bot）。
-    if (botIds.length === 0) botIds = this.#activeBotIds();
+    if (botIds.length === 0) botIds = await this.#activeBotIds();
     if (botIds.length === 0) {
       throw new AppError('INVALID_INPUT', '没有可用的 Bot，无法启用本机技能');
     }
-    for (const botId of botIds) this.#assertInstallable(botId, row.name, fresh.hash);
+    for (const botId of botIds) await this.#assertInstallable(botId, row.name, fresh.hash);
     for (const botId of botIds) {
-      this.#installFor(botId, row.name, row.source_path, fresh);
+      await this.#installFor(botId, row.name, row.source_path, fresh);
     }
-    const libraryId = this.#deps.skills.libraryByNameAndHash(row.name, fresh.hash)?.id ?? null;
-    this.#writeRow(row.name, fresh, { libraryId, enabled: true, botIds });
+    const libraryId =
+      (await this.#deps.skills.libraryByNameAndHash(row.name, fresh.hash))?.id ?? null;
+    await this.#writeRow(row.name, fresh, { libraryId, enabled: true, botIds });
     this.#publish(botIds);
     this.#deps.logger.info(
       { skill: row.name, bots: botIds.length, hash: fresh.hash },
@@ -451,22 +461,27 @@ export class LocalSkillsService {
     );
   }
 
-  #disable(row: LocalSkillRow): void {
+  async #disable(row: LocalSkillRow): Promise<void> {
     const botIds = parseIds(row.bot_ids).filter((id) => this.#deps.bots.get(id) !== null);
     const now = this.#deps.clock.now();
     // 先断开软引用：最后一个 Bot 卸载会走库版本 GC，删掉 skill_library 行与副本。
-    this.#db
+    await this.#db
       .prepare(
         'update local_skills set enabled = 0, library_id = null, updated_at = ? where name = ?',
       )
       .run(now, row.name);
-    for (const botId of botIds) this.#uninstallFor(botId, row.name);
+    for (const botId of botIds) await this.#uninstallFor(botId, row.name);
     this.#publish(botIds);
     this.#deps.logger.info({ skill: row.name }, 'local skill disabled');
   }
 
-  #installFor(botId: string, name: string, sourcePath: string, fresh: FreshSkill): void {
-    this.#deps.skills.installImported({
+  async #installFor(
+    botId: string,
+    name: string,
+    sourcePath: string,
+    fresh: FreshSkill,
+  ): Promise<void> {
+    await this.#deps.skills.installImported({
       botId,
       conversationId: '',
       name,
@@ -480,20 +495,20 @@ export class LocalSkillsService {
     });
   }
 
-  #uninstallFor(botId: string, name: string): void {
-    if (this.#deps.skills.botSkillRow(botId, name) === null) return;
-    this.#deps.skills.uninstall(botId, name);
+  async #uninstallFor(botId: string, name: string): Promise<void> {
+    if ((await this.#deps.skills.botSkillRow(botId, name)) === null) return;
+    await this.#deps.skills.uninstall(botId, name);
   }
 
   /**
    * 同名规则不放宽：Bot 已有同名技能且内容不同时，只有那一行本身就来自本机技能
    * （`local://`）才允许替换；其它来源要求先卸载。
    */
-  #assertInstallable(botId: string, name: string, targetHash: string): void {
-    const existing = this.#deps.skills.botSkillRow(botId, name);
+  async #assertInstallable(botId: string, name: string, targetHash: string): Promise<void> {
+    const existing = await this.#deps.skills.botSkillRow(botId, name);
     if (existing === null || existing.status === 'draft') return;
     const library =
-      existing.library_id !== null ? this.#deps.skills.libraryGet(existing.library_id) : null;
+      existing.library_id !== null ? await this.#deps.skills.libraryGet(existing.library_id) : null;
     if (library !== null && library.content_hash === targetHash) return;
     const replaceable =
       existing.kind === 'imported' && (library?.source_url.startsWith('local://') ?? false);
@@ -542,13 +557,13 @@ export class LocalSkillsService {
     };
   }
 
-  #writeRow(
+  async #writeRow(
     name: string,
     fresh: FreshSkill,
     state: { libraryId: string | null; enabled: boolean; botIds: string[] },
-  ): void {
+  ): Promise<void> {
     const now = this.#deps.clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `update local_skills
            set content_hash = ?, scan_json = ?, library_id = ?, enabled = ?, bot_ids = ?,
@@ -569,38 +584,48 @@ export class LocalSkillsService {
 
   // --- 行与工具方法 -----------------------------------------------------------
 
-  #rows(): LocalSkillRow[] {
-    return this.#db.prepare('select * from local_skills order by name').all() as LocalSkillRow[];
+  async #rows(): Promise<LocalSkillRow[]> {
+    return (await this.#db
+      .prepare('select * from local_skills order by name')
+      .all()) as LocalSkillRow[];
   }
 
-  #row(name: string): LocalSkillRow | null {
-    const row = this.#db.prepare('select * from local_skills where name = ?').get(name) as
-      | LocalSkillRow
-      | undefined;
+  async #row(name: string): Promise<LocalSkillRow | null> {
+    const row = (await this.#db.prepare('select * from local_skills where name = ?').get(name)) as
+      LocalSkillRow | undefined;
     return row ?? null;
   }
 
-  #requireRow(name: string): LocalSkillRow {
-    const row = this.#row(name);
+  async #requireRow(name: string): Promise<LocalSkillRow> {
+    const row = await this.#row(name);
     if (row === null) {
       throw new AppError('NOT_FOUND', `没有扫描到本机技能 ${name}`);
     }
     return row;
   }
 
-  #activeBotIds(): string[] {
-    return this.#deps.bots.listActive().map((bot) => bot.id);
+  async #activeBotIds(): Promise<string[]> {
+    return (await this.#deps.bots.listActive()).map((bot) => bot.id);
   }
 
   /** 只保留存在且 active 的 Bot（archived / deleted 不写行）。 */
-  #validBotIds(ids: readonly string[]): string[] {
+  async #validBotIds(ids: readonly string[]): Promise<string[]> {
     const seen = new Set<string>();
     const result: string[] = [];
     for (const id of ids) {
-      const bot = this.#deps.bots.get(id);
+      const bot = await this.#deps.bots.get(id);
       if (bot === null || bot.status !== 'active' || seen.has(id)) continue;
       seen.add(id);
       result.push(id);
+    }
+    return result;
+  }
+
+  /** 只保留有 Bot 行的 id（archived / deleted 丢掉；保留原顺序）。 */
+  async #existingBotIds(ids: readonly string[]): Promise<string[]> {
+    const result: string[] = [];
+    for (const id of ids) {
+      if ((await this.#deps.bots.get(id)) !== null) result.push(id);
     }
     return result;
   }

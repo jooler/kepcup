@@ -73,16 +73,14 @@ function visibleSummary(messages: Message[]) {
   }));
 }
 
-function speechMetricOf(stack: TestStack, runId: string) {
-  const found = stack.core.services.domain!.runs
-    .stepsFor(runId)
-    .find(
-      (s) =>
-        s.type === 'system' &&
-        typeof s.payload === 'object' &&
-        s.payload !== null &&
-        (s.payload as { event?: unknown }).event === 'speech',
-    );
+async function speechMetricOf(stack: TestStack, runId: string) {
+  const found = (await stack.core.services.domain!.runs.stepsFor(runId)).find(
+    (s) =>
+      s.type === 'system' &&
+      typeof s.payload === 'object' &&
+      s.payload !== null &&
+      (s.payload as { event?: unknown }).event === 'speech',
+  );
   expect(found).toBeDefined();
   return found!.payload as {
     event: 'speech';
@@ -104,9 +102,8 @@ function waitForTurnStatus(
 ): Promise<Run> {
   return waitFor(
     async () =>
-      (await listRuns(core, conversationId)).find(
-        (r) => r.loopType === 'turn' && predicate(r),
-      ) ?? null,
+      (await listRuns(core, conversationId)).find((r) => r.loopType === 'turn' && predicate(r)) ??
+      null,
     { label, timeoutMs: 15_000 },
   );
 }
@@ -126,7 +123,12 @@ describe('P0 bot speech model characterization & telemetry', () => {
 
     await sendBatch(core, conv.id, ['你好']);
     const reply = await waitForMessage(core, conv.id, (m) => m.senderType === 'bot');
-    const run = await waitForTurnStatus(core, conv.id, (r) => r.id === reply.runId && r.status === 'completed', 'direct turn');
+    const run = await waitForTurnStatus(
+      core,
+      conv.id,
+      (r) => r.id === reply.runId && r.status === 'completed',
+      'direct turn',
+    );
 
     const messages = await listMessages(core, conv.id);
     expect(visibleSummary(messages)).toEqual([
@@ -139,7 +141,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
     expect(toolDesc(req, 'send_message')).toContain('不要用它汇报进度');
     expect(toolDesc(req, 'skip_reply')).toContain('已经回应过且没有新情况');
 
-    const metric = speechMetricOf(stack, run.id);
+    const metric = await speechMetricOf(stack, run.id);
     expect(metric.event).toBe('speech');
     expect(metric.visible_messages_per_run).toBe(1);
     expect(metric.narration_coverage).toBeNull();
@@ -202,7 +204,12 @@ describe('P0 bot speech model characterization & telemetry', () => {
     expect(
       llm
         .requestsFor('mock-main')
-        .filter((r) => !isTaskRequest(r) && r.lastUserText().includes('<trigger reason="direct"') && r.lastUserText().includes('查一下日志')),
+        .filter(
+          (r) =>
+            !isTaskRequest(r) &&
+            r.lastUserText().includes('<trigger reason="direct"') &&
+            r.lastUserText().includes('查一下日志'),
+        ),
     ).toHaveLength(1);
 
     const firstTurn = await waitForTurnStatus(
@@ -211,7 +218,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.triggerReason === 'direct' && r.status === 'completed',
       'first turn',
     );
-    const m1 = speechMetricOf(stack, firstTurn.id);
+    const m1 = await speechMetricOf(stack, firstTurn.id);
     expect(m1.visible_messages_per_run).toBe(0);
     expect(m1.narration_coverage).toBe(1);
     expect(m1.first_status_ms).toBeGreaterThanOrEqual(0);
@@ -252,7 +259,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.id !== firstTurn.id && r.triggerReason === 'direct' && r.status === 'completed',
       'silent turn',
     );
-    const mSilent = speechMetricOf(stack, silentTurn.id);
+    const mSilent = await speechMetricOf(stack, silentTurn.id);
     expect(mSilent.visible_messages_per_run).toBe(0);
     expect(mSilent.narration_coverage).toBe(0);
     expect(mSilent.first_status_ms).toBeNull();
@@ -288,7 +295,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.status === 'completed',
       'send_message turn',
     );
-    expect(speechMetricOf(stack, turn.id)).toMatchObject({
+    expect(await speechMetricOf(stack, turn.id)).toMatchObject({
       visible_messages_per_run: 2,
       narration_coverage: 0,
       first_status_ms: null,
@@ -324,9 +331,11 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.botId === m.id && r.triggerReason === 'routed' && r.status === 'completed',
       'routed mustReply turn',
     );
-    const routedReq = llm.requestsFor('mock-main').find((r) => systemText(r).includes('名字：阿甲'))!;
+    const routedReq = llm
+      .requestsFor('mock-main')
+      .find((r) => systemText(r).includes('名字：阿甲'))!;
     expect(toolNames(routedReq)).not.toContain('skip_reply');
-    expect(speechMetricOf(stack, routedRun.id).visible_messages_per_run).toBe(1);
+    expect((await speechMetricOf(stack, routedRun.id)).visible_messages_per_run).toBe(1);
 
     // ④ continuation turn where 阿甲 skips reply
     llm.script('mock-light', [
@@ -354,7 +363,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       { senderType: 'bot', kind: 'text', text: '阿甲收到处理中', cardType: undefined },
       { senderType: 'user', kind: 'text', text: '好的不用回', cardType: undefined },
     ]);
-    expect(speechMetricOf(stack, skipRun.id)).toEqual({
+    expect(await speechMetricOf(stack, skipRun.id)).toEqual({
       event: 'speech',
       visible_messages_per_run: 0,
       duplicate_reply: false,
@@ -375,7 +384,9 @@ describe('P0 bot speech model characterization & telemetry', () => {
 
     llm.script('mock-main', [
       step()
-        .expect((r) => systemText(r).includes('名字：小甲') && r.lastUserText().includes('找小乙问一下'))
+        .expect(
+          (r) => systemText(r).includes('名字：小甲') && r.lastUserText().includes('找小乙问一下'),
+        )
         .replyTextAndToolCall('我转给小乙确认一下。', 'delegate_to_bot', {
           bot_id: b.id,
           task: '请小乙给出结论',
@@ -424,14 +435,14 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.triggerReason === 'direct' && r.status === 'completed',
       'delegation initiator turn',
     );
-    expect(speechMetricOf(stack, firstTurn.id)).toMatchObject({
+    expect(await speechMetricOf(stack, firstTurn.id)).toMatchObject({
       visible_messages_per_run: 0,
       narration_coverage: 1,
       // 委派的委托药丸是可见产出。
       started_async_work: true,
       status_only: false,
     });
-    expect(speechMetricOf(stack, firstTurn.id).first_status_ms).toBeGreaterThanOrEqual(0);
+    expect((await speechMetricOf(stack, firstTurn.id)).first_status_ms).toBeGreaterThanOrEqual(0);
   }, 25_000);
 
   it('⑦ workbench turn: dispatches workbench message and bot reply with todo metadata + speech step', async () => {
@@ -476,7 +487,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.status === 'completed',
       'workbench turn',
     );
-    expect(speechMetricOf(stack, turn.id).visible_messages_per_run).toBe(1);
+    expect((await speechMetricOf(stack, turn.id)).visible_messages_per_run).toBe(1);
   }, 20_000);
 
   it('⑧ voice turn: final reply is origin=voice; the status line is not stored', async () => {
@@ -513,7 +524,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       false,
     );
     expect(messages[1]!.content).toMatchObject({ origin: 'voice' });
-    expect(speechMetricOf(stack, last.runId!).visible_messages_per_run).toBe(1);
+    expect((await speechMetricOf(stack, last.runId!)).visible_messages_per_run).toBe(1);
   }, 20_000);
 
   it('⑨ scheduled turn: carries scheduleSource; no narration when there is no tool call', async () => {
@@ -523,7 +534,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
     const bot = await makeBot(core, '阿时');
     const conv = await openDirect(core, bot.id);
 
-    const schedule = stack.core.services.schedules!.createOnce({
+    const schedule = await stack.core.services.schedules!.createOnce({
       botId: bot.id,
       conversationId: conv.id,
       runAt: clock.now() + 60_000,
@@ -552,7 +563,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       scheduleTitle: '提醒喝水',
     });
 
-    expect(speechMetricOf(stack, run.id)).toMatchObject({
+    expect(await speechMetricOf(stack, run.id)).toMatchObject({
       visible_messages_per_run: 1,
       narration_coverage: null,
       first_status_ms: null,
@@ -586,7 +597,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.botId === lead.id && r.status === 'completed',
       'group turn with interim cap',
     );
-    const groupMetric = speechMetricOf(stack, groupTurn.id);
+    const groupMetric = await speechMetricOf(stack, groupTurn.id);
     expect(groupMetric.visible_messages_per_run).toBe(1);
     expect(groupMetric.narration_coverage).toBe(1);
     expect(groupMetric.first_status_ms).toBeGreaterThanOrEqual(0);
@@ -615,7 +626,7 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.status === 'completed',
       'first direct turn',
     );
-    expect(speechMetricOf(stack, firstDirectRun.id).duplicate_reply).toBe(false);
+    expect((await speechMetricOf(stack, firstDirectRun.id)).duplicate_reply).toBe(false);
 
     await core.rpc.call('messages.edit', { id: userMsg!.id, text: '第二版补充' });
     const secondDirectRun = await waitForTurnStatus(
@@ -624,6 +635,6 @@ describe('P0 bot speech model characterization & telemetry', () => {
       (r) => r.id !== firstDirectRun.id && r.status === 'completed',
       'second turn on edited user msg',
     );
-    expect(speechMetricOf(stack, secondDirectRun.id).duplicate_reply).toBe(false);
+    expect((await speechMetricOf(stack, secondDirectRun.id)).duplicate_reply).toBe(false);
   }, 25_000);
 });

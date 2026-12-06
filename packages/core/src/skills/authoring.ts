@@ -64,11 +64,11 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
   if (job.bot_id === null) {
     throw new AppError('INVALID_INPUT', 'skill authoring requires a bot');
   }
-  const bot = deps.bots.get(job.bot_id);
+  const bot = await deps.bots.get(job.bot_id);
   if (bot === null || bot.status !== 'active') return; // deleted mid-queue
   // D72 P4 / P6：没有内置模型时改走后台 Agent（仅当设置里打开了「技能生成」）；
   // 否则跳过，不产生失败 run。
-  const route = routeFor(deps, 'skill_authoring', job.bot_id);
+  const route = await routeFor(deps, 'skill_authoring', job.bot_id);
   if (route === null) {
     deps.logger.info(
       { botId: job.bot_id },
@@ -91,11 +91,14 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
   const fromReflection = job.type === 'skill_suggestion';
   const name = sanitizeSkillName(payload.name ?? '');
   if (name === null) {
-    deps.logger.warn({ botId: job.bot_id, raw: payload.name }, 'skill suggestion has no usable name');
+    deps.logger.warn(
+      { botId: job.bot_id, raw: payload.name },
+      'skill suggestion has no usable name',
+    );
     return;
   }
   // 导入的技能不可修改（design/05 修改规则）：同名导入技能存在时丢弃建议。
-  if (deps.skills.isImported(job.bot_id, name)) {
+  if (await deps.skills.isImported(job.bot_id, name)) {
     deps.logger.info(
       { botId: job.bot_id, skill: name },
       'skill suggestion shadows an imported skill; dropped',
@@ -108,7 +111,7 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
 
   // The conversation may have been deleted between enqueue and now.
   const triggerConversationId =
-    job.conversation_id !== null && deps.conversations.get(job.conversation_id) !== null
+    job.conversation_id !== null && (await deps.conversations.get(job.conversation_id)) !== null
       ? job.conversation_id
       : null;
 
@@ -118,14 +121,14 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
 
   const modelRef = route.modelRef;
   const authoringBotId = job.bot_id;
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId: job.bot_id,
     conversationId: triggerConversationId,
     loopType: 'skill_authoring',
     triggerReason: 'background',
     triggerMessageIds: [],
   });
-  deps.runs.update(run.id, {
+  await deps.runs.update(run.id, {
     status: 'running',
     provider: route.provider,
     model: modelRef,
@@ -133,10 +136,9 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
   });
 
   const existingSkillPath = botSkillDir(deps.paths, job.bot_id, name);
-  const existingMarkdown =
-    existsSync(path.join(existingSkillPath, 'SKILL.md'))
-      ? readFileSync(path.join(existingSkillPath, 'SKILL.md'), 'utf8')
-      : '';
+  const existingMarkdown = existsSync(path.join(existingSkillPath, 'SKILL.md'))
+    ? readFileSync(path.join(existingSkillPath, 'SKILL.md'), 'utf8')
+    : '';
 
   const tools = buildAuthoringTools({
     paths: deps.paths,
@@ -152,7 +154,8 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
       loopType: 'skill_authoring',
     },
     model: modelRef,
-    isRouteCurrent: () => routeStillCurrent(deps, 'skill_authoring', authoringBotId, modelRef),
+    isRouteCurrent: async () =>
+      routeStillCurrent(deps, 'skill_authoring', authoringBotId, modelRef),
     buildSystemPrompt: async () => AUTHORING_PROMPT,
     messages: [
       {
@@ -165,7 +168,7 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
             ? `<existing_skill><untrusted>\n${existingMarkdown}\n</untrusted></existing_skill>\n这是该技能的当前版本；产出改进后的完整新版本（不要只给增量）。`
             : '',
           responseRunId !== null
-            ? `<execution_steps><untrusted>\n${executionStepsSummary(deps.runs, responseRunId) || '（执行记录已清理）'}\n</untrusted></execution_steps>`
+            ? `<execution_steps><untrusted>\n${(await executionStepsSummary(deps.runs, responseRunId)) || '（执行记录已清理）'}\n</untrusted></execution_steps>`
             : '',
           [
             '要求：',
@@ -190,13 +193,13 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
   try {
     outcome = await handle.done;
   } catch (error) {
-    deps.runs.update(run.id, {
+    await deps.runs.update(run.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });
     throw error;
   }
-  recordUsage(deps, run.id, job.bot_id, triggerConversationId, modelRef, outcome.usage);
+  await recordUsage(deps, run.id, job.bot_id, triggerConversationId, modelRef, outcome.usage);
 
   // Validation: frontmatter via pi, then syntax checks + sandbox tests.
   const verdict = await validateDraft({
@@ -212,7 +215,7 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
     // running). Double-check before any write (P07 BR-P07-006 precedent):
     // discard the draft and remove the run row instead of resurrecting
     // bots/{id} data for a deleted bot.
-    const owner = deps.bots.get(job.bot_id);
+    const owner = await deps.bots.get(job.bot_id);
     if (owner === null || owner.status !== 'active') {
       if (owner === null) {
         // The generation tools may have re-created ancestors of the draft
@@ -222,7 +225,7 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
       } else {
         rmSync(draftsDir, { recursive: true, force: true });
       }
-      deps.runs.remove(run.id);
+      await deps.runs.remove(run.id);
       deps.logger.info(
         { botId: job.bot_id, skill: name },
         'bot deleted during skill authoring; draft discarded, run row removed',
@@ -234,24 +237,24 @@ export async function runSkillAuthoringJob(deps: AuthoringJobDeps): Promise<void
       // 反思来源停在未启用态：面板可见、一键启用（用户意图才自动启用）。
       // 已启用的技能被反思改进时维持启用（与失败路径「上一版保持 active」
       // 同一取向），parkAuthored 对 active 行是 no-op。
-      deps.skills.parkAuthored(job.bot_id, name, '反思生成，待你启用');
+      await deps.skills.parkAuthored(job.bot_id, name, '反思生成，待你启用');
       deps.logger.info(
         { botId: job.bot_id, skill: name },
         'skill authored from reflection; left disabled for the user to enable',
       );
     } else {
-      deps.skills.activateAuthored(job.bot_id, name);
+      await deps.skills.activateAuthored(job.bot_id, name);
       deps.logger.info({ botId: job.bot_id, skill: name }, 'skill authored and activated');
     }
-    deps.runs.update(run.id, { status: 'completed' });
+    await deps.runs.update(run.id, { status: 'completed' });
     // 技能是 Bot 自己积累的经验（消息原则，design/01-conversation.md）：自创
     // 完成不向对话播报——技能面板由 skills.changed 驱动，下次执行自然可用。
     return;
   }
 
   // Failure: keep the draft + record the reason; the user is not disturbed.
-  deps.skills.ensureDraftRow(job.bot_id, name, verdict.reason);
-  deps.runs.update(run.id, { status: 'completed' });
+  await deps.skills.ensureDraftRow(job.bot_id, name, verdict.reason);
+  await deps.runs.update(run.id, { status: 'completed' });
   try {
     writeFileSync(path.join(draftsDir, 'validation-reason.txt'), verdict.reason, 'utf8');
   } catch {
@@ -278,7 +281,10 @@ export async function validateDraft(input: {
 }): Promise<DraftVerdict> {
   const parsed = parseSkillDir(input.draftsDir);
   if (parsed === null) {
-    return { ok: false, reason: '草稿缺少可识别的 SKILL.md（frontmatter 需要 name 与 description）' };
+    return {
+      ok: false,
+      reason: '草稿缺少可识别的 SKILL.md（frontmatter 需要 name 与 description）',
+    };
   }
   if (parsed.name !== input.name) {
     return {
@@ -292,14 +298,20 @@ export async function validateDraft(input: {
 
   const availability = await input.sandbox.probe();
   if (!availability.available) {
-    return { ok: false, reason: `沙箱不可用（${availability.reason ?? '未知原因'}），无法安全验证草稿` };
+    return {
+      ok: false,
+      reason: `沙箱不可用（${availability.reason ?? '未知原因'}），无法安全验证草稿`,
+    };
   }
 
   const checks: Array<{ command: string; label: string }> = [];
   for (const file of listFilesRecursive(input.draftsDir)) {
     const rel = path.relative(input.draftsDir, file);
     if (rel.endsWith('.py')) {
-      checks.push({ command: `python3 -m py_compile ${shQuote(rel)}`, label: `Python 语法检查：${rel}` });
+      checks.push({
+        command: `python3 -m py_compile ${shQuote(rel)}`,
+        label: `Python 语法检查：${rel}`,
+      });
     } else if (/\.(mjs|cjs|js)$/.test(rel)) {
       checks.push({ command: `node --check ${shQuote(rel)}`, label: `Node 语法检查：${rel}` });
     } else if (/\.(sh|bash)$/.test(rel)) {
@@ -354,7 +366,10 @@ async function runInSandbox(
     }),
     timeoutMs: 120_000,
   });
-  const detail = [result.stdout, result.stderr].filter((s) => s.length > 0).join('\n').trim();
+  const detail = [result.stdout, result.stderr]
+    .filter((s) => s.length > 0)
+    .join('\n')
+    .trim();
   // 2000 而非 500：测试脚本按行输出逐条检查（ok/FAIL），截太狠会把后面的检查行
   // 整段吃掉，技能面板没法逐条还原（渲染端按行解析 status_reason）。
   return { ok: result.exitCode === 0, detail: detail.slice(0, 2000) };
@@ -385,17 +400,19 @@ function providerOf(modelRef: string): string {
 }
 
 function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** Persists engine events as redacted run steps (orchestrator pattern). */
-function persistSteps(runId: string, handle: RunHandle, runs: RunsService, secrets: SecretsService): void {
-  handle.onEvent((event) => {
+function persistSteps(
+  runId: string,
+  handle: RunHandle,
+  runs: RunsService,
+  secrets: SecretsService,
+): void {
+  handle.onEvent(async (event) => {
     try {
-      persistStep(runId, runs, secrets, event);
+      await persistStep(runId, runs, secrets, event);
     } catch {
       // Step persistence must never break the engine loop (e.g. a run row
       // removed by a concurrent deletion cascade).
@@ -403,28 +420,28 @@ function persistSteps(runId: string, handle: RunHandle, runs: RunsService, secre
   });
 }
 
-function persistStep(
+async function persistStep(
   runId: string,
   runs: RunsService,
   secrets: SecretsService,
   event: EngineEvent,
-): void {
+): Promise<void> {
   switch (event.type) {
     case 'assistant':
-      runs.appendStep({ runId, type: 'assistant', payload: event.payload });
+      await runs.appendStep({ runId, type: 'assistant', payload: event.payload });
       return;
     case 'tool_call':
       // Same redaction order as the response loop (BR-P09-001): the
       // generation loop reads SKILL.md fixtures that may contain
       // credential-shaped strings — nothing reaches runs.db unredacted.
-      runs.appendStep({
+      await runs.appendStep({
         runId,
         type: 'tool_call',
         payload: redactStepPayload((text) => secrets.redact(text), event.payload),
       });
       return;
     case 'tool_result':
-      runs.appendStep({
+      await runs.appendStep({
         runId,
         type: 'tool_result',
         payload: {
@@ -438,16 +455,16 @@ function persistStep(
   }
 }
 
-function recordUsage(
+async function recordUsage(
   deps: AuthoringJobDeps,
   runId: string,
   botId: string,
   conversationId: string | null,
   modelRef: string,
   usage: EngineUsage[],
-): void {
+): Promise<void> {
   for (const entry of usage) {
-    deps.usage.record({
+    await deps.usage.record({
       runId,
       botId,
       conversationId,

@@ -1,6 +1,6 @@
 import type { Tool } from '@earendil-works/pi-ai';
 import type { ZodType } from 'zod';
-import { parseAgentModelRef } from '@kepcup/shared';
+import { AppError, parseAgentModelRef } from '@kepcup/shared';
 import { isModelRouteChangedError } from './model-retry.js';
 import { mapProviderError } from './models.js';
 import type { CompletionRequest, CompletionToolCall, EngineMessage, RunIdentity } from './types.js';
@@ -16,7 +16,13 @@ export interface CompleteStructuredInput<T> {
   complete(req: CompletionRequest): Promise<{
     text: string;
     toolCalls: CompletionToolCall[];
-    usage?: { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd: number | null } | null;
+    usage?: {
+      input: number;
+      output: number;
+      cacheRead: number;
+      cacheWrite: number;
+      costUsd: number | null;
+    } | null;
   }>;
   identity: RunIdentity;
   model: string;
@@ -28,14 +34,16 @@ export interface CompleteStructuredInput<T> {
   schema: ZodType<T>;
   maxTokens?: number;
   signal?: AbortSignal;
-  /** Receives usage from every attempt (billing counts each call). */
-  onUsage?: (usage: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    costUsd: number | null;
-  } | null) => void;
+  /** Receives usage from every attempt (billing counts each call). Awaited. */
+  onUsage?: (
+    usage: {
+      input: number;
+      output: number;
+      cacheRead: number;
+      cacheWrite: number;
+      costUsd: number | null;
+    } | null,
+  ) => void | Promise<void>;
   /**
    * Re-resolve the route (engine + model) this call runs on. When settings /
    * the Bot's model change mid-request, same-model retries stop and the call is
@@ -43,7 +51,10 @@ export interface CompleteStructuredInput<T> {
    * switch between the built-in engine and an external agent is safe. `null` =
    * no route any more (the call fails). Omitted = the route is fixed.
    */
-  resolveRoute?: () => { engine: { complete: CompleteStructuredInput<T>['complete'] }; modelRef: string } | null;
+  resolveRoute?: () => Promise<{
+    engine: { complete: CompleteStructuredInput<T>['complete'] };
+    modelRef: string;
+  } | null>;
 }
 
 /**
@@ -87,14 +98,35 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
    * always built-in now; the agent-ref guard stays as a defensive check for
    * test-injected engines).
    */
-  const refreshTarget = (): boolean => {
-    const next = input.resolveRoute?.();
+  const refreshTarget = async (): Promise<boolean> => {
+    const next = await input.resolveRoute?.();
     if (next === undefined || next === null || next.modelRef === target.model) return false;
     if (parseAgentModelRef(next.modelRef) !== null || parseAgentModelRef(target.model) !== null) {
       return false;
     }
     target = { complete: (req) => next.engine.complete(req), model: next.modelRef };
     return true;
+  };
+
+  /**
+   * Awaits the usage sink so a rejected ledger write is not left unhandled.
+   * A ledger closed by core shutdown (`DB_CLOSED`) is silent: the model call
+   * itself already succeeded and its result must survive the shutdown.
+   */
+  const deliverUsage = async (
+    usage: {
+      input: number;
+      output: number;
+      cacheRead: number;
+      cacheWrite: number;
+      costUsd: number | null;
+    } | null,
+  ): Promise<void> => {
+    try {
+      await input.onUsage?.(usage);
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === 'DB_CLOSED')) throw error;
+    }
   };
 
   const attempt = async (messages: EngineMessage[]): Promise<T> => {
@@ -115,7 +147,9 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
           maxTokens: input.maxTokens,
           signal: input.signal,
           ...(input.resolveRoute
-            ? { isRouteCurrent: () => input.resolveRoute!()?.modelRef === route.model }
+            ? {
+                isRouteCurrent: async () => (await input.resolveRoute!())?.modelRef === route.model,
+              }
             : {}),
         });
         break;
@@ -124,7 +158,7 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
         if (
           isModelRouteChangedError(error) &&
           switches < MAX_ROUTE_SWITCHES &&
-          refreshTarget()
+          (await refreshTarget())
         ) {
           continue;
         }
@@ -133,7 +167,14 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
         // attributed like a successful one. Built-in calls: unchanged.
         if (jsonOnly) {
           try {
-            input.onUsage?.({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: null });
+            // The call's own error wins over a failed usage write here.
+            await input.onUsage?.({
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              costUsd: null,
+            });
           } catch {
             // Ledger unavailable (core shutting down): the call's error wins.
           }
@@ -141,7 +182,7 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
         throw isModelRouteChangedError(error) ? mapProviderError(error) : error;
       }
     }
-    input.onUsage?.(result.usage ?? null);
+    await deliverUsage(result.usage ?? null);
     const submitted = result.toolCalls.find((c) => c.name === SUBMIT_TOOL);
     if (submitted) return validate(submitted.arguments, input.schema);
     return validateWithJsonFallback(result.text, input.schema, jsonOnly);
@@ -156,10 +197,11 @@ export async function completeStructured<T>(input: CompleteStructuredInput<T>): 
     if (!(error instanceof StructuredParseError)) throw error;
     const reason = error.message;
     // The retry follows the route as it is now (the failure may be a switch).
-    refreshTarget();
-    const feedback = parseAgentModelRef(target.model) !== null
-      ? `你上一次的输出无法通过校验：${reason}。请重新输出：只输出 JSON——一个符合 Schema 的 JSON 对象，不要任何其他文字。`
-      : `你上一次的输出无法通过校验：${reason}。请再次输出，直接调用 submit 工具提交结果。`;
+    await refreshTarget();
+    const feedback =
+      parseAgentModelRef(target.model) !== null
+        ? `你上一次的输出无法通过校验：${reason}。请重新输出：只输出 JSON——一个符合 Schema 的 JSON 对象，不要任何其他文字。`
+        : `你上一次的输出无法通过校验：${reason}。请再次输出，直接调用 submit 工具提交结果。`;
     return attempt([...input.messages, { role: 'user', content: feedback, timestamp: Date.now() }]);
   }
 }

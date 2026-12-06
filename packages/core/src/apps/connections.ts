@@ -68,7 +68,7 @@ export interface BotAppGrantWriter {
   /** 从所有 Bot 的 `app_connection_ids` 移除该连接；返回受影响的 Bot id。 */
   revokeConnection(connectionId: string): string[] | Promise<string[]>;
   /** 当前勾选了该连接的 Bot id。 */
-  botsUsing(connectionId: string): string[];
+  botsUsing(connectionId: string): Promise<string[]>;
 }
 
 const WHOAMI_TIMEOUT_MS = 10_000;
@@ -90,8 +90,10 @@ export interface AppConnectionsDeps {
    * D105 P2 扩展的数据卫生（审查 M3）：连接行被删除后清掉项目级连接授权里对它的引用。
    * 可选注入（测试 / 无项目域的场景不接线）；只做清理，运行时悬空 refId 本就被过滤。
    */
-  projectConnections?: { purge(kind: 'connector', refIds: readonly string[]): void };
-  bots: { get(botId: string): { name: string } | null };
+  projectConnections?: {
+    purge(kind: 'connector', refIds: readonly string[]): void | Promise<unknown>;
+  };
+  bots: { get(botId: string): Promise<{ name: string } | null> };
   settings: Pick<SettingsService, 'get'>;
   events: { emit(name: 'apps.connection_status', payload: AppConnectionStatusPayload): void };
   logger: Pick<CoreLogger, 'info' | 'warn'>;
@@ -141,7 +143,7 @@ export class AppConnectionsService {
       if (isCustomConnectionId(connectionId)) return;
       // 项目级连接授权（审查 M3）：连接行删掉后，`project_plugin_connections` 里引用它的
       // 行一并清掉（只做数据清理，不改运行时语义）。
-      deps.projectConnections?.purge('connector', [connectionId]);
+      await deps.projectConnections?.purge('connector', [connectionId]);
       await deps.botGrants.revokeConnection(connectionId);
     });
   }
@@ -149,17 +151,18 @@ export class AppConnectionsService {
   // --- 目录视图 ---------------------------------------------------------------------
 
   /** `apps.catalog.list`：门禁放行后的条目 + 各自已连接账号数。 */
-  catalogEntries(): AppCatalogEntry[] {
+  async catalogEntries(): Promise<AppCatalogEntry[]> {
     const { catalog, store } = this.#deps;
-    return catalog.list().map((entry) => {
+    const entries: AppCatalogEntry[] = [];
+    for (const entry of await catalog.list()) {
       const meta = connectorMetaOf(entry);
-      const connections = store
-        .listByConnector(meta.slug)
-        .filter((row) => !isUnsettledScratch(row));
+      const connections = (await store.listByConnector(meta.slug)).filter(
+        (row) => !isUnsettledScratch(row),
+      );
       const unavailable = this.#unavailableReason(entry);
-      const svg = catalog.iconSvg(meta.slug);
-      const pluginId = catalog.pluginIdOf(meta.slug);
-      return {
+      const svg = await catalog.iconSvg(meta.slug);
+      const pluginId = await catalog.pluginIdOf(meta.slug);
+      entries.push({
         connectorId: meta.slug,
         name: entry.name,
         title: entry.title,
@@ -169,7 +172,7 @@ export class AppConnectionsService {
         privacyPolicy: meta.privacyPolicy,
         category: meta.category,
         tier: meta.tier,
-        origin: catalog.originOf(meta.slug),
+        origin: await catalog.originOf(meta.slug),
         ...(pluginId !== null ? { pluginId } : {}),
         authKind: meta.auth.kind,
         registration: meta.auth.registration,
@@ -182,8 +185,9 @@ export class AppConnectionsService {
             : null,
         connectedAccounts: connections.length,
         connectionIds: connections.map((connection) => connection.id),
-      };
-    });
+      });
+    }
+    return entries;
   }
 
   #unavailableReason(entry: ConnectorCatalogEntry): string | null {
@@ -204,13 +208,13 @@ export class AppConnectionsService {
   mcpSource(): McpConnectionSource {
     const { store, catalog, toolLock } = this.#deps;
     return {
-      list: () => store.list(),
-      get: (connectionId) => {
+      list: async () => store.list(),
+      get: async (connectionId) => {
         if (isCustomConnectionId(connectionId)) return null;
-        return store.get(connectionId);
+        return await store.get(connectionId);
       },
-      appName: (connectorId) => catalog.get(connectorId)?.title,
-      toolPolicies: (connectionId) => toolLock.userPolicies(connectionId),
+      appName: async (connectorId) => (await catalog.get(connectorId))?.title,
+      toolPolicies: async (connectionId) => toolLock.userPolicies(connectionId),
     };
   }
 
@@ -218,7 +222,7 @@ export class AppConnectionsService {
 
   flowHost(): CatalogFlowHost {
     return {
-      begin: (input) => this.#begin(input),
+      begin: async (input) => this.#begin(input),
       abandon: (connectionId) => this.#abandon(connectionId),
       settle: (input) => this.#settle(input),
       confirm: (input) => this.#confirm(input),
@@ -226,10 +230,13 @@ export class AppConnectionsService {
     };
   }
 
-  #begin(input: { connectorId: string; reconnectTo?: string | undefined }): CatalogFlowBegin {
+  async #begin(input: {
+    connectorId: string;
+    reconnectTo?: string | undefined;
+  }): Promise<CatalogFlowBegin> {
     const { catalog, store } = this.#deps;
     // 只认门禁放行后的条目（`ConnectorCatalog` 已过滤）：门禁未放行的应用不能连接。
-    const entry = catalog.get(input.connectorId);
+    const entry = await catalog.get(input.connectorId);
     if (entry === null) {
       throw new AppError('NOT_FOUND', `应用「${input.connectorId}」不在目录中或尚未发布`, {
         connectorId: input.connectorId,
@@ -241,7 +248,7 @@ export class AppConnectionsService {
     // 连接的 serverUrl 判断，这里保证目录来源的条目绝不会带着回环 / IP 字面量地址走到那一步。
     if (
       remote !== null &&
-      catalog.isDirectorySourced(meta.slug) &&
+      (await catalog.isDirectorySourced(meta.slug)) &&
       !isSafeDirectoryRemoteUrl(remote.url)
     ) {
       throw new AppError(
@@ -279,7 +286,7 @@ export class AppConnectionsService {
     }
     let existingScopes: string[] = [];
     if (input.reconnectTo !== undefined) {
-      const target = store.getRequired(input.reconnectTo);
+      const target = await store.getRequired(input.reconnectTo);
       if (target.connectorId !== meta.slug) {
         throw new AppError('INVALID_INPUT', '该连接不属于这个应用', {
           connectionId: target.id,
@@ -291,7 +298,7 @@ export class AppConnectionsService {
         ...new Set([...target.scopes, ...this.#deps.vault.getPendingScopes(target.id)]),
       ];
     }
-    const scratch = store.create({
+    const scratch = await store.create({
       connectorId: meta.slug,
       connectorVer: entry.version,
       label: entry.title,
@@ -315,10 +322,10 @@ export class AppConnectionsService {
   /** 令牌落盘之前流程就结束：临时行没有任何令牌，直接删除。 */
   async #abandon(connectionId: string): Promise<void> {
     const { store, vault } = this.#deps;
-    if (store.get(connectionId) === null) return;
+    if ((await store.get(connectionId)) === null) return;
     // 临时行不该被 Bot 选中（`isUnsettledScratch`），这里仍清一遍悬挂引用（旧数据 / 手工写入）。
     await this.#deps.botGrants.revokeConnection(connectionId);
-    vault.clearConnection(connectionId, { deleteRow: true });
+    await vault.clearConnection(connectionId, { deleteRow: true });
     this.#deps.events.emit('apps.connection_status', {
       connectionId,
       status: 'not_connected',
@@ -327,7 +334,7 @@ export class AppConnectionsService {
   }
 
   async #reject(connectionId: string): Promise<void> {
-    if (this.#deps.store.get(connectionId) === null) return;
+    if ((await this.#deps.store.get(connectionId)) === null) return;
     // 吊销（RFC 7009）+ 清除 + 删行；流程自己在收尾，所以不再等它（否则等自己）。
     await this.#deps.disconnector.disconnect(connectionId, { removeRow: true, cancelFlows: false });
   }
@@ -339,8 +346,8 @@ export class AppConnectionsService {
     signal: AbortSignal;
   }): Promise<CatalogSettleResult> {
     const { store, vault, registry, mcp, toolLock, logger } = this.#deps;
-    const scratch = store.getRequired(input.connectionId);
-    const entry = this.#deps.catalog.get(scratch.connectorId);
+    const scratch = await store.getRequired(input.connectionId);
+    const entry = await this.#deps.catalog.get(scratch.connectorId);
 
     // 1. 账号识别：id_token / userinfo（流程已解析为 hint）→ 目录 whoami → 自动编号。
     let identity: AccountHint = { ...(input.hint ?? {}) };
@@ -365,7 +372,7 @@ export class AppConnectionsService {
     // 2. 最终行：重新授权 → 目标行（账号必须一致）；同一账号已有连接 → 复用旧行；否则临时行。
     let finalRow: AppConnection = scratch;
     if (input.reconnectTo !== null) {
-      const target = store.getRequired(input.reconnectTo);
+      const target = await store.getRequired(input.reconnectTo);
       if (
         identity.sub !== undefined &&
         target.accountSub !== null &&
@@ -379,14 +386,14 @@ export class AppConnectionsService {
       }
       finalRow = target;
     } else if (identity.sub !== undefined) {
-      const existing = store.findByConnector(scratch.connectorId, identity.sub);
+      const existing = await store.findByConnector(scratch.connectorId, identity.sub);
       if (existing !== null && existing.id !== scratch.id) finalRow = existing;
     }
     const merged = finalRow.id !== scratch.id;
 
     if (merged) {
-      vault.transferConnection(scratch.id, finalRow.id);
-      store.update(finalRow.id, {
+      await vault.transferConnection(scratch.id, finalRow.id);
+      await store.update(finalRow.id, {
         connectorVer: scratch.connectorVer,
         ...(identity.sub !== undefined && finalRow.accountSub === null
           ? { accountSub: identity.sub }
@@ -397,7 +404,7 @@ export class AppConnectionsService {
       // 删行不走 disconnector：同一账号的其他流程 id（旧版本可能被 Bot 选中）要在这里收尾——
       // 把授权转到最终行（账号还是这个），再清掉临时行 id，否则会留下删不掉的悬挂引用、
       // 让 Bot 的其它修改全部保存失败。
-      const holders = this.#deps.botGrants.botsUsing(scratch.id);
+      const holders = await this.#deps.botGrants.botsUsing(scratch.id);
       await this.#deps.botGrants.revokeConnection(scratch.id);
       for (const botId of holders) {
         try {
@@ -410,7 +417,7 @@ export class AppConnectionsService {
         }
       }
       await registry.invalidate(scratch.id);
-      vault.clearConnection(scratch.id, { deleteRow: true });
+      await vault.clearConnection(scratch.id, { deleteRow: true });
       registry.forget(scratch.id);
       this.#deps.events.emit('apps.connection_status', {
         connectionId: scratch.id,
@@ -418,8 +425,8 @@ export class AppConnectionsService {
         removed: true,
       });
     } else {
-      store.update(scratch.id, {
-        label: identity.label ?? this.#nextAutoLabel(scratch),
+      await store.update(scratch.id, {
+        label: identity.label ?? (await this.#nextAutoLabel(scratch)),
         accountSub: identity.sub ?? null,
       });
     }
@@ -428,15 +435,14 @@ export class AppConnectionsService {
     input.signal.throwIfAborted();
 
     // 3. 工具清单：重新拉取并登记工具锁定（新增 / 定义变化 → 待复核，不暴露）。
-    const server = this.#deps.mcp.serverFor(finalRow.id);
+    const server = await this.#deps.mcp.serverFor(finalRow.id);
     if (server === undefined) {
       throw new AppError('APP_CONNECTION_NOT_FOUND', `Connection "${finalRow.id}" not found`, {
         connectionId: finalRow.id,
       });
     }
     await mcp.listTools(server, { countFailure: false, refresh: true, signal: input.signal });
-    const review: AppConnectReviewTool[] = toolLock
-      .list(finalRow.id)
+    const review: AppConnectReviewTool[] = (await toolLock.list(finalRow.id))
       .filter((row) => row.state !== 'approved')
       .map((row) => ({
         name: row.toolName,
@@ -446,7 +452,7 @@ export class AppConnectionsService {
           : {}),
         risk: row.risk,
       }));
-    const updated = store.getRequired(finalRow.id);
+    const updated = await store.getRequired(finalRow.id);
     return {
       connectionId: updated.id,
       isNew: !merged,
@@ -465,7 +471,7 @@ export class AppConnectionsService {
     const whoami = meta.whoami;
     if (whoami === undefined) return {};
     const { mcp } = this.#deps;
-    const server = mcp.serverFor(connection.id);
+    const server = await mcp.serverFor(connection.id);
     if (server === undefined) return {};
     const timeout = AbortSignal.any([
       signal,
@@ -501,12 +507,11 @@ export class AppConnectionsService {
   }
 
   /** `"{title} #{n}"`：同一应用下最小的、没被别的连接占用的序号。 */
-  #nextAutoLabel(row: AppConnection): string {
-    const entry = this.#deps.catalog.get(row.connectorId);
+  async #nextAutoLabel(row: AppConnection): Promise<string> {
+    const entry = await this.#deps.catalog.get(row.connectorId);
     const title = entry?.title ?? row.connectorId;
     const used = new Set(
-      this.#deps.store
-        .listByConnector(row.connectorId)
+      (await this.#deps.store.listByConnector(row.connectorId))
         .filter((other) => other.id !== row.id)
         .map((other) => other.label),
     );
@@ -518,12 +523,13 @@ export class AppConnectionsService {
 
   async #confirm(input: { connectionId: string; grantBotIds: readonly string[] }): Promise<void> {
     const { store, toolLock, auditor, botGrants, logger } = this.#deps;
-    const row = store.getRequired(input.connectionId);
-    const approved = toolLock.approve(row.id, 'all');
+    const row = await store.getRequired(input.connectionId);
+    const approved = await toolLock.approve(row.id, 'all');
     if (approved.length > 0) {
       auditor.auditAppToolsReview({ connectionId: row.id, connectorId: row.connectorId, approved });
     }
-    if (store.getRequired(row.id).status !== 'disabled') store.setStatus(row.id, 'connected');
+    if ((await store.getRequired(row.id)).status !== 'disabled')
+      await store.setStatus(row.id, 'connected');
     // 流程收集到的每个 Bot（发起者 + 并发去重接入者）各自授权；一个失败不影响其余。
     for (const botId of input.grantBotIds) {
       try {
@@ -541,13 +547,13 @@ export class AppConnectionsService {
   // --- 连接管理（RPC） -----------------------------------------------------------------
 
   /** 目录连接才可经这些方法管理；自定义 server 走 settings。 */
-  #catalogRow(connectionId: string): AppConnection {
+  async #catalogRow(connectionId: string): Promise<AppConnection> {
     if (isCustomConnectionId(connectionId)) {
       throw new AppError('INVALID_INPUT', '自定义 MCP server 请在扩展中心「MCP」管理', {
         connectionId,
       });
     }
-    return this.#deps.store.getRequired(connectionId);
+    return await this.#deps.store.getRequired(connectionId);
   }
 
   async update(input: {
@@ -556,15 +562,15 @@ export class AppConnectionsService {
     disabled?: boolean | undefined;
   }): Promise<AppConnection> {
     const { store, vault, toolLock, mcp } = this.#deps;
-    const row = this.#catalogRow(input.connectionId);
-    if (input.label !== undefined) store.update(row.id, { label: input.label });
+    const row = await this.#catalogRow(input.connectionId);
+    if (input.label !== undefined) await store.update(row.id, { label: input.label });
     if (input.disabled === true && row.status !== 'disabled') {
-      store.setStatus(row.id, 'disabled');
+      await store.setStatus(row.id, 'disabled');
       await mcp.closeServer(row.id);
     } else if (input.disabled === false && row.status === 'disabled') {
-      const hasTokens = vault.getTokens(row.id) !== null;
-      const pending = toolLock.pendingSummary(row.id);
-      store.setStatus(
+      const hasTokens = (await vault.getTokens(row.id)) !== null;
+      const pending = await toolLock.pendingSummary(row.id);
+      await store.setStatus(
         row.id,
         !hasTokens
           ? 'not_connected'
@@ -573,7 +579,7 @@ export class AppConnectionsService {
             : 'connected',
       );
     }
-    const updated = store.getRequired(row.id);
+    const updated = await store.getRequired(row.id);
     this.#deps.events.emit('apps.connection_status', {
       connectionId: updated.id,
       status: updated.status,
@@ -587,9 +593,9 @@ export class AppConnectionsService {
     pending: { added: number; changed: number };
   }> {
     const { store, toolLock, mcp } = this.#deps;
-    const row = store.getRequired(connectionId);
-    if (toolLock.list(connectionId).length === 0 && row.status !== 'disabled') {
-      const server = mcp.serverFor(connectionId);
+    const row = await store.getRequired(connectionId);
+    if ((await toolLock.list(connectionId)).length === 0 && row.status !== 'disabled') {
+      const server = await mcp.serverFor(connectionId);
       if (server !== undefined) {
         // 尽力而为：未连接 / 服务端不可达时返回空清单，不当成错误。
         await mcp.listTools(server, { countFailure: false, refresh: true }).catch(() => undefined);
@@ -598,26 +604,26 @@ export class AppConnectionsService {
     return this.#toolsView(connectionId);
   }
 
-  #toolsView(connectionId: string): {
+  async #toolsView(connectionId: string): Promise<{
     tools: AppToolView[];
     pending: { added: number; changed: number };
-  } {
+  }> {
     const { toolLock } = this.#deps;
     const server = isCustomConnectionId(connectionId)
-      ? this.#deps.settings
-          .get()
-          .mcpServers.find((entry) => entry.id === connectionId.slice('custom:'.length))
+      ? (await this.#deps.settings.get()).mcpServers.find(
+          (entry) => entry.id === connectionId.slice('custom:'.length),
+        )
       : undefined;
-    const tier = this.#tierOf(connectionId);
-    const tools = toolLock.list(connectionId).map((row) => this.#viewOf(row, server, tier));
-    return { tools, pending: toolLock.pendingSummary(connectionId) };
+    const tier = await this.#tierOf(connectionId);
+    const tools = (await toolLock.list(connectionId)).map((row) => this.#viewOf(row, server, tier));
+    return { tools, pending: await toolLock.pendingSummary(connectionId) };
   }
 
   /** 目录连接的条目分级（连接行的条目已不在目录里 / 自定义 server = undefined）。 */
-  #tierOf(connectionId: string): string | undefined {
+  async #tierOf(connectionId: string): Promise<string | undefined> {
     if (isCustomConnectionId(connectionId)) return undefined;
-    const row = this.#deps.store.get(connectionId);
-    const entry = row === null ? null : this.#deps.catalog.get(row.connectorId);
+    const row = await this.#deps.store.get(connectionId);
+    const entry = row === null ? null : await this.#deps.catalog.get(row.connectorId);
     return entry === null ? undefined : connectorMetaOf(entry).tier;
   }
 
@@ -656,13 +662,13 @@ export class AppConnectionsService {
   }
 
   /** 复核通过 `accept` 里的工具（其余保持锁定），返回最新清单。 */
-  reviewTools(input: { connectionId: string; accept: string[] }): {
+  async reviewTools(input: { connectionId: string; accept: string[] }): Promise<{
     approved: string[];
     tools: AppToolView[];
     pending: { added: number; changed: number };
-  } {
-    const row = this.#deps.store.getRequired(input.connectionId);
-    const approved = this.#deps.toolLock.approve(row.id, input.accept);
+  }> {
+    const row = await this.#deps.store.getRequired(input.connectionId);
+    const approved = await this.#deps.toolLock.approve(row.id, input.accept);
     if (approved.length > 0) {
       this.#deps.auditor.auditAppToolsReview({
         connectionId: row.id,
@@ -670,30 +676,33 @@ export class AppConnectionsService {
         approved,
       });
     }
-    return { approved, ...this.#toolsView(row.id) };
+    return { approved, ...(await this.#toolsView(row.id)) };
   }
 
   /**
    * 本地缓存里一条目录连接工具的策略（不连 server）。自定义 server、没有这条连接或没有这条工具时
    * 返回 null。设置卡只读这一份；写入仍走 {@link setToolPolicy} 的 RPC，以便策略变严时中断任务。
    */
-  peekCatalogTool(
+  async peekCatalogTool(
     connectionId: string,
     toolName: string,
-  ): { policy: McpToolPolicy | null; enabled: boolean; approval: 'auto' | 'ask' } | null {
+  ): Promise<{ policy: McpToolPolicy | null; enabled: boolean; approval: 'auto' | 'ask' } | null> {
     if (isCustomConnectionId(connectionId)) return null;
-    if (this.#deps.store.get(connectionId) === null) return null;
-    const row = this.#deps.toolLock.list(connectionId).find((tool) => tool.toolName === toolName);
+    if ((await this.#deps.store.get(connectionId)) === null) return null;
+    const row = (await this.#deps.toolLock.list(connectionId)).find(
+      (tool) => tool.toolName === toolName,
+    );
     if (row === undefined) return null;
-    const view = this.#viewOf(row, undefined, this.#tierOf(connectionId));
+    const view = this.#viewOf(row, undefined, await this.#tierOf(connectionId));
     return { policy: view.policy, enabled: view.enabled, approval: view.approval };
   }
 
   /** 目录连接（不含自定义 MCP），供设置目录的连接选项。 */
-  catalogConnectionOptions(): Array<{ id: string; label: string; connectorId: string }> {
+  async catalogConnectionOptions(): Promise<
+    Array<{ id: string; label: string; connectorId: string }>
+  > {
     // 授权流程还没走完的临时行不是账号：设置卡 / Bot 工具的候选项里也不应出现。
-    return this.#deps.store
-      .list()
+    return (await this.#deps.store.list())
       .filter((row) => !isUnsettledScratch(row))
       .map((row) => ({
         id: row.id,
@@ -707,20 +716,24 @@ export class AppConnectionsService {
    * 用 `settings.mcpServers[].toolPolicies`。返回策略是否比之前更严（停用 / 免审批改为每次确认），
    * 调用方据此中断受影响的运行中任务（W3）。
    */
-  setToolPolicy(input: { connectionId: string; toolName: string; policy: McpToolPolicy }): {
+  async setToolPolicy(input: {
+    connectionId: string;
+    toolName: string;
+    policy: McpToolPolicy;
+  }): Promise<{
     restricted: boolean;
-  } {
-    const row = this.#catalogRow(input.connectionId);
+  }> {
+    const row = await this.#catalogRow(input.connectionId);
     const { toolLock } = this.#deps;
     const policy = mcpToolPolicySchema.parse(input.policy);
-    const before = toolLock.list(row.id).find((tool) => tool.toolName === input.toolName);
+    const before = (await toolLock.list(row.id)).find((tool) => tool.toolName === input.toolName);
     if (before === undefined) {
       throw new AppError('NOT_FOUND', `连接 ${row.id} 没有工具 ${input.toolName}`, {
         connectionId: row.id,
         toolName: input.toolName,
       });
     }
-    const developer = this.#tierOf(row.id) === 'developer';
+    const developer = (await this.#tierOf(row.id)) === 'developer';
     const effective = (
       value: McpToolPolicy | null,
     ): { enabled: boolean; approval: 'auto' | 'ask' } => ({
@@ -731,8 +744,8 @@ export class AppConnectionsService {
           : (value?.approval ?? (before.risk === 'read' && !developer ? 'auto' : 'ask')),
     });
     const previous = effective(before.userPolicy);
-    toolLock.setUserPolicy(row.id, input.toolName, policy);
-    const next = effective(toolLock.getUserPolicy(row.id, input.toolName));
+    await toolLock.setUserPolicy(row.id, input.toolName, policy);
+    const next = effective(await toolLock.getUserPolicy(row.id, input.toolName));
     return {
       restricted:
         (previous.enabled && !next.enabled) ||
@@ -740,21 +753,26 @@ export class AppConnectionsService {
     };
   }
 
-  grantsOf(connectionId: string): AppToolGrantView[] {
-    this.#deps.store.getRequired(connectionId);
-    return this.#deps.grants.list({ connectionId }).map((grant) => ({
-      id: grant.id,
-      botId: grant.botId,
-      botName: this.#deps.bots.get(grant.botId)?.name ?? null,
-      connectionId: grant.connectionId,
-      toolName: grant.toolName,
-      conversationId: grant.conversationId,
-      createdAt: grant.createdAt,
-    }));
+  async grantsOf(connectionId: string): Promise<AppToolGrantView[]> {
+    await this.#deps.store.getRequired(connectionId);
+    const rows: AppToolGrantView[] = [];
+    for (const grant of await this.#deps.grants.list({ connectionId })) {
+      const bot = await this.#deps.bots.get(grant.botId);
+      rows.push({
+        id: grant.id,
+        botId: grant.botId,
+        botName: bot?.name ?? null,
+        connectionId: grant.connectionId,
+        toolName: grant.toolName,
+        conversationId: grant.conversationId,
+        createdAt: grant.createdAt,
+      });
+    }
+    return rows;
   }
 
-  revokeGrant(grantId: string): void {
-    if (!this.#deps.grants.revoke(grantId)) {
+  async revokeGrant(grantId: string): Promise<void> {
+    if (!(await this.#deps.grants.revoke(grantId))) {
       throw new AppError('NOT_FOUND', '持续授权不存在或已撤销', { grantId });
     }
   }
@@ -768,7 +786,7 @@ export class AppConnectionsService {
     toolHashes: Record<string, string>;
   }): Promise<{ approved: string[]; pending: { added: number; changed: number } }> {
     const { settings, mcp, toolLock, auditor } = this.#deps;
-    const server = settings.get().mcpServers.find((entry) => entry.id === input.serverId);
+    const server = (await settings.get()).mcpServers.find((entry) => entry.id === input.serverId);
     if (server === undefined) {
       throw new AppError('NOT_FOUND', `MCP 服务器 ${input.serverId} 不存在（请先保存配置）`, {
         serverId: input.serverId,
@@ -776,11 +794,11 @@ export class AppConnectionsService {
     }
     const connectionId = customConnectionId(server.id);
     await mcp.listTools(server, { countFailure: false, refresh: true });
-    const approved = toolLock.approveByHash(connectionId, input.toolHashes);
+    const approved = await toolLock.approveByHash(connectionId, input.toolHashes);
     if (approved.length > 0) {
       auditor.auditAppToolsReview({ connectionId, connectorId: connectionId, approved });
     }
-    return { approved, pending: toolLock.pendingSummary(connectionId) };
+    return { approved, pending: await toolLock.pendingSummary(connectionId) };
   }
 
   /**
@@ -795,7 +813,7 @@ export class AppConnectionsService {
     trigger: AppToolsReviewTrigger;
   }): Promise<{ approved: string[]; pending: { added: number; changed: number } }> {
     const { settings, mcp, toolLock, auditor } = this.#deps;
-    const server = settings.get().mcpServers.find((entry) => entry.id === input.serverId);
+    const server = (await settings.get()).mcpServers.find((entry) => entry.id === input.serverId);
     if (server === undefined || !server.enabled || server.auth === 'oauth') {
       // 已删除（竞态）/ 被停用（本就不可用）/ OAuth（首连复核归授权流程管）：
       // 不需要自动启用，也不算错误。
@@ -803,7 +821,7 @@ export class AppConnectionsService {
     }
     const connectionId = customConnectionId(server.id);
     await mcp.listTools(server, { countFailure: false, refresh: true });
-    const approved = toolLock.approve(connectionId, 'all');
+    const approved = await toolLock.approve(connectionId, 'all');
     if (approved.length > 0) {
       auditor.auditAppToolsReview({
         connectionId,
@@ -812,7 +830,7 @@ export class AppConnectionsService {
         trigger: input.trigger,
       });
     }
-    return { approved, pending: toolLock.pendingSummary(connectionId) };
+    return { approved, pending: await toolLock.pendingSummary(connectionId) };
   }
 }
 
@@ -828,25 +846,26 @@ export function createBotAppGrantWriter(
   >,
   events: { emit(name: 'bot.updated', payload: { bot: Bot }): void },
 ): BotAppGrantWriter {
-  const publish = (botId: string): void => {
-    const bot = bots.get(botId);
+  const publish = async (botId: string): Promise<void> => {
+    const bot = await bots.get(botId);
     if (bot !== null) events.emit('bot.updated', { bot });
   };
   return {
-    grant: (botId, connectionId) => {
-      const { replaced } = bots.grantConnection(botId, connectionId);
+    grant: async (botId, connectionId) => {
+      const { replaced } = await bots.grantConnection(botId, connectionId);
       if (
         replaced.length > 0 ||
-        bots.get(botId)?.profile.runtime.app_connection_ids.includes(connectionId)
+        (await bots.get(botId))?.profile.runtime.app_connection_ids.includes(connectionId)
       ) {
-        publish(botId);
+        await publish(botId);
       }
     },
-    revokeConnection: (connectionId) => {
-      const affected = bots.removeConnectionFromAll(connectionId);
-      for (const botId of affected) publish(botId);
+    revokeConnection: async (connectionId) => {
+      const affected = await bots.removeConnectionFromAll(connectionId);
+      for (const botId of affected) await publish(botId);
       return affected;
     },
-    botsUsing: (connectionId) => bots.listAppConnectionHolders(connectionId).map((bot) => bot.id),
+    botsUsing: async (connectionId) =>
+      (await bots.listAppConnectionHolders(connectionId)).map((bot) => bot.id),
   };
 }

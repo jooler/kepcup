@@ -37,41 +37,41 @@ function fakeSecrets(initial: Record<string, string> = {}) {
 }
 
 describe('provider keys', () => {
-  it('追加多个 Key：首个沿用历史 secret 名，其余进编号槽位', () => {
+  it('追加多个 Key：首个沿用历史 secret 名，其余进编号槽位', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-multi', 'sk-first-1111');
-    addProviderKey(secrets, 'p-multi', 'sk-proj-second-2222');
+    await addProviderKey(secrets, 'p-multi', 'sk-first-1111');
+    await addProviderKey(secrets, 'p-multi', 'sk-proj-second-2222');
 
-    expect(providerKeySecretNames(secrets, 'p-multi')).toEqual([
+    expect(await providerKeySecretNames(secrets, 'p-multi')).toEqual([
       'provider:p-multi',
       'provider:p-multi:key:0001',
     ]);
-    expect(readProviderKeys(secrets, 'p-multi')).toEqual([
+    expect(await readProviderKeys(secrets, 'p-multi')).toEqual([
       'sk-first-1111',
       'sk-proj-second-2222',
     ]);
   });
 
-  it('相同 Key 不重复写入；setKey 语义仍为整体替换', () => {
+  it('相同 Key 不重复写入；setKey 语义仍为整体替换', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-dup', 'sk-same-1234');
-    addProviderKey(secrets, 'p-dup', 'sk-same-1234');
-    expect(readProviderKeys(secrets, 'p-dup')).toEqual(['sk-same-1234']);
+    await addProviderKey(secrets, 'p-dup', 'sk-same-1234');
+    await addProviderKey(secrets, 'p-dup', 'sk-same-1234');
+    expect(await readProviderKeys(secrets, 'p-dup')).toEqual(['sk-same-1234']);
 
-    replaceProviderKeys(secrets, 'p-dup', [{ key: 'sk-new-5678', enabled: true }]);
-    expect(readProviderKeys(secrets, 'p-dup')).toEqual(['sk-new-5678']);
+    await replaceProviderKeys(secrets, 'p-dup', [{ key: 'sk-new-5678', enabled: true }]);
+    expect(await readProviderKeys(secrets, 'p-dup')).toEqual(['sk-new-5678']);
   });
 
-  it('标注随 Key 落盘：别名 / 启停 roundtrip，旧格式纯文本按启用读取', () => {
+  it('标注随 Key 落盘：别名 / 启停 roundtrip，旧格式纯文本按启用读取', async () => {
     const secrets = fakeSecrets();
     // 旧格式：多 Key 功能引入前的纯文本 Key。
     secrets.store.set('provider:p-legacy', 'sk-legacy-9999');
 
-    addProviderKey(secrets, 'p-legacy', 'sk-second-0000');
-    updateProviderKeyMeta(secrets, 'p-legacy', 0, { alias: '主力', enabled: false });
-    updateProviderKeyMeta(secrets, 'p-legacy', 1, { alias: ' 备用 ' });
+    await addProviderKey(secrets, 'p-legacy', 'sk-second-0000');
+    await updateProviderKeyMeta(secrets, 'p-legacy', 0, { alias: '主力', enabled: false });
+    await updateProviderKeyMeta(secrets, 'p-legacy', 1, { alias: ' 备用 ' });
 
-    expect(readProviderEntries(secrets, 'p-legacy')).toEqual([
+    expect(await readProviderEntries(secrets, 'p-legacy')).toEqual([
       { key: 'sk-legacy-9999', alias: '主力', enabled: false },
       { key: 'sk-second-0000', alias: '备用', enabled: true },
     ]);
@@ -85,106 +85,108 @@ describe('provider keys', () => {
     );
 
     // 只改启停：别名原样保留（部分更新语义，两个方向都要成立）。
-    updateProviderKeyMeta(secrets, 'p-legacy', 1, { enabled: false });
-    expect(readProviderEntries(secrets, 'p-legacy')[1]).toEqual({
+    await updateProviderKeyMeta(secrets, 'p-legacy', 1, { enabled: false });
+    expect((await readProviderEntries(secrets, 'p-legacy'))[1]).toEqual({
       key: 'sk-second-0000',
       alias: '备用',
       enabled: false,
     });
 
     // 空串别名 = 清除；enabled 缺省保持原值。
-    updateProviderKeyMeta(secrets, 'p-legacy', 0, { alias: '' });
-    expect(readProviderEntries(secrets, 'p-legacy')[0]).toEqual({
+    await updateProviderKeyMeta(secrets, 'p-legacy', 0, { alias: '' });
+    expect((await readProviderEntries(secrets, 'p-legacy'))[0]).toEqual({
       key: 'sk-legacy-9999',
       enabled: false,
     });
 
     // 非法下标报 INVALID_INPUT。
-    expect(() =>
-      updateProviderKeyMeta(secrets, 'p-legacy', 9, { enabled: true }),
-    ).toThrow(/不存在/);
+    await expect(updateProviderKeyMeta(secrets, 'p-legacy', 9, { enabled: true })).rejects.toThrow(
+      /不存在/,
+    );
   });
 
-  it('损坏槽位的兜底：合法 JSON 但缺 key 字段时整串按旧格式明文 Key 处理', () => {
+  it('损坏槽位的兜底：合法 JSON 但缺 key 字段时整串按旧格式明文 Key 处理', async () => {
     const secrets = fakeSecrets({
       'provider:p-corrupt': '{"alias":"只有标注"}',
     });
     // 槽位里的一切都按「可能是 Key」兜底（放进 Authorization 头 + 掩码预览），
     // 固定该行为：解析不抛错、不静默丢条目。
-    expect(readProviderEntries(secrets, 'p-corrupt')).toEqual([
+    expect(await readProviderEntries(secrets, 'p-corrupt')).toEqual([
       { key: '{"alias":"只有标注"}', enabled: true },
     ]);
-    expect(readProviderKeys(secrets, 'p-corrupt')).toEqual(['{"alias":"只有标注"}']);
+    expect(await readProviderKeys(secrets, 'p-corrupt')).toEqual(['{"alias":"只有标注"}']);
   });
 
-  it('按下标删除保留其余条目的标注；整体替换重置标注', () => {
+  it('按下标删除保留其余条目的标注；整体替换重置标注', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-meta', 'sk-a-1111');
-    addProviderKey(secrets, 'p-meta', 'sk-b-2222');
-    addProviderKey(secrets, 'p-meta', 'sk-c-3333');
-    updateProviderKeyMeta(secrets, 'p-meta', 1, { alias: '备份', enabled: false });
+    await addProviderKey(secrets, 'p-meta', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-meta', 'sk-b-2222');
+    await addProviderKey(secrets, 'p-meta', 'sk-c-3333');
+    await updateProviderKeyMeta(secrets, 'p-meta', 1, { alias: '备份', enabled: false });
 
-    removeProviderKeyAt(secrets, 'p-meta', 0);
-    expect(readProviderEntries(secrets, 'p-meta')).toEqual([
+    await removeProviderKeyAt(secrets, 'p-meta', 0);
+    expect(await readProviderEntries(secrets, 'p-meta')).toEqual([
       { key: 'sk-b-2222', alias: '备份', enabled: false },
       { key: 'sk-c-3333', enabled: true },
     ]);
 
     // setKey（整体替换）语义：换成新 Key，标注一并重置。
-    replaceProviderKeys(secrets, 'p-meta', [{ key: 'sk-fresh-4444', enabled: true }]);
-    expect(readProviderEntries(secrets, 'p-meta')).toEqual([{ key: 'sk-fresh-4444', enabled: true }]);
+    await replaceProviderKeys(secrets, 'p-meta', [{ key: 'sk-fresh-4444', enabled: true }]);
+    expect(await readProviderEntries(secrets, 'p-meta')).toEqual([
+      { key: 'sk-fresh-4444', enabled: true },
+    ]);
   });
 
-  it('nextProviderApiKey 跳过停用的 Key，全部停用时返回 null', () => {
+  it('nextProviderApiKey 跳过停用的 Key，全部停用时返回 null', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-skip', 'sk-a-1111');
-    addProviderKey(secrets, 'p-skip', 'sk-b-2222');
-    addProviderKey(secrets, 'p-skip', 'sk-c-3333');
-    updateProviderKeyMeta(secrets, 'p-skip', 1, { enabled: false });
+    await addProviderKey(secrets, 'p-skip', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-skip', 'sk-b-2222');
+    await addProviderKey(secrets, 'p-skip', 'sk-c-3333');
+    await updateProviderKeyMeta(secrets, 'p-skip', 1, { enabled: false });
 
     // 只在启用中的 a / c 之间轮换，b 被跳过。
-    expect(nextProviderApiKey(secrets, 'p-skip')).toBe('sk-a-1111');
-    expect(nextProviderApiKey(secrets, 'p-skip')).toBe('sk-c-3333');
-    expect(nextProviderApiKey(secrets, 'p-skip')).toBe('sk-a-1111');
+    expect(await nextProviderApiKey(secrets, 'p-skip')).toBe('sk-a-1111');
+    expect(await nextProviderApiKey(secrets, 'p-skip')).toBe('sk-c-3333');
+    expect(await nextProviderApiKey(secrets, 'p-skip')).toBe('sk-a-1111');
 
-    updateProviderKeyMeta(secrets, 'p-skip', 0, { enabled: false });
-    updateProviderKeyMeta(secrets, 'p-skip', 2, { enabled: false });
-    expect(nextProviderApiKey(secrets, 'p-skip')).toBeNull();
+    await updateProviderKeyMeta(secrets, 'p-skip', 0, { enabled: false });
+    await updateProviderKeyMeta(secrets, 'p-skip', 2, { enabled: false });
+    expect(await nextProviderApiKey(secrets, 'p-skip')).toBeNull();
   });
 
-  it('按下标删除后重新编号，游标按剩余 Key 轮询', () => {
+  it('按下标删除后重新编号，游标按剩余 Key 轮询', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-remove', 'sk-a-1111');
-    addProviderKey(secrets, 'p-remove', 'sk-b-2222');
-    addProviderKey(secrets, 'p-remove', 'sk-c-3333');
+    await addProviderKey(secrets, 'p-remove', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-remove', 'sk-b-2222');
+    await addProviderKey(secrets, 'p-remove', 'sk-c-3333');
 
-    removeProviderKeyAt(secrets, 'p-remove', 1);
-    expect(readProviderKeys(secrets, 'p-remove')).toEqual(['sk-a-1111', 'sk-c-3333']);
-    expect(providerKeySecretNames(secrets, 'p-remove')).toEqual([
+    await removeProviderKeyAt(secrets, 'p-remove', 1);
+    expect(await readProviderKeys(secrets, 'p-remove')).toEqual(['sk-a-1111', 'sk-c-3333']);
+    expect(await providerKeySecretNames(secrets, 'p-remove')).toEqual([
       'provider:p-remove',
       'provider:p-remove:key:0001',
     ]);
-    expect(() => removeProviderKeyAt(secrets, 'p-remove', 9)).toThrow(/不存在/);
+    await expect(removeProviderKeyAt(secrets, 'p-remove', 9)).rejects.toThrow(/不存在/);
   });
 
-  it('nextProviderApiKey 逐个请求轮换，没有配置时返回 null', () => {
+  it('nextProviderApiKey 逐个请求轮换，没有配置时返回 null', async () => {
     const secrets = fakeSecrets();
-    expect(nextProviderApiKey(secrets, 'p-rotate')).toBeNull();
+    expect(await nextProviderApiKey(secrets, 'p-rotate')).toBeNull();
 
-    addProviderKey(secrets, 'p-rotate', 'sk-a-1111');
-    addProviderKey(secrets, 'p-rotate', 'sk-b-2222');
-    expect(nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-a-1111');
-    expect(nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-b-2222');
-    expect(nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-a-1111');
+    await addProviderKey(secrets, 'p-rotate', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-rotate', 'sk-b-2222');
+    expect(await nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-a-1111');
+    expect(await nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-b-2222');
+    expect(await nextProviderApiKey(secrets, 'p-rotate')).toBe('sk-a-1111');
 
-    replaceProviderKeys(secrets, 'p-rotate', []);
-    expect(nextProviderApiKey(secrets, 'p-rotate')).toBeNull();
+    await replaceProviderKeys(secrets, 'p-rotate', []);
+    expect(await nextProviderApiKey(secrets, 'p-rotate')).toBeNull();
   });
 
   it('全部停用时鉴权解析失败，不回退到环境变量 / 占位 key；从未配 Key 的端点保持原行为', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-off', 'sk-off-1111');
-    updateProviderKeyMeta(secrets, 'p-off', 0, { enabled: false });
+    await addProviderKey(secrets, 'p-off', 'sk-off-1111');
+    await updateProviderKeyMeta(secrets, 'p-off', 0, { enabled: false });
 
     const settings = {
       modelProviders: [
@@ -223,9 +225,9 @@ describe('provider keys', () => {
 
   it('每进程对每个供应商记一次 Key 概览（只有掩码，不含明文）', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-summary', 'sk-a-1111');
-    addProviderKey(secrets, 'p-summary', 'sk-b-2222');
-    updateProviderKeyMeta(secrets, 'p-summary', 1, { enabled: false });
+    await addProviderKey(secrets, 'p-summary', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-summary', 'sk-b-2222');
+    await updateProviderKeyMeta(secrets, 'p-summary', 1, { enabled: false });
 
     const logged: Array<Record<string, unknown>> = [];
     const settings = {
@@ -270,8 +272,8 @@ describe('provider keys', () => {
 
   it('注册表在每次请求解析 Key 时轮换（实例供应商）', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-wire', 'sk-a-1111');
-    addProviderKey(secrets, 'p-wire', 'sk-b-2222');
+    await addProviderKey(secrets, 'p-wire', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-wire', 'sk-b-2222');
 
     const settings = {
       modelProviders: [
@@ -312,8 +314,8 @@ describe('provider keys', () => {
 
   it('解析已轮换出的 credential 时不再前进游标（每个请求只轮换一次）', async () => {
     const secrets = fakeSecrets();
-    addProviderKey(secrets, 'p-reuse', 'sk-a-1111');
-    addProviderKey(secrets, 'p-reuse', 'sk-b-2222');
+    await addProviderKey(secrets, 'p-reuse', 'sk-a-1111');
+    await addProviderKey(secrets, 'p-reuse', 'sk-b-2222');
 
     const settings = {
       modelProviders: [

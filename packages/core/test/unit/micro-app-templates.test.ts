@@ -36,7 +36,11 @@ describe('微应用包模板', () => {
         writeFileSync(path.join(dir, 'queries.json'), JSON.stringify(template.queries));
       }
       writeFileSync(path.join(dir, 'spec.md'), SPEC);
-      const report = await runWidgetCheck({ draftDir: dir, validateQueries: () => null, now: Date.now() });
+      const report = await runWidgetCheck({
+        draftDir: dir,
+        validateQueries: async () => null,
+        now: Date.now(),
+      });
       const errors = report.issues.filter((issue) => issue.level === 'error');
       expect(errors, JSON.stringify(report.issues)).toEqual([]);
       expect(report.verdict).not.toBe('blocked');

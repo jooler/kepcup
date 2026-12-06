@@ -41,21 +41,22 @@ export interface EffectRecorderDeps {
   redact(text: string): string;
   logger: { warn(obj: object, msg: string): void };
   /**
-   * Current W5 risk of an MCP tool (McpService.riskOf; sync, unknown →
-   * destructive). The more severe of this and the build-time risk counts.
+   * Current W5 risk of an MCP tool (McpService.riskOf merged with the app
+   * decision policy; unknown → destructive). The more severe of this and the
+   * build-time risk counts.
    */
-  mcpRiskOf?(serverId: string, toolName: string): ToolRisk;
+  mcpRiskOf?(serverId: string, toolName: string): Promise<ToolRisk>;
   /**
    * W4: a row linked to an approval settled — the approval card's receipt
    * line changed (start.ts re-publishes the approval). Errors are swallowed.
    */
-  onSettled?(effect: ToolEffect): void;
+  onSettled?(effect: ToolEffect): void | Promise<void>;
   /**
    * W4 复查 B1: which of these approval ids the **user** refused (status
    * denied, not auto-decided, not cancelled — ApprovalsService.userDeniedIds).
    * Absent = none: a denied row then never dedupes.
    */
-  userDeniedApprovals?(approvalIds: readonly string[]): ReadonlySet<string>;
+  userDeniedApprovals?(approvalIds: readonly string[]): Promise<ReadonlySet<string>>;
 }
 
 /**
@@ -71,9 +72,9 @@ export interface EffectCall extends ToolCallEffectHooks {
    * The tool returned (failures included). Returns the status the ledger row
    * settled into, null when the call has no row (local, or the write failed).
    */
-  settle(result: ToolResult): SettledEffectStatus | null;
+  settle(result: ToolResult): Promise<SettledEffectStatus | null>;
   /** The tool threw (executeToolSafely turns it into a failure result). */
-  settleThrown(error: unknown): SettledEffectStatus | null;
+  settleThrown(error: unknown): Promise<SettledEffectStatus | null>;
   /**
    * W4: the result the model gets instead of the tool's own when the approval
    * dedupe gate stopped the call (the same effect already completed / was
@@ -83,7 +84,11 @@ export interface EffectCall extends ToolCallEffectHooks {
 }
 
 export interface EffectRecorder {
-  begin(input: { tool: ToolDefinition; params: unknown; ctx: ToolContext }): EffectCall | null;
+  begin(input: {
+    tool: ToolDefinition;
+    params: unknown;
+    ctx: ToolContext;
+  }): Promise<EffectCall | null>;
 }
 
 const RISK_ORDER: Readonly<Record<ToolRisk, number>> = { read: 0, write: 1, destructive: 2 };
@@ -248,7 +253,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
   };
 
   return {
-    begin({ tool, params, ctx }) {
+    async begin({ tool, params, ctx }) {
       try {
         const identity = ctx.identity;
         if (identity.loopType === 'host') return null; // never a runs row
@@ -257,7 +262,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
         if (mcpOrigin !== undefined) {
           let live: ToolRisk | undefined;
           try {
-            live = deps.mcpRiskOf?.(mcpOrigin.serverId, mcpOrigin.toolName);
+            live = await deps.mcpRiskOf?.(mcpOrigin.serverId, mcpOrigin.toolName);
           } catch {
             live = undefined;
           }
@@ -288,7 +293,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
           canonical ??= ledgerArgsText(tool.name, params, deps.redact);
           return canonical;
         };
-        const open = (label: string) => {
+        const open = async (label: string) => {
           if (rowId !== null || failed) return;
           try {
             const args = canonicalArgs();
@@ -296,14 +301,16 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
               args === '{}' ? label : `${label} ${args}`,
               EFFECT_SUMMARY_MAX_CHARS,
             );
-            rowId = deps.store.open({
-              runId: identity.runId,
-              toolCallId,
-              toolName: tool.name,
-              argsHash: sha256Hex(args),
-              summary,
-              approvalId,
-            }).id;
+            rowId = (
+              await deps.store.open({
+                runId: identity.runId,
+                toolCallId,
+                toolName: tool.name,
+                argsHash: sha256Hex(args),
+                summary,
+                approvalId,
+              })
+            ).id;
           } catch (error) {
             failed = true;
             warn(error, 'tool effect ledger: open failed', {
@@ -326,10 +333,10 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
           const set = new Set(values);
           return (text: string) => deps.redact(scrubSensitiveValues(text, set) as string);
         };
-        const settleAs = (
+        const settleAs = async (
           settledStatus: SettledEffectStatus,
           result?: ToolResult,
-        ): SettledEffectStatus | null => {
+        ): Promise<SettledEffectStatus | null> => {
           let status = settledStatus;
           // W4: the dedupe gate stopped the call. A completed duplicate never
           // ran — its row goes (the ledger lists what may have happened); a
@@ -337,7 +344,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
           if (gate?.verdict === 'completed') {
             if (rowId !== null) {
               try {
-                deps.store.discard(rowId);
+                await deps.store.discard(rowId);
               } catch (error) {
                 warn(error, 'tool effect ledger: discard failed', { toolName: tool.name });
               }
@@ -358,7 +365,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
             const reported = result?.effect;
             const scrub = scrubber(result);
             const receipt = redactReceipt(reported?.receipt, scrub);
-            settled = deps.store.settle(rowId, {
+            settled = await deps.store.settle(rowId, {
               status,
               // A denial the gate repeated carries the user's original
               // approval (it stays a user denial for later calls, 复查 B1).
@@ -376,7 +383,7 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
           }
           if (settled !== null && settled.approvalId !== null) {
             try {
-              deps.onSettled?.(settled);
+              await deps.onSettled?.(settled);
             } catch (error) {
               warn(error, 'tool effect ledger: settle listener failed', { toolName: tool.name });
             }
@@ -387,23 +394,23 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
         const ownRun = (runId: string | undefined) =>
           runId === undefined || runId === identity.runId;
 
-        if (effectClass === 'external') open(tool.name);
+        if (effectClass === 'external') await open(tool.name);
         return {
-          escalate(reason, runId) {
+          async escalate(reason, runId) {
             if (!ownRun(runId)) return;
-            open(`${tool.name}（${ESCALATION_LABELS[reason] ?? reason}）`);
+            await open(`${tool.name}（${ESCALATION_LABELS[reason] ?? reason}）`);
           },
-          noteApproval(id, runId) {
+          async noteApproval(id, runId) {
             if (!ownRun(runId)) return;
             approvalId = id;
             if (rowId === null) return;
             try {
-              deps.store.noteApproval(rowId, id);
+              await deps.store.noteApproval(rowId, id);
             } catch (error) {
               warn(error, 'tool effect ledger: approval link failed', { toolName: tool.name });
             }
           },
-          approvalGate(runId, kind) {
+          async approvalGate(runId, kind) {
             // Never across task chains, never in turns / sub runs, only for a
             // call that has a ledger row (an external call).
             if (!ownRun(runId) || identity.loopType !== 'task' || rowId === null) return null;
@@ -416,8 +423,8 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
                 gate = null;
                 return gate;
               }
-              const runIds = deps.store.chainRunIds(identity.runId);
-              const rows = deps.store.sameEffectRows({
+              const runIds = await deps.store.chainRunIds(identity.runId);
+              const rows = await deps.store.sameEffectRows({
                 runIds,
                 toolName: tool.name,
                 argsHash: sha256Hex(args),
@@ -430,10 +437,10 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
                   .filter((row) => row.status === 'denied' && row.approvalId !== null)
                   .map((row) => row.approvalId!);
                 gate = duplicateVerdict(rows, {
-                  consentAt: deps.store.lastUserAnswerAt(runIds),
+                  consentAt: await deps.store.lastUserAnswerAt(runIds),
                   userDenied:
                     deniedApprovals.length > 0
-                      ? (deps.userDeniedApprovals?.(deniedApprovals) ?? new Set<string>())
+                      ? ((await deps.userDeniedApprovals?.(deniedApprovals)) ?? new Set<string>())
                       : new Set<string>(),
                   ...(kind !== undefined ? { kind } : {}),
                 });
@@ -444,33 +451,33 @@ export function createEffectRecorder(deps: EffectRecorderDeps): EffectRecorder {
             }
             return gate;
           },
-          approvalWaiting(runId) {
+          async approvalWaiting(runId) {
             // Once an approval of this call was granted the call may already
             // be acting — it never goes back to「nothing ran」.
             if (!ownRun(runId) || rowId === null || granted) return;
             try {
-              deps.store.markIntended(rowId, true);
+              await deps.store.markIntended(rowId, true);
               intended = true;
             } catch (error) {
               warn(error, 'tool effect ledger: intended failed', { toolName: tool.name });
             }
           },
-          approvalGranted(runId) {
+          async approvalGranted(runId) {
             if (!ownRun(runId) || rowId === null) return;
             granted = true;
             if (!intended) return;
             intended = false;
             try {
-              deps.store.markIntended(rowId, false);
+              await deps.store.markIntended(rowId, false);
             } catch (error) {
               warn(error, 'tool effect ledger: executing failed', { toolName: tool.name });
             }
           },
-          settle(result) {
-            return settleAs(effectStatusOf(result, ctx.signal.aborted), result);
+          async settle(result) {
+            return await settleAs(effectStatusOf(result, ctx.signal.aborted), result);
           },
-          settleThrown(error) {
-            return settleAs(thrownEffectStatus(error));
+          async settleThrown(error) {
+            return await settleAs(thrownEffectStatus(error));
           },
           dedupeResult() {
             if (gate?.verdict === 'completed') {

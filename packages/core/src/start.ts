@@ -73,13 +73,9 @@ import path from 'node:path';
 import { createLogger, type CoreLogger } from './infra/logger.js';
 import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
-import { closeDatabase, openDatabase, type SqliteDatabase } from './infra/db.js';
-import { migrationTargetVersion, readUserVersion, runMigrations } from './infra/migrate.js';
-import {
-  backupBeforeMigration,
-  restoreDatabaseBackup,
-  type DbBackupRecord,
-} from './infra/backup.js';
+import { migrationTargetVersion } from './infra/migrate.js';
+import { restoreDatabaseBackup } from './infra/backup.js';
+import { createSqliteProvider, type Database, type DatabaseProvider } from './data/index.js';
 import './infra/test-hooks.js';
 import { realTimerScheduler, systemClock, type Clock, type TimerScheduler } from './infra/clock.js';
 import { createEventBus, type EventBus } from './infra/events.js';
@@ -131,7 +127,9 @@ import {
 } from './sandbox/index.js';
 import { WslSandboxBackend } from './sandbox/backend-wsl.js';
 import type { MountRegistration } from './sandbox/wsl/mounts.js';
-import { WslSetup, createWslRunner, type WslRunner } from './sandbox/wsl/setup.js';
+import { WslSetup, createWslRunner, resolveRootfsTarPath, type WslRunner } from './sandbox/wsl/setup.js';
+import { spawnCliRunner } from './sandbox/backend-container.js';
+import { ensurePodmanSandboxImage } from './sandbox/podman-image.js';
 import { LimaSetup } from './sandbox/lima/setup.js';
 import { createLimaRunner } from './sandbox/lima/runner.js';
 import { createWslFixtureRunner, wslFixtureScenarioFromEnv } from './sandbox/wsl/fixture-runner.js';
@@ -444,6 +442,11 @@ export interface CoreServicesOptions {
   /** P07 test hook: replaces the configured embedder (deterministic vectors). */
   memoryEmbedder?: Embedder;
   /**
+   * Replaces the default SQLite provider; server builds inject the PostgreSQL
+   * one. The handles it opens are the async `Database` the whole core uses.
+   */
+  database?: DatabaseProvider | undefined;
+  /**
    * P13 任务 5 test hook: overrides the migration directories (backup/restore
    * tests point `main` at a directory with an extra broken migration file).
    * The default is `migrationsUrl(kind)` next to the compiled module.
@@ -678,8 +681,20 @@ export interface CoreServices {
    * 虚拟机。非 macOS 为 null（sandbox.lima* 返回 applicable:false）。
    */
   limaSetup: LimaSetup | null;
-  mainDb: SqliteDatabase | null;
-  runsDb: SqliteDatabase | null;
+  /**
+   * The main database handle (async contract): bots, conversations, messages,
+   * settings and most domain tables. Null before boot opens it and after
+   * `close()`; the provider owns its lifecycle.
+   */
+  mainDb: Database | null;
+  /** The runs database handle, same rules as `mainDb` (runs, tasks, tool effects). */
+  runsDb: Database | null;
+  /**
+   * The provider behind `mainDb` / `runsDb`. Set as soon as the databases are
+   * being opened (also when the boot fails afterwards, so `close()` can still
+   * release what was opened); null before that and after `close()`.
+   */
+  dbProvider: DatabaseProvider | null;
   /**
    * P13 任务 6 诊断: which keystore backs the master key ('system' keychain /
    * test-only 'memory'/'file' seams) or 'unavailable' when selection failed.
@@ -905,8 +920,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
   const logger = await createLogger({ logsDir: paths.logsDir, dev: options.dev === true });
   // 单聊 conversation.updated 出核前补 bot（见 conversation-events.ts）；
-  // 查询函数在域服务建好后赋值，锁定/未解锁期间原样放行。
-  let lookupDirectBot: ((botId: string) => Bot | null) | null = null;
+  // 查询函数在域服务建好后赋值，锁定/未解锁期间原样放行。DB 访问异步化后
+  // 查询函数返回 Promise（总线层负责 await 与保序）。
+  let lookupDirectBot: ((botId: string) => Bot | null | Promise<Bot | null>) | null = null;
   const events = withDirectConversationBots(createEventBus<CoreEventsMap>(), () => lookupDirectBot);
   // 多客户端在线状态（D119）：纯内存，宿主连接关闭时调用 leave，TTL 兜底。
   const collabPresence = new PresenceService({
@@ -919,7 +935,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   // Backend selection only reads paths/env; availability probing happens lazily.
   // P12: the enhanced backend is Lima (macOS) / Podman (Linux); null elsewhere.
   // The distro toolchain prefix is late-wired (EnvManager exists later).
-  let distroToolchainPrefix: () => string | null = () => null;
+  let distroToolchainPrefix: () => Promise<string | null> = () => Promise.resolve(null);
   /**
    * P12-B: one WSL runner + state machine shared by the sandbox backend probe
    * and the wizard RPCs. The fixture runner (test seam, never active outside
@@ -970,7 +986,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // One state machine behind the backend probe AND the wizard RPCs (real
     // Windows included) — two instances would race on the state file.
     ...(wslSetup !== null ? { wslSetup } : {}),
-    distroToolchainPrefix: () => distroToolchainPrefix(),
+    distroToolchainPrefix: async () => distroToolchainPrefix(),
   });
   const sandboxEnhanced =
     options.enhancedSandbox !== undefined
@@ -1013,6 +1029,42 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
     return '可安装 Lima 作为增强沙箱（brew install lima），或让 Bot 通过环境管理器申请安装（环境项 lima）。';
   };
+  // Linux enhanced image: import a rootfs tar when one is available (dev
+  // checkout / explicit KEPCUP_WSL_ROOTFS). Release packages no longer bundle
+  // it — the default srt backend never needs it. The default srt backend does
+  // not wait on this. A finished import drops the cached "image missing"
+  // verdict so the next command can use it.
+  if (sandboxEnhanced !== null && process.platform === 'linux') {
+    const rootfs = resolveRootfsTarPath({
+      env,
+      searchRoot: path.dirname(fileURLToPath(import.meta.url)),
+      arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+    });
+    let uid = 0;
+    let gid = 0;
+    try {
+      const account = os.userInfo();
+      uid = account.uid;
+      gid = account.gid;
+    } catch {
+      // userInfo() can fail in some environments; keep uid/gid 0.
+    }
+    void ensurePodmanSandboxImage({
+      runner: spawnCliRunner(),
+      rootfs,
+      uid,
+      gid,
+      logger,
+    })
+      .then((outcome) => {
+        if (outcome !== 'imported') return;
+        sandboxEnhanced.invalidate?.();
+        enhancedAvailability.refresh();
+      })
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, 'podman sandbox image import failed');
+      });
+  }
   const bundledBinDir = resolveBundledBinDir(env);
   if (bundledBinDir !== null) {
     // pi's tool helpers resolve rg via PATH; make the bundled binary win.
@@ -1053,6 +1105,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
   };
 
+  /**
+   * Bounded wait for one shutdown drain. The timer is a deadline, not a sleep:
+   * a stuck background query must not hold the process past the close budget;
+   * the abandoned task is self-contained (its rejection is handled) and the
+   * pool close rejects it as DB_CLOSED/after-end, never unhandled.
+   */
+  const settleWithin = async (task: Promise<void>, timeoutMs: number): Promise<void> => {
+    // Guard the abandoned branch: if the deadline wins, a later rejection of
+    // `task` is still handled instead of becoming unhandled.
+    const guarded = task.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      guarded,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  };
+
   const services: CoreServices = {
     status,
     statusReason,
@@ -1067,6 +1140,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     limaSetup,
     mainDb: null,
     runsDb: null,
+    dbProvider: null,
     keystoreKind: 'unavailable',
     domain: null,
     orchestrator: null,
@@ -1136,12 +1210,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         ...(statusCode !== undefined ? { code: statusCode } : {}),
       });
     },
-    pushPlatformStateTo(server) {
+    async pushPlatformStateTo(server) {
       // P13 任务 3: launch-at-login (settings default ON). Locked/errored
       // cores have no domain yet — the OS default stays enabled until the
       // user changes the setting in a working session.
       const enabled =
-        services.domain !== null ? services.domain.settings.get().launchAtLogin : true;
+        services.domain !== null ? (await services.domain.settings.get()).launchAtLogin : true;
       server.pushEvent('platform.autostart', { enabled });
     },
     refreshEnhancedAvailability: enhancedAvailability.refresh,
@@ -1165,7 +1239,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         // Timer already gone.
       }
       try {
-        services.triggers?.markCleanExit();
+        await services.triggers?.markCleanExit();
         services.triggers?.stop();
       } catch {
         // Diagnostics / timer already gone.
@@ -1189,13 +1263,33 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taskSweepTimer = null;
       if (worktreeReaperTimer !== null) clearInterval(worktreeReaperTimer);
       worktreeReaperTimer = null;
+      // Environment installs and doctor rechecks are fire-and-forget (approval
+      // callback / settings download / startup + daily check). Drain them
+      // (including the post-install publish and the embedding-model rebuild
+      // callback) before memory and the database close, so they cannot write a
+      // row or publish after DB_CLOSED.
       try {
-        services.memory?.closeAll();
+        await services.environment?.settle();
+      } catch {
+        // settle() already swallows per-install errors; never block shutdown.
+      }
+      // AllowlistService seeds in its constructor (several queries on boot);
+      // a close right after listen can otherwise end the pool mid-seed. The
+      // seed promise is self-contained, but waiting here normally finishes the
+      // work while the handle is still open instead of abandoning it. The wait
+      // is bounded so a stuck query cannot hold shutdown forever.
+      try {
+        await settleWithin(services.domain?.allowlist.settle() ?? Promise.resolve(), 2_000);
+      } catch {
+        // settle() never rejects; never block shutdown.
+      }
+      try {
+        await services.memory?.closeAll();
       } catch {
         // Connections may already be gone (bot deletion race); nothing to do.
       }
       try {
-        services.wikiIndexes?.closeAll();
+        await services.wikiIndexes?.closeAll();
       } catch {
         // Same posture as memory: nothing to do on a close race.
       }
@@ -1225,10 +1319,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       } catch {
         // Timer already gone.
       }
-      if (services.mainDb) closeDatabase(services.mainDb);
-      if (services.runsDb) closeDatabase(services.runsDb);
+      // Closes every handle the provider opened (main and runs first of all);
+      // waits for a transaction still in flight.
+      try {
+        await services.dbProvider?.close();
+      } catch (error) {
+        // Same posture as memory and wiki above: the rest is released regardless.
+        logger.warn({ error: String(error) }, 'closing the database provider failed');
+      }
       services.mainDb = null;
       services.runsDb = null;
+      services.dbProvider = null;
       events.clear();
       await logger.close();
     },
@@ -1294,92 +1395,49 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       logger.info('loaded master key from keystore');
     }
 
-    const mainDb = openDatabase({
-      path: paths.mainDbPath,
-      key: deriveKey(masterKey, KEY_INFO.mainDb),
-    });
-    // P13 任务 5: the backup MUST happen before ANY migration step runs. A
-    // failed migration restores the backup and surfaces a structured error;
-    // the outer catch turns it into core status `error` with the reason.
-    const migrationDirs = {
-      main: options.migrationsDirs?.main ?? migrationsUrl('main'),
-      runs: options.migrationsDirs?.runs ?? migrationsUrl('runs'),
-    };
-    let mainDbBackup: DbBackupRecord | null = null;
-    try {
-      mainDbBackup = await backupBeforeMigration(mainDb, {
-        dbPath: paths.mainDbPath,
-        backupsDir: paths.backupsDir,
-        currentVersion: readUserVersion(mainDb),
-        targetVersion: migrationTargetVersion(migrationDirs.main),
-        nowMs: clock.now(),
+    const provider =
+      options.database ??
+      createSqliteProvider({
+        paths,
+        masterKey,
+        migrationsDirs: options.migrationsDirs,
         logger,
+        nowMs: () => clock.now(),
+        restoreBackup,
       });
-      runMigrations(mainDb, migrationDirs.main, { logger });
-    } catch (error) {
-      closeDatabase(mainDb);
-      // BR-P13-007: whether the automatic restore succeeded is part of the
-      // truth the surfaced reason must tell — a failed restore is NOT
-      // reported as "your data was put back".
-      let restoreFailed = false;
-      if (mainDbBackup !== null) {
-        try {
-          restoreBackup({
-            dbPath: paths.mainDbPath,
-            backupPath: mainDbBackup.path,
-            logger,
-          });
-        } catch (restoreError) {
-          restoreFailed = true;
-          logger.error(
-            { backup: mainDbBackup.path, error: String(restoreError) },
-            'restoring the pre-migration backup failed',
-          );
-        }
-      }
-      // Structured error paths (P13 任务 5 + BR-P13-007): the surfaced reason
-      // states exactly what happened — restored, or restore ALSO failed (with
-      // a no-further-damage instruction instead of a false reassurance).
-      if (error instanceof AppError && error.code === 'MIGRATION_FAILED' && mainDbBackup !== null) {
-        const backupName = path.basename(mainDbBackup.path);
-        throw restoreFailed
-          ? new AppError(
-              'MIGRATION_FAILED',
-              `数据迁移失败，且自动恢复升级前的备份未成功。请勿改动或删除数据目录（${paths.home}），可从 backups/${backupName} 手动恢复`,
-              { reason: error.message },
-            )
-          : new AppError(
-              'MIGRATION_FAILED',
-              `数据迁移失败，已恢复升级前的 main.db 备份（${backupName}），应用未改动你的数据`,
-              { reason: error.message },
-            );
-      }
-      throw error;
+    // Assigned before anything is opened: a boot that fails later still goes
+    // through close(), which then releases whatever the provider did open.
+    services.dbProvider = provider;
+    // File-level pre-migration backup is executed by the SQLite provider's
+    // openMain. An external provider reporting false (PostgreSQL) has no file
+    // to back up or restore; core must not expect backups/ to exist for it.
+    if (provider.supportsFileBackup === false) {
+      logger.info(
+        { supportsFileBackup: false },
+        'database provider has no file-level backup; relying on external snapshots',
+      );
     }
-    const runsDb = openDatabase({
-      path: paths.runsDbPath,
-      key: deriveKey(masterKey, KEY_INFO.runsDb),
-    });
-    runMigrations(runsDb, migrationDirs.runs, { logger });
+    const mainDb = await provider.openMain();
+    const runsDb = await provider.openRuns();
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
     const secrets = new SecretsService({ db: mainDb, masterKey, clock, logger });
     // Warm the redaction cache so run-step payloads are scrubbed from boot.
-    for (const name of secrets.names()) secrets.getValue(name);
+    for (const name of await secrets.names()) await secrets.getValue(name);
     // Test/e2e-only seam: absent from the packaged artifact (P13 产物剔除).
-    if (__KEPCUP_TEST_HOOKS__) seedMockLlm(settings, env, logger);
+    if (__KEPCUP_TEST_HOOKS__) await seedMockLlm(settings, env, logger);
 
     // 新建 Bot 恒内置任务引擎（跟随应用默认 settings.defaultTaskAgentId，2026-11
     // 修订）：没有「没有主模型时套用外部 Agent」的回退。
     const bots = new BotsService(mainDb, clock);
-    lookupDirectBot = (botId) => bots.get(botId);
+    lookupDirectBot = async (botId) => bots.get(botId);
     const avatars = new BotAvatarService({ paths, clock, bots });
     const userProfileAvatars = new UserProfileAvatarService({ paths, clock, settings });
     const conversations = new ConversationsService(mainDb, clock, {
       onUpdated: (conversation) => events.emit('conversation.updated', { conversation }),
     });
-    const messages = new MessagesService(mainDb, clock);
+    const messages = new MessagesService(mainDb, clock, provider.indexes);
     // 项目组域服务先于 orchestrator 构造；removeMemberCascade 闭包引用其后的
     // lifecycle（仅运行期触发，无 TDZ 问题）。显式类型标注打断 projects →
     // lifecycle → orchestrator → projects 的推断环。
@@ -1390,8 +1448,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       removeMemberCascade: (conversationId, botId) =>
         lifecycle.removeProjectMember(conversationId, botId),
-      publishConversation: (conversationId) => {
-        const conversation = conversations.get(conversationId);
+      publishConversation: async (conversationId) => {
+        const conversation = await conversations.get(conversationId);
         if (!conversation) return;
         // 项目组带上成员头像预览：通讯录里的项目组卡片要画头像堆叠
         //（members 变动、更名、负责人更换都走这条推送）。
@@ -1400,19 +1458,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             conversation.type === 'project'
               ? {
                   ...conversation,
-                  memberPreviews: projects.memberPreviews(conversationId),
+                  memberPreviews: await projects.memberPreviews(conversationId),
                   // P2 注入模型：项目插件授权变更也走这条推送（设置分区回显）。
-                  plugins: projects.pluginsOf(conversationId),
+                  plugins: await projects.pluginsOf(conversationId),
                   // P2 扩展：项目级连接授权（设置分区回显）。
-                  pluginConnections: projects.pluginConnectionsOf(conversationId),
+                  pluginConnections: await projects.pluginConnectionsOf(conversationId),
                 }
               : conversation,
         });
       },
       // 可见系统消息（负责人更换 / 成员加入）：与 workdir/service.ts 的
       // #systemMessage 同一写法与发布方式。
-      appendSystemEvent: ({ conversationId, event, text }) => {
-        const message = messages.append({
+      appendSystemEvent: async ({ conversationId, event, text }) => {
+        const message = await messages.append({
           conversationId,
           senderType: 'system',
           kind: 'system_event',
@@ -1421,10 +1479,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         });
         events.emit('message.created', { conversationId, message });
       },
-      workdirLabelOf: (conversationId) => {
-        const conversation = conversations.get(conversationId);
+      workdirLabelOf: async (conversationId) => {
+        const conversation = await conversations.get(conversationId);
         if (conversation === null || conversation.workdirId === null) return null;
-        return workdirsService.get(conversation.workdirId)?.name ?? null;
+        return (await workdirsService.get(conversation.workdirId))?.name ?? null;
       },
       // 数据卫生清理失败只记日志（复审 M3-a：不能因为清理失败让删除动作报错）。
       logger,
@@ -1464,7 +1522,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // W2 外部副作用台账（runs.db tool_effects）：store 供恢复 / RPC，recorder
     // 注入两个工具执行入口（PiEngine、宿主 MCP 桥）。
     const effects = new ToolEffectsStore(runsDb, clock);
-    const usage = new UsageService(mainDb, clock, (runId) => runs.principalOf(runId));
+    const usage = new UsageService(mainDb, clock, async (runId) => runs.principalOf(runId));
     // 国内厂商媒体网关先建（providers 按能力测试要路由到这里）。
     const media = new MediaService({ settings, secrets, logger, usage });
     // 联网检索网关（docs/design/21-web-search.md）：web_search/web_fetch 工具与
@@ -1482,7 +1540,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
     });
     // D73 连接应用：Token Vault + 连接行 + 交互授权流程（运行时 registry 由 McpService 一侧接入）。
-    const apps = createAppServices({
+    const apps = await createAppServices({
       db: mainDb,
       secrets,
       settings,
@@ -1552,8 +1610,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 本机条目的地址由 Bot 提供：其 MCP 流量同样走 SSRF 守卫（连接时校验解析地址、同源重定向）。
     // D104：插件登记的 server（http 端点）与其连接器条目同口径走守卫（纯谓词见 http-fetch-policy.ts）。
     const guardedMcpFetch = createGuardedMcpFetch(apps.loopbackAllowlist);
-    mcp.attachHttpFetch((server) => {
-      return useGuardedMcpFetch(server, { store: apps.store, catalog: connectorCatalog })
+    mcp.attachHttpFetch(async (server) => {
+      return (await useGuardedMcpFetch(server, { store: apps.store, catalog: connectorCatalog }))
         ? guardedMcpFetch
         : undefined;
     });
@@ -1564,9 +1622,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       store: apps.store,
       logger,
       settings,
-      catalogPolicyFor: (connectionId) => connectedAppsRef.current?.catalogPolicyFor(connectionId),
+      catalogPolicyFor: async (connectionId) =>
+        connectedAppsRef.current?.catalogPolicyFor(connectionId),
       onStatus: (payload) => events.emit('apps.connection_status', payload),
-      hasTokens: (connectionId) => apps.vault.getTokens(connectionId) !== null,
+      hasTokens: async (connectionId) => (await apps.vault.getTokens(connectionId)) !== null,
       trustFirstList:
         __KEPCUP_TEST_HOOKS__ === true &&
         env.NODE_ENV === 'test' &&
@@ -1584,13 +1643,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 授权流程尚未结算的行（`connecting`，含工具复核阶段）不是账号：写进 Profile 后流程一收尾
     // 就会留下删不掉的悬挂 id（`bots.update` 的校验会连带拒绝该 Bot 的其它修改）。
     bots.attachAppConnections({
-      get: (connectionId) => {
-        const row = apps.store.get(connectionId);
+      get: async (connectionId) => {
+        const row = await apps.store.get(connectionId);
         return row !== null && row.status !== 'connecting' ? row : null;
       },
     });
     try {
-      toolLock.runBaseline();
+      await toolLock.runBaseline();
     } catch (error) {
       // Retried on the next start; until then unmarked servers simply stay locked (fail-closed).
       logger.warn(
@@ -1602,23 +1661,42 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const gitRemoteGrants = new GitRemoteGrants({ db: mainDb, clock });
     // D73 P2 (design 29 §8.3): taint state for egress control; expired rows swept at start.
     const taint = new TaintService({ db: mainDb, clock, settings });
-    taint.sweepExpired();
+    await taint.sweepExpired();
     // Taint travels with a cross-bot handoff (design 29 §8.3, 不可被「转交」洗掉): A's task text
     // reaching the execution home taints (B, that conversation) — v2.3: the exchange
     // conversation where B actually works (v1 rows: B's DM); B's result reaching A's
     // conversation taints (A, that conversation). Group chats are covered by the
     // conversation-level check.
+    // `onMoved` only guards against synchronous throws, so the listener stays
+    // synchronous and logs the failure of the inheritance itself.
     delegations.onMoved((delegation) => {
-      if (delegation.toConversationId === null) return;
-      const fromA = { botId: delegation.fromBotId, conversationId: delegation.fromConversationId };
-      const toB = {
-        botId: delegation.toBotId,
-        conversationId: delegation.exchangeConversationId ?? delegation.toConversationId,
-      };
-      if (delegation.status === 'working') taint.inherit(fromA, toB);
-      else if (delegation.status === 'completed' && delegation.intent !== 'fyi') {
-        taint.inherit(toB, fromA);
-      }
+      void (async () => {
+        if (delegation.toConversationId === null) return;
+        const fromA = {
+          botId: delegation.fromBotId,
+          conversationId: delegation.fromConversationId,
+        };
+        const toB = {
+          botId: delegation.toBotId,
+          conversationId: delegation.exchangeConversationId ?? delegation.toConversationId,
+        };
+        if (delegation.status === 'working') await taint.inherit(fromA, toB);
+        else if (delegation.status === 'completed' && delegation.intent !== 'fyi') {
+          await taint.inherit(toB, fromA);
+        }
+      })().catch((error) => {
+        // Taint gates egress approvals, so a failed inheritance is an error,
+        // not a warning; after close() there is no logger left to tell.
+        if (servicesClosed.closed) return;
+        try {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            'taint inheritance after a delegation move failed',
+          );
+        } catch {
+          // Logger already torn down.
+        }
+      });
     });
     // D73 P1 (§5.4): catalog connections — the McpService's second server source, the catalog end of
     // the interactive flow (account identification, same-account reuse, first-connect tool review)
@@ -1636,7 +1714,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       auditor: appRuntime.auditor,
       botGrants: createBotAppGrantWriter(bots, events),
       projectConnections: {
-        purge: (kind, refIds) => projects.purgeConnections(kind, refIds),
+        purge: async (kind, refIds) => projects.purgeConnections(kind, refIds),
       },
       bots,
       settings,
@@ -1648,7 +1726,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     apps.flows.attachCatalogHost(appConnections.flowHost());
     // W3（D78）: user revocations (grants.revoke, MCP settings / bot selection)
     // interrupt the affected running tasks — TaskHost subscribes below.
-    const revocations = new PermissionRevocations();
+    const revocations = new PermissionRevocations({
+      onListenerError: (error) => warnQuietly('revocation listener failed', error),
+    });
     const grants = new GrantsService({ db: mainDb, clock, revocations });
     // W8 共享浏览器资料：CRUD over settings.browserProfiles + the profile switch
     // (interrupt the bot's browser-using tasks, close its pages).
@@ -1685,19 +1765,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // 按对话持久化（main 0090）：启动载入、写入即落库，重启不回落 manual。
       store: new PermissionModeStore(mainDb),
       // 62.11 C14：授权级别上限（如禁用会脱离沙箱的 bypass）。缺省 = 无上限。
-      ...(options.permissionCeiling !== undefined
-        ? { ceiling: options.permissionCeiling }
-        : {}),
+      ...(options.permissionCeiling !== undefined ? { ceiling: options.permissionCeiling } : {}),
       // Delegated work and board-card chats inherit the level of the
       // conversation they started from (docs/design/13-permissions.md).
-      resolveScope: (conversationId) => {
+      resolveScope: async (conversationId) => {
         let current = conversationId;
         for (let depth = 0; depth < 8; depth += 1) {
-          const conversation = conversations.get(current);
+          const conversation = await conversations.get(current);
           if (conversation === null) return current;
           const parent =
             conversation.type === 'bot_direct'
-              ? (delegations.byExchange(current)?.fromConversationId ?? null)
+              ? ((await delegations.byExchange(current))?.fromConversationId ?? null)
               : conversation.type === 'card'
                 ? conversation.parentProjectId
                 : null;
@@ -1723,18 +1801,31 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       permissionMode,
       publish: (event, payload) => events.emit(event as never, payload as never),
       notify: (approval, description) => {
-        events.emit('platform.notify', {
-          conversationId: approval.conversationId,
-          title: approval.botId !== null ? (bots.get(approval.botId)?.name ?? 'Bot') : 'Bot',
-          body: description,
+        // Fire-and-forget (ApprovalsDeps.notify is void): the bot-name lookup
+        // can reject on a closed database, so give it an error exit.
+        void (async () => {
+          events.emit('platform.notify', {
+            conversationId: approval.conversationId,
+            title:
+              approval.botId !== null ? ((await bots.get(approval.botId))?.name ?? 'Bot') : 'Bot',
+            body: description,
+          });
+        })().catch((error) => {
+          warnQuietly('approval notification failed', error);
         });
       },
       audit: (identity, action, detail) => {
-        audit.record(
-          identity,
-          action,
-          JSON.parse(secrets.redact(JSON.stringify(detail))) as Record<string, unknown>,
-        );
+        // Fire-and-forget (ApprovalsDeps.audit is void): a closed database must
+        // not surface as an unhandled rejection.
+        void (async () => {
+          await audit.record(
+            identity,
+            action,
+            JSON.parse(secrets.redact(JSON.stringify(detail))) as Record<string, unknown>,
+          );
+        })().catch((error) => {
+          warnQuietly('approval audit failed', error);
+        });
       },
       // W4: approval cards carry their tool call's ledger outcome (receipt).
       effects,
@@ -1768,8 +1859,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: (event, payload) => events.emit(event, payload as never),
       // P11: binding changes retarget the network rules of open pages at once
       // (best-effort — the tools also re-send the context on every call).
-      onBindingChanged: (conversationId, allowLoopback) => {
-        for (const botId of conversations.memberBotIds(conversationId)) {
+      onBindingChanged: async (conversationId, allowLoopback) => {
+        for (const botId of await conversations.memberBotIds(conversationId)) {
           services.browserRpc
             .setNetworkContext({ botId, conversationId, networkContext: { allowLoopback } })
             .catch(() => {
@@ -1796,7 +1887,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: (event, payload) => events.emit(event as never, payload as never),
       catalog: options.envCatalog ?? loadCatalogOverride(env) ?? ENV_CATALOG,
       env,
-      onEmbeddingModelInstalled: () => memoryForEnv?.handleEmbeddingModelInstalled(),
+      onEmbeddingModelInstalled: async () => memoryForEnv?.handleEmbeddingModelInstalled(),
       ...(options.distroInstaller !== undefined
         ? { distroInstaller: options.distroInstaller }
         : process.platform === 'win32'
@@ -1815,7 +1906,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         : {}),
     });
     // P12: in-distro toolchains join the WSL backend's policy PATH.
-    distroToolchainPrefix = () => environment.distroToolchainPathPrefix();
+    distroToolchainPrefix = async () => environment.distroToolchainPathPrefix();
     // D73 P2 §6.5 MCPB bundles: runtimes come from the environment manager; installs started
     // from a conversation go through an `environment`-kind approval card (D41 rules).
     const envRuntimeResolver = envManagerRuntimeResolver(environment, options.platform);
@@ -1825,9 +1916,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets: {
         // Prototype methods need explicit forwarding; `hasValue` feeds replace mode
         // (plugin update keeps stored secrets for untouched sensitive fields).
-        setValue: (name, value) => secrets.setValue(name, value),
-        removeByPrefix: (prefix) => secrets.removeByPrefix(prefix),
-        hasValue: (name) => secrets.hasValue(name),
+        setValue: async (name, value) => secrets.setValue(name, value),
+        removeByPrefix: async (prefix) => secrets.removeByPrefix(prefix),
+        hasValue: async (name) => secrets.hasValue(name),
       },
       logger,
       homeDir: os.homedir(),
@@ -1843,33 +1934,40 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         return envRuntimeResolver(kind);
       },
       requestApproval: (context, payload) =>
-        new Promise<boolean>((resolve) => {
-          approvals.submitNonBlocking(
-            {
-              runId: '',
-              botId: context.botId ?? null,
-              conversationId: context.conversationId,
-              loopType: 'host',
-            },
-            'environment',
-            payload,
-            (outcome) => resolve(outcome.decision === 'approved'),
-          );
+        new Promise<boolean>((resolve, reject) => {
+          // The card is filed asynchronously; the decision itself arrives
+          // later through the callback, so this stays a callback bridge. A
+          // filing that fails must reject: otherwise the installer waits for
+          // an approval that will never come.
+          approvals
+            .submitNonBlocking(
+              {
+                runId: '',
+                botId: context.botId ?? null,
+                conversationId: context.conversationId,
+                loopType: 'host',
+              },
+              'environment',
+              payload,
+              (outcome) => resolve(outcome.decision === 'approved'),
+            )
+            .catch(reject);
         }),
       closeServer: (serverId) => mcp.closeServer(serverId),
-      catalogEntry: (slug) => connectorCatalog.get(slug),
+      catalogEntry: async (slug) => connectorCatalog.get(slug),
     });
     // P12 红线：register the mountable directories once the domain services
     // exist (data home + bound workdirs + active grants).
     const mountRegistration: MountRegistration = {
-      registeredWindowsPaths: () => {
+      registeredWindowsPaths: async () => {
         const registered = new Set<string>([paths.home]);
-        for (const conversation of conversations.list()) {
+        for (const conversation of await conversations.list()) {
           if (conversation.workdirId === null) continue;
-          const workdir = workdirsService.get(conversation.workdirId);
+          const workdir = await workdirsService.get(conversation.workdirId);
           if (workdir !== null) registered.add(canonicalPath(workdir.path));
         }
-        for (const grantPath of grants.listActivePaths()) registered.add(canonicalPath(grantPath));
+        for (const grantPath of await grants.listActivePaths())
+          registered.add(canonicalPath(grantPath));
         return [...registered];
       },
     };
@@ -1884,7 +1982,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // environment manager (system-initiated embedding-model request).
     const memory = new MemoryService({
       paths,
-      masterKey,
+      provider,
       mainDb,
       runsDb,
       clock,
@@ -1923,7 +2021,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       publish: (event, payload) => events.emit(event as never, payload as never),
       jobs,
       environment: {
-        depAvailable: (dep) => environment.depAvailable(dep),
+        depAvailable: async (dep) => environment.depAvailable(dep),
       },
       // P12: enhanced-sandbox availability for the effective verdicts.
       enhancedSandbox: {
@@ -1965,7 +2063,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // ingest/lint job runners consume it in jobs-runner).
     const wikiIndexes = new WikiIndexManager({
       paths,
-      masterKey,
+      provider,
       clock: () => clock.now(),
       logger,
     });
@@ -1976,8 +2074,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       jobs,
       bots,
       conversations,
-      indexFor: (owner) =>
-        owner.kind === 'bot' ? memory.storeFor(owner.id) : wikiIndexes.forProject(owner.id),
+      indexFor: async (owner) =>
+        owner.kind === 'bot'
+          ? await memory.storeFor(owner.id)
+          : await wikiIndexes.forProject(owner.id),
       publish: (event, payload) => events.emit(event as never, payload as never),
     });
     /**
@@ -1991,20 +2091,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
      * 同一套计算；这里按 run 身份现读，不进缓存）。恒返回集合——空集 = 未启用任何
      * 插件，其贡献不可见。
      */
-    const effectivePluginSetFor = (
+    const effectivePluginSetFor = async (
       botId: string | null | undefined,
       conversationId: string | null | undefined,
-    ): ReadonlySet<string> => {
+    ): Promise<ReadonlySet<string>> => {
       if (botId === null || botId === undefined) return new Set();
-      const bot = bots.get(botId);
+      const bot = await bots.get(botId);
       if (bot === null) return new Set();
       const conversation =
         conversationId !== null && conversationId !== undefined
-          ? conversations.get(conversationId)
+          ? await conversations.get(conversationId)
           : null;
       const overlay =
         conversation !== null && conversation.type === 'project'
-          ? projects.pluginsOf(conversation.id)
+          ? await projects.pluginsOf(conversation.id)
           : [];
       return effectivePluginIds(bot.profile, overlay);
     };
@@ -2017,7 +2117,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // `sandbox: enhanced` — the routing predicate asks the skills service.
       enhanced: sandboxEnhanced ?? undefined,
       enhancedRouting: {
-        requiredForBot: (botId) => skills.enhancedSandboxRequired(botId),
+        requiredForBot: async (botId) => skills.enhancedSandboxRequired(botId),
       },
       audit,
       secrets,
@@ -2029,21 +2129,21 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       permissionMode,
       workdirs: workdirRuntime,
       environment: {
-        toolchainPathPrefix: (platform) => environment.toolchainPathPrefix(platform),
+        toolchainPathPrefix: async (platform) => environment.toolchainPathPrefix(platform),
         toolchainsRoot: () => paths.toolchainsDir,
-        noteToolchainUse: () => environment.noteToolchainUse(),
+        noteToolchainUse: async () => environment.noteToolchainUse(),
         // 插件命令环境（config.fields[].env）：与技能目录过滤同一套启用集算法，
         // 逐命令现读——commandEnvFor 负责取值（非敏感 config_json / 敏感 secrets
         // 解密）并把注入值登记进 redact 名单。holder 未挂上（极端时序）= 空环境。
         commandEnv: async (identity) =>
           (await pluginRegistryForCommandEnv?.commandEnvFor(
-            effectivePluginSetFor(identity.botId, identity.conversationId),
+            await effectivePluginSetFor(identity.botId, identity.conversationId),
           )) ?? {},
       },
       skills: {
         // P2 注入模型：沙箱 / 文件工具的可读技能目录与 <skills> 段同源过滤（BR-P08-003）。
-        readableDirs: (botId, conversationId) =>
-          skills.readableDirs(botId, effectivePluginSetFor(botId, conversationId)),
+        readableDirs: async (botId, conversationId) =>
+          skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
       },
       // W5: risk re-resolved at call time from the server's current tool
       // annotations; policy / autoApprove re-read from settings. A server the
@@ -2060,12 +2160,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         // 过滤，这里未复核属主——当前不可达（工具不在本轮索引里就无从发起；插件停用时
         // connectors projector 会把连接行置 disabled，isExposableStatus 同拒），若未来
         // 出现绕过注入面的调用入口需补同一判定。
-        const appView = connectedApps.view(serverId);
+        const appView = await connectedApps.view(serverId);
         if (appView !== null) {
-          const appServer = mcp.serverFor(serverId) ?? null;
+          const appServer = (await mcp.serverFor(serverId)) ?? null;
           const selectedByBot =
             botId !== null &&
-            (bots.get(botId)?.profile.runtime.app_connection_ids.includes(serverId) ?? false);
+            ((await bots.get(botId))?.profile.runtime.app_connection_ids.includes(serverId) ??
+              false);
           const denied: McpToolDecision = {
             risk: 'destructive',
             riskSource: 'default',
@@ -2085,12 +2186,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             toolName,
             signal !== undefined ? { signal } : {},
           );
-          const appDecision = connectedApps.decisionFor(serverId, toolName, base) ?? denied;
-          return mcp.toolApproved(appServer, toolName)
+          const appDecision = (await connectedApps.decisionFor(serverId, toolName, base)) ?? denied;
+          return (await mcp.toolApproved(appServer, toolName))
             ? appDecision
             : { ...appDecision, enabled: false };
         }
-        const server = settings.get().mcpServers.find((entry) => entry.id === serverId);
+        const server = (await settings.get()).mcpServers.find((entry) => entry.id === serverId);
         // P2 注入模型口径收口：调用侧与注入侧（McpService.serversForBot）共用 serverForBot
         // 判定——插件贡献 server 按「应用级 enabled ∧ 插件 ∈ 有效启用集」放行（插件是唯一
         // 注入单位，Bot 详情添加即授权，不读 mcp_server_ids）；实例 server 在插件启用之上
@@ -2098,11 +2199,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         // （含项目叠加），与 <skills> / 沙箱目录过滤同源——两侧口径永不分叉。
         const selectedIds =
           botId !== null && botId !== undefined
-            ? (bots.get(botId)?.profile.runtime.mcp_server_ids ?? [])
+            ? ((await bots.get(botId))?.profile.runtime.mcp_server_ids ?? [])
             : [];
         if (
           server === undefined ||
-          !serverForBot(server, selectedIds, effectivePluginSetFor(botId, conversationId))
+          !serverForBot(server, selectedIds, await effectivePluginSetFor(botId, conversationId))
         ) {
           return {
             risk: 'destructive',
@@ -2120,7 +2221,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         const decision = decideMcpTool(server, toolName, risk);
         // D73 P1: a tool whose definition is unreviewed (new / changed since it was offered, e.g.
         // mid-run) is not callable — same refusal as a tool the user switched off.
-        return mcp.toolApproved(server, toolName) ? decision : { ...decision, enabled: false };
+        return (await mcp.toolApproved(server, toolName))
+          ? decision
+          : { ...decision, enabled: false };
       },
     });
 
@@ -2129,15 +2232,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       store: effects,
       redact: (text) => secrets.redact(text),
       logger,
-      mcpRiskOf: (serverId, toolName) =>
-        connectedApps.decisionFor(serverId, toolName, mcp.riskOf(serverId, toolName))?.risk ??
-        mcp.riskOf(serverId, toolName).risk,
+      mcpRiskOf: async (serverId, toolName) =>
+        (await connectedApps.decisionFor(serverId, toolName, mcp.riskOf(serverId, toolName)))
+          ?.risk ?? mcp.riskOf(serverId, toolName).risk,
       // W4: a settled row linked to an approval refreshes that card's receipt.
-      onSettled: (effect) => {
-        if (effect.approvalId !== null) approvals.publishEffect(effect.approvalId);
+      onSettled: async (effect) => {
+        if (effect.approvalId !== null) await approvals.publishEffect(effect.approvalId);
       },
       // W4 复查 B1: only a hand-made refusal makes a denied row a duplicate.
-      userDeniedApprovals: (ids) => approvals.userDeniedIds(ids),
+      userDeniedApprovals: async (ids) => approvals.userDeniedIds(ids),
     });
     // D145 M2（Phase B）：codemode worker 上限。pi 全进程共享 worker 池（缺省 2，
     // 每次 codemode 调用时读 env）——脚本等审批期间占着 worker，并行任务各自跑
@@ -2159,6 +2262,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const agentCatalog = effectiveAgentCatalog(extraAgentEntries);
     // D72 P4: installs land in toolchains/agents/{id}@{version}; npx agents
     // run on the environment manager's Node (installed on demand).
+    // AgentInstaller.invocation / systemInvocation 是同步 API（domain/agents.ts 的
+    // 启动路径依赖它同步返回），而 env_installs 是异步读：启动时取一次快照。
+    const installedNodeRow = await environment.activeRowFor('node');
+    const installedNodeBinDir =
+      installedNodeRow !== null ? environment.binDirsForRow(installedNodeRow)[0] : undefined;
+    const installedNodeSnapshot =
+      installedNodeBinDir !== undefined
+        ? nodeRuntimeFromBinDir(installedNodeBinDir, process.platform).node
+        : null;
     const agentInstaller = new AgentInstaller({
       logger,
       toolchainsDir: paths.toolchainsDir,
@@ -2166,11 +2278,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       npmCacheDir: paths.cacheNpmDir,
       nodeRuntime: async () =>
         nodeRuntimeFromBinDir(await environment.ensureToolchain('node'), process.platform),
-      installedNode: () => {
-        const row = environment.activeRowFor('node');
-        const binDir = row !== null ? environment.binDirsForRow(row)[0] : undefined;
-        return binDir !== undefined ? nodeRuntimeFromBinDir(binDir, process.platform).node : null;
-      },
+      installedNode: () => installedNodeSnapshot,
     });
     let agentsService: AgentsService | null = null;
     const agentHost = new AgentHost({
@@ -2180,20 +2288,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // AgentsService resolves installs / system CLIs, injects API keys and
       // honours the agentLaunch test seam itself. It is assigned right below,
       // before any acquire can happen; its errors (not installed …) propagate.
-      resolveLaunch: (entry) => agentsService!.resolveLaunch(entry),
+      resolveLaunch: async (entry) => agentsService!.resolveLaunch(entry),
       ...(options.agentSpawn !== undefined ? { spawn: options.agentSpawn } : {}),
       dataHome: paths.home,
       stateDirFor: (agentId) => agentStateDir(paths, agentId),
       processCwdFor: (agentId) => ensureAgentProcessCwd(paths, agentId),
-      loadUserConfigFor: (agentId) => settings.get().agents[agentId]?.loadUserConfig === true,
-      reuseLocalAuthFor: (agentId) => settings.get().agents[agentId]?.reuseLocalAuth === true,
+      loadUserConfigFor: async (agentId) =>
+        (await settings.get()).agents[agentId]?.loadUserConfig === true,
+      reuseLocalAuthFor: async (agentId) =>
+        (await settings.get()).agents[agentId]?.reuseLocalAuth === true,
     });
     // D72 宿主 MCP 桥（127.0.0.1 随机端口）：外部 Agent run 的宿主工具经它注入；
     // 随 core 启停（关闭见 close()）。
     const hostBridge = new HostMcpBridge({
       logger,
       appVersion: options.appVersion ?? '0.0.0',
-      audit: (identity, action, detail) => gateway.audit(identity, action, detail),
+      audit: async (identity, action, detail) => gateway.audit(identity, action, detail),
       effects: effectRecorder,
     });
     try {
@@ -2210,18 +2320,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const agentPermissions = new AgentPermissionBridge({
       paths,
       taint,
-      taintGuardEnabled: () => settings.get().apps.taintGuard,
+      taintGuardEnabled: async () => (await settings.get()).apps.taintGuard,
       gateway,
       approvals,
       grants,
       allowlist,
       // P2 注入模型：外部 Agent 的技能目录同样按有效启用集过滤（与 <skills> 段同源）。
-      skillDirs: (botId, conversationId) =>
-        skills.readableDirs(botId, effectivePluginSetFor(botId, conversationId)),
+      skillDirs: async (botId, conversationId) =>
+        skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
       redact: (text) => secrets.redact(text),
       // D75 审查 M2: the bound workdir when this run does not hold its lease.
-      unleasedWorkdir: (identity) => {
-        const workdir = workdirRuntime.boundWorkdir(identity.conversationId);
+      unleasedWorkdir: async (identity) => {
+        const workdir = await workdirRuntime.boundWorkdir(identity.conversationId);
         if (workdir === null || workdir.status !== 'available') return null;
         return workdirRuntime.holdsLease(identity, workdir.path) ? null : workdir.path;
       },
@@ -2253,8 +2363,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         ? { launchOverride: (entry: AgentCatalogEntry) => agentLaunch(entry) ?? null }
         : {}),
       ...(options.agentSpawn !== undefined ? { spawn: options.agentSpawn } : {}),
-      onConcurrencyChanged: () =>
-        services.scheduler?.setConcurrency(settings.get().providerConcurrency),
+      onConcurrencyChanged: async () =>
+        services.scheduler?.setConcurrency((await settings.get()).providerConcurrency),
     });
     services.agentsService = agentsService;
     // 后台调用路由（2026-11 修订）：恒内置——外部智能体只驱动任务。
@@ -2279,43 +2389,48 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     let boardService: BoardService | null = null;
     let lifecycleForBoard: { deleteConversation(id: string): Promise<void> } | null = null;
     const todoFacade: OrchestratorTodoFacade = {
-      titleOf: (todoId) => todoService?.titleOf(todoId) ?? null,
-      settleDelivered: (todoRunId, resultMessageId) => {
-        if (resultMessageId !== null) todoService?.settleDelivered(todoRunId, resultMessageId);
+      titleOf: async (todoId) => (await todoService?.titleOf(todoId)) ?? null,
+      settleDelivered: async (todoRunId, resultMessageId) => {
+        if (resultMessageId !== null)
+          await todoService?.settleDelivered(todoRunId, resultMessageId);
       },
-      settleUnclaimed: (todoRunId) => todoService?.settleUnclaimed(todoRunId),
-      settleFailed: (todoRunId, outcome) => todoService?.settleFailed(todoRunId, outcome),
+      settleUnclaimed: async (todoRunId) => todoService?.settleUnclaimed(todoRunId),
+      settleFailed: async (todoRunId, outcome) => todoService?.settleFailed(todoRunId, outcome),
     };
     // D90: the butler's workbench tools + <workbench> section (lazy: the services are built after
     // the orchestrator; the butler check is the host's second look at the caller).
     let memoService: MemoService | null = null;
     const workbenchTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const workbenchFacade: WorkbenchToolFacade = {
-      isButler: (botId) => bots.get(botId)?.systemRole === 'butler',
+      isButler: async (botId) => (await bots.get(botId))?.systemRole === 'butler',
       // 62.11 C13：工具的创建 / 读写带当前运行主体的归属（tools 层传入）。
-      listTodos: (filter) => todoService!.list(filter),
-      getTodo: (id) => todoService!.get(id).todo,
-      createTodo: (input) => todoService!.create(input),
-      updateTodo: (id, input) =>
+      listTodos: async (filter) => todoService!.list(filter),
+      getTodo: async (id) => (await todoService!.get(id)).todo,
+      createTodo: async (input) => todoService!.create(input),
+      updateTodo: async (id, input) =>
         todoService!.update(id, input, input.ownerPrincipalId ?? null),
-      startTodo: (id, actor, ownerPrincipalId) =>
+      startTodo: async (id, actor, ownerPrincipalId) =>
         todoService!.start(id, actor, ownerPrincipalId ?? null),
-      completeTodo: (id, ownerPrincipalId) => todoService!.complete(id, 'user', ownerPrincipalId ?? null),
-      cancelTodo: (id, ownerPrincipalId) => todoService!.cancel(id, 'user', ownerPrincipalId ?? null),
-      listMemos: (filter) => memoService!.list(filter),
-      createMemo: (input) => memoService!.create(input),
-      updateMemo: (id, patch, ownerPrincipalId) =>
+      completeTodo: async (id, ownerPrincipalId) =>
+        todoService!.complete(id, 'user', ownerPrincipalId ?? null),
+      cancelTodo: async (id, ownerPrincipalId) =>
+        todoService!.cancel(id, 'user', ownerPrincipalId ?? null),
+      listMemos: async (filter) => memoService!.list(filter),
+      createMemo: async (input) => memoService!.create(input),
+      updateMemo: async (id, patch, ownerPrincipalId) =>
         memoService!.update(id, patch, ownerPrincipalId ?? null),
-      deleteMemo: (id, ownerPrincipalId) => memoService!.delete(id, ownerPrincipalId ?? null),
+      deleteMemo: async (id, ownerPrincipalId) => memoService!.delete(id, ownerPrincipalId ?? null),
       describeWhen: (row) => scheduleService!.describeWhen(row),
-      isTainted: (botId, conversationId) => taint.isTainted(botId, conversationId),
+      isTainted: async (botId, conversationId) => taint.isTainted(botId, conversationId),
       now: () => clock.now(),
       describeTime: (ms) => describeTime(ms, clock.now(), workbenchTimeZone),
-      contextSection: () => {
+      contextSection: async () => {
         if (todoService === null || memoService === null) return '';
         return buildWorkbenchSection({
-          todos: todoService.list({ statuses: ['draft', 'scheduled', 'in_progress', 'delivered'] }),
-          memos: memoService.list(),
+          todos: await todoService.list({
+            statuses: ['draft', 'scheduled', 'in_progress', 'delivered'],
+          }),
+          memos: await memoService.list(),
           now: clock.now(),
           timeZone: workbenchTimeZone,
         });
@@ -2323,18 +2438,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     };
     const scheduleFacade: ScheduleToolFacade = {
       // 62.11 C13：工具创建的排期带当前运行主体的归属（tools 层传入）。
-      createFromWhen: (input) => scheduleService!.createFromWhen(input),
+      createFromWhen: async (input) => scheduleService!.createFromWhen(input),
       validateWhen: (when, timezone) => scheduleService!.validateWhen(when, timezone),
       describeWhen: (row) => scheduleService!.describeWhen(row),
-      fireabilityWarnings: (row) => scheduleService!.fireabilityWarnings(row),
-      listForBotInConversation: (botId, conversationId) =>
+      fireabilityWarnings: async (row) => scheduleService!.fireabilityWarnings(row),
+      listForBotInConversation: async (botId, conversationId) =>
         scheduleService!.listForBotInConversation(botId, conversationId),
-      cancelOwn: (botId, scheduleId, ownerPrincipalId) =>
+      cancelOwn: async (botId, scheduleId, ownerPrincipalId) =>
         scheduleService!.cancelOwn(botId, scheduleId, ownerPrincipalId ?? null),
-      createOffer: (input) => scheduleService!.createOffer(input),
-      contextSection: (botId, conversationId) =>
-        scheduleService?.contextSection(botId, conversationId) ?? '',
-      displayTitle: (scheduleId) => scheduleService?.displayTitle(scheduleId) ?? null,
+      createOffer: async (input) => scheduleService!.createOffer(input),
+      contextSection: async (botId, conversationId) =>
+        (await scheduleService?.contextSection(botId, conversationId)) ?? '',
+      displayTitle: async (scheduleId) => (await scheduleService?.displayTitle(scheduleId)) ?? null,
     };
     // W7: the watch service is constructed after the orchestrator (alerts
     // wake turns through its mailboxes); the tool facade delegates lazily.
@@ -2346,34 +2461,34 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // them); the butler's tools reach it through this lazy facade.
     let handoverHost: HandoverHost | null = null;
     const handoverFacade: HandoverToolFacade = {
-      inspect: (identity, input) => handoverHost!.inspect(identity, input),
-      propose: (identity, input) => handoverHost!.propose(identity, input),
+      inspect: async (identity, input) => handoverHost!.inspect(identity, input),
+      propose: async (identity, input) => handoverHost!.propose(identity, input),
       validateRoutineWhen: (when, timezone) => handoverHost!.validateRoutineWhen(when, timezone),
-      modelOptions: () => handoverHost?.modelOptions() ?? [],
+      modelOptions: async () => (await handoverHost?.modelOptions()) ?? [],
     };
     const watchFacade: OrchestratorWatchFacade = {
       // 62.11 C13：工具创建的监看带当前运行主体的归属（tools 层传入）。
-      create: (input) => watchService!.create(input),
-      listForBotInConversation: (botId, conversationId) =>
+      create: async (input) => watchService!.create(input),
+      listForBotInConversation: async (botId, conversationId) =>
         watchService!.listForBotInConversation(botId, conversationId),
-      stopOwn: (botId, conversationId, watchId, ownerPrincipalId) =>
+      stopOwn: async (botId, conversationId, watchId, ownerPrincipalId) =>
         watchService!.stopOwn(botId, conversationId, watchId, ownerPrincipalId ?? null),
-      contextSection: (botId, conversationId) =>
-        watchService?.contextSection(botId, conversationId) ?? '',
-      renderContextLine: (message) =>
-        watchService?.renderContextLine(message) ?? '（监看记录已清理）',
+      contextSection: async (botId, conversationId) =>
+        (await watchService?.contextSection(botId, conversationId)) ?? '',
+      renderContextLine: async (message) =>
+        (await watchService?.renderContextLine(message)) ?? '（监看记录已清理）',
     };
     const triggerFacade: OrchestratorTriggerFacade = {
-      create: (input) => triggerService!.create(input),
-      listForBotInConversation: (botId, conversationId) =>
+      create: async (input) => triggerService!.create(input),
+      listForBotInConversation: async (botId, conversationId) =>
         triggerService!.listForBotInConversation(botId, conversationId),
-      cancelOwn: (botId, conversationId, triggerId) =>
+      cancelOwn: async (botId, conversationId, triggerId) =>
         triggerService!.cancelOwn(botId, conversationId, triggerId),
       describe: (row) => triggerService!.describe(row),
-      fireabilityWarnings: (botId, conversationId) =>
+      fireabilityWarnings: async (botId, conversationId) =>
         triggerService!.fireabilityWarnings(botId, conversationId),
-      contextSection: (botId, conversationId) =>
-        triggerService?.contextSection(botId, conversationId) ?? '',
+      contextSection: async (botId, conversationId) =>
+        (await triggerService?.contextSection(botId, conversationId)) ?? '',
     };
     // D73 P3 §7.5: MCP Apps cards (tool results with `_meta.ui.resourceUri`) + UI-initiated calls.
     const appUi = new McpAppUiService({
@@ -2382,14 +2497,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       messages,
       publishMessage: (message) =>
         events.emit('message.created', { conversationId: message.conversationId, message }),
-      appContextFor: (serverId) => {
-        const view = connectedApps.view(serverId);
+      appContextFor: async (serverId) => {
+        const view = await connectedApps.view(serverId);
         return view === null ? undefined : connectedApps.contextOf(view);
       },
       // 本机连接 / developer 分级的条目声明 `ui: false`：不渲染它们返回的界面（评审 A4）。
-      uiAllowed: (serverId) => {
-        const view = connectedApps.view(serverId);
-        return view === null || (view.tier !== 'developer' && !connectorCatalog.isLocal(view.slug));
+      uiAllowed: async (serverId) => {
+        const view = await connectedApps.view(serverId);
+        return (
+          view === null ||
+          (view.tier !== 'developer' && !(await connectorCatalog.isLocal(view.slug)))
+        );
       },
       secrets,
       shell: services.shellRpc,
@@ -2433,13 +2551,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       clock,
       publishRunStatus: (run) => events.emit('run.status', { run }),
       // 审查模型可用性：厂商在、有 key、模型登记了（换了厂商 / 删了 key 时退回制作的模型）。
-      modelUsable: (modelRef) => {
+      modelUsable: async (modelRef) => {
         const slash = modelRef.indexOf('/');
         if (slash <= 0) return false;
         const providerId = modelRef.slice(0, slash);
         const modelId = modelRef.slice(slash + 1);
         try {
-          const provider = providers.list().find((info) => info.id === providerId);
+          const provider = (await providers.list()).find((info) => info.id === providerId);
           return (
             provider !== undefined &&
             provider.hasKey &&
@@ -2455,12 +2573,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           screenshots: opts.screenshots,
         }),
       // D112 P3（55 §11）：修改已有微应用时 SPEC 先读最近 24h 运行时诊断。
-      readDiagnostics: (botId, widgetId) => {
+      readDiagnostics: async (botId, widgetId) => {
         const store = services.microAppStore;
         if (store === null) return null;
-        const owned = widgetService.listForBot(botId).some((item) => item.widgetId === widgetId);
+        const owned = (await widgetService.listForBot(botId)).some(
+          (item) => item.widgetId === widgetId,
+        );
         if (!owned) return null;
-        const read = store.diagnosticsRead(widgetId);
+        const read = await store.diagnosticsRead(widgetId);
         if (read.entries.length === 0) return null;
         const lines = read.entries
           .slice(0, 8)
@@ -2476,10 +2596,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         ].join('\n');
       },
       // GATE 的 app.capability-unavailable（55 §11）：宿主缺配置的能力提前标出 + 设置深链。
-      capabilityAvailability: (capability) => {
+      capabilityAvailability: async (capability) => {
         if (capability === 'ai.chat') {
           const ai = services.microAppAi;
-          if (ai === null || !ai.modelAvailable()) {
+          if (ai === null || !(await ai.modelAvailable())) {
             return { available: false, reason: '没有可用的内置模型（未配置模型）' };
           }
           return { available: true };
@@ -2488,7 +2608,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           const media = services.media;
           if (media === null) return { available: false, reason: '媒体模块未就绪' };
           const kind = capability === 'media.listen' ? 'asr' : 'tts';
-          if (!media.capabilityConfigured(kind)) {
+          if (!(await media.capabilityConfigured(kind))) {
             return {
               available: false,
               reason: kind === 'asr' ? '未配置语音识别（ASR）模型' : '未配置语音合成（TTS）模型',
@@ -2510,7 +2630,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       db: mainDb,
       clock,
       logger,
-      appendMessage: (input) =>
+      appendMessage: async (input) =>
         messages.append({
           conversationId: input.conversationId,
           senderType: input.senderType,
@@ -2521,7 +2641,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         events.emit('message.created', { conversationId: message.conversationId, message }),
     });
     try {
-      microAppStore.pruneDiagnostics();
+      await microAppStore.pruneDiagnostics();
     } catch {
       // 启动修剪失败不阻塞（下次记录时还会顺带做）。
     }
@@ -2530,7 +2650,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 预算 / 记账归 widgets.bot_id）。流式增量经 `micro-app.stream` 事件回渲染端桥宿主。
     const microAppAi = new MicroAppAiGateway({
       db: mainDb,
-      resolveContext: (resourceId) => widgetService.microAppContextOf(resourceId),
+      resolveContext: async (resourceId) => widgetService.microAppContextOf(resourceId),
       settings,
       secrets,
       engine,
@@ -2547,15 +2667,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const settingsPermissionEffects = createPermissionEffects({
       revocations,
       publish: (event, payload) => events.emit(event as never, payload as never),
-      listBots: () => bots.listActive(),
+      listBots: async () => bots.listActive(),
       mcpRiskOf: (serverId, toolName) => mcp.riskOf(serverId, toolName).risk,
       mcpKnownTools: (serverId) => mcp.knownToolNames(serverId),
     });
     // 定时 / 监看服务同样在下面才构造；这里先占位，构造完再换上只回条数的读法。
     const linkCounts = {
-      schedules: (_botId: string): number => 0,
-      watches: (_botId: string): number => 0,
-      triggers: (_botId: string): number => 0,
+      schedules: (_botId: string): Promise<number> => Promise.resolve(0),
+      watches: (_botId: string): Promise<number> => Promise.resolve(0),
+      triggers: (_botId: string): Promise<number> => Promise.resolve(0),
     };
     // 插件注册表在设置宿主之后才构造（它依赖 MCP 撤销效果）；`mail.plugin` 适配器经这个
     // 晚绑定引用读已安装插件，构造完立即赋值（同 remoteHub 的做法）。
@@ -2573,12 +2693,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       providers,
       bots,
       plugins: {
-        list: () => pluginRegistryForSettings?.list() ?? [],
-        instances: (pluginId) => pluginInstancesForSettings?.list(pluginId) ?? [],
+        list: async () => (await pluginRegistryForSettings?.list()) ?? [],
+        instances: async (pluginId) => (await pluginInstancesForSettings?.list(pluginId)) ?? [],
       },
-      mail: { list: () => mailService?.list() ?? [] },
+      mail: { list: async () => (await mailService?.list()) ?? [] },
       botProfiles: {
-        apply: (botId, profile) =>
+        apply: async (botId, profile) =>
           applyBotProfileUpdate(
             {
               bots,
@@ -2598,49 +2718,52 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       conversations,
       projects: {
-        update: (conversationId, patch) => {
-          projects.update(conversationId, patch);
+        update: async (conversationId, patch) => {
+          await projects.update(conversationId, patch);
         },
-        setLead: (conversationId, botId) => {
-          projects.setLead(conversationId, botId);
+        setLead: async (conversationId, botId) => {
+          await projects.setLead(conversationId, botId);
         },
       },
       workdirs: {
-        get: (id) => workdirsService.get(id),
+        get: async (id) => workdirsService.get(id),
       },
       appConnections: {
-        list: () => appConnections.catalogConnectionOptions(),
-        peekTool: (connectionId, toolName) =>
+        list: async () => appConnections.catalogConnectionOptions(),
+        peekTool: async (connectionId, toolName) =>
           appConnections.peekCatalogTool(connectionId, toolName),
       },
       unattended,
       agentCatalog: () => agentCatalog,
       agentOptions: (agentId) => agentsService.optionsCached(agentId),
       embedding: {
-        configure: (input) => {
-          memory.configureEmbedding(input);
+        configure: async (input) => {
+          await memory.configureEmbedding(input);
+        },
+        modelChanged: async () => {
+          await memory.onEmbeddingModelChanged();
         },
       },
       skills: {
-        list: (botId) => skills.listForBot(botId),
-        enable: (botId, name) => {
-          skills.enable(botId, name);
+        list: async (botId) => skills.listForBot(botId),
+        enable: async (botId, name) => {
+          await skills.enable(botId, name);
         },
-        disable: (botId, name) => {
-          skills.disable(botId, name);
+        disable: async (botId, name) => {
+          await skills.disable(botId, name);
         },
       },
       localSkills: {
-        list: () => localSkills.list().skills,
-        setEnabled: (name, enabled) => {
-          localSkills.setEnabled({ name, enabled });
+        list: async () => (await localSkills.list()).skills,
+        setEnabled: async (name, enabled) => {
+          await localSkills.setEnabled({ name, enabled });
         },
-        setBots: (name, botIds) => {
-          localSkills.setBots({ name, botIds });
+        setBots: async (name, botIds) => {
+          await localSkills.setBots({ name, botIds });
         },
       },
       environment: {
-        listInstalls: () => environment.listInstalls(),
+        listInstalls: async () => environment.listInstalls(),
         systemStatuses: () => environment.systemStatuses(),
       },
       sandbox: {
@@ -2650,36 +2773,36 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
       },
       allowlist: {
-        list: () => allowlist.list(),
+        list: async () => allowlist.list(),
       },
       oauthClients: {
-        count: () => apps.oauthClients.list().length,
+        count: async () => (await apps.oauthClients.list()).length,
       },
       fileGrants: {
-        countForBot: (botId) => grants.countActiveForBot(botId),
+        countForBot: async (botId) => grants.countActiveForBot(botId),
       },
       schedules: {
-        countForBot: (botId) => linkCounts.schedules(botId),
+        countForBot: async (botId) => linkCounts.schedules(botId),
       },
       watches: {
-        countForBot: (botId) => linkCounts.watches(botId),
+        countForBot: async (botId) => linkCounts.watches(botId),
       },
       triggers: {
-        countForBot: (botId) => linkCounts.triggers(botId),
+        countForBot: async (botId) => linkCounts.triggers(botId),
       },
       // D96：remoteHub 在后面才构造，闭包晚绑定（读快照时它已就位）。
       remote: {
-        devices: () =>
+        devices: async () =>
           services.remote === null
             ? []
-            : services.remote.devices().devices.map((device) => ({
+            : (await services.remote.devices()).devices.map((device) => ({
                 online: device.online === true,
                 revoked: device.revokedAt !== null,
               })),
       },
       taint,
       publish: (event, payload) => events.emit(event as never, payload as never),
-      wake: (input) =>
+      wake: async (input) =>
         orchestrator.deliverEventToBot(
           input.botId,
           input.conversationId,
@@ -2705,7 +2828,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       skills: {
         skills,
         environment: {
-          depAvailable: (dep) => environment.depAvailable(dep),
+          depAvailable: async (dep) => environment.depAvailable(dep),
         },
         enhancedSandbox: {
           available: enhancedAvailability.available,
@@ -2713,6 +2836,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         logger,
       },
       mcp: {
+        db: mainDb,
         settings,
         mcpb,
         mcp,
@@ -2741,19 +2865,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // P2 注入模型：注入模型写路径的插件目录（store 行存在且 installed 才算已安装）。
     // D124 P4：内置只读目录插件（不入 `plugins` 表）也算已安装——目录在即在，
     // Bot 才能把官方数据插件（阿里云百炼 / 火山方舟）加进 plugin_ids 并勾选条目。
-    const pluginInstalled = (id: string): boolean => {
+    const pluginInstalled = async (id: string): Promise<boolean> => {
       if (builtinPlugins.get(id) !== null) return true;
-      const row = pluginStore.get(id);
+      const row = await pluginStore.get(id);
       return row !== null && row.state === 'installed';
     };
     bots.attachPluginDirectory({ installed: pluginInstalled });
     projects.attachPluginDirectory({ installed: pluginInstalled });
     // 连接器 slug 的属主插件查询（forBot 的可见性过滤用；账本即事实来源）。
-    connectedApps.attachPluginOwnerOf((connectorSlug) =>
+    await connectedApps.attachPluginOwnerOf(async (connectorSlug) =>
       plugins.ownerOf('connector', connectorSlug),
     );
-    skills.attachPublicUninstallGuard((name) => {
-      if (plugins.ownerOf('skill', name) !== null) {
+    skills.attachPublicUninstallGuard(async (name) => {
+      if ((await plugins.ownerOf('skill', name)) !== null) {
         throw new AppError(
           'PLUGIN_MANAGED',
           `技能「${name}」由插件管理，请在扩展中心「已安装」里卸载该插件`,
@@ -2834,18 +2958,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       secrets: {
         // P1-2 更新的 user_config 预校验：必填敏感字段已有存值即视为满足；
         // D105 插件 config 的敏感值落 secrets（setValue/removeValue）。
-        hasValue: (name) => secrets.hasValue(name),
+        hasValue: async (name) => secrets.hasValue(name),
         // commandEnvFor：敏感 config 值现解现注 + 注入值登记进 redact 名单。
-        getValue: (name) => secrets.getValue(name),
+        getValue: async (name) => secrets.getValue(name),
         registerRedactValue: (value) => secrets.registerRedactValue(value),
-        setValue: (name, value) => secrets.setValue(name, value),
-        removeValue: (name) => secrets.removeValue(name),
+        setValue: async (name, value) => secrets.setValue(name, value),
+        removeValue: async (name) => secrets.removeValue(name),
         // D125 收口审查：卸载 / 安装回滚按插件作用域前缀清 config + 实例 secret。
-        names: () => secrets.names(),
+        names: async () => secrets.names(),
       },
       instanceStore: pluginInstanceStore,
       // P3：instanceCounts.mail 的口径是 mail_accounts 里的活跃账号（软删 / 无主不算）。
-      mailInstanceCount: (pluginId) => mailService?.store.countActiveForPlugin(pluginId) ?? 0,
+      mailInstanceCount: async (pluginId) =>
+        (await mailService?.store.countActiveForPlugin(pluginId)) ?? 0,
       pluginsDir: paths.pluginsDir,
       pluginDataDir: paths.pluginDataDir,
       appVersion: options.appVersion ?? '0.0.0',
@@ -2876,11 +3001,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       pluginStore,
       store: pluginInstanceStore,
       secrets: {
-        hasValue: (name) => secrets.hasValue(name),
-        getValue: (name) => secrets.getValue(name),
-        setValue: (name, value) => secrets.setValue(name, value),
-        removeValue: (name) => secrets.removeValue(name),
-        names: () => secrets.names(),
+        hasValue: async (name) => secrets.hasValue(name),
+        getValue: async (name) => secrets.getValue(name),
+        setValue: async (name, value) => secrets.setValue(name, value),
+        removeValue: async (name) => secrets.removeValue(name),
+        names: async () => secrets.names(),
       },
       clock,
       logger,
@@ -2901,8 +3026,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       registry: plugins,
       instances: pluginInstanceStore,
       secrets: {
-        getValue: (name) => secrets.getValue(name),
-        names: () => secrets.names(),
+        getValue: async (name) => secrets.getValue(name),
+        names: async () => secrets.names(),
       },
       storage: pluginStorage,
       logger,
@@ -2917,12 +3042,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.pluginRuntime = pluginRuntime;
     // 停用 = kill switch 即时生效；卸载 / 回滚 = kill + 清 plugin_storage（61 §7）。
     plugins.attachRuntimeStop((pluginId) => pluginRuntime.dispose(pluginId));
-    plugins.attachRuntimeTeardown((pluginId) => {
+    plugins.attachRuntimeTeardown(async (pluginId) => {
       try {
         pluginRuntime.forget(pluginId);
       } finally {
         // 即使进程终止路径异常也清除插件 KV（卸载的硬承诺）。
-        pluginBridge.clearStorage(pluginId);
+        await pluginBridge.clearStorage(pluginId);
       }
     });
     // D124：条目仓库注入 MediaService（media → plugins 反向依赖经此断开）。条目解析
@@ -2932,8 +3057,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       createMediaEntrySource({
         registry: plugins,
         instances: pluginInstanceStore,
-        secrets: { getValue: (name) => secrets.getValue(name) },
-        botRuntimeOf: (botId) => bots.get(botId)?.profile.runtime ?? null,
+        secrets: { getValue: async (name) => secrets.getValue(name) },
+        botRuntimeOf: async (botId) => (await bots.get(botId))?.profile.runtime ?? null,
         logger,
         // D125：执行型插件的条目 → 托管适配器（PluginHost 代理）。
         hostedAdapterOf: (pluginId) => pluginRuntime.adapterFor(pluginId),
@@ -2944,11 +3069,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     pluginInstances.registerMaterializer(
       'mcp',
       createMcpMaterializer({
+        db: mainDb,
         settings,
         secrets: {
-          getValue: (name) => secrets.getValue(name),
-          setValue: (name, value) => secrets.setValue(name, value),
-          removeValue: (name) => secrets.removeValue(name),
+          getValue: async (name) => secrets.getValue(name),
+          setValue: async (name, value) => secrets.setValue(name, value),
+          removeValue: async (name) => secrets.removeValue(name),
         },
         mcp,
         mcpb,
@@ -2958,15 +3084,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         // 配置完成即自动启用（连接 → 列工具 → 批准全部，fire-and-forget）：用户填完
         // token 等授权数据后无需手动复核，Bot 分配后立即可用。手动「测试 → 批准」保留。
         autoEnable: (serverId, trigger) => appConnections.enableAllTools({ serverId, trigger }),
-        tierOf: (pluginId) => pluginStore.get(pluginId)?.tier ?? null,
+        tierOf: async (pluginId) => (await pluginStore.get(pluginId))?.tier ?? null,
         logger,
       }),
     );
-    reconcileMcpInstanceRows(pluginInstances, settings, logger);
+    await reconcileMcpInstanceRows(pluginInstances, settings, logger);
     // 卸载清洗引用面：Bot 的 plugin_ids 与项目叠加授权（写路径保持严格校验）。
-    plugins.attachReferenceCleanup((pluginId) => {
-      bots.removePluginFromAll(pluginId);
-      projects.removePluginFromAll(pluginId);
+    plugins.attachReferenceCleanup(async (pluginId) => {
+      await bots.removePluginFromAll(pluginId);
+      await projects.removePluginFromAll(pluginId);
     });
     // D104 P1-3：Bot 只能检索官方认证插件、只能出确认卡（不自己安装）。
     const pluginInstallRequests = new PluginInstallRequests({
@@ -2988,15 +3114,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         ? { taskAutoRetryDelaysMs: options.taskAutoRetryDelaysMs }
         : {}),
       // D112 P2：微应用进度摘要注入下一轮（55 §8.5）。
-      microAppSummariesFor: (conversationId) => {
+      microAppSummariesFor: async (conversationId) => {
         const titleByWidget = new Map(
-          mainDb
-            .prepare('select id, title from widgets')
-            .all()
+          (await mainDb.prepare('select id, title from widgets').all())
             .map((row) => row as { id: string; title: string })
             .map((row) => [row.id, row.title] as const),
         );
-        return microAppStore.contextForConversation(conversationId).map((entry) => ({
+        return (await microAppStore.contextForConversation(conversationId)).map((entry) => ({
           widgetId: entry.widgetId,
           title: titleByWidget.get(entry.widgetId) ?? entry.widgetId,
           headline: entry.headline,
@@ -3021,9 +3145,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       usage,
       // D151：压缩阈值按最近 turn run 的 provider/model 查模型目录里的上下文窗口
       // （与 `rpc/bindings.ts` 的 tasks.usage 同一解析口径）；查不到留 null。
-      resolveContextWindow: (provider, model) => {
+      resolveContextWindow: async (provider, model) => {
         try {
-          const info = providers.list().find((entry) => entry.id === provider);
+          const info = (await providers.list()).find((entry) => entry.id === provider);
           const found = info?.models.find((entry) => entry.id === model);
           return found !== undefined ? found.contextWindow : null;
         } catch {
@@ -3060,13 +3184,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       appUi,
       widgets: {
         craft: (input) => widgetCraft.craft(input),
-        publish: (input) => widgetService.publish(input),
-        readState: (input) => widgetService.readState(input),
-        readDiagnostics: (input) => {
+        publish: async (input) => widgetService.publish(input),
+        readState: async (input) => widgetService.readState(input),
+        readDiagnostics: async (input) => {
           // 归属校验（只能读自己 Bot 的微应用）+ 24h 聚合（§9.4 的按需读）。
-          const owned = widgetService
-            .listForBot(input.botId)
-            .some((item) => item.widgetId === input.widgetId);
+          const owned = (await widgetService.listForBot(input.botId)).some(
+            (item) => item.widgetId === input.widgetId,
+          );
           if (!owned) {
             return {
               ok: false,
@@ -3074,7 +3198,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               code: 'FORBIDDEN' as const,
             };
           }
-          const result = microAppStore.diagnosticsRead(input.widgetId);
+          const result = await microAppStore.diagnosticsRead(input.widgetId);
           const entries =
             result.entries.length === 0
               ? '（最近 24 小时没有运行问题记录）'
@@ -3090,19 +3214,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       widgetCraft,
       skills: {
         // P2 注入模型：orchestrator 传入本次 run 的有效启用集，透传给技能装配。
-        promptSection: (botId, extraPluginIds) => skills.promptSection(botId, extraPluginIds),
-        readableDirs: (botId, extraPluginIds) => skills.readableDirs(botId, extraPluginIds),
+        promptSection: async (botId, extraPluginIds) => skills.promptSection(botId, extraPluginIds),
+        readableDirs: async (botId, extraPluginIds) => skills.readableDirs(botId, extraPluginIds),
         // 技能生成 loop 需要内置模型（2026-11 修订：后台整理恒内置）；没有时
         // 登记前直接告诉 Bot，而不是回「已登记」后静默不做。
-        requestAuthoring: (input) => {
-          if (llmRouter.resolveForBot(input.botId, 'skill_authoring') === null) {
+        requestAuthoring: async (input) => {
+          if ((await llmRouter.resolveForBot(input.botId, 'skill_authoring')) === null) {
             return {
               ok: false,
               message:
                 '需要内置模型：技能生成在后台起草并验证，当前没有配置内置模型，未登记。可以把做法直接告诉用户，或请用户先在设置中配置模型。',
             };
           }
-          return skills.requestAuthoring(input);
+          return await skills.requestAuthoring(input);
         },
       },
       wiki: {
@@ -3116,14 +3240,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             id: entry.id,
             createdBy: entry.createdBy,
           })),
-        botName: (botId) => bots.get(botId)?.name ?? null,
-        projectContext: (conversationId) => {
-          const conversation = conversations.get(conversationId);
+        botName: async (botId) => (await bots.get(botId))?.name ?? null,
+        projectContext: async (conversationId) => {
+          const conversation = await conversations.get(conversationId);
           if (conversation === null || conversation.type !== 'project') return null;
           return {
             conversationId,
             leadBotId: conversation.leadBotId ?? null,
-            memberBotIds: conversations.memberBotIds(conversationId),
+            memberBotIds: await conversations.memberBotIds(conversationId),
           };
         },
       },
@@ -3136,7 +3260,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       handover: handoverFacade,
       todos: todoFacade,
       workbench: workbenchFacade,
-      cardContext: (conversationId) => boardService?.cardContext(conversationId) ?? null,
+      cardContext: async (conversationId) =>
+        (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
       browser: services.browserRpc,
       // D105：任务 loop 的 computer_* 工具组（orchestrator 预查设置 + capabilities）。
@@ -3156,7 +3281,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         : {}),
     });
     // W3（D78）: a user revocation interrupts the affected running tasks (turns are not).
-    revocations.on((event) => orchestrator.tasks.interruptForRevocation(event));
+    revocations.on(async (event) => orchestrator.tasks.interruptForRevocation(event));
     // P10 schedule domain: timer + guardrails + catch-up; deliveries go via
     // the orchestrator mailboxes and commitment lookups via the memory service.
     const schedules = new ScheduleService({
@@ -3190,9 +3315,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       conversations,
       schedules,
       dispatcher: {
-        dispatch: (input) => orchestrator.dispatchWorkbenchMessage(input),
-        dispatchUpdate: (input) => orchestrator.dispatchWorkbenchUpdate(input),
-        hasTurnModel: (botId) => orchestrator.hasTurnModel(botId),
+        dispatch: async (input) => orchestrator.dispatchWorkbenchMessage(input),
+        dispatchUpdate: async (input) => orchestrator.dispatchWorkbenchUpdate(input),
+        hasTurnModel: async (botId) => orchestrator.hasTurnModel(botId),
       },
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       publish: publishEvent,
@@ -3207,10 +3332,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       todos,
       conversations,
       bots,
-      approvals: { pendingCount: (conversationId) => approvals.pendingCount(conversationId) },
+      approvals: { pendingCount: async (conversationId) => approvals.pendingCount(conversationId) },
       tasks: {
-        activeOf: (conversationId) =>
-          orchestrator.tasks.activeViews(conversationId).map((view) => ({
+        activeOf: async (conversationId) =>
+          (await orchestrator.tasks.activeViews(conversationId)).map((view) => ({
             status: view.status,
             queueReason: view.queueReason,
             awaitingInput: view.awaitingInput,
@@ -3218,8 +3343,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       timeZone: workbenchTimeZone,
       schedules: {
-        cancelForTodo: (todoId) => {
-          for (const row of schedules.store.listActiveForTodo(todoId)) schedules.cancel(row.id);
+        cancelForTodo: async (todoId) => {
+          for (const row of await schedules.store.listActiveForTodo(todoId))
+            await schedules.cancel(row.id);
         },
       },
       deleteConversation: (id) => {
@@ -3241,20 +3367,21 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // deleted conversation's cascade) leaves its todo `scheduled` without a schedule: reconcile.
     // Only workbench rows matter, and a burst of events in one tick collapses into one pass.
     let reconcileQueued = false;
+    // The event bus neither awaits nor sees past a listener's first await, so
+    // each step that can reject carries its own error exit.
     events.on('schedules.changed', ({ scheduleId }) => {
-      if (schedules.store.get(scheduleId)?.origin !== 'workbench') return;
-      if (reconcileQueued) return;
-      reconcileQueued = true;
-      queueMicrotask(() => {
-        reconcileQueued = false;
-        try {
-          todos.reconcile();
-        } catch (error) {
-          logger.warn(
-            { error: error instanceof Error ? error.message : String(error) },
-            'todo reconcile after schedules.changed failed',
-          );
-        }
+      void (async () => {
+        if ((await schedules.store.get(scheduleId))?.origin !== 'workbench') return;
+        if (reconcileQueued) return;
+        reconcileQueued = true;
+        queueMicrotask(() => {
+          reconcileQueued = false;
+          void todos.reconcile().catch((error) => {
+            warnQuietly('todo reconcile after schedules.changed failed', error);
+          });
+        });
+      })().catch((error) => {
+        warnQuietly('todo reconcile after schedules.changed failed', error);
       });
     });
     // 应用状态提示（邮件连接中断、监看被暂停…）：推给界面弹一条轻量提示，不落库。
@@ -3282,12 +3409,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       messages,
       jobs,
       fetcher: services.browserRpc,
-      profileKeyFor: (botId) => browserProfiles.profileKeyFor(botId),
-      allowLoopback: (conversationId) => {
-        const workdir = workdirRuntime.boundWorkdir(conversationId);
+      profileKeyFor: async (botId) => browserProfiles.profileKeyFor(botId),
+      allowLoopback: async (conversationId) => {
+        const workdir = await workdirRuntime.boundWorkdir(conversationId);
         return workdir !== null && workdir.status === 'available';
       },
-      deliverAlert: (input) => orchestrator.deliverWatchAlertToBot(input),
+      deliverAlert: async (input) => orchestrator.deliverWatchAlertToBot(input),
       publish: (event, payload) => events.emit(event as never, payload as never),
       notice: publishAppNotice,
     });
@@ -3310,9 +3437,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       version: options.appVersion ?? null,
     });
     triggerService = triggers;
-    linkCounts.schedules = (botId) => schedules.listActiveForBot(botId).length;
-    linkCounts.watches = (botId) => watches.listLiveForBot(botId).length;
-    linkCounts.triggers = (botId) => triggers.countLiveForBot(botId);
+    linkCounts.schedules = async (botId) => (await schedules.listActiveForBot(botId)).length;
+    linkCounts.watches = async (botId) => (await watches.listLiveForBot(botId)).length;
+    linkCounts.triggers = async (botId) => triggers.countLiveForBot(botId);
     const mail = new MailService({
       db: mainDb,
       clock,
@@ -3325,7 +3452,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       taint,
       requestApproval: (identity, kind, payload, options) =>
         approvals.request(identity, kind, payload, options),
-      deliverAlert: (input) => orchestrator.deliverMailAlertToBot(input),
+      deliverAlert: async (input) => orchestrator.deliverMailAlertToBot(input),
       // 62.07 §3 / 62.11 C13：入站提醒的通知对象（通道 owner → 对应主体直聊）。
       ...(options.principals !== undefined ? { principals: options.principals } : {}),
       publishAccount: (account, accountId) =>
@@ -3336,11 +3463,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // P3：实例账号的密码 secret 名 / 轮询边界 / 归属展示都向插件层解析（端口注入，
       // mail 不 import 插件模块）。实例账号密码的单一事实来源是实例 secret。
       instanceOwner: {
-        ownerOf: (instanceId) => {
-          const owner = pluginInstances.ownerOf(instanceId);
+        ownerOf: async (instanceId) => {
+          const owner = await pluginInstances.ownerOf(instanceId);
           return owner === null ? null : { pluginId: owner.pluginId };
         },
-        pluginName: (pluginId) => plugins.displayNameOf(pluginId),
+        pluginName: async (pluginId) => plugins.displayNameOf(pluginId),
         passwordSecretName: (pluginId, instanceId) =>
           pluginInstanceSecretName(pluginId, instanceId, 'password'),
         pollBounds: async (pluginId) => {
@@ -3355,12 +3482,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
       },
     });
-    mail.start();
+    await mail.start();
     mailService = mail;
     // P3：邮件 materializer 落地（实例 = 邮箱账号）。注册在 mail 构造之后（materializer
     // 持有 mail 引用）；DEV-065 的启动对账：实例行存在而账号缺失时清掉孤儿实例行。
     pluginInstances.registerMaterializer('mail', createMailMaterializer(mail));
-    reconcileMailInstanceRows(pluginInstances, mail, logger);
+    await reconcileMailInstanceRows(pluginInstances, mail, logger);
     // D107（54 号文档）：IM 通道（实例 = IM 账号；首发 ilink = 个人微信）。
     // 转发器订阅 message.created：只做「入队 im_forward」，core 内订阅，无窗口依赖。
     const im = new ImService({
@@ -3373,20 +3500,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       messages,
       jobs,
       taint,
-      deliverAlert: (input) => orchestrator.deliverImAlertToBot(input),
+      deliverAlert: async (input) => orchestrator.deliverImAlertToBot(input),
       // 62.07 §3 / 62.11 C13：入站提醒的通知对象（通道 owner → 对应主体直聊）。
       ...(options.principals !== undefined ? { principals: options.principals } : {}),
       publishAccount: (accountId) => events.emit('im.account_updated', { accountId }),
       publishMessage: (message) =>
         events.emit('message.created', { conversationId: message.conversationId, message }),
       notice: publishAppNotice,
-      recordEgress: (detail) => audit.recordSystem('im_forward', detail),
+      recordEgress: async (detail) => audit.recordSystem('im_forward', detail),
       instanceOwner: {
-        ownerOf: (instanceId) => {
-          const owner = pluginInstances.ownerOf(instanceId);
+        ownerOf: async (instanceId) => {
+          const owner = await pluginInstances.ownerOf(instanceId);
           return owner === null || owner.kind !== 'im' ? null : { pluginId: owner.pluginId };
         },
-        pluginName: (pluginId) => plugins.displayNameOf(pluginId),
+        pluginName: async (pluginId) => plugins.displayNameOf(pluginId),
         botTokenSecretName: (pluginId, instanceId) =>
           pluginInstanceSecretName(pluginId, instanceId, 'bot_token'),
       },
@@ -3394,69 +3521,73 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         create: (pluginId, values, kind) => pluginInstances.create(pluginId, values, kind),
         update: (id, values) => pluginInstances.update(id, values),
       },
-      pluginEnabledForBot: (botId, pluginId) => {
-        const bot = bots.get(botId);
+      pluginEnabledForBot: async (botId, pluginId) => {
+        const bot = await bots.get(botId);
         return bot?.profile.runtime.plugin_ids?.includes(pluginId) ?? false;
       },
     });
-    im.start();
+    await im.start();
     const imForwarder = new ImForwarder({ im, conversations, logger });
     // 项目组插件连接授权的属主校验（D105 P2 扩展）：把各类连接 refId 解析回插件 id。
     // 写入 RPC（projects.plugins.setConnections）用它拒绝跨插件 / 不存在的 refId。
     projects.attachConnectionDirectory({
-      ownerOf: (kind, refId) => {
+      ownerOf: async (kind, refId) => {
         if (kind === 'mail') {
           try {
-            return mail.get(refId).pluginId ?? null;
+            return (await mail.get(refId)).pluginId ?? null;
           } catch {
             return null;
           }
         }
         if (kind === 'im') {
-          return im.listAccounts().find((account) => account.id === refId)?.pluginId ?? null;
+          return (
+            (await im.listAccounts()).find((account) => account.id === refId)?.pluginId ?? null
+          );
         }
         if (kind === 'mcp') {
-          const owner = pluginInstances.ownerOf(refId);
+          const owner = await pluginInstances.ownerOf(refId);
           return owner !== null && owner.kind === 'mcp' ? owner.pluginId : null;
         }
         // 临时行（授权流程未走完的 scratch）不算账号，不可被授权（复审 M3-b）：它的三条
         // 删除路径都绕过 disconnector，授权行会留下且不会自愈。
-        return connectedApps.pluginOwnerOfConnection(refId);
+        return await connectedApps.pluginOwnerOfConnection(refId);
       },
     });
     events.on('message.created', (payload) => {
-      imForwarder.handleMessage(payload.message);
+      void imForwarder.handleMessage(payload.message).catch((error) => {
+        warnQuietly('im forwarder dispatch failed', error);
+      });
     });
     // IM materializer 落地（实例 = IM 账号）+ 启动对账（同 mail 的 DEV-065 纪律）。
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
-    reconcileImInstanceRows(pluginInstances, im, logger);
+    await reconcileImInstanceRows(pluginInstances, im, logger);
     // 2026-11-03（51 号文档 §15.8）：插件启用说明 + 激活变化通报。用户停手 30 秒后把
     // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot：全部就绪时
     // Bot 静默，有遗漏（没连账号 / 添加了账号没勾选绑定）时 Bot 主动提醒用户。
     const pluginBotNotice = new PluginBotNotice({
       timers: options.timers ?? realTimerScheduler,
       logger,
-      enabledPluginIds: (botId) => bots.get(botId)?.profile.runtime.plugin_ids ?? [],
-      snapshot: (botId, pluginIds) => {
-        const summaries = new Map(plugins.list().map((plugin) => [plugin.id, plugin]));
-        const bot = bots.get(botId);
+      enabledPluginIds: async (botId) => (await bots.get(botId))?.profile.runtime.plugin_ids ?? [],
+      snapshot: async (botId, pluginIds) => {
+        const summaries = new Map((await plugins.list()).map((plugin) => [plugin.id, plugin]));
+        const bot = await bots.get(botId);
         const boundSlugs = new Set<string>();
         let unavailableConnections = 0;
         for (const connectionId of bot?.profile.runtime.app_connection_ids ?? []) {
-          const connection = apps.store.get(connectionId);
+          const connection = await apps.store.get(connectionId);
           if (connection === null) continue;
           if (isExposableStatus(connection.status)) boundSlugs.add(connection.connectorId);
           else unavailableConnections += 1;
         }
         // 连接器 slug 的属主（账本之外再读目录：内置插件不进账本）。
         const connectorOwners = new Map<string, string>();
-        for (const entry of connectorCatalog.list()) {
+        for (const entry of await connectorCatalog.list()) {
           const slug = connectorMetaOf(entry).slug;
-          const owner = connectorCatalog.pluginIdOf(slug);
+          const owner = await connectorCatalog.pluginIdOf(slug);
           if (owner !== null) connectorOwners.set(slug, owner);
         }
-        const mailAccounts = mailService?.list() ?? [];
-        const imAccounts = im.listAccounts();
+        const mailAccounts = (await mailService?.list()) ?? [];
+        const imAccounts = await im.listAccounts();
         const enabled: PluginActivationEntry[] = [];
         for (const id of pluginIds) {
           const plugin = summaries.get(id);
@@ -3518,16 +3649,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           // P4-M2：mcp 实例 = 工具服务，注入 = 插件启用 ∧ 本 Bot 在插件卡里勾选
           // 授权（`mcp_server_ids`）；固定投影贡献（counts.mcp）随启用自动可用，无需此步。
           if (plugin.providesInstances.includes('mcp')) {
-            const instanceServerIds = settings
-              .get()
-              .mcpServers.filter(
+            const instanceServerIds = (await settings.get()).mcpServers
+              .filter(
                 (server) => server.source?.kind === 'instance' && server.source.pluginId === id,
               )
               .map((server) => server.id);
             if (instanceServerIds.length === 0) {
               reasons.push('尚未添加任何工具服务');
             } else {
-              const selected = new Set(bots.get(botId)?.profile.runtime.mcp_server_ids ?? []);
+              const selected = new Set(
+                (await bots.get(botId))?.profile.runtime.mcp_server_ids ?? [],
+              );
               if (!instanceServerIds.some((serverId) => selected.has(serverId))) {
                 reasons.push('已添加工具服务，但未在插件卡里勾选授权给本 Bot');
               }
@@ -3543,23 +3675,25 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         }
         return { enabled };
       },
-      displayNameOf: (pluginId) => plugins.displayNameOf(pluginId) ?? pluginId,
-      conversationFor: (botId) => {
+      displayNameOf: async (pluginId) => (await plugins.displayNameOf(pluginId)) ?? pluginId,
+      conversationFor: async (botId) => {
         try {
           // 没有直聊时创建一个（与 wiki 入库同口径）：提醒必须有落点，否则用户
           // 修好绑定之前永远不会知道 Bot 需要什么。
-          return conversations.openDirect(botId).conversation.id;
+          return (await conversations.openDirect(botId)).conversation.id;
         } catch {
           return null;
         }
       },
-      deliver: ({ botId, conversationId, event, text }) => {
+      deliver: async ({ botId, conversationId, event, text }) => {
         if (servicesClosed.closed) return;
-        orchestrator.deliverEventToBot(botId, conversationId, event, text, { internal: true });
+        await orchestrator.deliverEventToBot(botId, conversationId, event, text, {
+          internal: true,
+        });
       },
     });
     // 重启基线：已启用的插件不算这一轮新增，只有真实变化才通报。
-    for (const bot of bots.listActive()) {
+    for (const bot of await bots.listActive()) {
       pluginBotNotice.hydrate(bot.id, bot.profile.runtime.plugin_ids ?? []);
     }
     services.pluginBotNotice = pluginBotNotice;
@@ -3572,7 +3706,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         bot.profile.runtime.plugin_ids ?? [],
         bot.profile.runtime.app_connection_ids,
       ]);
-    for (const bot of bots.listActive()) noticeRuntime.set(bot.id, noticeRuntimeKey(bot));
+    for (const bot of await bots.listActive()) noticeRuntime.set(bot.id, noticeRuntimeKey(bot));
     events.on('bot.updated', ({ bot }) => {
       const next = noticeRuntimeKey(bot);
       const previous = noticeRuntime.get(bot.id);
@@ -3587,20 +3721,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     // D88 Bot 资产移交：适配器框架 + 宿主（移交卡、确定性执行、恢复）。
     const handoverBotWriter: HandoverBotWriter = {
-      get: (botId) => bots.get(botId),
-      updateProfile: (botId, mutate) => {
-        const updated = bots.update(botId, mutate(bots.getOrThrow(botId).profile));
+      get: async (botId) => bots.get(botId),
+      updateProfile: async (botId, mutate) => {
+        const updated = await bots.update(botId, mutate((await bots.getOrThrow(botId)).profile));
         events.emit('bot.updated', { bot: updated });
         return updated;
       },
     };
-    const handoverRevoke = (serverId: string, botIds: string[]): void => {
-      const count = revocations.emit({ scope: 'mcp', botIds, serverId });
+    const handoverRevoke = async (serverId: string, botIds: string[]): Promise<void> => {
+      const count = await revocations.emit({ scope: 'mcp', botIds, serverId });
       if (count > 0) {
         events.emit('tasks.interrupted', { count, reason: 'permission_revoked', scope: 'mcp' });
       }
     };
-    const handoverModelOptions = () => chatModelOptions(providers.list());
+    const handoverModelOptions = async () => chatModelOptions(await providers.list());
     // 换外部智能体时的规则与 bots.update / 新建 Bot 同源（目录、默认权限档）。
     const handoverAgents: HandoverAgentPolicy = {
       selectable: (agentId) => {
@@ -3616,25 +3750,29 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     };
     // P1：记忆按条复制、承诺随定时任务迁移（每个 Bot 一个 memory.db，按 Bot 取库）。
     const handoverMemory: HandoverMemoryPort = {
-      get: (botId, itemId) => memory.getItemFor(botId, itemId),
-      activeItems: (botId) => memory.activeItemsFor(botId),
-      search: (botId, query, limit) => memory.searchActiveFor(botId, query, limit),
-      findCopy: (botId, handoverId, fromItemId) =>
+      get: async (botId, itemId) => memory.getItemFor(botId, itemId),
+      activeItems: async (botId) => memory.activeItemsFor(botId),
+      search: async (botId, query, limit) => memory.searchActiveFor(botId, query, limit),
+      findCopy: async (botId, handoverId, fromItemId) =>
         memory.findHandoverCopy(botId, handoverId, fromItemId),
-      activeWithContent: (botId, content) => memory.activeWithContentFor(botId, content),
-      insertCopy: (botId, item) => memory.insertHandoverCopy(botId, item),
+      activeWithContent: async (botId, content) => memory.activeWithContentFor(botId, content),
+      insertCopy: async (botId, item) => memory.insertHandoverCopy(botId, item),
       embed: (botId, item) => memory.embedItem(botId, item),
-      voidCommitment: (botId, itemId) => memory.voidCommitment(botId, itemId),
+      voidCommitment: async (botId, itemId) => memory.voidCommitment(botId, itemId),
     };
     const handoverConversations = {
-      get: (conversationId: string) => conversations.get(conversationId),
-      memberBotIds: (conversationId: string) => conversations.memberBotIds(conversationId),
+      get: async (conversationId: string) => conversations.get(conversationId),
+      memberBotIds: async (conversationId: string) => conversations.memberBotIds(conversationId),
       // 62.11 C3: the owner scopes the opened chat per principal (the handover's
       // source conversation owner); omitted = the single-user chat.
-      directIdFor: (botId: string, ownerPrincipalId?: string | null) =>
-        conversations.openDirect(
-          botId,
-          ownerPrincipalId != null && ownerPrincipalId.length > 0 ? { ownerPrincipalId } : undefined,
+      directIdFor: async (botId: string, ownerPrincipalId?: string | null) =>
+        (
+          await conversations.openDirect(
+            botId,
+            ownerPrincipalId != null && ownerPrincipalId.length > 0
+              ? { ownerPrincipalId }
+              : undefined,
+          )
         ).conversation.id,
     };
     // Explicit annotation: the adapters' `ownerPrincipalOfHandover` closures
@@ -3657,82 +3795,85 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         new AppAdapter({
           bots: handoverBotWriter,
           connections: apps.store,
-          appName: (connectionId) => connectedApps.view(connectionId)?.appName ?? null,
+          appName: async (connectionId) =>
+            (await connectedApps.view(connectionId))?.appName ?? null,
           revoke: handoverRevoke,
         }),
         new McpAdapter({
           bots: handoverBotWriter,
-          servers: () => settings.get().mcpServers,
+          servers: async () => (await settings.get()).mcpServers,
           revoke: handoverRevoke,
         }),
         new MailAdapter({
           mail: {
-            accountsForBot: (botId) => mail.accountsForBot(botId),
-            boundBotIds: (accountId) =>
-              mail.store.get(accountId) === null
+            accountsForBot: async (botId) => mail.accountsForBot(botId),
+            boundBotIds: async (accountId) =>
+              (await mail.store.get(accountId)) === null
                 ? null
-                : mail.store.bindings(accountId).map((binding) => binding.botId),
-            addBinding: (accountId, botId) => mail.addBinding(accountId, botId),
-            removeBinding: (accountId, botId) => mail.removeBinding(accountId, botId),
-            retargetPendingAlerts: (accountId, fromBotId, toBotId) =>
+                : (await mail.store.bindings(accountId)).map((binding) => binding.botId),
+            addBinding: async (accountId, botId) => mail.addBinding(accountId, botId),
+            removeBinding: async (accountId, botId) => mail.removeBinding(accountId, botId),
+            retargetPendingAlerts: async (accountId, fromBotId, toBotId) =>
               mail.retargetPendingAlerts(accountId, fromBotId, toBotId),
           },
         }),
         new ScheduleAdapter({
           todos: {
-            onScheduleTransferred: (moved) => todos.onScheduleTransferred(moved),
+            onScheduleTransferred: async (moved) => todos.onScheduleTransferred(moved),
             isBoardTodo: (todoId) => todos.isBoardTodo(todoId),
           },
           schedules: {
-            listActiveForBot: (botId) => schedules.listActiveForBot(botId),
-            get: (scheduleId) => schedules.store.get(scheduleId),
-            transferTo: (scheduleId, target) => schedules.transferTo(scheduleId, target),
-            transferredTo: (scheduleId, botId) => schedules.transferredTo(scheduleId, botId),
+            listActiveForBot: async (botId) => schedules.listActiveForBot(botId),
+            get: async (scheduleId) => schedules.store.get(scheduleId),
+            transferTo: async (scheduleId, target) => schedules.transferTo(scheduleId, target),
+            transferredTo: async (scheduleId, botId) => schedules.transferredTo(scheduleId, botId),
             describeWhen: (row) => schedules.describeWhen(row),
           },
           conversations: handoverConversations,
           memory: handoverMemory,
           // 62.11 C3: transferred assets land in the target bot's chat of the
           // handover's source conversation owner.
-          ownerPrincipalOfHandover: (handoverId) =>
+          ownerPrincipalOfHandover: async (handoverId) =>
             handover.ownerPrincipalOfHandover(handoverId),
         }),
         new WatchAdapter({
           watches: {
-            listLiveForBot: (botId) => watches.listLiveForBot(botId),
-            get: (watchId) => watches.get(watchId),
-            countLiveForBot: (botId) => watches.countLiveForBot(botId),
-            transferTo: (watchId, target) => watches.transferTo(watchId, target),
+            listLiveForBot: async (botId) => watches.listLiveForBot(botId),
+            get: async (watchId) => watches.get(watchId),
+            countLiveForBot: async (botId) => watches.countLiveForBot(botId),
+            transferTo: async (watchId, target) => watches.transferTo(watchId, target),
             profileKeyFor: (botId) => watches.profileKeyFor(botId),
             allowsLoopback: (conversationId) => watches.allowsLoopback(conversationId),
           },
           conversations: handoverConversations,
-          ownerPrincipalOfHandover: (handoverId) =>
+          ownerPrincipalOfHandover: async (handoverId) =>
             handover.ownerPrincipalOfHandover(handoverId),
         }),
         new TriggerAdapter({
           triggers: {
-            listLiveForBot: (botId) => triggers.listLiveForBot(botId),
-            get: (triggerId) => triggers.get(triggerId),
-            countLiveForBot: (botId) => triggers.countLiveForBot(botId),
-            transferTo: (triggerId, target) => triggers.transferTo(triggerId, target),
+            listLiveForBot: async (botId) => triggers.listLiveForBot(botId),
+            get: async (triggerId) => triggers.get(triggerId),
+            countLiveForBot: async (botId) => triggers.countLiveForBot(botId),
+            transferTo: async (triggerId, target) => triggers.transferTo(triggerId, target),
             describe: (row) => triggers.describe(row),
           },
           conversations: handoverConversations,
-          ownerPrincipalOfHandover: (handoverId) =>
+          ownerPrincipalOfHandover: async (handoverId) =>
             handover.ownerPrincipalOfHandover(handoverId),
         }),
         new SkillAdapter({
           skills: {
-            privateEntries: (botId) =>
-              skills.listForBot(botId).filter((entry) => entry.scope === 'private'),
-            privateEntry: (botId, name) =>
-              skills.botSkillRow(botId, name) === null ? null : skills.entryFor(botId, name),
-            contentAvailable: (botId, name) => {
-              const row = skills.botSkillRow(botId, name);
-              return row !== null && skills.dirOf(row) !== null;
+            privateEntries: async (botId) =>
+              (await skills.listForBot(botId)).filter((entry) => entry.scope === 'private'),
+            privateEntry: async (botId, name) =>
+              (await skills.botSkillRow(botId, name)) === null
+                ? null
+                : await skills.entryFor(botId, name),
+            contentAvailable: async (botId, name) => {
+              const row = await skills.botSkillRow(botId, name);
+              return row !== null && (await skills.dirOf(row)) !== null;
             },
-            isHandoverCopy: (fromBotId, toBotId, name) =>
+            isHandoverCopy: async (fromBotId, toBotId, name) =>
               skills.isHandoverCopy(fromBotId, toBotId, name),
             copyForHandover: (input) => skills.copyForHandover(input),
           },
@@ -3762,12 +3903,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         }),
         new WidgetAdapter({
           widgets: {
-            candidates: (botId) => widgetService.handoverCandidates(botId),
-            conversationScopedCount: (botId) => widgetService.conversationScopedCount(botId),
-            findCopy: (widgetId, toBotId) => widgetService.findHandoverCopy(widgetId, toBotId),
-            blocker: (widgetId, toBotId, toName) =>
+            candidates: async (botId) => widgetService.handoverCandidates(botId),
+            conversationScopedCount: async (botId) => widgetService.conversationScopedCount(botId),
+            findCopy: async (widgetId, toBotId) =>
+              widgetService.findHandoverCopy(widgetId, toBotId),
+            blocker: async (widgetId, toBotId, toName) =>
               widgetService.handoverCopyBlocker(widgetId, toBotId, toName),
-            copy: (widgetId, toBotId, toName) =>
+            copy: async (widgetId, toBotId, toName) =>
               widgetService.copyForHandover(widgetId, toBotId, toName),
           },
         }),
@@ -3781,24 +3923,29 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         discard: (handoverId, toBotId) => wiki.discardHandoverLeftovers(handoverId, toBotId),
         sweep: (keep) => wiki.sweepHandoverLeftovers(keep),
       },
-      assetCounts: (botId) => ({
-        memory: memory.activeItemsFor(botId).length,
+      assetCounts: async (botId) => ({
+        memory: (await memory.activeItemsFor(botId)).length,
         wikiPages: wiki.pageStats(botId).length,
-        skills: skills.skillCount(botId),
-        widgets: widgetService.listForBot(botId).length,
+        skills: await skills.skillCount(botId),
+        widgets: (await widgetService.listForBot(botId)).length,
       }),
       publish: (event, payload) => events.emit(event as never, payload as never),
-      deliverEvent: (botId, conversationId, event, text, opts) =>
+      deliverEvent: async (botId, conversationId, event, text, opts) =>
         orchestrator.deliverEventToBot(botId, conversationId, event, text, opts),
     });
     handoverHost = handover;
     // Commitment linkage (docs/design/04-memory.md): a due-dated commitment
-    // creates a one-shot task; void / retracted cancels it. Internal events.
+    // creates a one-shot task; void / retracted cancels it. Internal events;
+    // the bus does not await its listeners, so each logs its own failure.
     events.on('memory.commitment_created', (payload) => {
-      schedules.onCommitmentCreated(payload);
+      void schedules.onCommitmentCreated(payload).catch((error) => {
+        warnQuietly('commitment schedule creation failed', error);
+      });
     });
     events.on('memory.commitment_invalidated', (payload) => {
-      schedules.onCommitmentInvalidated(payload.botId, payload.commitmentId);
+      void schedules.onCommitmentInvalidated(payload.botId, payload.commitmentId).catch((error) => {
+        warnQuietly('commitment schedule cancellation failed', error);
+      });
     });
     const lifecycle = new LifecycleService({
       paths,
@@ -3814,100 +3961,106 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       grants,
       abortRunsForConversation: (id) => orchestrator.abortRunsForConversation(id),
       abortRunsForBot: (id) => orchestrator.abortRunsForBot(id),
-      abortRunsForBotInConversation: (botId, conversationId) =>
+      abortRunsForBotInConversation: async (botId, conversationId) =>
         orchestrator.abortRunsForBotInConversation(botId, conversationId),
-      onProjectMemberRemoved: (botId, conversationId) =>
+      onProjectMemberRemoved: async (botId, conversationId) =>
         orchestrator.projectMemberRemoved(botId, conversationId),
       delegations: {
-        onConversationDeleted: (conversationId) =>
+        onConversationDeleted: async (conversationId) =>
           orchestrator.delegationsOnConversationDeleted(conversationId),
-        prepareBotDeletion: (botId) => orchestrator.delegationsOnBotDeleted(botId),
+        prepareBotDeletion: async (botId) => orchestrator.delegationsOnBotDeleted(botId),
       },
       // D73 P2: taint rows follow their conversation / the bot's own direct chats.
       taint: {
-        deleteForConversation: (conversationId) => taint.deleteForConversation(conversationId),
-        deleteForBotInConversations: (botId, ids) => taint.deleteForBotInConversations(botId, ids),
+        deleteForConversation: async (conversationId) =>
+          taint.deleteForConversation(conversationId),
+        deleteForBotInConversations: async (botId, ids) =>
+          taint.deleteForBotInConversations(botId, ids),
       },
       // D73 P1: the bot's persistent app-tool grants are revoked with the bot / its membership.
       appGrants: {
-        revokeForBot: (botId) => appToolGrants.revokeForBot(botId),
-        revokeForBotInConversation: (botId, conversationId) =>
+        revokeForBot: async (botId) => appToolGrants.revokeForBot(botId),
+        revokeForBotInConversation: async (botId, conversationId) =>
           appToolGrants.revokeForBotInConversation(botId, conversationId),
       },
       // git 远程操作的持续授权同上（本对话内 / 对该 Bot）。
       gitRemoteGrants: {
-        revokeForBot: (botId) => gitRemoteGrants.revokeForBot(botId),
-        revokeForBotInConversation: (botId, conversationId) =>
+        revokeForBot: async (botId) => gitRemoteGrants.revokeForBot(botId),
+        revokeForBotInConversation: async (botId, conversationId) =>
           gitRemoteGrants.revokeForBotInConversation(botId, conversationId),
       },
       // D72 P5: kept agent sessions die with their conversation / bot / membership.
       agentSessions: {
-        onConversationDeleted: (conversationId) =>
+        onConversationDeleted: async (conversationId) =>
           orchestrator.agentSessionsOnConversationDeleted(conversationId),
-        prepareBotDeletion: (botId) => orchestrator.agentSessionsOnBotDeleted(botId),
-        onProjectMemberRemoved: (botId, conversationId) =>
+        prepareBotDeletion: async (botId) => orchestrator.agentSessionsOnBotDeleted(botId),
+        onProjectMemberRemoved: async (botId, conversationId) =>
           orchestrator.agentSessionsOnProjectMemberRemoved(botId, conversationId),
       },
       memory: {
-        onConversationDeleted: (conversationId, memberBotIds) =>
+        onConversationDeleted: async (conversationId, memberBotIds) =>
           memory.onConversationDeleted(conversationId, memberBotIds),
-        onProjectMemberRemoved: (botId, conversationId) =>
+        onProjectMemberRemoved: async (botId, conversationId) =>
           memory.onProjectMemberRemoved(botId, conversationId),
-        prepareBotDeletion: (botId) => memory.prepareBotDeletion(botId),
-        memoryItemCount: (botId) => memory.memoryItemCount(botId),
+        prepareBotDeletion: async (botId) => memory.prepareBotDeletion(botId),
+        memoryItemCount: async (botId) => memory.memoryItemCount(botId),
       },
       skills: {
-        prepareBotDeletion: (botId) => skills.prepareBotDeletion(botId),
-        skillCount: (botId) => skills.skillCount(botId),
+        prepareBotDeletion: async (botId) => skills.prepareBotDeletion(botId),
+        skillCount: async (botId) => skills.skillCount(botId),
       },
       wiki: {
         prepareBotDeletion: (botId) => wiki.prepareBotDeletion(botId),
         prepareProjectDeletion: (projectId) => wiki.prepareProjectDeletion(projectId),
-        wikiPageCount: (botId) => wiki.pageCount({ kind: 'bot', id: botId }),
+        wikiPageCount: async (botId) => wiki.pageCount({ kind: 'bot', id: botId }),
       },
       wikiIndex: {
-        closeProject: (projectId) => wikiIndexes.closeProject(projectId),
+        closeProject: async (projectId) => wikiIndexes.closeProject(projectId),
       },
       schedules: {
-        deleteForConversation: (conversationId) => schedules.deleteForConversation(conversationId),
-        prepareBotDeletion: (botId) => schedules.prepareBotDeletion(botId),
-        cancelForBotInConversation: (botId, conversationId) =>
+        deleteForConversation: async (conversationId) =>
+          schedules.deleteForConversation(conversationId),
+        prepareBotDeletion: async (botId) => schedules.prepareBotDeletion(botId),
+        cancelForBotInConversation: async (botId, conversationId) =>
           schedules.cancelForBotInConversation(botId, conversationId),
       },
       // D90: todos fall back to draft when their executor / group / schedule's conversation goes.
       workbench: {
-        onConversationDeleting: (conversationId) => todos.onConversationDeleting(conversationId),
-        onExecutorChanged: () => todos.onExecutorChanged(),
+        onConversationDeleting: async (conversationId) =>
+          todos.onConversationDeleting(conversationId),
+        onExecutorChanged: async () => todos.onExecutorChanged(),
       },
       board: {
         onProjectDeleting: (projectId) => board.onProjectDeleting(projectId),
-        onMemberRemoved: (projectId, botId) => board.onMemberRemoved(projectId, botId),
-        onBotDeleting: (botId) => board.onBotDeleting(botId),
+        onMemberRemoved: async (projectId, botId) => board.onMemberRemoved(projectId, botId),
+        onBotDeleting: async (botId) => board.onBotDeleting(botId),
       },
       // W7: watches of a deleted conversation / bot (or a bot removed from the group) are removed.
       watches: {
-        deleteForConversation: (conversationId) => watches.deleteForConversation(conversationId),
-        prepareBotDeletion: (botId) => watches.prepareBotDeletion(botId),
-        removeForBotInConversation: (botId, conversationId) =>
+        deleteForConversation: async (conversationId) =>
+          watches.deleteForConversation(conversationId),
+        prepareBotDeletion: async (botId) => watches.prepareBotDeletion(botId),
+        removeForBotInConversation: async (botId, conversationId) =>
           watches.removeForBotInConversation(botId, conversationId),
       },
       // D146：触发器算 Bot 的个人资产，随对话 / Bot 删除清理、移出项目组即取消。
       triggers: {
-        deleteForConversation: (conversationId) => triggers.deleteForConversation(conversationId),
-        prepareBotDeletion: (botId) => triggers.prepareBotDeletion(botId),
-        cancelForBotInConversation: (botId, conversationId) =>
+        deleteForConversation: async (conversationId) =>
+          triggers.deleteForConversation(conversationId),
+        prepareBotDeletion: async (botId) => triggers.prepareBotDeletion(botId),
+        cancelForBotInConversation: async (botId, conversationId) =>
           triggers.cancelForBotInConversation(botId, conversationId),
       },
       mail: {
-        prepareBotDeletion: (botId) => mail.prepareBotDeletion(botId),
+        prepareBotDeletion: async (botId) => mail.prepareBotDeletion(botId),
       },
       // D107：删除 Bot 时清它的 IM 绑定（账号保留，同 mail）。
       im: {
-        prepareBotDeletion: (botId) => im.prepareBotDeletion(botId),
+        prepareBotDeletion: async (botId) => im.prepareBotDeletion(botId),
       },
       // D81: a deleted bot's widgets (conversation deletion cascades through the FK).
       widgets: {
-        prepareBotDeletion: (botId) => widgetService.deleteForBot(botId),
+        prepareBotDeletion: async (botId) => widgetService.deleteForBot(botId),
       },
       // P11: pages die with their conversation / bot; clearBotData also wipes
       // the partition and tombstones the bot against late ensurePage calls.
@@ -3947,8 +4100,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       paths,
       publish: (event, payload) => events.emit(event as never, payload as never),
       wiki,
-      wikiIndexFor: (owner) =>
-        owner.kind === 'bot' ? memory.storeFor(owner.id) : wikiIndexes.forProject(owner.id),
+      wikiIndexFor: async (owner) =>
+        owner.kind === 'bot'
+          ? await memory.storeFor(owner.id)
+          : await wikiIndexes.forProject(owner.id),
       schedules,
       watches,
       triggers,
@@ -3960,21 +4115,21 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
 
     lifecycleForBoard = lifecycle;
-    jobs.resetRunningToPending();
+    await jobs.resetRunningToPending();
     // Provider limits apply before recovery launches anything (re-queued
     // tasks, wake runs — D75 审查 LOW-5).
-    scheduler.setConcurrency(settings.get().providerConcurrency);
+    scheduler.setConcurrency((await settings.get()).providerConcurrency);
     // D75 W3 (design 30 §4.3): every status change of a task — whoever
     // publishes it (task host, executor, lease waits) — redraws its card.
     events.on('run.status', ({ run }) => {
       if (run.loopType === 'task') orchestrator.tasks.publishUpdate(run.id);
     });
     // D75 §7.4: task repair → blanket interruption → re-queue + reconciliation.
-    orchestrator.recoverInterrupted();
+    await orchestrator.recoverInterrupted();
     // D88: after the pending cards were cancelled above — cancelled cards close their
     // handovers, interrupted executions continue with their remaining items.
     try {
-      handover.recover();
+      await handover.recover();
     } catch (error) {
       warnQuietly('handover recovery failed', error);
     }
@@ -3982,18 +4137,16 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // wall-clock / token caps.
     taskSweepTimer = setInterval(() => {
       if (taskSweepTimer === null) return;
-      try {
-        orchestrator.tasks.sweep();
-      } catch (error) {
+      void orchestrator.tasks.sweep().catch((error) => {
         warnQuietly('task sweep failed', error);
-      }
+      });
     }, TASK_SETTLE_SWEEP_MS);
     taskSweepTimer.unref?.();
     // D70：存量用户（升级前已完成引导）没有管家——启动时幂等补建（不访谈，
     // 只发确定性欢迎语）。新用户的管家由引导完成时的 butler.ensure 建立。
-    if (settings.get().onboarding.completed) {
+    if ((await settings.get()).onboarding.completed) {
       try {
-        orchestrator.ensureButler();
+        await orchestrator.ensureButler();
       } catch (error) {
         logger.warn(
           { error: error instanceof Error ? error.message : String(error) },
@@ -4004,7 +4157,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // P06: installs never survive a restart — anything stuck `installing` is
     // a dead process's work. Doctor runs at startup and once a day
     // (docs/dev/phases/P06-environment.md 范围: 体检时机), both best-effort.
-    environment.recoverInterrupted();
+    await environment.recoverInterrupted();
     // D104: interrupted plugin installs / uninstalls are rolled back the same way, and
     // the installed+enabled plugins' runtime state (connector entries) is rebuilt. A
     // failure here must never keep core from starting — the list simply shows what is
@@ -4021,25 +4174,30 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 一律重算状态（更新带来的 usage 变化也在此覆盖）。放在 plugins.start() 之后，
     // 避免启动恢复 / 对账产生的广播误唤醒。
     events.on('plugins.changed', ({ ids }) => {
-      const affected = new Set(ids);
-      for (const bot of bots.listActive()) {
-        if ((bot.profile.runtime.plugin_ids ?? []).some((id) => affected.has(id))) {
-          pluginBotNotice.note(bot.id);
+      void (async () => {
+        const affected = new Set(ids);
+        for (const bot of await bots.listActive()) {
+          if ((bot.profile.runtime.plugin_ids ?? []).some((id) => affected.has(id))) {
+            pluginBotNotice.note(bot.id);
+          }
         }
-      }
+      })().catch((error) => {
+        warnQuietly('plugin change notice failed', error);
+      });
     });
     // 安装通报是 Bot 内部事务（事件自带 internal 标记）：照常触发 Bot 续任务，
     // 但不进用户可见对话。
     environment.setNotifier((botId, conversationId, event, text, opts) => {
       // System-approval / install callbacks can race stack.cleanup() (CI macOS
       // saw "database connection is not open" as an unhandled rejection after
-      // every test had already passed). Skip once services are closing.
+      // every test had already passed). Skip once services are closing, and
+      // keep the delivery off the environment manager's own flow.
       if (servicesClosed.closed) return;
-      try {
-        orchestrator.deliverEventToBot(botId, conversationId, event, text, opts);
-      } catch (error) {
-        warnQuietly('environment notify failed', error);
-      }
+      void orchestrator
+        .deliverEventToBot(botId, conversationId, event, text, opts)
+        .catch((error) => {
+          warnQuietly('environment notify failed', error);
+        });
     });
     const dailyDoctorTimer = setInterval(() => {
       if (servicesClosed.closed) return;
@@ -4055,16 +4213,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // job itself runs once per bot per local day after 03:00.
     const consolidationTimer = setInterval(() => {
       if (servicesClosed.closed) return;
-      try {
-        memory.enqueueDueConsolidations();
-      } catch (error) {
+      void memory.enqueueDueConsolidations().catch((error) => {
         warnQuietly('consolidation scheduling failed', error);
-      }
+      });
     }, CONSOLIDATION_CHECK_INTERVAL_MS);
     consolidationTimer.unref?.();
     consolidationTimerRef.timer = consolidationTimer;
     try {
-      memory.enqueueDueConsolidations();
+      await memory.enqueueDueConsolidations();
     } catch (error) {
       logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -4110,26 +4266,26 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 终局失败时 update.activeRuns 不再放行空集（fail-closed，红线「不得强制
     // 中断」）。
     services.executorsArmed = true;
-    jobsRunner.start();
+    await jobsRunner.start();
     // AI 内容举报发送器（§6.7）：崩溃残留 sending → pending，启动立即 tick 一轮
     //（关应用时没发完的举报续发）。
-    services.domain?.reports.start();
+    await services.domain?.reports.start();
     // P10: fire tasks missed while the app was closed, then arm the single
     // schedule timer (docs/dev/phases/P10-proactive.md 范围: 错过补触发).
     // D90: memos trashed longer than the retention window go for good; todos whose executor /
     // schedule vanished while the app was closed fall back to draft BEFORE catch-up dispatches.
     try {
-      memos.purgeExpired();
+      await memos.purgeExpired();
     } catch (error) {
       warnQuietly('startup memo purge failed', error);
     }
     try {
-      todos.reconcile();
+      await todos.reconcile();
     } catch (error) {
       warnQuietly('startup todo reconcile failed', error);
     }
     try {
-      schedules.catchUpMissed();
+      await schedules.catchUpMissed();
     } catch (error) {
       logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -4139,19 +4295,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D146: app_start triggers evaluate once per process start (enqueue only; the
     // jobs runner does the waking). A broken evaluation must never block startup.
     try {
-      triggers.evaluateAppStart(triggers.recordBoot());
+      await triggers.evaluateAppStart(await triggers.recordBoot());
     } catch (error) {
       logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'startup app_start trigger evaluation failed',
       );
     }
-    schedules.start();
+    await schedules.start();
     // W7: overdue watches check right away, then the worker follows next_check_at.
     // In the app port B is bound after this (process-entry): checks that found
     // no browser host are deferred without counting a failure, and binding
     // the host wakes the worker.
-    watches.start();
+    await watches.start();
     services.browserRpc.onBound(() => watches.wake());
     // Checkpoint retention sweep (docs/dev/phases/P04-project.md): background,
     // best-effort — a swept repo only makes old reverts report unavailable.
@@ -4171,7 +4327,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // files no row references — e.g. the pre-D86 send queue's leftovers):
     // best-effort, conservative, logged.
     try {
-      const swept = attachments.sweepOrphans();
+      const swept = await attachments.sweepOrphans();
       if (swept.expiredRows > 0 || swept.orphanFiles > 0) {
         logger.info(swept, 'orphaned attachments swept');
       }
@@ -4185,16 +4341,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const reapWorktrees = (): void => {
       void (async () => {
         const reaped = await worktrees.reap({
-          workdirs: workdirsService.listAll().map((workdir) => workdir.path),
-          activeTasks: runs.listNonTerminalTasks(),
+          workdirs: (await workdirsService.listAll()).map((workdir) => workdir.path),
+          activeTasks: await runs.listNonTerminalTasks(),
           // A tree that is (or contains) a registered mount is user-visible data.
-          isMounted: (candidate) =>
-            mountRegistration
-              .registeredWindowsPaths()
-              .some(
-                (registered) =>
-                  isInsidePath(candidate, registered) || isInsidePath(registered, candidate),
-              ),
+          isMounted: async (candidate) =>
+            (await mountRegistration.registeredWindowsPaths()).some(
+              (registered) =>
+                isInsidePath(candidate, registered) || isInsidePath(registered, candidate),
+            ),
           now: clock.now(),
         });
         if (reaped.length === 0) return;
@@ -4202,7 +4356,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         try {
           // A sweep has no run context (no run id / bot) — recordSystem is the
           // host-action form of the audit (audit_log.run_id stays null).
-          audit.recordSystem('worktree_reaped', { paths: reaped });
+          await audit.recordSystem('worktree_reaped', { paths: reaped });
         } catch (error) {
           warnQuietly('worktree reap audit failed', error);
         }
@@ -4216,6 +4370,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     worktreeReaperTimer = setInterval(reapWorktrees, WORKTREE_REAPER_INTERVAL_MS);
     worktreeReaperTimer.unref?.();
 
+    // Exposed for diagnostics and tests; the provider opened them and closes
+    // them in `close()`.
     services.mainDb = mainDb;
     services.runsDb = runsDb;
     // D48 Bot 模板：导入时外部智能体引擎在本机不可用（实验开关/目录）→ 回退内置。
@@ -4291,7 +4447,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       db: mainDb,
       clock,
       publish: (name, payload) => events.emit(name as never, payload as never),
-      sendMessage: (conversationId, input, onPersisted) =>
+      sendMessage: async (conversationId, input, onPersisted) =>
         orchestrator.sendMessage(conversationId, {
           text: input.text,
           ...(input.mentions !== undefined ? { mentions: input.mentions } : {}),
@@ -4325,8 +4481,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D94 §6.7：清扫「启动 + 每日」——超时的 processing、过期失败/done/received
     // 行、无主残留目录；随后 scanInbox 把「主进程移动后崩溃」的残留和 sweep 打
     // 回的 received 批次补消费掉（文件不丢，received 不滞留成黑洞）。
-    const runShareIntakeMaintenance = (): void => {
-      const swept = shareIntake.sweep();
+    const runShareIntakeMaintenance = async (): Promise<void> => {
+      const swept = await shareIntake.sweep();
       if (
         swept.resetProcessing > 0 ||
         swept.expiredFailed > 0 ||
@@ -4336,26 +4492,24 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ) {
         logger.info(swept, 'share intakes swept');
       }
-      const recovered = shareIntake.scanInbox();
+      const recovered = await shareIntake.scanInbox();
       if (recovered.length > 0) {
         logger.info({ recovered }, 'share intakes recovered from core inbox');
       }
     };
     try {
-      runShareIntakeMaintenance();
+      await runShareIntakeMaintenance();
     } catch (error) {
       warnQuietly('share intake sweep failed', error);
     }
     const shareTestHooks = __KEPCUP_TEST_HOOKS__ === true && env.NODE_ENV === 'test';
     const shareSweepTimer = setInterval(
       () => {
+        // 每日清扫是尽力而为：失败只记日志，不打断进程。
         if (servicesClosed.closed) return;
-        try {
-          runShareIntakeMaintenance();
-        } catch (error) {
-          // 每日清扫是尽力而为：失败只记日志，不打断进程。
+        void runShareIntakeMaintenance().catch((error) => {
           warnQuietly('share intake sweep failed', error);
-        }
+        });
       },
       shareTestHooks && options.shareSweepIntervalMs !== undefined
         ? options.shareSweepIntervalMs
@@ -4416,7 +4570,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     services.connectorCatalog = connectorCatalog;
     services.localConnectors = localConnectors;
     // D104 P1-1：市场定时拉取在插件注册表启动（含启动撤销检查）之后。
-    marketplace.start();
+    await marketplace.start();
     services.appConnections = appConnections;
     // D73 P3 §7.6: bundled skills of a catalog entry are offered after the connection completes;
     // installing goes through the existing skill_import approval (never automatic).
@@ -4638,10 +4792,14 @@ function fakeAcpAgentSeamFromEnv(env: NodeJS.ProcessEnv): {
  * register (or re-point) the mock custom provider and default models. E2e
  * restarts get a fresh mock port, so the URL is aligned on every boot.
  */
-function seedMockLlm(settings: SettingsService, env: NodeJS.ProcessEnv, logger: CoreLogger): void {
+async function seedMockLlm(
+  settings: SettingsService,
+  env: NodeJS.ProcessEnv,
+  logger: CoreLogger,
+): Promise<void> {
   const url = env.KEPCUP_MOCK_LLM_URL;
   if (url === undefined || url.length === 0) return;
-  const current = settings.get();
+  const current = await settings.get();
   const mockModels: ProviderModel[] = [
     // P11: the mock main model declares image input so browser_screenshot
     // payloads reach the recorded request bodies (e2e can verify them).
@@ -4661,7 +4819,7 @@ function seedMockLlm(settings: SettingsService, env: NodeJS.ProcessEnv, logger: 
     current.defaultMainModel === 'custom:mock/mock-main' &&
     current.defaultLightModel === 'custom:mock/mock-light';
   if (unchanged) return;
-  settings.update({
+  await settings.update({
     modelProviders: [
       ...current.modelProviders.filter((p) => p.id !== 'custom:mock'),
       {
@@ -4730,12 +4888,24 @@ function createSystemMethods(
         const sandboxAvailability = await services.sandbox.probe(false);
         const enhancedAvailability =
           services.sandboxEnhanced !== null ? await services.sandboxEnhanced.probe(false) : null;
+        /**
+         * `PRAGMA user_version` through the async handle. Only SQLite keeps the
+         * migration version there; another dialect omits the row (P2 reports
+         * its own schema version).
+         */
+        const databaseVersion = async (db: Database | null): Promise<number | undefined> => {
+          if (db === null || db.dialect !== 'sqlite') return undefined;
+          const row = await db.prepare('PRAGMA user_version').get<{ user_version: number }>();
+          return row?.user_version ?? 0;
+        };
+        const mainVersion = await databaseVersion(services.mainDb);
+        const runsVersion = await databaseVersion(services.runsDb);
 
         const databases: DiagnosticsDatabaseRow[] = [
           {
             name: 'main.db',
             open: services.mainDb !== null,
-            ...(services.mainDb !== null ? { version: readUserVersion(services.mainDb) } : {}),
+            ...(mainVersion !== undefined ? { version: mainVersion } : {}),
             targetVersion: migrationTargetVersion(migrationsUrl('main')),
             ...fileSizeEntry(paths.mainDbPath),
             ...(services.mainDb === null && services.statusReason !== undefined
@@ -4745,7 +4915,7 @@ function createSystemMethods(
           {
             name: 'runs.db',
             open: services.runsDb !== null,
-            ...(services.runsDb !== null ? { version: readUserVersion(services.runsDb) } : {}),
+            ...(runsVersion !== undefined ? { version: runsVersion } : {}),
             targetVersion: migrationTargetVersion(migrationsUrl('runs')),
             ...fileSizeEntry(paths.runsDbPath),
           },
@@ -4761,7 +4931,7 @@ function createSystemMethods(
 
         const toolchain: DiagnosticsToolRow[] = [];
         if (services.environment !== null) {
-          for (const install of services.environment.listInstalls()) {
+          for (const install of await services.environment.listInstalls()) {
             toolchain.push({
               id: install.id,
               kind: install.item,
@@ -4888,7 +5058,7 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
       }),
       handle: async (input) => {
         const id = (input as { id: string }).id;
-        const conversation = services.domain?.conversations.get(id) ?? null;
+        const conversation = (await services.domain?.conversations.get(id)) ?? null;
         return { type: conversation?.type ?? null };
       },
     },
@@ -4950,7 +5120,7 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
       input: voidInput,
       output: powerOutput,
       handle: async () => {
-        const missed = services.schedules?.catchUpMissed() ?? 0;
+        const missed = (await services.schedules?.catchUpMissed()) ?? 0;
         services.logger.info({ missed }, 'power resume: schedule catch-up done');
         // W7: watch timers stalled with the OS too — check what is due now
         // (non-blocking: the pass runs in the background).
@@ -4993,7 +5163,7 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
           throw new AppError('INTERNAL', 'core services not ready');
         }
         return {
-          runs: services.domain.runs.listActive().map((run) => ({
+          runs: (await services.domain.runs.listActive()).map((run) => ({
             id: run.id,
             botId: run.botId,
             conversationId: run.conversationId,
@@ -5015,7 +5185,10 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
           reason: string;
         };
         if (services.orchestrator === null) return { injected: 0 };
-        const injected = services.orchestrator.tasks.notifyBrowserHandback(botId, conversationId);
+        const injected = await services.orchestrator.tasks.notifyBrowserHandback(
+          botId,
+          conversationId,
+        );
         services.logger.info(
           { botId, conversationId, reason, injected },
           'browser control returned',

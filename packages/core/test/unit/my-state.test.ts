@@ -76,8 +76,8 @@ function message(text: string): Message {
 }
 
 describe('my-state assembly (P07 任务 10)', () => {
-  it('includes commitments due within 7 days, sorted by due date', () => {
-    const lines = buildMyState({
+  it('includes commitments due within 7 days, sorted by due date', async () => {
+    const lines = await buildMyState({
       botId: 'bot_1',
       currentConversationId: 'conv_1',
       now: NOW,
@@ -89,17 +89,18 @@ describe('my-state assembly (P07 任务 10)', () => {
         commitment('mem_open', null) as MemoryItem,
       ]),
       activeRuns: [],
-      getConversation: () => null,
-      getMessage: () => null,
+      getConversation: async () => null,
+      getMessage: async () => null,
     });
     expect(lines.map((line) => line)).toHaveLength(2);
     expect(lines[0]).toContain('mem_soon');
     expect(lines[1]).toContain('mem_late');
   });
 
-  it('shows running/waiting runs in OTHER conversations with a 30-char preview', () => {
-    const long = '这是一条超过三十个字符的触发消息，用来验证截断逻辑是否只保留前三十个字符并附加省略号';
-    const lines = buildMyState({
+  it('shows running/waiting runs in OTHER conversations with a 30-char preview', async () => {
+    const long =
+      '这是一条超过三十个字符的触发消息，用来验证截断逻辑是否只保留前三十个字符并附加省略号';
+    const lines = await buildMyState({
       botId: 'bot_1',
       currentConversationId: 'conv_1',
       now: NOW,
@@ -110,9 +111,8 @@ describe('my-state assembly (P07 任务 10)', () => {
         run({ id: 'run_3', conversationId: 'conv_3', status: 'completed' }), // not active
         run({ id: 'run_4', conversationId: 'conv_4', status: 'waiting_lease', botId: 'bot_2' }),
       ],
-      getConversation: (id) =>
-        conversation({ id, type: 'project', title: '项目群' }),
-      getMessage: () => message(long),
+      getConversation: async (id) => conversation({ id, type: 'project', title: '项目群' }),
+      getMessage: async () => message(long),
     });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('项目群');

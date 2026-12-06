@@ -79,12 +79,7 @@ let lastGrantsStub: { hasEffectiveGrant: unknown };
 
 /** Replaces the grants stub on the most recently built gateway. */
 function patchGrants(
-  impl: (
-    i: unknown,
-    p: unknown,
-    m: unknown,
-    matches: (a: string, b: string) => boolean,
-  ) => unknown,
+  impl: (i: unknown, p: unknown, m: unknown, matches: (a: string, b: string) => boolean) => unknown,
 ): void {
   lastGrantsStub.hasEffectiveGrant = impl;
 }
@@ -99,11 +94,7 @@ const grantCreates: Array<{ path: string; access: string; duration: string }> = 
 
 /** Replaces the approvals stub on the most recently built gateway. */
 function patchApprovals(
-  impl: (
-    identity: unknown,
-    kind: string,
-    payload: Record<string, unknown>,
-  ) => Promise<unknown>,
+  impl: (identity: unknown, kind: string, payload: Record<string, unknown>) => Promise<unknown>,
 ): void {
   lastApprovalsStub.request = impl;
 }
@@ -126,36 +117,37 @@ afterEach(() => {
   // home is a temp dir; nothing to restore.
 });
 
-const workspaceOf = () => workspacePathFor(resolvePaths(home), identity.botId!, identity.conversationId!);
+const workspaceOf = () =>
+  workspacePathFor(resolvePaths(home), identity.botId!, identity.conversationId!);
 
 describe('ToolGateway.checkPath', () => {
-  it('allows read and write inside the workspace (relative and absolute)', () => {
+  it('allows read and write inside the workspace (relative and absolute)', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     for (const input of ['notes.txt', './sub/a.md', ws, path.join(ws, 'deep/file.txt')]) {
-      expect(gateway.checkPath(identity, input, 'read')).toMatchObject({ kind: 'allowed' });
-      expect(gateway.checkPath(identity, input, 'write')).toMatchObject({ kind: 'allowed' });
+      expect(await gateway.checkPath(identity, input, 'read')).toMatchObject({ kind: 'allowed' });
+      expect(await gateway.checkPath(identity, input, 'write')).toMatchObject({ kind: 'allowed' });
     }
   });
 
-  it('allows reads outside the workspace; writes stay grantable (P03)', () => {
+  it('allows reads outside the workspace; writes stay grantable (P03)', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
     const outside = path.join(tmpdir(), 'elsewhere');
-    expect(gateway.checkPath(identity, outside, 'read').kind).toBe('allowed');
-    expect(gateway.checkPath(identity, outside, 'write').kind).toBe('needs_grant');
+    expect((await gateway.checkPath(identity, outside, 'read')).kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, outside, 'write')).kind).toBe('needs_grant');
   });
 
-  it('resolves .. without leaving the workspace semantics', () => {
+  it('resolves .. without leaving the workspace semantics', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
     // `..` lands in the data home (bots/ parent) — forbidden, never grantable.
-    const decision = gateway.checkPath(identity, '../outside.txt', 'read');
+    const decision = await gateway.checkPath(identity, '../outside.txt', 'read');
     expect(decision.kind).toBe('forbidden');
     // Staying inside after .. traversal is allowed.
-    const inside = gateway.checkPath(identity, 'sub/../keep.txt', 'write');
+    const inside = await gateway.checkPath(identity, 'sub/../keep.txt', 'write');
     expect(inside.kind).toBe('allowed');
   });
 
-  it('denies symlinks inside the workspace pointing outside (escape)', () => {
+  it('denies symlinks inside the workspace pointing outside (escape)', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     const outside = path.join(home, 'outside-target');
@@ -164,15 +156,15 @@ describe('ToolGateway.checkPath', () => {
     const link = path.join(ws, 'escape');
     symlinkSync(outside, link);
 
-    const read = gateway.checkPath(identity, link, 'read');
+    const read = await gateway.checkPath(identity, link, 'read');
     expect(read.kind).toBe('forbidden');
-    const deep = gateway.checkPath(identity, path.join(link, 'secret.txt'), 'read');
+    const deep = await gateway.checkPath(identity, path.join(link, 'secret.txt'), 'read');
     expect(deep.kind).toBe('forbidden');
-    const write = gateway.checkPath(identity, link, 'write');
+    const write = await gateway.checkPath(identity, link, 'write');
     expect(write.kind).toBe('forbidden');
   });
 
-  it('denies hard links inside the workspace pointing outside (escape)', () => {
+  it('denies hard links inside the workspace pointing outside (escape)', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     const outside = path.join(home, 'outside-target');
@@ -186,13 +178,13 @@ describe('ToolGateway.checkPath', () => {
     // A hard link's realpath is the link path itself; only the link-count
     // check (BR-P02-002) can see through it.
     for (const mode of ['read', 'write'] as const) {
-      const decision = gateway.checkPath(identity, link, mode);
+      const decision = await gateway.checkPath(identity, link, mode);
       expect(decision.kind, `${mode} through an external hard link`).toBe('forbidden');
       if (decision.kind === 'forbidden') expect(decision.reason).toContain('硬链接');
     }
   });
 
-  it('allows hard links that only have entries inside the workspace', () => {
+  it('allows hard links that only have entries inside the workspace', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     const first = path.join(ws, 'twin-a.txt');
@@ -200,67 +192,77 @@ describe('ToolGateway.checkPath', () => {
     writeFileSync(first, 'twin');
     linkSync(first, second);
 
-    expect(gateway.checkPath(identity, first, 'read').kind).toBe('allowed');
-    expect(gateway.checkPath(identity, first, 'write').kind).toBe('allowed');
-    expect(gateway.checkPath(identity, second, 'write').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, first, 'read')).kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, first, 'write')).kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, second, 'write')).kind).toBe('allowed');
   });
 
-  it('allows ordinary single-link workspace files and not-yet-existing paths', () => {
+  it('allows ordinary single-link workspace files and not-yet-existing paths', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     writeFileSync(path.join(ws, 'plain.txt'), 'plain');
-    expect(gateway.checkPath(identity, 'plain.txt', 'read').kind).toBe('allowed');
-    expect(gateway.checkPath(identity, 'fresh.txt', 'write').kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, 'plain.txt', 'read')).kind).toBe('allowed');
+    expect((await gateway.checkPath(identity, 'fresh.txt', 'write')).kind).toBe('allowed');
   });
 
-  it('resolves a not-yet-existing target via its nearest existing parent', () => {
+  it('resolves a not-yet-existing target via its nearest existing parent', async () => {
     const ws = workspaceOf();
     const parent = path.join(ws, 'newdir');
     mkdirSync(parent, { recursive: true });
-    const decision = gateway.checkPath(identity, path.join('newdir', 'file.txt'), 'write');
+    const decision = await gateway.checkPath(identity, path.join('newdir', 'file.txt'), 'write');
     expect(decision.kind).toBe('allowed');
-    expect(decision.kind === 'allowed' && decision.resolvedPath).toBe(path.join(parent, 'file.txt'));
+    expect(decision.kind === 'allowed' && decision.resolvedPath).toBe(
+      path.join(parent, 'file.txt'),
+    );
   });
 
-  it('denies every location in the data home except the current workspace', () => {
+  it('denies every location in the data home except the current workspace', async () => {
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     const otherWorkspace = workspacePathFor(resolvePaths(home), identity.botId!, 'conv_other');
-    expect(gateway.checkPath(identity, otherWorkspace, 'read').kind).toBe('forbidden');
-    expect(gateway.checkPath(identity, resolvePaths(home).mainDbPath, 'read').kind).toBe('forbidden');
-    expect(gateway.checkPath(identity, path.join(home, 'cache', 'npm'), 'write').kind).toBe('forbidden');
+    expect((await gateway.checkPath(identity, otherWorkspace, 'read')).kind).toBe('forbidden');
+    expect((await gateway.checkPath(identity, resolvePaths(home).mainDbPath, 'read')).kind).toBe(
+      'forbidden',
+    );
+    expect((await gateway.checkPath(identity, path.join(home, 'cache', 'npm'), 'write')).kind).toBe(
+      'forbidden',
+    );
   });
 
-  it('marks sensitive locations as needs_grant with the sensitive flag', () => {
+  it('marks sensitive locations as needs_grant with the sensitive flag', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
-    const decision = gateway.checkPath(identity, sensitiveDir, 'read');
+    const decision = await gateway.checkPath(identity, sensitiveDir, 'read');
     expect(decision.kind).toBe('needs_grant');
     expect(decision.kind === 'needs_grant' && decision.sensitive).toBe(true);
   });
 
-  it('treats toolchain roots as read-only without a grant (write needs a grant)', () => {
+  it('treats toolchain roots as read-only without a grant (write needs a grant)', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
-    expect(gateway.checkPath(identity, path.join(toolchainDir, 'bin.txt'), 'read').kind).toBe('allowed');
-    const write = gateway.checkPath(identity, path.join(toolchainDir, 'bin.txt'), 'write');
+    expect(
+      (await gateway.checkPath(identity, path.join(toolchainDir, 'bin.txt'), 'read')).kind,
+    ).toBe('allowed');
+    const write = await gateway.checkPath(identity, path.join(toolchainDir, 'bin.txt'), 'write');
     expect(write.kind).toBe('needs_grant');
     expect(write.kind === 'needs_grant' && write.sensitive).toBe(false);
   });
 
-  it('data home locations stay forbidden even when a grant would cover them', () => {
+  it('data home locations stay forbidden even when a grant would cover them', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
     const gw = makeGateway();
     // Simulate an (illegitimate) grant covering everything: checkPath must
     // still refuse for the data home because that check runs BEFORE grants.
     patchGrants((_i, _p, _m, matches) => (matches('/', '/anything') ? { id: 'grt_fake' } : null));
-    expect(gw.checkPath(identity, resolvePaths(home).mainDbPath, 'read').kind).toBe('forbidden');
+    expect((await gw.checkPath(identity, resolvePaths(home).mainDbPath, 'read')).kind).toBe(
+      'forbidden',
+    );
   });
 
-  it('an active grant covering the path turns needs_grant into allowed', () => {
+  it('an active grant covering the path turns needs_grant into allowed', async () => {
     mkdirSync(workspaceOf(), { recursive: true });
     const gw = makeGateway();
     const outside = path.join(path.dirname(home), 'granted-dir');
     patchGrants(() => ({ id: 'grt_ok' }));
-    const decision = gw.checkPath(identity, outside, 'write');
+    const decision = await gw.checkPath(identity, outside, 'write');
     expect(decision.kind).toBe('allowed');
   });
 
@@ -297,17 +299,17 @@ describe('ToolGateway.checkPath', () => {
     expect(payloads[0]!['sensitive']).toBe(false);
   });
 
-  it('compares case-insensitively on darwin', () => {
+  it('compares case-insensitively on darwin', async () => {
     const gw = makeGateway('darwin');
     const ws = workspaceOf();
     mkdirSync(ws, { recursive: true });
     const upper = path.join(ws, 'SUB', 'File.TXT');
-    const decision = gw.checkPath(identity, upper, 'write');
+    const decision = await gw.checkPath(identity, upper, 'write');
     expect(decision.kind).toBe('allowed');
   });
 
-  it('rejects identities without a conversation', () => {
-    const decision = gateway.checkPath(
+  it('rejects identities without a conversation', async () => {
+    const decision = await gateway.checkPath(
       { ...identity, conversationId: null, botId: null },
       '/somewhere',
       'read',
@@ -333,7 +335,10 @@ describe('ToolGateway.ensurePathAccessBatch (D140 §3.5 multi-path card + task d
     };
     patchApprovals(async (_identity, kind, payload) => {
       requests.push({ kind, payload });
-      return { approval: { id: 'apr_batch', decision: { duration: 'task' } }, decision: 'approved' };
+      return {
+        approval: { id: 'apr_batch', decision: { duration: 'task' } },
+        decision: 'approved',
+      };
     });
     const items = targets.map((target) => ({
       path: target,
@@ -344,7 +349,9 @@ describe('ToolGateway.ensurePathAccessBatch (D140 §3.5 multi-path card + task d
     // A single card listing every path…
     expect(requests).toHaveLength(1);
     expect(requests[0]!.kind).toBe('access');
-    const resolved = items.map((item) => gw.checkPath(identity, item.path, 'write').resolvedPath);
+    const resolved = await Promise.all(
+      items.map(async (item) => (await gw.checkPath(identity, item.path, 'write')).resolvedPath),
+    );
     expect(requests[0]!.payload['paths']).toEqual(
       resolved.map((p) => ({ path: p, access: 'write' })),
     );
@@ -383,9 +390,11 @@ describe('ToolGateway.ensurePathAccessBatch (D140 §3.5 multi-path card + task d
       expect(denial.reason).toContain(denial.path);
     }
     // The wrapper keeps the historical single-path semantics: throw.
-    await expect(gw.ensurePathAccess(identity, targets[0]!, 'write', '测试')).rejects.toMatchObject({
-      code: 'APPROVAL_DENIED',
-    });
+    await expect(gw.ensurePathAccess(identity, targets[0]!, 'write', '测试')).rejects.toMatchObject(
+      {
+        code: 'APPROVAL_DENIED',
+      },
+    );
   });
 
   it('the single-path wrapper still resolves and records a conversation grant (paths form, one entry)', async () => {
@@ -401,11 +410,9 @@ describe('ToolGateway.ensurePathAccessBatch (D140 §3.5 multi-path card + task d
       };
     });
     const resolved = await gw.ensurePathAccess(identity, target, 'write', '测试');
-    expect(resolved).toBe(gw.checkPath(identity, target, 'write').resolvedPath);
+    expect(resolved).toBe((await gw.checkPath(identity, target, 'write')).resolvedPath);
     // New cards always carry the paths form (one entry) + the three durations.
-    expect(requests[0]!['paths']).toEqual([
-      { path: resolved, access: 'write' },
-    ]);
+    expect(requests[0]!['paths']).toEqual([{ path: resolved, access: 'write' }]);
     expect(requests[0]!['durations']).toEqual(['once', 'task', 'conversation']);
     expect(grantCreates).toEqual([
       expect.objectContaining({ path: resolved, access: 'write', duration: 'conversation' }),

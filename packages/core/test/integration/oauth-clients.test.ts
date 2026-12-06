@@ -84,8 +84,8 @@ describe('pre-registered clients (clientRef)', () => {
     expect(env.fake.tokenRequests[0]!.params.client_id).toBe('kepcup-desktop');
     // The connection remembers the client it was authorized with (refresh / revoke use it).
     const vault = env.core.services.apps!.vault;
-    const row = env.core.services.apps!.store.list()[0]!;
-    expect(vault.getConnectionClient(row.id)?.client_id).toBe('kepcup-desktop');
+    const row = (await env.core.services.apps!.store.list())[0]!;
+    expect((await vault.getConnectionClient(row.id))?.client_id).toBe('kepcup-desktop');
     // The table is not copied into the issuer-level vault.
     expect(await listClients(env)).toEqual([]);
   });
@@ -132,7 +132,7 @@ describe('pre-registered clients (clientRef)', () => {
     expect(failed.error?.code).toBe('OAUTH_ISSUER_MISMATCH');
     expect(env.fake.registrations).toHaveLength(0);
     expect(env.fake.authorizeRequests).toHaveLength(0);
-    expect(env.core.services.apps!.store.list()).toHaveLength(0);
+    expect(await env.core.services.apps!.store.list()).toHaveLength(0);
   });
 
   it('a BYO client still resolves a preregistered entry whose table issuer mismatches', async () => {
@@ -166,7 +166,7 @@ describe('pre-registered clients (clientRef)', () => {
     await expect(
       env.core.rpc.call('apps.connect', { target: { kind: 'catalog', connectorId: 'fake' } }),
     ).rejects.toMatchObject({ code: 'NOT_IMPLEMENTED' });
-    expect(env.core.services.apps!.store.list()).toHaveLength(0);
+    expect(await env.core.services.apps!.store.list()).toHaveLength(0);
   });
 });
 
@@ -296,7 +296,7 @@ describe('BYO client hardening', () => {
       'flow done',
     );
     // The flow completed with the client it registered, but the stored client is still the BYO one.
-    const stored = env.core.services.apps!.vault.getClient(env.fake.issuer)!;
+    const stored = (await env.core.services.apps!.vault.getClient(env.fake.issuer))!;
     expect(stored.source).toBe('manual');
     expect(stored.info.client_id).toBe('byo-client');
     expect((await listClients(env))[0]).toMatchObject({ source: 'manual', clientId: 'byo-client' });
@@ -330,14 +330,15 @@ describe('BYO client hardening', () => {
   it('set without a secret keeps the stored secret of the same client; clearSecret removes it; a new client id drops it', async () => {
     const env = await start({ fake: { tools: [ECHO] } });
     const vault = env.core.services.apps!.vault;
-    const secretOf = (): string | undefined => vault.getClient(env.fake.issuer)?.info.client_secret;
+    const secretOf = async (): Promise<string | undefined> =>
+      (await vault.getClient(env.fake.issuer))?.info.client_secret;
     await env.core.rpc.call('apps.oauthClients.set', {
       issuer: env.fake.issuer,
       clientId: 'a',
       clientSecret: 'keep-me',
     });
     await env.core.rpc.call('apps.oauthClients.set', { issuer: env.fake.issuer, clientId: 'a' });
-    expect(secretOf()).toBe('keep-me');
+    expect(await secretOf()).toBe('keep-me');
     expect((await listClients(env))[0]!.hasSecret).toBe(true);
     // A new secret replaces it.
     await env.core.rpc.call('apps.oauthClients.set', {
@@ -345,13 +346,13 @@ describe('BYO client hardening', () => {
       clientId: 'a',
       clientSecret: 'rotated',
     });
-    expect(secretOf()).toBe('rotated');
+    expect(await secretOf()).toBe('rotated');
     await env.core.rpc.call('apps.oauthClients.set', {
       issuer: env.fake.issuer,
       clientId: 'a',
       clearSecret: true,
     });
-    expect(secretOf()).toBeUndefined();
+    expect(await secretOf()).toBeUndefined();
     expect((await listClients(env))[0]!.hasSecret).toBe(false);
     // The secret of another client id is never carried over.
     await env.core.rpc.call('apps.oauthClients.set', {
@@ -360,6 +361,6 @@ describe('BYO client hardening', () => {
       clientSecret: 's1',
     });
     await env.core.rpc.call('apps.oauthClients.set', { issuer: env.fake.issuer, clientId: 'b' });
-    expect(secretOf()).toBeUndefined();
+    expect(await secretOf()).toBeUndefined();
   });
 });

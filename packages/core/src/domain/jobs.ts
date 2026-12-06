@@ -1,5 +1,6 @@
 import { newId, type JobType, type WikiOwner } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import { sqlJsonText, sqlMax } from './dialect.js';
 import type { Clock } from '../infra/clock.js';
 
 /** Attempts before a repeatedly failing job reaches the `failed` terminal. */
@@ -54,14 +55,17 @@ export interface EnqueueJobInput {
  */
 export class JobsService {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  enqueue(input: EnqueueJobInput): string {
+  /**
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async enqueue(input: EnqueueJobInput, db: Database = this.db): Promise<string> {
     const id = newId('job');
     const now = this.clock.now();
-    this.db
+    await db
       .prepare(
         // The conflict target must repeat the partial index predicate
         // (jobs_dedupe: unique on dedupe_key where status='pending').
@@ -90,25 +94,27 @@ export class JobsService {
    * Returns false when there is no pending row (never claimed or already
    * running) — the caller then enqueues a fresh job.
    */
-  mergePendingPayload(
+  async mergePendingPayload(
     dedupeKey: string,
     updater: (payload: Record<string, unknown>) => Record<string, unknown>,
-  ): boolean {
+  ): Promise<boolean> {
     let merged = false;
-    const apply = this.db.transaction(() => {
-      const row = this.db
-        .prepare(
-          "select id, payload_json from jobs where dedupe_key = ? and status = 'pending' order by created_at limit 1",
-        )
-        .get(dedupeKey) as { id: string; payload_json: string } | undefined;
-      if (row === undefined) return;
-      const current = JSON.parse(row.payload_json) as Record<string, unknown>;
-      this.db
-        .prepare('update jobs set payload_json = ?, updated_at = ? where id = ?')
-        .run(JSON.stringify(updater(current)), this.clock.now(), row.id);
-      merged = true;
-    });
-    apply.immediate();
+    await this.db.transaction(
+      async (tx) => {
+        const row = (await tx
+          .prepare(
+            "select id, payload_json from jobs where dedupe_key = ? and status = 'pending' order by created_at limit 1",
+          )
+          .get(dedupeKey)) as { id: string; payload_json: string } | undefined;
+        if (row === undefined) return;
+        const current = JSON.parse(row.payload_json) as Record<string, unknown>;
+        await tx
+          .prepare('update jobs set payload_json = ?, updated_at = ? where id = ?')
+          .run(JSON.stringify(updater(current)), this.clock.now(), row.id);
+        merged = true;
+      },
+      { mode: 'immediate' },
+    );
     return merged;
   }
 
@@ -117,46 +123,49 @@ export class JobsService {
    * keeps those types pending forever (P07: suggestion jobs stored for later
    * phases are never consumed here).
    */
-  claimNext(excludeTypes: readonly string[] = []): JobRow | null {
+  async claimNext(excludeTypes: readonly string[] = []): Promise<JobRow | null> {
     const now = this.clock.now();
     let row: JobRow | null = null;
-    const run = this.db.transaction(() => {
-      const exclude =
-        excludeTypes.length > 0
-          ? ` and type not in (${excludeTypes.map(() => '?').join(',')})`
-          : '';
-      const candidate = this.db
-        .prepare(
-          `select * from jobs where status = 'pending' and run_after <= ?${exclude} order by priority, run_after limit 1`,
-        )
-        .get(now, ...excludeTypes) as JobRow | undefined;
-      if (!candidate) return;
-      this.db
-        .prepare(
-          "update jobs set status = 'running', attempts = attempts + 1, updated_at = ? where id = ?",
-        )
-        .run(now, candidate.id);
-      row = { ...candidate, status: 'running', attempts: candidate.attempts + 1 };
-    });
-    run.immediate();
+    await this.db.transaction(
+      async (tx) => {
+        const exclude =
+          excludeTypes.length > 0
+            ? ` and type not in (${excludeTypes.map(() => '?').join(',')})`
+            : '';
+        const candidate = (await tx
+          .prepare(
+            `select * from jobs where status = 'pending' and run_after <= ?${exclude} order by priority, run_after limit 1`,
+          )
+          .get(now, ...excludeTypes)) as JobRow | undefined;
+        if (!candidate) return;
+        await tx
+          .prepare(
+            "update jobs set status = 'running', attempts = attempts + 1, updated_at = ? where id = ?",
+          )
+          .run(now, candidate.id);
+        row = { ...candidate, status: 'running', attempts: candidate.attempts + 1 };
+      },
+      { mode: 'immediate' },
+    );
     return row;
   }
 
-  complete(id: string): void {
-    this.db
+  async complete(id: string): Promise<void> {
+    await this.db
       .prepare("update jobs set status = 'done', updated_at = ? where id = ?")
       .run(this.clock.now(), id);
   }
 
   /** The pending row currently holding this dedupe key (oldest first, like {@linkcode JobsService.mergePendingPayload}). */
-  #pendingRowFor(
+  async #pendingRowFor(
     dedupeKey: string,
-  ): { id: string; payload_json: string; run_after: number } | undefined {
-    return this.db
+    db: Database = this.db,
+  ): Promise<{ id: string; payload_json: string; run_after: number } | undefined> {
+    return (await db
       .prepare(
         "select id, payload_json, run_after from jobs where dedupe_key = ? and status = 'pending' order by created_at limit 1",
       )
-      .get(dedupeKey) as { id: string; payload_json: string; run_after: number } | undefined;
+      .get(dedupeKey)) as { id: string; payload_json: string; run_after: number } | undefined;
   }
 
   /**
@@ -171,11 +180,12 @@ export class JobsService {
    * merge could corrupt job-specific fields, so only the entries format is
    * merged.
    */
-  #foldRunningIntoPending(
+  async #foldRunningIntoPending(
     pending: { id: string; payload_json: string; run_after: number },
     running: JobRow,
     runningRunAfter: number,
-  ): void {
+    db: Database = this.db,
+  ): Promise<void> {
     let payloadJson = pending.payload_json;
     try {
       const target = JSON.parse(pending.payload_json) as Record<string, unknown>;
@@ -200,42 +210,48 @@ export class JobsService {
     } catch {
       // Malformed JSON on either side: keep the pending row's payload as-is.
     }
-    this.db
+    await db
       .prepare('update jobs set payload_json = ?, run_after = ?, updated_at = ? where id = ?')
       .run(payloadJson, Math.min(pending.run_after, runningRunAfter), this.clock.now(), pending.id);
   }
 
-  fail(id: string, error: string): void {
-    const row = this.db.prepare('select * from jobs where id = ?').get(id) as JobRow | undefined;
+  async fail(id: string, error: string): Promise<void> {
+    const row = (await this.db.prepare('select * from jobs where id = ?').get(id)) as
+      JobRow | undefined;
     if (!row) return;
     if (row.attempts >= JOB_MAX_ATTEMPTS) {
-      this.db
+      await this.db
         .prepare("update jobs set status = 'failed', last_error = ?, updated_at = ? where id = ?")
         .run(error.slice(0, 2000), this.clock.now(), id);
       return;
     }
-    const settle = this.db.transaction(() => {
-      // Resetting to pending can collide with a newer pending row under the
-      // same dedupe key — the debounce design makes running + pending coexist
-      // (a claimed window enqueues a fresh pending row). The partial unique
-      // index would reject the plain reset and the row would stay running
-      // forever. Fold this row's payload into the survivor and cancel instead
-      // (mirror of resetRunningToPending).
-      const pending = row.dedupe_key !== null ? this.#pendingRowFor(row.dedupe_key) : undefined;
-      if (pending !== undefined) {
-        this.#foldRunningIntoPending(pending, row, row.run_after);
-        this.db
-          .prepare(
-            "update jobs set status = 'cancelled', last_error = ?, updated_at = ? where id = ?",
-          )
-          .run(error.slice(0, 2000), this.clock.now(), id);
-      } else {
-        this.db
-          .prepare("update jobs set status = 'pending', last_error = ?, updated_at = ? where id = ?")
-          .run(error.slice(0, 2000), this.clock.now(), id);
-      }
-    });
-    settle.immediate();
+    await this.db.transaction(
+      async (tx) => {
+        // Resetting to pending can collide with a newer pending row under the
+        // same dedupe key — the debounce design makes running + pending coexist
+        // (a claimed window enqueues a fresh pending row). The partial unique
+        // index would reject the plain reset and the row would stay running
+        // forever. Fold this row's payload into the survivor and cancel instead
+        // (mirror of resetRunningToPending).
+        const pending =
+          row.dedupe_key !== null ? await this.#pendingRowFor(row.dedupe_key, tx) : undefined;
+        if (pending !== undefined) {
+          await this.#foldRunningIntoPending(pending, row, row.run_after, tx);
+          await tx
+            .prepare(
+              "update jobs set status = 'cancelled', last_error = ?, updated_at = ? where id = ?",
+            )
+            .run(error.slice(0, 2000), this.clock.now(), id);
+        } else {
+          await tx
+            .prepare(
+              "update jobs set status = 'pending', last_error = ?, updated_at = ? where id = ?",
+            )
+            .run(error.slice(0, 2000), this.clock.now(), id);
+        }
+      },
+      { mode: 'immediate' },
+    );
   }
 
   /**
@@ -243,30 +259,34 @@ export class JobsService {
    * (vec rebuild waiting for a ready embedder). Same dedupe-key collision
    * handling as {@linkcode JobsService.fail}.
    */
-  defer(id: string, runAfter: number): void {
-    const row = this.db.prepare('select * from jobs where id = ?').get(id) as JobRow | undefined;
+  async defer(id: string, runAfter: number): Promise<void> {
+    const row = (await this.db.prepare('select * from jobs where id = ?').get(id)) as
+      JobRow | undefined;
     if (!row) return;
-    const settle = this.db.transaction(() => {
-      const pending = row.dedupe_key !== null ? this.#pendingRowFor(row.dedupe_key) : undefined;
-      if (pending !== undefined) {
-        this.#foldRunningIntoPending(pending, row, runAfter);
-        this.db
-          .prepare("update jobs set status = 'cancelled', updated_at = ? where id = ?")
-          .run(this.clock.now(), id);
-      } else {
-        this.db
-          .prepare(
-            "update jobs set status = 'pending', run_after = ?, attempts = max(attempts - 1, 0), updated_at = ? where id = ?",
-          )
-          .run(runAfter, this.clock.now(), id);
-      }
-    });
-    settle.immediate();
+    await this.db.transaction(
+      async (tx) => {
+        const pending =
+          row.dedupe_key !== null ? await this.#pendingRowFor(row.dedupe_key, tx) : undefined;
+        if (pending !== undefined) {
+          await this.#foldRunningIntoPending(pending, row, runAfter, tx);
+          await tx
+            .prepare("update jobs set status = 'cancelled', updated_at = ? where id = ?")
+            .run(this.clock.now(), id);
+        } else {
+          await tx
+            .prepare(
+              `update jobs set status = 'pending', run_after = ?, attempts = ${sqlMax(tx.dialect, 'attempts - 1', '0')}, updated_at = ? where id = ?`,
+            )
+            .run(runAfter, this.clock.now(), id);
+        }
+      },
+      { mode: 'immediate' },
+    );
   }
 
   /** Pushes a pending job's next run out (attempts unchanged; running / terminal rows untouched). */
-  postpone(id: string, runAfter: number): void {
-    this.db
+  async postpone(id: string, runAfter: number): Promise<void> {
+    await this.db
       .prepare("update jobs set run_after = ?, updated_at = ? where id = ? and status = 'pending'")
       .run(runAfter, this.clock.now(), id);
   }
@@ -277,125 +297,143 @@ export class JobsService {
    * otherwise be dropped and the delayed one honored instead, BR-P07-003).
    * Never delays an already-scheduled run. Returns the affected row count.
    */
-  hasten(dedupeKey: string, runAfter: number): number {
-    return this.db
-      .prepare(
-        "update jobs set run_after = ?, updated_at = ? where dedupe_key = ? and status = 'pending' and run_after > ?",
-      )
-      .run(runAfter, this.clock.now(), dedupeKey, runAfter).changes;
+  async hasten(dedupeKey: string, runAfter: number): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "update jobs set run_after = ?, updated_at = ? where dedupe_key = ? and status = 'pending' and run_after > ?",
+        )
+        .run(runAfter, this.clock.now(), dedupeKey, runAfter)
+    ).changes;
   }
 
   /** Startup recovery + cancel support. Returns the number of affected rows. */
-  resetRunningToPending(): number {
+  async resetRunningToPending(): Promise<number> {
     // 上次会话崩溃遗留的 running 行复位为 pending；但去抖设计允许同
     // dedupe_key 的 running 行与新 pending 行并存，部分唯一索引
     // jobs_dedupe（unique on dedupe_key where pending）会拒绝直接复位，
     // 整个 core 启动失败。这类行是重复调度：先把它的 payload（entries）
     // 折进新 pending 行再置 cancelled，不丢待反思的轮次。
-    const reset = this.db.transaction(() => {
-      const rows = this.db
-        .prepare('select * from jobs where status = ?')
-        .all('running') as JobRow[];
-      for (const row of rows) {
-        if (row.attempts >= JOB_MAX_ATTEMPTS) {
-          this.db
-            .prepare("update jobs set status = 'failed', updated_at = ? where id = ?")
-            .run(this.clock.now(), row.id);
-          continue;
+    return await this.db.transaction(
+      async (tx) => {
+        const rows = (await tx
+          .prepare('select * from jobs where status = ?')
+          .all('running')) as JobRow[];
+        for (const row of rows) {
+          if (row.attempts >= JOB_MAX_ATTEMPTS) {
+            await tx
+              .prepare("update jobs set status = 'failed', updated_at = ? where id = ?")
+              .run(this.clock.now(), row.id);
+            continue;
+          }
+          const pending =
+            row.dedupe_key !== null ? await this.#pendingRowFor(row.dedupe_key, tx) : undefined;
+          if (pending !== undefined) {
+            await this.#foldRunningIntoPending(pending, row, row.run_after, tx);
+            await tx
+              .prepare("update jobs set status = 'cancelled', updated_at = ? where id = ?")
+              .run(this.clock.now(), row.id);
+          } else {
+            await tx
+              .prepare("update jobs set status = 'pending', updated_at = ? where id = ?")
+              .run(this.clock.now(), row.id);
+          }
         }
-        const pending =
-          row.dedupe_key !== null ? this.#pendingRowFor(row.dedupe_key) : undefined;
-        if (pending !== undefined) {
-          this.#foldRunningIntoPending(pending, row, row.run_after);
-          this.db
-            .prepare("update jobs set status = 'cancelled', updated_at = ? where id = ?")
-            .run(this.clock.now(), row.id);
-        } else {
-          this.db
-            .prepare("update jobs set status = 'pending', updated_at = ? where id = ?")
-            .run(this.clock.now(), row.id);
-        }
-      }
-      return rows.length;
-    });
-    return reset.immediate();
+        return rows.length;
+      },
+      { mode: 'immediate' },
+    );
   }
 
-  cancelByConversation(conversationId: string): number {
-    return this.db
-      .prepare(
-        "update jobs set status = 'cancelled', updated_at = ? where conversation_id = ? and status in ('pending', 'running')",
-      )
-      .run(this.clock.now(), conversationId).changes;
+  async cancelByConversation(conversationId: string): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "update jobs set status = 'cancelled', updated_at = ? where conversation_id = ? and status in ('pending', 'running')",
+        )
+        .run(this.clock.now(), conversationId)
+    ).changes;
   }
 
-  cancelByBot(botId: string): number {
-    return this.db
-      .prepare(
-        "update jobs set status = 'cancelled', updated_at = ? where bot_id = ? and status in ('pending', 'running')",
-      )
-      .run(this.clock.now(), botId).changes;
+  async cancelByBot(botId: string): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "update jobs set status = 'cancelled', updated_at = ? where bot_id = ? and status in ('pending', 'running')",
+        )
+        .run(this.clock.now(), botId)
+    ).changes;
   }
 
   /** 取消去重键以此前缀开头的未完成作业（删除邮箱时清掉它的 mail_alert）。 */
-  cancelByDedupePrefix(prefix: string): number {
-    return this.db
-      .prepare(
-        `update jobs set status = 'cancelled', updated_at = ?
+  async cancelByDedupePrefix(prefix: string): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          `update jobs set status = 'cancelled', updated_at = ?
          where status in ('pending', 'running') and dedupe_key like ?`,
-      )
-      .run(this.clock.now(), `${prefix}%`).changes;
+        )
+        .run(this.clock.now(), `${prefix}%`)
+    ).changes;
   }
 
   /**
    * 去重键以此前缀开头的待执行作业（D88：移交邮箱时找出 A 名下排队中的 mail_alert）。
    * LIKE 的 `_` 是通配符，这里再按前缀精确过滤一遍。
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  pendingByDedupePrefix(prefix: string): JobRow[] {
+  async pendingByDedupePrefix(prefix: string, db: Database = this.db): Promise<JobRow[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "select * from jobs where status = 'pending' and dedupe_key like ? order by created_at",
         )
-        .all(`${prefix}%`) as JobRow[]
+        .all(`${prefix}%`)) as JobRow[]
     ).filter((row) => row.dedupe_key?.startsWith(prefix) === true);
   }
 
   /** The pending / running job with this dedupe key (D88 P2: one live handover_copy). */
-  activeByDedupeKey(dedupeKey: string): JobRow | null {
+  async activeByDedupeKey(dedupeKey: string): Promise<JobRow | null> {
     return (
-      (this.db
+      ((await this.db
         .prepare(
           "select * from jobs where dedupe_key = ? and status in ('pending', 'running') order by created_at desc limit 1",
         )
-        .get(dedupeKey) as JobRow | undefined) ?? null
+        .get(dedupeKey)) as JobRow | undefined) ?? null
     );
   }
 
   /** The most recent job with this dedupe key, any status (null = none / purged). */
-  latestByDedupeKey(dedupeKey: string): JobRow | null {
+  async latestByDedupeKey(dedupeKey: string): Promise<JobRow | null> {
     return (
-      (this.db
+      ((await this.db
         .prepare(
           'select * from jobs where dedupe_key = ? order by created_at desc, rowid desc limit 1',
         )
-        .get(dedupeKey) as JobRow | undefined) ?? null
+        .get(dedupeKey)) as JobRow | undefined) ?? null
     );
   }
 
-  /** 取消一条待执行作业（已在跑 / 已结束的不动）。返回是否取消了。 */
-  cancelPending(id: string): boolean {
+  /**
+   * 取消一条待执行作业（已在跑 / 已结束的不动）。返回是否取消了。
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async cancelPending(id: string, db: Database = this.db): Promise<boolean> {
     return (
-      this.db
-        .prepare(
-          "update jobs set status = 'cancelled', updated_at = ? where id = ? and status = 'pending'",
-        )
-        .run(this.clock.now(), id).changes > 0
+      (
+        await db
+          .prepare(
+            "update jobs set status = 'cancelled', updated_at = ? where id = ? and status = 'pending'",
+          )
+          .run(this.clock.now(), id)
+      ).changes > 0
     );
   }
 
-  deleteByBot(botId: string): void {
-    this.db.prepare('delete from jobs where bot_id = ?').run(botId);
+  async deleteByBot(botId: string): Promise<void> {
+    await this.db.prepare('delete from jobs where bot_id = ?').run(botId);
   }
 
   /**
@@ -404,25 +442,27 @@ export class JobsService {
    * terminal row, so the table would grow without bound. Pending and running
    * rows are never touched. Returns the number of deleted rows.
    */
-  purgeTerminalOlderThan(before: number): number {
-    return this.db
-      .prepare(
-        "delete from jobs where status in ('done', 'failed', 'cancelled') and updated_at < ?",
-      )
-      .run(before).changes;
+  async purgeTerminalOlderThan(before: number): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "delete from jobs where status in ('done', 'failed', 'cancelled') and updated_at < ?",
+        )
+        .run(before)
+    ).changes;
   }
 
   /**
    * Latest completion time of the given done job types for one bot (P09: the
    * weekly lint clock resets on any maintenance). 0 when none ever completed.
    */
-  lastDoneAt(botId: string, types: readonly string[]): number {
+  async lastDoneAt(botId: string, types: readonly string[]): Promise<number> {
     const placeholders = types.map(() => '?').join(',');
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `select max(updated_at) as t from jobs where bot_id = ? and status = 'done' and type in (${placeholders})`,
       )
-      .get(botId, ...types) as { t: number | null };
+      .get(botId, ...types)) as { t: number | null };
     return row.t ?? 0;
   }
 
@@ -430,18 +470,18 @@ export class JobsService {
    * {@linkcode lastDoneAt} by wiki owner (D92 T1b WP9): a bot owner is the bot's
    * own rows; a project owner is the project conversation's rows whose payload
    * carries `owner.kind === 'project'` (bot-keyed jobs in the same conversation
-   * must not reset the project wiki's lint clock). Requires SQLite JSON1.
+   * must not reset the project wiki's lint clock). Reads the JSON payload.
    */
-  lastDoneAtFor(owner: WikiOwner, types: readonly string[]): number {
-    if (owner.kind === 'bot') return this.lastDoneAt(owner.id, types);
+  async lastDoneAtFor(owner: WikiOwner, types: readonly string[]): Promise<number> {
+    if (owner.kind === 'bot') return await this.lastDoneAt(owner.id, types);
     const placeholders = types.map(() => '?').join(',');
-    const row = this.db
+    const row = (await this.db
       .prepare(
         `select max(updated_at) as t from jobs
          where conversation_id = ? and status = 'done' and type in (${placeholders})
-           and json_extract(payload_json, '$.owner.kind') = 'project'`,
+           and ${sqlJsonText(this.db.dialect, 'payload_json', '$.owner.kind')} = 'project'`,
       )
-      .get(owner.id, ...types) as { t: number | null };
+      .get(owner.id, ...types)) as { t: number | null };
     return row.t ?? 0;
   }
 
@@ -450,11 +490,17 @@ export class JobsService {
    * (D92 T1b WP9: a member removed from a project loses its queued wiki ingests;
    * already-done ingests and their sources stay).
    */
-  cancelPendingByBotInConversation(botId: string, conversationId: string, type: string): number {
-    return this.db
-      .prepare(
-        "update jobs set status = 'cancelled', updated_at = ? where bot_id = ? and conversation_id = ? and type = ? and status = 'pending'",
-      )
-      .run(this.clock.now(), botId, conversationId, type).changes;
+  async cancelPendingByBotInConversation(
+    botId: string,
+    conversationId: string,
+    type: string,
+  ): Promise<number> {
+    return (
+      await this.db
+        .prepare(
+          "update jobs set status = 'cancelled', updated_at = ? where bot_id = ? and conversation_id = ? and type = ? and status = 'pending'",
+        )
+        .run(this.clock.now(), botId, conversationId, type)
+    ).changes;
   }
 }

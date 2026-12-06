@@ -290,7 +290,10 @@ describe('plugins marketplace integration (P1-1)', () => {
         size: carried.size,
         manifest: { id: carried.id, version: carried.version } as never,
       },
-      { downloadUrl: `${OFFICIAL_BASE}/${carried.sha256}.kepcup`, capabilitySummary: '提供 1 个技能（market-demo）' },
+      {
+        downloadUrl: `${OFFICIAL_BASE}/${carried.sha256}.kepcup`,
+        capabilitySummary: '提供 1 个技能（market-demo）',
+      },
     );
     const legacyEntry = pluginIndexEntryFor(
       {
@@ -642,9 +645,9 @@ describe('plugins marketplace integration (P1-1)', () => {
     });
 
     // 切回官方：current() 换成官方实例，旧的自建实例停止（不再被 current() 返回）。
-    const customSync = core.services.marketplace!.current()!;
+    const customSync = (await core.services.marketplace!.current())!;
     await core.rpc.call('settings.update', { pluginMarketplaceUrl: '' });
-    const official = core.services.marketplace!.current()!;
+    const official = (await core.services.marketplace!.current())!;
     expect(official.endpoint).toBe('official');
     expect(official).not.toBe(customSync);
   }, 90_000);

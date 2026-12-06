@@ -11,10 +11,7 @@ import {
   type ProjectedKind,
 } from '@kepcup/shared';
 
-import { openDatabase } from '../../src/infra/db.js';
-import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { runMigrations } from '../../src/infra/migrate.js';
-import { migrationsUrl } from '../../src/start.js';
+import { createSqliteProvider } from '../../src/data/index.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import { SkillsService } from '../../src/skills/registry.js';
@@ -47,18 +44,18 @@ const stubLogger = {
 
 class MemLedger implements PluginLedger {
   readonly #items = new Map<PluginItemKind, string[]>();
-  add(kind: PluginItemKind, ref: string): void {
+  async add(kind: PluginItemKind, ref: string): Promise<void> {
     const list = this.#items.get(kind) ?? [];
     if (!list.includes(ref)) list.push(ref);
     this.#items.set(kind, list);
   }
-  remove(kind: PluginItemKind, ref: string): void {
+  async remove(kind: PluginItemKind, ref: string): Promise<void> {
     this.#items.set(
       kind,
       (this.#items.get(kind) ?? []).filter((entry) => entry !== ref),
     );
   }
-  list(kind: PluginItemKind): string[] {
+  async list(kind: PluginItemKind): Promise<string[]> {
     return [...(this.#items.get(kind) ?? [])];
   }
 }
@@ -103,15 +100,12 @@ function skillManifest(id: string, version: string, dirs: string[]): PluginManif
   });
 }
 
-function skillRig() {
+async function skillRig() {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const paths = resolvePaths(home);
-  const db = openDatabase({
-    path: path.join(home, 'main.db'),
-    key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
-  });
-  runMigrations(db, migrationsUrl('main'));
+  const provider = createSqliteProvider({ paths, masterKey: Buffer.alloc(32, 7) });
+  const db = await provider.openMain();
   let tick = 0;
   const clock: Clock = { now: () => 3_000_000 + tick++ };
   const skills = new SkillsService({
@@ -119,7 +113,7 @@ function skillRig() {
     db,
     clock,
     logger: stubLogger,
-    bots: { get: () => null },
+    bots: { get: async () => null },
     publish: () => {},
   });
   const projector = new SkillsProjector({ skills, logger: stubLogger });
@@ -150,7 +144,7 @@ function skillRig() {
 
 describe('SkillsProjector.update', () => {
   it('内容变化被替换（source_url / 内容哈希换新）、未变化不重装、删除的技能被清理', async () => {
-    const rig = skillRig();
+    const rig = await skillRig();
     const oldDir = makeSkillDir([
       { name: 'alpha', body: 'v1' },
       { name: 'beta', body: 'same' },
@@ -161,7 +155,7 @@ describe('SkillsProjector.update', () => {
     ]);
     const oldCtx = rig.ctxOf(oldDir, { dirs: ['alpha', 'beta'] });
     await rig.projector.project(oldCtx);
-    const oldAlphaLibrary = rig.skills.publicSkillRow('alpha')!.library_id;
+    const oldAlphaLibrary = (await rig.skills.publicSkillRow('alpha'))!.library_id;
 
     const newCtx = rig.ctxOf(newDir, {
       version: '2.0.0',
@@ -170,21 +164,21 @@ describe('SkillsProjector.update', () => {
     });
     await rig.projector.update(oldCtx, newCtx);
 
-    const alpha = rig.skills.publicSkillRow('alpha')!;
+    const alpha = (await rig.skills.publicSkillRow('alpha'))!;
     expect(alpha.library_id).not.toBe(oldAlphaLibrary); // new content → new library row
-    const library = rig.skills.libraryGet(alpha.library_id)!;
+    const library = (await rig.skills.libraryGet(alpha.library_id))!;
     expect(library.source_url).toBe(`plugin://${SKILL_ID}/alpha`);
     expect(library.content_hash).toBe(hashDirectory(path.join(newDir, 'skills', 'alpha')));
     // beta content identical → the library row (hash) survives untouched.
-    const beta = rig.skills.publicSkillRow('beta')!;
-    expect(rig.skills.libraryGet(beta.library_id)!.content_hash).toBe(
+    const beta = (await rig.skills.publicSkillRow('beta'))!;
+    expect((await rig.skills.libraryGet(beta.library_id))!.content_hash).toBe(
       hashDirectory(path.join(oldDir, 'skills', 'beta')),
     );
-    expect(rig.ledger.list('skill')).toEqual(['alpha', 'beta']);
+    expect(await rig.ledger.list('skill')).toEqual(['alpha', 'beta']);
   });
 
   it('删除的技能被清理；更新别人的同名技能抛 PLUGIN_CONFLICT 且内容不被碰', async () => {
-    const rig = skillRig();
+    const rig = await skillRig();
     const oldDir = makeSkillDir([{ name: 'alpha' }, { name: 'gone' }]);
     const newDir = makeSkillDir([{ name: 'alpha' }]);
     const oldCtx = rig.ctxOf(oldDir, { dirs: ['alpha', 'gone'] });
@@ -196,11 +190,11 @@ describe('SkillsProjector.update', () => {
       owned: ownedOf([['skill', ['alpha', 'gone']]]),
     });
     await rig.projector.update(oldCtx, newCtx);
-    expect(rig.skills.publicSkillRow('gone')).toBeNull();
-    expect(rig.ledger.list('skill')).toEqual(['alpha']);
+    expect(await rig.skills.publicSkillRow('gone')).toBeNull();
+    expect(await rig.ledger.list('skill')).toEqual(['alpha']);
 
     // A DIFFERENT plugin owns the same-name public skill: the update refuses to replace it.
-    rig.skills.uninstallPublic('alpha'); // make room for the foreign install
+    await rig.skills.uninstallPublic('alpha'); // make room for the foreign install
     const foreign = rig.ctxOf(makeSkillDir([{ name: 'alpha', body: 'foreign' }]), {
       id: 'io.github.other/who',
       version: '1.0.0',
@@ -215,13 +209,14 @@ describe('SkillsProjector.update', () => {
     await expect(rig.projector.update(newCtx, victim)).rejects.toMatchObject({
       code: 'PLUGIN_CONFLICT',
     });
-    expect(rig.skills.libraryGet(rig.skills.publicSkillRow('alpha')!.library_id)!.source_url).toBe(
-      'plugin://io.github.other/who/alpha',
-    );
+    expect(
+      (await rig.skills.libraryGet((await rig.skills.publicSkillRow('alpha'))!.library_id))!
+        .source_url,
+    ).toBe('plugin://io.github.other/who/alpha');
   });
 
   it('新版本新增的技能若已被内置预置装过：inspect 不冲突，update 收编为插件的', async () => {
-    const rig = skillRig();
+    const rig = await skillRig();
     const oldDir = makeSkillDir([{ name: 'alpha' }]);
     const oldCtx = rig.ctxOf(oldDir, { dirs: ['alpha'] });
     await rig.projector.project(oldCtx);
@@ -232,7 +227,7 @@ describe('SkillsProjector.update', () => {
       'skills',
       'gamma',
     );
-    rig.skills.installPublic({
+    await rig.skills.installPublic({
       name: 'gamma',
       scan: {
         compatibility: 'compatible',
@@ -256,14 +251,16 @@ describe('SkillsProjector.update', () => {
     expect((await rig.projector.inspect(newCtx)).conflicts).toEqual([]);
     await rig.projector.update(oldCtx, newCtx);
 
-    const gamma = rig.skills.libraryGet(rig.skills.publicSkillRow('gamma')!.library_id)!;
+    const gamma = (await rig.skills.libraryGet(
+      (await rig.skills.publicSkillRow('gamma'))!.library_id,
+    ))!;
     expect(gamma.source_url).toBe(`plugin://${SKILL_ID}/gamma`);
     expect(gamma.content_hash).toBe(hashDirectory(path.join(newDir, 'skills', 'gamma')));
-    expect(rig.ledger.list('skill')).toEqual(['alpha', 'gamma']);
+    expect(await rig.ledger.list('skill')).toEqual(['alpha', 'gamma']);
   });
 
   it('贡献目录改名（SKILL.md name 不变）不丢技能；SKILL.md name 改变则旧名清理', async () => {
-    const rig = skillRig();
+    const rig = await skillRig();
     const oldDir = makeSkillDir([{ name: 'alpha' }, { name: 'beta' }]);
     const newDir = makeSkillDir([
       { name: 'alpha', dir: 'alpha-moved', body: 'moved' }, // 同名技能换了目录 → 保留并换新内容
@@ -280,18 +277,19 @@ describe('SkillsProjector.update', () => {
     await rig.projector.update(oldCtx, newCtx);
 
     // 技能身份 = SKILL.md name：目录改名后 alpha 仍在（内容已换新）
-    expect(rig.skills.publicSkillRow('alpha')).not.toBeNull();
+    expect(await rig.skills.publicSkillRow('alpha')).not.toBeNull();
     expect(
-      rig.skills.libraryGet(rig.skills.publicSkillRow('alpha')!.library_id)!.content_hash,
+      (await rig.skills.libraryGet((await rig.skills.publicSkillRow('alpha'))!.library_id))!
+        .content_hash,
     ).toBe(hashDirectory(path.join(newDir, 'skills', 'alpha-moved')));
     // SKILL.md name 改变：旧名被清理（若按贡献目录比对会误删仍存在的 alpha）
-    expect(rig.skills.publicSkillRow('beta')).toBeNull();
-    expect(rig.skills.publicSkillRow('beta2')).not.toBeNull();
-    expect(rig.ledger.list('skill')).toEqual(['alpha', 'beta2']);
+    expect(await rig.skills.publicSkillRow('beta')).toBeNull();
+    expect(await rig.skills.publicSkillRow('beta2')).not.toBeNull();
+    expect(await rig.ledger.list('skill')).toEqual(['alpha', 'beta2']);
   });
 
   it('inspect 的 owned 排除：更新自己不报同名冲突，不带 owned 仍冲突', async () => {
-    const rig = skillRig();
+    const rig = await skillRig();
     const dir = makeSkillDir([{ name: 'dup' }]);
     await rig.projector.project(rig.ctxOf(dir, { dirs: ['dup'] }));
     const ownInspect = await rig.projector.inspect({
@@ -365,7 +363,7 @@ function connRig() {
       attachPlugins: () => {},
     } as never,
     connectionStore: {
-      listByConnector: (connectorId: string) =>
+      listByConnector: async (connectorId: string) =>
         [...connections.entries()]
           .filter(([, slug]) => slug === connectorId)
           .map(([id, slug]) => ({ id, connectorId: slug, status: 'connected' })) as never,
@@ -436,7 +434,7 @@ describe('ConnectorsProjector.update', () => {
     });
     await rig.projector.update(oldCtx, sameCtx);
     expect(rig.disconnectCalls).toEqual([]);
-    expect(rig.ledger.list('connector')).toEqual(['acme']);
+    expect(await rig.ledger.list('connector')).toEqual(['acme']);
     expect(rig.catalogEvents.at(-1)).toEqual({ connectorId: 'acme', change: 'added' });
 
     // Changed endpoint → EVERY connection of the connector is swept (twice, same as
@@ -455,7 +453,7 @@ describe('ConnectorsProjector.update', () => {
     );
     expect([...rig.disconnectCalls].sort()).toEqual(['conn_1', 'conn_2']);
     expect(rig.connections.size).toBe(0);
-    expect(rig.ledger.list('connector')).toEqual(['acme']);
+    expect(await rig.ledger.list('connector')).toEqual(['acme']);
   });
 
   it('auth registration 变化也是绑定变化；新增 / 删除 slug 各自登记与清理', async () => {
@@ -485,7 +483,7 @@ describe('ConnectorsProjector.update', () => {
     );
     expect(rig.disconnectCalls).toEqual(['conn_1']);
     expect(rig.connections.size).toBe(0);
-    expect(rig.ledger.list('connector')).toEqual(['acme', 'added']);
+    expect(await rig.ledger.list('connector')).toEqual(['acme', 'added']);
   });
 
   it('slug 相同但 name 漂移 → PLUGIN_INVALID（目录仍是旧条目）', async () => {
@@ -570,7 +568,7 @@ describe('MailProjector.update', () => {
       manifest: mailManifest('2.0.0', ['gamma']),
     };
     await projector.update(oldCtx, newCtx);
-    expect(ledger.list('mail')).toEqual(['gamma']);
+    expect(await ledger.list('mail')).toEqual(['gamma']);
   });
 
   it('inspect 的 owned 排除：自己已拥有的模板 id 不冲突', async () => {

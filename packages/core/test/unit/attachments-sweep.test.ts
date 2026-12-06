@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -63,7 +64,11 @@ beforeEach(() => {
   for (const id of ['conv_a', 'conv_b']) {
     db.prepare("insert into conversations (id, type, created_at) values (?, 'direct', 1)").run(id);
   }
-  service = new AttachmentsService({ db, paths: { home } as AppPaths, clock });
+  service = new AttachmentsService({
+    db: createSqliteDatabase(db),
+    paths: { home } as AppPaths,
+    clock,
+  });
 });
 
 function dirOf(conversationId: string): string {
@@ -111,7 +116,7 @@ function rowExists(id: string): boolean {
 }
 
 describe('AttachmentsService.sweepOrphans', () => {
-  it('保留被共享草稿引用的过期未绑定附件（D120）', () => {
+  it('保留被共享草稿引用的过期未绑定附件（D120）', async () => {
     const stale = insertRow({
       id: 'att_draft',
       createdAt: NOW - UNBOUND_ATTACHMENT_TTL_MS - 1000,
@@ -132,13 +137,13 @@ describe('AttachmentsService.sweepOrphans', () => {
       NOW,
     );
 
-    const result = service.sweepOrphans();
+    const result = await service.sweepOrphans();
     expect(result.expiredRows).toBe(0);
     expect(rowExists('att_draft')).toBe(true);
     expect(existsSync(stale)).toBe(true);
   });
 
-  it('草稿引用只保护同会话附件（D120 审查修复）', () => {
+  it('草稿引用只保护同会话附件（D120 审查修复）', async () => {
     const stale = insertRow({
       id: 'att_cross',
       conversationId: 'conv_a',
@@ -160,12 +165,12 @@ describe('AttachmentsService.sweepOrphans', () => {
       NOW,
     );
 
-    service.sweepOrphans();
+    await service.sweepOrphans();
     expect(rowExists('att_cross')).toBe(false);
     expect(existsSync(stale)).toBe(false);
   });
 
-  it('回收过期的未绑定附件（行 + 文件），保留未过期的上传与已绑定消息的附件', () => {
+  it('回收过期的未绑定附件（行 + 文件），保留未过期的上传与已绑定消息的附件', async () => {
     const stale = insertRow({ id: 'att_stale', createdAt: NOW - UNBOUND_ATTACHMENT_TTL_MS - 1000 });
     const fresh = insertRow({ id: 'att_fresh', createdAt: NOW - UNBOUND_ATTACHMENT_TTL_MS + DAY });
     const justNow = insertRow({ id: 'att_now', createdAt: NOW });
@@ -176,7 +181,7 @@ describe('AttachmentsService.sweepOrphans', () => {
       createdAt: NOW - 90 * DAY,
     });
 
-    const result = service.sweepOrphans();
+    const result = await service.sweepOrphans();
 
     expect(result.expiredRows).toBe(1);
     expect(rowExists('att_stale')).toBe(false);
@@ -191,7 +196,7 @@ describe('AttachmentsService.sweepOrphans', () => {
     }
   });
 
-  it('删除无行引用且足够旧的文件；有行引用的、刚写下的、子目录/其它会话的引用都不误删', () => {
+  it('删除无行引用且足够旧的文件；有行引用的、刚写下的、子目录/其它会话的引用都不误删', async () => {
     // 被未绑定新行引用的文件（正在使用）——哪怕 mtime 很旧也要留。
     const inUse = insertRow({ id: 'att_inuse', createdAt: NOW - DAY });
     age(inUse, 30 * DAY);
@@ -223,7 +228,7 @@ describe('AttachmentsService.sweepOrphans', () => {
     writeFileSync(path.join(nested, 'keep.bin'), 'zz');
     age(path.join(nested, 'keep.bin'), 30 * DAY);
 
-    const result = service.sweepOrphans();
+    const result = await service.sweepOrphans();
 
     expect(result.orphanFiles).toBe(3);
     expect(existsSync(orphanOld)).toBe(false);
@@ -236,49 +241,49 @@ describe('AttachmentsService.sweepOrphans', () => {
     expect(rowExists('att_inuse')).toBe(true);
   });
 
-  it('过期行回收后其文件同批被删，第二次运行是空操作；没有 conversations 目录也不抛', () => {
-    expect(service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
+  it('过期行回收后其文件同批被删，第二次运行是空操作；没有 conversations 目录也不抛', async () => {
+    expect(await service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
     const stale = insertRow({
       id: 'att_s2',
       createdAt: NOW - 30 * DAY,
       size: 3,
     });
-    const first = service.sweepOrphans();
+    const first = await service.sweepOrphans();
     expect(first.expiredRows).toBe(1);
     expect(first.freedBytes).toBe(3);
     expect(existsSync(stale)).toBe(false);
-    expect(service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
+    expect(await service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
   });
 
-  it('upload 产生的真实附件：刚上传不回收；绑定消息后即使很老也保留', () => {
-    const uploaded = service.upload({
+  it('upload 产生的真实附件：刚上传不回收；绑定消息后即使很老也保留', async () => {
+    const uploaded = await service.upload({
       conversationId: 'conv_a',
       fileName: 'a.txt',
       mime: 'text/plain',
       bytes: Buffer.from('hello'),
     });
-    expect(service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
+    expect(await service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
     expect(existsSync(service.absolutePath(uploaded))).toBe(true);
-    service.attachToMessage([uploaded.id], 'msg_real');
+    await service.attachToMessage([uploaded.id], 'msg_real');
     db.prepare('update attachments set created_at = 1 where id = ?').run(uploaded.id);
     age(service.absolutePath(uploaded), 90 * DAY);
-    expect(service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
+    expect(await service.sweepOrphans()).toEqual({ expiredRows: 0, orphanFiles: 0, freedBytes: 0 });
     expect(existsSync(service.absolutePath(uploaded))).toBe(true);
   });
 });
 
 describe('AttachmentsService.statusOf（草稿 chip 存在性批量查询）', () => {
-  it('区分 pending / sent / missing；跨对话、已过期被回收、文件被删都算 missing', () => {
+  it('区分 pending / sent / missing；跨对话、已过期被回收、文件被删都算 missing', async () => {
     insertRow({ id: 'att_pending', createdAt: NOW });
     insertRow({ id: 'att_sent', messageId: 'msg_1', createdAt: NOW });
     insertRow({ id: 'att_other', conversationId: 'conv_b', createdAt: NOW });
     insertRow({ id: 'att_nofile', createdAt: NOW, withFile: false });
     const stale = insertRow({ id: 'att_stale', createdAt: NOW - UNBOUND_ATTACHMENT_TTL_MS - 1000 });
-    service.sweepOrphans();
+    await service.sweepOrphans();
     expect(existsSync(stale)).toBe(false);
 
     expect(
-      service.statusOf(
+      await service.statusOf(
         ['att_pending', 'att_sent', 'att_other', 'att_nofile', 'att_stale', 'att_unknown'],
         'conv_a',
       ),

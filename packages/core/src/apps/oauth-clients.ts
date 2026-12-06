@@ -225,29 +225,29 @@ export class OAuthClientManager {
   }
 
   /** 全部已存客户端（DCR / 手填）。secret 不返回。 */
-  list(): OAuthClientView[] {
-    return this.#store.listClientMetas().flatMap((meta) => {
-      const stored = this.#vault.getClient(meta.issuer);
-      if (stored === null) return [];
-      return [
-        {
-          issuer: meta.issuer,
-          source: meta.source,
-          clientId: stored.info.client_id,
-          hasSecret: stored.info.client_secret !== undefined,
-          connectionCount: this.#store.countByIssuer(meta.issuer),
-        },
-      ];
-    });
+  async list(): Promise<OAuthClientView[]> {
+    const views: OAuthClientView[] = [];
+    for (const meta of await this.#store.listClientMetas()) {
+      const stored = await this.#vault.getClient(meta.issuer);
+      if (stored === null) continue;
+      views.push({
+        issuer: meta.issuer,
+        source: meta.source,
+        clientId: stored.info.client_id,
+        hasSecret: stored.info.client_secret !== undefined,
+        connectionCount: await this.#store.countByIssuer(meta.issuer),
+      });
+    }
+    return views;
   }
 
   /** 登记 / 覆盖某 issuer 的 BYO 客户端（`source: 'manual'`）。 */
-  set(input: {
+  async set(input: {
     issuer: string;
     clientId: string;
     clientSecret?: string | undefined;
     clearSecret?: boolean | undefined;
-  }): void {
+  }): Promise<void> {
     // issuer 键统一规整（末尾斜杠），已有连接各自记了授权时的客户端（刷新 / 吊销不受影响），
     // 覆盖只影响之后的新授权。
     const issuer = normalizeIssuer(input.issuer);
@@ -256,7 +256,7 @@ export class OAuthClientManager {
     if (clientSecret === undefined || clientSecret.length === 0) {
       // 没给 secret：保留同一个 client id 已存的 secret（只改 id / 备注类字段不应悄悄丢掉它），
       // 除非明确 `clearSecret`。换了 client id 时旧 secret 属于旧客户端，不带过去。
-      const existing = this.#vault.getClient(issuer);
+      const existing = await this.#vault.getClient(issuer);
       clientSecret =
         input.clearSecret !== true &&
         existing !== null &&
@@ -265,7 +265,7 @@ export class OAuthClientManager {
           ? existing.info.client_secret
           : undefined;
     }
-    this.#vault.saveClient(
+    await this.#vault.saveClient(
       issuer,
       {
         client_id: clientId,
@@ -278,12 +278,12 @@ export class OAuthClientManager {
   }
 
   /** 删除 BYO 客户端；仍有连接引用该 issuer 时拒绝（先断开连接）。 */
-  remove(issuer: string): void {
+  async remove(issuer: string): Promise<void> {
     const key = normalizeIssuer(issuer);
-    if (this.#vault.getClient(key) === null) {
+    if ((await this.#vault.getClient(key)) === null) {
       throw new AppError('NOT_FOUND', '没有该授权服务器的已存客户端', { issuer: key });
     }
-    const connections = this.#store.countByIssuer(key);
+    const connections = await this.#store.countByIssuer(key);
     if (connections > 0) {
       throw new AppError(
         'INVALID_INPUT',
@@ -291,6 +291,6 @@ export class OAuthClientManager {
         { issuer: key, connectionCount: connections },
       );
     }
-    this.#vault.clearIssuerClient(key);
+    await this.#vault.clearIssuerClient(key);
   }
 }

@@ -29,7 +29,7 @@ export interface GeneratedMediaDelivery {
     files: string[],
     caption: string,
     options?: { hostOwned?: boolean },
-  ): MediaDeliveryOutcome;
+  ): Promise<MediaDeliveryOutcome>;
 }
 
 export interface MediaDeliveryFailure {
@@ -49,7 +49,7 @@ export interface GeneratedMediaDeliveryDeps {
   gateway: ToolGateway;
   attachments: AttachmentsService;
   messages: Pick<MessagesService, 'append'>;
-  onBotMessage: (message: Message) => void;
+  onBotMessage: (message: Message) => void | Promise<void>;
   /** 事件发布失败只记日志（消息已落库，不能回头算「没投递成功」）。 */
   logger?: { warn(fields: Record<string, unknown>, msg: string): void } | undefined;
   guessMime: (fileName: string) => string;
@@ -69,7 +69,7 @@ export function createGeneratedMediaDelivery(
 ): GeneratedMediaDelivery {
   const { identity } = deps;
   return {
-    send: (files, caption, options) => {
+    send: async (files, caption, options) => {
       if (identity.conversationId === null || identity.botId === null) {
         return {
           delivered: [],
@@ -107,7 +107,7 @@ export function createGeneratedMediaDelivery(
           }
           readablePath = resolved;
         } else {
-          const decision = deps.gateway.checkPath(identity, filePath, 'read');
+          const decision = await deps.gateway.checkPath(identity, filePath, 'read');
           if (decision.kind !== 'allowed') {
             failed.push({
               path: filePath,
@@ -135,7 +135,7 @@ export function createGeneratedMediaDelivery(
           continue;
         }
         try {
-          const attachment = deps.attachments.upload({
+          const attachment = await deps.attachments.upload({
             conversationId,
             fileName: path.basename(filePath),
             mime: deps.guessMime(filePath),
@@ -156,7 +156,7 @@ export function createGeneratedMediaDelivery(
       // 「没投递成功」让模型 send_message 补发造成重复。
       let message: Message;
       try {
-        message = deps.messages.append({
+        message = await deps.messages.append({
           conversationId,
           senderType: 'bot',
           senderBotId: botId,
@@ -173,7 +173,7 @@ export function createGeneratedMediaDelivery(
         // 事务已回滚：消息没发出去，附件仍是未绑定的上传，回收掉以免成为孤儿。
         for (const { id } of uploaded) {
           try {
-            deps.attachments.detach(id);
+            await deps.attachments.detach(id);
           } catch {
             // 回收尽力而为（行已不在 / 已被绑定则保留）。
           }
@@ -185,7 +185,7 @@ export function createGeneratedMediaDelivery(
         };
       }
       try {
-        deps.onBotMessage(message);
+        await deps.onBotMessage(message);
       } catch (error) {
         deps.logger?.warn(
           { err: error instanceof Error ? error.message : String(error), messageId: message.id },
@@ -247,9 +247,7 @@ export function mediaDeliveryResult(input: {
       ? outcome.failed.map((f) => `- ${f.reason}`).join('\n')
       : undelivered.map(() => '- 未能发送').join('\n');
     const deliveredNote =
-      outcome.delivered.length > 0
-        ? `其中 ${outcome.delivered.length} 个已作为消息附件显示，`
-        : '';
+      outcome.delivered.length > 0 ? `其中 ${outcome.delivered.length} 个已作为消息附件显示，` : '';
     return {
       ok: true,
       content: `已生成${generated}，${deliveredNote}但另有 ${undelivered.length} 个文件未能自动投递到对话。产物保存在执行型插件的私有数据目录中，任务的 send_message 无法读取该目录，不能通过它补发。失败原因：\n${reasons}\n请如实向用户说明未送达的文件（如超过附件大小上限），不要声称已显示。`,

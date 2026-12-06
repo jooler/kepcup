@@ -143,8 +143,8 @@ export class ConnectorsProjector
   }
 
   /** Slugs this projector had to yield to an existing catalog entry (`plugins.list` marks them). */
-  yieldedSlugs(): ReadonlySet<string> {
-    return this.#deps.catalog.yieldedPluginSlugs();
+  async yieldedSlugs(): Promise<ReadonlySet<string>> {
+    return await this.#deps.catalog.yieldedPluginSlugs();
   }
 
   // --- helpers -----------------------------------------------------------------
@@ -188,7 +188,7 @@ export class ConnectorsProjector
   /** Disconnects every connection of a connector, twice like `LocalConnectors.remove`. */
   async #sweepConnections(slug: string): Promise<void> {
     const sweep = async (): Promise<void> => {
-      for (const connection of this.#deps.connectionStore.listByConnector(slug)) {
+      for (const connection of await this.#deps.connectionStore.listByConnector(slug)) {
         await this.#deps.disconnector.disconnect(connection.id, { removeRow: true });
       }
     };
@@ -227,18 +227,16 @@ export class ConnectorsProjector
       }
       // Conflicts against the FULL current catalog (bundled / directory / local / other
       // plugins). An update's own slugs are excluded via the ledger-owned set (D104 P1-2).
-      const existing = this.#deps.catalog
-        .list()
-        .find(
-          (candidate) =>
-            connectorMetaOf(candidate).slug === meta.slug || candidate.name === entry.name,
-        );
+      const existing = (await this.#deps.catalog.list()).find(
+        (candidate) =>
+          connectorMetaOf(candidate).slug === meta.slug || candidate.name === entry.name,
+      );
       if (existing !== undefined && !ctx.owned.connector.has(meta.slug)) {
         const existingSlug = connectorMetaOf(existing).slug;
         conflicts.push({
           kind: 'connector',
           ref: meta.slug,
-          withWhat: `目录里已有同 slug / 同名的连接应用（来源：${this.#deps.catalog.originOf(existingSlug)}）`,
+          withWhat: `目录里已有同 slug / 同名的连接应用（来源：${await this.#deps.catalog.originOf(existingSlug)}）`,
         });
         continue;
       }
@@ -266,7 +264,7 @@ export class ConnectorsProjector
     for (const contribution of ctx.manifest.contributions.connectors) {
       const { entry, iconPath } = this.#loadOne(ctx, contribution.file);
       const slug = connectorMetaOf(entry).slug;
-      ctx.ledger.add('connector', slug);
+      await ctx.ledger.add('connector', slug);
       loaded.push({ entry, pluginId: ctx.plugin.id, iconPath });
     }
     const state = this.#byPlugin.get(ctx.plugin.id);
@@ -310,7 +308,7 @@ export class ConnectorsProjector
       const slug = connectorMetaOf(entry).slug;
       const previous = currentEntries.get(slug);
       if (previous === undefined) {
-        newCtx.ledger.add('connector', slug);
+        await newCtx.ledger.add('connector', slug);
       } else {
         if (previous.entry.name !== entry.name) {
           throw new AppError(
@@ -346,7 +344,7 @@ export class ConnectorsProjector
         );
       }
       this.#deps.events.emit('apps.catalog_changed', { connectorId: slug, change: 'removed' });
-      oldCtx.ledger.remove('connector', slug);
+      await oldCtx.ledger.remove('connector', slug);
     }
     this.#byPlugin.set(newCtx.plugin.id, {
       pluginId: newCtx.plugin.id,
@@ -416,7 +414,7 @@ export class ConnectorsProjector
         );
       }
       this.#deps.events.emit('apps.catalog_changed', { connectorId: slug, change: 'removed' });
-      ledger.remove('connector', slug);
+      await ledger.remove('connector', slug);
     }
     if ((this.#byPlugin.get(plugin.id)?.entries.length ?? 0) === 0) {
       this.#byPlugin.delete(plugin.id);
@@ -437,10 +435,10 @@ export class ConnectorsProjector
       state.disabled = true;
       this.#bump();
       for (const slug of refs) {
-        for (const connection of this.#deps.connectionStore.listByConnector(slug)) {
+        for (const connection of await this.#deps.connectionStore.listByConnector(slug)) {
           if (connection.status === 'disabled') continue;
           await this.#deps.connections.update({ connectionId: connection.id, disabled: true });
-          ctx.ledger.add('disabled_connection', connection.id);
+          await ctx.ledger.add('disabled_connection', connection.id);
         }
         this.#deps.events.emit('apps.catalog_changed', { connectorId: slug, change: 'removed' });
       }
@@ -449,11 +447,11 @@ export class ConnectorsProjector
     state.disabled = false;
     this.#bump();
     // Restore exactly the connections the plugin disabled; user-disabled ones stay off.
-    for (const connectionId of ctx.ledger.list('disabled_connection')) {
+    for (const connectionId of await ctx.ledger.list('disabled_connection')) {
       try {
         await this.#deps.connections.update({ connectionId, disabled: false });
       } finally {
-        ctx.ledger.remove('disabled_connection', connectionId);
+        await ctx.ledger.remove('disabled_connection', connectionId);
       }
     }
     for (const slug of refs) {
@@ -461,7 +459,7 @@ export class ConnectorsProjector
     }
   }
 
-  missing(plugin: PluginIdentity, refs: readonly string[]): string[] {
+  async missing(plugin: PluginIdentity, refs: readonly string[]): Promise<string[]> {
     void plugin;
     // Entries live in memory (rewritten from the installed tree); nothing external to lose.
     void refs;

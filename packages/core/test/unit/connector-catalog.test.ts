@@ -220,7 +220,7 @@ describe('ConnectorCatalog (runtime loader)', () => {
   const warnings: unknown[][] = [];
   const logger = { warn: (...args: unknown[]) => void warnings.push(args) };
 
-  it('loads the shipped builtin plugins from the repo checkout', () => {
+  it('loads the shipped builtin plugins from the repo checkout', async () => {
     const all = effectiveConnectorCatalog({ source: shippedSource() });
     // 目录顺序 = plugins/ 下的 slug 排序（商店化后每插件一目录；gcalendar/gdrive
     // 的 hidden 标记已随门禁机制移除，二者已作为市场首批发布）。
@@ -236,7 +236,7 @@ describe('ConnectorCatalog (runtime loader)', () => {
       'sentry',
       'stripe',
     ]);
-    expect(new ConnectorCatalog({ source: shippedSource() }).list()).toHaveLength(10);
+    expect(await new ConnectorCatalog({ source: shippedSource() }).list()).toHaveLength(10);
     expect(effectiveConnectorCatalog({ source: shippedSource() }).map((e) => e.name)).toContain(
       'app.linear/linear',
     );
@@ -255,7 +255,7 @@ describe('ConnectorCatalog (runtime loader)', () => {
     expect(warnings).toHaveLength(2);
   });
 
-  it('merges extra entries (first slug wins)', () => {
+  it('merges extra entries (first slug wins)', async () => {
     const extra = connectorCatalogEntrySchema.parse(sample('zeta'));
     const dupe = connectorCatalogEntrySchema.parse(sample('alpha', { name: 'com.dupe/mcp' }));
     const source = { entries: [sample('alpha')], iconsDir: null };
@@ -263,9 +263,12 @@ describe('ConnectorCatalog (runtime loader)', () => {
       source,
       extra: [extra, dupe],
     });
-    expect(catalog.list().map((entry) => entry.name)).toEqual(['com.alpha/mcp', 'com.zeta/mcp']);
-    expect(findConnectorBySlug(catalog.list(), 'zeta')).not.toBeNull();
-    expect(findConnectorBySlug(catalog.list(), 'alpha')).not.toBeNull();
+    expect((await catalog.list()).map((entry) => entry.name)).toEqual([
+      'com.alpha/mcp',
+      'com.zeta/mcp',
+    ]);
+    expect(findConnectorBySlug(await catalog.list(), 'zeta')).not.toBeNull();
+    expect(findConnectorBySlug(await catalog.list(), 'alpha')).not.toBeNull();
   });
 
   it('injects the packaged snapshot via BuiltinPlugins.connectorSource() and tolerates a broken plugin', async () => {
@@ -300,16 +303,18 @@ describe('ConnectorCatalog (runtime loader)', () => {
     const visibleSlugs = source.entries
       .map((entry) => connectorMetaOf(connectorCatalogEntrySchema.parse(entry)))
       .map((meta) => meta.slug);
-    expect(catalog.list().map((entry) => connectorMetaOf(entry).slug)).toEqual(visibleSlugs);
+    expect((await catalog.list()).map((entry) => connectorMetaOf(entry).slug)).toEqual(
+      visibleSlugs,
+    );
     expect(visibleSlugs).toContain('gcalendar');
-    expect(catalog.iconSvg('notion')).toContain('<svg');
-    expect(catalog.iconSvg('missing')).toBeNull();
+    expect(await catalog.iconSvg('notion')).toContain('<svg');
+    expect(await catalog.iconSvg('missing')).toBeNull();
   });
 
-  it('serves the shipped icons as svg text', () => {
+  it('serves the shipped icons as svg text', async () => {
     const catalog = new ConnectorCatalog({ source: shippedSource(), approvedGates: null });
-    for (const entry of catalog.list()) {
-      expect(catalog.iconSvg(connectorMetaOf(entry).slug)).toMatch(/^<svg /);
+    for (const entry of await catalog.list()) {
+      expect(await catalog.iconSvg(connectorMetaOf(entry).slug)).toMatch(/^<svg /);
     }
   });
 });

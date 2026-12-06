@@ -35,13 +35,13 @@ function baseTrigger(over: Partial<Trigger> = {}): Trigger {
 }
 
 function build() {
-  const create = vi.fn(() => baseTrigger());
+  const create = vi.fn(async () => baseTrigger());
   const trigger: TriggerToolFacade = {
     create,
-    listForBotInConversation: () => [],
-    cancelOwn: () => ({ ok: true, message: 'ok' }),
+    listForBotInConversation: async () => [],
+    cancelOwn: async () => ({ ok: true, message: 'ok' }),
     describe: () => '每次应用重启后触发一次',
-    fireabilityWarnings: () => [],
+    fireabilityWarnings: async () => [],
   };
   const identity: RunIdentity = { conversationId: 'conv_1', botId: 'bot_1' } as RunIdentity;
   const tools = buildTriggerTools({ identity, trigger });

@@ -23,7 +23,7 @@ const WORKDIR = 'C:\\code\\my-workdir';
 const GRANT = 'D:\\shared\\docs';
 
 const registration: MountRegistration = {
-  registeredWindowsPaths: () => [DATA_HOME, WORKDIR, GRANT],
+  registeredWindowsPaths: async () => [DATA_HOME, WORKDIR, GRANT],
 };
 
 function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
@@ -40,8 +40,8 @@ function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
 const opts = { cwd: WORKSPACE, registration };
 
 describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
-  it('mounts a registered workspace rw and a registered grant ro', () => {
-    const resolved = resolvePolicyMounts(policy({ readOnly: [GRANT] }), opts);
+  it('mounts a registered workspace rw and a registered grant ro', async () => {
+    const resolved = await resolvePolicyMounts(policy({ readOnly: [GRANT] }), opts);
     expect(resolved.rejections).toEqual([]);
     const rw = resolved.entries.find((entry) => entry.source === WORKSPACE)!;
     expect(rw.mode).toBe('rw');
@@ -49,8 +49,8 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(ro.mode).toBe('ro');
   });
 
-  it('REJECTS an unregistered readWrite path (e.g. a foreign directory)', () => {
-    const resolved = resolvePolicyMounts(
+  it('REJECTS an unregistered readWrite path (e.g. a foreign directory)', async () => {
+    const resolved = await resolvePolicyMounts(
       policy({ readWrite: [WORKSPACE, 'E:\\elsewhere'] }),
       opts,
     );
@@ -60,14 +60,14 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(resolved.entries.some((entry) => entry.source === 'E:\\elsewhere')).toBe(false);
   });
 
-  it('REJECTS an unregistered readOnly path outside the static roots', () => {
-    const resolved = resolvePolicyMounts(policy({ readOnly: ['C:\\private\\stuff'] }), opts);
+  it('REJECTS an unregistered readOnly path outside the static roots', async () => {
+    const resolved = await resolvePolicyMounts(policy({ readOnly: ['C:\\private\\stuff'] }), opts);
     expect(resolved.rejections).toHaveLength(1);
     expect(resolved.rejections[0]!.kind).toBe('readOnly');
   });
 
-  it('authorizes paths INSIDE a registered root (grant on a subdirectory)', () => {
-    const resolved = resolvePolicyMounts(
+  it('authorizes paths INSIDE a registered root (grant on a subdirectory)', async () => {
+    const resolved = await resolvePolicyMounts(
       policy({ readOnly: [`${GRANT}\\sub\\file.txt`] }),
       opts,
     );
@@ -75,9 +75,9 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(resolved.entries.map((entry) => entry.source)).toContain(`${GRANT}\\sub\\file.txt`);
   });
 
-  it('accepts static trusted read-only roots without registration', () => {
+  it('accepts static trusted read-only roots without registration', async () => {
     const trustedRoot = 'C:\\Users\\me\\.nvm';
-    const resolved = resolvePolicyMounts(policy({ readOnly: [trustedRoot] }), {
+    const resolved = await resolvePolicyMounts(policy({ readOnly: [trustedRoot] }), {
       ...opts,
       trustedReadOnlyRoots: [trustedRoot],
     });
@@ -85,19 +85,19 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(resolved.entries.find((entry) => entry.source === trustedRoot)!.role).toBe('app-root');
   });
 
-  it('SKIPS host home toolchain readOnly roots the backend keeps out of the image (BR-P12-003)', () => {
+  it('SKIPS host home toolchain readOnly roots the backend keeps out of the image (BR-P12-003)', async () => {
     // On a Windows machine with ~/.cargo etc., buildSandboxPolicy puts those
     // directories into readOnly; the WSL backend does not workdir them (the
     // distro ships its own toolchains) — they must be skipped, not rejected.
     const cargo = 'C:\\Users\\me\\.cargo';
-    const resolved = resolvePolicyMounts(policy({ readOnly: [GRANT, cargo] }), {
+    const resolved = await resolvePolicyMounts(policy({ readOnly: [GRANT, cargo] }), {
       ...opts,
       skipReadOnlyRoots: [cargo],
     });
     expect(resolved.rejections).toEqual([]);
     expect(resolved.entries.map((entry) => entry.source)).toEqual([WORKSPACE, GRANT]);
     // Nested paths inside a skipped root are skipped too (workspace still mounts).
-    const nested = resolvePolicyMounts(policy({ readOnly: [`${cargo}\\bin`] }), {
+    const nested = await resolvePolicyMounts(policy({ readOnly: [`${cargo}\\bin`] }), {
       ...opts,
       skipReadOnlyRoots: [cargo],
     });
@@ -105,17 +105,17 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(nested.entries.map((entry) => entry.source)).toEqual([WORKSPACE]);
   });
 
-  it('mounts the policy path itself, never its registered ancestor (data home stays invisible)', () => {
-    const resolved = resolvePolicyMounts(policy(), opts);
+  it('mounts the policy path itself, never its registered ancestor (data home stays invisible)', async () => {
+    const resolved = await resolvePolicyMounts(policy(), opts);
     expect(resolved.entries.map((entry) => entry.source)).toEqual([WORKSPACE]);
     // Mounting DATA_HOME wholesale would expose the whole data directory —
     // the planner must always mount the narrower policy entry.
     expect(resolved.entries.some((entry) => entry.source === DATA_HOME)).toBe(false);
   });
 
-  it('treats cache directories as rewritten, not mounted', () => {
+  it('treats cache directories as rewritten, not mounted', async () => {
     const cacheDir = `${DATA_HOME}\\cache\\npm`;
-    const resolved = resolvePolicyMounts(policy({ readWrite: [WORKSPACE, cacheDir] }), {
+    const resolved = await resolvePolicyMounts(policy({ readWrite: [WORKSPACE, cacheDir] }), {
       ...opts,
       cacheDirs: [{ path: cacheDir, name: 'npm' }],
     });
@@ -123,13 +123,16 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
     expect(resolved.entries.map((entry) => entry.source)).toEqual([WORKSPACE]);
   });
 
-  it('upgrades a ro mount to rw when the same path needs both', () => {
-    const resolved = resolvePolicyMounts(policy({ readOnly: [WORKDIR], readWrite: [WORKSPACE, WORKDIR] }), opts);
+  it('upgrades a ro mount to rw when the same path needs both', async () => {
+    const resolved = await resolvePolicyMounts(
+      policy({ readOnly: [WORKDIR], readWrite: [WORKSPACE, WORKDIR] }),
+      opts,
+    );
     expect(resolved.entries.find((entry) => entry.source === WORKDIR)!.mode).toBe('rw');
   });
 
-  it('treats case variants of the same Windows path as ONE planned mount (BR-P12-008)', () => {
-    const plan = planMounts(
+  it('treats case variants of the same Windows path as ONE planned mount (BR-P12-008)', async () => {
+    const plan = await planMounts(
       policy({ readOnly: [WORKDIR], readWrite: [WORKSPACE, WORKDIR.toLowerCase()] }),
       opts,
     );
@@ -143,8 +146,8 @@ describe('resolvePolicyMounts — 红线：未登记路径拒绝', () => {
 });
 
 describe('planMounts — distro policy mapping', () => {
-  it('maps policy paths to hash mountpoints and the cwd', () => {
-    const plan = planMounts(policy(), opts);
+  it('maps policy paths to hash mountpoints and the cwd', async () => {
+    const plan = await planMounts(policy(), opts);
     expect(plan.rejections).toEqual([]);
     expect(plan.mounts).toHaveLength(1);
     expect(plan.mounts[0]!.mountpoint).toMatch(/^\/mnt\/kepcup\/[0-9a-f]{16}$/);
@@ -152,9 +155,9 @@ describe('planMounts — distro policy mapping', () => {
     expect(plan.distroCwd).toBe(plan.mounts[0]!.mountpoint);
   });
 
-  it('rewrites cache env paths to the distro cache root', () => {
+  it('rewrites cache env paths to the distro cache root', async () => {
     const cacheDir = `${DATA_HOME}\\cache\\pip`;
-    const plan = planMounts(policy({ readWrite: [WORKSPACE, cacheDir] }), {
+    const plan = await planMounts(policy({ readWrite: [WORKSPACE, cacheDir] }), {
       ...opts,
       cacheDirs: [{ path: cacheDir, name: 'pip' }],
     });
@@ -162,35 +165,42 @@ describe('planMounts — distro policy mapping', () => {
     expect(plan.mounts.map((m) => m.source)).toEqual([WORKSPACE]);
   });
 
-  it('forwards denyRead entries that fall inside a mount (workdir protect rules)', () => {
-    const plan = planMounts(policy({ denyRead: [`${WORKSPACE}\\secrets`] }), opts);
+  it('forwards denyRead entries that fall inside a mount (workdir protect rules)', async () => {
+    const plan = await planMounts(policy({ denyRead: [`${WORKSPACE}\\secrets`] }), opts);
     // 根 deny 在前（BR-P12-001），计划内的保护规则映射跟在其后（更具体的条目）。
-    expect(plan.distroDenyReads).toEqual(['/mnt/kepcup', '/home/kepcup', `${plan.mounts[0]!.mountpoint}/secrets`]);
+    expect(plan.distroDenyReads).toEqual([
+      '/mnt/kepcup',
+      '/home/kepcup',
+      `${plan.mounts[0]!.mountpoint}/secrets`,
+    ]);
   });
 
-  it('denies the mount root and the distro user home wholesale (BR-P12-001)', () => {
+  it('denies the mount root and the distro user home wholesale (BR-P12-001)', async () => {
     // srt 的读模型是 deny-then-allow：发行版内若无显式 deny，则一切都默认可读
     // ——包括共享 VM 里其他对话仍挂着的挂载点（已撤销的一次性授权、其他
     // Bot 的目录）和发行版用户家目录（所有 Bot 的缓存）。两者必须整树拒绝，
     // 本命令计划的挂载点/缓存路径由 allowRead/allowWrite 按 last match wins
     // 重暴露（与数据目录策略同构）。
-    const plan = planMounts(policy({ denyRead: [`${WORKSPACE}\\secrets`] }), opts);
+    const plan = await planMounts(policy({ denyRead: [`${WORKSPACE}\\secrets`] }), opts);
     expect(plan.distroDenyReads[0]).toBe('/mnt/kepcup');
     expect(plan.distroDenyReads[1]).toBe('/home/kepcup');
     expect(plan.distroDenyReads).toContain(`${plan.mounts[0]!.mountpoint}/secrets`);
     // 无任何映射的 denyRead 也不影响两条根 deny 的存在。
-    const bare = planMounts(policy(), opts);
+    const bare = await planMounts(policy(), opts);
     expect(bare.distroDenyReads).toEqual(['/mnt/kepcup', '/home/kepcup']);
   });
 
-  it('REJECTS the whole exec when the cwd is unregistered', () => {
-    const plan = planMounts(policy(), { ...opts, cwd: 'E:\\unregistered' });
+  it('REJECTS the whole exec when the cwd is unregistered', async () => {
+    const plan = await planMounts(policy(), { ...opts, cwd: 'E:\\unregistered' });
     expect(plan.rejections.some((entry) => entry.kind === 'cwd')).toBe(true);
     expect(plan.distroCwd).toBeNull();
   });
 
-  it('passes distro-internal cwds through unchanged', () => {
-    const plan = planMounts(policy(), { ...opts, cwd: '/home/kepcup/workspaces/bot_1/conv_1' });
+  it('passes distro-internal cwds through unchanged', async () => {
+    const plan = await planMounts(policy(), {
+      ...opts,
+      cwd: '/home/kepcup/workspaces/bot_1/conv_1',
+    });
     expect(plan.rejections).toEqual([]);
     expect(plan.distroCwd).toBe('/home/kepcup/workspaces/bot_1/conv_1');
   });

@@ -17,6 +17,7 @@ import { isInsidePath, readOnlyRoots, sensitivePaths } from '../sandbox/sensitiv
 import { buildSandboxPolicy } from '../sandbox/policy.js';
 import { executeUnsandboxed, exemptCommandEnv } from '../sandbox/confirm-executor.js';
 import { catastrophicCommandVerdict } from '../permissions/command-guard.js';
+import { confinedCommandVerdict } from '../permissions/confined-command.js';
 import { childEnvFor } from '../sandbox/backend-srt.js';
 import { gitExemptionRisk } from '../permissions/git-config-risk.js';
 import type { SandboxBackend, SandboxExecResult, SandboxNetworkPolicy } from '../sandbox/types.js';
@@ -61,7 +62,7 @@ export interface GatewayDeps {
    * unavailable (skills are gated incompatible in that case — belt and
    * braces, never a silent downgrade to no sandbox).
    */
-  enhancedRouting?: { requiredForBot(botId: string): boolean } | undefined;
+  enhancedRouting?: { requiredForBot(botId: string): Promise<boolean> } | undefined;
   audit: AuditService;
   secrets: SecretsService;
   logger: CoreLogger;
@@ -70,7 +71,7 @@ export interface GatewayDeps {
   allowlist: AllowlistService;
   unattended: UnattendedService;
   /** 对话级权限级别（docs/design/13-permissions.md）。缺省 = 始终 manual。 */
-  permissionMode?: { isBypass(conversationId: string | null): boolean };
+  permissionMode?: { isBypass(conversationId: string | null): Promise<boolean> };
   /** Workdir runtime (P04): binding lookups, write leases, policy input. */
   workdirs: WorkdirRuntime;
   /** D123 §5: task runtime claims (shared registry; absent = no claim checks). */
@@ -81,9 +82,9 @@ export interface GatewayDeps {
    * stays testable without the env manager.
    */
   environment?: {
-    toolchainPathPrefix(platform: string): string | null;
+    toolchainPathPrefix(platform: string): Promise<string | null>;
     toolchainsRoot(): string;
-    noteToolchainUse(): void;
+    noteToolchainUse(): void | Promise<void>;
     /**
      * 插件命令环境（`config.fields[].env`）：Bot 启用插件声明注入的配置值（非敏感
      * config_json / 敏感 secrets 解密），宿主逐命令现读现注；实现侧负责把值登记进
@@ -98,7 +99,7 @@ export interface GatewayDeps {
    * P2 注入模型：`conversationId` 用于项目会话的叠加授权（与 <skills> 段同源过滤）。
    */
   skills?: {
-    readableDirs(botId: string, conversationId?: string | null): string[];
+    readableDirs(botId: string, conversationId?: string | null): Promise<string[]>;
   };
   /**
    * D65 / W5: call-time decision for an MCP tool — risk re-resolved from the
@@ -170,7 +171,6 @@ export type PathDecision =
       /** D123: refused because another task claimed the path (WRITE_CLAIMED). */
       claimed?: true;
     };
-
 
 /**
  * Repository control files whose content git executes or obeys: `.git/config`
@@ -362,10 +362,10 @@ export class ToolGateway {
     // tool call, TTL, run end) must reach the right panel too (D75).
     // Stubbed grants in unit tests may not implement it.
     if (typeof deps.grants.onAutoRevoke === 'function') {
-      deps.grants.onAutoRevoke((conversationId) => {
+      deps.grants.onAutoRevoke(async (conversationId) => {
         deps.approvals.publishEvent('grant.changed', {
           conversationId,
-          grants: deps.grants.listActive(conversationId),
+          grants: await deps.grants.listActive(conversationId),
         });
       });
     }
@@ -376,11 +376,9 @@ export class ToolGateway {
    * conversation scopes the project plugin overlay (same effective set as the
    * prompt section, BR-P08-003 keeps the two listings in sync).
    */
-  #skillDirs(botId: string, conversationId?: string | null): string[] {
-    return (
-      this.#deps.skills?.readableDirs(botId, conversationId ?? null).map(resolveStandingPath) ??
-      []
-    );
+  async #skillDirs(botId: string, conversationId?: string | null): Promise<string[]> {
+    const dirs = await this.#deps.skills?.readableDirs(botId, conversationId ?? null);
+    return dirs?.map(resolveStandingPath) ?? [];
   }
 
   /** The executing identity's workspace; the only writable data location. */
@@ -390,8 +388,8 @@ export class ToolGateway {
   }
 
   /** The bound workdir of the identity's conversation (null when none). */
-  boundWorkdir(identity: RunIdentity) {
-    return this.#deps.workdirs.boundWorkdir(identity.conversationId);
+  async boundWorkdir(identity: RunIdentity) {
+    return await this.#deps.workdirs.boundWorkdir(identity.conversationId);
   }
 
   /** Creates the workspace on first use ("首次执行时创建"). */
@@ -410,10 +408,10 @@ export class ToolGateway {
    * to the owning run) can be read-only; the run lookup lives with the
    * write-lease authority (WorkdirRuntime.writeDenial).
    */
-  writeDenial(identity: RunIdentity): string | null {
+  async writeDenial(identity: RunIdentity): Promise<string | null> {
     const { loopType } = identity;
     if (loopType !== 'turn' && loopType !== 'task' && loopType !== 'subagent') return null;
-    return this.#deps.workdirs.writeDenial(identity);
+    return await this.#deps.workdirs.writeDenial(identity);
   }
 
   /**
@@ -422,8 +420,8 @@ export class ToolGateway {
    * through `ensurePathAccess` (media artifacts); read-only denials are left
    * to the caller's existing check.
    */
-  assertWriteDomain(identity: RunIdentity, inputPath: string): void {
-    const decision = this.checkPath(identity, inputPath, 'write');
+  async assertWriteDomain(identity: RunIdentity, inputPath: string): Promise<void> {
+    const decision = await this.checkPath(identity, inputPath, 'write');
     if (decision.kind === 'forbidden' && decision.outOfDomain === true) {
       throw new AppError('WRITE_OUT_OF_DOMAIN', `${decision.reason}：${inputPath}`);
     }
@@ -439,8 +437,8 @@ export class ToolGateway {
    * gateway, so a pre-existing symlink or hard link must not turn the host's
    * write into an out-of-scope write.
    */
-  assertWritableArtifact(identity: RunIdentity, inputPath: string): void {
-    const decision = this.checkPath(identity, inputPath, 'write');
+  async assertWritableArtifact(identity: RunIdentity, inputPath: string): Promise<void> {
+    const decision = await this.checkPath(identity, inputPath, 'write');
     if (decision.kind === 'allowed') return;
     if (decision.kind === 'forbidden') {
       if (decision.outOfDomain === true) {
@@ -472,8 +470,8 @@ export class ToolGateway {
    * into an arbitrary write. The generation tools already refuse a read-only
    * run before reaching this resolver (`readOnlyRefusal`).
    */
-  resolveArtifactTarget(identity: RunIdentity, inputPath: string): string {
-    const decision = this.checkPath(identity, inputPath, 'write');
+  async resolveArtifactTarget(identity: RunIdentity, inputPath: string): Promise<string> {
+    const decision = await this.checkPath(identity, inputPath, 'write');
     if (decision.kind === 'allowed') return decision.resolvedPath;
     if (decision.kind === 'forbidden') {
       if (decision.outOfDomain === true) {
@@ -491,8 +489,8 @@ export class ToolGateway {
    * null. External agents have no per-path enforcement — the permission
    * bridge uses this only to annotate its 'ask' cards.
    */
-  writeDomainDenial(identity: RunIdentity, resolvedPath: string): string | null {
-    return this.#deps.workdirs.writeOutOfDomain?.(identity, resolvedPath) ?? null;
+  async writeDomainDenial(identity: RunIdentity, resolvedPath: string): Promise<string | null> {
+    return (await this.#deps.workdirs.writeOutOfDomain?.(identity, resolvedPath)) ?? null;
   }
 
   /**
@@ -502,10 +500,10 @@ export class ToolGateway {
    * claims held by the writing task itself (subagents included) never block
    * it. The path match stays anchored to the claiming task's root.
    */
-  writeClaimDenial(identity: RunIdentity, resolvedPath: string): string | null {
+  async writeClaimDenial(identity: RunIdentity, resolvedPath: string): Promise<string | null> {
     const claims = this.#deps.claims;
     if (claims === undefined) return null;
-    const task = this.#deps.workdirs.owningTask?.(identity) ?? null;
+    const task = (await this.#deps.workdirs.owningTask?.(identity)) ?? null;
     if (task === null) return null;
     return claims.denial(task.id, resolvedPath, task.taskCwd);
   }
@@ -519,10 +517,10 @@ export class ToolGateway {
    * external-agent writes do not pass through here (known limitation, task
    * detail and docs say so). Capped at TASK_AUTO_CLAIM_MAX paths per task.
    */
-  noteFileWritten(identity: RunIdentity, resolvedPath: string): void {
+  async noteFileWritten(identity: RunIdentity, resolvedPath: string): Promise<void> {
     const claims = this.#deps.claims;
     if (claims === undefined) return;
-    const task = this.#deps.workdirs.owningTask?.(identity) ?? null;
+    const task = (await this.#deps.workdirs.owningTask?.(identity)) ?? null;
     if (task === null || task.taskWrites !== true || task.taskCwd === null) return;
     const relative = path.relative(task.taskCwd, resolvedPath).replaceAll('\\', '/');
     if (relative.length === 0 || relative.startsWith('../')) return;
@@ -558,7 +556,11 @@ export class ToolGateway {
     );
   }
 
-  checkPath(identity: RunIdentity, inputPath: string, mode: 'read' | 'write'): PathDecision {
+  async checkPath(
+    identity: RunIdentity,
+    inputPath: string,
+    mode: 'read' | 'write',
+  ): Promise<PathDecision> {
     const workspace = this.workspacePath(identity);
     if (workspace === null) {
       return {
@@ -573,8 +575,8 @@ export class ToolGateway {
     // (docs/dev/04-agent-runtime.md "工具目录": 相对路径以 workdir 为基准);
     // D140-4: a worktree task resolves them against its own tree.
     const base =
-      this.#deps.workdirs.taskWorktreePath?.(identity) ??
-      this.#deps.workdirs.boundWorkdir(identity.conversationId)?.path ??
+      (await this.#deps.workdirs.taskWorktreePath?.(identity)) ??
+      (await this.#deps.workdirs.boundWorkdir(identity.conversationId))?.path ??
       workspace;
     const absolute = path.isAbsolute(expanded)
       ? path.resolve(expanded)
@@ -589,15 +591,21 @@ export class ToolGateway {
     //    task may only write inside its declared domain — checked before any
     //    workspace / workdir / grant allowance, fail-closed.
     if (mode === 'write') {
-      const denial = this.writeDenial(identity);
+      const denial = await this.writeDenial(identity);
       if (denial !== null) {
         return { kind: 'forbidden', resolvedPath: resolved, reason: denial, readOnlyRun: true };
       }
-      const outOfDomain = this.#deps.workdirs.writeOutOfDomain?.(identity, resolved) ?? null;
+      const outOfDomain =
+        (await this.#deps.workdirs.writeOutOfDomain?.(identity, resolved)) ?? null;
       if (outOfDomain !== null) {
-        return { kind: 'forbidden', resolvedPath: resolved, reason: outOfDomain, outOfDomain: true };
+        return {
+          kind: 'forbidden',
+          resolvedPath: resolved,
+          reason: outOfDomain,
+          outOfDomain: true,
+        };
       }
-      const claimed = this.writeClaimDenial(identity, resolved);
+      const claimed = await this.writeClaimDenial(identity, resolved);
       if (claimed !== null) {
         return { kind: 'forbidden', resolvedPath: resolved, reason: claimed, claimed: true };
       }
@@ -615,7 +623,7 @@ export class ToolGateway {
         };
       }
       if (mode === 'write' && isGitControlPath(resolvedNorm)) {
-        return this.#gitControlDecision(identity, resolved);
+        return await this.#gitControlDecision(identity, resolved);
       }
       return { kind: 'allowed', resolvedPath: resolved };
     }
@@ -624,7 +632,7 @@ export class ToolGateway {
     //     Reads follow the workdir's protect rules anchored at the tree root;
     //     writes need the task's own lease on the tree root. The workdir's
     //     step below never sees the tree, so this branch is the only door.
-    const taskWorktree = this.#deps.workdirs.taskWorktree?.(identity) ?? null;
+    const taskWorktree = (await this.#deps.workdirs.taskWorktree?.(identity)) ?? null;
     if (taskWorktree !== null && isInsidePath(resolvedNorm, norm(taskWorktree.path))) {
       // The data home is the red line in every branch: a tree that somehow
       // lives inside it (a bound workdir cannot, but fail closed anyway) must
@@ -632,7 +640,7 @@ export class ToolGateway {
       if (isInsidePath(resolvedNorm, norm(paths.home))) {
         return { kind: 'forbidden', resolvedPath: resolved, reason: '应用数据目录不可访问' };
       }
-      const bound = this.#deps.workdirs.boundWorkdir(identity.conversationId);
+      const bound = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
       if (
         bound !== null &&
         this.#deps.workdirs.matchesProtectRule(bound, resolved, mode, taskWorktree.path)
@@ -658,7 +666,8 @@ export class ToolGateway {
             reason: '目标文件存在隔离目录之外的硬链接',
           };
         }
-        if (isGitControlPath(resolvedNorm)) return this.#gitControlDecision(identity, resolved);
+        if (isGitControlPath(resolvedNorm))
+          return await this.#gitControlDecision(identity, resolved);
         return { kind: 'allowed', resolvedPath: resolved };
       }
       return {
@@ -672,7 +681,7 @@ export class ToolGateway {
     //     KepCup-internal. Another task's tree may hold `.worktreeinclude`
     //     copies of the very files the protect rules deny, so no identity
     //     reaches it by path — a worktree task's own tree returned above.
-    const boundForHome = this.#deps.workdirs.boundWorkdir(identity.conversationId);
+    const boundForHome = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
     if (boundForHome !== null) {
       const home = worktreeDirFor(boundForHome.path);
       if (isInsidePath(resolvedNorm, norm(home))) {
@@ -688,9 +697,7 @@ export class ToolGateway {
     //    and this bot's skill directories (below). Never grantable — checked
     //    before grants on purpose.
     const skillDirs =
-      identity.botId !== null
-        ? this.#skillDirs(identity.botId, identity.conversationId)
-        : [];
+      identity.botId !== null ? await this.#skillDirs(identity.botId, identity.conversationId) : [];
     for (const dir of skillDirs) {
       if (isInsidePath(resolvedNorm, norm(dir))) {
         if (mode === 'read') return { kind: 'allowed', resolvedPath: resolved };
@@ -709,18 +716,19 @@ export class ToolGateway {
 
     // 3. The bound workdir: reads follow the protect rules; writes require
     //    this run to hold the write lease (P04).
-    const workdir = this.#deps.workdirs.boundWorkdir(identity.conversationId);
+    const workdir = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
     if (workdir !== null && isInsidePath(resolvedNorm, norm(workdir.path))) {
       // D140-4: a worktree task never writes the main workdir directly — its
       // changes live in the tree and come back through the「应用到工作目录」
       // card. The tree's lease is keyed on the tree, so the automatic
       // needs_lease path below could otherwise release it and take the
       // workdir lease (one lease per run), letting a second task into the tree.
-      if (mode === 'write' && (this.#deps.workdirs.isWorktreeTask?.(identity) ?? false)) {
+      if (mode === 'write' && ((await this.#deps.workdirs.isWorktreeTask?.(identity)) ?? false)) {
         return {
           kind: 'forbidden',
           resolvedPath: resolved,
-          reason: 'worktree 任务不能直接写入主工作目录：改动请写在隔离目录，任务结束后应用到工作目录',
+          reason:
+            'worktree 任务不能直接写入主工作目录：改动请写在隔离目录，任务结束后应用到工作目录',
         };
       }
       if (this.#deps.workdirs.matchesProtectRule(workdir, resolved, mode)) {
@@ -740,7 +748,7 @@ export class ToolGateway {
         // would allow it — same reason as the workspace check in step 1).
         if (
           mode === 'write' &&
-          this.#deps.workdirs.writeDomain?.(identity) != null &&
+          (await this.#deps.workdirs.writeDomain?.(identity)) != null &&
           hasExternalHardlink(resolved, workdir.path)
         ) {
           return {
@@ -750,7 +758,8 @@ export class ToolGateway {
           };
         }
         // Lease first (a grant never replaces it), then the git control files.
-        if (isGitControlPath(resolvedNorm)) return this.#gitControlDecision(identity, resolved);
+        if (isGitControlPath(resolvedNorm))
+          return await this.#gitControlDecision(identity, resolved);
         return { kind: 'allowed', resolvedPath: resolved };
       }
       return {
@@ -761,7 +770,7 @@ export class ToolGateway {
     }
 
     // 4. An active grant of this bot in this conversation.
-    const grant = this.#deps.grants.hasEffectiveGrant(
+    const grant = await this.#deps.grants.hasEffectiveGrant(
       identity,
       resolved,
       mode,
@@ -770,7 +779,7 @@ export class ToolGateway {
     if (grant !== null) {
       this.#deps.approvals.noteGrantUsed(grant.id, identity);
       // D75：「仅这一次」随使用它的这次工具调用结束而失效。
-      this.#deps.grants.noteOnceUse(grant);
+      await this.#deps.grants.noteOnceUse(grant);
       return { kind: 'allowed', resolvedPath: resolved };
     }
 
@@ -817,14 +826,17 @@ export class ToolGateway {
    * workspace / the leased workdir: allowed only under a write grant the user
    * gave for it (or a parent), else a sensitive access card.
    */
-  #gitControlDecision(identity: RunIdentity, resolved: string): PathDecision {
+  async #gitControlDecision(identity: RunIdentity, resolved: string): Promise<PathDecision> {
     const norm = (p: string) => normalizeForCompare(p, this.#platform);
-    const grant = this.#deps.grants.hasEffectiveGrant(identity, resolved, 'write', (grantPath, candidate) =>
-      isInsidePath(norm(candidate), norm(grantPath)),
+    const grant = await this.#deps.grants.hasEffectiveGrant(
+      identity,
+      resolved,
+      'write',
+      (grantPath, candidate) => isInsidePath(norm(candidate), norm(grantPath)),
     );
     if (grant !== null) {
       this.#deps.approvals.noteGrantUsed(grant.id, identity);
-      this.#deps.grants.noteOnceUse(grant);
+      await this.#deps.grants.noteOnceUse(grant);
       return { kind: 'allowed', resolvedPath: resolved };
     }
     return {
@@ -845,8 +857,12 @@ export class ToolGateway {
    * resolving elsewhere is refused) and must not be a hard link with entries
    * outside the workspace. Runs that may write get the ordinary write check.
    */
-  checkHostCopyPath(identity: RunIdentity, inputPath: string, hostDir: string): PathDecision {
-    const decision = this.checkPath(identity, inputPath, 'write');
+  async checkHostCopyPath(
+    identity: RunIdentity,
+    inputPath: string,
+    hostDir: string,
+  ): Promise<PathDecision> {
+    const decision = await this.checkPath(identity, inputPath, 'write');
     // Only the D75 read-only rule is exempt: a declared write domain and a
     // peer claim still apply to host-made copies (D123 §3.6 / §5).
     if (decision.kind !== 'forbidden' || decision.readOnlyRun !== true) {
@@ -936,7 +952,7 @@ export class ToolGateway {
     }> = [];
     const reasons: string[] = [];
     for (const item of items) {
-      const decision = this.checkPath(identity, item.path, item.mode);
+      const decision = await this.checkPath(identity, item.path, item.mode);
       if (decision.kind === 'allowed') {
         resolved.push(decision.resolvedPath);
         continue;
@@ -960,7 +976,7 @@ export class ToolGateway {
           signal: options.signal,
           reason: item.reason,
         });
-        const after = this.checkPath(identity, decision.resolvedPath, item.mode);
+        const after = await this.checkPath(identity, decision.resolvedPath, item.mode);
         if (after.kind === 'allowed') {
           resolved.push(after.resolvedPath);
           continue;
@@ -1025,7 +1041,7 @@ export class ToolGateway {
     const duration: GrantDuration =
       picked === 'conversation' || picked === 'task' ? picked : 'once';
     for (const item of grantable) {
-      const grant = this.#deps.grants.create({
+      const grant = await this.#deps.grants.create({
         botId: identity.botId ?? '',
         conversationId: identity.conversationId ?? '',
         path: item.resolvedPath,
@@ -1038,12 +1054,12 @@ export class ToolGateway {
         { grantId: grant.id, path: item.resolvedPath, duration },
         'grant created',
       );
-      if (options.preauthorize !== true) this.#deps.grants.noteOnceUse(grant);
+      if (options.preauthorize !== true) await this.#deps.grants.noteOnceUse(grant);
     }
     const conversationId = identity.conversationId ?? '';
     this.#deps.approvals.publishEvent('grant.changed', {
       conversationId,
-      grants: this.#deps.grants.listActive(conversationId),
+      grants: await this.#deps.grants.listActive(conversationId),
     });
     return {
       resolved: [...resolved, ...grantable.map((item) => item.resolvedPath)],
@@ -1057,14 +1073,14 @@ export class ToolGateway {
    * D73 P2：目录应用工具成功返回内容 → 置位 / 续期该 (Bot, 对话) 的污点。自定义 MCP 工具不是
    * 来源（见 `apps/taint.ts`）。
    */
-  markAppTaint(identity: RunIdentity): void {
+  async markAppTaint(identity: RunIdentity): Promise<void> {
     if (identity.botId === null || identity.conversationId === null) return;
-    this.#deps.taint?.mark(identity.botId, identity.conversationId);
+    await this.#deps.taint?.mark(identity.botId, identity.conversationId);
   }
 
   /** 此刻生效的污点状态（开关关闭 / 未污点 / 未接入 = null）。 */
-  taintOf(identity: RunIdentity): TaintState | null {
-    return this.#deps.taint?.guard(identity.botId, identity.conversationId) ?? null;
+  async taintOf(identity: RunIdentity): Promise<TaintState | null> {
+    return (await this.#deps.taint?.guard(identity.botId, identity.conversationId)) ?? null;
   }
 
   /**
@@ -1082,16 +1098,17 @@ export class ToolGateway {
     input: { channel: EgressChannel; target: string; summary: string },
     options: { signal?: AbortSignal | undefined } = {},
   ): Promise<{ approvedBy: 'user' | 'unattended' } | null> {
-    const taint = this.taintOf(identity);
+    const taint = await this.taintOf(identity);
     if (taint === null) return null;
     const conversationId = identity.conversationId;
     if (
       conversationId !== null &&
-      (this.#deps.taint?.egressAllowed(conversationId, input.channel, input.target) ?? false)
+      ((await this.#deps.taint?.egressAllowed(conversationId, input.channel, input.target)) ??
+        false)
     ) {
       return { approvedBy: 'user' };
     }
-    const unattendedOn = this.#deps.unattended.effective?.().enabled === true;
+    const unattendedOn = (await this.#deps.unattended.effective()).enabled === true;
     if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !unattendedOn) {
       throw new AppError(
         'RUN_READ_ONLY',
@@ -1124,9 +1141,13 @@ export class ToolGateway {
     // 批准没有用户时长（decision 为 null），不写。
     const duration = outcome.approval.decision?.duration;
     if (conversationId !== null && duration === 'conversation') {
-      this.#deps.taint?.allowEgress(conversationId, 'all', taint.expiresAt);
+      await this.#deps.taint?.allowEgress(conversationId, 'all', taint.expiresAt);
     } else if (conversationId !== null && duration === 'command' && input.channel === 'bash') {
-      this.#deps.taint?.allowEgress(conversationId, { command: input.target }, taint.expiresAt);
+      await this.#deps.taint?.allowEgress(
+        conversationId,
+        { command: input.target },
+        taint.expiresAt,
+      );
     }
     return { approvedBy: outcome.approval.autoApproved === true ? 'unattended' : 'user' };
   }
@@ -1151,13 +1172,13 @@ export class ToolGateway {
     hosts: string[];
     autoApproved: boolean;
   }> {
-    const taint = this.taintOf(identity);
+    const taint = await this.taintOf(identity);
     const taintService = this.#deps.taint;
     if (taint === null || taintService === undefined) {
       return { already: true, duration: null, hosts: [], autoApproved: false };
     }
     const hosts = normalizeNetworkHosts(input.hosts);
-    const existing = taintService.networkAllowed(identity);
+    const existing = await taintService.networkAllowed(identity);
     if (existing !== null) {
       const covered =
         existing.hosts === undefined || hosts.every((host) => existing.hosts!.includes(host));
@@ -1174,8 +1195,8 @@ export class ToolGateway {
     // 只读子代理）不放开外网——需要联网由对话轮派一个写任务。对话轮 / 子代理的专用
     // 拒绝放在只读分支**之前**（`writeDenial` 对轮恒非空，后置会让轮拿到带 ask_user
     // 指引的通用只读文案；与 `egressCheck` 的轮 / 子代理分支同序）。
-    const readOnlyReason = this.writeDenial(identity);
-    const unattendedOn = this.#deps.unattended.effective?.().enabled === true;
+    const readOnlyReason = await this.writeDenial(identity);
+    const unattendedOn = (await this.#deps.unattended.effective()).enabled === true;
     if ((identity.loopType === 'turn' || identity.loopType === 'subagent') && !unattendedOn) {
       throw new AppError(
         'RUN_READ_ONLY',
@@ -1189,7 +1210,9 @@ export class ToolGateway {
       );
     }
     const joined =
-      hosts.length > 0 ? hosts.map((host) => this.#deps.secrets.redact(host)).join('、') : '任意外部主机';
+      hosts.length > 0
+        ? hosts.map((host) => this.#deps.secrets.redact(host)).join('、')
+        : '任意外部主机';
     const target =
       joined.length > EGRESS_TARGET_MAX_CHARS
         ? `${joined.slice(0, EGRESS_TARGET_MAX_CHARS)}…（已截断）`
@@ -1201,7 +1224,9 @@ export class ToolGateway {
         channel: 'network',
         target,
         summary:
-          input.reason.length > 0 ? `网络授权：${input.reason}` : '网络授权申请（污点期外网已被切断）',
+          input.reason.length > 0
+            ? `网络授权：${input.reason}`
+            : '网络授权申请（污点期外网已被切断）',
         taintedSince: taint.firstAt,
         durations: ['once', 'task', 'conversation'],
       },
@@ -1215,7 +1240,7 @@ export class ToolGateway {
     const picked = outcome.approval.decision?.duration;
     const duration: ApprovalDuration =
       picked === 'task' || picked === 'conversation' ? picked : 'once';
-    taintService.allowNetwork(identity, duration, hosts, taint.expiresAt);
+    await taintService.allowNetwork(identity, duration, hosts, taint.expiresAt);
     this.#deps.logger.info(
       {
         conversationId: identity.conversationId,
@@ -1243,7 +1268,7 @@ export class ToolGateway {
     const workspace = this.ensureWorkspace(identity);
     // D75: a read-only run's commands get a read-only policy (sandbox) or are
     // limited to the read-only allowlist (confirm mode).
-    const readOnlyReason = this.writeDenial(identity);
+    const readOnlyReason = await this.writeDenial(identity);
     // P12 routing: a bot with an active enhanced-sandbox skill runs through
     // the enhanced backend; its probe decides availability (the default
     // backend takes over when the enhanced one reports unavailable — the
@@ -1253,27 +1278,28 @@ export class ToolGateway {
     // srt rule layer; the mount-based Podman/WSL backends would need the tree
     // registered as a mount). A worktree task always takes the default
     // backend instead of the enhanced one.
-    const isolated = (this.#deps.workdirs.taskWorktree?.(identity) ?? null) !== null;
+    const isolated = ((await this.#deps.workdirs.taskWorktree?.(identity)) ?? null) !== null;
     if (
       !isolated &&
       this.#deps.enhanced !== undefined &&
       identity.botId !== null &&
-      (this.#deps.enhancedRouting?.requiredForBot(identity.botId) ?? false)
+      ((await this.#deps.enhancedRouting?.requiredForBot(identity.botId)) ?? false)
     ) {
       const enhancedAvailability = await this.#deps.enhanced.probe();
       if (enhancedAvailability.available) backend = this.#deps.enhanced;
     }
     const availability = await backend.probe();
-    const workdir = this.#deps.workdirs.policyInfo(identity);
+    const workdir = await this.#deps.workdirs.policyInfo(identity);
     // D123: declared write domain (null when undeclared / whole cwd).
-    const writeDomain = this.#deps.workdirs.writeDomain?.(identity) ?? null;
+    const writeDomain = (await this.#deps.workdirs.writeDomain?.(identity)) ?? null;
     // Bound conversation: commands default to the workdir directory and the
     // sandbox permits listening on / reaching localhost (dev servers).
     // D140-4: a worktree task runs its commands in its own tree.
     const cwd = workdir !== null ? (workdir.cwd ?? workdir.path) : workspace;
     // P06: installed toolchains join every command — sandbox policy env and
     // confirm-mode overlay use the same childEnvFor allowlist + overlay.
-    const toolchainPrefix = this.#deps.environment?.toolchainPathPrefix(this.#platform) ?? null;
+    const toolchainPrefix =
+      (await this.#deps.environment?.toolchainPathPrefix(this.#platform)) ?? null;
     // 插件命令环境（config.fields[].env）：Bot 启用插件声明的配置值逐命令现读现注，
     // 与 grants 同节奏——用户在设置卡改值即刻生效。值由实现侧登记进 redact 名单；
     // 装配失败不阻断命令（降级为无插件 env 继续执行）。
@@ -1293,7 +1319,7 @@ export class ToolGateway {
     }
     if (toolchainPrefix !== null) {
       policyEnv.PATH = `${toolchainPrefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`;
-      this.#deps.environment?.noteToolchainUse();
+      await this.#deps.environment?.noteToolchainUse();
     }
     // D140-3（污点 = 断网）：对话处于污点期时，沙箱命令的外网被切断（保留 localhost /
     // 开发服务器），不再逐命令弹 `egress` 卡。模型需要联网时调用 `request_network`，
@@ -1301,10 +1327,12 @@ export class ToolGateway {
     // `allowlist`（主机白名单）。Bot 策略为 `none` 时即使批准了也不放开（用户在 Bot
     // 配置里的显式收紧不被授权卡覆盖）。已知限制：srt 的网络配置是全局单例，不同
     // 网络策略的命令不能并发（切换会先 drain 在途命令）。
-    const taint = this.taintOf(identity);
+    const taint = await this.taintOf(identity);
     const taintService = this.#deps.taint;
     const networkAllow =
-      taint !== null && taintService !== undefined ? taintService.networkAllowed(identity) : null;
+      taint !== null && taintService !== undefined
+        ? await taintService.networkAllowed(identity)
+        : null;
     let effectiveNetwork: SandboxNetworkPolicy;
     if (taint === null || networkAllow !== null) {
       effectiveNetwork = {
@@ -1335,7 +1363,7 @@ export class ToolGateway {
     }
     // `once` 的网络放行只对一条命令有效：命中即在此消费（安全侧——与 once 授权并入
     // 沙箱策略即消费同口径，即使这条命令本身不联网也不保留）。
-    if (taint !== null && networkAllow !== null) taintService?.consumeOnceNetwork(identity);
+    if (taint !== null && networkAllow !== null) await taintService?.consumeOnceNetwork(identity);
     // 完全控制（docs/design/13-permissions.md「权限级别」）：跳过审批并脱离沙箱。
     // 三条不变量不受影响：只读 run 仍只读；Bot 的网络策略不是 open 时保留沙箱
     // （否则 allowlist / none 会失效）；污点期不得脱离沙箱联网（D140-3：断网只能由
@@ -1343,7 +1371,7 @@ export class ToolGateway {
     // 沙箱可用走沙箱断网，沙箱不可用降级到逐条确认（每条命令仍有确认卡）。灾难命令
     // 与数据目录由下面的执行入口硬拒。
     if (
-      this.#deps.permissionMode?.isBypass(identity.conversationId) === true &&
+      (await this.#deps.permissionMode?.isBypass(identity.conversationId)) === true &&
       readOnlyReason === null &&
       taint === null &&
       (!availability.available || req.network.mode === 'open')
@@ -1360,14 +1388,14 @@ export class ToolGateway {
       // Effective = conversation grants + once grants this tool call owns or
       // may claim (unclaimed request_access pre-authorizations); once grants
       // owned by a parallel call of the same run are not visible here (D75).
-      const grants = this.#deps.grants.listEffective(identity);
+      const grants = await this.#deps.grants.listEffective(identity);
       // Every grant in the policy is usable by this command, so every once
       // grant in it is consumed by this tool call. Which mounts a command
       // actually touches is not observable (and parsing the command for paths
       // would miss scripts, cd and variables), so a claimable pre-authorization
       // for an unrelated path is consumed too: the safe side — a mounted grant
       // must never stay usable for further commands.
-      for (const grant of grants) this.#deps.grants.noteOnceUse(grant);
+      for (const grant of grants) await this.#deps.grants.noteOnceUse(grant);
       const policy = buildSandboxPolicy({
         platform: this.#platform,
         paths: this.#deps.paths,
@@ -1398,7 +1426,7 @@ export class ToolGateway {
         toolchainsRoot: this.#deps.environment?.toolchainsRoot() ?? this.#deps.paths.toolchainsDir,
         skillReadOnlyDirs:
           identity.botId !== null
-            ? this.#skillDirs(identity.botId, identity.conversationId)
+            ? await this.#skillDirs(identity.botId, identity.conversationId)
             : [],
         ...(readOnlyReason !== null ? { readOnlyRun: true } : {}),
         ...(writeDomain !== null ? { writeDomain } : {}),
@@ -1411,7 +1439,7 @@ export class ToolGateway {
         signal: req.signal,
         onOutput: req.onOutput,
       });
-      this.audit(identity, 'exec', {
+      await this.audit(identity, 'exec', {
         command: req.command,
         cwd,
         exitCode: result.exitCode,
@@ -1431,8 +1459,8 @@ export class ToolGateway {
     // A user-added entry is not proven read-only: it never exempts a read-only
     // run's command (D75) nor a tainted conversation's (D73) — review P1.
     const verdict = await this.#exemptVerdict(identity, req.command, cwd, policyEnv);
-    const customBlocked =
-      verdict.custom && (readOnlyReason !== null || this.taintOf(identity) !== null);
+    const taintNow = await this.taintOf(identity);
+    const customBlocked = verdict.custom && (readOnlyReason !== null || taintNow !== null);
     if (verdict.exempt && !customBlocked) {
       const result = await executeUnsandboxed({
         command: req.command,
@@ -1440,9 +1468,13 @@ export class ToolGateway {
         timeoutMs: req.timeoutMs ?? BASH_TIMEOUT_DEFAULT_MS,
         signal: req.signal,
         onOutput: req.onOutput,
-        envOverlay: exemptCommandEnv(policyEnv, this.#platform, this.#untrustedRoots(identity)),
+        envOverlay: exemptCommandEnv(
+          policyEnv,
+          this.#platform,
+          await this.#untrustedRoots(identity),
+        ),
       });
-      this.audit(identity, 'exec_confirm_allowlist', {
+      await this.audit(identity, 'exec_confirm_allowlist', {
         command: req.command,
         cwd,
         exitCode: result.exitCode,
@@ -1450,6 +1482,35 @@ export class ToolGateway {
         ...(verdict.custom ? { customEntry: true } : {}),
       });
       return { ...result, policyApplied: false };
+    }
+    // No-sandbox fallback (docs/design/13-permissions.md「沙箱不可用时」):
+    // a literal command whose every statically visible path operand stays
+    // inside the run's working roots runs without a card. Tainted
+    // conversations keep the per-command card (a write must not silently
+    // become an exfiltration path), and read-only runs never take this route.
+    if (readOnlyReason === null && taintNow === null && verdict.withdrawn !== true) {
+      const worktreeRoot = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
+      const roots = [workspace, workdir?.path ?? null, worktreeRoot].filter(
+        (root): root is string => root !== null,
+      );
+      const confined = await this.#confinedVerdict(identity, req.command, cwd, roots, policyEnv);
+      if (confined !== null) {
+        const result = await this.#executeUnsandboxedApproved(
+          identity,
+          req,
+          cwd,
+          'confirm-mode-confined',
+          exemptCommandEnv(policyEnv, this.#platform, await this.#untrustedRoots(identity)),
+        );
+        await this.audit(identity, 'exec_confirm_confined', {
+          command: req.command,
+          cwd,
+          exitCode: result.exitCode,
+          sandboxUnavailable: availability.reason ?? '',
+          paths: confined.length,
+        });
+        return { ...result, policyApplied: false };
+      }
     }
     // Without a sandbox nothing keeps an approved command from writing.
     if (readOnlyReason !== null) {
@@ -1468,7 +1529,7 @@ export class ToolGateway {
         reason: '',
         confirmModeReason: availability.reason ?? '',
         // D73 P2: confirm mode already asks per command — the card just carries the taint hint.
-        ...this.#taintedFlag(identity),
+        ...(await this.#taintedFlag(identity)),
       },
       { signal: req.signal },
     );
@@ -1497,41 +1558,94 @@ export class ToolGateway {
     command: string,
     cwd: string,
     policyEnv: Record<string, string>,
-  ): Promise<{ exempt: boolean; custom: boolean; reason?: string }> {
-    const verdict = this.#deps.allowlist.match(command, {
-      isPathAllowed: (p) => this.checkPath(identity, p, 'read').kind === 'allowed',
+  ): Promise<{ exempt: boolean; custom: boolean; reason?: string; withdrawn?: boolean }> {
+    const verdict = await this.#deps.allowlist.match(command, {
+      isPathAllowed: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
     });
     const custom = (verdict as { custom?: boolean }).custom === true;
     if (!verdict.exempt) {
-      return { exempt: false, custom, ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}) };
+      return {
+        exempt: false,
+        custom,
+        ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}),
+      };
     }
     if ((verdict.programs ?? []).includes('git')) {
       // The checks see the repository exactly as the exempt git command will:
       // same hardened environment, git resolved from the same cleaned PATH.
       const env = childEnvFor(
         process.env,
-        exemptCommandEnv(policyEnv, this.#platform, this.#untrustedRoots(identity)),
+        exemptCommandEnv(policyEnv, this.#platform, await this.#untrustedRoots(identity)),
       );
       const risk = await gitExemptionRisk({
         cwd,
         env,
         platform: this.#platform,
-        isReadable: (p) => this.checkPath(identity, p, 'read').kind === 'allowed',
+        isReadable: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
       });
-      if (risk !== null) return { exempt: false, custom, reason: risk };
+      // `withdrawn` also keeps the no-sandbox fallback away: the risk is in the
+      // repository's config / gitdir indirection, which a command-level path
+      // scan cannot see.
+      if (risk !== null) return { exempt: false, custom, reason: risk, withdrawn: true };
     }
     return { exempt: true, custom };
   }
 
+  /**
+   * No-sandbox fallback verdict (docs/design/13-permissions.md「沙箱不可用时」):
+   * every statically visible path operand of a literal command stays inside
+   * `roots`, and each path passes BOTH the read and write gates. The read gate
+   * keeps workdir `denyRead` protect rules (`.env`, keys) effective; the write
+   * gate keeps write domains / claims / git control paths effective. A
+   * `needs_lease` result falls back to the confirmation card instead of
+   * taking a write lease for what may be a read-only command. Null = card.
+   */
+  async #confinedVerdict(
+    identity: RunIdentity,
+    command: string,
+    cwd: string,
+    roots: readonly string[],
+    policyEnv: Record<string, string>,
+  ): Promise<string[] | null> {
+    if (roots.length === 0) return null;
+    const verdict = confinedCommandVerdict({ command, cwd, roots, platform: this.#platform });
+    if (!verdict.confined) return null;
+
+    // The allowlist's git guard covers repository config / gitdir indirection
+    // that a path scan cannot see. The fallback must not become a way around it
+    // just because the command is not on the read-only allowlist.
+    if (verdict.programs.includes('git')) {
+      const env = childEnvFor(
+        process.env,
+        exemptCommandEnv(policyEnv, this.#platform, await this.#untrustedRoots(identity)),
+      );
+      const risk = await gitExemptionRisk({
+        cwd,
+        env,
+        platform: this.#platform,
+        isReadable: async (p) => (await this.checkPath(identity, p, 'read')).kind === 'allowed',
+      });
+      if (risk !== null) return null;
+    }
+
+    for (const candidate of verdict.paths) {
+      const read = await this.checkPath(identity, candidate, 'read');
+      if (read.kind !== 'allowed') return null;
+      const write = await this.checkPath(identity, candidate, 'write');
+      if (write.kind !== 'allowed') return null;
+    }
+    return verdict.paths;
+  }
+
   /** Directories the Bot can write: their PATH entries never serve exempt commands. */
-  #untrustedRoots(identity: RunIdentity): string[] {
+  async #untrustedRoots(identity: RunIdentity): Promise<string[]> {
     const roots: string[] = [];
     const workspace = this.workspacePath(identity);
     if (workspace !== null) roots.push(workspace, resolveStandingPath(workspace));
-    const workdir = this.#deps.workdirs.boundWorkdir(identity.conversationId);
+    const workdir = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
     if (workdir !== null) roots.push(workdir.path, resolveStandingPath(workdir.path));
     // D140-4: the task's isolated tree is Bot-writable too.
-    const worktree = this.#deps.workdirs.taskWorktreePath?.(identity) ?? null;
+    const worktree = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
     if (worktree !== null) roots.push(worktree, resolveStandingPath(worktree));
     return [...new Set(roots)];
   }
@@ -1547,7 +1661,7 @@ export class ToolGateway {
     reason: string,
     options: { signal?: AbortSignal; cwd?: string } = {},
   ): Promise<SandboxExecResult> {
-    const readOnlyReason = this.writeDenial(identity);
+    const readOnlyReason = await this.writeDenial(identity);
     if (readOnlyReason !== null) {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能申请沙箱外执行）`);
     }
@@ -1555,13 +1669,19 @@ export class ToolGateway {
     const outcome = await this.#deps.approvals.request(
       identity,
       'unsandboxed',
-      { command, cwd: workspace, reason, confirmModeReason: '', ...this.#taintedFlag(identity) },
+      {
+        command,
+        cwd: workspace,
+        reason,
+        confirmModeReason: '',
+        ...(await this.#taintedFlag(identity)),
+      },
       options,
     );
     if (outcome.decision !== 'approved') {
       throw new AppError('APPROVAL_DENIED', '用户未批准沙箱外执行');
     }
-    const prefix = this.#deps.environment?.toolchainPathPrefix(this.#platform) ?? null;
+    const prefix = (await this.#deps.environment?.toolchainPathPrefix(this.#platform)) ?? null;
     // 插件命令环境与沙箱 / exempt 路径同源（commandEnvFor 已做保留名过滤 + redact 登记）：
     // 否则模型在网络被拦时走 request_unsandboxed 跑 curl 会拿不到 $MINERU_TOKEN。
     let pluginEnv: Record<string, string> = {};
@@ -1578,7 +1698,9 @@ export class ToolGateway {
         ? {
             ...pluginEnv,
             ...(prefix !== null
-              ? { PATH: `${prefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}` }
+              ? {
+                  PATH: `${prefix}${this.#platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`,
+                }
               : {}),
           }
         : undefined;
@@ -1613,19 +1735,19 @@ export class ToolGateway {
     options: { signal?: AbortSignal } = {},
   ): Promise<{ exitCode: number | null; output: string }> {
     // Every git remote operation mutates the repository or the remote.
-    const readOnlyReason = this.writeDenial(identity);
+    const readOnlyReason = await this.writeDenial(identity);
     if (readOnlyReason !== null) {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能执行 git 远程操作）`);
     }
     const target = gitRemoteGrantTarget(input.operation, input.args);
     const standingGrant =
       target !== null && identity.botId !== null
-        ? (this.#deps.gitRemoteGrants?.find({
+        ? ((await this.#deps.gitRemoteGrants?.find({
             botId: identity.botId,
             conversationId: identity.conversationId,
             operation: target.operation,
             remote: target.remote,
-          }) ?? null)
+          })) ?? null)
         : null;
     // The closure below writes it; an array defeats the null-flow narrowing.
     const decided: ApprovalOutcome[] = [];
@@ -1635,7 +1757,7 @@ export class ToolGateway {
         if (standingGrant !== null) return 'approved';
         // D73 P2: git_remote asks every time unless a standing grant covers it —
         // while tainted the card says so. Grantable operations offer durations.
-        const taint = this.taintOf(identity);
+        const taint = await this.taintOf(identity);
         const withDurations =
           target !== null && identity.conversationId !== null
             ? { ...payload, durations: GIT_REMOTE_DURATIONS }
@@ -1663,19 +1785,21 @@ export class ToolGateway {
       identity.botId !== null &&
       (chosen === 'conversation' || chosen === 'bot')
     ) {
-      const grantId = this.#deps.gitRemoteGrants?.create({
+      const grant = await this.#deps.gitRemoteGrants?.create({
         botId: identity.botId,
         conversationId: chosen === 'conversation' ? identity.conversationId : null,
         operation: target.operation,
         remote: target.remote,
         approvalId: approvedOutcome.approval.id,
-      }).id;
-      this.#deps.logger.info(
-        { grantId, operation: target.operation, remote: target.remote },
-        'git remote standing grant created',
-      );
+      });
+      if (grant !== undefined) {
+        this.#deps.logger.info(
+          { grantId: grant.id, operation: target.operation, remote: target.remote },
+          'git remote standing grant created',
+        );
+      }
     }
-    this.audit(identity, 'git_remote_call', {
+    await this.audit(identity, 'git_remote_call', {
       operation: input.operation,
       args: this.#deps.secrets.redact(input.args.join(' ')),
       approvedBy:
@@ -1690,8 +1814,8 @@ export class ToolGateway {
   }
 
   /** `{ tainted: true }` for approval payloads raised while the identity is tainted. */
-  #taintedFlag(identity: RunIdentity): { tainted?: true } {
-    return this.taintOf(identity) !== null ? { tainted: true } : {};
+  async #taintedFlag(identity: RunIdentity): Promise<{ tainted?: true }> {
+    return (await this.taintOf(identity)) !== null ? { tainted: true } : {};
   }
 
   async #executeUnsandboxedApproved(
@@ -1718,7 +1842,7 @@ export class ToolGateway {
       platform: this.#platform,
     });
     if (guard.blocked) {
-      this.audit(identity, 'exec_blocked', {
+      await this.audit(identity, 'exec_blocked', {
         command: req.command,
         cwd: workspace,
         via,
@@ -1737,7 +1861,7 @@ export class ToolGateway {
       onOutput: req.onOutput,
       ...(envOverlay !== undefined && Object.keys(envOverlay).length > 0 ? { envOverlay } : {}),
     });
-    this.audit(identity, 'exec_unsandboxed', {
+    await this.audit(identity, 'exec_unsandboxed', {
       command: req.command,
       cwd: workspace,
       exitCode: result.exitCode,
@@ -1854,14 +1978,14 @@ export class ToolGateway {
       connection !== undefined &&
       grantable &&
       identity.botId !== null
-        ? (this.#deps.appGrants?.find({
+        ? ((await this.#deps.appGrants?.find({
             botId: identity.botId,
             connectionId: connection.connectionId,
             toolName,
             conversationId: identity.conversationId,
             // 目录降级后（verified → community）此前留下的 Bot 级授权不再生效。
             excludeBotLevel: !tierAllowsBotLevelGrant(connection.tier),
-          }) ?? null)
+          })) ?? null)
         : null;
     // D73 P2 (design 29 §8.3): while tainted, a non-read-only tool that may reach the open
     // world (`openWorldHint !== false`) is an egress channel and is confirmed on every call.
@@ -1875,7 +1999,7 @@ export class ToolGateway {
     const isEgressChannel =
       (decision.risk !== 'read' && options.openWorldHint !== false) ||
       (decision.risk === 'read' && connection === undefined && options.openWorldHint === true);
-    const taint = isEgressChannel ? this.taintOf(identity) : null;
+    const taint = isEgressChannel ? await this.taintOf(identity) : null;
     let egressHandled = false;
     if (taint !== null && (decision.approval !== 'ask' || grant !== null)) {
       const egress = await this.egressCheck(
@@ -1921,7 +2045,9 @@ export class ToolGateway {
           {
             serverId: server.id,
             serverName: connection?.appName ?? server.name,
-            ...(appUi ? { origin: 'app_ui' as const, appName: connection?.appName ?? server.name } : {}),
+            ...(appUi
+              ? { origin: 'app_ui' as const, appName: connection?.appName ?? server.name }
+              : {}),
             toolName,
             argsSummary:
               argsRedacted.length > 400 ? `${argsRedacted.slice(0, 400)}…（已截断）` : argsRedacted,
@@ -1966,18 +2092,19 @@ export class ToolGateway {
           durations?.includes(chosen) === true &&
           (chosen === 'bot' || identity.conversationId !== null)
         ) {
-          grantId = this.#deps.appGrants?.create({
+          const grant = await this.#deps.appGrants?.create({
             botId: identity.botId,
             connectionId: connection.connectionId,
             toolName,
             conversationId: chosen === 'conversation' ? identity.conversationId : null,
             approvalId: outcome.approval.id,
             connectionTier: connection.tier,
-          }).id;
+          });
+          grantId = grant?.id;
         }
       }
     }
-    this.audit(identity, 'mcp_tool_call', {
+    await this.audit(identity, 'mcp_tool_call', {
       serverId: server.id,
       serverName: server.name,
       toolName,
@@ -1999,12 +2126,16 @@ export class ToolGateway {
   }
 
   /** Append-only audit write; details are redacted like any tool payload. */
-  audit(identity: RunIdentity, action: string, detail: Record<string, unknown>): void {
+  async audit(
+    identity: RunIdentity,
+    action: string,
+    detail: Record<string, unknown>,
+  ): Promise<void> {
     const redacted = JSON.parse(this.#deps.secrets.redact(JSON.stringify(detail))) as Record<
       string,
       unknown
     >;
-    this.#deps.audit.record(identity, action, redacted);
+    await this.#deps.audit.record(identity, action, redacted);
   }
 
   /** Top-level workspace entries for the system prompt. */

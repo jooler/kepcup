@@ -76,12 +76,12 @@ export async function runConversationCompactionJob(deps: {
   if (job.conversation_id === null) {
     throw new AppError('INVALID_INPUT', 'Compaction job has no conversation');
   }
-  const conv = deps.conversations.get(job.conversation_id);
+  const conv = await deps.conversations.get(job.conversation_id);
   if (!conv) throw new AppError('NOT_FOUND', 'Conversation no longer exists');
 
   // 后台整理恒内置：没有可用模型时跳过，不产生失败 run（下一轮结算仍会触发）。
   const ownerBotId = job.bot_id ?? conv.directBotId ?? null;
-  const route = routeFor(deps, 'summary', ownerBotId);
+  const route = await routeFor(deps, 'summary', ownerBotId);
   if (route === null) {
     deps.logger.info(
       { conversationId: job.conversation_id },
@@ -90,24 +90,24 @@ export async function runConversationCompactionJob(deps: {
     return;
   }
 
-  const run = deps.runs.create({
+  const run = await deps.runs.create({
     botId: job.bot_id,
     conversationId: job.conversation_id,
     loopType: 'conversation_compaction',
     triggerReason: 'background',
     triggerMessageIds: [],
   });
-  deps.runs.update(run.id, { status: 'running' });
+  await deps.runs.update(run.id, { status: 'running' });
 
   try {
     const snapshotSeq = conv.lastSeq;
-    const pending = deps.messages.unsummarized(conv.id, snapshotSeq);
+    const pending = await deps.messages.unsummarized(conv.id, snapshotSeq);
     // 1000 条 run 窗口取最近证据；**进行中的 run 全量补进来**——超长会话里
     // 一条仍在外面的任务 run 若被窗口挤掉，会被误判成闭环而把在跑的轮次压掉。
     const evidenceById = new Map(
-      deps.runs.listByConversation(conv.id, 1000).map((entry) => [entry.id, entry]),
+      (await deps.runs.listByConversation(conv.id, 1000)).map((entry) => [entry.id, entry]),
     );
-    for (const entry of deps.runs.listActiveByConversation(conv.id)) {
+    for (const entry of await deps.runs.listActiveByConversation(conv.id)) {
       evidenceById.set(entry.id, entry);
     }
     const runEvidence: CompactionRunEvidence[] = [...evidenceById.values()].map((entry) => ({
@@ -121,16 +121,16 @@ export async function runConversationCompactionJob(deps: {
       messages: pending,
       runs: runEvidence,
       now: deps.clock?.now() ?? Date.now(),
-      keepRecentRounds: deps.settings.get().conversationCompactionKeepRecentRounds,
+      keepRecentRounds: (await deps.settings.get()).conversationCompactionKeepRecentRounds,
       maxRoundsPerJob: COMPACTION_MAX_ROUNDS_PER_JOB,
     });
     // 无可压缩段（或并发已推进 marker）：正常结束，不写任何东西。
     if (plan.endSeq <= conv.summaryUptoSeq || plan.modelMessages.length === 0) {
-      deps.runs.update(run.id, { status: 'completed' });
+      await deps.runs.update(run.id, { status: 'completed' });
       return;
     }
 
-    const latest = deps.messages.latestCompaction(conv.id);
+    const latest = await deps.messages.latestCompaction(conv.id);
     const previousSummary = latest?.summary ?? conv.summary ?? '（无）';
     const sections = [`<previous_summary>\n${previousSummary}\n</previous_summary>`];
     if (plan.olderExcerpts.length > 0) {
@@ -147,7 +147,7 @@ export async function runConversationCompactionJob(deps: {
     try {
       result = await completeStructured({
         complete: (req) => route.engine.complete(req),
-        resolveRoute: () => routeFor(deps, 'summary', ownerBotId),
+        resolveRoute: async () => routeFor(deps, 'summary', ownerBotId),
         identity: {
           runId: run.id,
           botId: job.bot_id,
@@ -160,9 +160,9 @@ export async function runConversationCompactionJob(deps: {
         parametersSchema: compactionParametersSchema,
         schema: compactionOutputSchema,
         signal: controller.signal,
-        onUsage: (usage) => {
+        onUsage: async (usage) => {
           if (!usage) return;
-          deps.usage.record({
+          await deps.usage.record({
             runId: run.id,
             botId: job.bot_id,
             conversationId: job.conversation_id,
@@ -195,8 +195,8 @@ export async function runConversationCompactionJob(deps: {
     // sequence number at write time so a concurrent writer cannot make the new
     // row collide on `unique(conversation_id, seq)`. The marker check inside
     // `setCompaction` still discards an already-covered range.
-    const latestAtWrite = deps.messages.latestCompaction(conv.id);
-    const written = deps.messages.setCompaction({
+    const latestAtWrite = await deps.messages.latestCompaction(conv.id);
+    const written = await deps.messages.setCompaction({
       conversationId: conv.id,
       seq: (latestAtWrite?.seq ?? 0) + 1,
       summary,
@@ -218,9 +218,9 @@ export async function runConversationCompactionJob(deps: {
         'conversation compaction discarded: marker advanced concurrently',
       );
     }
-    deps.runs.update(run.id, { status: 'completed' });
+    await deps.runs.update(run.id, { status: 'completed' });
   } catch (error) {
-    deps.runs.update(run.id, {
+    await deps.runs.update(run.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });

@@ -48,18 +48,18 @@ function deps(): ResponseToolDeps {
   } as unknown as ResponseToolDeps;
 }
 
-function toolNames(identity: RunIdentity): string[] {
-  return buildResponseTools({ identity, deps: deps() }).map((tool) => tool.name);
+async function toolNames(identity: RunIdentity): Promise<string[]> {
+  return (await buildResponseTools({ identity, deps: deps() })).map((tool) => tool.name);
 }
 
 describe('delegate 工具按 run 类型挂载 (D66)', () => {
-  it('对话轮：delegate_task / collect_delegate_results 都不在工具面', () => {
-    const names = toolNames(turn);
+  it('对话轮：delegate_task / collect_delegate_results 都不在工具面', async () => {
+    const names = await toolNames(turn);
     for (const name of DELEGATE_TOOLS) expect(names).not.toContain(name);
   });
 
-  it('任务：delegate_task / collect_delegate_results 都在工具面', () => {
-    const names = toolNames(task);
+  it('任务：delegate_task / collect_delegate_results 都在工具面', async () => {
+    const names = await toolNames(task);
     for (const name of DELEGATE_TOOLS) expect(names).toContain(name);
   });
 });

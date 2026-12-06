@@ -58,7 +58,7 @@
 - 阶段：P02
 - 是否阻塞：否（Linux 上当前改用系统 PATH 中的 bwrap / socat，缺失时沙箱探测失败并给出安装提示）
 - 问题：[10-sandbox.md](../design/10-sandbox.md#默认级srt) 要求"应用自带其依赖：rg（所有平台）、bwrap、socat（Linux）"。rg 14.1.1 已按平台落位 `apps/desktop/resources/bin/{platform}-{arch}/`（Linux 为 musl 静态链接，可直接自带）。但 bwrap 与 socat 上游均不发布静态构建：Ubuntu/Debian/Fedora 的发行版包都是动态链接（glibc 版本不一，Ubuntu 24.04 的二进制在 Debian 12 上不可用），复制单个二进制无法覆盖 05-testing.md 要求的三个发行版。
-- 影响范围：`packages/core/src/sandbox/backend-srt.ts`（`bwrapPath`/`socatPath` 仅在自带文件存在时传入，否则走系统 PATH）、Linux 的沙箱可用性探测（缺失时 `probe()` 返回不可用 + 安装命令提示）、CI（Ubuntu 增加 `apt-get install bubblewrap socat`）。
+- 影响范围：`packages/core/src/sandbox/backend-srt.ts`（`bwrapPath`/`socatPath` 仅在自带文件存在时传入，否则走系统 PATH）、Linux 的沙箱可用性探测（缺失时 `probe()` 返回不可用 + 安装命令提示）、CI（Ubuntu 增加 `apt-get install bubblewrap socat`）、发行包依赖（deb / rpm 的 `depends` 必须声明 `bubblewrap` 与 `socat`；rpm 已由 `linux-rpm` / `linux-rpm-verify` 断言，deb 同源但暂无独立 CI 断言。v0.6.11 漏声明导致 Fedora 装完提示沙箱不可用）。
 - 可选方案：
   1. Linux 上使用系统包管理器安装的 bwrap / socat，缺失时在设置页提示安装命令（当前实现）— 优点：立即可用、无供应链风险；缺点：首次使用需要用户装两个包，与"随应用自带"的设计不符。
   2. 自行构建静态 bwrap / socat（musl 工具链）并随应用分发 — 优点：符合设计、零依赖；缺点：需要维护构建流水线并跟踪上游安全更新，超出本阶段范围。
@@ -2607,3 +2607,105 @@
 - 影响：`packages/shared/src/domain/agent-catalog.ts`、`packages/shared/src/domain/types.ts`、`packages/core/src/domain/settings.ts`、`apps/desktop/agent-release-gates.json`。
 - 决定：目录、release gate、图标与 i18n 一并移除；存量 Bot Profile 的 `agent.id='inkcop'` 在 schema 读取时回落为显式 `builtin`（不跟随应用默认去别的外部 Agent）；`agents.inkcop` 与 `defaultTaskAgentId='inkcop'` 在 settings 读取时清理并尽力写回（只读 / 满盘时只告警、不阻断启动）；`agent_sessions` 旧行惰性保留、不再启动。独立的 InkCop 本机协作（`call_inkcop_agent`）不受影响。
 - 已更新的文档：本条；`docs/design/41-inkcop-local-collab.md` §5。
+
+### DEV-155 core 数据访问契约相对执行方案的扩展与豁免
+
+- 状态：已落实（契约）
+- 阶段：core 双数据库 P0（分支 core-dual-db，2026-12-05）
+- 是否阻塞：否
+- 问题：执行方案「固定架构决策」第 1 条最初冻结的数据访问接口是 `Database { dialect; prepare; exec; transaction; close }`、`Statement { get; all; run }`、`RunResult { changes; lastInsertRowid }`、`DatabaseProvider { openMain; openRuns; openMemory; close }`。P0 盘点（`core/src` 非测试代码：DB `prepare` 927 处 / 73 个文件、`transaction` 68 处 / 26 个文件）实测出三类事实是最初接口没有覆盖的：① 存在第 4 类库——每项目一个 `wiki.db`（只有一张 `wiki_fts` 虚表的全文索引库，建表是内嵌 DDL、不走 `runMigrations`），provider 没有它的入口；② 业务代码有 3 处读取 `db.inTransaction`（`packages/core/src/workbench/todo-service.ts` 的 `deliverBoardChanged` / `withTransaction`、`packages/core/src/domain/conversations.ts` 的 `#publishUpdated`），集成测试 `packages/core/test/integration/board-service.test.ts` 还断言了它的行为；③ 30 处事务用 `.immediate()`（`BEGIN IMMEDIATE`）。另一方面，better-sqlite3 的大量子 API 在业务代码里使用数为 0，需要明确划在契约之外，免得 P1A 为了「覆盖」它们返工。
+- 影响：`packages/core/src/data/types.ts`（新）、`packages/core/src/index.ts`、`packages/core/test/unit/data-contract.test.ts`（新）。只有类型，不改任何运行时行为。
+- 决定：① **契约冻结为下面的形状并从 `@kepcup/core` 导出；只有类型、没有任何实现**（SQLite adapter 留给 P1A，PostgreSQL adapter 留给 P2；接口不 import better-sqlite3 / pg，测试里用一个不依赖任何驱动的假实现证明可实现）：
+
+  ```ts
+  export type SqlDialect = 'sqlite' | 'postgres';
+  export type TransactionMode = 'deferred' | 'immediate';
+  export interface TransactionOptions { mode?: TransactionMode }
+  export interface RunResult { changes: number; lastInsertRowid: number | bigint }
+  export interface Statement {
+    get<T = unknown>(...params: unknown[]): Promise<T | undefined>;
+    all<T = unknown>(...params: unknown[]): Promise<T[]>;
+    run(...params: unknown[]): Promise<RunResult>;
+  }
+  export interface Database {
+    readonly dialect: SqlDialect;
+    readonly inTransaction: boolean;
+    prepare(sql: string): Statement;
+    exec(sql: string): Promise<void>;
+    transaction<T>(fn: (tx: Database) => Promise<T>, options?: TransactionOptions): Promise<T>;
+    close(): Promise<void>;
+  }
+  export interface DatabaseProvider {
+    openMain(): Promise<Database>;
+    openRuns(): Promise<Database>;
+    openMemory(botId: string): Promise<Database>;
+    openWiki(projectId: string): Promise<Database>;
+    close(): Promise<void>;
+  }
+  ```
+
+  ② **相对最初冻结的接口补三处**（均为实测后补，完整语义见各成员 JSDoc）：`DatabaseProvider.openWiki(projectId)`——每项目一个 `wiki.db`，是 main / runs / memory 之外的第 4 类库；`Database.inTransaction`——3 处业务读取且有测试断言；`transaction` 的可选第二参数 `{ mode }`——30 处 `.immediate()` 改写为 `transaction(fn, { mode: 'immediate' })`（对应 `BEGIN IMMEDIATE`，PostgreSQL 下忽略）。③ **事务语义**：`prepare` 同步返回且不做 I/O，`get / all / run` 才异步；`transaction` 的回调拿到事务绑定句柄 `tx`，**回调内只用 `tx`**（连接池下经根句柄执行的语句会落到事务之外），嵌套走 `tx.transaction(...)`（两种方言都用 SAVEPOINT），回调抛错即回滚、返回值透传；`inTransaction` 对回调拿到的 `tx` 恒为 `true`，单连接 adapter（SQLite）的父句柄在事务期间也是 `true`，**连接池 adapter（PostgreSQL）的根句柄恒为 `false`**。④ **明确不进契约**：`iterate / pluck / raw / columns / expand / safeIntegers / bind`、`Statement.readonly`、命名参数对象、`db.pragma / function / aggregate / loadExtension / backup`，以及 `db.transaction(fn)` 返回可调用函数的同步形态。原因：业务代码里前一组子 API 使用数为 0；`iterate`、`Statement.readonly`、命名参数与「位置参数在前、命名对象垫后」的混用只出现在 widget 用户自定义 SQL 路径（父进程 `packages/core/src/widgets/query-gate.ts` 校验 + `query-runner.ts` 子进程脚本文本执行），该路径整体豁免于异步化、保持 SQLite 专属；`pragma` 等是 SQLite 专属能力，留在 adapter 内部。⑤ **参数与行值**：只支持位置参数（`?` 占位），「传一个对象做命名绑定」不属于契约（PostgreSQL adapter 可直接拒绝；唯一一处业务调用 `packages/core/src/domain/agent-sessions.ts` 的 `upsert` 在 P1B 改成位置参数）；`RunResult.changes` 保持 `number`（66 处读取），`lastInsertRowid` 没有业务读取、保留只为与 SQLite 对齐；行值约定——整数为安全范围内的 `number`、文本 `string`、JSON 列为 `text`（调用方解析）、时间为 UTC 毫秒 `number`、0/1 布尔为 `number`。⑥ **留给后续阶段的已知缺口**：`packages/core/src/workbench/todo-service.ts`（`deliverBoardChanged` / `withTransaction`）与 `packages/core/src/domain/conversations.ts`（`#publishUpdated`）两个文件里共 3 处读取**根句柄**的 `inTransaction`，做「事务内不发事件、最外层提交后才发」的隐式判断。SQLite（单连接）下行为不变，但 PostgreSQL 连接池下根句柄恒为 `false`，该判断不成立；P2 接 PostgreSQL 时必须改成判断显式传入的 `tx`。
+- 已更新的文档：本条；P0 盘点文档 `INVENTORY.md` §9「契约冻结」（不随公开仓分发）。
+
+### DEV-156 `DatabaseProvider.supportsFileBackup` 的 additive 扩展
+
+- 状态：已落实（契约）
+- 阶段：core 双数据库 P2（分支 core-dual-db，2026-12-06）
+- 是否阻塞：否
+- 问题：P2 任务书 §4.2 要求 provider 暴露 `supportsFileBackup=false`，并让启动在迁移前跳过文件级备份、迁移失败后不恢复不存在的备份；P0 冻结的 `DatabaseProvider`（DEV-155）没有该字段。P1A 之后实际的 `backupBeforeMigration` 调用点在 SQLite provider 的 `openMain`（`packages/core/src/data/provider.ts`），`start.ts` 只负责创建 provider 并传递 `restoreBackup` 测试缝，因此需要一个跨 provider 的能力标志，而不是在 `start.ts` 复制备份逻辑。
+- 影响：`packages/core/src/data/types.ts`、`packages/core/src/data/provider.ts`、`packages/core/src/start.ts`、团队端私有仓的 postgres-adapter provider（PG 实现已迁入 `apps/team-server/postgres-adapter`）。
+- 决定：在 `DatabaseProvider` 上增加**可选只读**字段 `supportsFileBackup?: boolean`（缺省 / `true` = 文件级备份可用；`false` = 备份由外部快照负责）；不改 `Database` / `Statement`，旧 provider 缺省保持 `true` 语义。SQLite provider 显式返回 `true`，PostgreSQL provider 返回 `false`。真正的备份调用点（`data/provider.ts` 的 `openMain`）按该字段跳过 `backupBeforeMigration`，此时 `backup === null`，迁移失败分支也不会调用 `restoreBackup`，不会去读不存在的备份文件；`start.ts` 读取该字段并在 `false` 时记录“依赖外部快照”的能力日志，不执行任何备份/恢复。测试：SQLite provider 断言 `true`，PG provider 断言 `false`；备份行为测试仍全部走 SQLite 原路径。
+- 已更新的文档：本条。
+
+### DEV-157 `DatabaseProvider.indexes` 与 `SearchIndex` 的 additive 扩展（P3A）
+
+- 状态：已落实（契约）
+- 阶段：core 双数据库 P3A（分支 core-dual-db，2026-12-06）
+- 是否阻塞：否
+- 问题：P0 冻结的 `DatabaseProvider`（DEV-155）只有 `openMain / openRuns / openMemory / openWiki`，而四类全文检索（`messages_fts` / `profile_fts` / `memory_fts` / `wiki_fts`）的 SQL 散在 `domain/messages.ts`、`memory/profile-store.ts`、`memory/store.ts`、`wiki/index-store.ts` 里；P3B 要让 PostgreSQL 用 `*_search` 表实现同一套语义，不能让调用点继续写死 SQLite FTS5 SQL，也不能让 `@kepcup/postgres-adapter` import core 的运行时（分词在 `infra/text-segment.ts`）。
+- 影响：`packages/core/src/data/search.ts`（新，契约类型）、`packages/core/src/data/sqlite-search.ts`（新，SQLite 实现）、`packages/core/src/data/search-index.ts`（新，解析 + 显式降级）、`packages/core/src/data/message-search-filters.ts`（新，viewer / 转发排除 SQL，messages 读路径与索引实现共用）、`packages/core/src/data/types.ts`、`packages/core/src/data/provider.ts`、`packages/core/src/data/index.ts`、`packages/core/src/index.ts`、`packages/core/src/domain/{messages,lifecycle}.ts`、`packages/core/src/memory/{store,profile-store,manager,service}.ts`、`packages/core/src/wiki/{index-store,index-manager,fts}.ts`、`packages/core/src/start.ts`。P3V-A 追加：`packages/core/src/data/{vector.ts,sqlite-vector.ts}`（新）、`packages/core/src/data/{search,search-index,provider}.ts`、`packages/core/src/memory/{store,service}.ts`。
+- 决定：① 在 `DatabaseProvider` 上增加**可选只读**字段 `indexes?: DatabaseIndexFactory`（`createSearchIndex(db): SearchIndex`，P3V-A 再向同一工厂加可选的向量索引）；`Database` / `Statement` 的方法集不变，原因是索引句柄本来就随 `Database` 走、事务内调用只需要把 `tx` 作为方法的可选尾参传入，不需要给连接接口加能力。② `SearchIndex` 的写入按 kind 分开（`upsertMessages / deleteMessages / deleteMessagesInConversation / upsertProfile / deleteProfile / upsertMemory / deleteMemory / clearMemory / upsertWikiPage / deleteWikiPage / clearWiki / wikiPagePaths / wikiPageCount`），查询统一为 `search(query)`；`SearchQuery` 同时携带 `text`（原文）与 `terms`（`segmentForFts` 去重后的词）+ `mode: 'and'|'or'`，转义与 MATCH / tsquery 构造由各实现负责，`@kepcup/postgres-adapter` 不 import `text-segment.ts`。③ 领域过滤不拆两处：messages 的 `conversation_id`、`status != 'recalled'`、viewer（共享 + 本人私有）、转发结果排除、`order by seq` 与 limit 全在索引实现内（limit 在过滤之后）；memory 的 `status='active'` + 未过期（`now` 由调用方时钟传入）+ bm25 升序；wiki 的 bm25 + `snippet(...)`。④ 事务边界不变：索引方法不自行开事务；`messages.append` 的既有事务把 `tx` 作为尾参传入，其余单语句写入仍是独立语句。⑤ 降级：`createPostgresProvider` 在 P3A 不提供 `indexes`（P3B 实现 `PgSearchIndex`），core 的 `resolveSearchIndex` 对无工厂的 PostgreSQL 句柄返回 `UnsupportedSearchIndex`（写入 no-op、查询空结果、capabilities 全 false），主路径不抛错；无工厂的 SQLite 句柄回落到 SQLite 实现（单测与内嵌场景）。⑥ 移除 `text-segment.ts` 的 `buildFtsQuery / buildFtsOrQuery`（查询构造进实现），保留 `segmentForFts` 并新增 `segmentTerms`。⑦ P3V-A 在同一工厂上增加**可选** `createVectorIndex?(db, { botId }): VectorIndex`（仍然不改 `Database` / `Statement`；`DatabaseProvider.indexes` 仍可选）：`VectorIndex`（`data/vector.ts`，纯类型）以 item id（不是 SQLite rowid）为键，方法为 `capabilities / current / ensure / upsert / delete / knn / exportVectors / vectorsForIds / clear`，不接受事务尾参（向量写入历史上不在事务里）；SQLite 实现 `SqliteVectorIndex`（`data/sqlite-vector.ts`）逐字承接原 `MemoryStore` 的 sqlite-vec 细节（扩展加载、`memory_vec` DDL、`sqlite_master` 探测、rowid 关联、float32 blob 编解码、`meta.embedding_dim/embedding_model`），对外按 item id，内部仍解析 rowid。`resolveVectorIndex(db, indexes, botId)` 与 `resolveSearchIndex` 同规则：有工厂用工厂，无工厂的 SQLite 回落 SQLite 实现，其余方言返回 `UnsupportedVectorIndex`（available=false、`current()` 恒 null、`ensure`→'unavailable'、读写降级）；其 `current()` 不读 stale meta，使 PostgreSQL 在 P3C 之前 `vecDim()` 为 null，不再白跑一次 query embedding。`MemoryStore` 公有 API 除 `upsertVec` 改为 item id、`allActiveWithRowids` 改为 `allActiveIds`（返回 `{id, item}`）外保持不变；SQLite 行为零变化（旧 KNN / 导出 SQL 与常量 `VEC_DEDUPE_K=16`、L2²0.16 均有 oracle 对照测试）。PG 的 `PgVectorIndex` 属 P3C，本切片不写。
+- 已更新的文档：本条。
+
+### DEV-158 Plan A schema 工作流的公开仓边界与已知降级（S3）
+
+- 状态：已落实（S3 按此实现；后续切片若补齐，更新本条）
+- 阶段：Plan A S3（核心双数据库，2026-12-06）
+- 是否阻塞：否（公开 CI 全绿；PG/team 取证在私有仓）
+- 问题：S3 把单一逻辑 schema（`packages/core/schema/model.ts`）、不可变 spec（`migrations-src/**`）、生成器、parity 与冻结清单接成长期工作流，但仓库边界决定了以下事实与设计文档的“全量双方言 parity”不完全一致：
+  1. **公开 CI 不跑 PostgreSQL parity**：PostgreSQL adapter 与迁移在闭源 `apps/team-server`；公开 checkout 无基线、无 `pg` 驱动。公开 CI 只跑 `schema:typecheck` / `schema:generate:check` / `schema:parity`（SQLite 4 store）；PG 自动 `SKIP` 且不失败。PG parity 在挂载私有 clone 的环境（本地真库）执行（`--require-pg` 可强制失败）。
+  2. **team 的生成与冻结在私有仓**：`team` schema、spec、`frozen-migrations.json` 与 team parity 属 S4，不进入公开仓；公开仓只保留 `packages/schema/scripts/lib/targets.mjs` 的路径扩展点与“目录不存在则跳过”的规则。
+  3. **`migrations-src` 当前无真实 spec**：工作流已可运行但没有业务迁移输入；启动版本为 SQLite main 0091 / runs 0019 / memory 0007、PG main 0003 / runs 0002 / memory 0004。空输入时 `--check` 仍校验 114 个历史哈希并扫描孤儿，首次真实改表从上述版本开始。
+  4. **`memory_search` 的 FK 是 raw 降级点**：emitter 尚不支持“scope 表被声明式 FK 引用”，`memory_items(bot_id,id)` 的复合 FK 用 PostgreSQL `ALTER TABLE … ADD FOREIGN KEY` raw 补齐。模型里的表/列/索引仍完整，只有这一条约束是 raw；未来扩展 scope + FK 后可收回。
+  5. **bootstrap 抽取脚本不参与 CI**：`packages/schema/scripts/bootstrap/extract-core-model.mjs` 只从 SQLite 迁移恢复候选结构，无语义 overlay（json/timestampMs/bigint/bool01、scope/names/rowidAlias、PG-only 表），不能覆盖 `model.ts`，也不在 CI 中运行。
+  6. **PG 比较必须回放模型 DDL**：PostgreSQL 会重写 CHECK、给默认值加 cast、格式化生成列，`describeExpected(..., 'postgres')` 只能做结构描述；`schema:parity` 因此把 `createSchemaSql(model, 'postgres')` 应用到第二个临时 schema，再 introspect 双方。PG parity 对比会剔除内部表 `schema_migrations`。
+- 影响：`packages/schema/scripts/**`、`packages/core/schema/frozen-migrations.json`、`.github/workflows/ci.yml`（仅 schema 步骤）、根 `package.json`（仅 scripts）、`docs/dev/08-schema.md`；闭源侧 `apps/team-server/**` 由 S4 处理。
+- 决定：接受上述边界。公开仓只承诺 SQLite parity + 生成器/frozen 安全 + 无私有依赖的 CI；PG/team 的职责与文件放在闭源仓，公共脚本只做能力注入与跳过。
+- 已更新的文档：本条、[08-schema.md](08-schema.md) §9、[packages/schema/README.md](../../packages/schema/README.md#migration-workflows3)、[migrations-src/README.md](../../migrations-src/README.md)。
+
+### DEV-159 team schema 落在闭源仓与 `--team` 的跳过语义（S4）
+
+- 状态：已落实（S4 按此实现；后续切片若把 team 移入公开仓，更新本条）
+- 阶段：Plan A S4（核心双数据库，2026-12-06）
+- 是否阻塞：否
+- 问题：S4 需要为 team 数据库建立单一逻辑 schema 与 SQLite/PG parity，但 team 的表/列/SQL
+  属闭源资产（`apps/team-server/**`），公开仓不能携带；同时公开 CI 必须在没有私有 clone
+  时保持全绿。S3 的生成器与 parity 只认识 core 的路径，私有冻结清单也没有更新入口。
+- 影响：`packages/schema/scripts/lib/targets.mjs`（新增 `team.team` 输出目录与
+  `TEAM_SPEC_DIR`）、`packages/schema/scripts/lib/generate.mjs`（`srcDirs` / `areas`）、
+  `packages/schema/scripts/generate.mjs`（`--src` / `--team`）、`packages/schema/scripts/parity.mjs`
+  （`--team`）、根 `package.json`（`schema:generate:team` / `schema:parity:team`）；
+  闭源侧 `apps/team-server/schema/**`、`apps/team-server/migrations-src/**`、
+  `apps/team-server/server/test/schema-model.test.ts` 与 `server/package.json` 的 typecheck。
+- 决定：① team 模型、spec、私有冻结清单与生成 SQL 全部留在私有仓；公开仓只保留路径表与
+  通用 CLI 接线，比较器仍只有 `scripts/lib/parity.ts` 一份。② `--team` 只在
+  `apps/team-server/server/package.json` 存在时生效；公开 checkout 下
+  `schema:generate:team` 打印 `SKIP team ...` 并 exit 0，`schema:parity --team` 同样 SKIP，
+  `--require-pg --team` 必须 exit 1。③ `--team` 自动同时校验公开清单与私有清单（合计 137
+  个哈希），team spec 因此同时受 core SQLite 与私有 `core.postgres` / `team.*` 冻结段保护。
+  ④ 公开 `schema:frozen --update` 只重建 `core.sqlite.{main,runs,memory}`；私有清单的
+  `core.postgres` / `team.*` 段由私有仓流程重建并人工核对（没有自动 `--update`）。
+  ⑤ team 与公开 PG parity 的 CLI 约定：DSN 不可达 → SKIP（exit 0），`--require-pg` → exit 1；
+  私有仓测试 `apps/team-server/server/test/schema-model.test.ts` 走 testkit 的
+  `isPgTestAvailable()`，`KEPCUP_TEST_PG_DSN` 显式设置但不可用 → 测试失败（不静默 skip）。
+- 已更新的文档：本条、[08-schema.md](08-schema.md) §1/§2/§3/§4/§5/§7/§8/§9。

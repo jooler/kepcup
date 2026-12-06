@@ -7,7 +7,7 @@ import {
   settingsSchema,
   type Settings,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 
@@ -110,21 +110,26 @@ function dropInvalidMcpServers(
   return kept.length === data.mcpServers.length ? raw : { ...data, mcpServers: kept };
 }
 
-/** Typed access to the single settings row (`key = 'app'`). */
+/**
+ * Typed access to the single settings row (`key = 'app'`).
+ *
+ * Every method takes the handle to run on as its optional last parameter: pass
+ * a transaction's `tx` to join that transaction.
+ */
 export class SettingsService {
   /** 已告警过的坏条目（`get()` 很频繁，同一条只报一次）。 */
   readonly #warned = new Set<string>();
 
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
     private readonly logger?: Pick<CoreLogger, 'warn'>,
   ) {}
 
-  get(): Settings {
-    const row = this.db.prepare('select value_json from settings where key = ?').get(SETTINGS_KEY) as
-      | { value_json: string }
-      | undefined;
+  async get(db: Database = this.db): Promise<Settings> {
+    const row = (await db
+      .prepare('select value_json from settings where key = ?')
+      .get(SETTINGS_KEY)) as { value_json: string } | undefined;
     if (!row) return storedSettingsSchema.parse({});
     const pre = migrateLegacyModelProviders(
       dropInvalidMcpServers(JSON.parse(row.value_json), (dropped) => {
@@ -156,7 +161,7 @@ export class SettingsService {
     // 只读 / 满盘而启动失败）。
     if (pre.changed || retiredInkcop) {
       try {
-        this.#write(parsed.data);
+        await this.#write(parsed.data, db);
       } catch (error) {
         this.logger?.warn(
           { error: error instanceof Error ? error.message : String(error) },
@@ -167,15 +172,15 @@ export class SettingsService {
     return parsed.data;
   }
 
-  update(patch: Partial<Settings>): Settings {
-    const current = this.get();
+  async update(patch: Partial<Settings>, db: Database = this.db): Promise<Settings> {
+    const current = await this.get(db);
     const next = storedSettingsSchema.parse({ ...current, ...patch });
-    this.#write(next);
+    await this.#write(next, db);
     return next;
   }
 
-  #write(next: Settings): void {
-    this.db
+  async #write(next: Settings, db: Database): Promise<void> {
+    await db
       .prepare(
         'insert into settings (key, value_json, updated_at) values (?, ?, ?) ' +
           'on conflict(key) do update set value_json = excluded.value_json, updated_at = excluded.updated_at',

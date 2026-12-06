@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   TestClock,
   buildPluginFixture,
@@ -74,10 +74,15 @@ describe('plugin activation notice', () => {
     ).toBe(false);
     clock.advance(1);
 
-    const notice = (await listAllMessages(core, conversation.id)).find(
-      (message) => message.content.event === 'plugin_activation_changed',
-    );
-    expect(notice).toBeDefined();
+    // 去抖定时器的回调是 async（#flush 内多次 await 后投递），advance 返回时
+    // 投递还没落库：轮询到内部事件出现再断言。
+    const notice = await vi.waitFor(async () => {
+      const found = (await listAllMessages(core, conversation.id)).find(
+        (message) => message.content.event === 'plugin_activation_changed',
+      );
+      expect(found).toBeDefined();
+      return found;
+    });
     expect(notice!.kind).toBe('system_event');
     expect(notice!.content.internal).toBe(true);
     expect(notice!.content.text).toContain('启用说明');

@@ -81,10 +81,10 @@ export interface UsageStatsParams {
 }
 
 /** Builds the settings Usage dashboard snapshot (one RPC round trip). */
-export function buildUsageStats(params: UsageStatsParams): UsageStatsOutput {
+export async function buildUsageStats(params: UsageStatsParams): Promise<UsageStatsOutput> {
   const { usage, now, timeZone, days, heatmapDays } = params;
   const today = localDateKey(new Date(now), timeZone);
-  const dailyAll = usage.dailyTotals();
+  const dailyAll = await usage.dailyTotals();
 
   let inputTokens = 0;
   let outputTokens = 0;
@@ -145,13 +145,13 @@ export function buildUsageStats(params: UsageStatsParams): UsageStatsOutput {
       startDate: rangeStart,
       endDate: today,
       daily: rangeDaily,
-      dailyByModel: usage.dailyByModel(since),
-      byModel: usage.modelTotals(since),
-      byLoop: usage.loopTotals(since),
-      byBot: usage.botTotals(since),
-      byTool: usage.toolTotals(since),
+      dailyByModel: await usage.dailyByModel(since),
+      byModel: await usage.modelTotals(since),
+      byLoop: await usage.loopTotals(since),
+      byBot: await usage.botTotals(since),
+      byTool: await usage.toolTotals(since),
     },
-    longestChat: usage.longestChatSession(),
+    longestChat: await usage.longestChatSession(),
   };
 }
 

@@ -79,14 +79,16 @@ async function startButlerInterview(
   return { butler: result.bot, conversationId: result.conversationId };
 }
 
-function butlerApprovals(stack: TestStack, conversationId: string): Approval[] {
-  return stack.core.services
-    .domain!.approvals.list(conversationId)
-    .filter((a) => a.kind === 'butler_proposal');
+async function butlerApprovals(stack: TestStack, conversationId: string): Promise<Approval[]> {
+  return (await stack.core.services.domain!.approvals.list(conversationId)).filter(
+    (a) => a.kind === 'butler_proposal',
+  );
 }
 
-function plainBots(stack: TestStack): Bot[] {
-  return stack.core.services.domain!.bots.listActive().filter((b) => b.systemRole !== 'butler');
+async function plainBots(stack: TestStack): Promise<Bot[]> {
+  return (await stack.core.services.domain!.bots.listActive()).filter(
+    (b) => b.systemRole !== 'butler',
+  );
 }
 
 /** Drives the interview to a pending propose_bots card. */
@@ -102,7 +104,8 @@ async function proposeTeam(stack: TestStack): Promise<{
   ]);
   await core.rpc.call('bots.interview.answer', { conversationId, text: '工作：编程与技术' });
   const approval = await waitFor(
-    () => butlerApprovals(stack, conversationId).find((a) => a.status === 'pending') ?? null,
+    async () =>
+      (await butlerApprovals(stack, conversationId)).find((a) => a.status === 'pending') ?? null,
     { label: 'pending butler proposal' },
   );
   await waitForRun(core, conversationId, 'completed');
@@ -156,8 +159,8 @@ describe('butler interview + team proposal (D70 P2)', () => {
     const { butler, conversationId, approval } = await proposeTeam(stack);
 
     // 未确认：零领域 Bot；访谈态已清；run 以 terminate 结束（无终回复气泡）。
-    expect(plainBots(stack)).toHaveLength(0);
-    expect(core.services.domain!.bots.get(butler.id)!.setupState ?? null).toBeNull();
+    expect(await plainBots(stack)).toHaveLength(0);
+    expect((await core.services.domain!.bots.get(butler.id))!.setupState ?? null).toBeNull();
     expect(approval.payload).toMatchObject({ proposalType: 'bots' });
 
     llm.script('mock-main', [step().replyText('团队建好了，去找他们聊吧。')]);
@@ -169,14 +172,17 @@ describe('butler interview + team proposal (D70 P2)', () => {
     expect(decided.approval.status).toBe('approved');
     expect(decided.approval.decision?.selection).toEqual([0, 2]);
 
-    const created = await waitFor(() => (plainBots(stack).length === 2 ? plainBots(stack) : null));
+    const created = await waitFor(async () => {
+      const bots = await plainBots(stack);
+      return bots.length === 2 ? bots : null;
+    });
     expect(created.map((b) => b.name).sort()).toEqual(['文书', '研究员'].sort());
     const writer = created.find((b) => b.name === '文书')!;
     expect(writer.profile.role.responsibilities).toBe(TEAM[0]!.responsibilities);
     expect(writer.bio).toBe(TEAM[0]!.bio);
     expect(writer.avatar).toMatch(/^preset:/);
     // 新联系人的私聊已打开（左栏可见）。
-    expect(core.services.domain!.conversations.listDirectByBot(writer.id)).toHaveLength(1);
+    expect(await core.services.domain!.conversations.listDirectByBot(writer.id)).toHaveLength(1);
 
     // internal follow-up 唤醒管家（不进用户可见消息流）。
     const followUp = await waitFor(async () =>
@@ -210,11 +216,14 @@ describe('butler interview + team proposal (D70 P2)', () => {
 
     llm.script('mock-main', [step().replyText('团队建好了。')]);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    const created = await waitFor(() => (plainBots(stack).length === 3 ? plainBots(stack) : null));
+    const created = await waitFor(async () => {
+      const bots = await plainBots(stack);
+      return bots.length === 3 ? bots : null;
+    });
     off();
 
     for (const bot of created) {
-      const [direct] = core.services.domain!.conversations.listDirectByBot(bot.id);
+      const [direct] = await core.services.domain!.conversations.listDirectByBot(bot.id);
       const event = pushed.find((p) => p.id === direct!.id);
       // renderer 把「单聊无 bot」视为已删除而丢弃——负载必须带上新 Bot。
       expect(event?.directBotId).toBe(bot.id);
@@ -238,7 +247,7 @@ describe('butler interview + team proposal (D70 P2)', () => {
         (m) => m.senderType === 'bot' && 'text' in m.content && m.content.text.includes('上一张卡'),
       ),
     );
-    expect(butlerApprovals(stack, conversationId)).toHaveLength(1);
+    expect(await butlerApprovals(stack, conversationId)).toHaveLength(1);
 
     // 一项不留的「确认」等同拒绝。
     llm.script('mock-main', [step().replyText('明白，那我们再看看需要什么。')]);
@@ -249,18 +258,19 @@ describe('butler interview + team proposal (D70 P2)', () => {
     })) as { approval: Approval };
     expect(decided.approval.status).toBe('denied');
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(plainBots(stack)).toHaveLength(0);
+    expect(await plainBots(stack)).toHaveLength(0);
 
     // 越界的勾选被拒绝。
     llm.script('mock-main', [step().replyToolCall('propose_bots', { bots: TEAM })]);
     await sendBatch(core, conversationId, ['还是按刚才的来吧']);
     const second = await waitFor(
-      () => butlerApprovals(stack, conversationId).find((a) => a.status === 'pending') ?? null,
+      async () =>
+        (await butlerApprovals(stack, conversationId)).find((a) => a.status === 'pending') ?? null,
     );
     await expect(
       core.rpc.call('approvals.decide', { id: second.id, approve: true, selection: [5] }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(core.services.domain!.approvals.get(second.id)!.status).toBe('pending');
+    expect((await core.services.domain!.approvals.get(second.id))!.status).toBe('pending');
   }, 40_000);
 
   it('无人值守模式：butler_proposal 不自动批准，照常挂起等用户', async () => {
@@ -271,7 +281,7 @@ describe('butler interview + team proposal (D70 P2)', () => {
     expect(approval.status).toBe('pending');
     expect(approval.autoApproved).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(plainBots(stack)).toHaveLength(0);
+    expect(await plainBots(stack)).toHaveLength(0);
   }, 30_000);
 
   it('普通 Bot：有只读 list_bots，没有 propose_*；list_bots 返回其他 Bot 名片', async () => {
@@ -325,7 +335,8 @@ describe('butler interview + team proposal (D70 P2)', () => {
 
     // 结果回轮 → 对话轮提交提议卡；确认后真正创建（数据层闭合）。
     const approval = await waitFor(
-      () => butlerApprovals(stack, conversationId).find((a) => a.status === 'pending') ?? null,
+      async () =>
+        (await butlerApprovals(stack, conversationId)).find((a) => a.status === 'pending') ?? null,
       { label: 'pending butler proposal from task result' },
     );
     expect(approval.payload).toMatchObject({ proposalType: 'bot' });
@@ -352,7 +363,10 @@ describe('butler interview + team proposal (D70 P2)', () => {
 
     llm.script('mock-main', [step().replyText('写作 Bot 已经提上日程。')]);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    await waitFor(() => (plainBots(stack).length === 1 ? plainBots(stack) : null));
+    await waitFor(async () => {
+      const bots = await plainBots(stack);
+      return bots.length === 1 ? bots : null;
+    });
   }, 40_000);
 
   it('propose_project：确认后建项目组（含目标、负责人与成员）', async () => {
@@ -374,7 +388,8 @@ describe('butler interview + team proposal (D70 P2)', () => {
     ]);
     await sendBatch(core, conversationId, ['帮我张罗一个发布项目组']);
     const approval = await waitFor(
-      () => butlerApprovals(stack, conversationId).find((x) => x.status === 'pending') ?? null,
+      async () =>
+        (await butlerApprovals(stack, conversationId)).find((x) => x.status === 'pending') ?? null,
     );
     expect(approval.payload).toMatchObject({
       proposalType: 'project',
@@ -383,14 +398,14 @@ describe('butler interview + team proposal (D70 P2)', () => {
     });
     llm.script('mock-main', [step().replyText('项目组建好了。')]);
     await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    const project = await waitFor(() =>
-      core.services
-        .domain!.conversations.list()
-        .find((c) => c.type === 'project' && c.title === '发布项目组'),
+    const project = await waitFor(async () =>
+      (await core.services.domain!.conversations.list()).find(
+        (c) => c.type === 'project' && c.title === '发布项目组',
+      ),
     );
     expect(project.goal).toBe('负责版本发布的准备与复盘');
     expect(project.leadBotId).toBe(b.id);
-    expect(core.services.domain!.conversations.memberBotIds(project.id).sort()).toEqual(
+    expect((await core.services.domain!.conversations.memberBotIds(project.id)).sort()).toEqual(
       [a.id, b.id].sort(),
     );
   }, 30_000);
@@ -426,11 +441,12 @@ describe('butler interview + team proposal (D70 P2)', () => {
     ]);
     await core.rpc.call('bots.interview.answer', { conversationId, text: '工作：编程与技术' });
     const approval = await waitFor(
-      () => butlerApprovals(stack, conversationId).find((a) => a.status === 'pending') ?? null,
+      async () =>
+        (await butlerApprovals(stack, conversationId)).find((a) => a.status === 'pending') ?? null,
       { label: 'pending butler proposal' },
     );
     await waitForRun(core, conversationId, 'completed');
-    expect(butlerApprovals(stack, conversationId)).toHaveLength(1);
+    expect(await butlerApprovals(stack, conversationId)).toHaveLength(1);
 
     llm.script('mock-main', [step().replyText('建好了。')]);
     // 留下文书与研究员；文书只留周报提醒（0:0），研究员的技术周刊（2:0）保留。
@@ -446,17 +462,24 @@ describe('butler interview + team proposal (D70 P2)', () => {
       routineSelection: ['0:0', '2:0'],
     });
 
-    const created = await waitFor(() => (plainBots(stack).length === 2 ? plainBots(stack) : null));
+    const created = await waitFor(async () => {
+      const bots = await plainBots(stack);
+      return bots.length === 2 ? bots : null;
+    });
     const writer = created.find((b) => b.name === '文书')!;
     const researcher = created.find((b) => b.name === '研究员')!;
-    const writerChat = core.services.domain!.conversations.listDirectByBot(writer.id)[0]!;
+    const writerChat = (await core.services.domain!.conversations.listDirectByBot(writer.id))[0]!;
     const schedules = core.services.schedules!;
-    const writerRows = schedules.listForBotInConversation(writer.id, writerChat.id);
+    const writerRows = await schedules.listForBotInConversation(writer.id, writerChat.id);
     expect(writerRows.map((r) => [r.title, r.origin, r.cron])).toEqual([
       ['周报提醒', 'proposal', '0 17 * * 5'],
     ]);
-    const researcherChat = core.services.domain!.conversations.listDirectByBot(researcher.id)[0]!;
-    expect(schedules.listForBotInConversation(researcher.id, researcherChat.id)).toHaveLength(1);
+    const researcherChat = (
+      await core.services.domain!.conversations.listDirectByBot(researcher.id)
+    )[0]!;
+    expect(await schedules.listForBotInConversation(researcher.id, researcherChat.id)).toHaveLength(
+      1,
+    );
 
     const receipts = (await listAllMessages(core, writerChat.id)).filter(
       (m) => 'event' in m.content && m.content.event === SCHEDULE_CREATED_EVENT,

@@ -157,7 +157,7 @@ describe('apps.* RPC（交互授权）', () => {
       serverUrl: fake.mcpUrl,
     });
 
-    const tokens = core.services.apps!.vault.getTokens('custom:notes')!;
+    const tokens = (await core.services.apps!.vault.getTokens('custom:notes'))!;
     expect(fake.isAccessTokenValid(tokens.accessToken)).toBe(true);
     const everything = JSON.stringify([stack.flowEvents, stack.statusEvents, listed]);
     expect(everything).not.toContain(tokens.accessToken);
@@ -202,7 +202,7 @@ describe('apps.* RPC（交互授权）', () => {
 
     await until(() => stack.flowEvents.find((e) => e.flowId === flowId && e.phase === 'cancelled'));
     expect(stack.shellCalls).toHaveLength(0);
-    expect(stack.core.services.apps!.vault.getTokens('custom:notes')).toBeNull();
+    expect(await stack.core.services.apps!.vault.getTokens('custom:notes')).toBeNull();
   });
 
   it('入口校验：catalog 目标、未知 server、非 OAuth server、不存在的 flow', async () => {
@@ -241,7 +241,7 @@ describe('自定义 OAuth server 的 URL 换源（令牌受众）', () => {
       target: { kind: 'custom', serverId: 'notes' },
     })) as { flowId: string };
     await until(() => stack.flowEvents.find((e) => e.flowId === flowId && e.phase === 'done'));
-    expect(stack.core.services.apps!.vault.getTokens('custom:notes')).not.toBeNull();
+    expect(await stack.core.services.apps!.vault.getTokens('custom:notes')).not.toBeNull();
     return stack;
   }
 
@@ -252,10 +252,12 @@ describe('自定义 OAuth server 的 URL 换源（令牌受众）', () => {
     cleanups.push(() => other.stop());
     stack.statusEvents.length = 0;
 
-    apps.store.ensureCustom('notes', { label: 'Fake Notes', serverUrl: other.mcpUrl });
+    await apps.store.ensureCustom('notes', { label: 'Fake Notes', serverUrl: other.mcpUrl });
 
-    expect(apps.vault.getTokens('custom:notes')).toBeNull();
-    expect(apps.store.get('custom:notes')).toMatchObject({
+    // ensureCustom 的换源收尾（清令牌 / 上报 not_connected）走异步事件链，等它跑完。
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await apps.vault.getTokens('custom:notes')).toBeNull();
+    expect(await apps.store.get('custom:notes')).toMatchObject({
       status: 'not_connected',
       issuer: null,
       accountSub: null,
@@ -272,10 +274,10 @@ describe('自定义 OAuth server 的 URL 换源（令牌受众）', () => {
     const apps = stack.core.services.apps!;
     const samePlace = new URL('/other-path', stack.fake.mcpUrl).href;
 
-    apps.store.ensureCustom('notes', { label: 'Fake Notes', serverUrl: samePlace });
+    await apps.store.ensureCustom('notes', { label: 'Fake Notes', serverUrl: samePlace });
 
-    expect(apps.vault.getTokens('custom:notes')).not.toBeNull();
-    expect(apps.store.get('custom:notes')).toMatchObject({
+    expect(await apps.vault.getTokens('custom:notes')).not.toBeNull();
+    expect(await apps.store.get('custom:notes')).toMatchObject({
       status: 'connected',
       serverUrl: samePlace,
     });
@@ -286,22 +288,22 @@ describe('自定义 OAuth server 的 URL 换源（令牌受众）', () => {
     const apps = stack.core.services.apps!;
     const other = await startFakeOAuthMcpServer({ dcrEnabled: true });
     cleanups.push(() => other.stop());
-    apps.store.ensureCustom('plain', {
+    await apps.store.ensureCustom('plain', {
       label: 'Plain',
       serverUrl: stack.fake.mcpUrl,
       status: 'connected',
     });
     stack.statusEvents.length = 0;
 
-    apps.store.ensureCustom('plain', { label: 'Plain', serverUrl: other.mcpUrl });
+    await apps.store.ensureCustom('plain', { label: 'Plain', serverUrl: other.mcpUrl });
 
-    expect(apps.store.get('custom:plain')).toMatchObject({
+    expect(await apps.store.get('custom:plain')).toMatchObject({
       status: 'connected',
       serverUrl: other.mcpUrl,
     });
     expect(stack.statusEvents).toEqual([]);
     // 另一个（OAuth）server 的令牌不受牵连。
-    expect(apps.vault.getTokens('custom:notes')).not.toBeNull();
+    expect(await apps.vault.getTokens('custom:notes')).not.toBeNull();
   });
 
   it('settings.update 改 URL（既有路径）：先断开，令牌同样被清', async () => {
@@ -316,19 +318,21 @@ describe('自定义 OAuth server 的 URL 换源（令牌受众）', () => {
         server['id'] === 'notes' ? { ...server, url: other.mcpUrl } : server,
       ),
     });
-    expect(stack.core.services.apps!.vault.getTokens('custom:notes')).toBeNull();
-    expect(stack.core.services.apps!.store.get('custom:notes')?.status).toBe('not_connected');
+    expect(await stack.core.services.apps!.vault.getTokens('custom:notes')).toBeNull();
+    expect((await stack.core.services.apps!.store.get('custom:notes'))?.status).toBe(
+      'not_connected',
+    );
   });
 });
 
 describe('createAppServices 的测试注入点', () => {
-  function build(env: NodeJS.ProcessEnv, testHooks: boolean) {
+  async function build(env: NodeJS.ProcessEnv, testHooks: boolean) {
     const real = openRealMainDb();
     cleanups.push(async () => real.dispose());
-    return createAppServices({
-      db: real.db,
+    return await createAppServices({
+      db: real.data,
       secrets: real.secrets,
-      settings: { get: () => ({ mcpServers: [] }) as never },
+      settings: { get: async () => ({ mcpServers: [] }) as never },
       clock: real.clock,
       logger: {} as never,
       events: { emit: () => undefined },
@@ -342,17 +346,17 @@ describe('createAppServices 的测试注入点', () => {
     });
   }
 
-  it('NODE_ENV=test 且含测试钩子：CIMD URL 与回环白名单可覆盖', () => {
-    const apps = build({ NODE_ENV: 'test' }, true);
+  it('NODE_ENV=test 且含测试钩子：CIMD URL 与回环白名单可覆盖', async () => {
+    const apps = await build({ NODE_ENV: 'test' }, true);
     expect(apps.cimdClientId).toBe('http://127.0.0.1:9/client.json');
     expect(apps.loopbackAllowlist).toEqual(['169.254.169.254']);
   });
 
-  it('非测试环境（或打包产物无测试钩子）下注入无效：CIMD URL 恒为常量，白名单恒为空', () => {
+  it('非测试环境（或打包产物无测试钩子）下注入无效：CIMD URL 恒为常量，白名单恒为空', async () => {
     for (const apps of [
-      build({ NODE_ENV: 'production' }, true),
-      build({ NODE_ENV: 'test' }, false),
-      build({}, true),
+      await build({ NODE_ENV: 'production' }, true),
+      await build({ NODE_ENV: 'test' }, false),
+      await build({}, true),
     ]) {
       expect(apps.cimdClientId).toBe(KEPCUP_OAUTH_CLIENT_ID);
       expect(apps.loopbackAllowlist).toEqual([]);
@@ -361,37 +365,44 @@ describe('createAppServices 的测试注入点', () => {
 });
 
 describe('启动时收拾上次未正常退出留下的 connecting 行（D73 复查）', () => {
-  it('有令牌 → connected（令牌已过期且无 refresh token → expired）；没有令牌 → not_connected；其他状态不动', () => {
+  it('有令牌 → connected（令牌已过期且无 refresh token → expired）；没有令牌 → not_connected；其他状态不动', async () => {
     const real = openRealMainDb();
     cleanups.push(async () => real.dispose());
-    const store = new AppConnectionStore({ db: real.db, clock: real.clock });
+    const store = new AppConnectionStore({ db: real.data, clock: real.clock });
     const vault = new TokenVault({ secrets: real.secrets, store, clock: real.clock });
-    const seed = (serverId: string, status: 'connecting' | 'connected' | 'needs_scope'): string => {
+    const seed = async (
+      serverId: string,
+      status: 'connecting' | 'connected' | 'needs_scope',
+    ): Promise<string> => {
       const id = customConnectionId(serverId);
-      store.ensureCustom(serverId, {
+      await store.ensureCustom(serverId, {
         label: serverId,
         serverUrl: `https://${serverId}.example/mcp`,
       });
-      store.setStatus(id, status);
+      await store.setStatus(id, status);
       return id;
     };
-    const withTokens = seed('with-tokens', 'connecting');
-    vault.saveTokens(withTokens, {
+    const withTokens = await seed('with-tokens', 'connecting');
+    await vault.saveTokens(withTokens, {
       access_token: 'at-1',
       token_type: 'Bearer',
       refresh_token: 'rt-1',
       expires_in: 3600,
     });
-    const staleTokens = seed('stale', 'connecting');
-    vault.saveTokens(staleTokens, { access_token: 'at-2', token_type: 'Bearer', expires_in: 10 });
+    const staleTokens = await seed('stale', 'connecting');
+    await vault.saveTokens(staleTokens, {
+      access_token: 'at-2',
+      token_type: 'Bearer',
+      expires_in: 10,
+    });
     real.clock.set(real.clock.now() + 60_000);
-    const noTokens = seed('no-tokens', 'connecting');
-    const untouched = seed('needs-scope', 'needs_scope');
+    const noTokens = await seed('no-tokens', 'connecting');
+    const untouched = await seed('needs-scope', 'needs_scope');
 
-    createAppServices({
-      db: real.db,
+    await createAppServices({
+      db: real.data,
       secrets: real.secrets,
-      settings: { get: () => ({ mcpServers: [] }) as never },
+      settings: { get: async () => ({ mcpServers: [] }) as never },
       clock: real.clock,
       logger: {
         info: () => undefined,
@@ -405,10 +416,10 @@ describe('启动时收拾上次未正常退出留下的 connecting 行（D73 复
       testHooks: false,
     });
 
-    expect(store.get(withTokens)?.status).toBe('connected');
-    expect(store.get(staleTokens)?.status).toBe('expired');
-    expect(store.get(noTokens)?.status).toBe('not_connected');
-    expect(store.get(untouched)?.status).toBe('needs_scope');
+    expect((await store.get(withTokens))?.status).toBe('connected');
+    expect((await store.get(staleTokens))?.status).toBe('expired');
+    expect((await store.get(noTokens))?.status).toBe('not_connected');
+    expect((await store.get(untouched))?.status).toBe('needs_scope');
   });
 });
 

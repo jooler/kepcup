@@ -2621,3 +2621,14 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **行为差异（记录，不改代码）**：① `tree_markdown` 保留无索引命名分组行（AXGroup，上游「keep named macOS accessibility groups in the tree」）——KepCup 整形器本就把无索引行挂在上一元素下，`max_elements` 现在同时计入分组行（每快照可用索引元素略少，`truncated` 语义不变）；② 0.73 `serve` 新增 `--permission-mode`（默认 standard）/ `--capability-manifest` / `--no-automation-prompts` 等 flag，KepCup 不传，仍是 standard，AX / 合成输入 / 剪贴板都不需要额外 approval；③ session 标签仍是生命周期元数据、不是授权凭证，`session_end` 后同 transport 调用被拒到 `start_session`（客户端不调用 `sessionEnd`）；④ `stale_revision` / `target_changed` 只在显式传 `ui_tree_revision` 或 `set_config` 实验 guard 下出现，默认路径不触发。
 - **验证**：desktop computer 定向 148 passed / 1 skipped；真机 live（`KEPCUP_CUA_DRIVER_BIN` 指向 0.73.0）闭环通过——listApps → 快照（含截图）→ `typeText`（verified）→ `setValue`（verified）→ `click`（按索引）→ `permissionsStatus`（attribution host）；desktop typecheck 0 error（svelte-check 仅既有 warning）。
 - **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）。
+
+## 计算机操控：CuaDriver 升版 0.73.0 → 0.73.1（2026-12-06，分支 v0.6.12）
+
+补丁升级。结论：**纯版本升级，适配层零改动**——只回填 lock 与文档。
+
+- **上游 stable 判定**：npm `@trycua/cua-driver` 的 dist-tag `latest` = 0.73.1；GitHub release `cua-driver-rs-v0.73.1` 发布于 2026-12-05T00:29Z，仍标 `prerelease: true` 是上游 monorepo 惯例。release 只有 1 个修复：macOS `launch_app` 为启动的应用显式构造用户环境（PR #9196）——避免 driver 以私有 `HOME` 运行时被启动的应用（如 Safari）把用户数据写到 driver 的私有目录。
+- **资产核对**：六个平台资产名与 sha256 全部与官方 `SHA256SUMS` 一致（darwin-arm64 `6db284…`、darwin-x64 `88f4d8…`、win-x64 `e6108a…`、win-arm64 `a2863f…`、linux-x64 `b87f1b…`、linux-arm64 `d09120…`）。darwin 仍是 universal `CuaDriver.app`（TeamIdentifier `YCK386LBJ7`、CFBundleShortVersionString 0.73.1、`codesign --verify --strict` 通过）；win / linux 运行时根文件集合与 0.73.0 相同。
+- **lock 回填**：version/tag + 6 个 assetSha256 + files（`--record` 生成；darwin 两架构同一 universal 可执行文件哈希，win 8 / linux 7 个顶层普通文件）。LICENSE.md 未变，`licenseSha256` 不动。六个平台 `fetch-cua-driver.mjs` 复跑均 already up to date。
+- **契约核对**：上游 tag diff 只涉及 `libs/cua-driver/rust/crates/platform-macos/src/apps/`（新增 `launch_env.rs`，接线 `nsworkspace.rs` / `mod.rs`），无 MCP 工具 / schema 变更。14 个在用工具 `describe` 与 `list-tools` 输出与 0.73.0 逐字节一致（`diff -u` 无输出）。KepCup 不调用 `launch_app`，适配层零改动。
+- **验证**：desktop computer 定向 159 passed / 1 skipped；live 真机闭环（`KEPCUP_CUA_DRIVER_BIN` 指向 0.73.1）通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）→ 再观测；lock 完整性 5 passed；desktop typecheck 0 error（svelte-check 仅既有 warning）。
+- **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）。

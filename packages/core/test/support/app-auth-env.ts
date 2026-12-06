@@ -29,7 +29,7 @@ export interface AppAuthEnv {
 export function openAppAuthEnv(): AppAuthEnv {
   const env = openRealMainDb();
   env.clock.set(1_000_000);
-  const store = new AppConnectionStore({ db: env.db, clock: env.clock });
+  const store = new AppConnectionStore({ db: env.data, clock: env.clock });
   const vault = new TokenVault({ secrets: env.secrets, store, clock: env.clock });
   const statuses: AppConnectionStatusPayload[] = [];
   const registry = new ConnectionAuthRegistry({
@@ -63,28 +63,31 @@ export function discoveryOf(server: FakeOAuthMcpServer): OAuthServerInfo {
  * a manually registered client, and a token pair issued by the fake server and saved through
  * the Vault. `expiresInSec` is what the vault records (the server's own expiry is separate).
  */
-export function seedConnection(
+export async function seedConnection(
   app: AppAuthEnv,
   server: FakeOAuthMcpServer,
   serverId: string,
   options: { scope?: string[]; expiresInSec?: number; label?: string; refresh?: boolean } = {},
-): { connection: AppConnection; issued: IssuedToken } {
+): Promise<{ connection: AppConnection; issued: IssuedToken }> {
   const connectionId = customConnectionId(serverId);
-  app.store.ensureCustom(serverId, { label: options.label ?? serverId, serverUrl: server.mcpUrl });
-  app.vault.saveDiscovery(connectionId, discoveryOf(server));
-  app.vault.saveClient(server.issuer, { client_id: TEST_CLIENT_ID }, { source: 'manual' });
+  await app.store.ensureCustom(serverId, {
+    label: options.label ?? serverId,
+    serverUrl: server.mcpUrl,
+  });
+  await app.vault.saveDiscovery(connectionId, discoveryOf(server));
+  await app.vault.saveClient(server.issuer, { client_id: TEST_CLIENT_ID }, { source: 'manual' });
   const issued = server.issueToken({
     clientId: TEST_CLIENT_ID,
     scope: options.scope ?? [],
     ...(options.refresh !== undefined ? { refresh: options.refresh } : {}),
   });
-  app.vault.saveTokens(connectionId, {
+  await app.vault.saveTokens(connectionId, {
     access_token: issued.accessToken,
     token_type: 'Bearer',
     ...(issued.refreshToken !== null ? { refresh_token: issued.refreshToken } : {}),
     expires_in: options.expiresInSec ?? 3600,
     ...(issued.scope.length > 0 ? { scope: issued.scope.join(' ') } : {}),
   });
-  const connection = app.store.setStatus(connectionId, 'connected');
+  const connection = await app.store.setStatus(connectionId, 'connected');
   return { connection, issued };
 }

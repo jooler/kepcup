@@ -103,17 +103,17 @@ export interface ResponseToolDeps {
   /** D93 P3: large tool outputs spill to the workspace (built-in task runs). */
   toolOutputSpill?: ToolOutputSpill | undefined;
   /** Called for every message the bot sends (output_message_ids + events). */
-  onBotMessage: (message: Message) => void;
+  onBotMessage: (message: Message) => void | Promise<void>;
   /**
    * D147 P1 (§3.4): pre-send mailbox check for turn `send_message`.
    * Returns replacement prompt text/images when new user/edit/bot_mention messages arrived;
    * null proceeds with sending.
    */
   beforeSendMessage?:
-    | (() => {
+    | (() => Promise<{
         content: string;
         images?: Array<{ mimeType: string; base64: string }>;
-      } | null)
+      } | null>)
     | undefined;
   /** Max `send_message` calls allowed in one turn run (direct 8 / group 4). */
   maxTurnSendMessages?: number | undefined;
@@ -133,13 +133,13 @@ export interface ResponseToolDeps {
    * P05 group chains: validate mention_bot_ids, extend/create the chain and
    * deliver to the targets. Returns a suffix note for the tool result.
    */
-  onMentionBots?: (mentionBotIds: string[], message: Message) => string;
+  onMentionBots?: (mentionBotIds: string[], message: Message) => Promise<string>;
   /**
    * 正文 `@成员名` 的解析（orchestrator 注入，仅项目组对话轮提供）：Bot 只能把
    * `@名字` 打成正文字，这里把它与显式 mention_bot_ids 一样算作提及。
    * 缺省 = 不解析正文（单测 / 非项目组保持原样）。
    */
-  resolveTextMentions?: ((text: string) => readonly string[]) | undefined;
+  resolveTextMentions?: ((text: string) => Promise<readonly string[]>) | undefined;
   /**
    * D92 T1a routing (design 41 §6.3 必答回合): a must-reply turn (its trigger
    * has a `MUST_REPLY_REASONS` part — `routed` / `lead_fallback`) gets no
@@ -213,7 +213,7 @@ export interface ResponseToolDeps {
    */
   browser?: BrowserHostRpc | undefined;
   /** W8: the bot's current browser profile key (`bot:{id}` / `shared:{id}`). */
-  browserProfileKey?: ((botId: string) => string) | undefined;
+  browserProfileKey?: ((botId: string) => Promise<string>) | undefined;
   /**
    * D105 计算机操控（docs/design/52 §4，仅任务 loop 注册）：present = 宿主门面 +
    * computer_control 审批 + 既有批准查询。orchestrator 按「平台支持 + 设置开启 +
@@ -393,7 +393,7 @@ export interface SkillsToolFacade {
     name: string;
     description: string;
     reason: string;
-  }): { ok: boolean; message: string };
+  }): Promise<{ ok: boolean; message: string }>;
 }
 
 export type {
@@ -471,10 +471,10 @@ export const CREATE_SKILL_TOOL_DESCRIPTION =
  * - otherwise (a task): the full working toolset, minus what belongs to the
  *   turn (task management, cross-bot delegation, butler proposals).
  */
-export function buildResponseTools(input: {
+export async function buildResponseTools(input: {
   identity: RunIdentity;
   deps: ResponseToolDeps;
-}): ToolDefinition[] {
+}): Promise<ToolDefinition[]> {
   const { identity, deps } = input;
   const { gateway } = deps;
 
@@ -515,7 +515,7 @@ export function buildResponseTools(input: {
         };
       }
       if (!isTask && deps.beforeSendMessage !== undefined) {
-        const absorbed = deps.beforeSendMessage();
+        const absorbed = await deps.beforeSendMessage();
         if (absorbed !== null) {
           return {
             ok: true,
@@ -543,7 +543,7 @@ export function buildResponseTools(input: {
         // workspace / workdir, sensitive locations) asks the user first
         // (审查 pre-existing HIGH). A turn still fails fast — only a task may
         // hold on an approval card.
-        let decision = gateway.checkPath(identity, filePath, 'read');
+        let decision = await gateway.checkPath(identity, filePath, 'read');
         if (decision.kind === 'forbidden') {
           return {
             ok: false,
@@ -563,7 +563,7 @@ export function buildResponseTools(input: {
             await gateway.ensurePathAccess(identity, filePath, 'read', '发送附件需要读取该路径', {
               signal: ctx.signal,
             });
-            decision = gateway.checkPath(identity, filePath, 'read');
+            decision = await gateway.checkPath(identity, filePath, 'read');
           } catch (error) {
             if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
               const expired = (error.details as { expired?: boolean } | undefined)?.expired;
@@ -589,7 +589,7 @@ export function buildResponseTools(input: {
         try {
           const bytes = readFileSync(decision.resolvedPath);
           uploaded.push(
-            deps.attachments.upload({
+            await deps.attachments.upload({
               conversationId: identity.conversationId,
               fileName: path.basename(filePath),
               mime: guessMime(filePath),
@@ -613,10 +613,10 @@ export function buildResponseTools(input: {
         : [
             ...new Set([
               ...(params.mention_bot_ids ?? []),
-              ...(deps.resolveTextMentions?.(params.text) ?? []),
+              ...((await deps.resolveTextMentions?.(params.text)) ?? []),
             ]),
           ];
-      const message = deps.messages.append({
+      const message = await deps.messages.append({
         conversationId: identity.conversationId,
         senderType: 'bot',
         senderBotId: identity.botId,
@@ -639,11 +639,11 @@ export function buildResponseTools(input: {
         // 附件在 append 的同一事务里绑定：绑定失败整笔回滚，不留下无附件的空消息。
         ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
       });
-      deps.onBotMessage(message);
+      await deps.onBotMessage(message);
       if (!isTask) sentInTurnCount += 1;
       const note = uploaded.length > 0 ? `，附件 ${uploaded.length} 个` : '';
       const chainNote =
-        mentionIds.length > 0 ? (deps.onMentionBots?.(mentionIds, message) ?? '') : '';
+        mentionIds.length > 0 ? ((await deps.onMentionBots?.(mentionIds, message)) ?? '') : '';
       return { ok: true, content: `已发送（消息 id：${message.id}${note}）${chainNote}` };
     },
   };
@@ -680,7 +680,7 @@ export function buildResponseTools(input: {
       if (identity.conversationId === null) {
         return { ok: false, content: '没有可用对话', errorCode: 'INVALID_INPUT' };
       }
-      const found = deps.messages.search(identity.conversationId, params.query, {
+      const found = await deps.messages.search(identity.conversationId, params.query, {
         viewerBotId,
         limit: Math.min(50, params.limit ?? 20),
       });
@@ -709,7 +709,7 @@ export function buildResponseTools(input: {
       if (identity.conversationId === null) {
         return { ok: false, content: '没有可用对话', errorCode: 'INVALID_INPUT' };
       }
-      const anchor = deps.messages.getById(params.message_id);
+      const anchor = await deps.messages.getById(params.message_id);
       if (
         !anchor ||
         anchor.conversationId !== identity.conversationId ||
@@ -719,9 +719,9 @@ export function buildResponseTools(input: {
         return { ok: false, content: '消息不存在或不属于当前对话', errorCode: 'NOT_FOUND' };
       }
       const n = Math.max(1, Math.min(20, Math.floor(params.n ?? 5)));
-      const around = deps.messages
-        .around(identity.conversationId, anchor.seq, n, viewerBotId)
-        .filter((m) => !isTaskInterimProgress(m));
+      const around = (
+        await deps.messages.around(identity.conversationId, anchor.seq, n, viewerBotId)
+      ).filter((m) => !isTaskInterimProgress(m));
       const lines = around
         .map((m) => renderMessageLine(m, deps.renderOptions, 'full'))
         .filter((line): line is string => line !== null);
@@ -743,7 +743,7 @@ export function buildResponseTools(input: {
       if (identity.conversationId === null) {
         return { ok: false, content: '没有可用对话', errorCode: 'INVALID_INPUT' };
       }
-      const attachment = deps.attachments.get(params.attachment_id);
+      const attachment = await deps.attachments.get(params.attachment_id);
       if (!attachment || attachment.conversationId !== identity.conversationId) {
         return { ok: false, content: '附件不存在或不属于当前对话', errorCode: 'NOT_FOUND' };
       }
@@ -762,7 +762,7 @@ export function buildResponseTools(input: {
       // D94 §6.6: 复用 ensureShareAttachmentCopy 的落点——分享附件的上下文
       // path 与这里的路径是同一份副本，副本丢了这里能重建。
       const target = shareAttachmentCopyPath(deps.workspacePath, attachment);
-      const decision = gateway.checkHostCopyPath(identity, target, '.attachments');
+      const decision = await gateway.checkHostCopyPath(identity, target, '.attachments');
       if (decision.kind === 'forbidden') {
         return {
           ok: false,
@@ -782,7 +782,7 @@ export function buildResponseTools(input: {
         workspacePath: deps.workspacePath,
         attachment,
       });
-      gateway.audit(identity, 'fs_write', { path: copy.path, tool: 'get_attachment' });
+      await gateway.audit(identity, 'fs_write', { path: copy.path, tool: 'get_attachment' });
       return {
         ok: true,
         content: `附件已复制到 workspace：${copy.path}`,
@@ -799,7 +799,7 @@ export function buildResponseTools(input: {
         return { ok: false, content: '没有可用对话', errorCode: 'INVALID_INPUT' };
       }
       // D75: the bot's turns and tasks (a task's process is read via get_run).
-      const runs = deps.runs.listByBotInConversation(
+      const runs = await deps.runs.listByBotInConversation(
         identity.conversationId,
         identity.botId,
         ['turn', 'task'],
@@ -821,13 +821,13 @@ export function buildResponseTools(input: {
       run_id: Type.String({ description: '执行 id（形如 run_...）' }),
     }),
     execute: async (params) => {
-      const run = deps.runs.get(params.run_id);
+      const run = await deps.runs.get(params.run_id);
       // Only this bot's own runs in this conversation (审查 L2): another
       // member's turns / tasks are its private process.
       if (!run || run.conversationId !== identity.conversationId || run.botId !== identity.botId) {
         return { ok: false, content: '执行记录不存在', errorCode: 'RUN_NOT_FOUND' };
       }
-      const steps = deps.runs.stepsFor(run.id);
+      const steps = await deps.runs.stepsFor(run.id);
       const lines = steps.map((s) => {
         const payload = s.payload as Record<string, unknown>;
         switch (s.type) {
@@ -1023,7 +1023,7 @@ export function buildResponseTools(input: {
       }
       let cwd: string | undefined;
       if (params.cwd !== undefined) {
-        const decision = gateway.checkPath(identity, params.cwd, 'read');
+        const decision = await gateway.checkPath(identity, params.cwd, 'read');
         const base = deps.workdirPath ?? deps.workspacePath;
         if (decision.kind !== 'allowed' || !decision.resolvedPath.startsWith(base)) {
           return {
@@ -1072,7 +1072,7 @@ export function buildResponseTools(input: {
       reason: Type.Optional(Type.String({ description: '申请原因，会展示给用户' })),
     }),
     execute: async (params, ctx) => {
-      const workdir = deps.workdirs.boundWorkdir(identity.conversationId);
+      const workdir = await deps.workdirs.boundWorkdir(identity.conversationId);
       if (workdir === null) {
         return {
           ok: false,
@@ -1182,7 +1182,7 @@ export function buildResponseTools(input: {
         };
       }
       // Installs change the host environment shared by every bot.
-      const readOnly = readOnlyRefusal(gateway, identity, '不能申请安装环境');
+      const readOnly = await readOnlyRefusal(gateway, identity, '不能申请安装环境');
       if (readOnly !== null) return readOnly;
       try {
         const outcome = await deps.environment.request(identity, {
@@ -1284,7 +1284,7 @@ export function buildResponseTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const outcome = deps.skills?.requestAuthoring({
+      const outcome = await deps.skills?.requestAuthoring({
         botId: identity.botId,
         conversationId: identity.conversationId,
         name: params.name,
@@ -1304,7 +1304,7 @@ export function buildResponseTools(input: {
   // towards the wiki + the enqueue registration.
   const wikiTools =
     deps.wiki !== undefined
-      ? buildWikiTools({
+      ? await buildWikiTools({
           identity,
           wiki: deps.wiki,
           // file 来源登记前的同步校验：先走与入库 job 相同口径的网关读判定
@@ -1316,7 +1316,7 @@ export function buildResponseTools(input: {
           // 任务分支）——隔离树内的文件请传主工作目录侧可访问的路径。另外预检
           // 命中路径授权时可能把一次性授权提前消费（job 的合成身份本就匹配不了
           // once 授权，入库结果不受影响，只是使用统计提前）。
-          fileSourceCheck: (ref) =>
+          fileSourceCheck: async (ref) =>
             checkEnqueueFileSource({ gateway: deps.gateway, identity, ref }),
         })
       : [];
@@ -1365,12 +1365,12 @@ export function buildResponseTools(input: {
           // 没有启用集的单测夹具按空集——无 pluginId 的系统账号恒放行，行为不变。
           bound:
             deps.mailBound ??
-            mailBoundFor(
+            (await mailBoundFor(
               deps.mail,
               identity.botId,
               deps.extraPluginIds ?? new Set<string>(),
               deps.mailProjectAccountIds,
-            ),
+            )),
           extraPluginIds: deps.extraPluginIds ?? new Set<string>(),
           ...(deps.mailProjectAccountIds !== undefined
             ? { projectAccountIds: deps.mailProjectAccountIds }
@@ -1393,7 +1393,7 @@ export function buildResponseTools(input: {
           egress: (input, options) => gateway.egressCheck(identity, input, options),
           // D75: a page click can start a download; a read-only run's
           // downloads never land in the workspace.
-          ...(gateway.writeDenial(identity) !== null
+          ...((await gateway.writeDenial(identity)) !== null
             ? { downloadsDir: gateway.readOnlyDownloadsDir(identity) }
             : {}),
         })
@@ -1440,7 +1440,7 @@ export function buildResponseTools(input: {
   // 20-conversation-media.md、25-capability-tools.md）：媒体网关就绪才注册；
   // 未配置能力时工具返回 SETUP_REQUIRED，由 orchestrator 中断 run 并引导设置。
   /** File cards: generated media is also a created local file. */
-  const recordGenerated = (target: string): void => {
+  const recordGenerated = async (target: string): Promise<void> => {
     try {
       deps.fsState.recordChange(identity.runId, {
         path: target,
@@ -1451,7 +1451,7 @@ export function buildResponseTools(input: {
       // Best effort: no card when the file vanished or stats failed.
     }
     // D140-1: the generated artifact is a write — auto-claim its path.
-    gateway.noteFileWritten(identity, target);
+    await gateway.noteFileWritten(identity, target);
   };
   const imageTools =
     deps.media !== undefined
@@ -1463,11 +1463,11 @@ export function buildResponseTools(input: {
           gateway,
           delivery: generatedMediaDelivery,
           recordFile: recordGenerated,
-          checkWritable: (target) => gateway.assertWritableArtifact(identity, target),
+          checkWritable: async (target) => gateway.assertWritableArtifact(identity, target),
           ...(deps.pluginArtifactDir !== undefined
             ? { pluginArtifactDir: deps.pluginArtifactDir }
             : {}),
-          resolveWritableTarget: (target) => gateway.resolveArtifactTarget(identity, target),
+          resolveWritableTarget: async (target) => gateway.resolveArtifactTarget(identity, target),
           ...(deps.mediaEntryHints !== undefined ? { entryHints: deps.mediaEntryHints } : {}),
         })
       : [];
@@ -1481,11 +1481,11 @@ export function buildResponseTools(input: {
           gateway,
           delivery: generatedMediaDelivery,
           recordFile: recordGenerated,
-          checkWritable: (target) => gateway.assertWritableArtifact(identity, target),
+          checkWritable: async (target) => gateway.assertWritableArtifact(identity, target),
           ...(deps.pluginArtifactDir !== undefined
             ? { pluginArtifactDir: deps.pluginArtifactDir }
             : {}),
-          resolveWritableTarget: (target) => gateway.resolveArtifactTarget(identity, target),
+          resolveWritableTarget: async (target) => gateway.resolveArtifactTarget(identity, target),
           ...(deps.mediaEntryHints !== undefined ? { entryHints: deps.mediaEntryHints } : {}),
         })
       : [];
@@ -1800,7 +1800,7 @@ export function buildGetRunStepsTool(input: {
       ),
     }),
     execute: async (params) => {
-      const run = runs.get(params.run_id);
+      const run = await runs.get(params.run_id);
       const ownRun = run !== null && run.id === identity.runId;
       const sameConversation =
         run !== null &&
@@ -1821,7 +1821,7 @@ export function buildGetRunStepsTool(input: {
       }
       const limit = Math.min(requested, GET_RUN_STEPS_MAX_LIMIT);
 
-      const steps = runs.stepsFor(run.id);
+      const steps = await runs.stepsFor(run.id);
       const start = steps.findIndex((step) => step.seq >= fromSeq);
       const offset = start === -1 ? steps.length : start;
       const page = steps.slice(offset, offset + limit);
@@ -1959,9 +1959,9 @@ export function buildSubagentResearchTools(input: {
 
 /** W8: the browser tools' profile-key resolver bound to the run's bot. */
 function browserProfileKeyOption(
-  resolve: ((botId: string) => string) | undefined,
+  resolve: ((botId: string) => Promise<string>) | undefined,
   botId: string | null,
-): { profileKey?: () => string } {
+): { profileKey?: () => Promise<string> } {
   return resolve !== undefined && botId !== null ? { profileKey: () => resolve(botId) } : {};
 }
 

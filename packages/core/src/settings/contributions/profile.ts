@@ -11,8 +11,8 @@ export const profileContribution: SettingAdapterContribution = {
   name: 'profile',
   adapters: {
     'profile.user-avatar': (deps): ItemAdapter => ({
-      read: () => {
-        const avatar = deps.settings.get().userProfileAvatar;
+      read: async () => {
+        const avatar = (await deps.settings.get()).userProfileAvatar;
         return avatar.length > 0
           ? snapshot('configured', null, '已设置头像')
           : snapshot('unconfigured', null, '未设置头像');

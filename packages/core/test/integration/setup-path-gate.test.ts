@@ -54,8 +54,8 @@ async function answerInterview(
   await core.rpc.call('bots.interview.answer', { conversationId, text });
 }
 
-function messagesOf(core: TestStack['core'], conversationId: string): Message[] {
-  return core.services.domain!.messages.list(conversationId, { limit: 200 }) as Message[];
+async function messagesOf(core: TestStack['core'], conversationId: string): Promise<Message[]> {
+  return core.services.domain!.messages.list(conversationId, { limit: 200 });
 }
 
 describe('setup path gate (D59)', () => {
@@ -121,7 +121,7 @@ describe('setup path gate (D59)', () => {
     expect(conversation.conversation.workdirId).not.toBeNull();
 
     // 绑定系统消息 + setupAnswer 消息都在卡片之后。
-    const all = messagesOf(core, conversationId);
+    const all = await messagesOf(core, conversationId);
     expect(
       all.some(
         (m) =>
@@ -156,7 +156,8 @@ describe('setup path gate (D59)', () => {
     const conversationBound = waitForEvent<{ conversation: Conversation }>(
       core,
       'conversation.updated',
-      (payload) => payload.conversation.id === conversationId && payload.conversation.workdirId !== null,
+      (payload) =>
+        payload.conversation.id === conversationId && payload.conversation.workdirId !== null,
     );
     await core.rpc.call('bots.interview.answerPath', { conversationId, path: dir });
 
@@ -199,7 +200,8 @@ describe('setup path gate (D59)', () => {
       core.rpc.call('bots.interview.answerPath', { conversationId, path: null }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     // 拒绝即不落库：用户消息仍只有首答 + 目录决定两条。
-    expect(messagesOf(core, conversationId).filter((m) => m.senderType === 'user')).toHaveLength(2);
+    expect(
+      (await messagesOf(core, conversationId)).filter((m) => m.senderType === 'user'),
+    ).toHaveLength(2);
   }, 20_000);
 });
-

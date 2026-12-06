@@ -26,6 +26,12 @@ const dirs: string[] = [];
 afterEach(async () => {
   for (const stack of stacks.splice(0)) {
     stack.llm.releaseAll();
+    // 释放剧本后等执行体收尾（finish 里的 #pump 是异步的），避免清理关库后
+    // 后台还在读库产生 DB_CLOSED。
+    await waitFor(
+      () => (stack.core.services.orchestrator!.tasks.launchedCount() === 0 ? true : null),
+      { label: 'tasks finished', timeoutMs: 5_000 },
+    );
     await stack.cleanup();
   }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -45,7 +51,7 @@ function host(stack: TestStack) {
   return stack.core.services.orchestrator!.tasks;
 }
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
@@ -58,8 +64,8 @@ const isTaskRequest = (marker: string) => (req: MockChatRequest) =>
 
 function waitRunning(stack: TestStack, taskId: string, label: string): Promise<Run> {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(taskId);
+    async () => {
+      const run = await domain(stack).runs.get(taskId);
       return run !== null && run.status === 'running' ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -68,8 +74,8 @@ function waitRunning(stack: TestStack, taskId: string, label: string): Promise<R
 
 function waitStatus(stack: TestStack, taskId: string, status: Run['status'], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(taskId);
+    async () => {
+      const run = await domain(stack).runs.get(taskId);
       return run !== null && run.status === status ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -86,13 +92,13 @@ describe('D123 write-domain scheduling', () => {
     const heldB = step().expect(isTaskRequest('TASK-B')).hold().replyText('B 完成');
     llm.script('mock-main', [heldA, heldB]);
     const turn = turnIdentity(bot.id, conv.id);
-    const a = host(stack).start(turn, {
+    const a = await host(stack).start(turn, {
       title: '前端',
       instruction: 'TASK-A',
       sourceMessageIds: [],
       writes: ['apps/renderer/**'],
     });
-    const b = host(stack).start(turn, {
+    const b = await host(stack).start(turn, {
       title: '后端',
       instruction: 'TASK-B',
       sourceMessageIds: [],
@@ -103,10 +109,10 @@ describe('D123 write-domain scheduling', () => {
       label: 'both task requests held',
       timeoutMs: 20_000,
     });
-    expect(runOf(stack, a.taskId).status).toBe('running');
-    expect(runOf(stack, b.taskId).status).toBe('running');
-    expect(runOf(stack, a.taskId).taskWriteDomains).toEqual(['apps/renderer/**']);
-    expect(runOf(stack, b.taskId).taskWriteDomains).toEqual(['packages/core/**']);
+    expect((await runOf(stack, a.taskId)).status).toBe('running');
+    expect((await runOf(stack, b.taskId)).status).toBe('running');
+    expect((await runOf(stack, a.taskId)).taskWriteDomains).toEqual(['apps/renderer/**']);
+    expect((await runOf(stack, b.taskId)).taskWriteDomains).toEqual(['packages/core/**']);
 
     heldA.release();
     heldB.release();
@@ -123,13 +129,13 @@ describe('D123 write-domain scheduling', () => {
     const heldB = step().expect(isTaskRequest('TASK-D')).hold().replyText('D 完成');
     llm.script('mock-main', [heldA, heldB]);
     const turn = turnIdentity(bot.id, conv.id);
-    const a = host(stack).start(turn, {
+    const a = await host(stack).start(turn, {
       title: '渲染层',
       instruction: 'TASK-C',
       sourceMessageIds: [],
       writes: ['apps/**'],
     });
-    const b = host(stack).start(turn, {
+    const b = await host(stack).start(turn, {
       title: '前端细节',
       instruction: 'TASK-D',
       sourceMessageIds: [],
@@ -157,13 +163,13 @@ describe('D123 write-domain scheduling', () => {
     const heldB = step().expect(isTaskRequest('TASK-QB')).hold().replyText('B 完成');
     llm.script('mock-main', [heldA, heldB]);
     const turn = turnIdentity(bot.id, conv.id);
-    const a = host(stack).start(turn, {
+    const a = await host(stack).start(turn, {
       title: 'A',
       instruction: 'TASK-QA',
       sourceMessageIds: [],
       writes: ['apps/**'],
     });
-    const b = host(stack).start(turn, {
+    const b = await host(stack).start(turn, {
       title: 'B',
       instruction: 'TASK-QB',
       sourceMessageIds: [],
@@ -179,7 +185,7 @@ describe('D123 write-domain scheduling', () => {
 
     // B launches at once (parallel); its brief was built synchronously and the
     // message is buffered for the engine run (receipt: delivered, §4.2).
-    const receipt = host(stack).send(aIdentity, {
+    const receipt = await host(stack).send(aIdentity, {
       taskId: b.taskId,
       text: '我方在改 apps/shared',
     });
@@ -187,9 +193,9 @@ describe('D123 write-domain scheduling', () => {
 
     await waitFor(
       () =>
-        (llm.requests().some((req) => req.lastUserText().includes('我方在改 apps/shared'))
+        llm.requests().some((req) => req.lastUserText().includes('我方在改 apps/shared'))
           ? true
-          : null),
+          : null,
       { label: 'B received the peer message', timeoutMs: 20_000 },
     );
     const request = llm
@@ -206,7 +212,7 @@ describe('D123 write-domain scheduling', () => {
     const { core } = stack;
     const bot = await makeBot(core, '工作区 cwd');
     const conv = await openDirect(core, bot.id);
-    expect(() =>
+    await expect(
       host(stack).start(turnIdentity(bot.id, conv.id), {
         title: '错位',
         instruction: 'TASK-WS',
@@ -214,7 +220,7 @@ describe('D123 write-domain scheduling', () => {
         writes: ['docs/**'],
         cwd: 'workspace',
       }),
-    ).toThrow(/写域任务不能使用 cwd/);
+    ).rejects.toThrow(/写域任务不能使用 cwd/);
   }, 30_000);
 
   it('writes: true (whole cwd) runs in parallel with a declared domain (D140-1)', async () => {
@@ -226,13 +232,13 @@ describe('D123 write-domain scheduling', () => {
     const heldScoped = step().expect(isTaskRequest('TASK-SCOPED')).hold().replyText('分域完成');
     llm.script('mock-main', [heldWhole, heldScoped]);
     const turn = turnIdentity(bot.id, conv.id);
-    const whole = host(stack).start(turn, {
+    const whole = await host(stack).start(turn, {
       title: '整目录',
       instruction: 'TASK-WHOLE',
       sourceMessageIds: [],
       writes: true,
     });
-    const scoped = host(stack).start(turn, {
+    const scoped = await host(stack).start(turn, {
       title: '分域',
       instruction: 'TASK-SCOPED',
       sourceMessageIds: [],
@@ -240,7 +246,7 @@ describe('D123 write-domain scheduling', () => {
     });
     expect(scoped.state).toBe('submitted');
     expect(scoped.queueReason ?? '').not.toContain('等写域');
-    expect(runOf(stack, whole.taskId).taskWriteDomains).toBeNull();
+    expect((await runOf(stack, whole.taskId)).taskWriteDomains).toBeNull();
     await waitFor(() => (heldWhole.consumed && heldScoped.consumed ? true : null), {
       label: 'whole + scoped running in parallel',
       timeoutMs: 20_000,
@@ -266,13 +272,13 @@ describe('D123 write-domain scheduling', () => {
     const heldA = step().expect(isTaskRequest('TASK-X')).hold().replyText('X 完成');
     const heldB = step().expect(isTaskRequest('TASK-Y')).hold().replyText('Y 完成');
     llm.script('mock-main', [heldA, heldB]);
-    const a = host(stack).start(turnIdentity(botA.id, convA.id, 'run_a'), {
+    const a = await host(stack).start(turnIdentity(botA.id, convA.id, 'run_a'), {
       title: '前端',
       instruction: 'TASK-X',
       sourceMessageIds: [],
       writes: ['apps/**'],
     });
-    const b = host(stack).start(turnIdentity(botB.id, convB.id, 'run_b'), {
+    const b = await host(stack).start(turnIdentity(botB.id, convB.id, 'run_b'), {
       title: '后端',
       instruction: 'TASK-Y',
       sourceMessageIds: [],
@@ -282,9 +288,9 @@ describe('D123 write-domain scheduling', () => {
       label: 'both cross-conversation requests held',
       timeoutMs: 20_000,
     });
-    expect(runOf(stack, a.taskId).taskCwd).toBe(runOf(stack, b.taskId).taskCwd);
-    expect(runOf(stack, a.taskId).status).toBe('running');
-    expect(runOf(stack, b.taskId).status).toBe('running');
+    expect((await runOf(stack, a.taskId)).taskCwd).toBe((await runOf(stack, b.taskId)).taskCwd);
+    expect((await runOf(stack, a.taskId)).status).toBe('running');
+    expect((await runOf(stack, b.taskId)).status).toBe('running');
     heldA.release();
     heldB.release();
     await waitStatus(stack, a.taskId, 'completed', 'A completed');
@@ -295,13 +301,13 @@ describe('D123 write-domain scheduling', () => {
     const heldC = step().expect(isTaskRequest('TASK-Z1')).hold().replyText('Z 完成');
     const heldD = step().expect(isTaskRequest('TASK-Z2')).hold().replyText('Z2 完成');
     llm.script('mock-main', [heldC, heldD]);
-    const c = host(stack).start(turnIdentity(botA.id, convA.id, 'run_c'), {
+    const c = await host(stack).start(turnIdentity(botA.id, convA.id, 'run_c'), {
       title: '共享区',
       instruction: 'TASK-Z1',
       sourceMessageIds: [],
       writes: ['apps/**'],
     });
-    const d = host(stack).start(turnIdentity(botB.id, convB.id, 'run_d'), {
+    const d = await host(stack).start(turnIdentity(botB.id, convB.id, 'run_d'), {
       title: '同区',
       instruction: 'TASK-Z2',
       sourceMessageIds: [],

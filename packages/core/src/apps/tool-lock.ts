@@ -9,7 +9,7 @@ import {
   type Settings,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import {
   customConnectionId,
@@ -104,21 +104,28 @@ export interface ToolLockRefreshContext {
 }
 
 export interface ToolLockDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   store: AppConnectionStore;
   logger: Pick<CoreLogger, 'info' | 'warn'>;
   /** 读写 `settings.apps.toolLockBaselineDone`；缺省则不做存量基线。 */
   settings?: Pick<
-    { get(): Settings; update(patch: Partial<Settings>): Settings },
+    {
+      get(): Promise<Settings>;
+      update(patch: Partial<Settings>, db?: Database): Promise<Settings>;
+    },
     'get' | 'update'
   >;
   /** 状态变化广播（`apps.connection_status`）。 */
   onStatus?: ((payload: AppConnectionStatusPayload) => void) | undefined;
   /** 目录连接的叠加来源（连接 id → tier + toolPolicy）；自定义连接恒为 undefined。 */
-  catalogPolicyFor?: ((connectionId: string) => CatalogToolPolicyInput | undefined) | undefined;
+  catalogPolicyFor?:
+    | ((
+        connectionId: string,
+      ) => CatalogToolPolicyInput | undefined | Promise<CatalogToolPolicyInput | undefined>)
+    | undefined;
   /** OAuth 自定义 server 是否已有令牌（决定新建行 / 同步时是 `not_connected` 还是 `connected`）。 */
-  hasTokens?: ((connectionId: string) => boolean) | undefined;
+  hasTokens?: ((connectionId: string) => boolean | Promise<boolean>) | undefined;
   /**
    * 测试钩子：新工具（第一次见到）直接批准，行为同存量基线；**定义变化仍锁定**。生产恒为
    * false（`start.ts` 只在 NODE_ENV=test 的测试构建里接受该选项）。
@@ -168,26 +175,26 @@ export class ToolLockService {
    * 工具列表刷新（`tools/list`，含 `list_changed` 之后的重拉）：与存量比对、落库、必要时
    * 切换连接状态并发 `apps.connection_status`。同步、幂等。
    */
-  refresh(
+  async refresh(
     connectionId: string,
     tools: readonly LockableTool[],
     ctx: ToolLockRefreshContext = {},
-  ): ToolLockRefreshResult {
+  ): Promise<ToolLockRefreshResult> {
     const { db, store } = this.#deps;
-    this.#ensureConnectionRow(connectionId, ctx);
-    const catalog = ctx.catalog ?? this.#deps.catalogPolicyFor?.(connectionId);
-    const baseline = store.isBaselinePending(connectionId);
+    await this.#ensureConnectionRow(connectionId, ctx);
+    const catalog = ctx.catalog ?? (await this.#deps.catalogPolicyFor?.(connectionId));
+    const baseline = await store.isBaselinePending(connectionId);
     const trustAll = baseline || ctx.approveAll === true;
 
     const unique = new Map<string, LockableTool>();
     for (const tool of tools) unique.set(tool.name, tool);
 
-    const outcome = db.transaction(() => {
+    const outcome = await db.transaction(async (tx) => {
       const existing = new Map(
         (
-          db
+          (await tx
             .prepare('select * from app_connection_tools where connection_id = ?')
-            .all(connectionId) as ToolRowRecord[]
+            .all(connectionId)) as ToolRowRecord[]
         ).map((row) => [row.tool_name, row]),
       );
       const result = {
@@ -195,7 +202,7 @@ export class ToolLockService {
         removed: [] as string[],
         autoApproved: [] as string[],
       };
-      const upsert = db.prepare(
+      const upsert = tx.prepare(
         `insert into app_connection_tools
            (connection_id, tool_name, approved_hash, current_hash, risk, user_policy,
             definition_json, approved_definition_json)
@@ -223,23 +230,23 @@ export class ToolLockService {
           approvedDefinition = definition;
         }
         if (previous === undefined || previous.current_hash !== hash) result.changed = true;
-        upsert.run(connectionId, name, approved, hash, risk, definition, approvedDefinition);
+        await upsert.run(connectionId, name, approved, hash, risk, definition, approvedDefinition);
       }
       for (const name of existing.keys()) {
         if (unique.has(name)) continue;
-        db.prepare(
-          'delete from app_connection_tools where connection_id = ? and tool_name = ?',
-        ).run(connectionId, name);
+        await tx
+          .prepare('delete from app_connection_tools where connection_id = ? and tool_name = ?')
+          .run(connectionId, name);
         result.removed.push(name);
         result.changed = true;
       }
-      if (baseline) store.setBaselinePending(connectionId, false);
+      if (baseline) await store.setBaselinePending(connectionId, false, tx);
       return result;
-    })();
+    });
 
-    const pending = this.#pendingNames(connectionId);
+    const pending = await this.#pendingNames(connectionId);
     const removedCount = outcome.removed.length;
-    this.#syncStatus(connectionId, pending, {
+    await this.#syncStatus(connectionId, pending, {
       announce: outcome.changed,
       removed: removedCount,
     });
@@ -267,28 +274,28 @@ export class ToolLockService {
    * 复核通过：`approved_hash = current_hash`。`'all'` = 全部待复核的工具。返回实际被批准
    * 的工具名；之后若再无待复核的工具，`tools_changed → connected`。
    */
-  approve(connectionId: string, toolNames: readonly string[] | 'all'): string[] {
+  async approve(connectionId: string, toolNames: readonly string[] | 'all'): Promise<string[]> {
     const { db } = this.#deps;
     const targets =
       toolNames === 'all'
-        ? this.list(connectionId)
+        ? (await this.list(connectionId))
             .filter((row) => row.state !== 'approved')
             .map((row) => row.toolName)
         : [...new Set(toolNames)];
     const approved: string[] = [];
-    db.transaction(() => {
-      const update = db.prepare(
+    await db.transaction(async (tx) => {
+      const update = tx.prepare(
         `update app_connection_tools
             set approved_hash = current_hash, approved_definition_json = definition_json
           where connection_id = ? and tool_name = ?
             and (approved_hash is null or approved_hash != current_hash)`,
       );
       for (const name of targets) {
-        if (update.run(connectionId, name).changes > 0) approved.push(name);
+        if ((await update.run(connectionId, name)).changes > 0) approved.push(name);
       }
-    })();
+    });
     if (approved.length > 0) {
-      this.#syncStatus(connectionId, this.#pendingNames(connectionId), {
+      await this.#syncStatus(connectionId, await this.#pendingNames(connectionId), {
         announce: false,
         removed: 0,
       });
@@ -300,22 +307,25 @@ export class ToolLockService {
    * 只批准「当前定义哈希 == 调用方看过的哈希」的工具（设置页“测试 → 保存”：测试时看到的那份
    * 定义；测试与保存之间被服务端改动的工具仍然锁定）。返回实际被批准的工具名。
    */
-  approveByHash(connectionId: string, expected: Readonly<Record<string, string>>): string[] {
+  async approveByHash(
+    connectionId: string,
+    expected: Readonly<Record<string, string>>,
+  ): Promise<string[]> {
     const { db } = this.#deps;
     const approved: string[] = [];
-    db.transaction(() => {
-      const update = db.prepare(
+    await db.transaction(async (tx) => {
+      const update = tx.prepare(
         `update app_connection_tools
             set approved_hash = current_hash, approved_definition_json = definition_json
           where connection_id = ? and tool_name = ? and current_hash = ?
             and (approved_hash is null or approved_hash != current_hash)`,
       );
       for (const [name, hash] of Object.entries(expected)) {
-        if (update.run(connectionId, name, hash).changes > 0) approved.push(name);
+        if ((await update.run(connectionId, name, hash)).changes > 0) approved.push(name);
       }
-    })();
+    });
     if (approved.length > 0) {
-      this.#syncStatus(connectionId, this.#pendingNames(connectionId), {
+      await this.#syncStatus(connectionId, await this.#pendingNames(connectionId), {
         announce: false,
         removed: 0,
       });
@@ -327,8 +337,8 @@ export class ToolLockService {
    * 当前定义是否已批准且未被用户停用——网关在调用时再核一次（run 中途定义变化的工具
    * 不再放行）。没有行 = 未知工具 = 不放行（fail-closed）。
    */
-  isExposed(connectionId: string, toolName: string): boolean {
-    const row = this.#row(connectionId, toolName);
+  async isExposed(connectionId: string, toolName: string): Promise<boolean> {
+    const row = await this.#row(connectionId, toolName);
     if (row === null) return false;
     return (
       row.approved_hash !== null &&
@@ -341,11 +351,11 @@ export class ToolLockService {
    * 暴露过滤：只留「当前定义（现算哈希）== 已批准哈希」且未被用户停用的工具；其余分成
    * `locked`（待复核，提示用）。顺序保持。
    */
-  partition<T extends LockableTool>(
+  async partition<T extends LockableTool>(
     connectionId: string,
     tools: readonly T[],
-  ): ToolLockPartition<T> {
-    const rows = new Map(this.#rowsOf(connectionId).map((row) => [row.tool_name, row]));
+  ): Promise<ToolLockPartition<T>> {
+    const rows = new Map((await this.#rowsOf(connectionId)).map((row) => [row.tool_name, row]));
     const exposed: T[] = [];
     const locked: LockedToolInfo[] = [];
     for (const tool of tools) {
@@ -365,21 +375,24 @@ export class ToolLockService {
     return { exposed, locked };
   }
 
-  exposedTools<T extends LockableTool>(connectionId: string, tools: readonly T[]): T[] {
-    return this.partition(connectionId, tools).exposed;
+  async exposedTools<T extends LockableTool>(
+    connectionId: string,
+    tools: readonly T[],
+  ): Promise<T[]> {
+    return (await this.partition(connectionId, tools)).exposed;
   }
 
-  list(connectionId: string): AppToolRow[] {
-    return this.#rowsOf(connectionId).map(toRow);
+  async list(connectionId: string): Promise<AppToolRow[]> {
+    return (await this.#rowsOf(connectionId)).map(toRow);
   }
 
   /** 该连接所有设置了逐工具策略的工具 → 策略（`McpService` 合成 server 的 `toolPolicies`；同步、轻量）。 */
-  userPolicies(connectionId: string): Record<string, McpToolPolicy> {
-    const rows = this.#deps.db
+  async userPolicies(connectionId: string): Promise<Record<string, McpToolPolicy>> {
+    const rows = (await this.#deps.db
       .prepare(
         'select tool_name, user_policy from app_connection_tools where connection_id = ? and user_policy is not null',
       )
-      .all(connectionId) as Array<{ tool_name: string; user_policy: string | null }>;
+      .all(connectionId)) as Array<{ tool_name: string; user_policy: string | null }>;
     const out: Record<string, McpToolPolicy> = {};
     for (const row of rows) {
       const policy = parsePolicy(row.user_policy);
@@ -388,13 +401,17 @@ export class ToolLockService {
     return out;
   }
 
-  getUserPolicy(connectionId: string, toolName: string): McpToolPolicy | null {
-    return parsePolicy(this.#row(connectionId, toolName)?.user_policy ?? null);
+  async getUserPolicy(connectionId: string, toolName: string): Promise<McpToolPolicy | null> {
+    return parsePolicy((await this.#row(connectionId, toolName))?.user_policy ?? null);
   }
 
   /** 设置逐工具策略（与 W5 `mcpToolPolicy` 同形）；`null` / 空对象 = 清除，回到风险档默认。 */
-  setUserPolicy(connectionId: string, toolName: string, policy: McpToolPolicy | null): void {
-    if (this.#row(connectionId, toolName) === null) {
+  async setUserPolicy(
+    connectionId: string,
+    toolName: string,
+    policy: McpToolPolicy | null,
+  ): Promise<void> {
+    if ((await this.#row(connectionId, toolName)) === null) {
       throw new AppError('NOT_FOUND', `连接 ${connectionId} 没有工具 ${toolName}`, {
         connectionId,
         toolName,
@@ -405,7 +422,7 @@ export class ToolLockService {
       ...(parsed.approval !== undefined ? { approval: parsed.approval } : {}),
       ...(parsed.enabled !== undefined ? { enabled: parsed.enabled } : {}),
     };
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         'update app_connection_tools set user_policy = ? where connection_id = ? and tool_name = ?',
       )
@@ -413,8 +430,8 @@ export class ToolLockService {
   }
 
   /** 待复核的工具数（新增 / 定义改变）。 */
-  pendingSummary(connectionId: string): { added: number; changed: number } {
-    const pending = this.#pendingNames(connectionId);
+  async pendingSummary(connectionId: string): Promise<{ added: number; changed: number }> {
+    const pending = await this.#pendingNames(connectionId);
     return { added: pending.added.length, changed: pending.changed.length };
   }
 
@@ -423,28 +440,29 @@ export class ToolLockService {
    * 每个自定义 server 建 `custom:` 行并标记 `baseline_pending`（首次拉取到的工具直接批准），
    * 然后置位标记。返回被标记的 serverId。
    */
-  runBaseline(): string[] {
+  async runBaseline(): Promise<string[]> {
     const { settings, db } = this.#deps;
     if (settings === undefined) return [];
-    const current = settings.get();
+    const current = await settings.get();
     if (current.apps.toolLockBaselineDone) return [];
     const marked: string[] = [];
-    db.transaction(() => {
+    // 建承载行放在事务外：它自己会读写根句柄（幂等），放进事务里会排队到事务结束。
+    for (const server of current.mcpServers) await this.#ensureCustomRow(server);
+    await db.transaction(async (tx) => {
       for (const server of current.mcpServers) {
         const id = customConnectionId(server.id);
-        this.#ensureCustomRow(server);
         const hasTools =
           (
-            db
+            (await tx
               .prepare('select count(*) as n from app_connection_tools where connection_id = ?')
-              .get(id) as { n: number }
+              .get(id)) as { n: number }
           ).n > 0;
         if (hasTools) continue;
-        this.#deps.store.setBaselinePending(id, true);
+        await this.#deps.store.setBaselinePending(id, true, tx);
         marked.push(server.id);
       }
-      settings.update({ apps: { ...current.apps, toolLockBaselineDone: true } });
-    })();
+      await settings.update({ apps: { ...current.apps, toolLockBaselineDone: true } }, tx);
+    });
     if (marked.length > 0) {
       this.#deps.logger.info(
         { serverIds: marked },
@@ -458,32 +476,31 @@ export class ToolLockService {
    * 设置页「测试」成功后保存：把测试时看到的工具清单记为已批准（用户已在界面看过清单）。
    * 同时建/同步 `custom:` 行。`tools` 必须是测试拉到的那份，批准的是它们此刻的定义哈希。
    */
-  approveAfterTest(
+  async approveAfterTest(
     server: Pick<McpServer, 'id' | 'name' | 'url' | 'auth'>,
     tools: readonly LockableTool[],
-  ): ToolLockRefreshResult {
-    return this.refresh(customConnectionId(server.id), tools, { server, approveAll: true });
+  ): Promise<ToolLockRefreshResult> {
+    return await this.refresh(customConnectionId(server.id), tools, { server, approveAll: true });
   }
 
   // --- 内部 ---------------------------------------------------------------
 
-  #rowsOf(connectionId: string): ToolRowRecord[] {
-    return this.#deps.db
+  async #rowsOf(connectionId: string): Promise<ToolRowRecord[]> {
+    return (await this.#deps.db
       .prepare('select * from app_connection_tools where connection_id = ? order by tool_name')
-      .all(connectionId) as ToolRowRecord[];
+      .all(connectionId)) as ToolRowRecord[];
   }
 
-  #row(connectionId: string, toolName: string): ToolRowRecord | null {
-    return (
-      (this.#deps.db
-        .prepare('select * from app_connection_tools where connection_id = ? and tool_name = ?')
-        .get(connectionId, toolName) as ToolRowRecord | undefined) ?? null
-    );
+  async #row(connectionId: string, toolName: string): Promise<ToolRowRecord | null> {
+    const row = (await this.#deps.db
+      .prepare('select * from app_connection_tools where connection_id = ? and tool_name = ?')
+      .get(connectionId, toolName)) as ToolRowRecord | undefined;
+    return row ?? null;
   }
 
-  #pendingNames(connectionId: string): { added: string[]; changed: string[] } {
+  async #pendingNames(connectionId: string): Promise<{ added: string[]; changed: string[] }> {
     const pending = { added: [] as string[], changed: [] as string[] };
-    for (const row of this.#rowsOf(connectionId)) {
+    for (const row of await this.#rowsOf(connectionId)) {
       const state = stateOf(row.approved_hash, row.current_hash);
       if (state === 'new') pending.added.push(row.tool_name);
       else if (state === 'changed') pending.changed.push(row.tool_name);
@@ -492,16 +509,16 @@ export class ToolLockService {
   }
 
   /** 连接行不存在：自定义 server 据 ctx 建行；目录连接必须已存在。 */
-  #ensureConnectionRow(connectionId: string, ctx: ToolLockRefreshContext): void {
+  async #ensureConnectionRow(connectionId: string, ctx: ToolLockRefreshContext): Promise<void> {
     const { store } = this.#deps;
     if (isCustomConnectionId(connectionId)) {
       const serverId = connectionId.slice('custom:'.length);
-      this.#ensureCustomRow(
+      await this.#ensureCustomRow(
         ctx.server ?? { id: serverId, name: serverId, url: undefined, auth: 'none' },
       );
       return;
     }
-    store.getRequired(connectionId);
+    await store.getRequired(connectionId);
   }
 
   /**
@@ -509,20 +526,20 @@ export class ToolLockService {
    * 默认隐藏 `custom:` 行）；OAuth server 的状态归 P0 的授权引擎管（这里只在新建时按有无令牌取值，
    * 并纠正「刚改成 OAuth、行还停在 connected 但没有令牌」）。
    */
-  #ensureCustomRow(server: Pick<McpServer, 'id' | 'name' | 'url' | 'auth'>): void {
+  async #ensureCustomRow(server: Pick<McpServer, 'id' | 'name' | 'url' | 'auth'>): Promise<void> {
     const { store } = this.#deps;
     const id = customConnectionId(server.id);
     const oauth = server.auth === 'oauth';
-    const tokens = oauth ? (this.#deps.hasTokens?.(id) ?? false) : false;
-    const row = store.ensureCustom(server.id, {
+    const tokens = oauth ? ((await this.#deps.hasTokens?.(id)) ?? false) : false;
+    const row = await store.ensureCustom(server.id, {
       label: server.name,
       serverUrl: server.url ?? null,
       status: oauth ? (tokens ? 'connected' : 'not_connected') : 'connected',
     });
     if (oauth && row.status === 'connected' && !tokens && this.#deps.hasTokens !== undefined) {
-      store.setStatus(id, 'not_connected');
+      await store.setStatus(id, 'not_connected');
     } else if (!oauth && row.status === 'not_connected') {
-      store.setStatus(id, 'connected');
+      await store.setStatus(id, 'connected');
     }
   }
 
@@ -531,20 +548,20 @@ export class ToolLockService {
    * 全部复核完且状态是 `tools_changed` → `connected`。其它状态（expired / needs_scope /
    * not_connected …）更紧迫，不覆盖。`announce` = 即使状态没变也推一次（带最新计数）。
    */
-  #syncStatus(
+  async #syncStatus(
     connectionId: string,
     pending: { added: string[]; changed: string[] },
     options: { announce: boolean; removed: number },
-  ): void {
+  ): Promise<void> {
     const { store, onStatus } = this.#deps;
-    const row = store.get(connectionId);
+    const row = await store.get(connectionId);
     if (row === null) return;
     const hasPending = pending.added.length + pending.changed.length > 0;
     let status = row.status;
     if (hasPending && status === 'connected') status = 'tools_changed';
     else if (!hasPending && status === 'tools_changed') status = 'connected';
     const statusChanged = status !== row.status;
-    if (statusChanged) store.setStatus(connectionId, status);
+    if (statusChanged) await store.setStatus(connectionId, status);
     if (!statusChanged && !(options.announce && (hasPending || options.removed > 0))) return;
     onStatus?.({
       connectionId,

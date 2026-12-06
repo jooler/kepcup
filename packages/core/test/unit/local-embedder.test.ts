@@ -36,13 +36,14 @@ const noopLogger = { warn: () => {}, info: () => {} };
  */
 function fakeOrt(failFirstEp = false): OrtNamespaceLike {
   return {
-    Tensor: (function (type: string, data: BigInt64Array | Float32Array, dims: number[]) {
+    Tensor: function (type: string, data: BigInt64Array | Float32Array, dims: number[]) {
       return { type, data, dims };
-    }) as never,
+    } as never,
     InferenceSession: {
       create: async (_modelPath: string, options?: { executionProviders?: string[] }) => {
         const providers = options?.executionProviders ?? ['cpu'];
-        if (failFirstEp && providers[0] !== 'cpu') throw new Error(`EP ${providers[0]} unavailable`);
+        if (failFirstEp && providers[0] !== 'cpu')
+          throw new Error(`EP ${providers[0]} unavailable`);
         return {
           inputNames: ['input_ids', 'attention_mask', 'token_type_ids'],
           run: async (feeds: Record<string, OrtTensorLike>) => {
@@ -67,7 +68,7 @@ describe('LocalEmbedder (P07 本地向量模型)', () => {
     rmSync(TMP_ROOT, { recursive: true, force: true });
   });
 
-  it('reports not-ready until model and runtime directories exist', () => {
+  it('reports not-ready until model and runtime directories exist', async () => {
     const embedder = new LocalEmbedder({
       modelDir: null,
       runtimeDir: null,
@@ -75,7 +76,7 @@ describe('LocalEmbedder (P07 本地向量模型)', () => {
       accelerators: ['coreml', 'cpu'],
       logger: noopLogger,
     });
-    expect(embedder.ready()).toBe(false);
+    expect(await embedder.ready()).toBe(false);
     const dirs = makeDirs();
     const installed = new LocalEmbedder({
       ...dirs,
@@ -83,7 +84,7 @@ describe('LocalEmbedder (P07 本地向量模型)', () => {
       accelerators: ['coreml', 'cpu'],
       logger: noopLogger,
     });
-    expect(installed.ready()).toBe(true);
+    expect(await installed.ready()).toBe(true);
     expect(installed.id).toBe('local:jina-embeddings-v2-base-zh@2.0.0');
     expect(installed.dim).toBe(8); // config.json hidden_size
     rmSync(dirs.modelDir, { recursive: true, force: true });

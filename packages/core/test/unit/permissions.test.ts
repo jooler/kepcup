@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3-multiple-ciphers';
 
 import { commandTouchesDataDir, replaceHomeVariables } from '../../src/permissions/approvals.js';
@@ -37,29 +37,46 @@ describe('commandTouchesDataDir (BR-P03-001 unattended floor)', () => {
   });
 
   it('detects home-variable forms that previously slipped through', () => {
-    expect(commandTouchesDataDir('cat "$HOME/.kepcup-test-data/main.db"', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('cat ${HOME}/.kepcup-test-data/main.db', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('type $env:USERPROFILE\\.kepcup-test-data\\main.db', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('type %USERPROFILE%\\.kepcup-test-data\\main.db', DATA_HOME, HOME)).toBe(true);
+    expect(commandTouchesDataDir('cat "$HOME/.kepcup-test-data/main.db"', DATA_HOME, HOME)).toBe(
+      true,
+    );
+    expect(commandTouchesDataDir('cat ${HOME}/.kepcup-test-data/main.db', DATA_HOME, HOME)).toBe(
+      true,
+    );
+    expect(
+      commandTouchesDataDir('type $env:USERPROFILE\\.kepcup-test-data\\main.db', DATA_HOME, HOME),
+    ).toBe(true);
+    expect(
+      commandTouchesDataDir('type %USERPROFILE%\\.kepcup-test-data\\main.db', DATA_HOME, HOME),
+    ).toBe(true);
   });
 
-  it.skipIf(process.platform === 'win32')('fails closed on a bare home ancestor plus relative tail', () => {
-    expect(commandTouchesDataDir('cd ~ && cat .kepcup-test-data/main.db', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('cd $HOME && cat .kepcup-test-data/main.db', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('ls $HOME', DATA_HOME, HOME)).toBe(true);
-    expect(commandTouchesDataDir('ls ~', DATA_HOME, HOME)).toBe(true);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'fails closed on a bare home ancestor plus relative tail',
+    () => {
+      expect(commandTouchesDataDir('cd ~ && cat .kepcup-test-data/main.db', DATA_HOME, HOME)).toBe(
+        true,
+      );
+      expect(
+        commandTouchesDataDir('cd $HOME && cat .kepcup-test-data/main.db', DATA_HOME, HOME),
+      ).toBe(true);
+      expect(commandTouchesDataDir('ls $HOME', DATA_HOME, HOME)).toBe(true);
+      expect(commandTouchesDataDir('ls ~', DATA_HOME, HOME)).toBe(true);
+    },
+  );
 
   it('leaves ordinary commands alone', () => {
     expect(commandTouchesDataDir('cat in.txt', DATA_HOME, HOME)).toBe(false);
     expect(commandTouchesDataDir('cat /etc/hosts', DATA_HOME, HOME)).toBe(false);
     expect(commandTouchesDataDir('echo "done"', DATA_HOME, HOME)).toBe(false);
-    expect(commandTouchesDataDir(`ls ${path.join(HOME, 'Documents')}`, DATA_HOME, HOME)).toBe(false);
+    expect(commandTouchesDataDir(`ls ${path.join(HOME, 'Documents')}`, DATA_HOME, HOME)).toBe(
+      false,
+    );
   });
 });
 
 describe('GrantsService.listEffective (BR-P03-003 once⇒runId predicate)', () => {
-  it('honours once grants only for their own run, conversation grants for all runs', () => {
+  it('honours once grants only for their own run, conversation grants for all runs', async () => {
     const db = new Database(':memory:');
     db.exec(`
       create table conversations (id text primary key);
@@ -71,7 +88,7 @@ describe('GrantsService.listEffective (BR-P03-003 once⇒runId predicate)', () =
       insert into conversations (id) values ('conv_1');
     `);
     const grants = new GrantsService({ db: db as never, clock: systemClock });
-    const onceGrant = grants.create({
+    const onceGrant = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/granted',
@@ -79,14 +96,14 @@ describe('GrantsService.listEffective (BR-P03-003 once⇒runId predicate)', () =
       duration: 'once',
       runId: 'run_1',
     });
-    const convGrant = grants.create({
+    const convGrant = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/granted-conv',
       access: 'write',
       duration: 'conversation',
     });
-    const otherBotGrant = grants.create({
+    const otherBotGrant = await grants.create({
       botId: 'bot_2',
       conversationId: 'conv_1',
       path: '/tmp/other-bot',
@@ -96,21 +113,62 @@ describe('GrantsService.listEffective (BR-P03-003 once⇒runId predicate)', () =
 
     // listActive orders by created_at desc; same-ms creations make the order
     // unstable, so assert as sets.
-    expect(new Set(grants.listEffective({ runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1', loopType: 'turn' }).map((g) => g.id)))
-      .toEqual(new Set([convGrant.id, onceGrant.id]));
+    expect(
+      new Set(
+        (
+          await grants.listEffective({
+            runId: 'run_1',
+            botId: 'bot_1',
+            conversationId: 'conv_1',
+            loopType: 'turn',
+          })
+        ).map((g) => g.id),
+      ),
+    ).toEqual(new Set([convGrant.id, onceGrant.id]));
     // A different run must NOT inherit the once grant.
-    expect(grants.listEffective({ runId: 'run_2', botId: 'bot_1', conversationId: 'conv_1', loopType: 'turn' }).map((g) => g.id))
-      .toEqual([convGrant.id]);
+    expect(
+      (
+        await grants.listEffective({
+          runId: 'run_2',
+          botId: 'bot_1',
+          conversationId: 'conv_1',
+          loopType: 'turn',
+        })
+      ).map((g) => g.id),
+    ).toEqual([convGrant.id]);
     // Another bot gets nothing.
-    expect(grants.listEffective({ runId: 'run_1', botId: 'bot_2', conversationId: 'conv_1', loopType: 'turn' }).map((g) => g.id))
-      .toEqual([otherBotGrant.id]);
+    expect(
+      (
+        await grants.listEffective({
+          runId: 'run_1',
+          botId: 'bot_2',
+          conversationId: 'conv_1',
+          loopType: 'turn',
+        })
+      ).map((g) => g.id),
+    ).toEqual([otherBotGrant.id]);
     // No identity → nothing.
-    expect(grants.listEffective({ runId: 'run_1', botId: null, conversationId: null, loopType: 'turn' })).toEqual([]);
+    expect(
+      await grants.listEffective({
+        runId: 'run_1',
+        botId: null,
+        conversationId: null,
+        loopType: 'turn',
+      }),
+    ).toEqual([]);
 
     // Revoked grants drop out everywhere.
-    grants.revoke(onceGrant.id);
-    expect(grants.listEffective({ runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1', loopType: 'turn' }).map((g) => g.id))
-      .toEqual([convGrant.id]);
+    await grants.revoke(onceGrant.id);
+    expect(
+      (
+        await grants.listEffective({
+          runId: 'run_1',
+          botId: 'bot_1',
+          conversationId: 'conv_1',
+          loopType: 'turn',
+        })
+      ).map((g) => g.id),
+    ).toEqual([convGrant.id]);
   });
 });
 
@@ -126,11 +184,16 @@ function grantsDb() {
   return db;
 }
 
-const run1 = { runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1', loopType: 'task' as const };
+const run1 = {
+  runId: 'run_1',
+  botId: 'bot_1',
+  conversationId: 'conv_1',
+  loopType: 'task' as const,
+};
 
 describe('GrantsService「仅这一次」= 单次工具调用 (D75 §7.3)', () => {
-  function onceGrant(grants: GrantsService) {
-    return grants.create({
+  async function onceGrant(grants: GrantsService) {
+    return await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/once',
@@ -142,35 +205,36 @@ describe('GrantsService「仅这一次」= 单次工具调用 (D75 §7.3)', () =
 
   it('a once grant used inside a tool call stays valid for that call and dies with it', async () => {
     const grants = new GrantsService({ db: grantsDb() as never, clock: systemClock });
-    const grant = onceGrant(grants);
+    const grant = await onceGrant(grants);
     await runInToolCall(async () => {
-      grants.noteOnceUse(grant);
-      grants.noteOnceUse(grant); // idempotent within the call
-      expect(grants.listEffective(run1).map((g) => g.id)).toEqual([grant.id]);
+      await grants.noteOnceUse(grant);
+      await grants.noteOnceUse(grant); // idempotent within the call
+      expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([grant.id]);
     });
-    expect(grants.listEffective(run1)).toEqual([]);
-    expect(grants.get(grant.id)?.revokedAt).not.toBeNull();
+    // The call-end finalizers are async now; let the revocation land.
+    await vi.waitFor(async () => expect(await grants.listEffective(run1)).toEqual([]));
+    expect((await grants.get(grant.id))?.revokedAt).not.toBeNull();
   });
 
   it('a use outside any tool call (or after it returned) consumes the grant on the spot', async () => {
     const grants = new GrantsService({ db: grantsDb() as never, clock: systemClock });
-    const outsideUse = onceGrant(grants);
-    grants.noteOnceUse(outsideUse);
-    expect(grants.get(outsideUse.id)?.revokedAt).not.toBeNull();
+    const outsideUse = await onceGrant(grants);
+    await grants.noteOnceUse(outsideUse);
+    expect((await grants.get(outsideUse.id))?.revokedAt).not.toBeNull();
 
     // Background work the tool left running still sees the ended scope.
-    const late = onceGrant(grants);
+    const late = await onceGrant(grants);
     let background: (() => void) | null = null;
     await runInToolCall(async () => {
-      background = () => grants.noteOnceUse(late);
+      background = async () => grants.noteOnceUse(late);
     });
-    background!();
-    expect(grants.get(late.id)?.revokedAt).not.toBeNull();
+    await background!();
+    expect((await grants.get(late.id))?.revokedAt).not.toBeNull();
   });
 
   it('conversation grants are never consumed by use', async () => {
     const grants = new GrantsService({ db: grantsDb() as never, clock: systemClock });
-    const conv = grants.create({
+    const conv = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/conv',
@@ -178,16 +242,16 @@ describe('GrantsService「仅这一次」= 单次工具调用 (D75 §7.3)', () =
       duration: 'conversation',
     });
     await runInToolCall(async () => grants.noteOnceUse(conv));
-    grants.noteOnceUse(conv);
-    expect(grants.listEffective(run1).map((g) => g.id)).toEqual([conv.id]);
+    await grants.noteOnceUse(conv);
+    expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([conv.id]);
   });
 
-  it('once grants expire after GRANT_ABSOLUTE_TTL_MS even when unused (injectable clock)', () => {
+  it('once grants expire after GRANT_ABSOLUTE_TTL_MS even when unused (injectable clock)', async () => {
     let now = 1_000_000;
     const clock: Clock = { now: () => now };
     const grants = new GrantsService({ db: grantsDb() as never, clock });
-    const once = onceGrant(grants);
-    const conv = grants.create({
+    const once = await onceGrant(grants);
+    const conv = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/conv',
@@ -195,23 +259,25 @@ describe('GrantsService「仅这一次」= 单次工具调用 (D75 §7.3)', () =
       duration: 'conversation',
     });
     now += GRANT_ABSOLUTE_TTL_MS - 1;
-    expect(new Set(grants.listEffective(run1).map((g) => g.id))).toEqual(new Set([once.id, conv.id]));
-    expect(grants.listActivePaths()).toContain('/tmp/once');
+    expect(new Set((await grants.listEffective(run1)).map((g) => g.id))).toEqual(
+      new Set([once.id, conv.id]),
+    );
+    expect(await grants.listActivePaths()).toContain('/tmp/once');
     now += 1;
-    expect(grants.listEffective(run1).map((g) => g.id)).toEqual([conv.id]);
-    expect(grants.listActive('conv_1').map((g) => g.id)).toEqual([conv.id]);
-    expect(grants.listActivePaths()).not.toContain('/tmp/once');
+    expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([conv.id]);
+    expect((await grants.listActive('conv_1')).map((g) => g.id)).toEqual([conv.id]);
+    expect(await grants.listActivePaths()).not.toContain('/tmp/once');
     // Revoked at the moment it expired, not at the moment somebody looked.
     now += 60_000;
-    grants.listActive('conv_1');
-    expect(grants.get(once.id)?.revokedAt).toBe(1_000_000 + GRANT_ABSOLUTE_TTL_MS);
+    await grants.listActive('conv_1');
+    expect((await grants.get(once.id))?.revokedAt).toBe(1_000_000 + GRANT_ABSOLUTE_TTL_MS);
   });
 });
 
 describe('GrantsService「本任务内允许」task duration (D140 §1.2)', () => {
   it('a task grant lasts its whole run: every tool call of it, never another run, and it dies with the run', async () => {
     const grants = new GrantsService({ db: grantsDb() as never, clock: systemClock });
-    const task = grants.create({
+    const task = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/task-scope',
@@ -221,23 +287,23 @@ describe('GrantsService「本任务内允许」task duration (D140 §1.2)', () =
     });
     // Use inside a tool call never consumes it (unlike a once grant)…
     await runInToolCall(async () => {
-      grants.noteOnceUse(task);
-      expect(grants.listEffective(run1).map((g) => g.id)).toEqual([task.id]);
+      await grants.noteOnceUse(task);
+      expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([task.id]);
     });
     // …and a later call of the same run still sees it.
     await runInToolCall(async () => {
-      expect(grants.listEffective(run1).map((g) => g.id)).toEqual([task.id]);
+      expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([task.id]);
     });
-    expect(grants.listEffective(run1).map((g) => g.id)).toEqual([task.id]);
+    expect((await grants.listEffective(run1)).map((g) => g.id)).toEqual([task.id]);
     // A different run — a sub run or the next task — never inherits it.
-    expect(grants.listEffective({ ...run1, runId: 'run_2' })).toEqual([]);
+    expect(await grants.listEffective({ ...run1, runId: 'run_2' })).toEqual([]);
     // Run end revokes it (expireForRun covers once and task).
-    expect(grants.expireForRun('run_1')).toBe(1);
-    expect(grants.listEffective(run1)).toEqual([]);
-    expect(grants.get(task.id)?.revokedAt).not.toBeNull();
+    expect(await grants.expireForRun('run_1')).toBe(1);
+    expect(await grants.listEffective(run1)).toEqual([]);
+    expect((await grants.get(task.id))?.revokedAt).not.toBeNull();
   });
 
-  it('revoking a task grant interrupts only that run (revokeByUser carries the runId)', () => {
+  it('revoking a task grant interrupts only that run (revokeByUser carries the runId)', async () => {
     const events: Array<Record<string, unknown>> = [];
     const grants = new GrantsService({
       db: grantsDb() as never,
@@ -249,7 +315,7 @@ describe('GrantsService「本任务内允许」task duration (D140 §1.2)', () =
         },
       } as never,
     });
-    const task = grants.create({
+    const task = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/task-revoke',
@@ -257,14 +323,14 @@ describe('GrantsService「本任务内允许」task duration (D140 §1.2)', () =
       duration: 'task',
       runId: 'run_9',
     });
-    const { interruptedTasks } = grants.revokeByUser(task.id);
+    const { interruptedTasks } = await grants.revokeByUser(task.id);
     expect(interruptedTasks).toBe(0);
     expect(events).toEqual([
       { scope: 'path', conversationId: 'conv_1', botIds: ['bot_1'], runId: 'run_9' },
     ]);
     // A conversation grant revocation stays conversation-wide (no runId).
     events.length = 0;
-    const conv = grants.create({
+    const conv = await grants.create({
       botId: 'bot_1',
       conversationId: 'conv_1',
       path: '/tmp/conv-revoke',
@@ -272,13 +338,13 @@ describe('GrantsService「本任务内允许」task duration (D140 §1.2)', () =
       duration: 'conversation',
       runId: 'run_9',
     });
-    grants.revokeByUser(conv.id);
+    await grants.revokeByUser(conv.id);
     expect(events).toEqual([{ scope: 'path', conversationId: 'conv_1', botIds: ['bot_1'] }]);
   });
 });
 
 describe('AllowlistService seed sync', () => {
-  it('inserts missing built-ins without re-enabling a user-disabled row', () => {
+  it('inserts missing built-ins without re-enabling a user-disabled row', async () => {
     const db = new Database(':memory:');
     db.exec(`
       create table command_allowlist (
@@ -296,18 +362,67 @@ describe('AllowlistService seed sync', () => {
     ).run('alw_old', 'posix', 'ls', clock.now());
 
     const service = new AllowlistService({ db: db as never, clock, osPlatform: 'linux' });
-    const rows = service.list().filter((row) => row.platform === 'posix' && row.builtin);
+    const rows = (await service.list()).filter((row) => row.platform === 'posix' && row.builtin);
     expect(rows.length).toBe(BUILTIN_PATTERNS.posix.length);
-    expect(rows.find((row) => row.pattern === 'ls')).toMatchObject({ enabled: false, builtin: true });
+    expect(rows.find((row) => row.pattern === 'ls')).toMatchObject({
+      enabled: false,
+      builtin: true,
+    });
     expect(rows.find((row) => row.pattern === 'git branch')).toMatchObject({
       enabled: true,
       builtin: true,
     });
     // Second construct must be idempotent.
     new AllowlistService({ db: db as never, clock, osPlatform: 'linux' });
-    expect(service.list().filter((row) => row.platform === 'posix' && row.builtin)).toHaveLength(
-      BUILTIN_PATTERNS.posix.length,
-    );
+    expect(
+      (await service.list()).filter((row) => row.platform === 'posix' && row.builtin),
+    ).toHaveLength(BUILTIN_PATTERNS.posix.length);
+  });
+
+  /**
+   * P6C: the seed starts in the constructor, so a host that closes the database
+   * right after boot (team server SIGTERM as soon as HTTP is up) used to leave
+   * the rejected #ready promise unhandled. The promise must be self-contained:
+   * no unhandledRejection, the real error still surfaces on use, and settle()
+   * drains it without throwing.
+   */
+  it('does not emit an unhandled rejection when the database closes mid-seed', async () => {
+    let failSeed: (error: Error) => void = () => {};
+    const gate = new Promise<void>((_resolve, reject) => {
+      failSeed = reject;
+    });
+    const statement = {
+      run: async () => {
+        await gate;
+        return { changes: 0 };
+      },
+      get: async () => {
+        await gate;
+        return undefined;
+      },
+      all: async () => {
+        await gate;
+        return [];
+      },
+    };
+    const db = { prepare: () => statement };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const clock: Clock = { now: () => 1_700_000_000_000 };
+      const service = new AllowlistService({ db: db as never, clock, osPlatform: 'linux' });
+      failSeed(new Error('Cannot use a pool after calling end on the pool'));
+      await service.settle();
+      // unhandledRejection is emitted at the end of the turn.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+      await expect(service.list()).rejects.toThrow('Cannot use a pool after calling end');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 
@@ -329,7 +444,7 @@ function allowlistDb() {
 describe('AllowlistService: retired built-ins, add() policy, custom matches (review P0 / P1)', () => {
   const clock: Clock = { now: () => 1_700_000_000_000 };
 
-  it('an upgrade deletes retired built-in probe rows but keeps a same-text custom row', () => {
+  it('an upgrade deletes retired built-in probe rows but keeps a same-text custom row', async () => {
     const db = allowlistDb();
     const insert = db.prepare(
       'insert into command_allowlist (id, platform, pattern, builtin, enabled, created_at) values (?, ?, ?, ?, 1, ?)',
@@ -339,9 +454,12 @@ describe('AllowlistService: retired built-ins, add() policy, custom matches (rev
     }
     insert.run('alw_custom', 'posix', 'cargo --version', 0, clock.now());
     const service = new AllowlistService({ db: db as never, clock, osPlatform: 'linux' });
-    const rows = service.list();
+    const rows = await service.list();
     for (const pattern of RETIRED_BUILTIN_PATTERNS.posix) {
-      expect(rows.some((row) => row.builtin && row.pattern === pattern), pattern).toBe(false);
+      expect(
+        rows.some((row) => row.builtin && row.pattern === pattern),
+        pattern,
+      ).toBe(false);
     }
     expect(rows.find((row) => row.id === 'alw_custom')).toMatchObject({ builtin: false });
     // The seeded set itself never contains them.
@@ -350,8 +468,12 @@ describe('AllowlistService: retired built-ins, add() policy, custom matches (rev
     }
   });
 
-  it('add() refuses interpreters, shells, wrappers, network / destructive tools and run verbs', () => {
-    const service = new AllowlistService({ db: allowlistDb() as never, clock, osPlatform: 'linux' });
+  it('add() refuses interpreters, shells, wrappers, network / destructive tools and run verbs', async () => {
+    const service = new AllowlistService({
+      db: allowlistDb() as never,
+      clock,
+      osPlatform: 'linux',
+    });
     for (const pattern of [
       'bash',
       'bash -c',
@@ -392,25 +514,43 @@ describe('AllowlistService: retired built-ins, add() policy, custom matches (rev
       'make test',
       'git config user.name',
     ]) {
-      expect(() => service.add(pattern), pattern).toThrow(
+      await expect(service.add(pattern), pattern).rejects.toThrow(
         expect.objectContaining({ code: 'INVALID_INPUT' }),
       );
     }
     // Specific, user-owned entries stay possible (user risk, design 13).
-    for (const pattern of ['npm test', 'pnpm test', 'npm run build', 'python scripts/check.py', 'git log --oneline']) {
-      expect(() => service.add(pattern), pattern).not.toThrow();
+    for (const pattern of [
+      'npm test',
+      'pnpm test',
+      'npm run build',
+      'python scripts/check.py',
+      'git log --oneline',
+    ]) {
+      await expect(service.add(pattern), pattern).resolves.toBeDefined();
     }
   });
 
-  it('match() reports a custom entry; built-ins win when both could match', () => {
-    const service = new AllowlistService({ db: allowlistDb() as never, clock, osPlatform: 'linux' });
-    service.add('npm test');
-    const ctx = { isPathAllowed: () => true };
-    expect(service.match('npm test -- --watch=false', ctx)).toMatchObject({ exempt: true, custom: true });
-    expect(service.match('ls -la', ctx)).toMatchObject({ exempt: true, custom: false });
-    expect(service.match('ls && npm test', ctx)).toMatchObject({ exempt: true, custom: true });
-    service.add('git status --short');
-    expect(service.match('git status --short', ctx)).toMatchObject({ exempt: true, custom: false });
+  it('match() reports a custom entry; built-ins win when both could match', async () => {
+    const service = new AllowlistService({
+      db: allowlistDb() as never,
+      clock,
+      osPlatform: 'linux',
+    });
+    await service.add('npm test');
+    const ctx = { isPathAllowed: async () => true };
+    expect(await service.match('npm test -- --watch=false', ctx)).toMatchObject({
+      exempt: true,
+      custom: true,
+    });
+    expect(await service.match('ls -la', ctx)).toMatchObject({ exempt: true, custom: false });
+    expect(await service.match('ls && npm test', ctx)).toMatchObject({
+      exempt: true,
+      custom: true,
+    });
+    await service.add('git status --short');
+    expect(await service.match('git status --short', ctx)).toMatchObject({
+      exempt: true,
+      custom: false,
+    });
   });
 });
-

@@ -44,7 +44,7 @@ async function call(
         // readJson calls destroy() on oversize bodies; nothing to release in the fake.
       },
     });
-    handleAdminRequest(deps, req, res, options.path);
+    void handleAdminRequest(deps, req, res, options.path);
     process.nextTick(() => {
       if (options.body !== undefined) req.emit('data', Buffer.from(options.body));
       req.emit('end');
@@ -55,12 +55,12 @@ async function call(
 function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
   return {
     token: 'secret-token',
-    pair: () => ({}) as never,
-    status: () => ({}) as never,
-    pendingRequests: () => [],
-    confirmPairing: () => ({ status: 'paired' }),
-    devices: () => ({ devices: [] }),
-    revoke: () => ({}) as never,
+    pair: async () => ({}) as never,
+    status: async () => ({}) as never,
+    pendingRequests: async () => [],
+    confirmPairing: async () => ({ status: 'paired' }),
+    devices: async () => ({ devices: [] }),
+    revoke: async () => ({}) as never,
     pluginsInspect: async (input) => ({ inspected: input }),
     pluginsInstall: async (input) => ({ installed: input }),
     ...overrides,

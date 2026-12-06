@@ -105,16 +105,17 @@ export interface McpAuthSource {
    * `serverUrl` = 实际要连的 URL：与连接行记录的 URL 不一致（或行不存在）时必须拒绝
    * （抛 `AppAuthRequiredError` not_connected）——令牌只发给授权时的那个地址。
    */
-  providerFor(connectionId: string, serverUrl?: string | null): AuthProvider;
+  providerFor(connectionId: string, serverUrl?: string | null): Promise<AuthProvider>;
   /** 是否已有令牌（设置页测试在未连接时不发起任何请求）。 */
-  hasTokens(connectionId: string): boolean;
+  hasTokens(connectionId: string): Promise<boolean>;
   /** 服务端在刷新后仍回 401：把连接标记为 expired（持久化 + 广播）。 */
-  markExpired?(connectionId: string): void;
+  markExpired?(connectionId: string): void | Promise<void>;
 }
 
 /**
  * 工具定义锁定的接入点（D73 P1，`apps/tool-lock.ts`）：每次从 server 拉到新的工具列表
- * （首次、`tools/list_changed` 之后、缓存过期）都同步登记，决定哪些工具被锁定。
+ * （首次、`tools/list_changed` 之后、缓存过期）都登记一次，决定哪些工具被锁定。成员都是
+ * 异步的（实现方读库）：调用方 await，登记 / 过滤 / 核对完成后才继续。
  * 缺省（未接入）= 不锁定（McpService 单测 / 旧调用方）。
  */
 export interface McpToolLockHook {
@@ -122,14 +123,14 @@ export interface McpToolLockHook {
     connectionId: string,
     tools: McpTool[],
     ctx: { server: Pick<McpServer, 'id' | 'name' | 'url' | 'auth'> },
-  ): unknown;
+  ): Promise<unknown>;
   /** 暴露过滤：已批准（且未被停用）的工具 vs 待复核而被锁定的工具。 */
   partition(
     connectionId: string,
     tools: McpTool[],
-  ): { exposed: McpTool[]; locked: Array<{ name: string; reason: 'new' | 'changed' }> };
+  ): Promise<{ exposed: McpTool[]; locked: Array<{ name: string; reason: 'new' | 'changed' }> }>;
   /** 调用时再核一次：当前定义是否已批准（run 中途定义变化的工具不再放行）。 */
-  isExposed(connectionId: string, toolName: string): boolean;
+  isExposed(connectionId: string, toolName: string): Promise<boolean>;
 }
 
 /**
@@ -139,12 +140,12 @@ export interface McpToolLockHook {
  */
 export interface McpConnectionSource {
   /** 全部目录连接（不含 `custom:` 行）。 */
-  list(): AppConnection[];
-  get(connectionId: string): AppConnection | null;
+  list(): Promise<AppConnection[]>;
+  get(connectionId: string): Promise<AppConnection | null>;
   /** 连接所属应用的名称（目录条目 title，按 slug 查）；目录里已没有该条目时 undefined。 */
-  appName(connectorId: string): string | undefined;
+  appName(connectorId: string): Promise<string | undefined>;
   /** 用户对该连接各工具的逐工具策略（`app_connection_tools.user_policy`），无则空。 */
-  toolPolicies(connectionId: string): Record<string, McpToolPolicy>;
+  toolPolicies(connectionId: string): Promise<Record<string, McpToolPolicy>>;
 }
 
 /**
@@ -299,7 +300,7 @@ export class McpService {
   /** D73 P1：目录连接来源（见 {@link McpConnectionSource}）。 */
   #connectionSource: McpConnectionSource | null = null;
   /** 本机连接：给这类 server 的 HTTP 传输换上带 SSRF 守卫的 fetch（见 {@link attachHttpFetch}）。 */
-  #httpFetchFor: ((server: McpServer) => McpFetch | undefined) | null = null;
+  #httpFetchFor: ((server: McpServer) => Promise<McpFetch | undefined>) | null = null;
   /**
    * 发送侧 header 归一化（见 {@link attachHeaderNormalizer}）：只对插件清单声明了凭据方案的
    * header 生效（例如腾讯文档的 `Authorization: scheme: 'bearer'`），缺省 = 不做任何改写。
@@ -333,17 +334,19 @@ export class McpService {
     return lock === null ? undefined : (key, tools) => lock.partition(key, tools);
   }
 
-  /** D73 P1：工具此刻是否可调用（无锁定 = true）。网关在调用时核对。 */
-  toolApproved(server: Pick<McpServer, 'id'>, toolName: string): boolean {
-    return this.#toolLock === null || this.#toolLock.isExposed(toolLockKey(server), toolName);
+  /** D73 P1：工具此刻是否可调用（无锁定 = true）。网关在调用时核对（await）。 */
+  async toolApproved(server: Pick<McpServer, 'id'>, toolName: string): Promise<boolean> {
+    const lock = this.#toolLock;
+    return lock === null || (await lock.isExposed(toolLockKey(server), toolName));
   }
 
   /**
    * 本机连接（todo/local-connector-authoring.md）：对返回 fetch 的 server，Streamable HTTP 传输用它
    * 发请求（连接时校验解析地址、拒绝私网 / 保留地址，跨源重定向拒绝）。本机条目的地址由 Bot 提供，
    * 探测时通过不等于之后不会被 DNS 重绑定到内网，所以工具调用流量同样要守卫。
+   * resolver 异步（判定要读连接目录 / 存储）：`#connectClient` 里 await，拿到 fetch 才换上守卫。
    */
-  attachHttpFetch(resolver: (server: McpServer) => McpFetch | undefined): void {
+  attachHttpFetch(resolver: (server: McpServer) => Promise<McpFetch | undefined>): void {
     this.#httpFetchFor = resolver;
   }
 
@@ -362,8 +365,8 @@ export class McpService {
   }
 
   /** `settings.mcpServers`（仅用户配置的自定义 server）。 */
-  listSettingsServers(): McpServer[] {
-    return this.#deps.settings.get().mcpServers;
+  async listSettingsServers(): Promise<McpServer[]> {
+    return (await this.#deps.settings.get()).mcpServers;
   }
 
   /**
@@ -371,15 +374,15 @@ export class McpService {
    * {@link connectionToMcpServer}）。settings 在前；id 冲突时 settings 的条目优先（目录连接 id 的
    * `conn_` 前缀为保留，正常不会冲突）。
    */
-  listServers(): McpServer[] {
-    const settings = this.listSettingsServers();
+  async listServers(): Promise<McpServer[]> {
+    const settings = await this.listSettingsServers();
     const source = this.#connectionSource;
     if (source === null) return settings;
     const taken = new Set(settings.map((server) => server.id));
     const synthesized: McpServer[] = [];
-    for (const connection of source.list()) {
+    for (const connection of await source.list()) {
       if (taken.has(connection.id)) continue;
-      const server = this.#synthesize(source, connection);
+      const server = await this.#synthesize(source, connection);
       if (server !== null) synthesized.push(server);
     }
     return synthesized.length === 0 ? settings : [...settings, ...synthesized];
@@ -390,27 +393,30 @@ export class McpService {
    * 目录连接没有 server_url → undefined。每次调用现读设置与连接行（状态、标签、逐工具策略
    * 即时生效），不缓存返回对象。
    */
-  serverFor(id: string): McpServer | undefined {
-    const custom = this.listSettingsServers().find((server) => server.id === id);
+  async serverFor(id: string): Promise<McpServer | undefined> {
+    const custom = (await this.listSettingsServers()).find((server) => server.id === id);
     if (custom !== undefined) return custom;
     const source = this.#connectionSource;
     if (source === null || !isCatalogConnectionId(id)) return undefined;
-    const connection = source.get(id);
+    const connection = await source.get(id);
     if (connection === null) return undefined;
-    return this.#synthesize(source, connection) ?? undefined;
+    return (await this.#synthesize(source, connection)) ?? undefined;
   }
 
-  #synthesize(source: McpConnectionSource, connection: AppConnection): McpServer | null {
+  async #synthesize(
+    source: McpConnectionSource,
+    connection: AppConnection,
+  ): Promise<McpServer | null> {
     const server = connectionToMcpServer(connection, {
-      appName: source.appName(connection.connectorId),
-      toolPolicies: source.toolPolicies(connection.id),
+      appName: await source.appName(connection.connectorId),
+      toolPolicies: await source.toolPolicies(connection.id),
     });
     if (server !== null) this.#serverNames.set(server.id, server.name);
     return server;
   }
 
-  #nameOf(serverId: string): string {
-    return this.serverFor(serverId)?.name ?? this.#serverNames.get(serverId) ?? serverId;
+  async #nameOf(serverId: string): Promise<string> {
+    return (await this.serverFor(serverId))?.name ?? this.#serverNames.get(serverId) ?? serverId;
   }
 
   /**
@@ -422,24 +428,24 @@ export class McpService {
    * settings server 按「enabled ∧ 属主插件 ∈ 启用集」判定（不要求逐个勾选，
    * `mcp_server_ids` 里插件 server 的历史勾选读时忽略）。
    */
-  serversForBot(
+  async serversForBot(
     selectedIds: string[],
     extraPluginIds: ReadonlySet<string>,
     projectInstanceIds?: ReadonlySet<string>,
-  ): McpServer[] {
+  ): Promise<McpServer[]> {
     const custom = serversForBot(
-      this.listSettingsServers(),
+      await this.listSettingsServers(),
       selectedIds,
       extraPluginIds,
       projectInstanceIds,
     );
     if (this.#connectionSource === null) return custom;
     const taken = new Set(custom.map((server) => server.id));
-    const settingsIds = new Set(this.listSettingsServers().map((server) => server.id));
+    const settingsIds = new Set((await this.listSettingsServers()).map((server) => server.id));
     const connections: McpServer[] = [];
     for (const id of new Set(selectedIds)) {
       if (taken.has(id) || settingsIds.has(id)) continue;
-      const server = this.serverFor(id);
+      const server = await this.serverFor(id);
       if (server !== undefined && server.enabled) connections.push(server);
     }
     return connections.length === 0 ? custom : [...custom, ...connections];
@@ -453,7 +459,7 @@ export class McpService {
     server: McpServer,
     secretValues?: McpSecretOverrides | undefined,
   ): Promise<McpTestResult> {
-    const missingSecrets = this.missingSecrets(server, secretValues);
+    const missingSecrets = await this.missingSecrets(server, secretValues);
     if (missingSecrets.length > 0) {
       // R2：缺凭据在本地判定，不发请求——否则占位串会被当成 header / env 发到服务端，
       // 服务端只会回 401，和「token 无效」无法区分。
@@ -467,13 +473,13 @@ export class McpService {
       // 已存的令牌只属于已保存的那个 server（按 id）且 URL / 认证方式没变：`mcp.test` 的入参来自
       // 渲染进程的表单草稿，草稿里的 URL 若与已保存的不同，绝不能带着该 server 的令牌去访问它
       // （也不能让草稿的 401 把真实连接标成 expired）。草稿态一律按「未连接」处理，不发请求。
-      const saved = this.listSettingsServers().find((entry) => entry.id === server.id);
+      const saved = (await this.listSettingsServers()).find((entry) => entry.id === server.id);
       const bound =
         saved !== undefined &&
         saved.auth === 'oauth' &&
         saved.url !== undefined &&
         sameEndpoint(saved.url, server.url);
-      if (!bound || !this.#deps.auth?.hasTokens(authConnectionIdOf(server))) {
+      if (!bound || !(await this.#deps.auth?.hasTokens(authConnectionIdOf(server)))) {
         // 未连接：不发起任何请求，更不会启动授权（授权只由用户点「连接」触发）。
         return {
           tools: [],
@@ -549,16 +555,19 @@ export class McpService {
   }
 
   /** 配置中无法从覆盖值或 secrets 解析的占位符（`secret:env:x` / `secret:header:y`）。 */
-  missingSecrets(server: McpServer, secretValues?: McpSecretOverrides | undefined): string[] {
+  async missingSecrets(
+    server: McpServer,
+    secretValues?: McpSecretOverrides | undefined,
+  ): Promise<string[]> {
     const missing: string[] = [];
-    const check = (value: string) => {
+    const check = async (value: string) => {
       for (const kind of ['env', 'header'] as const) {
         const prefix = `secret:${kind}:`;
         if (value.startsWith(prefix)) {
           const name = value.slice(prefix.length);
           if (
             secretValues?.[kind]?.[name] !== undefined ||
-            this.#deps.secrets.hasValue(`mcp:${server.id}:${kind}:${name}`)
+            (await this.#deps.secrets.hasValue(`mcp:${server.id}:${kind}:${name}`))
           ) {
             continue;
           }
@@ -566,9 +575,9 @@ export class McpService {
         }
       }
     };
-    for (const arg of server.args ?? []) check(arg);
-    for (const value of Object.values(server.env ?? {})) check(value);
-    for (const value of Object.values(server.headers ?? {})) check(value);
+    for (const arg of server.args ?? []) await check(arg);
+    for (const value of Object.values(server.env ?? {})) await check(value);
+    for (const value of Object.values(server.headers ?? {})) await check(value);
     return missing;
   }
 
@@ -612,7 +621,9 @@ export class McpService {
     state.tools = tools.slice(0, MCP_TOOLS_PER_SERVER_MAX);
     state.toolsCachedAt = this.#deps.clock.now();
     this.#rememberAnnotations(server.id, state.tools);
-    this.#registerWithToolLock(server, state.tools);
+    // Awaited: a resolver that returns before the lock knows the new list
+    // would expose tools the user has not reviewed (fail-closed below).
+    await this.#registerWithToolLock(server, state.tools);
     if (tools.length > MCP_TOOLS_PER_SERVER_MAX) {
       this.#deps.logger.warn(
         { serverId: server.id, total: tools.length, cap: MCP_TOOLS_PER_SERVER_MAX },
@@ -706,7 +717,7 @@ export class McpService {
    * 返回 error 与这些已配置工具。
    */
   async toolRisks(serverId: string): Promise<McpToolRisksOutput> {
-    const server = this.listServers().find((entry) => entry.id === serverId);
+    const server = (await this.listServers()).find((entry) => entry.id === serverId);
     if (server === undefined) throw new AppError('NOT_FOUND', `MCP 服务器 ${serverId} 不存在`);
     let listed: Array<{ name: string; description: string } & ToolRiskDetail> = [];
     let error: string | undefined;
@@ -729,10 +740,10 @@ export class McpService {
    * D73 P1：把刚拉到的工具列表登记到工具锁定（新增 / 定义变化 → 待复核）。登记失败不让
    * 列表失败——未登记的工具在过滤处按「未批准」处理（fail-closed）。
    */
-  #registerWithToolLock(server: McpServer, tools: McpTool[]): void {
+  async #registerWithToolLock(server: McpServer, tools: McpTool[]): Promise<void> {
     if (this.#toolLock === null) return;
     try {
-      this.#toolLock.refresh(toolLockKey(server), tools, { server });
+      await this.#toolLock.refresh(toolLockKey(server), tools, { server });
     } catch (error) {
       this.#deps.logger.warn(
         { serverId: server.id, error: error instanceof Error ? error.message : String(error) },
@@ -825,7 +836,7 @@ export class McpService {
     serverId: string,
     options: { refresh?: boolean } = {},
   ): Promise<Array<Record<string, unknown>>> {
-    const server = this.serverFor(serverId);
+    const server = await this.serverFor(serverId);
     if (server === undefined) throw new AppError('NOT_FOUND', `MCP 服务器 ${serverId} 不存在`);
     let tools: McpTool[];
     if (server.enabled) {
@@ -880,7 +891,7 @@ export class McpService {
     if (inFlight !== undefined) await inFlight.promise.catch(() => {});
     const state = this.#connections.get(serverId);
     if (state === undefined) return;
-    const serverName = this.#nameOf(serverId);
+    const serverName = await this.#nameOf(serverId);
     // 先摘掉再关：onClose 回调见到连接已不是当前连接，不会计失败。
     this.#connections.delete(serverId);
     state.offNotification?.();
@@ -894,7 +905,7 @@ export class McpService {
     // Connects still in flight settle first so none outlives the shutdown.
     await Promise.allSettled([...this.#pending.values()].map((entry) => entry.promise));
     for (const [serverId, state] of [...this.#connections.entries()]) {
-      const serverName = this.#nameOf(serverId);
+      const serverName = await this.#nameOf(serverId);
       // 先摘掉再关（与 closeServer 同序，2026-11 实跑观察修正）：onClose 回调
       // 见到连接已不是当前连接，不计失败、不发「连接被服务端关闭」——app 关停
       // 不是服务端断开，不该给失败预算 +1 和误导状态。
@@ -931,7 +942,7 @@ export class McpService {
   async #connect(server: McpServer, countFailure: () => boolean): Promise<ConnectionState> {
     // R2：缺凭据是「用户还没填」，不是连接失败：本地直接报错、不发请求、不计入重连预算，
     // 并把原因发到状态事件（设置页 / 日志可见）。
-    const missingSecrets = this.missingSecrets(server);
+    const missingSecrets = await this.missingSecrets(server);
     if (missingSecrets.length > 0) {
       const detail = this.#missingSecretMessage(server, missingSecrets);
       this.#deps.logger.warn(
@@ -1055,7 +1066,10 @@ export class McpService {
     server: McpServer,
     secretValues?: McpSecretOverrides | undefined,
   ): Promise<void> {
-    const guardedFetch = server.transport === 'http' ? this.#httpFetchFor?.(server) : undefined;
+    // Awaited: the resolver's answer decides whether the guard is installed at all
+    // (a Promise is always truthy — the old `?.(server)` guard would have been moot).
+    const guardedFetch =
+      server.transport === 'http' ? await this.#httpFetchFor?.(server) : undefined;
     // 插件声明的 header 方案（如 Bearer 前缀）在组头时归一化；stdio 没有 header。
     const headers =
       server.transport === 'stdio'
@@ -1065,8 +1079,13 @@ export class McpService {
     /** Values that came from `secret:*` placeholders — redacted from child stderr. */
     const stdioSecrets = new Set<string>();
     if (server.transport === 'stdio') {
-      const args = this.#resolveSecretValues(server.id, server.args ?? [], 'env', secretValues);
-      const env = this.#resolveRecordSecrets(server.id, server.env, 'env', secretValues);
+      const args = await this.#resolveSecretValues(
+        server.id,
+        server.args ?? [],
+        'env',
+        secretValues,
+      );
+      const env = await this.#resolveRecordSecrets(server.id, server.env, 'env', secretValues);
       (server.args ?? []).forEach((raw, index) => {
         if (!raw.startsWith('secret:env:')) return;
         const value = args[index];
@@ -1092,7 +1111,7 @@ export class McpService {
         url: server.url ?? '',
         headers,
         // D73：OAuth 令牌由运行时提供者供给（只读 Vault + 主动刷新；从不自行授权）。
-        ...(server.auth === 'oauth' ? { authProvider: this.#authProviderFor(server) } : {}),
+        ...(server.auth === 'oauth' ? { authProvider: await this.#authProviderFor(server) } : {}),
         ...(guardedFetch !== undefined ? { fetch: guardedFetch } : {}),
       });
     }
@@ -1131,9 +1150,9 @@ export class McpService {
     }
   }
 
-  #authProviderFor(server: McpServer): AuthProvider {
+  async #authProviderFor(server: McpServer): Promise<AuthProvider> {
     const connectionId = authConnectionIdOf(server);
-    const provider = this.#deps.auth?.providerFor(connectionId, server.url ?? null);
+    const provider = await this.#deps.auth?.providerFor(connectionId, server.url ?? null);
     if (provider === undefined)
       throw new AppAuthRequiredError({ connectionId, reason: 'not_connected' });
     return provider;
@@ -1149,7 +1168,18 @@ export class McpService {
     if (found !== null) return found;
     if (server.auth === 'oauth' && error instanceof McpHttpError && error.status === 401) {
       const connectionId = authConnectionIdOf(server);
-      this.#deps.auth?.markExpired?.(connectionId);
+      // Detached on purpose: this classifier is sync and has five callers on
+      // error paths; marking the row expired must not hold up (or break) the
+      // error being reported. Its failure is logged, never surfaced.
+      void Promise.resolve(this.#deps.auth?.markExpired?.(connectionId)).catch((markError) => {
+        this.#deps.logger.warn(
+          {
+            connectionId,
+            error: markError instanceof Error ? markError.message : String(markError),
+          },
+          'mcp auth mark-expired failed',
+        );
+      });
       return new AppAuthRequiredError({ connectionId, reason: 'expired' });
     }
     return null;
@@ -1193,25 +1223,31 @@ export class McpService {
    * 传入的覆盖值（草稿未保存），否则查 secrets 表 `mcp:{serverId}:env|header:{name}`。
    * 未找到直接报缺凭据（R2）：绝不把占位串当值发出去，也绝不明文落日志。
    */
-  #resolveSecretValues(
+  async #resolveSecretValues(
     serverId: string,
     values: string[],
     kind: 'env' | 'header',
     secretValues?: McpSecretOverrides | undefined,
-  ): string[] {
-    return values.map((value) => this.#resolveSecretValue(serverId, value, kind, secretValues));
+  ): Promise<string[]> {
+    // for…of + await: every placeholder is resolved (or reported missing) in
+    // argument order, exactly as the sync map did.
+    const resolved: string[] = [];
+    for (const value of values) {
+      resolved.push(await this.#resolveSecretValue(serverId, value, kind, secretValues));
+    }
+    return resolved;
   }
 
-  #resolveRecordSecrets(
+  async #resolveRecordSecrets(
     serverId: string,
     record: Record<string, string> | undefined,
     kind: 'env' | 'header',
     secretValues?: McpSecretOverrides | undefined,
-  ): Record<string, string> | undefined {
+  ): Promise<Record<string, string> | undefined> {
     if (record === undefined) return undefined;
     const resolved: Record<string, string> = {};
     for (const [key, value] of Object.entries(record)) {
-      resolved[key] = this.#resolveSecretValue(serverId, value, kind, secretValues);
+      resolved[key] = await this.#resolveSecretValue(serverId, value, kind, secretValues);
     }
     return resolved;
   }
@@ -1224,7 +1260,12 @@ export class McpService {
     server: McpServer,
     secretValues?: McpSecretOverrides | undefined,
   ): Promise<Record<string, string> | undefined> {
-    const resolved = this.#resolveRecordSecrets(server.id, server.headers, 'header', secretValues);
+    const resolved = await this.#resolveRecordSecrets(
+      server.id,
+      server.headers,
+      'header',
+      secretValues,
+    );
     const normalize = this.#headerNormalizer;
     if (resolved === undefined || normalize === null) return resolved;
     const normalized: Record<string, string> = {};
@@ -1234,18 +1275,18 @@ export class McpService {
     return normalized;
   }
 
-  #resolveSecretValue(
+  async #resolveSecretValue(
     serverId: string,
     value: string,
     kind: 'env' | 'header',
     secretValues?: McpSecretOverrides | undefined,
-  ): string {
+  ): Promise<string> {
     const prefix = kind === 'env' ? 'secret:env:' : 'secret:header:';
     if (!value.startsWith(prefix)) return value;
     const name = value.slice(prefix.length);
     const found =
       secretValues?.[kind]?.[name] ??
-      this.#deps.secrets.getValue(`mcp:${serverId}:${kind}:${name}`) ??
+      (await this.#deps.secrets.getValue(`mcp:${serverId}:${kind}:${name}`)) ??
       undefined;
     if (found === undefined || found === '') {
       throw new AppError(

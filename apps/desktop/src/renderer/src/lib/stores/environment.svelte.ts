@@ -27,6 +27,12 @@ class EnvironmentState {
   system = $state<EnvSystemStatus[]>([]);
   /** Latest progress event per install id (card progress bar). */
   progress = $state<Record<string, EnvironmentProgress>>({});
+  /**
+   * At least one list RPC succeeded. Empty arrays mean "not loaded" until then,
+   * so callers do not report every runtime as missing on first render / after a
+   * failed refresh.
+   */
+  loaded = $state(false);
   #started = false;
 
   start(): void {
@@ -62,6 +68,7 @@ class EnvironmentState {
     const result = (await core.call('environment.list')) as EnvironmentList;
     this.installs = result.installs;
     this.system = result.system;
+    this.loaded = true;
     return result;
   }
 
@@ -69,6 +76,7 @@ class EnvironmentState {
     const result = (await core.call('environment.recheck')) as EnvironmentList;
     this.installs = result.installs;
     this.system = result.system;
+    this.loaded = true;
     return result;
   }
 

@@ -1,6 +1,6 @@
 import type { Schedule, ScheduleOrigin } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 
 interface ScheduleRow {
@@ -94,16 +94,19 @@ export interface UpdateScheduleTimingPatch {
  * Data access for the schedules table (main.db, docs/dev/03-data-model.md
  * "schedules"). Pure persistence — guardrails, timers and delivery live in
  * ScheduleService.
+ *
+ * Every method takes an optional `db` tail parameter so a caller inside a
+ * transaction can hand in its `tx`; the default is this store's own handle.
  */
 export class SchedulesStore {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
-  insert(input: InsertScheduleInput): Schedule {
+  async insert(input: InsertScheduleInput, db: Database = this.db): Promise<Schedule> {
     const id = newId('sch');
-    this.db
+    await db
       .prepare(
         `insert into schedules
            (id, bot_id, conversation_id, kind, run_at, cron, timezone, note,
@@ -122,54 +125,58 @@ export class SchedulesStore {
         input.note,
         input.title ?? '',
         // A todo link only makes sense on a workbench row (CHECK todo_id IS NULL OR origin = 'workbench').
-        input.origin ??
-          (input.todoId ? 'workbench' : input.commitmentId ? 'commitment' : 'tool'),
+        input.origin ?? (input.todoId ? 'workbench' : input.commitmentId ? 'commitment' : 'tool'),
         input.commitmentId ?? null,
         input.todoId ?? null,
         input.nextFireAt,
         this.clock.now(),
         input.ownerPrincipalId ?? null,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id, db);
   }
 
-  get(id: string): StoredSchedule | null {
-    const row = this.db.prepare('select * from schedules where id = ?').get(id) as
-      | ScheduleRow
-      | undefined;
+  async get(id: string, db: Database = this.db): Promise<StoredSchedule | null> {
+    const row = (await db.prepare('select * from schedules where id = ?').get(id)) as
+      ScheduleRow | undefined;
     return row ? rowToSchedule(row) : null;
   }
 
-  private getOrThrow(id: string): StoredSchedule {
-    const row = this.get(id);
+  private async getOrThrow(id: string, db: Database = this.db): Promise<StoredSchedule> {
+    const row = await this.get(id, db);
     if (row === null) throw new Error(`schedule ${id} disappeared after insert`);
     return row;
   }
 
-  update(id: string, patch: UpdateSchedulePatch): StoredSchedule | null {
-    const row = this.get(id);
+  async update(
+    id: string,
+    patch: UpdateSchedulePatch,
+    db: Database = this.db,
+  ): Promise<StoredSchedule | null> {
+    const row = await this.get(id, db);
     if (row === null) return null;
-    this.db
-      .prepare(
-        'update schedules set status = ?, next_fire_at = ?, last_fired_at = ? where id = ?',
-      )
+    await db
+      .prepare('update schedules set status = ?, next_fire_at = ?, last_fired_at = ? where id = ?')
       .run(
         patch.status ?? row.status,
         patch.nextFireAt !== undefined ? patch.nextFireAt : row.nextFireAt,
         patch.lastFiredAt !== undefined ? patch.lastFiredAt : row.lastFiredAt,
         id,
       );
-    return this.get(id);
+    return await this.get(id, db);
   }
 
   /**
    * Edits the timing / title of a row in place (D90 reschedule / retitle); the card
    * snapshot is rewritten by the service.
    */
-  updateTiming(id: string, patch: UpdateScheduleTimingPatch): StoredSchedule | null {
-    const row = this.get(id);
+  async updateTiming(
+    id: string,
+    patch: UpdateScheduleTimingPatch,
+    db: Database = this.db,
+  ): Promise<StoredSchedule | null> {
+    const row = await this.get(id, db);
     if (row === null) return null;
-    this.db
+    await db
       .prepare(
         `update schedules set kind = ?, run_at = ?, cron = ?, timezone = ?, next_fire_at = ?,
            title = ?, note = ? where id = ?`,
@@ -184,27 +191,27 @@ export class SchedulesStore {
         patch.note ?? row.note,
         id,
       );
-    return this.get(id);
+    return await this.get(id, db);
   }
 
   /** Active schedules with a pending occurrence at or before `now`. */
-  due(now: number): StoredSchedule[] {
+  async due(now: number, db: Database = this.db): Promise<StoredSchedule[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "select * from schedules where status = 'active' and next_fire_at is not null and next_fire_at <= ? order by next_fire_at",
         )
-        .all(now) as ScheduleRow[]
+        .all(now)) as ScheduleRow[]
     ).map(rowToSchedule);
   }
 
   /** The active schedule with the earliest pending occurrence (timer target). */
-  earliestActive(): StoredSchedule | null {
-    const row = this.db
+  async earliestActive(db: Database = this.db): Promise<StoredSchedule | null> {
+    const row = (await db
       .prepare(
         "select * from schedules where status = 'active' and next_fire_at is not null order by next_fire_at limit 1",
       )
-      .get() as ScheduleRow | undefined;
+      .get()) as ScheduleRow | undefined;
     return row ? rowToSchedule(row) : null;
   }
 
@@ -212,8 +219,13 @@ export class SchedulesStore {
    * Active schedules of a conversation, plus — when it is a project — the
    * schedules that live on its card conversations.
    */
-  listActiveForConversationScope(conversationId: string, ownerPrincipalId?: string): StoredSchedule[] {
-    return this.#list(
+  async listActiveForConversationScope(
+    conversationId: string,
+    ownerPrincipalId?: string,
+    db: Database = this.db,
+  ): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       `where status = 'active' and (
          conversation_id = ?
          or conversation_id in (
@@ -229,8 +241,13 @@ export class SchedulesStore {
   }
 
   /** Active schedules of one conversation (list_schedules tool). */
-  listActiveForConversation(conversationId: string, ownerPrincipalId?: string): StoredSchedule[] {
-    return this.#list(
+  async listActiveForConversation(
+    conversationId: string,
+    ownerPrincipalId?: string,
+    db: Database = this.db,
+  ): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       `where conversation_id = ? and status = 'active'${ownerPrincipalId === undefined ? '' : ' and owner_principal_id = ?'} order by next_fire_at is null, next_fire_at`,
       conversationId,
       ...(ownerPrincipalId === undefined ? [] : [ownerPrincipalId]),
@@ -238,8 +255,13 @@ export class SchedulesStore {
   }
 
   /** Active schedules of one bot in one conversation (ownership-scoped). */
-  listActiveForBotInConversation(botId: string, conversationId: string): StoredSchedule[] {
-    return this.#list(
+  async listActiveForBotInConversation(
+    botId: string,
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       "where bot_id = ? and conversation_id = ? and status = 'active' order by next_fire_at is null, next_fire_at",
       botId,
       conversationId,
@@ -247,16 +269,18 @@ export class SchedulesStore {
   }
 
   /** Active schedules of one bot across its conversations (D88 handover inventory). */
-  listActiveForBot(botId: string): StoredSchedule[] {
-    return this.#list(
+  async listActiveForBot(botId: string, db: Database = this.db): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       "where bot_id = ? and status = 'active' order by next_fire_at is null, next_fire_at, created_at",
       botId,
     );
   }
 
   /** Active schedules of one workbench todo (D90: at most one by invariant). */
-  listActiveForTodo(todoId: string): StoredSchedule[] {
-    return this.#list(
+  async listActiveForTodo(todoId: string, db: Database = this.db): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       "where todo_id = ? and status = 'active' order by next_fire_at is null, next_fire_at, created_at",
       todoId,
     );
@@ -266,50 +290,58 @@ export class SchedulesStore {
    * Every active schedule, soonest first (settings overview / RPC list).
    * 62.11 C13：传入主体时只返回该主体拥有的行；缺省 = 不过滤（单用户现状）。
    */
-  listActive(ownerPrincipalId?: string): StoredSchedule[] {
-    return this.#list(
+  async listActive(ownerPrincipalId?: string, db: Database = this.db): Promise<StoredSchedule[]> {
+    return await this.#list(
+      db,
       `where status = 'active'${ownerPrincipalId === undefined ? '' : ' and owner_principal_id = ?'} order by next_fire_at is null, next_fire_at, created_at`,
       ...(ownerPrincipalId === undefined ? [] : [ownerPrincipalId]),
     );
   }
 
-  #list(clause: string, ...params: string[]): StoredSchedule[] {
+  async #list(db: Database, clause: string, ...params: string[]): Promise<StoredSchedule[]> {
     return (
-      this.db.prepare(`select * from schedules ${clause}`).all(...params) as ScheduleRow[]
+      (await db.prepare(`select * from schedules ${clause}`).all(...params)) as ScheduleRow[]
     ).map(rowToSchedule);
   }
 
   /** 承诺作废 → 对应任务取消（P10 任务 6）；返回被取消的行（D80 回写回执卡）。 */
-  cancelByCommitment(botId: string, commitmentId: string): StoredSchedule[] {
+  async cancelByCommitment(
+    botId: string,
+    commitmentId: string,
+    db: Database = this.db,
+  ): Promise<StoredSchedule[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "update schedules set status = 'cancelled' where bot_id = ? and commitment_id = ? and status = 'active' returning *",
         )
-        .all(botId, commitmentId) as ScheduleRow[]
+        .all(botId, commitmentId)) as ScheduleRow[]
     ).map(rowToSchedule);
   }
 
   /** 移出项目组：该 Bot 在此项目组的任务取消（03-data-model 删除级联）；返回被取消的行。 */
-  cancelForBotInConversation(botId: string, conversationId: string): StoredSchedule[] {
+  async cancelForBotInConversation(
+    botId: string,
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<StoredSchedule[]> {
     return (
-      this.db
+      (await db
         .prepare(
           "update schedules set status = 'cancelled' where bot_id = ? and conversation_id = ? and status = 'active' returning *",
         )
-        .all(botId, conversationId) as ScheduleRow[]
+        .all(botId, conversationId)) as ScheduleRow[]
     ).map(rowToSchedule);
   }
 
   /** 删除对话：该对话的任务删除（03-data-model 删除级联；FK 亦级联，双保险）。 */
-  deleteForConversation(conversationId: string): number {
-    return this.db
-      .prepare('delete from schedules where conversation_id = ?')
-      .run(conversationId).changes;
+  async deleteForConversation(conversationId: string, db: Database = this.db): Promise<number> {
+    return (await db.prepare('delete from schedules where conversation_id = ?').run(conversationId))
+      .changes;
   }
 
   /** 删除 Bot：任务删除（03-data-model 删除级联）。 */
-  deleteForBot(botId: string): number {
-    return this.db.prepare('delete from schedules where bot_id = ?').run(botId).changes;
+  async deleteForBot(botId: string, db: Database = this.db): Promise<number> {
+    return (await db.prepare('delete from schedules where bot_id = ?').run(botId)).changes;
   }
 }

@@ -976,7 +976,8 @@ export const zhCN = {
   'approvals.foldedCancelled': '已取消',
   'approvals.foldedFailed': '处理失败（未生效）',
   'approvals.focusHint': 'Enter 批准 · Esc 拒绝',
-  'chats.confirmModeBanner': '当前处于逐条确认模式：{reason}。Bot 的每条命令都需要你确认后才执行。',
+  'chats.confirmModeBanner':
+    '沙箱不可用（{reason}）：只读白名单与工作路径内的安全命令直接执行，其余命令需要你确认后才在沙箱外执行。',
   'sidebar.pendingSuffix': '有待确认',
   'rightPanel.tabAccess': '授权',
   'rightPanel.grantsEmpty': '当前对话没有有效授权。',
@@ -1053,7 +1054,8 @@ export const zhCN = {
     '以后以这个前缀开头的命令在逐条确认模式下不再询问、直接在沙箱外执行。参数里的路径须在可读范围内，但命令本身可以写入任何位置；只读任务与读过连接应用数据的对话里仍会询问。',
   'allowlist.addFromCardRefused': '这条命令不能加入白名单：{reason}。可以只批准这一次。',
   'allowlist.addFailed': '无法加入白名单',
-  'settings.sandboxNoteP03': '沙箱不可用时进入逐条确认模式：每条命令经你确认后在沙箱外执行。',
+  'settings.sandboxNoteP03':
+    '沙箱不可用：只读白名单与工作路径内的安全命令直接执行，其余命令逐条确认后才在沙箱外执行。',
 
   // --- P04 Workdir --------------------------------------------------------------
   'workdirs.selector': '工作目录',
@@ -1413,6 +1415,11 @@ export const zhCN = {
   'settings.envRecheckDone': '检测完成',
   'settings.envUnhealthy': '该安装未通过体检，可尝试重新安装。',
   'settings.envActionFailed': '操作失败',
+  'settings.envAskButler': '让管家处理环境问题',
+  'settings.envAskButlerBusy': '正在交给管家…',
+  'settings.envAskButlerSent': '已把环境报告发给管家',
+  'settings.envAskButlerFailed': '交给管家失败：{reason}',
+  'settings.envAskButlerNeedsSetup': '管家还没有可用的模型，请先完成模型设置后再试。',
   'chats.errorCode.ENV_ITEM_UNKNOWN': '未知的环境项',
   'chats.errorCode.ENV_ITEM_UNSUPPORTED_PLATFORM': '当前平台不支持自动安装该项',
   'chats.errorCode.ENV_ALREADY_INSTALLED': '该环境已安装',
@@ -2584,9 +2591,13 @@ export const zhCN = {
 
   // --- P13 任务 3: 开机自启（设置页开关 UI 留 P13-B，文案键先备） ------------
   'settings.generalSection': '通用',
-  // 收敛条目（2026-11）：任务引擎高级设置 + 对话信息展示设置（子视图）。
+  // 收敛条目：任务引擎 / 对话引擎高级设置 + 对话信息展示设置（子视图）。
   'settings.taskEngineAdvanced': '任务引擎高级设置',
-  'settings.taskEngineAdvancedHint': '长任务的空转保护、无活动超时、最长运行与 token 软预算',
+  'settings.taskEngineAdvancedHint':
+    '任务详情的展示方式，以及长任务的空转保护、无活动超时、最长运行与 token 软预算',
+  'settings.conversationEngineAdvanced': '对话引擎高级设置',
+  'settings.conversationEngineAdvancedHint':
+    '长对话自动压缩、轮数与上下文阈值、保留轮数，以及紧急回落旧窗口',
   'settings.chatDisplaySettings': '对话信息展示设置',
   'settings.chatDisplaySettingsHint':
     '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',

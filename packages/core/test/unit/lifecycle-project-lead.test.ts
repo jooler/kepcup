@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Clock } from '../../src/infra/clock.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 import { BotsService } from '../../src/domain/bots.js';
@@ -46,18 +47,19 @@ beforeEach(() => {
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
   });
   runMigrations(db, migrationsUrl('main'));
-  bots = new BotsService(db, clock);
-  const conversations = new ConversationsService(db, clock);
+  const mainDb = createSqliteDatabase(db);
+  bots = new BotsService(mainDb, clock);
+  const conversations = new ConversationsService(mainDb, clock);
   projects = new ProjectsService({
-    db,
+    db: mainDb,
     clock,
     conversations,
     bots,
     removeMemberCascade: async (conversationId, botId) =>
       lifecycle.removeProjectMember(conversationId, botId),
-    publishConversation: () => undefined,
-    appendSystemEvent: () => undefined,
-    workdirLabelOf: () => null,
+    publishConversation: async () => undefined,
+    appendSystemEvent: async () => undefined,
+    workdirLabelOf: async () => null,
     emitPluginsChanged: () => undefined,
   });
   bots.attachLeadProjectGuard((botId) => projects.ledProjectsOf(botId));
@@ -70,12 +72,12 @@ beforeEach(() => {
       debug: () => undefined,
       child: () => null as never,
     } as unknown as LifecycleDeps['logger'],
-    mainDb: db,
-    runsDb: openRunsDb(),
+    mainDb,
+    runsDb: createSqliteDatabase(openRunsDb()),
     bots,
     conversations,
     projects,
-    messages: new MessagesService(db, clock),
+    messages: new MessagesService(mainDb, clock),
     attachments: {
       deleteConversationFiles: () => undefined,
     } as unknown as LifecycleDeps['attachments'],
@@ -89,33 +91,41 @@ beforeEach(() => {
   lifecycle = new LifecycleService(deps);
 });
 
-function projectOf(leadFirst: boolean): { lead: string; member: string; conversationId: string } {
-  const a = bots.create({ identity: { name: '甲', bio: '' } });
-  const b = bots.create({ identity: { name: '乙', bio: '' } });
-  const conversation = projects.create({
+async function projectOf(
+  leadFirst: boolean,
+): Promise<{ lead: string; member: string; conversationId: string }> {
+  const a = await bots.create({ identity: { name: '甲', bio: '' } });
+  const b = await bots.create({ identity: { name: '乙', bio: '' } });
+  const conversation = await projects.create({
     title: '项目组',
     leadBotId: leadFirst ? a.id : b.id,
     memberBotIds: [a.id, b.id],
   });
-  return { lead: leadFirst ? a.id : b.id, member: leadFirst ? b.id : a.id, conversationId: conversation.id };
+  return {
+    lead: leadFirst ? a.id : b.id,
+    member: leadFirst ? b.id : a.id,
+    conversationId: conversation.id,
+  };
 }
 
 describe('deleteBot lead guard (D92 T1a)', () => {
   it('refuses while the bot leads any project, before any cascade', async () => {
-    const { lead } = projectOf(true);
+    const { lead } = await projectOf(true);
     await expect(lifecycle.deleteBot(lead)).rejects.toMatchObject({
       code: 'PROJECT_LEAD_REQUIRED',
     });
     // Nothing cascaded: still a member, still active, no tombstone.
-    expect(db.prepare('select count(*) as n from conversation_members where bot_id = ?').get(lead)).toEqual({ n: 1 });
-    expect(bots.get(lead)?.status).toBe('active');
+    expect(
+      db.prepare('select count(*) as n from conversation_members where bot_id = ?').get(lead),
+    ).toEqual({ n: 1 });
+    expect((await bots.get(lead))?.status).toBe('active');
   });
 
   it('the message lists every led project (titles, falling back to ids)', async () => {
-    const a = bots.create({ identity: { name: '甲', bio: '' } });
-    const b = bots.create({ identity: { name: '乙', bio: '' } });
-    const one = projects.create({ title: '一', leadBotId: a.id, memberBotIds: [a.id, b.id] });
-    const two = projects.create({ title: '二', leadBotId: a.id, memberBotIds: [a.id, b.id] });
+    const a = await bots.create({ identity: { name: '甲', bio: '' } });
+    const b = await bots.create({ identity: { name: '乙', bio: '' } });
+    const one = await projects.create({ title: '一', leadBotId: a.id, memberBotIds: [a.id, b.id] });
+    const two = await projects.create({ title: '二', leadBotId: a.id, memberBotIds: [a.id, b.id] });
     let error: { message: string; details?: unknown } | null = null;
     try {
       await lifecycle.deleteBot(a.id);
@@ -123,31 +133,39 @@ describe('deleteBot lead guard (D92 T1a)', () => {
       error = e as { message: string };
     }
     expect(error?.message).toBe('该 Bot 是 2 个项目组的负责人，请先更换：一、二');
-    expect(error?.details).toEqual({ projects: [{ id: one.id, title: '一' }, { id: two.id, title: '二' }] });
+    expect(error?.details).toEqual({
+      projects: [
+        { id: one.id, title: '一' },
+        { id: two.id, title: '二' },
+      ],
+    });
   });
 
   it('deletion works once the lead is replaced', async () => {
-    const { lead, member } = projectOf(true);
-    projects.setLead( /* conversationId */ (
-      db.prepare('select id from conversations where lead_bot_id = ?').get(lead) as { id: string }
-    ).id, member);
+    const { lead, member } = await projectOf(true);
+    await projects.setLead(
+      /* conversationId */ (
+        db.prepare('select id from conversations where lead_bot_id = ?').get(lead) as { id: string }
+      ).id,
+      member,
+    );
     await expect(lifecycle.deleteBot(lead)).resolves.toBeUndefined();
-    expect(bots.get(lead)?.status).toBe('deleted');
+    expect((await bots.get(lead))?.status).toBe('deleted');
   });
 
-  it('deletionPreview lists the led projects', () => {
-    const { lead, conversationId } = projectOf(true);
-    const preview = lifecycle.deletionPreview(lead);
+  it('deletionPreview lists the led projects', async () => {
+    const { lead, conversationId } = await projectOf(true);
+    const preview = await lifecycle.deletionPreview(lead);
     expect(preview.ledProjects).toEqual([{ id: conversationId, title: '项目组' }]);
     const member = db
       .prepare('select bot_id from conversation_members where conversation_id = ? and bot_id <> ?')
       .get(conversationId, lead) as { bot_id: string };
-    const memberPreview = lifecycle.deletionPreview(member.bot_id);
+    const memberPreview = await lifecycle.deletionPreview(member.bot_id);
     expect(memberPreview.ledProjects).toEqual([]);
   });
 
-  it('bots.markDeleted backstop also refuses the lead', () => {
-    const { lead } = projectOf(true);
-    expect(() => bots.markDeleted(lead)).toThrowError(/请先更换/);
+  it('bots.markDeleted backstop also refuses the lead', async () => {
+    const { lead } = await projectOf(true);
+    await expect(bots.markDeleted(lead)).rejects.toThrowError(/请先更换/);
   });
 });

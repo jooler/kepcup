@@ -33,10 +33,28 @@ export interface PermissionRevokedEvent {
   runId?: string;
 }
 
-export type PermissionRevokedListener = (event: PermissionRevokedEvent) => number | void;
+/**
+ * A listener interrupts the tasks a revocation affects and reports how many it
+ * interrupted (the counts are summed for the caller). It may be async: the
+ * bus awaits it, so the interruption finishes before the awaiting caller goes
+ * on (the revoking RPC returns only after `await revocations.emit(...)`).
+ */
+export type PermissionRevokedListener = (
+  event: PermissionRevokedEvent,
+) => number | void | Promise<number | void>;
 
 export class PermissionRevocations {
   readonly #listeners = new Set<PermissionRevokedListener>();
+  readonly #onListenerError: ((error: unknown) => void) | undefined;
+
+  /**
+   * @param deps.onListenerError Called with the error of a listener that
+   *   rejected (a failing listener is logged, then skipped: the revocation
+   *   already happened and the interruption is best effort). Unwired = silent.
+   */
+  constructor(deps: { onListenerError?: (error: unknown) => void } = {}) {
+    this.#onListenerError = deps.onListenerError;
+  }
 
   /** Subscribes; returns the unsubscribe. */
   on(listener: PermissionRevokedListener): () => void {
@@ -47,19 +65,26 @@ export class PermissionRevocations {
   }
 
   /**
-   * Delivers the event synchronously (the interruption happens before the
-   * revoking RPC returns). Returns the total the listeners reported (tasks
-   * interrupted). A listener failure never breaks the revocation itself.
+   * Delivers the event to every listener in subscription order, awaiting each
+   * one, so the interruption happens before the awaiting caller goes on (the
+   * revoking RPC returns only after `await emit(...)`). Returns the total the
+   * listeners reported (tasks interrupted). A listener failure never breaks
+   * the revocation itself nor stops the remaining listeners.
    */
-  emit(event: PermissionRevokedEvent): number {
+  async emit(event: PermissionRevokedEvent): Promise<number> {
     if (event.botIds.length === 0) return 0;
     let total = 0;
     for (const listener of this.#listeners) {
       try {
-        const count = listener(event);
+        const count = await listener(event);
         if (typeof count === 'number') total += count;
-      } catch {
+      } catch (error) {
         // The revocation already happened; the interruption is best effort.
+        try {
+          this.#onListenerError?.(error);
+        } catch {
+          // A failing error sink must not turn the revocation into a failure.
+        }
       }
     }
     return total;

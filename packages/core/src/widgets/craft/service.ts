@@ -124,7 +124,7 @@ export interface WidgetCraftTarget {
     /** D112 P3：微应用清单与包文件（有清单 = 微应用交付）。 */
     manifest?: MicroAppManifest;
     files?: MicroAppFileDef[];
-  }): WidgetWriteResult;
+  }): Promise<WidgetWriteResult>;
   update(input: {
     botId: string;
     widgetId: string;
@@ -137,12 +137,12 @@ export interface WidgetCraftTarget {
     posterPng?: string | undefined;
     manifest?: MicroAppManifest;
     files?: MicroAppFileDef[];
-  }): WidgetWriteResult;
-  validateQueries(defs: WidgetQueryDef[]): string | null;
+  }): Promise<WidgetWriteResult>;
+  validateQueries(defs: WidgetQueryDef[]): Promise<string | null>;
   craftSource(
     botId: string,
     widgetId: string,
-  ):
+  ): Promise<
     | {
         ok: true;
         title: string;
@@ -155,14 +155,15 @@ export interface WidgetCraftTarget {
         manifest?: MicroAppManifest;
         files?: MicroAppFileDef[];
       }
-    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' };
+    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' }
+  >;
 }
 
 export interface WidgetCraftDeps {
   engine: AgentEngine;
   router?: LlmRouter | undefined;
-  settings: { get(): Settings };
-  bots: { get(id: string): Bot | null };
+  settings: { get(): Promise<Settings> };
+  bots: { get(id: string): Promise<Bot | null> };
   runs: RunsService;
   usage: UsageService;
   secrets: SecretsService;
@@ -179,7 +180,7 @@ export interface WidgetCraftDeps {
    * 某个内置模型 ref 眼下能不能用（厂商在、有 key、模型登记了）。审查模型解析出来却不可用（换了
    * 厂商 / 删了 key）时退回制作的路由，而不是让每次审查都失败成 skipped。缺省不检查。
    */
-  modelUsable?: (modelRef: string) => boolean;
+  modelUsable?: (modelRef: string) => Promise<boolean>;
   /**
    * S2 预览（主进程预览宿主的适配，`widgets/preview.ts`）；缺省 / 返回 null / 宿主未绑定 =
    * S2 skipped → 交付为 unverified。`screenshots` 只在模型自查时要（截图交给支持图片的模型，
@@ -197,9 +198,11 @@ export interface WidgetCraftDeps {
    * 修改已有微应用时 SPEC 先读最近 24h 诊断（55 §11 / §9.4）：把「用户那边崩在哪」写进需求。
    * 缺省不读。文本已由装配层格式化（≤N 行），宿主原样拼进 outline。
    */
-  readDiagnostics?: (botId: string, widgetId: string) => string | null;
+  readDiagnostics?: (botId: string, widgetId: string) => Promise<string | null>;
   /** 宿主能力可用性探针（GATE 的 app.capability-unavailable；55 §11）。缺省不检查。 */
-  capabilityAvailability?: (capability: string) => { available: boolean; reason?: string } | undefined;
+  capabilityAvailability?: (
+    capability: string,
+  ) => Promise<{ available: boolean; reason?: string } | undefined>;
 }
 
 type StopReason = 'cancelled' | 'timeout' | 'stage_failed';
@@ -256,13 +259,13 @@ export class WidgetCraftService {
   }
 
   /** 审查路由：解析不到、或解析到的内置模型眼下不可用时，退回制作的路由（并记日志）。 */
-  #reviewRoute(botId: string, fallback: LlmRoute): LlmRoute {
-    const route = routeFor(this.#deps, 'widget_review', botId);
+  async #reviewRoute(botId: string, fallback: LlmRoute): Promise<LlmRoute> {
+    const route = await routeFor(this.#deps, 'widget_review', botId);
     if (route === null) return fallback;
     if (
       route.modelRef !== fallback.modelRef &&
       this.#deps.modelUsable !== undefined &&
-      !this.#deps.modelUsable(route.modelRef)
+      !(await this.#deps.modelUsable(route.modelRef))
     ) {
       this.#deps.logger.warn(
         { botId, reviewModel: route.modelRef },
@@ -332,7 +335,7 @@ export class WidgetCraftService {
         errorCode: 'WIDGET_CRAFT_FAILED',
       };
     }
-    const route = routeFor(this.#deps, 'widget_authoring', botId);
+    const route = await routeFor(this.#deps, 'widget_authoring', botId);
     if (route === null) {
       return {
         ok: false,
@@ -350,7 +353,7 @@ export class WidgetCraftService {
       skip: new Set(this.#active.keys()),
     });
 
-    const opened = this.#openDraft({
+    const opened = await this.#openDraft({
       botId,
       conversationId,
       runId: identity.runId,
@@ -383,7 +386,7 @@ export class WidgetCraftService {
       warningFixDone: false,
       fixRoundsMax: input.limits?.fixRounds ?? WIDGET_CRAFT_FIX_ROUNDS_MAX,
       reviewRoundsMax: input.limits?.reviewRounds ?? WIDGET_CRAFT_REVIEW_ROUNDS_MAX,
-      reviewRoute: this.#reviewRoute(botId, route),
+      reviewRoute: await this.#reviewRoute(botId, route),
       reviewFindings: new Map(),
       reviewSkipped: false,
       lastReview: [],
@@ -424,7 +427,7 @@ export class WidgetCraftService {
 
   // --- 草稿 -----------------------------------------------------------------------
 
-  #openDraft(input: {
+  async #openDraft(input: {
     botId: string;
     conversationId: string;
     runId: string;
@@ -432,7 +435,7 @@ export class WidgetCraftService {
     brief: string;
     hints: string[];
     now: number;
-  }): { draft: WidgetDraft; resumeNote: string | null } | { error: ToolResult } {
+  }): Promise<{ draft: WidgetDraft; resumeNote: string | null } | { error: ToolResult }> {
     const { params, botId } = input;
     const resumeId = params.resume_craft_id?.trim() ?? '';
     if (resumeId !== '') {
@@ -480,7 +483,7 @@ export class WidgetCraftService {
       files?: MicroAppFileDef[];
     } | null = null;
     if (widgetId !== '') {
-      const found = this.#deps.widgets.craftSource(botId, widgetId);
+      const found = await this.#deps.widgets.craftSource(botId, widgetId);
       if (!found.ok) return { error: invalid(found.message, found.code) };
       // micro_app 只对微应用草稿有意义（P3 审查修复）：普通组件修改不给包写面。
       if (params.micro_app === true && found.manifest === undefined) {
@@ -517,7 +520,8 @@ export class WidgetCraftService {
       scope,
       brief: input.brief,
       acceptanceHints: input.hints,
-      microApp: input.params.micro_app === true || (source !== null && source.manifest !== undefined),
+      microApp:
+        input.params.micro_app === true || (source !== null && source.manifest !== undefined),
       phase: 'spec',
       rounds: { gate: 0, fix: 0, review: 0 },
       best: null,
@@ -582,7 +586,7 @@ export class WidgetCraftService {
       await this.#stage(
         session,
         'spec',
-        specStageInput({ ...this.#stageContext(session), outline: this.#outline(session) }),
+        specStageInput({ ...this.#stageContext(session), outline: await this.#outline(session) }),
       );
       if (session.stop !== null) return;
       const invalidAcceptance = acceptanceError(draft.read(DRAFT_ACCEPTANCE));
@@ -948,7 +952,7 @@ export class WidgetCraftService {
     const route = stage === 'review' ? session.reviewRoute : session.route;
     const deps = this.#deps;
     const manifest = draft.readManifest();
-    const row = deps.runs.create({
+    const row = await deps.runs.create({
       botId: identity.botId,
       conversationId: identity.conversationId,
       loopType: 'widget_authoring',
@@ -961,9 +965,9 @@ export class WidgetCraftService {
     });
     this.#stageRuns.set(row.id, manifest.craftId);
     draft.updateManifest((m) => ({ ...m, stageRunIds: [...m.stageRunIds, row.id] }));
-    const update = (patch: Parameters<RunsService['update']>[1]): void => {
+    const update = async (patch: Parameters<RunsService['update']>[1]): Promise<void> => {
       try {
-        deps.publishRunStatus(deps.runs.update(row.id, patch));
+        deps.publishRunStatus(await deps.runs.update(row.id, patch));
       } catch (error) {
         deps.logger.warn(
           { runId: row.id, error: error instanceof Error ? error.message : String(error) },
@@ -971,7 +975,7 @@ export class WidgetCraftService {
         );
       }
     };
-    update({ status: 'running' });
+    await update({ status: 'running' });
 
     let stageDone = false;
     let outcome: RunOutcome;
@@ -985,7 +989,7 @@ export class WidgetCraftService {
     } catch (error) {
       // 引擎 / 工具装配抛错：阶段 run 也必须结算，不能留一条取消不掉的 running 行。
       const message = error instanceof Error ? error.message : String(error);
-      update({ status: 'failed', error: message });
+      await update({ status: 'failed', error: message });
       // 审查失败不停制作（记 skipped，见 #review）。
       if (session.stop === null && stage !== 'review') {
         session.stop = 'stage_failed';
@@ -993,11 +997,11 @@ export class WidgetCraftService {
       }
       return;
     }
-    update({
+    await update({
       status: outcome.status,
       ...(outcome.error !== undefined ? { error: outcome.error.message } : {}),
     });
-    this.#recordUsage(session, route, row.id, outcome.usage);
+    await this.#recordUsage(session, route, row.id, outcome.usage);
     if (outcome.status === 'failed' && session.stop === null && stage !== 'review') {
       session.stop = 'stage_failed';
       session.stageError = outcome.error?.message ?? '未知错误';
@@ -1032,7 +1036,7 @@ export class WidgetCraftService {
     const handle = route.engine.startRun({
       identity: subIdentity,
       model: route.modelRef,
-      isRouteCurrent: () => routeStillCurrent(deps, purpose, identity.botId, route.modelRef),
+      isRouteCurrent: async () => routeStillCurrent(deps, purpose, identity.botId, route.modelRef),
       buildSystemPrompt: async () => {
         const microAppStage = draft.readManifest().microApp === true || draft.hasAppManifest();
         return stage === 'review'
@@ -1045,7 +1049,9 @@ export class WidgetCraftService {
         stage,
         // 修改已有组件时不给模板工具：它会整份覆盖现有源码。
         templates: draft.readManifest().widgetId === null,
-        ...(draft.readManifest().microApp === true || draft.hasAppManifest() ? { microApp: true } : {}),
+        ...(draft.readManifest().microApp === true || draft.hasAppManifest()
+          ? { microApp: true }
+          : {}),
         selfCheck: (signal) => this.#selfCheck(session, signal),
         onStageDone: callbacks.onStageDone,
         ...(callbacks.onSubmitReview !== undefined
@@ -1082,11 +1088,16 @@ export class WidgetCraftService {
     }
   }
 
-  #recordUsage(session: CraftSession, route: LlmRoute, runId: string, usage: EngineUsage[]): void {
+  async #recordUsage(
+    session: CraftSession,
+    route: LlmRoute,
+    runId: string,
+    usage: EngineUsage[],
+  ): Promise<void> {
     const provider = route.provider;
     for (const entry of usage) {
       try {
-        this.#deps.usage.record({
+        await this.#deps.usage.record({
           runId,
           botId: session.identity.botId,
           conversationId: session.identity.conversationId,
@@ -1109,7 +1120,7 @@ export class WidgetCraftService {
   }
 
   /** 修改模式下给 SPEC 的现有组件概要（行数 + id 清单；不给全文，SPEC 自己 read）。 */
-  #outline(session: CraftSession): string | null {
+  async #outline(session: CraftSession): Promise<string | null> {
     const manifest = session.draft.readManifest();
     if (manifest.widgetId === null) return null;
     const html = session.draft.read(DRAFT_HTML) ?? '';
@@ -1118,21 +1129,21 @@ export class WidgetCraftService {
     ];
     const queries = session.draft.queries() ?? [];
     const microApp = session.draft.hasAppManifest()
-      ? [`微应用清单：${session.draft.appManifestJson()?.split('\n').length ?? 0} 行（修改能力面会触发用户重新确认）`]
+      ? [
+          `微应用清单：${session.draft.appManifestJson()?.split('\n').length ?? 0} 行（修改能力面会触发用户重新确认）`,
+        ]
       : [];
     // 修改已有微应用：先读最近 24h 运行时诊断（55 §11——「用户那边崩在哪」进需求）。
     const diagnostics =
       session.draft.hasAppManifest() && this.#deps.readDiagnostics !== undefined
-        ? this.#deps.readDiagnostics(session.identity.botId, manifest.widgetId)
+        ? await this.#deps.readDiagnostics(session.identity.botId, manifest.widgetId)
         : null;
     return [
       `现有版本 v${manifest.baseVersion ?? '?'}：index.html ${html.split('\n').length} 行`,
       ids.length > 0 ? `元素 id：${ids.slice(0, 60).join(', ')}` : '没有带 id 的元素',
       queries.length > 0 ? `查询模板：${queries.map((q) => q.name).join(', ')}` : '没有查询模板',
       ...microApp,
-      ...(diagnostics !== null
-        ? ['最近 24 小时运行时诊断（真实用户环境）：', diagnostics]
-        : []),
+      ...(diagnostics !== null ? ['最近 24 小时运行时诊断（真实用户环境）：', diagnostics] : []),
     ].join('\n');
   }
 
@@ -1181,11 +1192,11 @@ export class WidgetCraftService {
     if (digest.htmlSha256 !== best.htmlSha256 || digest.queriesSha256 !== best.queriesSha256) {
       draft.restore(best.round);
     }
-    return this.#deliver(session);
+    return await this.#deliver(session);
   }
 
   /** DELIVER：回执关卡 → WidgetService.create/update → 删除草稿 → 回执文本。 */
-  #deliver(session: CraftSession): ToolResult {
+  async #deliver(session: CraftSession): Promise<ToolResult> {
     const { draft, identity } = session;
     this.#setPhase(session, 'deliver');
     const manifest = draft.readManifest();
@@ -1198,8 +1209,12 @@ export class WidgetCraftService {
         (r) =>
           r.htmlSha256 === digest.htmlSha256 &&
           r.queriesSha256 === digest.queriesSha256 &&
-          (digest.bundleSha256 === '' ? r.bundleSha256 === undefined : r.bundleSha256 === digest.bundleSha256) &&
-          (digest.filesSha256 === '' ? r.filesSha256 === undefined : r.filesSha256 === digest.filesSha256),
+          (digest.bundleSha256 === ''
+            ? r.bundleSha256 === undefined
+            : r.bundleSha256 === digest.bundleSha256) &&
+          (digest.filesSha256 === ''
+            ? r.filesSha256 === undefined
+            : r.filesSha256 === digest.filesSha256),
       )
       .at(-1);
     if (receipt === undefined || receipt.verdict === 'blocked' || queries === null) {
@@ -1210,7 +1225,7 @@ export class WidgetCraftService {
     }
     // 修改已有组件：制作期间组件已有更新的版本（并发制作 / 另一路交付）→ 不覆盖，如实失败。
     if (manifest.widgetId !== null && manifest.baseVersion !== null) {
-      const latest = this.#deps.widgets.craftSource(identity.botId, manifest.widgetId);
+      const latest = await this.#deps.widgets.craftSource(identity.botId, manifest.widgetId);
       if (latest.ok && latest.version !== manifest.baseVersion) {
         const reasons = [
           `制作期间组件已有新版本 v${latest.version}（本次基于 v${manifest.baseVersion}），为避免覆盖未交付；请基于最新版重新制作`,
@@ -1258,7 +1273,8 @@ export class WidgetCraftService {
       session.poster.queriesSha256 === digest.queriesSha256
         ? session.poster.base64
         : undefined;
-    const microAppDelivery = appManifestJson !== null ? microAppDeliveryOf(appManifestJson, files) : null;
+    const microAppDelivery =
+      appManifestJson !== null ? microAppDeliveryOf(appManifestJson, files) : null;
     if (appManifestJson !== null && microAppDelivery === null) {
       const reasons = ['交付被拒：micro-app.json 不是合法 JSON（检查之后被改动过）'];
       this.#settleManifest(session, 'failed', reasons);
@@ -1266,7 +1282,7 @@ export class WidgetCraftService {
     }
     const result =
       manifest.widgetId !== null
-        ? this.#deps.widgets.update({
+        ? await this.#deps.widgets.update({
             botId: identity.botId,
             widgetId: manifest.widgetId,
             html,
@@ -1278,7 +1294,7 @@ export class WidgetCraftService {
             posterPng: poster,
             ...(microAppDelivery !== null ? microAppDelivery : {}),
           })
-        : this.#deps.widgets.create({
+        : await this.#deps.widgets.create({
             botId: identity.botId,
             conversationId: identity.conversationId,
             title: manifest.title,

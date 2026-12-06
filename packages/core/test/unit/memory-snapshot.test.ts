@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteProvider } from '../../src/data/index.js';
 import { MemoryService, type MemoryServiceDeps } from '../../src/memory/service.js';
 import type { Embedder } from '../../src/memory/embedder.js';
 import { resolvePaths } from '../../src/infra/paths.js';
@@ -34,7 +35,7 @@ function fakeEmbedder(ready = true): Embedder {
   return {
     id: 'fake:8',
     dim: 8,
-    ready: () => ready,
+    ready: async () => ready,
     embed: async (texts: string[]) =>
       texts.map((text) => {
         const vector = new Float32Array(8);
@@ -55,8 +56,8 @@ let clockTick = 1_000_000;
 function serviceWith(embedder: Embedder | undefined): MemoryService {
   const deps = {
     paths,
-    masterKey: randomBytes(32),
-    mainDb: {} as never,
+    provider: createSqliteProvider({ paths, masterKey: randomBytes(32) }),
+    mainDb: { dialect: 'sqlite' } as never,
     runsDb: {} as never,
     clock: { now: () => clockTick++ },
     logger: silentLogger,
@@ -76,8 +77,12 @@ function serviceWith(embedder: Embedder | undefined): MemoryService {
   return new MemoryService(deps);
 }
 
-function insertFact(service: MemoryService, botId: string, content: string): { id: string } {
-  return service.storeFor(botId).insert({
+async function insertFact(
+  service: MemoryService,
+  botId: string,
+  content: string,
+): Promise<{ id: string }> {
+  return (await await service.storeFor(botId)).insert({
     kind: 'fact',
     content,
     source: 'explicit',
@@ -95,31 +100,31 @@ describe('MemoryService.embedQuery (M4 bridge)', () => {
     const vector = await service.embedQuery('用户偏好上午开会');
     expect(vector).toHaveLength(8);
     expect(vector!.every((value) => Number.isFinite(value))).toBe(true);
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null (never throws) without a configured / ready embedder', async () => {
     const unconfigured = serviceWith(undefined);
     expect(await unconfigured.embedQuery('任意文本')).toBeNull();
-    unconfigured.closeAll();
+    await unconfigured.closeAll();
 
     const notReady = serviceWith(fakeEmbedder(false));
     expect(await notReady.embedQuery('任意文本')).toBeNull();
-    notReady.closeAll();
+    await notReady.closeAll();
   });
 
   it('returns null when the embed call itself fails', async () => {
     const failing: Embedder = {
       id: 'fake:8',
       dim: 8,
-      ready: () => true,
+      ready: async () => true,
       embed: async () => {
         throw new Error('provider down');
       },
     };
     const service = serviceWith(failing);
     expect(await service.embedQuery('任意文本')).toBeNull();
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('returns null for empty, wrong-dimension and non-finite vectors', async () => {
@@ -132,33 +137,33 @@ describe('MemoryService.embedQuery (M4 bridge)', () => {
       const embedder: Embedder = {
         id: `fake:${name}`,
         dim,
-        ready: () => true,
+        ready: async () => true,
         embed: async () => [vector],
       };
       const service = serviceWith(embedder);
       expect(await service.embedQuery('任意文本')).toBeNull();
-      service.closeAll();
+      await service.closeAll();
     }
   });
 });
 
 describe('MemoryService.exportSnapshot (M4 bridge)', () => {
-  it('returns null when the bot has no memory.db', () => {
+  it('returns null when the bot has no memory.db', async () => {
     const service = serviceWith(fakeEmbedder());
-    expect(service.exportSnapshot('bot_missing')).toBeNull();
-    service.closeAll();
+    expect(await service.exportSnapshot('bot_missing')).toBeNull();
+    await service.closeAll();
   });
 
   it('exports items and decodes memory_vec float32 vectors', async () => {
     const embedder = fakeEmbedder();
     const service = serviceWith(embedder);
-    const created = insertFact(service, 'bot_snapshot', '用户每周五交周报');
-    const store = service.storeFor('bot_snapshot');
+    const created = await insertFact(service, 'bot_snapshot', '用户每周五交周报');
+    const store = await service.storeFor('bot_snapshot');
     const [vector] = await embedder.embed(['用户每周五交周报']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    store.upsertVec(store.rowidOf(created.id)!, vector!);
+    await store.upsertVec(created.id, vector!);
 
-    const snapshot = service.exportSnapshot('bot_snapshot');
+    const snapshot = await service.exportSnapshot('bot_snapshot');
     expect(snapshot).not.toBeNull();
     expect(snapshot!.items.map((item) => item.id)).toEqual([created.id]);
     expect(snapshot!.items[0]!.sourcePrincipalId).toBeNull();
@@ -168,52 +173,52 @@ describe('MemoryService.exportSnapshot (M4 bridge)', () => {
     for (let index = 0; index < 8; index += 1) {
       expect(exported![index]).toBeCloseTo(vector![index]!, 5);
     }
-    service.closeAll();
+    await service.closeAll();
   });
 
-  it('degrades to an empty vector map without a vector table', () => {
+  it('degrades to an empty vector map without a vector table', async () => {
     const service = serviceWith(fakeEmbedder());
-    insertFact(service, 'bot_no_vec', '没有向量表的条目');
-    const snapshot = service.exportSnapshot('bot_no_vec');
+    await insertFact(service, 'bot_no_vec', '没有向量表的条目');
+    const snapshot = await service.exportSnapshot('bot_no_vec');
     expect(snapshot!.items).toHaveLength(1);
     expect(snapshot!.vectors).toEqual({});
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('applies the since watermark to items and vectors', async () => {
     const embedder = fakeEmbedder();
     const service = serviceWith(embedder);
-    const created = insertFact(service, 'bot_since', '水位之前的条目');
-    const store = service.storeFor('bot_since');
+    const created = await insertFact(service, 'bot_since', '水位之前的条目');
+    const store = await service.storeFor('bot_since');
     const [vector] = await embedder.embed(['水位之前的条目']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    store.upsertVec(store.rowidOf(created.id)!, vector!);
-    const updatedAt = store.getItem(created.id)!.updatedAt;
+    await store.upsertVec(created.id, vector!);
+    const updatedAt = (await store.getItem(created.id))!.updatedAt;
 
-    const fresh = service.exportSnapshot('bot_since', updatedAt);
+    const fresh = await service.exportSnapshot('bot_since', updatedAt);
     expect(fresh!.items).toHaveLength(1);
     expect(Object.keys(fresh!.vectors)).toEqual([created.id]);
 
-    const stale = service.exportSnapshot('bot_since', updatedAt + 1);
+    const stale = await service.exportSnapshot('bot_since', updatedAt + 1);
     expect(stale!.items).toHaveLength(0);
     expect(stale!.vectors).toEqual({});
-    service.closeAll();
+    await service.closeAll();
   });
 
   it('treats a non-finite since as no watermark for items and vectors alike', async () => {
     const embedder = fakeEmbedder();
     const service = serviceWith(embedder);
-    const created = insertFact(service, 'bot_nonfinite', '非有限水位的条目');
-    const store = service.storeFor('bot_nonfinite');
+    const created = await insertFact(service, 'bot_nonfinite', '非有限水位的条目');
+    const store = await service.storeFor('bot_nonfinite');
     const [vector] = await embedder.embed(['非有限水位的条目']);
     expect(await store.ensureVecTable(embedder.id, 8)).not.toBe('unavailable');
-    store.upsertVec(store.rowidOf(created.id)!, vector!);
+    await store.upsertVec(created.id, vector!);
 
     for (const since of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      const snapshot = service.exportSnapshot('bot_nonfinite', since);
+      const snapshot = await service.exportSnapshot('bot_nonfinite', since);
       expect(snapshot!.items).toHaveLength(1);
       expect(Object.keys(snapshot!.vectors)).toEqual([created.id]);
     }
-    service.closeAll();
+    await service.closeAll();
   });
 });

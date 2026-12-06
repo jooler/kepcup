@@ -138,9 +138,9 @@ describe('D91 P2: mailbox gating (design 40 §6)', () => {
             smtpSecure: 'ssl',
           },
         })) as { instance: { id: string } };
-        const account = core.services.mail!.accountByInstance(instance.id);
+        const account = await core.services.mail!.accountByInstance(instance.id);
         if (account === null) throw new Error('instance account not landed');
-        core.services.mail!.setBots(account.id, [botId]);
+        await core.services.mail!.setBots(account.id, [botId]);
         return account;
       },
       async stop() {
@@ -203,12 +203,12 @@ describe('D91 P2: mailbox gating (design 40 §6)', () => {
       // 实例账号的注入门控：属主插件要对这个 Bot 启用（setup 卡保存路径的快速启用语义）。
       await core.rpc.call('plugins.setBotPlugins', { botId: bot.id, pluginIds: [env.pluginId] });
       const mail = core.services.mail!;
-      expect(mail.accountsForBot(bot.id).map((a) => a.address)).toEqual(['first@example.com']);
+      expect((await mail.accountsForBot(bot.id)).map((a) => a.address)).toEqual([
+        'first@example.com',
+      ]);
 
       stack.llm.script('mock-main', [
-        step()
-          .inTurn()
-          .replyToolCall('mail_request_setup', { reason: '再接一个工作邮箱' }),
+        step().inTurn().replyToolCall('mail_request_setup', { reason: '再接一个工作邮箱' }),
         step().inTurn().replyText('请在对话里添加'),
       ]);
       await sendBatch(core, conv.id, ['再帮我接管一个邮箱']);
@@ -226,19 +226,17 @@ describe('D91 P2: mailbox gating (design 40 §6)', () => {
 
       // The card's form: a second instance on the same plugin — a new account, appended.
       await env.createAccount(core, 'second@example.com', bot.id);
-      expect(
-        mail
-          .accountsForBot(bot.id)
-          .map((a) => a.address)
-          .sort(),
-      ).toEqual(['first@example.com', 'second@example.com']);
+      expect((await mail.accountsForBot(bot.id)).map((a) => a.address).sort()).toEqual([
+        'first@example.com',
+        'second@example.com',
+      ]);
 
       // The same address again (case-insensitive) is rejected and leaves the bindings alone.
       await expect(env.createAccount(core, 'Second@Example.com', bot.id)).rejects.toMatchObject({
         code: 'INVALID_INPUT',
       });
-      expect(mail.accountsForBot(bot.id)).toHaveLength(2);
-      expect(mail.list()).toHaveLength(2);
+      expect(await mail.accountsForBot(bot.id)).toHaveLength(2);
+      expect(await mail.list()).toHaveLength(2);
 
       // The retry rebuilds the run with both mailboxes in <mail_accounts>.
       stack.llm.script('mock-main', [step().inTurn().replyText('两个邮箱都在')]);
@@ -326,8 +324,8 @@ describe('D91 follow-up: McpServer.id is validated at the parameter layer', () =
     }
     expect(((await core.rpc.call('settings.get')) as Settings).mcpServers).toEqual([]);
     await core.rpc.call('settings.update', { mcpServers: [server('fs-notes.v2')] });
-    expect(((await core.rpc.call('settings.get')) as Settings).mcpServers.map((s) => s.id)).toEqual([
-      'fs-notes.v2',
-    ]);
+    expect(((await core.rpc.call('settings.get')) as Settings).mcpServers.map((s) => s.id)).toEqual(
+      ['fs-notes.v2'],
+    );
   }, 60_000);
 });

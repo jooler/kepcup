@@ -399,6 +399,11 @@ export async function startMockLlm(): Promise<MockLlmServer> {
     });
   });
 
+  server.on('connection', (socket) => {
+    openSockets.add(socket);
+    socket.on('close', () => openSockets.delete(socket));
+  });
+
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
   const address = server.address() as AddressInfo;
 
@@ -425,10 +430,26 @@ export async function startMockLlm(): Promise<MockLlmServer> {
     async stop() {
       for (const socket of [...openSockets]) socket.destroy();
       openSockets.clear();
+      const current = server;
+      server = null;
+      if (!current) return;
+      // Held (unfinished) responses keep the TCP connection open. Destroying
+      // the sockets we already saw is not enough: a connection accepted
+      // between this loop and server.close() is invisible to openSockets,
+      // and close() would wait for it forever. closeAllConnections covers
+      // that window; the timeout is a last resort so crash-simulation tests
+      // cannot hang the suite.
+      current.closeAllConnections?.();
       await new Promise<void>((resolve, reject) => {
-        if (!server) return resolve();
-        server.close((error) => (error ? reject(error) : resolve()));
-        server = null;
+        const timer = setTimeout(() => {
+          current.closeAllConnections?.();
+          resolve();
+        }, 2_000);
+        current.close((error) => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        });
       });
     },
   };

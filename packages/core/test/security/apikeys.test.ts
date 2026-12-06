@@ -11,6 +11,8 @@ import {
 } from '@kepcup/testkit';
 import { step } from '@kepcup/testkit';
 
+import { rawRuns } from '../support/raw-db.js';
+
 const stacks: TestStack[] = [];
 
 afterEach(async () => {
@@ -41,13 +43,17 @@ describe('P01 security cases (docs/dev/05-testing.md 安全用例集)', () => {
 
     // 2. runs.db: every step/run row (as the core sees them after decryption)
     //    and the raw ciphertext file both lack the key.
-    const steps = core.services.runsDb!.prepare('select payload_json from run_steps').all() as Array<{
+    const steps = rawRuns(core.services)
+      .prepare('select payload_json from run_steps')
+      .all() as Array<{
       payload_json: string;
     }>;
-    const runs = core.services.runsDb!.prepare('select * from runs').all();
+    const runs = rawRuns(core.services).prepare('select * from runs').all();
     expect(JSON.stringify(steps).includes(TEST_KEY)).toBe(false);
     expect(JSON.stringify(runs).includes(TEST_KEY)).toBe(false);
-    expect(readFileSync(core.services.paths.runsDbPath).includes(Buffer.from(TEST_KEY))).toBe(false);
+    expect(readFileSync(core.services.paths.runsDbPath).includes(Buffer.from(TEST_KEY))).toBe(
+      false,
+    );
 
     // 3. Log files.
     const logsDir = core.services.paths.logsDir;

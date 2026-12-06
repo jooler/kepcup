@@ -6,6 +6,7 @@ import { runMigrations } from '../../src/infra/migrate.js';
 import { JobsService } from '../../src/domain/jobs.js';
 import { JobsRunner } from '../../src/dispatch/jobs-runner.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 
 /**
  * jobs 表终态行保留期清理（单元，BR-P10-008）：每次 schedule fire、每轮
@@ -34,7 +35,7 @@ function makeHarness(): Harness {
   runMigrations(db, mainMigrations);
   openDbs.push(db);
   let now = 1_000_000;
-  const jobs = new JobsService(db, { now: () => now } as never);
+  const jobs = new JobsService(createSqliteDatabase(db), { now: () => now } as never);
   return {
     db,
     jobs,
@@ -43,7 +44,8 @@ function makeHarness(): Harness {
       now += ms;
     },
     count: (status: string) =>
-      (db.prepare('select count(*) as n from jobs where status = ?').get(status) as { n: number }).n,
+      (db.prepare('select count(*) as n from jobs where status = ?').get(status) as { n: number })
+        .n,
   };
 }
 
@@ -68,14 +70,24 @@ function runnerHarness(jobs: JobsService, now: number): JobsRunner {
 }
 
 describe('jobs 终态行保留期清理（BR-P10-008）', () => {
-  it('purgeTerminalOlderThan 只删过期终态行，pending 与近期 done 保留', () => {
+  it('purgeTerminalOlderThan 只删过期终态行，pending 与近期 done 保留', async () => {
     const h = makeHarness();
-    const oldDone = h.jobs.enqueue({ type: 'conversation_summary', conversationId: 'c1', payload: {}, priority: 2 });
-    h.jobs.complete(oldDone);
-    const oldCancelled = h.jobs.enqueue({ type: 'reflection', botId: 'b1', payload: {}, priority: 2 });
+    const oldDone = await h.jobs.enqueue({
+      type: 'conversation_summary',
+      conversationId: 'c1',
+      payload: {},
+      priority: 2,
+    });
+    await h.jobs.complete(oldDone);
+    const oldCancelled = await h.jobs.enqueue({
+      type: 'reflection',
+      botId: 'b1',
+      payload: {},
+      priority: 2,
+    });
     h.db.prepare("update jobs set status = 'cancelled' where id = ?").run(oldCancelled);
     // 老 pending（推迟到远期）：即使 updated_at 过期也不得清理
-    const pendingFuture = h.jobs.enqueue({
+    const pendingFuture = await h.jobs.enqueue({
       type: 'memory_vec_rebuild',
       botId: 'b1',
       payload: {},
@@ -84,23 +96,35 @@ describe('jobs 终态行保留期清理（BR-P10-008）', () => {
     });
 
     h.advance(JOB_RETENTION_MS + 60 * 60_000);
-    const recentDone = h.jobs.enqueue({ type: 'conversation_summary', conversationId: 'c1', payload: {}, priority: 2 });
-    h.jobs.complete(recentDone);
+    const recentDone = await h.jobs.enqueue({
+      type: 'conversation_summary',
+      conversationId: 'c1',
+      payload: {},
+      priority: 2,
+    });
+    await h.jobs.complete(recentDone);
 
-    const deleted = h.jobs.purgeTerminalOlderThan(h.now() - JOB_RETENTION_MS);
+    const deleted = await h.jobs.purgeTerminalOlderThan(h.now() - JOB_RETENTION_MS);
     expect(deleted).toBe(2); // 过期 done + 过期 cancelled
     expect(h.count('done')).toBe(1); // 近期 done 保留
     expect(h.count('cancelled')).toBe(0);
     expect(h.count('pending')).toBe(1);
-    expect(h.db.prepare('select count(*) as n from jobs where id = ?').get(pendingFuture)).toMatchObject({ n: 1 });
+    expect(
+      h.db.prepare('select count(*) as n from jobs where id = ?').get(pendingFuture),
+    ).toMatchObject({ n: 1 });
   });
 
-  it('runner 启动即清理过期终态行，未到期的 pending 不受影响', () => {
+  it('runner 启动即清理过期终态行，未到期的 pending 不受影响', async () => {
     const h = makeHarness();
-    const oldDone = h.jobs.enqueue({ type: 'conversation_summary', conversationId: 'c1', payload: {}, priority: 2 });
-    h.jobs.complete(oldDone);
+    const oldDone = await h.jobs.enqueue({
+      type: 'conversation_summary',
+      conversationId: 'c1',
+      payload: {},
+      priority: 2,
+    });
+    await h.jobs.complete(oldDone);
     h.advance(JOB_RETENTION_MS + 24 * 60 * 60_000);
-    const pendingFuture = h.jobs.enqueue({
+    const pendingFuture = await h.jobs.enqueue({
       type: 'memory_vec_rebuild',
       botId: 'b1',
       payload: {},
@@ -109,11 +133,13 @@ describe('jobs 终态行保留期清理（BR-P10-008）', () => {
     });
 
     const runner = runnerHarness(h.jobs, h.now());
-    runner.start();
+    await runner.start();
     runner.stop();
 
     expect(h.count('done')).toBe(0);
     expect(h.count('pending')).toBe(1);
-    expect(h.db.prepare('select count(*) as n from jobs where id = ?').get(pendingFuture)).toMatchObject({ n: 1 });
+    expect(
+      h.db.prepare('select count(*) as n from jobs where id = ?').get(pendingFuture),
+    ).toMatchObject({ n: 1 });
   });
 });

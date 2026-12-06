@@ -58,14 +58,16 @@ function providerKeySlotName(providerId: string, slot: number): string {
 }
 
 /** 已存 Key 的 secret 名，按存储顺序（首个在前）。 */
-export function providerKeySecretNames(secrets: SecretsService, providerId: string): string[] {
+export async function providerKeySecretNames(
+  secrets: SecretsService,
+  providerId: string,
+): Promise<string[]> {
   const base = providerSecretName(providerId);
   const prefix = `${base}${PROVIDER_KEY_SLOT}`;
-  const extras = secrets
-    .names()
+  const extras = (await secrets.names())
     .filter((name) => name.startsWith(prefix))
     .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
-  return secrets.hasValue(base) ? [base, ...extras] : extras;
+  return (await secrets.hasValue(base)) ? [base, ...extras] : extras;
 }
 
 /** 已存 Key 的单条状态：值 + 标注（别名、启停）。 */
@@ -109,11 +111,14 @@ function serializeProviderKeyEntry(entry: ProviderKeyEntry): string {
 }
 
 /** 按存储顺序读出全部 Key 条目；损坏的条目跳过，不让设置页整体失败。 */
-export function readProviderEntries(secrets: SecretsService, providerId: string): ProviderKeyEntry[] {
+export async function readProviderEntries(
+  secrets: SecretsService,
+  providerId: string,
+): Promise<ProviderKeyEntry[]> {
   const entries: ProviderKeyEntry[] = [];
-  for (const name of providerKeySecretNames(secrets, providerId)) {
+  for (const name of await providerKeySecretNames(secrets, providerId)) {
     try {
-      const value = secrets.getValue(name);
+      const value = await secrets.getValue(name);
       if (value !== null && value.length > 0) {
         const entry = parseProviderKeyEntry(value);
         // envelope 槽位的存储值是整串 JSON，secrets.redact 的精确子串匹配盖不到
@@ -129,35 +134,47 @@ export function readProviderEntries(secrets: SecretsService, providerId: string)
 }
 
 /** 按存储顺序读出全部 Key 值。 */
-export function readProviderKeys(secrets: SecretsService, providerId: string): string[] {
-  return readProviderEntries(secrets, providerId).map((entry) => entry.key);
+export async function readProviderKeys(
+  secrets: SecretsService,
+  providerId: string,
+): Promise<string[]> {
+  return (await readProviderEntries(secrets, providerId)).map((entry) => entry.key);
 }
 
-function removeProviderKeys(secrets: SecretsService, providerId: string): void {
-  for (const name of providerKeySecretNames(secrets, providerId)) secrets.removeValue(name);
+async function removeProviderKeys(secrets: SecretsService, providerId: string): Promise<void> {
+  for (const name of await providerKeySecretNames(secrets, providerId))
+    await secrets.removeValue(name);
 }
 
 /** 整体替换 Key 列表（providers.setKey 的语义：单 Key 覆盖，标注一并重置）。 */
-export function replaceProviderKeys(
+export async function replaceProviderKeys(
   secrets: SecretsService,
   providerId: string,
   entries: readonly ProviderKeyEntry[],
-): void {
-  removeProviderKeys(secrets, providerId);
-  entries.forEach((entry, index) => {
-    secrets.setValue(
+): Promise<void> {
+  await removeProviderKeys(secrets, providerId);
+  // 写密钥是异步的，且槽位顺序有意义：逐个 await（保序）。
+  for (const [index, entry] of entries.entries()) {
+    await secrets.setValue(
       index === 0 ? providerSecretName(providerId) : providerKeySlotName(providerId, index),
       serializeProviderKeyEntry(entry),
     );
-  });
+  }
 }
 
 /** 追加一个 Key；已存在相同值时不重复写入。 */
-export function addProviderKey(secrets: SecretsService, providerId: string, key: string): void {
-  if (readProviderKeys(secrets, providerId).includes(key)) return;
-  const names = providerKeySecretNames(secrets, providerId);
+export async function addProviderKey(
+  secrets: SecretsService,
+  providerId: string,
+  key: string,
+): Promise<void> {
+  if ((await readProviderKeys(secrets, providerId)).includes(key)) return;
+  const names = await providerKeySecretNames(secrets, providerId);
   if (names.length === 0) {
-    secrets.setValue(providerSecretName(providerId), serializeProviderKeyEntry({ key, enabled: true }));
+    await secrets.setValue(
+      providerSecretName(providerId),
+      serializeProviderKeyEntry({ key, enabled: true }),
+    );
     return;
   }
   const prefix = `${providerSecretName(providerId)}${PROVIDER_KEY_SLOT}`;
@@ -168,45 +185,45 @@ export function addProviderKey(secrets: SecretsService, providerId: string, key:
   );
   let slot = 1;
   while (used.has(slot)) slot++;
-  secrets.setValue(
+  await secrets.setValue(
     providerKeySlotName(providerId, slot),
     serializeProviderKeyEntry({ key, enabled: true }),
   );
 }
 
 /** 按下标删除一个 Key 并重新编号（其余条目的标注原样保留）；下标非法时报 INVALID_INPUT。 */
-export function removeProviderKeyAt(
+export async function removeProviderKeyAt(
   secrets: SecretsService,
   providerId: string,
   index: number,
-): void {
-  const entries = readProviderEntries(secrets, providerId);
+): Promise<void> {
+  const entries = await readProviderEntries(secrets, providerId);
   if (index < 0 || index >= entries.length) {
     throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
   }
   entries.splice(index, 1);
-  replaceProviderKeys(secrets, providerId, entries);
+  await replaceProviderKeys(secrets, providerId, entries);
 }
 
 /** 更新单个 Key 的标注（别名 / 启停）；其余条目不动。 */
-export function updateProviderKeyMeta(
+export async function updateProviderKeyMeta(
   secrets: SecretsService,
   providerId: string,
   index: number,
   patch: { alias?: string; enabled?: boolean },
-): void {
-  const names = providerKeySecretNames(secrets, providerId);
+): Promise<void> {
+  const names = await providerKeySecretNames(secrets, providerId);
   if (index < 0 || index >= names.length) {
     throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
   }
-  const current = parseProviderKeyEntry(secrets.getValue(names[index]!) ?? '');
+  const current = parseProviderKeyEntry((await secrets.getValue(names[index]!)) ?? '');
   if (current.key.length === 0) {
     throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
   }
   const alias = patch.alias !== undefined ? patch.alias.trim() : current.alias;
   // 单槽位原位更新：别名 / 启停是高频操作，不走「全删重写」，避免进程在
   // 删除与重写之间中断时丢掉该供应商的全部 Key。
-  secrets.setValue(
+  await secrets.setValue(
     names[index]!,
     serializeProviderKeyEntry({
       key: current.key,
@@ -227,10 +244,7 @@ function providerKeysAllDisabled(entries: readonly ProviderKeyEntry[]): boolean 
 }
 
 /** 在已读出的条目里按游标取下一个启用的 Key；没有启用的条目时返回 null。 */
-function selectNextKey(
-  entries: readonly ProviderKeyEntry[],
-  providerId: string,
-): string | null {
+function selectNextKey(entries: readonly ProviderKeyEntry[], providerId: string): string | null {
   const keys = entries.filter((entry) => entry.enabled).map((entry) => entry.key);
   if (keys.length === 0) return null;
   const cursor = providerKeyCursor.get(providerId) ?? 0;
@@ -239,11 +253,11 @@ function selectNextKey(
 }
 
 /** 取下一次调用应使用的 Key（跳过停用条目）；没有可用 Key 时返回 null。 */
-export function nextProviderApiKey(
+export async function nextProviderApiKey(
   secrets: SecretsService,
   providerId: string,
-): string | null {
-  return selectNextKey(readProviderEntries(secrets, providerId), providerId);
+): Promise<string | null> {
+  return selectNextKey(await readProviderEntries(secrets, providerId), providerId);
 }
 
 /**
@@ -305,7 +319,7 @@ function buildCredentialStore(deps: {
 }): CredentialStore {
   return {
     async read(providerId: string): Promise<Credential | undefined> {
-      const entries = readProviderEntries(deps.secrets, providerId);
+      const entries = await readProviderEntries(deps.secrets, providerId);
       if (providerKeysAllDisabled(entries)) {
         throw new AppError(
           'PROVIDER_AUTH_FAILED',
@@ -318,8 +332,7 @@ function buildCredentialStore(deps: {
       return { type: 'api_key', key: value };
     },
     async list() {
-      return deps.secrets
-        .names()
+      return (await deps.secrets.names())
         .filter((n) => n.startsWith('provider:'))
         .map((n) => ({ providerId: n.slice('provider:'.length), type: 'api_key' as const }));
     },
@@ -371,7 +384,7 @@ export function buildModelRegistry(deps: {
               const key =
                 credential?.type === 'api_key'
                   ? credential.key
-                  : nextProviderApiKey(deps.secrets, instance.id);
+                  : await nextProviderApiKey(deps.secrets, instance.id);
               return { auth: { apiKey: key ?? 'unused' } };
             },
           },
@@ -482,14 +495,16 @@ export function resolveModel(models: Models, ref: string): AnyModel {
 }
 
 /** Provider metadata for the settings page (never includes keys). */
-export function providerInfoList(
+export async function providerInfoList(
   models: Models,
   settings: Settings,
   secrets: SecretsService,
-): ProviderInfo[] {
+): Promise<ProviderInfo[]> {
   const infos: ProviderInfo[] = [];
-  const keyInfo = (providerId: string): Pick<ProviderInfo, 'hasKey' | 'keyPreviews'> => {
-    const entries = readProviderEntries(secrets, providerId);
+  const keyInfo = async (
+    providerId: string,
+  ): Promise<Pick<ProviderInfo, 'hasKey' | 'keyPreviews'>> => {
+    const entries = await readProviderEntries(secrets, providerId);
     return {
       // 全部停用视为无可用 Key：调用层会跳过，模型下拉 / 能力预检也应视为未配置。
       hasKey: entries.some((entry) => entry.enabled),
@@ -522,7 +537,7 @@ export function providerInfoList(
       kind: 'builtin',
       enabled: true,
       models: [...chatModels],
-      ...keyInfo(provider.id),
+      ...(await keyInfo(provider.id)),
     });
   }
   // 供应商实例：全部模型（含专有能力模型）带能力声明列出，供设置页渲染
@@ -548,7 +563,7 @@ export function providerInfoList(
         baseUrl: instance.baseUrl,
         enabled: instance.enabled,
         models: chatModels,
-        ...keyInfo(instance.id),
+        ...(await keyInfo(instance.id)),
       });
       continue;
     }
@@ -566,7 +581,7 @@ export function providerInfoList(
         capabilities: [...m.capabilities],
         ...(m.input !== undefined ? { input: m.input } : {}),
       })),
-      ...keyInfo(instance.id),
+      ...(await keyInfo(instance.id)),
     });
   }
   // 尚未建实例的内置厂商始终列出（模型为空）：能力槽位与对话内设置卡需要
@@ -581,7 +596,7 @@ export function providerInfoList(
       baseUrl: vendor.baseUrl,
       enabled: true,
       models: [],
-      ...keyInfo(vendor.id),
+      ...(await keyInfo(vendor.id)),
     });
   }
   return infos;
@@ -595,6 +610,11 @@ export async function testProvider(deps: {
   models: Models;
   model: AnyModel;
   signal?: AbortSignal;
+  /**
+   * Unsaved key from the setup/add-provider form: overrides the stored
+   * credential for this call only (never written anywhere).
+   */
+  apiKey?: string;
   /**
    * Opaque session id (`providerTestSessionId` in model-session-id.ts). pi-ai
    * sends it to the provider as routing / prompt-cache hints.
@@ -610,7 +630,11 @@ export async function testProvider(deps: {
         messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }],
         tools: [],
       },
-      { maxTokens: 1_024, ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}) },
+      {
+        maxTokens: 1_024,
+        ...(deps.apiKey !== undefined ? { apiKey: deps.apiKey } : {}),
+        ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}),
+      },
     );
   } catch (error) {
     throw mapProviderError(error);
@@ -631,6 +655,15 @@ export function mapProviderError(error: unknown): AppError {
   }
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
+  // SDK provider errors carry the HTTP status even when the message does not
+  // mention it; prefer the status so 401/429 stay classified across adapters.
+  const status = httpStatusOf(error);
+  if (status === 401 || status === 403) {
+    return new AppError('PROVIDER_AUTH_FAILED', message);
+  }
+  if (status === 429) {
+    return new AppError('PROVIDER_RATE_LIMITED', message);
+  }
   if (
     lower.includes('401') ||
     lower.includes('api key') ||
@@ -660,4 +693,10 @@ export function mapProviderError(error: unknown): AppError {
     return new AppError('CONTEXT_TOO_LARGE', message);
   }
   return new AppError('PROVIDER_UNAVAILABLE', message);
+}
+
+function httpStatusOf(error: unknown): number | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : undefined;
 }

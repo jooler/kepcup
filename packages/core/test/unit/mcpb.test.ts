@@ -55,8 +55,8 @@ async function harness(
   const secrets = new Map<string, string>();
   const approvals: Array<Record<string, unknown>> = [];
   const settings = {
-    get: () => ({ mcpServers: servers }) as unknown as Settings,
-    update: (patch: Partial<Settings>) => {
+    get: async () => ({ mcpServers: servers }) as unknown as Settings,
+    update: async (patch: Partial<Settings>) => {
       if (patch.mcpServers !== undefined) {
         servers.splice(0, servers.length, ...patch.mcpServers);
       }
@@ -67,8 +67,8 @@ async function harness(
     paths: { toolchainsDir: path.join(home, 'toolchains') },
     settings,
     secrets: {
-      setValue: (name, value) => void secrets.set(name, value),
-      removeByPrefix: (prefix) => {
+      setValue: async (name, value) => void secrets.set(name, value),
+      removeByPrefix: async (prefix) => {
         const removed = [...secrets.keys()].filter((name) => name.startsWith(prefix));
         for (const name of removed) secrets.delete(name);
         return removed;
@@ -369,21 +369,24 @@ describe('mcpb install / uninstall', () => {
     },
   };
 
-  it.skipIf(process.platform === 'win32')('inspect returns summary, launch preview and sha256', async () => {
-    const h = await harness();
-    const fixture = await buildMcpbFixture({ dir: await tmp(), manifest: userConfigManifest });
-    const info = await h.installer.inspect(fixture.path);
-    expect(info.sha256).toBe(fixture.sha256);
-    expect(info.size).toBe(fixture.size);
-    expect(info.displayName).toBe('Echo Bundle');
-    expect(info.compatible).toBe(true);
-    expect(info.runtime).toEqual({ kind: 'node', available: true });
-    expect(info.installDir).toBe(path.join(h.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0'));
-    expect(info.launchCommand).toBe(
-      `MODE=\${user_config.mode} GREETING=hi /managed/node/bin/node ${info.installDir}/server/index.cjs \${user_config.token}`,
-    );
-    expect(info.userConfigFields.map((f) => f.key)).toEqual(['token', 'mode']);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'inspect returns summary, launch preview and sha256',
+    async () => {
+      const h = await harness();
+      const fixture = await buildMcpbFixture({ dir: await tmp(), manifest: userConfigManifest });
+      const info = await h.installer.inspect(fixture.path);
+      expect(info.sha256).toBe(fixture.sha256);
+      expect(info.size).toBe(fixture.size);
+      expect(info.displayName).toBe('Echo Bundle');
+      expect(info.compatible).toBe(true);
+      expect(info.runtime).toEqual({ kind: 'node', available: true });
+      expect(info.installDir).toBe(path.join(h.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0'));
+      expect(info.launchCommand).toBe(
+        `MODE=\${user_config.mode} GREETING=hi /managed/node/bin/node ${info.installDir}/server/index.cjs \${user_config.token}`,
+      );
+      expect(info.userConfigFields.map((f) => f.key)).toEqual(['token', 'mode']);
+    },
+  );
 
   it('installs: stdio server with source/tier, secrets outside settings, extracted tree + marker', async () => {
     const h = await harness();
@@ -467,26 +470,29 @@ describe('mcpb install / uninstall', () => {
     );
   });
 
-  it.skipIf(process.platform === 'win32')('binary bundles run directly without a managed runtime', async () => {
-    const h = await harness({ resolveRuntime: () => null });
-    const fixture = await buildMcpbFixture({
-      dir: await tmp(),
-      manifest: {
-        name: 'native',
-        server: {
-          type: 'binary',
-          entry_point: 'bin/server',
-          mcp_config: { command: '${__dirname}/bin/server', args: ['--stdio'] },
+  it.skipIf(process.platform === 'win32')(
+    'binary bundles run directly without a managed runtime',
+    async () => {
+      const h = await harness({ resolveRuntime: () => null });
+      const fixture = await buildMcpbFixture({
+        dir: await tmp(),
+        manifest: {
+          name: 'native',
+          server: {
+            type: 'binary',
+            entry_point: 'bin/server',
+            mcp_config: { command: '${__dirname}/bin/server', args: ['--stdio'] },
+          },
         },
-      },
-      extraEntries: [{ name: 'bin/server', data: '#!/bin/sh\n', mode: 0o755 }],
-    });
-    await h.installer.install({ filePath: fixture.path, sha256: fixture.sha256 });
-    expect(h.servers[0]!.command).toBe(
-      path.join(h.home, 'toolchains', 'mcpb', 'native@1.0.0', 'bin', 'server'),
-    );
-    expect(h.servers[0]!.args).toEqual(['--stdio']);
-  });
+        extraEntries: [{ name: 'bin/server', data: '#!/bin/sh\n', mode: 0o755 }],
+      });
+      await h.installer.install({ filePath: fixture.path, sha256: fixture.sha256 });
+      expect(h.servers[0]!.command).toBe(
+        path.join(h.home, 'toolchains', 'mcpb', 'native@1.0.0', 'bin', 'server'),
+      );
+      expect(h.servers[0]!.args).toEqual(['--stdio']);
+    },
+  );
 
   it('uninstall removes entry, secrets and directory; a shared directory stays while in use', async () => {
     const h = await harness();
@@ -519,14 +525,14 @@ describe('mcpb install / uninstall', () => {
       ({
         packages: [{ registryType: 'mcpb', identifier: 'x.mcpb', fileSha256: sha }],
       }) as never;
-    const ok = await harness({ catalogEntry: () => entry(fixture.sha256) });
+    const ok = await harness({ catalogEntry: async () => entry(fixture.sha256) });
     await ok.installer.install({
       filePath: fixture.path,
       sha256: fixture.sha256,
       fromCatalog: { slug: 'demo' },
     });
     expect(ok.servers[0]!.tier).toBeUndefined();
-    const bad = await harness({ catalogEntry: () => entry('f'.repeat(64)) });
+    const bad = await harness({ catalogEntry: async () => entry('f'.repeat(64)) });
     await expectCode(
       bad.installer.install({
         filePath: fixture.path,
@@ -536,7 +542,7 @@ describe('mcpb install / uninstall', () => {
       'MCPB_INVALID',
       /目录登记的 sha256 不符/,
     );
-    const missing = await harness({ catalogEntry: () => null });
+    const missing = await harness({ catalogEntry: async () => null });
     await expectCode(
       missing.installer.install({
         filePath: fixture.path,
@@ -547,44 +553,47 @@ describe('mcpb install / uninstall', () => {
     );
   });
 
-  it.skipIf(process.platform === 'win32')('approval payload carries the full launch command (secrets masked); a denial installs nothing', async () => {
-    const fixture = await buildMcpbFixture({ dir: await tmp(), manifest: userConfigManifest });
-    const approved = await harness();
-    await approved.installer.install({
-      filePath: fixture.path,
-      sha256: fixture.sha256,
-      userConfig: { token: 'sk-hidden' },
-      approvalContext: { conversationId: 'conv_1' },
-    });
-    expect(approved.approvals).toHaveLength(1);
-    const payload = approved.approvals[0]!;
-    const dir = path.join(approved.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0');
-    expect(payload).toMatchObject({
-      item: 'mcpb:echo-bundle',
-      version: '1.0.0',
-      displayName: 'Echo Bundle',
-      sizeBytes: fixture.size,
-      source: fixture.path,
-    });
-    expect(payload['reason']).toContain(`/managed/node/bin/node ${dir}/server/index.cjs ***`);
-    expect(payload['reason']).toContain(fixture.sha256);
-    expect(JSON.stringify(payload)).not.toContain('sk-hidden');
-
-    const denied = await harness({ approve: false });
-    await expectCode(
-      denied.installer.install({
+  it.skipIf(process.platform === 'win32')(
+    'approval payload carries the full launch command (secrets masked); a denial installs nothing',
+    async () => {
+      const fixture = await buildMcpbFixture({ dir: await tmp(), manifest: userConfigManifest });
+      const approved = await harness();
+      await approved.installer.install({
         filePath: fixture.path,
         sha256: fixture.sha256,
-        userConfig: { token: 'x' },
+        userConfig: { token: 'sk-hidden' },
         approvalContext: { conversationId: 'conv_1' },
-      }),
-      'APPROVAL_DENIED',
-    );
-    expect(denied.servers).toHaveLength(0);
-    expect(existsSync(path.join(denied.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0'))).toBe(
-      false,
-    );
-  });
+      });
+      expect(approved.approvals).toHaveLength(1);
+      const payload = approved.approvals[0]!;
+      const dir = path.join(approved.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0');
+      expect(payload).toMatchObject({
+        item: 'mcpb:echo-bundle',
+        version: '1.0.0',
+        displayName: 'Echo Bundle',
+        sizeBytes: fixture.size,
+        source: fixture.path,
+      });
+      expect(payload['reason']).toContain(`/managed/node/bin/node ${dir}/server/index.cjs ***`);
+      expect(payload['reason']).toContain(fixture.sha256);
+      expect(JSON.stringify(payload)).not.toContain('sk-hidden');
+
+      const denied = await harness({ approve: false });
+      await expectCode(
+        denied.installer.install({
+          filePath: fixture.path,
+          sha256: fixture.sha256,
+          userConfig: { token: 'x' },
+          approvalContext: { conversationId: 'conv_1' },
+        }),
+        'APPROVAL_DENIED',
+      );
+      expect(denied.servers).toHaveLength(0);
+      expect(existsSync(path.join(denied.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0'))).toBe(
+        false,
+      );
+    },
+  );
 });
 
 describe('mcpb hardening (review fixes)', () => {
@@ -738,22 +747,25 @@ describe('mcpb hardening (review fixes)', () => {
     expect(first.serverId).toMatch(/^mcpb_/);
   });
 
-  it.skipIf(process.platform === 'win32')('writes files as 0755 / 0644 only (no group/world-writable bits)', async () => {
-    const h = await harness();
-    const fixture = await buildMcpbFixture({
-      dir: await tmp(),
-      extraEntries: [
-        { name: 'data/open.txt', data: 'x', mode: 0o666 },
-        { name: 'data/tool.sh', data: 'x', mode: 0o777 },
-      ],
-    });
-    await h.installer.install({ filePath: fixture.path, sha256: fixture.sha256 });
-    const { stat } = await import('node:fs/promises');
-    const base = path.join(h.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0');
-    expect((await stat(path.join(base, 'data', 'open.txt'))).mode & 0o777).toBe(0o644);
-    expect((await stat(path.join(base, 'data', 'tool.sh'))).mode & 0o777).toBe(0o755);
-    expect((await stat(path.join(base, 'server', 'index.cjs'))).mode & 0o777).toBe(0o755);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'writes files as 0755 / 0644 only (no group/world-writable bits)',
+    async () => {
+      const h = await harness();
+      const fixture = await buildMcpbFixture({
+        dir: await tmp(),
+        extraEntries: [
+          { name: 'data/open.txt', data: 'x', mode: 0o666 },
+          { name: 'data/tool.sh', data: 'x', mode: 0o777 },
+        ],
+      });
+      await h.installer.install({ filePath: fixture.path, sha256: fixture.sha256 });
+      const { stat } = await import('node:fs/promises');
+      const base = path.join(h.home, 'toolchains', 'mcpb', 'echo-bundle@1.0.0');
+      expect((await stat(path.join(base, 'data', 'open.txt'))).mode & 0o777).toBe(0o644);
+      expect((await stat(path.join(base, 'data', 'tool.sh'))).mode & 0o777).toBe(0o755);
+      expect((await stat(path.join(base, 'server', 'index.cjs'))).mode & 0o777).toBe(0o755);
+    },
+  );
 
   it('audits install and uninstall with package identity only', async () => {
     const records: Array<{ action: string; detail: Record<string, unknown> }> = [];
@@ -860,11 +872,13 @@ describe('runtime resolver: system PATH fallback', () => {
   }
 
   /** 环境管理器替身：managed 里放什么由参数决定，只认 node。 */
-  function envStub(over: { installed?: { dir: string; version: string } | null; binDir?: string } = {}) {
+  function envStub(
+    over: { installed?: { dir: string; version: string } | null; binDir?: string } = {},
+  ) {
     const installed = over.installed ?? null;
     return {
-      installedFor: (item: string) => (item === 'node' ? installed : null),
-      activeRowFor: (item: string) =>
+      installedFor: async (item: string) => (item === 'node' ? installed : null),
+      activeRowFor: async (item: string) =>
         item === 'node' && installed !== null
           ? ({
               id: 'env_1',
@@ -884,11 +898,11 @@ describe('runtime resolver: system PATH fallback', () => {
   }
 
   /** 替换进程 PATH。只放单目录：`;` 在 POSIX 宿主上不是分隔符，多目录请按宿主平台拼。 */
-  function withPath(dirs: string[], fn: () => void): void {
+  async function withPath(dirs: string[], fn: () => void | Promise<void>): Promise<void> {
     const old = process.env.PATH;
     process.env.PATH = dirs.join(';');
     try {
-      fn();
+      await fn();
     } finally {
       if (old === undefined) delete process.env.PATH;
       else process.env.PATH = old;
@@ -899,7 +913,7 @@ describe('runtime resolver: system PATH fallback', () => {
     const dir = await flatTmp();
     const exe = process.platform === 'win32' ? 'node.exe' : 'node';
     await writeFile(path.join(dir, exe), '');
-    withPath([dir], () => {
+    await withPath([dir], async () => {
       const found = systemRuntimeResolution('node', {
         platform: process.platform === 'win32' ? 'win32' : 'linux',
       });
@@ -915,12 +929,15 @@ describe('runtime resolver: system PATH fallback', () => {
     const system = await flatTmp();
     await writeFile(path.join(managed, 'node'), '');
     await writeFile(path.join(system, 'node'), '');
-    withPath([system], () => {
+    await withPath([system], async () => {
       const resolve = envManagerRuntimeResolver(
         envStub({ installed: { dir: managed, version: '24.21.0' }, binDir: managed }),
         'linux',
       );
-      expect(resolve('node')).toEqual({ command: path.join(managed, 'node'), version: '24.21.0' });
+      expect(await resolve('node')).toEqual({
+        command: path.join(managed, 'node'),
+        version: '24.21.0',
+      });
     });
   });
 
@@ -928,12 +945,12 @@ describe('runtime resolver: system PATH fallback', () => {
     const system = await flatTmp();
     const staleManaged = await flatTmp(); // 目录空：受管行在、可执行文件被清掉
     await writeFile(path.join(system, 'node'), '');
-    withPath([system], () => {
+    await withPath([system], async () => {
       const resolve = envManagerRuntimeResolver(
         envStub({ installed: { dir: staleManaged, version: '24.21.0' }, binDir: staleManaged }),
         'linux',
       );
-      expect(resolve('node')!.command).toBe(path.resolve(path.join(system, 'node')));
+      expect((await resolve('node'))!.command).toBe(path.resolve(path.join(system, 'node')));
     });
   });
 
@@ -952,9 +969,9 @@ describe('runtime resolver: system PATH fallback', () => {
     const dir = await flatTmp();
     await writeFile(path.join(dir, 'python3'), '');
     await writeFile(path.join(dir, 'python'), '');
-    expect(
-      systemRuntimeResolution('python', { platform: 'linux', path: dir })!.command,
-    ).toBe(path.resolve(path.join(dir, 'python3')));
+    expect(systemRuntimeResolution('python', { platform: 'linux', path: dir })!.command).toBe(
+      path.resolve(path.join(dir, 'python3')),
+    );
   });
 
   it('parses POSIX colon-delimited PATH on darwin (no .exe suffix)', async () => {

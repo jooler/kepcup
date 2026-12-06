@@ -53,7 +53,7 @@ describe('widget preview (core side)', () => {
     const runner = createWidgetPreviewRunner({ rpc: createWidgetPreviewRpc() });
     const report = await runWidgetCheck({
       draftDir: draft({ 'index.html': GOOD }),
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: runner,
       now: 1,
     });
@@ -96,7 +96,7 @@ describe('widget preview (core side)', () => {
     const runner = createWidgetPreviewRunner({ rpc, screenshots: true });
     const report = await runWidgetCheck({
       draftDir: draft({ 'index.html': GOOD }),
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: runner,
       now: 1,
     });
@@ -147,7 +147,7 @@ describe('widget preview (core side)', () => {
     const dir = draft({ 'index.html': GOOD });
     const crashed = await runWidgetCheck({
       draftDir: dir,
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: runner,
       now: 1,
     });
@@ -158,7 +158,7 @@ describe('widget preview (core side)', () => {
     output = { viewports: [viewport(360, 'light', { status: 'failed', detail: 'shell gone' })] };
     const failed = await runWidgetCheck({
       draftDir: dir,
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: runner,
       now: 1,
     });
@@ -175,7 +175,7 @@ describe('widget preview (core side)', () => {
       ],
     };
     const check = () =>
-      runWidgetCheck({ draftDir: dir, validateQueries: () => null, preview: runner, now: 1 });
+      runWidgetCheck({ draftDir: dir, validateQueries: async () => null, preview: runner, now: 1 });
     const failedWithFindings = await check();
     expect(failedWithFindings.verdict).toBe('blocked');
     expect(failedWithFindings.issues.find((i) => i.rule === 'runtime.error')?.line).toBe(9);
@@ -220,7 +220,7 @@ describe('widget preview (core side)', () => {
     });
     const report = await runWidgetCheck({
       draftDir: draft({ 'index.html': GOOD }),
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: createWidgetPreviewRunner({ rpc }),
       now: 1,
     });
@@ -233,12 +233,11 @@ describe('widget preview (core side)', () => {
     expect(report.issues.some((issue) => issue.message.includes('js/app.js'))).toBe(true);
     expect(
       report.issues.some(
-        (issue) => issue.rule === 'console.error' && issue.message.includes('chart is not a function'),
+        (issue) =>
+          issue.rule === 'console.error' && issue.message.includes('chart is not a function'),
       ),
     ).toBe(true);
-    expect(
-      report.issues.some((issue) => issue.message.includes('XMLHttpRequest')),
-    ).toBe(true);
+    expect(report.issues.some((issue) => issue.message.includes('XMLHttpRequest'))).toBe(true);
     // 只剩警告与非阻断 error → 可交付（issues），不会为离线产物空转修复轮。
     expect(report.verdict).toBe('issues');
     expect(report.blockers).toBe(0);
@@ -251,7 +250,7 @@ describe('widget preview (core side)', () => {
     const controller = new AbortController();
     const pending = runWidgetCheck({
       draftDir: draft({ 'index.html': GOOD }),
-      validateQueries: () => null,
+      validateQueries: async () => null,
       preview: createWidgetPreviewRunner({ rpc }),
       now: 1,
       signal: controller.signal,

@@ -27,9 +27,14 @@ import {
   type PresentCard,
   type WidgetCard,
 } from '@kepcup/shared';
-import { buildFtsQuery, segmentForFts } from '../infra/text-segment.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
+import type { Database, SqlDialect } from '../data/types.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex } from '../data/search-index.js';
+import { forwardedResultExcludeFilter, viewerFilter } from '../data/message-search-filters.js';
 import type { Clock } from '../infra/clock.js';
+import { sqlJsonFlag, sqlJsonText, sqlMax, sqlStrPos, sqlTrimAsciiWhitespace } from './dialect.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
 
 interface MessageRow {
   id: string;
@@ -432,44 +437,18 @@ export interface AppendTaskEventInput {
 const TERMINAL_PHASES_SQL = [...TERMINAL_TASK_EVENT_PHASES].map((p) => `'${p}'`).join(', ');
 
 /**
- * Bot 视角的行过滤（D75 设计 30 §2.4.3）：`viewerBotId` 为某个 Bot 时 = 共享行
- * + 该 Bot 自己的私有条目；`null` = 只看共享行（对话摘要、任务的对话层）。
- * `alias` 是 messages 表在查询里的别名前缀（如 `m.`）。
- */
-function viewerFilter(viewerBotId: string | null, alias = ''): { sql: string; params: string[] } {
-  return viewerBotId === null
-    ? { sql: `${alias}owner_bot_id is null`, params: [] }
-    : { sql: `(${alias}owner_bot_id is null or ${alias}owner_bot_id = ?)`, params: [viewerBotId] };
-}
-
-/**
  * Bot 上下文排除：中途权限卡（含 record 折叠记录）只是当前会话界面的内存态
  * 提示，从不属于进入模型的对话内容——读取路径与旧版本留下的存量行都不受影响。
  */
-function ephemeralCardExcludeFilter(alias = ''): { sql: string; params: string[] } {
+function ephemeralCardExcludeFilter(
+  dialect: SqlDialect,
+  alias = '',
+): { sql: string; params: string[] } {
   const ephemeralCards = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+  const cardType = sqlJsonText(dialect, `${alias}content_json`, '$.cardType');
   return {
-    sql: `not (${alias}kind = 'card' and coalesce(json_extract(${alias}content_json, '$.cardType'), '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
+    sql: `not (${alias}kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
     params: [...ephemeralCards],
-  };
-}
-
-/**
- * 转发结果行的排除（D75 §6.1，2026-11 修订）：`forward_task_result` 已移除
- * （执行报告改为在任务卡里查看），这里只兜住旧版本留下的原文行
- * （origin='task' 且 run_id 是转发它的对话轮而非任务本身）——它们只供用户
- * 阅读，不进任何 Bot 读路径。同一份结果全文在 owner Bot 的私有结果条目里，
- * 需要时经 `get_messages_around` / search 取回。判别式与渲染端
- * （ChatMessageRow）一致：run_id 为空视为任务自己发的行，不算转发。
- */
-function forwardedResultExcludeFilter(alias = ''): { sql: string; params: string[] } {
-  const c = (expr: string) => `${alias}${expr}`;
-  return {
-    sql:
-      `not (${c('kind')} = 'text' and coalesce(json_extract(${c('content_json')}, '$.origin'), '') = 'task' ` +
-      `and json_extract(${c('content_json')}, '$.taskId') is not null ` +
-      `and ${c('run_id')} is not null and ${c('run_id')} != json_extract(${c('content_json')}, '$.taskId'))`,
-    params: [],
   };
 }
 
@@ -485,26 +464,48 @@ function composeFilter(...parts: Array<{ sql: string; params: string[] }>): {
 }
 
 /**
+ * `countSystemEvents` / `systemEventSeq` 的事件匹配条件与对应参数。
+ *
+ * SQLite 保留历史上的整文档子串匹配（`instr(content_json, ?) > 0`，needle
+ * 形如 `"event":"x"`）：`messages.append` 写入的是紧凑 JSON，SQLite 的
+ * `json_set` 也保持紧凑，所以对该方言安全。
+ *
+ * PostgreSQL 不能沿用子串匹配：`jsonb_set` 会把回写后的 `content_json`
+ * 规范化为 `"event": "x"`（冒号后带空格），任何经 JSON 回写过的卡都会漏
+ * 匹配。这里按 JSON 成员等值比较（`#>> '{event}' = ?`），语义同样精确到
+ * 该事件名，且不受文本格式影响。
+ */
+function systemEventFilter(dialect: SqlDialect, event: string): { sql: string; needle: string } {
+  return dialect === 'postgres'
+    ? { sql: `${sqlJsonText(dialect, 'content_json', '$.event')} = ?`, needle: event }
+    : { sql: `${sqlStrPos(dialect, 'content_json', '?')} > 0`, needle: `"event":"${event}"` };
+}
+
+/**
  * 用户视角（`isVisibleToUser` 的 SQL 镜像）：非 task_event、非私有，且不是
  * 内部事务事件（带 internal 标记或属于 INTERNAL_SYSTEM_EVENTS）。中途权限
  * 卡（含 record 折叠记录）一律不在此列：它们是发到当前会话界面的内存态
  * 提示，从不落库，切对话 / 重启后自然消失。
  */
-function userVisibleFilter(): { sql: string; params: string[] } {
+function userVisibleFilter(dialect: SqlDialect): { sql: string; params: string[] } {
   const eventNames = [...INTERNAL_SYSTEM_EVENTS];
   const ephemeralCards = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+  const interim = sqlJsonFlag(dialect, 'content_json', '$.interim');
+  const internal = sqlJsonFlag(dialect, 'content_json', '$.internal');
+  const event = sqlJsonText(dialect, 'content_json', '$.event');
+  const cardType = sqlJsonText(dialect, 'content_json', '$.cardType');
   return {
     sql:
       "kind != 'task_event' and owner_bot_id is null and " +
       // Task interim status is a single overlay (task card / status line), not chat bubbles.
-      `not (kind = 'text' and coalesce(json_extract(content_json, '$.interim'), 0) = 1) and ` +
+      `not (kind = 'text' and coalesce(${interim}, 0) = 1) and ` +
       `not (sender_type = 'system' and kind = 'system_event' and (` +
-      `coalesce(json_extract(content_json, '$.internal'), 0) = 1 or ` +
-      `coalesce(json_extract(content_json, '$.event'), '') in (${eventNames.map(() => '?').join(', ')}))) and ` +
+      `coalesce(${internal}, 0) = 1 or ` +
+      `coalesce(${event}, '') in (${eventNames.map(() => '?').join(', ')}))) and ` +
       // Mid-turn permission cards (dock popup + in-session folded records):
       // never conversation content, even legacy `record` rows from older
       // versions.
-      `not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
+      `not (kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
     params: [...eventNames, ...ephemeralCards],
   };
 }
@@ -542,15 +543,28 @@ export function isVisibleToUser(message: Message): boolean {
 
 /**
  * Message storage. `seq` is monotonic per conversation (assigned inside the
- * insert transaction); every text write keeps `messages_fts` in sync.
+ * insert transaction); every text write keeps the search index in sync
+ * (`SearchIndex`: SQLite FTS5, PostgreSQL `messages_search`; a dialect without
+ * an index skips the index writes instead of failing).
  */
 export class MessagesService {
-  constructor(
-    private readonly db: SqliteDatabase,
-    private readonly clock: Clock,
-  ) {}
+  readonly #search: SearchIndex;
 
-  append(input: AppendMessageInput): Message {
+  constructor(
+    private readonly db: Database,
+    private readonly clock: Clock,
+    indexes?: DatabaseIndexFactory,
+  ) {
+    this.#search = resolveSearchIndex(db, indexes);
+  }
+
+  /**
+   * Joined a caller's transaction (through `db`), the insert runs as a
+   * savepoint of it and commits or rolls back with it.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async append(input: AppendMessageInput, db: Database = this.db): Promise<Message> {
     const now = input.at ?? this.clock.now();
     const id = newId('msg');
     if (input.kind === 'task_event' && input.taskEvent === undefined) {
@@ -728,111 +742,117 @@ export class MessagesService {
                   : {}),
               });
     const mentions = input.mentions ?? [];
-    let message: Message;
-    const run = this.db.transaction(() => {
-      const row = this.db
-        .prepare('select last_seq from conversations where id = ?')
-        .get(input.conversationId) as { last_seq: number } | undefined;
-      if (!row)
-        throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
-      const seq = row.last_seq + 1;
-      // 62.11 C4: the sender principal rides on user rows only; a name without
-      // an id is not persisted.
-      const senderPrincipalId =
-        input.senderType === 'user' ? (input.senderPrincipalId ?? null) : null;
-      const senderName = senderPrincipalId !== null ? (input.senderName ?? null) : null;
-      this.db
-        .prepare(
-          'insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(
+    const message = await db.transaction(
+      async (tx): Promise<Message> => {
+        const row = (await tx
+          .prepare('select last_seq from conversations where id = ?')
+          .get(input.conversationId)) as { last_seq: number } | undefined;
+        if (!row)
+          throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
+        const seq = row.last_seq + 1;
+        // 62.11 C4: the sender principal rides on user rows only; a name without
+        // an id is not persisted.
+        const senderPrincipalId =
+          input.senderType === 'user' ? (input.senderPrincipalId ?? null) : null;
+        const senderName = senderPrincipalId !== null ? (input.senderName ?? null) : null;
+        await tx
+          .prepare(
+            'insert into messages (id, conversation_id, seq, sender_type, sender_bot_id, kind, content_json, reply_to, mentions_json, batch_id, run_id, status, created_at, owner_bot_id, task_id, sender_principal_id, sender_name) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            id,
+            input.conversationId,
+            seq,
+            input.senderType,
+            input.senderBotId ?? null,
+            input.kind,
+            contentJson,
+            input.replyTo ?? null,
+            JSON.stringify(mentions),
+            input.batchId ?? null,
+            input.runId ?? null,
+            'normal',
+            now,
+            ownerBotId,
+            taskId,
+            senderPrincipalId,
+            senderName,
+          );
+        // Mid-turn permission cards are not conversation content: advance seq
+        // (the row still feeds the bot) but do not move the user's preview time.
+        const bumpsPreview =
+          ownerBotId === null &&
+          !(input.kind === 'card' && isEphemeralApprovalCardType(input.cardType ?? ''));
+        if (bumpsPreview) {
+          await tx
+            .prepare(
+              `update conversations set last_seq = ?, last_message_at = ${sqlMax(tx.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
+            )
+            .run(seq, now, input.conversationId);
+        } else {
+          // Private rows (D75 §2.4.3) and mid-turn permission cards advance
+          // seq but not last_message_at: the user's conversation order must not
+          // move for a row the user never sees.
+          await tx
+            .prepare('update conversations set last_seq = ? where id = ?')
+            .run(seq, input.conversationId);
+        }
+        for (const attachmentId of input.attachmentIds ?? []) {
+          const bound = await tx
+            .prepare('update attachments set message_id = ? where id = ?')
+            .run(id, attachmentId);
+          if (bound.changes !== 1) {
+            throw new AppError('INVALID_INPUT', `Attachment ${attachmentId} does not exist`);
+          }
+        }
+        // task_event text is indexed too; per-bot filtering of search results
+        // joins messages.owner_bot_id at query time (D75 §2.4.3, W1-B).
+        const ftsText =
+          input.kind === 'text'
+            ? (input.text ?? '')
+            : input.kind === 'task_event'
+              ? (input.taskEvent?.text ?? '')
+              : '';
+        if (ftsText.length > 0) {
+          await this.#search.upsertMessages(
+            [
+              {
+                messageId: id,
+                conversationId: input.conversationId,
+                segmentedText: segmentForFts(ftsText),
+              },
+            ],
+            tx,
+          );
+        }
+        return {
           id,
-          input.conversationId,
+          conversationId: input.conversationId,
           seq,
-          input.senderType,
-          input.senderBotId ?? null,
-          input.kind,
-          contentJson,
-          input.replyTo ?? null,
-          JSON.stringify(mentions),
-          input.batchId ?? null,
-          input.runId ?? null,
-          'normal',
-          now,
+          senderType: input.senderType,
+          senderBotId: input.senderBotId ?? null,
+          kind: input.kind,
+          content: JSON.parse(contentJson) as Message['content'],
+          replyTo: input.replyTo ?? null,
+          mentions,
+          batchId: input.batchId ?? null,
+          runId: input.runId ?? null,
+          status: 'normal',
+          editedAt: null,
+          createdAt: now,
+          attachments: [],
           ownerBotId,
           taskId,
-          senderPrincipalId,
-          senderName,
-        );
-      // Mid-turn permission cards are not conversation content: advance seq
-      // (the row still feeds the bot) but do not move the user's preview time.
-      const bumpsPreview =
-        ownerBotId === null &&
-        !(input.kind === 'card' && isEphemeralApprovalCardType(input.cardType ?? ''));
-      if (bumpsPreview) {
-        this.db
-          .prepare(
-            'update conversations set last_seq = ?, last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
-          )
-          .run(seq, now, input.conversationId);
-      } else {
-        // Private rows (D75 §2.4.3) and mid-turn permission cards advance
-        // seq but not last_message_at: the user's conversation order must not
-        // move for a row the user never sees.
-        this.db
-          .prepare('update conversations set last_seq = ? where id = ?')
-          .run(seq, input.conversationId);
-      }
-      for (const attachmentId of input.attachmentIds ?? []) {
-        const bound = this.db
-          .prepare('update attachments set message_id = ? where id = ?')
-          .run(id, attachmentId);
-        if (bound.changes !== 1) {
-          throw new AppError('INVALID_INPUT', `Attachment ${attachmentId} does not exist`);
-        }
-      }
-      // task_event text is indexed too; per-bot filtering of search results
-      // joins messages.owner_bot_id at query time (D75 §2.4.3, W1-B).
-      const ftsText =
-        input.kind === 'text'
-          ? (input.text ?? '')
-          : input.kind === 'task_event'
-            ? (input.taskEvent?.text ?? '')
-            : '';
-      if (ftsText.length > 0) {
-        this.db
-          .prepare(
-            'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-          )
-          .run(segmentForFts(ftsText), id, input.conversationId);
-      }
-      message = {
-        id,
-        conversationId: input.conversationId,
-        seq,
-        senderType: input.senderType,
-        senderBotId: input.senderBotId ?? null,
-        kind: input.kind,
-        content: JSON.parse(contentJson) as Message['content'],
-        replyTo: input.replyTo ?? null,
-        mentions,
-        batchId: input.batchId ?? null,
-        runId: input.runId ?? null,
-        status: 'normal',
-        editedAt: null,
-        createdAt: now,
-        attachments: [],
-        ownerBotId,
-        taskId,
-        ...(senderPrincipalId !== null ? { senderPrincipalId } : {}),
-        ...(senderName !== null ? { senderName } : {}),
-      };
-    });
-    run.immediate();
+          ...(senderPrincipalId !== null ? { senderPrincipalId } : {}),
+          ...(senderName !== null ? { senderName } : {}),
+        };
+      },
+      { mode: 'immediate' },
+    );
     if ((input.attachmentIds?.length ?? 0) > 0) {
-      message!.attachments = this.attachmentsFor(id);
+      message.attachments = await this.attachmentsFor(id, db);
     }
-    return message!;
+    return message;
   }
 
   /**
@@ -843,7 +863,7 @@ export class MessagesService {
    * Bot 的读取路径（listForBot / listShared / around）也不包含它。
    * 仅权限弹窗类卡（access / command / MCP / egress …）使用。
    */
-  appendEphemeralCard(input: AppendMessageInput): Message {
+  async appendEphemeralCard(input: AppendMessageInput, db: Database = this.db): Promise<Message> {
     if (input.kind !== 'card') {
       throw new AppError('INVALID_INPUT', 'appendEphemeralCard expects a card message');
     }
@@ -854,40 +874,41 @@ export class MessagesService {
       approvalId: input.approvalId ?? '',
       ...(input.cardRecord === true ? { record: true } : {}),
     } as Message['content'];
-    let message: Message;
-    const run = this.db.transaction(() => {
-      const row = this.db
-        .prepare('select last_seq from conversations where id = ?')
-        .get(input.conversationId) as { last_seq: number } | undefined;
-      if (!row)
-        throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
-      const seq = row.last_seq + 1;
-      // 只推进 last_seq：内存态卡不移动用户的预览时间。
-      this.db
-        .prepare('update conversations set last_seq = ? where id = ?')
-        .run(seq, input.conversationId);
-      message = {
-        id,
-        conversationId: input.conversationId,
-        seq,
-        senderType: input.senderType,
-        senderBotId: input.senderBotId ?? null,
-        kind: 'card',
-        content,
-        replyTo: input.replyTo ?? null,
-        mentions: input.mentions ?? [],
-        batchId: input.batchId ?? null,
-        runId: input.runId ?? null,
-        status: 'normal',
-        editedAt: null,
-        createdAt: now,
-        attachments: [],
-        ownerBotId: input.ownerBotId ?? null,
-        taskId: input.taskId ?? input.taskEvent?.taskId ?? null,
-      };
-    });
-    run.immediate();
-    return message!;
+    const message = await db.transaction(
+      async (tx): Promise<Message> => {
+        const row = (await tx
+          .prepare('select last_seq from conversations where id = ?')
+          .get(input.conversationId)) as { last_seq: number } | undefined;
+        if (!row)
+          throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
+        const seq = row.last_seq + 1;
+        // 只推进 last_seq：内存态卡不移动用户的预览时间。
+        await tx
+          .prepare('update conversations set last_seq = ? where id = ?')
+          .run(seq, input.conversationId);
+        return {
+          id,
+          conversationId: input.conversationId,
+          seq,
+          senderType: input.senderType,
+          senderBotId: input.senderBotId ?? null,
+          kind: 'card',
+          content,
+          replyTo: input.replyTo ?? null,
+          mentions: input.mentions ?? [],
+          batchId: input.batchId ?? null,
+          runId: input.runId ?? null,
+          status: 'normal',
+          editedAt: null,
+          createdAt: now,
+          attachments: [],
+          ownerBotId: input.ownerBotId ?? null,
+          taskId: input.taskId ?? input.taskEvent?.taskId ?? null,
+        };
+      },
+      { mode: 'immediate' },
+    );
+    return message;
   }
 
   /**
@@ -896,8 +917,13 @@ export class MessagesService {
    * idempotent per task (§3.2, unique index messages_task_terminal): a second
    * terminal write does not throw and returns the existing entry with
    * `created: false`.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  appendTaskEvent(input: AppendTaskEventInput): { message: Message; created: boolean } {
+  async appendTaskEvent(
+    input: AppendTaskEventInput,
+    db: Database = this.db,
+  ): Promise<{ message: Message; created: boolean }> {
     const terminal = TERMINAL_TASK_EVENT_PHASES.has(input.phase);
     const taskEvent: TaskEventContent = {
       taskId: input.taskId,
@@ -926,29 +952,34 @@ export class MessagesService {
         ? { shownAttachments: input.shownAttachments }
         : {}),
     };
-    const write = this.db.transaction((): { message: Message; created: boolean } => {
-      if (terminal) {
-        const existing = this.terminalTaskEvent(input.taskId);
-        if (existing) return { message: existing, created: false };
-      }
-      const message = this.append({
-        conversationId: input.conversationId,
-        senderType: 'system',
-        kind: 'task_event',
-        ownerBotId: input.ownerBotId,
-        taskId: input.taskId,
-        taskEvent,
-        at: input.at,
-      });
-      return { message, created: true };
-    });
     try {
-      return write.immediate();
+      return await db.transaction(
+        async (tx): Promise<{ message: Message; created: boolean }> => {
+          if (terminal) {
+            const existing = await this.terminalTaskEvent(input.taskId, tx);
+            if (existing) return { message: existing, created: false };
+          }
+          const message = await this.append(
+            {
+              conversationId: input.conversationId,
+              senderType: 'system',
+              kind: 'task_event',
+              ownerBotId: input.ownerBotId,
+              taskId: input.taskId,
+              taskEvent,
+              at: input.at,
+            },
+            tx,
+          );
+          return { message, created: true };
+        },
+        { mode: 'immediate' },
+      );
     } catch (error) {
       // Backstop for a writer outside this transaction (another connection):
       // the unique index still guarantees a single terminal entry.
-      if (terminal && isUniqueViolation(error)) {
-        const existing = this.terminalTaskEvent(input.taskId);
+      if (terminal && isUniqueViolation(error, db.dialect)) {
+        const existing = await this.terminalTaskEvent(input.taskId, db);
         if (existing) return { message: existing, created: false };
       }
       throw error;
@@ -956,29 +987,31 @@ export class MessagesService {
   }
 
   /** The task's terminal entry (result / failure), or null (D75 §3.2 recovery). */
-  terminalTaskEvent(taskId: string): Message | null {
-    const row = this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async terminalTaskEvent(taskId: string, db: Database = this.db): Promise<Message | null> {
+    const row = (await db
       .prepare(
-        `select * from messages where task_id = ? and kind = 'task_event' and json_extract(content_json, '$.phase') in (${TERMINAL_PHASES_SQL}) limit 1`,
+        `select * from messages where task_id = ? and kind = 'task_event' and ${sqlJsonText(db.dialect, 'content_json', '$.phase')} in (${TERMINAL_PHASES_SQL}) limit 1`,
       )
-      .get(taskId) as MessageRow | undefined;
+      .get(taskId)) as MessageRow | undefined;
     return row ? messageRowToMessage(row) : null;
   }
 
   /** All task_event entries of one task, in seq order. */
-  taskEvents(taskId: string): Message[] {
-    const rows = this.db
+  async taskEvents(taskId: string, db: Database = this.db): Promise<Message[]> {
+    const rows = (await db
       .prepare("select * from messages where task_id = ? and kind = 'task_event' order by seq")
-      .all(taskId) as MessageRow[];
+      .all(taskId)) as MessageRow[];
     return rows.map(messageRowToMessage);
   }
 
-  getById(id: string): Message | null {
-    const row = this.db.prepare('select * from messages where id = ?').get(id) as
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async getById(id: string, db: Database = this.db): Promise<Message | null> {
+    const row = (await db.prepare('select * from messages where id = ?').get(id)) as
       MessageRow | undefined;
     if (!row) return null;
     const message = messageRowToMessage(row);
-    message.attachments = this.attachmentsFor(message.id);
+    message.attachments = await this.attachmentsFor(message.id, db);
     return message;
   }
 
@@ -987,14 +1020,18 @@ export class MessagesService {
    * `limit` is normally 2: callers only need to know whether exactly one is
    * open (auto-associate free text) or several (the user must pick a card).
    */
-  unansweredConversationQuestions(conversationId: string, limit = 2): Message[] {
-    const rows = this.db
+  async unansweredConversationQuestions(
+    conversationId: string,
+    limit = 2,
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    const rows = (await db
       .prepare(
         "select * from messages where conversation_id = ? and kind = 'system_event' " +
-          "and json_extract(content_json, '$.event') = 'conversation_question' " +
-          "and json_extract(content_json, '$.answer') is null order by seq desc limit ?",
+          `and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = 'conversation_question' ` +
+          `and ${sqlJsonText(db.dialect, 'content_json', '$.answer')} is null order by seq desc limit ?`,
       )
-      .all(conversationId, Math.max(1, limit)) as MessageRow[];
+      .all(conversationId, Math.max(1, limit))) as MessageRow[];
     return rows.map(messageRowToMessage);
   }
 
@@ -1004,12 +1041,16 @@ export class MessagesService {
    * only asked the user has no bot text output, but it did reply visibly and
    * must not trigger the lead fallback.
    */
-  hasSystemEventFromRun(runId: string, event: string): boolean {
-    const row = this.db
+  async hasSystemEventFromRun(
+    runId: string,
+    event: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const row = (await db
       .prepare(
-        "select 1 as hit from messages where run_id = ? and kind = 'system_event' and json_extract(content_json, '$.event') = ? limit 1",
+        `select 1 as hit from messages where run_id = ? and kind = 'system_event' and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = ? limit 1`,
       )
-      .get(runId, event) as { hit: number } | undefined;
+      .get(runId, event)) as { hit: number } | undefined;
     return row !== undefined;
   }
 
@@ -1017,14 +1058,20 @@ export class MessagesService {
    * Writes a question card's `answer` (task / conversation question answered or
    * voided) and returns the refreshed row. The card stays in place; renderers
    * turn the interactive options into a single answered line.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  setSystemEventAnswer(id: string, answer: string): Message | null {
-    this.db
-      .prepare(
-        "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'",
-      )
-      .run(answer, id);
-    return this.getById(id);
+  async setSystemEventAnswer(
+    id: string,
+    answer: string,
+    db: Database = this.db,
+  ): Promise<Message | null> {
+    const sql =
+      db.dialect === 'postgres'
+        ? "update messages set content_json = jsonb_set(content_json::jsonb, '{answer}', to_jsonb(?::text))::text where id = ? and kind = 'system_event'"
+        : "update messages set content_json = json_set(content_json, '$.answer', ?) where id = ? and kind = 'system_event'";
+    await db.prepare(sql).run(answer, id);
+    return await this.getById(id, db);
   }
 
   /**
@@ -1032,13 +1079,22 @@ export class MessagesService {
    * preview RPC uses it as one of its read scopes: only files the conversation
    * actually surfaced may be read by the renderer.
    */
-  hasArtifactPath(conversationId: string, path: string): boolean {
-    const row = this.db
-      .prepare(
-        "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
-          "where conversation_id = ? and json_extract(value, '$.path') = ? limit 1",
-      )
-      .get(conversationId, path) as { hit: number } | undefined;
+  async hasArtifactPath(
+    conversationId: string,
+    path: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const sql =
+      db.dialect === 'postgres'
+        ? `select 1 as hit from messages
+             where conversation_id = ?
+               and exists (
+                 select 1 from jsonb_array_elements(content_json::jsonb -> 'artifacts') artifact
+                  where artifact ->> 'path' = ?
+               ) limit 1`
+        : "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
+          "where conversation_id = ? and json_extract(value, '$.path') = ? limit 1";
+    const row = (await db.prepare(sql).get(conversationId, path)) as { hit: number } | undefined;
     return row !== undefined;
   }
 
@@ -1051,23 +1107,26 @@ export class MessagesService {
    * should continue with that Bot (free-text answers are common). Null when the
    * conversation has no bot-side message.
    */
-  lastVisibleBotMessage(conversationId: string): Message | null {
-    const row = this.db
+  async lastVisibleBotMessage(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<Message | null> {
+    const row = (await db
       .prepare(
         "select * from messages where conversation_id = ? and owner_bot_id is null and status != 'recalled' " +
           "and ((sender_type = 'bot' and kind = 'text') or " +
-          "(kind = 'system_event' and sender_bot_id is not null and json_extract(content_json, '$.event') = 'conversation_question' and json_extract(content_json, '$.answer') is null)) " +
+          `(kind = 'system_event' and sender_bot_id is not null and ${sqlJsonText(db.dialect, 'content_json', '$.event')} = 'conversation_question' and ${sqlJsonText(db.dialect, 'content_json', '$.answer')} is null)) ` +
           'order by seq desc limit 1',
       )
-      .get(conversationId) as MessageRow | undefined;
+      .get(conversationId)) as MessageRow | undefined;
     if (!row) return null;
     const message = messageRowToMessage(row);
-    message.attachments = this.attachmentsFor(message.id);
+    message.attachments = await this.attachmentsFor(message.id, db);
     return message;
   }
 
-  getOrThrow(id: string): Message {
-    const message = this.getById(id);
+  async getOrThrow(id: string, db: Database = this.db): Promise<Message> {
+    const message = await this.getById(id, db);
     if (!message) throw new AppError('NOT_FOUND', `Message ${id} does not exist`);
     return message;
   }
@@ -1078,8 +1137,12 @@ export class MessagesService {
    * that feeds a bot reads `listForBot` / `listShared` (which also exclude
    * forwarded task results), the user UI reads `listVisible` (design 30 §2.4.3).
    */
-  list(conversationId: string, options: { beforeSeq?: number; limit?: number } = {}): Message[] {
-    return this.#listWhere(conversationId, { sql: '1 = 1', params: [] }, options);
+  async list(
+    conversationId: string,
+    options: { beforeSeq?: number; limit?: number } = {},
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    return await this.#listWhere(conversationId, { sql: '1 = 1', params: [] }, options, db);
   }
 
   /**
@@ -1092,19 +1155,21 @@ export class MessagesService {
    * full-tail paging: exclusive cursor, oldest first). `beforeSeq` still
    * bounds the page from above, so a paged caller can freeze a snapshot.
    */
-  listForBot(
+  async listForBot(
     conversationId: string,
     botId: string,
     options: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
-  ): Message[] {
-    return this.#listWhere(
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    return await this.#listWhere(
       conversationId,
       composeFilter(
         viewerFilter(botId),
-        ephemeralCardExcludeFilter(),
-        forwardedResultExcludeFilter(),
+        ephemeralCardExcludeFilter(db.dialect),
+        forwardedResultExcludeFilter(db.dialect),
       ),
       options,
+      db,
     );
   }
 
@@ -1116,26 +1181,29 @@ export class MessagesService {
    * `afterSeq` / `beforeSeq` follow {@link listForBot}: an ascending paged
    * pull with a frozen upper bound.
    */
-  listShared(
+  async listShared(
     conversationId: string,
     options: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
-  ): Message[] {
-    return this.#listWhere(
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    return await this.#listWhere(
       conversationId,
       composeFilter(
         viewerFilter(null),
-        ephemeralCardExcludeFilter(),
-        forwardedResultExcludeFilter(),
+        ephemeralCardExcludeFilter(db.dialect),
+        forwardedResultExcludeFilter(db.dialect),
       ),
       options,
+      db,
     );
   }
 
-  #listWhere(
+  async #listWhere(
     conversationId: string,
     filter: { sql: string; params: string[] },
     options: { beforeSeq?: number; afterSeq?: number; changedSince?: number; limit?: number },
-  ): Message[] {
+    db: Database = this.db,
+  ): Promise<Message[]> {
     const limit = options.limit ?? 60;
     const params: Array<string | number> = [conversationId, ...filter.params];
     let where = `conversation_id = ? and ${filter.sql}`;
@@ -1163,17 +1231,15 @@ export class MessagesService {
       ascending = true;
     }
     params.push(limit);
-    const rows = this.db
+    const rows = (await db
       .prepare(
         `select * from messages where ${where} order by seq ${ascending ? 'asc' : 'desc'} limit ?`,
       )
-      .all(...params) as MessageRow[];
+      .all(...params)) as MessageRow[];
     // The descending (beforeSeq) page reads oldest-last and is flipped to
     // chronological order; ascending pulls come out in order already.
     const chronological = ascending ? rows : [...rows].reverse();
-    return chronological
-      .map(messageRowToMessage)
-      .map((m) => ({ ...m, attachments: this.attachmentsFor(m.id) }));
+    return await this.#withAttachments(chronological, db);
   }
 
   /**
@@ -1187,11 +1253,12 @@ export class MessagesService {
    * (ascending); the exclusive-cursor check lives in the binding layer's zod
    * schema. The dedicated {@link listIncremental} adds the change-time cursor.
    */
-  listVisible(
+  async listVisible(
     conversationId: string,
     options: { beforeSeq?: number; afterSeq?: number; changedSince?: number; limit?: number } = {},
-  ): Message[] {
-    return this.#listWhere(conversationId, userVisibleFilter(), options);
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    return await this.#listWhere(conversationId, userVisibleFilter(db.dialect), options, db);
   }
 
   /**
@@ -1206,12 +1273,13 @@ export class MessagesService {
     conversationId: string,
     query: { afterSeq?: number; changedSince?: number },
     limit: number,
+    db: Database = this.db,
   ): Promise<{ messages: Message[]; cursor?: number }> {
     const options =
       query.changedSince !== undefined
         ? { changedSince: query.changedSince, limit }
         : { afterSeq: query.afterSeq, limit };
-    const messages = this.listVisible(conversationId, options);
+    const messages = await this.listVisible(conversationId, options, db);
     if (messages.length === 0) return { messages };
     const cursor = Math.max(...messages.map((m) => m.updatedAt ?? m.createdAt));
     return { messages, cursor };
@@ -1223,17 +1291,21 @@ export class MessagesService {
    * would count private task_event rows and internal events the user never
    * sees — the renderer marks read up to the last VISIBLE message.
    */
-  countVisibleAfter(conversationId: string, afterSeq: number): number {
-    const filter = userVisibleFilter();
-    const row = this.db
+  async countVisibleAfter(
+    conversationId: string,
+    afterSeq: number,
+    db: Database = this.db,
+  ): Promise<number> {
+    const filter = userVisibleFilter(db.dialect);
+    const row = (await db
       .prepare(
         `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ` +
           // D90: the receipt card of a workbench schedule is the user's own action (or the butler's,
           // explained in its chat): visible, but not "unread".
-          `not (kind = 'system_event' and coalesce(json_extract(content_json, '$.event'), '') = 'schedule_created' ` +
-          `and coalesce(json_extract(content_json, '$.schedule.origin'), '') = 'workbench')`,
+          `not (kind = 'system_event' and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.event')}, '') = 'schedule_created' ` +
+          `and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.schedule.origin')}, '') = 'workbench')`,
       )
-      .get(conversationId, afterSeq, ...filter.params) as { n: number };
+      .get(conversationId, afterSeq, ...filter.params)) as { n: number };
     return row.n;
   }
 
@@ -1242,17 +1314,17 @@ export class MessagesService {
    * rows). Status now lives on `runs.last_progress` as a single overlay.
    * Returns deleted message ids (caller may push UI removals).
    */
-  purgeTaskInterim(taskId: string): string[] {
-    const rows = this.db
+  async purgeTaskInterim(taskId: string, db: Database = this.db): Promise<string[]> {
+    const rows = (await db
       .prepare(
-        "select id from messages where kind = 'text' and json_extract(content_json, '$.origin') = 'task' and json_extract(content_json, '$.taskId') = ? and coalesce(json_extract(content_json, '$.interim'), 0) = 1",
+        `select id from messages where kind = 'text' and ${sqlJsonText(db.dialect, 'content_json', '$.origin')} = 'task' and ${sqlJsonText(db.dialect, 'content_json', '$.taskId')} = ? and coalesce(${sqlJsonFlag(db.dialect, 'content_json', '$.interim')}, 0) = 1`,
       )
-      .all(taskId) as Array<{ id: string }>;
+      .all(taskId)) as Array<{ id: string }>;
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const placeholders = ids.map(() => '?').join(', ');
-    this.db.prepare(`delete from messages_fts where message_id in (${placeholders})`).run(...ids);
-    this.db.prepare(`delete from messages where id in (${placeholders})`).run(...ids);
+    await this.#search.deleteMessages(ids, db);
+    await db.prepare(`delete from messages where id in (${placeholders})`).run(...ids);
     return ids;
   }
 
@@ -1260,8 +1332,8 @@ export class MessagesService {
    * 流式改写 Bot 文本气泡（InkCop 同机桥 SSE chunk）：只动 content.text + FTS，
    * 不改 status（不标 edited）。仅允许 bot + kind=text。
    */
-  updateStreamingText(id: string, text: string): Message {
-    const message = this.getOrThrow(id);
+  async updateStreamingText(id: string, text: string, db: Database = this.db): Promise<Message> {
+    const message = await this.getOrThrow(id, db);
     if (message.senderType !== 'bot' || message.kind !== 'text') {
       throw new AppError('INVALID_INPUT', 'Only bot text messages can be stream-updated');
     }
@@ -1269,16 +1341,21 @@ export class MessagesService {
       throw new AppError('MESSAGE_NOT_RECALLABLE', 'A recalled message cannot be updated');
     }
     const content = { ...(message.content as Record<string, unknown>), text };
-    this.db
+    await db
       .prepare('update messages set content_json = ? where id = ?')
       .run(JSON.stringify(content), id);
-    this.db.prepare('delete from messages_fts where message_id = ?').run(id);
-    this.db
-      .prepare(
-        'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-      )
-      .run(segmentForFts(text), id, message.conversationId);
-    return this.getOrThrow(id);
+    await this.#search.deleteMessages([id], db);
+    await this.#search.upsertMessages(
+      [
+        {
+          messageId: id,
+          conversationId: message.conversationId,
+          segmentedText: segmentForFts(text),
+        },
+      ],
+      db,
+    );
+    return await this.getOrThrow(id, db);
   }
 
   /**
@@ -1288,8 +1365,13 @@ export class MessagesService {
    * other senders) gets NOT_FOUND so existence is not leaked. Omitted = the
    * single-user check exactly as before.
    */
-  edit(id: string, text: string, opts?: { principalId?: string | null } | undefined): Message {
-    const message = this.getOrThrow(id);
+  async edit(
+    id: string,
+    text: string,
+    opts?: { principalId?: string | null } | undefined,
+    db: Database = this.db,
+  ): Promise<Message> {
+    const message = await this.getOrThrow(id, db);
     if (message.senderType !== 'user') {
       throw new AppError('MESSAGE_NOT_RECALLABLE', 'Only user messages can be edited');
     }
@@ -1303,18 +1385,23 @@ export class MessagesService {
     // 保留 content 里的语义标记（origin:'voice' / delegation / widget / workbench /
     // shareIntakeId 等）：只替换正文，否则编辑一条语音消息会把它变成普通文本。
     const content = { ...(message.content as Record<string, unknown>), text };
-    this.db
+    await db
       .prepare(
         "update messages set content_json = ?, status = 'edited', edited_at = ? where id = ?",
       )
       .run(JSON.stringify(content), now, id);
-    this.db.prepare('delete from messages_fts where message_id = ?').run(id);
-    this.db
-      .prepare(
-        'insert into messages_fts (segmented_text, message_id, conversation_id) values (?, ?, ?)',
-      )
-      .run(segmentForFts(text), id, message.conversationId);
-    return this.getOrThrow(id);
+    await this.#search.deleteMessages([id], db);
+    await this.#search.upsertMessages(
+      [
+        {
+          messageId: id,
+          conversationId: message.conversationId,
+          segmentedText: segmentForFts(text),
+        },
+      ],
+      db,
+    );
+    return await this.getOrThrow(id, db);
   }
 
   /**
@@ -1324,8 +1411,12 @@ export class MessagesService {
    * renderer shows a「已撤回」placeholder, and buffered trigger batches
    * re-read at turn start drop it.
    */
-  recall(id: string, opts?: { principalId?: string | null } | undefined): Message {
-    const message = this.getOrThrow(id);
+  async recall(
+    id: string,
+    opts?: { principalId?: string | null } | undefined,
+    db: Database = this.db,
+  ): Promise<Message> {
+    const message = await this.getOrThrow(id, db);
     if (message.senderType !== 'user') {
       throw new AppError('MESSAGE_NOT_RECALLABLE', 'Only user messages can be recalled');
     }
@@ -1335,9 +1426,17 @@ export class MessagesService {
     if (opts?.principalId != null && message.senderPrincipalId !== opts.principalId) {
       throw new AppError('NOT_FOUND', `Message ${id} does not exist`);
     }
-    this.db.prepare("update messages set status = 'recalled' where id = ?").run(id);
-    this.db.prepare('delete from messages_fts where message_id = ?').run(id);
-    return this.getOrThrow(id);
+    await db.prepare("update messages set status = 'recalled' where id = ?").run(id);
+    await this.#search.deleteMessages([id], db);
+    return await this.getOrThrow(id, db);
+  }
+
+  /** Drops every search-index row of one conversation (deletion cascade). */
+  async clearConversationSearchIndex(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<void> {
+    await this.#search.deleteMessagesInConversation(conversationId, db);
   }
 
   /**
@@ -1345,37 +1444,53 @@ export class MessagesService {
    * §2.4.3: shared rows + the viewer's own private rows; null = shared only).
    * Forwarded task results are user-only and excluded (D75 §6.1) — the same
    * text stays reachable through the owner's private result entry.
-   * messages_fts indexes task_event text too, so the owner filter joins
-   * `messages` at query time. Recalled messages never match (their FTS rows
-   * are deleted).
+   * Task-event text is indexed too, so the owner filter joins `messages` at
+   * query time; that join, the recalled-status filter, the viewer /
+   * forwarded-result filters, `order by seq` and the limit all live in the
+   * search index, so the limit is applied after the filters. Hits are
+   * hydrated back into rows here.
    */
-  search(
+  async search(
     conversationId: string,
     query: string,
     options: { viewerBotId: string | null; limit?: number },
-  ): Message[] {
-    const ftsQuery = buildFtsQuery(query);
-    if (!ftsQuery) return [];
+    db: Database = this.db,
+  ): Promise<Message[]> {
     const limit = options.limit ?? 20;
-    const viewer = viewerFilter(options.viewerBotId, 'm.');
-    const rows = this.db
-      .prepare(
-        'select m.* from messages_fts f join messages m on m.id = f.message_id ' +
-          "where f.conversation_id = ? and messages_fts match ? and m.status != 'recalled' " +
-          `and ${viewer.sql} and ${forwardedResultExcludeFilter('m.').sql} order by m.seq limit ?`,
-      )
-      .all(conversationId, ftsQuery, ...viewer.params, limit) as MessageRow[];
-    return rows.map(messageRowToMessage);
+    const hits = await this.#search.search(
+      {
+        kind: 'messages',
+        text: query,
+        terms: segmentTerms(query),
+        mode: 'and',
+        limit,
+        conversationId,
+        viewerBotId: options.viewerBotId,
+      },
+      db,
+    );
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
+    const rows = (await db
+      .prepare(`select * from messages where id in (${placeholders})`)
+      .all(...hits.map((hit) => hit.id))) as MessageRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const ordered: MessageRow[] = [];
+    // Hits keep the index order (seq ascending); a row that vanished between
+    // the two statements is simply skipped.
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row !== undefined) ordered.push(row);
+    }
+    return ordered.map(messageRowToMessage);
   }
 
   /** Messages of one flush batch, in seq order (group re-dispatch, P05). */
-  listByBatch(batchId: string): Message[] {
-    const rows = this.db
+  async listByBatch(batchId: string, db: Database = this.db): Promise<Message[]> {
+    const rows = (await db
       .prepare('select * from messages where batch_id = ? order by seq')
-      .all(batchId) as MessageRow[];
-    return rows
-      .map(messageRowToMessage)
-      .map((m) => ({ ...m, attachments: this.attachmentsFor(m.id) }));
+      .all(batchId)) as MessageRow[];
+    return await this.#withAttachments(rows, db);
   }
 
   /**
@@ -1386,27 +1501,32 @@ export class MessagesService {
    * 与内部事务事件不算预览，落到更早的一条。Returns the exact row sequence
    * alongside its text so renderer-local masks can be reconciled safely.
    */
-  latestPreviewByConversation(): Record<string, { text: string; seq: number }> {
+  async latestPreviewByConversation(
+    db: Database = this.db,
+  ): Promise<Record<string, { text: string; seq: number }>> {
     const ephemeral = [...EPHEMERAL_APPROVAL_CARD_TYPES];
+    const text = sqlJsonText(db.dialect, 'content_json', '$.text');
+    const cardType = sqlJsonText(db.dialect, 'content_json', '$.cardType');
+    const interim = sqlJsonFlag(db.dialect, 'content_json', '$.interim');
     const candidate = [
       'owner_bot_id is null',
       "status != 'recalled'",
       "kind in ('text', 'card')",
       // trim 的字符集对齐 JS 的 String#trim（ASCII 部分）：纯空白不算预览。
-      "not (kind = 'text' and coalesce(trim(json_extract(content_json, '$.text'), ' \t\n\r'), '') = '')",
+      `not (kind = 'text' and coalesce(${sqlTrimAsciiWhitespace(db.dialect, text)}, '') = '')`,
       // 任务中间进度只是状态浮层，不是对话气泡（与 userVisibleFilter 同口径）。
-      "not (kind = 'text' and coalesce(json_extract(content_json, '$.interim'), 0) = 1)",
-      `not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') in (${ephemeral.map(() => '?').join(', ')}))`,
+      `not (kind = 'text' and coalesce(${interim}, 0) = 1)`,
+      `not (kind = 'card' and coalesce(${cardType}, '') in (${ephemeral.map(() => '?').join(', ')}))`,
       // 改动摘要卡已退役、对话里不再显示，也不该占侧栏预览。
-      "not (kind = 'card' and coalesce(json_extract(content_json, '$.cardType'), '') = 'run_changes')",
+      `not (kind = 'card' and coalesce(${cardType}, '') = 'run_changes')`,
     ].join(' and ');
-    const rows = this.db
+    const rows = (await db
       .prepare(
         `select m.* from messages m join (` +
           `select conversation_id, max(seq) as seq from messages where ${candidate} group by conversation_id` +
           `) latest on latest.conversation_id = m.conversation_id and latest.seq = m.seq`,
       )
-      .all(...ephemeral) as MessageRow[];
+      .all(...ephemeral)) as MessageRow[];
     const result: Record<string, { text: string; seq: number }> = {};
     for (const row of rows) {
       const preview = messagePreviewText(messageRowToMessage(row));
@@ -1419,15 +1539,17 @@ export class MessagesService {
    * User messages strictly after `seq`, in order (19/D59 目录闸门放行：访谈
    * 首答与期间自由输入的消息在目录卡作答后一起作为触发批投递)。
    */
-  userMessagesAfter(conversationId: string, seq: number): Message[] {
-    const rows = this.db
+  async userMessagesAfter(
+    conversationId: string,
+    seq: number,
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    const rows = (await db
       .prepare(
         "select * from messages where conversation_id = ? and seq > ? and sender_type = 'user' and status != 'recalled' order by seq",
       )
-      .all(conversationId, seq) as MessageRow[];
-    return rows
-      .map(messageRowToMessage)
-      .map((m) => ({ ...m, attachments: this.attachmentsFor(m.id) }));
+      .all(conversationId, seq)) as MessageRow[];
+    return await this.#withAttachments(rows, db);
   }
 
   /**
@@ -1437,48 +1559,66 @@ export class MessagesService {
    * Forwarded task results are user-only and excluded (D75 §6.1). Rows
    * hidden from the viewer neither appear nor use up the N.
    */
-  around(conversationId: string, seq: number, n: number, viewerBotId: string | null): Message[] {
+  async around(
+    conversationId: string,
+    seq: number,
+    n: number,
+    viewerBotId: string | null,
+    db: Database = this.db,
+  ): Promise<Message[]> {
     const viewer = composeFilter(
       viewerFilter(viewerBotId),
-      ephemeralCardExcludeFilter(),
-      forwardedResultExcludeFilter(),
+      ephemeralCardExcludeFilter(db.dialect),
+      forwardedResultExcludeFilter(db.dialect),
     );
     const base = `conversation_id = ? and status != 'recalled' and ${viewer.sql}`;
-    const before = this.db
+    const before = (await db
       .prepare(`select * from messages where ${base} and seq < ? order by seq desc limit ?`)
-      .all(conversationId, ...viewer.params, seq, n) as MessageRow[];
-    const fromAnchor = this.db
+      .all(conversationId, ...viewer.params, seq, n)) as MessageRow[];
+    const fromAnchor = (await db
       .prepare(`select * from messages where ${base} and seq >= ? order by seq limit ?`)
-      .all(conversationId, ...viewer.params, seq, n + 1) as MessageRow[];
+      .all(conversationId, ...viewer.params, seq, n + 1)) as MessageRow[];
     const anchorAndAfter = fromAnchor[0]?.seq === seq ? fromAnchor : fromAnchor.slice(0, n);
     return [...before.reverse(), ...anchorAndAfter].map(messageRowToMessage);
   }
 
-  setSummary(conversationId: string, summary: string, uptoSeq: number): void {
-    this.db
+  async setSummary(
+    conversationId: string,
+    summary: string,
+    uptoSeq: number,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare('update conversations set summary = ?, summary_upto_seq = ? where id = ?')
       .run(summary, uptoSeq, conversationId);
   }
 
   /** 最新一条压缩记录（对话内有效的滚动摘要），没有则为 null（D151）。 */
-  latestCompaction(conversationId: string): ConversationCompaction | null {
-    const row = this.db
+  async latestCompaction(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<ConversationCompaction | null> {
+    const row = (await db
       .prepare(
         'select * from conversation_compactions where conversation_id = ? order by seq desc limit 1',
       )
-      .get(conversationId) as CompactionRow | undefined;
+      .get(conversationId)) as CompactionRow | undefined;
     return row ? compactionRowToCompaction(row) : null;
   }
 
   /** 压缩记录，按 seq 倒序（最新在前）；`limit` 省略时返回全部。 */
-  listCompactions(conversationId: string, limit?: number): ConversationCompaction[] {
+  async listCompactions(
+    conversationId: string,
+    limit?: number,
+    db: Database = this.db,
+  ): Promise<ConversationCompaction[]> {
     const sql =
       'select * from conversation_compactions where conversation_id = ? order by seq desc' +
       (limit !== undefined ? ' limit ?' : '');
     const rows = (
       limit !== undefined
-        ? this.db.prepare(sql).all(conversationId, limit)
-        : this.db.prepare(sql).all(conversationId)
+        ? await db.prepare(sql).all(conversationId, limit)
+        : await db.prepare(sql).all(conversationId)
     ) as CompactionRow[];
     return rows.map(compactionRowToCompaction);
   }
@@ -1493,12 +1633,16 @@ export class MessagesService {
    * 用户消息之间时既不算新轮也不打散（否则触发轮数会比压缩段实际轮数多）。
    * 已撤回消息既不构成轮次，也不参与「前一条」判定（被整行跳过）。
    */
-  countRoundsSince(conversationId: string, afterSeq: number): number {
-    const exclude = forwardedResultExcludeFilter();
+  async countRoundsSince(
+    conversationId: string,
+    afterSeq: number,
+    db: Database = this.db,
+  ): Promise<number> {
+    const exclude = forwardedResultExcludeFilter(db.dialect);
     // 只扫 marker 之后的行（外加 marker 前的那一条作为「前一条」边界）：
     // 全表窗口函数在长会话里每次结算都要扫全部历史（20 万行约 150 ms），
     // 而结算每个 turn / task 都会走一次。
-    const row = this.db
+    const row = (await db
       .prepare(
         `select count(*) as n from (
            select seq,
@@ -1536,7 +1680,7 @@ export class MessagesService {
         ...exclude.params,
         afterSeq,
         afterSeq,
-      ) as { n: number };
+      )) as { n: number };
     return row.n;
   }
 
@@ -1548,44 +1692,46 @@ export class MessagesService {
    * 写前读当前 marker：`endSeq <= marker`（并发 / 重复 job 已压过该段）返回
    * false，不写任何东西。重复 `(conversation_id, seq)` 由唯一索引拒绝并回滚。
    */
-  setCompaction(input: SetCompactionInput): boolean {
-    const write = this.db.transaction((): boolean => {
-      const current = this.db
-        .prepare('select summary_upto_seq from conversations where id = ?')
-        .get(input.conversationId) as { summary_upto_seq: number } | undefined;
-      if (!current) {
-        throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
-      }
-      // 已有更新的压缩先落库：本次结果作废，连镜像也不碰。
-      if (input.endSeq <= current.summary_upto_seq) return false;
-      this.db
-        .prepare(
-          'insert into conversation_compactions (id, conversation_id, seq, summary, start_seq, end_seq, start_message_id, end_message_id, rounds, token_estimate, provider, model, run_id, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(
-          newId('cc'),
-          input.conversationId,
-          input.seq,
-          input.summary,
-          input.startSeq,
-          input.endSeq,
-          input.startMessageId,
-          input.endMessageId,
-          input.rounds,
-          input.tokenEstimate,
-          input.provider,
-          input.model,
-          input.runId,
-          input.status,
-          this.clock.now(),
-        );
-      this.db
-        .prepare('update conversations set summary = ?, summary_upto_seq = ? where id = ?')
-        .run(input.summary, input.endSeq, input.conversationId);
-      return true;
-    });
+  async setCompaction(input: SetCompactionInput, db: Database = this.db): Promise<boolean> {
     // immediate：读 marker 与两处写入在同一个写事务里串行化，避免并发压缩交错。
-    return write.immediate();
+    return await db.transaction(
+      async (tx): Promise<boolean> => {
+        const current = (await tx
+          .prepare('select summary_upto_seq from conversations where id = ?')
+          .get(input.conversationId)) as { summary_upto_seq: number } | undefined;
+        if (!current) {
+          throw new AppError('NOT_FOUND', `Conversation ${input.conversationId} does not exist`);
+        }
+        // 已有更新的压缩先落库：本次结果作废，连镜像也不碰。
+        if (input.endSeq <= current.summary_upto_seq) return false;
+        await tx
+          .prepare(
+            'insert into conversation_compactions (id, conversation_id, seq, summary, start_seq, end_seq, start_message_id, end_message_id, rounds, token_estimate, provider, model, run_id, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            newId('cc'),
+            input.conversationId,
+            input.seq,
+            input.summary,
+            input.startSeq,
+            input.endSeq,
+            input.startMessageId,
+            input.endMessageId,
+            input.rounds,
+            input.tokenEstimate,
+            input.provider,
+            input.model,
+            input.runId,
+            input.status,
+            this.clock.now(),
+          );
+        await tx
+          .prepare('update conversations set summary = ?, summary_upto_seq = ? where id = ?')
+          .run(input.summary, input.endSeq, input.conversationId);
+        return true;
+      },
+      { mode: 'immediate' },
+    );
   }
 
   /**
@@ -1596,65 +1742,93 @@ export class MessagesService {
    * §6.1): the turn's own summary reply (with the key results) is what gets
    * summarized, not the verbatim report.
    */
-  unsummarized(conversationId: string, beforeSeq: number): Message[] {
-    const rows = this.db
+  async unsummarized(
+    conversationId: string,
+    beforeSeq: number,
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    const rows = (await db
       .prepare(
-        `select * from messages where conversation_id = ? and seq > ? and seq <= ? and status != 'recalled' and owner_bot_id is null and ${forwardedResultExcludeFilter().sql} order by seq`,
+        `select * from messages where conversation_id = ? and seq > ? and seq <= ? and status != 'recalled' and owner_bot_id is null and ${forwardedResultExcludeFilter(db.dialect).sql} order by seq`,
       )
-      .all(conversationId, 0, beforeSeq) as MessageRow[];
-    const conv = this.db
+      .all(conversationId, 0, beforeSeq)) as MessageRow[];
+    const conv = (await db
       .prepare('select summary_upto_seq from conversations where id = ?')
-      .get(conversationId) as { summary_upto_seq: number };
+      .get(conversationId)) as { summary_upto_seq: number };
     return rows.filter((r) => r.seq > conv.summary_upto_seq).map(messageRowToMessage);
   }
 
-  countByConversation(conversationId: string): number {
+  async countByConversation(conversationId: string, db: Database = this.db): Promise<number> {
     return (
-      this.db
+      (await db
         .prepare('select count(*) as n from messages where conversation_id = ?')
-        .get(conversationId) as { n: number }
+        .get(conversationId)) as { n: number }
     ).n;
   }
 
   /**
    * Number of system events of one kind in the conversation (content JSON
-   * substring match; used for the setup question cap).
+   * event match; used for the setup question cap).
    */
-  countSystemEvents(conversationId: string, event: string): number {
-    const row = this.db
+  async countSystemEvents(
+    conversationId: string,
+    event: string,
+    db: Database = this.db,
+  ): Promise<number> {
+    const match = systemEventFilter(db.dialect, event);
+    const row = (await db
       .prepare(
-        "select count(*) as n from messages where conversation_id = ? and kind = 'system_event' and instr(content_json, ?) > 0",
+        `select count(*) as n from messages where conversation_id = ? and kind = 'system_event' and ${match.sql}`,
       )
-      .get(conversationId, `"event":"${event}"`) as { n: number };
+      .get(conversationId, match.needle)) as { n: number };
     return row.n;
   }
 
   /**
-   * Seq of the FIRST/LAST system event of one kind (same substring match as
+   * Seq of the FIRST/LAST system event of one kind (same event match as
    * countSystemEvents). 19/D59 目录闸门用：闸门关闭判定（目录卡之后有无用户
    * 消息）与缓冲投递范围（首问卡之后全部用户消息）都以 seq 为基准。
    */
-  systemEventSeq(conversationId: string, event: string, which: 'first' | 'last'): number | null {
-    const row = this.db
+  async systemEventSeq(
+    conversationId: string,
+    event: string,
+    which: 'first' | 'last',
+    db: Database = this.db,
+  ): Promise<number | null> {
+    const match = systemEventFilter(db.dialect, event);
+    const row = (await db
       .prepare(
-        `select seq from messages where conversation_id = ? and kind = 'system_event' and instr(content_json, ?) > 0 order by seq ${which === 'first' ? 'asc' : 'desc'} limit 1`,
+        `select seq from messages where conversation_id = ? and kind = 'system_event' and ${match.sql} order by seq ${which === 'first' ? 'asc' : 'desc'} limit 1`,
       )
-      .get(conversationId, `"event":"${event}"`) as { seq: number } | undefined;
+      .get(conversationId, match.needle)) as { seq: number } | undefined;
     return row?.seq ?? null;
   }
 
-  countByBot(botId: string): number {
+  async countByBot(botId: string, db: Database = this.db): Promise<number> {
     return (
-      this.db.prepare('select count(*) as n from messages where sender_bot_id = ?').get(botId) as {
+      (await db
+        .prepare('select count(*) as n from messages where sender_bot_id = ?')
+        .get(botId)) as {
         n: number;
       }
     ).n;
   }
 
-  attachmentsFor(messageId: string): Message['attachments'] {
-    const rows = this.db
+  /** Maps rows and loads each message's attachments; read-only, so the loads run in parallel. */
+  async #withAttachments(rows: readonly MessageRow[], db: Database): Promise<Message[]> {
+    return await Promise.all(
+      rows.map(async (row) => ({
+        ...messageRowToMessage(row),
+        attachments: await this.attachmentsFor(row.id, db),
+      })),
+    );
+  }
+
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async attachmentsFor(messageId: string, db: Database = this.db): Promise<Message['attachments']> {
+    const rows = (await db
       .prepare('select * from attachments where message_id = ?')
-      .all(messageId) as Array<Record<string, unknown>>;
+      .all(messageId)) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: r['id'] as string,
       conversationId: r['conversation_id'] as string,
@@ -1667,12 +1841,4 @@ export class MessagesService {
       createdAt: r['created_at'] as number,
     }));
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === 'SQLITE_CONSTRAINT_UNIQUE'
-  );
 }

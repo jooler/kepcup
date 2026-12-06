@@ -16,7 +16,14 @@
     "typecheck": "pnpm --filter @kepcup/shared run build && pnpm --filter @kepcup/package-guard run build && pnpm --filter @kepcup/core run build && pnpm -r typecheck",
     "test": "node scripts/run-tests.mjs run",
     "test:watch": "node scripts/run-tests.mjs",
-    "test:e2e": "pnpm --filter @kepcup/desktop test:e2e"
+    "test:e2e": "pnpm --filter @kepcup/desktop test:e2e",
+    "schema:typecheck": "tsc -p migrations-src/tsconfig.json --noEmit && tsc -p packages/schema/tsconfig.scripts.json --noEmit",
+    "schema:generate": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs",
+    "schema:generate:check": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs --check",
+    "schema:generate:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs --team",
+    "schema:parity": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs",
+    "schema:parity:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs --team",
+    "schema:frozen": "node packages/schema/scripts/frozen.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

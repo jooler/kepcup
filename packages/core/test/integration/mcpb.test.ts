@@ -57,58 +57,68 @@ const manifest = {
 };
 
 describe('mcpb integration', () => {
-  it.skipIf(process.platform === 'win32')('installs a bundle through RPC, runs its tools via McpService, and removes it cleanly', async () => {
-    const { core } = await setup();
-    const fixture = await buildMcpbFixture({ dir: await fixtureDir(), manifest });
+  it.skipIf(process.platform === 'win32')(
+    'installs a bundle through RPC, runs its tools via McpService, and removes it cleanly',
+    async () => {
+      const { core } = await setup();
+      const fixture = await buildMcpbFixture({ dir: await fixtureDir(), manifest });
 
-    const info = (await core.rpc.call('mcpb.inspect', { path: fixture.path })) as McpbInspectOutput;
-    expect(info).toMatchObject({
-      name: 'echo-bundle',
-      sha256: fixture.sha256,
-      compatible: true,
-      runtime: { kind: 'node', available: true },
-    });
-    expect(info.launchCommand).toContain(`${process.execPath} ${info.installDir}/server/index.cjs`);
-    expect(info.launchCommand).toContain('${user_config.api_key}');
+      const info = (await core.rpc.call('mcpb.inspect', {
+        path: fixture.path,
+      })) as McpbInspectOutput;
+      expect(info).toMatchObject({
+        name: 'echo-bundle',
+        sha256: fixture.sha256,
+        compatible: true,
+        runtime: { kind: 'node', available: true },
+      });
+      expect(info.launchCommand).toContain(
+        `${process.execPath} ${info.installDir}/server/index.cjs`,
+      );
+      expect(info.launchCommand).toContain('${user_config.api_key}');
 
-    const { serverId } = (await core.rpc.call('mcpb.install', {
-      path: fixture.path,
-      sha256: info.sha256,
-      userConfig: { api_key: 'sk-integration' },
-    })) as { serverId: string };
+      const { serverId } = (await core.rpc.call('mcpb.install', {
+        path: fixture.path,
+        sha256: info.sha256,
+        userConfig: { api_key: 'sk-integration' },
+      })) as { serverId: string };
 
-    const services = core.services;
-    const settings = services.domain!.settings.get();
-    const server = settings.mcpServers.find((entry) => entry.id === serverId) as McpServer;
-    expect(server).toMatchObject({
-      transport: 'stdio',
-      tier: 'developer',
-      source: { kind: 'mcpb', name: 'echo-bundle', version: '1.0.0', sha256: fixture.sha256 },
-      env: { API_KEY: 'secret:env:api_key', STATIC: 'plain' },
-    });
-    expect(JSON.stringify(settings)).not.toContain('sk-integration');
-    expect(services.domain!.secrets.getValue(`mcp:${serverId}:env:api_key`)).toBe('sk-integration');
+      const services = core.services;
+      const settings = await services.domain!.settings.get();
+      const server = settings.mcpServers.find((entry) => entry.id === serverId) as McpServer;
+      expect(server).toMatchObject({
+        transport: 'stdio',
+        tier: 'developer',
+        source: { kind: 'mcpb', name: 'echo-bundle', version: '1.0.0', sha256: fixture.sha256 },
+        env: { API_KEY: 'secret:env:api_key', STATIC: 'plain' },
+      });
+      expect(JSON.stringify(settings)).not.toContain('sk-integration');
+      expect(await services.domain!.secrets.getValue(`mcp:${serverId}:env:api_key`)).toBe(
+        'sk-integration',
+      );
 
-    const mcp = services.mcp!;
-    const tools = await mcp.listTools(server);
-    expect(tools.map((tool) => tool.name).sort()).toEqual(['argv', 'echo', 'read_env']);
-    const echo = await mcp.callTool(server, 'echo', { text: 'hi' });
-    expect(echo.content).toEqual([{ type: 'text', text: 'echo:hi' }]);
-    // The sensitive value reaches the process through the secret placeholder.
-    const env = await mcp.callTool(server, 'read_env', { name: 'API_KEY' });
-    expect(env.content).toEqual([{ type: 'text', text: 'env:sk-integration' }]);
-    const argv = await mcp.callTool(server, 'argv', {});
-    expect(argv.content).toEqual([{ type: 'text', text: 'argv:["lbl"]' }]);
+      const mcp = services.mcp!;
+      const tools = await mcp.listTools(server);
+      expect(tools.map((tool) => tool.name).sort()).toEqual(['argv', 'echo', 'read_env']);
+      const echo = await mcp.callTool(server, 'echo', { text: 'hi' });
+      expect(echo.content).toEqual([{ type: 'text', text: 'echo:hi' }]);
+      // The sensitive value reaches the process through the secret placeholder.
+      const env = await mcp.callTool(server, 'read_env', { name: 'API_KEY' });
+      expect(env.content).toEqual([{ type: 'text', text: 'env:sk-integration' }]);
+      const argv = await mcp.callTool(server, 'argv', {});
+      expect(argv.content).toEqual([{ type: 'text', text: 'argv:["lbl"]' }]);
 
-    const dir = info.installDir;
-    expect(existsSync(dir)).toBe(true);
-    await core.rpc.call('mcp.removeServer', { serverId });
-    expect(existsSync(dir)).toBe(false);
-    expect(services.domain!.secrets.getValue(`mcp:${serverId}:env:api_key`)).toBeNull();
-    expect(services.domain!.settings.get().mcpServers.some((entry) => entry.id === serverId)).toBe(
-      false,
-    );
-  }, 60_000);
+      const dir = info.installDir;
+      expect(existsSync(dir)).toBe(true);
+      await core.rpc.call('mcp.removeServer', { serverId });
+      expect(existsSync(dir)).toBe(false);
+      expect(await services.domain!.secrets.getValue(`mcp:${serverId}:env:api_key`)).toBeNull();
+      expect(
+        (await services.domain!.settings.get()).mcpServers.some((entry) => entry.id === serverId),
+      ).toBe(false);
+    },
+    60_000,
+  );
 
   it('dropping an mcpb server via settings.update also removes its extracted directory', async () => {
     const { core } = await setup();
@@ -146,49 +156,57 @@ describe('mcpb integration', () => {
     await expect(
       core.rpc.call('mcpb.install', { path: mac.path, sha256: mac.sha256 }),
     ).rejects.toThrow(/只支持 plan9/);
-    expect(core.services.domain!.settings.get().mcpServers).toHaveLength(0);
+    expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
   });
 
-  it.skipIf(process.platform === 'win32')('a conversation-started install shows an environment approval card with the full command', async () => {
-    const { core } = await setup();
-    const fixture = await buildMcpbFixture({ dir: await fixtureDir(), manifest });
-    const bot = await makeBot(core, '小包');
-    const conv = await openDirect(core, bot.id);
+  it.skipIf(process.platform === 'win32')(
+    'a conversation-started install shows an environment approval card with the full command',
+    async () => {
+      const { core } = await setup();
+      const fixture = await buildMcpbFixture({ dir: await fixtureDir(), manifest });
+      const bot = await makeBot(core, '小包');
+      const conv = await openDirect(core, bot.id);
 
-    const install = core.rpc.call('mcpb.install', {
-      path: fixture.path,
-      sha256: fixture.sha256,
-      userConfig: { api_key: 'sk-card' },
-      conversationId: conv.id,
-    }) as Promise<{ serverId: string }>;
-    // If an assertion below fails first, the stack closes under this pending call;
-    // its rejection would otherwise surface as an unhandled error and mask the failure.
-    install.catch(() => {});
+      const install = core.rpc.call('mcpb.install', {
+        path: fixture.path,
+        sha256: fixture.sha256,
+        userConfig: { api_key: 'sk-card' },
+        conversationId: conv.id,
+      }) as Promise<{ serverId: string }>;
+      // If an assertion below fails first, the stack closes under this pending call;
+      // its rejection would otherwise surface as an unhandled error and mask the failure.
+      install.catch(() => {});
 
-    const approval = await waitFor(async () => {
-      const list = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
-        approvals: Approval[];
-      };
-      return list.approvals.find((a) => a.kind === 'environment' && a.status === 'pending') ?? null;
-    });
-    const payload = approval.payload as Record<string, unknown>;
-    expect(payload['item']).toBe('mcpb:echo-bundle');
-    expect(payload['source']).toBe(fixture.path);
-    expect(String(payload['reason'])).toContain(
-      `${process.execPath} ${path.join(core.services.paths.toolchainsDir, 'mcpb', 'echo-bundle@1.0.0')}/server/index.cjs lbl`,
-    );
-    expect(String(payload['reason'])).toContain('API_KEY=***');
-    expect(String(payload['reason'])).toContain(fixture.sha256);
-    expect(JSON.stringify(payload)).not.toContain('sk-card');
-    // Nothing is installed while the card is pending.
-    expect(core.services.domain!.settings.get().mcpServers).toHaveLength(0);
+      const approval = await waitFor(async () => {
+        const list = (await core.rpc.call('approvals.list', { conversationId: conv.id })) as {
+          approvals: Approval[];
+        };
+        return (
+          list.approvals.find((a) => a.kind === 'environment' && a.status === 'pending') ?? null
+        );
+      });
+      const payload = approval.payload as Record<string, unknown>;
+      expect(payload['item']).toBe('mcpb:echo-bundle');
+      expect(payload['source']).toBe(fixture.path);
+      expect(String(payload['reason'])).toContain(
+        `${process.execPath} ${path.join(core.services.paths.toolchainsDir, 'mcpb', 'echo-bundle@1.0.0')}/server/index.cjs lbl`,
+      );
+      expect(String(payload['reason'])).toContain('API_KEY=***');
+      expect(String(payload['reason'])).toContain(fixture.sha256);
+      expect(JSON.stringify(payload)).not.toContain('sk-card');
+      // Nothing is installed while the card is pending.
+      expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
 
-    await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
-    const { serverId } = await install;
-    expect(
-      core.services.domain!.settings.get().mcpServers.some((entry) => entry.id === serverId),
-    ).toBe(true);
-  }, 60_000);
+      await core.rpc.call('approvals.decide', { id: approval.id, approve: true });
+      const { serverId } = await install;
+      expect(
+        (await core.services.domain!.settings.get()).mcpServers.some(
+          (entry) => entry.id === serverId,
+        ),
+      ).toBe(true);
+    },
+    60_000,
+  );
 
   it('unattended mode follows D41: the environment-kind card is auto-approved', async () => {
     const { core } = await setup();

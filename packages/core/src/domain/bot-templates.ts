@@ -139,8 +139,8 @@ export class BotTemplateService {
     return this.deps.agentSelectable?.(agentId) ?? true;
   }
 
-  #requireActiveBot(botId: string): Bot {
-    const bot = this.deps.bots.getOrThrow(botId);
+  async #requireActiveBot(botId: string): Promise<Bot> {
+    const bot = await this.deps.bots.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
@@ -150,15 +150,18 @@ export class BotTemplateService {
   // --- export -------------------------------------------------------------------
 
   /** 组装模板（超限抛 INVALID_INPUT，不静默截断）。 */
-  buildTemplate(botId: string): BotTemplate {
-    const bot = this.#requireActiveBot(botId);
+  async buildTemplate(botId: string): Promise<BotTemplate> {
+    const bot = await this.#requireActiveBot(botId);
     const source = bot.profile;
     const profile = sanitizeProfileForTemplate(source);
 
     let avatar: { mime: string; base64: string } | undefined;
     if (avatarKind(source) === 'upload') {
       try {
-        avatar = this.deps.avatars.read(botId, source.identity.avatar!.slice('upload:'.length));
+        avatar = await this.deps.avatars.read(
+          botId,
+          source.identity.avatar!.slice('upload:'.length),
+        );
         if (Buffer.from(avatar.base64, 'base64').byteLength > AVATAR_MAX_BYTES) avatar = undefined;
       } catch (error) {
         // 头像文件已不在磁盘上：跳过内嵌（模板仍可导出，落默认头像）。
@@ -169,10 +172,10 @@ export class BotTemplateService {
 
     const authored: BotTemplateAuthoredSkill[] = [];
     const imported: { name: string; sourceUrl: string | null }[] = [];
-    for (const row of this.deps.skills.rowsForBot(botId)) {
+    for (const row of await this.deps.skills.rowsForBot(botId)) {
       if (row.status === 'draft') continue;
       if (row.kind === 'authored') {
-        const dir = this.deps.skills.dirOf(row);
+        const dir = await this.deps.skills.dirOf(row);
         if (dir === null) continue; // 目录已不在磁盘上（另有 skills.missing 上报）
         authored.push({
           name: row.name,
@@ -181,7 +184,7 @@ export class BotTemplateService {
         });
       } else if (row.kind === 'imported') {
         const library =
-          row.library_id === null ? null : this.deps.skills.libraryGet(row.library_id);
+          row.library_id === null ? null : await this.deps.skills.libraryGet(row.library_id);
         imported.push({ name: row.name, sourceUrl: library?.source_url ?? null });
       }
     }
@@ -287,10 +290,10 @@ export class BotTemplateService {
   }
 
   /** 导出确认页摘要。 */
-  preview(botId: string): BotsTemplatePreviewOutput {
-    const bot = this.#requireActiveBot(botId);
+  async preview(botId: string): Promise<BotsTemplatePreviewOutput> {
+    const bot = await this.#requireActiveBot(botId);
     const source = bot.profile;
-    const template = this.buildTemplate(botId);
+    const template = await this.buildTemplate(botId);
     return {
       name: source.identity.name,
       bio: source.identity.bio,
@@ -320,15 +323,15 @@ export class BotTemplateService {
   }
 
   /** 序列化并原子写入目标路径（保存对话框选出的位置）。 */
-  exportTo(
+  async exportTo(
     botId: string,
     target: string,
-  ): {
+  ): Promise<{
     path: string;
     bytes: number;
     counts: { authoredSkills: number; importedSkills: number; hasAvatar: boolean };
-  } {
-    const template = this.buildTemplate(botId);
+  }> {
+    const template = await this.buildTemplate(botId);
     const text = JSON.stringify(template, null, 2);
     const bytes = Buffer.byteLength(text, 'utf8');
     if (bytes > BOT_TEMPLATE_LIMITS.jsonBytes) {
@@ -460,9 +463,9 @@ export class BotTemplateService {
       }
       await this.deps.skills.promoteAuthored({ botId, name: skill.name, draftDir: staging });
       if (skill.status === 'active') {
-        this.deps.skills.activateAuthored(botId, skill.name);
+        await this.deps.skills.activateAuthored(botId, skill.name);
       } else {
-        this.deps.skills.parkAuthored(botId, skill.name, '从模板导入，默认停用');
+        await this.deps.skills.parkAuthored(botId, skill.name, '从模板导入，默认停用');
       }
       return skill.status;
     } finally {
@@ -480,18 +483,18 @@ export class BotTemplateService {
     const profile = profileForImport(template, (id) => this.#agentSelectable(id));
     // 分类随模板走（顶层字段，不进 Profile）；旧模板没有这一项 → 未分类，
     // 由消费方回退画像关键词判断。
-    const bot = this.deps.bots.create(profile, {
+    const bot = await this.deps.bots.create(profile, {
       ...(template.kind !== undefined ? { kind: template.kind } : {}),
     });
 
     // 强调色独立于头像：先写列（模板里没带就用预置头像内嵌色 / 默认）。
     if (template.accentColor !== undefined) {
-      this.deps.bots.setAccentColor(bot.id, template.accentColor);
+      await this.deps.bots.setAccentColor(bot.id, template.accentColor);
     }
 
     if (template.avatar !== undefined) {
       try {
-        this.deps.avatars.upload(
+        await this.deps.avatars.upload(
           bot.id,
           template.avatar.mime,
           Buffer.from(template.avatar.base64, 'base64'),
@@ -503,11 +506,11 @@ export class BotTemplateService {
     }
     // 遮罩形状单独一列（不在 Profile 里），建完 Bot 再写；上传失败时写了也无害。
     if (template.avatar !== undefined && template.avatarMask === 'rounded') {
-      this.deps.bots.setAvatarMask(bot.id, template.avatarMask);
+      await this.deps.bots.setAvatarMask(bot.id, template.avatarMask);
     }
     // 内边距同遮罩：单独一列，缺省 0 不写。
     if (template.avatar !== undefined && (template.avatarPadding ?? 0) > 0) {
-      this.deps.bots.setAvatarPadding(bot.id, template.avatarPadding!);
+      await this.deps.bots.setAvatarPadding(bot.id, template.avatarPadding!);
     }
 
     const installedSkills: { name: string; status: 'active' | 'disabled' }[] = [];

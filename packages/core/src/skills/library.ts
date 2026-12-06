@@ -123,14 +123,14 @@ export class SkillImporter {
       conversationId: request.conversationId,
       loopType: 'host',
     };
-    const approval = this.#deps.approvals.submitNonBlocking(
+    const approval = await this.#deps.approvals.submitNonBlocking(
       identity,
       'skill_import',
       payload as Record<string, unknown>,
-      (outcome) => {
+      async (outcome) => {
         if (outcome.decision === 'approved') {
           try {
-            this.commit(prepared);
+            await this.commit(prepared);
           } catch (error) {
             // The approval row already says "approved" — surface the failed
             // finalize instead of swallowing it (BR-P08-004): the card's
@@ -143,7 +143,7 @@ export class SkillImporter {
               'skill import finalize failed',
             );
             try {
-              this.#deps.approvals.fail(outcome.approval.id, `技能导入落位失败：${reason}`);
+              await this.#deps.approvals.fail(outcome.approval.id, `技能导入落位失败：${reason}`);
             } catch (failError) {
               this.#deps.logger.error(
                 {
@@ -243,10 +243,21 @@ export class SkillImporter {
       const contentHash = hashDirectory(skillDir);
       // Identical content already in the library: approving reuses it (the
       // library entry is immutable) and only adds the bot's reference.
-      const existing = this.#deps.skills.libraryByNameAndHash(scan.name, contentHash);
-      const missingDeps = this.#deps.environment
-        ? scan.runtimeDeps.filter((dep) => !this.#deps.environment!.depAvailable(dep))
-        : [];
+      const existing = await this.#deps.skills.libraryByNameAndHash(scan.name, contentHash);
+      const environment = this.#deps.environment;
+      const missingDeps =
+        environment === undefined
+          ? []
+          : (
+              await Promise.all(
+                scan.runtimeDeps.map(async (dep) => ({
+                  dep,
+                  available: await environment.depAvailable(dep),
+                })),
+              )
+            )
+              .filter((entry) => !entry.available)
+              .map((entry) => entry.dep);
 
       const payload = skillImportApprovalPayloadSchema.parse({
         sourceUrl: request.sourceUrl,
@@ -306,8 +317,8 @@ export class SkillImporter {
   }
 
   /** 批准后落位：staging 内容入只读库并为 Bot 安装，最后清 staging。 */
-  commit(prepared: PreparedImport): void {
-    this.#deps.skills.installImported({
+  async commit(prepared: PreparedImport): Promise<void> {
+    await this.#deps.skills.installImported({
       botId: prepared.botId,
       conversationId: prepared.conversationId,
       name: prepared.scan.name,

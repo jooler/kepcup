@@ -47,7 +47,7 @@ function setup(
     logger,
     redact: (text) => text,
     appVersion: '1.0.0',
-    resolveLaunch: () => ({ command: 'unused', args: [], env: {} }),
+    resolveLaunch: async () => ({ command: 'unused', args: [], env: {} }),
     spawn: fakeAgentSpawner({ [FAKE.id]: scripts }, started) as never,
   });
   hosts.push(host);
@@ -82,9 +82,12 @@ describe('isSessionNotFound', () => {
     expect(isSessionNotFound({ code: -32002 })).toBe(true);
     expect(isSessionNotFound({ code: -32002, message: 'session not found' })).toBe(true);
     expect(
-      isSessionNotFound({ code: -32602 }, {
-        sessionNotFound: (error) => (error as { code: number }).code === -32602,
-      }),
+      isSessionNotFound(
+        { code: -32602 },
+        {
+          sessionNotFound: (error) => (error as { code: number }).code === -32602,
+        },
+      ),
     ).toBe(true);
     expect(isSessionNotFound({ code: -32602 })).toBe(false);
     expect(isSessionNotFound({ code: -32000 })).toBe(false);
@@ -203,11 +206,7 @@ describe('turn stall watchdog (D118)', () => {
     let decideApplied = false;
     const { engine, spec } = setup(
       {
-        turns: [
-          agentTurn()
-            .permission('t1', '跑一条命令')
-            .sleep(60_000),
-        ],
+        turns: [agentTurn().permission('t1', '跑一条命令').sleep(60_000)],
       },
       {
         turnStallMs: 80,
@@ -247,7 +246,9 @@ describe('one transparent retry (D118)', () => {
           ...base,
           external: {
             ...base.external!,
-            onSession: (agentSessionId, mode) => sessions.push({ id: agentSessionId, mode }),
+            onSession: (agentSessionId, mode) => {
+              sessions.push({ id: agentSessionId, mode });
+            },
           },
         }),
       },
@@ -280,10 +281,7 @@ describe('one transparent retry (D118)', () => {
 
   it('retries a prompt-level session-not-found once, in the same process', async () => {
     const { engine, started, spec } = setup({
-      turns: [
-        agentTurn().fail(-32002, 'session not found'),
-        agentTurn().text('换个会话成功'),
-      ],
+      turns: [agentTurn().fail(-32002, 'session not found'), agentTurn().text('换个会话成功')],
     });
     const outcome = await engine.startRun(spec()).done;
     expect(outcome).toMatchObject({ status: 'completed', finalText: '换个会话成功' });

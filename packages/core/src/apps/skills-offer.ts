@@ -40,10 +40,10 @@ export interface SkillsOfferDeps {
   importer: Pick<SkillImporter, 'import'>;
   approvals: Pick<ApprovalsService, 'list'>;
   bots: {
-    get(id: string): Bot | null;
-    listAppConnectionHolders(connectionId: string): Bot[];
+    get(id: string): Promise<Bot | null>;
+    listAppConnectionHolders(connectionId: string): Promise<Bot[]>;
   };
-  conversations: { openDirect(botId: string): { conversation: { id: string } } };
+  conversations: { openDirect(botId: string): Promise<{ conversation: { id: string } }> };
   events: Pick<EventBus<CoreEventsMap>, 'emit' | 'on'>;
   logger: Pick<CoreLogger, 'warn'>;
   clock: Clock;
@@ -114,10 +114,10 @@ export class AppSkillsOffers {
   /** 订阅连接流程：`done` 后提示（幂等；重复调用无副作用）。 */
   start(): void {
     if (this.#unsubscribe !== null) return;
-    this.#unsubscribe = this.#deps.events.on('apps.connect_flow', (payload) => {
+    this.#unsubscribe = this.#deps.events.on('apps.connect_flow', async (payload) => {
       if (payload.phase !== 'done' || payload.connectionId === undefined) return;
       try {
-        this.offerAfterConnect(payload.connectionId);
+        await this.offerAfterConnect(payload.connectionId);
       } catch (error) {
         this.#deps.logger.warn(
           { connectionId: payload.connectionId, err: String(error) },
@@ -133,12 +133,12 @@ export class AppSkillsOffers {
   }
 
   /** 某连接下各被授权 Bot 还缺的随附技能；没有目录条目 / 没有声明 / 没有缺的 → `bots` 为空。 */
-  offersFor(connectionId: string): AppsSkillsOffers {
-    const row = this.#deps.store.get(connectionId);
+  async offersFor(connectionId: string): Promise<AppsSkillsOffers> {
+    const row = await this.#deps.store.get(connectionId);
     if (row === null) {
       throw new AppError('NOT_FOUND', `连接 ${connectionId} 不存在`);
     }
-    const entry = this.#deps.catalog.get(row.connectorId);
+    const entry = await this.#deps.catalog.get(row.connectorId);
     const base = {
       connectionId,
       connectorId: row.connectorId,
@@ -146,22 +146,30 @@ export class AppSkillsOffers {
     };
     if (entry === null) return { ...base, bots: [] };
     // 名字与目录声明不符的技能（条目有误）不再提示；已装的同名技能按「已装」处理。
-    const holders = this.#deps.bots.listAppConnectionHolders(connectionId).map((bot) => ({
-      botId: bot.id,
-      botName: bot.name,
-      installed: this.#installedNames(bot.id),
-      skipped: new Set(
-        declaredSkills(entry)
-          .filter((skill) => this.#mismatched.has(mismatchKey(row.connectorId, skill)))
-          .map((skill) => skill.name),
-      ),
-    }));
+    const holders: Array<{
+      botId: string;
+      botName: string;
+      installed: ReadonlySet<string>;
+      skipped: ReadonlySet<string>;
+    }> = [];
+    for (const bot of await this.#deps.bots.listAppConnectionHolders(connectionId)) {
+      holders.push({
+        botId: bot.id,
+        botName: bot.name,
+        installed: await this.#installedNames(bot.id),
+        skipped: new Set(
+          declaredSkills(entry)
+            .filter((skill) => this.#mismatched.has(mismatchKey(row.connectorId, skill)))
+            .map((skill) => skill.name),
+        ),
+      });
+    }
     return { ...base, bots: missingSkillsByBot(entry, holders) };
   }
 
   /** 连接完成后：有缺技能的 Bot 才推送一次 `apps.skills_offer`。 */
-  offerAfterConnect(connectionId: string): boolean {
-    const offers = this.offersFor(connectionId);
+  async offerAfterConnect(connectionId: string): Promise<boolean> {
+    const offers = await this.offersFor(connectionId);
     if (offers.bots.length === 0) return false;
     const union = new Map<string, AppSkillOfferItem>();
     for (const bot of offers.bots) for (const skill of bot.skills) union.set(skill.name, skill);
@@ -185,15 +193,19 @@ export class AppSkillsOffers {
     names?: readonly string[] | undefined;
   }): Promise<AppsSkillsInstallOutput> {
     const { catalog, store, bots, approvals } = this.#deps;
-    const row = store.get(input.connectionId);
+    const row = await store.get(input.connectionId);
     if (row === null) throw new AppError('NOT_FOUND', `连接 ${input.connectionId} 不存在`);
-    const entry = catalog.get(row.connectorId);
+    const entry = await catalog.get(row.connectorId);
     if (entry === null) {
       throw new AppError('NOT_FOUND', '该应用已不在目录中，无法安装随附技能');
     }
-    const bot = bots.get(input.botId);
+    const bot = await bots.get(input.botId);
     if (bot === null) throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
-    if (!bots.listAppConnectionHolders(input.connectionId).some((holder) => holder.id === bot.id)) {
+    if (
+      !(await bots.listAppConnectionHolders(input.connectionId)).some(
+        (holder) => holder.id === bot.id,
+      )
+    ) {
       throw new AppError(
         'INVALID_INPUT',
         '该 Bot 没有被授权使用这个应用连接，不能为它安装随附技能',
@@ -201,7 +213,7 @@ export class AppSkillsOffers {
     }
     const declared = declaredSkills(entry);
     const declaredByName = new Map(declared.map((skill) => [skill.name, skill]));
-    const installed = this.#installedNames(bot.id);
+    const installed = await this.#installedNames(bot.id);
     let wanted: ConnectorSkill[];
     if (input.names === undefined) {
       wanted = declared.filter((skill) => !installed.has(skill.name));
@@ -216,7 +228,7 @@ export class AppSkillsOffers {
       }
     }
 
-    const conversationId = this.#deps.conversations.openDirect(bot.id).conversation.id;
+    const conversationId = (await this.#deps.conversations.openDirect(bot.id)).conversation.id;
     const results: AppsSkillsInstallOutput['results'] = [];
     for (const skill of wanted) {
       if (installed.has(skill.name)) {
@@ -238,17 +250,15 @@ export class AppSkillsOffers {
       }
       const sourceUrl = this.#deps.resolveSource?.(skill.source) ?? skill.source;
       // 同来源的卡已在等用户：不重复提交。
-      const pending = approvals
-        .list(conversationId)
-        .find(
-          (approval) =>
-            approval.kind === 'skill_import' &&
-            approval.status === 'pending' &&
-            approval.botId === bot.id &&
-            approval.payload['sourceUrl'] === sourceUrl &&
-            (skill.subdirectory === undefined ||
-              approval.payload['subdirectory'] === skill.subdirectory),
-        );
+      const pending = (await approvals.list(conversationId)).find(
+        (approval) =>
+          approval.kind === 'skill_import' &&
+          approval.status === 'pending' &&
+          approval.botId === bot.id &&
+          approval.payload['sourceUrl'] === sourceUrl &&
+          (skill.subdirectory === undefined ||
+            approval.payload['subdirectory'] === skill.subdirectory),
+      );
       if (pending !== undefined) {
         results.push({ name: skill.name, status: 'pending', approvalId: pending.id });
         continue;
@@ -299,7 +309,7 @@ export class AppSkillsOffers {
     return { results };
   }
 
-  #installedNames(botId: string): Set<string> {
-    return new Set(this.#deps.skills.listForBot(botId).map((skill) => skill.name));
+  async #installedNames(botId: string): Promise<Set<string>> {
+    return new Set((await this.#deps.skills.listForBot(botId)).map((skill) => skill.name));
   }
 }

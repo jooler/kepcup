@@ -13,6 +13,8 @@ import {
 } from '@kepcup/testkit';
 import type { Run } from '@kepcup/shared';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1a WP2 回归：任务结算唤醒的对话轮**继承**发起轮的协作回合（修复
  * 「任务唤醒不带回合、隔任务即新开」的缺口），且绑定在唤醒时解析——发起
@@ -42,16 +44,15 @@ function systemText(request: MockChatRequest): string {
 const isBot = (name: string) => (request: MockChatRequest) =>
   systemText(request).includes(`名字：${name}`);
 
-function runsOf(core: CoreHarness, conversationId: string): Run[] {
+async function runsOf(core: CoreHarness, conversationId: string): Promise<Run[]> {
   const domain = core.services.domain!;
-  return domain.runs
-    .listByConversation(conversationId, 100)
+  return (await domain.runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'turn')
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
 
 function episodesOf(core: CoreHarness, conversationId: string) {
-  return core.services.mainDb!
+  return rawMain(core.services)
     .prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as Array<{
     id: string;
@@ -71,10 +72,13 @@ describe('任务结算唤醒继承协作回合', () => {
 
     llm.script('mock-main', [
       // A's turn (user @): mentions B.
-      step().inTurn().expect(isBot('阿甲')).replyToolCall('send_message', {
-        text: '请阿乙处理',
-        mention_bot_ids: [b.id],
-      }),
+      step()
+        .inTurn()
+        .expect(isBot('阿甲'))
+        .replyToolCall('send_message', {
+          text: '请阿乙处理',
+          mention_bot_ids: [b.id],
+        }),
       step().inTurn().expect(isBot('阿甲')).replyText('甲已安排'),
       // B's episode turn (bot_mention): starts a task, then acks.
       step().inTurn().expect(isBot('阿乙')).replyToolCall('start_task', {
@@ -87,10 +91,13 @@ describe('任务结算唤醒继承协作回合', () => {
       // The task itself.
       step().inTask().replyText('TASK-DONE 结果'),
       // B's woken turn (task result): @s A back, then relays.
-      step().inTurn().expect(isBot('阿乙')).replyToolCall('send_message', {
-        text: '阿甲请复核',
-        mention_bot_ids: [a.id],
-      }),
+      step()
+        .inTurn()
+        .expect(isBot('阿乙'))
+        .replyToolCall('send_message', {
+          text: '阿甲请复核',
+          mention_bot_ids: [a.id],
+        }),
       step().inTurn().expect(isBot('阿乙')).replyText('结果已出'),
       // A's second turn (bot_mention, hop 2).
       step().inTurn().expect(isBot('阿甲')).replyText('甲复核完毕'),
@@ -100,10 +107,11 @@ describe('任务结算唤醒继承协作回合', () => {
 
     const runs = await waitFor(
       async () => {
-        const all = runsOf(core, conv.id);
+        const all = await runsOf(core, conv.id);
         const aRuns = all.filter((run) => run.botId === a.id);
         const bRuns = all.filter((run) => run.botId === b.id);
-        return aRuns.length === 2 && bRuns.length === 2 &&
+        return aRuns.length === 2 &&
+          bRuns.length === 2 &&
           all.every((run) => run.status === 'completed')
           ? all
           : null;
@@ -124,9 +132,9 @@ describe('任务结算唤醒继承协作回合', () => {
     // B's bot_mention turn: hop 1.
     expect(bRuns[0]).toMatchObject({ episodeId, episodeHop: 1, triggerReason: 'bot_mention' });
     // The task run itself is NOT bound to the episode.
-    const task = core.services
-      .domain!.runs.listByConversation(conv.id, 100)
-      .find((run) => run.loopType === 'task')!;
+    const task = (await core.services.domain!.runs.listByConversation(conv.id, 100)).find(
+      (run) => run.loopType === 'task',
+    )!;
     expect(task.originRunId).toBe(bRuns[0]!.id);
     expect(task.episodeId).toBeNull();
     // The task-woken turn inherits the SAME episode at B's hop — not a new one.
@@ -159,7 +167,7 @@ describe('任务结算唤醒继承协作回合', () => {
 
     const aRuns = await waitFor(
       async () => {
-        const runs = runsOf(core, conv.id).filter((run) => run.botId === a.id);
+        const runs = (await runsOf(core, conv.id)).filter((run) => run.botId === a.id);
         return runs.length === 2 && runs.every((run) => run.status === 'completed') ? runs : null;
       },
       { label: "A's two turns completed", timeoutMs: 30_000 },
@@ -171,6 +179,8 @@ describe('任务结算唤醒继承协作回合', () => {
     expect(aRuns[1]).toMatchObject({ triggerReason: 'task', episodeId: null });
     expect(episodesOf(core, conv.id)).toHaveLength(0);
     // Sanity: no bot message from A besides the ack/relay; nothing else ran.
-    expect((await listMessages(core, conv.id)).filter((m) => m.senderBotId === b.id)).toHaveLength(0);
+    expect((await listMessages(core, conv.id)).filter((m) => m.senderBotId === b.id)).toHaveLength(
+      0,
+    );
   }, 40_000);
 });

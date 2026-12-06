@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
@@ -62,38 +63,38 @@ describe('main 0046 memo sort key', () => {
     expect(row.updated_at).toBe(500);
 
     const indexSql = (
-      db.prepare("select sql from sqlite_master where type = 'index' and name = 'memos_live'").get() as
-        | { sql: string }
-        | undefined
+      db
+        .prepare("select sql from sqlite_master where type = 'index' and name = 'memos_live'")
+        .get() as { sql: string } | undefined
     )?.sql;
     // 0063 之后 live 排序改按 position（拖拽顺序），索引随之重建；sort_at 列保留。
     expect(indexSql).toContain('position');
     db.close();
   });
 
-  it('迁移后新备忘按排序键排序，改正文不换位', () => {
+  it('迁移后新备忘按排序键排序，改正文不换位', async () => {
     const db = openMainDb();
     runMigrations(db, migrationsUrl('main'));
     let now = 1_000;
     const clock: Clock = { now: () => now };
-    const store = new MemoStore(db, clock);
+    const store = new MemoStore(createSqliteDatabase(db), clock);
 
-    const a = store.insert({ body: 'a', source: 'user' });
+    const a = await store.insert({ body: 'a', source: 'user' });
     now = 2_000;
-    const b = store.insert({ body: 'b', source: 'user' });
-    expect(store.list().map((m) => m.id)).toEqual([b.id, a.id]);
+    const b = await store.insert({ body: 'b', source: 'user' });
+    expect((await store.list()).map((m) => m.id)).toEqual([b.id, a.id]);
 
     now = 3_000;
-    store.update(a.id, { body: 'a 改过' });
+    await store.update(a.id, { body: 'a 改过' });
     // 改正文只动 updated_at，排序键不动 → 位置不变。
-    expect(store.list().map((m) => m.id)).toEqual([b.id, a.id]);
-    expect(store.get(a.id)).toMatchObject({ updatedAt: 3_000, sortAt: 1_000 });
+    expect((await store.list()).map((m) => m.id)).toEqual([b.id, a.id]);
+    expect(await store.get(a.id)).toMatchObject({ updatedAt: 3_000, sortAt: 1_000 });
 
     // 置顶才动排序键：提到置顶组最前。
     now = 4_000;
-    store.update(a.id, { pinned: true });
-    expect(store.list().map((m) => m.id)).toEqual([a.id, b.id]);
-    expect(store.get(a.id)?.sortAt).toBe(4_000);
+    await store.update(a.id, { pinned: true });
+    expect((await store.list()).map((m) => m.id)).toEqual([a.id, b.id]);
+    expect((await store.get(a.id))?.sortAt).toBe(4_000);
     db.close();
   });
 });

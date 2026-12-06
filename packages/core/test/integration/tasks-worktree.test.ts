@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +24,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 import type { RunIdentity } from '../../src/agent/types.js';
+
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * D140-4 worktree isolation end to end (real git repositories, real core):
@@ -35,9 +45,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(
-  options: Parameters<typeof createTestStack>[0] = {},
-): Promise<TestStack> {
+async function start(options: Parameters<typeof createTestStack>[0] = {}): Promise<TestStack> {
   const stack = await createTestStack(options);
   stacks.push(stack);
   return stack;
@@ -93,18 +101,18 @@ function turnIdentity(botId: string, conversationId: string): RunIdentity {
 const isTaskRequest = (marker: string) => (req: MockChatRequest) =>
   req.lastUserText().includes('<task_brief') && req.lastUserText().includes(marker);
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
-function viewOf(stack: TestStack, id: string): TaskView | null {
+async function viewOf(stack: TestStack, id: string): Promise<TaskView | null> {
   return host(stack).view(id);
 }
 
 function waitStatus(stack: TestStack, id: string, status: Run['status'], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && run.status === status ? run : null;
     },
     { label, timeoutMs: 30_000 },
@@ -114,10 +122,10 @@ function waitStatus(stack: TestStack, id: string, status: Run['status'], label: 
 /** Workdir switch is blocked while a turn or task is still active. */
 function waitConversationIdle(stack: TestStack, conversationId: string) {
   return waitFor(
-    () => {
-      const active = domain(stack)
-        .runs.listActiveByConversation(conversationId)
-        .filter((run) => run.loopType === 'turn' || run.loopType === 'task');
+    async () => {
+      const active = (await domain(stack).runs.listActiveByConversation(conversationId)).filter(
+        (run) => run.loopType === 'turn' || run.loopType === 'task',
+      );
       return active.length === 0 ? true : null;
     },
     { label: 'no active turn or task', timeoutMs: 30_000 },
@@ -172,7 +180,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().inTurn().replyText('收到'),
     ]);
 
-    const started = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '隔离',
       instruction: 'TASK-WT',
       sourceMessageIds: [],
@@ -192,20 +200,23 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(readFileSync(path.join(run.worktreePath!, 'README.md'), 'utf8')).toBe(
       '# pending work\n',
     );
-    expect(run.worktreeBase).not.toBe(
-      git(repo, ['rev-parse', 'HEAD']).trim(),
-    );
+    expect(run.worktreeBase).not.toBe(git(repo, ['rev-parse', 'HEAD']).trim());
     // The write landed only in the tree; the workdir is untouched.
-    expect(readFileSync(path.join(run.worktreePath!, 'tree-only.ts'), 'utf8')).toContain('isolated');
+    expect(readFileSync(path.join(run.worktreePath!, 'tree-only.ts'), 'utf8')).toContain(
+      'isolated',
+    );
     expect(existsSync(path.join(workdir, 'tree-only.ts'))).toBe(false);
     // The view projects the tree.
-    const view = viewOf(stack, started.taskId)!;
+    const view = (await viewOf(stack, started.taskId))!;
     expect(view.cwdKind).toBe('worktree');
     expect(view.worktreePath).toBe(run.worktreePath);
     // The changes produce the apply card; the state settles on `pending`.
-    await waitFor(() => (viewOf(stack, started.taskId)?.applyState === 'pending' ? true : null), {
-      label: 'apply state pending',
-    });
+    await waitFor(
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'pending' ? true : null),
+      {
+        label: 'apply state pending',
+      },
+    );
     expect(view.taskId).toBe(started.taskId);
 
     // The runtime projects the two roots: commands run in the tree, the
@@ -217,7 +228,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       conversationId: conv.id,
       loopType: 'task',
     };
-    const info = runtime.policyInfo(taskIdentity)!;
+    const info = (await runtime.policyInfo(taskIdentity))!;
     expect(info.cwd).toBe(run.worktreePath);
     expect(info.worktree?.path).toBe(run.worktreePath);
     expect(info.worktree?.gitObjectsDir).toBe(path.join(workdir, '.git', 'objects'));
@@ -225,7 +236,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       true,
     );
     expect(info.hasLease).toBe(false);
-    expect(runtime.taskWorktreePath(taskIdentity)).toBe(run.worktreePath);
+    expect(await runtime.taskWorktreePath(taskIdentity)).toBe(run.worktreePath);
     // git_remote is refused for a worktree task (detached HEAD).
     await expect(
       runtime.gitRemote(
@@ -262,7 +273,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().inTurn().replyText('收到'),
       step().inTurn().replyText('收到'),
     ]);
-    const isolated = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const isolated = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '隔离',
       instruction: 'TASK-ISO',
       sourceMessageIds: [],
@@ -270,8 +281,8 @@ describeIsolation('D140-4 worktree isolation', () => {
       isolation: 'worktree',
     });
     const isoRun = await waitFor(
-      () => {
-        const run = runOf(stack, isolated.taskId);
+      async () => {
+        const run = await runOf(stack, isolated.taskId);
         return run.status === 'running' && run.worktreePath !== null ? run : null;
       },
       { label: 'isolated task running', timeoutMs: 30_000 },
@@ -281,7 +292,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       timeoutMs: 30_000,
     });
 
-    const main = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const main = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '主目录',
       instruction: 'TASK-MAIN',
       sourceMessageIds: [],
@@ -290,7 +301,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     // It completes while the isolated task is still held → no lease queueing.
     await waitStatus(stack, main.taskId, 'completed', 'main task completed in parallel');
     expect(readFileSync(path.join(workdir, 'main.ts'), 'utf8')).toBe('main\n');
-    expect(runOf(stack, isolated.taskId).status).toBe('running');
+    expect((await runOf(stack, isolated.taskId)).status).toBe('running');
     llm.releaseAll();
     await waitStatus(stack, isolated.taskId, 'completed', 'isolated task completed');
   }, 90_000);
@@ -309,7 +320,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().expect(isTaskRequest('TASK-APPLY')).replyText('完成'),
       step().inTurn().replyText('收到'),
     ]);
-    const started = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '应用',
       instruction: 'TASK-APPLY',
       sourceMessageIds: [],
@@ -326,17 +337,20 @@ describeIsolation('D140-4 worktree isolation', () => {
       insertions: number;
     };
     expect(payload.workdirPath).toBe(workdir);
-    expect(payload.worktreePath).toBe(runOf(stack, started.taskId).worktreePath);
+    expect(payload.worktreePath).toBe((await runOf(stack, started.taskId)).worktreePath);
     expect(payload.files).toEqual(['applied.ts']);
     expect(payload.fileCount).toBe(1);
     expect(payload.insertions).toBe(1);
-    await waitFor(() => (viewOf(stack, started.taskId)?.applyState === 'pending' ? true : null), {
-      label: 'apply state pending',
-    });
+    await waitFor(
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'pending' ? true : null),
+      {
+        label: 'apply state pending',
+      },
+    );
 
     await core.rpc.call('approvals.decide', { id: card.id, approve: true });
     await waitFor(
-      () => (viewOf(stack, started.taskId)?.applyState === 'applied' ? true : null),
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'applied' ? true : null),
       { label: 'apply state applied', timeoutMs: 30_000 },
     );
     expect(readFileSync(path.join(workdir, 'applied.ts'), 'utf8')).toContain('applied');
@@ -358,7 +372,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().expect(isTaskRequest('TASK-CONFLICT')).replyText('完成'),
       step().inTurn().replyText('收到'),
     ]);
-    const started = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '冲突',
       instruction: 'TASK-CONFLICT',
       sourceMessageIds: [],
@@ -373,7 +387,7 @@ describeIsolation('D140-4 worktree isolation', () => {
 
     await core.rpc.call('approvals.decide', { id: card.id, approve: true });
     await waitFor(
-      () => (viewOf(stack, started.taskId)?.applyState === 'conflict' ? true : null),
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'conflict' ? true : null),
       { label: 'apply state conflict', timeoutMs: 30_000 },
     );
     expect(readFileSync(path.join(workdir, 'README.md'), 'utf8')).toBe('# base\nuser edit\n');
@@ -400,7 +414,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().expect(isTaskRequest('TASK-DENY')).replyText('完成'),
       step().inTurn().replyText('收到'),
     ]);
-    const started = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '拒绝',
       instruction: 'TASK-DENY',
       sourceMessageIds: [],
@@ -411,9 +425,12 @@ describeIsolation('D140-4 worktree isolation', () => {
     const card = await waitWorktreeApply(stack, conv.id, started.taskId);
     const worktreePath = (card.payload as { worktreePath: string }).worktreePath;
     await core.rpc.call('approvals.decide', { id: card.id, approve: false });
-    await waitFor(() => (viewOf(stack, started.taskId)?.applyState === 'kept' ? true : null), {
-      label: 'apply state kept',
-    });
+    await waitFor(
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'kept' ? true : null),
+      {
+        label: 'apply state kept',
+      },
+    );
     expect(existsSync(worktreePath)).toBe(true);
     expect(existsSync(path.join(workdir, 'denied.ts'))).toBe(false);
 
@@ -427,7 +444,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().expect(isTaskRequest('TASK-UNATTENDED')).replyText('完成'),
       step().inTurn().replyText('收到'),
     ]);
-    const second = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const second = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '无人值守',
       instruction: 'TASK-UNATTENDED',
       sourceMessageIds: [],
@@ -438,10 +455,11 @@ describeIsolation('D140-4 worktree isolation', () => {
     const unattendedCard = await waitWorktreeApply(stack, conv.id, second.taskId);
     expect(unattendedCard.autoApproved).toBe(false);
     await waitFor(
-      () =>
-        (viewOf(stack, second.taskId)?.applyState === 'pending' && !existsSync(path.join(workdir, 'unattended.ts'))
+      async () =>
+        (await viewOf(stack, second.taskId))?.applyState === 'pending' &&
+        !existsSync(path.join(workdir, 'unattended.ts'))
           ? true
-          : null),
+          : null,
       { label: 'unattended card left pending', timeoutMs: 30_000 },
     );
     domain(stack).unattended.disable('测试结束');
@@ -469,22 +487,25 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().inTurn().replyText('收到'),
       step().inTurn().replyText('收到'),
     ]);
-    const main = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const main = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '主目录占用',
       instruction: 'TASK-BUSY-MAIN',
       sourceMessageIds: [],
       writes: true,
     });
-    await waitFor(() => (runOf(stack, main.taskId).status === 'running' ? true : null), {
-      label: 'main workdir task running',
-      timeoutMs: 30_000,
-    });
+    await waitFor(
+      async () => ((await runOf(stack, main.taskId)).status === 'running' ? true : null),
+      {
+        label: 'main workdir task running',
+        timeoutMs: 30_000,
+      },
+    );
     await waitFor(() => (existsSync(path.join(workdir, 'main.ts')) ? true : null), {
       label: 'main workdir write landed',
       timeoutMs: 30_000,
     });
 
-    const isolated = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const isolated = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '隔离',
       instruction: 'TASK-BUSY-WT',
       sourceMessageIds: [],
@@ -494,7 +515,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     await waitStatus(stack, isolated.taskId, 'completed', 'isolated task completed');
     const card = await waitWorktreeApply(stack, conv.id, isolated.taskId);
     const payload = card.payload as { worktreePath: string };
-    expect(runOf(stack, main.taskId).status).toBe('running');
+    expect((await runOf(stack, main.taskId)).status).toBe('running');
 
     await core.rpc.call('approvals.decide', { id: card.id, approve: true });
     const failed = await waitFor(
@@ -512,10 +533,13 @@ describeIsolation('D140-4 worktree isolation', () => {
     // interrupted.
     expect(existsSync(path.join(workdir, 'wt.ts'))).toBe(false);
     expect(readFileSync(path.join(payload.worktreePath, 'wt.ts'), 'utf8')).toBe('wt\n');
-    expect(runOf(stack, main.taskId).status).toBe('running');
-    await waitFor(() => (viewOf(stack, isolated.taskId)?.applyState === 'kept' ? true : null), {
-      label: 'apply state kept after the refusal',
-    });
+    expect((await runOf(stack, main.taskId)).status).toBe('running');
+    await waitFor(
+      async () => ((await viewOf(stack, isolated.taskId))?.applyState === 'kept' ? true : null),
+      {
+        label: 'apply state kept after the refusal',
+      },
+    );
 
     llm.releaseAll();
     await waitStatus(stack, main.taskId, 'completed', 'main task completed');
@@ -533,7 +557,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().inTurn().replyText('收到'),
       step().inTurn().replyText('收到'),
     ]);
-    const first = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const first = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '重试',
       instruction: 'TASK-RETRY',
       sourceMessageIds: [],
@@ -541,26 +565,29 @@ describeIsolation('D140-4 worktree isolation', () => {
       isolation: 'worktree',
     });
     const firstRun = await waitFor(
-      () => {
-        const run = runOf(stack, first.taskId);
+      async () => {
+        const run = await runOf(stack, first.taskId);
         return run.status === 'running' && run.worktreePath !== null ? run : null;
       },
       { label: 'first worktree task running', timeoutMs: 30_000 },
     );
     // Force a failure (no changes in the tree → no apply card). The held model
     // call is released so its provider slot does not delay the retry.
-    host(stack).settle(first.taskId, { status: 'failed', error: 'boom' });
+    await host(stack).settle(first.taskId, { status: 'failed', error: 'boom' });
     llm.releaseAll();
-    await waitFor(() => (runOf(stack, first.taskId).status === 'failed' ? true : null), {
-      label: 'first task failed',
-    });
+    await waitFor(
+      async () => ((await runOf(stack, first.taskId)).status === 'failed' ? true : null),
+      {
+        label: 'first task failed',
+      },
+    );
     // The user commits in the meantime: the retry must start from the NEW HEAD.
     writeFileSync(path.join(workdir, 'README.md'), '# base\nuser commit\n');
     git(workdir, ['add', '-A']);
     git(workdir, ['commit', '-q', '-m', 'user work between attempts']);
     const headBeforeRetry = git(workdir, ['rev-parse', 'HEAD']).trim();
     expect(headBeforeRetry).not.toBe(firstRun.worktreeBase);
-    const retried = host(stack).retry(first.taskId);
+    const retried = await host(stack).retry(first.taskId);
     expect(retried.isolation).toBe('worktree');
     // The row names the MAIN workdir until the new tree exists — never the
     // previous attempt's tree.
@@ -574,8 +601,8 @@ describeIsolation('D140-4 worktree isolation', () => {
     let retriedRun: Run;
     try {
       retriedRun = await waitFor(
-        () => {
-          const run = runOf(stack, retried.id);
+        async () => {
+          const run = await runOf(stack, retried.id);
           lastRetryState = `status=${run.status} path=${run.worktreePath} error=${run.error ?? ''} cwd=${run.taskCwd}`;
           if (
             run.worktreePath !== null &&
@@ -614,15 +641,15 @@ describeIsolation('D140-4 worktree isolation', () => {
     // Continuation: no isolation inherited, cwd is the main workdir.
     llm.releaseAll();
     await waitStatus(stack, retried.id, 'completed', 'retried task completed');
-    const continued = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const continued = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '接续',
       instruction: 'TASK-RETRY',
       sourceMessageIds: [],
       writes: true,
       continuesTaskId: retried.id,
     });
-    expect(runOf(stack, continued.taskId).taskCwd).toBe(workdir);
-    expect(runOf(stack, continued.taskId).isolation).toBeNull();
+    expect((await runOf(stack, continued.taskId)).taskCwd).toBe(workdir);
+    expect((await runOf(stack, continued.taskId)).isolation).toBeNull();
   }, 90_000);
 
   it('refuses the merge when the conversation rebound its workdir after settlement', async () => {
@@ -639,7 +666,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       step().expect(isTaskRequest('TASK-REBIND')).replyText('完成'),
       step().inTurn().replyText('收到'),
     ]);
-    const started = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '换目录',
       instruction: 'TASK-REBIND',
       sourceMessageIds: [],
@@ -671,9 +698,12 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(existsSync(path.join(secondRepo, 'rebound.ts'))).toBe(false);
     expect(existsSync(path.join(firstRepo, 'rebound.ts'))).toBe(false);
     expect(existsSync(path.join(payload.worktreePath, 'rebound.ts'))).toBe(true);
-    await waitFor(() => (viewOf(stack, started.taskId)?.applyState === 'kept' ? true : null), {
-      label: 'apply state kept after a rebind',
-    });
+    await waitFor(
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'kept' ? true : null),
+      {
+        label: 'apply state kept after a rebind',
+      },
+    );
   }, 90_000);
 
   it('startup recovery keeps a crashed task tree (no card); the startup reaper collects aged orphans and audits it', async () => {
@@ -692,7 +722,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     // The crashed task's tree (it never settles in this process).
     const crashedTree = await worktrees.create({ workdirPath: workdir, runId: 'run_crashed_w5' });
     writeFileSync(path.join(crashedTree.path, 'partial.ts'), 'partial work\n');
-    const crashed = domain(first).runs.create({
+    const crashed = await domain(first).runs.create({
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -705,7 +735,7 @@ describeIsolation('D140-4 worktree isolation', () => {
       worktreePath: crashedTree.path,
       worktreeBase: crashedTree.baseOid,
     });
-    domain(first).runs.update(crashed.id, { status: 'running' });
+    await domain(first).runs.update(crashed.id, { status: 'running' });
     // An aged orphan: no task row at all.
     const orphan = await worktrees.create({ workdirPath: workdir, runId: 'run_orphan_w5' });
     writeFileSync(path.join(orphan.path, 'old.ts'), 'old\n');
@@ -719,16 +749,19 @@ describeIsolation('D140-4 worktree isolation', () => {
     const second = await createTestStack({ home: home.home, env });
     stacks.push(second);
     const interrupted = await waitFor(
-      () => {
-        const run = runOf(second, crashed.id);
+      async () => {
+        const run = await runOf(second, crashed.id);
         return run.status === 'interrupted' ? run : null;
       },
       { label: 'crashed worktree task interrupted', timeoutMs: 30_000 },
     );
     expect(interrupted.worktreePath).toBe(crashedTree.path);
-    await waitFor(() => (viewOf(second, crashed.id)?.applyState === 'kept' ? true : null), {
-      label: 'recovered tree kept',
-    });
+    await waitFor(
+      async () => ((await viewOf(second, crashed.id))?.applyState === 'kept' ? true : null),
+      {
+        label: 'recovered tree kept',
+      },
+    );
     const listed = (await second.core.rpc.call('approvals.list', { conversationId: conv.id })) as {
       approvals: Approval[];
     };
@@ -743,7 +776,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(git(workdir, ['worktree', 'list'])).not.toContain(orphan.path);
     const auditRows = await waitFor(
       () => {
-        const rows = second.core.services.mainDb!
+        const rows = rawMain(second.core.services)
           .prepare("select detail_json from audit_log where action = 'worktree_reaped'")
           .all() as Array<{ detail_json: string }>;
         return rows.length > 0 ? rows : null;
@@ -760,7 +793,7 @@ describeIsolation('D140-4 worktree isolation', () => {
     const conv = await openDirect(core, bot.id);
     const workdir = await bindWorkdir(stack, conv.id, makeRepo());
 
-    expect(() =>
+    await expect(
       host(stack).start(turnIdentity(bot.id, conv.id), {
         title: '工作区',
         instruction: 'x',
@@ -769,8 +802,8 @@ describeIsolation('D140-4 worktree isolation', () => {
         cwd: 'workspace',
         isolation: 'worktree',
       }),
-    ).toThrow(/cwd 为绑定的工作目录/);
-    expect(() =>
+    ).rejects.toThrow(/cwd 为绑定的工作目录/);
+    await expect(
       host(stack).start(turnIdentity(bot.id, conv.id), {
         title: '只读',
         instruction: 'x',
@@ -778,18 +811,21 @@ describeIsolation('D140-4 worktree isolation', () => {
         writes: false,
         isolation: 'worktree',
       }),
-    ).toThrow(/只用于写任务/);
+    ).rejects.toThrow(/只用于写任务/);
 
     // External engine bot.
     const agentBot: Bot = await makeBot(core, '外援');
     const profile = {
       ...agentBot.profile,
-      runtime: { ...agentBot.profile.runtime, agent: { ...agentBot.profile.runtime.agent, id: 'claude' } },
+      runtime: {
+        ...agentBot.profile.runtime,
+        agent: { ...agentBot.profile.runtime.agent, id: 'claude' },
+      },
     };
     await core.rpc.call('bots.update', { id: agentBot.id, profile });
     const agentConv = await openDirect(core, agentBot.id);
     await bindWorkdir(stack, agentConv.id, workdir);
-    expect(() =>
+    await expect(
       host(stack).start(turnIdentity(agentBot.id, agentConv.id), {
         title: '外援',
         instruction: 'x',
@@ -797,14 +833,14 @@ describeIsolation('D140-4 worktree isolation', () => {
         writes: true,
         isolation: 'worktree',
       }),
-    ).toThrow(/只支持内置引擎/);
+    ).rejects.toThrow(/只支持内置引擎/);
 
     // Non-git workdir: the task is created, then fails with the code.
     const plain = mkdtempSync(path.join(tmpdir(), 'd140-wt-plain-'));
     dirs.push(plain);
     const plainConv = await openDirect(core, bot.id);
     await bindWorkdir(stack, plainConv.id, plain);
-    const failed = host(stack).start(turnIdentity(bot.id, plainConv.id), {
+    const failed = await host(stack).start(turnIdentity(bot.id, plainConv.id), {
       title: '非 git',
       instruction: 'TASK-NON-GIT',
       sourceMessageIds: [],
@@ -812,8 +848,8 @@ describeIsolation('D140-4 worktree isolation', () => {
       isolation: 'worktree',
     });
     const run = await waitFor(
-      () => {
-        const current = runOf(stack, failed.taskId);
+      async () => {
+        const current = await runOf(stack, failed.taskId);
         return current.status === 'failed' ? current : null;
       },
       { label: 'non-git task failed', timeoutMs: 30_000 },
@@ -836,7 +872,7 @@ describeNonSrt('D140-4 worktree isolation (non-srt backend)', () => {
     const bot = await makeBot(core, '校验');
     const conv = await openDirect(core, bot.id);
     await bindWorkdir(stack, conv.id, makeRepo());
-    const failed = host(stack).start(turnIdentity(bot.id, conv.id), {
+    const failed = await host(stack).start(turnIdentity(bot.id, conv.id), {
       title: '隔离',
       instruction: 'TASK-WT-WIN',
       sourceMessageIds: [],
@@ -844,8 +880,8 @@ describeNonSrt('D140-4 worktree isolation (non-srt backend)', () => {
       isolation: 'worktree',
     });
     const run = await waitFor(
-      () => {
-        const current = runOf(stack, failed.taskId);
+      async () => {
+        const current = await runOf(stack, failed.taskId);
         return current.status === 'failed' ? current : null;
       },
       { label: 'non-srt worktree task failed', timeoutMs: 30_000 },

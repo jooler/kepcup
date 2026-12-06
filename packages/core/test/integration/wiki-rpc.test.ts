@@ -5,9 +5,18 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Conversation, WikiSourceView } from '@kepcup/shared';
 import { WIKI_TEXT_SOURCE_MAX_CHARS } from '@kepcup/shared';
-import { createTestStack, makeBot, makeProject, step, waitFor, type TestStack } from '@kepcup/testkit';
+import {
+  createTestStack,
+  makeBot,
+  makeProject,
+  step,
+  waitFor,
+  type TestStack,
+} from '@kepcup/testkit';
 import { initWiki } from '../../src/wiki/init.js';
 import { ledgerPath, writeLedgerEntry, type WikiAssetEntry } from '../../src/wiki/assets.js';
+
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * D92 T1b WP10 步骤 3：来源面板的三个 RPC——`wiki.sources`（台账视图 + Bot
@@ -47,7 +56,9 @@ function seedLedger(
     storage: 'git',
     rawRelPath: `raw/20261018-555555555555-${id}.md`,
     createdBy,
-    sources: [{ type: 'url', ref: `https://example.com/${id}`, conversationId: project.id, at: createdAt }],
+    sources: [
+      { type: 'url', ref: `https://example.com/${id}`, conversationId: project.id, at: createdAt },
+    ],
     status: 'maintained',
     createdAt,
     updatedAt: createdAt,
@@ -152,7 +163,7 @@ describe('D92 T1b WP10：wiki.sources / addSource / deleteSource', () => {
     // 执行者是负责人（用户来源，执行者付费），载荷带 createdBy=user 与 text。
     const job = await waitFor(
       () => {
-        const row = stack.core.services.mainDb!
+        const row = rawMain(stack.core.services)
           .prepare(
             "select bot_id, conversation_id, payload_json from jobs where type = 'wiki_ingest' and json_extract(payload_json, '$.sourceType') = 'text' order by created_at desc limit 1",
           )
@@ -237,7 +248,7 @@ describe('D92 T1b WP10：wiki.sources / addSource / deleteSource', () => {
       sourceId: entry.id,
     })) as { ok: true };
     expect(remove.ok).toBe(true);
-    const row = stack.core.services.mainDb!
+    const row = rawMain(stack.core.services)
       .prepare('select bot_id, payload_json from jobs where type = ? and dedupe_key = ?')
       .get('wiki_remove_source', `wiki_remove_source:project:${project.id}:${entry.id}`) as {
       bot_id: string;

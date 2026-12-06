@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { loopTypeSchema } from '@kepcup/shared';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { openDatabase, closeDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -40,7 +41,7 @@ function migrationsUpTo(maxVersion: number): string {
 }
 
 describe('main 0020 usage_ledger loop_type response → turn', () => {
-  it('rewrites the pre-D75 response rows and the summary validates', () => {
+  it('rewrites the pre-D75 response rows and the summary validates', async () => {
     const db = openMainDb();
     runMigrations(db, migrationsUpTo(19));
     const now = Date.now();
@@ -58,8 +59,11 @@ describe('main 0020 usage_ledger loop_type response → turn', () => {
       { id: 'use_1', loop_type: 'turn' },
       { id: 'use_2', loop_type: 'reflection' },
     ]);
-    const summary = new UsageService(db, { now: () => now }).entriesSince(0);
-    for (const entry of summary) expect(loopTypeSchema.safeParse(entry.loopType).success).toBe(true);
+    const summary = await new UsageService(createSqliteDatabase(db), {
+      now: () => now,
+    }).entriesSince(0);
+    for (const entry of summary)
+      expect(loopTypeSchema.safeParse(entry.loopType).success).toBe(true);
     closeDatabase(db);
   });
 });

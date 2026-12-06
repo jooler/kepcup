@@ -18,7 +18,7 @@ import {
   type ProfileItem,
   type Run,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database, DatabaseProvider } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { AppPaths } from '../infra/paths.js';
@@ -53,9 +53,10 @@ import type { NewMemoryItem } from './store.js';
 
 export interface MemoryServiceDeps {
   paths: AppPaths;
-  masterKey: Buffer;
-  mainDb: SqliteDatabase;
-  runsDb: SqliteDatabase;
+  /** Opens the per-bot memory databases (encrypted, migrated); owned by the assembly. */
+  provider: DatabaseProvider;
+  mainDb: Database;
+  runsDb: Database;
   clock: Clock;
   logger: CoreLogger;
   settings: SettingsService;
@@ -135,6 +136,42 @@ export interface RememberResult {
   reason: string;
 }
 
+/** Default page size of `memory.snapshot` (M4.5 P3). */
+export const MEMORY_SNAPSHOT_PAGE_DEFAULT_LIMIT = 100;
+/** Hard page-size cap of `memory.snapshot` (worker validates the same bound). */
+export const MEMORY_SNAPSHOT_PAGE_MAX_LIMIT = 500;
+
+/** Keyset position in a bot's `(updated_at ASC, id ASC)` memory order. */
+export interface MemorySnapshotCursor {
+  updatedAt: number;
+  id: string;
+}
+
+export interface MemorySnapshotPageOptions {
+  /** Incremental watermark: only rows with updated_at >= since. */
+  since?: number | undefined;
+  /** Resume position; its exact `(updatedAt, id)` anchor must still exist. */
+  cursor?: MemorySnapshotCursor | undefined;
+  /** 1..500, default 100. */
+  limit?: number | undefined;
+  /**
+   * Include the full row count in `total` (default true). The paginated sync
+   * sets false on follow-up pages: `count(*)` scans the table and the head
+   * only needs this diagnostic once per pass.
+   */
+  includeTotal?: boolean | undefined;
+}
+
+export interface MemorySnapshotPage {
+  items: ScopedMemoryItem[];
+  vectors: Record<string, number[]>;
+  nextCursor: MemorySnapshotCursor | null;
+  hasMore: boolean;
+  total: number;
+  /** True when the cursor row vanished; restart from the first page. */
+  staleCursor?: boolean;
+}
+
 /**
  * Memory & user profile domain service (P07). Owns the per-bot memory
  * databases (encrypted, pooled), the shared profile store, the embedder and
@@ -149,26 +186,37 @@ export class MemoryService {
 
   constructor(deps: MemoryServiceDeps) {
     this.#deps = deps;
+    const indexes = deps.provider?.indexes;
     this.#manager = new MemoryDbManager({
       paths: deps.paths,
-      masterKey: deps.masterKey,
+      provider: deps.provider,
+      dialect: deps.mainDb.dialect,
+      ...(indexes !== undefined ? { indexes } : {}),
       clock: () => deps.clock.now(),
       logger: deps.logger,
     });
-    this.#profileStore = new ProfileStore({ db: deps.mainDb, clock: () => deps.clock.now() });
+    this.#profileStore = new ProfileStore({
+      db: deps.mainDb,
+      clock: () => deps.clock.now(),
+      ...(indexes !== undefined ? { indexes } : {}),
+    });
   }
 
   get profileStore(): ProfileStore {
     return this.#profileStore;
   }
 
-  storeFor(botId: string): MemoryStore {
-    return this.#manager.for(botId);
+  async storeFor(botId: string): Promise<MemoryStore> {
+    return await this.#manager.for(botId);
   }
 
-  /** True when the bot has a memory database on disk (never creates one). */
-  hasMemoryDb(botId: string): boolean {
-    return this.#manager.exists(botId);
+  /**
+   * Whether the bot has memory of its own (never creates a SQLite database).
+   * SQLite: the per-bot `memory.db` file; PostgreSQL: rows of the shared
+   * memory schema that carry this bot's `bot_id`.
+   */
+  async hasMemoryDb(botId: string): Promise<boolean> {
+    return await this.#manager.exists(botId);
   }
 
   /** P13 任务 6 诊断: per-bot stores currently held open (lazy-open pool). */
@@ -176,48 +224,57 @@ export class MemoryService {
     return this.#manager.openCount;
   }
 
-  /** Closes a bot's pooled connection before its directory is removed. */
-  prepareBotDeletion(botId: string): void {
-    this.#manager.closeBot(botId);
+  /**
+   * Closes a bot's pooled connection before its directory is removed. On
+   * PostgreSQL the memory rows live in the shared schema, so the bot's rows
+   * are deleted first (SQLite removes them with the per-bot `memory.db`).
+   */
+  async prepareBotDeletion(botId: string): Promise<void> {
+    if (this.#deps.mainDb.dialect === 'postgres') {
+      const store = await this.#manager.for(botId);
+      await store.deleteAll();
+    }
+    await this.#manager.closeBot(botId);
   }
 
-  /** Deletion-dialog count; 0 without creating a missing database. */
-  memoryItemCount(botId: string): number {
-    if (!this.#manager.exists(botId)) return 0;
-    return this.storeFor(botId).list().length;
+  /** Deletion-dialog count; 0 when the bot has no memory (SQLite: no file; PostgreSQL: no rows). */
+  async memoryItemCount(botId: string): Promise<number> {
+    if (!(await this.#manager.exists(botId))) return 0;
+    return (await (await this.storeFor(botId)).list()).length;
   }
 
-  closeAll(): void {
-    this.#manager.closeAll();
+  async closeAll(): Promise<void> {
+    await this.#manager.closeAll();
   }
 
   // --- embedder --------------------------------------------------------------
 
   /** The configured embedder or the test override; null = not configured. */
-  currentEmbedder(): Embedder | null {
+  async currentEmbedder(): Promise<Embedder | null> {
     if (this.#deps.embedderOverride !== undefined) return this.#deps.embedderOverride;
-    const config = this.#deps.settings.get().embedding;
+    const config = (await this.#deps.settings.get()).embedding;
     if (config.source === 'provider') {
       // 厂商来源使用「模型配置」里的向量槽位（capabilityModels.embedding），
       // 经媒体网关按供应商实例路由——内置厂商的原生端点不挂在 OpenAI 兼容
       // 根上，自定义实例走通用兼容适配器。
       const media = this.#deps.media;
-      const target = this.#deps.settings.get().capabilityModels.embedding;
+      const target = (await this.#deps.settings.get()).capabilityModels.embedding;
       if (media === undefined || target === null) return null;
-      return new GatewayEmbedder({
+      return await GatewayEmbedder.create({
         provider: target.provider,
         model: target.model,
-        getPersistedDim: () => this.#deps.settings.get().embedding.dim,
+        getPersistedDim: async () => (await this.#deps.settings.get()).embedding.dim,
         ready: () => media.embeddingReady(),
-        embed: (texts) => media.embedTexts(target.provider, target.model, texts, MEMORY_MEDIA_USAGE),
+        embed: (texts) =>
+          media.embedTexts(target.provider, target.model, texts, MEMORY_MEDIA_USAGE),
       });
     }
     if (config.source === 'local') {
       // 本地来源（DEV-007 落地）：ONNX 运行库 + jina-embeddings-v2-base-zh 经
       // 环境管理器安装到 toolchains；未安装时 ready()=false，检索退化为 FTS。
       const environment = this.#deps.environment;
-      const model = environment?.installedFor('embedding-model') ?? null;
-      const runtime = environment?.installedFor('onnxruntime') ?? null;
+      const model = (await environment?.installedFor('embedding-model')) ?? null;
+      const runtime = (await environment?.installedFor('onnxruntime')) ?? null;
       return new LocalEmbedder({
         modelDir: model?.dir ?? null,
         runtimeDir: runtime?.dir ?? null,
@@ -234,13 +291,13 @@ export class MemoryService {
    * vendor embedder instance reports it from construction on, so retrieval,
    * rebuild and the settings page work before this process embeds anything.
    */
-  #rememberDim(embedder: Embedder, vectors: readonly Float32Array[]): void {
+  async #rememberDim(embedder: Embedder, vectors: readonly Float32Array[]): Promise<void> {
     if (this.#deps.embedderOverride !== undefined) return;
     const dim = vectors[0]?.length;
     if (dim === undefined || dim <= 0) return;
-    const config = this.#deps.settings.get().embedding;
+    const config = (await this.#deps.settings.get()).embedding;
     if (config.dim === dim) return;
-    this.#deps.settings.update({ embedding: { ...config, dim } });
+    await this.#deps.settings.update({ embedding: { ...config, dim } });
   }
 
   // --- M4 bridge surfaces (Go gateway / pgvector) -----------------------------
@@ -253,8 +310,8 @@ export class MemoryService {
    * agent run.
    */
   async embedQuery(text: string): Promise<number[] | null> {
-    const embedder = this.currentEmbedder();
-    if (embedder === null || !embedder.ready()) return null;
+    const embedder = await this.currentEmbedder();
+    if (embedder === null || !(await embedder.ready())) return null;
     try {
       const [vector] = await embedder.embed([text]);
       if (vector === undefined || vector.length === 0) return null;
@@ -274,7 +331,7 @@ export class MemoryService {
         );
         return null;
       }
-      this.#rememberDim(embedder, [vector]);
+      await this.#rememberDim(embedder, [vector]);
       return Array.from(vector);
     } catch (error) {
       this.#deps.logger.warn(
@@ -286,24 +343,147 @@ export class MemoryService {
   }
 
   /**
+   * Embeds a batch of texts (M4.5 P1 rebuild engine: the Go gateway refills
+   * pgvector in batches through `memory.embedBatch`). Same safety semantics as
+   * embedQuery: no embedder / not ready / embed error / dimension mismatch /
+   * non-finite values answer null with a warn log instead of throwing, so one
+   * bad batch fails a rebuild cleanly instead of taking the worker down. An
+   * empty batch answers [] without calling the embedder. Batch-size and
+   * total-character limits are the worker op's job, not core's.
+   */
+  async embedTexts(texts: string[]): Promise<number[][] | null> {
+    if (texts.length === 0) return [];
+    const embedder = await this.currentEmbedder();
+    if (embedder === null || !(await embedder.ready())) return null;
+    try {
+      const vectors = await embedder.embed(texts);
+      if (vectors.length !== texts.length) {
+        this.#deps.logger.warn(
+          { expected: texts.length, actual: vectors.length },
+          'batch embedding returned a different number of vectors; batch fails',
+        );
+        return null;
+      }
+      for (const [index, vector] of vectors.entries()) {
+        if (vector.length === 0) {
+          this.#deps.logger.warn(
+            { index },
+            'batch embedding contains an empty vector; batch fails',
+          );
+          return null;
+        }
+        if (embedder.dim !== null && vector.length !== embedder.dim) {
+          // Same stale-dim logic as embedQuery: vectors of different lengths
+          // cannot be compared in one pgvector table.
+          this.#deps.logger.warn(
+            { index, expected: embedder.dim, actual: vector.length },
+            'batch embedding dimension mismatch; batch fails',
+          );
+          return null;
+        }
+        if (!vector.every((value) => Number.isFinite(value))) {
+          this.#deps.logger.warn(
+            { index, dim: vector.length },
+            'batch embedding contains non-finite values; batch fails',
+          );
+          return null;
+        }
+      }
+      await this.#rememberDim(embedder, vectors);
+      return vectors.map((vector) => Array.from(vector));
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'batch embedding failed; batch fails',
+      );
+      return null;
+    }
+  }
+
+  /**
    * Exports one bot's memory.db rows and vectors for the Go gateway (M4
    * `memory.snapshot`). A missing database returns null; a database without a
    * vector table returns an empty `vectors` map. `since` keeps entries with
    * updated_at >= the watermark (both items and their vectors); a non-finite
    * `since` keeps everything.
+   *
+   * Kept as the full-snapshot surface for pre-P3 callers; the Go sync job uses
+   * exportSnapshotPage (bounded pages under the 16 MiB IPC frame limit).
    */
-  exportSnapshot(
+  async exportSnapshot(
     botId: string,
     since?: number,
-  ): { items: ScopedMemoryItem[]; vectors: Record<string, number[]> } | null {
-    if (!this.#manager.exists(botId)) return null;
-    const store = this.storeFor(botId);
+  ): Promise<{ items: ScopedMemoryItem[]; vectors: Record<string, number[]> } | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    const store = await this.storeFor(botId);
     // One normalized watermark for items and vectors (see exportVectors): a
     // non-finite `since` filters nothing on either side.
     const watermark = since !== undefined && Number.isFinite(since) ? since : undefined;
-    const all = store.list();
+    const all = await store.list();
     const items = watermark === undefined ? all : all.filter((item) => item.updatedAt >= watermark);
-    return { items, vectors: store.exportVectors(watermark) };
+    return { items, vectors: await store.exportVectors(watermark) };
+  }
+
+  /**
+   * One `memory.snapshot` page (M4.5 P3): keyset order
+   * `(updated_at ASC, id ASC)`, vectors only for the page's items, and a
+   * cursor for the next page. A cursor whose exact `(updatedAt, id)` anchor
+   * vanished (hard delete / update moved updated_at) answers staleCursor so
+   * the caller restarts from the first page instead of silently skipping rows.
+   *
+   * Returns null when the bot has no memory.db (the worker maps that to an
+   * empty page). `limit` defaults to 100 and is capped at 500. `includeTotal`
+   * (default true) is the diagnostic row count; follow-up sync pages pass
+   * false so a large bot does not pay count(*) once per page.
+   */
+  async exportSnapshotPage(
+    botId: string,
+    options: MemorySnapshotPageOptions = {},
+  ): Promise<MemorySnapshotPage | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    const store = await this.storeFor(botId);
+    const limit = options.limit === undefined ? MEMORY_SNAPSHOT_PAGE_DEFAULT_LIMIT : options.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MEMORY_SNAPSHOT_PAGE_MAX_LIMIT) {
+      throw new AppError(
+        'INVALID_INPUT',
+        `memory snapshot limit 必须是 1-${String(MEMORY_SNAPSHOT_PAGE_MAX_LIMIT)} 的整数`,
+      );
+    }
+    const since =
+      options.since !== undefined && Number.isFinite(options.since) ? options.since : undefined;
+    const cursor = options.cursor;
+    if (cursor !== undefined) {
+      if (!Number.isFinite(cursor.updatedAt) || cursor.id.length === 0) {
+        throw new AppError('INVALID_INPUT', 'memory snapshot cursor 需要 updatedAt 与 id');
+      }
+    }
+    const total = options.includeTotal === false ? 0 : await store.count();
+    if (cursor !== undefined) {
+      if (!(await store.hasAnchor(cursor))) {
+        return {
+          items: [],
+          vectors: {},
+          nextCursor: null,
+          hasMore: false,
+          total,
+          staleCursor: true,
+        };
+      }
+    }
+    const page = await store.listPage({
+      ...(since !== undefined ? { since } : {}),
+      ...(cursor !== undefined ? { after: cursor } : {}),
+      limit,
+    });
+    const last = page.rows[page.rows.length - 1];
+    return {
+      items: page.rows,
+      vectors: await store.vectorsForIds(page.rows.map((item) => item.id)),
+      nextCursor:
+        page.hasMore && last !== undefined ? { updatedAt: last.updatedAt, id: last.id } : null,
+      hasMore: page.hasMore,
+      total,
+    };
   }
 
   /**
@@ -311,10 +491,12 @@ export class MemoryService {
    * 已配置重排模型时返回「query + 文档 → 按相关性排序的下标数组」，失败或
    * 未配置返回 null——重排永远不阻断检索。
    */
-  #retrievalReranker(): ((query: string, documents: string[]) => Promise<number[] | null>) | null {
+  async #retrievalReranker(): Promise<
+    ((query: string, documents: string[]) => Promise<number[] | null>) | null
+  > {
     const media = this.#deps.media;
     if (media === undefined) return null;
-    if (this.#deps.settings.get().capabilityModels.rerank === null) return null;
+    if ((await this.#deps.settings.get()).capabilityModels.rerank === null) return null;
     return async (query, documents) => {
       try {
         const result = await media.rerank(
@@ -332,10 +514,54 @@ export class MemoryService {
     };
   }
 
-  embeddingStatus(): EmbeddingStatus {
-    const config = this.#deps.settings.get().embedding;
-    const embedder = this.currentEmbedder();
-    const target = this.#deps.settings.get().capabilityModels.embedding;
+  /**
+   * 显式重排（M4.5 P2 worker op `memory.rerank` 的 core 半边）：复用
+   * `#retrievalReranker`（与 recall 内 RRF 后重排同一份配置与失败语义），返回
+   * 按相关性降序的候选下标。空/单文档、未配置重排模型、media 缺失、调用失败
+   * 或下标非法一律返回 null（调用方保持原序）；不抛错，日志不含量正文。
+   */
+  async rerank(query: string, documents: string[]): Promise<number[] | null> {
+    if (documents.length <= 1) return null;
+    try {
+      const reranker = await this.#retrievalReranker();
+      if (reranker === null) return null;
+      const order = await reranker(query, documents);
+      if (order === null) return null;
+      if (!Array.isArray(order)) {
+        this.#deps.logger.warn(
+          { candidates: documents.length },
+          'memory rerank returned a non-array order; ignoring rerank',
+        );
+        return null;
+      }
+      const seen = new Set<number>();
+      for (const index of order) {
+        if (!Number.isInteger(index) || index < 0 || index >= documents.length || seen.has(index)) {
+          this.#deps.logger.warn(
+            { candidates: documents.length, orderLength: order.length },
+            'memory rerank returned an invalid order; ignoring rerank',
+          );
+          return null;
+        }
+        seen.add(index);
+      }
+      return order;
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          candidates: documents.length,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'memory rerank failed; ignoring rerank',
+      );
+      return null;
+    }
+  }
+
+  async embeddingStatus(): Promise<EmbeddingStatus> {
+    const config = (await this.#deps.settings.get()).embedding;
+    const embedder = await this.currentEmbedder();
+    const target = (await this.#deps.settings.get()).capabilityModels.embedding;
     const base =
       config.source === 'local'
         ? { source: config.source, provider: 'local', model: EMBEDDING_MODEL_ID }
@@ -355,7 +581,7 @@ export class MemoryService {
             : '未配置向量来源：未配置时使用全文检索，可在设置页选择本地模型或厂商接口',
       };
     }
-    if (embedder.ready()) {
+    if (await embedder.ready()) {
       return { ...base, ready: true, dim: embedder.dim };
     }
     return {
@@ -375,10 +601,10 @@ export class MemoryService {
    * approval in the triggering conversation. Fire-and-forget: writes never
    * wait on it and retrieval degrades to FTS until ready.
    */
-  ensureEmbeddingConfigured(conversationId: string | null): void {
-    const config = this.#deps.settings.get().embedding;
+  async ensureEmbeddingConfigured(conversationId: string | null): Promise<void> {
+    const config = (await this.#deps.settings.get()).embedding;
     if (config.source !== '') return;
-    this.#deps.settings.update({ embedding: { ...config, source: 'local' } });
+    await this.#deps.settings.update({ embedding: { ...config, source: 'local' } });
     this.#deps.logger.info('embedding source defaulted to local (first vector need)');
     const environment = this.#deps.environment;
     if (environment === undefined || conversationId === null) return;
@@ -396,32 +622,58 @@ export class MemoryService {
       });
   }
 
-  /** embedding.configure RPC: persists the source and schedules a rebuild. */
-  configureEmbedding(input: { source: 'local' | 'provider' }): EmbeddingStatus {
-    const before = this.currentEmbedder()?.id ?? '';
-    const current = this.#deps.settings.get().embedding;
-    this.#deps.settings.update({ embedding: { ...current, source: input.source } });
-    const embedder = this.currentEmbedder();
-    const after = embedder?.id ?? '';
-    // A dim recorded for the previous source/model is meaningless now; the
-    // rebuild job re-records it after the first successful embed.
-    if (before !== after) {
-      const stored = this.#deps.settings.get().embedding;
-      if (stored.dim !== null) {
-        this.#deps.settings.update({ embedding: { ...stored, dim: null } });
-      }
-    }
-    // Different effective model ⇒ all memory_vec tables must be rebuilt.
-    this.#deps.jobs.enqueue({
+  /** 清掉已记录的向量维度（旧来源 / 旧模型的维度对当前 embedder 无意义）。 */
+  async #clearEmbeddingDim(): Promise<void> {
+    const stored = (await this.#deps.settings.get()).embedding;
+    if (stored.dim === null) return;
+    await this.#deps.settings.update({ embedding: { ...stored, dim: null } });
+  }
+
+  /**
+   * 入队一次 memory_vec_rebuild（与 configureEmbedding 同一形状 / priority /
+   * dedupeKey，重复触发由 dedupeKey 合并）。`modelId` 缺省取当前 embedder：
+   * 调用方须在设置写完之后调用。
+   */
+  async #enqueueVectorRebuild(modelId?: string): Promise<void> {
+    await this.#deps.jobs.enqueue({
       type: 'memory_vec_rebuild',
-      payload: { modelId: after },
+      // Omitted = the embedder in force right now (a settings read, hence
+      // inside the body rather than a parameter default).
+      payload: { modelId: modelId ?? (await this.currentEmbedder())?.id ?? '' },
       priority: 2,
       dedupeKey: 'memory_vec_rebuild',
     });
+  }
+
+  /** embedding.configure RPC: persists the source and schedules a rebuild. */
+  async configureEmbedding(input: { source: 'local' | 'provider' }): Promise<EmbeddingStatus> {
+    const before = (await this.currentEmbedder())?.id ?? '';
+    const current = (await this.#deps.settings.get()).embedding;
+    await this.#deps.settings.update({ embedding: { ...current, source: input.source } });
+    const embedder = await this.currentEmbedder();
+    const after = embedder?.id ?? '';
+    // A dim recorded for the previous source/model is meaningless now; the
+    // rebuild job re-records it after the first successful embed.
+    if (before !== after) await this.#clearEmbeddingDim();
+    // Different effective model ⇒ all memory_vec tables must be rebuilt.
+    await this.#enqueueVectorRebuild(after);
     if (input.source === 'local') {
-      this.ensureEmbeddingConfigured(null);
+      await this.ensureEmbeddingConfigured(null);
     }
-    return this.embeddingStatus();
+    return await this.embeddingStatus();
+  }
+
+  /**
+   * `capabilityModels.embedding` 变更回调（设置条目 `capability.embedding` 写入
+   * 后由 settings adapter 调用，见 AdapterDeps.embedding.modelChanged）：厂商
+   * 向量模型换了，已记录的维度属于旧模型——清掉并排队重建，避免
+   * `memory.embeddingStatus` 继续上报旧维度、`memory.embedBatch` 因维度不符
+   * 稳定失败。source 不动（换的是同一来源下的模型），也不发环境申请。
+   */
+  async onEmbeddingModelChanged(): Promise<EmbeddingStatus> {
+    await this.#clearEmbeddingDim();
+    await this.#enqueueVectorRebuild();
+    return await this.embeddingStatus();
   }
 
   /**
@@ -441,11 +693,11 @@ export class MemoryService {
    * （FTS-only），入队一次 memory_vec_rebuild（带 dedupeKey，重复触发会
    * 合并）；embedder 未就绪时任务自行 defer（jobs-runner 分支）。
    */
-  handleEmbeddingModelInstalled(): void {
-    if (this.#deps.settings.get().embedding.source !== 'local') return;
-    this.#deps.jobs.enqueue({
+  async handleEmbeddingModelInstalled(): Promise<void> {
+    if ((await this.#deps.settings.get()).embedding.source !== 'local') return;
+    await this.#deps.jobs.enqueue({
       type: 'memory_vec_rebuild',
-      payload: { modelId: this.currentEmbedder()?.id ?? '' },
+      payload: { modelId: (await this.currentEmbedder())?.id ?? '' },
       priority: 2,
       dedupeKey: 'memory_vec_rebuild',
     });
@@ -464,7 +716,9 @@ export class MemoryService {
     input: RememberInput,
   ): Promise<RememberResult> {
     const conversation =
-      conversationId !== null ? (this.#deps.conversations.get(conversationId) ?? null) : null;
+      conversationId !== null
+        ? ((await this.#deps.conversations.get(conversationId)) ?? null)
+        : null;
     const sourcePrincipalId = input.sourcePrincipalId ?? null;
     const candidate = {
       kind: input.kind,
@@ -475,7 +729,11 @@ export class MemoryService {
       confidence: 1,
       sensitivity: 'normal' as const,
     };
-    const verdict = checkMemoryCandidate(candidate, botId, this.#checkContext(sourcePrincipalId));
+    const verdict = await checkMemoryCandidate(
+      candidate,
+      botId,
+      this.#checkContext(sourcePrincipalId),
+    );
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, deduped: false, reason: verdict.reason };
     }
@@ -499,7 +757,7 @@ export class MemoryService {
     // 享层；BR-P07-011 的词面初筛 + checkProfileCandidate 的既有强制）。
     // C11: the proposal lands in the writing principal's own profile domain.
     if (input.kind === 'fact' || input.kind === 'preference') {
-      this.submitProfileProposal(
+      await this.submitProfileProposal(
         botId,
         {
           category: input.kind === 'preference' ? 'communication' : 'basic',
@@ -542,7 +800,7 @@ export class MemoryService {
     },
   ): Promise<{ ok: boolean; item: MemoryItem | null; reason: string }> {
     const sourcePrincipalId = candidate.sourcePrincipalId ?? null;
-    const verdict = checkMemoryCandidate(
+    const verdict = await checkMemoryCandidate(
       {
         kind: candidate.kind,
         content: candidate.content,
@@ -558,10 +816,16 @@ export class MemoryService {
       return { ok: false, item: null, reason: verdict.reason };
     }
     const conversation =
-      conversationId !== null ? (this.#deps.conversations.get(conversationId) ?? null) : null;
-    const messages = candidate.evidenceMessageIds
-      .map((id) => this.#deps.messages.getById(id))
-      .filter((m): m is Message => m !== null);
+      conversationId !== null
+        ? ((await this.#deps.conversations.get(conversationId)) ?? null)
+        : null;
+    // The evidence of the write, in the candidate's order; a missing message
+    // is skipped (the write check above has already verified each id exists).
+    const messages: Message[] = [];
+    for (const id of candidate.evidenceMessageIds) {
+      const message = await this.#deps.messages.getById(id);
+      if (message !== null) messages.push(message);
+    }
     const { item, fresh } = await this.#persistValidated(botId, conversation, {
       kind: candidate.kind,
       content: candidate.content,
@@ -590,14 +854,14 @@ export class MemoryService {
     conversation: Conversation | null,
     item: NewMemoryItem,
   ): Promise<{ item: MemoryItem | null; fresh: boolean }> {
-    this.ensureEmbeddingConfigured(conversation?.id ?? null);
-    const embedder = this.currentEmbedder();
+    await this.ensureEmbeddingConfigured(conversation?.id ?? null);
+    const embedder = await this.currentEmbedder();
     let embedding: Float32Array | null = null;
-    if (embedder !== null && embedder.ready()) {
+    if (embedder !== null && (await embedder.ready())) {
       try {
         const [vector] = await embedder.embed([item.content]);
         embedding = vector ?? null;
-        if (embedding !== null) this.#rememberDim(embedder, [embedding]);
+        if (embedding !== null) await this.#rememberDim(embedder, [embedding]);
       } catch (error) {
         this.#deps.logger.warn(
           { botId, error: error instanceof Error ? error.message : String(error) },
@@ -607,19 +871,35 @@ export class MemoryService {
     }
     // Re-acquire AFTER the await: the db pool may have evicted (closed) the
     // connection while the embed request was in flight (BR-P07-005).
-    const store = this.storeFor(botId);
+    const store = await this.storeFor(botId);
     // C12: dedupe stays inside the source principal's group (NULL groups with
     // NULL) so two principals' equivalent entries both survive.
-    const similar = store.findSimilar(item.content, embedding, item.sourcePrincipalId);
+    const similar = await store.findSimilar(item.content, embedding, item.sourcePrincipalId);
     if (similar !== null) {
-      store.touch(similar.id);
-      return { item: store.getItem(similar.id), fresh: false };
+      await store.touch(similar.id);
+      return { item: await store.getItem(similar.id), fresh: false };
     }
-    const created = store.insert(item);
+    const created = await store.insert(item);
     if (embedding !== null && embedder !== null) {
-      await store.ensureVecTable(embedder.id, embedding.length);
-      const rowid = store.rowidOf(created.id);
-      if (rowid !== null) store.upsertVec(rowid, embedding);
+      // Vector storage is best-effort: the memory row is already committed, so
+      // a vector failure (unsupported dimension, a broken pgvector table, an
+      // I/O error) must leave the entry searchable by full text instead of
+      // turning a successful write into an error. `memory_vec_rebuild` fills
+      // the vector later.
+      try {
+        await store.ensureVecTable(embedder.id, embedding.length);
+        // P3V-A: vectors are keyed by item id (the index resolves the rowid).
+        await store.upsertVec(created.id, embedding);
+      } catch (error) {
+        this.#deps.logger.warn(
+          {
+            botId,
+            itemId: created.id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'vector write failed after the memory insert; keeping the entry FTS-only',
+        );
+      }
     }
     return { item: created, fresh: true };
   }
@@ -630,16 +910,15 @@ export class MemoryService {
    * KNN. Best-effort — a failed embed leaves the entry FTS-only.
    */
   async embedItem(botId: string, item: MemoryItem): Promise<void> {
-    const embedder = this.currentEmbedder();
-    if (embedder === null || !embedder.ready()) return;
+    const embedder = await this.currentEmbedder();
+    if (embedder === null || !(await embedder.ready())) return;
     try {
       const [vector] = await embedder.embed([item.content]);
       if (vector === undefined) return;
-      this.#rememberDim(embedder, [vector]);
-      const store = this.storeFor(botId); // after the await (BR-P07-005)
+      await this.#rememberDim(embedder, [vector]);
+      const store = await this.storeFor(botId); // after the await (BR-P07-005)
       await store.ensureVecTable(embedder.id, vector.length);
-      const rowid = store.rowidOf(item.id);
-      if (rowid !== null) store.upsertVec(rowid, vector);
+      await store.upsertVec(item.id, vector);
     } catch (error) {
       this.#deps.logger.warn(
         { botId, itemId: item.id, error: error instanceof Error ? error.message : String(error) },
@@ -656,7 +935,7 @@ export class MemoryService {
    * C11 (62.05 §2): the proposal belongs to `principalKey`'s profile domain —
    * the speaking principal of the producing run (null = single-user bucket).
    */
-  submitProfileProposal(
+  async submitProfileProposal(
     botId: string | null,
     candidate: {
       category: ProfileCategory;
@@ -669,10 +948,10 @@ export class MemoryService {
       immediate?: boolean | undefined;
     },
     principalKey?: string | null,
-  ): { ok: boolean; reason: string } {
+  ): Promise<{ ok: boolean; reason: string }> {
     if (botId === null) return { ok: false, reason: 'global loops cannot propose' };
     const key = principalKey ?? '';
-    const verdict = checkProfileCandidate(
+    const verdict = await checkProfileCandidate(
       {
         content: candidate.content,
         source: candidate.source,
@@ -686,8 +965,10 @@ export class MemoryService {
     if (verdict.verdict === 'drop') return { ok: false, reason: verdict.reason };
     if (verdict.verdict === 'private-only') {
       // 敏感：留在该 Bot 的私有记忆，不进入共享层；C12 之下受众仍是提议主体
-      // 自己的会话（降级不改变来源归属）。
-      void this.writeReflectionMemory(botId, null, {
+      // 自己的会话（降级不改变来源归属）。Awaited: `ok: true` is reported only
+      // once the private write is in, and a failed write reaches the caller
+      // (detached, it only produced an unhandled rejection).
+      await this.writeReflectionMemory(botId, null, {
         kind: 'fact',
         content: candidate.content,
         subject: null,
@@ -701,7 +982,7 @@ export class MemoryService {
       });
       return { ok: true, reason: 'kept as bot-private memory' };
     }
-    this.#profileStore.insertProposal(
+    await this.#profileStore.insertProposal(
       {
         botId,
         op: 'add',
@@ -718,7 +999,7 @@ export class MemoryService {
       },
       key,
     );
-    this.scheduleCuration(candidate.immediate === true, key);
+    await this.scheduleCuration(candidate.immediate === true, key);
     return { ok: true, reason: '' };
   }
 
@@ -727,10 +1008,14 @@ export class MemoryService {
    * The proposal is filed into the TARGET ITEM's own principal bucket, so the
    * right curation domain processes it (the curation job handles one key).
    */
-  submitRetractProposal(botId: string | null, targetItemId: string, immediate: boolean): void {
-    const item = this.#profileStore.getItem(targetItemId);
+  async submitRetractProposal(
+    botId: string | null,
+    targetItemId: string,
+    immediate: boolean,
+  ): Promise<void> {
+    const item = await this.#profileStore.getItem(targetItemId);
     const key = item?.principalKey ?? '';
-    this.#profileStore.insertProposal(
+    await this.#profileStore.insertProposal(
       {
         botId,
         op: 'retract',
@@ -739,7 +1024,7 @@ export class MemoryService {
       },
       key,
     );
-    this.scheduleCuration(immediate, key);
+    await this.scheduleCuration(immediate, key);
   }
 
   /**
@@ -748,10 +1033,11 @@ export class MemoryService {
    * single-user bucket keeps the legacy bare key so pending jobs from before
    * the upgrade dedupe into the same slot).
    */
-  scheduleCuration(immediate: boolean, principalKey = ''): void {
+  async scheduleCuration(immediate: boolean, principalKey = ''): Promise<void> {
     const delay = this.#deps.curationDelayMs ?? PROFILE_CURATION_DELAY_MS;
-    const dedupeKey = principalKey.length > 0 ? `profile_curation:${principalKey}` : 'profile_curation';
-    this.#deps.jobs.enqueue({
+    const dedupeKey =
+      principalKey.length > 0 ? `profile_curation:${principalKey}` : 'profile_curation';
+    await this.#deps.jobs.enqueue({
       type: 'profile_curation',
       payload: { principalKey },
       priority: 2,
@@ -762,9 +1048,12 @@ export class MemoryService {
     // already-scheduled job forward, not be dropped (forget 立即整理, 任务 8;
     // BR-P07-003).
     if (immediate) {
-      const hastened = this.#deps.jobs.hasten(dedupeKey, this.#deps.clock.now());
+      const hastened = await this.#deps.jobs.hasten(dedupeKey, this.#deps.clock.now());
       if (hastened > 0) {
-        this.#deps.logger.debug({ hastened, principalKey }, 'pending curation pulled forward (immediate)');
+        this.#deps.logger.debug(
+          { hastened, principalKey },
+          'pending curation pulled forward (immediate)',
+        );
       }
     }
   }
@@ -778,12 +1067,12 @@ export class MemoryService {
     kind?: MemoryKind | undefined,
     principalId?: string | null,
   ): Promise<RetrievedMemories> {
-    const conversation = this.#deps.conversations.get(conversationId);
-    const audience = this.#audienceFor(conversationId, principalId);
+    const conversation = await this.#deps.conversations.get(conversationId);
+    const audience = await this.#audienceFor(conversationId, principalId);
     const result = await retrieveRelevant({
-      store: this.storeFor(botId),
+      store: await this.storeFor(botId),
       refreshStore: () => this.storeFor(botId),
-      embedder: this.currentEmbedder(),
+      embedder: await this.currentEmbedder(),
       queryText: query,
       filters: {
         isProject: projectScopeOf(conversation) !== null,
@@ -794,7 +1083,7 @@ export class MemoryService {
           : {}),
       },
       ...(kind !== undefined ? {} : {}),
-      rerank: this.#retrievalReranker() ?? undefined,
+      rerank: (await this.#retrievalReranker()) ?? undefined,
     });
     if (kind !== undefined) {
       result.items = result.items.filter((item) => item.kind === kind);
@@ -810,22 +1099,22 @@ export class MemoryService {
    * the single-user bucket (status quo); the get_user_profile tool passes the
    * speaking run's principal.
    */
-  getUserProfile(opts?: {
+  async getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory | undefined;
-  }): ProfileItem[] {
-    return this.#profileStore.list('active', opts?.category, opts?.principalKey ?? '');
+  }): Promise<ProfileItem[]> {
+    return await this.#profileStore.list('active', opts?.category, opts?.principalKey ?? '');
   }
 
-  listCommitments(botId: string): MemoryItem[] {
-    if (!this.#manager.exists(botId)) return [];
-    return this.storeFor(botId).commitments();
+  async listCommitments(botId: string): Promise<MemoryItem[]> {
+    if (!(await this.#manager.exists(botId))) return [];
+    return (await await this.storeFor(botId)).commitments();
   }
 
   /** One memory item (schedule service looks up commitment content/status). */
-  getItemFor(botId: string, id: string): MemoryItem | null {
-    if (!this.#manager.exists(botId)) return null;
-    return this.storeFor(botId).getItem(id);
+  async getItemFor(botId: string, id: string): Promise<MemoryItem | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    return (await await this.storeFor(botId)).getItem(id);
   }
 
   /**
@@ -833,9 +1122,9 @@ export class MemoryService {
    * the host binding layer reads `sourcePrincipalId` to check who may change
    * the entry's scope).
    */
-  getScopedItemFor(botId: string, id: string): ScopedMemoryItem | null {
-    if (!this.#manager.exists(botId)) return null;
-    return this.storeFor(botId).getItem(id);
+  async getScopedItemFor(botId: string, id: string): Promise<ScopedMemoryItem | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    return (await await this.storeFor(botId)).getItem(id);
   }
 
   #emitCommitmentCreated(botId: string, conversationId: string | null, item: MemoryItem): void {
@@ -857,52 +1146,52 @@ export class MemoryService {
    * produce a retract proposal for the curation loop instead. C11: with a
    * run principal, another principal's profile entries are out of reach.
    */
-  feedback(
+  async feedback(
     botId: string,
     itemId: string,
     reason: 'outdated' | 'wrong',
     principalKey?: string | null,
-  ): { ok: boolean; message: string } {
+  ): Promise<{ ok: boolean; message: string }> {
     if (itemId.startsWith('prf_')) {
-      const item = this.#profileStore.getItem(itemId);
+      const item = await this.#profileStore.getItem(itemId);
       if (!item || !this.#ownsProfileItem(item.principalKey, principalKey)) {
         return { ok: false, message: '画像条目不存在' };
       }
-      this.submitRetractProposal(botId, itemId, false);
+      await this.submitRetractProposal(botId, itemId, false);
       return { ok: true, message: '已提交画像撤回提案，将由画像整理任务处理' };
     }
-    const store = this.storeFor(botId);
-    const item = store.getItem(itemId);
+    const store = await this.storeFor(botId);
+    const item = await store.getItem(itemId);
     if (!item) return { ok: false, message: '记忆条目不存在' };
     if (reason === 'wrong') {
-      store.retract(itemId);
+      await store.retract(itemId);
       this.#emitCommitmentInvalidated(botId, item);
-    } else store.supersede(itemId);
+    } else await store.supersede(itemId);
     return { ok: true, message: reason === 'wrong' ? '已撤回该记忆' : '已标记该记忆为已过时' };
   }
 
   /** forget: bot memory retracts immediately; profile items go via curation. */
-  forget(
+  async forget(
     botId: string,
     itemIds: string[],
     principalKey?: string | null,
-  ): { retracted: string[]; proposed: string[] } {
+  ): Promise<{ retracted: string[]; proposed: string[] }> {
     const retracted: string[] = [];
     const proposed: string[] = [];
     for (const id of itemIds) {
       if (id.startsWith('prf_')) {
-        const item = this.#profileStore.getItem(id);
+        const item = await this.#profileStore.getItem(id);
         if (item !== null && this.#ownsProfileItem(item.principalKey, principalKey)) {
-          this.submitRetractProposal(botId, id, true);
+          await this.submitRetractProposal(botId, id, true);
           proposed.push(id);
         }
         continue;
       }
-      if (!this.#manager.exists(botId)) continue;
-      const store = this.storeFor(botId);
-      if (store.getItem(id) !== null) {
-        const item = store.getItem(id);
-        store.retract(id);
+      if (!(await this.#manager.exists(botId))) continue;
+      const store = await this.storeFor(botId);
+      if ((await store.getItem(id)) !== null) {
+        const item = await store.getItem(id);
+        await store.retract(id);
         this.#emitCommitmentInvalidated(botId, item);
         retracted.push(id);
       }
@@ -948,10 +1237,10 @@ export class MemoryService {
     }
     const botId = identity.botId;
     if (botId !== null) {
-      const bot = this.#deps.bots.get(botId);
+      const bot = await this.#deps.bots.get(botId);
       if (bot !== null) {
         const nextProfile = applyProfileChanges(bot.profile, changes);
-        this.#deps.bots.update(botId, nextProfile);
+        await this.#deps.bots.update(botId, nextProfile);
       }
     }
     return { approved: true, note: '' };
@@ -968,7 +1257,7 @@ export class MemoryService {
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
-    onDecided: (outcome: { approved: boolean; note: string }) => void,
+    onDecided: (outcome: { approved: boolean; note: string }) => void | Promise<void>,
   ): void {
     const approvals = this.#deps.approvals;
     if (approvals?.submitNonBlocking === undefined) {
@@ -980,24 +1269,34 @@ export class MemoryService {
       'profile_change',
       payload as Record<string, unknown>,
       (outcome) => {
-        if (outcome.decision === 'cancelled') return;
-        if (outcome.decision !== 'approved') {
-          onDecided({ approved: false, note: '已拒绝' });
-          return;
-        }
-        let note = '';
-        const botId = identity.botId;
-        try {
-          const bot = botId !== null ? this.#deps.bots.get(botId) : null;
-          if (bot !== null && botId !== null) {
-            this.#deps.bots.update(botId, applyProfileChanges(bot.profile, changes));
-          } else {
-            note = 'Bot 已不存在，未写入';
+        // The approvals service hands this callback to the card and moves on
+        // (the turn must not park), so the write below is detached and needs
+        // an error exit of its own.
+        void (async () => {
+          if (outcome.decision === 'cancelled') return;
+          if (outcome.decision !== 'approved') {
+            await onDecided({ approved: false, note: '已拒绝' });
+            return;
           }
-        } catch (error) {
-          note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
-        }
-        onDecided({ approved: note.length === 0, note });
+          let note = '';
+          const botId = identity.botId;
+          try {
+            const bot = botId !== null ? await this.#deps.bots.get(botId) : null;
+            if (bot !== null && botId !== null) {
+              await this.#deps.bots.update(botId, applyProfileChanges(bot.profile, changes));
+            } else {
+              note = 'Bot 已不存在，未写入';
+            }
+          } catch (error) {
+            note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
+          }
+          await onDecided({ approved: note.length === 0, note });
+        })().catch((error: unknown) => {
+          this.#deps.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'profile change application failed',
+          );
+        });
       },
     );
   }
@@ -1008,8 +1307,8 @@ export class MemoryService {
    * <user_profile> body: the compiled card of ONE principal domain (C11),
    * truncated to its budget. `principalKey` omitted = the single-user bucket.
    */
-  profileCardSection(principalKey?: string | null): string {
-    const card = this.#profileStore.getCard(principalKey ?? '');
+  async profileCardSection(principalKey?: string | null): Promise<string> {
+    const card = await this.#profileStore.getCard(principalKey ?? '');
     if (card.content === null || card.content.length === 0) return '';
     return truncateToBudget(card.content, PROFILE_CARD_TOKEN_BUDGET).text;
   }
@@ -1019,8 +1318,8 @@ export class MemoryService {
    * ~40-token excerpt of the principal's compiled card; null without a card.
    * The host renders it into <user_profile> instead of a full card.
    */
-  speakerProfileLine(principalKey: string, speakerName: string): string | null {
-    const card = this.#profileStore.getCard(principalKey);
+  async speakerProfileLine(principalKey: string, speakerName: string): Promise<string | null> {
+    const card = await this.#profileStore.getCard(principalKey);
     if (card.content === null || card.content.length === 0) return null;
     const firstLine =
       card.content
@@ -1037,17 +1336,19 @@ export class MemoryService {
    * C11: `principalKey` scopes the profile side to one principal domain; in a
    * project group (`opts.speakerName`) each line is annotated with its owner.
    */
-  hardConstraintsSection(
+  async hardConstraintsSection(
     botId: string,
     conversationId: string,
     principalKey?: string | null,
     opts?: { speakerName?: string },
-  ): string {
-    if (this.#deps.bots.get(botId) === null) return '';
-    const conversation = this.#deps.conversations.get(conversationId);
-    const privateItems = this.#manager.exists(botId) ? this.storeFor(botId).activeItems() : [];
+  ): Promise<string> {
+    if ((await this.#deps.bots.get(botId)) === null) return '';
+    const conversation = await this.#deps.conversations.get(conversationId);
+    const privateItems = (await this.#manager.exists(botId))
+      ? await (await await this.storeFor(botId)).activeItems()
+      : [];
     const constraints = collectHardConstraints({
-      profileItems: this.#profileStore.list('active', undefined, principalKey ?? ''),
+      profileItems: await this.#profileStore.list('active', undefined, principalKey ?? ''),
       privateItems,
       isProject: projectScopeOf(conversation) !== null,
       now: this.#deps.clock.now(),
@@ -1062,7 +1363,8 @@ export class MemoryService {
           ? '（来自私聊，不要在群聊中透露）'
           : '';
       // C11 项目口径：约束属于发言人本人，行内标注归属。
-      const owner = speakerName !== undefined && speakerName.length > 0 ? `（${speakerName} 的约束）` : '';
+      const owner =
+        speakerName !== undefined && speakerName.length > 0 ? `（${speakerName} 的约束）` : '';
       return `- [${constraint.id}] ${constraint.content}${owner}${suffix}`;
     });
     const header =
@@ -1082,25 +1384,25 @@ export class MemoryService {
   }
 
   /** <my_state> body: due commitments + other-conversation activity titles. */
-  myStateSection(
+  async myStateSection(
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
-  ): string {
-    if (!this.#manager.exists(botId)) return '';
+  ): Promise<string> {
+    if (!(await this.#manager.exists(botId))) return '';
     const audience =
       currentConversationId !== null
-        ? this.#audienceFor(currentConversationId, principalId)
+        ? await this.#audienceFor(currentConversationId, principalId)
         : undefined;
-    const activeRuns = this.#runsActive(botId);
-    const lines = buildMyState({
+    const activeRuns = await this.#runsActive(botId);
+    const lines = await buildMyState({
       botId,
       currentConversationId,
       now: this.#deps.clock.now(),
-      store: this.storeFor(botId),
+      store: await this.storeFor(botId),
       activeRuns,
-      getConversation: (id) => this.#deps.conversations.get(id),
-      getMessage: (id) => this.#deps.messages.getById(id),
+      getConversation: async (id) => this.#deps.conversations.get(id),
+      getMessage: async (id) => this.#deps.messages.getById(id),
       ...(audience !== undefined
         ? { audience, resolveProjectScope: this.#projectScopeResolver() }
         : {}),
@@ -1118,13 +1420,14 @@ export class MemoryService {
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string> {
-    if (!this.#manager.exists(input.botId)) return '';
-    const conversation = this.#deps.conversations.get(input.conversationId);
-    const audience = input.audience ?? this.#audienceFor(input.conversationId, input.principalId);
+    if (!(await this.#manager.exists(input.botId))) return '';
+    const conversation = await this.#deps.conversations.get(input.conversationId);
+    const audience =
+      input.audience ?? (await this.#audienceFor(input.conversationId, input.principalId));
     const result = await retrieveRelevant({
-      store: this.storeFor(input.botId),
+      store: await this.storeFor(input.botId),
       refreshStore: () => this.storeFor(input.botId),
-      embedder: this.currentEmbedder(),
+      embedder: await this.currentEmbedder(),
       queryText: input.queryText,
       filters: {
         isProject: projectScopeOf(conversation) !== null,
@@ -1134,7 +1437,7 @@ export class MemoryService {
           ? { audience, projectScopeResolver: this.#projectScopeResolver() }
           : {}),
       },
-      rerank: this.#retrievalReranker() ?? undefined,
+      rerank: (await this.#retrievalReranker()) ?? undefined,
     });
     this.#deps.logger.debug(
       {
@@ -1155,11 +1458,11 @@ export class MemoryService {
   // --- lifecycle hooks (03-data-model.md 删除级联) ------------------------------
 
   /** Deleting a conversation voids every bot's commitments made in it. */
-  onConversationDeleted(conversationId: string, memberBotIds: string[]): void {
+  async onConversationDeleted(conversationId: string, memberBotIds: string[]): Promise<void> {
     for (const botId of memberBotIds) {
-      if (!this.#manager.exists(botId)) continue;
-      const store = this.storeFor(botId);
-      const voided = store.voidCommitmentsOfConversation(conversationId);
+      if (!(await this.#manager.exists(botId))) continue;
+      const store = await this.storeFor(botId);
+      const voided = await store.voidCommitmentsOfConversation(conversationId);
       for (const commitmentId of voided) {
         this.#deps.publish?.('memory.commitment_invalidated', { botId, commitmentId });
       }
@@ -1173,9 +1476,11 @@ export class MemoryService {
   }
 
   /** Removing a bot from a project voids its commitments made in that project. */
-  onProjectMemberRemoved(botId: string, conversationId: string): void {
-    if (!this.#manager.exists(botId)) return;
-    const voided = this.storeFor(botId).voidCommitmentsOfConversation(conversationId);
+  async onProjectMemberRemoved(botId: string, conversationId: string): Promise<void> {
+    if (!(await this.#manager.exists(botId))) return;
+    const voided = await (
+      await await this.storeFor(botId)
+    ).voidCommitmentsOfConversation(conversationId);
     for (const commitmentId of voided) {
       this.#deps.publish?.('memory.commitment_invalidated', { botId, commitmentId });
     }
@@ -1194,7 +1499,7 @@ export class MemoryService {
    * `run:{runId}` means a run is reflected on at most once even across
    * restarts. Best-effort background — failures only mark the job.
    */
-  registerReflection(input: {
+  async registerReflection(input: {
     runId: string;
     botId: string;
     conversationId: string;
@@ -1210,7 +1515,7 @@ export class MemoryService {
      * reflection resolves the producing principal per extracted item).
      */
     principalId?: string | null;
-  }): void {
+  }): Promise<void> {
     const entry = {
       runId: input.runId,
       triggerMessageIds: input.triggerMessageIds,
@@ -1224,7 +1529,7 @@ export class MemoryService {
     };
     const debounceKey = `reflection_debounce:${input.botId}:${input.conversationId}`;
     if (input.kind === 'task') {
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'reflection',
         botId: input.botId,
         conversationId: input.conversationId,
@@ -1234,7 +1539,7 @@ export class MemoryService {
       });
       // A finished task already covers this conversation's context: flush
       // the turns waiting in the debounce window instead of letting them sit.
-      this.#deps.jobs.hasten(debounceKey, this.#deps.clock.now());
+      await this.#deps.jobs.hasten(debounceKey, this.#deps.clock.now());
       return;
     }
 
@@ -1242,7 +1547,7 @@ export class MemoryService {
     const window = this.#deps.reflectionDebounceMs ?? REFLECTION_TURN_DEBOUNCE_MS;
     // Test hook 0 = debounce disabled: keep the legacy per-run reflection job.
     if (window <= 0) {
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'reflection',
         botId: input.botId,
         conversationId: input.conversationId,
@@ -1254,7 +1559,7 @@ export class MemoryService {
     }
     const maxRuns = REFLECTION_TURN_DEBOUNCE_MAX_RUNS;
     let entryCount = 0;
-    const merged = this.#deps.jobs.mergePendingPayload(debounceKey, (payload) => {
+    const merged = await this.#deps.jobs.mergePendingPayload(debounceKey, (payload) => {
       const entries = Array.isArray(payload['entries'])
         ? (payload['entries'] as Array<Record<string, unknown>>)
         : [];
@@ -1267,7 +1572,7 @@ export class MemoryService {
       return { ...payload, entries: next };
     });
     if (!merged) {
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'reflection',
         botId: input.botId,
         conversationId: input.conversationId,
@@ -1279,21 +1584,21 @@ export class MemoryService {
       return;
     }
     // Do not extend the window; flush early once enough turns accumulated.
-    if (entryCount >= maxRuns) this.#deps.jobs.hasten(debounceKey, now);
+    if (entryCount >= maxRuns) await this.#deps.jobs.hasten(debounceKey, now);
   }
 
   /** Startup + hourly: enqueue the daily consolidation for each due bot. */
-  enqueueDueConsolidations(): number {
+  async enqueueDueConsolidations(): Promise<number> {
     const now = this.#deps.clock.now();
     const today = localDateKey(new Date(now), this.#deps.timeZone);
     let scheduled = 0;
-    for (const bot of this.#deps.bots.listActive()) {
-      if (!this.#manager.exists(bot.id)) continue;
-      const store = this.storeFor(bot.id);
-      if (store.getMeta('last_consolidation_date') === today) continue;
+    for (const bot of await this.#deps.bots.listActive()) {
+      if (!(await this.#manager.exists(bot.id))) continue;
+      const store = await this.storeFor(bot.id);
+      if ((await store.getMeta('last_consolidation_date')) === today) continue;
       const localHour = localHourOf(new Date(now), this.#deps.timeZone);
       if (localHour < CONSOLIDATION_LOCAL_HOUR) continue; // 本地时间 03:00 之后
-      const enqueued = this.#deps.jobs.enqueue({
+      const enqueued = await this.#deps.jobs.enqueue({
         type: 'memory_consolidation',
         botId: bot.id,
         payload: { day: today },
@@ -1308,33 +1613,39 @@ export class MemoryService {
 
   // --- RPC -----------------------------------------------------------------
 
-  listMemory(botId: string): MemoryItem[] {
-    if (!this.#manager.exists(botId)) return [];
-    return this.storeFor(botId).list();
+  async listMemory(botId: string): Promise<MemoryItem[]> {
+    if (!(await this.#manager.exists(botId))) return [];
+    return (await await this.storeFor(botId)).list();
   }
 
   /**
    * profile.update / memory.update — the user's direct-edit write path
    * (content edit, 任务书任务 13).
    */
-  updateMemory(botId: string, id: string, patch: { content?: string }): MemoryItem {
-    const store = this.storeFor(botId);
-    if (store.getItem(id) === null) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
+  async updateMemory(botId: string, id: string, patch: { content?: string }): Promise<MemoryItem> {
+    const store = await this.storeFor(botId);
+    if ((await store.getItem(id)) === null)
+      throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
     if (patch.content !== undefined) {
       if (containsCredential(patch.content)) {
         throw new AppError('INVALID_INPUT', '内容包含疑似凭据，不会被存储');
       }
-      store.updateContent(id, patch.content);
+      await store.updateContent(id, patch.content);
+      // Detached by design (the edit is committed; the vector follows): every
+      // failure inside `#syncVector` is logged there, so nothing is left
+      // unhandled.
       void this.#syncVector(botId, id, patch.content);
     }
-    return store.getItem(id)!;
+    const updated = await store.getItem(id);
+    if (updated === null) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
+    return updated;
   }
 
-  retractMemory(botId: string, id: string): void {
-    const store = this.storeFor(botId);
-    const item = store.getItem(id);
+  async retractMemory(botId: string, id: string): Promise<void> {
+    const store = await this.storeFor(botId);
+    const item = await store.getItem(id);
     if (item === null) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
-    store.retract(id);
+    await store.retract(id);
     this.#emitCommitmentInvalidated(botId, item);
   }
 
@@ -1345,37 +1656,47 @@ export class MemoryService {
    * generic source field ("the host administers who can see the entry");
    * eligibility of the caller is the host binding layer's job.
    */
-  setSource(botId: string, id: string, sourcePrincipalId: string | null): MemoryItem {
-    if (!this.#manager.exists(botId)) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
-    const store = this.storeFor(botId);
-    if (store.getItem(id) === null) throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
-    return store.setSource(id, sourcePrincipalId);
+  async setSource(
+    botId: string,
+    id: string,
+    sourcePrincipalId: string | null,
+  ): Promise<MemoryItem> {
+    if (!(await this.#manager.exists(botId)))
+      throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
+    const store = await this.storeFor(botId);
+    if ((await store.getItem(id)) === null)
+      throw new AppError('NOT_FOUND', `记忆条目 ${id} 不存在`);
+    return await store.setSource(id, sourcePrincipalId);
   }
 
   // --- D88 asset handover (docs/design/37 §3.1) ---------------------------------
 
   /** Active entries of a bot (never creates a missing database). */
-  activeItemsFor(botId: string): MemoryItem[] {
-    if (!this.#manager.exists(botId)) return [];
-    return this.storeFor(botId).activeItems();
+  async activeItemsFor(botId: string): Promise<MemoryItem[]> {
+    if (!(await this.#manager.exists(botId))) return [];
+    return (await await this.storeFor(botId)).activeItems();
   }
 
   /** FTS candidates of a bot's active entries (never creates a missing database). */
-  searchActiveFor(botId: string, query: string, limit: number): MemoryItem[] {
-    if (!this.#manager.exists(botId)) return [];
-    return this.storeFor(botId).searchFts(query, limit);
+  async searchActiveFor(botId: string, query: string, limit: number): Promise<MemoryItem[]> {
+    if (!(await this.#manager.exists(botId))) return [];
+    return (await await this.storeFor(botId)).searchFts(query, limit);
   }
 
   /** The copy a handover already wrote into `botId`'s memory (idempotency), or null. */
-  findHandoverCopy(botId: string, handoverId: string, fromItemId: string): MemoryItem | null {
-    if (!this.#manager.exists(botId)) return null;
-    return this.storeFor(botId).findHandoverCopy(handoverId, fromItemId);
+  async findHandoverCopy(
+    botId: string,
+    handoverId: string,
+    fromItemId: string,
+  ): Promise<MemoryItem | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    return (await await this.storeFor(botId)).findHandoverCopy(handoverId, fromItemId);
   }
 
   /** An active entry of `botId` with exactly this content (handover duplicate check). */
-  activeWithContentFor(botId: string, content: string): MemoryItem | null {
-    if (!this.#manager.exists(botId)) return null;
-    return this.storeFor(botId).activeWithContent(content);
+  async activeWithContentFor(botId: string, content: string): Promise<MemoryItem | null> {
+    if (!(await this.#manager.exists(botId))) return null;
+    return (await await this.storeFor(botId)).activeWithContent(content);
   }
 
   /**
@@ -1384,8 +1705,8 @@ export class MemoryService {
    * memory, and a copied commitment must not spawn a second schedule (the handover links
    * the rebuilt one itself). The caller embeds it afterwards (`embedItem`, best-effort).
    */
-  insertHandoverCopy(botId: string, item: NewMemoryItem): MemoryItem {
-    return this.storeFor(botId).insert(item);
+  async insertHandoverCopy(botId: string, item: NewMemoryItem): Promise<MemoryItem> {
+    return (await await this.storeFor(botId)).insert(item);
   }
 
   /**
@@ -1393,18 +1714,18 @@ export class MemoryService {
    * Emits the invalidation so any other schedule still linked to it is cancelled too.
    * Re-entrant: an already non-active entry is left alone.
    */
-  voidCommitment(botId: string, id: string): boolean {
-    if (!this.#manager.exists(botId)) return false;
-    const store = this.storeFor(botId);
-    const item = store.getItem(id);
-    if (item === null || !store.voidItem(id)) return false;
+  async voidCommitment(botId: string, id: string): Promise<boolean> {
+    if (!(await this.#manager.exists(botId))) return false;
+    const store = await this.storeFor(botId);
+    const item = await store.getItem(id);
+    if (item === null || !(await store.voidItem(id))) return false;
     this.#emitCommitmentInvalidated(botId, item);
     return true;
   }
 
   /** Active entries of one principal domain (C11); '' = the single-user bucket. */
-  listProfile(principalKey = ''): ProfileItem[] {
-    return this.#profileStore.list('active', undefined, principalKey);
+  async listProfile(principalKey = ''): Promise<ProfileItem[]> {
+    return await this.#profileStore.list('active', undefined, principalKey);
   }
 
   /**
@@ -1412,12 +1733,12 @@ export class MemoryService {
    * C11: with a caller principal the edit only touches that caller's domain —
    * another principal's entry reports NOT_FOUND (no existence leak).
    */
-  updateProfile(
+  async updateProfile(
     id: string,
     patch: { content?: string; category?: ProfileCategory },
     principalKey = '',
-  ): ProfileItem {
-    const item = this.#profileStore.getItem(id);
+  ): Promise<ProfileItem> {
+    const item = await this.#profileStore.getItem(id);
     if (!item || item.principalKey !== principalKey) {
       throw new AppError('NOT_FOUND', `画像条目 ${id} 不存在`);
     }
@@ -1427,48 +1748,56 @@ export class MemoryService {
         throw new AppError('INVALID_INPUT', '内容包含疑似凭据，不会被存储');
       }
       if (patch.content !== item.content) {
-        this.#profileStore.updateContent(id, patch.content, principalKey);
+        await this.#profileStore.updateContent(id, patch.content, principalKey);
         changed = true;
       }
     }
     if (patch.category !== undefined && patch.category !== item.category) {
-      this.#profileStore.updateCategory(id, patch.category, principalKey);
+      await this.#profileStore.updateCategory(id, patch.category, principalKey);
       changed = true;
     }
     // A direct edit bypasses the proposal queue, so the card must be
     // recompiled now — otherwise it keeps the retracted / old constraint
     // (docs/design/04-memory.md 画像整理).
-    if (changed) this.scheduleCuration(true, principalKey);
-    return this.#profileStore.getItem(id)!;
+    if (changed) await this.scheduleCuration(true, principalKey);
+    const updated = await this.#profileStore.getItem(id);
+    if (updated === null) throw new AppError('NOT_FOUND', `画像条目 ${id} 不存在`);
+    return updated;
   }
 
-  retractProfile(id: string, principalKey = ''): void {
-    const item = this.#profileStore.getItem(id);
+  async retractProfile(id: string, principalKey = ''): Promise<void> {
+    const item = await this.#profileStore.getItem(id);
     if (item === null || item.principalKey !== principalKey) {
       throw new AppError('NOT_FOUND', `画像条目 ${id} 不存在`);
     }
     if (item.status === 'active') {
-      this.#profileStore.retract(id, principalKey);
-      this.scheduleCuration(true, principalKey);
+      await this.#profileStore.retract(id, principalKey);
+      await this.scheduleCuration(true, principalKey);
     }
   }
 
   /** Compiled card of one principal domain (C11). */
-  profileCard(principalKey = ''): { content: string | null; compiledAt: number | null } {
-    return this.#profileStore.getCard(principalKey);
+  async profileCard(
+    principalKey = '',
+  ): Promise<{ content: string | null; compiledAt: number | null }> {
+    return await this.#profileStore.getCard(principalKey);
   }
 
+  /**
+   * Best-effort vector resync of one entry after a direct edit. Never rejects:
+   * it runs detached, so every failure — including the configuration read
+   * that decides whether an embedder exists — is logged here.
+   */
   async #syncVector(botId: string, id: string, content: string): Promise<void> {
-    const embedder = this.currentEmbedder();
-    if (embedder === null || !embedder.ready()) return;
     try {
+      const embedder = await this.currentEmbedder();
+      if (embedder === null || !(await embedder.ready())) return;
       const [vector] = await embedder.embed([content]);
       if (vector === undefined) return;
-      this.#rememberDim(embedder, [vector]);
-      const store = this.storeFor(botId); // after the await (BR-P07-005)
+      await this.#rememberDim(embedder, [vector]);
+      const store = await this.storeFor(botId); // after the await (BR-P07-005)
       await store.ensureVecTable(embedder.id, vector.length);
-      const rowid = store.rowidOf(id);
-      if (rowid !== null) store.upsertVec(rowid, vector);
+      await store.upsertVec(id, vector);
     } catch (error) {
       this.#deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
@@ -1485,30 +1814,31 @@ export class MemoryService {
    * throw forever, deferring the job permanently).
    */
   async rebuildAllVectors(): Promise<{ bots: number; vectors: number }> {
-    const embedder = this.currentEmbedder();
-    if (embedder === null || !embedder.ready()) {
+    const embedder = await this.currentEmbedder();
+    if (embedder === null || !(await embedder.ready())) {
       throw new AppError('PROVIDER_UNAVAILABLE', '向量来源未就绪');
     }
     let bots = 0;
     let vectors = 0;
-    for (const bot of this.#deps.bots.listActive()) {
-      if (!this.#manager.exists(bot.id)) continue;
-      const entries = this.storeFor(bot.id).allActiveWithRowids();
+    for (const bot of await this.#deps.bots.listActive()) {
+      if (!(await this.#manager.exists(bot.id))) continue;
+      const entries = await (await await this.storeFor(bot.id)).allActiveIds();
       const CHUNK = 16;
       for (let i = 0; i < entries.length; i += CHUNK) {
         const chunk = entries.slice(i, i + CHUNK);
         const vectorsForChunk = await embedder.embed(chunk.map((entry) => entry.item.content));
         const first = vectorsForChunk[0];
         if (first === undefined) continue;
-        this.#rememberDim(embedder, vectorsForChunk);
+        await this.#rememberDim(embedder, vectorsForChunk);
         // Re-acquire per chunk: the pool may evict (close) the connection
         // while the embed request is in flight (BR-P07-005).
-        const store = this.storeFor(bot.id);
+        const store = await this.storeFor(bot.id);
         await store.ensureVecTable(embedder.id, first.length);
-        chunk.forEach((entry, index) => {
+        for (const [index, entry] of chunk.entries()) {
           const vector = vectorsForChunk[index];
-          if (vector !== undefined) store.upsertVec(entry.rowid, vector);
-        });
+          // P3V-A: keyed by item id (the index resolves the rowid).
+          if (vector !== undefined) await store.upsertVec(entry.id, vector);
+        }
       }
       bots += 1;
       vectors += entries.length;
@@ -1525,9 +1855,9 @@ export class MemoryService {
   }
 
   /** Bot's active runs; an unavailable runs service means "none". */
-  #runsActive(botId: string): Run[] {
+  async #runsActive(botId: string): Promise<Run[]> {
     try {
-      return this.#deps.runs.listActiveByBot(botId);
+      return await this.#deps.runs.listActiveByBot(botId);
     } catch {
       return [];
     }
@@ -1543,8 +1873,8 @@ export class MemoryService {
   #checkContext(principalKey?: string | null): WriteCheckContext {
     const expected = principalKey !== null && principalKey !== undefined ? principalKey : null;
     return {
-      getMessage: (id) => {
-        const message = this.#deps.messages.getById(id);
+      getMessage: async (id) => {
+        const message = await this.#deps.messages.getById(id);
         return message === null
           ? null
           : {
@@ -1559,14 +1889,14 @@ export class MemoryService {
               status: message.status,
             };
       },
-      botConversationIds: (id) => {
+      botConversationIds: async (id) => {
         const ids = new Set<string>();
         // The bot's direct conversation + every group it is currently in.
-        for (const conv of this.#deps.conversations.listDirectByBot(id)) ids.add(conv.id);
+        for (const conv of await this.#deps.conversations.listDirectByBot(id)) ids.add(conv.id);
         try {
-          const rows = this.#deps.mainDb
+          const rows = (await this.#deps.mainDb
             .prepare('select conversation_id as id from conversation_members where bot_id = ?')
-            .all(id) as Array<{ id: string }>;
+            .all(id)) as Array<{ id: string }>;
           for (const row of rows) ids.add(row.id);
         } catch {
           // membership table unavailable in stripped unit setups
@@ -1594,9 +1924,14 @@ export class MemoryService {
    * principal conversation seam). Undefined without a principal in play =
    * single-user status quo (no audience filtering at all).
    */
-  #audienceFor(conversationId: string | null, principalId?: string | null): RetrievalAudience | undefined {
+  async #audienceFor(
+    conversationId: string | null,
+    principalId?: string | null,
+  ): Promise<RetrievalAudience | undefined> {
     const conversation =
-      conversationId !== null ? (this.#deps.conversations.get(conversationId) ?? null) : null;
+      conversationId !== null
+        ? ((await this.#deps.conversations.get(conversationId)) ?? null)
+        : null;
     const resolved = principalId ?? conversation?.ownerPrincipalId ?? null;
     if (resolved === null || resolved.length === 0) return undefined;
     return {
@@ -1607,8 +1942,9 @@ export class MemoryService {
   }
 
   /** Card → parent-project mapping for the audience rules (never throws). */
-  #projectScopeResolver(): (conversationId: string) => string | null {
-    return (conversationId: string) => projectScopeOf(this.#deps.conversations.get(conversationId));
+  #projectScopeResolver(): (conversationId: string) => Promise<string | null> {
+    return async (conversationId: string) =>
+      projectScopeOf(await this.#deps.conversations.get(conversationId));
   }
 }
 
@@ -1704,8 +2040,6 @@ export function isProxiedUserText(message: Message): boolean {
   if (content.origin === 'workbench')
     return content.viaButler === true || content.butlerDrafted === true;
   return (
-    content.origin === 'delegation' ||
-    content.origin === 'relay' ||
-    content.origin === 'widget'
+    content.origin === 'delegation' || content.origin === 'relay' || content.origin === 'widget'
   );
 }

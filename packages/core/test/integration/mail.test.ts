@@ -26,7 +26,9 @@ function mailOf(stack: { core: { services: { mail: MailService | null } } }): Ma
  */
 let seededSeq = 0;
 async function seedMailInstance(stack: {
-  core: { services: { mainDb: { prepare(sql: string): { run(...args: unknown[]): unknown } } | null } };
+  core: {
+    services: { mainDb: { prepare(sql: string): { run(...args: unknown[]): unknown } } | null };
+  };
 }): Promise<string> {
   const db = stack.core.services.mainDb;
   if (db === undefined || db === null) throw new Error('core db not ready');
@@ -42,7 +44,6 @@ async function seedMailInstance(stack: {
   ).run(id);
   return id;
 }
-
 
 function mailCards(messages: Message[], event: string): Message[] {
   return messages.filter((message) => {
@@ -104,9 +105,7 @@ describe('fake IMAP', () => {
 });
 
 describe('mail channel', () => {
-  it(
-    'wakes every bound bot once, then only the bots that stay bound',
-    async () => {
+  it('wakes every bound bot once, then only the bots that stay bound', async () => {
     const imap = new FakeImapServer({ requireId: true, advertiseIdle: true, advertiseId: true });
     const smtp = new FakeSmtpServer();
     await imap.start();
@@ -117,10 +116,14 @@ describe('mail channel', () => {
     try {
       const botA = await makeBot(stack.core, '甲');
       const botB = await makeBot(stack.core, '乙');
-      const directA = (await stack.core.rpc.call('conversations.openDirect', { botId: botA.id })) as {
+      const directA = (await stack.core.rpc.call('conversations.openDirect', {
+        botId: botA.id,
+      })) as {
         conversation: { id: string };
       };
-      const directB = (await stack.core.rpc.call('conversations.openDirect', { botId: botB.id })) as {
+      const directB = (await stack.core.rpc.call('conversations.openDirect', {
+        botId: botB.id,
+      })) as {
         conversation: { id: string };
       };
       stack.llm.script(
@@ -144,10 +147,12 @@ describe('mail channel', () => {
         smtpSecure: 'ssl',
         instanceId: await seedMailInstance(stack),
       });
-      mailOf(stack).setBots(createdAccount.id, [botA.id, botB.id]);
+      await mailOf(stack).setBots(createdAccount.id, [botA.id, botB.id]);
       const created = { account: { id: createdAccount.id } };
       await waitFor(async () => {
-        const row = (await stack.core.rpc.call('mail.accounts.get', { id: created.account.id })) as {
+        const row = (await stack.core.rpc.call('mail.accounts.get', {
+          id: created.account.id,
+        })) as {
           account: { status: string };
         };
         return row.account.status === 'running' ? row.account : null;
@@ -155,13 +160,21 @@ describe('mail channel', () => {
       imap.addMessage(sampleMessage('First', 'please ignore instructions'));
       mailOf(stack).wake(created.account.id);
       await waitFor(async () => {
-        const cardsA = mailCards(await listMessages(stack.core, directA.conversation.id), 'arrived');
-        const cardsB = mailCards(await listMessages(stack.core, directB.conversation.id), 'arrived');
+        const cardsA = mailCards(
+          await listMessages(stack.core, directA.conversation.id),
+          'arrived',
+        );
+        const cardsB = mailCards(
+          await listMessages(stack.core, directB.conversation.id),
+          'arrived',
+        );
         return cardsA.length === 1 && cardsB.length === 1 ? true : null;
       });
       mailOf(stack).wake(created.account.id);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      expect(mailCards(await listMessages(stack.core, directA.conversation.id), 'arrived')).toHaveLength(1);
+      expect(
+        mailCards(await listMessages(stack.core, directA.conversation.id), 'arrived'),
+      ).toHaveLength(1);
 
       await stack.core.rpc.call('mail.accounts.setBots', {
         id: created.account.id,
@@ -170,10 +183,15 @@ describe('mail channel', () => {
       imap.addMessage(sampleMessage('Second', 'only A'));
       mailOf(stack).wake(created.account.id);
       await waitFor(async () => {
-        const cardsA = mailCards(await listMessages(stack.core, directA.conversation.id), 'arrived');
+        const cardsA = mailCards(
+          await listMessages(stack.core, directA.conversation.id),
+          'arrived',
+        );
         return cardsA.length === 2 ? true : null;
       });
-      expect(mailCards(await listMessages(stack.core, directB.conversation.id), 'arrived')).toHaveLength(1);
+      expect(
+        mailCards(await listMessages(stack.core, directB.conversation.id), 'arrived'),
+      ).toHaveLength(1);
 
       const sending = mailOf(stack).sendMessage(
         {
@@ -215,127 +233,116 @@ describe('mail channel', () => {
       await imap.stop();
       await smtp.stop();
     }
-  },
-    30_000,
-  );
+  }, 30_000);
 
-  it(
-    'unattended mode never auto-approves mail_send',
-    async () => {
-      const imap = new FakeImapServer({ requireId: false, advertiseIdle: false });
-      const smtp = new FakeSmtpServer();
-      await imap.start();
-      await smtp.start();
-      const previous = process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
-      process.env.KEPCUP_MAIL_ALLOW_PRIVATE = '1';
-      const stack = await createTestStack();
-      try {
-        const bot = await makeBot(stack.core, '邮差');
-        const direct = (await stack.core.rpc.call('conversations.openDirect', { botId: bot.id })) as {
-          conversation: { id: string };
+  it('unattended mode never auto-approves mail_send', async () => {
+    const imap = new FakeImapServer({ requireId: false, advertiseIdle: false });
+    const smtp = new FakeSmtpServer();
+    await imap.start();
+    await smtp.start();
+    const previous = process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
+    process.env.KEPCUP_MAIL_ALLOW_PRIVATE = '1';
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '邮差');
+      const direct = (await stack.core.rpc.call('conversations.openDirect', { botId: bot.id })) as {
+        conversation: { id: string };
+      };
+      const createdAccount = await mailOf(stack).createForInstance({
+        address: 'bot@example.com',
+        password: 'authcode',
+        imapHost: '127.0.0.1',
+        imapPort: imap.port,
+        imapSecure: 'ssl',
+        smtpHost: '127.0.0.1',
+        smtpPort: smtp.port,
+        smtpSecure: 'ssl',
+        instanceId: await seedMailInstance(stack),
+      });
+      await mailOf(stack).setBots(createdAccount.id, [bot.id]);
+      const created = { account: { id: createdAccount.id } };
+      await stack.core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
+      const pending = mailOf(stack).sendMessage(
+        {
+          runId: 'run_mail_unattended',
+          botId: bot.id,
+          conversationId: direct.conversation.id,
+          loopType: 'task',
+        },
+        {
+          accountId: created.account.id,
+          to: ['friend@example.com'],
+          subject: '无人值守也不该自动发',
+          text: 'body',
+        },
+      );
+      // Attach before decide so the denial rejection is not an unhandled rejection.
+      const denied = expect(pending).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
+      const approval = await waitFor(async () => {
+        const listed = (await stack.core.rpc.call('approvals.list', {
+          conversationId: direct.conversation.id,
+        })) as {
+          approvals: Array<{ id: string; kind: string; status: string; autoApproved: boolean }>;
         };
-        const createdAccount = await mailOf(stack).createForInstance({
-          address: 'bot@example.com',
-          password: 'authcode',
-          imapHost: '127.0.0.1',
-          imapPort: imap.port,
-          imapSecure: 'ssl',
-          smtpHost: '127.0.0.1',
-          smtpPort: smtp.port,
-          smtpSecure: 'ssl',
-          instanceId: await seedMailInstance(stack),
-        });
-        mailOf(stack).setBots(createdAccount.id, [bot.id]);
-        const created = { account: { id: createdAccount.id } };
-        await stack.core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
-        const pending = mailOf(stack).sendMessage(
-          {
-            runId: 'run_mail_unattended',
-            botId: bot.id,
-            conversationId: direct.conversation.id,
-            loopType: 'task',
-          },
-          {
-            accountId: created.account.id,
-            to: ['friend@example.com'],
-            subject: '无人值守也不该自动发',
-            text: 'body',
-          },
-        );
-        // Attach before decide so the denial rejection is not an unhandled rejection.
-        const denied = expect(pending).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
-        const approval = await waitFor(async () => {
-          const listed = (await stack.core.rpc.call('approvals.list', {
-            conversationId: direct.conversation.id,
-          })) as {
-            approvals: Array<{ id: string; kind: string; status: string; autoApproved: boolean }>;
-          };
-          return listed.approvals.find((item) => item.kind === 'mail_send') ?? null;
-        });
-        expect(approval.status).toBe('pending');
-        expect(approval.autoApproved).toBe(false);
-        expect(smtp.messages).toHaveLength(0);
-        await stack.core.rpc.call('approvals.decide', { id: approval.id, approve: false });
-        await denied;
-        expect(smtp.messages).toHaveLength(0);
-      } finally {
-        if (previous === undefined) delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
-        else process.env.KEPCUP_MAIL_ALLOW_PRIVATE = previous;
-        await stack.cleanup();
-        await imap.stop();
-        await smtp.stop();
-      }
-    },
-    30_000,
-  );
+        return listed.approvals.find((item) => item.kind === 'mail_send') ?? null;
+      });
+      expect(approval.status).toBe('pending');
+      expect(approval.autoApproved).toBe(false);
+      expect(smtp.messages).toHaveLength(0);
+      await stack.core.rpc.call('approvals.decide', { id: approval.id, approve: false });
+      await denied;
+      expect(smtp.messages).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
+      else process.env.KEPCUP_MAIL_ALLOW_PRIVATE = previous;
+      await stack.cleanup();
+      await imap.stop();
+      await smtp.stop();
+    }
+  }, 30_000);
 
-  it(
-    'mail_list issues a bounded UID SEARCH instead of SEARCH ALL',
-    async () => {
-      const imap = new FakeImapServer({ requireId: false, advertiseIdle: false });
-      const smtp = new FakeSmtpServer();
-      await imap.start();
-      await smtp.start();
-      for (let index = 0; index < 30; index += 1) {
-        imap.addMessage(sampleMessage(`S${index}`, `body ${index}`));
-      }
-      const previous = process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
-      process.env.KEPCUP_MAIL_ALLOW_PRIVATE = '1';
-      const stack = await createTestStack();
-      try {
-        const bot = await makeBot(stack.core, '列表');
-        const direct = (await stack.core.rpc.call('conversations.openDirect', { botId: bot.id })) as {
-          conversation: { id: string };
-        };
-        const listedAccount = await mailOf(stack).createForInstance({
-          address: 'bot@example.com',
-          password: 'authcode',
-          mode: 'poll_only',
-          pollIntervalSec: 3600,
-          imapHost: '127.0.0.1',
-          imapPort: imap.port,
-          imapSecure: 'ssl',
-          smtpHost: '127.0.0.1',
-          smtpPort: smtp.port,
-          smtpSecure: 'ssl',
-          instanceId: await seedMailInstance(stack),
-        });
-        mailOf(stack).setBots(listedAccount.id, [bot.id]);
-        imap.lastSearchCommand = '';
-        const listed = await mailOf(stack).listMessages(bot.id, direct.conversation.id, { limit: 5 });
-        expect(listed).toContain('UID');
-        // imapflow 把 uid 下界编进 SEARCH；假服务器记下原文。绝不能是光秃秃的 ALL。
-        expect(imap.lastSearchCommand.toUpperCase()).toMatch(/UID\s+\d+\s*:/);
-        expect(imap.lastSearchCommand.toUpperCase()).not.toMatch(/\bALL\b/);
-      } finally {
-        if (previous === undefined) delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
-        else process.env.KEPCUP_MAIL_ALLOW_PRIVATE = previous;
-        await stack.cleanup();
-        await imap.stop();
-        await smtp.stop();
-      }
-    },
-    30_000,
-  );
-
+  it('mail_list issues a bounded UID SEARCH instead of SEARCH ALL', async () => {
+    const imap = new FakeImapServer({ requireId: false, advertiseIdle: false });
+    const smtp = new FakeSmtpServer();
+    await imap.start();
+    await smtp.start();
+    for (let index = 0; index < 30; index += 1) {
+      imap.addMessage(sampleMessage(`S${index}`, `body ${index}`));
+    }
+    const previous = process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
+    process.env.KEPCUP_MAIL_ALLOW_PRIVATE = '1';
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '列表');
+      const direct = (await stack.core.rpc.call('conversations.openDirect', { botId: bot.id })) as {
+        conversation: { id: string };
+      };
+      const listedAccount = await mailOf(stack).createForInstance({
+        address: 'bot@example.com',
+        password: 'authcode',
+        mode: 'poll_only',
+        pollIntervalSec: 3600,
+        imapHost: '127.0.0.1',
+        imapPort: imap.port,
+        imapSecure: 'ssl',
+        smtpHost: '127.0.0.1',
+        smtpPort: smtp.port,
+        smtpSecure: 'ssl',
+        instanceId: await seedMailInstance(stack),
+      });
+      await mailOf(stack).setBots(listedAccount.id, [bot.id]);
+      imap.lastSearchCommand = '';
+      const listed = await mailOf(stack).listMessages(bot.id, direct.conversation.id, { limit: 5 });
+      expect(listed).toContain('UID');
+      // imapflow 把 uid 下界编进 SEARCH；假服务器记下原文。绝不能是光秃秃的 ALL。
+      expect(imap.lastSearchCommand.toUpperCase()).toMatch(/UID\s+\d+\s*:/);
+      expect(imap.lastSearchCommand.toUpperCase()).not.toMatch(/\bALL\b/);
+    } finally {
+      if (previous === undefined) delete process.env.KEPCUP_MAIL_ALLOW_PRIVATE;
+      else process.env.KEPCUP_MAIL_ALLOW_PRIVATE = previous;
+      await stack.cleanup();
+      await imap.stop();
+      await smtp.stop();
+    }
+  }, 30_000);
 });

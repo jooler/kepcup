@@ -122,19 +122,21 @@ export interface McpbApprovalContext {
 
 export interface McpbInstallerDeps {
   paths: { toolchainsDir: string };
-  settings: { get(): Settings; update(patch: Partial<Settings>): Settings };
+  settings: { get(): Promise<Settings>; update(patch: Partial<Settings>): Promise<Settings> };
   secrets: {
-    setValue(name: string, value: string): void;
-    removeByPrefix(prefix: string): string[];
+    setValue(name: string, value: string): Promise<void>;
+    removeByPrefix(prefix: string): Promise<string[]>;
     /**
      * Replace mode (D104 P1-2) consults this to keep stored secrets for sensitive
      * fields the update left empty. Optional: absent means "never treat as kept".
      */
-    hasValue?(name: string): boolean;
+    hasValue?(name: string): Promise<boolean>;
   };
   logger: CoreLogger;
   /** Managed runtime lookup (environment manager); null = not installed. */
-  resolveRuntime(kind: McpbRuntimeKind): McpbRuntimeResolution | null;
+  resolveRuntime(
+    kind: McpbRuntimeKind,
+  ): Promise<McpbRuntimeResolution | null> | McpbRuntimeResolution | null;
   /** Approval card (`environment` kind). Resolves true when approved. */
   requestApproval?: (
     context: McpbApprovalContext,
@@ -145,7 +147,7 @@ export interface McpbInstallerDeps {
   /** Audit sink (`audit_log`): install / uninstall records, never secrets. */
   audit?: { recordSystem(action: string, detail: Record<string, unknown>): unknown };
   /** Connector catalog lookup for `fromCatalog` installs. */
-  catalogEntry?: (slug: string) => ConnectorCatalogEntry | null;
+  catalogEntry?: (slug: string) => Promise<ConnectorCatalogEntry | null>;
   homeDir: string;
   platform?: string;
   arch?: string;
@@ -321,7 +323,7 @@ export class McpbInstaller {
       }
       const manifest = inspection.manifest;
       const runtimeKind = runtimeOf(manifest);
-      const resolution = runtimeKind === null ? null : this.#deps.resolveRuntime(runtimeKind);
+      const resolution = runtimeKind === null ? null : await this.#deps.resolveRuntime(runtimeKind);
       if (runtimeKind !== null && resolution === null) {
         throw new AppError(
           'MCPB_RUNTIME_MISSING',
@@ -385,7 +387,7 @@ export class McpbInstaller {
         }
       }
       const runtimeKind = runtimeOf(manifest);
-      const resolution = runtimeKind === null ? null : this.#deps.resolveRuntime(runtimeKind);
+      const resolution = runtimeKind === null ? null : await this.#deps.resolveRuntime(runtimeKind);
       const compat = checkCompatibility(manifest, {
         platform: this.#platform,
         arch: this.#deps.arch ?? process.arch,
@@ -459,7 +461,9 @@ export class McpbInstaller {
         inspection.incompatibleReason ?? '此包与当前环境不兼容',
       );
     }
-    if (input.fromCatalog !== undefined) this.#checkCatalog(input.fromCatalog.slug, inspection);
+    if (input.fromCatalog !== undefined) {
+      await this.#checkCatalog(input.fromCatalog.slug, inspection);
+    }
 
     const manifest = inspection.manifest;
     const fields = inspection.userConfigFields;
@@ -473,13 +477,15 @@ export class McpbInstaller {
     // belong to the same plugin — otherwise NOT_FOUND (this path never reports ALREADY_EXISTS).
     const replacing =
       input.register?.replaceExisting === true
-        ? this.#existingPluginServerFor(input.register)
+        ? await this.#existingPluginServerFor(input.register)
         : null;
     // Sensitive fields the update left empty keep the stored secret: validate against an
     // in-memory placeholder (only so `validateUserConfig` / `renderLaunch` see a value and
     // emit the `secret:env:{KEY}` placeholder); it is never persisted — see the write loop.
     const kept = new Set<string>(
-      replacing === null ? [] : this.#keptSecretKeys(fields, input.userConfig ?? {}, replacing.id),
+      replacing === null
+        ? []
+        : await this.#keptSecretKeys(fields, input.userConfig ?? {}, replacing.id),
     );
     const provided: Record<string, McpbUserConfigValue> = { ...(input.userConfig ?? {}) };
     for (const key of kept) provided[key] = KEPT_SECRET_PLACEHOLDER;
@@ -487,16 +493,16 @@ export class McpbInstaller {
 
     // Fresh registration: fail before any extraction when the caller-specified id is taken.
     if (input.register !== undefined && replacing === null) {
-      const taken = this.#deps.settings
-        .get()
-        .mcpServers.some((server) => server.id === input.register!.serverId);
+      const taken = (await this.#deps.settings.get()).mcpServers.some(
+        (server) => server.id === input.register!.serverId,
+      );
       if (taken) {
         throw new AppError('ALREADY_EXISTS', `MCP 服务器 ID 已存在：${input.register.serverId}`);
       }
     }
 
     const runtimeKind = runtimeOf(manifest);
-    const resolution = runtimeKind === null ? null : this.#deps.resolveRuntime(runtimeKind);
+    const resolution = runtimeKind === null ? null : await this.#deps.resolveRuntime(runtimeKind);
     if (runtimeKind !== null && resolution === null) {
       throw new AppError(
         'MCPB_RUNTIME_MISSING',
@@ -513,7 +519,9 @@ export class McpbInstaller {
       commandOverride: this.#commandOverride(manifest, resolution),
     });
 
-    const conflicts = this.#findSlotConflicts(manifest.name, manifest.version, inspection.sha256)
+    const conflicts = (
+      await this.#findSlotConflicts(manifest.name, manifest.version, inspection.sha256)
+    )
       // The server being replaced holds its own slot (possibly the same name@version with
       // different content); anything else occupying the slot still conflicts.
       .filter((conflict) => conflict.serverId !== replacing?.id);
@@ -596,10 +604,10 @@ export class McpbInstaller {
         const value = values[field.key];
         if (!field.sensitive || value === undefined) continue;
         if (kept.has(field.key)) continue; // in-memory placeholder — the stored secret stays
-        this.#deps.secrets.setValue(`mcp:${serverId}:env:${field.key}`, String(value));
+        await this.#deps.secrets.setValue(`mcp:${serverId}:env:${field.key}`, String(value));
       }
-      const current = this.#deps.settings.get();
-      this.#deps.settings.update({
+      const current = await this.#deps.settings.get();
+      await this.#deps.settings.update({
         // Replace mode swaps the entry in place (array order and position unchanged).
         mcpServers:
           replacing !== null
@@ -609,7 +617,7 @@ export class McpbInstaller {
     } catch (error) {
       // Replace mode must never wipe the stored secrets (kept fields were not rewritten and
       // the old values stay authoritative for the rolled-back server).
-      if (replacing === null) this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
+      if (replacing === null) await this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
       if (extracted.created) await rm(dir, { recursive: true, force: true });
       throw error;
     }
@@ -633,10 +641,13 @@ export class McpbInstaller {
    * plugin-registered server also holds its slot. Shared by the install-time rejection
    * and the registry's pre-check ({@link slotConflict}).
    */
-  #findSlotConflicts(name: string, version: string, sha256: string): Array<{ serverId: string }> {
-    return this.#deps.settings
-      .get()
-      .mcpServers.filter((server) => {
+  async #findSlotConflicts(
+    name: string,
+    version: string,
+    sha256: string,
+  ): Promise<Array<{ serverId: string }>> {
+    return (await this.#deps.settings.get()).mcpServers
+      .filter((server) => {
         const pkg = mcpbPackageOf(server.source);
         return pkg !== null && sameSlot(pkg, { name, version }) && pkg.sha256 !== sha256;
       })
@@ -644,19 +655,18 @@ export class McpbInstaller {
   }
 
   /** Public pre-check for the plugin registry: an occupied slot with different content. */
-  slotConflict(
+  async slotConflict(
     name: string,
     version: string,
     sha256: string,
     options: { ignoreInstancePluginId?: string | undefined } = {},
-  ): { serverId: string } | null {
+  ): Promise<{ serverId: string } | null> {
     const ignore = options.ignoreInstancePluginId;
     const conflicts =
       ignore === undefined
-        ? this.#findSlotConflicts(name, version, sha256)
-        : this.#deps.settings
-            .get()
-            .mcpServers.filter((server) => {
+        ? await this.#findSlotConflicts(name, version, sha256)
+        : (await this.#deps.settings.get()).mcpServers
+            .filter((server) => {
               // A template's own per-account servers hold the slot while the plugin is
               // installed; they must not block the plugin's own update.
               if (server.source?.kind === 'instance' && server.source.pluginId === ignore) {
@@ -669,8 +679,8 @@ export class McpbInstaller {
     return conflicts[0] ?? null;
   }
 
-  #checkCatalog(slug: string, inspection: McpbInspection): void {
-    const entry = this.#deps.catalogEntry?.(slug) ?? null;
+  async #checkCatalog(slug: string, inspection: McpbInspection): Promise<void> {
+    const entry = (await this.#deps.catalogEntry?.(slug)) ?? null;
     if (entry === null) throw new AppError('NOT_FOUND', `目录里没有条目：${slug}`);
     const packages = entry.packages.filter((pkg) => pkg.registryType === 'mcpb');
     if (packages.length === 0) throw invalid(`目录条目 ${slug} 没有 MCPB 包`);
@@ -778,14 +788,14 @@ export class McpbInstaller {
 
   /** Removes the server entry, its secrets and (when unused) the extracted directory. */
   async uninstall(serverId: string): Promise<boolean> {
-    const current = this.#deps.settings.get();
+    const current = await this.#deps.settings.get();
     const server = current.mcpServers.find((entry) => entry.id === serverId);
     if (server === undefined || server.source?.kind !== 'mcpb') return false;
     await this.#deps.closeServer?.(serverId);
-    this.#deps.settings.update({
+    await this.#deps.settings.update({
       mcpServers: current.mcpServers.filter((entry) => entry.id !== serverId),
     });
-    this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
+    await this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
     await this.releaseIfUnused(server.source);
     this.#audit('mcpb_uninstall', serverId, server.source, server.tier ?? 'catalog');
     return true;
@@ -835,7 +845,7 @@ export class McpbInstaller {
    * exactly this package (marker check) is ever removed.
    */
   async releaseIfUnused(pkg: McpbPackageRef): Promise<void> {
-    const stillUsed = this.#deps.settings.get().mcpServers.some((server) => {
+    const stillUsed = (await this.#deps.settings.get()).mcpServers.some((server) => {
       const used = mcpbPackageOf(server.source);
       return used !== null && sameSlot(used, pkg);
     });
@@ -936,10 +946,10 @@ export class McpbInstaller {
   }
 
   /** The existing plugin server a replace-mode registration targets, or a NOT_FOUND throw. */
-  #existingPluginServerFor(register: McpbRegistration): McpServer {
-    const existing = this.#deps.settings
-      .get()
-      .mcpServers.find((server) => server.id === register.serverId);
+  async #existingPluginServerFor(register: McpbRegistration): Promise<McpServer> {
+    const existing = (await this.#deps.settings.get()).mcpServers.find(
+      (server) => server.id === register.serverId,
+    );
     const source = existing?.source;
     const expected = register.source.kind === 'plugin' ? register.source.pluginId : undefined;
     if (
@@ -954,11 +964,11 @@ export class McpbInstaller {
   }
 
   /** Sensitive keys left empty in this update whose stored secret should survive it. */
-  #keptSecretKeys(
+  async #keptSecretKeys(
     fields: readonly McpbUserConfigField[],
     provided: Record<string, McpbUserConfigValue>,
     serverId: string,
-  ): string[] {
+  ): Promise<string[]> {
     const kept: string[] = [];
     for (const field of fields) {
       if (!field.sensitive) continue;
@@ -966,7 +976,7 @@ export class McpbInstaller {
       const empty =
         value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
       if (!empty) continue;
-      if (this.#deps.secrets.hasValue?.(`mcp:${serverId}:env:${field.key}`) === true) {
+      if ((await this.#deps.secrets.hasValue?.(`mcp:${serverId}:env:${field.key}`)) === true) {
         kept.push(field.key);
       }
     }

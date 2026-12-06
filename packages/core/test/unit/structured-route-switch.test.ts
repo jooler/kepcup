@@ -35,13 +35,13 @@ describe('completeStructured route switching', () => {
     const oldEngine = vi.fn(async (req: CompletionRequest) => {
       // PiEngine would throw this once isRouteCurrent() turns false.
       expect(req.model).toBe('p/old');
-      expect(req.isRouteCurrent?.()).toBe(false);
+      expect(await req.isRouteCurrent?.()).toBe(false);
       throw new ModelRouteChangedError();
     });
     const newEngine = vi.fn(reply);
     const result = await completeStructured({
       ...base(oldEngine),
-      resolveRoute: () => ({ engine: { complete: newEngine }, modelRef: 'q/new' }),
+      resolveRoute: async () => ({ engine: { complete: newEngine }, modelRef: 'q/new' }),
     });
     expect(result).toEqual({ ok: true });
     expect(oldEngine).toHaveBeenCalledTimes(1);
@@ -53,10 +53,10 @@ describe('completeStructured route switching', () => {
     let seen: boolean | undefined;
     await completeStructured({
       ...base(async (req) => {
-        seen = req.isRouteCurrent?.();
+        seen = await req.isRouteCurrent?.();
         return reply(req);
       }),
-      resolveRoute: () => ({ engine: { complete: reply }, modelRef: 'p/old' }),
+      resolveRoute: async () => ({ engine: { complete: reply }, modelRef: 'p/old' }),
     });
     expect(seen).toBe(true);
   });
@@ -69,7 +69,10 @@ describe('completeStructured route switching', () => {
     await expect(
       completeStructured({
         ...base(oldEngine),
-        resolveRoute: () => ({ engine: { complete: newEngine }, modelRef: 'agent:claude/default' }),
+        resolveRoute: async () => ({
+          engine: { complete: newEngine },
+          modelRef: 'agent:claude/default',
+        }),
       }),
     ).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
     expect(newEngine).not.toHaveBeenCalled();
@@ -91,7 +94,7 @@ describe('completeStructured route switching', () => {
         ...base(async () => {
           throw new ModelRouteChangedError();
         }),
-        resolveRoute: () => null,
+        resolveRoute: async () => null,
       }),
     ).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
   });

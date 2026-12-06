@@ -30,12 +30,22 @@ export interface MailFailureInfo {
 
 export interface MailSessionHubDeps {
   open: MailImapOpener;
-  load: (accountId: string) => MailAccountRecord | null;
-  password: (accountId: string) => string | null;
-  /** SELECT 成功、连接真正就绪。UIDVALIDITY 校验与首次基线都在这里做（先于补拉）。 */
-  onReady: (accountId: string, listen: MailListen, mailbox: MailboxState) => void;
-  onMessages: (accountId: string, messages: FetchedMail[]) => void;
-  onFailure: (accountId: string, error: string, streak: number, info: MailFailureInfo) => void;
+  load: (accountId: string) => Promise<MailAccountRecord | null>;
+  password: (accountId: string) => Promise<string | null>;
+  /**
+   * SELECT 成功、连接真正就绪。UIDVALIDITY 校验与首次基线都在这里做（先于补拉）。
+   * 会话循环 `await` 它：基线落库之后才开始补拉。
+   */
+  onReady: (accountId: string, listen: MailListen, mailbox: MailboxState) => Promise<void>;
+  /** 一批信入库（游标逐批前进）。会话循环 `await` 它：入库完成才取下一批。 */
+  onMessages: (accountId: string, messages: FetchedMail[]) => Promise<void>;
+  /** 会话循环 `await` 它；这里抛错按一次会话失败处理（走退避）。 */
+  onFailure: (
+    accountId: string,
+    error: string,
+    streak: number,
+    info: MailFailureInfo,
+  ) => Promise<void>;
   logger: CoreLogger;
   /** 测试注入：缩短退避。默认 {@link mailBackoffMs}。 */
   backoffMs?: (streak: number) => number;
@@ -91,12 +101,21 @@ export class MailSessionHub {
     };
     // stop() above may have cleared a previous loop; write the new one after.
     this.#loops.set(accountId, state);
-    state.done = this.#run(accountId, state);
+    // 重试路径里的失败由 #run 自己处理；重试路径之外的意外 rejection 不能变成 unhandled rejection。
+    state.done = this.#run(accountId, state).catch((error: unknown) => {
+      this.#deps.logger.error(
+        { accountId, error: error instanceof Error ? error.message : String(error) },
+        'mail session loop ended unexpectedly',
+      );
+    });
   }
 
-  /** 配置变更：丢掉当前连接，按新模式重连。 */
-  restart(accountId: string): void {
-    const account = this.#deps.load(accountId);
+  /**
+   * 配置变更：丢掉当前连接，按新模式重连。读账号行是异步的：调用方 `await`，返回时新
+   * 循环已经起好（或已按暂停 / 删除停掉）。读行失败向上抛，调用方记日志。
+   */
+  async restart(accountId: string): Promise<void> {
+    const account = await this.#deps.load(accountId);
     if (account === null || account.status === 'paused' || account.deletedAt !== null) {
       this.stop(accountId);
       return;
@@ -154,7 +173,7 @@ export class MailSessionHub {
         }
       });
     }
-    const password = this.#deps.password(account.id);
+    const password = await this.#deps.password(account.id);
     if (password === null) {
       throw new Error('邮箱授权码不存在');
     }
@@ -213,8 +232,19 @@ export class MailSessionHub {
           state.flaps = lasted < STABLE_CONNECTION_MS ? state.flaps + 1 : 0;
         }
         const message = error instanceof Error ? error.message : String(error);
-        this.#deps.logger.info({ accountId, streak: state.streak, fatal, error: message }, 'mail session failed');
-        this.#deps.onFailure(accountId, message, state.streak, { fatal });
+        this.#deps.logger.info(
+          { accountId, streak: state.streak, fatal, error: message },
+          'mail session failed',
+        );
+        // 记录失败状态失败不能把主循环带崩：吞掉并告警，退避 / 停止照常进行。
+        await this.#deps
+          .onFailure(accountId, message, state.streak, { fatal })
+          .catch((error: unknown) => {
+            this.#deps.logger.warn(
+              { accountId, error: error instanceof Error ? error.message : String(error) },
+              'mail session: recording the failure failed',
+            );
+          });
         if (fatal) return;
         // onError/wake 可能在补拉期间 abort 了 tick；退避必须用新信号，否则会立刻返回、跳过退避。
         if (state.tick.signal.aborted) state.tick = new AbortController();
@@ -229,9 +259,9 @@ export class MailSessionHub {
     generation: number,
   ): Promise<'ended' | 'reconnect'> {
     const alive = (): boolean => this.#alive(accountId, state, generation);
-    const account = this.#deps.load(accountId);
+    const account = await this.#deps.load(accountId);
     if (account === null || account.status === 'paused') return 'ended';
-    const password = this.#deps.password(accountId);
+    const password = await this.#deps.password(accountId);
     if (password === null) throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在');
     const client = await this.#deps.open({
       host: account.imapHost,
@@ -264,9 +294,11 @@ export class MailSessionHub {
       state.streak = 0;
       state.authLike = 0;
       state.readyAt = Date.now();
-      this.#deps.onReady(accountId, listen, box);
+      // 读行 / 落基线期间被停掉或换代：迟到的就绪不能再让循环继续（下面每步都有 alive() 守卫）。
+      await this.#deps.onReady(accountId, listen, box);
+      checkFailure();
       while (alive()) {
-        const current = this.#deps.load(accountId);
+        const current = await this.#deps.load(accountId);
         if (current === null || current.status === 'paused') return 'ended';
         if (resolveMailListen(current.mode, client.capabilities) !== listen) return 'reconnect';
         await this.#locked(state, () => this.#catchUp(accountId, client, alive));
@@ -300,7 +332,7 @@ export class MailSessionHub {
 
   /** 补拉 lastUid 之后的新信。每一批取完立刻入库（游标逐批前进），入库前都确认会话还活着。 */
   async #catchUp(accountId: string, client: MailImap, alive: () => boolean): Promise<void> {
-    const account = this.#deps.load(accountId);
+    const account = await this.#deps.load(accountId);
     if (account === null || account.lastUid === null) return;
     const uids = (await client.search({ minUid: account.lastUid + 1 }))
       .filter((uid) => uid > (account.lastUid ?? 0))
@@ -310,7 +342,9 @@ export class MailSessionHub {
       const batch = await client.fetch(uids.slice(index, index + 20), true);
       // 停止 / 暂停 / 重启之后抓回来的信不再入库、不再产生提醒；游标不动，下一轮会话会重新补拉。
       if (!alive()) return;
-      if (batch.length > 0) this.#deps.onMessages(accountId, batch);
+      // 入库被 await：游标随这一批落库之后才去取下一批；入库抛错 → 整个 #connect
+      // 以失败结束 → 主循环退避重连，从已落库的游标继续补拉。
+      if (batch.length > 0) await this.#deps.onMessages(accountId, batch);
     }
   }
 
@@ -334,7 +368,9 @@ export class MailSessionHub {
   }
 
   #alive(accountId: string, state: LoopState, generation: number): boolean {
-    return !this.#stopped && this.#loops.get(accountId) === state && state.generation === generation;
+    return (
+      !this.#stopped && this.#loops.get(accountId) === state && state.generation === generation
+    );
   }
 }
 

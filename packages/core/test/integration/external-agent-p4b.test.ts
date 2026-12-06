@@ -25,6 +25,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 外部智能体 P4 B 部分（todo/acp-external-agents.md §7.1，D72 + D58）：
  * 结构化 setup 失败 `{kind:'agent', agentId, reason}` → 完成设置 → runs.retry
@@ -120,7 +122,6 @@ const wakeWith = (fragment: string) => (req: MockChatRequest) =>
   triggerOf(req).startsWith('<trigger reason="task"') &&
   triggerOf(req).includes(fragment);
 
-
 /**
  * D75（design 30 §8.1）：外部 Agent 只是 Bot 的任务引擎——对话轮固定内置引擎，
  * Agent 的设置 / 登录门禁与失败分类落在任务上：任务以结构化 setup 失败，失败
@@ -133,11 +134,16 @@ describe('external agent in-chat setup (P4-B, D58)', () => {
     const stack = await start({ turns: [agentTurn().text('你好，我是外援。')] });
     const bot = await useAgent(stack, await makeBot(stack.core, '外援'), 'fake');
     const conv = await openDirect(stack.core, bot.id);
+    // 曝光给模型时（mock 的 replyToolCall 回调是同步的）直接读库取 id，语义与
+    // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
-      stack.core.services
-        .domain!.messages.listShared(conv.id, { limit: 50 })
-        .filter((m) => m.senderType === 'user')
-        .map((m) => m.id);
+      (
+        rawMain(stack.core.services)
+          .prepare(
+            "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
+          )
+          .all(conv.id) as Array<{ id: string }>
+      ).map((m) => m.id);
     // The built-in turn starts the task (the agent is the bot's task engine);
     // every failure wakes a turn that tells the user, the result is forwarded.
     stack.llm.script('mock-main', [
@@ -209,11 +215,16 @@ describe('external agent in-chat setup (P4-B, D58)', () => {
     await stack.core.rpc.call('settings.update', { agents: { 'fake-sub': { enabled: true } } });
     const bot = await useAgent(stack, await makeBot(stack.core, '订阅外援'), 'fake-sub');
     const conv = await openDirect(stack.core, bot.id);
+    // 曝光给模型时（mock 的 replyToolCall 回调是同步的）直接读库取 id，语义与
+    // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
-      stack.core.services
-        .domain!.messages.listShared(conv.id, { limit: 50 })
-        .filter((m) => m.senderType === 'user')
-        .map((m) => m.id);
+      (
+        rawMain(stack.core.services)
+          .prepare(
+            "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
+          )
+          .all(conv.id) as Array<{ id: string }>
+      ).map((m) => m.id);
     // The built-in turn starts the task; every failure wakes a turn that tells the user.
     stack.llm.script('mock-main', [
       step()
@@ -298,11 +309,16 @@ describe('agent failures after visible work stay ordinary failures (review #4)',
     // 无需登录的条目：任务失败不回写 needs_auth，第二句照常开跑。
     const bot = await useAgent(stack, await makeBot(stack.core, '外援'), 'fake');
     const conv = await openDirect(stack.core, bot.id);
+    // 曝光给模型时（mock 的 replyToolCall 回调是同步的）直接读库取 id，语义与
+    // listShared 的 user 消息一致（此刻还没有转发的任务结果）。
     const sourceIds = () =>
-      stack.core.services
-        .domain!.messages.listShared(conv.id, { limit: 50 })
-        .filter((m) => m.senderType === 'user')
-        .map((m) => m.id);
+      (
+        rawMain(stack.core.services)
+          .prepare(
+            "select id from messages where conversation_id = ? and sender_type = 'user' and kind = 'text' order by seq asc limit 50",
+          )
+          .all(conv.id) as Array<{ id: string }>
+      ).map((m) => m.id);
     const dispatch = (expectFragment: string) => [
       step()
         .inTurn()

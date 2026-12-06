@@ -30,16 +30,16 @@ export interface TriggerToolFacade {
     expiresAt?: number | null | undefined;
     /** 62.11 C13：归属主体（当前运行主体）。缺省 / null = 单用户现状。 */
     ownerPrincipalId?: string | null;
-  }): Trigger;
-  listForBotInConversation(botId: string, conversationId: string): Trigger[];
+  }): Promise<Trigger>;
+  listForBotInConversation(botId: string, conversationId: string): Promise<Trigger[]>;
   /** Only the bot's own trigger of this conversation is cancelled. */
   cancelOwn(
     botId: string,
     conversationId: string,
     triggerId: string,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   describe(row: Trigger): string;
-  fireabilityWarnings(botId: string, conversationId: string): string[];
+  fireabilityWarnings(botId: string, conversationId: string): Promise<string[]>;
 }
 
 export function buildTriggerTools(input: {
@@ -112,7 +112,7 @@ export function buildTriggerTools(input: {
         expiresAt = parsed;
       }
       try {
-        const created = trigger.create({
+        const created = await trigger.create({
           botId: ctx.botId,
           conversationId: ctx.conversationId,
           kind: 'app_start',
@@ -122,7 +122,7 @@ export function buildTriggerTools(input: {
           ...(expiresAt !== null ? { expiresAt } : {}),
           ...(owner !== null ? { ownerPrincipalId: owner } : {}),
         });
-        const warnings = trigger.fireabilityWarnings(ctx.botId, ctx.conversationId);
+        const warnings = await trigger.fireabilityWarnings(ctx.botId, ctx.conversationId);
         return {
           ok: true,
           content:
@@ -147,7 +147,7 @@ export function buildTriggerTools(input: {
     execute: async (_params, toolCtx) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const rows = trigger.listForBotInConversation(ctx.botId, ctx.conversationId);
+      const rows = await trigger.listForBotInConversation(ctx.botId, ctx.conversationId);
       if (rows.length === 0) return { ok: true, content: '当前对话没有触发器。' };
       // 标题 / 说明来自模型或用户材料。
       const body = rows
@@ -169,7 +169,7 @@ export function buildTriggerTools(input: {
     execute: async (params) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const outcome = trigger.cancelOwn(ctx.botId, ctx.conversationId, params.trigger_id);
+      const outcome = await trigger.cancelOwn(ctx.botId, ctx.conversationId, params.trigger_id);
       return outcome.ok
         ? { ok: true, content: outcome.message }
         : { ok: false, content: outcome.message, errorCode: 'NOT_FOUND' };

@@ -104,53 +104,53 @@ function deps(
   const bots = options.bots ?? [makeBot('bot_a'), makeBot('bot_b')];
   return {
     settings: {
-      get: () => settingsSchema.parse({}),
-      update: (patch) => settingsSchema.parse(patch),
+      get: async () => settingsSchema.parse({}),
+      update: async (patch) => settingsSchema.parse(patch),
     },
-    secrets: { hasValue: () => false, setValue: () => undefined },
-    providers: { list: () => [], setKey: () => undefined },
+    secrets: { hasValue: async () => false, setValue: async () => undefined },
+    providers: { list: async () => [], setKey: async () => undefined },
     bots: {
-      get: (id) => bots.find((bot) => bot.id === id) ?? null,
-      listActive: () => bots,
+      get: async (id) => bots.find((bot) => bot.id === id) ?? null,
+      listActive: async () => bots,
     },
     botProfiles: {
-      apply: () => {
+      apply: async () => {
         throw new Error('not used');
       },
     },
     publish: () => undefined,
-    ...(options.plugins !== undefined ? { plugins: { list: () => options.plugins! } } : {}),
-    ...(options.mail !== undefined ? { mail: { list: () => options.mail! } } : {}),
+    ...(options.plugins !== undefined ? { plugins: { list: async () => options.plugins! } } : {}),
+    ...(options.mail !== undefined ? { mail: { list: async () => options.mail! } } : {}),
   };
 }
 
 const target = { botId: 'bot_a', conversationId: 'conv_1', workdirId: null };
 
 describe('mail.plugin adapter', () => {
-  it('no installed mail plugin → unconfigured', () => {
+  it('no installed mail plugin → unconfigured', async () => {
     const adapter = buildItemAdapters(deps({ plugins: [] }))(item('mail.plugin'));
-    const snapshot = adapter.read(item('mail.plugin'), target);
+    const snapshot = await adapter.read(item('mail.plugin'), target);
     expect(snapshot.status).toBe('unconfigured');
     expect(snapshot.values).toBeNull();
     expect(snapshot.summary).toContain('还没有安装邮件插件');
   });
 
-  it('installed but not given to this Bot → the Bot switch is off', () => {
+  it('installed but not given to this Bot → the Bot switch is off', async () => {
     const adapter = buildItemAdapters(deps({ plugins: [mailPlugin()] }))(item('mail.plugin'));
-    const snapshot = adapter.read(item('mail.plugin'), target);
+    const snapshot = await adapter.read(item('mail.plugin'), target);
     expect(snapshot.status).toBe('configured');
     expect(snapshot.values).toEqual({ plugin: 'app.kepcup/mail-qq', enabled: false });
     expect(snapshot.summary).toContain('还没有交给这个 Bot');
   });
 
-  it('given to this Bot → enabled; a globally disabled plugin is partial', () => {
+  it('given to this Bot → enabled; a globally disabled plugin is partial', async () => {
     const enabled = buildItemAdapters(
       deps({
         plugins: [mailPlugin()],
         bots: [makeBot('bot_a', ['app.kepcup/mail-qq']), makeBot('bot_b')],
       }),
     )(item('mail.plugin'));
-    expect(enabled.read(item('mail.plugin'), target).values).toEqual({
+    expect((await enabled.read(item('mail.plugin'), target)).values).toEqual({
       plugin: 'app.kepcup/mail-qq',
       enabled: true,
     });
@@ -158,20 +158,22 @@ describe('mail.plugin adapter', () => {
     const disabled = buildItemAdapters(deps({ plugins: [mailPlugin({ enabled: false })] }))(
       item('mail.plugin'),
     );
-    expect(disabled.read(item('mail.plugin'), target).status).toBe('partial');
+    expect((await disabled.read(item('mail.plugin'), target)).status).toBe('partial');
   });
 
-  it('lists installed mail plugins and rejects an unknown plugin id', () => {
+  it('lists installed mail plugins and rejects an unknown plugin id', async () => {
     const adapter = buildItemAdapters(
       deps({
         plugins: [mailPlugin(), mailPlugin({ id: 'app.kepcup/mail-163', name: '163 邮箱' })],
       }),
     )(item('mail.plugin'));
-    expect(adapter.options?.(item('mail.plugin').fields[0]!, item('mail.plugin'), target)).toEqual([
+    expect(
+      await adapter.options?.(item('mail.plugin').fields[0]!, item('mail.plugin'), target),
+    ).toEqual([
       { value: 'app.kepcup/mail-qq', label: 'QQ 邮箱' },
       { value: 'app.kepcup/mail-163', label: '163 邮箱' },
     ]);
-    expect(adapter.normalize?.(item('mail.plugin'), { plugin: 'nope' }, target)).toEqual({
+    expect(await adapter.normalize?.(item('mail.plugin'), { plugin: 'nope' }, target)).toEqual({
       ok: false,
       message: '没有这个邮件插件：nope',
     });
@@ -179,14 +181,14 @@ describe('mail.plugin adapter', () => {
 });
 
 describe('mail.mailbox adapter', () => {
-  it('no account → unconfigured', () => {
+  it('no account → unconfigured', async () => {
     const adapter = buildItemAdapters(deps({ mail: [] }))(item('mail.mailbox'));
-    const snapshot = adapter.read(item('mail.mailbox'), target);
+    const snapshot = await adapter.read(item('mail.mailbox'), target);
     expect(snapshot.status).toBe('unconfigured');
     expect(snapshot.values).toBeNull();
   });
 
-  it('prefers the mailbox already given to this Bot', () => {
+  it('prefers the mailbox already given to this Bot', async () => {
     const adapter = buildItemAdapters(
       deps({
         mail: [
@@ -195,43 +197,51 @@ describe('mail.mailbox adapter', () => {
         ],
       }),
     )(item('mail.mailbox'));
-    const snapshot = adapter.read(item('mail.mailbox'), target);
+    const snapshot = await adapter.read(item('mail.mailbox'), target);
     expect(snapshot.status).toBe('configured');
     expect(snapshot.values).toEqual({ account: 'mal_2', bots: ['bot_a'], paused: false });
   });
 
-  it('focus on a mailbox reads that one; paused is reflected', () => {
+  it('focus on a mailbox reads that one; paused is reflected', async () => {
     const adapter = buildItemAdapters(
       deps({ mail: [account(), account({ id: 'mal_2', status: 'paused', botIds: ['bot_a'] })] }),
     )(item('mail.mailbox'));
-    const snapshot = adapter.read(item('mail.mailbox'), target, { account: 'mal_2' });
+    const snapshot = await adapter.read(item('mail.mailbox'), target, { account: 'mal_2' });
     expect(snapshot.values).toEqual({ account: 'mal_2', bots: ['bot_a'], paused: true });
     expect(snapshot.summary).toContain('已暂停收信');
   });
 
-  it('lists mailboxes / active Bots and rejects unknown ids', () => {
+  it('lists mailboxes / active Bots and rejects unknown ids', async () => {
     const adapter = buildItemAdapters(deps({ mail: [account()] }))(item('mail.mailbox'));
     const [accountField, botsField] = item('mail.mailbox').fields;
-    expect(adapter.options?.(accountField!, item('mail.mailbox'), target)).toEqual([
+    expect(await adapter.options?.(accountField!, item('mail.mailbox'), target)).toEqual([
       { value: 'mal_1', label: '工作 <work@example.com>' },
     ]);
-    expect(adapter.options?.(botsField!, item('mail.mailbox'), target)).toEqual([
+    expect(await adapter.options?.(botsField!, item('mail.mailbox'), target)).toEqual([
       { value: 'bot_a', label: 'bot_a' },
       { value: 'bot_b', label: 'bot_b' },
     ]);
-    expect(adapter.normalize?.(item('mail.mailbox'), { account: 'nope' }, target)).toEqual({
+    expect(await adapter.normalize?.(item('mail.mailbox'), { account: 'nope' }, target)).toEqual({
       ok: false,
       message: '没有这个邮箱：nope',
     });
     expect(
-      adapter.normalize?.(item('mail.mailbox'), { account: 'mal_1', bots: ['ghost'] }, target),
+      await adapter.normalize?.(
+        item('mail.mailbox'),
+        { account: 'mal_1', bots: ['ghost'] },
+        target,
+      ),
     ).toEqual({ ok: false, message: '没有这个 Bot：ghost' });
   });
 
-  it('accepts a comma separated Bot list from the model', () => {
+  it('accepts a comma separated Bot list from the model', async () => {
     const adapter = buildItemAdapters(deps({ mail: [account()] }))(item('mail.mailbox'));
     expect(
-      adapter.normalize?.(item('mail.mailbox'), { account: 'mal_1', bots: 'bot_a, bot_b' }, target),
+      await adapter.normalize?.(
+        item('mail.mailbox'),
+        { account: 'mal_1', bots: 'bot_a, bot_b' },
+        target,
+      ),
     ).toEqual({ ok: true, values: { account: 'mal_1', bots: ['bot_a', 'bot_b'] } });
   });
 });

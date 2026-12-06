@@ -58,11 +58,11 @@ export function systemRuntimeResolution(
 export function envManagerRuntimeResolver(
   env: Pick<EnvManager, 'installedFor' | 'activeRowFor' | 'binDirsForRow'>,
   platform: string = process.platform,
-): (kind: McpbRuntimeKind) => McpbRuntimeResolution | null {
+): (kind: McpbRuntimeKind) => Promise<McpbRuntimeResolution | null> {
   const exe = (name: string) => (platform === 'win32' ? `${name}.exe` : name);
-  return (kind) => {
-    const installed = env.installedFor(kind);
-    const row = env.activeRowFor(kind);
+  return async (kind) => {
+    const installed = await env.installedFor(kind);
+    const row = await env.activeRowFor(kind);
     if (installed !== null && row !== null) {
       const binDir = env.binDirsForRow(row)[0];
       if (binDir !== undefined) {

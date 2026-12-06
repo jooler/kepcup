@@ -12,7 +12,7 @@ import type { RunsService } from '../domain/runs.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { UsageService } from '../domain/usage.js';
 import type { CoreLogger } from '../infra/logger.js';
-import { type ContinuationDecision } from './dispatcher.js';
+import { type ContinuationDecision, prefetchReplyTargets } from './dispatcher.js';
 import { runLightJudgement } from './light-judgement.js';
 
 /**
@@ -97,11 +97,16 @@ const GATE_SYSTEM_PROMPT = [
  * In-roster, active, non-lead members the gate may route to (its roster never
  * contains the lead itself).
  */
-function gateRoster(bots: BotsService, conversations: ConversationsService, leadBotId: string, conversationId: string): string[] {
+async function gateRoster(
+  bots: BotsService,
+  conversations: ConversationsService,
+  leadBotId: string,
+  conversationId: string,
+): Promise<string[]> {
   const roster: string[] = [];
-  for (const botId of conversations.memberBotIds(conversationId)) {
+  for (const botId of await conversations.memberBotIds(conversationId)) {
     if (botId === leadBotId) continue;
-    const bot = bots.get(botId);
+    const bot = await bots.get(botId);
     if (bot && bot.status === 'active') roster.push(botId);
   }
   return roster;
@@ -133,8 +138,13 @@ export function normalizeGateDecision(
 }
 
 /** Never rejects — every failure mode resolves to the lead answering (`self`). */
-export function leadGate(input: LeadGateInput): Promise<LeadGateDecision> {
-  const roster = gateRoster(input.bots, input.conversations, input.leadBotId, input.conversationId);
+export async function leadGate(input: LeadGateInput): Promise<LeadGateDecision> {
+  const roster = await gateRoster(
+    input.bots,
+    input.conversations,
+    input.leadBotId,
+    input.conversationId,
+  );
   const spec = {
     engine: input.engine,
     ...(input.router !== undefined ? { router: input.router } : {}),
@@ -153,20 +163,27 @@ export function leadGate(input: LeadGateInput): Promise<LeadGateDecision> {
     triggerReason: 'routing_gate' as const,
     keyPrefix: 'gate' as const,
     systemPrompt: GATE_SYSTEM_PROMPT,
-    buildUserMessage: ({ bot, recent }: { bot: Bot; recent: Message[] }) =>
-      buildGateUserMessage({
+    buildUserMessage: async ({ bot, recent }: { bot: Bot; recent: Message[] }) => {
+      // 名册行需要完整 Bot 行：先取好再渲染（渲染本身是同步的）。
+      const rosterBots: Bot[] = [];
+      for (const id of roster) {
+        const member = await input.bots.get(id);
+        if (member !== null) rosterBots.push(member);
+      }
+      return await buildGateUserMessage({
         bot,
         recent,
         batch: input.batchMessages,
-        goal: input.conversations.get(input.conversationId)?.goal ?? null,
-        roster: roster.map((id) => input.bots.get(id)).filter((b): b is Bot => b !== null),
+        goal: (await input.conversations.get(input.conversationId))?.goal ?? null,
+        roster: rosterBots,
         continuation: input.continuation,
         timeZone: input.timeZone,
         leadBotId: input.leadBotId,
         bots: input.bots,
         messages: input.messages,
         describePrincipal: input.describePrincipal,
-      }),
+      });
+    },
     parametersSchema: gateParametersSchema,
     schema: gateOutputSchema,
     // 任何失败都由负责人自己答，绝不静默丢消息。
@@ -178,7 +195,7 @@ export function leadGate(input: LeadGateInput): Promise<LeadGateDecision> {
   );
 }
 
-function buildGateUserMessage(input: {
+async function buildGateUserMessage(input: {
   bot: Bot;
   recent: Message[];
   batch: Message[];
@@ -190,16 +207,20 @@ function buildGateUserMessage(input: {
   bots: BotsService;
   messages: MessagesService;
   describePrincipal?: (id: string) => { name: string; note?: string } | null;
-}): string {
+}): Promise<string> {
   const names = new Map<string, string>();
-  for (const bot of input.bots.listActive())
+  for (const bot of await input.bots.listActive())
     names.set(bot.id, bot.profile.identity.name || bot.name);
   const options = {
     selfBotId: input.leadBotId,
     timeZone: input.timeZone,
     botNames: names,
     // 引用回复标注：路由判断也要看得出消息回复的是哪条（图片引用尤其依赖）。
-    resolveReplyTarget: (id: string) => input.messages.getById(id),
+    // 渲染是同步的：被引用行先取好，resolver 只读预取表。
+    resolveReplyTarget: await prefetchReplyTargets(
+      [...input.recent, ...input.batch],
+      async (id) => await input.messages.getById(id),
+    ),
     // 62.11 C2：人类发送主体的显示名（未注入 = 「用户」字面量现状）。
     describePrincipal: input.describePrincipal,
   };

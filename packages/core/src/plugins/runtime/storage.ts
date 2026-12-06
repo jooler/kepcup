@@ -1,5 +1,6 @@
 import { AppError, PLUGIN_RUNTIME_STORAGE_QUOTA_BYTES } from '@kepcup/shared';
-import type { SqliteDatabase } from '../../infra/db.js';
+import type { Database } from '../../data/types.js';
+import { sqlLikeInsensitive } from '../../domain/dialect.js';
 import type { Clock } from '../../infra/clock.js';
 
 /**
@@ -30,11 +31,11 @@ function escapeLike(prefix: string): string {
 }
 
 export class PluginStorageStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
   readonly #quotaBytes: number;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock; quotaBytes?: number }) {
+  constructor(deps: { db: Database; clock: Clock; quotaBytes?: number }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#quotaBytes = deps.quotaBytes ?? PLUGIN_RUNTIME_STORAGE_QUOTA_BYTES;
@@ -44,12 +45,12 @@ export class PluginStorageStore {
     return this.#quotaBytes;
   }
 
-  get(pluginId: string, key: string): PluginStorageEntry | null {
-    const row = this.#db
+  async get(pluginId: string, key: string): Promise<PluginStorageEntry | null> {
+    const row = (await this.#db
       .prepare(
         'select key, value_json, updated_at from plugin_storage where plugin_id = ? and key = ?',
       )
-      .get(pluginId, key) as StorageDbRow | undefined;
+      .get(pluginId, key)) as StorageDbRow | undefined;
     return row === undefined
       ? null
       : { key: row.key, valueJson: row.value_json, updatedAt: row.updated_at };
@@ -60,11 +61,11 @@ export class PluginStorageStore {
    * 覆盖同键时先扣除旧值。超限抛 `INVALID_INPUT`（错误消息含配额与当前占用）——
    * 插件侧据此给出可读错误，宿主不静默丢弃旧数据。
    */
-  set(pluginId: string, key: string, valueJson: string): void {
+  async set(pluginId: string, key: string, valueJson: string): Promise<void> {
     const bytes = Buffer.byteLength(valueJson, 'utf8');
-    const existing = this.get(pluginId, key);
+    const existing = await this.get(pluginId, key);
     const current =
-      this.usageBytes(pluginId) -
+      (await this.usageBytes(pluginId)) -
       (existing === null ? 0 : Buffer.byteLength(existing.valueJson, 'utf8'));
     if (current + bytes > this.#quotaBytes) {
       throw new AppError(
@@ -74,7 +75,7 @@ export class PluginStorageStore {
       );
     }
     const now = this.#clock.now();
-    this.#db
+    await this.#db
       .prepare(
         `insert into plugin_storage (plugin_id, key, value_json, updated_at) values (?, ?, ?, ?)
          on conflict(plugin_id, key) do update set value_json = excluded.value_json, updated_at = excluded.updated_at`,
@@ -82,38 +83,40 @@ export class PluginStorageStore {
       .run(pluginId, key, valueJson, now);
   }
 
-  delete(pluginId: string, key: string): boolean {
-    const result = this.#db
+  async delete(pluginId: string, key: string): Promise<boolean> {
+    const result = await this.#db
       .prepare('delete from plugin_storage where plugin_id = ? and key = ?')
       .run(pluginId, key);
     return Number(result.changes) > 0;
   }
 
-  list(pluginId: string, prefix?: string): string[] {
+  async list(pluginId: string, prefix?: string): Promise<string[]> {
     const rows =
       prefix === undefined || prefix === ''
-        ? (this.#db
+        ? ((await this.#db
             .prepare('select key from plugin_storage where plugin_id = ? order by key asc')
-            .all(pluginId) as Array<{ key: string }>)
-        : (this.#db
+            .all(pluginId)) as Array<{ key: string }>)
+        : ((await this.#db
             .prepare(
-              "select key from plugin_storage where plugin_id = ? and key like ? escape '\\' order by key asc",
+              `select key from plugin_storage where plugin_id = ? and ${sqlLikeInsensitive(this.#db.dialect, 'key')} ? escape '\\' order by key asc`,
             )
-            .all(pluginId, `${escapeLike(prefix)}%`) as Array<{ key: string }>);
+            .all(pluginId, `${escapeLike(prefix)}%`)) as Array<{ key: string }>);
     return rows.map((row) => row.key);
   }
 
   /** 该插件当前占用（全部 value JSON 的 UTF-8 字节数之和）。 */
-  usageBytes(pluginId: string): number {
-    const rows = this.#db
+  async usageBytes(pluginId: string): Promise<number> {
+    const rows = (await this.#db
       .prepare('select value_json from plugin_storage where plugin_id = ?')
-      .all(pluginId) as Array<{ value_json: string }>;
+      .all(pluginId)) as Array<{ value_json: string }>;
     return rows.reduce((total, row) => total + Buffer.byteLength(row.value_json, 'utf8'), 0);
   }
 
   /** 卸载 / 回滚时清空（幂等）。返回删除行数。 */
-  clear(pluginId: string): number {
-    const result = this.#db.prepare('delete from plugin_storage where plugin_id = ?').run(pluginId);
+  async clear(pluginId: string): Promise<number> {
+    const result = await this.#db
+      .prepare('delete from plugin_storage where plugin_id = ?')
+      .run(pluginId);
     return Number(result.changes);
   }
 }

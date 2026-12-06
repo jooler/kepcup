@@ -42,7 +42,8 @@ import {
   type WidgetsListItem,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import { sqlByteLength, sqlIntSum } from '../domain/dialect.js';
 import {
   WIDGET_QUERY_PHYSICAL_TABLES,
   WidgetQueryGate,
@@ -164,7 +165,7 @@ export function posterPngOf(value: string | undefined): string | undefined {
 }
 
 export interface WidgetServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   messages: {
     append(input: {
       conversationId: string;
@@ -173,8 +174,8 @@ export interface WidgetServiceDeps {
       cardType: string;
       cardWidget: WidgetCard;
       runId?: string | null;
-    }): Message;
-    getById(id: string): Message | null;
+    }): Promise<Message>;
+    getById(id: string): Promise<Message | null>;
   };
   publishMessage(message: Message): void;
   secrets: { redact(text: string): string };
@@ -257,7 +258,11 @@ export type WidgetWriteResult =
        */
       cardMessageId: string | null;
     }
-  | { ok: false; message: string; code?: 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID_INPUT' | 'WIDGET_LIMIT' };
+  | {
+      ok: false;
+      message: string;
+      code?: 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID_INPUT' | 'WIDGET_LIMIT';
+    };
 
 /** 移交盘点的一行（D88 P2）：Bot 级组件。 */
 export interface WidgetHandoverCandidate {
@@ -313,22 +318,29 @@ export class WidgetService {
 
   // --- 工具落库（widget_create / widget_update） --------------------------------
 
-  create(input: WidgetCreateInput): WidgetWriteResult {
+  async create(input: WidgetCreateInput): Promise<WidgetWriteResult> {
     try {
       const title = this.#cleanText(input.title, BOT_WIDGET_TITLE_MAX_CHARS, '标题');
       const description = this.#redactText(input.description, '说明');
       const html = this.#cleanHtml(input.html);
       // 微应用清单（D112）：manifest 是能力 / 查询 / 网络档的唯一来源；存在即走微应用路径。
-      const microApp = input.manifest !== undefined ? validateMicroAppManifest(input.manifest, html) : null;
-      const queries = microApp !== null ? this.#cleanQueries(microApp.manifest.queries) : this.#cleanQueries(input.queries);
-      const files = microApp !== null ? this.#cleanFiles(input.files, Buffer.byteLength(input.html)) : [];
+      const microApp =
+        input.manifest !== undefined ? validateMicroAppManifest(input.manifest, html) : null;
+      const queries =
+        microApp !== null
+          ? this.#cleanQueries(microApp.manifest.queries)
+          : this.#cleanQueries(input.queries);
+      const files =
+        microApp !== null ? this.#cleanFiles(input.files, Buffer.byteLength(input.html)) : [];
       const now = this.#deps.clock.now();
       const widgetId = newId('wgt');
       const sha256 = createHash('sha256').update(html).digest('hex');
       const sizeBytes = Buffer.byteLength(html);
       const owned = Number(
         (
-          this.#deps.db.prepare('select count(*) as n from widgets where bot_id = ?').get(input.botId) as {
+          (await this.#deps.db
+            .prepare('select count(*) as n from widgets where bot_id = ?')
+            .get(input.botId)) as {
             n: number | bigint;
           }
         ).n,
@@ -340,14 +352,14 @@ export class WidgetService {
           message: `你已有 ${owned} 个组件（上限 ${BOT_WIDGET_PER_BOT_MAX}）：改已有组件请用 widget_craft 并传 widget_id；如需新组件，请用户在 Bot 详情「组件」里删除不再使用的组件后再试`,
         };
       }
-      const overQuota = this.#bytesQuotaError(input.botId, sizeBytes, 0);
+      const overQuota = await this.#bytesQuotaError(input.botId, sizeBytes, 0);
       if (overQuota !== null) return overQuota;
       // 发卡名额在事务前扣减且不回滚：多扣只损失本 run 的剩余卡数（安全方向），
       // 换取不把发卡计数嵌进存储事务。
       const run = this.#acquireRunSlot(input.runId);
       if (!run.ok) return run;
-      const tx = this.#deps.db.transaction(() => {
-        this.#deps.db
+      await this.#deps.db.transaction(async (tx) => {
+        await tx
           .prepare(
             'insert into widgets (id, bot_id, conversation_id, scope, title, description, latest_version, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 1, ?, ?)',
           )
@@ -361,7 +373,7 @@ export class WidgetService {
             now,
             now,
           );
-        this.#insertVersion(
+        await this.#insertVersion(
           widgetId,
           1,
           html,
@@ -373,10 +385,10 @@ export class WidgetService {
           posterPngOf(input.posterPng),
           microApp,
           files,
+          tx,
         );
       });
-      tx();
-      const card = this.#emitCard({
+      const card = await this.#emitCard({
         ...cardCheckFields(input.check),
         widgetId,
         version: 1,
@@ -409,13 +421,13 @@ export class WidgetService {
     }
   }
 
-  update(input: WidgetUpdateInput): WidgetWriteResult {
+  async update(input: WidgetUpdateInput): Promise<WidgetWriteResult> {
     try {
       const widgetId = input.widgetId.trim();
       if (widgetId === '') {
         return { ok: false, message: '需要提供 widgetId' };
       }
-      const widget = this.#widgetOf(widgetId);
+      const widget = await this.#widgetOf(widgetId);
       if (widget === null) {
         return { ok: false, message: '找不到这个组件（widgetId 不存在）', code: 'NOT_FOUND' };
       }
@@ -426,9 +438,12 @@ export class WidgetService {
       const changeNote = this.#redactText(input.changeNote, '改动说明');
       // 微应用更新（D112）：清单与代码一起构成新版本；**组件 → 微应用 / 微应用 → 组件的
       // 形态切换在这里拒绝**（两张确认卡之间无法比较能力面，用户无从确认差异）。
-      const microApp = input.manifest !== undefined ? validateMicroAppManifest(input.manifest, html) : null;
-      const files = microApp !== null ? this.#cleanFiles(input.files, Buffer.byteLength(input.html)) : [];
-      const priorMicroApp = this.#manifestOfVersion(widgetId, widget.latest_version) !== null;
+      const microApp =
+        input.manifest !== undefined ? validateMicroAppManifest(input.manifest, html) : null;
+      const files =
+        microApp !== null ? this.#cleanFiles(input.files, Buffer.byteLength(input.html)) : [];
+      const priorMicroApp =
+        (await this.#manifestOfVersion(widgetId, widget.latest_version)) !== null;
       if ((microApp !== null) !== priorMicroApp) {
         return {
           ok: false,
@@ -439,7 +454,10 @@ export class WidgetService {
           code: 'INVALID_INPUT',
         };
       }
-      const queries = microApp !== null ? this.#cleanQueries(microApp.manifest.queries) : this.#cleanQueries(input.queries);
+      const queries =
+        microApp !== null
+          ? this.#cleanQueries(microApp.manifest.queries)
+          : this.#cleanQueries(input.queries);
       const now = this.#deps.clock.now();
       const version = widget.latest_version + 1;
       const sha256 = createHash('sha256').update(html).digest('hex');
@@ -451,15 +469,15 @@ export class WidgetService {
         pruneThrough >= 1
           ? Number(
               (
-                this.#deps.db
+                (await this.#deps.db
                   .prepare(
-                    'select coalesce(sum(size_bytes), 0) as bytes from widget_versions where widget_id = ? and version <= ?',
+                    `select ${sqlIntSum(this.#deps.db.dialect, 'size_bytes')} as bytes from widget_versions where widget_id = ? and version <= ?`,
                   )
-                  .get(widgetId, pruneThrough) as { bytes: number | bigint }
+                  .get(widgetId, pruneThrough)) as { bytes: number | bigint }
               ).bytes,
             )
           : 0;
-      const overQuota = this.#bytesQuotaError(widget.bot_id, sizeBytes, prunedBytes);
+      const overQuota = await this.#bytesQuotaError(widget.bot_id, sizeBytes, prunedBytes);
       if (overQuota !== null) return overQuota;
       // 卡片目的地（P2 跨对话引用）：会话级组件固定发回归属对话；Bot 级组件是
       // 跨对话资产，发到当前对话。
@@ -477,8 +495,8 @@ export class WidgetService {
       // 名额在校验全部通过后扣减：无效调用不消耗本 run 的发卡额度（见 create 同名注释）。
       const run = this.#acquireRunSlot(input.runId);
       if (!run.ok) return run;
-      const tx = this.#deps.db.transaction(() => {
-        this.#insertVersion(
+      await this.#deps.db.transaction(async (tx) => {
+        await this.#insertVersion(
           widgetId,
           version,
           html,
@@ -490,42 +508,41 @@ export class WidgetService {
           posterPngOf(input.posterPng),
           microApp,
           files,
+          tx,
         );
         // 版本双指针（55 §9.1）：微应用更新把 next_version 指向新版本——正在运行的实例
         // 继续用旧版本（不热替换），下次打开生效；存量组件不写该列（NULL = 卡片钉住版本）。
-        this.#deps.db
+        await tx
           .prepare(
             'update widgets set latest_version = ?, updated_at = ?, next_version = ? where id = ?',
           )
           .run(version, now, microApp !== null ? version : widget.next_version, widgetId);
         if (pruneThrough >= 1) {
           // widget_queries 没有指向版本行的外键，两表一起修剪。
-          this.#deps.db
+          await tx
             .prepare('delete from widget_versions where widget_id = ? and version <= ?')
             .run(widgetId, pruneThrough);
-          this.#deps.db
+          await tx
             .prepare('delete from widget_queries where widget_id = ? and version <= ?')
             .run(widgetId, pruneThrough);
-          this.#deps.db
+          await tx
             .prepare('delete from micro_app_files where widget_id = ? and version <= ?')
             .run(widgetId, pruneThrough);
           // 诊断随版本修剪一起删（55 §9.4）：已不存在的版本不留诊断行。
-          this.#deps.db
+          await tx
             .prepare('delete from micro_app_diagnostics where widget_id = ? and version <= ?')
             .run(widgetId, pruneThrough);
         }
       });
-      tx();
       // 钉着被修剪版本的在途资源一并摘除（下一次桥调用即 WIDGET_RESOURCE_EXPIRED，
       // 重开时得「这个版本的组件已不存在」）。
       if (pruneThrough >= 1) this.store.removeForWidget(widgetId, pruneThrough);
-      const card = this.#emitCard({
+      const card = await this.#emitCard({
         ...cardCheckFields(input.check),
         widgetId,
         version,
         title: widget.title,
-        description:
-          changeNote !== '' ? changeNote : widget.description,
+        description: changeNote !== '' ? changeNote : widget.description,
         scope: widget.scope,
         sha256,
         queriesSha256: queriesSha256Of(queries),
@@ -557,10 +574,10 @@ export class WidgetService {
    * 制作 loop 修改已有组件的起点（D87，设计 32 §11.5）：本 Bot 名下组件最新版的 HTML 与查询
    * 模板（草稿的 index.html / queries.json 由它初始化）。只给制作 loop 用，内容不进任务上下文。
    */
-  craftSource(
+  async craftSource(
     botId: string,
     widgetId: string,
-  ):
+  ): Promise<
     | {
         ok: true;
         title: string;
@@ -572,15 +589,16 @@ export class WidgetService {
         /** 微应用才有：清单原文（制作 loop 修改后原样带回交付，D112）。 */
         manifest?: MicroAppManifest;
       }
-    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' } {
-    const widget = this.#widgetOf(widgetId.trim());
+    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' }
+  > {
+    const widget = await this.#widgetOf(widgetId.trim());
     if (widget === null) {
       return { ok: false, message: '找不到这个组件（widget_id 不存在）', code: 'NOT_FOUND' };
     }
     if (widget.bot_id !== botId) {
       return { ok: false, message: '这个组件不是你创建的，不能修改', code: 'FORBIDDEN' };
     }
-    const version = this.#versionOf(widget.id, widget.latest_version);
+    const version = await this.#versionOf(widget.id, widget.latest_version);
     if (version === null) {
       return { ok: false, message: '组件的最新版本已不存在', code: 'NOT_FOUND' };
     }
@@ -589,9 +607,15 @@ export class WidgetService {
     const files =
       microApp !== null
         ? (
-            this.#deps.db
-              .prepare('select path, mime, content from micro_app_files where widget_id = ? and version = ?')
-              .all(widget.id, version.version) as Array<{ path: string; mime: string; content: Buffer }>
+            (await this.#deps.db
+              .prepare(
+                'select path, mime, content from micro_app_files where widget_id = ? and version = ?',
+              )
+              .all(widget.id, version.version)) as Array<{
+              path: string;
+              mime: string;
+              content: Buffer;
+            }>
           ).map((row) => ({
             path: row.path,
             mime: row.mime,
@@ -605,7 +629,7 @@ export class WidgetService {
       scope: widget.scope,
       version: version.version,
       html: version.html,
-      queries: this.#queriesOf(widget.id, version.version),
+      queries: await this.#queriesOf(widget.id, version.version),
       ...(microApp !== null ? { manifest: microApp.manifest } : {}),
       ...(files.length > 0 ? { files } : {}),
     };
@@ -619,12 +643,14 @@ export class WidgetService {
    * 会话），未命中再走消息卡路径。调用方只用 id 与会话（open 登记资源）或描
    * 述符本身。
    */
-  cardOf(messageId: string): { messageId: string; conversationId: string; card: WidgetCard } {
+  async cardOf(
+    messageId: string,
+  ): Promise<{ messageId: string; conversationId: string; card: WidgetCard }> {
     const virtual = this.#virtualCards.get(messageId);
     if (virtual !== undefined) {
       return { messageId, conversationId: virtual.conversationId, card: virtual.card };
     }
-    const message = this.#deps.messages.getById(messageId);
+    const message = await this.#deps.messages.getById(messageId);
     const content = message?.content as { cardType?: unknown; widget?: unknown } | undefined;
     if (
       message === null ||
@@ -644,15 +670,15 @@ export class WidgetService {
    * 查询模板内容要能复算出版本行记录的摘要——不一致说明库行被外力改动过（包括
    * 只改模板内容、版本行摘要没跟着变的「审查对象被偷换」），拒绝加载 / 展示。
    */
-  #pinnedVersion(card: WidgetCard): WidgetVersionRow {
-    const version = this.#versionOf(card.widgetId, card.version);
+  async #pinnedVersion(card: WidgetCard): Promise<WidgetVersionRow> {
+    const version = await this.#versionOf(card.widgetId, card.version);
     if (version === null) throw new AppError('WIDGET_INVALID', '这个版本的组件已不存在');
     if (version.sha256 !== card.sha256) {
       throw new AppError('WIDGET_INVALID', '组件卡片与其版本记录不一致，拒绝加载');
     }
     if (
       version.queries_sha256 !== card.queriesSha256 ||
-      queriesSha256Of(this.#queriesOf(card.widgetId, card.version)) !== version.queries_sha256
+      queriesSha256Of(await this.#queriesOf(card.widgetId, card.version)) !== version.queries_sha256
     ) {
       throw new AppError('WIDGET_INVALID', '组件卡片与其版本记录不一致，拒绝加载');
     }
@@ -664,12 +690,12 @@ export class WidgetService {
    * （微应用 = 双指针指向的版本，用户看到的代码就是将要运行的代码）。
    * 含查询模板的版本在这里记下「已展开审查」（`queries_reviewed_at`）——open 据此强制预审。
    */
-  source(messageId: string): WidgetsUiSourceOutput {
-    const { card } = this.cardOf(messageId);
-    const { version } = this.#resolveEffectiveVersion(card);
-    const queries = this.#queriesOf(card.widgetId, version.version);
+  async source(messageId: string): Promise<WidgetsUiSourceOutput> {
+    const { card } = await this.cardOf(messageId);
+    const { version } = await this.#resolveEffectiveVersion(card);
+    const queries = await this.#queriesOf(card.widgetId, version.version);
     if (queries.length > 0 && version.queries_reviewed_at === null) {
-      this.#deps.db
+      await this.#deps.db
         .prepare(
           'update widget_versions set queries_reviewed_at = ? where widget_id = ? and version = ? and queries_reviewed_at is null',
         )
@@ -690,16 +716,16 @@ export class WidgetService {
    * 返回 null = 这张卡是存量组件（无预检面）。`queriesNeedReview` 跟着生效版本——
    * 卡片上冻结的 queriesCount 在双指针前移后会过期。
    */
-  effectiveMicroAppOf(messageId: string): {
+  async effectiveMicroAppOf(messageId: string): Promise<{
     widgetId: string;
     version: number;
     microApp: ValidatedMicroApp;
     bundleSha256: string;
     queriesNeedReview: boolean;
     queriesCount: number;
-  } | null {
-    const { card } = this.cardOf(messageId);
-    const { version, microApp } = this.#resolveEffectiveVersion(card);
+  } | null> {
+    const { card } = await this.cardOf(messageId);
+    const { version, microApp } = await this.#resolveEffectiveVersion(card);
     if (microApp === null) return null;
     return {
       widgetId: card.widgetId,
@@ -707,7 +733,7 @@ export class WidgetService {
       microApp,
       bundleSha256: version.bundle_sha256,
       queriesNeedReview: version.queries_sha256 !== '' && version.queries_reviewed_at === null,
-      queriesCount: this.#queriesOf(card.widgetId, version.version).length,
+      queriesCount: (await this.#queriesOf(card.widgetId, version.version)).length,
     };
   }
 
@@ -716,16 +742,16 @@ export class WidgetService {
    * → 生效版本的清单。资源过期 / 组件删除 → 抛 `WIDGET_RESOURCE_EXPIRED`；存量组件
    * （无清单）→ null（调用方按能力未声明拒绝）。
    */
-  microAppContextOf(resourceId: string): {
+  async microAppContextOf(resourceId: string): Promise<{
     widgetId: string;
     botId: string | null;
     conversationId: string | null;
     version: number;
     permissions: readonly string[];
     maxTokensPerSession: number;
-  } | null {
-    const entry = this.#requireLiveEntry(resourceId);
-    const microApp = this.#manifestOfVersion(entry.widgetId, entry.version);
+  } | null> {
+    const entry = await this.#requireLiveEntry(resourceId);
+    const microApp = await this.#manifestOfVersion(entry.widgetId, entry.version);
     if (microApp === null) return null;
     return {
       widgetId: entry.widgetId,
@@ -742,33 +768,33 @@ export class WidgetService {
    * 用户看到的截图对应将要运行的版本）。只读展示——不做摘要强校验（截图损坏不至于
    * 挂不上，回退占位即可；生效版本解析失败时退回卡片钉住版本）。
    */
-  poster(messageId: string): WidgetsUiPosterOutput {
-    const { card } = this.cardOf(messageId);
+  async poster(messageId: string): Promise<WidgetsUiPosterOutput> {
+    const { card } = await this.cardOf(messageId);
     let version = card.version;
     if (card.microApp !== undefined) {
       try {
-        version = this.#resolveEffectiveVersion(card).version.version;
+        version = (await this.#resolveEffectiveVersion(card)).version.version;
       } catch {
         version = card.version;
       }
     }
-    const row = this.#deps.db
+    const row = (await this.#deps.db
       .prepare('select poster_png from widget_versions where widget_id = ? and version = ?')
-      .get(card.widgetId, version) as { poster_png: string | null } | undefined;
+      .get(card.widgetId, version)) as { poster_png: string | null } | undefined;
     return { posterPng: row?.poster_png ?? null };
   }
 
   // --- 挂载与协议服务 ------------------------------------------------------------
 
   /** 卡片挂载：登记内存资源，返回渲染端挂 iframe 所需的信息。 */
-  open(input: {
+  async open(input: {
     messageId: string;
     theme?: WidgetTheme | undefined;
     pinVersion?: number | undefined;
-  }): WidgetsUiOpenOutput {
-    const { messageId, conversationId, card } = this.cardOf(input.messageId);
+  }): Promise<WidgetsUiOpenOutput> {
+    const { messageId, conversationId, card } = await this.cardOf(input.messageId);
     // 生效版本（存量 = 卡片钉住版本 + 完整性校验；微应用 = 续期钉住 / next_version 双指针）。
-    const { version, microApp } = this.#resolveEffectiveVersion(card, input.pinVersion);
+    const { version, microApp } = await this.#resolveEffectiveVersion(card, input.pinVersion);
     // 预审强制化：带查询模板的版本，用户没在审查态展开过 SQL 全文就不许加载——
     // 渲染端按钮也会门控，这里是不依赖 UI 的那一侧。
     if (version.queries_sha256 !== '' && version.queries_reviewed_at === null) {
@@ -824,15 +850,15 @@ export class WidgetService {
    * `WIDGET_RESOURCE_EXPIRED`，与管理入口 delete() 的失败模式一致，而不是让
    * 存活组件在 TTL 内打到已消失的库行、收到裸 SQLite 错误。返回删除数。
    */
-  deleteForBot(botId: string): number {
+  async deleteForBot(botId: string): Promise<number> {
     // D88 P2: a handover copy that runs after this point must not insert rows for the bot.
     this.#deletedBots.add(botId);
-    const rows = this.#deps.db
+    const rows = (await this.#deps.db
       .prepare('select id from widgets where bot_id = ?')
-      .all(botId) as Array<{ id: string }>;
-    const row = this.#deps.db
+      .all(botId)) as Array<{ id: string }>;
+    const row = (await this.#deps.db
       .prepare('delete from widgets where bot_id = ?')
-      .run(botId) as { changes: number | bigint };
+      .run(botId)) as { changes: number | bigint };
     for (const { id } of rows) {
       this.store.removeForWidget(id);
       this.#purgeVirtualCards(id);
@@ -850,8 +876,8 @@ export class WidgetService {
   // --- 管理入口（P2，设计 32 §3）-------------------------------------------------
 
   /** 管理 Tab 的列表：该 Bot 全部组件（含会话级）+ 最新版本的展示信息，按更新时间倒序。 */
-  listForBot(botId: string): WidgetsListItem[] {
-    const rows = this.#deps.db
+  async listForBot(botId: string): Promise<WidgetsListItem[]> {
+    const rows = (await this.#deps.db
       .prepare(
         `select w.id as widget_id, w.title, w.description, w.scope, w.conversation_id,
                 w.latest_version, w.updated_at,
@@ -863,7 +889,7 @@ export class WidgetService {
          where w.bot_id = ?
          order by w.updated_at desc`,
       )
-      .all(botId) as Array<{
+      .all(botId)) as Array<{
       widget_id: string;
       title: string;
       description: string;
@@ -899,10 +925,10 @@ export class WidgetService {
    * 虚拟卡片登记同步清空（cardOf 不再命中已删组件，D117）；历史卡片按「版本已
    * 不存在」优雅报错。返回是否存在并已删除。
    */
-  delete(botId: string, widgetId: string): boolean {
-    const widget = this.#widgetOf(widgetId);
+  async delete(botId: string, widgetId: string): Promise<boolean> {
+    const widget = await this.#widgetOf(widgetId);
     if (widget === null || widget.bot_id !== botId) return false;
-    this.#deps.db.prepare('delete from widgets where id = ?').run(widgetId);
+    await this.#deps.db.prepare('delete from widgets where id = ?').run(widgetId);
     this.store.removeForWidget(widgetId);
     this.#purgeVirtualCards(widgetId);
     return true;
@@ -913,13 +939,13 @@ export class WidgetService {
    * `widget_publish` 与管理 Tab「发到当前对话」共用）。不落新版本、不动库，卡片
    * 钉最新版并走既有审查态流程；会话级组件不外发（它们随归属对话生灭）。
    */
-  publish(input: {
+  async publish(input: {
     botId: string;
     widgetId: string;
     conversationId: string;
     runId: string | null;
-  }): WidgetWriteResult {
-    const widget = this.#widgetOf(input.widgetId.trim());
+  }): Promise<WidgetWriteResult> {
+    const widget = await this.#widgetOf(input.widgetId.trim());
     if (widget === null) {
       return { ok: false, message: '找不到这个组件（widgetId 不存在）', code: 'NOT_FOUND' };
     }
@@ -934,11 +960,11 @@ export class WidgetService {
       };
     }
     // 只取描述符要的列：发卡用不着把最多 2MB 的 html 读出来。
-    const version = (this.#deps.db
+    const version = ((await this.#deps.db
       .prepare(
         'select version, sha256, queries_sha256, size_bytes, created_at, check_status, check_summary_json, manifest_json, bundle_sha256, permissions_json from widget_versions where widget_id = ? and version = ?',
       )
-      .get(widget.id, widget.latest_version) ?? null) as Pick<
+      .get(widget.id, widget.latest_version)) ?? null) as Pick<
       WidgetVersionRow,
       | 'version'
       | 'sha256'
@@ -955,16 +981,16 @@ export class WidgetService {
       return { ok: false, message: '组件的最新版本已不存在', code: 'NOT_FOUND' };
     }
     const queriesCount = (
-      this.#deps.db
+      (await this.#deps.db
         .prepare('select count(*) as n from widget_queries where widget_id = ? and version = ?')
-        .get(widget.id, version.version) as { n: number | bigint }
+        .get(widget.id, version.version)) as { n: number | bigint }
     ).n;
     const run = this.#acquireRunSlot(input.runId ?? '');
     if (!run.ok) return run;
     // 发卡的微应用字段同样不能丢（审查修复 F1）：丢字段会把微应用降级回组件运行时
     // （v1 垫片 / 未收紧 CSP / 逐版本确认），违背「不做双运行时」。
     const publishedMicroApp = manifestOfRow(version.manifest_json);
-    const card = this.#emitCard({
+    const card = await this.#emitCard({
       checkStatus: version.check_status,
       knownIssues: knownIssuesOf(version.check_summary_json),
       widgetId: widget.id,
@@ -1000,12 +1026,12 @@ export class WidgetService {
    * anchor 到它自己的会话。审查门不在这里：`open()` 对未审查查询模板照抛
    * WIDGET_REVIEW_REQUIRED，渲染端沿同一 id 走「查看源码」审查后重试。
    */
-  runCard(input: {
+  async runCard(input: {
     botId: string;
     widgetId: string;
     conversationId?: string | undefined;
-  }): WidgetsUiRunCardOutput {
-    const widget = this.#widgetOf(input.widgetId.trim());
+  }): Promise<WidgetsUiRunCardOutput> {
+    const widget = await this.#widgetOf(input.widgetId.trim());
     if (widget === null) throw new AppError('NOT_FOUND', '找不到这个组件（widgetId 不存在）');
     if (widget.bot_id !== input.botId) {
       throw new AppError('FORBIDDEN', '这个组件不是这个 Bot 的');
@@ -1022,16 +1048,17 @@ export class WidgetService {
     }
     // anchor 必须是真实会话：悬空会话要到回传一步（sendMessage）才暴露，离肇因太远。
     if (
-      this.#deps.db.prepare('select 1 from conversations where id = ?').get(anchor) === undefined
+      (await this.#deps.db.prepare('select 1 from conversations where id = ?').get(anchor)) ===
+      undefined
     ) {
       throw new AppError('INVALID_INPUT', `会话 ${anchor} 不存在，无法作为组件运行的落点`);
     }
     // 与 publish() 同款列投影：只取描述符要的列，不读最多 2MB 的 html。
-    const version = (this.#deps.db
+    const version = ((await this.#deps.db
       .prepare(
         'select version, sha256, queries_sha256, size_bytes, created_at, check_status, check_summary_json, manifest_json, bundle_sha256, permissions_json from widget_versions where widget_id = ? and version = ?',
       )
-      .get(widget.id, widget.latest_version) ?? null) as Pick<
+      .get(widget.id, widget.latest_version)) ?? null) as Pick<
       WidgetVersionRow,
       | 'version'
       | 'sha256'
@@ -1046,9 +1073,9 @@ export class WidgetService {
     > | null;
     if (version === null) throw new AppError('NOT_FOUND', '组件的最新版本已不存在');
     const queriesCount = (
-      this.#deps.db
+      (await this.#deps.db
         .prepare('select count(*) as n from widget_queries where widget_id = ? and version = ?')
-        .get(widget.id, version.version) as { n: number | bigint }
+        .get(widget.id, version.version)) as { n: number | bigint }
     ).n;
     const card: WidgetCard = {
       widgetId: widget.id,
@@ -1082,19 +1109,19 @@ export class WidgetService {
    * 可移交的组件：只有 Bot 级（`scope='bot'`，跨对话资产）。会话级组件随所在对话生灭、
    * 卡片钉在那个对话里，不移交（盘点只给条数）。
    */
-  handoverCandidates(botId: string): WidgetHandoverCandidate[] {
-    const rows = this.#deps.db
+  async handoverCandidates(botId: string): Promise<WidgetHandoverCandidate[]> {
+    const rows = (await this.#deps.db
       .prepare(
         `select w.id, w.title, w.description, w.latest_version,
                 (select count(*) from widget_versions v where v.widget_id = w.id) as versions,
-                (select coalesce(sum(v.size_bytes), 0) from widget_versions v where v.widget_id = w.id) as bytes,
+                (select ${sqlIntSum(this.#deps.db.dialect, 'v.size_bytes')} from widget_versions v where v.widget_id = w.id) as bytes,
                 (select count(*) from widget_queries q where q.widget_id = w.id and q.version = w.latest_version) as queries,
                 (select count(*) from widget_docs d where d.widget_id = w.id) as docs,
                 (select v.check_status from widget_versions v where v.widget_id = w.id and v.version = w.latest_version) as check_status
          from widgets w where w.bot_id = ? and w.scope = 'bot'
          order by w.updated_at desc`,
       )
-      .all(botId) as Array<{
+      .all(botId)) as Array<{
       id: string;
       title: string;
       description: string;
@@ -1119,23 +1146,23 @@ export class WidgetService {
   }
 
   /** 会话级组件的条数（盘点说明「不移交」用）。 */
-  conversationScopedCount(botId: string): number {
+  async conversationScopedCount(botId: string): Promise<number> {
     return Number(
       (
-        this.#deps.db
+        (await this.#deps.db
           .prepare("select count(*) as n from widgets where bot_id = ? and scope = 'conversation'")
-          .get(botId) as { n: number | bigint }
+          .get(botId)) as { n: number | bigint }
       ).n,
     );
   }
 
   /** 版本指纹序列（版本号 + HTML 摘要 + 查询摘要）：判定「同一组件的副本」。 */
-  #versionPrint(widgetId: string): string {
-    const rows = this.#deps.db
+  async #versionPrint(widgetId: string): Promise<string> {
+    const rows = (await this.#deps.db
       .prepare(
         'select version, sha256, queries_sha256 from widget_versions where widget_id = ? order by version',
       )
-      .all(widgetId) as Array<{ version: number; sha256: string; queries_sha256: string }>;
+      .all(widgetId)) as Array<{ version: number; sha256: string; queries_sha256: string }>;
     return rows.map((row) => `${row.version}:${row.sha256}:${row.queries_sha256}`).join('|');
   }
 
@@ -1143,27 +1170,37 @@ export class WidgetService {
    * 接手方名下与来源组件完全相同的副本（同名 Bot 级组件、版本序列一致）：移交复制的幂等
    * 判据（崩溃在复制事务提交与记账之间时，重跑认它为已完成）。
    */
-  findHandoverCopy(widgetId: string, toBotId: string): string | null {
-    const source = this.#widgetOf(widgetId);
+  async findHandoverCopy(widgetId: string, toBotId: string): Promise<string | null> {
+    const source = await this.#widgetOf(widgetId);
     if (source === null) return null;
-    const print = this.#versionPrint(widgetId);
-    const candidates = this.#deps.db
-      .prepare("select id from widgets where bot_id = ? and scope = 'bot' and title = ? and id <> ?")
-      .all(toBotId, source.title, widgetId) as Array<{ id: string }>;
-    return candidates.find((row) => this.#versionPrint(row.id) === print)?.id ?? null;
+    const print = await this.#versionPrint(widgetId);
+    const candidates = (await this.#deps.db
+      .prepare(
+        "select id from widgets where bot_id = ? and scope = 'bot' and title = ? and id <> ?",
+      )
+      .all(toBotId, source.title, widgetId)) as Array<{ id: string }>;
+    for (const row of candidates) {
+      if ((await this.#versionPrint(row.id)) === print) return row.id;
+    }
+    return null;
   }
 
   /** 复制给接手方的阻断原因（同名、数量上限、字节配额）；null = 可以复制。 */
-  handoverCopyBlocker(widgetId: string, toBotId: string, toName: string): string | null {
-    const source = this.#widgetOf(widgetId);
+  async handoverCopyBlocker(
+    widgetId: string,
+    toBotId: string,
+    toName: string,
+    db: Database = this.#deps.db,
+  ): Promise<string | null> {
+    const source = await this.#widgetOf(widgetId, db);
     if (source === null || source.scope !== 'bot') return '这个组件已不存在';
-    const sameName = this.#deps.db
+    const sameName = await db
       .prepare('select 1 from widgets where bot_id = ? and title = ? limit 1')
       .get(toBotId, source.title);
     if (sameName !== undefined) return `${toName} 已有同名组件「${source.title}」`;
     const owned = Number(
       (
-        this.#deps.db.prepare('select count(*) as n from widgets where bot_id = ?').get(toBotId) as {
+        (await db.prepare('select count(*) as n from widgets where bot_id = ?').get(toBotId)) as {
           n: number | bigint;
         }
       ).n,
@@ -1173,12 +1210,14 @@ export class WidgetService {
     }
     const bytes = Number(
       (
-        this.#deps.db
-          .prepare('select coalesce(sum(size_bytes), 0) as bytes from widget_versions where widget_id = ?')
-          .get(widgetId) as { bytes: number | bigint }
+        (await db
+          .prepare(
+            `select ${sqlIntSum(db.dialect, 'size_bytes')} as bytes from widget_versions where widget_id = ?`,
+          )
+          .get(widgetId)) as { bytes: number | bigint }
       ).bytes,
     );
-    if (this.#bytesQuotaError(toBotId, bytes, 0) !== null) {
+    if ((await this.#bytesQuotaError(toBotId, bytes, 0, db)) !== null) {
       return `${toName} 的组件存储空间不够放下这个组件（含历史版本）`;
     }
     return null;
@@ -1193,28 +1232,32 @@ export class WidgetService {
    * 副本的每个版本两项摘要都与原版相同，所以原版已确认过的版本在接手方那里同样免确认；
    * 未确认过的仍要确认。`queries_reviewed_at`（core 强制的 SQL 预审）同样照搬。
    */
-  copyForHandover(widgetId: string, toBotId: string, toName: string): { widgetId: string; versions: number } {
+  async copyForHandover(
+    widgetId: string,
+    toBotId: string,
+    toName: string,
+  ): Promise<{ widgetId: string; versions: number }> {
     const newWidgetId = newId('wgt');
     let versions = 0;
     // 注：微应用的确认按 widgetId + 能力面指纹记忆在本机，副本是新 id——用户需重新确认
     // 一次（安全侧；行内的 queries_reviewed_at / 清单 / bundle 照搬，能力面没变时指纹相同）。
-    this.#deps.db.transaction(() => {
+    await this.#deps.db.transaction(async (tx) => {
       // Both bots must still be live inside the transaction (a deletion clears widgets and
       // only later tombstones the row: never insert rows for a bot being deleted).
-      const owner = this.#widgetOf(widgetId);
+      const owner = await this.#widgetOf(widgetId, tx);
       for (const botId of [toBotId, owner?.bot_id ?? '']) {
-        const row = this.#deps.db.prepare('select status from bots where id = ?').get(botId) as
-          | { status: string }
-          | undefined;
+        const row = (await tx.prepare('select status from bots where id = ?').get(botId)) as
+          { status: string } | undefined;
         if (row?.status !== 'active' || this.#deletedBots.has(botId)) {
           throw new AppError('NOT_FOUND', '来源或接手方 Bot 已被删除');
         }
       }
-      const blocked = this.handoverCopyBlocker(widgetId, toBotId, toName);
+      const blocked = await this.handoverCopyBlocker(widgetId, toBotId, toName, tx);
       if (blocked !== null) throw new AppError('INVALID_INPUT', blocked);
-      const source = this.#widgetOf(widgetId)!;
+      const source = await this.#widgetOf(widgetId, tx);
+      if (source === null) throw new AppError('NOT_FOUND', '这个组件已不存在');
       const now = this.#deps.clock.now();
-      this.#deps.db
+      await tx
         .prepare(
           "insert into widgets (id, bot_id, conversation_id, scope, title, description, latest_version, created_at, updated_at, next_version) values (?, ?, null, 'bot', ?, ?, ?, ?, ?, ?)",
         )
@@ -1230,29 +1273,31 @@ export class WidgetService {
           source.next_version,
         );
       versions = Number(
-        this.#deps.db
-          .prepare(
-            `insert into widget_versions (widget_id, version, html, sha256, created_by_run, created_at,
+        (
+          await tx
+            .prepare(
+              `insert into widget_versions (widget_id, version, html, sha256, created_by_run, created_at,
                queries_sha256, size_bytes, queries_reviewed_at, check_status, check_summary_json, poster_png,
                manifest_json, bundle_sha256, permissions_json)
              select ?, version, html, sha256, created_by_run, created_at,
                queries_sha256, size_bytes, queries_reviewed_at, check_status, check_summary_json, poster_png,
                manifest_json, bundle_sha256, permissions_json
              from widget_versions where widget_id = ?`,
-          )
-          .run(newWidgetId, widgetId).changes,
+            )
+            .run(newWidgetId, widgetId)
+        ).changes,
       );
-      this.#deps.db
+      await tx
         .prepare(
           'insert into widget_queries (widget_id, version, name, sql) select ?, version, name, sql from widget_queries where widget_id = ?',
         )
         .run(newWidgetId, widgetId);
-      this.#deps.db
+      await tx
         .prepare(
           'insert into widget_docs (widget_id, key, value_json, updated_at) select ?, key, value_json, updated_at from widget_docs where widget_id = ?',
         )
         .run(newWidgetId, widgetId);
-    })();
+    });
     return { widgetId: newWidgetId, versions };
   }
 
@@ -1260,13 +1305,13 @@ export class WidgetService {
    * 平台方法 `widgets.ui.resource`：id 存在、未过期、host 与登记一致（并复核 host
    * 确由 widgetId 派生——同 apps.ui.resource 的纵深校验），且钉住的版本仍在库里。
    */
-  resource(input: { resourceId: string; host: string; path?: string | undefined }): {
+  async resource(input: { resourceId: string; host: string; path?: string | undefined }): Promise<{
     html: string;
     csp: string;
     contentBase64?: string;
     mimeType?: string;
-  } {
-    const entry = this.#liveEntry(input.resourceId);
+  }> {
+    const entry = await this.#liveEntry(input.resourceId);
     if (
       entry === null ||
       entry.host !== input.host ||
@@ -1280,9 +1325,12 @@ export class WidgetService {
       if (!isSafeMicroAppPath(input.path)) {
         throw new AppError('NOT_FOUND', '包内路径不合法');
       }
-      const row = this.#deps.db
-        .prepare('select mime, content from micro_app_files where widget_id = ? and version = ? and path = ?')
-        .get(entry.widgetId, entry.version, input.path) as { mime: string; content: Buffer } | undefined;
+      const row = (await this.#deps.db
+        .prepare(
+          'select mime, content from micro_app_files where widget_id = ? and version = ? and path = ?',
+        )
+        .get(entry.widgetId, entry.version, input.path)) as
+        { mime: string; content: Buffer } | undefined;
       if (row === undefined) throw new AppError('NOT_FOUND', '包内文件不存在');
       return {
         html: '',
@@ -1301,8 +1349,8 @@ export class WidgetService {
    * 免审批（作用域天然隔离），但按资源限速；resourceId 过期 / 不存在 / 组件已被删除
    * 即拒绝（WIDGET_RESOURCE_EXPIRED）。
    */
-  storage(input: WidgetsUiStorageInput): WidgetsUiStorageOutput {
-    const entry = this.#requireLiveEntry(input.resourceId);
+  async storage(input: WidgetsUiStorageInput): Promise<WidgetsUiStorageOutput> {
+    const entry = await this.#requireLiveEntry(input.resourceId);
     const release = this.store.tryAcquireCall(entry.id);
     if (release === null) {
       throw new AppError('WIDGET_RATE_LIMITED', '组件调用宿主能力过于频繁，请稍后再试');
@@ -1311,9 +1359,9 @@ export class WidgetService {
       const widgetId = entry.widgetId;
       switch (input.op) {
         case 'get': {
-          const row = this.#deps.db
+          const row = (await this.#deps.db
             .prepare('select value_json from widget_docs where widget_id = ? and key = ?')
-            .get(widgetId, input.key) as { value_json: string } | undefined;
+            .get(widgetId, input.key)) as { value_json: string } | undefined;
           if (row === undefined) return { op: 'get', found: false };
           try {
             return { op: 'get', found: true, value: JSON.parse(row.value_json) as unknown };
@@ -1323,17 +1371,17 @@ export class WidgetService {
           }
         }
         case 'set':
-          return this.#storageSet(widgetId, input.key, input.value);
+          return await this.#storageSet(widgetId, input.key, input.value);
         case 'delete': {
-          this.#deps.db
+          await this.#deps.db
             .prepare('delete from widget_docs where widget_id = ? and key = ?')
             .run(widgetId, input.key);
           return { op: 'delete' };
         }
         case 'list': {
-          const rows = this.#deps.db
+          const rows = (await this.#deps.db
             .prepare('select key from widget_docs where widget_id = ? order by key')
-            .all(widgetId) as Array<{ key: string }>;
+            .all(widgetId)) as Array<{ key: string }>;
           return { op: 'list', keys: rows.map((row) => row.key) };
         }
       }
@@ -1347,13 +1395,13 @@ export class WidgetService {
    * 资源必须存活；每张卡（按卡片消息，资源重开不重置）至少间隔 WIDGET_REPLY_COOLDOWN_MS（渲染端
    * 也有冷却，这里是不依赖 UI 的那一侧）。真正发消息由绑定层调 orchestrator.sendMessage（带 `origin: 'widget'`）。
    */
-  prepareReply(input: { resourceId: string; text: string }): {
+  async prepareReply(input: { resourceId: string; text: string }): Promise<{
     conversationId: string;
     widgetId: string;
     version: number;
     text: string;
-  } {
-    const entry = this.#requireLiveEntry(input.resourceId);
+  }> {
+    const entry = await this.#requireLiveEntry(input.resourceId);
     const text = input.text.trim();
     if (text === '') throw new AppError('INVALID_INPUT', '回传的内容不能为空');
     if (text.length > WIDGET_REPLY_MAX_CHARS) {
@@ -1371,7 +1419,12 @@ export class WidgetService {
       }
     }
     this.#lastReplyAt.set(entry.messageId, now);
-    return { conversationId: entry.conversationId, widgetId: entry.widgetId, version: entry.version, text };
+    return {
+      conversationId: entry.conversationId,
+      widgetId: entry.widgetId,
+      version: entry.version,
+      text,
+    };
   }
 
   /**
@@ -1380,7 +1433,7 @@ export class WidgetService {
    * JSON，字节数按转义后计），由工具层包 <untrusted>。单个值放不下时**跳过并报告**（键、字节数、
    * 开头片段），不中断——单值上限 256KB 大于回执上限，否则一个大键会让整份数据都读不到。
    */
-  readState(input: { botId: string; widgetId: string; keys?: string[] }):
+  async readState(input: { botId: string; widgetId: string; keys?: string[] }): Promise<
     | {
         ok: true;
         json: string;
@@ -1388,15 +1441,17 @@ export class WidgetService {
         count: number;
         skipped: Array<{ key: string; bytes: number; preview: string }>;
       }
-    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' } {
-    const widget = this.#widgetOf(input.widgetId.trim());
-    if (widget === null) return { ok: false, message: '找不到这个组件（widget_id 不存在）', code: 'NOT_FOUND' };
+    | { ok: false; message: string; code: 'NOT_FOUND' | 'FORBIDDEN' }
+  > {
+    const widget = await this.#widgetOf(input.widgetId.trim());
+    if (widget === null)
+      return { ok: false, message: '找不到这个组件（widget_id 不存在）', code: 'NOT_FOUND' };
     if (widget.bot_id !== input.botId) {
       return { ok: false, message: '这个组件不是你创建的，不能读取它的数据', code: 'FORBIDDEN' };
     }
-    const rows = this.#deps.db
+    const rows = (await this.#deps.db
       .prepare('select key, value_json from widget_docs where widget_id = ? order by key')
-      .all(widget.id) as Array<{ key: string; value_json: string }>;
+      .all(widget.id)) as Array<{ key: string; value_json: string }>;
     const wanted = input.keys !== undefined && input.keys.length > 0 ? new Set(input.keys) : null;
     const escape = (text: string): string => text.replace(/</g, '\\u003c');
     const pieces: string[] = [];
@@ -1434,7 +1489,7 @@ export class WidgetService {
 
   /** 能力桥外链：渲染端已出确认条征得同意，这里再核 https-only / 无凭据后经主进程打开。 */
   async openLink(input: { resourceId: string; url: string }): Promise<{ ok: boolean }> {
-    this.#requireLiveEntry(input.resourceId);
+    await this.#requireLiveEntry(input.resourceId);
     let url: URL;
     try {
       url = new URL(input.url);
@@ -1468,15 +1523,15 @@ export class WidgetService {
    * - 行数（多取一行判定截断）与回执字节上限。
    */
   async query(input: WidgetsUiQueryInput): Promise<WidgetsUiQueryOutput> {
-    const entry = this.#requireLiveEntry(input.resourceId);
+    const entry = await this.#requireLiveEntry(input.resourceId);
     const release = this.store.tryAcquireCall(entry.id);
     if (release === null) {
       throw new AppError('WIDGET_RATE_LIMITED', '组件调用宿主能力过于频繁，请稍后再试');
     }
     try {
-      const row = this.#deps.db
+      const row = (await this.#deps.db
         .prepare('select sql from widget_queries where widget_id = ? and version = ? and name = ?')
-        .get(entry.widgetId, entry.version, input.name) as { sql: string } | undefined;
+        .get(entry.widgetId, entry.version, input.name)) as { sql: string } | undefined;
       if (row === undefined) {
         throw new AppError(
           'WIDGET_QUERY_UNKNOWN',
@@ -1499,11 +1554,16 @@ export class WidgetService {
           owner: entry.widgetId,
           sql: row.sql,
           params,
-          views: widgetQueryViewsFor({ widgetId: entry.widgetId, conversationId: entry.conversationId }),
+          views: widgetQueryViewsFor({
+            widgetId: entry.widgetId,
+            conversationId: entry.conversationId,
+          }),
           tables: WIDGET_QUERY_PHYSICAL_TABLES,
           explainArgs: explainBindings(row.sql),
           rowsMax: paginated ? 1000 : BOT_WIDGET_QUERY_ROWS_MAX,
-          bytesMax: paginated ? 4 * BOT_WIDGET_QUERY_RESULT_MAX_BYTES : BOT_WIDGET_QUERY_RESULT_MAX_BYTES,
+          bytesMax: paginated
+            ? 4 * BOT_WIDGET_QUERY_RESULT_MAX_BYTES
+            : BOT_WIDGET_QUERY_RESULT_MAX_BYTES,
           // 分页游标落在 runner 里跳行：>1000 行的数据才能翻页取到（审查 P1-5）。
           ...(paginated && offset > 0 ? { rowsOffset: offset } : {}),
         });
@@ -1525,7 +1585,10 @@ export class WidgetService {
         if (error instanceof AppError) {
           throw new AppError(error.code, `查询「${input.name}」${error.message}`);
         }
-        throw new AppError('WIDGET_QUERY_FAILED', `查询「${input.name}」执行失败：${errorMessage(error)}`);
+        throw new AppError(
+          'WIDGET_QUERY_FAILED',
+          `查询「${input.name}」执行失败：${errorMessage(error)}`,
+        );
       }
     } finally {
       release();
@@ -1540,10 +1603,10 @@ export class WidgetService {
    * 这里统一识别并摘除，桥调用得 WIDGET_RESOURCE_EXPIRED（渲染端据此重开卡片），
    * 而不是打到已消失的行上收裸 `FOREIGN KEY constraint failed`。
    */
-  #liveEntry(resourceId: string): WidgetResource | null {
+  async #liveEntry(resourceId: string): Promise<WidgetResource | null> {
     const entry = this.store.get(resourceId);
     if (entry === undefined) return null;
-    const alive = this.#deps.db
+    const alive = await this.#deps.db
       .prepare('select 1 from widget_versions where widget_id = ? and version = ?')
       .get(entry.widgetId, entry.version);
     if (alive === undefined) {
@@ -1553,8 +1616,8 @@ export class WidgetService {
     return entry;
   }
 
-  #requireLiveEntry(resourceId: string): WidgetResource {
-    const entry = this.#liveEntry(resourceId);
+  async #requireLiveEntry(resourceId: string): Promise<WidgetResource> {
+    const entry = await this.#liveEntry(resourceId);
     if (entry === null) {
       throw new AppError('WIDGET_RESOURCE_EXPIRED', '组件界面已过期，请重新打开这张卡片');
     }
@@ -1562,18 +1625,19 @@ export class WidgetService {
   }
 
   /** 每 Bot 版本总字节配额：新增 `addBytes`、同时修剪掉 `freedBytes` 后是否超限。 */
-  #bytesQuotaError(
+  async #bytesQuotaError(
     botId: string,
     addBytes: number,
     freedBytes: number,
-  ): { ok: false; code: 'WIDGET_LIMIT'; message: string } | null {
+    db: Database = this.#deps.db,
+  ): Promise<{ ok: false; code: 'WIDGET_LIMIT'; message: string } | null> {
     const used = Number(
       (
-        this.#deps.db
+        (await db
           .prepare(
-            'select coalesce(sum(v.size_bytes), 0) as bytes from widget_versions v join widgets w on w.id = v.widget_id where w.bot_id = ?',
+            `select ${sqlIntSum(db.dialect, 'v.size_bytes')} as bytes from widget_versions v join widgets w on w.id = v.widget_id where w.bot_id = ?`,
           )
-          .get(botId) as { bytes: number | bigint }
+          .get(botId)) as { bytes: number | bigint }
       ).bytes,
     );
     if (used - freedBytes + addBytes <= BOT_WIDGET_BOT_BYTES_QUOTA) return null;
@@ -1589,7 +1653,11 @@ export class WidgetService {
    * KV 写入：单值体积 → 总配额（覆盖旧键释放旧值体积）→ 键数上限（覆盖不计新键），
    * 全部通过后才落库。同步 better-sqlite3 + core 单进程持库，检查与写入之间无并发。
    */
-  #storageSet(widgetId: string, key: string, value: unknown): WidgetsUiStorageOutput {
+  async #storageSet(
+    widgetId: string,
+    key: string,
+    value: unknown,
+  ): Promise<WidgetsUiStorageOutput> {
     if (value === undefined) {
       throw new AppError('INVALID_INPUT', 'storage.set 需要一个 JSON 值（不支持 undefined）');
     }
@@ -1610,16 +1678,17 @@ export class WidgetService {
         `单个值过大（上限 ${BOT_WIDGET_STORAGE_VALUE_MAX_BYTES} 字节）`,
       );
     }
-    const existing = this.#deps.db
+    const existing = (await this.#deps.db
       .prepare('select value_json from widget_docs where widget_id = ? and key = ?')
-      .get(widgetId, key) as { value_json: string } | undefined;
-    const usage = this.#deps.db
+      .get(widgetId, key)) as { value_json: string } | undefined;
+    const usage = (await this.#deps.db
       .prepare(
-        'select count(*) as n, coalesce(sum(length(cast(value_json as blob))), 0) as bytes from widget_docs where widget_id = ?',
+        `select count(*) as n, ${sqlIntSum(this.#deps.db.dialect, sqlByteLength(this.#deps.db.dialect, 'value_json'))} as bytes from widget_docs where widget_id = ?`,
       )
-      .get(widgetId) as { n: number | bigint; bytes: number | bigint };
+      .get(widgetId)) as { n: number | bigint; bytes: number | bigint };
     const nextBytes =
-      Number(usage.bytes) - (existing !== undefined ? Buffer.byteLength(existing.value_json) : 0) +
+      Number(usage.bytes) -
+      (existing !== undefined ? Buffer.byteLength(existing.value_json) : 0) +
       valueBytes;
     if (nextBytes > BOT_WIDGET_STORAGE_QUOTA_BYTES) {
       throw new AppError(
@@ -1633,7 +1702,7 @@ export class WidgetService {
         `这个组件的键数量已达上限（${BOT_WIDGET_STORAGE_KEYS_MAX} 个），先删除一些键再试`,
       );
     }
-    this.#deps.db
+    await this.#deps.db
       .prepare(
         'insert into widget_docs (widget_id, key, value_json, updated_at) values (?, ?, ?, ?) ' +
           'on conflict(widget_id, key) do update set value_json = excluded.value_json, updated_at = excluded.updated_at',
@@ -1642,7 +1711,7 @@ export class WidgetService {
     return { op: 'set' };
   }
 
-  #insertVersion(
+  async #insertVersion(
     widgetId: string,
     version: number,
     html: string,
@@ -1654,8 +1723,9 @@ export class WidgetService {
     posterPng: string | undefined,
     microApp: ValidatedMicroApp | null = null,
     files: MicroAppFileDef[] = [],
-  ): void {
-    this.#deps.db
+    db: Database = this.#deps.db,
+  ): Promise<void> {
+    await db
       .prepare(
         'insert into widget_versions (widget_id, version, html, sha256, queries_sha256, size_bytes, created_by_run, created_at, check_status, check_summary_json, poster_png, manifest_json, bundle_sha256, permissions_json) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
@@ -1675,17 +1745,17 @@ export class WidgetService {
         microApp?.bundleSha256 ?? '',
         microApp !== null ? JSON.stringify(microApp.manifest.permissions) : '[]',
       );
-    const insert = this.#deps.db.prepare(
+    const insert = db.prepare(
       'insert into widget_queries (widget_id, version, name, sql) values (?, ?, ?, ?)',
     );
     for (const def of queries) {
-      insert.run(widgetId, version, def.name, def.sql);
+      await insert.run(widgetId, version, def.name, def.sql);
     }
-    const insertFile = this.#deps.db.prepare(
+    const insertFile = db.prepare(
       'insert into micro_app_files (widget_id, version, path, mime, bytes, content) values (?, ?, ?, ?, ?, ?)',
     );
     for (const file of files) {
-      insertFile.run(
+      await insertFile.run(
         widgetId,
         version,
         file.path,
@@ -1728,10 +1798,10 @@ export class WidgetService {
   }
 
   /** 某个版本行里的微应用清单（行为空 = 存量组件，返回 null）。 */
-  #manifestOfVersion(widgetId: string, version: number): ValidatedMicroApp | null {
-    const row = this.#deps.db
+  async #manifestOfVersion(widgetId: string, version: number): Promise<ValidatedMicroApp | null> {
+    const row = (await this.#deps.db
       .prepare('select manifest_json from widget_versions where widget_id = ? and version = ?')
-      .get(widgetId, version) as { manifest_json: string } | undefined;
+      .get(widgetId, version)) as { manifest_json: string } | undefined;
     return manifestOfRow(row?.manifest_json ?? '');
   }
 
@@ -1742,16 +1812,16 @@ export class WidgetService {
    *   升级落新版本后**重新打开**生效，不热替换运行中的实例（续期钉住当前版本）。
    *   行被修剪 → 既有「这个版本已不存在」口径。
    */
-  #resolveEffectiveVersion(
+  async #resolveEffectiveVersion(
     card: WidgetCard,
     pinVersion?: number,
-  ): { version: WidgetVersionRow; microApp: ValidatedMicroApp | null } {
+  ): Promise<{ version: WidgetVersionRow; microApp: ValidatedMicroApp | null }> {
     if (card.microApp === undefined) {
-      return { version: this.#pinnedVersion(card), microApp: null };
+      return { version: await this.#pinnedVersion(card), microApp: null };
     }
-    const widget = this.#widgetOf(card.widgetId);
+    const widget = await this.#widgetOf(card.widgetId);
     const effective = pinVersion ?? widget?.next_version ?? card.version;
-    const version = this.#versionOf(card.widgetId, effective);
+    const version = await this.#versionOf(card.widgetId, effective);
     if (version === null) {
       throw new AppError(
         'WIDGET_INVALID',
@@ -1763,22 +1833,26 @@ export class WidgetService {
       throw new AppError('WIDGET_INVALID', '这个微应用版本的清单已损坏，拒绝加载');
     }
     // 查询模板防「审查对象被偷换」：行内摘要要能由库里的模板复算出来（同存量侧）。
-    if (queriesSha256Of(this.#queriesOf(card.widgetId, effective)) !== version.queries_sha256) {
+    if (
+      queriesSha256Of(await this.#queriesOf(card.widgetId, effective)) !== version.queries_sha256
+    ) {
       throw new AppError('WIDGET_INVALID', '微应用版本与其查询模板记录不一致，拒绝加载');
     }
     return { version, microApp };
   }
 
-  #widgetOf(widgetId: string): WidgetRow | null {
-    return (this.#deps.db.prepare('select * from widgets where id = ?').get(widgetId) ??
+  async #widgetOf(widgetId: string, db: Database = this.#deps.db): Promise<WidgetRow | null> {
+    return ((await db.prepare('select * from widgets where id = ?').get(widgetId)) ??
       null) as WidgetRow | null;
   }
 
   /** 某个版本的查询模板（按名字序；source 展示与摘要的规范序）。 */
-  #queriesOf(widgetId: string, version: number): WidgetQueryDef[] {
-    const rows = this.#deps.db
-      .prepare('select name, sql from widget_queries where widget_id = ? and version = ? order by name')
-      .all(widgetId, version) as Array<{ name: string; sql: string }>;
+  async #queriesOf(widgetId: string, version: number): Promise<WidgetQueryDef[]> {
+    const rows = (await this.#deps.db
+      .prepare(
+        'select name, sql from widget_queries where widget_id = ? and version = ? order by name',
+      )
+      .all(widgetId, version)) as Array<{ name: string; sql: string }>;
     return rows;
   }
 
@@ -1791,7 +1865,7 @@ export class WidgetService {
    * 制作 loop 检查器用的查询校验（设计 32 §11.8.1 `query.invalid`）：与交付侧同一道校验，
    * 通过返回 null，否则返回原样的人话报错。
    */
-  validateQueries(raw: WidgetQueryDef[]): string | null {
+  async validateQueries(raw: WidgetQueryDef[]): Promise<string | null> {
     try {
       cleanWidgetQueries(raw, this.#gate);
       return null;
@@ -1800,10 +1874,10 @@ export class WidgetService {
     }
   }
 
-  #versionOf(widgetId: string, version: number): WidgetVersionRow | null {
-    return (this.#deps.db
+  async #versionOf(widgetId: string, version: number): Promise<WidgetVersionRow | null> {
+    return ((await this.#deps.db
       .prepare('select * from widget_versions where widget_id = ? and version = ?')
-      .get(widgetId, version) ?? null) as WidgetVersionRow | null;
+      .get(widgetId, version)) ?? null) as WidgetVersionRow | null;
   }
 
   #cleanText(raw: string, max: number, label: string): string {
@@ -1818,7 +1892,10 @@ export class WidgetService {
   #redactText(raw: string, label: string): string {
     const text = this.#deps.secrets.redact(String(raw ?? '').trim());
     if (text.length > BOT_WIDGET_DESCRIPTION_MAX_CHARS) {
-      throw new AppError('INVALID_INPUT', `${label}过长（最多 ${BOT_WIDGET_DESCRIPTION_MAX_CHARS} 字）`);
+      throw new AppError(
+        'INVALID_INPUT',
+        `${label}过长（最多 ${BOT_WIDGET_DESCRIPTION_MAX_CHARS} 字）`,
+      );
     }
     return text;
   }
@@ -1836,17 +1913,22 @@ export class WidgetService {
     if (runId === '') return { ok: true };
     const emitted = this.#cardsByRun.get(runId) ?? 0;
     if (emitted >= BOT_WIDGET_CARDS_PER_RUN_MAX) {
-      return { ok: false, message: `一次执行里最多发布 ${BOT_WIDGET_CARDS_PER_RUN_MAX} 张组件卡片` };
+      return {
+        ok: false,
+        message: `一次执行里最多发布 ${BOT_WIDGET_CARDS_PER_RUN_MAX} 张组件卡片`,
+      };
     }
     if (this.#cardsByRun.size > 1000) this.#cardsByRun.clear();
     this.#cardsByRun.set(runId, emitted + 1);
     return { ok: true };
   }
 
-  #emitCard(card: WidgetCard & { conversationId: string; runId: string }): Message | null {
+  async #emitCard(
+    card: WidgetCard & { conversationId: string; runId: string },
+  ): Promise<Message | null> {
     const { conversationId, runId, ...descriptor } = card;
     try {
-      const message = this.#deps.messages.append({
+      const message = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'card',

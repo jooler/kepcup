@@ -18,7 +18,7 @@ async function start() {
   stacks.push(stack);
   const { core } = stack;
   const store = core.services.apps!.store;
-  const connect = (id: string, connectorId: string, label: string) =>
+  const connect = async (id: string, connectorId: string, label: string) =>
     store.create({
       id,
       connectorId,
@@ -26,9 +26,9 @@ async function start() {
       serverUrl: `https://mcp.${connectorId}.test/mcp`,
       status: 'connected',
     });
-  connect('conn_gh1', 'github', 'work');
-  connect('conn_gh2', 'github', 'personal');
-  connect('conn_nt', 'notion', 'me');
+  await connect('conn_gh1', 'github', 'work');
+  await connect('conn_gh2', 'github', 'personal');
+  await connect('conn_nt', 'notion', 'me');
   const bots = core.services.domain!.bots;
   const profileWith = (bot: Bot, ids: string[]) => ({
     ...bot.profile,
@@ -79,13 +79,13 @@ describe('profile validation', () => {
     await expect(create(['conn_missing'])).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     const ok = await create(['conn_nt']);
     expect(ok.bot.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
-    expect(bots.get(ok.bot.id)!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
+    expect((await bots.get(ok.bot.id))!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
   });
 
   it('a deleted connection can no longer be authorized', async () => {
     const { core, store, profileWith } = await start();
     const bot = await makeBot(core, '小应');
-    store.delete('conn_nt');
+    await store.delete('conn_nt');
     await expect(
       core.rpc.call('bots.update', { id: bot.id, profile: profileWith(bot, ['conn_nt']) }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
@@ -96,16 +96,22 @@ describe('grantConnection / removeConnectionFromAll', () => {
   it('grants idempotently and replaces another account of the same connector', async () => {
     const { core, bots } = await start();
     const bot = await makeBot(core, '小应');
-    expect(bots.grantConnection(bot.id, 'conn_gh1')).toEqual({ replaced: [] });
-    expect(bots.grantConnection(bot.id, 'conn_nt')).toEqual({ replaced: [] });
-    expect(bots.grantConnection(bot.id, 'conn_gh1')).toEqual({ replaced: [] });
-    expect(bots.get(bot.id)!.profile.runtime.app_connection_ids).toEqual(['conn_gh1', 'conn_nt']);
+    expect(await bots.grantConnection(bot.id, 'conn_gh1')).toEqual({ replaced: [] });
+    expect(await bots.grantConnection(bot.id, 'conn_nt')).toEqual({ replaced: [] });
+    expect(await bots.grantConnection(bot.id, 'conn_gh1')).toEqual({ replaced: [] });
+    expect((await bots.get(bot.id))!.profile.runtime.app_connection_ids).toEqual([
+      'conn_gh1',
+      'conn_nt',
+    ]);
     // The other GitHub account replaces the first one.
-    expect(bots.grantConnection(bot.id, 'conn_gh2')).toEqual({ replaced: ['conn_gh1'] });
-    expect(bots.get(bot.id)!.profile.runtime.app_connection_ids).toEqual(['conn_nt', 'conn_gh2']);
+    expect(await bots.grantConnection(bot.id, 'conn_gh2')).toEqual({ replaced: ['conn_gh1'] });
+    expect((await bots.get(bot.id))!.profile.runtime.app_connection_ids).toEqual([
+      'conn_nt',
+      'conn_gh2',
+    ]);
     // Unknown connections / bots are refused.
-    expect(() => bots.grantConnection(bot.id, 'conn_none')).toThrow(/不存在/);
-    expect(() => bots.grantConnection('bot_none', 'conn_nt')).toThrow();
+    await expect(bots.grantConnection(bot.id, 'conn_none')).rejects.toThrow(/不存在/);
+    await expect(bots.grantConnection('bot_none', 'conn_nt')).rejects.toThrow();
   });
 
   it('removeConnectionFromAll strips the connection from every bot and reports who held it', async () => {
@@ -113,35 +119,32 @@ describe('grantConnection / removeConnectionFromAll', () => {
     const a = await makeBot(core, '小甲');
     const b = await makeBot(core, '小乙');
     const c = await makeBot(core, '小丙');
-    bots.grantConnection(a.id, 'conn_gh1');
-    bots.grantConnection(a.id, 'conn_nt');
-    bots.grantConnection(b.id, 'conn_gh1');
-    bots.grantConnection(c.id, 'conn_nt');
-    expect(
-      bots
-        .listAppConnectionHolders('conn_gh1')
-        .map((bot) => bot.id)
-        .sort(),
-    ).toEqual([a.id, b.id].sort());
-    const affected = bots.removeConnectionFromAll('conn_gh1');
+    await bots.grantConnection(a.id, 'conn_gh1');
+    await bots.grantConnection(a.id, 'conn_nt');
+    await bots.grantConnection(b.id, 'conn_gh1');
+    await bots.grantConnection(c.id, 'conn_nt');
+    expect((await bots.listAppConnectionHolders('conn_gh1')).map((bot) => bot.id).sort()).toEqual(
+      [a.id, b.id].sort(),
+    );
+    const affected = await bots.removeConnectionFromAll('conn_gh1');
     expect(affected.sort()).toEqual([a.id, b.id].sort());
-    expect(bots.get(a.id)!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
-    expect(bots.get(b.id)!.profile.runtime.app_connection_ids).toEqual([]);
-    expect(bots.get(c.id)!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
-    expect(bots.removeConnectionFromAll('conn_gh1')).toEqual([]);
+    expect((await bots.get(a.id))!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
+    expect((await bots.get(b.id))!.profile.runtime.app_connection_ids).toEqual([]);
+    expect((await bots.get(c.id))!.profile.runtime.app_connection_ids).toEqual(['conn_nt']);
+    expect(await bots.removeConnectionFromAll('conn_gh1')).toEqual([]);
   });
 
   it('a stale profile snapshot is refused after the connection was removed from the bot set', async () => {
     const { core, bots, store, profileWith } = await start();
     const bot = await makeBot(core, '小应');
-    bots.grantConnection(bot.id, 'conn_nt');
-    const stale = bots.get(bot.id)!;
-    store.delete('conn_nt');
-    bots.removeConnectionFromAll('conn_nt');
+    await bots.grantConnection(bot.id, 'conn_nt');
+    const stale = (await bots.get(bot.id))!;
+    await store.delete('conn_nt');
+    await bots.removeConnectionFromAll('conn_nt');
     // The renderer still holds the old list → INVALID_INPUT, not a silent resurrection.
     await expect(
       core.rpc.call('bots.update', { id: bot.id, profile: profileWith(stale, ['conn_nt']) }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    expect(bots.get(bot.id)!.profile.runtime.app_connection_ids).toEqual([]);
+    expect((await bots.get(bot.id))!.profile.runtime.app_connection_ids).toEqual([]);
   });
 });

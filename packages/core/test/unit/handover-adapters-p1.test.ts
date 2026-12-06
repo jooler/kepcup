@@ -46,14 +46,20 @@ function ctx(toBot: Bot | null = B, handoverId = 'hnd_1'): HandoverContext & { t
 
 const conversations: Record<string, Partial<Conversation>> = {
   conv_a: { id: 'conv_a', type: 'direct', directBotId: 'bot_a', readOnly: false, title: null },
-  conv_g: { id: 'conv_g', type: 'project', directBotId: null, readOnly: false, title: '盯价项目组' },
+  conv_g: {
+    id: 'conv_g',
+    type: 'project',
+    directBotId: null,
+    readOnly: false,
+    title: '盯价项目组',
+  },
 };
 
 function conversationPort(members: Record<string, string[]>) {
   return {
-    get: (id: string) => (conversations[id] as Conversation | undefined) ?? null,
-    memberBotIds: (id: string) => members[id] ?? [],
-    directIdFor: (botId: string) => `direct_${botId}`,
+    get: async (id: string) => (conversations[id] as Conversation | undefined) ?? null,
+    memberBotIds: async (id: string) => members[id] ?? [],
+    directIdFor: async (botId: string) => `direct_${botId}`,
   };
 }
 
@@ -98,31 +104,31 @@ describe('watch adapter', () => {
     const transfers: string[] = [];
     const adapter = new WatchAdapter({
       watches: {
-        listLiveForBot: (botId) =>
+        listLiveForBot: async (botId) =>
           [...rows.values()].filter((row) => row.botId === botId && row.status !== 'stopped'),
-        get: (id) => rows.get(id) ?? null,
-        countLiveForBot: (botId) =>
+        get: async (id) => rows.get(id) ?? null,
+        countLiveForBot: async (botId) =>
           botId === 'bot_b'
             ? (opts.liveOfB ?? 0)
             : [...rows.values()].filter((r) => r.botId === botId).length,
-        transferTo: (id, target) => {
+        transferTo: async (id, target) => {
           transfers.push(`${id}->${target.conversationId}`);
           // In place: same id, check state kept.
           const moved = { ...rows.get(id)!, ...target, version: rows.get(id)!.version + 1 };
           rows.set(id, moved);
           return moved;
         },
-        profileKeyFor: (botId) => opts.profiles?.[botId] ?? `bot:${botId}`,
-        allowsLoopback: (conversationId) => opts.loopback?.[conversationId] ?? false,
+        profileKeyFor: async (botId) => opts.profiles?.[botId] ?? `bot:${botId}`,
+        allowsLoopback: async (conversationId) => opts.loopback?.[conversationId] ?? false,
       },
       conversations: conversationPort(members),
     });
     return { adapter, rows, transfers, members };
   }
 
-  it('lists live watches only (paused kept, stopped left out), as move-only external entries', () => {
+  it('lists live watches only (paused kept, stopped left out), as move-only external entries', async () => {
     const { adapter } = setup();
-    const entries = adapter.inventory('bot_a');
+    const entries = await adapter.inventory('bot_a');
     expect(entries.map((entry) => entry.key)).toEqual(['watch:wat_d', 'watch:wat_g']);
     expect(entries[0]).toMatchObject({
       type: 'watch',
@@ -136,24 +142,26 @@ describe('watch adapter', () => {
     expect(entries[1]!.detail).toContain('已暂停');
   });
 
-  it('group watches need B in the group; B’s cap is checked; only move', () => {
+  it('group watches need B in the group; B’s cap is checked; only move', async () => {
     const { adapter, members } = setup({ liveOfB: 20 });
-    expect(adapter.validate(ctx(), 'watch:wat_d', 'copy')).toBe('网页监看只能移交');
-    expect(adapter.validate(ctx(), 'watch:wat_d', 'move')).toContain('上限');
+    expect(await adapter.validate(ctx(), 'watch:wat_d', 'copy')).toBe('网页监看只能移交');
+    expect(await adapter.validate(ctx(), 'watch:wat_d', 'move')).toContain('上限');
     const fresh = setup();
-    expect(fresh.adapter.validate(ctx(), 'watch:wat_g', 'move')).toBe('B 不在项目组「盯价项目组」里');
+    expect(await fresh.adapter.validate(ctx(), 'watch:wat_g', 'move')).toBe(
+      'B 不在项目组「盯价项目组」里',
+    );
     // New target (not created yet): a blank bot is in no group.
-    expect(fresh.adapter.validate(ctx(null), 'watch:wat_g', 'move')).toContain('不在项目组');
+    expect(await fresh.adapter.validate(ctx(null), 'watch:wat_g', 'move')).toContain('不在项目组');
     fresh.members['conv_g'] = ['bot_a', 'bot_b'];
-    expect(fresh.adapter.validate(ctx(), 'watch:wat_g', 'move')).toBeNull();
-    expect(fresh.adapter.validate(ctx(), 'watch:wat_d', 'move')).toBeNull();
-    expect(fresh.adapter.validate(ctx(), 'watch:wat_s', 'move')).toBe('这个监看已停止');
+    expect(await fresh.adapter.validate(ctx(), 'watch:wat_g', 'move')).toBeNull();
+    expect(await fresh.adapter.validate(ctx(), 'watch:wat_d', 'move')).toBeNull();
+    expect(await fresh.adapter.validate(ctx(), 'watch:wat_s', 'move')).toBe('这个监看已停止');
     void members;
   });
 
   it('a direct-chat watch moves in place to B’s direct chat, keeping its check state; re-apply is a no-op', async () => {
     const { adapter, rows, transfers } = setup();
-    expect(adapter.isApplied(ctx(), 'watch:wat_d')).toBe(false);
+    expect(await adapter.isApplied(ctx(), 'watch:wat_d')).toBe(false);
     await adapter.apply(ctx(), 'watch:wat_d');
     expect(transfers).toEqual(['wat_d->direct_bot_b']);
     expect(rows.get('wat_d')).toMatchObject({
@@ -164,36 +172,36 @@ describe('watch adapter', () => {
       lastQuietHash: 'q1',
       alertSeq: 3,
     });
-    expect(adapter.isApplied(ctx(), 'watch:wat_d')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'watch:wat_d')).toBe(true);
   });
 
-  it('warns that login state does not travel when the browser profiles differ', () => {
+  it('warns that login state does not travel when the browser profiles differ', async () => {
     const { adapter } = setup();
-    const entry = adapter.inventory('bot_a')[0]!;
-    expect(adapter.warnings(ctx(), entry)[0]).toContain('重新登录');
-    expect(adapter.warnings(ctx(), entry)[0]).toContain('重新记下页面基线');
+    const entry = (await adapter.inventory('bot_a'))[0]!;
+    expect((await adapter.warnings(ctx(), entry))[0]).toContain('重新登录');
+    expect((await adapter.warnings(ctx(), entry))[0]).toContain('重新记下页面基线');
     const shared = setup({ profiles: { bot_a: 'shared:x', bot_b: 'shared:x' } });
-    expect(shared.adapter.warnings(ctx(), entry)).toEqual([]);
+    expect(await shared.adapter.warnings(ctx(), entry)).toEqual([]);
   });
 
-  it('审查 #2: a localhost watch does not move into a DM with a different loopback rule; other URLs only get a warning', () => {
+  it('审查 #2: a localhost watch does not move into a DM with a different loopback rule; other URLs only get a warning', async () => {
     const local = setup({ loopback: { conv_a: true } });
     local.rows.set(
       'wat_l',
       watch('wat_l', 'conv_a', { source: { kind: 'web_page', url: 'http://localhost:5173/' } }),
     );
-    expect(local.adapter.validate(ctx(), 'watch:wat_l', 'move')).toContain('本机地址');
-    expect(local.adapter.validate(ctx(null), 'watch:wat_l', 'move')).toContain('本机地址');
+    expect(await local.adapter.validate(ctx(), 'watch:wat_l', 'move')).toContain('本机地址');
+    expect(await local.adapter.validate(ctx(null), 'watch:wat_l', 'move')).toContain('本机地址');
     const same = setup({ loopback: { conv_a: true, direct_bot_b: true } });
     same.rows.set(
       'wat_l',
       watch('wat_l', 'conv_a', { source: { kind: 'web_page', url: 'http://127.0.0.1:8080/x' } }),
     );
-    expect(same.adapter.validate(ctx(), 'watch:wat_l', 'move')).toBeNull();
+    expect(await same.adapter.validate(ctx(), 'watch:wat_l', 'move')).toBeNull();
     // A public URL still moves; the card says the loopback rule now follows B's DM.
-    const entry = local.adapter.inventory('bot_a').find((e) => e.key === 'watch:wat_d')!;
-    expect(local.adapter.validate(ctx(), 'watch:wat_d', 'move')).toBeNull();
-    expect(local.adapter.warnings(ctx(), entry).join('\n')).toContain('工作目录绑定');
+    const entry = (await local.adapter.inventory('bot_a')).find((e) => e.key === 'watch:wat_d')!;
+    expect(await local.adapter.validate(ctx(), 'watch:wat_d', 'move')).toBeNull();
+    expect((await local.adapter.warnings(ctx(), entry)).join('\n')).toContain('工作目录绑定');
     expect(isLoopbackUrl('http://[::1]:3000/')).toBe(true);
     expect(isLoopbackUrl('http://dev.localhost/')).toBe(true);
     expect(isLoopbackUrl('https://shop.test/')).toBe(false);
@@ -237,10 +245,10 @@ describe('skill adapter', () => {
     const copies: string[] = [];
     const adapter = new SkillAdapter({
       skills: {
-        privateEntries: (botId) => own[botId] ?? [],
-        privateEntry: (botId, name) => own[botId]?.find((s) => s.name === name) ?? null,
-        contentAvailable: () => true,
-        isHandoverCopy: (_from, to, name) => (own[to] ?? []).some((s) => s.name === name),
+        privateEntries: async (botId) => own[botId] ?? [],
+        privateEntry: async (botId, name) => own[botId]?.find((s) => s.name === name) ?? null,
+        contentAvailable: async () => true,
+        isHandoverCopy: async (_from, to, name) => (own[to] ?? []).some((s) => s.name === name),
         copyForHandover: async (input) => {
           copies.push(`${input.name}:${input.fromName}->${input.toBotId}`);
           const source = own[input.fromBotId]!.find((s) => s.name === input.name)!;
@@ -251,9 +259,9 @@ describe('skill adapter', () => {
     return { adapter, own, copies };
   }
 
-  it('lists imported (marked 外部导入) and authored skills, not drafts; copy only', () => {
+  it('lists imported (marked 外部导入) and authored skills, not drafts; copy only', async () => {
     const { adapter } = setup();
-    const entries = adapter.inventory('bot_a');
+    const entries = await adapter.inventory('bot_a');
     expect(entries.map((entry) => entry.key)).toEqual([
       'skill:deploy',
       'skill:weekly',
@@ -275,13 +283,13 @@ describe('skill adapter', () => {
     expect(adapter.describe(entries[1]!, 'copy', 'B')).toContain('已停用');
   });
 
-  it('a same-name private skill on B greys the item out; a draft / unknown one is not copyable', () => {
+  it('a same-name private skill on B greys the item out; a draft / unknown one is not copyable', async () => {
     const { adapter } = setup();
-    expect(adapter.validate(ctx(), 'skill:clash', 'copy')).toBe('B 已有同名技能 clash');
-    expect(adapter.validate(ctx(), 'skill:deploy', 'move')).toBe('技能只能复制');
-    expect(adapter.validate(ctx(), 'skill:half', 'copy')).toContain('已没有技能');
-    expect(adapter.validate(ctx(null), 'skill:clash', 'copy')).toBeNull();
-    expect(adapter.validate(ctx(), 'skill:deploy', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'skill:clash', 'copy')).toBe('B 已有同名技能 clash');
+    expect(await adapter.validate(ctx(), 'skill:deploy', 'move')).toBe('技能只能复制');
+    expect(await adapter.validate(ctx(), 'skill:half', 'copy')).toContain('已没有技能');
+    expect(await adapter.validate(ctx(null), 'skill:clash', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'skill:deploy', 'copy')).toBeNull();
   });
 
   it('apply copies once (status carries over in the service); isApplied afterwards', async () => {
@@ -289,7 +297,7 @@ describe('skill adapter', () => {
     await adapter.apply(ctx(), 'skill:weekly');
     expect(copies).toEqual(['weekly:A->bot_b']);
     expect(own['bot_b']!.find((s) => s.name === 'weekly')!.status).toBe('disabled');
-    expect(adapter.isApplied(ctx(), 'skill:weekly')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'skill:weekly')).toBe(true);
   });
 });
 
@@ -300,24 +308,25 @@ function memoryWorld(seed: Record<string, MemoryItem[]>) {
   const embedded: string[] = [];
   const voided: string[] = [];
   const port: HandoverMemoryPort = {
-    get: (botId, id) => items.get(botId)?.find((item) => item.id === id) ?? null,
-    activeItems: (botId) => (items.get(botId) ?? []).filter((item) => item.status === 'active'),
-    search: (botId, query) =>
+    get: async (botId, id) => items.get(botId)?.find((item) => item.id === id) ?? null,
+    activeItems: async (botId) =>
+      (items.get(botId) ?? []).filter((item) => item.status === 'active'),
+    search: async (botId, query) =>
       (items.get(botId) ?? []).filter(
         (item) => item.status === 'active' && item.content.includes(query),
       ),
-    findCopy: (botId, handoverId, fromItemId) => {
+    findCopy: async (botId, handoverId, fromItemId) => {
       // Same order as MemoryStore.findHandoverCopy: active first, then the latest.
       const copies = (items.get(botId) ?? []).filter((item) =>
         item.evidence.some((e) => e.handoverId === handoverId && e.fromItemId === fromItemId),
       );
       return copies.find((item) => item.status === 'active') ?? copies.at(-1) ?? null;
     },
-    activeWithContent: (botId, content) =>
+    activeWithContent: async (botId, content) =>
       (items.get(botId) ?? []).find(
         (item) => item.status === 'active' && item.content.trim() === content.trim(),
       ) ?? null,
-    insertCopy: (botId, input: NewMemoryItem) => {
+    insertCopy: async (botId, input: NewMemoryItem) => {
       next += 1;
       const item = memory(`mem_new${next}`, input.content, {
         ...input,
@@ -333,8 +342,8 @@ function memoryWorld(seed: Record<string, MemoryItem[]>) {
     embed: async (_botId, item) => {
       embedded.push(item.id);
     },
-    voidCommitment: (botId, id) => {
-      const item = port.get(botId, id);
+    voidCommitment: async (botId, id) => {
+      const item = await port.get(botId, id);
       if (item === null || item.status !== 'active') return false;
       items.set(
         botId,
@@ -389,53 +398,57 @@ describe('memory adapter', () => {
     return { adapter, ...world };
   }
 
-  it('without a query lists nothing but a summary; self_note / commitments / inactive / expired never appear', () => {
+  it('without a query lists nothing but a summary; self_note / commitments / inactive / expired never appear', async () => {
     const { adapter } = setup();
-    expect(adapter.inventory('bot_a')).toEqual([]);
-    const summary = adapter.summary('bot_a')!;
+    expect(await adapter.inventory('bot_a')).toEqual([]);
+    const summary = await adapter.summary('bot_a')!;
     expect(summary).toContain('2 条');
     expect(summary).toContain('敏感 1 条');
-    const listed = adapter.inventory('bot_a', { memoryQuery: '周报' }).map((entry) => entry.key);
-    expect(listed).toEqual(['memory:mem_pref', 'memory:mem_sens']);
-    expect(adapter.inventory('bot_a', { memoryQuery: '*' }).map((entry) => entry.key)).toEqual(
-      listed,
+    const listed = (await adapter.inventory('bot_a', { memoryQuery: '周报' })).map(
+      (entry) => entry.key,
     );
+    expect(listed).toEqual(['memory:mem_pref', 'memory:mem_sens']);
+    expect(
+      (await adapter.inventory('bot_a', { memoryQuery: '*' })).map((entry) => entry.key),
+    ).toEqual(listed);
   });
 
-  it('审查 #8: inspecting from a group chat leaves sensitive candidates out', () => {
+  it('审查 #8: inspecting from a group chat leaves sensitive candidates out', async () => {
     const { adapter } = setup();
     expect(
-      adapter
-        .inventory('bot_a', { memoryQuery: '周报', excludeSensitiveMemory: true })
-        .map((entry) => entry.key),
+      (await adapter.inventory('bot_a', { memoryQuery: '周报', excludeSensitiveMemory: true })).map(
+        (entry) => entry.key,
+      ),
     ).toEqual(['memory:mem_pref']);
   });
 
-  it('sensitive items are marked and default-unchecked', () => {
+  it('sensitive items are marked and default-unchecked', async () => {
     const { adapter } = setup();
-    const [plain, sensitive] = adapter.inventory('bot_a', { memoryQuery: '周报' });
+    const [plain, sensitive] = await adapter.inventory('bot_a', { memoryQuery: '周报' });
     expect(plain).toMatchObject({ marks: [], defaultSelected: true, actions: ['copy'] });
     expect(sensitive).toMatchObject({ marks: ['sensitive'], defaultSelected: false });
     expect(sensitive!.external).toBe(true);
   });
 
-  it('refusal explains never-transferable keys; resolve only accepts eligible ones', () => {
+  it('refusal explains never-transferable keys; resolve only accepts eligible ones', async () => {
     const { adapter } = setup();
-    expect(adapter.refusal('bot_a', 'memory:mem_self')).toContain('关于自己的笔记');
-    expect(adapter.refusal('bot_a', 'memory:mem_com')).toContain('定时任务');
-    expect(adapter.refusal('bot_a', 'memory:mem_old')).toContain('已失效');
-    expect(adapter.refusal('bot_a', 'memory:mem_exp')).toContain('过期');
-    expect(adapter.refusal('bot_a', 'memory:mem_made_up')).toBeNull();
-    expect(adapter.resolve('bot_a', 'memory:mem_self')).toBeNull();
-    expect(adapter.resolve('bot_a', 'memory:mem_sens')).toMatchObject({ key: 'memory:mem_sens' });
+    expect(await adapter.refusal('bot_a', 'memory:mem_self')).toContain('关于自己的笔记');
+    expect(await adapter.refusal('bot_a', 'memory:mem_com')).toContain('定时任务');
+    expect(await adapter.refusal('bot_a', 'memory:mem_old')).toContain('已失效');
+    expect(await adapter.refusal('bot_a', 'memory:mem_exp')).toContain('过期');
+    expect(await adapter.refusal('bot_a', 'memory:mem_made_up')).toBeNull();
+    expect(await adapter.resolve('bot_a', 'memory:mem_self')).toBeNull();
+    expect(await adapter.resolve('bot_a', 'memory:mem_sens')).toMatchObject({
+      key: 'memory:mem_sens',
+    });
     // Execution re-checks too (an item voided after the proposal is skipped).
-    expect(adapter.validate(ctx(), 'memory:mem_self', 'copy')).toContain('关于自己的笔记');
+    expect(await adapter.validate(ctx(), 'memory:mem_self', 'copy')).toContain('关于自己的笔记');
   });
 
   it('copies with a new id, same fields, provenance evidence and no origin conversation; once; embedded', async () => {
     const { adapter, items, embedded } = setup();
-    expect(adapter.validate(ctx(), 'memory:mem_sens', 'copy')).toBeNull();
-    expect(adapter.isApplied(ctx(), 'memory:mem_sens')).toBe(false);
+    expect(await adapter.validate(ctx(), 'memory:mem_sens', 'copy')).toBeNull();
+    expect(await adapter.isApplied(ctx(), 'memory:mem_sens')).toBe(false);
     const { result } = await adapter.apply(ctx(), 'memory:mem_sens');
     const copy = items.get('bot_b')!.find((item) => item.id === result['itemId'])!;
     expect(copy.id).not.toBe('mem_sens');
@@ -458,16 +471,16 @@ describe('memory adapter', () => {
       ],
     });
     expect(embedded).toEqual([copy.id]);
-    expect(adapter.isApplied(ctx(), 'memory:mem_sens')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'memory:mem_sens')).toBe(true);
     await adapter.apply(ctx(), 'memory:mem_sens');
     expect(items.get('bot_b')!.filter((item) => item.content === copy.content)).toHaveLength(1);
     // The source is untouched (copy, not move).
     expect(items.get('bot_a')!.find((item) => item.id === 'mem_sens')!.status).toBe('active');
   });
 
-  it('an item B already remembers word for word is not copied again', () => {
+  it('an item B already remembers word for word is not copied again', async () => {
     const { adapter } = setup();
-    expect(adapter.validate(ctx(), 'memory:mem_pref', 'copy')).toBe('B 已经记着同样的内容');
+    expect(await adapter.validate(ctx(), 'memory:mem_pref', 'copy')).toBe('B 已经记着同样的内容');
   });
 
   it('an embedding failure does not block the write', async () => {
@@ -480,7 +493,7 @@ describe('memory adapter', () => {
     const { result } = await adapter.apply(ctx(), 'memory:mem_1');
     expect(world.items.get('bot_b')).toHaveLength(1);
     expect(world.items.get('bot_b')![0]!.id).toBe(result['itemId']);
-    expect(adapter.isApplied(ctx(), 'memory:mem_1')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'memory:mem_1')).toBe(true);
   });
 
   it('a copy is never evidence of what the user said to B: no message ids, so it cannot back a profile proposal', async () => {
@@ -492,7 +505,7 @@ describe('memory adapter', () => {
       .filter((id): id is string => id !== null);
     expect(messageIds).toEqual([]);
     // The profile gate (信任隔离) needs a user message: a proposal resting on the copy is dropped.
-    const verdict = checkProfileCandidate(
+    const verdict = await checkProfileCandidate(
       {
         content: copy.content,
         source: copy.source,
@@ -500,7 +513,7 @@ describe('memory adapter', () => {
         confidence: copy.confidence,
       },
       'bot_b',
-      { getMessage: () => null, botConversationIds: () => new Set() },
+      { getMessage: async () => null, botConversationIds: async () => new Set<string>() },
     );
     expect(verdict).toMatchObject({
       verdict: 'drop',
@@ -509,7 +522,9 @@ describe('memory adapter', () => {
   });
 
   it('memoryRefusal is shared with the schedule adapter’s commitment rule', () => {
-    expect(memoryRefusal(memory('m', 'x', { kind: 'self_note' }), 0, 'A')).toContain('关于自己的笔记');
+    expect(memoryRefusal(memory('m', 'x', { kind: 'self_note' }), 0, 'A')).toContain(
+      '关于自己的笔记',
+    );
   });
 });
 
@@ -539,17 +554,15 @@ describe('schedule adapter: commitment moves with its schedule', () => {
       ],
     ]);
     const world = memoryWorld({
-      bot_a: [
-        memory('mem_com', '周五前交周报', { kind: 'commitment', dueAt: 100 }),
-      ],
+      bot_a: [memory('mem_com', '周五前交周报', { kind: 'commitment', dueAt: 100 })],
     });
     const transfers: Array<{ id: string; commitmentId: string | undefined }> = [];
     let failTransfer = false;
     const adapter = new ScheduleAdapter({
       schedules: {
-        listActiveForBot: () => [...rows.values()].filter((r) => r.status === 'active'),
-        get: (id) => rows.get(id) ?? null,
-        transferTo: (id, target) => {
+        listActiveForBot: async () => [...rows.values()].filter((r) => r.status === 'active'),
+        get: async (id) => rows.get(id) ?? null,
+        transferTo: async (id, target) => {
           if (failTransfer) throw new Error('crash before the transfer committed');
           transfers.push({ id, commitmentId: target.commitmentId });
           rows.set(id, { ...rows.get(id)!, status: 'cancelled' });
@@ -564,7 +577,7 @@ describe('schedule adapter: commitment moves with its schedule', () => {
           rows.set(created.id, created);
           return created;
         },
-        transferredTo: (id, botId) =>
+        transferredTo: async (id, botId) =>
           rows.get(id)?.status === 'cancelled' &&
           [...rows.values()].some((r) => r.botId === botId && r.status === 'active'),
         describeWhen: () => '周五 18:00',
@@ -583,13 +596,13 @@ describe('schedule adapter: commitment moves with its schedule', () => {
     };
   }
 
-  it('is no longer greyed out; the card says the commitment goes along and A’s is voided', () => {
+  it('is no longer greyed out; the card says the commitment goes along and A’s is voided', async () => {
     const { adapter } = setup();
-    const [entry] = adapter.inventory('bot_a');
+    const [entry] = await adapter.inventory('bot_a');
     expect(entry!.blocked).toBeUndefined();
     expect(entry!.detail).toContain('连同承诺「周五前交周报」');
     expect(adapter.describe(entry!, 'move', 'B')).toContain('原来的承诺作废');
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
   });
 
   it('copy → transfer linked to B’s copy → void A’s; B’s copy keeps due date and follows the task’s conversation', async () => {
@@ -605,21 +618,21 @@ describe('schedule adapter: commitment moves with its schedule', () => {
     expect(transfers).toEqual([{ id: 'sch_c', commitmentId: copy.id }]);
     expect(rows.get('sch_c_new')!.commitmentId).toBe(copy.id);
     expect(voided).toEqual(['mem_com']);
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
   });
 
   it('process crash between copying and the transfer: the re-run reuses the copy (no second commitment)', async () => {
     const { adapter, items, port, voided } = setup();
     // Step 1 happened, then the process died (no catch ran).
-    port.insertCopy(
+    await port.insertCopy(
       'bot_b',
-      handoverMemoryCopy(port.get('bot_a', 'mem_com')!, {
+      handoverMemoryCopy((await port.get('bot_a', 'mem_com'))!, {
         handoverId: 'hnd_1',
         fromBotId: 'bot_a',
       }),
     );
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
     await adapter.apply(ctx(), 'schedule:sch_c');
     const commitments = items.get('bot_b')!.filter((item) => item.kind === 'commitment');
     expect(commitments).toHaveLength(1);
@@ -634,7 +647,7 @@ describe('schedule adapter: commitment moves with its schedule', () => {
     const first = items.get('bot_b')!.find((item) => item.kind === 'commitment')!;
     expect(first.status).toBe('void');
     expect(voided).toEqual([first.id]);
-    expect(port.get('bot_a', 'mem_com')!.status).toBe('active');
+    expect((await port.get('bot_a', 'mem_com'))!.status).toBe('active');
     failNext(false);
     await adapter.apply(ctx(), 'schedule:sch_c');
     const active = items
@@ -642,28 +655,28 @@ describe('schedule adapter: commitment moves with its schedule', () => {
       .filter((item) => item.kind === 'commitment' && item.status === 'active');
     expect(active).toHaveLength(1);
     expect(active[0]!.id).not.toBe(first.id);
-    expect(port.get('bot_a', 'mem_com')!.status).toBe('void');
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
+    expect((await port.get('bot_a', 'mem_com'))!.status).toBe('void');
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
   });
 
-  it('审查 #1: a crash after copying, then the user cancels the task → skipped at re-validation, abandon voids B’s orphan copy', () => {
+  it('审查 #1: a crash after copying, then the user cancels the task → skipped at re-validation, abandon voids B’s orphan copy', async () => {
     const { adapter, rows, items, port } = setup();
-    port.insertCopy(
+    await port.insertCopy(
       'bot_b',
-      handoverMemoryCopy(port.get('bot_a', 'mem_com')!, {
+      handoverMemoryCopy((await port.get('bot_a', 'mem_com'))!, {
         handoverId: 'hnd_1',
         fromBotId: 'bot_a',
       }),
     );
     rows.set('sch_c', { ...rows.get('sch_c')!, status: 'cancelled' });
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('已结束或已取消');
-    adapter.abandon(ctx(), 'schedule:sch_c');
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('已结束或已取消');
+    await adapter.abandon(ctx(), 'schedule:sch_c');
     expect(items.get('bot_b')!.find((item) => item.kind === 'commitment')!.status).toBe('void');
     // A copy already linked to one of B's active tasks is left alone.
     const linked = setup();
-    const copy = linked.port.insertCopy(
+    const copy = await linked.port.insertCopy(
       'bot_b',
-      handoverMemoryCopy(linked.port.get('bot_a', 'mem_com')!, {
+      handoverMemoryCopy((await linked.port.get('bot_a', 'mem_com'))!, {
         handoverId: 'hnd_1',
         fromBotId: 'bot_a',
       }),
@@ -674,11 +687,11 @@ describe('schedule adapter: commitment moves with its schedule', () => {
       botId: 'bot_b',
       commitmentId: copy.id,
     });
-    linked.adapter.abandon(ctx(), 'schedule:sch_c');
-    expect(linked.port.get('bot_b', copy.id)!.status).toBe('active');
+    await linked.adapter.abandon(ctx(), 'schedule:sch_c');
+    expect((await linked.port.get('bot_b', copy.id))!.status).toBe('active');
   });
 
-  it('审查 #5: the resume shortcut needs this handover’s copy, not just a field-matching task on B', () => {
+  it('审查 #5: the resume shortcut needs this handover’s copy, not just a field-matching task on B', async () => {
     const { adapter, rows } = setup();
     // Another task of B matches the loose fallback, the original was cancelled by the user.
     rows.set('sch_c', { ...rows.get('sch_c')!, status: 'cancelled' });
@@ -688,55 +701,58 @@ describe('schedule adapter: commitment moves with its schedule', () => {
       botId: 'bot_b',
       status: 'active',
     });
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('已结束或已取消');
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('已结束或已取消');
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
   });
 
-  it('审查 #4 / #6: a sensitive commitment is marked and unchecked', () => {
+  it('审查 #4 / #6: a sensitive commitment is marked and unchecked', async () => {
     const { adapter, port } = setup();
-    const items = port.activeItems('bot_a');
-    Object.assign(items.find((item) => item.id === 'mem_com')!, {
-      sensitivity: 'sensitive',
-    });
-    const entry = adapter.inventory('bot_a').find((item) => item.key === 'schedule:sch_c')!;
+    const items = await port.activeItems('bot_a');
+    Object.assign(
+      items.find((item) => item.id === 'mem_com')!,
+      {
+        sensitivity: 'sensitive',
+      },
+    );
+    const entry = (await adapter.inventory('bot_a')).find((item) => item.key === 'schedule:sch_c')!;
     expect(entry.marks).toEqual(['sensitive']);
     expect(entry.defaultSelected).toBe(false);
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
   });
 
   it('crash between the transfer and voiding A’s commitment: not applied yet, still valid, re-run only voids', async () => {
     const { adapter, rows, transfers, port, voided } = setup();
     // Simulate: transfer committed, void never ran.
     const realVoid = port.voidCommitment;
-    port.voidCommitment = () => false;
+    port.voidCommitment = async () => false;
     await adapter.apply(ctx(), 'schedule:sch_c');
     port.voidCommitment = realVoid;
     expect(rows.get('sch_c')!.status).toBe('cancelled');
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(false);
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toBeNull();
     await adapter.apply(ctx(), 'schedule:sch_c');
     expect(transfers).toHaveLength(1);
     expect(voided).toEqual(['mem_com']);
-    expect(adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'schedule:sch_c')).toBe(true);
   });
 
-  it('a voided commitment blocks its schedule', () => {
+  it('a voided commitment blocks its schedule', async () => {
     const { adapter, port } = setup();
-    port.voidCommitment('bot_a', 'mem_com');
-    expect(adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('承诺已失效');
+    await port.voidCommitment('bot_a', 'mem_com');
+    expect(await adapter.validate(ctx(), 'schedule:sch_c', 'move')).toContain('承诺已失效');
   });
 });
 
 describe('registry refusal', () => {
-  it('routes refusal() to the owning adapter', () => {
+  it('routes refusal() to the owning adapter', async () => {
     const world = memoryWorld({ bot_a: [memory('mem_self', 'x', { kind: 'self_note' })] });
     const registry = new HandoverRegistry([
       new MemoryAdapter({ memory: world.port, clock: () => 0 }),
     ]);
-    expect(registry.entry('bot_a', 'memory:mem_self')).toBeNull();
-    expect(registry.refusal('bot_a', 'memory:mem_self')).toContain('关于自己的笔记');
-    expect(registry.refusal('bot_a', 'mail:mal_x')).toBeNull();
-    expect(registry.summaries('bot_a')).toEqual([
+    expect(await registry.entry('bot_a', 'memory:mem_self')).toBeNull();
+    expect(await registry.refusal('bot_a', 'memory:mem_self')).toContain('关于自己的笔记');
+    expect(await registry.refusal('bot_a', 'mail:mal_x')).toBeNull();
+    expect(await registry.summaries('bot_a')).toEqual([
       { type: 'memory', text: expect.stringContaining('0 条') },
     ]);
   });

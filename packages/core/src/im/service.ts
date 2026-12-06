@@ -18,15 +18,22 @@ import {
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { BotsService } from '../domain/bots.js';
 import type { PrincipalDirectory } from '../principal/types.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { JobsService, JobRow } from '../domain/jobs.js';
-import { ILinkClient, ILinkSessionExpiredError, ilinkMessageId, ilinkMessageText, type ILinkMessage } from './ilink.js';
+import {
+  ILinkClient,
+  ILinkSessionExpiredError,
+  ilinkMessageId,
+  ilinkMessageText,
+  type ILinkMessage,
+} from './ilink.js';
 import { ImStore, type ImAccountRecord, type ImBindingRecord } from './store.js';
 import { ImSessionHub } from './session.js';
 
@@ -125,21 +132,28 @@ export function imConfig(account: ImAccountRecord): {
       forwardFailures: typeof raw.forward_failures === 'number' ? raw.forward_failures : 0,
     };
   } catch {
-    return { ilinkBotId: '', ilinkUserId: '', loggedInAt: null, cursor: '', forwardTimes: [], forwardFailures: 0 };
+    return {
+      ilinkBotId: '',
+      ilinkUserId: '',
+      loggedInAt: null,
+      cursor: '',
+      forwardTimes: [],
+      forwardFailures: 0,
+    };
   }
 }
 
 export interface ImInstanceOwnerPort {
   /** 实例所属插件；实例不存在 / 已删 = null。 */
-  ownerOf(instanceId: string): { pluginId: string } | null;
+  ownerOf(instanceId: string): Promise<{ pluginId: string } | null>;
   /** 插件展示名（账号列表的归属显示）。 */
-  pluginName(pluginId: string): string | null;
+  pluginName(pluginId: string): Promise<string | null>;
   /** 实例账号的 token secret 名。 */
   botTokenSecretName(pluginId: string, instanceId: string): string;
 }
 
 export interface ImServiceDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: Clock;
   logger: CoreLogger;
   secrets: SecretsService;
@@ -147,8 +161,12 @@ export interface ImServiceDeps {
   conversations: ConversationsService;
   messages: MessagesService;
   jobs: JobsService;
-  taint: { mark(botId: string, conversationId: string): void };
-  deliverAlert: (input: { botId: string; conversationId: string; text: string }) => void;
+  taint: { mark(botId: string, conversationId: string): Promise<void> };
+  deliverAlert: (input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+  }) => void | Promise<void>;
   publishAccount: (accountId: string) => void;
   publishMessage: (message: Message) => void;
   /** 应用状态提示（连接中断、同步开启、转发失败）：弹一条轻量提示，不落库。 */
@@ -159,11 +177,15 @@ export interface ImServiceDeps {
   instanceOwner: ImInstanceOwnerPort;
   /** 实例生命周期（createFromQrcode / reauthorize 走插件实例流程）。 */
   instances: {
-    create(pluginId: string, values: Record<string, never>, kind: 'im'): Promise<PluginInstanceSummary>;
+    create(
+      pluginId: string,
+      values: Record<string, never>,
+      kind: 'im',
+    ): Promise<PluginInstanceSummary>;
     update(id: string, values: Record<string, never>): Promise<PluginInstanceSummary>;
   };
   /** 有效启用集（54 §5：属主插件未启用的绑定对唤醒与转发不可见）。 */
-  pluginEnabledForBot: (botId: string, pluginId: string) => boolean;
+  pluginEnabledForBot: (botId: string, pluginId: string) => Promise<boolean>;
   /**
    * 62.11 C2 主体目录（可选）：入站提醒开直聊时的通知对象
    * （`ownerForChannel('im', accountId)`，62.07 §3）。缺省 / 无 owner =
@@ -253,15 +275,24 @@ export class ImService {
     this.#deps = deps;
     this.store = new ImStore(deps.db);
     this.#hub = new ImSessionHub({
-      load: (accountId) => this.store.get(accountId),
-      token: (accountId) => this.tokenOf(accountId),
-      saveCursor: (accountId, cursor) => this.#saveCursor(accountId, cursor),
-      onReady: (accountId) => this.#onSessionReady(accountId),
-      onMessages: (accountId, messages) => this.ingest(accountId, messages),
-      onFailure: (accountId, error, streak) => this.#onSessionFailure(accountId, error, streak),
-      onSessionExpired: (accountId) => this.#onSessionExpired(accountId),
-      onAuthFailed: (accountId) => this.#onAuthFailed(accountId),
-      openClient: deps.openClient ?? ((account) => new ILinkClient({ apiBase: account.apiBase, logger: deps.logger })),
+      load: async (accountId) => this.store.get(accountId),
+      token: async (accountId) => this.tokenOf(accountId),
+      saveCursor: async (accountId, cursor) => this.#saveCursor(accountId, cursor),
+      onReady: async (accountId) => this.#onSessionReady(accountId),
+      onMessages: async (accountId, messages) => this.ingest(accountId, messages),
+      onFailure: async (accountId, error, streak) =>
+        this.#onSessionFailure(accountId, error, streak),
+      onSessionExpired: async (accountId) => this.#onSessionExpired(accountId),
+      onAuthFailed: async (accountId) => this.#onAuthFailed(accountId),
+      onLoopError: (accountId, error) => {
+        deps.logger.warn(
+          { accountId, error: error instanceof Error ? error.message : String(error) },
+          'im session loop failed',
+        );
+      },
+      openClient:
+        deps.openClient ??
+        ((account) => new ILinkClient({ apiBase: account.apiBase, logger: deps.logger })),
       backoffMs: deps.backoffMs,
       sessionPauseMs: deps.sessionPauseMs,
     });
@@ -269,8 +300,8 @@ export class ImService {
 
   // --- 生命周期 -------------------------------------------------------------------
 
-  start(): void {
-    this.#hub.startAll(this.store.listActive());
+  async start(): Promise<void> {
+    this.#hub.startAll(await this.store.listActive());
   }
 
   stop(): void {
@@ -282,13 +313,13 @@ export class ImService {
   }
 
   /** 每次发请求那一刻才取 token；错误一律脱敏为「不可用」。 */
-  tokenOf(accountId: string): string | null {
-    const account = this.store.get(accountId);
+  async tokenOf(accountId: string): Promise<string | null> {
+    const account = await this.store.get(accountId);
     if (account === null) return null;
-    const owner = this.#deps.instanceOwner.ownerOf(account.instanceId);
+    const owner = await this.#deps.instanceOwner.ownerOf(account.instanceId);
     if (owner === null) return null;
     try {
-      return this.#deps.secrets.getValue(
+      return await this.#deps.secrets.getValue(
         this.#deps.instanceOwner.botTokenSecretName(owner.pluginId, account.instanceId),
       );
     } catch {
@@ -296,14 +327,17 @@ export class ImService {
     }
   }
 
-  pluginIdOf(account: ImAccountRecord): string | null {
-    return this.#deps.instanceOwner.ownerOf(account.instanceId)?.pluginId ?? null;
+  async pluginIdOf(account: ImAccountRecord): Promise<string | null> {
+    return (await this.#deps.instanceOwner.ownerOf(account.instanceId))?.pluginId ?? null;
   }
 
   // --- 扫码登录（core 内存 pending，token 不出 core） -------------------------------
 
-  async beginQrcodeLogin(pluginId: string, instanceId: string | null = null): Promise<{ sessionKey: string; qrcodeContent: string }> {
-    if (instanceId !== null && this.store.idByInstance(instanceId) === null) {
+  async beginQrcodeLogin(
+    pluginId: string,
+    instanceId: string | null = null,
+  ): Promise<{ sessionKey: string; qrcodeContent: string }> {
+    if (instanceId !== null && (await this.store.idByInstance(instanceId)) === null) {
       throw new AppError('NOT_FOUND', '该实例的 IM 账号已不存在');
     }
     // apiBase 来自插件贡献（锁定端点）；首发 ilink 固定端点（54 §4）。
@@ -329,11 +363,13 @@ export class ImService {
     return { sessionKey, qrcodeContent: qrcode.qrcode_img_content };
   }
 
-  async pollQrcodeLogin(
-    sessionKey: string,
-  ): Promise<{ status: 'wait' | 'scaned' | 'confirmed' | 'expired' | 'failed'; label: string | null }> {
+  async pollQrcodeLogin(sessionKey: string): Promise<{
+    status: 'wait' | 'scaned' | 'confirmed' | 'expired' | 'failed';
+    label: string | null;
+  }> {
     const pending = this.#pendingLogins.get(sessionKey);
-    if (pending === undefined) throw new AppError('NOT_FOUND', '扫码会话不存在或已过期，请重新获取二维码');
+    if (pending === undefined)
+      throw new AppError('NOT_FOUND', '扫码会话不存在或已过期，请重新获取二维码');
     if (pending.token !== '') return { status: 'confirmed', label: null };
     if (pending.qrcode === null) throw new AppError('INTERNAL', '扫码会话状态损坏');
     const client = new ILinkClient({ apiBase: pending.apiBase, logger: this.#deps.logger });
@@ -346,7 +382,8 @@ export class ImService {
       pending.token = status.bot_token;
       pending.ilinkBotId = status.ilink_bot_id ?? '';
       pending.ilinkUserId = status.ilink_user_id ?? '';
-      if (typeof status.baseurl === 'string' && status.baseurl !== '') pending.apiBase = status.baseurl;
+      if (typeof status.baseurl === 'string' && status.baseurl !== '')
+        pending.apiBase = status.baseurl;
       pending.qrcode = null;
       return { status: 'confirmed', label: null };
     }
@@ -354,19 +391,33 @@ export class ImService {
       this.#pendingLogins.delete(sessionKey);
       return { status: 'expired', label: null };
     }
-    if (status.status === 'need_verifycode' || status.status === 'scaned_but_redirect' || status.status === 'binded_redirect') {
+    if (
+      status.status === 'need_verifycode' ||
+      status.status === 'scaned_but_redirect' ||
+      status.status === 'binded_redirect'
+    ) {
       return { status: 'failed', label: null };
     }
     return { status: status.status === 'scaned' ? 'scaned' : 'wait', label: null };
   }
 
   /** materializer.create 消费口：取出（并移除）该插件新建流程的确认载荷。 */
-  takePendingLoginForCreate(pluginId: string): { token: string; apiBase: string; ilinkBotId: string; ilinkUserId: string } {
+  takePendingLoginForCreate(pluginId: string): {
+    token: string;
+    apiBase: string;
+    ilinkBotId: string;
+    ilinkUserId: string;
+  } {
     for (const [key, pending] of this.#pendingLogins) {
       if (pending.pluginId !== pluginId || pending.instanceId !== null) continue;
       if (pending.token === '') continue;
       this.#pendingLogins.delete(key);
-      return { token: pending.token, apiBase: pending.apiBase, ilinkBotId: pending.ilinkBotId, ilinkUserId: pending.ilinkUserId };
+      return {
+        token: pending.token,
+        apiBase: pending.apiBase,
+        ilinkBotId: pending.ilinkBotId,
+        ilinkUserId: pending.ilinkUserId,
+      };
     }
     throw new AppError('INVALID_INPUT', '尚未完成扫码确认，请先扫码');
   }
@@ -380,7 +431,12 @@ export class ImService {
       if (pending.pluginId !== pluginId || pending.instanceId !== instanceId) continue;
       if (pending.token === '') continue;
       this.#pendingLogins.delete(key);
-      return { token: pending.token, apiBase: pending.apiBase, ilinkBotId: pending.ilinkBotId, ilinkUserId: pending.ilinkUserId };
+      return {
+        token: pending.token,
+        apiBase: pending.apiBase,
+        ilinkBotId: pending.ilinkBotId,
+        ilinkUserId: pending.ilinkUserId,
+      };
     }
     return null;
   }
@@ -388,22 +444,31 @@ export class ImService {
   /** 渲染层「添加账号」第二步：扫码确认后落地实例（走插件实例完整生命周期）。 */
   async createFromQrcode(pluginId: string, sessionKey: string): Promise<ImAccount> {
     const pending = this.#pendingLogins.get(sessionKey);
-    if (pending === undefined || pending.pluginId !== pluginId || pending.instanceId !== null || pending.token === '') {
+    if (
+      pending === undefined ||
+      pending.pluginId !== pluginId ||
+      pending.instanceId !== null ||
+      pending.token === ''
+    ) {
       throw new AppError('INVALID_INPUT', '扫码会话不可用：请重新扫码');
     }
     const instance = await this.#deps.instances.create(pluginId, {}, 'im');
-    const accountId = this.store.idByInstance(instance.id);
-    const account = accountId === null ? null : this.store.get(accountId);
+    const accountId = await this.store.idByInstance(instance.id);
+    const account = accountId === null ? null : await this.store.get(accountId);
     if (account === undefined || account === null) throw new AppError('INTERNAL', '账号落地失败');
     return this.publicAccount(account);
   }
 
   /** 渲染层「重新扫码」：token 失效后的更新流程（54 §2.3 update）。 */
   async reauthorize(accountId: string, sessionKey: string): Promise<void> {
-    const account = this.store.get(accountId);
+    const account = await this.store.get(accountId);
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
     const pending = this.#pendingLogins.get(sessionKey);
-    if (pending === undefined || pending.instanceId !== account.instanceId || pending.token === '') {
+    if (
+      pending === undefined ||
+      pending.instanceId !== account.instanceId ||
+      pending.token === ''
+    ) {
       throw new AppError('INVALID_INPUT', '扫码会话不可用：请重新扫码');
     }
     await this.#deps.instances.update(account.instanceId, {});
@@ -426,11 +491,11 @@ export class ImService {
     const client = new ILinkClient({ apiBase: input.apiBase, logger: this.#deps.logger });
     await client.notify(input.token, 'start');
     const id = newId('ima');
-    this.#deps.secrets.setValue(
+    await this.#deps.secrets.setValue(
       this.#deps.instanceOwner.botTokenSecretName(input.pluginId, input.instanceId),
       input.token,
     );
-    this.store.insert({
+    await this.store.insert({
       id,
       instanceId: input.instanceId,
       transport: input.transport,
@@ -465,16 +530,16 @@ export class ImService {
     ilinkBotId: string;
     ilinkUserId: string;
   }): Promise<void> {
-    const accountId = this.store.idByInstance(input.instanceId);
+    const accountId = await this.store.idByInstance(input.instanceId);
     if (accountId === null) throw new AppError('NOT_FOUND', '该实例的 IM 账号已不存在');
-    const account = this.store.get(accountId)!;
+    const account = (await this.store.get(accountId))!;
     const now = this.#deps.clock.now();
-    this.#deps.secrets.setValue(
+    await this.#deps.secrets.setValue(
       this.#deps.instanceOwner.botTokenSecretName(input.pluginId, input.instanceId),
       input.token,
     );
     const config = imConfig(account);
-    this.store.patch(accountId, {
+    await this.store.patch(accountId, {
       status: 'connecting',
       lastError: null,
       configJson: JSON.stringify({
@@ -488,7 +553,7 @@ export class ImService {
     });
     // apiBase 变化（baseurl 重定向）：表上没有该列的 patch 入参，直接一行 SQL。
     if (input.apiBase !== account.apiBase) {
-      this.#deps.db
+      await this.#deps.db
         .prepare('update im_accounts set api_base = ? where id = ?')
         .run(input.apiBase, accountId);
     }
@@ -497,24 +562,24 @@ export class ImService {
   }
 
   /** 幂等拆除（materializer remove / 卸载级联）：停会话、删行（绑定 FK 级联）。 */
-  deleteByInstance(instanceId: string): void {
-    const accountId = this.store.idByInstance(instanceId);
+  async deleteByInstance(instanceId: string): Promise<void> {
+    const accountId = await this.store.idByInstance(instanceId);
     if (accountId === null) return;
     this.#hub.stop(accountId);
-    this.store.delete(accountId);
+    await this.store.delete(accountId);
     this.#deps.publishAccount(accountId);
   }
 
   /** 删除 Bot 时清它的绑定（账号保留），同 mail。 */
-  prepareBotDeletion(botId: string): number {
-    return this.store.deleteBindingsForBot(botId);
+  async prepareBotDeletion(botId: string): Promise<number> {
+    return await this.store.deleteBindingsForBot(botId);
   }
 
   // --- 入站（54 §5） ---------------------------------------------------------------
 
   /** 新消息批。去重靠作业 dedupeKey（持久、崩溃可恢复）；这里做范围过滤与扇出。 */
-  ingest(accountId: string, messages: readonly ILinkMessage[]): void {
-    const account = this.store.get(accountId);
+  async ingest(accountId: string, messages: readonly ILinkMessage[]): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
     let authorizedUserId = imConfig(account).ilinkUserId;
     const notices: AppNoticePayload[] = [];
@@ -522,10 +587,12 @@ export class ImService {
       // 只处理与授权用户本人的会话：非用户消息、群聊、陌生来源一律丢弃计数（54 §1/§5）。
       if (message.message_type !== 1) continue;
       if (message.group_id !== undefined && message.group_id !== '') continue;
-      const authorized =
-        authorizedUserId === '' || message.from_user_id === authorizedUserId;
+      const authorized = authorizedUserId === '' || message.from_user_id === authorizedUserId;
       if (!authorized) {
-        this.#deps.logger.info({ accountId, from: 'redacted' }, 'im inbound from unauthorized source dropped');
+        this.#deps.logger.info(
+          { accountId, from: 'redacted' },
+          'im inbound from unauthorized source dropped',
+        );
         continue;
       }
       // 历史版本建号时可能丢失 ilink_user_id（54 §4 #1 实机事故）：授权用户未知时
@@ -536,18 +603,18 @@ export class ImService {
         message.from_user_id !== ''
       ) {
         authorizedUserId = message.from_user_id;
-        this.#patchConfig(accountId, { ilink_user_id: authorizedUserId });
+        await this.#patchConfig(accountId, { ilink_user_id: authorizedUserId });
       }
       if (message.context_token !== undefined && message.context_token !== '') {
-        this.#saveContextToken(accountId, message.context_token);
+        await this.#saveContextToken(accountId, message.context_token);
       }
-      this.store.patch(accountId, {
+      await this.store.patch(accountId, {
         lastInboundAt: this.#deps.clock.now(),
         updatedAt: this.#deps.clock.now(),
       });
       const text = ilinkMessageText(message);
       if (text.trim() === '') continue;
-      const bindings = this.store.bindings(accountId);
+      const bindings = await this.store.bindings(accountId);
       if (bindings.length === 0) {
         notices.push({
           key: unboundNoticeKey(accountId),
@@ -558,7 +625,7 @@ export class ImService {
       }
       const msgId = ilinkMessageId(message);
       for (const binding of bindings) {
-        const outcome = this.#fanOutBinding(account, binding, msgId, text);
+        const outcome = await this.#fanOutBinding(account, binding, msgId, text);
         notices.push(...outcome.notices);
       }
     }
@@ -578,23 +645,23 @@ export class ImService {
    * 按绑定扇出一条入站：启用集过滤 → 风暴限流 → im_alert 作业 → D111 自动补勾。
    * 同一账号的入站消息可唤醒多个 Bot，幂等键含 botId。
    */
-  #fanOutBinding(
+  async #fanOutBinding(
     account: ImAccountRecord,
     binding: ImBindingRecord,
     msgId: string,
     text: string,
-  ): { notices: AppNoticePayload[] } {
+  ): Promise<{ notices: AppNoticePayload[] }> {
     const notices: AppNoticePayload[] = [];
-    const pluginId = this.pluginIdOf(account);
-    if (pluginId === null || !this.#deps.pluginEnabledForBot(binding.botId, pluginId)) {
+    const pluginId = await this.pluginIdOf(account);
+    if (pluginId === null || !(await this.#deps.pluginEnabledForBot(binding.botId, pluginId))) {
       return { notices };
     }
-    const bot = this.#deps.bots.get(binding.botId);
+    const bot = await this.#deps.bots.get(binding.botId);
     if (bot === null) return { notices };
     const now = this.#deps.clock.now();
     const recent = recentImAlerts(binding.alertTimes, now);
     if (imAlertsExceeded(recent.length)) {
-      this.store.setAlertState(binding.accountId, binding.botId, true, recent);
+      await this.store.setAlertState(binding.accountId, binding.botId, true, recent);
       notices.push({
         key: `im-paused:${binding.accountId}:${binding.botId}`,
         level: 'warning',
@@ -602,14 +669,16 @@ export class ImService {
       });
       return { notices };
     }
-    this.store.setAlertState(binding.accountId, binding.botId, false, [...recent, now]);
+    await this.store.setAlertState(binding.accountId, binding.botId, false, [...recent, now]);
     const channelOwner = this.#channelOwner(binding.accountId);
-    const conversation = this.#deps.conversations.openDirect(
-      binding.botId,
-      channelOwner !== null ? { ownerPrincipalId: channelOwner } : undefined,
+    const conversation = (
+      await this.#deps.conversations.openDirect(
+        binding.botId,
+        channelOwner !== null ? { ownerPrincipalId: channelOwner } : undefined,
+      )
     ).conversation;
     const key = imAlertDedupeKey(binding.accountId, msgId, binding.botId);
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'im_alert',
       botId: binding.botId,
       conversationId: conversation.id,
@@ -626,13 +695,13 @@ export class ImService {
     });
     // D111 自动补勾：开关关闭时收到该账号的入站 → 同事务置 1 + 一次性提示。永不自动取消。
     if (!binding.forwardEnabled) {
-      this.store.setForward(binding.accountId, binding.botId, true, now);
+      await this.store.setForward(binding.accountId, binding.botId, true, now);
       notices.push({
         key: `im-sync:${binding.accountId}:${binding.botId}`,
         level: 'info',
         text: '检测到你从微信发来消息，已开启同步',
       });
-      const systemEvent = this.#deps.messages.append({
+      const systemEvent = await this.#deps.messages.append({
         conversationId: conversation.id,
         senderType: 'system',
         kind: 'system_event',
@@ -645,24 +714,27 @@ export class ImService {
   }
 
   /** im_alert 作业消费（jobs-runner 调用）：贴卡 + 污点 + 唤醒（幂等）。 */
-  runAlertJob(job: JobRow): void {
+  async runAlertJob(job: JobRow): Promise<void> {
     const payload = parseAlert(job.payload_json);
     if (payload === null) {
       this.#deps.logger.warn({ jobId: job.id }, 'im_alert job with malformed payload');
       return;
     }
-    const account = this.store.get(payload.accountId);
+    const account = await this.store.get(payload.accountId);
     if (account === null) return;
-    if (!this.store.bindings(account.id).some((binding) => binding.botId === payload.botId)) return;
+    if (!(await this.store.bindings(account.id)).some((binding) => binding.botId === payload.botId))
+      return;
     const owner = this.#channelOwner(account.id);
     const conversationId =
       job.conversation_id ??
-      this.#deps.conversations.openDirect(
-        payload.botId,
-        owner !== null ? { ownerPrincipalId: owner } : undefined,
+      (
+        await this.#deps.conversations.openDirect(
+          payload.botId,
+          owner !== null ? { ownerPrincipalId: owner } : undefined,
+        )
       ).conversation.id;
-    if (!this.#cardExists(conversationId, payload.key)) {
-      const card = this.#deps.messages.append({
+    if (!(await this.#cardExists(conversationId, payload.key))) {
+      const card = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'card',
@@ -677,34 +749,36 @@ export class ImService {
       });
       this.#deps.publishMessage(card);
     }
-    this.#deps.taint.mark(payload.botId, conversationId);
-    if (this.#wakeExists(conversationId, payload.accountId, payload.msgId)) return;
+    await this.#deps.taint.mark(payload.botId, conversationId);
+    if (await this.#wakeExists(conversationId, payload.accountId, payload.msgId)) return;
     const text = [
       `im_alert ${payload.accountId} ${payload.msgId}`,
       untrustedBlock(`渠道：${payload.channel}\n内容：${payload.summary}`),
     ].join('\n');
-    this.#deps.deliverAlert({ botId: payload.botId, conversationId, text });
+    await this.#deps.deliverAlert({ botId: payload.botId, conversationId, text });
   }
 
-  #cardExists(conversationId: string, key: string): boolean {
-    const row = this.#deps.db
+  async #cardExists(conversationId: string, key: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
+    const row = await this.#deps.db
       .prepare(
-        "select 1 from messages where conversation_id = ? and kind = 'card' and json_extract(content_json, '$.imKey') = ? limit 1",
+        `select 1 from messages where conversation_id = ? and kind = 'card' and ${sqlJsonText(dialect, 'content_json', '$.imKey')} = ? limit 1`,
       )
       .get(conversationId, key);
     return row !== undefined;
   }
 
-  #wakeExists(conversationId: string, accountId: string, msgId: string): boolean {
+  async #wakeExists(conversationId: string, accountId: string, msgId: string): Promise<boolean> {
     const prefix = `im_alert ${accountId} ${msgId}`;
+    const dialect = this.#deps.db.dialect;
     return (
-      this.#deps.db
+      (await this.#deps.db
         .prepare(
           `select 1 from messages where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and substr(json_extract(content_json, '$.text'), 1, ?) = ? limit 1`,
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and substr(${sqlJsonText(dialect, 'content_json', '$.text')}, 1, ?) = ? limit 1`,
         )
-        .get(conversationId, IM_ALERT_EVENT, prefix.length, prefix) !== undefined
+        .get(conversationId, IM_ALERT_EVENT, prefix.length, prefix)) !== undefined
     );
   }
 
@@ -714,21 +788,23 @@ export class ImService {
    * forwarder 信号入口（forwarder.ts 订阅 message.created 后调用）：只取 Bot 在
    * 私聊里的最终文本回复；对开启同步且属主插件已启用的账号入队 im_forward。
    */
-  enqueueForwards(input: {
+  async enqueueForwards(input: {
     conversationId: string;
     messageId: string;
     botId: string;
     text: string;
-  }): void {
-    const bindings = this.store.bindingsForBot(input.botId).filter((binding) => binding.forwardEnabled);
+  }): Promise<void> {
+    const bindings = (await this.store.bindingsForBot(input.botId)).filter(
+      (binding) => binding.forwardEnabled,
+    );
     for (const binding of bindings) {
-      const account = this.store.get(binding.accountId);
+      const account = await this.store.get(binding.accountId);
       if (account === null) continue;
-      const owner = this.pluginIdOf(account);
+      const owner = await this.pluginIdOf(account);
       if (owner === null) continue;
       // 属主插件未 ∈ Bot 有效启用集：绑定对转发不可见（54 §5 同一纪律）。
-      if (!this.#deps.pluginEnabledForBot(input.botId, owner)) continue;
-      this.#deps.jobs.enqueue({
+      if (!(await this.#deps.pluginEnabledForBot(input.botId, owner))) continue;
+      await this.#deps.jobs.enqueue({
         type: 'im_forward',
         botId: input.botId,
         conversationId: input.conversationId,
@@ -752,23 +828,27 @@ export class ImService {
       this.#deps.logger.warn({ jobId: job.id }, 'im_forward job with malformed payload');
       return;
     }
-    const account = this.store.get(payload.accountId);
+    const account = await this.store.get(payload.accountId);
     if (account === null) return;
-    const binding = this.store
-      .bindings(account.id)
-      .find((row) => row.botId === payload.botId && row.forwardEnabled);
+    const binding = (await this.store.bindings(account.id)).find(
+      (row) => row.botId === payload.botId && row.forwardEnabled,
+    );
     if (binding === undefined) return;
     if (account.status === 'auth_failed') {
-      this.#forwardNoticeOnce(account, '「{label}」微信登录已失效，转发停止；请重新扫码'.replace('{label}', account.label));
+      this.#forwardNoticeOnce(
+        account,
+        '「{label}」微信登录已失效，转发停止；请重新扫码'.replace('{label}', account.label),
+      );
       return;
     }
     if (account.status === 'paused') {
       this.#forwardNoticeOnce(account, `「${account.label}」微信会话暂停中，本条暂不转发`);
       return;
     }
-    const pluginId = this.pluginIdOf(account);
-    if (pluginId === null || !this.#deps.pluginEnabledForBot(payload.botId, pluginId)) return;
-    const token = this.tokenOf(account.id);
+    const pluginId = await this.pluginIdOf(account);
+    if (pluginId === null || !(await this.#deps.pluginEnabledForBot(payload.botId, pluginId)))
+      return;
+    const token = await this.tokenOf(account.id);
     if (token === null) {
       this.#forwardNoticeOnce(account, `「${account.label}」凭据不可用，请重新扫码`);
       return;
@@ -780,7 +860,8 @@ export class ImService {
       return;
     }
     const client =
-      this.#deps.openClient?.(account) ?? new ILinkClient({ apiBase: account.apiBase, logger: this.#deps.logger });
+      this.#deps.openClient?.(account) ??
+      new ILinkClient({ apiBase: account.apiBase, logger: this.#deps.logger });
     let result;
     try {
       result = await client.sendText({
@@ -790,12 +871,15 @@ export class ImService {
       });
     } catch (error) {
       if (error instanceof ILinkSessionExpiredError) {
-        this.store.patch(account.id, {
+        await this.store.patch(account.id, {
           status: 'paused',
           lastError: 'iLink 会话暂停（-14）',
           updatedAt: now,
         });
-        this.#forwardNoticeOnce(account, `「${account.label}」微信会话被服务器暂停，转发暂停一小时`);
+        this.#forwardNoticeOnce(
+          account,
+          `「${account.label}」微信会话被服务器暂停，转发暂停一小时`,
+        );
         this.#deps.publishAccount(account.id);
         return;
       }
@@ -804,7 +888,7 @@ export class ImService {
     // 主动发送被服务器拒绝时的自动降级：用最近一次入站的 context_token 重试
     // （54 §11-1 的保守模式兜底；PoC 定案后保留为兼容路径）。
     if (!result.ok) {
-      const contextToken = this.#recentContextToken(account.id);
+      const contextToken = await this.#recentContextToken(account.id);
       if (contextToken !== null) {
         const retry = await client.sendText({
           token,
@@ -817,14 +901,17 @@ export class ImService {
     }
     if (!result.ok) {
       const failures = config.forwardFailures + 1;
-      this.#saveForwardState(account.id, config, { failure: true });
+      await this.#saveForwardState(account.id, config, { failure: true });
       if (failures >= FORWARD_RETRY_MAX) {
-        this.#forwardNoticeOnce(account, `「${account.label}」转发连续失败（${result.code}）：${result.errmsg || '未知错误'}`);
+        this.#forwardNoticeOnce(
+          account,
+          `「${account.label}」转发连续失败（${result.code}）：${result.errmsg || '未知错误'}`,
+        );
       }
       throw new AppError('INTERNAL', `im_forward failed (${result.code}): ${result.errmsg}`);
     }
-    this.#saveForwardState(account.id, config, { failure: false });
-    this.store.patch(account.id, {
+    await this.#saveForwardState(account.id, config, { failure: false });
+    await this.store.patch(account.id, {
       lastOutboundAt: now,
       status: 'ready',
       lastError: null,
@@ -842,15 +929,19 @@ export class ImService {
     });
   }
 
-  #saveForwardState(accountId: string, config: ReturnType<typeof imConfig>, opts: { failure: boolean }): void {
-    const account = this.store.get(accountId);
+  async #saveForwardState(
+    accountId: string,
+    config: ReturnType<typeof imConfig>,
+    opts: { failure: boolean },
+  ): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
     const now = this.#deps.clock.now();
     const times = opts.failure
       ? config.forwardTimes
       : [...recentImForwards(config.forwardTimes, now), now];
     const failures = opts.failure ? config.forwardFailures + 1 : 0;
-    this.#patchConfig(accountId, { forward_times: times, forward_failures: failures });
+    await this.#patchConfig(accountId, { forward_times: times, forward_failures: failures });
   }
 
   #forwardNoticeOnce(account: ImAccountRecord, text: string): void {
@@ -859,23 +950,32 @@ export class ImService {
 
   // --- 会话回调 ---------------------------------------------------------------------
 
-  #onSessionReady(accountId: string): void {
-    const account = this.store.get(accountId);
+  async #onSessionReady(accountId: string): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
     if (account.status !== 'ready') {
-      this.store.patch(accountId, { status: 'ready', lastError: null, updatedAt: this.#deps.clock.now() });
+      await this.store.patch(accountId, {
+        status: 'ready',
+        lastError: null,
+        updatedAt: this.#deps.clock.now(),
+      });
       this.#deps.publishAccount(accountId);
     }
     if (this.#connectionNoticeShown.has(accountId)) {
       this.#connectionNoticeShown.delete(accountId);
-      this.#deps.notice({ key: connectionNoticeKey(accountId), level: 'info', text: '', dismiss: true });
+      this.#deps.notice({
+        key: connectionNoticeKey(accountId),
+        level: 'info',
+        text: '',
+        dismiss: true,
+      });
     }
   }
 
-  #onSessionFailure(accountId: string, error: string, streak: number): void {
-    const account = this.store.get(accountId);
+  async #onSessionFailure(accountId: string, error: string, streak: number): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
-    this.store.patch(accountId, {
+    await this.store.patch(accountId, {
       status: 'error',
       lastError: error.slice(0, 300),
       updatedAt: this.#deps.clock.now(),
@@ -891,10 +991,10 @@ export class ImService {
     this.#deps.publishAccount(accountId);
   }
 
-  #onSessionExpired(accountId: string): void {
-    const account = this.store.get(accountId);
+  async #onSessionExpired(accountId: string): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
-    this.store.patch(accountId, {
+    await this.store.patch(accountId, {
       status: 'paused',
       lastError: 'iLink 会话暂停（-14），一小时后自动重试',
       updatedAt: this.#deps.clock.now(),
@@ -907,10 +1007,10 @@ export class ImService {
     this.#deps.publishAccount(accountId);
   }
 
-  #onAuthFailed(accountId: string): void {
-    const account = this.store.get(accountId);
+  async #onAuthFailed(accountId: string): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
-    this.store.patch(accountId, {
+    await this.store.patch(accountId, {
       status: 'auth_failed',
       lastError: '登录已失效，请重新扫码',
       updatedAt: this.#deps.clock.now(),
@@ -923,12 +1023,12 @@ export class ImService {
     this.#deps.publishAccount(accountId);
   }
 
-  #saveCursor(accountId: string, cursor: string): void {
-    this.#patchConfig(accountId, { cursor });
+  async #saveCursor(accountId: string, cursor: string): Promise<void> {
+    await this.#patchConfig(accountId, { cursor });
   }
 
-  #saveContextToken(accountId: string, token: string): void {
-    this.#patchConfig(accountId, {
+  async #saveContextToken(accountId: string, token: string): Promise<void> {
+    await this.#patchConfig(accountId, {
       context_token: token,
       context_token_at: this.#deps.clock.now(),
     });
@@ -940,8 +1040,8 @@ export class ImService {
    * 用 imConfig() 的解析视图回写——那样会丢掉未建模的键（含 ilink_user_id），
    * 转发因此拿到空 to_user_id（线上 2026-11-03）。
    */
-  #patchConfig(accountId: string, patch: Record<string, unknown>): void {
-    const account = this.store.get(accountId);
+  async #patchConfig(accountId: string, patch: Record<string, unknown>): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) return;
     let raw: Record<string, unknown> = {};
     try {
@@ -952,16 +1052,16 @@ export class ImService {
     } catch {
       // 损坏的配置从空开始，后续写入重建。
     }
-    this.store.patch(accountId, {
+    await this.store.patch(accountId, {
       configJson: JSON.stringify({ ...normalizeImConfig(raw), ...patch }),
       updatedAt: this.#deps.clock.now(),
     });
   }
 
-  #recentContextToken(accountId: string): string | null {
+  async #recentContextToken(accountId: string): Promise<string | null> {
     const cached = this.#contextTokens.get(accountId);
     if (cached !== undefined) return cached;
-    const account = this.store.get(accountId);
+    const account = await this.store.get(accountId);
     if (account === null) return null;
     try {
       const raw = JSON.parse(account.configJson) as Record<string, unknown>;
@@ -976,13 +1076,17 @@ export class ImService {
 
   // --- RPC 面 -----------------------------------------------------------------------
 
-  listAccounts(): ImAccount[] {
-    return this.store.listActive().map((account) => this.publicAccount(account));
+  async listAccounts(): Promise<ImAccount[]> {
+    const accounts: ImAccount[] = [];
+    for (const account of await this.store.listActive()) {
+      accounts.push(await this.publicAccount(account));
+    }
+    return accounts;
   }
 
-  publicAccount(account: ImAccountRecord): ImAccount {
-    const bindings = this.store.bindings(account.id);
-    const pluginId = this.pluginIdOf(account);
+  async publicAccount(account: ImAccountRecord): Promise<ImAccount> {
+    const bindings = await this.store.bindings(account.id);
+    const pluginId = await this.pluginIdOf(account);
     return {
       id: account.id,
       transport: account.transport,
@@ -995,34 +1099,45 @@ export class ImService {
       config: (() => {
         try {
           const raw = normalizeImConfig(JSON.parse(account.configJson) as Record<string, unknown>);
-          const { cursor: _cursor, forward_times: _f, forward_failures: _ff, context_token: _ct, context_token_at: _cta, ...safe } = raw;
+          const {
+            cursor: _cursor,
+            forward_times: _f,
+            forward_failures: _ff,
+            context_token: _ct,
+            context_token_at: _cta,
+            ...safe
+          } = raw;
           return safe;
         } catch {
           return {};
         }
       })(),
       botIds: bindings.map((binding) => binding.botId),
-      forwardBotIds: bindings.filter((binding) => binding.forwardEnabled).map((binding) => binding.botId),
-      alertPausedBotIds: bindings.filter((binding) => binding.alertsPaused).map((binding) => binding.botId),
+      forwardBotIds: bindings
+        .filter((binding) => binding.forwardEnabled)
+        .map((binding) => binding.botId),
+      alertPausedBotIds: bindings
+        .filter((binding) => binding.alertsPaused)
+        .map((binding) => binding.botId),
       instanceId: account.instanceId,
       pluginId: pluginId ?? '',
-      pluginName: pluginId === null ? null : this.#deps.instanceOwner.pluginName(pluginId),
+      pluginName: pluginId === null ? null : await this.#deps.instanceOwner.pluginName(pluginId),
       createdAt: account.createdAt,
       updatedAt: account.updatedAt,
     };
   }
 
-  setBots(accountId: string, botIds: readonly string[]): void {
-    const account = this.store.get(accountId);
+  async setBots(accountId: string, botIds: readonly string[]): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
-    this.store.replaceBots(accountId, botIds, this.#deps.clock.now());
+    await this.store.replaceBots(accountId, botIds, this.#deps.clock.now());
     this.#deps.publishAccount(accountId);
   }
 
-  setForward(accountId: string, botId: string, enabled: boolean): void {
-    const account = this.store.get(accountId);
+  async setForward(accountId: string, botId: string, enabled: boolean): Promise<void> {
+    const account = await this.store.get(accountId);
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
-    const changed = this.store.setForward(accountId, botId, enabled, this.#deps.clock.now());
+    const changed = await this.store.setForward(accountId, botId, enabled, this.#deps.clock.now());
     if (changed) this.#deps.publishAccount(accountId);
   }
 

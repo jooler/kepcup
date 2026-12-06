@@ -81,7 +81,9 @@ export interface JobsRunnerDeps {
   /** D84 mail domain (mail_alert consumer). */
   mail?: MailService | undefined;
   /** D107 IM domain (im_alert / im_forward consumer). */
-  im?: { runAlertJob(job: JobRow): void; runForwardJob(job: JobRow): Promise<void> } | undefined;
+  im?:
+    | { runAlertJob(job: JobRow): Promise<void>; runForwardJob(job: JobRow): Promise<void> }
+    | undefined;
   /** D88 P2 handover host (handover_copy consumer: the background wiki / widget copy). */
   handover?: { runCopyJob(job: JobRow): Promise<void> } | undefined;
   /** Sandbox backend for the skill generation loop (P08). */
@@ -118,20 +120,20 @@ export class JobsRunner {
     this.#deps = deps;
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (!this.#stopped) return;
     this.#stopped = false;
-    this.#purgeOldTerminalJobs();
-    const tick = () => {
+    await this.#purgeOldTerminalJobs();
+    const tick = async () => {
       if (this.#stopped) return;
       if (this.#deps.clock.now() - this.#lastPurgeAt >= JOB_PURGE_INTERVAL_MS) {
-        this.#purgeOldTerminalJobs();
+        await this.#purgeOldTerminalJobs();
       }
-      this.#claimAndRun();
+      await this.#claimAndRun();
       this.#timer = setTimeout(tick, POLL_INTERVAL_MS);
       this.#timer.unref?.();
     };
-    tick();
+    await tick();
   }
 
   /**
@@ -140,10 +142,12 @@ export class JobsRunner {
    * the table would grow without bound (BR-P10-008). Pending and running rows
    * are never touched, so parked deliveries and deferred work survive.
    */
-  #purgeOldTerminalJobs(): void {
+  async #purgeOldTerminalJobs(): Promise<void> {
     this.#lastPurgeAt = this.#deps.clock.now();
     try {
-      const deleted = this.#deps.jobs.purgeTerminalOlderThan(this.#lastPurgeAt - JOB_RETENTION_MS);
+      const deleted = await this.#deps.jobs.purgeTerminalOlderThan(
+        this.#lastPurgeAt - JOB_RETENTION_MS,
+      );
       if (deleted > 0) this.#deps.logger.info({ deleted }, 'purged terminal jobs past retention');
     } catch (error) {
       this.#deps.logger.warn(
@@ -159,9 +163,9 @@ export class JobsRunner {
     this.#timer = null;
   }
 
-  #claimAndRun(): void {
+  async #claimAndRun(): Promise<void> {
     // One claim per tick keeps the loop responsive to shutdown.
-    const job = this.#deps.jobs.claimNext(JOBS_LEFT_PENDING);
+    const job = await this.#deps.jobs.claimNext(JOBS_LEFT_PENDING);
     if (!job || this.#inFlight.has(job.id)) return;
     this.#inFlight.add(job.id);
     this.#deps.scheduler.submit({
@@ -170,23 +174,26 @@ export class JobsRunner {
       // background-loop cap (BACKGROUND_LOOP_CONCURRENCY) must not gate a
       // due schedule behind long background loops (BR-P10-004).
       priority: RESPONSE_TRIGGER_JOBS.has(job.type) ? 1 : 2,
-      provider: this.#providerFor(job),
+      provider: await this.#providerFor(job),
       key: `job:${job.id}`,
       run: async () => {
         try {
           await this.#runJob(job);
-          this.#deps.jobs.complete(job.id);
+          await this.#deps.jobs.complete(job.id);
         } catch (error) {
           if (error instanceof DeferredJobError) {
-            this.#deps.jobs.defer(job.id, this.#deps.clock.now() + 60_000);
+            await this.#deps.jobs.defer(job.id, this.#deps.clock.now() + 60_000);
           } else {
             this.#deps.logger.warn(
               { jobId: job.id, type: job.type, botId: job.bot_id, err: error },
               'job failed',
             );
-            this.#deps.jobs.fail(job.id, error instanceof Error ? error.message : String(error));
+            await this.#deps.jobs.fail(
+              job.id,
+              error instanceof Error ? error.message : String(error),
+            );
             if (error instanceof JobRetryLaterError) {
-              this.#deps.jobs.postpone(job.id, this.#deps.clock.now() + error.delayMs);
+              await this.#deps.jobs.postpone(job.id, this.#deps.clock.now() + error.delayMs);
             }
           }
         } finally {
@@ -234,7 +241,11 @@ export class JobsRunner {
         // skill_suggestion to distinct runs; the job type decides whether
         // success leaves the skill disabled (skill_suggestion, model intent)
         // or activates it (skill_authoring / create_skill, user intent).
-        if (this.#deps.skills === undefined || this.#deps.sandbox === undefined || this.#deps.paths === undefined) {
+        if (
+          this.#deps.skills === undefined ||
+          this.#deps.sandbox === undefined ||
+          this.#deps.paths === undefined
+        ) {
           throw new Error('skills domain not wired; cannot run skill authoring');
         }
         await runSkillAuthoringJob({
@@ -290,7 +301,7 @@ export class JobsRunner {
             return;
           }
           if (this.#deps.gateway !== undefined) {
-            const verdict = checkEnqueueFileSource({
+            const verdict = await checkEnqueueFileSource({
               gateway: this.#deps.gateway,
               identity: {
                 runId: `wiki_${this.#deps.clock.now()}`,
@@ -309,8 +320,8 @@ export class JobsRunner {
             }
           }
         }
-        const outcome = wiki.enqueueIngest({
-          owner: this.#wikiSuggestionOwner(job.bot_id, job.conversation_id),
+        const outcome = await wiki.enqueueIngest({
+          owner: await this.#wikiSuggestionOwner(job.bot_id, job.conversation_id),
           botId: job.bot_id,
           conversationId: job.conversation_id,
           source: {
@@ -329,8 +340,13 @@ export class JobsRunner {
         return;
       }
       case 'wiki_ingest':
-        if (this.#deps.wiki === undefined || this.#deps.sandbox === undefined || this.#deps.paths === undefined ||
-            this.#deps.gateway === undefined || this.#deps.attachments === undefined) {
+        if (
+          this.#deps.wiki === undefined ||
+          this.#deps.sandbox === undefined ||
+          this.#deps.paths === undefined ||
+          this.#deps.gateway === undefined ||
+          this.#deps.attachments === undefined
+        ) {
           throw new Error('wiki domain not wired; cannot run wiki ingest');
         }
         await runWikiIngestJob({
@@ -359,8 +375,12 @@ export class JobsRunner {
         });
         return;
       case 'wiki_lint':
-        if (this.#deps.wiki === undefined || this.#deps.sandbox === undefined || this.#deps.paths === undefined ||
-            this.#deps.gateway === undefined) {
+        if (
+          this.#deps.wiki === undefined ||
+          this.#deps.sandbox === undefined ||
+          this.#deps.paths === undefined ||
+          this.#deps.gateway === undefined
+        ) {
           throw new Error('wiki domain not wired; cannot run wiki lint');
         }
         await runWikiLintJob({
@@ -409,20 +429,20 @@ export class JobsRunner {
         if (this.#deps.watches === undefined) {
           throw new Error('watch domain not wired; cannot run watch_alert');
         }
-        this.#deps.watches.runAlertJob(job);
+        await this.#deps.watches.runAlertJob(job);
         return;
       case 'mail_alert':
         if (this.#deps.mail === undefined) {
           throw new Error('mail domain not wired; cannot run mail_alert');
         }
-        this.#deps.mail.runAlertJob(job);
+        await this.#deps.mail.runAlertJob(job);
         return;
       case 'im_alert':
         // D109：IM 入站唤醒。卡片 + 对话轮由作业投递（幂等：dedupeKey + 卡片/唤醒查重）。
         if (this.#deps.im === undefined) {
           throw new Error('im domain not wired; cannot run im_alert');
         }
-        this.#deps.im.runAlertJob(job);
+        await this.#deps.im.runAlertJob(job);
         return;
       case 'im_forward':
         // D110：Bot 最终回复向开启同步的 IM 账号转发（幂等：dedupeKey im_forward:{messageId}:{accountId}）。
@@ -450,11 +470,11 @@ export class JobsRunner {
       case 'event_delivery':
         // P10 (BR-P10-006): an event response trigger parked for quiet hours —
         // persistent across restarts; re-checks happen in the orchestrator.
-        this.#deps.orchestrator.deliverParkedEvent(job);
+        await this.#deps.orchestrator.deliverParkedEvent(job);
         return;
       case 'delegation_delivery':
         // D71：跨 Bot 委派在 B 的免打扰时段内排队，到点重新过投递闸门。
-        this.#deps.orchestrator.deliverParkedDelegation(job);
+        await this.#deps.orchestrator.deliverParkedDelegation(job);
         return;
       default:
         // Loop types from later phases are registered by then; unknown types
@@ -475,12 +495,12 @@ export class JobsRunner {
    * when the reflection ran in a project group (群聊里的沉淀留在项目 wiki) and
    * the bot is still a member; otherwise the bot's own wiki.
    */
-  #wikiSuggestionOwner(botId: string, conversationId: string | null): WikiOwner {
+  async #wikiSuggestionOwner(botId: string, conversationId: string | null): Promise<WikiOwner> {
     if (conversationId !== null) {
-      const conversation = this.#deps.conversations.get(conversationId);
+      const conversation = await this.#deps.conversations.get(conversationId);
       const projectId = projectScopeOf(conversation);
       if (projectId !== null) {
-        const members = this.#deps.conversations.memberBotIds(projectId);
+        const members = await this.#deps.conversations.memberBotIds(projectId);
         if (members.includes(botId)) return { kind: 'project', id: projectId };
       }
     }
@@ -499,7 +519,7 @@ export class JobsRunner {
    * router sends its model calls to an external agent; built-in routes keep
    * the pre-P6 key (the app light / main model's provider) exactly (审查 C4).
    */
-  #providerFor(job: JobRow): string {
+  async #providerFor(job: JobRow): Promise<string> {
     // D88 P2: the handover copy makes no model calls — never take a model provider's slot.
     if (job.type === 'handover_copy') return 'host:handover_copy';
     // D92 T1b WP10: same for wiki_remove_source — a file/git-only action.
@@ -507,22 +527,22 @@ export class JobsRunner {
     const purpose = JOB_PURPOSES[job.type];
     const router = this.#deps.router;
     if (purpose !== undefined && router !== undefined) {
-      const route = router.resolveForBot(this.#routeBotId(job), purpose);
+      const route = await router.resolveForBot(await this.#routeBotId(job), purpose);
       if (route !== null) return route.provider;
     }
-    const ref = builtinModelRef('summary', this.#deps.settings.get(), null);
+    const ref = builtinModelRef('summary', await this.#deps.settings.get(), null);
     const index = ref.indexOf('/');
     return index > 0 ? ref.slice(0, index) : 'unknown';
   }
 
   /** The bot a job's loop routes for (a direct chat's summary / compaction: its bot, as the loop does). */
-  #routeBotId(job: JobRow): string | null {
+  async #routeBotId(job: JobRow): Promise<string | null> {
     if (job.bot_id !== null) return job.bot_id;
     if (
       (job.type === 'conversation_summary' || job.type === 'conversation_compaction') &&
       job.conversation_id !== null
     ) {
-      return this.#deps.conversations.get(job.conversation_id)?.directBotId ?? null;
+      return (await this.#deps.conversations.get(job.conversation_id))?.directBotId ?? null;
     }
     return null;
   }

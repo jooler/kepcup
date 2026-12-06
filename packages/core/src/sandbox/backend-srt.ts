@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
 import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 
 import { alwaysDeniedDomainEntries } from './policy.js';
+import { isInsideAsarArchive, resolveBundledSeccompApplyPath } from './seccomp-path.js';
 import type {
   SandboxAvailability,
   SandboxBackend,
@@ -235,7 +235,7 @@ export class SrtSandboxBackend implements SandboxBackend {
         return {
           backend: 'srt',
           available: false,
-          reason: `沙箱自检命令失败（退出码 ${trial.exitCode}）`,
+          reason: selfTestFailureReason(trial.exitCode, trial.stderr),
         };
       }
     } catch (error) {
@@ -341,7 +341,17 @@ export class SrtSandboxBackend implements SandboxBackend {
       const candidate = dir ? path.join(dir, name) : null;
       return candidate !== null && existsSync(candidate) ? candidate : undefined;
     };
-    return { bwrapPath: pick('bwrap'), socatPath: pick('socat') };
+    const applyPath = resolveBundledSeccompApplyPath();
+    return {
+      bwrapPath: pick('bwrap'),
+      socatPath: pick('socat'),
+      // Packaged builds resolve the helper inside app.asar. Electron reports
+      // that path as existing, but execve fails with ENOTDIR (shell exit 126)
+      // and every command drops into per-command confirmation. The unpacked
+      // ELF is the one the kernel can run; it has to ride on every config
+      // because SandboxManager.updateConfig replaces the session config.
+      ...(applyPath !== null ? { seccomp: { applyPath } } : {}),
+    };
   }
 
   /**
@@ -387,14 +397,17 @@ export class SrtSandboxBackend implements SandboxBackend {
     if (this.#opts.platform !== 'linux') return [];
     const dirs = new Set<string>();
     const bundled = this.#opts.bundledBinDir;
-    if (bundled !== null && existsSync(path.join(bundled, 'apply-seccomp'))) dirs.add(bundled);
-    try {
-      const entry = createRequire(import.meta.url).resolve('@anthropic-ai/sandbox-runtime');
-      const vendor = path.join(path.dirname(entry), '..', 'vendor', 'seccomp');
-      if (existsSync(vendor)) dirs.add(path.normalize(vendor));
-    } catch {
-      // Bundled build without the package on disk: srt then uses its own copy.
+    if (
+      bundled !== null &&
+      !isInsideAsarArchive(bundled) &&
+      existsSync(path.join(bundled, 'apply-seccomp'))
+    ) {
+      dirs.add(bundled);
     }
+    // Only a real directory. Binding `app.asar/.../vendor/seccomp` makes bwrap
+    // fail: app.asar is a file, so the path is "Not a directory".
+    const applyPath = resolveBundledSeccompApplyPath();
+    if (applyPath !== null) dirs.add(path.dirname(applyPath));
     return [...dirs];
   }
 
@@ -427,7 +440,12 @@ export class SrtSandboxBackend implements SandboxBackend {
               filesystem: this.#toSrtFilesystem(policy),
             }));
           } else {
-            SandboxManager.updateConfig({ network, filesystem: this.#toSrtFilesystem(policy) });
+            SandboxManager.updateConfig(
+              this.#baseRuntimeConfig({
+                network,
+                filesystem: this.#toSrtFilesystem(policy),
+              }),
+            );
           }
           this.#activeNetworkKey = key;
         }
@@ -563,6 +581,19 @@ export class SrtSandboxBackend implements SandboxBackend {
       });
     });
   }
+}
+
+/** Keeps the exit-code sentence stable for the settings translation, and
+ * appends the last stderr line so the next 126 is not an opaque code. */
+export function selfTestFailureReason(exitCode: number | null, stderr: string): string {
+  const base = `沙箱自检命令失败（退出码 ${exitCode}）`;
+  const detail = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .at(-1);
+  if (detail === undefined) return base;
+  return `${base}：${detail.slice(0, 240)}`;
 }
 
 /** Concatenates the raw chunks and decodes them once as UTF-8. */

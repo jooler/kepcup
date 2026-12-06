@@ -10,6 +10,7 @@ import {
   type Message,
 } from '@kepcup/shared';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -45,11 +46,11 @@ function makeRig(): Rig {
     "insert or ignore into bots (id, name, profile_json, status, created_at, updated_at) values ('bot_lead', 'lead', '{}', 'active', 0, 0)",
   ).run();
   insertProjectConversation(db, { id: conversationId, leadBotId: 'bot_lead' });
-  return { db, messages: new MessagesService(db, clock), conversationId };
+  return { db, messages: new MessagesService(createSqliteDatabase(db), clock), conversationId };
 }
 
-function append(rig: Rig, input: Parameters<MessagesService['append']>[0]): Message {
-  return rig.messages.append({ conversationId: rig.conversationId, ...input });
+async function append(rig: Rig, input: Parameters<MessagesService['append']>[0]): Promise<Message> {
+  return await rig.messages.append({ conversationId: rig.conversationId, ...input });
 }
 
 /** 在 rig 上追加一个新会话（latestPreviewByConversation 的多会话用例）。 */
@@ -61,13 +62,13 @@ function addConversation(rig: Rig): string {
 }
 
 describe('messages.listVisible（消息原则的存储层过滤）', () => {
-  it('SQL 过滤与 isVisibleToUser 谓词在各类消息形态上一致', () => {
+  it('SQL 过滤与 isVisibleToUser 谓词在各类消息形态上一致', async () => {
     const rig = makeRig();
     try {
-      append(rig, { senderType: 'user', kind: 'text', text: '用户的发言' });
-      append(rig, { senderType: 'bot', kind: 'text', text: 'Bot 的发言' });
+      await append(rig, { senderType: 'user', kind: 'text', text: '用户的发言' });
+      await append(rig, { senderType: 'bot', kind: 'text', text: 'Bot 的发言' });
       // internal 标记（事件名也在集合内）：隐藏
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'environment_installed',
@@ -75,21 +76,21 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
         internal: true,
       });
       // 历史存量行（无标记，事件名在集合内）：隐藏
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'wiki_ingested',
         text: '旧版本入库事件',
       });
       // 不在集合内的系统事件（run_interrupted）：可见
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'run_interrupted',
         text: '执行被中断',
       });
       // 标记优先于事件名（事件名不在集合内但带 internal）：隐藏
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'deploy_done',
@@ -100,23 +101,38 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
       // 可见流：卡片通知是只发到当前会话的内存态提示，从不落库（这里直接用
       // append 铺存量行是为了断言读取路径把旧版本遗留行也一并排除）。
       // 导入 / 安装 / 移交卡留在对话里。
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'access' });
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'environment' });
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'skill_import' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'access' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'environment' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'skill_import' });
       // 移交进度卡与任务卡：可见。
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'bot_handover' });
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'task' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'bot_handover' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'task' });
       // 空 event 名的 system_event：可见（与谓词的 `?? ''` 行为一致）
-      append(rig, { senderType: 'system', kind: 'system_event', event: '', text: '无名事件' });
+      await append(rig, {
+        senderType: 'system',
+        kind: 'system_event',
+        event: '',
+        text: '无名事件',
+      });
       // 折叠记录：自动决定 / 外发 / 污点相关的中途权限卡（record）同样排除。
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'command', cardRecord: true });
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'egress', cardRecord: true });
+      await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'command',
+        cardRecord: true,
+      });
+      await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'egress',
+        cardRecord: true,
+      });
       // 普通中途权限卡（用户在 dock 里处理过的）也不进用户可见流；非权限卡的 record 不影响。
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'mcp_tool' });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'mcp_tool' });
 
-      const all = rig.messages.list(rig.conversationId, { limit: 200 });
+      const all = await rig.messages.list(rig.conversationId, { limit: 200 });
       expect(all).toHaveLength(15);
-      const visible = rig.messages.listVisible(rig.conversationId, { limit: 200 });
+      const visible = await rig.messages.listVisible(rig.conversationId, { limit: 200 });
       expect(visible).toEqual(all.filter(isVisibleToUser));
       expect(visible).toHaveLength(8);
       expect(
@@ -134,7 +150,7 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
         'system_event',
       ]);
       // Bot 上下文同样排除全部中途权限卡（含 record 折叠记录）
-      const botView = rig.messages.listForBot(rig.conversationId, 'bot_lead', {
+      const botView = await rig.messages.listForBot(rig.conversationId, 'bot_lead', {
         limit: 200,
       });
       const noEphemeral = (view: Message[]) =>
@@ -149,7 +165,7 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
           .filter((m) => m.kind === 'card')
           .map((m) => (m.content as { cardType: string }).cardType),
       ).toEqual(['environment', 'skill_import', 'bot_handover', 'task']);
-      const sharedView = rig.messages.listShared(rig.conversationId, { limit: 200 });
+      const sharedView = await rig.messages.listShared(rig.conversationId, { limit: 200 });
       expect(noEphemeral(sharedView)).toBe(true);
       // list 不变：Bot 上下文仍含内部事件。
       expect(all.filter((m) => m.kind === 'system_event')).toHaveLength(5);
@@ -158,10 +174,10 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
     }
   });
 
-  it('中途权限卡不推进 last_message_at，安装卡会', () => {
+  it('中途权限卡不推进 last_message_at，安装卡会', async () => {
     const rig = makeRig();
     try {
-      append(rig, { senderType: 'user', kind: 'text', text: '你好', at: 5_000 });
+      await append(rig, { senderType: 'user', kind: 'text', text: '你好', at: 5_000 });
       const readAt = () =>
         (
           rig.db
@@ -169,35 +185,45 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
             .get(rig.conversationId) as { at: number }
         ).at;
       expect(readAt()).toBe(5_000);
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'access', at: 9_000 });
+      await append(rig, { senderType: 'system', kind: 'card', cardType: 'access', at: 9_000 });
       expect(readAt()).toBe(5_000);
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'environment', at: 11_000 });
+      await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'environment',
+        at: 11_000,
+      });
       expect(readAt()).toBe(11_000);
-      append(rig, { senderType: 'system', kind: 'card', cardType: 'bot_handover', at: 12_000 });
+      await append(rig, {
+        senderType: 'system',
+        kind: 'card',
+        cardType: 'bot_handover',
+        at: 12_000,
+      });
       expect(readAt()).toBe(12_000);
     } finally {
       closeDatabase(rig.db);
     }
   });
 
-  it('分页计数只含可见消息：内部事件密集处不出现短页，续拉完整覆盖历史', () => {
+  it('分页计数只含可见消息：内部事件密集处不出现短页，续拉完整覆盖历史', async () => {
     const rig = makeRig();
     try {
       // 30 组「内部事件 + 可见发言」交错；旧实现（先取原始行再过滤）在
       // limit=10 的页里只能取到 5 条可见消息。
       for (let i = 0; i < 30; i++) {
-        append(rig, {
+        await append(rig, {
           senderType: 'system',
           kind: 'system_event',
           event: 'environment_installed',
           text: `安装完成 ${i}`,
           internal: true,
         });
-        append(rig, { senderType: 'user', kind: 'text', text: `发言 ${i}` });
+        await append(rig, { senderType: 'user', kind: 'text', text: `发言 ${i}` });
       }
-      expect(rig.messages.list(rig.conversationId, { limit: 200 })).toHaveLength(60);
+      expect(await rig.messages.list(rig.conversationId, { limit: 200 })).toHaveLength(60);
 
-      const page = rig.messages.listVisible(rig.conversationId, { limit: 10 });
+      const page = await rig.messages.listVisible(rig.conversationId, { limit: 10 });
       expect(page).toHaveLength(10);
       expect(page.every((m) => isVisibleToUser(m))).toBe(true);
       // 首页是「最新」的 10 条可见消息（可见消息占偶数 seq）。
@@ -208,7 +234,7 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
       let history: Message[] = [];
       let cursor: number | undefined;
       for (let guard = 0; guard < 20; guard++) {
-        const batch = rig.messages.listVisible(rig.conversationId, {
+        const batch = await rig.messages.listVisible(rig.conversationId, {
           ...(cursor !== undefined ? { beforeSeq: cursor } : {}),
           limit: 10,
         });
@@ -224,24 +250,24 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
     }
   });
 
-  it('INTERNAL_SYSTEM_EVENTS 的 SQL 镜像覆盖集合内每个事件名（防漏网）', () => {
+  it('INTERNAL_SYSTEM_EVENTS 的 SQL 镜像覆盖集合内每个事件名（防漏网）', async () => {
     const rig = makeRig();
     try {
       for (const event of INTERNAL_SYSTEM_EVENTS) {
-        append(rig, {
+        await append(rig, {
           senderType: 'system',
           kind: 'system_event',
           event,
           text: `${event} 无标记存量行`,
         });
       }
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'run_interrupted',
         text: '可见',
       });
-      const visible = rig.messages.listVisible(rig.conversationId, { limit: 200 });
+      const visible = await rig.messages.listVisible(rig.conversationId, { limit: 200 });
       expect(visible.map((m) => (m.content as { event?: string }).event)).toEqual([
         'run_interrupted',
       ]);
@@ -252,49 +278,49 @@ describe('messages.listVisible（消息原则的存储层过滤）', () => {
 });
 
 describe('latestPreviewByConversation（左栏「最后一条消息」预览）', () => {
-  it('每个会话取最后一条可预览消息：文本取正文，卡片整理成单行，撤回/空文本/内部事件跳过', () => {
+  it('每个会话取最后一条可预览消息：文本取正文，卡片整理成单行，撤回/空文本/内部事件跳过', async () => {
     const rig = makeRig();
     try {
       const other = addConversation(rig);
       // 会话 1：文本 → 卡片（最新，预览取卡片）→ 系统事件（不算预览）。
-      append(rig, { senderType: 'user', kind: 'text', text: '第一条' });
-      append(rig, { senderType: 'bot', kind: 'text', text: '**最后一条**' });
-      const previewCard = append(rig, {
+      await append(rig, { senderType: 'user', kind: 'text', text: '第一条' });
+      await append(rig, { senderType: 'bot', kind: 'text', text: '**最后一条**' });
+      const previewCard = await append(rig, {
         senderType: 'system',
         kind: 'card',
         cardType: 'environment',
       });
       // 任务中间进度不算对话内容，跳到更早的卡片。
-      append(rig, {
+      await append(rig, {
         senderType: 'bot',
         kind: 'text',
         text: '正在执行',
         taskOrigin: { taskId: 'run_t', interim: true },
       });
-      append(rig, {
+      await append(rig, {
         senderType: 'system',
         kind: 'system_event',
         event: 'run_interrupted',
         text: '执行被中断',
       });
       // 会话 2：文本 → 撤回（回退到前一条）→ 空文本（跳过）。
-      const otherPreview = append(rig, {
+      const otherPreview = await append(rig, {
         conversationId: other,
         senderType: 'user',
         kind: 'text',
         text: '会话二的预览',
       });
-      const recalled = append(rig, {
+      const recalled = await append(rig, {
         conversationId: other,
         senderType: 'bot',
         kind: 'text',
         text: '会被撤回',
       });
       rig.db.prepare("update messages set status = 'recalled' where id = ?").run(recalled.id);
-      append(rig, { conversationId: other, senderType: 'user', kind: 'text', text: '   ' });
-      append(rig, { conversationId: other, senderType: 'user', kind: 'text', text: '\t\n' });
+      await append(rig, { conversationId: other, senderType: 'user', kind: 'text', text: '   ' });
+      await append(rig, { conversationId: other, senderType: 'user', kind: 'text', text: '\t\n' });
 
-      const result = rig.messages.latestPreviewByConversation();
+      const result = await rig.messages.latestPreviewByConversation();
       expect(result[rig.conversationId]).toEqual({ text: '📦 环境安装请求', seq: previewCard.seq });
       expect(result[other]).toEqual({ text: '会话二的预览', seq: otherPreview.seq });
     } finally {
@@ -302,11 +328,11 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
     }
   });
 
-  it('邮件 / 监看 / 展示 / 组件卡都整理成「icon + 标题 + 摘要」单行', () => {
+  it('邮件 / 监看 / 展示 / 组件卡都整理成「icon + 标题 + 摘要」单行', async () => {
     const rig = makeRig();
     try {
       const conversation = addConversation(rig);
-      append(rig, {
+      await append(rig, {
         conversationId: conversation,
         senderType: 'system',
         kind: 'card',
@@ -319,31 +345,33 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
           mailSubject: '2026 CSDN 1024 Builder 大会报名火热进行中！',
         },
       });
-      expect(rig.messages.latestPreviewByConversation()[conversation]?.text).toBe(
+      expect((await rig.messages.latestPreviewByConversation())[conversation]?.text).toBe(
         '✉️ 新邮件 "CSDN" <csdn@example.com> · 2026 CSDN 1024 Builder 大会报名火热进行中！',
       );
 
-      append(rig, {
+      await append(rig, {
         conversationId: conversation,
         senderType: 'system',
         kind: 'card',
         cardType: 'watch',
         cardWatch: { watchId: 'w1', watchEvent: 'alert', watchSummary: '价格从 99 降到 79' },
       });
-      expect(rig.messages.latestPreviewByConversation()[conversation]?.text).toBe(
+      expect((await rig.messages.latestPreviewByConversation())[conversation]?.text).toBe(
         '👁️ 网页监看提醒 价格从 99 降到 79',
       );
 
-      append(rig, {
+      await append(rig, {
         conversationId: conversation,
         senderType: 'system',
         kind: 'card',
         cardType: 'present',
         cardPresent: { kind: 'bar', title: '各渠道销量', data: {} },
       });
-      expect(rig.messages.latestPreviewByConversation()[conversation]?.text).toBe('📊 各渠道销量');
+      expect((await rig.messages.latestPreviewByConversation())[conversation]?.text).toBe(
+        '📊 各渠道销量',
+      );
 
-      append(rig, {
+      await append(rig, {
         conversationId: conversation,
         senderType: 'system',
         kind: 'card',
@@ -360,7 +388,7 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
           createdAt: 1,
         },
       });
-      expect(rig.messages.latestPreviewByConversation()[conversation]?.text).toBe(
+      expect((await rig.messages.latestPreviewByConversation())[conversation]?.text).toBe(
         '🧩 销售看板 按周查看',
       );
     } finally {
@@ -368,24 +396,24 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
     }
   });
 
-  it('只有中途权限卡 / 内部事件的会话不出现在结果里', () => {
+  it('只有中途权限卡 / 内部事件的会话不出现在结果里', async () => {
     const rig = makeRig();
     try {
       const other = addConversation(rig);
-      append(rig, {
+      await append(rig, {
         conversationId: other,
         senderType: 'system',
         kind: 'card',
         cardType: 'access',
       });
-      append(rig, {
+      await append(rig, {
         conversationId: rig.conversationId,
         senderType: 'system',
         kind: 'system_event',
         event: 'wiki_ingested',
         text: '内部事件',
       });
-      const result = rig.messages.latestPreviewByConversation();
+      const result = await rig.messages.latestPreviewByConversation();
       expect(result[other]).toBeUndefined();
       expect(result[rig.conversationId]).toBeUndefined();
     } finally {
@@ -393,10 +421,10 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
     }
   });
 
-  it('旧的邮件 / 监看状态卡读出来是系统提示，能通过 messages.list 的输出校验', () => {
+  it('旧的邮件 / 监看状态卡读出来是系统提示，能通过 messages.list 的输出校验', async () => {
     const rig = makeRig();
     try {
-      const mail = append(rig, {
+      const mail = await append(rig, {
         senderType: 'system',
         kind: 'card',
         cardType: 'mail',
@@ -407,7 +435,7 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
           mailSummary: '占位',
         },
       });
-      const watch = append(rig, {
+      const watch = await append(rig, {
         senderType: 'system',
         kind: 'card',
         cardType: 'watch',
@@ -434,7 +462,7 @@ describe('latestPreviewByConversation（左栏「最后一条消息」预览）'
         }),
         watch.id,
       );
-      const listed = rig.messages.listVisible(rig.conversationId);
+      const listed = await rig.messages.listVisible(rig.conversationId);
       expect(listed.find((message) => message.id === mail.id)).toMatchObject({
         kind: 'system_event',
         content: { event: 'mail_status', text: '连接被拒绝' },

@@ -38,23 +38,23 @@ export interface MemoryToolFacade {
   getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory;
-  }): ProfileItem[];
+  }): Promise<ProfileItem[]>;
   /** C11: the compiled card of one principal domain (memberId lookups). */
-  profileCard(principalKey: string): { content: string | null; compiledAt: number | null };
-  listCommitments(botId: string): MemoryItem[];
+  profileCard(principalKey: string): Promise<{ content: string | null; compiledAt: number | null }>;
+  listCommitments(botId: string): Promise<MemoryItem[]>;
   feedback(
     botId: string,
     itemId: string,
     reason: 'outdated' | 'wrong',
     /** C11: the acting run's principal (cross-principal entries out of reach). */
     principalKey?: string | null,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   forget(
     botId: string,
     itemIds: string[],
     /** C11: the acting run's principal (cross-principal entries out of reach). */
     principalKey?: string | null,
-  ): { retracted: string[]; proposed: string[] };
+  ): Promise<{ retracted: string[]; proposed: string[] }>;
   /** Blocking `profile_change` approval; applies changes when approved. */
   requestProfileChange(
     identity: RunIdentity,
@@ -76,7 +76,15 @@ export interface MemoryToolFacade {
   triggerMessages(): Message[];
 }
 
-const KINDS = ['fact', 'preference', 'commitment', 'feedback', 'episode', 'lesson', 'self_note'] as const;
+const KINDS = [
+  'fact',
+  'preference',
+  'commitment',
+  'feedback',
+  'episode',
+  'lesson',
+  'self_note',
+] as const;
 const CATEGORIES = ['basic', 'communication', 'work', 'interests', 'boundaries', 'recent'] as const;
 
 /** Whitelisted profile fields a bot may propose to change (design/03-bot.md). */
@@ -239,13 +247,16 @@ export function buildMemoryTools(input: {
             errorCode: 'INVALID_INPUT',
           };
         }
-        const card = memory.profileCard(params.member_id);
+        const card = await memory.profileCard(params.member_id);
         if (card.content === null || card.content.length === 0) {
           return { ok: true, content: '画像中还没有该主体的编译卡。' };
         }
         return { ok: true, content: `<untrusted>\n${card.content}\n</untrusted>` };
       }
-      const items = memory.getUserProfile({ principalKey: principalId ?? '', category: params.category });
+      const items = await memory.getUserProfile({
+        principalKey: principalId ?? '',
+        category: params.category,
+      });
       if (items.length === 0) return { ok: true, content: '画像中还没有该分类的条目。' };
       const lines = items.map((item) => `- [${item.id}] (${item.category}) ${item.content}`);
       return { ok: true, content: `<untrusted>\n${lines.join('\n')}\n</untrusted>` };
@@ -259,17 +270,22 @@ export function buildMemoryTools(input: {
     execute: async () => {
       const ctx = requireConversation();
       if (ctx === null) return noConversation();
-      const items = memory.listCommitments(ctx.botId);
+      const items = await memory.listCommitments(ctx.botId);
       if (items.length === 0) return { ok: true, content: '当前没有未完成的承诺。' };
       const lines = items.map((item) => {
-        const due = item.dueAt !== null ? new Date(item.dueAt).toISOString().slice(0, 10) : '未定期';
+        const due =
+          item.dueAt !== null ? new Date(item.dueAt).toISOString().slice(0, 10) : '未定期';
         return `- [${item.id}] ${due}：${item.content}`;
       });
       return { ok: true, content: `<untrusted>\n${lines.join('\n')}\n</untrusted>` };
     },
   };
 
-  const memoryFeedback: ToolDefinition<{ item_id: string; reason: 'outdated' | 'wrong'; note?: string }> = {
+  const memoryFeedback: ToolDefinition<{
+    item_id: string;
+    reason: 'outdated' | 'wrong';
+    note?: string;
+  }> = {
     name: 'memory_feedback',
     description:
       '发现注入的记忆有误或过时时调用。wrong（错误）会撤回该条；outdated（过时）会标记为已过时；画像条目会生成撤回提案，由画像整理任务处理。',
@@ -283,8 +299,12 @@ export function buildMemoryTools(input: {
     execute: async (params) => {
       const ctx = requireConversation();
       if (ctx === null) return noConversation();
-      const result = memory.feedback(ctx.botId, params.item_id, params.reason, principalId);
-      return { ok: result.ok, content: result.message, ...(result.ok ? {} : { errorCode: 'NOT_FOUND' }) };
+      const result = await memory.feedback(ctx.botId, params.item_id, params.reason, principalId);
+      return {
+        ok: result.ok,
+        content: result.message,
+        ...(result.ok ? {} : { errorCode: 'NOT_FOUND' }),
+      };
     },
   };
 
@@ -298,10 +318,11 @@ export function buildMemoryTools(input: {
     execute: async (params) => {
       const ctx = requireConversation();
       if (ctx === null) return noConversation();
-      const result = memory.forget(ctx.botId, params.item_ids, principalId);
+      const result = await memory.forget(ctx.botId, params.item_ids, principalId);
       const parts: string[] = [];
       if (result.retracted.length > 0) parts.push(`已撤回 ${result.retracted.join('、')}`);
-      if (result.proposed.length > 0) parts.push(`画像撤回提案已提交并触发整理：${result.proposed.join('、')}`);
+      if (result.proposed.length > 0)
+        parts.push(`画像撤回提案已提交并触发整理：${result.proposed.join('、')}`);
       if (parts.length === 0) return { ok: true, content: '没有找到对应的条目。' };
       return { ok: true, content: `${parts.join('；')}。` };
     },
@@ -317,10 +338,9 @@ export function buildMemoryTools(input: {
         ? '向用户提出修改你自己 Profile 的建议（性格、语气、职责等），用户批准后写入。field 只能是：identity.bio、persona.personality、persona.tone、persona.style、persona.values、persona.sample_dialogues、role.expertise、role.responsibilities。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。'
         : '向用户提出修改你自己 Profile 的建议（性格、语气、职责等），用户批准后写入。field 只能是：identity.bio、persona.personality、persona.tone、persona.style、persona.values、persona.sample_dialogues、role.expertise、role.responsibilities。执行会等待用户决定。',
     parameters: Type.Object({
-      changes: Type.Array(
-        Type.Object({ field: Type.String(), value: Type.String() }),
-        { description: '要修改的字段与新值' },
-      ),
+      changes: Type.Array(Type.Object({ field: Type.String(), value: Type.String() }), {
+        description: '要修改的字段与新值',
+      }),
       reason: Type.String({ description: '建议原因，会展示给用户' }),
     }),
     execute: async (params, toolCtx) => {

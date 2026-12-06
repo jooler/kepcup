@@ -10,6 +10,44 @@ export * from './rpc/server.js';
 export * from './process-entry.js';
 export * from './create-core.js';
 export * from './start.js';
+// Async data-access contract (dual-database plan): types only, no driver is
+// loaded. The SQLite adapter and the PostgreSQL adapter implement it later.
+export type {
+  Database,
+  DatabaseProvider,
+  RunResult,
+  SqlDialect,
+  Statement,
+  TransactionMode,
+  TransactionOptions,
+} from './data/types.js';
+// Full-text search contract (P3A): types only, so the PostgreSQL package can
+// implement `SearchIndex` without loading core's runtime.
+export type {
+  DatabaseIndexFactory,
+  MessageSearchRow,
+  MemorySearchRow,
+  ProfileSearchRow,
+  SearchCapabilities,
+  SearchHit,
+  SearchIndex,
+  SearchKind,
+  SearchMode,
+  SearchQuery,
+  WikiSearchRow,
+  WikiSearchScope,
+} from './data/search.js';
+// The SQLite adapter and provider behind that contract. `sqliteRaw` is the
+// SQLite-only way back to the driver handle, for code not yet on the contract.
+export {
+  createSqliteDatabase,
+  createSqliteProvider,
+  isForeignKeyViolation,
+  isUniqueViolation,
+  sqliteRaw,
+  type SqliteDatabaseOptions,
+  type SqliteProviderOptions,
+} from './data/index.js';
 export type { RelayClientLike, RemoteHubDeps, RemoteHostOptions } from './remote/hub.js';
 export { LOCAL_ONLY_METHODS } from './remote/hub.js';
 export {
@@ -38,11 +76,7 @@ export { passesAudience, formatMemoryLine, RELEVANT_MEMORY_HEADER } from './memo
 // M4 记忆桥接（Go pgvector 检索回退）：预算裁剪复用 core 的检索口径。
 export { truncateToBudget } from './agent/tokens.js';
 export type { UsageLedgerRow } from './domain/usage.js';
-export {
-  PrincipalOps,
-  type PrincipalCardInput,
-  type PrincipalCardPatch,
-} from './principal/ops.js';
+export { PrincipalOps, type PrincipalCardInput, type PrincipalCardPatch } from './principal/ops.js';
 export { FrameCodec, RelayProtocolError } from './remote/codec.js';
 export type { SessionKeys } from './remote/codec.js';
 export type { SkillsService } from './skills/registry.js';

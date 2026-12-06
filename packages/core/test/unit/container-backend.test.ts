@@ -32,7 +32,10 @@ function policy(overrides: Partial<SandboxPolicy> = {}): SandboxPolicy {
     readOnly: [],
     denyRead: [homedir()],
     network: { mode: 'none', allowDomains: [] },
-    env: { PATH: '/opt/kepcup/toolchains/node/bin:/usr/bin', npm_config_cache: '/home/user/.kepcup/cache/npm' },
+    env: {
+      PATH: '/opt/kepcup/toolchains/node/bin:/usr/bin',
+      npm_config_cache: '/home/user/.kepcup/cache/npm',
+    },
     ...overrides,
   };
 }
@@ -52,7 +55,11 @@ function podmanBackend(capture: Captured): PodmanSandboxBackend {
   const runner: CliRunner = {
     async run(argv, options = {}) {
       if (argv[0] === 'podman' && argv[1] === '--version') {
-        return { exitCode: 0, stdout: Buffer.from('podman version 5.0.0'), stderr: Buffer.alloc(0) };
+        return {
+          exitCode: 0,
+          stdout: Buffer.from('podman version 5.0.0'),
+          stderr: Buffer.alloc(0),
+        };
       }
       if (argv[0] === 'podman' && argv[1] === 'image') {
         return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
@@ -80,7 +87,7 @@ function podmanBackend(capture: Captured): PodmanSandboxBackend {
   return new PodmanSandboxBackend({
     logger,
     platform: 'linux',
-    registration: { registeredWindowsPaths: () => [WORKDIR] },
+    registration: { registeredWindowsPaths: async () => [WORKDIR] },
     dataHome: path.join(homedir(), 'kepcup-container-test', '.kepcup'),
     runner,
   });
@@ -99,12 +106,17 @@ describe('cwdCoverageRejections（BR-P12-007：标准路径原语）', () => {
     expect(cwdCoverageRejections('/home/user/proj-twin', mounts, 'linux')).toHaveLength(1);
     expect(cwdCoverageRejections('/opt/elsewhere', mounts, 'linux')).toHaveLength(1);
     for (const cwd of ['/home/user/proj-twin', '/opt/elsewhere']) {
-      expect(cwdCoverageRejections(cwd, mounts, 'linux')[0]).toMatchObject({ kind: 'cwd', path: cwd });
+      expect(cwdCoverageRejections(cwd, mounts, 'linux')[0]).toMatchObject({
+        kind: 'cwd',
+        path: cwd,
+      });
     }
   });
 
   it('windows flavor compares case-insensitively with both separators', () => {
-    const winMounts = [{ source: 'C:\\Code\\proj', mode: 'rw' as const, role: 'workspace' as const }];
+    const winMounts = [
+      { source: 'C:\\Code\\proj', mode: 'rw' as const, role: 'workspace' as const },
+    ];
     expect(cwdCoverageRejections('c:/code/proj/sub', winMounts, 'win32')).toEqual([]);
     expect(cwdCoverageRejections('C:\\CODE\\proj', winMounts, 'win32')).toEqual([]);
     expect(cwdCoverageRejections('C:\\Code\\other', winMounts, 'win32')).toHaveLength(1);
@@ -117,7 +129,11 @@ describe('LimaSandboxBackend exec argv（Lima 2.x：shell，不是 exec）', () 
     const runner: CliRunner = {
       async run(argv, options = {}) {
         if (argv[0] === 'limactl' && argv[1] === '--version') {
-          return { exitCode: 0, stdout: Buffer.from('limactl version 2.2.1'), stderr: Buffer.alloc(0) };
+          return {
+            exitCode: 0,
+            stdout: Buffer.from('limactl version 2.2.1'),
+            stderr: Buffer.alloc(0),
+          };
         }
         if (argv[0] === 'limactl' && argv[1] === 'list') {
           return {
@@ -146,7 +162,7 @@ describe('LimaSandboxBackend exec argv（Lima 2.x：shell，不是 exec）', () 
     const backend = new LimaSandboxBackend({
       logger,
       platform: 'darwin',
-      registration: { registeredWindowsPaths: () => [WORKDIR] },
+      registration: { registeredWindowsPaths: async () => [WORKDIR] },
       dataHome: path.join(homedir(), 'kepcup-container-test', '.kepcup'),
       runner,
     });
@@ -192,7 +208,7 @@ describe('LimaSandboxBackend 检测状态（设置页区分「未安装」与「
     return new LimaSandboxBackend({
       logger,
       platform: 'darwin',
-      registration: { registeredWindowsPaths: () => [WORKDIR] },
+      registration: { registeredWindowsPaths: async () => [WORKDIR] },
       dataHome: path.join(homedir(), 'kepcup-container-test', '.kepcup'),
       runner,
     });
@@ -244,22 +260,27 @@ describe('LimaSandboxBackend 检测状态（设置页区分「未安装」与「
 });
 
 describe('PodmanSandboxBackend exec 请求构造', () => {
-  it.skipIf(process.platform === 'win32')('注入发行版基础 env（BR-P12-006）；策略 PATH 覆盖宿主尾部', async () => {
-    const capture: Captured = { argv: [], inputs: [] };
-    const backend = podmanBackend(capture);
-    const result = await backend.exec(execRequest());
-    expect(result.exitCode).toBe(0);
+  it.skipIf(process.platform === 'win32')(
+    '注入发行版基础 env（BR-P12-006）；策略 PATH 覆盖宿主尾部',
+    async () => {
+      const capture: Captured = { argv: [], inputs: [] };
+      const backend = podmanBackend(capture);
+      const result = await backend.exec(execRequest());
+      expect(result.exitCode).toBe(0);
 
-    const request = JSON.parse(capture.inputs[0]!) as { env: Record<string, string> };
-    // 基础身份/locale/temp 变量随请求进入镜像（shim 全量替换 env）。
-    expect(request.env.HOME).toBe('/home/kepcup');
-    expect(request.env.USER).toBe('kepcup');
-    expect(request.env.LOGNAME).toBe('kepcup');
-    expect(request.env.TMPDIR).toBe('/tmp');
-    expect(request.env.LANG).toBe('C.UTF-8');
-    // PATH：host 工具链前缀保留（1:1 绑定同径），宿主 PATH 尾部被镜像 PATH 替换。
-    expect(request.env.PATH).toBe('/opt/kepcup/toolchains/node/bin:/opt/kepcup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin');
-  });
+      const request = JSON.parse(capture.inputs[0]!) as { env: Record<string, string> };
+      // 基础身份/locale/temp 变量随请求进入镜像（shim 全量替换 env）。
+      expect(request.env.HOME).toBe('/home/kepcup');
+      expect(request.env.USER).toBe('kepcup');
+      expect(request.env.LOGNAME).toBe('kepcup');
+      expect(request.env.TMPDIR).toBe('/tmp');
+      expect(request.env.LANG).toBe('C.UTF-8');
+      // PATH：host 工具链前缀保留（1:1 绑定同径），宿主 PATH 尾部被镜像 PATH 替换。
+      expect(request.env.PATH).toBe(
+        '/opt/kepcup/toolchains/node/bin:/opt/kepcup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+      );
+    },
+  );
 
   it('exec 请求携带 D140-2 的固定 denyWrite（共享 srtFilesystemFor 规则层）', async () => {
     const capture: Captured = { argv: [], inputs: [] };
@@ -303,11 +324,73 @@ describe('PodmanSandboxBackend exec 请求构造', () => {
     const backend = podmanBackend(capture);
     await backend.exec(execRequest());
     const argv = capture.argv[0]!;
-    expect(argv.slice(0, 5)).toEqual(['podman', 'run', '--rm', '-i', '--user']);
+    expect(argv.slice(0, 6)).toEqual(['podman', 'run', '--rm', '-i', '--userns=keep-id', '--user']);
     expect(argv).toContain('-v');
     expect(argv.filter((arg) => arg === '-v')).toHaveLength(1);
     // 末位固定为镜像内 shim 入口（stdin JSON 协议，无 shell）。
     expect(argv[argv.length - 1]).toBe('/opt/kepcup/bin/kepcup-sandbox');
     expect(argv).toContain('-w');
+  });
+});
+
+describe('ContainerSandboxBackend probe 缓存', () => {
+  function imageBackend(state: { present: boolean }): {
+    backend: PodmanSandboxBackend;
+    imageChecks: () => number;
+  } {
+    let imageChecks = 0;
+    const runner: CliRunner = {
+      async run(argv) {
+        if (argv[0] === 'podman' && argv[1] === '--version') {
+          return {
+            exitCode: 0,
+            stdout: Buffer.from('podman version 5.0.0'),
+            stderr: Buffer.alloc(0),
+          };
+        }
+        if (argv[0] === 'podman' && argv[1] === 'image') {
+          imageChecks += 1;
+          return {
+            exitCode: state.present ? 0 : 1,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+          };
+        }
+        throw new Error(`unexpected argv: ${argv.join(' ')}`);
+      },
+    };
+    const backend = new PodmanSandboxBackend({
+      logger,
+      platform: 'linux',
+      registration: { registeredWindowsPaths: async () => [] },
+      dataHome: path.join(homedir(), 'kepcup-container-test', '.kepcup'),
+      runner,
+    });
+    return { backend, imageChecks: () => imageChecks };
+  }
+
+  it('invalidate 后下一次 probe 重新检测（后台镜像导入完成后的缓存失效）', async () => {
+    const image = { present: false };
+    const { backend, imageChecks } = imageBackend(image);
+
+    expect((await backend.probe()).available).toBe(false);
+    expect((await backend.probe()).available).toBe(false);
+    // 第二次命中缓存：设置页轮询 probe=false 时不应反复启动 podman。
+    expect(imageChecks()).toBe(1);
+
+    image.present = true;
+    expect((await backend.probe()).available).toBe(false);
+    backend.invalidate();
+    expect((await backend.probe()).available).toBe(true);
+    expect(imageChecks()).toBe(2);
+  });
+
+  it('probe(force) 跳过缓存', async () => {
+    const image = { present: false };
+    const { backend, imageChecks } = imageBackend(image);
+    expect((await backend.probe()).available).toBe(false);
+    image.present = true;
+    expect((await backend.probe(true)).available).toBe(true);
+    expect(imageChecks()).toBe(2);
   });
 });

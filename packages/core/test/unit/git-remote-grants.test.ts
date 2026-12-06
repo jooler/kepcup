@@ -4,10 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ToolGateway, type GatewayDeps } from '../../src/gateway/index.js';
-import {
-  GitRemoteGrants,
-  gitRemoteGrantTarget,
-} from '../../src/permissions/git-remote-grants.js';
+import { GitRemoteGrants, gitRemoteGrantTarget } from '../../src/permissions/git-remote-grants.js';
 import type { ApprovalOutcome } from '../../src/permissions/approvals.js';
 import { resolvePaths } from '../../src/infra/paths.js';
 import type { RunIdentity } from '../../src/agent/types.js';
@@ -48,7 +45,7 @@ async function harness(options: HarnessOptions = {}) {
     )
     .run();
   insertProjectConversation(env.db, { id: CONV, leadBotId: 'bot_lead' });
-  const grants = new GitRemoteGrants({ db: env.db, clock: env.clock });
+  const grants = new GitRemoteGrants({ db: env.data, clock: env.clock });
   const requests: Array<{ kind: string; payload: Record<string, unknown> }> = [];
   const audits: Array<{ action: string; detail: Record<string, unknown> }> = [];
   const home = await mkdtemp(path.join(tmpdir(), 'grg-gw-'));
@@ -102,7 +99,8 @@ async function harness(options: HarnessOptions = {}) {
           cwd: '/p',
           reason: '',
         });
-        if (decision !== 'approved') throw Object.assign(new Error('denied'), { code: 'APPROVAL_DENIED' });
+        if (decision !== 'approved')
+          throw Object.assign(new Error('denied'), { code: 'APPROVAL_DENIED' });
         return { exitCode: 0, output: '' };
       },
     } as unknown as GatewayDeps['workdirs'],
@@ -145,18 +143,21 @@ describe('gitRemoteGrantTarget', () => {
 describe('gateway gitRemote standing grants', () => {
   it('first push raises a card offering durations; a bot-level decision mints a grant that skips later cards', async () => {
     const h = await harness({ duration: 'bot' });
-    await h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'main'], reason: '推送' });
+    await h.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0]!.payload['durations']).toEqual(['once', 'conversation', 'bot']);
 
     await h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'dev'], reason: '再推' });
     expect(h.requests).toHaveLength(1); // no second card
-    expect(h.audits.filter((a) => a.action === 'git_remote_call').map((a) => a.detail.approvedBy)).toEqual([
-      'user',
-      'grant',
-    ]);
+    expect(
+      h.audits.filter((a) => a.action === 'git_remote_call').map((a) => a.detail.approvedBy),
+    ).toEqual(['user', 'grant']);
 
-    const grant = h.grants.find({
+    const grant = await h.grants.find({
       botId: BOT,
       conversationId: CONV,
       operation: 'push',
@@ -168,12 +169,26 @@ describe('gateway gitRemote standing grants', () => {
 
   it('a conversation-level decision only covers that conversation', async () => {
     const h = await harness({ duration: 'conversation' });
-    await h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'main'], reason: '推送' });
+    await h.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
     expect(
-      h.grants.find({ botId: BOT, conversationId: CONV, operation: 'push', remote: 'origin' }),
+      await h.grants.find({
+        botId: BOT,
+        conversationId: CONV,
+        operation: 'push',
+        remote: 'origin',
+      }),
     ).toMatchObject({ conversationId: CONV });
     expect(
-      h.grants.find({ botId: BOT, conversationId: 'conv_2', operation: 'push', remote: 'origin' }),
+      await h.grants.find({
+        botId: BOT,
+        conversationId: 'conv_2',
+        operation: 'push',
+        remote: 'origin',
+      }),
     ).toBeNull();
   });
 
@@ -191,7 +206,11 @@ describe('gateway gitRemote standing grants', () => {
 
   it('option-carrying args never match a standing grant', async () => {
     const h = await harness({ duration: 'bot' });
-    await h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'main'], reason: '推送' });
+    await h.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
     h.requests.length = 0;
     await h.gateway.gitRemote(task, {
       operation: 'push',
@@ -203,10 +222,19 @@ describe('gateway gitRemote standing grants', () => {
 
   it('unattended mode auto-approves but mints no grant', async () => {
     const h = await harness({ unattended: true, duration: undefined });
-    await h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'main'], reason: '推送' });
+    await h.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
     expect(h.requests).toHaveLength(1);
     expect(
-      h.grants.find({ botId: BOT, conversationId: CONV, operation: 'push', remote: 'origin' }),
+      await h.grants.find({
+        botId: BOT,
+        conversationId: CONV,
+        operation: 'push',
+        remote: 'origin',
+      }),
     ).toBeNull();
     expect(h.audits.at(-1)!.detail.approvedBy).toBe('unattended');
   });
@@ -217,7 +245,12 @@ describe('gateway gitRemote standing grants', () => {
       h.gateway.gitRemote(task, { operation: 'push', args: ['origin', 'main'], reason: '推送' }),
     ).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
     expect(
-      h.grants.find({ botId: BOT, conversationId: CONV, operation: 'push', remote: 'origin' }),
+      await h.grants.find({
+        botId: BOT,
+        conversationId: CONV,
+        operation: 'push',
+        remote: 'origin',
+      }),
     ).toBeNull();
   });
 });
@@ -231,31 +264,48 @@ describe('GitRemoteGrants service', () => {
       )
       .run();
     insertProjectConversation(env.db, { id: CONV, leadBotId: 'bot_lead' });
-    const grants = new GitRemoteGrants({ db: env.db, clock: env.clock });
-    const conv = grants.create({
+    const grants = new GitRemoteGrants({ db: env.data, clock: env.clock });
+    const conv = await grants.create({
       botId: BOT,
       conversationId: CONV,
       operation: 'push',
       remote: 'origin',
     });
-    const botLevel = grants.create({ botId: BOT, operation: 'push', remote: 'origin' });
+    const botLevel = await grants.create({ botId: BOT, operation: 'push', remote: 'origin' });
     expect(
-      grants.find({ botId: BOT, conversationId: CONV, operation: 'push', remote: 'origin' })!.id,
+      (await grants.find({
+        botId: BOT,
+        conversationId: CONV,
+        operation: 'push',
+        remote: 'origin',
+      }))!.id,
     ).toBe(botLevel.id);
     expect(
-      grants.find({ botId: BOT, conversationId: 'conv_2', operation: 'push', remote: 'origin' })!.id,
+      (await grants.find({
+        botId: BOT,
+        conversationId: 'conv_2',
+        operation: 'push',
+        remote: 'origin',
+      }))!.id,
     ).toBe(botLevel.id);
-    expect(grants.find({ botId: 'bot_2', conversationId: CONV, operation: 'push', remote: 'origin' })).toBeNull();
+    expect(
+      await grants.find({
+        botId: 'bot_2',
+        conversationId: CONV,
+        operation: 'push',
+        remote: 'origin',
+      }),
+    ).toBeNull();
 
     // idempotent create
-    expect(
-      grants.create({ botId: BOT, operation: 'push', remote: 'origin' }).id,
-    ).toBe(botLevel.id);
+    expect((await grants.create({ botId: BOT, operation: 'push', remote: 'origin' })).id).toBe(
+      botLevel.id,
+    );
 
-    expect(grants.revokeForBotInConversation(BOT, CONV)).toBe(1);
-    expect(grants.get(conv.id)!.revokedAt).not.toBeNull();
-    expect(grants.get(botLevel.id)!.revokedAt).toBeNull();
-    expect(grants.revokeForBot(BOT)).toBe(1);
-    expect(grants.get(botLevel.id)!.revokedAt).not.toBeNull();
+    expect(await grants.revokeForBotInConversation(BOT, CONV)).toBe(1);
+    expect((await grants.get(conv.id))!.revokedAt).not.toBeNull();
+    expect((await grants.get(botLevel.id))!.revokedAt).toBeNull();
+    expect(await grants.revokeForBot(BOT)).toBe(1);
+    expect((await grants.get(botLevel.id))!.revokedAt).not.toBeNull();
   });
 });

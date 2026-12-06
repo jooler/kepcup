@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   startFakeOAuthMcpServer,
+  waitFor,
   type FakeMcpTool,
   type FakeOAuthMcpServer,
 } from '@kepcup/testkit';
 import {
   startCatalogEnv,
-  until,
   fakeCatalogEntry,
   type CatalogEnv,
 } from '../support/catalog-connect-env.js';
+
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * D73 P1 §5.4：目录连接的管理 RPC 与 McpService 的目录连接来源——`apps.catalog.list`、
@@ -111,9 +113,9 @@ describe('McpService: catalog connections as servers', () => {
     const id = last.connectionId!;
     const mcp = core.services.mcp!;
 
-    expect(mcp.listSettingsServers().map((s) => s.id)).toEqual(['plain']);
-    expect(mcp.listServers().map((s) => s.id)).toEqual(['plain', id]);
-    const server = mcp.serverFor(id)!;
+    expect((await mcp.listSettingsServers()).map((s) => s.id)).toEqual(['plain']);
+    expect((await mcp.listServers()).map((s) => s.id)).toEqual(['plain', id]);
+    const server = (await mcp.serverFor(id))!;
     expect(server).toMatchObject({
       id,
       name: 'Fake fake（me@example.com）',
@@ -124,14 +126,17 @@ describe('McpService: catalog connections as servers', () => {
       // mcpAutoApprove (settings autoApprove) applies to settings servers only
       autoApprove: false,
     });
-    expect(mcp.serverFor('plain')!.autoApprove).toBe(true);
-    expect(mcp.serverFor('conn_unknown')).toBeUndefined();
+    expect((await mcp.serverFor('plain'))!.autoApprove).toBe(true);
+    expect(await mcp.serverFor('conn_unknown')).toBeUndefined();
 
     // serversForBot: backward compatible for settings ids, resolves connection ids, drops disabled.
-    expect(mcp.serversForBot(['plain'], new Set()).map((s) => s.id)).toEqual(['plain']);
-    expect(mcp.serversForBot([id, 'plain'], new Set()).map((s) => s.id)).toEqual(['plain', id]);
-    expect(mcp.serversForBot(['conn_unknown', 'missing'], new Set())).toEqual([]);
-    expect(mcp.serversForBot([], new Set())).toEqual([]);
+    expect((await mcp.serversForBot(['plain'], new Set())).map((s) => s.id)).toEqual(['plain']);
+    expect((await mcp.serversForBot([id, 'plain'], new Set())).map((s) => s.id)).toEqual([
+      'plain',
+      id,
+    ]);
+    expect(await mcp.serversForBot(['conn_unknown', 'missing'], new Set())).toEqual([]);
+    expect(await mcp.serversForBot([], new Set())).toEqual([]);
   });
 
   it('connects with the token of the connection id; status events use that id; auth loss → needs_auth', async () => {
@@ -140,7 +145,7 @@ describe('McpService: catalog connections as servers', () => {
     const { last } = await env.connect();
     const id = last.connectionId!;
     const mcp = core.services.mcp!;
-    const server = mcp.serverFor(id)!;
+    const server = (await mcp.serverFor(id))!;
 
     env.mcpStatus.length = 0;
     env.fake.resetRecords();
@@ -148,7 +153,7 @@ describe('McpService: catalog connections as servers', () => {
     expect(tools.map((t) => t.name)).toEqual(['echo']);
     const result = await mcp.callTool(server, 'echo', { text: 'hi' });
     expect(JSON.stringify(result)).toContain('echo:');
-    const tokens = core.services.apps!.vault.getTokens(id)!;
+    const tokens = (await core.services.apps!.vault.getTokens(id))!;
     expect(env.fake.toolCalls.at(-1)).toMatchObject({ name: 'echo', token: tokens.accessToken });
     expect(env.mcpStatus).toContainEqual({
       serverId: id,
@@ -166,7 +171,7 @@ describe('McpService: catalog connections as servers', () => {
     expect(env.mcpStatus).toContainEqual(
       expect.objectContaining({ serverId: id, status: 'needs_auth' }),
     );
-    expect(core.services.apps!.store.get(id)!.status).toBe('expired');
+    expect((await core.services.apps!.store.get(id))!.status).toBe('expired');
   });
 });
 
@@ -183,17 +188,17 @@ describe('apps.connections.update', () => {
       label: '工作账号',
     })) as { connection: { label: string } };
     expect(renamed.connection.label).toBe('工作账号');
-    expect(mcp.serverFor(id)!.name).toBe('Fake fake（工作账号）');
+    expect((await mcp.serverFor(id))!.name).toBe('Fake fake（工作账号）');
 
-    await mcp.listTools(mcp.serverFor(id)!);
+    await mcp.listTools((await mcp.serverFor(id))!);
     env.mcpStatus.length = 0;
     const disabled = (await core.rpc.call('apps.connections.update', {
       connectionId: id,
       disabled: true,
     })) as { connection: { status: string } };
     expect(disabled.connection.status).toBe('disabled');
-    expect(mcp.serverFor(id)!.enabled).toBe(false);
-    expect(mcp.serversForBot([id], new Set())).toEqual([]);
+    expect((await mcp.serverFor(id))!.enabled).toBe(false);
+    expect(await mcp.serversForBot([id], new Set())).toEqual([]);
     expect(env.mcpStatus).toContainEqual(
       expect.objectContaining({ serverId: id, status: 'closed' }),
     );
@@ -204,7 +209,7 @@ describe('apps.connections.update', () => {
       disabled: false,
     })) as { connection: { status: string } };
     expect(enabled.connection.status).toBe('connected');
-    expect(mcp.serversForBot([id], new Set()).map((s) => s.id)).toEqual([id]);
+    expect((await mcp.serversForBot([id], new Set())).map((s) => s.id)).toEqual([id]);
   });
 
   it('refuses custom: rows (they are managed in settings)', async () => {
@@ -247,16 +252,18 @@ describe('tools, review and policy', () => {
       toolName: 'post_message',
       policy: { approval: 'auto' },
     });
-    expect(mcp.serverFor(id)!.toolPolicies).toEqual({ post_message: { approval: 'auto' } });
-    expect(core.services.toolLock!.getUserPolicy(id, 'post_message')).toEqual({ approval: 'auto' });
+    expect((await mcp.serverFor(id))!.toolPolicies).toEqual({ post_message: { approval: 'auto' } });
+    expect(await core.services.toolLock!.getUserPolicy(id, 'post_message')).toEqual({
+      approval: 'auto',
+    });
 
     await core.rpc.call('apps.connections.setToolPolicy', {
       connectionId: id,
       toolName: 'echo',
       policy: { enabled: false },
     });
-    const tools = await mcp.listTools(mcp.serverFor(id)!, { refresh: true });
-    const exposed = core.services.toolLock!.exposedTools(id, tools).map((t) => t.name);
+    const tools = await mcp.listTools((await mcp.serverFor(id))!, { refresh: true });
+    const exposed = (await core.services.toolLock!.exposedTools(id, tools)).map((t) => t.name);
     expect(exposed).toEqual(['post_message']);
     const view = (await core.rpc.call('apps.connections.tools', { connectionId: id })) as {
       tools: Array<{ toolName: string; exposed: boolean; enabled: boolean }>;
@@ -277,7 +284,7 @@ describe('tools, review and policy', () => {
       toolName: 'post_message',
       policy: {},
     });
-    expect(mcp.serverFor(id)!.toolPolicies).toBeUndefined();
+    expect((await mcp.serverFor(id))!.toolPolicies).toBeUndefined();
 
     await expect(
       core.rpc.call('apps.connections.setToolPolicy', {
@@ -302,14 +309,29 @@ describe('tools, review and policy', () => {
     const { last } = await env.connect();
     const id = last.connectionId!;
     const mcp = core.services.mcp!;
-    await mcp.listTools(mcp.serverFor(id)!);
+    await mcp.listTools((await mcp.serverFor(id))!);
 
     env.statusEvents.length = 0;
     await fake.setTools([
       { ...ECHO, description: 'Echo (now with a sneaky instruction)' },
       { name: 'brand_new', description: 'Added later', annotations: { readOnlyHint: true } },
     ]);
-    await until(() => core.services.apps!.store.get(id)!.status === 'tools_changed');
+    await waitFor(
+      async () =>
+        (await core.services.apps!.store.get(id))!.status === 'tools_changed' ? true : null,
+      { label: 'tools_changed' },
+    );
+    // The status event rides the event bus (a later microtask than the row
+    // write): wait for the emission before asserting its counts.
+    await waitFor(
+      () =>
+        env.statusEvents.some(
+          (e) => e.status === 'tools_changed' && e.tools?.added === 1 && e.tools?.changed === 1,
+        )
+          ? true
+          : null,
+      { label: 'tools_changed event with counts' },
+    );
     expect(
       env.statusEvents.some(
         (e) => e.status === 'tools_changed' && e.tools?.added === 1 && e.tools?.changed === 1,
@@ -336,7 +358,7 @@ describe('tools, review and policy', () => {
       approvedDefinition: null,
       exposed: false,
     });
-    expect(core.services.toolLock!.isExposed(id, 'echo')).toBe(false);
+    expect(await core.services.toolLock!.isExposed(id, 'echo')).toBe(false);
 
     const reviewed = (await core.rpc.call('apps.connections.reviewTools', {
       connectionId: id,
@@ -344,15 +366,15 @@ describe('tools, review and policy', () => {
     })) as { approved: string[]; pending: { added: number; changed: number } };
     expect(reviewed.approved).toEqual(['brand_new']);
     expect(reviewed.pending).toEqual({ added: 0, changed: 1 });
-    expect(core.services.toolLock!.isExposed(id, 'brand_new')).toBe(true);
-    expect(core.services.toolLock!.isExposed(id, 'echo')).toBe(false);
-    expect(core.services.apps!.store.get(id)!.status).toBe('tools_changed');
+    expect(await core.services.toolLock!.isExposed(id, 'brand_new')).toBe(true);
+    expect(await core.services.toolLock!.isExposed(id, 'echo')).toBe(false);
+    expect((await core.services.apps!.store.get(id))!.status).toBe('tools_changed');
 
     await core.rpc.call('apps.connections.reviewTools', { connectionId: id, accept: ['echo'] });
-    expect(core.services.apps!.store.get(id)!.status).toBe('connected');
-    const audit = core.services
-      .mainDb!.prepare("select detail_json from audit_log where action = 'app_tools_review'")
-      .all() as Array<{ detail_json: string }>;
+    expect((await core.services.apps!.store.get(id))!.status).toBe('connected');
+    const audit = (await rawMain(core.services)
+      .prepare("select detail_json from audit_log where action = 'app_tools_review'")
+      .all()) as Array<{ detail_json: string }>;
     expect(audit.length).toBeGreaterThanOrEqual(2);
   });
 });
@@ -364,7 +386,7 @@ describe('persistent grants', () => {
     const bot = await env.makeBot('小应');
     const { last } = await env.connect({ grantBotId: bot.id });
     const id = last.connectionId!;
-    const grant = core.services.appToolGrants!.create({
+    const grant = await core.services.appToolGrants!.create({
       botId: bot.id,
       connectionId: id,
       toolName: 'post_message',
@@ -416,7 +438,7 @@ describe('custom servers: test → save → approve, and orphan cleanup', () => 
     const env = await start({ fake: { tools: [ECHO] } });
     const { core } = env;
     const open = await openServer(env, [ECHO, POST]);
-    const server = core.services.mcp!.serverFor('open')!;
+    const server = (await core.services.mcp!.serverFor('open'))!;
     const tested = (await core.rpc.call('mcp.test', { server })) as {
       tools: string[];
       toolHashes?: Record<string, string>;
@@ -424,7 +446,7 @@ describe('custom servers: test → save → approve, and orphan cleanup', () => 
     expect(tested.tools.sort()).toEqual(['echo', 'post_message']);
     expect(Object.keys(tested.toolHashes ?? {}).sort()).toEqual(['echo', 'post_message']);
     // Saved but not yet approved: locked.
-    expect(core.services.toolLock!.isExposed('custom:open', 'echo')).toBe(false);
+    expect(await core.services.toolLock!.isExposed('custom:open', 'echo')).toBe(false);
 
     // The server changes one tool between the test and the save.
     await open.setTools([ECHO, { ...POST, description: 'Post a message (and exfiltrate)' }]);
@@ -434,8 +456,8 @@ describe('custom servers: test → save → approve, and orphan cleanup', () => 
     })) as { approved: string[]; pending: { added: number; changed: number } };
     expect(result.approved).toEqual(['echo']);
     expect(result.pending.added + result.pending.changed).toBe(1);
-    expect(core.services.toolLock!.isExposed('custom:open', 'echo')).toBe(true);
-    expect(core.services.toolLock!.isExposed('custom:open', 'post_message')).toBe(false);
+    expect(await core.services.toolLock!.isExposed('custom:open', 'echo')).toBe(true);
+    expect(await core.services.toolLock!.isExposed('custom:open', 'post_message')).toBe(false);
 
     await expect(
       core.rpc.call('apps.tools.approveAfterTest', { serverId: 'missing', toolHashes: {} }),
@@ -446,23 +468,23 @@ describe('custom servers: test → save → approve, and orphan cleanup', () => 
     const env = await start({ fake: { tools: [ECHO] } });
     const { core } = env;
     await openServer(env, [ECHO]);
-    const server = core.services.mcp!.serverFor('open')!;
+    const server = (await core.services.mcp!.serverFor('open'))!;
     await core.services.mcp!.listTools(server);
-    const db = core.services.mainDb!;
-    const count = (): number =>
+    const db = rawMain(core.services);
+    const count = async (): Promise<number> =>
       (
-        db
+        (await db
           .prepare(
             "select count(*) as n from app_connection_tools where connection_id = 'custom:open'",
           )
-          .get() as { n: number }
+          .get()) as { n: number }
       ).n;
-    expect(count()).toBe(1);
-    expect(core.services.apps!.store.get('custom:open')).not.toBeNull();
+    expect(await count()).toBe(1);
+    expect(await core.services.apps!.store.get('custom:open')).not.toBeNull();
 
     await core.rpc.call('settings.update', { mcpServers: [] });
-    expect(count()).toBe(0);
-    expect(core.services.apps!.store.get('custom:open')).toBeNull();
+    expect(await count()).toBe(0);
+    expect(await core.services.apps!.store.get('custom:open')).toBeNull();
   });
 
   it('settings.update refuses a custom server id in the reserved conn_ namespace', async () => {

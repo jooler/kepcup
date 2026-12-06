@@ -53,16 +53,16 @@ function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_c
   return { runId, botId, conversationId, loopType: 'turn' };
 }
 
-function entries(stack: TestStack, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((m) => m.content as TaskEventContent);
+async function entries(stack: TestStack, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (m) => m.content as TaskEventContent,
+  );
 }
 
 function waitStatus(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -87,15 +87,19 @@ function handDrivenHost(
     clock: { now: () => Date.now() },
     logger: quietLogger,
     timeZone: 'UTC',
-    renderOptions: (selfBotId) => ({ selfBotId, timeZone: 'UTC', botNames: new Map() }),
+    renderOptions: async (selfBotId, _messages) => ({
+      selfBotId,
+      timeZone: 'UTC',
+      botNames: new Map(),
+    }),
     publishRunStatus: () => {},
     execute: (task, control) => {
       controls.set(task.id, control);
     },
-    wake: () => {},
-    resolveCwd: (_botId, conversationId) =>
+    wake: async () => {},
+    resolveCwd: async (_botId, conversationId) =>
       path.join(tmpdir(), 'tasks-review-c-ws', conversationId),
-    onSettled: () => {},
+    onSettled: async () => {},
     releaseExecution: () => {},
     recordVisibleMessage: () => {},
     ...extra,
@@ -133,16 +137,16 @@ describe('M3: external-agent tasks launch only within agent:{id} concurrency', (
     const { host, controls } = handDrivenHost(stack, {
       launchSlot: () => ({ key: 'agent:serial', limit: 1 }),
     });
-    const write = (botId: string, conversationId: string, title: string) =>
+    const write = async (botId: string, conversationId: string, title: string) =>
       host.start(turnIdentity(botId, conversationId, `run_${title}`), {
         title,
         instruction: title,
         sourceMessageIds: [],
         writes: true,
       });
-    const first = write(bot.id, convA.id, 'one');
+    const first = await write(bot.id, convA.id, 'one');
     // Another conversation, another cwd: only the agent's slot is in the way.
-    const second = write(other.id, convB.id, 'two');
+    const second = await write(other.id, convB.id, 'two');
     expect([...controls.keys()]).toEqual([first.taskId]);
     expect(host.launchedCount()).toBe(1);
     expect(host.isExecuting(second.taskId)).toBe(false);
@@ -151,10 +155,12 @@ describe('M3: external-agent tasks launch only within agent:{id} concurrency', (
 
     // The first execution ends: the second launches now.
     const control = controls.get(first.taskId)!;
-    host.settle(first.taskId, { status: 'completed', resultText: '' });
+    await host.settle(first.taskId, { status: 'completed', resultText: '' });
     control.finish();
-    expect(controls.has(second.taskId)).toBe(true);
-    host.settle(second.taskId, { status: 'completed', resultText: '' });
+    await waitFor(() => (controls.has(second.taskId) ? true : null), {
+      label: 'second task launched after the first execution ended',
+    });
+    await host.settle(second.taskId, { status: 'completed', resultText: '' });
     controls.get(second.taskId)!.finish();
   });
 });
@@ -166,33 +172,33 @@ describe('L4: steered injects are matched FIFO and pruned once confirmed', () =>
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls } = handDrivenHost(stack);
     const identity = turnIdentity(bot.id, conv.id);
-    const started = host.start(identity, {
+    const started = await host.start(identity, {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
       writes: false,
     });
     const control = controls.get(started.taskId)!;
-    control.brief();
+    await control.brief();
     const handle = fakeHandle();
     control.attach(handle);
-    host.inject(identity, { taskId: started.taskId, text: '同一句补充' });
+    await host.inject(identity, { taskId: started.taskId, text: '同一句补充' });
     // The engine took the first one in (its `steer` event).
-    control.steerConfirmed(handle.steered[0]!);
-    host.inject(identity, { taskId: started.taskId, text: '同一句补充' });
+    await control.steerConfirmed(handle.steered[0]!);
+    await host.inject(identity, { taskId: started.taskId, text: '同一句补充' });
     // …and refused the second one asynchronously.
     control.steerRefused(handle.steered[1]!);
-    const injects = entries(stack, started.taskId).filter((e) => e.phase === 'inject');
+    const injects = (await entries(stack, started.taskId)).filter((e) => e.phase === 'inject');
     expect(injects.map((e) => e.delivery)).toEqual(['delivered', 'queued']);
     // Nothing unconfirmed is left: a stray refusal changes nothing.
     control.steerRefused(handle.steered[0]!);
     expect(
-      entries(stack, started.taskId)
+      (await entries(stack, started.taskId))
         .filter((e) => e.phase === 'inject')
         .map((e) => e.delivery),
     ).toEqual(['delivered', 'queued']);
     control.detach();
-    host.settle(started.taskId, { status: 'completed', resultText: '' });
+    await host.settle(started.taskId, { status: 'completed', resultText: '' });
     control.finish();
   });
 
@@ -202,22 +208,22 @@ describe('L4: steered injects are matched FIFO and pruned once confirmed', () =>
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls } = handDrivenHost(stack);
     const identity = turnIdentity(bot.id, conv.id);
-    const started = host.start(identity, {
+    const started = await host.start(identity, {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
       writes: false,
     });
     const control = controls.get(started.taskId)!;
-    control.brief();
-    const handle = fakeHandle((text) => control.steerConfirmed(text));
+    await control.brief();
+    const handle = fakeHandle(async (text) => control.steerConfirmed(text));
     control.attach(handle);
-    host.inject(identity, { taskId: started.taskId, text: '立即确认' });
+    await host.inject(identity, { taskId: started.taskId, text: '立即确认' });
     control.steerRefused(handle.steered[0]!);
-    const injects = entries(stack, started.taskId).filter((e) => e.phase === 'inject');
+    const injects = (await entries(stack, started.taskId)).filter((e) => e.phase === 'inject');
     expect(injects.map((e) => e.delivery)).toEqual(['delivered']);
     control.detach();
-    host.settle(started.taskId, { status: 'completed', resultText: '' });
+    await host.settle(started.taskId, { status: 'completed', resultText: '' });
     control.finish();
   });
 });
@@ -228,7 +234,7 @@ describe('L5: an evicted execution that has not finished still counts as executi
     const bot = await makeBot(stack.core, '小艾');
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls } = handDrivenHost(stack);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
@@ -236,9 +242,9 @@ describe('L5: an evicted execution that has not finished still counts as executi
     });
     const control = controls.get(started.taskId)!;
     control.attach(fakeHandle());
-    host.settle(started.taskId, { status: 'cancelled', error: '取消' });
+    await host.settle(started.taskId, { status: 'cancelled', error: '取消' });
     // The execution never comes back: the reaper evicts it (slot / lease freed).
-    host.sweep(Date.now() + TASK_SETTLE_SWEEP_MS + 1_000);
+    await host.sweep(Date.now() + TASK_SETTLE_SWEEP_MS + 1_000);
     expect(host.launchedCount()).toBe(0);
     // Its engine run (an agent session) may still be busy: never inherited yet.
     expect(host.isExecuting(started.taskId)).toBe(true);
@@ -285,7 +291,11 @@ function workspaceOf(stack: TestStack, botId: string, conversationId: string): s
   return path.join(stack.core.services.paths.home, 'bots', botId, 'workspaces', conversationId);
 }
 
-function userMessage(stack: TestStack, conversationId: string, text: string): Message {
+async function userMessage(
+  stack: TestStack,
+  conversationId: string,
+  text: string,
+): Promise<Message> {
   return domain(stack).messages.append({ conversationId, senderType: 'user', kind: 'text', text });
 }
 
@@ -297,7 +307,7 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
     const workdirPath = await bindWorkdir(stack, conv.id);
     const { runs, messages } = domain(stack);
     // A task row from before cwds were recorded (task_cwd null).
-    const task = runs.create({
+    const task = await runs.create({
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -308,7 +318,7 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
       taskCwd: null,
       originRunId: 'run_turn_old',
     });
-    messages.appendTaskEvent({
+    await messages.appendTaskEvent({
       conversationId: conv.id,
       ownerBotId: bot.id,
       taskId: task.id,
@@ -318,7 +328,7 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
       title: '旧任务',
       writes: true,
     });
-    tasksOf(stack).resume();
+    await tasksOf(stack).resume();
     await waitStatus(stack, task.id, ['completed'], 'null-cwd task completed');
     const cwd = started[0]!.observed.sessions[0]!.cwd;
     expect(cwd).not.toBe(workdirPath);
@@ -330,8 +340,8 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
     await bindWorkdir(stack, conv.id);
-    const source = userMessage(stack, conv.id, '在 workspace 里整理一下');
-    const t = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const source = await userMessage(stack, conv.id, '在 workspace 里整理一下');
+    const t = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '整理',
       instruction: 'WS-TASK 整理',
       sourceMessageIds: [source.id],
@@ -372,8 +382,8 @@ describe('L8: a crash after the engine run started aborts it first', () => {
       };
       return handle;
     });
-    const source = userMessage(stack, conv.id, '查一下');
-    const t = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const source = await userMessage(stack, conv.id, '查一下');
+    const t = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '查',
       instruction: 'CRASH-TASK 查',
       sourceMessageIds: [source.id],
@@ -395,7 +405,7 @@ describe('L1: runs.cancel on a sub run whose parent facade is gone', () => {
     const conv = await openDirect(stack.core, bot.id);
     const { runs } = domain(stack);
     // The parent run is closing: its facade left the registry, the sub run unwinds.
-    const sub = runs.create({
+    const sub = await runs.create({
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'subagent',
@@ -403,9 +413,9 @@ describe('L1: runs.cancel on a sub run whose parent facade is gone', () => {
       triggerMessageIds: [],
       parentRunId: 'run_parent_closing',
     });
-    runs.update(sub.id, { status: 'running' });
+    await runs.update(sub.id, { status: 'running' });
     await stack.core.rpc.call('runs.cancel', { runId: sub.id });
     // Not settled behind the sub run's own unwind (no #settleRun on a sub run).
-    expect(runs.getOrThrow(sub.id).status).toBe('running');
+    expect((await runs.getOrThrow(sub.id)).status).toBe('running');
   });
 });

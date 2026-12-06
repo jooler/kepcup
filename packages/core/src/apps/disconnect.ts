@@ -21,7 +21,7 @@ export interface AppDisconnectDeps {
   store: AppConnectionStore;
   vault: TokenVault;
   registry: ConnectionAuthRegistry;
-  secrets: { removeByPrefix(prefix: string): string[] };
+  secrets: { removeByPrefix(prefix: string): Promise<string[]> };
   logger: CoreLogger;
   auditor: AppAuditor;
   onStatus: (payload: AppConnectionStatusPayload) => void;
@@ -72,7 +72,7 @@ export class AppDisconnector {
     } = {},
   ): Promise<DisconnectResult> {
     const { store, vault, registry, auditor } = this.#deps;
-    const row = store.getRequired(connectionId);
+    const row = await store.getRequired(connectionId);
     const removed = options.removeRow === true;
 
     // 进行中的交互授权（含等待用户确认 / 停放的）先取消并收尾，在途刷新的结果作废：
@@ -83,8 +83,8 @@ export class AppDisconnector {
     // 吊销必须在清除之前（需要令牌与客户端凭据）。
     const revoked = await this.#revoke(connectionId);
 
-    vault.clearConnection(connectionId, { deleteRow: removed });
-    const rowDeleted = store.get(connectionId) === null;
+    await vault.clearConnection(connectionId, { deleteRow: removed });
+    const rowDeleted = (await store.get(connectionId)) === null;
     // 丢弃缓存的 client、清零失败计数；提供者忘掉“失效”记录。
     await registry.invalidate(connectionId);
     if (removed) registry.forget(connectionId);
@@ -131,9 +131,12 @@ export class AppDisconnector {
       if (after === undefined) continue;
       if (!oauthBindingChanged(before, after)) continue;
       const connectionId = customConnectionId(before.id);
-      const row = this.#deps.store.get(connectionId);
+      const row = await this.#deps.store.get(connectionId);
       if (row === null) continue;
-      if (row.status === 'not_connected' && this.#deps.vault.getTokens(connectionId) === null) {
+      if (
+        row.status === 'not_connected' &&
+        (await this.#deps.vault.getTokens(connectionId)) === null
+      ) {
         continue;
       }
       await this.disconnect(connectionId);
@@ -145,14 +148,14 @@ export class AppDisconnector {
   /** `mcp.removeServer` 里 server 条目被删除之后的清理（令牌、连接行、密钥、缓存连接）。 */
   async removeCustomServer(serverId: string): Promise<void> {
     const connectionId = customConnectionId(serverId);
-    if (this.#deps.store.get(connectionId) !== null) {
+    if ((await this.#deps.store.get(connectionId)) !== null) {
       await this.disconnect(connectionId, { removeRow: true });
     } else {
       await this.#deps.registry.invalidate(connectionId);
       this.#deps.registry.forget(connectionId);
     }
     try {
-      this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
+      await this.#deps.secrets.removeByPrefix(`mcp:${serverId}:`);
     } catch (error) {
       // 名称不合法的 serverId 不可能存过密钥（secrets 名称有同一套校验）。
       if (!(error instanceof AppError && error.code === 'INVALID_INPUT')) throw error;
@@ -163,9 +166,9 @@ export class AppDisconnector {
   async #revoke(connectionId: string): Promise<{ refresh: boolean; access: boolean }> {
     const { store, vault, registry, logger } = this.#deps;
     const none = { refresh: false, access: false };
-    const tokens = vault.getTokens(connectionId);
-    const discovery = vault.getDiscovery(connectionId);
-    const row = store.get(connectionId);
+    const tokens = await vault.getTokens(connectionId);
+    const discovery = await vault.getDiscovery(connectionId);
+    const row = await store.get(connectionId);
     const endpoint = discovery?.authorizationServerMetadata?.['revocation_endpoint'];
     if (tokens === null || discovery === null || row === null || typeof endpoint !== 'string') {
       return none;
@@ -174,7 +177,7 @@ export class AppDisconnector {
       row.issuer ??
       discovery.authorizationServerMetadata?.issuer ??
       discovery.authorizationServerUrl;
-    const client = registry.clientFor(connectionId, issuer, discovery);
+    const client = await registry.clientFor(connectionId, issuer, discovery);
     if (client === undefined) return none;
     const fetch = registry.fetchFor(row.serverUrl);
 

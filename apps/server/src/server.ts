@@ -178,7 +178,7 @@ export async function createHeadlessServer(
     token: adminToken,
     pair: () => hub.createPairing(),
     status: () => hub.status(),
-    pendingRequests: () => hub.status().pendingPairing,
+    pendingRequests: async () => (await hub.status()).pendingPairing,
     confirmPairing: (requestId, accept) => hub.confirmPairing(requestId, accept),
     devices: () => hub.devices(),
     revoke: (deviceId) => hub.revokeDevice(deviceId),
@@ -205,7 +205,15 @@ export async function createHeadlessServer(
   const httpServer = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://internal');
     if (isAdminPath(url.pathname)) {
-      handleAdminRequest(adminDeps, req, res, url.pathname);
+      // admin 处理器已异步（core 配对接口 P1D 异步化）：拒绝路径落日志，响应已发出时不再回写。
+      void handleAdminRequest(adminDeps, req, res, url.pathname).catch((error) => {
+        logger.error({ path: url.pathname, error: String(error) }, 'admin request failed');
+        if (!res.headersSent) {
+          res
+            .writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+            .end('{"error":"internal"}');
+        }
+      });
       return;
     }
     if (url.pathname.startsWith('/api/')) {
@@ -274,16 +282,19 @@ export async function createHeadlessServer(
     // 直接调 settings.update 不经 RPC 层、不广播 settings.changed，所以要像
     // hub.configSet 一样显式重估 → 建连（直连=工厂挂本地监听；--relay=原生
     // RelayClient 外连；alwaysOn：此后不再按需断线）。
-    services.domain.settings.update({
+    // 落库与重估都要等到位再返回：createHeadlessServer 的调用方（CLI / 测试）
+    // 随后读 status()，若设置尚未写完会看到 enabled=false / anchor 还是 off
+    //（core P1D 起 get/update 都是异步的，时序不再由同步调用兜住）。
+    await services.domain.settings.update({
       remoteEnabled: true,
       remoteRelayUrl: config.relayUrl ?? config.publicUrl,
     });
-    void hub.syncConfig().catch((error) => {
+    await hub.syncConfig().catch((error) => {
       logger.warn({ error: String(error) }, 'remote: 启动重估失败（稍后由下一次同步自愈）');
     });
   }
   if (pairingDirect) {
-    pairingFlow = startPairingFlow(config, services);
+    pairingFlow = await startPairingFlow(config, services);
   } else if (!relayOutbound) {
     // 密码模式：会话端点直连 appMethods，RemoteHub 保持关（零连接零端点）。
     sessionHub = new SessionHub({
@@ -419,7 +430,10 @@ function handleAuthRequest(
  * 管理员）；--pairing-manual 时只打印待确认请求，由 `pair --accept` 人工确认。
  * 首台设备配对成功即自停（后续出码走 `kepcup-server pair` / admin）。
  */
-function startPairingFlow(config: ServerConfig, services: CoreServices): { stop(): void } {
+async function startPairingFlow(
+  config: ServerConfig,
+  services: CoreServices,
+): Promise<{ stop(): void }> {
   if (!config.autoPair) return { stop: () => {} };
   const hub = services.remote;
   if (hub === null) return { stop: () => {} };
@@ -427,14 +441,22 @@ function startPairingFlow(config: ServerConfig, services: CoreServices): { stop(
   let stopped = false;
   let offerTimer: ReturnType<typeof setTimeout> | null = null;
   let acceptTimer: ReturnType<typeof setInterval> | null = null;
+  /** auto-accept 防重入：上一轮 confirm / 设备列表尚未返回时跳过本轮 tick。 */
+  let accepting = false;
 
-  const armOffer = (): void => {
+  const warn = (error: unknown, action: string): void => {
+    log(`${action}失败（稍后重试）：${String(error)}`);
+  };
+
+  const armOffer = async (): Promise<void> => {
     if (stopped) return;
-    if (hub.devices().devices.length > 0) {
+    if ((await hub.devices()).devices.length > 0) {
       stop();
       return;
     }
-    const offer = hub.createPairing();
+    if (stopped) return;
+    const offer = await hub.createPairing();
+    if (stopped) return;
     log('配对码已生成，用手机扫码或打开链接（5 分钟内有效，一次性）：\n');
     console.log(qrTerminal(offer.url));
     console.log(`\n    ${offer.url}\n`);
@@ -443,7 +465,12 @@ function startPairingFlow(config: ServerConfig, services: CoreServices): { stop(
     } else {
       log('手动确认模式：新请求出现在下方，用 `kepcup-server pair --accept <requestId>` 确认。');
     }
-    offerTimer = setTimeout(armOffer, Math.max(60_000, offer.expiresAt - Date.now() + 1_000));
+    offerTimer = setTimeout(
+      () => {
+        void armOffer().catch((error) => warn(error, '重新出码'));
+      },
+      Math.max(60_000, offer.expiresAt - Date.now() + 1_000),
+    );
     offerTimer.unref?.();
   };
 
@@ -453,24 +480,37 @@ function startPairingFlow(config: ServerConfig, services: CoreServices): { stop(
     if (acceptTimer !== null) clearInterval(acceptTimer);
   }
 
-  if (!config.pairingManual) {
-    acceptTimer = setInterval(() => {
-      if (stopped) return;
-      const pending = hub.status().pendingPairing;
+  const acceptPending = async (): Promise<void> => {
+    if (stopped || accepting) return;
+    accepting = true;
+    try {
+      const pending = (await hub.status()).pendingPairing;
       for (const request of pending) {
-        const outcome = hub.confirmPairing(request.requestId, true);
+        if (stopped) return;
+        const outcome = await hub.confirmPairing(request.requestId, true);
         log(
           outcome.status === 'paired'
             ? `已自动接受配对：${request.deviceName}（${request.deviceId}）`
             : `配对确认结果：${outcome.status}（${request.deviceName}）`,
         );
-        if (hub.devices().devices.length > 0) stop();
+        if ((await hub.devices()).devices.length > 0) {
+          stop();
+          return;
+        }
       }
+    } finally {
+      accepting = false;
+    }
+  };
+
+  if (!config.pairingManual) {
+    acceptTimer = setInterval(() => {
+      void acceptPending().catch((error) => warn(error, '自动接受配对'));
     }, 500);
     acceptTimer.unref?.();
   }
 
-  armOffer();
+  await armOffer();
   return { stop };
 }
 

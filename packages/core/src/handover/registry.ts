@@ -21,35 +21,40 @@ export class HandoverRegistry {
   }
 
   /** Inventory of every adapter, in stage order. */
-  inventory(botId: string, query?: InventoryQuery): HandoverEntry[] {
-    return this.#adapters.flatMap((adapter) => adapter.inventory(botId, query));
+  async inventory(botId: string, query?: InventoryQuery): Promise<HandoverEntry[]> {
+    const out: HandoverEntry[] = [];
+    for (const adapter of this.#adapters) out.push(...(await adapter.inventory(botId, query)));
+    return out;
   }
 
   /** Per-type summary lines of the inventory (e.g. memory counts), in stage order. */
-  summaries(botId: string): Array<{ type: string; text: string }> {
+  async summaries(botId: string): Promise<Array<{ type: string; text: string }>> {
     const out: Array<{ type: string; text: string }> = [];
     for (const adapter of this.#adapters) {
-      const text = adapter.summary?.(botId) ?? null;
+      const text = (await adapter.summary?.(botId)) ?? null;
       if (text !== null && text.length > 0) out.push({ type: adapter.type, text });
     }
     return out;
   }
 
   /** Why an existing `key` can never be handed over (null = not such a key). */
-  refusal(botId: string, key: string): string | null {
-    return this.forKey(key)?.refusal?.(botId, key) ?? null;
+  async refusal(botId: string, key: string): Promise<string | null> {
+    return (await this.forKey(key)?.refusal?.(botId, key)) ?? null;
   }
 
   /**
    * The entry behind `key` as of now: the adapter's inventory first, then its `resolve`
    * (keys valid outside the inventory, e.g. `model:<ref>`). null = no such asset.
    */
-  entry(botId: string, key: string): { adapter: HandoverAdapter; entry: HandoverEntry } | null {
+  async entry(
+    botId: string,
+    key: string,
+  ): Promise<{ adapter: HandoverAdapter; entry: HandoverEntry } | null> {
     const adapter = this.forKey(key);
     if (adapter === null) return null;
     const entry =
-      adapter.inventory(botId).find((candidate) => candidate.key === key) ??
-      adapter.resolve?.(botId, key) ??
+      (await adapter.inventory(botId)).find((candidate) => candidate.key === key) ??
+      (await adapter.resolve?.(botId, key)) ??
       null;
     return entry === null ? null : { adapter, entry };
   }

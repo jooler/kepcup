@@ -47,8 +47,8 @@ async function installSkillPlugin(core: TestStack['core'], pluginId: string): Pr
   });
 }
 
-const pluginIdsOf = (core: TestStack['core'], botId: string): string[] =>
-  core.services.domain!.bots.get(botId)!.profile.runtime.plugin_ids ?? [];
+const pluginIdsOf = async (core: TestStack['core'], botId: string): Promise<string[]> =>
+  (await core.services.domain!.bots.get(botId))!.profile.runtime.plugin_ids ?? [];
 
 describe('plugins.enableForBots (merge semantics)', () => {
   it('unions into each bot without touching existing ids; idempotent on repeat', async () => {
@@ -60,14 +60,20 @@ describe('plugins.enableForBots (merge semantics)', () => {
     // 甲已启用 A（编辑器语义的既有状态）：合并追加 B 不得动它。
     await core.rpc.call('plugins.setBotPlugins', { botId: botA.id, pluginIds: [PLUGIN_A] });
 
-    await core.rpc.call('plugins.enableForBots', { pluginId: PLUGIN_B, botIds: [botA.id, botB.id] });
-    expect(pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A, PLUGIN_B]);
-    expect(pluginIdsOf(core, botB.id)).toEqual([PLUGIN_B]);
+    await core.rpc.call('plugins.enableForBots', {
+      pluginId: PLUGIN_B,
+      botIds: [botA.id, botB.id],
+    });
+    expect(await pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A, PLUGIN_B]);
+    expect(await pluginIdsOf(core, botB.id)).toEqual([PLUGIN_B]);
 
     // 幂等：重复追加不改集合。
-    await core.rpc.call('plugins.enableForBots', { pluginId: PLUGIN_B, botIds: [botA.id, botB.id] });
-    expect(pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A, PLUGIN_B]);
-    expect(pluginIdsOf(core, botB.id)).toEqual([PLUGIN_B]);
+    await core.rpc.call('plugins.enableForBots', {
+      pluginId: PLUGIN_B,
+      botIds: [botA.id, botB.id],
+    });
+    expect(await pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A, PLUGIN_B]);
+    expect(await pluginIdsOf(core, botB.id)).toEqual([PLUGIN_B]);
   }, 90_000);
 
   it('broadcasts bot.updated per written bot and one plugins.changed on the first write', async () => {
@@ -77,16 +83,17 @@ describe('plugins.enableForBots (merge semantics)', () => {
     const botB = await makeBot(core, '乙');
 
     const botEvent = waitForEvent(core, 'bot.updated', () => true);
-    const pluginEvent = waitForEvent(
-      core,
-      'plugins.changed',
-      (payload: { ids: string[] }) => payload.ids.includes(PLUGIN_A),
+    const pluginEvent = waitForEvent(core, 'plugins.changed', (payload: { ids: string[] }) =>
+      payload.ids.includes(PLUGIN_A),
     );
-    await core.rpc.call('plugins.enableForBots', { pluginId: PLUGIN_A, botIds: [botA.id, botB.id] });
+    await core.rpc.call('plugins.enableForBots', {
+      pluginId: PLUGIN_A,
+      botIds: [botA.id, botB.id],
+    });
     await botEvent;
     await pluginEvent;
-    expect(pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A]);
-    expect(pluginIdsOf(core, botB.id)).toEqual([PLUGIN_A]);
+    expect(await pluginIdsOf(core, botA.id)).toEqual([PLUGIN_A]);
+    expect(await pluginIdsOf(core, botB.id)).toEqual([PLUGIN_A]);
   }, 90_000);
 
   it('rejects the whole call on an unknown bot or an uninstalled plugin (nothing written)', async () => {
@@ -108,8 +115,8 @@ describe('plugins.enableForBots (merge semantics)', () => {
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     // 整批拒绝：没有任何 Bot 被写入。
-    expect(pluginIdsOf(core, botA.id)).toEqual([]);
-    expect(pluginIdsOf(core, botB.id)).toEqual([]);
+    expect(await pluginIdsOf(core, botA.id)).toEqual([]);
+    expect(await pluginIdsOf(core, botB.id)).toEqual([]);
   }, 90_000);
 
   it('a soft-deleted bot later in the batch rejects the call before any write', async () => {
@@ -126,6 +133,6 @@ describe('plugins.enableForBots (merge semantics)', () => {
         botIds: [alive.id, doomed.id],
       }),
     ).rejects.toMatchObject({ code: 'CONVERSATION_READ_ONLY' });
-    expect(pluginIdsOf(core, alive.id)).toEqual([]);
+    expect(await pluginIdsOf(core, alive.id)).toEqual([]);
   }, 90_000);
 });

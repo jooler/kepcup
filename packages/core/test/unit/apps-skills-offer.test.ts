@@ -52,7 +52,7 @@ function entry(skills: unknown[]): ConnectorCatalogEntry {
 }
 
 describe('catalog skills schema', () => {
-  it('stays backwards compatible: string entries parse but are not installable', () => {
+  it('stays backwards compatible: string entries parse but are not installable', async () => {
     const legacy = entry(['some-library-skill']);
     expect(connectorMetaOf(legacy).skills).toEqual(['some-library-skill']);
     expect(connectorInstallableSkills(connectorMetaOf(legacy))).toEqual([]);
@@ -62,7 +62,7 @@ describe('catalog skills schema', () => {
     expect(entry([]).name).toBe('com.acme/mcp');
   });
 
-  it('defaults description and keeps ref / subdirectory', () => {
+  it('defaults description and keeps ref / subdirectory', async () => {
     const parsed = entry([
       { name: 'a-b', source: 'https://example.com/x/y.git', ref: 'v1', subdirectory: 'skills/a-b' },
     ]);
@@ -93,7 +93,7 @@ describe('missingSkillsByBot', () => {
     { botId: 'b2', botName: 'Two', installed: new Set(['acme-guide']) },
   ];
 
-  it('lists only the bots that miss a declared skill', () => {
+  it('lists only the bots that miss a declared skill', async () => {
     const result = missingSkillsByBot(entry([SKILL]), holders);
     expect(result).toEqual([
       {
@@ -104,13 +104,13 @@ describe('missingSkillsByBot', () => {
     ]);
   });
 
-  it('offers nothing without declared skills or without holders', () => {
+  it('offers nothing without declared skills or without holders', async () => {
     expect(missingSkillsByBot(entry([]), holders)).toEqual([]);
     expect(missingSkillsByBot(entry(['legacy']), holders)).toEqual([]);
     expect(missingSkillsByBot(entry([SKILL]), [])).toEqual([]);
   });
 
-  it('only offers the missing part of several skills', () => {
+  it('only offers the missing part of several skills', async () => {
     const two = entry([SKILL, { ...SKILL, name: 'acme-extra' }]);
     const result = missingSkillsByBot(two, [
       { botId: 'b1', botName: 'One', installed: new Set(['acme-guide']) },
@@ -138,7 +138,7 @@ function harness(
     ['b2', []],
   ]);
   const holders = new Set(['b1']);
-  const listeners: Array<(payload: AppConnectFlowPayload) => void> = [];
+  const listeners: Array<(payload: AppConnectFlowPayload) => void | Promise<void>> = [];
   const emitted: Harness['emitted'] = [];
   const pendingApprovals: unknown[] = [];
   const importer = {
@@ -147,27 +147,32 @@ function harness(
   const bot = (id: string): Bot => ({ id, name: `Bot ${id}` }) as unknown as Bot;
   const deps: SkillsOfferDeps = {
     catalog: {
-      get: (id) =>
+      get: async (id) =>
         id === 'acme' && options.catalogHasEntry !== false
           ? (options.entryOverride ?? entry(skills))
           : null,
     },
     store: {
-      get: (id) =>
+      get: async (id) =>
         id === 'conn_1'
-          ? ({ id, connectorId: 'acme' } as unknown as ReturnType<SkillsOfferDeps['store']['get']>)
+          ? ({
+              id,
+              connectorId: 'acme',
+            } as unknown as Awaited<ReturnType<SkillsOfferDeps['store']['get']>>)
           : null,
     },
     skills: {
-      listForBot: (botId) => (installed.get(botId) ?? []).map((name) => ({ name }) as never),
+      listForBot: async (botId) => (installed.get(botId) ?? []).map((name) => ({ name }) as never),
     },
     importer: importer as unknown as SkillsOfferDeps['importer'],
-    approvals: { list: () => pendingApprovals as never },
+    approvals: { list: async () => pendingApprovals as never },
     bots: {
-      get: (id) => (installed.has(id) ? bot(id) : null),
-      listAppConnectionHolders: () => [...holders].map(bot),
+      get: async (id) => (installed.has(id) ? bot(id) : null),
+      listAppConnectionHolders: async () => [...holders].map(bot),
     },
-    conversations: { openDirect: (botId) => ({ conversation: { id: `conv_${botId}` } }) },
+    conversations: {
+      openDirect: async (botId) => ({ conversation: { id: `conv_${botId}` } }),
+    },
     events: {
       on: ((name: string, handler: (payload: AppConnectFlowPayload) => void) => {
         if (name === 'apps.connect_flow') listeners.push(handler);
@@ -187,18 +192,23 @@ function harness(
     installed,
     holders,
     pendingApprovals,
-    fire: (payload) =>
-      listeners.forEach((l) =>
-        l({ flowId: 'f', phase: 'done', ...payload } as AppConnectFlowPayload),
-      ),
+    fire: async (payload) => {
+      // Listeners are async (catalog / connection / bot lookups): await them all
+      // instead of flushing a macrotask.
+      await Promise.all(
+        listeners.map((l) =>
+          l({ flowId: 'f', phase: 'done', ...payload } as AppConnectFlowPayload),
+        ),
+      );
+    },
   };
 }
 
 describe('AppSkillsOffers: offer logic', () => {
-  it('emits apps.skills_offer once connect is done when a granted bot misses a declared skill', () => {
+  it('emits apps.skills_offer once connect is done when a granted bot misses a declared skill', async () => {
     const h = harness([SKILL]);
     h.service.start();
-    h.fire({ connectionId: 'conn_1' });
+    await h.fire({ connectionId: 'conn_1' });
     expect(h.emitted).toHaveLength(1);
     expect(h.emitted[0]?.name).toBe('apps.skills_offer');
     const payload = appSkillsOfferEventSchema.parse(h.emitted[0]?.payload);
@@ -206,51 +216,51 @@ describe('AppSkillsOffers: offer logic', () => {
     expect(payload.skills.map((s) => s.name)).toEqual(['acme-guide']);
   });
 
-  it('stays quiet without declared skills', () => {
+  it('stays quiet without declared skills', async () => {
     const h = harness([]);
     h.service.start();
-    h.fire({ connectionId: 'conn_1' });
+    await h.fire({ connectionId: 'conn_1' });
     expect(h.emitted).toEqual([]);
   });
 
-  it('stays quiet when no bot is granted the connection', () => {
+  it('stays quiet when no bot is granted the connection', async () => {
     const h = harness([SKILL]);
     h.holders.clear();
     h.service.start();
-    h.fire({ connectionId: 'conn_1' });
+    await h.fire({ connectionId: 'conn_1' });
     expect(h.emitted).toEqual([]);
   });
 
-  it('stays quiet when the granted bot already has the skill', () => {
+  it('stays quiet when the granted bot already has the skill', async () => {
     const h = harness([SKILL]);
     h.installed.set('b1', ['acme-guide']);
     h.service.start();
-    h.fire({ connectionId: 'conn_1' });
+    await h.fire({ connectionId: 'conn_1' });
     expect(h.emitted).toEqual([]);
   });
 
-  it('ignores flows that are not done or carry no connection, and stops after stop()', () => {
+  it('ignores flows that are not done or carry no connection, and stops after stop()', async () => {
     const h = harness([SKILL]);
     h.service.start();
-    h.fire({ phase: 'reviewing_tools', connectionId: 'conn_1' });
-    h.fire({ phase: 'failed', connectionId: 'conn_1' });
-    h.fire({});
+    await h.fire({ phase: 'reviewing_tools', connectionId: 'conn_1' });
+    await h.fire({ phase: 'failed', connectionId: 'conn_1' });
+    await h.fire({});
     expect(h.emitted).toEqual([]);
     h.service.start(); // idempotent
-    h.fire({ connectionId: 'conn_1' });
+    await h.fire({ connectionId: 'conn_1' });
     expect(h.emitted).toHaveLength(1);
   });
 
-  it('survives an unknown connection in the event (logged, not thrown)', () => {
+  it('survives an unknown connection in the event (logged, not thrown)', async () => {
     const h = harness([SKILL]);
     h.service.start();
-    expect(() => h.fire({ connectionId: 'conn_gone' })).not.toThrow();
+    await expect(h.fire({ connectionId: 'conn_gone' })).resolves.toBeUndefined();
     expect(h.emitted).toEqual([]);
   });
 
-  it('offersFor: empty when the entry left the catalog', () => {
+  it('offersFor: empty when the entry left the catalog', async () => {
     const h = harness([SKILL], { catalogHasEntry: false });
-    expect(h.service.offersFor('conn_1')).toMatchObject({ connectorId: 'acme', bots: [] });
+    expect(await h.service.offersFor('conn_1')).toMatchObject({ connectorId: 'acme', bots: [] });
   });
 });
 
@@ -280,14 +290,14 @@ describe('AppSkillsOffers.install', () => {
         actual: 'other',
       }),
     );
-    expect(h.service.offersFor('conn_1').bots).toHaveLength(1);
+    expect((await h.service.offersFor('conn_1')).bots).toHaveLength(1);
     const first = await h.service.install({ connectionId: 'conn_1', botId: 'b1' });
     expect(first.results).toEqual([
       { name: 'acme-guide', status: 'mismatch', error: expect.stringContaining('不一致') },
     ]);
     // the offer is gone (no offer loop), the event is quiet, and a retry does not clone again
-    expect(h.service.offersFor('conn_1').bots).toEqual([]);
-    expect(h.service.offerAfterConnect('conn_1')).toBe(false);
+    expect((await h.service.offersFor('conn_1')).bots).toEqual([]);
+    expect(await h.service.offerAfterConnect('conn_1')).toBe(false);
     h.importer.import.mockClear();
     const second = await h.service.install({ connectionId: 'conn_1', botId: 'b1' });
     expect(second.results[0]?.status).toBe('mismatch');
@@ -299,7 +309,7 @@ describe('AppSkillsOffers.install', () => {
     h.importer.import.mockRejectedValueOnce(new AppError('SKILL_IMPORT_FAILED', '克隆失败'));
     const first = await h.service.install({ connectionId: 'conn_1', botId: 'b1' });
     expect(first.results[0]?.status).toBe('failed');
-    expect(h.service.offersFor('conn_1').bots).toHaveLength(1);
+    expect((await h.service.offersFor('conn_1')).bots).toHaveLength(1);
   });
 
   it('re-checks the source at install time (remote directory entries / stale caches)', async () => {

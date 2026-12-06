@@ -164,7 +164,7 @@ export function bindFilesPreviewMethods(services: CoreServices): {
           const resolved = canonicalPath(input.path);
           // 与 files.preview 同一信任边界：只有文件卡登记过的路径才开目录会话。
           // 这也是符号链接防护：登记的是 canonical 路径。
-          if (!messages().hasArtifactPath(input.conversationId, resolved)) {
+          if (!(await messages().hasArtifactPath(input.conversationId, resolved))) {
             throw new AppError('PATH_OUT_OF_SCOPE', '该文件不在本对话的文件卡内');
           }
           // 目录会话的授权范围是「所在目录」：只对 HTML 入口开（FileViewer 的唯一用法，

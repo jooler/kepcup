@@ -13,6 +13,8 @@ import {
 import type { RunIdentity } from '../../src/agent/types.js';
 import { WIDGET_TEMPLATES } from '../../src/widgets/templates/index.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D87 制作 loop 端到端（真实 core + 脚本化模型）：任务调 widget_craft → 制作 loop 的 SPEC /
  * BUILD 阶段各是一条 `widget_authoring` 子 run（parent_run_id = 任务）→ 宿主 GATE → 交付
@@ -96,25 +98,29 @@ describe('widget_craft end to end (D87)', () => {
         .replyText('好的'),
     ]);
 
-    const taskId = stack.core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
-      title: '做组件',
-      instruction: `做一个计数器组件 ${MARKER}`,
-      sourceMessageIds: [],
-      writes: false,
-    }).taskId;
+    const task = await stack.core.services.orchestrator!.tasks.start(
+      turnIdentity(bot.id, conv.id),
+      {
+        title: '做组件',
+        instruction: `做一个计数器组件 ${MARKER}`,
+        sourceMessageIds: [],
+        writes: false,
+      },
+    );
+    const taskId = task.taskId;
     const runs = stack.core.services.domain!.runs;
     await waitFor(
-      () => {
-        const run = runs.get(taskId);
+      async () => {
+        const run = await runs.get(taskId);
         return run !== null && run.status === 'completed' ? run : null;
       },
       { label: 'task completed', timeoutMs: 30_000 },
     );
 
     // 阶段 run：三条（SPEC、BUILD、REVIEW），挂在任务下、已完成、不产生对话消息。
-    const stageRuns: Run[] = runs
-      .listByConversation(conv.id, 100)
-      .filter((r) => r.loopType === 'widget_authoring');
+    const stageRuns: Run[] = (await runs.listByConversation(conv.id, 100)).filter(
+      (r) => r.loopType === 'widget_authoring',
+    );
     expect(stageRuns).toHaveLength(3);
     for (const run of stageRuns) {
       expect(run.parentRunId).toBe(taskId);
@@ -122,17 +128,19 @@ describe('widget_craft end to end (D87)', () => {
     }
 
     // 上下文隔离：任务 run 的步骤里只有 widget_craft 的参数与回执，没有 HTML。
-    const taskSteps = JSON.stringify(runs.stepsFor(taskId));
+    const taskSteps = JSON.stringify(await runs.stepsFor(taskId));
     expect(taskSteps).toContain('widget_craft');
     expect(taskSteps).not.toMatch(/<!DOCTYPE|<script|<html|kepcup\.storage/i);
-    const receipt = runs
-      .stepsFor(taskId)
-      .find((s) => s.type === 'tool_result' && s.payload['toolName'] === 'widget_craft');
+    const receipt = (await runs.stepsFor(taskId)).find(
+      (s) => s.type === 'tool_result' && s.payload['toolName'] === 'widget_craft',
+    );
     const receiptText = String(receipt?.payload['content'] ?? '');
     expect(receiptText).toContain('v1 已交付');
     expect(receiptText.length).toBeLessThanOrEqual(1_500);
     // HTML 只在阶段 run 的步骤里。
-    const stageSteps = stageRuns.map((run) => JSON.stringify(runs.stepsFor(run.id))).join('\n');
+    const stageSteps = (
+      await Promise.all(stageRuns.map(async (run) => JSON.stringify(await runs.stepsFor(run.id))))
+    ).join('\n');
     expect(stageSteps).toContain('kepcup.storage');
 
     // 交付：卡片带自检状态（无 S2 → unverified），版本行落了检查摘要。
@@ -145,10 +153,8 @@ describe('widget_craft end to end (D87)', () => {
       card!.content as unknown as { widget: { widgetId: string; checkStatus: string } }
     ).widget;
     expect(widget.checkStatus).toBe('unverified');
-    const version = stack.core.services
-      .mainDb!.prepare(
-        'select check_status, check_summary_json from widget_versions where widget_id = ?',
-      )
+    const version = rawMain(stack.core.services)
+      .prepare('select check_status, check_summary_json from widget_versions where widget_id = ?')
       .get(widget.widgetId) as { check_status: string; check_summary_json: string };
     expect(version.check_status).toBe('unverified');
     expect(JSON.parse(version.check_summary_json)).toMatchObject({
@@ -232,24 +238,28 @@ describe('widget_craft end to end (D87)', () => {
         )
         .replyText('好的'),
     ]);
-    const taskId = stack.core.services.orchestrator!.tasks.start(turnIdentity(bot.id, conv.id), {
-      title: '做组件',
-      instruction: `做一个计数器组件 ${MARKER}`,
-      sourceMessageIds: [],
-      writes: false,
-    }).taskId;
+    const task = await stack.core.services.orchestrator!.tasks.start(
+      turnIdentity(bot.id, conv.id),
+      {
+        title: '做组件',
+        instruction: `做一个计数器组件 ${MARKER}`,
+        sourceMessageIds: [],
+        writes: false,
+      },
+    );
+    const taskId = task.taskId;
     const runs = stack.core.services.domain!.runs;
     await waitFor(
-      () => {
-        const run = runs.get(taskId);
+      async () => {
+        const run = await runs.get(taskId);
         return run !== null && run.status === 'completed' ? run : null;
       },
       { label: 'task completed', timeoutMs: 30_000 },
     );
     expect(previews).toHaveLength(1);
-    const receipt = runs
-      .stepsFor(taskId)
-      .find((s) => s.type === 'tool_result' && s.payload['toolName'] === 'widget_craft');
+    const receipt = (await runs.stepsFor(taskId)).find(
+      (s) => s.type === 'tool_result' && s.payload['toolName'] === 'widget_craft',
+    );
     expect(String(receipt?.payload['content'])).toContain('已通过自检');
     const messages = await listAllMessages(stack.core, conv.id);
     const card = messages.find(
@@ -258,6 +268,6 @@ describe('widget_craft end to end (D87)', () => {
     expect(
       (card!.content as unknown as { widget: { checkStatus: string } }).widget.checkStatus,
     ).toBe('passed');
-    expect(JSON.stringify(runs.stepsFor(taskId))).not.toMatch(/<!DOCTYPE|<script/i);
+    expect(JSON.stringify(await runs.stepsFor(taskId))).not.toMatch(/<!DOCTYPE|<script/i);
   });
 });

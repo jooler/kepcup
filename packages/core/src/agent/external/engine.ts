@@ -916,12 +916,12 @@ class ExternalRunHandle implements RunHandle {
         maxTurns: spec.limits.maxTurns,
         loadUserConfig: external.loadUserConfig === true,
         ...(this.#deps.permissions !== undefined
-          ? { isolation: this.#deps.permissions.isolationFor(spec.identity, spec.cwd) }
+          ? { isolation: await this.#deps.permissions.isolationFor(spec.identity, spec.cwd) }
           : {}),
         // D73 × sandboxed auto-allow (review P0): the host decides every sandboxed
         // command while taint control is on (part of `_meta` → the session
         // fingerprint: a switch flip recycles the kept session).
-        ...(this.#deps.permissions?.hostGatesSandboxedExec?.(spec.identity) === true
+        ...((await this.#deps.permissions?.hostGatesSandboxedExec?.(spec.identity)) === true
           ? { hostGatesSandboxedExec: true }
           : {}),
       });
@@ -939,7 +939,12 @@ class ExternalRunHandle implements RunHandle {
       this.#sinkObj = this.#sink(this.#bridge?.session ?? null);
       lease.attach(opened.sessionId, this.#sinkObj);
       if (this.#resolved) return;
-      external.onSession?.(opened.sessionId, opened.mode);
+      // Await the hook: it persists the session row (runs.agent_session_id +
+      // the reuse ledger) that `onPromptSent` later checks before marking the
+      // session as seen. Fire-and-forget let the prompt win the race, which
+      // silently disabled session reuse.
+      await external.onSession?.(opened.sessionId, opened.mode);
+      if (this.#resolved) return;
       // The orchestrator refused to record it (conversation / bot / membership
       // gone during session/new | resume | load) and discarded it: it is
       // deleted on release, no prompt is sent (第三轮 #9).
@@ -1527,7 +1532,9 @@ class ExternalRunHandle implements RunHandle {
       : timeoutMs;
     if (!this.#prompted) {
       this.#prompted = true;
-      this.#spec.external?.onPromptSent?.();
+      // Same reason as `onSession`: the hook reads the session row, so it must
+      // have finished before the prompt is under way.
+      await this.#spec.external?.onPromptSent?.();
     }
     const prompting = this.#control.prompting;
     prompting.set(sessionId, (prompting.get(sessionId) ?? 0) + 1);

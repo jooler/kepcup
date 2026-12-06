@@ -83,7 +83,7 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
   };
   return {
     'plugins.list': method(voidInput, pluginsListOutputSchema, async () => ({
-      plugins: registry().list(),
+      plugins: await registry().list(),
     })),
     /**
      * P2 注入模型：整体替换 Bot 的插件启用集（`profile_json.runtime.plugin_ids`，其余
@@ -96,8 +96,10 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
       async (input) => {
         const domain = services.domain;
         if (domain === null) throw new AppError('NOT_IMPLEMENTED', '插件模块未就绪');
-        const before = new Set(domain.bots.get(input.botId)?.profile.runtime.plugin_ids ?? []);
-        const bot = domain.bots.setPluginIds(input.botId, input.pluginIds);
+        const before = new Set(
+          (await domain.bots.get(input.botId))?.profile.runtime.plugin_ids ?? [],
+        );
+        const bot = await domain.bots.setPluginIds(input.botId, input.pluginIds);
         services.events.emit('bot.updated', { bot });
         services.events.emit('plugins.changed', {
           ids: [...new Set([...before, ...input.pluginIds])],
@@ -120,14 +122,14 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         // 整批预检必须在任何写入前完成：软删除的 Bot 也在这里拒绝（addPluginIds 内部
         // 才检查 status 的话，排在前面的 Bot 已经被写进去了）。
         for (const botId of input.botIds) {
-          const bot = domain.bots.getOrThrow(botId);
+          const bot = await domain.bots.getOrThrow(botId);
           if (bot.status !== 'active') {
             throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
           }
         }
         let touched = 0;
         for (const botId of input.botIds) {
-          const { bot, added } = domain.bots.addPluginIds(botId, [input.pluginId]);
+          const { bot, added } = await domain.bots.addPluginIds(botId, [input.pluginId]);
           if (!added) continue;
           touched += 1;
           services.events.emit('bot.updated', { bot });
@@ -187,24 +189,24 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
     }),
     'plugins.marketplace.list': method(voidInput, pluginsMarketplaceListOutputSchema, async () => {
       const market = marketplace();
-      const sync = market.current();
-      const status = market.status();
+      const sync = await market.current();
+      const status = await market.status();
       if (sync === null) return { status, entries: [] };
       // 距上次成功同步超过 10 分钟（或从未同步）→ 后台补一次，不等待。
       if (status.lastSync === null || Date.now() - status.lastSync > RESYNC_AFTER_MS) {
         void sync.sync().catch(() => undefined);
       }
-      return { status, entries: registry().marketplaceEntries() };
+      return { status, entries: await registry().marketplaceEntries() };
     }),
     'plugins.marketplace.refresh': method(
       voidInput,
       pluginsMarketplaceRefreshOutputSchema,
       async () => {
         const market = marketplace();
-        const sync = market.current();
-        if (sync === null) return { status: market.status() };
+        const sync = await market.current();
+        if (sync === null) return { status: await market.status() };
         await sync.sync();
-        return { status: market.status() };
+        return { status: await market.status() };
       },
     ),
     // D105 P1：插件配置与实例。值里有敏感项时只进 secrets，出参 / 审计都不带值。
@@ -220,7 +222,7 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
     'plugins.instances.list': method(
       pluginsInstancesListInputSchema,
       pluginsInstancesListOutputSchema,
-      async (input) => ({ instances: instances().list(input.pluginId) }),
+      async (input) => ({ instances: await instances().list(input.pluginId) }),
     ),
     'plugins.instances.create': method(
       pluginsInstancesCreateInputSchema,
@@ -248,22 +250,22 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         // 把该实例名下的 refId 收齐（删完就查不到映射），删完再清授权行（审查 M3）。
         const mailRefIds: string[] = [];
         const imRefIds: string[] = [];
-        for (const account of services.im?.listAccounts() ?? []) {
+        for (const account of (await services.im?.listAccounts()) ?? []) {
           if (account.instanceId !== input.id) continue;
           imRefIds.push(account.id);
           for (const botId of account.botIds) affected.add(botId);
         }
-        for (const account of services.mail?.list() ?? []) {
+        for (const account of (await services.mail?.list()) ?? []) {
           if (account.instanceId !== input.id) continue;
           mailRefIds.push(account.id);
           for (const botId of account.botIds) affected.add(botId);
         }
         await instances().delete(input.id);
         const projects = services.domain?.projects;
-        projects?.purgeConnections('mail', mailRefIds);
-        projects?.purgeConnections('im', imRefIds);
+        await projects?.purgeConnections('mail', mailRefIds);
+        await projects?.purgeConnections('im', imRefIds);
         // mcp 的 refId 就是实例 id 本身（`source.instanceId`）。
-        projects?.purgeConnections('mcp', [input.id]);
+        await projects?.purgeConnections('mcp', [input.id]);
         for (const botId of affected) services.pluginBotNotice?.note(botId);
         return { ok: true as const };
       },
@@ -281,14 +283,14 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
       async () => {
         const pluginRegistry = registry();
         const groups: PluginCapabilityEntryGroup[] = [];
-        for (const summary of pluginRegistry.list()) {
+        for (const summary of await pluginRegistry.list()) {
           if (summary.state !== 'installed') continue;
           const manifest = await pluginRegistry.manifestOf(summary.id);
           const entries = manifest?.contributions.capabilityModels ?? [];
           if (manifest === null || entries.length === 0) continue;
-          const instanceRows = instances()
-            .list(summary.id)
-            .filter((row) => row.kind === 'capability-model');
+          const instanceRows = (await instances().list(summary.id)).filter(
+            (row) => row.kind === 'capability-model',
+          );
           const requiredOf = (engine: string) =>
             (MEDIA_ENGINES[engine]?.credentialFields ?? []).filter((field) => field.required);
           // D125 P4：执行型条目的必填凭据来自 `runtime.instanceFields`（DEV-123）——
@@ -390,12 +392,12 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
             invalid,
           });
         }
-        const bot = domain.bots.get(input.botId);
+        const bot = await domain.bots.get(input.botId);
         const before = new Set(
           (bot?.profile.runtime.capability_entries ?? []).map((r) => r.plugin),
         );
-        domain.bots.setCapabilityEntries(input.botId, input.entries);
-        const updated = domain.bots.getOrThrow(input.botId);
+        await domain.bots.setCapabilityEntries(input.botId, input.entries);
+        const updated = await domain.bots.getOrThrow(input.botId);
         services.events.emit('bot.updated', { bot: updated });
         services.events.emit('plugins.changed', {
           ids: [...new Set([...before, ...input.entries.map((ref) => ref.plugin)])],

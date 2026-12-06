@@ -8,10 +8,7 @@ import type {
 import { truncateToBudget } from '../agent/tokens.js';
 import { untrustedBlock } from '../infra/data-boundary.js';
 import type { ToolDefinition, ToolResult, RunIdentity } from '../agent/types.js';
-import type {
-  ApprovalsService,
-  ApprovalOutcome,
-} from '../permissions/approvals.js';
+import type { ApprovalsService, ApprovalOutcome } from '../permissions/approvals.js';
 import type { ComputerHostRpc } from '../computer/facade.js';
 import type { ToolImage } from './browser.js';
 
@@ -35,7 +32,12 @@ export interface ComputerToolDeps {
   computer: ComputerHostRpc;
   /** 审批（computer_control）：run 内首个动作前出卡；缺省 = 不出卡（测试）。 */
   requestApproval:
-    | ((identity: RunIdentity, kind: 'computer_control', payload: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<ApprovalOutcome>)
+    | ((
+        identity: RunIdentity,
+        kind: 'computer_control',
+        payload: Record<string, unknown>,
+        options?: { signal?: AbortSignal },
+      ) => Promise<ApprovalOutcome>)
     | undefined;
   /** 跨 run 复用：查本会话 / 该 Bot 已有的 conversation / bot 档批准。 */
   approvals?: Pick<ApprovalsService, 'list'> | undefined;
@@ -77,7 +79,10 @@ function computerErrorHint(error: unknown): { message: string; code: string } {
   if (error instanceof AppError) {
     switch (error.code) {
       case 'COMPUTER_UNAVAILABLE':
-        return { message: '计算机操控宿主不可用（仅桌面端支持；服务端 / 远程场景无此能力）。', code: error.code };
+        return {
+          message: '计算机操控宿主不可用（仅桌面端支持；服务端 / 远程场景无此能力）。',
+          code: error.code,
+        };
       case 'PERMISSION_DENIED':
         return {
           // 三端启用修订：macOS 是 TCC 授权（辅助功能 / 屏幕录制）；win/linux 无
@@ -89,12 +94,21 @@ function computerErrorHint(error: unknown): { message: string; code: string } {
           code: error.code,
         };
       case 'APP_NOT_FOUND':
-        return { message: `未找到目标应用：${error.message}。先 computer_list_apps 查看准确的应用名（跟随系统语言）。`, code: error.code };
+        return {
+          message: `未找到目标应用：${error.message}。先 computer_list_apps 查看准确的应用名（跟随系统语言）。`,
+          code: error.code,
+        };
       case 'WINDOW_NOT_FOUND':
       case 'WINDOW_STALE':
-        return { message: `目标窗口不存在或已失效：${error.message}。用 computer_list_windows 重新选窗，再 computer_get_app_state 刷新。`, code: error.code };
+        return {
+          message: `目标窗口不存在或已失效：${error.message}。用 computer_list_windows 重新选窗，再 computer_get_app_state 刷新。`,
+          code: error.code,
+        };
       case 'ELEMENT_NOT_FOUND':
-        return { message: `元素索引失效：${error.message}。重新 computer_get_app_state 拿新索引。`, code: error.code };
+        return {
+          message: `元素索引失效：${error.message}。重新 computer_get_app_state 拿新索引。`,
+          code: error.code,
+        };
       case 'BACKGROUND_UNAVAILABLE':
         return { message: `后台输入不可用：${error.message}`, code: error.code };
       default:
@@ -128,7 +142,12 @@ function actionOutcome(result: ComputerActionResult): ToolResult['outcome'] {
 /** 结果前缀：动作通道与验证状态的人话摘要（uncertain 时明示先观察）。 */
 function actionPrefix(label: string, result: ComputerActionResult): string {
   const action = result.action;
-  const channel = action?.path === 'accessibility' ? '无障碍动作' : action?.path === 'clipboard' ? '剪贴板粘贴' : '合成输入';
+  const channel =
+    action?.path === 'accessibility'
+      ? '无障碍动作'
+      : action?.path === 'clipboard'
+        ? '剪贴板粘贴'
+        : '合成输入';
   const verification = action?.verification;
   if (verification?.state === 'unverified') {
     const readback =
@@ -170,7 +189,9 @@ function renderSnapshot(
   result: ComputerSnapshotResult,
   options: { mask?: string | null; nested?: boolean } = {},
 ): ToolResult {
-  const treeText = options.mask ? result.snapshot.treeText.split(options.mask).join(SENSITIVE_MASK) : result.snapshot.treeText;
+  const treeText = options.mask
+    ? result.snapshot.treeText.split(options.mask).join(SENSITIVE_MASK)
+    : result.snapshot.treeText;
   const nested = options.nested === true;
   const truncated = nested
     ? { text: treeText, truncated: false }
@@ -210,16 +231,14 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     if (approved) return null;
     // 跨 run 复用：用户批过的 conversation / bot 档（自动批准的不算——本 kind 永不自动批）。
     if (deps.approvals !== undefined) {
-      const standing = deps.approvals
-        .list()
-        .find(
-          (entry) =>
-            entry.kind === 'computer_control' &&
-            entry.status === 'approved' &&
-            entry.autoApproved !== true &&
-            (entry.decision?.duration === 'conversation' ||
-              (entry.decision?.duration === 'bot' && entry.botId === identity.botId)),
-        );
+      const standing = (await deps.approvals.list()).find(
+        (entry) =>
+          entry.kind === 'computer_control' &&
+          entry.status === 'approved' &&
+          entry.autoApproved !== true &&
+          (entry.decision?.duration === 'conversation' ||
+            (entry.decision?.duration === 'bot' && entry.botId === identity.botId)),
+      );
       if (standing !== undefined) {
         approved = true;
         return null;
@@ -242,7 +261,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     // 审批被拒发生在动作前：正常失败结果，不标 uncertain（执行文档 WP4）。
     return {
       ok: false,
-      content: '用户未授权计算机操控。询问用户是否开启（设置 › 计算机操控），未经授权不要操作桌面应用。',
+      content:
+        '用户未授权计算机操控。询问用户是否开启（设置 › 计算机操控），未经授权不要操作桌面应用。',
       errorCode: 'COMPUTER_DENIED',
       outcome: 'not_started',
     };
@@ -261,9 +281,16 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }
     try {
       const result = (await computer.invoke(method, params)) as ComputerSnapshotResult;
-      if (method === 'getAppState' || method === 'listApps' || method === 'listWindows' || method === 'capabilities') {
+      if (
+        method === 'getAppState' ||
+        method === 'listApps' ||
+        method === 'listWindows' ||
+        method === 'capabilities'
+      ) {
         // P3-6：嵌套调用放行原始树文本（包裹是给模型上下文的数据边界）。
-        return renderSnapshot(options.label ?? '已读取应用状态', result, { nested: ctx.nested === true });
+        return renderSnapshot(options.label ?? '已读取应用状态', result, {
+          nested: ctx.nested === true,
+        });
       }
       const actionResult = result as ComputerActionResult;
       const outcome = actionOutcome(actionResult);
@@ -287,14 +314,15 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
   /** 观察 / 列表类工具（无动作、不需审批）。 */
   const computerListApps: ToolDefinition<Record<string, never>> = {
     name: 'computer_list_apps',
-    description:
-      `列出本机正在运行的桌面应用（名称跟随系统语言，如英文系统里备忘录是 "Notes"）。操控前先调用它拿准确的应用名。${SCOPE_RULE}`,
+    description: `列出本机正在运行的桌面应用（名称跟随系统语言，如英文系统里备忘录是 "Notes"）。操控前先调用它拿准确的应用名。${SCOPE_RULE}`,
     parameters: Type.Object({}),
     execute: async (_params, ctx) => {
       ctx.progress('正在读取应用列表');
       try {
         const result = await computer.invoke('listApps', {});
-        const lines = result.apps.map((app) => `- ${app.name}${app.bundleId !== null ? ` (${app.bundleId})` : ''}`);
+        const lines = result.apps.map(
+          (app) => `- ${app.name}${app.bundleId !== null ? ` (${app.bundleId})` : ''}`,
+        );
         // P3-6：嵌套调用（codemode 脚本）放行原始列表——不截断、不包裹（快照
         // 同款；应用名来自本机系统，脱敏无涉）。
         if (ctx?.nested === true) {
@@ -325,7 +353,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       try {
         const result = await computer.invoke('listWindows', { app: params.app });
         const lines = result.windows.map(
-          (win) => `- index ${win.index} id ${win.id}: "${win.title}" ${win.width}x${win.height} @ (${win.x},${win.y})`,
+          (win) =>
+            `- index ${win.index} id ${win.id}: "${win.title}" ${win.width}x${win.height} @ (${win.x},${win.y})`,
         );
         return {
           ok: true,
@@ -347,14 +376,19 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     screenshot?: boolean;
   }> = {
     name: 'computer_get_app_state',
-    description:
-      `读取一个应用窗口的界面状态：无障碍树的紧凑文本（元素索引在行首，可直接用于后续动作）与可选截屏。首次返回全量树，之后自动返回相对基线的增量。${ADDRESS_RULE}${OBSERVE_RULE}${SCOPE_RULE}`,
+    description: `读取一个应用窗口的界面状态：无障碍树的紧凑文本（元素索引在行首，可直接用于后续动作）与可选截屏。首次返回全量树，之后自动返回相对基线的增量。${ADDRESS_RULE}${OBSERVE_RULE}${SCOPE_RULE}`,
     parameters: Type.Object({
       app: Type.String({ description: '应用名或 bundle id' }),
-      window_id: Type.Optional(Type.Number({ description: '目标窗口 id（来自 computer_list_windows）' })),
-      window_index: Type.Optional(Type.Number({ description: '目标窗口序号（来自 computer_list_windows）' })),
+      window_id: Type.Optional(
+        Type.Number({ description: '目标窗口 id（来自 computer_list_windows）' }),
+      ),
+      window_index: Type.Optional(
+        Type.Number({ description: '目标窗口序号（来自 computer_list_windows）' }),
+      ),
       screenshot: Type.Optional(
-        Type.Boolean({ description: '同时返回窗口截屏（默认 false）。树文本读不到的画面（canvas / 图片）才需要' }),
+        Type.Boolean({
+          description: '同时返回窗口截屏（默认 false）。树文本读不到的画面（canvas / 图片）才需要',
+        }),
       ),
     }),
     execute: async (params, ctx) => {
@@ -379,7 +413,9 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
 
   /** 动作类工具共用参数（app + 目标寻址）。 */
   const appParam = Type.String({ description: '应用名或 bundle id' });
-  const elementIndexParam = Type.Number({ description: '元素索引（来自最近一次 computer_get_app_state 树文本行首数字）' });
+  const elementIndexParam = Type.Number({
+    description: '元素索引（来自最近一次 computer_get_app_state 树文本行首数字）',
+  });
 
   const computerClick: ToolDefinition<{
     app: string;
@@ -399,19 +435,33 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       y: Type.Optional(Type.Number({ description: '窗口坐标 Y（只与最近一帧截屏对应）' })),
       mouse_button: Type.Optional(Type.String({ description: 'left（默认）/ right' })),
       click_count: Type.Optional(Type.Number({ description: '点击次数（默认 1，双击 2）' })),
-      modifiers: Type.Optional(Type.String({ description: '修饰键，逗号分隔：cmd / ctrl / alt / shift' })),
+      modifiers: Type.Optional(
+        Type.String({ description: '修饰键，逗号分隔：cmd / ctrl / alt / shift' }),
+      ),
     }),
     execute: async (params, ctx) => {
-      const at = params.element_index !== undefined ? `元素 ${params.element_index}` : `(${params.x},${params.y})`;
+      const at =
+        params.element_index !== undefined
+          ? `元素 ${params.element_index}`
+          : `(${params.x},${params.y})`;
       ctx.progress(`正在点击 ${params.app} 的 ${at}`);
-      return invoke('click', { app: params.app, ...targetOf(params), ...clickExtras(params) }, ctx, {
-        approval: { action: `点击 ${at}`, app: params.app },
-        label: `对 ${params.app} 的 ${at} 的点击`,
-      });
+      return invoke(
+        'click',
+        { app: params.app, ...targetOf(params), ...clickExtras(params) },
+        ctx,
+        {
+          approval: { action: `点击 ${at}`, app: params.app },
+          label: `对 ${params.app} 的 ${at} 的点击`,
+        },
+      );
     },
   };
 
-  const computerPerformAction: ToolDefinition<{ app: string; element_index: number; action: string }> = {
+  const computerPerformAction: ToolDefinition<{
+    app: string;
+    element_index: number;
+    action: string;
+  }> = {
     name: 'computer_perform_action',
     description: `对元素执行一个无障碍次级动作（来自树文本元素的 Secondary Actions，如 show menu / confirm / press）。${ADDRESS_RULE}${OBSERVE_RULE}${SCOPE_RULE}`,
     parameters: Type.Object({
@@ -421,10 +471,15 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     execute: async (params, ctx) => {
       ctx.progress(`正在对 ${params.app} 的元素 ${params.element_index} 执行 ${params.action}`);
-      return invoke('performSecondaryAction', { app: params.app, elementIndex: params.element_index, action: params.action }, ctx, {
-        approval: { action: `执行动作 ${params.action}`, app: params.app },
-        label: `对 ${params.app} 的元素 ${params.element_index} 的 ${params.action}`,
-      });
+      return invoke(
+        'performSecondaryAction',
+        { app: params.app, elementIndex: params.element_index, action: params.action },
+        ctx,
+        {
+          approval: { action: `执行动作 ${params.action}`, app: params.app },
+          label: `对 ${params.app} 的元素 ${params.element_index} 的 ${params.action}`,
+        },
+      );
     },
   };
 
@@ -448,10 +503,20 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     execute: async (params, ctx) => {
       ctx.progress(`正在对 ${params.app} ${params.direction} 滚动`);
-      return invoke('scroll', { app: params.app, ...targetOf(params), direction: params.direction, ...(params.pages !== undefined ? { pages: params.pages } : {}) }, ctx, {
-        approval: { action: '滚动内容', app: params.app },
-        label: `${params.app} 的滚动`,
-      });
+      return invoke(
+        'scroll',
+        {
+          app: params.app,
+          ...targetOf(params),
+          direction: params.direction,
+          ...(params.pages !== undefined ? { pages: params.pages } : {}),
+        },
+        ctx,
+        {
+          approval: { action: '滚动内容', app: params.app },
+          label: `${params.app} 的滚动`,
+        },
+      );
     },
   };
 
@@ -516,16 +581,32 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       ctx.progress(`正在向 ${params.app} 输入文本（${params.text.length} 字符）`);
       const result = await invoke(
         'typeText',
-        { app: params.app, text: params.text, ...(params.element_index !== undefined ? { elementIndex: params.element_index } : {}) },
+        {
+          app: params.app,
+          text: params.text,
+          ...(params.element_index !== undefined ? { elementIndex: params.element_index } : {}),
+        },
         ctx,
-        { approval: { action: `输入文本（${params.text.length} 字符，不回显）`, app: params.app }, label: `${params.app} 的文本输入` },
+        {
+          approval: { action: `输入文本（${params.text.length} 字符，不回显）`, app: params.app },
+          label: `${params.app} 的文本输入`,
+        },
       );
       // sensitiveParams：审批卡 / 日志 / 步骤记录里的 text 全部脱敏（硬约束）。
-      return { ...result, sensitiveParams: ['text'], content: maskText(result.content, params.text) };
+      return {
+        ...result,
+        sensitiveParams: ['text'],
+        content: maskText(result.content, params.text),
+      };
     },
   };
 
-  const computerKey: ToolDefinition<{ app: string; key: string; repeat?: number; hold_seconds?: number }> = {
+  const computerKey: ToolDefinition<{
+    app: string;
+    key: string;
+    repeat?: number;
+    hold_seconds?: number;
+  }> = {
     name: 'computer_key',
     description: `按一个键或组合键弦（如 "return"、"cmd+a"、"shift+arrowdown"）。后台注入。${OBSERVE_RULE}${SCOPE_RULE}`,
     parameters: Type.Object({
@@ -537,10 +618,20 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     execute: async (params, ctx) => {
       ctx.progress(`正在对 ${params.app} 按键 ${params.key}`);
       const method: ComputerInvokeMethod = params.key.includes('+') ? 'hotkey' : 'pressKey';
-      return invoke(method, { app: params.app, key: params.key, ...(params.repeat !== undefined ? { repeat: params.repeat } : {}), ...(params.hold_seconds !== undefined ? { holdSeconds: params.hold_seconds } : {}) }, ctx, {
-        approval: { action: `按键 ${params.key}`, app: params.app },
-        label: `${params.app} 的按键 ${params.key}`,
-      });
+      return invoke(
+        method,
+        {
+          app: params.app,
+          key: params.key,
+          ...(params.repeat !== undefined ? { repeat: params.repeat } : {}),
+          ...(params.hold_seconds !== undefined ? { holdSeconds: params.hold_seconds } : {}),
+        },
+        ctx,
+        {
+          approval: { action: `按键 ${params.key}`, app: params.app },
+          label: `${params.app} 的按键 ${params.key}`,
+        },
+      );
     },
   };
 
@@ -554,11 +645,24 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     execute: async (params, ctx) => {
       ctx.progress(`正在向 ${params.app} 粘贴文本（${params.text.length} 字符）`);
-      const result = await invoke('pasteText', { app: params.app, text: params.text, ...(params.format !== undefined ? { format: params.format } : {}) }, ctx, {
-        approval: { action: `粘贴文本（${params.text.length} 字符，不回显）`, app: params.app },
-        label: `${params.app} 的粘贴`,
-      });
-      return { ...result, sensitiveParams: ['text'], content: maskText(result.content, params.text) };
+      const result = await invoke(
+        'pasteText',
+        {
+          app: params.app,
+          text: params.text,
+          ...(params.format !== undefined ? { format: params.format } : {}),
+        },
+        ctx,
+        {
+          approval: { action: `粘贴文本（${params.text.length} 字符，不回显）`, app: params.app },
+          label: `${params.app} 的粘贴`,
+        },
+      );
+      return {
+        ...result,
+        sensitiveParams: ['text'],
+        content: maskText(result.content, params.text),
+      };
     },
   };
 
@@ -572,17 +676,27 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     execute: async (params, ctx) => {
       ctx.progress(`正在设置 ${params.app} 元素 ${params.element_index} 的值`);
-      const result = await invoke('setValue', { app: params.app, elementIndex: params.element_index, value: params.value }, ctx, {
-        approval: { action: `设置元素 ${params.element_index} 的值（不回显）`, app: params.app },
-        label: `${params.app} 元素 ${params.element_index} 的赋值`,
-      });
-      return { ...result, sensitiveParams: ['value'], content: maskText(result.content, params.value) };
+      const result = await invoke(
+        'setValue',
+        { app: params.app, elementIndex: params.element_index, value: params.value },
+        ctx,
+        {
+          approval: { action: `设置元素 ${params.element_index} 的值（不回显）`, app: params.app },
+          label: `${params.app} 元素 ${params.element_index} 的赋值`,
+        },
+      );
+      return {
+        ...result,
+        sensitiveParams: ['value'],
+        content: maskText(result.content, params.value),
+      };
     },
   };
 
   const computerStop: ToolDefinition<{ reason?: string }> = {
     name: 'computer_stop',
-    description: '结束当前计算机操控会话（释放对桌面输入的占用）。完成操控任务后调用；用户也可以随时从界面上的「停止操控」按钮停止。',
+    description:
+      '结束当前计算机操控会话（释放对桌面输入的占用）。完成操控任务后调用；用户也可以随时从界面上的「停止操控」按钮停止。',
     parameters: Type.Object({
       reason: Type.Optional(Type.String({ description: '停止原因（便于说明）' })),
     }),
@@ -618,12 +732,20 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
 }
 
 /** 索引寻址或坐标兜底的公共映射。 */
-function targetOf(params: { element_index?: number; x?: number; y?: number }): Record<string, unknown> {
+function targetOf(params: {
+  element_index?: number;
+  x?: number;
+  y?: number;
+}): Record<string, unknown> {
   if (params.element_index !== undefined) return { elementIndex: params.element_index };
   return { x: params.x, y: params.y };
 }
 
-function clickExtras(params: { mouse_button?: string; click_count?: number; modifiers?: string }): Record<string, unknown> {
+function clickExtras(params: {
+  mouse_button?: string;
+  click_count?: number;
+  modifiers?: string;
+}): Record<string, unknown> {
   const extras: Record<string, unknown> = {};
   if (params.mouse_button !== undefined) extras.mouseButton = params.mouse_button;
   if (params.click_count !== undefined) extras.clickCount = params.click_count;

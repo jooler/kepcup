@@ -51,10 +51,10 @@ export function projectConnectionSetsOf(
  * 一次读取某会话的项目连接授权（非项目会话 / 读取失败外的空值 = 空集）。
  * 与 `effectivePluginIds` 一样由调用方（orchestrator / 服务层）在 run 开头读一次。
  */
-export function projectConnectionsFor(
-  projects: { pluginConnectionsOf(conversationId: string): ProjectPluginConnection[] },
+export async function projectConnectionsFor(
+  projects: { pluginConnectionsOf(conversationId: string): Promise<ProjectPluginConnection[]> },
   conversationId: string | null,
-): ProjectConnectionSets {
+): Promise<ProjectConnectionSets> {
   if (conversationId === null) return EMPTY_PROJECT_CONNECTIONS;
-  return projectConnectionSetsOf(projects.pluginConnectionsOf(conversationId));
+  return projectConnectionSetsOf(await projects.pluginConnectionsOf(conversationId));
 }

@@ -18,6 +18,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D147 P1 发前必检新消息（todo/bot-speech-model.md §3.4 / §5 P1）：
  * 1. turn_end 边界拦截：新用户消息到达时拦截草稿，模型重写 / 补充 / skip_reply；下轮不重发
@@ -63,10 +65,7 @@ describe('P1 pre-send new message check (§3.4)', () => {
       .replyText('好的，我帮你订周三会议室。');
     llm.script('mock-main', [
       draftStep,
-      step()
-        .inTurn()
-        .expect(isTurnRequestWith('改到周四'))
-        .replyText('明白，改订周四会议室。'),
+      step().inTurn().expect(isTurnRequestWith('改到周四')).replyText('明白，改订周四会议室。'),
     ]);
 
     const [m1] = await sendBatch(core, conv.id, ['订周三会议室']);
@@ -217,7 +216,7 @@ describe('P1 pre-send new message check (§3.4)', () => {
     const bot = await makeBot(core, '小稳');
     const conv = await openDirect(core, bot.id);
 
-    stack.core.services.schedules!.createOnce({
+    await stack.core.services.schedules!.createOnce({
       botId: bot.id,
       conversationId: conv.id,
       runAt: clock.now() + 30_000,
@@ -247,7 +246,7 @@ describe('P1 pre-send new message check (§3.4)', () => {
     // Wait deterministically until the schedule job fires into the mailbox buffer
     await waitFor(
       () => {
-        const row = stack.core.services.mainDb!
+        const row = rawMain(stack.core.services)
           .prepare('select last_fired_at from schedules where bot_id = ?')
           .get(bot.id) as { last_fired_at: number | null } | undefined;
         return row?.last_fired_at !== null && row?.last_fired_at !== undefined ? true : null;
@@ -284,7 +283,9 @@ describe('P1 pre-send new message check (§3.4)', () => {
 
     const aEpisodeHold = step()
       .inTurn()
-      .expect((r) => systemText(r).includes('名字：阿甲') && r.lastUserText().includes('@阿甲 看一眼'))
+      .expect(
+        (r) => systemText(r).includes('名字：阿甲') && r.lastUserText().includes('@阿甲 看一眼'),
+      )
       .hold()
       .replyText('阿甲初版意见');
 
@@ -292,18 +293,24 @@ describe('P1 pre-send new message check (§3.4)', () => {
       // Lead initiates episode by @ing 阿甲 and 阿乙
       step()
         .inTurn()
-        .expect((r) => systemText(r).includes('名字：阿领') && r.lastUserText().includes('讨论一下'))
+        .expect(
+          (r) => systemText(r).includes('名字：阿领') && r.lastUserText().includes('讨论一下'),
+        )
         .replyText('@阿甲 看一眼；@阿乙 准备补充'),
       aEpisodeHold,
       // Turn 2 after absorbing same-episode @ from 阿乙
       step()
         .inTurn()
-        .expect((r) => systemText(r).includes('名字：阿甲') && r.lastUserText().includes('补充一点'))
+        .expect(
+          (r) => systemText(r).includes('名字：阿甲') && r.lastUserText().includes('补充一点'),
+        )
         .replyText('阿甲综合补充回复'),
       // 阿乙 sends another @阿甲 in the same episode while 阿甲 is held
       step()
         .inTurn()
-        .expect((r) => systemText(r).includes('名字：阿乙') && r.lastUserText().includes('准备补充'))
+        .expect(
+          (r) => systemText(r).includes('名字：阿乙') && r.lastUserText().includes('准备补充'),
+        )
         .replyText('@阿甲 我补充一点细节'),
     ]);
 
@@ -326,7 +333,9 @@ describe('P1 pre-send new message check (§3.4)', () => {
       project.id,
       (m) => m.senderBotId === a.id && m.content.text === '阿甲综合补充回复',
     );
-    const aRuns = (await listRuns(core, project.id)).filter((r) => r.botId === a.id && r.loopType === 'turn');
+    const aRuns = (await listRuns(core, project.id)).filter(
+      (r) => r.botId === a.id && r.loopType === 'turn',
+    );
     expect(aRuns).toHaveLength(1);
     const aRun: Run = aRuns[0]!;
     expect(aRun.episodeId).toBeTruthy();
@@ -387,15 +396,12 @@ describe('P1 pre-send new message check (§3.4)', () => {
       .replyToolCall('send_message', { text: '任务里正常发出的消息' });
     llm.script('mock-main', [
       // Turn 1 starts a task and holds nothing until task starts; hold turn's final reply so turn mailbox stays busy
-      step()
-        .inTurn()
-        .expect(isTurnRequestWith('执行任务并回复'))
-        .replyToolCall('start_task', {
-          title: '任务发消息',
-          instruction: 'TASK-SEND 发送',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isTurnRequestWith('执行任务并回复')).replyToolCall('start_task', {
+        title: '任务发消息',
+        instruction: 'TASK-SEND 发送',
+        source_message_ids: [],
+        writes: false,
+      }),
       step()
         .inTurn()
         .expect((r) => JSON.stringify(r.body.messages).includes('task_id'))
@@ -416,7 +422,9 @@ describe('P1 pre-send new message check (§3.4)', () => {
     // Wait until turn post-tool request is held so turn mailbox IS running, and task request is held too
     await waitFor(
       () =>
-        llm.requestsFor('mock-main').some((r) => JSON.stringify(r.body.messages).includes('task_id')) &&
+        llm
+          .requestsFor('mock-main')
+          .some((r) => JSON.stringify(r.body.messages).includes('task_id')) &&
         llm.requestsFor('mock-main').some((r) => r.lastUserText().includes('TASK-SEND'))
           ? true
           : null,
@@ -450,7 +458,7 @@ describe('P1 pre-send new message check (§3.4)', () => {
     const bot = await makeBot(core, '阿时');
     const conv = await openDirect(core, bot.id);
 
-    stack.core.services.schedules!.createOnce({
+    await stack.core.services.schedules!.createOnce({
       botId: bot.id,
       conversationId: conv.id,
       runAt: clock.now() + 30_000,
@@ -487,9 +495,9 @@ describe('P1 pre-send new message check (§3.4)', () => {
     expect(reply.content).not.toMatchObject({ scheduleTitle: '晨间扫描' });
     const turns = (await listRuns(core, conv.id)).filter((run) => run.loopType === 'turn');
     expect(turns).toHaveLength(1);
-    const absorbed = stack.core.services.domain!.runs
-      .stepsFor(turns[0]!.id)
-      .some((row) => (row.payload as { event?: string }).event === 'pre_send_absorbed');
+    const absorbed = (await stack.core.services.domain!.runs.stepsFor(turns[0]!.id)).some(
+      (row) => (row.payload as { event?: string }).event === 'pre_send_absorbed',
+    );
     expect(absorbed).toBe(true);
   }, 20_000);
 

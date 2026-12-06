@@ -33,9 +33,11 @@ async function start(principals?: { describe(id: string): { name: string } | nul
   stacks.push(stack);
   const core = stack.core;
   const bot = await makeBot(core, '快照对象');
-  const conversation = core.services.domain!.conversations.openDirect(bot.id, {
-    ownerPrincipalId: PR_A,
-  }).conversation;
+  const conversation = (
+    await core.services.domain!.conversations.openDirect(bot.id, {
+      ownerPrincipalId: PR_A,
+    })
+  ).conversation;
   return { stack, core, botId: bot.id, conversationId: conversation.id };
 }
 
@@ -45,7 +47,10 @@ async function sendAs(
   principalId: string | undefined,
 ): Promise<Message> {
   const send = () =>
-    core.services.appMethods['messages.send']!.handle({ conversationId, text: `来自 ${principalId}` });
+    core.services.appMethods['messages.send']!.handle({
+      conversationId,
+      text: `来自 ${principalId}`,
+    });
   const sent = (await (principalId === undefined ? send() : withCaller({ principalId }, send))) as {
     message: Message;
   };
@@ -60,9 +65,9 @@ describe('sender_name 快照（62.11 C4，T6 修复）', () => {
     const message = await sendAs(core, conversationId, PR_A);
     expect(message.senderPrincipalId).toBe(PR_A);
     expect(message.senderName).toBe(NAME_A);
-    const row = core.services.mainDb!
-      .prepare('select sender_name from messages where id = ?')
-      .get(message.id) as { sender_name: string | null };
+    const row = (await core.services
+      .mainDb!.prepare('select sender_name from messages where id = ?')
+      .get(message.id)) as { sender_name: string | null };
     expect(row.sender_name).toBe(NAME_A);
     // messages.list 读出的形状同样带快照。
     const listed = (await withCaller({ principalId: PR_A }, () =>
@@ -76,24 +81,26 @@ describe('sender_name 快照（62.11 C4，T6 修复）', () => {
       describe: (id) => (id === 'pr_ghost' ? null : { name: '' }),
     });
     // 未知主体（目录 describe 不到）用它自己的直聊发（资格过、快照 null）。
-    const ghostDirect = core.services.domain!.conversations.openDirect(botId, {
-      ownerPrincipalId: 'pr_ghost',
-    }).conversation;
+    const ghostDirect = (
+      await core.services.domain!.conversations.openDirect(botId, {
+        ownerPrincipalId: 'pr_ghost',
+      })
+    ).conversation;
     const ghost = await sendAs(core, ghostDirect.id, 'pr_ghost');
     expect(ghost.senderPrincipalId).toBe('pr_ghost');
-    expect((ghost.senderName ?? null)).toBeNull();
+    expect(ghost.senderName ?? null).toBeNull();
     const blank = await sendAs(core, conversationId, PR_A); // 目录返回空名
-    expect((blank.senderName ?? null)).toBeNull();
+    expect(blank.senderName ?? null).toBeNull();
   });
 
   it('无目录（单用户缺省）：调用者在但快照 null = 现状', async () => {
     const { core, conversationId } = await start();
     const message = await sendAs(core, conversationId, PR_A);
     expect(message.senderPrincipalId).toBe(PR_A);
-    expect((message.senderName ?? null)).toBeNull();
-    const row = core.services.mainDb!
-      .prepare('select sender_name from messages where id = ?')
-      .get(message.id) as { sender_name: string | null };
+    expect(message.senderName ?? null).toBeNull();
+    const row = (await core.services
+      .mainDb!.prepare('select sender_name from messages where id = ?')
+      .get(message.id)) as { sender_name: string | null };
     expect(row.sender_name).toBeNull();
   });
 });

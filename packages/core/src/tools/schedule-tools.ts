@@ -21,19 +21,19 @@ export interface ScheduleToolFacade {
     origin: ScheduleOrigin;
     /** 62.11 C13：归属主体（当前运行主体）。缺省 / null = 单用户现状。 */
     ownerPrincipalId?: string | null;
-  }): Schedule;
+  }): Promise<Schedule>;
   /** Validates a `when` without creating (butler routines, D80); throws on invalid. */
   validateWhen(when: string, timezone?: string | null): unknown;
   /** 「每个工作日 09:00」 */
   describeWhen(row: Pick<Schedule, 'kind' | 'runAt' | 'cron' | 'timezone'>): string;
   /** Proactive switch off / first fire in quiet hours (D80). */
-  fireabilityWarnings(row: Schedule): string[];
-  listForBotInConversation(botId: string, conversationId: string): Schedule[];
+  fireabilityWarnings(row: Schedule): Promise<string[]>;
+  listForBotInConversation(botId: string, conversationId: string): Promise<Schedule[]>;
   cancelOwn(
     botId: string,
     scheduleId: string,
     ownerPrincipalId?: string | null,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   /** offer_schedule (D80): posts the offer card after the host checks. */
   createOffer(input: {
     botId: string;
@@ -43,11 +43,11 @@ export interface ScheduleToolFacade {
     title: string;
     note: string;
     question: string;
-  }): { ok: boolean; message: string };
+  }): Promise<{ ok: boolean; message: string }>;
   /** `<schedules>` context section (D80 §3.4); '' = nothing to say. */
-  contextSection(botId: string, conversationId: string): string;
+  contextSection(botId: string, conversationId: string): Promise<string>;
   /** Display title of a schedule (scheduled-turn reply tag). */
-  displayTitle(scheduleId: string): string | null;
+  displayTitle(scheduleId: string): Promise<string | null>;
 }
 
 function describeSchedule(schedule: Schedule, facade: ScheduleToolFacade): string {
@@ -65,8 +65,10 @@ function describeSchedule(schedule: Schedule, facade: ScheduleToolFacade): strin
 
 const WHEN_DESCRIPTION =
   'ISO 8601 时间（如 2026-10-09T09:00:00+08:00，一次性）或 cron 表达式（如 "0 9 * * 1-5"，周期，按 timezone 计，默认用户本地时区）。时间在过去会被拒绝。';
-const TITLE_DESCRIPTION = '给用户看的短名（2~12 个字，如「工作日早报」「周报提醒」），显示在卡片和消息标签上';
-const NOTE_DESCRIPTION = '到点时你会看到这段话：写清到时要做什么（如「提醒用户整理本周周报，问要不要帮忙起草」）';
+const TITLE_DESCRIPTION =
+  '给用户看的短名（2~12 个字，如「工作日早报」「周报提醒」），显示在卡片和消息标签上';
+const NOTE_DESCRIPTION =
+  '到点时你会看到这段话：写清到时要做什么（如「提醒用户整理本周周报，问要不要帮忙起草」）';
 
 export function buildScheduleTools(input: {
   identity: RunIdentity;
@@ -104,14 +106,16 @@ export function buildScheduleTools(input: {
       note: Type.String({ description: NOTE_DESCRIPTION }),
       title: Type.Optional(Type.String({ description: TITLE_DESCRIPTION })),
       timezone: Type.Optional(
-        Type.String({ description: 'cron 表达式使用的 IANA 时区，如 Asia/Shanghai；一次性任务无需填写' }),
+        Type.String({
+          description: 'cron 表达式使用的 IANA 时区，如 Asia/Shanghai；一次性任务无需填写',
+        }),
       ),
     }),
     execute: async (params) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
       try {
-        const created = schedule.createFromWhen({
+        const created = await schedule.createFromWhen({
           botId: ctx.botId,
           conversationId: ctx.conversationId,
           when: params.when,
@@ -122,7 +126,7 @@ export function buildScheduleTools(input: {
           ...(owner !== null ? { ownerPrincipalId: owner } : {}),
         });
         const kind = created.kind === 'cron' ? '周期' : '一次性';
-        const warnings = schedule.fireabilityWarnings(created);
+        const warnings = await schedule.fireabilityWarnings(created);
         return {
           ok: true,
           content: [
@@ -147,7 +151,7 @@ export function buildScheduleTools(input: {
     execute: async (_params, toolCtx) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const rows = schedule.listForBotInConversation(ctx.botId, ctx.conversationId);
+      const rows = await schedule.listForBotInConversation(ctx.botId, ctx.conversationId);
       if (rows.length === 0) return { ok: true, content: '当前对话没有有效的定时任务。' };
       // Task notes can originate from user/web material — the literal closing
       // tag inside a note must not close the boundary (BR-P10-007, BR-P09-004).
@@ -167,7 +171,7 @@ export function buildScheduleTools(input: {
     execute: async (params) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const outcome = schedule.cancelOwn(ctx.botId, params.schedule_id, owner);
+      const outcome = await schedule.cancelOwn(ctx.botId, params.schedule_id, owner);
       return outcome.ok
         ? { ok: true, content: outcome.message }
         : { ok: false, content: outcome.message, errorCode: 'NOT_FOUND' };
@@ -185,7 +189,13 @@ export function buildScheduleTools(input: {
 export function buildOfferScheduleTool(input: {
   identity: RunIdentity;
   schedule: ScheduleToolFacade;
-}): ToolDefinition<{ when: string; title: string; note: string; question: string; timezone?: string }> {
+}): ToolDefinition<{
+  when: string;
+  title: string;
+  note: string;
+  question: string;
+  timezone?: string;
+}> {
   const { identity, schedule } = input;
   return {
     name: 'offer_schedule',
@@ -198,14 +208,20 @@ export function buildOfferScheduleTool(input: {
       question: Type.String({
         description: '卡片上的一句自然的问话，带上具体时间，如「要我明早 9 点提醒你整理周报吗？」',
       }),
-      timezone: Type.Optional(Type.String({ description: 'cron 表达式使用的 IANA 时区；一次性无需填写' })),
+      timezone: Type.Optional(
+        Type.String({ description: 'cron 表达式使用的 IANA 时区；一次性无需填写' }),
+      ),
     }),
     execute: async (params) => {
       if (identity.conversationId === null || identity.botId === null) {
-        return { ok: false, content: '当前执行没有对话上下文，无法提议定时任务', errorCode: 'INVALID_INPUT' };
+        return {
+          ok: false,
+          content: '当前执行没有对话上下文，无法提议定时任务',
+          errorCode: 'INVALID_INPUT',
+        };
       }
       try {
-        const outcome = schedule.createOffer({
+        const outcome = await schedule.createOffer({
           botId: identity.botId,
           conversationId: identity.conversationId,
           when: params.when,

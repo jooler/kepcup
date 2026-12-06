@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { openDatabase, closeDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
@@ -73,56 +74,53 @@ describe('main 0019 agent_sessions per task', () => {
     closeDatabase(db);
   });
 
-  it('one row per (bot, conversation, agent, task); non-task rows stay unique by the triple', () => {
+  it('one row per (bot, conversation, agent, task); non-task rows stay unique by the triple', async () => {
     const db = openMainDb();
     runMigrations(db, migrationsUrl('main'));
-    const store = new AgentSessionsStore(db);
-    store.upsert(row('ags_1'));
-    store.upsert(row('ags_2', { taskId: 'run_t1' }));
-    store.upsert(row('ags_3', { taskId: 'run_t2' }));
+    const store = new AgentSessionsStore(createSqliteDatabase(db));
+    await store.upsert(row('ags_1'));
+    await store.upsert(row('ags_2', { taskId: 'run_t1' }));
+    await store.upsert(row('ags_3', { taskId: 'run_t2' }));
     // Same key again: replaced, not added.
-    store.upsert(row('ags_4', { taskId: 'run_t1', agentSessionId: 'sess_new' }));
-    store.upsert(row('ags_5'));
-    expect(
-      store
-        .listByConversation('conv_a')
-        .map((r) => r.id)
-        .sort(),
-    ).toEqual(['ags_3', 'ags_4', 'ags_5']);
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', null)?.id).toBe('ags_5');
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', 'run_t1')).toMatchObject({
+    await store.upsert(row('ags_4', { taskId: 'run_t1', agentSessionId: 'sess_new' }));
+    await store.upsert(row('ags_5'));
+    expect((await store.listByConversation('conv_a')).map((r) => r.id).sort()).toEqual([
+      'ags_3',
+      'ags_4',
+      'ags_5',
+    ]);
+    expect((await store.get('bot_a', 'conv_a', 'claude-acp', null))?.id).toBe('ags_5');
+    expect(await store.get('bot_a', 'conv_a', 'claude-acp', 'run_t1')).toMatchObject({
       id: 'ags_4',
       taskId: 'run_t1',
       agentSessionId: 'sess_new',
     });
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', 'run_tx')).toBeNull();
-    expect(
-      store
-        .listTaskSessions()
-        .map((r) => r.taskId)
-        .sort(),
-    ).toEqual(['run_t1', 'run_t2']);
+    expect(await store.get('bot_a', 'conv_a', 'claude-acp', 'run_tx')).toBeNull();
+    expect((await store.listTaskSessions()).map((r) => r.taskId).sort()).toEqual([
+      'run_t1',
+      'run_t2',
+    ]);
     closeDatabase(db);
   });
 
-  it('inheritTask moves the source row to the new task; refuses when there is nothing to move or a clash', () => {
+  it('inheritTask moves the source row to the new task; refuses when there is nothing to move or a clash', async () => {
     const db = openMainDb();
     runMigrations(db, migrationsUrl('main'));
-    const store = new AgentSessionsStore(db);
-    store.upsert(row('ags_a', { taskId: 'run_a' }));
-    store.upsert(row('ags_c', { taskId: 'run_c' }));
+    const store = new AgentSessionsStore(createSqliteDatabase(db));
+    await store.upsert(row('ags_a', { taskId: 'run_a' }));
+    await store.upsert(row('ags_c', { taskId: 'run_c' }));
 
-    const inherited = store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_a', 'run_b');
+    const inherited = await store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_a', 'run_b');
     expect(inherited).toMatchObject({ id: 'ags_a', taskId: 'run_b', agentSessionId: 'sess_ags_a' });
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', 'run_a')).toBeNull();
+    expect(await store.get('bot_a', 'conv_a', 'claude-acp', 'run_a')).toBeNull();
     // The source has no row any more.
-    expect(store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_a', 'run_d')).toBeNull();
+    expect(await store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_a', 'run_d')).toBeNull();
     // The target already has a row: both stay as they are.
-    expect(store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_b', 'run_c')).toBeNull();
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', 'run_b')?.id).toBe('ags_a');
-    expect(store.get('bot_a', 'conv_a', 'claude-acp', 'run_c')?.id).toBe('ags_c');
+    expect(await store.inheritTask('bot_a', 'conv_a', 'claude-acp', 'run_b', 'run_c')).toBeNull();
+    expect((await store.get('bot_a', 'conv_a', 'claude-acp', 'run_b'))?.id).toBe('ags_a');
+    expect((await store.get('bot_a', 'conv_a', 'claude-acp', 'run_c'))?.id).toBe('ags_c');
     // Other agents / conversations are never matched.
-    expect(store.inheritTask('bot_a', 'conv_a', 'codex-acp', 'run_b', 'run_e')).toBeNull();
+    expect(await store.inheritTask('bot_a', 'conv_a', 'codex-acp', 'run_b', 'run_e')).toBeNull();
     closeDatabase(db);
   });
 });

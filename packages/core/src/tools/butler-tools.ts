@@ -32,11 +32,17 @@ export interface BotCardLine {
 /** The slice of the host the butler tools need. */
 export interface ButlerToolFacade {
   /** Active contacts except the caller. */
-  listBots(selfBotId: string): BotCardLine[];
+  listBots(selfBotId: string): Promise<BotCardLine[]>;
   /** Submits a butler_proposal card (non-blocking); never creates anything itself. */
-  propose(identity: RunIdentity, payload: ButlerProposalPayload): { ok: boolean; message: string };
+  propose(
+    identity: RunIdentity,
+    payload: ButlerProposalPayload,
+  ): Promise<{ ok: boolean; message: string }>;
   /** Posts a route card (D70 §2.4); acting on it is the user's click. */
-  suggestRoute(identity: RunIdentity, route: RouteSuggestion): { ok: boolean; message: string };
+  suggestRoute(
+    identity: RunIdentity,
+    route: RouteSuggestion,
+  ): Promise<{ ok: boolean; message: string }>;
   /**
    * D80: checks a routine's `when` up front (ISO 8601 / cron, future, known
    * zone); null = valid, otherwise why not. Created only on confirmation.
@@ -46,7 +52,7 @@ export interface ButlerToolFacade {
    * D88: checks a proposed bot's model ref against the available chat models (the same
    * source as the Bot detail model dropdown); null = valid, otherwise why not.
    */
-  validateModelRef(ref: string): string | null;
+  validateModelRef(ref: string): Promise<string | null>;
 }
 
 /** Where the butler suggests the user's request should go (D70 §2.4). */
@@ -80,7 +86,9 @@ export const proposedBotSchema = Type.Object(
     name: Type.String({ description: 'Bot 的名字（简短，2~8 个字为宜）' }),
     bio: Type.String({ description: '一句话简介：它是谁、帮用户做什么' }),
     expertise: Type.String({ description: '擅长的领域' }),
-    responsibilities: Type.String({ description: '具体负责哪些事（项目组里据此判断「归不归我」）' }),
+    responsibilities: Type.String({
+      description: '具体负责哪些事（项目组里据此判断「归不归我」）',
+    }),
     reason: Type.String({ description: '为什么用户需要它（基于用户说过的情况，展示在提议卡上）' }),
     routines: Type.Optional(
       Type.Array(proposedRoutineSchema, {
@@ -144,17 +152,18 @@ function cleanRoutines(
 }
 
 /** Normalizes + validates proposed bots; returns an error text or the clean list. */
-export function cleanProposedBots(
+export async function cleanProposedBots(
   raw: ProposedBotParams[],
   validateWhen: ButlerToolFacade['validateRoutineWhen'],
   validateModel: ButlerToolFacade['validateModelRef'],
-): string | ButlerProposedBot[] {
+): Promise<string | ButlerProposedBot[]> {
   const bots: ButlerProposedBot[] = [];
   const seen = new Set<string>();
   for (const [index, item] of raw.entries()) {
     const name = item.name.trim();
     if (name.length === 0) return `第 ${index + 1} 个 Bot 缺少名字`;
-    if (name.length > NAME_MAX_CHARS) return `第 ${index + 1} 个 Bot 的名字太长（≤ ${NAME_MAX_CHARS} 字）`;
+    if (name.length > NAME_MAX_CHARS)
+      return `第 ${index + 1} 个 Bot 的名字太长（≤ ${NAME_MAX_CHARS} 字）`;
     if (seen.has(name)) return `Bot 名字「${name}」重复了`;
     seen.add(name);
     const responsibilities = item.responsibilities.trim();
@@ -163,7 +172,7 @@ export function cleanProposedBots(
     if (typeof routines === 'string') return routines;
     const model = (item.model ?? '').trim();
     if (model.length > 0) {
-      const error = validateModel(model);
+      const error = await validateModel(model);
       if (error !== null) return `「${name}」的模型不可用：${error}`;
     }
     bots.push({
@@ -199,7 +208,7 @@ export function buildListBotsTool(input: {
       '列出用户通讯录里的其他 Bot 名片（id、名字、简介、擅长、职责），只读。需要知道某个 Bot 的 bot_id、或判断某件事该交给谁时使用；不要凭记忆编造 bot_id。',
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async () => {
-      const cards = butler.listBots(identity.botId ?? '');
+      const cards = await butler.listBots(identity.botId ?? '');
       if (cards.length === 0) return { ok: true, content: '通讯录里还没有其他 Bot。' };
       const lines = cards.map(
         (card) =>
@@ -226,10 +235,16 @@ function buildSuggestRouteTool(identity: RunIdentity, butler: ButlerToolFacade):
       '卡片本身就是这一轮的答复：调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object(
       {
-        route: Type.Union([Type.Literal('bot'), Type.Literal('project'), Type.Literal('delegate')], {
-          description: 'bot=直聊某个 Bot；project=去已有的项目组；delegate=由你转交并把结果贴回这里',
-        }),
-        bot_id: Type.Optional(Type.String({ description: 'route 为 bot / delegate 时的目标 bot_id' })),
+        route: Type.Union(
+          [Type.Literal('bot'), Type.Literal('project'), Type.Literal('delegate')],
+          {
+            description:
+              'bot=直聊某个 Bot；project=去已有的项目组；delegate=由你转交并把结果贴回这里',
+          },
+        ),
+        bot_id: Type.Optional(
+          Type.String({ description: 'route 为 bot / delegate 时的目标 bot_id' }),
+        ),
         conversation_id: Type.Optional(
           Type.String({ description: 'route 为 project 时的已有项目组会话 id' }),
         ),
@@ -255,7 +270,7 @@ function buildSuggestRouteTool(identity: RunIdentity, butler: ButlerToolFacade):
         return invalid('route 为 delegate 时需要 task：一句话说明要转交的事');
       }
       return submitted(
-        butler.suggestRoute(identity, {
+        await butler.suggestRoute(identity, {
           kind: params.route,
           ...(params.bot_id?.trim() ? { botId: params.bot_id.trim() } : {}),
           ...(params.conversation_id?.trim()
@@ -297,14 +312,14 @@ export function buildButlerTools(input: {
           `组队提议需要 ${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个 Bot；只需要一个时用 propose_bot。`,
         );
       }
-      const bots = cleanProposedBots(
+      const bots = await cleanProposedBots(
         params.bots,
         (when, tz) => butler.validateRoutineWhen(when, tz),
         (ref) => butler.validateModelRef(ref),
       );
       if (typeof bots === 'string') return invalid(bots);
       return submitted(
-        butler.propose(identity, {
+        await butler.propose(identity, {
           proposalType: 'bots',
           bots,
           note: (params.note ?? '').trim().slice(0, FIELD_MAX_CHARS),
@@ -325,14 +340,14 @@ export function buildButlerTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) => {
-      const bots = cleanProposedBots(
+      const bots = await cleanProposedBots(
         [params.bot],
         (when, tz) => butler.validateRoutineWhen(when, tz),
         (ref) => butler.validateModelRef(ref),
       );
       if (typeof bots === 'string') return invalid(bots);
       return submitted(
-        butler.propose(identity, {
+        await butler.propose(identity, {
           proposalType: 'bot',
           bots,
           note: (params.note ?? '').trim().slice(0, FIELD_MAX_CHARS),
@@ -354,12 +369,16 @@ export function buildButlerTools(input: {
     parameters: Type.Object(
       {
         title: Type.String({ description: '项目组名称' }),
-        goal: Type.String({ description: '项目目标：主要处理什么事务、要达成什么（成员会以此了解自己的定位）' }),
+        goal: Type.String({
+          description: '项目目标：主要处理什么事务、要达成什么（成员会以此了解自己的定位）',
+        }),
         lead_bot_id: Type.String({ description: '负责人的 bot_id（必须是 member_bot_ids 之一）' }),
         member_bot_ids: Type.Array(Type.String(), {
           description: '成员 bot_id（至少 2 个，含负责人；不含管家）',
         }),
-        reason: Type.Optional(Type.String({ description: '为什么需要这个项目组（展示在提议卡上）' })),
+        reason: Type.Optional(
+          Type.String({ description: '为什么需要这个项目组（展示在提议卡上）' }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -376,7 +395,7 @@ export function buildButlerTools(input: {
       if (lead.length === 0) return invalid('缺少负责人（lead_bot_id）');
       if (!members.includes(lead)) return invalid('负责人必须在成员列表（member_bot_ids）里');
       return submitted(
-        butler.propose(identity, {
+        await butler.propose(identity, {
           proposalType: 'project',
           title: title.slice(0, NAME_MAX_CHARS),
           goal: goal.slice(0, FIELD_MAX_CHARS),

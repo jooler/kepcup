@@ -75,8 +75,8 @@ async function skipSetupPath(core: TestStack['core'], conversationId: string): P
   await core.rpc.call('bots.interview.answerPath', { conversationId, path: null });
 }
 
-function questionCards(core: TestStack['core'], conversationId: string): Message[] {
-  return (core.services.domain!.messages.list(conversationId, { limit: 200 }) as Message[]).filter(
+async function questionCards(core: TestStack['core'], conversationId: string): Promise<Message[]> {
+  return (await core.services.domain!.messages.list(conversationId, { limit: 200 })).filter(
     (m) =>
       m.kind === 'system_event' && 'event' in m.content && m.content.event === 'bot_setup_question',
   );
@@ -181,10 +181,10 @@ describe('conversational bot setup (interview)', () => {
     expect(card.seq).toBeGreaterThan(ack.seq);
 
     // terminate 生效：问题卡片之后没有 finalText 气泡（ack 是最后一条 bot 消息）。
-    const all = core.services.domain!.messages.list(conversationId, { limit: 200 }) as Message[];
+    const all = await core.services.domain!.messages.list(conversationId, { limit: 200 });
     const afterCard = all.filter((m) => m.seq > card.seq && m.senderBotId === bot.id);
     expect(afterCard).toHaveLength(0);
-    expect(questionCards(core, conversationId)).toHaveLength(2); // 固定首问 + 这一问
+    expect(await questionCards(core, conversationId)).toHaveLength(2); // 固定首问 + 这一问
   }, 20_000);
 
   it('ask_question refuses to ask beyond the question cap and the bot wraps up instead', async () => {
@@ -193,7 +193,7 @@ describe('conversational bot setup (interview)', () => {
     // interview.start 已发 1 张固定首问卡；再注入 4 张凑满上限（共 5）。
     const messages = core.services.domain!.messages;
     for (let i = 0; i < 4; i++) {
-      messages.append({
+      await messages.append({
         conversationId,
         senderType: 'system',
         kind: 'system_event',
@@ -202,7 +202,7 @@ describe('conversational bot setup (interview)', () => {
         options: ['a', 'b'],
       });
     }
-    expect(questionCards(core, conversationId)).toHaveLength(5);
+    expect(await questionCards(core, conversationId)).toHaveLength(5);
 
     llm.script('mock-main', [
       step().replyToolCall('ask_question', { question: '还想再问一个', options: ['x', 'y'] }),
@@ -213,7 +213,7 @@ describe('conversational bot setup (interview)', () => {
     await waitForRun(core, conversationId, 'completed');
 
     // 被拒后没有新问题卡片（仍是 5 张，最后一张是注入的「问题 5」）。
-    const cards = questionCards(core, conversationId);
+    const cards = await questionCards(core, conversationId);
     expect(cards).toHaveLength(5);
     expect(cards.at(-1)).toMatchObject({ content: { text: '问题 5' } });
   }, 20_000);
@@ -426,9 +426,9 @@ describe('conversational bot setup (interview)', () => {
     };
     expect(again.conversationId).toBe(conversationId);
 
-    const all = core.services.domain!.messages.list(conversationId, { limit: 200 }) as Message[];
+    const all = await core.services.domain!.messages.list(conversationId, { limit: 200 });
     expect(all.filter((m) => m.senderBotId === bot.id && m.kind === 'text')).toHaveLength(1);
-    expect(questionCards(core, conversationId)).toHaveLength(1);
+    expect(await questionCards(core, conversationId)).toHaveLength(1);
   }, 20_000);
 
   it('answering after the interview has finished is rejected instead of dropping a hidden message', async () => {
@@ -456,7 +456,7 @@ describe('conversational bot setup (interview)', () => {
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
 
     // 拒绝即完全不落库：没有隐藏消息，也没有幽灵 run（首答 + 目录决定共 2 条）。
-    const all = core.services.domain!.messages.list(conversationId, { limit: 200 }) as Message[];
+    const all = await core.services.domain!.messages.list(conversationId, { limit: 200 });
     expect(all.filter((m) => m.senderType === 'user')).toHaveLength(2);
   }, 20_000);
 

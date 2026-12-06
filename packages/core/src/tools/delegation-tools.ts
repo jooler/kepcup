@@ -13,7 +13,11 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
  * 结果（或答复）以内部通知交给 A 转述。
  */
 
-/** The slice of the host the delegation tools need. */
+/**
+ * The slice of the host the delegation tools need. Members are async (the host
+ * reads and writes the store); the tool `execute`s await them, so a tool
+ * result never reports an outcome that has not been written yet.
+ */
 export interface DelegationToolFacade {
   delegate(
     identity: RunIdentity,
@@ -22,27 +26,30 @@ export interface DelegationToolFacade {
       task: string;
       intent?: DelegationIntent | undefined;
     },
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   /** D149: relays a user instruction into another bot's chat (no reply comes back). */
   relay(
     identity: RunIdentity,
     input: { botId: string; message: string },
-  ): {
+  ): Promise<{
     ok: boolean;
     message: string;
-  };
-  cancelFromTool(identity: RunIdentity, delegationId: string): { ok: boolean; message: string };
+  }>;
+  cancelFromTool(
+    identity: RunIdentity,
+    delegationId: string,
+  ): Promise<{ ok: boolean; message: string }>;
   /** D114: appends a supplement to the caller's own in-flight delegation. */
   updateFromTool(
     identity: RunIdentity,
     delegationId: string,
     message: string,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
   /** D114: the caller's sent + received delegations (filtered summaries). */
   listFromTool(
     identity: RunIdentity,
     input: { status?: string; botId?: string },
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
 }
 
 function result(outcome: { ok: boolean; message: string }): ToolResult {
@@ -94,7 +101,7 @@ export function buildDelegationTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) => {
-      const outcome = delegation.delegate(identity, {
+      const outcome = await delegation.delegate(identity, {
         botId: params.bot_id,
         task: params.task,
         intent: params.intent,
@@ -125,7 +132,7 @@ export function buildDelegationTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      result(delegation.relay(identity, { botId: params.bot_id, message: params.message })),
+      result(await delegation.relay(identity, { botId: params.bot_id, message: params.message })),
   };
 
   const cancelDelegation: ToolDefinition<{ delegation_id: string }> = {
@@ -140,7 +147,8 @@ export function buildDelegationTools(input: {
       },
       { additionalProperties: false },
     ),
-    execute: async (params) => result(delegation.cancelFromTool(identity, params.delegation_id)),
+    execute: async (params) =>
+      result(await delegation.cancelFromTool(identity, params.delegation_id)),
   };
 
   const updateDelegation: ToolDefinition<{ delegation_id: string; message: string }> = {
@@ -162,7 +170,7 @@ export function buildDelegationTools(input: {
       { additionalProperties: false },
     ),
     execute: async (params) =>
-      result(delegation.updateFromTool(identity, params.delegation_id, params.message)),
+      result(await delegation.updateFromTool(identity, params.delegation_id, params.message)),
   };
 
   const listDelegations: ToolDefinition<{ status?: 'active' | 'done' | 'all'; bot_id?: string }> = {
@@ -184,7 +192,7 @@ export function buildDelegationTools(input: {
     ),
     execute: async (params) =>
       result(
-        delegation.listFromTool(identity, {
+        await delegation.listFromTool(identity, {
           ...(params.status !== undefined ? { status: params.status } : {}),
           ...(params.bot_id !== undefined ? { botId: params.bot_id } : {}),
         }),

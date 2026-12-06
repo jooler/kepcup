@@ -13,14 +13,15 @@ import type { AppConnectionStore } from './connection-store.js';
  *
  * Pure predicate so it is unit-testable; `start.ts` maps it onto `guardedMcpFetch`.
  */
-export function useGuardedMcpFetch(
+export async function useGuardedMcpFetch(
   server: McpServer,
   deps: { store: Pick<AppConnectionStore, 'get'>; catalog: ConnectorCatalog },
-): boolean {
+): Promise<boolean> {
   if (server.source?.kind === 'plugin') return true;
-  const row = deps.store.get(server.id);
+  const row = await deps.store.get(server.id);
   return (
     row !== null &&
-    (deps.catalog.isLocal(row.connectorId) || deps.catalog.isPlugin(row.connectorId))
+    ((await deps.catalog.isLocal(row.connectorId)) ||
+      (await deps.catalog.isPlugin(row.connectorId)))
   );
 }

@@ -42,10 +42,10 @@ function serverOf(id: string, overrides: Partial<McpServer> = {}): McpServer {
 
 function setup() {
   env = openRealMainDb();
-  const store = new AppConnectionStore({ db: env.db, clock: env.clock });
-  const settings = new SettingsService(env.db, env.clock);
+  const store = new AppConnectionStore({ db: env.data, clock: env.clock });
+  const settings = new SettingsService(env.data, env.clock);
   const lock = new ToolLockService({
-    db: env.db,
+    db: env.data,
     clock: env.clock,
     store,
     logger,
@@ -88,13 +88,13 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
   it('配置在位：listTools 登记（countFailure:false + refresh:true）后批准全部待复核，审计带 trigger', async () => {
     const { settings, lock, auditor, auditRecords } = setup();
     const server = serverOf('srv_ok');
-    settings.update({ mcpServers: [server] });
+    await settings.update({ mcpServers: [server] });
     const tools = [toolOf('echo'), toolOf('read_env')];
     const listToolsCalls: Array<{ server: McpServer; opts: Record<string, unknown> }> = [];
     const service = serviceOf({ settings, lock, auditor }, async (server, opts) => {
       listToolsCalls.push({ server, opts });
       // 真实 McpService.listTools 的语义：拉到清单即登记锁定（此处直接模拟登记）。
-      lock.refresh(customConnectionId(server.id), tools, { server });
+      await lock.refresh(customConnectionId(server.id), tools, { server });
       return [];
     });
 
@@ -105,7 +105,7 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
     expect(listToolsCalls[0]!.opts).toEqual({ countFailure: false, refresh: true });
     expect(result).toEqual({ approved: ['echo', 'read_env'], pending: { added: 0, changed: 0 } });
     expect(
-      lock.list(customConnectionId('srv_ok')).map((row) => [row.toolName, row.state]),
+      (await lock.list(customConnectionId('srv_ok'))).map((row) => [row.toolName, row.state]),
     ).toEqual([
       ['echo', 'approved'],
       ['read_env', 'approved'],
@@ -125,7 +125,7 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
 
   it('server 已删除（竞态）/ 停用 / OAuth：静默跳过，不连接也不批准', async () => {
     const { settings, lock, auditor } = setup();
-    settings.update({
+    await settings.update({
       mcpServers: [
         serverOf('srv_disabled', { enabled: false }),
         serverOf('srv_oauth', {
@@ -141,7 +141,9 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
       return [];
     });
 
-    await expect(service.enableAllTools({ serverId: 'srv_gone', trigger: 'instance-create' })).resolves.toEqual({
+    await expect(
+      service.enableAllTools({ serverId: 'srv_gone', trigger: 'instance-create' }),
+    ).resolves.toEqual({
       approved: [],
       pending: { added: 0, changed: 0 },
     });
@@ -156,7 +158,7 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
 
   it('连接失败上抛，且不批准任何工具（保持锁定，手动复核兜底）', async () => {
     const { settings, lock, auditor, auditRecords } = setup();
-    settings.update({ mcpServers: [serverOf('srv_bad')] });
+    await settings.update({ mcpServers: [serverOf('srv_bad')] });
     const service = serviceOf({ settings, lock, auditor }, async () => {
       throw new Error('ECONNREFUSED');
     });
@@ -164,7 +166,7 @@ describe('AppConnectionsService.enableAllTools (plugin config auto-enable)', () 
     await expect(
       service.enableAllTools({ serverId: 'srv_bad', trigger: 'instance-create' }),
     ).rejects.toThrow('ECONNREFUSED');
-    expect(lock.list(customConnectionId('srv_bad'))).toEqual([]);
+    expect(await lock.list(customConnectionId('srv_bad'))).toEqual([]);
     expect(auditRecords).toEqual([]);
   });
 });

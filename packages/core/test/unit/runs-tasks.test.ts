@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { runSchema } from '@kepcup/shared';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -19,7 +20,9 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function withRuns(fn: (runs: RunsService, db: SqliteDatabase) => void): void {
+async function withRuns(
+  fn: (runs: RunsService, db: SqliteDatabase) => void | Promise<void>,
+): Promise<void> {
   const db = openDatabase({
     path: path.join(dir, `runs-${Math.random().toString(36).slice(2, 8)}.db`),
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.runsDb),
@@ -28,17 +31,17 @@ function withRuns(fn: (runs: RunsService, db: SqliteDatabase) => void): void {
   let tick = 0;
   const clock: Clock = { now: () => 1_000_000 + tick++ };
   try {
-    fn(new RunsService(db, clock), db);
+    await fn(new RunsService(createSqliteDatabase(db), clock), db);
   } finally {
     closeDatabase(db);
   }
 }
 
-function createTask(
+async function createTask(
   runs: RunsService,
   overrides: Partial<Parameters<RunsService['create']>[0]> = {},
 ) {
-  return runs.create({
+  return await runs.create({
     botId: 'bot_x',
     conversationId: 'conv_a',
     loopType: 'task',
@@ -54,8 +57,8 @@ function createTask(
 
 describe('runs 任务字段', () => {
   it('create 写入任务字段（submitted = queued），读回映射正确并通过 runSchema', () => {
-    withRuns((runs, db) => {
-      const task = createTask(runs, { continuedFromRunIds: ['run_prev'] });
+    withRuns(async (runs, db) => {
+      const task = await createTask(runs, { continuedFromRunIds: ['run_prev'] });
       expect(task).toMatchObject({
         loopType: 'task',
         status: 'queued',
@@ -68,11 +71,11 @@ describe('runs 任务字段', () => {
         continuedFromRunIds: ['run_prev'],
       });
       expect(runSchema.parse(task)).toEqual(task);
-      const readOnly = createTask(runs, { taskWrites: false });
+      const readOnly = await createTask(runs, { taskWrites: false });
       expect(readOnly.taskWrites).toBe(false);
       // D123: undeclared write domains read back as null (whole cwd via taskWrites).
       expect(readOnly.taskWriteDomains).toBeNull();
-      const scoped = createTask(runs, {
+      const scoped = await createTask(runs, {
         taskWrites: true,
         taskWriteDomains: ['apps/renderer/**', 'docs/**'],
       });
@@ -80,20 +83,20 @@ describe('runs 任务字段', () => {
       expect(runSchema.parse(scoped).taskWriteDomains).toEqual(['apps/renderer/**', 'docs/**']);
       // A corrupt declaration is not "undeclared": enforcement must fail closed.
       db.prepare('update runs set task_write_domains = ? where id = ?').run('not-json', scoped.id);
-      const corrupt = runs.get(scoped.id)!;
+      const corrupt = (await runs.get(scoped.id))!;
       expect(corrupt.taskWriteDomains).toBeNull();
       expect(corrupt.taskWriteDomainsCorrupt).toBe(true);
       db.prepare('update runs set task_write_domains = ? where id = ?').run(
         '["apps/**",5]',
         scoped.id,
       );
-      expect(runs.get(scoped.id)!.taskWriteDomainsCorrupt).toBe(true);
+      expect((await runs.get(scoped.id))!.taskWriteDomainsCorrupt).toBe(true);
     });
   });
 
   it('非任务 run 的任务字段为 null / false（行为不变）', () => {
-    withRuns((runs) => {
-      const run = runs.create({
+    withRuns(async (runs) => {
+      const run = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
@@ -111,7 +114,7 @@ describe('runs 任务字段', () => {
         continuedFromRunIds: [],
       });
       // An unrelated update keeps them untouched.
-      expect(runs.update(run.id, { status: 'running' })).toMatchObject({
+      expect(await runs.update(run.id, { status: 'running' })).toMatchObject({
         taskWrites: null,
         resultConsumedAt: null,
         awaitingInput: false,
@@ -120,20 +123,20 @@ describe('runs 任务字段', () => {
   });
 
   it('update 支持 resultConsumedAt / awaitingInput，未触及的补丁保持原值', () => {
-    withRuns((runs) => {
-      const task = createTask(runs);
-      expect(runs.update(task.id, { status: 'running', awaitingInput: true }).awaitingInput).toBe(
-        true,
-      );
+    withRuns(async (runs) => {
+      const task = await createTask(runs);
+      expect(
+        (await runs.update(task.id, { status: 'running', awaitingInput: true })).awaitingInput,
+      ).toBe(true);
       // Untouched patch keeps awaitingInput.
-      expect(runs.update(task.id, { summary: 's' }).awaitingInput).toBe(true);
-      expect(runs.update(task.id, { awaitingInput: false }).awaitingInput).toBe(false);
-      const done = runs.update(task.id, { status: 'completed' });
+      expect((await runs.update(task.id, { summary: 's' })).awaitingInput).toBe(true);
+      expect((await runs.update(task.id, { awaitingInput: false })).awaitingInput).toBe(false);
+      const done = await runs.update(task.id, { status: 'completed' });
       expect(done.resultConsumedAt).toBeNull();
-      expect(runs.update(task.id, { resultConsumedAt: 42 }).resultConsumedAt).toBe(42);
-      expect(runs.update(task.id, { summary: 't' }).resultConsumedAt).toBe(42);
-      expect(runs.update(task.id, { resultConsumedAt: null }).resultConsumedAt).toBeNull();
-      expect(runs.getOrThrow(task.id)).toMatchObject({
+      expect((await runs.update(task.id, { resultConsumedAt: 42 })).resultConsumedAt).toBe(42);
+      expect((await runs.update(task.id, { summary: 't' })).resultConsumedAt).toBe(42);
+      expect((await runs.update(task.id, { resultConsumedAt: null })).resultConsumedAt).toBeNull();
+      expect(await runs.getOrThrow(task.id)).toMatchObject({
         taskTitle: '补测试',
         taskWrites: true,
         originRunId: 'run_turn1',
@@ -142,15 +145,15 @@ describe('runs 任务字段', () => {
   });
 
   it('dismissFailure 把失败标成已读，后续 update 不冲掉；非失败与缺失不动', () => {
-    withRuns((runs) => {
-      const turn = runs.create({
+    withRuns(async (runs) => {
+      const turn = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: ['msg_1'],
       });
-      const failed = runs.update(turn.id, {
+      const failed = await runs.update(turn.id, {
         status: 'failed',
         error: '429 quota',
         errorReason: 'quota',
@@ -158,7 +161,7 @@ describe('runs 任务字段', () => {
       });
       expect(failed.failureDismissed).toBeUndefined();
 
-      const dismissed = runs.dismissFailure(failed.id);
+      const dismissed = await runs.dismissFailure(failed.id);
       expect(dismissed).not.toBeNull();
       expect(dismissed).toMatchObject({
         status: 'failed',
@@ -168,66 +171,69 @@ describe('runs 任务字段', () => {
         failureDismissed: true,
       });
       expect(runSchema.parse(dismissed!)).toMatchObject({ failureDismissed: true });
-      expect(runs.dismissFailure(failed.id)?.failureDismissed).toBe(true);
+      expect((await runs.dismissFailure(failed.id))?.failureDismissed).toBe(true);
 
-      const patched = runs.update(failed.id, { summary: 'noted' });
+      const patched = await runs.update(failed.id, { summary: 'noted' });
       expect(patched.failureDismissed).toBe(true);
       expect(patched.error).toBe('429 quota');
       expect(patched.errorReason).toBe('quota');
       expect(patched.setup).toEqual({ kind: 'main-model' });
 
-      const running = runs.create({
+      const running = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: ['msg_2'],
       });
-      expect(runs.dismissFailure(running.id)?.failureDismissed).toBeUndefined();
-      expect(runs.dismissFailure('missing')).toBeNull();
+      expect((await runs.dismissFailure(running.id))?.failureDismissed).toBeUndefined();
+      expect(await runs.dismissFailure('missing')).toBeNull();
     });
   });
 });
 
 describe('任务查询', () => {
   it('listTasks 只含 loop_type=task，按对话 / Bot / 状态过滤，先建先出', () => {
-    withRuns((runs) => {
-      runs.create({
+    withRuns(async (runs) => {
+      await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: [],
       });
-      const t1 = createTask(runs);
-      const t2 = createTask(runs, { botId: 'bot_y' });
-      const t3 = createTask(runs, { conversationId: 'conv_b' });
-      runs.update(t2.id, { status: 'running' });
-      runs.update(t3.id, { status: 'completed' });
+      const t1 = await createTask(runs);
+      const t2 = await createTask(runs, { botId: 'bot_y' });
+      const t3 = await createTask(runs, { conversationId: 'conv_b' });
+      await runs.update(t2.id, { status: 'running' });
+      await runs.update(t3.id, { status: 'completed' });
 
-      expect(runs.listTasks().map((r) => r.id)).toEqual([t1.id, t2.id, t3.id]);
-      expect(runs.listTasks({ conversationId: 'conv_a' }).map((r) => r.id)).toEqual([t1.id, t2.id]);
-      expect(runs.listTasks({ botId: 'bot_y' }).map((r) => r.id)).toEqual([t2.id]);
-      expect(runs.listTasks({ statuses: ['queued', 'running'] }).map((r) => r.id)).toEqual([
+      expect((await runs.listTasks()).map((r) => r.id)).toEqual([t1.id, t2.id, t3.id]);
+      expect((await runs.listTasks({ conversationId: 'conv_a' })).map((r) => r.id)).toEqual([
+        t1.id,
+        t2.id,
+      ]);
+      expect((await runs.listTasks({ botId: 'bot_y' })).map((r) => r.id)).toEqual([t2.id]);
+      expect((await runs.listTasks({ statuses: ['queued', 'running'] })).map((r) => r.id)).toEqual([
         t1.id,
         t2.id,
       ]);
       expect(
-        runs
-          .listTasks({ conversationId: 'conv_a', botId: 'bot_x', statuses: ['queued'] })
-          .map((r) => r.id),
+        (
+          await runs.listTasks({ conversationId: 'conv_a', botId: 'bot_x', statuses: ['queued'] })
+        ).map((r) => r.id),
       ).toEqual([t1.id]);
-      expect(runs.listTasks({ statuses: [] })).toEqual([]);
+      expect(await runs.listTasks({ statuses: [] })).toEqual([]);
     });
   });
 
   it('listTasksByConversationsRecent：一组会话内的任务，最新在前、截断到 limit，空集合为空', () => {
-    withRuns((runs) => {
-      const a1 = createTask(runs, { conversationId: 'conv_a' });
-      const b1 = createTask(runs, { conversationId: 'conv_b' });
-      const outside = createTask(runs, { conversationId: 'conv_out' });
+    withRuns(async (runs) => {
+      const a1 = await createTask(runs, { conversationId: 'conv_a' });
+      const b1 = await createTask(runs, { conversationId: 'conv_b' });
+      const outside = await createTask(runs, { conversationId: 'conv_out' });
       // 非任务 run 不进结果。
-      runs.create({
+      await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
@@ -235,60 +241,61 @@ describe('任务查询', () => {
         triggerMessageIds: [],
       });
       // created_at 由 clock 递增，后建的在最前。
-      expect(runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 10).map((r) => r.id)).toEqual([
-        b1.id,
+      expect(
+        (await runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 10)).map((r) => r.id),
+      ).toEqual([b1.id, a1.id]);
+      expect((await runs.listTasksByConversationsRecent(['conv_a'], 10)).map((r) => r.id)).toEqual([
         a1.id,
       ]);
-      expect(runs.listTasksByConversationsRecent(['conv_a'], 10).map((r) => r.id)).toEqual([a1.id]);
-      expect(runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 1).map((r) => r.id)).toEqual([
-        b1.id,
-      ]);
-      expect(runs.listTasksByConversationsRecent([], 10)).toEqual([]);
-      expect(runs.listTasksByConversationsRecent(['conv_none'], 10)).toEqual([]);
+      expect(
+        (await runs.listTasksByConversationsRecent(['conv_a', 'conv_b'], 1)).map((r) => r.id),
+      ).toEqual([b1.id]);
+      expect(await runs.listTasksByConversationsRecent([], 10)).toEqual([]);
+      expect(await runs.listTasksByConversationsRecent(['conv_none'], 10)).toEqual([]);
       expect(outside.id).not.toBe(a1.id);
     });
   });
 
   it('listNonTerminalTasks / listUnconsumedTerminalTasks', () => {
-    withRuns((runs) => {
+    withRuns(async (runs) => {
       // Non-task active / terminal runs never show up.
-      const response = runs.create({
+      const response = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: [],
       });
-      const doneResponse = runs.create({
+      const doneResponse = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: [],
       });
-      runs.update(doneResponse.id, { status: 'completed' });
+      await runs.update(doneResponse.id, { status: 'completed' });
       expect(response.status).toBe('queued');
 
-      const queued = createTask(runs);
-      const running = createTask(runs);
-      const waiting = createTask(runs);
-      const completed = createTask(runs);
-      const failed = createTask(runs);
-      const consumed = createTask(runs);
-      const interrupted = createTask(runs);
-      runs.update(running.id, { status: 'running' });
-      runs.update(waiting.id, { status: 'waiting_lease' });
-      runs.update(completed.id, { status: 'completed' });
-      runs.update(failed.id, { status: 'failed' });
-      runs.update(consumed.id, { status: 'cancelled', resultConsumedAt: 5 });
-      runs.update(interrupted.id, { status: 'interrupted' });
+      const queued = await createTask(runs);
+      const running = await createTask(runs);
+      const waiting = await createTask(runs);
+      const completed = await createTask(runs);
+      const failed = await createTask(runs);
+      const consumed = await createTask(runs);
+      const interrupted = await createTask(runs);
+      await runs.update(running.id, { status: 'running' });
+      await runs.update(waiting.id, { status: 'waiting_lease' });
+      await runs.update(completed.id, { status: 'completed' });
+      await runs.update(failed.id, { status: 'failed' });
+      await runs.update(consumed.id, { status: 'cancelled', resultConsumedAt: 5 });
+      await runs.update(interrupted.id, { status: 'interrupted' });
 
-      expect(runs.listNonTerminalTasks().map((r) => r.id)).toEqual([
+      expect((await runs.listNonTerminalTasks()).map((r) => r.id)).toEqual([
         queued.id,
         running.id,
         waiting.id,
       ]);
-      expect(runs.listUnconsumedTerminalTasks().map((r) => r.id)).toEqual([
+      expect((await runs.listUnconsumedTerminalTasks()).map((r) => r.id)).toEqual([
         completed.id,
         failed.id,
         interrupted.id,
@@ -299,9 +306,9 @@ describe('任务查询', () => {
 
 describe('listByBotInConversation（list_my_runs 的窗口）', () => {
   it('在 SQL 里按 Bot 与 loop_type 过滤：别人的 run 不挤占本 Bot 的窗口', () => {
-    withRuns((runs) => {
-      const mine = createTask(runs, { botId: 'bot_x' });
-      const turn = runs.create({
+    withRuns(async (runs) => {
+      const mine = await createTask(runs, { botId: 'bot_x' });
+      const turn = await runs.create({
         botId: 'bot_x',
         conversationId: 'conv_a',
         loopType: 'turn',
@@ -309,9 +316,9 @@ describe('listByBotInConversation（list_my_runs 的窗口）', () => {
         triggerMessageIds: [],
       });
       // 之后到达的 25 条：别的 Bot 的 run 与本 Bot 的后台 run，足以占满对话级 LIMIT 20。
-      for (let i = 0; i < 20; i += 1) createTask(runs, { botId: 'bot_y' });
+      for (let i = 0; i < 20; i += 1) await createTask(runs, { botId: 'bot_y' });
       for (let i = 0; i < 5; i += 1) {
-        runs.create({
+        await runs.create({
           botId: 'bot_x',
           conversationId: 'conv_a',
           loopType: 'background',
@@ -320,18 +327,23 @@ describe('listByBotInConversation（list_my_runs 的窗口）', () => {
         });
       }
       // 别的对话的同 Bot run 也不进来。
-      createTask(runs, { botId: 'bot_x', conversationId: 'conv_b' });
+      await createTask(runs, { botId: 'bot_x', conversationId: 'conv_b' });
 
-      const listed = runs.listByBotInConversation('conv_a', 'bot_x', ['turn', 'task'], 20);
+      const listed = await runs.listByBotInConversation('conv_a', 'bot_x', ['turn', 'task'], 20);
       expect(listed.map((r) => r.id).sort()).toEqual([mine.id, turn.id].sort());
-      expect(runs.listByBotInConversation('conv_a', 'bot_x', [], 20)).toEqual([]);
-      expect(runs.listByBotInConversation('conv_a', 'bot_x', ['turn', 'task'], 1)).toHaveLength(1);
+      expect(await runs.listByBotInConversation('conv_a', 'bot_x', [], 20)).toEqual([]);
+      expect(
+        await runs.listByBotInConversation('conv_a', 'bot_x', ['turn', 'task'], 1),
+      ).toHaveLength(1);
     });
   });
 });
 
 describe('turnBotIdsTriggeredBy（D90：群里谁接了那条派发）', () => {
-  const turn = (runs: RunsService, overrides: Partial<Parameters<RunsService['create']>[0]> = {}) =>
+  const turn = async (
+    runs: RunsService,
+    overrides: Partial<Parameters<RunsService['create']>[0]> = {},
+  ) =>
     runs.create({
       botId: 'bot_a',
       conversationId: 'conv_g',
@@ -342,12 +354,12 @@ describe('turnBotIdsTriggeredBy（D90：群里谁接了那条派发）', () => {
     });
 
   it('按触发消息 id 找对话轮的 Bot：只认对话轮、只认本对话、去重并按先后；合批的 parts 里的也算', () => {
-    withRuns((runs) => {
-      turn(runs, { botId: 'bot_a', triggerMessageIds: ['msg_1'] });
-      turn(runs, { botId: 'bot_b', triggerMessageIds: ['msg_1', 'msg_2'] });
-      turn(runs, { botId: 'bot_a', triggerMessageIds: ['msg_1'] });
+    withRuns(async (runs) => {
+      await turn(runs, { botId: 'bot_a', triggerMessageIds: ['msg_1'] });
+      await turn(runs, { botId: 'bot_b', triggerMessageIds: ['msg_1', 'msg_2'] });
+      await turn(runs, { botId: 'bot_a', triggerMessageIds: ['msg_1'] });
       // 合批：msg_1 只在 parts 里。
-      turn(runs, {
+      await turn(runs, {
         botId: 'bot_c',
         triggerMessageIds: ['msg_9'],
         triggerParts: [
@@ -356,12 +368,20 @@ describe('turnBotIdsTriggeredBy（D90：群里谁接了那条派发）', () => {
         ],
       });
       // 不算：别的消息、别的对话、任务、id 只是前缀相同（msg_10 ≠ msg_1）。
-      turn(runs, { botId: 'bot_x', triggerMessageIds: ['msg_2'] });
-      turn(runs, { botId: 'bot_y', conversationId: 'conv_other', triggerMessageIds: ['msg_1'] });
-      turn(runs, { botId: 'bot_z', loopType: 'task', triggerMessageIds: ['msg_1'] });
-      turn(runs, { botId: 'bot_w', triggerMessageIds: ['msg_10'] });
-      expect(runs.turnBotIdsTriggeredBy('conv_g', 'msg_1')).toEqual(['bot_a', 'bot_b', 'bot_c']);
-      expect(runs.turnBotIdsTriggeredBy('conv_g', 'msg_404')).toEqual([]);
+      await turn(runs, { botId: 'bot_x', triggerMessageIds: ['msg_2'] });
+      await turn(runs, {
+        botId: 'bot_y',
+        conversationId: 'conv_other',
+        triggerMessageIds: ['msg_1'],
+      });
+      await turn(runs, { botId: 'bot_z', loopType: 'task', triggerMessageIds: ['msg_1'] });
+      await turn(runs, { botId: 'bot_w', triggerMessageIds: ['msg_10'] });
+      expect(await runs.turnBotIdsTriggeredBy('conv_g', 'msg_1')).toEqual([
+        'bot_a',
+        'bot_b',
+        'bot_c',
+      ]);
+      expect(await runs.turnBotIdsTriggeredBy('conv_g', 'msg_404')).toEqual([]);
     });
   });
 });
@@ -391,7 +411,9 @@ describe('runs 0015 task_write_domains 迁移', () => {
 
     const applied = runMigrations(db, migrationsUrl('runs'));
     expect(applied.map((m) => m.version)).toEqual(runsVersionsAfter(14));
-    expect(db.prepare('select task_write_domains from runs where id = ?').get('run_scoped')).toEqual({
+    expect(
+      db.prepare('select task_write_domains from runs where id = ?').get('run_scoped'),
+    ).toEqual({
       task_write_domains: null,
     });
 
@@ -415,7 +437,9 @@ describe('runs 0016 任务失败自动重试列', () => {
     const applied = runMigrations(db, migrationsUrl('runs'));
     expect(applied.map((m) => m.version)).toEqual(runsVersionsAfter(15));
     expect(
-      db.prepare('select task_retry_attempts, task_retry_at from runs where id = ?').get('run_retry_old'),
+      db
+        .prepare('select task_retry_attempts, task_retry_at from runs where id = ?')
+        .get('run_retry_old'),
     ).toEqual({ task_retry_attempts: 0, task_retry_at: null });
 
     const columns = db.prepare('pragma table_info(runs)').all() as Array<{ name: string }>;
@@ -425,10 +449,10 @@ describe('runs 0016 任务失败自动重试列', () => {
   });
 
   it('update 的 taskRetryAttempts / taskRetryAt 按「未提供即保留」合并，taskRetryAt 可写 null 清除', () => {
-    withRuns((runs) => {
-      const task = createTask(runs);
+    withRuns(async (runs) => {
+      const task = await createTask(runs);
       // 入账：写回 queued + 退避计划。
-      const requeued = runs.update(task.id, {
+      const requeued = await runs.update(task.id, {
         status: 'queued',
         taskRetryAttempts: 1,
         taskRetryAt: 1_999_000,
@@ -437,18 +461,18 @@ describe('runs 0016 任务失败自动重试列', () => {
       expect(requeued.taskRetryAttempts).toBe(1);
       expect(requeued.taskRetryAt).toBe(1_999_000);
       // 与重试无关的 patch 不碰两列（即使值为 null 的字段也不会误清）。
-      const untouched = runs.update(task.id, {
+      const untouched = await runs.update(task.id, {
         lastProgress: '仍在执行',
         resultConsumedAt: null,
       });
       expect(untouched.taskRetryAttempts).toBe(1);
       expect(untouched.taskRetryAt).toBe(1_999_000);
       // 状态流转（running）保留计数；重启前的行同样如此。
-      const running = runs.update(task.id, { status: 'running' });
+      const running = await runs.update(task.id, { status: 'running' });
       expect(running.taskRetryAttempts).toBe(1);
       expect(running.taskRetryAt).toBe(1_999_000);
       // 显式 null 清除退避计时（重新启动 / 终态结算），计数保留。
-      const cleared = runs.update(task.id, { taskRetryAt: null });
+      const cleared = await runs.update(task.id, { taskRetryAt: null });
       expect(cleared.taskRetryAttempts).toBe(1);
       expect(cleared.taskRetryAt).toBeNull();
     });

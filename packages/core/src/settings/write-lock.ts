@@ -1,7 +1,36 @@
-import { AppError } from '@kepcup/shared';
+import { AppError, type Settings } from '@kepcup/shared';
+import type { Database } from '../data/types.js';
+import type { SettingsService } from '../domain/settings.js';
 
 /** 等锁的上限：超过就报错，不让一条卡住的写路径拖住所有设置写入。 */
 export const SETTINGS_WRITE_LOCK_WAIT_MS = 10_000;
+
+/**
+ * 设置行的「读 → 改 → 写」原子段：一个 immediate 事务里先 `get(tx)` 再 `update(patch, tx)`。
+ *
+ * 持久化异步化之前，「读最新 → 只改本条目 → 写回」靠同步执行天然不可交错（MCP 投影器 /
+ * materializer 注释里的 synchronous section）；现在读写之间隔着 await，两条并发改写会互相
+ * 覆盖（A、B 同时读到旧值，后写的丢掉先写的）。调用方传入设置库的句柄：根句柄 = 开一个根
+ * 事务，事务句柄 = 嵌套成 SAVEPOINT——所以已经在事务里的调用方必须把自己的 `tx` 传进来
+ * （在事务回调里用根句柄会排队到死）。
+ *
+ * `mutate` 必须是纯计算（不碰库、不做网络 / 文件副作用）：它跑在写事务里。副作用放在本函数
+ * 返回之后，用返回的 `previous` / `next` 比较。
+ */
+export async function mutateSettings(
+  db: Database,
+  settings: Pick<SettingsService, 'get' | 'update'>,
+  mutate: (current: Settings) => Partial<Settings>,
+): Promise<{ previous: Settings; next: Settings }> {
+  return db.transaction(
+    async (tx) => {
+      const previous = await settings.get(tx);
+      const next = await settings.update(mutate(previous), tx);
+      return { previous, next };
+    },
+    { mode: 'immediate' },
+  );
+}
 
 /**
  * core 的设置写锁（todo/conversational-app-setup.md §4.1「在 core 的设置写锁内读 → 只比对并改

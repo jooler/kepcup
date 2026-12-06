@@ -21,15 +21,15 @@ export interface WatchToolFacade {
     intervalSec: number;
     /** 62.11 C13：归属主体（当前运行主体）。缺省 / null = 单用户现状。 */
     ownerPrincipalId?: string | null;
-  }): Watch;
-  listForBotInConversation(botId: string, conversationId: string): Watch[];
+  }): Promise<Watch>;
+  listForBotInConversation(botId: string, conversationId: string): Promise<Watch[]>;
   /** Only the bot's own watch of this conversation is stopped. */
   stopOwn(
     botId: string,
     conversationId: string,
     watchId: string,
     ownerPrincipalId?: string | null,
-  ): { ok: boolean; message: string };
+  ): Promise<{ ok: boolean; message: string }>;
 }
 
 interface ConditionParams {
@@ -146,7 +146,7 @@ export function buildWatchTools(input: {
         return egressFailureResult(error);
       }
       try {
-        const created = watch.create({
+        const created = await watch.create({
           botId: ctx.botId,
           conversationId: ctx.conversationId,
           source: {
@@ -181,7 +181,7 @@ export function buildWatchTools(input: {
     execute: async (_params, toolCtx) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const rows = watch.listForBotInConversation(ctx.botId, ctx.conversationId);
+      const rows = await watch.listForBotInConversation(ctx.botId, ctx.conversationId);
       if (rows.length === 0) return { ok: true, content: '当前对话没有网页监看。' };
       // URLs / selectors / condition texts come from user or web material.
       // D145 M3（P3-6）：嵌套调用（codemode 脚本 ctx.nested）放行原始清单——
@@ -200,7 +200,7 @@ export function buildWatchTools(input: {
     execute: async (params) => {
       const ctx = requireContext();
       if (ctx === null) return noContext();
-      const outcome = watch.stopOwn(ctx.botId, ctx.conversationId, params.id, owner);
+      const outcome = await watch.stopOwn(ctx.botId, ctx.conversationId, params.id, owner);
       return outcome.ok
         ? { ok: true, content: outcome.message }
         : { ok: false, content: outcome.message, errorCode: 'NOT_FOUND' };

@@ -24,7 +24,11 @@ function contributionOf(manifest: PluginManifest): {
   if (contribution === undefined) {
     throw new AppError('PLUGIN_INVALID', '插件清单缺少 IM 贡献，无法落地 IM 账号');
   }
-  return { transport: contribution.transport, apiBase: contribution.apiBase, label: contribution.label };
+  return {
+    transport: contribution.transport,
+    apiBase: contribution.apiBase,
+    label: contribution.label,
+  };
 }
 
 export function createImMaterializer(im: ImService): InstanceMaterializer {
@@ -48,7 +52,7 @@ export function createImMaterializer(im: ImService): InstanceMaterializer {
 
     async update(ctx: InstanceMaterializerContext) {
       const contribution = contributionOf(ctx.manifest);
-      const accountId = im.store.idByInstance(ctx.instanceId);
+      const accountId = await im.store.idByInstance(ctx.instanceId);
       if (accountId === null) {
         // 账号已被删（理论上实例删除会级联；防御）：让上层以失败呈现，不静默重建。
         throw new AppError('NOT_FOUND', '该实例的 IM 账号已不存在');
@@ -66,13 +70,13 @@ export function createImMaterializer(im: ImService): InstanceMaterializer {
           ilinkUserId: confirmed.ilinkUserId,
         });
       }
-      const account = im.store.get(accountId);
+      const account = await im.store.get(accountId);
       return { title: account?.label ?? contribution.label };
     },
 
     async remove(ctx) {
       void ctx;
-      im.deleteByInstance(ctx.instanceId);
+      await im.deleteByInstance(ctx.instanceId);
     },
   };
 }
@@ -82,13 +86,13 @@ export function createImMaterializer(im: ImService): InstanceMaterializer {
  * 账号落地失败」的崩溃窗口会留下没有账号的孤儿实例行。逐行核对 im 实例：账号
  * 不在 → 走实例删除清行（幂等，secrets 一并清扫）。
  */
-export function reconcileImInstanceRows(
+export async function reconcileImInstanceRows(
   instances: PluginInstanceService,
   im: ImService,
   logger: CoreLogger,
-): void {
-  for (const row of instances.listKind('im')) {
-    if (im.store.idByInstance(row.id) !== null) continue;
+): Promise<void> {
+  for (const row of await instances.listKind('im')) {
+    if ((await im.store.idByInstance(row.id)) !== null) continue;
     logger.info(
       { instanceId: row.id, pluginId: row.pluginId },
       'im instance reconciliation: removing orphan instance row',

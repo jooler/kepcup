@@ -24,6 +24,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * 跨 Bot 委派 A→B（D71 v2 / D113，docs/design/27 §3）：异步工具、免打扰排队、
  * 交换会话（bot_direct）里 A 的任务消息与 B 的回复、双侧药丸卡（B 私聊没有任何
@@ -74,13 +76,14 @@ async function pair(stack: TestStack): Promise<Pair> {
   return { a, b, aConv };
 }
 
-function delegationsOf(stack: TestStack): Delegation[] {
+async function delegationsOf(stack: TestStack): Promise<Delegation[]> {
   const db = stack.core.services.domain!.delegations;
-  return (
-    stack.core.services.mainDb!.prepare('select id from delegations order by created_at').all() as Array<{
-      id: string;
-    }>
-  ).map((row) => db.getOrThrow(row.id));
+  const rows = rawMain(stack.core.services)
+    .prepare('select id from delegations order by created_at')
+    .all() as Array<{ id: string }>;
+  const out: Delegation[] = [];
+  for (const row of rows) out.push(await db.getOrThrow(row.id));
+  return out;
 }
 
 async function waitDelegation(
@@ -88,7 +91,10 @@ async function waitDelegation(
   predicate: (d: Delegation) => boolean,
   label = 'delegation state',
 ): Promise<Delegation> {
-  return waitFor(() => delegationsOf(stack).find(predicate) ?? null, { label, timeoutMs: 20_000 });
+  return waitFor(async () => (await delegationsOf(stack)).find(predicate) ?? null, {
+    label,
+    timeoutMs: 20_000,
+  });
 }
 
 function cards(messages: Message[], cardType: string): Message[] {
@@ -97,10 +103,10 @@ function cards(messages: Message[], cardType: string): Message[] {
   );
 }
 
-function bConversation(stack: TestStack, b: Bot): string {
-  const conv = stack.core.services.domain!.conversations
-    .listDirectByBot(b.id)
-    .find((c) => !c.readOnly);
+async function bConversation(stack: TestStack, b: Bot): Promise<string> {
+  const conv = (await stack.core.services.domain!.conversations.listDirectByBot(b.id)).find(
+    (c) => !c.readOnly,
+  );
   if (!conv) throw new Error('B has no direct conversation');
   return conv.id;
 }
@@ -132,7 +138,9 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
 
     // 交换会话：bot_direct 类型；A 的任务消息是 bot 消息（origin=delegation），
     // B 的终回复就是结果原文——都只在这里，不在任何用户对话里。
-    const exchange = core.services.domain!.conversations.getOrThrow(done.exchangeConversationId!);
+    const exchange = await core.services.domain!.conversations.getOrThrow(
+      done.exchangeConversationId!,
+    );
     expect(exchange.type).toBe('bot_direct');
     expect(exchange.fromBotId).toBe(a.id);
     expect(exchange.toBotId).toBe(b.id);
@@ -151,7 +159,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect((reply.content as { text: string }).text).toBe(longReply);
 
     // B 的用户私聊：只有接收药丸，没有任何代发用户消息 / 委托文本。
-    const bConv = bConversation(stack, b);
+    const bConv = await bConversation(stack, b);
     expect(done.toConversationId).toBe(bConv);
     const bMessages = await listMessages(core, bConv);
     expect(cards(bMessages, 'delegation_received')).toHaveLength(1);
@@ -174,7 +182,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(followUp.content).toMatchObject({ internal: true });
     await waitFor(async () =>
       (await listMessages(core, aConv)).find(
-        (m) => m.senderBotId === a.id && (m.content as { text?: string }).text?.includes('整理好了'),
+        (m) =>
+          m.senderBotId === a.id && (m.content as { text?: string }).text?.includes('整理好了'),
       ),
     );
 
@@ -192,7 +201,9 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(body(bReq)).toContain('| 小甲]');
     // A 之后的一轮：上下文里发出药丸按委派状态渲染；没有结果卡渲染。
     llm.script('mock-main', [
-      step().expect((req) => req.lastUserText().includes('再总结一下')).replyText('好的。'),
+      step()
+        .expect((req) => req.lastUserText().includes('再总结一下'))
+        .replyText('好的。'),
     ]);
     await sendBatch(core, aConv, ['再总结一下']);
     await waitFor(async () =>
@@ -200,7 +211,9 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
         (m) => m.senderBotId === a.id && (m.content as { text?: string }).text === '好的。',
       ),
     );
-    const later = llm.requestsFor('mock-main').find((req) => req.lastUserText().includes('再总结一下'))!;
+    const later = llm
+      .requestsFor('mock-main')
+      .find((req) => req.lastUserText().includes('再总结一下'))!;
     expect(later.lastUserText()).toContain('已委托给 小乙');
     expect(later.lastUserText()).not.toContain('小乙 的回复');
     expect(later.lastUserText()).not.toContain('审批记录已清理');
@@ -234,7 +247,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const working = await waitDelegation(stack, (d) => d.runId !== null);
     expect(working.runId).not.toBeNull();
     expect(working.runId).not.toBe(busyRun.id);
-    const run = core.services.domain!.runs.get(working.runId!)!;
+    const run = (await core.services.domain!.runs.get(working.runId!))!;
     expect(run.triggerReason).toBe('delegation');
     expect(run.triggerMessageIds).toEqual([working.toMessageId]);
     expect(run.conversationId).toBe(working.exchangeConversationId);
@@ -296,8 +309,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       delegation: Delegation;
     };
     expect(result.delegation.status).toBe('cancelled');
-    await waitFor(() => {
-      const run = core.services.domain!.runs.get(working.runId!);
+    await waitFor(async () => {
+      const run = await core.services.domain!.runs.get(working.runId!);
       return run !== null && run.status === 'cancelled' ? run : null;
     });
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -306,7 +319,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(
       aAll.some((m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT),
     ).toBe(false);
-    expect(delegationsOf(stack)[0]!.status).toBe('cancelled');
+    expect((await delegationsOf(stack))[0]!.status).toBe('cancelled');
     // 未知 id 报 NOT_FOUND（不静默返回 null）。
     await expect(core.rpc.call('delegations.cancel', { id: 'dlg_nope' })).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -353,7 +366,10 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     // 00:00–00:00 = 全天免打扰。
     await core.rpc.call('bots.update', {
       id: b.id,
-      profile: { ...b.profile, behavior: { ...b.profile.behavior, quiet_hours: ['00:00', '00:00'] } },
+      profile: {
+        ...b.profile,
+        behavior: { ...b.profile.behavior, quiet_hours: ['00:00', '00:00'] },
+      },
     });
     llm.script('mock-main', [
       step()
@@ -368,7 +384,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     await waitForRun(core, aConv, 'completed');
     const job = await waitFor(
       () =>
-        (stack.core.services.mainDb!
+        (rawMain(stack.core.services)
           .prepare("select * from jobs where type = 'delegation_delivery' and status = 'pending'")
           .get() as { id: string; bot_id: string; run_after: number } | undefined) ?? null,
     );
@@ -381,7 +397,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(cards(await listMessages(core, bConv), 'delegation_received')).toHaveLength(0);
 
     // 免打扰解除后到点触发：重新过闸门并投递。
-    const fresh = core.services.domain!.bots.get(b.id)!;
+    const fresh = (await core.services.domain!.bots.get(b.id))!;
     await core.rpc.call('bots.update', {
       id: b.id,
       profile: { ...fresh.profile, behavior: { ...fresh.profile.behavior, quiet_hours: null } },
@@ -402,7 +418,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     // 直接构造「委派 working、B 的对话轮 run 已在跑」的崩溃窗口。不走 held 的
     // 模型请求再 close：Linux 上关停会一直等到测试超时，恢复路径其实只看落库状态。
     const domain = first.core.services.domain!;
-    const created = domain.delegations.create({
+    const created = await domain.delegations.create({
       fromBotId: a.id,
       toBotId: b.id,
       fromConversationId: aConv,
@@ -410,8 +426,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       depth: 1,
       fromRunId: null,
     });
-    const exchange = domain.conversations.openExchange(a.id, b.id);
-    const message = domain.messages.append({
+    const exchange = await domain.conversations.openExchange(a.id, b.id);
+    const message = await domain.messages.append({
       conversationId: exchange.id,
       senderType: 'bot',
       senderBotId: a.id,
@@ -419,15 +435,15 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       text: '永远不会完成',
       delegation: { delegationId: created.id, delegatedBy: a.id },
     });
-    const run = domain.runs.create({
+    const run = await domain.runs.create({
       botId: b.id,
       conversationId: exchange.id,
       loopType: 'turn',
       triggerReason: 'delegation',
       triggerMessageIds: [message.id],
     });
-    domain.runs.update(run.id, { status: 'running' });
-    domain.delegations.transition(created.id, ['submitted'], 'working', {
+    await domain.runs.update(run.id, { status: 'running' });
+    await domain.delegations.transition(created.id, ['submitted'], 'working', {
       exchangeConversationId: exchange.id,
       toConversationId: (await openDirect(first.core, b.id)).id,
       toMessageId: message.id,
@@ -439,7 +455,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     stacks.pop();
 
     const second = await start({ home, keystore });
-    const after = second.core.services.domain!.delegations.getOrThrow(created.id);
+    const after = await second.core.services.domain!.delegations.getOrThrow(created.id);
     expect(after.status).toBe('failed');
     expect(after.errorText).toContain('中断');
     expect(after.resultCardId).toBeNull();
@@ -458,7 +474,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     // 委派行 working、任务消息已在交换会话、run_id 尚未回填。
     const domain = first.core.services.domain!;
     const aConv = (await openDirect(first.core, a.id)).id;
-    const created = domain.delegations.create({
+    const created = await domain.delegations.create({
       fromBotId: a.id,
       toBotId: b.id,
       fromConversationId: aConv,
@@ -466,9 +482,9 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       depth: 1,
       fromRunId: null,
     });
-    const exchange = domain.conversations.openExchange(a.id, b.id);
-    domain.delegations.patch(created.id, { exchangeConversationId: exchange.id });
-    const message = domain.messages.append({
+    const exchange = await domain.conversations.openExchange(a.id, b.id);
+    await domain.delegations.patch(created.id, { exchangeConversationId: exchange.id });
+    const message = await domain.messages.append({
       conversationId: exchange.id,
       senderType: 'bot',
       senderBotId: a.id,
@@ -476,7 +492,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       text: '窗口里的任务',
       delegation: { delegationId: created.id, delegatedBy: a.id },
     });
-    domain.delegations.transition(created.id, ['submitted'], 'working', {
+    await domain.delegations.transition(created.id, ['submitted'], 'working', {
       toConversationId: (await openDirect(first.core, b.id)).id,
       toMessageId: message.id,
     });
@@ -490,7 +506,10 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       step().expect(isDelegatedTrigger).replyText('处理好了。'),
       step().expect(isFollowUp).replyText('收到，已经告诉用户。'),
     ]);
-    const done = await waitDelegation(second, (d) => d.id === created.id && d.status === 'completed');
+    const done = await waitDelegation(
+      second,
+      (d) => d.id === created.id && d.status === 'completed',
+    );
     expect(done.runId).not.toBeNull();
     expect(done.resultExcerpt).toBe('处理好了。');
     // 交换会话仍只有一条任务消息（复用既有消息，不重发）。
@@ -505,10 +524,12 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const { core, llm } = stack;
     const a = await makeBot(core, '小甲');
     const aConv = (await openDirect(core, a.id)).id;
-    const butler = ((await core.rpc.call('butler.ensure', {})) as {
-      bot: Bot;
-      conversationId: string;
-    }).bot;
+    const butler = (
+      (await core.rpc.call('butler.ensure', {})) as {
+        bot: Bot;
+        conversationId: string;
+      }
+    ).bot;
     llm.script('mock-main', [
       step()
         .expect((req) => req.lastUserText().includes('请管家汇总'))
@@ -524,7 +545,9 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(done.fromBotId).toBe(a.id);
     expect(done.toBotId).toBe(butler.id);
     expect(done.resultExcerpt).toBe('BUTLER-RESULT 通讯录共 3 位联系人');
-    const exchange = core.services.domain!.conversations.getOrThrow(done.exchangeConversationId!);
+    const exchange = await core.services.domain!.conversations.getOrThrow(
+      done.exchangeConversationId!,
+    );
     expect(exchange.type).toBe('bot_direct');
     expect(exchange.toBotId).toBe(butler.id);
 
@@ -549,7 +572,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
 });
 
 describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
-  const isTaskWake = (req: MockChatRequest) => req.lastUserText().includes('<trigger reason="task"');
+  const isTaskWake = (req: MockChatRequest) =>
+    req.lastUserText().includes('<trigger reason="task"');
 
   it('request：B 的委派轮派任务 → 任务落交换会话（执行隔离），结果经 follow-up 由 A 转述', async () => {
     const stack = await start();
@@ -562,15 +586,12 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
         .expect((req) => req.lastUserText().includes('让小乙查 X'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '查 X 并整理' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '查 X',
-          instruction: '查 X 并整理成三条结论',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '查 X',
+        instruction: '查 X 并整理成三条结论',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().expect(isDelegatedTrigger).replyText('好的，我去做'),
       taskStep,
       step().inTurn().expect(isTaskWake).replyText('X 查好了。'),
@@ -583,7 +604,7 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     expect(awaiting.taskIds).toHaveLength(1);
     await waitFor(() => (taskStep.consumed ? true : null), { label: 'task running' });
     // v2.3 执行隔离：B 派出的任务落在交换会话里，B 的用户私聊不出现执行产物。
-    const task = core.services.domain!.runs.get(awaiting.taskIds[0]!)!;
+    const task = (await core.services.domain!.runs.get(awaiting.taskIds[0]!))!;
     expect(task.conversationId).toBe(awaiting.exchangeConversationId);
     expect(task.conversationId).not.toBe(awaiting.toConversationId);
     expect(cards(await listAllMessages(core, aConv), 'delegation_result')).toHaveLength(0);
@@ -593,11 +614,18 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     expect(done.resultExcerpt).toBe('TASK-RESULT：X 的三条结论');
     expect(done.resultMessageId).toBeNull();
     expect(done.resultCardId).toBeNull();
-    const settledTask = await waitFor(() => {
-      const settled = core.services.domain!.runs.get(awaiting.taskIds[0]!)!;
-      return settled.status === 'completed' ? settled : null;
-    }, { label: 'task completed' });
-    expect(settledTask).toMatchObject({ loopType: 'task', status: 'completed', originRunId: done.runId });
+    const settledTask = await waitFor(
+      async () => {
+        const settled = (await core.services.domain!.runs.get(awaiting.taskIds[0]!))!;
+        return settled.status === 'completed' ? settled : null;
+      },
+      { label: 'task completed' },
+    );
+    expect(settledTask).toMatchObject({
+      loopType: 'task',
+      status: 'completed',
+      originRunId: done.runId,
+    });
 
     const aAll = await listAllMessages(core, aConv);
     expect(cards(aAll, 'delegation_result')).toHaveLength(0);
@@ -636,15 +664,12 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
         .expect((req) => req.lastUserText().includes('让小乙查 X'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '查 X 并整理' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '查 X',
-          instruction: '查 X 并整理',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '查 X',
+        instruction: '查 X 并整理',
+        source_message_ids: [],
+        writes: false,
+      }),
       turnHold,
       taskStep,
       step().inTurn().expect(isTaskWake).replyText('X 查好了。'),
@@ -657,7 +682,7 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     // 审批行会落交换会话；真实接线下必须落到发起方 A 的用户私聊（v2.3 §3.7：
     // 谁发出委派，用户就在谁的对话里操作）。
     const exchange = row.exchangeConversationId!;
-    const approval = core.services.domain!.approvals.submitNonBlocking(
+    const approval = await core.services.domain!.approvals.submitNonBlocking(
       { runId: row.runId!, botId: b.id, conversationId: exchange, loopType: 'turn' },
       'access',
       { path: '/tmp/demo', access: 'read' },
@@ -688,8 +713,10 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     // 任务详情页同源：TaskView.userConversationId 与卡片落点同一 resolver——
     // 委派任务给出发起方 A 的私聊（详情页审批条 / 提问条据它取数），任务行
     // 仍住交换会话。
-    const delegatedTask = core.services.domain!.runs.listTasks({ conversationId: exchange })[0]!;
-    const view = core.services.orchestrator!.tasks.view(delegatedTask.id)!;
+    const delegatedTask = (
+      await core.services.domain!.runs.listTasks({ conversationId: exchange })
+    )[0]!;
+    const view = (await core.services.orchestrator!.tasks.view(delegatedTask.id))!;
     expect(view.conversationId).toBe(exchange);
     expect(view.userConversationId).toBe(aConv);
     turnHold.release();
@@ -711,15 +738,12 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
         .expect((req) => req.lastUserText().includes('让小乙查 X'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '查 X 并整理' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '查 X',
-          instruction: '查 X 并整理',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '查 X',
+        instruction: '查 X 并整理',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().expect(isDelegatedTrigger).replyText('好的，我去做'),
       step()
         .inTask()
@@ -741,18 +765,23 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
         ) ?? null,
       { label: 'question card in A chat' },
     );
-    expect(question!.content).toMatchObject({ text: '用哪个方案？', options: ['A 方案', 'B 方案'] });
+    expect(question!.content).toMatchObject({
+      text: '用哪个方案？',
+      options: ['A 方案', 'B 方案'],
+    });
     // 交换会话与执行方 B 的私聊都没有提问卡。
     const exchangeMessages = await listMessages(core, awaiting.exchangeConversationId!);
     expect(
       exchangeMessages.some(
-        (m) => m.kind === 'system_event' && 'event' in m.content && m.content.event === 'task_question',
+        (m) =>
+          m.kind === 'system_event' && 'event' in m.content && m.content.event === 'task_question',
       ),
     ).toBe(false);
-    const bConv = bConversation(stack, b);
+    const bConv = await bConversation(stack, b);
     expect(
       (await listMessages(core, bConv)).some(
-        (m) => m.kind === 'system_event' && 'event' in m.content && m.content.event === 'task_question',
+        (m) =>
+          m.kind === 'system_event' && 'event' in m.content && m.content.event === 'task_question',
       ),
     ).toBe(false);
     // 用户在 A 的对话里作答 → 任务继续，委派以任务结果结算。
@@ -761,25 +790,27 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     await waitDelegation(stack, (d) => d.id === awaiting.id && d.status === 'completed');
   }, 60_000);
 
-  it('request：B 派出的任务失败 → B 消费失败结果后委派 failed，follow-up 标注任务状态', async () => {    const stack = await start();
+  it('request：B 派出的任务失败 → B 消费失败结果后委派 failed，follow-up 标注任务状态', async () => {
+    const stack = await start();
     const { core, llm } = stack;
     const { b, aConv } = await pair(stack);
-    const wake = step().inTurn().expect(isTaskWake).hold().replyText('任务失败了，我跟用户说一下。');
+    const wake = step()
+      .inTurn()
+      .expect(isTaskWake)
+      .hold()
+      .replyText('任务失败了，我跟用户说一下。');
     llm.script('mock-main', [
       step()
         .inTurn()
         .expect((req) => req.lastUserText().includes('让小乙部署'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '部署一下' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('转交了。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '部署',
-          instruction: '部署',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '部署',
+        instruction: '部署',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().expect(isDelegatedTrigger).replyText('我去部署'),
       step().inTask().failWith(401, 'Incorrect API key provided'),
       wake,
@@ -790,8 +821,10 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     // 任务已失败，但 B 还没消费它的失败结果（B 那一轮可能接续）：仍在等。
     await waitFor(() => (wake.consumed ? true : null), { label: 'B woken by the failure' });
     const taskId = awaiting.taskIds[0]!;
-    expect(core.services.domain!.runs.get(taskId)!.status).toBe('failed');
-    expect(core.services.domain!.delegations.getOrThrow(awaiting.id).status).toBe('awaiting_tasks');
+    expect((await core.services.domain!.runs.get(taskId))!.status).toBe('failed');
+    expect((await core.services.domain!.delegations.getOrThrow(awaiting.id)).status).toBe(
+      'awaiting_tasks',
+    );
     wake.release();
     const failed = await waitDelegation(stack, (d) => d.status === 'failed');
     expect(failed.errorText).toContain('【部署】（失败）');
@@ -832,7 +865,9 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     expect(
       aAll.some((m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT),
     ).toBe(false);
-    expect(aAll.some((m) => (m.content as { text?: string }).text?.includes('FYI-ACK'))).toBe(false);
+    expect(aAll.some((m) => (m.content as { text?: string }).text?.includes('FYI-ACK'))).toBe(
+      false,
+    );
     const bReq = llm.requestsFor('mock-main').find(isDelegatedTrigger)!;
     expect(bReq.lastUserText()).toContain('intent="fyi"');
     expect(bReq.lastUserText()).toContain('不需要回复对方');
@@ -849,15 +884,12 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
         .expect((req) => req.lastUserText().includes('交给小乙'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '做个长任务' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('转交了。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '长任务',
-          instruction: '慢慢做',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '长任务',
+        instruction: '慢慢做',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().expect(isDelegatedTrigger).replyText('我去做'),
       slowTask,
     ]);
@@ -870,8 +902,8 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
       delegation: Delegation;
     };
     expect(result.delegation.status).toBe('cancelled');
-    const task = await waitFor(() => {
-      const run = core.services.domain!.runs.get(taskId);
+    const task = await waitFor(async () => {
+      const run = await core.services.domain!.runs.get(taskId);
       return run !== null && run.status === 'cancelled' ? run : null;
     });
     expect(task.error).toContain('用户取消');
@@ -886,7 +918,8 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
 });
 
 describe('委派的追加与检索（D114）', () => {
-  const isTaskWake = (req: MockChatRequest) => req.lastUserText().includes('<trigger reason="task"');
+  const isTaskWake = (req: MockChatRequest) =>
+    req.lastUserText().includes('<trigger reason="task"');
 
   it('在跑任务的委派收到补充 → 直接注入任务 loop；list_delegations 能检索历史', async () => {
     const stack = await start();
@@ -899,15 +932,12 @@ describe('委派的追加与检索（D114）', () => {
         .expect((req) => req.lastUserText().includes('让小乙查 X'))
         .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '查 X 并整理' }),
       step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙。'),
-      step()
-        .inTurn()
-        .expect(isDelegatedTrigger)
-        .replyToolCall('start_task', {
-          title: '查 X',
-          instruction: '查 X 并整理成三条结论',
-          source_message_ids: [],
-          writes: false,
-        }),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '查 X',
+        instruction: '查 X 并整理成三条结论',
+        source_message_ids: [],
+        writes: false,
+      }),
       step().inTurn().expect(isDelegatedTrigger).replyText('好的，我去做'),
       taskStep,
     ]);
@@ -917,7 +947,7 @@ describe('委派的追加与检索（D114）', () => {
     // 此时拿到 delegation_id 再注册第二段脚本（替换脚本不影响已匹配的 held 步骤）。
     const awaiting = await waitDelegation(stack, (d) => d.status === 'awaiting_tasks');
     await waitFor(() => (taskStep.consumed ? true : null), { label: 'task running' });
-    const task = core.services.domain!.runs.get(awaiting.taskIds[0]!)!;
+    const task = (await core.services.domain!.runs.get(awaiting.taskIds[0]!))!;
     expect(task.conversationId).toBe(awaiting.exchangeConversationId);
     llm.script('mock-main', [
       step()
@@ -950,7 +980,9 @@ describe('委派的追加与检索（D114）', () => {
     await sendBatch(core, aConv, ['让小乙补充上 Y 的对比']);
     await waitFor(async () =>
       (await listMessages(core, aConv)).find(
-        (m) => m.senderBotId === a.id && (m.content as { text?: string }).text === '已经把补充告诉小乙了。',
+        (m) =>
+          m.senderBotId === a.id &&
+          (m.content as { text?: string }).text === '已经把补充告诉小乙了。',
       ),
     );
     // 注入条目落在交换会话的任务往返里（发起方标注 + untrusted 包裹的补充原文），
@@ -987,11 +1019,16 @@ describe('委派的追加与检索（D114）', () => {
 
     // 任务完成 → 委派结算（结果 = 任务结果）→ A 收到 follow-up。
     taskStep.release();
-    const done = await waitDelegation(stack, (d) => d.id === awaiting.id && d.status === 'completed');
+    const done = await waitDelegation(
+      stack,
+      (d) => d.id === awaiting.id && d.status === 'completed',
+    );
     expect(done.resultExcerpt).toContain('TASK-RESULT');
     await waitFor(async () =>
       (await listMessages(core, aConv)).find(
-        (m) => m.senderBotId === a.id && (m.content as { text?: string }).text === '小乙查好了，含 Y 对比。',
+        (m) =>
+          m.senderBotId === a.id &&
+          (m.content as { text?: string }).text === '小乙查好了，含 Y 对比。',
       ),
     );
 

@@ -10,16 +10,17 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.contract.json --noEmit && tsc -p schema/tsconfig.json --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit",
     "test": "node ../../scripts/run-tests.mjs run --project core"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.9.0",
     "@anthropic-ai/sandbox-runtime": "0.0.78",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
     "@kepcup/package-guard": "workspace:*",
     "@kepcup/shared": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.1",
@@ -43,6 +44,7 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@kepcup/schema": "workspace:*",
     "@types/mailparser": "3.9.0",
     "sqlite-vec": "0.1.9"
   }

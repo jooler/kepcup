@@ -125,7 +125,7 @@ export interface CapabilityCatalog {
  * P2 注入模型：`extraPluginIds`（有效启用集，**必传**——P4 收口去掉 undefined=不过滤
  * 的旧口径）原样传给两处来源——插件贡献的连接器 / MCP server 不在启用集内时不进目录。
  */
-export function buildCapabilityCatalog(input: {
+export async function buildCapabilityCatalog(input: {
   connectedApps: Pick<ConnectedApps, 'forBot' | 'connectionStatus'> | null;
   mcp: Pick<McpService, 'serversForBot'> | null;
   appConnectionIds: readonly string[];
@@ -136,7 +136,7 @@ export function buildCapabilityCatalog(input: {
   /** P2 扩展：项目级授权的 MCP 实例 id（仅项目会话）——实例行按此放行。 */
   projectInstanceIds?: ReadonlySet<string> | undefined;
   logger?: Pick<CoreLogger, 'warn'> | undefined;
-}): CapabilityCatalog {
+}): Promise<CapabilityCatalog> {
   const noApps: BotAppsExposure = { servers: [], views: [] };
   // P2 扩展：项目级授权连接与 Bot 自己的连接取并集（去重、保持勾选顺序在前）。
   const appConnectionIds = [
@@ -144,7 +144,7 @@ export function buildCapabilityCatalog(input: {
   ];
   const apps =
     input.connectedApps !== null && appConnectionIds.length > 0
-      ? input.connectedApps.forBot(appConnectionIds, input.extraPluginIds)
+      ? await input.connectedApps.forBot(appConnectionIds, input.extraPluginIds)
       : noApps;
   const entries: CapabilityEntry[] = [];
   const serverById = new Map(apps.servers.map((server) => [server.id, server]));
@@ -177,7 +177,7 @@ export function buildCapabilityCatalog(input: {
       input.extraPluginIds.size > 0 ||
       (input.projectInstanceIds?.size ?? 0) > 0)
   ) {
-    for (const server of input.mcp.serversForBot(
+    for (const server of await input.mcp.serversForBot(
       [...input.mcpServerIds],
       input.extraPluginIds,
       input.projectInstanceIds,
@@ -197,7 +197,7 @@ export function buildCapabilityCatalog(input: {
       const connectionId = customConnectionId(server.id);
       const rowStatus =
         server.auth === 'oauth'
-          ? (input.connectedApps?.connectionStatus(connectionId) ?? null)
+          ? ((await input.connectedApps?.connectionStatus(connectionId)) ?? null)
           : null;
       const status: CapabilityStatus = rowStatus === null ? 'ready' : statusOf(rowStatus, true);
       entries.push({

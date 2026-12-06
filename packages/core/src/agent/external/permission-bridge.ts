@@ -320,7 +320,7 @@ export interface AgentPermissionBridgeDeps {
    * 本 Bot 的技能目录（数据目录内，只读）。P2 注入模型：`conversationId` 用于项目
    * 会话的叠加授权（与 <skills> 段同源过滤）。
    */
-  skillDirs(botId: string, conversationId?: string | null): string[];
+  skillDirs(botId: string, conversationId?: string | null): Promise<string[]>;
   /** secrets.redact：卡片上的命令 / 标题先脱敏（L1）。 */
   redact?(text: string): string;
   /**
@@ -329,7 +329,7 @@ export interface AgentPermissionBridgeDeps {
    * null。沙箱外命令一经批准就能写任何地方，可能触及这个 workdir 的命令
    * 一律拒绝（不弹卡），否则 workdir 会在没有租约与检查点的情况下被改写。
    */
-  unleasedWorkdir?(identity: RunIdentity): string | null;
+  unleasedWorkdir?(identity: RunIdentity): Promise<string | null>;
   /**
    * D73 P2 污点外发控制（design 29 §8.3）：(Bot, 对话) 读取过连接应用数据后，网络类请求
    * （fetch 类工具、agent 沙箱内自动放行的命令）降为逐次确认（`egress` 卡）。缺省 = 不降级。
@@ -339,7 +339,7 @@ export interface AgentPermissionBridgeDeps {
    * 污点外发控制开关（`settings.apps.taintGuard`）此刻是否开着；缺省 = 有 `taint`
    * 即视为开着。决定沙箱内命令由谁放行（`hostGatesSandboxedExec`）。
    */
-  taintGuardEnabled?: () => boolean;
+  taintGuardEnabled?: () => Promise<boolean>;
   /** 用户主目录（`~` 展开；缺省 os.homedir()）。 */
   homeDir?: string;
   logger: CoreLogger;
@@ -365,12 +365,12 @@ export interface AgentPermissionHandler {
     request: AcpRequestPermissionRequest,
     ctx: PermissionRequestContext,
   ): Promise<PermissionVerdict>;
-  isolationFor(identity: RunIdentity, cwd: string): AgentIsolation;
+  isolationFor(identity: RunIdentity, cwd: string): Promise<AgentIsolation>;
   /**
    * 建会话时：沙箱内命令是否必须经宿主裁决（`SessionContext.hostGatesSandboxedExec`）。
    * 缺省（测试替身）= 交给 Agent 自己放行。
    */
-  hostGatesSandboxedExec?(identity: RunIdentity): boolean;
+  hostGatesSandboxedExec?(identity: RunIdentity): Promise<boolean>;
   audit(identity: RunIdentity, action: string, detail: Record<string, unknown>): void;
 }
 
@@ -402,8 +402,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
    * 不可写：cwd 在数据目录外时是整个数据目录，否则（cwd = workspace）是其中
    * 的数据库、日志、备份、toolchains/ 与技能目录——沙箱缺省只允许写 cwd。
    */
-  isolationFor(identity: RunIdentity, cwd: string): AgentIsolation {
-    const roots = this.#roots(identity, cwd);
+  async isolationFor(identity: RunIdentity, cwd: string): Promise<AgentIsolation> {
+    const roots = await this.#roots(identity, cwd);
     const paths = this.#deps.paths;
     const normalizedCwd = canonicalPath(cwd);
     const cwdInside = isInsidePath(normalizedCwd, roots.dataHome);
@@ -430,15 +430,19 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
    * 可能在会话中途出现，而 Agent 侧的自动放行只能在建会话时设定。未污点时
    * `#decideExec` 照样自动放行（档位语义不变），污点期间弹外发卡。
    */
-  hostGatesSandboxedExec(_identity: RunIdentity): boolean {
+  async hostGatesSandboxedExec(_identity: RunIdentity): Promise<boolean> {
     void _identity;
     if (this.#deps.taint === undefined) return false;
-    return this.#deps.taintGuardEnabled?.() ?? true;
+    return (await this.#deps.taintGuardEnabled?.()) ?? true;
   }
 
-  audit(identity: RunIdentity, action: string, detail: Record<string, unknown>): void {
+  async audit(
+    identity: RunIdentity,
+    action: string,
+    detail: Record<string, unknown>,
+  ): Promise<void> {
     try {
-      this.#deps.gateway.audit(identity, action, detail);
+      await this.#deps.gateway.audit(identity, action, detail);
     } catch (error) {
       // Runs can settle during shutdown (audit db closed): never fail a run over it.
       this.#deps.logger.warn(
@@ -454,8 +458,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   ): Promise<PermissionVerdict> {
     const toolCall = request.toolCall;
     const classified = classifyPermissionRequest(toolCall);
-    const record = (verdict: PermissionVerdict, via: string, reason: string, extra = {}) => {
-      this.audit(ctx.identity, 'agent_permission', {
+    const record = async (verdict: PermissionVerdict, via: string, reason: string, extra = {}) => {
+      await this.audit(ctx.identity, 'agent_permission', {
         agentId: ctx.entry.id,
         toolCallId: toolCall.toolCallId,
         title: toolCall.title ?? '',
@@ -469,9 +473,9 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       });
       return verdict;
     };
-    const allow = (via: string, reason: string, extra = {}) =>
+    const allow = async (via: string, reason: string, extra = {}) =>
       record(selectPermissionOption(request.options, ctx.provider, 'allow'), via, reason, extra);
-    const reject = (via: string, reason: string, extra = {}) =>
+    const reject = async (via: string, reason: string, extra = {}) =>
       record(selectPermissionOption(request.options, ctx.provider, 'reject'), via, reason, extra);
 
     if (ctx.signal.aborted) {
@@ -489,16 +493,27 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       return allow('auto', 'host bridge tool');
     }
 
-    const roots = this.#roots(ctx.identity, ctx.cwd);
+    const roots = await this.#roots(ctx.identity, ctx.cwd);
     // A sandboxed command asking to reach a host (Claude Code's sandbox proxy):
     // the network side of sandboxed exec, judged before the generic categories.
     const networkHost = ctx.provider.sandboxNetworkHost?.(toolCall as AcpToolCallLike) ?? null;
     if (networkHost !== null) {
-      return this.#decideSandboxNetwork(request, ctx, classified, roots, networkHost, allow, reject);
+      return this.#decideSandboxNetwork(
+        request,
+        ctx,
+        classified,
+        roots,
+        networkHost,
+        allow,
+        reject,
+      );
     }
     // D73 P2: network reads while tainted are a per-request confirmation, whatever the tier.
     if (classified.category === 'fetch') {
-      const tainted = this.#deps.taint?.guard(ctx.identity.botId, ctx.identity.conversationId);
+      const tainted = await this.#deps.taint?.guard(
+        ctx.identity.botId,
+        ctx.identity.conversationId,
+      );
       if (tainted !== null && tainted !== undefined) {
         return this.#askEgress(
           ctx,
@@ -555,8 +570,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     ctx: PermissionRequestContext,
     classified: ClassifiedPermission,
     roots: Roots,
-    allow: (via: string, reason: string, extra?: object) => PermissionVerdict,
-    reject: (via: string, reason: string, extra?: object) => PermissionVerdict,
+    allow: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
+    reject: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
   ): Promise<PermissionVerdict> {
     const mode = classified.category === 'write' ? 'write' : 'read';
     if (classified.paths.length === 0) {
@@ -578,10 +593,13 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     const escapes =
       mode === 'write' &&
       ctx.provider.writeSandboxed?.(request.toolCall as AcpToolCallLike) === false;
-    const verdicts = resolved.map((target) => ({
-      target,
-      verdict: this.#pathVerdict(ctx, roots, target, mode, escapes),
-    }));
+    const verdicts: Array<{ target: string; verdict: PathVerdict }> = [];
+    for (const target of resolved) {
+      verdicts.push({
+        target,
+        verdict: await this.#pathVerdict(ctx, roots, target, mode, escapes),
+      });
+    }
     const rejected = verdicts.find((entry) => entry.verdict.kind === 'reject');
     if (rejected !== undefined && rejected.verdict.kind === 'reject') {
       return reject('auto', rejected.verdict.reason, { locations: resolved });
@@ -592,9 +610,12 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     // D123 §2.7: external agents enforce write domains at scheduling / lease
     // level only. An out-of-domain target in an 'ask' card gets a hint; the
     // user still decides (no automatic rejection).
-    const domainHints = asked
-      .map((entry) => this.#deps.gateway.writeDomainDenial?.(ctx.identity, entry.target) ?? null)
-      .filter((hint): hint is string => hint !== null);
+    const domainHints: string[] = [];
+    for (const entry of asked) {
+      const hint =
+        (await this.#deps.gateway.writeDomainDenial?.(ctx.identity, entry.target)) ?? null;
+      if (hint !== null) domainHints.push(hint);
+    }
     const domainNote = domainHints.length > 0 ? `；注意：${domainHints[0]}` : '';
     return this.#ask(request, ctx, classified, roots, {
       kind: mode,
@@ -614,13 +635,13 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     });
   }
 
-  #pathVerdict(
+  async #pathVerdict(
     ctx: PermissionRequestContext,
     roots: Roots,
     target: string,
     mode: 'read' | 'write',
     escapes = false,
-  ): PathVerdict {
+  ): Promise<PathVerdict> {
     const norm = (p: string) => this.#norm(p);
     const candidate = norm(target);
     // 1. Working directories (cwd + this run's workspace).
@@ -641,7 +662,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
         return { kind: 'ask', reason: '该写入超出了智能体自身沙箱的允许范围', sensitive: false };
       }
       if (ctx.tier === 'workspace') return { kind: 'allow' };
-      if (this.#granted(ctx.identity, target, mode)) return { kind: 'allow' };
+      if (await this.#granted(ctx.identity, target, mode)) return { kind: 'allow' };
       return { kind: 'ask', reason: '「每次确认」档：写入需确认', sensitive: false };
     }
     // 2. This bot's skill directories: read-only.
@@ -658,7 +679,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       return { kind: 'reject', reason: '只读档：不允许写入' };
     }
     // 4. The regular access range (grants, sensitive locations, system roots).
-    const decision = this.#deps.gateway.checkPath(ctx.identity, target, mode);
+    const decision = await this.#deps.gateway.checkPath(ctx.identity, target, mode);
     switch (decision.kind) {
       case 'allowed':
         return { kind: 'allow' };
@@ -694,8 +715,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     ctx: PermissionRequestContext,
     classified: ClassifiedPermission,
     roots: Roots,
-    allow: (via: string, reason: string, extra?: object) => PermissionVerdict,
-    reject: (via: string, reason: string, extra?: object) => PermissionVerdict,
+    allow: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
+    reject: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
   ): Promise<PermissionVerdict> {
     const command = classified.command;
     if (command === null) {
@@ -724,22 +745,27 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     const sandboxed =
       hasOsSandbox(ctx.provider, this.#platform) &&
       ctx.provider.execSandboxed?.(request.toolCall as AcpToolCallLike) === true;
-    const taintNow = () =>
-      this.#deps.taint?.guard(ctx.identity.botId, ctx.identity.conversationId) ?? null;
+    const taintNow = async () =>
+      (await this.#deps.taint?.guard(ctx.identity.botId, ctx.identity.conversationId)) ?? null;
     if (sandboxed && cwdInScope) {
-      const verdict = this.#deps.allowlist.match(command, {
-        isPathAllowed: (candidate) =>
-          this.#pathVerdict(
-            { ...ctx, tier: 'read_only' },
-            roots,
-            this.#resolve(candidate, commandCwd),
-            'read',
+      const verdict = await this.#deps.allowlist.match(command, {
+        isPathAllowed: async (candidate) =>
+          (
+            await this.#pathVerdict(
+              { ...ctx, tier: 'read_only' },
+              roots,
+              this.#resolve(candidate, commandCwd),
+              'read',
+            )
           ).kind === 'allow',
       });
       // A user-added entry is not proven read-only (review P1): it never exempts in
       // the read-only tier nor while tainted; built-in entries do.
       const custom = (verdict as { custom?: boolean }).custom === true;
-      if (verdict.exempt && !(custom && (ctx.tier === 'read_only' || taintNow() !== null))) {
+      if (
+        verdict.exempt &&
+        !(custom && (ctx.tier === 'read_only' || (await taintNow()) !== null))
+      ) {
         return allow('auto', 'allowlisted read-only command (sandboxed)', {
           command,
           ...(custom ? { customEntry: true } : {}),
@@ -755,7 +781,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       // built-in allowlisted read-only command (above) stays unconfirmed. Reached for
       // Claude only when the host gates sandboxed exec (`hostGatesSandboxedExec`);
       // its network requests are judged separately (`#decideSandboxNetwork`).
-      const tainted = taintNow();
+      const tainted = await taintNow();
       if (tainted !== null) {
         return this.#askEgress(
           ctx,
@@ -782,7 +808,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     // workdir — the same fail-closed analysis, with the workdir as the
     // forbidden root (cwd inside it, an argument into / above it, or anything
     // it cannot vouch for: refused, no card).
-    const unleased = this.#unleasedWorkdir(ctx.identity);
+    const unleased = await this.#unleasedWorkdir(ctx.identity);
     if (unleased === 'unknown') {
       return reject('auto', '无法确认本次执行是否持有 workdir 写入租约：沙箱外命令不予执行', {
         command,
@@ -848,11 +874,11 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     classified: ClassifiedPermission,
     roots: Roots,
     host: string,
-    allow: (via: string, reason: string, extra?: object) => PermissionVerdict,
-    reject: (via: string, reason: string, extra?: object) => PermissionVerdict,
+    allow: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
+    reject: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
   ): Promise<PermissionVerdict> {
     if (ctx.tier === 'read_only') return reject('auto', '只读档：沙箱内命令不能联网', { host });
-    const tainted = this.#deps.taint?.guard(ctx.identity.botId, ctx.identity.conversationId);
+    const tainted = await this.#deps.taint?.guard(ctx.identity.botId, ctx.identity.conversationId);
     if (tainted !== null && tainted !== undefined) {
       return this.#askEgress(
         ctx,
@@ -886,8 +912,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   async #askEgress(
     ctx: PermissionRequestContext,
     card: { channel: EgressChannel; target: string; summary: string; since: number },
-    allow: (via: string, reason: string, extra?: object) => PermissionVerdict,
-    reject: (via: string, reason: string, extra?: object) => PermissionVerdict,
+    allow: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
+    reject: (via: string, reason: string, extra?: object) => Promise<PermissionVerdict>,
   ): Promise<PermissionVerdict> {
     const outcome = await this.#deps.approvals.request(
       ctx.identity,
@@ -904,8 +930,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       return { response: { outcome: { outcome: 'cancelled' } }, decision: 'cancelled' };
     }
     const via =
-      outcome.approval.decision?.via ??
-      (outcome.approval.autoApproved ? 'unattended' : 'approval');
+      outcome.approval.decision?.via ?? (outcome.approval.autoApproved ? 'unattended' : 'approval');
     const extra = { approvalId: outcome.approval.id, egress: card.channel };
     return outcome.decision === 'approved'
       ? allow(via, '污点期间的网络类请求已确认', extra)
@@ -913,9 +938,9 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   }
 
   /** The unleased bound workdir (see deps); 'unknown' = the lookup failed (fail closed). */
-  #unleasedWorkdir(identity: RunIdentity): string | null | 'unknown' {
+  async #unleasedWorkdir(identity: RunIdentity): Promise<string | null | 'unknown'> {
     try {
-      return this.#deps.unleasedWorkdir?.(identity) ?? null;
+      return (await this.#deps.unleasedWorkdir?.(identity)) ?? null;
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -976,8 +1001,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     const outcome = await this.#deps.approvals.request(ctx.identity, 'agent_tool', payload, {
       signal: ctx.signal,
     });
-    const audit = (verdict: PermissionVerdict) => {
-      this.audit(ctx.identity, 'agent_permission', {
+    const audit = async (verdict: PermissionVerdict) => {
+      await this.audit(ctx.identity, 'agent_permission', {
         agentId: ctx.entry.id,
         toolCallId: toolCall.toolCallId,
         title: payload.title,
@@ -1002,7 +1027,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       return audit(selectPermissionOption(request.options, ctx.provider, 'reject'));
     }
     if (card.access !== undefined && card.locations.length > 0) {
-      this.#grant(ctx.identity, card.locations, card.access, outcome.approval);
+      await this.#grant(ctx.identity, card.locations, card.access, outcome.approval);
     }
     return audit(selectPermissionOption(request.options, ctx.provider, 'allow'));
   }
@@ -1014,19 +1039,19 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
    * 权（否则后续请求会被它放行）。`bot` / `command` 只存在于 mcp_tool / egress
    * 卡（decide()），这里不是合法的路径授权时长。
    */
-  #grant(
+  async #grant(
     identity: RunIdentity,
     locations: string[],
     access: 'read' | 'write',
     approval: { id: string; decision: { duration?: GrantDuration | 'bot' | 'command' } | null },
-  ): void {
+  ): Promise<void> {
     if (identity.botId === null || identity.conversationId === null) return;
     // A path grant is once (nothing recorded) | task | conversation.
     const picked = approval.decision?.duration;
     if (picked !== 'task' && picked !== 'conversation') return;
     const duration: GrantDuration = picked;
     for (const location of locations) {
-      this.#deps.grants.create({
+      await this.#deps.grants.create({
         botId: identity.botId,
         conversationId: identity.conversationId,
         path: location,
@@ -1038,19 +1063,19 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     }
     this.#deps.approvals.publishEvent('grant.changed', {
       conversationId: identity.conversationId,
-      grants: this.#deps.grants.listActive(identity.conversationId),
+      grants: await this.#deps.grants.listActive(identity.conversationId),
     });
   }
 
-  #granted(identity: RunIdentity, target: string, mode: 'read' | 'write'): boolean {
+  async #granted(identity: RunIdentity, target: string, mode: 'read' | 'write'): Promise<boolean> {
     return (
-      this.#deps.grants.hasEffectiveGrant(identity, target, mode, (grantPath, candidate) =>
+      (await this.#deps.grants.hasEffectiveGrant(identity, target, mode, (grantPath, candidate) =>
         isInsidePath(this.#norm(candidate), this.#norm(grantPath)),
-      ) !== null
+      )) !== null
     );
   }
 
-  #roots(identity: RunIdentity, cwd: string): Roots {
+  async #roots(identity: RunIdentity, cwd: string): Promise<Roots> {
     const dataHome = canonicalPath(this.#deps.paths.home);
     const workspace = this.#deps.gateway.workspacePath(identity);
     const cwdRoots = [
@@ -1059,9 +1084,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     ];
     const skillDirs =
       identity.botId !== null
-        ? this.#deps
-            .skillDirs(identity.botId, identity.conversationId)
-            .map(canonicalPath)
+        ? (await this.#deps.skillDirs(identity.botId, identity.conversationId)).map(canonicalPath)
         : [];
     const exempt = [...new Set([...cwdRoots, ...skillDirs])].filter((dir) =>
       isInsidePath(this.#norm(dir), this.#norm(dataHome)),

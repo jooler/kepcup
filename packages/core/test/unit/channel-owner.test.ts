@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3-multiple-ciphers';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import type { SqliteDatabase } from '../../src/infra/db.js';
 import { MailService } from '../../src/mail/service.js';
@@ -104,14 +105,14 @@ const directory = (ownerByAccount: Record<string, string | null>) => ({
 });
 
 describe('通道入站通知对象（62.07 §3 / 62.11 C13）', () => {
-  it('mail：目录返回 owner → 开对应主体直聊；无目录 / 无 owner → 现状（owner NULL）', () => {
-    const mail = (accountId: string, principals?: unknown): DirectCall[] => {
+  it('mail：目录返回 owner → 开对应主体直聊；无目录 / 无 owner → 现状（owner NULL）', async () => {
+    const mail = async (accountId: string, principals?: unknown): Promise<DirectCall[]> => {
       const db = openDb();
       seedMail(db, accountId);
       const conversations = recorderConversations();
       const enqueued: Array<{ type: string; conversationId: string | undefined }> = [];
       const service = new MailService({
-        db,
+        db: createSqliteDatabase(db),
         clock: { now: () => 1_000 },
         logger,
         secrets: { getValue: () => null } as never,
@@ -142,31 +143,31 @@ describe('通道入站通知对象（62.07 §3 / 62.11 C13）', () => {
           attachments: [],
         },
       ];
-      service.ingest(accountId, fetched);
+      await service.ingest(accountId, fetched);
       expect(enqueued.filter((job) => job.type === 'mail_alert')).toHaveLength(1);
       return conversations.calls;
     };
 
     // 目录指定 owner → 开该主体的直聊（作业也落那个会话）。
-    expect(mail('acc_owner', directory({ acc_owner: PR_A }))).toEqual([
+    expect(await mail('acc_owner', directory({ acc_owner: PR_A }))).toEqual([
       { botId: 'bot_x', ownerPrincipalId: PR_A },
     ]);
     // 目录在但该账号未指定 → owner NULL（现状）。
-    expect(mail('acc_none', directory({ acc_owner: PR_A }))).toEqual([
+    expect(await mail('acc_none', directory({ acc_owner: PR_A }))).toEqual([
       { botId: 'bot_x', ownerPrincipalId: null },
     ]);
     // 无目录（单用户）→ owner NULL（现状）。
-    expect(mail('acc_plain')).toEqual([{ botId: 'bot_x', ownerPrincipalId: null }]);
+    expect(await mail('acc_plain')).toEqual([{ botId: 'bot_x', ownerPrincipalId: null }]);
   });
 
-  it('im：目录返回 owner → 开对应主体直聊；无目录 / 无 owner → 现状（owner NULL）', () => {
-    const im = (accountId: string, principals?: unknown): DirectCall[] => {
+  it('im：目录返回 owner → 开对应主体直聊；无目录 / 无 owner → 现状（owner NULL）', async () => {
+    const im = async (accountId: string, principals?: unknown): Promise<DirectCall[]> => {
       const db = openDb();
       seedIm(db, accountId);
       const conversations = recorderConversations();
       const enqueued: Array<{ type: string }> = [];
       const service = new ImService({
-        db,
+        db: createSqliteDatabase(db),
         clock: { now: () => 1_000 },
         logger,
         secrets: { getValue: () => null } as never,
@@ -190,10 +191,10 @@ describe('通道入站通知对象（62.07 §3 / 62.11 C13）', () => {
           botTokenSecretName: () => 's',
         } as never,
         instances: { create: (async () => ({})) as never, update: (async () => ({})) as never },
-        pluginEnabledForBot: () => true,
+        pluginEnabledForBot: async () => true,
         ...(principals === undefined ? {} : { principals: principals as never }),
       });
-      service.ingest(accountId, [
+      await service.ingest(accountId, [
         {
           message_type: 1,
           from_user_id: 'u1',
@@ -205,12 +206,12 @@ describe('通道入站通知对象（62.07 §3 / 62.11 C13）', () => {
       return conversations.calls;
     };
 
-    expect(im('ima_owner', directory({ ima_owner: PR_A }))).toEqual([
+    expect(await im('ima_owner', directory({ ima_owner: PR_A }))).toEqual([
       { botId: 'bot_x', ownerPrincipalId: PR_A },
     ]);
-    expect(im('ima_none', directory({ ima_owner: PR_A }))).toEqual([
+    expect(await im('ima_none', directory({ ima_owner: PR_A }))).toEqual([
       { botId: 'bot_x', ownerPrincipalId: null },
     ]);
-    expect(im('ima_plain')).toEqual([{ botId: 'bot_x', ownerPrincipalId: null }]);
+    expect(await im('ima_plain')).toEqual([{ botId: 'bot_x', ownerPrincipalId: null }]);
   });
 });

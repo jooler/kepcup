@@ -189,7 +189,7 @@ describe('exposure and approvals', () => {
       accountLabel: 'jyy@example.com',
       durations: ['once', 'conversation', 'bot'],
     });
-    expect(core.services.domain!.approvals.renderContextLine(card)).toContain(
+    expect(await core.services.domain!.approvals.renderContextLine(card)).toContain(
       '以 jyy@example.com 身份在 Notes 执行 create_note',
     );
     await core.rpc.call('approvals.decide', { id: card.id, approve: true, duration: 'bot' });
@@ -213,14 +213,14 @@ describe('exposure and approvals', () => {
     expect(list.approvals.filter((a) => a.kind === 'mcp_tool')).toHaveLength(1);
 
     // The bot-wide grant exists, keyed by (bot, connection, tool), with the approval id.
-    const grants = core.services.appToolGrants!.list({ connectionId: env.connectionId });
+    const grants = await core.services.appToolGrants!.list({ connectionId: env.connectionId });
     expect(grants).toMatchObject([
       { botId: env.botId, toolName: 'create_note', conversationId: null, approvalId: card.id },
     ]);
     // Audit names the account for the grant-covered call.
-    const audit = core.services
-      .domain!.audit.listByConversation(env.conversationId, 100)
-      .filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'create_note');
+    const audit = (
+      await core.services.domain!.audit.listByConversation(env.conversationId, 100)
+    ).filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'create_note');
     expect(audit.map((a) => a.detail['approval']).sort()).toEqual(['grant', 'user']);
     expect(audit.every((a) => a.detail['accountLabel'] === 'jyy@example.com')).toBe(true);
     // Both writes reached the fake server with the account's token.
@@ -265,7 +265,7 @@ describe('exposure and approvals', () => {
       loopType: 'task',
       timeoutMs: 60_000,
     });
-    expect(core.services.appToolGrants!.list()).toEqual([]);
+    expect(await core.services.appToolGrants!.list()).toEqual([]);
     const decided = (await core.rpc.call('approvals.list', {
       conversationId: env.conversationId,
     })) as {
@@ -368,7 +368,7 @@ describe('exposure and approvals', () => {
       loopType: 'task',
       timeoutMs: 60_000,
     });
-    const audit = core.services.domain!.audit.listByConversation(env.conversationId, 100);
+    const audit = await core.services.domain!.audit.listByConversation(env.conversationId, 100);
     const calls = audit.filter((a) => a.action === 'mcp_tool_call');
     expect(
       calls.map((a) => [a.detail['toolName'], a.detail['risk'], a.detail['approval']]).sort(),
@@ -393,6 +393,6 @@ describe('exposure and approvals', () => {
         connectionId: env.connectionId,
       });
     }
-    expect(core.services.appToolGrants!.list()).toEqual([]);
+    expect(await core.services.appToolGrants!.list()).toEqual([]);
   }, 120_000);
 });

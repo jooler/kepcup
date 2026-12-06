@@ -94,7 +94,7 @@ describe('messages bindings with a caller principal', () => {
       code: 'NOT_FOUND',
     });
 
-    const dm = domain.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await domain.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
     await sendAs(core, dm.id, '成员 A', 'mbr_A');
     await sendAs(core, dm.id, '成员 B', 'mbr_B');
     await expect(sendAs(core, dm.id, '外来者', 'mbr_C')).rejects.toMatchObject({
@@ -113,9 +113,9 @@ describe('messages bindings with a caller principal', () => {
       'mbr_A',
     )) as { conversation: Conversation };
     await sendAs(core, project.conversation.id, '负责人发言', 'mbr_A');
-    await expect(
-      sendAs(core, project.conversation.id, '外来者', 'mbr_C'),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(sendAs(core, project.conversation.id, '外来者', 'mbr_C')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
 
     // The direct / project sends routed turns asynchronously (the unscripted
     // mock fails them fast). Let the routing settle before afterEach closes
@@ -141,19 +141,23 @@ describe('messages bindings with a caller principal', () => {
     await expect(
       callAs(core, 'messages.edit', { id: message.id, text: '冒改' }, 'mbr_B'),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    await expect(callAs(core, 'messages.recall', { id: message.id }, 'mbr_B')).rejects.toMatchObject(
-      { code: 'NOT_FOUND' },
-    );
+    await expect(
+      callAs(core, 'messages.recall', { id: message.id }, 'mbr_B'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    const edited = ((await callAs(core, 'messages.edit', { id: message.id, text: '改后' }, 'mbr_A')) as {
-      messages: Message[];
-    }).messages[0]!;
+    const edited = (
+      (await callAs(core, 'messages.edit', { id: message.id, text: '改后' }, 'mbr_A')) as {
+        messages: Message[];
+      }
+    ).messages[0]!;
     expect((edited.content as { text: string }).text).toBe('改后');
     expect(edited.status).toBe('edited');
 
-    const recalled = ((await callAs(core, 'messages.recall', { id: message.id }, 'mbr_A')) as {
-      messages: Message[];
-    }).messages[0]!;
+    const recalled = (
+      (await callAs(core, 'messages.recall', { id: message.id }, 'mbr_A')) as {
+        messages: Message[];
+      }
+    ).messages[0]!;
     expect(recalled.status).toBe('recalled');
   });
 
@@ -167,12 +171,14 @@ describe('messages bindings with a caller principal', () => {
       await sendAs(core, conv.id, '三', 'mbr_A'),
     ];
 
-    const page = ((await callAs(
-      core,
-      'messages.list',
-      { conversationId: conv.id, afterSeq: one!.seq },
-      'mbr_A',
-    )) as { messages: Message[] }).messages;
+    const page = (
+      (await callAs(
+        core,
+        'messages.list',
+        { conversationId: conv.id, afterSeq: one!.seq },
+        'mbr_A',
+      )) as { messages: Message[] }
+    ).messages;
     expect(page.map((m) => m.id)).toEqual([two!.id, three!.id]);
     expect(page.map((m) => m.seq)).toEqual([two!.seq, three!.seq]);
   });
@@ -195,9 +201,11 @@ describe('messages bindings with a caller principal', () => {
     expect(cursorOne).toBeTypeOf('number');
 
     await tick();
-    const edited = ((await callAs(core, 'messages.edit', { id: one.id, text: '第一改' }, 'mbr_A')) as {
-      messages: Message[];
-    }).messages[0]!;
+    const edited = (
+      (await callAs(core, 'messages.edit', { id: one.id, text: '第一改' }, 'mbr_A')) as {
+        messages: Message[];
+      }
+    ).messages[0]!;
 
     const second = (await callAs(
       core,
@@ -241,7 +249,7 @@ describe('messages bindings with a caller principal', () => {
     const { core } = await start();
     const domain = core.services.domain!;
     // A dm carries no Bot member, so the send routes nowhere (no run to settle).
-    const dm = domain.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await domain.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     const withAvatar = (await callAs(
       core,
@@ -281,10 +289,20 @@ describe('messages bindings with a caller principal', () => {
     const bot = await makeBot(core, '小艾');
     const conv = await openDirectAs(core, bot.id, 'mbr_A');
     await expect(
-      callAs(core, 'messages.list', { conversationId: conv.id, afterSeq: 1, changedSince: 1 }, 'mbr_A'),
+      callAs(
+        core,
+        'messages.list',
+        { conversationId: conv.id, afterSeq: 1, changedSince: 1 },
+        'mbr_A',
+      ),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     await expect(
-      callAs(core, 'messages.list', { conversationId: conv.id, beforeSeq: 1, afterSeq: 1 }, 'mbr_A'),
+      callAs(
+        core,
+        'messages.list',
+        { conversationId: conv.id, beforeSeq: 1, afterSeq: 1 },
+        'mbr_A',
+      ),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   });
 
@@ -297,20 +315,26 @@ describe('messages bindings with a caller principal', () => {
     expect(message.senderPrincipalId ?? null).toBeNull();
     expect(message.senderName ?? null).toBeNull();
 
-    const edited = ((await callAs(core, 'messages.edit', {
-      id: message.id,
-      text: '单用户改',
-    })) as { messages: Message[] }).messages[0]!;
+    const edited = (
+      (await callAs(core, 'messages.edit', {
+        id: message.id,
+        text: '单用户改',
+      })) as { messages: Message[] }
+    ).messages[0]!;
     expect(edited.status).toBe('edited');
-    const recalled = ((await callAs(core, 'messages.recall', { id: message.id })) as {
-      messages: Message[];
-    }).messages[0]!;
+    const recalled = (
+      (await callAs(core, 'messages.recall', { id: message.id })) as {
+        messages: Message[];
+      }
+    ).messages[0]!;
     expect(recalled.status).toBe('recalled');
 
-    const page = ((await callAs(core, 'messages.list', {
-      conversationId: conv.id,
-      afterSeq: 0,
-    })) as { messages: Message[] }).messages;
+    const page = (
+      (await callAs(core, 'messages.list', {
+        conversationId: conv.id,
+        afterSeq: 0,
+      })) as { messages: Message[] }
+    ).messages;
     expect(page.length).toBeGreaterThan(0);
   });
 });

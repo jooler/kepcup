@@ -18,7 +18,13 @@ import { executeToolSafely, toolResultBlocks } from '../tool-execution.js';
 import { redactToolArgs } from '../step-persistence.js';
 import { HOST_MCP_SERVER_PREFIX } from './acp/client.js';
 import { toolAnnotations } from './capabilities.js';
-import type { RunIdentity, ToolContext, ToolDefinition, ToolOutcome, ToolResult } from '../types.js';
+import type {
+  RunIdentity,
+  ToolContext,
+  ToolDefinition,
+  ToolOutcome,
+  ToolResult,
+} from '../types.js';
 import type { EffectRecorder } from '../effects/recorder.js';
 
 /**
@@ -447,7 +453,9 @@ export class HostMcpBridge {
       },
       progress: (text) => binding.progress(text),
     };
-    const execution = executeToolSafely(tool, args, ctx, this.#deps.effects);
+    const execution = executeToolSafely(tool, args, ctx, this.#deps.effects, undefined, (error) =>
+      this.#deps.logger.warn({ error }, 'tool-call finalizer failed (once grant revocation)'),
+    );
     const detachMs = binding.detachAfterMs ?? null;
     let result: Awaited<typeof execution>;
     if (detachMs === null || binding.onDetachedResult === undefined) {

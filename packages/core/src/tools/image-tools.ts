@@ -172,7 +172,7 @@ export function buildImageTools(input: {
    * D125 补丁：`output_dir` 的写权限预检（调用厂商 / 插件之前）。返回解析后的
    * 绝对目录；无权 / 越界抛 AppError（错误码原样回给模型）。
    */
-  resolveWritableTarget?: ((target: string) => string) | undefined;
+  resolveWritableTarget?: ((target: string) => Promise<string>) | undefined;
   /** D124 P3：Bot 已勾选条目摘要（注入 generate_image 描述；缺省 / 空清单 = 描述逐字节不变）。 */
   entryHints?: MediaEntryHints | undefined;
 }): ToolDefinition[] {
@@ -221,7 +221,7 @@ export function buildImageTools(input: {
         };
       }
       // The image is saved into the workspace: refused before paying for it.
-      const readOnly = readOnlyRefusal(
+      const readOnly = await readOnlyRefusal(
         input.gateway,
         identity,
         '生成的图片需要落盘，本次执行不能生成图片',
@@ -236,7 +236,7 @@ export function buildImageTools(input: {
         try {
           explicitDir =
             input.resolveWritableTarget !== undefined
-              ? input.resolveWritableTarget(outputDir)
+              ? await input.resolveWritableTarget(outputDir)
               : path.resolve(workspacePath, outputDir);
         } catch (error) {
           if (error instanceof AppError) {
@@ -337,7 +337,7 @@ export function buildImageTools(input: {
         // 不依赖模型再调 send_message。全部送达才不回路径（模型只会向用户复述
         // 绝对路径）；有失败则把未送达的路径与原因交还模型补救。插件目录对网关
         // 不可读，用 hostOwned 显式放行该数据根。
-        const outcome = input.delivery.send(saved, '', { hostOwned: usePluginDir });
+        const outcome = await input.delivery.send(saved, '', { hostOwned: usePluginDir });
         // 已贴进对话的不登记文件卡（附件是持久副本，workspace 源文件是临时产物）。
         // 插件私有目录的文件同样不登记：任务的文件卡打不开应用数据目录，投递失败
         // 也不是任务能用 send_message 补救的（见 mediaDeliveryResult 的私有产物文案）。

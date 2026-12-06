@@ -38,19 +38,24 @@ export async function executeToolSafely(
   ctx: ToolContext,
   effects?: EffectRecorder,
   spill?: ToolOutputSpill,
+  /**
+   * Report a failed tool-call finalizer (once-grant revocation, …). The call's
+   * own result / error is never affected; without it the failure is silent.
+   */
+  onFinalizerError?: (error: unknown) => void,
 ): Promise<ToolResult> {
-  const effect = effects?.begin({ tool, params, ctx }) ?? null;
+  const effect = (await effects?.begin({ tool, params, ctx })) ?? null;
   let result: ToolResult;
   try {
-    result = await runInToolCall(
-      () => tool.execute(params as never, ctx),
-      effect !== null ? { effect } : {},
-    );
+    result = await runInToolCall(() => tool.execute(params as never, ctx), {
+      ...(effect !== null ? { effect } : {}),
+      ...(onFinalizerError !== undefined ? { onFinalizerError } : {}),
+    });
   } catch (error) {
-    const status = settleQuietly(() => effect?.settleThrown(error) ?? null);
+    const status = await settleQuietly(() => effect?.settleThrown(error) ?? null);
     const deduped = dedupeQuietly(effect);
-    if (deduped !== null) return spillToolResult(deduped, spill);
-    return spillToolResult(
+    if (deduped !== null) return await spillToolResult(deduped, spill);
+    return await spillToolResult(
       withLedgerOutcome(
         {
           ok: false,
@@ -63,8 +68,8 @@ export async function executeToolSafely(
     );
   }
   // Outside the try: a ledger failure can never replace the real result.
-  const status = settleQuietly(() => effect?.settle(result) ?? null);
-  return spillToolResult(dedupeQuietly(effect) ?? withLedgerOutcome(result, status), spill);
+  const status = await settleQuietly(() => effect?.settle(result) ?? null);
+  return await spillToolResult(dedupeQuietly(effect) ?? withLedgerOutcome(result, status), spill);
 }
 
 function dedupeQuietly(effect: { dedupeResult?(): ToolResult | null } | null): ToolResult | null {
@@ -75,9 +80,11 @@ function dedupeQuietly(effect: { dedupeResult?(): ToolResult | null } | null): T
   }
 }
 
-function settleQuietly(settle: () => SettledEffectStatus | null): SettledEffectStatus | null {
+async function settleQuietly(
+  settle: () => Promise<SettledEffectStatus | null> | null,
+): Promise<SettledEffectStatus | null> {
   try {
-    return settle();
+    return await settle();
   } catch {
     return null; // the recorder logs its own failures; never the tool's problem
   }

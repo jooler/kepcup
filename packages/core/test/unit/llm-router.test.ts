@@ -41,16 +41,16 @@ function bot(
 function router(patch: Partial<Settings> = {}, options: { bot?: Bot } = {}) {
   const settings = settingsSchema.parse(patch);
   return new LlmRouter({
-    settings: { get: () => settings },
+    settings: { get: async () => settings },
     bots: {
-      get: (id) => (options.bot !== undefined && id === options.bot.id ? options.bot : null),
+      get: async (id) => (options.bot !== undefined && id === options.bot.id ? options.bot : null),
     },
     builtin,
   });
 }
 
 describe('LlmRouter', () => {
-  it('background upkeep follows the background-model chain; light purposes stay light', () => {
+  it('background upkeep follows the background-model chain; light purposes stay light', async () => {
     const withModels = router({
       defaultMainModel: 'custom:m/main',
       defaultLightModel: 'custom:m/light',
@@ -62,64 +62,82 @@ describe('LlmRouter', () => {
       background_model: 'custom:b/bg',
     });
     // 整理类后台：Bot 后台任务模型 → 全局后台任务模型 → 轻量 → 主。
-    expect(withModels.resolveForBot(b, 'summary')?.modelRef).toBe('custom:b/bg');
-    expect(withModels.resolveForBot(b, 'reflection')?.modelRef).toBe('custom:b/bg');
-    expect(withModels.resolveForBot(b, 'consolidation')?.modelRef).toBe('custom:b/bg');
-    expect(withModels.resolveForBot(b, 'wiki_maintenance')?.modelRef).toBe('custom:b/bg');
-    expect(withModels.resolveForBot(b, 'skill_authoring')?.modelRef).toBe('custom:b/bg');
+    expect((await withModels.resolveForBot(b, 'summary'))?.modelRef).toBe('custom:b/bg');
+    expect((await withModels.resolveForBot(b, 'reflection'))?.modelRef).toBe('custom:b/bg');
+    expect((await withModels.resolveForBot(b, 'consolidation'))?.modelRef).toBe('custom:b/bg');
+    expect((await withModels.resolveForBot(b, 'wiki_maintenance'))?.modelRef).toBe('custom:b/bg');
+    expect((await withModels.resolveForBot(b, 'skill_authoring'))?.modelRef).toBe('custom:b/bg');
     expect(
-      router({ backgroundModel: 'custom:m/bg' }).resolveForBot(
-        bot({ light_model: 'custom:b/light' }),
-        'summary',
+      (
+        await router({ backgroundModel: 'custom:m/bg' }).resolveForBot(
+          bot({ light_model: 'custom:b/light' }),
+          'summary',
+        )
       )?.modelRef,
     ).toBe('custom:m/bg');
     expect(
-      router({ defaultLightModel: 'custom:m/light' }).resolveForBot(bot(), 'summary')?.modelRef,
+      (await router({ defaultLightModel: 'custom:m/light' }).resolveForBot(bot(), 'summary'))
+        ?.modelRef,
     ).toBe('custom:m/light');
-    expect(router({ defaultMainModel: 'custom:m/main' }).resolveDefault('summary')?.modelRef).toBe(
-      'custom:m/main',
-    );
+    expect(
+      (await router({ defaultMainModel: 'custom:m/main' }).resolveDefault('summary'))?.modelRef,
+    ).toBe('custom:m/main');
     // 摘要 / 反思 / 整理未设后台任务模型时落回轻量链；画像 / Wiki / 技能落回主模型链。
     expect(
-      router({ defaultLightModel: 'custom:m/light' }).resolveForBot(bot(), 'wiki_maintenance'),
+      await router({ defaultLightModel: 'custom:m/light' }).resolveForBot(
+        bot(),
+        'wiki_maintenance',
+      ),
     ).toBeNull();
     expect(
-      router({ defaultMainModel: 'custom:m/main' }).resolveForBot(
-        bot({ model: 'custom:b/main' }),
-        'profile_curation',
+      (
+        await router({ defaultMainModel: 'custom:m/main' }).resolveForBot(
+          bot({ model: 'custom:b/main' }),
+          'profile_curation',
+        )
       )?.modelRef,
     ).toBe('custom:b/main');
     // 无所属 Bot 的整理任务（画像整理）：没有 Bot 级覆盖，直接走全局链。
-    expect(withModels.resolveDefault('profile_curation')?.modelRef).toBe('custom:m/bg');
+    expect((await withModels.resolveDefault('profile_curation'))?.modelRef).toBe('custom:m/bg');
     // 分诊 / 压缩 / 微应用仍走轻量链，不走后台任务模型。
-    expect(withModels.resolveForBot(b, 'triage')?.modelRef).toBe('custom:b/light');
-    expect(withModels.resolveForBot(b, 'task_compaction')?.modelRef).toBe('custom:b/light');
-    expect(withModels.resolveForBot(b, 'subagent_compaction')?.modelRef).toBe('custom:b/light');
-    expect(withModels.resolveForBot(b, 'micro_app')?.modelRef).toBe('custom:b/light');
+    expect((await withModels.resolveForBot(b, 'triage'))?.modelRef).toBe('custom:b/light');
+    expect((await withModels.resolveForBot(b, 'task_compaction'))?.modelRef).toBe('custom:b/light');
+    expect((await withModels.resolveForBot(b, 'subagent_compaction'))?.modelRef).toBe(
+      'custom:b/light',
+    );
+    expect((await withModels.resolveForBot(b, 'micro_app'))?.modelRef).toBe('custom:b/light');
     // 组件制作与审查走主模型链。
-    expect(withModels.resolveForBot(b, 'widget_authoring')?.modelRef).toBe('custom:b/main');
-    expect(withModels.resolveForBot(b, 'widget_review')?.modelRef).toBe('custom:b/main');
+    expect((await withModels.resolveForBot(b, 'widget_authoring'))?.modelRef).toBe('custom:b/main');
+    expect((await withModels.resolveForBot(b, 'widget_review'))?.modelRef).toBe('custom:b/main');
   });
 
-  it('no usable model → null (callers skip); every route is builtin', () => {
-    expect(router({}).resolveDefault('reflection')).toBeNull();
-    expect(router({}).resolveForBot(bot(), 'triage')).toBeNull();
+  it('no usable model → null (callers skip); every route is builtin', async () => {
+    expect(await router({}).resolveDefault('reflection')).toBeNull();
+    expect(await router({}).resolveForBot(bot(), 'triage')).toBeNull();
     const r = router({ defaultMainModel: 'custom:m/main' });
     for (const purpose of ['summary', 'triage', 'wiki_maintenance'] as const) {
-      const route = r.resolveDefault(purpose);
+      const route = await r.resolveDefault(purpose);
       expect(route, purpose).toMatchObject({ engine: builtin });
       expect(route?.provider).toBe('custom:m');
     }
   });
 
-  it('routeFor without a router keeps the built-in-only behaviour', () => {
+  it('routeFor without a router keeps the built-in-only behaviour', async () => {
     const settings = settingsSchema.parse({});
     expect(
-      routeFor({ engine: builtin, settings: { get: () => settings } }, 'reflection', null),
+      await routeFor(
+        { engine: builtin, settings: { get: async () => settings } },
+        'reflection',
+        null,
+      ),
     ).toBeNull();
     const withModel = settingsSchema.parse({ defaultMainModel: 'custom:m/main' });
     expect(
-      routeFor({ engine: builtin, settings: { get: () => withModel } }, 'reflection', 'bot_x'),
+      await routeFor(
+        { engine: builtin, settings: { get: async () => withModel } },
+        'reflection',
+        'bot_x',
+      ),
     ).toMatchObject({ engine: builtin, modelRef: 'custom:m/main' });
   });
 });
@@ -139,13 +157,13 @@ describe('judgeContinuation through the router (D92 T1a routing)', () => {
         engine,
         router: new LlmRouter({
           settings: {
-            get: () =>
+            get: async () =>
               settingsSchema.parse({
                 defaultMainModel: 'custom:m/main',
                 defaultLightModel: 'custom:m/light',
               }),
           },
-          bots: { get: () => null },
+          bots: { get: async () => null },
           builtin: engine,
         }),
         scheduler: scheduler as never,
@@ -254,23 +272,23 @@ describe('builtinModelRef / routeStillCurrent: the single model-selection entry'
     expect(builtinModelRef('widget_authoring', withReview, bot())).toBe('custom:m/main');
   });
 
-  it('reads settings on every call, so a default change applies to the next call', () => {
+  it('reads settings on every call, so a default change applies to the next call', async () => {
     let current = settingsOf({
       defaultMainModel: 'custom:old/main',
       defaultLightModel: 'custom:old/light',
     });
     const deps = {
       engine: builtin,
-      settings: { get: () => current },
-      bots: { get: () => bot() },
+      settings: { get: async () => current },
+      bots: { get: async () => bot() },
     };
-    expect(routeFor(deps, 'summary', null)?.modelRef).toBe('custom:old/light');
-    expect(routeStillCurrent(deps, 'summary', null, 'custom:old/light')).toBe(true);
+    expect((await routeFor(deps, 'summary', null))?.modelRef).toBe('custom:old/light');
+    expect(await routeStillCurrent(deps, 'summary', null, 'custom:old/light')).toBe(true);
     current = settingsOf({
       defaultMainModel: 'custom:new/main',
       defaultLightModel: 'custom:new/light',
     });
-    expect(routeFor(deps, 'summary', null)?.modelRef).toBe('custom:new/light');
-    expect(routeStillCurrent(deps, 'summary', null, 'custom:old/light')).toBe(false);
+    expect((await routeFor(deps, 'summary', null))?.modelRef).toBe('custom:new/light');
+    expect(await routeStillCurrent(deps, 'summary', null, 'custom:old/light')).toBe(false);
   });
 });

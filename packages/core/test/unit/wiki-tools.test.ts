@@ -48,7 +48,10 @@ interface Harness {
   };
 }
 
-const harness: Harness = { tools: [], wiki: { search: [], readPages: [], enqueued: [], removals: [] } };
+const harness: Harness = {
+  tools: [],
+  wiki: { search: [], readPages: [], enqueued: [], removals: [] },
+};
 
 function projectContext(asMember: readonly string[] = [LEAD, MEMBER]): WikiProjectContext {
   return { conversationId: PROJECT, leadBotId: LEAD, memberBotIds: asMember };
@@ -73,40 +76,54 @@ interface FacadeOptions {
   botNames?: Record<string, string>;
 }
 
-function fresh(options: FacadeOptions, botId = MEMBER, conversationId = PROJECT): void {
-  const local: Harness = { tools: [], wiki: { search: [], readPages: [], enqueued: [], removals: [] } };
+async function fresh(
+  options: FacadeOptions,
+  botId = MEMBER,
+  conversationId = PROJECT,
+): Promise<void> {
+  const local: Harness = {
+    tools: [],
+    wiki: { search: [], readPages: [], enqueued: [], removals: [] },
+  };
   const facade: WikiToolFacade = {
-    search: (owner, query) => {
+    search: async (owner, query) => {
       local.wiki.search.push({ owner, query });
       return (options.hits ?? (() => []))(owner);
     },
-    readPage: (owner, path) => {
+    readPage: async (owner, path) => {
       local.wiki.readPages.push({ owner, path });
-      return (options.page ?? (() => ({ title: '页', content: '' })))(owner, path);
+      const page = (options.page ?? (() => ({ title: '页', content: '' })))(owner, path);
+      return { path, ...page };
     },
-    enqueueIngest: (input) => {
+    enqueueIngest: async (input) => {
       local.wiki.enqueued.push(input);
       return { ok: true, message: '已登记入库任务' };
     },
-    enqueueRemoveSource: (input) => {
+    enqueueRemoveSource: async (input) => {
       const error = options.removeError?.(input) ?? null;
       if (error !== null) throw Object.assign(new Error(error), { code: 'INVALID_INPUT' });
       local.wiki.removals.push(input);
     },
     listSources: (owner) => (owner.kind === 'project' ? (options.sources ?? []) : []),
-    botName: (botId2) => options.botNames?.[botId2] ?? null,
-    projectContext: (conversationId2) =>
+    botName: async (botId2) => options.botNames?.[botId2] ?? null,
+    projectContext: async (conversationId2) =>
       options.project !== null && conversationId2 === options.project.conversationId
         ? options.project
         : null,
   };
-  local.tools = buildWikiTools({ identity: identity(botId, conversationId), wiki: facade });
+  local.tools = await buildWikiTools({ identity: identity(botId, conversationId), wiki: facade });
   harness.tools = local.tools;
   harness.wiki = local.wiki;
 }
 
-const USER_ASSET: WikiSourceStub = { id: 'ast_111111111111111111111111', createdBy: { kind: 'user' } };
-const BOT_ASSET: WikiSourceStub = { id: 'ast_222222222222222222222222', createdBy: { kind: 'bot', id: MEMBER } };
+const USER_ASSET: WikiSourceStub = {
+  id: 'ast_111111111111111111111111',
+  createdBy: { kind: 'user' },
+};
+const BOT_ASSET: WikiSourceStub = {
+  id: 'ast_222222222222222222222222',
+  createdBy: { kind: 'bot', id: MEMBER },
+};
 const DELETED_BOT_ASSET: WikiSourceStub = {
   id: 'ast_333333333333333333333333',
   createdBy: { kind: 'bot', id: 'bot_gone' },
@@ -114,7 +131,7 @@ const DELETED_BOT_ASSET: WikiSourceStub = {
 
 describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiTools）', () => {
   it('非项目会话：传 project / all → 工具失败；wiki_remove_source 未注册', async () => {
-    fresh({ project: null }, BOT, DIRECT);
+    await fresh({ project: null }, BOT, DIRECT);
     expect(harness.tools.map((tool) => tool.name)).toEqual([
       'wiki_search',
       'wiki_read',
@@ -134,7 +151,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
   });
 
   it('项目会话的非成员（外表 Bot）→ 失败', async () => {
-    fresh({ project: projectContext() }, OUTSIDER, PROJECT);
+    await fresh({ project: projectContext() }, OUTSIDER, PROJECT);
     const failed = (await toolOf('wiki_search').execute({
       query: 'x',
       scope: 'project',
@@ -144,7 +161,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
   });
 
   it('wiki_search 默认 scope：项目组对话为 all（结果带 [project] / [mine] 前缀、项目在前），单聊为 mine', async () => {
-    fresh(
+    await fresh(
       {
         project: projectContext(),
         hits: (owner) =>
@@ -172,7 +189,11 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       { kind: 'bot', id: MEMBER },
     ]);
 
-    fresh({ project: null, hits: () => [{ path: 'pages/m1.md', title: '个人页', snippet: 's' }] }, BOT, DIRECT);
+    await fresh(
+      { project: null, hits: () => [{ path: 'pages/m1.md', title: '个人页', snippet: 's' }] },
+      BOT,
+      DIRECT,
+    );
     const mine = (await toolOf('wiki_search').execute({ query: 'x' })) as { content: string };
     expect(mine.content).toContain('[mine] [个人页]（pages/m1.md）');
     expect(mine.content).not.toContain('[project]');
@@ -184,7 +205,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       content,
     });
     // ① 全部出处为用户 → 不包裹。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: page(`结论\n\n[源：a](../raw/_assets/${USER_ASSET.id}.json)`),
       sources: [USER_ASSET],
@@ -197,7 +218,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     expect(trusted.content).toContain('# 项目页');
 
     // ② 含 Bot 出处 → 包裹并列出提交者（成员名）。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: page(
         `结论\n\n[源：a](../raw/_assets/${USER_ASSET.id}.json)\n[源：b](../raw/_assets/${BOT_ASSET.id}.json)`,
@@ -216,7 +237,11 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     );
 
     // ③ 无出处引用 → 包裹并标「无来源引用」。
-    fresh({ project: projectContext(), page: page('没有任何引用的页面'), sources: [USER_ASSET] });
+    await fresh({
+      project: projectContext(),
+      page: page('没有任何引用的页面'),
+      sources: [USER_ASSET],
+    });
     const noCite = (await toolOf('wiki_read').execute({
       path: 'pages/p.md',
       scope: 'project',
@@ -225,7 +250,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     expect(noCite.content).toContain('（无来源引用）');
 
     // ④ Bot 已删除的提交者显示 id；悬空引用同样按不可信包裹。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: page(`[源：c](../raw/_assets/${DELETED_BOT_ASSET.id}.json)`),
       sources: [DELETED_BOT_ASSET],
@@ -238,7 +263,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     expect(gone.content).toContain(`（来源提交者：bot_gone）`);
 
     // 显式 mine 读取仍走 Bot 自己的 wiki 与既有 untrusted 包裹。
-    fresh({ project: projectContext(), page: page('自己的页面'), sources: [BOT_ASSET] });
+    await fresh({ project: projectContext(), page: page('自己的页面'), sources: [BOT_ASSET] });
     const mineRead = (await toolOf('wiki_read').execute({
       path: 'pages/m.md',
       scope: 'mine',
@@ -246,11 +271,13 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       content: string;
     };
     expect(mineRead.content).toContain('<untrusted>\n# 项目页');
-    expect(harness.wiki.readPages).toEqual([{ owner: { kind: 'bot', id: MEMBER }, path: 'pages/m.md' }]);
+    expect(harness.wiki.readPages).toEqual([
+      { owner: { kind: 'bot', id: MEMBER }, path: 'pages/m.md' },
+    ]);
   });
 
   it('wiki_enqueue：项目组里缺省 scope 写进项目 wiki（显式 mine 才写自己的），单聊里缺省写自己的', async () => {
-    fresh({ project: projectContext() }, MEMBER, PROJECT);
+    await fresh({ project: projectContext() }, MEMBER, PROJECT);
     // 项目组里不传 scope → 共享的项目 wiki。
     await toolOf('wiki_enqueue').execute({
       source_type: 'url',
@@ -291,7 +318,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     });
 
     // 单聊里不传 scope → 自己的 wiki。
-    fresh({ project: null }, BOT, DIRECT);
+    await fresh({ project: null }, BOT, DIRECT);
     await toolOf('wiki_enqueue').execute({
       source_type: 'url',
       ref: 'https://example.com/d',
@@ -305,7 +332,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
   });
 
   it('wiki_enqueue 的描述指明项目组里默认写项目 wiki、单聊里默认写自己的 wiki', async () => {
-    fresh({ project: projectContext() }, MEMBER, PROJECT);
+    await fresh({ project: projectContext() }, MEMBER, PROJECT);
     const description = toolOf('wiki_enqueue').description;
     expect(description).toContain('默认写进共享的项目 wiki');
     expect(description).toContain('scope=mine');
@@ -321,7 +348,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       content,
     });
     // ① 项目 wiki 里有这一页 → 读项目 wiki（按出处可信度包裹）。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: page(`结论\n\n[源：a](../raw/_assets/${USER_ASSET.id}.json)`),
       sources: [USER_ASSET],
@@ -337,7 +364,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     ]);
 
     // ② 项目 wiki 里没有这一页（NOT_FOUND）→ 回落到自己的 wiki。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: (owner: WikiOwner, pagePath: string) => {
         if (owner.kind === 'project') throw new AppError('NOT_FOUND', `页面不存在：${pagePath}`);
@@ -356,7 +383,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     ]);
 
     // ③ 显式 scope 决定读哪一边，不做回落。
-    fresh({
+    await fresh({
       project: projectContext(),
       page: (owner: WikiOwner, pagePath: string) => {
         if (owner.kind === 'project') throw new AppError('NOT_FOUND', `页面不存在：${pagePath}`);
@@ -375,20 +402,19 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
   });
 
   it('wiki_enqueue 的描述指明 file / attachment 来源必须是单个文件、目录要先列目录再逐文件登记', async () => {
-    fresh({ project: null }, BOT, DIRECT);
+    await fresh({ project: null }, BOT, DIRECT);
     const enqueue = toolOf('wiki_enqueue');
     expect(enqueue.description).toContain('必须是单个文件，不能是目录');
     expect(enqueue.description).toContain('先用 ls 列出其中的文件，再逐文件登记');
-    const refDescription = (
-      enqueue.parameters as { properties: { ref: { description: string } } }
-    ).properties.ref.description;
+    const refDescription = (enqueue.parameters as { properties: { ref: { description: string } } })
+      .properties.ref.description;
     expect(refDescription).toContain('单个文件的路径');
     expect(refDescription).toContain('先 ls 列出再逐文件登记');
   });
 
   it('wiki_remove_source 的 ACL：成员删他人失败；负责人删他人入队；成员删自己入队', async () => {
     // 成员删他人 → 服务端快速失败 → 工具失败结果（带人话原因）。
-    fresh({
+    await fresh({
       project: projectContext(),
       removeError: () => '只能删除自己添加的来源',
     });
@@ -401,7 +427,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     expect(harness.wiki.removals).toHaveLength(0);
 
     // 负责人删他人 → 入队（actor.role = lead）。
-    fresh({ project: projectContext() }, LEAD, PROJECT);
+    await fresh({ project: projectContext() }, LEAD, PROJECT);
     await toolOf('wiki_remove_source').execute({ source_id: 'ast_888888888888888888888888' });
     expect(harness.wiki.removals[0]).toMatchObject({
       owner: { kind: 'project', id: PROJECT },
@@ -412,7 +438,7 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     });
 
     // 成员删自己 → 入队（actor.role = member）。
-    fresh({ project: projectContext() }, MEMBER, PROJECT);
+    await fresh({ project: projectContext() }, MEMBER, PROJECT);
     const ok = (await toolOf('wiki_remove_source').execute({
       source_id: 'ast_777777777777777777777777',
     })) as { ok: boolean; content: string };

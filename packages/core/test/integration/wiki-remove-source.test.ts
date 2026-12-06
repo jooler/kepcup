@@ -14,6 +14,8 @@ import {
   type WikiAssetEntry,
 } from '../../src/wiki/assets.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D92 T1b WP9 项目 wiki 的来源删除（D85 §6 `wiki.deleteAsset` 的文本子集，
  * `WikiService.removeSource`）：ACL 全表（用户 / 负责人删任意来源；成员仅删
@@ -138,13 +140,13 @@ beforeAll(async () => {
     '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
     'utf8',
   );
-  stack.core.services
-    .wikiIndexes!.forProject(project.id)
-    .wikiUpsertPage(
-      'pages/seeded.md',
-      '已有页面',
-      '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
-    );
+  await (
+    await stack.core.services.wikiIndexes!.forProject(project.id)
+  ).wikiUpsertPage(
+    'pages/seeded.md',
+    '已有页面',
+    '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
+  );
   await commitWikiTree(root, 'seed');
 });
 
@@ -221,8 +223,8 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
     stack.core.services.jobsRunner!.stop();
     await waitFor(
       () => {
-        const row = stack.core.services
-          .mainDb!.prepare(
+        const row = rawMain(stack.core.services)
+          .prepare(
             "select count(*) as n from jobs where type = 'wiki_lint' and conversation_id = ? and status = 'running'",
           )
           .get(project.id) as { n: number };
@@ -230,15 +232,17 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
       },
       { timeoutMs: 30_000, label: 'in-flight wiki_lint to settle' },
     );
-    stack.core.services
-      .mainDb!.prepare(
+    rawMain(stack.core.services)
+      .prepare(
         "update jobs set status = 'cancelled' where type = 'wiki_lint' and conversation_id = ? and status = 'pending'",
       )
       .run(project.id);
 
     const entry = seedSource(project.id, 'cascade', { kind: 'bot', id: memberM });
     const commitsBefore = await commitCount(project.id);
-    const ftsBefore = stack.core.services.wikiIndexes!.forProject(project.id).wikiPagePaths();
+    const ftsBefore = await (
+      await stack.core.services.wikiIndexes!.forProject(project.id)
+    ).wikiPagePaths();
 
     const changedEvent = waitForEvent<{ owner: { kind: string; id: string } }>(
       stack.core,
@@ -263,8 +267,8 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
     // 新增一次提交（删除级联是追加式历史的一部分）。
     expect(await commitCount(project.id)).toBe(commitsBefore + 1);
     // source_removed 体检已入队：执行者是负责人、会话是项目 id。
-    const lintJob = stack.core.services
-      .mainDb!.prepare(
+    const lintJob = rawMain(stack.core.services)
+      .prepare(
         'select bot_id, conversation_id, payload_json from jobs where dedupe_key = ? order by created_at desc limit 1',
       )
       .get(`wiki_lint:project:${project.id}:source_removed`) as {
@@ -279,9 +283,9 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
       trigger: 'source_removed',
     });
     // FTS 行不变（索引只覆盖 pages/，不索引 raw/ 与台账）。
-    expect(stack.core.services.wikiIndexes!.forProject(project.id).wikiPagePaths()).toEqual(
-      ftsBefore,
-    );
+    expect(
+      await (await stack.core.services.wikiIndexes!.forProject(project.id)).wikiPagePaths(),
+    ).toEqual(ftsBefore);
 
     // 去重：占住 pending 的同名去重键后再删一份，不再产生第二行。
     // 先冻住 jobs runner（500ms tick 在慢节点 / Windows fs 级联的秒级窗口内
@@ -289,8 +293,8 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
     stack.core.services.jobsRunner!.stop();
     blockSourceRemovedLint(project.id);
     const rowsBefore = (
-      stack.core.services
-        .mainDb!.prepare('select count(*) as n from jobs where dedupe_key = ?')
+      rawMain(stack.core.services)
+        .prepare('select count(*) as n from jobs where dedupe_key = ?')
         .get(`wiki_lint:project:${project.id}:source_removed`) as { n: number }
     ).n;
     const second = seedSource(project.id, 'cascade-2', { kind: 'bot', id: memberM });
@@ -300,8 +304,8 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
       actor: { role: 'user' },
     });
     const rowsAfter = (
-      stack.core.services
-        .mainDb!.prepare('select count(*) as n from jobs where dedupe_key = ?')
+      rawMain(stack.core.services)
+        .prepare('select count(*) as n from jobs where dedupe_key = ?')
         .get(`wiki_lint:project:${project.id}:source_removed`) as { n: number }
     ).n;
     expect(rowsAfter).toBe(rowsBefore);

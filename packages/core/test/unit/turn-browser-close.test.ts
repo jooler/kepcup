@@ -48,13 +48,13 @@ function deps(): ResponseToolDeps {
   } as unknown as ResponseToolDeps;
 }
 
-function toolNames(identity: RunIdentity): string[] {
-  return buildResponseTools({ identity, deps: deps() }).map((tool) => tool.name);
+async function toolNames(identity: RunIdentity): Promise<string[]> {
+  return (await buildResponseTools({ identity, deps: deps() })).map((tool) => tool.name);
 }
 
 describe('browser tools per run kind (D75 + browser_close 例外)', () => {
-  it('对话轮：只有 browser_close，其余 browser_* 不注入', () => {
-    const names = toolNames(turn);
+  it('对话轮：只有 browser_close，其余 browser_* 不注入', async () => {
+    const names = await toolNames(turn);
     expect(names).toContain('browser_close');
     expect(names.filter((name) => name.startsWith('browser_'))).toEqual(['browser_close']);
     for (const name of BROWSER_TOOLS.filter((n) => n !== 'browser_close')) {
@@ -62,8 +62,8 @@ describe('browser tools per run kind (D75 + browser_close 例外)', () => {
     }
   });
 
-  it('任务：全部九个浏览器工具都在', () => {
-    const names = toolNames(task);
+  it('任务：全部九个浏览器工具都在', async () => {
+    const names = await toolNames(task);
     for (const name of BROWSER_TOOLS) expect(names).toContain(name);
   });
 });

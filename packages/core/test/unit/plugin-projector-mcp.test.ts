@@ -17,6 +17,7 @@ import {
   mcpbPackageOf,
   type McpbInstallerDeps,
 } from '../../src/apps/mcpb/install.js';
+import type { Database } from '../../src/data/types.js';
 import { McpProjector, mcpDescriptionFor, mcpTierFor } from '../../src/plugins/projectors/mcp.js';
 import {
   emptyOwned,
@@ -34,6 +35,14 @@ import {
 
 const dirs: string[] = [];
 const noopLogger = { info() {}, warn() {}, error() {}, debug() {} };
+
+/** Settings read-modify-writes run in `db.transaction`; the projector's fake settings ignore the handle. */
+function fakeDb(): Database {
+  // Only `transaction` is reached; the self-reference needs the extraction.
+  const db = {} as Database;
+  db.transaction = async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => fn(db);
+  return db;
+}
 
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -57,8 +66,8 @@ async function installerHarness(overrides: Partial<McpbInstallerDeps> = {}): Pro
   const servers: McpServer[] = [];
   const secrets = new Map<string, string>();
   const settings = {
-    get: () => ({ mcpServers: servers }) as unknown as Settings,
-    update: (patch: Partial<Settings>) => {
+    get: async () => ({ mcpServers: servers }) as unknown as Settings,
+    update: async (patch: Partial<Settings>) => {
       if (patch.mcpServers !== undefined) {
         servers.splice(0, servers.length, ...patch.mcpServers);
       }
@@ -69,14 +78,14 @@ async function installerHarness(overrides: Partial<McpbInstallerDeps> = {}): Pro
     paths: { toolchainsDir: path.join(home, 'toolchains') },
     settings,
     secrets: {
-      setValue: (name, value) => void secrets.set(name, value),
-      removeByPrefix: (prefix) => {
+      setValue: async (name, value) => void secrets.set(name, value),
+      removeByPrefix: async (prefix) => {
         const removed = [...secrets.keys()].filter((name) => name.startsWith(prefix));
         for (const name of removed) secrets.delete(name);
         return removed;
       },
       // start.ts wires SecretsService.hasValue; replace mode (plugin update) needs it.
-      hasValue: (name) => secrets.has(name),
+      hasValue: async (name) => secrets.has(name),
     },
     logger: noopLogger,
     homeDir: '/home/tester',
@@ -93,18 +102,18 @@ async function installerHarness(overrides: Partial<McpbInstallerDeps> = {}): Pro
 
 class MemLedger implements PluginLedger {
   readonly #items = new Map<PluginItemKind, string[]>();
-  add(kind: PluginItemKind, ref: string): void {
+  async add(kind: PluginItemKind, ref: string): Promise<void> {
     const list = this.#items.get(kind) ?? [];
     if (!list.includes(ref)) list.push(ref);
     this.#items.set(kind, list);
   }
-  remove(kind: PluginItemKind, ref: string): void {
+  async remove(kind: PluginItemKind, ref: string): Promise<void> {
     this.#items.set(
       kind,
       (this.#items.get(kind) ?? []).filter((entry) => entry !== ref),
     );
   }
-  list(kind: PluginItemKind): string[] {
+  async list(kind: PluginItemKind): Promise<string[]> {
     return [...(this.#items.get(kind) ?? [])];
   }
 }
@@ -135,8 +144,8 @@ async function makeRig(
   const settings = {
     // A copy per read, like the real SettingsService: callers may hold a previous
     // snapshot across a mutation (the uninstall chain relies on that).
-    get: () => ({ mcpServers: [...servers] }) as unknown as Settings,
-    update: (patch: Partial<Settings>) => {
+    get: async () => ({ mcpServers: [...servers] }) as unknown as Settings,
+    update: async (patch: Partial<Settings>) => {
       if (patch.mcpServers !== undefined) {
         servers.splice(0, servers.length, ...patch.mcpServers);
       }
@@ -144,6 +153,7 @@ async function makeRig(
     },
   };
   const projector = new McpProjector({
+    db: fakeDb(),
     settings,
     mcpb: installer,
     mcp: {
@@ -160,7 +170,7 @@ async function makeRig(
         }
       },
     },
-    revokeMcpServerChanges: (previous, next) => {
+    revokeMcpServerChanges: async (previous, next) => {
       revocations.push({ previous: [...previous], next: [...next] });
     },
     autoEnable: async (serverId) => void autoEnabled.push(serverId),
@@ -276,7 +286,7 @@ describe('McpProjector.inspect', () => {
 
     await rig.projector.project(ctx);
     expect(rig.servers).toEqual([]);
-    expect(rig.ledger.list('mcp')).toEqual([]);
+    expect(await rig.ledger.list('mcp')).toEqual([]);
   });
 
   it('mcpb 条目齐全；运行时缺失 / 不兼容进 blockers', async () => {
@@ -398,7 +408,9 @@ describe('McpProjector.project', () => {
       tier: 'developer',
       source: { kind: 'plugin', pluginId: 'io.github.tester/mcp', key: 'docs' },
     });
-    expect(rig.ledger.list('mcp')).toEqual(expect.arrayContaining([mcpbServer.id, httpServer.id]));
+    expect(await rig.ledger.list('mcp')).toEqual(
+      expect.arrayContaining([mcpbServer.id, httpServer.id]),
+    );
     expect(existsSync(rig.unpackedDir)).toBe(true);
   });
 
@@ -430,7 +442,7 @@ describe('McpProjector.project', () => {
     expect('tier' in rig.servers[0]! && rig.servers[0]!.tier !== undefined).toBe(false);
 
     rig.servers.splice(0);
-    rig.ledger.remove('mcp', rig.ledger.list('mcp')[0] ?? '');
+    await rig.ledger.remove('mcp', (await rig.ledger.list('mcp'))[0] ?? '');
     const ctx2 = ctxOf(rig, identity('community'), dir, verified);
     await rig.projector.project(ctx2);
     expect(rig.servers[0]).toMatchObject({ tier: 'developer' });
@@ -457,7 +469,7 @@ describe('McpProjector.project', () => {
     });
     const ctx = ctxOf(rig, identity(), dir, broken);
     await expect(rig.projector.project(ctx)).rejects.toThrow();
-    expect(rig.ledger.list('mcp')).toHaveLength(2); // both registered before the failure
+    expect(await rig.ledger.list('mcp')).toHaveLength(2); // both registered before the failure
     expect(rig.servers).toHaveLength(1); // only the http server was written
   });
 });
@@ -513,9 +525,10 @@ describe('McpProjector auto-enable on install', () => {
     const rig = await makeRig();
     // 换一个 reject 的 autoEnable：#autoEnable 必须 catch，project 仍正常完成。
     const throwing = new McpProjector({
+      db: fakeDb(),
       settings: {
-        get: () => ({ mcpServers: [...rig.servers] }) as unknown as Settings,
-        update: (patch: Partial<Settings>) => {
+        get: async () => ({ mcpServers: [...rig.servers] }) as unknown as Settings,
+        update: async (patch: Partial<Settings>) => {
           if (patch.mcpServers !== undefined) {
             rig.servers.splice(0, rig.servers.length, ...patch.mcpServers);
           }
@@ -525,7 +538,7 @@ describe('McpProjector auto-enable on install', () => {
       mcpb: rig.installer,
       mcp: { closeServer: async () => {} },
       disconnector: { removeCustomServer: async () => {} },
-      revokeMcpServerChanges: () => {},
+      revokeMcpServerChanges: async () => {},
       autoEnable: async () => {
         throw new Error('enable exploded');
       },
@@ -652,7 +665,7 @@ describe('McpProjector.update / beginUpdate / commitUpdate / rollbackUpdate', ()
     );
     expect(rig.servers).toHaveLength(1); // http kept
     expect(rig.servers[0]!.id).toBe(httpServer.id);
-    expect(rig.ledger.list('mcp')).toEqual([httpServer.id]);
+    expect(await rig.ledger.list('mcp')).toEqual([httpServer.id]);
     expect(rig.removed).toEqual([mcpbServer.id]);
     expect(existsSync(rig.unpackedDir)).toBe(false); // the dropped bundle's tree was released
   });
@@ -795,12 +808,12 @@ describe('McpProjector.unproject / setEnabled', () => {
     const rig = await projectOne();
     const serverId = rig.servers[0]!.id;
     expect(existsSync(rig.unpackedDir)).toBe(true);
-    await rig.projector.unproject(identity(), rig.ledger.list('mcp'), rig.ledger);
+    await rig.projector.unproject(identity(), await rig.ledger.list('mcp'), rig.ledger);
     expect(rig.servers).toHaveLength(0);
     expect(rig.removed).toEqual([serverId]);
     expect(rig.secrets.has(`mcp:${serverId}:env:api_key`)).toBe(false);
     expect(existsSync(rig.unpackedDir)).toBe(false);
-    expect(rig.ledger.list('mcp')).toEqual([]);
+    expect(await rig.ledger.list('mcp')).toEqual([]);
     // 幂等：再跑一遍不抛
     await rig.projector.unproject(identity(), [serverId], rig.ledger);
   });
@@ -809,9 +822,10 @@ describe('McpProjector.unproject / setEnabled', () => {
     const rig = await projectOne();
     const serverId = rig.servers[0]!.id;
     const failing = new McpProjector({
+      db: fakeDb(),
       settings: {
-        get: () => ({ mcpServers: [...rig.servers] }) as unknown as Settings,
-        update: (patch: Partial<Settings>) => {
+        get: async () => ({ mcpServers: [...rig.servers] }) as unknown as Settings,
+        update: async (patch: Partial<Settings>) => {
           if (patch.mcpServers !== undefined) {
             rig.servers.splice(0, rig.servers.length, ...patch.mcpServers);
           }
@@ -825,7 +839,7 @@ describe('McpProjector.unproject / setEnabled', () => {
           throw new Error('revoke exploded');
         },
       },
-      revokeMcpServerChanges: () => {},
+      revokeMcpServerChanges: async () => {},
       logger: noopLogger,
     });
     await expect(failing.unproject(identity(), [serverId], rig.ledger)).resolves.toBeUndefined();

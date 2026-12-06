@@ -1,0 +1,12 @@
+{
+  // Type-check entry for the S3 tooling under `packages/schema/scripts`.
+  // `scripts/lib/parity.ts` is executed directly by Node's type stripping and
+  // only uses `import type`; this config proves it stays type-correct without
+  // emitting anything. The package build (`tsconfig.json`) only includes `src`.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["scripts/**/*.ts"]
+}

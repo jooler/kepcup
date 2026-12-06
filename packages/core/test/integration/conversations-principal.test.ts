@@ -4,6 +4,8 @@ import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * Principalized conversations bindings (62.11 C3 / C5): per-principal direct
  * chats, dm dedup, eligibility-gated reads/writes and per-principal read state
@@ -73,42 +75,51 @@ describe('conversations bindings with a caller principal', () => {
     const aAgain = await openDirectAs(core, bot.id, 'mbr_A');
     expect(aAgain.id).toBe(a.id);
 
-    const listA = ((await callAs(core, 'conversations.list', undefined, 'mbr_A')) as {
-      conversations: Conversation[];
-    }).conversations;
-    const listB = ((await callAs(core, 'conversations.list', undefined, 'mbr_B')) as {
-      conversations: Conversation[];
-    }).conversations;
+    const listA = (
+      (await callAs(core, 'conversations.list', undefined, 'mbr_A')) as {
+        conversations: Conversation[];
+      }
+    ).conversations;
+    const listB = (
+      (await callAs(core, 'conversations.list', undefined, 'mbr_B')) as {
+        conversations: Conversation[];
+      }
+    ).conversations;
     expect(listA.map((c) => c.id)).toEqual([a.id]);
     expect(listB.map((c) => c.id)).toEqual([b.id]);
 
     // The address book roster behaves the same way (archived included).
-    const allA = ((await callAs(core, 'conversations.all', undefined, 'mbr_A')) as {
-      conversations: Conversation[];
-    }).conversations;
+    const allA = (
+      (await callAs(core, 'conversations.all', undefined, 'mbr_A')) as {
+        conversations: Conversation[];
+      }
+    ).conversations;
     expect(allA.map((c) => c.id)).toEqual([a.id]);
   });
 
   it('dedups dm conversations by the unordered principal pair and keeps a self dm single', async () => {
     const { core } = await start();
     const domain = core.services.domain!;
-    const openDm = (ids: string[]): Conversation => domain.conversations.openDm(ids).conversation;
+    const openDm = async (ids: string[]): Promise<Conversation> =>
+      (await domain.conversations.openDm(ids)).conversation;
 
-    const ab = openDm(['mbr_A', 'mbr_B']);
-    const ba = openDm(['mbr_B', 'mbr_A']);
+    const ab = await openDm(['mbr_A', 'mbr_B']);
+    const ba = await openDm(['mbr_B', 'mbr_A']);
     expect(ba.id).toBe(ab.id);
     expect(ab.type).toBe('dm');
 
-    const self = openDm(['mbr_A', 'mbr_A']);
+    const self = await openDm(['mbr_A', 'mbr_A']);
     expect(self.id).not.toBe(ab.id);
     expect(self.type).toBe('dm');
-    const selfAgain = openDm(['mbr_A']);
+    const selfAgain = await openDm(['mbr_A']);
     expect(selfAgain.id).toBe(self.id);
 
     // The dm view carries the participant roster for the renderer's member card.
-    const view = ((await callAs(core, 'conversations.get', { id: ab.id }, 'mbr_A')) as {
-      conversation: Conversation;
-    }).conversation;
+    const view = (
+      (await callAs(core, 'conversations.get', { id: ab.id }, 'mbr_A')) as {
+        conversation: Conversation;
+      }
+    ).conversation;
     expect(view.id).toBe(ab.id);
     expect([...(view.peerPrincipalIds ?? [])].sort()).toEqual(['mbr_A', 'mbr_B']);
   });
@@ -119,7 +130,7 @@ describe('conversations bindings with a caller principal', () => {
     const domain = core.services.domain!;
 
     const direct = await openDirectAs(core, bot.id, 'mbr_A');
-    const dm = domain.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await domain.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     const mine = await domain.conversations.listForPrincipal('mbr_A', { visibleOnly: true });
     expect(mine.map((c) => c.id).sort()).toEqual([direct.id, dm.id].sort());
@@ -147,27 +158,36 @@ describe('conversations bindings with a caller principal', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     // A still passes.
-    const view = ((await callAs(core, 'conversations.get', { id: a.id }, 'mbr_A')) as {
-      conversation: Conversation;
-    }).conversation;
+    const view = (
+      (await callAs(core, 'conversations.get', { id: a.id }, 'mbr_A')) as {
+        conversation: Conversation;
+      }
+    ).conversation;
     expect(view.id).toBe(a.id);
   });
 
   it('writes per-principal read state so unread counts do not interfere', async () => {
     const { core } = await start();
     const domain = core.services.domain!;
-    const dm = domain.conversations.openDm(['mbr_A', 'mbr_B']).conversation;
+    const dm = (await domain.conversations.openDm(['mbr_A', 'mbr_B'])).conversation;
 
     // A speaks into the dm (no bots inside, so no run is routed).
-    const sent = (await callAs(core, 'messages.send', { conversationId: dm.id, text: '你好' }, 'mbr_A')) as {
+    const sent = (await callAs(
+      core,
+      'messages.send',
+      { conversationId: dm.id, text: '你好' },
+      'mbr_A',
+    )) as {
       message: { seq: number };
     };
     expect(sent.message.seq).toBeGreaterThan(0);
 
     const unreadOf = async (principalId: string): Promise<number> => {
-      const view = ((await callAs(core, 'conversations.get', { id: dm.id }, principalId)) as {
-        conversation: Conversation;
-      }).conversation;
+      const view = (
+        (await callAs(core, 'conversations.get', { id: dm.id }, principalId)) as {
+          conversation: Conversation;
+        }
+      ).conversation;
       return view.unreadCount ?? 0;
     };
 
@@ -175,14 +195,21 @@ describe('conversations bindings with a caller principal', () => {
     expect(await unreadOf('mbr_B')).toBeGreaterThan(0);
 
     // A reads up to the message: only A's bucket moves.
-    await callAs(core, 'conversations.markRead', { conversationId: dm.id, seq: sent.message.seq }, 'mbr_A');
+    await callAs(
+      core,
+      'conversations.markRead',
+      { conversationId: dm.id, seq: sent.message.seq },
+      'mbr_A',
+    );
     expect(await unreadOf('mbr_A')).toBe(0);
     expect(await unreadOf('mbr_B')).toBeGreaterThan(0);
 
-    const reads = core.services.mainDb!
+    const reads = rawMain(core.services)
       .prepare('select * from conversation_reads where conversation_id = ?')
       .all(dm.id) as Array<{ principal_id: string; last_read_seq: number }>;
-    expect(reads).toEqual([{ conversation_id: dm.id, principal_id: 'mbr_A', last_read_seq: sent.message.seq }]);
+    expect(reads).toEqual([
+      { conversation_id: dm.id, principal_id: 'mbr_A', last_read_seq: sent.message.seq },
+    ]);
   });
 
   it('keeps single-user behaviour when no caller is present', async () => {
@@ -211,11 +238,11 @@ describe('conversations bindings with a caller principal', () => {
     // Dormant markRead writes the old column, not conversation_reads.
     const conv = first.conversation;
     await callAs(core, 'conversations.markRead', { conversationId: conv.id, seq: conv.lastSeq });
-    const row = core.services.mainDb!
+    const row = rawMain(core.services)
       .prepare('select last_read_seq from conversations where id = ?')
       .get(conv.id) as { last_read_seq: number };
     expect(row.last_read_seq).toBe(conv.lastSeq);
-    const reads = core.services.mainDb!
+    const reads = rawMain(core.services)
       .prepare('select count(*) as n from conversation_reads where conversation_id = ?')
       .get(conv.id) as { n: number };
     expect(reads.n).toBe(0);

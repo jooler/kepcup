@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  createTestStack,
-  makeBot,
-  makeProject,
-  openDirect,
-  type TestStack,
-} from '@kepcup/testkit';
+import { createTestStack, makeBot, makeProject, openDirect, type TestStack } from '@kepcup/testkit';
 
 /**
  * 项目组「任务」页的数据源（`tasks.listByProject`）：项目会话 + 其看板卡片的
@@ -26,29 +20,34 @@ beforeAll(async () => {
   const member = await makeBot(stack.core, 'Member');
   leadId = lead.id;
   memberId = member.id;
-  projectId = (await makeProject(stack.core, 'Task page project', [leadId, memberId], {
-    leadBotId: leadId,
-  })).id;
-  const columnId = stack.core.services.board!.get(projectId, ['Todo'], 'user').columns[0]!.id;
-  const card = stack.core.services.board!.createCard(
+  projectId = (
+    await makeProject(stack.core, 'Task page project', [leadId, memberId], {
+      leadBotId: leadId,
+    })
+  ).id;
+  const columnId = (await stack.core.services.board!.get(projectId, ['Todo'], 'user')).columns[0]!
+    .id;
+  const card = await stack.core.services.board!.createCard(
     projectId,
     columnId,
     'Card work',
     undefined,
     'user',
   );
-  cardConversationId = stack.core.services.domain!.conversations.ensureCardConversation({
-    projectId,
-    todoId: card.id,
-    botId: memberId,
-    title: 'Card work',
-  }).conversation.id;
+  cardConversationId = (
+    await stack.core.services.domain!.conversations.ensureCardConversation({
+      projectId,
+      todoId: card.id,
+      botId: memberId,
+      title: 'Card work',
+    })
+  ).conversation.id;
   directConversationId = (await openDirect(stack.core, memberId)).id;
 }, 60_000);
 
 afterAll(() => stack.cleanup());
 
-function createTask(botId: string, conversationId: string, title: string) {
+async function createTask(botId: string, conversationId: string, title: string) {
   return stack.core.services.domain!.runs.create({
     botId,
     conversationId,
@@ -63,15 +62,15 @@ function createTask(botId: string, conversationId: string, title: string) {
 
 describe('tasks.listByProject', () => {
   it('只收项目会话与卡片子会话的任务（含终态），成员私聊的任务不进来，最新在前', async () => {
-    const projectTask = createTask(leadId, projectId, '项目里派的任务');
-    const cardTask = createTask(memberId, cardConversationId, '卡片里派的任务');
-    const directTask = createTask(memberId, directConversationId, '私聊里派的任务');
+    const projectTask = await createTask(leadId, projectId, '项目里派的任务');
+    const cardTask = await createTask(memberId, cardConversationId, '卡片里派的任务');
+    const directTask = await createTask(memberId, directConversationId, '私聊里派的任务');
     const otherProjectId = (
       await makeProject(stack.core, 'Another project', [memberId, leadId], {
         leadBotId: memberId,
       })
     ).id;
-    const otherProjectTask = createTask(memberId, otherProjectId, '别的项目的任务');
+    const otherProjectTask = await createTask(memberId, otherProjectId, '别的项目的任务');
 
     const result = (await stack.core.rpc.call('tasks.listByProject', {
       projectId,
@@ -90,7 +89,7 @@ describe('tasks.listByProject', () => {
     expect([...stamps].sort((a, b) => b - a)).toEqual(stamps);
 
     // 终结的任务同样在列表里（不是只有进行中）。
-    stack.core.services.domain!.runs.update(projectTask.id, { status: 'completed' });
+    await stack.core.services.domain!.runs.update(projectTask.id, { status: 'completed' });
     const afterSettle = (await stack.core.rpc.call('tasks.listByProject', {
       projectId,
       limit: 50,

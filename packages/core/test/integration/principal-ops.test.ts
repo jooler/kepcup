@@ -68,11 +68,11 @@ describe('62.11 C15 principalOps：名册（join / setRole / leave / list / hasP
       (payload) => payload.conversation.id === project.id,
     );
 
-    ops.join(project.id, 'mbr_1', 'member');
+    await ops.join(project.id, 'mbr_1', 'member');
 
-    const roster = ops.list(project.id);
+    const roster = await ops.list(project.id);
     expect(roster.map((p) => p.principalId)).toEqual(['mbr_1']);
-    expect(ops.hasPrincipal(project.id, 'mbr_1')).toBe(true);
+    expect(await ops.hasPrincipal(project.id, 'mbr_1')).toBe(true);
     await updated;
     const messages = (await stack.core.rpc.call('messages.list', {
       conversationId: project.id,
@@ -85,26 +85,26 @@ describe('62.11 C15 principalOps：名册（join / setRole / leave / list / hasP
   it('重复 join 报错；setRole 改角色；leave 写 left_at 并发「已离开」', async () => {
     const project = await makeProject(stack.core, '写入项目二', [botA, botB]);
     const ops = stack.core.services.principalOps!;
-    ops.join(project.id, 'mbr_2', 'member');
-    ops.join(project.id, 'mbr_3', 'lead');
-    expect(() => ops.join(project.id, 'mbr_2', 'member')).toThrowError();
-    expect(ops.list(project.id).find((p) => p.principalId === 'mbr_3')?.role).toBe('lead');
+    await ops.join(project.id, 'mbr_2', 'member');
+    await ops.join(project.id, 'mbr_3', 'lead');
+    await expect(ops.join(project.id, 'mbr_2', 'member')).rejects.toThrowError();
+    expect((await ops.list(project.id)).find((p) => p.principalId === 'mbr_3')?.role).toBe('lead');
 
-    ops.setRole(project.id, 'mbr_2', 'lead');
-    expect(ops.list(project.id).find((p) => p.principalId === 'mbr_2')?.role).toBe('lead');
-    expect(() => ops.setRole(project.id, 'mbr_9', 'member')).toThrowError();
+    await ops.setRole(project.id, 'mbr_2', 'lead');
+    expect((await ops.list(project.id)).find((p) => p.principalId === 'mbr_2')?.role).toBe('lead');
+    await expect(ops.setRole(project.id, 'mbr_9', 'member')).rejects.toThrowError();
 
     const updated = waitForEvent<{ conversation: { id: string } }>(
       stack.core,
       'conversation.updated',
       (payload) => payload.conversation.id === project.id,
     );
-    ops.leave(project.id, 'mbr_3');
+    await ops.leave(project.id, 'mbr_3');
     await updated;
-    expect(ops.hasPrincipal(project.id, 'mbr_3')).toBe(false);
+    expect(await ops.hasPrincipal(project.id, 'mbr_3')).toBe(false);
     // 名册行保留（left_at 落痕），重新 join 复活同一行。
-    ops.join(project.id, 'mbr_3', 'member');
-    expect(ops.hasPrincipal(project.id, 'mbr_3')).toBe(true);
+    await ops.join(project.id, 'mbr_3', 'member');
+    expect(await ops.hasPrincipal(project.id, 'mbr_3')).toBe(true);
     const messages = (await stack.core.rpc.call('messages.list', {
       conversationId: project.id,
       limit: 50,
@@ -118,23 +118,23 @@ describe('62.11 C15 principalOps：名册（join / setRole / leave / list / hasP
       botId: botA,
     })) as { conversation: { id: string } };
     const ops = stack.core.services.principalOps!;
-    expect(() => ops.join(direct.conversation.id, 'mbr_1', 'member')).toThrowError();
+    await expect(ops.join(direct.conversation.id, 'mbr_1', 'member')).rejects.toThrowError();
   });
 });
 
 describe('62.11 C15 principalOps：dm / 系统消息 / 卡片 / 唤醒 / workdir', () => {
-  it('openDm 复用 T1（重复打开同一组 = 同一会话）', () => {
+  it('openDm 复用 T1（重复打开同一组 = 同一会话）', async () => {
     const ops = stack.core.services.principalOps!;
-    const first = ops.openDm(['mbr_1', 'mbr_2']);
+    const first = await ops.openDm(['mbr_1', 'mbr_2']);
     expect(first.created).toBe(true);
-    const second = ops.openDm(['mbr_2', 'mbr_1']);
+    const second = await ops.openDm(['mbr_2', 'mbr_1']);
     expect(second.conversationId).toBe(first.conversationId);
     expect(second.created).toBe(false);
   });
 
   it('appendSystemMessage 落一条用户可见的系统消息', async () => {
     const project = await makeProject(stack.core, '系统消息项目', [botA, botB]);
-    const message = stack.core.services.principalOps!.appendSystemMessage(
+    const message = await stack.core.services.principalOps!.appendSystemMessage(
       project.id,
       '宿主通知：今晚维护。',
     );
@@ -142,21 +142,27 @@ describe('62.11 C15 principalOps：dm / 系统消息 / 卡片 / 唤醒 / workdir
       conversationId: project.id,
       limit: 50,
     })) as { messages: Array<{ id: string; content?: { text?: string } }> };
-    expect(list.messages.find((m) => m.id === message.id)?.content?.text).toBe('宿主通知：今晚维护。');
+    expect(list.messages.find((m) => m.id === message.id)?.content?.text).toBe(
+      '宿主通知：今晚维护。',
+    );
   });
 
   it('appendCard + updateCard：卡片消息可被宿主改写并广播 message.updated', async () => {
     const project = await makeProject(stack.core, '卡片项目', [botA, botB]);
     const ops = stack.core.services.principalOps!;
-    const updated = waitForEvent(stack.core, 'message.updated', (payload: { message: { id: string } }) =>
-      payload.message.id !== '',
+    const updated = waitForEvent(
+      stack.core,
+      'message.updated',
+      (payload: { message: { id: string } }) => payload.message.id !== '',
     );
-    const card = ops.appendCard(project.id, {
+    const card = await ops.appendCard(project.id, {
       cardType: 'resolution',
       text: '决议：采用方案 A',
       data: { state: 'open', summary: '采用方案 A' },
     });
-    const patched = ops.updateCard(card.id, { data: { state: 'approved', summary: '采用方案 A' } });
+    const patched = await ops.updateCard(card.id, {
+      data: { state: 'approved', summary: '采用方案 A' },
+    });
     await updated;
     const list = (await stack.core.rpc.call('messages.list', {
       conversationId: project.id,
@@ -173,13 +179,13 @@ describe('62.11 C15 principalOps：dm / 系统消息 / 卡片 / 唤醒 / workdir
     const patchedContent = patched.content as { hostCard?: { data: Record<string, unknown> } };
     expect(patchedContent.hostCard?.data).toEqual({ state: 'approved', summary: '采用方案 A' });
     // 只有宿主卡片（带 data 字段）能被 updateCard 改写。
-    expect(() => ops.updateCard('msg_nonexistent', { text: 'x' })).toThrowError();
+    await expect(ops.updateCard('msg_nonexistent', { text: 'x' })).rejects.toThrowError();
   });
 
   it('wakeBot 以系统事件触发在册 Bot（保留免打扰语义的公开入口）', async () => {
     const project = await makeProject(stack.core, '唤醒项目', [botA, botB]);
     const ops = stack.core.services.principalOps!;
-    ops.wakeBot(project.id, botA, '决议已通过，请开始执行。');
+    await ops.wakeBot(project.id, botA, '决议已通过，请开始执行。');
     const messages = (await stack.core.rpc.call('messages.list', {
       conversationId: project.id,
       limit: 50,
@@ -194,14 +200,13 @@ describe('62.11 C15 principalOps：dm / 系统消息 / 卡片 / 唤醒 / workdir
   it('provisionWorkdir 在 roots[0] 建目录并绑定到会话', async () => {
     const project = await makeProject(stack.core, '目录项目', [botA, botB]);
     const ops = stack.core.services.principalOps!;
-    const workdir = ops.provisionWorkdir(project.id, '报表 项目!');
+    const workdir = await ops.provisionWorkdir(project.id, '报表 项目!');
     expect(workdir.path.startsWith(root)).toBe(true);
     expect(path.basename(workdir.path)).toMatch(/^报表-项目/);
-    const bound = stack.core.services.domain!.conversations.get(project.id);
+    const bound = await stack.core.services.domain!.conversations.get(project.id);
     expect(bound?.workdirId).toBe(workdir.id);
   });
 });
-
 
 describe('62.11 C2 接线：注入目录后的运行时渲染（直聊 owner 主体）', () => {
   it('<user_identity> / 发言人标签出现，主体化的画像 / 记忆注入不破运行', async () => {
@@ -211,11 +216,16 @@ describe('62.11 C2 接线：注入目录后的运行时渲染（直聊 owner 主
     try {
       const bot = await makeBot(stack.core, '标签乙');
       // owner 主体直聊（C3：runs.principal_id = 会话 owner）。
-      const { conversation } = stack.core.services.domain!.conversations.openDirect(bot.id, {
+      const { conversation } = await stack.core.services.domain!.conversations.openDirect(bot.id, {
         ownerPrincipalId: 'mbr_9',
       });
       stack.llm.script('mock-main', [step().inTurn().replyText('好的。')]);
-      await callAs(stack.core, 'messages.send', { conversationId: conversation.id, text: '你好' }, 'mbr_9');
+      await callAs(
+        stack.core,
+        'messages.send',
+        { conversationId: conversation.id, text: '你好' },
+        'mbr_9',
+      );
       await waitForRun(stack.core, conversation.id, 'completed');
 
       const request: MockChatRequest = stack.llm.requestsFor('mock-main')[0]!;

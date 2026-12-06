@@ -66,8 +66,8 @@ function host(runId: string, conversationId: string): RunIdentity {
   return { runId, botId: null, conversationId, loopType: 'host' };
 }
 
-function filesOf(stack: TestStack, runId: string): string[] {
-  const change = stack.core.services.workdirRuntime!.changesOf(runId);
+async function filesOf(stack: TestStack, runId: string): Promise<string[]> {
+  const change = await stack.core.services.workdirRuntime!.changesOf(runId);
   return (change?.files ?? []).map((file) => `${file.path}:${file.change}`).sort();
 }
 
@@ -89,7 +89,7 @@ describe('a run with several lease windows', () => {
         }
       ).revoked,
     ).toBe(true);
-    expect(filesOf(stack, holder.runId)).toEqual([]);
+    expect(await filesOf(stack, holder.runId)).toEqual([]);
     expect(existsSync(file('a.txt'))).toBe(true);
 
     await runtime.ensureWriteLease(holder, workdir.path);
@@ -97,7 +97,7 @@ describe('a run with several lease windows', () => {
     writeFileSync(file('a.txt'), 'A2\n');
     await runtime.releaseRun(holder.runId);
 
-    expect(filesOf(stack, holder.runId)).toEqual([]);
+    expect(await filesOf(stack, holder.runId)).toEqual([]);
     expect(existsSync(file('b.txt'))).toBe(true);
     expect(readFileSync(file('a.txt'), 'utf8')).toBe('A2\n');
     const { change } = (await stack.core.rpc.call('workdirs.diff', {
@@ -128,9 +128,9 @@ describe('a force-revoked write task loses its write permission (design 30 §5.1
     );
     await sendBatch(core, conv.id, ['写两个文件']);
     await waitFor(() => (held.consumed ? true : null), { label: 'task wrote a.txt' });
-    const task = core.services
-      .domain!.runs.listByConversation(conv.id, 20)
-      .find((run: Run) => run.loopType === 'task')!;
+    const task = (await core.services.domain!.runs.listByConversation(conv.id, 20)).find(
+      (run: Run) => run.loopType === 'task',
+    )!;
     expect(
       (
         (await core.rpc.call('workdirs.revokeLease', { conversationId: conv.id })) as {
@@ -148,7 +148,7 @@ describe('a force-revoked write task loses its write permission (design 30 §5.1
     expect(readFileSync(path.join(workdir.path, 'a.txt'), 'utf8')).toBe('A1');
     // D140-1: the revoke closed the task's shadow window and recorded the
     // change written so far; the revoked second write never happened.
-    expect(filesOf(stack, task.id)).toEqual(['a.txt:added']);
+    expect(await filesOf(stack, task.id)).toEqual(['a.txt:added']);
     expect(
       core.services.workdirRuntime!.holdsLease(
         { runId: task.id, botId: task.botId, conversationId: conv.id, loopType: 'task' },

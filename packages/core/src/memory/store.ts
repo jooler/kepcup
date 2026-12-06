@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import type {
   MemoryEvidence,
   MemoryItem,
@@ -8,54 +7,52 @@ import type {
   MemoryStatus,
 } from '@kepcup/shared';
 import { newId } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
+import { resolveSearchIndex, resolveVectorIndex } from '../data/search-index.js';
+import type { VectorIndex, VectorMetric } from '../data/vector.js';
 import type { CoreLogger } from '../infra/logger.js';
-import { segmentForFts, buildFtsOrQuery } from '../infra/text-segment.js';
+import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
 import { WikiIndexStore } from '../wiki/index-store.js';
 
-const require = createRequire(import.meta.url);
-
 /**
- * Best-first window of the dedupe KNN scan (#bestCosine): the principal filter
- * (memory_items column) cannot be pushed into the vec0 scan, so a window keeps
- * a same-principal near-duplicate findable behind a few closer cross-principal
- * rows. Near-duplicates (cosine > 0.92) rank at the very top in practice; 16
- * bounds the scan cost. Dormant installs match every row, so the first hit is
- * the global nearest — the old k = 1 behaviour.
+ * Best-first window of the dedupe KNN scan (findSimilar): the principal
+ * filter (memory_items column) cannot be pushed into the vec0 scan, so a
+ * window keeps a same-principal near-duplicate findable behind a few closer
+ * cross-principal rows. Near-duplicates (cosine > 0.92) rank at the very top
+ * in practice; 16 bounds the scan cost. Dormant installs match every row, so
+ * the first hit is the global nearest — the old k = 1 behaviour.
  */
 const VEC_DEDUPE_K = 16;
 
 /**
- * sqlite-vec loads lazily, per connection, and degrades to full-text search
- * when it cannot (P13). The module is a devDependency, so packaged builds may
- * not contain it, and win32-arm64 has no upstream extension — a static import
- * would crash core at module-load time.
- *
- * The load has to be synchronous and happen before every vec0 statement.
- * memory_vec survives process restarts; a fresh connection that selects from
- * it before load() throws SQLite's "no such module: vec0". A dynamic import
- * cannot run on the sync query paths (findSimilar / knn / retract).
+ * L2² of a cosine-0.92 near-duplicate for unit-normalized vectors (every
+ * embedder input is normalized): 2 - 2·0.92 = 0.16. sqlite-vec's distance is
+ * L2.
  */
-type VecLoad = (db: SqliteDatabase) => void;
-let vecLoader: VecLoad | null | undefined; // undefined = not tried; null = unavailable
-let vecLoaderError: unknown = null;
-let vecUnavailableLogged = false;
+const VEC_DEDUPE_MAX_DISTANCE_SQUARED = 0.16;
 
-function resolveVecLoader(): VecLoad | null {
-  if (vecLoader !== undefined) return vecLoader;
-  try {
-    const mod = require('sqlite-vec') as { load?: VecLoad };
-    if (typeof mod.load === 'function') {
-      vecLoader = mod.load;
-    } else {
-      vecLoader = null;
-      vecLoaderError = new Error('sqlite-vec did not export load()');
-    }
-  } catch (error) {
-    vecLoader = null;
-    vecLoaderError = error;
-  }
-  return vecLoader;
+/**
+ * Cosine distance of a cosine-0.92 near-duplicate: 1 - 0.92 = 0.08. pgvector's
+ * `<=>` returns cosine distance, so the raw L2² threshold above would mean
+ * cosine ≤ 0.6 there (a much wider radius) — the metric decides which one
+ * applies.
+ */
+const VEC_DEDUPE_MAX_COSINE_DISTANCE = 0.08;
+
+/**
+ * Whether a raw KNN distance counts as a near-duplicate (write-validation rule
+ * 6): cosine similarity > 0.92 for normalized vectors, equivalently L2² < 0.16
+ * (2 - 2·0.92). The two metrics use different scales, so the comparison goes
+ * through `VectorIndex.capabilities().metric` rather than assuming sqlite-vec's
+ * L2 (the PostgreSQL adapter returns cosine distance).
+ *
+ * Exported for the threshold unit tests; the memory store's dedupe policy.
+ */
+export function isNearDuplicate(distance: number, metric: VectorMetric): boolean {
+  return metric === 'cosine'
+    ? distance < VEC_DEDUPE_MAX_COSINE_DISTANCE
+    : distance * distance < VEC_DEDUPE_MAX_DISTANCE_SQUARED;
 }
 
 interface MemoryItemRow {
@@ -114,6 +111,26 @@ function rowToItem(botId: string, row: MemoryItemRow): ScopedMemoryItem {
   };
 }
 
+/** Keyset position in `(updated_at ASC, id ASC)` order (M4.5 P3 paging). */
+export interface MemoryPageCursor {
+  updatedAt: number;
+  id: string;
+}
+
+export interface MemoryPageQuery {
+  /** Inclusive lower bound on updated_at (incremental watermark). */
+  since?: number | undefined;
+  /** Exclusive keyset position: `(updated_at, id) > (after.updatedAt, after.id)`. */
+  after?: MemoryPageCursor | undefined;
+  /** 1..500; one extra row is read to compute hasMore. */
+  limit: number;
+}
+
+export interface MemoryPage {
+  rows: ScopedMemoryItem[];
+  hasMore: boolean;
+}
+
 export interface NewMemoryItem {
   kind: MemoryKind;
   content: string;
@@ -132,34 +149,61 @@ export interface NewMemoryItem {
 }
 
 export interface MemoryStoreDeps {
-  db: SqliteDatabase;
+  db: Database;
   clock: () => number;
   logger?: CoreLogger;
+  /** Index factory of the provider (search P3A, vectors P3V-A); absent = dialect fallback. */
+  indexes?: DatabaseIndexFactory | undefined;
 }
 
 /**
- * One bot's private memory (memory_items / memory_fts / memory_vec in
- * memory.db). All FTS writes go through text-segment; memory_vec (sqlite-vec
- * vec0) is created lazily once an embedding dimension is known and rebuilt
- * when it changes (docs/dev/03-data-model.md "memory.db").
+ * One bot's private memory (memory_items plus its full-text and vector index
+ * rows). On PostgreSQL the same rows live in the shared memory schema, where
+ * every statement carries `bot_id`; the full-text rows go through
+ * `SearchIndex` (`PgSearchIndex`, `memory_search` / `wiki_search`) and the
+ * vectors through `VectorIndex` (`PgVectorIndex`, pgvector). On SQLite both
+ * are the historical FTS5 / sqlite-vec tables.
+ * FTS writes go through text-segment; the vector storage (sqlite-vec vec0 on
+ * SQLite) is created lazily once an embedding dimension is known and rebuilt
+ * when it changes (docs/dev/03-data-model.md "memory.db"). P3V-A moved the
+ * vec0 DDL, rowid association, blob codec and metadata into `VectorIndex`
+ * implementations (`data/sqlite-vector.ts`); this class keeps item rows and
+ * the dedupe policy.
  */
 export class MemoryStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: () => number;
   readonly #logger: CoreLogger | undefined;
+  /**
+   * PostgreSQL keeps every bot's rows in one shared schema, so each statement
+   * must carry `bot_id`; SQLite opens one file per bot and needs no filter.
+   */
+  readonly #pg: boolean;
   #botId: string | null = null;
-  /** sqlite-vec is load-once per connection. */
-  #vecLoaded = false;
-  /** load() failed on this connection; do not touch memory_vec again. */
-  #vecLoadFailed = false;
   /** The wiki_fts slice lives in the same memory.db (P09); delegated, not duplicated. */
   readonly #wikiIndex: WikiIndexStore;
+  /** The memory FTS index; `botId` is a PostgreSQL scope, the file is the SQLite one. */
+  readonly #search: SearchIndex;
+  /** Factory the vector index is created from (P3V-A); absent = dialect fallback. */
+  readonly #indexes: DatabaseIndexFactory | undefined;
+  /**
+   * The vector index, created lazily: its Bot scope is only known after
+   * `setBot`, which the manager calls right after construction. Null until
+   * first use; reset when the Bot changes.
+   */
+  #vectors: VectorIndex | null = null;
 
   constructor(deps: MemoryStoreDeps) {
     this.#db = deps.db;
     this.#clock = deps.clock;
     this.#logger = deps.logger;
-    this.#wikiIndex = new WikiIndexStore(deps.db);
+    this.#pg = deps.db.dialect === 'postgres';
+    this.#indexes = deps.indexes;
+    this.#search = resolveSearchIndex(deps.db, deps.indexes);
+    this.#wikiIndex = new WikiIndexStore(deps.db, {
+      ...(deps.indexes !== undefined ? { indexes: deps.indexes } : {}),
+      scope: () => (this.#botId === null ? null : { ownerKind: 'bot', ownerId: this.#botId }),
+    });
   }
 
   /** The owning bot (set by MemoryDbManager.for via withBot). */
@@ -169,26 +213,52 @@ export class MemoryStore {
   }
 
   setBot(botId: string): void {
+    // The vector index is bound to the Bot scope; a different Bot needs one.
+    if (this.#botId !== botId) this.#vectors = null;
     this.#botId = botId;
+  }
+
+  /** The vector index of this store's Bot (lazy: `setBot` runs after construction). */
+  #vectorIndex(): VectorIndex {
+    // An unbound store (test fixtures reading only SQLite tables) has no Bot
+    // scope; the SQLite index only uses the id in log records, while a
+    // PostgreSQL store is always bound before its vector methods run.
+    this.#vectors ??= resolveVectorIndex(this.#db, this.#indexes, this.#botId ?? '', this.#logger);
+    return this.#vectors;
   }
 
   get #id(): string {
     return this.botId;
   }
 
+  /**
+   * Parameters of a bot-scoped statement: the bot id comes first on
+   * PostgreSQL, nothing is added on SQLite. A statement that puts `bot_id` in
+   * the middle of its value list orders the parameters to match.
+   */
+  #scoped(...values: unknown[]): unknown[] {
+    return this.#pg ? [this.#id, ...values] : values;
+  }
+
   // --- basic CRUD -----------------------------------------------------------
 
-  getItem(id: string): ScopedMemoryItem | null {
-    const row = this.#db.prepare('select * from memory_items where id = ?').get(id) as
-      MemoryItemRow | undefined;
+  async getItem(id: string): Promise<ScopedMemoryItem | null> {
+    const sql = this.#pg
+      ? 'select * from memory_items where bot_id = ? and id = ?'
+      : 'select * from memory_items where id = ?';
+    const row = (await this.#db.prepare(sql).get(...this.#scoped(id))) as MemoryItemRow | undefined;
     return row ? rowToItem(this.#id, row) : null;
   }
 
-  list(
+  async list(
     options: { status?: MemoryStatus | undefined; kind?: MemoryKind | undefined } = {},
-  ): ScopedMemoryItem[] {
+  ): Promise<ScopedMemoryItem[]> {
     const clauses: string[] = [];
     const params: Array<string> = [];
+    if (this.#pg) {
+      clauses.push('bot_id = ?');
+      params.push(this.#id);
+    }
     if (options.status !== undefined) {
       clauses.push('status = ?');
       params.push(options.status);
@@ -198,14 +268,81 @@ export class MemoryStore {
       params.push(options.kind);
     }
     const where = clauses.length > 0 ? `where ${clauses.join(' and ')}` : '';
-    const rows = this.#db
+    const rows = (await this.#db
       .prepare(`select * from memory_items ${where} order by created_at desc`)
-      .all(...params) as MemoryItemRow[];
+      .all(...params)) as MemoryItemRow[];
     return rows.map((row) => rowToItem(this.#id, row));
   }
 
-  activeItems(): ScopedMemoryItem[] {
-    return this.list({ status: 'active' });
+  async activeItems(): Promise<ScopedMemoryItem[]> {
+    return await this.list({ status: 'active' });
+  }
+
+  /**
+   * One keyset page ordered by `(updated_at ASC, id ASC)` (M4.5 P3). `since`
+   * is an inclusive watermark on updated_at; `after` skips everything at or
+   * before the previous page's last row. One extra row is fetched to report
+   * hasMore without a second query. The paging index lives in memory
+   * migration 0006, so this query is read-only.
+   */
+  async listPage(options: MemoryPageQuery): Promise<MemoryPage> {
+    const limit = options.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+      throw new RangeError(
+        `memory listPage limit must be an integer in 1..500 (got ${String(limit)})`,
+      );
+    }
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (this.#pg) {
+      clauses.push('bot_id = ?');
+      params.push(this.#id);
+    }
+    const since =
+      options.since !== undefined && Number.isFinite(options.since) ? options.since : undefined;
+    if (since !== undefined) {
+      clauses.push('updated_at >= ?');
+      params.push(since);
+    }
+    const after = options.after;
+    if (after !== undefined) {
+      if (!Number.isFinite(after.updatedAt) || after.id.length === 0) {
+        throw new RangeError('memory listPage after needs a finite updatedAt and a non-empty id');
+      }
+      clauses.push('(updated_at > ? or (updated_at = ? and id > ?))');
+      params.push(after.updatedAt, after.updatedAt, after.id);
+    }
+    const where = clauses.length > 0 ? `where ${clauses.join(' and ')}` : '';
+    const rows = (await this.#db
+      .prepare(`select * from memory_items ${where} order by updated_at asc, id asc limit ?`)
+      .all(...params, limit + 1)) as MemoryItemRow[];
+    return {
+      rows: rows.slice(0, limit).map((row) => rowToItem(this.#id, row)),
+      hasMore: rows.length > limit,
+    };
+  }
+
+  /** Total rows in this bot's memory.db (snapshot `total`). */
+  async count(): Promise<number> {
+    const sql = this.#pg
+      ? 'select count(*) as count from memory_items where bot_id = ?'
+      : 'select count(*) as count from memory_items';
+    const row = (await this.#db.prepare(sql).get(...this.#scoped())) as { count: number };
+    return row.count;
+  }
+
+  /**
+   * True when the exact `(updated_at, id)` keyset anchor still exists. A
+   * missing row (hard delete or an update that moved updated_at) makes a
+   * snapshot cursor stale: the caller must restart from the first page.
+   */
+  async hasAnchor(anchor: MemoryPageCursor): Promise<boolean> {
+    const sql = this.#pg
+      ? 'select 1 as found from memory_items where bot_id = ? and updated_at = ? and id = ? limit 1'
+      : 'select 1 as found from memory_items where updated_at = ? and id = ? limit 1';
+    const row = (await this.#db.prepare(sql).get(...this.#scoped(anchor.updatedAt, anchor.id))) as
+      { found: number } | undefined;
+    return row !== undefined;
   }
 
   /**
@@ -217,100 +354,101 @@ export class MemoryStore {
    * shared / single-user bucket), so two principals writing the same sentence
    * keep two entries.
    */
-  findSimilar(
+  async findSimilar(
     content: string,
     embedding: Float32Array | null,
     sourcePrincipalId?: string | null,
-  ): ScopedMemoryItem | null {
-    // Cosine only when THIS connection has vec0 loaded. Otherwise exact text:
-    // querying a leftover memory_vec throws "no such module: vec0".
-    if (embedding !== null && this.#vecQueryable()) {
-      const best = this.#bestCosine(embedding, sourcePrincipalId ?? null);
-      if (best !== null) return this.getItem(best);
-      return null;
+  ): Promise<ScopedMemoryItem | null> {
+    // Cosine only when THIS connection has a usable vector index. Otherwise
+    // exact text: querying a leftover vec0 table without the module throws
+    // "no such module: vec0".
+    const principalKey = sourcePrincipalId ?? '';
+    if (embedding !== null) {
+      const vectors = this.#vectorIndex();
+      const capabilities = await vectors.capabilities();
+      // The metric decides the near-duplicate scale (L2 on sqlite-vec, cosine
+      // on pgvector); a vector index that is present but has no recorded
+      // dimension cannot answer KNN, so dedupe falls back to exact text.
+      if (capabilities.available && (await vectors.current()).dimensions !== null) {
+        const hits = await vectors.knn(embedding, VEC_DEDUPE_K, { principalKey });
+        const best = hits[0];
+        if (best === undefined) return null;
+        if (!isNearDuplicate(best.distance, capabilities.metric)) return null;
+        const item = await this.getItem(best.id);
+        return item !== null && item.status === 'active' ? item : null;
+      }
     }
-    return this.#exactActive(content, sourcePrincipalId ?? null);
+    return await this.#exactActive(content, sourcePrincipalId ?? null);
   }
 
-  #exactActive(content: string, sourcePrincipalId: string | null): ScopedMemoryItem | null {
-    const row = this.#db
-      .prepare(
-        "select id from memory_items where status = 'active' and trim(content) = trim(?) and ifnull(source_principal_id, '') = ? order by rowid limit 1",
-      )
-      .get(content, sourcePrincipalId ?? '') as { id: string } | undefined;
-    return row ? this.getItem(row.id) : null;
+  async #exactActive(
+    content: string,
+    sourcePrincipalId: string | null,
+  ): Promise<ScopedMemoryItem | null> {
+    // PostgreSQL has no rowid; created_at/id is the stable insertion order.
+    const sql = this.#pg
+      ? "select id from memory_items where bot_id = ? and status = 'active' and trim(content) = trim(?) and coalesce(source_principal_id, '') = ? order by created_at, id limit 1"
+      : "select id from memory_items where status = 'active' and trim(content) = trim(?) and ifnull(source_principal_id, '') = ? order by rowid limit 1";
+    const row = (await this.#db
+      .prepare(sql)
+      .get(...this.#scoped(content, sourcePrincipalId ?? ''))) as { id: string } | undefined;
+    return row ? await this.getItem(row.id) : null;
   }
 
-  #bestCosine(embedding: Float32Array, sourcePrincipalId: string | null): string | null {
-    if (!this.#vecLoaded || !this.#vecTableExists()) return null;
-    // The principal filter lives on memory_items, so sqlite-vec cannot apply it
-    // during the KNN scan (only constraints on the virtual table's own columns
-    // are pushed down): with k = 1 the globally nearest vector of ANOTHER
-    // principal would shadow a same-principal near-duplicate behind it. Fetch a
-    // small best-first window instead and keep the nearest same-principal row
-    // (dormant installs: the filter matches every row, so this is rows[0] of
-    // the plain k = 1 query — identical behaviour).
-    const rows = this.#db
-      .prepare(
-        `select v.item_rowid, v.distance from memory_vec v join memory_items m on m.rowid = v.item_rowid
-         where v.embedding match ? and k = ${String(VEC_DEDUPE_K)} and ifnull(m.source_principal_id, '') = ?`,
-      )
-      .all(this.#toBlob(embedding), sourcePrincipalId ?? '') as Array<{
-      item_rowid: number;
-      distance: number;
-    }>;
-    const best = rows[0];
-    if (!best) return null;
-    // vec0 default distance is L2; cosine > 0.92 ⇔ L2² < 2 - 2·0.92 = 0.16
-    // for unit-normalized vectors, which every embedder input is normalized to.
-    if (best.distance * best.distance >= 0.16) return null;
-    const item = this.#db
-      .prepare('select id from memory_items where rowid = ?')
-      .get(best.item_rowid) as { id: string } | undefined;
-    if (!item) return null;
-    const full = this.getItem(item.id);
-    return full !== null && full.status === 'active' ? full.id : null;
+  /**
+   * The row just written, read back. Null only when the row vanished between
+   * the write and the read, which is a broken invariant rather than a result:
+   * it is reported instead of handed to the caller as a value.
+   */
+  async #readBack(id: string): Promise<ScopedMemoryItem> {
+    const item = await this.getItem(id);
+    if (item === null) throw new Error(`memory item ${id} is missing after its write`);
+    return item;
   }
 
   /** Inserts an item; FTS via text-segment. Returns the created row. */
-  insert(input: NewMemoryItem): ScopedMemoryItem {
+  async insert(input: NewMemoryItem): Promise<ScopedMemoryItem> {
     const now = this.#clock();
     const id = newId('mem');
-    this.#db
-      .prepare(
-        'insert into memory_items (id, kind, content, subject, source, evidence_json, origin, origin_conversation_id, source_principal_id, confidence, sensitivity, due_at, valid_until, status, supersedes, use_count, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)',
-      )
+    const sql = this.#pg
+      ? 'insert into memory_items (bot_id, id, kind, content, subject, source, evidence_json, origin, origin_conversation_id, source_principal_id, confidence, sensitivity, due_at, valid_until, status, supersedes, use_count, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+      : 'insert into memory_items (id, kind, content, subject, source, evidence_json, origin, origin_conversation_id, source_principal_id, confidence, sensitivity, due_at, valid_until, status, supersedes, use_count, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)';
+    await this.#db
+      .prepare(sql)
       .run(
-        id,
-        input.kind,
-        input.content,
-        input.subject ?? null,
-        input.source,
-        JSON.stringify(input.evidence),
-        input.origin,
-        input.originConversationId ?? null,
-        input.sourcePrincipalId ?? null,
-        input.confidence,
-        input.sensitivity,
-        input.dueAt ?? null,
-        input.validUntil ?? null,
-        'active',
-        input.supersedes ?? null,
-        now,
-        now,
+        ...this.#scoped(
+          id,
+          input.kind,
+          input.content,
+          input.subject ?? null,
+          input.source,
+          JSON.stringify(input.evidence),
+          input.origin,
+          input.originConversationId ?? null,
+          input.sourcePrincipalId ?? null,
+          input.confidence,
+          input.sensitivity,
+          input.dueAt ?? null,
+          input.validUntil ?? null,
+          'active',
+          input.supersedes ?? null,
+          now,
+          now,
+        ),
       );
-    this.#writeFts(id, input.content);
-    return this.getItem(id)!;
+    await this.#writeFts(id, input.content);
+    return await this.#readBack(id);
   }
 
   /** User edit / curation content update: rewrites FTS, marks updated. */
-  updateContent(id: string, content: string): ScopedMemoryItem {
-    this.#db
-      .prepare('update memory_items set content = ?, updated_at = ? where id = ?')
-      .run(content, this.#clock(), id);
-    this.#db.prepare('delete from memory_fts where item_id = ?').run(id);
-    this.#writeFts(id, content);
-    return this.getItem(id)!;
+  async updateContent(id: string, content: string): Promise<ScopedMemoryItem> {
+    const sql = this.#pg
+      ? 'update memory_items set content = ?, updated_at = ? where bot_id = ? and id = ?'
+      : 'update memory_items set content = ?, updated_at = ? where id = ?';
+    await this.#db.prepare(sql).run(content, this.#clock(), ...this.#scoped(id));
+    await this.#deleteFts(id);
+    await this.#writeFts(id, content);
+    return await this.#readBack(id);
   }
 
   /**
@@ -320,32 +458,38 @@ export class MemoryStore {
    * vector row is keyed by item id and reads the source back on join, so no
    * vec-table write is needed here.
    */
-  setSource(id: string, sourcePrincipalId: string | null): ScopedMemoryItem {
-    this.#db
-      .prepare('update memory_items set source_principal_id = ?, updated_at = ? where id = ?')
-      .run(sourcePrincipalId, this.#clock(), id);
-    return this.getItem(id)!;
+  async setSource(id: string, sourcePrincipalId: string | null): Promise<ScopedMemoryItem> {
+    const sql = this.#pg
+      ? 'update memory_items set source_principal_id = ?, updated_at = ? where bot_id = ? and id = ?'
+      : 'update memory_items set source_principal_id = ?, updated_at = ? where id = ?';
+    await this.#db.prepare(sql).run(sourcePrincipalId, this.#clock(), ...this.#scoped(id));
+    return await this.#readBack(id);
   }
 
   /** Only refreshes updated_at (similarity dedupe hit). */
-  touch(id: string): void {
-    this.#db.prepare('update memory_items set updated_at = ? where id = ?').run(this.#clock(), id);
+  async touch(id: string): Promise<void> {
+    const sql = this.#pg
+      ? 'update memory_items set updated_at = ? where bot_id = ? and id = ?'
+      : 'update memory_items set updated_at = ? where id = ?';
+    await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id));
   }
 
-  retract(id: string): void {
-    this.#db
-      .prepare("update memory_items set status = 'retracted', updated_at = ? where id = ?")
-      .run(this.#clock(), id);
-    this.#deleteFts(id);
-    this.#deleteVecRow(id);
+  async retract(id: string): Promise<void> {
+    const sql = this.#pg
+      ? "update memory_items set status = 'retracted', updated_at = ? where bot_id = ? and id = ?"
+      : "update memory_items set status = 'retracted', updated_at = ? where id = ?";
+    await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id));
+    await this.#deleteFts(id);
+    await this.#vectorIndex().delete(id);
   }
 
-  supersede(id: string): void {
-    this.#db
-      .prepare("update memory_items set status = 'superseded', updated_at = ? where id = ?")
-      .run(this.#clock(), id);
-    this.#deleteFts(id);
-    this.#deleteVecRow(id);
+  async supersede(id: string): Promise<void> {
+    const sql = this.#pg
+      ? "update memory_items set status = 'superseded', updated_at = ? where bot_id = ? and id = ?"
+      : "update memory_items set status = 'superseded', updated_at = ? where id = ?";
+    await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id));
+    await this.#deleteFts(id);
+    await this.#vectorIndex().delete(id);
   }
 
   /**
@@ -353,19 +497,21 @@ export class MemoryStore {
    * Returns the voided ids so the schedule linkage (P10) can cancel the
    * corresponding定时任务.
    */
-  voidCommitmentsOfConversation(conversationId: string): string[] {
-    const affected = this.#db
-      .prepare(
-        "select id from memory_items where kind = 'commitment' and origin_conversation_id = ? and status = 'active'",
-      )
-      .all(conversationId) as Array<{ id: string }>;
+  async voidCommitmentsOfConversation(conversationId: string): Promise<string[]> {
+    const select = this.#pg
+      ? "select id from memory_items where bot_id = ? and kind = 'commitment' and origin_conversation_id = ? and status = 'active'"
+      : "select id from memory_items where kind = 'commitment' and origin_conversation_id = ? and status = 'active'";
+    const affected = (await this.#db
+      .prepare(select)
+      .all(...this.#scoped(conversationId))) as Array<{ id: string }>;
     if (affected.length === 0) return [];
     const placeholders = affected.map(() => '?').join(',');
-    this.#db
-      .prepare(
-        `update memory_items set status = 'void', updated_at = ? where id in (${placeholders})`,
-      )
-      .run(this.#clock(), ...affected.map((row) => row.id));
+    const update = this.#pg
+      ? `update memory_items set status = 'void', updated_at = ? where bot_id = ? and id in (${placeholders})`
+      : `update memory_items set status = 'void', updated_at = ? where id in (${placeholders})`;
+    await this.#db
+      .prepare(update)
+      .run(this.#clock(), ...this.#scoped(...affected.map((row) => row.id)));
     return affected.map((row) => row.id);
   }
 
@@ -373,15 +519,14 @@ export class MemoryStore {
    * D88 承诺随定时任务移交：来源 Bot 的这条承诺作废（不再进 `<my_state>`）。只动 active
    * 的；返回是否真的改了（已经 void = false，可重入）。
    */
-  voidItem(id: string): boolean {
-    const changed = this.#db
-      .prepare(
-        "update memory_items set status = 'void', updated_at = ? where id = ? and status = 'active'",
-      )
-      .run(this.#clock(), id).changes;
+  async voidItem(id: string): Promise<boolean> {
+    const sql = this.#pg
+      ? "update memory_items set status = 'void', updated_at = ? where bot_id = ? and id = ? and status = 'active'"
+      : "update memory_items set status = 'void', updated_at = ? where id = ? and status = 'active'";
+    const changed = (await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(id))).changes;
     if (changed === 0) return false;
-    this.#deleteFts(id);
-    this.#deleteVecRow(id);
+    await this.#deleteFts(id);
+    await this.#vectorIndex().delete(id);
     return true;
   }
 
@@ -390,333 +535,296 @@ export class MemoryStore {
    * 状态，active 的优先、其次最新的；没有 = null）。来源记录在 `evidence_json` 的
    * `{handoverId, fromBotId, fromItemId}`。
    */
-  findHandoverCopy(handoverId: string, fromItemId: string): ScopedMemoryItem | null {
-    const row = this.#db
-      .prepare(
-        `select m.* from memory_items m
+  async findHandoverCopy(handoverId: string, fromItemId: string): Promise<ScopedMemoryItem | null> {
+    // PostgreSQL stores evidence_json as text, so the SQLite json_each scan
+    // becomes jsonb_array_elements over a cast; created_at/id replaces rowid
+    // as the deterministic "latest" tie-breaker.
+    const sql = this.#pg
+      ? `select m.* from memory_items m
+         where m.bot_id = ?
+           and exists (
+             select 1 from jsonb_array_elements(m.evidence_json::jsonb) e
+             where e->>'handoverId' = ? and e->>'fromItemId' = ?
+           )
+         order by (m.status = 'active') desc, m.created_at desc, m.id desc limit 1`
+      : `select m.* from memory_items m
          where exists (
            select 1 from json_each(m.evidence_json) e
            where json_extract(e.value, '$.handoverId') = ?
              and json_extract(e.value, '$.fromItemId') = ?
          )
-         order by (m.status = 'active') desc, m.rowid desc limit 1`,
-      )
-      .get(handoverId, fromItemId) as MemoryItemRow | undefined;
+         order by (m.status = 'active') desc, m.rowid desc limit 1`;
+    const row = (await this.#db.prepare(sql).get(...this.#scoped(handoverId, fromItemId))) as
+      MemoryItemRow | undefined;
     return row ? rowToItem(this.#id, row) : null;
   }
 
   /** Active, unexpired entry with exactly this content (trimmed), or null. */
-  activeWithContent(content: string): ScopedMemoryItem | null {
-    return this.#exactActive(content, null);
+  async activeWithContent(content: string): Promise<ScopedMemoryItem | null> {
+    return await this.#exactActive(content, null);
   }
 
   /** Injected entries get their usage counters bumped (P07 任务 3). */
-  markUsed(ids: string[]): void {
+  async markUsed(ids: string[]): Promise<void> {
     const now = this.#clock();
-    const stmt = this.#db.prepare(
-      'update memory_items set last_used_at = ?, use_count = use_count + 1 where id = ?',
-    );
-    for (const id of ids) stmt.run(now, id);
+    const sql = this.#pg
+      ? 'update memory_items set last_used_at = ?, use_count = use_count + 1 where bot_id = ? and id = ?'
+      : 'update memory_items set last_used_at = ?, use_count = use_count + 1 where id = ?';
+    const stmt = this.#db.prepare(sql);
+    for (const id of ids) await stmt.run(now, ...this.#scoped(id));
   }
 
-  commitments(): ScopedMemoryItem[] {
-    const rows = this.#db
-      .prepare(
-        "select * from memory_items where kind = 'commitment' and status = 'active' order by due_at is null, due_at",
-      )
-      .all() as MemoryItemRow[];
+  async commitments(): Promise<ScopedMemoryItem[]> {
+    const sql = this.#pg
+      ? "select * from memory_items where bot_id = ? and kind = 'commitment' and status = 'active' order by due_at is null, due_at"
+      : "select * from memory_items where kind = 'commitment' and status = 'active' order by due_at is null, due_at";
+    const rows = (await this.#db.prepare(sql).all(...this.#scoped())) as MemoryItemRow[];
     return rows.map((row) => rowToItem(this.#id, row));
   }
 
   /** Batches of one kind for consolidation (docs 任务 9, ≤50 per batch). */
-  activeByKind(kind: MemoryKind, limit: number): ScopedMemoryItem[] {
-    const rows = this.#db
-      .prepare(
-        "select * from memory_items where status = 'active' and kind = ? order by created_at limit ?",
-      )
-      .all(kind, limit) as MemoryItemRow[];
+  async activeByKind(kind: MemoryKind, limit: number): Promise<ScopedMemoryItem[]> {
+    const sql = this.#pg
+      ? "select * from memory_items where bot_id = ? and status = 'active' and kind = ? order by created_at limit ?"
+      : "select * from memory_items where status = 'active' and kind = ? order by created_at limit ?";
+    const rows = (await this.#db.prepare(sql).all(...this.#scoped(kind, limit))) as MemoryItemRow[];
     return rows.map((row) => rowToItem(this.#id, row));
   }
 
   /** Expired entries (valid_until passed) become superseded directly. */
-  expirePastValidUntil(now: number): number {
-    return this.#db
-      .prepare(
-        "update memory_items set status = 'superseded', updated_at = ? where status = 'active' and valid_until is not null and valid_until <= ?",
-      )
-      .run(this.#clock(), now).changes;
+  async expirePastValidUntil(now: number): Promise<number> {
+    const sql = this.#pg
+      ? "update memory_items set status = 'superseded', updated_at = ? where bot_id = ? and status = 'active' and valid_until is not null and valid_until <= ?"
+      : "update memory_items set status = 'superseded', updated_at = ? where status = 'active' and valid_until is not null and valid_until <= ?";
+    return (await this.#db.prepare(sql).run(this.#clock(), ...this.#scoped(now))).changes;
   }
 
   // --- retrieval -------------------------------------------------------------
 
-  /** FTS candidates (bm25-ranked, OR composition), active & unexpired only. */
-  searchFts(queryText: string, limit: number): ScopedMemoryItem[] {
-    const query = buildFtsOrQuery(queryText);
-    if (query === null) return [];
-    const rows = this.#db
-      .prepare(
-        `select m.* from memory_fts f join memory_items m on m.id = f.item_id
-         where memory_fts match ? and m.status = 'active'
-           and (m.valid_until is null or m.valid_until > ?)
-         order by bm25(memory_fts) limit ?`,
-      )
-      .all(query, this.#clock(), limit) as MemoryItemRow[];
-    return rows.map((row) => rowToItem(this.#id, row));
+  /**
+   * FTS candidates (bm25-ranked, OR composition), active & unexpired only.
+   * The index applies the active / expiry filters and the limit before it
+   * returns; hits are hydrated back into rows, preserving the index order.
+   */
+  async searchFts(queryText: string, limit: number): Promise<ScopedMemoryItem[]> {
+    const hits = await this.#search.search(
+      {
+        kind: 'memory',
+        text: queryText,
+        terms: segmentTerms(queryText),
+        mode: 'or',
+        limit,
+        botId: this.#id,
+        now: this.#clock(),
+      },
+      this.#db,
+    );
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
+    const sql = this.#pg
+      ? `select * from memory_items where bot_id = ? and id in (${placeholders})`
+      : `select * from memory_items where id in (${placeholders})`;
+    const rows = (await this.#db
+      .prepare(sql)
+      .all(...this.#scoped(...hits.map((hit) => hit.id)))) as MemoryItemRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const items: ScopedMemoryItem[] = [];
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row !== undefined) items.push(rowToItem(this.#id, row));
+    }
+    return items;
   }
 
   // --- meta ------------------------------------------------------------------
 
-  getMeta(key: string): string | null {
-    const row = this.#db.prepare('select value from meta where key = ?').get(key) as
+  async getMeta(key: string): Promise<string | null> {
+    const sql = this.#pg
+      ? 'select value from memory_meta where bot_id = ? and key = ?'
+      : 'select value from meta where key = ?';
+    const row = (await this.#db.prepare(sql).get(...this.#scoped(key))) as
       { value: string } | undefined;
     return row?.value ?? null;
   }
 
-  setMeta(key: string, value: string): void {
-    this.#db
-      .prepare(
-        'insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value',
-      )
-      .run(key, value);
+  async setMeta(key: string, value: string): Promise<void> {
+    const sql = this.#pg
+      ? 'insert into memory_meta (bot_id, key, value) values (?, ?, ?) on conflict(bot_id, key) do update set value = excluded.value'
+      : 'insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value';
+    await this.#db.prepare(sql).run(...this.#scoped(key, value));
   }
 
-  // --- vectors (sqlite-vec, created when an embedder is ready) -----------------
+  // --- vectors (VectorIndex; sqlite-vec / pgvector behind it) ------------------
 
-  vecDim(): number | null {
-    const stored = this.getMeta('embedding_dim');
-    return stored !== null ? Number(stored) : null;
+  async vecDim(): Promise<number | null> {
+    return (await this.#vectorIndex().current()).dimensions;
   }
 
-  vecModelId(): string | null {
-    return this.getMeta('embedding_model');
-  }
-
-  #vecTableExists(): boolean {
-    const row = this.#db
-      .prepare("select name from sqlite_master where type = 'table' and name = 'memory_vec'")
-      .get() as { name: string } | undefined;
-    return row !== undefined;
+  async vecModelId(): Promise<string | null> {
+    return (await this.#vectorIndex().current()).modelId;
   }
 
   /**
-   * Creates / recreates memory_vec at the given dimension (vec0, docs 原文).
-   * Recomputing existing rows is the caller's (rebuild job's) job. Returns
-   * 'unavailable' when sqlite-vec cannot be loaded (packaged devDependency
-   * exclusion, win32-arm64) — callers then degrade to full-text search.
+   * Creates / recreates the vector storage at the given dimension (vec0 on
+   * SQLite; the dimension's shared pgvector table on PostgreSQL). Recomputing
+   * existing rows is the caller's (rebuild job's) job. Returns 'unavailable'
+   * when there is no usable vector backend (sqlite-vec missing, pgvector not
+   * installed); callers then degrade to full-text search.
    */
   async ensureVecTable(
     modelId: string,
     dim: number,
   ): Promise<'created' | 'exists' | 'recreated' | 'unavailable'> {
-    if (!this.#ensureVecLoaded()) return 'unavailable';
-    const currentDim = this.vecDim();
-    const currentModel = this.vecModelId();
-    if (this.#vecTableExists() && currentDim === dim && currentModel === modelId) {
-      return 'exists';
-    }
-    const firstCreation = currentDim === null;
-    if (this.#vecTableExists()) {
-      // Model/dim changed: drop everything, the rebuild job recomputes.
-      this.#db.exec('drop table memory_vec');
-    }
-    this.#db.exec(
-      `create virtual table memory_vec using vec0(item_rowid integer primary key, embedding float[${dim}])`,
-    );
-    this.setMeta('embedding_dim', String(dim));
-    this.setMeta('embedding_model', modelId);
-    return firstCreation ? 'created' : 'recreated';
+    return (await this.#vectorIndex().ensure(modelId, dim)).status;
   }
 
-  upsertVec(itemRowid: number, embedding: Float32Array): void {
-    if (!this.#vecQueryable()) return;
-    this.#db.prepare('delete from memory_vec where item_rowid = ?').run(BigInt(itemRowid));
-    this.#db
-      .prepare('insert into memory_vec(item_rowid, embedding) values (?, ?)')
-      .run(BigInt(itemRowid), this.#toBlob(embedding));
+  /** Upserts one item's embedding (P3V-A: keyed by item id, not SQLite rowid). */
+  async upsertVec(itemId: string, embedding: Float32Array): Promise<void> {
+    await this.#vectorIndex().upsert(itemId, embedding);
   }
 
-  /** KNN over memory_vec; returns item ids ordered by distance. */
-  knn(query: Float32Array, k: number): ScopedMemoryItem[] {
-    if (!this.#vecQueryable()) return [];
-    const rows = this.#db
-      .prepare(
-        `select m.* from memory_vec v join memory_items m on m.rowid = v.item_rowid
-         where v.embedding match ? and k = ? and m.status = 'active'
-           and (m.valid_until is null or m.valid_until > ?)
-         order by v.distance`,
-      )
-      .all(this.#toBlob(query), k, this.#clock()) as MemoryItemRow[];
-    return rows.map((row) => rowToItem(this.#id, row));
+  /**
+   * KNN over the vector index; returns active, unexpired items ordered by
+   * distance. The index only supplies ids and distances: the item rows and
+   * the caller's clock stay here (the index has no clock of its own). Same
+   * candidate set as the historical join: the KNN window is `k` rows, the
+   * filters drop rows from it afterwards.
+   */
+  async knn(query: Float32Array, k: number): Promise<ScopedMemoryItem[]> {
+    const hits = await this.#vectorIndex().knn(query, k);
+    if (hits.length === 0) return [];
+    const placeholders = hits.map(() => '?').join(', ');
+    const sql = this.#pg
+      ? `select * from memory_items where bot_id = ? and id in (${placeholders})`
+      : `select * from memory_items where id in (${placeholders})`;
+    const rows = (await this.#db
+      .prepare(sql)
+      .all(...this.#scoped(...hits.map((hit) => hit.id)))) as MemoryItemRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const now = this.#clock();
+    const items: ScopedMemoryItem[] = [];
+    for (const hit of hits) {
+      const row = byId.get(hit.id);
+      if (row === undefined || row.status !== 'active') continue;
+      if (row.valid_until !== null && row.valid_until <= now) continue;
+      items.push(rowToItem(this.#id, row));
+    }
+    return items;
   }
 
   /**
    * Exports the raw vectors keyed by memory item id (M4 bridge: the Go gateway
-   * mirrors memory_vec into `bot_memories` / pgvector). `since` filters by the
+   * mirrors them into `bot_memories` / pgvector). `since` filters by the
    * item's updated_at (the same watermark as MemoryService.exportSnapshot); a
    * non-finite `since` means no watermark.
    *
-   * A connection without a loadable / existing memory_vec exports an empty map
-   * instead of throwing: packaged builds may not ship sqlite-vec, and a missing
-   * vector index is the documented FTS-only degradation.
+   * A connection without a loadable / existing vector index exports an empty
+   * map instead of throwing: packaged builds may not ship sqlite-vec, and a
+   * missing vector index is the documented FTS-only degradation.
    */
-  exportVectors(since?: number): Record<string, number[]> {
-    if (!this.#vecQueryable()) return {};
-    // A non-finite watermark (NaN / ±Infinity) means "no watermark": comparing
-    // it per row would drop every row (Infinity) and disagree with
-    // MemoryService.exportSnapshot's item filter.
-    const watermark = since !== undefined && Number.isFinite(since) ? since : undefined;
-    const where = watermark === undefined ? '' : ' where m.updated_at >= ?';
-    const rows = this.#db
-      .prepare(
-        `select m.id as id, v.embedding as embedding
-           from memory_vec v join memory_items m on m.rowid = v.item_rowid${where}`,
-      )
-      .all(...(watermark === undefined ? [] : [watermark])) as Array<{
-      id: string;
-      embedding: Buffer | Uint8Array;
-    }>;
-
-    const vectors: Record<string, number[]> = {};
-    let skipped = 0;
-    for (const row of rows) {
-      const bytes = row.embedding;
-      if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) {
-        skipped += 1;
-        continue;
-      }
-      // #toBlob writes native float32 bytes and every supported platform is
-      // little-endian, so readFloatLE mirrors the write byte-for-byte.
-      const view = Buffer.isBuffer(bytes)
-        ? bytes
-        : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const vector = new Array<number>(view.byteLength / 4);
-      for (let index = 0; index < vector.length; index += 1) {
-        vector[index] = view.readFloatLE(index * 4);
-      }
-      vectors[row.id] = vector;
-    }
-    if (skipped > 0) {
-      // Silent drops would make the mirror lose vectors without a trace.
-      this.#logger?.warn(
-        { botId: this.#botId, skipped },
-        'memory vector export skipped malformed rows',
-      );
-    }
-    return vectors;
-  }
-
-  /** rowid of an item (vec0 PK space). */
-  rowidOf(id: string): number | null {
-    const row = this.#db.prepare('select rowid from memory_items where id = ?').get(id) as
-      { rowid: number } | undefined;
-    return row?.rowid ?? null;
-  }
-
-  allActiveWithRowids(): Array<{ item: ScopedMemoryItem; rowid: number }> {
-    const rows = this.#db
-      .prepare("select *, rowid as _rowid from memory_items where status = 'active'")
-      .all() as Array<MemoryItemRow & { _rowid: number }>;
-    return rows.map((row) => ({ item: rowToItem(this.#id, row), rowid: row._rowid }));
+  async exportVectors(since?: number): Promise<Record<string, number[]>> {
+    return await this.#vectorIndex().exportVectors(since);
   }
 
   /**
-   * Loads sqlite-vec into this connection before any vec0 statement.
-   * Failure is sticky for the connection and degrades to full text; it must
-   * not escape into a conversation run.
+   * Exports vectors for exactly the given ids (M4.5 P3 page sync): a page of
+   * 100 items must not drag the whole vector table through the IPC frame.
+   * A missing vector table or empty id list answers an empty map.
    */
-  #ensureVecLoaded(): boolean {
-    if (this.#vecLoaded) return true;
-    if (this.#vecLoadFailed) return false;
-    const load = resolveVecLoader();
-    if (load === null) {
-      this.#vecLoadFailed = true;
-      this.#noteVecUnavailable(vecLoaderError ?? new Error('sqlite-vec is not installed'));
-      return false;
-    }
-    try {
-      // Loading into the encrypted (chacha20) connection is verified in PROGRESS.md P07.
-      load(this.#db);
-    } catch (error) {
-      this.#vecLoadFailed = true;
-      this.#noteVecUnavailable(error);
-      return false;
-    }
-    this.#vecLoaded = true;
-    return true;
+  async vectorsForIds(ids: string[]): Promise<Record<string, number[]>> {
+    return await this.#vectorIndex().vectorsForIds(ids);
   }
 
-  /** True only when this connection can execute vec0 SQL against memory_vec. */
-  #vecQueryable(): boolean {
-    return this.#ensureVecLoaded() && this.#vecTableExists();
+  /**
+   * Active entries with their item id (vector rebuild input). P3V-A: vectors
+   * are keyed by item id, so SQLite rowids stay inside the vector index.
+   * PostgreSQL shares one schema across Bots, so the scan carries `bot_id`:
+   * without it a rebuild would re-embed every Bot's memory into the caller's
+   * vector table (P3D fixed the P3C-stage empty answer).
+   */
+  async allActiveIds(): Promise<Array<{ id: string; item: ScopedMemoryItem }>> {
+    const sql = this.#pg
+      ? "select * from memory_items where bot_id = ? and status = 'active'"
+      : "select * from memory_items where status = 'active'";
+    const rows = (await this.#db.prepare(sql).all(...this.#scoped())) as MemoryItemRow[];
+    return rows.map((row) => ({ id: row.id, item: rowToItem(this.#id, row) }));
   }
 
-  #noteVecUnavailable(error: unknown): void {
-    if (vecUnavailableLogged) return;
-    vecUnavailableLogged = true;
-    this.#logger?.warn(
-      { error: error instanceof Error ? error.message : String(error) },
-      'sqlite-vec unavailable; vector search falls back to full text',
+  async #writeFts(id: string, content: string): Promise<void> {
+    await this.#search.upsertMemory(
+      { itemId: id, segmentedText: segmentForFts(content), botId: this.#id },
+      this.#db,
     );
   }
 
-  #toBlob(vector: Float32Array): Buffer {
-    return Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
-  }
-
-  #writeFts(id: string, content: string): void {
-    this.#db
-      .prepare('insert into memory_fts (segmented_text, item_id) values (?, ?)')
-      .run(segmentForFts(content), id);
-  }
-
-  #deleteFts(id: string): void {
-    this.#db.prepare('delete from memory_fts where item_id = ?').run(id);
-  }
-
-  #deleteVecRow(id: string): void {
-    if (!this.#vecQueryable()) return;
-    const rowid = this.rowidOf(id);
-    if (rowid === null) return;
-    this.#db.prepare('delete from memory_vec where item_rowid = ?').run(BigInt(rowid));
+  async #deleteFts(id: string): Promise<void> {
+    await this.#search.deleteMemory(id, this.#db);
   }
 
   // --- wiki_fts (P09; delegated to WikiIndexStore, same memory.db) --------------
+  // The wiki index goes through the same SearchIndex (P3A): SQLite's `wiki_fts`
+  // or PostgreSQL's shared `wiki_search` (P3B), scoped to this bot's owner id.
 
   /** Replaces the index row of one wiki page (incremental maintenance update). */
-  wikiUpsertPage(pagePath: string, title: string, content: string): void {
-    this.#wikiIndex.wikiUpsertPage(pagePath, title, content);
+  async wikiUpsertPage(pagePath: string, title: string, content: string): Promise<void> {
+    await this.#wikiIndex.wikiUpsertPage(pagePath, title, content);
   }
 
-  wikiDeletePage(pagePath: string): void {
-    this.#wikiIndex.wikiDeletePage(pagePath);
+  async wikiDeletePage(pagePath: string): Promise<void> {
+    await this.#wikiIndex.wikiDeletePage(pagePath);
   }
 
   /** Drops every wiki page row (rollback / full reindex). */
-  wikiClearPages(): void {
-    this.#wikiIndex.wikiClearPages();
+  async wikiClearPages(): Promise<void> {
+    await this.#wikiIndex.wikiClearPages();
   }
 
   /** Wiki page search (wiki_search tool / wiki.search RPC). */
-  wikiSearch(
+  async wikiSearch(
     queryText: string,
     limit: number,
-  ): Array<{ path: string; title: string; snippet: string }> {
-    return this.#wikiIndex.wikiSearch(queryText, limit);
+  ): Promise<Array<{ path: string; title: string; snippet: string }>> {
+    return await this.#wikiIndex.wikiSearch(queryText, limit);
   }
 
   /** Distinct indexed page count (bot-deletion dialog preview). */
-  wikiPageCount(): number {
-    return this.#wikiIndex.wikiPageCount();
+  async wikiPageCount(): Promise<number> {
+    return await this.#wikiIndex.wikiPageCount();
   }
 
   /** All indexed page paths (startup FTS reconciliation, BR-P09-009). */
-  wikiPagePaths(): string[] {
-    return this.#wikiIndex.wikiPagePaths();
+  async wikiPagePaths(): Promise<string[]> {
+    return await this.#wikiIndex.wikiPagePaths();
   }
 
-  /** Test/IPC surface: the raw connection stays internal otherwise. */
-  close(): void {
-    this.#db.pragma('wal_checkpoint(TRUNCATE)');
-    this.#db.close();
+  /**
+   * Removes every row of this bot from the shared production schema
+   * (PostgreSQL): its full-text rows (`memory_search` / `wiki_search`, in the
+   * transaction with the item rows) and its vectors / vector state (after the
+   * transaction, because `VectorIndex` has no transaction handle by contract —
+   * P3V-A). SQLite is a no-op here: the per-bot `memory.db` file is deleted
+   * with the bot directory by the deletion cascade. Bot ids are never reused,
+   * so the rows would otherwise stay unreachable but retained forever.
+   */
+  async deleteAll(): Promise<void> {
+    if (!this.#pg) return;
+    await this.#db.transaction(async (tx) => {
+      await this.#search.clearMemory(this.#id, tx);
+      await this.#search.clearWiki({ ownerKind: 'bot', ownerId: this.#id }, tx);
+      await tx.prepare('delete from memory_items where bot_id = ?').run(this.#id);
+      await tx.prepare('delete from memory_meta where bot_id = ?').run(this.#id);
+    });
+    await this.#vectorIndex().clear();
+  }
+
+  /**
+   * Test/IPC surface: the raw connection stays internal otherwise. No
+   * checkpoint of its own: the adapter's `close` runs the driver shutdown
+   * (`closeDatabase`: a PASSIVE checkpoint, then the close, after which SQLite
+   * removes the WAL of a cleanly closed last connection), and a checkpoint
+   * would be a SQLite-only detail in dialect-neutral code.
+   */
+  async close(): Promise<void> {
+    await this.#db.close();
   }
 }

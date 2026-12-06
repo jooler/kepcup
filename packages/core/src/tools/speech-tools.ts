@@ -67,7 +67,7 @@ export function buildSpeechTools(input: {
    * D125 补丁：`output_dir` 的写权限预检（调用厂商 / 插件之前）。返回解析后的
    * 绝对目录；无权 / 越界抛 AppError（错误码原样回给模型）。
    */
-  resolveWritableTarget?: ((target: string) => string) | undefined;
+  resolveWritableTarget?: ((target: string) => Promise<string>) | undefined;
   /** 轮询间隔（测试注入缩短）；默认 5s。 */
   videoPollIntervalMs?: number;
   /** D124 P3：Bot 已勾选条目摘要（注入 generate_speech / generate_video 描述；缺省 / 空清单 = 描述逐字节不变）。 */
@@ -129,14 +129,14 @@ export function buildSpeechTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const readOnly = readOnlyRefusal(
+      const readOnly = await readOnlyRefusal(
         input.gateway,
         identity,
         '生成的语音需要落盘，本次执行不能生成语音',
       );
       if (readOnly !== null) return readOnly;
       // D125 补丁：显式 output_dir 在付费生成之前解析并预检写权限。
-      const explicitDir = resolveOutputDir(
+      const explicitDir = await resolveOutputDir(
         params.output_dir,
         workspacePath,
         input.resolveWritableTarget,
@@ -200,7 +200,7 @@ export function buildSpeechTools(input: {
         // 确定性投递：音频立即作为消息附件发进对话（任务内为进度消息）。
         // 全部送达才不回路径；失败则交还路径与原因供模型补救。插件目录对网关
         // 不可读，用 hostOwned 显式放行该数据根。
-        const outcome = input.delivery.send([saved], '', { hostOwned: usePluginDir });
+        const outcome = await input.delivery.send([saved], '', { hostOwned: usePluginDir });
         // 已贴进对话的不登记文件卡；插件私有目录的文件也跳过（任务打不开该目录）。
         if (!usePluginDir) recordUndeliveredFiles([saved], outcome, input.recordFile);
         return mediaDeliveryResult({
@@ -265,7 +265,7 @@ export function buildSpeechTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const readOnly = readOnlyRefusal(
+      const readOnly = await readOnlyRefusal(
         input.gateway,
         identity,
         '生成的视频需要落盘，本次执行不能生成视频',
@@ -273,7 +273,7 @@ export function buildSpeechTools(input: {
       if (readOnly !== null) return readOnly;
       // D125 补丁：output_dir 在提交（计费）之前预检——视频轮询几分钟后才发现
       // 目录不可写，成片只能丢弃。
-      const explicitDir = resolveOutputDir(
+      const explicitDir = await resolveOutputDir(
         params.output_dir,
         workspacePath,
         input.resolveWritableTarget,
@@ -419,7 +419,7 @@ export function buildSpeechTools(input: {
           if (input.delivery !== undefined) {
             // 确定性投递：视频立即作为消息附件发进对话（任务内为进度消息）。
             // 全部送达才不回路径；失败（如超过附件上限）则交还路径与原因供模型补救。
-            const outcome = input.delivery.send([saved], '', { hostOwned: usePluginDir });
+            const outcome = await input.delivery.send([saved], '', { hostOwned: usePluginDir });
             // 已贴进对话的不登记文件卡；插件私有目录的文件也跳过（任务打不开该目录）。
             if (!usePluginDir) recordUndeliveredFiles([saved], outcome, input.recordFile);
             return mediaDeliveryResult({
@@ -560,16 +560,16 @@ function setupRequiredResult(reason: string): ToolResult {
  * D125 补丁：显式 `output_dir` 的预检。空 / 缺省 = undefined（默认落点）；解析
  * 失败以 AppError 返回（调用方原样作为错误码回给模型）——预检在付费生成之前。
  */
-function resolveOutputDir(
+async function resolveOutputDir(
   raw: string | undefined,
   workspacePath: string,
-  resolveWritableTarget?: ((target: string) => string) | undefined,
-): string | undefined | AppError {
+  resolveWritableTarget?: ((target: string) => Promise<string>) | undefined,
+): Promise<string | undefined | AppError> {
   const trimmed = raw?.trim();
   if (trimmed === undefined || trimmed.length === 0) return undefined;
   try {
     return resolveWritableTarget !== undefined
-      ? resolveWritableTarget(trimmed)
+      ? await resolveWritableTarget(trimmed)
       : path.resolve(workspacePath, trimmed);
   } catch (error) {
     if (error instanceof AppError) return error;

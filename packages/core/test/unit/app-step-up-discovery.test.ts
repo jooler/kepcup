@@ -148,7 +148,7 @@ describe('wrapMcpTool: server text cannot close the <untrusted> boundary', () =>
 });
 
 describe('buildAppTools', () => {
-  const base: AppToolFacade = { requestConnection: () => ({ ok: true, message: '' }) };
+  const base: AppToolFacade = { requestConnection: async () => ({ ok: true, message: '' }) };
 
   it('registers only the connection request tool (discovery moved to the capability pair, D91)', () => {
     expect(buildAppTools({ identity, apps: base }).map((t) => t.name)).toEqual([

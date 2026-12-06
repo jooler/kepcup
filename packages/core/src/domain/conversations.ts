@@ -1,6 +1,8 @@
 import { AppError, newId, type Conversation, type ConversationType } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
+import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import { sqlMax } from './dialect.js';
 
 interface ConversationRow {
   id: string;
@@ -108,27 +110,32 @@ export interface CardConversationFilter {
 
 export interface ConversationsHooks {
   /**
-   * Fired after a card-conversation write commits. Callers that already sit
-   * inside a transaction publish the returned rows themselves.
+   * Fired after a card-conversation write commits. A write that joined a
+   * caller's transaction (it was given a transaction handle) fires nothing:
+   * that caller publishes the rows it got back with
+   * {@linkcode ConversationsService.publishUpdated} once its transaction has
+   * committed.
    */
   onUpdated?: ((conversation: Conversation) => void) | undefined;
 }
 
 export class ConversationsService {
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
     private readonly hooks?: ConversationsHooks,
   ) {}
 
-  get(id: string): Conversation | null {
-    const row = this.db.prepare('select * from conversations where id = ?').get(id) as
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async get(id: string, db: Database = this.db): Promise<Conversation | null> {
+    const row = (await db.prepare('select * from conversations where id = ?').get(id)) as
       ConversationRow | undefined;
-    return row ? this.#hydrate([row])[0] ?? null : null;
+    return row ? ((await this.#hydrate([row], db))[0] ?? null) : null;
   }
 
-  getOrThrow(id: string): Conversation {
-    const conv = this.get(id);
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async getOrThrow(id: string, db: Database = this.db): Promise<Conversation> {
+    const conv = await this.get(id, db);
     if (!conv) throw new AppError('NOT_FOUND', `Conversation ${id} does not exist`);
     return conv;
   }
@@ -138,28 +145,28 @@ export class ConversationsService {
    * matters (mention labels, mounted workdirs) — the chat list uses
    * {@link listVisible} instead.
    */
-  list(): Conversation[] {
-    const rows = this.db
+  async list(db: Database = this.db): Promise<Conversation[]> {
+    const rows = (await db
       .prepare(
         // D113: `bot_direct` (per-delegation exchange conversations) stays off
         // the roster, same as `card` — the pill detail view reads it by id.
         "select * from conversations where type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
       )
-      .all() as ConversationRow[];
-    return this.#hydrate(rows);
+      .all()) as ConversationRow[];
+    return await this.#hydrate(rows, db);
   }
 
   /**
    * Conversations of the chat list: archived ones (removed from the list but
    * kept in the address book) are excluded.
    */
-  listVisible(): Conversation[] {
-    const rows = this.db
+  async listVisible(db: Database = this.db): Promise<Conversation[]> {
+    const rows = (await db
       .prepare(
         "select * from conversations where archived_at is null and type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
       )
-      .all() as ConversationRow[];
-    return this.#hydrate(rows);
+      .all()) as ConversationRow[];
+    return await this.#hydrate(rows, db);
   }
 
   /**
@@ -169,13 +176,16 @@ export class ConversationsService {
    * parent (see {@link accessibleBy}) and stay off the roster, like
    * {@link list}. `visibleOnly` applies the {@link listVisible} filter
    * (archived rows dropped); omitted / false = the {@link list} roster.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  listForPrincipal(
+  async listForPrincipal(
     principalId: string,
     opts?: { visibleOnly?: boolean } | undefined,
-  ): Conversation[] {
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
     const visibleOnly = opts?.visibleOnly === true;
-    const rows = this.db
+    const rows = (await db
       .prepare(
         `select * from conversations c
           where c.type not in ('card', 'bot_direct')
@@ -189,8 +199,8 @@ export class ConversationsService {
             )
           order by coalesce(c.last_message_at, c.created_at) desc`,
       )
-      .all(principalId, principalId) as ConversationRow[];
-    return this.#hydrate(rows);
+      .all(principalId, principalId)) as ConversationRow[];
+    return await this.#hydrate(rows, db);
   }
 
   /**
@@ -198,34 +208,40 @@ export class ConversationsService {
    * core-side seam): direct = its owner; dm / project = active roster member;
    * card / bot_direct resolve through their parent project / the delegation's
    * source chat. Missing conversation = false (never leak existence).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  async accessibleBy(conversationId: string, principalId: string): Promise<boolean> {
-    const conversation = this.get(conversationId);
+  async accessibleBy(
+    conversationId: string,
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const conversation = await this.get(conversationId, db);
     if (conversation === null) return false;
     switch (conversation.type) {
       case 'direct':
         return conversation.ownerPrincipalId === principalId;
       case 'dm':
       case 'project':
-        return this.hasPrincipal(conversationId, principalId);
+        return this.hasPrincipal(conversationId, principalId, db);
       case 'card': {
         const parent = conversation.parentProjectId;
-        return parent !== null && this.hasPrincipal(parent, principalId);
+        return parent !== null && (await this.hasPrincipal(parent, principalId, db));
       }
       case 'bot_direct': {
         // The exchange conversation belongs to the delegation that opened it;
         // eligibility follows the delegating chat: a direct chat by owner, a
         // project chat by roster (delegations can be proposed from a project).
-        const row = this.db
+        const row = (await db
           .prepare(
             'select from_conversation_id as id from delegations where exchange_conversation_id = ? limit 1',
           )
-          .get(conversationId) as { id: string } | undefined;
+          .get(conversationId)) as { id: string } | undefined;
         if (row === undefined) return false;
-        const source = this.get(row.id);
+        const source = await this.get(row.id, db);
         if (source === null) return false;
         if (source.type === 'direct') return source.ownerPrincipalId === principalId;
-        if (source.type === 'project') return this.hasPrincipal(source.id, principalId);
+        if (source.type === 'project') return this.hasPrincipal(source.id, principalId, db);
         return false;
       }
     }
@@ -236,25 +252,31 @@ export class ConversationsService {
    * it back. Archiving is a soft delete: messages, runs, attachments,
    * workspaces and the project wiki stay on disk; the address book keeps the
    * entry so it can be restored.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  setArchived(conversationId: string, archived: boolean): Conversation {
-    const conversation = this.getOrThrow(conversationId);
+  async setArchived(
+    conversationId: string,
+    archived: boolean,
+    db: Database = this.db,
+  ): Promise<Conversation> {
+    const conversation = await this.getOrThrow(conversationId, db);
     if (archived) {
       if (conversation.archivedAt !== null && conversation.archivedAt !== undefined) {
         return conversation;
       }
-      this.db
+      await db
         .prepare('update conversations set archived_at = ? where id = ?')
         .run(this.clock.now(), conversationId);
     } else {
       if (conversation.archivedAt === null || conversation.archivedAt === undefined) {
         return conversation;
       }
-      this.db
+      await db
         .prepare('update conversations set archived_at = null where id = ?')
         .run(conversationId);
     }
-    return this.getOrThrow(conversationId);
+    return await this.getOrThrow(conversationId, db);
   }
 
   /**
@@ -270,36 +292,49 @@ export class ConversationsService {
    * one conversation per (bot, owner), matching the unique index
    * `conversations_one_direct_per_bot`. Omitted / null = the single-user chat
    * (owner NULL, exactly the pre-team-server rows and lookup).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  openDirect(
+  async openDirect(
     botId: string,
     opts?: { ownerPrincipalId?: string | null } | undefined,
-  ): { conversation: Conversation; created: boolean } {
+    db: Database = this.db,
+  ): Promise<{ conversation: Conversation; created: boolean }> {
     const ownerPrincipalId = opts?.ownerPrincipalId ?? null;
-    const existing = this.db
+    // SQLite keeps the historical `ifnull` text; PostgreSQL has no `ifnull`, so
+    // both spell the same null-safe lookup with their own function.
+    const ownerKey =
+      db.dialect === 'postgres'
+        ? "coalesce(owner_principal_id, '')"
+        : "ifnull(owner_principal_id, '')";
+    const existing = (await db
       .prepare(
         "select * from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0 " +
-          "and ifnull(owner_principal_id, '') = ?",
+          `and ${ownerKey} = ?`,
       )
-      .get(botId, ownerPrincipalId ?? '') as ConversationRow | undefined;
-    if (existing) return { conversation: this.#hydrate([existing])[0]!, created: false };
+      .get(botId, ownerPrincipalId ?? '')) as ConversationRow | undefined;
+    if (existing) {
+      return { conversation: (await this.#hydrate([existing], db))[0]!, created: false };
+    }
 
     const id = newId('conv');
     const now = this.clock.now();
-    const run = this.db.transaction(() => {
-      this.db
-        .prepare(
-          'insert into conversations (id, type, direct_bot_id, owner_principal_id, created_at) values (?, ?, ?, ?, ?)',
-        )
-        .run(id, 'direct', botId, ownerPrincipalId, now);
-      this.db
-        .prepare(
-          'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
-        )
-        .run(id, botId, now);
-    });
-    run.immediate();
-    return { conversation: this.getOrThrow(id), created: true };
+    await db.transaction(
+      async (tx) => {
+        await tx
+          .prepare(
+            'insert into conversations (id, type, direct_bot_id, owner_principal_id, created_at) values (?, ?, ?, ?, ?)',
+          )
+          .run(id, 'direct', botId, ownerPrincipalId, now);
+        await tx
+          .prepare(
+            'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+          )
+          .run(id, botId, now);
+      },
+      { mode: 'immediate' },
+    );
+    return { conversation: await this.getOrThrow(id, db), created: true };
   }
 
   /**
@@ -310,26 +345,33 @@ export class ConversationsService {
    * full active roster, so a left participant rejoining matches a fresh
    * conversation, never a stale one. Every participant joins as
    * `role = 'member'` (`'lead'` is reserved for project leads).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  openDm(principalIds: string[]): { conversation: Conversation; created: boolean } {
-    const ids = [...new Set(principalIds.map((id) => id.trim()).filter((id) => id.length > 0))].sort();
+  async openDm(
+    principalIds: string[],
+    db: Database = this.db,
+  ): Promise<{ conversation: Conversation; created: boolean }> {
+    const ids = [
+      ...new Set(principalIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+    ].sort();
     if (ids.length === 0) {
       throw new AppError('INVALID_INPUT', 'dm conversation requires at least one principal');
     }
     const placeholders = ids.map(() => '?').join(', ');
-    const candidates = this.db
+    const candidates = (await db
       .prepare(
         `select conversation_id as id from conversation_principals
           where left_at is null and principal_id in (${placeholders})
           group by conversation_id
           having count(distinct principal_id) = ?`,
       )
-      .all(...ids, ids.length) as Array<{ id: string }>;
+      .all(...ids, ids.length)) as Array<{ id: string }>;
     for (const candidate of candidates) {
-      const roster = this.#activePrincipalIds(candidate.id);
+      const roster = await this.#activePrincipalIds(candidate.id, db);
       if (roster.length !== ids.length) continue;
       if (!ids.every((id) => roster.includes(id))) continue;
-      const conversation = this.get(candidate.id);
+      const conversation = await this.get(candidate.id, db);
       if (conversation !== null && conversation.type === 'dm') {
         return { conversation, created: false };
       }
@@ -337,31 +379,37 @@ export class ConversationsService {
 
     const id = newId('conv');
     const now = this.clock.now();
-    const run = this.db.transaction(() => {
-      // dm rows carry neither a bot nor a lead (every 0077 CHECK holds with
-      // those columns NULL).
-      this.db
-        .prepare("insert into conversations (id, type, created_at) values (?, 'dm', ?)")
-        .run(id, now);
-      for (const principalId of ids) {
-        this.db
-          .prepare(
-            "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
-          )
-          .run(id, principalId, now);
-      }
-    });
-    run.immediate();
-    return { conversation: this.getOrThrow(id), created: true };
+    await db.transaction(
+      async (tx) => {
+        // dm rows carry neither a bot nor a lead (every 0077 CHECK holds with
+        // those columns NULL).
+        await tx
+          .prepare("insert into conversations (id, type, created_at) values (?, 'dm', ?)")
+          .run(id, now);
+        for (const principalId of ids) {
+          await tx
+            .prepare(
+              "insert into conversation_principals (conversation_id, principal_id, role, joined_at) values (?, ?, 'member', ?)",
+            )
+            .run(id, principalId, now);
+        }
+      },
+      { mode: 'immediate' },
+    );
+    return { conversation: await this.getOrThrow(id, db), created: true };
   }
 
   /** Active (not left) principals of a conversation, in join order. */
-  principals(conversationId: string): ConversationPrincipal[] {
-    const rows = this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async principals(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<ConversationPrincipal[]> {
+    const rows = (await db
       .prepare(
         'select conversation_id, principal_id, role, joined_at from conversation_principals where conversation_id = ? and left_at is null order by joined_at, principal_id',
       )
-      .all(conversationId) as PrincipalRow[];
+      .all(conversationId)) as PrincipalRow[];
     return rows.map((row) => ({
       conversationId: row.conversation_id,
       principalId: row.principal_id,
@@ -375,16 +423,21 @@ export class ConversationsService {
    * 非空的离开行），按 joined_at 排序。宿主按「消耗时点在册名单」分摊用量
    * （`joined_at <= t < coalesce(left_at, ∞)`）；纯 SELECT，无行为变化——
    * 不调用 = 与从前完全一致。
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  principalHistory(conversationId: string): ConversationPrincipalRecord[] {
+  async principalHistory(
+    conversationId: string,
+    db: Database = this.db,
+  ): Promise<ConversationPrincipalRecord[]> {
     interface HistoryRow extends PrincipalRow {
       left_at: number | null;
     }
-    const rows = this.db
+    const rows = (await db
       .prepare(
         'select conversation_id, principal_id, role, joined_at, left_at from conversation_principals where conversation_id = ? order by joined_at, principal_id',
       )
-      .all(conversationId) as HistoryRow[];
+      .all(conversationId)) as HistoryRow[];
     return rows.map((row) => ({
       conversationId: row.conversation_id,
       principalId: row.principal_id,
@@ -395,12 +448,17 @@ export class ConversationsService {
   }
 
   /** Whether the principal is an active participant (left rows excluded). */
-  hasPrincipal(conversationId: string, principalId: string): boolean {
-    const row = this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async hasPrincipal(
+    conversationId: string,
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const row = (await db
       .prepare(
         'select 1 as hit from conversation_principals where conversation_id = ? and principal_id = ? and left_at is null limit 1',
       )
-      .get(conversationId, principalId) as { hit: number } | undefined;
+      .get(conversationId, principalId)) as { hit: number } | undefined;
     return row !== undefined;
   }
 
@@ -412,32 +470,40 @@ export class ConversationsService {
    * the roster and the user cannot speak into it. The executor's workdir
    * binding (if its user chat has one) is copied so the delegated turn's
    * `resolveCwd` matches v1 semantics. Members: both bots.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  openExchange(fromBotId: string, toBotId: string): Conversation {
-    const bound = this.db
+  async openExchange(
+    fromBotId: string,
+    toBotId: string,
+    db: Database = this.db,
+  ): Promise<Conversation> {
+    const bound = (await db
       .prepare(
         "select workdir_id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0",
       )
-      .get(toBotId) as { workdir_id: string | null } | undefined;
+      .get(toBotId)) as { workdir_id: string | null } | undefined;
     const workdirId = bound?.workdir_id ?? null;
     const id = newId('conv');
     const now = this.clock.now();
-    const run = this.db.transaction(() => {
-      this.db
-        .prepare(
-          'insert into conversations (id, type, workdir_id, from_bot_id, to_bot_id, created_at) values (?, ?, ?, ?, ?, ?)',
-        )
-        .run(id, 'bot_direct', workdirId, fromBotId, toBotId, now);
-      for (const botId of [fromBotId, toBotId]) {
-        this.db
+    await db.transaction(
+      async (tx) => {
+        await tx
           .prepare(
-            'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+            'insert into conversations (id, type, workdir_id, from_bot_id, to_bot_id, created_at) values (?, ?, ?, ?, ?, ?)',
           )
-          .run(id, botId, now);
-      }
-    });
-    run.immediate();
-    return this.getOrThrow(id);
+          .run(id, 'bot_direct', workdirId, fromBotId, toBotId, now);
+        for (const botId of [fromBotId, toBotId]) {
+          await tx
+            .prepare(
+              'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+            )
+            .run(id, botId, now);
+        }
+      },
+      { mode: 'immediate' },
+    );
+    return await this.getOrThrow(id, db);
   }
 
   /**
@@ -445,46 +511,74 @@ export class ConversationsService {
    * goes only to the per-principal `conversation_reads` row (upsert max); the
    * conversation-wide `last_read_seq` stays untouched. Without one this is the
    * single-user path exactly as before (the old column).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  markRead(conversationId: string, seq: number, principalId?: string | null | undefined): void {
+  async markRead(
+    conversationId: string,
+    seq: number,
+    principalId?: string | null | undefined,
+    db: Database = this.db,
+  ): Promise<void> {
     if (principalId != null && principalId.length > 0) {
-      this.db
+      await db
         .prepare(
           `insert into conversation_reads (conversation_id, principal_id, last_read_seq)
            values (?, ?, ?)
            on conflict(conversation_id, principal_id) do update set
-             last_read_seq = max(last_read_seq, excluded.last_read_seq)`,
+             last_read_seq = ${sqlMax(db.dialect, 'last_read_seq', 'excluded.last_read_seq')}`,
         )
         .run(conversationId, principalId, seq);
       return;
     }
-    this.db
-      .prepare('update conversations set last_read_seq = max(last_read_seq, ?) where id = ?')
+    await db
+      .prepare(
+        `update conversations set last_read_seq = ${sqlMax(db.dialect, 'last_read_seq', '?')} where id = ?`,
+      )
       .run(seq, conversationId);
   }
 
   /**
    * The principal's stored read position (62.11 C5, read by the binding layer's
    * conversation view). Missing row = 0 (never read anything).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  lastReadSeqOf(conversationId: string, principalId: string): number {
-    const row = this.db
+  async lastReadSeqOf(
+    conversationId: string,
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<number> {
+    const row = (await db
       .prepare(
         'select last_read_seq as seq from conversation_reads where conversation_id = ? and principal_id = ?',
       )
-      .get(conversationId, principalId) as { seq: number } | undefined;
+      .get(conversationId, principalId)) as { seq: number } | undefined;
     return row?.seq ?? 0;
   }
 
-  setReadOnly(conversationId: string, readOnly: boolean): void {
-    this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async setReadOnly(
+    conversationId: string,
+    readOnly: boolean,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare('update conversations set read_only = ? where id = ?')
       .run(readOnly ? 1 : 0, conversationId);
   }
 
-  /** Binds or unbinds the conversation's workdir (P04; null clears). */
-  setWorkdir(conversationId: string, workdirId: string | null): void {
-    this.db
+  /**
+   * Binds or unbinds the conversation's workdir (P04; null clears).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async setWorkdir(
+    conversationId: string,
+    workdirId: string | null,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare('update conversations set workdir_id = ? where id = ?')
       .run(workdirId, conversationId);
   }
@@ -493,23 +587,37 @@ export class ConversationsService {
    * The open card conversation for this executor, or a new one. Another open
    * conversation of the same card becomes read-only first, so the unique
    * index `conversations_one_open_per_card` holds under concurrent callers.
+   *
+   * Joined a caller's transaction (through `db`): the retry on a conflict
+   * rolls back to the savepoint, and nothing is published — the caller
+   * publishes `updated` with {@linkcode ConversationsService.publishUpdated}
+   * after commit.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
    */
-  ensureCardConversation(input: EnsureCardConversationInput): EnsureCardConversationResult {
+  async ensureCardConversation(
+    input: EnsureCardConversationInput,
+    db: Database = this.db,
+  ): Promise<EnsureCardConversationResult> {
     try {
-      return this.#ensureCardConversation(input);
+      return await this.#ensureCardConversation(input, db);
     } catch (error) {
-      if (!isOpenCardConflict(error)) throw error;
-      return this.#ensureCardConversation(input);
+      // Another writer won the insert on `conversations_one_open_per_card`
+      // (the retry re-reads and turns the loser's row read-only). SQLite
+      // reports the constraint text / code, PostgreSQL reports the index name
+      // inside SQLSTATE 23505; `isUniqueViolation` accepts either evidence.
+      if (!isUniqueViolation(error, db.dialect)) throw error;
+      return await this.#ensureCardConversation(input, db);
     }
   }
 
   /** Current open card conversation of a todo, if any. */
-  openCardConversation(todoId: string): Conversation | null {
-    const row = this.db
+  async openCardConversation(todoId: string, db: Database = this.db): Promise<Conversation | null> {
+    const row = (await db
       .prepare(
         "select * from conversations where type = 'card' and card_todo_id = ? and read_only = 0",
       )
-      .get(todoId) as ConversationRow | undefined;
+      .get(todoId)) as ConversationRow | undefined;
     return row ? conversationRowToConversation(row) : null;
   }
 
@@ -517,119 +625,161 @@ export class ConversationsService {
    * Card conversations of a todo, a bot, or a project. At least one filter
    * is required; an empty filter returns nothing.
    */
-  cardConversations(filter: CardConversationFilter): Conversation[] {
-    return this.#cardConversations(filter, undefined);
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async cardConversations(
+    filter: CardConversationFilter,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    return await this.#cardConversations(filter, undefined, db);
   }
 
-  /** Read-only card conversations of a todo, a bot, or a project. */
-  readOnlyCardConversationsOf(filter: CardConversationFilter): Conversation[] {
-    return this.#cardConversations(filter, true);
+  /**
+   * Read-only card conversations of a todo, a bot, or a project.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async readOnlyCardConversationsOf(
+    filter: CardConversationFilter,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    return await this.#cardConversations(filter, true, db);
   }
 
-  /** Writes the derived card title onto every conversation of that card. */
-  setCardTitle(todoId: string, title: string): Conversation[] {
-    const changed = this.db.transaction(() => {
-      const rows = this.db
+  /**
+   * Writes the derived card title onto every conversation of that card.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async setCardTitle(
+    todoId: string,
+    title: string,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    const changed = await db.transaction(async (tx) => {
+      const rows = (await tx
         .prepare("select * from conversations where type = 'card' and card_todo_id = ?")
-        .all(todoId) as ConversationRow[];
+        .all(todoId)) as ConversationRow[];
       const updated: Conversation[] = [];
       for (const row of rows) {
         if (row.title === title) continue;
-        this.db.prepare('update conversations set title = ? where id = ?').run(title, row.id);
-        updated.push(this.getOrThrow(row.id));
+        await tx.prepare('update conversations set title = ? where id = ?').run(title, row.id);
+        updated.push(await this.getOrThrow(row.id, tx));
       }
       return updated;
-    })();
-    this.#publishUpdated(changed);
+    });
+    this.#publishUpdated(changed, db);
     return changed;
   }
 
-  /** Every open card conversation of the todo becomes read-only. */
-  closeOpenCardConversations(todoId: string): Conversation[] {
-    const changed = this.db.transaction(() => {
-      const rows = this.db
+  /**
+   * Every open card conversation of the todo becomes read-only.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async closeOpenCardConversations(
+    todoId: string,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    const changed = await db.transaction(async (tx) => {
+      const rows = (await tx
         .prepare(
           "select id from conversations where type = 'card' and card_todo_id = ? and read_only = 0",
         )
-        .all(todoId) as Array<{ id: string }>;
-      for (const row of rows) this.setReadOnly(row.id, true);
-      return rows.map((row) => this.getOrThrow(row.id));
-    })();
-    this.#publishUpdated(changed);
+        .all(todoId)) as Array<{ id: string }>;
+      const updated: Conversation[] = [];
+      for (const row of rows) {
+        await this.setReadOnly(row.id, true, tx);
+        updated.push(await this.getOrThrow(row.id, tx));
+      }
+      return updated;
+    });
+    this.#publishUpdated(changed, db);
     return changed;
   }
 
   /** Direct conversations of a bot (read-only ones included). Card chats are not direct. */
-  listDirectByBot(botId: string): Conversation[] {
-    const rows = this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async listDirectByBot(botId: string, db: Database = this.db): Promise<Conversation[]> {
+    const rows = (await db
       .prepare("select * from conversations where type = 'direct' and direct_bot_id = ?")
-      .all(botId) as ConversationRow[];
+      .all(botId)) as ConversationRow[];
     return rows.map(conversationRowToConversation);
   }
 
   /** Member bot ids of a conversation. */
-  memberBotIds(conversationId: string): string[] {
-    const rows = this.db
+  /** @param db Handle to run on; pass the transaction's tx to join it. */
+  async memberBotIds(conversationId: string, db: Database = this.db): Promise<string[]> {
+    const rows = (await db
       .prepare('select bot_id from conversation_members where conversation_id = ?')
-      .all(conversationId) as Array<{ bot_id: string }>;
+      .all(conversationId)) as Array<{ bot_id: string }>;
     return rows.map((r) => r.bot_id);
   }
 
-  #ensureCardConversation(input: EnsureCardConversationInput): EnsureCardConversationResult {
+  async #ensureCardConversation(
+    input: EnsureCardConversationInput,
+    db: Database,
+  ): Promise<EnsureCardConversationResult> {
     const title = input.title;
-    const result = this.db.transaction(() => {
-      const same = this.db
-        .prepare(
-          "select * from conversations where type = 'card' and card_todo_id = ? and direct_bot_id = ?",
-        )
-        .get(input.todoId, input.botId) as ConversationRow | undefined;
-      const others = this.db
-        .prepare(
-          "select id from conversations where type = 'card' and card_todo_id = ? and read_only = 0 and direct_bot_id != ?",
-        )
-        .all(input.todoId, input.botId) as Array<{ id: string }>;
-      const updated: Conversation[] = [];
-      for (const other of others) {
-        this.setReadOnly(other.id, true);
-        updated.push(this.getOrThrow(other.id));
-      }
-      if (same) {
-        let changed = false;
-        if (same.read_only === 1) {
-          this.setReadOnly(same.id, false);
-          changed = true;
+    const result = await db.transaction(
+      async (tx) => {
+        const same = (await tx
+          .prepare(
+            "select * from conversations where type = 'card' and card_todo_id = ? and direct_bot_id = ?",
+          )
+          .get(input.todoId, input.botId)) as ConversationRow | undefined;
+        const others = (await tx
+          .prepare(
+            "select id from conversations where type = 'card' and card_todo_id = ? and read_only = 0 and direct_bot_id != ?",
+          )
+          .all(input.todoId, input.botId)) as Array<{ id: string }>;
+        const updated: Conversation[] = [];
+        for (const other of others) {
+          await this.setReadOnly(other.id, true, tx);
+          updated.push(await this.getOrThrow(other.id, tx));
         }
-        if (same.title !== title) {
-          this.db.prepare('update conversations set title = ? where id = ?').run(title, same.id);
-          changed = true;
+        if (same) {
+          let changed = false;
+          if (same.read_only === 1) {
+            await this.setReadOnly(same.id, false, tx);
+            changed = true;
+          }
+          if (same.title !== title) {
+            await tx.prepare('update conversations set title = ? where id = ?').run(title, same.id);
+            changed = true;
+          }
+          const conversation = await this.getOrThrow(same.id, tx);
+          if (changed) updated.push(conversation);
+          return { conversation, created: false, updated };
         }
-        const conversation = this.getOrThrow(same.id);
-        if (changed) updated.push(conversation);
-        return { conversation, created: false, updated };
-      }
-      const id = newId('conv');
-      const now = this.clock.now();
-      this.db
-        .prepare(
-          `insert into conversations
+        const id = newId('conv');
+        const now = this.clock.now();
+        await tx
+          .prepare(
+            `insert into conversations
              (id, type, title, direct_bot_id, parent_project_id, card_todo_id, created_at)
            values (?, 'card', ?, ?, ?, ?, ?)`,
-        )
-        .run(id, title, input.botId, input.projectId, input.todoId, now);
-      this.db
-        .prepare(
-          'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
-        )
-        .run(id, input.botId, now);
-      const conversation = this.getOrThrow(id);
-      updated.push(conversation);
-      return { conversation, created: true, updated };
-    }).immediate();
-    this.#publishUpdated(result.updated);
+          )
+          .run(id, title, input.botId, input.projectId, input.todoId, now);
+        await tx
+          .prepare(
+            'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+          )
+          .run(id, input.botId, now);
+        const conversation = await this.getOrThrow(id, tx);
+        updated.push(conversation);
+        return { conversation, created: true, updated };
+      },
+      { mode: 'immediate' },
+    );
+    this.#publishUpdated(result.updated, db);
     return result;
   }
 
-  #cardConversations(filter: CardConversationFilter, readOnly: boolean | undefined): Conversation[] {
+  async #cardConversations(
+    filter: CardConversationFilter,
+    readOnly: boolean | undefined,
+    db: Database,
+  ): Promise<Conversation[]> {
     const clauses = ["type = 'card'"];
     const params: Array<string | number> = [];
     if (filter.todoId !== undefined) {
@@ -649,17 +799,37 @@ export class ConversationsService {
       clauses.push('read_only = ?');
       params.push(readOnly ? 1 : 0);
     }
-    const rows = this.db
+    const rows = (await db
       .prepare(
         `select * from conversations where ${clauses.join(' and ')} order by created_at asc, id asc`,
       )
-      .all(...params) as ConversationRow[];
+      .all(...params)) as ConversationRow[];
     return rows.map(conversationRowToConversation);
   }
 
-  /** Skip while a caller transaction is still open; that caller publishes after commit. */
-  #publishUpdated(conversations: readonly Conversation[]): void {
-    if (this.db.inTransaction) return;
+  /**
+   * Publishes rows a card-conversation write changed, unless the write joined
+   * a caller's transaction: rows that may still roll back are not published,
+   * the caller publishes them after its commit. "Joined" is read off the
+   * handle the write was given and never off this service's own handle: the
+   * root handle of a pooled adapter reports `inTransaction === false` while
+   * a transaction is open, so it cannot tell the two cases apart.
+   */
+  #publishUpdated(conversations: readonly Conversation[], db: Database): void {
+    const joined = db !== this.db && db.inTransaction;
+    if (joined) return;
+    this.publishUpdated(conversations);
+  }
+
+  /**
+   * Fires {@link ConversationsHooks.onUpdated} for the rows a
+   * card-conversation write ({@linkcode setCardTitle},
+   * {@linkcode closeOpenCardConversations}, {@linkcode ensureCardConversation})
+   * returned when it was given a transaction handle. Call it once that
+   * transaction has committed; rows of a transaction that rolled back are
+   * never published.
+   */
+  publishUpdated(conversations: readonly Conversation[]): void {
     for (const conversation of conversations) this.hooks?.onUpdated?.(conversation);
   }
 
@@ -669,18 +839,18 @@ export class ConversationsService {
    * the same roster). Non-dm rows pass through untouched — and with no dm rows
    * at all (every single-user database) this is a pure map.
    */
-  #hydrate(rows: ConversationRow[]): Conversation[] {
+  async #hydrate(rows: ConversationRow[], db: Database): Promise<Conversation[]> {
     const conversations = rows.map(conversationRowToConversation);
     const dmIds = conversations.filter((c) => c.type === 'dm').map((c) => c.id);
     if (dmIds.length === 0) return conversations;
     const placeholders = dmIds.map(() => '?').join(', ');
-    const roster = this.db
+    const roster = (await db
       .prepare(
         `select conversation_id, principal_id from conversation_principals
           where left_at is null and conversation_id in (${placeholders})
           order by joined_at, principal_id`,
       )
-      .all(...dmIds) as Array<{ conversation_id: string; principal_id: string }>;
+      .all(...dmIds)) as Array<{ conversation_id: string; principal_id: string }>;
     const peers = new Map<string, string[]>();
     for (const row of roster) {
       const list = peers.get(row.conversation_id) ?? [];
@@ -695,26 +865,29 @@ export class ConversationsService {
   }
 
   /** Active principal ids of a conversation (raw list, no ordering guarantee). */
-  #activePrincipalIds(conversationId: string): string[] {
-    const rows = this.db
+  async #activePrincipalIds(conversationId: string, db: Database): Promise<string[]> {
+    const rows = (await db
       .prepare(
         'select principal_id as id from conversation_principals where conversation_id = ? and left_at is null',
       )
-      .all(conversationId) as Array<{ id: string }>;
+      .all(conversationId)) as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 
-  /** Internal: bump last_message_at (called by the messages service). */
-  touchLastMessage(conversationId: string, at: number): void {
-    this.db
+  /**
+   * Internal: bump last_message_at (called by the messages service).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async touchLastMessage(
+    conversationId: string,
+    at: number,
+    db: Database = this.db,
+  ): Promise<void> {
+    await db
       .prepare(
-        'update conversations set last_message_at = max(coalesce(last_message_at, 0), ?) where id = ?',
+        `update conversations set last_message_at = ${sqlMax(db.dialect, 'coalesce(last_message_at, 0)', '?')} where id = ?`,
       )
-        .run(at, conversationId);
+      .run(at, conversationId);
   }
-}
-
-function isOpenCardConflict(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /conversations_one_open_per_card|UNIQUE constraint failed/i.test(message);
 }

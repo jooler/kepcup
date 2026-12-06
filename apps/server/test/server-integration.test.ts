@@ -66,7 +66,7 @@ beforeAll(async () => {
     keystore: createMemoryKeystore(),
   });
   relayUrl = server.config.publicUrl;
-  sessionId = server.services.remote?.status().sessionId ?? '';
+  sessionId = (await server.services.remote?.status())?.sessionId ?? '';
   expect(sessionId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 });
 
@@ -160,10 +160,10 @@ function viewerUrl(sid: string): string {
   return `${relayUrl}/ws/${sid}?role=viewer`;
 }
 
-it('服务端起来后：远程已启用、anchor 常驻 online（alwaysOn）', () => {
+it('服务端起来后：远程已启用、anchor 常驻 online（alwaysOn）', async () => {
   const hub = server.services.remote;
   expect(hub).not.toBeNull();
-  const status = hub?.status();
+  const status = await hub?.status();
   expect(status?.enabled).toBe(true);
   expect(status?.anchor).toBe('online');
 });
@@ -173,7 +173,7 @@ it('配对 → confirm 出帧 → hello 自举 → system.ping → 断线重连'
   if (hub === null) throw new Error('remote hub 缺失');
 
   // 1. 出码并解析（配对链接格式 = `<origin>/#pair=<relayUrl>,<sid>,<secret>`）。
-  const offer = hub.createPairing();
+  const offer = await hub.createPairing();
   const parsed = parseOffer(offer);
   expect(parsed.relayUrl).toBe(relayUrl);
   expect(parsed.sid).toBe(sessionId);
@@ -196,7 +196,7 @@ it('配对 → confirm 出帧 → hello 自举 → system.ping → 断线重连'
     deviceName: 'Integration Viewer',
     userAgent: 'vitest',
   });
-  const outcome = hub.confirmPairing(requestId, true);
+  const outcome = await hub.confirmPairing(requestId, true);
   expect(outcome.status).toBe('paired');
 
   // 4. accept（明文）与 done（密文）都应路由到 viewer。
@@ -207,7 +207,7 @@ it('配对 → confirm 出帧 → hello 自举 → system.ping → 断线重连'
   // 5. anchor 侧存的会话密钥 → viewer codec（同构编解码，方向互补）。done 帧与
   //    hello 后的帧流是两个独立计数空间（真实 viewer 在 done 后清计数器再自举）：
   //    用临时 codec 解 done，随后换新 codec 发 hello。
-  const keys = hub.pairing.deviceKeys(DEVICE_ID);
+  const keys = await hub.pairing.deviceKeys(DEVICE_ID);
   expect(keys).not.toBeNull();
   const bootCodec = new FrameCodec(keys!, sessionId, 'viewer');
   const donePayload = bootCodec.open(done).payload as { token: string; keyFingerprint: string };
@@ -224,7 +224,7 @@ it('配对 → confirm 出帧 → hello 自举 → system.ping → 断线重连'
     viewer.send(frame);
   }
   await viewer.awaitName('core.status');
-  expect(hub.status().onlineDeviceIds).toContain(DEVICE_ID);
+  expect((await hub.status()).onlineDeviceIds).toContain(DEVICE_ID);
 
   // 7. RPC：system.ping 走完整 birpc 通道。
   const rid = 'it-ping-1';
@@ -258,10 +258,10 @@ it('配对 → confirm 出帧 → hello 自举 → system.ping → 断线重连'
     reconnected.send(frame);
   }
   await reconnected.awaitName('core.status');
-  expect(hub.status().onlineDeviceIds).toContain(DEVICE_ID);
+  expect((await hub.status()).onlineDeviceIds).toContain(DEVICE_ID);
 
   // 9. 设备已登记。
-  expect(hub.devices().devices.map((device) => device.deviceId)).toContain(DEVICE_ID);
+  expect((await hub.devices()).devices.map((device) => device.deviceId)).toContain(DEVICE_ID);
   reconnected.ws.close(1000);
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
@@ -351,7 +351,7 @@ describe('启动路径回归（独立子代理审查修复：P0 二次启动 / P
       keystore: rebootKeystore(),
     });
     // 首启把 remoteEnabled=true 落库；显式 syncConfig 后 anchor online。
-    expect(first.services.remote?.status().anchor).toBe('online');
+    expect((await first.services.remote?.status())?.anchor).toBe('online');
     await first.close();
 
     // 二次启动：hub.start() 在 directRelay 赋值前调工厂——修复前是
@@ -360,8 +360,8 @@ describe('启动路径回归（独立子代理审查修复：P0 二次启动 / P
       env: { ...process.env, NODE_ENV: 'test' },
       keystore: rebootKeystore(),
     });
-    expect(second.services.remote?.status().enabled).toBe(true);
-    expect(second.services.remote?.status().anchor).toBe('online');
+    expect((await second.services.remote?.status())?.enabled).toBe(true);
+    expect((await second.services.remote?.status())?.anchor).toBe('online');
     expect(second.directRelay).not.toBeNull();
     await second.close();
     rmSync(dir, { recursive: true, force: true });
@@ -381,11 +381,11 @@ describe('启动路径回归（独立子代理审查修复：P0 二次启动 / P
       keystore: createMemoryKeystore(),
     });
     expect(server.directRelay).toBeNull();
-    expect(server.services.remote?.status().enabled).toBe(true);
-    expect(server.services.remote?.status().relayUrl).toBe('ws://127.0.0.1:1');
+    expect((await server.services.remote?.status())?.enabled).toBe(true);
+    expect((await server.services.remote?.status())?.relayUrl).toBe('ws://127.0.0.1:1');
     // 本地不提供 /ws 升级（anchor 应当外连中转，而不是劫持成直连）。
     const probe = new WebSocket(
-      `ws://127.0.0.1:${server.port}/ws/${server.services.remote?.status().sessionId ?? 'x'}?role=viewer`,
+      `ws://127.0.0.1:${server.port}/ws/${(await server.services.remote?.status())?.sessionId ?? 'x'}?role=viewer`,
     );
     const outcome = await new Promise<number | 'open'>((resolve) => {
       probe.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));

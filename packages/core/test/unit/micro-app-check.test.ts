@@ -2,7 +2,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, test } from 'vitest';
-import { microAppDraftIssues, readMicroAppDraftBundle } from '../../src/widgets/check/micro-app-check.js';
+import {
+  microAppDraftIssues,
+  readMicroAppDraftBundle,
+} from '../../src/widgets/check/micro-app-check.js';
 
 /**
  * 微应用草稿扫描（D112 P3，设计 55 §11）：清单 / 包 / 能力面 / 回退 / 成本 / 联网用途 /
@@ -27,7 +30,8 @@ function makeDraft(files: Record<string, string>): string {
   return dir;
 }
 
-const HTML = '<!DOCTYPE html><html><body><input id="say"><script>kepcup.storage.set("a", 1);</script></body></html>';
+const HTML =
+  '<!DOCTYPE html><html><body><input id="say"><script>kepcup.storage.set("a", 1);</script></body></html>';
 
 const BASE_MANIFEST = {
   spec: 'kepcup-micro-app/1',
@@ -40,41 +44,49 @@ const BASE_MANIFEST = {
 };
 
 describe('micro-app 草稿扫描', () => {
-  test('存量组件草稿（无清单）返回 null', () => {
+  test('存量组件草稿（无清单）返回 null', async () => {
     const dir = makeDraft({ 'index.html': HTML });
     expect(readMicroAppDraftBundle(dir)).toBeNull();
   });
 
-  test('合法清单 + 全部声明能力都被调用 → 无问题', () => {
+  test('合法清单 + 全部声明能力都被调用 → 无问题', async () => {
     const dir = makeDraft({
       'index.html': HTML,
       'micro-app.json': JSON.stringify(BASE_MANIFEST),
     });
     const bundle = readMicroAppDraftBundle(dir)!;
     expect(bundle.files).toEqual([]);
-    expect(microAppDraftIssues({ bundle, html: HTML, spec: '> demo' })).toEqual([]);
+    expect(await microAppDraftIssues({ bundle, html: HTML, spec: '> demo' })).toEqual([]);
   });
 
-  test('清单不合法 → app.manifest-invalid 且不再做能力面判定', () => {
+  test('清单不合法 → app.manifest-invalid 且不再做能力面判定', async () => {
     const dir = makeDraft({
       'index.html': HTML,
-      'micro-app.json': JSON.stringify({ ...BASE_MANIFEST, spec: 'nope/9', permissions: ['ai.chat'] }),
+      'micro-app.json': JSON.stringify({
+        ...BASE_MANIFEST,
+        spec: 'nope/9',
+        permissions: ['ai.chat'],
+      }),
     });
-    const issues = microAppDraftIssues({
+    const issues = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: 'kepcup.ai.chat({})',
       spec: null,
     });
     expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({ rule: 'app.manifest-invalid', level: 'error', blocking: true });
+    expect(issues[0]).toMatchObject({
+      rule: 'app.manifest-invalid',
+      level: 'error',
+      blocking: true,
+    });
   });
 
-  test('调用未声明能力 → app.permission-undeclared', () => {
+  test('调用未声明能力 → app.permission-undeclared', async () => {
     const dir = makeDraft({
       'index.html': HTML,
       'micro-app.json': JSON.stringify(BASE_MANIFEST),
     });
-    const issues = microAppDraftIssues({
+    const issues = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: `${HTML}<script>kepcup.ai.chat({messages: []});</script>`,
       spec: '> demo',
@@ -84,7 +96,7 @@ describe('micro-app 草稿扫描', () => {
 
   // 反斜杠是 POSIX 专属文件名成分：Windows 上 writeFileSync 会把它当分隔符，
   // 根本造不出 isSafeMicroAppPath 拒绝的包路径，所以这条只能在 POSIX 上验。
-  test.skipIf(process.platform === 'win32')('包路径含反斜杠 → app.bundle-invalid', () => {
+  test.skipIf(process.platform === 'win32')('包路径含反斜杠 → app.bundle-invalid', async () => {
     const dir = makeDraft({
       'index.html': HTML,
       'micro-app.json': JSON.stringify(BASE_MANIFEST),
@@ -92,7 +104,7 @@ describe('micro-app 草稿扫描', () => {
       'assets\\evil.css': 'body{}',
       'assets/main.css': 'body{color:red}',
     });
-    const issues = microAppDraftIssues({
+    const issues = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: `${HTML}<script>kepcup.ai.chat({messages: []});</script>`,
       spec: '> demo',
@@ -100,47 +112,70 @@ describe('micro-app 草稿扫描', () => {
     const rules = issues.map((issue) => issue.rule);
     expect(rules).toContain('app.permission-undeclared');
     expect(rules).toContain('app.bundle-invalid');
-    expect(readMicroAppDraftBundle(dir)!.files.map((file) => file.path).sort()).toEqual([
-      'assets/main.css',
-      'assets\\evil.css',
-    ]);
+    expect(
+      readMicroAppDraftBundle(dir)!
+        .files.map((file) => file.path)
+        .sort(),
+    ).toEqual(['assets/main.css', 'assets\\evil.css']);
   });
 
-  test('声明了从未调用的能力 → app.permission-overbroad', () => {
+  test('声明了从未调用的能力 → app.permission-overbroad', async () => {
     const dir = makeDraft({
       'index.html': HTML,
-      'micro-app.json': JSON.stringify({ ...BASE_MANIFEST, permissions: ['storage.kv', 'media.listen'] }),
+      'micro-app.json': JSON.stringify({
+        ...BASE_MANIFEST,
+        permissions: ['storage.kv', 'media.listen'],
+      }),
     });
-    const issues = microAppDraftIssues({ bundle: readMicroAppDraftBundle(dir)!, html: HTML, spec: '> demo' });
+    const issues = await microAppDraftIssues({
+      bundle: readMicroAppDraftBundle(dir)!,
+      html: HTML,
+      spec: '> demo',
+    });
     expect(issues.map((issue) => issue.rule)).toContain('app.permission-overbroad');
   });
 
-  test('声明环境能力但页面没有文本输入 → app.fallback-missing；有 <input> 不报', () => {
+  test('声明环境能力但页面没有文本输入 → app.fallback-missing；有 <input> 不报', async () => {
     const manifest = JSON.stringify({ ...BASE_MANIFEST, permissions: ['ai.chat'] });
-    const noInput = makeDraft({ 'index.html': '<p>kepcup.ai.chat</p>', 'micro-app.json': manifest });
+    const noInput = makeDraft({
+      'index.html': '<p>kepcup.ai.chat</p>',
+      'micro-app.json': manifest,
+    });
     const withInput = makeDraft({
       'index.html': '<textarea id="x"></textarea><script>kepcup.ai.chat({messages:[]})</script>',
       'micro-app.json': manifest,
     });
     expect(
-      microAppDraftIssues({ bundle: readMicroAppDraftBundle(noInput)!, html: '<p>x</p>', spec: '> d' }).map((i) => i.rule),
+      (
+        await microAppDraftIssues({
+          bundle: readMicroAppDraftBundle(noInput)!,
+          html: '<p>x</p>',
+          spec: '> d',
+        })
+      ).map((i) => i.rule),
     ).toContain('app.fallback-missing');
     expect(
-      microAppDraftIssues({
-        bundle: readMicroAppDraftBundle(withInput)!,
-        html: '<textarea></textarea>',
-        spec: '> d',
-      }).map((i) => i.rule),
+      (
+        await microAppDraftIssues({
+          bundle: readMicroAppDraftBundle(withInput)!,
+          html: '<textarea></textarea>',
+          spec: '> d',
+        })
+      ).map((i) => i.rule),
     ).not.toContain('app.fallback-missing');
   });
 
-  test('ai.chat 声明但 spec 没写成本 → app.cost-estimate-missing；net=open 没写用途 → app.net-open-default', () => {
-    const manifest = JSON.stringify({ ...BASE_MANIFEST, permissions: ['ai.chat'], net: { mode: 'open' } });
+  test('ai.chat 声明但 spec 没写成本 → app.cost-estimate-missing；net=open 没写用途 → app.net-open-default', async () => {
+    const manifest = JSON.stringify({
+      ...BASE_MANIFEST,
+      permissions: ['ai.chat'],
+      net: { mode: 'open' },
+    });
     const dir = makeDraft({
       'index.html': '<textarea></textarea><script>kepcup.ai.chat({messages:[]})</script>',
       'micro-app.json': manifest,
     });
-    const issues = microAppDraftIssues({
+    const issues = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: '<textarea></textarea>',
       spec: '> 只是一句话说明',
@@ -148,7 +183,7 @@ describe('micro-app 草稿扫描', () => {
     const rules = issues.map((issue) => issue.rule);
     expect(rules).toContain('app.cost-estimate-missing');
     expect(rules).toContain('app.net-open-default');
-    const withBoth = microAppDraftIssues({
+    const withBoth = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: '<textarea></textarea>',
       spec: '> 每轮约 500 token 成本；联网调用词典 API，断网显示缓存',
@@ -157,17 +192,17 @@ describe('micro-app 草稿扫描', () => {
     expect(withBoth.map((issue) => issue.rule)).not.toContain('app.net-open-default');
   });
 
-  test('宿主缺配置 → app.capability-unavailable（warning，不阻断）', () => {
+  test('宿主缺配置 → app.capability-unavailable（warning，不阻断）', async () => {
     const manifest = JSON.stringify({ ...BASE_MANIFEST, permissions: ['storage.kv', 'ai.chat'] });
     const dir = makeDraft({
       'index.html': '<textarea></textarea><script>kepcup.ai.chat({messages:[]})</script>',
       'micro-app.json': manifest,
     });
-    const issues = microAppDraftIssues({
+    const issues = await microAppDraftIssues({
       bundle: readMicroAppDraftBundle(dir)!,
       html: '<textarea></textarea>',
       spec: '> 成本：每轮 100 token',
-      capabilityAvailability: (capability) =>
+      capabilityAvailability: async (capability) =>
         capability === 'ai.chat' ? { available: false, reason: '未配置模型' } : { available: true },
     });
     const issue = issues.find((item) => item.rule === 'app.capability-unavailable');

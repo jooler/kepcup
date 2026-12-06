@@ -53,7 +53,11 @@ function tasksOf(stack: TestStack) {
 }
 
 /** A user message written straight to the table (no response run triggered). */
-function userMessage(stack: TestStack, conversationId: string, text: string): Message {
+async function userMessage(
+  stack: TestStack,
+  conversationId: string,
+  text: string,
+): Promise<Message> {
   return domain(stack).messages.append({
     conversationId,
     senderType: 'user',
@@ -81,14 +85,14 @@ async function call(t: ToolDefinition, params: unknown): Promise<ToolResult> {
   });
 }
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
-function entries(stack: TestStack, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((m) => m.content as TaskEventContent);
+async function entries(stack: TestStack, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (m) => m.content as TaskEventContent,
+  );
 }
 
 const isTaskRequest = (marker: string) => (req: MockChatRequest) =>
@@ -118,18 +122,18 @@ async function boot(
 
 function waitRun(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 15_000 },
   );
 }
 
-function wakeRuns(stack: { core: CoreHarness }, conversationId: string): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 50)
-    .filter((r) => r.loopType === 'turn' && r.triggerReason === 'task');
+async function wakeRuns(stack: { core: CoreHarness }, conversationId: string): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 50)).filter(
+    (r) => r.loopType === 'turn' && r.triggerReason === 'task',
+  );
 }
 
 describe('D75 task layer (TaskHost)', () => {
@@ -138,7 +142,7 @@ describe('D75 task layer (TaskHost)', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
-    const source = userMessage(stack, conv.id, '帮我把 parser 的测试补全 SRC-ALPHA');
+    const source = await userMessage(stack, conv.id, '帮我把 parser 的测试补全 SRC-ALPHA');
 
     llm.script('mock-main', [
       step()
@@ -174,32 +178,35 @@ describe('D75 task layer (TaskHost)', () => {
     expect(firstTaskRequest?.lastUserText()).toContain('SRC-ALPHA');
 
     // brief → result entries, private to the bot.
-    const events = entries(stack, taskId!);
+    const events = await entries(stack, taskId!);
     expect(events.map((e) => e.phase)).toEqual(['brief', 'result']);
     expect(events[1]).toMatchObject({ text: 'RESULT-ALPHA 新增 14 个用例', status: 'completed' });
-    const resultEntry = domain(stack).messages.terminalTaskEvent(taskId!)!;
+    const resultEntry = (await domain(stack).messages.terminalTaskEvent(taskId!))!;
     expect(resultEntry.ownerBotId).toBe(bot.id);
 
     // No visible final message; interim is a status overlay (cleared on success), not chat bubbles.
-    const visible = domain(stack).messages.listVisible(conv.id, { limit: 100 });
+    const visible = await domain(stack).messages.listVisible(conv.id, { limit: 100 });
     expect(
       visible.some((m) => 'text' in m.content && m.content.text.includes('RESULT-ALPHA')),
     ).toBe(false);
     expect(
       visible.some((m) => 'text' in m.content && m.content.text.includes('INTERIM-ALPHA')),
     ).toBe(false);
-    expect(runOf(stack, taskId!).lastProgress ?? null).toBeNull();
+    expect((await runOf(stack, taskId!)).lastProgress ?? null).toBeNull();
 
     // The wake hook delivered the entry as a reason:'task' trigger batch …
     const wake = await waitFor(
-      () => wakeRuns(stack, conv.id).find((r) => r.status === 'completed') ?? null,
+      async () => (await wakeRuns(stack, conv.id)).find((r) => r.status === 'completed') ?? null,
       { label: 'wake run completed', timeoutMs: 15_000 },
     );
     expect(wake.triggerMessageIds).toEqual([resultEntry.id]);
     // … and its terminal state consumed the result.
-    await waitFor(() => (runOf(stack, taskId!).resultConsumedAt !== null ? true : null), {
-      label: 'result consumed',
-    });
+    await waitFor(
+      async () => ((await runOf(stack, taskId!)).resultConsumedAt !== null ? true : null),
+      {
+        label: 'result consumed',
+      },
+    );
   }, 30_000);
 
   it('执行任务的模型用量按 run_id = task.id 记账，任务详情页的用量聚合能读到', async () => {
@@ -207,7 +214,7 @@ describe('D75 task layer (TaskHost)', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
-    const source = userMessage(stack, conv.id, '跑一下 USAGE-ONE');
+    const source = await userMessage(stack, conv.id, '跑一下 USAGE-ONE');
 
     llm.script('mock-main', [
       step()
@@ -232,7 +239,7 @@ describe('D75 task layer (TaskHost)', () => {
 
     // tasks.usage 按 run_id 查账本：能读到这次调用的聚合，说明任务的账本行
     // 就记在 task.id 下（TaskHost 建 run 与 agent 记账同一条 run）。
-    const usage = domain(stack).usage.usageForRun(taskId!);
+    const usage = await domain(stack).usage.usageForRun(taskId!);
     expect(usage).not.toBeNull();
     expect(usage?.calls).toBeGreaterThanOrEqual(1);
     expect(usage?.contextTokens).toBe(4_000);
@@ -270,28 +277,36 @@ describe('D75 task layer (TaskHost)', () => {
     const turn1 = turnIdentity(bot.id, conv.id, 'run_turn_q1');
     const turn2 = turnIdentity(bot.id, conv.id, 'run_turn_q2');
     const base = { sourceMessageIds: [], writes: false };
-    const t1 = host.start(turn1, { ...base, title: 'q1', instruction: 'TASK-Q1' });
-    const t2 = host.start(turn1, { ...base, title: 'q2', instruction: 'TASK-Q2' });
-    const t3 = host.start(turn1, { ...base, title: 'q3', instruction: 'TASK-Q3' });
-    const t4 = host.start(turn1, { ...base, title: 'q4', instruction: 'TASK-Q4' });
-    expect(t1.state).toBe('running');
-    expect(t2.state).toBe('running');
-    expect(t3.state).toBe('running');
-    expect(t4.state).toBe('running');
+    const t1 = await host.start(turn1, { ...base, title: 'q1', instruction: 'TASK-Q1' });
+    const t2 = await host.start(turn1, { ...base, title: 'q2', instruction: 'TASK-Q2' });
+    const t3 = await host.start(turn1, { ...base, title: 'q3', instruction: 'TASK-Q3' });
+    const t4 = await host.start(turn1, { ...base, title: 'q4', instruction: 'TASK-Q4' });
+    // `start` reports the row's true state at return: the launched runs flip to
+    // running on the next tick, so wait for the snapshot statuses.
+    for (const t of [t1, t2, t3, t4]) {
+      await waitRun(stack, t.taskId, ['running'], `task ${t.taskId} running`);
+    }
+    expect((await runOf(stack, t1.taskId)).status).toBe('running');
+    expect((await runOf(stack, t2.taskId)).status).toBe('running');
+    expect((await runOf(stack, t3.taskId)).status).toBe('running');
+    expect((await runOf(stack, t4.taskId)).status).toBe('running');
     // TASK_START_MAX_PER_TURN = 4（D140）
-    expect(() => host.start(turn1, { ...base, title: 'q9', instruction: 'TASK-Q9' })).toThrow(
-      /本轮最多派出 4 个任务/,
-    );
-    const t5 = host.start(turn2, { ...base, title: 'q5', instruction: 'TASK-Q5' });
-    const t6 = host.start(turn2, { ...base, title: 'q6', instruction: 'TASK-Q6' });
-    expect(t5.state).toBe('running');
-    expect(t6.state).toBe('running');
+    await expect(
+      host.start(turn1, { ...base, title: 'q9', instruction: 'TASK-Q9' }),
+    ).rejects.toThrow(/本轮最多派出 4 个任务/);
+    const t5 = await host.start(turn2, { ...base, title: 'q5', instruction: 'TASK-Q5' });
+    const t6 = await host.start(turn2, { ...base, title: 'q6', instruction: 'TASK-Q6' });
+    for (const t of [t5, t6]) {
+      await waitRun(stack, t.taskId, ['running'], `task ${t.taskId} running`);
+    }
+    expect((await runOf(stack, t5.taskId)).status).toBe('running');
+    expect((await runOf(stack, t6.taskId)).status).toBe('running');
     // TASK_CONCURRENCY_PER_CONVERSATION = 6（D140）→ the 7th waits.
-    const t7 = host.start(turn2, { ...base, title: 'q7', instruction: 'TASK-Q7' });
+    const t7 = await host.start(turn2, { ...base, title: 'q7', instruction: 'TASK-Q7' });
     expect(t7.state).toBe('submitted');
     expect(t7.queueReason).toContain('本对话 6/6');
-    expect(runOf(stack, t7.taskId).status).toBe('queued');
-    const listed = host.list(turn2).find((s) => s.taskId === t7.taskId);
+    expect((await runOf(stack, t7.taskId)).status).toBe('queued');
+    const listed = (await host.list(turn2)).find((s) => s.taskId === t7.taskId);
     expect(listed).toMatchObject({ state: 'submitted', injectable: true });
     expect(listed?.queueReason).toContain('本对话');
 
@@ -303,7 +318,7 @@ describe('D75 task layer (TaskHost)', () => {
     const q1 = await waitRun(stack, t1.taskId, ['completed'], 'q1 completed');
     expect(q1.resultConsumedAt).not.toBeNull(); // empty result: consumed, never woken
     await waitRun(stack, t7.taskId, ['running', 'completed'], 'q7 auto-started');
-    expect(entries(stack, t1.taskId).at(-1)).toMatchObject({ phase: 'result', text: '' });
+    expect((await entries(stack, t1.taskId)).at(-1)).toMatchObject({ phase: 'result', text: '' });
     llm.releaseAll();
     await waitRun(stack, t2.taskId, ['completed'], 'q2 completed');
     await waitRun(stack, t3.taskId, ['completed'], 'q3 completed');
@@ -311,7 +326,7 @@ describe('D75 task layer (TaskHost)', () => {
     await waitRun(stack, t5.taskId, ['completed'], 'q5 completed');
     await waitRun(stack, t6.taskId, ['completed'], 'q6 completed');
     await waitRun(stack, t7.taskId, ['completed'], 'q7 completed');
-    expect(wakeRuns(stack, conv.id)).toHaveLength(0);
+    expect(await wakeRuns(stack, conv.id)).toHaveLength(0);
   }, 30_000);
 
   it('two undeclared write tasks on the same cwd run in parallel (D140-1)', async () => {
@@ -334,13 +349,13 @@ describe('D75 task layer (TaskHost)', () => {
     });
     llm.script('mock-main', [heldA, heldB]);
     const turn = turnIdentity(bot.id, conv.id);
-    const w1 = host.start(turn, {
+    const w1 = await host.start(turn, {
       title: 'w1',
       instruction: 'TASK-W1',
       sourceMessageIds: [],
       writes: true,
     });
-    const w2 = host.start(turn, {
+    const w2 = await host.start(turn, {
       title: 'w2',
       instruction: 'TASK-W2',
       sourceMessageIds: [],
@@ -352,8 +367,8 @@ describe('D75 task layer (TaskHost)', () => {
     expect(w1.state).toBe('submitted');
     expect(w2.state).toBe('submitted');
     expect(w2.queueReason ?? '').not.toContain('等写域');
-    expect(runOf(stack, w1.taskId).taskCwd).toBe(bound.workdir.path);
-    expect(runOf(stack, w2.taskId).taskCwd).toBe(bound.workdir.path);
+    expect((await runOf(stack, w1.taskId)).taskCwd).toBe(bound.workdir.path);
+    expect((await runOf(stack, w2.taskId)).taskCwd).toBe(bound.workdir.path);
     // Both engine runs start and each sandbox sees hasLease (shared holders).
     const runtime = core.services.workdirRuntime!;
     await waitFor(() => (heldA.consumed && heldB.consumed ? true : null), {
@@ -365,15 +380,15 @@ describe('D75 task layer (TaskHost)', () => {
       conversationId: conv.id,
       loopType: 'task' as const,
     });
-    expect(runtime.policyInfo(identityOf(w1.taskId))?.hasLease).toBe(true);
-    expect(runtime.policyInfo(identityOf(w2.taskId))?.hasLease).toBe(true);
+    expect((await runtime.policyInfo(identityOf(w1.taskId)))?.hasLease).toBe(true);
+    expect((await runtime.policyInfo(identityOf(w2.taskId)))?.hasLease).toBe(true);
     heldA.release();
     heldB.release();
     await waitRun(stack, w1.taskId, ['completed'], 'w1 completed');
     await waitRun(stack, w2.taskId, ['completed'], 'w2 completed');
     // Overlap: the later start precedes the earlier end (真并行，不是先后).
-    const w1Run = runOf(stack, w1.taskId);
-    const w2Run = runOf(stack, w2.taskId);
+    const w1Run = await runOf(stack, w1.taskId);
+    const w2Run = await runOf(stack, w2.taskId);
     const laterStart = Math.max(w1Run.startedAt ?? 0, w2Run.startedAt ?? 0);
     const earlierEnd = Math.min(w1Run.endedAt ?? 0, w2Run.endedAt ?? 0);
     expect(laterStart).toBeLessThan(earlierEnd);
@@ -389,7 +404,7 @@ describe('D75 task layer (TaskHost)', () => {
       identity: turnIdentity(bot.id, conv.id),
       tasks: tasksOf(stack),
     });
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '会被取消',
       instruction: 'TASK-C',
       sourceMessageIds: [],
@@ -413,10 +428,10 @@ describe('D75 task layer (TaskHost)', () => {
       reason: '用户改主意了',
     });
     expect(cancelled.ok).toBe(true);
-    const run = runOf(stack, started.taskId);
+    const run = await runOf(stack, started.taskId);
     expect(run.status).toBe('cancelled');
     expect(run.resultConsumedAt).not.toBeNull();
-    const phases = entries(stack, started.taskId);
+    const phases = await entries(stack, started.taskId);
     expect(phases.map((e) => e.phase)).toEqual(['brief', 'inject', 'cancel', 'failure']);
     expect(phases[1]).toMatchObject({ delivery: 'delivered' });
     expect(phases[3]).toMatchObject({ status: 'cancelled' });
@@ -430,8 +445,8 @@ describe('D75 task layer (TaskHost)', () => {
     expect(again).toMatchObject({ ok: false, errorCode: 'RUN_ALREADY_FINISHED' });
     llm.releaseAll();
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(wakeRuns(stack, conv.id)).toHaveLength(0);
-    expect(runOf(stack, started.taskId).status).toBe('cancelled');
+    expect(await wakeRuns(stack, conv.id)).toHaveLength(0);
+    expect((await runOf(stack, started.taskId)).status).toBe('cancelled');
   }, 30_000);
 
   it('cancelById without userInitiated (update gate / delegation) never wakes the bot', async () => {
@@ -441,7 +456,7 @@ describe('D75 task layer (TaskHost)', () => {
     const conv = await openDirect(core, bot.id);
     const held = step().expect(isTaskRequest('TASK-SYS-CANCEL')).hold().replyText('不会到达');
     llm.script('mock-main', [held]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '系统取消',
       instruction: 'TASK-SYS-CANCEL',
       sourceMessageIds: [],
@@ -450,8 +465,8 @@ describe('D75 task layer (TaskHost)', () => {
     await waitRun(stack, started.taskId, ['running'], 'task running');
     tasksOf(stack).cancelById(started.taskId, '更新闸门');
     await waitRun(stack, started.taskId, ['cancelled'], 'task cancelled');
-    expect(runOf(stack, started.taskId).errorReason).toBeNull();
-    expect(wakeRuns(stack, conv.id)).toEqual([]);
+    expect((await runOf(stack, started.taskId)).errorReason).toBeNull();
+    expect(await wakeRuns(stack, conv.id)).toEqual([]);
     held.release();
     llm.releaseAll();
   }, 30_000);
@@ -474,19 +489,19 @@ describe('D75 task layer (TaskHost)', () => {
       writes: false,
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'NOT_SUPPORTED' });
-    expect(() =>
+    await expect(
       tasksOf(stack).start(taskIdentity, {
         title: 't',
         instruction: 'i',
         sourceMessageIds: [],
         writes: false,
       }),
-    ).toThrow(/深度 1/);
-    expect(domain(stack).runs.listTasks({ conversationId: conv.id })).toHaveLength(0);
+    ).rejects.toThrow(/深度 1/);
+    expect(await domain(stack).runs.listTasks({ conversationId: conv.id })).toHaveLength(0);
 
     // Parameter validation: a foreign message id is refused.
     const other = await openDirect(stack.core, (await makeBot(stack.core, '别人')).id);
-    const foreign = userMessage(stack, other.id, '别的对话');
+    const foreign = await userMessage(stack, other.id, '别的对话');
     const turnTools = buildTaskTools({
       identity: turnIdentity(bot.id, conv.id),
       tasks: tasksOf(stack),
@@ -510,7 +525,7 @@ describe('D75 task layer (TaskHost)', () => {
       step().expect(isWakeRequest).replyText('报告好了'),
     ]);
     const identity = turnIdentity(bot.id, conv.id);
-    const started = tasksOf(stack).start(identity, {
+    const started = await tasksOf(stack).start(identity, {
       title: '报告',
       instruction: 'TASK-F',
       sourceMessageIds: [],
@@ -526,10 +541,10 @@ describe('D75 task layer (TaskHost)', () => {
       text: 'REPORT-F 第一行\n第二行',
       status: 'completed',
     });
-    const visible = domain(stack).messages.listVisible(conv.id, { limit: 100 });
-    expect(
-      visible.some((m) => 'text' in m.content && m.content.text.includes('REPORT-F')),
-    ).toBe(false);
+    const visible = await domain(stack).messages.listVisible(conv.id, { limit: 100 });
+    expect(visible.some((m) => 'text' in m.content && m.content.text.includes('REPORT-F'))).toBe(
+      false,
+    );
     // The turn's toolset no longer has a verbatim-forward tool.
     const tools = buildTaskTools({
       identity: turnIdentity(bot.id, conv.id, 'run_turn_2'),
@@ -556,11 +571,11 @@ describe('D75 task layer (TaskHost)', () => {
     ]);
     // D93: the wall-clock test disables the no-progress watchdog so the
     // total-time path is the one under test.
-    const current = domain(stack).settings.get();
-    domain(stack).settings.update({
+    const current = await domain(stack).settings.get();
+    await domain(stack).settings.update({
       taskLoop: { ...current.taskLoop, stallTimeoutMinutes: 0, maxWallMinutes: 240 },
     });
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '挂死',
       instruction: 'TASK-R',
       sourceMessageIds: [],
@@ -571,23 +586,28 @@ describe('D75 task layer (TaskHost)', () => {
       label: 'task request held',
     });
     const later = Date.now() + TASK_MAX_WALL_MS + 60_000;
-    tasksOf(stack).sweep(later);
-    const run = runOf(stack, started.taskId);
+    const sweeping = tasksOf(stack).sweep(later);
+    // The reaper has decided but the aborted execution has not unwound yet.
+    expect(tasksOf(stack).launchedCount()).toBe(1);
+    await sweeping;
+    const run = await runOf(stack, started.taskId);
     expect(run.status).toBe('failed');
     expect(run.errorReason).toBe('wall_timeout');
     expect(run.error).toContain('超过时限');
-    const failure = entries(stack, started.taskId).at(-1);
+    const failure = (await entries(stack, started.taskId)).at(-1);
     expect(failure).toMatchObject({ phase: 'failure', status: 'failed' });
-    const entryId = domain(stack).messages.terminalTaskEvent(started.taskId)!.id;
+    const entryId = (await domain(stack).messages.terminalTaskEvent(started.taskId))!.id;
     const wake = await waitFor(
-      () => wakeRuns(stack, conv.id).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
+      async () =>
+        (await wakeRuns(stack, conv.id)).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
       { label: 'wake run', timeoutMs: 15_000 },
     );
     expect(wake.triggerMessageIds).toEqual([entryId]);
 
-    // The hung execution still holds its slot; a later sweep evicts it.
-    expect(tasksOf(stack).launchedCount()).toBe(1);
-    tasksOf(stack).sweep(later + 2 * 60_000);
+    // The aborted execution unwinds and stops holding its slot; a later sweep
+    // must not resurrect it.
+    expect(tasksOf(stack).launchedCount()).toBe(0);
+    await tasksOf(stack).sweep(later + 2 * 60_000);
     expect(tasksOf(stack).launchedCount()).toBe(0);
     llm.releaseAll();
   }, 30_000);
@@ -599,11 +619,11 @@ describe('D75 task layer (TaskHost)', () => {
     const conv = await openDirect(core, bot.id);
     const held = step().expect(isTaskRequest('TASK-NO-WALL')).hold().replyText('');
     llm.script('mock-main', [held]);
-    const current = domain(stack).settings.get();
-    domain(stack).settings.update({
+    const current = await domain(stack).settings.get();
+    await domain(stack).settings.update({
       taskLoop: { ...current.taskLoop, stallTimeoutMinutes: 0, maxWallMinutes: 0 },
     });
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '长跑',
       instruction: 'TASK-NO-WALL',
       sourceMessageIds: [],
@@ -613,10 +633,11 @@ describe('D75 task layer (TaskHost)', () => {
     await waitFor(() => (llm.requestsFor('mock-main').length >= 1 ? true : null), {
       label: 'task request held',
     });
-    tasksOf(stack).sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
-    expect(runOf(stack, started.taskId).status).toBe('running');
+    await tasksOf(stack).sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
+    expect((await runOf(stack, started.taskId)).status).toBe('running');
     held.release();
     llm.releaseAll();
+    await waitRun(stack, started.taskId, ['completed'], 'no-wall task completed');
   }, 30_000);
 
   it('a built-in task with no engine activity over the stall timeout fails and wakes the bot', async () => {
@@ -628,11 +649,11 @@ describe('D75 task layer (TaskHost)', () => {
       step().expect(isTaskRequest('TASK-STALL')).hold().replyText('不会到达'),
       step().expect(isWakeRequest).replyText('那个任务卡住了'),
     ]);
-    const current = domain(stack).settings.get();
-    domain(stack).settings.update({
+    const current = await domain(stack).settings.get();
+    await domain(stack).settings.update({
       taskLoop: { ...current.taskLoop, stallTimeoutMinutes: 20, maxWallMinutes: 0 },
     });
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '卡住',
       instruction: 'TASK-STALL',
       sourceMessageIds: [],
@@ -642,16 +663,17 @@ describe('D75 task layer (TaskHost)', () => {
     await waitFor(() => (llm.requestsFor('mock-main').length >= 1 ? true : null), {
       label: 'task request held',
     });
-    tasksOf(stack).sweep(Date.now() + 21 * 60_000);
-    const run = runOf(stack, started.taskId);
+    await tasksOf(stack).sweep(Date.now() + 21 * 60_000);
+    const run = await runOf(stack, started.taskId);
     expect(run.status).toBe('failed');
     expect(run.errorReason).toBe('stalled');
     expect(run.error).toContain('长时间没有进展');
-    const failure = entries(stack, started.taskId).at(-1);
+    const failure = (await entries(stack, started.taskId)).at(-1);
     expect(failure).toMatchObject({ phase: 'failure', status: 'failed' });
-    const entryId = domain(stack).messages.terminalTaskEvent(started.taskId)!.id;
+    const entryId = (await domain(stack).messages.terminalTaskEvent(started.taskId))!.id;
     const wake = await waitFor(
-      () => wakeRuns(stack, conv.id).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
+      async () =>
+        (await wakeRuns(stack, conv.id)).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
       { label: 'wake run', timeoutMs: 15_000 },
     );
     expect(wake.triggerMessageIds).toEqual([entryId]);
@@ -667,7 +689,7 @@ describe('D75 task layer (TaskHost)', () => {
       step().expect(isTaskRequest('TASK-LENGTH')).replyFinish('length', '写到一半'),
       step().expect(isWakeRequest).replyText('那个任务被截断了'),
     ]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '截断',
       instruction: 'TASK-LENGTH',
       sourceMessageIds: [],
@@ -675,11 +697,12 @@ describe('D75 task layer (TaskHost)', () => {
     });
     const run = await waitRun(stack, started.taskId, ['failed'], 'task failed');
     expect(run.error).toContain('输出达到上限');
-    const failure = entries(stack, started.taskId).at(-1);
+    const failure = (await entries(stack, started.taskId)).at(-1);
     expect(failure).toMatchObject({ phase: 'failure', status: 'failed' });
-    const entryId = domain(stack).messages.terminalTaskEvent(started.taskId)!.id;
+    const entryId = (await domain(stack).messages.terminalTaskEvent(started.taskId))!.id;
     await waitFor(
-      () => wakeRuns(stack, conv.id).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
+      async () =>
+        (await wakeRuns(stack, conv.id)).find((r) => r.triggerMessageIds[0] === entryId) ?? null,
       { label: 'wake run', timeoutMs: 15_000 },
     );
   }, 30_000);
@@ -698,13 +721,13 @@ describe('D75 task layer (TaskHost)', () => {
     core.onEvent('run.status', ({ run }) => {
       statuses.set(run.id, run.status);
     });
-    const d1 = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const d1 = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: 'd1',
       instruction: 'TASK-D1',
       sourceMessageIds: [],
       writes: false,
     });
-    const d2 = tasksOf(stack).start(turnIdentity(bot2.id, conv2.id), {
+    const d2 = await tasksOf(stack).start(turnIdentity(bot2.id, conv2.id), {
       title: 'd2',
       instruction: 'TASK-D2',
       sourceMessageIds: [],
@@ -722,29 +745,29 @@ describe('D75 task layer (TaskHost)', () => {
     // On some platforms abort already unwinds and frees the slot before
     // release(); either way, after release + sweep only d2 should remain.
     heldD1.release();
-    tasksOf(stack).sweep(Date.now() + 2 * 60_000);
+    await tasksOf(stack).sweep(Date.now() + 2 * 60_000);
     expect(tasksOf(stack).launchedCount()).toBe(1);
 
     await core.rpc.call('bots.delete', { id: bot2.id });
     expect(statuses.get(d2.taskId)).toBe('cancelled');
     heldD2.release();
-    tasksOf(stack).sweep(Date.now() + 2 * 60_000);
+    await tasksOf(stack).sweep(Date.now() + 2 * 60_000);
     expect(tasksOf(stack).launchedCount()).toBe(0);
     llm.releaseAll();
     // Cancelled tasks never wake anyone (and the deleted bot has no runs left).
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(wakeRuns(stack, conv2.id)).toHaveLength(0);
+    expect(await wakeRuns(stack, conv2.id)).toHaveLength(0);
     expect(llm.requests().filter(isWakeRequest)).toHaveLength(0);
   }, 30_000);
 });
 
 describe('D75 task recovery (§3.2 修复, §7.4)', () => {
-  function seedTask(
+  async function seedTask(
     core: CoreHarness,
     input: { botId: string; conversationId: string; title: string; status: Run['status'] },
-  ): Run {
+  ): Promise<Run> {
     const { runs, messages } = core.services.domain!;
-    const task = runs.create({
+    const task = await runs.create({
       botId: input.botId,
       conversationId: input.conversationId,
       loopType: 'task',
@@ -754,7 +777,7 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
       taskWrites: false,
       originRunId: 'run_turn_old',
     });
-    messages.appendTaskEvent({
+    await messages.appendTaskEvent({
       conversationId: input.conversationId,
       ownerBotId: input.botId,
       taskId: task.id,
@@ -763,7 +786,7 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
       title: input.title,
       writes: false,
     });
-    return input.status === 'queued' ? task : runs.update(task.id, { status: input.status });
+    return input.status === 'queued' ? task : await runs.update(task.id, { status: input.status });
   }
 
   it('repairs unsettled tasks before the blanket interruption and re-delivers unconsumed results', async () => {
@@ -776,8 +799,8 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
       const { runs, messages } = first.core.services.domain!;
       const scope = { botId: bot.id, conversationId: conv.id };
       // A: crashed after the result entry, before the terminal row.
-      const a = seedTask(first.core, { ...scope, title: 'TASK-A', status: 'running' });
-      messages.appendTaskEvent({
+      const a = await seedTask(first.core, { ...scope, title: 'TASK-A', status: 'running' });
+      await messages.appendTaskEvent({
         ...scope,
         ownerBotId: bot.id,
         taskId: a.id,
@@ -786,10 +809,14 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
         status: 'completed',
       });
       // B: crashed mid-run (waiting for an approval), no entry.
-      const b = seedTask(first.core, { ...scope, title: 'TASK-B', status: 'waiting_approval' });
+      const b = await seedTask(first.core, {
+        ...scope,
+        title: 'TASK-B',
+        status: 'waiting_approval',
+      });
       // C: fully settled but never consumed (crash before delivery).
-      const c = seedTask(first.core, { ...scope, title: 'TASK-C', status: 'running' });
-      messages.appendTaskEvent({
+      const c = await seedTask(first.core, { ...scope, title: 'TASK-C', status: 'running' });
+      await messages.appendTaskEvent({
         ...scope,
         ownerBotId: bot.id,
         taskId: c.id,
@@ -798,15 +825,15 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
         status: 'failed',
         error: 'FAILED-C',
       });
-      runs.update(c.id, { status: 'failed', error: 'FAILED-C' });
+      await runs.update(c.id, { status: 'failed', error: 'FAILED-C' });
       // A plain response run left running is still blanket-interrupted.
-      const r = runs.create({
+      const r = await runs.create({
         ...scope,
         loopType: 'turn',
         triggerReason: 'direct',
         triggerMessageIds: [],
       });
-      runs.update(r.id, { status: 'running' });
+      await runs.update(r.id, { status: 'running' });
       await first.close();
 
       const second = await boot(home, keystore, (llm) =>
@@ -818,29 +845,29 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
         ]),
       );
       try {
-        const after = (id: string) => second.core.services.domain!.runs.getOrThrow(id);
-        const phases = (id: string) =>
-          second.core.services
-            .domain!.messages.taskEvents(id)
-            .map((m) => m.content as TaskEventContent);
+        const after = async (id: string) => second.core.services.domain!.runs.getOrThrow(id);
+        const phases = async (id: string) =>
+          (await second.core.services.domain!.messages.taskEvents(id)).map(
+            (m) => m.content as TaskEventContent,
+          );
         // A adopts its entry's status — not interrupted — and keeps one terminal entry.
-        expect(after(a.id).status).toBe('completed');
-        expect(phases(a.id).map((e) => e.phase)).toEqual(['brief', 'result']);
+        expect((await after(a.id)).status).toBe('completed');
+        expect((await phases(a.id)).map((e) => e.phase)).toEqual(['brief', 'result']);
         // B: failure entry first, then interrupted.
-        expect(after(b.id).status).toBe('interrupted');
-        expect(phases(b.id).map((e) => e.phase)).toEqual(['brief', 'failure']);
-        expect(phases(b.id)[1]).toMatchObject({ status: 'interrupted' });
-        expect(after(c.id).status).toBe('failed');
-        expect(after(r.id).status).toBe('interrupted');
+        expect((await after(b.id)).status).toBe('interrupted');
+        expect((await phases(b.id)).map((e) => e.phase)).toEqual(['brief', 'failure']);
+        expect((await phases(b.id))[1]).toMatchObject({ status: 'interrupted' });
+        expect((await after(c.id)).status).toBe('failed');
+        expect((await after(r.id)).status).toBe('interrupted');
 
         // Reconciliation woke the bot with A, B and C; all end up consumed.
         for (const id of [a.id, b.id, c.id]) {
-          await waitFor(() => (after(id).resultConsumedAt !== null ? true : null), {
+          await waitFor(async () => ((await after(id)).resultConsumedAt !== null ? true : null), {
             label: `task ${id} consumed`,
             timeoutMs: 20_000,
           });
         }
-        expect(wakeRuns(second, conv.id).length).toBeGreaterThan(0);
+        expect((await wakeRuns(second, conv.id)).length).toBeGreaterThan(0);
         const seen = JSON.stringify(second.llm.requestsFor('mock-main').map((q) => q.body));
         expect(seen).toContain('RESULT-A');
         expect(seen).toContain('FAILED-C');
@@ -860,7 +887,7 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
       const first = await boot(home, keystore);
       const bot = await makeBot(first.core, '小艾');
       const conv = await openDirect(first.core, bot.id);
-      const task = seedTask(first.core, {
+      const task = await seedTask(first.core, {
         botId: bot.id,
         conversationId: conv.id,
         title: 'TASK-REQUEUE',
@@ -875,8 +902,8 @@ describe('D75 task recovery (§3.2 修复, §7.4)', () => {
       );
       try {
         const settled = await waitFor(
-          () => {
-            const run = second.core.services.domain!.runs.get(task.id);
+          async () => {
+            const run = await second.core.services.domain!.runs.get(task.id);
             return run !== null && run.status !== 'queued' && run.status !== 'running' ? run : null;
           },
           { label: 're-queued task settled', timeoutMs: 15_000 },
@@ -900,7 +927,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
     const conv = await openDirect(stack.core, bot.id);
     const held = step().expect(isTaskRequest('TASK-USER-INJECT')).hold().replyText('不会到达');
     llm.script('mock-main', [held]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '用户直注',
       instruction: 'TASK-USER-INJECT',
       sourceMessageIds: [],
@@ -912,18 +939,24 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
     });
 
     // 身份从 run 行取（不经过对话轮）：与 inject_task 同一注入路径。
-    const injected = tasksOf(stack).injectById(started.taskId, '顺便看看 README');
+    const injected = await tasksOf(stack).injectById(started.taskId, '顺便看看 README');
     expect(injected.delivery).toBe('delivered');
-    const phases = entries(stack, started.taskId);
+    const phases = await entries(stack, started.taskId);
     expect(phases.map((e) => e.phase)).toEqual(['brief', 'inject']);
     expect(phases[1]).toMatchObject({ delivery: 'delivered', text: '顺便看看 README' });
     // 直注不产生对话消息：条目是 Bot 私有的 task_event，可见消息里没有它。
-    const visible = domain(stack).messages.listVisible(conv.id, { limit: 100 });
+    const visible = await domain(stack).messages.listVisible(conv.id, { limit: 100 });
     expect(
       visible.some((m) => 'text' in m.content && m.content.text.includes('顺便看看 README')),
     ).toBe(false);
     held.release();
     llm.releaseAll();
+    await waitRun(
+      stack,
+      started.taskId,
+      ['completed', 'failed', 'cancelled', 'interrupted'],
+      'inject task settled',
+    );
   }, 30_000);
 
   it('injectById：终态任务拒绝（RUN_ALREADY_FINISHED）；任务不存在 / 非 task loop → NOT_FOUND', async () => {
@@ -935,22 +968,19 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       step().expect(isTaskRequest('TASK-INJECT-DONE')).replyText('DONE'),
       step().expect(isWakeRequest).replyText('好'),
     ]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '已完成',
       instruction: 'TASK-INJECT-DONE',
       sourceMessageIds: [],
       writes: false,
     });
     await waitRun(stack, started.taskId, ['completed'], 'task completed');
-    try {
-      tasksOf(stack).injectById(started.taskId, '晚了一步');
-      expect.unreachable('终态任务必须拒绝');
-    } catch (error) {
-      expect((error as { code?: string }).code).toBe('RUN_ALREADY_FINISHED');
-    }
+    await expect(tasksOf(stack).injectById(started.taskId, '晚了一步')).rejects.toMatchObject({
+      code: 'RUN_ALREADY_FINISHED',
+    });
     // 任务 id 不存在 → NOT_FOUND（对话轮身份 run_turn_1 只是伪 identity，无 runs 行）。
-    expect(() => tasksOf(stack).injectById('run_missing', 'x')).toThrow(/找不到任务/);
-    expect(() => tasksOf(stack).injectById('run_turn_1', 'x')).toThrow(/找不到任务/);
+    await expect(tasksOf(stack).injectById('run_missing', 'x')).rejects.toThrow(/找不到任务/);
+    await expect(tasksOf(stack).injectById('run_turn_1', 'x')).rejects.toThrow(/找不到任务/);
   }, 30_000);
 
   it('injectById 附件直注：运行中 steer 携附件元数据并 claim 到注入条目，模型收到 image blocks', async () => {
@@ -967,7 +997,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
 
     const held = step().expect(isTaskRequest('TASK-INJECT-ATTACH')).hold().replyText('不会到达');
     llm.script('mock-main', [held, step().replyText('收到附件')]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '附件直注',
       instruction: 'TASK-INJECT-ATTACH',
       sourceMessageIds: [],
@@ -978,7 +1008,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       label: 'task request held',
     });
 
-    const injected = tasksOf(stack).injectById(started.taskId, '顺便看看这张图', [
+    const injected = await tasksOf(stack).injectById(started.taskId, '顺便看看这张图', [
       att.attachment.id,
     ]);
     expect(injected.delivery).toBe('delivered');
@@ -1005,7 +1035,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       ids: [att.attachment.id],
     })) as { statuses: Array<{ id: string; state: string }> };
     expect(status.statuses[0]).toEqual({ id: att.attachment.id, state: 'sent' });
-    const view = tasksOf(stack).view(started.taskId);
+    const view = await tasksOf(stack).view(started.taskId);
     expect(view?.injects[0]?.attachments).toEqual([
       {
         id: att.attachment.id,
@@ -1048,7 +1078,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
     llm.script('mock-main', [
       step().expect(isTaskRequest('TASK-INJECT-GUARD')).hold().replyText('不会到达'),
     ]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '附件校验',
       instruction: 'TASK-INJECT-GUARD',
       sourceMessageIds: [],
@@ -1078,6 +1108,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     stack.llm.releaseAll();
+    await waitRun(stack, started.taskId, ['completed'], 'guard task completed');
   }, 30_000);
 
   it('未启动任务的附件直注：入简报 <later_instructions>（附件行），启动时图片进视觉通道', async () => {
@@ -1094,7 +1125,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
         bytesBase64: 'aGVsbG8=',
       })) as { attachment: { id: string } };
       const runs = domain(first).runs;
-      const task = runs.create({
+      const task = await runs.create({
         botId: bot.id,
         conversationId: conv.id,
         loopType: 'task',
@@ -1104,7 +1135,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
         taskWrites: false,
         originRunId: 'run_turn_old',
       });
-      domain(first).messages.appendTaskEvent({
+      await domain(first).messages.appendTaskEvent({
         conversationId: conv.id,
         ownerBotId: bot.id,
         taskId: task.id,
@@ -1113,22 +1144,24 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
         title: 'TASK-INJECT-BRIEF',
         writes: false,
       });
-      const injected = tasksOf(first).injectById(task.id, '再补一张截图', [att.attachment.id]);
+      const injected = await tasksOf(first).injectById(task.id, '再补一张截图', [
+        att.attachment.id,
+      ]);
       expect(injected.delivery).toBe('delivered');
       await first.close();
 
       const second = await boot(home, keystore, (llm) =>
         llm.script('mock-main', [
-          step().expect(isTaskRequest('TASK-INJECT-BRIEF')).replyToolCall('skip_reply', { reason: 'x' }),
+          step()
+            .expect(isTaskRequest('TASK-INJECT-BRIEF'))
+            .replyToolCall('skip_reply', { reason: 'x' }),
         ]),
       );
       try {
         await waitFor(
-          () => {
-            const run = second.core.services.domain!.runs.get(task.id);
-            return run !== null && run.status !== 'queued' && run.status !== 'running'
-              ? run
-              : null;
+          async () => {
+            const run = await second.core.services.domain!.runs.get(task.id);
+            return run !== null && run.status !== 'queued' && run.status !== 'running' ? run : null;
           },
           { label: 'brief-attachment task settled', timeoutMs: 15_000 },
         );
@@ -1161,7 +1194,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
 
     const held = step().expect(isTaskRequest('TASK-INJECT-EDGE')).hold().replyText('不会到达');
     llm.script('mock-main', [held, step().replyText('收到')]);
-    const started = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const started = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '附件边界',
       instruction: 'TASK-INJECT-EDGE',
       sourceMessageIds: [],
@@ -1174,7 +1207,7 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
 
     // 重复 id：去重后同一附件只 claim 一次，不触发「已被占用」自毁。
     const dup = await upload('dup.png');
-    const injected = tasksOf(stack).injectById(started.taskId, '同一张图说两遍', [
+    const injected = await tasksOf(stack).injectById(started.taskId, '同一张图说两遍', [
       dup.attachment.id,
       dup.attachment.id,
     ]);
@@ -1182,14 +1215,14 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
 
     // 纯附件（text 空）注入：steer 文本只有附件行。
     const pure = await upload('pure.png');
-    const pureInject = tasksOf(stack).injectById(started.taskId, '', [pure.attachment.id]);
+    const pureInject = await tasksOf(stack).injectById(started.taskId, '', [pure.attachment.id]);
     expect(pureInject.delivery).toBe('delivered');
 
     // >4 张：视觉通道只取前 4 张（全部 6 张仍进文本行 / claim）。
     const many = await Promise.all(
       ['1', '2', '3', '4', '5', '6'].map((n) => upload(`many-${n}.png`)),
     );
-    const manyInject = tasksOf(stack).injectById(started.taskId, '六张图', [
+    const manyInject = await tasksOf(stack).injectById(started.taskId, '六张图', [
       ...many.map((m) => m.attachment.id),
     ]);
     expect(manyInject.delivery).toBe('delivered');
@@ -1200,7 +1233,8 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
     });
     // 放行后的请求体（可能多条，也可能把排队 steer 合并进一条）：视觉通道的
     // image block 合计 = 重复 id 1 张 + 纯附件 1 张 + 六张里前 4 张。
-    const afterStart = llm.requestsFor('mock-main')
+    const afterStart = llm
+      .requestsFor('mock-main')
       .slice(1)
       .map((q) => JSON.stringify(q.body))
       .join('');
@@ -1240,17 +1274,25 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
         sourceMessageIds: [],
         writes: false,
       });
-    const a1 = startAs(turnIdentity(bot.id, conv.id, 'run_turn_a1'), 'TASK-BYBOT-A1', '直聊一');
+    const a1 = await startAs(
+      turnIdentity(bot.id, conv.id, 'run_turn_a1'),
+      'TASK-BYBOT-A1',
+      '直聊一',
+    );
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const o1 = startAs(
+    const o1 = await startAs(
       { runId: 'run_turn_o1', botId: other.id, conversationId: otherConv.id, loopType: 'turn' },
       'TASK-BYBOT-O1',
       '别人的',
     );
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const a2 = startAs(turnIdentity(bot.id, conv.id, 'run_turn_a2'), 'TASK-BYBOT-A2', '直聊二');
+    const a2 = await startAs(
+      turnIdentity(bot.id, conv.id, 'run_turn_a2'),
+      'TASK-BYBOT-A2',
+      '直聊二',
+    );
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const p1 = startAs(
+    const p1 = await startAs(
       { runId: 'run_turn_p1', botId: bot.id, conversationId: project.id, loopType: 'turn' },
       'TASK-BYBOT-P1',
       '项目里的',
@@ -1259,16 +1301,16 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       await waitRun(stack, id, ['completed'], `task ${id} completed`);
     }
 
-    const views = tasksOf(stack).listByBotViews(bot.id, 100);
+    const views = await tasksOf(stack).listByBotViews(bot.id, 100);
     // 直聊两条 + 项目一条，跨对话全集；created_at 间隔 5ms → 严格倒序。
     expect(views.map((view) => view.taskId)).toEqual([p1.taskId, a2.taskId, a1.taskId]);
     expect(views.some((view) => view.taskId === o1.taskId)).toBe(false);
     // limit 截断取最新。
-    const limited = tasksOf(stack).listByBotViews(bot.id, 2);
+    const limited = await tasksOf(stack).listByBotViews(bot.id, 2);
     expect(limited.map((view) => view.taskId)).toEqual([p1.taskId, a2.taskId]);
     // 其它 Bot 只看到自己的。
-    expect(tasksOf(stack).listByBotViews(other.id, 100).map((view) => view.taskId)).toEqual([
-      o1.taskId,
-    ]);
+    expect((await tasksOf(stack).listByBotViews(other.id, 100)).map((view) => view.taskId)).toEqual(
+      [o1.taskId],
+    );
   }, 30_000);
 });

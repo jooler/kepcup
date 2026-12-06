@@ -13,6 +13,7 @@ import {
   type RemoteAnchorState,
   type RpcMethodSpec,
 } from '@kepcup/shared';
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
@@ -93,9 +94,12 @@ class FakeRelayClient implements RelayClientLike {
 
   reopen(): void {}
 
-  /** 测试：注入一帧 viewer → anchor。 */
-  inject(envelope: RelayEnvelope): void {
-    this.options.onFrame(envelope);
+  /** 测试：注入一帧 viewer → anchor。帧处理现在是异步链，等它跑完再断言。 */
+  async inject(envelope: RelayEnvelope): Promise<void> {
+    await this.options.onFrame(envelope);
+    // 帧处理链只有微任务（适配器把同步 SQLite 包成 Promise）；测试用假定时器，
+    // 这里不能 setTimeout，只把微任务队列跑空。
+    for (let i = 0; i < 16; i += 1) await Promise.resolve();
   }
 }
 
@@ -121,22 +125,23 @@ function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
     key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
   });
   runMigrations(db, migrationsUrl('main'));
+  const data = createSqliteDatabase(db);
   let now = 1_800_000_000_000;
   const clock = { now: () => now, advance: (ms: number) => void (now += ms) };
   const events = createEventBus<CoreEventsMap>();
-  const settings = new SettingsService(db, clock);
+  const settings = new SettingsService(data, clock);
   const secrets = new SecretsService({
-    db,
+    db: data,
     masterKey: Buffer.alloc(32, 3),
     clock,
     logger: fakeLogger,
   });
-  const audit = new AuditService({ db, clock });
+  const audit = new AuditService({ db: data, clock });
   sentFrames = [];
   FakeRelayClient.instances.length = 0;
 
   const hub = new RemoteHub({
-    db,
+    db: data,
     secrets,
     settings,
     events,
@@ -167,8 +172,8 @@ function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
   };
 }
 
-function enableRemote(rig: HubRig, relayUrl = 'wss://remote.kepcup.com'): void {
-  rig.hub.configSet({ enabled: true, relayUrl });
+async function enableRemote(rig: HubRig, relayUrl = 'wss://remote.kepcup.com'): Promise<void> {
+  await rig.hub.configSet({ enabled: true, relayUrl });
 }
 
 /** 假 viewer：按 PWA 契约构造 / 解析帧（真 codec，role=viewer）。 */
@@ -224,10 +229,12 @@ class FakeViewer {
   }
 
   /** 走完配对（真 hub），返回设备行。 */
-  pairThrough(rig: HubRig): { offer: ReturnType<RemoteHub['createPairing']>; code: Buffer } {
-    const offer = rig.hub.createPairing();
+  async pairThrough(
+    rig: HubRig,
+  ): Promise<{ offer: Awaited<ReturnType<RemoteHub['createPairing']>>; code: Buffer }> {
+    const offer = await rig.hub.createPairing();
     const code = Buffer.from(offer.url.split(',')[2]!, 'base64url');
-    rig.relay.inject({
+    await rig.relay.inject({
       v: 1,
       sid: offer.sessionId,
       type: 'pairing',
@@ -243,8 +250,8 @@ class FakeViewer {
         auth: this.requestAuth(code),
       },
     });
-    const pending = rig.hub.status().pendingPairing[0]!;
-    rig.hub.confirmPairing(pending.requestId, true);
+    const pending = (await rig.hub.status()).pendingPairing[0]!;
+    await rig.hub.confirmPairing(pending.requestId, true);
     const accept = sentFrames
       .map((frame) => frame.data)
       .find((data) => (data as { kind?: string } | undefined)?.kind === 'accept') as {
@@ -260,28 +267,32 @@ class FakeViewer {
     return { offer, code };
   }
 
-  helloThrough(rig: HubRig): void {
-    rig.relay.inject(this.seal('hello', { token: this.token, ts: 1 })[0]!);
+  async helloThrough(rig: HubRig): Promise<void> {
+    await await rig.relay.inject(this.seal('hello', { token: this.token, ts: 1 })[0]!);
   }
 }
 
 describe('remote hub: config & status', () => {
-  it('disabled by default: no connection; enable alone stays idle (on-demand relay)', () => {
+  it('disabled by default: no connection; enable alone stays idle (on-demand relay)', async () => {
     // 按需连接（运营成本，2026-10 修订）：开关只是权限门槛，不再一开就常驻连接
     //（原实现 24/7 与中转空转）。出配对码（连接手机开窗）才算「有用」。
     const rig = makeHub();
-    expect(rig.hub.status()).toMatchObject({ enabled: false, anchor: 'off', sessionId: null });
+    expect(await rig.hub.status()).toMatchObject({
+      enabled: false,
+      anchor: 'off',
+      sessionId: null,
+    });
     expect(FakeRelayClient.instances).toHaveLength(0);
 
-    enableRemote(rig);
-    const status = rig.hub.status();
+    await enableRemote(rig);
+    const status = await rig.hub.status();
     expect(status.enabled).toBe(true);
     expect(status.anchor).toBe('idle');
     expect(status.sessionId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(FakeRelayClient.instances).toHaveLength(0);
 
-    const offer = rig.hub.createPairing();
-    expect(rig.hub.status().anchor).toBe('online');
+    const offer = await rig.hub.createPairing();
+    expect((await rig.hub.status()).anchor).toBe('online');
     expect(rig.relay.url).toBe(`wss://remote.kepcup.com/ws/${offer.sessionId}?role=anchor`);
   });
 
@@ -289,14 +300,14 @@ describe('remote hub: config & status', () => {
     vi.useFakeTimers();
     try {
       const rig = makeHub();
-      enableRemote(rig);
+      await enableRemote(rig);
       const viewer = new FakeViewer();
-      viewer.pairThrough(rig);
+      await viewer.pairThrough(rig);
       expect(rig.relay.state).toBe('online');
       // confirm 后码已消耗、hello 未到：驻留窗覆盖 done → hello 自举间隙，
       // 到点仍无设备上线即断开（不无限续期）。
       await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS + 1_000);
-      expect(rig.hub.status().anchor).toBe('idle');
+      expect((await rig.hub.status()).anchor).toBe('idle');
       expect(rig.relay.state).toBe('off');
     } finally {
       vi.useRealTimers();
@@ -307,23 +318,23 @@ describe('remote hub: config & status', () => {
     vi.useFakeTimers();
     try {
       const rig = makeHub();
-      enableRemote(rig);
+      await enableRemote(rig);
       const viewer = new FakeViewer();
-      viewer.pairThrough(rig);
-      viewer.helloThrough(rig);
-      expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
-      rig.relay.inject({
+      await viewer.pairThrough(rig);
+      await viewer.helloThrough(rig);
+      expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
+      await rig.relay.inject({
         v: 1,
-        sid: rig.hub.status().sessionId!,
+        sid: (await rig.hub.status()).sessionId!,
         type: 'signal',
         n: 0,
         info: { kind: 'viewer_left', did: viewer.did },
       });
       await vi.advanceTimersByTimeAsync(6_000);
-      expect(rig.hub.status().onlineDeviceIds).toEqual([]); // viewer_left 宽限过完
+      expect((await rig.hub.status()).onlineDeviceIds).toEqual([]); // viewer_left 宽限过完
       expect(rig.relay.state).toBe('online'); // 驻留窗内连接仍在（PWA 刷新能直接回来）
       await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS);
-      expect(rig.hub.status().anchor).toBe('idle');
+      expect((await rig.hub.status()).anchor).toBe('idle');
       expect(rig.relay.state).toBe('off');
     } finally {
       vi.useRealTimers();
@@ -336,26 +347,26 @@ describe('remote hub: config & status', () => {
     vi.useFakeTimers();
     try {
       const rig = makeHub();
-      enableRemote(rig);
-      rig.hub.createPairing();
+      await enableRemote(rig);
+      await rig.hub.createPairing();
       expect(rig.relay.state).toBe('online');
       rig.clock.advance(5 * 60 * 1000 + 1_000); // PAIRING_TTL_MS（hasActiveOffer 过期）
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1_000); // #offerTimer 到点
       expect(rig.relay.state).toBe('online'); // 先进驻留窗（扫得晚一点仍可用）
       await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS + 1_000);
-      expect(rig.hub.status().anchor).toBe('idle');
+      expect((await rig.hub.status()).anchor).toBe('idle');
       expect(rig.relay.state).toBe('off');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('开关关闭后 confirm 拒绝（INVALID_STATE），不登记设备', () => {
+  it('开关关闭后 confirm 拒绝（INVALID_STATE），不登记设备', async () => {
     const rig = makeHub();
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    const offer = rig.hub.createPairing();
-    rig.relay.inject({
+    const offer = await rig.hub.createPairing();
+    await rig.relay.inject({
       v: 1,
       sid: offer.sessionId,
       type: 'pairing',
@@ -371,39 +382,39 @@ describe('remote hub: config & status', () => {
         auth: viewer.requestAuth(Buffer.from(offer.url.split(',')[2]!, 'base64url')),
       },
     });
-    rig.hub.configSet({ enabled: false });
-    expect(() =>
-      rig.hub.confirmPairing(rig.hub.status().pendingPairing[0]!.requestId, true),
-    ).toThrow('远程遥控未开启');
-    expect(rig.hub.devices().devices).toHaveLength(0);
+    await rig.hub.configSet({ enabled: false });
+    await expect(
+      rig.hub.confirmPairing((await rig.hub.status()).pendingPairing[0]!.requestId, true),
+    ).rejects.toThrow('远程遥控未开启');
+    expect((await rig.hub.devices()).devices).toHaveLength(0);
   });
 
-  it('sessionId is stable across config resyncs (persisted in secrets)', () => {
+  it('sessionId is stable across config resyncs (persisted in secrets)', async () => {
     const rig = makeHub();
-    enableRemote(rig);
-    const first = rig.hub.status().sessionId;
+    await enableRemote(rig);
+    const first = (await rig.hub.status()).sessionId;
     void rig.hub.syncConfig();
-    expect(rig.hub.status().sessionId).toBe(first);
+    expect((await rig.hub.status()).sessionId).toBe(first);
   });
 
-  it('disabling drops the relay connection and every endpoint', () => {
+  it('disabling drops the relay connection and every endpoint', async () => {
     const rig = makeHub();
-    enableRemote(rig);
-    rig.hub.configSet({ enabled: false });
-    expect(rig.hub.status()).toMatchObject({ enabled: false, anchor: 'off' });
+    await enableRemote(rig);
+    await rig.hub.configSet({ enabled: false });
+    expect(await rig.hub.status()).toMatchObject({ enabled: false, anchor: 'off' });
   });
 });
 
 describe('remote hub: pairing state machine', () => {
-  it('full pairing round-trip: request → confirm → accept + sealed done with token', () => {
+  it('full pairing round-trip: request → confirm → accept + sealed done with token', async () => {
     const rig = makeHub();
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    const { offer } = viewer.pairThrough(rig);
+    const { offer } = await viewer.pairThrough(rig);
 
     expect(offer.url).toContain('#pair=');
     expect(offer.url).toContain(offer.sessionId);
-    const device = rig.hub.devices().devices[0]!;
+    const device = (await rig.hub.devices()).devices[0]!;
     expect(device).toMatchObject({
       deviceId: viewer.did,
       name: viewer.deviceName,
@@ -420,7 +431,7 @@ describe('remote hub: pairing state machine', () => {
     // 配对码一次性：offer 消耗后同一码的新请求被拒。
     const replay = new FakeViewer();
     replay.did = viewer.did;
-    rig.relay.inject({
+    await rig.relay.inject({
       v: 1,
       sid: offer.sessionId,
       type: 'pairing',
@@ -436,15 +447,15 @@ describe('remote hub: pairing state machine', () => {
         auth: viewer.requestAuth(Buffer.from(offer.url.split(',')[2]!, 'base64url')),
       },
     });
-    expect(rig.hub.status().pendingPairing).toHaveLength(0);
+    expect((await rig.hub.status()).pendingPairing).toHaveLength(0);
   });
 
-  it('bad pairing-code HMAC → rejected with bad_code, no pending entry', () => {
+  it('bad pairing-code HMAC → rejected with bad_code, no pending entry', async () => {
     const rig = makeHub();
-    enableRemote(rig);
-    const offer = rig.hub.createPairing();
+    await enableRemote(rig);
+    const offer = await rig.hub.createPairing();
     const viewer = new FakeViewer();
-    rig.relay.inject({
+    await rig.relay.inject({
       v: 1,
       sid: offer.sessionId,
       type: 'pairing',
@@ -460,23 +471,23 @@ describe('remote hub: pairing state machine', () => {
         auth: viewer.requestAuth(randomBytes(16)),
       },
     });
-    expect(rig.hub.status().pendingPairing).toHaveLength(0);
+    expect((await rig.hub.status()).pendingPairing).toHaveLength(0);
     const reject = sentFrames.find(
       (frame) => (frame.data as { kind?: string } | undefined)?.kind === 'reject',
     );
     expect(reject?.data).toMatchObject({ kind: 'reject', reason: 'bad_code' });
   });
 
-  it('同设备重复请求替换旧 pending（手机端保活重发不重复出卡）', () => {
+  it('同设备重复请求替换旧 pending（手机端保活重发不重复出卡）', async () => {
     // 真机回归钉（2026-10）：手机端等待确认期间每 5s 重发 pairing.request（自愈
     // 中转丢帧），桌面侧必须同设备去重——确认卡永远只出一张，且确认走标准路径。
     const rig = makeHub();
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    const offer = rig.hub.createPairing();
+    const offer = await rig.hub.createPairing();
     const code = Buffer.from(offer.url.split(',')[2]!, 'base64url');
-    const injectRequest = (): void =>
-      rig.relay.inject({
+    const injectRequest = async (): Promise<void> => {
+      await rig.relay.inject({
         v: 1,
         sid: offer.sessionId,
         type: 'pairing',
@@ -492,25 +503,25 @@ describe('remote hub: pairing state machine', () => {
           auth: viewer.requestAuth(code),
         },
       });
-    injectRequest();
-    injectRequest();
-    injectRequest();
-    expect(rig.hub.status().pendingPairing).toHaveLength(1);
-    rig.hub.confirmPairing(rig.hub.status().pendingPairing[0]!.requestId, true);
-    expect(rig.hub.devices().devices[0]).toMatchObject({ deviceId: viewer.did });
+    };
+    // 三帧并发注入（真机是重发）：保留「确认卡只出一张」的并发语义。
+    await Promise.all([injectRequest(), injectRequest(), injectRequest()]);
+    expect((await rig.hub.status()).pendingPairing).toHaveLength(1);
+    await rig.hub.confirmPairing((await rig.hub.status()).pendingPairing[0]!.requestId, true);
+    expect((await rig.hub.devices()).devices[0]).toMatchObject({ deviceId: viewer.did });
   });
 
-  it('decline → reject frame; unknown request id → gone', () => {
+  it('decline → reject frame; unknown request id → gone', async () => {
     const rig = makeHub();
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    const { offer } = viewer.pairThrough(rig);
+    const { offer } = await viewer.pairThrough(rig);
     // pairThrough 已消耗 offer；再出一张码走拒绝路径。
     void offer;
     const second = new FakeViewer();
-    const offer2 = rig.hub.createPairing();
+    const offer2 = await rig.hub.createPairing();
     const code = Buffer.from(offer2.url.split(',')[2]!, 'base64url');
-    rig.relay.inject({
+    await rig.relay.inject({
       v: 1,
       sid: offer2.sessionId,
       type: 'pairing',
@@ -526,20 +537,20 @@ describe('remote hub: pairing state machine', () => {
         auth: second.requestAuth(code),
       },
     });
-    const requestId = rig.hub.status().pendingPairing[0]!.requestId;
-    expect(rig.hub.confirmPairing(requestId, false).status).toBe('declined');
+    const requestId = (await rig.hub.status()).pendingPairing[0]!.requestId;
+    expect((await rig.hub.confirmPairing(requestId, false)).status).toBe('declined');
     const reject = sentFrames
       .map((frame) => frame.data)
       .find((data) => (data as { kind?: string } | undefined)?.kind === 'reject') as {
       reason: string;
     };
     expect(reject.reason).toBe('declined');
-    expect(rig.hub.confirmPairing('req_nonexistent', true).status).toBe('gone');
+    expect((await rig.hub.confirmPairing('req_nonexistent', true)).status).toBe('gone');
   });
 });
 
 describe('remote hub: reconnect & routing', () => {
-  function makeRigWithEcho(): { rig: HubRig; viewer: FakeViewer } {
+  async function makeRigWithEcho(): Promise<{ rig: HubRig; viewer: FakeViewer }> {
     const rig = makeHub({
       'test.echo': {
         input: z.any(),
@@ -547,32 +558,35 @@ describe('remote hub: reconnect & routing', () => {
         handle: async (input) => ({ pong: true, input }),
       } as unknown as RpcMethodSpec,
     });
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    viewer.pairThrough(rig);
+    await viewer.pairThrough(rig);
     return { rig, viewer };
   }
 
-  it('hello with valid token brings the device online (deviceChanged event)', () => {
-    const { rig, viewer } = makeRigWithEcho();
+  it('hello with valid token brings the device online (deviceChanged event)', async () => {
+    const { rig, viewer } = await makeRigWithEcho();
     const seen: string[] = [];
     // 事件经由 hub 扇出总线；online 事件在内部 emit，这里用 status 断言 + 事件探针。
-    viewer.helloThrough(rig);
-    expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
-    expect(rig.hub.devices().devices[0]).toMatchObject({ deviceId: viewer.did, online: true });
+    await viewer.helloThrough(rig);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
+    expect((await rig.hub.devices()).devices[0]).toMatchObject({
+      deviceId: viewer.did,
+      online: true,
+    });
     void seen;
   });
 
-  it('hello 建立端点时推送 core.status 快照（手机 App 启动门槛依赖它）', () => {
+  it('hello 建立端点时推送 core.status 快照（手机 App 启动门槛依赖它）', async () => {
     // 真机回归钉（2026-10 用户实测）：手机配对成功后永远停在「核心服务启动中」——
     // App 等 core.status 事件才开始加载，而扇出只在状态「变化」时发生，core 早已
     // ready 的情况下远程端点永远等不到首帧。本地通道绑定时推快照（pushStatusTo），
     // 远程端点必须同款契约。
-    const { rig, viewer } = makeRigWithEcho();
+    const { rig, viewer } = await makeRigWithEcho();
     // 真手机 done 落地即重建 codec（入站窗口从零开，ws-transport #onPairingDone）；
     // fixture 不同步重建的话，endpoint 的 n=0 首帧会被 done 的旧窗口判成重放。
-    viewer.codec = new FrameCodec(viewer.keys!, rig.hub.status().sessionId!, 'viewer');
-    viewer.helloThrough(rig);
+    viewer.codec = new FrameCodec(viewer.keys!, (await rig.hub.status()).sessionId!, 'viewer');
+    await viewer.helloThrough(rig);
     const pushed = sentFrames
       .filter((frame) => frame.type === 'rpc')
       .map((frame) => viewer.open(frame) as { m?: string; a?: unknown[] })
@@ -580,36 +594,38 @@ describe('remote hub: reconnect & routing', () => {
     expect(pushed?.a?.[0]).toEqual({ status: 'ready' });
   });
 
-  it('hello from an unknown device is ignored (no endpoint, no leak)', () => {
-    const { rig, viewer } = makeRigWithEcho();
+  it('hello from an unknown device is ignored (no endpoint, no leak)', async () => {
+    const { rig, viewer } = await makeRigWithEcho();
     const rogue = new FakeViewer();
     rogue.codec = viewer.codec;
     // rogue 的 did 没有设备行：无从解密，忽略。
-    rig.relay.inject({
+    await rig.relay.inject({
       ...rogue.seal('hello', { token: 'x', ts: 1 })[0]!,
       did: rogue.did,
     });
-    expect(rig.hub.status().onlineDeviceIds).toEqual([]);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([]);
   });
 
   it('reconnect with continued counters re-boots the endpoint (counters adopted)', async () => {
-    const { rig, viewer } = makeRigWithEcho();
-    viewer.helloThrough(rig);
-    expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
+    const { rig, viewer } = await makeRigWithEcho();
+    await viewer.helloThrough(rig);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
     // 先跑一轮 rpc：anchor 出站计数 +1（响应 n=0），viewer 入站窗口 highest=0。
     let before = sentFrames.length;
-    rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [0], i: 'r0' })[0]!);
+    await rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [0], i: 'r0' })[0]!);
     await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
     // viewer 页面刷新：新 codec + 出站计数续号（真 viewer 的 restoreOutbound 语义）。
-    const fresh = new FrameCodec(viewer.keys!, rig.hub.status().sessionId!, 'viewer');
+    const fresh = new FrameCodec(viewer.keys!, (await rig.hub.status()).sessionId!, 'viewer');
     fresh.restoreOutbound(viewer.codec!.outboundCounter);
-    rig.relay.inject(fresh.seal('hello', { token: viewer.token, ts: 2 }, { did: viewer.did })[0]!);
+    await rig.relay.inject(
+      fresh.seal('hello', { token: viewer.token, ts: 2 }, { did: viewer.did })[0]!,
+    );
     // 续号的 hello 不被旧窗口判成 REPLAY：端点重建后照常在线。
-    expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
     // 重建后 RPC 仍可用，且 anchor 出站计数被移植（续号不归零）——响应能被刷新前
     // 的旧 viewer codec 解开（审查修复 P0 的回归钉：归零实现下这条会 REPLAY）。
     before = sentFrames.length;
-    rig.relay.inject(
+    await rig.relay.inject(
       fresh.seal('rpc', { t: 'q', m: 'test.echo', a: [1], i: 'r1' }, { did: viewer.did })[0]!,
     );
     await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
@@ -618,29 +634,29 @@ describe('remote hub: reconnect & routing', () => {
   });
 
   it('a replayed captured hello is rejected by the adopted window (no re-bootstrap)', async () => {
-    const { rig, viewer } = makeRigWithEcho();
+    const { rig, viewer } = await makeRigWithEcho();
     const hello = viewer.seal('hello', { token: viewer.token, ts: 1 })[0]!;
-    rig.relay.inject(hello);
-    expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
+    await rig.relay.inject(hello);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
     // 中转重放同一条捕获的 hello（同 n）：被移植后的入站窗口判 REPLAY，静默忽略
     //（审查修复 P1：原实现重建端点会清空窗口，同一条 hello 可无限重放）。
-    rig.relay.inject(hello);
-    rig.relay.inject(hello);
-    expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
+    await rig.relay.inject(hello);
+    await rig.relay.inject(hello);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
     // 端点未被重置打断：后续 rpc（计数继续）照常可用。
     const before = sentFrames.length;
-    rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [2], i: 'r2' })[0]!);
+    await rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [2], i: 'r2' })[0]!);
     await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
     const echo = sentFrames.find((frame) => frame.type === 'rpc' && frame.rid === 'r2')!;
     expect(viewer.open(echo).r).toMatchObject({ pong: true, input: 2 });
   });
 
   it('rpc round-trip: directed response carries did + rid', async () => {
-    const { rig, viewer } = makeRigWithEcho();
-    viewer.helloThrough(rig);
+    const { rig, viewer } = await makeRigWithEcho();
+    await viewer.helloThrough(rig);
     const before = sentFrames.length;
     // birpc v4 线格式：请求 {t:'q', m, a:[input], i}；响应 {t:'s', i, r}。
-    rig.relay.inject(
+    await rig.relay.inject(
       viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [{ hello: '桌面' }], i: 'req7' })[0]!,
     );
     await vi.waitFor(() => {
@@ -658,8 +674,8 @@ describe('remote hub: reconnect & routing', () => {
   it('plain events broadcast; run.progress coalesced to ≤10Hz keeping the latest', async () => {
     vi.useFakeTimers();
     try {
-      const { rig, viewer } = makeRigWithEcho();
-      viewer.helloThrough(rig);
+      const { rig, viewer } = await makeRigWithEcho();
+      await viewer.helloThrough(rig);
       const before = sentFrames.length;
       rig.emit('message.created', { conversationId: 'conv_1', message: { id: 'm1' } } as never);
       expect(
@@ -689,8 +705,8 @@ describe('remote hub: reconnect & routing', () => {
   it('run.progress coalescing keeps the narration when a toolName frame follows it (D148)', async () => {
     vi.useFakeTimers();
     try {
-      const { rig, viewer } = makeRigWithEcho();
-      viewer.helloThrough(rig);
+      const { rig, viewer } = await makeRigWithEcho();
+      await viewer.helloThrough(rig);
       const from = sentFrames.length;
       // toolcall_start 发状态句，紧跟 tool_execution_start 的 toolName 帧。
       rig.emit('run.progress', {
@@ -716,52 +732,55 @@ describe('remote hub: reconnect & routing', () => {
     vi.useFakeTimers();
     try {
       // (a) 宽限期内到点的 viewer_left：清端点，设备回到离线
-      const { rig, viewer } = makeRigWithEcho();
-      viewer.helloThrough(rig);
-      expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]);
-      rig.relay.inject({
+      const { rig, viewer } = await makeRigWithEcho();
+      await viewer.helloThrough(rig);
+      expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]);
+      await rig.relay.inject({
         v: 1,
-        sid: rig.hub.status().sessionId!,
+        sid: (await rig.hub.status()).sessionId!,
         type: 'signal',
         n: 0,
         info: { kind: 'viewer_left', did: viewer.did },
       });
       await vi.advanceTimersByTimeAsync(4_000);
-      expect(rig.hub.status().onlineDeviceIds).toEqual([viewer.did]); // 宽限内还在线
+      expect((await rig.hub.status()).onlineDeviceIds).toEqual([viewer.did]); // 宽限内还在线
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(rig.hub.status().onlineDeviceIds).toEqual([]); // 宽限过完，端点已清
-      expect(rig.hub.devices().devices[0]).toMatchObject({ deviceId: viewer.did, online: false });
+      expect((await rig.hub.status()).onlineDeviceIds).toEqual([]); // 宽限过完，端点已清
+      expect((await rig.hub.devices()).devices[0]).toMatchObject({
+        deviceId: viewer.did,
+        online: false,
+      });
 
       // (b) 宽限期内该 did 来了新帧（重连竞态）：取消清理
-      const { rig: rig2, viewer: viewer2 } = makeRigWithEcho();
+      const { rig: rig2, viewer: viewer2 } = await makeRigWithEcho();
       viewer2.helloThrough(rig2);
       rig2.relay.inject({
         v: 1,
-        sid: rig2.hub.status().sessionId!,
+        sid: (await rig2.hub.status()).sessionId!,
         type: 'signal',
         n: 0,
         info: { kind: 'viewer_left', did: viewer2.did },
       });
       // 迟到的旧 socket close 之后，同 did 的 hello（新连接）先到——计数续号
       //（真 viewer 的重连语义，见上方 adopted 用例）。
-      const fresh = new FrameCodec(viewer2.keys!, rig2.hub.status().sessionId!, 'viewer');
+      const fresh = new FrameCodec(viewer2.keys!, (await rig2.hub.status()).sessionId!, 'viewer');
       fresh.restoreOutbound(viewer2.codec!.outboundCounter);
       rig2.relay.inject(
         fresh.seal('hello', { token: viewer2.token, ts: 2 }, { did: viewer2.did })[0]!,
       );
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(rig2.hub.status().onlineDeviceIds).toEqual([viewer2.did]); // 未被误杀
+      expect((await rig2.hub.status()).onlineDeviceIds).toEqual([viewer2.did]); // 未被误杀
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('revoke kicks the endpoint and clears token hash + key; reconnect refused', () => {
-    const { rig, viewer } = makeRigWithEcho();
-    viewer.helloThrough(rig);
-    const device: PairedDevice = rig.hub.revokeDevice(viewer.did);
+  it('revoke kicks the endpoint and clears token hash + key; reconnect refused', async () => {
+    const { rig, viewer } = await makeRigWithEcho();
+    await viewer.helloThrough(rig);
+    const device: PairedDevice = await rig.hub.revokeDevice(viewer.did);
     expect(device.revokedAt).not.toBeNull();
-    expect(rig.hub.status().onlineDeviceIds).toEqual([]);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([]);
     expect(sentFrames.some((frame) => frame.type === 'kick' && frame.did === viewer.did)).toBe(
       true,
     );
@@ -772,8 +791,8 @@ describe('remote hub: reconnect & routing', () => {
     expect(row.token_hash).toBeNull();
     expect(row.revoked_at).not.toBeNull();
     // 撤销后 hello：密钥已删，无从解密 → 端点不上线。
-    viewer.helloThrough(rig);
-    expect(rig.hub.status().onlineDeviceIds).toEqual([]);
+    await viewer.helloThrough(rig);
+    expect((await rig.hub.status()).onlineDeviceIds).toEqual([]);
   });
 
   it('remote-originated audit rows carry source remote:{deviceId}', async () => {
@@ -785,7 +804,7 @@ describe('remote hub: reconnect & routing', () => {
         // 远程端点触发一个写审计的方法：经 withRemoteSource 包装后，
         // AuditService.record 的 detail 自动带 source（§5.3）。
         handle: async () => {
-          rigRef!.audit.record(
+          await rigRef!.audit.record(
             { runId: 'run_test', botId: null, conversationId: null, loopType: 'task' },
             'test.remote_action',
             { detail: 'x' },
@@ -795,11 +814,11 @@ describe('remote hub: reconnect & routing', () => {
       } as unknown as RpcMethodSpec,
     });
     rigRef = rig;
-    enableRemote(rig);
+    await enableRemote(rig);
     const viewer = new FakeViewer();
-    viewer.pairThrough(rig);
-    viewer.helloThrough(rig);
-    rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.audited', a: [], i: 'req3' })[0]!);
+    await viewer.pairThrough(rig);
+    await viewer.helloThrough(rig);
+    await rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.audited', a: [], i: 'req3' })[0]!);
     await vi.waitFor(() => {
       const row = rig.db
         .prepare("select detail_json from audit_log where action = 'test.remote_action'")

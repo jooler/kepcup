@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { closeDatabase, openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { migrationTargetVersion, runMigrations } from '../../src/infra/migrate.js';
@@ -33,7 +34,7 @@ function openMainDb(): SqliteDatabase {
 
 function makeRig(): { db: SqliteDatabase; bots: BotsService } {
   const db = openMainDb();
-  return { db, bots: new BotsService(db, clock) };
+  return { db, bots: new BotsService(createSqliteDatabase(db), clock) };
 }
 
 describe('0059 bot.kind migration', () => {
@@ -47,9 +48,9 @@ describe('0059 bot.kind migration', () => {
     closeDatabase(db);
   });
 
-  it('leaves existing / non-interview bots unclassified (NULL)', () => {
+  it('leaves existing / non-interview bots unclassified (NULL)', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '旧写法', bio: '写代码' } });
+    const bot = await bots.create({ identity: { name: '旧写法', bio: '写代码' } });
     expect(bot.kind).toBeNull();
     const row = db.prepare('select kind from bots where id = ?').get(bot.id) as {
       kind: string | null;
@@ -58,57 +59,61 @@ describe('0059 bot.kind migration', () => {
     closeDatabase(db);
   });
 
-  it('读缺少 0059 的库（已跑到 0060 而跳过 0059）：缺列不报错，归为未分类', () => {
+  it('读缺少 0059 的库（已跑到 0060 而跳过 0059）：缺列不报错，归为未分类', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '旧库里的 Bot' } });
+    const bot = await bots.create({ identity: { name: '旧库里的 Bot' } });
     db.exec('alter table bots drop column kind;');
-    expect(bots.get(bot.id)?.kind ?? null).toBeNull();
-    expect(bots.listActive().map((entry) => entry.kind ?? null)).toEqual([null]);
+    expect((await bots.get(bot.id))?.kind ?? null).toBeNull();
+    expect((await bots.listActive()).map((entry) => entry.kind ?? null)).toEqual([null]);
     closeDatabase(db);
   });
 });
 
 describe('BotsService.setKindDuringSetup', () => {
-  it('stores a built-in id and normalizes case', () => {
+  it('stores a built-in id and normalizes case', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '' } }, { interview: true });
-    expect(bots.setKindDuringSetup(bot.id, 'Coding').kind).toBe('coding');
-    expect(bots.setKindDuringSetup(bot.id, ' coding ').kind).toBe('coding');
+    const bot = await bots.create({ identity: { name: '' } }, { interview: true });
+    expect((await bots.setKindDuringSetup(bot.id, 'Coding')).kind).toBe('coding');
+    expect((await bots.setKindDuringSetup(bot.id, ' coding ')).kind).toBe('coding');
     // 模型直接回内置标签时同样归一成稳定 id。
-    expect(bots.setKindDuringSetup(bot.id, '编程与开发').kind).toBe('coding');
-    expect(bots.setKindDuringSetup(bot.id, 'Programming & development').kind).toBe('coding');
+    expect((await bots.setKindDuringSetup(bot.id, '编程与开发')).kind).toBe('coding');
+    expect((await bots.setKindDuringSetup(bot.id, 'Programming & development')).kind).toBe(
+      'coding',
+    );
     closeDatabase(db);
   });
 
-  it('keeps a custom kind as written (after trimming) and rejects an empty one', () => {
+  it('keeps a custom kind as written (after trimming) and rejects an empty one', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '' } }, { interview: true });
-    expect(bots.setKindDuringSetup(bot.id, '  法务  ').kind).toBe('法务');
-    expect(() => bots.setKindDuringSetup(bot.id, '   ')).toThrow(/分类不能为空/);
+    const bot = await bots.create({ identity: { name: '' } }, { interview: true });
+    expect((await bots.setKindDuringSetup(bot.id, '  法务  ')).kind).toBe('法务');
+    await expect(bots.setKindDuringSetup(bot.id, '   ')).rejects.toThrow(/分类不能为空/);
     closeDatabase(db);
   });
 
-  it('rejects kinds over the length limit', () => {
+  it('rejects kinds over the length limit', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '' } }, { interview: true });
-    expect(() => bots.setKindDuringSetup(bot.id, 'x'.repeat(33))).toThrow(/32/);
+    const bot = await bots.create({ identity: { name: '' } }, { interview: true });
+    await expect(bots.setKindDuringSetup(bot.id, 'x'.repeat(33))).rejects.toThrow(/32/);
     closeDatabase(db);
   });
 
-  it('rejects bots that are not in the setup interview', () => {
+  it('rejects bots that are not in the setup interview', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '已成型的' } });
-    expect(() => bots.setKindDuringSetup(bot.id, 'coding')).toThrow(/not in setup interview/);
+    const bot = await bots.create({ identity: { name: '已成型的' } });
+    await expect(bots.setKindDuringSetup(bot.id, 'coding')).rejects.toThrow(
+      /not in setup interview/,
+    );
     closeDatabase(db);
   });
 
-  it('survives finish_setup and is cleared when the bot is deleted', () => {
+  it('survives finish_setup and is cleared when the bot is deleted', async () => {
     const { db, bots } = makeRig();
-    const bot = bots.create({ identity: { name: '' } }, { interview: true });
-    bots.setKindDuringSetup(bot.id, 'coding');
-    expect(bots.finishSetup(bot.id).kind).toBe('coding');
-    bots.markDeleted(bot.id);
-    expect(bots.get(bot.id)?.kind).toBeNull();
+    const bot = await bots.create({ identity: { name: '' } }, { interview: true });
+    await bots.setKindDuringSetup(bot.id, 'coding');
+    expect((await bots.finishSetup(bot.id)).kind).toBe('coding');
+    await bots.markDeleted(bot.id);
+    expect((await bots.get(bot.id))?.kind).toBeNull();
     closeDatabase(db);
   });
 });

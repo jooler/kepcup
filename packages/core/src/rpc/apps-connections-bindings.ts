@@ -62,7 +62,7 @@ export function bindAppsConnectionMethods(
   };
   return {
     'apps.catalog.list': method(z.void(), appsCatalogListOutputSchema, async () => ({
-      entries: connections().catalogEntries(),
+      entries: await connections().catalogEntries(),
     })),
     // 本机连接（todo/local-connector-authoring.md §2.4）：不再受开发者模式门禁；
     // remove 任何时候可用（断开全部连接 → 删条目）；reject = 确认卡上点「取消」。
@@ -70,7 +70,7 @@ export function bindAppsConnectionMethods(
       z.void(),
       appsLocalConnectorsListOutputSchema,
       async () => ({
-        connectors: local().list(),
+        connectors: await local().list(),
       }),
     ),
     'apps.localConnectors.confirm': method(
@@ -116,14 +116,14 @@ export function bindAppsConnectionMethods(
       appsConnectionsSetToolPolicyInputSchema,
       okOutputSchema,
       async (input) => {
-        const { restricted } = connections().setToolPolicy(input);
+        const { restricted } = await connections().setToolPolicy(input);
         if (restricted) {
           // W3：停用 / 免审批改为每次确认——正在用该连接的 Bot 的运行中任务被中断，
           // 重新开始后按新策略审批。
-          const botIds = services.domain?.bots
-            .listAppConnectionHolders(input.connectionId)
-            .map((bot) => bot.id);
-          if (botIds !== undefined && botIds.length > 0) {
+          const holders =
+            (await services.domain?.bots.listAppConnectionHolders(input.connectionId)) ?? [];
+          const botIds = holders.map((bot) => bot.id);
+          if (botIds.length > 0) {
             options.revokeMcp([{ serverId: input.connectionId, toolName: input.toolName, botIds }]);
           }
         }
@@ -133,10 +133,10 @@ export function bindAppsConnectionMethods(
     'apps.connections.grants': method(
       appsConnectionIdInputSchema,
       appsConnectionsGrantsOutputSchema,
-      async (input) => ({ grants: connections().grantsOf(input.connectionId) }),
+      async (input) => ({ grants: await connections().grantsOf(input.connectionId) }),
     ),
     'apps.grants.revoke': method(appsGrantsRevokeInputSchema, okOutputSchema, async (input) => {
-      connections().revokeGrant(input.grantId);
+      await connections().revokeGrant(input.grantId);
       return { ok: true as const };
     }),
     'apps.egressSummary': method(
@@ -145,7 +145,7 @@ export function bindAppsConnectionMethods(
       async (input) => {
         const audit = services.domain?.audit;
         if (audit === undefined) throw new AppError('NOT_IMPLEMENTED', '审计模块未就绪');
-        const { total, refused, recent } = audit.egressTainted(input.botId);
+        const { total, refused, recent } = await audit.egressTainted(input.botId);
         return {
           total,
           refused,
@@ -165,7 +165,7 @@ export function bindAppsConnectionMethods(
       async (input) => {
         const audit = services.domain?.audit;
         if (audit === undefined) throw new AppError('NOT_IMPLEMENTED', '审计模块未就绪');
-        return { deleted: audit.clearEgressTainted(input.botId) };
+        return { deleted: await audit.clearEgressTainted(input.botId) };
       },
     ),
     'apps.tools.approveAfterTest': method(

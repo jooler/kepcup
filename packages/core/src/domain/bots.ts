@@ -20,7 +20,8 @@ import {
   type BotSystemRole,
   type CapabilityEntryRef,
 } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
 import type { PluginDirectory } from './projects.js';
 
@@ -135,13 +136,13 @@ function rowToBot(row: BotRow): Bot {
 
 /** `app_connection_ids` 校验所需的连接目录（`AppConnectionStore` 的子集）。 */
 export interface AppConnectionDirectory {
-  get(connectionId: string): { id: string; connectorId: string } | null;
+  get(connectionId: string): Promise<{ id: string; connectorId: string } | null>;
 }
 
 /** D92 T1a：`markDeleted` 的负责人后盾守卫（lifecycle 先拦，这里兜底）。 */
 export type LeadProjectGuard = (
   botId: string,
-) => Array<{ id: string; title: string | null }> | null;
+) => Promise<Array<{ id: string; title: string | null }> | null>;
 
 /** Bots CRUD. Deleted bots keep a placeholder row (id never reused). */
 export class BotsService {
@@ -153,7 +154,7 @@ export class BotsService {
   #pluginDirectory: PluginDirectory | null = null;
 
   constructor(
-    private readonly db: SqliteDatabase,
+    private readonly db: Database,
     private readonly clock: Clock,
   ) {}
 
@@ -177,7 +178,7 @@ export class BotsService {
    * （自定义 server 的连接走 `mcp_server_ids`，不在此列），且同一 Connector 至多一个。
    * 违反 → `INVALID_INPUT`。
    */
-  #assertAppConnections(ids: readonly string[]): void {
+  async #assertAppConnections(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return;
     const directory = this.#connections;
     if (directory === null) {
@@ -185,7 +186,7 @@ export class BotsService {
     }
     const byConnector = new Map<string, string>();
     for (const id of ids) {
-      const connection = id.startsWith('custom:') ? null : directory.get(id);
+      const connection = id.startsWith('custom:') ? null : await directory.get(id);
       if (connection === null) {
         throw new AppError('INVALID_INPUT', `连接 ${id} 不存在或已删除`, { connectionId: id });
       }
@@ -206,25 +207,28 @@ export class BotsService {
    * 不改 Profile）。幂等；同 Connector 已有另一个连接则替换它（返回被替换的连接 id）。Bot 不存在 /
    * 已删除、连接不存在 → 抛错。
    */
-  grantConnection(botId: string, connectionId: string): { replaced: string[] } {
-    const bot = this.getOrThrow(botId);
+  async grantConnection(botId: string, connectionId: string): Promise<{ replaced: string[] }> {
+    const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
     const directory = this.#connections;
-    const connection = directory?.get(connectionId) ?? null;
+    const connection = (await directory?.get(connectionId)) ?? null;
     if (connection === null || connectionId.startsWith('custom:')) {
       throw new AppError('INVALID_INPUT', `连接 ${connectionId} 不存在或已删除`, { connectionId });
     }
     const current = bot.profile.runtime.app_connection_ids;
-    const replaced = current.filter(
-      (id) => id !== connectionId && directory?.get(id)?.connectorId === connection.connectorId,
-    );
+    const replaced: string[] = [];
+    for (const id of current) {
+      if (id === connectionId) continue;
+      const other = directory === null ? undefined : await directory.get(id);
+      if (other?.connectorId === connection.connectorId) replaced.push(id);
+    }
     if (current.includes(connectionId) && replaced.length === 0) return { replaced: [] };
     const next = [...current.filter((id) => !replaced.includes(id)), connectionId].filter(
       (id, index, all) => all.indexOf(id) === index,
     );
-    this.#writeAppConnectionIds(bot, next);
+    await this.#writeAppConnectionIds(bot, next);
     return { replaced };
   }
 
@@ -232,9 +236,9 @@ export class BotsService {
    * D105 P2：插件卸载时从所有 Bot 的 `plugin_ids` 里移除该 id（幂等）。返回受影响的
    * Bot id；不校验存在（清理面，读时容忍的写侧对偶）。
    */
-  removePluginFromAll(pluginId: string): string[] {
+  async removePluginFromAll(pluginId: string): Promise<string[]> {
     const affected: string[] = [];
-    for (const bot of this.listActive()) {
+    for (const bot of await this.listActive()) {
       if (!bot.profile.runtime.plugin_ids?.includes(pluginId)) continue;
       const profile = botProfileSchema.parse({
         ...bot.profile,
@@ -243,7 +247,7 @@ export class BotsService {
           plugin_ids: bot.profile.runtime.plugin_ids.filter((id) => id !== pluginId),
         },
       });
-      this.db
+      await this.db
         .prepare('update bots set profile_json = ?, updated_at = ? where id = ?')
         .run(JSON.stringify(profile), this.clock.now(), bot.id);
       affected.push(bot.id);
@@ -252,10 +256,10 @@ export class BotsService {
   }
 
   /** 连接被删除：从所有 Bot 的授权里移除它。返回受影响的 Bot id（调用方据此中断其运行中的任务）。 */
-  removeConnectionFromAll(connectionId: string): string[] {
+  async removeConnectionFromAll(connectionId: string): Promise<string[]> {
     const affected: string[] = [];
-    for (const bot of this.listAppConnectionHolders(connectionId)) {
-      this.#writeAppConnectionIds(
+    for (const bot of await this.listAppConnectionHolders(connectionId)) {
+      await this.#writeAppConnectionIds(
         bot,
         bot.profile.runtime.app_connection_ids.filter((id) => id !== connectionId),
       );
@@ -265,18 +269,18 @@ export class BotsService {
   }
 
   /** 授权了该连接的活跃 Bot（断开确认框列出受影响的 Bot）。 */
-  listAppConnectionHolders(connectionId: string): Bot[] {
-    return this.listActive().filter((bot) =>
+  async listAppConnectionHolders(connectionId: string): Promise<Bot[]> {
+    return (await this.listActive()).filter((bot) =>
       bot.profile.runtime.app_connection_ids.includes(connectionId),
     );
   }
 
-  #writeAppConnectionIds(bot: Bot, ids: string[]): void {
+  async #writeAppConnectionIds(bot: Bot, ids: string[]): Promise<void> {
     const profile = botProfileSchema.parse({
       ...bot.profile,
       runtime: { ...bot.profile.runtime, app_connection_ids: ids },
     });
-    this.db
+    await this.db
       .prepare('update bots set profile_json = ?, updated_at = ? where id = ?')
       .run(JSON.stringify(profile), this.clock.now(), bot.id);
   }
@@ -286,14 +290,14 @@ export class BotsService {
    * 沿 `#writeAppConnectionIds` 的 Profile-JSON 先例——只动这一个字段，其余 Profile
    * 保持不动）。pluginIds 去重后逐个校验已安装；缺失 / 空数组 = 未启用任何插件。
    */
-  setPluginIds(botId: string, pluginIds: string[]): Bot {
-    const bot = this.getOrThrow(botId);
+  async setPluginIds(botId: string, pluginIds: string[]): Promise<Bot> {
+    const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
     const unique = [...new Set(pluginIds)];
     for (const pluginId of unique) {
-      if (!this.#pluginDirectory?.installed(pluginId)) {
+      if (!(await this.#pluginDirectory?.installed(pluginId))) {
         throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能启用`);
       }
     }
@@ -301,10 +305,10 @@ export class BotsService {
       ...bot.profile,
       runtime: { ...bot.profile.runtime, plugin_ids: unique },
     });
-    this.db
+    await this.db
       .prepare('update bots set profile_json = ?, updated_at = ? where id = ?')
       .run(JSON.stringify(profile), this.clock.now(), botId);
-    return this.getOrThrow(botId);
+    return await this.getOrThrow(botId);
   }
 
   /**
@@ -313,8 +317,8 @@ export class BotsService {
    * 条目存在由调用方（`plugins.setBotCapabilityEntries`）先校验；这里只做 Bot
    * 状态与去重（同 plugin+entry 重复勾选折叠为一条，保首见序）。
    */
-  setCapabilityEntries(botId: string, entries: readonly CapabilityEntryRef[]): Bot {
-    const bot = this.getOrThrow(botId);
+  async setCapabilityEntries(botId: string, entries: readonly CapabilityEntryRef[]): Promise<Bot> {
+    const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
@@ -330,10 +334,10 @@ export class BotsService {
       ...bot.profile,
       runtime: { ...bot.profile.runtime, capability_entries: unique },
     });
-    this.db
+    await this.db
       .prepare('update bots set profile_json = ?, updated_at = ? where id = ?')
       .run(JSON.stringify(profile), this.clock.now(), botId);
-    return this.getOrThrow(botId);
+    return await this.getOrThrow(botId);
   }
 
   /**
@@ -342,14 +346,14 @@ export class BotsService {
    * 不写不返回 added（调用方不发事件）。pluginIds 去重后逐个校验已安装，语义与
    * `setPluginIds` 相同。
    */
-  addPluginIds(botId: string, pluginIds: string[]): { bot: Bot; added: boolean } {
-    const bot = this.getOrThrow(botId);
+  async addPluginIds(botId: string, pluginIds: string[]): Promise<{ bot: Bot; added: boolean }> {
+    const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
     }
     const unique = [...new Set(pluginIds)];
     for (const pluginId of unique) {
-      if (!this.#pluginDirectory?.installed(pluginId)) {
+      if (!(await this.#pluginDirectory?.installed(pluginId))) {
         throw new AppError('INVALID_INPUT', `插件 ${pluginId} 未安装，不能启用`);
       }
     }
@@ -361,13 +365,13 @@ export class BotsService {
       ...bot.profile,
       runtime: { ...bot.profile.runtime, plugin_ids: next },
     });
-    this.db
+    await this.db
       .prepare('update bots set profile_json = ?, updated_at = ? where id = ?')
       .run(JSON.stringify(profile), this.clock.now(), botId);
-    return { bot: this.getOrThrow(botId), added: true };
+    return { bot: await this.getOrThrow(botId), added: true };
   }
 
-  create(
+  async create(
     profileInput: Partial<BotProfile> & { identity: { name: string } },
     options: {
       interview?: boolean;
@@ -384,14 +388,14 @@ export class BotsService {
        */
       kind?: string;
     } = {},
-  ): Bot {
+  ): Promise<Bot> {
     const profile = stripLegacyInkcopTransport(botProfileSchema.parse(profileInput));
-    this.#assertAppConnections(profile.runtime.app_connection_ids);
+    await this.#assertAppConnections(profile.runtime.app_connection_ids);
     const now = this.clock.now();
     const id = newId('bot');
     const setupState = options.interview === true ? BOT_SETUP_INTERVIEWING : null;
     const systemRole = options.systemRole ?? null;
-    if (systemRole === 'butler' && this.getButler() !== null) {
+    if (systemRole === 'butler' && (await this.getButler()) !== null) {
       throw new AppError('ALREADY_EXISTS', '管家已存在，不能再创建第二个');
     }
     try {
@@ -404,7 +408,7 @@ export class BotsService {
       const kind = options.kind === undefined ? undefined : parseBotKind(options.kind);
       const kindColumns = kind === undefined ? '' : ', kind';
       const kindPlaceholders = kind === undefined ? '' : ', ?';
-      this.db
+      await this.db
         .prepare(
           `insert into bots (id, name, avatar, accent_color, bio, profile_json, status, setup_state, system_role, created_at, updated_at${kindColumns}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${kindPlaceholders})`,
         )
@@ -424,19 +428,19 @@ export class BotsService {
         );
     } catch (error) {
       // bots_one_active_butler (0016) is the race backstop of the check above.
-      if (systemRole === 'butler' && /UNIQUE constraint failed/i.test(String(error))) {
+      if (systemRole === 'butler' && isUniqueViolation(error, this.db.dialect)) {
         throw new AppError('ALREADY_EXISTS', '管家已存在，不能再创建第二个');
       }
       throw error;
     }
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** The active butler (D70), or null before it has been ensured. */
-  getButler(): Bot | null {
-    const row = this.db
+  async getButler(): Promise<Bot | null> {
+    const row = (await this.db
       .prepare("select * from bots where system_role = 'butler' and status = 'active'")
-      .get() as BotRow | undefined;
+      .get()) as BotRow | undefined;
     return row ? rowToBot(row) : null;
   }
 
@@ -446,62 +450,68 @@ export class BotsService {
    * and proposes a team); existing users get a plain butler. A concurrent
    * creator losing the unique-index race reads the winner back.
    */
-  ensureButler(
+  async ensureButler(
     profile: Partial<BotProfile> & { identity: { name: string } },
     options: { interview?: boolean } = {},
-  ): { bot: Bot; created: boolean } {
-    const existing = this.getButler();
+  ): Promise<{ bot: Bot; created: boolean }> {
+    const existing = await this.getButler();
     if (existing !== null) return { bot: existing, created: false };
     try {
       return {
-        bot: this.create(profile, {
+        bot: await this.create(profile, {
           systemRole: 'butler',
           ...(options.interview === true ? { interview: true } : {}),
         }),
         created: true,
       };
     } catch (error) {
-      const winner = this.getButler();
+      const winner = await this.getButler();
       if (winner !== null) return { bot: winner, created: false };
       throw error;
     }
   }
 
   /** Clears the setup-interview state without touching the name (butler interview exit, D70). */
-  clearSetupState(id: string): Bot {
-    this.db
+  async clearSetupState(id: string): Promise<Bot> {
+    await this.db
       .prepare('update bots set setup_state = NULL, updated_at = ? where id = ?')
       .run(this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
-  get(id: string): Bot | null {
-    const row = this.db.prepare('select * from bots where id = ?').get(id) as BotRow | undefined;
+  /**
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async get(id: string, db: Database = this.db): Promise<Bot | null> {
+    const row = (await db.prepare('select * from bots where id = ?').get(id)) as BotRow | undefined;
     return row ? rowToBot(row) : null;
   }
 
-  getOrThrow(id: string): Bot {
-    const bot = this.get(id);
+  async getOrThrow(id: string, db: Database = this.db): Promise<Bot> {
+    const bot = await this.get(id, db);
     if (!bot) throw new AppError('NOT_FOUND', `Bot ${id} does not exist`);
     return bot;
   }
 
   /** Active bots (the address book); deleted placeholder rows are hidden. */
-  listActive(): Bot[] {
-    const rows = this.db
+  async listActive(): Promise<Bot[]> {
+    const rows = (await this.db
       .prepare("select * from bots where status = 'active' order by created_at")
-      .all() as BotRow[];
+      .all()) as BotRow[];
     return rows.map(rowToBot);
   }
 
-  update(id: string, profileInput: Partial<BotProfile> & { identity: { name: string } }): Bot {
-    const existing = this.getOrThrow(id);
+  async update(
+    id: string,
+    profileInput: Partial<BotProfile> & { identity: { name: string } },
+  ): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
     const profile = stripLegacyInkcopTransport(botProfileSchema.parse(profileInput));
-    this.#assertAppConnections(profile.runtime.app_connection_ids);
-    this.db
+    await this.#assertAppConnections(profile.runtime.app_connection_ids);
+    await this.db
       .prepare(
         'update bots set name = ?, avatar = ?, bio = ?, profile_json = ?, updated_at = ? where id = ?',
       )
@@ -513,7 +523,7 @@ export class BotsService {
         this.clock.now(),
         id,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -522,8 +532,8 @@ export class BotsService {
    * 药丸会抖动甚至暴露空名（模型可能提交空 name）；profile_json 照常累计，
    * 名字随 finishSetup 一次性生效。
    */
-  updateDuringSetup(id: string, profileInput: Partial<BotProfile>): Bot {
-    const existing = this.getOrThrow(id);
+  async updateDuringSetup(id: string, profileInput: Partial<BotProfile>): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -536,7 +546,7 @@ export class BotsService {
         ...profileInput,
       }),
     );
-    this.db
+    await this.db
       .prepare('update bots set avatar = ?, bio = ?, profile_json = ?, updated_at = ? where id = ?')
       .run(
         merged.identity.avatar ?? null,
@@ -545,7 +555,7 @@ export class BotsService {
         this.clock.now(),
         id,
       );
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -553,8 +563,8 @@ export class BotsService {
    * 只允许在访谈期间写：分类描述的是这次创建谈出来的定位，访谈结束后不再
    * 由模型随意改动；内置 id 大小写归一，自定义分类保留原文。
    */
-  setKindDuringSetup(id: string, rawKind: string): Bot {
-    const existing = this.getOrThrow(id);
+  async setKindDuringSetup(id: string, rawKind: string): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -565,22 +575,22 @@ export class BotsService {
     if (!parsed.success) {
       throw new AppError('INVALID_INPUT', parsed.error.issues[0]?.message ?? '分类不合法');
     }
-    this.db
+    await this.db
       .prepare('update bots set kind = ?, updated_at = ? where id = ?')
       .run(parsed.data, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /** 结束初始化访谈（finish_setup 工具落点）：访谈期间攒下的名字在此生效。 */
-  finishSetup(id: string): Bot {
-    const existing = this.getOrThrow(id);
+  async finishSetup(id: string): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.setupState !== BOT_SETUP_INTERVIEWING) return existing;
     const pendingName = existing.profile.identity.name.trim();
     const name = pendingName.length > 0 ? pendingName : existing.name;
-    this.db
+    await this.db
       .prepare('update bots set name = ?, setup_state = NULL, updated_at = ? where id = ?')
       .run(name, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -588,8 +598,8 @@ export class BotsService {
    * （上传头像）不得像 update 那样把 profile 里攒下的真名提前写进 bots.name
    * （名字随 finishSetup 一次性生效，见 updateDuringSetup 注释）。
    */
-  setAvatar(id: string, value: string | null): Bot {
-    const existing = this.getOrThrow(id);
+  async setAvatar(id: string, value: string | null): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -597,10 +607,10 @@ export class BotsService {
       ...existing.profile,
       identity: { ...existing.profile.identity, avatar: value ?? undefined },
     });
-    this.db
+    await this.db
       .prepare('update bots set avatar = ?, profile_json = ?, updated_at = ? where id = ?')
       .run(value, JSON.stringify(profile), this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -608,8 +618,8 @@ export class BotsService {
    * 圆角方。与 avatar 分开写——`bots.update` 是整份 Profile 的三方合并，遮罩不在
    * Profile 里；换成预置头像时遮罩保留，换回上传图片仍沿用上次的形状。
    */
-  setAvatarMask(id: string, mask: BotAvatarMask): Bot {
-    const existing = this.getOrThrow(id);
+  async setAvatarMask(id: string, mask: BotAvatarMask): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -618,10 +628,10 @@ export class BotsService {
     if (!parsed.success) {
       throw new AppError('INVALID_INPUT', parsed.error.issues[0]?.message ?? '头像遮罩不合法');
     }
-    this.db
+    await this.db
       .prepare('update bots set avatar_mask = ?, updated_at = ? where id = ?')
       .run(parsed.data, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -629,8 +639,8 @@ export class BotsService {
    * 容器尺寸不变、图片内缩后填充剩余空间。与 avatar 分开写的理由同遮罩——不在
    * Profile 里；换成预置头像时数值保留，换回上传图片仍沿用上次的边距。
    */
-  setAvatarPadding(id: string, padding: number): Bot {
-    const existing = this.getOrThrow(id);
+  async setAvatarPadding(id: string, padding: number): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -639,10 +649,10 @@ export class BotsService {
     if (!parsed.success) {
       throw new AppError('INVALID_INPUT', parsed.error.issues[0]?.message ?? '头像内边距不合法');
     }
-    this.db
+    await this.db
       .prepare('update bots set avatar_padding = ?, updated_at = ? where id = ?')
       .run(parsed.data, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
@@ -651,8 +661,8 @@ export class BotsService {
    * 段（旧版本客户端读它），这里同步改写颜色段——旧客户端也能跟着变；上传头像
    * 串不动，上传 / 裁切 / 遮罩 / 内边距都不会反过来改强调色。
    */
-  setAccentColor(id: string, color: BotAccentColor): Bot {
-    const existing = this.getOrThrow(id);
+  async setAccentColor(id: string, color: BotAccentColor): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
       throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
     }
@@ -662,23 +672,23 @@ export class BotsService {
       throw new AppError('INVALID_INPUT', parsed.error.issues[0]?.message ?? '强调色不合法');
     }
     const avatar = rewritePresetAvatarColor(existing.avatar, parsed.data);
-    this.db
+    await this.db
       .prepare('update bots set accent_color = ?, avatar = ?, updated_at = ? where id = ?')
       .run(parsed.data, avatar, this.clock.now(), id);
-    return this.getOrThrow(id);
+    return await this.getOrThrow(id);
   }
 
   /**
    * Turns the row into a placeholder: identity fields are cleared so the id
    * stays reserved for history rendering, but no profile survives.
    */
-  markDeleted(id: string): void {
-    const bot = this.getOrThrow(id);
+  async markDeleted(id: string): Promise<void> {
+    const bot = await this.getOrThrow(id);
     if (bot.systemRole === 'butler') {
       // Lifecycle rejects first (before any cascade); this is the backstop.
       throw new AppError('BOT_UNDELETABLE', '管家不能删除');
     }
-    const ledProjects = this.#leadProjectGuard?.(id) ?? [];
+    const ledProjects = (await this.#leadProjectGuard?.(id)) ?? [];
     if (ledProjects.length > 0) {
       const names = ledProjects.map((project) => project.title ?? project.id).join('、');
       // Same backstop position as the butler guard (lifecycle rejects first).
@@ -689,7 +699,7 @@ export class BotsService {
       );
     }
     const now = this.clock.now();
-    this.db
+    await this.db
       .prepare(
         "update bots set name = '', avatar = NULL, avatar_mask = NULL, avatar_padding = NULL, accent_color = NULL, bio = '', profile_json = '{}', kind = NULL, status = 'deleted', setup_state = NULL, updated_at = ?, deleted_at = ? where id = ?",
       )

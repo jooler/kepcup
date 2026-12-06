@@ -61,7 +61,7 @@ function wikiPort(overrides: Partial<HandoverWikiPort> = {}): HandoverWikiPort &
     pageStats: (botId) => (botId === 'bot_a' ? pages : []),
     tree: () => pages.map((page) => ({ path: page.path, title: titles[page.path]! })),
     pageTitle: (_botId, p) => titles[p] ?? p,
-    search: (_botId, query) =>
+    search: async (_botId, query) =>
       pages
         .filter((page) => titles[page.path]!.includes(query))
         .map((page) => ({ path: page.path, title: titles[page.path]! })),
@@ -94,8 +94,10 @@ describe('wiki adapter: size cap (独立审查 #6)', () => {
     const huge = HANDOVER_WIKI_COPY_MAX_BYTES + 1;
     const port = wikiPort({ copySize: (_b, list) => (list.length >= 3 ? huge : 10) });
     const adapter = new WikiAdapter({ wiki: port, publish: () => {} });
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/c.md', 'copy')).toBeNull();
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/', 'copy')).toContain('超过一次复制的上限');
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/c.md', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/', 'copy')).toContain(
+      '超过一次复制的上限',
+    );
     const outcomes = await adapter.applyBatch(ctx(), ['wiki:pages/']);
     expect(outcomes.get('wiki:pages/')).toMatchObject({ status: 'skipped' });
     expect(port.copies).toHaveLength(0);
@@ -103,10 +105,10 @@ describe('wiki adapter: size cap (独立审查 #6)', () => {
 });
 
 describe('wiki adapter', () => {
-  it('inventory: whole wiki + topic directories without a query; pages with wiki_query; titles are untrusted', () => {
+  it('inventory: whole wiki + topic directories without a query; pages with wiki_query; titles are untrusted', async () => {
     const adapter = new WikiAdapter({ wiki: wikiPort(), publish: () => {} });
     expect(adapter.background).toBe(true);
-    const dirs = adapter.inventory('bot_a');
+    const dirs = await adapter.inventory('bot_a');
     expect(dirs.map((entry) => entry.key)).toEqual([
       'wiki:pages/',
       'wiki:pages/ops/',
@@ -119,15 +121,17 @@ describe('wiki adapter', () => {
     });
     expect(dirs[1]!.detail).toBe('3 页，2.0 KB');
 
-    const all = adapter.inventory('bot_a', { wikiQuery: '*' }).filter((e) => !e.key.endsWith('/'));
+    const all = (await adapter.inventory('bot_a', { wikiQuery: '*' })).filter(
+      (e) => !e.key.endsWith('/'),
+    );
     expect(all.map((entry) => entry.key)).toHaveLength(4);
-    const dir = adapter
-      .inventory('bot_a', { wikiQuery: 'pages/ops/deep/' })
-      .filter((e) => !e.key.endsWith('/'));
+    const dir = (await adapter.inventory('bot_a', { wikiQuery: 'pages/ops/deep/' })).filter(
+      (e) => !e.key.endsWith('/'),
+    );
     expect(dir.map((entry) => entry.key)).toEqual(['wiki:pages/ops/deep/d.md']);
-    const hits = adapter
-      .inventory('bot_a', { wikiQuery: '运维' })
-      .filter((e) => !e.key.endsWith('/'));
+    const hits = (await adapter.inventory('bot_a', { wikiQuery: '运维' })).filter(
+      (e) => !e.key.endsWith('/'),
+    );
     expect(hits.map((entry) => entry.label)).toEqual(['运维 B', '运维 C']);
     expect(hits[0]).toMatchObject({
       detail: 'pages/ops/b.md，2.0 KB',
@@ -135,35 +139,35 @@ describe('wiki adapter', () => {
       actions: ['copy'],
     });
 
-    expect(adapter.inventory('bot_b')).toEqual([]);
-    expect(adapter.summary('bot_a')).toContain('4 页');
-    expect(adapter.summary('bot_b')).toBe('没有页面');
+    expect(await adapter.inventory('bot_b')).toEqual([]);
+    expect(await adapter.summary('bot_a')).toContain('4 页');
+    expect(await adapter.summary('bot_b')).toBe('没有页面');
   });
 
-  it('resolve: any page / non-empty directory of the source; fabricated or escaping keys are not', () => {
+  it('resolve: any page / non-empty directory of the source; fabricated or escaping keys are not', async () => {
     const adapter = new WikiAdapter({ wiki: wikiPort(), publish: () => {} });
     const registry = new HandoverRegistry([adapter]);
-    expect(registry.entry('bot_a', 'wiki:pages/ops/c.md')?.entry.label).toBe('运维 C');
-    expect(registry.entry('bot_a', 'wiki:pages/ops/')?.entry.label).toBe('目录 pages/ops/');
-    expect(registry.entry('bot_a', 'wiki:pages/nope.md')).toBeNull();
-    expect(registry.entry('bot_a', 'wiki:pages/empty/')).toBeNull();
-    expect(registry.entry('bot_a', 'wiki:pages/../SCHEMA.md')).toBeNull();
-    expect(registry.entry('bot_a', 'wiki:raw/x.md')).toBeNull();
+    expect((await registry.entry('bot_a', 'wiki:pages/ops/c.md'))?.entry.label).toBe('运维 C');
+    expect((await registry.entry('bot_a', 'wiki:pages/ops/'))?.entry.label).toBe('目录 pages/ops/');
+    expect(await registry.entry('bot_a', 'wiki:pages/nope.md')).toBeNull();
+    expect(await registry.entry('bot_a', 'wiki:pages/empty/')).toBeNull();
+    expect(await registry.entry('bot_a', 'wiki:pages/../SCHEMA.md')).toBeNull();
+    expect(await registry.entry('bot_a', 'wiki:raw/x.md')).toBeNull();
   });
 
-  it('validate: same-path page with other content greys a page key; a directory only warns about the conflicting part', () => {
+  it('validate: same-path page with other content greys a page key; a directory only warns about the conflicting part', async () => {
     const port = wikiPort();
     port.differentInB.add('pages/ops/b.md');
     const adapter = new WikiAdapter({ wiki: port, publish: () => {} });
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/b.md', 'copy')).toContain('同路径');
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/c.md', 'copy')).toBeNull();
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/', 'copy')).toBeNull();
-    expect(adapter.validate(ctx(), 'wiki:pages/ops/', 'move')).toBe('Wiki 只能复制');
-    expect(adapter.validate(ctx(), 'wiki:pages/gone.md', 'copy')).toContain('已经没有');
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/b.md', 'copy')).toContain('同路径');
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/c.md', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'wiki:pages/ops/', 'move')).toBe('Wiki 只能复制');
+    expect(await adapter.validate(ctx(), 'wiki:pages/gone.md', 'copy')).toContain('已经没有');
     // New target (not created yet): nothing to conflict with.
-    expect(adapter.validate(ctx(null), 'wiki:pages/ops/b.md', 'copy')).toBeNull();
-    const entry = adapter.resolve('bot_a', 'wiki:pages/ops/')!;
-    expect(adapter.warnings(ctx(), entry)).toEqual([
+    expect(await adapter.validate(ctx(null), 'wiki:pages/ops/b.md', 'copy')).toBeNull();
+    const entry = (await adapter.resolve('bot_a', 'wiki:pages/ops/'))!;
+    expect(await adapter.warnings(ctx(), entry)).toEqual([
       'B 已有 1 个同路径、内容不同的页，会跳过：pages/ops/b.md',
     ]);
     expect(adapter.describe(entry, 'copy', 'B')).toContain('不覆盖');
@@ -247,11 +251,11 @@ function widgetPort(): HandoverWidgetPort & {
     copies,
     blocked,
     copied,
-    candidates: (botId) => (botId === 'bot_a' ? rows : []),
-    conversationScopedCount: (botId) => (botId === 'bot_a' ? 2 : 0),
-    findCopy: (widgetId) => (copied.has(widgetId) ? 'wgt_copy' : null),
-    blocker: (widgetId) => blocked.get(widgetId) ?? null,
-    copy: (widgetId) => {
+    candidates: async (botId) => (botId === 'bot_a' ? rows : []),
+    conversationScopedCount: async (botId) => (botId === 'bot_a' ? 2 : 0),
+    findCopy: async (widgetId) => (copied.has(widgetId) ? 'wgt_copy' : null),
+    blocker: async (widgetId) => blocked.get(widgetId) ?? null,
+    copy: async (widgetId) => {
       copies.push(widgetId);
       copied.add(widgetId);
       return { widgetId: 'wgt_copy', versions: 3 };
@@ -260,10 +264,10 @@ function widgetPort(): HandoverWidgetPort & {
 }
 
 describe('widget adapter', () => {
-  it('inventory lists bot-scope widgets only; conversation-scoped ones only counted', () => {
+  it('inventory lists bot-scope widgets only; conversation-scoped ones only counted', async () => {
     const adapter = new WidgetAdapter({ widgets: widgetPort() });
     expect(adapter.background).toBe(true);
-    const [entry] = adapter.inventory('bot_a');
+    const [entry] = await adapter.inventory('bot_a');
     expect(entry).toMatchObject({
       key: 'widget:wgt_1',
       label: '记账本',
@@ -271,27 +275,27 @@ describe('widget adapter', () => {
       external: true,
     });
     expect(entry!.detail).toBe('3 个版本，4.0 KB；2 个查询模板；5 条存储数据；自检通过；每月开销');
-    expect(adapter.summary('bot_a')).toContain('2 个会话级组件');
-    expect(adapter.summary('bot_b')).toBeNull();
+    expect(await adapter.summary('bot_a')).toContain('2 个会话级组件');
+    expect(await adapter.summary('bot_b')).toBeNull();
     expect(adapter.describe(entry!, 'copy', 'B')).toContain('不用再确认');
   });
 
   it('validate greys name collisions / limits; apply copies once; isApplied recognises the copy', async () => {
     const port = widgetPort();
     const adapter = new WidgetAdapter({ widgets: port });
-    expect(adapter.validate(ctx(), 'widget:wgt_1', 'copy')).toBeNull();
-    expect(adapter.validate(ctx(), 'widget:wgt_1', 'move')).toBe('组件只能复制');
-    expect(adapter.validate(ctx(), 'widget:wgt_gone', 'copy')).toContain('已没有');
+    expect(await adapter.validate(ctx(), 'widget:wgt_1', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'widget:wgt_1', 'move')).toBe('组件只能复制');
+    expect(await adapter.validate(ctx(), 'widget:wgt_gone', 'copy')).toContain('已没有');
     port.blocked.set('wgt_1', 'B 已有同名组件「记账本」');
-    expect(adapter.validate(ctx(), 'widget:wgt_1', 'copy')).toBe('B 已有同名组件「记账本」');
-    expect(adapter.validate(ctx(null), 'widget:wgt_1', 'copy')).toBeNull();
+    expect(await adapter.validate(ctx(), 'widget:wgt_1', 'copy')).toBe('B 已有同名组件「记账本」');
+    expect(await adapter.validate(ctx(null), 'widget:wgt_1', 'copy')).toBeNull();
     port.blocked.clear();
 
-    expect(adapter.isApplied(ctx(), 'widget:wgt_1')).toBe(false);
+    expect(await adapter.isApplied(ctx(), 'widget:wgt_1')).toBe(false);
     await expect(adapter.apply(ctx(), 'widget:wgt_1')).resolves.toEqual({
       result: { widgetId: 'wgt_copy', copiedCount: 3 },
     });
-    expect(adapter.isApplied(ctx(), 'widget:wgt_1')).toBe(true);
+    expect(await adapter.isApplied(ctx(), 'widget:wgt_1')).toBe(true);
     expect(port.copies).toEqual(['wgt_1']);
   });
 });

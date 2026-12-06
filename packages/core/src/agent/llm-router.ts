@@ -80,8 +80,8 @@ export function builtinRoute(engine: AgentEngine, modelRef: string): LlmRoute | 
 }
 
 export interface LlmRouterDeps {
-  settings: { get(): Settings };
-  bots: { get(id: string): Bot | null };
+  settings: { get(): Promise<Settings> };
+  bots: { get(id: string): Promise<Bot | null> };
   builtin: AgentEngine;
 }
 
@@ -93,28 +93,28 @@ export class LlmRouter {
   }
 
   /** 与某个 Bot 相关的后台调用（`bot` 可为 id；null = 无所属 Bot）。 */
-  resolveForBot(bot: Bot | string | null, purpose: LlmPurpose): LlmRoute | null {
-    const resolved = typeof bot === 'string' ? this.#safeBot(bot) : (bot ?? null);
-    return this.#resolve(purpose, resolved);
+  async resolveForBot(bot: Bot | string | null, purpose: LlmPurpose): Promise<LlmRoute | null> {
+    const resolved = typeof bot === 'string' ? await this.#safeBot(bot) : (bot ?? null);
+    return await this.#resolve(purpose, resolved);
   }
 
   /** 无所属 Bot 的后台调用（画像整理等）。 */
-  resolveDefault(purpose: LlmPurpose): LlmRoute | null {
-    return this.#resolve(purpose, null);
+  async resolveDefault(purpose: LlmPurpose): Promise<LlmRoute | null> {
+    return await this.#resolve(purpose, null);
   }
 
-  #safeBot(botId: string): Bot | null {
+  async #safeBot(botId: string): Promise<Bot | null> {
     try {
-      return this.#deps.bots.get(botId);
+      return await this.#deps.bots.get(botId);
     } catch {
       return null;
     }
   }
 
-  #resolve(purpose: LlmPurpose, bot: Bot | null): LlmRoute | null {
+  async #resolve(purpose: LlmPurpose, bot: Bot | null): Promise<LlmRoute | null> {
     return builtinRoute(
       this.#deps.builtin,
-      builtinModelRef(purpose, this.#deps.settings.get(), bot),
+      builtinModelRef(purpose, await this.#deps.settings.get(), bot),
     );
   }
 }
@@ -171,27 +171,29 @@ export function builtinModelRef(
 /** 后台 loop 的依赖切片（装配了路由器就用它，否则只走内置模型）。 */
 export interface RoutedLoopDeps {
   engine: AgentEngine;
-  settings: { get(): Settings };
+  settings: { get(): Promise<Settings> };
   router?: LlmRouter | undefined;
-  bots?: { get(id: string): Bot | null };
+  bots?: { get(id: string): Promise<Bot | null> };
 }
 
 /**
  * 后台 loop 取路由：`deps.router` 缺省（精简装配 / 单测）时用同样的内置规则。
  */
-export function routeFor(
+export async function routeFor(
   deps: RoutedLoopDeps,
   purpose: LlmPurpose,
   botId: string | null,
-): LlmRoute | null {
+): Promise<LlmRoute | null> {
   const router =
     deps.router ??
     new LlmRouter({
       settings: deps.settings,
-      bots: deps.bots ?? { get: () => null },
+      bots: deps.bots ?? { get: async () => null },
       builtin: deps.engine,
     });
-  return botId === null ? router.resolveDefault(purpose) : router.resolveForBot(botId, purpose);
+  return botId === null
+    ? await router.resolveDefault(purpose)
+    : await router.resolveForBot(botId, purpose);
 }
 
 /**
@@ -199,11 +201,11 @@ export function routeFor(
  * 后，对旧模型的同模型重试随即停止。后台 run 与结构化调用都用它，口径与
  * `routeFor` 一致。
  */
-export function routeStillCurrent(
+export async function routeStillCurrent(
   deps: RoutedLoopDeps,
   purpose: LlmPurpose,
   botId: string | null,
   modelRef: string,
-): boolean {
-  return routeFor(deps, purpose, botId)?.modelRef === modelRef;
+): Promise<boolean> {
+  return (await routeFor(deps, purpose, botId))?.modelRef === modelRef;
 }

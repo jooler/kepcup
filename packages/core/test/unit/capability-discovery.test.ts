@@ -522,6 +522,7 @@ describe('buildSubagentResearchTools (D91)', () => {
       } as never,
       deps: {
         gateway: {} as never,
+        runs: {} as never,
         workspacePath: '/tmp/ws',
         workdirPath: null,
         network: { mode: 'open', allowDomains: [] } as never,

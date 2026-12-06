@@ -18,6 +18,15 @@ const { svelte } = (await import(
   pathToFileURL(desktopRequire.resolve('@sveltejs/vite-plugin-svelte')).href
 )) as { svelte: (options?: Record<string, unknown>) => Plugin };
 
+// The PostgreSQL adapter lives in the closed-source team-server repo; a public
+// checkout has no such directory, so its alias/project are registered only
+// when the private clone is mounted.
+const postgresAdapterIndex = new URL(
+  './apps/team-server/postgres-adapter/src/index.ts',
+  import.meta.url,
+);
+const hasPostgresAdapter = existsSync(postgresAdapterIndex);
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -26,6 +35,12 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      // Plan A S1: the core schema model and its parity test consume the
+      // schema package sources (not its build output).
+      '@kepcup/schema': fileURLToPath(new URL('./packages/schema/src/index.ts', import.meta.url)),
+      ...(hasPostgresAdapter
+        ? { '@kepcup/postgres-adapter': fileURLToPath(postgresAdapterIndex) }
+        : {}),
       '@kepcup/testkit': fileURLToPath(new URL('./packages/testkit/src/index.ts', import.meta.url)),
     },
   },
@@ -41,6 +56,8 @@ export default defineConfig({
       { test: { name: 'shared', include: ['packages/shared/test/**/*.test.ts'] } },
       // D125 P1: @kepcup/plugin-sdk 插件侧运行时客户端（帧 dispatch / cancel / 限速）。
       { test: { name: 'plugin-sdk', include: ['packages/plugin-sdk/test/**/*.test.ts'] } },
+      // Plan A S0a: @kepcup/schema 双方言 schema 模型与 DDL emitter（纯 TS）。
+      { test: { name: 'schema', include: ['packages/schema/test/**/*.test.ts'] } },
       {
         test: {
           name: 'core',
@@ -57,6 +74,22 @@ export default defineConfig({
           setupFiles: ['./vitest.setup.ts'],
         },
       },
+      // P2 dual-database: the PostgreSQL DatabaseProvider lives in the
+      // closed-source team-server repo; register it only when that private
+      // clone is mounted. Real-database cases use the testkit PG helper and
+      // skip only when no test database is reachable
+      // (see apps/team-server/postgres-adapter/test/pg.ts).
+      ...(hasPostgresAdapter
+        ? [
+            {
+              test: {
+                name: 'postgres-adapter',
+                include: ['apps/team-server/postgres-adapter/test/**/*.test.ts'],
+                setupFiles: ['./vitest.setup.ts'],
+              },
+            },
+          ]
+        : []),
       {
         test: {
           name: 'app-validator',

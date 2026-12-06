@@ -5,7 +5,7 @@
 ## 结论
 
 截至 2026-12-03，core（`packages/core` / `packages/shared`）**未实现**实体抽取管线；仓库内只有 team-server M4 落地的轻量图谱存储与查询：
-- `apps/team-server/go-server/migrations/0002_memory_graph.sql`：`graph_nodes` / `graph_edges`（HNSW、workspace/source principal、时间戳）。
+- `apps/team-server/go-server/migrations/0001_init.sql`（greenfield 单一基线）：`graph_nodes` / `graph_edges`（HNSW、workspace/source principal、时间戳）。
 - `apps/team-server/go-server/internal/memory/graph.go`：节点/边 upsert、1–4 跳 `WITH RECURSIVE` 子图、权限裁剪。
 - `graphapi` + `graph query` CLI；memory.db 导出/导入支持空的 graph JSONL。
 

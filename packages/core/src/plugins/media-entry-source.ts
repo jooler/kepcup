@@ -31,7 +31,7 @@ export function createMediaEntrySource(deps: {
   instances: PluginInstanceStore;
   secrets: Pick<SecretsService, 'getValue'>;
   /** Bot 的 runtime 读取（botId → profile.runtime；null = Bot 不存在）。 */
-  botRuntimeOf: (botId: string) => BotProfile['runtime'] | null;
+  botRuntimeOf: (botId: string) => Promise<BotProfile['runtime'] | null>;
   logger: CoreLogger;
   /**
    * D125：执行型插件的托管适配器（PluginHost.adapterFor）。可选——未装配运行时
@@ -40,8 +40,8 @@ export function createMediaEntrySource(deps: {
   hostedAdapterOf?: ((pluginId: string) => VendorAdapter) | undefined;
 }): MediaEntrySource {
   /** 插件的 capability-model 实例行（创建序，保序）。 */
-  const instanceRowsOf = (pluginId: string): PluginInstanceRow[] =>
-    deps.instances.list(pluginId).filter((row) => row.kind === 'capability-model');
+  const instanceRowsOf = async (pluginId: string): Promise<PluginInstanceRow[]> =>
+    (await deps.instances.list(pluginId)).filter((row) => row.kind === 'capability-model');
 
   const entriesOf = async (pluginId: string): Promise<CapabilityModelEntry[]> => {
     const manifest = await deps.registry.manifestOf(pluginId);
@@ -53,7 +53,7 @@ export function createMediaEntrySource(deps: {
     async entriesFor(botId, capability) {
       // Bot 上下文缺省（渲染层直连等无 bot 面）= 不走条目路径，恒回全局槽位。
       if (botId === undefined || botId === '') return [];
-      const runtime = deps.botRuntimeOf(botId);
+      const runtime = await deps.botRuntimeOf(botId);
       if (runtime === null) return [];
       const enabled = effectivePluginIds({ runtime });
       // 有效集第三闸（60 决策 5「插件已安装启用」）：全局停用 / 卸载中 / 已卸载
@@ -62,7 +62,7 @@ export function createMediaEntrySource(deps: {
       const refsByPlugin = new Map<string, string[]>();
       for (const ref of runtime.capability_entries ?? []) {
         if (!enabled.has(ref.plugin)) continue;
-        if (!deps.registry.isConsumable(ref.plugin)) continue;
+        if (!(await deps.registry.isConsumable(ref.plugin))) continue;
         const refs = refsByPlugin.get(ref.plugin);
         if (refs !== undefined) {
           if (!refs.includes(ref.entry)) refs.push(ref.entry);
@@ -72,7 +72,7 @@ export function createMediaEntrySource(deps: {
       }
       const resolved: ResolvedEntry[] = [];
       for (const [pluginId, refs] of refsByPlugin) {
-        const rows = instanceRowsOf(pluginId);
+        const rows = await instanceRowsOf(pluginId);
         const manifest = await deps.registry.manifestOf(pluginId);
         const manifestEntries = manifest?.contributions.capabilityModels ?? [];
         // ① 内排序（60 §4）：插件内按条目声明序——回退默认条目 = 声明序首个。
@@ -129,8 +129,8 @@ export function createMediaEntrySource(deps: {
       return entries.find((entry) => entry.id === entryId) ?? null;
     },
 
-    instancesOf(pluginId) {
-      return instanceRowsOf(pluginId).map((row) => row.id);
+    async instancesOf(pluginId) {
+      return (await instanceRowsOf(pluginId)).map((row) => row.id);
     },
 
     async sensitiveFieldKeysOf(pluginId) {
@@ -143,14 +143,14 @@ export function createMediaEntrySource(deps: {
         .map((field) => field.key);
     },
 
-    instanceCredential(pluginId, instanceId, key, keyOverride) {
+    async instanceCredential(pluginId, instanceId, key, keyOverride) {
       // 未保存先测：覆盖值优先（与 providers.test 的 keyOverride 同语义）。
       if (keyOverride !== undefined) return keyOverride;
-      return deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key));
+      return await deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key));
     },
 
-    instanceConfig(pluginId, instanceId) {
-      const row = deps.instances.get(instanceId);
+    async instanceConfig(pluginId, instanceId) {
+      const row = await deps.instances.get(instanceId);
       if (row === null || row.pluginId !== pluginId) return null;
       try {
         return JSON.parse(row.configJson) as Record<string, PluginFieldValue>;
@@ -160,7 +160,7 @@ export function createMediaEntrySource(deps: {
     },
 
     async capabilityInstanceOf(instanceId) {
-      const row = deps.instances.get(instanceId);
+      const row = await deps.instances.get(instanceId);
       if (row === null || row.kind !== 'capability-model') return null;
       // 插件粒度 = 平台协议族（60 号 §术语）：videoStatus 往返只认提交任务的插件。
       // 数据型插件保持 D124 口径（条目取声明序首个，不因 video 条目改道）；含 runtime

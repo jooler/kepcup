@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskEventContent } from '@kepcup/shared';
-import { createTestStack, makeBot, openDirect, type TestStack } from '@kepcup/testkit';
+import { createTestStack, makeBot, openDirect, waitFor, type TestStack } from '@kepcup/testkit';
 import { TaskHost, type TaskRunControl } from '../../src/dispatch/tasks.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 
@@ -37,17 +37,23 @@ function handDrivenHost(stack: TestStack, limits?: { perConversation?: number })
     clock,
     logger: quietLogger,
     timeZone: 'UTC',
-    renderOptions: (selfBotId) => ({ selfBotId, timeZone: 'UTC', botNames: new Map() }),
+    renderOptions: async (selfBotId, _messages) => ({
+      selfBotId,
+      timeZone: 'UTC',
+      botNames: new Map(),
+    }),
     publishRunStatus: () => {},
     execute: (task, control) => {
       controls.set(task.id, control);
     },
-    wake: () => {},
-    resolveCwd: () => '/repo/project',
-    onSettled: () => {},
+    wake: async () => {},
+    resolveCwd: async () => '/repo/project',
+    onSettled: async () => {},
     releaseExecution: () => {},
     recordVisibleMessage: () => {},
-    ...(limits?.perConversation !== undefined ? { limits: { perConversation: limits.perConversation } } : {}),
+    ...(limits?.perConversation !== undefined
+      ? { limits: { perConversation: limits.perConversation } }
+      : {}),
   });
   return { host, controls, clock, d };
 }
@@ -60,14 +66,14 @@ const input = (writes: boolean | string[] = false) => ({
 });
 
 /** A launched task's row leaves `queued` when its engine run attaches. */
-function running(d: ReturnType<typeof domain>, taskId: string) {
-  d.runs.update(taskId, { status: 'running' });
+async function running(d: ReturnType<typeof domain>, taskId: string) {
+  await d.runs.update(taskId, { status: 'running' });
 }
 
-const taskEvents = (stack: TestStack, taskId: string) =>
-  domain(stack)
-    .messages.taskEvents(taskId)
-    .map((message) => message.content as TaskEventContent);
+const taskEvents = async (stack: TestStack, taskId: string) =>
+  (await domain(stack).messages.taskEvents(taskId)).map(
+    (message) => message.content as TaskEventContent,
+  );
 
 describe('D123 ③: the startup queue a task reads about itself', () => {
   it('reports the reason it waited longest on, not the last one before the run', async () => {
@@ -77,8 +83,8 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
       const conv = await openDirect(stack.core, bot.id);
       const identity = turnIdentity(bot.id, conv.id);
       const { host, controls, clock, d } = handDrivenHost(stack);
-      const started = host.start(identity, input(true));
-      running(d, started.taskId);
+      const started = await host.start(identity, input(true));
+      await running(d, started.taskId);
       const control = controls.get(started.taskId)!;
       // The executor reports the lease first, then the provider slot.
       control.waiting('等写入租约');
@@ -87,7 +93,7 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
       clock.t += 4_000;
       control.waiting(null);
 
-      const self = host.list(identity).find((task) => task.taskId === started.taskId)!;
+      const self = (await host.list(identity)).find((task) => task.taskId === started.taskId)!;
       expect(self.startupQueueMs).toBe(251_000);
       expect(self.startupQueueReason).toBe('等写入租约');
       // A task is never its own blocker: it must not name itself as the holder.
@@ -106,25 +112,28 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
       // D140-1: write domains no longer queue at the task layer — the
       // per-conversation cap (1 here) is the submit-time blocker left.
       const { host, controls, clock, d } = handDrivenHost(stack, { perConversation: 1 });
-      const first = host.start(identity, input(['apps/**']));
-      running(d, first.taskId);
+      const first = await host.start(identity, input(['apps/**']));
+      await running(d, first.taskId);
       const firstControl = controls.get(first.taskId)!;
       // The first task holds the conversation slot while the second queues...
-      const queued = host.start(identity, input(['apps/**']));
+      const queued = await host.start(identity, input(['apps/**']));
       expect(queued.state).toBe('submitted');
       expect(queued.queueReason).toContain('本对话 1/1');
-      expect(taskEvents(stack, queued.taskId).length).toBeGreaterThan(0);
+      expect((await taskEvents(stack, queued.taskId)).length).toBeGreaterThan(0);
       // ...for a minute, then the slot frees.
       clock.t += 60_000;
       firstControl.finish();
+      await waitFor(() => (controls.has(queued.taskId) ? true : null), {
+        label: 'queued task launched after the slot frees',
+      });
       const secondControl = controls.get(queued.taskId)!;
-      running(d, queued.taskId);
+      await running(d, queued.taskId);
       // The lease hands over at once: the queue is the submit-time wait.
       secondControl.waiting('等写入租约');
       clock.t += 300;
       secondControl.waiting(null);
 
-      const self = host.list(identity).find((task) => task.taskId === queued.taskId)!;
+      const self = (await host.list(identity)).find((task) => task.taskId === queued.taskId)!;
       expect(self.startupQueueMs).toBe(60_300);
       expect(self.startupQueueReason).toBe('等并发额度（本对话 1/1）');
     } finally {
@@ -139,14 +148,14 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
       const conv = await openDirect(stack.core, bot.id);
       const identity = turnIdentity(bot.id, conv.id);
       const { host, controls, clock, d } = handDrivenHost(stack);
-      const started = host.start(identity, input(true));
-      running(d, started.taskId);
+      const started = await host.start(identity, input(true));
+      await running(d, started.taskId);
       const control = controls.get(started.taskId)!;
       control.waiting('等写入租约');
       clock.t += 400;
       control.waiting(null);
 
-      const self = host.list(identity).find((task) => task.taskId === started.taskId)!;
+      const self = (await host.list(identity)).find((task) => task.taskId === started.taskId)!;
       expect(self.startupQueueMs).toBeUndefined();
       expect(self.startupQueueReason).toBeUndefined();
     } finally {
@@ -161,19 +170,19 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
       const conv = await openDirect(stack.core, bot.id);
       const identity = turnIdentity(bot.id, conv.id);
       const { host, controls, clock, d } = handDrivenHost(stack, { perConversation: 1 });
-      const first = host.start(identity, input(['apps/**']));
-      running(d, first.taskId);
+      const first = await host.start(identity, input(['apps/**']));
+      await running(d, first.taskId);
       clock.t += 1_000;
-      const queued = host.start(identity, input(['apps/**']));
+      const queued = await host.start(identity, input(['apps/**']));
       expect(queued.state).toBe('submitted');
-      host.cancel(identity, { taskId: queued.taskId, reason: 'user_cancelled' });
+      await host.cancel(identity, { taskId: queued.taskId, reason: 'user_cancelled' });
       expect(controls.has(queued.taskId)).toBe(false);
 
       // The holder finishes: the cancelled task must not be revived from a
       // stale queue trace.
       controls.get(first.taskId)!.finish();
       expect(controls.has(queued.taskId)).toBe(false);
-      const cancelled = host.list(identity).find((task) => task.taskId === queued.taskId)!;
+      const cancelled = (await host.list(identity)).find((task) => task.taskId === queued.taskId)!;
       expect(cancelled.status).toBe('cancelled');
       expect(cancelled.startupQueueMs).toBeUndefined();
     } finally {

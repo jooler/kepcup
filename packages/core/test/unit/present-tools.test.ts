@@ -17,7 +17,7 @@ const identity: RunIdentity = {
 describe('present tool', () => {
   it('description keeps report for genuinely long content, not a fixed 200-char trigger', () => {
     const facade: PresentToolFacade = {
-      emit: () => ({ ok: true, messageId: 'msg_1' }),
+      emit: async () => ({ ok: true, messageId: 'msg_1' }),
     };
     const [tool] = buildPresentTools({ identity, present: facade });
     expect(tool!.description).toContain('确实需要长文承载时才用 report 卡');
@@ -28,7 +28,7 @@ describe('present tool', () => {
   it('a bad payload is not emitted; the per-run cap refuses further cards', async () => {
     const emitted: string[] = [];
     const facade: PresentToolFacade = {
-      emit: ({ kind }) => {
+      emit: async ({ kind }) => {
         emitted.push(kind);
         return { ok: true, messageId: `msg_${emitted.length}` };
       },
@@ -50,7 +50,7 @@ describe('present tool', () => {
 
   it('a JSON-string data is rejected at the schema layer by the same validator the host uses', () => {
     const facade: PresentToolFacade = {
-      emit: () => ({ ok: true, messageId: 'msg_1' }),
+      emit: async () => ({ ok: true, messageId: 'msg_1' }),
     };
     const [tool] = buildPresentTools({ identity, present: facade });
     // 生产链路：宿主用 pi-ai 的 validateToolArguments 在模型输出侧校验参数（pi-schema compile，
@@ -77,7 +77,7 @@ describe('present tool', () => {
   it('a JSON-string data that reaches execute is still rejected by the zod guard, not emitted', async () => {
     const emitted: string[] = [];
     const facade: PresentToolFacade = {
-      emit: ({ kind }) => {
+      emit: async ({ kind }) => {
         emitted.push(kind);
         return { ok: true, messageId: `msg_${emitted.length}` };
       },
@@ -101,7 +101,7 @@ describe('present tool', () => {
 
   it('the data parameter is declared as an object so the model-facing schema carries type object', () => {
     const facade: PresentToolFacade = {
-      emit: () => ({ ok: true, messageId: 'msg_1' }),
+      emit: async () => ({ ok: true, messageId: 'msg_1' }),
     };
     const [tool] = buildPresentTools({ identity, present: facade });
     // 9 个 kind 的 data 全是 z.object().strict()：声明必须写出真实语义。Type.Unknown 序列化后没有

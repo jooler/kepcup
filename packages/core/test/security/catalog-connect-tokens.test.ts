@@ -2,7 +2,10 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RPC_EVENT_NAMES } from '@kepcup/shared';
+import type { SqliteDatabase } from '../../src/infra/db.js';
 import { startCatalogEnv, whoamiTool, type CatalogEnv } from '../support/catalog-connect-env.js';
+
+import { rawMain, rawRuns } from '../support/raw-db.js';
 
 /**
  * D73 P1 security gate (catalog connections): after a catalog connection that identifies the
@@ -65,8 +68,8 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     }
 
     const known = new Set<string>();
-    const sample = (connectionId: string): void => {
-      const tokens = services.apps!.vault.getTokens(connectionId);
+    const sample = async (connectionId: string): Promise<void> => {
+      const tokens = await services.apps!.vault.getTokens(connectionId);
       if (tokens !== null) {
         known.add(tokens.accessToken);
         if (tokens.refreshToken !== undefined) known.add(tokens.refreshToken);
@@ -76,20 +79,20 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     // Account 1: id_token carries the identity.
     fake.configure({ idTokenClaims: { sub: 'idtoken-sub', email: 'idtoken@example.com' } });
     const one = await env.connect();
-    sample(one.last.connectionId!);
+    await sample(one.last.connectionId!);
     // Account 2: no id_token — the catalog whoami tool identifies it.
     fake.configure({ idTokenClaims: undefined });
     const two = await env.connect();
-    sample(two.last.connectionId!);
+    await sample(two.last.connectionId!);
     // Same account 1 again: tokens move onto the existing row.
     fake.configure({ idTokenClaims: { sub: 'idtoken-sub', email: 'idtoken@example.com' } });
     const three = await env.connect();
     expect(three.last.connectionId).toBe(one.last.connectionId);
-    sample(one.last.connectionId!);
+    await sample(one.last.connectionId!);
 
     // Use the app through the runtime provider; look at every view the UI has.
     const mcp = services.mcp!;
-    await mcp.callTool(mcp.serverFor(one.last.connectionId!)!, 'echo', { text: 'hi' });
+    await mcp.callTool((await mcp.serverFor(one.last.connectionId!))!, 'echo', { text: 'hi' });
     for (const token of fake.toolCalls.map((c) => c.token)) if (token !== null) known.add(token);
     await call('apps.catalog.list');
     await call('apps.connections.list', { includeCustom: true });
@@ -106,7 +109,7 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     await call('apps.disconnect', { connectionId: two.last.connectionId });
 
     // --- the scan -----------------------------------------------------------
-    const dumpTables = (db: NonNullable<typeof services.mainDb>): string =>
+    const dumpTables = (db: SqliteDatabase): string =>
       (
         db
           .prepare(
@@ -118,12 +121,12 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
           ({ name }) => `${name}: ${JSON.stringify(db.prepare(`select * from "${name}"`).all())}`,
         )
         .join('\n');
-    const secretNames = services.domain!.secrets.names();
+    const secretNames = await services.domain!.secrets.names();
     const secretValues = secretNames.map((n) => services.domain!.secrets.getValue(n) ?? '');
     const logsDir = services.paths.logsDir;
     const haystacks: Record<string, string> = {
-      'main.db rows': dumpTables(services.mainDb!),
-      'runs.db rows': dumpTables(services.runsDb!),
+      'main.db rows': dumpTables(rawMain(services)),
+      'runs.db rows': dumpTables(rawRuns(services)),
       'secret names': secretNames.join('\n'),
       'secret values': secretValues.join('\n'),
       'log files': readdirSync(logsDir)
@@ -167,7 +170,7 @@ describe('catalog connections: id_token and tokens never persisted or leaked', (
     expect(haystacks['rpc returns']).toContain('idtoken@example.com'); // the label is non-secret
     expect(haystacks['rpc returns']).toContain('whoami@example.com');
     expect(haystacks['secret names']).not.toMatch(/id_token/i);
-    expect(services.apps!.vault.getTokens(one.last.connectionId!)).toBeNull();
+    expect(await services.apps!.vault.getTokens(one.last.connectionId!)).toBeNull();
     expect(fake.revokeRequests.length).toBeGreaterThanOrEqual(4);
   }, 120_000);
 });

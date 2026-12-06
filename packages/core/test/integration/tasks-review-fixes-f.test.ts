@@ -54,10 +54,14 @@ function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_1
   return { runId, botId, conversationId, loopType: 'turn' };
 }
 
-function runsOf(stack: TestStack, conversationId: string, loopType: Run['loopType']): Run[] {
-  return domain(stack)
-    .runs.listByConversation(conversationId, 100)
-    .filter((run) => run.loopType === loopType);
+async function runsOf(
+  stack: TestStack,
+  conversationId: string,
+  loopType: Run['loopType'],
+): Promise<Run[]> {
+  return (await domain(stack).runs.listByConversation(conversationId, 100)).filter(
+    (run) => run.loopType === loopType,
+  );
 }
 
 const briefWith = (marker: string) => (req: MockChatRequest) =>
@@ -70,14 +74,14 @@ async function oneSlot(stack: TestStack): Promise<void> {
 }
 
 /** A settled, unconsumed task result of `botId` (the reconciliation delivers it). */
-function settledTask(
+async function settledTask(
   stack: TestStack,
   botId: string,
   conversationId: string,
   text: string,
-): string {
+): Promise<string> {
   const d = domain(stack);
-  const task = d.runs.create({
+  const task = await d.runs.create({
     botId,
     conversationId,
     loopType: 'task',
@@ -88,7 +92,7 @@ function settledTask(
     taskCwd: null,
     originRunId: null,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -97,7 +101,7 @@ function settledTask(
     title: '旧任务',
     writes: false,
   });
-  d.messages.appendTaskEvent({
+  await d.messages.appendTaskEvent({
     conversationId,
     ownerBotId: botId,
     taskId: task.id,
@@ -105,12 +109,12 @@ function settledTask(
     text,
     status: 'completed',
   });
-  d.runs.update(task.id, { status: 'completed' });
+  await d.runs.update(task.id, { status: 'completed' });
   return task.id;
 }
 
-function deliveriesOf(stack: TestStack, taskId: string): number {
-  const entry = domain(stack).messages.terminalTaskEvent(taskId);
+async function deliveriesOf(stack: TestStack, taskId: string): Promise<number> {
+  const entry = await domain(stack).messages.terminalTaskEvent(taskId);
   const n = (entry?.content as (TaskEventContent & { deliveries?: number }) | undefined)
     ?.deliveries;
   return typeof n === 'number' ? n : 0;
@@ -160,23 +164,26 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
       conversationId: conv.id,
       loopType: 'task',
     });
-    const a = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const a = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '写 A',
       instruction: 'TASK-A',
       sourceMessageIds: [],
       writes: true,
     });
-    await waitFor(() => (domain(stack).runs.get(a.taskId)?.awaitingInput ? true : null), {
-      label: 'A asks the user',
-    });
+    await waitFor(
+      async () => ((await domain(stack).runs.get(a.taskId))?.awaitingInput ? true : null),
+      {
+        label: 'A asks the user',
+      },
+    );
     expect(runtime.holdsLease(taskIdentity(a.taskId), workspaceKey)).toBe(true);
 
     // A waits slotless: another conversation's turn takes the only slot and keeps it.
     await sendBatch(core, other.id, ['BUSY 占住名额']);
     await waitFor(() => (busy.consumed ? true : null), { label: 'slot taken by the busy turn' });
 
-    tasksOf(stack).cancelById(a.taskId, '用户取消');
-    expect(domain(stack).runs.getOrThrow(a.taskId).status).toBe('cancelled');
+    await tasksOf(stack).cancelById(a.taskId, '用户取消');
+    expect((await domain(stack).runs.getOrThrow(a.taskId)).status).toBe('cancelled');
     // A unwinds now — not once the busy turn gives the slot back.
     await waitFor(
       () =>
@@ -187,18 +194,18 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
       { label: "A's lease and execution freed", timeoutMs: 5_000 },
     );
 
-    const c = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const c = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '写 C',
       instruction: 'TASK-C',
       sourceMessageIds: [],
       writes: true,
     });
-    const reasonOf = (taskId: string) =>
-      tasksOf(stack)
-        .list(turnIdentity(bot.id, conv.id))
-        .find((summary) => summary.taskId === taskId)?.queueReason ?? null;
+    const reasonOf = async (taskId: string) =>
+      (await tasksOf(stack).list(turnIdentity(bot.id, conv.id))).find(
+        (summary) => summary.taskId === taskId,
+      )?.queueReason ?? null;
     // C takes the workspace lease at once and only waits for the slot.
-    await waitFor(() => (reasonOf(c.taskId) === '等模型并发额度' ? true : null), {
+    await waitFor(async () => ((await reasonOf(c.taskId)) === '等模型并发额度' ? true : null), {
       label: 'C holds the lease, queued for a slot',
       timeoutMs: 5_000,
     });
@@ -206,10 +213,13 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
     expect(busy.consumed).toBe(true);
 
     busy.release();
-    await waitFor(() => (domain(stack).runs.get(c.taskId)?.status === 'completed' ? true : null), {
-      label: 'C completed',
-      timeoutMs: 20_000,
-    });
+    await waitFor(
+      async () => ((await domain(stack).runs.get(c.taskId))?.status === 'completed' ? true : null),
+      {
+        label: 'C completed',
+        timeoutMs: 20_000,
+      },
+    );
   }, 60_000);
 
   it('slot re-acquisition after an answer does not count toward the wall clock', async () => {
@@ -236,15 +246,18 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
         .expect((req) => req.lastUserText().includes('RESULT-Q'))
         .replyText('RELAY-Q'),
     ]);
-    const q = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const q = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '问',
       instruction: 'TASK-Q',
       sourceMessageIds: [],
       writes: false,
     });
-    await waitFor(() => (domain(stack).runs.get(q.taskId)?.awaitingInput ? true : null), {
-      label: 'Q asks the user',
-    });
+    await waitFor(
+      async () => ((await domain(stack).runs.get(q.taskId))?.awaitingInput ? true : null),
+      {
+        label: 'Q asks the user',
+      },
+    );
     await sendBatch(core, other.id, ['BUSY 占住名额']);
     await waitFor(() => (busy.consumed ? true : null), { label: 'slot taken by the busy turn' });
     // Answered while the slot is taken: Q waits to take it back.
@@ -257,13 +270,16 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
     await core.rpc.call('tasks.answer', { messageId: card.id, answer: '甲' });
     await new Promise((resolve) => setTimeout(resolve, 100));
     // Past the wall clock and the slot is still taken: that is not running time.
-    tasksOf(stack).sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
-    expect(domain(stack).runs.getOrThrow(q.taskId).status).toBe('running');
+    await tasksOf(stack).sweep(Date.now() + TASK_MAX_WALL_MS + 60_000);
+    expect((await domain(stack).runs.getOrThrow(q.taskId)).status).toBe('running');
     busy.release();
-    await waitFor(() => (domain(stack).runs.get(q.taskId)?.status === 'completed' ? true : null), {
-      label: 'Q completed',
-      timeoutMs: 20_000,
-    });
+    await waitFor(
+      async () => ((await domain(stack).runs.get(q.taskId))?.status === 'completed' ? true : null),
+      {
+        label: 'Q completed',
+        timeoutMs: 20_000,
+      },
+    );
   }, 60_000);
 });
 
@@ -285,24 +301,25 @@ describe('L-3: deliveries count only real hand-overs; a queued or buffered resul
       if (!job.key.startsWith('task:')) throw new Error('submit refused');
       submit(job);
     };
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-W 结果');
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-W 结果');
     try {
       let now = Date.now();
       for (let i = 0; i < TASK_REDELIVER_MAX_ATTEMPTS + 2; i += 1) {
-        tasksOf(stack).sweep(now);
+        await tasksOf(stack).sweep(now);
         now += TASK_REDELIVER_AFTER_MS + 60_000;
       }
-      expect(deliveriesOf(stack, taskId)).toBe(0);
-      expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
+      expect(await deliveriesOf(stack, taskId)).toBe(0);
+      expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
     } finally {
       scheduler.submit = submit;
     }
-    tasksOf(stack).sweep();
+    await tasksOf(stack).sweep();
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(taskId).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt !== null ? true : null,
       { label: 'consumed by the relaying turn' },
     );
-    expect(deliveriesOf(stack, taskId)).toBe(1);
+    expect(await deliveriesOf(stack, taskId)).toBe(1);
   }, 40_000);
 
   it('a result whose turn waits for a slot past the re-delivery delay is neither recounted nor given up', async () => {
@@ -327,19 +344,20 @@ describe('L-3: deliveries count only real hand-overs; a queued or buffered resul
     await sendBatch(core, other.id, ['BUSY 占住名额']);
     await waitFor(() => (busy.consumed ? true : null), { label: 'slot taken' });
 
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-Q 结果');
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-Q 结果');
     let now = Date.now();
     for (let i = 0; i < TASK_REDELIVER_MAX_ATTEMPTS + 2; i += 1) {
-      tasksOf(stack).sweep(now);
+      await tasksOf(stack).sweep(now);
       now += TASK_REDELIVER_AFTER_MS + 60_000;
     }
-    expect(deliveriesOf(stack, taskId)).toBe(1);
-    expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
-    expect(runsOf(stack, conv.id, 'turn')).toHaveLength(1);
+    expect(await deliveriesOf(stack, taskId)).toBe(1);
+    expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
+    expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(1);
 
     busy.release();
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(taskId).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt !== null ? true : null,
       { label: 'consumed by its turn' },
     );
     const messages = await listMessages(core, conv.id);
@@ -369,23 +387,24 @@ describe('L-3: deliveries count only real hand-overs; a queued or buffered resul
     await sendBatch(core, conv.id, ['LONG 慢慢来']);
     await waitFor(() => (running.consumed ? true : null), { label: 'turn running' });
 
-    const taskId = settledTask(stack, bot.id, conv.id, 'RESULT-B 结果');
+    const taskId = await settledTask(stack, bot.id, conv.id, 'RESULT-B 结果');
     let now = Date.now();
     for (let i = 0; i < TASK_REDELIVER_MAX_ATTEMPTS + 2; i += 1) {
-      tasksOf(stack).sweep(now);
+      await tasksOf(stack).sweep(now);
       now += TASK_REDELIVER_AFTER_MS + 60_000;
     }
-    expect(deliveriesOf(stack, taskId)).toBe(1);
-    expect(domain(stack).runs.getOrThrow(taskId).resultConsumedAt).toBeNull();
+    expect(await deliveriesOf(stack, taskId)).toBe(1);
+    expect((await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt).toBeNull();
 
     running.release();
     await waitFor(
-      () => (domain(stack).runs.getOrThrow(taskId).resultConsumedAt !== null ? true : null),
+      async () =>
+        (await domain(stack).runs.getOrThrow(taskId)).resultConsumedAt !== null ? true : null,
       { label: 'consumed by the next turn' },
     );
     const messages = await listMessages(core, conv.id);
     expect(undeliveredNotice(messages)).toBeNull();
-    expect(runsOf(stack, conv.id, 'turn')).toHaveLength(2);
+    expect(await runsOf(stack, conv.id, 'turn')).toHaveLength(2);
   }, 40_000);
 });
 

@@ -17,9 +17,9 @@ export interface EvidenceMessage {
 
 export interface WriteCheckContext {
   /** Loads evidence messages (null = does not exist). */
-  getMessage(id: string): EvidenceMessage | null;
+  getMessage(id: string): Promise<EvidenceMessage | null>;
   /** Conversation ids the owning bot participates in. */
-  botConversationIds(botId: string): Set<string>;
+  botConversationIds(botId: string): Promise<Set<string>>;
 }
 
 export interface MemoryCandidate {
@@ -51,23 +51,23 @@ const DROPPED = (reason: string): CheckOutcome => ({ verdict: 'drop', reason });
 const WRITE: CheckOutcome = { verdict: 'write', reason: '' };
 
 /** Shared checks: credentials, low-confidence inferred items, evidence validity. */
-function baseChecks(
+async function baseChecks(
   content: string,
   source: MemorySource,
   confidence: number,
   evidenceMessageIds: string[],
   botId: string,
   ctx: WriteCheckContext,
-): CheckOutcome {
+): Promise<CheckOutcome> {
   if (containsCredential(content)) {
     return DROPPED('content matches a credential pattern and is never stored');
   }
   if (source === 'inferred' && confidence < 0.5) {
     return DROPPED(`inferred item with confidence ${confidence} < 0.5`);
   }
-  const conversations = ctx.botConversationIds(botId);
+  const conversations = await ctx.botConversationIds(botId);
   for (const id of evidenceMessageIds) {
-    const message = ctx.getMessage(id);
+    const message = await ctx.getMessage(id);
     if (!message) return DROPPED(`evidence message ${id} does not exist`);
     if (message.status === 'recalled') return DROPPED(`evidence message ${id} was recalled`);
     if (!conversations.has(message.conversationId)) {
@@ -86,16 +86,22 @@ function baseChecks(
  * delegation proxy, D87 widget reply, D90 butler-made workbench dispatch) as `bot` messages —
  * see `isProxiedUserText` in memory/service.ts — so they never count as user evidence here.
  */
-export function hasUserEvidence(evidenceMessageIds: string[], ctx: WriteCheckContext): boolean {
-  return evidenceMessageIds.some((id) => ctx.getMessage(id)?.senderType === 'user');
+export async function hasUserEvidence(
+  evidenceMessageIds: string[],
+  ctx: WriteCheckContext,
+): Promise<boolean> {
+  for (const id of evidenceMessageIds) {
+    if ((await ctx.getMessage(id))?.senderType === 'user') return true;
+  }
+  return false;
 }
 
-export function checkMemoryCandidate(
+export async function checkMemoryCandidate(
   candidate: MemoryCandidate,
   botId: string,
   ctx: WriteCheckContext,
-): CheckOutcome {
-  const base = baseChecks(
+): Promise<CheckOutcome> {
+  const base = await baseChecks(
     candidate.content,
     candidate.source,
     candidate.confidence,
@@ -105,7 +111,7 @@ export function checkMemoryCandidate(
   );
   if (base.verdict === 'drop') return base;
   if (candidate.kind === 'fact' || candidate.kind === 'preference') {
-    if (!hasUserEvidence(candidate.evidenceMessageIds, ctx)) {
+    if (!(await hasUserEvidence(candidate.evidenceMessageIds, ctx))) {
       return DROPPED(`${candidate.kind} memories require at least one user message as evidence`);
     }
   }
@@ -116,12 +122,12 @@ export function checkMemoryCandidate(
  * Profile proposals: sensitive content never enters the shared layer — it is
  * downgraded to the proposing bot's private memory.
  */
-export function checkProfileCandidate(
+export async function checkProfileCandidate(
   candidate: ProfileCandidate,
   botId: string,
   ctx: WriteCheckContext,
-): CheckOutcome {
-  const base = baseChecks(
+): Promise<CheckOutcome> {
+  const base = await baseChecks(
     candidate.content,
     candidate.source,
     candidate.confidence,
@@ -137,7 +143,7 @@ export function checkProfileCandidate(
     };
   }
   // ALL profile proposals require user evidence (信任隔离, design/06).
-  if (!hasUserEvidence(candidate.evidenceMessageIds, ctx)) {
+  if (!(await hasUserEvidence(candidate.evidenceMessageIds, ctx))) {
     return DROPPED('profile proposals require at least one user message as evidence');
   }
   return WRITE;

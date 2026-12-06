@@ -139,14 +139,16 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
           ctx,
           wiring.effects,
           nested ? undefined : wiring.spec.toolOutputSpill,
+          (error) =>
+            wiring.logger.warn({ error }, 'tool-call finalizer failed (once grant revocation)'),
         );
         wiring.executedResults.set(String(toolCallId), result);
         return {
-          content: (
-            nested
-              ? nestedResultBlocks(result)
-              : toolResultBlocks(result, wiring.acceptsImages.current)
-          ) as Array<TextContent | ImageContent>,
+          content: (nested
+            ? nestedResultBlocks(result)
+            : toolResultBlocks(result, wiring.acceptsImages.current)) as Array<
+            TextContent | ImageContent
+          >,
           details: undefined,
           // P2-3（审查修正）：嵌套失败的 pi 语义对齐——顶层失败是普通结果内容
           // （ok:false 不打断 loop，isError 不置位，模型看到错误文本继续）；脚本

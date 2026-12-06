@@ -39,7 +39,7 @@ kepcup 内联扩展（`agent/extensions/`，每 run 一组实例）：
 
 - 不使用 pi 的 session 文件存储、设置文件（`SettingsManager.inMemory`）、宿主文件发现（`noContextFiles` / `noSkills` / `noPromptTemplates` / `noThemes`、私有空 agentDir）、TUI / RPC 模式与 `createMcpExtension`（MCP 连接层仍由 kepcup `McpService` 持有，todo §6.3）。pi 内建 compaction 已启用（D145 Phase D：仅 task / subagent run，阈值按模型窗口换算，见下文「压缩」）。
 - **codemode 的 worker / wasm 打包态路径（D145 M2）**：pi 按 pi-coding-agent / pi-codemode 自身的 `import.meta.url` 与 `createRequire` 解析 worker 入口与 `quickjs-wasi/quickjs.wasm`——都在 asar 内。worker_threads 不能从 asar 加载 ESM 脚本（Electron 45 实测 `ERR_MODULE_NOT_FOUND`），因此打包态引擎置 pi 自己的 bundled-node 开关（`PI_BUNDLED_NODE`，仅当 core bundle 在 asar 内时）：pi 把 `dist/codemode-worker.js` 读进内存转 **data: URL** worker（readFileSync 走 asar 补丁；npm dist 不发布该入口文件，`apps/desktop/scripts/dist.mjs` §3c 从自带的 bundle chunk 预拷，pack 钩子硬校验「worker 入口 + quickjs.wasm 随 asar」）。wasm 由主线程 `readFile`（asar 补丁）读字节后 `WebAssembly.compile`，编译模块经 workerData 传入 worker，worker 本身不触盘。非 asar 环境（开发 / 团队服务器）不置位，worker 从磁盘 node_modules 直读。真机打包运行验证为手工项（todo §5 打包行）。
-- pi 的具体 API 名称以锁定版本（1.7.0）的 dist 为准。发现与本表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
+- pi 的具体 API 名称以锁定版本（1.8.0）的 dist 为准。发现与本表不符时，按 [README.md](README.md#偏差与问题) 记录，保持 `AgentEngine` 接口不变。
 - 工具参数 schema 使用 TypeBox。
 
 ### 模型调用清单与选取规则
@@ -252,7 +252,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 7.5 | `<project_lead_rules>` / `<project_member_rules>`（紧跟 `<conversation_info>`、在 `<workdir>` 之前） | D92：项目组的对话轮按身份注入——负责人 `PROJECT_LEAD_RULES`（未 @ 的消息由你兜底接收；先理解目标再决定自己答还是 `@` 合适的成员并写清交付物；成员能独立完成的不要自己做；收到成员汇报后向用户汇总；权力限于本项目组）/ 成员 `projectMemberRules(leadName)`（`agent/context/system-prompt.ts` 的函数，代入负责人名字：负责人是谁；被用户 / 负责人 `@`、被续接、被路由时响应；完成后 `@` 负责人汇报；共享结论用 `wiki_enqueue`（项目组对话里默认就写进共享的项目 wiki，纯个人经验才显式传 `scope=mine`），只能删自己添加的来源） | — | D92（WP4 / WP10） |
 | 8 | `<workdir>` | 路径、顶层结构、git 状态、`AGENTS.md` / `CLAUDE.md` | `WORKDIR_CONTEXT_TOKEN_BUDGET` | P04 |
 | 9 | `<workspace>` | workspace 路径与顶层文件列表（对话轮注明「这一轮只读，任务可读写」） | — | P02 |
-| 10 | `<access>` | 有效授权；沙箱状态（正常 / 逐条确认模式）只在任务版出现 | — | P03 |
+| 10 | `<access>` | 有效授权；沙箱状态（正常 / 降级执行策略）只在任务版出现 | — | P03 |
 | 11 | `<wiki_topics>` | Wiki 主题目录（Bot 个人） | `WIKI_TOPICS_TOKEN_BUDGET` | P09 |
 | 11.5 | `<project_wiki_topics>` | D92：项目 wiki 的主题目录（项目 `index.md`，首行注明「以下是项目 wiki（团队共享）」），**无预算**（`topicsSection(owner, { budget: null })`）；项目 wiki 未初始化时不出现；任务面与外部智能体会话同样注入 | — | D92（WP10） |
 | 12 | `<skills>` | 技能名字与描述（`formatSkillsForPrompt`） | `SKILLS_LIST_TOKEN_BUDGET` | P08 |
@@ -530,7 +530,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 | `list_my_runs` / `get_run` | conversation | T、K | P01 | 查询自己在当前对话中的对话轮与任务记录摘要 / 某次执行的步骤概要（只看自己的执行） |
 | `read` / `grep` / `find` / `ls` | fs-read | T、K、W、S | P02 | pi 编码工具，经网关做路径检查；对话轮越界当场失败（`PATH_OUT_OF_SCOPE`，DEV-014），不发起审批 |
 | `write` / `edit` | fs-write | K、W、S | P02 | 只读任务执行期拒绝（`RUN_READ_ONLY`） |
-| `bash` | exec | K、S | P02 | 命令在沙箱中执行；无沙箱时进入逐条确认模式（P03）；只读任务以只读挂载执行 |
+| `bash` | exec | K、S | P02 | 命令在沙箱中执行；无沙箱时进入降级执行策略（P03）；只读任务以只读挂载执行 |
 | `request_access` | host | K | P03 | 主动申请访问某路径；参数 `path`、`access`、`reason` |
 | `request_unsandboxed` | host | K | P03 | 申请在沙箱外执行一条命令；参数 `command`、`cwd`、`reason` |
 | `acquire_workdir_write` | host | K | P04 | 申请 workdir 写入租约 |

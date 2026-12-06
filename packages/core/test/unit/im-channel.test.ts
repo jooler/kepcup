@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { IM_ALERT_EVENT, IM_FORWARD_TRUNCATED_SUFFIX, type ImAccount } from '@kepcup/shared';
 
+import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { runMigrations, migrationTargetVersion } from '../../src/infra/migrate.js';
@@ -104,43 +105,46 @@ function accountRow(overrides: Partial<ImAccountRecord> = {}): ImAccountRecord {
 }
 
 describe('ImStore', () => {
-  it('round-trips accounts and bindings; setForward is idempotent and reports change', () => {
+  it('round-trips accounts and bindings; setForward is idempotent and reports change', async () => {
     const db = makeDb();
     seedInstance(db);
-    const store = new ImStore(db);
-    store.insert(accountRow());
-    expect(store.get('ima_test')?.label).toBe('微信');
-    expect(store.idByInstance('pli_test')).toBe('ima_test');
-    expect(store.countActiveForPlugin('io.a/im')).toBe(1);
-    expect(store.countActiveForPlugin('io.a/other')).toBe(0);
+    const store = new ImStore(createSqliteDatabase(db));
+    await store.insert(accountRow());
+    expect((await store.get('ima_test'))?.label).toBe('微信');
+    expect(await store.idByInstance('pli_test')).toBe('ima_test');
+    expect(await store.countActiveForPlugin('io.a/im')).toBe(1);
+    expect(await store.countActiveForPlugin('io.a/other')).toBe(0);
 
-    expect(store.setForward('ima_test', 'bot_a', true, 10)).toBe(false); // 绑定不存在
-    store.replaceBots('ima_test', ['bot_a', 'bot_b'], 1);
-    store.setForward('ima_test', 'bot_a', true, 2);
-    expect(store.setForward('ima_test', 'bot_a', true, 3)).toBe(false); // 幂等
-    expect(store.setForward('ima_test', 'bot_a', false, 4)).toBe(true);
-    let bindings = store.bindings('ima_test');
+    expect(await store.setForward('ima_test', 'bot_a', true, 10)).toBe(false); // 绑定不存在
+    await store.replaceBots('ima_test', ['bot_a', 'bot_b'], 1);
+    await store.setForward('ima_test', 'bot_a', true, 2);
+    expect(await store.setForward('ima_test', 'bot_a', true, 3)).toBe(false); // 幂等
+    expect(await store.setForward('ima_test', 'bot_a', false, 4)).toBe(true);
+    let bindings = await store.bindings('ima_test');
     expect(bindings.find((row) => row.botId === 'bot_a')?.forwardEnabled).toBe(false);
     expect(bindings.find((row) => row.botId === 'bot_a')?.forwardUpdatedAt).toBe(4);
     expect(bindings.find((row) => row.botId === 'bot_b')?.forwardEnabled).toBe(false);
 
     // 整集替换保留既有行的开关 / 时间；删 Bot 只清它的绑定。
-    store.setForward('ima_test', 'bot_a', true, 5);
-    store.replaceBots('ima_test', ['bot_a', 'bot_c'], 6);
-    bindings = store.bindings('ima_test');
+    await store.setForward('ima_test', 'bot_a', true, 5);
+    await store.replaceBots('ima_test', ['bot_a', 'bot_c'], 6);
+    bindings = await store.bindings('ima_test');
     expect(bindings.map((row) => row.botId).sort()).toEqual(['bot_a', 'bot_c']);
     expect(bindings.find((row) => row.botId === 'bot_a')?.forwardEnabled).toBe(true);
-    expect(store.deleteBindingsForBot('bot_c')).toBe(1);
-    expect(store.bindings('ima_test').length).toBe(1);
-    store.delete('ima_test');
-    expect(store.get('ima_test')).toBeNull();
+    expect(await store.deleteBindingsForBot('bot_c')).toBe(1);
+    expect((await store.bindings('ima_test')).length).toBe(1);
+    await store.delete('ima_test');
+    expect(await store.get('ima_test')).toBeNull();
   });
 });
 
 // --- session hub ---------------------------------------------------------------
 
 interface FakeClientState {
-  getUpdates: (token: string, cursor: string) => Promise<{ cursor: string; msgs: ILinkMessage[] } | null>;
+  getUpdates: (
+    token: string,
+    cursor: string,
+  ) => Promise<{ cursor: string; msgs: ILinkMessage[] } | null>;
 }
 
 describe('ImSessionHub', () => {
@@ -155,19 +159,21 @@ describe('ImSessionHub', () => {
     };
     const hubDb = makeDb();
     seedInstance(hubDb);
-    const store = new ImStore(hubDb);
-    store.insert(accountRow({ configJson: '{}' }));
+    const store = new ImStore(createSqliteDatabase(hubDb));
+    await store.insert(accountRow({ configJson: '{}' }));
     const batches: string[][] = [];
     let expired = 0;
     const hub = new ImSessionHub({
-      load: (id) => store.get(id),
-      token: () => 'token',
-      saveCursor: (id, cursor) => {
-        const row = store.get(id);
-        if (row !== null) store.patch(id, { configJson: JSON.stringify({ cursor }) });
+      load: async (id) => store.get(id),
+      token: async () => 'token',
+      saveCursor: async (id, cursor) => {
+        const row = await store.get(id);
+        if (row !== null) await store.patch(id, { configJson: JSON.stringify({ cursor }) });
       },
       onReady: () => undefined,
-      onMessages: (id, msgs) => batches.push(msgs.map((m) => String(m.message_id))),
+      onMessages: (id, msgs) => {
+        batches.push(msgs.map((m) => String(m.message_id)));
+      },
       onFailure: () => undefined,
       onSessionExpired: () => {
         expired += 1;
@@ -209,7 +215,9 @@ function basicMessage(messageId: string): ILinkMessage {
 describe('renderForwardText', () => {
   it('strips markdown and truncates with the suffix', () => {
     expect(renderForwardText('## 标题\n**加粗** 与 `code`')).toBe('标题\n加粗 与 code');
-    expect(renderForwardText('[链接](https://a.example.com)')).toBe('链接（https://a.example.com）');
+    expect(renderForwardText('[链接](https://a.example.com)')).toBe(
+      '链接（https://a.example.com）',
+    );
     const long = 'K'.repeat(2500);
     const rendered = renderForwardText(long);
     expect(rendered.startsWith('K'.repeat(2000))).toBe(true);
@@ -249,33 +257,31 @@ describe('ImForwarder', () => {
           enqueued.push(input),
       } as never,
       conversations: {
-        get: (id: string) =>
-          conversation === null ? null : ({ id, ...conversation } as never),
+        get: (id: string) => (conversation === null ? null : ({ id, ...conversation } as never)),
       } as never,
       logger,
     });
     return { forwarder, enqueued };
   }
 
-  it('mirrors bot text replies in direct conversations only', () => {
+  it('mirrors bot text replies in direct conversations only', async () => {
     const direct = rig({ type: 'direct', directBotId: 'bot_a' });
-    direct.forwarder.handleMessage(message());
+    await direct.forwarder.handleMessage(message());
     expect(direct.enqueued).toEqual([
       { conversationId: 'conv_1', messageId: 'msg_1', botId: 'bot_a', text: '回复内容' },
     ]);
     // 项目会话 / 用户消息 / 非文本：不转发。
     const project = rig({ type: 'project', directBotId: null });
-    project.forwarder.handleMessage(message({ conversationId: 'conv_p' }));
+    await project.forwarder.handleMessage(message({ conversationId: 'conv_p' }));
     expect(project.enqueued).toEqual([]);
     const none = rig(null);
-    none.forwarder.handleMessage(message());
+    await none.forwarder.handleMessage(message());
     expect(none.enqueued).toEqual([]);
     const user = rig({ type: 'direct', directBotId: 'bot_a' });
-    user.forwarder.handleMessage(message({ senderType: 'user', senderBotId: null }));
+    await user.forwarder.handleMessage(message({ senderType: 'user', senderBotId: null }));
     expect(user.enqueued).toEqual([]);
   });
 });
-
 
 describe('ILinkClient long-poll timeouts', () => {
   /** 永不响应的 fetch：只在客户端 abort 时以 AbortError 拒绝（模拟服务器挂住）。 */
@@ -289,13 +295,23 @@ describe('ILinkClient long-poll timeouts', () => {
   }
 
   it('qrcode status poll maps the long-poll abort to wait', async () => {
-    const client = new ILinkClient({ apiBase: 'https://x.example.com', logger, fetchImpl: hangingFetch(), qrPollTimeoutMs: 30 });
+    const client = new ILinkClient({
+      apiBase: 'https://x.example.com',
+      logger,
+      fetchImpl: hangingFetch(),
+      qrPollTimeoutMs: 30,
+    });
     const status = await client.pollQrcodeStatus('qr');
     expect(status.status).toBe('wait');
   }, 10_000);
 
   it('getUpdates maps the long-poll abort to no data (null)', async () => {
-    const client = new ILinkClient({ apiBase: 'https://x.example.com', logger, fetchImpl: hangingFetch(), pollTimeoutMs: 30 });
+    const client = new ILinkClient({
+      apiBase: 'https://x.example.com',
+      logger,
+      fetchImpl: hangingFetch(),
+      pollTimeoutMs: 30,
+    });
     const batch = await client.getUpdates('token', 'c0');
     expect(batch).toBeNull();
   }, 10_000);
@@ -316,199 +332,224 @@ describe('ILinkClient long-poll timeouts', () => {
 
 // --- service ingest ------------------------------------------------------------
 
-  function serviceRig(
-    options: {
-      pluginEnabled?: boolean;
-      boundBots?: string[];
-      /** 覆盖账号 config_json（回归 legacy camelCase 形态用）。 */
-      configJson?: string;
-      /** 注入 sendmessage 响应；默认成功。 */
-      sendResult?: { ok: boolean; code: number; errmsg: string };
-    } = {},
-  ) {
-    const db = makeDb();
-    seedInstance(db);
-    const store = new ImStore(db);
-    store.insert(
-      accountRow({
-        configJson: options.configJson ?? JSON.stringify({ ilink_user_id: 'user_a', cursor: '' }),
-      }),
-    );
-const sent: Array<{ toUserId: string; text: string; contextToken?: string }> = [];
-const enqueued: Array<{ type: string; payload: Record<string, unknown>; dedupeKey?: string; botId?: string }> = [];
-const notices: Array<{ key: string; text: string }> = [];
-const systemEvents: string[] = [];
-const alerts: Array<{ botId: string; conversationId: string; text: string }> = [];
-// messages.append / deliverAlert 都往真实 messages 表落行：runAlertJob 的幂等
-// 查询（#cardExists / #wakeExists 走 json_extract SQL）要在真实 schema 上编译
-// 执行——回归：wakeExists 曾引用不存在的 event 列，作业在线上 prepare 即崩。
-let fakeSeq = 1;
-const insertFakeMessage = (conversationId: string, content: Record<string, unknown>): string => {
-  const id = `msg_${fakeSeq++}`;
-  db.pragma('foreign_keys = OFF');
-  try {
-    db.prepare(
-      "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, created_at) values (?, ?, ?, 'system', ?, ?, 1000)",
-    ).run(
-      id,
-      conversationId,
-      fakeSeq - 1,
-      content.event === undefined ? 'card' : 'system_event',
-      JSON.stringify(content),
-    );
-  } finally {
-    db.pragma('foreign_keys = ON');
-  }
-  return id;
-};
-const forwardToggles: Array<{ botId: string; enabled: boolean }> = [];
-const forwardState = { enabled: options.boundBots === undefined ? false : false };
-void forwardState;
-const bindings: Array<{ botId: string; forwardEnabled: boolean }> = (
-  options.boundBots ?? ['bot_a']
-).map((botId) => ({ botId, forwardEnabled: false }));
-// 预置绑定行（replaceBots 后再关掉开关，模拟 D111 初始态）。
-store.replaceBots('ima_test', bindings.map((binding) => binding.botId), 0);
-for (const binding of bindings) {
-  store.setForward('ima_test', binding.botId, binding.forwardEnabled, 0);
-}
-const service = new ImService({
-  db,
-  clock: { now: () => 1000 },
-  logger,
-  secrets: {
-    getValue: () => 'token',
-    setValue: () => undefined,
-    removeValue: () => undefined,
-    hasValue: () => true,
-    names: () => [],
-  } as never,
-  bots: {
-    get: (botId: string) => ({ id: botId, name: botId, status: 'active' }) as never,
-  } as never,
-  conversations: {
-    openDirect: (botId: string) => ({
-      conversation: { id: `conv_${botId}`, created: true },
-      created: true,
+async function serviceRig(
+  options: {
+    pluginEnabled?: boolean;
+    boundBots?: string[];
+    /** 覆盖账号 config_json（回归 legacy camelCase 形态用）。 */
+    configJson?: string;
+    /** 注入 sendmessage 响应；默认成功。 */
+    sendResult?: { ok: boolean; code: number; errmsg: string };
+  } = {},
+) {
+  const db = makeDb();
+  seedInstance(db);
+  const dataDb = createSqliteDatabase(db);
+  const store = new ImStore(dataDb);
+  await store.insert(
+    accountRow({
+      configJson: options.configJson ?? JSON.stringify({ ilink_user_id: 'user_a', cursor: '' }),
     }),
-  } as never,
-  messages: {
-    append: (input: { conversationId: string; kind: string; event?: string; text?: string; cardIm?: Record<string, unknown> }) => {
-      const id = insertFakeMessage(input.conversationId, {
-        ...(input.event !== undefined ? { event: input.event } : {}),
-        ...(input.text !== undefined ? { text: input.text } : {}),
-        ...(input.cardIm ?? {}),
-      });
-      systemEvents.push(input.event ?? input.kind);
-      return { id, content: {} } as never;
-    },
-  } as never,
-  jobs: {
-    enqueue: (input: { type: string; payload: Record<string, unknown>; dedupeKey?: string; botId?: string }) =>
-      enqueued.push(input),
-  } as never,
-  taint: { mark: () => undefined },
-  deliverAlert: (input: { botId: string; conversationId: string; text: string }) => {
-    alerts.push(input);
-    // 模拟 orchestrator.deliverEventToBot：唤醒系统事件落 messages 表（$.event/$.text）。
-    insertFakeMessage(input.conversationId, { event: IM_ALERT_EVENT, text: input.text });
-  },
-  publishAccount: () => undefined,
-  publishMessage: () => undefined,
-  notice: (notice: { key: string; text: string }) => notices.push(notice),
-  instanceOwner: {
-    ownerOf: () => ({ pluginId: 'io.a/im' }),
-    pluginName: () => '微信',
-    botTokenSecretName: () => 'plugin:io_a_sim:instance:pli_test:bot_token',
-  },
-  instances: {
-    create: async () => ({ id: 'pli_new' }) as never,
-    update: async () => ({ id: 'pli_test' }) as never,
-  },
-  pluginEnabledForBot: () => options.pluginEnabled ?? true,
-  openClient: () =>
-    ({
-      notify: async () => undefined,
-      getUpdates: async () => null,
-      sendText: async (input: { toUserId: string; text: string; contextToken?: string }) => {
-        sent.push(input);
-        return options.sendResult ?? { ok: true, code: 0, errmsg: '' };
-      },
-    }) as never,
-});
-return { store, service, enqueued, notices, systemEvents, forwardToggles, alerts, db, sent };
+  );
+  const sent: Array<{ toUserId: string; text: string; contextToken?: string }> = [];
+  const enqueued: Array<{
+    type: string;
+    payload: Record<string, unknown>;
+    dedupeKey?: string;
+    botId?: string;
+  }> = [];
+  const notices: Array<{ key: string; text: string }> = [];
+  const systemEvents: string[] = [];
+  const alerts: Array<{ botId: string; conversationId: string; text: string }> = [];
+  // messages.append / deliverAlert 都往真实 messages 表落行：runAlertJob 的幂等
+  // 查询（#cardExists / #wakeExists 走 json_extract SQL）要在真实 schema 上编译
+  // 执行——回归：wakeExists 曾引用不存在的 event 列，作业在线上 prepare 即崩。
+  let fakeSeq = 1;
+  const insertFakeMessage = (conversationId: string, content: Record<string, unknown>): string => {
+    const id = `msg_${fakeSeq++}`;
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.prepare(
+        "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, created_at) values (?, ?, ?, 'system', ?, ?, 1000)",
+      ).run(
+        id,
+        conversationId,
+        fakeSeq - 1,
+        content.event === undefined ? 'card' : 'system_event',
+        JSON.stringify(content),
+      );
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+    return id;
+  };
+  const forwardToggles: Array<{ botId: string; enabled: boolean }> = [];
+  const forwardState = { enabled: options.boundBots === undefined ? false : false };
+  void forwardState;
+  const bindings: Array<{ botId: string; forwardEnabled: boolean }> = (
+    options.boundBots ?? ['bot_a']
+  ).map((botId) => ({ botId, forwardEnabled: false }));
+  // 预置绑定行（replaceBots 后再关掉开关，模拟 D111 初始态）。
+  await store.replaceBots(
+    'ima_test',
+    bindings.map((binding) => binding.botId),
+    0,
+  );
+  for (const binding of bindings) {
+    await store.setForward('ima_test', binding.botId, binding.forwardEnabled, 0);
   }
+  const service = new ImService({
+    db: dataDb,
+    clock: { now: () => 1000 },
+    logger,
+    secrets: {
+      getValue: () => 'token',
+      setValue: () => undefined,
+      removeValue: () => undefined,
+      hasValue: () => true,
+      names: () => [],
+    } as never,
+    bots: {
+      get: (botId: string) => ({ id: botId, name: botId, status: 'active' }) as never,
+    } as never,
+    conversations: {
+      openDirect: (botId: string) => ({
+        conversation: { id: `conv_${botId}`, created: true },
+        created: true,
+      }),
+    } as never,
+    messages: {
+      append: (input: {
+        conversationId: string;
+        kind: string;
+        event?: string;
+        text?: string;
+        cardIm?: Record<string, unknown>;
+      }) => {
+        const id = insertFakeMessage(input.conversationId, {
+          ...(input.event !== undefined ? { event: input.event } : {}),
+          ...(input.text !== undefined ? { text: input.text } : {}),
+          ...(input.cardIm ?? {}),
+        });
+        systemEvents.push(input.event ?? input.kind);
+        return { id, content: {} } as never;
+      },
+    } as never,
+    jobs: {
+      enqueue: (input: {
+        type: string;
+        payload: Record<string, unknown>;
+        dedupeKey?: string;
+        botId?: string;
+      }) => enqueued.push(input),
+    } as never,
+    taint: { mark: async () => undefined },
+    deliverAlert: (input: { botId: string; conversationId: string; text: string }) => {
+      alerts.push(input);
+      // 模拟 orchestrator.deliverEventToBot：唤醒系统事件落 messages 表（$.event/$.text）。
+      insertFakeMessage(input.conversationId, { event: IM_ALERT_EVENT, text: input.text });
+    },
+    publishAccount: () => undefined,
+    publishMessage: () => undefined,
+    notice: (notice: { key: string; text: string }) => notices.push(notice),
+    instanceOwner: {
+      ownerOf: async () => ({ pluginId: 'io.a/im' }),
+      pluginName: async () => '微信',
+      botTokenSecretName: () => 'plugin:io_a_sim:instance:pli_test:bot_token',
+    },
+    instances: {
+      create: async () => ({ id: 'pli_new' }) as never,
+      update: async () => ({ id: 'pli_test' }) as never,
+    },
+    pluginEnabledForBot: async () => options.pluginEnabled ?? true,
+    openClient: () =>
+      ({
+        notify: async () => undefined,
+        getUpdates: async () => null,
+        sendText: async (input: { toUserId: string; text: string; contextToken?: string }) => {
+          sent.push(input);
+          return options.sendResult ?? { ok: true, code: 0, errmsg: '' };
+        },
+      }) as never,
+  });
+  return { store, service, enqueued, notices, systemEvents, forwardToggles, alerts, db, sent };
+}
 
 describe('ImService ingest', () => {
-  it('fans out to bound bots with botId-scoped dedupe keys and auto-enables the sync toggle (D111)', () => {
-    const rig = serviceRig({ boundBots: ['bot_a', 'bot_b'] });
-    rig.service.ingest('ima_test', [basicMessage('m1')]);
+  it('fans out to bound bots with botId-scoped dedupe keys and auto-enables the sync toggle (D111)', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a', 'bot_b'] });
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
     const types = rig.enqueued.map((job) => job.type);
     expect(types).toEqual(['im_alert', 'im_alert']);
     expect(rig.enqueued[0]!.dedupeKey).toBe('im:ima_test:m1:bot_a');
     expect(rig.enqueued[1]!.dedupeKey).toBe('im:ima_test:m1:bot_b');
     // D111：两个绑定都自动补勾 + 一次性提示 + 对话内系统事件。
-    expect(rig.store.bindings('ima_test').every((binding) => binding.forwardEnabled)).toBe(true);
+    expect((await rig.store.bindings('ima_test')).every((binding) => binding.forwardEnabled)).toBe(
+      true,
+    );
     expect(rig.notices.filter((notice) => notice.key.startsWith('im-sync:')).length).toBe(2);
     expect(rig.systemEvents.filter((event) => event === 'im_sync_enabled').length).toBe(2);
   });
 
-  it('already-enabled bindings do not re-notify; unbound accounts get one notice', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'] });
-    rig.service.ingest('ima_test', [basicMessage('m1')]);
+  it('already-enabled bindings do not re-notify; unbound accounts get one notice', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
     expect(rig.notices.length).toBe(1);
     // 第二条入站：开关已开，不再提示。
-    rig.service.ingest('ima_test', [basicMessage('m2')]);
+    await rig.service.ingest('ima_test', [basicMessage('m2')]);
     expect(rig.notices.length).toBe(1);
     expect(rig.enqueued.length).toBe(2);
     expect(rig.enqueued[1]!.dedupeKey).toBe('im:ima_test:m2:bot_a');
 
-    const unbound = serviceRig({ boundBots: [] });
-    unbound.service.ingest('ima_test', [basicMessage('m1')]);
+    const unbound = await serviceRig({ boundBots: [] });
+    await unbound.service.ingest('ima_test', [basicMessage('m1')]);
     expect(unbound.enqueued.length).toBe(0);
     expect(unbound.notices.some((notice) => notice.key === 'im-unbound:ima_test')).toBe(true);
   });
 
-  it('drops unauthorized sources and pauses bindings over the hourly alert cap', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'] });
+  it('drops unauthorized sources and pauses bindings over the hourly alert cap', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'] });
     // 陌生来源（ilinkUserId 已知）：丢弃。
-    rig.service.ingest('ima_test', [
-      { ...basicMessage('m1'), from_user_id: 'stranger' },
-    ]);
+    await rig.service.ingest('ima_test', [{ ...basicMessage('m1'), from_user_id: 'stranger' }]);
     expect(rig.enqueued.length).toBe(0);
     // 风暴：超过 IM_MAX_ALERTS_PER_HOUR 后该绑定暂停、不再入队。
     for (let index = 0; index < 32; index++) {
-      rig.service.ingest('ima_test', [basicMessage(`m${index}`)]);
+      await rig.service.ingest('ima_test', [basicMessage(`m${index}`)]);
     }
-    const paused = rig.store.bindings('ima_test')[0]!;
+    const paused = (await rig.store.bindings('ima_test'))[0]!;
     expect(paused.alertsPaused).toBe(true);
     expect(rig.enqueued.length).toBeLessThan(32);
     expect(rig.notices.some((notice) => notice.key.startsWith('im-paused:'))).toBe(true);
   });
 
-  it('bindings of bots without the owning plugin enabled are invisible (启用集过滤)', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'], pluginEnabled: false });
-    rig.service.ingest('ima_test', [basicMessage('m1')]);
+  it('bindings of bots without the owning plugin enabled are invisible (启用集过滤)', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'], pluginEnabled: false });
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
     expect(rig.enqueued.length).toBe(0);
-    expect(rig.store.bindings('ima_test')[0]!.forwardEnabled).toBe(false);
+    expect((await rig.store.bindings('ima_test'))[0]!.forwardEnabled).toBe(false);
   });
 
-  it('config 缺 ilink_user_id 时用首条入站锁定授权用户，之后陌生来源被拒（自愈）', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'], configJson: JSON.stringify({ cursor: 'c0' }) });
-    rig.service.ingest('ima_test', [basicMessage('m1')]);
-    const row = rig.db.prepare('select config_json from im_accounts where id = ?').get('ima_test') as {
+  it('config 缺 ilink_user_id 时用首条入站锁定授权用户，之后陌生来源被拒（自愈）', async () => {
+    const rig = await serviceRig({
+      boundBots: ['bot_a'],
+      configJson: JSON.stringify({ cursor: 'c0' }),
+    });
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
+    const row = rig.db
+      .prepare('select config_json from im_accounts where id = ?')
+      .get('ima_test') as {
       config_json: string;
     };
     expect((JSON.parse(row.config_json) as Record<string, unknown>).ilink_user_id).toBe('user_a');
     expect(rig.enqueued.length).toBe(1);
-    rig.service.ingest('ima_test', [{ ...basicMessage('m2'), from_user_id: 'stranger' }]);
+    await rig.service.ingest('ima_test', [{ ...basicMessage('m2'), from_user_id: 'stranger' }]);
     expect(rig.enqueued.length).toBe(1);
   });
 });
 
 describe('ImService runAlertJob', () => {
-  it('贴卡并唤醒一次；重跑幂等（幂等 SQL 在真实 messages 表 schema 上执行）', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'] });
+  it('贴卡并唤醒一次；重跑幂等（幂等 SQL 在真实 messages 表 schema 上执行）', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'] });
     const job = {
       id: 'job_im1',
       type: 'im_alert',
@@ -523,14 +564,18 @@ describe('ImService runAlertJob', () => {
         summary: '今天天气怎么样',
       }),
     } as never;
-    rig.service.runAlertJob(job);
+    await rig.service.runAlertJob(job);
     // 贴卡 + 唤醒各一次（回归：wakeExists 引用不存在的列时 prepare 即抛 SQLITE_ERROR）。
     expect(rig.systemEvents).toContain('card');
     expect(rig.alerts).toEqual([
-      { botId: 'bot_a', conversationId: 'conv_bot_a', text: expect.stringContaining('im_alert ima_test m1') },
+      {
+        botId: 'bot_a',
+        conversationId: 'conv_bot_a',
+        text: expect.stringContaining('im_alert ima_test m1'),
+      },
     ]);
     // 重跑：卡与唤醒都已存在 → 不再贴卡、不再唤醒。
-    rig.service.runAlertJob(job);
+    await rig.service.runAlertJob(job);
     expect(rig.systemEvents.filter((event) => event === 'card').length).toBe(1);
     expect(rig.alerts.length).toBe(1);
   });
@@ -539,16 +584,18 @@ describe('ImService runAlertJob', () => {
 // --- config_json 存储契约（回归 2026-11-03 线上转发失败） ----------------------------
 
 describe('ImService config_json 写入契约', () => {
-  function accountConfig(rig: ReturnType<typeof serviceRig>): Record<string, unknown> {
-    const row = rig.db.prepare('select config_json from im_accounts where id = ?').get('ima_test') as {
+  function accountConfig(rig: Awaited<ReturnType<typeof serviceRig>>): Record<string, unknown> {
+    const row = rig.db
+      .prepare('select config_json from im_accounts where id = ?')
+      .get('ima_test') as {
       config_json: string;
     };
     return JSON.parse(row.config_json) as Record<string, unknown>;
   }
 
-  it('入站写 context_token / cursor 时保留登录元数据（回归：写回解析视图把 ilink_user_id 冲掉）', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'] });
-    rig.service.ingest('ima_test', [basicMessage('m1')]);
+  it('入站写 context_token / cursor 时保留登录元数据（回归：写回解析视图把 ilink_user_id 冲掉）', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
     const config = accountConfig(rig);
     expect(config.ilink_user_id).toBe('user_a');
     expect(config.context_token).toBe('ctx_1');
@@ -558,11 +605,11 @@ describe('ImService config_json 写入契约', () => {
   });
 
   it('legacy camelCase 配置自愈：转发用 ilinkUserId 恢复出的 to_user_id，写回后归一为 snake_case', async () => {
-    const rig = serviceRig({
+    const rig = await serviceRig({
       boundBots: ['bot_a'],
       configJson: JSON.stringify({ ilinkUserId: 'user_legacy', ilinkBotId: 'bot_x', cursor: '' }),
     });
-    rig.store.setForward('ima_test', 'bot_a', true, 0);
+    await rig.store.setForward('ima_test', 'bot_a', true, 0);
     await rig.service.runForwardJob({
       id: 'job_f1',
       type: 'im_forward',
@@ -584,12 +631,12 @@ describe('ImService config_json 写入契约', () => {
   });
 
   it('转发失败写回 forward_failures 时同样保留 ilink_user_id', async () => {
-    const rig = serviceRig({
+    const rig = await serviceRig({
       boundBots: ['bot_a'],
       configJson: JSON.stringify({ ilink_user_id: 'user_a', ilink_bot_id: 'bot_x' }),
       sendResult: { ok: false, code: -2, errmsg: 'invalid arguments' },
     });
-    rig.store.setForward('ima_test', 'bot_a', true, 0);
+    await rig.store.setForward('ima_test', 'bot_a', true, 0);
     await expect(
       rig.service.runForwardJob({
         id: 'job_f2',
@@ -615,10 +662,10 @@ describe('ImService config_json 写入契约', () => {
 // --- public projection ----------------------------------------------------------
 
 describe('ImService publicAccount', () => {
-  it('hides cursors / tokens and projects binding flags', () => {
-    const rig = serviceRig({ boundBots: ['bot_a'] });
-    rig.store.setForward('ima_test', 'bot_a', true, 5);
-    const account = rig.service.listAccounts()[0] as ImAccount;
+  it('hides cursors / tokens and projects binding flags', async () => {
+    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    await rig.store.setForward('ima_test', 'bot_a', true, 5);
+    const account = (await rig.service.listAccounts())[0] as ImAccount;
     expect(account.botIds).toEqual(['bot_a']);
     expect(account.forwardBotIds).toEqual(['bot_a']);
     expect(account.pluginId).toBe('io.a/im');

@@ -10,12 +10,12 @@ import { keyId } from './common.js';
 
 export interface MailAdapterDeps {
   mail: {
-    accountsForBot(botId: string): MailAccount[];
+    accountsForBot(botId: string): Promise<MailAccount[]>;
     /** 账号当前绑定的 Bot；账号不存在 / 已删除 = null。 */
-    boundBotIds(accountId: string): string[] | null;
-    addBinding(accountId: string, botId: string): unknown;
-    removeBinding(accountId: string, botId: string): unknown;
-    retargetPendingAlerts(accountId: string, fromBotId: string, toBotId: string): number;
+    boundBotIds(accountId: string): Promise<string[] | null>;
+    addBinding(accountId: string, botId: string): Promise<MailAccount>;
+    removeBinding(accountId: string, botId: string): Promise<MailAccount>;
+    retargetPendingAlerts(accountId: string, fromBotId: string, toBotId: string): Promise<number>;
   };
 }
 
@@ -32,8 +32,8 @@ export class MailAdapter implements HandoverAdapter {
     return keyId(key, 'mail') !== null;
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    return this.#deps.mail.accountsForBot(botId).map((account) => ({
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    return (await this.#deps.mail.accountsForBot(botId)).map((account) => ({
       key: `mail:${account.id}`,
       type: 'mail' as const,
       label:
@@ -47,9 +47,13 @@ export class MailAdapter implements HandoverAdapter {
     }));
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'move' && action !== 'share') return '邮箱只能移交或共享';
-    const bound = this.#deps.mail.boundBotIds(keyId(key, 'mail') ?? '');
+    const bound = await this.#deps.mail.boundBotIds(keyId(key, 'mail') ?? '');
     if (bound === null) return '这个邮箱已被删除';
     if (!bound.includes(ctx.fromBot.id)) return `${ctx.fromBot.name} 已不再负责这个邮箱`;
     return null;
@@ -62,20 +66,24 @@ export class MailAdapter implements HandoverAdapter {
   ): Promise<{ result: Record<string, unknown> }> {
     const accountId = keyId(key, 'mail') ?? '';
     // 先绑 B（已绑定则保留原有唤醒状态）……
-    this.#deps.mail.addBinding(accountId, ctx.toBot.id);
+    await this.#deps.mail.addBinding(accountId, ctx.toBot.id);
     if (action !== 'move') return { result: { action } };
     // ……A 名下排队中的提醒改投 B，再解 A。
-    const retargeted = this.#deps.mail.retargetPendingAlerts(
+    const retargeted = await this.#deps.mail.retargetPendingAlerts(
       accountId,
       ctx.fromBot.id,
       ctx.toBot.id,
     );
-    this.#deps.mail.removeBinding(accountId, ctx.fromBot.id);
+    await this.#deps.mail.removeBinding(accountId, ctx.fromBot.id);
     return { result: { action, retargetedAlerts: retargeted } };
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string, action: HandoverAction): boolean {
-    const bound = this.#deps.mail.boundBotIds(keyId(key, 'mail') ?? '');
+  async isApplied(
+    ctx: HandoverContext & { toBot: Bot },
+    key: string,
+    action: HandoverAction,
+  ): Promise<boolean> {
+    const bound = await this.#deps.mail.boundBotIds(keyId(key, 'mail') ?? '');
     if (bound === null || !bound.includes(ctx.toBot.id)) return false;
     return action === 'share' || !bound.includes(ctx.fromBot.id);
   }
@@ -86,7 +94,11 @@ export class MailAdapter implements HandoverAdapter {
       : `与 ${toName} 共享邮箱 ${entry.label}（两边都会收到新信提醒）`;
   }
 
-  warnings(ctx: HandoverContext, _entry: HandoverEntry, action: HandoverAction): string[] {
+  async warnings(
+    ctx: HandoverContext,
+    _entry: HandoverEntry,
+    action: HandoverAction,
+  ): Promise<string[]> {
     return action === 'move'
       ? [`${ctx.fromBot.name} 之后收不到这个邮箱的提醒，也不能再读写它`]
       : [];

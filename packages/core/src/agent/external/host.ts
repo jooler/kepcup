@@ -119,7 +119,7 @@ export interface AgentHostDeps {
   redact(text: string): string;
   appVersion: string;
   /** 解析目录条目的启动方式（P4 为安装器；P1 为 system 来源 / 测试注入）。 */
-  resolveLaunch(entry: AgentCatalogEntry): LaunchTarget;
+  resolveLaunch(entry: AgentCatalogEntry): Promise<LaunchTarget>;
   providers?: ProviderRegistry;
   /** Test hook: in-process agents instead of child processes. */
   spawn?: AgentSpawner;
@@ -131,9 +131,9 @@ export interface AgentHostDeps {
    */
   processCwdFor?(agentId: string): string;
   /** 「加载我的个人配置」（进程级，`LaunchContext.loadUserConfig`）。 */
-  loadUserConfigFor?(agentId: string): boolean;
+  loadUserConfigFor?(agentId: string): Promise<boolean>;
   /** 「复用本机登录」（进程级，`LaunchContext.reuseLocalAuth`）。 */
-  reuseLocalAuthFor?(agentId: string): boolean;
+  reuseLocalAuthFor?(agentId: string): Promise<boolean>;
   /** 应用数据目录（Provider 的进程级隔离配置用，`LaunchContext.dataHome`）。 */
   dataHome?: string;
   /** 每个 Agent 的私有状态目录（`LaunchContext.stateDir`）。 */
@@ -528,6 +528,12 @@ export class AgentHost {
   readonly #lostListeners = new Set<(lost: LostAgentSession[]) => void>();
   #keptGuard: ((state: unknown, update: AcpSessionUpdate) => boolean) | null = null;
   readonly #agents = new Map<string, LiveAgent>();
+  /**
+   * In-flight process starts, one per agent: concurrent acquires share the
+   * same start instead of spawning two processes (the `#agents` check alone
+   * loses the race across the spawn's awaits).
+   */
+  readonly #starting = new Map<string, Promise<LiveAgent>>();
   readonly #authStatus = new Map<string, AgentAuthStatus & { at: number }>();
   /** Processes retired by `stop()` while still serving runs. */
   readonly #retiring = new Set<LiveAgent>();
@@ -568,7 +574,7 @@ export class AgentHost {
   async acquire(entry: AgentCatalogEntry): Promise<AgentLease> {
     if (this.#disposed) throw new AppError('AGENT_UNAVAILABLE', '核心服务正在关闭');
     let live = this.#agents.get(entry.id);
-    if (live === undefined || live.gone) live = this.#start(entry);
+    if (live === undefined || live.gone) live = await this.#startOnce(entry);
     live.leases += 1;
     if (live.idleTimer !== null) {
       clearTimeout(live.idleTimer);
@@ -769,14 +775,36 @@ export class AgentHost {
     return providerFor(entry, this.#deps.providers ?? PROVIDERS);
   }
 
-  #start(entry: AgentCatalogEntry): LiveAgent {
+  /**
+   * One process start per agent at a time: concurrent acquires await the same
+   * in-flight start (a second spawn would double the child process and split
+   * the sessions between them).
+   */
+  #startOnce(entry: AgentCatalogEntry): Promise<LiveAgent> {
+    const pending = this.#starting.get(entry.id);
+    if (pending !== undefined) return pending;
+    const tracked = this.#start(entry).then(
+      (live) => {
+        if (this.#starting.get(entry.id) === tracked) this.#starting.delete(entry.id);
+        return live;
+      },
+      (error: unknown) => {
+        if (this.#starting.get(entry.id) === tracked) this.#starting.delete(entry.id);
+        throw error;
+      },
+    );
+    this.#starting.set(entry.id, tracked);
+    return tracked;
+  }
+
+  async #start(entry: AgentCatalogEntry): Promise<LiveAgent> {
     const logger = this.#log;
     const provider = this.providerFor(entry);
     if (entry.transport === 'shim' && provider.connect === undefined) {
       // Checked before anything is spawned.
       throw new AppError('AGENT_INCOMPATIBLE', `智能体「${entry.name}」缺少协议垫片`);
     }
-    const target = this.#deps.resolveLaunch(entry);
+    const target = await this.#deps.resolveLaunch(entry);
     const processCwd = this.#deps.processCwdFor?.(entry.id) ?? this.#deps.processCwd ?? os.tmpdir();
     const configContext: ConfigCheckContext = {
       entry,
@@ -786,8 +814,8 @@ export class AgentHost {
       ...(this.#deps.stateDirFor !== undefined
         ? { stateDir: this.#deps.stateDirFor(entry.id) }
         : {}),
-      loadUserConfig: this.#deps.loadUserConfigFor?.(entry.id) === true,
-      reuseLocalAuth: this.#deps.reuseLocalAuthFor?.(entry.id) === true,
+      loadUserConfig: (await this.#deps.loadUserConfigFor?.(entry.id)) === true,
+      reuseLocalAuth: (await this.#deps.reuseLocalAuthFor?.(entry.id)) === true,
     };
     // User config that would bypass the host's decisions: never start (第三轮 #4).
     provider.checkConfig?.(configContext);

@@ -56,7 +56,7 @@ export function settingAdapterContributionIds(): string[] {
 
 /** 漏登记条目的读法：`unknown`（不是 `configured`），Bot 不会误判能力可用。 */
 const UNREGISTERED_ITEM_ADAPTER: ItemAdapter = {
-  read: () => snapshot('unknown', null, '未接入设置目录适配器'),
+  read: async () => snapshot('unknown', null, '未接入设置目录适配器'),
 };
 
 function assembleAdapters(

@@ -27,7 +27,7 @@ const VERSION_PARAM_MAX = 64;
 const REASON_PARAM_MAX = 1000;
 
 export interface PluginToolFacade {
-  search(query: string): PluginSearchHit[];
+  search(query: string): Promise<PluginSearchHit[]>;
   /** `ok:true` 时 facade 已把需求记进本 run 的 setupHit（工具随即返回 SETUP_REQUIRED）。 */
   request(input: {
     pluginId: string;
@@ -41,7 +41,7 @@ export interface PluginToolFacade {
  * `confirm-plugin-install` 需求写进本 run 的 setupHit（与 `LocalConnectorToolFacade` 同一写法）。
  */
 export interface PluginInstallFacade {
-  search(query: string): PluginSearchHit[];
+  search(query: string): Promise<PluginSearchHit[]>;
   request(
     input: { pluginId: string; version?: string | undefined; reason: string },
     context: PluginToolContext,
@@ -79,7 +79,7 @@ export function buildPluginTools(input: {
       if (query.length === 0) {
         return { ok: false, content: 'query 不能为空', errorCode: 'INVALID_INPUT' };
       }
-      const hits = pluginInstall.search(query);
+      const hits = await pluginInstall.search(query);
       if (hits.length === 0) {
         return { ok: true, content: '官方市场里没有匹配的插件。' };
       }

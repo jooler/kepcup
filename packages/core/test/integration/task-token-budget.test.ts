@@ -23,16 +23,12 @@ async function prepare(budget: number) {
   stacks.push(stack);
   const bot = await makeBot(stack.core, '预算测试');
   const conv = await openDirect(stack.core, bot.id);
-  const workspace = workspacePathFor(
-    resolvePaths(stack.core.services.paths.home),
-    bot.id,
-    conv.id,
-  );
+  const workspace = workspacePathFor(resolvePaths(stack.core.services.paths.home), bot.id, conv.id);
   mkdirSync(workspace, { recursive: true });
   writeFileSync(path.join(workspace, 'a.txt'), 'a\n');
   const settings = stack.core.services.domain!.settings;
-  settings.update({
-    taskLoop: { ...settings.get().taskLoop, tokenSoftBudget: budget },
+  await settings.update({
+    taskLoop: { ...(await settings.get()).taskLoop, tokenSoftBudget: budget },
   });
   return { stack, conversationId: conv.id };
 }

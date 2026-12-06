@@ -6,9 +6,14 @@ import {
   type HandoverView,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
-/** `bot_handovers` / `bot_handover_items` 的读写（D88，main 0036）。 */
+/**
+ * `bot_handovers` / `bot_handover_items` 的读写（D88，main 0036）。
+ *
+ * 每个碰库的方法都带可选尾参 `db: Database = this.#db`：调用方在自己的事务里调用时必须
+ * 传入事务回调拿到的 `tx`（否则同一连接上会排队到调用方的事务结束）；不传则走 store 自己的句柄。
+ */
 
 interface HandoverRow {
   id: string;
@@ -119,24 +124,27 @@ function copySummary(result: Record<string, unknown> | null): {
 }
 
 export class HandoverStore {
-  readonly #db: SqliteDatabase;
+  readonly #db: Database;
   readonly #clock: Clock;
 
-  constructor(deps: { db: SqliteDatabase; clock: Clock }) {
+  constructor(deps: { db: Database; clock: Clock }) {
     this.#db = deps.db;
     this.#clock = deps.clock;
   }
 
-  insert(input: {
-    id: string;
-    proposerBotId: string;
-    conversationId: string;
-    fromBotId: string;
-    toBotId: string | null;
-    plan: BotHandoverPayload;
-  }): HandoverRecord {
+  async insert(
+    input: {
+      id: string;
+      proposerBotId: string;
+      conversationId: string;
+      fromBotId: string;
+      toBotId: string | null;
+      plan: BotHandoverPayload;
+    },
+    db: Database = this.#db,
+  ): Promise<HandoverRecord> {
     const now = this.#clock.now();
-    this.#db
+    await db
       .prepare(
         `insert into bot_handovers
            (id, approval_id, proposer_bot_id, conversation_id, from_bot_id, to_bot_id, new_bot_json,
@@ -154,74 +162,77 @@ export class HandoverStore {
         now,
         now,
       );
-    return this.getOrThrow(input.id);
+    return await this.getOrThrow(input.id, db);
   }
 
-  get(id: string): HandoverRecord | null {
-    const row = this.#db.prepare('select * from bot_handovers where id = ?').get(id) as
+  async get(id: string, db: Database = this.#db): Promise<HandoverRecord | null> {
+    const row = (await db.prepare('select * from bot_handovers where id = ?').get(id)) as
       HandoverRow | undefined;
     return row === undefined ? null : toRecord(row);
   }
 
-  getOrThrow(id: string): HandoverRecord {
-    const record = this.get(id);
+  async getOrThrow(id: string, db: Database = this.#db): Promise<HandoverRecord> {
+    const record = await this.get(id, db);
     if (record === null) throw new Error(`handover ${id} does not exist`);
     return record;
   }
 
-  getByApproval(approvalId: string): HandoverRecord | null {
-    const row = this.#db
+  async getByApproval(approvalId: string, db: Database = this.#db): Promise<HandoverRecord | null> {
+    const row = (await db
       .prepare('select * from bot_handovers where approval_id = ? order by created_at desc limit 1')
-      .get(approvalId) as HandoverRow | undefined;
+      .get(approvalId)) as HandoverRow | undefined;
     return row === undefined ? null : toRecord(row);
   }
 
-  listByStatus(statuses: readonly HandoverStatus[]): HandoverRecord[] {
+  async listByStatus(
+    statuses: readonly HandoverStatus[],
+    db: Database = this.#db,
+  ): Promise<HandoverRecord[]> {
     if (statuses.length === 0) return [];
     return (
-      this.#db
+      (await db
         .prepare(
           `select * from bot_handovers where status in (${statuses.map(() => '?').join(', ')})
            order by created_at`,
         )
-        .all(...statuses) as HandoverRow[]
+        .all(...statuses)) as HandoverRow[]
     ).map(toRecord);
   }
 
   /** 结算 / 拒绝了但还没通知发起方的移交（启动恢复补发）。 */
-  listUnnotified(): HandoverRecord[] {
+  async listUnnotified(db: Database = this.#db): Promise<HandoverRecord[]> {
     return (
-      this.#db
+      (await db
         .prepare(
           `select * from bot_handovers
            where notified_at is null and status in ('completed', 'partial', 'failed', 'denied')
            order by created_at`,
         )
-        .all() as HandoverRow[]
+        .all()) as HandoverRow[]
     ).map(toRecord);
   }
 
-  markNotified(id: string): void {
-    this.#db
+  async markNotified(id: string, db: Database = this.#db): Promise<void> {
+    await db
       .prepare('update bot_handovers set notified_at = ? where id = ?')
       .run(this.#clock.now(), id);
   }
 
-  setApproval(id: string, approvalId: string): void {
-    this.#db
+  async setApproval(id: string, approvalId: string, db: Database = this.#db): Promise<void> {
+    await db
       .prepare('update bot_handovers set approval_id = ?, updated_at = ? where id = ?')
       .run(approvalId, this.#clock.now(), id);
   }
 
-  setStatus(id: string, status: HandoverStatus): void {
-    this.#db
+  async setStatus(id: string, status: HandoverStatus, db: Database = this.#db): Promise<void> {
+    await db
       .prepare('update bot_handovers set status = ?, updated_at = ? where id = ?')
       .run(status, this.#clock.now(), id);
   }
 
   /** 新建目标建好后回填（只在还没回填时写）。 */
-  setToBot(id: string, botId: string): void {
-    this.#db
+  async setToBot(id: string, botId: string, db: Database = this.#db): Promise<void> {
+    await db
       .prepare(
         'update bot_handovers set to_bot_id = ?, updated_at = ? where id = ? and to_bot_id is null',
       )
@@ -229,35 +240,38 @@ export class HandoverStore {
   }
 
   /** 批准时一次写入被选中的条目（pending）；已存在的行不动（幂等）。 */
-  insertItems(
+  async insertItems(
     handoverId: string,
     items: ReadonlyArray<{ key: string; assetType: string; action: string }>,
-  ): void {
+    db: Database = this.#db,
+  ): Promise<void> {
     const now = this.#clock.now();
-    const insert = this.#db.prepare(
+    const insert = db.prepare(
       `insert into bot_handover_items (handover_id, key, asset_type, action, status, error, result_json, updated_at)
        values (?, ?, ?, ?, 'pending', null, null, ?)
        on conflict(handover_id, key) do nothing`,
     );
-    for (const item of items) insert.run(handoverId, item.key, item.assetType, item.action, now);
+    for (const item of items)
+      await insert.run(handoverId, item.key, item.assetType, item.action, now);
   }
 
-  items(handoverId: string): HandoverItemRecord[] {
+  async items(handoverId: string, db: Database = this.#db): Promise<HandoverItemRecord[]> {
     return (
-      this.#db
+      (await db
         .prepare('select * from bot_handover_items where handover_id = ? order by rowid')
-        .all(handoverId) as ItemRow[]
+        .all(handoverId)) as ItemRow[]
     ).map(toItem);
   }
 
-  setItem(
+  async setItem(
     handoverId: string,
     key: string,
     status: HandoverItemStatus,
     error: string | null,
     result: Record<string, unknown> | null = null,
-  ): void {
-    this.#db
+    db: Database = this.#db,
+  ): Promise<void> {
+    await db
       .prepare(
         `update bot_handover_items set status = ?, error = ?, result_json = ?, updated_at = ?
          where handover_id = ? and key = ?`,
@@ -272,10 +286,10 @@ export class HandoverStore {
       );
   }
 
-  view(id: string): HandoverView | null {
-    const record = this.get(id);
+  async view(id: string, db: Database = this.#db): Promise<HandoverView | null> {
+    const record = await this.get(id, db);
     if (record === null) return null;
-    const items = this.items(id);
+    const items = await this.items(id, db);
     return {
       id: record.id,
       approvalId: record.approvalId,

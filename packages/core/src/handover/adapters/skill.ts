@@ -15,12 +15,12 @@ import { keyId } from './common.js';
 export interface SkillAdapterDeps {
   skills: {
     /** The bot's private skills (bot_skills rows), as listed in the skills panel. */
-    privateEntries(botId: string): SkillEntry[];
+    privateEntries(botId: string): Promise<SkillEntry[]>;
     /** One private skill of the bot (null = no private row). */
-    privateEntry(botId: string, name: string): SkillEntry | null;
+    privateEntry(botId: string, name: string): Promise<SkillEntry | null>;
     /** The skill's content directory still exists. */
-    contentAvailable(botId: string, name: string): boolean;
-    isHandoverCopy(fromBotId: string, toBotId: string, name: string): boolean;
+    contentAvailable(botId: string, name: string): Promise<boolean>;
+    isHandoverCopy(fromBotId: string, toBotId: string, name: string): Promise<boolean>;
     copyForHandover(input: {
       fromBotId: string;
       toBotId: string;
@@ -73,22 +73,25 @@ export class SkillAdapter implements HandoverAdapter {
     };
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    return this.#deps.skills
-      .privateEntries(botId)
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    return (await this.#deps.skills.privateEntries(botId))
       .filter(copyable)
       .map((skill) => this.#entry(skill));
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'copy') return '技能只能复制';
     const name = keyId(key, 'skill') ?? '';
-    const skill = this.#deps.skills.privateEntry(ctx.fromBot.id, name);
+    const skill = await this.#deps.skills.privateEntry(ctx.fromBot.id, name);
     if (skill === null || !copyable(skill)) return `${ctx.fromBot.name} 已没有技能 ${name}`;
-    if (!this.#deps.skills.contentAvailable(ctx.fromBot.id, name)) {
+    if (!(await this.#deps.skills.contentAvailable(ctx.fromBot.id, name))) {
       return `技能 ${name} 的内容已不存在（可能已被删除或回收）`;
     }
-    if (ctx.toBot !== null && this.#deps.skills.privateEntry(ctx.toBot.id, name) !== null) {
+    if (ctx.toBot !== null && (await this.#deps.skills.privateEntry(ctx.toBot.id, name)) !== null) {
       return `${ctx.toName} 已有同名技能 ${name}`;
     }
     return null;
@@ -108,8 +111,8 @@ export class SkillAdapter implements HandoverAdapter {
     return { result: { name } };
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): boolean {
-    return this.#deps.skills.isHandoverCopy(
+  async isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<boolean> {
+    return await this.#deps.skills.isHandoverCopy(
       ctx.fromBot.id,
       ctx.toBot.id,
       keyId(key, 'skill') ?? '',
@@ -125,8 +128,8 @@ export class SkillAdapter implements HandoverAdapter {
       : `把技能 ${entry.label}${detail}复制一份给 ${toName}（之后两边各改各的）`;
   }
 
-  warnings(ctx: HandoverContext, entry: HandoverEntry): string[] {
-    const skill = this.#deps.skills.privateEntry(ctx.fromBot.id, entry.label);
+  async warnings(ctx: HandoverContext, entry: HandoverEntry): Promise<string[]> {
+    const skill = await this.#deps.skills.privateEntry(ctx.fromBot.id, entry.label);
     if (skill === null) return [];
     const out: string[] = [];
     if (skill.kind === 'imported' && skill.compatibility === 'partial') {

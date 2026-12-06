@@ -93,7 +93,8 @@ import {
   hashAgentConfigFiles,
 } from '../agent/external/permission-bridge.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import { persistEngineSteps } from '../agent/step-persistence.js';
 import { ToolUsageTracker } from '../agent/tool-usage.js';
 import { clearToolOutputSpill, ToolOutputSpill } from '../agent/tool-output-spill.js';
@@ -166,7 +167,7 @@ import type { MessagesService } from '../domain/messages.js';
 import type { AttachmentsService } from '../domain/attachments.js';
 import type { JobsService, JobRow } from '../domain/jobs.js';
 import type { RunsService } from '../domain/runs.js';
-import type { UsageService } from '../domain/usage.js';
+import type { UsageService, RunUsageTotals } from '../domain/usage.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
@@ -294,7 +295,7 @@ import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
-import { judgeContinuation } from './dispatcher.js';
+import { judgeContinuation, prefetchReplyTargets } from './dispatcher.js';
 import { leadGate } from './lead-gate.js';
 import {
   builtinModelRef,
@@ -325,18 +326,18 @@ export interface OrchestratorEnvironmentFacade {
     | { status: 'submitted'; item: string; approvalId: string }
   >;
   offeredItems(): string[];
-  installedToolchains(): InstalledToolchain[];
+  installedToolchains(): Promise<InstalledToolchain[]>;
 }
 
 /** D146: what the orchestrator needs of the trigger domain (lazy facade from start.ts). */
 export interface OrchestratorTriggerFacade extends TriggerToolFacade {
-  contextSection(botId: string, conversationId: string): string;
+  contextSection(botId: string, conversationId: string): Promise<string>;
 }
 
 /** W7: what the orchestrator needs of the watch domain (lazy facade from start.ts). */
 export interface OrchestratorWatchFacade extends WatchToolFacade {
-  contextSection(botId: string, conversationId: string): string;
-  renderContextLine(message: Message): string;
+  contextSection(botId: string, conversationId: string): Promise<string>;
+  renderContextLine(message: Message): Promise<string>;
 }
 
 /**
@@ -347,6 +348,9 @@ export const SETUP_DISMISSED_EVENT = 'task_setup_dismissed';
 
 /** D140-1: per-file detail carried on a settled task's TaskChanges (capped). */
 const TASK_CHANGES_FILES_MAX = 50;
+
+/** Memory cap of the terminal-task ids kept for the sync `startBlocked` guard. */
+const CLOSED_TASK_IDS_MAX = 10_000;
 
 /** D151 P2: page size of the full-tail context pull (`seq > marker`). */
 const CONTEXT_TAIL_PAGE = 500;
@@ -372,13 +376,13 @@ function maxMessageSeq(groups: readonly (readonly Message[])[]): number {
  */
 export interface OrchestratorTodoFacade {
   /** Title of the todo (「📋 标题」 snapshot); null when it no longer exists. */
-  titleOf(todoId: string): string | null;
+  titleOf(todoId: string): Promise<string | null>;
   /** The executor's reply settled the dispatch: delivered, awaiting the user's acceptance. */
-  settleDelivered(todoRunId: string, resultMessageId: string | null): void;
+  settleDelivered(todoRunId: string, resultMessageId: string | null): void | Promise<void>;
   /** The group round ended with nobody taking the dispatch. */
-  settleUnclaimed(todoRunId: string): void;
+  settleUnclaimed(todoRunId: string): void | Promise<void>;
   /** The executor's turn failed or was cancelled: the todo returns to draft with the reason. */
-  settleFailed(todoRunId: string, outcome: TodoRunFailure): void;
+  settleFailed(todoRunId: string, outcome: TodoRunFailure): void | Promise<void>;
 }
 
 /** A todo run that did not deliver because its executor's turn failed / was cancelled. */
@@ -399,13 +403,15 @@ interface TodoRef {
 
 export interface OrchestratorDeps {
   /** D112 P2（55 §8.5）：会话的微应用进度摘要（context.update 注入下一轮）；缺省无。 */
-  microAppSummariesFor?(conversationId: string): Array<{
-    widgetId: string;
-    title: string;
-    headline: string;
-    dataJson: string;
-    version: number;
-  }>;
+  microAppSummariesFor?(conversationId: string): Promise<
+    Array<{
+      widgetId: string;
+      title: string;
+      headline: string;
+      dataJson: string;
+      version: number;
+    }>
+  >;
   engine: AgentEngine;
   /**
    * W2 外部副作用台账（runs.db tool_effects）：启动恢复把 executing 行改为
@@ -440,11 +446,11 @@ export interface OrchestratorDeps {
    * （精简装配）时门禁只看启用开关。
    */
   agents?: {
-    view(agentId: string): AgentView;
-    noteRunError(agentId: string, code: string): void;
+    view(agentId: string): Promise<AgentView>;
+    noteRunError(agentId: string, code: string): Promise<void>;
   };
   scheduler: Scheduler;
-  db: SqliteDatabase;
+  db: Database;
   paths: AppPaths;
   gateway: ToolGateway;
   bots: BotsService;
@@ -463,7 +469,7 @@ export interface OrchestratorDeps {
    * `providers.list()` 接线，参考 `rpc/bindings.ts` 的 `tasks.usage`）。缺省 =
    * 查不到窗口，压缩阈值只按用户轮数。
    */
-  resolveContextWindow?: (provider: string, model: string) => number | null;
+  resolveContextWindow?: (provider: string, model: string) => Promise<number | null>;
   settings: SettingsService;
   secrets: SecretsService;
   approvals: ApprovalsService;
@@ -546,7 +552,7 @@ export interface OrchestratorDeps {
    * conversation is not a card chat.
    */
   cardContext?:
-    ((conversationId: string) => Omit<CardPromptContext, 'wikiTopics'> | null) | undefined;
+    ((conversationId: string) => Promise<Omit<CardPromptContext, 'wikiTopics'> | null>) | undefined;
   /**
    * 对话内应用设置（todo/conversational-app-setup.md）：present 时对话轮与任务都注册
    * settings_search / settings_read / settings_change（按 run 绑定档位裁定上下文），
@@ -592,13 +598,14 @@ export interface OrchestratorDeps {
    */
   pluginInstall?:
     | {
-        search(query: string): PluginSearchHit[];
+        search(query: string): Promise<PluginSearchHit[]>;
         request(
           input: { pluginId: string; version?: string | undefined; reason: string },
           context: PluginToolContext,
-        ):
+        ): Promise<
           | { ok: true; requirement: Extract<SetupRequirement, { kind: 'confirm-plugin-install' }> }
-          | { ok: false; message: string };
+          | { ok: false; message: string }
+        >;
       }
     | undefined;
   /**
@@ -665,7 +672,7 @@ export interface OrchestratorWikiFacade {
     owner: WikiOwner,
     query: string,
     limit: number,
-  ): Array<{ path: string; title: string; snippet: string }>;
+  ): Promise<Array<{ path: string; title: string; snippet: string }>>;
   readPage(owner: WikiOwner, path: string): { path: string; title: string; content: string };
   enqueueIngest(input: {
     owner: WikiOwner;
@@ -673,7 +680,7 @@ export interface OrchestratorWikiFacade {
     conversationId: string | null;
     source: { sourceType: 'attachment' | 'url' | 'file'; ref: string; note: string };
     createdBy: { kind: 'user' } | { kind: 'bot'; id: string };
-  }): { ok: boolean; message: string };
+  }): Promise<{ ok: boolean; message: string }>;
   /** wiki_remove_source registration (fast-fail then queue; WP10). */
   enqueueRemoveSource(input: {
     owner: WikiOwner;
@@ -681,27 +688,27 @@ export interface OrchestratorWikiFacade {
     actor: { role: 'lead' | 'member' | 'user'; botId?: string };
     leadBotId: string;
     conversationId: string;
-  }): void;
+  }): Promise<void>;
   /** Source ledger for the read-time trust wrap (empty for bot wikis). */
   listSources(
     owner: WikiOwner,
   ): Array<{ id: string; createdBy: { kind: 'user' } | { kind: 'bot'; id: string } }>;
   /** Display name of a bot (null when deleted). */
-  botName(botId: string): string | null;
+  botName(botId: string): Promise<string | null>;
   /** Project facts of one conversation (null when it is not a project). */
-  projectContext(conversationId: string): {
+  projectContext(conversationId: string): Promise<{
     conversationId: string;
     leadBotId: string | null;
     memberBotIds: readonly string[];
-  } | null;
+  } | null>;
 }
 
 /** The slice of SkillsService the response loop consumes. */
 export interface OrchestratorSkillsFacade {
   /** <skills> section body (names + descriptions only), '' when none. */
-  promptSection(botId: string, extraPluginIds: ReadonlySet<string>): string;
+  promptSection(botId: string, extraPluginIds: ReadonlySet<string>): Promise<string>;
   /** Skill directories the file tools may read / sandbox sees read-only. */
-  readableDirs(botId: string, extraPluginIds: ReadonlySet<string>): string[];
+  readableDirs(botId: string, extraPluginIds: ReadonlySet<string>): Promise<string[]>;
   /** create_skill backend. */
   requestAuthoring(input: {
     botId: string;
@@ -709,7 +716,7 @@ export interface OrchestratorSkillsFacade {
     name: string;
     description: string;
     reason: string;
-  }): { ok: boolean; message: string };
+  }): Promise<{ ok: boolean; message: string }>;
 }
 
 /**
@@ -733,20 +740,20 @@ export type OrchestratorMemoryFacade = Omit<
     onDecided: (outcome: { approved: boolean; note: string }) => void,
   ): void;
   /** Compiled profile card of `principalKey` (C11; null = single-user bucket). */
-  profileCardSection(principalKey?: string | null): string;
+  profileCardSection(principalKey?: string | null): Promise<string>;
   /** C11 项目组发言人名片一行（~40 token，从编译卡截取）。 */
-  speakerProfileLine(principalKey: string, speakerName: string): string | null;
+  speakerProfileLine(principalKey: string, speakerName: string): Promise<string | null>;
   hardConstraintsSection(
     botId: string,
     conversationId: string,
     principalKey?: string | null,
     opts?: { speakerName?: string },
-  ): string;
+  ): Promise<string>;
   myStateSection(
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
-  ): string;
+  ): Promise<string>;
   relevantMemoriesSection(input: {
     botId: string;
     conversationId: string;
@@ -773,7 +780,7 @@ export type OrchestratorMemoryFacade = Omit<
      * if the run row is gone by job time.
      */
     principalId?: string | null;
-  }): void;
+  }): Promise<void>;
 };
 
 /** The nearest directory at or above `start` holding `.git` (null = none). */
@@ -849,6 +856,15 @@ type RunExecution =
     };
 
 /**
+ * A background write refused because the database closed under it (shutdown): close paths
+ * stay silent about it, so a fire-and-forget continuation cannot surface it as an
+ * unhandled rejection.
+ */
+function isDbClosedError(error: unknown): boolean {
+  return error instanceof AppError && error.code === 'DB_CLOSED';
+}
+
+/**
  * Sending human principal of a user message (62.11 C4): the caller context's
  * principal id plus its display-name snapshot. `name` may be null (no host
  * directory yet); core snapshots whatever the host provides.
@@ -874,6 +890,18 @@ export class Orchestrator {
    */
   readonly #turnTaskHolds = new Map<string, Set<string>>();
   readonly #activeRuns = new Map<string, ActiveRunEntry>();
+  /**
+   * Task ids this process observed in a terminal state (settlement / run.status): the
+   * synchronous `startBlocked` guard consults it to drop tasks that were open when the
+   * update turn began but have since settled (cancel_task then start_task in one turn).
+   * Bounded — an id dropped by the cap only makes the guard more conservative.
+   */
+  readonly #closedTaskIds = new Set<string>();
+  /**
+   * Task ids created by each origin run (turn): an update turn must see its own new
+   * tasks as "in flight" for the sync `startBlocked` guard. Cleared when the turn settles.
+   */
+  readonly #tasksByOrigin = new Map<string, Set<string>>();
   readonly #cancelledBeforeStart = new Set<string>();
   /** Per-run file-read hashes (staleness detection, P04). */
   readonly #fsState = new FileReadState();
@@ -933,9 +961,9 @@ export class Orchestrator {
     this.#agentSessions = new AgentSessionsStore(deps.db);
     // Sessions the engine gave up (poisoned, closed before use, changed mode
     // outside a run) are neither reused nor resumed (P5 审查 #1).
-    deps.externalEngine?.onSessionInvalidated?.((agentId, agentSessionId) => {
+    deps.externalEngine?.onSessionInvalidated?.(async (agentId, agentSessionId) => {
       try {
-        for (const row of this.#agentSessions.deleteByAgentSession(agentId, agentSessionId)) {
+        for (const row of await this.#agentSessions.deleteByAgentSession(agentId, agentSessionId)) {
           this.#agentSessionSeen.delete(row.id);
         }
       } catch (error) {
@@ -958,7 +986,7 @@ export class Orchestrator {
       // D115 附件直注：注入坞直带附件的存取（归属校验 + claim + 字节）。
       attachments: deps.attachments,
       // D115 附件直注预检：排队中的任务 run 行还没有 model，回退 Bot 当前模型 ref。
-      taskModelRef: (botId) => this.#modelRefForBot(botId),
+      taskModelRef: async (botId) => this.#modelRefForBot(botId),
       conversations: deps.conversations,
       bots: deps.bots,
       clock: deps.clock,
@@ -966,39 +994,44 @@ export class Orchestrator {
       timeZone: deps.timeZone,
       // D93: read the live task-loop limits on every sweep so settings changes
       // apply to running tasks too.
-      taskLoopLimits: () => {
-        const taskLoop = deps.settings.get().taskLoop;
+      taskLoopLimits: async () => {
+        const taskLoop = (await deps.settings.get()).taskLoop;
         return {
           maxWallMs: taskLoop.maxWallMinutes * 60_000,
           stallTimeoutMs: taskLoop.stallTimeoutMinutes * 60_000,
         };
       },
-      renderOptions: (selfBotId) => ({ ...this.#renderOptions(), selfBotId }),
-      publishRunStatus: (run) => deps.publish('run.status', { run }),
+      renderOptions: async (selfBotId, messages) => ({
+        ...(await this.#renderOptionsFor(messages)),
+        selfBotId,
+      }),
+      publishRunStatus: (run) => {
+        // Tracks task creation / terminal transitions for the sync `startBlocked` guard.
+        this.#noteTaskLifecycle(run);
+        deps.publish('run.status', { run });
+      },
       execute: (task, control) => {
-        void this.#startTask(task, control);
+        // The execution body settles failures itself; this guard only covers a failure of
+        // that settlement (or of a read before it), which must not go unhandled.
+        void this.#startTask(task, control).catch((error: unknown) => {
+          deps.logger.error(
+            { taskId: task.id, error: error instanceof Error ? error.message : String(error) },
+            'task start failed',
+          );
+        });
       },
       // §3.2 投递: the entry reaches the bot as a `reason:'task'` trigger batch
       // through its mailbox — a new turn when idle, else buffered and merged
       // into the next turn (several settling tasks wake one turn).
-      wake: (botId, conversationId, entry) => {
-        // D92 T1a §7.1: a task-settling wake inherits the *originating* turn's
-        // episode, resolved at wake time — the originating turn may have opened
-        // its episode (first @) only after the task started. The task run
-        // itself stays unbound (nothing to count for it).
-        const task = entry.taskId !== null ? this.#deps.runs.get(entry.taskId) : null;
-        const origin = task?.originRunId != null ? this.#deps.runs.get(task.originRunId) : null;
-        const episode = origin !== null ? this.#episodes.bindingOfRun(origin.id) : null;
-        this.#mailboxes.for(botId, conversationId).deliver({
-          conversationId,
-          botId,
-          messages: [entry],
-          reason: 'task',
-          ...(episode !== null ? { episode } : {}),
-        });
+      wake: async (botId, conversationId, entry) => {
+        await this.#wakeWithTaskEntries(botId, conversationId, [entry]);
       },
-      resolveCwd: (botId, conversationId, requested) => {
-        const workdir = deps.workdirs.boundWorkdir(conversationId);
+      // 对账一趟里同一对话的多个终态结果：一次投递 = 一个合并触发批 = 一轮（M1）。
+      wakeBatch: async (botId, conversationId, entries) => {
+        await this.#wakeWithTaskEntries(botId, conversationId, entries);
+      },
+      resolveCwd: async (botId, conversationId, requested) => {
+        const workdir = await deps.workdirs.boundWorkdir(conversationId);
         const available = workdir !== null && workdir.status === 'available';
         if (requested === 'workdir') {
           if (!available) throw new AppError('INVALID_INPUT', '本对话没有可用的 workdir');
@@ -1011,12 +1044,15 @@ export class Orchestrator {
       },
       // v2.3 §3.7: a delegated task's ask_user card goes to the issuer's chat
       // (the closure is safe — #delegationHost exists by the time a run starts).
-      userHomeOf: (identity) => executionUserHomeOf(identity),
-      onSettled: (run, executorActive) => {
-        deps.grants.expireForRun(run.id);
+      userHomeOf: async (identity) => executionUserHomeOf(identity),
+      onSettled: async (run, executorActive) => {
+        // Synchronous, before any await: the same turn's next start_task may consult the
+        // `startBlocked` guard, and a just-cancelled task must already count as terminal.
+        this.#noteTaskLifecycle(run);
+        await deps.grants.expireForRun(run.id);
         // D140-3：task / once 的网络放行随 run 结束失效（与 once 授权同位置）。
-        deps.taint?.expireNetworkForRun(run.id);
-        deps.approvals.cancelPendingForRun(run.id);
+        await deps.taint?.expireNetworkForRun(run.id);
+        await deps.approvals.cancelPendingForRun(run.id);
         // D93 P3: spilled tool outputs live only as long as the run.
         this.#clearToolOutputSpill(run.id, run.botId, run.conversationId);
         // A still-unwinding execution keeps its write lease until it ends (an
@@ -1026,7 +1062,7 @@ export class Orchestrator {
           this.#fsState.release(run.id);
         }
         deps.publish('run.status', { run });
-        if (run.conversationId !== null) this.#publishConversation(run.conversationId);
+        if (run.conversationId !== null) await this.#publishConversation(run.conversationId);
         // D140-4: a settled worktree task with changes gets its「应用到工作
         // 目录」card (non-blocking, outlives the run).
         if (run.loopType === 'task' && run.isolation === 'worktree') {
@@ -1039,7 +1075,7 @@ export class Orchestrator {
         }
         // W6：委派跟随的任务到达终态 → 等它的委派重新检查是否可以结算。
         try {
-          this.#delegationHost.onTaskSettled(run);
+          await this.#delegationHost.onTaskSettled(run);
         } catch (error) {
           deps.logger.warn(
             { runId: run.id, error: error instanceof Error ? error.message : String(error) },
@@ -1052,22 +1088,27 @@ export class Orchestrator {
         this.#fsState.release(runId);
       },
       // W3 interrupt (permission revoked): the task's and its sub runs' cards go.
-      cancelPendingApprovals: (runIds) =>
-        runIds.flatMap((runId) => deps.approvals.cancelPendingForRun(runId)),
+      cancelPendingApprovals: async (runIds) => {
+        const cancelled: string[] = [];
+        for (const runId of runIds) {
+          cancelled.push(...(await deps.approvals.cancelPendingForRun(runId)));
+        }
+        return cancelled;
+      },
       // W4 复查 S4: a task over the wall clock on a「上次结果未知」repeat card.
-      pendingUncertainRepeat: (runIds) => deps.approvals.hasPendingUncertainRepeat(runIds),
+      pendingUncertainRepeat: async (runIds) => deps.approvals.hasPendingUncertainRepeat(runIds),
       // D75 §8.5: kept sessions of settled tasks outlive them only for the
       // continuation window.
       // W6: a consumed failed / interrupted task may be the last thing a
       // delegation waits for.
-      onConsumed: () => {
-        this.#delegationHost.reevaluateAwaiting();
+      onConsumed: async () => {
+        await this.#delegationHost.reevaluateAwaiting();
       },
-      onSweep: (now) => {
-        this.#sweepTaskAgentSessions(now);
+      onSweep: async (now) => {
+        await this.#sweepTaskAgentSessions(now);
         // W6 兜底：失败任务的结果被放弃投递（直接标消费）时没有别的钩子。
         try {
-          this.#delegationHost.reevaluateAwaiting();
+          await this.#delegationHost.reevaluateAwaiting();
         } catch (error) {
           deps.logger.warn(
             { error: error instanceof Error ? error.message : String(error) },
@@ -1078,14 +1119,14 @@ export class Orchestrator {
       // D75 W3 (design 30 §4.3 / §6.3): task cards, question cards and the
       // status line follow `task.updated`.
       publishTask: (view) => deps.publish('task.updated', { task: view }),
-      publishMessage: (message, change) => {
+      publishMessage: async (message, change) => {
         deps.publish(change === 'created' ? 'message.created' : 'message.updated', {
           conversationId: message.conversationId,
           message,
         });
-        if (change === 'created') this.#publishConversation(message.conversationId);
+        if (change === 'created') await this.#publishConversation(message.conversationId);
       },
-      describeCwd: (task, withChanges) => this.#describeTaskCwd(task, withChanges),
+      describeCwd: async (task, withChanges) => this.#describeTaskCwd(task, withChanges),
       artifactsOf: (taskId) =>
         this.#fsState.changesOf(taskId).map((change) => ({
           path: change.path,
@@ -1099,9 +1140,9 @@ export class Orchestrator {
       // 审查 M4 / L-3: a live turn carrying a result (begun, or still queued
       // for a slot) consumes it, and so does the next turn of a mailbox
       // buffering it; no re-delivery meanwhile.
-      heldByTurn: (taskId) => {
+      heldByTurn: async (taskId) => {
         for (const held of this.#turnTaskHolds.values()) if (held.has(taskId)) return true;
-        const task = deps.runs.get(taskId);
+        const task = await deps.runs.get(taskId);
         if (task?.botId == null || task.conversationId === null) return false;
         return (
           this.#mailboxes
@@ -1115,27 +1156,31 @@ export class Orchestrator {
       // task slot) only while `agent:{id}` has room; the rest stay submitted.
       // A task of an external-agent bot is recorded on its engine from the
       // start: an early gate failure (agent disabled …) still shows it.
-      taskEngine: (botId) => {
-        const agentId = this.#taskAgentIdOf(deps.bots.get(botId));
+      taskEngine: async (botId) => {
+        const agentId = await this.#taskAgentIdOf(await deps.bots.get(botId));
         return agentId.length > 0 ? agentEngineKey(agentId) : null;
       },
       // D91: start_task validates declared capability ids against the bot's current catalog
       // (pure read — nothing connects). P2: the catalog follows the conversation's effective
       // plugin set (project conversations overlay project_plugins).
-      capabilitiesOf: (botId, conversationId) => {
-        const bot = deps.bots.get(botId);
+      capabilitiesOf: async (botId, conversationId) => {
+        const bot = await deps.bots.get(botId);
         if (bot === null) return [];
-        return this.#capabilityCatalog(
-          bot,
-          this.#effectivePlugins(bot, conversationId ?? null),
-          this.#projectConnections(conversationId ?? null),
+        return (
+          await this.#capabilityCatalog(
+            bot,
+            await this.#effectivePlugins(bot, conversationId ?? null),
+            await this.#projectConnections(conversationId ?? null),
+          )
         ).entries.map((entry) => ({
           id: entry.id,
           ready: entry.status === 'ready',
         }));
       },
-      launchSlot: (task) => {
-        const agentId = this.#taskAgentIdOf(task.botId !== null ? deps.bots.get(task.botId) : null);
+      launchSlot: async (task) => {
+        const agentId = await this.#taskAgentIdOf(
+          task.botId !== null ? await deps.bots.get(task.botId) : null,
+        );
         if (agentId.length === 0) return null;
         const key = agentEngineKey(agentId);
         return { key, limit: deps.scheduler.concurrencyFor(key) };
@@ -1151,14 +1196,14 @@ export class Orchestrator {
       // D80: proposal routines are created through the schedule domain.
       ...(deps.schedule !== undefined ? { schedule: deps.schedule } : {}),
       // D88: a proposed bot's model must be one of the available chat models.
-      modelOptions: () => deps.handover?.modelOptions() ?? [],
+      modelOptions: async () => (await deps.handover?.modelOptions()) ?? [],
       publish: (event, payload) => deps.publish(event as never, payload as never),
-      deliverDirect: (conversationId, botId, message) => {
-        const conversation = deps.conversations.getOrThrow(conversationId);
-        this.#deliverDirectThroughGate(conversation, botId, [message], 'direct');
-        this.#publishConversation(conversationId);
+      deliverDirect: async (conversationId, botId, message) => {
+        const conversation = await deps.conversations.getOrThrow(conversationId);
+        await this.#deliverDirectThroughGate(conversation, botId, [message], 'direct');
+        await this.#publishConversation(conversationId);
       },
-      deliverEvent: (botId, conversationId, event, text, options) =>
+      deliverEvent: async (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
     });
     this.#delegationHost = new DelegationHost({
@@ -1173,15 +1218,15 @@ export class Orchestrator {
       timeZone: deps.timeZone,
       logger: deps.logger,
       publish: (event, payload) => deps.publish(event as never, payload as never),
-      deliverToBot: (input) => this.#deliverDelegationMessage(input),
+      deliverToBot: async (input) => this.#deliverDelegationMessage(input),
       // D114: supplement deliveries only go out on an idle mailbox (a buffered
       // batch would be flushed by the release AND retried by the idle hook).
       isMailboxIdle: (botId, conversationId) => this.isMailboxIdle(botId, conversationId),
-      injectTask: (task, text, note) => {
+      injectTask: async (task, text, note) => {
         // D114: host-caller injection into a live task loop — the same path
         // `inject_task` uses, with the task row's own identity. `note` replaces
         // the「对话中的你」tail for delegation supplements.
-        this.#taskHost.inject(
+        await this.#taskHost.inject(
           {
             runId: task.id,
             botId: task.botId,
@@ -1191,22 +1236,22 @@ export class Orchestrator {
           { taskId: task.id, text, ...(note !== undefined ? { note } : {}) },
         );
       },
-      cancelRun: (runId) => {
-        this.cancelRun(runId);
+      cancelRun: async (runId) => {
+        await this.cancelRun(runId);
       },
-      cancelTask: (taskId, reason) => {
-        this.#taskHost.cancelById(taskId, reason);
+      cancelTask: async (taskId, reason) => {
+        await this.#taskHost.cancelById(taskId, reason);
       },
-      deliverEvent: (botId, conversationId, event, text, options) =>
+      deliverEvent: async (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
       // D149：代发走用户消息同一条直聊投递门（reason 'relay'，触发段带 from_bot）。
-      deliverRelay: (input) => {
+      deliverRelay: async (input) => {
         // home 是刚 openDirect 出来的可写直聊；只可能是 setup 访谈闸门扣下
         // （消息已在库，作答后连同缓冲批补投），不是永久拒绝。
-        const conversation = this.#deps.conversations.get(input.conversationId);
+        const conversation = await this.#deps.conversations.get(input.conversationId);
         if (conversation === null) return 'blocked';
         const relay = (input.message.content as { relay?: { fromBotName?: string } }).relay;
-        const held = this.#deliverDirectThroughGate(
+        const held = await this.#deliverDirectThroughGate(
           conversation,
           input.botId,
           [input.message],
@@ -1221,20 +1266,34 @@ export class Orchestrator {
     // 就在谁的对话里操作；执行过程本身（任务卡、task_event 往返、B 的回复）
     // 全部留在交换会话，不进入任何一方的用户对话。委派轮与委派任务都住交换
     // 会话（v2.3），按会话查行即可覆盖两者；v1 存量轮由 workingByRun 兜底。
-    const executionUserHomeOf = (identity: RunIdentity): string | null => {
+    const executionUserHomeOf = async (identity: RunIdentity): Promise<string | null> => {
       if (identity.conversationId === null) return null;
       const delegation =
-        deps.delegations.byExchange(identity.conversationId) ??
-        deps.delegations.workingByRun(identity.runId);
+        (await deps.delegations.byExchange(identity.conversationId)) ??
+        (await deps.delegations.workingByRun(identity.runId));
       return delegation?.fromConversationId ?? identity.conversationId;
     };
-    deps.approvals.setUserConversationResolver(executionUserHomeOf);
+    // The setters are async (no awaits inside); the resolver is installed synchronously
+    // before the promise settles. A rejection is logged, not thrown out of the constructor.
+    void deps.approvals.setUserConversationResolver(executionUserHomeOf).catch((error: unknown) => {
+      deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'installing the approvals user-conversation resolver failed',
+      );
+    });
     // 同一张审批在哪些界面可见（v2.3 §3.7）：发起方 A 的私聊、执行方 B 的
     // 私聊、A↔B 交换会话（嵌套委派沿发起方向上一路带出）。审批行不复制，
     // 三个界面共用同一条记录 / 同一个 decide 入口。
-    deps.approvals.setConversationAudienceResolver((input) =>
-      approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
-    );
+    void deps.approvals
+      .setConversationAudienceResolver(async (input) =>
+        approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
+      )
+      .catch((error: unknown) => {
+        deps.logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'installing the approvals audience resolver failed',
+        );
+      });
     this.#episodes = new EpisodesService({
       db: deps.db,
       clock: deps.clock,
@@ -1243,8 +1302,9 @@ export class Orchestrator {
       conversations: deps.conversations,
       messages: deps.messages,
       runs: deps.runs,
-      deliver: (batch) => this.#mailboxes.for(batch.botId, batch.conversationId).deliver(batch),
-      appendSystemEvent: (input) =>
+      deliver: async (batch) =>
+        this.#mailboxes.for(batch.botId, batch.conversationId).deliver(batch),
+      appendSystemEvent: async (input) =>
         this.#appendSystemMessage(input.conversationId, input.event, input.text, {
           ...(input.episodeId !== undefined ? { episodeId: input.episodeId } : {}),
           ...(input.internal ? { internal: true } : {}),
@@ -1259,20 +1319,21 @@ export class Orchestrator {
       clock: deps.clock,
       logger: deps.logger,
       timeZone: deps.timeZone,
-      deliver: (batch) => this.#mailboxes.for(batch.botId, batch.conversationId).deliver(batch),
+      deliver: async (batch) =>
+        this.#mailboxes.for(batch.botId, batch.conversationId).deliver(batch),
       isMailboxRunning: (botId, conversationId) =>
         this.#mailboxes.for(botId, conversationId).isRunning,
       publish: (event, payload) => deps.publish(event, payload),
-      onRoundEnded: (info) => this.#onProjectRoundEnded(info),
-      startedAsyncWork: (runId) => this.#startedAsyncWork(runId),
-      leadOf: (id) => deps.conversations.get(id)?.leadBotId ?? null,
-      lastReplier: (id) => {
-        const message = deps.messages.lastVisibleBotMessage(id);
+      onRoundEnded: async (info) => this.#onProjectRoundEnded(info),
+      startedAsyncWork: async (runId) => this.#startedAsyncWork(runId),
+      leadOf: async (id) => (await deps.conversations.get(id))?.leadBotId ?? null,
+      lastReplier: async (id) => {
+        const message = await deps.messages.lastVisibleBotMessage(id);
         return message !== null && message.senderBotId !== null
           ? { botId: message.senderBotId, at: message.createdAt }
           : null;
       },
-      judgeContinuation: (input) =>
+      judgeContinuation: async (input) =>
         judgeContinuation({
           engine: deps.engine,
           ...(deps.llmRouter !== undefined ? { router: deps.llmRouter } : {}),
@@ -1288,7 +1349,7 @@ export class Orchestrator {
           conversationId: input.conversationId,
           batchId: input.batchId,
           batchMessages: input.batchMessages,
-          goal: deps.conversations.get(input.conversationId)?.goal ?? null,
+          goal: (await deps.conversations.get(input.conversationId))?.goal ?? null,
           timeZone: deps.timeZone,
           logger: deps.logger,
           ...(deps.judgementTimeoutMs !== undefined ? { timeoutMs: deps.judgementTimeoutMs } : {}),
@@ -1355,7 +1416,7 @@ export class Orchestrator {
    * 同事务转正）后立即投递。投递发生在事务提交之后：投递失败从不回滚消息
    * （docs/dev/phases/P01-direct-chat.md 注意事项）。
    */
-  sendMessage(
+  async sendMessage(
     conversationId: string,
     input: {
       text: string;
@@ -1378,11 +1439,11 @@ export class Orchestrator {
       /** 草稿发送：在消息落库事务内清理草稿（D120 原子性修复）。 */
       onPersisted?: () => void;
     },
-  ): { message: Message; runId: string | null } {
-    const prepared = this.#prepareUserMessage(conversationId, input);
+  ): Promise<{ message: Message; runId: string | null }> {
+    const prepared = await this.#prepareUserMessage(conversationId, input);
     let runId: string | null = null;
     try {
-      runId = this.#publishAndRouteUserMessage(prepared).runId;
+      runId = (await this.#publishAndRouteUserMessage(prepared)).runId;
     } catch (error) {
       // 草稿发送：onPersisted 已在消息事务内执行，消息与草稿清理都已提交。
       // 路由失败若继续向外抛，客户端会重试并发出重复消息——记录并返回成功
@@ -1403,7 +1464,7 @@ export class Orchestrator {
    *
    * 调用方把本方法包在自己的事务里，事务提交后再调用 `wake()`。
    */
-  sendShareMessage(
+  async sendShareMessage(
     conversationId: string,
     input: {
       text: string;
@@ -1412,13 +1473,13 @@ export class Orchestrator {
       /** 62.11 C4：发送主体（调用者）；落库为 sender_principal_id / sender_name。 */
       principal?: MessagePrincipal;
     },
-  ): {
+  ): Promise<{
     message: Message;
     batchId: string;
     conversation: Conversation;
-    wake: () => { runId: string | null };
-  } {
-    const prepared = this.#prepareUserMessage(conversationId, {
+    wake: () => Promise<{ runId: string | null }>;
+  }> {
+    const prepared = await this.#prepareUserMessage(conversationId, {
       text: input.text,
       attachmentIds: input.attachmentIds,
       shareIntakeId: input.shareIntakeId,
@@ -1428,7 +1489,7 @@ export class Orchestrator {
       message: prepared.message,
       batchId: prepared.batchId,
       conversation: prepared.conversation,
-      wake: () => this.#publishAndRouteUserMessage(prepared),
+      wake: async () => this.#publishAndRouteUserMessage(prepared),
     };
   }
 
@@ -1456,7 +1517,7 @@ export class Orchestrator {
     return { id: principal.id, name };
   }
 
-  #prepareUserMessage(
+  async #prepareUserMessage(
     conversationId: string,
     input: {
       text: string;
@@ -1476,8 +1537,8 @@ export class Orchestrator {
       /** 草稿发送：在消息落库事务内清理草稿。 */
       onPersisted?: () => void;
     },
-  ): { conversation: Conversation; message: Message; batchId: string } {
-    const conv = this.#deps.conversations.getOrThrow(conversationId);
+  ): Promise<{ conversation: Conversation; message: Message; batchId: string }> {
+    const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     }
@@ -1503,42 +1564,53 @@ export class Orchestrator {
       input.text.trim().length > 0 &&
       input.origin === undefined &&
       input.widgetOrigin === undefined
-        ? this.#deps.messages.unansweredConversationQuestions(conversationId, 2)
+        ? await this.#deps.messages.unansweredConversationQuestions(conversationId, 2)
         : [];
     const openQuestion = openQuestions.length === 1 ? openQuestions[0]! : null;
     const replyTo = input.replyTo ?? openQuestion?.id ?? null;
     let message: Message;
-    const tx = this.#deps.db.transaction(() => {
-      message = this.#deps.messages.append({
-        conversationId,
-        senderType: 'user',
-        kind: 'text',
-        text: input.text,
-        mentions: input.mentions ?? [],
-        replyTo,
-        batchId,
-        ...(input.widgetOrigin !== undefined ? { widgetOrigin: input.widgetOrigin } : {}),
-        ...(input.shareIntakeId !== undefined ? { shareIntakeId: input.shareIntakeId } : {}),
-        ...(input.voiceMode === true ? { voiceMode: true } : {}),
-        ...(input.origin !== undefined ? { origin: input.origin } : {}),
-        ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
-        ...(attributedClient !== undefined ? { client: attributedClient } : {}),
-        ...(attributedPrincipal !== undefined
-          ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
-          : {}),
-      });
-      if ((input.attachmentIds?.length ?? 0) > 0) {
-        this.#deps.attachments.claimForMessage(input.attachmentIds!, conversationId, message.id);
-      }
-      if (openQuestion !== null) {
-        this.#deps.messages.setSystemEventAnswer(openQuestion.id, input.text.trim());
-      }
-      // 草稿清理与消息落库同一事务：要么都成功，要么都回滚。
-      input.onPersisted?.();
-    });
-    tx.immediate();
+    await this.#deps.db.transaction(
+      async (tx) => {
+        message = await this.#deps.messages.append(
+          {
+            conversationId,
+            senderType: 'user',
+            kind: 'text',
+            text: input.text,
+            mentions: input.mentions ?? [],
+            replyTo,
+            batchId,
+            ...(input.widgetOrigin !== undefined ? { widgetOrigin: input.widgetOrigin } : {}),
+            ...(input.shareIntakeId !== undefined ? { shareIntakeId: input.shareIntakeId } : {}),
+            ...(input.voiceMode === true ? { voiceMode: true } : {}),
+            ...(input.origin !== undefined ? { origin: input.origin } : {}),
+            ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+            ...(attributedClient !== undefined ? { client: attributedClient } : {}),
+            ...(attributedPrincipal !== undefined
+              ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
+              : {}),
+          },
+          tx,
+        );
+        if ((input.attachmentIds?.length ?? 0) > 0) {
+          await this.#deps.attachments.claimForMessage(
+            input.attachmentIds!,
+            conversationId,
+            message.id,
+            tx,
+          );
+        }
+        if (openQuestion !== null) {
+          await this.#deps.messages.setSystemEventAnswer(openQuestion.id, input.text.trim(), tx);
+        }
+      },
+      { mode: 'immediate' },
+    );
+    // 草稿清理是「消息已落库」之后才做的副作用（回调自身不 await、失败不抛；
+    // DraftService 在提交后还有一次权威删除）：放在提交之后，事务里只留写库。
+    input.onPersisted?.();
     if (openQuestion !== null) {
-      const updatedQuestion = this.#deps.messages.getById(openQuestion.id);
+      const updatedQuestion = await this.#deps.messages.getById(openQuestion.id);
       if (updatedQuestion !== null) {
         this.#deps.publish('message.updated', {
           conversationId,
@@ -1548,37 +1620,37 @@ export class Orchestrator {
     }
     const full: Message = {
       ...message!,
-      attachments: this.#deps.messages.attachmentsFor(message!.id),
+      attachments: await this.#deps.messages.attachmentsFor(message!.id),
     };
     return { conversation: conv, message: full, batchId };
   }
 
   /** 提交后：发布消息事件、按既有路由唤醒（项目组走 D92 路由，私聊走目录闸门）。 */
-  #publishAndRouteUserMessage(prepared: {
+  async #publishAndRouteUserMessage(prepared: {
     conversation: Conversation;
     message: Message;
     batchId: string;
-  }): { runId: string | null } {
+  }): Promise<{ runId: string | null }> {
     const conv = prepared.conversation;
     const conversationId = conv.id;
     const full = prepared.message;
     const batchId = prepared.batchId;
 
     this.#deps.publish('message.created', { conversationId, message: full });
-    this.#publishConversation(conversationId);
+    await this.#publishConversation(conversationId);
 
     if (conv.type === 'project') {
       // Project dispatch (D92 T1a): explicit targets or silent routing, then
       // ordered turns. The runs (if any) are chosen asynchronously; no single
       // run id to report.
-      this.#projectTurns.onUserBatch(conversationId, batchId, [full]);
+      await this.#projectTurns.onUserBatch(conversationId, batchId, [full]);
       return { runId: null };
     }
     if (conv.directBotId !== null) {
       // 目录闸门（19/D59）：访谈中的自由输入同样只落库，等目录卡作答。
-      this.#deliverDirectThroughGate(conv, conv.directBotId, [full], 'direct');
+      await this.#deliverDirectThroughGate(conv, conv.directBotId, [full], 'direct');
     }
-    return { runId: this.#latestRunId(conversationId, conv.directBotId) };
+    return { runId: await this.#latestRunId(conversationId, conv.directBotId) };
   }
 
   /**
@@ -1590,7 +1662,7 @@ export class Orchestrator {
    * user's instruction: no proactive switch, quiet hours or daily cap apply, but the turn is
    * not "the user themselves" (`triggerFromUser` false, like a D71 delegation).
    */
-  dispatchWorkbenchMessage(input: {
+  async dispatchWorkbenchMessage(input: {
     conversationId: string;
     text: string;
     todoId: string;
@@ -1601,14 +1673,14 @@ export class Orchestrator {
     /** 62.11 C4：派发所代表主体的归属（宿主从来源会话解析）。 */
     principal?: MessagePrincipal;
     onAppended?: ((message: Message) => void) | undefined;
-  }): { message: Message; runId: string | null; held: boolean } {
-    const conv = this.#deps.conversations.getOrThrow(input.conversationId);
+  }): Promise<{ message: Message; runId: string | null; held: boolean }> {
+    const conv = await this.#deps.conversations.getOrThrow(input.conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     }
     const principal = this.#cleanPrincipal(input.principal);
     const batchId = `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: input.conversationId,
       senderType: 'user',
       kind: 'text',
@@ -1626,17 +1698,21 @@ export class Orchestrator {
         : {}),
     });
     this.#deps.publish('message.created', { conversationId: input.conversationId, message });
-    this.#publishConversation(input.conversationId);
+    await this.#publishConversation(input.conversationId);
     input.onAppended?.(message);
     if (conv.type === 'project') {
-      this.#projectTurns.onUserBatch(input.conversationId, batchId, [message]);
+      await this.#projectTurns.onUserBatch(input.conversationId, batchId, [message]);
       return { message, runId: null, held: false };
     }
     // `held`: the setup-interview gate keeps the delivery back until the bot's setup is done.
     const held =
       conv.directBotId !== null &&
-      this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
-    return { message, runId: this.#latestRunId(input.conversationId, conv.directBotId), held };
+      (await this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct'));
+    return {
+      message,
+      runId: await this.#latestRunId(input.conversationId, conv.directBotId),
+      held,
+    };
   }
 
   /**
@@ -1652,7 +1728,7 @@ export class Orchestrator {
    * dispatch message triggered) — an explicit target, so no triage. Null = nobody to tell yet
    * (the caller retries while the dispatch is in flight).
    */
-  dispatchWorkbenchUpdate(input: {
+  async dispatchWorkbenchUpdate(input: {
     conversationId: string;
     text: string;
     todoId: string;
@@ -1662,24 +1738,24 @@ export class Orchestrator {
     dispatchMessageId: string | null;
     /** 62.11 C4：派发所代表主体的归属（宿主从来源会话解析）。 */
     principal?: MessagePrincipal;
-  }): { message: Message } | null {
-    const conv = this.#deps.conversations.getOrThrow(input.conversationId);
+  }): Promise<{ message: Message } | null> {
+    const conv = await this.#deps.conversations.getOrThrow(input.conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     }
     const principal = this.#cleanPrincipal(input.principal);
     let targets: string[] = [];
     if (conv.type === 'project') {
-      const members = new Set(this.#deps.conversations.memberBotIds(conv.id));
+      const members = new Set(await this.#deps.conversations.memberBotIds(conv.id));
       const dispatched =
         input.dispatchMessageId === null
           ? null
-          : this.#deps.messages.getById(input.dispatchMessageId);
+          : await this.#deps.messages.getById(input.dispatchMessageId);
       const mentioned = (dispatched?.mentions ?? []).filter((token) => members.has(token));
       const answered =
         input.dispatchMessageId === null
           ? []
-          : this.#deps.runs.turnBotIdsTriggeredBy(conv.id, input.dispatchMessageId);
+          : await this.#deps.runs.turnBotIdsTriggeredBy(conv.id, input.dispatchMessageId);
       targets = [...new Set([...mentioned, ...answered])].filter((botId) => members.has(botId));
       // Nobody left who took the dispatch: an @-less message would fall into triage.
       if (targets.length === 0) return null;
@@ -1687,7 +1763,7 @@ export class Orchestrator {
       return null;
     }
     const batchId = `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -1706,19 +1782,19 @@ export class Orchestrator {
         : {}),
     });
     this.#deps.publish('message.created', { conversationId: conv.id, message });
-    this.#publishConversation(conv.id);
+    await this.#publishConversation(conv.id);
     if (conv.type === 'project') {
-      this.#projectTurns.onUserBatch(conv.id, batchId, [message]);
+      await this.#projectTurns.onUserBatch(conv.id, batchId, [message]);
     } else if (conv.directBotId !== null) {
-      this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
+      await this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
     }
     return { message };
   }
 
   /** Whether the bot can run a turn (its built-in main-model chain; turns never use agents). */
-  hasTurnModel(botId: string): boolean {
+  async hasTurnModel(botId: string): Promise<boolean> {
     // InkCop 关联智能体是工具，不替代主模型；整轮 divert 已移除（契约 v0.4）。
-    return this.#turnModelRef(botId).length > 0;
+    return (await this.#turnModelRef(botId)).length > 0;
   }
 
   /**
@@ -1727,7 +1803,7 @@ export class Orchestrator {
    * 落一条 `questionAnswer` 用户消息并唤醒发问的 Bot。卡片绑定发问 Bot（
    * `questionBotId` + senderBotId），项目组里其他成员按不可信内容渲染。
    */
-  #askConversationQuestion(
+  async #askConversationQuestion(
     identity: RunIdentity,
     input: {
       question: string;
@@ -1735,14 +1811,14 @@ export class Orchestrator {
       mode: AskUserMode;
       fields?: AskUserField[] | undefined;
     },
-  ): { messageId: string } {
+  ): Promise<{ messageId: string }> {
     if (identity.loopType !== 'turn') {
       throw new AppError('NOT_SUPPORTED', '对话轮提问只用于对话轮');
     }
     if (identity.conversationId === null || identity.botId === null) {
       throw new AppError('NOT_SUPPORTED', '当前执行没有对话或 Bot 上下文');
     }
-    const conv = this.#deps.conversations.getOrThrow(identity.conversationId);
+    const conv = await this.#deps.conversations.getOrThrow(identity.conversationId);
     if (conv.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     if (conv.type === 'bot_direct') {
       // 交换会话里用户不能发言；执行中的提问必须走任务的归属映射。
@@ -1750,7 +1826,7 @@ export class Orchestrator {
     }
     const question = input.question.trim();
     if (question.length === 0) throw new AppError('INVALID_INPUT', 'question 不能为空');
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: conv.id,
       senderType: 'system',
       senderBotId: identity.botId,
@@ -1765,13 +1841,13 @@ export class Orchestrator {
       questionBotId: identity.botId,
       runId: identity.runId,
     });
-    this.#publishMessageCreated(message);
+    await this.#publishMessageCreated(message);
     // 项目组回合：提问卡是这一轮的可见产出；在 run 结算前记成「已回应」，
     // 避免负责人兜底再答一遍（结算处还有一次按 run_id 的兜底判定）。
     this.#projectTurns.noteVisibleOutput(
       conv.id,
       identity.runId,
-      this.#deps.bots.get(identity.botId)?.name ?? identity.botId,
+      (await this.#deps.bots.get(identity.botId))?.name ?? identity.botId,
     );
     return { messageId: message.id };
   }
@@ -1782,13 +1858,13 @@ export class Orchestrator {
    * 会话类型唤醒发问的 Bot——项目组点名发问者，直聊 / 看板卡片对话投递到该
    * Bot 的 mailbox。多选 / 表单与任务卡共用 `checkAskUserAnswer`。
    */
-  answerUserQuestion(
+  async answerUserQuestion(
     messageId: string,
     answer: string,
     values?: AskUserValues,
     principal?: MessagePrincipal,
-  ): Message {
-    const card = this.#deps.messages.getById(messageId);
+  ): Promise<Message> {
+    const card = await this.#deps.messages.getById(messageId);
     const content = card?.content as
       | {
           event?: unknown;
@@ -1809,11 +1885,11 @@ export class Orchestrator {
     if (typeof content.answer === 'string') {
       throw new AppError('INVALID_INPUT', '这个问题已经回答过了');
     }
-    const conv = this.#deps.conversations.getOrThrow(card.conversationId);
+    const conv = await this.#deps.conversations.getOrThrow(card.conversationId);
     if (conv.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     const botId =
       typeof content.questionBotId === 'string' ? content.questionBotId : (card.senderBotId ?? '');
-    if (botId.length === 0 || this.#deps.bots.get(botId) === null) {
+    if (botId.length === 0 || (await this.#deps.bots.get(botId)) === null) {
       throw new AppError('NOT_FOUND', '提问的 Bot 不存在');
     }
     const mode = content.questionMode ?? 'single';
@@ -1831,7 +1907,7 @@ export class Orchestrator {
     const attributedPrincipal = this.#cleanPrincipal(principal);
     // 先落回答消息：即使后续卡片写回失败，回答仍会唤醒任务 / Bot，不会出现
     // 「卡片已答但没人收到答案」的悬空状态。
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -1844,15 +1920,15 @@ export class Orchestrator {
         ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
         : {}),
     });
-    const updated = this.#deps.messages.setSystemEventAnswer(card.id, text);
+    const updated = await this.#deps.messages.setSystemEventAnswer(card.id, text);
     if (updated !== null) {
       this.#deps.publish('message.updated', { conversationId: conv.id, message: updated });
     }
-    this.#publishMessageCreated(message);
+    await this.#publishMessageCreated(message);
     if (conv.type === 'project') {
-      this.#projectTurns.onUserBatch(conv.id, batchId, [message]);
+      await this.#projectTurns.onUserBatch(conv.id, batchId, [message]);
     } else if (conv.directBotId !== null) {
-      this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
+      await this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
     }
     return message;
   }
@@ -1865,8 +1941,12 @@ export class Orchestrator {
    * 卡、扣下投递，目录卡作答（answerSetupPath）后才连同缓冲消息一起开始
    * 首个响应 run。
    */
-  answerSetupQuestion(conversationId: string, text: string, principal?: MessagePrincipal): Message {
-    const conv = this.#deps.conversations.getOrThrow(conversationId);
+  async answerSetupQuestion(
+    conversationId: string,
+    text: string,
+    principal?: MessagePrincipal,
+  ): Promise<Message> {
+    const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     }
@@ -1875,7 +1955,7 @@ export class Orchestrator {
     }
     // 访谈结束后残留的问题卡仍可点击：此时回答已无意义，且 setupAnswer 消息
     // 不渲染气泡——放行会产出一条用户看不见的文字和一次幽灵 run，必须拒绝。
-    if (this.#deps.bots.get(conv.directBotId)?.setupState !== 'interviewing') {
+    if ((await this.#deps.bots.get(conv.directBotId))?.setupState !== 'interviewing') {
       throw new AppError('INVALID_INPUT', '初始化访谈已结束，回答不再接收');
     }
     const trimmed = text.trim();
@@ -1883,7 +1963,7 @@ export class Orchestrator {
       throw new AppError('INVALID_INPUT', '回答不能为空');
     }
     const attributedPrincipal = this.#cleanPrincipal(principal);
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'user',
       kind: 'text',
@@ -1895,8 +1975,8 @@ export class Orchestrator {
         : {}),
     });
     this.#deps.publish('message.created', { conversationId, message });
-    this.#publishConversation(conversationId);
-    this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
+    await this.#publishConversation(conversationId);
+    await this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'direct');
     return message;
   }
 
@@ -1908,15 +1988,15 @@ export class Orchestrator {
    * （sendMessage）、编辑重触发（editMessage）共用；作答即放行。返回是否
    * 被扣下（true = 未投递）。
    */
-  #deliverDirectThroughGate(
+  async #deliverDirectThroughGate(
     conv: Conversation,
     botId: string,
     messages: Message[],
     reason: 'direct' | 'event' | 'relay',
     extraAttributes?: Record<string, string | number>,
-  ): boolean {
-    if (this.#setupPathGateClosed(conv.id, botId)) return true;
-    this.#mailboxes.for(botId, conv.id).deliver({
+  ): Promise<boolean> {
+    if (await this.#setupPathGateClosed(conv.id, botId)) return true;
+    await this.#mailboxes.for(botId, conv.id).deliver({
       conversationId: conv.id,
       botId,
       messages,
@@ -1927,26 +2007,29 @@ export class Orchestrator {
   }
 
   /** 闸门关闭判定；首问已出且目录卡未发时顺手插入目录卡（幂等）。 */
-  #setupPathGateClosed(conversationId: string, botId: string): boolean {
-    const bot = this.#deps.bots.get(botId);
+  async #setupPathGateClosed(conversationId: string, botId: string): Promise<boolean> {
+    const bot = await this.#deps.bots.get(botId);
     if (bot?.setupState !== 'interviewing') return false;
     // 管家访谈（D70）不绑定 workdir：没有目录卡，首答直接投递。
     if (bot.systemRole === 'butler') return false;
     // 访谈尚未开始（interview.start 未跑，如创建后立刻打字的极端竞态）：
     // 无首问可缓冲，不设闸。
-    if (this.#deps.messages.countSystemEvents(conversationId, SETUP_QUESTION_EVENT) === 0) {
+    if ((await this.#deps.messages.countSystemEvents(conversationId, SETUP_QUESTION_EVENT)) === 0) {
       return false;
     }
     if (
-      this.#deps.messages.countSystemEvents(conversationId, BOT_SETUP_PATH_QUESTION_EVENT) === 0
-    ) {
-      this.#appendSystemMessage(
+      (await this.#deps.messages.countSystemEvents(
         conversationId,
         BOT_SETUP_PATH_QUESTION_EVENT,
-        setupPathQuestion(this.#deps.settings.get().appLanguage),
+      )) === 0
+    ) {
+      await this.#appendSystemMessage(
+        conversationId,
+        BOT_SETUP_PATH_QUESTION_EVENT,
+        setupPathQuestion((await this.#deps.settings.get()).appLanguage),
       );
     }
-    const cardSeq = this.#deps.messages.systemEventSeq(
+    const cardSeq = await this.#deps.messages.systemEventSeq(
       conversationId,
       BOT_SETUP_PATH_QUESTION_EVENT,
       'last',
@@ -1955,9 +2038,9 @@ export class Orchestrator {
     // 途径出现的用户消息（理论上不该有）不放开闸门。
     return (
       cardSeq === null ||
-      !this.#deps.messages
-        .userMessagesAfter(conversationId, cardSeq)
-        .some((m) => 'setupAnswer' in m.content && m.content.setupAnswer === true)
+      !(await this.#deps.messages.userMessagesAfter(conversationId, cardSeq)).some(
+        (m) => 'setupAnswer' in m.content && m.content.setupAnswer === true,
+      )
     );
   }
 
@@ -1975,23 +2058,23 @@ export class Orchestrator {
    * 已绑定/切换为 …」）的路径展示值（相对成员本人子树的相对地址）——真实主机
    * 路径不出服务端；缺省 = select 的现行为（name（真实 path））。
    */
-  answerSetupPath(
+  async answerSetupPath(
     conversationId: string,
     path: string | null,
     opts?: { display?: string | null; displayPath?: string | null } | undefined,
-  ): Message {
-    const conv = this.#deps.conversations.getOrThrow(conversationId);
+  ): Promise<Message> {
+    const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     }
     if (conv.type !== 'direct' || conv.directBotId === null) {
       throw new AppError('INVALID_INPUT', '目录选择只能在单聊中提交');
     }
-    const bot = this.#deps.bots.get(conv.directBotId);
+    const bot = await this.#deps.bots.get(conv.directBotId);
     if (bot?.setupState !== 'interviewing') {
       throw new AppError('INVALID_INPUT', '初始化访谈已结束，目录选择不再接收');
     }
-    const cardSeq = this.#deps.messages.systemEventSeq(
+    const cardSeq = await this.#deps.messages.systemEventSeq(
       conversationId,
       BOT_SETUP_PATH_QUESTION_EVENT,
       'last',
@@ -2000,14 +2083,14 @@ export class Orchestrator {
       throw new AppError('INVALID_INPUT', '目录问题尚未发出');
     }
     if (
-      this.#deps.messages
-        .userMessagesAfter(conversationId, cardSeq)
-        .some((m) => 'setupAnswer' in m.content && m.content.setupAnswer === true)
+      (await this.#deps.messages.userMessagesAfter(conversationId, cardSeq)).some(
+        (m) => 'setupAnswer' in m.content && m.content.setupAnswer === true,
+      )
     ) {
       throw new AppError('INVALID_INPUT', '目录问题已作答，不能重复提交');
     }
     if (path !== null) {
-      this.#deps.workdirs.select(
+      await this.#deps.workdirs.select(
         conversationId,
         path,
         // 绑定系统消息同样不落服务器真实路径（成员面传相对展示地址；缺省不变）。
@@ -2017,13 +2100,13 @@ export class Orchestrator {
       );
     }
     const display = opts?.display;
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'user',
       kind: 'text',
       text:
         path === null
-          ? setupPathSkipText(this.#deps.settings.get().appLanguage)
+          ? setupPathSkipText((await this.#deps.settings.get()).appLanguage)
           : typeof display === 'string' && display.length > 0
             ? display
             : path,
@@ -2031,20 +2114,20 @@ export class Orchestrator {
       batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId, message });
-    this.#publishConversation(conversationId);
+    await this.#publishConversation(conversationId);
     // 缓冲批 = 首问卡之后的全部用户消息（首答 + 期间自由输入 + 本次目录
     // 决定），一次投递一次 run（多触发消息是 flush 批的既有语义）。
-    const firstCardSeq = this.#deps.messages.systemEventSeq(
+    const firstCardSeq = await this.#deps.messages.systemEventSeq(
       conversationId,
       SETUP_QUESTION_EVENT,
       'first',
     );
     const buffered =
       firstCardSeq !== null
-        ? this.#deps.messages.userMessagesAfter(conversationId, firstCardSeq)
+        ? await this.#deps.messages.userMessagesAfter(conversationId, firstCardSeq)
         : [message];
     if (buffered.length > 0) {
-      this.#mailboxes.for(conv.directBotId, conversationId).deliver({
+      await this.#mailboxes.for(conv.directBotId, conversationId).deliver({
         conversationId,
         botId: conv.directBotId,
         messages: buffered,
@@ -2057,8 +2140,8 @@ export class Orchestrator {
   // --- message lifecycle ---------------------------------------------------
 
   /** Edit notification rules (docs/design/02-execution.md "编辑作为一次新触发"). */
-  editMessage(id: string, text: string, principalId?: string | null): Message {
-    const message = this.#deps.messages.edit(
+  async editMessage(id: string, text: string, principalId?: string | null): Promise<Message> {
+    const message = await this.#deps.messages.edit(
       id,
       text,
       principalId != null ? { principalId } : undefined,
@@ -2067,16 +2150,18 @@ export class Orchestrator {
     const notified = this.#notifyRunningLoops(message.conversationId, message);
     if (!notified) {
       // No running loop: the edit becomes a fresh trigger.
-      const conv = this.#deps.conversations.getOrThrow(message.conversationId);
+      const conv = await this.#deps.conversations.getOrThrow(message.conversationId);
       if (conv.readOnly) return message;
       if (conv.type === 'project') {
         // Group: the edited message (its structured mentions/replyTo survive
         // the edit) goes through the same dispatcher as a fresh batch
         // (BR-P05-004, docs/design/02 "编辑作为一次新触发").
-        this.#projectTurns.onUserBatch(message.conversationId, `edit:${message.id}`, [message]);
+        await this.#projectTurns.onUserBatch(message.conversationId, `edit:${message.id}`, [
+          message,
+        ]);
       } else if (conv.directBotId !== null) {
         // 同样过目录闸门：访谈期间编辑旧消息不绕过「先定目录」。
-        this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'event', {
+        await this.#deliverDirectThroughGate(conv, conv.directBotId, [message], 'event', {
           event: 'message_edited',
         });
       }
@@ -2091,8 +2176,8 @@ export class Orchestrator {
    * buffered when the recall lands re-reads the database at turn start and
    * drops the message (mailbox `refreshTriggerBatch`).
    */
-  recallMessage(id: string, principalId?: string | null): Message {
-    const message = this.#deps.messages.recall(
+  async recallMessage(id: string, principalId?: string | null): Promise<Message> {
+    const message = await this.#deps.messages.recall(
       id,
       principalId != null ? { principalId } : undefined,
     );
@@ -2130,22 +2215,22 @@ export class Orchestrator {
     return this.#episodes;
   }
 
-  cancelRun(runId: string, options: { userInitiated?: boolean } = {}): Run | null {
-    const run = this.#deps.runs.get(runId);
+  async cancelRun(runId: string, options: { userInitiated?: boolean } = {}): Promise<Run | null> {
+    const run = await this.#deps.runs.get(runId);
     if (!run) return null;
     if (isTerminal(run.status)) return run;
     // D75/D93: a task is cancelled through its host (cancel entry → failure
     // entry → terminal). A user-initiated cancel wakes the bot with
     // `user_cancelled`; the bot's own cancel_task does not go through here.
     if (run.loopType === 'task') {
-      return this.#taskHost.cancelById(runId, '用户取消', options);
+      return await this.#taskHost.cancelById(runId, '用户取消', options);
     }
     const entry = this.#activeRuns.get(runId);
     if (entry) {
       entry.handle.abort('user cancelled');
       // The engine may or may not unwind the pending tool await; cancelling
       // the approvals here guarantees the promise resolves either way.
-      this.#deps.approvals.cancelPendingForRun(runId);
+      await this.#deps.approvals.cancelPendingForRun(runId);
       // Checkpoint after-snapshot + lease release; the run's own unwind is
       // idempotent on both.
       void this.#deps.workdirs.releaseRun(runId).catch(() => {});
@@ -2157,28 +2242,28 @@ export class Orchestrator {
     // settle——绝不走下面「排队未开始」的分支（审查 L1）。
     if (run.loopType === 'subagent') {
       if (run.parentRunId !== null) {
-        this.#subagentFacades.get(run.parentRunId)?.abortSubRun(runId, 'user cancelled');
+        await this.#subagentFacades.get(run.parentRunId)?.abortSubRun(runId, 'user cancelled');
       }
-      this.#deps.approvals.cancelPendingForRun(runId);
+      await this.#deps.approvals.cancelPendingForRun(runId);
       void this.#deps.workdirs.releaseRun(runId).catch(() => {});
-      return this.#deps.runs.get(runId) ?? run;
+      return (await this.#deps.runs.get(runId)) ?? run;
     }
     // D87：制作 loop 的阶段 run 由制作服务持有：取消它 = 中止整次制作，阶段 run 由自己的
     // unwind settle（绝不走下面「排队未开始」的分支）。
     if (run.loopType === 'widget_authoring') {
       if (this.#deps.widgetCraft?.cancelStageRun(runId, 'user cancelled') === true) {
-        return this.#deps.runs.get(runId) ?? run;
+        return (await this.#deps.runs.get(runId)) ?? run;
       }
       // 没有制作在持有它（遗留的 running 行）：直接结算，别让它挂到下次启动。
-      const settled = this.#deps.runs.update(runId, { status: 'cancelled' });
+      const settled = await this.#deps.runs.update(runId, { status: 'cancelled' });
       this.#deps.publish('run.status', { run: settled });
       return settled;
     }
     // Queued but not started: cancel directly.
     this.#cancelledBeforeStart.add(runId);
-    this.#deps.approvals.cancelPendingForRun(runId);
+    await this.#deps.approvals.cancelPendingForRun(runId);
     void this.#deps.workdirs.releaseRun(runId).catch(() => {});
-    return this.#settleRun(runId, 'cancelled', null);
+    return await this.#settleRun(runId, 'cancelled', null);
   }
 
   /**
@@ -2188,15 +2273,15 @@ export class Orchestrator {
    * failures are collected, never thrown, so one stuck run cannot mask the
    * others. `reason` lands in the log for auditability.
    */
-  cancelAllActive(reason: string): {
+  async cancelAllActive(reason: string): Promise<{
     cancelled: string[];
     failed: Array<{ id: string; reason: string }>;
-  } {
+  }> {
     const cancelled: string[] = [];
     const failed: Array<{ id: string; reason: string }> = [];
-    for (const run of this.#deps.runs.listActive()) {
+    for (const run of await this.#deps.runs.listActive()) {
       try {
-        this.cancelRun(run.id);
+        await this.cancelRun(run.id);
         cancelled.push(run.id);
       } catch (error) {
         failed.push({ id: run.id, reason: error instanceof Error ? error.message : String(error) });
@@ -2218,8 +2303,8 @@ export class Orchestrator {
    * started. When a turn is already running for the mailbox the batch waits
    * for the next turn instead (null is returned).
    */
-  retryRun(runId: string, options: { reviewed?: boolean } = {}): Run | null {
-    const original = this.#deps.runs.get(runId);
+  async retryRun(runId: string, options: { reviewed?: boolean } = {}): Promise<Run | null> {
+    const original = await this.#deps.runs.get(runId);
     if (!original) throw new AppError('RUN_NOT_FOUND', `Run ${runId} does not exist`);
     // D75 §7.5: a task is not a mailbox run — retrying it (the setup card,
     // after the setup it failed on is done) starts a new task continuing it.
@@ -2229,7 +2314,7 @@ export class Orchestrator {
       original.loopType === 'task' &&
       (original.status === 'failed' || original.status === 'interrupted')
     ) {
-      return this.#taskHost.retry(original.id, options);
+      return await this.#taskHost.retry(original.id, options);
     }
     if (original.status !== 'failed') return original;
     if (original.conversationId === null || original.botId === null) return original;
@@ -2241,13 +2326,21 @@ export class Orchestrator {
     }
     // The trigger as the failed turn had it: each source part with its own
     // reason / attributes (审查 L3), messages re-read (recalled ones dropped).
-    const lookup = (id: string): Message | null => this.#deps.messages.getById(id);
-    const stored = this.#deps.runs.triggerPartsOf(original.id) ?? [
+    // `refreshTriggerBatch` is synchronous: fetch every referenced row first and hand
+    // it a lookup over that map.
+    const stored = (await this.#deps.runs.triggerPartsOf(original.id)) ?? [
       {
         reason: (original.triggerReason ?? 'direct') as TriggerBatch['reason'],
         messageIds: original.triggerMessageIds,
       },
     ];
+    const prefetched = new Map<string, Message | null>();
+    for (const part of stored) {
+      for (const id of part.messageIds) {
+        if (!prefetched.has(id)) prefetched.set(id, await this.#deps.messages.getById(id));
+      }
+    }
+    const lookup = (id: string): Message | null => prefetched.get(id) ?? null;
     const parts: TriggerPart[] = stored.map((part) => ({
       reason: part.reason as TriggerBatch['reason'],
       messages: part.messageIds
@@ -2270,27 +2363,27 @@ export class Orchestrator {
     if (rebuilt === null) {
       throw new AppError('INVALID_INPUT', '原始触发消息已不存在，无法重试');
     }
-    const conv = this.#deps.conversations.getOrThrow(original.conversationId);
+    const conv = await this.#deps.conversations.getOrThrow(original.conversationId);
     if (conv.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     const mailbox = this.#mailboxes.for(original.botId, original.conversationId);
     const wasRunning = mailbox.isRunning;
-    mailbox.deliver(rebuilt);
+    await mailbox.deliver(rebuilt);
     if (wasRunning) return null;
-    const created = this.#latestRunId(original.conversationId, original.botId);
-    return created !== null ? this.#deps.runs.get(created) : null;
+    const created = await this.#latestRunId(original.conversationId, original.botId);
+    return created !== null ? await this.#deps.runs.get(created) : null;
   }
 
-  stepsFor(runId: string) {
-    return this.#deps.runs.stepsFor(runId);
+  async stepsFor(runId: string) {
+    return await this.#deps.runs.stepsFor(runId);
   }
 
-  listByConversation(conversationId: string, limit?: number) {
-    return this.#deps.runs.listByConversation(conversationId, limit);
+  async listByConversation(conversationId: string, limit?: number) {
+    return await this.#deps.runs.listByConversation(conversationId, limit);
   }
 
   /** Every active run of the conversation (status line seed, D75 审查 L3). */
-  listActiveByConversation(conversationId: string) {
-    return this.#deps.runs.listActiveByConversation(conversationId);
+  async listActiveByConversation(conversationId: string) {
+    return await this.#deps.runs.listActiveByConversation(conversationId);
   }
 
   /** Bot ids with an active run per conversation (sidebar indicator). */
@@ -2314,46 +2407,76 @@ export class Orchestrator {
     return mailbox === null || !mailbox.isRunning;
   }
 
+  /**
+   * One mailbox delivery for a task-settling wake (§3.2). Several terminal entries of the
+   * same conversation go out as ONE merged `reason:'task'` batch (M1: the reaper's pass
+   * wakes one turn, not one per result). D92 T1a §7.1: the wake inherits the
+   * *originating* turn's episode, resolved at wake time — the originating turn may have
+   * opened its episode (first @) only after the task started. With several entries the
+   * first resolvable episode wins (a merged batch carries one binding, as before).
+   */
+  async #wakeWithTaskEntries(
+    botId: string,
+    conversationId: string,
+    entries: readonly Message[],
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    let episode: { id: string; hop: number } | null = null;
+    for (const entry of entries) {
+      const task = entry.taskId !== null ? await this.#deps.runs.get(entry.taskId) : null;
+      const origin = task?.originRunId != null ? await this.#deps.runs.get(task.originRunId) : null;
+      episode = origin !== null ? await this.#episodes.bindingOfRun(origin.id) : null;
+      if (episode !== null) break;
+    }
+    await this.#mailboxes.for(botId, conversationId).deliver({
+      conversationId,
+      botId,
+      messages: [...entries],
+      reason: 'task',
+      ...(episode !== null ? { episode } : {}),
+    });
+  }
+
   /** Used by lifecycle: cancels everything active for a conversation. */
   async abortRunsForConversation(conversationId: string): Promise<void> {
     // Drop the group-turn state BEFORE settling: a settle during teardown must
     // not advance the turn and start new runs (BR-P05-001).
     this.#projectTurns.clear(conversationId);
     // D75: tasks settle (cancelled, no wake) before the blanket settle below.
-    this.#taskHost.abortForConversation(conversationId);
+    await this.#taskHost.abortForConversation(conversationId);
     for (const entry of [...this.#activeRuns.values()]) {
       if (entry.conversationId === conversationId) {
         entry.handle.abort('conversation deleted');
       }
     }
-    this.#deps.approvals.cancelPendingForConversation(conversationId);
+    await this.#deps.approvals.cancelPendingForConversation(conversationId);
     // Only drop entries (and buffered batches) of THIS conversation: other
     // conversations' loops keep running (BR-P01-002).
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
       if (entry.conversationId === conversationId) this.#activeRuns.delete(runId);
     }
     this.#mailboxes.clearWhere({ conversationId });
-    for (const run of this.#deps.runs.listActiveByConversation(conversationId)) {
+    for (const run of await this.#deps.runs.listActiveByConversation(conversationId)) {
       if (!this.#activeRuns.has(run.id)) this.#cancelledBeforeStart.add(run.id);
-      this.#settleRun(run.id, 'cancelled', null);
+      await this.#settleRun(run.id, 'cancelled', null);
     }
   }
 
   async abortRunsForBot(botId: string): Promise<void> {
-    this.#taskHost.abortForBot(botId);
+    await this.#taskHost.abortForBot(botId);
     for (const entry of [...this.#activeRuns.values()]) {
       if (entry.botId === botId) {
         entry.handle.abort('bot deleted');
       }
     }
-    this.#deps.approvals.cancelPendingForBot(botId);
+    await this.#deps.approvals.cancelPendingForBot(botId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
       if (entry.botId === botId) this.#activeRuns.delete(runId);
     }
     this.#mailboxes.clearWhere({ botId });
-    for (const run of this.#deps.runs.listActiveByBot(botId)) {
+    for (const run of await this.#deps.runs.listActiveByBot(botId)) {
       if (!this.#activeRuns.has(run.id)) this.#cancelledBeforeStart.add(run.id);
-      this.#settleRun(run.id, 'cancelled', null);
+      await this.#settleRun(run.id, 'cancelled', null);
     }
   }
 
@@ -2361,24 +2484,24 @@ export class Orchestrator {
    * Cancels one bot's runs in one conversation only (P05: removed from that
    * group) — other conversations of the bot keep running.
    */
-  abortRunsForBotInConversation(botId: string, conversationId: string): void {
-    this.#taskHost.abortForBotInConversation(botId, conversationId);
+  async abortRunsForBotInConversation(botId: string, conversationId: string): Promise<void> {
+    await this.#taskHost.abortForBotInConversation(botId, conversationId);
     for (const entry of [...this.#activeRuns.values()]) {
       if (entry.botId === botId && entry.conversationId === conversationId) {
         entry.handle.abort('removed from group');
       }
     }
-    this.#deps.approvals.cancelPendingForBotInConversation(botId, conversationId);
+    await this.#deps.approvals.cancelPendingForBotInConversation(botId, conversationId);
     for (const [runId, entry] of [...this.#activeRuns.entries()]) {
       if (entry.botId === botId && entry.conversationId === conversationId) {
         this.#activeRuns.delete(runId);
       }
     }
     this.#mailboxes.clearWhere({ botId, conversationId });
-    for (const run of this.#deps.runs.listActiveByConversation(conversationId)) {
+    for (const run of await this.#deps.runs.listActiveByConversation(conversationId)) {
       if (run.botId !== botId) continue;
       if (!this.#activeRuns.has(run.id)) this.#cancelledBeforeStart.add(run.id);
-      this.#settleRun(run.id, 'cancelled', null);
+      await this.#settleRun(run.id, 'cancelled', null);
     }
   }
 
@@ -2391,9 +2514,9 @@ export class Orchestrator {
    * A member left the group (removal or bot deletion): drop it from any turn
    * queue and cancel its runs in this conversation.
    */
-  projectMemberRemoved(botId: string, conversationId: string): void {
+  async projectMemberRemoved(botId: string, conversationId: string): Promise<void> {
     this.#projectTurns.onMemberRemoved(conversationId, botId);
-    this.abortRunsForBotInConversation(botId, conversationId);
+    await this.abortRunsForBotInConversation(botId, conversationId);
   }
 
   /**
@@ -2411,7 +2534,7 @@ export class Orchestrator {
    * restart or crash no longer loses the parked delivery; the system message
    * itself is recorded immediately).
    */
-  deliverEventToBot(
+  async deliverEventToBot(
     botId: string,
     conversationId: string,
     event: string,
@@ -2422,9 +2545,9 @@ export class Orchestrator {
       /** 62.11 C13：触发归属主体（监看提醒 = 监看归属）；缺省 = 现状（无显式归属）。 */
       ownerPrincipalId?: string | null;
     } = {},
-  ): void {
-    const conversation = this.#deps.conversations.get(conversationId);
-    const bot = this.#deps.bots.get(botId);
+  ): Promise<void> {
+    const conversation = await this.#deps.conversations.get(conversationId);
+    const bot = await this.#deps.bots.get(botId);
     // 拒投不留痕会让「结算了但用户永远看不到」这类断链无从排查（委派结果
     // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。
     if (!conversation || conversation.readOnly) {
@@ -2441,14 +2564,14 @@ export class Orchestrator {
       );
       return;
     }
-    if (!this.#deps.conversations.memberBotIds(conversationId).includes(botId)) {
+    if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       this.#deps.logger.warn(
         { botId, conversationId, event },
         'event delivery refused: bot is not a member',
       );
       return;
     }
-    const message = this.#appendSystemMessage(conversationId, event, text, {
+    const message = await this.#appendSystemMessage(conversationId, event, text, {
       ...(options.internal ? { internal: true } : {}),
       ...(options.settingResolved !== undefined
         ? { settingResolved: options.settingResolved }
@@ -2458,7 +2581,7 @@ export class Orchestrator {
     const now = this.#deps.clock.now();
     if (quiet !== null && inQuietHours(now, quiet, this.#deps.timeZone)) {
       const endAt = quietHoursEndAt(now, quiet, this.#deps.timeZone);
-      this.#deps.jobs.enqueue({
+      await this.#deps.jobs.enqueue({
         type: 'event_delivery',
         botId,
         conversationId,
@@ -2481,7 +2604,7 @@ export class Orchestrator {
       );
       return;
     }
-    this.#deliverEventMessage(botId, conversationId, event, message);
+    await this.#deliverEventMessage(botId, conversationId, event, message);
   }
 
   /**
@@ -2490,7 +2613,7 @@ export class Orchestrator {
    * hours — the user may have changed (or cleared) the window while the
    * delivery was parked, in which case it is parked again.
    */
-  deliverParkedEvent(job: JobRow): void {
+  async deliverParkedEvent(job: JobRow): Promise<void> {
     const payload = JSON.parse(job.payload_json) as {
       messageId?: unknown;
       event?: unknown;
@@ -2500,39 +2623,39 @@ export class Orchestrator {
       this.#deps.logger.warn({ jobId: job.id }, 'event_delivery job with malformed payload');
       return;
     }
-    const message = this.#deps.messages.getById(payload.messageId);
+    const message = await this.#deps.messages.getById(payload.messageId);
     if (message === null || message.status === 'recalled') return;
-    const conversation = this.#deps.conversations.get(message.conversationId);
-    const bot = job.bot_id !== null ? this.#deps.bots.get(job.bot_id) : null;
+    const conversation = await this.#deps.conversations.get(message.conversationId);
+    const bot = job.bot_id !== null ? await this.#deps.bots.get(job.bot_id) : null;
     if (!conversation || conversation.readOnly) return;
     if (!bot || bot.status !== 'active') return;
-    if (!this.#deps.conversations.memberBotIds(conversation.id).includes(bot.id)) return;
+    if (!(await this.#deps.conversations.memberBotIds(conversation.id)).includes(bot.id)) return;
     const quiet = parseQuietHours(bot.profile.behavior.quiet_hours);
     const now = this.#deps.clock.now();
     if (quiet !== null && inQuietHours(now, quiet, this.#deps.timeZone)) {
-      this.#deps.jobs.defer(job.id, quietHoursEndAt(now, quiet, this.#deps.timeZone));
+      await this.#deps.jobs.defer(job.id, quietHoursEndAt(now, quiet, this.#deps.timeZone));
       this.#deps.logger.info(
         { botId: bot.id, conversationId: conversation.id, event: payload.event },
         'parked event delivery re-deferred: quiet hours changed',
       );
       return;
     }
-    this.#deliverEventMessage(bot.id, conversation.id, payload.event, message);
+    await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message);
   }
 
-  #deliverEventMessage(
+  async #deliverEventMessage(
     botId: string,
     conversationId: string,
     event: string,
     message: Message,
     attribution: { ownerPrincipalId?: string | null } = {},
-  ): void {
+  ): Promise<void> {
     // W7: a watch alert is its own trigger reason (the bot created the watch).
     const isWatch = event === WATCH_ALERT_EVENT;
     const isMail = event === MAIL_ALERT_EVENT;
     // D109（54 号文档）：IM 入站唤醒是自己的触发原因（reason 'im'）。
     const isIm = event === IM_ALERT_EVENT;
-    this.#mailboxes.for(botId, conversationId).deliver({
+    await this.#mailboxes.for(botId, conversationId).deliver({
       conversationId,
       botId,
       messages: [message],
@@ -2552,14 +2675,14 @@ export class Orchestrator {
    * as a persistent `event_delivery` job. The user-visible alert card is
    * posted by the watch service before this.
    */
-  deliverWatchAlertToBot(input: {
+  async deliverWatchAlertToBot(input: {
     botId: string;
     conversationId: string;
     text: string;
     /** 62.11 C13：监看归属（提醒 run 的主体）。缺省 = 现状。 */
     ownerPrincipalId?: string | null;
-  }): void {
-    this.deliverEventToBot(input.botId, input.conversationId, WATCH_ALERT_EVENT, input.text, {
+  }): Promise<void> {
+    await this.deliverEventToBot(input.botId, input.conversationId, WATCH_ALERT_EVENT, input.text, {
       internal: true,
       ...(input.ownerPrincipalId != null ? { ownerPrincipalId: input.ownerPrincipalId } : {}),
     });
@@ -2569,8 +2692,12 @@ export class Orchestrator {
    * D84 新信：wakes one turn with trigger reason `mail`. Same guard as watches:
    * no daily cap, quiet hours park the wake. The visible card is posted first.
    */
-  deliverMailAlertToBot(input: { botId: string; conversationId: string; text: string }): void {
-    this.deliverEventToBot(input.botId, input.conversationId, MAIL_ALERT_EVENT, input.text, {
+  async deliverMailAlertToBot(input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+  }): Promise<void> {
+    await this.deliverEventToBot(input.botId, input.conversationId, MAIL_ALERT_EVENT, input.text, {
       internal: true,
     });
   }
@@ -2580,8 +2707,12 @@ export class Orchestrator {
    * as mail: no daily cap, quiet hours park the wake. The visible card is posted
    * first (ImService.runAlertJob); the wake text carries the `<untrusted>` envelope.
    */
-  deliverImAlertToBot(input: { botId: string; conversationId: string; text: string }): void {
-    this.deliverEventToBot(input.botId, input.conversationId, IM_ALERT_EVENT, input.text, {
+  async deliverImAlertToBot(input: {
+    botId: string;
+    conversationId: string;
+    text: string;
+  }): Promise<void> {
+    await this.deliverEventToBot(input.botId, input.conversationId, IM_ALERT_EVENT, input.text, {
       internal: true,
     });
   }
@@ -2592,9 +2723,9 @@ export class Orchestrator {
    * 用户关闭失败横幅：把该失败标成已读并广播，刷新后 `runs.list` 不再把它
    * 恢复成横幅。执行记录保留。
    */
-  dismissFailure(runId: string): Run | null {
-    const before = this.#deps.runs.get(runId);
-    const run = this.#deps.runs.dismissFailure(runId);
+  async dismissFailure(runId: string): Promise<Run | null> {
+    const before = await this.#deps.runs.get(runId);
+    const run = await this.#deps.runs.dismissFailure(runId);
     if (run !== null && before?.failureDismissed !== true && run.failureDismissed === true) {
       this.#deps.publish('run.status', { run });
     }
@@ -2606,15 +2737,15 @@ export class Orchestrator {
    * 通知 Bot 现状，由它给新的反馈。main-model 缺失除外——对话轮本就跑不起
    * 来，通知只会原样失败并再弹同一张卡。返回是否真的发出了通知。
    */
-  notifySetupDismissed(runId: string): boolean {
-    const run = this.#deps.runs.get(runId);
+  async notifySetupDismissed(runId: string): Promise<boolean> {
+    const run = await this.#deps.runs.get(runId);
     if (run === null) return false;
     if (run.setup === null || run.setup.kind === 'main-model') return false;
     if (run.status !== 'failed' || run.botId === null || run.conversationId === null) return false;
     if (this.#setupDismissNotified.has(runId)) return false;
     this.#setupDismissNotified.add(runId);
     const title = run.taskTitle ?? '';
-    this.deliverEventToBot(
+    await this.deliverEventToBot(
       run.botId,
       run.conversationId,
       SETUP_DISMISSED_EVENT,
@@ -2633,7 +2764,7 @@ export class Orchestrator {
    * system message and hands the batch to the mailbox with
    * reason='scheduled' (priority 1, docs/dev/04-agent-runtime.md 触发段).
    */
-  deliverScheduleToBot(input: {
+  async deliverScheduleToBot(input: {
     botId: string;
     conversationId: string;
     scheduleId: string;
@@ -2642,20 +2773,26 @@ export class Orchestrator {
     lateByMs?: number | null;
     /** 62.11 C13：排期归属（到期 run 的主体）。缺省 = 现状。 */
     ownerPrincipalId?: string | null;
-  }): void {
-    const conversation = this.#deps.conversations.get(input.conversationId);
-    const bot = this.#deps.bots.get(input.botId);
+  }): Promise<void> {
+    const conversation = await this.#deps.conversations.get(input.conversationId);
+    const bot = await this.#deps.bots.get(input.botId);
     if (!conversation || conversation.readOnly) return;
     if (!bot || bot.status !== 'active') return;
-    if (!this.#deps.conversations.memberBotIds(input.conversationId).includes(input.botId)) return;
+    if (!(await this.#deps.conversations.memberBotIds(input.conversationId)).includes(input.botId))
+      return;
     // 调度触发是 Bot 自己的事务（P10）：触发消息照常进 Bot 的上下文，
     // 但不作为对话内容展示——Bot 到点干活，用任务结果说话。
-    const message = this.#appendSystemMessage(input.conversationId, 'schedule_fired', input.text, {
-      internal: true,
-    });
+    const message = await this.#appendSystemMessage(
+      input.conversationId,
+      'schedule_fired',
+      input.text,
+      {
+        internal: true,
+      },
+    );
     const extraAttributes: Record<string, string | number> = { schedule_id: input.scheduleId };
     if (input.lateByMs != null) extraAttributes['late_by'] = humanizeLateBy(input.lateByMs);
-    this.#mailboxes.for(input.botId, input.conversationId).deliver({
+    await this.#mailboxes.for(input.botId, input.conversationId).deliver({
       conversationId: input.conversationId,
       botId: input.botId,
       messages: [message],
@@ -2671,7 +2808,7 @@ export class Orchestrator {
    * `deliverScheduleToBot`: an internal message (not shown as conversation content)
    * delivered with reason `trigger`; the batch carries trigger_id / trigger_kind.
    */
-  deliverTriggerToBot(input: {
+  async deliverTriggerToBot(input: {
     botId: string;
     conversationId: string;
     triggerId: string;
@@ -2680,20 +2817,21 @@ export class Orchestrator {
     note: string;
     /** 62.11 C13：触发器归属（触发 run 的主体）。缺省 = 现状。 */
     ownerPrincipalId?: string | null;
-  }): void {
-    const conversation = this.#deps.conversations.get(input.conversationId);
-    const bot = this.#deps.bots.get(input.botId);
+  }): Promise<void> {
+    const conversation = await this.#deps.conversations.get(input.conversationId);
+    const bot = await this.#deps.bots.get(input.botId);
     if (!conversation || conversation.readOnly) return;
     if (!bot || bot.status !== 'active') return;
-    if (!this.#deps.conversations.memberBotIds(input.conversationId).includes(input.botId)) return;
+    if (!(await this.#deps.conversations.memberBotIds(input.conversationId)).includes(input.botId))
+      return;
     // 触发器是 Bot 自己的巡检：消息进 Bot 的上下文，但不作为对话内容展示——用结果说话。
-    const message = this.#appendSystemMessage(
+    const message = await this.#appendSystemMessage(
       input.conversationId,
       'trigger_fired',
       `触发器触发：「${input.title}」\n${input.note}`,
       { internal: true },
     );
-    this.#mailboxes.for(input.botId, input.conversationId).deliver({
+    await this.#mailboxes.for(input.botId, input.conversationId).deliver({
       conversationId: input.conversationId,
       botId: input.botId,
       messages: [message],
@@ -2709,30 +2847,32 @@ export class Orchestrator {
    * (scheduled turns usually hand the work to a task and relay its result in
    * a later `task` turn). Null for everything else.
    */
-  #scheduleSourceOf(batch: TriggerBatch): { scheduleId: string; scheduleTitle: string } | null {
+  async #scheduleSourceOf(
+    batch: TriggerBatch,
+  ): Promise<{ scheduleId: string; scheduleTitle: string } | null> {
     const facade = this.#deps.schedule;
     if (facade === undefined) return null;
     // A user's message merged into the batch makes the reply theirs, not the schedule's.
     if (triggerParts(batch).some((part) => isUserFacingReason(part.reason))) return null;
-    const resolve = (id: unknown) => {
+    const resolve = async (id: unknown) => {
       if (typeof id !== 'string' || id.length === 0) return null;
-      const title = facade.displayTitle(id);
+      const title = await facade.displayTitle(id);
       return title === null ? null : { scheduleId: id, scheduleTitle: title };
     };
     try {
       for (const part of triggerParts(batch)) {
         if (part.reason === 'scheduled') {
-          const found = resolve(part.extraAttributes?.['schedule_id']);
+          const found = await resolve(part.extraAttributes?.['schedule_id']);
           if (found !== null) return found;
         }
       }
       for (const entry of batch.messages) {
         if (entry.kind !== 'task_event' || entry.taskId === null) continue;
-        const originRunId = this.#deps.runs.get(entry.taskId)?.originRunId ?? null;
+        const originRunId = (await this.#deps.runs.get(entry.taskId))?.originRunId ?? null;
         if (originRunId === null) continue;
-        for (const part of this.#deps.runs.triggerPartsOf(originRunId) ?? []) {
+        for (const part of (await this.#deps.runs.triggerPartsOf(originRunId)) ?? []) {
           if (part.reason !== 'scheduled') continue;
-          const found = resolve(part.extraAttributes?.['schedule_id']);
+          const found = await resolve(part.extraAttributes?.['schedule_id']);
           if (found !== null) return found;
         }
       }
@@ -2771,7 +2911,7 @@ export class Orchestrator {
    * `#scheduleSourceOf`). Dispatch batches get a turn of their own (mailbox `canShareTurn`), but
    * several task results — of different todos — may still share one turn, so all are collected.
    */
-  #todoRefsOfMessages(messages: readonly Message[], depth = 0): TodoRef[] {
+  async #todoRefsOfMessages(messages: readonly Message[], depth = 0): Promise<TodoRef[]> {
     const refs = new Map<string, TodoRef>();
     for (const message of messages) {
       const direct = this.#workbenchRefOf(message);
@@ -2783,11 +2923,11 @@ export class Orchestrator {
         continue;
       }
       if (message.kind === 'task_event' && message.taskId !== null && depth <= 4) {
-        const originRunId = this.#deps.runs.get(message.taskId)?.originRunId ?? null;
+        const originRunId = (await this.#deps.runs.get(message.taskId))?.originRunId ?? null;
         if (originRunId === null) continue;
         // A task's result closes the chain: whether the task was started from the dispatch turn
         // or from an update turn, this is no longer "only a notice".
-        for (const ref of this.#todoRefsOfRun(originRunId, depth + 1)) {
+        for (const ref of await this.#todoRefsOfRun(originRunId, depth + 1)) {
           refs.set(ref.todoRunId, { todoId: ref.todoId, todoRunId: ref.todoRunId });
         }
       }
@@ -2796,21 +2936,21 @@ export class Orchestrator {
   }
 
   /** The todo runs a turn belongs to (see {@link #todoRefsOfMessages}). */
-  #todoRefsOfRun(runId: string, depth = 0): TodoRef[] {
+  async #todoRefsOfRun(runId: string, depth = 0): Promise<TodoRef[]> {
     if (depth > 4) return [];
-    const run = this.#deps.runs.get(runId);
+    const run = await this.#deps.runs.get(runId);
     if (run === null) return [];
-    const parts = this.#deps.runs.triggerPartsOf(runId) ?? [
+    const parts = (await this.#deps.runs.triggerPartsOf(runId)) ?? [
       { reason: run.triggerReason, messageIds: run.triggerMessageIds },
     ];
     const messages: Message[] = [];
     for (const part of parts) {
       for (const messageId of part.messageIds) {
-        const message = this.#deps.messages.getById(messageId);
+        const message = await this.#deps.messages.getById(messageId);
         if (message !== null) messages.push(message);
       }
     }
-    return this.#todoRefsOfMessages(messages, depth);
+    return await this.#todoRefsOfMessages(messages, depth);
   }
 
   /**
@@ -2818,14 +2958,14 @@ export class Orchestrator {
    * message, or the result of a task started by such a turn. When a batch belongs to several
    * todos the tag names the first. Null for everything else.
    */
-  #todoSourceOf(
+  async #todoSourceOf(
     batch: TriggerBatch,
-  ): { todoId: string; todoRunId: string; todoTitle: string } | null {
+  ): Promise<{ todoId: string; todoRunId: string; todoTitle: string } | null> {
     const facade = this.#deps.todos;
     if (facade === undefined) return null;
     try {
-      for (const ref of this.#todoRefsOfMessages(batch.messages)) {
-        const todoTitle = facade.titleOf(ref.todoId);
+      for (const ref of await this.#todoRefsOfMessages(batch.messages)) {
+        const todoTitle = await facade.titleOf(ref.todoId);
         if (todoTitle !== null) {
           return { todoId: ref.todoId, todoRunId: ref.todoRunId, todoTitle };
         }
@@ -2841,15 +2981,59 @@ export class Orchestrator {
   }
 
   /** Whether a task started (directly or further down the chain) for this todo run is still open. */
-  #todoChainHasOpenTasks(conversationId: string, todoRunId: string, exceptRunId: string): boolean {
-    const open = this.#deps.runs.listTasks({
+  async #todoChainHasOpenTasks(
+    conversationId: string,
+    todoRunId: string,
+    exceptRunId: string,
+  ): Promise<boolean> {
+    return (await this.#todoChainOpenTaskIds(conversationId, todoRunId, exceptRunId)).length > 0;
+  }
+
+  /** Task ids of one todo chain still open (queued / running / waiting): the `startBlocked` guard. */
+  async #todoChainOpenTaskIds(
+    conversationId: string,
+    todoRunId: string,
+    exceptRunId: string,
+  ): Promise<string[]> {
+    const open = await this.#deps.runs.listTasks({
       conversationId,
       statuses: ['queued', 'running', 'waiting_approval', 'waiting_lease'],
     });
-    return open.some((task) => {
-      if (task.originRunId === null || task.id === exceptRunId) return false;
-      return this.#todoRefsOfRun(task.originRunId).some((ref) => ref.todoRunId === todoRunId);
-    });
+    const ids: string[] = [];
+    for (const task of open) {
+      if (task.originRunId === null || task.id === exceptRunId) continue;
+      // #todoRefsOfRun 读库（turn 行 + 触发消息）：逐条串行查。
+      const refs = await this.#todoRefsOfRun(task.originRunId);
+      if (refs.some((ref) => ref.todoRunId === todoRunId)) ids.push(task.id);
+    }
+    return ids;
+  }
+
+  /**
+   * Task lifecycle bookkeeping for the synchronous `startBlocked` guard (D90 update turns):
+   * records terminal ids and the tasks each origin run created. `startBlocked` must answer
+   * live without a DB read — a run-start snapshot alone would keep blocking after the same
+   * turn cancelled the task (design 39 §3.4 allows cancel_task → start_task in one turn).
+   */
+  #noteTaskLifecycle(run: Run): void {
+    if (run.loopType !== 'task') {
+      // The origin turn settled: no later start_task can consult its task list.
+      if (isTerminal(run.status)) this.#tasksByOrigin.delete(run.id);
+      return;
+    }
+    if (isTerminal(run.status)) {
+      this.#closedTaskIds.add(run.id);
+      if (this.#closedTaskIds.size > CLOSED_TASK_IDS_MAX) {
+        const oldest = this.#closedTaskIds.values().next().value;
+        if (oldest !== undefined) this.#closedTaskIds.delete(oldest);
+      }
+      return;
+    }
+    if (run.originRunId !== null) {
+      const ids = this.#tasksByOrigin.get(run.originRunId) ?? new Set<string>();
+      ids.add(run.id);
+      this.#tasksByOrigin.set(run.originRunId, ids);
+    }
   }
 
   /**
@@ -2859,51 +3043,64 @@ export class Orchestrator {
    *   with the reason (the user can start it again).
    * Anything untraceable leaves the todo in progress — tracking is an enhancement.
    */
-  #trackTodoDelivery(run: Run): void {
+  async #trackTodoDelivery(run: Run): Promise<void> {
     const facade = this.#deps.todos;
     if (facade === undefined || run.conversationId === null) return;
     try {
-      const refs = this.#todoRefsOfRun(run.id);
+      const refs = await this.#todoRefsOfRun(run.id);
       for (const ref of refs) {
         // A turn that only read a 「事项更新」 never settles the run (see TodoRef.updateOnly).
         if (ref.updateOnly === true) continue;
         if (run.status === 'failed') {
-          facade.settleFailed(ref.todoRunId, { kind: 'failed', error: run.error });
+          await facade.settleFailed(ref.todoRunId, { kind: 'failed', error: run.error });
           continue;
         }
         if (run.status === 'cancelled') {
-          facade.settleFailed(ref.todoRunId, { kind: 'cancelled' });
+          await facade.settleFailed(ref.todoRunId, { kind: 'cancelled' });
           continue;
         }
         if (run.status === 'interrupted') {
-          facade.settleFailed(ref.todoRunId, { kind: 'failed', error: '执行被中断' });
+          await facade.settleFailed(ref.todoRunId, { kind: 'failed', error: '执行被中断' });
           continue;
         }
         if (run.status !== 'completed') continue;
-        if (this.#todoChainHasOpenTasks(run.conversationId, ref.todoRunId, run.id)) continue;
+        if (await this.#todoChainHasOpenTasks(run.conversationId, ref.todoRunId, run.id)) continue;
         let resultId = run.outputMessageIds[run.outputMessageIds.length - 1] ?? null;
         if (resultId === null) {
           // A silent turn (skip_reply) closing a chain whose earlier turn already replied.
           // Replies of an update turn are acknowledgements, not results: skipped.
-          const rows = this.#deps.db
+          const rows = (await this.#deps.db
             .prepare(
               `select id, run_id from messages
                where conversation_id = ? and sender_type = 'bot' and kind = 'text'
-                 and json_extract(content_json, '$.todoRunId') = ?
+                 and ${sqlJsonText(this.#deps.db.dialect, 'content_json', '$.todoRunId')} = ?
                order by seq desc limit 20`,
             )
-            .all(run.conversationId, ref.todoRunId) as Array<{ id: string; run_id: string | null }>;
-          const row = rows.find(
-            (candidate) =>
-              candidate.run_id === null ||
-              !this.#todoRefsOfRun(candidate.run_id).some(
-                (r) => r.todoRunId === ref.todoRunId && r.updateOnly === true,
-              ),
-          );
-          resultId = row?.id ?? null;
+            .all(run.conversationId, ref.todoRunId)) as Array<{
+            id: string;
+            run_id: string | null;
+          }>;
+          // 取最新一条「能当结果」的回复：无 run_id，或它的 turn 不是「事项更新」。
+          // #todoRefsOfRun 读库：逐条串行判定，保留 rows 的倒序语义。
+          let resultRow: { id: string; run_id: string | null } | undefined;
+          for (const candidate of rows) {
+            if (candidate.run_id === null) {
+              resultRow = candidate;
+              break;
+            }
+            const candidateRefs = await this.#todoRefsOfRun(candidate.run_id);
+            const updateOnly = candidateRefs.some(
+              (r) => r.todoRunId === ref.todoRunId && r.updateOnly === true,
+            );
+            if (!updateOnly) {
+              resultRow = candidate;
+              break;
+            }
+          }
+          resultId = resultRow?.id ?? null;
           if (resultId === null) continue;
         }
-        facade.settleDelivered(ref.todoRunId, resultId);
+        await facade.settleDelivered(ref.todoRunId, resultId);
       }
     } catch (error) {
       this.#deps.logger.warn(
@@ -2919,7 +3116,7 @@ export class Orchestrator {
    * routing's `none` included — nobody took the batch), or the guarded round
    * fell through to the lead and the lead went silent too.
    */
-  #onProjectRoundEnded(info: ProjectRoundEnd): void {
+  async #onProjectRoundEnded(info: ProjectRoundEnd): Promise<void> {
     const facade = this.#deps.todos;
     if (facade === undefined || info.outcome === 'replied') return;
     try {
@@ -2930,14 +3127,14 @@ export class Orchestrator {
         .filter((ref): ref is TodoRef => ref !== null && ref.updateOnly !== true);
       if (refs.length === 0) return;
       if (info.outcome === 'failed') {
-        for (const ref of refs) facade.settleFailed(ref.todoRunId, info.failure);
+        for (const ref of refs) await facade.settleFailed(ref.todoRunId, info.failure);
         return;
       }
       if (info.outcome === 'silent') {
-        const started = this.#deps.runs.hasTasksOriginatingFrom(info.runIds);
+        const started = await this.#deps.runs.hasTasksOriginatingFrom(info.runIds);
         if (started) return;
       }
-      for (const ref of refs) facade.settleUnclaimed(ref.todoRunId);
+      for (const ref of refs) await facade.settleUnclaimed(ref.todoRunId);
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -2953,13 +3150,13 @@ export class Orchestrator {
    * inserts a system message into the affected conversations. Never resumes
    * them (docs/dev/02-architecture.md).
    */
-  recoverInterrupted(): number {
+  async recoverInterrupted(): Promise<number> {
     // W2 (step 0): nothing runs yet at startup, so every `executing` ledger
     // row belongs to a call the dead process never settled → uncertain. One
     // idempotent UPDATE covering tasks, turns, sub runs and external-agent
     // runs alike — before the task repair renders failure digests from it.
     try {
-      const changed = this.#deps.effects?.markExecutingUncertain() ?? 0;
+      const changed = (await this.#deps.effects?.markExecutingUncertain()) ?? 0;
       if (changed > 0) {
         this.#deps.logger.info({ effects: changed }, 'marked interrupted tool effects uncertain');
       }
@@ -2974,7 +3171,7 @@ export class Orchestrator {
     // submitted tasks stay queued and are re-queued below.
     let tasksRepaired = true;
     try {
-      this.#taskHost.recover();
+      await this.#taskHost.recover();
     } catch (error) {
       tasksRepaired = false;
       this.#deps.logger.warn(
@@ -2984,16 +3181,16 @@ export class Orchestrator {
     }
     // Fallback: unrepaired tasks are interrupted with the rest; reconciliation
     // (resume) then writes their missing failure entries and wakes the bot.
-    const runs = this.#deps.runs.markAllActiveInterrupted(
+    const runs = await this.#deps.runs.markAllActiveInterrupted(
       tasksRepaired ? { exceptLoopTypes: ['task'] } : {},
     );
-    this.#deps.approvals.cancelAllPending();
+    await this.#deps.approvals.cancelAllPending();
     for (const run of runs) {
-      this.#deps.grants.expireForRun(run.id);
-      this.#deps.taint?.expireNetworkForRun(run.id);
+      await this.#deps.grants.expireForRun(run.id);
+      await this.#deps.taint?.expireNetworkForRun(run.id);
       if (run.conversationId === null) continue;
-      if (this.#deps.conversations.get(run.conversationId) === null) continue;
-      const message = this.#deps.messages.append({
+      if ((await this.#deps.conversations.get(run.conversationId)) === null) continue;
+      const message = await this.#deps.messages.append({
         conversationId: run.conversationId,
         senderType: 'system',
         kind: 'system_event',
@@ -3013,7 +3210,7 @@ export class Orchestrator {
     // awaiting_tasks 委派按已修复的任务终态重新判定（W6）；
     // 未投递的委派重新过投递闸门（启动时邮箱全空）。
     try {
-      this.#delegationHost.recover();
+      await this.#delegationHost.recover();
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -3022,7 +3219,7 @@ export class Orchestrator {
     }
     // D75 §7.4 steps 3–4: re-queue submitted tasks, re-deliver unconsumed results.
     try {
-      this.#taskHost.resume();
+      await this.#taskHost.resume();
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -3033,15 +3230,15 @@ export class Orchestrator {
   }
 
   /** RPC `butler.acceptRoute`: the user agreed to a delegate route card (D70 §2.4). */
-  acceptRoute(messageId: string): Message {
-    return this.#butlerHost.acceptRoute(messageId);
+  async acceptRoute(messageId: string): Promise<Message> {
+    return await this.#butlerHost.acceptRoute(messageId);
   }
 
   // --- cross-bot delegation (D71) ---------------------------------------------
 
   /** RPC `delegations.get`. */
-  getDelegation(id: string): Delegation | null {
-    return this.#delegationHost.get(id);
+  async getDelegation(id: string): Promise<Delegation | null> {
+    return await this.#delegationHost.get(id);
   }
 
   /**
@@ -3049,26 +3246,26 @@ export class Orchestrator {
    * 属主作用域，取消只校验存在性——未知 id 报 NOT_FOUND（UI toast），而不是
    * 静默返回 null；终态行的取消在 host 里静默让路（返回当前行）。
    */
-  cancelDelegation(id: string): Delegation | null {
-    if (this.#delegationHost.get(id) === null) {
+  async cancelDelegation(id: string): Promise<Delegation | null> {
+    if ((await this.#delegationHost.get(id)) === null) {
       throw new AppError('NOT_FOUND', `委派 ${id} 不存在`);
     }
-    return this.#delegationHost.cancel(id, '用户取消');
+    return await this.#delegationHost.cancel(id, '用户取消');
   }
 
   /** jobs-runner `delegation_delivery`: B's quiet hours ended — re-run the delivery gate. */
-  deliverParkedDelegation(job: JobRow): void {
-    this.#delegationHost.deliverParked(job);
+  async deliverParkedDelegation(job: JobRow): Promise<void> {
+    await this.#delegationHost.deliverParked(job);
   }
 
   /** Lifecycle: a conversation is being deleted — delegations on either side end. */
-  delegationsOnConversationDeleted(conversationId: string): void {
-    this.#delegationHost.onConversationDeleted(conversationId);
+  async delegationsOnConversationDeleted(conversationId: string): Promise<void> {
+    await this.#delegationHost.onConversationDeleted(conversationId);
   }
 
   /** Lifecycle: a bot is being deleted — delegations it sent or received end. */
-  delegationsOnBotDeleted(botId: string): void {
-    this.#delegationHost.onBotDeleted(botId);
+  async delegationsOnBotDeleted(botId: string): Promise<void> {
+    await this.#delegationHost.onBotDeleted(botId);
   }
 
   /**
@@ -3076,15 +3273,15 @@ export class Orchestrator {
    * exchange conversation) to B's mailbox (reason 'delegation'). The batch
    * starts a fresh run whose id is returned.
    */
-  #deliverDelegationMessage(input: {
+  async #deliverDelegationMessage(input: {
     botId: string;
     conversationId: string;
     messages: Message[];
     extraAttributes: Record<string, string | number>;
-  }): string | null {
-    const conversation = this.#deps.conversations.get(input.conversationId);
+  }): Promise<string | null> {
+    const conversation = await this.#deps.conversations.get(input.conversationId);
     if (!conversation || conversation.readOnly) return null;
-    if (this.#setupPathGateClosed(conversation.id, input.botId)) return null;
+    if (await this.#setupPathGateClosed(conversation.id, input.botId)) return null;
     return this.#mailboxes.for(input.botId, conversation.id).deliver({
       conversationId: conversation.id,
       botId: input.botId,
@@ -3097,11 +3294,11 @@ export class Orchestrator {
   // --- internals -------------------------------------------------------------
 
   /** Member cards for <conversation_info> (P05, docs/design/03-bot.md "名片"; lead flagged per D92 T1a). */
-  #memberCards(conversationId: string): BotCard[] {
+  async #memberCards(conversationId: string): Promise<BotCard[]> {
     const cards: BotCard[] = [];
-    const leadBotId = this.#deps.conversations.get(conversationId)?.leadBotId ?? null;
-    for (const botId of this.#deps.conversations.memberBotIds(conversationId)) {
-      const bot = this.#deps.bots.get(botId);
+    const leadBotId = (await this.#deps.conversations.get(conversationId))?.leadBotId ?? null;
+    for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
+      const bot = await this.#deps.bots.get(botId);
       if (!bot || bot.status !== 'active') continue;
       cards.push({
         id: bot.id,
@@ -3120,7 +3317,7 @@ export class Orchestrator {
    * 直聊身份走 `<user_identity>`）。缺目录或解析不到的主体跳过（没有可显示的
    * 名字就不造一个）。未提供目录 = 空数组（现状）。
    */
-  #humanPrincipalsOf(conversationId: string): HumanPrincipalLabel[] {
+  async #humanPrincipalsOf(conversationId: string): Promise<HumanPrincipalLabel[]> {
     const directory = this.#deps.principals;
     if (directory === undefined) return [];
     const labels: HumanPrincipalLabel[] = [];
@@ -3134,12 +3331,12 @@ export class Orchestrator {
         ...(role !== undefined ? { role } : {}),
       });
     };
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null) return [];
     if (conversation.type === 'project') {
       // 62.09 §1：conversation_principals.role='lead' 的真人 = 项目负责人
       // （<conversation_info> 的「项目负责人：{name}」行）。
-      for (const principal of this.#deps.conversations.principals(conversationId)) {
+      for (const principal of await this.#deps.conversations.principals(conversationId)) {
         push(principal.principalId, principal.role);
       }
       return labels;
@@ -3153,10 +3350,10 @@ export class Orchestrator {
    * 项目组的发言人名片行）。运行主体（runs.principal_id）经目录解析；没有目录、
    * 没有运行主体或解析失败 = undefined（段不出现，现状）。
    */
-  #speakerLabelOf(runId: string): HumanPrincipalLabel | undefined {
+  async #speakerLabelOf(runId: string): Promise<HumanPrincipalLabel | undefined> {
     const directory = this.#deps.principals;
     if (directory === undefined) return undefined;
-    const principalId = this.#deps.runs.principalOf(runId);
+    const principalId = await this.#deps.runs.principalOf(runId);
     if (principalId === null) return undefined;
     const described = directory.describe(principalId);
     if (described === null || described.name.length === 0) return undefined;
@@ -3171,23 +3368,26 @@ export class Orchestrator {
    * 往对话里落一条系统消息（决议通知、加人 / 离开等）。事件名固定
    * `host_notice`（不在 INTERNAL_SYSTEM_EVENTS 里 → 用户可见），文案由宿主给。
    */
-  appendHostSystemMessage(conversationId: string, text: string): Message {
-    return this.#appendSystemMessage(conversationId, 'host_notice', text);
+  async appendHostSystemMessage(conversationId: string, text: string): Promise<Message> {
+    return await this.#appendSystemMessage(conversationId, 'host_notice', text);
   }
 
   /**
    * Card branch of the prompt. Undefined for every other conversation type.
    * Wiki topics, when present, are the same body as `<project_wiki_topics>`.
    */
-  #cardPrompt(conversation: Conversation, wikiTopics: string): CardPromptContext | undefined {
+  async #cardPrompt(
+    conversation: Conversation,
+    wikiTopics: string,
+  ): Promise<CardPromptContext | undefined> {
     if (conversation.type !== 'card') return undefined;
-    const context = this.#deps.cardContext?.(conversation.id) ?? null;
+    const context = (await this.#deps.cardContext?.(conversation.id)) ?? null;
     if (context === null) return undefined;
     return wikiTopics.length > 0 ? { ...context, wikiTopics } : context;
   }
 
   /** Appends + publishes a system message (group events, P05). */
-  #appendSystemMessage(
+  async #appendSystemMessage(
     conversationId: string,
     event: string,
     text: string,
@@ -3201,8 +3401,8 @@ export class Orchestrator {
       settingResolved?: SettingCardResolved;
       questionMode?: 'single' | 'multi';
     } = {},
-  ): Message {
-    const message = this.#deps.messages.append({
+  ): Promise<Message> {
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -3221,7 +3421,7 @@ export class Orchestrator {
     if (!extra.internal) {
       this.#deps.publish('message.created', { conversationId, message });
     }
-    this.#publishConversation(conversationId);
+    await this.#publishConversation(conversationId);
     return message;
   }
 
@@ -3229,8 +3429,12 @@ export class Orchestrator {
    * Bot text bubble appended outside a run (setup interview opening/acks):
    * same persistence + push path as a run's final reply.
    */
-  #appendBotTextMessage(botId: string, conversationId: string, text: string): Message {
-    const message = this.#deps.messages.append({
+  async #appendBotTextMessage(
+    botId: string,
+    conversationId: string,
+    text: string,
+  ): Promise<Message> {
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'bot',
       senderBotId: botId,
@@ -3238,7 +3442,7 @@ export class Orchestrator {
       text,
     });
     this.#deps.publish('message.created', { conversationId, message });
-    this.#publishConversation(conversationId);
+    await this.#publishConversation(conversationId);
     return message;
   }
 
@@ -3247,20 +3451,21 @@ export class Orchestrator {
    * 固定首问卡片（含预置候选），不触发 LLM run——用户作答后才开始第一个
    * 响应 run。后续问题由访谈中的 Bot 通过 ask_question 工具发出。
    */
-  beginSetupInterview(botId: string, conversationId: string): void {
+  async beginSetupInterview(botId: string, conversationId: string): Promise<void> {
     // 幂等守卫：interview.start 重试/重复触发不得重复下发问候与首问（还会
     // 抬高 ask_question 的 5 问计数）。任何已开始的访谈都至少有首问这张卡。
-    if (this.#deps.messages.countSystemEvents(conversationId, SETUP_QUESTION_EVENT) > 0) return;
+    if ((await this.#deps.messages.countSystemEvents(conversationId, SETUP_QUESTION_EVENT)) > 0)
+      return;
     // 管家访谈（D70）是同一机制的变体：问的是用户的领域与场景，不是「这个
     // 助手要做什么」。
-    const butler = this.#deps.bots.get(botId)?.systemRole === 'butler';
-    const language = this.#deps.settings.get().appLanguage;
-    this.#appendBotTextMessage(
+    const butler = (await this.#deps.bots.get(botId))?.systemRole === 'butler';
+    const language = (await this.#deps.settings.get()).appLanguage;
+    await this.#appendBotTextMessage(
       botId,
       conversationId,
       butler ? butlerSetupGreeting(language) : setupGreeting(language),
     );
-    this.#appendSystemMessage(
+    await this.#appendSystemMessage(
       conversationId,
       SETUP_QUESTION_EVENT,
       butler ? butlerSetupFirstQuestion(language) : setupFirstQuestion(language),
@@ -3278,24 +3483,24 @@ export class Orchestrator {
    * 否则（存量用户升级）只发一条确定性欢迎语。已存在的管家不再下发任何
    * 消息——私聊被删过时只重开一个空私聊，保证侧栏置顶入口在。
    */
-  ensureButler(options: { interview?: boolean } = {}): {
+  async ensureButler(options: { interview?: boolean } = {}): Promise<{
     bot: Bot;
     conversationId: string;
     created: boolean;
-  } {
-    const language = this.#deps.settings.get().appLanguage;
-    const { bot, created } = this.#deps.bots.ensureButler(
+  }> {
+    const language = (await this.#deps.settings.get()).appLanguage;
+    const { bot, created } = await this.#deps.bots.ensureButler(
       butlerProfileTemplate(language),
       options.interview === true ? { interview: true } : {},
     );
     if (created) this.#deps.publish('bot.updated', { bot });
-    const { conversation, created: conversationCreated } = this.#deps.conversations.openDirect(
-      bot.id,
-    );
-    if (conversationCreated) this.#publishConversation(conversation.id);
+    const { conversation, created: conversationCreated } =
+      await this.#deps.conversations.openDirect(bot.id);
+    if (conversationCreated) await this.#publishConversation(conversation.id);
     if (created) {
-      if (bot.setupState === 'interviewing') this.beginSetupInterview(bot.id, conversation.id);
-      else this.#appendBotTextMessage(bot.id, conversation.id, butlerWelcomeText(language));
+      if (bot.setupState === 'interviewing')
+        await this.beginSetupInterview(bot.id, conversation.id);
+      else await this.#appendBotTextMessage(bot.id, conversation.id, butlerWelcomeText(language));
     }
     return { bot, conversationId: conversation.id, created };
   }
@@ -3306,12 +3511,12 @@ export class Orchestrator {
    * 项目会话时读一次 `project_plugins`（不进缓存）；返回值恒非 undefined——
    * 空集同样是语义（未启用任何插件，其能力不可见）。
    */
-  #effectivePlugins(bot: Bot, conversationId: string | null): ReadonlySet<string> {
+  async #effectivePlugins(bot: Bot, conversationId: string | null): Promise<ReadonlySet<string>> {
     const conversation =
-      conversationId === null ? null : this.#deps.conversations.get(conversationId);
+      conversationId === null ? null : await this.#deps.conversations.get(conversationId);
     const overlay =
       conversation !== null && conversation.type === 'project'
-        ? this.#deps.projects.pluginsOf(conversation.id)
+        ? await this.#deps.projects.pluginsOf(conversation.id)
         : [];
     return effectivePluginIds(bot.profile, overlay);
   }
@@ -3320,13 +3525,13 @@ export class Orchestrator {
    * D105 P2 扩展：本次 run 的项目级连接授权（`project_plugin_connections`，一次读取、
    * 不进缓存）。非项目会话 = 空集；空集同样是语义（只看成员 Bot 自己的绑定）。
    */
-  #projectConnections(conversationId: string | null): ProjectConnectionSets {
+  async #projectConnections(conversationId: string | null): Promise<ProjectConnectionSets> {
     if (conversationId === null) return EMPTY_PROJECT_CONNECTIONS;
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null || conversation.type !== 'project') {
       return EMPTY_PROJECT_CONNECTIONS;
     }
-    return projectConnectionsFor(this.#deps.projects, conversation.id);
+    return await projectConnectionsFor(this.#deps.projects, conversation.id);
   }
 
   /**
@@ -3334,12 +3539,12 @@ export class Orchestrator {
    * P2: `extraPluginIds`（有效启用集，必传——P4 收口统一）过滤插件贡献的连接 / MCP server。
    * P2 扩展：`projectConnections`（仅项目会话）把项目级授权的连接 / MCP 实例并入。
    */
-  #capabilityCatalog(
+  async #capabilityCatalog(
     bot: Bot,
     extraPluginIds: ReadonlySet<string>,
     projectConnections: ProjectConnectionSets = EMPTY_PROJECT_CONNECTIONS,
-  ): CapabilityCatalog {
-    return buildCapabilityCatalog({
+  ): Promise<CapabilityCatalog> {
+    return await buildCapabilityCatalog({
       connectedApps: this.#deps.connectedApps ?? null,
       mcp: this.#deps.mcp ?? null,
       appConnectionIds: bot.profile.runtime.app_connection_ids,
@@ -3373,7 +3578,7 @@ export class Orchestrator {
       countFailures,
       toolFilter: mcp.toolFilter,
       ...(connectedApps !== null
-        ? { appBindingFor: (server: McpServer) => connectedApps.bindingFor(server.id) }
+        ? { appBindingFor: async (server: McpServer) => connectedApps.bindingFor(server.id) }
         : {}),
     });
   }
@@ -3396,7 +3601,9 @@ export class Orchestrator {
   }
 
   /** Environment tool facade: real manager when wired, fail-closed stub otherwise. */
-  #environmentFacade(): EnvironmentToolFacade & { installedToolchains(): InstalledToolchain[] } {
+  #environmentFacade(): EnvironmentToolFacade & {
+    installedToolchains(): Promise<InstalledToolchain[]>;
+  } {
     const environment = this.#deps.environment;
     if (environment !== undefined) return environment;
     return {
@@ -3404,24 +3611,22 @@ export class Orchestrator {
         throw new AppError('ENV_ITEM_UNKNOWN', '环境管理器未就绪');
       },
       offeredItems: () => [],
-      installedToolchains: () => [],
+      installedToolchains: async () => [],
     };
   }
 
   /** <workspace> 可用工具链 lines (P06, docs/dev/04-agent-runtime.md). */
-  #toolchainPromptLines(): string[] {
-    return this.#environmentFacade()
-      .installedToolchains()
-      .map((toolchain) => {
-        const label = toolchain.item === 'python' ? 'python3' : toolchain.item;
-        return `${label} ${toolchain.version}`;
-      });
+  async #toolchainPromptLines(): Promise<string[]> {
+    return (await this.#environmentFacade().installedToolchains()).map((toolchain) => {
+      const label = toolchain.item === 'python' ? 'python3' : toolchain.item;
+      return `${label} ${toolchain.version}`;
+    });
   }
 
   /** <access> prompt section input: sandbox state + this bot's active grants. */
   async #accessPromptInfo(identity: RunIdentity) {
     const availability = await this.#deps.sandbox.probe();
-    const grants = this.#deps.grants.listEffective(identity);
+    const grants = await this.#deps.grants.listEffective(identity);
     const isWindows = process.platform === 'win32';
     return {
       sandboxAvailable: availability.available,
@@ -3432,18 +3637,52 @@ export class Orchestrator {
   }
 
   #createMailbox(key: string): Mailbox {
-    return new Mailbox(key, { startRun: (batch) => this.#startTurn(batch) });
+    return new Mailbox(key, { startRun: async (batch) => this.#startTurn(batch) });
   }
 
-  #renderOptions(): RenderMessageOptions {
+  /**
+   * Render options for a known message list. The renderer (`renderMessageLine` / `renderCard`)
+   * is synchronous, so every callback a DB read would serve is prefetched here:
+   * - `resolveReplyTarget`: the rows the messages reply to (`renderReplySuffix`);
+   * - `renderCard`: the delegation cards' context lines (delegation rows).
+   * A message outside the prefetched set renders the degraded id line / the placeholder,
+   * exactly like a deleted target.
+   */
+  async #renderOptionsFor(messages: readonly Message[]): Promise<RenderMessageOptions> {
     const names = new Map<string, string>();
-    for (const bot of this.#deps.bots.listActive()) names.set(bot.id, bot.name);
+    for (const bot of await this.#deps.bots.listActive()) names.set(bot.id, bot.name);
     // 项目组提及图例（`project:<id>` → 项目标题）：用户消息正文里的 `@项目名`
     // 靠它被模型理解为项目组引用（conversation.ts mentionTokenLabel）。
     const mentionLabels = new Map<string, string>();
-    for (const conversation of this.#deps.conversations.list()) {
+    for (const conversation of await this.#deps.conversations.list()) {
       if (conversation.type === 'project' && conversation.title !== null) {
         mentionLabels.set(projectMentionToken(conversation.id), conversation.title);
+      }
+    }
+    const replyTargets = await prefetchReplyTargets(
+      messages,
+      async (id) => await this.#deps.messages.getById(id),
+    );
+    // 委派卡的上下文行读委派行（异步）：按 cardType + delegationId 预取，渲染时查表。
+    const delegationLines = new Map<string, string>();
+    for (const message of messages) {
+      if (message.senderType !== 'system' || message.kind !== 'card') continue;
+      const content = message.content;
+      if (!('cardType' in content)) continue;
+      if (
+        content.cardType !== DELEGATION_SENT_CARD &&
+        content.cardType !== DELEGATION_RECEIVED_CARD &&
+        content.cardType !== DELEGATION_RESULT_CARD
+      ) {
+        continue;
+      }
+      const delegationId = String(content.delegationId ?? '');
+      const key = `${content.cardType}:${delegationId}`;
+      if (!delegationLines.has(key)) {
+        delegationLines.set(
+          key,
+          await this.#delegationHost.renderContextLine(content.cardType, delegationId),
+        );
       }
     }
     return {
@@ -3456,9 +3695,7 @@ export class Orchestrator {
         ? { describePrincipal: (id: string) => this.#deps.principals!.describe(id) }
         : {}),
       shareAttachmentPath: (attachment, botId) => this.#shareAttachmentPath(attachment, botId),
-      // 引用回复标注（conversation.ts renderReplySuffix）：解析被引用消息，让
-      // 模型知道回复关系与被引用的附件 id（图片等非文本引用尤其依赖）。
-      resolveReplyTarget: (id) => this.#deps.messages.getById(id),
+      resolveReplyTarget: replyTargets,
       // 第二参 mode：'full'（search_messages / get_messages_around）时展示卡渲染全文
       // （D75 §2.4.5 消息工具取回窗口截掉的内容）；其余模式维持 1200 字上下文投影
       // （设计 32 §12.1 预算保护）。
@@ -3471,9 +3708,8 @@ export class Orchestrator {
           content.cardType === DELEGATION_RECEIVED_CARD ||
           content.cardType === DELEGATION_RESULT_CARD
         ) {
-          return this.#delegationHost.renderContextLine(
-            content.cardType,
-            String(content.delegationId ?? ''),
+          return (
+            delegationLines.get(`${content.cardType}:${String(content.delegationId ?? '')}`) ?? null
           );
         }
         if (content.cardType === PRESENT_CARD_TYPE) {
@@ -3529,8 +3765,8 @@ export class Orchestrator {
    * always run on the built-in engine (decision 9: an external agent is the
    * bot's task engine), so the scheduler key is the built-in provider.
    */
-  #startTurn(batch: TriggerBatch): string {
-    const run = this.#deps.runs.create({
+  async #startTurn(batch: TriggerBatch): Promise<string> {
+    const run = await this.#deps.runs.create({
       engine: BUILTIN_ENGINE,
       botId: batch.botId,
       conversationId: batch.conversationId,
@@ -3543,15 +3779,15 @@ export class Orchestrator {
       ...(batch.episode !== undefined
         ? { episodeId: batch.episode.id, episodeHop: batch.episode.hop }
         : {}),
-      principalId: this.#turnPrincipalOf(batch),
+      principalId: await this.#turnPrincipalOf(batch),
     });
     // A retried turn must not lose its episode: the rebuilt batch carries no
     // binding, so inherit the failed run's (D92 T1a — a retry re-runs the very
     // trigger that extended the episode).
     if (batch.episode === undefined && batch.retryOf !== undefined) {
-      const binding = this.#episodes.bindingOfRun(batch.retryOf);
+      const binding = await this.#episodes.bindingOfRun(batch.retryOf);
       if (binding !== null) {
-        this.#deps.runs.update(run.id, { episodeId: binding.id, episodeHop: binding.hop });
+        await this.#deps.runs.update(run.id, { episodeId: binding.id, episodeHop: binding.hop });
       }
     }
     this.#deps.publish('run.status', { run });
@@ -3559,7 +3795,7 @@ export class Orchestrator {
     // still queued for a slot is not handed them again — nor counted again.
     this.#holdTaskEntries(run.id, batch);
     try {
-      this.#submitTurn(run.id, batch);
+      await this.#submitTurn(run.id, batch);
     } catch (error) {
       this.#turnTaskHolds.delete(run.id);
       throw error;
@@ -3582,7 +3818,7 @@ export class Orchestrator {
    * 批次仍按发言人算（用户的话是用户说的）。无显式归属（单用户 / owner 为
    * NULL）= T1 行为不变。
    */
-  #turnPrincipalOf(batch: TriggerBatch): string | null {
+  async #turnPrincipalOf(batch: TriggerBatch): Promise<string | null> {
     const explicit = batch.principalId;
     if (
       explicit != null &&
@@ -3591,7 +3827,7 @@ export class Orchestrator {
     ) {
       return explicit;
     }
-    const conversation = this.#deps.conversations.get(batch.conversationId);
+    const conversation = await this.#deps.conversations.get(batch.conversationId);
     if (conversation === null) return null;
     if (conversation.type === 'direct') return conversation.ownerPrincipalId ?? null;
     if (conversation.type === 'project') {
@@ -3605,14 +3841,14 @@ export class Orchestrator {
     return null;
   }
 
-  #submitTurn(runId: string, batch: TriggerBatch): void {
+  async #submitTurn(runId: string, batch: TriggerBatch): Promise<void> {
     this.#deps.scheduler.submit({
       // Chain / scheduled / event turns are priority 1; user-facing ones are 0
       // (docs/dev/04-agent-runtime.md "各类 loop 的配置") — D71 delegations
       // (the user waits in A's conversation) and task results (the user asked
       // for them) included. A merged batch counts as user-facing if any part is.
       priority: triggerParts(batch).some((part) => isUserFacingReason(part.reason)) ? 0 : 1,
-      provider: this.#providerForRef(this.#turnModelRef(batch.botId)),
+      provider: this.#providerForRef(await this.#turnModelRef(batch.botId)),
       key: this.#mailboxKey(batch.botId, batch.conversationId),
       // Lease waits of this run give the slot back (D75 审查 H2).
       runId,
@@ -3621,13 +3857,13 @@ export class Orchestrator {
   }
 
   /** D72 P6：后台调用的模型路由（未装配路由器时只用内置模型）。 */
-  #backgroundRoute(botId: string, purpose: LlmPurpose): LlmRoute | null {
+  async #backgroundRoute(botId: string, purpose: LlmPurpose): Promise<LlmRoute | null> {
     if (this.#deps.llmRouter !== undefined) {
-      return this.#deps.llmRouter.resolveForBot(botId, purpose);
+      return await this.#deps.llmRouter.resolveForBot(botId, purpose);
     }
     return builtinRoute(
       this.#deps.engine,
-      builtinModelRef('triage', this.#deps.settings.get(), this.#deps.bots.get(botId)),
+      builtinModelRef('triage', await this.#deps.settings.get(), await this.#deps.bots.get(botId)),
     );
   }
 
@@ -3635,28 +3871,28 @@ export class Orchestrator {
    * D93 内置任务自动上下文压缩的路由（轻量模型）。没有可用模型时退回空 ref，
    * 压缩退化为确定性裁剪。
    */
-  #taskCompactionRoute(
+  async #taskCompactionRoute(
     botId: string,
     identity: RunIdentity,
-  ): {
+  ): Promise<{
     modelRef: string;
-    isRouteCurrent?: () => boolean;
-    onUsage?: (usage: EngineUsage[]) => void;
-  } {
-    const route = this.#backgroundRoute(botId, 'task_compaction');
+    isRouteCurrent?: () => Promise<boolean>;
+    onUsage?: (usage: EngineUsage[]) => void | Promise<void>;
+  }> {
+    const route = await this.#backgroundRoute(botId, 'task_compaction');
     if (route === null) return { modelRef: '' };
     const modelRef = route.modelRef;
     return {
       modelRef,
-      isRouteCurrent: () => {
-        const current = this.#backgroundRoute(botId, 'task_compaction');
+      isRouteCurrent: async () => {
+        const current = await this.#backgroundRoute(botId, 'task_compaction');
         return current !== null && current.modelRef === modelRef;
       },
-      onUsage: (usage) => {
+      onUsage: async (usage) => {
         if (identity.botId === null || identity.conversationId === null) return;
         const provider = this.#providerForRef(modelRef);
         for (const entry of usage) {
-          this.#deps.usage.record({
+          await this.#deps.usage.record({
             runId: identity.runId,
             botId: identity.botId,
             conversationId: identity.conversationId,
@@ -3675,18 +3911,18 @@ export class Orchestrator {
   }
 
   /** SubAgent 结果压缩的模型与引擎（'' = 不压缩、截断兜底）。 */
-  #compactionRoute(botId: string): {
+  async #compactionRoute(botId: string): Promise<{
     lightModelRef: string;
     lightEngine?: AgentEngine;
-    isLightRouteCurrent?: () => boolean;
-  } {
-    const route = this.#backgroundRoute(botId, 'subagent_compaction');
+    isLightRouteCurrent?: () => Promise<boolean>;
+  }> {
+    const route = await this.#backgroundRoute(botId, 'subagent_compaction');
     if (route === null) return { lightModelRef: '' };
     return {
       lightModelRef: route.modelRef,
       lightEngine: route.engine,
-      isLightRouteCurrent: () =>
-        this.#backgroundRoute(botId, 'subagent_compaction')?.modelRef === route.modelRef,
+      isLightRouteCurrent: async () =>
+        (await this.#backgroundRoute(botId, 'subagent_compaction'))?.modelRef === route.modelRef,
     };
   }
 
@@ -3695,13 +3931,17 @@ export class Orchestrator {
    * run on — the engine stops retrying a provider the user has switched away
    * from (other Bots' changes do not matter).
    */
-  #conversationRouteCurrent(isTask: boolean, botId: string, modelRef: string): boolean {
-    return this.#conversationModelRef(isTask, botId) === modelRef;
+  async #conversationRouteCurrent(
+    isTask: boolean,
+    botId: string,
+    modelRef: string,
+  ): Promise<boolean> {
+    return (await this.#conversationModelRef(isTask, botId)) === modelRef;
   }
 
   /** The model ref a bot's turn / task would use right now ('' = none). */
-  #conversationModelRef(isTask: boolean, botId: string): string {
-    return isTask ? this.#modelRefForBot(botId) : this.#turnModelRef(botId);
+  async #conversationModelRef(isTask: boolean, botId: string): Promise<string> {
+    return isTask ? await this.#modelRefForBot(botId) : await this.#turnModelRef(botId);
   }
 
   /**
@@ -3710,10 +3950,14 @@ export class Orchestrator {
    * means shared rows only (a task's conversation layer). Every context read
    * goes through here so the viewer rule lives in one place.
    */
-  #contextMessages(conversationId: string, viewerBotId: string | null, limit: number): Message[] {
+  async #contextMessages(
+    conversationId: string,
+    viewerBotId: string | null,
+    limit: number,
+  ): Promise<Message[]> {
     return viewerBotId === null
-      ? this.#deps.messages.listShared(conversationId, { limit })
-      : this.#deps.messages.listForBot(conversationId, viewerBotId, { limit });
+      ? await this.#deps.messages.listShared(conversationId, { limit })
+      : await this.#deps.messages.listForBot(conversationId, viewerBotId, { limit });
   }
 
   /**
@@ -3723,12 +3967,12 @@ export class Orchestrator {
    * stops on a short page or when the cursor no longer advances. Same viewer
    * rule as {@link #contextMessages}.
    */
-  #contextMessagesAfter(
+  async #contextMessagesAfter(
     conversationId: string,
     viewerBotId: string | null,
     marker: number,
     snapshotSeq: number,
-  ): Message[] {
+  ): Promise<Message[]> {
     const collected: Message[] = [];
     let cursor = marker;
     for (;;) {
@@ -3739,8 +3983,8 @@ export class Orchestrator {
       };
       const page =
         viewerBotId === null
-          ? this.#deps.messages.listShared(conversationId, options)
-          : this.#deps.messages.listForBot(conversationId, viewerBotId, options);
+          ? await this.#deps.messages.listShared(conversationId, options)
+          : await this.#deps.messages.listForBot(conversationId, viewerBotId, options);
       collected.push(...page);
       if (page.length < CONTEXT_TAIL_PAGE) break;
       const last = page[page.length - 1];
@@ -3761,13 +4005,13 @@ export class Orchestrator {
    * bot's explicit task model (`runtime.agent.id === 'builtin'`) when set,
    * else the main-model chain.
    */
-  #modelRefForBot(botId: string): string {
+  async #modelRefForBot(botId: string): Promise<string> {
     try {
-      const bot = this.#deps.bots.get(botId);
+      const bot = await this.#deps.bots.get(botId);
       const agent = bot?.profile.runtime.agent;
-      const agentId = this.#taskAgentIdOf(bot);
+      const agentId = await this.#taskAgentIdOf(bot);
       if (agentId.length > 0) {
-        const settings = this.#deps.settings.get();
+        const settings = await this.#deps.settings.get();
         // Bot 自己配的智能体模型只在显式选择该智能体时生效；跟随应用默认时用
         // 该智能体的默认模型（settings.agents[id].model）。
         const own = agentId === agent?.id ? (agent?.model ?? '') : '';
@@ -3775,7 +4019,7 @@ export class Orchestrator {
       }
       const taskModel = agent?.id === 'builtin' ? (agent?.model ?? '') : '';
       if (taskModel.length > 0) return taskModel;
-      return builtinModelRef('conversation', this.#deps.settings.get(), bot);
+      return builtinModelRef('conversation', await this.#deps.settings.get(), bot);
     } catch {
       return '';
     }
@@ -3785,10 +4029,10 @@ export class Orchestrator {
    * The built-in main model of a bot's supervisor turns (D75 §8.1: turns
    * never run on an external agent; '' = none configured).
    */
-  #turnModelRef(botId: string): string {
+  async #turnModelRef(botId: string): Promise<string> {
     try {
-      const bot = this.#deps.bots.get(botId);
-      return builtinModelRef('conversation', this.#deps.settings.get(), bot);
+      const bot = await this.#deps.bots.get(botId);
+      return builtinModelRef('conversation', await this.#deps.settings.get(), bot);
     } catch {
       return '';
     }
@@ -3804,23 +4048,29 @@ export class Orchestrator {
    * which are never injected into agents: it always runs on the built-in
    * engine — a user without a built-in model gets the main-model setup card.
    */
-  #taskAgentIdOf(bot: Bot | null | undefined): string {
+  async #taskAgentIdOf(bot: Bot | null | undefined): Promise<string> {
     if (bot === null || bot === undefined || bot.setupState === 'interviewing') return '';
     const own = bot.profile.runtime.agent.id;
     if (own === 'builtin') return '';
     if (own.length > 0) return own;
-    const fallback = this.#deps.settings.get().defaultTaskAgentId ?? '';
+    const fallback = (await this.#deps.settings.get()).defaultTaskAgentId ?? '';
     if (fallback.length === 0) return '';
     const catalog = this.#deps.agentCatalog?.() ?? [];
     if (!catalog.some((entry) => entry.id === fallback)) return '';
-    return agentRunGate(this.#deps.settings.get(), catalog, fallback, this.#agentView()) === null
+    const view = await this.#agentViewOf(fallback);
+    return agentRunGate(
+      await this.#deps.settings.get(),
+      catalog,
+      fallback,
+      this.#agentViewGate(fallback, view),
+    ) === null
       ? fallback
       : '';
   }
 
   /** The engine driving a bot's tasks (D72 / D75 §8.1): pi unless an agent is set. */
-  #engineFor(bot: Bot): AgentEngine | null {
-    if (this.#taskAgentIdOf(bot).length === 0) return this.#deps.engine;
+  async #engineFor(bot: Bot): Promise<AgentEngine | null> {
+    if ((await this.#taskAgentIdOf(bot)).length === 0) return this.#deps.engine;
     return this.#deps.externalEngine ?? null;
   }
 
@@ -3924,18 +4174,20 @@ export class Orchestrator {
       this.#deps.hostTools !== undefined && !resolvedCapabilityPacks.includes('host')
         ? [...resolvedCapabilityPacks, 'host']
         : resolvedCapabilityPacks;
-    const loadUserConfig = this.#deps.settings.get().agents[agentId]?.loadUserConfig === true;
-    const reuseLocalAuth = this.#deps.settings.get().agents[agentId]?.reuseLocalAuth === true;
+    const loadUserConfig =
+      (await this.#deps.settings.get()).agents[agentId]?.loadUserConfig === true;
+    const reuseLocalAuth =
+      (await this.#deps.settings.get()).agents[agentId]?.reuseLocalAuth === true;
     // D72 P5 会话复用（design 28 §7）：窗口内、指纹一致的会话只发增量。桥
     // server 名由会话行 id 派生（换会话 = 换名字），会话级提示词里的工具名
     // 随之变化，所以按候选行先算一遍、指纹不符再按新行重算。
     // D75 §8.5：任务各占自己的行；continues_task_id 在旧任务的执行结束后
     // 继承它的行（单条 UPDATE，失败 = 新建会话）——仍在释放的旧任务不交出。
-    let previous = this.#agentSessions.get(bot.id, conversation.id, agentId, taskId);
+    let previous = await this.#agentSessions.get(bot.id, conversation.id, agentId, taskId);
     const continuesTaskId = input.task?.continuesTaskId ?? null;
     if (previous === null && taskId !== null && continuesTaskId !== null) {
       if (!this.#taskHost.isExecuting(continuesTaskId)) {
-        previous = this.#agentSessions.inheritTask(
+        previous = await this.#agentSessions.inheritTask(
           bot.id,
           conversation.id,
           agentId,
@@ -3947,7 +4199,7 @@ export class Orchestrator {
     const now = this.#deps.clock.now();
     const continued =
       previous !== null && now - previous.lastUsedAt <= CONTINUATION_WINDOW_MS
-        ? this.#agentConversationDelta(
+        ? await this.#agentConversationDelta(
             previous,
             input.batch,
             input.renderOptions,
@@ -3957,7 +4209,7 @@ export class Orchestrator {
           )
         : null;
     const delta = continued?.text ?? null;
-    const sessionFor = (rowId: string) => {
+    const sessionFor = async (rowId: string) => {
       // Per-session bridge server name (no user MCP server can pose as it);
       // the prompt's tool names are spelled with it.
       const hostServerName = hostServerNameFor(rowId);
@@ -3969,20 +4221,22 @@ export class Orchestrator {
         optIns: resolveCapabilityOptIns(bot.profile.runtime.agent.capabilities, capabilities),
         maxNameLength: MAX_AGENT_TOOL_NAME - toolName('').length,
       });
-      const cardPrompt = this.#cardPrompt(conversation, input.projectWikiTopics);
+      const cardPrompt = await this.#cardPrompt(conversation, input.projectWikiTopics);
       // T9（62.11 C10 提示词侧）：外部智能体只跑任务（D75 §8.1），loopType 恒
       // 'task'；主体取本 run 的归属（C7）。缺省 / null / 空串 = 不传（现状）。
       const hostRules =
         this.#deps.hostPromptSection?.({
           botId: bot.id,
           conversationId: conversation.id,
-          principalId: this.#deps.runs.principalOf(input.identity.runId),
+          principalId: await this.#deps.runs.principalOf(input.identity.runId),
           loopType: 'task',
         }) ?? null;
       const sessionPrompt = buildAgentSessionPrompt({
         bot,
         conversation,
-        ...(conversation.type === 'project' ? { members: this.#memberCards(conversation.id) } : {}),
+        ...(conversation.type === 'project'
+          ? { members: await this.#memberCards(conversation.id) }
+          : {}),
         ...(input.humanPrincipals !== undefined ? { humanPrincipals: input.humanPrincipals } : {}),
         ...(input.speaker !== undefined ? { speaker: input.speaker } : {}),
         ...(cardPrompt !== undefined ? { card: cardPrompt } : {}),
@@ -4012,12 +4266,12 @@ export class Orchestrator {
         .digest('hex');
       return { rowId, hostServerName, tools, sessionPrompt, fingerprint };
     };
-    let session = sessionFor(delta !== null ? previous!.id : newId('ags'));
+    let session = await sessionFor(delta !== null ? previous!.id : newId('ags'));
     let reuseId: string | null = null;
     if (delta !== null && session.fingerprint === previous!.fingerprint) {
       reuseId = previous!.agentSessionId;
     } else {
-      if (delta !== null) session = sessionFor(newId('ags'));
+      if (delta !== null) session = await sessionFor(newId('ags'));
       // Expired / changed: the old session is given up (closed if its process
       // still has it; the row is replaced once the new session exists).
       if (previous !== null) this.#discardAgentSession(previous, false);
@@ -4071,7 +4325,7 @@ export class Orchestrator {
           workspace: {
             path: input.workspacePath,
             entries: this.#deps.gateway.workspaceTopLevel(input.workspacePath),
-            toolchains: this.#toolchainPromptLines(),
+            toolchains: await this.#toolchainPromptLines(),
           },
           grants: access.grants,
           ...input.memorySections,
@@ -4109,12 +4363,12 @@ export class Orchestrator {
    * when the seen-state is unknown (app restarted) or the gap exceeds the
    * recent window — the session is then not reused.
    */
-  #agentConversationDelta(
+  async #agentConversationDelta(
     row: AgentSessionRow,
     batch: TriggerBatch,
     renderOptions: RenderMessageOptions,
     task?: { viewerBotId: null; upTo: number },
-  ): { text: string; seen: AgentSeen } | null {
+  ): Promise<{ text: string; seen: AgentSeen } | null> {
     const seen = this.#agentSessionSeen.get(row.id);
     if (seen === undefined) return null;
     const upTo = task?.upTo ?? Math.max(-1, ...batch.messages.map((message) => message.seq));
@@ -4122,27 +4376,32 @@ export class Orchestrator {
     // 没被 session 见过），不是主上下文——主上下文由 #executeRun 按 D151 P2
     // 的 full 尾另读，两者互不影响。
     const limit = 120;
-    const recent = this.#contextMessages(
+    const recent = await this.#contextMessages(
       batch.conversationId,
       task !== undefined ? task.viewerBotId : batch.botId,
       limit,
     );
     if (recent.length === limit && recent[0]!.seq > seen.baseCutoff + 1) return null;
     const batchIds = new Set(batch.messages.map((message) => message.id));
-    const text = buildConversationDelta(
-      recent.filter(
-        (message) =>
-          message.seq > seen.baseCutoff &&
-          message.seq <= upTo &&
-          !seen.ids.has(message.id) &&
-          !batchIds.has(message.id) &&
-          // The session wrote the bot's replies of a turn run; a task's
-          // session did not write the bot's turn replies.
-          (task !== undefined ||
-            !(message.senderType === 'bot' && message.senderBotId === batch.botId)),
-      ),
-      renderOptions,
+    const rows = recent.filter(
+      (message) =>
+        message.seq > seen.baseCutoff &&
+        message.seq <= upTo &&
+        !seen.ids.has(message.id) &&
+        !batchIds.has(message.id) &&
+        // The session wrote the bot's replies of a turn run; a task's
+        // session did not write the bot's turn replies.
+        (task !== undefined ||
+          !(message.senderType === 'bot' && message.senderBotId === batch.botId)),
     );
+    // 增量段渲染的是另一批行（最近 120 条里的窗口）：引用标注按这批行重新预取。
+    const text = buildConversationDelta(rows, {
+      ...renderOptions,
+      resolveReplyTarget: await prefetchReplyTargets(
+        rows,
+        async (id) => await this.#deps.messages.getById(id),
+      ),
+    });
     return {
       text,
       seen: {
@@ -4199,17 +4458,17 @@ export class Orchestrator {
    * (`session/delete`, best effort) and their rows removed. The agents' own
    * on-disk history is not KepCup's to manage beyond that.
    */
-  agentSessionsOnConversationDeleted(conversationId: string): void {
-    for (const row of this.#agentSessions.listByConversation(conversationId)) {
+  async agentSessionsOnConversationDeleted(conversationId: string): Promise<void> {
+    for (const row of await this.#agentSessions.listByConversation(conversationId)) {
       this.#discardAgentSession(row, true);
-      this.#agentSessions.delete(row.id);
+      await this.#agentSessions.delete(row.id);
     }
   }
 
-  agentSessionsOnBotDeleted(botId: string): void {
-    for (const row of this.#agentSessions.listByBot(botId)) {
+  async agentSessionsOnBotDeleted(botId: string): Promise<void> {
+    for (const row of await this.#agentSessions.listByBot(botId)) {
       this.#discardAgentSession(row, true);
-      this.#agentSessions.delete(row.id);
+      await this.#agentSessions.delete(row.id);
     }
   }
 
@@ -4219,22 +4478,22 @@ export class Orchestrator {
    * then it is closed (not deleted — crash recovery may still resume a live
    * task's row) and its row removed. Rows of tasks still executing stay.
    */
-  #sweepTaskAgentSessions(now: number): void {
-    for (const row of this.#agentSessions.listTaskSessions()) {
+  async #sweepTaskAgentSessions(now: number): Promise<void> {
+    for (const row of await this.#agentSessions.listTaskSessions()) {
       if (now - row.lastUsedAt <= CONTINUATION_WINDOW_MS) continue;
-      const task = this.#deps.runs.get(row.taskId!);
+      const task = await this.#deps.runs.get(row.taskId!);
       if (task !== null && !isTerminalTaskStatus(task.status)) continue;
       if (this.#taskHost.isExecuting(row.taskId!)) continue;
       this.#discardAgentSession(row, false);
-      this.#agentSessions.delete(row.id);
+      await this.#agentSessions.delete(row.id);
     }
   }
 
-  agentSessionsOnProjectMemberRemoved(botId: string, conversationId: string): void {
-    for (const row of this.#agentSessions.listByConversation(conversationId)) {
+  async agentSessionsOnProjectMemberRemoved(botId: string, conversationId: string): Promise<void> {
+    for (const row of await this.#agentSessions.listByConversation(conversationId)) {
       if (row.botId !== botId) continue;
       this.#discardAgentSession(row, true);
-      this.#agentSessions.delete(row.id);
+      await this.#agentSessions.delete(row.id);
     }
   }
 
@@ -4286,17 +4545,17 @@ export class Orchestrator {
       // Remembered only for the same content: any change to the files (also
       // by the agent itself) asks again (review M2).
       const configHash = hashAgentConfigFiles(searchRoot, found);
-      const remembered = this.#deps.approvals
-        .approvedAgentConfigs(input.conversationId, input.botId)
-        .some((approval) => {
-          const payload = agentToolApprovalPayloadSchema.safeParse(approval.payload);
-          return (
-            payload.success &&
-            payload.data.agentId === input.agentId &&
-            payload.data.workdirPath === input.workdirPath &&
-            payload.data.configHash === configHash
-          );
-        });
+      const remembered = (
+        await this.#deps.approvals.approvedAgentConfigs(input.conversationId, input.botId)
+      ).some((approval) => {
+        const payload = agentToolApprovalPayloadSchema.safeParse(approval.payload);
+        return (
+          payload.success &&
+          payload.data.agentId === input.agentId &&
+          payload.data.workdirPath === input.workdirPath &&
+          payload.data.configHash === configHash
+        );
+      });
       if (!remembered) {
         const payload: AgentToolApprovalPayload = {
           agentId: input.agentId,
@@ -4344,43 +4603,52 @@ export class Orchestrator {
   }
 
   /** Whether a run already did visible work (model / tool steps or messages). */
-  #runProducedWork(runId: string): boolean {
-    if ((this.#deps.runs.get(runId)?.outputMessageIds.length ?? 0) > 0) return true;
-    return this.#deps.runs
-      .stepsFor(runId)
-      .some(
-        (step) =>
-          step.type === 'assistant' || step.type === 'tool_call' || step.type === 'tool_result',
-      );
+  async #runProducedWork(runId: string): Promise<boolean> {
+    if (((await this.#deps.runs.get(runId))?.outputMessageIds.length ?? 0) > 0) return true;
+    return (await this.#deps.runs.stepsFor(runId)).some(
+      (step) =>
+        step.type === 'assistant' || step.type === 'tool_call' || step.type === 'tool_result',
+    );
   }
 
-  /** AgentsService 的状态视图（未装配 → undefined，门禁只看启用开关）。 */
-  #agentView(): ((agentId: string) => AgentView | null) | undefined {
+  /**
+   * AgentsService 的状态视图（未装配 / 读失败 → null，门禁只看启用开关）。`AgentsService.view`
+   * 读库，所以这里直接 await；需要同步回调的调用方（`agentRunGate` 的 `view`）先用
+   * {@link #agentViewGate} 预取这一个 agent 的视图。
+   */
+  async #agentViewOf(agentId: string): Promise<AgentView | null> {
     const agents = this.#deps.agents;
-    if (agents === undefined) return undefined;
-    return (agentId) => {
-      try {
-        return agents.view(agentId);
-      } catch {
-        return null;
-      }
-    };
+    if (agents === undefined) return null;
+    try {
+      return await agents.view(agentId);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Sync `view` callback for `agentRunGate` over the one agent being gated (prefetched). */
+  #agentViewGate(
+    agentId: string,
+    view: AgentView | null,
+  ): ((id: string) => Pick<AgentView, 'enabled' | 'status' | 'statusDetail'> | null) | undefined {
+    if (this.#deps.agents === undefined) return undefined;
+    return (id: string) => (id === agentId ? view : null);
   }
 
   /**
    * 外部 Agent run 失败的错误码 → 结构化 setup（null = 普通失败）。先把错误
    * 回写给 AgentsService（未登录 → 状态 needs_auth，设置卡据此展示登录）。
    */
-  #agentFailureSetup(
+  async #agentFailureSetup(
     agentId: string,
     code: string | undefined,
     message?: string,
-  ): SetupRequirement | null {
+  ): Promise<SetupRequirement | null> {
     if (code === undefined) return null;
-    this.#deps.agents?.noteRunError(agentId, code);
-    const view = this.#agentView();
+    await this.#deps.agents?.noteRunError(agentId, code);
+    const view = await this.#agentViewOf(agentId);
     const stateReason =
-      code === 'AGENT_UNAVAILABLE' && view !== undefined ? agentSetupReasonOf(view(agentId)) : null;
+      code === 'AGENT_UNAVAILABLE' && view !== null ? agentSetupReasonOf(view) : null;
     const reason = agentSetupReasonForError(code, stateReason);
     if (reason === null) return null;
     // Which file / key to fix (第三轮审查 #6): the error message lists them.
@@ -4399,12 +4667,12 @@ export class Orchestrator {
    * system-prompt / 输入框候选一致（`profile.identity.name || bot.name`）；
    * 访谈中的占位名（`新 Bot`）与空名不进候选。
    */
-  #mentionCandidates(conversationId: string): TextMentionCandidate[] {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #mentionCandidates(conversationId: string): Promise<TextMentionCandidate[]> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null || conversation.type !== 'project') return [];
     const candidates: TextMentionCandidate[] = [];
-    for (const botId of this.#deps.conversations.memberBotIds(conversationId)) {
-      const bot = this.#deps.bots.get(botId);
+    for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
+      const bot = await this.#deps.bots.get(botId);
       if (bot === null || bot.status !== 'active' || bot.setupState === 'interviewing') continue;
       const name = (bot.profile.identity.name || bot.name).trim();
       if (name.length === 0) continue;
@@ -4417,11 +4685,15 @@ export class Orchestrator {
    * 把 Bot 写出的纯文本 `@名字` 解析成结构化提及（D92 T1a 的投递口径不变，
    * 只是多了这类触发源）。代码块 / 引用行里的 `@` 不算，自己不算。
    */
-  #textMentionIds(conversationId: string, text: string, selfBotId: string | null): string[] {
+  async #textMentionIds(
+    conversationId: string,
+    text: string,
+    selfBotId: string | null,
+  ): Promise<string[]> {
     if (selfBotId === null || text.length === 0) return [];
     return resolveTextMentions({
       text,
-      candidates: this.#mentionCandidates(conversationId),
+      candidates: await this.#mentionCandidates(conversationId),
       selfBotId,
     }).map((mention) => mention.id);
   }
@@ -4443,7 +4715,7 @@ export class Orchestrator {
       this.#taskHost.publishUpdate(run.id);
       return;
     }
-    const workdir = this.#deps.workdirs.boundWorkdir(run.conversationId);
+    const workdir = await this.#deps.workdirs.boundWorkdir(run.conversationId);
     if (workdir === null || workdir.status !== 'available') {
       worktrees.setApplyState(run.id, existsSync(run.worktreePath) ? 'kept' : 'none');
       this.#taskHost.publishUpdate(run.id);
@@ -4475,7 +4747,7 @@ export class Orchestrator {
       loopType: 'task',
     };
     try {
-      this.#deps.approvals.submitNonBlocking(
+      await this.#deps.approvals.submitNonBlocking(
         identity,
         'worktree_apply',
         {
@@ -4530,9 +4802,9 @@ export class Orchestrator {
   ): Promise<void> {
     const worktrees = this.#deps.worktrees;
     if (worktrees === undefined) return;
-    const fail = (message: string, state: TaskApplyState): void => {
+    const fail = async (message: string, state: TaskApplyState): Promise<void> => {
       try {
-        this.#deps.approvals.fail(approvalId, message);
+        await this.#deps.approvals.fail(approvalId, message);
       } catch (error) {
         this.#deps.logger.warn(
           { approvalId, error: error instanceof Error ? error.message : String(error) },
@@ -4548,16 +4820,18 @@ export class Orchestrator {
     // this conversation, so the merge is refused with a readable reason
     // instead of a lease error about an unrelated root.
     const currentWorkdir =
-      run.conversationId !== null ? this.#deps.workdirs.boundWorkdir(run.conversationId) : null;
+      run.conversationId !== null
+        ? await this.#deps.workdirs.boundWorkdir(run.conversationId)
+        : null;
     if (currentWorkdir?.path !== input.workdirPath) {
-      fail(
+      await fail(
         `工作目录已变更（当前：${currentWorkdir?.path ?? '未绑定'}），本次改动未应用：隔离目录与改动已保留`,
         'kept',
       );
       return;
     }
     if (this.#deps.workdirs.workdirBusy(input.workdirPath)) {
-      fail(busyMessage, 'kept');
+      await fail(busyMessage, 'kept');
       return;
     }
     // Host-held exclusive lease for the merge; a short abort keeps the
@@ -4582,7 +4856,7 @@ export class Orchestrator {
       // A lost race for the workdir reads as the busy hint; anything else
       // (the workdir went away, the conversation was deleted) is reported as
       // itself.
-      fail(
+      await fail(
         abort.signal.aborted
           ? busyMessage
           : `应用隔离目录的改动失败：${error instanceof Error ? error.message : String(error)}`,
@@ -4595,13 +4869,13 @@ export class Orchestrator {
       const outcome = await worktrees.apply(input);
       if (!outcome.ok) {
         if (outcome.conflicts.length > 0) {
-          fail(
+          await fail(
             `WORKTREE_APPLY_CONFLICT：三方合并冲突，改动保留在隔离目录（${outcome.conflicts
               .slice(0, 20)
               .join('、')}）`,
             'conflict',
           );
-          this.#appendWorktreeEvent(
+          await this.#appendWorktreeEvent(
             run.conversationId,
             'worktree_apply_conflict',
             `隔离目录的改动未能自动合并（冲突文件：${outcome.conflicts.slice(0, 20).join('、')}${
@@ -4611,7 +4885,10 @@ export class Orchestrator {
         } else {
           // No conflict, an outright refusal (git's own reason): the workdir is
           // untouched and the tree keeps every change.
-          fail(`改动未写入工作目录，已保留在隔离目录（${outcome.reason.slice(0, 300)}）`, 'kept');
+          await fail(
+            `改动未写入工作目录，已保留在隔离目录（${outcome.reason.slice(0, 300)}）`,
+            'kept',
+          );
         }
         return;
       }
@@ -4633,7 +4910,7 @@ export class Orchestrator {
       worktrees.setApplyState(run.id, 'applied');
       this.#taskHost.publishUpdate(run.id);
     } catch (error) {
-      fail(
+      await fail(
         `应用隔离目录的改动失败：${error instanceof Error ? error.message : String(error)}`,
         existsSync(input.worktreePath) ? 'kept' : 'none',
       );
@@ -4643,11 +4920,15 @@ export class Orchestrator {
   }
 
   /** User-visible system line for a worktree apply outcome (conversation exists). */
-  #appendWorktreeEvent(conversationId: string | null, event: string, text: string): void {
+  async #appendWorktreeEvent(
+    conversationId: string | null,
+    event: string,
+    text: string,
+  ): Promise<void> {
     if (conversationId === null) return;
-    if (this.#deps.conversations.get(conversationId) === null) return;
+    if ((await this.#deps.conversations.get(conversationId)) === null) return;
     try {
-      const message = this.#deps.messages.append({
+      const message = await this.#deps.messages.append({
         conversationId,
         senderType: 'system',
         kind: 'system_event',
@@ -4678,12 +4959,12 @@ export class Orchestrator {
       // Stopped before it got here: the host already settled it.
       if (control.signal.aborted) return;
       if (task.botId === null || task.conversationId === null) {
-        this.#taskHost.settle(task.id, { status: 'failed', error: '任务缺少 Bot 或对话' });
+        await this.#taskHost.settle(task.id, { status: 'failed', error: '任务缺少 Bot 或对话' });
         return;
       }
-      const brief = control.brief();
+      const brief = await control.brief();
       if (brief === null) {
-        this.#taskHost.settle(task.id, {
+        await this.#taskHost.settle(task.id, {
           status: 'failed',
           error: '任务的交代条目缺失（派出时应用退出），请重新派出',
         });
@@ -4703,7 +4984,7 @@ export class Orchestrator {
         // gateway; this covers a mount backend configured as the DEFAULT.
         const backendKind = this.#deps.sandbox.kind;
         if (backendKind === 'wsl' || backendKind === 'podman' || backendKind === 'lima') {
-          this.#taskHost.settle(task.id, {
+          await this.#taskHost.settle(task.id, {
             status: 'failed',
             error: `WORKTREE_NOT_AVAILABLE：当前沙箱后端（${backendKind}）不支持 worktree 隔离，只有 srt 沙箱支持`,
           });
@@ -4713,8 +4994,8 @@ export class Orchestrator {
         // to an external agent while the task is queued would run ACP inside
         // the tree, which §8 limitation 6 does not cover. The row's `engine`
         // is not enough (the executor reads the Bot's current engine).
-        if (this.#taskAgentIdOf(this.#deps.bots.get(botId)).length > 0) {
-          this.#taskHost.settle(task.id, {
+        if ((await this.#taskAgentIdOf(await this.#deps.bots.get(botId))).length > 0) {
+          await this.#taskHost.settle(task.id, {
             status: 'failed',
             error: 'WORKTREE_NOT_AVAILABLE：该 Bot 已切换为外部智能体，worktree 隔离只支持内置引擎',
           });
@@ -4729,10 +5010,10 @@ export class Orchestrator {
           existsSync(task.worktreePath) &&
           readWorktreeMeta(task.worktreePath) !== null;
         if (!reused) {
-          const workdir = this.#deps.workdirs.boundWorkdir(conversationId);
+          const workdir = await this.#deps.workdirs.boundWorkdir(conversationId);
           const worktrees = this.#deps.worktrees;
           if (workdir === null || workdir.status !== 'available' || worktrees === undefined) {
-            this.#taskHost.settle(task.id, {
+            await this.#taskHost.settle(task.id, {
               status: 'failed',
               error: 'WORKTREE_CREATE_FAILED：对话没有可用的工作目录，无法创建隔离目录',
             });
@@ -4749,7 +5030,7 @@ export class Orchestrator {
               await worktrees.remove(workdir.path, info.path).catch(() => {});
               return;
             }
-            task = this.#deps.runs.setWorktree(task.id, {
+            task = await this.#deps.runs.setWorktree(task.id, {
               worktreePath: info.path,
               worktreeBase: info.baseOid,
               taskCwd: info.path,
@@ -4757,7 +5038,7 @@ export class Orchestrator {
             this.#deps.publish('run.status', { run: task });
           } catch (error) {
             if (control.signal.aborted) return;
-            this.#taskHost.settle(task.id, {
+            await this.#taskHost.settle(task.id, {
               status: 'failed',
               error: `WORKTREE_CREATE_FAILED：${
                 error instanceof Error ? error.message : String(error)
@@ -4778,7 +5059,7 @@ export class Orchestrator {
         // which never conflicts with the workdir's shared leases.
         const shared =
           task.isolation !== 'worktree' &&
-          this.#taskAgentIdOf(this.#deps.bots.get(botId)).length === 0;
+          (await this.#taskAgentIdOf(await this.#deps.bots.get(botId))).length === 0;
         control.waiting('等写入租约');
         try {
           await this.#deps.workdirs.ensureWriteLease(
@@ -4826,7 +5107,7 @@ export class Orchestrator {
         // so it queues FIFO with replies and starts under the plain limit
         // (审查 round 2 #4: bounded, replies still borrow a slot over tasks).
         priority: writes ? 0 : 1,
-        provider: this.#providerForRef(this.#modelRefForBot(botId)),
+        provider: this.#providerForRef(await this.#modelRefForBot(botId)),
         key,
         runId: task.id,
         ...(writes ? { leaseHeld: true } : {}),
@@ -4846,7 +5127,7 @@ export class Orchestrator {
       submitted = true;
       if (!started) control.signal.addEventListener('abort', onAbort, { once: true });
     } catch (error) {
-      this.#taskHost.settle(task.id, {
+      await this.#taskHost.settle(task.id, {
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
@@ -4871,7 +5152,7 @@ export class Orchestrator {
   ): Promise<{ computer?: ComputerToolGate } | Record<string, never>> {
     const computer = this.#deps.computer;
     if (computer === undefined || loopType !== 'task') return {};
-    if (this.#deps.settings.get().computerUseEnabled !== true) return {};
+    if ((await this.#deps.settings.get()).computerUseEnabled !== true) return {};
     let available = false;
     try {
       available = (await computer.host.capabilities()) !== null;
@@ -4908,13 +5189,13 @@ export class Orchestrator {
     // the execution root: relative tool paths, command cwd and the context
     // section all resolve against it instead of the workdir.
     const taskWorktree =
-      exec.kind === 'task' ? this.#deps.workdirs.taskWorktreeOfTask(exec.task) : null;
+      exec.kind === 'task' ? await this.#deps.workdirs.taskWorktreeOfTask(exec.task) : null;
     const loopType = isTask ? ('task' as const) : ('turn' as const);
     // D151 P0.5「系统提示词易变段下沉」：本 run 读一次回滚开关。开启时
     // `<my_state>` / `<relevant_memories>` / 当前时间 / `<workdir>` 移出 system，
     // 放进对话段之后的 `<run_context>`（内置引擎；外部智能体的 run 段已有这些）。
     // 关闭 = 逐字节回到旧拼法，与压缩触发开关无关。
-    const promptCacheStability = this.#deps.settings.get().promptCacheStability !== false;
+    const promptCacheStability = (await this.#deps.settings.get()).promptCacheStability !== false;
     /**
      * 本 run 是语音对话模式下的对话轮（53 号修订 v3）：只影响对话轮的提示词
      * 与 Bot 可见回复的 origin 标记；任务轮永不为真（任务消息不外播）。
@@ -4927,13 +5208,13 @@ export class Orchestrator {
     let todoSource: { todoId: string; todoRunId: string; todoTitle: string } | null = null;
     /** The object passed to `buildResponseTools`; pre-send absorption mutates it in place. */
     let responseDeps: ResponseToolDeps | null = null;
-    const refreshTurnDelivery = (): void => {
+    const refreshTurnDelivery = async (): Promise<void> => {
       if (isTask) return;
       voiceTurn =
         this.#voiceModeConversations.has(batch.conversationId) ||
         batchHasVoiceMessage(batch.messages);
-      scheduleSource = this.#scheduleSourceOf(batch);
-      todoSource = this.#todoSourceOf(batch);
+      scheduleSource = await this.#scheduleSourceOf(batch);
+      todoSource = await this.#todoSourceOf(batch);
       if (responseDeps !== null) {
         responseDeps.batchMessages = batch.messages;
         if (voiceTurn) responseDeps.voiceMode = true;
@@ -4951,33 +5232,33 @@ export class Orchestrator {
      * (interim purge / queue pump) to run after the teardown, or null
      * when there is none (turns, or the task was terminal already).
      */
-    const settleVisible = (
+    const settleVisible = async (
       status: Run['status'],
       error: string | null,
       setup?: SetupRequirement,
       resultText?: string,
-    ): (() => void) | null => {
+    ): Promise<(() => void) | null> => {
       if (exec.kind === 'task') {
         // A host-stopped task is terminal already: this is a no-op then.
-        const { tail } = this.#taskHost.settleVisible(runId, {
+        const { tail } = await this.#taskHost.settleVisible(runId, {
           status: status as TaskOutcome['status'],
           error,
           ...(setup !== undefined ? { setup } : {}),
           ...(resultText !== undefined ? { resultText } : {}),
         });
-        return tail ? () => this.#taskHost.settleTail(runId) : null;
+        return tail ? async () => this.#taskHost.settleTail(runId) : null;
       }
-      this.#settleRun(runId, status, error, setup);
+      await this.#settleRun(runId, status, error, setup);
       return null;
     };
     /** Both phases at once — the early paths, before the engine ran. */
-    const settle = (
+    const settle = async (
       status: Run['status'],
       error: string | null,
       setup?: SetupRequirement,
       resultText?: string,
-    ): void => {
-      settleVisible(status, error, setup, resultText)?.();
+    ): Promise<void> => {
+      (await settleVisible(status, error, setup, resultText))?.();
     };
     // 本 run 命中的设置前置需求（inline setup，docs/design/18-inline-setup.md）：
     // media facade 在能力缺失时记下 requirement，工具结果以 SETUP_REQUIRED
@@ -5011,7 +5292,7 @@ export class Orchestrator {
           ? exec.control.signal.aborted
           : this.#cancelledBeforeStart.delete(runId)
       ) {
-        settle('cancelled', null);
+        await settle('cancelled', null);
         return;
       }
       if (exec.kind === 'turn') {
@@ -5020,18 +5301,18 @@ export class Orchestrator {
         // recalled messages), and nothing in its context triggers the next
         // turn again. The context below is built synchronously from here on,
         // so no batch can be buffered in between.
-        const absorbed = this.#absorbIntoTurn(runId, batch);
+        const absorbed = await this.#absorbIntoTurn(runId, batch);
         if (absorbed === null) {
-          settle('cancelled', null);
+          await settle('cancelled', null);
           return;
         }
         batch = absorbed;
       }
 
-      const bot = this.#deps.bots.get(batch.botId);
-      const conv = this.#deps.conversations.get(batch.conversationId);
+      const bot = await this.#deps.bots.get(batch.botId);
+      const conv = await this.#deps.conversations.get(batch.conversationId);
       if (!bot || !conv || bot.status !== 'active' || conv.readOnly) {
-        settle('cancelled', null);
+        await settle('cancelled', null);
         return;
       }
 
@@ -5039,7 +5320,7 @@ export class Orchestrator {
       // （runs.principal_id，C7）驱动宿主策略 ctx、工具策略过滤、`<user_identity>`
       // 与按主体的画像 / 记忆注入。策略 deny 的工具从最终工具面移除——内置引擎、
       // 外部智能体（ACP）、子代理研究工具与 MCP / 能力懒解析共用同一判定。
-      const runPrincipalId = runs.principalOf(runId);
+      const runPrincipalId = await runs.principalOf(runId);
       const toolPolicyAllows = (toolName: string): boolean => {
         const policy = this.#deps.toolPolicy;
         if (policy === undefined) return true;
@@ -5058,32 +5339,34 @@ export class Orchestrator {
       // D75 §8.1: a turn always runs on the built-in engine with the bot's
       // built-in main model; a task runs on the bot's task engine (an external
       // agent when one resolves — explicit or the app default).
-      const modelRef = isTask ? this.#modelRefForBot(batch.botId) : this.#turnModelRef(batch.botId);
+      const modelRef = isTask
+        ? await this.#modelRefForBot(batch.botId)
+        : await this.#turnModelRef(batch.botId);
       // 模型门禁（D58）按引擎判定：内置引擎看内置模型；外部 Agent（任务）
       // 看目录 + 启用 / 安装 / 登录状态（D72 P4：结构化 setup
       // `{kind:'agent'}` → 对话内 Agent 设置卡，完成后自动重试）。
       // `runtime.agent` is the bot's task engine — a task of an external-agent
       // bot runs on the agent in a session of its own (§8.5); a turn never does.
-      const agentId = isTask ? this.#taskAgentIdOf(bot) : '';
+      const agentId = isTask ? await this.#taskAgentIdOf(bot) : '';
       // D151 P0.5：「易变段下沉」只对内置引擎生效。外部智能体（ACP）的 run 段
       // （buildAgentRunContext）本就携带当前时间 / 记忆 / workdir，且会话在 Agent
       // 进程内单调追加、没有「system + 对话段」前缀可保——保持旧 system 拼法
       // （含 lazy workdir），避免 fallback / session prompt 少段。
       const stableBuiltinPrompt = promptCacheStability && agentId.length === 0;
-      const engine = isTask ? this.#engineFor(bot) : this.#deps.engine;
+      const engine = isTask ? await this.#engineFor(bot) : this.#deps.engine;
       if (agentId.length > 0) {
         if (engine === null) {
-          settle('failed', '外部智能体引擎不可用');
+          await settle('failed', '外部智能体引擎不可用');
           return;
         }
         const gate = agentRunGate(
-          this.#deps.settings.get(),
+          await this.#deps.settings.get(),
           this.#deps.agentCatalog?.() ?? [],
           agentId,
-          this.#agentView(),
+          this.#agentViewGate(agentId, await this.#agentViewOf(agentId)),
         );
         if (gate !== null) {
-          settle(
+          await settle(
             'failed',
             gate.message,
             gate.reason !== null ? { kind: 'agent', agentId, reason: gate.reason } : undefined,
@@ -5093,7 +5376,7 @@ export class Orchestrator {
       } else if (modelRef.length === 0) {
         // The setup card retries this trigger once a model is configured.
         handled = true;
-        settle('failed', '未配置模型：请在设置页选择默认主模型或在 Bot 配置中指定', {
+        await settle('failed', '未配置模型：请在设置页选择默认主模型或在 Bot 配置中指定', {
           kind: 'main-model',
         });
         return;
@@ -5105,7 +5388,7 @@ export class Orchestrator {
         conversationId: batch.conversationId,
         loopType,
       };
-      const startedRun = runs.update(runId, {
+      const startedRun = await runs.update(runId, {
         status: 'running',
         provider: this.#providerForRef(modelRef),
         model: modelRef,
@@ -5130,8 +5413,9 @@ export class Orchestrator {
       // 紧急回落开关（逐字节回到旧窗口）。无 marker / 压缩行 / 摘要的会话在
       // 第一次压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话
       // 一次性拉全量；新会话同样等到首次压缩后切全量）。
-      const legacyWindow = this.#deps.settings.get().conversationCompactionLegacyWindow === true;
-      const latestCompaction = messages.latestCompaction(batch.conversationId);
+      const legacyWindow =
+        (await this.#deps.settings.get()).conversationCompactionLegacyWindow === true;
+      const latestCompaction = await messages.latestCompaction(batch.conversationId);
       const summary = latestCompaction?.summary ?? conv.summary;
       // 覆盖区间只在两端 id 都落库时给出（过渡期镜像摘要没有 ids → 稳定提示行）。
       const summaryRange =
@@ -5158,31 +5442,42 @@ export class Orchestrator {
       const viewer = isTask ? null : batch.botId;
       const recent =
         tail === 'legacy'
-          ? this.#contextMessages(batch.conversationId, viewer, 120)
-          : this.#contextMessagesAfter(
+          ? await this.#contextMessages(batch.conversationId, viewer, 120)
+          : await this.#contextMessagesAfter(
               batch.conversationId,
               viewer,
               conv.summaryUptoSeq,
               conv.lastSeq,
             );
       const recentFiltered = recent.filter((m) => !batch.messages.some((b) => b.id === m.id));
+      // 任务简报的正文也会被渲染（buildTaskBriefSegment）：把它的来源消息一并预取。
+      const briefMessages =
+        exec.kind === 'task'
+          ? [
+              ...exec.brief.sourceMessages,
+              ...exec.brief.injects.flatMap((inject) => inject.sourceMessages),
+            ]
+          : [];
       const renderOptions: RenderMessageOptions = {
-        ...this.#renderOptions(),
+        ...(await this.#renderOptionsFor([...recentFiltered, ...batch.messages, ...briefMessages])),
         selfBotId: batch.botId,
       };
       // D147 P1 (§3.4): pre-send mailbox check for turn replies (`turn_end` and `send_message`).
-      const runPreSendCheck = (
+      const runPreSendCheck = async (
         target: 'turn_end' | 'send_message',
-      ): { content: string; images?: Array<{ mimeType: string; base64: string }> } | null => {
+      ): Promise<{
+        content: string;
+        images?: Array<{ mimeType: string; base64: string }>;
+      } | null> => {
         if (isTask || agentId.length > 0) return null;
-        const next = this.#absorbPreSend(runId, batch);
+        const next = await this.#absorbPreSend(runId, batch);
         if (next === null) return null;
         batch = next.batch;
-        refreshTurnDelivery();
+        await refreshTurnDelivery();
         const speech = this.#turnSpeech.get(runId);
         if (speech !== undefined) speech.preSendContinuations += 1;
         try {
-          this.#deps.runs.appendStep({
+          await this.#deps.runs.appendStep({
             runId,
             type: 'system',
             payload: {
@@ -5197,12 +5492,20 @@ export class Orchestrator {
             'pre-send absorb step failed',
           );
         }
+        // 新吸收的消息不在开轮时的预取集里：这一段的引用标注用它们自己的预取表。
+        const absorbedOptions: RenderMessageOptions = {
+          ...renderOptions,
+          resolveReplyTarget: await prefetchReplyTargets(
+            next.absorbed.messages,
+            async (id) => await this.#deps.messages.getById(id),
+          ),
+        };
         const triggerXml = triggerParts(next.absorbed)
           .map((part) =>
             buildTriggerSegment({
               reason: part.reason,
               messages: part.messages,
-              options: renderOptions,
+              options: absorbedOptions,
               extraAttributes: part.extraAttributes,
             }),
           )
@@ -5223,14 +5526,15 @@ export class Orchestrator {
       // D151 P0.5：开关开启且走内置引擎时，它改由 `<run_context>` 携带（不再夹在
       // `<summary>` 与 `<recent_messages>` 之间打断对话前缀）；外部智能体没有
       // volatile 块，仍留在对话段里（不丢数据）。
-      const microAppSummaries = this.#deps.microAppSummariesFor?.(batch.conversationId) ?? [];
+      const microAppSummaries =
+        (await this.#deps.microAppSummariesFor?.(batch.conversationId)) ?? [];
       // D151 P2 安全硬顶：按本次 run 的模型窗口 × COMPACTION_SAFETY_RATIO 估算
       // （只在 full 尾启用；窗口查不到 = 不裁，压缩阈值侧还会补触发）。
       let safetyBudget: number | null = null;
       if (tail === 'full') {
         const provider = providerOfModelRef(modelRef);
         const model = modelRef.slice(provider.length + 1);
-        const window = this.#deps.resolveContextWindow?.(provider, model) ?? null;
+        const window = (await this.#deps.resolveContextWindow?.(provider, model)) ?? null;
         if (window !== null && window > 0) {
           safetyBudget = Math.floor(window * COMPACTION_SAFETY_RATIO);
         }
@@ -5259,7 +5563,7 @@ export class Orchestrator {
       const triggerSegment =
         exec.kind === 'task'
           ? [
-              this.#effectsBeforeInterrupt(exec.brief),
+              await this.#effectsBeforeInterrupt(exec.brief),
               buildTaskBriefSegment(exec.brief, renderOptions, exec.task.taskCwd),
             ]
               .filter((part) => part.length > 0)
@@ -5286,7 +5590,7 @@ export class Orchestrator {
       let continuation: ContinuationPlan | null = null;
       if (exec.kind === 'task') {
         try {
-          continuation = this.#taskContinuation(exec.brief);
+          continuation = await this.#taskContinuation(exec.brief);
         } catch (error) {
           this.#deps.logger.warn(
             { runId, error: error instanceof Error ? error.message : String(error) },
@@ -5297,12 +5601,12 @@ export class Orchestrator {
       // §4.2: the turn sees its in-flight tasks (state, queue reason) —
       // deterministic, no model call. Progress is UI-only (not in the segment).
       const tasksSegment = isTask
-        ? buildPeerTasksSegment(this.#taskHost.list(identity), identity.runId)
-        : buildTasksSegment(this.#taskHost.list(identity), this.#deps.clock.now());
+        ? buildPeerTasksSegment(await this.#taskHost.list(identity), identity.runId)
+        : buildTasksSegment(await this.#taskHost.list(identity), this.#deps.clock.now());
 
       const workspacePath = workspacePathFor(this.#deps.paths, batch.botId, batch.conversationId);
       this.#deps.gateway.ensureWorkspace(identity);
-      const workdir = this.#deps.workdirs.boundWorkdir(batch.conversationId);
+      const workdir = await this.#deps.workdirs.boundWorkdir(batch.conversationId);
       const network = {
         mode: bot.profile.runtime.network_policy,
         allowDomains: bot.profile.runtime.network_allowlist,
@@ -5313,10 +5617,10 @@ export class Orchestrator {
       // `capability_call` 懒解析取用；任务只挂 start_task 声明的能力（超 EXTERNAL_TOOLS_INLINE_MAX
       // 的、连不上的声明能力，以及未声明的 ready 能力，都走任务面两件套）。
       // P2 注入模型：本次 run 的有效启用集（项目会话一次读 project_plugins 叠加），五处装配同源。
-      const extraPluginIds = this.#effectivePlugins(bot, batch.conversationId);
+      const extraPluginIds = await this.#effectivePlugins(bot, batch.conversationId);
       // P2 扩展：本次 run 的项目级连接授权（非项目会话 = 空集），与启用集同一处读一次。
-      const projectConnections = this.#projectConnections(batch.conversationId);
-      const catalog = this.#capabilityCatalog(bot, extraPluginIds, projectConnections);
+      const projectConnections = await this.#projectConnections(batch.conversationId);
+      const catalog = await this.#capabilityCatalog(bot, extraPluginIds, projectConnections);
       // 外部智能体只拿它选中的能力包对应的能力（apps ↔ 目录连接，mcp ↔ 自定义 MCP；design 40 §7）。
       const externalKinds =
         isTask && agentId.length > 0 ? this.#externalCapabilityKinds(bot, agentId) : null;
@@ -5467,10 +5771,10 @@ export class Orchestrator {
       });
       // D73 P1 §5.7: catalog apps this bot has no authorized connection for (gate-filtered, ≤30).
       const availableEntries =
-        this.#deps.connectedApps?.availableFor(catalog.apps.views, extraPluginIds) ?? [];
+        (await this.#deps.connectedApps?.availableFor(catalog.apps.views, extraPluginIds)) ?? [];
       const availableAppsSection = availableAppsPromptBody(availableEntries);
       const pluginFacade = this.#pluginInstallFacade(setupHit, identity);
-      const appFacade = this.#appToolFacade(
+      const appFacade = await this.#appToolFacade(
         setupHit,
         bot.profile.runtime.mcp_server_ids,
         unavailableApps,
@@ -5492,7 +5796,7 @@ export class Orchestrator {
               memoryFacade.recall(botId, conversationId, query, kind, principalId),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
-            listCommitments: (botId) => memoryFacade.listCommitments(botId),
+            listCommitments: async (botId) => memoryFacade.listCommitments(botId),
             feedback: (botId, itemId, reason, principalKey) =>
               memoryFacade.feedback(botId, itemId, reason, principalKey),
             forget: (botId, itemIds, principalKey) =>
@@ -5502,8 +5806,8 @@ export class Orchestrator {
             // D75 审查 M4: a turn's proposal never waits — the user's decision
             // reaches the bot later as an internal event (next turn).
             submitProfileChange: (ident, changes, reason) =>
-              memoryFacade.submitProfileChange(ident, changes, reason, (outcome) => {
-                this.deliverEventToBot(
+              memoryFacade.submitProfileChange(ident, changes, reason, async (outcome) => {
+                await this.deliverEventToBot(
                   batch.botId,
                   batch.conversationId,
                   PROFILE_CHANGE_FOLLOWUP_EVENT,
@@ -5518,7 +5822,7 @@ export class Orchestrator {
         : undefined;
       // D80 / D90: schedule and workbench tags. Recomputed if a pre-send absorb
       // merges a user-facing batch into this turn.
-      refreshTurnDelivery();
+      await refreshTurnDelivery();
       // D90: the batch carries a 「事项更新」 notice (the todo changed while the executor works on it).
       // Dispatch batches are exclusive and update batches hold only updates (mailbox canShareTurn), so
       // "every message" and "some message" agree; every is the safe reading.
@@ -5569,7 +5873,12 @@ export class Orchestrator {
       // 不注册读写工具），与 <mail_accounts> 段、工具内清单同源。
       const mailBound =
         this.#deps.mail !== undefined &&
-        mailBoundFor(this.#deps.mail, identity.botId, extraPluginIds, projectConnections.mail);
+        (await mailBoundFor(
+          this.#deps.mail,
+          identity.botId,
+          extraPluginIds,
+          projectConnections.mail,
+        ));
       // D93 P3: only built-in tasks spill oversized tool output; external
       // agents keep their own native harness and turn contexts stay bounded.
       const toolOutputSpill =
@@ -5577,8 +5886,8 @@ export class Orchestrator {
           ? new ToolOutputSpill({
               workspacePath,
               runId,
-              canWrite: (target) => {
-                const decision = this.#deps.gateway.checkPath(identity, target, 'write');
+              canWrite: async (target) => {
+                const decision = await this.#deps.gateway.checkPath(identity, target, 'write');
                 // Host-owned output, like `.attachments`: a read-only run may
                 // still spill, but a declared domain / peer claim still applies.
                 return decision.kind !== 'forbidden' || decision.readOnlyRun === true;
@@ -5617,7 +5926,7 @@ export class Orchestrator {
         ...(this.#deps.skills !== undefined
           ? {
               skills: {
-                requestAuthoring: (input) => this.#deps.skills!.requestAuthoring(input),
+                requestAuthoring: async (input) => this.#deps.skills!.requestAuthoring(input),
               },
             }
           : {}),
@@ -5646,7 +5955,7 @@ export class Orchestrator {
           ? {}
           : {
               questions: {
-                ask: (questionIdentity, input) =>
+                ask: async (questionIdentity, input) =>
                   this.#askConversationQuestion(questionIdentity, input),
               },
             }),
@@ -5654,12 +5963,12 @@ export class Orchestrator {
         ...(this.#deps.widgets != null ? { widgets: this.#deps.widgets } : {}),
         // D87 P4 L1：展示卡对话轮与任务都有（只发一条卡片消息）。
         present: {
-          emit: ({ identity: presenter, kind, title, data }) => {
+          emit: async ({ identity: presenter, kind, title, data }) => {
             if (presenter.conversationId === null) {
               return { ok: false as const, message: '当前没有对话，无法发展示卡' };
             }
             try {
-              const message = this.#deps.messages.append({
+              const message = await this.#deps.messages.append({
                 conversationId: presenter.conversationId,
                 senderType: 'system',
                 kind: 'card',
@@ -5672,7 +5981,7 @@ export class Orchestrator {
                 },
                 runId: presenter.runId,
               });
-              this.#publishMessageCreated(message);
+              await this.#publishMessageCreated(message);
               return { ok: true as const, messageId: message.id };
             } catch (error) {
               return {
@@ -5686,12 +5995,12 @@ export class Orchestrator {
           ? {
               browser: this.#deps.browser,
               // W8: re-read per call — a profile switch applies to the next ensurePage.
-              browserProfileKey: (botId: string) =>
+              browserProfileKey: async (botId: string) =>
                 browserProfileKey(
                   botId,
                   effectiveBrowserProfileId(
-                    this.#deps.bots.get(botId),
-                    this.#deps.settings.get().browserProfiles,
+                    await this.#deps.bots.get(botId),
+                    (await this.#deps.settings.get()).browserProfiles,
                   ),
                 ),
             }
@@ -5713,10 +6022,10 @@ export class Orchestrator {
         ...(pluginFacade !== undefined ? { pluginInstall: pluginFacade } : {}),
         logger: this.#deps.logger,
         batchMessages: batch.messages,
-        onBotMessage: (message) => this.#recordBotMessage(runId, message),
+        onBotMessage: async (message) => this.#recordBotMessage(runId, message),
         ...(!isTask
           ? {
-              beforeSendMessage: () => runPreSendCheck('send_message'),
+              beforeSendMessage: async () => runPreSendCheck('send_message'),
               maxTurnSendMessages:
                 conv.type === 'project' ? SEND_MESSAGE_MAX_PER_RUN_GROUP : SEND_MESSAGE_MAX_PER_RUN,
             }
@@ -5732,12 +6041,18 @@ export class Orchestrator {
               updateNotice: {
                 messageIds: batch.messages.map((m) => m.id),
                 todoIds: new Set(updateRefs.map((ref) => ref.todoId)),
-                startBlocked: (): string | null =>
-                  updateRefs.some((ref) =>
-                    this.#todoChainHasOpenTasks(batch.conversationId, ref.todoRunId, runId),
-                  )
+                // 每次判定现算：预取的旧任务 + 本轮新派的任务，扣掉本进程已观察到终态的
+                // （cancel_task 结算后即为终态）。同步谓词不能 await，但状态是活的。
+                startBlocked: (): string | null => {
+                  const created = this.#tasksByOrigin.get(runId);
+                  const candidates =
+                    created === undefined
+                      ? todoBlockedTaskIds
+                      : [...todoBlockedTaskIds, ...created];
+                  return candidates.some((id) => !this.#closedTaskIds.has(id))
                     ? '该事项已有在跑的任务：请用 inject_task 转达更新；确需换一种做法，先 cancel_task 再 start_task'
-                    : null,
+                    : null;
+                },
               },
             }
           : {}),
@@ -5776,11 +6091,12 @@ export class Orchestrator {
             {
               parent: identity,
               modelRef,
-              isRouteCurrent: () => this.#conversationRouteCurrent(isTask, batch.botId, modelRef),
+              isRouteCurrent: async () =>
+                this.#conversationRouteCurrent(isTask, batch.botId, modelRef),
               // Sub runs start on what this Bot uses now, not the provider the
               // parent run started on (it may have switched mid-run).
-              currentModelRef: () => this.#conversationModelRef(isTask, batch.botId),
-              ...this.#compactionRoute(batch.botId),
+              currentModelRef: async () => this.#conversationModelRef(isTask, batch.botId),
+              ...(await this.#compactionRoute(batch.botId)),
               buildTools: (subIdentity) =>
                 // C8 / C7: the sub run's research toolset is filtered by the
                 // same host policy (sub runs inherit the parent's principal,
@@ -5865,39 +6181,47 @@ export class Orchestrator {
       // last two context messages (docs/dev/phases/P07-memory.md 任务 3).
       // D80 <schedules>: this bot's active schedules here + declined offers.
       const schedulesSection =
-        this.#deps.schedule?.contextSection(batch.botId, batch.conversationId) ?? '';
+        (await this.#deps.schedule?.contextSection(batch.botId, batch.conversationId)) ?? '';
       // W7 <watches>: this bot's live web-page watches here.
       const watchesSection =
-        this.#deps.watch?.contextSection(batch.botId, batch.conversationId) ?? '';
+        (await this.#deps.watch?.contextSection(batch.botId, batch.conversationId)) ?? '';
       const mailSection =
-        this.#deps.mail?.contextSection(batch.botId, extraPluginIds, projectConnections.mail) ?? '';
+        (await this.#deps.mail?.contextSection(
+          batch.botId,
+          extraPluginIds,
+          projectConnections.mail,
+        )) ?? '';
       // D90 <workbench>: the butler's turn only (counts + the items that need attention).
       const workbenchSection =
         !isTask && bot.systemRole === 'butler'
-          ? (this.#deps.workbench?.contextSection() ?? '')
+          ? ((await this.#deps.workbench?.contextSection()) ?? '')
           : '';
       // 62.05 §4 注入规则（62.11 C11 / C12，全部缺省 = 现状逐字节）：直聊 /
       // 看板卡注入运行主体的整卡 + 该主体的硬性约束；项目组不注入整卡，改为
       // 发言人名片一行（~40 token）+ 带行内归属（speakerName）的发言人约束。
       // 检索 / my_state 的受众由 memory service 从运行主体推导（owner 兜底）。
-      const speakerLabel = this.#speakerLabelOf(runId);
+      const speakerLabel = await this.#speakerLabelOf(runId);
       const speakerName = speakerLabel?.name ?? null;
       const memorySections = memoryFacade
         ? {
             userProfile:
               conv.type === 'project' && runPrincipalId !== null && speakerName !== null
                 ? // 项目组：发言人名片一行，不注入整卡（62.05 §4）。
-                  (memoryFacade.speakerProfileLine(runPrincipalId, speakerName) ?? '')
+                  ((await memoryFacade.speakerProfileLine(runPrincipalId, speakerName)) ?? '')
                 : // 直聊 / 看板卡：运行主体的编译卡（null = 单用户 '' 桶，现状）。
-                  memoryFacade.profileCardSection(runPrincipalId),
-            hardConstraints: memoryFacade.hardConstraintsSection(
+                  await memoryFacade.profileCardSection(runPrincipalId),
+            hardConstraints: await memoryFacade.hardConstraintsSection(
               batch.botId,
               batch.conversationId,
               runPrincipalId,
               // C11 项目口径：约束行内标注发言人归属（单用户不带）。
               runPrincipalId !== null && speakerName !== null ? { speakerName } : undefined,
             ),
-            myState: memoryFacade.myStateSection(batch.botId, batch.conversationId, runPrincipalId),
+            myState: await memoryFacade.myStateSection(
+              batch.botId,
+              batch.conversationId,
+              runPrincipalId,
+            ),
             ...(schedulesSection.length > 0 ? { schedules: schedulesSection } : {}),
             ...(workbenchSection.length > 0 ? { workbench: workbenchSection } : {}),
             ...(watchesSection.length > 0 ? { watches: watchesSection } : {}),
@@ -5962,7 +6286,8 @@ export class Orchestrator {
       // P08: <skills> lists names + descriptions only (design 05 加载方式);
       // the model reads the full SKILL.md via the read tool when needed.
       // P2 注入模型：插件贡献的公共技能按有效启用集过滤（Bot 私有技能不受影响）。
-      const skillsSection = this.#deps.skills?.promptSection(batch.botId, extraPluginIds) ?? '';
+      const skillsSection =
+        (await this.#deps.skills?.promptSection(batch.botId, extraPluginIds)) ?? '';
       // P09: <wiki_topics> — index.md titles, budget-truncated (04 段 11).
       const wikiTopicsSection =
         this.#deps.wiki?.topicsSection({ kind: 'bot', id: batch.botId }) ?? '';
@@ -5983,7 +6308,7 @@ export class Orchestrator {
       );
       // InkCop v0.4：关联智能体 → call_inkcop_agent 工具（非整轮 divert）。
       let inkcopFacade: InkcopToolFacade | undefined;
-      const settingsSnap = this.#deps.settings.get();
+      const settingsSnap = await this.#deps.settings.get();
       if (inkcopAgentToolsEnabled(bot, settingsSnap)) {
         const agentKeys = inkcopAgentKeys(bot);
         const client = inkcopClientFromSettings(settingsSnap);
@@ -6025,7 +6350,34 @@ export class Orchestrator {
             }),
         };
       }
-      const responseTools = buildResponseTools({
+      // 62.11 C11 在册主体判定（get_user_profile(member_id) 的门禁）是同步回参
+      // （tools/memory-tools.ts 在工具执行里同步读）：run 开始时取一次本轮对话的
+      // 名册，回调只查预取集合；运行期间新加入的主体从下一轮起可见。
+      const rosterPrincipalIds =
+        this.#deps.principals !== undefined
+          ? new Set(
+              (await this.#deps.conversations.principals(conv.id)).map(
+                (entry) => entry.principalId,
+              ),
+            )
+          : null;
+      // D90 更新批的 start_task 守卫（tools/index.ts 的 `startBlocked`）是**同步**谓词：
+      // run 开始时预取「该事项链上仍在跑的任务 id」，判定时再按本进程已观察到的终态
+      // 现算（见 `#taskStillOpen`）——同步谓词不能读库，但也不能用陈旧快照：
+      // 同一更新轮先 cancel_task 再 start_task 必须放行（设计 39 §3.4）。
+      const todoBlockedTaskIds: string[] = [];
+      if (workbenchUpdate) {
+        for (const ref of updateRefs) {
+          for (const id of await this.#todoChainOpenTaskIds(
+            batch.conversationId,
+            ref.todoRunId,
+            runId,
+          )) {
+            if (!todoBlockedTaskIds.includes(id)) todoBlockedTaskIds.push(id);
+          }
+        }
+      }
+      const responseTools = await buildResponseTools({
         identity,
         deps: (responseDeps = {
           ...toolDeps,
@@ -6040,10 +6392,10 @@ export class Orchestrator {
           ...(isTask
             ? {}
             : {
-                onMentionBots: (mentionIds: string[], message: Message) =>
+                onMentionBots: async (mentionIds: string[], message: Message) =>
                   this.#episodes.mention(identity, mentionIds, message),
                 // Bot 打不出结构化 token：正文里的 `@成员名` 也算一次提及。
-                resolveTextMentions: (text: string) =>
+                resolveTextMentions: async (text: string) =>
                   this.#textMentionIds(conv.id, text, batch.botId),
               }),
           // 管家（D70）：list_bots 人人可用，提议类工具仅管家。
@@ -6080,13 +6432,13 @@ export class Orchestrator {
             ? {
                 setupSurface: conv.type === 'project' ? ('project' as const) : ('direct' as const),
                 setup: {
-                  saveProfile: (
+                  saveProfile: async (
                     setupBotId: string,
                     changes: Array<{ field: string; value: string }>,
                     kind?: string,
                   ) => {
                     try {
-                      const source = this.#deps.bots.get(setupBotId);
+                      const source = await this.#deps.bots.get(setupBotId);
                       if (source === null) return { ok: false, message: 'Bot 不存在' };
                       // 先归一并校验分类再写：下面是「profile → kind」两次写入，
                       // 分类非法时若已经落了 profile 却不广播，库与 UI 会不一致。
@@ -6096,13 +6448,13 @@ export class Orchestrator {
                       }
                       let updated =
                         changes.length > 0
-                          ? this.#deps.bots.updateDuringSetup(
+                          ? await this.#deps.bots.updateDuringSetup(
                               setupBotId,
                               applyProfileChanges(source.profile, changes),
                             )
                           : source;
                       if (nextKind !== undefined) {
-                        updated = this.#deps.bots.setKindDuringSetup(setupBotId, nextKind);
+                        updated = await this.#deps.bots.setKindDuringSetup(setupBotId, nextKind);
                       }
                       this.#deps.publish('bot.updated', { bot: updated });
                       return {
@@ -6119,9 +6471,9 @@ export class Orchestrator {
                       };
                     }
                   },
-                  finishSetup: (setupBotId: string) => {
+                  finishSetup: async (setupBotId: string) => {
                     try {
-                      const updated = this.#deps.bots.finishSetup(setupBotId);
+                      const updated = await this.#deps.bots.finishSetup(setupBotId);
                       this.#deps.publish('bot.updated', { bot: updated });
                       return { ok: true, message: '初始化完成，你已进入正常运行状态。' };
                     } catch (error) {
@@ -6131,7 +6483,7 @@ export class Orchestrator {
                       };
                     }
                   },
-                  askQuestion: (
+                  askQuestion: async (
                     setupBotId: string,
                     askInput: {
                       acknowledgement?: string;
@@ -6142,20 +6494,20 @@ export class Orchestrator {
                   ) => {
                     try {
                       const asked =
-                        this.#deps.messages.countSystemEvents(
+                        (await this.#deps.messages.countSystemEvents(
                           batch.conversationId,
                           SETUP_QUESTION_EVENT,
-                        ) + 1;
+                        )) + 1;
                       const variant = bot.systemRole === 'butler' ? 'butler' : 'bot';
                       if (asked > SETUP_MAX_QUESTIONS) return questionCapReached(variant);
                       if (askInput.acknowledgement !== undefined) {
-                        this.#appendBotTextMessage(
+                        await this.#appendBotTextMessage(
                           setupBotId,
                           batch.conversationId,
                           askInput.acknowledgement,
                         );
                       }
-                      this.#appendSystemMessage(
+                      await this.#appendSystemMessage(
                         batch.conversationId,
                         SETUP_QUESTION_EVENT,
                         askInput.question,
@@ -6189,7 +6541,9 @@ export class Orchestrator {
                   // D92 T1b WP9: owner-based facade; WP10 adds the scope
                   // surface (ledger, queued removal, project facts).
                   search: (owner, query, limit) => this.#deps.wiki!.search(owner, query, limit),
-                  readPage: (owner, pagePath) => this.#deps.wiki!.readPage(owner, pagePath),
+                  // `OrchestratorWikiFacade.readPage` 仍是同步（`WikiService.readPage` 同步，
+                  // start.ts 直传）；工具面 `WikiToolFacade.readPage` 是 Promise，这里包一层 async。
+                  readPage: async (owner, pagePath) => this.#deps.wiki!.readPage(owner, pagePath),
                   enqueueIngest: (input) => this.#deps.wiki!.enqueueIngest(input),
                   enqueueRemoveSource: (input) => this.#deps.wiki!.enqueueRemoveSource(input),
                   listSources: (owner) =>
@@ -6197,20 +6551,20 @@ export class Orchestrator {
                       id: entry.id,
                       createdBy: entry.createdBy,
                     })),
-                  botName: (botId) => this.#deps.bots.get(botId)?.name ?? null,
-                  projectContext: (conversationId) => {
-                    const conversation = this.#deps.conversations.get(conversationId);
+                  botName: async (botId) => (await this.#deps.bots.get(botId))?.name ?? null,
+                  projectContext: async (conversationId) => {
+                    const conversation = await this.#deps.conversations.get(conversationId);
                     const scopeId = projectScopeOf(conversation);
                     if (scopeId === null) return null;
                     const project =
                       scopeId === conversationId
                         ? conversation
-                        : this.#deps.conversations.get(scopeId);
+                        : await this.#deps.conversations.get(scopeId);
                     if (project === null || project.type !== 'project') return null;
                     return {
                       conversationId: scopeId,
                       leadBotId: project.leadBotId ?? null,
-                      memberBotIds: this.#deps.conversations.memberBotIds(scopeId),
+                      memberBotIds: await this.#deps.conversations.memberBotIds(scopeId),
                     };
                   },
                 },
@@ -6222,10 +6576,10 @@ export class Orchestrator {
           ...(this.#deps.toolPolicy !== undefined ? { toolPolicy: this.#deps.toolPolicy } : {}),
           ...(this.#deps.hostTools !== undefined ? { hostTools: this.#deps.hostTools } : {}),
           ...(runPrincipalId !== null ? { principalId: runPrincipalId } : {}),
-          ...(this.#deps.principals !== undefined
+          ...(rosterPrincipalIds !== null
             ? {
                 hasConversationPrincipal: (conversationId: string, principalId: string) =>
-                  this.#deps.conversations.hasPrincipal(conversationId, principalId),
+                  conversationId === conv.id && rosterPrincipalIds.has(principalId),
               }
             : {}),
         }),
@@ -6266,12 +6620,11 @@ export class Orchestrator {
               // 门控也随之省略。
               responseTools,
               ...(this.#deps.principals !== undefined
-                ? { humanPrincipals: this.#humanPrincipalsOf(conv.id) }
+                ? { humanPrincipals: await this.#humanPrincipalsOf(conv.id) }
                 : {}),
-              ...(() => {
-                const speaker = this.#speakerLabelOf(runId);
-                return speaker !== undefined ? { speaker } : {};
-              })(),
+              // 发言人标签已在 run 开头取过一次（与 memorySections 同源）：直接展开。
+              // 不能把 async IIFE 的 Promise 直接展开进对象——Promise 自身没有这些键。
+              ...(speakerLabel !== undefined ? { speaker: speakerLabel } : {}),
               workspacePath,
               // The <workdir> section only when the agent works in it (a
               // workspace-cwd task does not, 审查 L10).
@@ -6323,9 +6676,9 @@ export class Orchestrator {
           // a stopped task is settled by its host (this settle is a no-op then).
           if (gate === 'denied') {
             await this.#deps.workdirs.releaseRun(runId).catch(() => {});
-            settle('failed', '用户未确认在此工作目录中加载智能体自身的配置文件，本次未执行');
+            await settle('failed', '用户未确认在此工作目录中加载智能体自身的配置文件，本次未执行');
           } else if (isTask) {
-            settle('cancelled', null);
+            await settle('cancelled', null);
           }
           this.#fsState.release(runId);
           return;
@@ -6342,20 +6695,20 @@ export class Orchestrator {
           : {}),
         // Stop retrying a provider the user has since switched this Bot away
         // from (other Bots' changes do not matter).
-        isRouteCurrent: () => this.#conversationRouteCurrent(isTask, batch.botId, modelRef),
+        isRouteCurrent: async () => this.#conversationRouteCurrent(isTask, batch.botId, modelRef),
         // Follow a live model change by continuing this run on the new model
         // instead of waiting out the retry countdown.
-        currentModelRef: () => this.#conversationModelRef(isTask, batch.botId),
+        currentModelRef: async () => this.#conversationModelRef(isTask, batch.botId),
         ...(!isTask && agentRun === null
-          ? { beforeSendCheck: () => runPreSendCheck('turn_end') }
+          ? { beforeSendCheck: async () => runPreSendCheck('turn_end') }
           : {}),
         // D93: only built-in pi tasks get host-side compaction / idle guard /
         // soft budget; external agents keep their own native harness, and
         // conversation turns are bounded.
         ...(isTask && agentId.length === 0
           ? {
-              compaction: this.#taskCompactionRoute(batch.botId, identity),
-              taskLoop: this.#deps.settings.get().taskLoop,
+              compaction: await this.#taskCompactionRoute(batch.botId, identity),
+              taskLoop: (await this.#deps.settings.get()).taskLoop,
               ...(toolOutputSpill !== undefined ? { toolOutputSpill } : {}),
             }
           : {}),
@@ -6377,13 +6730,13 @@ export class Orchestrator {
                   reuseId: agentRun.session.reuseId,
                   fingerprint: agentRun.session.fingerprint,
                 },
-                onSession: (agentSessionId: string, mode: AgentSessionMode) => {
-                  runs.update(runId, { agentSessionId });
+                onSession: async (agentSessionId: string, mode: AgentSessionMode) => {
+                  await runs.update(runId, { agentSessionId });
                   // A new session got the full context, not the delta.
                   if (mode === 'new') {
                     agentRun.session.seen.baseCutoff = maxMessageSeq([recent, batch.messages]);
                   }
-                  this.#recordAgentSession({
+                  await this.#recordAgentSession({
                     rowId: agentRun.session.rowId,
                     botId: batch.botId,
                     conversationId: batch.conversationId,
@@ -6398,9 +6751,9 @@ export class Orchestrator {
                 },
                 // Only a prompt that really went out moves the session's
                 // seen-state and reuse window (审查 #1).
-                onPromptSent: () => {
+                onPromptSent: async () => {
                   agentPromptSent = true;
-                  if (this.#agentSessionRowExists(agentRun.session.rowId)) {
+                  if (await this.#agentSessionRowExists(agentRun.session.rowId)) {
                     this.#agentSessionSeen.set(agentRun.session.rowId, agentRun.session.seen);
                   }
                 },
@@ -6413,27 +6766,25 @@ export class Orchestrator {
             }
           : {}),
         buildSystemPrompt: async () => {
-          const cardPrompt = this.#cardPrompt(conv, projectWikiTopicsSection);
+          const cardPrompt = await this.#cardPrompt(conv, projectWikiTopicsSection);
           return buildSystemPrompt({
             loop: isTask ? 'task' : 'turn',
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
-            language: this.#deps.settings.get().appLanguage,
+            language: (await this.#deps.settings.get()).appLanguage,
             bot,
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),
-            ...(conv.type === 'project' ? { members: this.#memberCards(conv.id) } : {}),
+            ...(conv.type === 'project' ? { members: await this.#memberCards(conv.id) } : {}),
             // 62.11 C2：人类主体行（项目组渲染；直聊行渲染层不显示，身份走
             // <user_identity>）与恒小的 <user_identity>（缺目录 = 输入缺省，
             // 渲染逐字节现状）。
             ...(this.#deps.principals !== undefined
-              ? { humanPrincipals: this.#humanPrincipalsOf(conv.id) }
+              ? { humanPrincipals: await this.#humanPrincipalsOf(conv.id) }
               : {}),
-            ...(() => {
-              const speaker = this.#speakerLabelOf(runId);
-              return speaker !== undefined ? { speaker } : {};
-            })(),
+            // 同 run 开头那次解析（不能展开 async IIFE 的 Promise）。
+            ...(speakerLabel !== undefined ? { speaker: speakerLabel } : {}),
             // T9（62.11 C10 提示词侧）：宿主 <host_rules> 段——ctx 与 C10 宿主
             // 工具同一形状（conversationId 恒非空：run 必然绑定会话）。缺省 /
             // null / 空串 = 不传（现状逐字节）。
@@ -6468,7 +6819,7 @@ export class Orchestrator {
             workspace: {
               path: workspacePath,
               entries: this.#deps.gateway.workspaceTopLevel(workspacePath),
-              toolchains: this.#toolchainPromptLines(),
+              toolchains: await this.#toolchainPromptLines(),
             },
             access: await this.#accessPromptInfo(identity),
             ...memorySections,
@@ -6555,15 +6906,25 @@ export class Orchestrator {
         // through the task host (buffered injects are flushed here). A steer
         // the engine really took in confirms its inject entry (审查 L4).
         const control = exec.control;
-        unsubscribeSteerConfirm = handle.onEvent((event) => {
+        unsubscribeSteerConfirm = handle.onEvent(async (event) => {
           if (event.type !== 'steer') return;
-          const shown = control.steerConfirmed(event.payload.text);
-          // The agent session saw the inject's source messages: a continuation's
-          // delta does not repeat them (P5 审查 #3).
-          if (agentRun === null) return;
-          for (const id of shown) {
-            const message = messages.getById(id);
-            if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
+          // The engine dispatches listeners synchronously and does not await
+          // them: this one reads the database, so it carries its own exit.
+          try {
+            const shown = await control.steerConfirmed(event.payload.text);
+            // The agent session saw the inject's source messages: a continuation's
+            // delta does not repeat them (P5 审查 #3).
+            if (agentRun === null) return;
+            for (const id of shown) {
+              const message = await messages.getById(id);
+              if (message !== null) agentRun.session.seen.ids.set(message.id, message.seq);
+            }
+          } catch (error) {
+            if (isDbClosedError(error)) return;
+            this.#deps.logger.warn(
+              { runId, error: error instanceof Error ? error.message : String(error) },
+              'confirming a steered task inject failed',
+            );
           }
         });
         control.attach(handle);
@@ -6601,15 +6962,24 @@ export class Orchestrator {
       // (status line / run detail / retry info) in step with what is being
       // used. The scheduler's concurrency slot stays on the start-time
       // provider — only the tail of this run changed.
-      const unsubscribeRouteSwitch = handle.onEvent((event) => {
+      const unsubscribeRouteSwitch = handle.onEvent(async (event) => {
         if (event.type !== 'route_switched') return;
-        const updated = this.#deps.runs.update(runId, {
-          provider: event.payload.provider,
-          model: event.payload.model,
-        });
-        this.#deps.publish('run.status', { run: updated });
+        // Same synchronous dispatch: keep the failure out of the emitter.
+        try {
+          const updated = await this.#deps.runs.update(runId, {
+            provider: event.payload.provider,
+            model: event.payload.model,
+          });
+          this.#deps.publish('run.status', { run: updated });
+        } catch (error) {
+          if (isDbClosedError(error)) return;
+          this.#deps.logger.warn(
+            { runId, error: error instanceof Error ? error.message : String(error) },
+            'recording a route switch failed',
+          );
+        }
       });
-      const unsubscribeInterim = this.#deliverInterimTexts(
+      const unsubscribeInterim = await this.#deliverInterimTexts(
         runId,
         batch,
         handle,
@@ -6617,20 +6987,29 @@ export class Orchestrator {
       );
       // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
       // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
-      // 记账失败不影响任务（tracker 内部吞掉异常）。
+      // 记账失败不影响任务（tracker 只吞同步异常，异步拒绝要在这里兜住）。
       const toolUsage =
         isTask && agentRun === null
           ? new ToolUsageTracker({
-              record: (entry) => {
-                this.#deps.usage.recordTool({
-                  runId,
-                  botId: batch.botId,
-                  conversationId: batch.conversationId,
-                  loopType: 'task',
-                  toolName: entry.toolName,
-                  callTokens: entry.callTokens,
-                  resultTokens: entry.resultTokens,
-                });
+              record: async (entry) => {
+                try {
+                  await this.#deps.usage.recordTool({
+                    runId,
+                    botId: batch.botId,
+                    conversationId: batch.conversationId,
+                    loopType: 'task',
+                    toolName: entry.toolName,
+                    callTokens: entry.callTokens,
+                    resultTokens: entry.resultTokens,
+                  });
+                } catch (error) {
+                  // The database closed under a background task (shutdown): silent.
+                  if (isDbClosedError(error)) return;
+                  this.#deps.logger.warn(
+                    { runId, error: error instanceof Error ? error.message : String(error) },
+                    'tool usage recording failed',
+                  );
+                }
               },
             })
           : null;
@@ -6668,9 +7047,9 @@ export class Orchestrator {
       if (
         agentSessionRowId !== null &&
         agentPromptSent &&
-        this.#agentSessionRowExists(agentSessionRowId)
+        (await this.#agentSessionRowExists(agentSessionRowId))
       ) {
-        this.#agentSessions.touch(agentSessionRowId, runId, this.#deps.clock.now());
+        await this.#agentSessions.touch(agentSessionRowId, runId, this.#deps.clock.now());
       }
 
       // D75 §6.1: a task's final text is its private result entry (settle
@@ -6681,8 +7060,8 @@ export class Orchestrator {
       // An earlier message of this run (send_message) may already have carried
       // some files: merge by path instead of dropping the whole set.
       const shownPaths = new Set<string>();
-      for (const id of runs.get(runId)?.outputMessageIds ?? []) {
-        const output = messages.getById(id);
+      for (const id of (await runs.get(runId))?.outputMessageIds ?? []) {
+        const output = await messages.getById(id);
         if (output === null || !('artifacts' in output.content)) continue;
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
       }
@@ -6699,8 +7078,8 @@ export class Orchestrator {
         const resolvedMentions =
           isTask || visibleText.trim().length === 0
             ? []
-            : this.#textMentionIds(batch.conversationId, visibleText, batch.botId);
-        const message = messages.append({
+            : await this.#textMentionIds(batch.conversationId, visibleText, batch.botId);
+        const message = await messages.append({
           conversationId: batch.conversationId,
           senderType: 'bot',
           senderBotId: batch.botId,
@@ -6718,13 +7097,13 @@ export class Orchestrator {
           ...(todoSource !== null ? { todoSource } : {}),
           ...(pendingArtifacts.length > 0 ? { artifacts: pendingArtifacts } : {}),
         });
-        this.#recordBotMessage(runId, message);
+        await this.#recordBotMessage(runId, message);
         // 最终回复以前完全没有 mention 钩子：正文 @ 了谁就等于没 @。这里补上与
         // send_message 相同的投递（episode 计数 / 断流器 / 投递全部走原逻辑）；
         // 返回的说明只对工具结果有意义，丢弃。异常不能让结算失败。
         if (resolvedMentions.length > 0) {
           try {
-            this.#episodes.mention(identity, resolvedMentions, message);
+            await this.#episodes.mention(identity, resolvedMentions, message);
           } catch (error) {
             this.#deps.logger.warn(
               { runId, err: error },
@@ -6739,7 +7118,7 @@ export class Orchestrator {
       const runProvider = this.#providerForRef(modelRef);
       const runModel = modelRef.slice(runProvider.length + 1);
       for (const usage of outcome.usage) {
-        this.#deps.usage.record({
+        await this.#deps.usage.record({
           runId,
           botId: batch.botId,
           conversationId: batch.conversationId,
@@ -6761,8 +7140,8 @@ export class Orchestrator {
       // 没做任何事（无模型 / 工具步骤、无已发消息）时挂 setup：设置卡完成后
       // 会整段重试原 run，中途失败的重放会重复中间说明与文件改动。
       const agentSetup =
-        agentId.length > 0 && outcome.status === 'failed' && !this.#runProducedWork(runId)
-          ? this.#agentFailureSetup(agentId, outcome.error?.code, outcome.error?.message)
+        agentId.length > 0 && outcome.status === 'failed' && !(await this.#runProducedWork(runId))
+          ? await this.#agentFailureSetup(agentId, outcome.error?.code, outcome.error?.message)
           : null;
 
       // 结算拆两段：可见部分（终态条目 / run 终态 / task.updated / 唤醒）立刻落地，
@@ -6793,7 +7172,12 @@ export class Orchestrator {
 
       if (isTask) {
         const settleStartedAt = this.#deps.clock.now();
-        const settleTail = settleVisible(settleStatus, settleError, settleSetup, settleResult);
+        const settleTail = await settleVisible(
+          settleStatus,
+          settleError,
+          settleSetup,
+          settleResult,
+        );
         const settleMs = this.#deps.clock.now() - settleStartedAt;
         // 收尾：子代理必须先死（写任务的子 run 只在父租约下写），影子快照在租约
         // 释放前拍完（下一个写者不能看到半截 diff）。两者都不影响已落地的终态。
@@ -6841,18 +7225,21 @@ export class Orchestrator {
           );
         }
         this.#fsState.release(runId);
-        settle(settleStatus, settleError, settleSetup, settleResult);
+        await settle(settleStatus, settleError, settleSetup, settleResult);
       }
 
       if (failedSetup) {
-        this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
+        await this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
         return;
       }
       // P07: a completed response registers its reflection job (dedupe
       // run:{runId}); D75 §7.2: so does a completed task. Background work —
       // failures never touch this run.
       // (A task stopped by the host meanwhile is not completed after all.)
-      if (outcome.status === 'completed' && (!isTask || runs.get(runId)?.status === 'completed')) {
+      if (
+        outcome.status === 'completed' &&
+        (!isTask || (await runs.get(runId))?.status === 'completed')
+      ) {
         // Reflection registration is best-effort background work: it runs after
         // settle() already wrote the terminal state, and runs.update has no
         // terminal-state guard — a throw here would let the outer catch flip
@@ -6862,7 +7249,7 @@ export class Orchestrator {
         // changes (dm 不进任何 Bot 域副作用).
         if (conv.type !== 'dm') {
           try {
-            this.#deps.memory?.registerReflection({
+            await this.#deps.memory?.registerReflection({
               runId,
               botId: batch.botId,
               conversationId: batch.conversationId,
@@ -6882,7 +7269,7 @@ export class Orchestrator {
           }
         }
       }
-      this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
+      await this.#maybeEnqueueCompaction(batch.conversationId, batch.botId);
     } catch (error) {
       this.#deps.logger.error({ runId, err: error }, isTask ? 'task run crashed' : 'turn crashed');
       // Thrown after the engine run started (e.g. while wiring it up): stop it
@@ -6896,7 +7283,7 @@ export class Orchestrator {
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       await this.#deps.workdirs.releaseRun(runId).catch(() => {});
       this.#fsState.release(runId);
-      settle('failed', error instanceof Error ? error.message : String(error));
+      await settle('failed', error instanceof Error ? error.message : String(error));
     } finally {
       // Early returns before the engine started (no-op once closed).
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
@@ -6908,12 +7295,12 @@ export class Orchestrator {
       } else {
         // Release first so the next turn is not blocked on the duplicate-reply scan.
         try {
-          this.#releaseTurnMailbox(runId, batch, handled);
+          await this.#releaseTurnMailbox(runId, batch, handled);
         } finally {
-          this.#recordTurnSpeech(runId, batch);
+          await this.#recordTurnSpeech(runId, batch);
         }
       }
-      this.#publishConversation(batch.conversationId);
+      await this.#publishConversation(batch.conversationId);
     }
   }
 
@@ -6936,8 +7323,8 @@ export class Orchestrator {
    * its trigger, and every trigger message is re-read — the latest edit, no
    * recalled message. The run row follows. Null = no trigger message is left.
    */
-  #absorbIntoTurn(runId: string, batch: TriggerBatch): TriggerBatch | null {
-    return this.#absorbFromMailbox(runId, batch)?.batch ?? null;
+  async #absorbIntoTurn(runId: string, batch: TriggerBatch): Promise<TriggerBatch | null> {
+    return (await this.#absorbFromMailbox(runId, batch))?.batch ?? null;
   }
 
   /**
@@ -6945,14 +7332,14 @@ export class Orchestrator {
    * Absorbs shareable interrupting batches (`isPreSendInterruptBatch`) only while
    * the turn still owns `#activeRuns` and its mailbox is running.
    */
-  #absorbPreSend(
+  async #absorbPreSend(
     runId: string,
     batch: TriggerBatch,
-  ): { batch: TriggerBatch; absorbed: TriggerBatch } | null {
+  ): Promise<{ batch: TriggerBatch; absorbed: TriggerBatch } | null> {
     const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
     if (mailbox === null || !mailbox.isRunning || !this.#activeRuns.has(runId)) return null;
     if (mailbox.peekShareable(batch, isPreSendInterruptBatch).length === 0) return null;
-    const res = this.#absorbFromMailbox(runId, batch, isPreSendInterruptBatch);
+    const res = await this.#absorbFromMailbox(runId, batch, isPreSendInterruptBatch);
     if (res === null || res.absorbed === null) return null;
     const active = this.#activeRuns.get(runId);
     if (active !== undefined) {
@@ -6966,11 +7353,11 @@ export class Orchestrator {
    * pre-send checks (`match` provided). Refreshes messages against the DB,
    * updates `runs` trigger/episode metadata and `#turnTaskHolds`.
    */
-  #absorbFromMailbox(
+  async #absorbFromMailbox(
     runId: string,
     batch: TriggerBatch,
     match?: (candidate: TriggerBatch) => boolean,
-  ): { batch: TriggerBatch; absorbed: TriggerBatch | null } | null {
+  ): Promise<{ batch: TriggerBatch; absorbed: TriggerBatch | null } | null> {
     const mailbox = this.#mailboxes.get(batch.botId, batch.conversationId);
     // Only batches that can share this turn (审查 M1 / M2: a delegated turn
     // absorbs nothing, a delegation is never absorbed, different @ chains
@@ -6990,33 +7377,47 @@ export class Orchestrator {
     const retried = new Set(
       batch.retryOf !== undefined ? batch.messages.map((message) => message.id) : [],
     );
-    const refreshMessage = (id: string): Message | null => {
-      const message = this.#deps.messages.getById(id);
+    const refreshMessage = async (id: string): Promise<Message | null> => {
+      const message = await this.#deps.messages.getById(id);
       if (message === null || retried.has(id)) return message;
-      return this.#consumedTaskEntry(message) ? null : message;
+      return (await this.#consumedTaskEntry(message)) ? null : message;
     };
+    // `refreshTriggerBatch` 是同步纯函数：先把候批里每条消息按 DB 现状刷新好，
+    // 再交给它一个同步查表（null = 已删 / 已被消费的终态条目）。
+    const prefetchBatch = async (
+      candidate: TriggerBatch,
+    ): Promise<(id: string) => Message | null> => {
+      const seen = new Map<string, Message | null>();
+      for (const part of triggerParts(candidate)) {
+        for (const message of part.messages) {
+          if (!seen.has(message.id)) seen.set(message.id, await refreshMessage(message.id));
+        }
+      }
+      return (id: string) => seen.get(id) ?? null;
+    };
+    const absorbedCandidate = match !== undefined ? mergeTriggerBatches(buffered) : null;
     const absorbed =
-      match !== undefined
-        ? refreshTriggerBatch(mergeTriggerBatches(buffered), refreshMessage)
+      absorbedCandidate !== null
+        ? refreshTriggerBatch(absorbedCandidate, await prefetchBatch(absorbedCandidate))
         : null;
     if (match !== undefined && absorbed === null) {
       return { batch, absorbed: null };
     }
     const merged = buffered.length > 0 ? mergeTriggerBatches([batch, ...buffered]) : batch;
-    const refreshed = refreshTriggerBatch(merged, refreshMessage);
+    const refreshed = refreshTriggerBatch(merged, await prefetchBatch(merged));
     if (refreshed === null) return null;
     const before = batch.messages.map((message) => message.id).join(',');
     const after = refreshed.messages.map((message) => message.id).join(',');
     // An absorbed @-mention trigger binds the turn to its episode at its hop
     // (审查 M1): without it the turn's own mentions would open a new episode
     // and dodge its breaker.
-    const stored = this.#deps.runs.get(runId);
+    const stored = await this.#deps.runs.get(runId);
     const episodeChanged =
       refreshed.episode !== undefined &&
       (stored?.episodeId !== refreshed.episode.id ||
         (stored.episodeHop ?? 0) < refreshed.episode.hop);
     if (buffered.length > 0 || before !== after || episodeChanged) {
-      const run = this.#deps.runs.setTrigger(runId, {
+      const run = await this.#deps.runs.setTrigger(runId, {
         reason: refreshed.reason,
         messageIds: refreshed.messages.map((message) => message.id),
         parts: storedTriggerParts(refreshed),
@@ -7042,11 +7443,11 @@ export class Orchestrator {
   }
 
   /** A terminal task entry whose task's result was consumed already. */
-  #consumedTaskEntry(message: Message): boolean {
+  async #consumedTaskEntry(message: Message): Promise<boolean> {
     if (message.kind !== 'task_event' || message.taskId === null) return false;
     const phase = (message.content as TaskEventContent).phase;
     if (phase !== 'result' && phase !== 'failure') return false;
-    return (this.#deps.runs.get(message.taskId)?.resultConsumedAt ?? null) !== null;
+    return ((await this.#deps.runs.get(message.taskId))?.resultConsumedAt ?? null) !== null;
   }
 
   /**
@@ -7063,17 +7464,17 @@ export class Orchestrator {
    * interrupted leaves its results unconsumed: the reconciliation re-delivers
    * them (at-least-once). A crash before this point does the same.
    */
-  #releaseTurnMailbox(runId: string, batch: TriggerBatch, handled: boolean): void {
+  async #releaseTurnMailbox(runId: string, batch: TriggerBatch, handled: boolean): Promise<void> {
     this.#turnTaskHolds.delete(runId);
     const taskIds = new Set<string>();
     for (const message of batch.messages) {
       if (message.kind === 'task_event' && message.taskId !== null) taskIds.add(message.taskId);
     }
-    const status = this.#deps.runs.get(runId)?.status;
+    const status = (await this.#deps.runs.get(runId))?.status;
     const consume = handled && (status === 'completed' || status === 'failed');
     if (taskIds.size > 0 && consume) {
       try {
-        this.#taskHost.markConsumed(taskIds);
+        await this.#taskHost.markConsumed(taskIds);
       } catch (error) {
         this.#deps.logger.warn(
           { error: error instanceof Error ? error.message : String(error) },
@@ -7083,7 +7484,7 @@ export class Orchestrator {
     }
     const mailbox = this.#mailboxes.for(batch.botId, batch.conversationId);
     try {
-      mailbox.release();
+      await mailbox.release();
     } catch (error) {
       // The next turn could not be created (db closing): its batches are lost
       // to this process; task results among them are re-delivered by the
@@ -7094,10 +7495,10 @@ export class Orchestrator {
       );
     }
     // A project turn waiting for this mailbox to free up delivers now (BR-P05-002).
-    this.#projectTurns.onMailboxIdle(batch.botId, batch.conversationId);
+    await this.#projectTurns.onMailboxIdle(batch.botId, batch.conversationId);
     // D71：B 的私聊邮箱空了——排队中的委派（若有）可以投递了。
     try {
-      this.#delegationHost.onMailboxIdle(batch.botId, batch.conversationId);
+      await this.#delegationHost.onMailboxIdle(batch.botId, batch.conversationId);
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
@@ -7107,25 +7508,25 @@ export class Orchestrator {
   }
 
   /** The bot is the direct conversation's bot or still a member of the group. */
-  #botInConversation(
+  async #botInConversation(
     conversation: { id: string; directBotId: string | null },
     botId: string,
-  ): boolean {
+  ): Promise<boolean> {
     return (
       conversation.directBotId === botId ||
-      this.#deps.conversations.memberBotIds(conversation.id).includes(botId)
+      (await this.#deps.conversations.memberBotIds(conversation.id)).includes(botId)
     );
   }
 
-  #agentSessionRowExists(rowId: string): boolean {
-    return this.#agentSessions.getById(rowId) !== null;
+  async #agentSessionRowExists(rowId: string): Promise<boolean> {
+    return (await this.#agentSessions.getById(rowId)) !== null;
   }
 
   /**
    * Upserts the (Bot, conversation, Agent, task) session row once the session
    * exists (P5; D75 §8.5 — `taskId` null for a non-task run).
    */
-  #recordAgentSession(input: {
+  async #recordAgentSession(input: {
     rowId: string;
     botId: string;
     conversationId: string;
@@ -7135,25 +7536,25 @@ export class Orchestrator {
     fingerprint: string;
     runId: string;
     mode: AgentSessionMode;
-  }): void {
+  }): Promise<void> {
     try {
       // Deleted meanwhile (conversation / bot / membership): no row (审查 #13),
       // and the session opened meanwhile is deleted too — the cascade ran
       // before it existed (第三轮 #9). It belongs to the run right now: the
       // engine deletes it on release and sends no prompt.
-      const conversation = this.#deps.conversations.get(input.conversationId);
-      const bot = this.#deps.bots.get(input.botId);
+      const conversation = await this.#deps.conversations.get(input.conversationId);
+      const bot = await this.#deps.bots.get(input.botId);
       if (
         conversation === null ||
         bot === null ||
         bot.status !== 'active' ||
         // Removed from the group meanwhile (复审 #7): the cascade already ran.
-        !this.#botInConversation(conversation, input.botId)
+        !(await this.#botInConversation(conversation, input.botId))
       ) {
         this.#discardAgentSession({ ...input, id: input.rowId }, true);
         return;
       }
-      const previous = this.#agentSessions.get(
+      const previous = await this.#agentSessions.get(
         input.botId,
         input.conversationId,
         input.agentId,
@@ -7165,7 +7566,7 @@ export class Orchestrator {
       if (previous !== null && previous.agentSessionId !== input.agentSessionId) {
         this.#agentSessionSeen.delete(previous.id);
       }
-      this.#agentSessions.upsert({
+      await this.#agentSessions.upsert({
         id: input.rowId,
         botId: input.botId,
         conversationId: input.conversationId,
@@ -7190,24 +7591,24 @@ export class Orchestrator {
   }
 
   /** W2 ledger rows of one run for the digest; [] without a ledger / on error. */
-  #effectsFor(runId: string): ToolEffect[] {
+  async #effectsFor(runId: string): Promise<ToolEffect[]> {
     try {
-      return this.#deps.effects?.listForRun(runId) ?? [];
+      return (await this.#deps.effects?.listForRun(runId)) ?? [];
     } catch {
       return [];
     }
   }
 
   /** `continues_task_id` replay of a task (D75 §7.1, D56 budget). */
-  #taskContinuation(brief: TaskBrief): ContinuationPlan | null {
+  async #taskContinuation(brief: TaskBrief): Promise<ContinuationPlan | null> {
     if (brief.continuesTaskId === null) return null;
-    const source = this.#deps.runs.get(brief.continuesTaskId);
+    const source = await this.#deps.runs.get(brief.continuesTaskId);
     if (source === null) return null;
     const segment = buildTaskReplaySegment({
       source,
-      steps: this.#deps.runs.stepsFor(source.id),
+      steps: await this.#deps.runs.stepsFor(source.id),
       timeZone: this.#deps.timeZone,
-      effects: this.#effectsFor(source.id),
+      effects: await this.#effectsFor(source.id),
     });
     return segment.length > 0 ? { continuedFromRunIds: [source.id], segment } : null;
   }
@@ -7219,12 +7620,12 @@ export class Orchestrator {
    * front of the brief), so a reused external-agent session — which only gets
    * the conversation delta and the trigger — sees it too. '' = none.
    */
-  #effectsBeforeInterrupt(brief: TaskBrief): string {
+  async #effectsBeforeInterrupt(brief: TaskBrief): Promise<string> {
     if (brief.continuesTaskId === null || this.#deps.effects === undefined) return '';
     try {
-      const source = this.#deps.runs.get(brief.continuesTaskId);
+      const source = await this.#deps.runs.get(brief.continuesTaskId);
       if (source === null || source.status === 'completed') return '';
-      return buildEffectsBeforeInterruptSegment(this.#deps.effects.listForTask(source.id));
+      return buildEffectsBeforeInterruptSegment(await this.#deps.effects.listForTask(source.id));
     } catch {
       return '';
     }
@@ -7403,7 +7804,7 @@ export class Orchestrator {
    * 通过后把 `connect-app` 需求写进本 run 的 `setupHit`（工具随即返回 SETUP_REQUIRED，既有链路中断
    * run 并出连接卡）。Bot 没有任何可请求的目标时不提供（工具集不变）。
    */
-  #appToolFacade(
+  async #appToolFacade(
     setupHit: { requirement: SetupRequirement | null },
     selectedServerIds: string[],
     unavailable: McpUnavailableServer[],
@@ -7412,15 +7813,15 @@ export class Orchestrator {
     identity: RunIdentity,
     extraPluginIds: ReadonlySet<string>,
     projectInstanceIds: ReadonlySet<string> = EMPTY_PROJECT_CONNECTIONS.mcp,
-  ): AppToolFacade | undefined {
+  ): Promise<AppToolFacade | undefined> {
     const mcp = this.#deps.mcp;
     const connectedApps = this.#deps.connectedApps ?? null;
     const candidates =
       mcp == null
         ? []
-        : mcp
-            .serversForBot(selectedServerIds, extraPluginIds, projectInstanceIds)
-            .filter((server) => server.auth === 'oauth');
+        : (await mcp.serversForBot(selectedServerIds, extraPluginIds, projectInstanceIds)).filter(
+            (server) => server.auth === 'oauth',
+          );
     const localConnectors = this.#localConnectorFacade(setupHit, identity);
     if (
       candidates.length === 0 &&
@@ -7465,10 +7866,10 @@ export class Orchestrator {
       unavailable.some((entry) => entry.connectionId === view.connection.id);
     return {
       ...(localConnectors !== undefined ? { localConnectors } : {}),
-      requestConnection: (input) => {
+      requestConnection: async (input) => {
         // 1) A catalog connector the bot has no (usable) connection for.
         if (input.connector !== undefined) {
-          const entry = connectedApps?.entryBySlug(input.connector) ?? null;
+          const entry = (await connectedApps?.entryBySlug(input.connector)) ?? null;
           if (entry === null) {
             return {
               ok: false,
@@ -7477,7 +7878,7 @@ export class Orchestrator {
           }
           // D105 P2 §3.4：未启用插件的连接器不给发起连接（连了也对该 Bot 不可见）。
           const entryOwner =
-            connectedApps?.pluginOwnerOfEntry?.(connectorMetaOf(entry).slug) ?? null;
+            (await connectedApps?.pluginOwnerOfEntry?.(connectorMetaOf(entry).slug)) ?? null;
           if (entryOwner !== null && !extraPluginIds.has(entryOwner)) {
             return {
               ok: false,
@@ -7525,7 +7926,8 @@ export class Orchestrator {
         const hit = unavailable.find((entry) => entry.serverId === server.id);
         // D91: no run-start listing any more — without a live auth failure the connection row's
         // state says why (never connected / needs more scope / otherwise expired).
-        const rowStatus = connectedApps?.connectionStatus(customConnectionId(server.id)) ?? null;
+        const rowStatus =
+          (await connectedApps?.connectionStatus(customConnectionId(server.id))) ?? null;
         setupHit.requirement = {
           kind: 'connect-app',
           target: { kind: 'custom', serverId: server.id },
@@ -7559,16 +7961,16 @@ export class Orchestrator {
     const requests = this.#deps.pluginInstall;
     if (requests === undefined) return undefined;
     return {
-      search: (query) => requests.search(query),
-      request: (input) => {
-        const result = requests.request(input, {
+      search: async (query) => requests.search(query),
+      request: async (input) => {
+        const result = await requests.request(input, {
           botId: identity.botId,
           conversationId: identity.conversationId,
           runId: identity.runId,
         });
-        if (!result.ok) return Promise.resolve(result);
+        if (!result.ok) return result;
         setupHit.requirement = result.requirement;
-        return Promise.resolve({ ok: true as const });
+        return { ok: true as const };
       },
     };
   }
@@ -7641,14 +8043,14 @@ export class Orchestrator {
     projectAccountIds: ReadonlySet<string> = EMPTY_PROJECT_CONNECTIONS.mail,
   ): MailSetupFacade {
     return {
-      requestSetup: (input) => {
+      requestSetup: async (input) => {
         // P2 §3.5：可见账号与工具注册 / <mail_accounts> 段同口径——属主插件未启用的
         // 实例账号不算「已有绑定」，Bot 仍可请求添加邮箱。
         const bound =
           identity.botId === null
             ? []
             : visibleMailAccounts(
-                this.#deps.mail?.accountsForBot(identity.botId, projectAccountIds) ?? [],
+                (await this.#deps.mail?.accountsForBot(identity.botId, projectAccountIds)) ?? [],
                 extraPluginIds,
               );
         const decided = decideMailSetupRequest({
@@ -7684,12 +8086,12 @@ export class Orchestrator {
   }
 
   /** Records a bot message as run output, publishes it and refreshes the conversation view. */
-  #recordBotMessage(runId: string, message: Message): void {
-    const current = this.#deps.runs.get(runId);
-    this.#deps.runs.update(runId, {
+  async #recordBotMessage(runId: string, message: Message): Promise<void> {
+    const current = await this.#deps.runs.get(runId);
+    await this.#deps.runs.update(runId, {
       outputMessageIds: [...(current?.outputMessageIds ?? []), message.id],
     });
-    this.#publishMessageCreated(message);
+    await this.#publishMessageCreated(message);
   }
 
   /**
@@ -7697,23 +8099,23 @@ export class Orchestrator {
    * 空，对话里可见的是任务卡、委托药丸或任务卡上的注入行——「有没有回应」要把它算上，
    * 否则项目组会把这一轮当成沉默，让负责人再答一遍。
    */
-  #startedAsyncWork(runId: string): boolean {
+  async #startedAsyncWork(runId: string): Promise<boolean> {
     return (
-      this.#deps.runs.hasTasksOriginatingFrom([runId]) ||
-      this.#deps.delegations.hasFromRun(runId) ||
+      (await this.#deps.runs.hasTasksOriginatingFrom([runId])) ||
+      (await this.#deps.delegations.hasFromRun(runId)) ||
       this.#taskHost.deliveredInjectFrom(runId) ||
       // 对话轮只发了一张提问卡就结束：卡片是可见产出，项目组不能当成沉默
       // 让负责人再答一遍。
-      this.#deps.messages.hasSystemEventFromRun(runId, CONVERSATION_QUESTION_EVENT)
+      (await this.#deps.messages.hasSystemEventFromRun(runId, CONVERSATION_QUESTION_EVENT))
     );
   }
 
   /** Emits per-turn speech observability log + `run_steps` `speech` event. */
-  #recordTurnSpeech(runId: string, batch: TriggerBatch): void {
+  async #recordTurnSpeech(runId: string, batch: TriggerBatch): Promise<void> {
     const speech = this.#turnSpeech.get(runId);
     if (speech === undefined) return;
     try {
-      const run = this.#deps.runs.get(runId);
+      const run = await this.#deps.runs.get(runId);
       if (run === null) return;
       const visibleMessagesCount = run.outputMessageIds.length;
       const userMessageIds = Array.from(
@@ -7728,16 +8130,16 @@ export class Orchestrator {
         !edited &&
         visibleMessagesCount > 0 &&
         userMessageIds.length > 0 &&
-        this.#deps.runs.hasRepliedTurnForUserMessage(
+        (await this.#deps.runs.hasRepliedTurnForUserMessage(
           batch.conversationId,
           batch.botId,
           userMessageIds,
           runId,
-        );
+        ));
       const metrics = computeSpeechRunMetrics({
         visibleMessagesCount,
         hasRepliedDuplicate,
-        startedAsyncWork: this.#startedAsyncWork(runId),
+        startedAsyncWork: await this.#startedAsyncWork(runId),
         toolUseMessages: speech.toolUseMessages,
         toolUseWithText: speech.toolUseWithText,
         startedAt: speech.startedAt,
@@ -7754,7 +8156,7 @@ export class Orchestrator {
         },
         'turn speech metrics',
       );
-      this.#deps.runs.appendStep({
+      await this.#deps.runs.appendStep({
         runId,
         type: 'system',
         payload: { event: 'speech', ...metrics },
@@ -7774,13 +8176,13 @@ export class Orchestrator {
    * （附件在其后 attach，无重发事件）——直接发布会让实时通道的附件消息
    * 渲染成空气泡，重开对话才可见。发布前按 id 重读带附件的完整消息。
    */
-  #publishMessageCreated(message: Message): void {
-    const full = this.#deps.messages.getById(message.id) ?? message;
+  async #publishMessageCreated(message: Message): Promise<void> {
+    const full = (await this.#deps.messages.getById(message.id)) ?? message;
     this.#deps.publish('message.created', {
       conversationId: full.conversationId,
       message: full,
     });
-    this.#publishConversation(full.conversationId);
+    await this.#publishConversation(full.conversationId);
   }
 
   /**
@@ -7792,32 +8194,33 @@ export class Orchestrator {
    * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
    */
-  #deliverInterimTexts(
+  async #deliverInterimTexts(
     runId: string,
     batch: TriggerBatch,
     handle: RunHandle,
     /** 非空 = 任务轮：状态走任务卡，不写对话轮 narration。 */
     taskId: string | null = null,
-  ): () => void {
+  ): Promise<() => void> {
     const texts = createInterimTexts();
     const format = (raw: string): string =>
       formatNarrationText(raw, (value) => this.#deps.secrets.redact(value), NARRATION_MAX_CHARS);
-    const deliverStatus = (raw: string): void => {
+    const deliverStatus = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0) return;
-      this.#taskHost.recordStatus(taskId!, text);
+      await this.#taskHost.recordStatus(taskId!, text);
       this.#deps.publish('run.progress', {
         runId,
         conversationId: batch.conversationId,
         text,
       });
     };
-    let lastNarration = taskId === null ? (this.#deps.runs.get(runId)?.lastProgress ?? null) : null;
-    const deliverTurnNarration = (raw: string): void => {
+    let lastNarration =
+      taskId === null ? ((await this.#deps.runs.get(runId))?.lastProgress ?? null) : null;
+    const deliverTurnNarration = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0 || text === lastNarration) return;
       lastNarration = text;
-      this.#deps.runs.update(runId, { lastProgress: text });
+      await this.#deps.runs.update(runId, { lastProgress: text });
       this.#deps.publish('run.progress', {
         runId,
         conversationId: batch.conversationId,
@@ -7828,27 +8231,37 @@ export class Orchestrator {
         speech.firstStatusAt = this.#deps.clock.now();
       }
     };
-    const show = (raw: string): void => {
-      if (taskId !== null) deliverStatus(raw);
-      else deliverTurnNarration(raw);
+    const show = async (raw: string): Promise<void> => {
+      if (taskId !== null) await deliverStatus(raw);
+      else await deliverTurnNarration(raw);
     };
-    return handle.onEvent((event) => {
-      if (event.type === 'assistant_preamble') {
-        const text = texts.preamble(event.payload.text);
-        if (text !== null) show(text);
-        return;
-      }
-      if (event.type !== 'assistant') return;
-      const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
-      if (taskId === null && stopReason === 'toolUse') {
-        const speech = this.#turnSpeech.get(runId);
-        if (speech !== undefined) {
-          speech.toolUseMessages += 1;
-          if ((text ?? '').trim().length > 0) speech.toolUseWithText += 1;
+    return handle.onEvent(async (event) => {
+      // Synchronous engine dispatch: a failing narration write must not become
+      // an unhandled rejection (a closed database while shutting down is fine).
+      try {
+        if (event.type === 'assistant_preamble') {
+          const text = texts.preamble(event.payload.text);
+          if (text !== null) await show(text);
+          return;
         }
+        if (event.type !== 'assistant') return;
+        const { text, stopReason } = event.payload as { text?: string; stopReason?: string };
+        if (taskId === null && stopReason === 'toolUse') {
+          const speech = this.#turnSpeech.get(runId);
+          if (speech !== undefined) {
+            speech.toolUseMessages += 1;
+            if ((text ?? '').trim().length > 0) speech.toolUseWithText += 1;
+          }
+        }
+        const next = texts.messageEnd(text ?? '', stopReason);
+        if (next !== null) await show(next);
+      } catch (error) {
+        if (isDbClosedError(error)) return;
+        this.#deps.logger.warn(
+          { runId, error: error instanceof Error ? error.message : String(error) },
+          'delivering interim narration failed',
+        );
       }
-      const next = texts.messageEnd(text ?? '', stopReason);
-      if (next !== null) show(next);
     });
   }
   /** Persists engine events as (redacted) run steps. */
@@ -7871,16 +8284,16 @@ export class Orchestrator {
     clearToolOutputSpill(workspacePathFor(this.#deps.paths, botId, conversationId), runId);
   }
 
-  #settleRun(
+  async #settleRun(
     runId: string,
     status: Run['status'],
     error: string | null,
     setup?: SetupRequirement,
-  ): Run {
-    const existing = this.#deps.runs.get(runId);
+  ): Promise<Run> {
+    const existing = await this.#deps.runs.get(runId);
     // 对话轮的 last_progress 只服务运行中的状态行。终态后清掉，避免被任务进度读到。
     const clearTurnNarration = existing?.loopType === 'turn';
-    const run = this.#deps.runs.update(runId, {
+    const run = await this.#deps.runs.update(runId, {
       status,
       ...(error !== null ? { error } : {}),
       ...(setup !== undefined ? { setup } : {}),
@@ -7889,22 +8302,24 @@ export class Orchestrator {
     if (isTerminal(status)) {
       // Once-grants die with the run; pending approvals (if any survived)
       // must not dangle.
-      this.#deps.grants.expireForRun(runId);
+      await this.#deps.grants.expireForRun(runId);
       // D140-3：task / once 的网络放行随 run 结束失效（与 once 授权同位置）。
-      this.#deps.taint?.expireNetworkForRun(runId);
-      this.#deps.approvals.cancelPendingForRun(runId);
+      await this.#deps.taint?.expireNetworkForRun(runId);
+      await this.#deps.approvals.cancelPendingForRun(runId);
       this.#clearToolOutputSpill(runId, run.botId, run.conversationId);
     }
     this.#deps.publish('run.status', { run });
+    // 本轮自己的任务清单只为它的 tool 调用期间的同步守卫服务：结算即释放。
+    if (isTerminal(status) && run.loopType !== 'task') this.#tasksByOrigin.delete(run.id);
     // Group turns advance on any terminal state (cancelled/failed included)
     // of a supervisor turn — never on a task (D75 design 30 §6.2).
-    if (isTerminal(status) && run.loopType === 'turn') this.#projectTurns.onRunSettled(run);
+    if (isTerminal(status) && run.loopType === 'turn') await this.#projectTurns.onRunSettled(run);
     // D90: a todo's dispatched turn (or the turn relaying its tasks' results) delivers the todo.
-    if (isTerminal(status) && run.loopType === 'turn') this.#trackTodoDelivery(run);
+    if (isTerminal(status) && run.loopType === 'turn') await this.#trackTodoDelivery(run);
     // D71：被委派 run 的终态 → A 侧结果卡 + follow-up（按 run_id 匹配）。
     if (isTerminal(status)) {
       try {
-        this.#delegationHost.onRunSettled(run);
+        await this.#delegationHost.onRunSettled(run);
       } catch (error) {
         this.#deps.logger.warn(
           { runId, error: error instanceof Error ? error.message : String(error) },
@@ -7915,11 +8330,11 @@ export class Orchestrator {
     return run;
   }
 
-  #latestRunId(conversationId: string, botId: string | null): string | null {
+  async #latestRunId(conversationId: string, botId: string | null): Promise<string | null> {
     if (botId === null) return null;
-    const run = this.#deps.runs
-      .listByConversation(conversationId, 5)
-      .find((r) => r.botId === botId);
+    const run = (await this.#deps.runs.listByConversation(conversationId, 5)).find(
+      (r) => r.botId === botId,
+    );
     return run?.id ?? null;
   }
 
@@ -7933,23 +8348,39 @@ export class Orchestrator {
    * 单飞：只挡「本对话已有 pending/running 压缩 job/run」，**不**阻塞新 turn；
    * 压缩中 turn 读旧摘要，落库靠 `end_seq > marker` 事务幂等收敛。
    */
-  #maybeEnqueueCompaction(conversationId: string, botId: string): void {
-    const conv = this.#deps.conversations.get(conversationId);
+  async #maybeEnqueueCompaction(conversationId: string, botId: string): Promise<void> {
+    const conv = await this.#deps.conversations.get(conversationId);
     if (!conv) return;
     // dm 会话没有 Bot 参与回合，压缩对 dm 无意义（与旧摘要一致）。
     if (conv.type === 'dm') return;
-    const settings = this.#deps.settings.get();
+    const settings = await this.#deps.settings.get();
     // enabled=false = 停触发；已有 marker / summary 继续生效（P2 起不回落窗口）。
     if (!settings.conversationCompactionEnabled) return;
-    const rounds = this.#deps.messages.countRoundsSince(conv.id, conv.summaryUptoSeq);
+    const rounds = await this.#deps.messages.countRoundsSince(conv.id, conv.summaryUptoSeq);
     const maxRounds = settings.conversationCompactionMaxRounds;
     // 轮数已达标就不再解析 usage：providers.list()（模型目录）不是免费操作，
     // 而占比重算不会改变 already-due 的结论。
-    let usage: ReturnType<UsageService['usageForRun']> = null;
+    let usage: RunUsageTotals | null = null;
     if (rounds < maxRounds) {
-      const turnRunId = this.#deps.runs.listByBotInConversation(conv.id, botId, ['turn'], 1)[0]?.id;
+      const turnRunId = (
+        await this.#deps.runs.listByBotInConversation(conv.id, botId, ['turn'], 1)
+      )[0]?.id;
       if (turnRunId !== undefined) {
-        usage = this.#deps.usage.usageForRun(turnRunId, this.#deps.resolveContextWindow);
+        // `usageForRun` 的窗口解析回参是同步的（P1B 冻结），而模型目录查询是异步的：
+        // 让同步回参把「最近一次主循环调用的 provider/model」带出来，再用同一口径异步
+        // 查窗口、补回 totals——账本只查一次，窗口语义不变（查不到 / ≤0 仍为 null）。
+        // 回参同步，回调调用点无 CFA 信息：用数组承载，读回时保持 `| undefined` 形状。
+        const captured: Array<{ provider: string; model: string }> = [];
+        usage = await this.#deps.usage.usageForRun(turnRunId, (provider, model) => {
+          captured.push({ provider, model });
+          return null;
+        });
+        const pair: { provider: string; model: string } | undefined = captured[0];
+        if (usage !== null && pair !== undefined) {
+          const window =
+            (await this.#deps.resolveContextWindow?.(pair.provider, pair.model)) ?? null;
+          usage = { ...usage, contextWindow: window !== null && window > 0 ? window : null };
+        }
       }
     }
     const due = shouldCompact({
@@ -7961,15 +8392,15 @@ export class Orchestrator {
     });
     if (!due) return;
     const dedupeKey = `conversation_compaction:${conv.id}`;
-    if (this.#deps.jobs.activeByDedupeKey(dedupeKey) !== null) return;
+    if ((await this.#deps.jobs.activeByDedupeKey(dedupeKey)) !== null) return;
     if (
-      this.#deps.runs
-        .listActiveByConversation(conv.id)
-        .some((active) => active.loopType === 'conversation_compaction')
+      (await this.#deps.runs.listActiveByConversation(conv.id)).some(
+        (active) => active.loopType === 'conversation_compaction',
+      )
     ) {
       return;
     }
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'conversation_compaction',
       conversationId: conv.id,
       botId,
@@ -8039,17 +8470,17 @@ export class Orchestrator {
    * `interleaved` marks for files a parallel task also changed) is back on
    * the task detail page.
    */
-  #describeTaskCwd(
+  async #describeTaskCwd(
     task: Run,
     withChanges: boolean,
-  ): { kind: 'workdir' | 'workspace'; changes: TaskChanges | null } {
+  ): Promise<{ kind: 'workdir' | 'workspace'; changes: TaskChanges | null }> {
     const workspace =
       task.botId !== null && task.conversationId !== null
         ? workspacePathFor(this.#deps.paths, task.botId, task.conversationId)
         : null;
     const kind = task.taskCwd !== null && task.taskCwd !== workspace ? 'workdir' : 'workspace';
     if (!withChanges || kind !== 'workdir') return { kind, changes: null };
-    const change = this.#deps.workdirs.changesOf(task.id);
+    const change = await this.#deps.workdirs.changesOf(task.id);
     if (change === null) return { kind, changes: null };
     const files = change.files.slice(0, TASK_CHANGES_FILES_MAX);
     return {
@@ -8070,8 +8501,8 @@ export class Orchestrator {
     };
   }
 
-  #publishConversation(conversationId: string): void {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #publishConversation(conversationId: string): Promise<void> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation) {
       this.#deps.publish('conversation.updated', { conversation });
     }

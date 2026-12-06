@@ -21,7 +21,8 @@ import {
 } from '@kepcup/shared';
 import type { RunIdentity } from '../agent/types.js';
 import type { CoreLogger } from '../infra/logger.js';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
+import { sqlJsonText } from '../domain/dialect.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -70,7 +71,7 @@ import {
  */
 
 export interface HandoverHostDeps {
-  db: SqliteDatabase;
+  db: Database;
   logger: CoreLogger;
   bots: BotsService;
   conversations: ConversationsService;
@@ -78,10 +79,10 @@ export interface HandoverHostDeps {
   approvals: ApprovalsService;
   registry: HandoverRegistry;
   store: HandoverStore;
-  /** 可用对话模型（与 Bot 详情模型下拉同源）。 */
-  modelOptions(): ChatModelOption[];
+  /** 可用对话模型（与 Bot 详情模型下拉同源）。Async: the source reads the provider settings. */
+  modelOptions(): Promise<ChatModelOption[]>;
   /** Profile 写入（同 `bots.update`：写库 + `bot.updated`）。 */
-  updateProfile(botId: string, mutate: (profile: BotProfile) => BotProfile): Bot;
+  updateProfile(botId: string, mutate: (profile: BotProfile) => BotProfile): Promise<Bot>;
   /** 外部智能体的可选性与默认权限档（新建目标「与来源相同」时用）。 */
   agents: HandoverAgentPolicy;
   /** 新建目标的例行事项（D80）；缺省 = 不支持。 */
@@ -96,16 +97,21 @@ export interface HandoverHostDeps {
    * 一次（多次中断而 failed 的不再无限重登）。
    */
   jobs: {
-    enqueue(input: EnqueueJobInput): string;
-    activeByDedupeKey(dedupeKey: string): JobRow | null;
-    latestByDedupeKey(dedupeKey: string): JobRow | null;
+    enqueue(input: EnqueueJobInput): Promise<string>;
+    activeByDedupeKey(dedupeKey: string): Promise<JobRow | null>;
+    latestByDedupeKey(dedupeKey: string): Promise<JobRow | null>;
   };
   /**
    * P2 退役提示：来源名下的知识类资产总数（active 记忆、Wiki 页、私有技能、组件）；缺省 =
-   * 不统计（提示里不列）。
+   * 不统计（提示里不列）。Async: 记忆 / 技能 / 组件的计数都读库。
    */
   assetCounts?:
-    | ((botId: string) => { memory: number; wikiPages: number; skills: number; widgets: number })
+    | ((botId: string) => Promise<{
+        memory: number;
+        wikiPages: number;
+        skills: number;
+        widgets: number;
+      }>)
     | undefined;
   /**
    * P2 后台复制的残留（暂存目录、Wiki 落盘清单）：移交结束时丢弃、启动时清扫不再执行中的。
@@ -125,7 +131,7 @@ export interface HandoverHostDeps {
     event: string,
     text: string,
     options: { internal?: boolean },
-  ): void;
+  ): void | Promise<void>;
 }
 
 /** Host-internal item keys recorded next to the asset items. */
@@ -206,9 +212,9 @@ export class HandoverHost implements HandoverToolFacade {
 
   // --- tool facade -----------------------------------------------------------
 
-  modelOptions(): ChatModelOption[] {
+  async modelOptions(): Promise<ChatModelOption[]> {
     try {
-      return this.#deps.modelOptions();
+      return await this.#deps.modelOptions();
     } catch (error) {
       this.#deps.logger.warn({ error: errorText(error) }, 'handover model options failed');
       return [];
@@ -230,21 +236,21 @@ export class HandoverHost implements HandoverToolFacade {
    * 发起方：对话里的一个 active Bot。管家可以以任何 Bot 为来源；普通 Bot 只能是自己
    * （由 inspect / propose 分别校验）。
    */
-  #assertInitiator(
+  async #assertInitiator(
     identity: RunIdentity,
-  ): { botId: string; conversationId: string; butler: boolean } | string {
+  ): Promise<{ botId: string; conversationId: string; butler: boolean } | string> {
     const { botId, conversationId } = identity;
     if (botId === null || conversationId === null) return '当前执行没有对话上下文，无法发起移交';
-    const bot = this.#deps.bots.get(botId);
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null || bot.status !== 'active') return '发起方 Bot 不存在或已删除';
     return { botId, conversationId, butler: bot.systemRole === 'butler' };
   }
 
-  inspect(
+  async inspect(
     identity: RunIdentity,
     input: { botId: string; memoryQuery?: string | undefined; wikiQuery?: string | undefined },
-  ): { ok: true; inspection: HandoverInspection } | { ok: false; message: string } {
-    const initiator = this.#assertInitiator(identity);
+  ): Promise<{ ok: true; inspection: HandoverInspection } | { ok: false; message: string }> {
+    const initiator = await this.#assertInitiator(identity);
     if (typeof initiator === 'string') return { ok: false, message: initiator };
     const botId = input.botId.length > 0 ? input.botId : initiator.botId;
     if (!initiator.butler && botId !== initiator.botId) {
@@ -254,7 +260,7 @@ export class HandoverHost implements HandoverToolFacade {
           '你只能盘点自己名下的资产（bot_id 填你自己或不填）；其他 Bot 的资产由它自己或管家处理',
       };
     }
-    const bot = this.#deps.bots.get(botId);
+    const bot = await this.#deps.bots.get(botId);
     if (bot === null || bot.status !== 'active') {
       return {
         ok: false,
@@ -266,13 +272,14 @@ export class HandoverHost implements HandoverToolFacade {
     // 项目组里盘点：敏感记忆不作候选（同检索的项目组过滤，passesFilters）——候选内容会进项目组的
     // 上下文。
     const isProject =
-      projectScopeOf(this.#deps.conversations.get(initiator.conversationId)) !== null;
-    const entries = this.#deps.registry
-      .inventory(bot.id, {
+      projectScopeOf(await this.#deps.conversations.get(initiator.conversationId)) !== null;
+    const entries = (
+      await this.#deps.registry.inventory(bot.id, {
         memoryQuery: memoryQuery.length > 0 ? memoryQuery : undefined,
         excludeSensitiveMemory: isProject,
         wikiQuery: wikiQuery.length > 0 ? wikiQuery : undefined,
       })
+    )
       // DEV-020：模型条目只给管家（普通 Bot 不能改接手方的模型）。
       .filter((entry) => initiator.butler || entry.type !== 'model');
     return {
@@ -285,18 +292,21 @@ export class HandoverHost implements HandoverToolFacade {
           responsibilities: bot.profile.role.responsibilities,
         },
         entries,
-        summaries: this.#deps.registry.summaries(bot.id),
+        summaries: await this.#deps.registry.summaries(bot.id),
         memoryQuery: memoryQuery.length > 0 ? memoryQuery : null,
         wikiQuery: wikiQuery.length > 0 ? wikiQuery : null,
         self: bot.id === initiator.botId,
         initiatorButler: initiator.butler,
-        modelOptions: initiator.butler ? this.modelOptions() : [],
+        modelOptions: initiator.butler ? await this.modelOptions() : [],
       },
     };
   }
 
-  propose(identity: RunIdentity, input: HandoverProposalInput): { ok: boolean; message: string } {
-    const initiator = this.#assertInitiator(identity);
+  async propose(
+    identity: RunIdentity,
+    input: HandoverProposalInput,
+  ): Promise<{ ok: boolean; message: string }> {
+    const initiator = await this.#assertInitiator(identity);
     if (typeof initiator === 'string') return { ok: false, message: initiator };
     const { botId: proposerId, conversationId } = initiator;
     // 普通 Bot 只能交出自己的资产、交给已有 Bot（建 Bot 是管家专属）。
@@ -318,15 +328,15 @@ export class HandoverHost implements HandoverToolFacade {
     }
     // 同一对话同时只允许一张待定提议（移交卡与管家提议卡互斥）。
     if (
-      this.#deps.approvals.pendingOfKind(conversationId, 'bot_handover').length > 0 ||
-      this.#deps.approvals.pendingOfKind(conversationId, 'butler_proposal').length > 0
+      (await this.#deps.approvals.pendingOfKind(conversationId, 'bot_handover')).length > 0 ||
+      (await this.#deps.approvals.pendingOfKind(conversationId, 'butler_proposal')).length > 0
     ) {
       return {
         ok: false,
         message: '已有一张移交卡或提议卡在等用户确认：等用户处理完再提新的，不要叠加。',
       };
     }
-    const from = this.#deps.bots.get(input.fromBotId);
+    const from = await this.#deps.bots.get(input.fromBotId);
     if (from === null || from.status !== 'active') {
       return {
         ok: false,
@@ -336,7 +346,7 @@ export class HandoverHost implements HandoverToolFacade {
     let toBot: Bot | null = null;
     let toName: string;
     if (input.target.kind === 'existing') {
-      toBot = this.#deps.bots.get(input.target.botId);
+      toBot = await this.#deps.bots.get(input.target.botId);
       if (toBot === null || toBot.status !== 'active') {
         return {
           ok: false,
@@ -366,10 +376,11 @@ export class HandoverHost implements HandoverToolFacade {
         continue;
       }
       seen.add(item.key);
-      const found = this.#deps.registry.entry(from.id, item.key);
+      const found = await this.#deps.registry.entry(from.id, item.key);
       if (found === null) {
         // 存在但永远不能移交的（如 self_note 记忆）：按原因退回，不当作编造的 key。
-        const reason = this.#deps.registry.refusal(from.id, item.key);
+        // `refusal` 读适配器（P1 起异步）：漏掉 await 会拿到恒真的 Promise，编造的 key 被误判。
+        const reason = await this.#deps.registry.refusal(from.id, item.key);
         if (reason !== null) refused.push(`${item.key}（${reason}）`);
         else unknown.push(item.key);
         continue;
@@ -397,14 +408,15 @@ export class HandoverHost implements HandoverToolFacade {
           };
         }
       }
-      const blocked = entry.blocked ?? adapter.validate(ctx, item.key, action) ?? undefined;
+      const blocked = entry.blocked ?? (await adapter.validate(ctx, item.key, action)) ?? undefined;
       cardItems.push({
         key: item.key,
         assetType: entry.type,
         action,
         label: entry.label,
         detail: adapter.describe(entry, action, toName),
-        warnings: blocked === undefined ? (adapter.warnings?.(ctx, entry, action) ?? []) : [],
+        warnings:
+          blocked === undefined ? ((await adapter.warnings?.(ctx, entry, action)) ?? []) : [],
         ...(blocked !== undefined ? { blocked } : {}),
         marks: entry.marks ?? [],
         defaultSelected: entry.defaultSelected ?? true,
@@ -481,7 +493,7 @@ export class HandoverHost implements HandoverToolFacade {
               kind: 'new',
               bot: {
                 ...input.target.bot,
-                modelLabel: this.#newBotModelLabel(input.target.bot.model, from),
+                modelLabel: await this.#newBotModelLabel(input.target.bot.model, from),
               },
             },
       items: cardItems,
@@ -503,7 +515,7 @@ export class HandoverHost implements HandoverToolFacade {
       };
     }
 
-    const record = this.#deps.store.insert({
+    const record = await this.#deps.store.insert({
       id: handoverId,
       proposerBotId: proposerId,
       conversationId,
@@ -512,15 +524,24 @@ export class HandoverHost implements HandoverToolFacade {
       plan: payload,
     });
     try {
-      const approval = this.#deps.approvals.submitNonBlocking(
+      const approval = await this.#deps.approvals.submitNonBlocking(
         identity,
         'bot_handover',
         payload as unknown as Record<string, unknown>,
-        (outcome) => this.#onDecided(outcome),
+        // The approvals service hands the callback to the card and moves on: a rejection
+        // must not become an unhandled rejection.
+        (outcome) => {
+          void this.#onDecided(outcome).catch((error: unknown) => {
+            this.#deps.logger.warn(
+              { approvalId: outcome.approval.id, error: errorText(error) },
+              'handover decision handler failed',
+            );
+          });
+        },
       );
-      this.#deps.store.setApproval(record.id, approval.id);
+      await this.#deps.store.setApproval(record.id, approval.id);
     } catch (error) {
-      this.#deps.store.setStatus(record.id, 'cancelled');
+      await this.#deps.store.setStatus(record.id, 'cancelled');
       throw error;
     }
     const blockedCount = cardItems.filter((item) => item.blocked !== undefined).length;
@@ -536,8 +557,8 @@ export class HandoverHost implements HandoverToolFacade {
     };
   }
 
-  #newBotModelLabel(model: string, from: Bot): string {
-    const options = this.modelOptions();
+  async #newBotModelLabel(model: string, from: Bot): Promise<string> {
+    const options = await this.modelOptions();
     if (model === MODEL_INHERIT) {
       const agentId = from.profile.runtime.agent.id;
       const refusal =
@@ -553,27 +574,27 @@ export class HandoverHost implements HandoverToolFacade {
   // --- decision ----------------------------------------------------------------
 
   /** The user's decision on a bot_handover card (unattended never auto-decides it). */
-  #onDecided(outcome: ApprovalOutcome): void {
+  async #onDecided(outcome: ApprovalOutcome): Promise<void> {
     const approval = outcome.approval;
     const parsed = botHandoverPayloadSchema.safeParse(approval.payload);
     if (!parsed.success) {
       this.#deps.logger.warn({ approvalId: approval.id }, 'bot handover with malformed payload');
       return;
     }
-    const record = this.#deps.store.get(parsed.data.handoverId);
+    const record = await this.#deps.store.get(parsed.data.handoverId);
     // The conversation was deleted (rows cascade) — nothing to do.
     if (record === null || record.status !== 'proposed') return;
     if (outcome.decision === 'cancelled') {
-      this.#setStatus(record, 'cancelled');
+      await this.#setStatus(record, 'cancelled');
       return;
     }
     if (outcome.decision === 'denied') {
-      this.#setStatus(record, 'denied');
-      this.#notifyOnce(this.#deps.store.getOrThrow(record.id));
+      await this.#setStatus(record, 'denied');
+      await this.#notifyOnce(await this.#deps.store.getOrThrow(record.id));
       return;
     }
     try {
-      this.#begin(record, approval.decision?.handoverSelection);
+      await this.#begin(record, approval.decision?.handoverSelection);
     } catch (error) {
       // decide() already flipped the card to approved: never leave the handover
       // `proposed` until a restart — fail it visibly now.
@@ -582,18 +603,18 @@ export class HandoverHost implements HandoverToolFacade {
         { handoverId: record.id, error: reason },
         'bot handover begin failed',
       );
-      this.#setStatus(record, 'failed');
-      this.#failCard(record.approvalId, `移交失败：${reason}`);
-      this.#notifyOnce(this.#deps.store.getOrThrow(record.id), reason);
+      await this.#setStatus(record, 'failed');
+      await this.#failCard(record.approvalId, `移交失败：${reason}`);
+      await this.#notifyOnce(await this.#deps.store.getOrThrow(record.id), reason);
       return;
     }
     void this.#launch(record.id);
   }
 
-  #failCard(approvalId: string | null, reason: string): void {
+  async #failCard(approvalId: string | null, reason: string): Promise<void> {
     if (approvalId === null) return;
     try {
-      this.#deps.approvals.fail(approvalId, reason);
+      await this.#deps.approvals.fail(approvalId, reason);
     } catch (error) {
       this.#deps.logger.warn(
         { approvalId, error: errorText(error) },
@@ -603,7 +624,7 @@ export class HandoverHost implements HandoverToolFacade {
   }
 
   /** Approved: the kept items become pending rows and the handover `applying` (one transaction). */
-  #begin(record: HandoverRecord, selection: string[] | undefined): void {
+  async #begin(record: HandoverRecord, selection: string[] | undefined): Promise<void> {
     const plan = record.plan;
     // 没带勾选（不经卡片的决定）= 卡上的默认勾选：敏感记忆默认不勾，不会被带进来。
     const kept = new Set(selection ?? defaultHandoverKeys(plan));
@@ -618,11 +639,11 @@ export class HandoverHost implements HandoverToolFacade {
       if (kept.has(key)) rows.push({ key, assetType: 'responsibilities', action: 'rewrite' });
     }
     rows.push({ key: NOTES_KEY, assetType: 'note', action: 'write' });
-    this.#deps.db.transaction(() => {
-      this.#deps.store.insertItems(record.id, rows);
-      this.#deps.store.setStatus(record.id, 'applying');
-    })();
-    this.#publish(record.id);
+    await this.#deps.db.transaction(async (tx) => {
+      await this.#deps.store.insertItems(record.id, rows, tx);
+      await this.#deps.store.setStatus(record.id, 'applying', tx);
+    });
+    await this.#publish(record.id);
   }
 
   /** Runs (or resumes) one handover; one execution per handover per process. */
@@ -631,15 +652,15 @@ export class HandoverHost implements HandoverToolFacade {
     if (existing !== undefined && this.#running.has(handoverId)) return existing;
     this.#running.add(handoverId);
     const run = this.#execute(handoverId)
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.#deps.logger.error(
           { handoverId, error: errorText(error) },
           'bot handover execution crashed',
         );
         try {
-          const record = this.#deps.store.get(handoverId);
+          const record = await this.#deps.store.get(handoverId);
           if (record !== null && record.status === 'applying')
-            this.#settle(record, errorText(error));
+            await this.#settle(record, errorText(error));
         } catch (settleError) {
           this.#deps.logger.warn(
             { handoverId, error: errorText(settleError) },
@@ -664,15 +685,15 @@ export class HandoverHost implements HandoverToolFacade {
    * schedule / watch adapters use it so transferred assets land in the target
    * bot's chat of the SAME owner instead of the owner-less bucket.
    */
-  ownerPrincipalOfHandover(handoverId: string): string | null {
-    const record = this.#deps.store.get(handoverId);
+  async ownerPrincipalOfHandover(handoverId: string): Promise<string | null> {
+    const record = await this.#deps.store.get(handoverId);
     if (record === null) return null;
-    return this.#deps.conversations.get(record.conversationId)?.ownerPrincipalId ?? null;
+    return (await this.#deps.conversations.get(record.conversationId))?.ownerPrincipalId ?? null;
   }
 
   async whenSettled(handoverId: string): Promise<void> {
     await this.#runs.get(handoverId);
-    const record = this.#deps.store.get(handoverId);
+    const record = await this.#deps.store.get(handoverId);
     if (record === null || TERMINAL_STATUSES.has(record.status)) return;
     await new Promise<void>((resolve) => {
       const list = this.#settleWaiters.get(handoverId) ?? [];
@@ -684,22 +705,22 @@ export class HandoverHost implements HandoverToolFacade {
   // --- execution ---------------------------------------------------------------
 
   async #execute(handoverId: string): Promise<void> {
-    let record = this.#deps.store.getOrThrow(handoverId);
+    let record = await this.#deps.store.getOrThrow(handoverId);
     if (record.status !== 'applying') return;
     const plan = record.plan;
 
     // 0. 来源（与已有目标）还在才开始：来源已删除时什么都不建。
-    const sourceAlive = this.#deps.bots.get(record.fromBotId);
+    const sourceAlive = await this.#deps.bots.get(record.fromBotId);
     const existingTarget =
-      plan.target.kind === 'existing' ? this.#deps.bots.get(plan.target.botId) : null;
+      plan.target.kind === 'existing' ? await this.#deps.bots.get(plan.target.botId) : null;
     if (
       sourceAlive === null ||
       sourceAlive.status !== 'active' ||
       (plan.target.kind === 'existing' &&
         (existingTarget === null || existingTarget.status !== 'active'))
     ) {
-      this.#skipPending(handoverId, '来源或目标 Bot 已被删除');
-      this.#settle(this.#deps.store.getOrThrow(handoverId), null);
+      await this.#skipPending(handoverId, '来源或目标 Bot 已被删除');
+      await this.#settle(await this.#deps.store.getOrThrow(handoverId), null);
       return;
     }
 
@@ -708,19 +729,19 @@ export class HandoverHost implements HandoverToolFacade {
       if (record.toBotId === null) {
         let created: { record: CreatedBotRecord; notes: string[] };
         try {
-          created = this.#createTargetRow(record, plan.target.bot);
+          created = await this.#createTargetRow(record, plan.target.bot);
         } catch (error) {
           const reason = errorText(error);
           this.#deps.logger.warn({ handoverId, error: reason }, 'handover target creation failed');
-          this.#deps.store.setItem(handoverId, NEW_BOT_KEY, 'failed', reason);
-          this.#skipPending(handoverId, `新建 ${plan.target.bot.name} 失败，没有执行`);
-          this.#settle(
-            this.#deps.store.getOrThrow(handoverId),
+          await this.#deps.store.setItem(handoverId, NEW_BOT_KEY, 'failed', reason);
+          await this.#skipPending(handoverId, `新建 ${plan.target.bot.name} 失败，没有执行`);
+          await this.#settle(
+            await this.#deps.store.getOrThrow(handoverId),
             `新建 ${plan.target.bot.name} 失败：${reason}`,
           );
           return;
         }
-        record = this.#deps.store.getOrThrow(handoverId);
+        record = await this.#deps.store.getOrThrow(handoverId);
         try {
           announceCreatedBot(this.#deps, created.record);
         } catch (error) {
@@ -729,39 +750,38 @@ export class HandoverHost implements HandoverToolFacade {
             'announcing the handover target failed',
           );
         }
-        this.#finishTarget(record, plan.target.bot, created.notes);
-      } else if (this.#item(handoverId, NEW_BOT_KEY)?.status === 'pending') {
+        await this.#finishTarget(record, plan.target.bot, created.notes);
+      } else if ((await this.#item(handoverId, NEW_BOT_KEY))?.status === 'pending') {
         // Crashed after the bot row committed: it exists; make up the missing routines.
-        this.#finishTarget(record, plan.target.bot, []);
+        await this.#finishTarget(record, plan.target.bot, []);
       }
-      this.#publish(handoverId);
+      await this.#publish(handoverId);
     }
 
     const toBotId = record.toBotId ?? (plan.target.kind === 'existing' ? plan.target.botId : null);
-    const toAlive = toBotId !== null ? this.#deps.bots.get(toBotId) : null;
-    const fromAlive = this.#deps.bots.get(record.fromBotId);
+    const toAlive = toBotId !== null ? await this.#deps.bots.get(toBotId) : null;
+    const fromAlive = await this.#deps.bots.get(record.fromBotId);
     if (
       toAlive === null ||
       toAlive.status !== 'active' ||
       fromAlive === null ||
       fromAlive.status !== 'active'
     ) {
-      this.#skipPending(handoverId, '来源或目标 Bot 已被删除');
-      this.#settle(this.#deps.store.getOrThrow(handoverId), null);
+      await this.#skipPending(handoverId, '来源或目标 Bot 已被删除');
+      await this.#settle(await this.#deps.store.getOrThrow(handoverId), null);
       return;
     }
     const toName = toAlive.name;
-    const context = (): HandoverContext & { toBot: Bot } => ({
+    const context = async (): Promise<HandoverContext & { toBot: Bot }> => ({
       handoverId,
-      fromBot: this.#deps.bots.getOrThrow(record.fromBotId),
-      toBot: this.#deps.bots.getOrThrow(toAlive.id),
+      fromBot: await this.#deps.bots.getOrThrow(record.fromBotId),
+      toBot: await this.#deps.bots.getOrThrow(toAlive.id),
       toName,
     });
 
     // 2–4. 配置类、职责类（按适配器 stage）；移交的 A 侧撤除留到 5。
     // P2：后台条目（Wiki、组件）不在这里执行，留给 handover_copy 作业（见下）。
-    const pending = this.#deps.store
-      .items(handoverId)
+    const pending = (await this.#deps.store.items(handoverId))
       .filter((item) => {
         const adapter = this.#deps.registry.forKey(item.key);
         return item.status === 'pending' && adapter !== null && adapter.background !== true;
@@ -779,25 +799,31 @@ export class HandoverHost implements HandoverToolFacade {
     for (const item of pending) {
       const adapter = this.#deps.registry.forKey(item.key)!;
       const action = item.action as HandoverAction;
-      const ctx = context();
+      const ctx = await context();
       try {
-        if (adapter.isApplied?.(ctx, item.key, action) === true) {
-          this.#deps.store.setItem(handoverId, item.key, 'done', null);
+        if ((await adapter.isApplied?.(ctx, item.key, action)) === true) {
+          await this.#deps.store.setItem(handoverId, item.key, 'done', null);
           continue;
         }
         const invalid =
-          this.#proposerOnlyRefusal(record, item.assetType) ??
-          adapter.validate(ctx, item.key, action);
+          (await this.#proposerOnlyRefusal(record, item.assetType)) ??
+          (await adapter.validate(ctx, item.key, action));
         if (invalid !== null) {
-          this.#abandon(adapter, ctx, item.key);
-          this.#deps.store.setItem(handoverId, item.key, 'skipped', invalid);
+          await this.#abandon(adapter, ctx, item.key);
+          await this.#deps.store.setItem(handoverId, item.key, 'skipped', invalid);
           continue;
         }
         const outcome = await adapter.apply(ctx, item.key, action);
         if (action === 'move' && adapter.release !== undefined) {
           releases.push({ adapter, item, result: outcome.result ?? {} });
         } else {
-          this.#deps.store.setItem(handoverId, item.key, 'done', null, outcome.result ?? null);
+          await this.#deps.store.setItem(
+            handoverId,
+            item.key,
+            'done',
+            null,
+            outcome.result ?? null,
+          );
         }
       } catch (error) {
         const reason = errorText(error);
@@ -805,18 +831,18 @@ export class HandoverHost implements HandoverToolFacade {
           { handoverId, key: item.key, error: reason },
           'handover item failed',
         );
-        this.#abandon(adapter, ctx, item.key);
-        this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
+        await this.#abandon(adapter, ctx, item.key);
+        await this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
       } finally {
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
       }
     }
 
     // 5. 移交动作的 A 侧撤除（连接应用 / MCP）。
     for (const { adapter, item, result } of releases) {
       try {
-        const outcome = await adapter.release!(context(), item.key);
-        this.#deps.store.setItem(handoverId, item.key, 'done', null, {
+        const outcome = await adapter.release!(await context(), item.key);
+        await this.#deps.store.setItem(handoverId, item.key, 'done', null, {
           ...result,
           ...(outcome.result ?? {}),
         });
@@ -826,20 +852,20 @@ export class HandoverHost implements HandoverToolFacade {
           { handoverId, key: item.key, error: reason },
           'handover release failed',
         );
-        this.#deps.store.setItem(
+        await this.#deps.store.setItem(
           handoverId,
           item.key,
           'failed',
           `${toName} 已经得到它，但没能从 ${fromAlive.name} 那边撤下：${reason}`,
         );
       } finally {
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
       }
     }
 
     // 6. 职责描述改写（同 profile_change 的写入路径）。
     for (const key of [HANDOVER_RESP_TO_KEY, HANDOVER_RESP_FROM_KEY]) {
-      const item = this.#item(handoverId, key);
+      const item = await this.#item(handoverId, key);
       if (item?.status !== 'pending') continue;
       const text =
         key === HANDOVER_RESP_TO_KEY ? plan.responsibilities?.to : plan.responsibilities?.from;
@@ -850,64 +876,67 @@ export class HandoverHost implements HandoverToolFacade {
           : plan.responsibilities?.fromBefore;
       try {
         if (text === undefined) throw new Error('移交卡里没有这项职责改写');
-        const current = this.#deps.bots.get(botId);
+        const current = await this.#deps.bots.get(botId);
         if (current?.systemRole === 'butler') {
-          this.#deps.store.setItem(handoverId, key, 'skipped', '管家的职责是固定模板，不改写');
+          await this.#deps.store.setItem(
+            handoverId,
+            key,
+            'skipped',
+            '管家的职责是固定模板，不改写',
+          );
           continue;
         }
         // §5.3 重新校验：改写是基于提议时的原文写的，原文变了就不覆盖用户后来的修改。
         if (current !== null && current.profile.role.responsibilities !== (before ?? '')) {
-          this.#deps.store.setItem(handoverId, key, 'skipped', '职责描述在提议后已被修改');
+          await this.#deps.store.setItem(handoverId, key, 'skipped', '职责描述在提议后已被修改');
           continue;
         }
-        this.#deps.updateProfile(botId, (profile) => ({
+        await this.#deps.updateProfile(botId, (profile) => ({
           ...profile,
           role: { ...profile.role, responsibilities: text },
         }));
-        this.#deps.store.setItem(handoverId, key, 'done', null);
+        await this.#deps.store.setItem(handoverId, key, 'done', null);
       } catch (error) {
-        this.#deps.store.setItem(handoverId, key, 'failed', errorText(error));
+        await this.#deps.store.setItem(handoverId, key, 'failed', errorText(error));
       } finally {
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
       }
     }
 
     // 3'. 后台阶段（Wiki、组件）：登记 handover_copy 作业，作业结束前不写交接说明、不结算
     // （卡片保持「进行中」）；作业做完自己的条目后再走一遍本方法完成 7、8。
-    if (this.#backgroundPending(handoverId).length > 0) {
-      this.#ensureCopyJob(handoverId);
-      if (this.#backgroundPending(handoverId).length > 0) {
-        this.#publish(handoverId);
+    if ((await this.#backgroundPending(handoverId)).length > 0) {
+      await this.#ensureCopyJob(handoverId);
+      if ((await this.#backgroundPending(handoverId)).length > 0) {
+        await this.#publish(handoverId);
         return;
       }
     }
 
     // 7. 交接说明（B 私聊）、已移交（A 私聊）。
-    const notesItem = this.#item(handoverId, NOTES_KEY);
+    const notesItem = await this.#item(handoverId, NOTES_KEY);
     if (notesItem?.status === 'pending') {
       try {
-        this.#writeNotes(record, toAlive, fromAlive);
-        this.#deps.store.setItem(handoverId, NOTES_KEY, 'done', null);
+        await this.#writeNotes(record, toAlive, fromAlive);
+        await this.#deps.store.setItem(handoverId, NOTES_KEY, 'done', null);
       } catch (error) {
         this.#deps.logger.warn({ handoverId, error: errorText(error) }, 'handover notes failed');
-        this.#deps.store.setItem(handoverId, NOTES_KEY, 'failed', errorText(error));
+        await this.#deps.store.setItem(handoverId, NOTES_KEY, 'failed', errorText(error));
       }
     }
 
     // 8. 结算 + 通知发起方。
-    this.#settle(this.#deps.store.getOrThrow(handoverId), null);
+    await this.#settle(await this.#deps.store.getOrThrow(handoverId), null);
   }
 
   // --- background stage (P2: handover_copy job) ---------------------------------------
 
   /** Pending items of background adapters (wiki / widget). */
-  #backgroundPending(handoverId: string): HandoverItemRecord[] {
-    return this.#deps.store
-      .items(handoverId)
-      .filter(
-        (item) =>
-          item.status === 'pending' && this.#deps.registry.forKey(item.key)?.background === true,
-      );
+  async #backgroundPending(handoverId: string): Promise<HandoverItemRecord[]> {
+    return (await this.#deps.store.items(handoverId)).filter(
+      (item) =>
+        item.status === 'pending' && this.#deps.registry.forKey(item.key)?.background === true,
+    );
   }
 
   /**
@@ -915,19 +944,19 @@ export class HandoverHost implements HandoverToolFacade {
    * already died `failed` (crashed through every attempt, jobs-table recovery) is not
    * re-enqueued forever: its items fail with the job's last error and the handover settles.
    */
-  #ensureCopyJob(handoverId: string): void {
+  async #ensureCopyJob(handoverId: string): Promise<void> {
     const key = copyJobKey(handoverId);
-    if (this.#deps.jobs.activeByDedupeKey(key) !== null) return;
-    const last = this.#deps.jobs.latestByDedupeKey(key);
+    if ((await this.#deps.jobs.activeByDedupeKey(key)) !== null) return;
+    const last = await this.#deps.jobs.latestByDedupeKey(key);
     if (last?.status === 'failed') {
       const reason = `后台复制多次中断${last.last_error !== null ? `：${last.last_error}` : ''}`;
-      for (const item of this.#backgroundPending(handoverId)) {
-        this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
+      for (const item of await this.#backgroundPending(handoverId)) {
+        await this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
       }
-      this.#discardLeftovers(handoverId);
+      await this.#discardLeftovers(handoverId);
       return;
     }
-    this.#deps.jobs.enqueue({
+    await this.#deps.jobs.enqueue({
       type: 'handover_copy',
       payload: { handoverId },
       priority: 2,
@@ -955,10 +984,10 @@ export class HandoverHost implements HandoverToolFacade {
     } catch {
       return;
     }
-    const record = this.#deps.store.get(handoverId);
+    const record = await this.#deps.store.get(handoverId);
     if (record === null || record.status !== 'applying') return;
     const lastAttempt = job.attempts >= JOB_MAX_ATTEMPTS;
-    const items = this.#backgroundPending(handoverId);
+    const items = await this.#backgroundPending(handoverId);
     if (items.length > 0) {
       try {
         await this.#runBackground(record, items, lastAttempt);
@@ -973,11 +1002,16 @@ export class HandoverHost implements HandoverToolFacade {
           throw new JobRetryLaterError(reason, COPY_RETRY_DELAY_MS * Math.max(1, job.attempts));
         }
         // Last attempt: never leave the handover `applying` with nobody to finish it.
-        if (this.#deps.store.get(handoverId)?.status === 'applying') {
-          for (const item of this.#backgroundPending(handoverId)) {
-            this.#deps.store.setItem(handoverId, item.key, 'failed', `后台复制失败：${reason}`);
+        if ((await this.#deps.store.get(handoverId))?.status === 'applying') {
+          for (const item of await this.#backgroundPending(handoverId)) {
+            await this.#deps.store.setItem(
+              handoverId,
+              item.key,
+              'failed',
+              `后台复制失败：${reason}`,
+            );
           }
-          this.#publish(handoverId);
+          await this.#publish(handoverId);
         }
       }
     }
@@ -994,8 +1028,8 @@ export class HandoverHost implements HandoverToolFacade {
     const handoverId = record.id;
     const plan = record.plan;
     const toBotId = record.toBotId ?? (plan.target.kind === 'existing' ? plan.target.botId : null);
-    const toBot = toBotId !== null ? this.#deps.bots.get(toBotId) : null;
-    const fromBot = this.#deps.bots.get(record.fromBotId);
+    const toBot = toBotId !== null ? await this.#deps.bots.get(toBotId) : null;
+    const fromBot = await this.#deps.bots.get(record.fromBotId);
     if (
       toBot === null ||
       toBot.status !== 'active' ||
@@ -1003,15 +1037,15 @@ export class HandoverHost implements HandoverToolFacade {
       fromBot.status !== 'active'
     ) {
       for (const item of items) {
-        this.#deps.store.setItem(handoverId, item.key, 'skipped', '来源或目标 Bot 已被删除');
+        await this.#deps.store.setItem(handoverId, item.key, 'skipped', '来源或目标 Bot 已被删除');
       }
-      this.#publish(handoverId);
+      await this.#publish(handoverId);
       return;
     }
-    const context = (): HandoverContext & { toBot: Bot } => ({
+    const context = async (): Promise<HandoverContext & { toBot: Bot }> => ({
       handoverId,
-      fromBot: this.#deps.bots.getOrThrow(fromBot.id),
-      toBot: this.#deps.bots.getOrThrow(toBot.id),
+      fromBot: await this.#deps.bots.getOrThrow(fromBot.id),
+      toBot: await this.#deps.bots.getOrThrow(toBot.id),
       toName: toBot.name,
     });
     const groups = new Map<HandoverAdapter, HandoverItemRecord[]>();
@@ -1022,39 +1056,44 @@ export class HandoverHost implements HandoverToolFacade {
     for (const [adapter, group] of [...groups.entries()].sort(([a], [b]) => a.stage - b.stage)) {
       // A concurrent execution may have settled the handover meanwhile (restart race): its
       // item statuses are final then.
-      if (!this.#stillApplying(handoverId)) return;
+      if (!(await this.#stillApplying(handoverId))) return;
       // Either bot may have been deleted while an earlier group ran.
-      const fromNow = this.#deps.bots.get(fromBot.id);
-      const toNow = this.#deps.bots.get(toBot.id);
+      const fromNow = await this.#deps.bots.get(fromBot.id);
+      const toNow = await this.#deps.bots.get(toBot.id);
       if (fromNow?.status !== 'active' || toNow?.status !== 'active') {
         for (const item of group) {
-          this.#deps.store.setItem(handoverId, item.key, 'skipped', '来源或目标 Bot 已被删除');
+          await this.#deps.store.setItem(
+            handoverId,
+            item.key,
+            'skipped',
+            '来源或目标 Bot 已被删除',
+          );
         }
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
         continue;
       }
-      const ctx = context();
+      const ctx = await context();
       const toRun: HandoverItemRecord[] = [];
       for (const item of group) {
         const action = item.action as HandoverAction;
         try {
-          if (adapter.isApplied?.(ctx, item.key, action) === true) {
-            this.#deps.store.setItem(handoverId, item.key, 'done', null);
+          if ((await adapter.isApplied?.(ctx, item.key, action)) === true) {
+            await this.#deps.store.setItem(handoverId, item.key, 'done', null);
             continue;
           }
-          const invalid = adapter.validate(ctx, item.key, action);
+          const invalid = await adapter.validate(ctx, item.key, action);
           if (invalid !== null) {
-            this.#abandon(adapter, ctx, item.key);
-            this.#deps.store.setItem(handoverId, item.key, 'skipped', invalid);
+            await this.#abandon(adapter, ctx, item.key);
+            await this.#deps.store.setItem(handoverId, item.key, 'skipped', invalid);
             continue;
           }
           toRun.push(item);
         } catch (error) {
-          this.#deps.store.setItem(handoverId, item.key, 'failed', errorText(error));
+          await this.#deps.store.setItem(handoverId, item.key, 'failed', errorText(error));
         }
       }
       if (toRun.length === 0) {
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
         continue;
       }
       if (adapter.applyBatch !== undefined) {
@@ -1071,23 +1110,29 @@ export class HandoverHost implements HandoverToolFacade {
             'handover background batch failed',
           );
           if (!lastAttempt) throw error;
-          if (!this.#stillApplying(handoverId)) return;
+          if (!(await this.#stillApplying(handoverId))) return;
           for (const item of toRun) {
-            this.#abandon(adapter, ctx, item.key);
-            this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
+            await this.#abandon(adapter, ctx, item.key);
+            await this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
           }
-          this.#publish(handoverId);
+          await this.#publish(handoverId);
           continue;
         }
-        if (!this.#stillApplying(handoverId)) return;
+        if (!(await this.#stillApplying(handoverId))) return;
         for (const item of toRun) {
           const outcome = outcomes.get(item.key);
           if (outcome === undefined) {
-            this.#deps.store.setItem(handoverId, item.key, 'failed', '后台复制没有给出结果');
+            await this.#deps.store.setItem(handoverId, item.key, 'failed', '后台复制没有给出结果');
           } else if (outcome.status === 'done') {
-            this.#deps.store.setItem(handoverId, item.key, 'done', null, outcome.result ?? null);
+            await this.#deps.store.setItem(
+              handoverId,
+              item.key,
+              'done',
+              null,
+              outcome.result ?? null,
+            );
           } else {
-            this.#deps.store.setItem(
+            await this.#deps.store.setItem(
               handoverId,
               item.key,
               'skipped',
@@ -1096,33 +1141,39 @@ export class HandoverHost implements HandoverToolFacade {
             );
           }
         }
-        this.#publish(handoverId);
+        await this.#publish(handoverId);
         continue;
       }
       for (const item of toRun) {
         try {
           const outcome = await adapter.apply(ctx, item.key, item.action as HandoverAction);
-          this.#deps.store.setItem(handoverId, item.key, 'done', null, outcome.result ?? null);
+          await this.#deps.store.setItem(
+            handoverId,
+            item.key,
+            'done',
+            null,
+            outcome.result ?? null,
+          );
         } catch (error) {
           const reason = errorText(error);
           this.#deps.logger.warn(
             { handoverId, key: item.key, error: reason },
             'handover item failed',
           );
-          this.#abandon(adapter, ctx, item.key);
-          this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
+          await this.#abandon(adapter, ctx, item.key);
+          await this.#deps.store.setItem(handoverId, item.key, 'failed', reason);
         } finally {
-          this.#publish(handoverId);
+          await this.#publish(handoverId);
         }
       }
     }
   }
 
   /** Best-effort: the background copy's staging dir / placement manifests of a handover. */
-  #discardLeftovers(handoverId: string): void {
+  async #discardLeftovers(handoverId: string): Promise<void> {
     if (this.#deps.copyLeftovers === undefined) return;
     try {
-      const record = this.#deps.store.get(handoverId);
+      const record = await this.#deps.store.get(handoverId);
       const toBotId =
         record?.toBotId ??
         (record?.plan.target.kind === 'existing' ? record.plan.target.botId : null);
@@ -1135,14 +1186,18 @@ export class HandoverHost implements HandoverToolFacade {
     }
   }
 
-  #stillApplying(handoverId: string): boolean {
-    return this.#deps.store.get(handoverId)?.status === 'applying';
+  async #stillApplying(handoverId: string): Promise<boolean> {
+    return (await this.#deps.store.get(handoverId))?.status === 'applying';
   }
 
   /** Best-effort cleanup of what a not-done item left on the target (adapter `abandon`). */
-  #abandon(adapter: HandoverAdapter, ctx: HandoverContext & { toBot: Bot }, key: string): void {
+  async #abandon(
+    adapter: HandoverAdapter,
+    ctx: HandoverContext & { toBot: Bot },
+    key: string,
+  ): Promise<void> {
     try {
-      adapter.abandon?.(ctx, key);
+      await adapter.abandon?.(ctx, key);
     } catch (error) {
       this.#deps.logger.warn(
         { handoverId: ctx.handoverId, key, error: errorText(error) },
@@ -1155,23 +1210,23 @@ export class HandoverHost implements HandoverToolFacade {
    * DEV-020：改接手方的模型（`model:*`）只能由管家提议——普通 Bot 只能交出自己的资产，
    * 模型 / 驱动引擎是接手方自己的配置。提议时已拒绝；执行时再兜一次（旧卡 / 绕过）。
    */
-  #proposerOnlyRefusal(record: HandoverRecord, assetType: string): string | null {
+  async #proposerOnlyRefusal(record: HandoverRecord, assetType: string): Promise<string | null> {
     if (assetType !== 'model') return null;
-    return this.#deps.bots.get(record.proposerBotId)?.systemRole === 'butler'
+    return (await this.#deps.bots.get(record.proposerBotId))?.systemRole === 'butler'
       ? null
       : '只有管家可以改接手方的模型';
   }
 
-  #item(handoverId: string, key: string): HandoverItemRecord | null {
-    return this.#deps.store.items(handoverId).find((item) => item.key === key) ?? null;
+  async #item(handoverId: string, key: string): Promise<HandoverItemRecord | null> {
+    return (await this.#deps.store.items(handoverId)).find((item) => item.key === key) ?? null;
   }
 
-  #skipPending(handoverId: string, reason: string): void {
-    for (const item of this.#deps.store.items(handoverId)) {
+  async #skipPending(handoverId: string, reason: string): Promise<void> {
+    for (const item of await this.#deps.store.items(handoverId)) {
       if (item.status === 'pending')
-        this.#deps.store.setItem(handoverId, item.key, 'skipped', reason);
+        await this.#deps.store.setItem(handoverId, item.key, 'skipped', reason);
     }
-    this.#publish(handoverId);
+    await this.#publish(handoverId);
   }
 
   /**
@@ -1180,11 +1235,11 @@ export class HandoverHost implements HandoverToolFacade {
    * never leaves a created bot the handover does not know about. Nothing is published
    * here (the caller announces after the commit).
    */
-  #createTargetRow(
+  async #createTargetRow(
     record: HandoverRecord,
     item: Extract<BotHandoverPayload['target'], { kind: 'new' }>['bot'],
-  ): { record: CreatedBotRecord; notes: string[] } {
-    const from = this.#deps.bots.getOrThrow(record.fromBotId);
+  ): Promise<{ record: CreatedBotRecord; notes: string[] }> {
+    const from = await this.#deps.bots.getOrThrow(record.fromBotId);
     const notes: string[] = [];
     let runtime: Partial<Pick<BotProfile['runtime'], 'model' | 'light_model' | 'agent'>>;
     if (item.model === MODEL_INHERIT) {
@@ -1195,7 +1250,7 @@ export class HandoverHost implements HandoverToolFacade {
       }
     } else if (
       item.model.length > 0 &&
-      !this.modelOptions().some((option) => option.ref === item.model)
+      !(await this.modelOptions()).some((option) => option.ref === item.model)
     ) {
       // 用户隔了几天才确认，模型可能已不可用：退回跟随默认，并如实告知。
       notes.push(`模型 ${item.model} 已不可用，改为跟随设置默认`);
@@ -1203,23 +1258,29 @@ export class HandoverHost implements HandoverToolFacade {
     } else {
       runtime = { model: item.model };
     }
-    const slot = this.#deps.bots.listActive().length;
-    let created: CreatedBotRecord | null = null;
+    const slot = (await this.#deps.bots.listActive()).length;
     // 62.11 C3 owner judgment: the handover was initiated in a conversation —
     // the target bot's chat belongs to that conversation's owner.
     const ownerPrincipalId =
-      this.#deps.conversations.get(record.conversationId)?.ownerPrincipalId ?? null;
-    this.#deps.db.transaction(() => {
-      created = createProposedBotRecord(this.#deps, item, slot, runtime, ownerPrincipalId);
-      this.#deps.store.setToBot(record.id, created.bot.id);
-    })();
-    const done = created as CreatedBotRecord | null;
-    if (done === null) throw new Error('新建 Bot 失败');
+      (await this.#deps.conversations.get(record.conversationId))?.ownerPrincipalId ?? null;
+    // 建 Bot 不进事务：`BotsService.create` 没有事务句柄（P1B 冻结），把根句柄的写放进
+    // 事务回调会让 SQLite 适配器排队到超时（测试态直接 DB_TX_SCOPE）。Bot 行与私聊
+    // 各自提交后，用 `setToBot` 的 `where to_bot_id is null` CAS 认领指针：并发下只有
+    // 一次认领成功；崩溃窗口只留下一个已提交但没被引用的新 Bot（可见、可手动删除），
+    // 不会出现「指针指向不存在的 Bot」。
+    const created = await createProposedBotRecord(
+      this.#deps,
+      item,
+      slot,
+      runtime,
+      ownerPrincipalId,
+    );
+    await this.#deps.store.setToBot(record.id, created.bot.id);
     this.#deps.logger.info(
-      { handoverId: record.id, botId: done.bot.id },
+      { handoverId: record.id, botId: created.bot.id },
       'handover target created',
     );
-    return { record: done, notes };
+    return { record: created, notes };
   }
 
   /**
@@ -1227,25 +1288,26 @@ export class HandoverHost implements HandoverToolFacade {
    * the new bot's direct chat as a `proposal` schedule with the same title is not created
    * twice), then `bot:new` done. A failure here never turns into「新建失败」: the bot exists.
    */
-  #finishTarget(
+  async #finishTarget(
     record: HandoverRecord,
     item: Extract<BotHandoverPayload['target'], { kind: 'new' }>['bot'],
     notes: string[],
-  ): void {
+  ): Promise<void> {
     const botId = record.toBotId;
     if (botId === null) return;
     const lines: string[] = [];
     const failures: string[] = [];
     try {
-      const bot = this.#deps.bots.getOrThrow(botId);
+      const bot = await this.#deps.bots.getOrThrow(botId);
       // 62.11 C3 owner judgment: same conversation owner as the handover target chat.
       const ownerPrincipalId =
-        this.#deps.conversations.get(record.conversationId)?.ownerPrincipalId ?? null;
-      const { conversation } = this.#deps.conversations.openDirect(
+        (await this.#deps.conversations.get(record.conversationId))?.ownerPrincipalId ?? null;
+      const { conversation } = await this.#deps.conversations.openDirect(
         botId,
         ownerPrincipalId !== null ? { ownerPrincipalId } : undefined,
       );
-      const existing = this.#deps.schedule?.listForBotInConversation(botId, conversation.id) ?? [];
+      const existing =
+        (await this.#deps.schedule?.listForBotInConversation(botId, conversation.id)) ?? [];
       const present = (index: number): boolean =>
         existing.some(
           (row) => row.origin === 'proposal' && row.title === item.routines[index]?.title,
@@ -1253,7 +1315,7 @@ export class HandoverHost implements HandoverToolFacade {
       for (const [index, routine] of item.routines.entries()) {
         if (present(index)) lines.push(`${item.name}「${routine.title}」（已建好）`);
       }
-      const routines = createProposedRoutines(
+      const routines = await createProposedRoutines(
         this.#deps,
         { bot, conversation, opened: false },
         item,
@@ -1265,7 +1327,7 @@ export class HandoverHost implements HandoverToolFacade {
     } catch (error) {
       failures.push(`例行事项（${errorText(error)}）`);
     }
-    this.#deps.store.setItem(record.id, NEW_BOT_KEY, 'done', null, {
+    await this.#deps.store.setItem(record.id, NEW_BOT_KEY, 'done', null, {
       botId,
       routines: lines,
       routineFailures: failures,
@@ -1277,8 +1339,8 @@ export class HandoverHost implements HandoverToolFacade {
    * Lines of the items that were done, split into what now belongs to the target (moves
    * and responsibilities rewrites) and what the source keeps too (share / copy).
    */
-  #doneLines(record: HandoverRecord): { moved: string[]; kept: string[] } {
-    const items = this.#deps.store.items(record.id);
+  async #doneLines(record: HandoverRecord): Promise<{ moved: string[]; kept: string[] }> {
+    const items = await this.#deps.store.items(record.id);
     const done = new Set(items.filter((item) => item.status === 'done').map((item) => item.key));
     const doneItems = record.plan.items.filter((item) => done.has(item.key));
     const moved = doneItems.filter((item) => item.action === 'move').map((item) => item.detail);
@@ -1293,8 +1355,8 @@ export class HandoverHost implements HandoverToolFacade {
     return { moved, kept };
   }
 
-  #writeNotes(record: HandoverRecord, to: Bot, from: Bot): void {
-    const { moved, kept } = this.#doneLines(record);
+  async #writeNotes(record: HandoverRecord, to: Bot, from: Bot): Promise<void> {
+    const { moved, kept } = await this.#doneLines(record);
     const count = moved.length + kept.length;
     if (count === 0) return;
     const content = {
@@ -1310,20 +1372,22 @@ export class HandoverHost implements HandoverToolFacade {
     // 62.11 C3 owner judgment: both notes land in the chats of the handover's
     // conversation owner (the initiator); null owner = single-user shape.
     const ownerPrincipalId =
-      this.#deps.conversations.get(record.conversationId)?.ownerPrincipalId ?? null;
+      (await this.#deps.conversations.get(record.conversationId))?.ownerPrincipalId ?? null;
     const ownerOpts = ownerPrincipalId !== null ? { ownerPrincipalId } : undefined;
-    const toConversation = this.#deps.conversations.openDirect(to.id, ownerOpts).conversation.id;
-    const fromConversation = this.#deps.conversations.openDirect(from.id, ownerOpts).conversation.id;
-    if (!this.#noteExists(toConversation, BOT_HANDOVER_EVENT, record.id)) {
-      this.#appendNote(
+    const toConversation = (await this.#deps.conversations.openDirect(to.id, ownerOpts))
+      .conversation.id;
+    const fromConversation = (await this.#deps.conversations.openDirect(from.id, ownerOpts))
+      .conversation.id;
+    if (!(await this.#noteExists(toConversation, BOT_HANDOVER_EVENT, record.id))) {
+      await this.#appendNote(
         toConversation,
         BOT_HANDOVER_EVENT,
         `${to.name} 从 ${from.name} 接手了 ${count} 项`,
         { ...content, note: record.plan.handoverNote },
       );
     }
-    if (!this.#noteExists(fromConversation, BOT_HANDED_OVER_EVENT, record.id)) {
-      this.#appendNote(
+    if (!(await this.#noteExists(fromConversation, BOT_HANDED_OVER_EVENT, record.id))) {
+      await this.#appendNote(
         fromConversation,
         BOT_HANDED_OVER_EVENT,
         moved.length > 0
@@ -1334,20 +1398,21 @@ export class HandoverHost implements HandoverToolFacade {
     }
   }
 
-  #noteExists(conversationId: string, event: string, handoverId: string): boolean {
-    const row = this.#deps.db
+  async #noteExists(conversationId: string, event: string, handoverId: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
+    const row = await this.#deps.db
       .prepare(
         `select 1 from messages
          where conversation_id = ? and kind = 'system_event'
-           and json_extract(content_json, '$.event') = ?
-           and json_extract(content_json, '$.handover.handoverId') = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.event')} = ?
+           and ${sqlJsonText(dialect, 'content_json', '$.handover.handoverId')} = ?
          limit 1`,
       )
       .get(conversationId, event, handoverId);
     return row !== undefined;
   }
 
-  #appendNote(
+  async #appendNote(
     conversationId: string,
     event: string,
     text: string,
@@ -1361,8 +1426,8 @@ export class HandoverHost implements HandoverToolFacade {
       kept: string[];
       note: string;
     },
-  ): void {
-    const message = this.#deps.messages.append({
+  ): Promise<void> {
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -1371,7 +1436,7 @@ export class HandoverHost implements HandoverToolFacade {
       handover,
     });
     this.#deps.publish('message.created', { conversationId, message });
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation !== null) this.#deps.publish('conversation.updated', { conversation });
   }
 
@@ -1381,19 +1446,21 @@ export class HandoverHost implements HandoverToolFacade {
    * then the proposer gets the follow-up (once — `notified_at`; recovery re-sends a
    * follow-up lost to a crash).
    */
-  #settle(record: HandoverRecord, crash: string | null): void {
+  async #settle(record: HandoverRecord, crash: string | null): Promise<void> {
     // The new bot's row exists once `to_bot_id` is set: never report it as not created.
-    const newBot = this.#item(record.id, NEW_BOT_KEY);
-    const fresh0 = this.#deps.store.getOrThrow(record.id);
+    const newBot = await this.#item(record.id, NEW_BOT_KEY);
+    const fresh0 = await this.#deps.store.getOrThrow(record.id);
     if (newBot?.status === 'pending' && fresh0.toBotId !== null) {
-      this.#deps.store.setItem(record.id, NEW_BOT_KEY, 'done', null, { botId: fresh0.toBotId });
+      await this.#deps.store.setItem(record.id, NEW_BOT_KEY, 'done', null, {
+        botId: fresh0.toBotId,
+      });
     }
-    const items = this.#deps.store.items(record.id).filter((item) => isUnit(item.key));
+    const items = (await this.#deps.store.items(record.id)).filter((item) => isUnit(item.key));
     const done = items.filter((item) => item.status === 'done');
     const notDone = items.filter((item) => item.status === 'skipped' || item.status === 'failed');
     const stillPending = items.filter((item) => item.status === 'pending');
     for (const item of stillPending) {
-      this.#deps.store.setItem(record.id, item.key, 'failed', crash ?? '执行中断');
+      await this.#deps.store.setItem(record.id, item.key, 'failed', crash ?? '执行中断');
     }
     const failures = [...notDone, ...stillPending];
     const status: HandoverStatus =
@@ -1402,18 +1469,16 @@ export class HandoverHost implements HandoverToolFacade {
         : done.length === 0
           ? 'failed'
           : 'partial';
-    this.#setStatus(record, status);
-    const fresh = this.#deps.store.getOrThrow(record.id);
+    await this.#setStatus(record, status);
+    const fresh = await this.#deps.store.getOrThrow(record.id);
     if (status !== 'completed') {
       const reasons = this.#reasonLines(
         fresh,
-        this.#deps.store
-          .items(record.id)
-          .filter(
-            (item) => isUnit(item.key) && (item.status === 'skipped' || item.status === 'failed'),
-          ),
+        (await this.#deps.store.items(record.id)).filter(
+          (item) => isUnit(item.key) && (item.status === 'skipped' || item.status === 'failed'),
+        ),
       );
-      this.#failCard(
+      await this.#failCard(
         record.approvalId,
         `${status === 'failed' ? '移交失败' : '部分未完成'}：${(crash !== null ? [crash, ...reasons] : reasons).join('；')}`,
       );
@@ -1422,7 +1487,7 @@ export class HandoverHost implements HandoverToolFacade {
       { handoverId: record.id, status, done: done.length, notDone: failures.length },
       'bot handover settled',
     );
-    this.#notifyOnce(fresh);
+    await this.#notifyOnce(fresh);
   }
 
   /** One not-done item for the card / follow-up; asset labels and errors are untrusted. */
@@ -1464,10 +1529,10 @@ export class HandoverHost implements HandoverToolFacade {
     return record.plan.items.find((item) => item.key === key)?.detail ?? key;
   }
 
-  #resultText(record: HandoverRecord): string {
+  async #resultText(record: HandoverRecord): Promise<string> {
     const plan = record.plan;
-    const items = this.#deps.store.items(record.id).filter((item) => isUnit(item.key));
-    const toBot = record.toBotId !== null ? this.#deps.bots.get(record.toBotId) : null;
+    const items = (await this.#deps.store.items(record.id)).filter((item) => isUnit(item.key));
+    const toBot = record.toBotId !== null ? await this.#deps.bots.get(record.toBotId) : null;
     const toName =
       toBot?.name ?? (plan.target.kind === 'new' ? plan.target.bot.name : plan.target.botName);
     const lines: string[] = [
@@ -1535,7 +1600,7 @@ export class HandoverHost implements HandoverToolFacade {
     if (doneLines.length > 0) {
       lines.push(`两边的私聊里都写了交接记录：${toName} 会看到交接要点。`);
     }
-    const retire = this.#view(record.id)?.retire ?? null;
+    const retire = (await this.#view(record.id))?.retire ?? null;
     if (retire !== null) {
       const left = retireRemainingText(retire.remaining);
       lines.push(
@@ -1555,28 +1620,28 @@ export class HandoverHost implements HandoverToolFacade {
    * whose card is gone become `cancelled` (or follow a decision that landed right before
    * the crash); `applying` ones continue with their remaining pending items.
    */
-  recover(): void {
-    for (const record of this.#deps.store.listByStatus(['proposed'])) {
+  async recover(): Promise<void> {
+    for (const record of await this.#deps.store.listByStatus(['proposed'])) {
       const approval =
-        record.approvalId !== null ? this.#deps.approvals.get(record.approvalId) : null;
+        record.approvalId !== null ? await this.#deps.approvals.get(record.approvalId) : null;
       if (approval === null || approval.status === 'cancelled') {
-        this.#setStatus(record, 'cancelled');
+        await this.#setStatus(record, 'cancelled');
       } else if (approval.status === 'denied') {
-        this.#setStatus(record, 'denied');
+        await this.#setStatus(record, 'denied');
       } else if (approval.status === 'approved') {
-        this.#begin(record, approval.decision?.handoverSelection);
+        await this.#begin(record, approval.decision?.handoverSelection);
       }
     }
-    for (const record of this.#deps.store.listByStatus(['applying'])) {
+    for (const record of await this.#deps.store.listByStatus(['applying'])) {
       this.#deps.logger.info({ handoverId: record.id }, 'resuming interrupted bot handover');
       void this.#launch(record.id);
     }
     // A crash between settling and notifying lost the follow-up: deliver it now.
-    for (const record of this.#deps.store.listUnnotified()) this.#notifyOnce(record);
+    for (const record of await this.#deps.store.listUnnotified()) await this.#notifyOnce(record);
     // Leftovers of copies that are no longer executing (crashed, failed, settled).
     try {
       this.#deps.copyLeftovers?.sweep(
-        new Set(this.#deps.store.listByStatus(['applying']).map((record) => record.id)),
+        new Set((await this.#deps.store.listByStatus(['applying'])).map((record) => record.id)),
       );
     } catch (error) {
       this.#deps.logger.warn(
@@ -1586,16 +1651,16 @@ export class HandoverHost implements HandoverToolFacade {
     }
   }
 
-  view(approvalId: string): HandoverView | null {
-    const record = this.#deps.store.getByApproval(approvalId);
-    return record === null ? null : this.#view(record.id);
+  async view(approvalId: string): Promise<HandoverView | null> {
+    const record = await this.#deps.store.getByApproval(approvalId);
+    return record === null ? null : await this.#view(record.id);
   }
 
   /** The store's view plus the P2 retire offer (the host knows the bots). */
-  #view(handoverId: string): HandoverView | null {
-    const view = this.#deps.store.view(handoverId);
+  async #view(handoverId: string): Promise<HandoverView | null> {
+    const view = await this.#deps.store.view(handoverId);
     if (view === null) return null;
-    return { ...view, retire: this.#retireOffer(view) };
+    return { ...view, retire: await this.#retireOffer(view) };
   }
 
   /**
@@ -1603,41 +1668,48 @@ export class HandoverHost implements HandoverToolFacade {
    * 也没有因同路径跳过的页）、接手方存在、来源 Bot 仍在且不是管家 → 结果卡给出「删除 {A}」
    * （渲染端走既有的 D18 删除确认，从不自动删）。
    */
-  #retireOffer(view: HandoverView): HandoverView['retire'] {
+  async #retireOffer(view: HandoverView): Promise<HandoverView['retire']> {
     if (view.status !== 'completed' || view.toBotId === null) return null;
     if (view.items.some((item) => item.status !== 'done' || item.skippedPaths.length > 0)) {
       return null;
     }
     // A referenced original B already had with other bytes: B's copy points at B's version,
     // A's would be lost with A.
-    if (this.#deps.store.items(view.id).some((item) => this.#rawConflicts(item).length > 0)) {
+    if (
+      (await this.#deps.store.items(view.id)).some((item) => this.#rawConflicts(item).length > 0)
+    ) {
       return null;
     }
-    const from = this.#deps.bots.get(view.fromBotId);
+    const from = await this.#deps.bots.get(view.fromBotId);
     if (from === null || from.status !== 'active' || from.systemRole === 'butler') return null;
     // 接手方被删了：交出去的东西已经随它没了，不能再引导删 A。
-    const to = this.#deps.bots.get(view.toBotId);
+    const to = await this.#deps.bots.get(view.toBotId);
     if (to === null || to.status !== 'active') return null;
     // A 名下还有任何移交类资产（含这次没勾、置灰的）：还不是「全部移交完」。
-    const stillHolds = this.#deps.registry
-      .list()
-      .filter((adapter) => RETIRE_BLOCKING_TYPES.has(adapter.type))
-      .some((adapter) => adapter.inventory(from.id).length > 0);
+    // 每个适配器的 inventory 读库（P1 起为异步），按 stage 顺序逐个查、命中即停。
+    let stillHolds = false;
+    for (const adapter of this.#deps.registry.list()) {
+      if (!RETIRE_BLOCKING_TYPES.has(adapter.type)) continue;
+      if ((await adapter.inventory(from.id)).length > 0) {
+        stillHolds = true;
+        break;
+      }
+    }
     if (stillHolds) return null;
-    return { botId: from.id, botName: from.name, remaining: this.#remaining(view) };
+    return { botId: from.id, botName: from.name, remaining: await this.#remaining(view) };
   }
 
   /**
    * 来源名下还留着、这次没有复制给接手方的知识类资产：总数减去本次 done 的条目（记忆条数、
    * Wiki 复制的页数、技能个数、组件个数），下限 0。
    */
-  #remaining(view: HandoverView): {
+  async #remaining(view: HandoverView): Promise<{
     memory: number;
     wikiPages: number;
     skills: number;
     widgets: number;
-  } {
-    const counts = this.#safeCounts(view.fromBotId);
+  }> {
+    const counts = await this.#safeCounts(view.fromBotId);
     const done = view.items.filter((item) => item.status === 'done');
     const copied = (type: string): number => done.filter((item) => item.assetType === type).length;
     const wikiPages = done
@@ -1651,14 +1723,21 @@ export class HandoverHost implements HandoverToolFacade {
     };
   }
 
-  #safeCounts(botId: string): {
+  async #safeCounts(botId: string): Promise<{
     memory: number;
     wikiPages: number;
     skills: number;
     widgets: number;
-  } {
+  }> {
     try {
-      return this.#deps.assetCounts?.(botId) ?? { memory: 0, wikiPages: 0, skills: 0, widgets: 0 };
+      return (
+        (await this.#deps.assetCounts?.(botId)) ?? {
+          memory: 0,
+          wikiPages: 0,
+          skills: 0,
+          widgets: 0,
+        }
+      );
     } catch (error) {
       this.#deps.logger.warn({ botId, error: errorText(error) }, 'handover asset counts failed');
       return { memory: 0, wikiPages: 0, skills: 0, widgets: 0 };
@@ -1673,19 +1752,19 @@ export class HandoverHost implements HandoverToolFacade {
       : [];
   }
 
-  #setStatus(record: HandoverRecord, status: HandoverStatus): void {
-    this.#deps.store.setStatus(record.id, status);
-    this.#publish(record.id);
+  async #setStatus(record: HandoverRecord, status: HandoverStatus): Promise<void> {
+    await this.#deps.store.setStatus(record.id, status);
+    await this.#publish(record.id);
     if (TERMINAL_STATUSES.has(status)) {
-      this.#discardLeftovers(record.id);
+      await this.#discardLeftovers(record.id);
       const waiters = this.#settleWaiters.get(record.id) ?? [];
       this.#settleWaiters.delete(record.id);
       for (const resolve of waiters) resolve();
     }
   }
 
-  #publish(handoverId: string): void {
-    const view = this.#view(handoverId);
+  async #publish(handoverId: string): Promise<void> {
+    const view = await this.#view(handoverId);
     if (view !== null) {
       this.#deps.publish('handover.updated', {
         conversationId: view.conversationId,
@@ -1699,7 +1778,7 @@ export class HandoverHost implements HandoverToolFacade {
    * `notified_at` so recovery can deliver one a crash lost (at-least-once: a crash between
    * delivering and recording sends it again).
    */
-  #notifyOnce(record: HandoverRecord, beginError?: string): void {
+  async #notifyOnce(record: HandoverRecord, beginError?: string): Promise<void> {
     if (record.notifiedAt !== null) return;
     const text =
       record.status === 'denied'
@@ -1709,14 +1788,14 @@ export class HandoverHost implements HandoverToolFacade {
           ].join('\n')
         : beginError !== undefined
           ? `移交处理结果（宿主系统注入，不是用户消息）：用户确认了移交卡，但宿主没能开始执行（${untrusted(beginError)}），什么都没有改变。请如实告诉用户，必要时重新提议。`
-          : this.#resultText(record);
-    this.#deps.deliverEvent(
+          : await this.#resultText(record);
+    await this.#deps.deliverEvent(
       record.proposerBotId,
       record.conversationId,
       BOT_HANDOVER_FOLLOWUP_EVENT,
       text,
       { internal: true },
     );
-    this.#deps.store.markNotified(record.id);
+    await this.#deps.store.markNotified(record.id);
   }
 }

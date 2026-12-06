@@ -60,11 +60,11 @@ async function harness(options: { endpoint?: 'official' | 'custom' } = {}): Prom
   const installed: string[] = [];
   const requests = new PluginInstallRequests({
     marketplace: {
-      current: () => sync,
-      isOfficial: () => (options.endpoint ?? 'official') === 'official',
+      current: async () => sync,
+      isOfficial: async () => (options.endpoint ?? 'official') === 'official',
     },
     registry: {
-      list: () => installed.map((id) => ({ id, version: '1.0.0' })) as never,
+      list: async () => installed.map((id) => ({ id, version: '1.0.0' })) as never,
     },
     clock,
     appVersion: '0.5.0',
@@ -125,7 +125,7 @@ describe('PluginInstallRequests.search', () => {
       { revoked: [{ id: 'io.github.a/x', action: 'disable' }] },
     );
     await h.sync.sync();
-    const hits = h.requests.search('doc');
+    const hits = await h.requests.search('doc');
     expect(hits.map((hit) => hit.id)).toEqual(['io.github.a/one']);
   });
 
@@ -133,10 +133,10 @@ describe('PluginInstallRequests.search', () => {
     const h = await harness();
     h.publish([await entry({ id: 'io.github.a/one', tier: 'verified' })]);
     await h.sync.sync();
-    expect(h.requests.search('DOC')).toHaveLength(1);
-    expect(h.requests.search('pdf')).toHaveLength(1);
-    expect(h.requests.search('PDF conversions')).toHaveLength(1);
-    expect(h.requests.search('pdf nomatch')).toHaveLength(0);
+    expect(await h.requests.search('DOC')).toHaveLength(1);
+    expect(await h.requests.search('pdf')).toHaveLength(1);
+    expect(await h.requests.search('PDF conversions')).toHaveLength(1);
+    expect(await h.requests.search('pdf nomatch')).toHaveLength(0);
   });
 
   it('名称与描述经清洗（零宽 / 控制字符不进入结果）', async () => {
@@ -149,7 +149,7 @@ describe('PluginInstallRequests.search', () => {
     };
     h.publish([raw]);
     await h.sync.sync();
-    const [hit] = h.requests.search('doc');
+    const [hit] = await h.requests.search('doc');
     expect(hit?.name).toBe('DocTools');
     expect(hit?.description).toBe('PDF conversions');
   });
@@ -160,7 +160,7 @@ describe('PluginInstallRequests.search', () => {
     raw.summary = { name: 'Doc Tools', description: `PDF ${'x'.repeat(300)}`, author: 'Alice' };
     h.publish([raw]);
     await h.sync.sync();
-    const [hit] = h.requests.search('doc');
+    const [hit] = await h.requests.search('doc');
     expect(hit?.description).toHaveLength(120);
     expect(hit?.description.startsWith('PDF x')).toBe(true);
   });
@@ -173,7 +173,7 @@ describe('PluginInstallRequests.search', () => {
     winOnly.platforms = ['win32'];
     h.publish([engine, winOnly, await entry({ id: 'io.github.a/ok', tier: 'verified' })]);
     await h.sync.sync();
-    expect(h.requests.search('doc').map((hit) => hit.id)).toEqual(['io.github.a/ok']);
+    expect((await h.requests.search('doc')).map((hit) => hit.id)).toEqual(['io.github.a/ok']);
   });
 
   it('无 version 的 request 与 search 解析同一个 verified 版本', async () => {
@@ -182,8 +182,11 @@ describe('PluginInstallRequests.search', () => {
     const v2 = await entry({ id: 'io.github.a/one', version: '2.0.0', tier: 'community' });
     h.publish([v1, v2]);
     await h.sync.sync();
-    expect(h.requests.search('doc').map((hit) => hit.version)).toEqual(['1.0.0']);
-    const result = h.requests.request({ pluginId: 'io.github.a/one', reason: '需要它' }, context);
+    expect((await h.requests.search('doc')).map((hit) => hit.version)).toEqual(['1.0.0']);
+    const result = await h.requests.request(
+      { pluginId: 'io.github.a/one', reason: '需要它' },
+      context,
+    );
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.requirement.version).toBe('1.0.0');
   });
@@ -192,12 +195,12 @@ describe('PluginInstallRequests.search', () => {
     const h = await harness();
     h.publish([await entry({ tier: 'verified' })]);
     await h.sync.sync();
-    expect(h.requests.search('   ')).toEqual([]);
+    expect(await h.requests.search('   ')).toEqual([]);
 
     const custom = await harness({ endpoint: 'custom' });
     custom.publish([await entry({ tier: 'verified' })]);
     await custom.sync.sync();
-    expect(custom.requests.search('doc')).toEqual([]);
+    expect(await custom.requests.search('doc')).toEqual([]);
   });
 
   it('最多 10 条', async () => {
@@ -208,7 +211,7 @@ describe('PluginInstallRequests.search', () => {
     }
     h.publish(entries);
     await h.sync.sync();
-    expect(h.requests.search('doc')).toHaveLength(10);
+    expect(await h.requests.search('doc')).toHaveLength(10);
   });
 });
 
@@ -234,7 +237,7 @@ describe('PluginInstallRequests.request', () => {
 
   it('成功返回需求（名称与理由清洗）', async () => {
     const h = await setup();
-    const result = h.requests.request(
+    const result = await h.requests.request(
       { pluginId: 'io.github.tester/fixture', reason: '  需要它 <b>转换</b> PDF  ' },
       context,
     );
@@ -253,24 +256,29 @@ describe('PluginInstallRequests.request', () => {
   it('community 级被拒', async () => {
     const h = await setup({ tier: 'community' });
     expect(
-      h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
+      await h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
     ).toEqual({ ok: false, message: '只有官方认证的插件可以由 Bot 提议安装。' });
   });
 
   it('不存在 / 已撤销 / 已安装被拒', async () => {
     const h = await setup({ revoked: [{ id: 'io.github.tester/fixture', action: 'disable' }] });
-    expect(h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, context)).toEqual({
+    expect(
+      await h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, context),
+    ).toEqual({
       ok: false,
       message: '官方市场里没有这个插件。',
     });
     expect(
-      h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
+      await h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
     ).toEqual({ ok: false, message: '该插件版本已被撤销，不能安装。' });
 
     const installed = await setup();
     installed.installed.push('io.github.tester/fixture');
     expect(
-      installed.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
+      await installed.requests.request(
+        { pluginId: 'io.github.tester/fixture', reason: 'x' },
+        context,
+      ),
     ).toEqual({ ok: false, message: '已经安装了该插件（v1.0.0），无需再次请求。' });
   });
 
@@ -281,27 +289,27 @@ describe('PluginInstallRequests.request', () => {
     h.publish([raw]);
     await h.sync.sync();
     expect(
-      h.requests.request(
+      await h.requests.request(
         { pluginId: 'io.github.tester/fixture', version: '1.0.0', reason: 'x' },
         context,
       ),
     ).toEqual({ ok: false, message: '该插件与当前 KepCup 版本或操作系统不兼容。' });
     expect(
-      h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
+      await h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
     ).toEqual({ ok: false, message: '官方市场里没有这个插件。' });
   });
 
   it('非官方市场被拒', async () => {
     const h = await setup({ endpoint: 'custom' });
     expect(
-      h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
+      await h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
     ).toEqual({ ok: false, message: '插件市场未启用，或当前不是官方市场。' });
   });
 
   it('理由清洗后为空被拒', async () => {
     const h = await setup();
     expect(
-      h.requests.request(
+      await h.requests.request(
         { pluginId: 'io.github.tester/fixture', reason: ' \u200b\u200b  ' },
         context,
       ),
@@ -310,7 +318,7 @@ describe('PluginInstallRequests.request', () => {
 
   it('理由与名称按 UTF-16 预算截断，产出的需求能过 setupRequirementSchema', async () => {
     const h = await setup();
-    const long = h.requests.request(
+    const long = await h.requests.request(
       { pluginId: 'io.github.tester/fixture', reason: '需'.repeat(400) },
       context,
     );
@@ -320,7 +328,7 @@ describe('PluginInstallRequests.request', () => {
       expect(setupRequirementSchema.safeParse(long.requirement).success).toBe(true);
     }
     // 200 个 emoji 是 200 个码点、400 个码元：只按码点截会让 schema 的 .max(300) 失败。
-    const emoji = h.requests.request(
+    const emoji = await h.requests.request(
       { pluginId: 'io.github.tester/fixture', reason: '😀'.repeat(200) },
       { ...context, runId: 'run_emoji' },
     );
@@ -338,7 +346,7 @@ describe('PluginInstallRequests.request', () => {
     raw.summary = { name: '\u200b\u200b', description: 'PDF conversions', author: 'Alice' };
     h.publish([raw]);
     await h.sync.sync();
-    const result = h.requests.request(
+    const result = await h.requests.request(
       { pluginId: 'io.github.tester/fixture', reason: 'x' },
       context,
     );
@@ -353,7 +361,9 @@ describe('PluginInstallRequests.request', () => {
     const h = await setup();
     const anonymous = { botId: null, conversationId: null, runId: null };
     for (let index = 0; index < 30; index += 1) {
-      expect(h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, anonymous)).toEqual({
+      expect(
+        await h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, anonymous),
+      ).toEqual({
         ok: false,
         message: '官方市场里没有这个插件。',
       });
@@ -361,10 +371,10 @@ describe('PluginInstallRequests.request', () => {
     // 只有对话 id 时仍按对话维度限频。
     const conversationOnly = { botId: null, conversationId: 'conv_only', runId: null };
     for (let index = 0; index < 20; index += 1) {
-      h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, conversationOnly);
+      await h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, conversationOnly);
     }
     expect(
-      h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, conversationOnly),
+      await h.requests.request({ pluginId: 'io.github.none/x', reason: 'x' }, conversationOnly),
     ).toEqual({
       ok: false,
       message: '这个对话里插件安装请求太频繁了（每小时有上限），请稍后再试。',
@@ -373,23 +383,25 @@ describe('PluginInstallRequests.request', () => {
 
   it('限频：run 内第 6 次被拒，失败也计数', async () => {
     const h = await setup();
-    const request = (reason: string) =>
+    const request = async (reason: string) =>
       h.requests.request({ pluginId: 'io.github.none/x', reason }, context);
     for (let index = 0; index < 5; index += 1) {
-      expect(request('missing')).toEqual({
+      expect(await request('missing')).toEqual({
         ok: false,
         message: '官方市场里没有这个插件。',
       });
     }
-    expect(request('missing')).toEqual({
+    expect(await request('missing')).toEqual({
       ok: false,
       message: '本次执行已经请求过插件安装，不要再重复请求。',
     });
     // 另一个 run 不受影响。
     expect(
-      h.requests.request(
-        { pluginId: 'io.github.tester/fixture', reason: 'x' },
-        { ...context, runId: 'run_2' },
+      (
+        await h.requests.request(
+          { pluginId: 'io.github.tester/fixture', reason: 'x' },
+          { ...context, runId: 'run_2' },
+        )
       ).ok,
     ).toBe(true);
   });
@@ -397,13 +409,13 @@ describe('PluginInstallRequests.request', () => {
   it('限频：同对话每小时第 21 次被拒，一小时后恢复', async () => {
     const h = await setup();
     for (let index = 0; index < 20; index += 1) {
-      h.requests.request(
+      await h.requests.request(
         { pluginId: 'io.github.none/x', reason: 'x' },
         { ...context, runId: `run_${index}` },
       );
     }
     expect(
-      h.requests.request(
+      await h.requests.request(
         { pluginId: 'io.github.none/x', reason: 'x' },
         { ...context, runId: 'run_21' },
       ),
@@ -413,9 +425,11 @@ describe('PluginInstallRequests.request', () => {
     });
     h.clock.t += 3_601_000;
     expect(
-      h.requests.request(
-        { pluginId: 'io.github.tester/fixture', reason: 'x' },
-        { ...context, runId: 'run_22' },
+      (
+        await h.requests.request(
+          { pluginId: 'io.github.tester/fixture', reason: 'x' },
+          { ...context, runId: 'run_22' },
+        )
       ).ok,
     ).toBe(true);
   });

@@ -24,6 +24,8 @@ import {
 import { ConnectorCatalog } from '../../src/apps/catalog.js';
 import { fakeCatalogEntry, until } from '../support/catalog-connect-env.js';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * D73 P2 §6.3 / D91 on the host bridge: an external-agent Bot whose apps carry more than
  * EXTERNAL_TOOLS_INLINE_MAX tools sees only `capability_search` / `capability_call` (+ the request
@@ -194,14 +196,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
-          const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
+          const source = rawMain(core.services)
+            .prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '处理请求',
             instruction: '把 bug 记到 Notes',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: true,
           };
         }),
@@ -279,14 +284,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
-          const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
+          const source = rawMain(core.services)
+            .prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '看看',
             instruction: '看看能用什么',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: false,
           };
         }),
@@ -326,14 +334,17 @@ describe('§6.3 ACP', () => {
         .inTurn()
         .expect((req) => !isWake(req))
         .replyToolCall('start_task', () => {
-          const source = core.services
-            .domain!.messages.listShared(conv.id, { limit: 20 })
-            .filter((message) => message.senderType === 'user')
-            .at(-1)!;
+          // Tool args resolve synchronously in the mock model; read the latest
+          // user row through the DB handle (the message accessor is async now).
+          const source = rawMain(core.services)
+            .prepare(
+              "select id from messages where conversation_id = ? and sender_type = 'user' order by seq desc limit 1",
+            )
+            .get(conv.id) as { id: string } | undefined;
           return {
             title: '盘点',
             instruction: '盘点能用的工具',
-            source_message_ids: [source.id],
+            source_message_ids: [source!.id],
             writes: false,
           };
         }),

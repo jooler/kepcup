@@ -194,7 +194,7 @@ describe('wrapMcpTool: AppAuthRequiredError → connect-app setup + SETUP_REQUIR
   });
 });
 
-describe('<capabilities> prompt section (D91)', () => {
+describe('<capabilities> prompt section (D91)', async () => {
   const unavailable = [
     { serverId: 'a', serverName: 'No\ntion', connectionId: 'custom:a', reason: 'expired' as const },
     {
@@ -208,11 +208,15 @@ describe('<capabilities> prompt section (D91)', () => {
   function sectionBody(entries: ReturnType<typeof markUnavailable>): string {
     return capabilitiesPromptBody({ entries, surface: 'task', hasDiscovery: false });
   }
-  const catalog = buildCapabilityCatalog({
-    connectedApps: { forBot: () => ({ servers: [], views: [] }), connectionStatus: () => null },
-    mcp: { serversForBot: () => [server('a', 'No\ntion'), server('b', 'Linear')] },
+  const catalog = await buildCapabilityCatalog({
+    connectedApps: {
+      forBot: async () => ({ servers: [], views: [] }),
+      connectionStatus: async () => null,
+    },
+    mcp: { serversForBot: async () => [server('a', 'No\ntion'), server('b', 'Linear')] },
     appConnectionIds: [],
     mcpServerIds: ['a', 'b'],
+    extraPluginIds: new Set<string>(),
   });
 
   it('marks capabilities needing reconnection with the app_request_connection rule; empty → empty', () => {
@@ -277,7 +281,7 @@ describe('app_request_connection tool', () => {
     return {
       calls,
       apps: {
-        requestConnection: (input) => {
+        requestConnection: async (input) => {
           calls.push(input);
           return input.serverId === 'a' || input.connectionId === 'custom:a'
             ? { ok: true, message: '已请求用户连接' }
@@ -299,7 +303,7 @@ describe('app_request_connection tool', () => {
     expect(calls).toHaveLength(2); // the empty call never reached the facade
   });
 
-  it('is registered in the turn and task toolsets only when the facade is present', () => {
+  it('is registered in the turn and task toolsets only when the facade is present', async () => {
     const base = {
       messages: {} as never,
       attachments: {} as never,
@@ -316,12 +320,16 @@ describe('app_request_connection tool', () => {
     };
     for (const loopType of ['turn', 'task'] as const) {
       const id = { ...identity, loopType };
-      const without = buildResponseTools({ identity: id, deps: base as never }).map((t) => t.name);
+      const without = (await buildResponseTools({ identity: id, deps: base as never })).map(
+        (t) => t.name,
+      );
       expect(without).not.toContain('app_request_connection');
-      const withApps = buildResponseTools({
-        identity: id,
-        deps: { ...base, apps: facade().apps } as never,
-      }).map((t) => t.name);
+      const withApps = (
+        await buildResponseTools({
+          identity: id,
+          deps: { ...base, apps: facade().apps } as never,
+        })
+      ).map((t) => t.name);
       expect(withApps).toContain('app_request_connection');
     }
   });
@@ -348,12 +356,16 @@ describe('connection failure visibility (R1)', () => {
     expect(failureDetails.broken).toContain('HTTP 401');
   });
 
-  it('markUnreachable puts the failure detail into the capability status instead of "no such capability"', () => {
-    const catalog = buildCapabilityCatalog({
-      connectedApps: { forBot: () => ({ servers: [], views: [] }), connectionStatus: () => null },
-      mcp: { serversForBot: () => [server('docs', '腾讯文档')] },
+  it('markUnreachable puts the failure detail into the capability status instead of "no such capability"', async () => {
+    const catalog = await buildCapabilityCatalog({
+      connectedApps: {
+        forBot: async () => ({ servers: [], views: [] }),
+        connectionStatus: async () => null,
+      },
+      mcp: { serversForBot: async () => [server('docs', '腾讯文档')] },
       appConnectionIds: [],
       mcpServerIds: ['docs'],
+      extraPluginIds: new Set<string>(),
     });
     const body = capabilitiesPromptBody({
       entries: markUnreachable(catalog.entries, ['docs'], {

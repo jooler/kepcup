@@ -1,5 +1,5 @@
 import type { PermissionMode } from '@kepcup/shared';
-import type { SqliteDatabase } from '../infra/db.js';
+import type { Database } from '../data/types.js';
 
 type ElevatedMode = Exclude<PermissionMode, 'manual'>;
 
@@ -27,12 +27,12 @@ interface Row {
  * 仍走内存 Map，启动时从这里载入；写入先落库再改内存。
  */
 export class PermissionModeStore {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(private readonly db: Database) {}
 
-  list(): PermissionModeRecord[] {
-    const rows = this.db
+  async list(): Promise<PermissionModeRecord[]> {
+    const rows = (await this.db
       .prepare('select conversation_id, mode, enabled_at, until, updated_at from permission_modes')
-      .all() as Row[];
+      .all()) as Row[];
     return rows.map((row) => ({
       conversationId: row.conversation_id,
       mode: row.mode,
@@ -42,8 +42,8 @@ export class PermissionModeStore {
     }));
   }
 
-  upsert(record: PermissionModeRecord): void {
-    this.db
+  async upsert(record: PermissionModeRecord): Promise<void> {
+    await this.db
       .prepare(
         `insert into permission_modes (conversation_id, mode, enabled_at, until, updated_at)
          values (?, ?, ?, ?, ?)
@@ -57,9 +57,11 @@ export class PermissionModeStore {
   }
 
   /** Removes the row; returns the number of rows deleted. */
-  delete(conversationId: string): number {
-    return this.db
-      .prepare('delete from permission_modes where conversation_id = ?')
-      .run(conversationId).changes;
+  async delete(conversationId: string): Promise<number> {
+    return (
+      await this.db
+        .prepare('delete from permission_modes where conversation_id = ?')
+        .run(conversationId)
+    ).changes;
   }
 }

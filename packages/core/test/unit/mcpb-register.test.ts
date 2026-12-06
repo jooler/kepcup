@@ -50,8 +50,8 @@ async function harness(
   const secrets = new Map<string, string>();
   const approvals: Array<Record<string, unknown>> = [];
   const settings = {
-    get: () => ({ mcpServers: servers }) as unknown as Settings,
-    update: (patch: Partial<Settings>) => {
+    get: async () => ({ mcpServers: servers }) as unknown as Settings,
+    update: async (patch: Partial<Settings>) => {
       if (patch.mcpServers !== undefined) {
         servers.splice(0, servers.length, ...patch.mcpServers);
       }
@@ -62,8 +62,8 @@ async function harness(
     paths: { toolchainsDir: path.join(home, 'toolchains') },
     settings,
     secrets: {
-      setValue: (name, value) => void secrets.set(name, value),
-      removeByPrefix: (prefix) => {
+      setValue: async (name, value) => void secrets.set(name, value),
+      removeByPrefix: async (prefix) => {
         const removed = [...secrets.keys()].filter((name) => name.startsWith(prefix));
         for (const name of removed) secrets.delete(name);
         return removed;
@@ -315,14 +315,14 @@ describe('mcpb register (plugin pipeline)', () => {
       }),
     });
     // Same slot (echo-bundle@1.0.0), different sha256 → hit.
-    expect(h.installer.slotConflict('echo-bundle', '1.0.0', 'f'.repeat(64))).toEqual({
+    expect(await h.installer.slotConflict('echo-bundle', '1.0.0', 'f'.repeat(64))).toEqual({
       serverId: 'plg_slot00000001',
     });
     // Same slot, same sha256 → miss (re-install of the same content is fine).
-    expect(h.installer.slotConflict('echo-bundle', '1.0.0', fixture.sha256)).toBeNull();
+    expect(await h.installer.slotConflict('echo-bundle', '1.0.0', fixture.sha256)).toBeNull();
     // Different version → miss.
-    expect(h.installer.slotConflict('echo-bundle', '1.0.1', 'f'.repeat(64))).toBeNull();
-    expect(h.installer.slotConflict('other', '1.0.0', 'f'.repeat(64))).toBeNull();
+    expect(await h.installer.slotConflict('echo-bundle', '1.0.1', 'f'.repeat(64))).toBeNull();
+    expect(await h.installer.slotConflict('other', '1.0.0', 'f'.repeat(64))).toBeNull();
   });
 
   it('rejects a same-slot install with different content through the register path too', async () => {

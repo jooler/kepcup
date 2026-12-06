@@ -198,7 +198,7 @@ describe('wire value never carries the derivation inputs', () => {
 });
 
 describe('SecretsService.modelSessionKey', () => {
-  it('is derived from the per-install master key and stable for that install', () => {
+  it('is derived from the per-install master key and stable for that install', async () => {
     const real = openRealMainDb();
     try {
       const key = real.secrets.modelSessionKey();
@@ -209,7 +209,7 @@ describe('SecretsService.modelSessionKey', () => {
       expect(key.equals(deriveKey(Buffer.alloc(32, 5), KEY_INFO.secrets))).toBe(false);
       expect(key.equals(deriveKey(Buffer.alloc(32, 5), KEY_INFO.modelSession))).toBe(true);
       // Nothing is stored in the secrets table for it.
-      expect(real.secrets.names()).toEqual([]);
+      expect(await real.secrets.names()).toEqual([]);
     } finally {
       real.dispose();
     }

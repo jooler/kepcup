@@ -154,9 +154,9 @@ describe('UI-initiated writes always need a human', () => {
     expect(decided.decision).toEqual({ duration: 'once' });
     expect(decided.autoApproved).not.toBe(true);
 
-    const audit = core.services
-      .domain!.audit.listByConversation(env.conversationId, 100)
-      .filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save_note');
+    const audit = (
+      await core.services.domain!.audit.listByConversation(env.conversationId, 100)
+    ).filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save_note');
     expect(audit).toHaveLength(1);
     expect(audit[0]!.detail).toMatchObject({
       origin: 'app_ui',
@@ -306,13 +306,13 @@ describe('catalog connection: standing grants are ignored for UI writes', () => 
     cleanups.push(() => env.cleanup());
     const { core } = env.stack;
     const grants = core.services.appToolGrants!;
-    grants.create({
+    await grants.create({
       botId: env.botId,
       connectionId: env.connectionId,
       toolName: 'save',
       conversationId: null,
     });
-    const before = grants.list({ connectionId: env.connectionId }).length;
+    const before = (await grants.list({ connectionId: env.connectionId })).length;
     await core.rpc.call('unattended.enable', { hours: null, acknowledgeRisk: true });
     const { resourceId } = await open(core.rpc, env.card);
 
@@ -328,14 +328,14 @@ describe('catalog connection: standing grants are ignored for UI writes', () => 
     await core.rpc.call('approvals.decide', { id: card!.id, approve: true, duration: 'bot' });
     await pending;
     expect(env.fake.toolCalls.filter((c) => c.name === 'save')).toHaveLength(1);
-    expect(grants.list({ connectionId: env.connectionId })).toHaveLength(before);
+    expect(await grants.list({ connectionId: env.connectionId })).toHaveLength(before);
     const decided = (await approvalsOf(core.rpc, env.conversationId)).find(
       (a) => a.id === card!.id,
     )!;
     expect(decided.decision).toEqual({ duration: 'once' });
-    const audit = core.services
-      .domain!.audit.listByConversation(env.conversationId, 100)
-      .filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save');
+    const audit = (
+      await core.services.domain!.audit.listByConversation(env.conversationId, 100)
+    ).filter((a) => a.action === 'mcp_tool_call' && a.detail['toolName'] === 'save');
     expect(audit[0]!.detail).toMatchObject({ origin: 'app_ui', appName: 'Notes' });
   }, 180_000);
 });

@@ -41,7 +41,7 @@ export interface ToolOutputSpillOptions {
    * task must not persist output outside its declared domain; false = skip
    * the spill and fall back to truncation.
    */
-  canWrite?: (target: string) => boolean;
+  canWrite?: (target: string) => Promise<boolean>;
 }
 
 export interface SpilledToolOutput {
@@ -60,7 +60,7 @@ export class ToolOutputSpill {
   readonly #maxChars: number;
   readonly #headChars: number;
   readonly #tailChars: number;
-  readonly #canWrite: ((target: string) => boolean) | undefined;
+  readonly #canWrite: ((target: string) => Promise<boolean>) | undefined;
   #seq = 0;
 
   constructor(options: ToolOutputSpillOptions) {
@@ -81,9 +81,9 @@ export class ToolOutputSpill {
    * Writes `text` and returns the context-sized summary, or null when the
    * output is small enough or the write failed (the caller then truncates).
    */
-  spill(text: string): SpilledToolOutput | null {
+  async spill(text: string): Promise<SpilledToolOutput | null> {
     if (text.length <= this.#maxChars) return null;
-    const dir = this.#safeDirectory();
+    const dir = await this.#safeDirectory();
     if (dir === null) return null;
     const file = path.join(dir, `${this.#seq}.txt`);
     try {
@@ -129,14 +129,14 @@ export class ToolOutputSpill {
    * The spill directory, created if needed, or null when the path is unsafe
    * (`.tool-output` / the run directory is a symlink or not a directory).
    */
-  #safeDirectory(): string | null {
+  async #safeDirectory(): Promise<string | null> {
     const root = canonicalExisting(this.#workspacePath);
     if (root === null) return null;
     const base = path.join(root, TOOL_OUTPUT_SPILL_DIR);
     if (!safeDirectoryPath(base)) return null;
     const dir = path.join(base, this.#runId);
     if (!safeDirectoryPath(dir)) return null;
-    if (this.#canWrite !== undefined && !this.#canWrite(dir)) return null;
+    if (this.#canWrite !== undefined && !(await this.#canWrite(dir))) return null;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       // A pre-existing symlink could still redirect the actual path.
@@ -193,10 +193,10 @@ function sanitizeRunId(runId: string): string {
  * existing `<untrusted>` wrapper when the tool produced one. Results below
  * the threshold (and write failures) are returned untouched.
  */
-export function spillToolResult<T extends { content: string }>(
+export async function spillToolResult<T extends { content: string }>(
   result: T,
   spill: ToolOutputSpill | null | undefined,
-): T {
+): Promise<T> {
   if (spill === null || spill === undefined || result.content.length <= TOOL_OUTPUT_MAX_CHARS) {
     return result;
   }
@@ -205,7 +205,7 @@ export function spillToolResult<T extends { content: string }>(
   const inner = wrapped
     ? result.content.slice(UNTRUSTED_OPEN.length, -UNTRUSTED_CLOSE.length)
     : result.content;
-  const spilled = spill.spill(inner);
+  const spilled = await spill.spill(inner);
   if (spilled === null) return result;
   return {
     ...result,

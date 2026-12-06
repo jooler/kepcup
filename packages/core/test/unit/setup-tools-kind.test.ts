@@ -30,12 +30,12 @@ describe('save_profile kind', () => {
       kind?: string | undefined;
     }> = [];
     const setup: SetupToolFacade = {
-      saveProfile: (_botId, changes, kind) => {
+      saveProfile: async (_botId, changes, kind) => {
         seen.push({ changes, kind });
         return { ok: true, message: 'saved' };
       },
-      finishSetup: () => ({ ok: true, message: 'done' }),
-      askQuestion: () => ({ ok: true, message: 'asked' }),
+      finishSetup: async () => ({ ok: true, message: 'done' }),
+      askQuestion: async () => ({ ok: true, message: 'asked' }),
     };
 
     const result = await callSaveProfile(setup, {
@@ -51,12 +51,12 @@ describe('save_profile kind', () => {
   it('allows setting only the kind (empty changes)', async () => {
     const seen: string[] = [];
     const setup: SetupToolFacade = {
-      saveProfile: (_botId, changes, kind) => {
+      saveProfile: async (_botId, changes, kind) => {
         seen.push(`${changes.length}:${kind}`);
         return { ok: true, message: 'saved' };
       },
-      finishSetup: () => ({ ok: true, message: 'done' }),
-      askQuestion: () => ({ ok: true, message: 'asked' }),
+      finishSetup: async () => ({ ok: true, message: 'done' }),
+      askQuestion: async () => ({ ok: true, message: 'asked' }),
     };
     const result = await callSaveProfile(setup, { changes: [], kind: '法务' });
     expect(result).toMatchObject({ ok: true });
@@ -71,12 +71,12 @@ describe('save_profile kind', () => {
   it('rejects an empty call and an over-long kind before calling the facade', async () => {
     let calls = 0;
     const setup: SetupToolFacade = {
-      saveProfile: () => {
+      saveProfile: async () => {
         calls += 1;
         return { ok: true, message: 'saved' };
       },
-      finishSetup: () => ({ ok: true, message: 'done' }),
-      askQuestion: () => ({ ok: true, message: 'asked' }),
+      finishSetup: async () => ({ ok: true, message: 'done' }),
+      askQuestion: async () => ({ ok: true, message: 'asked' }),
     };
 
     expect(await callSaveProfile(setup, { changes: [] })).toMatchObject({ ok: false });
@@ -88,9 +88,9 @@ describe('save_profile kind', () => {
 
   it('keeps the field whitelist independent of kind', async () => {
     const setup: SetupToolFacade = {
-      saveProfile: () => ({ ok: true, message: 'saved' }),
-      finishSetup: () => ({ ok: true, message: 'done' }),
-      askQuestion: () => ({ ok: true, message: 'asked' }),
+      saveProfile: async () => ({ ok: true, message: 'saved' }),
+      finishSetup: async () => ({ ok: true, message: 'done' }),
+      askQuestion: async () => ({ ok: true, message: 'asked' }),
     };
     const result = await callSaveProfile(setup, {
       changes: [{ field: 'runtime.model', value: 'evil/model' }],

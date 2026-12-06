@@ -53,20 +53,20 @@ function turnIdentity(botId: string, conversationId: string, runId = 'run_turn_1
   return { runId, botId, conversationId, loopType: 'turn' };
 }
 
-function runOf(stack: TestStack, id: string): Run {
+async function runOf(stack: TestStack, id: string): Promise<Run> {
   return domain(stack).runs.getOrThrow(id);
 }
 
-function entries(stack: TestStack, taskId: string): TaskEventContent[] {
-  return domain(stack)
-    .messages.taskEvents(taskId)
-    .map((m) => m.content as TaskEventContent);
+async function entries(stack: TestStack, taskId: string): Promise<TaskEventContent[]> {
+  return (await domain(stack).messages.taskEvents(taskId)).map(
+    (m) => m.content as TaskEventContent,
+  );
 }
 
 function waitRun(stack: TestStack, id: string, statuses: Run['status'][], label: string) {
   return waitFor(
-    () => {
-      const run = domain(stack).runs.get(id);
+    async () => {
+      const run = await domain(stack).runs.get(id);
       return run !== null && statuses.includes(run.status) ? run : null;
     },
     { label, timeoutMs: 20_000 },
@@ -104,17 +104,17 @@ function handDrivenHost(stack: TestStack, execute?: (task: Run, control: TaskRun
     clock: { now: () => Date.now() },
     logger: quietLogger,
     timeZone: 'UTC',
-    renderOptions: (selfBotId) => ({ selfBotId, timeZone: 'UTC', botNames: new Map() }),
+    renderOptions: async (selfBotId) => ({ selfBotId, timeZone: 'UTC', botNames: new Map() }),
     publishRunStatus: () => {},
     execute: (task, control) => {
       controls.set(task.id, control);
       execute?.(task, control);
     },
-    wake: (_botId, _conversationId, entry) => {
+    wake: async (_botId, _conversationId, entry) => {
       woken.push(entry);
     },
-    resolveCwd: () => path.join(tmpdir(), 'tasks-review-ws'),
-    onSettled: () => {},
+    resolveCwd: async () => path.join(tmpdir(), 'tasks-review-ws'),
+    onSettled: async () => {},
     releaseExecution: () => {},
     recordVisibleMessage: () => {},
   });
@@ -178,7 +178,7 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
 
       // R (conversation B, a write task in its workspace) takes the provider
       // slot; its model call is held.
-      const r = tasksOf(stack).start(turnIdentity(botB.id, convB.id), {
+      const r = await tasksOf(stack).start(turnIdentity(botB.id, convB.id), {
         title: 'R',
         instruction: 'R-WRITE 请改一下项目',
         sourceMessageIds: [],
@@ -188,7 +188,7 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
       await waitFor(() => (llm.requestsFor('mock-main').some(isR) ? true : null), {
         label: 'R holds a slot',
       });
-      const rRun = runOf(stack, r.taskId);
+      const rRun = await runOf(stack, r.taskId);
       // Every other slot is taken too (a write task holding its lease starts
       // under the plain limit, 审查复核 #4).
       for (let i = 1; i < limit; i += 1) {
@@ -202,7 +202,7 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
 
       // T (conversation A): write task on the same workdir — takes the lease,
       // then queues for a slot (none free).
-      const t = tasksOf(stack).start(turnIdentity(botA.id, convA.id), {
+      const t = await tasksOf(stack).start(turnIdentity(botA.id, convA.id), {
         title: '改项目',
         instruction: 'TASK-H2 改 README',
         sourceMessageIds: [],
@@ -221,20 +221,20 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
         label: 'T holds the workdir lease',
       });
       await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(runOf(stack, t.taskId).status).toBe('queued'); // waiting for a slot
+      expect((await runOf(stack, t.taskId)).status).toBe('queued'); // waiting for a slot
       expect(llm.requests().some(isTaskRequest('TASK-H2'))).toBe(false);
 
       // R asks for the lease T holds: refused right away, R finishes and
       // frees its slot; T runs in it (the other slots stay busy meanwhile).
       rHeld.release();
       await waitRun(stack, rRun.id, ['completed'], 'R completed');
-      const refusal = domain(stack)
-        .runs.stepsFor(rRun.id)
-        .find((s) => s.type === 'tool_result')?.payload as { ok?: boolean } | undefined;
+      const refusal = (await domain(stack).runs.stepsFor(rRun.id)).find(
+        (s) => s.type === 'tool_result',
+      )?.payload as { ok?: boolean } | undefined;
       expect(refusal?.ok).toBe(false);
       await waitRun(stack, t.taskId, ['completed'], 'T completed');
       busyHeld.release();
-      expect(entries(stack, t.taskId).at(-1)).toMatchObject({ phase: 'result' });
+      expect((await entries(stack, t.taskId)).at(-1)).toMatchObject({ phase: 'result' });
       // 结算与收尾已解耦：终态 / 唤醒先落地，租约与影子快照随后释放（仍必须释放）。
       await waitFor(() => (runtime.holdsLease(tIdentity, workdirPath) ? null : true), {
         label: 'T 释放 workdir 租约',
@@ -261,7 +261,7 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
     await sendBatch(core, other.id, ['BUSY 占住名额']);
     await waitFor(() => (llm.requests().length >= 1 ? true : null), { label: 'slot taken' });
 
-    const t = tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
+    const t = await tasksOf(stack).start(turnIdentity(bot.id, conv.id), {
       title: '写',
       instruction: 'TASK-CQ',
       sourceMessageIds: [],
@@ -275,19 +275,19 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
       conversationId: conv.id,
       loopType: 'task',
     };
-    const reasonOf = (taskId: string) =>
-      tasksOf(stack)
-        .list(turnIdentity(bot.id, conv.id))
-        .find((summary) => summary.taskId === taskId)?.queueReason ?? null;
+    const reasonOf = async (taskId: string) =>
+      (await tasksOf(stack).list(turnIdentity(bot.id, conv.id))).find(
+        (summary) => summary.taskId === taskId,
+      )?.queueReason ?? null;
     // Lease granted, now queued in the scheduler for the provider slot.
-    await waitFor(() => (reasonOf(t.taskId) === '等模型并发额度' ? true : null), {
+    await waitFor(async () => ((await reasonOf(t.taskId)) === '等模型并发额度' ? true : null), {
       label: 'T queued for a slot',
     });
     expect(runtime.holdsLease(identity, workspaceKey)).toBe(true);
     expect(core.services.scheduler!.pendingForKey(`task:${t.taskId}`)).toBe(1);
 
-    tasksOf(stack).cancelById(t.taskId, '用户取消');
-    expect(runOf(stack, t.taskId).status).toBe('cancelled');
+    await tasksOf(stack).cancelById(t.taskId, '用户取消');
+    expect((await runOf(stack, t.taskId)).status).toBe('cancelled');
     // Released at once — not when the job would have reached a slot.
     expect(runtime.holdsLease(identity, workspaceKey)).toBe(false);
     expect(core.services.scheduler!.pendingForKey(`task:${t.taskId}`)).toBe(0);
@@ -306,14 +306,14 @@ describe('M1: a failed terminal-entry write never loses the result', () => {
     const bot = await makeBot(stack.core, '小艾');
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls, woken } = handDrivenHost(stack);
-    const started = host.start(turnIdentity(bot.id, conv.id), {
+    const started = await host.start(turnIdentity(bot.id, conv.id), {
       title: '结果写失败',
       instruction: '做点事',
       sourceMessageIds: [],
       writes: false,
     });
     const control = controls.get(started.taskId)!;
-    control.brief();
+    await control.brief();
     control.attach(fakeHandle(true));
 
     const messages = domain(stack).messages;
@@ -325,25 +325,28 @@ describe('M1: a failed terminal-entry write never loses the result', () => {
     };
     try {
       control.detach();
-      host.settle(started.taskId, { status: 'completed', resultText: 'RESULT-M1 珍贵的结果' });
+      await host.settle(started.taskId, {
+        status: 'completed',
+        resultText: 'RESULT-M1 珍贵的结果',
+      });
       control.finish();
-      const pending = runOf(stack, started.taskId);
+      const pending = await runOf(stack, started.taskId);
       expect(pending.status).not.toBe('completed');
       expect(pending.resultConsumedAt).toBeNull();
-      expect(messages.terminalTaskEvent(started.taskId)).toBeNull();
+      expect(await messages.terminalTaskEvent(started.taskId)).toBeNull();
       expect(woken).toHaveLength(0);
       // Still failing: the sweep retries and keeps it pending.
-      host.sweep();
-      expect(runOf(stack, started.taskId).status).not.toBe('completed');
+      await host.sweep();
+      expect((await runOf(stack, started.taskId)).status).not.toBe('completed');
 
       failing = false;
-      host.sweep();
+      await host.sweep();
     } finally {
       messages.appendTaskEvent = original;
     }
-    const settled = runOf(stack, started.taskId);
+    const settled = await runOf(stack, started.taskId);
     expect(settled.status).toBe('completed');
-    expect(entries(stack, started.taskId).at(-1)).toMatchObject({
+    expect((await entries(stack, started.taskId)).at(-1)).toMatchObject({
       phase: 'result',
       text: 'RESULT-M1 珍贵的结果',
     });
@@ -359,27 +362,27 @@ describe('M2: injects that cannot reach the execution report queued', () => {
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls } = handDrivenHost(stack);
     const identity = turnIdentity(bot.id, conv.id);
-    const started = host.start(identity, {
+    const started = await host.start(identity, {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
       writes: false,
     });
     const control = controls.get(started.taskId)!;
-    control.brief();
+    await control.brief();
     const handle = fakeHandle(true);
     control.attach(handle);
-    expect(host.inject(identity, { taskId: started.taskId, text: '早一点的指令' })).toEqual({
+    expect(await host.inject(identity, { taskId: started.taskId, text: '早一点的指令' })).toEqual({
       delivery: 'delivered',
     });
     control.detach(); // engine run over; the executor is still releasing / settling
-    expect(host.inject(identity, { taskId: started.taskId, text: '晚到的指令' })).toEqual({
+    expect(await host.inject(identity, { taskId: started.taskId, text: '晚到的指令' })).toEqual({
       delivery: 'queued',
     });
     expect(handle.steered).toHaveLength(1);
-    const injects = entries(stack, started.taskId).filter((e) => e.phase === 'inject');
+    const injects = (await entries(stack, started.taskId)).filter((e) => e.phase === 'inject');
     expect(injects.map((e) => e.delivery)).toEqual(['delivered', 'queued']);
-    host.settle(started.taskId, { status: 'completed', resultText: '' });
+    await host.settle(started.taskId, { status: 'completed', resultText: '' });
     control.finish();
   });
 
@@ -389,22 +392,22 @@ describe('M2: injects that cannot reach the execution report queued', () => {
     const conv = await openDirect(stack.core, bot.id);
     const { host, controls } = handDrivenHost(stack);
     const identity = turnIdentity(bot.id, conv.id);
-    const started = host.start(identity, {
+    const started = await host.start(identity, {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
       writes: false,
     });
     const control = controls.get(started.taskId)!;
-    control.brief(); // brief built: later injects are buffered until attach
-    expect(host.inject(identity, { taskId: started.taskId, text: '缓冲的指令' })).toEqual({
+    await control.brief(); // brief built: later injects are buffered until attach
+    expect(await host.inject(identity, { taskId: started.taskId, text: '缓冲的指令' })).toEqual({
       delivery: 'delivered',
     });
     control.attach(fakeHandle(false));
-    const injects = entries(stack, started.taskId).filter((e) => e.phase === 'inject');
+    const injects = (await entries(stack, started.taskId)).filter((e) => e.phase === 'inject');
     expect(injects.map((e) => e.delivery)).toEqual(['queued']);
     control.detach();
-    host.settle(started.taskId, { status: 'completed', resultText: '' });
+    await host.settle(started.taskId, { status: 'completed', resultText: '' });
     control.finish();
   });
 });
@@ -415,8 +418,8 @@ describe('LOW-1: a recorded cancel wins over recovery', () => {
     const bot = await makeBot(stack.core, '小艾');
     const conv = await openDirect(stack.core, bot.id);
     const { runs, messages } = domain(stack);
-    const seed = (status: Run['status']) => {
-      const task = runs.create({
+    const seed = async (status: Run['status']) => {
+      const task = await runs.create({
         botId: bot.id,
         conversationId: conv.id,
         loopType: 'task',
@@ -427,22 +430,32 @@ describe('LOW-1: a recorded cancel wins over recovery', () => {
         originRunId: 'run_turn_old',
       });
       const scope = { conversationId: conv.id, ownerBotId: bot.id, taskId: task.id };
-      messages.appendTaskEvent({ ...scope, phase: 'brief', text: 'x', title: 'x', writes: false });
+      await messages.appendTaskEvent({
+        ...scope,
+        phase: 'brief',
+        text: 'x',
+        title: 'x',
+        writes: false,
+      });
       // Crashed between the cancel entry and the settlement.
-      messages.appendTaskEvent({ ...scope, phase: 'cancel', text: '用户改主意了' });
-      return status === 'queued' ? task : runs.update(task.id, { status });
+      await messages.appendTaskEvent({ ...scope, phase: 'cancel', text: '用户改主意了' });
+      return status === 'queued' ? task : await runs.update(task.id, { status });
     };
-    const queued = seed('queued');
-    const running = seed('running');
+    const queued = await seed('queued');
+    const running = await seed('running');
     const { host, controls, woken } = handDrivenHost(stack);
-    host.recover();
-    host.resume();
+    await host.recover();
+    await host.resume();
     for (const task of [queued, running]) {
-      const after = runOf(stack, task.id);
+      const after = await runOf(stack, task.id);
       expect(after.status).toBe('cancelled');
       expect(after.resultConsumedAt).not.toBeNull();
-      expect(entries(stack, task.id).map((e) => e.phase)).toEqual(['brief', 'cancel', 'failure']);
-      expect(entries(stack, task.id).at(-1)).toMatchObject({ status: 'cancelled' });
+      expect((await entries(stack, task.id)).map((e) => e.phase)).toEqual([
+        'brief',
+        'cancel',
+        'failure',
+      ]);
+      expect((await entries(stack, task.id)).at(-1)).toMatchObject({ status: 'cancelled' });
     }
     expect(controls.size).toBe(0); // nothing re-launched
     expect(woken).toHaveLength(0);
@@ -455,7 +468,7 @@ describe('D93: a recorded user cancel is re-delivered after recovery', () => {
     const bot = await makeBot(stack.core, '小艾');
     const conv = await openDirect(stack.core, bot.id);
     const { runs, messages } = domain(stack);
-    const task = runs.create({
+    const task = await runs.create({
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -466,18 +479,24 @@ describe('D93: a recorded user cancel is re-delivered after recovery', () => {
       originRunId: 'run_turn_old',
     });
     const scope = { conversationId: conv.id, ownerBotId: bot.id, taskId: task.id };
-    messages.appendTaskEvent({ ...scope, phase: 'brief', text: 'x', title: 'x', writes: false });
-    messages.appendTaskEvent({
+    await messages.appendTaskEvent({
+      ...scope,
+      phase: 'brief',
+      text: 'x',
+      title: 'x',
+      writes: false,
+    });
+    await messages.appendTaskEvent({
       ...scope,
       phase: 'cancel',
       text: '用户改主意了',
       errorReason: 'user_cancelled',
     });
-    runs.update(task.id, { status: 'running' });
+    await runs.update(task.id, { status: 'running' });
     const { host, controls, woken } = handDrivenHost(stack);
-    host.recover();
-    host.resume();
-    const after = runOf(stack, task.id);
+    await host.recover();
+    await host.resume();
+    const after = await runOf(stack, task.id);
     expect(after.status).toBe('cancelled');
     expect(after.errorReason).toBe('user_cancelled');
     expect(woken).toHaveLength(1);
@@ -492,25 +511,25 @@ describe('LOW-4 / LOW-7: source messages and the reported start state', () => {
     const conv = await openDirect(stack.core, bot.id);
     const { host } = handDrivenHost(stack);
     const identity = turnIdentity(bot.id, conv.id);
-    const first = host.start(identity, {
+    const first = await host.start(identity, {
       title: 't',
       instruction: 'i',
       sourceMessageIds: [],
       writes: false,
     });
-    const brief = domain(stack).messages.taskEvents(first.taskId)[0]!;
+    const brief = (await domain(stack).messages.taskEvents(first.taskId))[0]!;
     expect(brief.ownerBotId).toBe(bot.id);
-    expect(() =>
+    await expect(
       host.start(identity, {
         title: 't2',
         instruction: 'i2',
         sourceMessageIds: [brief.id],
         writes: false,
       }),
-    ).toThrow(/私有条目/);
-    expect(() =>
+    ).rejects.toThrow(/私有条目/);
+    await expect(
       host.inject(identity, { taskId: first.taskId, text: 'x', sourceMessageIds: [brief.id] }),
-    ).toThrow(/私有条目/);
+    ).rejects.toThrow(/私有条目/);
   });
 
   it('reports submitted with the wait reason while launched-but-waiting, and the terminal state when settled at once', async () => {
@@ -523,7 +542,7 @@ describe('LOW-4 / LOW-7: source messages and the reported start state', () => {
       control.waiting('等写入租约');
     });
     const identity = turnIdentity(bot.id, conv.id);
-    const waiting = host.start(identity, {
+    const waiting = await host.start(identity, {
       title: 'w',
       instruction: 'i',
       sourceMessageIds: [],
@@ -531,7 +550,7 @@ describe('LOW-4 / LOW-7: source messages and the reported start state', () => {
     });
     expect(waiting).toMatchObject({ state: 'submitted', queueReason: '等写入租约' });
     failNext = true;
-    const failed = host.start(turnIdentity(bot.id, conv.id, 'run_turn_2'), {
+    const failed = await host.start(turnIdentity(bot.id, conv.id, 'run_turn_2'), {
       title: 'f',
       instruction: 'i',
       sourceMessageIds: [],
@@ -547,7 +566,7 @@ describe('LOW-8: a failed task can be retried (setup card auto-continue, design 
     const { core, llm } = stack;
     const bot = await makeBot(core, '小艾');
     const conv = await openDirect(core, bot.id);
-    const source = domain(stack).messages.append({
+    const source = await domain(stack).messages.append({
       conversationId: conv.id,
       senderType: 'user',
       kind: 'text',
@@ -562,13 +581,13 @@ describe('LOW-8: a failed task can be retried (setup card auto-continue, design 
     ]);
     const identity = turnIdentity(bot.id, conv.id, 'run_turn_origin');
     const tasks = tasksOf(stack);
-    const first = tasks.start(identity, {
+    const first = await tasks.start(identity, {
       title: '画图',
       instruction: 'TASK-RETRY 画一张猫',
       sourceMessageIds: [source.id],
       writes: false,
     });
-    tasks.start(identity, {
+    await tasks.start(identity, {
       title: '另一个',
       instruction: 'OTHER-TASK',
       sourceMessageIds: [],
@@ -586,7 +605,7 @@ describe('LOW-8: a failed task can be retried (setup card auto-continue, design 
       taskTitle: '画图',
       triggerMessageIds: [source.id],
     });
-    expect(entries(stack, retried.run.id)[0]).toMatchObject({
+    expect((await entries(stack, retried.run.id))[0]).toMatchObject({
       phase: 'brief',
       text: 'TASK-RETRY 画一张猫',
       sourceMessageIds: [source.id],
@@ -595,10 +614,17 @@ describe('LOW-8: a failed task can be retried (setup card auto-continue, design 
     const again = (await core.rpc.call('runs.retry', { runId: first.taskId })) as { run: Run };
     expect(again.run.id).toBe(retried.run.id);
     await waitRun(stack, retried.run.id, ['completed'], 'retried task completed');
-    expect(entries(stack, retried.run.id).at(-1)).toMatchObject({
+    expect((await entries(stack, retried.run.id)).at(-1)).toMatchObject({
       phase: 'result',
       text: 'RESULT-RETRY 画好了',
     });
+    // The wake turn and the execution teardown finish before the stack closes
+    // (async settlement otherwise reaches a closed database after the test).
+    await waitFor(
+      async () =>
+        (await domain(stack).runs.listActiveByConversation(conv.id)).length === 0 ? true : null,
+      { label: 'conversation idle', timeoutMs: 20_000 },
+    );
   }, 60_000);
 });
 
@@ -616,7 +642,10 @@ describe('round 2 (审查复核)', () => {
     const otherBot = await makeBot(core, '乙');
     const other = await openDirect(core, otherBot.id);
     const dir = makeWorkdirDir();
-    const bound = (await core.rpc.call('workdirs.select', { conversationId: conv.id, path: dir })) as {
+    const bound = (await core.rpc.call('workdirs.select', {
+      conversationId: conv.id,
+      path: dir,
+    })) as {
       workdir: { path: string };
     };
     await core.rpc.call('workdirs.select', { conversationId: other.id, path: dir });
@@ -624,8 +653,8 @@ describe('round 2 (审查复核)', () => {
     const { runs } = domain(stack);
     // D75 W2: writers are write tasks (a turn — the old response run — is
     // read-only and refused by ensureWriteLease).
-    const runFor = (botId: string, conversationId: string): RunIdentity => {
-      const run = runs.create({
+    const runFor = async (botId: string, conversationId: string): Promise<RunIdentity> => {
+      const run = await runs.create({
         botId,
         conversationId,
         loopType: 'task',
@@ -635,13 +664,13 @@ describe('round 2 (审查复核)', () => {
         taskWrites: true,
         originRunId: 'run_turn_x',
       });
-      runs.update(run.id, { status: 'running' });
+      await runs.update(run.id, { status: 'running' });
       return { runId: run.id, botId, conversationId, loopType: 'task' };
     };
     const runtime = core.services.workdirRuntime!;
-    const holder = runFor(otherBot.id, other.id);
+    const holder = await runFor(otherBot.id, other.id);
     await runtime.ensureWriteLease(holder, path.join(workdirPath, 'h.txt'));
-    const writer = runFor(bot.id, conv.id);
+    const writer = await runFor(bot.id, conv.id);
     // Two parallel write / edit tool calls of one run (gateway → ensureWriteLease).
     const first = runtime.ensureWriteLease(writer, path.join(workdirPath, 'a.txt'));
     const second = runtime.ensureWriteLease(writer, path.join(workdirPath, 'b.txt'));
@@ -672,7 +701,7 @@ describe('round 2 (审查复核)', () => {
     await waitFor(() => (llm.requests().length >= 1 ? true : null), { label: 'slot taken' });
 
     const tasks = tasksOf(stack);
-    const t = tasks.start(turnIdentity(bot.id, conv.id), {
+    const t = await tasks.start(turnIdentity(bot.id, conv.id), {
       title: '只读',
       instruction: 'TASK-UNSETTLED',
       sourceMessageIds: [],
@@ -688,8 +717,8 @@ describe('round 2 (审查复核)', () => {
       return original(input);
     };
     try {
-      tasks.cancelById(t.taskId, '用户取消');
-      expect(runOf(stack, t.taskId).status).toBe('queued'); // settlement pending (M1)
+      await tasks.cancelById(t.taskId, '用户取消');
+      expect((await runOf(stack, t.taskId)).status).toBe('queued'); // settlement pending (M1)
       await waitFor(() => (tasks.launchedCount() === 0 ? true : null), { label: 'launch freed' });
       // The slot frees: nothing may start the stopped task.
       held.release();
@@ -698,12 +727,16 @@ describe('round 2 (审查复核)', () => {
       expect(tasks.launchedCount()).toBe(0);
       expect(core.services.scheduler!.pendingForKey(`task:${t.taskId}`)).toBe(0);
       failing = false;
-      tasks.sweep();
+      await tasks.sweep();
     } finally {
       messages.appendTaskEvent = original;
     }
-    expect(runOf(stack, t.taskId).status).toBe('cancelled');
-    expect(entries(stack, t.taskId).map((e) => e.phase)).toEqual(['brief', 'cancel', 'failure']);
+    expect((await runOf(stack, t.taskId)).status).toBe('cancelled');
+    expect((await entries(stack, t.taskId)).map((e) => e.phase)).toEqual([
+      'brief',
+      'cancel',
+      'failure',
+    ]);
   }, 60_000);
 
   it('#8 recovery writes the entry first: a failed entry write leaves the task pending, not terminal', async () => {
@@ -711,7 +744,7 @@ describe('round 2 (审查复核)', () => {
     const bot = await makeBot(stack.core, '小艾');
     const conv = await openDirect(stack.core, bot.id);
     const { runs, messages } = domain(stack);
-    const task = runs.create({
+    const task = await runs.create({
       botId: bot.id,
       conversationId: conv.id,
       loopType: 'task',
@@ -722,8 +755,14 @@ describe('round 2 (审查复核)', () => {
       originRunId: 'run_turn_old',
     });
     const scope = { conversationId: conv.id, ownerBotId: bot.id, taskId: task.id };
-    messages.appendTaskEvent({ ...scope, phase: 'brief', text: 'x', title: 'x', writes: false });
-    messages.appendTaskEvent({ ...scope, phase: 'cancel', text: '不要了' });
+    await messages.appendTaskEvent({
+      ...scope,
+      phase: 'brief',
+      text: 'x',
+      title: 'x',
+      writes: false,
+    });
+    await messages.appendTaskEvent({ ...scope, phase: 'cancel', text: '不要了' });
     const { host, controls, woken } = handDrivenHost(stack);
     const original = messages.appendTaskEvent.bind(messages);
     let failing = true;
@@ -732,18 +771,22 @@ describe('round 2 (审查复核)', () => {
       return original(input);
     };
     try {
-      host.recover();
-      host.resume();
-      expect(runOf(stack, task.id).status).toBe('queued'); // no terminal without its entry
+      await host.recover();
+      await host.resume();
+      expect((await runOf(stack, task.id)).status).toBe('queued'); // no terminal without its entry
       expect(controls.size).toBe(0); // and not re-launched
       failing = false;
-      host.sweep();
+      await host.sweep();
     } finally {
       messages.appendTaskEvent = original;
     }
-    expect(runOf(stack, task.id).status).toBe('cancelled');
-    expect(runOf(stack, task.id).resultConsumedAt).not.toBeNull();
-    expect(entries(stack, task.id).map((e) => e.phase)).toEqual(['brief', 'cancel', 'failure']);
+    expect((await runOf(stack, task.id)).status).toBe('cancelled');
+    expect((await runOf(stack, task.id)).resultConsumedAt).not.toBeNull();
+    expect((await entries(stack, task.id)).map((e) => e.phase)).toEqual([
+      'brief',
+      'cancel',
+      'failure',
+    ]);
     expect(woken).toHaveLength(0);
   });
 });

@@ -38,14 +38,16 @@ export interface ButlerHostDeps {
   messages: MessagesService;
   logger: CoreLogger;
   /** D80: routines of proposed bots (optional in stripped setups: routines are dropped). */
-  schedule?: Pick<ScheduleToolFacade, 'createFromWhen' | 'validateWhen' | 'describeWhen'> | undefined;
+  schedule?:
+    Pick<ScheduleToolFacade, 'createFromWhen' | 'validateWhen' | 'describeWhen'> | undefined;
   /**
    * D88: the available chat models (same source as the Bot detail dropdown) a proposed
-   * bot's `model` must be one of. Absent = no model can be named.
+   * bot's `model` must be one of. Absent = no model can be named. Async: the source is
+   * the handover facade's model list, which reads the provider settings.
    */
-  modelOptions?: (() => ChatModelOption[]) | undefined;
+  modelOptions?: (() => Promise<ChatModelOption[]>) | undefined;
   /** Direct-chat delivery through the setup gate (a user message in the butler's chat). */
-  deliverDirect(conversationId: string, botId: string, message: Message): void;
+  deliverDirect(conversationId: string, botId: string, message: Message): void | Promise<void>;
   publish: (event: string, payload: unknown) => void;
   /** deliverEventToBot (internal follow-up into the butler's conversation). */
   deliverEvent(
@@ -54,7 +56,7 @@ export interface ButlerHostDeps {
     event: string,
     text: string,
     options: { internal?: boolean },
-  ): void;
+  ): void | Promise<void>;
 }
 
 export class ButlerHost implements ButlerToolFacade {
@@ -75,17 +77,16 @@ export class ButlerHost implements ButlerToolFacade {
     }
   }
 
-  validateModelRef(ref: string): string | null {
-    const options = this.#deps.modelOptions?.() ?? [];
+  async validateModelRef(ref: string): Promise<string | null> {
+    const options = (await this.#deps.modelOptions?.()) ?? [];
     if (options.some((option) => option.ref === ref)) return null;
     return options.length === 0
       ? '当前没有可选的模型（设置里还没有配置模型厂商的 Key）；不填即跟随设置默认'
       : `「${ref}」不在可用模型列表里（可用：${options.map((option) => option.ref).join('、')}）`;
   }
 
-  listBots(selfBotId: string): BotCardLine[] {
-    return this.#deps.bots
-      .listActive()
+  async listBots(selfBotId: string): Promise<BotCardLine[]> {
+    return (await this.#deps.bots.listActive())
       .filter((bot) => bot.id !== selfBotId && bot.setupState !== 'interviewing')
       .map((bot) => ({
         id: bot.id,
@@ -97,19 +98,22 @@ export class ButlerHost implements ButlerToolFacade {
       }));
   }
 
-  propose(identity: RunIdentity, payload: ButlerProposalPayload): { ok: boolean; message: string } {
+  async propose(
+    identity: RunIdentity,
+    payload: ButlerProposalPayload,
+  ): Promise<{ ok: boolean; message: string }> {
     const { botId, conversationId } = identity;
     if (botId === null || conversationId === null) {
       return { ok: false, message: '当前执行没有对话上下文，无法提交提议' };
     }
-    const butler = this.#deps.bots.get(botId);
+    const butler = await this.#deps.bots.get(botId);
     if (butler?.systemRole !== 'butler') {
       return { ok: false, message: '只有管家可以提议组队 / 建 Bot / 建项目组' };
     }
     // D88: a pending handover card blocks a proposal too (one pending proposal per chat).
     if (
-      this.#deps.approvals.pendingOfKind(conversationId, 'butler_proposal').length > 0 ||
-      this.#deps.approvals.pendingOfKind(conversationId, 'bot_handover').length > 0
+      (await this.#deps.approvals.pendingOfKind(conversationId, 'butler_proposal')).length > 0 ||
+      (await this.#deps.approvals.pendingOfKind(conversationId, 'bot_handover')).length > 0
     ) {
       return {
         ok: false,
@@ -117,10 +121,18 @@ export class ButlerHost implements ButlerToolFacade {
       };
     }
     if (payload.proposalType === 'project') {
-      const missing = payload.memberBotIds.filter((id) => {
-        const bot = this.#deps.bots.get(id);
-        return bot === null || bot.status !== 'active';
-      });
+      // 成员校验与管家判定一次读完（`bots.get` 是数据库读）：missing 与
+      // butlerMembers 各自保序，语义与原先两趟 `.filter` 一致。
+      const missing: string[] = [];
+      const butlerMembers: string[] = [];
+      for (const id of payload.memberBotIds) {
+        const member = await this.#deps.bots.get(id);
+        if (member === null || member.status !== 'active') {
+          missing.push(id);
+        } else if (member.systemRole === 'butler') {
+          butlerMembers.push(id);
+        }
+      }
       if (missing.length > 0) {
         return {
           ok: false,
@@ -130,9 +142,6 @@ export class ButlerHost implements ButlerToolFacade {
       // D92 T1a (design 41 §5): the butler never joins a project — lead and members are
       // domain bots. The tool layer checks the flat shape; the roster check lives here
       // where the bot table is reachable (failures come back as the tool result).
-      const butlerMembers = payload.memberBotIds.filter(
-        (id) => this.#deps.bots.get(id)?.systemRole === 'butler',
-      );
       if (butlerMembers.length > 0) {
         return {
           ok: false,
@@ -143,15 +152,27 @@ export class ButlerHost implements ButlerToolFacade {
         return { ok: false, message: '负责人必须在成员列表（member_bot_ids）里' };
       }
     }
-    this.#deps.approvals.submitNonBlocking(
+    await this.#deps.approvals.submitNonBlocking(
       identity,
       'butler_proposal',
       payload as unknown as Record<string, unknown>,
-      (outcome) => this.#onDecided(outcome),
+      // The approvals service hands the callback to the card and moves on (the tool
+      // returned at once): a rejection must not become an unhandled rejection.
+      (outcome) => {
+        void this.#onDecided(outcome).catch((error: unknown) => {
+          this.#deps.logger.warn(
+            {
+              approvalId: outcome.approval.id,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            'butler proposal decision handler failed',
+          );
+        });
+      },
     );
     // 管家访谈（D70）以提议为终点：提交即离开访谈态，卡片被拒后回到普通对话。
     if (butler.setupState === 'interviewing') {
-      const updated = this.#deps.bots.clearSetupState(botId);
+      const updated = await this.#deps.bots.clearSetupState(botId);
       this.#deps.publish('bot.updated', { bot: updated });
     }
     return {
@@ -161,25 +182,31 @@ export class ButlerHost implements ButlerToolFacade {
     };
   }
 
-  suggestRoute(identity: RunIdentity, route: RouteSuggestion): { ok: boolean; message: string } {
+  async suggestRoute(
+    identity: RunIdentity,
+    route: RouteSuggestion,
+  ): Promise<{ ok: boolean; message: string }> {
     const { botId, conversationId } = identity;
     if (botId === null || conversationId === null) {
       return { ok: false, message: '当前执行没有对话上下文，无法给出路由建议' };
     }
-    if (this.#deps.bots.get(botId)?.systemRole !== 'butler') {
+    if ((await this.#deps.bots.get(botId))?.systemRole !== 'butler') {
       return { ok: false, message: '只有管家可以给出路由建议' };
     }
     let targetName: string;
     if (route.kind === 'project') {
-      const project = this.#deps.conversations.get(route.conversationId ?? '');
+      const project = await this.#deps.conversations.get(route.conversationId ?? '');
       if (project === null || project.type !== 'project' || project.readOnly) {
         return { ok: false, message: `项目组 ${route.conversationId ?? ''} 不存在或不可用` };
       }
       targetName = project.title ?? project.id;
     } else {
-      const target = this.#deps.bots.get(route.botId ?? '');
+      const target = await this.#deps.bots.get(route.botId ?? '');
       if (target === null || target.status !== 'active' || target.id === botId) {
-        return { ok: false, message: `Bot ${route.botId ?? ''} 不存在或不可用（先用 list_bots 查看通讯录）` };
+        return {
+          ok: false,
+          message: `Bot ${route.botId ?? ''} 不存在或不可用（先用 list_bots 查看通讯录）`,
+        };
       }
       if (target.systemRole === 'butler') return { ok: false, message: '不能把事情路由回管家自己' };
       targetName = target.name;
@@ -190,7 +217,7 @@ export class ButlerHost implements ButlerToolFacade {
         : route.kind === 'project'
           ? `管家建议：去项目组「${targetName}」里处理`
           : `管家建议：交给 ${targetName} 处理，结果贴回这里`;
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'system',
       kind: 'system_event',
@@ -204,7 +231,7 @@ export class ButlerHost implements ButlerToolFacade {
       },
     });
     this.#deps.publish('message.created', { conversationId, message });
-    const conversation = this.#deps.conversations.get(conversationId);
+    const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation !== null) this.#deps.publish('conversation.updated', { conversation });
     return {
       ok: true,
@@ -220,29 +247,28 @@ export class ButlerHost implements ButlerToolFacade {
    * a real user message lands in the butler's chat and triggers its run — the
    * butler then calls delegate_to_bot with the user's go-ahead in context.
    */
-  acceptRoute(messageId: string): Message {
-    const card = this.#deps.messages.getById(messageId);
+  async acceptRoute(messageId: string): Promise<Message> {
+    const card = await this.#deps.messages.getById(messageId);
     const content = card?.content as
-      | { event?: string; route?: { kind: string; botId?: string; task?: string } }
-      | undefined;
+      { event?: string; route?: { kind: string; botId?: string; task?: string } } | undefined;
     if (card === null || content?.event !== ROUTE_SUGGESTION_EVENT || content.route === undefined) {
       throw new AppError('INVALID_INPUT', '不是路由建议卡');
     }
     if (content.route.kind !== 'delegate') {
       throw new AppError('INVALID_INPUT', '这张路由卡不需要管家代办');
     }
-    const conversation = this.#deps.conversations.getOrThrow(card.conversationId);
+    const conversation = await this.#deps.conversations.getOrThrow(card.conversationId);
     if (conversation.readOnly) throw new AppError('CONVERSATION_READ_ONLY', '该对话为只读');
     const butlerId = conversation.directBotId;
     if (conversation.type !== 'direct' || butlerId === null) {
       throw new AppError('INVALID_INPUT', '路由卡只在管家的私聊里可用');
     }
-    if (this.#deps.bots.get(butlerId)?.systemRole !== 'butler') {
+    if ((await this.#deps.bots.get(butlerId))?.systemRole !== 'butler') {
       throw new AppError('INVALID_INPUT', '路由卡只在管家的私聊里可用');
     }
-    const target = this.#deps.bots.get(content.route.botId ?? '');
+    const target = await this.#deps.bots.get(content.route.botId ?? '');
     const name = target?.name || content.route.botId || '';
-    const message = this.#deps.messages.append({
+    const message = await this.#deps.messages.append({
       conversationId: conversation.id,
       senderType: 'user',
       kind: 'text',
@@ -250,12 +276,12 @@ export class ButlerHost implements ButlerToolFacade {
       batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId: conversation.id, message });
-    this.#deps.deliverDirect(conversation.id, butlerId, message);
+    await this.#deps.deliverDirect(conversation.id, butlerId, message);
     return message;
   }
 
   /** The user's decision on a butler_proposal card (unattended never auto-decides it). */
-  #onDecided(outcome: ApprovalOutcome): void {
+  async #onDecided(outcome: ApprovalOutcome): Promise<void> {
     const approval = outcome.approval;
     const butlerId = approval.botId;
     const conversationId = approval.conversationId;
@@ -267,7 +293,7 @@ export class ButlerHost implements ButlerToolFacade {
     }
     const proposal = parsed.data;
     if (outcome.decision === 'denied') {
-      this.#notify(
+      await this.#notify(
         butlerId,
         conversationId,
         [
@@ -280,12 +306,12 @@ export class ButlerHost implements ButlerToolFacade {
     try {
       const lines =
         proposal.proposalType === 'project'
-          ? this.#createProject(
+          ? await this.#createProject(
               proposal,
               approval.decision?.leadBotId,
-              this.#deps.conversations.get(conversationId)?.ownerPrincipalId ?? null,
+              (await this.#deps.conversations.get(conversationId))?.ownerPrincipalId ?? null,
             )
-          : this.#createBots(
+          : await this.#createBots(
               approval.id,
               proposal,
               approval.decision?.selection,
@@ -293,14 +319,14 @@ export class ButlerHost implements ButlerToolFacade {
               // 62.11 C3 owner judgment: the proposal was confirmed in the
               // butler chat of a specific owner — the new bot's direct chat
               // belongs to the same owner (null on single-user rows).
-              this.#deps.conversations.get(conversationId)?.ownerPrincipalId ?? null,
+              (await this.#deps.conversations.get(conversationId))?.ownerPrincipalId ?? null,
             );
-      this.#notify(butlerId, conversationId, lines.join('\n'));
+      await this.#notify(butlerId, conversationId, lines.join('\n'));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.#deps.logger.warn({ approvalId: approval.id, error: reason }, 'butler proposal failed');
-      this.#failApproval(approval.id, reason);
-      this.#notify(
+      await this.#failApproval(approval.id, reason);
+      await this.#notify(
         butlerId,
         conversationId,
         `提议处理结果（宿主系统注入，不是用户消息）：用户确认了提议，但执行失败：${reason}。请如实告诉用户，必要时换个方式再提议。`,
@@ -308,17 +334,17 @@ export class ButlerHost implements ButlerToolFacade {
     }
   }
 
-  #createBots(
+  async #createBots(
     approvalId: string,
     proposal: Extract<ButlerProposalPayload, { proposalType: 'bots' | 'bot' }>,
     selection: number[] | undefined,
     routineSelection: string[] | undefined,
     /** 62.11 C3: the confirming conversation's owner (null = single-user). */
     ownerPrincipalId: string | null,
-  ): string[] {
+  ): Promise<string[]> {
     const indexes = selection ?? proposal.bots.map((_, index) => index);
     const keptRoutines = routineSelection !== undefined ? new Set(routineSelection) : null;
-    const offset = this.#deps.bots.listActive().length;
+    const offset = (await this.#deps.bots.listActive()).length;
     const created: Bot[] = [];
     const failed: string[] = [];
     const routineLines: string[] = [];
@@ -330,11 +356,12 @@ export class ButlerHost implements ButlerToolFacade {
       try {
         // D88: the proposed model (''= settings default) is written on creation — re-checked
         // here: the user may confirm days later, after the provider key was removed.
-        const modelGone = item.model.length > 0 && this.validateModelRef(item.model) !== null;
+        const modelGone =
+          item.model.length > 0 && (await this.validateModelRef(item.model)) !== null;
         if (modelGone) {
           modelNotes.push(`「${item.name}」指定的模型 ${item.model} 已不可用，改为跟随设置默认`);
         }
-        const record = createProposedBotRecord(
+        const record = await createProposedBotRecord(
           this.#deps,
           item,
           offset + order,
@@ -343,7 +370,7 @@ export class ButlerHost implements ButlerToolFacade {
         );
         announceCreatedBot(this.#deps, record);
         created.push(record.bot);
-        const routines = createProposedRoutines(
+        const routines = await createProposedRoutines(
           this.#deps,
           record,
           item,
@@ -370,7 +397,8 @@ export class ButlerHost implements ButlerToolFacade {
       },
       'butler proposal applied',
     );
-    if (failed.length > 0) this.#failApproval(approvalId, `部分创建失败：${failed.join('、')}`);
+    if (failed.length > 0)
+      await this.#failApproval(approvalId, `部分创建失败：${failed.join('、')}`);
     return [
       '提议处理结果（宿主系统注入，不是用户消息）：用户确认了提议。',
       created.length > 0
@@ -386,15 +414,15 @@ export class ButlerHost implements ButlerToolFacade {
     ];
   }
 
-  #createProject(
+  async #createProject(
     proposal: Extract<ButlerProposalPayload, { proposalType: 'project' }>,
     decisionLeadBotId: string | undefined,
     /** 62.11 C3: the confirming conversation's owner becomes the human lead. */
     ownerPrincipalId: string | null,
-  ): string[] {
+  ): Promise<string[]> {
     // D92 T1a WP4: the card carries the lead; the user's decision may override it
     // (approvals.decide validates it stays one of the proposal's members).
-    const project = this.#deps.projects.create(
+    const project = await this.#deps.projects.create(
       {
         title: proposal.title,
         memberBotIds: proposal.memberBotIds,
@@ -419,9 +447,9 @@ export class ButlerHost implements ButlerToolFacade {
     ];
   }
 
-  #failApproval(approvalId: string, reason: string): void {
+  async #failApproval(approvalId: string, reason: string): Promise<void> {
     try {
-      this.#deps.approvals.fail(approvalId, reason);
+      await this.#deps.approvals.fail(approvalId, reason);
     } catch (error) {
       this.#deps.logger.warn(
         { approvalId, error: error instanceof Error ? error.message : String(error) },
@@ -430,8 +458,8 @@ export class ButlerHost implements ButlerToolFacade {
     }
   }
 
-  #notify(butlerId: string, conversationId: string, text: string): void {
-    this.#deps.deliverEvent(butlerId, conversationId, BUTLER_PROPOSAL_FOLLOWUP_EVENT, text, {
+  async #notify(butlerId: string, conversationId: string, text: string): Promise<void> {
+    await this.#deps.deliverEvent(butlerId, conversationId, BUTLER_PROPOSAL_FOLLOWUP_EVENT, text, {
       internal: true,
     });
   }

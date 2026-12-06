@@ -105,11 +105,11 @@ export class TokenVault {
   // --- 令牌 ------------------------------------------------------------------
 
   /** 无 access token 时返回 null。 */
-  getTokens(connectionId: string): StoredTokens | null {
-    const accessToken = this.#secrets.getValue(accessTokenSecretName(connectionId));
+  async getTokens(connectionId: string): Promise<StoredTokens | null> {
+    const accessToken = await this.#secrets.getValue(accessTokenSecretName(connectionId));
     if (accessToken === null) return null;
-    const refreshToken = this.#secrets.getValue(refreshTokenSecretName(connectionId));
-    const row = this.#store.get(connectionId);
+    const refreshToken = await this.#secrets.getValue(refreshTokenSecretName(connectionId));
+    const row = await this.#store.get(connectionId);
     return {
       accessToken,
       ...(refreshToken !== null ? { refreshToken } : {}),
@@ -126,20 +126,23 @@ export class TokenVault {
    * 连接行必须已存在（流程先建行、状态 `connecting`），否则抛 `APP_CONNECTION_NOT_FOUND`。
    * `id_token` 不保存（含个人信息，账号标识由流程解析后写 `account_sub`）。
    */
-  saveTokens(connectionId: string, tokens: OAuthTokens): { tokenExpiresAt: number | null } {
-    this.#store.getRequired(connectionId);
-    this.#secrets.setValue(accessTokenSecretName(connectionId), tokens.access_token);
+  async saveTokens(
+    connectionId: string,
+    tokens: OAuthTokens,
+  ): Promise<{ tokenExpiresAt: number | null }> {
+    await this.#store.getRequired(connectionId);
+    await this.#secrets.setValue(accessTokenSecretName(connectionId), tokens.access_token);
     if (tokens.refresh_token !== undefined && tokens.refresh_token.length > 0) {
-      this.#secrets.setValue(refreshTokenSecretName(connectionId), tokens.refresh_token);
+      await this.#secrets.setValue(refreshTokenSecretName(connectionId), tokens.refresh_token);
     } else {
-      this.#secrets.removeValue(refreshTokenSecretName(connectionId));
+      await this.#secrets.removeValue(refreshTokenSecretName(connectionId));
     }
     const tokenExpiresAt =
       typeof tokens.expires_in === 'number' && Number.isFinite(tokens.expires_in)
         ? this.#clock.now() + Math.round(tokens.expires_in * 1000)
         : null;
     const scopes = (tokens.scope ?? '').split(/\s+/).filter((entry) => entry.length > 0);
-    this.#store.update(connectionId, {
+    await this.#store.update(connectionId, {
       tokenExpiresAt,
       ...(scopes.length > 0 ? { scopes } : {}),
     });
@@ -149,24 +152,24 @@ export class TokenVault {
   // --- 授权服务器发现结果 --------------------------------------------------------
 
   /** 发现结果缓存（`discovery_json`）与 issuer 一并写入连接行；返回 issuer。 */
-  saveDiscovery(connectionId: string, info: OAuthServerInfo): string {
+  async saveDiscovery(connectionId: string, info: OAuthServerInfo): Promise<string> {
     const issuer = info.authorizationServerMetadata?.issuer ?? info.authorizationServerUrl;
-    this.#store.setDiscovery(connectionId, info, issuer);
+    await this.#store.setDiscovery(connectionId, info, issuer);
     return issuer;
   }
 
-  getDiscovery(connectionId: string): OAuthServerInfo | null {
-    return this.#store.getDiscovery(connectionId);
+  async getDiscovery(connectionId: string): Promise<OAuthServerInfo | null> {
+    return await this.#store.getDiscovery(connectionId);
   }
 
   // --- OAuth 客户端（按 issuer，跨连接共享） --------------------------------------------
 
-  getClient(rawIssuer: string): StoredOAuthClient | null {
+  async getClient(rawIssuer: string): Promise<StoredOAuthClient | null> {
     const issuer = normalizeIssuer(rawIssuer);
-    const clientId = this.#secrets.getValue(clientIdSecretName(issuer));
-    const meta = this.#store.getClientMeta(issuerHash(issuer));
+    const clientId = await this.#secrets.getValue(clientIdSecretName(issuer));
+    const meta = await this.#store.getClientMeta(issuerHash(issuer));
     if (clientId === null || meta === null) return null;
-    const clientSecret = this.#secrets.getValue(clientSecretSecretName(issuer));
+    const clientSecret = await this.#secrets.getValue(clientSecretSecretName(issuer));
     return {
       info: {
         client_id: clientId,
@@ -182,24 +185,24 @@ export class TokenVault {
    * secrets，来源与已登记 `redirect_uris`（缺省取 `info.redirect_uris`）写 `oauth_clients`。
    * 以传入为准：没有 secret 则删除已存的 secret。
    */
-  saveClient(
+  async saveClient(
     rawIssuer: string,
     info: OAuthClientInformation | OAuthClientInformationFull,
     options: { source: OAuthClientSource; redirectUris?: string[] },
-  ): void {
+  ): Promise<void> {
     const issuer = normalizeIssuer(rawIssuer);
     if (info.client_id.length === 0) {
       throw new AppError('INVALID_INPUT', 'client_id must not be empty');
     }
-    this.#secrets.setValue(clientIdSecretName(issuer), info.client_id);
+    await this.#secrets.setValue(clientIdSecretName(issuer), info.client_id);
     if (info.client_secret !== undefined && info.client_secret.length > 0) {
-      this.#secrets.setValue(clientSecretSecretName(issuer), info.client_secret);
+      await this.#secrets.setValue(clientSecretSecretName(issuer), info.client_secret);
     } else {
-      this.#secrets.removeValue(clientSecretSecretName(issuer));
+      await this.#secrets.removeValue(clientSecretSecretName(issuer));
     }
     const redirectUris =
       options.redirectUris ?? ('redirect_uris' in info ? info.redirect_uris : []);
-    this.#store.putClientMeta({
+    await this.#store.putClientMeta({
       issuerHash: issuerHash(issuer),
       issuer,
       source: options.source,
@@ -214,21 +217,26 @@ export class TokenVault {
    * 刷新与吊销必须带它；issuer 级客户端可能已被另一个连接的重新注册（换端口）覆盖。
    * 随 `clearConnection` 的 `conn:{id}:` 前缀一并清除。
    */
-  saveConnectionClient(connectionId: string, info: OAuthClientInformation): void {
-    this.#store.getRequired(connectionId);
-    this.#secrets.setValue(connectionClientIdSecretName(connectionId), info.client_id);
+  async saveConnectionClient(connectionId: string, info: OAuthClientInformation): Promise<void> {
+    await this.#store.getRequired(connectionId);
+    await this.#secrets.setValue(connectionClientIdSecretName(connectionId), info.client_id);
     if (info.client_secret !== undefined && info.client_secret.length > 0) {
-      this.#secrets.setValue(connectionClientSecretSecretName(connectionId), info.client_secret);
+      await this.#secrets.setValue(
+        connectionClientSecretSecretName(connectionId),
+        info.client_secret,
+      );
     } else {
-      this.#secrets.removeValue(connectionClientSecretSecretName(connectionId));
+      await this.#secrets.removeValue(connectionClientSecretSecretName(connectionId));
     }
   }
 
   /** 该连接记录的客户端；没有记录（旧数据 / 尚未授权）返回 null。 */
-  getConnectionClient(connectionId: string): OAuthClientInformation | null {
-    const clientId = this.#secrets.getValue(connectionClientIdSecretName(connectionId));
+  async getConnectionClient(connectionId: string): Promise<OAuthClientInformation | null> {
+    const clientId = await this.#secrets.getValue(connectionClientIdSecretName(connectionId));
     if (clientId === null) return null;
-    const clientSecret = this.#secrets.getValue(connectionClientSecretSecretName(connectionId));
+    const clientSecret = await this.#secrets.getValue(
+      connectionClientSecretSecretName(connectionId),
+    );
     return {
       client_id: clientId,
       ...(clientSecret !== null ? { client_secret: clientSecret } : {}),
@@ -240,26 +248,26 @@ export class TokenVault {
    * 旧行）。只复制，不删除来源；调用方随后对来源 `clearConnection(..., { deleteRow: true })`。
    * 令牌明文只在 Vault 内部经过。
    */
-  transferConnection(fromId: string, toId: string): void {
-    const tokens = this.getTokens(fromId);
+  async transferConnection(fromId: string, toId: string): Promise<void> {
+    const tokens = await this.getTokens(fromId);
     if (tokens === null) {
       throw new AppError('APP_CONNECTION_NOT_FOUND', `Connection "${fromId}" has no tokens`, {
         connectionId: fromId,
       });
     }
-    const from = this.#store.getRequired(fromId);
-    this.#store.getRequired(toId);
-    this.#secrets.setValue(accessTokenSecretName(toId), tokens.accessToken);
+    const from = await this.#store.getRequired(fromId);
+    await this.#store.getRequired(toId);
+    await this.#secrets.setValue(accessTokenSecretName(toId), tokens.accessToken);
     if (tokens.refreshToken !== undefined) {
-      this.#secrets.setValue(refreshTokenSecretName(toId), tokens.refreshToken);
+      await this.#secrets.setValue(refreshTokenSecretName(toId), tokens.refreshToken);
     } else {
-      this.#secrets.removeValue(refreshTokenSecretName(toId));
+      await this.#secrets.removeValue(refreshTokenSecretName(toId));
     }
-    const client = this.getConnectionClient(fromId);
-    if (client !== null) this.saveConnectionClient(toId, client);
-    const discovery = this.getDiscovery(fromId);
+    const client = await this.getConnectionClient(fromId);
+    if (client !== null) await this.saveConnectionClient(toId, client);
+    const discovery = await this.getDiscovery(fromId);
     if (discovery !== null) {
-      this.#store.setDiscovery(
+      await this.#store.setDiscovery(
         toId,
         discovery,
         from.issuer ??
@@ -267,26 +275,26 @@ export class TokenVault {
           discovery.authorizationServerUrl,
       );
     }
-    this.#store.update(toId, { tokenExpiresAt: tokens.expiresAt, scopes: tokens.scopes });
+    await this.#store.update(toId, { tokenExpiresAt: tokens.expiresAt, scopes: tokens.scopes });
   }
 
   /** 强制清除某 issuer 的客户端（令牌端点返回 `invalid_client` 后重新注册前）。 */
-  clearIssuerClient(rawIssuer: string): void {
+  async clearIssuerClient(rawIssuer: string): Promise<void> {
     const issuer = normalizeIssuer(rawIssuer);
-    this.#secrets.removeByPrefix(`oauth:client:${issuerHash(issuer)}:`);
-    this.#store.deleteClientMeta(issuerHash(issuer));
+    await this.#secrets.removeByPrefix(`oauth:client:${issuerHash(issuer)}:`);
+    await this.#store.deleteClientMeta(issuerHash(issuer));
   }
 
   /**
    * 无其他连接引用该 issuer 且客户端来自 DCR 时清除；手填 / 预注册的客户端是用户或
    * 发行方的配置，不随连接清除。返回是否清除了。
    */
-  clearIssuerClientIfUnused(rawIssuer: string): boolean {
+  async clearIssuerClientIfUnused(rawIssuer: string): Promise<boolean> {
     const issuer = normalizeIssuer(rawIssuer);
-    const meta = this.#store.getClientMeta(issuerHash(issuer));
+    const meta = await this.#store.getClientMeta(issuerHash(issuer));
     if (meta === null || meta.source !== 'dcr') return false;
-    if (this.#store.countByIssuer(issuer) > 0) return false;
-    this.clearIssuerClient(issuer);
+    if ((await this.#store.countByIssuer(issuer)) > 0) return false;
+    await this.clearIssuerClient(issuer);
     return true;
   }
 
@@ -298,15 +306,15 @@ export class TokenVault {
    * `deleteRow: true`（`mcp.removeServer`）则一律删行。吊销（RFC 7009）须由调用方在
    * 本方法**之前**完成（需要令牌与客户端凭据）。
    */
-  clearConnection(
+  async clearConnection(
     connectionId: string,
     options: { deleteRow?: boolean } = {},
-  ): { issuer: string | null; clientCleared: boolean } {
-    const issuer = this.#store.get(connectionId)?.issuer ?? null;
-    this.#secrets.removeByPrefix(`conn:${connectionId}:`);
-    if (options.deleteRow === true) this.#store.delete(connectionId);
-    else this.#store.disconnect(connectionId);
-    const clientCleared = issuer !== null ? this.clearIssuerClientIfUnused(issuer) : false;
+  ): Promise<{ issuer: string | null; clientCleared: boolean }> {
+    const issuer = (await this.#store.get(connectionId))?.issuer ?? null;
+    await this.#secrets.removeByPrefix(`conn:${connectionId}:`);
+    if (options.deleteRow === true) await this.#store.delete(connectionId);
+    else await this.#store.disconnect(connectionId);
+    const clientCleared = issuer !== null ? await this.clearIssuerClientIfUnused(issuer) : false;
     return { issuer, clientCleared };
   }
 }

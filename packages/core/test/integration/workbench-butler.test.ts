@@ -279,7 +279,7 @@ describe('权限边界：用户本人触发 vs 非本人触发', () => {
     };
 
     const fireAt = new Date(clock.now() + 60_000).toISOString();
-    core.services.schedules!.createFromWhen({
+    await core.services.schedules!.createFromWhen({
       botId: butler.id,
       conversationId,
       when: fireAt,
@@ -601,7 +601,7 @@ describe('第二轮审查修复：真实 orchestrator 路径', () => {
   async function scheduledButlerTurn(stack: TestStack, clock: TestClock) {
     const { core } = stack;
     const { bot: butler, conversationId } = await ensureButler(stack);
-    core.services.schedules!.createFromWhen({
+    await core.services.schedules!.createFromWhen({
       botId: butler.id,
       conversationId,
       when: new Date(clock.now() + 60_000).toISOString(),

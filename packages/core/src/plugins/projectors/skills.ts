@@ -49,7 +49,7 @@ export function isBuiltinSkillSource(sourceUrl: string): boolean {
 export interface SkillsProjectorDeps {
   skills: SkillsService;
   /** Missing-dependency detection for the consent card (optional, same as the registry). */
-  environment?: { depAvailable(dep: string): boolean } | undefined;
+  environment?: { depAvailable(dep: string): Promise<boolean> } | undefined;
   /** Enhanced-sandbox availability at scan time (optional, same as the registry). */
   enhancedSandbox?: { available(): boolean } | undefined;
   logger: Pick<CoreLogger, 'info' | 'warn' | 'error'>;
@@ -112,9 +112,9 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
       // previous skills are excluded via the ledger-owned set (D104 P1-2), and a
       // builtin-installed preset is taken over by `project` rather than fought over.
       if (
-        this.#deps.skills.publicSkillRow(parsed.name) !== null &&
+        (await this.#deps.skills.publicSkillRow(parsed.name)) !== null &&
         !ctx.owned.skill.has(parsed.name) &&
-        !this.#builtinInstalled(parsed.name)
+        !(await this.#builtinInstalled(parsed.name))
       ) {
         // Any other source counts: a Bot's private same-name skill only shadows, that is not a conflict.
         conflicts.push({ kind: 'skill', ref: parsed.name, withWhat: '已有同名公共技能' });
@@ -131,9 +131,9 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
         // registry rolls the already-written items back through the ledger.
         throw new AppError('PLUGIN_INVALID', `技能 ${contribution.dir} 的 SKILL.md 无法解析`);
       }
-      ctx.ledger.add('skill', resolved.name);
-      this.#adopt(ctx, resolved.name);
-      this.#installOne(ctx.plugin, resolved);
+      await ctx.ledger.add('skill', resolved.name);
+      await this.#adopt(ctx, resolved.name);
+      await this.#installOne(ctx.plugin, resolved);
     }
   }
 
@@ -158,10 +158,10 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
       if (resolved === null) {
         throw new AppError('PLUGIN_INVALID', `技能 ${contribution.dir} 的 SKILL.md 无法解析`);
       }
-      newCtx.ledger.add('skill', resolved.name);
-      const row = this.#deps.skills.publicSkillRow(resolved.name);
+      await newCtx.ledger.add('skill', resolved.name);
+      const row = await this.#deps.skills.publicSkillRow(resolved.name);
       if (row !== null) {
-        const library = this.#deps.skills.libraryGet(row.library_id);
+        const library = await this.#deps.skills.libraryGet(row.library_id);
         const source = library?.source_url ?? '';
         const ours =
           library === null || parsePluginSkillSource(source)?.pluginId === newCtx.plugin.id;
@@ -175,9 +175,9 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
         // A builtin-installed preset is taken over as in `project`: dropped and re-owned
         // even when the content is identical, so the name ends up marked as ours.
         if (ours && library?.content_hash === resolved.contentHash) continue;
-        this.#deps.skills.uninstallPublic(resolved.name);
+        await this.#deps.skills.uninstallPublic(resolved.name);
       }
-      this.#installOne(newCtx.plugin, resolved);
+      await this.#installOne(newCtx.plugin, resolved);
     }
     // Skills the new version dropped (no longer among the resolved names): the same guarded
     // removal as `unproject`.
@@ -185,8 +185,8 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
       const resolved = this.#resolve(oldCtx, contribution.dir);
       if (resolved === null) continue; // content unreadable: nothing projected to remove
       if (newNames.has(resolved.name)) continue;
-      this.#removeOne(oldCtx.plugin, resolved.name);
-      oldCtx.ledger.remove('skill', resolved.name);
+      await this.#removeOne(oldCtx.plugin, resolved.name);
+      await oldCtx.ledger.remove('skill', resolved.name);
     }
   }
 
@@ -196,8 +196,8 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
     ledger: PluginLedger,
   ): Promise<void> {
     for (const name of refs) {
-      this.#removeOne(plugin, name);
-      ledger.remove('skill', name);
+      await this.#removeOne(plugin, name);
+      await ledger.remove('skill', name);
     }
   }
 
@@ -208,14 +208,14 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
   ): Promise<void> {
     if (!enabled) {
       // Same removal as unproject, but the projected items stay in the ledger.
-      for (const name of refs) this.#removeOne(ctx.plugin, name);
+      for (const name of refs) await this.#removeOne(ctx.plugin, name);
       return;
     }
     // Reinstall only the names whose public row is gone; the ledger entries never left.
     // Skills are identified by their SKILL.md name, which the manifest does not carry;
     // resolve by re-parsing every packaged folder and matching the parsed name.
     for (const name of refs) {
-      if (this.#deps.skills.publicSkillRow(name) !== null) continue;
+      if ((await this.#deps.skills.publicSkillRow(name)) !== null) continue;
       const resolved = this.#resolveByName(ctx, name);
       if (resolved === null) {
         // Content deleted outside the app: `plugins.list` shows it as missing; nothing to do here.
@@ -225,19 +225,22 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
         );
         continue;
       }
-      this.#installOne(ctx.plugin, resolved);
+      await this.#installOne(ctx.plugin, resolved);
     }
   }
 
-  missing(plugin: PluginIdentity, refs: readonly string[]): string[] {
+  async missing(plugin: PluginIdentity, refs: readonly string[]): Promise<string[]> {
     void plugin;
-    return refs.filter((name) => {
-      const row = this.#deps.skills.publicSkillRow(name);
-      if (row === null) return true;
-      const library = this.#deps.skills.libraryGet(row.library_id);
-      if (library === null) return true;
-      return !existsSync(this.#deps.skills.libraryDirOf(library));
-    });
+    const missing = await Promise.all(
+      refs.map(async (name) => {
+        const row = await this.#deps.skills.publicSkillRow(name);
+        if (row === null) return name;
+        const library = await this.#deps.skills.libraryGet(row.library_id);
+        if (library === null) return name;
+        return existsSync(this.#deps.skills.libraryDirOf(library)) ? null : name;
+      }),
+    );
+    return missing.filter((name): name is string => name !== null);
   }
 
   // --- internals ---------------------------------------------------------------
@@ -269,10 +272,10 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
    * or a `preset://` row migration 0054 rewrote)? Builtins never enter a plugin ledger,
    * so an installable plugin shipping the same name takes it over instead of conflicting.
    */
-  #builtinInstalled(name: string): boolean {
-    const row = this.#deps.skills.publicSkillRow(name);
+  async #builtinInstalled(name: string): Promise<boolean> {
+    const row = await this.#deps.skills.publicSkillRow(name);
     if (row === null) return false;
-    const library = this.#deps.skills.libraryGet(row.library_id);
+    const library = await this.#deps.skills.libraryGet(row.library_id);
     return library !== null && isBuiltinSkillSource(library.source_url);
   }
 
@@ -281,17 +284,17 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
    * re-owns the name: `installPublic` would reject a different version as ALREADY_EXISTS,
    * and the ledger's later `#removeOne` only deletes rows marked with this plugin's id.
    */
-  #adopt(ctx: PluginProjectionContext, name: string): void {
-    if (ctx.owned.skill.has(name) || !this.#builtinInstalled(name)) return;
+  async #adopt(ctx: PluginProjectionContext, name: string): Promise<void> {
+    if (ctx.owned.skill.has(name) || !(await this.#builtinInstalled(name))) return;
     this.#deps.logger.info(
       { plugin: ctx.plugin.id, skill: name },
       'plugin skill install: taking over a builtin-installed public skill',
     );
-    this.#deps.skills.uninstallPublic(name);
+    await this.#deps.skills.uninstallPublic(name);
   }
 
-  #installOne(plugin: PluginIdentity, resolved: ResolvedSkill): void {
-    this.#deps.skills.installPublic({
+  async #installOne(plugin: PluginIdentity, resolved: ResolvedSkill): Promise<void> {
+    await this.#deps.skills.installPublic({
       name: resolved.name,
       scan: resolved.scan,
       sourceUrl: pluginSkillSource(plugin.id, resolved.name),
@@ -302,10 +305,10 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
   }
 
   /** Never deletes another source's skill: ownership is verified via `source_url`. */
-  #removeOne(plugin: PluginIdentity, name: string): void {
-    const row = this.#deps.skills.publicSkillRow(name);
+  async #removeOne(plugin: PluginIdentity, name: string): Promise<void> {
+    const row = await this.#deps.skills.publicSkillRow(name);
     if (row === null) return;
-    const library = this.#deps.skills.libraryGet(row.library_id);
+    const library = await this.#deps.skills.libraryGet(row.library_id);
     const source = library?.source_url ?? '';
     if (parsePluginSkillSource(source)?.pluginId !== plugin.id) {
       this.#deps.logger.warn(
@@ -314,6 +317,6 @@ export class SkillsProjector implements PluginProjector<PluginConsentSkill> {
       );
       return;
     }
-    this.#deps.skills.uninstallPublic(name);
+    await this.#deps.skills.uninstallPublic(name);
   }
 }

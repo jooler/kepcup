@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { McpServer, PluginManifest, PluginFieldValue, Settings } from '@kepcup/shared';
 
+import type { Database } from '../../src/data/types.js';
+
 import {
   createMcpMaterializer,
   reconcileMcpInstanceRows,
 } from '../../src/plugins/materializers/mcp.js';
+import type { McpbInspection, McpbInstanceLaunch } from '../../src/apps/mcpb/install.js';
+import type { McpbManifest } from '../../src/apps/mcpb/manifest.js';
 import { capabilityKindOf } from '../../src/plugins/kinds.js';
 
 /**
@@ -48,7 +52,7 @@ const VENDOR_TEMPLATE = {
   name: '文档服务',
   url: 'https://docs.example.com/openapi/mcp',
   auth: 'headers' as const,
-  headers: [{ name: 'Authorization', key: 'token' }],
+  headers: [{ name: 'Authorization', key: 'token', required: true }],
 };
 
 function serverIdOf(instanceId: string): string {
@@ -57,75 +61,97 @@ function serverIdOf(instanceId: string): string {
 
 function makeDeps() {
   let servers: McpServer[] = [];
+  // Only `transaction` is reached (the settings fake ignores the handle); the
+  // self-reference needs the extraction to avoid a use-before-declaration.
+  const db = {} as Database;
+  db.transaction = async <T>(fn: (tx: Database) => Promise<T>): Promise<T> => fn(db);
   const secretStore = new Map<string, string>();
   const closed: string[] = [];
   const autoEnabled: { serverId: string; trigger: string }[] = [];
   const released: string[] = [];
+  const manifest: McpbManifest = {
+    name: 'bundle',
+    version: '1.0.0',
+    server: { type: 'node', entry_point: 'server/main.py' },
+  };
+  const inspection: McpbInspection = {
+    name: 'bundle',
+    version: '1.0.0',
+    sha256: 'a'.repeat(64),
+    size: 1,
+    displayName: '测试包',
+    description: '',
+    author: '',
+    manifest,
+    userConfigFields: [
+      {
+        key: 'token',
+        type: 'string',
+        title: 'Token',
+        description: '',
+        required: true,
+        sensitive: true,
+        masked: false,
+        multiple: false,
+      },
+      {
+        key: 'site',
+        type: 'string',
+        title: '站点',
+        description: '',
+        required: false,
+        sensitive: false,
+        masked: false,
+        multiple: false,
+        default: 'CN',
+      },
+    ],
+    launchCommand: '',
+    serverType: 'node',
+    runtime: null,
+    unpackedSize: 1,
+    compatible: true,
+    installDir: '/tmp/bundle',
+  };
+  const launch: McpbInstanceLaunch = {
+    name: 'bundle',
+    version: '1.0.0',
+    sha256: 'a'.repeat(64),
+    displayName: '测试包',
+    dir: '/tmp/bundle',
+    command: '/resolved/uv',
+    args: ['run', '--find-links', '/tmp/bundle/wheels', '/tmp/bundle/server/main.py'],
+    env: { TOKEN: 'secret:env:token', SITE: 'CN' },
+    fields: [],
+    manifest,
+  };
   const deps = {
+    db,
     settings: {
-      get: (): Settings => ({ mcpServers: servers }) as unknown as Settings,
-      update(patch: Partial<Settings>): Settings {
+      get: async (): Promise<Settings> => ({ mcpServers: servers }) as Settings,
+      async update(patch: Partial<Settings>): Promise<Settings> {
         if (patch.mcpServers !== undefined) servers = patch.mcpServers;
-        return { mcpServers: servers } as unknown as Settings;
+        return { mcpServers: servers } as Settings;
       },
     },
     secrets: {
-      getValue: (name: string) => secretStore.get(name) ?? null,
-      setValue: (name: string, value: string) => void secretStore.set(name, value),
-      removeValue: (name: string) => void secretStore.delete(name),
+      getValue: async (name: string) => secretStore.get(name) ?? null,
+      setValue: async (name: string, value: string) => void secretStore.set(name, value),
+      removeValue: async (name: string) => void secretStore.delete(name),
     },
     mcp: { closeServer: async (serverId: string) => void closed.push(serverId) },
     mcpb: {
-      inspect: async () => ({
-        name: 'bundle',
-        version: '1.0.0',
-        sha256: 'a'.repeat(64),
-        displayName: '测试包',
-        dir: '/tmp/bundle',
-        command: '/resolved/uv',
-        args: ['run', '--find-links', '/tmp/bundle/wheels', '/tmp/bundle/server/main.py'],
-        env: {},
-        fields: [],
-        manifest: {},
-        userConfigFields: [
-          { key: 'token', type: 'string', title: 'Token', required: true, sensitive: true },
-          {
-            key: 'site',
-            type: 'string',
-            title: '站点',
-            required: false,
-            sensitive: false,
-            default: 'CN',
-          },
-        ],
-        launchCommand: '',
-        serverType: 'node',
-        runtime: null,
-        unpackedSize: 1,
-        compatible: true,
-        installDir: '/tmp/bundle',
-      }),
-      prepareInstanceLaunch: async () => ({
-        name: 'bundle',
-        version: '1.0.0',
-        sha256: 'a'.repeat(64),
-        displayName: '测试包',
-        dir: '/tmp/bundle',
-        command: '/resolved/uv',
-        args: ['run', '--find-links', '/tmp/bundle/wheels', '/tmp/bundle/server/main.py'],
-        env: { TOKEN: 'secret:env:token', SITE: 'CN' },
-        fields: [],
-        manifest: {},
-      }),
+      inspect: async () => inspection,
+      prepareInstanceLaunch: async () => launch,
       afterServerRemoved: async (_previous: readonly McpServer[], serverId: string) => {
         released.push(serverId);
       },
     },
     disconnector: { removeCustomServer: async () => undefined },
-    revokeMcpServerChanges: () => undefined,
+    revokeMcpServerChanges: async () => undefined,
     autoEnable: async (serverId: string, trigger: string) =>
       void autoEnabled.push({ serverId, trigger }),
-    tierOf: () => 'developer' as const,
+    tierOf: async () => 'developer' as const,
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
   };
   return { deps, servers: () => servers, secretStore, closed, autoEnabled, released };
@@ -145,7 +171,7 @@ function ctxOf(
     manifest,
     values,
     pluginDir,
-    readStoredSecret: () => null,
+    readStoredSecret: async () => null,
   };
 }
 
@@ -203,7 +229,7 @@ describe('mcp materializer compensation & shape switches (P4-M2 review)', () => 
     await materializer.update(ctxOf(withoutHeader, instanceId, { token: 'Bearer abc' }));
     expect(servers()[0]!.auth).toBe('none');
     expect(servers()[0]!.headers).toBeUndefined();
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBeNull();
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBeNull();
   });
 
   it('reconcile 清「实例行在、server 不见」的孤儿行，server 在位的行保留', async () => {
@@ -222,7 +248,7 @@ describe('mcp materializer compensation & shape switches (P4-M2 review)', () => 
       delete: async (id: string) => void deleted.push(id),
     } as unknown as Parameters<typeof reconcileMcpInstanceRows>[0];
 
-    reconcileMcpInstanceRows(instances, deps.settings, deps.logger);
+    await reconcileMcpInstanceRows(instances, deps.settings, deps.logger);
     expect(deleted).toEqual(['pli_orphan']);
     expect(servers()).toHaveLength(1);
   });
@@ -306,8 +332,8 @@ describe('mcp materializer header scheme (bearer)', () => {
     url: 'https://docs.example.com/openapi/mcp',
     auth: 'headers' as const,
     headers: [
-      { name: 'Authorization', key: 'token', scheme: 'bearer' as const },
-      { name: 'X-Api-Key', key: 'apiKey' },
+      { name: 'Authorization', key: 'token', scheme: 'bearer' as const, required: true },
+      { name: 'X-Api-Key', key: 'apiKey', required: true },
     ],
   };
 
@@ -319,7 +345,7 @@ describe('mcp materializer header scheme (bearer)', () => {
   ) {
     return {
       ...ctxOf(manifest, instanceId, values),
-      readStoredSecret: (key: string) => stored[key] ?? null,
+      readStoredSecret: async (key: string) => stored[key] ?? null,
     };
   }
 
@@ -418,7 +444,7 @@ describe('mcp materializer optional headers (required: false)', () => {
     url: 'https://docs.example.com/openapi/mcp',
     auth: 'headers' as const,
     headers: [
-      { name: 'Authorization', key: 'token', scheme: 'bearer' as const },
+      { name: 'Authorization', key: 'token', scheme: 'bearer' as const, required: true },
       { name: 'x-mcp-packages', key: 'packages', required: false },
     ],
   };
@@ -431,7 +457,9 @@ describe('mcp materializer optional headers (required: false)', () => {
     const server = servers()[0]!;
     expect(server.auth).toBe('none');
     expect(server.headers).toBeUndefined();
-    expect(deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`)).toBeNull();
+    expect(
+      await deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`),
+    ).toBeNull();
   });
 
   it('可选 header 留空 + 必填 Authorization：auth = headers 且只含 Authorization', async () => {
@@ -445,8 +473,8 @@ describe('mcp materializer optional headers (required: false)', () => {
     expect(server.auth).toBe('headers');
     expect(server.headers).toEqual({ Authorization: 'secret:header:Authorization' });
     const serverId = serverIdOf(instanceId);
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBe('abc');
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBe('abc');
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
   });
 
   it('可选 header 有值：写 secret（方案归一化照常）并列入 headers', async () => {
@@ -465,7 +493,7 @@ describe('mcp materializer optional headers (required: false)', () => {
     const server = servers()[0]!;
     expect(server.auth).toBe('headers');
     expect(server.headers).toEqual({ 'x-mcp-packages': 'secret:header:x-mcp-packages' });
-    expect(deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`)).toBe(
+    expect(await deps.secrets.getValue(`mcp:${serverIdOf(instanceId)}:header:x-mcp-packages`)).toBe(
       'plugin-acl,plugin-users',
     );
   });
@@ -493,9 +521,9 @@ describe('mcp materializer optional headers (required: false)', () => {
     // 真实 update：表单留空时 ctx.readStoredSecret 回落到实例 secret。
     await materializer.update({
       ...ctxOf(manifest, instanceId, {}),
-      readStoredSecret: (key: string) => (key === 'packages' ? 'plugin-acl' : null),
+      readStoredSecret: async (key: string) => (key === 'packages' ? 'plugin-acl' : null),
     });
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
     expect(servers()[0]!.auth).toBe('headers');
     expect(servers()[0]!.headers).toEqual({
       'x-mcp-packages': 'secret:header:x-mcp-packages',
@@ -509,10 +537,10 @@ describe('mcp materializer optional headers (required: false)', () => {
     const instanceId = 'pli_opt_stale';
     const serverId = serverIdOf(instanceId);
     await materializer.create(ctxOf(manifest, instanceId, { packages: 'plugin-acl' }));
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
 
     await materializer.update(ctxOf(manifest, instanceId, {}));
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
     expect(servers()[0]!.auth).toBe('none');
     expect(servers()[0]!.headers).toBeUndefined();
   });
@@ -524,15 +552,15 @@ describe('mcp materializer optional headers (required: false)', () => {
     const instanceId = 'pli_opt_blank';
     const serverId = serverIdOf(instanceId);
     await materializer.create(ctxOf(manifest, instanceId, { packages: 'plugin-acl' }));
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
 
     // A stored whitespace-only secret counts as absent (not as a value whose secret is
     // then removed) — the header stays off and the stale mirror is cleared.
     await materializer.update({
       ...ctxOf(manifest, instanceId, { packages: '   ' }),
-      readStoredSecret: (key: string) => (key === 'packages' ? '   ' : null),
+      readStoredSecret: async (key: string) => (key === 'packages' ? '   ' : null),
     });
-    expect(deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
     expect(servers()[0]!.auth).toBe('none');
     expect(servers()[0]!.headers).toBeUndefined();
   });
@@ -550,7 +578,7 @@ describe('mcp instance form fields (optional header overrides)', () => {
       url: 'https://docs.example.com/openapi/mcp',
       auth: 'headers',
       headers: [
-        { name: 'Authorization', key: 'token', scheme: 'bearer' },
+        { name: 'Authorization', key: 'token', scheme: 'bearer', required: true },
         {
           name: 'x-mcp-packages',
           key: 'packages',

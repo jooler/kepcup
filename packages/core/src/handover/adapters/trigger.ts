@@ -18,23 +18,26 @@ import { keyId } from './common.js';
  */
 export interface TriggerAdapterDeps {
   triggers: {
-    listLiveForBot(botId: string): Trigger[];
-    get(triggerId: string): Trigger | null;
-    countLiveForBot(botId: string): number;
-    transferTo(triggerId: string, target: { botId: string; conversationId: string }): Trigger;
+    listLiveForBot(botId: string): Promise<Trigger[]>;
+    get(triggerId: string): Promise<Trigger | null>;
+    countLiveForBot(botId: string): Promise<number>;
+    transferTo(
+      triggerId: string,
+      target: { botId: string; conversationId: string },
+    ): Promise<Trigger>;
     describe(row: Trigger): string;
   };
   conversations: {
-    get(conversationId: string): Conversation | null;
-    memberBotIds(conversationId: string): string[];
+    get(conversationId: string): Promise<Conversation | null>;
+    memberBotIds(conversationId: string): Promise<string[]>;
     /**
      * The bot's direct chat id (opened when missing). `ownerPrincipalId`
      * (62.11 C3) scopes the chat to a human principal — omitted = the owner-less chat.
      */
-    directIdFor(botId: string, ownerPrincipalId?: string | null): string;
+    directIdFor(botId: string, ownerPrincipalId?: string | null): Promise<string>;
   };
   /** 62.11 C3: the source conversation's owner of a handover (null = single-user). */
-  ownerPrincipalOfHandover?: ((handoverId: string) => string | null) | undefined;
+  ownerPrincipalOfHandover?: ((handoverId: string) => Promise<string | null>) | undefined;
 }
 
 export class TriggerAdapter implements HandoverAdapter {
@@ -50,23 +53,23 @@ export class TriggerAdapter implements HandoverAdapter {
     return keyId(key, 'trigger') !== null;
   }
 
-  #isDirectOf(conversationId: string, botId: string): boolean {
-    const conversation = this.#deps.conversations.get(conversationId);
+  async #isDirectOf(conversationId: string, botId: string): Promise<boolean> {
+    const conversation = await this.#deps.conversations.get(conversationId);
     return conversation?.type === 'direct' && conversation.directBotId === botId;
   }
 
-  #where(row: Trigger): string {
-    if (this.#isDirectOf(row.conversationId, row.botId)) return '私聊';
-    const conversation = this.#deps.conversations.get(row.conversationId);
+  async #where(row: Trigger): Promise<string> {
+    if (await this.#isDirectOf(row.conversationId, row.botId)) return '私聊';
+    const conversation = await this.#deps.conversations.get(row.conversationId);
     return `项目组「${conversation?.title ?? row.conversationId}」`;
   }
 
-  #entry(row: Trigger): HandoverEntry {
+  async #entry(row: Trigger): Promise<HandoverEntry> {
     return {
       key: `trigger:${row.id}`,
       type: 'trigger',
       label: triggerDisplayTitle(row),
-      detail: `${this.#deps.triggers.describe(row)}，${this.#where(row)}`,
+      detail: `${this.#deps.triggers.describe(row)}，${await this.#where(row)}`,
       actions: ['move'],
       defaultAction: 'move',
       // 标题 / 说明由模型或用户写；项目组名来自用户。
@@ -74,31 +77,37 @@ export class TriggerAdapter implements HandoverAdapter {
     };
   }
 
-  inventory(botId: string): HandoverEntry[] {
-    return this.#deps.triggers.listLiveForBot(botId).map((row) => this.#entry(row));
+  async inventory(botId: string): Promise<HandoverEntry[]> {
+    const entries: HandoverEntry[] = [];
+    for (const row of await this.#deps.triggers.listLiveForBot(botId)) {
+      entries.push(await this.#entry(row));
+    }
+    return entries;
   }
 
-  validate(ctx: HandoverContext, key: string, action: HandoverAction): string | null {
+  async validate(
+    ctx: HandoverContext,
+    key: string,
+    action: HandoverAction,
+  ): Promise<string | null> {
     if (action !== 'move') return '条件触发器只能移交';
-    const row = this.#deps.triggers.get(keyId(key, 'trigger') ?? '');
+    const row = await this.#deps.triggers.get(keyId(key, 'trigger') ?? '');
     if (row === null) return '这个触发器已被删除';
     if (row.status !== 'active' && row.status !== 'paused') return '这个触发器已经结束';
     if (row.botId !== ctx.fromBot.id) return `这个触发器已不属于 ${ctx.fromBot.name}`;
     if (
       ctx.toBot !== null &&
-      this.#deps.triggers.countLiveForBot(ctx.toBot.id) >= TRIGGER_MAX_PER_BOT
+      (await this.#deps.triggers.countLiveForBot(ctx.toBot.id)) >= TRIGGER_MAX_PER_BOT
     ) {
       return `${ctx.toName} 的触发器已达上限（每个 Bot 最多 ${TRIGGER_MAX_PER_BOT} 个）`;
     }
-    if (this.#isDirectOf(row.conversationId, row.botId)) return null;
-    const conversation = this.#deps.conversations.get(row.conversationId);
+    if (await this.#isDirectOf(row.conversationId, row.botId)) return null;
+    const conversation = await this.#deps.conversations.get(row.conversationId);
     if (conversation === null || conversation.readOnly) return '这个触发器所在的对话已不可用';
     const member =
       ctx.toBot !== null &&
-      this.#deps.conversations.memberBotIds(row.conversationId).includes(ctx.toBot.id);
-    return member
-      ? null
-      : `${ctx.toName} 不在项目组「${conversation.title ?? conversation.id}」里`;
+      (await this.#deps.conversations.memberBotIds(row.conversationId)).includes(ctx.toBot.id);
+    return member ? null : `${ctx.toName} 不在项目组「${conversation.title ?? conversation.id}」里`;
   }
 
   async apply(
@@ -106,23 +115,23 @@ export class TriggerAdapter implements HandoverAdapter {
     key: string,
   ): Promise<{ result: Record<string, unknown> }> {
     const triggerId = keyId(key, 'trigger') ?? '';
-    const row = this.#deps.triggers.get(triggerId);
+    const row = await this.#deps.triggers.get(triggerId);
     if (row === null) throw new Error('这个触发器已被删除');
-    const conversationId = this.#isDirectOf(row.conversationId, row.botId)
-      ? this.#deps.conversations.directIdFor(
+    const conversationId = (await this.#isDirectOf(row.conversationId, row.botId))
+      ? await this.#deps.conversations.directIdFor(
           ctx.toBot.id,
-          this.#deps.ownerPrincipalOfHandover?.(ctx.handoverId) ?? null,
+          (await this.#deps.ownerPrincipalOfHandover?.(ctx.handoverId)) ?? null,
         )
       : row.conversationId;
-    const moved = this.#deps.triggers.transferTo(triggerId, {
+    const moved = await this.#deps.triggers.transferTo(triggerId, {
       botId: ctx.toBot.id,
       conversationId,
     });
     return { result: { triggerId: moved.id, conversationId } };
   }
 
-  isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): boolean {
-    const row = this.#deps.triggers.get(keyId(key, 'trigger') ?? '');
+  async isApplied(ctx: HandoverContext & { toBot: Bot }, key: string): Promise<boolean> {
+    const row = await this.#deps.triggers.get(keyId(key, 'trigger') ?? '');
     return (
       row !== null &&
       row.status !== 'cancelled' &&

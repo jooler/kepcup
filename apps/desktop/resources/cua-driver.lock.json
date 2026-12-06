@@ -1,75 +1,75 @@
 {
   "$comment": "cua-driver (trycua/cua, MIT) 版本 pin——P-B1 适配器唯一事实来源。升版按季度吸收：改 version/tag/asset/assetSha256/files，校验失败拒绝使用（无「警告后继续」）。assetSha256 对 GitHub Release 资产压缩包；files 覆盖解包后的关键文件（darwin 为 CuaDriver.app 内的主二进制——AMFI 要求 bundle 形态，见 todo/computer-use-cua-adapter-findings.md；win/linux 为主二进制 + 运行时根顶层 helper/SDK 文件）。licenseSha256 对上游 tag 里的 LICENSE.md。哈希由 scripts/fetch-cua-driver.mjs --record 生成后回填。",
-  "version": "0.73.0",
-  "tag": "cua-driver-rs-v0.73.0",
+  "version": "0.73.1",
+  "tag": "cua-driver-rs-v0.73.1",
   "repository": "trycua/cua",
   "assets": {
     "darwin-arm64": {
-      "asset": "cua-driver-rs-0.73.0-darwin-arm64.tar.gz",
-      "assetSha256": "1c7dc85bf238490542a4cf86e7e130100a0d40f7336ffde0dfbff5c720a4d1b8",
+      "asset": "cua-driver-rs-0.73.1-darwin-arm64.tar.gz",
+      "assetSha256": "6db2841131e8d922dab3b0d8060c3473f3a91021d95949c92867a27675065253",
       "files": {
-        "CuaDriver.app/Contents/MacOS/cua-driver": "43ecedc570257fe9a4c6d63460c02d072fbbc83b1713a74954b212580fcba6e0"
+        "CuaDriver.app/Contents/MacOS/cua-driver": "1eab73e9dacef179e47a578de038e0c17f7ee33fde94c8110f96a1d1cffef5d6"
       }
     },
     "darwin-x64": {
-      "asset": "cua-driver-rs-0.73.0-darwin-x86_64.tar.gz",
-      "assetSha256": "88631b9e994992558a8ad942acf4dbec7dc3ca1ab823c739c14e7dd5484d0c73",
+      "asset": "cua-driver-rs-0.73.1-darwin-x86_64.tar.gz",
+      "assetSha256": "88f4d850ea2edd8a46310bc02ae6f209385f14f9e46b68b16346804d066bdb1b",
       "files": {
-        "CuaDriver.app/Contents/MacOS/cua-driver": "43ecedc570257fe9a4c6d63460c02d072fbbc83b1713a74954b212580fcba6e0"
+        "CuaDriver.app/Contents/MacOS/cua-driver": "1eab73e9dacef179e47a578de038e0c17f7ee33fde94c8110f96a1d1cffef5d6"
       }
     },
     "win-x64": {
-      "asset": "cua-driver-rs-0.73.0-windows-x86_64.zip",
-      "assetSha256": "5b18998aabbd3e3f6b5d0f25473ff661dc167ec3d5e906daf614c22abf78cced",
+      "asset": "cua-driver-rs-0.73.1-windows-x86_64.zip",
+      "assetSha256": "e6108a4ec08ef533cda7e579a68c697a6388e1bcc3b3363115328209f9c3cd82",
       "files": {
-        "cua-driver.exe": "3319d19e0f4b0278cd739850cd45c2992e59114c4b52cb792113921737a061ac",
+        "cua-driver.exe": "944c37c04f9d82628e5bf95f1a555e8ed0ae97c6448bee218f21427080d75aba",
         "LICENSE": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41",
         "THIRD_PARTY_NOTICES.md": "5b466bf3308a54f3f06494b1e2b4c2d2e0bf9a5f58508118d536649a2b378b45",
-        "cua-cursor-theme.exe": "c6a6dd96c5278b4104699530cc320b2efb5ec0e371d72c2c74ddb074a85d53bb",
-        "cua-driver-uia.exe": "14baa2bf5e4ceedf4ad7134f9993001d313857c531f1517d2f8b567e942595d3",
+        "cua-cursor-theme.exe": "650b2113471e5fcb672ca67808a87e31f98a3b8485d003d9bf2a55aad4c840e0",
+        "cua-driver-uia.exe": "afe7a67cd3d05809930ad573b6739b4df455205eae6bb5a4e4e7adf901ec009c",
         "cua_driver_abi.h": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587",
-        "cua_driver_node_runtime.node": "0808d782d3a2460555c4918caa059eb6a65124a927cbfb99a9058014dc38d80a",
-        "cua_driver_sdk.dll": "a6ad3f7d499b447210bc51f87747adf4298fb03dba2a16f5662a69062b305099"
+        "cua_driver_node_runtime.node": "4d1ea580e2c5dd43dcd42c5e6051d5608b3f4666a635d07f36838630a2a61bd0",
+        "cua_driver_sdk.dll": "353dc61dfc3a42bebc55f25938cfd45c01910fe2cfe802f690c06219139ed6af"
       }
     },
     "win-arm64": {
-      "asset": "cua-driver-rs-0.73.0-windows-arm64.zip",
-      "assetSha256": "0426cf18d7be78191148ae001f6ed3b0c5848e3863e80a58ec5a1f67ae6a3665",
+      "asset": "cua-driver-rs-0.73.1-windows-arm64.zip",
+      "assetSha256": "a2863f06b9f726563791cd2f8748c38ae217699cf8ab4d8cdf0f00d790a87cf7",
       "files": {
-        "cua-driver.exe": "e7aba00b9e42d5ab739c1a5c67c4a1db8888512c6e6bea9b96af7d4532266a71",
+        "cua-driver.exe": "fba3581973aba9a0b74799168c4e9a1648b05dd1390178d2453b8d06f7707761",
         "LICENSE": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41",
         "THIRD_PARTY_NOTICES.md": "5b466bf3308a54f3f06494b1e2b4c2d2e0bf9a5f58508118d536649a2b378b45",
-        "cua-cursor-theme.exe": "f2ff014e8ab171f615d273b0baa5746a87e2abbf79ad151da0a2c497b4260985",
-        "cua-driver-uia.exe": "a4c12475fbd2623cdd2983d492d2d2914b6f596421a32d122106831527e67d71",
+        "cua-cursor-theme.exe": "b8c77b007c1a39547ac1f66958a1870a7e88e4a1029035c6c09a817578f44d15",
+        "cua-driver-uia.exe": "6f09f0ad4d3c90f48ae5b47692550523255fb827d460b7ecf8d45816ce26cf74",
         "cua_driver_abi.h": "c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587",
-        "cua_driver_node_runtime.node": "d67342ee05aef775e8ff7250164dd4f1da0091aa5ee1926d337f70c363118787",
-        "cua_driver_sdk.dll": "23469d7066b402f6009a2182f0c5d019b1a2a6389db861eb04051a602674ee3a"
+        "cua_driver_node_runtime.node": "8ffe7dbb21a1d8fcf207c3ed70a224ddc8255468cb48c43543edce3f4301d787",
+        "cua_driver_sdk.dll": "45c561693e3c13674870707f6e64dc2054307de523691cdb49e219df63498bb0"
       }
     },
     "linux-x64": {
-      "asset": "cua-driver-rs-0.73.0-linux-x86_64.tar.gz",
-      "assetSha256": "8f8b61084fe601e7f89dd1c5f7a329b098d7298f029255de6b11c6817ed447fb",
+      "asset": "cua-driver-rs-0.73.1-linux-x86_64.tar.gz",
+      "assetSha256": "b87f1beb3365af4126e2d0608ecbb818c8b04a8ba0a42c325bd28dc1578aaef2",
       "files": {
-        "cua-driver": "9805ba67bc19c601b0d47b076f2960cfe8bb3a7bbfa3bf2b7fa0b7a895c5a5b5",
+        "cua-driver": "ac3af2ceda49641087c9f1425c2baa1dc18c20dd425dfb1e2f3df0618caf8c9e",
         "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
         "THIRD_PARTY_NOTICES.md": "5860ee54b73d3d84f8af8a3c3fc996739755297d91e259314416378548ee8f6d",
-        "cua-cursor-theme": "388e30c73f7085e44e5df74d7612bb84cddc932c570d4249fa3146642acbae1f",
+        "cua-cursor-theme": "799ca58b74d83c11e450915d01f8d19e4a8a5e405494906c4a3bb33202ee24b3",
         "cua_driver_abi.h": "e952620e41ac81b2d900886c7b0a24ebc6268a4edb8df88cc9971ae34af4ba0d",
-        "cua_driver_node_runtime.node": "ea2ae5d804fcb5799aaa73a5efd802b9c9ea00d36054040f47b5ddcbb417342e",
-        "libcua_driver_sdk.so": "1b6db71c817bd6c6c597e35fc93be0d76c7f6b72bb66c66bfaeb424a1303df80"
+        "cua_driver_node_runtime.node": "ada458fab2250e89f744b2d414e5c8dd1707906b0c158e785e7ed4e9cb660510",
+        "libcua_driver_sdk.so": "eb8dbc4720d63a004eb80a554c451dfe2d8e8ac8a9c324db62806c26d79ab6ab"
       }
     },
     "linux-arm64": {
-      "asset": "cua-driver-rs-0.73.0-linux-arm64.tar.gz",
-      "assetSha256": "572d2a38b099bfce0a8e9427f8c743d9e66df59811108fae34ce328603b97453",
+      "asset": "cua-driver-rs-0.73.1-linux-arm64.tar.gz",
+      "assetSha256": "d091203505ac78737021e7292b8cdeede4df850ad174de1048a22cdd3b5c2246",
       "files": {
-        "cua-driver": "8d55936f8980ad390175e96c79dc14fd51a53942eb98a15583c0d3b40bb30fbb",
+        "cua-driver": "6811aa1e7da8a68a498748310d86cfab77131cdcf6779a25bc23c33a18df298e",
         "LICENSE": "c0779290c1d4783169aa3dbfb55feb505e563ef8a004bbf55298ceffcfbda8d9",
         "THIRD_PARTY_NOTICES.md": "5860ee54b73d3d84f8af8a3c3fc996739755297d91e259314416378548ee8f6d",
-        "cua-cursor-theme": "a8945dda957ccd51b2a4387305a19f9c553edb0f3f62ee6054f68dbd20d953e5",
+        "cua-cursor-theme": "9d3a4947ab4468fa67303ba900d1bea5b59b9af1bd528475d481db90881feca8",
         "cua_driver_abi.h": "e952620e41ac81b2d900886c7b0a24ebc6268a4edb8df88cc9971ae34af4ba0d",
-        "cua_driver_node_runtime.node": "21bbb225b922210c6939a45c3c01526d9c77a219a5bece34639f6d77db9588e6",
-        "libcua_driver_sdk.so": "d4465be8ab885d72747db0f2fd22f0af57e924a13ec260e6b92607ebadcc5143"
+        "cua_driver_node_runtime.node": "09049b6da091189459367dacfd591ddc3a12800e7f1022bfa64ff76bb809ad8d",
+        "libcua_driver_sdk.so": "b1fba2efef817c9a0c44462157934c34d9869e10a0424a823690af52ba0ba041"
       }
     }
   },

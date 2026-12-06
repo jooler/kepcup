@@ -20,9 +20,9 @@ beforeAll(async () => {
 
 afterAll(() => stack.cleanup());
 
-function codeOf(run: () => unknown): string {
+async function codeOf(run: () => unknown | Promise<unknown>): Promise<string> {
   try {
-    run();
+    await run();
     return 'NO_ERROR';
   } catch (error) {
     return error instanceof AppError ? String(error.code) : 'OTHER';
@@ -33,9 +33,9 @@ function facade(): WorkbenchToolFacade {
   const todos = stack.core.services.todos!;
   const memos = stack.core.services.memos!;
   return {
-    isButler: () => true,
+    isButler: async () => true,
     listTodos: (filter) => todos.list(filter),
-    getTodo: (id) => todos.get(id).todo,
+    getTodo: async (id) => (await todos.get(id)).todo,
     createTodo: (input) => todos.create(input),
     updateTodo: (id, input) => todos.update(id, input),
     startTodo: (id, actor) => todos.start(id, actor),
@@ -47,14 +47,14 @@ function facade(): WorkbenchToolFacade {
     deleteMemo: (id) => memos.delete(id),
     describeWhen: () => 'sometime',
     describeTime: () => 'today',
-    contextSection: () =>
+    contextSection: async () =>
       buildWorkbenchSection({
-        todos: todos.list({ statuses: ['draft', 'scheduled', 'in_progress', 'delivered'] }),
-        memos: memos.list(),
+        todos: await todos.list({ statuses: ['draft', 'scheduled', 'in_progress', 'delivered'] }),
+        memos: await memos.list(),
         now: Date.now(),
         timeZone: 'UTC',
       }),
-    isTainted: () => false,
+    isTainted: async () => false,
     now: () => Date.now(),
   };
 }
@@ -77,8 +77,9 @@ function tool(name: string) {
 describe('board todo seams', () => {
   it('hides board cards from todos.list, list_todos, and the workbench section', async () => {
     const project = await makeProject(stack.core, 'seam', members);
-    const columnId = stack.core.services.board!.get(project.id, ['Todo'], 'user').columns[0]!.id;
-    const card = stack.core.services.board!.createCard(
+    const columnId = (await stack.core.services.board!.get(project.id, ['Todo'], 'user'))
+      .columns[0]!.id;
+    const card = await stack.core.services.board!.createCard(
       project.id,
       columnId,
       'Board only card',
@@ -94,7 +95,7 @@ describe('board todo seams', () => {
     expect(listed.todos.map((todo) => todo.id)).not.toContain(card.id);
     expect(listed.todos.every((todo) => todo.board === null)).toBe(true);
 
-    const got = stack.core.services.todos!.get(card.id).todo;
+    const got = (await stack.core.services.todos!.get(card.id)).todo;
     expect(got.board).toEqual({ projectId: project.id, columnId });
 
     const listedByTool = await tool('list_todos').execute({});
@@ -103,7 +104,7 @@ describe('board todo seams', () => {
     expect(listedByTool.content).not.toContain(card.id);
     expect(listedByTool.content).not.toContain('Board only card');
 
-    const section = facade().contextSection();
+    const section = await facade().contextSection();
     expect(section).toContain('草案 1 条');
     expect(section).not.toContain('Board only card');
     expect(section).not.toContain(card.id);
@@ -120,8 +121,9 @@ describe('board todo seams', () => {
 
   it('rejects non-board mutations with BOARD_MANAGED and leaves ordinary todos alone', async () => {
     const project = await makeProject(stack.core, 'guard', members);
-    const columnId = stack.core.services.board!.get(project.id, ['Todo'], 'user').columns[0]!.id;
-    const card = stack.core.services.board!.createCard(
+    const columnId = (await stack.core.services.board!.get(project.id, ['Todo'], 'user'))
+      .columns[0]!.id;
+    const card = await stack.core.services.board!.createCard(
       project.id,
       columnId,
       'Managed',
@@ -130,17 +132,17 @@ describe('board todo seams', () => {
     );
     const todos = stack.core.services.todos!;
 
-    expect(todos.get(card.id).runs).toEqual([]);
-    expect(todos.get(card.id).todo.id).toBe(card.id);
-    expect(codeOf(() => todos.update(card.id, { title: 'nope' }))).toBe('BOARD_MANAGED');
-    expect(codeOf(() => todos.update(card.id, { title: 'nope', actor: 'butler' }))).toBe(
+    expect((await todos.get(card.id)).runs).toEqual([]);
+    expect((await todos.get(card.id)).todo.id).toBe(card.id);
+    expect(await codeOf(() => todos.update(card.id, { title: 'nope' }))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.update(card.id, { title: 'nope', actor: 'butler' }))).toBe(
       'BOARD_MANAGED',
     );
-    expect(codeOf(() => todos.complete(card.id))).toBe('BOARD_MANAGED');
-    expect(codeOf(() => todos.purge(card.id))).toBe('BOARD_MANAGED');
-    expect(codeOf(() => todos.start(card.id))).toBe('BOARD_MANAGED');
-    expect(codeOf(() => todos.cancel(card.id))).toBe('BOARD_MANAGED');
-    expect(codeOf(() => todos.reopen(card.id))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.complete(card.id))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.purge(card.id))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.start(card.id))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.cancel(card.id))).toBe('BOARD_MANAGED');
+    expect(await codeOf(() => todos.reopen(card.id))).toBe('BOARD_MANAGED');
 
     const update = await tool('update_todo').execute({ id: card.id, title: 'nope' });
     expect(update.ok).toBe(false);
@@ -149,15 +151,15 @@ describe('board todo seams', () => {
     expect(close.ok).toBe(false);
     expect(close.errorCode).toBe('BOARD_MANAGED');
 
-    expect(stack.core.services.board!.get(project.id, undefined, 'user').cards[0]?.text).toBe(
-      'Managed',
-    );
+    expect(
+      (await stack.core.services.board!.get(project.id, undefined, 'user')).cards[0]?.text,
+    ).toBe('Managed');
 
-    const ordinary = todos.create({ title: 'Still editable' }).todo;
-    const edited = todos.update(ordinary.id, { title: 'Edited' }).todo;
+    const ordinary = (await todos.create({ title: 'Still editable' })).todo;
+    const edited = (await todos.update(ordinary.id, { title: 'Edited' })).todo;
     expect(edited.title).toBe('Edited');
     expect(edited.board).toBeNull();
-    expect(todos.list().map((todo) => todo.id)).toContain(ordinary.id);
+    expect((await todos.list()).map((todo) => todo.id)).toContain(ordinary.id);
 
     const boardEvents: unknown[] = [];
     const todoEvents: unknown[] = [];
@@ -167,17 +169,17 @@ describe('board todo seams', () => {
     const stopTodos = stack.core.services.events.on('todos.changed', (payload) => {
       todoEvents.push(payload);
     });
-    stack.core.services.board!.updateCard(card.id, 'Managed again', 'user');
+    await stack.core.services.board!.updateCard(card.id, 'Managed again', 'user');
     expect(todoEvents).toEqual([]);
     expect(boardEvents).toEqual([{ projectId: project.id, cardId: card.id, columnId }]);
-    todos.update(ordinary.id, { notes: 'note' });
+    await todos.update(ordinary.id, { notes: 'note' });
     expect(todoEvents).toEqual([{ todoId: ordinary.id }]);
     stopBoard();
     stopTodos();
 
     // Unassigned drafts are reconciled and left in place.
-    expect(todos.reconcile()).not.toContain(card.id);
-    expect(stack.core.services.board!.get(project.id, undefined, 'user').cards[0]?.id).toBe(
+    expect(await todos.reconcile()).not.toContain(card.id);
+    expect((await stack.core.services.board!.get(project.id, undefined, 'user')).cards[0]?.id).toBe(
       card.id,
     );
   });

@@ -11,6 +11,7 @@ import {
   type WidgetQueryDef,
 } from '@kepcup/shared';
 import { TestClock } from '@kepcup/testkit';
+import { createSqliteDatabase } from '../../src/data/index.js';
 import { runMigrations } from '../../src/infra/migrate.js';
 import { RunsService } from '../../src/domain/runs.js';
 import { UsageService } from '../../src/domain/usage.js';
@@ -187,12 +188,12 @@ function harness(
   homes.push(home);
   const paths = { home } as AppPaths;
   const clock = new TestClock();
-  const runs = new RunsService(runsDb, clock, logger as never);
+  const runs = new RunsService(createSqliteDatabase(runsDb), clock, logger as never);
   const engine = new CraftEngine();
   const deliveries: Harness['deliveries'] = [];
   let version = 1;
   const target: WidgetCraftTarget = {
-    create: (input) => {
+    create: async (input) => {
       deliveries.push({ kind: 'create', input: input as never });
       if (options.deliverFails !== undefined)
         return { ok: false, message: options.deliverFails, code: 'WIDGET_LIMIT' };
@@ -205,7 +206,7 @@ function harness(
         cardMessageId: 'msg_1',
       };
     },
-    update: (input) => {
+    update: async (input) => {
       deliveries.push({ kind: 'update', input: input as never });
       version += 1;
       return {
@@ -217,9 +218,9 @@ function harness(
         cardMessageId: 'msg_2',
       };
     },
-    validateQueries: (defs: WidgetQueryDef[]) =>
+    validateQueries: async (defs: WidgetQueryDef[]) =>
       defs.some((d) => /delete/i.test(d.sql)) ? '查询只能是 SELECT' : null,
-    craftSource: (botId, widgetId) =>
+    craftSource: async (botId, widgetId) =>
       widgetId === 'wgt_old' && botId === 'bot_a'
         ? {
             ok: true,
@@ -242,9 +243,9 @@ function harness(
           widgetReviewModel: options.reviewModel ?? '',
         }) as never,
     },
-    bots: { get: () => null },
+    bots: { get: async () => null },
     runs,
-    usage: new UsageService(mainDb, clock),
+    usage: new UsageService(createSqliteDatabase(mainDb), clock),
     secrets: { redact: (text: string) => text } as never,
     widgets: target,
     paths,
@@ -300,8 +301,10 @@ const noop: StageScript = async (tools) => {
   await tools.call('stage_done', { summary: '没改' });
 };
 
-function stageRuns(h: Harness) {
-  return h.runs.listByConversation('conv_1', 100).filter((r) => r.loopType === 'widget_authoring');
+async function stageRuns(h: Harness) {
+  return (await h.runs.listByConversation('conv_1', 100)).filter(
+    (r) => r.loopType === 'widget_authoring',
+  );
 }
 
 function draftManifest(h: Harness, craftId: string): WidgetCraftManifest {
@@ -346,7 +349,7 @@ describe('widget craft loop (D87)', () => {
       false,
     );
 
-    const runs = stageRuns(h);
+    const runs = await stageRuns(h);
     // SPEC、BUILD + 审查（脚本里没有审查结论 → 记 skipped，不阻断交付）。
     expect(runs).toHaveLength(3);
     for (const run of runs) {
@@ -380,7 +383,7 @@ describe('widget craft loop (D87)', () => {
     expect(
       (h.deliveries[0]!.input['check'] as { summary: { gateRounds: number } }).summary.gateRounds,
     ).toBe(2);
-    expect(stageRuns(h)).toHaveLength(4);
+    expect(await stageRuns(h)).toHaveLength(4);
   });
 
   it('FIX 引入回归 → 回滚到最佳快照，下一轮输入写明回归', async () => {
@@ -450,21 +453,22 @@ describe('widget craft loop (D87)', () => {
     '只剩警告：修一轮，仍有警告就带已知问题交付（无 S2 时状态 unverified）',
     { timeout: 20_000 },
     async () => {
-    const h = harness();
-    h.engine.add('SPEC', specScript).add('BUILD', buildScript(WARN_ONLY)).add('FIX', noop);
-    const result = await craft(h, { brief: '计数器', title: '计数器' });
-    expect(result.ok).toBe(true);
-    expect(result.content).toContain('已知问题');
-    const check = h.deliveries[0]!.input['check'] as {
-      status: string;
-      summary: { knownIssues: string[] };
-    };
-    expect(check.status).toBe('unverified');
-    expect(check.summary.knownIssues.length).toBeGreaterThan(0);
-    expect(
-      h.engine.specs.filter((s) => s.messages[0]!.content.includes('<stage>FIX</stage>')),
-    ).toHaveLength(1);
-  });
+      const h = harness();
+      h.engine.add('SPEC', specScript).add('BUILD', buildScript(WARN_ONLY)).add('FIX', noop);
+      const result = await craft(h, { brief: '计数器', title: '计数器' });
+      expect(result.ok).toBe(true);
+      expect(result.content).toContain('已知问题');
+      const check = h.deliveries[0]!.input['check'] as {
+        status: string;
+        summary: { knownIssues: string[] };
+      };
+      expect(check.status).toBe('unverified');
+      expect(check.summary.knownIssues.length).toBeGreaterThan(0);
+      expect(
+        h.engine.specs.filter((s) => s.messages[0]!.content.includes('<stage>FIX</stage>')),
+      ).toHaveLength(1);
+    },
+  );
 
   it('修改已有组件：草稿以最新版初始化，交付走 update', async () => {
     const h = harness();
@@ -498,7 +502,7 @@ describe('widget craft loop (D87)', () => {
     const result = await craft(h, { brief: '计数器', title: '计数器' }, { signal: parent.signal });
     expect(result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
     expect(h.deliveries).toHaveLength(0);
-    const build = stageRuns(h).find((r) => r.status === 'cancelled');
+    const build = (await stageRuns(h)).find((r) => r.status === 'cancelled');
     expect(build).toBeDefined();
     expect(draftManifest(h, craftIdOf(result.content)).status).toBe('cancelled');
   });
@@ -507,8 +511,8 @@ describe('widget craft loop (D87)', () => {
     const h = harness();
     h.engine.add('SPEC', async () => undefined, { hold: true });
     h.engine.onStart = () =>
-      queueMicrotask(() => {
-        const running = stageRuns(h).find((r) => r.status === 'running')!;
+      queueMicrotask(async () => {
+        const running = (await stageRuns(h)).find((r) => r.status === 'running')!;
         expect(h.service.cancelStageRun(running.id)).toBe(true);
       });
     const result = await craft(h, { brief: '计数器', title: '计数器' });
@@ -663,8 +667,8 @@ describe('review fixes (D87 P3a)', () => {
     const h = harness();
     let version = 1;
     const original = h.target.craftSource;
-    h.target.craftSource = (botId, widgetId) => {
-      const found = original(botId, widgetId);
+    h.target.craftSource = async (botId, widgetId) => {
+      const found = await original(botId, widgetId);
       return found.ok ? { ...found, version } : found;
     };
     h.engine.add('SPEC', specScript).add('BUILD', async (tools, spec) => {
@@ -699,7 +703,7 @@ describe('review fixes (D87 P3a)', () => {
     const result = await craft(h, { brief: '计数器', title: '计数器' });
     expect(result).toMatchObject({ ok: false, errorCode: 'WIDGET_CRAFT_FAILED' });
     expect(result.content).toContain('engine exploded');
-    expect(stageRuns(h).map((r) => r.status)).toEqual(['failed']);
+    expect((await stageRuns(h)).map((r) => r.status)).toEqual(['failed']);
   });
 });
 
@@ -886,7 +890,7 @@ describe('独立审查 REVIEW（D87 P3c）', () => {
         'FIX',
         editScript(
           'state.count += 1;',
-          "state.count = Math.min(state.count + 1, 999); const maybe = NotDefinedAnywhere;",
+          'state.count = Math.min(state.count + 1, 999); const maybe = NotDefinedAnywhere;',
         ),
       )
       // 只剩警告的那一轮修复：什么都没改。
@@ -959,7 +963,7 @@ describe('独立审查 REVIEW（D87 P3c）', () => {
       ]),
     );
     expect(models).toEqual({ SPEC: 'mock/main', BUILD: 'mock/main', REVIEW: 'mock/reviewer' });
-    expect(stageRuns(h).find((r) => r.model === 'mock/reviewer')).toBeDefined();
+    expect((await stageRuns(h)).find((r) => r.model === 'mock/reviewer')).toBeDefined();
   });
 });
 

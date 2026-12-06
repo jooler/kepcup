@@ -117,7 +117,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
   const primaryRunId = entries[0]!.runId;
 
   // 后台整理恒内置（2026-11 修订）：没有可用模型时跳过，不产生失败 run。
-  const route = routeFor(deps, 'reflection', botId);
+  const route = await routeFor(deps, 'reflection', botId);
   if (route === null) {
     deps.logger.info(
       { botId, conversationId },
@@ -127,7 +127,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
   }
 
   // The conversation may have been deleted between registration and now.
-  if (deps.conversations.get(conversationId) === null) return;
+  if ((await deps.conversations.get(conversationId)) === null) return;
   // Drop entries whose run is gone (a deleted conversation removes its runs);
   // legacy entries without a run id have no process record but stay valid.
   const resolved: Array<{ entry: ReflectionEntry; run: Run | null }> = [];
@@ -136,7 +136,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
       resolved.push({ entry, run: null });
       continue;
     }
-    const run = deps.runs.get(entry.runId);
+    const run = await deps.runs.get(entry.runId);
     if (run !== null) resolved.push({ entry, run });
   }
   if (resolved.length === 0) return;
@@ -144,14 +144,18 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
   // C11 / C12 (62.05 §2–§3): each entry keeps the principal of ITS run, so a
   // debounced merge across speakers attributes every extracted item to the
   // run whose trigger produced it (fallback: the primary entry's principal).
-  const entryPrincipalOf = (resolvedEntry: { entry: ReflectionEntry }): string | null =>
+  const entryPrincipalOf = async (resolvedEntry: {
+    entry: ReflectionEntry;
+  }): Promise<string | null> =>
     resolvedEntry.entry.principalId ??
-    (resolvedEntry.entry.runId !== null ? deps.runs.principalOf(resolvedEntry.entry.runId) : null);
-  const primaryPrincipalId = entryPrincipalOf(resolved[0]!);
-  const principalFor = (evidenceMessageIds: string[]): string | null => {
+    (resolvedEntry.entry.runId !== null
+      ? await deps.runs.principalOf(resolvedEntry.entry.runId)
+      : null);
+  const primaryPrincipalId = await entryPrincipalOf(resolved[0]!);
+  const principalFor = async (evidenceMessageIds: string[]): Promise<string | null> => {
     for (const resolvedEntry of resolved) {
       if (resolvedEntry.entry.triggerMessageIds.some((id) => evidenceMessageIds.includes(id))) {
-        return entryPrincipalOf(resolvedEntry);
+        return await entryPrincipalOf(resolvedEntry);
       }
     }
     return primaryPrincipalId;
@@ -166,7 +170,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
   for (const { entry } of resolved) {
     for (const id of entry.triggerMessageIds) {
       if (seenMessageIds.has(id)) continue;
-      const message = deps.messages.getById(id);
+      const message = await deps.messages.getById(id);
       if (!ownView(message)) continue;
       seenMessageIds.add(id);
       triggerMessages.push(message);
@@ -178,7 +182,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
     if (run === null) continue;
     for (const id of run.outputMessageIds) {
       if (seenBotMessageIds.has(id)) continue;
-      const message = deps.messages.getById(id);
+      const message = await deps.messages.getById(id);
       if (!ownView(message)) continue;
       seenBotMessageIds.add(id);
       botMessages.push(message);
@@ -191,13 +195,15 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
   const continuedFromRunIds = [
     ...new Set(resolved.flatMap(({ entry }) => entry.continuedFromRunIds ?? [])),
   ];
-  const executionSteps = resolved
-    .map(({ entry }) => executionStepsSummary(deps.runs, entry.runId))
+  // One step-summary read per source run, collected before the model call.
+  const executionSteps = (
+    await Promise.all(resolved.map(({ entry }) => executionStepsSummary(deps.runs, entry.runId)))
+  )
     .filter((part) => part.length > 0)
     .join('\n')
     .slice(0, 4000);
 
-  const reflectionRun = deps.runs.create({
+  const reflectionRun = await deps.runs.create({
     botId,
     conversationId,
     loopType: 'reflection',
@@ -205,16 +211,16 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
     triggerMessageIds: triggerMessages.map((m) => m.id),
     // 62.11 C7: a debounced reflection merges several source runs — attribute
     // it to the newest source entry's principal (null when none carried one).
-    principalId: entryPrincipalOf(resolved[resolved.length - 1]!),
+    principalId: await entryPrincipalOf(resolved[resolved.length - 1]!),
   });
-  deps.runs.update(reflectionRun.id, { status: 'running' });
+  await deps.runs.update(reflectionRun.id, { status: 'running' });
 
   try {
     const lightRef = route.modelRef;
     const existing = await deps.memory.recall(botId, conversationId, triggerText(triggerMessages));
     const output = await completeStructured<ReflectionOutput>({
       complete: (req) => route.engine.complete(req),
-      resolveRoute: () => routeFor(deps, 'reflection', botId),
+      resolveRoute: async () => routeFor(deps, 'reflection', botId),
       identity: {
         runId: reflectionRun.id,
         botId,
@@ -229,13 +235,13 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
         runId: primaryRunId,
         executionSteps,
         existingMemories: existing.text,
-        profileCard: deps.memory.profileCardSection(),
+        profileCard: await deps.memory.profileCardSection(),
         continuedFromRunIds,
         ...(debouncedRunIds.length > 0 ? { debouncedRunIds } : {}),
       }),
       parametersSchema: reflectionParametersSchema,
       schema: reflectionOutputSchema,
-      onUsage: (usage) =>
+      onUsage: async (usage) =>
         recordUsage(deps, reflectionRun.id, botId, conversationId, lightRef, usage),
     });
 
@@ -243,27 +249,35 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
     // the model call was parked. Nothing may be written against it — the
     // lifecycle already removed its runs, so this reflection run row would
     // remain as an orphan. Drop the output and remove the run row.
-    if (deps.conversations.get(conversationId) === null) {
-      deps.runs.remove(reflectionRun.id);
+    if ((await deps.conversations.get(conversationId)) === null) {
+      await deps.runs.remove(reflectionRun.id);
       deps.logger.info(
         { conversationId, reflectionRunId: reflectionRun.id },
         'conversation deleted during reflection; output dropped',
       );
       return;
     }
-    await applyReflectionOutput(deps, botId, conversationId, primaryRunId, triggerMessages, output, {
-      principalFor,
-      primaryPrincipalId,
-    });
+    await applyReflectionOutput(
+      deps,
+      botId,
+      conversationId,
+      primaryRunId,
+      triggerMessages,
+      output,
+      {
+        principalFor,
+        primaryPrincipalId,
+      },
+    );
     if (primaryRunId !== null) {
       // 合并反思的 runSummary 描述整批轮次，只记在 primary 轮（第一条
       // entry）上；其余轮 summary 留空是有意为之——runs.summary 是单值，
       // 逐轮写同一段摘要只会互相覆盖。
-      deps.runs.update(primaryRunId, { summary: output.runSummary });
+      await deps.runs.update(primaryRunId, { summary: output.runSummary });
     }
-    deps.runs.update(reflectionRun.id, { status: 'completed' });
+    await deps.runs.update(reflectionRun.id, { status: 'completed' });
   } catch (error) {
-    deps.runs.update(reflectionRun.id, {
+    await deps.runs.update(reflectionRun.id, {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
     });
@@ -277,8 +291,11 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
  * (legacy callers) = the shared single-user bucket.
  */
 export interface ReflectionSources {
-  /** Principal for one extracted item's evidence ids (fallback: primary). */
-  principalFor(evidenceMessageIds: string[]): string | null;
+  /**
+   * Principal for one extracted item's evidence ids (fallback: primary). Reads
+   * the run rows, so the answer is awaited.
+   */
+  principalFor(evidenceMessageIds: string[]): Promise<string | null>;
   /** Principal of the primary run. */
   primaryPrincipalId: string | null;
 }
@@ -319,7 +336,7 @@ export async function applyReflectionOutput(
       dueAtMs: parseIso(memory.dueAt),
       validUntilMs: parseIso(memory.validUntil),
       evidenceRunId: primaryRunId,
-      sourcePrincipalId: sources?.principalFor(memory.evidenceMessageIds) ?? null,
+      sourcePrincipalId: (await sources?.principalFor(memory.evidenceMessageIds)) ?? null,
     });
     if (!result.ok) {
       deps.logger.info({ botId, reason: result.reason }, 'reflection memory dropped by validation');
@@ -331,7 +348,7 @@ export async function applyReflectionOutput(
       deps.logger.info({ botId }, 'profile proposal dropped: model omitted confidence');
       continue;
     }
-    const result = deps.memory.submitProfileProposal(
+    const result = await deps.memory.submitProfileProposal(
       botId,
       {
         category: proposal.category,
@@ -343,7 +360,7 @@ export async function applyReflectionOutput(
         validUntilMs: parseIso(proposal.validUntil),
         immediate: false,
       },
-      sources?.principalFor(proposal.evidenceMessageIds) ?? null,
+      (await sources?.principalFor(proposal.evidenceMessageIds)) ?? null,
     );
     if (!result.ok) {
       deps.logger.info({ botId, reason: result.reason }, 'profile proposal dropped by validation');
@@ -351,8 +368,9 @@ export async function applyReflectionOutput(
   }
 
   // P09/P08 consumers: stored as pending jobs, never executed here (任务书 范围).
-  output.wikiSuggestions.forEach((suggestion, index) => {
-    deps.jobs.enqueue({
+  // Awaited one by one: a failed enqueue fails the reflection, as before.
+  for (const [index, suggestion] of output.wikiSuggestions.entries()) {
+    await deps.jobs.enqueue({
       type: 'wiki_suggestion',
       botId,
       conversationId,
@@ -360,7 +378,7 @@ export async function applyReflectionOutput(
       priority: 2,
       dedupeKey: `wiki_suggestion:${primaryRunId ?? 'unknown'}:${index}`,
     });
-  });
+  }
   if (output.skillSuggestion) {
     const suggestion = output.skillSuggestion;
     // P0.1: the repeat threshold is enforced here, in code — the model judges
@@ -368,7 +386,7 @@ export async function applyReflectionOutput(
     // citations resolve to (a bare list length would pass invented or
     // duplicated ids). Too few runs drops the suggestion (logged) instead of
     // failing the reflection's whole structured output on a schema error.
-    const evidenceRunIds = resolveEvidenceRuns(deps, botId, suggestion.evidenceRefs);
+    const evidenceRunIds = await resolveEvidenceRuns(deps, botId, suggestion.evidenceRefs);
     if (evidenceRunIds.length < SKILL_AUTHOR_REPEAT_THRESHOLD) {
       deps.logger.info(
         {
@@ -380,7 +398,7 @@ export async function applyReflectionOutput(
         'skill suggestion dropped: evidence resolves to fewer runs than the repeat threshold',
       );
     } else {
-      deps.jobs.enqueue({
+      await deps.jobs.enqueue({
         type: 'skill_suggestion',
         botId,
         conversationId,
@@ -406,11 +424,11 @@ const EVIDENCE_TRIGGER_RUN_WINDOW = 50;
  * messages private to another bot resolve to nothing; two refs to the same
  * run count once. Pure lookups — nothing is written.
  */
-export function resolveEvidenceRuns(
+export async function resolveEvidenceRuns(
   deps: Pick<ReflectionJobDeps, 'runs' | 'messages'>,
   botId: string,
   refs: readonly string[],
-): string[] {
+): Promise<string[]> {
   const counted = (run: Run | null): run is Run =>
     run !== null &&
     run.botId === botId &&
@@ -419,26 +437,26 @@ export function resolveEvidenceRuns(
   const runIds = new Set<string>();
   const unique = [...new Set(refs.map((ref) => ref.trim()).filter((ref) => ref.length > 0))];
   for (const ref of unique.slice(0, MAX_EVIDENCE_REFS)) {
-    const asRun = deps.runs.get(ref);
+    const asRun = await deps.runs.get(ref);
     if (asRun !== null) {
       if (counted(asRun)) runIds.add(asRun.id);
       continue;
     }
-    const message = deps.messages.getById(ref);
+    const message = await deps.messages.getById(ref);
     if (message === null) continue;
     if (message.ownerBotId !== null && message.ownerBotId !== botId) continue;
     const producerRunId = message.runId ?? message.taskId;
     const owner =
       producerRunId !== null
-        ? deps.runs.get(producerRunId)
-        : (deps.runs
-            .listByBotInConversation(
+        ? await deps.runs.get(producerRunId)
+        : ((
+            await deps.runs.listByBotInConversation(
               message.conversationId,
               botId,
               ['turn', 'task'],
               EVIDENCE_TRIGGER_RUN_WINDOW,
             )
-            .find((run) => run.triggerMessageIds.includes(message.id)) ?? null);
+          ).find((run) => run.triggerMessageIds.includes(message.id)) ?? null);
     if (counted(owner)) runIds.add(owner.id);
   }
   return [...runIds];
@@ -456,11 +474,14 @@ function parseIso(iso: string | null | undefined): number | null {
  * arguments or results — and the run's own short assistant texts, both already
  * redacted at record time; capped so a long run cannot flood the prompt.
  */
-export function executionStepsSummary(runs: RunsService, runId: string | null): string {
+export async function executionStepsSummary(
+  runs: RunsService,
+  runId: string | null,
+): Promise<string> {
   if (runId === null) return '';
-  let steps: ReturnType<RunsService['stepsFor']>;
+  let steps: Awaited<ReturnType<RunsService['stepsFor']>>;
   try {
-    steps = runs.stepsFor(runId);
+    steps = await runs.stepsFor(runId);
   } catch {
     return '';
   }
@@ -486,7 +507,7 @@ function triggerText(messages: Array<{ content: unknown }>): string {
     .join('\n');
 }
 
-export function recordUsage(
+export async function recordUsage(
   deps: { usage: UsageService; settings: SettingsService },
   runId: string,
   botId: string | null,
@@ -499,10 +520,10 @@ export function recordUsage(
     cacheWrite: number;
     costUsd: number | null;
   } | null,
-): void {
+): Promise<void> {
   if (!usage) return;
   const index = modelRef.indexOf('/');
-  deps.usage.record({
+  await deps.usage.record({
     runId,
     botId,
     conversationId,

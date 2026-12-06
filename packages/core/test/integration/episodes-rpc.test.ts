@@ -14,6 +14,8 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 
+import { rawMain } from '../support/raw-db.js';
+
 /**
  * episodes.* RPC（D92 T1a WP2，todo/project/WP2-episodes.md 步骤 3.6）：
  * episodes.get（找不到 → NOT_FOUND）、episodes.resume（非暂停 → INVALID_INPUT；
@@ -44,9 +46,8 @@ function systemText(request: MockChatRequest): string {
 const isBot = (name: string) => (request: MockChatRequest) =>
   systemText(request).includes(`名字：${name}`);
 
-function turnRunsOf(stack: TestStack, conversationId: string, botId: string): Run[] {
-  return stack.core.services
-    .domain!.runs.listByConversation(conversationId, 100)
+async function turnRunsOf(stack: TestStack, conversationId: string, botId: string): Promise<Run[]> {
+  return (await stack.core.services.domain!.runs.listByConversation(conversationId, 100))
     .filter((run) => run.loopType === 'turn' && run.botId === botId)
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
@@ -57,7 +58,7 @@ interface EpisodeRow {
 }
 
 function episodeRows(core: CoreHarness, conversationId: string): EpisodeRow[] {
-  return core.services.mainDb!
+  return rawMain(core.services)
     .prepare('select * from episodes where conversation_id = ?')
     .all(conversationId) as EpisodeRow[];
 }
@@ -78,10 +79,13 @@ async function openOneHopEpisode(
   const b = await makeBot(core, '阿乙');
   const conv = await makeProject(core, '回合 RPC', [a.id, b.id], { leadBotId: a.id });
   llm.script('mock-main', [
-    step().inTurn().expect(isBot('阿甲')).replyToolCall('send_message', {
-      text: '请阿乙看看',
-      mention_bot_ids: [b.id],
-    }),
+    step()
+      .inTurn()
+      .expect(isBot('阿甲'))
+      .replyToolCall('send_message', {
+        text: '请阿乙看看',
+        mention_bot_ids: [b.id],
+      }),
     step().inTurn().expect(isBot('阿甲')).replyText('甲已完成'),
     step().inTurn().expect(isBot('阿乙')).replyText('乙已看到'),
   ]);
@@ -155,14 +159,16 @@ describe('episodes.* RPC', () => {
     expect(
       all.some(
         (m) =>
-          m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_stopped',
+          m.kind === 'system_event' &&
+          (m.content as { event?: string }).event === 'episode_stopped',
       ),
     ).toBe(true);
     const visible = await listMessages(core, conversationId);
     expect(
       visible.some(
         (m) =>
-          m.kind === 'system_event' && (m.content as { event?: string }).event === 'episode_stopped',
+          m.kind === 'system_event' &&
+          (m.content as { event?: string }).event === 'episode_stopped',
       ),
     ).toBe(false);
   }, 60_000);
@@ -175,22 +181,33 @@ describe('episodes.* RPC', () => {
     const a = await makeBot(core, '阿甲');
     const b = await makeBot(core, '阿乙');
     const conv = await makeProject(core, '回合继续', [a.id, b.id], { leadBotId: a.id });
-    await core.rpc.call('settings.update', { providerConcurrency: { default: 4, 'custom:mock': 1 } });
+    await core.rpc.call('settings.update', {
+      providerConcurrency: { default: 4, 'custom:mock': 1 },
+    });
     llm.script('mock-main', [
-      step().inTurn().expect(isBot('阿甲')).replyToolCall('send_message', {
-        text: '第一轮请阿乙看',
-        mention_bot_ids: [b.id],
-      }),
+      step()
+        .inTurn()
+        .expect(isBot('阿甲'))
+        .replyToolCall('send_message', {
+          text: '第一轮请阿乙看',
+          mention_bot_ids: [b.id],
+        }),
       step().inTurn().expect(isBot('阿甲')).replyText('甲第一轮完成'),
-      step().inTurn().expect(isBot('阿乙')).replyToolCall('send_message', {
-        text: '阿甲请复核',
-        mention_bot_ids: [a.id],
-      }),
+      step()
+        .inTurn()
+        .expect(isBot('阿乙'))
+        .replyToolCall('send_message', {
+          text: '阿甲请复核',
+          mention_bot_ids: [a.id],
+        }),
       step().inTurn().expect(isBot('阿乙')).replyText('乙第一轮完成'),
-      step().inTurn().expect(isBot('阿甲')).replyToolCall('send_message', {
-        text: '再请阿乙看',
-        mention_bot_ids: [b.id],
-      }),
+      step()
+        .inTurn()
+        .expect(isBot('阿甲'))
+        .replyToolCall('send_message', {
+          text: '再请阿乙看',
+          mention_bot_ids: [b.id],
+        }),
       step().inTurn().expect(isBot('阿甲')).replyText('甲第二轮完成'),
     ]);
     await sendDrafts(core, conv.id, [{ text: '开始协作', mentions: [a.id] }]);
@@ -200,7 +217,7 @@ describe('episodes.* RPC', () => {
     );
     await waitIdle(stack, a.id, conv.id);
     await waitIdle(stack, b.id, conv.id);
-    expect(turnRunsOf(stack, conv.id, b.id)).toHaveLength(1);
+    expect(await turnRunsOf(stack, conv.id, b.id)).toHaveLength(1);
 
     llm.script('mock-main', [step().inTurn().expect(isBot('阿乙')).replyText('乙补投已收到')]);
     const resumed = (await core.rpc.call('episodes.resume', { id: paused.id })) as {
@@ -210,8 +227,8 @@ describe('episodes.* RPC', () => {
 
     // The kept trigger reaches B as a bot_mention turn on the same episode.
     await waitFor(
-      () =>
-        turnRunsOf(stack, conv.id, b.id).find(
+      async () =>
+        (await turnRunsOf(stack, conv.id, b.id)).find(
           (run) =>
             run.status === 'completed' &&
             run.triggerReason === 'bot_mention' &&

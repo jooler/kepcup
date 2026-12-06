@@ -24,7 +24,7 @@ export interface PresentToolFacade {
     kind: PresentKind;
     title: string;
     data: unknown;
-  }): { ok: true; messageId: string } | { ok: false; message: string };
+  }): Promise<{ ok: true; messageId: string } | { ok: false; message: string }>;
 }
 
 const KIND_GUIDE = [
@@ -88,7 +88,12 @@ export function buildPresentTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      const result = present.emit({ identity, kind: checked.kind, title, data: checked.data });
+      const result = await present.emit({
+        identity,
+        kind: checked.kind,
+        title,
+        data: checked.data,
+      });
       if (!result.ok) return { ok: false, content: result.message, errorCode: 'INVALID_INPUT' };
       emitted += 1;
       return {

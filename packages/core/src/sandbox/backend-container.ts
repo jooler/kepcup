@@ -2,14 +2,21 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 import { LIMA_SHIM_BIN, LIMA_VM_NAME } from './lima/constants.js';
 import { limaInstanceState, parseLimaList } from './lima/list.js';
 import { hostPathWithCommonDirs } from '../infra/paths.js';
+import { resolveRootfsTarPath } from './wsl/setup.js';
 
 import { srtFilesystemFor, srtNetworkConfigFor } from './backend-srt.js';
 import { encodeExecRequest, parseExecResponse } from './wsl/protocol.js';
-import { resolvePolicyMounts, type MountRegistration, type PolicyRejection, type ResolvedMount } from './wsl/mounts.js';
+import {
+  resolvePolicyMounts,
+  type MountRegistration,
+  type PolicyRejection,
+  type ResolvedMount,
+} from './wsl/mounts.js';
 import { DISTRO_BASE_ENV, WSL_SHIM_BIN, WSL_USER } from './wsl/constants.js';
 import { isInsideWindowsPath } from './wsl/paths.js';
 import { isInsidePath, readOnlyRoots } from './sensitive-paths.js';
@@ -48,16 +55,17 @@ import type { CoreLogger } from '../infra/logger.js';
  * fails the whole command otherwise.
  *
  * Platform reality: Lima is exercised on macOS (setup wizard creates the VM
- * and initializes the guest tooling); the Podman path targets Linux and its
- * image import is still pending (todo/cross-platform-acceptance.md P12).
- * The security use-case suites still need a real Linux machine for Podman
- * (任务书 测试要求「增强级：在 macOS 与 Linux 上运行安全用例集」).
+ * and initializes the guest tooling). On Linux a rootfs tar, when one is
+ * available (dev checkout / explicit KEPCUP_WSL_ROOTFS), is imported in the
+ * background (`podman-image.ts`) into `kepcup-sandbox:1`; release packages no
+ * longer bundle it — the default srt backend never needs it. The import does
+ * not block the default srt backend.
  */
 
 /** Lima VM instance name provisioned for the app (re-exported for consumers). */
 export { LIMA_VM_NAME } from './lima/constants.js';
 
-/** Podman image tag built from the same rootfs artifact (CI 产出). */
+/** Podman image tag (built from a rootfs tar when one is available). */
 export const PODMAN_IMAGE = 'kepcup-sandbox:1';
 
 /** Standard PATH inside the rootfs (identical to the WSL backend). */
@@ -82,7 +90,11 @@ export interface ContainerBackendOptions {
 }
 
 /** CLI existence + version probe (injected in tests). */
-async function commandAvailable(runner: CliRunner, command: string, args: string[]): Promise<boolean> {
+async function commandAvailable(
+  runner: CliRunner,
+  command: string,
+  args: string[],
+): Promise<boolean> {
   const result = await runner.run([command, ...args], { timeoutMs: 15_000 });
   return result.error === undefined && result.exitCode === 0;
 }
@@ -117,6 +129,11 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
     return this.#availability;
   }
 
+  /** Next probe re-runs detection. See SandboxBackend.invalidate. */
+  invalidate(): void {
+    this.#availability = null;
+  }
+
   async #probeOnce(): Promise<SandboxAvailability> {
     const cli = await this.cliAvailable();
     if (!cli.available) {
@@ -142,7 +159,7 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
     // (D140-2: the policy no longer re-allows ~/.CFUserTextEncoding — the
     // home is not read-denied anymore, so no skipReadOnlyRoots carve-out is
     // needed here.)
-    const resolved = resolvePolicyMounts(req.policy, {
+    const resolved = await resolvePolicyMounts(req.policy, {
       cwd: req.cwd,
       registration: this.opts.registration,
       trustedReadOnlyRoots: readOnlyRoots(this.opts.platform),
@@ -152,7 +169,9 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
       const detail = [...resolved.rejections, ...rejections]
         .map((entry) => `${entry.kind}:${entry.path}（${entry.reason}）`)
         .join('；');
-      throw new Error(`SANDBOX_POLICY_DENIED: 策略中包含未登记的主机路径，拒绝在增强沙箱内执行：${detail}`);
+      throw new Error(
+        `SANDBOX_POLICY_DENIED: 策略中包含未登记的主机路径，拒绝在增强沙箱内执行：${detail}`,
+      );
     }
 
     const env = this.#distroEnv(req.policy);
@@ -178,7 +197,10 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
     if (run.error !== undefined) {
       throw new Error(`SANDBOX_EXEC_FAILED: 无法启动增强沙箱进程：${run.error}`);
     }
-    const { result, stdout, stderr } = parseExecResponse({ stdout: run.stdout, stderr: run.stderr }, { expectedNonce: nonce });
+    const { result, stdout, stderr } = parseExecResponse(
+      { stdout: run.stdout, stderr: run.stderr },
+      { expectedNonce: nonce },
+    );
     return {
       exitCode: result.exitCode,
       stdout,
@@ -242,7 +264,11 @@ export abstract class ContainerSandboxBackend implements SandboxBackend {
  * (isInsidePath / isInsideWindowsPath) — the previous hand-written prefix
  * compare violated the path red line convention (P09 先例).
  */
-export function cwdCoverageRejections(cwd: string, mounts: readonly ResolvedMount[], platform: string): PolicyRejection[] {
+export function cwdCoverageRejections(
+  cwd: string,
+  mounts: readonly ResolvedMount[],
+  platform: string,
+): PolicyRejection[] {
   const posix = platform !== 'win32';
   // The "not absolute" escape hatch must use the flavor's own rules: the
   // default `path` module is the HOST's (a Windows path is not absolute on a
@@ -273,19 +299,30 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
       : {
           available: false,
           reason: '未安装 rootless Podman，增强沙箱不可用',
-          fixHint: '安装 rootless Podman（如 sudo apt install podman / sudo dnf install podman），或经设置页的环境管理器安装',
+          fixHint:
+            '安装 rootless Podman（如 sudo apt install podman / sudo dnf install podman），或经设置页的环境管理器安装',
           state: 'cli_missing',
         };
   }
 
   protected async instanceReady(): Promise<SandboxAvailability> {
-    const image = await this.runner.run(['podman', 'image', 'exists', PODMAN_IMAGE], { timeoutMs: 15_000 });
+    const image = await this.runner.run(['podman', 'image', 'exists', PODMAN_IMAGE], {
+      timeoutMs: 15_000,
+    });
     if (image.exitCode !== 0) {
+      const rootfs = resolveRootfsTarPath({
+        env: process.env,
+        searchRoot: path.dirname(fileURLToPath(import.meta.url)),
+        arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+      });
       return {
         backend: 'podman',
         available: false,
         reason: '增强沙箱镜像尚未导入',
-        fixHint: '在设置页导入增强沙箱镜像（podman import rootfs.tar）',
+        fixHint:
+          rootfs !== null
+            ? '检测到可用的增强沙箱镜像，正在后台导入。完成后点「重新检测」。导入不阻塞命令执行。'
+            : '增强沙箱镜像未随 Linux 安装包分发（默认 srt 沙箱不受影响）；需要增强级时，把 rootfs.tar 导入为 kepcup-sandbox:1 后点「重新检测」。',
         state: 'instance_missing',
       };
     }
@@ -293,7 +330,16 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
   }
 
   protected execArgv(req: SandboxExecRequest, mounts: readonly ResolvedMount[]): string[] {
-    const argv = ['podman', 'run', '--rm', '-i', '--user', WSL_USER];
+    // keep-id maps the host uid into the container, and the import creates
+    // `kepcup` with that uid so bind-mounted workdirs stay writable.
+    // A root-owned process has no separate kepcup account (useradd -u 0).
+    let runUser = WSL_USER;
+    try {
+      if (userInfo().uid === 0) runUser = '0';
+    } catch {
+      // keep the image account
+    }
+    const argv = ['podman', 'run', '--rm', '-i', '--userns=keep-id', '--user', runUser];
     for (const mount of mounts) {
       // Identical paths: the policy needs no rewriting inside the container.
       argv.push('-v', `${mount.source}:${mount.source}:${mount.mode === 'rw' ? 'rw' : 'ro'}`);
@@ -399,7 +445,16 @@ export class LimaSandboxBackend extends ContainerSandboxBackend {
     // only needs the workdir. `limactl shell` is the Lima 2.x command (there
     // is no `limactl exec`); stdin carries the shim protocol.
     void _mounts;
-    return ['limactl', 'shell', '--tty=false', '--workdir', req.cwd, LIMA_VM_NAME, '--', LIMA_SHIM_BIN];
+    return [
+      'limactl',
+      'shell',
+      '--tty=false',
+      '--workdir',
+      req.cwd,
+      LIMA_VM_NAME,
+      '--',
+      LIMA_SHIM_BIN,
+    ];
   }
 }
 
@@ -417,7 +472,12 @@ export function spawnCliRunner(): CliRunner {
             env: { ...process.env, PATH: hostPathWithCommonDirs() },
           });
         } catch (error) {
-          resolve({ exitCode: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: String(error) });
+          resolve({
+            exitCode: null,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+            error: String(error),
+          });
           return;
         }
         const stdout: Buffer[] = [];
@@ -432,7 +492,8 @@ export function spawnCliRunner(): CliRunner {
             child.kill('SIGKILL');
           }
         };
-        const timeoutHandle = options.timeoutMs !== undefined ? setTimeout(killTree, options.timeoutMs) : undefined;
+        const timeoutHandle =
+          options.timeoutMs !== undefined ? setTimeout(killTree, options.timeoutMs) : undefined;
         timeoutHandle?.unref?.();
         const onAbort = (): void => killTree();
         options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -443,7 +504,12 @@ export function spawnCliRunner(): CliRunner {
           settled = true;
           clearTimeout(timeoutHandle);
           options.signal?.removeEventListener('abort', onAbort);
-          resolve({ exitCode: null, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), error: String(error) });
+          resolve({
+            exitCode: null,
+            stdout: Buffer.concat(stdout),
+            stderr: Buffer.concat(stderr),
+            error: String(error),
+          });
         });
         child.on('close', (code) => {
           if (settled) return;

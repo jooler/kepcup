@@ -43,28 +43,24 @@ export function bindImMethods(services: CoreServices): Record<string, RpcMethodS
   };
   return {
     'im.accounts.list': method(voidInput, imAccountsListOutputSchema, async () => ({
-      accounts: im().listAccounts(),
+      accounts: await im().listAccounts(),
     })),
     'im.accounts.delete': method(imAccountIdInputSchema, okOutputSchema, async (input) => {
-      const account = im().store.get(input.id);
+      const account = await im().store.get(input.id);
       if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
       if (services.pluginInstances === null)
         throw new AppError('NOT_IMPLEMENTED', '插件实例模块未就绪');
       // 删账号会解除它和所有 Bot 的绑定：先记下受影响 Bot，再走实例级联删除。
-      const before = im()
-        .listAccounts()
-        .find((candidate) => candidate.id === input.id);
+      const before = (await im().listAccounts()).find((candidate) => candidate.id === input.id);
       await services.pluginInstances.delete(account.instanceId);
       // 数据卫生（审查 M3）：账号删除后清掉项目级连接授权里对它的引用。
-      services.domain?.projects.purgeConnections('im', [input.id]);
+      await services.domain?.projects.purgeConnections('im', [input.id]);
       for (const botId of before?.botIds ?? []) services.pluginBotNotice?.note(botId);
       return { ok: true as const };
     }),
     'im.accounts.setBots': method(imAccountSetBotsInputSchema, okOutputSchema, async (input) => {
-      const before = im()
-        .listAccounts()
-        .find((account) => account.id === input.id);
-      im().setBots(input.id, input.botIds);
+      const before = (await im().listAccounts()).find((account) => account.id === input.id);
+      await im().setBots(input.id, input.botIds);
       // 微信等 IM 账号「勾选绑定」直接影响插件能否真正工作：30 秒合并后通报相关 Bot。
       const affected = new Set([...(before?.botIds ?? []), ...input.botIds]);
       for (const botId of affected) services.pluginBotNotice?.note(botId);
@@ -74,7 +70,7 @@ export function bindImMethods(services: CoreServices): Record<string, RpcMethodS
       imBindingSetForwardInputSchema,
       okOutputSchema,
       async (input) => {
-        im().setForward(input.accountId, input.botId, input.forwardEnabled);
+        await im().setForward(input.accountId, input.botId, input.forwardEnabled);
         return { ok: true as const };
       },
     ),
@@ -82,7 +78,8 @@ export function bindImMethods(services: CoreServices): Record<string, RpcMethodS
       qrcodeCreateInput,
       imQrcodeCreateOutputSchema,
       async (input) => {
-        const account = input.accountId === undefined ? null : im().store.get(input.accountId);
+        const account =
+          input.accountId === undefined ? null : await im().store.get(input.accountId);
         if (input.accountId !== undefined && account === null) {
           throw new AppError('NOT_FOUND', '账号不存在');
         }

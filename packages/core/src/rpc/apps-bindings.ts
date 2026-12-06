@@ -85,19 +85,19 @@ export function bindAppsMethods(services: CoreServices): Record<string, RpcMetho
       appsSetClientCredentialsInputSchema,
       okOutputSchema,
       async (input) => {
-        apps().flows.setClientCredentials(input.flowId, input.clientId, input.clientSecret);
+        await apps().flows.setClientCredentials(input.flowId, input.clientId, input.clientSecret);
         return { ok: true as const };
       },
     ),
     // D73 P2 §6.4：BYO 客户端（按 issuer）。secret 只写不读；仍有连接使用该 issuer 时拒绝删除。
     'apps.oauthClients.list': method(voidInput, appsOauthClientsListOutputSchema, async () => ({
-      clients: apps().oauthClients.list(),
+      clients: await apps().oauthClients.list(),
     })),
     'apps.oauthClients.set': method(
       appsOauthClientsSetInputSchema,
       okOutputSchema,
       async (input) => {
-        apps().oauthClients.set(input);
+        await apps().oauthClients.set(input);
         return { ok: true as const };
       },
     ),
@@ -105,7 +105,7 @@ export function bindAppsMethods(services: CoreServices): Record<string, RpcMetho
       appsOauthClientsRemoveInputSchema,
       okOutputSchema,
       async (input) => {
-        apps().oauthClients.remove(input.issuer);
+        await apps().oauthClients.remove(input.issuer);
         return { ok: true as const };
       },
     ),
@@ -126,9 +126,9 @@ export function bindAppsMethods(services: CoreServices): Record<string, RpcMetho
       appsConnectionsListOutputSchema,
       async (input) => ({
         // 临时行（授权进行中 / 待复核，还没成为账号）不算连接，见 isUnsettledScratch。
-        connections: apps()
-          .store.list({ includeCustom: input.includeCustom === true })
-          .filter((row) => !isUnsettledScratch(row)),
+        connections: (
+          await apps().store.list({ includeCustom: input.includeCustom === true })
+        ).filter((row) => !isUnsettledScratch(row)),
       }),
     ),
   };

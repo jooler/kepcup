@@ -145,33 +145,33 @@ describe('buildConnectorCatalog with plugin entries', () => {
 });
 
 describe('ConnectorCatalog.attachPlugins', () => {
-  it('exposes plugin entries: origin, isDirectorySourced, isPlugin, pluginIdOf, yielded', () => {
+  it('exposes plugin entries: origin, isDirectorySourced, isPlugin, pluginIdOf, yielded', async () => {
     const catalog = makeCatalog({ bundled: [entry('bundled')] });
     let revision = 0;
     const sourceEntries: PluginConnectorEntry[] = [pluginEntry('plugone')];
     catalog.attachPlugins({ revision: () => revision, entries: () => sourceEntries });
 
-    const slugs = () => catalog.list().map((item) => connectorMetaOf(item).slug);
-    expect(slugs()).toEqual(['bundled', 'plugone']);
-    expect(catalog.originOf('plugone')).toBe('plugin');
-    expect(catalog.originOf('bundled')).toBe('plugin');
-    expect(catalog.isPlugin('plugone')).toBe(true);
-    expect(catalog.isPlugin('bundled')).toBe(false);
-    expect(catalog.isDirectorySourced('plugone')).toBe(true);
-    expect(catalog.isDirectorySourced('bundled')).toBe(false);
-    expect(catalog.pluginIdOf('plugone')).toBe('io.github.tester/plugins');
-    expect(catalog.pluginIdOf('bundled')).toBeNull();
-    expect(catalog.yieldedPluginSlugs()).toEqual(new Set());
+    const slugs = async () => (await catalog.list()).map((item) => connectorMetaOf(item).slug);
+    expect(await slugs()).toEqual(['bundled', 'plugone']);
+    expect(await catalog.originOf('plugone')).toBe('plugin');
+    expect(await catalog.originOf('bundled')).toBe('plugin');
+    expect(await catalog.isPlugin('plugone')).toBe(true);
+    expect(await catalog.isPlugin('bundled')).toBe(false);
+    expect(await catalog.isDirectorySourced('plugone')).toBe(true);
+    expect(await catalog.isDirectorySourced('bundled')).toBe(false);
+    expect(await catalog.pluginIdOf('plugone')).toBe('io.github.tester/plugins');
+    expect(await catalog.pluginIdOf('bundled')).toBeNull();
+    expect(await catalog.yieldedPluginSlugs()).toEqual(new Set());
 
     // Yield on a later revision: the plugin entry loses to a new remote entry.
     revision += 1;
     sourceEntries.push(pluginEntry('bundled')); // now conflicts with the bundled slug
-    expect(slugs()).toEqual(['bundled', 'plugone']);
-    expect(catalog.yieldedPluginSlugs()).toEqual(new Set(['bundled']));
-    expect(catalog.isPlugin('bundled')).toBe(false);
+    expect(await slugs()).toEqual(['bundled', 'plugone']);
+    expect(await catalog.yieldedPluginSlugs()).toEqual(new Set(['bundled']));
+    expect(await catalog.isPlugin('bundled')).toBe(false);
   });
 
-  it('iconSvg reads the plugin-provided svg and refuses others', () => {
+  it('iconSvg reads the plugin-provided svg and refuses others', async () => {
     const iconDir = path.join(root, 'icons-src');
     rmSync(iconDir, { recursive: true, force: true });
     mkdirSync(iconDir, { recursive: true });
@@ -186,9 +186,9 @@ describe('ConnectorCatalog.attachPlugins', () => {
         pluginEntry('noicon', { iconPath: null }),
       ],
     });
-    expect(catalog.iconSvg('acme')).toBe('<svg>acme</svg>');
-    expect(catalog.iconSvg('bitmap')).toBeNull(); // not .svg
-    expect(catalog.iconSvg('noicon')).toBeNull();
-    expect(catalog.iconSvg('missing')).toBeNull();
+    expect(await catalog.iconSvg('acme')).toBe('<svg>acme</svg>');
+    expect(await catalog.iconSvg('bitmap')).toBeNull(); // not .svg
+    expect(await catalog.iconSvg('noicon')).toBeNull();
+    expect(await catalog.iconSvg('missing')).toBeNull();
   });
 });

@@ -41,9 +41,9 @@ async function start(): Promise<TestStack> {
 }
 
 /** Shrinks the mock main model so the conversion math lands in scriptable range. */
-function shrinkMockContext(core: TestStack['core']): void {
-  const settings = core.services.domain!.settings.get();
-  core.services.domain!.settings.update({
+async function shrinkMockContext(core: TestStack['core']): Promise<void> {
+  const settings = await core.services.domain!.settings.get();
+  await core.services.domain!.settings.update({
     modelProviders: settings.modelProviders.map((provider) =>
       provider.id === 'custom:mock'
         ? {
@@ -75,7 +75,7 @@ const BIG_B = `${'B'.repeat(19_000)}\nBIG-B-END\n`;
 describe('task context compaction (D145 Phase D)', () => {
   it('compacts at the converted threshold via the light model, anchors the brief, keeps full steps', async () => {
     const { core, llm } = await start();
-    shrinkMockContext(core);
+    await shrinkMockContext(core);
 
     const bot = await makeBot(core, '压缩测试');
     const conv = await openDirect(core, bot.id);
@@ -84,18 +84,29 @@ describe('task context compaction (D145 Phase D)', () => {
     writeFileSync(path.join(workspace, 'big-a.txt'), BIG_A);
     writeFileSync(path.join(workspace, 'big-b.txt'), BIG_B);
 
-    llm.script('mock-main', viaTask({
-      writes: false,
-      taskSteps: [
-        // usage 报出 20k 上下文：轮间检查按「最后 usage + 尾部估算」估投影。
-        // 第二次 read 后（估算 20k + 两个 5k 结果 ≈ 25k）越过 19_500，且切点
-        // 落在第二次 read 的 assistant 上（两次结果累计 ≥ keepRecent 7_800）→
-        // 旧 turn 前缀进摘要区间 → 阈值压缩。
-        step().replyToolCall('read', { path: 'big-a.txt' }, { prompt_tokens: 20_000, completion_tokens: 10 }),
-        step().replyToolCall('read', { path: 'big-b.txt' }, { prompt_tokens: 20_000, completion_tokens: 10 }),
-        step().replyText('压缩后继续完成'),
-      ],
-    }));
+    llm.script(
+      'mock-main',
+      viaTask({
+        writes: false,
+        taskSteps: [
+          // usage 报出 20k 上下文：轮间检查按「最后 usage + 尾部估算」估投影。
+          // 第二次 read 后（估算 20k + 两个 5k 结果 ≈ 25k）越过 19_500，且切点
+          // 落在第二次 read 的 assistant 上（两次结果累计 ≥ keepRecent 7_800）→
+          // 旧 turn 前缀进摘要区间 → 阈值压缩。
+          step().replyToolCall(
+            'read',
+            { path: 'big-a.txt' },
+            { prompt_tokens: 20_000, completion_tokens: 10 },
+          ),
+          step().replyToolCall(
+            'read',
+            { path: 'big-b.txt' },
+            { prompt_tokens: 20_000, completion_tokens: 10 },
+          ),
+          step().replyText('压缩后继续完成'),
+        ],
+      }),
+    );
     llm.script('mock-light', [step().replyText('模型摘要：已读取 big-a，正继续任务')]);
 
     await sendBatch(core, conv.id, ['读几个文件并继续']);
@@ -131,7 +142,9 @@ describe('task context compaction (D145 Phase D)', () => {
     expect(bigResult).toBeDefined();
 
     // 按工具的上下文消耗（内容估算，仅 task loop）：两次 read 的返回内容进账本。
-    const readUsage = core.services.domain!.usage.toolTotals(0).find((row) => row.toolName === 'read');
+    const readUsage = (await core.services.domain!.usage.toolTotals(0)).find(
+      (row) => row.toolName === 'read',
+    );
     expect(readUsage?.calls).toBe(2);
     expect(readUsage?.resultTokens).toBeGreaterThanOrEqual(9_000);
     expect(readUsage?.callTokens).toBeGreaterThan(0);
@@ -139,7 +152,7 @@ describe('task context compaction (D145 Phase D)', () => {
 
   it('keeps phase A trimming old tool outputs while pi compaction stays below threshold', async () => {
     const { core, llm } = await start();
-    shrinkMockContext(core);
+    await shrinkMockContext(core);
 
     const bot = await makeBot(core, '阶段A测试');
     const conv = await openDirect(core, bot.id);
@@ -149,17 +162,32 @@ describe('task context compaction (D145 Phase D)', () => {
     writeFileSync(path.join(workspace, 'big-b.txt'), BIG_B);
     writeFileSync(path.join(workspace, 'big-c.txt'), BIG_A);
 
-    llm.script('mock-main', viaTask({
-      writes: false,
-      taskSteps: [
-        // usage 压在换算阈值下（pi 不压缩）；真实消息体累计 ≈ 15k token，
-        // 超出阶段 A 的保留窗口（26k × 0.3 = 7_800）→ 旧输出在请求视图变占位。
-        step().replyToolCall('read', { path: 'big-a.txt' }, { prompt_tokens: 50, completion_tokens: 5 }),
-        step().replyToolCall('read', { path: 'big-b.txt' }, { prompt_tokens: 50, completion_tokens: 5 }),
-        step().replyToolCall('read', { path: 'big-c.txt' }, { prompt_tokens: 50, completion_tokens: 5 }),
-        step().replyText('阶段A裁剪后完成'),
-      ],
-    }));
+    llm.script(
+      'mock-main',
+      viaTask({
+        writes: false,
+        taskSteps: [
+          // usage 压在换算阈值下（pi 不压缩）；真实消息体累计 ≈ 15k token，
+          // 超出阶段 A 的保留窗口（26k × 0.3 = 7_800）→ 旧输出在请求视图变占位。
+          step().replyToolCall(
+            'read',
+            { path: 'big-a.txt' },
+            { prompt_tokens: 50, completion_tokens: 5 },
+          ),
+          step().replyToolCall(
+            'read',
+            { path: 'big-b.txt' },
+            { prompt_tokens: 50, completion_tokens: 5 },
+          ),
+          step().replyToolCall(
+            'read',
+            { path: 'big-c.txt' },
+            { prompt_tokens: 50, completion_tokens: 5 },
+          ),
+          step().replyText('阶段A裁剪后完成'),
+        ],
+      }),
+    );
 
     await sendBatch(core, conv.id, ['读三个文件并继续']);
     const run = await waitForRun(core, conv.id, 'completed', {
