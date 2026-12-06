@@ -40,6 +40,7 @@
     insertComposerContentQuietly,
     replaceComposerContent,
   } from './composer-history';
+  import { decideSharedSnapshot } from './composer-shared-snapshot';
   import {
     collectMentionTokens,
     composerMention,
@@ -181,6 +182,12 @@
    * （重建编辑器状态会打断候选词，只能等组合结束）。
    */
   let compositionEpoch = $state(0);
+  /**
+   * 已处理的共享草稿 revision（非响应式）：组合结束的重跑只是补应用组合期间
+   * 到达的新快照。没有新版本时 store.doc 还是旧快照（如发送后的空文档），
+   * 拿它和刚上屏的拼音比较会判定不同，把输入框整段清掉。
+   */
+  let seenSharedDraftRevision = 0;
   /**
    * suggestion 弹层存活状态（非响应式，给 handleKeyDown 判断用）：打开且
    * 有候选时 Enter 是「确认提及目标」，不得截走为入队。
@@ -1148,20 +1155,28 @@
     const ed = editor;
     // 组合结束计数只作依赖：IME 组合中被挡下的快照靠它重跑一次。
     void compositionEpoch;
-    // 任务直注不接会话草稿：服务端快照变化一律不动本编辑器。
-    if (injectMode || ed === null || revision === 0) return;
-    // IME 组合（候选未落定）中重建编辑器状态会打断输入法：这次先不应用，
-    // 快照留在 store 里，组合结束（compositionEpoch 推进）后按最新值重跑。
-    if (composing) return;
     // 会话 id 只取当前值、不进依赖：Bot 消息到达会经 markRead /
     // conversation.updated 整体替换 view.conversation，追踪它会让本效果随
     // 每条新消息重跑（把正在键入的草稿清掉）。会话切换由 enter() 重置
     // loaded/doc 与后续 revision 推进驱动，这里不需要自己盯着会话。
     const conversationId = untrack(() => chatSession.view?.conversation.id ?? null);
-    if (conversationId === null) return;
-    // 只有“本会话的服务端快照已加载”才动编辑器；enter() 的未加载重置（doc=null）
-    // 不能清掉用户正在输入的内容。
-    if (!sharedDraft.loaded || sharedDraft.docConversationId !== conversationId) return;
+    // 组合结束的重跑不等于有新快照：没有新 revision 时绝不碰编辑器（否则会
+    // 拿发送清空后的旧快照覆盖刚上屏的拼音）。判定与回归场景见
+    // composer-shared-snapshot.ts。
+    const decision = decideSharedSnapshot({
+      revision,
+      seenRevision: seenSharedDraftRevision,
+      composing,
+      injectMode,
+      hasEditor: ed !== null,
+      loaded: sharedDraft.loaded,
+      docConversationId: sharedDraft.docConversationId,
+      conversationId,
+      dirty: conversationId !== null && untrack(() => composerDrafts.isDirty(conversationId)),
+    });
+    seenSharedDraftRevision = decision.seenRevision;
+    // conversationId 已由判定保证非空；再判一次只为给下面的闭包收窄类型。
+    if (!decision.apply || ed === null || conversationId === null) return;
     const doc = sharedDraft.doc;
     if (doc === null) return;
     // 逐字节比较之外补空文档等价：两端空（含 content:[] 与空段落两种形状）
