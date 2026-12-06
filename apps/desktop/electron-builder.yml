@@ -246,11 +246,8 @@ linux:
     # 不随包会让运行时直接判「provider 不可用」。
     - from: resources/cua-driver.lock.json
       to: cua-driver.lock.json
-    # 增强沙箱镜像（与 Windows 私有发行版同一份 rootfs）。打包后落在
-    # resources/wsl/rootfs.tar，core-host 注入 KEPCUP_WSL_ROOTFS，启动后
-    # 后台 podman import。导入不阻塞默认 srt 沙箱。
-    - from: resources/wsl/${arch}
-      to: wsl
+    # 增强沙箱镜像（rootfs.tar）只随 Windows 安装包分发：Linux 默认 srt 沙箱
+    # 只用宿主 bwrap / socat（dev 依赖），不需要 rootfs；不随 Linux 包分发以减小体积。
     # 内置插件目录已随市场改造移除（见 win 块注释）。
 
 # --- Linux RPM（RHEL 9 / RHEL 10） --------------------------------------------

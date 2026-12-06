@@ -19,8 +19,9 @@ import {
  *   pnpm dist --linux --arm64      # Linux（CI）
  *
  * 步骤：
- *  0. Windows / Linux 目标共用的增强沙箱 rootfs 自检（缺失时默认自建，启动
+ *  0. Windows 目标的 WSL rootfs 自检（缺失时默认自建，启动
  *     build-rootfs.sh 的对应架构；KEPCUP_DIST_SKIP_ROOTFS=1 可跳过）；
+ *     Linux 发行包不再携带 rootfs（默认 srt 沙箱不需要）。
  *  1. electron-vite build（KEPCUP_PACKAGE_BUILD=1 →
  *     __KEPCUP_TEST_HOOKS__=false，见 electron.vite.config.ts）；
  *  2. 用 esbuild 把 @kepcup/core（dist）整体并进 out/main/core-entry/index.js，
@@ -73,12 +74,13 @@ function runPackageBin(packageName, binRelative, args, env = {}) {
 }
 
 /**
- * 0. Windows 私有发行版与 Linux Podman 镜像共用的 rootfs（P12/P13）。
+ * 0. Windows 私有 WSL2 发行版的 rootfs（P12/P13）。Linux 发行包不带它：
+ *    Linux 默认 srt 沙箱只用宿主 bwrap / socat，增强级 Podman 镜像需另行准备。
  *
- *    CI：rootfs job 先产双架构（见 release.yml）；win/linux 各发行 job 直接消费。
+ *    CI：rootfs job 先产双架构（见 release.yml）；win build job 直接消费。
  *    本地：electron-builder 从 `resources/wsl/${arch}` 取子目录，缺了才会走
- *    pack 钩子的警告与非阻塞路径——为了让本地 `pnpm dist --win` / `--linux`
- *    出的包也开箱可用，这里默认自建缺失架构的 rootfs（`bash
+ *    pack 钩子的警告与非阻塞路径——为了让本地 `pnpm dist --win` 出的包也开箱
+ *    可用，这里默认自建缺失架构的 rootfs（`bash
  *    apps/desktop/scripts/build-wsl-rootfs/build-rootfs.sh <arch>`，机制与
  *    CI 相同；本地通常是 amd64 原生容器，无需 qemu）。要求 docker + bash；
  *    `KEPCUP_DIST_SKIP_ROOTFS=1` 显式跳过（出包警告由 pack 钩子给出）。
@@ -181,9 +183,8 @@ if (cuaDriverFetchTargets.length > 0) {
 }
 
 if (process.env.KEPCUP_DIST_SKIP_ROOTFS !== '1') {
-  // Windows 私有发行版与 Linux Podman 镜像共用 rootfs。两边的目标架构都要备好。
-  const rootfsArchs = [...new Set([...winArchsFromArgs(), ...linuxArchsFromArgs()])];
-  for (const arch of rootfsArchs) {
+  // Windows 私有 WSL2 发行版的 rootfs；Linux 发行包不再携带。
+  for (const arch of winArchsFromArgs()) {
     const tarPath = path.join(appDir, 'resources', 'wsl', arch, 'rootfs.tar');
     if (existsSync(tarPath)) continue;
     console.log(

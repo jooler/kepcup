@@ -55,15 +55,17 @@ import type { CoreLogger } from '../infra/logger.js';
  * fails the whole command otherwise.
  *
  * Platform reality: Lima is exercised on macOS (setup wizard creates the VM
- * and initializes the guest tooling). On Linux the same rootfs artifact is
- * imported in the background (`podman-image.ts`) into `kepcup-sandbox:1`;
- * that import does not block the default srt backend.
+ * and initializes the guest tooling). On Linux a rootfs tar, when one is
+ * available (dev checkout / explicit KEPCUP_WSL_ROOTFS), is imported in the
+ * background (`podman-image.ts`) into `kepcup-sandbox:1`; release packages no
+ * longer bundle it — the default srt backend never needs it. The import does
+ * not block the default srt backend.
  */
 
 /** Lima VM instance name provisioned for the app (re-exported for consumers). */
 export { LIMA_VM_NAME } from './lima/constants.js';
 
-/** Podman image tag built from the same rootfs artifact (CI 产出). */
+/** Podman image tag (built from a rootfs tar when one is available). */
 export const PODMAN_IMAGE = 'kepcup-sandbox:1';
 
 /** Standard PATH inside the rootfs (identical to the WSL backend). */
@@ -319,8 +321,8 @@ export class PodmanSandboxBackend extends ContainerSandboxBackend {
         reason: '增强沙箱镜像尚未导入',
         fixHint:
           rootfs !== null
-            ? '安装包已带增强沙箱镜像，正在后台导入。完成后点「重新检测」。导入不阻塞命令执行。'
-            : '安装包未包含增强沙箱 rootfs，无法导入镜像',
+            ? '检测到可用的增强沙箱镜像，正在后台导入。完成后点「重新检测」。导入不阻塞命令执行。'
+            : '增强沙箱镜像未随 Linux 安装包分发（默认 srt 沙箱不受影响）；需要增强级时，把 rootfs.tar 导入为 kepcup-sandbox:1 后点「重新检测」。',
         state: 'instance_missing',
       };
     }

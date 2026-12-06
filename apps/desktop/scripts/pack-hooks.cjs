@@ -565,9 +565,9 @@ function beforePack(context) {
       `[pack] wrote .keep under ${path.relative(projectDir, binDir)} so extraResources copies the dir`,
     );
   }
-  // Windows 私有发行版与 Linux Podman 镜像共用这份 rootfs。两个平台的
-  // extraResources 都从 resources/wsl/${arch} 取，目录缺失时 electron-builder 会报错。
-  if (dirName === 'win' || dirName === 'linux') {
+  // Windows 私有 WSL2 发行版的 rootfs（Linux 发行包不带）。
+  // extraResources 从 resources/wsl/${arch} 取，目录缺失时 electron-builder 会报错。
+  if (dirName === 'win') {
     const wslDir = path.join(projectDir, 'resources', 'wsl');
     ensureWslRootfsSource(wslDir, arch, projectDir);
   }

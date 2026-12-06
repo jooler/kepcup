@@ -4,9 +4,9 @@
 # X.Y.Z 对应的 tag vX.Y.Z 还不存在时才构建并发布——日常推 main（没改版本号）只跑 CI，
 # 不发版；0.0.0 与预发布版本（带 -）永不发布。
 #
-# 流程：prepare（判定版本）→ rootfs（Windows / Linux 发行包共用的增强沙箱 rootfs）→ build（五个平台 job，
+# 流程：prepare（判定版本）→ rootfs（Windows 私有 WSL2 发行版的 rootfs；Linux 包不带）→ build（五个平台 job，
 # 一律 --publish never，见 BR-P13-003）→ linux-rpm（AlmaLinux 9 容器，RHEL 9/10
-# x86_64+aarch64）→ linux-rpm-verify（RHEL 9/10 实装验证）→ linux-flatpak /
+# x86_64+aarch64）→ linux-rpm-verify（RHEL 9/10 + Fedora 实装验证）→ linux-flatpak /
 # linux-snap（x64+arm64）→ server（headless 服务端 tar.gz，D102）→ publish（合并
 # mac 双架构与 Linux rpm 更新清单，草稿 Release 上传全部产物后再转正式，用户端
 # electron-updater 不会看到缺文件的半成品）→ store（MSSTORE_AUTO_PUBLISH=true 时
@@ -77,10 +77,11 @@ jobs:
             fi
           fi
 
-  # rootfs.tar 双架构产物同时供 Windows 私有发行版与 Linux 增强沙箱镜像使用
-  # （P12 CI 产出方案接线，P13 落地；Linux 的 AppImage/deb/rpm/flatpak/snap 都消费它）。
+  # rootfs.tar 双架构产物是 Windows 私有 WSL2 发行版的一部分（P12 CI 产出方案接线，
+  # P13 落地）。Linux 发行包不带这份产物：默认 srt 沙箱只用宿主 bwrap / socat，
+  # 减少安装包体积。
   rootfs:
-    name: WSL/Podman rootfs (Debian 12, x64 + arm64)
+    name: WSL rootfs (Debian 12, Windows x64 + arm64)
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-24.04
@@ -103,6 +104,8 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
+    # 矩阵里只有 Windows 消费 rootfs；mac/Linux 一并等待是矩阵结构使然（发布本来
+    # 就是全有或全无，rootfs 失败时其他产物也不会发布）。
     needs: [prepare, rootfs]
     strategy:
       fail-fast: false
@@ -144,10 +147,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
-      # Windows 私有发行版与 Linux Podman 镜像共用这份 rootfs；缺了 dist.mjs 会在
-      # runner 上自建（要求 docker），Linux 的 rpm job 容器里没有 docker，必须用预构建产物。
+      # Windows 私有发行版的 WSL rootfs（Linux 发行包不再内置）。
       - uses: actions/download-artifact@v7
-        if: matrix.platform == 'win' || matrix.platform == 'linux'
+        if: matrix.platform == 'win'
         with:
           name: wsl-rootfs
           path: apps/desktop/resources/wsl
@@ -392,17 +394,17 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-  # Linux RPM（RHEL 9 / RHEL 10）：在 AlmaLinux 9 容器里构建一份 rpm，同时支持
-  # RHEL 9 与 RHEL 10。选 9 作基线：glibc 向后兼容（RHEL 10 能跑 2.34 构建的
+  # Linux RPM（RHEL 9 / RHEL 10 / Fedora）：在 AlmaLinux 9 容器里构建一份 rpm，同时支持
+  # RHEL 9 / 10 与 Fedora。选 9 作基线：glibc 向后兼容（RHEL 10 能跑 2.34 构建的
   # 二进制），同时避免在 Ubuntu 24.04（glibc 2.39）上构建导致 RHEL 9 缺符号。
-  # 构建后由 linux-rpm-verify 在 RHEL 9 / 10 两个容器里分别安装验证。
+  # 构建后由 linux-rpm-verify 在 RHEL 9 / 10 与 Fedora 容器里分别安装验证。
   #
   # es-git 0.7.0 的官方 gnu 预编译绑定引用 glibc 2.38 的 __isoc23_strtol，RHEL 9 上
   # Node 加载即失败（core 启动就 import es-git）。所以构建前用
   # scripts/release/rebuild-es-git.sh 从同一 tag 源码重建（Alma 9 的 glibc 2.34）。
   linux-rpm:
     name: RPM (${{ matrix.arch }})
-    needs: [prepare, rootfs]
+    needs: prepare
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -420,7 +422,7 @@ jobs:
         shell: bash
     steps:
       # checkout 依赖 git，node-gyp / rpmbuild / cargo 的构建依赖也在这里装。
-      # Node 用 actions/setup-node 下载官方产物（glibc 2.28+，两个发行版都能跑）。
+      # Node 用 actions/setup-node 下载官方产物（glibc 2.28+，RHEL 9/10 与 Fedora 都能跑）。
       # 后半段是 Electron 45 的运行时库（与 electron-builder.yml 的 rpm.depends 在
       # AlmaLinux 9 上的包名一致，富依赖取第一项）。afterPack 会用打包后的二进制
       # 以 ELECTRON_RUN_AS_NODE 跑组件查询冒烟；只把这些写进 rpm Requires 不够，
@@ -450,12 +452,6 @@ jobs:
       - name: Rebuild es-git against RHEL 9 glibc
         run: bash scripts/release/rebuild-es-git.sh
       - run: pnpm -r build
-      # 增强沙箱 rootfs 用 rootfs job 的预构建产物：AlmaLinux 容器里没有 docker，
-      # 缺产物时 dist.mjs 的自建路径会让整个 rpm 构建失败。
-      - uses: actions/download-artifact@v7
-        with:
-          name: wsl-rootfs
-          path: apps/desktop/resources/wsl
       - name: Build RPM
         working-directory: apps/desktop
         env:
@@ -465,7 +461,16 @@ jobs:
         run: |
           node scripts/dist.mjs --linux rpm --${{ matrix.arch }} -c.buildNumber=1
           rpmfile=$(ls release/*.rpm)
-          rpm -qp --requires "$rpmfile"
+          requires=$(rpm -qp --requires "$rpmfile")
+          printf '%s\n' "$requires"
+          # 默认沙箱（srt）在 Linux 上跑宿主 bwrap / socat。v0.6.11 漏了这两条
+          # Requires，dnf 装完仍提示沙箱不可用；缺声明直接让构建失败。
+          for dep in bubblewrap socat; do
+            if ! printf '%s\n' "$requires" | grep -Eq "^${dep}([[:space:]]|$)"; then
+              echo "rpm Requires 缺少 ${dep}：默认沙箱将不可用" >&2
+              exit 1
+            fi
+          done
           # sed 读完整输入（避免 pipefail 下 head 提前关管道让 rpm 收到 SIGPIPE）。
           rpm -qpl "$rpmfile" | sed -n '1,20p'
           # rpm 4.x 默认把每个 ELF 的 build-id 链接打进主包。自带 rg 与 ZCode /
@@ -488,9 +493,10 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # 同一份 rpm 在 RHEL 9 与 RHEL 10 上都要装得上：依赖名在两个发行版的仓库里都能
-  # 解析，安装后主程序没有 missing shared library（rpm 的 AutoReq 被 fpm 关闭，
-  # 只校验我们显式声明的 depends，所以必须真装一遍）。
+  # 同一份 rpm 在 RHEL 9 / RHEL 10 / Fedora 上都要装得上：依赖名在这些发行版的
+  # 仓库里都能解析，安装后主程序没有 missing shared library，默认沙箱依赖
+  # （bubblewrap / socat）也确实落到了 PATH。rpm 的 AutoReq 被 fpm 关闭，只校验
+  # 我们显式声明的 depends，所以必须真装一遍。
   linux-rpm-verify:
     name: RPM install (${{ matrix.distro }} ${{ matrix.arch }})
     needs: [prepare, linux-rpm]
@@ -515,6 +521,13 @@ jobs:
             image: almalinux:10
             arch: arm64
             runner: ubuntu-24.04-arm
+          # 用户实际跑的 Fedora：包名与 RHEL 同源，但仓库解析和默认沙箱依赖
+          # 必须实装验证（v0.6.11 的 bwrap/socat 回归就是在 Fedora 上暴露的）。
+          # 钉大版本，仓库/包名变化时显式升级。
+          - distro: Fedora
+            image: fedora:45
+            arch: x64
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.image }}
@@ -537,13 +550,20 @@ jobs:
             echo "$missing"
             exit 1
           fi
+          # 默认沙箱依赖必须由 Requires 拉齐（v0.6.11 的回归）。
+          for cmd in bwrap socat; do
+            command -v "$cmd" >/dev/null || {
+              echo "缺少 ${cmd}：默认沙箱不可用" >&2
+              exit 1
+            }
+          done
 
   # Linux Flatpak：electron-builder 的 flatpak target 会从 Flathub 拉 freedesktop
   # runtime/sdk 与 Electron2 BaseApp，再调 flatpak-builder 打 .flatpak bundle。
   # 只作为 GitHub Release 资产分发（不上 Flathub，原因见 docs/dev/06-release.md）。
   linux-flatpak:
     name: Flatpak (${{ matrix.arch }})
-    needs: [prepare, rootfs]
+    needs: prepare
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -566,11 +586,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
-      # 增强沙箱 rootfs：与 Windows 共用同一份预构建产物，避免 dist.mjs 在 runner 上重建。
-      - uses: actions/download-artifact@v7
-        with:
-          name: wsl-rootfs
-          path: apps/desktop/resources/wsl
       - name: Install Flatpak tooling
         run: |
           sudo apt-get update
@@ -609,7 +624,7 @@ jobs:
   # 不再先拷贝 snap/gui/。electron-builder 26 的 core24 目标正是这种布局。
   linux-snap:
     name: Snap (${{ matrix.arch }})
-    needs: [prepare, rootfs]
+    needs: prepare
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -632,11 +647,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
-      # 增强沙箱 rootfs：与 Windows 共用同一份预构建产物，避免 dist.mjs 在 runner 上重建。
-      - uses: actions/download-artifact@v7
-        with:
-          name: wsl-rootfs
-          path: apps/desktop/resources/wsl
       - name: Install snapcraft
         run: |
           sudo snap wait system seed.loaded || true

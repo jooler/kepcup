@@ -1029,9 +1029,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
     return '可安装 Lima 作为增强沙箱（brew install lima），或让 Bot 通过环境管理器申请安装（环境项 lima）。';
   };
-  // Linux enhanced image: import the bundled rootfs in the background.
-  // The default srt backend does not wait on this. A finished import drops
-  // the cached "image missing" verdict so the next command can use it.
+  // Linux enhanced image: import a rootfs tar when one is available (dev
+  // checkout / explicit KEPCUP_WSL_ROOTFS). Release packages no longer bundle
+  // it — the default srt backend never needs it. The default srt backend does
+  // not wait on this. A finished import drops the cached "image missing"
+  // verdict so the next command can use it.
   if (sandboxEnhanced !== null && process.platform === 'linux') {
     const rootfs = resolveRootfsTarPath({
       env,
