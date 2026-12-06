@@ -267,7 +267,16 @@ export class ProvidersService {
           ],
           tools: [],
         },
-        { maxTokens, signal: controller.signal },
+        {
+          maxTokens,
+          signal: controller.signal,
+          // Same opaque per-provider routing id as `providers.test` /
+          // `testProvider`: pi-ai turns it into OpenCode's required
+          // `x-opencode-session` (and other providers' session-affinity
+          // headers). Without it a one-shot verification against OpenCode
+          // fails with MissingSessionID even when the key and model are valid.
+          sessionId: providerTestSessionId(() => this.#secrets.modelSessionKey(), input.provider),
+        },
       );
     } catch (error) {
       if (controller.signal.aborted) {
