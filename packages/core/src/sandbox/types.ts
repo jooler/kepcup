@@ -88,6 +88,12 @@ export interface SandboxBackend {
    */
   lastAvailability(): SandboxAvailability | null;
   exec(req: SandboxExecRequest): Promise<SandboxExecResult>;
+  /**
+   * Drop the cached probe. The next `probe` re-detects. Used after a
+   * background Podman image import so a stale "image missing" verdict
+   * does not keep enhanced commands unavailable.
+   */
+  invalidate?(): void;
 }
 
 /** Backend that never runs anything (unsupported platform / disabled). */

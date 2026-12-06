@@ -459,6 +459,15 @@ jobs:
           rpm -qp --requires "$rpmfile"
           # sed 读完整输入（避免 pipefail 下 head 提前关管道让 rpm 收到 SIGPIPE）。
           rpm -qpl "$rpmfile" | sed -n '1,20p'
+          # rpm 4.x 默认把每个 ELF 的 build-id 链接打进主包。自带 rg 与 ZCode /
+          # Cursor 的是同一份二进制，链接路径会冲突，dnf 拒绝安装。
+          # electron-builder.yml 的 rpm.fpm 用 _build_id_links none 关掉它。
+          buildids=$(rpm -qpl "$rpmfile" | grep -F '/.build-id/' || true)
+          if [ -n "$buildids" ]; then
+            echo "$buildids"
+            echo "rpm owns build-id links; keep rpm.fpm --rpm-rpmbuild-define=_build_id_links none" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: dist-linux-rpm-${{ matrix.arch }}

@@ -127,7 +127,9 @@ import {
 } from './sandbox/index.js';
 import { WslSandboxBackend } from './sandbox/backend-wsl.js';
 import type { MountRegistration } from './sandbox/wsl/mounts.js';
-import { WslSetup, createWslRunner, type WslRunner } from './sandbox/wsl/setup.js';
+import { WslSetup, createWslRunner, resolveRootfsTarPath, type WslRunner } from './sandbox/wsl/setup.js';
+import { spawnCliRunner } from './sandbox/backend-container.js';
+import { ensurePodmanSandboxImage } from './sandbox/podman-image.js';
 import { LimaSetup } from './sandbox/lima/setup.js';
 import { createLimaRunner } from './sandbox/lima/runner.js';
 import { createWslFixtureRunner, wslFixtureScenarioFromEnv } from './sandbox/wsl/fixture-runner.js';
@@ -1027,6 +1029,41 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
     return '可安装 Lima 作为增强沙箱（brew install lima），或让 Bot 通过环境管理器申请安装（环境项 lima）。';
   };
+  // Linux enhanced image: import the bundled rootfs in the background.
+  // The default srt backend does not wait on this. A finished import drops
+  // the cached "image missing" verdict so the next command can use it.
+  if (sandboxEnhanced !== null && process.platform === 'linux') {
+    const rootfs = resolveRootfsTarPath({
+      env,
+      searchRoot: path.dirname(fileURLToPath(import.meta.url)),
+      arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+    });
+    let uid = 0;
+    let gid = 0;
+    try {
+      const account = os.userInfo();
+      uid = account.uid;
+      gid = account.gid;
+    } catch {
+      uid = 0;
+      gid = 0;
+    }
+    void ensurePodmanSandboxImage({
+      runner: spawnCliRunner(),
+      rootfs,
+      uid,
+      gid,
+      logger,
+    })
+      .then((outcome) => {
+        if (outcome !== 'imported') return;
+        sandboxEnhanced.invalidate?.();
+        enhancedAvailability.refresh();
+      })
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, 'podman sandbox image import failed');
+      });
+  }
   const bundledBinDir = resolveBundledBinDir(env);
   if (bundledBinDir !== null) {
     // pi's tool helpers resolve rg via PATH; make the bundled binary win.

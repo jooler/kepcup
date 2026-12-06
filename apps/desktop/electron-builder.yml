@@ -36,6 +36,10 @@ asarUnpack:
   # core 的 resolveQueryDriverPath 映射到 app.asar.unpacked。smartUnpack 本就会因 .node
   # 整包解出，这里显式写出，不依赖启发式；afterPack（pack-hooks.cjs）硬校验并做一次真实查询。
   - '**/node_modules/better-sqlite3-multiple-ciphers/**/*'
+  # apply-seccomp 是 ELF。留在 app.asar 里时 Electron 的 fs.existsSync 仍为真，
+  # 但内核 exec 得到 ENOTDIR，shell 退出码 126，自检失败后命令掉进逐条确认。
+  # 显式解出；core 把路径改写到 app.asar.unpacked 再交给 bwrap。
+  - '**/node_modules/@anthropic-ai/sandbox-runtime/vendor/**/*'
 # 原生模块（better-sqlite3-multiple-ciphers、@napi-rs/keyring、es-git）按目标平台
 # 架构重编译；smartUnpack 自动把 .node 解包出 asar。
 npmRebuild: true
@@ -199,6 +203,21 @@ appx:
 # 拒绝路径里的 @；显式对齐 productName（见 electron-builder PlatformSpecificBuildOptions）。
 deb:
   artifactName: kepcup_${version}_${arch}.${ext}
+  # 指定 depends 会整表替换 electron-builder 的默认依赖（libgtk-3-0 等），
+  # 不能只写沙箱那两项。默认沙箱（srt）在宿主上跑 bwrap/socat，发行包不自带
+  # 这两个动态链接的二进制（DEV-003），装 deb 时由包管理器拉上。
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - bubblewrap
+    - socat
 linux:
   executableName: KepCup
   target:
@@ -227,6 +246,11 @@ linux:
     # 不随包会让运行时直接判「provider 不可用」。
     - from: resources/cua-driver.lock.json
       to: cua-driver.lock.json
+    # 增强沙箱镜像（与 Windows 私有发行版同一份 rootfs）。打包后落在
+    # resources/wsl/rootfs.tar，core-host 注入 KEPCUP_WSL_ROOTFS，启动后
+    # 后台 podman import。导入不阻塞默认 srt 沙箱。
+    - from: resources/wsl/${arch}
+      to: wsl
     # 内置插件目录已随市场改造移除（见 win 块注释）。
 
 # --- Linux RPM（RHEL 9 / RHEL 10） --------------------------------------------
@@ -255,10 +279,31 @@ rpm:
     - (libxkbcommon or libxkbcommon0)
     - alsa-lib
     - cups-libs
+    # 默认沙箱依赖（与 deb 相同）。包名在 RHEL 9/10 上就是这两个。
+    - bubblewrap
+    - socat
     # Electron 45 的 ELF NEEDED 里有 libdbus-1 / libudev；不要依赖
     # gtk3 的传递依赖（rpm 的 AutoReq 被 fpm 关闭了）。
     - dbus-libs
     - systemd-libs
+  # rpm 4.x（发行流水线的 AlmaLinux 9，rpm 4.16；本机 Ubuntu 24.04 的 4.18 同样）
+  # 会给每个 ELF 在 /usr/lib/.build-id/<前两位>/<gnu-build-id> 放一条归本包所有的
+  # 符号链接。预编译二进制的 build-id 跟内容走，不跟包名走，所以两份相同 ELF 的
+  # 链接路径相同、dnf 直接报文件冲突。Fedora 上 kepcup-0.6.11-1.x86_64 装不上，
+  # 冲突文件就是自带的 linux-x64 rg：
+  #   BuildID 4d3c2035eb828d86dce13de20f01283b4517d1ef
+  #   → /usr/lib/.build-id/4d/3c2035eb828d86dce13de20f01283b4517d1ef
+  # ZCode、Cursor 以及其它带同一份 rg（或同一份 Electron .so）的 RPM 已经占了这条路径。
+  #
+  # electron-builder 26.15.3 的 FpmTarget 不会自己关这个链接（已发布的 26.x
+  # 到 26.18.1 都没有；27 预发布才默认 `_build_id_links none`）。fpm 1.17 把
+  # --rpm-rpmbuild-define 转成 rpmbuild --define。
+  # 必须写成等号连成的一个参数：空格分开的
+  # `--rpm-rpmbuild-define "_build_id_links none"` 会被当成无法识别的选项
+  # （electron-builder#7365）。ELF 里的 build-id 不动，包只是不再拥有这些链接。
+  # 调试工具若要按 build-id 找二进制，这条查找路径会没有；应用本身不读它。
+  fpm:
+    - '--rpm-rpmbuild-define=_build_id_links none'
 
 # --- Linux Flatpak（freedesktop 26.08，最新稳定运行时） ------------------------
 # electron-builder 的 flatpak target 会从 Flathub 安装 runtime/sdk/base 后

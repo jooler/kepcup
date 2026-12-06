@@ -43,6 +43,24 @@
     void settingsStore.refreshSandbox(false);
   });
 
+  // 增强镜像在后台导入，不挡默认沙箱。设置页开着时隔几秒重探，导入完成徽章自己变。
+  // 计数放在 effect 外，避免每次刷新把上限清零后一直轮询。
+  let enhancedPolls = 0;
+  $effect(() => {
+    const enhanced = status?.enhanced;
+    if (enhanced == null || enhanced.available || enhanced.state !== 'instance_missing') return;
+    if (enhancedPolls >= 90) return;
+    const timer = setInterval(() => {
+      enhancedPolls += 1;
+      if (enhancedPolls >= 90) {
+        clearInterval(timer);
+        return;
+      }
+      void settingsStore.refreshSandbox(true);
+    }, 4_000);
+    return () => clearInterval(timer);
+  });
+
   async function reprobe(): Promise<void> {
     probing = true;
     try {
