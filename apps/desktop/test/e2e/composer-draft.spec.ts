@@ -277,9 +277,8 @@ test.describe('输入框草稿按会话缓存', () => {
       // Markdown 管线是懒加载的：未就绪时走纯文本兜底，同样能看到「第一步」，
       // 但没有 data-streamdown-* 节点。等真实列表节点出来再量色，否则慢机
       // （ubuntu CI）会读到 null（与 direct-chat 的用户气泡用例同一窗口）。
-      await expect(bubble.locator('[data-streamdown-ol], [data-streamdown-ul]')).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(bubble.locator('[data-streamdown-ol]')).toBeVisible({ timeout: 30_000 });
+      await expect(bubble.locator('[data-streamdown-ul]')).toBeVisible();
 
       // 回归：默认「黑白」强调色下，气泡底色就是页面前景色（--foreground）。
       // streamdown 的 ul/ol 带 text-foreground；若没收回 currentColor，列表会和
