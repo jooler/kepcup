@@ -32,7 +32,7 @@
 - PostgreSQL 适配器与 team schema 是闭源组件：`apps/team-server/postgres-adapter/`、`apps/team-server/schema/`、`apps/team-server/migrations-src/`。公开 checkout 没有这些目录时，生成 / parity 自动跳过（打印 `SKIP` / `skip`）并 exit 0，不是错误。
 - **唯一事实来源**：core 逻辑 schema 只在 `packages/core/schema/model.ts`（`CORE_SCHEMA`：main / runs / memory / wiki）；team 只在 `apps/team-server/schema/model.ts`（`TEAM_SCHEMA`）。`packages/schema/src/**` 是模型校验与双方言 DDL emitter（零运行时依赖），`packages/schema/scripts/lib/targets.mjs` 是唯一输出路径表。
 - 模型只描述“单租户视角”：SQLite 每租户一个文件；PostgreSQL 共享表由 `scope` 合成租户列。
-- **生成物（不要手改）**：`packages/core/migrations/**`（core SQLite）、`apps/team-server/postgres-adapter/migrations/**`（core PG）、`apps/team-server/server/migrations/team` 与 `team-pg`（team）。文件头带 `@generated`。
+- **迁移目录（不要手改）**：`packages/core/migrations/**`（core SQLite）、`apps/team-server/postgres-adapter/migrations/**`（core PG）、`apps/team-server/server/migrations/team` 与 `team-pg`（team）。由 spec 生成的 SQL 带 `@generated` 头；已有历史文件是冻结的手写迁移（没有 `@generated`），同样不可修改。
 - **历史迁移冻结，永远不改**：公开清单 `packages/core/schema/frozen-migrations.json`（core SQLite，114 个 sha256）；私有清单 `apps/team-server/schema/frozen-migrations.json`（core PG + team，闭源挂载时存在）。`pnpm schema:frozen` 校验；哈希不一致时用 `git diff` 查历史文件并恢复原文，**绝不用 `--update` 掩盖**（`--update` 只在用户明确要求冻结新文件时用）。
 - **最小改表流程（必须按序）**：
   1. 改模型：core 改 `packages/core/schema/model.ts`；team 改 `apps/team-server/schema/model.ts`。

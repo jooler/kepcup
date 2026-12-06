@@ -74,7 +74,7 @@ pnpm schema:frozen --manifest packages/core/schema/frozen-migrations.json \
 
 退出码：0 全部匹配；1 哈希/区间不一致（列出文件、期望/实际哈希）；2 用法或清单不可读。
 `--manifest` 可给多个：每个清单独立校验；同一 `area/dialect/store` 在两个清单里内容不同会报冲突。
-`--update` 只在**用户明确**要冻结新文件时执行；它只重写 `core.sqlite.{main,runs,memory}` 段并保留其他段，绝不用来“修复”已发布历史的哈希。`--update` **只接受恰好一个 manifest**（避免把公开段写进私有清单或反之）；公开 store 的迁移目录缺失时拒绝更新（不会把 `through` 清零）。私有清单的 `core.postgres` / `team.*` 段由闭源仓的维护流程重建后人工核对（公开脚本不写这些段）。
+`--update` 只在**用户明确**要冻结新文件时执行；它只重写 `core.sqlite.{main,runs,memory}` 段并保留其他段，绝不用来“修复”已发布历史的哈希。`--update` **只接受恰好一个 manifest**（一次只重写一个文件）；公开 store 的迁移目录缺失时拒绝更新（不会把 `through` 清零）。私有清单的 `core.postgres` / `team.*` 段由闭源仓的维护流程重建后人工核对（公开脚本不写这些段）。
 
 生成器在写盘前自动跑同一套校验：冻结区间内不允许**新建**文件；已有冻结文件只能被原样重新生成（内容不同即拒绝，`--check` 仍会逐字节验证）。
 
@@ -261,7 +261,7 @@ pnpm schema:parity --manifest packages/core/schema/frozen-migrations.json \
 
 ## 9. 已知限制
 
-- 公开 CI 只跑 SQLite parity；PostgreSQL adapter 在闭源仓，公开 checkout 自动跳过。PG parity 在私有仓 CI / 本地真库执行。
+- 公开 CI 只跑 SQLite parity；PostgreSQL adapter 在闭源仓，公开 checkout 自动跳过。PG parity 需在挂载私有 clone 且 PostgreSQL 可达的环境（本地真库）执行；`--require-pg` 在不可达时强制失败。
 - team schema、team 生成/冻结/parity 全部在私有仓（`apps/team-server/schema/` 与
   `apps/team-server/migrations-src/`）；公开仓只保留 `scripts/lib/targets.mjs` 的路径扩展点、
   `--team` / `--src` 接线与“目录不存在则跳过”的规则。公开 CI 不跑 team parity。

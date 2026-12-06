@@ -5,7 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSchemaSql, type SchemaDef } from '@kepcup/schema';
-import { describeExpected, diffSchemas, inspectSqlite } from '../scripts/lib/parity.js';
+import {
+  describeExpected,
+  diffSchemas,
+  inspectPostgres,
+  inspectSqlite,
+} from '../scripts/lib/parity.js';
 import {
   applyPostgresMigrations,
   applyPostgresModel,
@@ -385,6 +390,67 @@ describe('PostgreSQL throwaway schema cleanup', () => {
       expect(leftovers.rows).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      await client.end();
+    }
+  }, 30_000);
+
+  it('introspects only the requested schema when another schema has the same table', async (ctx) => {
+    const client = await connectPg();
+    if (client === null) {
+      ctx.skip('PostgreSQL is not reachable (public checkout or no test database)');
+      return;
+    }
+    const suffix = Date.now().toString(16);
+    const target = `kepcup_scoped_${suffix}_t`;
+    const decoy = `kepcup_scoped_${suffix}_d`;
+    try {
+      await client.query(`create schema "${target}"`);
+      await client.query(
+        `create table "${target}".widgets (
+           id text primary key,
+           name text not null unique,
+           owner_id text references "${target}".widgets(id) on delete cascade
+         )`,
+      );
+      await client.query(`create index widgets_name on "${target}".widgets(name)`);
+
+      // Same table and index names plus extra constraints and a trigger: a
+      // catalog query that forgot relnamespace would leak them into the target
+      // snapshot (and the same-named index would overwrite the target's).
+      await client.query(`create schema "${decoy}"`);
+      await client.query(
+        `create table "${decoy}".widgets (
+           id text primary key,
+           name text not null unique,
+           owner_id text references "${decoy}".widgets(id) on delete cascade,
+           extra int check (extra > 0)
+         )`,
+      );
+      await client.query(`create index widgets_name on "${decoy}".widgets(name)`);
+      await client.query(
+        `create function "${decoy}".widgets_touch() returns trigger language plpgsql ` +
+          'as $$ begin return new; end; $$',
+      );
+      await client.query(
+        `create trigger widgets_touch before update on "${decoy}".widgets ` +
+          `for each row execute function "${decoy}".widgets_touch()`,
+      );
+
+      const query = async (sql: string): Promise<Array<Record<string, unknown>>> =>
+        (await client.query(sql)).rows as Array<Record<string, unknown>>;
+      const snapshot = await inspectPostgres(query, {
+        schema: target,
+        normalizeSchemaName: false,
+      });
+
+      expect(snapshot.counts).toEqual({ tables: 1, indexes: 1, triggers: 0, fts: 0 });
+      expect(snapshot.tables.has('widgets')).toBe(true);
+      expect(snapshot.constraints).toHaveLength(3);
+      expect(snapshot.indexes.get('widgets_name')?.definition).toContain(target);
+      expect(snapshot.indexes.get('widgets_name')?.definition).not.toContain(decoy);
+    } finally {
+      await client.query(`drop schema if exists "${target}" cascade`);
+      await client.query(`drop schema if exists "${decoy}" cascade`);
       await client.end();
     }
   }, 30_000);

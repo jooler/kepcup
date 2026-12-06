@@ -265,15 +265,14 @@ pnpm --filter @kepcup/schema test    # 根 runner，project = schema
 
 ## 范围与后续
 
-S0 提供模型 + DDL emitter + 单元测试；S2 追加迁移 ops；S3 追加生成器、parity 与冻结清单（见下）。以下仍留给后续切片：
+S0 提供模型 + DDL emitter + 单元测试；S2 追加迁移 ops；S3 追加生成器、parity 与冻结清单（见下）。一次性 bootstrap 抽取脚本 `scripts/bootstrap/extract-core-model.mjs` 已随 S1 提交，但只输出候选结构（无语义 overlay）、不参与 CI，也不能覆盖 `model.ts`。仍未实现：
 
-- bootstrap（空库建表、在已有库上对齐）。
-- 自动从现有 `CREATE TABLE` 反解析（S0b spike 在 `/tmp` 验证）。
+- 空库 bootstrap / 已有库对齐的正式入口（当前新库回放历史迁移）。
 - FTS / pgvector 等扩展的模型化封装（目前走 raw）。
 
 ## 迁移 ops（S2）
 
-S2 增加“迁移操作模型”：一份逻辑操作列表 → SQLite / PostgreSQL 两个方言的确定性 SQL。文件读写、版本排序与 `--check` 在 S3 的生成器里（见 [Migration workflow](#migration-workflows3)）；本章只覆盖 `createMigrationSql`。
+S2 增加“迁移操作模型”：一份逻辑操作列表 → SQLite / PostgreSQL 两个方言的确定性 SQL。文件读写、版本排序与 `--check` 在生成器（`scripts/**`）里（见 [Migration workflow](#migration-workflows3)）；本章只覆盖 `createMigrationSql`。
 
 ```ts
 import { createMigrationSql, type MigrationSpec } from '@kepcup/schema';
@@ -307,7 +306,7 @@ createMigrationSql(migration, 'postgres');
 
 ### spec 是不可变快照
 
-`createTable` / `rebuildTable` 内联完整的 `TableDef`，**不要**指向之后还会变化的 live model 对象。迁移文件是历史取证：模型以后新增列/改索引，不能让旧迁移重新 emit 出不同的 SQL。作者应把当时的表定义复制进 spec（或由 S3 的生成器在写文件时快照）。
+`createTable` / `rebuildTable` 内联完整的 `TableDef`，**不要**指向之后还会变化的 live model 对象。迁移文件是历史取证：模型以后新增列/改索引，不能让旧迁移重新 emit 出不同的 SQL。作者应把当时的表定义复制进 spec；生成器只渲染 spec 里的内联定义，不会从 live model 自动快照。
 
 ### 输出格式
 
@@ -360,7 +359,7 @@ emitter 只生成 SQL，不执行、不推断数据库现状；以下差异由�
 - **`DROP TABLE`**：PostgreSQL 在被其他表的外键引用时失败（不带 `CASCADE`，本 API 不生成 `CASCADE`）；SQLite 在 `foreign_keys=ON` 时对被引用表执行隐式删除并触发级联。重建/删表前先处理依赖。
 - **`DROP INDEX`**：只适用于显式 `CREATE INDEX` 的索引；主键/UNIQUE 约束隐式创建的索引随约束存在，PostgreSQL 用 `DROP CONSTRAINT`，SQLite 需要 `rebuildTable`。
 - **`rebuildTable` 的 `copy` 缺省**：按**同名列**复制。如果新表有一个旧表不存在的列，`SELECT "新列" FROM "旧表"` 会在执行时报 `no such column`；这种列必须显式给 `copy`（`from: 'NULL'`、常量或表达式）。emitter 看不到旧表定义，不能自动推断。
-- **`createMigrationSql` 只校验目标方言**：SQLite 的 `addColumn` 限制在 emit PostgreSQL 时不会触发。S3 应同时生成两侧文件，让两侧校验都生效。
+- **`createMigrationSql` 只校验目标方言**：SQLite 的 `addColumn` 限制在 emit PostgreSQL 时不会触发。生成时应同时产出两侧文件（`pnpm schema:generate` 生成 SQLite + 挂载时的 PostgreSQL），让两侧校验都生效。
 
 ### SQLite `rebuildTable`（12 步重建）
 

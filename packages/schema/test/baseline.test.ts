@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -342,25 +342,40 @@ describe('real baseline: SQLite memory schema', () => {
   });
 });
 
+// The PostgreSQL baseline migrations are closed-source (apps/team-server is a
+// nested private checkout); a public checkout has only the placeholder README,
+// so the real-baseline cases are skipped there while the SQLite-only cases in
+// the same describe blocks still run. The adapter package is the mount marker
+// (same as targets.mjs): when it exists, missing migration files must fail.
+const PG_MIGRATIONS_DIR = path.join(repoRoot, 'apps/team-server/postgres-adapter/migrations');
+const hasPostgresBaseline = existsSync(
+  path.join(repoRoot, 'apps/team-server/postgres-adapter/package.json'),
+);
+
 describe('real baseline: PostgreSQL memory schema', () => {
-  const pgMemory = readFileSync(
-    path.join(repoRoot, 'apps/team-server/postgres-adapter/migrations/memory/0001_init.sql'),
-    'utf8',
+  const readPgMemory = (): string =>
+    readFileSync(path.join(PG_MIGRATIONS_DIR, 'memory/0001_init.sql'), 'utf8');
+
+  it.runIf(hasPostgresBaseline)(
+    'adds bot_id, prefixes the keys, and renames meta to memory_meta',
+    () => {
+      const pgMemory = readPgMemory();
+      const emittedItems = createTableSql(memoryItems, 'postgres');
+      expectsSameStructure(emittedItems[0]!, extractPgTable(pgMemory, 'memory_items'));
+      expect(canonical(emittedItems[0]!)).toContain(
+        'create table memory_items(bot_id text not null',
+      );
+      expect(canonical(emittedItems[0]!)).toContain('primary key(bot_id,id)');
+
+      const emittedMeta = createTableSql(memoryMeta, 'postgres');
+      expectsSameStructure(emittedMeta[0]!, extractPgTable(pgMemory, 'memory_meta'));
+      expect(canonical(emittedMeta[0]!)).toContain('create table memory_meta(bot_id text not null');
+      expect(canonical(emittedMeta[0]!)).toContain('primary key(bot_id,key)');
+    },
   );
 
-  it('adds bot_id, prefixes the keys, and renames meta to memory_meta', () => {
-    const emittedItems = createTableSql(memoryItems, 'postgres');
-    expectsSameStructure(emittedItems[0]!, extractPgTable(pgMemory, 'memory_items'));
-    expect(canonical(emittedItems[0]!)).toContain('create table memory_items(bot_id text not null');
-    expect(canonical(emittedItems[0]!)).toContain('primary key(bot_id,id)');
-
-    const emittedMeta = createTableSql(memoryMeta, 'postgres');
-    expectsSameStructure(emittedMeta[0]!, extractPgTable(pgMemory, 'memory_meta'));
-    expect(canonical(emittedMeta[0]!)).toContain('create table memory_meta(bot_id text not null');
-    expect(canonical(emittedMeta[0]!)).toContain('primary key(bot_id,key)');
-  });
-
-  it('prefixes both memory indexes with bot_id', () => {
+  it.runIf(hasPostgresBaseline)('prefixes both memory indexes with bot_id', () => {
+    const pgMemory = readPgMemory();
     const statements = createTableSql(memoryItems, 'postgres');
     expect(canonical(statements[1]!)).toBe(canonical(extractPgIndex(pgMemory, 'memory_active')));
     expect(canonical(statements[2]!)).toBe(
@@ -377,25 +392,29 @@ describe('real baseline: PostgreSQL memory schema', () => {
 });
 
 describe('real baseline: PostgreSQL messages_search', () => {
-  const pgSearch = readFileSync(
-    path.join(repoRoot, 'apps/team-server/postgres-adapter/migrations/main/0002_search.sql'),
-    'utf8',
-  );
+  const readPgSearch = (): string =>
+    readFileSync(path.join(PG_MIGRATIONS_DIR, 'main/0002_search.sql'), 'utf8');
 
-  it('is PostgreSQL-only and matches the TSVECTOR generated column + GIN index', () => {
-    expect(createTableSql(messagesSearch, 'sqlite')).toEqual([]);
-    const statements = createTableSql(messagesSearch, 'postgres');
-    expect(canonical(statements[0]!)).toBe(canonical(extractPgTable(pgSearch, 'messages_search')));
-    expect(canonical(statements[0]!)).toContain(
-      "tsv tsvector generated always as(to_tsvector('simple'::regconfig,segmented_text))stored",
-    );
-    expect(canonical(statements[1]!)).toBe(
-      canonical(extractPgIndex(pgSearch, 'messages_search_tsv')),
-    );
-    expect(canonical(statements[2]!)).toBe(
-      canonical(extractPgIndex(pgSearch, 'messages_search_conversation')),
-    );
-  });
+  it.runIf(hasPostgresBaseline)(
+    'is PostgreSQL-only and matches the TSVECTOR generated column + GIN index',
+    () => {
+      const pgSearch = readPgSearch();
+      expect(createTableSql(messagesSearch, 'sqlite')).toEqual([]);
+      const statements = createTableSql(messagesSearch, 'postgres');
+      expect(canonical(statements[0]!)).toBe(
+        canonical(extractPgTable(pgSearch, 'messages_search')),
+      );
+      expect(canonical(statements[0]!)).toContain(
+        "tsv tsvector generated always as(to_tsvector('simple'::regconfig,segmented_text))stored",
+      );
+      expect(canonical(statements[1]!)).toBe(
+        canonical(extractPgIndex(pgSearch, 'messages_search_tsv')),
+      );
+      expect(canonical(statements[2]!)).toBe(
+        canonical(extractPgIndex(pgSearch, 'messages_search_conversation')),
+      );
+    },
+  );
 
   it('keeps a schema with only this table empty on SQLite', () => {
     expect(createSchemaSql([messagesSearch], 'sqlite')).toBe('');

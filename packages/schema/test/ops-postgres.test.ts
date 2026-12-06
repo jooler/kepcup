@@ -237,7 +237,9 @@ describe('real PostgreSQL: addColumn / dropColumn / renameColumn / renameTable /
       const constraints = await db.query(
         `select c.contype from pg_constraint c
            join pg_class t on c.conrelid = t.oid
-          where t.relname = 'widgets' order by c.contype`,
+           join pg_namespace n on t.relnamespace = n.oid
+          where n.nspname = current_schema() and t.relname = 'widgets'
+          order by c.contype`,
       );
       expect(constraints.rows.map((row) => row.contype).sort()).toEqual(['f', 'p', 'u']);
 

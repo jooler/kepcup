@@ -2673,7 +2673,7 @@
 - 阶段：Plan A S3（核心双数据库，2026-12-06）
 - 是否阻塞：否（公开 CI 全绿；PG/team 取证在私有仓）
 - 问题：S3 把单一逻辑 schema（`packages/core/schema/model.ts`）、不可变 spec（`migrations-src/**`）、生成器、parity 与冻结清单接成长期工作流，但仓库边界决定了以下事实与设计文档的“全量双方言 parity”不完全一致：
-  1. **公开 CI 不跑 PostgreSQL parity**：PostgreSQL adapter 与迁移在闭源 `apps/team-server`；公开 checkout 无基线、无 `pg` 驱动。公开 CI 只跑 `schema:typecheck` / `schema:generate:check` / `schema:parity`（SQLite 4 store）；PG 自动 `SKIP` 且不失败。PG parity 在私有仓 CI / 本地真库执行（`--require-pg` 可强制失败）。
+  1. **公开 CI 不跑 PostgreSQL parity**：PostgreSQL adapter 与迁移在闭源 `apps/team-server`；公开 checkout 无基线、无 `pg` 驱动。公开 CI 只跑 `schema:typecheck` / `schema:generate:check` / `schema:parity`（SQLite 4 store）；PG 自动 `SKIP` 且不失败。PG parity 在挂载私有 clone 的环境（本地真库）执行（`--require-pg` 可强制失败）。
   2. **team 的生成与冻结在私有仓**：`team` schema、spec、`frozen-migrations.json` 与 team parity 属 S4，不进入公开仓；公开仓只保留 `packages/schema/scripts/lib/targets.mjs` 的路径扩展点与“目录不存在则跳过”的规则。
   3. **`migrations-src` 当前无真实 spec**：工作流已可运行但没有业务迁移输入；启动版本为 SQLite main 0091 / runs 0019 / memory 0007、PG main 0003 / runs 0002 / memory 0004。空输入时 `--check` 仍校验 114 个历史哈希并扫描孤儿，首次真实改表从上述版本开始。
   4. **`memory_search` 的 FK 是 raw 降级点**：emitter 尚不支持“scope 表被声明式 FK 引用”，`memory_items(bot_id,id)` 的复合 FK 用 PostgreSQL `ALTER TABLE … ADD FOREIGN KEY` raw 补齐。模型里的表/列/索引仍完整，只有这一条约束是 raw；未来扩展 scope + FK 后可收回。
