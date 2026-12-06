@@ -44,11 +44,15 @@
   });
 
   // 增强镜像在后台导入，不挡默认沙箱。设置页开着时隔几秒重探，导入完成徽章自己变。
+  // 只轮询 Linux 的 Podman 后端：`instance_missing` 也被 macOS 的「Lima 虚拟机未创建」
+  // 复用，而 probe=true 会重跑默认后端的完整自检，不该为一个后台导入每 4 秒跑一次。
+  // 轮询用 probe=false：导入完成后 core 会 invalidate 并重新探测，下一次读到的就是新结论。
   // 计数放在 effect 外，避免每次刷新把上限清零后一直轮询。
   let enhancedPolls = 0;
   $effect(() => {
     const enhanced = status?.enhanced;
     if (enhanced == null || enhanced.available || enhanced.state !== 'instance_missing') return;
+    if (enhanced.backend !== 'podman') return;
     if (enhancedPolls >= 90) return;
     const timer = setInterval(() => {
       enhancedPolls += 1;
@@ -56,7 +60,7 @@
         clearInterval(timer);
         return;
       }
-      void settingsStore.refreshSandbox(true);
+      void settingsStore.refreshSandbox(false);
     }, 4_000);
     return () => clearInterval(timer);
   });

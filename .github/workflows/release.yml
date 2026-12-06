@@ -4,7 +4,7 @@
 # X.Y.Z 对应的 tag vX.Y.Z 还不存在时才构建并发布——日常推 main（没改版本号）只跑 CI，
 # 不发版；0.0.0 与预发布版本（带 -）永不发布。
 #
-# 流程：prepare（判定版本）→ rootfs（Windows 包要的 WSL rootfs）→ build（五个平台 job，
+# 流程：prepare（判定版本）→ rootfs（Windows / Linux 发行包共用的增强沙箱 rootfs）→ build（五个平台 job，
 # 一律 --publish never，见 BR-P13-003）→ linux-rpm（AlmaLinux 9 容器，RHEL 9/10
 # x86_64+aarch64）→ linux-rpm-verify（RHEL 9/10 实装验证）→ linux-flatpak /
 # linux-snap（x64+arm64）→ server（headless 服务端 tar.gz，D102）→ publish（合并
@@ -77,9 +77,10 @@ jobs:
             fi
           fi
 
-  # rootfs.tar 双架构产物是 Windows 安装包的一部分（P12 CI 产出方案接线，P13 落地）。
+  # rootfs.tar 双架构产物同时供 Windows 私有发行版与 Linux 增强沙箱镜像使用
+  # （P12 CI 产出方案接线，P13 落地；Linux 的 AppImage/deb/rpm/flatpak/snap 都消费它）。
   rootfs:
-    name: WSL rootfs (Debian 12, Windows x64 + arm64)
+    name: WSL/Podman rootfs (Debian 12, x64 + arm64)
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-24.04
@@ -143,8 +144,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
+      # Windows 私有发行版与 Linux Podman 镜像共用这份 rootfs；缺了 dist.mjs 会在
+      # runner 上自建（要求 docker），Linux 的 rpm job 容器里没有 docker，必须用预构建产物。
       - uses: actions/download-artifact@v7
-        if: matrix.platform == 'win'
+        if: matrix.platform == 'win' || matrix.platform == 'linux'
         with:
           name: wsl-rootfs
           path: apps/desktop/resources/wsl
@@ -399,7 +402,7 @@ jobs:
   # scripts/release/rebuild-es-git.sh 从同一 tag 源码重建（Alma 9 的 glibc 2.34）。
   linux-rpm:
     name: RPM (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, rootfs]
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -447,6 +450,12 @@ jobs:
       - name: Rebuild es-git against RHEL 9 glibc
         run: bash scripts/release/rebuild-es-git.sh
       - run: pnpm -r build
+      # 增强沙箱 rootfs 用 rootfs job 的预构建产物：AlmaLinux 容器里没有 docker，
+      # 缺产物时 dist.mjs 的自建路径会让整个 rpm 构建失败。
+      - uses: actions/download-artifact@v7
+        with:
+          name: wsl-rootfs
+          path: apps/desktop/resources/wsl
       - name: Build RPM
         working-directory: apps/desktop
         env:
@@ -534,7 +543,7 @@ jobs:
   # 只作为 GitHub Release 资产分发（不上 Flathub，原因见 docs/dev/06-release.md）。
   linux-flatpak:
     name: Flatpak (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, rootfs]
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -557,6 +566,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
+      # 增强沙箱 rootfs：与 Windows 共用同一份预构建产物，避免 dist.mjs 在 runner 上重建。
+      - uses: actions/download-artifact@v7
+        with:
+          name: wsl-rootfs
+          path: apps/desktop/resources/wsl
       - name: Install Flatpak tooling
         run: |
           sudo apt-get update
@@ -595,7 +609,7 @@ jobs:
   # 不再先拷贝 snap/gui/。electron-builder 26 的 core24 目标正是这种布局。
   linux-snap:
     name: Snap (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, rootfs]
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
@@ -618,6 +632,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
+      # 增强沙箱 rootfs：与 Windows 共用同一份预构建产物，避免 dist.mjs 在 runner 上重建。
+      - uses: actions/download-artifact@v7
+        with:
+          name: wsl-rootfs
+          path: apps/desktop/resources/wsl
       - name: Install snapcraft
         run: |
           sudo snap wait system seed.loaded || true

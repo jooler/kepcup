@@ -332,3 +332,65 @@ describe('PodmanSandboxBackend exec 请求构造', () => {
     expect(argv).toContain('-w');
   });
 });
+
+describe('ContainerSandboxBackend probe 缓存', () => {
+  function imageBackend(state: { present: boolean }): {
+    backend: PodmanSandboxBackend;
+    imageChecks: () => number;
+  } {
+    let imageChecks = 0;
+    const runner: CliRunner = {
+      async run(argv) {
+        if (argv[0] === 'podman' && argv[1] === '--version') {
+          return {
+            exitCode: 0,
+            stdout: Buffer.from('podman version 5.0.0'),
+            stderr: Buffer.alloc(0),
+          };
+        }
+        if (argv[0] === 'podman' && argv[1] === 'image') {
+          imageChecks += 1;
+          return {
+            exitCode: state.present ? 0 : 1,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+          };
+        }
+        throw new Error(`unexpected argv: ${argv.join(' ')}`);
+      },
+    };
+    const backend = new PodmanSandboxBackend({
+      logger,
+      platform: 'linux',
+      registration: { registeredWindowsPaths: async () => [] },
+      dataHome: path.join(homedir(), 'kepcup-container-test', '.kepcup'),
+      runner,
+    });
+    return { backend, imageChecks: () => imageChecks };
+  }
+
+  it('invalidate 后下一次 probe 重新检测（后台镜像导入完成后的缓存失效）', async () => {
+    const image = { present: false };
+    const { backend, imageChecks } = imageBackend(image);
+
+    expect((await backend.probe()).available).toBe(false);
+    expect((await backend.probe()).available).toBe(false);
+    // 第二次命中缓存：设置页轮询 probe=false 时不应反复启动 podman。
+    expect(imageChecks()).toBe(1);
+
+    image.present = true;
+    expect((await backend.probe()).available).toBe(false);
+    backend.invalidate();
+    expect((await backend.probe()).available).toBe(true);
+    expect(imageChecks()).toBe(2);
+  });
+
+  it('probe(force) 跳过缓存', async () => {
+    const image = { present: false };
+    const { backend, imageChecks } = imageBackend(image);
+    expect((await backend.probe()).available).toBe(false);
+    image.present = true;
+    expect((await backend.probe(true)).available).toBe(true);
+    expect(imageChecks()).toBe(2);
+  });
+});

@@ -19,8 +19,8 @@ import {
  *   pnpm dist --linux --arm64      # Linux（CI）
  *
  * 步骤：
- *  0. Windows 目标的 WSL rootfs 自检（缺失时默认自建，启动 build-rootfs.sh
- *     的对应架构；KEPCUP_DIST_SKIP_ROOTFS=1 可跳过）；
+ *  0. Windows / Linux 目标共用的增强沙箱 rootfs 自检（缺失时默认自建，启动
+ *     build-rootfs.sh 的对应架构；KEPCUP_DIST_SKIP_ROOTFS=1 可跳过）；
  *  1. electron-vite build（KEPCUP_PACKAGE_BUILD=1 →
  *     __KEPCUP_TEST_HOOKS__=false，见 electron.vite.config.ts）；
  *  2. 用 esbuild 把 @kepcup/core（dist）整体并进 out/main/core-entry/index.js，
@@ -75,7 +75,7 @@ function runPackageBin(packageName, binRelative, args, env = {}) {
 /**
  * 0. Windows 私有发行版与 Linux Podman 镜像共用的 rootfs（P12/P13）。
  *
- *    CI：rootfs job 先产双架构（见 release.yml）；win/linux build job 直接消费。
+ *    CI：rootfs job 先产双架构（见 release.yml）；win/linux 各发行 job 直接消费。
  *    本地：electron-builder 从 `resources/wsl/${arch}` 取子目录，缺了才会走
  *    pack 钩子的警告与非阻塞路径——为了让本地 `pnpm dist --win` / `--linux`
  *    出的包也开箱可用，这里默认自建缺失架构的 rootfs（`bash

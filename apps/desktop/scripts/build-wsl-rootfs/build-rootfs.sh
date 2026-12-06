@@ -6,10 +6,11 @@
 # **CI 产物优先，本机重跑只作开发用途**：产物为按架构分目录的
 #   apps/desktop/resources/wsl/x64/rootfs.tar + rootfs-manifest.json
 #   apps/desktop/resources/wsl/arm64/rootfs.tar + rootfs-manifest.json
-# （版本与 sha256 记录）。随 Windows 安装包按架构分发（electron-builder 的
-# extraResources `from: resources/wsl/${arch}` 每个 pack pass 只取匹配架构的
-# 子目录）；setup.ts 在导入时按宿主 WSL2 内核架构校验存在性。dist.mjs 在
-# Windows 本地打包缺产物时默认自建（可用 KEPCUP_DIST_SKIP_ROOTFS=1 跳过）。
+# （版本与 sha256 记录）。随 Windows 安装包与 Linux 增强沙箱镜像按架构分发
+# （electron-builder 的 extraResources `from: resources/wsl/${arch}` 每个 pack pass
+# 只取匹配架构的子目录）；setup.ts 在导入时按宿主 WSL2 内核架构校验存在性，
+# Linux 的 Podman 后端也从同一产物导入镜像。dist.mjs 在 Windows / Linux 本地
+# 打包缺产物时默认自建（可用 KEPCUP_DIST_SKIP_ROOTFS=1 跳过）。
 #
 # 裁决（记录于 PROGRESS.md P12）：基础发行版选 **Debian 12 slim（glibc）**
 # 而非 Alpine——srt 的 Linux 路径依赖 bubblewrap+socat（apt 直装），P06 的

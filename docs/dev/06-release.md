@@ -121,7 +121,7 @@ MSIX 不需要代码签名证书：Partner Center 接受未签名的 `.msix`，�
 `.github/workflows/release.yml`：
 
 1. **prepare**：读版本号，判定是否发布（见上文）。
-2. **rootfs**：构建 Windows 包里的 WSL rootfs（P12/P13）——x64 + arm64 双架构（arm64 走 `docker/setup-qemu-action`），产物按架构落 `apps/desktop/resources/wsl/{x64,arm64}/`，由 win build job 经 artifact 消费；electron-builder `from: resources/wsl/${arch}` 保证合并 NSIS 的每个架构负载只带匹配的 rootfs。本地 `pnpm dist --win` 缺产物时默认自建（`scripts/dist.mjs` 步骤 0；`KEPCUP_DIST_SKIP_ROOTFS=1` 跳过）。
+2. **rootfs**：构建 Windows 私有发行版与 Linux 增强沙箱共用的 rootfs（P12/P13）——x64 + arm64 双架构（arm64 走 `docker/setup-qemu-action`），产物按架构落 `apps/desktop/resources/wsl/{x64,arm64}/`，由 win / linux 各发行 job 经 artifact 消费（Linux 的 AppImage/deb/rpm/flatpak/snap 都从 `resources/wsl/${arch}` 取件；rpm job 的 AlmaLinux 容器里没有 docker，必须用预构建产物）；electron-builder `from: resources/wsl/${arch}` 保证每个架构负载只带匹配的 rootfs。本地 `pnpm dist --win` / `--linux` 缺产物时默认自建（`scripts/dist.mjs` 步骤 0；`KEPCUP_DIST_SKIP_ROOTFS=1` 跳过）。
 3. **build**（5 个 job，统一 `--publish never`，只出文件）：
    - `macos-latest`（arm64）和 `macos-15-intel`（x64）：dmg + zip，签名 + 公证。
    - `windows-latest`：`--x64 --arm64` 在同一次构建里出合并的 NSIS 安装包和唯一的 `latest.yml`（分开构建的话，两个 `latest.yml` 会互相覆盖）。配了商店变量时再单独构建一次 x64 MSIX（`.msix`，不签名；用 Windows 证书签会因为发布者和商店身份不符而失败），输出到 `release-store/`，并跑 `Verify store MSIX` 校验包内身份/版本/架构/资产（见「Microsoft Store」）。
