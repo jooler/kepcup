@@ -6,7 +6,7 @@ Bot 通过**无障碍树优先、截屏与键鼠兜底**读取并操作本机原
 
 > ## 实现修订（2026-11-10）：只保留 CuaDriver
 >
-> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.73.0），不再自行实现；
+> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.73.1），不再自行实现；
 > 后续跟随上游版本更新适配。自研 macOS Swift helper、vendored orca 原生层、
 > native / desktop-script provider 及其构建/打包链路已删除。CuaDriver 不能满足的
 > 原设计要求按下表妥协（本表与 [docs/dev/DEVIATIONS.md](../dev/DEVIATIONS.md)
@@ -193,7 +193,8 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 ## 9 三端启用（2026-11-26 修订）
 
 用户确认启用 CuaDriver 的全平台能力，驱动产物随发行版安装包分发。上游同一 tag
-（`cua-driver-rs-v0.46.1`，2026-12-04 起为 `cua-driver-rs-v0.73.0`）分发三端资产；
+（`cua-driver-rs-v0.46.1`，2026-12-04 起为 `cua-driver-rs-v0.73.0`，2026-12-06 起为
+`cua-driver-rs-v0.73.1`）分发三端资产；
 KepCup 侧改动集中在 provider 门控、分发链路与权限面板状态源，core / preload /
 host-capabilities 本就平台盲，零改动。
 
@@ -214,7 +215,7 @@ host-capabilities 本就平台盲，零改动。
   字节语义）；能力合成传真实 `process.platform`；`pasteText` 弦按平台（darwin
   `cmd+v`，其余 `ctrl+v`）。
 - **分发**：lock 新增 `win-x64|arm64` / `linux-x64|arm64` 四条目（同版本 0.46.1；
-  2026-12-04 升版 0.73.0，六个资产同批更新，资产名与目录形态未变）；
+  2026-12-04 升版 0.73.0、2026-12-06 升版 0.73.1，六个资产同批更新，资产名与目录形态未变）；
   `fetch-cua-driver.mjs` 支持 `--os` + zip 解包（win 用 PowerShell
   Expand-Archive；MSYS tar 需 `--force-local`、用 cwd 替代 `-C`）；`dist.mjs` 按
   `--win/--linux` 目标 fetch；`electron-builder.yml` win/linux 平台块加
@@ -296,3 +297,28 @@ host-capabilities 本就平台盲，零改动。
 - **协议版本**：上游 SDK 的 daemon contract version 0.8.0 → 0.9.0（新 CLI 会拒绝连旧
   daemon）。KepCup 是原始 JSON-line 客户端、不校验该版本；双版本 daemon 同帧实测均正常。
   升级路径安全：新二进制 `stop --socket` 能关掉旧 daemon（实测 exit 0、socket 清理干净）。
+
+### 9.5 升版 0.73.1（2026-12-06）
+
+0.73.0 → 0.73.1（patch）。结论：**纯补丁升级，适配层零改动**，只回填 lock 与文档。
+
+- **上游 release**：`cua-driver-rs-v0.73.1`（2026-12-05T00:29Z）。GitHub 仍标
+  `prerelease: true` 是上游 monorepo 惯例（说明写明 SemVer 即稳定版）；npm
+  `@trycua/cua-driver` 的 dist-tag `latest` = 0.73.1。唯一变更是 macOS `launch_app` 为
+  启动的应用显式构造用户环境（`HOME` / `USER` / `LOGNAME` / `SHELL` / `PATH` / `TMPDIR` /
+  locale，PR #9196），避免 driver 以私有 `HOME` 运行时被启动的应用（如 Safari）把用户数据
+  写到 driver 的私有目录。KepCup 适配层不调用 `launch_app`，工具面 / 输出结构 / 错误码零变化。
+- **资产与 lock**：六个平台资产名与 sha256 与官方 `SHA256SUMS` 一致（darwin-arm64
+  `6db284…`、darwin-x64 `88f4d8…`、win-x64 `e6108a…`、win-arm64 `a2863f…`、linux-x64
+  `b87f1b…`、linux-arm64 `d09120…`）；`--record` 回填 files；`LICENSE.md` 未变，
+  `licenseSha256` 不动。darwin 仍是 universal `CuaDriver.app`（TeamIdentifier
+  `YCK386LBJ7`、CFBundleShortVersionString 0.73.1、`codesign --verify --strict` 通过）；
+  win / linux 运行时根文件集合与 0.73.0 相同。
+- **契约**：上游 tag diff 只涉及 `libs/cua-driver/rust/crates/platform-macos/src/apps/`
+  （`launch_env.rs` 新增、`nsworkspace.rs` / `mod.rs` 接线）；14 个在用工具 `describe` 与
+  `list-tools` 输出与 0.73.0 逐字节一致。
+- **验证**：desktop computer 定向 159 passed / 1 skipped；live 真机闭环（0.73.1 二进制）
+  通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）
+  → 再观测；desktop typecheck 0 error（svelte-check 仅既有 warning）。
+- **未做**：win / linux 真机（无环境）；打包产物签名 / 公证链复核（release.yml 守卫未变，
+  未本地跑 dist）。
