@@ -176,7 +176,7 @@ CREATE TABLE composer_drafts (
 ### 4.5 更新管道
 
 - 客户端在编辑器 `update` 后 200ms 防抖，发送整份 doc 快照 + `baseVersion`；服务端接受后 version+1，广播 `collab.draftChanged {conversationId, draft}`。
-- **IME 保护**：`compositionstart` 到 `compositionend` 期间不发送文本更新（避免把拼音中间态广播给其他人），`compositionend` 后立即冲刷一次；光标位置仍可更新。
+- **IME 保护**：`compositionstart` 到 `compositionend` 期间不发送文本更新（避免把拼音中间态广播给其他人），`compositionend` 后立即冲刷一次；光标位置仍可更新。渲染端只在快照 `revision` 推进时写回编辑器：组合结束的重跑不会拿 store 里的旧快照（如发送清空后的空文档）覆盖刚上屏的拼音；本机有未确认编辑时以本地为准，等服务端确认推送。
 - 服务端按会话合流广播：最小间隔 300ms，保留最新快照；单份序列化 >64KB 时降到 1s，>128KB 时降到 2s（延迟档位变化会重排定时器）。
 - 上限：`COLLAB_DRAFT_MAX_BYTES = 256KB`（整份 doc + mentions + reply + attachments 的序列化字节数，低于 512KB 的 RPC 帧上限，给 JSON-RPC 包装留余量）；超限返回 `INVALID_INPUT`，客户端提示「草稿过大」并保留本地内容。
 - `DRAFT_STALE` 处理：客户端重新 `get` 最新草稿；若本地有未同步文本，放入恢复缓冲并提示「你的内容与最新草稿冲突，已保留本地副本」，由用户选择「恢复我的内容」（claim + 覆盖）或丢弃。
