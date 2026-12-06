@@ -678,8 +678,6 @@ export function mapProviderError(error: unknown): AppError {
   if (
     lower.includes('econnrefused') ||
     lower.includes('fetch failed') ||
-    lower.includes('connection error') ||
-    lower.includes('bad port') ||
     lower.includes('enotfound') ||
     lower.includes('etimedout') ||
     lower.includes('aborted') ||

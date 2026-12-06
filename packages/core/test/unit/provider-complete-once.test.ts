@@ -212,11 +212,17 @@ describe('ProvidersService.completeOnce', () => {
     }
   });
 
-  it('maps a connection failure to PROVIDER_UNREACHABLE', async () => {
+  it('maps a generic connection failure to PROVIDER_UNAVAILABLE (chat semantics)', async () => {
+    // pi wraps a refused/bad-port connect as "Connection error." — the shared
+    // mapProviderError deliberately keeps that generic text as UNAVAILABLE
+    // (chat parity: settings-providers / media-service tests). Only the
+    // explicit ECONNREFUSED / fetch-failed / ENOTFOUND / ETIMEDOUT strings are
+    // UNREACHABLE, and the completeOnce timeout is mapped separately.
     const error = await makeService('http://127.0.0.1:1/v1')
       .completeOnce({ provider: 'mock', model: 'mock-chat', timeoutMs: 2_000 })
-      .catch((caught: unknown) => caught as { code?: string });
-    expect(error).toMatchObject({ code: 'PROVIDER_UNREACHABLE' });
+      .catch((caught: unknown) => caught as { code?: string; message?: string });
+    expect(error).toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+    expect(error.message ?? '').not.toContain(FAKE_KEY);
   });
 
   it('unknown provider/model answers NOT_FOUND without touching the network', async () => {
