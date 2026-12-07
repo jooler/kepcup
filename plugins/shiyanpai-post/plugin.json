@@ -3,7 +3,7 @@
   "id": "io.kepcup/shiyanpai-post",
   "name": "实研派投稿",
   "icon": "icon.svg",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "让 Bot 把图文帖投稿到实研派后台（admin.shiypai.com）：标题、简介、封面、Markdown 正文与标签。每个条目独立 API token 与默认作者/站点，API token 只保存在本机钥匙串。",
   "usage": "启用后还需要添加投稿条目：在扩展中心 → 已安装 → 实研派投稿 →「管理」添加条目，填写名称、备注、API token、默认发布用户；再到 Bot 详情展开插件卡片勾选该条目。每个条目可单独配置默认站点、标签、封面与正文。",
   "author": {
@@ -12,7 +12,7 @@
   },
   "homepage": "https://shiypai.com",
   "engines": {
-    "kepcup": ">=0.7.0"
+    "kepcup": ">=0.6.14"
   },
   "platforms": ["darwin", "win32", "linux"],
   "instances": ["mcp"],
@@ -51,25 +51,22 @@
             "key": "publishSite",
             "type": "string",
             "title": "默认站点",
-            "description": "不指定时投到哪个站点：首页或市集。切换站点会换标签组。",
-            "required": false,
-            "options": ["首页", "市集"]
+            "description": "不指定时投到哪个站点：填「首页」或「市集」。Bot 也可以覆盖。",
+            "required": false
           },
           {
             "key": "defaultTitle",
             "type": "string",
             "title": "默认标题",
             "description": "可选。Bot 没有提供标题时使用，最多 255 字。",
-            "required": false,
-            "maxLength": 255
+            "required": false
           },
           {
             "key": "defaultSummary",
             "type": "string",
             "title": "默认简介",
             "description": "可选。Bot 没有提供简介时使用，最多 100 字。",
-            "required": false,
-            "maxLength": 100
+            "required": false
           },
           {
             "key": "defaultCover",
@@ -89,10 +86,8 @@
             "key": "defaultContentMarkdown",
             "type": "string",
             "title": "默认正文",
-            "description": "可选。Markdown 正文模板（最多 8K 字符）；Bot 没有提供正文时使用。",
-            "required": false,
-            "maxLength": 8192,
-            "multiline": true
+            "description": "可选。单行 Markdown 正文模板；建议不超过 8K 字符，长正文请让 Bot 在投稿时提供。",
+            "required": false
           }
         ]
       }

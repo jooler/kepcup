@@ -21,7 +21,7 @@ import {
 } from './lib.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.1.3';
+const SERVER_VERSION = '0.1.4';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
