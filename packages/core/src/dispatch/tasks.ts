@@ -2288,6 +2288,9 @@ export class TaskHost implements TaskToolFacade {
       title: task.taskTitle ?? '',
       state: taskState(task.status),
       status: task.status,
+      // D153: run-level projection only — card / wake suppression is the
+      // runtime phase's work; the field must still be on every TaskView.
+      background: task.background === true,
       // 执行器模型 ref：run 行的 model（启动后落库）优先，排队中的任务回退
       // Bot 当前模型 ref（taskModelRef）。外部 Agent bot 的 ref 形如
       // `agent:{id}/…`（渲染层查不到已配置厂商，跳过预检）；bot 未配模型时

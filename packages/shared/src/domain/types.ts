@@ -2416,6 +2416,13 @@ export const runSchema = z.object({
   loopType: loopTypeSchema,
   status: runStatusSchema,
   triggerReason: triggerReasonSchema.nullable(),
+  /**
+   * D153: a run the host / the bot marked as a background transaction. Its
+   * process and output stay out of the user-facing conversation; only explicit
+   * escalation (`send_message` / `ask_user` / approvals) reaches the user.
+   * Input may omit it (old payloads); parsed output is always a boolean.
+   */
+  background: z.boolean().default(false),
   triggerMessageIds: z.array(z.string()),
   provider: z.string().nullable(),
   model: z.string().nullable(),
@@ -4351,6 +4358,12 @@ export const taskViewSchema = z.object({
   title: z.string(),
   state: taskStateSchema,
   status: runStatusSchema,
+  /**
+   * D153: the task is a background transaction — no card, no status line, no
+   * settlement report in the conversation; still listed in the task tab.
+   * Input may omit it; parsed output is always a boolean.
+   */
+  background: z.boolean().default(false),
   writes: z.boolean(),
   /** D123: declared write-domain globs (null = whole cwd / not a write task). */
   writeDomains: z.array(z.string()).nullable().default(null),

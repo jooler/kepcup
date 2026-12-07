@@ -2354,6 +2354,8 @@ export class Orchestrator {
         botId: original.botId,
         messages: parts.flatMap((part) => part.messages),
         reason: (original.triggerReason ?? 'direct') as TriggerBatch['reason'],
+        // D153: a retried background turn stays background (I7).
+        background: original.background === true,
         parts,
         // 审查 L6: tasks the failed turn already started are not started again.
         retryOf: original.id,
@@ -2422,11 +2424,17 @@ export class Orchestrator {
   ): Promise<void> {
     if (entries.length === 0) return;
     let episode: { id: string; hop: number } | null = null;
+    // D153: wake in the background only when every settling task is background
+    // (a mixed batch stays foreground — the user-facing result must not be swallowed).
+    let background = true;
     for (const entry of entries) {
       const task = entry.taskId !== null ? await this.#deps.runs.get(entry.taskId) : null;
-      const origin = task?.originRunId != null ? await this.#deps.runs.get(task.originRunId) : null;
-      episode = origin !== null ? await this.#episodes.bindingOfRun(origin.id) : null;
-      if (episode !== null) break;
+      if (task?.background !== true) background = false;
+      if (episode === null) {
+        const origin =
+          task?.originRunId != null ? await this.#deps.runs.get(task.originRunId) : null;
+        episode = origin !== null ? await this.#episodes.bindingOfRun(origin.id) : null;
+      }
     }
     await this.#mailboxes.for(botId, conversationId).deliver({
       conversationId,
@@ -2434,6 +2442,7 @@ export class Orchestrator {
       messages: [...entries],
       reason: 'task',
       ...(episode !== null ? { episode } : {}),
+      ...(background ? { background: true } : {}),
     });
   }
 
@@ -2544,29 +2553,32 @@ export class Orchestrator {
       settingResolved?: SettingCardResolved;
       /** 62.11 C13：触发归属主体（监看提醒 = 监看归属）；缺省 = 现状（无显式归属）。 */
       ownerPrincipalId?: string | null;
+      /** D153: the event starts a background transaction (silent towards the user). */
+      background?: boolean;
     } = {},
   ): Promise<void> {
     const conversation = await this.#deps.conversations.get(conversationId);
     const bot = await this.#deps.bots.get(botId);
+    const background = options.background === true;
     // 拒投不留痕会让「结算了但用户永远看不到」这类断链无从排查（委派结果
     // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。
     if (!conversation || conversation.readOnly) {
       this.#deps.logger.warn(
-        { botId, conversationId, event, readOnly: conversation?.readOnly ?? null },
+        { botId, conversationId, event, background, readOnly: conversation?.readOnly ?? null },
         'event delivery refused: conversation missing or read-only',
       );
       return;
     }
     if (!bot || bot.status !== 'active') {
       this.#deps.logger.warn(
-        { botId, conversationId, event, botStatus: bot?.status ?? null },
+        { botId, conversationId, event, background, botStatus: bot?.status ?? null },
         'event delivery refused: bot missing or inactive',
       );
       return;
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       this.#deps.logger.warn(
-        { botId, conversationId, event },
+        { botId, conversationId, event, background },
         'event delivery refused: bot is not a member',
       );
       return;
@@ -2595,6 +2607,8 @@ export class Orchestrator {
           ...(options.ownerPrincipalId != null
             ? { ownerPrincipalId: options.ownerPrincipalId }
             : {}),
+          // D153: only a background event writes the flag (old payloads stay foreground).
+          ...(background ? { background: true } : {}),
         },
         runAfter: endAt,
       });
@@ -2604,7 +2618,9 @@ export class Orchestrator {
       );
       return;
     }
-    await this.#deliverEventMessage(botId, conversationId, event, message);
+    await this.#deliverEventMessage(botId, conversationId, event, message, {
+      ...(background ? { background: true } : {}),
+    });
   }
 
   /**
@@ -2618,6 +2634,7 @@ export class Orchestrator {
       messageId?: unknown;
       event?: unknown;
       ownerPrincipalId?: unknown;
+      background?: unknown;
     };
     if (typeof payload.messageId !== 'string' || typeof payload.event !== 'string') {
       this.#deps.logger.warn({ jobId: job.id }, 'event_delivery job with malformed payload');
@@ -2640,7 +2657,10 @@ export class Orchestrator {
       );
       return;
     }
-    await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message);
+    await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message, {
+      // D153: a flag parked with the job survives the quiet-hours detour.
+      ...(payload.background === true ? { background: true } : {}),
+    });
   }
 
   async #deliverEventMessage(
@@ -2648,7 +2668,7 @@ export class Orchestrator {
     conversationId: string,
     event: string,
     message: Message,
-    attribution: { ownerPrincipalId?: string | null } = {},
+    attribution: { ownerPrincipalId?: string | null; background?: boolean } = {},
   ): Promise<void> {
     // W7: a watch alert is its own trigger reason (the bot created the watch).
     const isWatch = event === WATCH_ALERT_EVENT;
@@ -2665,6 +2685,8 @@ export class Orchestrator {
       ...(attribution.ownerPrincipalId != null
         ? { principalId: attribution.ownerPrincipalId }
         : {}),
+      // D153: a host-initiated background transaction rides the batch as a run property.
+      ...(attribution.background === true ? { background: true } : {}),
     });
   }
 
@@ -3772,6 +3794,7 @@ export class Orchestrator {
       conversationId: batch.conversationId,
       loopType: 'turn',
       triggerReason: batch.reason,
+      background: batch.background === true,
       triggerMessageIds: batch.messages.map((m) => m.id),
       // Each source part keeps its reason / attributes for a retry (审查 L3).
       triggerParts: storedTriggerParts(batch),
@@ -3847,7 +3870,14 @@ export class Orchestrator {
       // (docs/dev/04-agent-runtime.md "各类 loop 的配置") — D71 delegations
       // (the user waits in A's conversation) and task results (the user asked
       // for them) included. A merged batch counts as user-facing if any part is.
-      priority: triggerParts(batch).some((part) => isUserFacingReason(part.reason)) ? 0 : 1,
+      // D153: a background batch is priority 1 — it must not compete with a
+      // user-facing reply for slot 0.
+      priority:
+        batch.background === true
+          ? 1
+          : triggerParts(batch).some((part) => isUserFacingReason(part.reason))
+            ? 0
+            : 1,
       provider: this.#providerForRef(await this.#turnModelRef(batch.botId)),
       key: this.#mailboxKey(batch.botId, batch.conversationId),
       // Lease waits of this run give the slot back (D75 审查 H2).

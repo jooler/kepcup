@@ -45,6 +45,12 @@ export interface TriggerBatch {
   messages: Message[];
   /** The turn's trigger reason (a merged batch: its most user-facing part's). */
   reason: TriggerReason;
+  /**
+   * D153: the batch is a background transaction (a host event or a background
+   * task's settlement). Background and foreground batches never share a turn;
+   * a merged batch is homogeneous (default false / absent = foreground).
+   */
+  background?: boolean;
   extraAttributes?: Record<string, string | number>;
   /**
    * Batches buffered while the previous turn ran, merged into this one on
@@ -166,6 +172,9 @@ function updateOnlyTodoOf(batch: TriggerBatch): string | null {
  *   still join an episode's turn.
  */
 export function canShareTurn(a: TriggerBatch, b: TriggerBatch): boolean {
+  // D153: background and foreground transactions never share a turn (merge,
+  // absorb or buffer alike) — a background turn must stay silent.
+  if ((a.background === true) !== (b.background === true)) return false;
   if (isDelegationBatch(a) || isDelegationBatch(b)) return false;
   if (isWorkbenchBatch(a) || isWorkbenchBatch(b)) {
     const todoId = updateOnlyTodoOf(a);
@@ -244,7 +253,9 @@ function takeShareable(
  * batch carrying the same message — an edit notice — holds the newer text,
  * 审查 M3). The turn's reason is the first user-facing part's (else the first
  * part's); the episode binding is the deepest one (callers only merge batches
- * that `canShareTurn`); the group-order hint is the latest one.
+ * that `canShareTurn`); the group-order hint is the latest one. D153: callers
+ * only merge same-kind batches, and the merged batch takes the first batch's
+ * `background` defensively.
  */
 export function mergeTriggerBatches(batches: TriggerBatch[]): TriggerBatch {
   const first = batches[0];
@@ -306,7 +317,7 @@ export function mergeTriggerBatches(batches: TriggerBatch[]): TriggerBatch {
 
 /** A batch made of `parts` (one part = a plain batch, no `parts` field). */
 function batchFromParts(
-  base: Pick<TriggerBatch, 'conversationId' | 'botId' | 'principalId'>,
+  base: Pick<TriggerBatch, 'conversationId' | 'botId' | 'principalId' | 'background'>,
   parts: TriggerPart[],
   reason: TriggerReason,
 ): TriggerBatch {
@@ -315,6 +326,7 @@ function batchFromParts(
     botId: base.botId,
     messages: parts.flatMap((part) => part.messages).sort((a, b) => a.seq - b.seq),
     reason,
+    ...(base.background === true ? { background: true } : {}),
     ...(base.principalId != null ? { principalId: base.principalId } : {}),
     ...(parts.length > 1 ? { parts } : {}),
     ...(parts.length === 1 && parts[0]?.extraAttributes !== undefined
@@ -328,6 +340,7 @@ function batchFromParts(
  * begins (审查 M3): edits made while it waited show their latest text,
  * recalled or deleted messages drop out (parts left empty go too). Keeps the
  * episode binding and the group-order hint; null = no trigger message is left.
+ * D153: the background flag survives the rebuild too.
  */
 export function refreshTriggerBatch(
   batch: TriggerBatch,

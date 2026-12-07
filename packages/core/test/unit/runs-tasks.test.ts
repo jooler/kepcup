@@ -68,6 +68,7 @@ describe('runs 任务字段', () => {
         originRunId: 'run_turn1',
         resultConsumedAt: null,
         awaitingInput: false,
+        background: false,
         continuedFromRunIds: ['run_prev'],
       });
       expect(runSchema.parse(task)).toEqual(task);
@@ -119,6 +120,28 @@ describe('runs 任务字段', () => {
         resultConsumedAt: null,
         awaitingInput: false,
       });
+    });
+  });
+
+  it('background：缺省 false，create / update / 映射往返（D153）', () => {
+    withRuns(async (runs, db) => {
+      const foreground = await createTask(runs);
+      expect(foreground.background).toBe(false);
+      const background = await createTask(runs, { background: true });
+      expect(background.background).toBe(true);
+      expect(runSchema.parse(background)).toEqual(background);
+
+      // update 可置位 / 清除；未触及的补丁保持原值。
+      expect((await runs.update(background.id, { background: false })).background).toBe(false);
+      expect((await runs.update(foreground.id, { background: true })).background).toBe(true);
+      expect((await runs.update(foreground.id, { summary: 'still background' })).background).toBe(
+        true,
+      );
+      expect((await runs.getOrThrow(foreground.id)).background).toBe(true);
+      const raw = db.prepare('select background from runs where id = ?').get(foreground.id) as {
+        background: number;
+      };
+      expect(raw.background).toBe(1);
     });
   });
 
@@ -253,6 +276,25 @@ describe('任务查询', () => {
       expect(await runs.listTasksByConversationsRecent([], 10)).toEqual([]);
       expect(await runs.listTasksByConversationsRecent(['conv_none'], 10)).toEqual([]);
       expect(outside.id).not.toBe(a1.id);
+    });
+  });
+
+  it('listActiveTaskBots 只算前台活跃任务，后台任务仍参与执行与对账（D153）', () => {
+    withRuns(async (runs) => {
+      const foreground = await createTask(runs);
+      await runs.update(foreground.id, { status: 'running' });
+      const background = await createTask(runs, { background: true });
+      await runs.update(background.id, { status: 'running' });
+      const done = await createTask(runs);
+      await runs.update(done.id, { status: 'completed' });
+
+      // 左栏徽标不因后台任务增加。
+      expect(await runs.listActiveTaskBots()).toEqual([{ taskId: foreground.id, botId: 'bot_x' }]);
+      // 静默不改变执行 / 对账：后台任务仍是未结算任务。
+      expect((await runs.listNonTerminalTasks()).map((r) => r.id)).toEqual([
+        foreground.id,
+        background.id,
+      ]);
     });
   });
 
