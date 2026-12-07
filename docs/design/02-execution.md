@@ -208,7 +208,7 @@ D56 的自动续接（30 分钟窗口直接回放 + 24 小时内轻量模型仲�
 | 系统层 | 对话轮版 `<platform_rules>` + 人设、画像、记忆、我的状态、对话类型 / 成员名片（项目组另注入负责人 / 成员规则与项目 wiki 主题）、workdir、workspace、Wiki 目录、Skills | 任务版 `<platform_rules>`，其余同源 |
 | 对话层 | 滚动摘要 + 最近消息，**含本 Bot 的私有任务条目**，按 `seq` 交错 | 滚动摘要 + 最近消息，**只含共享行**（不含任何任务的私有往返） |
 | 续接 / 任务段 | `<tasks>`：本对话进行中与排队中的任务（标题、状态、读写、派出时间、排队原因、等待用户输入、错误、可否注入；不含过程进度），确定性生成 | `continues_task_id` 时的 `<continuation>` |
-| 触发层 | 每个来源批一个 `<trigger reason="…">`；任务结果条目全文进触发段（硬顶 `TASK_TRIGGER_RESULT_MAX_CHARS`，超过给开头并说明报告全文在任务卡里） | `<task_brief>`：标题、`instruction`、`source_message_ids` 指向的**用户原消息原文**（附件与图片照触发批方式带入）、启动前收到的追加指令 |
+| 触发层 | 每个来源批一个 `<trigger reason="…">`；任务结果条目全文进触发段（硬顶 `TASK_TRIGGER_RESULT_MAX_CHARS`，超过给开头并说明报告全文在任务卡里）。D153：后台轮为 `<trigger reason="…" background="true">`，段末附宿主说明「用户看不到过程与最终回复，只有 `send_message` / `ask_user` 能让用户看到」 | `<task_brief>`：标题、`instruction`、`source_message_ids` 指向的**用户原消息原文**（附件与图片照触发批方式带入）、启动前收到的追加指令。D153：后台任务的简报换成后台版（不承诺进度可见、结果只交回后台轮、媒体不自动进对话，见 [66](66-bot-background-transactions.md)） |
 
 - **Bot 私有时间线**：Bot 与任务之间的往返（交代 / 追加 / 取消 / 提问 / 结果 / 失败）记为 `kind='task_event'`、带 `owner_bot_id` 的消息，只进 owner Bot 的上下文，不进用户可见流，也不进项目组里其他 Bot 的上下文；单聊即 UX，项目组即 GX，不另建列表。所有读路径按视角过滤，对话摘要只摘共享行（[30 §2.4](30-supervisor-and-tasks.md#24-上下文与输入bot-私有时间线)）。
 - 最近窗口里的任务条目与任务进度按 `TASK_EVENT_CONTEXT_MAX_CHARS` 截断，全文用 `get_messages_around` 取。

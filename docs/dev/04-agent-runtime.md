@@ -157,6 +157,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 
 - **对话轮的最终文本自动发送**：对话轮结束时，模型的最终文本作为一条 Bot 消息写入对话；为空（去除空白后）时不发送。**D147 P0（常驻）**：对话轮退出时把 `speech` 遥测写入结构化日志与 `run_steps`（`event:'speech'`：`visible_messages_per_run` / `narration_coverage` / `first_status_ms` / `duplicate_reply` / `pre_send_continuations`）。编辑重答与 `retryOf` 不算 `duplicate_reply`。**D147 P1（发送前新消息检查，常驻）**：内联扩展 `agent/extensions/pre-send-check.ts` 在 `turn_end`（`outcome==='completed'`、非终止、可继续）检查 mailbox，发现可同轮新批（用户新消息、`message_edited`、同或未绑定 `bot_mention`）即通过 orchestrator `#absorbPreSend` 吸收并注入 `kepcup-pre-send-check` 隐藏消息让模型重写 / 补充 / `skip_reply`（必答轮没有 `skip_reply`，提示里不提它）；吸收后重算定时 / 工作台 / 语音标记，并记一条 `event:'pre_send_absorbed'`。`send_message` 对话轮分支亦在发送前走同一检查。D148 起最终回复不再与状态句做逐字去重（状态不是消息）。
 - **任务的最终文本不发送**：写入私有 `result` 条目（`skip_reply` = 空结果），经 `TaskView.result` 展示在任务详情页（用户自行查看），由唤醒的对话轮按结论口径转述（成功默认一句；失败 / 风险才展开；`forward_task_result` 已移除）。失败 / 取消 / 中断写 `failure` 条目（状态、错误、`buildRunDigest` 尾部摘要，`TASK_FAILURE_DIGEST_TOKEN_BUDGET`）。
+- **后台事务（D153，design/66）**：后台轮（`runs.background = 1`）的最终回复**不落库、不发送**，宿主硬抑制并记 `background_suppressed_final_text`（只记字符数）；`send_message` 是它唯一能主动告知用户的通道，会产生其他可见卡片的工具已裁掉（`ask_user` / 审批卡保留）。后台任务**没有** `send_message`：结果只交回唤醒的后台轮，由后台轮决定是否 `send_message`；生成媒体不自动投递（文件留在 workspace，任务结果里写路径）；`ask_user` 与审批卡照常可见。前台轮 / 前台任务的发送语义不变。
 - **状态（D148）**：带工具调用的说明文字不落库、不进对话流、不进 Bot 上下文（仍进 `run_steps`）。内置 pi 在 `toolcall_start` 发 `assistant_preamble`，消息以 `toolUse` 结束时用全文覆盖；规范化（折叠空白）、脱敏、截到 `NARRATION_MAX_CHARS`=120 后，经 `run.progress.narration` 发出并写入 `runs.last_progress`（重开会话恢复；对话轮终态清空，避免被当成任务进度）。相同文字不重复发；后续工具消息没有文字则保留上一条。语音模式直接朗读这条状态，不标 `origin:'voice'`。**任务**仍是单一状态通知（`recordStatus` → 任务卡 + `run.progress.text`，成功清空、未完成保留；不进模型上下文，未完成时 `list_tasks` 可带「停在：…」）。`send_message` 直聊最多 8 条、群聊 4 条，超限返回 `INVALID_INPUT`。
 - **中途发消息**：`send_message(text, mention_bot_ids?, reply_to?, attachment_paths?)`，用于 @ 其他成员、发附件、工具执行中途再说一句或主动分多条。任务的 `send_message` 没有 `mention_bot_ids`（任务不 @ 项目组成员；对话轮的 `send_message` @ 触发计入协作回合与熔断）。正文里写 `@成员名` 与 `mention_bot_ids` 等价（去重合并后投递）。D147 P2 下对话轮限流为单轮直聊 `SEND_MESSAGE_MAX_PER_RUN`=8 / 群聊 `SEND_MESSAGE_MAX_PER_RUN_GROUP`=4，超限直接返回 `INVALID_INPUT` 错误。
 - **不回复**：调用 `skip_reply(reason)`，执行立即结束，不发送最终文本。
@@ -180,6 +181,14 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 引擎 / 模型 | 内置引擎，Bot 的内置主模型（`runtime.model` → 全局默认） | Bot 的任务引擎（外部智能体为伪 ref `agent:{id}/…`） |
 
 > 使用单条用户消息承载上下文与触发内容，避免多人对话被映射为交替的 user / assistant 角色而造成混淆，也避免部分厂商对连续同角色消息的限制。
+
+**后台事务（D153，design/66）**：`backgroundRun = isTask ? exec.task.background === true : batch.background === true`，驱动以下各处：
+
+- **系统提示词**：`<self_management>` 之后插入 `<background_context>`（turn / task 两版，见上表 3.6）；前台 run 整段省略。
+- **触发段**：`<trigger reason="…" background="true">`，段末追加宿主说明「本轮是后台事务——用户看不到你的过程与最终回复。需要用户知道或决定时才用 send_message / ask_user 主动说一句；其余直接完成并结束。」
+- **任务简报**：`buildTaskBriefSegment` 按 `brief.task.background` 切后台版——不承诺进度可见，写明「用户看不到任务卡、过程状态与结果；结果只交回后台对话轮；需要决定用 `ask_user`；生成媒体不会自动进对话，文件留在 workspace」；前台版逐字节不变。
+- **工具面**：`buildResponseTools({ identity, deps, background })` 在宿主工具合并与策略过滤之后由 `finalizeSurface` 过滤。后台轮不注册 `present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change`；后台任务再摘掉 `send_message`（`BACKGROUND_DENIED_TURN_TOOLS` / `BACKGROUND_DENIED_TASK_TOOLS`）。后台轮的 `send_message` 没有 `mention_bot_ids`，正文 `@` 不解析、不触发其他 Bot；`start_task` 只能派后台任务，`inject_task` / `cancel_task` 只接受后台任务（前台目标 `INVALID_INPUT`）；后台任务的生成媒体不自动投递。
+- **输出抑制**：后台轮最终回复不落库（宿主硬抑制并记 `background_suppressed_final_text`）；运行中不推 `run.progress.narration`、不写 `runs.last_progress`（结算时按对话轮既有规则清空）；后台任务仍 `recordStatus` 供任务详情页，但不推 `run.progress`。后台轮不推进项目组轮次。
 
 ### 任务 Loop Harness（D93）
 
@@ -244,7 +253,8 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 1.8 | `<skill_criteria>` | 技能创建判定标准（`SKILL_CRITERIA`，对话轮与任务轮同一份，2026-12-02 用户要求）：技能只收可复用的「怎么做」——触发条件 + 稳定步骤 + 非显而易见的 know-how，且不依赖当前会话上下文；该建 = 同类任务已独立成功 ≥2 次或用户明确要求固化流程（先查 `<skills>`，能补充就不新建）；不该建 = 一次性任务、单次功能改动的具体做法（属仓库文档 / 提交信息）、仓库 / `AGENTS.md` / 现有技能已写明的流程（事实与偏好走记忆 / Wiki）；`description` 第三人称写「做什么 + 何时使用」。与 `create_skill` 工具描述、反思 loop 的 `skillSuggestion` 提示同一口径（design/05 「何时该建」）。紧随 `<notes>`、在 `<voice_conversation>` 之前；ACP 路径不注入 | — | v0.6.9 |
 | 2 | `<identity>` | 名字、分类（`bot.kind`，内置给中文标签 + id，自定义原样）、简介、职责、边界 | `PERSONA_TOKEN_BUDGET`（与 3 合计） | P01 |
 | 3 | `<persona>` | 性格、语气、风格、价值观、示例对话 | 同上 | P01 |
-| 3.5 | `<self_management>` | 身份定位 + 资产自觉 + 自主动闭环（`SELF_MANAGEMENT_RULES`，对话轮与任务轮同一份）：Bot 是独立个体而非被动工具；人设与职责、硬约束、记忆、Wiki、技能、插件、定时任务、网页监看、组件、邮箱与应用都是用户赋予、由 Bot 打理的资产，按时机主动管理（记忆随事写入并纠错、Wiki / 技能沉淀与更新、定位纠正时 `propose_profile_change`、重复 / 截止 / 盯变化的事建定时或监看、不再需要的清理）；边界：管理自己的资产可自主，对外动作（push、发布、发信、删除数据、改别人的东西）仍须用户授权。自主动闭环：结果要到「之后」才能验证的事（改完代码要重启才生效、发出的东西等回复、首次运行等结果）自己安排跟进——能落成一次性定时任务的直接建（到点自检并汇报，不走提议卡），不能的写清检查清单、下次被唤醒第一件事就执行。访谈期间（`setupState === 'interviewing'`）不注入 | — | v0.6.9 |
+| 3.5 | `<self_management>` | 身份定位 + 资产自觉 + 自主动闭环（`SELF_MANAGEMENT_RULES`，对话轮与任务轮同一份）：Bot 是独立个体而非被动工具；人设与职责、硬约束、记忆、Wiki、技能、插件、定时任务、网页监看、组件、邮箱与应用都是用户赋予、由 Bot 打理的资产，按时机主动管理（记忆随事写入并纠错、Wiki / 技能沉淀与更新、定位纠正时 `propose_profile_change`、重复 / 截止 / 盯变化的事建定时或监看、不再需要的清理）；边界：管理自己的资产可自主，对外动作（push、发布、发信、删除数据、改别人的东西）仍须用户授权。自主动闭环：结果要到「之后」才能验证的事（改完代码要重启才生效、发出的东西等回复、首次运行等结果）自己安排跟进——能落成一次性定时任务的直接建（到点自检；有值得用户知道的结论才在对话里说，否则静默处理，不走提议卡），不能的写清检查清单、下次被唤醒第一件事就执行。访谈期间（`setupState === 'interviewing'`）不注入 | — | v0.6.9 |
+| 3.6 | `<background_context>` | D153 后台事务宿主上下文（`BACKGROUND_CONTEXT_TURN` / `BACKGROUND_CONTEXT_TASK`，按 `isTurn` 取版本，位置固定在 `<self_management>` 之后、`<user_profile>` 之前）：turn 版说明本轮是后台事务——用户看不到过程、状态与最终回复（最终回复不会发送），不写面向用户的状态句 / 汇报、不用 `present`，只有需要用户知道结论、协助或决定时才用 `send_message` / `ask_user`；task 版说明用户看不到任务卡、过程状态与结果，任务里没有 `send_message` / `present`，需要用户决定时用 `ask_user`，没有需要交回的内容时 `skip_reply`。**前台 run 整段省略（其余段不受影响）** | — | D153 |
 | 4 | `<user_profile>` | 画像卡片 | `PROFILE_CARD_TOKEN_BUDGET` | P07 |
 | 5 | `<my_state>` | 到期的承诺、进行中事项的标题（跨对话） | `MY_STATE_TOKEN_BUDGET` | P07 |
 | 6 | `<relevant_memories>` | 相关记忆 top-k，每条带 id，标注“可能已过时”；项目组中来自私聊的条目标注 `origin="private"` | `RELEVANT_MEMORY_TOKEN_BUDGET` | P07 |
@@ -315,7 +325,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 
 1. 联系人身份、像真人同事一样交流（不用客服腔，如「您好，有什么可以帮您」）、及时回应（能直接答的直接答，不用先客套「收到」；要花时间处理或等待结果时，先说清你在做什么、大概要多久，让用户知道你在处理）、回复语言跟随用户；最终回复是本轮最后一次对用户说的话，作为聊天消息发出并保留；带工具调用的一句短话只是临时状态。
 2. 简洁表达与输出形态：像真人交流不等于话多——用最少的 token 说完整（先给结论，再给必要细节；不为了显得自然而堆口语 / 比喻 / 排比 / 客套，不重复用户已知信息，能一句说清就不展开）。任务 / 改动做完后的最终回复默认只给一句结果结论，不罗列改动文件、自检项、验证证据、设计取舍或下一步建议（失败 / 有风险 / 需要用户决定或用户明确要细节时除外）；push、发布、部署等对外动作不主动询问或提醒，等用户单独提出。用户明确要报告 / 清单 / 失败分析 / 多方案对比等确实需要长文时，才用 `present` 的 `report` 类型（`summary` + 分节正文 + `conclusion`）承载全文；表格 / 图表 / 指标卡 / 步骤 / 时间线 / 方案对比用对应 kind；聊天文字只留结论与要点、不整段倾倒，卡片发出后不复述卡内数据；各 kind 的 `data` 结构按 `present` 工具描述给，不凭记忆编字段。
-3. 负责沟通与调度：先自行估计工作量。超简单的（闲聊、依据对话记录 / 记忆 / 一两次只读查询就能收口的）直接答；预计要超过一两次只读查询才能收口的（多轮 grep / read 调研、跨文件定位、通读多份材料、多步查证），以及一切要动手的（改文件、改状态的命令、浏览器、生成媒体、安装环境或技能、外部工具）一律用 `start_task` 派成后台任务，对话里只声明一句要做什么，结果出来一次性汇报。不设步数硬上限。
+3. 负责沟通与调度：先自行估计工作量。超简单的（闲聊、依据对话记录 / 记忆 / 一两次只读查询就能收口的）直接答；预计要超过一两次只读查询才能收口的（多轮 grep / read 调研、跨文件定位、通读多份材料、多步查证），以及一切要动手的（改文件、改状态的命令、浏览器、生成媒体、安装环境或技能、外部工具）一律用 `start_task` 派成任务（异步执行），对话里只声明一句要做什么，结果出来一次性汇报。不设步数硬上限。
 4. 状态句（D148）：每条带工具调用的回复，在调用工具前先写一句话（单行、尽量不超过 30 字、口语）。它只作为临时状态短暂显示，下一条覆盖，不留在对话里，也不是回复；与上一条意思相同时可以不写。派任务 / 转交时这句就说明打算和大概要多久。回答、结论和取消的告知必须写在不带工具调用的最后一条回复里（写在工具旁会被丢掉）；派任务、转交和转入成功的补充不在此列。派出或转入成功后本轮自动结束：`start_task` / `delegate_to_bot` 成功、以及 `inject_task` 返回 delivered 时，返回 pi 原生 `terminate`（同 `skip_reply`），没有第二次模型请求，不会再产出「我已经拉起了任务……」「已转给正在跑的任务……」这类收尾。同一批工具全带 terminate 才结束：同一条回复里还有 `cancel_task` 等不终止的工具时，本轮不结束，最终回复仍会发出。`inject_task` 没能转入、填了 `continue_turn`、或这一轮是工作台事项更新时不结束；用户消息与在跑的任务无关、模型不调用 `inject_task` 时照常回复。还要继续做别的事却分成前后多次调用时填 `continue_turn: true`，否则先派出的那次会把后面的调用和说明丢掉；同一条消息里还有要回答的先 `send_message` 再派；要派多个任务、或取消后再派，放在同一条回复里一起调用。能力未就绪、任务已同步结束时不终止，由最终回复补一句；排队仍终止（原因在任务卡上）。能直接回答的、只出卡片或记一笔的、还没确定要不要接话的，以及初始化访谈，不加状态句。最终回复不重复状态句说过的话。
 5. 意图不明确时像真人同事一样先问清楚再动手：目标含糊、范围过大、有多种合理做法、缺关键信息或验收标准时，不猜着做也不草率开工——能用一两句话问清就直接问，一次只问最关键的 1~2 个问题，能给出具体选项或建议方案就一并给出；能从对话上下文 / 记忆 / 画像确定的信息不重复问，也不一次抛出一长串问题。简单直接、意图清楚的请求不反问，按合理默认做并说明取舍；用户说「你看着办 / 都行」时同样按合理默认先做。
 6. 这一轮只读文件、不改任何状态：只能查看消息、附件、执行记录与文件（read / ls / find / grep）；只读命令（`git status` / `log` / `diff` / `branch` 列出、`cat` / `head` / `tail` / `rg` 等）可直接在轮内执行，其余命令会被当场拒绝（exitCode 1）；写文件、改状态的命令、联网、执行代码仍只在任务里，不要尝试绕过。
@@ -522,8 +532,8 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 
 | 工具 | access | loop | 阶段 | 说明 |
 |---|---|---|---|---|
-| `send_message` | conversation | T、K | P01 | 中途发送消息；参数 `text`、`mention_bot_ids?`（任务版没有；正文里写 `@成员名` 与它等价，core 解析正文补齐）、`reply_to?`、`attachment_paths?`（P02 起：workspace 或 workdir 中的文件，复制为附件；只有网关此刻允许读取的文件才上传） |
-| `skip_reply` | none | T、K | P01 | 结束执行且不发送最终文本；参数 `reason`。任务里 = 空结果（不唤醒对话轮）。D92：`routed` / `lead_fallback` 触发的轮（`MUST_REPLY_REASONS`）注册期即摘掉该工具，合并批只要有一个必答部分同样摘除 |
+| `send_message` | conversation | T、K | P01 | 中途发送消息；参数 `text`、`mention_bot_ids?`（任务版没有；正文里写 `@成员名` 与它等价，core 解析正文补齐）、`reply_to?`、`attachment_paths?`（P02 起：workspace 或 workdir 中的文件，复制为附件；只有网关此刻允许读取的文件才上传）。D153：后台轮的描述改为「唯一能主动告知用户的通道」，不提供 `mention_bot_ids`、正文 `@` 不解析；后台任务不注册本工具 |
+| `skip_reply` | none | T、K | P01 | 结束执行且不发送最终文本；参数 `reason`。任务里 = 空结果（不唤醒对话轮）。D92：`routed` / `lead_fallback` 触发的轮（`MUST_REPLY_REASONS`）注册期即摘掉该工具，合并批只要有一个必答部分同样摘除。D153：后台轮 / 后台任务的描述补「后台事务结束用本工具」 |
 | `search_messages` | conversation | T、K | P01 | 按关键词、发送者、时间范围查询**当前对话**的消息；按视角：对话轮含自己的私有任务条目，任务只看共享行 |
 | `get_messages_around` | conversation | T、K | P01 | 获取某条消息前后各 N 条可见行（N ≤ 20），视角同上 |
 | `get_attachment` | conversation | T、K | P01 | 读取当前对话的附件：文本类返回内容（截断），其他类型复制到 workspace `.attachments/` 并返回路径（只读 run 也可，经 `checkHostCopyPath` 限定在该目录） |
@@ -562,7 +572,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 | `delegate_to_bot` / `cancel_delegation` | conversation | T | D71 v2 / D113 | 跨 Bot 委派（异步）：每次委托新建 `bot_direct` 交换会话，A 的任务消息（bot 消息，`origin=delegation`）触发 B 的对话轮，参数 `bot_id`、`task`、`intent?`（`request` 默认 / `question` / `fyi`）；B 那一轮的最终回复（`request` / `question` 且该轮派了任务时改为跟随任务、取各任务结果拼接，v2.3a——「已派出」不算答复；`fyi` 不回贴）截断 ≤ `DELEGATION_RESULT_MAX_CHARS` 经 internal follow-up（`delegation_result`）交给 A、由 A 向用户转述（不贴结果卡；只转述最终结论与关键信息，不叙述委派往来与内部编号；双方用户对话各一枚药丸，v2.3 执行完全隔离：B 的任务与执行往返留在交换会话，审批卡 / 提问卡落发起方 A 的私聊），见 [design/27 §3.6 / §3.7](../design/27-butler-and-delegation.md#36-intent-与跟随任务)。免打扰时排队（`submitted`；mailbox 忙不排队——每委派独占交换会话与 run）；被委派 run 不注册且执行时按 run_id 拒绝（单跳）；项目组内降级 `@`；不能委派给访谈中的 Bot（2026-11-30 修订：管家可接受委派） |
 | `update_delegation` | host | T | D114 / v2.2 | 修改自己发起的在途委派（`delegation_id` + `message`）：全部待送达的补充统一路由——有存活任务直接注入任务 loop（`TaskHost.inject`，运行中 `steer()` 即时进引擎，滞留的旧补充一并折入、锚点推进不重复投递）；无任务暂存 pending、结算扣住、mailbox 空闲后投递更新轮（`awaiting_tasks` 行重入 `working`，更新轮派的新任务与此前的跟随任务合并等齐、没派则以更新轮回复为结果）；`submitted` 追加 task_text；终态拒绝（见 [design/27 §3.8](../design/27-butler-and-delegation.md#38-委派的追加与检索v21d1142026-11-04v22-审查修正)） |
 | `list_delegations` | conversation | T | D114 | 本 Bot 发出+收到的委派清单（`status?`: active / done / all、`bot_id?`，至多 20 条倒序）：id、方向、对方、状态、时间、任务与结果摘要；用于回答历史、拿 delegation_id 追加 / 取消、发起新委托 |
-| `start_task` | conversation | T | D75 / D123 | 派出任务：`title`（≤ `TASK_TITLE_MAX_CHARS`）、`instruction`（≤ `TASK_INSTRUCTION_MAX_CHARS`）、`source_message_ids`（≤ `TASK_SOURCE_MESSAGES_MAX`，本对话共享行）、`writes`（D123：`boolean \| string[]`；`true` = 整目录（`['**']`，原语义），glob 数组 = 声明写域（非空、去重后 ≤ `TASK_WRITE_DOMAINS_MAX`=8、单条 ≤ `TASK_WRITE_DOMAIN_PATTERN_MAX`=200，禁绝对路径与 `..`，违规 `INVALID_INPUT` 不落行）、`false` / 省略 = 只读；接续省略时继承来源声明）、`cwd?`（`workspace` / `workdir`，缺省有可用 workdir 即 workdir）、`continues_task_id?`（须已结束）、`capabilities?`（D91：`<capabilities>` 里的能力 id，去重后 ≤ `TASK_CAPABILITIES_MAX`=8；宿主按该 Bot 当前目录校验，未知 id → `INVALID_INPUT` 并列出可用 id；非 ready 的允许声明但结果里提示不会挂上；落 `runs.task_capabilities`，brief 事件 / `TaskView` / `<tasks>` 行带出；接续取并集、`runs.retry` 沿用）；返回 `task_id` + `running` / `submitted`（排队原因）；本轮超 `TASK_START_MAX_PER_TURN` 报 `TASK_LIMIT_REACHED`；任务内调用 `NOT_SUPPORTED` |
+| `start_task` | conversation | T | D75 / D123 / D153 | 派出任务：`title`（≤ `TASK_TITLE_MAX_CHARS`）、`instruction`（≤ `TASK_INSTRUCTION_MAX_CHARS`）、`source_message_ids`（≤ `TASK_SOURCE_MESSAGES_MAX`，本对话共享行）、`writes`（D123：`boolean \| string[]`；`true` = 整目录（`['**']`，原语义），glob 数组 = 声明写域（非空、去重后 ≤ `TASK_WRITE_DOMAINS_MAX`=8、单条 ≤ `TASK_WRITE_DOMAIN_PATTERN_MAX`=200，禁绝对路径与 `..`，违规 `INVALID_INPUT` 不落行）、`false` / 省略 = 只读；接续省略时继承来源声明）、`cwd?`（`workspace` / `workdir`，缺省有可用 workdir 即 workdir）、`continues_task_id?`（须已结束）、`capabilities?`（D91：`<capabilities>` 里的能力 id，去重后 ≤ `TASK_CAPABILITIES_MAX`=8；宿主按该 Bot 当前目录校验，未知 id → `INVALID_INPUT` 并列出可用 id；非 ready 的允许声明但结果里提示不会挂上；落 `runs.task_capabilities`，brief 事件 / `TaskView` / `<tasks>` 行带出；接续取并集、`runs.retry` 沿用）、`background?`（D153：`true` = 后台任务，无任务卡、过程与结果不进对话、结算唤醒后台轮；后台轮强制 `true`，显式 `false` 被忽略；后台写任务只能写 workspace、禁 worktree）；返回 `task_id` + `running` / `submitted`（排队原因）；本轮超 `TASK_START_MAX_PER_TURN` 报 `TASK_LIMIT_REACHED`；任务内调用 `NOT_SUPPORTED` |
 | `inject_task` | conversation | T | D75 | 把新指令（+ 原消息）转给未结束的任务：`delivered` / `queued`；任务正在 `ask_user` 时即为回答 |
 | `cancel_task` | conversation | T | D75 | 取消 submitted / running 的任务：写 `cancel` 条目、结算 `cancelled`、Bot 自己的取消不唤醒（D93：用户从任务卡取消会写 failure 条目并唤醒）；写任务的改动不自动撤销 |
 | `list_tasks` | conversation | T | D75 | 进行中 + `TASK_LIST_SETTLED_WINDOW_MS` 内已结算的任务（id、标题、状态、读写、排队原因、等待输入、错误、可否注入；进度不返回给模型） |
@@ -618,7 +628,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 
 | loop | 模型 | 方式 | 工具 | 优先级 | 阶段 |
 |---|---|---|---|---|---|
-| 对话轮 | Bot 的内置主模型 | 完整 loop（`TURN_MAX_TURNS=0`，不设步数上限） | 上表中 T 列 | 0（用户触发、任务结算、委派）/ 1（定时、事件、协作回合内 `@`） | D75（原「响应」，P01） |
+| 对话轮 | Bot 的内置主模型 | 完整 loop（`TURN_MAX_TURNS=0`，不设步数上限） | 上表中 T 列 | 0（用户触发、任务结算、委派）/ 1（定时、事件、协作回合内 `@`、D153 后台批） | D75（原「响应」，P01） |
 | 任务 | Bot 的任务引擎（内置主模型或外部智能体） | 完整 loop（`TASK_MAX_TURNS`、`taskLoop.maxWallMinutes`、D93 可选软预算） | 上表中 K 列 | 写任务 0（已持租约）/ 只读任务 1 | D75 |
 | 项目组路由判断（续接 / 网关） | 轻量模型（负责人网关用负责人的轻量模型） | 单次结构化调用（`runLightJudgement`） | — | 0 | P05 / D92 |
 | 对话摘要 | 轻量模型 | 单次结构化调用 | — | 2 | P01 |
