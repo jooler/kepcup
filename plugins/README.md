@@ -360,3 +360,31 @@ cd infra/cloudflare/directory && npx wrangler deploy
   仍为开发者调试包，未纳入。
 - 可见性说明：0.6.10 尚未公开发布，本条目在 0.6.9 客户端不可见（索引层按 engines 过滤，
   设计行为）；0.6.10 发布后自动可见。
+
+### 实研派投稿上架（1 个，2026-12-08 发布）
+
+- 新增 `shiyanpai-post`（**实研派投稿**）0.1.3、`io.kepcup` 命名空间、tier `verified`：
+  MCPB 实例模版，每个账号条目 = 一个本地 Node MCP 服务（备注、API token 入 secrets、
+  默认作者 / 站点 / 标题 / 简介 / 封面 / 标签 / 正文）。Bot 侧三个工具：
+  `get_submission_context`（字段说明 + 预填值 + 缺失项 + 标签）、`list_tags`、
+  `submit_post`（Markdown → HTML，`sanitize-html` 白名单清洗；本机 / data 图片上传
+  平台 OSS；`submit` 为 destructive，需要审批；支持宿主取消与超时，取消后不会继续发布）。
+- **发布门槛**：清单使用 D152 的 `pluginFieldSchema` 约束 `options` / `maxLength` /
+  `multiline`（默认站点下拉、标题 / 简介上限、默认正文多行），`engines.kepcup` 抬到
+  `>=0.7.0`；已发布宿主 ≤0.6.14 在索引层过滤本条目，0.7.0 发布后可见。
+  `RELEASE-GUIDE.md` §1 门槛表已补对应行。MCPB 内嵌 `marked` 18.0.11 +
+  `sanitize-html` 2.17.0（均 MIT，NOTICE 与 bundle banner 均带归属）。
+- 上架前对拍：31 个既有包**直接从线上 R2 按索引 sha256 拉回**（不重打包，规避工作树
+  产物漂移与漏条目），sha256 / 大小 31/31 逐字节一致，R2 零重传；发布集 = 线上 31 +
+  新包 1 = 32。新对象仅 `shiyanpai-post`（`4a3e6fe8…`，136,987 B；内含 MCPB
+  `870e9305…`，129,687 B）。
+- 签名索引 `generatedAt=2026-12-07T18:08:16.671Z`（严格递增、32 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `8589f894-a03f-445f-a6aa-d7359699d507`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**32 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。
+- 可见性说明：D152 表单字段尚未进入任何已公开发布宿主（当前最新 0.6.14 不含），
+  本条目在 0.6.14 及更早客户端不可见（索引层按 engines 过滤，设计行为）；0.7.0 发布后
+  自动可见。待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media / ssh-ops）未纳入。
