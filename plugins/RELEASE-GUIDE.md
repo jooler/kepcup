@@ -43,6 +43,7 @@ ls packages/app-validator/dist/cli.js
 | 基线（无新字段；`usage` 必填是签名硬门槛） | `>=0.5.7` | 首批 18 包 |
 | `contributions.mcp`（MCP 实例化，P4-M2） | `>=0.5.11` | mcp-tencent-docs 1.0.3 |
 | `instances: ['mcp']` + `mcpb` 实例模版（`instanceFields` 镜像 `user_config`，按账号本地 stdio） | `>=0.6.8` | mcp-aliyun-ops 0.2.0 |
+| `pluginFieldSchema` 的 `options` / `maxLength` / `multiline` 表单约束（D152） | `>=0.7.0` | ssh-ops、shiyanpai-post |
 | `contributions.mcp[].headers[].required` / `title` / `description`（可选 header + 表单文案覆盖） | `>=0.6.10` | mcp-nocobase 1.0.0 |
 | 邮件 D144 描述能力（已读 / 标签 / 移动 / 草稿 / 文件夹） | `>=0.5.12` | mail-* 1.2.0 |
 | `contributions.capabilityModels` / `runtime` 段 | `>=0.5.14` | dashscope、dashscope-t2i |

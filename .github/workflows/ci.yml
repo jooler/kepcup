@@ -77,6 +77,10 @@ jobs:
       # Unit & integration tests run with Electron as the Node runtime so
       # native modules load; see docs/dev/05-testing.md.
       - run: pnpm test
+      # 插件目录不在 pnpm workspace 里，自带 node:test 用例单独跑（--no-zip，
+      # 不依赖系统 zip；构建期 marked / sanitize-html 由测试脚本安装到临时目录）。
+      - name: Plugin tests
+        run: pnpm test:plugins
 
   e2e:
     name: E2E (${{ matrix.os }})

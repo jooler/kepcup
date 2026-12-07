@@ -1,0 +1,11 @@
+{
+  "name": "kepcup-plugin-shiyanpai-post",
+  "version": "0.1.3",
+  "private": true,
+  "type": "module",
+  "description": "实研派投稿插件的开发脚本（不发布到插件包）。",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/lib.test.mjs test/integration.test.mjs"
+  }
+}
