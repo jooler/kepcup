@@ -11,7 +11,7 @@
     folderMentionToken,
     parseLocalPathMentionToken,
   } from '@kepcup/shared';
-  import { mount, unmount, untrack } from 'svelte';
+  import { mount, tick, unmount, untrack } from 'svelte';
   import { errorText, t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button, buttonVariants } from '$lib/components/ui/button';
@@ -90,26 +90,27 @@
   import { presence } from '$lib/features/collab/presence.svelte';
   import { createSharedDraftStore } from '$lib/features/collab/shared-draft.svelte';
   import { clientIdentity } from '$lib/features/collab/client-identity';
-  import ComposerPresenceRow from './ComposerPresenceRow.svelte';
-  import ComposerTakeoverBanner from './ComposerTakeoverBanner.svelte';
+  import ComposerPresenceList from './ComposerPresenceList.svelte';
   import { RemoteCaretExtension, setRemoteCaret } from './remote-caret';
-  import { remoteCaretFrom } from './remote-caret-model';
+  import { remoteCaretFrom, shouldReportRemoteSelection } from './remote-caret-model';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { applyMessageSpeechVisibility } from './message-speech-visibility';
-  import { teamBotModeOf, loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
-  import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
   /** D120：每个 Composer 自己的共享草稿会话（主对话 / 看板卡片可同时挂载）。 */
   const sharedDraft = createSharedDraftStore();
+  /** 输入区上方的多端状态列表（不含本终端自身）。 */
   const otherClients = $derived(
-    presence.entries.filter((entry) => entry.clientId !== clientIdentity.id),
+    presence.entries.filter((entry) => entry.clientId !== presence.selfClientId),
   );
-  /** D120：共享草稿被另一个客户端持有时，输入框只读并展示镜像与远端光标。 */
-  const collabReader = $derived(sharedDraft.state === 'reader');
   /** 应用远端草稿时抑制本地 update → 共享草稿上传的回声。 */
   let applyingRemote = false;
+  /**
+   * 发送时程序化清空输入框：这次 update 不是用户输入，不报「正在输入」，
+   * 否则发完消息还要在对方列表里挂 3 分钟 typing。
+   */
+  let clearingAfterSend = false;
 
   let {
     readOnly = false,
@@ -226,31 +227,10 @@
 
   const chatSession = getChatSession();
   const isProject = $derived(!injectMode && chatSession.view?.conversation.type === 'project');
-  // 一对一 DM：输入框上方的协作 presence 行（「N 人在此对话」/正在输入）是
-  // 多端协作概念，双人会话里只是噪音——整行不渲染（2026-11）。Bot 直聊与
-  // 项目组保留（多端同开 / 多人协作仍有提示价值）。
+  // 一对一真人 DM：多端状态列表是「这台 Bot 对话有哪些终端连着」的协作提示，
+  // 双人私聊里没有多端信息量——整块不渲染（2026-11）。Bot 直聊（含团队私有
+  // Bot）与项目组保留：同一 Bot 可能被多个客户端同时打开。
   const oneOnOneDm = $derived(!injectMode && chatSession.view?.conversation.type === 'dm');
-  // 团队服务端私有 Bot 直聊同样不渲染（2026-11）：直聊每 (Bot, 成员) 一条，
-  // 私有 Bot 只有 owner 能见能发，会话严格一对一——presence 行是「团队可发」
-  // 语义的标记，一对一里没有信息量。公共 Bot（public / restricted）保留；
-  // 成员面清单未加载（mode 未知）时降级保现状（显示）。
-  const teamPrivateDirect = $derived.by(() => {
-    if (injectMode) return false;
-    const direct = teamDirectChatOf(chatSession.view?.conversation);
-    if (direct === null) return false;
-    return !teamDirectCollabSemanticsOf(teamBotModeOf(chatSession.source, direct.botId))
-      .showPresence;
-  });
-  /** 团队直聊的档位切片未加载时兜底拉一次：直开深链 / 通讯录未挂载时侧栏与
-     通讯录的加载接线不在（失败不重试——降级为 mode 未知，presence 行保现状）。 */
-  $effect(() => {
-    const direct = teamDirectChatOf(chatSession.view?.conversation);
-    if (direct === null) return;
-    const source = chatSession.source;
-    const slice = teamBotsOf(source);
-    if (slice.loaded || slice.error !== undefined) return;
-    void loadTeamBots(source);
-  });
   const activeReply = $derived(injectMode ? null : chatSession.replyTo);
   const replyTo = $derived.by(() => {
     const reply = activeReply;
@@ -600,9 +580,11 @@
     });
   }
 
-  /** 本地编辑 → 共享草稿（只有租约持有者会真正上传；防抖在 store 内）。 */
+  /**
+   * 本地编辑 → 共享草稿。持有时防抖上传；只读 / 空闲端由 store 先自动抢
+   * 编辑权再推（2026-12 取消显式接管）。防抖在 store 内。
+   */
   function noteSharedDraftChange(ed: Editor): void {
-    if (sharedDraft.state !== 'owner') return;
     const conversationId = chatSession.view?.conversation.id ?? null;
     if (conversationId === null) return;
     const doc = ed.getJSON();
@@ -1003,20 +985,47 @@
       syncFromEditor(ed);
       // 任务直注没有协作上下文：不报「正在输入」，也不同步共享草稿。
       if (injectMode) return;
-      // 只有用户焦点内的编辑才算「正在输入」；读端镜像与程序化回填不触发。
-      if (ed.isFocused && sharedDraft.state !== 'reader') presence.noteTyping();
+      // 用户输入（含粘贴 / 拖入）立即转 typing；远端快照回填 / 发送清空不算。
+      if (!applyingRemote && !clearingAfterSend) presence.noteTyping();
       if (!applyingRemote) noteSharedDraftChange(ed);
     });
     ed.on('selectionUpdate', () => {
-      if (injectMode || !ed.isFocused || sharedDraft.state !== 'owner') return;
-      const { from, to } = ed.state.selection;
-      presence.noteSelection(from, to, sharedDraft.version);
+      if (injectMode || applyingRemote || !ed.isFocused) return;
+      // 光标在输入框里移动也算「正在输入」的活动信号（3 分钟窗口随之顺延）。
+      presence.noteTyping();
+      // TipTap 先发 selectionUpdate、后发 update：同一事务里光标位移和文档
+      // 变更属于同一个版本。等一个微任务，让 update 先标出 pending，再决定
+      // 能否上报——IME 组合期 / 本地未推送内容时，位置属于「未来的文档」，
+      // 查看者拿它对照旧版本会把光标画到文末甚至下一行。
+      queueMicrotask(() => {
+        if (injectMode || applyingRemote || ed.isDestroyed || !ed.isFocused) return;
+        if (
+          !shouldReportRemoteSelection({
+            owner: sharedDraft.state === 'owner',
+            composing,
+            hasPendingChanges: sharedDraft.hasPendingChanges,
+          })
+        ) {
+          return;
+        }
+        const { from, to } = ed.state.selection;
+        presence.noteSelection(from, to, sharedDraft.version);
+      });
     });
     ed.on('focus', () => {
-      if (!injectMode && sharedDraft.state === 'no-owner') void sharedDraft.claimIfFree();
+      if (injectMode) return;
+      presence.noteTyping();
+      if (sharedDraft.state === 'no-owner') void sharedDraft.claimIfFree();
     });
     ed.on('blur', () => {
-      if (!injectMode) presence.clearSelection();
+      if (injectMode) return;
+      presence.clearSelection();
+      // 失焦后：输入框为空，或本端只是在看别人的镜像（没有本机 pending），
+      // 都立刻回到「正在查看」；有本机内容的持有者保留 typing，交给 3 分钟窗口。
+      const mirrorOnly =
+        sharedDraft.state === 'reader' && !sharedDraft.hasPendingChanges;
+      const empty = isComposerDocEmpty(ed.getJSON()) && pendingUploads.length === 0;
+      if (empty || mirrorOnly) presence.noteViewing();
     });
     editorInstance = ed;
     editor = ed;
@@ -1114,7 +1123,14 @@
         }
         // 草稿缓存是编辑器原生 JSON：mention/列表节点原样回位，无需任何转换。
         // 换会话 = 换一段独立历史：不写历史、旧记录一起丢掉（不能撤销回上一段草稿）。
-        replaceComposerContent(ed, saved.doc);
+        // 水合是程序化回填（不是用户输入）：抑制共享草稿的 pending / 抢编辑权，
+        // 否则每次进入会话都会把本地缓存当成脏内容覆盖服务端快照。
+        applyingRemote = true;
+        try {
+          replaceComposerContent(ed, saved.doc);
+        } finally {
+          applyingRemote = false;
+        }
         syncFromEditor(ed);
         // 引用回复是会话状态，任务直注没有它。
         if (!injectMode) chatSession.replyTo = saved.reply;
@@ -1122,29 +1138,33 @@
       return;
     }
     if (draftsKey === null || ed === null) return;
-    // 读端不写本地草稿：编辑器里是对方的镜像，不是本机输入。
-    if (collabReader) return;
     composerDrafts.saveComposerDoc(draftsKey, currentDoc, currentMentionTokens, currentReply);
   });
 
-  /** 只读镜像：他人持有共享草稿租约时禁止编辑。 */
-  $effect(() => {
-    const ed = editor;
-    if (ed === null) return;
-    const editable = !collabReader;
-    if (ed.isEditable !== editable) ed.setEditable(editable);
-  });
-
-  /** 失去编辑权（接管 / 租约过期 / 发送后）时不再广播自己的光标。 */
+  /** 失去编辑权（自动交接 / 租约过期 / 发送后）时不再广播自己的光标。 */
   $effect(() => {
     if (sharedDraft.state !== 'owner') presence.clearSelection();
   });
 
-  /** 版本推进后重发一次光标，避免读端因 docVersion 落后而长期隐藏。 */
+  /**
+   * 版本推进后重发一次光标，避免读端因 docVersion 落后而长期隐藏。只在本地
+   * 没有未推送修改时发：pending 还在时选择位置属于尚未同步的文档（IME 组合期
+   * 尤其明显），发给读端会画到错误行。
+   */
   $effect(() => {
     const version = sharedDraft.version;
     const ed = editor;
-    if (ed === null || sharedDraft.state !== 'owner' || !ed.isFocused) return;
+    if (ed === null || !ed.isFocused) return;
+    // IME 组合期 / pending 未清时，选择位置可能属于尚未同步的文档，不上报。
+    if (
+      !shouldReportRemoteSelection({
+        owner: sharedDraft.state === 'owner',
+        composing,
+        hasPendingChanges: sharedDraft.hasPendingChanges,
+      })
+    ) {
+      return;
+    }
     const { from, to } = ed.state.selection;
     presence.noteSelection(from, to, version);
   });
@@ -1217,7 +1237,6 @@
       injectMode ||
       ed === null ||
       conversationId === null ||
-      collabReader ||
       applyingRemote ||
       sharedDraft.state !== 'owner'
     ) {
@@ -1314,14 +1333,25 @@
     const ed = editor;
     const conversationId = chatSession.view?.conversation.id;
     if (ed === null || !conversationId) return;
-    // 读端只镜像，不发送；接管后才能发。
-    if (collabReader) return;
     if (sendGuard.isBusy(conversationId)) return;
+    /** 每次 await 之后复检：用户可能已经切走 / 编辑器被重建。 */
+    const stillCurrent = (): boolean =>
+      editor === ed && !ed.isDestroyed && chatSession.view?.conversation.id === conversationId;
     // 等共享草稿的 get + claim 落定，避免在 loading 窗口里读到旧版本。
     await sharedDraft.whenReady();
-    if (collabReader) return;
-    if (sharedDraft.state === 'no-owner') await sharedDraft.claimIfFree();
-    if (collabReader) return;
+    if (!stillCurrent()) return;
+    // 自动交接：只读 / 空闲端发送前先拿编辑权（无「接管」按钮）。断线时保持
+    // 旧行为直接发消息，不挡住用户。
+    if (sharedDraft.state !== 'owner') {
+      const claimed = await sharedDraft.claimForEdit();
+      if (!claimed && sharedDraft.state !== 'offline') {
+        toast.error(t('collab.sendClaimFailed'));
+        return;
+      }
+      // claim 可能应用了比本地镜像更新的服务端快照：等编辑器落定再取正文。
+      if (claimed) await tick();
+      if (!stillCurrent()) return;
+    }
     const viaCollab = sharedDraft.state === 'owner';
     const markdown = ed.getMarkdown();
     const trimmed = markdown.trim();
@@ -1331,29 +1361,57 @@
     const replyToId = replyTo?.id ?? null;
     const docSnapshot = ed.getJSON();
     await sendGuard.run(conversationId, async () => {
+      if (!stillCurrent()) return;
       // 清空且丢掉历史：已发送的内容不留在撤销栈里（否则 Cmd+Z 会先吃掉
-      // 一段属于「上一段内容」的空撤销）。
-      clearComposerContent(ed);
+      // 一段属于「上一段内容」的空撤销）。清空是程序化操作，不算「正在输入」。
+      clearingAfterSend = true;
+      try {
+        clearComposerContent(ed);
+      } finally {
+        clearingAfterSend = false;
+      }
+      presence.noteViewing();
       await performComposerSend(trimmed, {
         settle: () => composerDrafts.settle(conversationId),
         // 显式只发往发起发送时的会话：等上传期间用户可能已切走。
-        send: (text, attachmentIds) =>
-          viaCollab
-            ? sharedDraft.send({
+        send: (text, attachmentIds) => {
+          if (viaCollab) {
+            // 清空后还要新键入的内容属于「下一条草稿」：draft.send 会删掉整行
+            // 草稿，成功后把这些内容重新 claim + 推送，不能随发送一起清掉。
+            const sentAttachments = new Set(attachmentIds);
+            const hasNextDraft =
+              (!ed.isDestroyed && !isComposerDocEmpty(ed.getJSON())) ||
+              pendingUploads.some(
+                (upload) =>
+                  upload.attachmentId !== null && !sentAttachments.has(upload.attachmentId),
+              );
+            return sharedDraft.send(
+              {
+                conversationId,
                 text,
                 ...(tokens.length > 0 ? { mentions: tokens } : {}),
                 ...(replyToId !== null ? { replyTo: replyToId } : {}),
                 ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-              })
-            : chatSession.send(conversationId, text, {
-                ...(tokens.length > 0 ? { mentions: tokens } : {}),
-                ...(replyToId !== null ? { replyTo: replyToId } : {}),
-                ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-                client: { id: clientIdentity.id, name: clientIdentity.name },
-              }),
+              },
+              { keepLocalDraft: hasNextDraft },
+            );
+          }
+          return chatSession.send(conversationId, text, {
+            ...(tokens.length > 0 ? { mentions: tokens } : {}),
+            ...(replyToId !== null ? { replyTo: replyToId } : {}),
+            ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+            client: { id: clientIdentity.id, name: clientIdentity.name },
+          });
+        },
         commit: (attachmentIds) => {
           composerDrafts.commitSent(conversationId, attachmentIds);
-          if (replyToId !== null) {
+          // 只清「这次发送的」引用：等待期间用户可能已经选了新的引用（下一条
+          // 草稿），或者切到了别的会话——不能顺手清掉新状态。
+          if (
+            replyToId !== null &&
+            chatSession.view?.conversation.id === conversationId &&
+            chatSession.replyTo?.id === replyToId
+          ) {
             composerDrafts.clearReply(conversationId);
             chatSession.replyTo = null;
           }
@@ -1414,7 +1472,7 @@
     const ed = editor;
     const taskId = injectTaskId;
     if (ed === null || taskId === null) return;
-    if (readOnly || collabReader || injectSending) return;
+    if (readOnly || injectSending) return;
     const content = injectContentState(ed.getMarkdown());
     if (content.overLimit) return;
     const docSnapshot = ed.getJSON();
@@ -2414,14 +2472,8 @@
     </div>
   {:else}
     <div class="mx-auto w-full chat-column-width">
-      {#if collabReader}
-        <ComposerTakeoverBanner
-          owner={sharedDraft.owner}
-          onTakeover={() => void sharedDraft.takeover()}
-        />
-      {/if}
-      {#if !oneOnOneDm && !teamPrivateDirect && otherClients.length > 0}
-        <ComposerPresenceRow entries={otherClients} />
+      {#if !oneOnOneDm && otherClients.length > 0}
+        <ComposerPresenceList entries={otherClients} source={chatSession.source} />
       {/if}
       <div class="relative flex flex-col">
         {#if voiceModeOwned}
@@ -2623,7 +2675,7 @@
                 style:background={botAccentPaint?.background}
                 style:color={botAccentPaint?.color}
                 onclick={onSendClick}
-                disabled={readOnly || collabReader || !hasContent || injectSending}
+                disabled={readOnly || !hasContent || injectSending}
                 data-testid="composer-send"
                 aria-label={t('composer.send')}
               >

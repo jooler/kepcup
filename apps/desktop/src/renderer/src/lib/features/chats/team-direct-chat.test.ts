@@ -3,9 +3,10 @@ import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-cha
 import type { Conversation } from '@kepcup/shared';
 
 /**
- * 团队域 Bot 直聊的协作语义（2026-11）：公共 Bot（public / restricted）成员
- * 都能发消息——presence 行保留 + 用户消息带发送者头像；私有 Bot 严格一对一
- * ——两者都不渲染。档位未知（成员面清单未加载）降级保现状。
+ * 团队域 Bot 直聊的协作语义（2026-11，2026-12 调整）：公共 Bot（public /
+ * restricted）成员都能发消息——用户消息带发送者头像；私有 Bot 严格一对一
+ * ——不渲染头像。多端状态列表与档位解耦，不再由这里控制。档位未知（成员面
+ * 清单未加载）降级不渲染头像。
  */
 
 const base = {
@@ -53,29 +54,17 @@ describe('teamDirectChatOf（团队域 Bot 直聊判定）', () => {
   });
 });
 
-describe('teamDirectCollabSemanticsOf（档位 → presence 行 / 发送者头像）', () => {
-  it('公共 Bot（public / restricted）：presence 行与头像都保留', () => {
-    expect(teamDirectCollabSemanticsOf('public')).toEqual({
-      showPresence: true,
-      showSenderAvatar: true,
-    });
-    expect(teamDirectCollabSemanticsOf('restricted')).toEqual({
-      showPresence: true,
-      showSenderAvatar: true,
-    });
+describe('teamDirectCollabSemanticsOf（档位 → 发送者头像）', () => {
+  it('公共 Bot（public / restricted）：用户消息带发送者头像', () => {
+    expect(teamDirectCollabSemanticsOf('public')).toEqual({ showSenderAvatar: true });
+    expect(teamDirectCollabSemanticsOf('restricted')).toEqual({ showSenderAvatar: true });
   });
 
-  it('私有 Bot：一对一对话，presence 行与头像都不渲染', () => {
-    expect(teamDirectCollabSemanticsOf('private')).toEqual({
-      showPresence: false,
-      showSenderAvatar: false,
-    });
+  it('私有 Bot：一对一对话，不渲染发送者头像', () => {
+    expect(teamDirectCollabSemanticsOf('private')).toEqual({ showSenderAvatar: false });
   });
 
-  it('档位未知（清单未加载）：降级保现状——presence 行显示、头像不渲染', () => {
-    expect(teamDirectCollabSemanticsOf(null)).toEqual({
-      showPresence: true,
-      showSenderAvatar: false,
-    });
+  it('档位未知（清单未加载）：降级保现状——头像不渲染', () => {
+    expect(teamDirectCollabSemanticsOf(null)).toEqual({ showSenderAvatar: false });
   });
 });

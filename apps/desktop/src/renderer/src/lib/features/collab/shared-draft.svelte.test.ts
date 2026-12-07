@@ -197,7 +197,7 @@ describe('shared draft store', () => {
     expect(sharedDraft.owner).toEqual({ id: 'other', name: 'Other' });
   });
 
-  it('explicit takeover force-claims the lease', async () => {
+  it('a reader that types force-claims the lease and pushes the local text', async () => {
     h.busy = true;
     h.lease = {
       ownerClientId: 'other',
@@ -207,13 +207,43 @@ describe('shared draft store', () => {
     };
     await sharedDraft.enter('conv-1', Symbol('composer'));
     expect(sharedDraft.state).toBe('reader');
+    h.calls.length = 0;
 
-    await sharedDraft.takeover();
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'take over' }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
     expect(calls('collab.draft.claim').at(-1)?.input.force).toBe(true);
     expect(sharedDraft.state).toBe('owner');
+    expect(calls('collab.draft.update')).toHaveLength(1);
   });
 
-  it('demotes the old owner to reader on a takeover event', async () => {
+  it('sending while a reader claims the lease first', async () => {
+    h.busy = true;
+    h.lease = {
+      ownerClientId: 'other',
+      ownerConnectionId: 'conn-other',
+      ownerName: 'Other',
+      expiresAt: 2,
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('reader');
+    h.calls.length = 0;
+
+    const result = await sharedDraft.send({ text: 'hello' });
+    expect(result).toEqual({ ok: true });
+    expect(calls('collab.draft.claim').at(-1)?.input.force).toBe(true);
+    expect(calls('collab.draft.send')).toHaveLength(1);
+  });
+
+  it('demotes the old owner to reader when another client claims', async () => {
     await sharedDraft.enter('conv-1', Symbol('composer'));
     expect(sharedDraft.state).toBe('owner');
 
@@ -225,6 +255,57 @@ describe('shared draft store', () => {
     });
     expect(sharedDraft.state).toBe('reader');
     expect(sharedDraft.owner).toEqual({ id: 'other', name: 'Other' });
+  });
+
+  it('keeps text typed as a reader when another client sends', async () => {
+    h.busy = true;
+    h.lease = {
+      ownerClientId: 'other',
+      ownerConnectionId: 'conn-other',
+      ownerName: 'Other',
+      expiresAt: 2,
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('reader');
+
+    const doc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+    };
+    h.composer.localDoc = doc;
+    sharedDraft.noteLocalChange({ doc, mentions: [], replyTo: null, attachments: [] });
+    h.calls.length = 0;
+
+    // 另一端的发送清空事件先到，本端的 force claim 还在途：内容不能丢。
+    h.handlers.get('collab.draftCleared')?.({
+      conversationId: 'conv-1',
+      byClientId: 'other',
+    });
+    expect(sharedDraft.hasPendingChanges).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sharedDraft.state).toBe('owner');
+    expect(calls('collab.draft.update').at(-1)?.input).toMatchObject({ doc });
+  });
+
+  it('re-creates the next draft typed during a send', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.calls.length = 0;
+    const nextDoc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'next' }] }],
+    };
+    h.composer.localDoc = nextDoc;
+
+    const result = await sharedDraft.send(
+      { conversationId: 'conv-1', text: 'first' },
+      { keepLocalDraft: true },
+    );
+    expect(result).toEqual({ ok: true });
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls('collab.draft.update').at(-1)?.input).toMatchObject({ doc: nextDoc });
+    expect(sharedDraft.hasPendingChanges).toBe(false);
   });
 
   it('recovers from a stale update by reloading and retrying the pending text', async () => {
@@ -275,6 +356,22 @@ describe('shared draft store', () => {
     const update = calls('collab.draft.update').at(-1);
     expect(update?.input).toMatchObject({ baseVersion: 0 });
     expect(sharedDraft.state).toBe('owner');
+  });
+
+  it('exposes pending state so remote caret reporting only uses synced positions', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.hasPendingChanges).toBe(false);
+
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    expect(sharedDraft.hasPendingChanges).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sharedDraft.hasPendingChanges).toBe(false);
   });
 
   it('debounces local changes into a versioned update', async () => {
@@ -333,7 +430,7 @@ describe('shared draft store', () => {
     // 持有者忽略回声。
     h.busy = false;
     h.lease = null;
-    await sharedDraft.takeover();
+    await sharedDraft.claimForEdit();
     h.composer.applied.length = 0;
     h.handlers.get('collab.draftChanged')?.({
       conversationId: 'conv-1',

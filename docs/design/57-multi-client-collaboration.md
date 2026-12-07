@@ -15,7 +15,7 @@ headless（D102）让同一个大脑可以被任意设备连接：账号密码�
 ## 决策
 
 - **D119 客户端身份与在线状态**：每个客户端有稳定的 `clientId`、可读的 `clientName` 与派生颜色；core 新增纯内存 `PresenceService`，提供 `collab.presence.*` RPC 与 `collab.presenceChanged` 事件，按会话广播「谁在看 / 谁在输入 / 编辑者的光标在哪」。在线状态不落库、不进审计、不进 Bot 上下文。配对模式 `clientId` 复用已认证的 `deviceId`；账号密码模式由客户端生成并持久化，同一客户端的多个标签页折叠为一条 presence。
-- **D120 共享草稿（单写者租约）**：草稿从各端 localStorage 升级为 core 的服务端单一事实来源（`composer_drafts` 表）；同一会话同一时刻只有一个编辑者（租约 20s，编辑续期，支持显式「接管」），其余客户端只读展示编辑者的实时草稿与光标。更新采用**整份文档快照 + version**，不做 OT/CRDT；发送经 `collab.draft.send` 原子完成「校验租约与版本 → 落消息 → 清草稿 → 释放租约」。localStorage 降级为断线/崩溃缓冲与旧版本迁移来源。
+- **D120 共享草稿（单写者租约）**：草稿从各端 localStorage 升级为 core 的服务端单一事实来源（`composer_drafts` 表）；同一会话同一时刻只有一个编辑者（租约 20s，编辑续期）；2026-12 起取消显式「接管」按钮，失去租约的终端在继续输入 / 发送时自动 force claim 交接。其他终端实时镜像编辑者的草稿与光标。更新采用**整份文档快照 + version**，不做 OT/CRDT；发送经 `collab.draft.send` 原子完成「校验租约与版本 → 落消息 → 清草稿 → 释放租约」。localStorage 降级为断线/崩溃缓冲与旧版本迁移来源。
 - **D121 远端光标与操作归属**：编辑者广播 ProseMirror 文档位置 `selection {anchor, head, docVersion}`，接收端在 `docVersion` 一致时用 Decoration 绘制彩色光标与名字标签；用户消息与审批决定携带 `client {id, name}`，多端在线时消息显示「来自 X」，审批竞争失败方看到「已被 X 处理」。这一层只做归属与感知，不改变任何业务语义（消息仍直发、审批仍首胜、运行仍幂等）。
 
 ## 1 目标与非目标
@@ -23,7 +23,7 @@ headless（D102）让同一个大脑可以被任意设备连接：账号密码�
 ### 1.1 目标
 
 - 同一会话内实时显示在线客户端（头像 + 名称）、谁正在输入、编辑者的光标位置。
-- 同一会话同一时刻只有一个可编辑的输入框；其他人看到实时镜像与远端光标，可显式接管。
+- 同一会话同一时刻只有一个编辑者；其他人看到实时镜像与远端光标，继续输入 / 发送时自动交接编辑权（无显式「接管」按钮）。
 - 草稿跨设备连续：换设备打开同一会话能看到同一份未发送内容（服务端单一事实来源）。
 - 多客户端下的操作可归属：消息与审批决定能显示「来自谁 / 已被谁处理」。
 - 不改变既有语义：消息直发、运行中断言、审批首胜、数据单库；不引入 CRDT、不引入新同步层。
@@ -84,18 +84,20 @@ interface CollabPresenceEntry {
 ```
 
 - `selection` 只有**当前草稿租约持有者**上报；非编辑者的 focus 不产生光标（只报 `state`）。
-- `typing` 是客户端在 3s 无输入后自行降回 `viewing` 的展示态，不是服务端推导的。
+- `typing` 是客户端展示态（不是服务端推导的）：光标进入输入框、光标移动或内容发生变化都算活动，即 `typing`；3 分钟没有活动后自行降回 `viewing`（`COLLAB_TYPING_IDLE_MS = 180s`），期间任何内容变化立刻回到 `typing`。
 - `away` 由 `visibilitychange`（隐藏）立即上报，避免后台标签页的定时器被浏览器节流后仍显示「正在输入」。
 
 ### 3.2 RPC 与事件
 
 | 方法 | 输入 | 输出 | 说明 |
 |---|---|---|---|
-| `collab.presence.update` | `{clientId, clientName, connectionId, conversationId, state?, selection?}` | `ok` | 合并进内存表；`clientId` 首次出现时绑定到当前连接 |
+| `collab.presence.update` | `{clientId, clientName, deviceName?, connectionId, conversationId, state?, selection?}` | `ok` | 合并进内存表；`clientId` 首次出现时绑定到当前连接；`deviceName` = 本机设备名（团队宿主把 `clientName` 改写为成员显示名时保留它） |
 | `collab.presence.leave` | `{clientId, connectionId?}` | `ok` | 页面卸载 / 切会话 / 连接关闭时调用；幂等 |
 | `collab.presence.list` | `{conversationId?}` | `{entries}` | 初次进入会话时取快照 |
 
 事件 `collab.presenceChanged`：`{conversationId: string | null, entries: CollabPresenceEntry[]}`。每次该会话的 presence 集合变化时广播**全量**列表（单会话条目很少，全量比增量简单且不会丢更新），按 `updatedAt` 升序。
+
+条目可选携带 `principalId`（团队宿主注入的权威主体）与 `deviceName`（客户端上报的本机设备名；旧客户端由团队宿主在改写 `clientName` 前从自报值保留）。单用户宿主不注入 `principalId`；`deviceName` 由客户端显式上报，未上报（旧客户端）时单用户条目不带该键、形状与原先一致。
 
 ### 3.3 生命周期与可靠性
 
@@ -110,9 +112,12 @@ interface CollabPresenceEntry {
 
 ### 3.4 展示
 
-- 输入区上方一行：最多 3 个头像 + 「N 人在此对话」；悬停显示名称与状态。
-- `typing` 的编辑者显示「X 正在输入…」；非编辑者的 `typing` 不存在。
-- 当前用户自己不出现在头像行里。
+- 输入区上方是**多端状态列表**（2026-12 调整）：当前对话里每个其他在线客户端一行，条目 = 头像 + 用户显示名 + 设备名 + 当前动作，例如「JERR - Mac 浏览器：正在输入…」。
+- 团队来源：`clientName` 是服务端权威成员显示名，`deviceName` 是自报设备名，显示为「用户 - 设备」；单用户来源 `clientName` 本身就是设备名。
+- 动作只有两种：`typing` 显示「正在输入…」，`viewing` / `away` 显示「正在查看…」。
+- 正在输入的条目排在前面；当前用户自己不出现在列表里。
+- 列表与 Bot 档位解耦：团队私有 Bot 直聊同样显示（它展示的是连接终端，不是「团队可发」语义；同一 Bot 也可能被 owner 的多台设备同时打开）。
+- 不再显示「接管」按钮（见 §4.6）。
 
 ## 4 共享草稿（D120）
 
@@ -153,7 +158,7 @@ CREATE TABLE composer_drafts (
 持有：  { ownerClientId, ownerConnectionId, ownerName, expiresAt }   // 内存
 ```
 
-- `claim`：空闲 → 授予并续期 20s；其他客户端持有且未过期 → `DRAFT_BUSY`（details 带 owner 与 expiresAt）；`force: true` → 撤销旧租约并通知（显式接管）。**同一 clientId 的另一条连接**（同一设备的新标签页 / reload）claim 会接管并广播，旧标签页立即转只读，避免两个标签页都自认持有者。返回值里的 `lease = {ownerClientId, ownerConnectionId, ownerName, expiresAt}`。
+- `claim`：空闲 → 授予并续期 20s；其他客户端持有且未过期 → `DRAFT_BUSY`（details 带 owner 与 expiresAt）；`force: true` → 撤销旧租约并通知（自动交接与旧版显式接管共用）。**同一 clientId 的另一条连接**（同一设备的新标签页 / reload）claim 会接管并广播，旧标签页失去编辑权（镜像仍可输入，再输入会再次交接），避免两个标签页都自认持有者。返回值里的 `lease = {ownerClientId, ownerConnectionId, ownerName, expiresAt}` 在 `await read` 前定格，并发 claim 时不会带回别人的租约。
 - 续期：编辑与持有者心跳（编辑器打开期间每 5s，重复 `claim` 即续期）；光标更新不单独续期。
 - `release` 立即释放；连接关闭时宿主释放该连接持有的租约（SessionHub / RemoteHub / app-port 都接），TTL 只是兜底。
 - 租约过期不丢草稿，只丢编辑权；任何客户端可立即 claim。
@@ -181,13 +186,15 @@ CREATE TABLE composer_drafts (
 - 上限：`COLLAB_DRAFT_MAX_BYTES = 256KB`（整份 doc + mentions + reply + attachments 的序列化字节数，低于 512KB 的 RPC 帧上限，给 JSON-RPC 包装留余量）；超限返回 `INVALID_INPUT`，客户端提示「草稿过大」并保留本地内容。
 - `DRAFT_STALE` 处理：客户端重新 `get` 最新草稿；若本地有未同步文本，放入恢复缓冲并提示「你的内容与最新草稿冲突，已保留本地副本」，由用户选择「恢复我的内容」（claim + 覆盖）或丢弃。
 
-### 4.6 接管与并发
+### 4.6 自动交接与并发
 
-- 「接管」是显式按钮，不是自动抢锁；旧持有者收到 `collab.draftOwnerChanged` 后转为只读，其文字已在服务端，不会丢失。
-- 同一 `clientId` 的多标签页按 **connectionId** 区分租约：新标签页 claim 会接管并让旧标签页立即转只读；旧标签页的 `pagehide` 只释放自己持有的租约，不会误释放新标签页。
-- 两个客户端同时 claim：服务端串行处理，先到者持有，后到者收到 `DRAFT_BUSY`（UI 转只读）。
+- 2026-12 起取消显式「接管」按钮：失去租约的终端不再被锁成只读——用户在这里继续输入 / 发送时，客户端自动 `claim({force:true})` 取得编辑权（自动交接），旧持有者收到 `collab.draftOwnerChanged` 后失去编辑权（镜像仍可输入，再输入会再次交接）。
+- 防止多次抢锁：同一时刻只发一个在途 claim；连续输入不会重复抢。被限流（`RATE_LIMITED`）或刚被占用（`DRAFT_BUSY`）时本地内容留在 pending 缓冲，短延迟后重试。切会话 / 切来源会中止旧会话的在途 claim 循环，已拿到的旧租约主动 release。
+- 冲突策略仍是**最后一次写入为准**（整份文档 + version，不做 OT/CRDT）：两个终端同时输入时，后取得租约的一方覆盖前一方尚未推送的最后 ≤200ms 内容。多端状态列表会显示谁在「正在输入」，用户据此自行避让。
+- 同一 `clientId` 的多标签页按 **connectionId** 区分租约：新标签页 claim 会接管并让旧标签页失去编辑权；旧标签页的 `pagehide` 只释放自己持有的租约，不会误释放新标签页。
+- 两个客户端同时 claim：服务端串行处理，先到者持有，后到者收到 `DRAFT_BUSY`；自动交接重试时带 `force`。`claim` 返回的租约视图在 `await read` 前定格，并发 claim 不会让调用方误认自己持有租约。
 - 持有者离线：连接关闭时宿主立即释放；TTL（≤20s）兜底。
-- 发送竞争：只有持有者能 `draft.send`；同一 `clientId` 的两个标签页同时发送时，只有持有连接的标签页能成功，另一个收到 `DRAFT_NOT_OWNER` 并转只读。
+- 发送竞争：发送前客户端会先确认编辑权（必要时自动交接），再 `draft.send`；同一 `clientId` 的两个标签页同时发送时，只有持有连接的标签页能成功，另一个收到 `DRAFT_NOT_OWNER` 并把内容留在本地。
 
 ### 4.7 旧草稿迁移
 
@@ -202,8 +209,9 @@ CREATE TABLE composer_drafts (
 
 - `selection` 使用 ProseMirror 文档位置（`anchor`/`head`），不是字符 offset；它只对产生它的 `docVersion` 有效。
 - 接收端只在 `entry.selection.docVersion === 当前渲染草稿.version` 时绘制；版本不一致时隐藏，等下一次 `collab.draftChanged`。
-- 绘制：ProseMirror `Decoration.widget`（光标竖线 + 名字标签）与 `Decoration.inline`（选区背景）；颜色用 presence 下发的 `color`。
-- 非编辑者以只读 TipTap 视图渲染共享草稿，远端光标直接叠加；编辑者不需要看到别人的光标（别人不可编辑）。
+- 编辑端只在本地文档已同步（无 pending、非 IME 组合期）时上报 selection；TipTap 先发 `selectionUpdate` 后发 `update`，因此上报延后一个微任务，让同一事务的 `pending` 先落定。读端对越界位置直接隐藏，**不 clamp 到 `doc.content.size`**——那是最后一个块的边界，widget 会另起一行，正是 IME 组合期「光标换行、界面跳动」的来源。
+- 绘制：ProseMirror `Decoration.widget`（光标竖线 + 名字标签）与 `Decoration.inline`（选区背景）；颜色用 presence 下发的 `color`。widget 外层零宽度、竖线绝对定位，不参与行内排版，避免行尾被挤出新行。
+- 非编辑者渲染共享草稿镜像并叠加远端光标；2026-12 起镜像仍可输入——一旦输入就自动取得编辑权（自动交接），不再需要先点「接管」。
 - 光标更新 ≤10Hz，服务端与 presence 一起合流；只上报位置，不重复上报文档。
 - 名字标签使用客户端下发的 `clientName`（服务端做长度与控制字符清洗）。
 
@@ -213,7 +221,7 @@ CREATE TABLE composer_drafts (
 
 | 操作 | 今天 | 本篇之后 |
 |---|---|---|
-| 两人同时输入 | 各自本地草稿，互不可见 | 单写者；另一人只读 + 看到实时镜像与光标 |
+| 两人同时输入 | 各自本地草稿，互不可见 | 单写者；另一人看到实时镜像与光标，继续输入即自动交接 |
 | 持有者发送 | 本端清空，另一端不知道 | `draft.send` 广播 `draftCleared`，所有端清空 |
 | 两人同时发送（同一草稿） | 两条消息都落库 | 只有持有者能发；同 clientId 多标签页由 version 决出唯一成功者 |
 | 两人同时审批 | 首胜，失败方通用错误 | 首胜；失败方收到 `decidedBy` 并即时看到已处理 |
@@ -237,15 +245,15 @@ CREATE TABLE composer_drafts (
 
 | 状态 | 条件 | 表现 |
 |---|---|---|
-| 可编辑（无人持有） | 无租约 | 正常输入框；首次 focus 时 claim，失败则转只读 |
-| 编辑中（自己持有） | `ownerClientId === 自己` | 正常输入框；上方显示其他在线者头像 |
-| 只读（他人持有） | 他人持有 | 只读渲染共享草稿 + 远端光标 + 「X 正在输入…」；输入框禁用；「接管」按钮 |
+| 可编辑（无人持有） | 无租约 | 正常输入框；首次 focus / 输入时 claim |
+| 编辑中（自己持有） | `ownerClientId === 自己` | 正常输入框；上方多端状态列表显示其他终端 |
+| 非持有（他人持有） | 他人持有 | 正常输入框，渲染共享草稿镜像 + 远端光标；输入 / 发送时自动 force claim 取得编辑权，无「接管」按钮 |
 
-- 只读态下 Enter/发送按钮禁用；点击「接管」并在确认框中确认后 `claim({force:true})`；仅点击输入区只提示「X 正在输入，可接管」，不直接抢锁。
-- 租约到期/持有者离线：只读态自动解除，显示「可以继续输入」；首个 focus 者 claim。
+- 2026-12 起不再有只读禁用态：非持有者继续输入即自动交接（§4.6）；多端状态列表显示各终端「正在输入 / 正在查看」，用户自行避让。
+- 租约到期/持有者离线：非持有者下一次输入或 focus 时 claim。
 - 断线：输入区转为本地缓冲编辑（不显示远端光标），顶部提示「连接已断开，内容已保存在本地」；重连后按 §4.7 恢复。
-- 空草稿 + 他人持有：只读区显示占位「X 正在输入…」而不是空白编辑器。
-- 头像行与「正在输入」不阻塞布局：窄屏只显示第一个头像 + 「+N」。
+- 空草稿 + 他人持有：镜像为空时仍可正常输入，输入即取得编辑权。
+- 多端状态列表不阻塞布局：每行头像 + 「用户 - 设备：动作」，正在输入的排前面。
 
 ## 8 安全与隐私
 
@@ -279,10 +287,10 @@ CREATE TABLE composer_drafts (
 
 - **shared**：schema round-trip、RPC 目录登记、事件目录、常量边界。
 - **core presence**：update 合并、TTL 过期、leave 幂等、按会话合流、连接绑定/改身份拒绝、宿主 close 清理。
-- **core drafts**：claim / 续期 / 过期 / force 接管、connectionId 级租约、version 冲突、`draft.send` 事务内清草稿（含路由失败注入）、会话删除级联、迁移、附件清扫引用保护、大小/深度/mention 上限、限流。
-- **集成**：临时数据目录 + 真实 `SessionHub`，3 条 WS 连接跑「A 输入 → B 看到草稿与光标 → B 接管 → A 只读 → 发送后全端清空」；身份冒用与 `DRAFT_BUSY` 有断言；租约过期由 core 单测覆盖。
-- **渲染端**：三态状态机、远端光标版本校验（`remote-caret-model`）、selection 心跳/清理、IME 组合期不广播、旧草稿 v2→v3 迁移与键清理、断线 pending 保留与 stale 恢复、force takeover 降级。
-- **e2e**：同一 headless 上两个浏览器上下文 + 一个 Electron 本地端点；A 输入时 B 只读并看到光标；B 接管；发送后两端清空；审批首胜提示 `decidedBy`（尚未落地，真机清单保留）。
+- **core drafts**：claim / 续期 / 过期 / force claim、connectionId 级租约、version 冲突、`draft.send` 事务内清草稿（含路由失败注入）、会话删除级联、迁移、附件清扫引用保护、大小/深度/mention 上限、限流。
+- **集成**：临时数据目录 + 真实 `SessionHub`，3 条 WS 连接跑「A 输入 → B 看到草稿与光标 → B 输入自动交接 → A 失去编辑权 → 发送后全端清空」；身份冒用与 `DRAFT_BUSY` 有断言；租约过期由 core 单测覆盖。
+- **渲染端**：三态状态机、远端光标版本校验（`remote-caret-model`）、selection 心跳/清理、IME 组合期不广播、旧草稿 v2→v3 迁移与键清理、断线 pending 保留与 stale 恢复、非持有端输入自动 force claim、发送期间新草稿保留、多端状态列表标签（用户 - 设备 / 两种动作）排序。
+- **e2e**：同一 headless 上两个浏览器上下文 + 一个 Electron 本地端点；A 输入时 B 看到光标；B 输入自动交接；发送后两端清空；审批首胜提示 `decidedBy`（尚未落地，真机清单保留）。
 
 ## 12 分期
 
@@ -296,7 +304,7 @@ CREATE TABLE composer_drafts (
 - [46](46-remote-control.md)：多端点广播与一致性语义不变；补充「多客户端协作见 57」。viewer ≤5 是传输并发上限，不是身份模型。
 - [49](49-headless-server.md)：多客户端在线是既有能力；本篇补齐协作语义。单大脑、单数据目录原则不变。
 - [01](01-conversation.md)：输入与发送的直发语义不变；草稿从「本地缓存」改为「服务端共享 + 本地缓冲」。
-- [12](12-ui-layout.md)：输入区新增在线/只读/接管状态。
+- [12](12-ui-layout.md)：输入区新增在线 / 自动交接状态与多端状态列表。
 - [13](13-permissions.md)：审批首胜不变，仅补充归属展示。
 
 ## 修订记录
@@ -305,3 +313,6 @@ CREATE TABLE composer_drafts (
 - 2026-11-09：P1 在线状态、P2 共享草稿与远端光标实施完成（D119–D121 的感知 / 编辑部分）；消息与审批归属（D121 的归属部分）留下期。
 - 2026-11-09：P3 消息与审批归属实施完成（「来自 X」/「已被 X 处理」）；仅剩每客户端显示名设置。
 - 2026-11-09：每客户端显示名设置实施完成（侧栏用户菜单 / 窄屏「我」页；只存本机，改名即时重报 presence）。
+- 2026-12-07：多端状态改为输入区上方列表（头像 + 用户显示名 + 设备名 + 正在输入/正在查看），typing 空闲窗口从 3s 调到 3 分钟；取消「接管」按钮，只读端输入 / 发送时自动 force claim 交接；客户端在 presence update 中显式上报 `deviceName`，团队宿主改写 `clientName` 时保留它（旧客户端回退到自报 clientName）。
+- 2026-12-07：修复中文输入法选词时读端远端光标换行跳动——编辑端只在文档已同步且非 IME 组合期上报 selection（延后一个微任务避开 TipTap 的事件顺序）；读端越界位置隐藏而非 clamp；光标 widget 改为零布局占位。
+- 2026-12-07：审查修复——发送期间新输入 / 远端 `draftCleared` 到达时保留本地下一份草稿并重新 claim 推送；切会话中止在途 claim 并释放旧租约；`claim` 返回的租约视图在 await 前定格；发送前 / 每个 await 后复检会话与编辑器；claim 失败给出提示；发送清空不再把本端标成 typing 3 分钟。

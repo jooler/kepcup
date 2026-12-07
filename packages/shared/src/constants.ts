@@ -937,8 +937,11 @@ export const COLLAB_PRESENCE_HEARTBEAT_MS = 20_000;
 export const COLLAB_PRESENCE_TTL_MS = 90_000;
 /** 同一会话 presence 事件的合流周期。 */
 export const COLLAB_PRESENCE_BROADCAST_MS = 200;
-/** 客户端输入后多久降回 viewing（正在输入提示）。 */
-export const COLLAB_TYPING_IDLE_MS = 3_000;
+/**
+ * 客户端输入框活动（内容变化 / 光标进入 / 光标移动）后多久降回 viewing
+ * （正在输入提示）。3 分钟：任何活动立刻回到 typing，长时间没动才算「正在查看」。
+ */
+export const COLLAB_TYPING_IDLE_MS = 180_000;
 /** 服务端过期清扫周期。 */
 export const COLLAB_PRESENCE_SWEEP_MS = 5_000;
 

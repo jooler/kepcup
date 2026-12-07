@@ -125,6 +125,28 @@ describe('PresenceService', () => {
     );
   });
 
+  it('carries the host-injected device name and broadcasts it changing', () => {
+    const { presence, published } = setup();
+    presence.update(update({ clientName: 'JERR', deviceName: 'Mac 浏览器' }));
+    presence.flushNow();
+    expect(presence.list('conv-1')[0]).toMatchObject({
+      clientName: 'JERR',
+      deviceName: 'Mac 浏览器',
+    });
+    published.length = 0;
+
+    presence.update(update({ clientName: 'JERR', deviceName: 'iPhone' }));
+    presence.flushNow();
+    expect(published).toHaveLength(1);
+    expect(published[0]!.entries[0]?.deviceName).toBe('iPhone');
+
+    // 单用户宿主不传 deviceName：条目不带该键（载荷形状不变）。
+    presence.update(update({ clientId: 'client-b', connectionId: 'conn-2' }));
+    expect(presence.list('conv-1').find((entry) => entry.clientId === 'client-b')).not.toHaveProperty(
+      'deviceName',
+    );
+  });
+
   it('close clears everything and ignores later updates', () => {
     const { presence, published } = setup();
     presence.update(update());

@@ -28,6 +28,8 @@ import { TokenBucket } from './rate-limit.js';
 interface PresenceEntry {
   clientId: string;
   clientName: string;
+  /** 设备名（客户端显式上报；旧客户端缺省 null，团队宿主会从自报 clientName 补）。 */
+  deviceName: string | null;
   connectionId: string;
   conversationId: string | null;
   state: CollabPresenceState;
@@ -51,7 +53,11 @@ interface PresenceEntry {
 export type PresenceEntryWire = CollabPresenceEntry & { principalId?: string };
 
 /** Update input extended with the host-injected principal identity (T4). */
-export type PresenceUpdateInput = CollabPresenceUpdateInput & { principalId?: string };
+export type PresenceUpdateInput = CollabPresenceUpdateInput & {
+  principalId?: string;
+  /** 团队宿主从自报 clientName 保留的设备名（单用户宿主不传）。 */
+  deviceName?: string;
+};
 
 export interface PresenceServiceDeps {
   clock: Clock;
@@ -72,6 +78,7 @@ function sameSelection(a: CollabSelection | null, b: CollabSelection | null): bo
 function sameVisibleState(a: PresenceEntry, b: PresenceEntry): boolean {
   return (
     a.clientName === b.clientName &&
+    a.deviceName === b.deviceName &&
     a.connectionId === b.connectionId &&
     a.conversationId === b.conversationId &&
     a.state === b.state &&
@@ -106,6 +113,10 @@ export class PresenceService {
     const next: PresenceEntry = {
       clientId: input.clientId,
       clientName: sanitizeName(input.clientName),
+      deviceName:
+        input.deviceName !== undefined
+          ? sanitizeName(input.deviceName)
+          : (existing?.deviceName ?? null),
       connectionId: input.connectionId,
       conversationId: input.conversationId,
       state: input.state ?? existing?.state ?? 'viewing',
@@ -210,6 +221,7 @@ export class PresenceService {
     return {
       clientId: entry.clientId,
       clientName: entry.clientName,
+      ...(entry.deviceName !== null ? { deviceName: entry.deviceName } : {}),
       color: collabColorForClient(entry.clientId),
       connectionId: entry.connectionId,
       conversationId: entry.conversationId,

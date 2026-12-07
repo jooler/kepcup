@@ -38,6 +38,9 @@ describe('collab presence contracts', () => {
       clientId: 'client-1',
       state: 'typing',
     });
+    expect(collabPresenceEntrySchema.parse(entry({ deviceName: 'Mac 浏览器' }))).toMatchObject({
+      deviceName: 'Mac 浏览器',
+    });
     expect(collabPresenceEntrySchema.safeParse(entry({ state: 'editing' })).success).toBe(false);
     expect(collabPresenceEntrySchema.safeParse(entry({ color: 'red' })).success).toBe(false);
     expect(collabPresenceEntrySchema.safeParse(entry({ clientId: '' })).success).toBe(false);
@@ -58,11 +61,12 @@ describe('collab presence contracts', () => {
     const parsed = collabPresenceUpdateInputSchema.parse({
       clientId: 'client-1',
       clientName: 'iPhone',
+      deviceName: 'MacStudio',
       connectionId: 'conn-1',
       conversationId: null,
       state: 'away',
     });
-    expect(parsed).toMatchObject({ conversationId: null, state: 'away' });
+    expect(parsed).toMatchObject({ conversationId: null, state: 'away', deviceName: 'MacStudio' });
     expect(
       collabPresenceUpdateInputSchema.safeParse({
         clientId: 'client-1',

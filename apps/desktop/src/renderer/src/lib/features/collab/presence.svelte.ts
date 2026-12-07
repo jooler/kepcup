@@ -16,8 +16,9 @@ import { clientIdentity } from './client-identity';
  * Composer 挂载时 `enter(conversationId, source)`，卸载时 `leave(source)`；
  * source 是每个 Composer 实例的 symbol，避免后挂载的输入框被先卸载的实例清掉。
  *
- * 心跳 20s；typing 3s 无输入降回 viewing；后台标签页立即报 away。服务端不落库，
- * TTL 90s 兜底离线。
+ * 「正在输入」判定（2026-12 调整）：光标进入输入框或内容发生变化即 typing；
+ * 内容 3 分钟没有变化才降回 viewing（COLLAB_TYPING_IDLE_MS）。心跳 20s；后台
+ * 标签页立即报 away。服务端不落库，TTL 90s 兜底离线。
  */
 
 type Source = symbol;
@@ -30,6 +31,14 @@ function pageHidden(): boolean {
 class PresenceState {
   /** 当前会话的其他客户端（含自己，由 UI 过滤）。 */
   entries = $state<CollabPresenceEntry[]>([]);
+
+  /**
+   * 本客户端在当前来源的稳定 id（UI 从列表里过滤自己用）。团队来源的协作
+   * 身份按 (serverHash, memberId) 独立，不能拿本机单例的 id 比较。
+   */
+  get selfClientId(): string {
+    return this.#identity().id;
+  }
 
   #conversationId: string | null = null;
   #state: CollabPresenceState = 'viewing';
@@ -153,9 +162,11 @@ class PresenceState {
     this.#send();
   }
 
-  /** 输入框内容变化：进入 typing，3s 无输入后降回 viewing。 */
+  /** 输入框内容变化 / 光标进入：进入 typing，3 分钟无内容变化后降回 viewing。 */
   noteTyping(): void {
     if (this.#conversationId === null) return;
+    // 后台标签页保持 away（程序化更新 / 语音尾巴不把隐藏页刷成 typing）。
+    if (pageHidden()) return;
     if (this.#state !== 'typing') {
       this.#state = 'typing';
       this.#send();
@@ -167,6 +178,18 @@ class PresenceState {
       this.#state = pageHidden() ? 'away' : 'viewing';
       this.#send();
     }, COLLAB_TYPING_IDLE_MS);
+  }
+
+  /**
+   * 输入框失焦且为空：立刻回到 viewing（光标不在输入框、也没有内容）。
+   * 失焦但仍有内容时保持 typing，交给 3 分钟空闲窗口降级。
+   */
+  noteViewing(): void {
+    if (this.#conversationId === null) return;
+    this.#clearTypingTimer();
+    if (this.#state === 'away' || this.#state === 'viewing') return;
+    this.#state = 'viewing';
+    this.#send();
   }
 
   stop(): void {
@@ -256,6 +279,9 @@ class PresenceState {
       .call('collab.presence.update', {
         clientId: identity.id,
         clientName: identity.name,
+        // 设备名单独上报：团队宿主会把 clientName 改写为成员显示名，单用户
+        // 宿主则等价于 clientName；渲染层统一显示「用户 - 设备」。
+        deviceName: identity.name,
         connectionId: identity.connectionId,
         conversationId: this.#conversationId,
         state: this.#state,
