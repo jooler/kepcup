@@ -280,9 +280,41 @@ export class SshHostGrants {
     return await this.#revokeWhere('bot_id = ?', [botId]);
   }
 
+  /**
+   * D152 Phase 4A：绑定移除 / 移交：撤销该 `(bot, host)` 的全部授权（返回撤销
+   * 条数）。同一个 Bot 在别的主机上的授权、别的 Bot 在这台主机上的授权都不动。
+   */
+  async revokeForBotAndHost(botId: string, hostId: string): Promise<number> {
+    return await this.#revokeWhere('bot_id = ? and host_id = ?', [botId, hostId]);
+  }
+
+  /**
+   * D152 Phase 4A：启动 sweep。过期授权本来就被 `find` / `list` 判为无效（lazy
+   * expiry），这里只把 `revoked_at` 补写成 `expires_at`，让「过期」与「撤销」在
+   * 审计视图里可区分且不再重复扫描；行保留（不删审计历史）。返回处理条数。
+   */
+  async sweepExpired(): Promise<number> {
+    const now = this.#clock.now();
+    const result = await this.#db
+      .prepare(
+        `update ssh_host_grants set revoked_at = expires_at
+          where revoked_at is null and expires_at <= ?`,
+      )
+      .run(now);
+    return result.changes;
+  }
+
   /** 对话删除 / 解绑：撤销该对话作用域的授权（Bot 级授权不动）。 */
   async revokeForConversation(conversationId: string): Promise<number> {
     return await this.#revokeWhere('conversation_id = ?', [conversationId]);
+  }
+
+  /**
+   * D152 4B review: project overlay lost ssh-ops for ONE Bot — revoke that Bot's
+   * conversation-scoped grants only (other members / its own bot-level grants stay).
+   */
+  async revokeForBotAndConversation(botId: string, conversationId: string): Promise<number> {
+    return await this.#revokeWhere('bot_id = ? and conversation_id = ?', [botId, conversationId]);
   }
 
   /** live（未撤销）且未过期的授权，按 `created_at desc`；可按 Bot / 主机过滤。 */

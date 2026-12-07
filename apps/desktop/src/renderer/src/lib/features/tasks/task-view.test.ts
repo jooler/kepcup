@@ -240,6 +240,22 @@ describe('taskCardModel', () => {
     expect(model.canRetry).toBe(true);
   });
 
+  it('D152: a task interrupted by an SSH revocation shows its own fixed reason', () => {
+    const model = taskCardModel(
+      view({
+        state: 'interrupted',
+        status: 'interrupted',
+        error: 'SSH 授权已撤销，任务已中断。请检查已完成的操作后再重试',
+        errorReason: 'ssh_revoked',
+      }),
+    );
+    expect(model.revoked).toBe(true);
+    expect(model.interruptReason).toBe('ssh_revoked');
+    // 卡片必须走本地化固定文案，不能回退显示 core 的中文 error（英文界面会漏中文）。
+    expect(model.errorLine).toBeNull();
+    expect(model.canRetry).toBe(true);
+  });
+
   it('W3 / W4: ledger statuses map to the review badges', () => {
     expect(effectBadge('completed')).toBe('completed');
     expect(effectBadge('uncertain')).toBe('uncertain');

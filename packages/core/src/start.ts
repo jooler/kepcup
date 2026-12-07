@@ -198,6 +198,7 @@ import { ModelAdapter, type HandoverAgentPolicy } from './handover/adapters/mode
 import { AppAdapter } from './handover/adapters/app.js';
 import { McpAdapter } from './handover/adapters/mcp.js';
 import { MailAdapter } from './handover/adapters/mail.js';
+import { SshAdapter } from './handover/adapters/ssh.js';
 import { ScheduleAdapter } from './handover/adapters/schedule.js';
 import { TriggerAdapter } from './handover/adapters/trigger.js';
 import { WatchAdapter } from './handover/adapters/watch.js';
@@ -2735,6 +2736,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       listBots: async () => bots.listActive(),
       mcpRiskOf: (serverId, toolName) => mcp.riskOf(serverId, toolName).risk,
       mcpKnownTools: (serverId) => mcp.knownToolNames(serverId),
+      // D152 4B 审查 P1：ssh-ops 从某个 Bot 的启用集移除时撤销它的 SSH 能力。晚绑定：
+      // SSH 服务在本函数后段才构造；撤销事件与 tasks.interrupted 由服务内部的
+      // emitRevocation 包装发布。
+      revokeSsh: async (botId) => (await services.sshHosts?.revokeForBotCapability(botId)) ?? 0,
     });
     // 定时 / 监看服务同样在下面才构造；这里先占位，构造完再换上只回条数的读法。
     const linkCounts = {
@@ -3660,6 +3665,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // broker 的 hostVerifier / 断会话要 known hosts / hosts 的 store。用 `let` +
       // 闭包断开构造环（两者都只在真正调用时解引用）。
       let sshBrokerRef: SshBroker | null = null;
+      // D152 Phase 4A：SshHostsService 的撤销路径要撤 grants，而 grants 在 hosts 之后
+      // 构造（它只需要 db / clock / audit）。同样用晚绑定闭包断开构造顺序。
+      let sshHostGrantsRef: SshHostGrants | null = null;
       const sshHosts = new SshHostsService({
         db: mainDb,
         clock,
@@ -3673,6 +3681,34 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
         audit,
         statusOf: (hostId) => sshBrokerRef?.statusOf(hostId) ?? 'disconnected',
+        // Phase 4A：绑定移除 / 主机删除 / 身份变更 / Bot 删除 / 插件停用 / 移交共用
+        // 同一条撤销链——撤 grants（带 `ssh_grant_revoked` 审计）、取消待决 ssh 审批、
+        // 发 `scope:'ssh'` 撤销事件（TaskHost 中断在途任务）。
+        revokeGrantsForHost: async (hostId) => (await sshHostGrantsRef?.revokeForHost(hostId)) ?? 0,
+        revokeGrantsForBotHost: async (botId, hostId) =>
+          (await sshHostGrantsRef?.revokeForBotAndHost(botId, hostId)) ?? 0,
+        revokeGrantsForBot: async (botId) => (await sshHostGrantsRef?.revokeForBot(botId)) ?? 0,
+        cancelPendingSshForHost: async (hostId, botId) => {
+          await approvals.cancelPendingForSshHost(hostId, botId);
+        },
+        cancelPendingSshForBot: async (botId) => {
+          await approvals.cancelPendingForSshBot(botId);
+        },
+        // D152 4B 审查：所有 SSH 撤销路径都经这里——事件送达后，中断了几个任务就推一条
+        // `tasks.interrupted`（reason `ssh_revoked`、scope `ssh`；0 不推），与 W3 的
+        // MCP / 路径撤销提示同一契约。
+        emitRevocation: async (event) => {
+          const count = await revocations.emit(event);
+          if (count > 0) {
+            events.emit('tasks.interrupted', {
+              count,
+              reason: 'ssh_revoked',
+              scope: 'ssh',
+            });
+          }
+          return count;
+        },
+        logger,
       });
       const sshKnownHosts = new SshKnownHostsService({
         db: mainDb,
@@ -3713,6 +3749,26 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         clock,
         audit,
         redact: (text) => secrets.redact(text),
+      });
+      sshHostGrantsRef = sshHostGrants;
+      // D152 Phase 4A：过期授权在启动时补写 `revoked_at = expires_at`（lazy 过期本来
+      // 就满足语义；sweep 只是让过期行不再参与扫描 / UI 展示。行保留作审计）。
+      try {
+        const swept = await sshHostGrants.sweepExpired();
+        if (swept > 0) logger.info({ count: swept }, 'expired ssh grants marked revoked');
+      } catch (error) {
+        logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'ssh grant expiry sweep failed',
+        );
+      }
+      // D152 Phase 4A：ssh-ops 停用 / 卸载 → 撤销全部 SSH 能力（断会话、撤 grants、
+      // 取消待决审批、发 plugin_disabled 撤销事件）。卸载时钩子在实例 teardown 之前
+      // 运行（主机 / 绑定行还在），teardown 随后软删主机。
+      plugins.attachPluginRemovalHook(async (pluginId, change) => {
+        if (pluginId !== SSH_OPS_PLUGIN_ID) return;
+        if (change !== 'disabled' && change !== 'uninstalled') return;
+        await sshHosts.revokeAllForPluginDisabled();
       });
       // D152 Phase 3B：远程执行的唯一入口（网关 → 工具层 → 本服务 → broker）。校验 /
       // 污点 / 例行门 / grant / 审批 / 决策后复检 / 脱敏 / 审计都收在这里；插件生效
@@ -4097,6 +4153,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               widgetService.copyForHandover(widgetId, toBotId, toName),
           },
         }),
+        // D152 §9.6：SSH 主机绑定作为移交项（grant 不随行；两边会话断开）。
+        // `sshOps: false`（headless / team / 精简装配）不注册，盘点里不出现。
+        ...(services.sshHosts !== null
+          ? [
+              new SshAdapter({
+                hosts: {
+                  list: async (botId) => services.sshHosts!.listBoundHostSummaries(botId),
+                  get: async (hostId) => {
+                    const host = await services.sshHosts!.get(hostId);
+                    return host === null ? null : { id: host.id };
+                  },
+                  bind: async (botId, hostId) => services.sshHosts!.bindBot(botId, hostId),
+                  unbind: async (botId, hostId) =>
+                    services.sshHosts!.unbindBot(botId, hostId, 'handover'),
+                  isBound: async (botId, hostId) => services.sshHosts!.isBound(botId, hostId),
+                  prepareTarget: async (botId, hostId) =>
+                    services.sshHosts!.prepareHandoverTarget(botId, hostId),
+                },
+              }),
+            ]
+          : []),
       ]),
       modelOptions: handoverModelOptions,
       agents: handoverAgents,
@@ -4242,6 +4319,16 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       im: {
         prepareBotDeletion: async (botId) => im.prepareBotDeletion(botId),
       },
+      // D152：删除 Bot 时撤销 SSH 能力（绑定 / grants / 会话 / 待决 ssh 审批 /
+      // 在途任务）；主机保留。sshOps 未装配时 services.sshHosts 为 null。
+      ...(services.sshHosts !== null
+        ? {
+            ssh: {
+              prepareBotDeletion: async (botId) =>
+                await services.sshHosts!.prepareBotDeletion(botId),
+            },
+          }
+        : {}),
       // D81: a deleted bot's widgets (conversation deletion cascades through the FK).
       widgets: {
         prepareBotDeletion: async (botId) => widgetService.deleteForBot(botId),

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { PluginInstanceSummary, SshHostSummary } from '@kepcup/shared';
+  import type { PluginInstanceSummary, SshHostStatusPayload, SshHostSummary } from '@kepcup/shared';
   import { AppError } from '@kepcup/shared';
   import { toast } from 'svelte-sonner';
   import { t, errorText } from '$lib/i18n';
@@ -13,10 +13,13 @@
   import { sshHostAuthLabelKey, sshHostsForPlugin } from '../extension-center/ssh-host-form';
   import {
     mergePluginHostBindings,
+    mergeSshHostStatusEvent,
     sshHostAddress,
     sshHostBindingState,
-    sshHostStatusLabelKey,
+    sshHostDisplayStatus,
+    sshHostStatusBadge,
     toggleHostId,
+    type SshHostStatusSessions,
   } from './bot-plugins';
 
   /**
@@ -43,6 +46,8 @@
   let loadError = $state<string | null>(null);
   let saving = $state(false);
   let toggleError = $state<string | null>(null);
+  /** `ssh.host_status` 实时状态：按 (hostId, botId) 合并，行内派生展示状态。 */
+  let statusSessions = $state<SshHostStatusSessions>({});
 
   /** 本插件的主机 id（保存时只替换这一段的绑定）。 */
   const pluginHostIds = $derived(hosts.map((host) => host.id));
@@ -87,18 +92,26 @@
 
   onMount(() => {
     void reload();
-    // 扩展中心增删主机 / 绑定在别处变化 / 会话状态变化：重新拉快照。
+    // 扩展中心增删主机 / 绑定在别处变化：重新拉快照。
     const offChanged = core.onEvent('plugins.changed', () => {
       void reload();
     });
-    const offStatus = core.onEvent('ssh.host_status', () => {
-      void reload();
+    // 连接状态只合并事件、不整卡重拉（主机 / 绑定没变，没必要重查三份快照）。
+    // `botId:null`（设置页测试连接）是 probe，合并函数会忽略；其它 Bot 的事件按
+    // botId 保存，某个 Bot 断开不会覆盖另一个 Bot 的 ready（见 bot-plugins 的聚合口径）。
+    const offStatus = core.onEvent('ssh.host_status', (payload) => {
+      statusSessions = mergeSshHostStatusEvent(statusSessions, payload as SshHostStatusPayload);
     });
     return () => {
       offChanged();
       offStatus();
     };
   });
+
+  /** 主机展示状态：实时事件优先，没有事件时用 `ssh.hosts.list` 快照。 */
+  function displayStatus(host: SshHostSummary) {
+    return sshHostDisplayStatus(host.status, statusSessions[host.id]);
+  }
 
   async function toggle(host: SshHostSummary, checked: boolean): Promise<void> {
     if (botId === undefined || saving) return;
@@ -178,6 +191,7 @@
     <div class="space-y-1.5" data-testid="bot-ssh-hosts-list">
       {#each hosts as host (host.id)}
         {@const verified = host.verifiedAt !== null}
+        {@const badge = sshHostStatusBadge(displayStatus(host))}
         <div
           class="rounded-lg border px-2.5 py-1.5"
           data-testid={`bot-ssh-host-${host.id}`}
@@ -202,12 +216,18 @@
                 >
                   {t(verified ? 'ssh.status.verified' : 'ssh.status.unverified')}
                 </Badge>
+                <!-- 10 个连接状态各有颜色 / 文案；进行中脉冲，失败态另行提示。 -->
                 <span
-                  class="shrink-0 text-[10px] text-muted-foreground"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] {badge.textClass}"
                   data-testid={`bot-ssh-host-status-${host.id}`}
-                  data-status={host.status}
+                  data-status={badge.status}
                 >
-                  {t(sshHostStatusLabelKey(host.status))}
+                  <span
+                    class="size-1.5 rounded-full {badge.dotClass} {badge.pulse
+                      ? 'animate-pulse'
+                      : ''}"
+                  ></span>
+                  {t(badge.labelKey)}
                 </span>
               </span>
               <span class="block truncate text-xs text-muted-foreground">
@@ -215,6 +235,16 @@
               </span>
             </span>
           </label>
+          {#if badge.hintKey !== null}
+            <p
+              class="mt-1 rounded px-1.5 py-0.5 text-xs {badge.tone === 'danger'
+                ? 'bg-destructive/10 text-destructive'
+                : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'}"
+              data-testid={`bot-ssh-host-status-hint-${host.id}`}
+            >
+              {t(badge.hintKey)}
+            </p>
+          {/if}
           {#if !verified}
             <!-- 允许勾选（绑定本身不联网），但执行前必须先在扩展中心信任指纹。 -->
             <p

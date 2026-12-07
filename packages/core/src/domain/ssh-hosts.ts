@@ -10,6 +10,7 @@ import {
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
+import type { PermissionRevokedEvent, SshRevocationReason } from '../permissions/revocations.js';
 
 /**
  * SSH host inventory (D152, docs/design/65-ssh-ops.md §4.1 / §5.4 / §5.5).
@@ -403,6 +404,33 @@ export class SshHostsStore {
     await this.#db.prepare('delete from ssh_host_bots where host_id = ?').run(hostId);
   }
 
+  /** Bots currently bound to one host (oldest bot id is not meaningful; sorted for stability). */
+  async listBoundBotIds(hostId: string): Promise<string[]> {
+    const rows = (await this.#db
+      .prepare('select bot_id from ssh_host_bots where host_id = ? order by bot_id asc')
+      .all(hostId)) as Array<{ bot_id: string }>;
+    return rows.map((row) => row.bot_id);
+  }
+
+  /** Idempotent single binding add (`ssh.botHosts.set` / handover); false = already bound. */
+  async addBinding(botId: string, hostId: string, at: number): Promise<boolean> {
+    const result = await this.#db
+      .prepare(
+        `insert into ssh_host_bots (host_id, bot_id, created_at) values (?, ?, ?)
+         on conflict(host_id, bot_id) do nothing`,
+      )
+      .run(hostId, botId, at);
+    return result.changes > 0;
+  }
+
+  /** Idempotent single binding removal (`ssh.botHosts.set` / handover / bot deletion). */
+  async removeBinding(botId: string, hostId: string): Promise<boolean> {
+    const result = await this.#db
+      .prepare('delete from ssh_host_bots where host_id = ? and bot_id = ?')
+      .run(hostId, botId);
+    return result.changes > 0;
+  }
+
   /**
    * Whole-set replacement of one Bot's bindings (`ssh.botHosts.set`). Other Bots are
    * untouched; surviving bindings keep their original `created_at` (the row is
@@ -435,6 +463,36 @@ export class SshHostsStore {
     await this.#db
       .prepare('update ssh_host_grants set revoked_at = ? where host_id = ? and revoked_at is null')
       .run(at, hostId);
+  }
+
+  /** Revokes every live grant of one Bot (bot deletion); rows stay for audit. */
+  async revokeGrantsForBot(botId: string, at: number): Promise<void> {
+    await this.#db
+      .prepare('update ssh_host_grants set revoked_at = ? where bot_id = ? and revoked_at is null')
+      .run(at, botId);
+  }
+
+  /**
+   * D152 (P1 jump table): is this host referenced as a jump host by another
+   * LIVE host? Deleting it then returns `SSH_HOST_IN_USE_AS_JUMP` (the soft
+   * delete never fires the FK's `restrict`). Soft-deleted referrers do not
+   * block: their jump rows are cleanup history.
+   */
+  async isJumpHost(hostId: string): Promise<boolean> {
+    const row = (await this.#db
+      .prepare(
+        `select 1 as referenced from ssh_host_jumps j
+           join ssh_hosts h on h.id = j.host_id and h.deleted_at is null
+          where j.jump_host_id = ?
+          limit 1`,
+      )
+      .get(hostId)) as { referenced: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** Drops this host's own jump-chain rows before it is soft-deleted. */
+  async deleteJumpsOfHost(hostId: string): Promise<void> {
+    await this.#db.prepare('delete from ssh_host_jumps where host_id = ?').run(hostId);
   }
 }
 
@@ -642,6 +700,33 @@ export function sshHostCleanupForChange(
   };
 }
 
+const SSH_HOST_AUDITED_FIELDS = [
+  'label',
+  'host',
+  'port',
+  'username',
+  'authMethod',
+  'defaultShell',
+  'tags',
+  'notes',
+] as const;
+
+/**
+ * D152 §11.1: which connection fields an edit really changed (for
+ * `ssh_host_updated.changed`). Credentials are never named — they live in the
+ * instance secrets and are not host columns; `verifiedAt` is listed when the
+ * edit cleared the pin.
+ */
+export function changedSshHostFields(
+  prev: SshHostInput,
+  next: SshHostInput,
+  cleanup: SshHostCleanup,
+): string[] {
+  const changed: string[] = SSH_HOST_AUDITED_FIELDS.filter((key) => prev[key] !== next[key]);
+  if (cleanup.clearVerified) changed.push('verifiedAt');
+  return changed;
+}
+
 // --- service -------------------------------------------------------------------------
 
 export interface SshHostsServiceDeps {
@@ -665,6 +750,29 @@ export interface SshHostsServiceDeps {
    * `disconnected` when no broker is assembled (Phase 1 / disabled hosts).
    */
   statusOf?: ((hostId: string) => SshHostStatus) | undefined;
+
+  // --- D152 Phase 4A: revocation / handover seams --------------------------------
+  /**
+   * Revoke every live grant of one host, answering `ssh_grant_revoked` (wired to
+   * `SshHostGrants.revokeForHost`). Absent: the store's SQL runs without audit.
+   */
+  revokeGrantsForHost?: ((hostId: string) => Promise<number>) | undefined;
+  /** Revoke the grants of one `(bot, host)` (`SshHostGrants.revokeForBotAndHost`). */
+  revokeGrantsForBotHost?: ((botId: string, hostId: string) => Promise<number>) | undefined;
+  /** Revoke every grant of one Bot (`SshHostGrants.revokeForBot`, bot deletion). */
+  revokeGrantsForBot?: ((botId: string) => Promise<number>) | undefined;
+  /** Cancel the pending ssh cards of one host (optionally one Bot); see ApprovalsService. */
+  cancelPendingSshForHost?: ((hostId: string, botId?: string) => Promise<unknown>) | undefined;
+  /** Cancel every pending ssh card of one Bot (its capability was withdrawn). */
+  cancelPendingSshForBot?: ((botId: string) => Promise<unknown>) | undefined;
+  /**
+   * Deliver a `scope:'ssh'` revocation (TaskHost interrupts the affected tasks).
+   * Absent in unit rigs: the cleanup still happens, only the interruption is
+   * skipped.
+   */
+  emitRevocation?: ((event: PermissionRevokedEvent) => Promise<unknown>) | undefined;
+  /** Warn sink for best-effort revocation steps (absent = failures are silent). */
+  logger?: { warn(context: Record<string, unknown>, message: string): void } | undefined;
 }
 
 export interface SshHostInstanceContext {
@@ -722,6 +830,13 @@ export class SshHostsService {
       createdAt: now,
       updatedAt: now,
     });
+    // D152 §11.1: inventory audit. Connection fields only — never key / password /
+    // passphrase (they live in SecretsService and never enter the service).
+    await this.#auditHost('ssh_host_created', {
+      hostId: id,
+      instanceId: ctx.instanceId,
+      ...input,
+    });
     return { id, label: input.label };
   }
 
@@ -748,7 +863,7 @@ export class SshHostsService {
     // conservative state (untrusted / unauthorized) and a retry re-detects the change
     // only if the row still differs — so tear down first, then write.
     if (cleanup.deleteKnownHosts) await this.#store.deleteKeys(current.id);
-    if (cleanup.revokeGrants) await this.#store.revokeGrants(current.id, now);
+    if (cleanup.revokeGrants) await this.#revokeGrantsForHost(current.id);
     if (cleanup.dropSessions) {
       this.bumpRevision(current.id);
       await this.#deps.dropSessions(current.id);
@@ -758,6 +873,28 @@ export class SshHostsService {
       verifiedAt: cleanup.clearVerified ? null : current.verifiedAt,
       updatedAt: now,
     });
+    await this.#auditHost(
+      'ssh_host_updated',
+      {
+        hostId: current.id,
+        instanceId: current.instanceId,
+        ...next,
+      },
+      changedSshHostFields(prev, next, cleanup),
+    );
+    // D152 Phase 4A: an identity change (address / username / auth method) invalidates
+    // every old card and every in-flight task's assumptions about the host. Cancel the
+    // host's pending ssh cards and interrupt the tasks that used it; a credential-only
+    // change keeps the cards (the command is still the one the user saw) and the tasks.
+    if (cleanup.revokeGrants) {
+      await this.#cancelPendingForHost(current.id);
+      await this.#emitRevocation({
+        scope: 'ssh',
+        reason: 'host_identity_changed',
+        botIds: await this.#store.listBoundBotIds(current.id),
+        hostId: current.id,
+      });
+    }
     return { label: next.label };
   }
 
@@ -765,17 +902,49 @@ export class SshHostsService {
    * Tear down the host of a deleted instance (also the uninstall cascade): soft delete
    * + detach instance id, drop Bot bindings, revoke grants, delete known host keys and
    * disconnect sessions. Idempotent (a missing / already deleted host is a no-op).
+   *
+   * D152 Phase 4A: a host referenced as another LIVE host's jump target is refused
+   * (`SSH_HOST_IN_USE_AS_JUMP`) before anything is torn down — the soft delete never
+   * fires the FK's `restrict`, so this check is the only guard. The deleted host's own
+   * pending ssh cards are cancelled and the bound Bots' tasks interrupted (their
+   * authorization is gone even though the row survives as history).
    */
   async removeByInstance(instanceId: string): Promise<void> {
     const current = await this.#store.getByInstance(instanceId);
     if (current === null) return;
+    if (await this.#store.isJumpHost(current.id)) {
+      throw new AppError(
+        'SSH_HOST_IN_USE_AS_JUMP',
+        '这台主机正被其它主机当作跳板使用，请先解除跳板引用再删除',
+      );
+    }
     const now = this.#deps.clock.now();
+    const botIds = await this.#store.listBoundBotIds(current.id);
+    await this.#cancelPendingForHost(current.id);
+    await this.#deps.dropSessions(current.id);
     await this.#store.deleteBindings(current.id);
-    await this.#store.revokeGrants(current.id, now);
+    await this.#store.deleteJumpsOfHost(current.id);
+    await this.#revokeGrantsForHost(current.id);
     await this.#store.deleteKeys(current.id);
     this.bumpRevision(current.id);
-    await this.#deps.dropSessions(current.id);
     await this.#store.softDelete(current.id, now);
+    // Snapshot taken BEFORE the soft delete detached the instance id: audit keeps the
+    // inventory as it was (the row itself survives as history with instance_id NULL).
+    await this.#auditHost('ssh_host_deleted', {
+      hostId: current.id,
+      instanceId: current.instanceId,
+      label: current.label,
+      host: current.host,
+      port: current.port,
+      username: current.username,
+      authMethod: current.authMethod,
+    });
+    await this.#emitRevocation({
+      scope: 'ssh',
+      reason: 'host_deleted',
+      botIds,
+      hostId: current.id,
+    });
   }
 
   /**
@@ -823,6 +992,9 @@ export class SshHostsService {
    * BEFORE the binding rows change, so a failed teardown leaves the bindings untouched
    * and a retry repeats it. Writing first would make the removal un-retryable (the
    * second call no longer sees anything as "removed") while a stale session survived.
+   * The removed pair's grants are revoked and its pending ssh cards cancelled in the
+   * same pre-write phase; the `scope:'ssh'` revocation (task interruption) is emitted
+   * only AFTER the rows are committed (D152 Phase 4A).
    *
    * The audit records only added / removed ids (never host credentials); the row is
    * written only when the set actually changed.
@@ -841,7 +1013,7 @@ export class SshHostsService {
     const removed = current.filter((hostId) => !wantedSet.has(hostId));
 
     for (const hostId of removed) {
-      await this.#deps.dropBotHostSession?.(botId, hostId);
+      await this.#teardownBinding(botId, hostId);
     }
     if (added.length > 0 || removed.length > 0) {
       await this.#store.replaceBindings(botId, wanted, this.#deps.clock.now());
@@ -851,7 +1023,277 @@ export class SshHostsService {
         removed,
       });
     }
+    for (const hostId of removed) {
+      await this.#emitRevocation({
+        scope: 'ssh',
+        reason: 'binding_removed',
+        botIds: [botId],
+        hostId,
+      });
+    }
     return await this.#store.listBindings(botId);
+  }
+
+  /**
+   * D152 Phase 4A: bind one Bot to one live host (handover). Idempotent. The pair's
+   * session is always dropped — a handover breaks both sides' sessions (design §9.6),
+   * so the new holder starts from a clean connection. Returns whether the row was
+   * added.
+   */
+  async bindBot(botId: string, hostId: string): Promise<boolean> {
+    if ((await this.#store.getLive(hostId)) === null) {
+      throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
+    }
+    const added = await this.#store.addBinding(botId, hostId, this.#deps.clock.now());
+    // A session that outlived the previous binding (or the other holder's session on a
+    // shared host) must not be inherited by the new holder.
+    await this.#deps.dropBotHostSession?.(botId, hostId);
+    if (!added) return false;
+    await this.#deps.audit?.recordSystem('ssh_bot_bindings_changed', {
+      botId,
+      added: [hostId],
+      removed: [],
+    });
+    return true;
+  }
+
+  /**
+   * D152 Phase 4A: remove one binding with its whole capability — session, grants,
+   * pending ssh cards, then the row, then the revocation (handover / single unbind).
+   * Returns whether the pair was bound.
+   */
+  async unbindBot(
+    botId: string,
+    hostId: string,
+    reason: SshRevocationReason = 'binding_removed',
+  ): Promise<boolean> {
+    const current = await this.#store.listBindings(botId);
+    if (!current.includes(hostId)) return false;
+    await this.#teardownBinding(botId, hostId);
+    await this.#store.removeBinding(botId, hostId);
+    await this.#deps.audit?.recordSystem('ssh_bot_bindings_changed', {
+      botId,
+      added: [],
+      removed: [hostId],
+    });
+    await this.#emitRevocation({ scope: 'ssh', reason, botIds: [botId], hostId });
+    return true;
+  }
+
+  /**
+   * D152 §9.6: Bot soft delete. The bots row becomes a placeholder (no FK fires), so
+   * its SSH bindings / grants / sessions / pending cards are cleaned here explicitly;
+   * the hosts stay. Emits `bot_deleted` without a hostId — TaskHost then interrupts
+   * whatever is still running for the bot (normally nothing: runs are aborted first).
+   */
+  async prepareBotDeletion(botId: string): Promise<void> {
+    const hostIds = await this.#store.listBindings(botId);
+    for (const hostId of hostIds) {
+      await this.#deps.dropBotHostSession?.(botId, hostId);
+      await this.#cancelPendingForHost(hostId, botId);
+      await this.#store.removeBinding(botId, hostId);
+    }
+    await this.#revokeGrantsForBot(botId);
+    if (hostIds.length > 0) {
+      await this.#deps.audit?.recordSystem('ssh_bot_bindings_changed', {
+        botId,
+        added: [],
+        removed: hostIds,
+      });
+    }
+    await this.#emitRevocation({ scope: 'ssh', reason: 'bot_deleted', botIds: [botId] });
+  }
+
+  /**
+   * D152 §9.6 / Phase 4A: plugin disabled or uninstalled. Every live host loses its
+   * sessions, live grants and pending ssh cards; the bindings / hosts stay (disable is
+   * reversible; uninstall removes the hosts via the instance teardown). Emits one
+   * `plugin_disabled` revocation per host so TaskHost interrupts exactly the tasks
+   * that used that host.
+   *
+   * D152 4B 复审 P2: best effort per STEP — a failing disconnect / grant revoke /
+   * card cancel / emit on one host never skips the remaining steps or hosts; each
+   * failure is logged and the pass finishes. Returns the hosts processed.
+   */
+  async revokeAllForPluginDisabled(): Promise<number> {
+    const hosts = await this.#store.listLive();
+    for (const host of hosts) {
+      const botIds = await this.#store.listBoundBotIds(host.id);
+      // Bump first: a connect that is still handshaking is cancelled by the broker's
+      // post-handshake generation check (it would otherwise become ready after the
+      // disconnect and sit there with a now-revoked capability).
+      this.bumpRevision(host.id);
+      await this.#attempt('drop sessions', { hostId: host.id }, () =>
+        this.#deps.dropSessions(host.id),
+      );
+      await this.#attempt('revoke grants', { hostId: host.id }, () =>
+        this.#revokeGrantsForHost(host.id),
+      );
+      await this.#attempt('cancel pending cards', { hostId: host.id }, () =>
+        this.#cancelPendingForHost(host.id),
+      );
+      await this.#attempt('emit revocation', { hostId: host.id }, () =>
+        this.#emitRevocation({
+          scope: 'ssh',
+          reason: 'plugin_disabled',
+          botIds,
+          hostId: host.id,
+        }),
+      );
+    }
+    return hosts.length;
+  }
+
+  /**
+   * D152 4B review P1: `io.kepcup/ssh-ops` removed from ONE Bot's effective set
+   * (bot profile / `plugins.setBotPlugins`). The Bot loses the capability without
+   * losing its bindings: revoke every grant it owns (all hosts, so nothing revives if
+   * the plugin is enabled again), cancel all its pending ssh cards, drop every
+   * session it holds and interrupt the tasks that used each bound host. Emits
+   * `plugin_disabled` per bound host (botIds = this bot).
+   *
+   * Best effort per step (4B 复审 P2): one failing session drop / card cancel /
+   * grant revoke / emit is logged and the rest still runs; the return value counts
+   * only the revocations that were actually delivered.
+   */
+  async revokeForBotCapability(botId: string): Promise<number> {
+    // Bindings stay (re-enabling ssh-ops restores the wiring); the capability row is
+    // the plugin id, not the binding.
+    const boundHostIds = await this.#store.listBindings(botId);
+    // Drop every session of the Bot, including stale ones on hosts it is no longer
+    // bound to (the broker's key is bot+host, so this is cheap and idempotent).
+    for (const host of await this.#store.listLive()) {
+      await this.#attempt('drop bot session', { botId, hostId: host.id }, () =>
+        this.#deps.dropBotHostSession?.(botId, host.id),
+      );
+    }
+    await this.#attempt('cancel pending cards', { botId }, () =>
+      this.#deps.cancelPendingSshForBot?.(botId),
+    );
+    await this.#attempt('revoke grants', { botId }, () => this.#revokeGrantsForBot(botId));
+    let count = 0;
+    for (const hostId of boundHostIds) {
+      const delivered = await this.#attempt('emit revocation', { botId, hostId }, () =>
+        this.#emitRevocation({
+          scope: 'ssh',
+          reason: 'plugin_disabled',
+          botIds: [botId],
+          hostId,
+        }),
+      );
+      count += delivered ?? 0;
+    }
+    return count;
+  }
+
+  /**
+   * D152 4B review P2: handover binds the target Bot to a host. Before that, clear
+   * any capability the TARGET already had for this host — its old grants and its
+   * pending ssh cards — so "the new Bot must re-approve" holds even when the target
+   * was previously bound (shared host). The binding row itself is handled by
+   * {@link bindBot}; no revocation event fires (the target is gaining the host, not
+   * losing a capability it keeps).
+   */
+  async prepareHandoverTarget(botId: string, hostId: string): Promise<void> {
+    await this.#deps.dropBotHostSession?.(botId, hostId);
+    await this.#revokeGrantsForBotHost(botId, hostId);
+    await this.#cancelPendingForHost(hostId, botId);
+  }
+
+  /**
+   * Session + grants + pending cards of one `(bot, host)`. Runs BEFORE the binding
+   * row changes so a retry of a failed removal re-detects the pair as removed.
+   */
+  async #teardownBinding(botId: string, hostId: string): Promise<void> {
+    await this.#deps.dropBotHostSession?.(botId, hostId);
+    await this.#revokeGrantsForBotHost(botId, hostId);
+    await this.#cancelPendingForHost(hostId, botId);
+  }
+
+  /**
+   * D152 §11.1 inventory audit: connection fields only (hostId / instanceId / label /
+   * host / port / username / authMethod), never a key / password / passphrase.
+   */
+  async #auditHost(
+    action: 'ssh_host_created' | 'ssh_host_updated' | 'ssh_host_deleted',
+    host: {
+      hostId: string;
+      instanceId: string | null;
+      label: string;
+      host: string;
+      port: number;
+      username: string;
+      authMethod: SshHostInput['authMethod'];
+    },
+    changed?: readonly string[],
+  ): Promise<void> {
+    await this.#deps.audit?.recordSystem(action, {
+      hostId: host.hostId,
+      instanceId: host.instanceId,
+      label: host.label,
+      host: host.host,
+      port: host.port,
+      username: host.username,
+      authMethod: host.authMethod,
+      ...(changed !== undefined ? { changed: [...changed] } : {}),
+    });
+  }
+
+  async #revokeGrantsForHost(hostId: string): Promise<void> {
+    if (this.#deps.revokeGrantsForHost !== undefined) {
+      await this.#deps.revokeGrantsForHost(hostId);
+      return;
+    }
+    await this.#store.revokeGrants(hostId, this.#deps.clock.now());
+  }
+
+  async #revokeGrantsForBotHost(botId: string, hostId: string): Promise<void> {
+    await this.#deps.revokeGrantsForBotHost?.(botId, hostId);
+  }
+
+  async #revokeGrantsForBot(botId: string): Promise<void> {
+    if (this.#deps.revokeGrantsForBot !== undefined) {
+      await this.#deps.revokeGrantsForBot(botId);
+      return;
+    }
+    await this.#store.revokeGrantsForBot(botId, this.#deps.clock.now());
+  }
+
+  async #cancelPendingForHost(hostId: string, botId?: string): Promise<void> {
+    await this.#deps.cancelPendingSshForHost?.(hostId, botId);
+  }
+
+  async #emitRevocation(
+    event: PermissionRevokedEvent & { reason: SshRevocationReason },
+  ): Promise<number> {
+    if (event.botIds.length === 0) return 0;
+    const count = await this.#deps.emitRevocation?.(event);
+    return typeof count === 'number' ? count : 0;
+  }
+
+  /**
+   * Runs one revocation step, logging a failure instead of aborting the pass
+   * (D152 4B 复审 P2). A rejection of an absent optional dep is still an error
+   * worth logging — undefined returns a resolved `undefined`.
+   */
+  async #attempt<T>(
+    step: string,
+    context: Record<string, unknown>,
+    run: () => Promise<T> | T,
+  ): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch (error) {
+      this.#deps.logger?.warn(
+        {
+          ...context,
+          step,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'ssh revocation step failed (continuing)',
+      );
+      return undefined;
+    }
   }
 
   /**

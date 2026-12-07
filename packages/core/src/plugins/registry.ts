@@ -223,6 +223,13 @@ export class PluginRegistry {
   #runtimeStop: ((pluginId: string) => void | Promise<void>) | null = null;
   #runtimeTeardown: ((pluginId: string) => Promise<void>) | null = null;
   /**
+   * D152：插件停用 / 卸载时的领域清理钩子（ssh-ops 用它撤销 SSH 能力：断会话、
+   * 撤 grants、取消待决审批、中断在途任务）。卸载在实例 teardown **之前**调用，
+   * 让清理仍能枚举绑定 / 主机；钩子失败只记日志，不改变停用 / 卸载结果。
+   */
+  #pluginRemovalHook:
+    ((pluginId: string, change: 'disabled' | 'uninstalled') => Promise<void>) | null = null;
+  /**
    * D125：停用 / 卸载进行中立即从「可消费」集合摘掉——`setEnabled(false)` 的投影
    * 回滚是异步的，若只依赖 store 行的 enabled 翻转，窗口内排队中的执行型调用会
    * 重新拉起刚被 kill switch 杀掉的进程。
@@ -300,6 +307,30 @@ export class PluginRegistry {
    */
   attachRuntimeTeardown(fn: (pluginId: string) => Promise<void>): void {
     this.#runtimeTeardown = fn;
+  }
+
+  /**
+   * D152：停用 / 卸载后的领域清理（ssh-ops 撤销 SSH 能力）。`disabled` 在
+   * `setEnabled(false)` 提交之后调用；`uninstalled` 在 `#teardown` 最早阶段调用
+   * （实例 teardown 删除主机 / 绑定之前），因此清理仍能枚举它们。await 调用；
+   * 失败只记日志——停用 / 卸载已经生效，清理是 best effort。
+   */
+  attachPluginRemovalHook(
+    fn: (pluginId: string, change: 'disabled' | 'uninstalled') => Promise<void>,
+  ): void {
+    this.#pluginRemovalHook = fn;
+  }
+
+  async #runPluginRemovalHook(pluginId: string, change: 'disabled' | 'uninstalled'): Promise<void> {
+    if (this.#pluginRemovalHook === null) return;
+    try {
+      await this.#pluginRemovalHook(pluginId, change);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { plugin: pluginId, change, error: error instanceof Error ? error.message : String(error) },
+        'plugin removal hook failed (continuing)',
+      );
+    }
   }
 
   // --- lifecycle ----------------------------------------------------------------
@@ -1776,6 +1807,9 @@ export class PluginRegistry {
         tier: row.tier,
         ...(options.auditReason !== undefined ? { reason: options.auditReason } : {}),
       });
+      // D152：停用已提交——撤销该插件的领域能力（ssh-ops：断会话 / 撤 grants /
+      // 取消待决审批 / 中断任务）。钩子失败只记日志，停用本身已经生效。
+      if (!enabled) await this.#runPluginRemovalHook(id, 'disabled');
       this.#deps.events.emit('plugins.changed', { ids: [id] });
       return this.#summaryOf((await this.#deps.store.get(id))!);
     } finally {
@@ -1829,6 +1863,9 @@ export class PluginRegistry {
   ): Promise<void> {
     // 卸载 / 回滚期间视为不可消费：目录删除与行删除之间的窗口内不允许再拉起进程。
     this.#runtimeHalted.add(id);
+    // D152：先撤销插件的领域能力，再走实例 teardown——清理需要看到仍然存在的
+    // 主机 / 绑定行（实例 teardown 会把它们软删）。幂等；失败只记日志。
+    await this.#runPluginRemovalHook(id, 'uninstalled');
     // D125：执行型进程必须先终止（目录即将被删；Windows 上打开的文件句柄会阻塞 rm）。
     try {
       await this.#runtimeTeardown?.(id);

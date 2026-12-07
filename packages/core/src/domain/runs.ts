@@ -920,6 +920,56 @@ export class RunsService {
     return row !== undefined;
   }
 
+  /**
+   * D152 (SSH revocation): whether any of these runs recorded an `ssh_exec`
+   * tool call on `hostId` (`payload_json.args.host_id`; the remote command /
+   * reason are redacted in the step, the host id is not). tool_call steps are
+   * written before the tool executes, so a call waiting on its approval counts.
+   */
+  async hasSshExecOnHost(runIds: readonly string[], hostId: string): Promise<boolean> {
+    if (runIds.length === 0) return false;
+    const toolName = sqlJsonText(this.db.dialect, 'payload_json', '$.toolName');
+    const hostIdExpr = sqlJsonText(this.db.dialect, 'payload_json', '$.args.host_id');
+    const row = await this.db
+      .prepare(
+        `select 1 from run_steps
+          where run_id in (${runIds.map(() => '?').join(', ')})
+            and type = 'tool_call'
+            and lower(${toolName}) = 'ssh_exec'
+            and ${hostIdExpr} = ?
+          limit 1`,
+      )
+      .get(...runIds, hostId);
+    return row !== undefined;
+  }
+
+  /**
+   * D152 (conversation-scoped SSH revocation): whether any of these runs recorded
+   * an SSH tool call (`ssh_exec` or a P1 `ssh_sftp_*`) in that conversation. Used
+   * when a project overlay drops ssh-ops: only tasks that actually used SSH in
+   * the project conversation are interrupted.
+   */
+  async hasSshExecInConversation(
+    runIds: readonly string[],
+    conversationId: string,
+  ): Promise<boolean> {
+    if (runIds.length === 0) return false;
+    const toolName = sqlJsonText(this.db.dialect, 'payload_json', '$.toolName');
+    const name = `lower(${toolName})`;
+    const row = await this.db
+      .prepare(
+        `select 1 from run_steps s
+           join runs r on r.id = s.run_id
+          where s.run_id in (${runIds.map(() => '?').join(', ')})
+            and s.type = 'tool_call'
+            and r.conversation_id = ?
+            and (${name} = 'ssh_exec' or ${sqlLikeInsensitive(this.db.dialect, name)} ? escape '\\')
+          limit 1`,
+      )
+      .get(...runIds, conversationId, 'ssh\\_sftp%');
+    return row !== undefined;
+  }
+
   async stepsFor(runId: string): Promise<RunStep[]> {
     const rows = (await this.db
       .prepare('select * from run_steps where run_id = ? order by seq')

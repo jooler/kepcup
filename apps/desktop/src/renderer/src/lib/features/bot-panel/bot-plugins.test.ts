@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpServer, PluginSummary } from '@kepcup/shared';
+import { SSH_HOST_STATUS_VALUES, type McpServer, type PluginSummary } from '@kepcup/shared';
 // 相对导入：desktop 测试项目没有 $lib 别名（只有 desktop-svelte 有）。
 import { enUS } from '../../i18n/locales/en-US';
 import { zhCN } from '../../i18n/locales/zh-CN';
@@ -8,7 +8,10 @@ import {
   ENTRY_GROUP_LABEL_KEYS,
   ENTRY_GROUP_ORDER,
   PLUGIN_KIND_LABEL_KEYS,
+  SSH_AUDIT_ACTION_PREFIX,
+  SSH_HOST_STATUS_LABEL_KEYS,
   addedPlugins,
+  aggregateSshHostStatus,
   dedupeEntryRefs,
   dedupePluginIds,
   enabledPluginCount,
@@ -17,15 +20,19 @@ import {
   entryRefsOfEnabledPlugins,
   entryRefsStillKnown,
   groupEntriesByCapability,
+  isSshAuditAction,
   knownEntryRefKeys,
   manualToolServers,
   matchesPluginQuery,
   mergePluginHostBindings,
+  mergeSshHostStatusEvent,
   pluginKindBadges,
   pluginProvides,
   saveableEntryRefs,
   sshHostAddress,
   sshHostBindingState,
+  sshHostDisplayStatus,
+  sshHostStatusBadge,
   sshHostStatusLabelKey,
   staleEnabledPluginIds,
   toggleEntryRef,
@@ -442,14 +449,127 @@ describe('D152 SSH 主机绑定勾选（Bot 插件卡）', () => {
     expect(sshHostAddress({ username: 'root', host: '[::1]', port: 22 })).toBe('root@[::1]:22');
   });
 
-  it('sshHostStatusLabelKey 只有 ready/其它两档，且中英文案都登记', () => {
-    expect(sshHostStatusLabelKey('ready')).toBe('ssh.status.ready');
-    for (const status of ['disconnected', 'error', 'unverified', 'whatever']) {
-      expect(sshHostStatusLabelKey(status)).toBe('ssh.status.disconnected');
+  it('sshHostStatusLabelKey / sshHostStatusBadge 覆盖 10 个状态，未知码回退未连接', () => {
+    // 枚举全量：每个状态独立文案（不合并成两档），视觉档与提示符合设计 65 §7.4。
+    expect(SSH_HOST_STATUS_VALUES).toHaveLength(10);
+    const labels = new Set<string>();
+    for (const status of SSH_HOST_STATUS_VALUES) {
+      const labelKey = sshHostStatusLabelKey(status);
+      labels.add(labelKey);
+      const badge = sshHostStatusBadge(status);
+      expect(badge.status).toBe(status);
+      expect(badge.labelKey).toBe(labelKey);
+      expect(typeof zhCN[labelKey]).toBe('string');
+      expect(typeof enUS[labelKey]).toBe('string');
     }
-    for (const key of ['ssh.status.ready', 'ssh.status.disconnected'] as const) {
-      expect(typeof zhCN[key]).toBe('string');
-      expect(typeof enUS[key]).toBe('string');
+    expect(labels.size).toBe(10);
+    expect(SSH_HOST_STATUS_LABEL_KEYS.ready).toBe('ssh.status.ready');
+    expect(SSH_HOST_STATUS_LABEL_KEYS.host_key_mismatch).toBe('ssh.status.hostKeyMismatch');
+    expect(SSH_HOST_STATUS_LABEL_KEYS.auth_failed).toBe('ssh.status.authFailed');
+
+    // 未知值不编造新语义：按未连接展示（契约漂移时安全兜底）。
+    expect(sshHostStatusLabelKey('whatever')).toBe('ssh.status.disconnected');
+    expect(sshHostStatusBadge('whatever').status).toBe('disconnected');
+
+    // 颜色 / 脉冲 / 行内提示：失败态可操作，进行中脉冲，ready 稳定绿。
+    expect(sshHostStatusBadge('ready').tone).toBe('success');
+    expect(sshHostStatusBadge('ready').pulse).toBe(false);
+    expect(sshHostStatusBadge('connecting').pulse).toBe(true);
+    expect(sshHostStatusBadge('verifying_host_key').tone).toBe('active');
+    expect(sshHostStatusBadge('authenticating').pulse).toBe(true);
+    expect(sshHostStatusBadge('unverified').tone).toBe('warning');
+    for (const status of ['host_key_mismatch', 'auth_failed', 'forbidden', 'error'] as const) {
+      expect(sshHostStatusBadge(status).tone).toBe('danger');
+    }
+    expect(sshHostStatusBadge('host_key_mismatch').hintKey).toBe('ssh.status.hint.hostKeyMismatch');
+    expect(sshHostStatusBadge('auth_failed').hintKey).toBe('ssh.status.hint.authFailed');
+    expect(sshHostStatusBadge('forbidden').hintKey).toBe('ssh.status.hint.forbidden');
+    for (const hintKey of [
+      'ssh.status.hint.hostKeyMismatch',
+      'ssh.status.hint.authFailed',
+      'ssh.status.hint.forbidden',
+    ] as const) {
+      expect(typeof zhCN[hintKey]).toBe('string');
+      expect(typeof enUS[hintKey]).toBe('string');
+    }
+  });
+
+  it('mergeSshHostStatusEvent 只收 Bot 会话；null bot 的探针事件被忽略', () => {
+    // 设置页测试连接（botId:null）是一次性 probe：不能写成库存状态，否则测试成功后
+    // 徽标永久「已连接」（P2-1）。
+    const empty = mergeSshHostStatusEvent({}, { botId: null, hostId: 'ssh_a', status: 'ready' });
+    expect(empty).toEqual({});
+    const previous = { ssh_a: { bot_1: 'authenticating' } } as const;
+    expect(
+      mergeSshHostStatusEvent(previous, {
+        botId: null,
+        hostId: 'ssh_a',
+        status: 'unverified',
+      }),
+    ).toBe(previous);
+    // 没有会话事件时，展示状态不受 probe 影响（仍是快照）。
+    expect(sshHostDisplayStatus('disconnected', empty.ssh_a)).toBe('disconnected');
+
+    const first = mergeSshHostStatusEvent(
+      {},
+      {
+        botId: 'bot_1',
+        hostId: 'ssh_a',
+        status: 'connecting',
+      },
+    );
+    expect(first).toEqual({ ssh_a: { bot_1: 'connecting' } });
+    const second = mergeSshHostStatusEvent(first, {
+      botId: 'bot_2',
+      hostId: 'ssh_a',
+      status: 'ready',
+    });
+    expect(second.ssh_a).toEqual({ bot_1: 'connecting', bot_2: 'ready' });
+    // 其它主机不受影响。
+    const third = mergeSshHostStatusEvent(second, {
+      botId: 'bot_1',
+      hostId: 'ssh_b',
+      status: 'ready',
+    });
+    expect(third.ssh_a).toEqual({ bot_1: 'connecting', bot_2: 'ready' });
+    expect(third.ssh_b).toEqual({ bot_1: 'ready' });
+  });
+
+  it('aggregateSshHostStatus / sshHostDisplayStatus：ready 优先，断开不覆盖别的 Bot', () => {
+    expect(aggregateSshHostStatus([])).toBeNull();
+    expect(aggregateSshHostStatus(['disconnected'])).toBe('disconnected');
+    expect(aggregateSshHostStatus(['connecting', 'authenticating'])).toBe('authenticating');
+    expect(aggregateSshHostStatus(['auth_failed', 'host_key_mismatch'])).toBe('host_key_mismatch');
+    expect(aggregateSshHostStatus(['auth_failed', 'ready'])).toBe('ready');
+
+    // 没有事件 → 用快照；快照 ready 在没事件时仍是 ready。
+    expect(sshHostDisplayStatus('ready', undefined)).toBe('ready');
+    expect(sshHostDisplayStatus('disconnected', {})).toBe('disconnected');
+    // A、B 两个 Bot：A 断开后 B 的 ready 仍让主机显示已连接。
+    const sessions = {
+      bot_1: 'disconnected',
+      bot_2: 'ready',
+    } as const;
+    expect(sshHostDisplayStatus('disconnected', sessions)).toBe('ready');
+    // 唯一会话断开 → 未连接（快照可能还是旧的 ready）。
+    expect(sshHostDisplayStatus('ready', { bot_1: 'disconnected' })).toBe('disconnected');
+    // 失败态保留，直到该会话发出新状态。
+    expect(sshHostDisplayStatus('disconnected', { bot_1: 'auth_failed' })).toBe('auth_failed');
+  });
+
+  it('SSH 审计 action 前缀判定（手持入口 / 诊断筛选用）', () => {
+    expect(SSH_AUDIT_ACTION_PREFIX).toBe('ssh_');
+    for (const action of [
+      'ssh_host_created',
+      'ssh_host_trusted',
+      'ssh_exec',
+      'ssh_grant_created',
+      'ssh_fence_denied',
+    ]) {
+      expect(isSshAuditAction(action), action).toBe(true);
+    }
+    for (const action of ['exec', 'mail_send', 'git_remote', ' ssh_exec']) {
+      expect(isSshAuditAction(action), action).toBe(false);
     }
   });
 

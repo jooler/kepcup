@@ -262,7 +262,6 @@ export class SshExecService {
     //    绑定 cwd（同命令不同目录不能命中同一条授权）。
     const commandSha256 = sha256Hex(input.command);
     const actionHash = sshExecGrantHash(input.command, input.cwd);
-    const hostUpdatedAt = host.updatedAt;
 
     // 5. 污点**先于** grant 查找：污点期无视已有 grant，强制逐次卡。
     const taint = (await this.#deps.taint?.guard(botId, identity.conversationId)) ?? null;
@@ -331,7 +330,6 @@ export class SshExecService {
       identity,
       botId,
       host,
-      hostUpdatedAt,
       command: input.command,
       cwd: input.cwd,
       commandSha256,
@@ -503,7 +501,6 @@ export class SshExecService {
     identity: RunIdentity;
     botId: string;
     host: SshHostRow;
-    hostUpdatedAt: number;
     command: string;
     cwd: string | undefined;
     commandSha256: string;
@@ -516,9 +513,17 @@ export class SshExecService {
     if (bot === null || bot.status !== 'active') throw sshError('SSH_GRANT_INVALID');
     const fresh = await this.#deps.hosts.get(host.id);
     if (fresh === null) throw sshError('SSH_GRANT_INVALID');
-    if (fresh.updatedAt !== input.hostUpdatedAt) throw sshError('SSH_GRANT_INVALID');
-    // `updated_at` 已覆盖任何行更新；身份字段再比一次，防止 future 的写入路径漏更时间戳。
-    if (fresh.host !== host.host || fresh.port !== host.port || fresh.username !== host.username) {
+    // D152 4B 复审：`updatedAt` 只是「主机行被改过」的提示，不是拒绝理由。凭据
+    // （private_key / password / passphrase）、label、tags、notes 的修改不会改变
+    // 命令的落点，卡片应继续有效（凭据变更只断会话，执行时用新凭据重连）。只有
+    // 身份字段（host / port / username / auth_method）变了才作废这张卡——它绑定
+    // 的是另一台机器 / 另一个账号。
+    if (
+      fresh.host !== host.host ||
+      fresh.port !== host.port ||
+      fresh.username !== host.username ||
+      fresh.authMethod !== host.authMethod
+    ) {
       throw sshError('SSH_GRANT_INVALID');
     }
     if (fresh.verifiedAt === null) throw sshError('SSH_GRANT_INVALID');

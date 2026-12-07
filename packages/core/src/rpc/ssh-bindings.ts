@@ -161,6 +161,9 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
     // 撤销前先读 grant（缺失 / 已撤销 → NOT_FOUND），再撤销并断开该 (bot, host)
     // 会话：撤销过的授权不能借已有连接继续用。`ssh_grant_revoked` 审计由
     // SshHostGrants.revoke 自己写。
+    //
+    // D152 Phase 4A：撤销还会取消该 (bot, host) 的待决 ssh 审批（旧卡不能执行）并发
+    // `grant_revoked` 撤销事件（中断用过这条授权的在途任务）。别的命令卡不动。
     'ssh.grants.revoke': method(sshGrantRevokeInputSchema, okOutputSchema, async (value) => {
       const grants = sshHostGrants();
       const grant = await grants.get(value.grantId);
@@ -170,6 +173,23 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       const revoked = await grants.revoke(value.grantId);
       if (!revoked) throw new AppError('NOT_FOUND', '授权不存在或已撤销');
       await services.sshBroker?.disconnect(grant.botId, grant.hostId);
+      const domain = services.domain;
+      await domain?.approvals.cancelPendingForSshHost(grant.hostId, grant.botId);
+      const count =
+        (await domain?.revocations.emit({
+          scope: 'ssh',
+          reason: 'grant_revoked',
+          botIds: [grant.botId],
+          hostId: grant.hostId,
+          grantId: grant.id,
+        })) ?? 0;
+      if (count > 0) {
+        services.events.emit('tasks.interrupted', {
+          count,
+          reason: 'ssh_revoked',
+          scope: 'ssh',
+        });
+      }
       return { ok: true as const };
     }),
   };

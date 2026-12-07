@@ -85,6 +85,7 @@ const GROUP_LABELS: Record<string, string> = {
   memory: '记忆',
   wiki: 'Wiki',
   widget: '组件（Bot 级）',
+  ssh: 'SSH 主机',
 };
 
 const MARK_LABELS: Record<string, string> = {
@@ -96,7 +97,7 @@ const RESPONSIBILITIES_MAX_CHARS = 2000;
 
 /** 不移交的东西（卡片底部同一行说明）。 */
 const NOT_TRANSFERRED =
-  '不移交：对话历史、路径授权、应用写授权、审批记录、浏览器资料与登录态、workspace、网络策略、进行中的委派与任务。';
+  '不移交：对话历史、路径授权、应用写授权、SSH 命令授权、审批记录、浏览器资料与登录态、workspace、网络策略、进行中的委派与任务。';
 
 function wrap(text: string, external: boolean): string {
   return external ? `<untrusted>${neutralizeUntrusted(text)}</untrusted>` : text;
@@ -212,8 +213,8 @@ export function buildHandoverTools(input: {
     name: 'inspect_bot_assets',
     description:
       (butler
-        ? '盘点某个 Bot 名下的资产（只读）：模型、连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件，以及可用模型列表。'
-        : '盘点你自己名下的资产（只读）：连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件；改接手方的模型只能由管家提议，不在你的范围内。') +
+        ? '盘点某个 Bot 名下的资产（只读）：模型、连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件与 SSH 主机，以及可用模型列表。'
+        : '盘点你自己名下的资产（只读）：连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件与 SSH 主机；改接手方的模型只能由管家提议，不在你的范围内。') +
       '每项带 key、可用动作与默认动作、不可执行的原因。' +
       '用 propose_handover 移交之前必须先调用它，key 只能用这里返回的，不要凭记忆编造。',
     parameters: Type.Object(
@@ -266,8 +267,8 @@ export function buildHandoverTools(input: {
   const propose: ToolDefinition<ProposeHandoverParams> = {
     name: 'propose_handover',
     description:
-      `把${butler ? '一个 Bot 名下的资产（邮箱、连接应用、MCP、模型、定时任务、网页监看、技能、记忆、Wiki、组件）' : '你自己名下的资产（邮箱、连接应用、MCP、定时任务、网页监看、技能、记忆、Wiki、组件；不含模型）'}和对应的职责长期交给另一个 Bot 负责，以移交卡给用户确认；用户逐项勾选确认后由系统执行，你会收到结果通知。` +
-      '移交不是委派：委派（delegate_to_bot）是请对方办一件事，不改变谁负责什么；「交给它负责 / 让它接管 / 以后由它管」以及涉及邮箱、应用、定时任务归属的说法都用移交。技能、记忆、Wiki 页与 Bot 级组件是复制（原 Bot 保留；Wiki 与组件在后台复制，接手方已有同路径的页 / 同名组件不覆盖）；与承诺联动的定时任务连同承诺一起移交。' +
+      `把${butler ? '一个 Bot 名下的资产（邮箱、连接应用、MCP、模型、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机）' : '你自己名下的资产（邮箱、连接应用、MCP、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机；不含模型）'}和对应的职责长期交给另一个 Bot 负责，以移交卡给用户确认；用户逐项勾选确认后由系统执行，你会收到结果通知。` +
+      '移交不是委派：委派（delegate_to_bot）是请对方办一件事，不改变谁负责什么；「交给它负责 / 让它接管 / 以后由它管」以及涉及邮箱、应用、定时任务归属的说法都用移交。技能、记忆、Wiki 页与 Bot 级组件是复制（原 Bot 保留；Wiki 与组件在后台复制，接手方已有同路径的页 / 同名组件不覆盖）；SSH 主机是移交（已有命令授权不随行，接手方执行需重新审批）；与承诺联动的定时任务连同承诺一起移交。' +
       (butler
         ? '目标可以是已有 Bot（to.bot_id），也可以是一个待新建的 Bot（to.new_bot，字段同 propose_bot）——「新建一个 Bot 并把 X 交给它」只提交这一张卡，不要先 propose_bot。'
         : '你只能交出自己的资产（from_bot_id 是你自己或不填），目标必须是通讯录里已有的 Bot（to.bot_id，用 list_bots 查）；要新建 Bot 请用户去找管家。') +

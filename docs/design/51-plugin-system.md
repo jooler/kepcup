@@ -406,6 +406,10 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
   `pluginCapabilitySummary` / `…FromCategories` 文案、`kinds.ts#mergeConsentItems` 收口 switch。
 - 实例落地不进适配器：`PluginInstanceService.registerMaterializer(kind, impl)` 按核心装配注册
   （mail 已落地；`mcp` 适配器 `hasInstances` 已声明但 materializer 未注册 → 创建报「尚未开放」）。
+- **`ssh-host`（D152，[65](65-ssh-ops.md)）是纯实例 kind**：清单只声明 `instances: ['ssh-host']`，
+  不声明贡献或 `runtime`；字段由 core 的 `sshHostInstanceFields()` 内置，materializer 落
+  `ssh_hosts`（敏感字段仍走实例 secret）。主机库存 / 建连 / 会话 / 审批 / 审计全部在 core
+  的 SSH broker，插件不接触 Host API，也不构成新的贡献类别。
 
 ### 15.2 贡献 / 实例 / 配置模型
 

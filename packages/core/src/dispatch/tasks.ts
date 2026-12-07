@@ -199,9 +199,11 @@ export interface TaskOutcome {
 
 /**
  * Why the host interrupts a running task (W3, D78; W8 adds the browser
- * profile switch — the identity the task browsed with changed under it).
+ * profile switch — the identity the task browsed with changed under it;
+ * D152 adds SSH — the host / grant / binding / plugin its remote execution
+ * depended on was revoked).
  */
-export type TaskInterruptReason = 'permission_revoked' | 'browser_profile_changed';
+export type TaskInterruptReason = 'permission_revoked' | 'browser_profile_changed' | 'ssh_revoked';
 
 /** A reconciliation pass's collected wake: one merged trigger batch per (bot, conversation). */
 interface PendingWake {
@@ -226,6 +228,7 @@ export const TASK_UNCERTAIN_REPEAT_TIMEOUT_MESSAGE =
 export const TASK_INTERRUPT_MESSAGES: Record<TaskInterruptReason, string> = {
   permission_revoked: '授权已被撤销，任务已中断。请检查已完成的操作后再重试',
   browser_profile_changed: '浏览器资料已切换，任务已中断。请检查已完成的操作后再重试',
+  ssh_revoked: 'SSH 授权已撤销，任务已中断。请检查已完成的操作后再重试',
 };
 
 /** W8: tool-name prefix of the browser tools ("the task used the browser"). */
@@ -3270,14 +3273,28 @@ export class TaskHost implements TaskToolFacade {
    * Submitted tasks have not run anything yet and are left alone (they start
    * under the new permissions); turns are never interrupted. Returns how
    * many tasks this call interrupted (0 for duplicates — idempotent).
+   *
+   * D152 (ssh): only the tasks that called `ssh_exec` on the revoked host are
+   * interrupted (the tool_call step is written before the call runs, so a task
+   * blocked on the SSH approval counts). Without a `hostId` — the bot's whole
+   * SSH capability was withdrawn (bot soft-delete) — every running task of the
+   * bot is interrupted (the conservative choice: an affected task that is not
+   * interrupted could keep working after its authorization is gone).
    */
   async interruptForRevocation(event: PermissionRevokedEvent): Promise<number> {
     const statuses: RunStatus[] = ['running', 'waiting_approval', 'waiting_lease'];
     // W8: a browser profile switch only concerns the tasks that used the browser.
     const browserScope = event.scope === 'browser_profile';
-    const reason: TaskInterruptReason = browserScope
-      ? 'browser_profile_changed'
-      : 'permission_revoked';
+    const sshScope = event.scope === 'ssh';
+    // A conversation-scoped SSH revocation without a host id (a project overlay
+    // dropped ssh-ops) only concerns tasks in that conversation that used SSH.
+    const sshConversationScope =
+      sshScope && event.hostId === undefined && event.conversationId !== undefined;
+    const reason: TaskInterruptReason = sshScope
+      ? 'ssh_revoked'
+      : browserScope
+        ? 'browser_profile_changed'
+        : 'permission_revoked';
     let count = 0;
     this.#pumpHeld += 1;
     try {
@@ -3285,7 +3302,10 @@ export class TaskHost implements TaskToolFacade {
         const tasks = await this.#deps.runs.listTasks({
           botId,
           statuses,
-          ...(event.scope === 'path' && event.conversationId !== undefined
+          // path: the revocation belongs to one conversation. ssh: a project overlay
+          // dropped ssh-ops — only that conversation's tasks are affected.
+          ...((event.scope === 'path' || event.scope === 'ssh') &&
+          event.conversationId !== undefined
             ? { conversationId: event.conversationId }
             : {}),
         });
@@ -3294,6 +3314,19 @@ export class TaskHost implements TaskToolFacade {
         for (const task of tasks) {
           if (owner !== undefined && task.id !== owner) continue;
           if (browserScope && !(await this.usedBrowser(task.id))) continue;
+          if (
+            sshScope &&
+            event.hostId !== undefined &&
+            !(await this.usedSshHost(task.id, event.hostId))
+          ) {
+            continue;
+          }
+          if (
+            sshConversationScope &&
+            !(await this.usedSshInConversation(task.id, event.conversationId!))
+          ) {
+            continue;
+          }
           try {
             const settled = await this.interrupt(task.id, reason);
             if (settled?.status === 'interrupted') count += 1;
@@ -3311,7 +3344,14 @@ export class TaskHost implements TaskToolFacade {
     await this.#pump();
     if (count > 0) {
       this.#deps.logger.info(
-        { scope: event.scope, serverId: event.serverId, toolName: event.toolName, count },
+        {
+          scope: event.scope,
+          serverId: event.serverId,
+          toolName: event.toolName,
+          reason: event.reason,
+          hostId: event.hostId,
+          count,
+        },
         'interrupted running tasks (permission revoked)',
       );
     }
@@ -3332,6 +3372,40 @@ export class TaskHost implements TaskToolFacade {
       );
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * D152: "the task used this SSH host" = the task or one of its SubAgent sub
+   * runs recorded an `ssh_exec` tool call whose `host_id` is this host
+   * (run_steps; written before the tool runs, so a call waiting on its
+   * approval counts). A failed lookup answers `true` — when the host of an
+   * interrupted task cannot be identified, interrupt it rather than let it
+   * keep working after its SSH authorization was revoked.
+   */
+  async usedSshHost(taskId: string, hostId: string): Promise<boolean> {
+    try {
+      return await this.#deps.runs.hasSshExecOnHost(await this.#runIdsOf(taskId), hostId);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * D152: "the task used SSH in this conversation" = its chain recorded `ssh_exec`
+   * / `ssh_sftp_*` in that conversation. Used when a project overlay drops ssh-ops
+   * (no host id in the event): unrelated tasks in the project are left alone. A
+   * failed lookup answers `true` (interrupt rather than leave a task running after
+   * its authorization is gone).
+   */
+  async usedSshInConversation(taskId: string, conversationId: string): Promise<boolean> {
+    try {
+      return await this.#deps.runs.hasSshExecInConversation(
+        await this.#runIdsOf(taskId),
+        conversationId,
+      );
+    } catch {
+      return true;
     }
   }
 
@@ -4287,11 +4361,13 @@ export class TaskHost implements TaskToolFacade {
     const note =
       reason === 'permission_revoked' && status === 'interrupted'
         ? '用户撤销了这项任务所用的授权：不要自行重新派出或接续它；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
-        : reason === 'browser_profile_changed' && status === 'interrupted'
-          ? '用户切换了你的浏览器资料（登录身份可能已不同）：不要自行重新派出或接续它；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
-          : reason === 'user_cancelled' && status === 'cancelled'
-            ? '用户从任务卡主动取消了这项任务：不要自行重新派出或接续它；用一两句话确认已取消，并等用户明确要求再继续。'
-            : '';
+        : reason === 'ssh_revoked' && status === 'interrupted'
+          ? '这项任务所用的 SSH 能力已被撤销（绑定移除、授权撤销、主机或插件变更、Bot 删除或移交）：不要自行重新派出或接续它，也不要尝试用 bash 里的 ssh / scp / sftp 绕开；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
+          : reason === 'browser_profile_changed' && status === 'interrupted'
+            ? '用户切换了你的浏览器资料（登录身份可能已不同）：不要自行重新派出或接续它；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
+            : reason === 'user_cancelled' && status === 'cancelled'
+              ? '用户从任务卡主动取消了这项任务：不要自行重新派出或接续它；用一两句话确认已取消，并等用户明确要求再继续。'
+              : '';
     // 缺设置的失败（docs/design/18-inline-setup.md）：设置卡片已弹出，任务
     // 会在配置完成后自动续跑——明确告诉 Bot「等待」与「勿代产」的纪律，否则
     // 它会按普通失败自行给出替代产出（如文字设计方案）甚至推荐外部工具。

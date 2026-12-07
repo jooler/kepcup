@@ -400,9 +400,14 @@ export const taskUpdatedPayloadSchema = z.object({ task: taskViewSchema });
  */
 export const tasksInterruptedPayloadSchema = z.object({
   count: z.number().int().positive(),
-  /** W8: `browser_profile_changed` — a bot's browser profile was switched. */
-  reason: z.enum(['permission_revoked', 'browser_profile_changed']),
-  scope: z.enum(['path', 'mcp', 'browser_profile']),
+  /**
+   * W8: `browser_profile_changed` — a bot's browser profile was switched.
+   * D152: `ssh_revoked` — an SSH capability was revoked (binding, grant, host,
+   * plugin or handover).
+   */
+  reason: z.enum(['permission_revoked', 'browser_profile_changed', 'ssh_revoked']),
+  /** D152 adds `ssh` (SSH capability revoked). */
+  scope: z.enum(['path', 'mcp', 'browser_profile', 'ssh']),
 });
 
 /** W7 确定性监看：监看行任何可见变化（创建、检查结果、提醒、暂停 / 恢复 / 停止、删除）。 */

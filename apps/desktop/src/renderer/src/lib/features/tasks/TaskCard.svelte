@@ -260,7 +260,9 @@
       >
         {model.interruptReason === 'browser_profile_changed'
           ? t('task.interruptedBrowserProfile')
-          : t('task.interruptedRevoked')}
+          : model.interruptReason === 'ssh_revoked'
+            ? t('task.interruptedSshRevoked')
+            : t('task.interruptedRevoked')}
       </p>
     {:else if model.errorLine !== null}
       <p class="mt-1.5 text-xs text-muted-foreground" data-testid="task-error">{model.errorLine}</p>

@@ -1896,6 +1896,8 @@ export const enUS = {
     'Authorization was revoked and the task was interrupted. Review completed actions before retrying.',
   'task.interruptedBrowserProfile':
     'Browser profile changed and the task was interrupted. Review completed actions before retrying.',
+  'task.interruptedSshRevoked':
+    'SSH authorization was revoked and the task was interrupted. Review completed actions before retrying.',
   'task.review.title': 'External actions started before the interruption',
   'task.review.hint':
     '“Completed” actions will not run again on retry. “Unknown result” actions may have taken effect; verify them in the relevant page or system first.',
@@ -5126,9 +5128,23 @@ export const enUS = {
   'ssh.list.noPlugin':
     'No SSH host management plugin is available. Install and enable "SSH Ops" first.',
   'ssh.list.loadFailed': 'Failed to load hosts: {reason}',
+  'ssh.list.forbidden': 'This account is not allowed to manage SSH hosts.',
   'ssh.list.retry': 'Retry',
   'ssh.status.unverified': 'Unverified',
   'ssh.status.verified': 'Verified',
+  'ssh.status.connecting': 'Connecting',
+  'ssh.status.verifyingHostKey': 'Verifying host key',
+  'ssh.status.authenticating': 'Authenticating',
+  'ssh.status.hostKeyMismatch': 'Host key mismatch',
+  'ssh.status.authFailed': 'Authentication failed',
+  'ssh.status.forbidden': 'Not authorized',
+  'ssh.status.error': 'Connection error',
+  'ssh.status.hint.hostKeyMismatch':
+    'The host key does not match the trusted fingerprint. Test the connection again and explicitly replace the key; no command runs until you do.',
+  'ssh.status.hint.authFailed':
+    'Authentication failed. Check the username and credentials, then test the connection again.',
+  'ssh.status.hint.forbidden':
+    'This Bot is not bound to the host, the plugin is not active, or the network policy blocks the connection. Check the Bot host selection and plugin state.',
   'ssh.auth.privateKey': 'Private key',
   'ssh.auth.password': 'Password',
   'ssh.form.storedPlaceholder': 'Set. Leave blank to keep it.',
@@ -5279,6 +5295,10 @@ export const enUS = {
   'ssh.grants.verb.exec': 'Run command',
   'ssh.grants.verb.sftpRead': 'Read file',
   'ssh.grants.verb.sftpWrite': 'Write file',
+  'ssh.audit.title': 'Audit',
+  'ssh.audit.hint':
+    'Every remote execution, host key trust, binding, and grant change is written to the local audit log (actions start with {prefix}).',
+  'handover.group.ssh': 'SSH hosts',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

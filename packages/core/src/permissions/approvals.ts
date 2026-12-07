@@ -1018,6 +1018,72 @@ export class ApprovalsService {
     }
   }
 
+  /**
+   * D152 Phase 4A: cancel the pending SSH cards of one host — `ssh_exec` /
+   * `ssh_sftp` rows whose payload carries that `hostId`, optionally only for
+   * one Bot (binding removal / handover). A revoked host must not keep a card
+   * whose approval could still run the command (design 65 §9.2 / §16.1-8);
+   * other kinds (and other hosts' cards) are untouched. Returns the cancelled
+   * approval ids.
+   */
+  async cancelPendingForSshHost(hostId: string, botId?: string): Promise<string[]> {
+    const rows = (await this.#listPending(botId !== undefined ? { botId } : {})).filter((row) => {
+      if (row.kind !== 'ssh_exec' && row.kind !== 'ssh_sftp') return false;
+      try {
+        const payload = JSON.parse(row.payload_json) as { hostId?: unknown };
+        return payload.hostId === hostId;
+      } catch {
+        return false;
+      }
+    });
+    for (const row of rows) {
+      this.#resolvePending(row.id, {
+        approval: await this.#markCancelled(row.id),
+        decision: 'cancelled',
+      });
+    }
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * D152 4B review: cancel every pending ssh card of one Bot (its ssh-ops
+   * capability was withdrawn). Unlike the host variant this needs no payload
+   * parsing — the kind and bot columns are enough. Returns the ids.
+   */
+  async cancelPendingForSshBot(botId: string): Promise<string[]> {
+    const rows = (await this.#listPending({ botId })).filter(
+      (row) => row.kind === 'ssh_exec' || row.kind === 'ssh_sftp',
+    );
+    for (const row of rows) {
+      this.#resolvePending(row.id, {
+        approval: await this.#markCancelled(row.id),
+        decision: 'cancelled',
+      });
+    }
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * D152 4B review: project overlay lost ssh-ops — cancel the pending ssh cards of
+   * that conversation (their execution is now forbidden by the plugin gate anyway;
+   * cancelling removes a card the user could still approve). `botId` narrows it to
+   * the members that actually lost the capability. Returns the ids.
+   */
+  async cancelPendingForSshConversation(conversationId: string, botId?: string): Promise<string[]> {
+    const rows = (await this.#listPending({ conversationId })).filter(
+      (row) =>
+        (row.kind === 'ssh_exec' || row.kind === 'ssh_sftp') &&
+        (botId === undefined || row.bot_id === botId),
+    );
+    for (const row of rows) {
+      this.#resolvePending(row.id, {
+        approval: await this.#markCancelled(row.id),
+        decision: 'cancelled',
+      });
+    }
+    return rows.map((row) => row.id);
+  }
+
   /** Bot removed from one conversation (P05): cancel that pair's pendings only. */
   async cancelPendingForBotInConversation(botId: string, conversationId: string): Promise<void> {
     for (const row of await this.#listPending({ botId, conversationId })) {

@@ -36,11 +36,12 @@ export interface TaskCardModel {
   /**
    * W3: interrupted because the user revoked a permission (error_json.reason
    * `permission_revoked`) — or, W8, switched the bot's browser profile
-   * (`browser_profile_changed`); the card shows the fixed localized reason.
+   * (`browser_profile_changed`), or, D152, lost the SSH capability the task
+   * depended on (`ssh_revoked`); the card shows the fixed localized reason.
    */
   revoked: boolean;
   /** Which host interruption `revoked` stands for (null when not revoked). */
-  interruptReason: 'permission_revoked' | 'browser_profile_changed' | null;
+  interruptReason: 'permission_revoked' | 'browser_profile_changed' | 'ssh_revoked' | null;
   /**
    * Retired: change summary / revert on the task card is no longer shown.
    * Always null.
@@ -77,7 +78,9 @@ export function taskCardModel(
     task.state === 'cancelled' ? (task.cancelReason ?? task.error ?? '').trim() : null;
   const interruptReason =
     task.state === 'interrupted' &&
-    (task.errorReason === 'permission_revoked' || task.errorReason === 'browser_profile_changed')
+    (task.errorReason === 'permission_revoked' ||
+      task.errorReason === 'browser_profile_changed' ||
+      task.errorReason === 'ssh_revoked')
       ? task.errorReason
       : null;
   const revoked = interruptReason !== null;

@@ -38,6 +38,7 @@ import {
 import { MEDIA_ENGINES } from '../media/engines.js';
 import type { CoreServices } from '../start.js';
 import { currentRemoteSource } from '../remote/audit.js';
+import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
 import type { RpcMethodSpec } from './server.js';
 
 function method<I extends z.ZodType, O extends z.ZodType>(
@@ -100,6 +101,15 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
           (await domain.bots.get(input.botId))?.profile.runtime.plugin_ids ?? [],
         );
         const bot = await domain.bots.setPluginIds(input.botId, input.pluginIds);
+        // D152 4B 审查 P1：把 ssh-ops 从这个 Bot 的启用集移除也是撤销入口——撤销它的
+        // grants、取消待决 ssh 卡、断会话并中断用过主机的任务（ssh 服务内部的
+        // emitRevocation 包装顺带发 `tasks.interrupted`）。绑定保留。
+        if (
+          before.has(SSH_OPS_PLUGIN_ID) &&
+          !(bot.profile.runtime.plugin_ids ?? []).includes(SSH_OPS_PLUGIN_ID)
+        ) {
+          await services.sshHosts?.revokeForBotCapability(bot.id);
+        }
         services.events.emit('bot.updated', { bot });
         services.events.emit('plugins.changed', {
           ids: [...new Set([...before, ...input.pluginIds])],

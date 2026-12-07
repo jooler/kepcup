@@ -403,6 +403,7 @@ import { bindAppsMethods } from './apps-bindings.js';
 import { bindMailMethods } from './mail-bindings.js';
 import { bindImMethods } from './im-bindings.js';
 import { bindSshMethods } from './ssh-bindings.js';
+import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
 import { bindAppsRuntimeMethods } from './apps-runtime-bindings.js';
 import { bindMcpbMethods } from './mcpb-bindings.js';
 import { bindPluginsMethods } from './plugins-bindings.js';
@@ -602,6 +603,9 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     mcpRiskOf: (serverId, toolName) =>
       services.mcp?.riskOf(serverId, toolName).risk ?? 'destructive',
     mcpKnownTools: (serverId) => services.mcp?.knownToolNames(serverId) ?? null,
+    // D152 4B 审查 P1：ssh-ops 从 Bot 启用集移除 → 撤销 SSH 能力（晚绑定：SSH 服务
+    // 在 start 后段构造；未装配 = 0）。
+    revokeSsh: async (botId) => (await services.sshHosts?.revokeForBotCapability(botId)) ?? 0,
   });
   const publishInterrupted = permissionEffects.publishInterrupted;
   const revokeMcp = permissionEffects.revokeMcp;
@@ -1519,7 +1523,39 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
     /** P2 注入模型：整体替换项目组的叠加授权插件集（事件由领域层广播：conversation.updated + plugins.changed）。 */
     'projects.plugins.set': method(projectsPluginsSetInputSchema, okOutputSchema, async (input) => {
+      const before = await domain.projects.pluginsOf(input.conversationId);
       await domain.projects.setPlugins(input.conversationId, input.pluginIds);
+      // D152 4B 审查：项目叠加集移除 ssh-ops 也是撤销入口。只有「个人启用集里也没有
+      // ssh-ops」的成员真正失去这项能力：撤销它们在该会话的 grants、取消该会话里它们的
+      // 待决 ssh 卡、中断它们在该会话用过 SSH 的任务。仍在自己 profile 里启用 ssh-ops
+      // 的成员不受影响。会话本身不按对话断开（broker 会话键是 bot+host，可能还被该 Bot
+      // 的其它对话使用）；执行门禁（sshPluginActive 每次执行与决策后复检读同一有效集）
+      // 已经立即关闭。
+      if (before.includes(SSH_OPS_PLUGIN_ID) && !input.pluginIds.includes(SSH_OPS_PLUGIN_ID)) {
+        const members = await domain.projects.members(input.conversationId);
+        const losing = members
+          .map((member) => member.bot)
+          .filter(
+            (bot) =>
+              bot.status === 'active' &&
+              !(bot.profile.runtime.plugin_ids ?? []).includes(SSH_OPS_PLUGIN_ID),
+          );
+        for (const bot of losing) {
+          await services.sshHostGrants?.revokeForBotAndConversation(bot.id, input.conversationId);
+          await domain.approvals.cancelPendingForSshConversation(input.conversationId, bot.id);
+        }
+        if (losing.length > 0) {
+          const count = await domain.revocations.emit({
+            scope: 'ssh',
+            reason: 'plugin_disabled',
+            botIds: losing.map((bot) => bot.id),
+            conversationId: input.conversationId,
+          });
+          if (count > 0) {
+            publish('tasks.interrupted', { count, reason: 'ssh_revoked', scope: 'ssh' });
+          }
+        }
+      }
       return { ok: true as const };
     }),
     /** P2 扩展：整体替换项目组对某插件某 kind 的授权连接集（事件由领域层广播）。 */

@@ -178,6 +178,15 @@ export interface LifecycleDeps {
       }
     | undefined;
   /**
+   * D152 SSH 运维：删除 Bot 时去掉它的主机绑定、撤销 grants、断会话、取消待决
+   * ssh 审批并发 `bot_deleted` 撤销事件（主机保留）。No-op when SSH is absent.
+   */
+  ssh?:
+    | {
+        prepareBotDeletion(botId: string): Promise<void>;
+      }
+    | undefined;
+  /**
    * D81 bot-widget cascades: conversation deletion cascades through the foreign
    * key (`widgets.conversation_id`); a deleted bot's rows go here — the bots
    * row becomes a tombstone, so `bot_id`'s FK never fires. No-op when absent.
@@ -513,6 +522,16 @@ export class LifecycleService {
       this.deps.logger.warn(
         { botId, error: error instanceof Error ? error.message : String(error) },
         'im bot cleanup failed',
+      );
+    }
+    // D152: the bot loses every SSH capability (bindings, grants, sessions, pending
+    // ssh cards, in-flight tasks); the hosts themselves stay.
+    try {
+      await this.deps.ssh?.prepareBotDeletion(botId);
+    } catch (error) {
+      this.deps.logger.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'ssh bot cleanup failed',
       );
     }
     // D81: the bot's widgets (versions / docs cascade with the widgets rows;

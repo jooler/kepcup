@@ -525,7 +525,7 @@
 - 有效期 7 天（`SSH_GRANT_TTL_MS`）；过期失效；UI 显示创建 / 到期时间，可逐条撤销。
 - 创建：只在用户点击且 `autoApproved !== true` 时；core 用 payload 的 `commandSha256` 重新计算并校验；重复插入幂等复用 live 行。
 - 匹配：先查 conversation 作用域，再查 bot 作用域；`revoked_at IS NULL` 且 `expires_at > now`。命中后仍重新执行 §9.3 例行门；未过门则回到逐次卡（只提供 once）。
-- 撤销：写 `revoked_at`；断该 `(bot, host)` 会话、取消该 host 的待决 `ssh_exec` 审批、中断依赖该 grant 的在途任务。撤销来源：手动、主机身份字段变更、绑定移除、插件停用 / 卸载、主机删除、对话删除。
+- 撤销：写 `revoked_at`；断该 `(bot, host)` 会话、取消该 host 的待决 `ssh_exec` 审批、中断依赖该 grant 的在途任务。撤销来源：手动、主机身份字段变更、绑定移除、插件停用 / 卸载、主机删除、对话删除。（现状：除对话删除外均发 `scope:'ssh'` 撤销事件并以 `ssh_revoked` 中断任务；对话删除只按外键级联删除该对话作用域的 grant 行，不断会话、不额外发中断事件。）
 - 审计：创建、使用、撤销都写 `ssh_grant_*`；使用记录 `grantId` / `approvedBy:'grant'`。
 
 ### 9.3 例行门（grant 资格）
@@ -661,7 +661,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | `packages/core/src/tools/ssh-tools.ts`（新） + `tools/index.ts` | `ssh_hosts` / `ssh_exec`；任务专用；注册条件；输出脱敏 |
 | `packages/core/src/agent/context/system-prompt.ts` | `<ssh_hosts>` 段 |
 | `packages/core/src/dispatch/orchestrator.ts` | 工具可用性 / 上下文输入 |
-| `packages/core/src/dispatch/tasks.ts` | `ssh_grant_revoked` / `ssh_binding_revoked` 中断原因 |
+| `packages/core/src/dispatch/tasks.ts` | 任务中断原因 `ssh_revoked`（绑定 / grant / 主机 / 插件 / Bot 变更共用；有 hostId 时只中断用过该主机的任务，缺省时中断该 Bot 全部进行中任务） |
 | `packages/core/src/dispatch/handover.ts` / `handover-tools.ts` | 主机绑定移交项；grant 不随行 |
 | `packages/core/src/domain/bots.ts` / lifecycle | Bot 软删清理绑定 / grant / 会话 |
 | `packages/core/src/start.ts` | 装配 broker / known hosts / grants / fence / RPC / 事件 / 桌面门禁 |

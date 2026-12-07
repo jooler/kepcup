@@ -343,6 +343,46 @@ describe('SshHostGrants.revoke', () => {
     expect(botGrant2.id).toBeTruthy();
     expect(convGrant2.id).toBeTruthy();
   });
+
+  it('D152: revokeForBotAndHost touches only the pair; sweepExpired marks expired live rows', async () => {
+    const { env, grants } = prepare();
+    const pair = await grants.create({
+      botId: 'bot_1',
+      hostId: HOST,
+      verb: 'exec',
+      actionHash: HASH,
+      actionPreview: 'uptime',
+    });
+    const sameBotOtherHost = await grants.create({
+      botId: 'bot_1',
+      hostId: HOST2,
+      verb: 'exec',
+      actionHash: HASH2,
+      actionPreview: 'df -h',
+    });
+    const otherBotSameHost = await grants.create({
+      botId: 'bot_2',
+      hostId: HOST,
+      verb: 'exec',
+      actionHash: HASH2,
+      actionPreview: 'df -h',
+    });
+
+    expect(await grants.revokeForBotAndHost('bot_1', HOST)).toBe(1);
+    expect(await grants.revokeForBotAndHost('bot_1', HOST)).toBe(0);
+    expect((await grants.get(pair.id))?.revokedAt).not.toBeNull();
+    expect((await grants.get(sameBotOtherHost.id))?.revokedAt).toBeNull();
+    expect((await grants.get(otherBotSameHost.id))?.revokedAt).toBeNull();
+
+    // Expired live rows are marked revoked_at = expires_at; live unexpired rows stay.
+    env.db
+      .prepare('update ssh_host_grants set expires_at = ? where id = ?')
+      .run(NOW - 1, sameBotOtherHost.id);
+    expect(await grants.sweepExpired()).toBe(1);
+    expect((await grants.get(sameBotOtherHost.id))?.revokedAt).toBe(NOW - 1);
+    expect((await grants.get(otherBotSameHost.id))?.revokedAt).toBeNull();
+    expect(await grants.sweepExpired()).toBe(0);
+  });
 });
 
 describe('SshHostGrants.list / noteUsed / audit', () => {

@@ -13,7 +13,8 @@ import { butlerProposedBotSchema } from './types.js';
 
 /**
  * 资产类型（适配器的 `type`）。P0：model / app / mcp / mail / schedule；P1：watch / skill /
- * memory；P2：wiki / widget（后台 `handover_copy` 作业）。
+ * memory；P2：wiki / widget（后台 `handover_copy` 作业）；D152：ssh（SSH 主机绑定，
+ * 只在启用 SSH 运维的桌面宿主出现；命令授权不随行）。
  */
 export const handoverAssetTypeSchema = z.enum([
   'model',
@@ -27,6 +28,7 @@ export const handoverAssetTypeSchema = z.enum([
   'memory',
   'wiki',
   'widget',
+  'ssh',
 ]);
 export type HandoverAssetType = z.infer<typeof handoverAssetTypeSchema>;
 

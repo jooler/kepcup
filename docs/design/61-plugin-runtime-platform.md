@@ -126,6 +126,8 @@ plugin → host   ready{hostApiVersion, contracts, features?}
 | `host.progress({phase?, percent?, message?})` | 进度上报 → run 进度通道（对话内状态行 / 任务详情页） | 限速（≤1 次/秒） |
 | `signal` | 取消传播（用户取消任务/工具超时） | abort 后插件应尽快返回；宿主到点强杀 |
 
+- **D152 SSH 运维不是 Host API 扩展**：`io.kepcup/ssh-ops` 是纯实例插件（`instances: ['ssh-host']`，无 `runtime` 段）；SSH 建连、会话保活、凭据取用、审批与审计都在 core 的 broker，插件拿不到 fs / 子进程 / 原始 socket，Host API v1 的能力面与边界不变（见 [65](65-ssh-ops.md) 决策 1–2 / §3）。
+
 ## 5 能力契约注册表
 
 - core 侧 `CAPABILITY_CONTRACTS`（`plugins/runtime/contracts.ts`）：`{ id, methods: Record<name, {params, output, timeoutMs}>, errorNamespace }`。运行时对契约零知识——只做进程/协议/治理；类型化校验全部由契约 schema 提供。

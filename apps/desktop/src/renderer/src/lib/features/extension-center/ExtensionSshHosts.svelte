@@ -9,12 +9,21 @@
     type SshGrantSummary,
     type SshHostKeySummary,
     type SshHostProbeKey,
+    type SshHostStatus,
+    type SshHostStatusPayload,
     type SshHostSummary,
     type SshHostTestOutput,
   } from '@kepcup/shared';
   import { t, errorText } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
   import { plugins } from '$lib/features/plugins/plugins.svelte';
+  import {
+    SSH_AUDIT_ACTION_PREFIX,
+    mergeSshHostStatusEvent,
+    sshHostDisplayStatus,
+    sshHostStatusBadge,
+    type SshHostStatusSessions,
+  } from '$lib/features/bot-panel/bot-plugins';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import {
@@ -72,6 +81,15 @@
   let hosts = $state<SshHostSummary[]>([]);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
+  /** 加载失败的错误码（区分「权限不足」与一般失败；权限不足不给重试误导）。 */
+  let loadErrorCode = $state<string | null>(null);
+
+  /**
+   * `ssh.host_status` 实时事件（设计 65 §7.4）：只合并 Bot 会话状态，用于当前
+   * 列表展示；不为每条事件全量重拉（与 Bot 卡共用同一合并口径）。
+   * `botId:null` 是设置页测试连接（probe），由测试面板自己展示、不进库存状态。
+   */
+  let statusSessions = $state<SshHostStatusSessions>({});
 
   let view = $state<'list' | 'add' | 'edit'>('list');
   let editTarget = $state<PluginInstanceSummary | null>(null);
@@ -161,9 +179,11 @@
         sshHostInstances.map((instance) => instance.id),
       );
       loadError = null;
+      loadErrorCode = null;
     } catch (error) {
       if (seq !== reloadSeq) return;
       loadError = explain(error);
+      loadErrorCode = error instanceof AppError ? error.code : null;
     } finally {
       if (seq === reloadSeq) loading = false;
     }
@@ -173,10 +193,23 @@
     // 失败由 plugins store 记录在 `plugins.loadError`（组件显示错误 + 重试），不吞掉。
     void plugins.load();
     void reload();
-    return core.onEvent('plugins.changed', () => {
+    const offChanged = core.onEvent('plugins.changed', () => {
       void reload();
     });
+    const offStatus = core.onEvent('ssh.host_status', (payload) => {
+      statusSessions = mergeSshHostStatusEvent(statusSessions, payload as SshHostStatusPayload);
+    });
+    // 切换页 / 卸载：两个订阅都取消，避免事件继续写已销毁的组件状态。
+    return () => {
+      offChanged();
+      offStatus();
+    };
   });
+
+  /** 主机展示状态：实时事件优先，没有事件时用 `ssh.hosts.list` 快照。 */
+  function displayStatus(host: SshHostSummary): SshHostStatus {
+    return sshHostDisplayStatus(host.status, statusSessions[host.id]);
+  }
 
   // --- 测试连接 / 信任 -------------------------------------------------------------
 
@@ -709,17 +742,24 @@
           class="rounded-xl border border-dashed px-4 py-6 text-center text-sm"
           data-testid="ssh-hosts-error"
         >
-          <p class="text-destructive">{t('ssh.list.loadFailed', { reason: loadError })}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            class="mt-2"
-            disabled={loading}
-            onclick={() => void reload()}
-            data-testid="ssh-hosts-retry"
-          >
-            {t('ssh.list.retry')}
-          </Button>
+          {#if loadErrorCode === 'SSH_HOST_FORBIDDEN' || loadErrorCode === 'FORBIDDEN'}
+            <!-- 权限不足是部署 / 账号状态，不是暂时故障：单独文案，重试不会变。 -->
+            <p class="text-destructive" data-testid="ssh-hosts-forbidden">
+              {t('ssh.list.forbidden')}
+            </p>
+          {:else}
+            <p class="text-destructive">{t('ssh.list.loadFailed', { reason: loadError })}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              class="mt-2"
+              disabled={loading}
+              onclick={() => void reload()}
+              data-testid="ssh-hosts-retry"
+            >
+              {t('ssh.list.retry')}
+            </Button>
+          {/if}
         </div>
       {:else if sshInstances.length === 0 && loading}
         <p class="px-0.5 text-xs text-muted-foreground" data-testid="ssh-hosts-loading">
@@ -738,6 +778,8 @@
           {#each sshInstances as instance (instance.id)}
             {@const host = hostOf(instance.id)}
             {@const facts = host === null ? null : sshHostListFacts(host)}
+            {@const status = host === null ? null : displayStatus(host)}
+            {@const badge = status === null ? null : sshHostStatusBadge(status)}
             <li
               class="rounded-xl border px-3 py-2 text-sm"
               data-testid={`ssh-host-row-${instance.id}`}
@@ -767,6 +809,21 @@
                       {t(facts.verifiedLabelKey)}
                     </Badge>
                   {/if}
+                  {#if badge !== null}
+                    <!-- 10 个状态各有颜色 / 文案；进行中带脉冲，失败态另有行内提示。 -->
+                    <span
+                      class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] {badge.textClass}"
+                      data-testid={`ssh-host-status-${instance.id}`}
+                      data-status={badge.status}
+                    >
+                      <span
+                        class="size-1.5 rounded-full {badge.dotClass} {badge.pulse
+                          ? 'animate-pulse'
+                          : ''}"
+                      ></span>
+                      {t(badge.labelKey)}
+                    </span>
+                  {/if}
                   {#if host !== null}
                     <Button
                       size="sm"
@@ -780,6 +837,16 @@
                   {/if}
                 </div>
               </div>
+              {#if badge !== null && badge.hintKey !== null}
+                <p
+                  class="mt-1 text-[11px] {badge.tone === 'danger'
+                    ? 'text-destructive'
+                    : 'text-muted-foreground'}"
+                  data-testid={`ssh-host-status-hint-${instance.id}`}
+                >
+                  {t(badge.hintKey)}
+                </p>
+              {/if}
               {#if host !== null}
                 {@render testPanel(host)}
               {/if}
@@ -990,6 +1057,15 @@
               {/each}
             </ul>
           {/if}
+        </div>
+
+        <!-- D152 §11：桌面没有独立审计页；主机相关的授权可在上面逐条撤销，
+             执行 / 指纹 / 绑定 / 授权变更都写本机 audit_log（前缀 ssh_）。 -->
+        <div class="space-y-1 rounded-xl border p-3" data-testid="ssh-audit-section">
+          <h3 class="text-sm font-medium">{t('ssh.audit.title')}</h3>
+          <p class="text-xs text-muted-foreground" data-testid="ssh-audit-hint">
+            {t('ssh.audit.hint', { prefix: SSH_AUDIT_ACTION_PREFIX })}
+          </p>
         </div>
       {/if}
     </div>

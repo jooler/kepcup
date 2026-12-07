@@ -45,7 +45,7 @@ import { startTestSshServer, type TestSshServer } from '../support/ssh-server.js
  *    写 `conversation_id NULL` 并在另一个对话里命中；
  * 3. root / sudo / 破坏性命令：卡片只有 once，决策也不落 grant；
  * 4. 污点期：已有 grant 仍逐次卡（taint 先于 grant）；
- * 5. 决策后主机更新 → SSH_GRANT_INVALID，不执行；
+ * 5. 决策后主机身份字段变更 → SSH_GRANT_INVALID；凭据 / label / tags 变更保留卡片；
  * 6. 命令含已知 secret / 私钥头 → SSH_SECRET_IN_COMMAND，不建卡；
  * 7. 网络策略 none → SSH_NETWORK_DISABLED；
  * 8. 未绑定 / 插件未生效 / 未验证 → SSH_HOST_FORBIDDEN / SSH_HOST_UNVERIFIED。
@@ -492,12 +492,9 @@ describe('SshExecService: taint precedes grants', () => {
 });
 
 describe('SshExecService: post-decision re-checks', () => {
-  it('a host update between the card and the decision refuses to execute (SSH_GRANT_INVALID)', async () => {
+  it('credential / label updates between the card and the decision keep the card executable', async () => {
     const harness = await setup();
     const running = execSsh(harness, { command: 'echo hello' });
-    // Attach the rejection handler before the decision so the refused execution does
-    // not surface as an unhandled rejection while the test awaits the RPC.
-    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
     const approval = await harness.pendingApproval();
 
     const instanceId = (
@@ -506,10 +503,35 @@ describe('SshExecService: post-decision re-checks', () => {
         .get(harness.hostId) as { instance_id: string | null }
     ).instance_id;
     expect(instanceId).not.toBeNull();
+    // Same password value (a rewrite still bumps `updated_at`), plus a label edit.
+    // Neither changes where the command runs, so the approved card stays valid.
     await harness.core.rpc.call('plugins.instances.update', {
       id: instanceId,
-      values: { label: '改名后的主机' },
+      values: { password: PASSWORD, label: '改名后的主机' },
     });
+    expect(
+      await harness.core.services.domain!.approvals.get(approval.id).then((row) => row?.status),
+    ).toBe('pending');
+
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+    expect(result.stdout).toBe('hello\n');
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual(['echo hello']);
+  });
+
+  it('an identity change between the card and the decision refuses to execute (SSH_GRANT_INVALID)', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'echo hello' });
+    // Attach the rejection handler before the decision so the refused execution does
+    // not surface as an unhandled rejection while the test awaits the RPC.
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    const approval = await harness.pendingApproval();
+
+    // Simulate a host row changed behind the service's back (the real update path
+    // also cancels the card; this isolates the post-decision identity re-check).
+    rawMain(harness.core.services)
+      .prepare('update ssh_hosts set port = port + 1, updated_at = updated_at + 1 where id = ?')
+      .run(harness.hostId);
 
     await harness.decide(approval, true, 'once');
     await refusal;

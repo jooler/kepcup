@@ -1830,6 +1830,8 @@ export const zhCN = {
   'task.interruptedRevoked': '授权已被撤销，任务已中断。请检查已完成的操作后再重试',
   // W8：切换浏览器资料 → 用过浏览器的进行中任务被中断
   'task.interruptedBrowserProfile': '浏览器资料已切换，任务已中断。请检查已完成的操作后再重试',
+  // D152：SSH 绑定 / grant / 主机 / 插件 / Bot 变更 → 用过该主机的进行中任务被中断
+  'task.interruptedSshRevoked': 'SSH 授权已撤销，任务已中断。请检查已完成的操作后再重试',
   'task.review.title': '中断前已经发起的外部操作',
   'task.review.hint':
     '「已完成」的操作重试时不会再做；「结果未知」的可能已经生效，请先到对应页面或系统里核实。',
@@ -4828,9 +4830,22 @@ export const zhCN = {
   'ssh.list.empty': '还没有 SSH 主机，先添加一台。',
   'ssh.list.noPlugin': '没有可用的 SSH 主机管理插件：请先安装并启用「SSH 运维」。',
   'ssh.list.loadFailed': '主机列表加载失败：{reason}',
+  'ssh.list.forbidden': '当前账号没有管理 SSH 主机的权限。',
   'ssh.list.retry': '重试',
   'ssh.status.unverified': '未验证',
   'ssh.status.verified': '已验证',
+  'ssh.status.connecting': '连接中',
+  'ssh.status.verifyingHostKey': '校验主机密钥',
+  'ssh.status.authenticating': '认证中',
+  'ssh.status.hostKeyMismatch': '主机密钥不匹配',
+  'ssh.status.authFailed': '认证失败',
+  'ssh.status.forbidden': '未授权',
+  'ssh.status.error': '连接错误',
+  'ssh.status.hint.hostKeyMismatch':
+    '主机密钥与已信任的指纹不一致：请重新测试连接并显式替换指纹；确认前不会执行任何命令。',
+  'ssh.status.hint.authFailed': '认证失败：请检查用户名与凭据，然后重新测试连接。',
+  'ssh.status.hint.forbidden':
+    '该 Bot 未绑定此主机、插件未生效或网络策略禁止连接；请检查 Bot 的主机勾选与插件启用状态。',
   'ssh.auth.privateKey': '私钥',
   'ssh.auth.password': '密码',
   'ssh.form.storedPlaceholder': '已设置，留空保持不变',
@@ -4963,6 +4978,10 @@ export const zhCN = {
   'ssh.grants.verb.exec': '执行命令',
   'ssh.grants.verb.sftpRead': '读取文件',
   'ssh.grants.verb.sftpWrite': '写入文件',
+  'ssh.audit.title': '审计',
+  'ssh.audit.hint':
+    '每次远程执行、指纹信任、绑定与授权变更都会写入本机审计日志（动作以 {prefix} 开头）。',
+  'handover.group.ssh': 'SSH 主机',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
