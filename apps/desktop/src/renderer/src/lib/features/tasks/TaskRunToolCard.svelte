@@ -10,6 +10,7 @@
   } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t, errorText } from '$lib/i18n';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolCommandText, type TaskRunEntry } from './task-run-view';
 
@@ -24,8 +25,14 @@
     entry,
     active,
     taskId,
-  }: { entry: Extract<TaskRunEntry, { kind: 'tool' }>; active: boolean; taskId?: string } =
-    $props();
+    source = 'local',
+  }: {
+    entry: Extract<TaskRunEntry, { kind: 'tool' }>;
+    active: boolean;
+    taskId?: string;
+    /** 任务所属来源：团队任务取消走团队连接（缺省本机）。 */
+    source?: SourceId;
+  } = $props();
 
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -53,7 +60,7 @@
     if (taskId === undefined || stopping) return;
     stopping = true;
     try {
-      await tasks.cancel(taskId);
+      await tasks.cancel(taskId, source);
     } catch (error) {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
     } finally {

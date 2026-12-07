@@ -4,6 +4,7 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { chat, type ActiveRunView } from '$lib/stores/chat.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolVerb } from '../chats/tool-labels';
@@ -22,12 +23,12 @@
    * 多任务摘要或租约等待才渲染。租约等待仍附「停止该任务的写入」（D140-1
    * 共享租约：只停挡路的那个持有者，同目录其他任务继续）；取消始终在任务卡上。
    */
-  let { entries }: { entries: ActiveRunView[] } = $props();
+  let { entries, source = 'local' }: { entries: ActiveRunView[]; source?: SourceId } = $props();
 
   let expanded = $state(false);
 
   function activityOf(entry: ActiveRunView): string {
-    const view = tasks.byId[entry.run.id];
+    const view = tasks.viewOf(entry.run.id, source);
     if (entry.run.status === 'queued') {
       const reason = view?.queueReason ?? '';
       return reason.length > 0 ? t('task.queued', { reason }) : t('runStatus.queued');
@@ -44,7 +45,7 @@
   const activities = $derived(
     entries.map((entry): TaskActivity => ({
       taskId: entry.run.id,
-      title: entry.run.taskTitle ?? tasks.byId[entry.run.id]?.title ?? '',
+      title: entry.run.taskTitle ?? tasks.viewOf(entry.run.id, source)?.title ?? '',
       activity: activityOf(entry),
       queued: entry.run.status === 'queued',
       at: entry.at,

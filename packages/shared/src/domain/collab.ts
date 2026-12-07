@@ -37,6 +37,12 @@ export type CollabPresenceState = z.infer<typeof collabPresenceStateSchema>;
 export const collabPresenceEntrySchema = z.object({
   clientId: collabClientIdSchema,
   clientName: collabClientNameSchema,
+  /**
+   * 设备名称（多端状态列表显示「用户 - 设备」）。单用户宿主不注入：那里
+   * clientName 本身就是设备名；团队宿主把 clientName 改写为成员权威显示名，
+   * 自报的设备名保留在这里。
+   */
+  deviceName: collabClientNameSchema.optional(),
   /** 由 clientId 派生的固定色（服务端计算，所有客户端一致）。 */
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   connectionId: collabConnectionIdSchema,
@@ -58,6 +64,12 @@ export type CollabPresenceEntry = z.infer<typeof collabPresenceEntrySchema>;
 export const collabPresenceUpdateInputSchema = z.object({
   clientId: collabClientIdSchema,
   clientName: collabClientNameSchema,
+  /**
+   * 设备名（多端状态列表显示「用户 - 设备」）。客户端本机名；团队宿主会把
+   * clientName 改写为成员权威显示名时保留它。缺省 = 旧客户端（服务端回退到
+   * clientName）。
+   */
+  deviceName: collabClientNameSchema.optional(),
   connectionId: collabConnectionIdSchema,
   conversationId: z.string().min(1).nullable(),
   state: collabPresenceStateSchema.optional(),

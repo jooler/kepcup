@@ -105,7 +105,11 @@
   <ProjectTabs {badge} {boardBadge} />
   <div class="app-no-drag flex shrink-0 items-center gap-2">
     {#if current}
-      <PermissionModeMenu conversationId={current.conversation.id} />
+      <PermissionModeMenu
+        conversationId={current.conversation.id}
+        source={chat.currentViewSource}
+        projectLeadBotId={current.conversation.leadBotId ?? null}
+      />
     {/if}
     <ProjectMembersMenu />
     <Button

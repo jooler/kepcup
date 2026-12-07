@@ -10,6 +10,7 @@
   import { t, errorText } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { getChatSession } from '$lib/features/chats/chat-session-context';
   import QuestionMarkdown from '$lib/features/chats/QuestionMarkdown.svelte';
   import { isActiveTask } from './task-view';
@@ -19,10 +20,15 @@
    * 用户拍板时出现，绑定任务（message.taskId）。点选候选答案 → 答案直接注入
    * 该任务（tasks.answer，不经对话轮）；用户也可以在输入框里自由回答，由对话
    * 轮从 <tasks> 看到哪条任务在等并转交。回答后卡片收起为「问题 + 已答行」。
+   *
+   * `source`：任务所属连接。任务详情页在归属会话不是当前会话时会开后台
+   * session 取数，但本卡可能被渲染在另一个上下文里——显式传入来源比依赖
+   * `getChatSession()` 更可靠（团队任务的提问不能打到本机 core）。
    */
-  let { message }: { message: Message } = $props();
+  let { message, source }: { message: Message; source?: SourceId } = $props();
 
   const session = getChatSession();
+  const taskSource = $derived(source ?? session.viewSource);
   const content = $derived(
     message.kind === 'system_event'
       ? (message.content as {
@@ -44,9 +50,9 @@
   let formError = $state<string | null>(null);
   const taskId = $derived(message.taskId ?? '');
   $effect(() => {
-    void tasks.ensure(taskId, session.source);
+    void tasks.ensure(taskId, taskSource);
   });
-  const task = $derived(tasks.byId[taskId] ?? null);
+  const task = $derived(tasks.viewOf(taskId, taskSource));
   const answer = $derived(typeof content.answer === 'string' ? content.answer : null);
   /** The task stopped before an answer came: the question is void. */
   const expired = $derived(answer === null && task !== null && !isActiveTask(task));
@@ -73,7 +79,7 @@
     formError = null;
     submitting = true;
     try {
-      await tasks.answer(message.id, checked.display, values, session.source);
+      await tasks.answer(message.id, checked.display, values, taskSource);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('task.answerFailed')),
@@ -100,7 +106,7 @@
     if (submitting || answer !== null || expired) return;
     submitting = true;
     try {
-      await tasks.answer(message.id, option, undefined, session.source);
+      await tasks.answer(message.id, option, undefined, taskSource);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('task.answerFailed')),

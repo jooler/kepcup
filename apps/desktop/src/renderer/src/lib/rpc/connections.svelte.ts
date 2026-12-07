@@ -214,7 +214,11 @@ class TeamConnection implements SourceConnection {
    * 的竞态）：端口已就绪就恢复数据面，不再依赖主进程重发端口。
    */
   markConnected(): void {
-    if (this.#port !== null) this.status = 'connected';
+    if (this.#port === null || this.status === 'connected') return;
+    this.status = 'connected';
+    // WS 恢复复用同一端口（bind 不会再触发）：连接级恢复回调照常发一次，
+    // 任务 / 列表等失败重试都挂在这个边沿上。
+    for (const handler of this.#connectedHandlers) handler();
   }
 
   #dropClient(reason: string): void {

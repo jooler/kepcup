@@ -189,6 +189,12 @@ export class ChatSession {
    */
   #source: SourceId = 'local';
   /**
+   * 当前**已安装视图**的来源。`#source` 在 open 一开始就切到新会话（供 RPC
+   * 路由），失败时视图仍是旧的；渲染层按会话来源取数 / 写库必须跟视图走，
+   * 否则切换失败窗口内会用旧 taskId / conversationId 打新连接。
+   */
+  #viewSource: SourceId = 'local';
+  /**
    * 本机事件订阅（永挂）：本机左栏的列表级更新（host 回调）只由本会话驱动，
    * 不能因打开团队会话而漏掉本机消息。团队来源的列表级更新由 chat.team 切片
    * 自己订阅（单一写方，避免重复计数）；本会话对团队事件只更新打开的视图。
@@ -236,7 +242,7 @@ export class ChatSession {
   openTask = (taskId: string, trigger: HTMLElement | null = null): void => {
     // Keyed by this session's conversation so switching bots keeps the page:
     // `chat.select` calls `tasks.enterConversation` for the new one.
-    tasks.openDetail(taskId, trigger, this.conversationId);
+    tasks.openDetail(taskId, trigger, this.conversationId, this.#viewSource);
   };
 
   constructor(
@@ -274,6 +280,11 @@ export class ChatSession {
   /** 当前来源（'local' = 既有单例语义）。 */
   get source(): SourceId {
     return this.#source;
+  }
+
+  /** 当前已安装视图的来源（切换失败时仍指向屏幕上的旧会话）。 */
+  get viewSource(): SourceId {
+    return this.#viewSource;
   }
 
   /** 当前来源的连接视图（调用 / 事件 / 身份）。 */
@@ -456,6 +467,7 @@ export class ChatSession {
         hasEarlier,
         members: [],
       };
+      this.#viewSource = ref.source;
       this.replyTo = null;
       this.pendingSetup = null;
       this.composerInsertion = null;
@@ -544,6 +556,7 @@ export class ChatSession {
       hasEarlier,
       members: [],
     };
+    this.#viewSource = ref.source;
     this.replyTo = null;
     this.pendingSetup = null;
     this.composerInsertion = null;

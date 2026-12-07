@@ -12,7 +12,7 @@ import type {
 import { errorText, t } from '$lib/i18n';
 import { teamContext } from '$lib/features/team/team-context.svelte';
 import { core } from '$lib/rpc/client.svelte';
-import { connections, type SourceId } from '$lib/rpc/connections.svelte';
+import { connections, refKey, type SourceId } from '$lib/rpc/connections.svelte';
 import { clientIdentity, clientIdentityFor } from '$lib/features/collab/client-identity';
 import { toast } from 'svelte-sonner';
 import { mergeApprovalUpdate } from '$lib/features/approvals/approval-effect';
@@ -49,6 +49,12 @@ class PermissionsState {
   unattended = $state<UnattendedState>({ enabled: false, until: null, enabledAt: null });
   /** 对话级权限级别；只含已加载 / 已切换过的会话。 */
   #modesByConversation = $state<Record<string, PermissionModeState>>({});
+  /**
+   * 对话级数据的来源（T7 融合视图）：团队会话的权限级别 / 审批 / 授权读写必须
+   * 走团队连接。落到本机 core 时，本机没有该会话行，`permission_modes` 的
+   * conversation_id 外键会直接失败（生产 2026-12：FOREIGN KEY constraint failed）。
+   */
+  readonly #conversationSource = new Map<string, SourceId>();
   sandbox = $state<SandboxStatusOutput | null>(null);
   /** Auto-approval summary of the last unattended period (dialog content). */
   summaryOpen = $state(false);
@@ -62,6 +68,8 @@ class PermissionsState {
    * 连接上见到它」，decide 时按来源路由（团队会话的审批经团队连接裁决）。
    */
   readonly #approvalSource = new Map<string, SourceId>();
+  /** 授权行所属来源（grnt_* 全局唯一；撤销按它路由）。 */
+  readonly #grantSource = new Map<string, SourceId>();
   /** Whose grants `this.grants` mirrors (the main view). */
   #foregroundConversationId: string | null = null;
   /** Loaded once per boot for the banner; refreshed on unattended.changed. */
@@ -72,6 +80,11 @@ class PermissionsState {
     return Object.values(this.approvals).filter(
       (a) => a.status === 'pending' && this.#visibleIn(a, conversationId),
     );
+  }
+
+  /** Pending-approval badge count for `(source, conversationId)`. */
+  pendingCountOf(conversationId: string, source: SourceId = 'local'): number {
+    return this.pendingByConversation[this.#conversationKey(conversationId, source)] ?? 0;
   }
 
   /**
@@ -100,8 +113,9 @@ class PermissionsState {
       const data = payload as { conversationId: string; grants: Grant[] };
       this.#grantsByConversation = {
         ...this.#grantsByConversation,
-        [data.conversationId]: data.grants,
+        [refKey({ source: 'local', id: data.conversationId })]: data.grants,
       };
+      for (const grant of data.grants) this.#grantSource.set(grant.id, 'local');
       if (data.conversationId === this.#foregroundConversationId) this.grants = data.grants;
     });
     core.onEvent('unattended.changed', (payload) => {
@@ -112,7 +126,7 @@ class PermissionsState {
       const data = payload as { state: PermissionModeState };
       this.#modesByConversation = {
         ...this.#modesByConversation,
-        [data.state.conversationId]: data.state,
+        [refKey({ source: 'local', id: data.state.conversationId })]: data.state,
       };
     });
     // W3（D78）: a revocation (grants list, MCP settings, a bot's MCP selection)
@@ -124,8 +138,55 @@ class PermissionsState {
   }
 
   /** Grants last loaded for one conversation. Empty until `loadForConversation`. */
-  grantsOf(conversationId: string): Grant[] {
-    return this.#grantsByConversation[conversationId] ?? [];
+  grantsOf(conversationId: string, source?: SourceId): Grant[] {
+    return this.#grantsByConversation[this.#conversationKey(conversationId, source)] ?? [];
+  }
+
+  /**
+   * The RPC channel that owns one conversation's data. `source` (when given)
+   * records the owner; later loads / writes reuse it. Team conversations MUST go
+   * through their team connection: the local core has no row for that
+   * conversation, and per-conversation writes (e.g. `permission_modes`) fail
+   * against their foreign keys.
+   */
+  #conversationCall(
+    conversationId: string,
+    source?: SourceId,
+  ): (method: string, input?: unknown) => Promise<unknown> {
+    if (source !== undefined) this.#rememberConversationSource(conversationId, source);
+    const resolved = source ?? this.#sourceOfConversation(conversationId);
+    return resolved === 'local'
+      ? (method, input) => core.call(method, input)
+      : (method, input) => connections.get(resolved).call(method, input);
+  }
+
+  /** Record an owner keyed by `(source, conversationId)` (ids can collide). */
+  #rememberConversationSource(conversationId: string, source: SourceId): void {
+    this.#conversationSource.set(refKey({ source, id: conversationId }), source);
+  }
+
+  /**
+   * Source recorded for one conversation. Ambiguous ids (same id on two
+   * sources) fall back to local — callers that know the source pass it
+   * explicitly (the permission menu / task detail view always do).
+   */
+  #sourceOfConversation(conversationId: string): SourceId {
+    const suffix = `::${conversationId}`;
+    let found: SourceId | null = null;
+    for (const [key, source] of this.#conversationSource) {
+      if (!key.endsWith(suffix)) continue;
+      if (found !== null && found !== source) return 'local';
+      found = source;
+    }
+    return found ?? 'local';
+  }
+
+  /** Cache key for per-conversation data: `(source, conversationId)`. */
+  #conversationKey(conversationId: string, source?: SourceId): string {
+    return refKey({
+      source: source ?? this.#sourceOfConversation(conversationId),
+      id: conversationId,
+    });
   }
 
   /**
@@ -145,6 +206,11 @@ class PermissionsState {
     } = {},
   ): Promise<void> {
     const foreground = options.foreground !== false;
+    // Record the owner synchronously: the menu's mount effect may run before
+    // this method's awaits finish.
+    const source = options.source ?? 'local';
+    this.#rememberConversationSource(conversationId, source);
+    const key = this.#conversationKey(conversationId, source);
     const call = options.call ?? ((method: string, input?: unknown) => core.call(method, input));
     if (foreground) this.#foregroundConversationId = conversationId;
     const [approvalsResult, grantsResult, modeResult] = await Promise.all([
@@ -154,7 +220,7 @@ class PermissionsState {
     ]);
     this.#modesByConversation = {
       ...this.#modesByConversation,
-      [conversationId]: modeResult,
+      [key]: modeResult,
     };
     // 走 #upsert 合并：旧 core / 团队来源的列表可能不带 visibleConversationIds，
     // 直接覆盖会让已知道的可见范围丢失；recount 也用合并后的行，角标才与卡片一致。
@@ -163,16 +229,15 @@ class PermissionsState {
     }
     this.#grantsByConversation = {
       ...this.#grantsByConversation,
-      [conversationId]: grantsResult.grants,
+      [key]: grantsResult.grants,
     };
+    for (const grant of grantsResult.grants) this.#grantSource.set(grant.id, source);
     if (foreground) this.grants = grantsResult.grants;
-    this.#recount(conversationId);
-    // 记录本批审批的来源（decide 按它路由）。
-    if (options.source !== undefined && options.source !== 'local') {
-      for (const approval of approvalsResult.approvals) {
-        this.#approvalSource.set(approval.id, options.source);
-      }
+    // 记录本批审批的来源（decide / recount 按它路由）。
+    for (const approval of approvalsResult.approvals) {
+      this.#approvalSource.set(approval.id, source);
     }
+    this.#recount(conversationId, source);
   }
 
   /**
@@ -193,17 +258,21 @@ class PermissionsState {
     }
     if (event === 'grant.changed') {
       const data = payload as { conversationId: string; grants: Grant[] };
+      this.#rememberConversationSource(data.conversationId, source);
       this.#grantsByConversation = {
         ...this.#grantsByConversation,
-        [data.conversationId]: data.grants,
+        [this.#conversationKey(data.conversationId, source)]: data.grants,
       };
+      for (const grant of data.grants) this.#grantSource.set(grant.id, source);
       if (data.conversationId === this.#foregroundConversationId) this.grants = data.grants;
       return;
     }
     const data = payload as { state: PermissionModeState };
+    // 该会话的权限级别来自哪条连接（弹层后续 loadMode / setMode 按它路由）。
+    this.#rememberConversationSource(data.state.conversationId, source);
     this.#modesByConversation = {
       ...this.#modesByConversation,
-      [data.state.conversationId]: data.state,
+      [this.#conversationKey(data.state.conversationId, source)]: data.state,
     };
   }
 
@@ -211,16 +280,22 @@ class PermissionsState {
    * Refetches one conversation's approvals, merging into the global record
    * without touching grants or the mirrored conversation (W4: after an
    * APPROVAL_STALE refusal; the task-run view's approval strip on open).
+   * `source` follows the owning connection (team conversations must not query
+   * the local core).
    */
-  async reloadApprovals(conversationId: string): Promise<void> {
+  async reloadApprovals(conversationId: string, source?: SourceId): Promise<void> {
     try {
-      const result = (await core.call('approvals.list', { conversationId })) as {
+      const result = (await this.#conversationCall(conversationId, source)('approvals.list', {
+        conversationId,
+      })) as {
         approvals: Approval[];
       };
       for (const approval of result.approvals) {
+        const resolved = source ?? this.#sourceOfConversation(conversationId);
+        if (resolved !== 'local') this.#approvalSource.set(approval.id, resolved);
         this.#recountApproval(this.#upsert(approval));
       }
-      this.#recount(conversationId);
+      this.#recount(conversationId, source);
     } catch {
       // The toast already said it; the next event / conversation switch refreshes.
     }
@@ -314,7 +389,7 @@ class PermissionsState {
       // shows what the user is actually deciding on.
       const conversationId = this.approvals[approvalId]?.conversationId ?? null;
       if (code === 'APPROVAL_STALE' && conversationId !== null) {
-        void this.reloadApprovals(conversationId);
+        void this.reloadApprovals(conversationId, source);
       }
       // 已被别人处理：拉一次最新审批，卡片即时转终态。
       if (
@@ -322,23 +397,43 @@ class PermissionsState {
         typeof decidedBy?.name === 'string' &&
         conversationId !== null
       ) {
-        void this.reloadApprovals(conversationId);
+        void this.reloadApprovals(conversationId, source);
       }
     }
   }
 
-  async revokeGrant(grantId: string): Promise<void> {
+  async revokeGrant(grantId: string, source?: SourceId): Promise<void> {
+    // 授权行属于哪个会话，就经哪条连接撤销（团队来源不能打本机 core）。
+    const all = [...this.grants, ...Object.values(this.#grantsByConversation).flat()];
+    const grant = all.find((row) => row.id === grantId);
+    const conversationId = grant?.conversationId ?? '';
+    const resolved = source ?? this.#grantSource.get(grantId);
+    const call =
+      conversationId.length > 0
+        ? this.#conversationCall(conversationId, resolved)
+        : (method: string, input?: unknown) => core.call(method, input);
     try {
-      await core.call('grants.revoke', { id: grantId });
+      await call('grants.revoke', { id: grantId });
+      this.#grantSource.delete(grantId);
       this.grants = this.grants.filter((g) => g.id !== grantId);
+      for (const [id, rows] of Object.entries(this.#grantsByConversation)) {
+        if (rows.some((row) => row.id === grantId)) {
+          this.#grantsByConversation = {
+            ...this.#grantsByConversation,
+            [id]: rows.filter((row) => row.id !== grantId),
+          };
+        }
+      }
     } catch (error) {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
     }
   }
 
   /** 当前权限级别的生效状态；无人值守开启时统一显示为完全控制。 */
-  modeOf(conversationId: string | null | undefined): PermissionModeState {
-    const cached = conversationId ? this.#modesByConversation[conversationId] : undefined;
+  modeOf(conversationId: string | null | undefined, source?: SourceId): PermissionModeState {
+    const cached = conversationId
+      ? this.#modesByConversation[this.#conversationKey(conversationId, source)]
+      : undefined;
     const base: PermissionModeState = cached ?? {
       conversationId: conversationId ?? '',
       mode: 'manual',
@@ -352,14 +447,14 @@ class PermissionsState {
   }
 
   /** Loads one conversation's mode (conversation switch / banner mount). */
-  async loadMode(conversationId: string): Promise<void> {
+  async loadMode(conversationId: string, source?: SourceId): Promise<void> {
     try {
-      const state = (await core.call('permissions.mode.get', {
+      const state = (await this.#conversationCall(conversationId, source)('permissions.mode.get', {
         conversationId,
       })) as PermissionModeState;
       this.#modesByConversation = {
         ...this.#modesByConversation,
-        [conversationId]: state,
+        [this.#conversationKey(conversationId, source)]: state,
       };
     } catch {
       // Leave the last known state; the next event / switch refreshes.
@@ -371,21 +466,25 @@ class PermissionsState {
    * explicit acknowledgement from the enable dialog (core refuses without it)。
    * 提升档位的入口只有 PermissionModeMenu 的确认弹框——勾选风险是弹框交互的
    * 一部分，本方法不单独校验：renderer 侧本来就运行在用户自己的进程里。
+   *
+   * 团队会话必须经团队连接写入（`source`）：本机 core 没有该会话行，写
+   * `permission_modes` 会撞 conversation_id 外键。
    */
   async setMode(
     conversationId: string,
     mode: PermissionMode,
     hours: number | null = null,
+    source?: SourceId,
   ): Promise<boolean> {
     try {
-      const state = (await core.call('permissions.mode.set', {
+      const state = (await this.#conversationCall(conversationId, source)('permissions.mode.set', {
         conversationId,
         mode,
         ...(mode === 'manual' ? {} : { hours, acknowledgeRisk: true as const }),
       })) as PermissionModeState;
       this.#modesByConversation = {
         ...this.#modesByConversation,
-        [conversationId]: state,
+        [this.#conversationKey(conversationId, source)]: state,
       };
       return true;
     } catch (error) {
@@ -482,19 +581,24 @@ class PermissionsState {
     const ids = [approval.conversationId, ...(approval.visibleConversationIds ?? [])].filter(
       (id): id is string => id !== null,
     );
+    const source = this.#approvalSource.get(approval.id) ?? 'local';
     for (const id of ids.filter((value, index) => ids.indexOf(value) === index)) {
-      this.#recount(id);
+      this.#recount(id, source);
     }
   }
 
-  #recount(conversationId: string | null): void {
+  #recount(conversationId: string | null, source?: SourceId): void {
     if (conversationId === null) return;
+    const resolved = source ?? this.#sourceOfConversation(conversationId);
     const count = Object.values(this.approvals).filter(
-      (a) => a.status === 'pending' && this.#visibleIn(a, conversationId),
+      (a) =>
+        a.status === 'pending' &&
+        this.#visibleIn(a, conversationId) &&
+        (this.#approvalSource.get(a.id) ?? 'local') === resolved,
     ).length;
     this.pendingByConversation = {
       ...this.pendingByConversation,
-      [conversationId]: count,
+      [this.#conversationKey(conversationId, resolved)]: count,
     };
   }
 }

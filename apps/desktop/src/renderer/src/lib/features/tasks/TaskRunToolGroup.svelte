@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight, CircleX, Loader2 } from '@lucide/svelte';
   import { t } from '$lib/i18n';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { toolRowDisplay, type TaskRunEntry } from './task-run-view';
   import TaskRunToolCard from './TaskRunToolCard.svelte';
 
@@ -12,11 +13,14 @@
     tools,
     active,
     taskId,
+    source = 'local',
   }: {
     tools: Array<Extract<TaskRunEntry, { kind: 'tool' }>>;
     active: boolean;
     /** 透传给展开卡：运行中的 shell 命令在右上角提供「停止」。 */
     taskId?: string;
+    /** 任务所属来源：团队任务取消走团队连接（缺省本机）。 */
+    source?: SourceId;
   } = $props();
 
   let open = $state(true);
@@ -105,7 +109,7 @@
           </button>
           {#if isOpen(tool)}
             <div class="px-2 pb-2">
-              <TaskRunToolCard entry={tool} {active} {taskId} />
+              <TaskRunToolCard entry={tool} {active} {taskId} {source} />
             </div>
           {/if}
         </div>

@@ -294,6 +294,10 @@ describe('团队端口接入与断开', () => {
     const conn = connections.get('team:h1');
     connections.attachTeamPort('h1', server.clientPort as unknown as MessagePort);
     expect(conn.status).toBe('connected');
+    let connectedCount = 0;
+    conn.onConnected(() => {
+      connectedCount += 1;
+    });
 
     // 主进程的旧 'connecting' 帧晚于端口交付：不能销毁客户端（桥重连复用同一端口）。
     conn.markOffline(true);
@@ -303,6 +307,8 @@ describe('团队端口接入与断开', () => {
 
     (conn as unknown as { markConnected(): void }).markConnected();
     expect(conn.status).toBe('connected');
+    // WS 恢复复用端口：连接级恢复回调必须再发一次（失败重试挂在这个边沿）。
+    expect(connectedCount).toBe(1);
   });
 
   it('端口重建（重连）替换旧客户端并再触发 onConnected', async () => {

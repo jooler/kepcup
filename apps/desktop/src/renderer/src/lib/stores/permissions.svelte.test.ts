@@ -108,8 +108,8 @@ describe('permissions 委派审批的三界面可见性', () => {
     expect(permissions.pendingOf('conv_b').map((a) => a.id)).toEqual(['apv_1']);
     expect(permissions.pendingOf('conv_exchange').map((a) => a.id)).toEqual(['apv_1']);
     expect(permissions.pendingOf('conv_other')).toEqual([]);
-    expect(permissions.pendingByConversation['conv_b']).toBe(1);
-    expect(permissions.pendingByConversation['conv_exchange']).toBe(1);
+    expect(permissions.pendingCountOf('conv_b')).toBe(1);
+    expect(permissions.pendingCountOf('conv_exchange')).toBe(1);
 
     // 任一界面处理（approval.resolved 广播带同一份 visibleConversationIds）→ 全部收起。
     handlers.get('approval.resolved')?.({
@@ -119,8 +119,8 @@ describe('permissions 委派审批的三界面可见性', () => {
     expect(permissions.pendingOf('conv_a')).toEqual([]);
     expect(permissions.pendingOf('conv_b')).toEqual([]);
     expect(permissions.pendingOf('conv_exchange')).toEqual([]);
-    expect(permissions.pendingByConversation['conv_b']).toBe(0);
-    expect(permissions.pendingByConversation['conv_exchange']).toBe(0);
+    expect(permissions.pendingCountOf('conv_b')).toBe(0);
+    expect(permissions.pendingCountOf('conv_exchange')).toBe(0);
   });
 
   it('旧 core / 团队来源的事件没带可见会话时，保留已知道的那份（卡片不消失）', () => {
@@ -138,7 +138,7 @@ describe('permissions 委派审批的三界面可见性', () => {
     const row = approvalFixture('apv_3', 'conv_a', ['conv_b']);
     permissions.start();
     handlers.get('approval.created')?.({ conversationId: 'conv_a', approval: row });
-    expect(permissions.pendingByConversation['conv_b']).toBe(1);
+    expect(permissions.pendingCountOf('conv_b')).toBe(1);
     // 事件缺少 visibleConversationIds：store 合并后仍知道 conv_b，recount 必须
     // 用合并后的行，把 conv_b 的计数一起清掉。
     handlers.get('approval.resolved')?.({
@@ -146,9 +146,9 @@ describe('permissions 委派审批的三界面可见性', () => {
       approval: { ...approvalFixture('apv_3', 'conv_a'), status: 'approved' },
     });
     expect(permissions.pendingOf('conv_b')).toEqual([]);
-    expect(permissions.pendingByConversation['conv_b']).toBe(0);
+    expect(permissions.pendingCountOf('conv_b')).toBe(0);
     // 原会话的计数同样清掉。
-    expect(permissions.pendingByConversation['conv_a']).toBe(0);
+    expect(permissions.pendingCountOf('conv_a')).toBe(0);
   });
 
   it('loadForConversation 用合并后的行重算所有可见会话，不冲掉已知道的可见范围', async () => {
@@ -165,6 +165,6 @@ describe('permissions 委派审批的三界面可见性', () => {
     handlers.get('approval.created')?.({ conversationId: 'conv_a', approval: visibleRow });
     await permissions.loadForConversation('conv_a', { call: loadMock });
     expect(permissions.approvals['apv_4']?.visibleConversationIds).toEqual(['conv_b']);
-    expect(permissions.pendingByConversation['conv_b']).toBe(1);
+    expect(permissions.pendingCountOf('conv_b')).toBe(1);
   });
 });

@@ -80,6 +80,19 @@ export function isComposerDocEmpty(doc: JSONContent): boolean {
   return !nodeHasContent(doc);
 }
 
+/**
+ * 会话草稿键是否应延后占住：编辑器尚未挂载时不能把 activeDraftKey 先占上，
+ * 否则编辑器出现后会误走「同键保存」分支，把 enter()/IDB 恢复出的本地草稿
+ * 用空文档盖掉（重启后输入框空白的回归）。
+ */
+export function shouldDeferDraftHydration(input: {
+  draftsKey: string | null;
+  activeDraftKey: string | null;
+  hasEditor: boolean;
+}): boolean {
+  return input.draftsKey !== input.activeDraftKey && input.draftsKey !== null && !input.hasEditor;
+}
+
 function nodeHasContent(node: JSONContent): boolean {
   if (node.type === 'text') return (node.text ?? '').trim().length > 0;
   if (node.type === 'mention') return true;

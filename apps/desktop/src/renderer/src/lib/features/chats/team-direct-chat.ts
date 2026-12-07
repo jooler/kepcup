@@ -38,18 +38,18 @@ export function teamDirectChatOf(
 }
 
 export interface TeamDirectCollabSemantics {
-  /** 输入区上方的 presence 行（「N 人在此对话」/ 正在输入）是否渲染。 */
-  showPresence: boolean;
   /** 用户消息右侧是否带发送者头像（多成员可发的来源标记）。 */
   showSenderAvatar: boolean;
 }
 
 /**
- * Bot 档位 → 直聊协作语义：私有 Bot 两者全关；public / restricted 两者全开；
- * null = 成员面清单尚未加载（降级保现状——presence 行维持显示、头像维持不
- * 渲染，与「未连接 / 数据未达时客户端表现与现状一致」的验收不变量同口径）。
+ * Bot 档位 → 直聊协作语义：私有 Bot 的用户消息不带发送者头像；public /
+ * restricted 带；null = 成员面清单尚未加载（与现状一致不渲染头像）。
+ *
+ * 多端状态列表（2026-12）不再受档位控制：它展示的是「哪些终端连着这个
+ * 对话」，与「团队可发」语义解耦，私有 Bot 直聊同样显示（同一 Bot 也可能
+ * 被 owner 的多台设备同时打开）。
  */
 export function teamDirectCollabSemanticsOf(mode: TeamBotMode | null): TeamDirectCollabSemantics {
-  const shared = mode !== null && mode !== 'private';
-  return { showPresence: mode !== 'private', showSenderAvatar: shared };
+  return { showSenderAvatar: mode !== null && mode !== 'private' };
 }

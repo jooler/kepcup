@@ -22,12 +22,14 @@
   import SetupRequiredCard from '$lib/features/chats/SetupRequiredCard.svelte';
   import type { SetupRequirement } from '@kepcup/shared';
   import { t } from '$lib/i18n';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
 
   let {
     taskId,
     conversationId = null,
     modelRef = null,
     awaitingInput = false,
+    source = 'local',
   }: {
     taskId: string;
     /** 任务所在会话：附件上传 / 状态校验的归属。null = 附件不可用。 */
@@ -39,6 +41,8 @@
      */
     modelRef: string | null;
     awaitingInput?: boolean;
+    /** 任务所属连接（团队任务直注走团队 connection）。 */
+    source?: SourceId;
   } = $props();
 
   /** D115 附件直注：预检未过时在坞内弹「看图模型」配置卡（compose 上方）。 */
@@ -76,6 +80,7 @@
       injectTaskId={taskId}
       injectConversationId={conversationId}
       injectModelRef={modelRef}
+      injectSource={source}
       placeholderText={t('task.run.injectPlaceholder')}
       onRequestAttachSetup={() => (attachSetup = { kind: 'capability-model', capability: 'multimodal' })}
     />

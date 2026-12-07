@@ -184,6 +184,89 @@ describe('shared draft store', () => {
     expect(sharedDraft.version).toBe(1);
   });
 
+  it('does not apply a versioned empty server draft over restored local content', async () => {
+    h.composer.hasContent = true;
+    h.composer.dirtyNow = false;
+    h.composer.localVersion = 2;
+    h.composer.localDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'restored draft' }] }],
+    };
+    h.draft = {
+      ...h.draft,
+      version: 2,
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({
+      baseVersion: 2,
+      doc: h.composer.localDoc,
+    });
+  });
+
+  it('ignores empty editor noise while loading so a server draft can still apply', async () => {
+    // 重启后：IDB 空、服务端有正文；水合前空编辑器 update 若占住 pending，
+    // claim 后会推空并跳过 #apply——输入框一直空白。
+    h.composer.hasContent = false;
+    h.composer.localDoc = { type: 'doc', content: [{ type: 'paragraph' }] };
+    h.draft = {
+      ...h.draft,
+      version: 4,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'from server' }] }],
+      },
+    };
+    const source = Symbol('composer');
+    const enterPromise = sharedDraft.enter('conv-1', source);
+    // enter 里 await get/claim 之前 state=loading：模拟编辑器空 update。
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await enterPromise;
+    expect(h.composer.applied.at(-1)).toMatchObject({
+      version: 4,
+      doc: h.draft.doc,
+    });
+    expect(calls('collab.draft.update')).toHaveLength(0);
+  });
+
+  it('drops empty pending and pushes restored local content instead', async () => {
+    h.composer.hasContent = true;
+    h.composer.dirtyNow = false;
+    h.composer.localVersion = 0;
+    h.composer.localDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'idb draft' }] }],
+    };
+    h.draft = {
+      ...h.draft,
+      version: 0,
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+    const source = Symbol('composer');
+    const enterPromise = sharedDraft.enter('conv-1', source);
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await enterPromise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({
+      doc: h.composer.localDoc,
+    });
+  });
+
   it('becomes a reader when another client holds the lease', async () => {
     h.busy = true;
     h.lease = {
@@ -197,7 +280,7 @@ describe('shared draft store', () => {
     expect(sharedDraft.owner).toEqual({ id: 'other', name: 'Other' });
   });
 
-  it('explicit takeover force-claims the lease', async () => {
+  it('a reader that types force-claims the lease and pushes the local text', async () => {
     h.busy = true;
     h.lease = {
       ownerClientId: 'other',
@@ -207,13 +290,43 @@ describe('shared draft store', () => {
     };
     await sharedDraft.enter('conv-1', Symbol('composer'));
     expect(sharedDraft.state).toBe('reader');
+    h.calls.length = 0;
 
-    await sharedDraft.takeover();
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'take over' }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(300);
+
     expect(calls('collab.draft.claim').at(-1)?.input.force).toBe(true);
     expect(sharedDraft.state).toBe('owner');
+    expect(calls('collab.draft.update')).toHaveLength(1);
   });
 
-  it('demotes the old owner to reader on a takeover event', async () => {
+  it('sending while a reader claims the lease first', async () => {
+    h.busy = true;
+    h.lease = {
+      ownerClientId: 'other',
+      ownerConnectionId: 'conn-other',
+      ownerName: 'Other',
+      expiresAt: 2,
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('reader');
+    h.calls.length = 0;
+
+    const result = await sharedDraft.send({ text: 'hello' });
+    expect(result).toEqual({ ok: true });
+    expect(calls('collab.draft.claim').at(-1)?.input.force).toBe(true);
+    expect(calls('collab.draft.send')).toHaveLength(1);
+  });
+
+  it('demotes the old owner to reader when another client claims', async () => {
     await sharedDraft.enter('conv-1', Symbol('composer'));
     expect(sharedDraft.state).toBe('owner');
 
@@ -225,6 +338,57 @@ describe('shared draft store', () => {
     });
     expect(sharedDraft.state).toBe('reader');
     expect(sharedDraft.owner).toEqual({ id: 'other', name: 'Other' });
+  });
+
+  it('keeps text typed as a reader when another client sends', async () => {
+    h.busy = true;
+    h.lease = {
+      ownerClientId: 'other',
+      ownerConnectionId: 'conn-other',
+      ownerName: 'Other',
+      expiresAt: 2,
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('reader');
+
+    const doc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+    };
+    h.composer.localDoc = doc;
+    sharedDraft.noteLocalChange({ doc, mentions: [], replyTo: null, attachments: [] });
+    h.calls.length = 0;
+
+    // 另一端的发送清空事件先到，本端的 force claim 还在途：内容不能丢。
+    h.handlers.get('collab.draftCleared')?.({
+      conversationId: 'conv-1',
+      byClientId: 'other',
+    });
+    expect(sharedDraft.hasPendingChanges).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sharedDraft.state).toBe('owner');
+    expect(calls('collab.draft.update').at(-1)?.input).toMatchObject({ doc });
+  });
+
+  it('re-creates the next draft typed during a send', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.calls.length = 0;
+    const nextDoc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'next' }] }],
+    };
+    h.composer.localDoc = nextDoc;
+
+    const result = await sharedDraft.send(
+      { conversationId: 'conv-1', text: 'first' },
+      { keepLocalDraft: true },
+    );
+    expect(result).toEqual({ ok: true });
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls('collab.draft.update').at(-1)?.input).toMatchObject({ doc: nextDoc });
+    expect(sharedDraft.hasPendingChanges).toBe(false);
   });
 
   it('recovers from a stale update by reloading and retrying the pending text', async () => {
@@ -275,6 +439,22 @@ describe('shared draft store', () => {
     const update = calls('collab.draft.update').at(-1);
     expect(update?.input).toMatchObject({ baseVersion: 0 });
     expect(sharedDraft.state).toBe('owner');
+  });
+
+  it('exposes pending state so remote caret reporting only uses synced positions', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.hasPendingChanges).toBe(false);
+
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    expect(sharedDraft.hasPendingChanges).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sharedDraft.hasPendingChanges).toBe(false);
   });
 
   it('debounces local changes into a versioned update', async () => {
@@ -333,7 +513,7 @@ describe('shared draft store', () => {
     // 持有者忽略回声。
     h.busy = false;
     h.lease = null;
-    await sharedDraft.takeover();
+    await sharedDraft.claimForEdit();
     h.composer.applied.length = 0;
     h.handlers.get('collab.draftChanged')?.({
       conversationId: 'conv-1',

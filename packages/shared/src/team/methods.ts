@@ -62,6 +62,14 @@ const emptyInput = z.strictObject({}).default({});
 const okOutput = z.strictObject({ ok: z.literal(true) });
 
 /**
+ * One `team.profile.push` may carry a whole local profile. The server enforces
+ * one call per member per minute, so the client cannot split a large profile
+ * into several calls without waiting between them; this cap must therefore
+ * cover a realistic full profile, not just a page.
+ */
+export const PROFILE_PUSH_MAX_ITEMS = 1000;
+
+/**
  * Fixed method-name list (literal tuple → literal union). `teamRpcMethodSchemas`
  * below is checked against this record, so a name without io or an io without
  * a name is a compile-time error.
@@ -315,9 +323,16 @@ export const teamRpcMethodSchemas = {
   },
 
   /**
-   * Profile seeding upload (62.05 §5): `{items:[{category,content}]}`, ≤100 per
-   * call, additive merge for the caller only (只增不改 / 只补不删). Server-side
-   * hard rate limit: one call per member per minute → RATE_LIMITED.
+   * Profile seeding upload (62.05 §5): `{items:[{category,content}]}`, at most
+   * `PROFILE_PUSH_MAX_ITEMS` per call, additive merge for the caller only
+   * (只增不改 / 只补不删). Server-side hard rate limit: one call per member per
+   * minute → RATE_LIMITED.
+   *
+   * The cap covers a FULL local profile, not a page: the confirmation dialog
+   * uploads every checked entry in one call (the server throttles calls, so a
+   * client cannot chunk without waiting a minute). A normal long-lived profile
+   * already exceeds a hundred active entries (2026-12 production report: 178),
+   * and a low cap rejected the whole batch as INVALID_INPUT.
    */
   'team.profile.push': {
     input: z.strictObject({
@@ -330,7 +345,7 @@ export const teamRpcMethodSchemas = {
             content: z.string().min(1),
           }),
         )
-        .max(100),
+        .max(PROFILE_PUSH_MAX_ITEMS),
     }),
     output: z.strictObject({
       /** Items inserted (deduped by (category, normalized content) against the caller's domain). */

@@ -8,6 +8,7 @@ import {
   PLATFORM_RPC_METHODS,
   BOT_TEMPLATE_FORMAT,
   BOT_TEMPLATE_VERSION,
+  PROFILE_PUSH_MAX_ITEMS,
   TEAM_EVENT_NAMES,
   TEAM_RPC_METHODS,
   TEAM_SURFACE_IDS,
@@ -166,6 +167,22 @@ describe('team rpc method registry', () => {
     expect(pushed).toEqual({ added: 3, skipped: 1 });
     expect(
       teamRpcMethodSchemas['team.profile.push'].output.safeParse({ ok: true }).success,
+    ).toBe(false);
+    // 整份画像一次上行：上限必须覆盖真实画像（2026-12 生产报告 178 条 > 旧上限 100）。
+    expect(PROFILE_PUSH_MAX_ITEMS).toBeGreaterThan(100);
+    const bulk = (count: number) => ({
+      items: Array.from({ length: count }, (_, index) => ({
+        category: 'work',
+        content: `profile item ${index}`,
+      })),
+    });
+    expect(
+      teamRpcMethodSchemas['team.profile.push'].input.safeParse(bulk(PROFILE_PUSH_MAX_ITEMS))
+        .success,
+    ).toBe(true);
+    expect(
+      teamRpcMethodSchemas['team.profile.push'].input.safeParse(bulk(PROFILE_PUSH_MAX_ITEMS + 1))
+        .success,
     ).toBe(false);
 
     // usage.mine 可选 range（UTC ms 闭开区间）。

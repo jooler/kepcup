@@ -349,7 +349,9 @@ describe('buildTaskRunTimeline', () => {
     expect(source).toContain("import TaskRunToolGroup from './TaskRunToolGroup.svelte';");
     expect(source).toContain('groupTaskRunEntries(filterTaskRunEntries(entries, viewMode))');
     expect(source).toContain('data-testid="task-run-thinking"');
-    expect(source).toContain('<TaskRunToolGroup tools={entry.tools} {active} {taskId} />');
+    expect(source).toContain(
+      '<TaskRunToolGroup tools={entry.tools} {active} {taskId} source={taskSource} />',
+    );
   });
 
   it('运行中的 shell 命令卡右上角提供停止（源码契约锁接线）', () => {
@@ -361,9 +363,16 @@ describe('buildTaskRunTimeline', () => {
       'const stoppable = $derived(taskId !== undefined && isShell && entry.result === null && active);',
     );
     // 停止 = 取消任务（runs.cancel 终止命令进程树），与任务卡同一条路径。
-    expect(card).toContain('await tasks.cancel(taskId);');
+    expect(card).toContain('await tasks.cancel(taskId, source);');
     const group = readFileSync(new URL('./TaskRunToolGroup.svelte', import.meta.url), 'utf8');
-    expect(group).toContain('<TaskRunToolCard entry={tool} {active} {taskId} />');
+    expect(group).toContain('<TaskRunToolCard entry={tool} {active} {taskId} {source} />');
+  });
+
+  it('任务卡按会话来源读取 / 操作任务（团队任务不能查本机 core）', () => {
+    const card = readFileSync(new URL('./TaskCard.svelte', import.meta.url), 'utf8');
+    expect(card).toContain('void tasks.ensure(taskId, session.viewSource);');
+    expect(card).toContain('await tasks.cancel(taskId, session.viewSource);');
+    expect(card).toContain('await tasks.retry(taskId, reviewed, session.viewSource);');
   });
 });
 
@@ -956,7 +965,7 @@ describe('approvalConversationIdOf（详情页审批条的会话）', () => {
     expect(source).toContain('permissions.pendingOf(approvalConversationId)');
     expect(source).toContain('data-testid="task-run-approvals"');
     expect(source).toContain('<ApprovalDock conversationId={approvalConversationId} />');
-    expect(source).toContain('void permissions.reloadApprovals(id)');
+    expect(source).toContain('void permissions.reloadApprovals(id, source)');
   });
 });
 
@@ -1067,7 +1076,21 @@ describe('pendingTaskQuestionOf（详情页提问条）', () => {
     expect(source).toContain('task?.userConversationId ?? task?.conversationId');
     expect(source).toContain('{#if active && pendingQuestion !== null}');
     expect(source).toContain('data-testid="task-run-question"');
-    expect(source).toContain('<TaskQuestionCard message={pendingQuestion} />');
+    expect(source).toContain('<TaskQuestionCard message={pendingQuestion} source={taskSource} />');
+  });
+
+  it('详情页按任务来源取数（团队任务不走本机 core）', () => {
+    const source = readFileSync(new URL('./TaskRunView.svelte', import.meta.url), 'utf8');
+    expect(source).toContain('const taskSource = $derived(tasks.sourceOf(taskId));');
+    expect(source).toContain(
+      'void bg.open({ source: taskSource, id: convId }, { markOnOpen: false });',
+    );
+    expect(source).toContain('const rpc = connections.get(source);');
+    expect(source).toContain("rpc.call('runs.steps', { runId: id })");
+    expect(source).toContain("rpc.call('tasks.usage', { taskId: id })");
+    expect(source).toContain("rpc.onEvent('run.status'");
+    expect(source).toContain('tasks.reload(id, source)');
+    expect(source).toContain('tasks.ensure(id, source)');
   });
 });
 

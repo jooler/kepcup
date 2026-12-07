@@ -234,9 +234,17 @@ export class DraftService {
       existing.ownerName !== lease.ownerName;
     this.#leases.set(key, lease);
     if (changed) this.#publishOwner(key, lease);
+    // 租约视图必须在 await 之前定格：read 期间另一个客户端可能 force claim
+    // 拿走租约，`#leaseView(key)` 会返回别人的租约，让本端误以为自己是 owner。
+    const leaseView: CollabLease = {
+      ownerClientId: lease.ownerClientId,
+      ownerConnectionId: lease.ownerConnectionId,
+      ownerName: lease.ownerName,
+      expiresAt: lease.expiresAt,
+    };
     return {
       draft: await this.#read(key),
-      lease: this.#leaseView(key)!,
+      lease: leaseView,
     };
   }
 

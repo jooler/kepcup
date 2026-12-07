@@ -16,7 +16,7 @@
     Loader2,
   } from '@lucide/svelte';
   import { t, listSeparator } from '$lib/i18n';
-  import { core } from '$lib/rpc/client.svelte';
+  import { connections } from '$lib/rpc/connections.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { ChatSession } from '$lib/stores/chat-session.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
@@ -102,7 +102,12 @@
   let processOpen = $state(true);
   let processInitialized = false;
 
-  const task = $derived(tasks.byId[taskId] ?? null);
+  /**
+   * 任务所属来源（openDetail / 卡片 ensure 记录；缺省本机）。团队任务的详情
+   * 取数、事件与后台会话都走这条连接，不能落到本机 core。
+   */
+  const taskSource = $derived(tasks.sourceOf(taskId));
+  const task = $derived(tasks.viewOf(taskId, taskSource));
   const metaChips = $derived(task === null ? null : taskMetaChips(task, listSeparator()));
   const usageParts = $derived(taskRunUsageParts(usage));
   const entries = $derived(buildTaskRunTimeline(steps));
@@ -170,8 +175,9 @@
     const bg = new ChatSession(undefined, { foreground: false });
     homeSession = bg;
     // 纯取数 session：markOnOpen:false——归属会话可能是用户正在看的私聊，
-    // 打开详情页不能静默清它的未读（多端已读回执）。
-    void bg.open(convId, { markOnOpen: false });
+    // 打开详情页不能静默清它的未读（多端已读回执）。来源必须跟着任务走：
+    // 团队任务的归属会话在团队服务器上（字符串 id 会被当成本机会话）。
+    void bg.open({ source: taskSource, id: convId }, { markOnOpen: false });
     return () => bg.dispose();
   });
   const questionSession = $derived(
@@ -190,8 +196,6 @@
     return () => tasks.release(convId);
   });
   const pendingQuestion = $derived(pendingTaskQuestionOf(questionSession?.messages ?? [], taskId));
-  /** 任务视图 / 提问卡作答走卡片归属会话的来源（团队任务不能查本地 core）。 */
-  const taskSource = $derived(questionSession?.source ?? chatSession.source);
   /**
    * 注入坞的等问提示行：标志与未答提问卡必须同时成立（见
    * `injectionAwaitingAnswer`）。两者来源不同，任一陈旧都会让提示行与卡片
@@ -246,7 +250,7 @@
     const textFromSteps = lastAssistant?.kind === 'assistant' ? lastAssistant.text.trim() : '';
     if (textFromSteps.length === 0) return;
     transcriptReport = textFromSteps;
-    tasks.noteTerminalFromTranscript(taskId, textFromSteps);
+    tasks.noteTerminalFromTranscript(taskId, textFromSteps, taskSource);
   });
   const title = $derived(
     task?.title ?? (taskChecked ? t('task.run.taskId', { id: taskId }) : t('task.run.loading')),
@@ -286,7 +290,8 @@
     // 打开详情页时补拉一次会话审批：连接中断期间的 approval.created 事件
     // 会丢，只靠事件会让审批条漏卡。只并入审批记录，不动右栏数据。
     const id = approvalConversationId;
-    if (id !== null) void permissions.reloadApprovals(id);
+    const source = taskSource;
+    if (id !== null) void permissions.reloadApprovals(id, source);
   });
 
   $effect(() => {
@@ -300,6 +305,8 @@
 
   $effect(() => {
     const id = taskId;
+    const source = taskSource;
+    const rpc = connections.get(source);
     let cancelled = false;
     let debounce: ReturnType<typeof setTimeout> | null = null;
     // Latest-wins: a slow response must not overwrite a newer transcript
@@ -315,7 +322,7 @@
     const refreshUsage = async (): Promise<void> => {
       const seq = (latestUsage += 1);
       try {
-        const result = (await core.call('tasks.usage', { taskId: id })) as {
+        const result = (await rpc.call('tasks.usage', { taskId: id })) as {
           usage: TaskRunUsage | null;
         };
         if (cancelled || id !== taskId || seq !== latestUsage) return;
@@ -329,7 +336,7 @@
       const seq = (latest += 1);
       void refreshUsage();
       try {
-        const result = (await core.call('runs.steps', { runId: id })) as { steps: RunStep[] };
+        const result = (await rpc.call('runs.steps', { runId: id })) as { steps: RunStep[] };
         if (cancelled || id !== taskId || seq !== latest) return;
         steps = result.steps;
         loadFailed = false;
@@ -350,10 +357,10 @@
     };
 
     void refresh(false);
-    const offProgress = core.onEvent('run.progress', (payload) => {
+    const offProgress = rpc.onEvent('run.progress', (payload) => {
       if ((payload as { runId?: string }).runId === id) schedule();
     });
-    const offStatus = core.onEvent('run.status', (payload) => {
+    const offStatus = rpc.onEvent('run.status', (payload) => {
       const run = (payload as { run?: { id?: string; status?: string } }).run;
       if (run?.id !== id) return;
       schedule();
@@ -364,19 +371,19 @@
         run.status === 'interrupted'
       ) {
         // ensure() 对已缓存视图是空操作；必须 reload 才能接到结算报告。
-        tasks.reload(id);
+        tasks.reload(id, source);
       }
     });
-    const offTask = core.onEvent('task.updated', (payload) => {
+    const offTask = rpc.onEvent('task.updated', (payload) => {
       if ((payload as { task?: { taskId?: string } }).task?.taskId === id) schedule();
     });
     const poll = setInterval(() => {
-      const view = tasks.byId[id];
-      if (view !== undefined && isActiveTask(view)) {
+      const view = tasks.viewOf(id, source);
+      if (view !== null && isActiveTask(view)) {
         void refresh(true);
         // 步骤轮询能看到终态原文，但 ensure() 不会刷新已缓存的运行中视图；
         // 事件若丢失或被在途 push 盖掉，这里补拉一次才能出报告、收起注入坞。
-        tasks.reload(id);
+        tasks.reload(id, source);
       }
     }, 1200);
 
@@ -704,7 +711,7 @@
                     {/if}
                   </div>
                 {:else if entry.kind === 'toolGroup'}
-                  <TaskRunToolGroup tools={entry.tools} {active} {taskId} />
+                  <TaskRunToolGroup tools={entry.tools} {active} {taskId} source={taskSource} />
                 {:else if entry.kind === 'steer'}
                   <div class="flex justify-end" data-testid="task-run-steer">
                     <div class="max-w-[85%] rounded-2xl bg-muted px-3 py-2 text-sm">
@@ -868,7 +875,7 @@
       data-question-message-id={pendingQuestion.id}
     >
       <div class="mx-auto flex w-full max-w-3xl justify-center">
-        <TaskQuestionCard message={pendingQuestion} />
+        <TaskQuestionCard message={pendingQuestion} source={taskSource} />
       </div>
     </div>
   {/if}
@@ -892,7 +899,7 @@
       steer / 未启动入简报 / 外部 Agent queued）。在提问卡与审批条之后、页面
       最后一位。conversationId / model 供附件直注（上传归属与图像输入预检）。
     -->
-    <TaskInjectDock {taskId} conversationId={task.conversationId} modelRef={task.model ?? null} awaitingInput={injectAwaiting} />
+    <TaskInjectDock {taskId} conversationId={task.conversationId} modelRef={task.model ?? null} awaitingInput={injectAwaiting} source={taskSource} />
   {/if}
 
   <!-- 拖拽提示浮层：文件拖到视图上方时整片加罩（pointer-events-none，仅运行中任务显示）。 -->
