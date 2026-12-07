@@ -54,7 +54,7 @@
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
   import { composerDrafts, type PendingUpload } from './composer-drafts.svelte';
-  import { EMPTY_COMPOSER_DOC, isComposerDocEmpty } from './composer-draft-persist';
+  import { EMPTY_COMPOSER_DOC, isComposerDocEmpty, shouldDeferDraftHydration } from './composer-draft-persist';
   import {
     COMPOSER_SINGLE_LINE_MAX_PX,
     nextMultiline,
@@ -1114,6 +1114,11 @@
       void sharedDraft.enter(draftsKey, presenceSource, conversationSource);
     }
     if (draftsKey !== activeDraftKey) {
+      // 编辑器还没挂上时不能占住 activeDraftKey：否则编辑器出现后会走
+      // saveComposerDoc 空文档分支，把 enter()/IDB 恢复的本地草稿盖掉。
+      if (shouldDeferDraftHydration({ draftsKey, activeDraftKey, hasEditor: ed !== null })) {
+        return;
+      }
       activeDraftKey = draftsKey;
       if (draftsKey === null || ed === null) return;
       untrack(() => {
@@ -1209,6 +1214,15 @@
     if (
       JSON.stringify(current) === JSON.stringify(doc) ||
       (isComposerDocEmpty(current) && isComposerDocEmpty(doc))
+    ) {
+      return;
+    }
+    // 空服务端快照不要盖掉编辑器里已恢复的本地正文。真正的发送清空会先
+    // clearDocState（hasContent=false）；重启后误应用空快照会把草稿清掉。
+    if (
+      isComposerDocEmpty(doc) &&
+      !isComposerDocEmpty(current) &&
+      composerDrafts.hasContent(conversationId)
     ) {
       return;
     }

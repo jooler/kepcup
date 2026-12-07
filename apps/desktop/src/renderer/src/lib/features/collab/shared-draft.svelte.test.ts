@@ -184,6 +184,29 @@ describe('shared draft store', () => {
     expect(sharedDraft.version).toBe(1);
   });
 
+  it('does not apply a versioned empty server draft over restored local content', async () => {
+    h.composer.hasContent = true;
+    h.composer.dirtyNow = false;
+    h.composer.localVersion = 2;
+    h.composer.localDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'restored draft' }] }],
+    };
+    h.draft = {
+      ...h.draft,
+      version: 2,
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({
+      baseVersion: 2,
+      doc: h.composer.localDoc,
+    });
+  });
+
   it('becomes a reader when another client holds the lease', async () => {
     h.busy = true;
     h.lease = {

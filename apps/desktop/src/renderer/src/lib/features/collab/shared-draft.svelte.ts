@@ -61,6 +61,16 @@ const LEASE_RENEW_MS = 5_000;
  */
 const EMPTY_DOC: JSONContent = EMPTY_COMPOSER_DOC;
 
+/** 服务端快照是否「空」：无正文 / 提及 / 引用 / 附件。 */
+function isCollabDraftEmpty(draft: CollabDraft): boolean {
+  return (
+    isComposerDocEmpty(draft.doc as unknown as JSONContent) &&
+    draft.mentions.length === 0 &&
+    draft.replyTo === null &&
+    draft.attachments.length === 0
+  );
+}
+
 function codeOf(error: unknown): string | undefined {
   return (error as { code?: string } | undefined)?.code;
 }
@@ -618,8 +628,13 @@ export class SharedDraftStore {
 
       if (leaseHeldByOther) {
         // 只读镜像以服务端为准；但本地有未同步内容时保留本地文本，避免断线编辑
-        // 被别人的快照覆盖（接管后再推）。
-        if (!localDirty) this.#apply(result.draft);
+        // 被别人的快照覆盖（接管后再推）。空服务端快照也不要盖掉本地已恢复的草稿。
+        if (
+          !localDirty &&
+          !(isCollabDraftEmpty(result.draft) && composerDrafts.hasContent(conversationId))
+        ) {
+          this.#apply(result.draft);
+        }
         this.#becomeReader(result.lease!);
         return;
       }
@@ -640,8 +655,15 @@ export class SharedDraftStore {
       this.version = claimed.draft.version;
       // claim 在途期间用户可能已经继续输入：pending 比 localDirty 快照更新，
       // 有它时一律推本地，不能拿服务端旧快照覆盖。
-      if (localDirty || this.#pending !== null) {
-        // 断线期间 / 旧版本地草稿：claim 后推本地，不用旧的服务端快照覆盖。
+      if (
+        localDirty ||
+        this.#pending !== null ||
+        (claimed.draft.version > 0 &&
+          isCollabDraftEmpty(claimed.draft) &&
+          composerDrafts.hasContent(conversationId))
+      ) {
+        // 断线期间 / 旧版本地草稿 / 服务端空快照对本地有内容：claim 后推本地，
+        // 不用空或旧的服务端快照覆盖（重启后输入框被清空的回归）。
         if (this.#pending === null) this.#pending = this.#localPayload(conversationId);
         if (this.#pending !== null) this.#schedulePush(0);
       } else if (claimed.draft.version > 0) {
