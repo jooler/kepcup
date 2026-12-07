@@ -61,6 +61,7 @@ import type { PluginPackager, StagedPlugin } from './package.js';
 import {
   PLUGIN_PROJECTOR_ORDER,
   emptyOwned,
+  ledgerKindOf,
   type PluginIdentity,
   type PluginLedger,
   type PluginProjector,
@@ -1569,7 +1570,10 @@ export class PluginRegistry {
     if (row === null || row.enabled) return;
     const ctx = await this.#contextFor(row, manifest, {});
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = await this.#deps.store.refs(pluginId, kind);
+      // D152: `ssh-host` has no plugin_items ledger rows — nothing to re-enable.
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
+      const refs = await this.#deps.store.refs(pluginId, ledgerKind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1697,11 +1701,13 @@ export class PluginRegistry {
     owned: Readonly<Record<ProjectedKind, ReadonlySet<string>>>,
   ): Promise<void> {
     for (const kind of PLUGIN_PROJECTOR_ORDER) {
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
       const desired = owned[kind];
-      for (const ref of await this.#deps.store.refs(pluginId, kind)) {
-        if (!desired.has(ref)) await this.#deps.store.removeItem(pluginId, kind, ref);
+      for (const ref of await this.#deps.store.refs(pluginId, ledgerKind)) {
+        if (!desired.has(ref)) await this.#deps.store.removeItem(pluginId, ledgerKind, ref);
       }
-      for (const ref of desired) await this.#deps.store.addItem(pluginId, kind, ref);
+      for (const ref of desired) await this.#deps.store.addItem(pluginId, ledgerKind, ref);
     }
   }
 
@@ -1754,7 +1760,9 @@ export class PluginRegistry {
       // Disable unwinds in reverse projection order, enable re-projects forward.
       const order = enabled ? [...PLUGIN_PROJECTOR_ORDER] : [...PLUGIN_PROJECTOR_ORDER].reverse();
       for (const kind of order) {
-        const refs = await this.#deps.store.refs(id, kind);
+        const ledgerKind = ledgerKindOf(kind);
+        if (ledgerKind === null) continue;
+        const refs = await this.#deps.store.refs(id, ledgerKind);
         if (refs.length === 0) continue;
         const projector = this.#projectorOf(kind);
         if (projector === undefined) continue;
@@ -1868,7 +1876,9 @@ export class PluginRegistry {
     const ledger = this.#ledgerFor(id);
     const errors: unknown[] = [];
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = await this.#deps.store.refs(id, kind);
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
+      const refs = await this.#deps.store.refs(id, ledgerKind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1963,6 +1973,8 @@ export class PluginRegistry {
       mail: new Set(),
       im: new Set(),
       'capability-model': new Set(),
+      // D152：主机是实例，不进 plugin_items 账本——集合恒空（materializer 管生命周期）。
+      'ssh-host': new Set(),
     };
     for (const item of await this.#deps.store.items(pluginId)) {
       if (item.kind === 'disabled_connection') continue;
@@ -2000,6 +2012,8 @@ export class PluginRegistry {
       mail: [],
       im: [],
       capabilityModels: [],
+      // D152：SSH 主机是实例，没有清单贡献可同意（字段校验由 materializer 负责）。
+      sshHosts: [],
     };
     const conflicts: PluginInspectOutput['conflicts'] = [];
     const blockers: string[] = [];
@@ -2183,7 +2197,9 @@ export class PluginRegistry {
       const kind = adapter.kind;
       // D124：capability-model 条目不进插件卡的 counts / items（共享契约的固定五键），
       // 条目清单走 `plugins.listCapabilityEntries`；账本行仍由投影器维护。
-      if (kind === 'capability-model') continue;
+      // D152：ssh-host 同理——主机是实例（`ssh_hosts`），不进 plugin_items 账本，
+      // 计数走 `instanceCounts.ssh`。
+      if (kind === 'capability-model' || kind === 'ssh-host') continue;
       const refs = await this.#deps.store.refs(row.id, kind);
       // kind 排除 capability-model 后 consentKey 必在固定五键内（跨属性关系 TS 不可推断）。
       counts[adapter.consentKey as keyof typeof counts] = refs.length;
@@ -2217,6 +2233,7 @@ export class PluginRegistry {
       mail: 0,
       mcp: 0,
       im: 0,
+      ssh: 0,
     };
     return {
       configFields: (manifest?.config?.fields ?? []).map(pluginFieldSummaryOf),
@@ -2226,8 +2243,9 @@ export class PluginRegistry {
         mcp: instanceRowCounts.mcp,
         // D107：im 账号全部挂实例，行数即活跃账号数（无遗留账号口径要处理）。
         im: instanceRowCounts.im,
-        // Phase 1 改为 instanceRowCounts.ssh
-        ssh: 0,
+        // D152：ssh 的口径是 live `ssh_hosts` 行数（实例行的 config_json 恒 `{}`，
+        // 主机库存才是事实源；软删主机不算）。
+        ssh: instanceRowCounts.ssh,
       },
       providesInstances: manifest?.instances ?? [],
       id: row.id,

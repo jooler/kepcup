@@ -29,6 +29,11 @@ export interface ConsentItems {
    * PLUGIN_ENGINE_UNKNOWN 校验，条目增删不算扩权）。
    */
   capabilityModels: CapabilityModelEntry[];
+  /**
+   * D152：SSH 主机库存是**实例**（`ssh_hosts`），不是清单贡献——没有同意条目、
+   * 不产生权限 token（主机授权走 `ssh_host_bots` / 审批与命令级 grant，Phase 3）。
+   */
+  sshHosts: never[];
 }
 
 /** Canonical permission tokens of one consent view (one kind per prefix, prefix + colon). */

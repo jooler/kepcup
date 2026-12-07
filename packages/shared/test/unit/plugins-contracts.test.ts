@@ -10,6 +10,7 @@ import {
   pluginInspectOutputSchema,
   pluginSummarySchema,
   pluginsInstallInputSchema,
+  pluginsInstancesUpdateInputSchema,
   rpcEventSchemas,
   rpcMethodSchemas,
 } from '../../src/index.js';
@@ -109,6 +110,38 @@ describe('plugins RPC / event / error-code contracts', () => {
   it('adds plugin to connectorOriginSchema', () => {
     expect(connectorOriginSchema.options).toContain('plugin');
     expect(connectorOriginSchema.safeParse('plugin').success).toBe(true);
+  });
+});
+
+describe('plugins.instances.update clearSecrets (D152)', () => {
+  const base = { id: 'pli_00000000000000000000000000', values: {} };
+
+  it('accepts a legal explicit clear list, and empty values still mean "not submitted"', () => {
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        values: { password: '' },
+        clearSecrets: ['private_key', 'passphrase'],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects empty keys, duplicates and more than 16 entries', () => {
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({ ...base, clearSecrets: [''] }).success,
+    ).toBe(false);
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        clearSecrets: ['password', 'password'],
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        clearSecrets: Array.from({ length: 17 }, (_, index) => `field_${index}`),
+      }).success,
+    ).toBe(false);
   });
 });
 

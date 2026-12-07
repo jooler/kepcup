@@ -76,6 +76,8 @@ describe('permissionTokens', () => {
       ],
       mail: [{ id: 'corporate', label: 'Corporate', imapHost: 'imap.x', smtpHost: 'smtp.x' }],
       im: [],
+      capabilityModels: [],
+      sshHosts: [],
     });
     expect([...tokens].sort()).toEqual([
       'config:db:token',
@@ -100,6 +102,8 @@ describe('permissionTokens', () => {
       mcp: [mcpbItem({ runtime: null, userConfigFields: [] })],
       mail: [],
       im: [],
+      capabilityModels: [],
+      sshHosts: [],
     });
     expect([...tokens]).toEqual(['mcpb:db']);
   });
@@ -115,6 +119,8 @@ describe('diffPermissions', () => {
       mcp: [],
       mail: [{ id: 'x', label: '', imapHost: '', smtpHost: '' }],
       im: [],
+      capabilityModels: [],
+      sshHosts: [],
     });
     // Same size but a different skill: still an expansion (the set is what counts).
     const grown = permissionTokens({
@@ -126,6 +132,8 @@ describe('diffPermissions', () => {
       mcp: [],
       mail: [{ id: 'x', label: '', imapHost: '', smtpHost: '' }],
       im: [],
+      capabilityModels: [],
+      sshHosts: [],
     });
     expect(diffPermissions(old, grown)).toEqual({ expanded: true, added: ['skill:b'] });
     // 只删不增: not an expansion.
@@ -187,24 +195,18 @@ describe('runtimePermissionTokens（D125 P4）', () => {
   });
 
   it('expanding either list re-consents; removing never does', () => {
-    const v1 = unionPermissionTokens(
-      new Set(),
-      {
-        hostApi: '^1',
-        networkDomains: ['api.example.com'],
-        credentialFields: ['apiKey'],
-        storageQuotaBytes: 1,
-      },
-    );
-    const v2 = unionPermissionTokens(
-      new Set(),
-      {
-        hostApi: '^1',
-        networkDomains: ['api.example.com', 'cdn.example.com'],
-        credentialFields: ['apiKey', 'secretKey'],
-        storageQuotaBytes: 1,
-      },
-    );
+    const v1 = unionPermissionTokens(new Set(), {
+      hostApi: '^1',
+      networkDomains: ['api.example.com'],
+      credentialFields: ['apiKey'],
+      storageQuotaBytes: 1,
+    });
+    const v2 = unionPermissionTokens(new Set(), {
+      hostApi: '^1',
+      networkDomains: ['api.example.com', 'cdn.example.com'],
+      credentialFields: ['apiKey', 'secretKey'],
+      storageQuotaBytes: 1,
+    });
     const expanded = diffPermissions(v1, v2);
     expect(expanded.expanded).toBe(true);
     expect(expanded.added).toEqual([

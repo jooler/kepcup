@@ -127,7 +127,12 @@ import {
 } from './sandbox/index.js';
 import { WslSandboxBackend } from './sandbox/backend-wsl.js';
 import type { MountRegistration } from './sandbox/wsl/mounts.js';
-import { WslSetup, createWslRunner, resolveRootfsTarPath, type WslRunner } from './sandbox/wsl/setup.js';
+import {
+  WslSetup,
+  createWslRunner,
+  resolveRootfsTarPath,
+  type WslRunner,
+} from './sandbox/wsl/setup.js';
 import { spawnCliRunner } from './sandbox/backend-container.js';
 import { ensurePodmanSandboxImage } from './sandbox/podman-image.js';
 import { LimaSetup } from './sandbox/lima/setup.js';
@@ -244,6 +249,11 @@ import { CapabilityBridge } from './plugins/runtime/bridge.js';
 import { PluginStorageStore } from './plugins/runtime/storage.js';
 import { createMcpMaterializer, reconcileMcpInstanceRows } from './plugins/materializers/mcp.js';
 import { createImMaterializer, reconcileImInstanceRows } from './plugins/materializers/im.js';
+import {
+  createDisabledSshMaterializer,
+  createSshMaterializer,
+} from './plugins/materializers/ssh.js';
+import { SshHostsService } from './domain/ssh-hosts.js';
 import { PluginStore } from './plugins/store.js';
 import { AppToolGrants } from './apps/grants.js';
 import { GitRemoteGrants } from './permissions/git-remote-grants.js';
@@ -597,6 +607,13 @@ export interface CoreServicesOptions {
   hostPromptSection?: HostPromptSectionProvider;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
+  /**
+   * D152 SSH 运维（桌面 only）：装配 `SshHostsService` 与 `ssh-host` 实例 materializer，
+   * 开放 `ssh.hosts.list`。缺省 false = fail closed：headless server / team server /
+   * 测试宿主不启用（实例 create / update 与 RPC 均报 SSH_UNSUPPORTED_HOST）。
+   * `process-entry.ts`（Electron 桌面 core）显式传 true。
+   */
+  sshOps?: boolean | undefined;
 }
 
 export interface CoreDomainServices {
@@ -766,6 +783,11 @@ export interface CoreServices {
   mail: MailService | null;
   /** D107 IM 通道（54 号文档）(null while locked / errored). */
   im: ImService | null;
+  /**
+   * D152 SSH 运维主机库存（桌面装配，`sshOps: true`）。headless / team / 测试宿主
+   * 恒 null：`ssh.hosts.*` 与实例创建 / 编辑报 SSH_UNSUPPORTED_HOST（fail closed）。
+   */
+  sshHosts: SshHostsService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
   handover: HandoverHost | null;
   /**
@@ -1169,6 +1191,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     watches: null,
     mail: null,
     im: null,
+    sshHosts: null,
     handover: null,
     settingsCatalog: null,
     scheduler: null,
@@ -3561,6 +3584,21 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // IM materializer 落地（实例 = IM 账号）+ 启动对账（同 mail 的 DEV-065 纪律）。
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
     await reconcileImInstanceRows(pluginInstances, im, logger);
+    // D152 SSH 运维（Phase 1：库存 + 实例 materializer；建连 / 审批 / 工具在后续阶段）。
+    // 桌面装配显式传 `sshOps: true`；headless / team 不传 → fail-closed stub，避免
+    // 静默落实例（创建 / 编辑与 `ssh.hosts.list` 均报 SSH_UNSUPPORTED_HOST）。
+    if (options.sshOps === true) {
+      const sshHosts = new SshHostsService({
+        db: mainDb,
+        clock,
+        // Phase 2 接 broker 的按主机断会话；Phase 1 没有会话可断。
+        dropSessions: () => {},
+      });
+      pluginInstances.registerMaterializer('ssh-host', createSshMaterializer(sshHosts));
+      services.sshHosts = sshHosts;
+    } else {
+      pluginInstances.registerMaterializer('ssh-host', createDisabledSshMaterializer());
+    }
     // 2026-11-03（51 号文档 §15.8）：插件启用说明 + 激活变化通报。用户停手 30 秒后把
     // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot：全部就绪时
     // Bot 静默，有遗漏（没连账号 / 添加了账号没勾选绑定）时 Bot 主动提醒用户。

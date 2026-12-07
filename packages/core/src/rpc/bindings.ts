@@ -402,6 +402,7 @@ import { isCatalogConnectionId } from '../apps/connection-store.js';
 import { bindAppsMethods } from './apps-bindings.js';
 import { bindMailMethods } from './mail-bindings.js';
 import { bindImMethods } from './im-bindings.js';
+import { bindSshMethods } from './ssh-bindings.js';
 import { bindAppsRuntimeMethods } from './apps-runtime-bindings.js';
 import { bindMcpbMethods } from './mcpb-bindings.js';
 import { bindPluginsMethods } from './plugins-bindings.js';
@@ -2141,6 +2142,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ...bindMailMethods(services),
     // D107（54 号文档）：IM 账号管理与扫码登录。
     ...bindImMethods(services),
+    // D152：SSH 主机库存（Phase 1 只有只读列表；探测 / 信任 / 跳板在 Phase 2/3）。
+    ...bindSshMethods(services),
     // D73: apps.disconnect (revocation) and mcp.removeServer (settings + secrets + tokens).
     ...bindAppsRuntimeMethods(services, { revokeMcp }),
     // D73 P2 §6.5: mcpb.inspect / mcpb.install.

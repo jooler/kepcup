@@ -1,0 +1,71 @@
+import { AppError } from '@kepcup/shared';
+import type { SshHostsService } from '../../domain/ssh-hosts.js';
+import type { InstanceMaterializer } from '../instances.js';
+
+/**
+ * SSH host instance materializer (D152, docs/design/65-ssh-ops.md §5.2 / §5.4).
+ *
+ * The instance IS an inventory row: create lands `ssh_hosts` with `verified_at NULL` (no
+ * network — trust only happens on the settings page in Phase 2), update merges the
+ * submission over the live row and applies host-identity cleanup, remove soft-deletes
+ * the row and tears bindings / grants / known hosts / sessions down. `persistsConfig:
+ * false` keeps `plugin_instances.config_json` at `{}`: non-sensitive connection fields
+ * live ONLY in `ssh_hosts` (design §5.5 dual-source ban); secrets stay in
+ * `SecretsService` (written by the generic instance service).
+ *
+ * TODO(Phase 2): validate the private key format with `ssh2.utils.parseKey` and fail
+ * with `SSH_KEY_INVALID` (this phase only checks presence).
+ */
+export function createSshMaterializer(hosts: SshHostsService): InstanceMaterializer {
+  return {
+    persistsConfig: false,
+
+    async create(ctx) {
+      const host = await hosts.createFromInstance({
+        instanceId: ctx.instanceId,
+        values: ctx.values,
+        readStoredSecret: ctx.readStoredSecret,
+        clearedSecrets: ctx.clearedSecrets ?? [],
+      });
+      return { title: host.label };
+    },
+
+    async update(ctx) {
+      const host = await hosts.updateFromInstance({
+        instanceId: ctx.instanceId,
+        values: ctx.values,
+        readStoredSecret: ctx.readStoredSecret,
+        clearedSecrets: ctx.clearedSecrets ?? [],
+      });
+      return { title: host.label };
+    },
+
+    async remove(ctx) {
+      await hosts.removeByInstance(ctx.instanceId);
+    },
+  };
+}
+
+/**
+ * Fail-closed stand-in for headless / team assemblies (no `sshOps`): instance creation
+ * and edits report SSH_UNSUPPORTED_HOST instead of silently landing a plugin instance
+ * that nothing can ever use. Removal is a no-op (nothing was ever landed; the generic
+ * row / secret cleanup still runs).
+ */
+export function createDisabledSshMaterializer(): InstanceMaterializer {
+  const unavailable = (): never => {
+    throw new AppError('SSH_UNSUPPORTED_HOST', 'SSH 运维仅在桌面应用可用');
+  };
+  return {
+    persistsConfig: false,
+    create() {
+      return unavailable();
+    },
+    update() {
+      return unavailable();
+    },
+    async remove() {
+      // No domain data can exist on a disabled assembly.
+    },
+  };
+}

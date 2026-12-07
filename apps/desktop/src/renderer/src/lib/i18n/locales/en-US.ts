@@ -5104,6 +5104,80 @@ export const enUS = {
   'teamBot.projectCreateFailed': 'Project group creation failed — try again later',
   'teamBot.projectCreating': 'Creating…',
   'teamBot.projectCreateAction': 'Create group',
+  // --- D152: SSH ops (extension center installed filter / host management, Phase 1B) ---
+  'plugins.filter.ssh': 'SSH hosts',
+  'plugins.kind.ssh': 'SSH hosts',
+  'ssh.list.title': 'SSH hosts',
+  'ssh.list.intro':
+    'Manage the SSH hosts Bots can use. After installing the plugin, add hosts here and store credentials; connection tests and fingerprint confirmation are coming in a later version.',
+  'ssh.list.add': 'Add host',
+  'ssh.list.edit': 'Edit host',
+  'ssh.list.delete': 'Delete host',
+  'ssh.list.deleteConfirmTitle': 'Delete host',
+  'ssh.list.deleteConfirmBody':
+    'This deletes host "{name}", its stored credentials, and Bot bindings. It cannot be undone.',
+  'ssh.list.deleteConfirmYes': 'Delete',
+  'ssh.list.back': 'Back to hosts',
+  'ssh.list.save': 'Save',
+  'ssh.list.saving': 'Saving…',
+  'ssh.list.added': 'Host added',
+  'ssh.list.updated': 'Host updated',
+  'ssh.list.empty': 'No SSH hosts yet. Add one first.',
+  'ssh.list.noPlugin':
+    'No SSH host management plugin is available. Install and enable "SSH Ops" first.',
+  'ssh.list.loadFailed': 'Failed to load hosts: {reason}',
+  'ssh.list.retry': 'Retry',
+  'ssh.status.unverified': 'Unverified',
+  'ssh.status.verified': 'Verified',
+  'ssh.auth.privateKey': 'Private key',
+  'ssh.auth.password': 'Password',
+  'ssh.form.storedPlaceholder': 'Set. Leave blank to keep it.',
+  'ssh.form.label.title': 'Host name',
+  'ssh.form.label.description': 'A display name to recognize the host.',
+  'ssh.form.host.title': 'Host address',
+  'ssh.form.host.description': 'Hostname or IP, without a user@ prefix.',
+  'ssh.form.port.title': 'Port',
+  'ssh.form.port.description': 'SSH port, 22 by default.',
+  'ssh.form.username.title': 'Username',
+  'ssh.form.username.description': 'Remote login user.',
+  'ssh.form.authMethod.title': 'Authentication',
+  'ssh.form.authMethod.description':
+    'Private key or password; credentials stay on this device.',
+  'ssh.form.privateKey.title': 'Private key',
+  'ssh.form.privateKey.description':
+    'Full OpenSSH / PEM private key. It stays on this device and is never echoed back.',
+  'ssh.form.passphrase.title': 'Key passphrase',
+  'ssh.form.passphrase.description':
+    'Fill this when the private key is encrypted; it stays on this device.',
+  'ssh.form.password.title': 'Password',
+  'ssh.form.password.description':
+    'Fill this for password authentication; it stays on this device.',
+  'ssh.form.defaultShell.title': 'Default shell',
+  'ssh.form.defaultShell.description':
+    'For example /bin/bash. Leave blank to use the remote user default.',
+  'ssh.form.tags.title': 'Tags',
+  'ssh.form.tags.description': 'Comma-separated; display and filtering only.',
+  'ssh.form.notes.title': 'Notes',
+  'ssh.form.notes.description': 'Non-secret notes.',
+  'ssh.form.error.labelRequired': 'Enter a host name',
+  'ssh.form.error.hostRequired': 'Enter a host address',
+  'ssh.form.error.hostWhitespace': 'The host address cannot contain whitespace or line breaks',
+  'ssh.form.error.usernameRequired': 'Enter a username',
+  'ssh.form.error.usernameAt': 'The username cannot contain @',
+  'ssh.form.error.portInvalid': 'The port must be an integer from 1 to 65535',
+  'ssh.form.error.shellAbsolute':
+    'The default shell must be an absolute path starting with /',
+  'ssh.form.error.privateKeyRequired':
+    'Private key authentication needs a key: enter a new one or keep the stored one',
+  'ssh.form.error.passwordRequired':
+    'Password authentication needs a password: enter a new one or keep the stored one',
+  'ssh.form.error.clearConflict': 'A credential cannot be replaced and cleared at the same time',
+  'plugins.fieldForm.storedMultiline': 'Set. Leave blank to keep it.',
+  'plugins.fieldForm.clear': 'Clear',
+  'plugins.fieldForm.clearing': 'Will be cleared',
+  'plugins.fieldForm.undoClear': 'Undo',
+  'ssh.list.pluginDisabled':
+    'Plugin "{plugin}" is disabled. Enable it before adding or saving SSH hosts.',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

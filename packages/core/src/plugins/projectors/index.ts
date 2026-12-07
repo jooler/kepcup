@@ -1,5 +1,9 @@
-import type { McpbUserConfigValue, PluginConflict, PluginManifest } from '@kepcup/shared';
-import type { PluginItemKind } from '@kepcup/shared';
+import type {
+  McpbUserConfigValue,
+  PluginConflict,
+  PluginItemKind,
+  PluginManifest,
+} from '@kepcup/shared';
 
 /**
  * Plugin projectors (D104, docs/design/51-plugin-system.md §4): one projector per
@@ -14,8 +18,11 @@ import type { PluginItemKind } from '@kepcup/shared';
  * last (the projection order derives from `CAPABILITY_KINDS`; uninstall reverses it).
  * The capability-model "projection" is ledger-only (entries are data; runtime
  * consumption goes through the media entry source, not a projector-owned service).
+ * D152 appends `'ssh-host'`: SSH hosts are instances (`ssh_hosts`, owned by the
+ * materializer), so its projector is a no-op.
  */
-export type ProjectedKind = 'skill' | 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model';
+export type ProjectedKind =
+  'skill' | 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'ssh-host';
 
 export interface PluginIdentity {
   id: string;
@@ -123,13 +130,22 @@ export function emptyOwned(): Readonly<Record<ProjectedKind, ReadonlySet<string>
     mail: new Set(),
     im: new Set(),
     'capability-model': new Set(),
+    'ssh-host': new Set(),
   };
 }
 
+/**
+ * D152 leaf helpers (no-op projector / ledger-kind helper). Re-exported here for the
+ * historical import surface; `kinds.ts` imports them from `./noop.js` directly so this
+ * barrel's own `CAPABILITY_KINDS` read stays outside the kinds → helpers cycle.
+ */
+export { NoopProjector, ledgerKindOf } from './noop.js';
+
 // --- barrel -------------------------------------------------------------------
 // The registry (kinds.ts) owns the concrete projector classes (runtime values); this
-// barrel only re-exports the set / types. Projectors take types from here (erased at
-// build time), so kinds.ts must never import this module at runtime — it doesn't.
+// barrel re-exports the set / types. Projectors take types from here (erased at build
+// time), so kinds.ts imports only TYPES from this module at runtime — the leaf helpers
+// live in `noop.ts` and the capability-kind registry stays the single source of order.
 
 import { CAPABILITY_KINDS } from '../kinds.js';
 

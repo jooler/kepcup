@@ -234,6 +234,15 @@ export const pluginFieldSchema = z.strictObject({
       message: 'options requires type "string"',
     });
   }
+  // 实例值传输层对 multiple 字段要求数组，而 options 下拉是单值——两者组合必然
+  // 语义矛盾（保存永远失败），清单层直接拒绝。
+  if (field.options !== undefined && field.multiple) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['options'],
+      message: 'options requires multiple: false',
+    });
+  }
   if (field.maxLength !== undefined && field.type !== 'string') {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -462,6 +471,8 @@ export function pluginCapabilitySummary(facts: PluginCapabilityFacts): string {
   if (facts.instances.includes('mcp')) tail.push('可添加自定义工具');
   if (facts.instances.includes('im')) tail.push('可添加 IM 账号（如微信），收发消息');
   if (facts.instances.includes('capability-model')) tail.push('可添加多个厂商账号');
+  // D152：SSH 主机库存（官方 ssh-ops 插件；主机是实例，凭据入 secrets）。
+  if (facts.instances.includes('ssh-host')) tail.push('可添加多个 SSH 主机');
   const head =
     parts.length > 0
       ? `提供 ${parts.slice(0, -1).join('、')}${parts.length > 1 ? ' 与 ' : ''}${parts[parts.length - 1]!}`

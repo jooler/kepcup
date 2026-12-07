@@ -13,6 +13,7 @@
   import ExtensionMcpInstances from './ExtensionMcpInstances.svelte';
   import ExtensionMail from './ExtensionMail.svelte';
   import ExtensionIm from './ExtensionIm.svelte';
+  import ExtensionSshHosts from './ExtensionSshHosts.svelte';
   import ExtensionCapabilityModels from './ExtensionCapabilityModels.svelte';
   import ExtensionLocalCollab from './ExtensionLocalCollab.svelte';
   import LocalConnectorsSection from './LocalConnectorsSection.svelte';
@@ -24,6 +25,7 @@
   import {
     FILTER_COUNT_KEYS,
     pluginFocusContentView,
+    pluginMatchesExtensionFilter,
     type ExtensionCenterFilter,
     type ExtensionCenterKindFilter,
   } from './tabs';
@@ -80,7 +82,7 @@
   let uninstallTarget = $state<string | null>(null);
   /** 插件卡片「管理」进入的内容管理视图；null = 插件网格。 */
   let contentView = $state<{
-    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'config';
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'ssh' | 'config';
     pluginId: string;
   } | null>(null);
   /** 系统卡（本机应用协作 / 本机自建连接）的展开状态；折叠时只显示标题与说明。 */
@@ -163,6 +165,7 @@
     { id: 'mcp', labelKey: 'plugins.kind.mcp' },
     { id: 'mail', labelKey: 'plugins.kind.mail' },
     { id: 'im', labelKey: 'plugins.filter.im' },
+    { id: 'ssh', labelKey: 'plugins.filter.ssh' },
   ];
 
   /** 各筛选下的插件数量（含「全部」）；为 0 的筛选也显示，点了给空态。 */
@@ -171,31 +174,13 @@
     // eslint-disable-next-line svelte/prefer-svelte-reactivity
     const counts = new Map<ExtensionCenterFilter, number>([['all', plugins.plugins.length]]);
     for (const kind of Object.keys(FILTER_COUNT_KEYS) as ExtensionCenterKindFilter[]) {
-      const countKey = FILTER_COUNT_KEYS[kind];
-      counts.set(kind, plugins.plugins.filter((plugin) => matchesKind(plugin, countKey)).length);
+      counts.set(
+        kind,
+        plugins.plugins.filter((plugin) => pluginMatchesExtensionFilter(plugin, kind)).length,
+      );
     }
     return counts;
   });
-
-  /**
-   * 筛选命中口径（D105 P4）：贡献计数之外，`instanceCounts` 也算——纯实例插件
-   * （如邮件插件，贡献只是供给规范）加过账号后能被对应类别筛出；P4-M2 起声明了
-   * 实例供给的插件（providesInstances）即使 0 实例也命中（否则模版插件装完在
-   * 类别筛选下不可见，无法进入「管理」添加第一个实例）。
-   */
-  function matchesKind(
-    plugin: PluginSummary,
-    countKey: 'skills' | 'connectors' | 'mcp' | 'mail' | 'im',
-  ): boolean {
-    if (plugin.counts[countKey] > 0) return true;
-    if (countKey === 'mail')
-      return plugin.instanceCounts.mail > 0 || plugin.providesInstances.includes('mail');
-    if (countKey === 'mcp')
-      return plugin.instanceCounts.mcp > 0 || plugin.providesInstances.includes('mcp');
-    if (countKey === 'im')
-      return plugin.instanceCounts.im > 0 || plugin.providesInstances.includes('im');
-    return false;
-  }
 
   /** 网格里的插件（可更新的恒置顶）：筛选只按贡献类别过滤这一张列表。 */
   const visiblePlugins = $derived.by(() => {
@@ -203,8 +188,7 @@
       (a, b) => Number(b.updateAvailable !== null) - Number(a.updateAvailable !== null),
     );
     if (filter === 'all') return sorted;
-    const countKey = FILTER_COUNT_KEYS[filter];
-    return sorted.filter((plugin) => matchesKind(plugin, countKey));
+    return sorted.filter((plugin) => pluginMatchesExtensionFilter(plugin, filter));
   });
 
   /** 被市场索引吊销的插件：不论哪种视图都在页顶统一警告。 */
@@ -219,9 +203,9 @@
     ['im', 'plugins.kind.im'],
   ] as const;
 
-  /** 卡片的「管理」入口类别（按连接 → MCP → 邮件排序；纯技能插件没有管理面）。 */
+  /** 卡片的「管理」入口类别（按连接 → MCP → 邮件 → SSH 排序；纯技能插件没有管理面）。 */
   const MANAGE_KINDS: ReadonlyArray<{
-    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model';
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'ssh';
     countKey: 'connectors' | 'mcp' | 'mail' | 'im' | null;
     labelKey: Parameters<typeof t>[0];
   }> = [
@@ -232,16 +216,25 @@
     // D124：能力模型插件 =「模型」管理入口（条目 + 账号实例）；`providesInstances`
     // 判定，countKey 为 null（条目不进插件卡的固定五键计数）。
     { kind: 'capability-model', countKey: null, labelKey: 'plugins.kind.capabilityModel' },
+    // D152：SSH 主机同法判定（`providesInstances: ['ssh-host']`），0 主机也显示
+    // 「管理」——添加第一台主机的唯一入口。
+    { kind: 'ssh', countKey: null, labelKey: 'plugins.kind.ssh' },
   ];
 
   function manageKinds(plugin: PluginSummary): Array<{
-    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model';
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'ssh';
     labelKey: Parameters<typeof t>[0];
   }> {
     // P4-M2：实例型插件（counts / instanceCounts 为 0 的模版插件）也要出「管理」
     // 入口——添加第一个实例的唯一路径就是这张卡。
     return MANAGE_KINDS.filter(({ kind, countKey }) => {
       if (kind === 'capability-model') return plugin.providesInstances.includes('capability-model');
+      if (kind === 'ssh') {
+        // 与「已安装」SSH 筛选同一口径：声明实例供给（0 主机）或已有实例都出入口。
+        return (
+          plugin.providesInstances.includes('ssh-host') || plugin.instanceCounts.ssh > 0
+        );
+      }
       if (countKey === 'connectors') return plugin.counts.connectors > 0;
       return (
         plugin.counts[countKey!] > 0 ||
@@ -253,9 +246,14 @@
 
   function openManage(
     plugin: PluginSummary,
-    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model',
+    kind: 'connector' | 'mcp' | 'mail' | 'im' | 'capability-model' | 'ssh',
   ): void {
     if (kind === 'capability-model') {
+      contentView = { kind, pluginId: plugin.id };
+      return;
+    }
+    if (kind === 'ssh') {
+      // D152：SSH 主机管理（列表 / 表单 / 删除）。0 主机也进得去（添加第一台）。
       contentView = { kind, pluginId: plugin.id };
       return;
     }
@@ -895,6 +893,21 @@
         {t('plugins.backToList')}
       </Button>
       <ExtensionIm embedded pluginId={contentView.pluginId} />
+    </div>
+  {:else if contentView.kind === 'ssh'}
+    <!-- D152：SSH 主机管理（列表 / 添加 / 编辑 / 删除）；Phase 1 不联网、无测试连接。 -->
+    <div class="space-y-2" data-testid="plugins-content-ssh">
+      <Button
+        size="sm"
+        variant="ghost"
+        class="-ml-2 gap-1"
+        onclick={() => (contentView = null)}
+        data-testid="plugins-content-back"
+      >
+        <ArrowLeft class="size-3.5" aria-hidden="true" />
+        {t('plugins.backToList')}
+      </Button>
+      <ExtensionSshHosts embedded pluginId={contentView.pluginId} />
     </div>
   {:else if contentView.kind === 'capability-model'}
     <!-- D124：能力模型插件的详情（模型条目 + 账号实例）——设置页「插件提供」与

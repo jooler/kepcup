@@ -18,7 +18,9 @@ import type { PluginStore } from './store.js';
 /**
  * Plugin instances (D105, todo/plugin-platform README §2.2 / §4.3): user-created
  * capability units (mailbox accounts first — mail lands P3). Non-sensitive values live
- * in `plugin_instances.config_json`, sensitive ones in secrets under
+ * in `plugin_instances.config_json` — except for kinds whose materializer declares
+ * `persistsConfig: false` (D152 ssh-host: the domain row `ssh_hosts` is the single
+ * source of truth, config_json stays `{}`). Sensitive ones live in secrets under
  * `plugin:{pluginId|/ → :}:instance:{instanceId}:{fieldKey}`. Every mutation runs on the
  * PluginRegistry's mutex (injected reference — never a second lock), and deletes tear
  * domain data down through the kind's registered materializer BEFORE the row goes.
@@ -80,7 +82,13 @@ function isEmptyValue(value: PluginFieldValue | undefined): boolean {
 
 function checkScalar(field: PluginField, value: unknown): void {
   if (typeof value === 'string') {
-    if (value.length > 10_000) throw new AppError('INVALID_INPUT', `${field.title} 过长`);
+    const maxLength = field.maxLength ?? 10_000;
+    if (value.length > maxLength) {
+      throw new AppError('INVALID_INPUT', `${field.title} 过长（最多 ${maxLength} 个字符）`);
+    }
+    if (field.options !== undefined && !field.options.includes(value)) {
+      throw new AppError('INVALID_INPUT', `${field.title} 只能是：${field.options.join(' / ')}`);
+    }
     return;
   }
   if (typeof value === 'boolean') {
@@ -111,7 +119,16 @@ function checkScalar(field: PluginField, value: unknown): void {
 export async function validatePluginFieldValues(
   fields: readonly PluginField[],
   submitted: Readonly<Record<string, PluginFieldValue>>,
-  options: { hasStoredSecret: (key: string) => Promise<boolean> },
+  options: {
+    hasStoredSecret: (key: string) => Promise<boolean>;
+    /**
+     * 更新路径且领域行持有非密字段（`InstanceMaterializer.persistsConfig === false`，
+     * 如 ssh-host）时为 true：缺省的必填**非密**字段由 materializer 合并现有领域行后
+     * 校验，通用层不报必填（`config_json` 里没有可回填的存量值）。敏感字段仍按
+     * `hasStoredSecret` 判定。
+     */
+    allowMissingNonSensitive?: boolean;
+  },
 ): Promise<SplitFieldValues> {
   const byKey = new Map(fields.map((field) => [field.key, field]));
   for (const key of Object.keys(submitted)) {
@@ -124,7 +141,9 @@ export async function validatePluginFieldValues(
       const satisfied =
         !field.required ||
         !isEmptyValue(field.default) ||
-        (field.sensitive && (await options.hasStoredSecret(field.key)));
+        (field.sensitive
+          ? await options.hasStoredSecret(field.key)
+          : options.allowMissingNonSensitive === true);
       if (!satisfied) {
         throw new AppError('INVALID_INPUT', `请填写必填配置项：${field.title}`);
       }
@@ -144,6 +163,25 @@ export async function validatePluginFieldValues(
     }
   }
   return split;
+}
+
+/**
+ * The declared non-sensitive keys this round actually submitted, empty strings included
+ * (`validatePluginFieldValues` drops empty values from `nonSensitive`, which is right for
+ * config_json but hides an explicit "clear" from a domain-row materializer).
+ */
+function nonSensitiveSubmission(
+  fields: readonly PluginField[],
+  submitted: Readonly<Record<string, PluginFieldValue>>,
+): Record<string, PluginFieldValue> {
+  const values: Record<string, PluginFieldValue> = {};
+  for (const field of fields) {
+    if (field.sensitive) continue;
+    const raw = submitted[field.key];
+    if (raw === undefined) continue;
+    values[field.key] = raw;
+  }
+  return values;
 }
 
 // --- store ------------------------------------------------------------------------
@@ -239,17 +277,33 @@ export class PluginInstanceStore {
     await this.#db.prepare('delete from plugin_instances where id = ?').run(id);
   }
 
-  /** Live instance count per instantiable kind (drives `PluginSummary.instanceCounts`). */
-  async countsOf(pluginId: string): Promise<{ mail: number; mcp: number; im: number }> {
+  /**
+   * Live instance count per instantiable kind (drives `PluginSummary.instanceCounts`).
+   * D152: `ssh` counts live `ssh_hosts` rows under this plugin's `ssh-host` instances —
+   * the host inventory is the truth, `plugin_instances.config_json` stays `{}`.
+   */
+  async countsOf(
+    pluginId: string,
+  ): Promise<{ mail: number; mcp: number; im: number; ssh: number }> {
     const rows = (await this.#db
       .prepare(
-        "select kind, count(*) as n from plugin_instances where plugin_id = ? and kind in ('mail','mcp','im') group by kind",
+        "select kind, count(*) as n from plugin_instances where plugin_id = ? and kind in ('mail','mcp','im','ssh-host') group by kind",
       )
       .all(pluginId)) as Array<{ kind: string; n: number }>;
-    const counts = { mail: 0, mcp: 0, im: 0 };
+    const counts = { mail: 0, mcp: 0, im: 0, ssh: 0 };
     for (const row of rows) {
       if (row.kind === 'mail' || row.kind === 'mcp' || row.kind === 'im') counts[row.kind] = row.n;
     }
+    const ssh = (await this.#db
+      .prepare(
+        `select count(*) as n from ssh_hosts
+         where deleted_at is null
+           and instance_id in (
+             select id from plugin_instances where plugin_id = ? and kind = 'ssh-host'
+           )`,
+      )
+      .get(pluginId)) as { n: number };
+    counts.ssh = ssh.n;
     return counts;
   }
 }
@@ -273,11 +327,29 @@ export interface InstanceMaterializerContext {
   /**
    * Reads one of this instance's stored secrets (null = none). Update flows that
    * re-test a connection need the CURRENT credential when the form omitted it.
+   * Keys listed in {@link clearedSecrets} already read as null: validation must see
+   * the credential as about to be deleted.
    */
   readStoredSecret(key: string): Promise<string | null>;
+  /**
+   * D152: sensitive field keys this round explicitly deletes (`clearSecrets`). Empty on
+   * create. The generic service removes those secrets AFTER the materializer succeeds;
+   * a materializer re-checking conditional credentials must treat them as absent.
+   * Optional so existing materializer fixtures stay source-compatible (the service
+   * always passes it; undeclared = none).
+   */
+  clearedSecrets?: readonly string[];
 }
 
 export interface InstanceMaterializer {
+  /**
+   * D152: when false the non-sensitive values are NOT persisted in
+   * `plugin_instances.config_json` (it stays `{}` on create AND update) — the domain
+   * row is their single source of truth (ssh-host: `ssh_hosts`, 65 号文档 §5.5).
+   * The materializer still receives this round's submitted non-sensitive values.
+   * Defaults to true (config_json is the store for every other kind).
+   */
+  readonly persistsConfig?: boolean;
   /**
    * Land domain data for a NEW instance (the plugin_instances row and the instance
    * secrets ALREADY exist — a materializer may resolve credentials through secrets
@@ -374,6 +446,9 @@ export class PluginInstanceService {
     const { row, manifest } = await this.#pluginForInstances(pluginId);
     const kind = this.#resolveKind(manifest.instances ?? [], kindHint);
     const materializer = this.#materializerOf(kind);
+    // D152: ssh-host owns its non-sensitive values in `ssh_hosts` — config_json stays
+    // `{}` by KIND (fail closed even if a materializer forgot to declare it).
+    const persistsConfig = kind !== 'ssh-host' && materializer.persistsConfig !== false;
     const fields = capabilityKindOf(kind).instanceFields(manifest);
     const split = await validatePluginFieldValues(fields, values, {
       hasStoredSecret: async () => false,
@@ -385,17 +460,19 @@ export class PluginInstanceService {
       pluginId,
       kind,
       title: row.id,
-      configJson: JSON.stringify(split.nonSensitive),
+      // D152: a domain-row kind (ssh-host) leaves config_json empty — single source.
+      configJson: persistsConfig ? JSON.stringify(split.nonSensitive) : '{}',
       createdAt: now,
       updatedAt: now,
     });
     // Secrets land BEFORE the materializer: landing may need them resolvable through
     // secrets (the mail materializer starts a session that reads the password back).
-    // Failure compensation removes exactly what was written (row + secrets) — the
-    // materializer cleans its own domain data, so nothing survives a failed create.
-    await this.#writeInstanceSecrets(pluginId, instanceId, split.sensitive);
-    const instance = (await this.#deps.store.get(instanceId))!;
+    // One try covers secrets + materializer + title write: a failure anywhere tears the
+    // domain row down FIRST (best effort — the materializer may have landed data before
+    // failing), then the secrets and the instance row, so no live orphan can survive.
     try {
+      await this.#writeInstanceSecrets(pluginId, instanceId, split.sensitive);
+      const instance = (await this.#deps.store.get(instanceId))!;
       const result = await materializer.create({
         pluginId,
         instanceId,
@@ -406,11 +483,30 @@ export class PluginInstanceService {
         pluginDir: (await this.#deps.registry.pluginDirOf(pluginId)) ?? undefined,
         readStoredSecret: async (key) =>
           this.#deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key)),
+        clearedSecrets: [],
       });
       if (result.title !== undefined && result.title !== instance.title) {
         await this.#deps.store.update(instanceId, { title: result.title, updatedAt: now });
       }
     } catch (error) {
+      const current = await this.#deps.store.get(instanceId);
+      try {
+        await materializer.remove({
+          pluginId,
+          instanceId,
+          kind,
+          title: current?.title ?? pluginId,
+        });
+      } catch (teardownError) {
+        this.#deps.logger.warn(
+          {
+            pluginId,
+            instanceId,
+            error: teardownError instanceof Error ? teardownError.message : String(teardownError),
+          },
+          'plugin instance create compensation: materializer remove failed (continuing)',
+        );
+      }
       await this.#removeInstanceSecrets(pluginId, instanceId);
       await this.#deps.store.delete(instanceId);
       throw error;
@@ -423,13 +519,15 @@ export class PluginInstanceService {
   update(
     id: string,
     values: Readonly<Record<string, PluginFieldValue>>,
+    options: { clearSecrets?: readonly string[] } = {},
   ): Promise<PluginInstanceSummary> {
-    return this.#deps.registry.runExclusive(() => this.#updateLocked(id, values));
+    return this.#deps.registry.runExclusive(() => this.#updateLocked(id, values, options));
   }
 
   async #updateLocked(
     id: string,
     values: Readonly<Record<string, PluginFieldValue>>,
+    options: { clearSecrets?: readonly string[] } = {},
   ): Promise<PluginInstanceSummary> {
     const instance = await this.#deps.store.get(id);
     if (instance === null) throw new AppError('NOT_FOUND', `没有这个实例：${id}`);
@@ -438,16 +536,43 @@ export class PluginInstanceService {
       throw new AppError('PLUGIN_INVALID', '插件内容不可读，无法修改实例');
     }
     const fields = capabilityKindOf(instance.kind).instanceFields(manifest);
+    const materializer = this.#materializers.get(instance.kind);
+    // D152 fail closed: ssh-host may never fall back to config_json — without its
+    // materializer there is nowhere legitimate for the edit to land.
+    if (instance.kind === 'ssh-host' && materializer === undefined) {
+      throw new AppError('PLUGIN_INVALID', 'SSH 主机实例的存储未就绪，无法修改');
+    }
+    // D152: `persistsConfig` is forced off BY KIND for ssh-host (a materializer that
+    // forgets to declare it can never silently land connection fields in config_json).
+    const persistsConfig = instance.kind !== 'ssh-host' && materializer?.persistsConfig !== false;
+    // D152 explicit clear: only declared sensitive fields; a submitted value for the
+    // same key is ambiguous and refused (the intent cannot be both "set" and "delete").
+    const byKey = new Map(fields.map((field) => [field.key, field]));
+    const clearSecrets = [...new Set(options.clearSecrets ?? [])];
+    for (const key of clearSecrets) {
+      const field = byKey.get(key);
+      if (field === undefined || !field.sensitive) {
+        throw new AppError('INVALID_INPUT', `不能清除未声明的敏感字段：${key}`);
+      }
+      if (!isEmptyValue(values[key])) {
+        throw new AppError('INVALID_INPUT', `字段 ${field.title} 不能同时提交新值并要求清除`);
+      }
+    }
+    const cleared = new Set(clearSecrets);
     const split = await validatePluginFieldValues(fields, values, {
       hasStoredSecret: async (key) =>
-        this.#deps.secrets.hasValue(pluginInstanceSecretName(instance.pluginId, instance.id, key)),
+        cleared.has(key)
+          ? false
+          : this.#deps.secrets.hasValue(
+              pluginInstanceSecretName(instance.pluginId, instance.id, key),
+            ),
+      ...(persistsConfig ? {} : { allowMissingNonSensitive: true }),
     });
     // Materializer FIRST (same ordering as update has always had): a failure leaves the
     // stored row and secrets exactly as they were — no compensation window. (Create is
     // the mirror image: secrets precede the materializer there, see #createLocked.)
     const merged = { ...this.#storedValues(instance), ...split.nonSensitive };
     const now = this.#deps.clock.now();
-    const materializer = this.#materializers.get(instance.kind);
     let title = instance.title;
     if (materializer !== undefined) {
       const result = await materializer.update({
@@ -456,21 +581,39 @@ export class PluginInstanceService {
         kind: instance.kind,
         title: instance.title,
         manifest,
-        values: { ...merged, ...split.sensitive },
+        // `persistsConfig: false`: hand over THIS round's submitted non-sensitive values
+        // as-is — including explicit empty strings, so the materializer can tell
+        // "omitted (keep)" from "cleared" (tags / notes / default_shell).
+        values: {
+          ...(persistsConfig ? merged : nonSensitiveSubmission(fields, values)),
+          ...split.sensitive,
+        },
         pluginDir: (await this.#deps.registry.pluginDirOf(instance.pluginId)) ?? undefined,
         readStoredSecret: async (key) =>
-          this.#deps.secrets.getValue(
-            pluginInstanceSecretName(instance.pluginId, instance.id, key),
-          ),
+          cleared.has(key)
+            ? null
+            : this.#deps.secrets.getValue(
+                pluginInstanceSecretName(instance.pluginId, instance.id, key),
+              ),
+        clearedSecrets: clearSecrets,
       });
       if (result.title !== undefined) title = result.title;
     }
+    // D152: only after the materializer accepted the edit — write this round's new
+    // secrets, then delete the explicitly cleared keys (idempotent), then commit the row
+    // (title / config). A materializer failure above leaves every secret untouched.
+    await this.#writeInstanceSecrets(instance.pluginId, instance.id, split.sensitive);
+    for (const key of clearSecrets) {
+      await this.#deps.secrets.removeValue(
+        pluginInstanceSecretName(instance.pluginId, instance.id, key),
+      );
+    }
     await this.#deps.store.update(id, {
       ...(title !== instance.title ? { title } : {}),
-      configJson: JSON.stringify(merged),
+      // `persistsConfig: false`: keep config_json at `{}` — the domain row is the truth.
+      ...(persistsConfig ? { configJson: JSON.stringify(merged) } : {}),
       updatedAt: now,
     });
-    await this.#writeInstanceSecrets(instance.pluginId, instance.id, split.sensitive);
     this.#deps.audit?.recordSystem('plugin_instance_update', {
       pluginId: instance.pluginId,
       instanceId: instance.id,

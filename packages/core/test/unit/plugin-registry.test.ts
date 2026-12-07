@@ -27,12 +27,13 @@ import { PluginStore } from '../../src/plugins/store.js';
 import { createSqliteProvider } from '../../src/data/index.js';
 import type { Clock } from '../../src/infra/clock.js';
 import { resolvePaths } from '../../src/infra/paths.js';
-import type {
-  PluginIdentity,
-  PluginLedger,
-  PluginProjector,
-  PluginProjectionContext,
-  ProjectedKind,
+import {
+  ledgerKindOf,
+  type PluginIdentity,
+  type PluginLedger,
+  type PluginProjector,
+  type PluginProjectionContext,
+  type ProjectedKind,
 } from '../../src/plugins/projectors/index.js';
 
 /**
@@ -150,10 +151,15 @@ class FakeProjector implements PluginProjector {
     await this.onUpdate?.();
     if (this.opLog !== null) this.opLog.push(`${this.kind}.update:${newCtx.plugin.version}`);
     // 与真投影器同一契约：账本同步到新清单（新增登记、删除移除）。
-    const refs = refsOf(newCtx.manifest, this.kind);
-    for (const ref of refs) await newCtx.ledger.add(this.kind, ref);
-    for (const ref of refsOf(oldCtx.manifest, this.kind)) {
-      if (!refs.includes(ref)) await oldCtx.ledger.remove(this.kind, ref);
+    // D152：ssh-host 没有 plugin_items 账本行（ledgerKindOf 返回 null）；假投影器不会
+    // 用它，但类型必须像真注册表一样收窄。
+    const ledgerKind = ledgerKindOf(this.kind);
+    if (ledgerKind !== null) {
+      const refs = refsOf(newCtx.manifest, this.kind);
+      for (const ref of refs) await newCtx.ledger.add(ledgerKind, ref);
+      for (const ref of refsOf(oldCtx.manifest, this.kind)) {
+        if (!refs.includes(ref)) await oldCtx.ledger.remove(ledgerKind, ref);
+      }
     }
     if (this.failUpdate) throw new Error(`update ${this.kind} failed`);
   }
@@ -166,9 +172,11 @@ class FakeProjector implements PluginProjector {
     this.log?.push(`${this.kind}.project.begin:${ctx.plugin.id}`);
     if (this.projectDelayMs > 0)
       await new Promise((resolve) => setTimeout(resolve, this.projectDelayMs));
-    const refs = refsOf(ctx.manifest, this.kind);
+    // D152：ssh-host 无账本行；其余 kind 照旧记账（ledgerKindOf 收窄）。
+    const ledgerKind = ledgerKindOf(this.kind);
+    const refs = ledgerKind === null ? [] : refsOf(ctx.manifest, this.kind);
     for (const [index, ref] of refs.entries()) {
-      await ctx.ledger.add(this.kind, ref);
+      if (ledgerKind !== null) await ctx.ledger.add(ledgerKind, ref);
       this.projected.push({ pluginId: ctx.plugin.id, ref });
       if (this.failProjectAt !== null && index + 1 >= this.failProjectAt) {
         this.log?.push(`${this.kind}.project.end:${ctx.plugin.id}`);
@@ -185,7 +193,10 @@ class FakeProjector implements PluginProjector {
   ): Promise<void> {
     this.unprojected.push({ pluginId: plugin.id, refs });
     if (this.failUnproject) throw new Error(`unproject ${this.kind} failed`);
-    for (const ref of refs) await ledger.remove(this.kind, ref);
+    const ledgerKind = ledgerKindOf(this.kind);
+    if (ledgerKind !== null) {
+      for (const ref of refs) await ledger.remove(ledgerKind, ref);
+    }
   }
 
   async setEnabled(

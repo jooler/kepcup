@@ -378,11 +378,28 @@ export const pluginsInstancesCreateOutputSchema = z.object({
 });
 export type PluginsInstancesCreateOutput = z.infer<typeof pluginsInstancesCreateOutputSchema>;
 
-/** `plugins.instances.update`: non-sensitive values MERGE over stored ones (unlike config.set's full replace); sensitive keep-stored when absent. */
-export const pluginsInstancesUpdateInputSchema = z.object({
-  id: pluginInstanceIdSchema,
-  values: z.record(z.string(), pluginFieldValueSchema),
-});
+/**
+ * `plugins.instances.update`: non-sensitive values MERGE over stored ones (unlike
+ * config.set's full replace); sensitive keep-stored when absent.
+ *
+ * D152：`clearSecrets` 显式列出要清除的敏感字段键。`values` 里的空串仍是「未提交」
+ * （敏感字段缺省 = 保留），这样普通编辑表单不会在用户没打算删除时把已存私钥 / 密码
+ * 清掉；清除必须由用户显式触发。core 只接受已声明且 `sensitive: true` 的字段，且
+ * 同一字段不能既提交新值又要求清除。只清除凭据时 `values` 可以省略（= 本次不提交
+ * 任何字段），解析后恒为对象。
+ */
+export const pluginsInstancesUpdateInputSchema = z
+  .object({
+    id: pluginInstanceIdSchema,
+    values: z.record(z.string(), pluginFieldValueSchema).default({}),
+    clearSecrets: z.array(z.string().min(1)).max(16).optional(),
+  })
+  .refine(
+    (input) =>
+      input.clearSecrets === undefined ||
+      new Set(input.clearSecrets).size === input.clearSecrets.length,
+    { message: 'clearSecrets 不能包含重复字段', path: ['clearSecrets'] },
+  );
 export type PluginsInstancesUpdateInput = z.infer<typeof pluginsInstancesUpdateInputSchema>;
 
 export const pluginsInstancesUpdateOutputSchema = z.object({

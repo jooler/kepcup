@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EXTENSION_CENTER_INSTALLED_FILTERS,
   EXTENSION_CENTER_TABS,
   FILTER_COUNT_KEYS,
   extensionTabForKey,
   pluginFocusContentView,
+  pluginMatchesExtensionFilter,
   resolveExtensionCenterTarget,
+  type PluginFilterFacts,
 } from './tabs';
 
 describe('extensionTabForKey', () => {
@@ -89,6 +92,29 @@ describe('resolveExtensionCenterTarget', () => {
     expect(FILTER_COUNT_KEYS.im).toBe('im');
   });
 
+  it('registers the SSH filter for installed plugins and its deep link', () => {
+    // D152：SSH 主机是实例型能力，没有贡献计数（counts.ssh 不存在）。
+    expect(EXTENSION_CENTER_INSTALLED_FILTERS).toEqual([
+      'skill',
+      'connector',
+      'mcp',
+      'mail',
+      'im',
+      'ssh',
+    ]);
+    expect(FILTER_COUNT_KEYS.ssh).toBeNull();
+    expect(resolveExtensionCenterTarget('installed', 'plugins-filter-ssh')).toEqual({
+      tab: 'installed',
+      filter: 'ssh',
+      systemCard: false,
+    });
+    expect(resolveExtensionCenterTarget('market', 'plugins-filter-ssh')).toEqual({
+      tab: 'installed',
+      filter: 'ssh',
+      systemCard: false,
+    });
+  });
+
   it('keeps the real tabs and resets the filter to all', () => {
     expect(resolveExtensionCenterTarget('market')).toEqual({
       tab: 'market',
@@ -118,6 +144,69 @@ describe('resolveExtensionCenterTarget', () => {
       filter: 'all',
       systemCard: false,
     });
+  });
+});
+
+describe('pluginMatchesExtensionFilter（已安装筛选的唯一口径）', () => {
+  function facts(overrides: Partial<PluginFilterFacts> = {}): PluginFilterFacts {
+    return {
+      counts: { skills: 0, connectors: 0, mcp: 0, mail: 0, im: 0 },
+      instanceCounts: { mail: 0, mcp: 0, im: 0, ssh: 0 },
+      providesInstances: [],
+      ...overrides,
+    };
+  }
+
+  it('all 恒命中', () => {
+    expect(pluginMatchesExtensionFilter(facts(), 'all')).toBe(true);
+  });
+
+  it('skill / connector 只认贡献计数', () => {
+    expect(pluginMatchesExtensionFilter(facts(), 'skill')).toBe(false);
+    expect(pluginMatchesExtensionFilter(facts({ counts: { ...facts().counts, skills: 1 } }), 'skill')).toBe(
+      true,
+    );
+    expect(
+      pluginMatchesExtensionFilter(
+        facts({ counts: { ...facts().counts, connectors: 1 } }),
+        'connector',
+      ),
+    ).toBe(true);
+    // 实例供给不算连接应用（连接器没有实例 kind）。
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['mcp'] }), 'connector')).toBe(
+      false,
+    );
+  });
+
+  it('mail / mcp / im：实例数 > 0 或声明实例供给（0 实例也命中）', () => {
+    expect(
+      pluginMatchesExtensionFilter(
+        facts({ instanceCounts: { ...facts().instanceCounts, mail: 1 } }),
+        'mail',
+      ),
+    ).toBe(true);
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['mail'] }), 'mail')).toBe(true);
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['mcp'] }), 'mcp')).toBe(true);
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['im'] }), 'im')).toBe(true);
+    expect(pluginMatchesExtensionFilter(facts(), 'mail')).toBe(false);
+  });
+
+  it('ssh：实例数 > 0 或声明 ssh-host 供给；不依赖 counts', () => {
+    expect(pluginMatchesExtensionFilter(facts(), 'ssh')).toBe(false);
+    expect(
+      pluginMatchesExtensionFilter(
+        facts({ instanceCounts: { ...facts().instanceCounts, ssh: 2 } }),
+        'ssh',
+      ),
+    ).toBe(true);
+    // 0 主机也命中：这是插件卡「管理」添加第一台主机的入口。
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['ssh-host'] }), 'ssh')).toBe(
+      true,
+    );
+    // 别的实例供给不算 SSH。
+    expect(pluginMatchesExtensionFilter(facts({ providesInstances: ['mail'] }), 'ssh')).toBe(
+      false,
+    );
   });
 });
 

@@ -1078,6 +1078,31 @@ describe('capability summary (D105)', () => {
     ).toBe('提供 20 个模型；可添加多个厂商账号');
   });
 
+  it('offers SSH hosts in the instances tail (D152)', () => {
+    expect(
+      pluginCapabilitySummary({
+        skills: 0,
+        connectors: 0,
+        mcp: 0,
+        mail: 0,
+        im: 0,
+        capabilityModels: 0,
+        instances: ['ssh-host'],
+        skillNames: [],
+      }),
+    ).toBe('可添加多个 SSH 主机');
+    // ssh-only 清单（官方 ssh-ops）：摘要行来自实例 tail，而不是贡献计数。
+    const sshOnly = parse({
+      format_version: 1,
+      id: 'io.kepcup/ssh-ops',
+      name: 'SSH 运维',
+      version: '0.1.0',
+      usage: '安装后添加主机并测试连接。',
+      instances: ['ssh-host'],
+    });
+    expect(pluginCapabilitySummary(capabilityFactsOf(sshOnly))).toBe('可添加多个 SSH 主机');
+  });
+
   it('derives the coarse market fallback from categories alone (P4)', () => {
     expect(pluginCapabilitySummaryFromCategories(['skill', 'mcp'])).toBe('提供技能、工具能力');
     expect(pluginCapabilitySummaryFromCategories(['mail'])).toBe('提供邮件能力');
@@ -1346,6 +1371,9 @@ describe('ssh-host field extensions (D152, docs/design/65-ssh-ops.md §5.2)', ()
     expect(field({ options: Array.from({ length: 33 }, (_, i) => `o${i}`) }).success).toBe(false);
     expect(field({ options: ['x'.repeat(101)] }).success).toBe(false);
     expect(field({ options: ['x'.repeat(100)] }).success).toBe(true);
+    // options 下拉是单值；multiple 字段的实例值要求数组——组合语义矛盾（P2-7）。
+    expect(field({ options: ['a', 'b'], multiple: true }).success).toBe(false);
+    expect(field({ options: ['a', 'b'] }).success).toBe(true);
     // maxLength：整数 1..65536。
     expect(field({ maxLength: 0 }).success).toBe(false);
     expect(field({ maxLength: 65_537 }).success).toBe(false);

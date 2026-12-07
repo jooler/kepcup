@@ -238,7 +238,11 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
     'plugins.instances.update': method(
       pluginsInstancesUpdateInputSchema,
       pluginsInstancesUpdateOutputSchema,
-      async (input) => ({ instance: await instances().update(input.id, input.values) }),
+      async (input) => ({
+        instance: await instances().update(input.id, input.values, {
+          ...(input.clearSecrets !== undefined ? { clearSecrets: input.clearSecrets } : {}),
+        }),
+      }),
     ),
     'plugins.instances.delete': method(
       pluginsInstancesDeleteInputSchema,
