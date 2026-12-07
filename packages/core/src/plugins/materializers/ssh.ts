@@ -1,5 +1,5 @@
 import { AppError } from '@kepcup/shared';
-import type { SshHostsService } from '../../domain/ssh-hosts.js';
+import { sshHostSubmittedSecretsOf, type SshHostsService } from '../../domain/ssh-hosts.js';
 import type { InstanceMaterializer } from '../instances.js';
 
 /**
@@ -38,6 +38,18 @@ export function createSshMaterializer(hosts: SshHostsService): InstanceMateriali
         clearedSecrets: ctx.clearedSecrets ?? [],
       });
       return { title: host.label };
+    },
+
+    // D152 update race: `update()` above runs BEFORE the new secrets are written, so a
+    // session authenticated with the old credential could still be connecting. Called
+    // after the secret write: bump the host generation and drop sessions again. Only a
+    // REAL credential change invalidates — label / tags / notes / default_shell edits
+    // must not drop live sessions (65 号文档 §5.4).
+    async afterSecretsWritten(ctx) {
+      const submitted = sshHostSubmittedSecretsOf(ctx.values, ctx.clearedSecrets ?? []);
+      if (submitted.privateKey || submitted.passphrase || submitted.password) {
+        await hosts.invalidateForInstance(ctx.instanceId);
+      }
     },
 
     async remove(ctx) {

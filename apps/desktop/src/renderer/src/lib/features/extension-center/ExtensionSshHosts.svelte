@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Server } from '@lucide/svelte';
+  import { Server, ShieldAlert } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import {
     AppError,
     type PluginFieldSummary,
     type PluginInstanceSummary,
+    type SshHostKeySummary,
+    type SshHostProbeKey,
     type SshHostSummary,
+    type SshHostTestOutput,
   } from '@kepcup/shared';
   import { t, errorText } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
@@ -32,15 +35,28 @@
     toggleClearSensitiveKey,
     validateSshHostForm,
   } from './ssh-host-form';
+  import {
+    sshAuthFailedTextKey,
+    sshHostKeyConfirmPayload,
+    sshKeySourceLabelKey,
+    sshTestErrorTextKey,
+    sshTestView,
+    type SshTestView,
+  } from './ssh-test-view';
 
   /**
-   * 扩展中心「已安装 → SSH 运维 → 管理」（D152 Phase 1B，65 号文档 §5.2 / §5.3）：
-   * 主机列表 + 添加 / 编辑 / 删除。主机字段由 core 的 `ssh-host` kind 内置，表单复用
-   * 通用 `PluginFieldForm`；敏感值只显示「已设置」占位，可显式清除（`clearSecrets`），
-   * 永不回显。
+   * 扩展中心「已安装 → SSH 运维 → 管理」（D152 Phase 1B / 2B，65 号文档 §5.2 / §5.3 /
+   * §6.3 / §7.4 / §9.5）：主机列表 + 添加 / 编辑 / 删除，以及测试连接、指纹确认、
+   * 首次信任 / 显式替换、已信任密钥展示。主机字段由 core 的 `ssh-host` kind 内置，
+   * 表单复用通用 `PluginFieldForm`；敏感值只显示「已设置」占位，可显式清除
+   * （`clearSecrets`），永不回显。
    *
-   * Phase 1 不做测试连接 / 指纹 / 跳板 / Bot 绑定：创建不联网，列表只展示
-   * `verified_at` 徽标（未验证 / 已验证），不展示 fingerprint、publicKey 或 known_hosts。
+   * 安全边界：
+   * - 创建 / 编辑不联网；测试连接只由用户点击触发，结果只对本 host 有效；
+   * - UI 只展示 key type + SHA256 指纹，不展示任何密钥内容；
+   * - 不自动信任：只有用户点击「信任 / 替换」才调用 `ssh.hosts.trustKey` /
+   *   `ssh.hosts.replaceKey`（core 会重新探测后落库），失败不改主机行；
+   * - 测试 / 信任进行中禁止重复点击。
    */
 
   let {
@@ -62,6 +78,26 @@
   let deleteTarget = $state<PluginInstanceSummary | null>(null);
   let deleteBusy = $state(false);
 
+  // 测试连接状态（只对 `testHostId` 有效；切换 host / 保存 / 删除时清空）。
+  let testHostId = $state<string | null>(null);
+  let testResult = $state<SshHostTestOutput | null>(null);
+  let testError = $state<string | null>(null);
+  let keyActionError = $state<string | null>(null);
+  let testing = $state(false);
+  let trusting = $state(false);
+  let replacing = $state(false);
+
+  // 编辑页已信任密钥（`ssh.hosts.listKeys`，只有 key type / 指纹 / 来源）。
+  let pinnedKeys = $state<SshHostKeySummary[]>([]);
+  let pinnedLoading = $state(false);
+  let pinnedError = $state<string | null>(null);
+
+  // 序号用于丢弃过期响应：切换 host / 重新测试时旧请求的结果不再落地。
+  let stateEpoch = 0;
+  let reloadSeq = 0;
+  let testSeq = 0;
+  let pinnedSeq = 0;
+
   const plugin = $derived(plugins.plugins.find((candidate) => candidate.id === pluginId) ?? null);
   const fields = $derived(plugin?.instanceFields ?? []);
   const sensitiveKeys = $derived(
@@ -70,6 +106,11 @@
   const storedKeys = $derived(editTarget?.storedSensitiveKeys ?? []);
   /** 只认 `kind: 'ssh-host'` 的实例（同插件将来可能还有其他实例 kind）。 */
   const sshInstances = $derived(instances.filter((instance) => instance.kind === 'ssh-host'));
+  const testView = $derived(testResult === null ? null : sshTestView(testResult));
+  const testBusy = $derived(testing || trusting || replacing);
+  const editHost = $derived(
+    view === 'edit' && editTarget !== null ? hostOf(editTarget.id) : null,
+  );
 
   /** core 内置字段的标题 / 说明是核心派生中文；表单按 key 映射成当前语言。 */
   const localizedFields = $derived.by(() =>
@@ -81,11 +122,18 @@
   );
 
   function explain(error: unknown): string {
-    if (error instanceof AppError) return errorText(error.code, error.message);
+    if (error instanceof AppError) {
+      // SSH 稳定错误码优先走 `ssh.error.*`（RPC 抛错与测试结果用同一套文案）。
+      const sshKey = sshTestErrorTextKey(error.code);
+      if (sshKey !== null) return t(sshKey);
+      return errorText(error.code, error.message);
+    }
     return error instanceof Error && error.message.length > 0 ? error.message : String(error);
   }
 
   async function reload(): Promise<void> {
+    // onMount / plugins.changed / 保存 / 信任后可能并发触发；只有最新一次响应能落地。
+    const seq = ++reloadSeq;
     loading = true;
     try {
       const [hostResult, instanceResult] = await Promise.all([
@@ -94,6 +142,7 @@
           instances: PluginInstanceSummary[];
         }>,
       ]);
+      if (seq !== reloadSeq) return;
       const sshHostInstances = instanceResult.instances.filter(
         (instance) => instance.kind === 'ssh-host',
       );
@@ -104,9 +153,10 @@
       );
       loadError = null;
     } catch (error) {
+      if (seq !== reloadSeq) return;
       loadError = explain(error);
     } finally {
-      loading = false;
+      if (seq === reloadSeq) loading = false;
     }
   }
 
@@ -118,6 +168,151 @@
       void reload();
     });
   });
+
+  // --- 测试连接 / 信任 -------------------------------------------------------------
+
+  /** 清空测试状态（切换 host / 保存 / 删除）：同时让在途请求的结果失效。 */
+  function resetTestState(): void {
+    stateEpoch += 1;
+    testSeq += 1;
+    testHostId = null;
+    testResult = null;
+    testError = null;
+    keyActionError = null;
+    testing = false;
+  }
+
+  function resetPinnedKeys(): void {
+    pinnedSeq += 1;
+    pinnedKeys = [];
+    pinnedError = null;
+    pinnedLoading = false;
+  }
+
+  function testButtonLabel(hostId: string): string {
+    if (testing && testHostId === hostId) return t('ssh.test.testing');
+    if (testHostId === hostId && (testResult !== null || testError !== null)) {
+      return t('ssh.test.retest');
+    }
+    return t('ssh.test.button');
+  }
+
+  function describeTestError(result: SshTestView): string {
+    const key = sshTestErrorTextKey(result.errorCode);
+    if (key !== null) return t(key);
+    if (result.errorCode !== undefined && result.errorCode !== '') {
+      return errorText(
+        result.errorCode,
+        t('ssh.test.errorWithCode', { code: result.errorCode }),
+      );
+    }
+    return t('ssh.test.error');
+  }
+
+  function keySourceText(source: string): string {
+    const key = sshKeySourceLabelKey(source);
+    return key === null ? source : t(key);
+  }
+
+  async function runTest(hostId: string): Promise<void> {
+    // 进行中 / 表单保存中不发起（按钮也 disabled）；信任 / 替换流程内部的「重新测试」不受此限。
+    if (testing || busy) return;
+    const epoch = stateEpoch;
+    const seq = ++testSeq;
+    testHostId = hostId;
+    testResult = null;
+    testError = null;
+    keyActionError = null;
+    testing = true;
+    try {
+      const result = (await core.call('ssh.hosts.test', {
+        hostId,
+      })) as SshHostTestOutput;
+      if (seq !== testSeq || epoch !== stateEpoch) return;
+      testResult = result;
+    } catch (error) {
+      if (seq !== testSeq || epoch !== stateEpoch) return;
+      testError = explain(error);
+    } finally {
+      if (seq === testSeq) testing = false;
+    }
+  }
+
+  async function loadPinnedKeys(hostId: string): Promise<void> {
+    const seq = ++pinnedSeq;
+    pinnedKeys = [];
+    pinnedError = null;
+    pinnedLoading = true;
+    try {
+      const result = (await core.call('ssh.hosts.listKeys', {
+        hostId,
+      })) as { keys: SshHostKeySummary[] };
+      if (seq !== pinnedSeq) return;
+      pinnedKeys = result.keys;
+    } catch (error) {
+      if (seq !== pinnedSeq) return;
+      pinnedError = explain(error);
+    } finally {
+      if (seq === pinnedSeq) pinnedLoading = false;
+    }
+  }
+
+  /** 信任 / 替换成功后刷新当前编辑页的已信任密钥（不在编辑该 host 时跳过）。 */
+  async function refreshPinnedKeysFor(hostId: string): Promise<void> {
+    if (view !== 'edit' || editHost === null || editHost.id !== hostId) return;
+    await loadPinnedKeys(hostId);
+  }
+
+  async function trustKey(host: SshHostSummary, key: SshHostProbeKey): Promise<void> {
+    if (testBusy || busy) return;
+    const epoch = stateEpoch;
+    trusting = true;
+    keyActionError = null;
+    try {
+      await core.call('ssh.hosts.trustKey', sshHostKeyConfirmPayload(host.id, key));
+      // 信任已落库：全局快照无条件刷新（epoch 只门控当前 host 的 UI 写入）。
+      await reload();
+      toast.success(t('ssh.test.trusted'));
+      if (epoch !== stateEpoch) return;
+      await refreshPinnedKeysFor(host.id);
+      if (epoch !== stateEpoch) return;
+      // 信任后重新测试：验证认证是否也通过（设计 §6.3 状态机）。
+      await runTest(host.id);
+    } catch (error) {
+      if (epoch !== stateEpoch) return;
+      const message = explain(error);
+      keyActionError = message;
+      toast.error(message);
+    } finally {
+      trusting = false;
+    }
+  }
+
+  async function replaceKey(host: SshHostSummary, key: SshHostProbeKey): Promise<void> {
+    if (testBusy || busy) return;
+    const epoch = stateEpoch;
+    replacing = true;
+    keyActionError = null;
+    try {
+      await core.call('ssh.hosts.replaceKey', sshHostKeyConfirmPayload(host.id, key));
+      // 替换已落库：全局快照无条件刷新（epoch 只门控当前 host 的 UI 写入）。
+      await reload();
+      toast.success(t('ssh.test.replaced'));
+      if (epoch !== stateEpoch) return;
+      await refreshPinnedKeysFor(host.id);
+      if (epoch !== stateEpoch) return;
+      await runTest(host.id);
+    } catch (error) {
+      if (epoch !== stateEpoch) return;
+      const message = explain(error);
+      keyActionError = message;
+      toast.error(message);
+    } finally {
+      replacing = false;
+    }
+  }
+
+  // --- 主机列表 / 表单 -------------------------------------------------------------
 
   /**
    * SSH 下拉选项本地化：`auth_method` 的 `private_key` / `password` 显示为「私钥」/
@@ -132,19 +327,36 @@
   }
 
   function openAdd(): void {
+    if (testBusy) return;
     editTarget = null;
     values = initialSshHostValues(null);
     clearSecrets = [];
     formError = '';
+    resetTestState();
+    resetPinnedKeys();
     view = 'add';
   }
 
   function openEdit(instance: PluginInstanceSummary): void {
+    if (testBusy) return;
+    const host = hostOf(instance.id);
     editTarget = instance;
-    values = initialSshHostValues(hostOf(instance.id));
+    values = initialSshHostValues(host);
     clearSecrets = [];
     formError = '';
+    // 切换 host：旧测试结果 / 已信任密钥不再展示，重新拉取当前 host 的 key 列表。
+    resetTestState();
+    resetPinnedKeys();
+    if (host !== null) void loadPinnedKeys(host.id);
     view = 'edit';
+  }
+
+  function backToList(): void {
+    if (testBusy) return;
+    view = 'list';
+    editTarget = null;
+    resetTestState();
+    resetPinnedKeys();
   }
 
   /** 清除 / 撤销：加入或移出 `clearSecrets`；标记清除时同时清空输入框。 */
@@ -166,8 +378,8 @@
   });
 
   async function save(): Promise<void> {
-    // 与按钮 disabled 双保险：程序化 / 隐式提交也不能在插件未装载或停用时写入。
-    if (plugin === null || !plugin.enabled) return;
+    // 与按钮 disabled 双保险：程序化 / 隐式提交也不能在插件未装载、停用或测试 / 信任中写入。
+    if (plugin === null || !plugin.enabled || testBusy) return;
     formError = '';
     const errorKey = validateSshHostForm(values, storedKeys, clearSecrets);
     if (errorKey !== null) {
@@ -190,6 +402,9 @@
         toast.success(t('ssh.list.updated'));
       }
       await reload();
+      // 主机身份 / 凭据可能已变化：之前的测试结果与密钥展示不能继续复用。
+      resetTestState();
+      resetPinnedKeys();
       view = 'list';
       editTarget = null;
     } catch (error) {
@@ -202,7 +417,7 @@
 
   async function confirmDelete(): Promise<void> {
     const target = deleteTarget;
-    if (target === null) return;
+    if (target === null || deleteBusy || testBusy) return;
     deleteBusy = true;
     try {
       await core.call('plugins.instances.delete', { id: target.id });
@@ -211,6 +426,8 @@
         editTarget = null;
         view = 'list';
       }
+      resetTestState();
+      resetPinnedKeys();
       await reload();
     } catch (error) {
       toast.error(explain(error));
@@ -219,6 +436,152 @@
     }
   }
 </script>
+
+{#snippet testPanel(host: SshHostSummary)}
+  {#if testHostId === host.id &&
+    (testing || testView !== null || testError !== null || keyActionError !== null)}
+    <div
+      class="mt-2 space-y-2 rounded-xl border bg-muted/20 p-2.5"
+      data-testid={`ssh-test-panel-${host.id}`}
+    >
+      <p class="text-xs font-medium">{t('ssh.test.title')}</p>
+      {#if testing}
+        <p class="text-xs text-muted-foreground" data-testid="ssh-test-testing">
+          {t('ssh.test.testing')}
+        </p>
+      {:else if testError !== null}
+        <p class="text-xs text-destructive" role="alert" data-testid="ssh-test-error">
+          {t('ssh.test.error')}: {testError}
+        </p>
+      {:else if testView !== null}
+        {#if testView.state === 'ready'}
+          <p
+            class="text-xs text-emerald-600 dark:text-emerald-400"
+            data-testid="ssh-test-ready"
+          >
+            {t('ssh.test.ready')}
+          </p>
+        {:else if testView.state === 'unverified'}
+          <div class="space-y-1.5">
+            <p class="text-xs font-medium text-amber-600 dark:text-amber-400">
+              {t('ssh.test.unverifiedTitle')}
+            </p>
+            <p class="text-xs text-muted-foreground">{t('ssh.test.unverifiedHint')}</p>
+            {#if testView.presentedKeys.length === 0}
+              <p class="text-xs text-destructive">{t('ssh.test.error')}</p>
+            {:else}
+              <p class="text-xs text-muted-foreground">{t('ssh.test.presented')}</p>
+              <ul class="space-y-1.5">
+                {#each testView.presentedKeys as key, index (`${key.keyType}:${key.fingerprintSha256}:${index}`)}
+                  <li
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5"
+                  >
+                    <span class="min-w-0">
+                      <span class="block text-xs font-medium">
+                        {t('ssh.test.keyType')}: {key.keyType}
+                      </span>
+                      <span
+                        class="block break-all font-mono text-[11px] text-muted-foreground"
+                      >
+                        {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
+                      </span>
+                    </span>
+                    <Button
+                      size="sm"
+                      disabled={testBusy || busy}
+                      onclick={() => void trustKey(host, key)}
+                      data-testid={`ssh-test-trust-${host.id}-${index}`}
+                    >
+                      {trusting ? t('ssh.test.trusting') : t('ssh.test.trust')}
+                    </Button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {:else if testView.state === 'mismatch'}
+          <div class="space-y-2">
+            <div class="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5" role="alert">
+              <p class="flex items-center gap-1.5 text-xs font-medium text-destructive">
+                <ShieldAlert class="size-3.5 shrink-0" aria-hidden="true" />
+                {t('ssh.test.mismatchTitle')}
+              </p>
+              <p class="mt-1 text-xs">{t('ssh.test.mismatchHint')}</p>
+            </div>
+            <div class="space-y-1">
+              <p class="text-xs text-muted-foreground">{t('ssh.test.expected')}</p>
+              {#if testView.expectedKeys.length === 0}
+                <p class="text-xs text-muted-foreground">—</p>
+              {:else}
+                <ul class="space-y-1">
+                  {#each testView.expectedKeys as key, index (`expected-${key.keyType}:${key.fingerprintSha256}:${index}`)}
+                    <li class="rounded-lg border bg-background px-2.5 py-1.5">
+                      <span class="block text-xs font-medium">
+                        {t('ssh.test.keyType')}: {key.keyType}
+                      </span>
+                      <span
+                        class="block break-all font-mono text-[11px] text-muted-foreground"
+                      >
+                        {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+            <div class="space-y-1">
+              <p class="text-xs text-muted-foreground">{t('ssh.test.presented')}</p>
+              {#if testView.presentedKeys.length === 0}
+                <p class="text-xs text-muted-foreground">—</p>
+              {:else}
+                <ul class="space-y-1">
+                  {#each testView.presentedKeys as key, index (`presented-${key.keyType}:${key.fingerprintSha256}:${index}`)}
+                    <li
+                      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5"
+                    >
+                      <span class="min-w-0">
+                        <span class="block text-xs font-medium">
+                          {t('ssh.test.keyType')}: {key.keyType}
+                        </span>
+                        <span
+                          class="block break-all font-mono text-[11px] text-muted-foreground"
+                        >
+                          {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
+                        </span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={testBusy || busy}
+                        onclick={() => void replaceKey(host, key)}
+                        data-testid={`ssh-test-replace-${host.id}-${index}`}
+                      >
+                        {replacing ? t('ssh.test.replacing') : t('ssh.test.replace')}
+                      </Button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+        {:else if testView.state === 'auth_failed'}
+          <p class="text-xs text-destructive" data-testid="ssh-test-auth-failed">
+            {t(sshAuthFailedTextKey(testView.presentedKeys.length))}
+          </p>
+        {:else}
+          <p class="text-xs text-destructive" role="alert" data-testid="ssh-test-error-code">
+            {describeTestError(testView)}
+          </p>
+        {/if}
+      {/if}
+      {#if keyActionError !== null}
+        <p class="text-xs text-destructive" role="alert" data-testid="ssh-test-action-error">
+          {keyActionError}
+        </p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 <div
   class={embedded ? 'min-w-0 pt-3' : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto pt-3 pr-0.5'}
@@ -232,7 +595,7 @@
       </div>
       <Button
         size="sm"
-        disabled={plugin === null || !plugin.enabled}
+        disabled={plugin === null || !plugin.enabled || testBusy}
         onclick={openAdd}
         data-testid="ssh-hosts-add"
       >
@@ -315,21 +678,25 @@
           {#each sshInstances as instance (instance.id)}
             {@const host = hostOf(instance.id)}
             {@const facts = host === null ? null : sshHostListFacts(host)}
-            <li>
-              <button
-                type="button"
-                class="flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left text-sm hover:bg-accent/40"
-                onclick={() => openEdit(instance)}
-                data-testid={`ssh-host-${instance.id}`}
-              >
-                <span class="min-w-0">
+            <li
+              class="rounded-xl border px-3 py-2 text-sm"
+              data-testid={`ssh-host-row-${instance.id}`}
+            >
+              <div class="flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  class="min-w-0 flex-1 text-left hover:opacity-80 disabled:pointer-events-none disabled:opacity-50"
+                  disabled={testBusy}
+                  onclick={() => openEdit(instance)}
+                  data-testid={`ssh-host-${instance.id}`}
+                >
                   <span class="block truncate font-medium">{facts?.label ?? instance.title}</span>
                   <span class="block truncate text-xs text-muted-foreground">
                     {facts?.endpoint ?? '—'}
                   </span>
-                </span>
-                {#if facts !== null}
-                  <span class="flex shrink-0 flex-wrap items-center justify-end gap-1.5 text-xs">
+                </button>
+                <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5 text-xs">
+                  {#if facts !== null}
                     <span class="text-muted-foreground">{t(facts.authLabelKey)}</span>
                     <Badge
                       variant={facts.verifiedLabelKey === 'ssh.status.verified'
@@ -339,9 +706,23 @@
                     >
                       {t(facts.verifiedLabelKey)}
                     </Badge>
-                  </span>
-                {/if}
-              </button>
+                  {/if}
+                  {#if host !== null}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={testBusy || busy}
+                      onclick={() => void runTest(host.id)}
+                      data-testid={`ssh-host-test-${instance.id}`}
+                    >
+                      {testButtonLabel(host.id)}
+                    </Button>
+                  {/if}
+                </div>
+              </div>
+              {#if host !== null}
+                {@render testPanel(host)}
+              {/if}
             </li>
           {/each}
         </ul>
@@ -354,10 +735,8 @@
         variant="ghost"
         size="sm"
         class="-ml-2 gap-1"
-        onclick={() => {
-          view = 'list';
-          editTarget = null;
-        }}
+        disabled={testBusy}
+        onclick={backToList}
         data-testid="ssh-host-back"
       >
         {t('ssh.list.back')}
@@ -406,7 +785,7 @@
           <div class="flex flex-wrap items-center gap-2">
             <Button
               type="submit"
-              disabled={busy || !plugin.enabled}
+              disabled={busy || testBusy || !plugin.enabled}
               data-testid="ssh-host-save"
             >
               {busy ? t('ssh.list.saving') : t('ssh.list.save')}
@@ -415,8 +794,11 @@
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy || deleteBusy}
-                onclick={() => (deleteTarget = editTarget)}
+                disabled={busy || deleteBusy || testBusy}
+                onclick={() => {
+                  if (busy || deleteBusy || testBusy) return;
+                  deleteTarget = editTarget;
+                }}
                 data-testid="ssh-host-delete"
               >
                 {t('ssh.list.delete')}
@@ -424,6 +806,60 @@
             {/if}
           </div>
         </form>
+      {/if}
+
+      {#if view === 'edit' && editHost !== null}
+        <div class="space-y-2 rounded-xl border p-3" data-testid="ssh-test-section">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-medium">{t('ssh.test.title')}</h3>
+              <p class="text-xs text-muted-foreground">{t('ssh.test.usesSaved')}</p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={testBusy || busy}
+              onclick={() => void runTest(editHost.id)}
+              data-testid="ssh-test-run"
+            >
+              {testButtonLabel(editHost.id)}
+            </Button>
+          </div>
+          {@render testPanel(editHost)}
+          <div class="space-y-1.5 border-t pt-2">
+            <p class="text-xs font-medium">{t('ssh.test.pinnedTitle')}</p>
+            {#if pinnedLoading}
+              <p class="text-xs text-muted-foreground" data-testid="ssh-pinned-loading">
+                {t('apps.catalog.loading')}
+              </p>
+            {:else if pinnedError !== null}
+              <p class="text-xs text-destructive" role="alert" data-testid="ssh-pinned-error">
+                {t('ssh.test.pinnedLoadFailed', { reason: pinnedError })}
+              </p>
+            {:else if pinnedKeys.length === 0}
+              <p class="text-xs text-muted-foreground" data-testid="ssh-pinned-empty">
+                {t('ssh.test.pinnedEmpty')}
+              </p>
+            {:else}
+              <ul class="space-y-1.5">
+                {#each pinnedKeys as key, index (`${key.keyType}:${key.fingerprintSha256}:${index}`)}
+                  <li
+                    class="rounded-lg border bg-background px-2.5 py-1.5"
+                    data-testid={`ssh-pinned-key-${index}`}
+                  >
+                    <span class="block text-xs font-medium">
+                      {t('ssh.test.keyType')}: {key.keyType}
+                    </span>
+                    <span class="block break-all font-mono text-[11px] text-muted-foreground">
+                      {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
+                    </span>
+                    <Badge variant="secondary" class="mt-1">{keySourceText(key.source)}</Badge>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
       {/if}
     </div>
   {/if}
@@ -450,7 +886,7 @@
       <Button
         size="sm"
         variant="destructive"
-        disabled={deleteBusy}
+        disabled={deleteBusy || testBusy}
         onclick={() => void confirmDelete()}
         data-testid="ssh-host-delete-confirm"
       >

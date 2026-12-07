@@ -1,7 +1,7 @@
 # SSH 运维实施计划（D152）
 
 > 设计：[docs/design/65-ssh-ops.md](../docs/design/65-ssh-ops.md)（已定稿，实施以它为准）
-> 状态：**进行中（2026-12-08，Phase 1 完成）** · 范围：P0 + P1；P2 不在本次
+> 状态：**进行中（2026-12-08，Phase 2 完成）** · 范围：P0 + P1；P2 不在本次
 > 分支：从当前基线新建 `feat/ssh-ops`；阶段提交，不 push
 > 执行方式：编码主代理只调度、不写代码；每阶段「编码子代理 → 独立审查 → 修正 → 阶段提交」循环
 
@@ -439,6 +439,7 @@ pnpm --filter @kepcup/desktop test
 
 | 日期 | 阶段 | 结果 / 决策 |
 |---|---|---|
+| 2026-12-08 | Phase 2 | broker + host key 信任落地（commit `feat(ssh): broker 与 host key 信任`）。决策：① `ssh2@1.17.0` 纯 JS；`cpu-features` 从 pnpm 依赖图排除（`ignoredOptionalDependencies`），electron-builder `npmRebuild` 不再重建；asar 断言 ssh2 在包、cpu-features 不在；② probe 未 pin / mismatch 在 `hostVerifier` 阶段终止，测试断言 0 认证尝试；trust/replace 不接收 renderer 的 publicKey，core 重新探测核对指纹；`user_pin` 同 key type 指纹变化强制走 replaceKey；replace 删同 host:port 全部旧 pin；③ 连接期撤销：session closed + revision + `afterSecretsWritten`（仅凭据变化 invalidate），`openClient` 后与 `exec` 前复查，命令不执行；④ keyboard-interactive 密码 holder 在 ready 后清空；`SSH_OUTPUT_LIMIT` error details 仅 `truncated`/`outputBytes`；⑤ `statusOf` 只反映会话，probe 结果不污染连接态；⑥ 本地 ssh2 Server 覆盖 0-auth / 匹配 / mismatch / auth / exec / 超时 / 输出 / 取消 / 隔离 / 串行 / 吊销 / 密钥不进日志。延期：私钥创建期 `parseKey`（Phase 3/4）、真实 macOS/Windows dist（Phase 6）。验收：core 57 tests、desktop 113（含 pack-hooks）、svelte-check 0 errors、core/desktop build。 |
 | 2026-12-08 | Phase 1 | ssh-host 实例 / materializer / 主机管理 UI 落地（commit `feat(ssh): ssh-host 实例与主机管理`）。决策：① `persistsConfig:false`，`plugin_instances.config_json` 恒 `{}`，非密连接字段唯一存 `ssh_hosts`；② 通用实例 update 新增显式 `clearSecrets`（空串仍 = 未提交；清当前 auth 所需凭据拒绝；materializer 成功后才删）；③ `instanceCounts.ssh` = live `ssh_hosts` join 实例；④ `sshOps` 默认 false，`process-entry.ts` 桌面唯一启用点，disabled stub / RPC 抛 `SSH_UNSUPPORTED_HOST`；⑤ 纯实例 kind：NoopProjector + `ledgerKindOf` 跳过 `plugin_items`；⑥ create 补偿覆盖 materializer 已落领域行；⑦ UI 统一 `pluginMatchesExtensionFilter`，auth 下拉本地化，敏感字段仅「已设置」+ 显式清除，`PluginFieldForm` 通用化（options / multiline / clear）。延期：Phase 2 接 `dropSessions → broker.disconnectHost` + spy、私钥 `ssh2.utils.parseKey`、测试连接 / 指纹 UI；Phase 4 补 create 补偿 remove 失败的启动对账。验收：shared 734、core 104、desktop 44 tests；svelte-check 0 errors；`kepcup-app validate plugins/ssh-ops` PASS。 |
 | 2026-12-07 | Phase 0 | shared 契约 + schema 0091 落地（commit `feat(ssh): D152 契约与 schema（0091）`）。决策：① `pluginFieldValueSchema` 标量字符串上限 10k→64k（字段级仍 `maxLength ?? 10k`，Phase 1 在 `checkScalar` 落地）；② `ssh.hosts.trustKey/replaceKey` 只收 `keyType + fingerprintSha256`，core 重新探测后自行落库，**不接收 publicKey**（信任根不能来自渲染层）；③ `SSH_MAX_JUMP_DEPTH=4` = 跳板主机数（不含最终主机）；④ `sshExecApprovalPayload` 的 `chain`/`durations` 必填、`cwd` 绝对 POSIX、19 个稳定错误码枚举；⑤ PG main 版本 3，CHECK 用显式 `DROP/ADD CONSTRAINT`（`approvals_kind_check` / `plugin_instances_kind_check`）；⑥ team/headless 事件 `ssh.host_status=none`、10 个 `ssh.*` RPC `denyExtension`（私有仓提交；错误码为 `FORBIDDEN`，P2 开放 team 时再对齐 `SSH_UNSUPPORTED_HOST`）；⑦ `instanceCounts.ssh` 暂为 0，Phase 1 接 live 计数。验收：shared 731 tests、schema generate/check/parity/frozen（含 PG 真库）、core typecheck、迁移+集成 171 tests 全绿；审查两轮无 P0/P1。 |
 

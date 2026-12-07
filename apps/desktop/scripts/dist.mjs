@@ -318,6 +318,12 @@ await esbuild.build({
     'es-git',
     'pino',
     'pino-roll',
+    // D152 SSH 运维：ssh2 是 core 的运行期依赖（Electron main 进程内建连），
+    // 留在 asar 的 node_modules，走纯 JS 实现。cpu-features（ssh2 的 optional
+    // native binding）不是 core 的直接 import，且已从依赖图排除
+    // （pnpm-workspace.yaml 的 ignoredOptionalDependencies，Phase 2C），
+    // 不列在这里；pack-hooks.cjs 会断言它不得进包。
+    'ssh2',
     'zod',
     // Optional runtime: devDependency, absent from the package on purpose —
     // core degrades to full-text search (memory/store.ts resolveVecLoader).

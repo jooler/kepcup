@@ -5178,6 +5178,63 @@ export const enUS = {
   'plugins.fieldForm.undoClear': 'Undo',
   'ssh.list.pluginDisabled':
     'Plugin "{plugin}" is disabled. Enable it before adding or saving SSH hosts.',
+  'ssh.test.button': 'Test connection',
+  'ssh.test.testing': 'Testing connection…',
+  'ssh.test.title': 'Connection test',
+  'ssh.test.ready': 'Connected: the host key is verified and authentication succeeded.',
+  'ssh.test.unverifiedTitle': 'Host key not trusted yet',
+  'ssh.test.unverifiedHint':
+    'This is the first connection to this host. Check the fingerprint below through a trusted channel and trust it only when it matches. No credentials are sent before you trust it.',
+  'ssh.test.trust': 'Trust and save',
+  'ssh.test.trusting': 'Trusting…',
+  'ssh.test.mismatchTitle': 'Host key does not match the trusted fingerprint',
+  'ssh.test.mismatchHint':
+    'This may be a man-in-the-middle attack, or the host was reinstalled or its key changed. Confirm the new fingerprint through a trusted channel; do not replace it if you cannot confirm it.',
+  'ssh.test.replace': 'Replace and trust',
+  'ssh.test.replacing': 'Replacing…',
+  'ssh.test.trusted': 'Host key trusted and saved',
+  'ssh.test.replaced': 'Host key replaced and trusted',
+  'ssh.test.authFailed':
+    'The host key is verified, but authentication failed. Check the username and credentials.',
+  'ssh.test.authFailedNoKey':
+    'Authentication failed before the host key was verified; retry the test.',
+  'ssh.test.error': 'Connection test failed',
+  'ssh.test.errorWithCode': 'Error code: {code}',
+  'ssh.test.retest': 'Test again',
+  'ssh.test.presented': 'Keys presented now',
+  'ssh.test.expected': 'Trusted keys (old)',
+  'ssh.test.pinnedTitle': 'Trusted host keys',
+  'ssh.test.pinnedEmpty': 'No host key is trusted yet',
+  'ssh.test.pinnedLoadFailed': 'Failed to load trusted keys: {reason}',
+  'ssh.test.usesSaved':
+    'The test uses the saved host configuration. Save changes before testing them.',
+  'ssh.test.source.userPin': 'First trust',
+  'ssh.test.source.userReplaced': 'Replaced by user',
+  'ssh.test.keyType': 'Key type',
+  'ssh.test.fingerprint': 'SHA256 fingerprint',
+  'ssh.error.unsupportedHost': 'SSH operations are not available in this deployment',
+  'ssh.error.hostUnknown': 'The host does not exist or was deleted',
+  'ssh.error.hostForbidden': 'This host is not authorized',
+  'ssh.error.hostUnverified':
+    'The host key is not verified yet. Test the connection and trust the fingerprint first.',
+  'ssh.error.hostKeyMismatch': 'The host key does not match the trusted fingerprint',
+  'ssh.error.authFailed': 'SSH authentication failed',
+  'ssh.error.connectFailed': 'Could not connect to the SSH host',
+  'ssh.error.networkDisabled': 'Network access is disabled; the SSH host cannot be reached',
+  'ssh.error.timeout': 'The SSH connection or command timed out',
+  'ssh.error.outputLimit': 'Remote output exceeded the limit and was interrupted',
+  'ssh.error.commandTooLong': 'The remote command is too long',
+  'ssh.error.secretInCommand':
+    'The command or reason contains a known local credential and was rejected',
+  'ssh.error.fence':
+    'Direct ssh / scp / sftp and ~/.ssh access are blocked while SSH operations are enabled',
+  'ssh.error.approvalTimeout': 'Approval timed out; the remote command was not executed',
+  'ssh.error.grantInvalid':
+    'The grant is no longer valid or the host changed; request approval again',
+  'ssh.error.jumpInvalid': 'The jump host chain is invalid',
+  'ssh.error.jumpNotSupported': 'Jump host chains are not supported in this version',
+  'ssh.error.hostInUseAsJump': 'This host is used as a jump host and cannot be deleted',
+  'ssh.error.keyInvalid': 'The SSH private key could not be parsed',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

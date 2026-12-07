@@ -3,7 +3,9 @@ import {
   newId,
   type PluginFieldValue,
   type SshAuthMethod,
+  type SshHostKeySource,
   type SshHostKeySummary,
+  type SshHostStatus,
   type SshHostSummary,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
@@ -27,8 +29,8 @@ import type { Clock } from '../infra/clock.js';
  *   only (command grants are independent of credentials);
  * - label / tags / notes / default_shell change → plain update.
  *
- * Broker / known-hosts / grants services land in later phases; Phase 1 wires
- * `dropSessions` to a no-op in `start.ts`.
+ * Broker / known-hosts / grants services land in later phases; Phase 2 wires
+ * `dropSessions` to `SshBroker.disconnectHost` and `statusOf` to the live session map.
  */
 
 // --- rows -------------------------------------------------------------------------
@@ -100,6 +102,30 @@ interface SshHostSqlRow {
 interface SshKnownHostSqlRow {
   key_type: string;
   fingerprint_sha256: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Full `ssh_known_hosts` row (including the base64 key blob); core-internal only. */
+export interface SshKnownHostKeyRow {
+  hostId: string;
+  hostPortKey: string;
+  keyType: string;
+  fingerprintSha256: string;
+  /** base64 key blob; never leaves core (no RPC / log / event). */
+  publicKey: string;
+  source: SshHostKeySource;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface SshKnownHostFullSqlRow {
+  host_id: string;
+  host_port_key: string;
+  key_type: string;
+  fingerprint_sha256: string;
+  public_key: string;
   source: string;
   created_at: number;
   updated_at: number;
@@ -243,6 +269,87 @@ export class SshHostsStore {
     }));
   }
 
+  /**
+   * Trusted rows of ONE `(hostId, hostPortKey)` — the matching scope of design §4.4
+   * ("连接某一跳时，只看该跳 host_id + 当前 host_port_key 的行"). Includes the key
+   * blob because `SshKnownHostsService.verify` compares fingerprints inside core.
+   */
+  async keysForAddress(hostId: string, hostPortKey: string): Promise<SshKnownHostKeyRow[]> {
+    const rows = (await this.#db
+      .prepare(
+        `select host_id, host_port_key, key_type, fingerprint_sha256, public_key, source,
+                created_at, updated_at
+           from ssh_known_hosts
+          where host_id = ? and host_port_key = ?
+          order by key_type asc`,
+      )
+      .all(hostId, hostPortKey)) as SshKnownHostFullSqlRow[];
+    return rows.map((row) => ({
+      hostId: row.host_id,
+      hostPortKey: row.host_port_key,
+      keyType: row.key_type,
+      fingerprintSha256: row.fingerprint_sha256,
+      publicKey: row.public_key,
+      source: row.source as SshHostKeySource,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  /**
+   * `user_pin`: upsert the presented `(host_id, host_port_key, key_type)` row while
+   * keeping other key types of the same address (multi-algorithm pinning, §6.3 rule 3).
+   * `created_at` stays the first-seen time.
+   */
+  async upsertKey(row: {
+    hostId: string;
+    hostPortKey: string;
+    keyType: string;
+    fingerprintSha256: string;
+    publicKey: string;
+    source: SshHostKeySource;
+    now: number;
+  }): Promise<void> {
+    await this.#db
+      .prepare(
+        `insert into ssh_known_hosts
+           (host_id, host_port_key, key_type, fingerprint_sha256, public_key, source,
+            created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict(host_id, host_port_key, key_type) do update set
+           fingerprint_sha256 = excluded.fingerprint_sha256,
+           public_key = excluded.public_key,
+           source = excluded.source,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        row.hostId,
+        row.hostPortKey,
+        row.keyType,
+        row.fingerprintSha256,
+        row.publicKey,
+        row.source,
+        row.now,
+        row.now,
+      );
+  }
+
+  /** Drops every pinned key type of one address (`user_replaced` / identity change). */
+  async deleteKeysForAddress(hostId: string, hostPortKey: string): Promise<void> {
+    await this.#db
+      .prepare('delete from ssh_known_hosts where host_id = ? and host_port_key = ?')
+      .run(hostId, hostPortKey);
+  }
+
+  /** Marks the live host verified (only the settings-page trust flow calls this). */
+  async setVerifiedAt(hostId: string, at: number): Promise<void> {
+    await this.#db
+      .prepare(
+        'update ssh_hosts set verified_at = ?, updated_at = ? where id = ? and deleted_at is null',
+      )
+      .run(at, at, hostId);
+  }
+
   async deleteBindings(hostId: string): Promise<void> {
     await this.#db.prepare('delete from ssh_host_bots where host_id = ?').run(hostId);
   }
@@ -375,7 +482,17 @@ export function normalizeSshHostInput(
   if (hostValue === undefined || hostValue.trim() === '') {
     throw new AppError('INVALID_INPUT', '请填写主机地址');
   }
-  const host = hostValue.trim();
+  let host = hostValue.trim();
+  // IPv6 literal without brackets is the canonical storage form (the broker hands it to
+  // net.connect as-is; `hostPortKey` re-brackets it for known_hosts). Strip a MATCHED
+  // pair of brackets; a lone bracket is a typo and is refused.
+  if (host.startsWith('[') || host.endsWith(']')) {
+    if (!(host.startsWith('[') && host.endsWith(']'))) {
+      throw new AppError('INVALID_INPUT', 'IPv6 地址的方括号必须成对出现');
+    }
+    host = host.slice(1, -1);
+    if (host.length === 0) throw new AppError('INVALID_INPUT', '请填写主机地址');
+  }
   if (host.length > 255) throw new AppError('INVALID_INPUT', '主机地址过长（最多 255 个字符）');
   if (/\s/.test(host)) {
     throw new AppError('INVALID_INPUT', '主机地址不能包含空白或换行');
@@ -459,10 +576,16 @@ export interface SshHostsServiceDeps {
   db: Database;
   clock: Clock;
   /**
-   * Disconnects every session of one host. Phase 1 wires a no-op (nothing to disconnect
-   * yet); Phase 2 wires `SshBroker.disconnectHost` here and adds a spy test.
+   * Disconnects every session of one host (all Bots). Phase 2 wires
+   * `SshBroker.disconnectHost`; awaited so an update never lands while the old
+   * connection is still alive.
    */
-  dropSessions: (hostId: string) => void;
+  dropSessions: (hostId: string) => Promise<void>;
+  /**
+   * Live status for `ssh.hosts.list` (`SshBroker.statusOf`). Defaults to
+   * `disconnected` when no broker is assembled (Phase 1 / disabled hosts).
+   */
+  statusOf?: ((hostId: string) => SshHostStatus) | undefined;
 }
 
 export interface SshHostInstanceContext {
@@ -477,10 +600,28 @@ export interface SshHostInstanceContext {
 export class SshHostsService {
   readonly #deps: SshHostsServiceDeps;
   readonly #store: SshHostsStore;
+  /**
+   * In-memory connection generation per host (not persisted): bumped on every change
+   * that invalidates in-flight connects / live sessions (identity, credentials, delete).
+   * The broker captures it before connecting and re-checks after the handshake, closing
+   * the window where a session was established with a credential / address that was
+   * changed while the connect was in flight.
+   */
+  readonly #revisions = new Map<string, number>();
 
   constructor(deps: SshHostsServiceDeps) {
     this.#deps = deps;
     this.#store = new SshHostsStore(deps.db);
+  }
+
+  /** Connection generation of one host; 0 when never invalidated in this process. */
+  revisionOf(hostId: string): number {
+    return this.#revisions.get(hostId) ?? 0;
+  }
+
+  /** Invalidates in-flight connects of this host (see `revisionOf`). */
+  bumpRevision(hostId: string): void {
+    this.#revisions.set(hostId, this.revisionOf(hostId) + 1);
   }
 
   /** Create the host behind a NEW `ssh-host` instance (no network, verified_at NULL). */
@@ -529,7 +670,10 @@ export class SshHostsService {
     // only if the row still differs — so tear down first, then write.
     if (cleanup.deleteKnownHosts) await this.#store.deleteKeys(current.id);
     if (cleanup.revokeGrants) await this.#store.revokeGrants(current.id, now);
-    if (cleanup.dropSessions) this.#deps.dropSessions(current.id);
+    if (cleanup.dropSessions) {
+      this.bumpRevision(current.id);
+      await this.#deps.dropSessions(current.id);
+    }
     await this.#store.update(current.id, {
       ...next,
       verifiedAt: cleanup.clearVerified ? null : current.verifiedAt,
@@ -550,8 +694,27 @@ export class SshHostsService {
     await this.#store.deleteBindings(current.id);
     await this.#store.revokeGrants(current.id, now);
     await this.#store.deleteKeys(current.id);
-    this.#deps.dropSessions(current.id);
+    this.bumpRevision(current.id);
+    await this.#deps.dropSessions(current.id);
     await this.#store.softDelete(current.id, now);
+  }
+
+  /**
+   * D152 update-race closeout: called by the instance service AFTER this round's new
+   * secrets were written and `clearSecrets` removed. `updateFromInstance` ran before
+   * the secret write, so an in-flight connect could still authenticate with the OLD
+   * credential; bump the generation and drop sessions again. No-op for missing hosts.
+   */
+  async invalidateForInstance(instanceId: string): Promise<void> {
+    const current = await this.#store.getByInstance(instanceId);
+    if (current === null) return;
+    this.bumpRevision(current.id);
+    await this.#deps.dropSessions(current.id);
+  }
+
+  /** One live host by row id (broker / known-hosts re-checks); null = soft-deleted. */
+  async get(id: string): Promise<SshHostRow | null> {
+    return await this.#store.getLive(id);
   }
 
   /** Live host inventory in `ssh.hosts.list` shape (oldest first, keys without public_key). */
@@ -570,8 +733,8 @@ export class SshHostsService {
         tags: row.tags,
         notes: row.notes,
         verifiedAt: row.verifiedAt,
-        // Phase 1 has no broker: every host is disconnected by definition.
-        status: 'disconnected' as const,
+        // Live session status from the broker (Phase 2); `disconnected` without one.
+        status: this.#deps.statusOf?.(row.id) ?? ('disconnected' as const),
         keys: await this.#store.listKeys(row.id),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

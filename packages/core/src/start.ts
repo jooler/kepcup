@@ -254,6 +254,8 @@ import {
   createSshMaterializer,
 } from './plugins/materializers/ssh.js';
 import { SshHostsService } from './domain/ssh-hosts.js';
+import { SshBroker } from './ssh/broker.js';
+import { SshKnownHostsService } from './ssh/known-hosts.js';
 import { PluginStore } from './plugins/store.js';
 import { AppToolGrants } from './apps/grants.js';
 import { GitRemoteGrants } from './permissions/git-remote-grants.js';
@@ -608,9 +610,10 @@ export interface CoreServicesOptions {
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
   /**
-   * D152 SSH 运维（桌面 only）：装配 `SshHostsService` 与 `ssh-host` 实例 materializer，
-   * 开放 `ssh.hosts.list`。缺省 false = fail closed：headless server / team server /
-   * 测试宿主不启用（实例 create / update 与 RPC 均报 SSH_UNSUPPORTED_HOST）。
+   * D152 SSH 运维（桌面 only）：装配 `SshHostsService` / `SshKnownHostsService` /
+   * `SshBroker` 与 `ssh-host` 实例 materializer，开放主机列表、测试连接与 host key
+   * 信任 RPC。缺省 false = fail closed：headless server / team server / 测试宿主不启用
+   * （实例 create / update 与 `ssh.hosts.*` 均报 SSH_UNSUPPORTED_HOST）。
    * `process-entry.ts`（Electron 桌面 core）显式传 true。
    */
   sshOps?: boolean | undefined;
@@ -788,6 +791,13 @@ export interface CoreServices {
    * 恒 null：`ssh.hosts.*` 与实例创建 / 编辑报 SSH_UNSUPPORTED_HOST（fail closed）。
    */
   sshHosts: SshHostsService | null;
+  /**
+   * D152 SSH 连接 broker（桌面装配，`sshOps: true`）：探测 / 建连 / 复用 / 执行。
+   * headless / team / 测试宿主恒 null（RPC 报 SSH_UNSUPPORTED_HOST）。
+   */
+  sshBroker: SshBroker | null;
+  /** D152 host key 信任（pin / 校验 / 替换）；与 `sshBroker` 同生命周期。 */
+  sshKnownHosts: SshKnownHostsService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
   handover: HandoverHost | null;
   /**
@@ -1192,6 +1202,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     mail: null,
     im: null,
     sshHosts: null,
+    sshBroker: null,
+    sshKnownHosts: null,
     handover: null,
     settingsCatalog: null,
     scheduler: null,
@@ -1276,6 +1288,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         services.im?.stop();
       } catch {
         // Session already gone.
+      }
+      // D152：应用退出销毁所有 SSH client / channel（在 DB 关闭之前）。
+      try {
+        await services.sshBroker?.disconnectAll();
+      } catch {
+        // Connections may already be gone.
       }
       envDoctorTimerRef.timer?.unref?.();
       if (envDoctorTimerRef.timer) clearInterval(envDoctorTimerRef.timer);
@@ -3584,18 +3602,56 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // IM materializer 落地（实例 = IM 账号）+ 启动对账（同 mail 的 DEV-065 纪律）。
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
     await reconcileImInstanceRows(pluginInstances, im, logger);
-    // D152 SSH 运维（Phase 1：库存 + 实例 materializer；建连 / 审批 / 工具在后续阶段）。
-    // 桌面装配显式传 `sshOps: true`；headless / team 不传 → fail-closed stub，避免
-    // 静默落实例（创建 / 编辑与 `ssh.hosts.list` 均报 SSH_UNSUPPORTED_HOST）。
+    // D152 SSH 运维（Phase 2：库存 + materializer + broker / known hosts；审批 / 工具 /
+    // 围栏在 Phase 3）。桌面装配显式传 `sshOps: true`；headless / team 不传 →
+    // fail-closed stub，避免静默落实例（创建 / 编辑与 `ssh.hosts.*` 均报
+    // SSH_UNSUPPORTED_HOST）。
     if (options.sshOps === true) {
+      // Broker 与 known hosts 互相引用：known hosts 的 trust 要重新探测（broker），
+      // broker 的 hostVerifier / 断会话要 known hosts / hosts 的 store。用 `let` +
+      // 闭包断开构造环（两者都只在真正调用时解引用）。
+      let sshBrokerRef: SshBroker | null = null;
       const sshHosts = new SshHostsService({
         db: mainDb,
         clock,
-        // Phase 2 接 broker 的按主机断会话；Phase 1 没有会话可断。
-        dropSessions: () => {},
+        dropSessions: async (hostId) => {
+          await sshBrokerRef?.disconnectHost(hostId);
+        },
+        statusOf: (hostId) => sshBrokerRef?.statusOf(hostId) ?? 'disconnected',
+      });
+      const sshKnownHosts = new SshKnownHostsService({
+        db: mainDb,
+        clock,
+        hosts: sshHosts,
+        audit,
+        probePresentedKey: async (hostId) => {
+          if (sshBrokerRef === null) {
+            throw new AppError('SSH_CONNECT_FAILED', 'SSH 运维尚未就绪');
+          }
+          return await sshBrokerRef.probePresentedKey(hostId);
+        },
+        // 信任 / 替换后旧会话不再可信（同 host key 的信任根变了）。
+        dropSessions: async (hostId) => {
+          await sshBrokerRef?.disconnectHost(hostId);
+        },
+      });
+      sshBrokerRef = new SshBroker({
+        hosts: sshHosts,
+        knownHosts: sshKnownHosts,
+        secrets,
+        instances: pluginInstances,
+        clock,
+        logger,
+        timers: options.timers ?? realTimerScheduler,
+        events: {
+          emit: (name, payload) => events.emit(name, payload),
+        },
+        audit,
       });
       pluginInstances.registerMaterializer('ssh-host', createSshMaterializer(sshHosts));
       services.sshHosts = sshHosts;
+      services.sshKnownHosts = sshKnownHosts;
+      services.sshBroker = sshBrokerRef;
     } else {
       pluginInstances.registerMaterializer('ssh-host', createDisabledSshMaterializer());
     }

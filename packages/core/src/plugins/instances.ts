@@ -360,6 +360,14 @@ export interface InstanceMaterializer {
   create(ctx: InstanceMaterializerContext): Promise<{ title?: string }>;
   /** Update domain data after an edit; may return a new title. */
   update(ctx: InstanceMaterializerContext): Promise<{ title?: string }>;
+  /**
+   * D152: runs AFTER this round's new secrets were written and explicit `clearSecrets`
+   * removed, but BEFORE the instance row commit. `update()` runs before the secret
+   * write (a materializer failure must leave secrets untouched), so a kind that keeps
+   * live connections (ssh-host) uses this hook to invalidate sessions that could have
+   * authenticated with the previous credential. Missing hook = no post-secret work.
+   */
+  afterSecretsWritten?(ctx: InstanceMaterializerContext): Promise<void>;
   /** Tear domain data down; MUST be idempotent (missing domain rows = success). */
   remove(ctx: {
     pluginId: string;
@@ -574,8 +582,9 @@ export class PluginInstanceService {
     const merged = { ...this.#storedValues(instance), ...split.nonSensitive };
     const now = this.#deps.clock.now();
     let title = instance.title;
+    let materializerCtx: InstanceMaterializerContext | null = null;
     if (materializer !== undefined) {
-      const result = await materializer.update({
+      materializerCtx = {
         pluginId: instance.pluginId,
         instanceId: instance.id,
         kind: instance.kind,
@@ -596,7 +605,8 @@ export class PluginInstanceService {
                 pluginInstanceSecretName(instance.pluginId, instance.id, key),
               ),
         clearedSecrets: clearSecrets,
-      });
+      };
+      const result = await materializer.update(materializerCtx);
       if (result.title !== undefined) title = result.title;
     }
     // D152: only after the materializer accepted the edit — write this round's new
@@ -607,6 +617,11 @@ export class PluginInstanceService {
       await this.#deps.secrets.removeValue(
         pluginInstanceSecretName(instance.pluginId, instance.id, key),
       );
+    }
+    // D152 update-race closeout: the hook sees the NEW secrets already in place, so a
+    // connection established with the previous credential can be invalidated here.
+    if (materializer?.afterSecretsWritten !== undefined && materializerCtx !== null) {
+      await materializer.afterSecretsWritten(materializerCtx);
     }
     await this.#deps.store.update(id, {
       ...(title !== instance.title ? { title } : {}),

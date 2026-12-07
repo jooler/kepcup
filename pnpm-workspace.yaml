@@ -15,6 +15,15 @@ packages:
 overrides:
   undici: 8.12.4
 
+# D152 Phase 2C：cpu-features 是 ssh2 的 optionalDependency（native crypto binding，
+# 纯性能优化）。留在依赖图里时 electron-builder 的 npmRebuild（@electron/rebuild）
+# 会对它跑 node-gyp，而 allowBuilds:false 不生成 buildcheck.gypi，导致所有平台
+# dist 失败。这里直接从依赖图排除：ssh2 自动回退纯 JS 实现，打包产物不再需要它。
+# （pnpm 11.22 不支持 overrides 的 "cpu-features:optional": "-" 移除写法——
+# ERR_PNPM_INVALID_SELECTOR；ignoredOptionalDependencies 是受支持的等价机制。）
+ignoredOptionalDependencies:
+  - cpu-features
+
 allowBuilds:
   electron: true
   esbuild: true
@@ -31,6 +40,11 @@ allowBuilds:
   # P13: transitive of electron-builder — its postinstall prepares Squirrel.
   # Windows installers, which we don't use (NSIS); explicitly not built.
   electron-winstaller: false
+  # D152 SSH 运维：ssh2 纯 JS 路径可用，cpu-features 已从依赖图排除（见上方
+  # ignoredOptionalDependencies），electron-builder 不会重建它。ssh2 自身的 install
+  # 脚本只尝试构建可选的 native crypto binding，不构建即走纯 JS（Electron 打包
+  # 无需为它做 ABI / asarUnpack）。
+  ssh2: false
 
 minimumReleaseAgeExclude:
   - '@typescript-eslint/eslint-plugin@8.71.0'
