@@ -64,8 +64,13 @@ export type PluginContributionKind = z.infer<typeof pluginContributionKindSchema
  */
 export const PLUGIN_FIELD_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-/** Instantiable capability kinds a pure-instance manifest may declare. */
-export const PLUGIN_INSTANCE_KINDS = ['mail', 'mcp', 'im', 'capability-model'] as const;
+/**
+ * Instantiable capability kinds a pure-instance manifest may declare.
+ *
+ * D152（docs/design/65-ssh-ops.md §5.2）追加 `'ssh-host'`：SSH 主机是插件实例，字段由
+ * core 的 `ssh-host` kind 适配器内置（清单不声明实例字段），执行留在宿主内核。
+ */
+export const PLUGIN_INSTANCE_KINDS = ['mail', 'mcp', 'im', 'capability-model', 'ssh-host'] as const;
 export const pluginInstanceKindSchema = z.enum(PLUGIN_INSTANCE_KINDS);
 export type PluginInstanceKind = z.infer<typeof pluginInstanceKindSchema>;
 export const PLUGIN_MAX_INSTANCES = 4;
@@ -151,9 +156,13 @@ export function isPluginIconDataUri(value: unknown): value is string {
 
 /** One form value: MCPB user_config, plugin config and instance fields all use this union. */
 export const pluginFieldValueSchema = z.union([
-  z.string().max(10_000),
+  // D152：标量字符串上限提到 64 KiB——实例字段新增的 `maxLength` 上限同值，SSH 私钥
+  // （32768 字符）这类长文本要能通过 `plugins.instances.*` 的 RPC 输入校验。字段级有效
+  // 上限仍是 `field.maxLength ?? 10000`，由 core 的 checkScalar 执行；这里只放宽传输层。
+  z.string().max(65_536),
   z.number(),
   z.boolean(),
+  // 数组元素保持 10 KiB（本次没有多值长字段；放宽会扩大所有数组值的输入面）。
   z.array(z.string().max(10_000)).max(100),
 ]);
 export type PluginFieldValue = z.infer<typeof pluginFieldValueSchema>;
@@ -174,6 +183,22 @@ export const pluginFieldSchema = z.strictObject({
    *  + 末 4 位」，眼睛按钮切换明文；`sensitive: true` 时忽略（密码框永不回显值）。
    *  仅 `type: 'string'` 且 `multiple: false` 有效（其余组合 schema 直接拒绝）。 */
   masked: z.boolean().default(false),
+  /**
+   * 字符串字段的固定取值集合（D152，65 号 §5.3）：表单渲染为下拉，core 的
+   * `checkScalar` 校验成员资格。非空、≤32 项、每项 1..100 字符；仅 `type: 'string'`
+   * 有效（其余组合 schema 直接拒绝）。
+   */
+  options: z.array(z.string().min(1).max(100)).min(1).max(32).optional(),
+  /**
+   * 字符串字段的字符上限（D152，65 号 §5.3）：整数 1..65536，缺省 10000。
+   * 仅 `type: 'string'` 有效；core 的 `checkScalar` 按 `maxLength ?? 10000` 执行。
+   */
+  maxLength: z.number().int().min(1).max(65_536).optional(),
+  /**
+   * 字符串字段多行输入（D152）：表单渲染为 textarea（敏感私钥 / passphrase 用）。
+   * 仅 `type: 'string'` 且 `multiple: false` 有效（与 `masked` 同一条组合规则）。
+   */
+  multiline: z.boolean().optional(),
   /** 命令环境注入（v1 仅 `config.fields` 语义有效）：声明后该字段的值在 Bot 任务命令
    *  里以同名环境变量出现——非敏感取 config_json，`sensitive: true` 从 secrets 解密；
    *  值同时登记进 secrets redact 名单（模型上下文只有 `$VAR` 字面量，回显被打码）。
@@ -198,6 +223,38 @@ export const pluginFieldSchema = z.strictObject({
       code: z.ZodIssueCode.custom,
       path: ['masked'],
       message: 'masked requires type "string" and multiple: false',
+    });
+  }
+  // D152：表单约束只对字符串字段有意义——其它类型上的声明是清单笔误，整份拒绝
+  // （fail closed；不静默忽略，避免作者以为约束生效）。
+  if (field.options !== undefined && field.type !== 'string') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['options'],
+      message: 'options requires type "string"',
+    });
+  }
+  if (field.maxLength !== undefined && field.type !== 'string') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['maxLength'],
+      message: 'maxLength requires type "string"',
+    });
+  }
+  if (field.multiline !== undefined && (field.type !== 'string' || field.multiple)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['multiline'],
+      message: 'multiline requires type "string" and multiple: false',
+    });
+  }
+  // 数组元素传输上限是 10 KiB（pluginFieldValueSchema），多值字段声明更大的 maxLength
+  // 只会产生永远收不到合法值的字段——在清单层直接拒绝（fail closed）。
+  if (field.multiple && field.maxLength !== undefined && field.maxLength > 10_000) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['maxLength'],
+      message: 'maxLength above 10000 requires multiple: false (array element cap is 10000)',
     });
   }
 });
@@ -235,6 +292,12 @@ export const pluginFieldSummarySchema = z.strictObject({
   description: z.string().optional(),
   sensitive: z.boolean().optional(),
   masked: z.boolean().optional(),
+  /** D152：string 字段的下拉选项（表单渲染 + 成员校验）。 */
+  options: z.array(z.string().min(1).max(100)).min(1).max(32).optional(),
+  /** D152：string 字段的字符上限（缺省 = 10000，由 core checkScalar 执行）。 */
+  maxLength: z.number().int().min(1).max(65_536).optional(),
+  /** D152：string 字段多行输入（textarea）。 */
+  multiline: z.boolean().optional(),
   env: z.string().optional(),
   multiple: z.boolean().optional(),
   /** number 字段的表单预约束（D105 P4）：数值本身无文案面，随安全投影携带。 */
@@ -252,6 +315,9 @@ export function pluginFieldSummaryOf(field: PluginField): PluginFieldSummary {
     ...(field.description !== '' ? { description: field.description } : {}),
     ...(field.sensitive ? { sensitive: true } : {}),
     ...(field.masked ? { masked: true } : {}),
+    ...(field.options !== undefined ? { options: field.options } : {}),
+    ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
+    ...(field.multiline ? { multiline: true } : {}),
     ...(field.env !== undefined ? { env: field.env } : {}),
     ...(field.multiple ? { multiple: true } : {}),
     ...(field.min !== undefined ? { min: field.min } : {}),

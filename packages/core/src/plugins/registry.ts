@@ -2226,6 +2226,8 @@ export class PluginRegistry {
         mcp: instanceRowCounts.mcp,
         // D107：im 账号全部挂实例，行数即活跃账号数（无遗留账号口径要处理）。
         im: instanceRowCounts.im,
+        // Phase 1 改为 instanceRowCounts.ssh
+        ssh: 0,
       },
       providesInstances: manifest?.instances ?? [],
       id: row.id,

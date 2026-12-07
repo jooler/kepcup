@@ -299,6 +299,22 @@ import {
   pluginsRuntimeRestartInputSchema,
 } from '../domain/plugins.js';
 import {
+  sshBotHostsListInputSchema,
+  sshBotHostsListOutputSchema,
+  sshBotHostsSetInputSchema,
+  sshGrantRevokeInputSchema,
+  sshGrantsListInputSchema,
+  sshGrantsListOutputSchema,
+  sshHostListKeysInputSchema,
+  sshHostListKeysOutputSchema,
+  sshHostReplaceKeyInputSchema,
+  sshHostSetJumpsInputSchema,
+  sshHostTestInputSchema,
+  sshHostTestOutputSchema,
+  sshHostsListOutputSchema,
+  sshHostTrustKeyInputSchema,
+} from '../domain/ssh.js';
+import {
   pairingOfferSchema,
   pairedDeviceSchema,
   pendingPairingRequestSchema,
@@ -4037,6 +4053,24 @@ export const rpcMethodSchemas = {
   // D125 P2：执行型插件运行时状态（状态机 + 最近调用历史）与进程重启。
   'plugins.runtime.list': { input: voidInput, output: pluginsRuntimeListOutputSchema },
   'plugins.runtime.restart': { input: pluginsRuntimeRestartInputSchema, output: okOutput },
+
+  // --- SSH 运维（D152，docs/design/65-ssh-ops.md §5.2 / §6.3 / §9）-------------
+  // 主机库存 / 测试连接 / host key 信任（只在设置页发生）/ 跳板链 / Bot 绑定 / 授权。
+  // 所有输入都不携带密钥或 publicKey——凭据只在 SecretsService，host key 由 core 重新
+  // 探测后自己落库（`sshHostTrustKeyInputSchema` 注释）。
+  'ssh.hosts.list': { input: voidInput, output: sshHostsListOutputSchema },
+  'ssh.hosts.test': { input: sshHostTestInputSchema, output: sshHostTestOutputSchema },
+  'ssh.hosts.trustKey': { input: sshHostTrustKeyInputSchema, output: okOutput },
+  'ssh.hosts.replaceKey': { input: sshHostReplaceKeyInputSchema, output: okOutput },
+  'ssh.hosts.listKeys': {
+    input: sshHostListKeysInputSchema,
+    output: sshHostListKeysOutputSchema,
+  },
+  'ssh.hosts.setJumps': { input: sshHostSetJumpsInputSchema, output: okOutput },
+  'ssh.botHosts.list': { input: sshBotHostsListInputSchema, output: sshBotHostsListOutputSchema },
+  'ssh.botHosts.set': { input: sshBotHostsSetInputSchema, output: okOutput },
+  'ssh.grants.list': { input: sshGrantsListInputSchema, output: sshGrantsListOutputSchema },
+  'ssh.grants.revoke': { input: sshGrantRevokeInputSchema, output: okOutput },
 } as const;
 
 export type RpcMethodName = keyof typeof rpcMethodSchemas;
@@ -4494,6 +4528,17 @@ export const APP_METHODS = [
   'plugins.instances.update',
   'plugins.instances.delete',
   'plugins.setBotPlugins',
+  // D152：SSH 运维（主机 / host key / 跳板 / Bot 绑定 / 命令级授权）。
+  'ssh.hosts.list',
+  'ssh.hosts.test',
+  'ssh.hosts.trustKey',
+  'ssh.hosts.replaceKey',
+  'ssh.hosts.listKeys',
+  'ssh.hosts.setJumps',
+  'ssh.botHosts.list',
+  'ssh.botHosts.set',
+  'ssh.grants.list',
+  'ssh.grants.revoke',
 ] as const satisfies readonly RpcMethodName[];
 
 export const APP_RPC_METHODS: readonly RpcMethodName[] = APP_METHODS;

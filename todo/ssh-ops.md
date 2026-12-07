@@ -1,7 +1,7 @@
 # SSH 运维实施计划（D152）
 
 > 设计：[docs/design/65-ssh-ops.md](../docs/design/65-ssh-ops.md)（已定稿，实施以它为准）
-> 状态：**待开始（2026-12-07）** · 范围：P0 + P1；P2 不在本次
+> 状态：**进行中（2026-12-07，Phase 0 完成）** · 范围：P0 + P1；P2 不在本次
 > 分支：从当前基线新建 `feat/ssh-ops`；阶段提交，不 push
 > 执行方式：编码主代理只调度、不写代码；每阶段「编码子代理 → 独立审查 → 修正 → 阶段提交」循环
 
@@ -439,7 +439,7 @@ pnpm --filter @kepcup/desktop test
 
 | 日期 | 阶段 | 结果 / 决策 |
 |---|---|---|
-| — | — | — |
+| 2026-12-07 | Phase 0 | shared 契约 + schema 0091 落地（commit `feat(ssh): D152 契约与 schema（0091）`）。决策：① `pluginFieldValueSchema` 标量字符串上限 10k→64k（字段级仍 `maxLength ?? 10k`，Phase 1 在 `checkScalar` 落地）；② `ssh.hosts.trustKey/replaceKey` 只收 `keyType + fingerprintSha256`，core 重新探测后自行落库，**不接收 publicKey**（信任根不能来自渲染层）；③ `SSH_MAX_JUMP_DEPTH=4` = 跳板主机数（不含最终主机）；④ `sshExecApprovalPayload` 的 `chain`/`durations` 必填、`cwd` 绝对 POSIX、19 个稳定错误码枚举；⑤ PG main 版本 3，CHECK 用显式 `DROP/ADD CONSTRAINT`（`approvals_kind_check` / `plugin_instances_kind_check`）；⑥ team/headless 事件 `ssh.host_status=none`、10 个 `ssh.*` RPC `denyExtension`（私有仓提交；错误码为 `FORBIDDEN`，P2 开放 team 时再对齐 `SSH_UNSUPPORTED_HOST`）；⑦ `instanceCounts.ssh` 暂为 0，Phase 1 接 live 计数。验收：shared 731 tests、schema generate/check/parity/frozen（含 PG 真库）、core typecheck、迁移+集成 171 tests 全绿；审查两轮无 P0/P1。 |
 
 ## 6. 交接检查
 

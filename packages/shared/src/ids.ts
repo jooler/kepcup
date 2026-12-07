@@ -79,6 +79,10 @@ export const ID_PREFIXES = {
   bcol: 'bcol_',
   /** 插件实例（D105，main.db plugin_instances）。 */
   pli: 'pli_',
+  /** SSH 主机（D152，main.db ssh_hosts）。 */
+  ssh: 'ssh_',
+  /** SSH 命令级持续授权（D152，main.db ssh_host_grants）。 */
+  sshg: 'sshg_',
   /** AI 生成内容举报（main.db report_outbox，todo/ai-content-reporting.md §5.2）。 */
   rep: 'rep_',
   /** 条件触发器（D146，main.db triggers）。 */

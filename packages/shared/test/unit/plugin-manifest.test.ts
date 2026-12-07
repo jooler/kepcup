@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PLUGIN_FORMAT_VERSION,
+  PLUGIN_INSTANCE_KINDS,
   PLUGIN_MANIFEST_MAX_BYTES,
   PLUGIN_MCP_KEY_PATTERN,
   PLUGIN_MAX_CONNECTORS,
@@ -18,6 +19,7 @@ import {
   pluginCapabilitySummaryFromCategories,
   pluginFieldSchema,
   pluginFieldSummaryOf,
+  pluginFieldValueSchema,
   capabilityFactsOf,
   pluginIdSchema,
   pluginManifestSchema,
@@ -1291,5 +1293,84 @@ describe('im contribution (D107, 54 号文档 §2)', () => {
 
   it('counts im in capability facts / market fallback', () => {
     expect(pluginCapabilitySummaryFromCategories(['im'])).toBe('提供即时通讯能力');
+  });
+});
+
+describe('ssh-host field extensions (D152, docs/design/65-ssh-ops.md §5.2)', () => {
+  it('accepts ssh-host as a pure-instance kind', () => {
+    expect(PLUGIN_INSTANCE_KINDS).toContain('ssh-host');
+    const manifest = parse({
+      format_version: 1,
+      id: 'io.kepcup/ssh-ops',
+      name: 'SSH 运维',
+      version: '0.1.0',
+      usage: '到扩展中心 → 已安装 → SSH 运维添加主机并确认指纹。',
+      instances: ['ssh-host'],
+    });
+    expect(manifest.instances).toEqual(['ssh-host']);
+  });
+
+  it('accepts options / maxLength / multiline on string fields and passes them to the summary', () => {
+    const select = pluginFieldSchema.parse({
+      key: 'auth_method',
+      type: 'string',
+      title: '认证方式',
+      options: ['private_key', 'password'],
+      maxLength: 20,
+    });
+    expect(pluginFieldSummaryOf(select)).toMatchObject({
+      options: ['private_key', 'password'],
+      maxLength: 20,
+    });
+    // multiline: false 与缺省同义，不进 summary（只投影 true）。
+    expect(pluginFieldSummaryOf(select).multiline).toBeUndefined();
+
+    const privateKey = pluginFieldSchema.parse({
+      key: 'private_key',
+      type: 'string',
+      title: '私钥',
+      sensitive: true,
+      multiline: true,
+      maxLength: 32_768,
+    });
+    const summary = pluginFieldSummaryOf(privateKey);
+    expect(summary).toMatchObject({ multiline: true, sensitive: true, maxLength: 32_768 });
+    expect('default' in summary).toBe(false);
+  });
+
+  it('rejects invalid options / maxLength / multiline combinations (fail closed)', () => {
+    const field = (overrides: Record<string, unknown>) =>
+      pluginFieldSchema.safeParse({ key: 'a', type: 'string', title: 'A', ...overrides });
+    // options：非空、≤32 项、每项 1..100 字符。
+    expect(field({ options: [] }).success).toBe(false);
+    expect(field({ options: Array.from({ length: 33 }, (_, i) => `o${i}`) }).success).toBe(false);
+    expect(field({ options: ['x'.repeat(101)] }).success).toBe(false);
+    expect(field({ options: ['x'.repeat(100)] }).success).toBe(true);
+    // maxLength：整数 1..65536。
+    expect(field({ maxLength: 0 }).success).toBe(false);
+    expect(field({ maxLength: 65_537 }).success).toBe(false);
+    expect(field({ maxLength: 1.5 }).success).toBe(false);
+    expect(field({ maxLength: 65_536 }).success).toBe(true);
+    // 三个字段都只对 type: 'string' 有意义（multiline: false 出现在非 string 字段同样拒绝）。
+    expect(field({ type: 'number', multiline: true }).success).toBe(false);
+    expect(field({ type: 'number', multiline: false }).success).toBe(false);
+    expect(field({ type: 'number', options: ['a'] }).success).toBe(false);
+    expect(field({ type: 'number', maxLength: 10 }).success).toBe(false);
+    // multiline 与 multiple 互斥（镜像 masked 的组合规则）。
+    expect(field({ multiple: true, multiline: true }).success).toBe(false);
+    // 多值字段的数组元素传输上限是 10 KiB：maxLength 超过它永远收不到合法值。
+    expect(field({ multiple: true, maxLength: 20_000 }).success).toBe(false);
+    expect(field({ multiple: true, maxLength: 10_000 }).success).toBe(true);
+    expect(field({ maxLength: 20_000 }).success).toBe(true);
+  });
+
+  it('pluginFieldValueSchema accepts a 32 KiB private key but keeps the 64 KiB transport cap', () => {
+    // D152：标量字符串上限从 10 KiB 提到 64 KiB，32768 字符的私钥能过 RPC 输入校验；
+    // 字段级有效上限仍是 `field.maxLength ?? 10000`，由 core checkScalar 执行。
+    expect(pluginFieldValueSchema.safeParse('x'.repeat(32_768)).success).toBe(true);
+    expect(pluginFieldValueSchema.safeParse('x'.repeat(65_536)).success).toBe(true);
+    expect(pluginFieldValueSchema.safeParse('x'.repeat(65_537)).success).toBe(false);
+    // 数组元素仍是 10 KiB（本次没有多值长字段）。
+    expect(pluginFieldValueSchema.safeParse(['x'.repeat(10_001)]).success).toBe(false);
   });
 });

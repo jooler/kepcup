@@ -191,13 +191,13 @@ describe('plugin config & instances (D105 P1)', () => {
       plugins: Array<{
         id: string;
         providesInstances: string[];
-        instanceCounts: { mail: number; mcp: number };
+        instanceCounts: { mail: number; mcp: number; im: number; ssh: number };
         configFields: Array<{ key: string }>;
       }>;
     };
     const summary = list.plugins.find((entry) => entry.id === PLUGIN_ID)!;
     expect(summary.providesInstances).toEqual(['mcp']);
-    expect(summary.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0 });
+    expect(summary.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0, ssh: 0 });
     expect(summary.configFields).toHaveLength(2);
 
     // P4-M2：mcp 实例化落地——通用模版（无贡献）表单 = label + url；create 写出

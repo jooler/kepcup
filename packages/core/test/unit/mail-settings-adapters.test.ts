@@ -57,7 +57,7 @@ function mailPlugin(overrides: Partial<PluginSummary> = {}): PluginSummary {
     revoked: null,
     configFields: [],
     instanceFields: [],
-    instanceCounts: { mail: 2, mcp: 0 },
+    instanceCounts: { mail: 2, mcp: 0, im: 0, ssh: 0 },
     providesInstances: ['mail'],
     ...overrides,
   };

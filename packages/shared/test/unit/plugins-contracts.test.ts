@@ -63,7 +63,7 @@ const summary = {
   revoked: null,
   configFields: [{ key: 'defaultRepo', title: '默认仓库', type: 'string', required: false }],
   instanceFields: [],
-  instanceCounts: { mail: 0, mcp: 0, im: 0 },
+  instanceCounts: { mail: 0, mcp: 0, im: 0, ssh: 0 },
   providesInstances: [],
 };
 
@@ -170,6 +170,20 @@ describe('mcpServerSourceSchema union', () => {
 describe('payload round-trips', () => {
   it('pluginSummarySchema round-trips', () => {
     expect(pluginSummarySchema.parse(summary)).toEqual(summary);
+  });
+
+  it('pluginSummarySchema requires the ssh instance count (D152)', () => {
+    // 旧 4 键夹具（mail/mcp/im）缺 ssh：契约是必填，不做默认值兜底。
+    const legacyCounts = { mail: 0, mcp: 0, im: 0 };
+    expect(
+      pluginSummarySchema.safeParse({ ...summary, instanceCounts: legacyCounts }).success,
+    ).toBe(false);
+    expect(
+      pluginSummarySchema.safeParse({
+        ...summary,
+        instanceCounts: { ...legacyCounts, ssh: 1 },
+      }).success,
+    ).toBe(true);
   });
 
   it('pluginInspectOutputSchema round-trips', () => {

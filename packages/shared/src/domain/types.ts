@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SSH_COMMAND_MAX_CHARS, SSH_EXEC_MAX_TIMEOUT_MS } from '../constants.js';
 import { botKindSchema } from './bot-kind.js';
 import {
   getProviderTemplate,
@@ -2751,6 +2752,14 @@ export const approvalKindSchema = z.enum([
    * 冲突 / 拒绝则保留 worktree。**无人值守永不自动批准**（写用户主工作区）。
    */
   'worktree_apply',
+  /**
+   * SSH 远程执行 / 传文件（D152，docs/design/65-ssh-ops.md §9）：经宿主 broker 在用户
+   * 已授权主机上执行 command。`ssh_exec` 在 P0 产生卡，`ssh_sftp` 在 P0 只预留
+   * （P1 SFTP 才产生卡）——kind 先入枚举，避免 P1 再重建 `approvals.kind` CHECK。
+   * **无人值守永不自动批准**（core `NEVER_AUTO_DECIDED`）；payload 不含任何密钥材料。
+   */
+  'ssh_exec',
+  'ssh_sftp',
 ]);
 export type ApprovalKind = z.infer<typeof approvalKindSchema>;
 
@@ -2895,6 +2904,62 @@ export const computerControlApprovalPayloadSchema = z.object({
   durations: z.array(approvalDurationSchema).optional(),
 });
 export type ComputerControlApprovalPayload = z.infer<typeof computerControlApprovalPayloadSchema>;
+
+/**
+ * `ssh_exec` 审批 payload（D152，docs/design/65-ssh-ops.md §9.1）。
+ *
+ * 安全约束：
+ * - **不含任何密钥材料**（私钥 / 密码 / passphrase）——命令与主机元信息之外没有凭据字段；
+ * - `command` 在建卡前已过 secret 扫描（命中即 `SSH_SECRET_IN_COMMAND`，不建卡）；
+ * - `commandSha256` 是精确命令字符串的 SHA-256，`approvals.decide` 与执行前复检都用它；
+ * - `hostUpdatedAt` 用于决策后检测主机身份变更（与 live 行 `updated_at` 比对）；
+ * - `durations` 只允许 once / conversation / bot（没有「该主机任意 exec」档）；
+ * - `chain` 是 P1 跳板链（P0 恒空数组），展示完整链路而不进任何凭据。
+ */
+export const sshExecApprovalChainEntrySchema = z.strictObject({
+  hostId: z.string().min(1),
+  label: z.string().min(1).max(100),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().min(1).max(64),
+});
+export type SshExecApprovalChainEntry = z.infer<typeof sshExecApprovalChainEntrySchema>;
+
+export const sshExecApprovalPayloadSchema = z.strictObject({
+  hostId: z.string().min(1),
+  hostLabel: z.string().min(1).max(100),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().min(1).max(64),
+  /** 主机行 `updated_at`：决策后与 live 行比对，身份变了即不执行。 */
+  hostUpdatedAt: z.number(),
+  /** P1 跳板链（按 position 顺序）；**必填**，P0 core 显式传 []（不允许默认值掩盖链路）。 */
+  chain: z.array(sshExecApprovalChainEntrySchema),
+  /** 原样执行的命令（已过 secret 扫描）；上限 = `SSH_COMMAND_MAX_CHARS`（16 KiB）。 */
+  command: z.string().min(1).max(SSH_COMMAND_MAX_CHARS),
+  /** 精确命令字符串的 SHA-256（小写 hex）；grant 匹配与执行前复检用。 */
+  commandSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  reason: z.string().min(1).max(500),
+  /** 绝对 POSIX 路径（以 `/` 开头、无控制字符）；缺省 = 远程用户默认目录。 */
+  cwd: z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine((value) => value.startsWith('/'), {
+      message: 'cwd must be an absolute POSIX path',
+    })
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
+      message: 'cwd must not contain control characters',
+    })
+    .optional(),
+  timeoutMs: z.number().int().min(1_000).max(SSH_EXEC_MAX_TIMEOUT_MS).optional(),
+  /** 卡片可选的授权时长；**必填**，未过例行门时 core 显式传 ['once']。 */
+  durations: z.array(z.enum(['once', 'conversation', 'bot'])).min(1),
+  /** D140-3 污点期：强制逐次卡（无视已有 grant），卡上展示标记。 */
+  tainted: z.literal(true).optional(),
+  taintedSince: z.number().optional(),
+});
+export type SshExecApprovalPayload = z.infer<typeof sshExecApprovalPayloadSchema>;
 
 /** Payload of an `environment` approval (P06, docs/dev/phases/P06-environment.md). */
 export const environmentApprovalPayloadSchema = z.object({

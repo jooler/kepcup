@@ -805,7 +805,7 @@ describe('settings catalog host: settings_change and cards', () => {
       instanceFields: [
         { key: 'token', title: 'Token', type: 'string', required: true, sensitive: true },
       ],
-      instanceCounts: { mail: 0, mcp: 1, im: 0 },
+      instanceCounts: { mail: 0, mcp: 1, im: 0, ssh: 0 },
       providesInstances: ['mcp'],
     } as PluginSummary;
     const instance = {

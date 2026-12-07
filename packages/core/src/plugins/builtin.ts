@@ -279,8 +279,8 @@ export class BuiltinPlugins {
       const { manifest } = plugin;
       // D124 P4：实例供给声明与实例表单按清单派生（与 store 行的 `#summaryOf` 同一
       // 口径），能力模型类 builtin 插件（阿里云百炼 / 火山方舟）才能在渲染层出
-      // 「模型」管理入口（条目 + 账号实例）。instanceCounts 恒 0：该字段只覆盖
-      // mail / mcp / im 三类行数，且 builtin 目录是 dev / e2e 面，行数以实例列表为准。
+      // 「模型」管理入口（条目 + 账号实例）。instanceCounts 恒 0：该字段覆盖
+      // mail / mcp / im / ssh 四类行数，且 builtin 目录是 dev / e2e 面，行数以实例列表为准。
       const providesInstances = manifest.instances ?? [];
       const instanceFields = providesInstances.flatMap((kind) =>
         capabilityKindOf(kind).instanceFields(manifest).map(pluginFieldSummaryOf),
@@ -313,7 +313,7 @@ export class BuiltinPlugins {
         revoked: null,
         configFields: (manifest.config?.fields ?? []).map(pluginFieldSummaryOf),
         instanceFields,
-        instanceCounts: { mail: 0, mcp: 0, im: 0 },
+        instanceCounts: { mail: 0, mcp: 0, im: 0, ssh: 0 },
         providesInstances,
       };
     });
