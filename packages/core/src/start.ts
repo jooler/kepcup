@@ -2802,13 +2802,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       taint,
       publish: (event, payload) => events.emit(event as never, payload as never),
+      // D153 (设计 66 §7.5): a resolved setting card wakes a background turn —
+      // the user only sees what the bot sends via `send_message`, if anything.
       wake: async (input) =>
         orchestrator.deliverEventToBot(
           input.botId,
           input.conversationId,
           SETTING_CARD_RESOLVED_EVENT,
           input.text,
-          { internal: true, settingResolved: input.resolved },
+          { internal: true, background: true, settingResolved: input.resolved },
         ),
     });
     services.settingsCatalog = settingsCatalog;
@@ -3339,6 +3341,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             status: view.status,
             queueReason: view.queueReason,
             awaitingInput: view.awaitingInput,
+            // D153: the board is a user-facing surface — a background task must
+            // not count as running / queued there (board-service filters it).
+            background: view.background,
           })),
       },
       timeZone: workbenchTimeZone,
@@ -3562,8 +3567,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
     await reconcileImInstanceRows(pluginInstances, im, logger);
     // 2026-11-03（51 号文档 §15.8）：插件启用说明 + 激活变化通报。用户停手 30 秒后把
-    // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot：全部就绪时
-    // Bot 静默，有遗漏（没连账号 / 添加了账号没勾选绑定）时 Bot 主动提醒用户。
+    // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot。D153：这一轮
+    // 是后台事务（background）——全部就绪时直接结束，有遗漏（没连账号 / 添加了账号没勾选
+    // 绑定）时由 Bot 用 send_message 主动提醒用户。
     const pluginBotNotice = new PluginBotNotice({
       timers: options.timers ?? realTimerScheduler,
       logger,
@@ -3685,10 +3691,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           return null;
         }
       },
+      // D153: the notice starts a background transaction — the bot only speaks
+      // when a prerequisite is missing (`send_message`), never to report state.
       deliver: async ({ botId, conversationId, event, text }) => {
         if (servicesClosed.closed) return;
         await orchestrator.deliverEventToBot(botId, conversationId, event, text, {
           internal: true,
+          background: true,
         });
       },
     });
@@ -4186,7 +4195,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       });
     });
     // 安装通报是 Bot 内部事务（事件自带 internal 标记）：照常触发 Bot 续任务，
-    // 但不进用户可见对话。
+    // 但不进用户可见对话。D153：这一轮是后台事务（background）——需要用户操作时
+    // 由 Bot 用 send_message 主动说明。
     environment.setNotifier((botId, conversationId, event, text, opts) => {
       // System-approval / install callbacks can race stack.cleanup() (CI macOS
       // saw "database connection is not open" as an unhandled rejection after
@@ -4194,7 +4204,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // keep the delivery off the environment manager's own flow.
       if (servicesClosed.closed) return;
       void orchestrator
-        .deliverEventToBot(botId, conversationId, event, text, opts)
+        .deliverEventToBot(botId, conversationId, event, text, {
+          ...opts,
+          background: true,
+        })
         .catch((error) => {
           warnQuietly('environment notify failed', error);
         });
