@@ -97,6 +97,19 @@ async function vendorMcpFixture() {
   });
 }
 
+/** 第二个纯实例工具插件：只用来验证「配置某插件时不把其它插件列表压在表单上」。 */
+async function otherMcpFixture() {
+  return buildPluginFixture({
+    dir: await mkdtemp(path.join(tmpdir(), 'kepcup-e2e-mcp-other-')),
+    manifest: {
+      id: 'io.github.tester/mcp-other',
+      name: 'Other Tools',
+      instances: ['mcp'],
+      contributions: { skills: [], connectors: [], mcp: [], mail: [], im: [] },
+    },
+  });
+}
+
 async function openInstalledMcpFilter(page: Page): Promise<void> {
   await page.locator('[data-testid="extension-center-button"]').click();
   const dialog = page.locator('[data-testid="settings-page"]');
@@ -121,6 +134,14 @@ test('mcp plugin: card-managed instances, locked endpoint, header token, cascade
       sha256: fixture.sha256,
       userConfig: {},
     });
+    // 再装一个纯实例工具插件：多个 mcp 插件并存时，从某个插件卡进入配置仍只显示
+    // 该插件的表单，不能把其它插件列表压在上方。
+    const other = await otherMcpFixture();
+    await rpc(page, 'plugins.install', {
+      source: { kind: 'file', path: other.path },
+      sha256: other.sha256,
+      userConfig: {},
+    });
 
     await openInstalledMcpFilter(page);
 
@@ -130,15 +151,22 @@ test('mcp plugin: card-managed instances, locked endpoint, header token, cascade
     await expect(card).toBeVisible();
 
     // 管理视图：ExtensionMcpInstances（实例列表，instance 插件不走 McpSection）。
-    await page
-      .locator('[data-testid="plugins-manage-mcp-io.github.tester/mcp-vendor"]')
-      .click();
+    await page.locator('[data-testid="plugins-manage-mcp-io.github.tester/mcp-vendor"]').click();
     await expect(page.locator('[data-testid="plugins-content-mcp"]')).toBeVisible();
     await expect(page.locator('[data-testid="extension-mcp-instances"]')).toBeVisible();
+    // 进入某个插件的管理视图后，列表页的「已安装的插件」工具栏（检查更新 / 安装）
+    // 不应再压在返回按钮上方。
+    await expect(page.locator('[data-testid="plugins-header"]')).toHaveCount(0);
+    // 实例列表层仍有「返回插件列表」；进入添加层后由该层自己的「返回」接管。
+    await expect(page.locator('[data-testid="plugins-content-back"]')).toBeVisible();
 
     // 添加实例：表单只有 备注名 / token——锁定端点不可见。
     await page.locator('[data-testid="mcp-add"]').click();
     await expect(page.locator('[data-testid="mcp-add-form"]')).toBeVisible();
+    await expect(page.locator('[data-testid="plugins-content-back"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="mcp-add-back"] svg')).toBeVisible();
+    // 已从插件卡锁定正在配置的插件：不再渲染其它插件的选择列表。
+    await expect(page.locator('[data-testid^="mcp-pick-"]')).toHaveCount(0);
     const fields = page.locator('[data-testid="mcp-instance-fields"]');
     await expect(fields).toBeVisible();
     await expect(fields.locator('input')).toHaveCount(2);
@@ -149,9 +177,9 @@ test('mcp plugin: card-managed instances, locked endpoint, header token, cascade
 
     // 创建成功：分组列表出现该实例；settings 落一条 instance 来源 server
     // （headers 只含占位符，明文永不进 settings）。
-    await expect(
-      page.locator('[data-testid="mcp-group-io.github.tester/mcp-vendor"]'),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('[data-testid="mcp-group-io.github.tester/mcp-vendor"]')).toBeVisible(
+      { timeout: 30_000 },
+    );
     const listed = (await rpc(page, 'plugins.instances.list', {
       pluginId: 'io.github.tester/mcp-vendor',
     })) as { instances: Array<Record<string, unknown>> };
@@ -213,8 +241,8 @@ test('mcp plugin: card-managed instances, locked endpoint, header token, cascade
     await expect
       .poll(
         async () =>
-          ((await rpc(page, 'settings.get', undefined)) as { mcpServers: unknown[] })
-            .mcpServers.length,
+          ((await rpc(page, 'settings.get', undefined)) as { mcpServers: unknown[] }).mcpServers
+            .length,
         { timeout: 30_000 },
       )
       .toBe(0);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Wrench } from '@lucide/svelte';
+  import { ArrowLeft, Wrench } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { AppError, type PluginInstanceSummary } from '@kepcup/shared';
   import { t, errorText } from '$lib/i18n';
@@ -22,7 +22,13 @@
   let {
     embedded = false,
     pluginId = undefined,
-  }: { embedded?: boolean; pluginId?: string | undefined } = $props();
+    onBackToPlugins = undefined,
+  }: {
+    embedded?: boolean;
+    pluginId?: string | undefined;
+    /** 嵌入插件卡的实例视图时：列表页的「返回插件列表」（添加 / 编辑页自己有返回）。 */
+    onBackToPlugins?: (() => void) | undefined;
+  } = $props();
 
   let instances = $state<PluginInstanceSummary[]>([]);
   let view = $state<'list' | 'add' | 'edit'>('list');
@@ -88,9 +94,15 @@
     await settingsStore.refresh();
   }
 
+  // 组件会在插件 A → B 的深链切换中复用（同一个 contentView.kind='mcp' 分支）：
+  // pluginId 变化时清掉上一条目的添加 / 编辑状态，避免用 A 的表单配 B。
+  $effect(() => {
+    view = 'list';
+    editTarget = null;
+    addPluginId = pluginId ?? null;
+  });
+
   onMount(() => {
-    // 插件卡「管理」直达：默认选中该插件的添加流程（卡片视图每次挂载传入）。
-    if (pluginId !== undefined) addPluginId = pluginId;
     void plugins.load().catch(() => undefined);
     void reload().catch((error: unknown) => {
       toast.error(error instanceof AppError ? errorText(error.code, error.message) : String(error));
@@ -124,6 +136,18 @@
   data-testid="extension-mcp-instances"
 >
   {#if view === 'list'}
+    {#if onBackToPlugins !== undefined}
+      <Button
+        size="sm"
+        variant="ghost"
+        class="mb-2 -ml-2 gap-1"
+        onclick={onBackToPlugins}
+        data-testid="plugins-content-back"
+      >
+        <ArrowLeft class="size-3.5" aria-hidden="true" />
+        {t('plugins.backToList')}
+      </Button>
+    {/if}
     <div class="mb-3 flex items-center justify-between gap-2">
       <p class="text-xs text-muted-foreground">{t('mcp.intro')}</p>
       <Button
@@ -205,12 +229,22 @@
     {/if}
   {:else if view === 'add'}
     <div class="space-y-3" data-testid="mcp-add-view">
-      <Button type="button" variant="ghost" size="sm" onclick={() => (view = 'list')}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        class="gap-1"
+        onclick={() => (view = 'list')}
+        data-testid="mcp-add-back"
+      >
+        <ArrowLeft class="size-3.5" aria-hidden="true" />
         {t('mcp.back')}
       </Button>
       {#if mcpPlugins.length === 0}
         <p class="text-sm text-muted-foreground">{t('mcp.noPlugin')}</p>
-      {:else if mcpPlugins.length === 1 && addPluginId !== null}
+      {:else if addPluginId !== null}
+        <!-- 已选中插件（从插件卡进入 / 刚在列表里点选）：只显示当前插件的配置表单，
+             不再把其它插件列表压在表单上方。 -->
         <McpInstanceForm
           pluginId={addPluginId}
           onSaved={async () => {
@@ -241,20 +275,19 @@
             </button>
           {/each}
         </div>
-        {#if addPluginId !== null}
-          <McpInstanceForm
-            pluginId={addPluginId}
-            onSaved={async () => {
-              await reload();
-              view = 'list';
-            }}
-          />
-        {/if}
       {/if}
     </div>
   {:else if editTarget !== null}
     <div class="space-y-4" data-testid="mcp-edit-view">
-      <Button type="button" variant="ghost" size="sm" onclick={() => (view = 'list')}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        class="gap-1"
+        onclick={() => (view = 'list')}
+        data-testid="mcp-edit-back"
+      >
+        <ArrowLeft class="size-3.5" aria-hidden="true" />
         {t('mcp.back')}
       </Button>
       <div>

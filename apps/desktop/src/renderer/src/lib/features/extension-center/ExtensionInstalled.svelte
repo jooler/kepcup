@@ -231,9 +231,7 @@
       if (kind === 'capability-model') return plugin.providesInstances.includes('capability-model');
       if (kind === 'ssh') {
         // 与「已安装」SSH 筛选同一口径：声明实例供给（0 主机）或已有实例都出入口。
-        return (
-          plugin.providesInstances.includes('ssh-host') || plugin.instanceCounts.ssh > 0
-        );
+        return plugin.providesInstances.includes('ssh-host') || plugin.instanceCounts.ssh > 0;
       }
       if (countKey === 'connectors') return plugin.counts.connectors > 0;
       return (
@@ -672,61 +670,67 @@
     : 'pr-0.5'}"
   data-testid="extension-installed"
 >
-  <div class="mb-3 flex items-start justify-between gap-2 px-0.5">
-    <div class="min-w-0">
-      <h2 class="text-sm font-medium">{t('plugins.title')}</h2>
-      <p class="text-xs text-muted-foreground">{t('plugins.hint')}</p>
+  <!-- 列表工具栏只在插件网格层显示：进入某个插件的管理 / 账号详情 / 配置视图后，
+       顶部只留各层自己的返回按钮，避免「已安装的插件」和安装 / 更新操作压在详情上方。 -->
+  {#if contentView === null && manageView.kind === 'grid'}
+    <div class="mb-3 flex items-start justify-between gap-2 px-0.5" data-testid="plugins-header">
+      <div class="min-w-0">
+        <h2 class="text-sm font-medium">{t('plugins.title')}</h2>
+        <p class="text-xs text-muted-foreground">{t('plugins.hint')}</p>
+      </div>
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={checking || updatingAll || plugins.marketLoading}
+          onclick={() => void checkUpdates()}
+          data-testid="plugins-check-updates"
+        >
+          {checking ? t('plugins.update.checking') : t('plugins.update.check')}
+        </Button>
+        {#if hasUpdates}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={updatingAll}
+            onclick={() => void updateAll()}
+            data-testid="plugins-update-all"
+          >
+            {t('plugins.update.all')}
+          </Button>
+        {/if}
+        {#if endpointSupports('local-file-dialog')}
+          <Button
+            size="sm"
+            variant="secondary"
+            onclick={() => openInstall('file')}
+            data-testid="plugins-install-file"
+          >
+            {t('plugins.installFile')}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onclick={() => openInstall('folder')}
+            data-testid="plugins-install-folder"
+          >
+            {t('plugins.installFolder')}
+          </Button>
+        {/if}
+      </div>
     </div>
-    <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={checking || updatingAll || plugins.marketLoading}
-        onclick={() => void checkUpdates()}
-        data-testid="plugins-check-updates"
-      >
-        {checking ? t('plugins.update.checking') : t('plugins.update.check')}
-      </Button>
-      {#if hasUpdates}
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={updatingAll}
-          onclick={() => void updateAll()}
-          data-testid="plugins-update-all"
-        >
-          {t('plugins.update.all')}
-        </Button>
-      {/if}
-      {#if endpointSupports('local-file-dialog')}
-        <Button
-          size="sm"
-          variant="secondary"
-          onclick={() => openInstall('file')}
-          data-testid="plugins-install-file"
-        >
-          {t('plugins.installFile')}
-        </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          onclick={() => openInstall('folder')}
-          data-testid="plugins-install-folder"
-        >
-          {t('plugins.installFolder')}
-        </Button>
-      {/if}
-    </div>
-  </div>
+  {/if}
 
-  {#if plugins.loadError !== null}
-    <p class="px-0.5 text-xs text-destructive" data-testid="plugins-error">
-      {t('plugins.loadFailed', { reason: plugins.loadError })}
-    </p>
-  {:else if plugins.plugins.length === 0 && !plugins.loading}
-    <p class="px-0.5 text-xs text-muted-foreground" data-testid="plugins-empty">
-      {t('plugins.empty')}
-    </p>
+  {#if contentView === null && manageView.kind === 'grid'}
+    {#if plugins.loadError !== null}
+      <p class="px-0.5 text-xs text-destructive" data-testid="plugins-error">
+        {t('plugins.loadFailed', { reason: plugins.loadError })}
+      </p>
+    {:else if plugins.plugins.length === 0 && !plugins.loading}
+      <p class="px-0.5 text-xs text-muted-foreground" data-testid="plugins-empty">
+        {t('plugins.empty')}
+      </p>
+    {/if}
   {/if}
 
   {#if contentView === null}
@@ -853,21 +857,16 @@
     </div>
   {:else if contentView.kind === 'mcp'}
     <div class="space-y-2" data-testid="plugins-content-mcp">
-      <Button
-        size="sm"
-        variant="ghost"
-        class="-ml-2 gap-1"
-        onclick={() => (contentView = null)}
-        data-testid="plugins-content-back"
-      >
-        <ArrowLeft class="size-3.5" aria-hidden="true" />
-        {t('plugins.backToList')}
-      </Button>
       {#if contentPlugin?.providesInstances.includes('mcp')}
         <!-- P4-M2：实例型插件 = 实例列表 / 表单（凭据在这里增删改）；其下追加以插件圈定的
              MCP 服务器管理区（managedServerPluginId 已认实例来源）——启停、连接测试与逐工具
-             策略与固定投影插件（MCPB）同一套界面。 -->
-        <ExtensionMcpInstances embedded pluginId={contentView.pluginId} />
+             策略与固定投影插件（MCPB）同一套界面。
+             「返回插件列表」由实例视图在列表层渲染：进入添加 / 编辑后只留该层自己的返回。 -->
+        <ExtensionMcpInstances
+          embedded
+          pluginId={contentView.pluginId}
+          onBackToPlugins={() => (contentView = null)}
+        />
         <div class="mt-3 border-t pt-2" data-testid="plugin-mcp-servers-section">
           <!-- 实例型插件：注入 = 插件启用 ∧ 逐实例勾选授权，顶部提示换成对应口径。 -->
           <ExtensionMcp
@@ -877,6 +876,16 @@
           />
         </div>
       {:else}
+        <Button
+          size="sm"
+          variant="ghost"
+          class="-ml-2 gap-1"
+          onclick={() => (contentView = null)}
+          data-testid="plugins-content-back"
+        >
+          <ArrowLeft class="size-3.5" aria-hidden="true" />
+          {t('plugins.backToList')}
+        </Button>
         <ExtensionMcp embedded pluginId={contentView.pluginId} />
       {/if}
     </div>
