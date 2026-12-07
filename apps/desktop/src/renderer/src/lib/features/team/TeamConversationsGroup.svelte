@@ -22,6 +22,7 @@
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { SIDEBAR_ROW_ACTIVE_CLASS } from '$lib/features/sidebar/sidebar-active-class';
   import { safeConversationPreview } from '$lib/features/search/conversation-search';
+  import { stripMarkdown } from '$lib/strip-markdown';
 
   /**
    * 侧栏的团队分组（T7 步骤 3，62.04 §1「会话列表合并显示」）：本机分组
@@ -137,16 +138,22 @@
     return memberProfiles.avatarOf(source, member.id, member.avatar ?? null);
   }
 
-  /** 团队条目预览：有隐藏消息时摘要可能含被隐藏的原文，必须留空、不回退。 */
+  /** 团队条目预览：有隐藏消息时摘要可能含被隐藏的原文，必须留空、不回退；
+   *  消息正文是 markdown 渲染的，这里剥掉语法标记只留可读文本（与本地会话同源）。 */
   function previewOf(serverHash: string, conversation: ConversationView): string {
     const source = `team:${serverHash}` as SourceId;
-    return messageVisibility.previewHidden(source, conversation.id, conversation.lastPreviewSeq)
+    const raw = messageVisibility.previewHidden(
+      source,
+      conversation.id,
+      conversation.lastPreviewSeq,
+    )
       ? t('messages.hidden')
       : safeConversationPreview({
           preview: chat.team.slices[serverHash]?.lastMessageText[conversation.id] ?? '',
           summary: conversation.summary ?? '',
           hasHiddenMessages: messageVisibility.hasHiddenMessages(source, conversation.id),
         });
+    return stripMarkdown(raw);
   }
 
   function statusLabel(status: TeamServerGroup['status']): string {
