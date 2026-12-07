@@ -87,7 +87,7 @@ describe('任务直注模式（Composer 复用，D115）', () => {
     expect(source).toContain('injectTaskId');
     expect(source).toContain('taskDraftKey(injectTaskId)');
     // D115 附件直注：注入发送随 attachmentIds 直发（纯附件允许空文本）。
-    expect(source).toContain('tasks.inject(taskId, content.text, attachmentIds)');
+    expect(source).toContain('tasks.inject(taskId, content.text, attachmentIds, injectSource)');
     // 注入模式下 replyTo / 提及 / 共享草稿 / 语音模式入口全部让位。
     expect(source).toContain('injectMode ? null : chatSession.replyTo');
     // D115 附件直注：注入模式读 `task:<id>` 键的上传队列（不再整体让位）。
@@ -105,7 +105,7 @@ describe('任务直注模式（Composer 复用，D115）', () => {
     // 右侧按钮位的落地：空输入 + 无 ASR 时仍渲染发送键，但必须 disabled；
     // 有内容时也渲染发送键（与对话里一致）。
     expect(source).toContain("{#if hasContent || rightAction === 'send'}");
-    expect(source).toContain('disabled={readOnly || collabReader || !hasContent || injectSending}');
+    expect(source).toContain('disabled={readOnly || !hasContent || injectSending}');
     // D115 附件直注：+ 键注入模式不再整体禁用；会话上下文缺失才禁用并说明。
     expect(source).toContain('disabled={readOnly || (injectMode ? !canInjectAttach : false)}');
     expect(source).toContain("t('task.run.injectAttachUnsupported')");
