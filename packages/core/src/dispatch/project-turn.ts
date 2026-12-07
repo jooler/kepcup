@@ -182,6 +182,12 @@ export class ProjectTurnCoordinator {
    */
   async onRunSettled(run: Run): Promise<void> {
     if (run.conversationId === null || run.botId === null) return;
+    // D153 (I1): a background turn is silent — the round never delivered its
+    // batch to it, and it must not advance a round (nor count as its reply):
+    // a host-triggered transaction finishing in a project chat would otherwise
+    // make another member's turn "already answered" in the fallback window
+    // below, or publicly relay a result the user never saw.
+    if (run.background === true) return;
     const turn = this.#turns.get(run.conversationId);
     if (!turn) return;
     if (turn.awaitingRunId !== null) {

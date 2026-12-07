@@ -5215,6 +5215,11 @@ export class Orchestrator {
   async #executeRun(runId: string, exec: RunExecution): Promise<void> {
     let { batch } = exec;
     const isTask = exec.kind === 'task';
+    // D153: the run is a background transaction (runs.background). It is read
+    // once here from what the run was started with — no extra database read —
+    // and drives the prompt, trigger, tool surface and every user-facing side
+    // effect below (final reply, narration, tool progress).
+    const backgroundRun = isTask ? exec.task.background === true : batch.background === true;
     // D140-4: the task's isolated tree (null for turns / plain tasks). It is
     // the execution root: relative tool paths, command cwd and the context
     // section all resolve against it instead of the workdir.
@@ -5537,6 +5542,8 @@ export class Orchestrator {
               messages: part.messages,
               options: absorbedOptions,
               extraAttributes: part.extraAttributes,
+              // D153: the rewritten trigger keeps the background marker.
+              background: backgroundRun,
             }),
           )
           .join('\n');
@@ -5605,6 +5612,9 @@ export class Orchestrator {
                   messages: part.messages,
                   options: renderOptions,
                   extraAttributes: part.extraAttributes,
+                  // D153: background="true" + the host note telling the model the
+                  // user cannot see this run (tasks get it from the brief).
+                  background: backgroundRun,
                 }),
               )
               .join('\n');
@@ -6409,6 +6419,10 @@ export class Orchestrator {
       }
       const responseTools = await buildResponseTools({
         identity,
+        // D153: a background run's tool surface is trimmed (no cards /
+        // schedules / delegation / handovers / settings changes, and no
+        // send_message in a task).
+        background: backgroundRun,
         deps: (responseDeps = {
           ...toolDeps,
           // 53 号修订 v3：语音对话轮的主动 send_message 也记 origin:'voice'。
@@ -6801,6 +6815,8 @@ export class Orchestrator {
             loop: isTask ? 'task' : 'turn',
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
+            // D153: the <background_context> section (silent towards the user).
+            ...(backgroundRun ? { background: true } : {}),
             language: (await this.#deps.settings.get()).appLanguage,
             bot,
             conversation: conv,
@@ -6970,7 +6986,7 @@ export class Orchestrator {
         });
       }
 
-      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle);
+      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle, backgroundRun);
       const unsubscribeUntrusted = handle.onEvent((event) => {
         if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
           untrusted.touched = true;
@@ -7014,6 +7030,9 @@ export class Orchestrator {
         batch,
         handle,
         isTask ? runId : null,
+        // D153: a background run never surfaces narration (the task keeps its
+        // detail-page status, but no `run.progress`).
+        backgroundRun,
       );
       // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
       // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
@@ -7098,8 +7117,28 @@ export class Orchestrator {
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
       // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
       const visibleText = outcome.finalText;
+      // D153: a background turn's final text is never sent — send_message /
+      // ask_user are its only ways to reach the user. Record only the fact that
+      // text was suppressed (lengths, never the text itself).
       if (
         !isTask &&
+        backgroundRun &&
+        outcome.status === 'completed' &&
+        !outcome.skipReply &&
+        visibleText.trim().length > 0
+      ) {
+        this.#deps.logger.info(
+          {
+            event: 'background_suppressed_final_text',
+            runId,
+            chars: visibleText.trim().length,
+          },
+          'background turn final reply suppressed',
+        );
+      }
+      if (
+        !isTask &&
+        !backgroundRun &&
         outcome.status === 'completed' &&
         !outcome.skipReply &&
         (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
@@ -8220,6 +8259,8 @@ export class Orchestrator {
    * - 对话轮：`run.progress.narration` + `runs.last_progress`（重开会话恢复）。
    *   不走任务卡。相同文字不重复发；空文字不覆盖上一条。
    * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
+   * - D153 后台 run：整轮静默（后台轮连 `last_progress` 都不写；后台任务只写
+   *   `recordStatus`，不推 `run.progress`）。
    * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏、
    * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
@@ -8230,6 +8271,12 @@ export class Orchestrator {
     handle: RunHandle,
     /** 非空 = 任务轮：状态走任务卡，不写对话轮 narration。 */
     taskId: string | null = null,
+    /**
+     * D153: a background run is silent — a background turn publishes nothing
+     * (and keeps no last_progress); a background task still records its status
+     * on the task detail page but never publishes `run.progress`.
+     */
+    background = false,
   ): Promise<() => void> {
     const texts = createInterimTexts();
     const format = (raw: string): string =>
@@ -8237,7 +8284,10 @@ export class Orchestrator {
     const deliverStatus = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0) return;
+      // A background task's status stays visible on its detail page (D153-10,
+      // transparency), but it never reaches the conversation's status line.
       await this.#taskHost.recordStatus(taskId!, text);
+      if (background) return;
       this.#deps.publish('run.progress', {
         runId,
         conversationId: batch.conversationId,
@@ -8262,6 +8312,10 @@ export class Orchestrator {
       }
     };
     const show = async (raw: string): Promise<void> => {
+      // D153: a background turn has no status line at all — the event
+      // subscription stays (the D147 speech counters below keep counting), it
+      // just never shows anything.
+      if (background && taskId === null) return;
       if (taskId !== null) await deliverStatus(raw);
       else await deliverTurnNarration(raw);
     };
@@ -8295,13 +8349,20 @@ export class Orchestrator {
     });
   }
   /** Persists engine events as (redacted) run steps. */
-  #persistSteps(runId: string, conversationId: string, handle: RunHandle): () => void {
+  #persistSteps(
+    runId: string,
+    conversationId: string,
+    handle: RunHandle,
+    /** D153: a background run persists its steps but publishes no progress. */
+    background = false,
+  ): () => void {
     return persistEngineSteps({
       runs: this.#deps.runs,
       secrets: this.#deps.secrets,
       runId,
       handle,
       onProgress: (progress) => {
+        if (background) return;
         // Status line: the loop's current tool / progress text.
         this.#deps.publish('run.progress', { runId, conversationId, ...progress });
       },

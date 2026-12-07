@@ -21,6 +21,7 @@ import { MessagesService, type AppendMessageInput } from '../../src/domain/messa
 import {
   createGeneratedMediaDelivery,
   mediaDeliveryResult,
+  recordUndeliveredFiles,
 } from '../../src/tools/media-delivery.js';
 import type { AppPaths } from '../../src/infra/paths.js';
 import type { ToolGateway } from '../../src/gateway/index.js';
@@ -48,6 +49,7 @@ let workspace: string;
 let appended: unknown[];
 let published: Message[];
 let warnings: string[];
+let infos: Array<{ fields: Record<string, unknown>; msg: string }>;
 let realMessages: MessagesService;
 
 function migrationsUpTo(maxVersion: number): string {
@@ -90,6 +92,7 @@ beforeEach(() => {
   appended = [];
   published = [];
   warnings = [];
+  infos = [];
 });
 
 function gateway(denied: string[] = []): ToolGateway {
@@ -111,10 +114,13 @@ function delivery(
     id?: RunIdentity;
     /** D125 补丁：hostOwned 投递的白名单根。 */
     hostOwnedRoot?: string;
+    /** D153：后台任务（媒体不自动投递）。 */
+    background?: boolean;
   } = {},
 ) {
   return createGeneratedMediaDelivery({
     identity: options.id ?? identity,
+    ...(options.background !== undefined ? { background: options.background } : {}),
     gateway: gateway(options.denied),
     attachments,
     messages: {
@@ -129,7 +135,10 @@ function delivery(
       if (options.publishThrows === true) throw new Error('subscriber boom');
       published.push(message);
     },
-    logger: { warn: (_fields, msg) => warnings.push(msg) },
+    logger: {
+      warn: (_fields, msg) => warnings.push(msg),
+      info: (fields, msg) => infos.push({ fields, msg }),
+    },
     guessMime: () => 'application/octet-stream',
     ...(options.hostOwnedRoot !== undefined ? { hostArtifactRoot: options.hostOwnedRoot } : {}),
   });
@@ -347,5 +356,72 @@ describe('mediaDeliveryResult', () => {
     expect(result.content).not.toContain('/home/plugin-data');
     expect(result.content).not.toContain('attachment_paths');
     expect(result.content).not.toContain('保存在 workspace');
+  });
+});
+
+/**
+ * D153：后台任务的生成媒体不自动投递——不落消息、不登记文件卡；工具结果把
+ * 保存路径交回任务，由结算后的后台轮决定是否发送。前台行为逐字节不变。
+ */
+describe('D153 background media (suppressed)', () => {
+  it('后台：不上传、不发消息、不落附件，返回 suppressed 并记结构化日志（不含路径）', async () => {
+    const a = write('bg.png', 'png');
+    const outcome = await delivery({ background: true }).send([a], '说明文字');
+    expect(outcome).toEqual({ delivered: [], failed: [], suppressed: true });
+    expect(appended).toHaveLength(0);
+    expect(published).toHaveLength(0);
+    expect(attachmentRows()).toBe(0);
+    expect(infos).toHaveLength(1);
+    expect(infos[0]?.fields).toEqual({
+      event: 'background_suppressed_media',
+      taskId: 'run_1',
+      files: 1,
+    });
+    expect(JSON.stringify(infos[0]?.fields)).not.toContain('bg.png');
+    expect(JSON.stringify(infos[0]?.fields)).not.toContain('说明文字');
+  });
+
+  it('前台（显式 background: false）仍照常投递，偶发不变', async () => {
+    const a = write('fg.png', 'png');
+    const outcome = await delivery({ background: false }).send([a], '');
+    expect(outcome).toEqual({ delivered: [a], failed: [] });
+    expect(appended).toHaveLength(1);
+    expect(published).toHaveLength(1);
+    expect(infos).toEqual([]);
+  });
+
+  it('mediaDeliveryResult suppressed：报路径并交给结算后的后台轮', () => {
+    const result = mediaDeliveryResult({
+      generated: '语音',
+      saved: ['/ws/a.mp3'],
+      outcome: { delivered: [], failed: [], suppressed: true },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('后台任务不自动投递媒体');
+    expect(result.content).toContain('/ws/a.mp3');
+    expect(result.content).toContain('由结算后的后台轮决定是否发送');
+    expect(result.content).not.toContain('已作为消息附件显示');
+  });
+
+  it('抑制 + 插件私有产物：不给不可读路径、不承诺投递', () => {
+    const result = mediaDeliveryResult({
+      generated: '3 张图片',
+      saved: ['/home/plugin-data/io.test/img/artifacts/a.png'],
+      outcome: { delivered: [], failed: [], suppressed: true },
+      privateArtifacts: true,
+    });
+    expect(result.content).toContain('不会自动投递到对话');
+    expect(result.content).toContain('私有数据目录');
+    expect(result.content).not.toContain('/home/plugin-data');
+  });
+
+  it('recordUndeliveredFiles：suppressed 时不登记文件卡，其余行为不变', () => {
+    const recorded: string[] = [];
+    recordUndeliveredFiles(['/ws/a.png'], { delivered: [], failed: [], suppressed: true }, (file) =>
+      recorded.push(file),
+    );
+    expect(recorded).toEqual([]);
+    recordUndeliveredFiles(['/ws/a.png'], null, (file) => recorded.push(file));
+    expect(recorded).toEqual(['/ws/a.png']);
   });
 });

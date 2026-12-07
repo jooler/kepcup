@@ -42,16 +42,32 @@ export interface MediaDeliveryOutcome {
   /** 已作为消息附件发出的文件（原始 workspace 路径）。 */
   delivered: string[];
   failed: MediaDeliveryFailure[];
+  /**
+   * D153: background run — delivery is off entirely (no message, no file
+   * card). The files stay in the workspace and the tool result names them.
+   */
+  suppressed?: boolean;
 }
 
 export interface GeneratedMediaDeliveryDeps {
   identity: RunIdentity;
+  /**
+   * D153: this run is a background task. Generated media is never delivered
+   * automatically (the user sees nothing); the tool result names the saved
+   * paths so the settled background turn decides whether to send them.
+   */
+  background?: boolean | undefined;
   gateway: ToolGateway;
   attachments: AttachmentsService;
   messages: Pick<MessagesService, 'append'>;
   onBotMessage: (message: Message) => void | Promise<void>;
   /** 事件发布失败只记日志（消息已落库，不能回头算「没投递成功」）。 */
-  logger?: { warn(fields: Record<string, unknown>, msg: string): void } | undefined;
+  logger?:
+    | {
+        warn(fields: Record<string, unknown>, msg: string): void;
+        info?(fields: Record<string, unknown>, msg: string): void;
+      }
+    | undefined;
   guessMime: (fileName: string) => string;
   /**
    * 执行型插件数据根（D125 补丁）：`{home}/plugin-data/`。`send(..., {hostOwned:
@@ -70,6 +86,21 @@ export function createGeneratedMediaDelivery(
   const { identity } = deps;
   return {
     send: async (files, caption, options) => {
+      // D153: a background task never reaches the conversation. Nothing is
+      // uploaded or appended; the structured log carries no paths or caption.
+      if (deps.background === true) {
+        const fields = {
+          event: 'background_suppressed_media',
+          taskId: identity.runId,
+          files: files.length,
+        };
+        if (deps.logger?.info !== undefined) {
+          deps.logger.info(fields, 'background media delivery suppressed');
+        } else {
+          deps.logger?.warn(fields, 'background media delivery suppressed');
+        }
+        return { delivered: [], failed: [], suppressed: true };
+      }
       if (identity.conversationId === null || identity.botId === null) {
         return {
           delivered: [],
@@ -209,6 +240,8 @@ export function recordUndeliveredFiles(
   recordFile: ((path: string) => void) | undefined,
 ): void {
   if (recordFile === undefined) return;
+  // D153: a background task has no visible file card — nothing to record.
+  if (outcome?.suppressed === true) return;
   const delivered = outcome?.delivered ?? [];
   for (const file of saved) {
     if (!delivered.includes(file)) recordFile(file);
@@ -235,6 +268,18 @@ export function mediaDeliveryResult(input: {
   privateArtifacts?: boolean;
 }): ToolResult {
   const { generated, saved, outcome } = input;
+  // D153: background task — never claim the media was shown. The paths go into
+  // the task result; the settled background turn decides how to tell the user.
+  if (outcome.suppressed === true) {
+    const paths = saved.join('\n');
+    return {
+      ok: true,
+      content:
+        input.privateArtifacts === true
+          ? `已生成${generated}，但当前是后台任务：不会自动投递到对话，产物保存在执行型插件的私有数据目录中。需要用户看到时在结果里说明，由结算后的后台轮决定是否发送。`
+          : `已生成${generated}，但当前是后台任务：后台任务不自动投递媒体；文件已保存到：\n${paths}\n需要用户看到时把路径写进结果，由结算后的后台轮决定是否发送。`,
+    };
+  }
   if (outcome.failed.length === 0 && outcome.delivered.length === saved.length) {
     return {
       ok: true,

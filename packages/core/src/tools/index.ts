@@ -456,6 +456,44 @@ export const CREATE_SKILL_TOOL_DESCRIPTION =
   '把一类可复用的做法沉淀成技能：用户明确要求固化流程，或同一类任务已独立成功多次时用。只收「怎么做」的稳定流程与非显而易见的 know-how；一次性任务、单次功能改动的具体做法（属仓库文档 / 提交信息）、仓库或 AGENTS.md 已写明的流程不建技能，先看 <skills>、能补充现有技能就不新建。后台技能生成 loop 会起草稿、验证（语法 + 沙箱跑测试），通过后自动启用；失败时保留草稿不打扰用户，完成后也不会在对话里播报。技能名只能用小写字母、数字和连字符。';
 
 /**
+ * D153 (设计 66 §4.7, decisions D153-4 / D153-5): the tools a background run
+ * does not register, because each one produces something the user sees.
+ *
+ * - A background **turn** keeps its escalation channels (`send_message` /
+ *   `ask_user` / `propose_profile_change`) and every read-only or
+ *   self-maintenance tool; cards, schedules, cross-bot delegation / handovers
+ *   and settings changes are gone.
+ * - A background **task** cannot talk to the user at all (`send_message` is
+ *   not even registered): its result only goes back to the background turn
+ *   that woke it; `ask_user` stays as the explicit escalation.
+ *
+ * `widget_publish` / `widget_craft` are listed although they never register on
+ * the turn surface — the lists are the contract tests pin down.
+ */
+export const BACKGROUND_DENIED_TURN_TOOLS = [
+  'present',
+  'schedule',
+  'offer_schedule',
+  'delegate_to_bot',
+  'relay_to_bot',
+  'propose_handover',
+  'widget_publish',
+  'widget_craft',
+  'settings_change',
+] as const;
+
+export const BACKGROUND_DENIED_TASK_TOOLS = [
+  'send_message',
+  'present',
+  'schedule',
+  'offer_schedule',
+  'widget_publish',
+  'widget_craft',
+  'settings_change',
+  'propose_handover',
+] as const;
+
+/**
  * Conversation-loop tools (docs/dev/04-agent-runtime.md "工具目录"), by loop
  * type (D75 design 30 §2.1 / §2.2):
  * - `turn` (supervisor turn, read-only): conversation core, read-only queries
@@ -470,15 +508,24 @@ export const CREATE_SKILL_TOOL_DESCRIPTION =
  *   re-checked there too; this list only keeps useless tools away.)
  * - otherwise (a task): the full working toolset, minus what belongs to the
  *   turn (task management, cross-bot delegation, butler proposals).
+ *
+ * D153: a background run (`input.background`) is silent towards the user, so
+ * the surface is trimmed to what cannot produce user-visible feedback: the
+ * escalation channels (`send_message` in a turn, `ask_user`), the read-only /
+ * maintenance tools and the task management tools stay; cards, schedules,
+ * delegation, handovers and settings changes are not registered.
  */
 export async function buildResponseTools(input: {
   identity: RunIdentity;
   deps: ResponseToolDeps;
+  /** D153: the run is a background transaction (`runs.background = true`). */
+  background?: boolean;
 }): Promise<ToolDefinition[]> {
   const { identity, deps } = input;
   const { gateway } = deps;
 
   const isTask = identity.loopType === 'task';
+  const background = input.background === true;
   let sentInTurnCount = 0;
   const sendMessage: ToolDefinition<{
     text: string;
@@ -487,12 +534,18 @@ export async function buildResponseTools(input: {
     attachment_paths?: string[];
   }> = {
     name: 'send_message',
-    description:
-      '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace 中的文件。',
+    description: background
+      ? // D153 (设计 66 §4.7): the only channel a background turn has to reach
+        // the user; it must be a purposeful escalation, not a status line.
+        '后台事务中这是唯一能主动告知用户的通道：只有需要用户知道结论、协助或决定时才用；只写结论和需要他做什么，不要写过程。'
+      : '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace 中的文件。',
     // A task cannot @ group members (D75 §6.2): the parameter is not offered.
+    // D153: a background turn has no mention parameter either — its text never
+    // resolves `@` into a cross-bot chain (a host-triggered run must not wake
+    // other bots behind the user's back).
     parameters: Type.Object({
       text: Type.String({ description: '要发送的消息内容' }),
-      ...(isTask
+      ...(isTask || background
         ? {}
         : {
             mention_bot_ids: Type.Optional(
@@ -608,14 +661,17 @@ export async function buildResponseTools(input: {
       // (episodes count turns' visible @ triggers only, D92 T1a).
       // 正文里的 `@成员名` 与显式 mention_bot_ids 等价（Bot 打不出结构化 token）：
       // 两者去重合并后照原逻辑投递。
-      const mentionIds = isTask
-        ? []
-        : [
-            ...new Set([
-              ...(params.mention_bot_ids ?? []),
-              ...((await deps.resolveTextMentions?.(params.text)) ?? []),
-            ]),
-          ];
+      // D153: a background turn's text is plain text — no `@` resolution, no
+      // cross-bot chain from a host-triggered transaction.
+      const mentionIds =
+        isTask || background
+          ? []
+          : [
+              ...new Set([
+                ...(params.mention_bot_ids ?? []),
+                ...((await deps.resolveTextMentions?.(params.text)) ?? []),
+              ]),
+            ];
       const message = await deps.messages.append({
         conversationId: identity.conversationId,
         senderType: 'bot',
@@ -650,8 +706,9 @@ export async function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description:
-      '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
+    description: background
+      ? '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。后台事务结束用本工具。'
+      : '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -1433,6 +1490,9 @@ export async function buildResponseTools(input: {
     onBotMessage: deps.onBotMessage,
     logger: deps.logger,
     guessMime,
+    // D153: a background task's media stays in the workspace — the delivery is
+    // suppressed and the tool result tells the model where the file is.
+    background: background === true,
     ...(deps.pluginDataDir !== undefined ? { hostArtifactRoot: deps.pluginDataDir } : {}),
   });
 
@@ -1618,6 +1678,19 @@ export async function buildResponseTools(input: {
   const finalize = (list: ToolDefinition[]): ToolDefinition[] =>
     applyToolPolicy(dropBuiltinNameConflicts([...list, ...hostToolDefs], external, deps.logger));
 
+  // D153: the background gate runs on the **final** list (after policy and the
+  // host / external merge), so a host or MCP tool spelling a denied name is
+  // taken away too — the run must not reach a user-visible card by any path.
+  const deniedBackgroundTools: ReadonlySet<string> | null = background
+    ? new Set<string>(isTask ? BACKGROUND_DENIED_TASK_TOOLS : BACKGROUND_DENIED_TURN_TOOLS)
+    : null;
+  const finalizeSurface = (list: ToolDefinition[]): ToolDefinition[] => {
+    const tools = finalize(list);
+    return deniedBackgroundTools === null
+      ? tools
+      : tools.filter((tool) => !deniedBackgroundTools.has(tool.name));
+  };
+
   if (identity.loopType === 'turn') {
     const taskTools =
       deps.tasks !== undefined
@@ -1625,9 +1698,13 @@ export async function buildResponseTools(input: {
             identity,
             tasks: deps.tasks,
             ...(deps.updateNotice !== undefined ? { updateNotice: deps.updateNotice } : {}),
+            // D153: a background turn can only start / steer background tasks
+            // (the facade enforces it; the flag lets it refuse a foreground
+            // target with a clear message).
+            background,
           })
         : [];
-    return finalize([
+    return finalizeSurface([
       sendMessage,
       // A must-reply routed turn (D92 T1a) gets no skip_reply at all.
       ...(deps.mustReply === true ? [] : [skipReply]),
@@ -1673,7 +1750,7 @@ export async function buildResponseTools(input: {
     ]);
   }
 
-  return finalize([
+  return finalizeSurface([
     sendMessage,
     skipReply,
     searchMessages,

@@ -56,6 +56,13 @@ export interface StartTaskInput {
   /** Replay this settled task's process into the new one (D56 budget, §7.1). */
   continuesTaskId?: string | undefined;
   /**
+   * D153: a background task — no card, no status line, no user-facing
+   * settlement; its result only goes back to the background turn. A background
+   * write task may only write the bot's own workspace, and a background turn
+   * can only dispatch background tasks. Default false.
+   */
+  background?: boolean | undefined;
+  /**
    * D91: external capability ids (`<capabilities>` ids such as `app:github`) the task mounts one
    * by one; omitted / empty = none (the rest stays reachable through `capability_search`).
    */
@@ -193,10 +200,15 @@ export interface TaskSummary {
  */
 export interface TaskToolFacade {
   start(identity: RunIdentity, input: StartTaskInput): Promise<StartTaskResult>;
-  inject(identity: RunIdentity, input: InjectTaskInput): Promise<InjectTaskResult>;
+  inject(
+    identity: RunIdentity,
+    input: InjectTaskInput,
+    options?: { backgroundOnly?: boolean },
+  ): Promise<InjectTaskResult>;
   cancel(
     identity: RunIdentity,
     input: { taskId: string; reason: string },
+    options?: { backgroundOnly?: boolean },
   ): Promise<CancelTaskResult>;
   list(identity: RunIdentity): Promise<TaskSummary[]>;
   /** D123 (task surface only): message a sibling task. */
@@ -492,6 +504,12 @@ function stateLine(summary: TaskSummary): string {
 export function buildTaskTools(input: {
   identity: RunIdentity;
   tasks: TaskToolFacade;
+  /**
+   * D153: this turn is a background transaction. It can only dispatch
+   * background tasks (an explicit `background: false` is ignored) and its
+   * `inject_task` / `cancel_task` may only touch background tasks.
+   */
+  background?: boolean | undefined;
   /** D90: this turn only read 「事项更新」 notices (see ResponseToolDeps.updateNotice). */
   updateNotice?:
     | {
@@ -501,6 +519,7 @@ export function buildTaskTools(input: {
     | undefined;
 }): ToolDefinition[] {
   const { identity, tasks, updateNotice } = input;
+  const backgroundTurn = input.background === true;
 
   const startTask: ToolDefinition<{
     title: string;
@@ -512,10 +531,11 @@ export function buildTaskTools(input: {
     continues_task_id?: string;
     capabilities?: string[];
     continue_turn?: boolean;
+    background?: boolean;
   }> = {
     name: 'start_task',
     description:
-      '把一件需要动手或耗时的事派成一个后台任务（文件、命令、浏览器、生成图片 / 语音 / 视频、长时间研究都在任务里做），立即返回 task_id，不等它完成。' +
+      '把一件需要动手或耗时的事派成一个任务（异步执行：文件、命令、浏览器、生成图片 / 语音 / 视频、长时间研究都在任务里做），立即返回 task_id，不等它完成。' +
       '对话轮只有只读查询工具（无 bash / 写入）；任务拥有完整工具面（bash、写文件、浏览器等），执行中会按需申请权限——本轮做不了的，就用 start_task 派任务去做。' +
       '任务完成后它的结果会交回给你，由你决定怎么告诉用户；过程中只有一条状态通知会更新给用户看（不堆消息）。' +
       'instruction 写清要做什么、要什么结果、约束；source_message_ids 填用户的原消息 id（任务会看到原文与附件）。' +
@@ -528,7 +548,10 @@ export function buildTaskTools(input: {
       '所以同一条消息里还有要直接回答用户的内容，先用 send_message 说完再派；要派多个任务，或还要取消 / 补充别的任务，放在同一条回复里一起调用。' +
       '同一条回复里只要还有不结束本轮的工具，本轮就不会结束，最终回复仍会发出。' +
       '会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先派出的这次会把后面的调用丢掉。' +
-      '能力未就绪、任务已经同步结束时本轮不会自动结束，到时在最终回复里补一句。排队原因在任务卡上，不为排队继续本轮。',
+      '能力未就绪、任务已经同步结束时本轮不会自动结束，到时在最终回复里补一句。排队原因在任务卡上，不为排队继续本轮。' +
+      (backgroundTurn
+        ? '本轮是后台事务：你派出的任务都是后台任务（不出现任务卡，过程与结果都不进对话，结算也在后台完成）；用户不需要看的事才派，需要用户知道时用 send_message。'
+        : ''),
     parameters: Type.Object(
       {
         title: Type.String({
@@ -575,6 +598,12 @@ export function buildTaskTools(input: {
               '派出后你还要继续本轮（再派别的任务、回答同一条消息里的其他问题）时填 true；省略 = 派出成功后本轮自动结束',
           }),
         ),
+        background: Type.Optional(
+          Type.Boolean({
+            description:
+              '你自己发起的维护 / 检查 / 整理，用户不需要看到过程与结果时填 true：不出现任务卡，过程与结果都不进对话，结算也在后台完成。用户交代的事不要填 true。需要用户知道时在后台轮用 send_message 主动说。',
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -604,6 +633,11 @@ export function buildTaskTools(input: {
         }
         const capabilities = capabilityIds(params.capabilities);
         if (typeof capabilities === 'string') return fail('INVALID_INPUT', capabilities);
+        // D153: a background turn can only dispatch background tasks (no
+        // downgrade to a foreground task the user would see); an explicit
+        // false is ignored and said in the result.
+        const background = backgroundTurn || params.background === true;
+        const ignoredForeground = backgroundTurn && params.background === false;
         const started = await tasks.start(identity, {
           title: nonEmpty(params.title, 'title', TASK_TITLE_MAX_CHARS),
           instruction: nonEmpty(params.instruction, 'instruction', TASK_INSTRUCTION_MAX_CHARS),
@@ -615,6 +649,7 @@ export function buildTaskTools(input: {
             ? { continuesTaskId: params.continues_task_id.trim() }
             : {}),
           ...(capabilities.length > 0 ? { capabilities } : {}),
+          background,
         });
         const line = started.alreadyStarted
           ? `任务 ${started.taskId} 在被重试的上一轮里已经派出过（${started.state}），没有重复派出。`
@@ -627,6 +662,13 @@ export function buildTaskTools(input: {
           started.notReadyCapabilities !== undefined && started.notReadyCapabilities.length > 0
             ? `\n注意：能力 ${started.notReadyCapabilities.join('、')} 现在不是可用状态（见 <capabilities> 里的状态），任务里不会挂上它们；需要时先让用户（重新）连接。`
             : '';
+        // D153: a background dispatch says so (no card, silent settlement) and
+        // an ignored `background: false` in a background turn points at the
+        // only escalation channel.
+        const backgroundNote = background ? '\n（后台任务：不出现任务卡）' : '';
+        const ignoredForegroundNote = ignoredForeground
+          ? '\n后台事务只能派后台任务，需要用户知道请用 send_message。'
+          : '';
         // D148：派出成功即结束本轮（pi 原生 terminate，与 skip_reply 同机制）。模型没有
         // 第二次请求，也就不会再产出一句「我已经拉起了任务……」的多余回复。需要模型
         // 继续说话的情形不终止：填了 continue_turn、有要告知用户的提示（能力未就绪）、
@@ -637,7 +679,7 @@ export function buildTaskTools(input: {
           (started.state === 'submitted' || started.state === 'running');
         return {
           ok: true,
-          content: `${line}${notReady}\n${JSON.stringify({ task_id: started.taskId, state: started.state, queue_reason: started.queueReason })}`,
+          content: `${line}${backgroundNote}${ignoredForegroundNote}${notReady}\n${JSON.stringify({ task_id: started.taskId, state: started.state, queue_reason: started.queueReason })}`,
           ...(endsTurn ? { terminate: true } : {}),
         };
       }),
@@ -681,11 +723,16 @@ export function buildTaskTools(input: {
           0,
           TASK_SOURCE_MESSAGES_MAX,
         );
-        const result = await tasks.inject(identity, {
-          taskId: nonEmpty(params.task_id, 'task_id', 200),
-          text: nonEmpty(params.text, 'text', TASK_INSTRUCTION_MAX_CHARS),
-          sourceMessageIds: ids,
-        });
+        const result = await tasks.inject(
+          identity,
+          {
+            taskId: nonEmpty(params.task_id, 'task_id', 200),
+            text: nonEmpty(params.text, 'text', TASK_INSTRUCTION_MAX_CHARS),
+            sourceMessageIds: ids,
+          },
+          // D153: a background turn may only steer background tasks.
+          { backgroundOnly: backgroundTurn },
+        );
         const delivered = result.delivery === 'delivered';
         // 事项更新轮要留一两句处理说明（工作台规则），不在这里结束。
         const endsTurn = delivered && params.continue_turn !== true && updateNotice === undefined;
@@ -703,7 +750,9 @@ export function buildTaskTools(input: {
     name: 'cancel_task',
     description:
       '取消一条排队中或进行中的任务（用户改主意、与新要求冲突）。已经做出的改动不会自动撤销。' +
-      '在最终回复里告诉用户停掉了哪条；已经说过就不用再说。',
+      (backgroundTurn
+        ? '只能取消后台任务；需要用户处理时用 send_message 说明。'
+        : '在最终回复里告诉用户停掉了哪条；已经说过就不用再说。'),
     parameters: Type.Object(
       {
         task_id: Type.String({ description: '要取消的任务 id' }),
@@ -713,10 +762,15 @@ export function buildTaskTools(input: {
     ),
     execute: async (params) =>
       guarded(async () => {
-        const result = await tasks.cancel(identity, {
-          taskId: nonEmpty(params.task_id, 'task_id', 200),
-          reason: nonEmpty(params.reason, 'reason', TASK_INSTRUCTION_MAX_CHARS),
-        });
+        const result = await tasks.cancel(
+          identity,
+          {
+            taskId: nonEmpty(params.task_id, 'task_id', 200),
+            reason: nonEmpty(params.reason, 'reason', TASK_INSTRUCTION_MAX_CHARS),
+          },
+          // D153: a background turn may only cancel background tasks.
+          { backgroundOnly: backgroundTurn },
+        );
         return { ok: true, content: result.message };
       }),
   };

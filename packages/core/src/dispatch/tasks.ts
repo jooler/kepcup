@@ -803,13 +803,23 @@ export function buildTaskBriefSegment(
       '命令写入不受写域强制，冲突由检查点兜底。',
     );
   }
+  // D153: a background task has no card / status line / user-facing report;
+  // its result only goes back to the background turn that started it. The
+  // foreground framing stays byte-for-byte unchanged.
+  const background = brief.task.background === true;
   lines.push(
-    [
-      '你正在执行自己在这个对话中派出的一项任务（上面是交代）。source_messages 是用户的原话：交代与原话不一致时以原话为准，并在结果里说明。',
-      '工作中简短的进度说明会直接显示给用户；不要停下来等待对话里的新消息，新的指令会另行转给你。',
-      '你的最终回复不会直接发给用户，而是作为任务结果交回给对话中的你，由你决定如何告诉用户：写清做了什么、结论、产出的文件路径与未完成的事项。已由系统自动作为消息附件发进对话的生成媒体（图片 / 语音 / 视频）不必写路径——它们已经展示给用户，对话轮也不会再发送。没有需要交回的内容时用 skip_reply。',
-      ...(brief.writes ? [] : ['这是只读任务：不要修改任何文件。']),
-    ].join('\n'),
+    ...(background
+      ? [
+          '你正在执行自己在这个对话中派出的一项任务（上面是交代）。source_messages 是用户的原话：交代与原话不一致时以原话为准，并在结果里说明。',
+          '这是后台任务：用户看不到任务卡、过程状态与结果；不要写进度说明或面向用户的汇报。结果只交回给后台的对话轮；需要用户决定时用 ask_user。',
+          '你的最终回复不会直接发给用户，而是作为任务结果交回给后台的对话轮，由它决定是否告诉用户：写清做了什么、结论、产出的文件路径与未完成的事项。生成媒体不会自动发进对话，文件留在 workspace；需要用户看到时在结果里写明路径。没有需要交回的内容时用 skip_reply。',
+        ]
+      : [
+          '你正在执行自己在这个对话中派出的一项任务（上面是交代）。source_messages 是用户的原话：交代与原话不一致时以原话为准，并在结果里说明。',
+          '工作中简短的进度说明会直接显示给用户；不要停下来等待对话里的新消息，新的指令会另行转给你。',
+          '你的最终回复不会直接发给用户，而是作为任务结果交回给对话中的你，由你决定如何告诉用户：写清做了什么、结论、产出的文件路径与未完成的事项。已由系统自动作为消息附件发进对话的生成媒体（图片 / 语音 / 视频）不必写路径——它们已经展示给用户，对话轮也不会再发送。没有需要交回的内容时用 skip_reply。',
+        ]),
+    ...(brief.writes ? [] : ['这是只读任务：不要修改任何文件。']),
   );
   return lines.join('\n');
 }
@@ -1015,6 +1025,10 @@ export class TaskHost implements TaskToolFacade {
       throw new AppError('NOT_SUPPORTED', '任务内不能再派任务（深度 1）');
     }
     const { botId, conversationId } = this.#scope(identity);
+    // D153: a background task never shows a card, progress or a user-facing
+    // report; it must not touch the user's workdir and cannot be isolated in
+    // a worktree (both are checked below).
+    const background = input.background === true;
     if (!(await this.#canWake(botId, conversationId))) {
       throw new AppError('INVALID_INPUT', '对话不可用（只读、已删除，或你已不在其中）');
     }
@@ -1109,6 +1123,12 @@ export class TaskHost implements TaskToolFacade {
     // from scratch, so a previous task's tree never leaks into the new one.
     const isolation = input.isolation ?? null;
     if (isolation !== null) {
+      if (background) {
+        throw new AppError(
+          'INVALID_INPUT',
+          '后台任务不能用 worktree 隔离：后台任务不进入用户可见的流程；需要改用户代码请先告知用户，由对话轮派前台任务',
+        );
+      }
       if (declaration.writes !== true) {
         throw new AppError('INVALID_INPUT', 'worktree 隔离只用于写任务（writes: true 或写域）');
       }
@@ -1140,6 +1160,24 @@ export class TaskHost implements TaskToolFacade {
         throw new AppError('INVALID_INPUT', 'worktree 隔离需要对话绑定可用的工作目录');
       }
     }
+    // D153-11: a background write task may only write the bot's own workspace
+    // — self-maintenance must not silently change the user's workdir. Whether
+    // the cwd fell back to the workdir (omitted) or was asked for explicitly,
+    // only `resolveCwd(..., 'workspace')` is accepted.
+    if (background && declaration.writes === true) {
+      let workspacePath: string | null;
+      try {
+        workspacePath = await this.#deps.resolveCwd(botId, conversationId, 'workspace');
+      } catch {
+        workspacePath = null;
+      }
+      if (workspacePath === null || cwd !== workspacePath) {
+        throw new AppError(
+          'INVALID_INPUT',
+          '后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务',
+        );
+      }
+    }
     // Persist first (§3.1): a crash after this line leaves a submitted row that
     // is re-queued on restart; a crash before it means no task at all.
     const task = await this.#deps.runs.create({
@@ -1147,6 +1185,7 @@ export class TaskHost implements TaskToolFacade {
       conversationId,
       loopType: 'task',
       triggerReason: null,
+      background,
       triggerMessageIds: sources.map((message) => message.id),
       taskTitle: title,
       taskWrites: declaration.writes,
@@ -1171,7 +1210,8 @@ export class TaskHost implements TaskToolFacade {
       ...(continues !== null ? { continuesTaskId: continues.id } : {}),
       ...(capabilities.length > 0 ? { capabilities } : {}),
     });
-    this.#appendCard(task);
+    // D153: background tasks never append a visible card.
+    if (!background) this.#appendCard(task);
     await this.#pump();
     this.publishUpdate(task.id);
     // The row's true state: launched tasks still wait for their write lease /
@@ -1236,10 +1276,18 @@ export class TaskHost implements TaskToolFacade {
   async inject(
     identity: RunIdentity,
     input: InjectTaskInput,
-    options: { onNotDelivered?: () => void } = {},
+    options: { onNotDelivered?: () => void; backgroundOnly?: boolean } = {},
   ): Promise<InjectTaskResult> {
     const { botId, conversationId } = this.#scope(identity);
     const task = await this.#ownTask(botId, conversationId, input.taskId);
+    // D153-12: a background turn may only steer its own background tasks —
+    // touching a foreground one would silently change what the user sees.
+    if (options.backgroundOnly === true && task.background !== true) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '后台事务不能改用户看得见的任务；需要用户知道时用 send_message 告知，由用户在前台处理',
+      );
+    }
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${task.id} 已结束（${task.status}）`);
     }
@@ -1843,9 +1891,18 @@ export class TaskHost implements TaskToolFacade {
   async cancel(
     identity: RunIdentity,
     input: { taskId: string; reason: string },
+    options: { backgroundOnly?: boolean } = {},
   ): Promise<CancelTaskResult> {
     const { botId, conversationId } = this.#scope(identity);
     const task = await this.#ownTask(botId, conversationId, input.taskId);
+    // D153-12: same rule for cancel — a background turn cannot cancel a task
+    // the user is watching; ask the user to act on it instead.
+    if (options.backgroundOnly === true && task.background !== true) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '后台事务不能改用户看得见的任务；需要用户知道时用 send_message 告知，由用户在前台处理',
+      );
+    }
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${task.id} 已结束（${task.status}）`);
     }
@@ -2434,6 +2491,8 @@ export class TaskHost implements TaskToolFacade {
 
   /** The task's visible card (§4.3): a shared card row bound to the task. */
   #appendCard(task: Run): void {
+    // D153: a background task is silent — no card row, whatever the caller.
+    if (task.background === true) return;
     if (task.conversationId === null) return;
     const conversationId = task.conversationId;
     this.#safely(async () => {
@@ -2819,6 +2878,7 @@ export class TaskHost implements TaskToolFacade {
     }
     const title = task.taskTitle ?? brief.title ?? '';
     const writes = task.taskWrites === true;
+    const background = task.background === true;
     const capabilities = this.#retryCapabilities(task);
     // D140-4: a worktree task's retry starts in the main workdir again — the
     // old tree path must not be carried into the new row (that tree belongs to
@@ -2833,11 +2893,39 @@ export class TaskHost implements TaskToolFacade {
         retryCwd = null;
       }
     }
+    // D153: retry re-checks the background rules — a row created before they
+    // existed (or after the workdir binding changed) must not become a silent
+    // workdir writer. A plain INVALID_INPUT is returned instead of creating a
+    // task that would fail at launch; the caller can re-dispatch in the
+    // foreground once the user knows.
+    if (background) {
+      if (task.isolation === 'worktree') {
+        throw new AppError(
+          'INVALID_INPUT',
+          '后台任务不能用 worktree 隔离，无法重试；需要改用户代码请先告知用户，由对话轮派前台任务',
+        );
+      }
+      if (writes) {
+        let workspacePath: string | null;
+        try {
+          workspacePath = await this.#deps.resolveCwd(botId, conversationId, 'workspace');
+        } catch {
+          workspacePath = null;
+        }
+        if (workspacePath === null || retryCwd !== workspacePath) {
+          throw new AppError(
+            'INVALID_INPUT',
+            '后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务',
+          );
+        }
+      }
+    }
     const retried = await this.#deps.runs.create({
       botId,
       conversationId,
       loopType: 'task',
       triggerReason: null,
+      background,
       triggerMessageIds: sourceIds,
       taskTitle: title,
       taskWrites: writes,

@@ -1125,6 +1125,12 @@ export interface TriggerSegmentInput {
   messages: Message[];
   options: RenderMessageOptions;
   extraAttributes?: Record<string, string | number>;
+  /**
+   * D153: this turn is a background transaction — the user sees neither the
+   * work nor the final reply. Adds `background="true"` and a host note naming
+   * the only escalation channels (`send_message` / `ask_user`).
+   */
+  background?: boolean;
 }
 
 /** The <trigger> segment with the triggering batch. */
@@ -1132,6 +1138,7 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
   const attrs = Object.entries(input.extraAttributes ?? {})
     .map(([key, value]) => ` ${key}="${value}"`)
     .join('');
+  const background = input.background === true ? ' background="true"' : '';
   // A triggering task result goes in full (up to the hard cap): the turn
   // relays it and must not work from a truncated copy (D75 §2.4.4).
   const visible = input.messages.filter((m) => m.status !== 'recalled');
@@ -1159,7 +1166,13 @@ export function buildTriggerSegment(input: TriggerSegmentInput): string {
   if (voiceHint !== null) {
     lines.push(voiceHint);
   }
-  return `<trigger reason="${input.reason}"${attrs}>\n${lines.join('\n')}\n</trigger>`;
+  // D153: a background turn's only escalation channels are named at the end.
+  if (input.background === true) {
+    lines.push(
+      '（宿主说明：本轮是后台事务——用户看不到你的过程与最终回复。需要用户知道或决定时才用 send_message / ask_user 主动说一句；其余直接完成并结束。）',
+    );
+  }
+  return `<trigger reason="${input.reason}"${background}${attrs}>\n${lines.join('\n')}\n</trigger>`;
 }
 
 /**

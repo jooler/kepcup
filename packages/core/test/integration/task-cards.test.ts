@@ -518,4 +518,38 @@ describe('D75 task cards (W3)', () => {
     );
     expect((await taskView(stack, newId)).continuesTaskId).toBe(taskId);
   }, 60_000);
+
+  it('D153: a background task gets no card and no settlement message (the view still carries background)', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '后台');
+    const conv = await openDirect(core, bot.id);
+
+    llm.script('mock-main', [
+      step().inTurn().expect(turnWith('顺便整理')).replyToolCall('start_task', {
+        title: '整理笔记',
+        instruction: '整理自己的笔记',
+        source_message_ids: [],
+        writes: false,
+        background: true,
+        continue_turn: true,
+      }),
+      step().inTurn().replyText('ACK 我去整理'),
+      step().inTask().replyText('BG-RESULT 整理好了'),
+      // The settlement wakes a background turn; its reply is suppressed.
+      step().inTurn().expect(isWake).replyText('BG-WAKE 收到整理结果'),
+    ]);
+
+    await sendBatch(core, conv.id, ['帮我把事情安排好，顺便整理一下']);
+    await waitVisible(stack, conv.id, 'ACK');
+    const taskId = await onlyTaskId(stack, conv.id);
+    await waitRun(stack, taskId, ['completed'], 'background task completed');
+
+    const view = await taskView(stack, taskId);
+    expect(view.background).toBe(true);
+    const messages = await listMessages(core, conv.id);
+    expect(messages.filter((m) => m.kind === 'card')).toEqual([]);
+    expect(messages.some((m) => textOf(m).includes('BG-RESULT'))).toBe(false);
+    expect(messages.some((m) => textOf(m).includes('BG-WAKE'))).toBe(false);
+  }, 60_000);
 });
