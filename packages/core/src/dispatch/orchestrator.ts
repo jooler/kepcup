@@ -188,6 +188,9 @@ import {
 import { TOOL_SETUP_REQUIRED, type MediaToolFacade } from '../tools/image-tools.js';
 import type { MediaEntrySummariesFn } from '../tools/media-entry-hints.js';
 import { decideMailSetupRequest, mailBoundFor, type MailSetupFacade } from '../tools/mail-tools.js';
+import { formatSshHostsSection } from '../tools/ssh-tools.js';
+import type { SshExecService } from '../ssh/exec-service.js';
+import type { SshHostsService } from '../domain/ssh-hosts.js';
 import { visibleMailAccounts } from '../mail/service.js';
 import type { AppToolFacade, LocalConnectorToolFacade } from '../tools/app-tools.js';
 import type { PluginToolFacade } from '../tools/plugin-tools.js';
@@ -534,6 +537,22 @@ export interface OrchestratorDeps {
   trigger?: OrchestratorTriggerFacade | undefined;
   /** D84 邮件通道：mail_* 工具、`<mail_accounts>` 与邮件卡的上下文行。 */
   mail?: MailService | undefined;
+  /**
+   * D152 SSH 运维（桌面装配）：绑定主机清单（`ssh_hosts` / `<ssh_hosts>`）与执行
+   * 服务（`ssh_exec`）。start.ts 的 SSH 装配晚于本对象构造，因此用晚绑定访问器；
+   * `pluginActive` 是「effective 插件集含 ssh-ops **且** 插件行 installed + enabled」
+   * 的判定（全局停用同样不注册工具 / 不注入提示词段），与执行服务同一口径。
+   * `sshOps: false` / headless / 精简装配恒返回 undefined。
+   */
+  ssh?:
+    | (() =>
+        | {
+            hosts: SshHostsService;
+            exec: SshExecService;
+            pluginActive(botId: string, conversationId: string | null): Promise<boolean>;
+          }
+        | undefined)
+    | undefined;
   /**
    * D88 Bot 资产移交（lazy facade from start.ts：宿主在 mail / schedule 之后构造）：
    * 管家的 inspect_bot_assets / propose_handover，以及 propose_bot 的可用模型列表。
@@ -5618,6 +5637,16 @@ export class Orchestrator {
       // 的、连不上的声明能力，以及未声明的 ready 能力，都走任务面两件套）。
       // P2 注入模型：本次 run 的有效启用集（项目会话一次读 project_plugins 叠加），五处装配同源。
       const extraPluginIds = await this.#effectivePlugins(bot, batch.conversationId);
+      // D152 SSH 运维：插件「生效」= effective 集含 ssh-ops **且** 插件行 installed +
+      // enabled（全局停用也不注册工具 / 不注入提示词段），宿主晚绑定访问器缺省
+      // （headless / sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
+      // 绑定主机读一次，工具（ssh_hosts / ssh_exec）与提示词段共用同一快照。
+      const sshRuntime = this.#deps.ssh?.() ?? null;
+      const sshBoundHosts =
+        sshRuntime !== null && (await sshRuntime.pluginActive(batch.botId, batch.conversationId))
+          ? await sshRuntime.hosts.listBoundHostSummaries(batch.botId)
+          : [];
+      const sshSection = formatSshHostsSection(sshBoundHosts);
       // P2 扩展：本次 run 的项目级连接授权（非项目会话 = 空集），与启用集同一处读一次。
       const projectConnections = await this.#projectConnections(batch.conversationId);
       const catalog = await this.#capabilityCatalog(bot, extraPluginIds, projectConnections);
@@ -5948,6 +5977,17 @@ export class Orchestrator {
           : {}),
         // P2 注入模型：本次 run 的有效启用集，邮件工具内清单与注册门控同源。
         extraPluginIds,
+        // D152 SSH 运维：只有插件生效 + 至少一个 live 绑定才注册 ssh_* 工具。
+        ...(sshRuntime !== null && sshBoundHosts.length > 0
+          ? {
+              ssh: {
+                hosts: sshRuntime.hosts,
+                exec: sshRuntime.exec,
+                hasBindings: true,
+                pluginActive: sshRuntime.pluginActive,
+              },
+            }
+          : {}),
         ...(settingsFacade !== undefined ? { settings: settingsFacade } : {}),
         // 对话轮提问卡：普通对话 / 项目组 / 看板卡片对话都能发；bot_direct 交换
         // 会话里用户不能发言，不提供（执行中的提问走任务，按归属映射落用户对话）。
@@ -6836,6 +6876,14 @@ export class Orchestrator {
             // 旧「按 facade 是否存在」的判定逐一等价（工具注册与 facade 同源）。
             // D91：mail_request_setup 有 mail 就注册（有无绑定都一样，与工具注册同源）；其余读写工具另按绑定门控（D144 起含邮箱内部写操作）。
             ...(finalToolNames.has('mail_request_setup') ? { hasMailSetup: true } : {}),
+            // D152：`<ssh_hosts>` 与 SSH 规则只在 ssh_hosts 确实注册、清单非空时注入
+            // （插件全局停用 / 宿主策略拒绝工具时都不出现）；任务面另确认 ssh_exec。
+            ...(sshSection.length > 0 && finalToolNames.has('ssh_hosts')
+              ? { sshHosts: sshSection }
+              : {}),
+            ...(sshSection.length > 0 && finalToolNames.has('ssh_exec')
+              ? { hasSshExecTool: true }
+              : {}),
             // D91: the app_request_connection rule only with the tool (appFacade is what registers it).
             ...(finalToolNames.has('app_request_connection') ? { hasAppRequestTool: true } : {}),
             // D104 P1-3: the plugin-marketplace rule and the D63 ladder only with the tools.

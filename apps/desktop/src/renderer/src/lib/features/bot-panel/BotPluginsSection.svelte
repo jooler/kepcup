@@ -27,6 +27,7 @@
   import PluginIcon from '$lib/features/plugins/PluginIcon.svelte';
   import BotMailBindings from '$lib/features/mail/BotMailBindings.svelte';
   import BotImBindings from '$lib/features/extension-center/BotImBindings.svelte';
+  import BotSshHosts from './BotSshHosts.svelte';
   import { appIconSrc, appInitial } from '$lib/features/apps/app-catalog';
   import { CONNECTION_STATUS_LABEL_KEYS } from '$lib/features/apps/connect-flow';
   import { appUnattendedNotice, countRiskyTools, mcpUnattendedNotice } from '../approvals/mcp-risk';
@@ -589,6 +590,7 @@
           pluginProvides(plugin, 'mcp') ||
           pluginProvides(plugin, 'mail') ||
           pluginProvides(plugin, 'im') ||
+          plugin.providesInstances.includes('ssh-host') ||
           plugin.providesInstances.includes('capability-model')}
         <div
           class="rounded-lg border px-2.5 py-2"
@@ -850,6 +852,11 @@
               {/if}
               {#if pluginProvides(plugin, 'im')}
                 <BotImBindings {botId} pluginId={plugin.id} />
+              {/if}
+              {#if plugin.providesInstances.includes('ssh-host')}
+                <!-- D152：勾选 = 把主机绑定给本 Bot（`ssh_host_bots` 整集写入）；
+                     每次执行仍需 ssh_exec 审批或命令级授权。 -->
+                <BotSshHosts {botId} pluginId={plugin.id} />
               {/if}
               {#if plugin.providesInstances.includes('mcp')}
                 <!-- P4-M2：实例型插件 = 工具服务逐个勾选授权（写入 `mcp_server_ids`）；

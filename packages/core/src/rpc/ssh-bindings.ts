@@ -2,6 +2,12 @@ import { z } from 'zod';
 import {
   AppError,
   okOutputSchema,
+  sshBotHostsListInputSchema,
+  sshBotHostsListOutputSchema,
+  sshBotHostsSetInputSchema,
+  sshGrantRevokeInputSchema,
+  sshGrantsListInputSchema,
+  sshGrantsListOutputSchema,
   sshHostListKeysInputSchema,
   sshHostListKeysOutputSchema,
   sshHostReplaceKeyInputSchema,
@@ -28,9 +34,10 @@ function method<I extends z.ZodType, O extends z.ZodType>(
  * `ssh.*`（D152，65 号文档 §5.4 / §6.3 / §7.4 / §9.5）。
  *
  * Phase 2 开放：主机列表 / 测试连接 / host key 信任（pin / 替换）/ key 列表 / 跳板占位。
- * Bot 绑定与 grant 在 Phase 3。所有返回值只有展示快照：没有私钥 / 密码，known host 行
- * 只回 key type + 指纹（不含 public key）；`trustKey` / `replaceKey` 不接收 publicKey，
- * core 会重新探测后再落库。
+ * Phase 3C 开放：Bot 绑定（`ssh.botHosts.list` / `set`）与命令级授权（`ssh.grants.list` /
+ * `revoke`）。所有返回值只有展示快照：没有私钥 / 密码，known host 行只回 key type + 指纹
+ * （不含 public key）；grant 只回脱敏后的 `actionPreview`（不含 action hash / 命令原文）；
+ * `trustKey` / `replaceKey` 不接收 publicKey，core 会重新探测后再落库。
  */
 export function bindSshMethods(services: CoreServices): Record<string, RpcMethodSpec> {
   // headless / team 装配不启用 SSH 运维（fail closed，见 start.ts `sshOps`）。
@@ -51,6 +58,22 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       throw new AppError('SSH_UNSUPPORTED_HOST', 'SSH 运维未启用');
     }
     return services.sshKnownHosts;
+  };
+  const sshHostGrants = () => {
+    if (services.sshHostGrants === null) {
+      throw new AppError('SSH_UNSUPPORTED_HOST', 'SSH 运维未启用');
+    }
+    return services.sshHostGrants;
+  };
+  /**
+   * Binding RPCs only act on an existing, active Bot. A soft-deleted row is not a
+   * Bot anymore (`bots.get` still returns it); the binding write must not land.
+   */
+  const assertActiveBot = async (botId: string): Promise<void> => {
+    const domain = services.domain;
+    const bot = domain === null ? null : await domain.bots.get(botId);
+    if (bot === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
+    if (bot.status !== 'active') throw new AppError('INVALID_INPUT', 'Bot 已删除');
   };
 
   return {
@@ -93,6 +116,60 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       if (value.jumpHostIds.length > 0) {
         throw new AppError('SSH_JUMP_NOT_SUPPORTED', '当前版本不支持跳板链');
       }
+      return { ok: true as const };
+    }),
+
+    // --- Bot ↔ 主机绑定（§4.3 / §9.6，Phase 3C） --------------------------------
+    // 绑定只看 `ssh_host_bots`：项目叠加的插件启用不会自动绑定主机。写入是整集
+    // 替换（去重；未知 / 已软删主机 SSH_HOST_UNKNOWN）；移除的 (bot, host) 会话由
+    // `SshHostsService.setBindings` 断开，并记 `ssh_bot_bindings_changed` 审计。
+    'ssh.botHosts.list': method(
+      sshBotHostsListInputSchema,
+      sshBotHostsListOutputSchema,
+      async (value) => {
+        // sshOps gate first: headless / team must answer SSH_UNSUPPORTED_HOST even
+        // when the caller passes an unknown Bot id.
+        const hosts = sshHosts();
+        await assertActiveBot(value.botId);
+        return { hostIds: await hosts.listBindings(value.botId) };
+      },
+    ),
+    'ssh.botHosts.set': method(sshBotHostsSetInputSchema, okOutputSchema, async (value) => {
+      const hosts = sshHosts();
+      await assertActiveBot(value.botId);
+      await hosts.setBindings(value.botId, value.hostIds);
+      return { ok: true as const };
+    }),
+
+    // --- 命令级持续授权（§4.5 / §9.2，Phase 3C） --------------------------------
+    // 列表只回 live（未撤销、未过期）展示行：`SshHostGrants.list` 的投影不含
+    // actionHash / 命令原文（`actionPreview` 已脱敏 + 截断）。
+    'ssh.grants.list': method(
+      sshGrantsListInputSchema,
+      sshGrantsListOutputSchema,
+      async (value) => {
+        const grants = sshHostGrants();
+        if (value.botId !== undefined) await assertActiveBot(value.botId);
+        return {
+          grants: await grants.list({
+            ...(value.botId !== undefined ? { botId: value.botId } : {}),
+            ...(value.hostId !== undefined ? { hostId: value.hostId } : {}),
+          }),
+        };
+      },
+    ),
+    // 撤销前先读 grant（缺失 / 已撤销 → NOT_FOUND），再撤销并断开该 (bot, host)
+    // 会话：撤销过的授权不能借已有连接继续用。`ssh_grant_revoked` 审计由
+    // SshHostGrants.revoke 自己写。
+    'ssh.grants.revoke': method(sshGrantRevokeInputSchema, okOutputSchema, async (value) => {
+      const grants = sshHostGrants();
+      const grant = await grants.get(value.grantId);
+      if (grant === null || grant.revokedAt !== null) {
+        throw new AppError('NOT_FOUND', '授权不存在或已撤销');
+      }
+      const revoked = await grants.revoke(value.grantId);
+      if (!revoked) throw new AppError('NOT_FOUND', '授权不存在或已撤销');
+      await services.sshBroker?.disconnect(grant.botId, grant.hostId);
       return { ok: true as const };
     }),
   };

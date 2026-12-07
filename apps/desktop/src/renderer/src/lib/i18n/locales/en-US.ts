@@ -5141,8 +5141,7 @@ export const enUS = {
   'ssh.form.username.title': 'Username',
   'ssh.form.username.description': 'Remote login user.',
   'ssh.form.authMethod.title': 'Authentication',
-  'ssh.form.authMethod.description':
-    'Private key or password; credentials stay on this device.',
+  'ssh.form.authMethod.description': 'Private key or password; credentials stay on this device.',
   'ssh.form.privateKey.title': 'Private key',
   'ssh.form.privateKey.description':
     'Full OpenSSH / PEM private key. It stays on this device and is never echoed back.',
@@ -5165,8 +5164,7 @@ export const enUS = {
   'ssh.form.error.usernameRequired': 'Enter a username',
   'ssh.form.error.usernameAt': 'The username cannot contain @',
   'ssh.form.error.portInvalid': 'The port must be an integer from 1 to 65535',
-  'ssh.form.error.shellAbsolute':
-    'The default shell must be an absolute path starting with /',
+  'ssh.form.error.shellAbsolute': 'The default shell must be an absolute path starting with /',
   'ssh.form.error.privateKeyRequired':
     'Private key authentication needs a key: enter a new one or keep the stored one',
   'ssh.form.error.passwordRequired':
@@ -5235,6 +5233,52 @@ export const enUS = {
   'ssh.error.jumpNotSupported': 'Jump host chains are not supported in this version',
   'ssh.error.hostInUseAsJump': 'This host is used as a jump host and cannot be deleted',
   'ssh.error.keyInvalid': 'The SSH private key could not be parsed',
+  'ssh.status.ready': 'Connected',
+  'ssh.status.disconnected': 'Not connected',
+  'ssh.botHosts.title': 'Hosts available to this Bot',
+  'ssh.botHosts.intro':
+    'Only checked hosts can be used by this Bot through SSH tools; every remote command still needs approval or an existing command grant.',
+  'ssh.botHosts.unverifiedHint':
+    'Not verified: execution will fail. Test the connection in Extension Center and trust its fingerprint first.',
+  'ssh.botHosts.risk':
+    "Checking a host is roughly granting this Bot the ability to run commands on that machine as this user. The blast radius of a remote command equals that user's permissions. Every execution still needs approval or a command grant.",
+  'ssh.botHosts.empty': 'No SSH hosts to bind yet. Add one in Extension Center first.',
+  'ssh.botHosts.loadFailed': 'Failed to load host bindings: {reason}',
+  'ssh.botHosts.saving': 'Saving…',
+  'ssh.botHosts.saved': 'Host bindings updated',
+  'ssh.botHosts.afterCreate': 'Save this Bot first, then you can check the SSH hosts it may use.',
+  'ssh.botHosts.manage': 'Open Extension Center',
+  'ssh.botHosts.stale':
+    '{count} deleted host(s) are still bound; they are cleaned up the next time bindings are saved.',
+  'ssh.approval.title': 'Remote SSH command',
+  'ssh.approval.sftpTitle': 'SSH file transfer',
+  'ssh.approval.host': 'Host',
+  'ssh.approval.chain': 'Jump chain',
+  'ssh.approval.command': 'Command (sent as-is)',
+  'ssh.approval.reason': 'Reason',
+  'ssh.approval.tainted':
+    'This chat is tainted: only a one-time approval applies and existing grants are ignored.',
+  'ssh.approval.risk':
+    'After approval this Bot runs the exact command above on the remote host as this user. The blast radius equals what that user may do on the target machine.',
+  'ssh.approval.commandTruncated':
+    'The command is long; the card shows the first {shown} of {total} characters.',
+  'ssh.approval.sftpPending': 'SSH file transfer approvals are not enabled in this version.',
+  'ssh.approval.durations.once': 'Just this once',
+  'ssh.approval.durations.conversation': 'In this chat (for this command only)',
+  'ssh.approval.durations.bot': 'Always for this Bot (for this command only)',
+  'ssh.approval.durations.botRisk':
+    'High risk: this Bot will never ask again for this exact command in any chat. The grant expires after 7 days and can be revoked at any time. Use it only if you fully trust this Bot and this command.',
+  'ssh.grants.title': 'Standing grants',
+  'ssh.grants.empty': 'This host has no standing grants yet.',
+  'ssh.grants.loadFailed': 'Failed to load grants: {reason}',
+  'ssh.grants.created': 'Created',
+  'ssh.grants.expires': 'Expires',
+  'ssh.grants.lastUsed': 'Last used',
+  'ssh.grants.revoke': 'Revoke',
+  'ssh.grants.revoked': 'Grant revoked',
+  'ssh.grants.verb.exec': 'Run command',
+  'ssh.grants.verb.sftpRead': 'Read file',
+  'ssh.grants.verb.sftpWrite': 'Write file',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

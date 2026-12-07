@@ -252,6 +252,55 @@ export class SshHostsStore {
       .run(at, at, id);
   }
 
+  /**
+   * Is this host bound to the bot (`ssh_host_bots`) **and** still live? The join on
+   * `deleted_at is null` is part of the authorization gate: a soft-deleted host is
+   * never "bound" even if a binding row somehow survived.
+   */
+  async isBound(hostId: string, botId: string): Promise<boolean> {
+    const row = (await this.#db
+      .prepare(
+        `select 1 as bound from ssh_host_bots b
+           join ssh_hosts h on h.id = b.host_id and h.deleted_at is null
+          where b.host_id = ? and b.bot_id = ?
+          limit 1`,
+      )
+      .get(hostId, botId)) as { bound: number } | undefined;
+    return row !== undefined;
+  }
+
+  /**
+   * Live host ids bound to the bot, oldest host first (`created_at`). Soft-deleted
+   * hosts never appear (their binding row is cleanup history).
+   */
+  async listBindings(botId: string): Promise<string[]> {
+    const rows = (await this.#db
+      .prepare(
+        `select b.host_id as host_id from ssh_host_bots b
+           join ssh_hosts h on h.id = b.host_id and h.deleted_at is null
+          where b.bot_id = ?
+          order by h.created_at asc, h.id asc`,
+      )
+      .all(botId)) as Array<{ host_id: string }>;
+    return rows.map((row) => row.host_id);
+  }
+
+  /** Live host rows bound to the bot, oldest first (`created_at`) — `ssh_hosts` / prompt source. */
+  async listBoundLive(botId: string): Promise<SshHostRow[]> {
+    const rows = (await this.#db
+      .prepare(
+        `select ${HOST_COLUMNS} from ssh_hosts
+          where deleted_at is null
+            and exists (
+              select 1 from ssh_host_bots b
+               where b.host_id = ssh_hosts.id and b.bot_id = ?
+            )
+          order by created_at asc, id asc`,
+      )
+      .all(botId)) as SshHostSqlRow[];
+    return rows.map(hostFromRow);
+  }
+
   /** Host keys of one host, WITHOUT `public_key` (display projection only). */
   async listKeys(hostId: string): Promise<SshHostKeySummary[]> {
     const rows = (await this.#db
@@ -352,6 +401,29 @@ export class SshHostsStore {
 
   async deleteBindings(hostId: string): Promise<void> {
     await this.#db.prepare('delete from ssh_host_bots where host_id = ?').run(hostId);
+  }
+
+  /**
+   * Whole-set replacement of one Bot's bindings (`ssh.botHosts.set`). Other Bots are
+   * untouched; surviving bindings keep their original `created_at` (the row is
+   * delete + insert inside one transaction, same shape as `mail_account_bots`).
+   * Callers validate that every id is a live host BEFORE calling this.
+   */
+  async replaceBindings(botId: string, hostIds: readonly string[], now: number): Promise<void> {
+    const next = [...new Set(hostIds)];
+    await this.#db.transaction(async (tx) => {
+      const existing = (await tx
+        .prepare('select host_id, created_at from ssh_host_bots where bot_id = ?')
+        .all(botId)) as Array<{ host_id: string; created_at: number }>;
+      const createdAt = new Map(existing.map((row) => [row.host_id, row.created_at]));
+      await tx.prepare('delete from ssh_host_bots where bot_id = ?').run(botId);
+      const insert = tx.prepare(
+        'insert into ssh_host_bots (host_id, bot_id, created_at) values (?, ?, ?)',
+      );
+      for (const hostId of next) {
+        await insert.run(hostId, botId, createdAt.get(hostId) ?? now);
+      }
+    });
   }
 
   async deleteKeys(hostId: string): Promise<void> {
@@ -582,6 +654,13 @@ export interface SshHostsServiceDeps {
    */
   dropSessions: (hostId: string) => Promise<void>;
   /**
+   * Drops the session of ONE `(botId, hostId)` (Phase 3C binding removal). Wired to
+   * `SshBroker.disconnect` in start.ts; absent in unit tests / disabled hosts.
+   */
+  dropBotHostSession?: ((botId: string, hostId: string) => Promise<void>) | undefined;
+  /** Audit sink for `ssh_bot_bindings_changed` (Phase 3C); absent = no audit. */
+  audit?: { recordSystem(action: string, detail: Record<string, unknown>): unknown } | undefined;
+  /**
    * Live status for `ssh.hosts.list` (`SshBroker.statusOf`). Defaults to
    * `disconnected` when no broker is assembled (Phase 1 / disabled hosts).
    */
@@ -719,7 +798,72 @@ export class SshHostsService {
 
   /** Live host inventory in `ssh.hosts.list` shape (oldest first, keys without public_key). */
   async listSummaries(): Promise<SshHostSummary[]> {
-    const rows = await this.#store.listLive();
+    return await this.#summariesOf(await this.#store.listLive());
+  }
+
+  /**
+   * `ssh_host_bots` check used by the exec service / tools (bot+host authorization）。
+   * Requires the host to be live as well (see {@link SshHostsStore.isBound}).
+   */
+  async isBound(botId: string, hostId: string): Promise<boolean> {
+    return await this.#store.isBound(hostId, botId);
+  }
+
+  /** Live host ids bound to the bot (oldest host first). */
+  async listBindings(botId: string): Promise<string[]> {
+    return await this.#store.listBindings(botId);
+  }
+
+  /**
+   * D152 §4.3 / §9.6: whole-set replacement of one Bot's host bindings
+   * (`ssh.botHosts.set`). Duplicates are collapsed; every id must be a LIVE host
+   * (`SSH_HOST_UNKNOWN` otherwise — a soft-deleted host can never be re-bound).
+   *
+   * Teardown order is deliberate: the removed `(botId, hostId)` sessions are dropped
+   * BEFORE the binding rows change, so a failed teardown leaves the bindings untouched
+   * and a retry repeats it. Writing first would make the removal un-retryable (the
+   * second call no longer sees anything as "removed") while a stale session survived.
+   *
+   * The audit records only added / removed ids (never host credentials); the row is
+   * written only when the set actually changed.
+   */
+  async setBindings(botId: string, hostIds: readonly string[]): Promise<string[]> {
+    const wanted = [...new Set(hostIds)];
+    for (const hostId of wanted) {
+      if ((await this.#store.getLive(hostId)) === null) {
+        throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
+      }
+    }
+    const current = await this.#store.listBindings(botId);
+    const currentSet = new Set(current);
+    const wantedSet = new Set(wanted);
+    const added = wanted.filter((hostId) => !currentSet.has(hostId));
+    const removed = current.filter((hostId) => !wantedSet.has(hostId));
+
+    for (const hostId of removed) {
+      await this.#deps.dropBotHostSession?.(botId, hostId);
+    }
+    if (added.length > 0 || removed.length > 0) {
+      await this.#store.replaceBindings(botId, wanted, this.#deps.clock.now());
+      await this.#deps.audit?.recordSystem('ssh_bot_bindings_changed', {
+        botId,
+        added,
+        removed,
+      });
+    }
+    return await this.#store.listBindings(botId);
+  }
+
+  /**
+   * Live hosts bound to the bot in `ssh.hosts.list` shape, ordered by `created_at`.
+   * This is the single source for the `ssh_hosts` tool, the `<ssh_hosts>` prompt
+   * section and the run-start "has bindings" gate.
+   */
+  async listBoundHostSummaries(botId: string): Promise<SshHostSummary[]> {
+    return await this.#summariesOf(await this.#store.listBoundLive(botId));
+  }
+
+  async #summariesOf(rows: readonly SshHostRow[]): Promise<SshHostSummary[]> {
     return await Promise.all(
       rows.map(async (row) => ({
         id: row.id,

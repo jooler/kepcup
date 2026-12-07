@@ -33,6 +33,7 @@ import path from 'node:path';
 import { AppError, newId } from '@kepcup/shared';
 import { canonicalPath, expandTilde, workspacePathFor, type AppPaths } from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
+import { sshHostAddress } from '../tools/ssh-tools.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
 import { CHDIR_OPTION, CONTEXT_COMMANDS, DASH_C_COMMANDS } from './command-shape.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
@@ -162,6 +163,8 @@ type Resolver = (outcome: ApprovalOutcome) => void;
  * - computer_control (D105): drives the user's keyboard and mouse — the most
  *   physical side-effect a bot can have; unattended auto-approval is forbidden
  *   outright (docs/design/52 §5, hard constraint).
+ * - ssh_exec / ssh_sftp (D152): remote execution on the user's hosts — a human
+ *   decides every time (docs/design/65 §9.1 / §16.1-1).
  */
 const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   'butler_proposal',
@@ -174,6 +177,10 @@ const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   // D140-4: applies a task's tree to the user's main workdir — unattended must
   // never merge into it silently.
   'worktree_apply',
+  // D152: 远程执行 / 传文件等于在用户的目标主机上以该 SSH 用户身份操作；
+  // 无人值守 / bypass 永不自动批准（设计 65 §9.1 / §16.1-1）。
+  'ssh_exec',
+  'ssh_sftp',
 ]);
 
 /** Which level produced an automatic decision (audit / folded-record wording). */
@@ -313,12 +320,16 @@ export class ApprovalsService {
     // identical args ({ref:'e5'} / {key:'Enter'}) recur across snapshots, and a spurious
     // "prior effect" flag would also stop unattended mode from auto-approving. Only the
     // MCP-tool channels keep the gate (duplicate-effect protection, judged as `mcp_tool`).
+    // D152: `ssh_exec` / `ssh_sftp` 与 `egress` 同一理由跳过 effect-ledger 去重——
+    // 远程命令不幂等，被去重直接回答会跳过执行（设计 65 §8.4 / §16.1-11）。
     const gateKind: ApprovalKind | null =
-      kind !== 'egress'
-        ? kind
-        : payload['channel'] === 'app_tool' || payload['channel'] === 'mcp_tool'
-          ? 'mcp_tool'
-          : null;
+      kind === 'ssh_exec' || kind === 'ssh_sftp'
+        ? null
+        : kind !== 'egress'
+          ? kind
+          : payload['channel'] === 'app_tool' || payload['channel'] === 'mcp_tool'
+            ? 'mcp_tool'
+            : null;
     const gate =
       gateKind === null
         ? null
@@ -857,6 +868,16 @@ export class ApprovalsService {
         duration = 'once';
       }
     }
+    // D152：conversation 作用域的 SSH grant 必须有 conversationId 可挂；没有对话
+    // 上下文的 ssh 卡（approval.conversationId null）不能记录「本对话内」，降级
+    // 为「仅这一次」（bot 档不依赖对话，保留）。
+    if (
+      (approval.kind === 'ssh_exec' || approval.kind === 'ssh_sftp') &&
+      duration === 'conversation' &&
+      approval.conversationId === null
+    ) {
+      duration = 'once';
+    }
     const now = this.#deps.clock.now();
     let decision: ApprovalDecision | null =
       approve && keptHandover !== undefined
@@ -1345,6 +1366,24 @@ export class ApprovalsService {
         // D105：动作摘要只含方法名与目标应用；文本参数（type / paste / set_value）
         // 走 sensitiveParams，不进审批卡明文（docs/design/52 §5）。
         return `${botName} 申请操控本机桌面应用${approval.payload['app'] ? `：${String(approval.payload['app'])}` : ''}`;
+      case 'ssh_exec': {
+        // D152：主机 + 命令（截断 200）；payload 不含任何密钥材料。
+        const target = sshTargetText(approval.payload);
+        const command = truncateForApproval(String(approval.payload['command'] ?? ''));
+        return `${botName} 申请在 ${target} 执行远程命令：${command}`;
+      }
+      case 'ssh_sftp': {
+        const target = sshTargetText(approval.payload);
+        const preview = truncateForApproval(
+          String(
+            approval.payload['path'] ??
+              approval.payload['actionPreview'] ??
+              approval.payload['command'] ??
+              '',
+          ),
+        );
+        return `${botName} 申请在 ${target} 传文件${preview.length > 0 ? `：${preview}` : ''}`;
+      }
       default:
         return `${botName} 请求确认（${approval.kind}）`;
     }
@@ -1481,6 +1520,45 @@ export class ApprovalsService {
           return `[系统] 已取消：${botName} ${label}`;
         case 'failed':
           return `[系统] 已执行但未全部成功：${label}${failureSuffix(approval)}`;
+      }
+    }
+    if (approval.kind === 'ssh_exec' || approval.kind === 'ssh_sftp') {
+      const target = sshTargetText(approval.payload);
+      const detail = truncateForApproval(
+        String(
+          approval.kind === 'ssh_sftp'
+            ? (approval.payload['path'] ??
+                approval.payload['actionPreview'] ??
+                approval.payload['command'] ??
+                '')
+            : (approval.payload['command'] ?? ''),
+        ),
+      );
+      const label =
+        approval.kind === 'ssh_sftp'
+          ? `在 ${target} 传文件${detail.length > 0 ? `：${detail}` : ''}`
+          : `在 ${target} 执行远程命令${detail.length > 0 ? `：${detail}` : ''}`;
+      const actor = botName.length > 0 ? `${botName} ` : '';
+      switch (approval.status) {
+        case 'pending':
+          return `[系统] 等待用户确认：${actor}申请${label}`;
+        case 'approved': {
+          const suffix =
+            approval.autoApproved === true
+              ? `（${autoModeWord(approval)}自动批准，仅这一次）`
+              : approval.decision?.duration === 'conversation'
+                ? '（本对话内这条命令一直允许）'
+                : approval.decision?.duration === 'bot'
+                  ? '（对该 Bot 总是允许这条命令）'
+                  : '（仅这一次）';
+          return `[系统] 用户允许${actor}${label}${suffix}`;
+        }
+        case 'denied':
+          return `[系统] 用户拒绝${actor}${label}`;
+        case 'cancelled':
+          return `[系统] 已取消：${actor}${label}`;
+        case 'failed':
+          return `[系统] 处理失败：${actor}${label}${failureSuffix(approval)}`;
       }
     }
     if (approval.kind === 'egress') {
@@ -2290,6 +2368,28 @@ function appToolLabel(data: {
   return `${account}在 ${data.serverName} 执行 ${data.toolName}`;
 }
 
+/** D152：`user@host:port`（payload 缺字段时退回 label / 主机名），不含密钥。 */
+function sshTargetText(payload: Record<string, unknown>): string {
+  const host = typeof payload['host'] === 'string' ? payload['host'] : '';
+  const port = typeof payload['port'] === 'number' ? payload['port'] : '';
+  const username = typeof payload['username'] === 'string' ? payload['username'] : '';
+  const label = typeof payload['hostLabel'] === 'string' ? payload['hostLabel'] : '';
+  if (host.length === 0) return label.length > 0 ? label : '目标主机';
+  // IPv6 加方括号（与 ssh_hosts / <ssh_hosts> 同一展示口径）；host 仍是库存原值。
+  const address = port === '' ? host : sshHostAddress({ host, port });
+  const identity = username.length > 0 ? `${username}@${address}` : address;
+  return label.length > 0 && label !== host ? `${identity}（${label}）` : identity;
+}
+
+/** 审批描述里的命令 / 路径最多展示 200 字符（设计 65 §9.1 / 3A 要求）。 */
+const APPROVAL_COMMAND_PREVIEW_MAX_CHARS = 200;
+
+function truncateForApproval(text: string): string {
+  return text.length > APPROVAL_COMMAND_PREVIEW_MAX_CHARS
+    ? `${text.slice(0, APPROVAL_COMMAND_PREVIEW_MAX_CHARS)}…`
+    : text;
+}
+
 /** Durations a card offered (`payload.durations`); absent = just「仅这一次」. */
 function offeredDurations(payload: Record<string, unknown>): ApprovalDuration[] {
   const parsed = approvalDurationSchema.array().safeParse(payload['durations']);
@@ -2309,6 +2409,10 @@ const DURATION_ALLOWED_FOR: Partial<Record<ApprovalKind, ApprovalDuration[]>> = 
   mcp_tool: ['once', 'conversation', 'bot'],
   git_remote: ['once', 'conversation', 'bot'],
   computer_control: ['once', 'conversation', 'bot'],
+  // D152：命令级持续授权只有「本对话内」与「对该 Bot」（这条命令），没有
+  // 「该主机任意 exec」档；未过例行门时 payload.durations 只有 ['once']。
+  ssh_exec: ['once', 'conversation', 'bot'],
+  ssh_sftp: ['once', 'conversation', 'bot'],
 };
 
 /** App-connection identity of an `mcp_tool` payload, for audit entries (D73). */

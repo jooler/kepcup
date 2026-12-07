@@ -1,0 +1,922 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type {
+  Approval,
+  PluginInstanceSummary,
+  SshGrantSummary,
+  SshHostTestOutput,
+} from '@kepcup/shared';
+import { TOOL_OUTPUT_MAX_CHARS } from '@kepcup/shared';
+import {
+  buildPluginFixture,
+  createTestStack,
+  makeBot,
+  openDirect,
+  sendBatch,
+  step,
+  viaTask,
+  waitFor,
+  waitForRun,
+  type TestStack,
+} from '@kepcup/testkit';
+
+import { sha256Hex } from '../../src/agent/effects/key.js';
+import { estimateTokens } from '../../src/agent/tokens.js';
+import type { RunIdentity } from '../../src/agent/types.js';
+import { SSH_OPS_PLUGIN_ID } from '../../src/ssh/fence.js';
+import {
+  SshExecService,
+  sshExecGrantHash,
+  type SshExecServiceDeps,
+} from '../../src/ssh/exec-service.js';
+import type { SshGrantRow } from '../../src/ssh/grants.js';
+import { sshRoutineGate } from '../../src/ssh/routine-gate.js';
+import { rawMain } from '../support/raw-db.js';
+import { startTestSshServer, type TestSshServer } from '../support/ssh-server.js';
+
+/**
+ * D152 Phase 3B 执行服务（65 号文档 §8 / §9 / §11 / §16.1-6/7/10/11）：
+ * TestStack + 本地真实 ssh2 Server + 审批卡决定。覆盖：
+ *
+ * 1. 绑定 + trust + 批准 once → 执行 echo；审计无密钥；同命令第二次仍出卡（不去重）；
+ * 2. `conversation` grant → 精确命令第二次不再出卡；换命令仍出卡；`bot` grant
+ *    写 `conversation_id NULL` 并在另一个对话里命中；
+ * 3. root / sudo / 破坏性命令：卡片只有 once，决策也不落 grant；
+ * 4. 污点期：已有 grant 仍逐次卡（taint 先于 grant）；
+ * 5. 决策后主机更新 → SSH_GRANT_INVALID，不执行；
+ * 6. 命令含已知 secret / 私钥头 → SSH_SECRET_IN_COMMAND，不建卡；
+ * 7. 网络策略 none → SSH_NETWORK_DISABLED；
+ * 8. 未绑定 / 插件未生效 / 未验证 → SSH_HOST_FORBIDDEN / SSH_HOST_UNVERIFIED。
+ */
+
+const PASSWORD = 'test-password';
+const KNOWN_SECRET = 'super-secret-value-123';
+
+const root = mkdtempSync(path.join(tmpdir(), 'ssh-exec-service-'));
+
+afterAll(async () => {
+  for (const h of harnesses.splice(0)) {
+    for (const server of h.servers.splice(0)) await server.close();
+    await h.stack.cleanup();
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+interface Harness {
+  stack: TestStack;
+  core: TestStack['core'];
+  servers: TestSshServer[];
+  botId: string;
+  conversationId: string;
+  /** First (trusted + bound) host. */
+  hostId: string;
+  identity: RunIdentity;
+  service: SshExecService;
+  /** Build a service over the same real deps with targeted overrides (race / budget cases). */
+  makeService(overrides?: Partial<SshExecServiceDeps>): SshExecService;
+  audits: Array<{ action: string; detail: Record<string, unknown> }>;
+  grants(): Promise<SshGrantSummary[]>;
+  setPluginEnabled(value: boolean): void;
+  setNetworkPolicy(value: 'none' | 'allowlist' | 'open'): void;
+  bind(hostId: string, botId?: string): void;
+  unbind(hostId: string, botId?: string): void;
+  addHost(options?: { username?: string; trust?: boolean }): Promise<string>;
+  pendingApproval(): Promise<Approval>;
+  approvalsOfKind(): Promise<Approval[]>;
+  decide(
+    approval: Approval,
+    approve: boolean,
+    duration?: 'once' | 'conversation' | 'bot',
+  ): Promise<void>;
+}
+
+const harnesses: Harness[] = [];
+
+let fixtureCounter = 0;
+
+async function sshFixture(): Promise<{ path: string; sha256: string }> {
+  const built = await buildPluginFixture({
+    dir: path.join(root, `fx-${(fixtureCounter += 1)}`),
+    manifest: {
+      id: SSH_OPS_PLUGIN_ID,
+      instances: ['ssh-host'],
+      contributions: null,
+    },
+  });
+  return { path: built.path, sha256: built.sha256 };
+}
+
+async function install(core: TestStack['core'], fixture: { path: string; sha256: string }) {
+  return (await core.rpc.call('plugins.install', {
+    source: { kind: 'file', path: fixture.path },
+    sha256: fixture.sha256,
+    userConfig: {},
+  })) as { plugin: { id: string } };
+}
+
+async function hostIdOf(core: TestStack['core'], instanceId: string): Promise<string> {
+  const { hosts } = (await core.rpc.call('ssh.hosts.list', undefined)) as {
+    hosts: Array<{ id: string; instanceId: string | null }>;
+  };
+  const host = hosts.find((candidate) => candidate.instanceId === instanceId);
+  if (host === undefined) throw new Error('host row not found for instance');
+  return host.id;
+}
+
+async function trustPresentedKey(core: TestStack['core'], hostId: string): Promise<void> {
+  const output = (await core.rpc.call('ssh.hosts.test', { hostId })) as SshHostTestOutput;
+  const key = output.presentedKeys[0];
+  if (key === undefined) throw new Error('no presented host key');
+  await core.rpc.call('ssh.hosts.trustKey', {
+    hostId,
+    keyType: key.keyType,
+    fingerprintSha256: key.fingerprintSha256,
+  });
+}
+
+async function setup(): Promise<Harness> {
+  const stack = await createTestStack({ sshOps: true });
+  const core = stack.core;
+  const services = core.services;
+  const domain = services.domain!;
+  await install(core, await sshFixture());
+
+  const bot = await makeBot(core, '运维 Bot');
+  const conversation = await openDirect(core, bot.id);
+  // The real orchestrator (start.ts) resolves the effective plugin set from the bot
+  // profile, so enabling the plugin makes ssh_* tools / <ssh_hosts> appear in runs.
+  await core.rpc.call('plugins.setBotPlugins', {
+    botId: bot.id,
+    pluginIds: [SSH_OPS_PLUGIN_ID],
+  });
+
+  let pluginEnabled = true;
+  let networkPolicy: 'none' | 'allowlist' | 'open' = 'open';
+  const audits: Harness['audits'] = [];
+  const serverList: TestSshServer[] = [];
+
+  const bind = (hostId: string, botId: string = bot.id): void => {
+    rawMain(services)
+      .prepare(
+        `insert into ssh_host_bots (host_id, bot_id, created_at) values (?, ?, ?)
+         on conflict(host_id, bot_id) do nothing`,
+      )
+      .run(hostId, botId, services.clock.now());
+  };
+  const unbind = (hostId: string, botId: string = bot.id): void => {
+    rawMain(services)
+      .prepare('delete from ssh_host_bots where host_id = ? and bot_id = ?')
+      .run(hostId, botId);
+  };
+
+  const newServer = async (): Promise<TestSshServer> => {
+    const server = await startTestSshServer({ password: PASSWORD });
+    serverList.push(server);
+    return server;
+  };
+
+  const createHost = async (
+    options: {
+      username?: string;
+      trust?: boolean;
+    } = {},
+  ): Promise<string> => {
+    const server = await newServer();
+    const { instance } = (await core.rpc.call('plugins.instances.create', {
+      pluginId: SSH_OPS_PLUGIN_ID,
+      kind: 'ssh-host',
+      values: {
+        label: `主机 ${(fixtureCounter += 1)}`,
+        host: '127.0.0.1',
+        port: server.port,
+        username: options.username ?? 'tester',
+        auth_method: 'password',
+        password: PASSWORD,
+      },
+    })) as { instance: PluginInstanceSummary };
+    const hostId = await hostIdOf(core, instance.id);
+    if (options.trust !== false) await trustPresentedKey(core, hostId);
+    bind(hostId);
+    return hostId;
+  };
+
+  const baseDeps: SshExecServiceDeps = {
+    hosts: services.sshHosts!,
+    grants: services.sshHostGrants!,
+    approvals: domain.approvals,
+    broker: services.sshBroker!,
+    routineGate: sshRoutineGate,
+    secrets: domain.secrets,
+    audit: {
+      recordSystem: async (action, detail) => {
+        audits.push({ action, detail });
+      },
+    },
+    clock: services.clock,
+    logger: services.logger,
+    bots: domain.bots,
+    sshPluginActive: async () => pluginEnabled,
+    networkPolicyOf: async () => networkPolicy,
+    taint: services.taint ?? undefined,
+  };
+  const makeService = (overrides: Partial<SshExecServiceDeps> = {}): SshExecService =>
+    new SshExecService({ ...baseDeps, ...overrides });
+  const service = makeService();
+
+  const hostId = await createHost();
+  const identity: RunIdentity = {
+    runId: 'run_ssh_exec',
+    botId: bot.id,
+    conversationId: conversation.id,
+    loopType: 'task',
+  };
+
+  const approvalsOfKind = async (): Promise<Approval[]> =>
+    (await domain.approvals.list(conversation.id)).filter((a) => a.kind === 'ssh_exec');
+
+  const harness: Harness = {
+    stack,
+    core,
+    servers: serverList,
+    botId: bot.id,
+    conversationId: conversation.id,
+    hostId,
+    identity,
+    service,
+    makeService,
+    audits,
+    grants: () => services.sshHostGrants!.list({ botId: bot.id }),
+    setPluginEnabled: (value) => {
+      pluginEnabled = value;
+    },
+    setNetworkPolicy: (value) => {
+      networkPolicy = value;
+    },
+    bind,
+    unbind,
+    addHost: createHost,
+    pendingApproval: async () =>
+      waitFor(async () => (await approvalsOfKind()).find((a) => a.status === 'pending') ?? null, {
+        label: 'pending ssh_exec approval',
+        timeoutMs: 10_000,
+      }),
+    approvalsOfKind,
+    decide: async (approval, approve, duration) => {
+      await core.rpc.call('approvals.decide', {
+        id: approval.id,
+        approve,
+        ...(duration !== undefined ? { duration } : {}),
+      });
+    },
+  };
+  harnesses.push(harness);
+  return harness;
+}
+
+function execSsh(
+  harness: Harness,
+  input: {
+    command: string;
+    reason?: string;
+    hostId?: string;
+    timeoutMs?: number;
+    cwd?: string;
+  },
+) {
+  return harness.service.exec(harness.identity, {
+    hostId: input.hostId ?? harness.hostId,
+    command: input.command,
+    reason: input.reason ?? '测试远程命令',
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+  });
+}
+
+describe('SshExecService: approval → execution', () => {
+  it('approves once, executes echo, audits without secrets, and still cards the same command again', async () => {
+    const harness = await setup();
+    const first = execSsh(harness, { command: 'echo hello' });
+    const approval = await harness.pendingApproval();
+    expect(approval.kind).toBe('ssh_exec');
+    expect(approval.autoApproved).toBe(false);
+    expect(approval.payload).toMatchObject({
+      hostId: harness.hostId,
+      host: '127.0.0.1',
+      username: 'tester',
+      command: 'echo hello',
+      commandSha256: sha256Hex('echo hello'),
+      reason: '测试远程命令',
+      chain: [],
+      durations: ['once', 'conversation', 'bot'],
+    });
+    expect(approval.payload).not.toHaveProperty('tainted');
+    // The payload never carries credential material.
+    expect(JSON.stringify(approval.payload)).not.toMatch(
+      /private_key|password|passphrase|PRIVATE KEY/,
+    );
+
+    await harness.decide(approval, true, 'once');
+    const result = await first;
+    expect(result.stdout).toBe('hello\n');
+    expect(result.code).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.approvedBy).toBe('user');
+    expect(result.approvalId).toBe(approval.id);
+    expect(result.grantId).toBeUndefined();
+    expect(result.tainted).toBe(false);
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual(['echo hello']);
+
+    const execAudits = harness.audits.filter((entry) => entry.action === 'ssh_exec');
+    expect(execAudits).toHaveLength(1);
+    expect(execAudits[0]!.detail).toMatchObject({
+      botId: harness.botId,
+      hostId: harness.hostId,
+      conversationId: harness.conversationId,
+      runId: harness.identity.runId,
+      command: 'echo hello',
+      commandSha256: sha256Hex('echo hello'),
+      chainHostIds: [],
+      exitCode: 0,
+      signal: null,
+      truncated: false,
+      approvedBy: 'user',
+      approvalId: approval.id,
+      tainted: false,
+    });
+    expect(JSON.stringify(execAudits)).not.toContain(PASSWORD);
+
+    // A once grant is not persisted: the same exact command cards again.
+    expect(await harness.grants()).toEqual([]);
+    const second = execSsh(harness, { command: 'echo hello' });
+    const again = await harness.pendingApproval();
+    expect(again.id).not.toBe(approval.id);
+    await harness.decide(again, true, 'once');
+    expect((await second).stdout).toBe('hello\n');
+    expect(harness.servers[0]!.execLog).toHaveLength(2);
+    expect(await harness.approvalsOfKind()).toHaveLength(2);
+  });
+
+  it('a conversation grant covers the exact command only; a different command cards again', async () => {
+    const harness = await setup();
+    const first = execSsh(harness, { command: 'echo hello' });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'conversation');
+    await first;
+
+    const grants = await harness.grants();
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).toMatchObject({
+      botId: harness.botId,
+      hostId: harness.hostId,
+      conversationId: harness.conversationId,
+      verb: 'exec',
+      actionPreview: 'echo hello',
+    });
+
+    // Same exact command: no card, executed through the grant.
+    const second = await Promise.race([
+      execSsh(harness, { command: 'echo hello' }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('a card appeared for a granted command')), 2_000),
+      ),
+    ]);
+    expect(second.approvedBy).toBe('grant');
+    expect(second.grantId).toBe(grants[0]!.id);
+    expect(second.stdout).toBe('hello\n');
+    expect(await harness.approvalsOfKind()).toHaveLength(1);
+    // Grant use is audited by the grants service; ours records the execution source.
+    expect(
+      harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)?.detail,
+    ).toMatchObject({ approvedBy: 'grant', grantId: grants[0]!.id });
+
+    // A different command is a different action hash: it needs its own card.
+    const third = execSsh(harness, { command: 'echo other' });
+    const other = await harness.pendingApproval();
+    expect(other.payload['command']).toBe('echo other');
+    await harness.decide(other, true, 'once');
+    expect((await third).stdout).toBe('other\n');
+    expect(await harness.grants()).toHaveLength(1);
+  });
+
+  it('a bot-level grant stores conversation_id NULL and applies in another conversation', async () => {
+    const harness = await setup();
+    const first = execSsh(harness, { command: 'echo everywhere' });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'bot');
+    await first;
+
+    const botGrant = (await harness.grants()).find(
+      (grant) => grant.actionPreview === 'echo everywhere',
+    );
+    expect(botGrant).toBeDefined();
+    expect(botGrant!.conversationId).toBeNull();
+
+    // The same exact command in another conversation rides the bot-scope grant.
+    const otherConversation = await openDirect(harness.core, harness.botId);
+    const otherIdentity: RunIdentity = {
+      ...harness.identity,
+      conversationId: otherConversation.id,
+    };
+    const second = await harness.service.exec(otherIdentity, {
+      hostId: harness.hostId,
+      command: 'echo everywhere',
+      reason: '另一个对话里同一条命令',
+    });
+    expect(second.approvedBy).toBe('grant');
+    expect(second.grantId).toBe(botGrant!.id);
+    expect(second.stdout).toBe('everywhere\n');
+    // Only the one card was ever created (the second execution was granted).
+    expect(await harness.approvalsOfKind()).toHaveLength(1);
+  });
+});
+
+describe('SshExecService: routine gate never grants wider access', () => {
+  it('root host: only once is offered and never persisted as a grant', async () => {
+    const harness = await setup();
+    const rootHostId = await harness.addHost({ username: 'root' });
+    const running = execSsh(harness, { command: 'echo hello', hostId: rootHostId });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload['durations']).toEqual(['once']);
+    expect(approval.payload['username']).toBe('root');
+    await harness.decide(approval, true, 'conversation');
+    const result = await running;
+    expect(result.approvedBy).toBe('user');
+    expect(result.grantId).toBeUndefined();
+    expect(await harness.grants()).toEqual([]);
+  });
+
+  it('sudo / destructive commands: only once is offered and the decision degrades to once', async () => {
+    const harness = await setup();
+    for (const command of ['sudo systemctl restart nginx', 'mkfs.ext4 /dev/sda1']) {
+      const running = execSsh(harness, { command });
+      const approval = await harness.pendingApproval();
+      expect(approval.payload['durations'], command).toEqual(['once']);
+      // The renderer could still ask for a wider duration: decide() must degrade it.
+      await harness.decide(approval, true, 'conversation');
+      const result = await running;
+      expect(result.grantId).toBeUndefined();
+      expect(approval.payload['command']).toBe(command);
+    }
+    expect(await harness.grants()).toEqual([]);
+  });
+});
+
+describe('SshExecService: taint precedes grants', () => {
+  it('while tainted an existing grant is ignored and the card is once-only', async () => {
+    const harness = await setup();
+    const services = harness.core.services;
+
+    const first = execSsh(harness, { command: 'echo hello' });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'conversation');
+    await first;
+    expect(await harness.grants()).toHaveLength(1);
+
+    await services.taint!.mark(harness.botId, harness.conversationId);
+
+    const second = execSsh(harness, { command: 'echo hello' });
+    const taintedApproval = await harness.pendingApproval();
+    expect(taintedApproval.payload['tainted']).toBe(true);
+    expect(taintedApproval.payload['durations']).toEqual(['once']);
+    expect(typeof taintedApproval.payload['taintedSince']).toBe('number');
+    await harness.decide(taintedApproval, true, 'once');
+    const result = await second;
+    expect(result.approvedBy).toBe('user');
+    expect(result.tainted).toBe(true);
+    expect(
+      harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)?.detail,
+    ).toMatchObject({ tainted: true, approvedBy: 'user' });
+  });
+});
+
+describe('SshExecService: post-decision re-checks', () => {
+  it('a host update between the card and the decision refuses to execute (SSH_GRANT_INVALID)', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'echo hello' });
+    // Attach the rejection handler before the decision so the refused execution does
+    // not surface as an unhandled rejection while the test awaits the RPC.
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    const approval = await harness.pendingApproval();
+
+    const instanceId = (
+      rawMain(harness.core.services)
+        .prepare('select instance_id from ssh_hosts where id = ?')
+        .get(harness.hostId) as { instance_id: string | null }
+    ).instance_id;
+    expect(instanceId).not.toBeNull();
+    await harness.core.rpc.call('plugins.instances.update', {
+      id: instanceId,
+      values: { label: '改名后的主机' },
+    });
+
+    await harness.decide(approval, true, 'once');
+    await refusal;
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+});
+
+describe('SshExecService: pre-approval refusals', () => {
+  it('secret material in the command never creates a card and never executes', async () => {
+    const harness = await setup();
+    await harness.core.services.domain!.secrets.setValue('test:ssh-exec-secret', KNOWN_SECRET);
+
+    await expect(execSsh(harness, { command: `echo ${KNOWN_SECRET}` })).rejects.toMatchObject({
+      code: 'SSH_SECRET_IN_COMMAND',
+    });
+    await expect(
+      execSsh(harness, {
+        command: 'echo -----BEGIN OPENSSH PRIVATE KEY-----',
+        reason: '粘贴私钥',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_SECRET_IN_COMMAND' });
+    // SSH2 (RFC 4716) private key headers use no space before PRIVATE.
+    await expect(
+      execSsh(harness, {
+        command: 'echo -----BEGIN SSH2 PRIVATE KEY-----',
+        reason: '粘贴私钥',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_SECRET_IN_COMMAND' });
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+
+  it('network policy none is refused (SSH_NETWORK_DISABLED) before any card', async () => {
+    const harness = await setup();
+    harness.setNetworkPolicy('none');
+    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+      code: 'SSH_NETWORK_DISABLED',
+    });
+    expect(await harness.approvalsOfKind()).toEqual([]);
+  });
+
+  it('unbound host / disabled plugin / unverified host are refused before any card', async () => {
+    const harness = await setup();
+
+    harness.setPluginEnabled(false);
+    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+      code: 'SSH_HOST_FORBIDDEN',
+    });
+    harness.setPluginEnabled(true);
+
+    harness.unbind(harness.hostId);
+    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+      code: 'SSH_HOST_FORBIDDEN',
+    });
+    harness.bind(harness.hostId);
+
+    const unverified = await harness.addHost({ username: 'deploy', trust: false });
+    await expect(
+      execSsh(harness, { command: 'echo hello', hostId: unverified }),
+    ).rejects.toMatchObject({ code: 'SSH_HOST_UNVERIFIED' });
+
+    // Unknown host ids are a stable code too (never a thrown DB error).
+    await expect(
+      execSsh(harness, { command: 'echo hello', hostId: 'ssh_does_not_exist' }),
+    ).rejects.toMatchObject({ code: 'SSH_HOST_UNKNOWN' });
+
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(harness.servers.every((server) => server.execLog.length === 0)).toBe(true);
+  });
+});
+
+describe('orchestrator wiring', () => {
+  it('start.ts assembles sshExec; a read-only task mounts ssh_hosts and gets <ssh_hosts>', async () => {
+    const harness = await setup();
+    expect(harness.core.services.sshExec).not.toBeNull();
+    const { core, llm } = harness.stack;
+
+    llm.script(
+      'mock-main',
+      viaTask({
+        writes: false,
+        taskSteps: [step().replyToolCall('ssh_hosts', {}), step().replyText('主机清单看过了')],
+        relay: 'RELAY-SSH-HOSTS',
+      }),
+    );
+    await sendBatch(core, harness.conversationId, ['看看有哪些 SSH 主机']);
+    const task = await waitForRun(core, harness.conversationId, 'completed', {
+      loopType: 'task',
+      timeoutMs: 60_000,
+    });
+
+    const { steps } = (await core.rpc.call('runs.steps', { runId: task.id })) as {
+      steps: Array<{ type: string; payload: Record<string, unknown> }>;
+    };
+    const toolResult = steps.find(
+      (entry) => entry.type === 'tool_result' && entry.payload['toolName'] === 'ssh_hosts',
+    );
+    expect(toolResult).toBeDefined();
+    expect(String(toolResult!.payload['content'])).toContain(harness.hostId);
+    expect(String(toolResult!.payload['content'])).toContain('<untrusted>');
+
+    const taskRequests = llm
+      .requestsFor('mock-main')
+      .filter((request) => JSON.stringify(request.body.messages ?? []).includes('<task_brief'));
+    expect(taskRequests.length).toBeGreaterThan(0);
+    const toolNames = (taskRequests[0]!.body.tools ?? []).map((tool) => {
+      const entry = tool as { function?: { name?: string }; name?: string };
+      return entry.function?.name ?? entry.name ?? '';
+    });
+    // Read-only task: ssh_hosts only, never ssh_exec.
+    expect(toolNames).toContain('ssh_hosts');
+    expect(toolNames).not.toContain('ssh_exec');
+    expect(JSON.stringify(taskRequests[0]!.body.messages)).toContain('<ssh_hosts>');
+    expect(JSON.stringify(taskRequests[0]!.body.messages)).toContain(harness.hostId);
+  });
+});
+
+describe('SshExecService: grant lifecycle', () => {
+  it('a revoked grant no longer authorizes: the same command cards again and a denial does not execute', async () => {
+    const harness = await setup();
+    const first = execSsh(harness, { command: 'echo hello' });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'conversation');
+    await first;
+    const grant = (await harness.grants())[0]!;
+    expect(grant).toBeDefined();
+
+    await harness.core.services.sshHostGrants!.revoke(grant.id);
+    const execCount = harness.servers[0]!.execLog.length;
+
+    // Revoked grant is ignored: the command needs a new card.
+    const second = execSsh(harness, { command: 'echo hello' });
+    const refusal = expect(second).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
+    const again = await harness.pendingApproval();
+    expect(again.id).not.toBe(approval.id);
+    await harness.decide(again, false);
+    await refusal;
+    expect(harness.servers[0]!.execLog).toHaveLength(execCount);
+  });
+
+  it('an expired grant is ignored: the same command cards again', async () => {
+    const harness = await setup();
+    const first = execSsh(harness, { command: 'echo hello' });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'conversation');
+    await first;
+    const grant = (await harness.grants())[0]!;
+    rawMain(harness.core.services)
+      .prepare('update ssh_host_grants set expires_at = ? where id = ?')
+      .run(1, grant.id);
+
+    const execCount = harness.servers[0]!.execLog.length;
+    const second = execSsh(harness, { command: 'echo hello' });
+    const refusal = expect(second).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
+    const again = await harness.pendingApproval();
+    expect(again.id).not.toBe(approval.id);
+    await harness.decide(again, false);
+    await refusal;
+    expect(harness.servers[0]!.execLog).toHaveLength(execCount);
+  });
+
+  it('noteUsed returning false (revoked / expired between lookup and use) refuses to execute', async () => {
+    const harness = await setup();
+    const realGrants = harness.core.services.sshHostGrants!;
+    const fakeGrant: SshGrantRow = {
+      id: 'sshg_race',
+      botId: harness.botId,
+      hostId: harness.hostId,
+      conversationId: harness.conversationId,
+      verb: 'exec',
+      actionPreview: 'echo hello',
+      createdAt: 1,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      lastUsedAt: null,
+      revokedAt: null,
+      actionHash: 'irrelevant-for-this-race',
+      approvalId: null,
+    };
+    let noted = false;
+    const service = harness.makeService({
+      grants: {
+        find: async () => fakeGrant,
+        noteUsed: async () => {
+          noted = true;
+          return false;
+        },
+        create: realGrants.create.bind(realGrants),
+      },
+    });
+
+    await expect(
+      service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command: 'echo hello',
+        reason: '撤销竞态',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    expect(noted).toBe(true);
+    expect(harness.servers[0]!.execLog).toEqual([]);
+    expect(await harness.approvalsOfKind()).toEqual([]);
+  });
+});
+
+describe('SshExecService: grant binds cwd', () => {
+  it('normalizes harmless cwd spelling in the action hash', () => {
+    expect(sshExecGrantHash('echo hi', '/tmp/')).toBe(sshExecGrantHash('echo hi', '/tmp'));
+    expect(sshExecGrantHash('echo hi', '/tmp//x')).toBe(sshExecGrantHash('echo hi', '/tmp/x'));
+    expect(sshExecGrantHash('echo hi', undefined)).toBe(sshExecGrantHash('echo hi', ''));
+    expect(sshExecGrantHash('echo hi', '/tmp')).not.toBe(sshExecGrantHash('echo hi', '/var'));
+    expect(sshExecGrantHash('echo hi', undefined)).not.toBe(
+      sshExecGrantHash('echo  hi', undefined),
+    );
+  });
+
+  it('the same command in a different cwd is a different authorization', async () => {
+    const harness = await setup();
+    const first = harness.service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: 'echo hello',
+      reason: '校验目录绑定',
+      cwd: '/tmp',
+    });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload['cwd']).toBe('/tmp');
+    await harness.decide(approval, true, 'conversation');
+    await first;
+
+    // Same command + same cwd: grant hit.
+    const same = await Promise.race([
+      harness.service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command: 'echo hello',
+        reason: '同命令同目录',
+        cwd: '/tmp',
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('a card appeared for a cwd-matching grant')), 2_000),
+      ),
+    ]);
+    expect(same.approvedBy).toBe('grant');
+    expect(same.stdout).toBe('hello\n');
+
+    // Same command, different cwd: new card and a distinct grant / preview.
+    const other = harness.service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: 'echo hello',
+      reason: '同命令不同目录',
+      cwd: '/var',
+    });
+    const card = await harness.pendingApproval();
+    expect(card.payload['cwd']).toBe('/var');
+    await harness.decide(card, true, 'conversation');
+    expect((await other).approvedBy).toBe('user');
+
+    const grants = await harness.grants();
+    expect(grants).toHaveLength(2);
+    const previews = grants.map((grant) => grant.actionPreview).sort();
+    // The display string carries the cwd, so the list distinguishes both grants.
+    expect(previews).toEqual(['echo hello (cwd: /tmp)', 'echo hello (cwd: /var)']);
+  });
+});
+
+describe('SshExecService: post-decision environment changes', () => {
+  it('a network policy change to none refuses to execute', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'echo hello' });
+    // Attach the handler before deciding so the refusal is never unhandled.
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    const card = await harness.pendingApproval();
+    harness.setNetworkPolicy('none');
+    await harness.decide(card, true, 'once');
+    await refusal;
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+
+  it('a taint that appears while the card waits refuses to execute', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'echo hello' });
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    const card = await harness.pendingApproval();
+    await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
+    await harness.decide(card, true, 'once');
+    await refusal;
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+});
+
+describe('SshExecService: bot and plugin lifecycle', () => {
+  it('a soft-deleted bot is refused (SSH_HOST_FORBIDDEN)', async () => {
+    const harness = await setup();
+    await harness.core.services.domain!.bots.markDeleted(harness.botId);
+    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+      code: 'SSH_HOST_FORBIDDEN',
+    });
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+
+  it('a bot soft-deleted while the card waits refuses to execute (SSH_GRANT_INVALID)', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'echo hello' });
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    const card = await harness.pendingApproval();
+    await harness.core.services.domain!.bots.markDeleted(harness.botId);
+    await harness.decide(card, true, 'once');
+    await refusal;
+    expect(harness.servers[0]!.execLog).toEqual([]);
+  });
+
+  it('a globally disabled plugin is refused by ssh_exec and registers no tools', async () => {
+    const harness = await setup();
+    const { core, llm } = harness.stack;
+    await core.rpc.call('plugins.setEnabled', { id: SSH_OPS_PLUGIN_ID, enabled: false });
+
+    // The real service (start.ts wiring) uses the installed+enabled gate.
+    await expect(
+      harness.core.services.sshExec!.exec(harness.identity, {
+        hostId: harness.hostId,
+        command: 'echo hello',
+        reason: '插件已停用',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_HOST_FORBIDDEN' });
+
+    // The orchestrator registers no ssh_* tools and injects no <ssh_hosts>.
+    llm.script(
+      'mock-main',
+      viaTask({
+        writes: false,
+        taskSteps: [
+          step()
+            .expect((request) => {
+              const tools = JSON.stringify(request.body.tools ?? []);
+              const messages = JSON.stringify(request.body.messages ?? []);
+              return !tools.includes('ssh_hosts') && !messages.includes('<ssh_hosts>');
+            })
+            .replyText('现在没有 SSH 工具'),
+        ],
+        relay: 'RELAY-NO-SSH',
+      }),
+    );
+    await sendBatch(core, harness.conversationId, ['现在还有 SSH 工具吗']);
+    await waitForRun(core, harness.conversationId, 'completed', {
+      loopType: 'task',
+      timeoutMs: 60_000,
+    });
+  });
+});
+
+describe('SshExecService: failure audit and output budget', () => {
+  it('a broker failure is audited with the stable code and no output', async () => {
+    const harness = await setup();
+    // Closing the only server makes the connect fail fast (ECONNREFUSED).
+    await harness.servers[0]!.close();
+    harness.servers.splice(0, 1);
+
+    const running = execSsh(harness, { command: 'echo hello' });
+    const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_CONNECT_FAILED' });
+    const card = await harness.pendingApproval();
+    await harness.decide(card, true, 'once');
+    await refusal;
+
+    const failure = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(failure.detail).toMatchObject({
+      hostId: harness.hostId,
+      errorCode: 'SSH_CONNECT_FAILED',
+      approvedBy: 'user',
+      approvalId: card.id,
+      tainted: false,
+      exitCode: null,
+      signal: null,
+      outputBytes: 0,
+      truncated: false,
+    });
+    expect(JSON.stringify(failure)).not.toMatch(/stdout|stderr|ECONNREFUSED/);
+  });
+
+  it('stdout and stderr share one tool output budget', async () => {
+    const harness = await setup();
+    const bigStdout = 'a'.repeat(140_000);
+    const bigStderr = 'b'.repeat(80_000);
+    const service = harness.makeService({
+      broker: {
+        exec: async () => ({
+          stdout: bigStdout,
+          stderr: bigStderr,
+          code: 0,
+          signal: null,
+          durationMs: 1,
+          truncated: false,
+        }),
+      },
+    });
+
+    const running = service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: 'echo big',
+      reason: '输出预算',
+    });
+    const card = await harness.pendingApproval();
+    await harness.decide(card, true, 'once');
+    const result = await running;
+
+    expect(result.truncated).toBe(true);
+    expect(estimateTokens(result.stdout) + estimateTokens(result.stderr)).toBeLessThanOrEqual(
+      TOOL_OUTPUT_MAX_CHARS,
+    );
+    expect(result.stdout.length).toBeLessThan(bigStdout.length);
+    expect(result.stderr.length).toBeLessThan(bigStderr.length);
+  });
+});

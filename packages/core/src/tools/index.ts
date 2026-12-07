@@ -73,6 +73,7 @@ import type { CapabilityDiscovery } from '../capabilities/discovery.js';
 import { buildWidgetTools, type WidgetToolFacade } from './widget-tools.js';
 import { buildPresentTools, type PresentToolFacade } from './present-tools.js';
 import { buildSettingsTools, type SettingsToolFacade } from './settings-tools.js';
+import { buildSshTools, type SshToolFacade } from './ssh-tools.js';
 import type { BrowserHostRpc } from '../browser/facade.js';
 import type { FileReadState } from './fs-state.js';
 import { ensureShareAttachmentCopy, shareAttachmentCopyPath } from '../share/materialize.js';
@@ -185,6 +186,12 @@ export interface ResponseToolDeps {
   trigger?: TriggerToolFacade | undefined;
   /** D84 邮件通道。发信在对话轮被 readOnlyRefusal 拒绝。 */
   mail?: MailService | undefined;
+  /**
+   * D152 SSH 运维（桌面装配）：present 时注册 `ssh_hosts`（对话轮 / 任务）与
+   * `ssh_exec`（仅任务面；只读任务不注册）。orchestrator 在 run 开头按
+   * effective 插件集 + live `ssh_host_bots` 绑定解析一次；缺省 = 无 SSH 工具。
+   */
+  ssh?: SshToolFacade | undefined;
   /**
    * D91：Bot 是否已有绑定邮箱（orchestrator run 开头判定一次）。
    * 假 → 只注册 mail_request_setup；真 → 注册全部读写工具（D144 起含邮箱内部写操作），mail_request_setup 照样注册（可继续添加邮箱）。
@@ -1379,6 +1386,19 @@ export async function buildResponseTools(input: {
         })
       : [];
 
+  // D152 SSH 运维（design 65 §8.4）：桌面 + effective 插件 + live 绑定（orchestrator
+  // 解析后传入）。对话轮只挂 ssh_hosts；只读任务不挂 ssh_exec（执行期还有
+  // readOnlyRefusal 双保险）。
+  const sshTools =
+    deps.ssh !== undefined
+      ? buildSshTools({
+          identity,
+          ssh: deps.ssh,
+          gateway,
+          readOnly: (await gateway.writeDenial(identity)) !== null,
+        })
+      : [];
+
   // P11 browser tools (docs/dev/04-agent-runtime.md 工具目录, R 列; access=network
   // — 公网默认可访问，网络规则在主进程的页面网络上下文中强制).
   const browserTools =
@@ -1645,6 +1665,7 @@ export async function buildResponseTools(input: {
       ...watchTools,
       ...triggerTools,
       ...mailTools,
+      ...sshTools,
       ...presentTools,
       // 对话轮提问卡：初始化访谈用 ask_question（setup 工具面），不重复挂。
       ...(deps.questions !== undefined && deps.setup === undefined
@@ -1697,6 +1718,7 @@ export async function buildResponseTools(input: {
     ...watchTools,
     ...triggerTools,
     ...mailTools,
+    ...sshTools,
     ...browserTools,
     // D105：计算机操控只在任务面（重副作用；对话轮不注册）。
     ...computerTools,

@@ -20,11 +20,16 @@ import {
   knownEntryRefKeys,
   manualToolServers,
   matchesPluginQuery,
+  mergePluginHostBindings,
   pluginKindBadges,
   pluginProvides,
   saveableEntryRefs,
+  sshHostAddress,
+  sshHostBindingState,
+  sshHostStatusLabelKey,
   staleEnabledPluginIds,
   toggleEntryRef,
+  toggleHostId,
   togglePluginId,
 } from './bot-plugins';
 
@@ -377,5 +382,94 @@ describe('groupEntriesByCapability（展开区按能力分组）', () => {
     expect(zhCN['botPanel.plugins.entryGroup.image']).toBe('图片生成');
     expect(zhCN['botPanel.plugins.entryGroup.multimodal']).toBe('图文理解');
     expect(CAPABILITY_ENTRIES_MAX).toBe(16);
+  });
+});
+
+describe('D152 SSH 主机绑定勾选（Bot 插件卡）', () => {
+  it('toggleHostId 保持其余顺序、去重；重复勾选幂等', () => {
+    expect(toggleHostId(undefined, 'ssh_a', true)).toEqual(['ssh_a']);
+    expect(toggleHostId(['ssh_a', 'ssh_b'], 'ssh_c', true)).toEqual(['ssh_a', 'ssh_b', 'ssh_c']);
+    expect(toggleHostId(['ssh_a', 'ssh_b', 'ssh_a'], 'ssh_a', false)).toEqual(['ssh_b']);
+    expect(toggleHostId(['ssh_a'], 'ssh_a', true)).toEqual(['ssh_a']);
+    expect(toggleHostId(['ssh_a', 'ssh_b'], 'ssh_missing', false)).toEqual(['ssh_a', 'ssh_b']);
+  });
+
+  it('sshHostBindingState 只把「绑定 ∩ live 主机」算作勾选，残留绑定单独列出', () => {
+    expect(sshHostBindingState(['ssh_a', 'ssh_b', 'ssh_a'], ['ssh_a', 'ssh_b', 'ssh_c'])).toEqual({
+      selected: ['ssh_a', 'ssh_b'],
+      stale: [],
+    });
+    expect(sshHostBindingState(['ssh_a', 'ssh_deleted'], ['ssh_a'])).toEqual({
+      selected: ['ssh_a'],
+      stale: ['ssh_deleted'],
+    });
+    expect(sshHostBindingState([], ['ssh_a'])).toEqual({ selected: [], stale: [] });
+  });
+
+  it('mergePluginHostBindings：B 卡的旧快照不会解绑 A 卡刚勾上的主机', () => {
+    // A 卡（插件 A）先勾上 ssh_a1 → core 里绑定集变成 [ssh_a1]。
+    // B 卡（插件 B）打开时快照是 []，之后用户勾上本卡 ssh_b1：
+    const next = mergePluginHostBindings(['ssh_a1'], ['ssh_b1', 'ssh_b2'], ['ssh_b1']);
+    expect(next).toEqual(['ssh_a1', 'ssh_b1']);
+
+    // B 卡取消勾选：只删 B 的主机，A 的绑定原样保留。
+    expect(mergePluginHostBindings(['ssh_a1', 'ssh_b1'], ['ssh_b1', 'ssh_b2'], [])).toEqual([
+      'ssh_a1',
+    ]);
+
+    // 本卡 selection 里混入其它插件的 id / 重复 id / 非本插件 id 都被收口。
+    expect(
+      mergePluginHostBindings(
+        ['ssh_a1', 'ssh_a2'],
+        ['ssh_b1', 'ssh_b2'],
+        ['ssh_b1', 'ssh_b1', 'ssh_a1', 'ssh_missing'],
+      ),
+    ).toEqual(['ssh_a1', 'ssh_a2', 'ssh_b1']);
+
+    // 无任何绑定时结果就是本卡勾选（保序）。
+    expect(mergePluginHostBindings([], ['ssh_b1', 'ssh_b2'], ['ssh_b2', 'ssh_b1'])).toEqual([
+      'ssh_b2',
+      'ssh_b1',
+    ]);
+  });
+
+  it('sshHostAddress 生成 user@host:port，IPv6 补方括号且不重复加', () => {
+    expect(sshHostAddress({ username: 'ops', host: '10.0.0.5', port: 2222 })).toBe(
+      'ops@10.0.0.5:2222',
+    );
+    expect(sshHostAddress({ username: 'me', host: 'nas.local', port: 22 })).toBe('me@nas.local:22');
+    expect(sshHostAddress({ username: 'root', host: '::1', port: 22 })).toBe('root@[::1]:22');
+    expect(sshHostAddress({ username: 'root', host: '[::1]', port: 22 })).toBe('root@[::1]:22');
+  });
+
+  it('sshHostStatusLabelKey 只有 ready/其它两档，且中英文案都登记', () => {
+    expect(sshHostStatusLabelKey('ready')).toBe('ssh.status.ready');
+    for (const status of ['disconnected', 'error', 'unverified', 'whatever']) {
+      expect(sshHostStatusLabelKey(status)).toBe('ssh.status.disconnected');
+    }
+    for (const key of ['ssh.status.ready', 'ssh.status.disconnected'] as const) {
+      expect(typeof zhCN[key]).toBe('string');
+      expect(typeof enUS[key]).toBe('string');
+    }
+  });
+
+  it('绑定区的文案键（title/intro/unverifiedHint/risk/empty/loadFailed）中英文案齐全', () => {
+    const keys = [
+      'ssh.botHosts.title',
+      'ssh.botHosts.intro',
+      'ssh.botHosts.unverifiedHint',
+      'ssh.botHosts.risk',
+      'ssh.botHosts.empty',
+      'ssh.botHosts.loadFailed',
+      'ssh.botHosts.saving',
+      'ssh.botHosts.saved',
+      'ssh.botHosts.afterCreate',
+      'ssh.botHosts.manage',
+      'ssh.botHosts.stale',
+    ] as const;
+    for (const key of keys) {
+      expect(typeof zhCN[key], key).toBe('string');
+      expect(typeof enUS[key], key).toBe('string');
+    }
   });
 });

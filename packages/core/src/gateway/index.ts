@@ -45,6 +45,13 @@ import {
 import type { TaintService, TaintState } from '../apps/taint.js';
 import { recipientFields } from '../mcp/recipients.js';
 import { activeEffectHooks } from '../permissions/tool-call-scope.js';
+import {
+  expandPathForFence,
+  sshCommandFence,
+  sshFenceContainsSshDir,
+  sshFenceDeniedMessage,
+  sshFencePathVerdict,
+} from '../ssh/fence.js';
 
 export interface GatewayDeps {
   paths: AppPaths;
@@ -151,6 +158,13 @@ export interface GatewayDeps {
     | undefined;
   platform?: string;
   homeDir?: string;
+  /**
+   * D152 SSH 围栏（docs/design/65-ssh-ops.md §10）：effective 插件集含
+   * `io.kepcup/ssh-ops` 的 Bot，`~/.ssh` 与直连 `ssh` / `scp` / `sftp` / 远端
+   * `rsync` 在网关层硬拒绝——bypass / 无人值守同样生效，不可授权、不进审批卡。
+   * 缺省 = 不做 SSH 围栏（测试宿主 / 未装配 SSH 运维）。
+   */
+  sshFence?: { activeFor(identity: RunIdentity): Promise<boolean> } | undefined;
   /** DI overrides for tests / future policy evolution. */
   readOnlyRootsOverride?: string[];
   sensitiveOverride?: string[];
@@ -170,6 +184,11 @@ export type PathDecision =
       outOfDomain?: true;
       /** D123: refused because another task claimed the path (WRITE_CLAIMED). */
       claimed?: true;
+      /**
+       * D152: refused by the SSH fence (`~/.ssh` for an ssh-ops bot) — hard,
+       * never grantable, never raised as a card (`SSH_FENCE`).
+       */
+      sshFence?: true;
     };
 
 /**
@@ -294,6 +313,14 @@ function normalizeForCompare(p: string, platform: string): string {
   return lowered ? p.toLowerCase() : p;
 }
 
+/** D152: the audit copy of a fenced command is redacted first, then capped. */
+const SSH_FENCE_AUDIT_COMMAND_MAX_CHARS = 2_000;
+function truncateFencedCommand(text: string): string {
+  return text.length > SSH_FENCE_AUDIT_COMMAND_MAX_CHARS
+    ? `${text.slice(0, SSH_FENCE_AUDIT_COMMAND_MAX_CHARS)}…（已截断）`
+    : text;
+}
+
 /**
  * Resolves a path to its realpath; when the target does not exist the deepest
  * existing ancestor is resolved and the remaining segments appended. This is
@@ -390,6 +417,57 @@ export class ToolGateway {
   /** The bound workdir of the identity's conversation (null when none). */
   async boundWorkdir(identity: RunIdentity) {
     return await this.#deps.workdirs.boundWorkdir(identity.conversationId);
+  }
+
+  /**
+   * D152: whether the SSH fence is active for this identity. Used by the
+   * grep / find front gate for checks that are not path-shaped (an explicit
+   * `.ssh` glob) so a bot without ssh-ops is not falsely fenced.
+   */
+  async sshFenceActiveFor(identity: RunIdentity): Promise<boolean> {
+    return await this.#sshFenceActive(identity);
+  }
+
+  /**
+   * D152 tree fence for search / traversal roots (`grep` path, `find` root): a
+   * root that is an ancestor of `~/.ssh` (e.g. `~`, `/`, `/home`) would reach
+   * the keys below the exact-path check in `checkPath`, because ripgrep / glob
+   * walk into every descendant. Resolves the input like `checkPath` (relative
+   * to the task worktree / workdir / workspace) and audits a denial.
+   */
+  async sshFenceTreeVerdict(
+    identity: RunIdentity,
+    inputPath: string,
+  ): Promise<{ blocked: boolean; resolvedPath: string; reason: string }> {
+    const workspace = this.workspacePath(identity);
+    if (workspace === null) {
+      return { blocked: false, resolvedPath: inputPath, reason: '' };
+    }
+    const home = this.homeDir();
+    const expanded = expandPathForFence(inputPath, home);
+    const base =
+      (await this.#deps.workdirs.taskWorktreePath?.(identity)) ??
+      (await this.#deps.workdirs.boundWorkdir(identity.conversationId))?.path ??
+      workspace;
+    const absolute = path.isAbsolute(expanded)
+      ? path.resolve(expanded)
+      : path.resolve(base, expanded);
+    const resolved = resolveStandingPath(absolute);
+    if (!sshFenceContainsSshDir(resolved, home)) {
+      return { blocked: false, resolvedPath: resolved, reason: '' };
+    }
+    if ((await this.#sshFenceActive(identity)) !== true) {
+      return { blocked: false, resolvedPath: resolved, reason: '' };
+    }
+    const reason =
+      'SSH 运维围栏：搜索 / 遍历范围包含 ~/.ssh（SSH 密钥目录；启用 SSH 运维时硬拒绝，不可授权）';
+    await this.audit(identity, 'ssh_fence_denied', {
+      program: 'path',
+      reason: '~/.ssh ancestor',
+      mode: 'read',
+      path: resolved,
+    });
+    return { blocked: true, resolvedPath: resolved, reason };
   }
 
   /** Creates the workspace on first use ("首次执行时创建"). */
@@ -586,6 +664,30 @@ export class ToolGateway {
     const norm = (p: string) => normalizeForCompare(p, this.#platform);
     const resolvedNorm = norm(resolved);
     const workspaceNorm = norm(workspace);
+
+    // 0a. D152 SSH fence: for a bot whose effective plugin set includes
+    //     `io.kepcup/ssh-ops`, `~/.ssh` is a hard, non-grantable denial —
+    //     checked before the workspace / data-home / grant branches so no
+    //     approval, grant or workspace layout can reopen it.
+    if (
+      this.#deps.sshFence !== undefined &&
+      sshFencePathVerdict(resolved, this.homeDir()) &&
+      (await this.#sshFenceActive(identity)) === true
+    ) {
+      await this.audit(identity, 'ssh_fence_denied', {
+        program: 'path',
+        reason: '~/.ssh',
+        mode,
+        path: resolved,
+      });
+      return {
+        kind: 'forbidden',
+        resolvedPath: resolved,
+        reason:
+          'SSH 运维围栏：Bot 不能访问 ~/.ssh（SSH 密钥目录；启用 SSH 运维时硬拒绝，不可授权）',
+        sshFence: true,
+      };
+    }
 
     // 0. Read-only runs never write, wherever the path is (D75). D123: a write
     //    task may only write inside its declared domain — checked before any
@@ -958,6 +1060,9 @@ export class ToolGateway {
         continue;
       }
       if (decision.kind === 'forbidden') {
+        // D152: the SSH fence is a hard, non-grantable denial with its own code
+        // (never PATH_OUT_OF_SCOPE, so the model does not try request_access).
+        if (decision.sshFence === true) throw new AppError('SSH_FENCE', decision.reason);
         throw new AppError(
           decision.claimed === true
             ? 'WRITE_CLAIMED'
@@ -1265,6 +1370,10 @@ export class ToolGateway {
    * `command` approval and then runs unsandboxed.
    */
   async exec(identity: RunIdentity, req: GatewayExecRequest): Promise<GatewayExecResult> {
+    // D152: before every branch (bypass / sandbox / confirm / allowlist) — an
+    // ssh-ops bot cannot run ssh / scp / sftp / remote rsync directly, even
+    // when unattended auto-approval would otherwise let it through.
+    await this.#enforceSshCommandFence(identity, req.command);
     const workspace = this.ensureWorkspace(identity);
     // D75: a read-only run's commands get a read-only policy (sandbox) or are
     // limited to the read-only allowlist (confirm mode).
@@ -1661,6 +1770,8 @@ export class ToolGateway {
     reason: string,
     options: { signal?: AbortSignal; cwd?: string } = {},
   ): Promise<SandboxExecResult> {
+    // D152: the same hard fence as `exec` — no approval card can lift it.
+    await this.#enforceSshCommandFence(identity, command);
     const readOnlyReason = await this.writeDenial(identity);
     if (readOnlyReason !== null) {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能申请沙箱外执行）`);
@@ -1830,6 +1941,10 @@ export class ToolGateway {
     via: string,
     envOverlay?: Record<string, string>,
   ): Promise<GatewayExecResult> {
+    // D152 defense in depth: every unsandboxed path re-checks the SSH fence
+    // (confirm allowlist, confined fallback, bypass, request_unsandboxed), so a
+    // future caller that forgets the entry check still cannot run `ssh`.
+    await this.#enforceSshCommandFence(identity, req.command);
     // Hard floor for every unsandboxed path (confirm mode, request_unsandboxed,
     // bypass level): disastrous commands and the app data directory are refused
     // regardless of who approved them.
@@ -2136,6 +2251,34 @@ export class ToolGateway {
       unknown
     >;
     await this.#deps.audit.record(identity, action, redacted);
+  }
+
+  /**
+   * D152: whether this identity's effective plugin set enables the SSH fence.
+   * The predicate is supplied by the assembly (`start.ts` reads the effective
+   * plugin set per run identity); absent = no fence.
+   */
+  async #sshFenceActive(identity: RunIdentity): Promise<boolean> {
+    return (await this.#deps.sshFence?.activeFor(identity)) === true;
+  }
+
+  /**
+   * D152 command fence. Runs **before** every exec branch — bypass, sandbox,
+   * confirm / allowlist and `request_unsandboxed` — so unattended mode cannot
+   * auto-approve its way around an SSH program. A blocked command is audited
+   * (redacted + truncated) and refused with `SSH_FENCE`.
+   */
+  async #enforceSshCommandFence(identity: RunIdentity, command: string): Promise<void> {
+    if (this.#deps.sshFence === undefined) return;
+    if ((await this.#sshFenceActive(identity)) !== true) return;
+    const verdict = sshCommandFence(command, this.#platform, this.homeDir());
+    if (!verdict.blocked) return;
+    await this.audit(identity, 'ssh_fence_denied', {
+      program: verdict.program,
+      reason: verdict.reason,
+      command: truncateFencedCommand(this.#deps.secrets.redact(command)),
+    });
+    throw new AppError('SSH_FENCE', sshFenceDeniedMessage(verdict));
   }
 
   /** Top-level workspace entries for the system prompt. */

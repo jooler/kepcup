@@ -282,3 +282,98 @@ export function entryDetailText(
 
 /** `capability_entries` 上限（shared 契约 ≤16）：超出时勾选不再追加。 */
 export const CAPABILITY_ENTRIES_MAX = 16;
+
+// --- D152：SSH 运维（Bot ↔ 主机绑定勾选） --------------------------------------
+//
+// 数据面：`ssh.hosts.list`（主机库存展示行）+ `ssh.botHosts.list/set`（`ssh_host_bots`
+// 整集写入）。这里只做纯计算——勾选态、整集写入的载荷、展示投影；不缓存任何凭据 /
+// 主机密钥（`SshHostSummary` 本身只有 key type + 指纹，`sshHostBindingRow` 连指纹也
+// 不往外带）。
+
+/** 绑定集去重（保序）：`ssh.botHosts.set` 整集写入前的出口。 */
+export function dedupeHostIds(ids: readonly string[]): string[] {
+  return ids.filter((id, index) => ids.indexOf(id) === index);
+}
+
+/**
+ * 勾选 / 取消一台主机后的绑定集：保持其余 id 顺序、去重（`ssh.botHosts.set`
+ * 整体替换）。缺失（= 未绑定任何主机）视作空集。
+ */
+export function toggleHostId(
+  current: readonly string[] | undefined,
+  hostId: string,
+  checked: boolean,
+): string[] {
+  const kept = dedupeHostIds(current ?? []).filter((id) => id !== hostId);
+  return checked ? [...kept, hostId] : kept;
+}
+
+export interface SshHostBindingState {
+  /** 勾选态：绑定且主机仍 live 的 id（按绑定顺序）。 */
+  selected: string[];
+  /** 绑定指向、但当前主机清单里已不存在的 id（已删除主机；下次整集写入清掉）。 */
+  stale: string[];
+}
+
+/**
+ * 勾选态的权威口径：只有「绑定 ∩ 当前 live 主机」可显示为勾选；绑定里的残留 id
+ * 单独列出（回显「已删除」而不是静默消失）。绑定行与主机清单都可能来自不同快照，
+ * 所以两边都要收口。`liveHostIds` 必须是**全部** live 主机（不只本插件），否则其它
+ * 插件的主机会被误判成已删除。
+ */
+export function sshHostBindingState(
+  boundHostIds: readonly string[],
+  liveHostIds: readonly string[],
+): SshHostBindingState {
+  const live = new Set(liveHostIds);
+  const selected: string[] = [];
+  const stale: string[] = [];
+  for (const id of dedupeHostIds(boundHostIds)) {
+    if (live.has(id)) selected.push(id);
+    else stale.push(id);
+  }
+  return { selected, stale };
+}
+
+/**
+ * 保存前的合并：以**刚拉到的**完整绑定集为准，只替换本插件的主机，其余插件 /
+ * 其他卡片的绑定原样保留。多张插件卡各自持有旧快照时，不能把打开时的
+ * `boundHostIds` 当成权威整集写回（会把别的卡刚勾上的主机悄悄解绑）。
+ *
+ * `pluginSelected` 是本卡此刻要保留 / 新勾的本插件 host id（已 toggle 过），会被
+ * 限制在 `pluginHostIds` 内；结果顺序 = 其它绑定在前、本插件勾选在后，去重。
+ */
+export function mergePluginHostBindings(
+  latestBoundHostIds: readonly string[],
+  pluginHostIds: readonly string[],
+  pluginSelected: readonly string[],
+): string[] {
+  const pluginIds = new Set(pluginHostIds);
+  const selected = dedupeHostIds(pluginSelected).filter((id) => pluginIds.has(id));
+  return dedupeHostIds([
+    ...dedupeHostIds(latestBoundHostIds).filter((id) => !pluginIds.has(id)),
+    ...selected,
+  ]);
+}
+
+/**
+ * `username@host:port`（主机字段本身不含 `user@`）。IPv6 字面量加方括号——`::1` 与
+ * 端口拼起来会有歧义；入口校验已剥掉成对方括号，这里只负责展示。
+ */
+export function sshHostAddress(host: { username: string; host: string; port: number }): string {
+  const value = host.host;
+  const bracketHost =
+    value.startsWith('[') && value.endsWith(']')
+      ? value
+      : value.includes(':')
+        ? `[${value}]`
+        : null;
+  return `${host.username}@${bracketHost ?? value}:${host.port}`;
+}
+
+/** 主机连接状态的展示 key：库存快照按主机聚合（有 ready 会话 = 已连接）。 */
+export function sshHostStatusLabelKey(
+  status: string,
+): 'ssh.status.ready' | 'ssh.status.disconnected' {
+  return status === 'ready' ? 'ssh.status.ready' : 'ssh.status.disconnected';
+}

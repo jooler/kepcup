@@ -105,8 +105,8 @@ describe('MEDIA_ENGINES 引擎注册表（D124）', () => {
   });
 });
 
-describe('capabilityModelKind（CAPABILITY_KINDS 追加末位）', () => {
-  it('投影顺序 skill → mcp → connector → mail → im → capability-model（末位）', () => {
+describe('capabilityModelKind（CAPABILITY_KINDS 固定契约）', () => {
+  it('投影顺序 skill → mcp → connector → mail → im → capability-model → ssh-host（D152 末位）', () => {
     expect(CAPABILITY_KINDS.map((adapter) => adapter.kind)).toEqual([
       'skill',
       'mcp',
@@ -114,9 +114,13 @@ describe('capabilityModelKind（CAPABILITY_KINDS 追加末位）', () => {
       'mail',
       'im',
       'capability-model',
+      // D152：ssh-host 是纯实例 kind，追加在投影顺序末尾（无 plugin_items 账本）。
+      'ssh-host',
     ]);
-    // 固定契约具名常量（README「固定契约」）：capabilityModelKind 即末位适配器本体。
-    expect(CAPABILITY_KINDS[CAPABILITY_KINDS.length - 1]).toBe(capabilityModelKind);
+    // 固定契约具名常量（README「固定契约」）：capabilityModelKind 即该 kind 的适配器本体。
+    expect(CAPABILITY_KINDS.find((adapter) => adapter.kind === 'capability-model')).toBe(
+      capabilityModelKind,
+    );
   });
 
   it('hasInstances: true；instanceFields = 条目引擎凭据字段并集去重（保序：条目声明序）', () => {
@@ -132,6 +136,10 @@ describe('capabilityModelKind（CAPABILITY_KINDS 追加末位）', () => {
 
   it('capability-model 投影器可按注册表构造且只记账（unproject 幂等）', () => {
     const projectors = CAPABILITY_KINDS.map((adapter) => adapter.createProjector(deps));
-    expect(projectors[projectors.length - 1]).toBeInstanceOf(CapabilityModelsProjector);
+    // D152：末位是 ssh-host 的 NoopProjector——capability-model 按 kind 定位，不靠末位。
+    expect(projectors[projectors.length - 1]?.kind).toBe('ssh-host');
+    expect(projectors.find((projector) => projector.kind === 'capability-model')).toBeInstanceOf(
+      CapabilityModelsProjector,
+    );
   });
 });

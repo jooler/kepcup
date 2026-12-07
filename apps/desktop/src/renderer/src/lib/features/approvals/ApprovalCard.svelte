@@ -11,6 +11,7 @@
     skillImportApprovalPayloadSchema,
     skillPresetApprovalPayloadSchema,
     mcpToolApprovalPayloadSchema,
+    sshExecApprovalPayloadSchema,
     worktreeApplyApprovalPayloadSchema,
     type SkillImportApprovalPayload,
   } from '@kepcup/shared';
@@ -62,6 +63,14 @@
     priorEffectOf,
     receiptText,
   } from './approval-effect';
+  import {
+    sshApprovalAddress,
+    sshApprovalChoosesDuration,
+    sshApprovalCommandView,
+    sshApprovalDurationLabelKey,
+    sshApprovalDurations,
+    sshApprovalTitleKey,
+  } from './approval-ssh';
 
   let {
     approval,
@@ -103,7 +112,9 @@
         ? accessPaths.every((entry) => entry.access === 'read')
           ? 'read'
           : 'write'
-        : (approval.payload['access'] === 'write' ? 'write' : 'read')
+        : approval.payload['access'] === 'write'
+          ? 'write'
+          : 'read'
       : null,
   );
   const path = $derived(
@@ -239,6 +250,28 @@
       mcpChoosesDuration(approval.payload as { durations?: ApprovalDuration[] }),
   );
   /**
+   * D152 `ssh_exec` payload（65 号文档 §9.1）：主机 / 命令 / 时长 / 污点。strict
+   * schema 解析失败（旧卡或损坏行）时按 null 处理，正文退回通用 command 展示。
+   * `hostUpdatedAt` 不取：它只用于 core 决策后复检，不是给用户看的事实。
+   */
+  const sshExec = $derived.by(() => {
+    if (approval.kind !== 'ssh_exec') return null;
+    const parsed = sshExecApprovalPayloadSchema.safeParse(approval.payload);
+    return parsed.success ? parsed.data : null;
+  });
+  const sshBotName = $derived(
+    approval.botId === null
+      ? ''
+      : (contacts.bots.find((bot) => bot.id === approval.botId)?.name ?? approval.botId),
+  );
+  /** 未过例行门 / 污点期 core 只传 ['once']，卡片自然不出时长选择。 */
+  const sshDurations = $derived<ApprovalDuration[]>(sshApprovalDurations(sshExec?.durations));
+  const sshChoosesDur = $derived(sshExec !== null && sshApprovalChoosesDuration(sshExec.durations));
+  const sshCommand = $derived.by(() =>
+    sshExec === null ? null : sshApprovalCommandView(sshExec.command),
+  );
+  const sshTainted = $derived(sshExec?.tainted === true);
+  /**
    * D140 §1.2：access 卡按 payload.durations 选时长（仅这一次 / 本任务内 /
    * 本对话内）。旧单路径行（含历史已决卡）没有 durations → 沿用旧卡形态的
    * 两档（仅这一次 / 本对话内），与 decide() 对旧卡的 conversation 兼容一致
@@ -252,14 +285,15 @@
         : mcpDurationOptions(approval.payload as { durations?: ApprovalDuration[] }),
   );
   const accessChoosesDur = $derived(approval.kind === 'access' && accessDurations.length > 1);
-  /** 卡片是否显示时长选择（access / agent_tool 路径类 / 应用工具按 durations）。 */
+  /** 卡片是否显示时长选择（access / agent_tool 路径类 / 应用工具 / SSH 按 durations）。 */
   const choosesDuration = $derived(
     accessChoosesDur ||
       agentToolDurations ||
       mcpChoosesDur ||
       egressChoosesDur ||
       gitRemoteChoosesDur ||
-      computerChoosesDur,
+      computerChoosesDur ||
+      sshChoosesDur,
   );
 
   $effect(() => {
@@ -393,7 +427,9 @@
                 ? clampDuration(duration, accessDurations)
                 : agentToolDurations
                   ? clampDuration(duration, agentToolDurOptions)
-                  : duration
+                  : sshChoosesDur
+                    ? clampDuration(duration, sshDurations)
+                    : duration
         : undefined,
       undefined,
       boundHash,
@@ -490,6 +526,10 @@
     } else if (agentToolDurations) {
       const picked = durationForKey(agentToolDurOptions, event.key);
       if (picked !== null) duration = picked;
+    } else if (sshChoosesDur) {
+      // D152：ssh 时长只有 once / conversation / bot（例行门未过时只有 once）。
+      const picked = durationForKey(sshDurations, event.key);
+      if (picked !== null) duration = picked;
     } else if (choosesDuration && event.key === '1') {
       duration = 'once';
     } else if (choosesDuration && event.key === '2') {
@@ -574,39 +614,41 @@
   );
 
   const title = $derived(
-    approval.kind === 'mail_send'
-      ? t('approvals.mailSendTitle')
-      : approval.kind === 'egress'
-        ? t('approvals.egress.title')
-        : approval.kind === 'access'
-          ? t('approvals.accessTitle')
-          : approval.kind === 'unsandboxed'
-            ? t('approvals.unsandboxedTitle')
-            : approval.kind === 'git_remote'
-              ? t('approvals.gitRemoteTitle')
-              : approval.kind === 'computer_control'
-                ? t('approvals.computerControlTitle')
-                : approval.kind === 'environment'
-                  ? t('approvals.environmentTitle')
-                  : approval.kind === 'skill_import'
-                    ? t('approvals.skillImportTitle')
-                    : approval.kind === 'skill_preset'
-                      ? t('approvals.skillPresetTitle')
-                      : approval.kind === 'mcp_tool'
-                        ? appIdentity !== null
-                          ? t('approvals.appToolTitle')
-                          : t('approvals.mcpToolTitle')
-                        : approval.kind === 'agent_tool'
-                          ? agentToolTitle
+    approval.kind === 'ssh_exec' || approval.kind === 'ssh_sftp'
+      ? t(sshApprovalTitleKey(approval.kind))
+      : approval.kind === 'mail_send'
+        ? t('approvals.mailSendTitle')
+        : approval.kind === 'egress'
+          ? t('approvals.egress.title')
+          : approval.kind === 'access'
+            ? t('approvals.accessTitle')
+            : approval.kind === 'unsandboxed'
+              ? t('approvals.unsandboxedTitle')
+              : approval.kind === 'git_remote'
+                ? t('approvals.gitRemoteTitle')
+                : approval.kind === 'computer_control'
+                  ? t('approvals.computerControlTitle')
+                  : approval.kind === 'environment'
+                    ? t('approvals.environmentTitle')
+                    : approval.kind === 'skill_import'
+                      ? t('approvals.skillImportTitle')
+                      : approval.kind === 'skill_preset'
+                        ? t('approvals.skillPresetTitle')
+                        : approval.kind === 'mcp_tool'
+                          ? appIdentity !== null
+                            ? t('approvals.appToolTitle')
+                            : t('approvals.mcpToolTitle')
+                          : approval.kind === 'agent_tool'
+                            ? agentToolTitle
                             : approval.kind === 'butler_proposal'
-                            ? butlerProposal?.proposalType === 'project'
-                              ? t('approvals.butlerProjectTitle')
-                              : butlerProposal?.proposalType === 'bot'
-                                ? t('approvals.butlerBotTitle')
-                                : t('approvals.butlerTeamTitle')
-                            : approval.kind === 'worktree_apply'
-                              ? t('approvals.worktreeApplyTitle')
-                              : t('approvals.commandTitle'),
+                              ? butlerProposal?.proposalType === 'project'
+                                ? t('approvals.butlerProjectTitle')
+                                : butlerProposal?.proposalType === 'bot'
+                                  ? t('approvals.butlerBotTitle')
+                                  : t('approvals.butlerTeamTitle')
+                              : approval.kind === 'worktree_apply'
+                                ? t('approvals.worktreeApplyTitle')
+                                : t('approvals.commandTitle'),
   );
 </script>
 
@@ -707,7 +749,9 @@
                               deletions: worktreeApply?.deletions ?? 0,
                               count: worktreeApply?.fileCount ?? 0,
                             })} · ${worktreeApply?.worktreePath ?? ''}`
-                          : command}
+                          : approval.kind === 'ssh_exec' && sshExec !== null
+                            ? `${sshExec.hostLabel} · ${sshApprovalAddress(sshExec)} · ${sshExec.command}`
+                            : command}
       </code>
     {/if}
     {#if effectLine !== null}
@@ -809,7 +853,9 @@
               <span class="flex items-baseline gap-1.5">
                 <code class="min-w-0 flex-1 break-all">{entry.path}</code>
                 <Badge variant="outline" class="shrink-0 text-[10px]"
-                  >{t(entry.access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead')}</Badge
+                  >{t(
+                    entry.access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead',
+                  )}</Badge
                 >
               </span>
             {/each}
@@ -1478,9 +1524,13 @@
       <!-- D140-4：把隔离目录的改动三方合并回工作目录（冲突时保留隔离目录） -->
       <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="approval-worktree-apply">
         <span class="text-muted-foreground">{t('approvals.worktreeApplyWorktree')}</span>
-        <code class="break-all" data-testid="approval-worktree-path">{worktreeApply.worktreePath}</code>
+        <code class="break-all" data-testid="approval-worktree-path"
+          >{worktreeApply.worktreePath}</code
+        >
         <span class="text-muted-foreground">{t('approvals.worktreeApplyTarget')}</span>
-        <code class="break-all" data-testid="approval-worktree-workdir">{worktreeApply.workdirPath}</code>
+        <code class="break-all" data-testid="approval-worktree-workdir"
+          >{worktreeApply.workdirPath}</code
+        >
         <span class="text-muted-foreground">{t('approvals.worktreeApplyFiles')}</span>
         <span data-testid="approval-worktree-stats"
           >{t('approvals.worktreeApplyStats', {
@@ -1512,6 +1562,99 @@
         data-testid="approval-worktree-hint"
       >
         {t('approvals.worktreeApplyHint')}
+      </p>
+    {:else if approval.kind === 'ssh_exec' && sshExec !== null}
+      <!-- D152 ssh_exec（design 65 §9.1）：Bot / 主机 / 跳板链 / 完整命令 / reason。
+           命令按纯文本渲染（不解析 Markdown、不做终端转义）；超长只截前缀并标注。
+           不展示指纹、密钥或 hostUpdatedAt（后者只用于 core 决策后复检）。 -->
+      <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="approval-ssh">
+        {#if approval.botId !== null}
+          <span class="text-muted-foreground">{t('approvals.botPrefix')}</span>
+          <span data-testid="approval-ssh-bot">{sshBotName || approval.botId}</span>
+        {/if}
+        <span class="text-muted-foreground">{t('ssh.approval.host')}</span>
+        <span class="break-all" data-testid="approval-ssh-host">
+          <span class="font-medium">{sshExec.hostLabel}</span>
+          <code class="ml-1.5 text-xs">{sshApprovalAddress(sshExec)}</code>
+        </span>
+        {#if sshExec.chain.length > 0}
+          <span class="text-muted-foreground">{t('ssh.approval.chain')}</span>
+          <span class="grid gap-0.5" data-testid="approval-ssh-chain">
+            {#each sshExec.chain as hop, index (index)}
+              <code class="text-xs break-all">
+                {index + 1}. {hop.label} · {sshApprovalAddress(hop)}
+              </code>
+            {/each}
+          </span>
+        {/if}
+        {#if sshExec.cwd !== undefined}
+          <span class="text-muted-foreground">{t('approvals.cwd')}</span>
+          <code class="break-all" data-testid="approval-ssh-cwd">{sshExec.cwd}</code>
+        {/if}
+        <span class="text-muted-foreground">{t('ssh.approval.reason')}</span>
+        <span class="break-all" data-testid="approval-ssh-reason">{sshExec.reason}</span>
+      </div>
+      <p class="mt-2 text-xs font-medium text-muted-foreground">{t('ssh.approval.command')}</p>
+      <!-- 纯文本：`<pre>` 只负责保留换行与滚动，不做任何解释 / 执行。 -->
+      <pre
+        class="mt-0.5 max-h-60 overflow-auto rounded bg-muted p-2 font-mono text-xs break-all whitespace-pre-wrap"
+        data-testid="approval-ssh-command">{sshCommand?.text ?? sshExec.command}</pre>
+      {#if sshCommand?.truncated === true}
+        <p class="mt-1 text-xs text-muted-foreground" data-testid="approval-ssh-command-truncated">
+          {t('ssh.approval.commandTruncated', {
+            shown: sshCommand.shownChars,
+            total: sshCommand.totalChars,
+          })}
+        </p>
+      {/if}
+      {#if sshTainted}
+        <p
+          class="mt-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300"
+          data-testid="approval-ssh-tainted"
+        >
+          {t('ssh.approval.tainted')}
+        </p>
+      {/if}
+      <p
+        class="mt-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
+        data-testid="approval-ssh-risk"
+      >
+        {t('ssh.approval.risk')}
+      </p>
+      {#if sshChoosesDur}
+        <div class="mt-2 flex flex-wrap items-center gap-2 text-xs" data-testid="approval-duration">
+          {#each sshDurations as option, index (option)}
+            <button
+              type="button"
+              class="rounded-md border px-2 py-1 {duration === option
+                ? 'border-amber-500 bg-amber-100 dark:bg-amber-900/50'
+                : ''}"
+              onclick={() => (duration = option)}
+              data-testid={`duration-${option}`}
+            >
+              {index + 1} · {t(sshApprovalDurationLabelKey(option))}
+            </button>
+          {/each}
+          <span class="text-muted-foreground">{t('approvals.durationHint')}</span>
+        </div>
+        {#if duration === 'bot'}
+          <!-- bot 档 = 该 Bot 在任何对话里对这条精确命令都不再询问：高风险 -->
+          <p
+            class="mt-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
+            data-testid="approval-ssh-bot-risk"
+          >
+            {t('ssh.approval.durations.botRisk')}
+          </p>
+        {/if}
+      {/if}
+    {:else if approval.kind === 'ssh_sftp'}
+      <!-- P0 只预留：core 不产生 ssh_sftp 卡（P1 SFTP 才启用）。未知 payload 也
+           不退回通用卡片，避免让人误以为是本机命令。 -->
+      <p
+        class="rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300"
+        data-testid="approval-ssh-sftp-pending"
+      >
+        {t('ssh.approval.sftpPending')}
       </p>
     {:else}
       <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -1628,9 +1771,9 @@
           onclick={approve}
           disabled={approvalOffline ||
             (approval.kind === 'butler_proposal' &&
-            butlerProposal !== null &&
-            butlerProposal.proposalType !== 'project' &&
-            butlerKept.length === 0)}
+              butlerProposal !== null &&
+              butlerProposal.proposalType !== 'project' &&
+              butlerKept.length === 0)}
           data-testid="approval-approve"
           >{approval.kind === 'butler_proposal'
             ? t('approvals.butlerConfirm')

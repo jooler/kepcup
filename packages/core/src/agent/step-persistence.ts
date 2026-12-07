@@ -28,6 +28,15 @@ const PARAM_REDACTIONS: Record<
   ReadonlyArray<{ param: string; when: (args: Record<string, unknown>) => boolean }>
 > = {
   browser_type: [{ param: 'text', when: (args) => truthyFlag(args['sensitive']) }],
+  /**
+   * D152：`ssh_exec` 的远程命令与原因按敏感参数打码（run_steps 只记「一条 N 字符
+   * 的命令」而不落原文）。审批卡 / 审计仍使用原始值——它们有独立的用户可见性与
+   * 安全边界。
+   */
+  ssh_exec: [
+    { param: 'command', when: () => true },
+    { param: 'reason', when: () => true },
+  ],
 };
 
 /**

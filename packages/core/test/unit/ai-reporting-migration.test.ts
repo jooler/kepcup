@@ -151,6 +151,13 @@ describe('0084 ai reporting migration', () => {
       db.exec('drop table if exists conversation_compactions;');
       // 0090（对话级权限级别）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
       db.exec('drop table if exists permission_modes;');
+      // 0091（D152 SSH 运维）同位置摘除；if exists：该迁移尚未落地时夹具照样可用。
+      // 先子表后主表，避免 FK 引用。
+      db.exec('drop table if exists ssh_host_grants;');
+      db.exec('drop table if exists ssh_known_hosts;');
+      db.exec('drop table if exists ssh_host_bots;');
+      db.exec('drop table if exists ssh_host_jumps;');
+      db.exec('drop table if exists ssh_hosts;');
       db.pragma('user_version = 83');
 
       const applied = runMigrations(db, migrationsUrl('main'));

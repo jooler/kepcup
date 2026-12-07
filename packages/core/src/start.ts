@@ -255,7 +255,11 @@ import {
 } from './plugins/materializers/ssh.js';
 import { SshHostsService } from './domain/ssh-hosts.js';
 import { SshBroker } from './ssh/broker.js';
+import { SshExecService } from './ssh/exec-service.js';
+import { isSshFenceActive, SSH_OPS_PLUGIN_ID } from './ssh/fence.js';
+import { SshHostGrants } from './ssh/grants.js';
 import { SshKnownHostsService } from './ssh/known-hosts.js';
+import { sshRoutineGate } from './ssh/routine-gate.js';
 import { PluginStore } from './plugins/store.js';
 import { AppToolGrants } from './apps/grants.js';
 import { GitRemoteGrants } from './permissions/git-remote-grants.js';
@@ -798,6 +802,17 @@ export interface CoreServices {
   sshBroker: SshBroker | null;
   /** D152 host key 信任（pin / 校验 / 替换）；与 `sshBroker` 同生命周期。 */
   sshKnownHosts: SshKnownHostsService | null;
+  /**
+   * D152 命令级持续授权（`ssh_host_grants`）：创建 / 命中 / 使用记录 / 撤销。桌面装配
+   * （`sshOps: true`）才非 null；headless / team 恒 null（SSH 工具不装配）。
+   */
+  sshHostGrants: SshHostGrants | null;
+  /**
+   * D152 远程执行服务（Phase 3B）：主机授权 → 例行门 / 污点 → 命令级 grant / 审批 →
+   * 决策后复检 → broker.exec → 脱敏 / 截断 / 审计。与 `sshHosts` / `sshBroker` 同
+   * 生命周期；headless / team / 未启用 sshOps 恒 null（`ssh_*` 工具不注册）。
+   */
+  sshExec: SshExecService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
   handover: HandoverHost | null;
   /**
@@ -1204,6 +1219,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     sshHosts: null,
     sshBroker: null,
     sshKnownHosts: null,
+    sshHostGrants: null,
+    sshExec: null,
     handover: null,
     settingsCatalog: null,
     scheduler: null,
@@ -2186,6 +2203,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         readableDirs: async (botId, conversationId) =>
           skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
       },
+      // D152 SSH 围栏：只看 effective 插件集（`plugin_ids ∪ 项目叠加`），与宿主是否
+      // 装配了 SSH 服务无关——`sshOps: false`（headless / team / 测试宿主）时围栏
+      // 仍然生效（安全侧：Bot 启用了插件就按围栏处理，不因宿主没装配而放开直连）。
+      sshFence: {
+        activeFor: async (identity) =>
+          isSshFenceActive(await effectivePluginSetFor(identity.botId, identity.conversationId)),
+      },
       // W5: risk re-resolved at call time from the server's current tool
       // annotations; policy / autoApprove re-read from settings. A server the
       // user switched off, or the bot no longer selects, is refused (enabled
@@ -3144,6 +3168,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(options.platform !== undefined ? { platform: options.platform as NodeJS.Platform } : {}),
     });
 
+    // D152：SSH 插件「生效」判定——effective 插件集（`plugin_ids ∪ 项目叠加`）含
+    // ssh-ops **且** 插件行 `installed + enabled`。全局停用（扩展中心开关）必须同时
+    // 拦住工具注册与执行（store 行是权威，不依赖投影是否已回滚完）。
+    const sshPluginActiveFor = async (
+      botId: string,
+      conversationId: string | null,
+    ): Promise<boolean> => {
+      if (!(await effectivePluginSetFor(botId, conversationId)).has(SSH_OPS_PLUGIN_ID)) {
+        return false;
+      }
+      const row = await pluginStore.get(SSH_OPS_PLUGIN_ID);
+      return row !== null && row.state === 'installed' && row.enabled;
+    };
+
     const orchestrator = new Orchestrator({
       engine,
       effects,
@@ -3297,6 +3335,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       trigger: triggerFacade,
       get mail() {
         return mailService ?? undefined;
+      },
+      // D152 SSH 运维：服务在插件装配段（本对象之后）才构造，因此用晚绑定访问器。
+      // pluginActive = effective 集 + installed/enabled（全局停用不注册工具 / 不注入段）；
+      // sshOps: false / headless / team / 精简装配 → undefined（围栏仍由 gateway 的
+      // sshFence 生效，与是否装配服务无关）。
+      ssh: () => {
+        const hosts = services.sshHosts;
+        const exec = services.sshExec;
+        return hosts !== null && exec !== null
+          ? { hosts, exec, pluginActive: sshPluginActiveFor }
+          : undefined;
       },
       handover: handoverFacade,
       todos: todoFacade,
@@ -3617,6 +3666,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         dropSessions: async (hostId) => {
           await sshBrokerRef?.disconnectHost(hostId);
         },
+        // Phase 3C：取消某个 (Bot, 主机) 绑定时只断这条会话；其它 Bot 的同主机会话
+        // 不受影响（会话键含 botId）。绑定变更的审计在 setBindings 内写。
+        dropBotHostSession: async (botId, hostId) => {
+          await sshBrokerRef?.disconnect(botId, hostId);
+        },
+        audit,
         statusOf: (hostId) => sshBrokerRef?.statusOf(hostId) ?? 'disconnected',
       });
       const sshKnownHosts = new SshKnownHostsService({
@@ -3635,7 +3690,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           await sshBrokerRef?.disconnectHost(hostId);
         },
       });
-      sshBrokerRef = new SshBroker({
+      const sshBroker = new SshBroker({
         hosts: sshHosts,
         knownHosts: sshKnownHosts,
         secrets,
@@ -3648,10 +3703,45 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
         audit,
       });
+      sshBrokerRef = sshBroker;
       pluginInstances.registerMaterializer('ssh-host', createSshMaterializer(sshHosts));
+      // D152 命令级持续授权：`(bot, host, verb, command hash, conversation)`，7 天过期；
+      // 创建 / 使用 / 撤销写 `ssh_grant_*` 审计（只带 actionPreview / hash 前缀）。
+      // `redact` 让 action_preview 在落库 / 审计前先过已知 secret 脱敏（纵深防御）。
+      const sshHostGrants = new SshHostGrants({
+        db: mainDb,
+        clock,
+        audit,
+        redact: (text) => secrets.redact(text),
+      });
+      // D152 Phase 3B：远程执行的唯一入口（网关 → 工具层 → 本服务 → broker）。校验 /
+      // 污点 / 例行门 / grant / 审批 / 决策后复检 / 脱敏 / 审计都收在这里；插件生效
+      // 与围栏 / 工具注册同源（effective 集 + installed/enabled），网络策略读 Bot
+      // 自己的 profile，Bot 软删行直接拒绝。
+      const sshExec = new SshExecService({
+        hosts: sshHosts,
+        grants: sshHostGrants,
+        approvals,
+        broker: sshBroker,
+        routineGate: sshRoutineGate,
+        secrets,
+        audit,
+        clock,
+        logger,
+        bots,
+        sshPluginActive: sshPluginActiveFor,
+        // 未知 Bot / 读失败一律 none（fail closed，不绕过用户的断网选择）。
+        networkPolicyOf: async (botId) => {
+          const bot = await bots.get(botId);
+          return bot?.profile.runtime.network_policy ?? 'none';
+        },
+        taint,
+      });
       services.sshHosts = sshHosts;
       services.sshKnownHosts = sshKnownHosts;
-      services.sshBroker = sshBrokerRef;
+      services.sshBroker = sshBroker;
+      services.sshHostGrants = sshHostGrants;
+      services.sshExec = sshExec;
     } else {
       pluginInstances.registerMaterializer('ssh-host', createDisabledSshMaterializer());
     }

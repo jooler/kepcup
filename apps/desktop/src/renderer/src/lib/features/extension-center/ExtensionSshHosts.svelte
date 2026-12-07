@@ -6,6 +6,7 @@
     AppError,
     type PluginFieldSummary,
     type PluginInstanceSummary,
+    type SshGrantSummary,
     type SshHostKeySummary,
     type SshHostProbeKey,
     type SshHostSummary,
@@ -43,6 +44,12 @@
     sshTestView,
     type SshTestView,
   } from './ssh-test-view';
+  import {
+    shouldRefreshGrantsAfterRevoke,
+    sshGrantScopeLabelKey,
+    sshGrantTimeTexts,
+    sshGrantVerbLabelKey,
+  } from './ssh-grants';
 
   /**
    * 扩展中心「已安装 → SSH 运维 → 管理」（D152 Phase 1B / 2B，65 号文档 §5.2 / §5.3 /
@@ -59,10 +66,7 @@
    * - 测试 / 信任进行中禁止重复点击。
    */
 
-  let {
-    embedded = false,
-    pluginId,
-  }: { embedded?: boolean; pluginId: string } = $props();
+  let { embedded = false, pluginId }: { embedded?: boolean; pluginId: string } = $props();
 
   let instances = $state<PluginInstanceSummary[]>([]);
   let hosts = $state<SshHostSummary[]>([]);
@@ -92,11 +96,18 @@
   let pinnedLoading = $state(false);
   let pinnedError = $state<string | null>(null);
 
+  // 编辑页持续授权（`ssh.grants.list`，只有脱敏 actionPreview / 时间 / verb）。
+  let grants = $state<SshGrantSummary[]>([]);
+  let grantsLoading = $state(false);
+  let grantsError = $state<string | null>(null);
+  let revokingGrantId = $state<string | null>(null);
+
   // 序号用于丢弃过期响应：切换 host / 重新测试时旧请求的结果不再落地。
   let stateEpoch = 0;
   let reloadSeq = 0;
   let testSeq = 0;
   let pinnedSeq = 0;
+  let grantsSeq = 0;
 
   const plugin = $derived(plugins.plugins.find((candidate) => candidate.id === pluginId) ?? null);
   const fields = $derived(plugin?.instanceFields ?? []);
@@ -108,9 +119,7 @@
   const sshInstances = $derived(instances.filter((instance) => instance.kind === 'ssh-host'));
   const testView = $derived(testResult === null ? null : sshTestView(testResult));
   const testBusy = $derived(testing || trusting || replacing);
-  const editHost = $derived(
-    view === 'edit' && editTarget !== null ? hostOf(editTarget.id) : null,
-  );
+  const editHost = $derived(view === 'edit' && editTarget !== null ? hostOf(editTarget.id) : null);
 
   /** core 内置字段的标题 / 说明是核心派生中文；表单按 key 映射成当前语言。 */
   const localizedFields = $derived.by(() =>
@@ -189,6 +198,59 @@
     pinnedLoading = false;
   }
 
+  // --- 持续授权（Phase 3C，`ssh.grants.list` / `revoke`） -------------------------
+
+  function resetGrants(): void {
+    grantsSeq += 1;
+    grants = [];
+    grantsError = null;
+    grantsLoading = false;
+    revokingGrantId = null;
+  }
+
+  async function loadGrants(hostId: string): Promise<void> {
+    const seq = ++grantsSeq;
+    grants = [];
+    grantsError = null;
+    grantsLoading = true;
+    try {
+      const result = (await core.call('ssh.grants.list', { hostId })) as {
+        grants: SshGrantSummary[];
+      };
+      if (seq !== grantsSeq) return;
+      grants = result.grants;
+    } catch (error) {
+      if (seq !== grantsSeq) return;
+      grantsError = explain(error);
+    } finally {
+      if (seq === grantsSeq) grantsLoading = false;
+    }
+  }
+
+  /** 撤销一条 command-scoped grant：core 同时断开该 (Bot, 主机) 会话。 */
+  async function revokeGrant(grant: SshGrantSummary): Promise<void> {
+    if (revokingGrantId !== null) return;
+    revokingGrantId = grant.id;
+    try {
+      await core.call('ssh.grants.revoke', { grantId: grant.id });
+      toast.success(t('ssh.grants.revoked'));
+      // revoke 期间用户可能切到别的主机 / 退出编辑页：只有仍停在被撤销授权的主机
+      // 时才重拉，避免用 grant.hostId 覆盖当前主页面的列表。
+      if (shouldRefreshGrantsAfterRevoke(editHost?.id, grant.hostId)) {
+        await loadGrants(grant.hostId);
+      }
+    } catch (error) {
+      toast.error(explain(error));
+    } finally {
+      revokingGrantId = null;
+    }
+  }
+
+  /** 授权行的时间格式化（`new Date(at).toLocaleString()`；空值由 helper 显示 `—`）。 */
+  function formatGrantTime(at: number): string {
+    return new Date(at).toLocaleString();
+  }
+
   function testButtonLabel(hostId: string): string {
     if (testing && testHostId === hostId) return t('ssh.test.testing');
     if (testHostId === hostId && (testResult !== null || testError !== null)) {
@@ -201,10 +263,7 @@
     const key = sshTestErrorTextKey(result.errorCode);
     if (key !== null) return t(key);
     if (result.errorCode !== undefined && result.errorCode !== '') {
-      return errorText(
-        result.errorCode,
-        t('ssh.test.errorWithCode', { code: result.errorCode }),
-      );
+      return errorText(result.errorCode, t('ssh.test.errorWithCode', { code: result.errorCode }));
     }
     return t('ssh.test.error');
   }
@@ -334,6 +393,7 @@
     formError = '';
     resetTestState();
     resetPinnedKeys();
+    resetGrants();
     view = 'add';
   }
 
@@ -344,10 +404,14 @@
     values = initialSshHostValues(host);
     clearSecrets = [];
     formError = '';
-    // 切换 host：旧测试结果 / 已信任密钥不再展示，重新拉取当前 host 的 key 列表。
+    // 切换 host：旧测试结果 / 已信任密钥 / 授权列表不再展示，重新拉取当前 host 的数据。
     resetTestState();
     resetPinnedKeys();
-    if (host !== null) void loadPinnedKeys(host.id);
+    resetGrants();
+    if (host !== null) {
+      void loadPinnedKeys(host.id);
+      void loadGrants(host.id);
+    }
     view = 'edit';
   }
 
@@ -357,6 +421,7 @@
     editTarget = null;
     resetTestState();
     resetPinnedKeys();
+    resetGrants();
   }
 
   /** 清除 / 撤销：加入或移出 `clearSecrets`；标记清除时同时清空输入框。 */
@@ -405,6 +470,7 @@
       // 主机身份 / 凭据可能已变化：之前的测试结果与密钥展示不能继续复用。
       resetTestState();
       resetPinnedKeys();
+      resetGrants();
       view = 'list';
       editTarget = null;
     } catch (error) {
@@ -428,6 +494,7 @@
       }
       resetTestState();
       resetPinnedKeys();
+      resetGrants();
       await reload();
     } catch (error) {
       toast.error(explain(error));
@@ -438,8 +505,7 @@
 </script>
 
 {#snippet testPanel(host: SshHostSummary)}
-  {#if testHostId === host.id &&
-    (testing || testView !== null || testError !== null || keyActionError !== null)}
+  {#if testHostId === host.id && (testing || testView !== null || testError !== null || keyActionError !== null)}
     <div
       class="mt-2 space-y-2 rounded-xl border bg-muted/20 p-2.5"
       data-testid={`ssh-test-panel-${host.id}`}
@@ -455,10 +521,7 @@
         </p>
       {:else if testView !== null}
         {#if testView.state === 'ready'}
-          <p
-            class="text-xs text-emerald-600 dark:text-emerald-400"
-            data-testid="ssh-test-ready"
-          >
+          <p class="text-xs text-emerald-600 dark:text-emerald-400" data-testid="ssh-test-ready">
             {t('ssh.test.ready')}
           </p>
         {:else if testView.state === 'unverified'}
@@ -480,9 +543,7 @@
                       <span class="block text-xs font-medium">
                         {t('ssh.test.keyType')}: {key.keyType}
                       </span>
-                      <span
-                        class="block break-all font-mono text-[11px] text-muted-foreground"
-                      >
+                      <span class="block font-mono text-[11px] break-all text-muted-foreground">
                         {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
                       </span>
                     </span>
@@ -501,7 +562,10 @@
           </div>
         {:else if testView.state === 'mismatch'}
           <div class="space-y-2">
-            <div class="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5" role="alert">
+            <div
+              class="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5"
+              role="alert"
+            >
               <p class="flex items-center gap-1.5 text-xs font-medium text-destructive">
                 <ShieldAlert class="size-3.5 shrink-0" aria-hidden="true" />
                 {t('ssh.test.mismatchTitle')}
@@ -519,9 +583,7 @@
                       <span class="block text-xs font-medium">
                         {t('ssh.test.keyType')}: {key.keyType}
                       </span>
-                      <span
-                        class="block break-all font-mono text-[11px] text-muted-foreground"
-                      >
+                      <span class="block font-mono text-[11px] break-all text-muted-foreground">
                         {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
                       </span>
                     </li>
@@ -543,9 +605,7 @@
                         <span class="block text-xs font-medium">
                           {t('ssh.test.keyType')}: {key.keyType}
                         </span>
-                        <span
-                          class="block break-all font-mono text-[11px] text-muted-foreground"
-                        >
+                        <span class="block font-mono text-[11px] break-all text-muted-foreground">
                           {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
                         </span>
                       </span>
@@ -777,7 +837,7 @@
             storedSensitiveKeys={storedKeys}
             onClearSensitive={toggleClear}
             clearedSensitiveKeys={clearSecrets}
-            optionText={optionText}
+            {optionText}
           />
           {#if formError !== ''}
             <p class="text-sm text-destructive" data-testid="ssh-host-form-error">{formError}</p>
@@ -850,7 +910,7 @@
                     <span class="block text-xs font-medium">
                       {t('ssh.test.keyType')}: {key.keyType}
                     </span>
-                    <span class="block break-all font-mono text-[11px] text-muted-foreground">
+                    <span class="block font-mono text-[11px] break-all text-muted-foreground">
                       {t('ssh.test.fingerprint')}: {key.fingerprintSha256}
                     </span>
                     <Badge variant="secondary" class="mt-1">{keySourceText(key.source)}</Badge>
@@ -859,6 +919,77 @@
               </ul>
             {/if}
           </div>
+        </div>
+
+        <!-- D152 §9.2：命令级持续授权（创建 / 到期 / 最近使用 / verb；逐条撤销）。
+             只展示脱敏后的 actionPreview，不展示 action hash 或命令原文。 -->
+        <div class="space-y-2 rounded-xl border p-3" data-testid="ssh-grants-section">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <h3 class="text-sm font-medium">{t('ssh.grants.title')}</h3>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7 px-2 text-xs"
+              disabled={grantsLoading || revokingGrantId !== null}
+              onclick={() => void loadGrants(editHost.id)}
+              data-testid="ssh-grants-refresh"
+            >
+              {t('common.refresh')}
+            </Button>
+          </div>
+          {#if grantsLoading}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-grants-loading">
+              {t('apps.catalog.loading')}
+            </p>
+          {:else if grantsError !== null}
+            <p class="text-xs text-destructive" role="alert" data-testid="ssh-grants-error">
+              {t('ssh.grants.loadFailed', { reason: grantsError })}
+            </p>
+          {:else if grants.length === 0}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-grants-empty">
+              {t('ssh.grants.empty')}
+            </p>
+          {:else}
+            <ul class="space-y-1.5" data-testid="ssh-grants-list">
+              {#each grants as grant (grant.id)}
+                {@const times = sshGrantTimeTexts(grant, formatGrantTime)}
+                <li
+                  class="rounded-lg border bg-background px-2.5 py-1.5"
+                  data-testid={`ssh-grant-${grant.id}`}
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <p class="text-xs font-medium">
+                        {t(sshGrantVerbLabelKey(grant.verb))}
+                        <span class="text-muted-foreground"
+                          >· {t(sshGrantScopeLabelKey(grant))}</span
+                        >
+                      </p>
+                      <code
+                        class="mt-0.5 block font-mono text-[11px] break-all text-muted-foreground"
+                        data-testid={`ssh-grant-preview-${grant.id}`}>{grant.actionPreview}</code
+                      >
+                      <p class="mt-0.5 text-[11px] text-muted-foreground">
+                        {t('ssh.grants.created')}: {times.createdAt} ·
+                        {t('ssh.grants.expires')}: {times.expiresAt} ·
+                        {t('ssh.grants.lastUsed')}: {times.lastUsedAt}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      class="h-7 shrink-0 px-2 text-xs text-destructive"
+                      disabled={revokingGrantId !== null}
+                      onclick={() => void revokeGrant(grant)}
+                      data-testid={`ssh-grant-revoke-${grant.id}`}
+                    >
+                      {t('ssh.grants.revoke')}
+                    </Button>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {/if}
         </div>
       {/if}
     </div>
@@ -892,12 +1023,7 @@
       >
         {t('ssh.list.deleteConfirmYes')}
       </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={deleteBusy}
-        onclick={() => (deleteTarget = null)}
-      >
+      <Button size="sm" variant="ghost" disabled={deleteBusy} onclick={() => (deleteTarget = null)}>
         {t('plugins.cancel')}
       </Button>
     </div>
