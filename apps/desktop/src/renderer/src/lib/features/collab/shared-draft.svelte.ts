@@ -61,6 +61,26 @@ const LEASE_RENEW_MS = 5_000;
  */
 const EMPTY_DOC: JSONContent = EMPTY_COMPOSER_DOC;
 
+/** 服务端快照是否「空」：无正文 / 提及 / 引用 / 附件。 */
+function isCollabDraftEmpty(draft: CollabDraft): boolean {
+  return (
+    isComposerDocEmpty(draft.doc as unknown as JSONContent) &&
+    draft.mentions.length === 0 &&
+    draft.replyTo === null &&
+    draft.attachments.length === 0
+  );
+}
+
+/** 本地待推送载荷是否「空」（水合前编辑器空 update 会产生这种噪声）。 */
+function isLocalPayloadEmpty(payload: LocalDraftPayload): boolean {
+  return (
+    isComposerDocEmpty(payload.doc) &&
+    payload.mentions.length === 0 &&
+    payload.replyTo === null &&
+    payload.attachments.length === 0
+  );
+}
+
 function codeOf(error: unknown): string | undefined {
   return (error as { code?: string } | undefined)?.code;
 }
@@ -245,6 +265,9 @@ export class SharedDraftStore {
     if (this.state === 'idle') return;
     const conversationId = this.#conversationId;
     if (conversationId === null) return;
+    // loading 期间编辑器往往还没水合：空 update 不能占住 pending，否则 claim
+    // 后会推空草稿并跳过应用服务端 / 本地已恢复的内容（重启后输入框空白）。
+    if (this.state === 'loading' && isLocalPayloadEmpty(input)) return;
     this.#pending = input;
     composerDrafts.markDirty(conversationId);
     // loading：get + claim 在途，落定后会把 pending 一起推上去。
@@ -618,8 +641,13 @@ export class SharedDraftStore {
 
       if (leaseHeldByOther) {
         // 只读镜像以服务端为准；但本地有未同步内容时保留本地文本，避免断线编辑
-        // 被别人的快照覆盖（接管后再推）。
-        if (!localDirty) this.#apply(result.draft);
+        // 被别人的快照覆盖（接管后再推）。空服务端快照也不要盖掉本地已恢复的草稿。
+        if (
+          !localDirty &&
+          !(isCollabDraftEmpty(result.draft) && composerDrafts.hasContent(conversationId))
+        ) {
+          this.#apply(result.draft);
+        }
         this.#becomeReader(result.lease!);
         return;
       }
@@ -638,12 +666,35 @@ export class SharedDraftStore {
       }
       this.#becomeOwner(claimed.lease);
       this.version = claimed.draft.version;
+      // 水合前空编辑器留下的空 pending：丢掉，让下面能应用服务端快照或推本地正文。
+      if (
+        this.#pending !== null &&
+        isLocalPayloadEmpty(this.#pending) &&
+        (composerDrafts.hasContent(conversationId) || !isCollabDraftEmpty(claimed.draft))
+      ) {
+        this.#pending = null;
+      }
       // claim 在途期间用户可能已经继续输入：pending 比 localDirty 快照更新，
       // 有它时一律推本地，不能拿服务端旧快照覆盖。
-      if (localDirty || this.#pending !== null) {
-        // 断线期间 / 旧版本地草稿：claim 后推本地，不用旧的服务端快照覆盖。
+      if (
+        localDirty ||
+        this.#pending !== null ||
+        (claimed.draft.version > 0 &&
+          isCollabDraftEmpty(claimed.draft) &&
+          composerDrafts.hasContent(conversationId))
+      ) {
+        // 断线期间 / 旧版本地草稿 / 服务端空快照对本地有内容：claim 后推本地，
+        // 不用空或旧的服务端快照覆盖（重启后输入框被清空的回归）。
         if (this.#pending === null) this.#pending = this.#localPayload(conversationId);
-        if (this.#pending !== null) this.#schedulePush(0);
+        if (this.#pending !== null && !isLocalPayloadEmpty(this.#pending)) {
+          this.#schedulePush(0);
+        } else if (claimed.draft.version > 0 && !isCollabDraftEmpty(claimed.draft)) {
+          // pending 仍是空噪声：回退到服务端有内容的快照。
+          this.#pending = null;
+          this.#apply(claimed.draft);
+        } else if (this.#pending !== null) {
+          this.#schedulePush(0);
+        }
       } else if (claimed.draft.version > 0) {
         this.#apply(claimed.draft);
       }
@@ -690,7 +741,8 @@ export class SharedDraftStore {
       if (
         result.draft.version > 0 &&
         this.#pending === null &&
-        !composerDrafts.isDirty(conversationId)
+        !composerDrafts.isDirty(conversationId) &&
+        !(isCollabDraftEmpty(result.draft) && composerDrafts.hasContent(conversationId))
       ) {
         this.#apply(result.draft);
       }
@@ -753,6 +805,11 @@ export class SharedDraftStore {
   #apply(draft: CollabDraft): void {
     const conversationId = this.#conversationId;
     if (conversationId === null) return;
+    // 空服务端快照绝不能经 applyServerDraft 先清掉本地 hasContent，否则
+    // Composer 的「空快照保护」会因 hasContent 已变 false 而失效。
+    if (isCollabDraftEmpty(draft) && composerDrafts.hasContent(conversationId)) {
+      return;
+    }
     this.version = draft.version;
     this.doc = draft.doc as unknown as JSONContent;
     this.loaded = true;
@@ -884,6 +941,13 @@ export class SharedDraftStore {
     if (payload.draft.version <= this.version) return;
     // 读端有本地未同步文本时不覆盖（接管后推本地）。
     if (this.#pending !== null || composerDrafts.isDirty(payload.conversationId)) return;
+    // 空快照也不要盖掉本地已恢复的草稿（与 #load 对称）。
+    if (
+      isCollabDraftEmpty(payload.draft) &&
+      composerDrafts.hasContent(payload.conversationId)
+    ) {
+      return;
+    }
     this.#apply(payload.draft);
   }
 

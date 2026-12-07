@@ -184,6 +184,89 @@ describe('shared draft store', () => {
     expect(sharedDraft.version).toBe(1);
   });
 
+  it('does not apply a versioned empty server draft over restored local content', async () => {
+    h.composer.hasContent = true;
+    h.composer.dirtyNow = false;
+    h.composer.localVersion = 2;
+    h.composer.localDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'restored draft' }] }],
+    };
+    h.draft = {
+      ...h.draft,
+      version: 2,
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({
+      baseVersion: 2,
+      doc: h.composer.localDoc,
+    });
+  });
+
+  it('ignores empty editor noise while loading so a server draft can still apply', async () => {
+    // 重启后：IDB 空、服务端有正文；水合前空编辑器 update 若占住 pending，
+    // claim 后会推空并跳过 #apply——输入框一直空白。
+    h.composer.hasContent = false;
+    h.composer.localDoc = { type: 'doc', content: [{ type: 'paragraph' }] };
+    h.draft = {
+      ...h.draft,
+      version: 4,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'from server' }] }],
+      },
+    };
+    const source = Symbol('composer');
+    const enterPromise = sharedDraft.enter('conv-1', source);
+    // enter 里 await get/claim 之前 state=loading：模拟编辑器空 update。
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await enterPromise;
+    expect(h.composer.applied.at(-1)).toMatchObject({
+      version: 4,
+      doc: h.draft.doc,
+    });
+    expect(calls('collab.draft.update')).toHaveLength(0);
+  });
+
+  it('drops empty pending and pushes restored local content instead', async () => {
+    h.composer.hasContent = true;
+    h.composer.dirtyNow = false;
+    h.composer.localVersion = 0;
+    h.composer.localDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'idb draft' }] }],
+    };
+    h.draft = {
+      ...h.draft,
+      version: 0,
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+    const source = Symbol('composer');
+    const enterPromise = sharedDraft.enter('conv-1', source);
+    sharedDraft.noteLocalChange({
+      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await enterPromise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({
+      doc: h.composer.localDoc,
+    });
+  });
+
   it('becomes a reader when another client holds the lease', async () => {
     h.busy = true;
     h.lease = {

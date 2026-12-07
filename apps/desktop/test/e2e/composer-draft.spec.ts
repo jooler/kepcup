@@ -161,8 +161,15 @@ test.describe('输入框草稿按会话缓存', () => {
       await writeFile(imagePath, PNG_BYTES);
       await attachImage(page, imagePath);
 
-      // 等防抖落盘（300ms）完成再退出。
+      // 等防抖落盘（300ms）并显式 flush IndexedDB，再退出——app.close 可能
+      // 直接杀进程，pagehide 里的异步 put 来不及提交。
       await page.waitForTimeout(600);
+      await page.evaluate(async () => {
+        const flush = (
+          window as unknown as { __kepcupFlushComposerDrafts?: () => Promise<void> }
+        ).__kepcupFlushComposerDrafts;
+        if (flush) await flush();
+      });
       await session.app.close();
       await llm.stop();
 

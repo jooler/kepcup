@@ -32,6 +32,12 @@ if (__KEPCUP_TEST_HOOKS__) {
   (
     window as unknown as { __kepcupRpc: (method: string, input?: unknown) => Promise<unknown> }
   ).__kepcupRpc = (method, input) => core.call(method, input);
+  // e2e 重启前冲刷 composer 草稿 IndexedDB，避免防抖/在途 put 被 app.close 砍掉。
+  void import('$lib/features/chats/composer-drafts.svelte').then(({ composerDrafts }) => {
+    (
+      window as unknown as { __kepcupFlushComposerDrafts: () => Promise<void> }
+    ).__kepcupFlushComposerDrafts = () => composerDrafts.flush();
+  });
   // 对话信息展示：通知 / 回执 / 日程等默认隐藏。e2e 要断言这些气泡，
   // 在真 e2e 里全部打开（window.kepcup.isE2e 由主进程按 NODE_ENV=test 注入；
   // pnpm dev 下为 false，不覆盖用户自己的勾选）。打包产物里这段会被 DCE 掉。

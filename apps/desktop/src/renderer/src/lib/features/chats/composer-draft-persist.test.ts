@@ -9,6 +9,7 @@ import {
   isComposerDocEmpty,
   loadPersistedDrafts,
   MAX_PERSISTED_DRAFTS,
+  shouldDeferDraftHydration,
   type PersistedComposerDraft,
 } from './composer-draft-persist';
 
@@ -318,5 +319,38 @@ describe('diffPersistedDrafts（按会话增量落盘）', () => {
     const next = { conv_a: draft({ doc: docOf('草稿'), updatedAt: 5 }) };
     expect(diffPersistedDrafts({}, next).upserts).toEqual([['conv_a', next.conv_a]]);
     expect(diffPersistedDrafts(next, {}).deletes).toEqual(['conv_a']);
+  });
+});
+
+describe('shouldDeferDraftHydration', () => {
+  test('编辑器未挂载时延后占住草稿键，避免随后空文档保存盖掉恢复的草稿', () => {
+    expect(
+      shouldDeferDraftHydration({
+        draftsKey: 'conv_1',
+        activeDraftKey: null,
+        hasEditor: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeferDraftHydration({
+        draftsKey: 'conv_1',
+        activeDraftKey: null,
+        hasEditor: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeferDraftHydration({
+        draftsKey: 'conv_1',
+        activeDraftKey: 'conv_1',
+        hasEditor: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldDeferDraftHydration({
+        draftsKey: null,
+        activeDraftKey: 'conv_1',
+        hasEditor: false,
+      }),
+    ).toBe(false);
   });
 });
