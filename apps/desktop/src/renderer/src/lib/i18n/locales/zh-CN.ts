@@ -4739,6 +4739,13 @@ export const zhCN = {
   'teamBot.createPrivateAction': '新建服务端 Bot - 私有',
   'teamBot.createPublicAction': '新建服务端 Bot - 公开',
   'teamBot.createProjectAction': '新建服务端项目组',
+  // 多团队服务器下的新建 Bot 选择页（+ 菜单 → 对话区）
+  'teamBot.chooseServerTitle': '选择服务端',
+  'teamBot.chooseServerPrivateHint': '在哪个团队服务器上新建私有 Bot？创建后直接开始访谈。',
+  'teamBot.chooseServerPublicHint': '在哪个团队服务器上新建公共 Bot？创建后直接开始访谈。',
+  'teamBot.chooseServerEmpty': '当前没有已连接的团队服务器。',
+  'teamBot.chooseServerCreating': '创建中…',
+  'teamBot.createdOpenFailed': 'Bot 已创建，但打开会话失败，可从通讯录打开。',
   // 建 Bot 模式卡（模板导入弹框步骤 1 复用）
   'teamBot.modePrivate': '私有 Bot',
   'teamBot.modePrivateHint': '仅你可见、可修改，可转交给其他成员。',

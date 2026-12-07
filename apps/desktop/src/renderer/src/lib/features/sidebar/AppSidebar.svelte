@@ -45,11 +45,15 @@
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
   // 团队 Bot 面（B4 子域 B）：store 与对话框组件是子域 A 的契约交付物——
-  // loadTeamBots / teamBotsOf / botCapabilitiesOf 见 team-bots.svelte.ts；
+  // loadTeamBots / teamBotsOf 见 team-bots.svelte.ts；
   // 对话框 props 契约 { source, onClose }（Edit 另带 botId）；项目组流
   // openTeamProjectCreate + 挂 TeamProjectCreateDialog（宿主状态在
   // team-project-create.svelte）。
-  import { loadTeamBots, teamBotsOf, botCapabilitiesOf } from '$lib/features/team/team-bots.svelte';
+  import { loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
+  import {
+    teamBotCreateSources,
+    resolveTeamBotCreateRoute,
+  } from '$lib/features/team/team-create-sources.svelte';
   import TeamBotTemplateImportDialog from '$lib/features/team/TeamBotTemplateImportDialog.svelte';
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import TeamProjectCreateDialog from '$lib/features/team/TeamProjectCreateDialog.svelte';
@@ -490,8 +494,13 @@
    */
   const teamPlus = $derived(teamPlusSource());
 
-  /** 团队来源的成员面能力（2026-11「+」菜单重构）：公开建 Bot 条目的显隐依据。 */
-  const teamPlusCaps = $derived(teamPlus === null ? null : botCapabilitiesOf(teamPlus));
+  /**
+   * 公开档新建入口的显隐依据：任一已连接团队来源允许创建公共 Bot（多服务器
+   * 取并集；只有一台服务器时等价于原 teamPlus 能力判定）。
+   */
+  const teamPublicBotCreatable = $derived(
+    teamBotCreateSources('public').some((source) => source.allowed),
+  );
 
   /**
    * 团队模板导入弹框（2026-11「+」菜单重构）：打开时定格来源，选中态变化不
@@ -530,17 +539,35 @@
    * 公开档——服务端 `team.bots.create { interview: true }` 建 Bot、开本人直聊
    * 会话并启动访谈（B-11），跳转后参数在访谈对话里逐步完善（名称 / 工作目录
    * 由访谈与目录卡确定，SetupPathCard 团队分支提供选项集 + 新建文件夹）。
-   * 失败 toast（BOT_LIMIT_REACHED / FORBIDDEN 等错误码 → errorText）。
+   *
+   * 多团队服务器（>1 台已连接）：不直接创建，先把主区切到对话区的服务器选择页
+   * （chat.beginTeamBotCreate），用户选定后才由选择页真正创建；只有一台可建
+   * 服务器时维持原直建流程。失败 toast（BOT_LIMIT_REACHED / FORBIDDEN 等错误码
+   * → errorText）。
    */
-  async function createTeamBotFromMenu(
-    source: SourceId,
-    mode: 'private' | 'public',
-  ): Promise<void> {
+  async function createTeamBotFromMenu(mode: 'private' | 'public'): Promise<void> {
     plusOpen = false;
     plusQuery = '';
-    const result = await createTeamBotConversational(source, { mode });
+    const route = resolveTeamBotCreateRoute(teamBotCreateSources(mode));
+    if (route.kind === 'empty') {
+      toast.error(t('teamBot.chooseServerEmpty'));
+      return;
+    }
+    if (route.kind === 'picker') {
+      chat.beginTeamBotCreate(mode);
+      return;
+    }
+    if (route.kind === 'denied') {
+      // 公开档在服务端没有权限（菜单项按并集能力出现，但唯一可建服务器不支持）。
+      toast.error(t('teamBot.publicUnavailable'));
+      return;
+    }
+    const result = await createTeamBotConversational(route.source, { mode });
     if (!result.ok) {
       toast.error(errorText(result.code, t('teamBot.createFailed')));
+    } else if (!result.opened) {
+      // Bot 已在服务端建好，只是会话没打开：不要报「创建失败」诱导重试。
+      toast.info(t('teamBot.createdOpenFailed'));
     }
   }
 
@@ -1909,7 +1936,9 @@
   <!-- 团队分组（2026-11「+」菜单重构）：连接团队服务器时出现四个条目——新建
        服务端 Bot（私有 / 公开两档直建，无对话框，参数在访谈里完善）、新建服务端
        项目组、从模板导入；非团队上下文（teamPlus 为 null）整体不渲染，上方本地
-       条目与顺序零变化。公开档按成员面 botCapabilities.canCreatePublicBot 显隐
+       条目与顺序零变化。连接了多台团队服务器时，两个新建 Bot 条目先进入对话区的
+       服务器选择页，选定后才真正创建；只有一台可建服务器时维持直建。公开档按
+       已连接服务器的成员面 botCapabilities.canCreatePublicBot 并集显隐
        （B-1 分组权限）；「我的私有 Bot」条目移除——通讯录列出全部可见 Bot。 -->
   {#if teamPlus !== null}
     <p
@@ -1922,7 +1951,7 @@
       <button
         type="button"
         class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-accent"
-        onclick={() => void createTeamBotFromMenu(teamPlus, 'private')}
+        onclick={() => void createTeamBotFromMenu('private')}
         data-testid="start-chat-team-create-bot-private"
       >
         <span class="flex size-7 items-center justify-center rounded-full bg-muted">
@@ -1930,11 +1959,11 @@
         </span>
         {t('teamBot.createPrivateAction')}
       </button>
-      {#if teamPlusCaps?.canCreatePublicBot === true}
+      {#if teamPublicBotCreatable}
         <button
           type="button"
           class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-accent"
-          onclick={() => void createTeamBotFromMenu(teamPlus, 'public')}
+          onclick={() => void createTeamBotFromMenu('public')}
           data-testid="start-chat-team-create-bot-public"
         >
           <span class="flex size-7 items-center justify-center rounded-full bg-muted">

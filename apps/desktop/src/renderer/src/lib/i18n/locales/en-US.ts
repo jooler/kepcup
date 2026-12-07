@@ -5026,6 +5026,16 @@ export const enUS = {
   'teamBot.createPrivateAction': 'New server Bot – private',
   'teamBot.createPublicAction': 'New server Bot – public',
   'teamBot.createProjectAction': 'New server project group',
+  // Server picker for "new server Bot" when multiple team servers are connected
+  'teamBot.chooseServerTitle': 'Choose a server',
+  'teamBot.chooseServerPrivateHint':
+    'Which team server should host the new private Bot? The interview starts right after creation.',
+  'teamBot.chooseServerPublicHint':
+    'Which team server should host the new public Bot? The interview starts right after creation.',
+  'teamBot.chooseServerEmpty': 'No team server is connected right now.',
+  'teamBot.chooseServerCreating': 'Creating…',
+  'teamBot.createdOpenFailed':
+    'The Bot was created, but its conversation could not be opened. Open it from Contacts.',
   // Create-bot mode cards (reused by the template import dialog step 1)
   'teamBot.modePrivate': 'Private Bot',
   'teamBot.modePrivateHint':

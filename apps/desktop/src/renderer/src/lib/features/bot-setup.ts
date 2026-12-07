@@ -1,9 +1,4 @@
-import {
-  BUILTIN_AGENT_RUNTIME,
-  type Bot,
-  type BotProfile,
-  type TeamBotView,
-} from '@kepcup/shared';
+import { BUILTIN_AGENT_RUNTIME, type Bot, type BotProfile, type TeamBotView } from '@kepcup/shared';
 import { toast } from 'svelte-sonner';
 import { t } from '$lib/i18n';
 import { core } from '$lib/rpc/client.svelte';
@@ -102,28 +97,63 @@ export async function createNamedBot(name: string): Promise<Bot | null> {
 // 做 owner 判定（botInterview resolver）。
 
 export type TeamBotCreateResult =
-  | { ok: true; bot: TeamBotView }
-  | { ok: false; code: string };
+  /** `opened: false` = Bot 已创建，但会话没能打开（不要提示创建失败，重试会重复建）。 */
+  { ok: true; bot: TeamBotView; opened: boolean } | { ok: false; code: string };
+
+export interface TeamBotCreateOptions {
+  /**
+   * Called after the server-side create and again just before opening the
+   * conversation. The picker uses it to stop navigating after the user leaves
+   * the picker while the request is in flight. The Bot may still have been
+   * created server-side — hence `ok: true` with `opened: false`.
+   */
+  isCancelled?: () => boolean;
+}
 
 /**
  * 团队版对话式建 Bot（2026-11「+」菜单重构后的直建入口，原 TeamCreateBotDialog
  * 已随对话框一并移除）：`team.bots.create { interview: true }` 在服务端建 Bot、
  * 开直聊会话并启动访谈（B-11）；客户端经同一来源幂等 openDirect 拿到该会话并
  * 跳转（团队来源切片）。错误码原样返回（调用方 toast，BOT_LIMIT_REACHED 等）。
+ *
+ * 结果分两段：create 失败才是 `ok: false`；一旦服务端建好 Bot，后续 openDirect /
+ * 打开会话失败都返回 `ok: true, opened: false`（调用方提示「已创建，可从通讯录
+ * 打开」，绝不诱导重试导致重复 Bot）。
  */
 export async function createTeamBotConversational(
   source: SourceId,
   input: TeamBotCreateInput,
+  options: TeamBotCreateOptions = {},
 ): Promise<TeamBotCreateResult> {
+  let bot: TeamBotView;
   try {
-    const bot = await teamBots.createBot(source, input);
+    bot = await teamBots.createBot(source, input);
+  } catch (error) {
+    return { ok: false, code: errorCodeOf(error) };
+  }
+  if (options.isCancelled?.() === true) return { ok: true, bot, opened: false };
+  let conversationId: string | null = null;
+  try {
     const opened = (await connections.get(source).call('conversations.openDirect', {
       botId: bot.id,
     })) as { conversation: { id: string } };
-    await chat.select({ source, id: opened.conversation.id });
-    return { ok: true, bot };
-  } catch (error) {
-    return { ok: false, code: errorCodeOf(error) };
+    conversationId = opened.conversation.id;
+    if (options.isCancelled?.() === true) return { ok: true, bot, opened: false };
+    await chat.select({ source, id: conversationId });
+    return { ok: true, bot, opened: true };
+  } catch {
+    // openDirect / select 失败：若 select 已经切到目标会话、只是后续加载报错，
+    // 按已打开处理，避免误报「打开失败」。
+    const current = chat.currentRef ?? null;
+    return {
+      ok: true,
+      bot,
+      opened:
+        conversationId !== null &&
+        current !== null &&
+        current.source === source &&
+        current.id === conversationId,
+    };
   }
 }
 

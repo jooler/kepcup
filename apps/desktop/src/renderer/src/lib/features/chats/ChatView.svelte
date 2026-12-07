@@ -18,6 +18,7 @@
   import Composer from './Composer.svelte';
   import ChatBanners from './ChatBanners.svelte';
   import ProjectComposeBar from './ProjectComposeBar.svelte';
+  import TeamBotCreatePicker from '$lib/features/team/TeamBotCreatePicker.svelte';
   import { composerDrafts } from './composer-drafts.svelte';
   import { createFileDropZone } from './file-drop.svelte';
   import FileDropOverlay from './FileDropOverlay.svelte';
@@ -230,6 +231,9 @@
       <ProjectComposeBar />
     </div>
   </div>
+{:else if chat.teamBotCreate !== null}
+  <!-- 多团队服务器下的新建服务端 Bot：先选服务器，再创建并进入访谈。 -->
+  <TeamBotCreatePicker />
 {:else if !current}
   <div class="app-drag flex h-full flex-1 items-center justify-center p-8" data-testid="chat-empty">
     <div class="text-center text-muted-foreground">

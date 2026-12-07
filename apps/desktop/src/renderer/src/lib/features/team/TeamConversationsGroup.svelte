@@ -5,6 +5,7 @@
   import type { ConversationView } from '$lib/stores/chat-session.svelte';
   import type { TeamConversationRow } from '$lib/stores/chat-team.svelte';
   import { chat } from '$lib/stores/chat.svelte';
+  import { shell } from '$lib/stores/shell.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { friends } from '$lib/features/team/friends.svelte';
@@ -85,11 +86,12 @@
     return result;
   });
 
-  const activeTeamRef = $derived(
-    chat.currentRef !== null && serverHashOf(chat.currentRef.source) !== null
-      ? chat.currentRef
-      : null,
-  );
+  // 主区被工作台 / 非会话流程占用时不高亮团队行（与本地行的 activeId 语义一致）。
+  const activeTeamRef = $derived.by(() => {
+    if (shell.workbenchShown || chat.activeId === null) return null;
+    const ref = chat.currentRef;
+    return ref !== null && serverHashOf(ref.source) !== null ? ref : null;
+  });
 
   // 名册外的 dm 对端（服务端静默新增成员）会触发一次节流补拉，名字随名册收敛。
   $effect(() => {
