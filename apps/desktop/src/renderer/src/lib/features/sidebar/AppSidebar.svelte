@@ -1161,7 +1161,7 @@
     ((conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     (conversation.runningBotIds?.length ?? 0) > 0 ||
-    (permissions.pendingByConversation[conversation.id] ?? 0) > 0}
+    permissions.pendingCountOf(conversation.id) > 0}
   <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
        行没有「一个 Bot 的任务」语义。 -->
   {@const taskBotId =
@@ -1243,13 +1243,13 @@
                   data-testid="running-dot"
                 ></span>
               {/if}
-              {#if (permissions.pendingByConversation[conversation.id] ?? 0) > 0}
+              {#if permissions.pendingCountOf(conversation.id) > 0}
                 <span
                   class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
                   title={t('sidebar.pendingSuffix')}
                   data-testid="pending-badge"
                 >
-                  {permissions.pendingByConversation[conversation.id]}
+                  {permissions.pendingCountOf(conversation.id)}
                 </span>
               {/if}
               {#if preview.length > 0}
@@ -1536,13 +1536,13 @@
                             data-testid="running-dot"
                           ></span>
                         {/if}
-                        {#if (permissions.pendingByConversation[conversation.id] ?? 0) > 0}
+                        {#if permissions.pendingCountOf(conversation.id) > 0}
                           <span
                             class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
                             title={t('sidebar.pendingSuffix')}
                             data-testid="pending-badge"
                           >
-                            {permissions.pendingByConversation[conversation.id]}
+                            {permissions.pendingCountOf(conversation.id)}
                           </span>
                           <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
                         {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}

@@ -373,7 +373,13 @@
             </span>
           {/if}
         </Button>
-        <PermissionModeMenu conversationId={current.conversation.id} />
+        <PermissionModeMenu
+          conversationId={current.conversation.id}
+          source={session.viewSource}
+          projectLeadBotId={current.conversation.type === 'project'
+            ? (current.conversation.leadBotId ?? null)
+            : undefined}
+        />
       {/if}
     </header>
 

@@ -155,7 +155,7 @@ const { settingsStore } = await import('./settings.svelte');
 const { agentsStore } = await import('./agents.svelte');
 const { shell } = await import('./shell.svelte');
 const { chat } = await import('./chat.svelte');
-const { tasks } = await import('./tasks.svelte');
+const { tasks, taskViewKey } = await import('./tasks.svelte');
 const { permissions } = await import('./permissions.svelte');
 bridge.memberSnapshot = () => ({ mainView: shell.mainView, openTaskId: tasks.openTaskId });
 
@@ -650,7 +650,7 @@ describe('ChatSession', () => {
       continuedByTaskId: null,
       capabilities: [],
     };
-    tasks.byId = { done_main: settled as TaskView };
+    tasks.byId = { [taskViewKey('local', 'done_main')]: settled as TaskView };
     tasks.openDetail('task_main');
     expect(permissions.grants.map((grant) => grant.id)).toEqual(['grant_main-a']);
 
@@ -661,11 +661,11 @@ describe('ChatSession', () => {
     expect(tasks.openTaskId).toBe('task_main');
     other.openTask('task_other');
     expect(tasks.openTaskId).toBe('task_main');
-    expect(tasks.byId['done_main']).toEqual(settled);
+    expect(tasks.viewOf('done_main')).toEqual(settled);
 
     other.dispose();
     expect(permissions.grants.map((grant) => grant.id)).toEqual(['grant_main-a']);
-    expect(tasks.byId['done_main']).toEqual(settled);
+    expect(tasks.viewOf('done_main')).toEqual(settled);
     expect(tasks.openTaskId).toBe('task_main');
     tasks.closeDetail();
   });

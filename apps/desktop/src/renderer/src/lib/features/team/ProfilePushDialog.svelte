@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
+  import { PROFILE_PUSH_MAX_ITEMS } from '@kepcup/shared';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
   import { profilePush } from './profile-push.svelte';
@@ -20,6 +21,14 @@
       );
     }
   }
+
+  const errorMessage = $derived(
+    profilePush.error === null
+      ? null
+      : profilePush.error === 'too-many'
+        ? t('team.profilePushTooMany', { max: PROFILE_PUSH_MAX_ITEMS })
+        : t('team.profilePushError'),
+  );
 </script>
 
 <Dialog.Root open={profilePush.open} onOpenChange={(open) => !open && profilePush.close()}>
@@ -33,15 +42,44 @@
       <p class="py-6 text-center text-sm text-muted-foreground" data-testid="profile-push-loading">
         {t('team.profilePushLoading')}
       </p>
-    {:else if profilePush.error !== null}
-      <p class="py-4 text-sm text-destructive" data-testid="profile-push-error">
-        {t('team.profilePushError')}
-      </p>
     {:else if profilePush.items.length === 0}
-      <p class="py-6 text-center text-sm text-muted-foreground" data-testid="profile-push-empty">
-        {t('team.profilePushEmpty')}
-      </p>
+      {#if errorMessage !== null}
+        <p class="py-4 text-sm text-destructive" data-testid="profile-push-error">
+          {errorMessage}
+        </p>
+      {:else}
+        <p class="py-6 text-center text-sm text-muted-foreground" data-testid="profile-push-empty">
+          {t('team.profilePushEmpty')}
+        </p>
+      {/if}
     {:else}
+      {#if errorMessage !== null}
+        <p class="py-2 text-sm text-destructive" data-testid="profile-push-error">
+          {errorMessage}
+        </p>
+      {/if}
+      <div class="flex items-center justify-end gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-7 px-2 text-xs"
+          disabled={profilePush.items.every((item) => item.checked)}
+          onclick={() => profilePush.selectAll()}
+          data-testid="profile-push-select-all"
+        >
+          {t('team.profilePushSelectAll')}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-7 px-2 text-xs"
+          disabled={profilePush.items.every((item) => !item.checked)}
+          onclick={() => profilePush.clearSelection()}
+          data-testid="profile-push-clear"
+        >
+          {t('team.profilePushClear')}
+        </Button>
+      </div>
       <ul class="max-h-72 space-y-1 overflow-y-auto" data-testid="profile-push-list">
         {#each profilePush.items as item (item.id)}
           <li>

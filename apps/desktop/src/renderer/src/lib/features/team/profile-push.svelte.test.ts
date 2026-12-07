@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProfileCategory } from '@kepcup/shared';
+import { PROFILE_PUSH_MAX_ITEMS, teamRpcMethodSchemas, type ProfileCategory } from '@kepcup/shared';
 
 
 /**
@@ -197,6 +197,44 @@ describe('确认清单与上行', () => {
     expect(store_get('kepcup.teamServers.profilePush.pushed.h1')).toBe('1');
   });
 
+  it('全选 / 清空快捷选择：全选可勾上默认不勾的敏感条目，清空后确认不可用', async () => {
+    await profilePush.openManual('team:h1');
+    profilePush.selectAll();
+    expect(profilePush.items.every((item) => item.checked)).toBe(true);
+    profilePush.clearSelection();
+    expect(profilePush.items.every((item) => !item.checked)).toBe(true);
+  });
+
+  it('整份画像一次上行（超过 100 条也不分批——服务端限流不允许连续补批）', async () => {
+    h.profileItems = Array.from({ length: 150 }, (_, index) =>
+      profileItem(`p_${index}`, 'work', `画像条目 ${index}`),
+    );
+    await profilePush.openManual('team:h1');
+    profilePush.selectAll();
+    h.teamResponder = () => ({ added: 150, skipped: 0 });
+    h.teamCalls = [];
+    const result = await profilePush.confirm();
+    const push = h.teamCalls.find((call) => call.method === 'team.profile.push');
+    expect((push?.input as { items: unknown[] } | undefined)?.items).toHaveLength(150);
+    // 用共享契约校验实际载荷：公共 CI 也能抓到单次上限被改回 100 的回归。
+    expect(teamRpcMethodSchemas['team.profile.push'].input.safeParse(push?.input).success).toBe(
+      true,
+    );
+    expect(result).toEqual({ added: 150, skipped: 0 });
+  });
+
+  it('超过单次上限时本地先拦下，不发必然被服务端拒绝的整批请求', async () => {
+    h.profileItems = Array.from({ length: PROFILE_PUSH_MAX_ITEMS + 1 }, (_, index) =>
+      profileItem(`p_over_${index}`, 'work', `画像条目 ${index}`),
+    );
+    await profilePush.openManual('team:h1');
+    profilePush.selectAll();
+    h.teamCalls = [];
+    await expect(profilePush.confirm()).resolves.toBeNull();
+    expect(profilePush.error).toBe('too-many');
+    expect(h.teamCalls.some((call) => call.method === 'team.profile.push')).toBe(false);
+  });
+
   it('来源停用 / 移除时关闭已打开的清单，不再发起上行', async () => {
     profilePush.start();
     await profilePush.openManual('team:h1');
@@ -294,6 +332,22 @@ describe('启动自动同步（真·上线边沿）', () => {
     goOnline();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(profilePush.open).toBe(false);
+    expect(h.teamCalls.some((call) => call.method === 'team.profile.push')).toBe(false);
+  });
+
+  it('已上行且差额超过单次上限 → 静默同步不发必然被拒的整批请求', async () => {
+    globalThis.localStorage.setItem('kepcup.teamServers.profilePush.pushed.h1', '1');
+    h.profileItems = Array.from({ length: PROFILE_PUSH_MAX_ITEMS + 1 }, (_, index) =>
+      profileItem(`p_sync_${index}`, 'work', `静默画像条目 ${index}`),
+    );
+    h.serverProfileItems = [];
+    profilePush.start();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    goOnline();
+    await vi.waitFor(() =>
+      expect(h.teamCalls.some((call) => call.method === 'profile.list')).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(h.teamCalls.some((call) => call.method === 'team.profile.push')).toBe(false);
   });
 

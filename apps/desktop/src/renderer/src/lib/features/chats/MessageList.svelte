@@ -233,7 +233,7 @@
         {#each turnEntries as entry (entry.run.id)}
           <RunStatusLine {entry} />
         {/each}
-        <TaskStatusLine entries={taskEntries} />
+        <TaskStatusLine entries={taskEntries} source={session.viewSource} />
       {/if}
     </div>
   </div>

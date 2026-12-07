@@ -51,10 +51,12 @@
   }
 
   $effect(() => {
-    void tasks.ensure(taskId);
+    // 团队会话的任务不在本机 core：任务卡必须走会话来源，否则会一直停在
+    // 「任务记录加载中」（tasks.get 打到本机返回 null）。
+    void tasks.ensure(taskId, session.viewSource);
   });
 
-  const task = $derived(tasks.byId[taskId] ?? null);
+  const task = $derived(tasks.viewOf(taskId, session.viewSource));
   // 单任务不再渲染底部状态行：没有状态句时，把 run.progress 的工具自报接到卡片。
   const liveProgress = $derived(
     session.activeRuns.find((entry) => entry.run.id === taskId)?.progress ?? '',
@@ -80,7 +82,7 @@
   async function cancel(): Promise<void> {
     busy = true;
     try {
-      await tasks.cancel(taskId);
+      await tasks.cancel(taskId, session.viewSource);
     } catch (error) {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
     } finally {
@@ -91,7 +93,7 @@
   async function retry(reviewed = false): Promise<void> {
     busy = true;
     try {
-      await tasks.retry(taskId, reviewed);
+      await tasks.retry(taskId, reviewed, session.viewSource);
       reviewing = false;
     } catch (error) {
       // The server's gate disagrees with the cached view (effects appeared):

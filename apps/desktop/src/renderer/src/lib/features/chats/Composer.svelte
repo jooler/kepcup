@@ -17,6 +17,7 @@
   import { Button, buttonVariants } from '$lib/components/ui/button';
   import { cn } from '$lib/utils.js';
   import { core } from '$lib/rpc/client.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { getChatSession } from './chat-session-context';
@@ -120,6 +121,7 @@
     injectTaskId = null,
     injectConversationId = null,
     injectModelRef = null,
+    injectSource = 'local',
     onRequestAttachSetup,
   }: {
     readOnly?: boolean;
@@ -134,6 +136,8 @@
      * 扩展集在挂载时确定）；调用方应按 taskId 重新挂载。
      */
     injectTaskId?: string | null;
+    /** 任务所属连接（团队任务直注必须走团队 connection）。 */
+    injectSource?: SourceId;
     /**
      * D115 附件直注：任务所在会话 id（附件上传 / 状态校验的归属）。null =
      * 附件不可用（按钮禁用，沿用「暂不支持附件」的说法）。
@@ -1490,7 +1494,7 @@
         restoreInjectedContent(ed, docSnapshot, draftsKey);
         return;
       }
-      const delivery = await tasks.inject(taskId, content.text, attachmentIds);
+      const delivery = await tasks.inject(taskId, content.text, attachmentIds, injectSource);
       composerDrafts.commitSent(draftsKey, attachmentIds);
       if (delivery === 'queued') {
         // queued 有两种成因（外部智能体拒绝 steer / 任务已在收尾），条目只存

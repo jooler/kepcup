@@ -1038,6 +1038,9 @@ export const enUS = {
     'Unattended mode is on: all actions that need approval are approved automatically.',
   'unattended.bannerOff': 'Turn off',
   'permissionMode.aria': 'Permission level: {mode}',
+  'permissionMode.leadOnlyTitle': 'Only the project lead can change this',
+  'permissionMode.leadOnlyBody':
+    'The permission level is managed by the project lead. Ask the project lead to change it.',
   'permissionMode.manual': 'Manual (default)',
   'permissionMode.manualDesc':
     'Out-of-workspace writes, unsandboxed commands and the like ask for approval',
@@ -4960,10 +4963,13 @@ export const enUS = {
   'team.profilePushLoading': 'Reading local profile…',
   'team.profilePushEmpty': 'No local profile entries yet.',
   'team.profilePushError': 'Reading or uploading the profile failed, please retry.',
+  'team.profilePushTooMany': 'More than {max} entries are selected; unselect some and retry.',
   'team.profilePushSensitive': 'Sensitive',
   'team.profilePushResult': 'Uploaded {added}, skipped {skipped} duplicates.',
   'team.profilePushPushing': 'Uploading…',
   'team.profilePushConfirm': 'Upload',
+  'team.profilePushSelectAll': 'Select all',
+  'team.profilePushClear': 'Clear',
   'team.projectHumanMembersTitle': 'Human members',
   'team.projectLeadBadge': 'Lead',
   'team.projectHumanEmpty': 'No human members yet',

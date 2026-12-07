@@ -185,6 +185,11 @@ class ChatState {
     return this.main.source;
   }
 
+  /** 当前**已安装视图**的来源（切换失败窗口内仍指向屏幕上的旧会话）。 */
+  get currentViewSource(): SourceId {
+    return this.main.viewSource;
+  }
+
   /** 当前会话的带来源引用（路由 / 选中态的规范表示，T7 §2）。 */
   get currentRef(): ConversationRef | null {
     const id = this.main.conversationId;

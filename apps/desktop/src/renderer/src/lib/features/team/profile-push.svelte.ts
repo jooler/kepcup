@@ -1,4 +1,4 @@
-import type { ProfileCategory } from '@kepcup/shared';
+import { PROFILE_PUSH_MAX_ITEMS, type ProfileCategory } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
 import { connections, serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
 import { profilePushCheckedByDefault } from './profile-sensitive';
@@ -214,6 +214,10 @@ class ProfilePushState {
         !declined.has(pushKey(item.category, item.content)),
     );
     if (pushable.length === 0) return;
+    // A batch above the contract cap is guaranteed INVALID_INPUT; silent sync
+    // must not spam it. Keep the delta for the manual confirmation list (which
+    // shows the too-many hint and lets the user unselect entries).
+    if (pushable.length > PROFILE_PUSH_MAX_ITEMS) return;
     try {
       await conn.callTeam('team.profile.push', {
         items: pushable.map((item) => ({ category: item.category, content: item.content })),
@@ -293,6 +297,16 @@ class ProfilePushState {
     );
   }
 
+  /** 全选（含默认不勾的敏感条目——用户显式选择即同意上行）。 */
+  selectAll(): void {
+    this.items = this.items.map((item) => (item.checked ? item : { ...item, checked: true }));
+  }
+
+  /** 清空勾选（服务端只增不删；清空状态下确认按钮禁用，不会把整批记成拒绝）。 */
+  clearSelection(): void {
+    this.items = this.items.map((item) => (item.checked ? { ...item, checked: false } : item));
+  }
+
   /**
    * 确认上行勾选条目（经团队连接 team.profile.push；只补不删），并把勾选结果
    * 回写本地记账（拒绝集 + pushed 标记）。
@@ -312,11 +326,16 @@ class ProfilePushState {
     }
     const hash = serverHashOf(source);
     const selected = this.items.filter((item) => item.checked);
-    if (hash !== null) this.#recordDeclines(hash);
+    // 清空勾选后确认按钮是禁用的；程序化调用也不把「整批拒绝」写进拒绝集。
     if (selected.length === 0) {
       this.open = false;
       return null;
     }
+    if (selected.length > PROFILE_PUSH_MAX_ITEMS) {
+      this.error = 'too-many';
+      return null;
+    }
+    if (hash !== null) this.#recordDeclines(hash);
     this.pushing = true;
     this.error = null;
     try {
