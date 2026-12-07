@@ -131,7 +131,8 @@
    * 新建只保留「+」面板里的对话式新建和新建项目组。搜索按钮打开全局
    * 搜索弹框（Bot/会话/设置条目，Cmd+K 同效；搜索层与侧栏触发的模态对话框挂在 App 根）。
    * 设置页（宽屏整页视图）打开时，左栏内容区换成设置分类列表（顶部「返回对话」），
-   * 底部 footer（头像菜单 / 扩展中心 / 更新圆钮）保持不变。
+   * 底部 footer（头像菜单 / 扩展中心 / 更新圆钮）保持不变；团队 Web 端例外：
+   * 头像在顶部 logo 位，footer 只剩扩展中心 / 更新（均由服务端管理）。
    *
    * 工作台入口（D90）在管家之上：只改 `shell.mainView`，不清当前会话；对话行的选中高亮
    * 据此派生（工作台打开时没有对话高亮）。窄屏（本组件复用为对话 tab）暂不显示入口。
@@ -151,6 +152,14 @@
   /** 图标模式（拖到最小宽 = 红绿灯占位）：顶部搜索隐藏、「+」落底部、对话只显示头像。 */
   const narrow = $derived(narrowLayout.narrow);
   const collapsed = $derived(narrow ? false : sidebarLayout.collapsed);
+
+  /**
+   * 团队 Web 端（remote 端点）宽屏：扩展中心与更新都由服务端管理，左栏底部
+   * 只剩一枚用户头像，因此头像上移到顶部左上角原品牌 logo 的位置，logo 不再
+   * 渲染；底部 footer 里这枚头像随之移除。窄屏没有侧栏 footer（头像在「我」
+   * tab），保持原样。
+   */
+  const userMenuInHeader = $derived(ENDPOINT_KIND === 'remote' && !narrow);
 
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
@@ -1277,6 +1286,87 @@
   </Sidebar.MenuItem>
 {/snippet}
 
+<!-- 用户菜单（头像 + 下拉）：桌面 / 其它端点挂在左栏底部 footer（向上弹）；
+     团队 Web 端挂在顶部左上角原品牌 logo 位（向下弹），底部不再重复。 -->
+{#snippet userMenu(side: 'top' | 'bottom', align: 'start' | 'center')}
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger>
+      <!-- 参考 Grok Bot：只有一枚圆形头像，不带文字与底色。头部在拖拽区内，
+           加 app-no-drag（web 端点无窗口拖拽，class 无副作用）。 -->
+      <button
+        type="button"
+        class="app-no-drag z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-accent/50"
+        aria-label={t('menu.settings')}
+        title={settingsStore.userDisplayName}
+        data-testid="user-menu-trigger"
+      >
+        <UserAvatar class="size-8" testId="user-menu-avatar" />
+      </button>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Content {side} {align} class="min-w-40">
+      <!-- 连接手机（D96）：拉起配对二维码小窗；未开启远程遥控时小窗先出
+           「勾选即开启」门槛（见 RemotePairDialog）。桌面端点专属——web 端点
+           本来就在浏览器里，手机访问同一网址即可。 -->
+      {#if ENDPOINT_KIND === 'desktop'}
+        <DropdownMenu.Item
+          onclick={() => remotePairing.request()}
+          data-testid="menu-connect-phone"
+        >
+          <Smartphone aria-hidden="true" />
+          {t('menu.connectPhone')}
+        </DropdownMenu.Item>
+      {/if}
+      <DropdownMenu.Item
+        onclick={() => clientNameDialog.openDialog()}
+        data-testid="menu-device-name"
+      >
+        <MonitorSmartphone aria-hidden="true" />
+        {t('menu.deviceName')}
+      </DropdownMenu.Item>
+      <!-- 团队服务器（62.08）：设置页 → 「团队服务器」独立分区的连接卡。
+           与连接卡同口径：web 端点无 platform.teamServers，不渲染入口。 -->
+      {#if ENDPOINT_KIND === 'desktop'}
+        <DropdownMenu.Item
+          onclick={() => shell.openSettings('team-server', 'team-server-connection')}
+          data-testid="menu-team-server"
+        >
+          <Server aria-hidden="true" />
+          {t('menu.teamServer')}
+        </DropdownMenu.Item>
+      {/if}
+      <!-- 设置离开（62.01 S12）独立成组：上方分割线把它与设备操作隔开
+           （下方既有分割线隔开导航区；分割线随条目一起条件渲染）。 -->
+      {#if awayState.activeSource() !== null}
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          onclick={() => shell.openSettings('team')}
+          data-testid="menu-away"
+        >
+          <Moon aria-hidden="true" />
+          {awayState.isAway(awayState.activeSource()!)
+            ? t('team.awayClear')
+            : t('team.awaySet')}
+        </DropdownMenu.Item>
+      {/if}
+      <DropdownMenu.Separator />
+      <DropdownMenu.Item
+        onclick={() => shell.openSettings('general')}
+        data-testid="menu-settings"
+      >
+        <Settings2 aria-hidden="true" />
+        {t('menu.settings')}
+      </DropdownMenu.Item>
+      <DropdownMenu.Item
+        onclick={() => shell.openSettings('contacts')}
+        data-testid="menu-contacts"
+      >
+        <BookUser aria-hidden="true" />
+        {t('menu.contacts')}
+      </DropdownMenu.Item>
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
+{/snippet}
+
 <!-- relative：右缘调宽手柄的定位基准；拖拽中不加 width 过渡（跟手），
      松手吸附/复位时恢复平滑动画。 -->
 <Sidebar.Root
@@ -1288,17 +1378,22 @@
        品牌 logo（无背景稿，明暗主题各一，按 html.dark 切换——工作台入口
        图标同口径），搜索/「+」贴右；图标模式下按钮整体隐藏，mac 剩红绿灯
        拖拽区、win/linux 剩 logo + 三键。
+       团队 Web 端（remote）宽屏左上角不渲染品牌 logo，换成用户头像菜单（底部
+       footer 不再重复）；该形态下图标模式也要渲染头部（只有头像）。
        win/linux 图标模式（collapsed）logo 一起隐藏，但保留一条空白拖拽带：
        第一个 Bot 头像不顶到上缘，空白处可拖动窗口（20px，比 window-drag-band
        的 40px 兜底带收窄一半，免得头像过分下移）。 -->
   <!-- relative z-50：面板 backdrop（fixed z-40）盖不住头部，「+」在面板开着时仍可点。 -->
-  {#if isMac || !collapsed}
+  {#if isMac || !collapsed || userMenuInHeader}
     <div
       class="app-drag relative z-50 flex h-14 shrink-0 items-center gap-2 pr-2 {narrow
         ? 'wco-inset-end'
         : ''} {isMac ? (collapsed ? 'pl-0' : 'pl-20') : 'pl-4'}"
     >
-      {#if !isMac}
+      {#if userMenuInHeader}
+        <!-- 团队 Web 端：应用 logo 拿掉，左上角在 logo 位放用户头像菜单。 -->
+        {@render userMenu('bottom', 'start')}
+      {:else if !isMac}
         <!-- 在 drag 区内不做按钮：按住 logo 拖动窗口是自然行为。深浅两稿各自只
            在对应主题渲染（dark:hidden / dark:block，与 workbenchIcon 同口径）。 -->
         <img
@@ -1588,11 +1683,13 @@
 
   <!-- 底部 footer 窄屏隐藏：扩展中心（底部 tab「扩展」）与用户菜单（「我」页）
        移到了全局 tab 栏。设置页打开时同样隐藏：左栏只剩设置分类列表（头像 /
-       扩展中心 / 更新圆钮等入口退出设置后回来）。 -->
+       扩展中心 / 更新圆钮等入口退出设置后回来）。
+       团队 Web 端的头像在顶部 logo 位，这里只剩「+」/ 扩展中心 / 更新圆钮。 -->
   {#if !narrow && !settingsPage}
     <Sidebar.Footer>
       {#if collapsed}
-        <!-- 图标模式（参考图）：「+」从顶部移到底部，与技能市场、头像竖排。
+        <!-- 图标模式（参考图）：「+」从顶部移到底部，与技能市场、头像竖排
+             （团队 Web 端头像已上移，只剩「+」与不可见的技能市场 / 更新）。
              2026-11 与顶部「+」同口径恢复（加好友入口回归，见上）。 -->
         <div class="flex flex-col items-center gap-1 p-1">
           <button
@@ -1622,156 +1719,17 @@
           {/if}
           <!-- 更新圆钮（ready 普通态 / awaiting-user destructive 确认态，组件内自管）。 -->
           <SidebarUpdateButton />
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger>
-              <button
-                type="button"
-                class="z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-accent/50"
-                aria-label={t('menu.settings')}
-                title={settingsStore.userDisplayName}
-                data-testid="user-menu-trigger"
-              >
-                <UserAvatar class="size-8" testId="user-menu-avatar" />
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content side="top" align="center" class="min-w-40">
-              <!-- 连接手机（D96）：拉起配对二维码小窗；未开启远程遥控时小窗
-                   先出「勾选即开启」门槛（见 RemotePairDialog）。桌面端点专属
-                   ——web 端点本来就在浏览器里，手机访问同一网址即可。 -->
-              {#if ENDPOINT_KIND === 'desktop'}
-                <DropdownMenu.Item
-                  onclick={() => remotePairing.request()}
-                  data-testid="menu-connect-phone"
-                >
-                  <Smartphone aria-hidden="true" />
-                  {t('menu.connectPhone')}
-                </DropdownMenu.Item>
-              {/if}
-              <DropdownMenu.Item
-                onclick={() => clientNameDialog.openDialog()}
-                data-testid="menu-device-name"
-              >
-                <MonitorSmartphone aria-hidden="true" />
-                {t('menu.deviceName')}
-              </DropdownMenu.Item>
-              <!-- 团队服务器（62.08）：设置页 → 「团队服务器」独立分区的连接卡。
-                   与连接卡同口径：web 端点无 platform.teamServers，不渲染入口。 -->
-              {#if ENDPOINT_KIND === 'desktop'}
-                <DropdownMenu.Item
-                  onclick={() => shell.openSettings('team-server', 'team-server-connection')}
-                  data-testid="menu-team-server"
-                >
-                  <Server aria-hidden="true" />
-                  {t('menu.teamServer')}
-                </DropdownMenu.Item>
-              {/if}
-              <!-- 设置离开（62.01 S12）独立成组：上方分割线把它与设备操作隔开
-                   （下方既有分割线隔开导航区；分割线随条目一起条件渲染）。 -->
-              {#if awayState.activeSource() !== null}
-                <DropdownMenu.Separator />
-                <DropdownMenu.Item
-                  onclick={() => shell.openSettings('team')}
-                  data-testid="menu-away"
-                >
-                  <Moon aria-hidden="true" />
-                  {awayState.isAway(awayState.activeSource()!)
-                    ? t('team.awayClear')
-                    : t('team.awaySet')}
-                </DropdownMenu.Item>
-              {/if}
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item
-                onclick={() => shell.openSettings('general')}
-                data-testid="menu-settings"
-              >
-                <Settings2 aria-hidden="true" />
-                {t('menu.settings')}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onclick={() => shell.openSettings('contacts')}
-                data-testid="menu-contacts"
-              >
-                <BookUser aria-hidden="true" />
-                {t('menu.contacts')}
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+          <!-- 团队 Web 端的头像在顶部 logo 位，这里不再重复。 -->
+          {#if !userMenuInHeader}
+            {@render userMenu('top', 'center')}
+          {/if}
         </div>
       {:else}
         <div class="flex items-center gap-2 p-1">
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger>
-              <!-- 参考 Grok Bot：底部只有一枚圆形头像，不带文字与底色。 -->
-              <button
-                type="button"
-                class="z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-accent/50"
-                aria-label={t('menu.settings')}
-                title={settingsStore.userDisplayName}
-                data-testid="user-menu-trigger"
-              >
-                <UserAvatar class="size-8" testId="user-menu-avatar" />
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content side="top" align="start" class="min-w-40">
-              <!-- 同图标模式的「连接手机」入口：桌面端点专属（web 在浏览器里，
-                   手机访问同一网址即可）。 -->
-              {#if ENDPOINT_KIND === 'desktop'}
-                <DropdownMenu.Item
-                  onclick={() => remotePairing.request()}
-                  data-testid="menu-connect-phone"
-                >
-                  <Smartphone aria-hidden="true" />
-                  {t('menu.connectPhone')}
-                </DropdownMenu.Item>
-              {/if}
-              <DropdownMenu.Item
-                onclick={() => clientNameDialog.openDialog()}
-                data-testid="menu-device-name"
-              >
-                <MonitorSmartphone aria-hidden="true" />
-                {t('menu.deviceName')}
-              </DropdownMenu.Item>
-              <!-- 团队服务器（62.08）：设置页 → 「团队服务器」独立分区的连接卡。
-                   与连接卡同口径：web 端点无 platform.teamServers，不渲染入口。 -->
-              {#if ENDPOINT_KIND === 'desktop'}
-                <DropdownMenu.Item
-                  onclick={() => shell.openSettings('team-server', 'team-server-connection')}
-                  data-testid="menu-team-server"
-                >
-                  <Server aria-hidden="true" />
-                  {t('menu.teamServer')}
-                </DropdownMenu.Item>
-              {/if}
-              <!-- 同图标模式：设置离开独立成组（上方分割线，见 collapsed 分支）。 -->
-              {#if awayState.activeSource() !== null}
-                <DropdownMenu.Separator />
-                <DropdownMenu.Item
-                  onclick={() => shell.openSettings('team')}
-                  data-testid="menu-away"
-                >
-                  <Moon aria-hidden="true" />
-                  {awayState.isAway(awayState.activeSource()!)
-                    ? t('team.awayClear')
-                    : t('team.awaySet')}
-                </DropdownMenu.Item>
-              {/if}
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item
-                onclick={() => shell.openSettings('general')}
-                data-testid="menu-settings"
-              >
-                <Settings2 aria-hidden="true" />
-                {t('menu.settings')}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onclick={() => shell.openSettings('contacts')}
-                data-testid="menu-contacts"
-              >
-                <BookUser aria-hidden="true" />
-                {t('menu.contacts')}
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+          <!-- 团队 Web 端的头像在顶部 logo 位，这里不再重复。 -->
+          {#if !userMenuInHeader}
+            {@render userMenu('top', 'start')}
+          {/if}
           <!-- 技能市场入口（参考 Connect apps 的胶囊形态）：预置技能的浏览/添加。
                团队端点被拒 surfaces 时隐藏（同图标模式口径）。 -->
           {#if !teamContext.isTeamHidden('extension-center')}
