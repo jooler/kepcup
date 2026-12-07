@@ -388,3 +388,20 @@ cd infra/cloudflare/directory && npx wrangler deploy
   本条目在 0.6.14 及更早客户端不可见（索引层按 engines 过滤，设计行为）；0.7.0 发布后
   自动可见。待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media / ssh-ops）未纳入。
+
+### 实研派投稿兼容 0.6.14 重发（1 个，2026-12-08 发布）
+
+- `shiyanpai-post` **0.1.4**（`238968f9…`，136,969 B；内含 MCPB `0d0f869d…`，
+  129,694 B）：`engines.kepcup` 从 `>=0.7.0` 降到 **`>=0.6.14`**——移除 D152 的
+  `options` / `maxLength` / `multiline` 实例字段约束，0.6.14 客户端可直接解析并安装。
+  功能不变：默认站点改为文本（服务端校验首页/市集），默认标题/简介上限在投稿时校验，
+  默认正文改为单行模板（建议 ≤8K，长正文由 Bot 投稿时提供）。
+- 0.1.3 已按 0.7.0 门槛发布过（见上节）；同一 version 不覆盖：0.1.4 是新对象，
+  0.1.3 的 R2 对象保留但不再入索引。
+- 上架前对拍：线上 31 个其它插件按索引 sha256 拉回逐字节一致（R2 零重传）；
+  发布集 = 31 + 新包 1 = 32。签名索引
+  `generatedAt=2026-12-07T18:15:33.819Z`（严格递增、32 条），生产密钥
+  `kepcup-plugins-2026-1`；本地 `--verify` 通过。R2 上传 1 包后 `wrangler deploy`
+  上线（Worker version `becf837e-845f-4ae8-8c6a-649cfc98d28f`）。线上索引与 `.sig`
+  拉回与签名产物逐字节一致、`--verify` 通过；32 个包全量拉回 sha256 / 大小复核通过。
+- 可见性：0.6.14 客户端现在可在市场看到并安装 0.1.4（不再被 engines 过滤）。
