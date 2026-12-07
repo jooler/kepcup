@@ -1217,13 +1217,11 @@
     ) {
       return;
     }
-    // 空服务端快照不要盖掉编辑器里已恢复的本地正文。真正的发送清空会先
-    // clearDocState（hasContent=false）；重启后误应用空快照会把草稿清掉。
-    if (
-      isComposerDocEmpty(doc) &&
-      !isComposerDocEmpty(current) &&
-      composerDrafts.hasContent(conversationId)
-    ) {
+    // 空服务端快照不要盖掉编辑器里已恢复的本地正文。不能依赖 hasContent：
+    // #apply → applyServerDraft 会先把 runtime 清成空，再推 revision，届时
+    // hasContent 已是 false，旧守卫形同虚设。发送清空会先 clearComposerContent
+    // 把编辑器也清掉，两端皆空时上面的空文档等价分支会直接 return。
+    if (isComposerDocEmpty(doc) && !isComposerDocEmpty(current)) {
       return;
     }
     untrack(() => {

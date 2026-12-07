@@ -186,6 +186,8 @@ export class ComposerDraftsState {
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #uploadTasks = new Map<string, Promise<string | null>>();
   #persistTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 在途落盘（防抖触发的 put/delete）；flush() 等它结束，避免关进程砍掉未提交的 IDB 写。 */
+  #persistChain: Promise<void> = Promise.resolve();
   #kvDb: Promise<IdbKvDatabase> | null;
   #ready: Promise<void>;
 
@@ -196,7 +198,9 @@ export class ComposerDraftsState {
     // 退出前的最后一笔兜底：防抖窗口内的键入也要落盘。IndexedDB 写是异步的，
     // pagehide 时尽力提交；强制杀进程可能丢防抖窗口内最后几笔键入——草稿本
     // 就是尽力而为的缓存（旧 localStorage 同步写在隐私模式下同样可能丢）。
-    globalThis.window?.addEventListener?.('pagehide', () => this.#persistNow());
+    globalThis.window?.addEventListener?.('pagehide', () => {
+      void this.flush();
+    });
     this.#kvDb = options.kv !== undefined ? options.kv : draftsDb();
     this.#ready = this.#load();
   }
@@ -207,6 +211,15 @@ export class ComposerDraftsState {
    */
   ready(): Promise<void> {
     return this.#ready;
+  }
+
+  /**
+   * 立刻落盘并等 IndexedDB 写完。关窗 / e2e 重启前调用，避免防抖窗口或在途
+   * put 被进程杀掉后重启读到空草稿。
+   */
+  flush(): Promise<void> {
+    this.#persistNow();
+    return this.#persistChain;
   }
 
   /**
@@ -757,7 +770,7 @@ export class ComposerDraftsState {
     if (db === null) return;
     const { upserts, deletes } = diffPersistedDrafts(previous, next);
     if (upserts.length === 0 && deletes.length === 0) return;
-    void db
+    const write = db
       .then(async (handle) => {
         const store = handle.store(DRAFTS_STORE);
         for (const [key, draft] of upserts) await store.put(key, draft);
@@ -766,6 +779,7 @@ export class ComposerDraftsState {
       .catch(() => {
         // IndexedDB 不可用 / 配额满：缓存是尽力而为，不阻塞输入。
       });
+    this.#persistChain = this.#persistChain.then(() => write).catch(() => undefined);
   }
 
   /** 单条草稿记录直删（dropConversation 用；fire-and-forget，失败留待下次覆盖）。 */
