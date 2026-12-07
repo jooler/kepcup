@@ -1871,6 +1871,9 @@ export const enUS = {
   'task.loading': 'Loading task history…',
   'task.title': 'Task “{title}”',
   'task.titleWithOwner': "{name}'s task “{title}”",
+  'task.backgroundBadge': 'Background',
+  'task.backgroundHint':
+    'This is a background task started by the bot; it does not affect the conversation.',
   'task.state.submitted': 'Queued',
   'task.state.running': 'In progress',
   'task.state.completed': 'Completed',

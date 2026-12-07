@@ -39,8 +39,11 @@
   const sendReady = $derived(phase === 'recording' && voiceMode.sendReady);
   const bot = $derived(chatSession.view?.conversation.bot ?? null);
   const botName = $derived(bot?.name || chatSession.view?.conversation.directBotId || '');
-  /** idle 态的提示文案：run 进行中显示「正在思考…」（53 号交互状态机）。 */
-  const runActive = $derived(chatSession.activeRuns.length > 0);
+  /**
+   * idle 态的提示文案：前台 run 进行中显示「正在思考…」（53 号交互状态机）。
+   * D153：后台事务是静默的，不能让语音模式一直停在「正在思考」。
+   */
+  const runActive = $derived(chatSession.visibleActiveRuns.length > 0);
 
   // 录音计时：recording 态下 200ms 更新（对齐文字录音胶囊的节奏）。
   $effect(() => {

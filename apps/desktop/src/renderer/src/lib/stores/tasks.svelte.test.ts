@@ -122,6 +122,7 @@ function taskView(taskId: string, state: TaskView['state'] = 'running'): TaskVie
     title: `任务 ${taskId}`,
     state,
     status: state === 'completed' ? 'completed' : 'running',
+    background: false,
     writes: false,
     writeDomains: null,
     claims: [],

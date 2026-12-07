@@ -48,9 +48,10 @@
       isVisibleInTranscript(m, permissions.approvals, display),
     ),
   );
-  // 状态行签名：出现/让位/工具名切换都会改变列表末尾的排版。
+  // 状态行签名：出现/让位/工具名切换都会改变列表末尾的排版。只用前台 run
+  // （D153）：后台事务不渲染状态行，它的进度变化也不该触发贴底滚动。
   const statusSignature = $derived(
-    (session.view?.activeRuns ?? [])
+    session.visibleActiveRuns
       .map((e) => `${e.run.id}:${e.run.status}:${e.muted ? 1 : 0}:${e.toolName}:${e.progress}`)
       .join('|'),
   );
@@ -106,11 +107,13 @@
 
   // D75 §6.3: turns keep their own (short) status line; tasks share one line.
   // Only real turns — reflection / summary / subagent must not show as「请稍等」.
+  // D153 §4.10: only foreground runs reach the transcript; background
+  // transactions run silently behind the conversation.
   const turnEntries = $derived(
-    (session.view?.activeRuns ?? []).filter((entry) => entry.run.loopType === 'turn'),
+    session.visibleActiveRuns.filter((entry) => entry.run.loopType === 'turn'),
   );
   const taskEntries = $derived(
-    (session.view?.activeRuns ?? []).filter((entry) => entry.run.loopType === 'task'),
+    session.visibleActiveRuns.filter((entry) => entry.run.loopType === 'task'),
   );
 
   // New message handling: follow when pinned, otherwise surface a hint.

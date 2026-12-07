@@ -82,4 +82,41 @@ describe('bot active tasks ledger', () => {
     expect(countsByBot(merged)).toEqual({ b2: 1, b1: 1 });
     expect([...merged.keys()].sort()).toEqual(['t2', 't3']);
   });
+
+  test('D153：快照里的后台任务不进台账（前端防御）', () => {
+    const ledger = ledgerFromSnapshot([
+      { taskId: 't1', botId: 'b1' },
+      { taskId: 'bg', botId: 'b1', background: true },
+      { taskId: 'fg', botId: 'b2', background: false },
+    ]);
+    expect(countsByBot(ledger)).toEqual({ b1: 1, b2: 1 });
+    expect([...ledger.keys()].sort()).toEqual(['fg', 't1']);
+  });
+
+  test('D153：后台任务的增量直接忽略，不会把它加回台账', () => {
+    const ledger = ledgerFromSnapshot([{ taskId: 't1', botId: 'b1' }]);
+    expect(
+      applyTaskUpdate(ledger, { taskId: 'bg', botId: 'b1', state: 'running', background: true }),
+    ).toEqual([]);
+    expect(
+      applyTaskUpdate(ledger, { taskId: 'bg', botId: 'b1', state: 'submitted', background: true }),
+    ).toEqual([]);
+    // 已在台账的任务收到一条 background=true 的事件（异常混合来源）：忽略，不误扣。
+    expect(
+      applyTaskUpdate(ledger, { taskId: 't1', botId: 'b1', state: 'completed', background: true }),
+    ).toEqual([]);
+    expect(countsByBot(ledger)).toEqual({ b1: 1 });
+  });
+
+  test('D153：前台增量行为不变（缺省 background 与 false 等价）', () => {
+    const ledger = ledgerFromSnapshot([]);
+    expect(applyTaskUpdate(ledger, { taskId: 'fg', botId: 'b1', state: 'running' })).toEqual([
+      'fg',
+    ]);
+    expect(countsByBot(ledger)).toEqual({ b1: 1 });
+    expect(
+      applyTaskUpdate(ledger, { taskId: 'fg2', botId: 'b2', state: 'submitted', background: false }),
+    ).toEqual(['fg2']);
+    expect(countsByBot(ledger)).toEqual({ b1: 1, b2: 1 });
+  });
 });
