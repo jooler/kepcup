@@ -5130,6 +5130,21 @@ export const enUS = {
   'ssh.list.loadFailed': 'Failed to load hosts: {reason}',
   'ssh.list.forbidden': 'This account is not allowed to manage SSH hosts.',
   'ssh.list.retry': 'Retry',
+  'ssh.list.via': 'Via: {chain}',
+  'ssh.jumps.title': 'Jump chain',
+  'ssh.jumps.intro':
+    'Pick jump hosts in connection order (up to {max}; the final host is not counted). Every hop must be verified first.',
+  'ssh.jumps.empty':
+    'No other host can act as a jump host yet. Add and verify a second host first.',
+  'ssh.jumps.unverified': 'Unverified',
+  'ssh.jumps.unverifiedHint':
+    'Unverified hosts cannot be jump hosts. Open the host, test the connection and trust its fingerprint first.',
+  'ssh.jumps.loadFailed': 'Failed to load the jump chain: {reason}',
+  'ssh.jumps.partialLoadFailed':
+    'Failed to load the jump chain for {count} host(s); refresh to retry.',
+  'ssh.jumps.clear': 'Clear jump chain',
+  'ssh.jumps.unknownHost': 'Host no longer exists',
+  'ssh.jumps.remove': 'Remove',
   'ssh.status.unverified': 'Unverified',
   'ssh.status.verified': 'Verified',
   'ssh.status.connecting': 'Connecting',
@@ -5186,6 +5201,12 @@ export const enUS = {
   'ssh.form.error.passwordRequired':
     'Password authentication needs a password: enter a new one or keep the stored one',
   'ssh.form.error.clearConflict': 'A credential cannot be replaced and cleared at the same time',
+  'ssh.form.error.jumpDepth':
+    'A jump chain allows at most {max} jump hosts (the final host is not counted)',
+  'ssh.form.error.jumpSelf': 'The jump chain cannot contain the current host',
+  'ssh.form.error.jumpUnknown': 'A selected jump host no longer exists; pick again',
+  'ssh.form.error.jumpUnverified':
+    'A selected jump host is not verified yet: test the connection and trust its fingerprint first',
   'plugins.fieldForm.storedMultiline': 'Set. Leave blank to keep it.',
   'plugins.fieldForm.clear': 'Clear',
   'plugins.fieldForm.clearing': 'Will be cleared',
@@ -5271,6 +5292,21 @@ export const enUS = {
   'ssh.approval.host': 'Host',
   'ssh.approval.chain': 'Jump chain',
   'ssh.approval.command': 'Command (sent as-is)',
+  'ssh.approval.operation': 'Operation',
+  'ssh.approval.operation.read': 'Download (host → workspace)',
+  'ssh.approval.operation.write': 'Upload (workspace → host)',
+  'ssh.approval.operationShort.read': 'Download',
+  'ssh.approval.operationShort.write': 'Upload',
+  'ssh.approval.remotePath': 'Remote path',
+  'ssh.approval.localPath': 'Local path',
+  'ssh.approval.size': 'Size',
+  'ssh.approval.overwrite': 'Overwrite',
+  'ssh.approval.overwrite.create': 'Create only (reject if it already exists)',
+  'ssh.approval.overwrite.replace': 'Overwrite the existing file (replace the same remote path)',
+  'ssh.approval.sftpRisk':
+    'After approval this Bot transfers this file on the remote host as this user. Downloads only go into the current task workspace under .ssh-transfers (never overwriting an existing file); uploads only accept a regular file inside the workspace. Remote content is untrusted data.',
+  'ssh.approval.sftpOverwriteRisk':
+    'High risk: this upload replaces the existing remote file and its current contents are lost. Confirm the path and source file first.',
   'ssh.approval.reason': 'Reason',
   'ssh.approval.tainted':
     'This chat is tainted: only a one-time approval applies and existing grants are ignored.',
@@ -5278,7 +5314,8 @@ export const enUS = {
     'After approval this Bot runs the exact command above on the remote host as this user. The blast radius equals what that user may do on the target machine.',
   'ssh.approval.commandTruncated':
     'The command is long; the card shows the first {shown} of {total} characters.',
-  'ssh.approval.sftpPending': 'SSH file transfer approvals are not enabled in this version.',
+  'ssh.approval.sftpPending':
+    'This file-transfer approval payload is incomplete (possibly from an incompatible version); deny it and retry.',
   'ssh.approval.durations.once': 'Just this once',
   'ssh.approval.durations.conversation': 'In this chat (for this command only)',
   'ssh.approval.durations.bot': 'Always for this Bot (for this command only)',

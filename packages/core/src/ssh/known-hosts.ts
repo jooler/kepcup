@@ -235,8 +235,11 @@ export class SshKnownHostsService {
       now,
     });
     await this.#store.setVerifiedAt(host.id, now);
-    // The trust root changed: sessions / in-flight connects authenticated under the old
-    // pin must not survive (broker.disconnectHost via start.ts).
+    // D152 5A 复审 P2: the trust root changed. Bump the connection generation so
+    // a handshake that is still in flight (against the old pin / no pin) is
+    // abandoned after ready, then drop live sessions — including sessions that
+    // only go THROUGH this host as a jump (broker.disconnectHost checks chain ids).
+    this.#deps.hosts.bumpRevision(host.id);
     await this.#deps.dropSessions(host.id);
     await this.#audit(source === 'user_pin' ? 'ssh_host_trusted' : 'ssh_host_key_replaced', {
       hostId: host.id,

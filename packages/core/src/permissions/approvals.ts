@@ -1439,16 +1439,18 @@ export class ApprovalsService {
         return `${botName} 申请在 ${target} 执行远程命令：${command}`;
       }
       case 'ssh_sftp': {
+        // D152 Phase 5B：payload 是 remotePath + operation（没有 `path`）。
         const target = sshTargetText(approval.payload);
-        const preview = truncateForApproval(
-          String(
-            approval.payload['path'] ??
-              approval.payload['actionPreview'] ??
-              approval.payload['command'] ??
-              '',
-          ),
+        const operation =
+          approval.payload['operation'] === 'write'
+            ? '上传'
+            : approval.payload['operation'] === 'read'
+              ? '下载'
+              : '传输';
+        const remotePath = truncateForApproval(
+          String(approval.payload['remotePath'] ?? approval.payload['actionPreview'] ?? ''),
         );
-        return `${botName} 申请在 ${target} 传文件${preview.length > 0 ? `：${preview}` : ''}`;
+        return `${botName} 申请在 ${target} ${operation}文件${remotePath.length > 0 ? `：${remotePath}` : ''}`;
       }
       default:
         return `${botName} 请求确认（${approval.kind}）`;
@@ -1590,20 +1592,24 @@ export class ApprovalsService {
     }
     if (approval.kind === 'ssh_exec' || approval.kind === 'ssh_sftp') {
       const target = sshTargetText(approval.payload);
+      const sftpOperation =
+        approval.payload['operation'] === 'write'
+          ? '上传'
+          : approval.payload['operation'] === 'read'
+            ? '下载'
+            : '传输';
       const detail = truncateForApproval(
         String(
           approval.kind === 'ssh_sftp'
-            ? (approval.payload['path'] ??
-                approval.payload['actionPreview'] ??
-                approval.payload['command'] ??
-                '')
+            ? (approval.payload['remotePath'] ?? approval.payload['actionPreview'] ?? '')
             : (approval.payload['command'] ?? ''),
         ),
       );
       const label =
         approval.kind === 'ssh_sftp'
-          ? `在 ${target} 传文件${detail.length > 0 ? `：${detail}` : ''}`
+          ? `在 ${target} ${sftpOperation}文件${detail.length > 0 ? `：${detail}` : ''}`
           : `在 ${target} 执行远程命令${detail.length > 0 ? `：${detail}` : ''}`;
+      const scopeWord = approval.kind === 'ssh_sftp' ? '这条路径' : '这条命令';
       const actor = botName.length > 0 ? `${botName} ` : '';
       switch (approval.status) {
         case 'pending':
@@ -1613,9 +1619,9 @@ export class ApprovalsService {
             approval.autoApproved === true
               ? `（${autoModeWord(approval)}自动批准，仅这一次）`
               : approval.decision?.duration === 'conversation'
-                ? '（本对话内这条命令一直允许）'
+                ? `（本对话内${scopeWord}一直允许）`
                 : approval.decision?.duration === 'bot'
-                  ? '（对该 Bot 总是允许这条命令）'
+                  ? `（对该 Bot 总是允许${scopeWord}）`
                   : '（仅这一次）';
           return `[系统] 用户允许${actor}${label}${suffix}`;
         }

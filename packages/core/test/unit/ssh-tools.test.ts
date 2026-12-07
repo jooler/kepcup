@@ -95,6 +95,39 @@ function gateway(writeDenial: () => Promise<string | null>): Pick<ToolGateway, '
 const OPEN_GATEWAY = gateway(async () => null);
 const READ_ONLY_GATEWAY = gateway(async () => '当前执行是只读的，不能写文件或执行命令');
 
+interface SftpFacadeHarness extends FacadeHarness {
+  sftpList: ReturnType<typeof vi.fn>;
+  sftpRead: ReturnType<typeof vi.fn>;
+  sftpWrite: ReturnType<typeof vi.fn>;
+}
+
+function sftpFacade(): SftpFacadeHarness {
+  const sftpList = vi.fn(async () => ({
+    path: '/pub',
+    entries: [
+      { name: 'hello.txt', type: 'file' as const, size: 17, mtime: 1_700_000_000_000 },
+      { name: 'sub', type: 'dir' as const, size: 0, mtime: 1_700_000_000_000 },
+    ],
+    truncated: false,
+  }));
+  const sftpRead = vi.fn(async () => ({
+    localPath: '/workspace/.ssh-transfers/run/a.txt',
+    sizeBytes: 3,
+    truncated: false as const,
+    approvedBy: 'user' as const,
+    tainted: false,
+  }));
+  const sftpWrite = vi.fn(async () => ({
+    remotePath: '/pub/a.txt',
+    sizeBytes: 3,
+    overwritten: false,
+    approvedBy: 'user' as const,
+    tainted: false,
+  }));
+  const base = facade({ sftp: { list: sftpList, read: sftpRead, write: sftpWrite } });
+  return { ...base, sftpList, sftpRead, sftpWrite };
+}
+
 const controller = new AbortController();
 function ctx(): ToolContext {
   return {
@@ -364,6 +397,102 @@ describe('ssh_exec', () => {
       expect(result.errorCode).toBe(code);
       expect(result.content).toContain(hint);
     }
+  });
+});
+
+describe('ssh_sftp tools', () => {
+  it('registers list in a turn and list / read / write on a writable task', () => {
+    const harness = sftpFacade();
+    expect(
+      names(buildSshTools({ identity: turn, ssh: harness.ssh, gateway: OPEN_GATEWAY })),
+    ).toEqual(['ssh_hosts', 'ssh_sftp_list']);
+    expect(
+      names(buildSshTools({ identity: task, ssh: harness.ssh, gateway: OPEN_GATEWAY })),
+    ).toEqual(['ssh_hosts', 'ssh_exec', 'ssh_sftp_list', 'ssh_sftp_read', 'ssh_sftp_write']);
+    expect(
+      names(
+        buildSshTools({
+          identity: task,
+          ssh: harness.ssh,
+          gateway: OPEN_GATEWAY,
+          readOnly: true,
+        }),
+      ),
+    ).toEqual(['ssh_hosts', 'ssh_sftp_list']);
+  });
+
+  it('offers only non-secret parameters and rejects credential / bypass fields', () => {
+    const harness = sftpFacade();
+    const tools = buildSshTools({ identity: task, ssh: harness.ssh, gateway: OPEN_GATEWAY });
+    expect(Object.keys(propertiesOf(toolNamed(tools, 'ssh_sftp_list'))).sort()).toEqual([
+      'host_id',
+      'path',
+    ]);
+    expect(Object.keys(propertiesOf(toolNamed(tools, 'ssh_sftp_read'))).sort()).toEqual([
+      'host_id',
+      'reason',
+      'remote_path',
+    ]);
+    expect(Object.keys(propertiesOf(toolNamed(tools, 'ssh_sftp_write'))).sort()).toEqual([
+      'host_id',
+      'local_path',
+      'overwrite',
+      'reason',
+      'remote_path',
+    ]);
+
+    const read = toolNamed(tools, 'ssh_sftp_read');
+    const validateRead = (args: Record<string, unknown>): unknown =>
+      validateToolArguments(
+        { name: 'ssh_sftp_read', description: '', parameters: read.parameters as never },
+        { type: 'toolCall', id: 'call_1', name: 'ssh_sftp_read', arguments: args as never },
+      );
+    const base = { host_id: 'ssh_h1', remote_path: '/pub/a.txt', reason: '下载日志' };
+    expect(validateRead(base)).toMatchObject(base);
+    for (const extra of [
+      { private_key: '-----BEGIN OPENSSH PRIVATE KEY-----' },
+      { password: 'hunter2' },
+      { passphrase: 'secret' },
+      { agent: 'ssh-agent' },
+      { env: { FOO: '1' } },
+      { shell: '/bin/sh' },
+    ]) {
+      expect(() => validateRead({ ...base, ...extra }), JSON.stringify(extra)).toThrow();
+    }
+  });
+
+  it('list is read-only (no refusal) and wraps its output as untrusted data', async () => {
+    const harness = sftpFacade();
+    const list = toolNamed(
+      buildSshTools({ identity: turn, ssh: harness.ssh, gateway: READ_ONLY_GATEWAY }),
+      'ssh_sftp_list',
+    );
+    const result = await list.execute({ host_id: 'ssh_h1', path: '/pub' }, ctx());
+    expect(result.ok).toBe(true);
+    expect(result.content).toContain('<untrusted>');
+    expect(result.content).toContain('hello.txt');
+    expect(harness.sftpList).toHaveBeenCalledWith(
+      turn,
+      { hostId: 'ssh_h1', path: '/pub' },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
+  it('read / write refuse a read-only run before calling the service', async () => {
+    const harness = sftpFacade();
+    const tools = buildSshTools({ identity: task, ssh: harness.ssh, gateway: READ_ONLY_GATEWAY });
+    const read = await toolNamed(tools, 'ssh_sftp_read').execute(
+      { host_id: 'ssh_h1', remote_path: '/pub/a.txt', reason: '下载' },
+      ctx(),
+    );
+    expect(read).toMatchObject({ ok: false, errorCode: 'RUN_READ_ONLY' });
+    const write = await toolNamed(tools, 'ssh_sftp_write').execute(
+      { host_id: 'ssh_h1', local_path: 'a.txt', remote_path: '/pub/a.txt', reason: '上传' },
+      ctx(),
+    );
+    expect(write).toMatchObject({ ok: false, errorCode: 'RUN_READ_ONLY' });
+    expect(harness.sftpRead).not.toHaveBeenCalled();
+    expect(harness.sftpWrite).not.toHaveBeenCalled();
   });
 });
 

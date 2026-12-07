@@ -204,14 +204,28 @@ export type SshHostListKeysOutput = z.infer<typeof sshHostListKeysOutputSchema>;
 
 /**
  * 跳板链写入（§4.2 / §5.3，P1 使用）。`proxy_jump` 不是实例字段——创建时跳板主机
- * 可能还不存在，所以单独写 `ssh_host_jumps`。P0 只接受空数组（非空返回
- * `SSH_JUMP_NOT_SUPPORTED`）；链深上限 4（`SSH_MAX_JUMP_DEPTH`）。
+ * 可能还不存在，所以单独写 `ssh_host_jumps`。空数组合法（显式清空）；非空链由 core
+ * 校验 live / 深度（上限 4，`SSH_MAX_JUMP_DEPTH`）/ DFS 环检测，非法返回
+ * `SSH_JUMP_INVALID`。
  */
 export const sshHostSetJumpsInputSchema = z.strictObject({
   hostId: sshHostIdSchema,
   jumpHostIds: z.array(sshHostIdSchema).max(SSH_MAX_JUMP_DEPTH),
 });
 export type SshHostSetJumpsInput = z.infer<typeof sshHostSetJumpsInputSchema>;
+
+/**
+ * 跳板链回读（§4.2 / §7.3，P1）。只返回跳板 host id（按 position 顺序，position 0
+ * 是客户端先连的一跳）；label / `user@host:port` 由 `ssh.hosts.list` 的同一份库存
+ * 投影解析。未知 / 已删除主机返回 `SSH_HOST_UNKNOWN`。
+ */
+export const sshHostListJumpsInputSchema = z.strictObject({ hostId: sshHostIdSchema });
+export type SshHostListJumpsInput = z.infer<typeof sshHostListJumpsInputSchema>;
+
+export const sshHostListJumpsOutputSchema = z.strictObject({
+  hostIds: z.array(sshHostIdSchema),
+});
+export type SshHostListJumpsOutput = z.infer<typeof sshHostListJumpsOutputSchema>;
 
 // --- Bot ↔ host bindings (ssh_host_bots) -------------------------------------
 

@@ -190,6 +190,7 @@ import type { MediaEntrySummariesFn } from '../tools/media-entry-hints.js';
 import { decideMailSetupRequest, mailBoundFor, type MailSetupFacade } from '../tools/mail-tools.js';
 import { formatSshHostsSection } from '../tools/ssh-tools.js';
 import type { SshExecService } from '../ssh/exec-service.js';
+import type { SshSftpService } from '../ssh/sftp-service.js';
 import type { SshHostsService } from '../domain/ssh-hosts.js';
 import { visibleMailAccounts } from '../mail/service.js';
 import type { AppToolFacade, LocalConnectorToolFacade } from '../tools/app-tools.js';
@@ -549,6 +550,7 @@ export interface OrchestratorDeps {
         | {
             hosts: SshHostsService;
             exec: SshExecService;
+            sftp: SshSftpService;
             pluginActive(botId: string, conversationId: string | null): Promise<boolean>;
           }
         | undefined)
@@ -5983,6 +5985,7 @@ export class Orchestrator {
               ssh: {
                 hosts: sshRuntime.hosts,
                 exec: sshRuntime.exec,
+                sftp: sshRuntime.sftp,
                 hasBindings: true,
                 pluginActive: sshRuntime.pluginActive,
               },

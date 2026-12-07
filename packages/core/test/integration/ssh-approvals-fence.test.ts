@@ -238,12 +238,17 @@ describe('ssh approval dedupe', () => {
 describe('ssh_sftp approval', () => {
   it('never auto-decides and describes the file transfer without key material', async () => {
     const test = await harness();
-    const payload = { ...sshPayload(), path: '/srv/app/config.yml', command: undefined };
+    const payload = {
+      ...sshPayload(),
+      operation: 'read',
+      remotePath: '/srv/app/config.yml',
+      command: undefined,
+    };
     const outcomePromise = test.approvals.request(IDENTITY, 'ssh_sftp', payload);
     const pending = await pendingApproval(test);
     expect(pending.kind).toBe('ssh_sftp');
     const description = test.notifications[0]?.description ?? '';
-    expect(description).toContain('传文件');
+    expect(description).toContain('下载文件');
     expect(description).toContain('/srv/app/config.yml');
     expect(description).toContain('deploy@example.com:22');
     await test.approvals.decide(pending.id, false);

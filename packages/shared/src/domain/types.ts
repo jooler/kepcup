@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { SSH_COMMAND_MAX_CHARS, SSH_EXEC_MAX_TIMEOUT_MS } from '../constants.js';
+import {
+  SSH_COMMAND_MAX_CHARS,
+  SSH_EXEC_MAX_TIMEOUT_MS,
+  SSH_MAX_JUMP_DEPTH,
+} from '../constants.js';
 import { botKindSchema } from './bot-kind.js';
 import {
   getProviderTemplate,
@@ -2934,7 +2938,7 @@ export const sshExecApprovalPayloadSchema = z.strictObject({
   /** 主机行 `updated_at`：决策后与 live 行比对，身份变了即不执行。 */
   hostUpdatedAt: z.number(),
   /** P1 跳板链（按 position 顺序）；**必填**，P0 core 显式传 []（不允许默认值掩盖链路）。 */
-  chain: z.array(sshExecApprovalChainEntrySchema),
+  chain: z.array(sshExecApprovalChainEntrySchema).max(SSH_MAX_JUMP_DEPTH),
   /** 原样执行的命令（已过 secret 扫描）；上限 = `SSH_COMMAND_MAX_CHARS`（16 KiB）。 */
   command: z.string().min(1).max(SSH_COMMAND_MAX_CHARS),
   /** 精确命令字符串的 SHA-256（小写 hex）；grant 匹配与执行前复检用。 */
@@ -2960,6 +2964,65 @@ export const sshExecApprovalPayloadSchema = z.strictObject({
   taintedSince: z.number().optional(),
 });
 export type SshExecApprovalPayload = z.infer<typeof sshExecApprovalPayloadSchema>;
+
+/**
+ * 绝对 POSIX 远端路径（SFTP 读 / 写 / 列目录共用）：`/` 开头、无控制字符。
+ * 服务层还会拒绝 `..` 段与空文件路径（这里只守契约形状）。
+ */
+const sshSftpRemotePathSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => value.startsWith('/'), {
+    message: 'remotePath must be an absolute POSIX path',
+  })
+  .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
+    message: 'remotePath must not contain control characters',
+  });
+
+/**
+ * `ssh_sftp` 审批 payload（D152 Phase 5B，docs/design/65-ssh-ops.md §9.1 / §15 P1 SFTP）。
+ *
+ * 与 `ssh_exec` 同一安全边界：**没有任何密钥材料**；`remotePath` / `localPath` 是
+ * 纯文本展示事实，`sizeBytes` 来自传输前的 `stat`（可能因远端 / 本地变化而过期，
+ * 服务层在传输时仍按 `SSH_SFTP_MAX_FILE_BYTES` 流式钳制）。
+ *
+ * - `operation: 'read'` = 主机 → 工作区（下载到 `<workspace>/.ssh-transfers`）；
+ * - `operation: 'write'` = 工作区 → 主机（只接受当前任务 workspace 内的普通文件）；
+ * - `durations` 与 exec 同一档位（未过例行门 / 污点期只有 `once`）；root 用户永不给 grant；
+ * - `chain` 是 P1 跳板链（P0 为 []），展示完整链路而不进任何凭据。
+ */
+export const sshSftpApprovalPayloadSchema = z.strictObject({
+  hostId: z.string().min(1),
+  hostLabel: z.string().min(1).max(100),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().min(1).max(64),
+  /** 主机行 `updated_at`：决策后与 live 行比对，身份变了即不执行。 */
+  hostUpdatedAt: z.number(),
+  /** P1 跳板链（按 position 顺序）；**必填**，core 显式传 []。 */
+  chain: z.array(sshExecApprovalChainEntrySchema).max(SSH_MAX_JUMP_DEPTH),
+  operation: z.enum(['read', 'write']),
+  /** 远端目标（已过 secret 扫描；展示原文）。 */
+  remotePath: sshSftpRemotePathSchema,
+  /**
+   * 上传是否允许覆盖远端已有文件（`operation: 'write'`）。**必填**：覆盖已有文件与
+   * 仅新建是不同授权（grant action hash 也绑定该标志），卡片必须让用户看见。
+   * 下载恒为 `false`。
+   */
+  overwrite: z.boolean(),
+  /** 本地目标（下载路径 / 上传来源）；工作区内绝对路径。 */
+  localPath: z.string().min(1).max(4096).optional(),
+  /** 传输前 `stat` 的大小（字节；远端或本地不确定时省略）。 */
+  sizeBytes: z.number().int().min(0).optional(),
+  reason: z.string().min(1).max(500),
+  /** 卡片可选的授权时长；**必填**，未过例行门 / 污点期 core 显式传 ['once']。 */
+  durations: z.array(z.enum(['once', 'conversation', 'bot'])).min(1),
+  /** D140-3 污点期：强制逐次卡（无视已有 grant），卡上展示标记。 */
+  tainted: z.literal(true).optional(),
+  taintedSince: z.number().optional(),
+});
+export type SshSftpApprovalPayload = z.infer<typeof sshSftpApprovalPayloadSchema>;
 
 /** Payload of an `environment` approval (P06, docs/dev/phases/P06-environment.md). */
 export const environmentApprovalPayloadSchema = z.object({

@@ -1,6 +1,7 @@
 import {
   AppError,
   newId,
+  SSH_MAX_JUMP_DEPTH,
   type PluginFieldValue,
   type SshAuthMethod,
   type SshHostKeySource,
@@ -494,6 +495,64 @@ export class SshHostsStore {
   async deleteJumpsOfHost(hostId: string): Promise<void> {
     await this.#db.prepare('delete from ssh_host_jumps where host_id = ?').run(hostId);
   }
+
+  /**
+   * D152 §4.2 (P1): jump host ids of one final host, in `position` order
+   * (connection order: position 0 is the first hop the client connects to).
+   */
+  async listJumps(hostId: string): Promise<string[]> {
+    const rows = (await this.#db
+      .prepare('select jump_host_id from ssh_host_jumps where host_id = ? order by position asc')
+      .all(hostId)) as Array<{ jump_host_id: string }>;
+    return rows.map((row) => row.jump_host_id);
+  }
+
+  /**
+   * Whole-set replacement of one host's jump chain (`ssh.hosts.setJumps`).
+   * Delete + insert in one transaction: positions are dense `0..n-1`, so a
+   * positional change is a full rewrite (the table has no `created_at`).
+   * Callers validate ids / depth / cycles BEFORE calling this.
+   */
+  async replaceJumps(hostId: string, jumpHostIds: readonly string[]): Promise<void> {
+    const next = [...new Set(jumpHostIds)];
+    await this.#db.transaction(async (tx) => {
+      await tx.prepare('delete from ssh_host_jumps where host_id = ?').run(hostId);
+      const insert = tx.prepare(
+        'insert into ssh_host_jumps (host_id, jump_host_id, position) values (?, ?, ?)',
+      );
+      for (const [position, jumpHostId] of next.entries()) {
+        await insert.run(hostId, jumpHostId, position);
+      }
+    });
+  }
+
+  /**
+   * D152 5A 复审 P1: remove every jump edge touching one plugin's hosts — either
+   * as the final host (`host_id`) or as a referenced jump (`jump_host_id`).
+   *
+   * The plugin uninstall / disable hook runs this BEFORE the instance teardown:
+   * a host that is a jump target for another live host would otherwise make
+   * `removeByInstance` fail with `SSH_HOST_IN_USE_AS_JUMP` and leave live hosts
+   * (and secrets / bindings) behind after the plugin row is gone.
+   */
+  async deleteJumpsForPlugin(pluginId: string): Promise<number> {
+    const result = await this.#db
+      .prepare(
+        `delete from ssh_host_jumps
+          where host_id in (
+                  select h.id from ssh_hosts h
+                    join plugin_instances pi on pi.id = h.instance_id
+                   where h.deleted_at is null and pi.plugin_id = ?
+                )
+             or jump_host_id in (
+                  select h.id from ssh_hosts h
+                    join plugin_instances pi on pi.id = h.instance_id
+                   where h.deleted_at is null and pi.plugin_id = ?
+                )`,
+      )
+      .run(pluginId, pluginId);
+    return result.changes;
+  }
 }
 
 // --- validation / normalization (pure; unit-tested) ---------------------------------
@@ -729,6 +788,10 @@ export function changedSshHostFields(
 
 // --- service -------------------------------------------------------------------------
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 export interface SshHostsServiceDeps {
   db: Database;
   clock: Clock;
@@ -795,6 +858,13 @@ export class SshHostsService {
    * changed while the connect was in flight.
    */
   readonly #revisions = new Map<string, number>();
+  /**
+   * D152 5A 复审 P1: `setJumps` calls are serialized. Validation reads other
+   * hosts' chains (live check + DFS), so two concurrent writes could each pass
+   * against the pre-write graph and then both land (`A→B` + `B→A`). The queue
+   * makes validate + write a single in-process critical section.
+   */
+  #jumpsQueue: Promise<void> = Promise.resolve();
 
   constructor(deps: SshHostsServiceDeps) {
     this.#deps = deps;
@@ -809,6 +879,185 @@ export class SshHostsService {
   /** Invalidates in-flight connects of this host (see `revisionOf`). */
   bumpRevision(hostId: string): void {
     this.#revisions.set(hostId, this.revisionOf(hostId) + 1);
+  }
+
+  // --- jump chains (D152 P1 / Phase 5A, §4.2 / §7.3) ---------------------------
+
+  /**
+   * Jump host ids of one final host in connection order (`position 0..n-1`).
+   * A pure read: the caller decides whether the host must still be live.
+   */
+  async listJumps(hostId: string): Promise<string[]> {
+    return await this.#store.listJumps(hostId);
+  }
+
+  /**
+   * `ssh.hosts.setJumps` (65 号文档 §4.2 / §7.3): whole-set replacement of one
+   * final host's ProxyJump chain.
+   *
+   * Validation (fail closed, `SSH_JUMP_INVALID`):
+   * - ids are trimmed, de-duplicated (first occurrence wins) and non-empty;
+   * - `SSH_MAX_JUMP_DEPTH` = 4 跳板 (最终主机不计入) — decision recorded here:
+   *   the cap is the number of jump hosts, not total connections;
+   * - no self reference; every jump must be a LIVE host;
+   * - the prospective graph must be acyclic and at most 4 hops deep: DFS from
+   *   this host over the other hosts' existing chains. The short cycle
+   *   `A→B→A` and the long cycle `A→B→C→A` are both rejected, as is any nested
+   *   path over 4 hops.
+   *
+   * A real chain change tears down the capability that was bound to the old
+   * route BEFORE the rows are rewritten (same retry-safety rule as bindings):
+   * drop this host's sessions (the old route may still be open), revoke its
+   * live grants, cancel its pending `ssh_exec` cards, bump the connection
+   * generation and finally emit `host_identity_changed` so tasks that used
+   * this host are interrupted. Grants are host+command scoped, so a route
+   * change at another host cannot silently reuse a grant issued for this one.
+   *
+   * D152 5A 复审 P1: because a connect that started before the first teardown
+   * may finish AFTER the rows were rewritten, the same invalidation runs again
+   * after `replaceJumps` (bump + drop sessions + cancel cards). A session can
+   * therefore never survive a chain rewrite and be reused with the new rows.
+   * Calls are serialized (`#jumpsQueue`) so concurrent rewrites cannot each
+   * validate against the old graph and together create a cycle.
+   *
+   * P2: a host referenced as a jump (`isJumpHost`) may not gain a chain of its
+   * own — jump hosts are always reached directly from the previous hop, so a
+   * nested chain would be ignored at connect time and could hide depth.
+   *
+   * Idempotent: an identical chain is a no-op (no teardown, no audit).
+   * Returns the normalized chain.
+   */
+  async setJumps(hostId: string, jumpHostIds: readonly string[]): Promise<string[]> {
+    const run = this.#jumpsQueue.then(
+      () => this.#setJumpsNow(hostId, jumpHostIds),
+      () => this.#setJumpsNow(hostId, jumpHostIds),
+    );
+    this.#jumpsQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return await run;
+  }
+
+  async #setJumpsNow(hostId: string, jumpHostIds: readonly string[]): Promise<string[]> {
+    const host = await this.#store.getLive(hostId);
+    if (host === null) {
+      throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
+    }
+    const wanted: string[] = [];
+    for (const raw of jumpHostIds) {
+      const jumpId = raw.trim();
+      if (jumpId.length === 0) {
+        throw new AppError('SSH_JUMP_INVALID', '跳板主机 id 不能为空');
+      }
+      if (!wanted.includes(jumpId)) wanted.push(jumpId);
+    }
+    if (wanted.length > SSH_MAX_JUMP_DEPTH) {
+      throw new AppError(
+        'SSH_JUMP_INVALID',
+        `跳板链最多 ${SSH_MAX_JUMP_DEPTH} 个跳板（最终主机不计入）`,
+        { maxJumpDepth: SSH_MAX_JUMP_DEPTH },
+      );
+    }
+    if (wanted.includes(hostId)) {
+      throw new AppError('SSH_JUMP_INVALID', '跳板链不能包含当前主机');
+    }
+    for (const jumpId of wanted) {
+      if ((await this.#store.getLive(jumpId)) === null) {
+        throw new AppError('SSH_JUMP_INVALID', '跳板主机不存在或已删除', { jumpHostId: jumpId });
+      }
+    }
+    if (wanted.length > 0) {
+      if (await this.#store.isJumpHost(hostId)) {
+        throw new AppError(
+          'SSH_JUMP_INVALID',
+          '该主机正被其它主机用作跳板，不能再配置自己的跳板链',
+          { jumpHostId: hostId },
+        );
+      }
+      // Symmetric rule: a chosen jump must not have a chain of its own either.
+      // A jump is always dialed directly from the previous hop, so its own chain
+      // would be ignored — and allowing both directions would let nesting in
+      // through the back door (set the chain first, then reference the host).
+      for (const jumpId of wanted) {
+        if ((await this.#store.listJumps(jumpId)).length > 0) {
+          throw new AppError(
+            'SSH_JUMP_INVALID',
+            '跳板主机不能再配置自己的跳板链（不支持嵌套跳板）',
+            { jumpHostId: jumpId },
+          );
+        }
+      }
+    }
+    await this.#assertJumpChainAcyclic(hostId, wanted);
+
+    const current = await this.#store.listJumps(hostId);
+    if (sameStringList(current, wanted)) return current;
+
+    // Tear down first: a failed rewrite leaves the capability revoked (the
+    // conservative side), and a retry still sees the chain as changed.
+    this.bumpRevision(hostId);
+    await this.#deps.dropSessions(hostId);
+    await this.#revokeGrantsForHost(hostId);
+    await this.#cancelPendingForHost(hostId);
+    await this.#store.replaceJumps(hostId, wanted);
+    // Second invalidation AFTER the rewrite: a connect that raced the first
+    // teardown may have registered a session under the old route while the rows
+    // were being written. Bump + drop again so it cannot be reused (the broker's
+    // generation check plus `expectedChain` (identity fields) also fail it closed).
+    this.bumpRevision(hostId);
+    await this.#deps.dropSessions(hostId);
+    await this.#cancelPendingForHost(hostId);
+    await this.#auditHost(
+      'ssh_host_updated',
+      {
+        hostId: host.id,
+        instanceId: host.instanceId,
+        label: host.label,
+        host: host.host,
+        port: host.port,
+        username: host.username,
+        authMethod: host.authMethod,
+      },
+      ['jumps'],
+    );
+    await this.#emitRevocation({
+      scope: 'ssh',
+      reason: 'host_identity_changed',
+      botIds: await this.#store.listBoundBotIds(host.id),
+      hostId: host.id,
+    });
+    return wanted;
+  }
+
+  /**
+   * DFS over the prospective jump graph. `path` is branch-local, so a diamond
+   * (`A→B`, `A→C`, `B→D`, `C→D`) is allowed while any revisit of this host or
+   * of a node already on the branch is a cycle. Depth counts hops along a
+   * branch; the chain's own `position` order means sibling `i` is at least
+   * `i+1` hops from the final host.
+   */
+  async #assertJumpChainAcyclic(hostId: string, wanted: readonly string[]): Promise<void> {
+    const path = new Set<string>();
+    const walk = async (chain: readonly string[], baseDepth: number): Promise<void> => {
+      for (const [index, jumpId] of chain.entries()) {
+        const depth = baseDepth + index + 1;
+        if (depth > SSH_MAX_JUMP_DEPTH) {
+          throw new AppError('SSH_JUMP_INVALID', `跳板链超过最大深度（${SSH_MAX_JUMP_DEPTH} 跳）`, {
+            maxJumpDepth: SSH_MAX_JUMP_DEPTH,
+          });
+        }
+        if (jumpId === hostId || path.has(jumpId)) {
+          throw new AppError('SSH_JUMP_INVALID', '跳板链形成环', { jumpHostId: jumpId });
+        }
+        path.add(jumpId);
+        // The prospective chain replaces this host's stored one; other hosts'
+        // chains are read as-is.
+        await walk(await this.#store.listJumps(jumpId), depth);
+        path.delete(jumpId);
+      }
+    };
+    await walk(wanted, 0);
   }
 
   /** Create the host behind a NEW `ssh-host` instance (no network, verified_at NULL). */
@@ -1102,6 +1351,18 @@ export class SshHostsService {
       });
     }
     await this.#emitRevocation({ scope: 'ssh', reason: 'bot_deleted', botIds: [botId] });
+  }
+
+  /**
+   * D152 5A 复审 P1: drop every jump edge that involves one plugin's hosts.
+   * Run from the plugin disable / uninstall hook BEFORE the instance teardown;
+   * otherwise a remaining live host that uses another host of the same plugin
+   * as a jump blocks `removeByInstance` (`SSH_HOST_IN_USE_AS_JUMP`) and the
+   * uninstall leaves live hosts / bindings / secrets behind. Returns the number
+   * of deleted edges.
+   */
+  async clearJumpEdgesForPlugin(pluginId: string): Promise<number> {
+    return await this.#store.deleteJumpsForPlugin(pluginId);
   }
 
   /**

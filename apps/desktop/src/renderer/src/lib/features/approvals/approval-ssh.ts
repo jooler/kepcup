@@ -28,12 +28,49 @@ export const SSH_APPROVAL_DURATION_LABEL_KEYS: Record<
   bot: 'ssh.approval.durations.bot',
 };
 
-/** `ssh_exec` 卡标题；`ssh_sftp` 在 P0 只预留（P1 才产生卡）。 */
+/** `ssh_exec` / `ssh_sftp` 卡标题。 */
 export const SSH_EXEC_APPROVAL_TITLE_KEY: MessageKey = 'ssh.approval.title';
 export const SSH_SFTP_APPROVAL_TITLE_KEY: MessageKey = 'ssh.approval.sftpTitle';
 
 export function sshApprovalTitleKey(kind: 'ssh_exec' | 'ssh_sftp'): MessageKey {
   return kind === 'ssh_sftp' ? SSH_SFTP_APPROVAL_TITLE_KEY : SSH_EXEC_APPROVAL_TITLE_KEY;
+}
+
+/** SFTP 操作方向（卡片行 / summary 用）：下载 = 主机 → 工作区；上传 = 工作区 → 主机。 */
+export type SshSftpOperation = 'read' | 'write';
+
+const SSH_SFTP_OPERATION_LABEL_KEYS: Record<SshSftpOperation, MessageKey> = {
+  read: 'ssh.approval.operation.read',
+  write: 'ssh.approval.operation.write',
+};
+
+const SSH_SFTP_OPERATION_SHORT_KEYS: Record<SshSftpOperation, MessageKey> = {
+  read: 'ssh.approval.operationShort.read',
+  write: 'ssh.approval.operationShort.write',
+};
+
+export function sshSftpOperationLabelKey(operation: SshSftpOperation): MessageKey {
+  return SSH_SFTP_OPERATION_LABEL_KEYS[operation];
+}
+
+export function sshSftpOperationShortKey(operation: SshSftpOperation): MessageKey {
+  return SSH_SFTP_OPERATION_SHORT_KEYS[operation];
+}
+
+/** 上传覆盖策略（写入卡必须让用户看见：覆盖与新建是不同授权）。 */
+export function sshSftpOverwriteLabelKey(overwrite: boolean): MessageKey {
+  return overwrite ? 'ssh.approval.overwrite.replace' : 'ssh.approval.overwrite.create';
+}
+
+/**
+ * 文件大小展示（B / KB / MB，1024 进制）。负数 / 非有限值返回空串（调用方不渲染该行），
+ * 与文件面板的 `formatFileSize` 同一口径。
+ */
+export function formatSshFileSize(bytes: number | undefined): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MB`;
 }
 
 /**

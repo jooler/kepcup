@@ -156,6 +156,9 @@ describe('SshKnownHostsService', () => {
       clock: { now: () => NOW },
       hosts: {
         get: async (id: string) => (id === host.id ? host : null),
+        // D152 5A 复审 P2: trust() bumps the connection generation before dropping
+        // sessions; this fake only needs the seam to exist.
+        bumpRevision: () => {},
       } as unknown as SshHostsService,
       probePresentedKey,
       dropSessions: async (hostId) => {

@@ -1,4 +1,4 @@
-import type { SshHostSummary } from '@kepcup/shared';
+import { SSH_MAX_JUMP_DEPTH, type SshHostSummary } from '@kepcup/shared';
 
 /**
  * 扩展中心 →「SSH 主机」表单的纯逻辑（D152 Phase 1B，65 号文档 §5.3）。
@@ -201,9 +201,7 @@ export function sshHostUpdatePayload(
   sensitiveKeys: readonly string[],
   clearSecrets: readonly string[],
 ): SshHostUpdatePayload {
-  const cleared = [
-    ...new Set(clearSecrets.filter((key) => sensitiveKeys.includes(key))),
-  ];
+  const cleared = [...new Set(clearSecrets.filter((key) => sensitiveKeys.includes(key)))];
   const payload: SshHostUpdatePayload = {
     id,
     values: stripEmptySensitiveValues(values, sensitiveKeys),
@@ -226,9 +224,7 @@ export function sshHostsForPlugin(
 export type SshHostAuthLabelKey = 'ssh.auth.privateKey' | 'ssh.auth.password';
 
 /** 认证方式展示 key（`private_key` / `password`；未知值按私钥显示，不与 core 分歧）。 */
-export function sshHostAuthLabelKey(
-  authMethod: string | null | undefined,
-): SshHostAuthLabelKey {
+export function sshHostAuthLabelKey(authMethod: string | null | undefined): SshHostAuthLabelKey {
   return authMethod === 'password' ? 'ssh.auth.password' : 'ssh.auth.privateKey';
 }
 
@@ -244,10 +240,101 @@ export function sshHostVerificationLabelKey(
 }
 
 /** 列表副标题：`username@host:port`（主机字段本身不含 `user@`）。 */
-export function sshHostEndpoint(
-  host: Pick<SshHostSummary, 'username' | 'host' | 'port'>,
-): string {
+export function sshHostEndpoint(host: Pick<SshHostSummary, 'username' | 'host' | 'port'>): string {
   return `${host.username}@${host.host}:${host.port}`;
+}
+
+// --- jump chain (ProxyJump, D152 Phase 5A) -----------------------------------
+
+/** 与 `ssh.form.error.jump*` / `ssh.jumps.*` 一一对应（调用方过 `t()`）。 */
+export type SshJumpFormErrorKey =
+  | 'ssh.form.error.jumpDepth'
+  | 'ssh.form.error.jumpSelf'
+  | 'ssh.form.error.jumpUnknown'
+  | 'ssh.form.error.jumpUnverified';
+
+/** 编辑页跳板多选的一行：只含展示事实与可选择性。 */
+export interface SshJumpCandidate {
+  hostId: string;
+  label: string;
+  endpoint: string;
+  /** 主机密钥已由用户确认（`verified_at` 非空）。 */
+  verified: boolean;
+  selected: boolean;
+  /** 未选中且未验证的主机不能新选为跳板（已选中的可以取消）。 */
+  disabled: boolean;
+}
+
+/**
+ * 跳板候选：排除当前主机自己；其它主机全部列出。只禁用「未选中且未验证」的
+ * 候选——已选中的未验证项必须仍可取消（主机 re-key 后 `verified_at` 被清空，
+ * 用户要能先解开旧链）。
+ */
+export function sshJumpCandidates(
+  hosts: readonly SshHostSummary[],
+  currentHostId: string,
+  selectedIds: readonly string[],
+): SshJumpCandidate[] {
+  const selected = new Set(selectedIds);
+  return hosts
+    .filter((host) => host.id !== currentHostId)
+    .map((host) => ({
+      hostId: host.id,
+      label: host.label,
+      endpoint: sshHostEndpoint(host),
+      verified: host.verifiedAt !== null,
+      selected: selected.has(host.id),
+      disabled: host.verifiedAt === null && !selected.has(host.id),
+    }));
+}
+
+/** 勾选 / 取消一个跳板；返回新数组（保持首次勾选顺序，去重）。 */
+export function toggleSshJumpHost(
+  selectedIds: readonly string[],
+  hostId: string,
+  selected: boolean,
+): string[] {
+  const next = selectedIds.filter((id) => id !== hostId);
+  if (selected) next.push(hostId);
+  return next;
+}
+
+/**
+ * 客户端预校验（core 的 `setJumps` 仍做权威校验：live / 深度 / DFS 环检测）。
+ * 返回 i18n key 或 null。
+ */
+export function validateSshJumpSelection(
+  selectedIds: readonly string[],
+  hosts: readonly SshHostSummary[],
+  currentHostId: string,
+): SshJumpFormErrorKey | null {
+  const unique = new Set(selectedIds);
+  if (unique.size > SSH_MAX_JUMP_DEPTH) return 'ssh.form.error.jumpDepth';
+  if (unique.has(currentHostId)) return 'ssh.form.error.jumpSelf';
+  const byId = new Map(hosts.map((host) => [host.id, host]));
+  for (const hostId of unique) {
+    const host = byId.get(hostId);
+    if (host === undefined) return 'ssh.form.error.jumpUnknown';
+    if (host.verifiedAt === null) return 'ssh.form.error.jumpUnverified';
+  }
+  return null;
+}
+
+/**
+ * 列表行里的链展示：`label (user@host:port) → …`。未知 id（刚被删除）回退 id，
+ * 不隐藏坏链的存在。空链返回空串（调用方不渲染）。
+ */
+export function sshJumpChainText(
+  jumpHostIds: readonly string[],
+  hosts: readonly SshHostSummary[],
+): string {
+  const byId = new Map(hosts.map((host) => [host.id, host]));
+  return jumpHostIds
+    .map((hostId) => {
+      const host = byId.get(hostId);
+      return host === undefined ? hostId : `${host.label} (${sshHostEndpoint(host)})`;
+    })
+    .join(' → ');
 }
 
 /**

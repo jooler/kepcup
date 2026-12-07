@@ -272,6 +272,23 @@ export const SSH_GRANT_TTL_MS = 7 * 24 * 60 * 60_000;
 export const SSH_MAX_JUMP_DEPTH = 4;
 /** 宿主同时保活的 SSH 会话上限（会话键 (botId, hostId)；每会话并发 1）。 */
 export const SSH_MAX_SESSIONS = 16;
+/**
+ * SFTP 单文件传输上限（32 MiB）。下载时远端 `stat` 超限即拒绝；流式读取期间
+ * 超过上限会中止并删除部分文件（`SSH_OUTPUT_LIMIT`）。上传的本地文件同样受此限制。
+ */
+export const SSH_SFTP_MAX_FILE_BYTES = 32 * 1024 * 1024;
+/**
+ * SFTP 单次操作超时（打开子系统 / stat / readdir / rename / unlink）：超时销毁
+ * 该 SFTP channel 并释放会话队列，工具返回 `SSH_TIMEOUT`；不自动重试。
+ */
+export const SSH_SFTP_OP_TIMEOUT_MS = 120_000;
+/** SFTP 目录列表最多返回的条目数；超出截断并在结果 / 审计标记 `truncated`。 */
+export const SSH_SFTP_LIST_MAX_ENTRIES = 5_000;
+/**
+ * SFTP 下载目录（任务工作区下的隐藏目录）：每次下载落到
+ * `<workspace>/.ssh-transfers/<runId>/<safe basename>`，目录 0700、文件 0600。
+ */
+export const SSH_SFTP_TRANSFER_DIR = '.ssh-transfers';
 
 // --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 

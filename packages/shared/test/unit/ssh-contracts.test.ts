@@ -3,10 +3,13 @@ import {
   APP_RPC_METHODS,
   SSH_HOST_STATUS_VALUES,
   SSH_MAX_JUMP_DEPTH,
+  SSH_SFTP_MAX_FILE_BYTES,
+  SSH_SFTP_TRANSFER_DIR,
   approvalKindSchema,
   rpcEventSchemas,
   rpcMethodSchemas,
   sshExecApprovalPayloadSchema,
+  sshSftpApprovalPayloadSchema,
   sshGrantSummarySchema,
   sshHostKeySummarySchema,
   sshHostProbeKeySchema,
@@ -127,6 +130,90 @@ describe('SSH approval contracts (D152 §9.1)', () => {
     // 密钥材料不是 payload 的合法字段（strictObject）。
     expect(
       sshExecApprovalPayloadSchema.safeParse({ ...payload, privateKey: '-----BEGIN' }).success,
+    ).toBe(false);
+  });
+});
+
+describe('SSH SFTP approval contract (D152 §9.1 / §15 P1)', () => {
+  const sftpPayload = {
+    hostId: host.id,
+    hostLabel: host.label,
+    host: host.host,
+    port: 22,
+    username: 'deploy',
+    hostUpdatedAt: 1_700_000_000_000,
+    chain: [],
+    operation: 'read',
+    remotePath: '/srv/app.log',
+    overwrite: false,
+    localPath: '/home/user/.kepcup/workspaces/bot/conv/.ssh-transfers/run_1/app.log',
+    sizeBytes: 4096,
+    reason: '读取日志',
+    durations: ['once'],
+  } as const;
+
+  it('accepts read / write payloads and pins the transfer limits', () => {
+    expect(sshSftpApprovalPayloadSchema.parse(sftpPayload)).toMatchObject({
+      operation: 'read',
+      remotePath: '/srv/app.log',
+      sizeBytes: 4096,
+    });
+    expect(
+      sshSftpApprovalPayloadSchema.parse({
+        ...sftpPayload,
+        operation: 'write',
+        localPath: '/workspace/report.txt',
+      }).operation,
+    ).toBe('write');
+    expect(SSH_SFTP_MAX_FILE_BYTES).toBe(32 * 1024 * 1024);
+    expect(SSH_SFTP_TRANSFER_DIR).toBe('.ssh-transfers');
+  });
+
+  it('requires chain / durations / operation and an absolute POSIX remotePath', () => {
+    for (const key of [
+      'chain',
+      'durations',
+      'operation',
+      'remotePath',
+      'overwrite',
+    ] as const) {
+      const copy: Record<string, unknown> = { ...sftpPayload };
+      delete copy[key];
+      expect(sshSftpApprovalPayloadSchema.safeParse(copy).success, key).toBe(false);
+    }
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, overwrite: 'yes' }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, remotePath: 'srv/app.log' }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, remotePath: '' }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({
+        ...sftpPayload,
+        remotePath: '/srv/app.log\nrm -rf /',
+      }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({
+        ...sftpPayload,
+        remotePath: `/${'x'.repeat(4096)}`,
+      }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, durations: ['task'] }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, operation: 'delete' }).success,
+    ).toBe(false);
+    // strictObject: no credential / stray fields.
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, privateKey: '-----BEGIN' }).success,
+    ).toBe(false);
+    expect(
+      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, sizeBytes: -1 }).success,
     ).toBe(false);
   });
 });

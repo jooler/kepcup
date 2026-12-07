@@ -12,6 +12,7 @@
     skillPresetApprovalPayloadSchema,
     mcpToolApprovalPayloadSchema,
     sshExecApprovalPayloadSchema,
+    sshSftpApprovalPayloadSchema,
     worktreeApplyApprovalPayloadSchema,
     type SkillImportApprovalPayload,
   } from '@kepcup/shared';
@@ -64,12 +65,16 @@
     receiptText,
   } from './approval-effect';
   import {
+    formatSshFileSize,
     sshApprovalAddress,
     sshApprovalChoosesDuration,
     sshApprovalCommandView,
     sshApprovalDurationLabelKey,
     sshApprovalDurations,
     sshApprovalTitleKey,
+    sshSftpOperationLabelKey,
+    sshSftpOperationShortKey,
+    sshSftpOverwriteLabelKey,
   } from './approval-ssh';
 
   let {
@@ -259,18 +264,36 @@
     const parsed = sshExecApprovalPayloadSchema.safeParse(approval.payload);
     return parsed.success ? parsed.data : null;
   });
+  /**
+   * D152 Phase 5B `ssh_sftp` payload：operation / 远端与本地路径 / 大小。与 exec 同一
+   * strict 契约；解析失败时不退回通用卡，避免让人误以为这是本机文件操作。
+   * `hostUpdatedAt` 同样不展示（只用于 core 决策后复检）。
+   */
+  const sshSftp = $derived.by(() => {
+    if (approval.kind !== 'ssh_sftp') return null;
+    const parsed = sshSftpApprovalPayloadSchema.safeParse(approval.payload);
+    return parsed.success ? parsed.data : null;
+  });
   const sshBotName = $derived(
     approval.botId === null
       ? ''
       : (contacts.bots.find((bot) => bot.id === approval.botId)?.name ?? approval.botId),
   );
   /** 未过例行门 / 污点期 core 只传 ['once']，卡片自然不出时长选择。 */
-  const sshDurations = $derived<ApprovalDuration[]>(sshApprovalDurations(sshExec?.durations));
-  const sshChoosesDur = $derived(sshExec !== null && sshApprovalChoosesDuration(sshExec.durations));
+  const sshDurations = $derived<ApprovalDuration[]>(
+    sshApprovalDurations(sshExec?.durations ?? sshSftp?.durations),
+  );
+  const sshChoosesDur = $derived(
+    (sshExec !== null || sshSftp !== null) &&
+      sshApprovalChoosesDuration(sshExec?.durations ?? sshSftp?.durations),
+  );
   const sshCommand = $derived.by(() =>
     sshExec === null ? null : sshApprovalCommandView(sshExec.command),
   );
-  const sshTainted = $derived(sshExec?.tainted === true);
+  const sshTainted = $derived(sshExec?.tainted === true || sshSftp?.tainted === true);
+  const sshSftpSize = $derived(
+    sshSftp?.sizeBytes !== undefined ? formatSshFileSize(sshSftp.sizeBytes) : '',
+  );
   /**
    * D140 §1.2：access 卡按 payload.durations 选时长（仅这一次 / 本任务内 /
    * 本对话内）。旧单路径行（含历史已决卡）没有 durations → 沿用旧卡形态的
@@ -751,7 +774,9 @@
                             })} · ${worktreeApply?.worktreePath ?? ''}`
                           : approval.kind === 'ssh_exec' && sshExec !== null
                             ? `${sshExec.hostLabel} · ${sshApprovalAddress(sshExec)} · ${sshExec.command}`
-                            : command}
+                            : approval.kind === 'ssh_sftp' && sshSftp !== null
+                              ? `${sshSftp.hostLabel} · ${sshApprovalAddress(sshSftp)} · ${t(sshSftpOperationShortKey(sshSftp.operation))} ${sshSftp.remotePath}`
+                              : command}
       </code>
     {/if}
     {#if effectLine !== null}
@@ -1647,9 +1672,102 @@
           </p>
         {/if}
       {/if}
+    {:else if approval.kind === 'ssh_sftp' && sshSftp !== null}
+      <!-- D152 Phase 5B ssh_sftp（design 65 §9.1 / §15 P1）：Bot / 主机 / 跳板链 /
+           操作方向 / 远端与本地路径 / 大小 / reason。路径按纯文本渲染，不解析；
+           不展示指纹、密钥或 hostUpdatedAt。 -->
+      <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="approval-ssh-sftp">
+        {#if approval.botId !== null}
+          <span class="text-muted-foreground">{t('approvals.botPrefix')}</span>
+          <span data-testid="approval-ssh-sftp-bot">{sshBotName || approval.botId}</span>
+        {/if}
+        <span class="text-muted-foreground">{t('ssh.approval.host')}</span>
+        <span class="break-all" data-testid="approval-ssh-sftp-host">
+          <span class="font-medium">{sshSftp.hostLabel}</span>
+          <code class="ml-1.5 text-xs">{sshApprovalAddress(sshSftp)}</code>
+        </span>
+        {#if sshSftp.chain.length > 0}
+          <span class="text-muted-foreground">{t('ssh.approval.chain')}</span>
+          <span class="grid gap-0.5" data-testid="approval-ssh-sftp-chain">
+            {#each sshSftp.chain as hop, index (index)}
+              <code class="text-xs break-all">
+                {index + 1}. {hop.label} · {sshApprovalAddress(hop)}
+              </code>
+            {/each}
+          </span>
+        {/if}
+        <span class="text-muted-foreground">{t('ssh.approval.operation')}</span>
+        <span data-testid="approval-ssh-sftp-operation">
+          {t(sshSftpOperationLabelKey(sshSftp.operation))}
+        </span>
+        <span class="text-muted-foreground">{t('ssh.approval.remotePath')}</span>
+        <code class="break-all" data-testid="approval-ssh-sftp-remote-path">{sshSftp.remotePath}</code>
+        {#if sshSftp.operation === 'write'}
+          <span class="text-muted-foreground">{t('ssh.approval.overwrite')}</span>
+          <span data-testid="approval-ssh-sftp-overwrite">
+            {t(sshSftpOverwriteLabelKey(sshSftp.overwrite))}
+          </span>
+        {/if}
+        {#if sshSftp.localPath !== undefined}
+          <span class="text-muted-foreground">{t('ssh.approval.localPath')}</span>
+          <code class="break-all" data-testid="approval-ssh-sftp-local-path">{sshSftp.localPath}</code>
+        {/if}
+        {#if sshSftpSize.length > 0}
+          <span class="text-muted-foreground">{t('ssh.approval.size')}</span>
+          <span data-testid="approval-ssh-sftp-size">{sshSftpSize}</span>
+        {/if}
+        <span class="text-muted-foreground">{t('ssh.approval.reason')}</span>
+        <span class="break-all" data-testid="approval-ssh-sftp-reason">{sshSftp.reason}</span>
+      </div>
+      {#if sshTainted}
+        <p
+          class="mt-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300"
+          data-testid="approval-ssh-sftp-tainted"
+        >
+          {t('ssh.approval.tainted')}
+        </p>
+      {/if}
+      <p
+        class="mt-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
+        data-testid="approval-ssh-sftp-risk"
+      >
+        {t('ssh.approval.sftpRisk')}
+      </p>
+      {#if sshSftp.operation === 'write' && sshSftp.overwrite}
+        <p
+          class="mt-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
+          data-testid="approval-ssh-sftp-overwrite-risk"
+        >
+          {t('ssh.approval.sftpOverwriteRisk')}
+        </p>
+      {/if}
+      {#if sshChoosesDur}
+        <div class="mt-2 flex flex-wrap items-center gap-2 text-xs" data-testid="approval-duration">
+          {#each sshDurations as option, index (option)}
+            <button
+              type="button"
+              class="rounded-md border px-2 py-1 {duration === option
+                ? 'border-amber-500 bg-amber-100 dark:bg-amber-900/50'
+                : ''}"
+              onclick={() => (duration = option)}
+              data-testid={`duration-${option}`}
+            >
+              {index + 1} · {t(sshApprovalDurationLabelKey(option))}
+            </button>
+          {/each}
+          <span class="text-muted-foreground">{t('approvals.durationHint')}</span>
+        </div>
+        {#if duration === 'bot'}
+          <p
+            class="mt-1 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive"
+            data-testid="approval-ssh-sftp-bot-risk"
+          >
+            {t('ssh.approval.durations.botRisk')}
+          </p>
+        {/if}
+      {/if}
     {:else if approval.kind === 'ssh_sftp'}
-      <!-- P0 只预留：core 不产生 ssh_sftp 卡（P1 SFTP 才启用）。未知 payload 也
-           不退回通用卡片，避免让人误以为是本机命令。 -->
+      <!-- payload 契约漂移 / 旧卡：不退回通用卡片，避免让人误以为是本机文件操作。 -->
       <p
         class="rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300"
         data-testid="approval-ssh-sftp-pending"

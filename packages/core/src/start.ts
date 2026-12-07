@@ -258,6 +258,7 @@ import { SshHostsService } from './domain/ssh-hosts.js';
 import { SshBroker } from './ssh/broker.js';
 import { SshExecService } from './ssh/exec-service.js';
 import { isSshFenceActive, SSH_OPS_PLUGIN_ID } from './ssh/fence.js';
+import { SshSftpService } from './ssh/sftp-service.js';
 import { SshHostGrants } from './ssh/grants.js';
 import { SshKnownHostsService } from './ssh/known-hosts.js';
 import { sshRoutineGate } from './ssh/routine-gate.js';
@@ -814,6 +815,12 @@ export interface CoreServices {
    * 生命周期；headless / team / 未启用 sshOps 恒 null（`ssh_*` 工具不注册）。
    */
   sshExec: SshExecService | null;
+  /**
+   * D152 SFTP 服务（Phase 5B）：`ssh_sftp_list`（只读免审批）/ `ssh_sftp_read` /
+   * `ssh_sftp_write`（审批 + `sftp_read` / `sftp_write` grant）。与 `sshExec` 同
+   * 生命周期；headless / team / 未启用 sshOps 恒 null（SFTP 工具不注册）。
+   */
+  sshSftp: SshSftpService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
   handover: HandoverHost | null;
   /**
@@ -1222,6 +1229,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     sshKnownHosts: null,
     sshHostGrants: null,
     sshExec: null,
+    sshSftp: null,
     handover: null,
     settingsCatalog: null,
     scheduler: null,
@@ -3348,8 +3356,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ssh: () => {
         const hosts = services.sshHosts;
         const exec = services.sshExec;
-        return hosts !== null && exec !== null
-          ? { hosts, exec, pluginActive: sshPluginActiveFor }
+        const sftp = services.sshSftp;
+        return hosts !== null && exec !== null && sftp !== null
+          ? { hosts, exec, sftp, pluginActive: sshPluginActiveFor }
           : undefined;
       },
       handover: handoverFacade,
@@ -3765,10 +3774,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // D152 Phase 4A：ssh-ops 停用 / 卸载 → 撤销全部 SSH 能力（断会话、撤 grants、
       // 取消待决审批、发 plugin_disabled 撤销事件）。卸载时钩子在实例 teardown 之前
       // 运行（主机 / 绑定行还在），teardown 随后软删主机。
+      // D152 5A 复审 P1：同一插件的 A 被 B 当跳板时，teardown 的删除拦截会让**卸载**
+      // 半途失败、留下 live 主机 / secrets。只在卸载时清掉本插件主机涉及的跳板边；
+      // 停用保留链（主机 / 绑定本就保留，重新启用后链仍可用）。卸载时主机随后全部
+      // 软删，链也不会以孤儿形式留存。
       plugins.attachPluginRemovalHook(async (pluginId, change) => {
         if (pluginId !== SSH_OPS_PLUGIN_ID) return;
         if (change !== 'disabled' && change !== 'uninstalled') return;
         await sshHosts.revokeAllForPluginDisabled();
+        if (change === 'uninstalled') await sshHosts.clearJumpEdgesForPlugin(pluginId);
       });
       // D152 Phase 3B：远程执行的唯一入口（网关 → 工具层 → 本服务 → broker）。校验 /
       // 污点 / 例行门 / grant / 审批 / 决策后复检 / 脱敏 / 审计都收在这里；插件生效
@@ -3793,11 +3807,32 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         },
         taint,
       });
+      // D152 Phase 5B：SFTP。与 exec 同一授权门 / 污点 / grant / 决策后复检；区别是
+      // 下载只写 workspace 的 `.ssh-transfers`、上传只接受 workspace 内的普通文件。
+      const sshSftp = new SshSftpService({
+        hosts: sshHosts,
+        grants: sshHostGrants,
+        approvals,
+        broker: sshBroker,
+        secrets,
+        audit,
+        clock,
+        logger,
+        bots,
+        sshPluginActive: sshPluginActiveFor,
+        networkPolicyOf: async (botId) => {
+          const bot = await bots.get(botId);
+          return bot?.profile.runtime.network_policy ?? 'none';
+        },
+        taint,
+        workspacePath: (identity) => gateway.workspacePath(identity),
+      });
       services.sshHosts = sshHosts;
       services.sshKnownHosts = sshKnownHosts;
       services.sshBroker = sshBroker;
       services.sshHostGrants = sshHostGrants;
       services.sshExec = sshExec;
+      services.sshSftp = sshSftp;
     } else {
       pluginInstances.registerMaterializer('ssh-host', createDisabledSshMaterializer());
     }

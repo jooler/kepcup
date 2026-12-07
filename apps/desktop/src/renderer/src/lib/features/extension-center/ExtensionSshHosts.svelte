@@ -4,6 +4,7 @@
   import { toast } from 'svelte-sonner';
   import {
     AppError,
+    SSH_MAX_JUMP_DEPTH,
     type PluginFieldSummary,
     type PluginInstanceSummary,
     type SshGrantSummary,
@@ -42,8 +43,12 @@
     sshHostFormFieldTextKeys,
     sshHostsForPlugin,
     sshHostUpdatePayload,
+    sshJumpCandidates,
+    sshJumpChainText,
     toggleClearSensitiveKey,
+    toggleSshJumpHost,
     validateSshHostForm,
+    validateSshJumpSelection,
   } from './ssh-host-form';
   import {
     sshAuthFailedTextKey,
@@ -120,6 +125,15 @@
   let grantsError = $state<string | null>(null);
   let revokingGrantId = $state<string | null>(null);
 
+  // 跳板链（Phase 5A）：`ssh.hosts.listJumps` 回读 + 编辑页多选。链按连接顺序
+  // 保存；列表行展示 label / user@host:port。未验证主机不能选（fail closed）。
+  let jumpChains = $state<Record<string, string[]>>({});
+  let jumpHostIds = $state<string[]>([]);
+  let jumpsLoading = $state(false);
+  let jumpsError = $state<string | null>(null);
+  let jumpFormError = $state('');
+  let jumpsSeq = 0;
+
   // 序号用于丢弃过期响应：切换 host / 重新测试时旧请求的结果不再落地。
   let stateEpoch = 0;
   let reloadSeq = 0;
@@ -138,6 +152,10 @@
   const testView = $derived(testResult === null ? null : sshTestView(testResult));
   const testBusy = $derived(testing || trusting || replacing);
   const editHost = $derived(view === 'edit' && editTarget !== null ? hostOf(editTarget.id) : null);
+  /** 已选中但不在当前库存里的跳板 id（已删除 / 别的插件）：必须仍能移除。 */
+  const unknownJumpIds = $derived(
+    jumpHostIds.filter((hostId) => !hosts.some((host) => host.id === hostId)),
+  );
 
   /** core 内置字段的标题 / 说明是核心派生中文；表单按 key 映射成当前语言。 */
   const localizedFields = $derived.by(() =>
@@ -180,6 +198,7 @@
       );
       loadError = null;
       loadErrorCode = null;
+      await loadJumpChains(hosts, seq);
     } catch (error) {
       if (seq !== reloadSeq) return;
       loadError = explain(error);
@@ -187,6 +206,33 @@
     } finally {
       if (seq === reloadSeq) loading = false;
     }
+  }
+
+  /**
+   * 回读每台主机的跳板链（Phase 5A）。逐主机兜底（allSettled）：一台读取失败
+   * 不清空其它主机，也不遮蔽主机列表；失败主机保留旧值 / 空链，编辑页仍会显示
+   * 错误并由 core 在保存时再校验。
+   */
+  async function loadJumpChains(targets: SshHostSummary[], seq: number): Promise<void> {
+    jumpsError = null;
+    const results = await Promise.allSettled(
+      targets.map(async (host) => {
+        const result = (await core.call('ssh.hosts.listJumps', {
+          hostId: host.id,
+        })) as { hostIds: string[] };
+        return [host.id, result.hostIds] as const;
+      }),
+    );
+    if (seq !== reloadSeq) return;
+    const next: Record<string, string[]> = { ...jumpChains };
+    let failed = 0;
+    for (const [index, result] of results.entries()) {
+      const host = targets[index]!;
+      if (result.status === 'fulfilled') next[host.id] = result.value[1];
+      else failed += 1;
+    }
+    jumpChains = next;
+    if (failed > 0) jumpsError = t('ssh.jumps.partialLoadFailed', { count: failed });
   }
 
   onMount(() => {
@@ -229,6 +275,61 @@
     pinnedKeys = [];
     pinnedError = null;
     pinnedLoading = false;
+  }
+
+  // --- 跳板链（Phase 5A，`ssh.hosts.listJumps` / `setJumps`） ---------------------
+
+  function resetJumps(): void {
+    jumpsSeq += 1;
+    jumpHostIds = [];
+    jumpFormError = '';
+    jumpsLoading = false;
+  }
+
+  async function loadJumpsFor(hostId: string): Promise<void> {
+    const seq = ++jumpsSeq;
+    jumpsLoading = true;
+    jumpsError = null;
+    try {
+      const result = (await core.call('ssh.hosts.listJumps', {
+        hostId,
+      })) as { hostIds: string[] };
+      if (seq !== jumpsSeq) return;
+      jumpHostIds = result.hostIds;
+      jumpChains = { ...jumpChains, [hostId]: result.hostIds };
+    } catch (error) {
+      if (seq !== jumpsSeq) return;
+      jumpsError = explain(error);
+    } finally {
+      if (seq === jumpsSeq) jumpsLoading = false;
+    }
+  }
+
+  /** 勾选 / 取消一个跳板；链按勾选顺序保存（position 0 = 最近的一跳）。 */
+  function toggleJump(hostId: string, selected: boolean): void {
+    jumpFormError = '';
+    jumpHostIds = toggleSshJumpHost(jumpHostIds, hostId, selected);
+  }
+
+  /**
+   * 保存跳板链（编辑页，随主机表单一起提交）。未改动则不发请求；失败只提示、
+   * 不回滚主机字段（两段写入，setJumps 出错时主机编辑已生效）。
+   */
+  async function saveJumpsIfChanged(host: SshHostSummary): Promise<void> {
+    const current = jumpChains[host.id] ?? [];
+    const next = jumpHostIds;
+    if (
+      current.length === next.length &&
+      current.every((hostId, index) => hostId === next[index])
+    ) {
+      return;
+    }
+    const errorKey = validateSshJumpSelection(next, hosts, host.id);
+    if (errorKey !== null) {
+      throw new Error(t(errorKey, { max: SSH_MAX_JUMP_DEPTH }));
+    }
+    await core.call('ssh.hosts.setJumps', { hostId: host.id, jumpHostIds: next });
+    jumpChains = { ...jumpChains, [host.id]: [...next] };
   }
 
   // --- 持续授权（Phase 3C，`ssh.grants.list` / `revoke`） -------------------------
@@ -427,6 +528,7 @@
     resetTestState();
     resetPinnedKeys();
     resetGrants();
+    resetJumps();
     view = 'add';
   }
 
@@ -437,11 +539,15 @@
     values = initialSshHostValues(host);
     clearSecrets = [];
     formError = '';
-    // 切换 host：旧测试结果 / 已信任密钥 / 授权列表不再展示，重新拉取当前 host 的数据。
+    // 切换 host：旧测试结果 / 已信任密钥 / 授权列表 / 跳板链不再展示，重新拉取。
     resetTestState();
     resetPinnedKeys();
     resetGrants();
+    resetJumps();
     if (host !== null) {
+      const chain = jumpChains[host.id];
+      if (chain !== undefined) jumpHostIds = [...chain];
+      else void loadJumpsFor(host.id);
       void loadPinnedKeys(host.id);
       void loadGrants(host.id);
     }
@@ -455,6 +561,7 @@
     resetTestState();
     resetPinnedKeys();
     resetGrants();
+    resetJumps();
   }
 
   /** 清除 / 撤销：加入或移出 `clearSecrets`；标记清除时同时清空输入框。 */
@@ -479,10 +586,27 @@
     // 与按钮 disabled 双保险：程序化 / 隐式提交也不能在插件未装载、停用或测试 / 信任中写入。
     if (plugin === null || !plugin.enabled || testBusy) return;
     formError = '';
+    jumpFormError = '';
     const errorKey = validateSshHostForm(values, storedKeys, clearSecrets);
     if (errorKey !== null) {
       formError = t(errorKey);
       return;
+    }
+    const targetHost = editTarget === null ? null : hostOf(editTarget.id);
+    // 链有改动时先做客户端校验（深度 / 未验证 / 当前主机），避免主机字段已写入
+    // 才发现跳板链不合法。core 仍做权威校验（live / DFS 环检测）。
+    if (targetHost !== null) {
+      const current = jumpChains[targetHost.id] ?? [];
+      const chainChanged =
+        current.length !== jumpHostIds.length ||
+        current.some((hostId, index) => hostId !== jumpHostIds[index]);
+      if (chainChanged) {
+        const jumpKey = validateSshJumpSelection(jumpHostIds, hosts, targetHost.id);
+        if (jumpKey !== null) {
+          jumpFormError = t(jumpKey, { max: SSH_MAX_JUMP_DEPTH });
+          return;
+        }
+      }
     }
     busy = true;
     try {
@@ -497,13 +621,17 @@
           'plugins.instances.update',
           sshHostUpdatePayload(editTarget.id, values, sensitiveKeys, clearSecrets),
         );
+        // 跳板链是独立表（§5.3）：主机字段保存成功后单独写；失败只提示，不回滚
+        // 已保存的主机字段（重试会再次尝试 setJumps）。
+        if (targetHost !== null) await saveJumpsIfChanged(targetHost);
         toast.success(t('ssh.list.updated'));
       }
       await reload();
-      // 主机身份 / 凭据可能已变化：之前的测试结果与密钥展示不能继续复用。
+      // 主机身份 / 凭据 / 跳板链可能已变化：之前的测试结果与密钥展示不能继续复用。
       resetTestState();
       resetPinnedKeys();
       resetGrants();
+      resetJumps();
       view = 'list';
       editTarget = null;
     } catch (error) {
@@ -778,6 +906,8 @@
           {#each sshInstances as instance (instance.id)}
             {@const host = hostOf(instance.id)}
             {@const facts = host === null ? null : sshHostListFacts(host)}
+            {@const jumpText =
+              host === null ? '' : sshJumpChainText(jumpChains[host.id] ?? [], hosts)}
             {@const status = host === null ? null : displayStatus(host)}
             {@const badge = status === null ? null : sshHostStatusBadge(status)}
             <li
@@ -796,6 +926,14 @@
                   <span class="block truncate text-xs text-muted-foreground">
                     {facts?.endpoint ?? '—'}
                   </span>
+                  {#if jumpText !== ''}
+                    <span
+                      class="block truncate text-[11px] text-muted-foreground"
+                      data-testid={`ssh-host-jumps-${instance.id}`}
+                    >
+                      {t('ssh.list.via', { chain: jumpText })}
+                    </span>
+                  {/if}
                 </button>
                 <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5 text-xs">
                   {#if facts !== null}
@@ -936,6 +1074,118 @@
       {/if}
 
       {#if view === 'edit' && editHost !== null}
+        <!-- D152 Phase 5A / §4.2 / §7.3：ProxyJump 链。按连接顺序选择跳板；
+             未选中且未验证的候选禁用（先去测试连接并信任指纹），已选中的未验证项
+             仍可取消。core 仍做权威校验：live / 深度 ≤4 / 环检测 / 嵌套链 / 删除拦截。 -->
+        <div class="space-y-2 rounded-xl border p-3" data-testid="ssh-jumps-section">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-medium">{t('ssh.jumps.title')}</h3>
+              <p class="text-xs text-muted-foreground">
+                {t('ssh.jumps.intro', { max: SSH_MAX_JUMP_DEPTH })}
+              </p>
+            </div>
+            {#if jumpHostIds.length > 0}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="h-7 px-2 text-xs"
+                disabled={busy || testBusy}
+                onclick={() => {
+                  jumpHostIds = [];
+                  jumpFormError = '';
+                }}
+                data-testid="ssh-jumps-clear"
+              >
+                {t('ssh.jumps.clear')}
+              </Button>
+            {/if}
+          </div>
+          {#if jumpsError !== null}
+            <p class="text-xs text-destructive" role="alert" data-testid="ssh-jumps-error">
+              {jumpsError}
+            </p>
+          {/if}
+          {#if jumpsLoading}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-jumps-loading">
+              {t('apps.catalog.loading')}
+            </p>
+          {:else if sshJumpCandidates(hosts, editHost.id, jumpHostIds).length === 0 && unknownJumpIds.length === 0}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-jumps-empty">
+              {t('ssh.jumps.empty')}
+            </p>
+          {:else}
+            <ul class="space-y-1.5">
+              {#each sshJumpCandidates(hosts, editHost.id, jumpHostIds) as candidate (candidate.hostId)}
+                <li>
+                  <label
+                    class="flex flex-wrap items-center gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-xs {candidate.disabled
+                      ? 'opacity-60'
+                      : ''}"
+                  >
+                    <input
+                      type="checkbox"
+                      class="size-3.5"
+                      checked={candidate.selected}
+                      disabled={candidate.disabled || busy || testBusy}
+                      onchange={(event) =>
+                        toggleJump(candidate.hostId, event.currentTarget.checked)}
+                      data-testid={`ssh-jump-${candidate.hostId}`}
+                    />
+                    <span class="font-medium">{candidate.label}</span>
+                    <span class="font-mono text-[11px] text-muted-foreground"
+                      >{candidate.endpoint}</span
+                    >
+                    {#if !candidate.verified}
+                      <Badge variant="outline">{t('ssh.jumps.unverified')}</Badge>
+                    {/if}
+                  </label>
+                </li>
+              {/each}
+              <!-- 链里引用了当前库存不存在的主机（已删除 / 其它插件）：显示占位，
+                   但必须能移除，否则保存永远被 core 的 live 校验拒绝。 -->
+              {#each unknownJumpIds as hostId (hostId)}
+                <li
+                  class="flex flex-wrap items-center gap-2 rounded-lg border border-dashed bg-background px-2.5 py-1.5 text-xs"
+                  data-testid={`ssh-jump-unknown-${hostId}`}
+                >
+                  <span class="font-mono text-[11px] break-all">{hostId}</span>
+                  <Badge variant="outline">{t('ssh.jumps.unknownHost')}</Badge>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    class="h-7 px-2 text-xs"
+                    disabled={busy || testBusy}
+                    onclick={() => toggleJump(hostId, false)}
+                  >
+                    {t('ssh.jumps.remove')}
+                  </Button>
+                </li>
+              {/each}
+            </ul>
+            {#if sshJumpCandidates(hosts, editHost.id, jumpHostIds).some((c) => !c.verified)}
+              <p
+                class="text-xs text-amber-600 dark:text-amber-400"
+                data-testid="ssh-jumps-unverified-hint"
+              >
+                {t('ssh.jumps.unverifiedHint')}
+              </p>
+            {/if}
+            {#if jumpHostIds.length > 0}
+              <p class="text-[11px] text-muted-foreground" data-testid="ssh-jumps-preview">
+                {t('ssh.list.via', { chain: sshJumpChainText(jumpHostIds, hosts) })}
+              </p>
+            {/if}
+            {#if jumpFormError !== ''}
+              <p class="text-xs text-destructive" role="alert" data-testid="ssh-jumps-form-error">
+                {jumpFormError}
+              </p>
+            {/if}
+          {/if}
+        </div>
+
         <div class="space-y-2 rounded-xl border p-3" data-testid="ssh-test-section">
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div>

@@ -8,7 +8,7 @@ import type {
   SshGrantSummary,
   SshHostTestOutput,
 } from '@kepcup/shared';
-import { TOOL_OUTPUT_MAX_CHARS } from '@kepcup/shared';
+import { SSH_MAX_JUMP_DEPTH, TOOL_OUTPUT_MAX_CHARS } from '@kepcup/shared';
 import {
   buildPluginFixture,
   createTestStack,
@@ -172,7 +172,9 @@ async function setup(): Promise<Harness> {
   };
 
   const newServer = async (): Promise<TestSshServer> => {
-    const server = await startTestSshServer({ password: PASSWORD });
+    // allowDirectTcpip lets a jump server tunnel the final host's connection
+    // (Phase 5A chain cases); servers without a chain never receive such requests.
+    const server = await startTestSshServer({ password: PASSWORD, allowDirectTcpip: true });
     serverList.push(server);
     return server;
   };
@@ -940,5 +942,92 @@ describe('SshExecService: failure audit and output budget', () => {
     );
     expect(result.stdout.length).toBeLessThan(bigStdout.length);
     expect(result.stderr.length).toBeLessThan(bigStderr.length);
+  });
+});
+
+describe('SshExecService: jump chains (D152 Phase 5A)', () => {
+  it('puts the chain in the approval payload and audits chainHostIds', async () => {
+    const harness = await setup();
+    const jumpHostId = await harness.addHost();
+    const jumpRow = await harness.core.services.sshHosts!.get(jumpHostId);
+    if (jumpRow === null) throw new Error('jump row missing');
+    await harness.core.services.sshHosts!.setJumps(harness.hostId, [jumpHostId]);
+
+    const running = execSsh(harness, { command: 'echo chained' });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload.chain).toEqual([
+      {
+        hostId: jumpHostId,
+        label: jumpRow.label,
+        host: jumpRow.host,
+        port: jumpRow.port,
+        username: jumpRow.username,
+      },
+    ]);
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+    expect(result.stdout).toBe('chained\n');
+    expect(harness.audits).toContainEqual(
+      expect.objectContaining({
+        action: 'ssh_exec',
+        detail: expect.objectContaining({ chainHostIds: [jumpHostId] }),
+      }),
+    );
+  });
+
+  it('rejects an untrusted jump host before creating a card', async () => {
+    const harness = await setup();
+    const unverifiedJump = await harness.addHost({ trust: false });
+    await harness.core.services.sshHosts!.setJumps(harness.hostId, [unverifiedJump]);
+
+    await expect(execSsh(harness, { command: 'echo nope' })).rejects.toMatchObject({
+      code: 'SSH_HOST_UNVERIFIED',
+    });
+    expect(await harness.approvalsOfKind()).toEqual([]);
+  });
+
+  it('fails with SSH_GRANT_INVALID when the chain changed while the card was pending', async () => {
+    const harness = await setup();
+    const jumpHostId = await harness.addHost();
+    const extraJump = await harness.addHost();
+    await harness.core.services.sshHosts!.setJumps(harness.hostId, [jumpHostId]);
+
+    const running = execSsh(harness, { command: 'echo raced' }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const approval = await harness.pendingApproval();
+    // Simulate a chain mutation that bypassed setJumps (no card cancel): the
+    // post-decision recheck still refuses to run on a different route.
+    rawMain(harness.core.services)
+      .prepare('insert into ssh_host_jumps (host_id, jump_host_id, position) values (?, ?, 1)')
+      .run(harness.hostId, extraJump);
+    await harness.decide(approval, true, 'once');
+
+    expect(await running).toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    // The command never ran on the target server.
+    const targetServer = harness.servers.find((server) =>
+      server.execLog.some((entry) => entry.command === 'echo raced'),
+    );
+    expect(targetServer).toBeUndefined();
+  });
+
+  it('rejects a corrupted over-depth chain before creating a card', async () => {
+    const harness = await setup();
+    const jumpIds: string[] = [];
+    for (let index = 0; index < SSH_MAX_JUMP_DEPTH + 1; index += 1) {
+      jumpIds.push(await harness.addHost());
+    }
+    const insert = rawMain(harness.core.services).prepare(
+      'insert into ssh_host_jumps (host_id, jump_host_id, position) values (?, ?, ?)',
+    );
+    for (const [position, jumpId] of jumpIds.entries()) {
+      insert.run(harness.hostId, jumpId, position);
+    }
+
+    await expect(execSsh(harness, { command: 'echo too-deep' })).rejects.toMatchObject({
+      code: 'SSH_JUMP_INVALID',
+    });
+    expect(await harness.approvalsOfKind()).toEqual([]);
   });
 });

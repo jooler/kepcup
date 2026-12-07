@@ -7,12 +7,16 @@ import {
   SSH_APPROVAL_DURATION_LABEL_KEYS,
   SSH_EXEC_APPROVAL_TITLE_KEY,
   SSH_SFTP_APPROVAL_TITLE_KEY,
+  formatSshFileSize,
   sshApprovalAddress,
   sshApprovalChoosesDuration,
   sshApprovalCommandView,
   sshApprovalDurationLabelKey,
   sshApprovalDurations,
   sshApprovalTitleKey,
+  sshSftpOperationLabelKey,
+  sshSftpOperationShortKey,
+  sshSftpOverwriteLabelKey,
 } from './approval-ssh';
 
 /** D152 Phase 3C `ssh_exec` 审批卡的纯展示逻辑（design 65 §9.1）。 */
@@ -69,6 +73,43 @@ describe('sshApprovalTitleKey', () => {
       expect(zhCN[key]).toBeTruthy();
       expect(enUS[key]).toBeTruthy();
     }
+  });
+});
+
+describe('ssh_sftp operation / size helpers', () => {
+  it('maps each operation to a distinct existing i18n key in both locales', () => {
+    const longKeys = [sshSftpOperationLabelKey('read'), sshSftpOperationLabelKey('write')];
+    const shortKeys = [sshSftpOperationShortKey('read'), sshSftpOperationShortKey('write')];
+    expect(new Set([...longKeys, ...shortKeys]).size).toBe(4);
+    for (const key of [...longKeys, ...shortKeys]) {
+      expect(zhCN[key]).toBeTruthy();
+      expect(enUS[key]).toBeTruthy();
+    }
+  });
+
+  it('distinguishes create-only from overwrite with existing i18n keys', () => {
+    const createKey = sshSftpOverwriteLabelKey(false);
+    const replaceKey = sshSftpOverwriteLabelKey(true);
+    expect(createKey).not.toBe(replaceKey);
+    for (const key of [createKey, replaceKey]) {
+      expect(zhCN[key]).toBeTruthy();
+      expect(enUS[key]).toBeTruthy();
+    }
+    expect(zhCN[createKey]).toContain('仅新建');
+    expect(zhCN[replaceKey]).toContain('覆盖');
+    expect(zhCN['ssh.approval.sftpOverwriteRisk']).toContain('原内容会丢失');
+    expect(enUS['ssh.approval.sftpOverwriteRisk']).toContain('contents are lost');
+  });
+
+  it('formats bytes without negative / nonsense values leaking into the card', () => {
+    expect(formatSshFileSize(0)).toBe('0 B');
+    expect(formatSshFileSize(17)).toBe('17 B');
+    expect(formatSshFileSize(1024)).toBe('1 KB');
+    expect(formatSshFileSize(1536)).toBe('2 KB');
+    expect(formatSshFileSize(32 * 1024 * 1024)).toBe('32 MB');
+    expect(formatSshFileSize(undefined)).toBe('');
+    expect(formatSshFileSize(Number.NaN)).toBe('');
+    expect(formatSshFileSize(-1)).toBe('');
   });
 });
 

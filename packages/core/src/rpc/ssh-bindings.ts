@@ -10,6 +10,8 @@ import {
   sshGrantsListOutputSchema,
   sshHostListKeysInputSchema,
   sshHostListKeysOutputSchema,
+  sshHostListJumpsInputSchema,
+  sshHostListJumpsOutputSchema,
   sshHostReplaceKeyInputSchema,
   sshHostSetJumpsInputSchema,
   sshHostTestInputSchema,
@@ -106,18 +108,25 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       sshHostListKeysOutputSchema,
       async (value) => ({ keys: await sshKnownHosts().list(value.hostId) }),
     ),
-    // P0 建了表但没有链：空数组是显式“清空”（幂等 ok），非空 fail closed。
-    // 先走 sshOps gate（disabled → SSH_UNSUPPORTED_HOST），再校验 host 仍 live。
+    // Phase 5A（P1 ProxyJump）：跳板链写入口。校验 / 环检测 / 深度 / 链变化
+    // 撤授权断会话都在 `SshHostsService.setJumps`；这里只做 sshOps gate。
     'ssh.hosts.setJumps': method(sshHostSetJumpsInputSchema, okOutputSchema, async (value) => {
-      const host = await sshHosts().get(value.hostId);
-      if (host === null) {
-        throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
-      }
-      if (value.jumpHostIds.length > 0) {
-        throw new AppError('SSH_JUMP_NOT_SUPPORTED', '当前版本不支持跳板链');
-      }
+      await sshHosts().setJumps(value.hostId, value.jumpHostIds);
       return { ok: true as const };
     }),
+    // 回读链（Phase 5A，shared 契约 `sshHostListJumps*`）：未知 / 已删除主机
+    // 返回 SSH_HOST_UNKNOWN。
+    'ssh.hosts.listJumps': method(
+      sshHostListJumpsInputSchema,
+      sshHostListJumpsOutputSchema,
+      async (value) => {
+        const host = await sshHosts().get(value.hostId);
+        if (host === null) {
+          throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
+        }
+        return { hostIds: await sshHosts().listJumps(host.id) };
+      },
+    ),
 
     // --- Bot ↔ 主机绑定（§4.3 / §9.6，Phase 3C） --------------------------------
     // 绑定只看 `ssh_host_bots`：项目叠加的插件启用不会自动绑定主机。写入是整集

@@ -41,6 +41,7 @@ import {
   AppError,
   SSH_COMMAND_MAX_CHARS,
   SSH_EXEC_MAX_TIMEOUT_MS,
+  SSH_MAX_JUMP_DEPTH,
   TOOL_OUTPUT_MAX_CHARS,
   sshExecApprovalPayloadSchema,
   type ApprovalDuration,
@@ -97,6 +98,25 @@ function normalizeGrantCwd(cwd: string | undefined): string {
 /** Who produced the approval that let this execution through. */
 export type SshExecApprovedBy = 'user' | 'grant';
 
+/**
+ * Did the jump chain stay exactly the one the card showed? Ids and connection
+ * identity fields must match in order; a label-only edit keeps the card valid
+ * (it does not change where the command runs).
+ */
+function sameJumpChain(a: readonly SshHostRow[], b: readonly SshHostRow[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((hop, index) => {
+    const other = b[index]!;
+    return (
+      hop.id === other.id &&
+      hop.host === other.host &&
+      hop.port === other.port &&
+      hop.username === other.username &&
+      hop.authMethod === other.authMethod
+    );
+  });
+}
+
 export interface SshExecInput {
   hostId: string;
   /** 原样执行的命令串（grant 的 action hash 来源；不做空白归一化）。 */
@@ -127,7 +147,7 @@ export interface SshExecOutput {
 }
 
 export interface SshExecServiceDeps {
-  hosts: Pick<SshHostsService, 'get' | 'isBound'>;
+  hosts: Pick<SshHostsService, 'get' | 'isBound' | 'listJumps'>;
   grants: Pick<SshHostGrants, 'find' | 'noteUsed' | 'create'>;
   approvals: Pick<ApprovalsService, 'request'>;
   broker: Pick<SshBroker, 'exec'>;
@@ -161,6 +181,8 @@ function safeMessageOf(code: string): string {
       return '主机密钥尚未验证，请先在扩展中心测试连接并信任指纹';
     case 'SSH_HOST_KEY_MISMATCH':
       return '主机密钥与已信任的指纹不一致，请先在扩展中心重新确认';
+    case 'SSH_JUMP_INVALID':
+      return '跳板链无效：跳板主机不存在、未验证或链路已变更';
     case 'SSH_NETWORK_DISABLED':
       return '该 Bot 的网络策略为「完全断网」，不能执行远程命令';
     case 'SSH_SECRET_IN_COMMAND':
@@ -258,6 +280,11 @@ export class SshExecService {
     this.#assertNoSecret(input.command);
     this.#assertNoSecret(reason);
 
+    // 3b. 跳板链（§7.3）：每一跳都必须 live + verified_at；跳板**不要求**绑定给
+    //     这个 Bot（授权只落在最终主机上），但未 pin 的跳板会让整链失败（broker
+    //     还会按每一跳自己的 known_hosts 校验）。链内容进审批卡与审计。
+    const chain = await this.#jumpChainOf(host.id);
+
     // 4. 命令快照：审批 payload / 审计用命令本身的 hash；grant 的 action hash 额外
     //    绑定 cwd（同命令不同目录不能命中同一条授权）。
     const commandSha256 = sha256Hex(input.command);
@@ -296,6 +323,7 @@ export class SshExecService {
       // 8. 审批卡（阻塞；30 分钟 TTL；`ssh_exec` ∈ NEVER_AUTO_DECIDED）。
       const payload = this.#approvalPayload({
         host,
+        chain,
         input,
         reason,
         commandSha256,
@@ -330,6 +358,7 @@ export class SshExecService {
       identity,
       botId,
       host,
+      chain,
       command: input.command,
       cwd: input.cwd,
       commandSha256,
@@ -367,6 +396,15 @@ export class SshExecService {
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        // 卡片 / 复检时的链（含每一跳的 host / port / username）：broker 在复用
+        // 会话与建连前后都与 DB 链比对，避免在等待批准 / 握手期间链被改写或跳板
+        // 被换地址后按旧路线执行（5A 复审 P1/P2）。
+        expectedChain: chain.map((hop) => ({
+          hostId: hop.id,
+          host: hop.host,
+          port: hop.port,
+          username: hop.username,
+        })),
       });
     } catch (error) {
       const stable = this.#stableError(error);
@@ -378,7 +416,7 @@ export class SshExecService {
         runId: identity.runId,
         command: this.#deps.secrets.redact(input.command).slice(0, SSH_COMMAND_MAX_CHARS),
         commandSha256,
-        chainHostIds: [],
+        chainHostIds: chain.map((hop) => hop.id),
         exitCode: null,
         signal: null,
         durationMs: this.#deps.clock.now() - startedAt,
@@ -419,7 +457,7 @@ export class SshExecService {
       runId: identity.runId,
       command: this.#deps.secrets.redact(input.command).slice(0, SSH_COMMAND_MAX_CHARS),
       commandSha256,
-      chainHostIds: [],
+      chainHostIds: chain.map((hop) => hop.id),
       exitCode: result.code,
       signal: result.signal,
       durationMs: result.durationMs,
@@ -447,6 +485,27 @@ export class SshExecService {
 
   // --- internals ------------------------------------------------------------------
 
+  /**
+   * Jump hosts of one final host in connection order (§7.3). Every hop must be
+   * live and `verified_at` non-null; the per-hop known-host pin is re-checked by
+   * the broker's verifier at connect time. Jump hosts do NOT need a Bot binding:
+   * the grant / approval is scoped to the final host + command.
+   */
+  async #jumpChainOf(hostId: string): Promise<SshHostRow[]> {
+    const jumpIds = await this.#deps.hosts.listJumps(hostId);
+    // Defence in depth for a corrupted DB: the approval payload schema also caps
+    // `chain` at SSH_MAX_JUMP_DEPTH (shared contract).
+    if (jumpIds.length > SSH_MAX_JUMP_DEPTH) throw sshError('SSH_JUMP_INVALID');
+    const chain: SshHostRow[] = [];
+    for (const jumpId of jumpIds) {
+      const jump = await this.#deps.hosts.get(jumpId);
+      if (jump === null) throw sshError('SSH_JUMP_INVALID');
+      if (jump.verifiedAt === null) throw sshError('SSH_HOST_UNVERIFIED');
+      chain.push(jump);
+    }
+    return chain;
+  }
+
   #durationsFor(tainted: boolean, routine: SshRoutineGateVerdict): ApprovalDuration[] {
     return !tainted && routine.eligible ? ['once', 'conversation', 'bot'] : ['once'];
   }
@@ -460,6 +519,8 @@ export class SshExecService {
 
   #approvalPayload(input: {
     host: SshHostRow;
+    /** Jump hosts in connection order (position 0 = first hop); final host excluded. */
+    chain: readonly SshHostRow[];
     input: SshExecInput;
     reason: string;
     commandSha256: string;
@@ -473,7 +534,13 @@ export class SshExecService {
       port: input.host.port,
       username: input.host.username,
       hostUpdatedAt: input.host.updatedAt,
-      chain: [],
+      chain: input.chain.map((hop) => ({
+        hostId: hop.id,
+        label: hop.label,
+        host: hop.host,
+        port: hop.port,
+        username: hop.username,
+      })),
       command: input.input.command,
       commandSha256: input.commandSha256,
       reason: input.reason,
@@ -495,12 +562,14 @@ export class SshExecService {
   /**
    * 决策后复检（§9.1）：Bot 仍 active、主机 live、`updated_at` 与身份字段未变、
    * 绑定仍在、插件仍生效、`verified_at` 仍非空、网络策略仍不是 `none`、未新增污点、
-   * 命令 / cwd 未变。任一失败 `SSH_GRANT_INVALID`。
+   * 命令 / cwd 未变、跳板链仍是卡片上展示的那一条且每一跳仍 live + verified。
+   * 任一失败 `SSH_GRANT_INVALID`。
    */
   async #assertStillAuthorized(input: {
     identity: RunIdentity;
     botId: string;
     host: SshHostRow;
+    chain: readonly SshHostRow[];
     command: string;
     cwd: string | undefined;
     commandSha256: string;
@@ -527,6 +596,13 @@ export class SshExecService {
       throw sshError('SSH_GRANT_INVALID');
     }
     if (fresh.verifiedAt === null) throw sshError('SSH_GRANT_INVALID');
+    // 跳板链变化同样是授权变化：卡片展示过的链路与实际要走的链路不同（或某跳被
+    // 删除 / 失去信任）时不能执行。`setJumps` 已撤销该主机的 grants，这里是卡片
+    // 等待期间的竞态兜底。
+    const chainAfter = await this.#jumpChainOf(host.id).catch(() => null);
+    if (chainAfter === null || !sameJumpChain(input.chain, chainAfter)) {
+      throw sshError('SSH_GRANT_INVALID');
+    }
     if (!(await this.#deps.hosts.isBound(botId, host.id))) throw sshError('SSH_GRANT_INVALID');
     if (!(await this.#deps.sshPluginActive(botId, identity.conversationId))) {
       throw sshError('SSH_GRANT_INVALID');

@@ -32,6 +32,18 @@ export interface SshProbeOutcome {
   errorCode?: string;
 }
 
+/**
+ * One expected jump hop: the identity fields that decide where the tunnel goes.
+ * Matching by id alone would let an edit of the jump's address / user slip past
+ * a live session or an in-flight handshake (`ssh_hosts.id` is stable).
+ */
+export interface SshExpectedChainHop {
+  hostId: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
 /** `SshBroker.exec` 的可选参数（Phase 3 的工具网关传入）。 */
 export interface SshExecOptions {
   /** 默认 `SSH_EXEC_DEFAULT_TIMEOUT_MS`，宿主钳到上限。 */
@@ -40,6 +52,15 @@ export interface SshExecOptions {
   cwd?: string;
   /** 运行取消（Phase 3 任务中断 / 用户取消）。 */
   signal?: AbortSignal;
+  /**
+   * D152 5A 复审 P1/P2: the jump chain (connection order, identities included)
+   * the approval / recheck was based on; empty = direct. The broker compares it
+   * against the current `ssh_host_jumps` rows — and the live session's own
+   * chain — before reusing or opening a connection, and refuses with
+   * `SSH_GRANT_INVALID` on any mismatch, so a chain rewritten (or a jump host
+   * re-addressed under the same id) mid-flight can never run on a stale route.
+   */
+  expectedChain?: readonly SshExpectedChainHop[];
 }
 
 /** 一次 exec 的成功结果（失败是稳定错误码的 `AppError`）。 */

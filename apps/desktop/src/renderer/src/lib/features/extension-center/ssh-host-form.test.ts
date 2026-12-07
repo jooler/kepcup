@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SshHostSummary } from '@kepcup/shared';
+import { SSH_MAX_JUMP_DEPTH, type SshHostSummary } from '@kepcup/shared';
 import {
   initialSshHostValues,
   sshHostAuthLabelKey,
@@ -10,9 +10,13 @@ import {
   sshHostsForPlugin,
   sshHostUpdatePayload,
   sshHostVerificationLabelKey,
+  sshJumpCandidates,
+  sshJumpChainText,
   stripEmptySensitiveValues,
   toggleClearSensitiveKey,
+  toggleSshJumpHost,
   validateSshHostForm,
+  validateSshJumpSelection,
 } from './ssh-host-form';
 
 /** 有效表单基线：新增初始值 + 四项身份字段 + 私钥。 */
@@ -106,7 +110,9 @@ describe('validateSshHostForm', () => {
     expect(validateSshHostForm(validValues({ host: 'host\nexample' }), none, noClear)).toBe(
       'ssh.form.error.hostWhitespace',
     );
-    expect(validateSshHostForm(validValues({ host: '  host.example  ' }), none, noClear)).toBeNull();
+    expect(
+      validateSshHostForm(validValues({ host: '  host.example  ' }), none, noClear),
+    ).toBeNull();
   });
 
   it('username 必填且不能包含 @', () => {
@@ -138,16 +144,18 @@ describe('validateSshHostForm', () => {
 
   it('default_shell 为空或以 / 开头', () => {
     expect(validateSshHostForm(validValues({ default_shell: '' }), none, noClear)).toBeNull();
-    expect(validateSshHostForm(validValues({ default_shell: '/bin/zsh' }), none, noClear)).toBeNull();
+    expect(
+      validateSshHostForm(validValues({ default_shell: '/bin/zsh' }), none, noClear),
+    ).toBeNull();
     expect(validateSshHostForm(validValues({ default_shell: 'bin/zsh' }), none, noClear)).toBe(
       'ssh.form.error.shellAbsolute',
     );
   });
 
   it('私钥认证：私钥有值，或已存且未被清除', () => {
-    expect(
-      validateSshHostForm(validValues({ private_key: '' }), none, noClear),
-    ).toBe('ssh.form.error.privateKeyRequired');
+    expect(validateSshHostForm(validValues({ private_key: '' }), none, noClear)).toBe(
+      'ssh.form.error.privateKeyRequired',
+    );
     expect(
       validateSshHostForm(validValues({ private_key: '' }), ['private_key'], noClear),
     ).toBeNull();
@@ -171,21 +179,13 @@ describe('validateSshHostForm', () => {
     });
     expect(validateSshHostForm(passwordValues, none, noClear)).toBeNull();
     expect(
-      validateSshHostForm(
-        { ...passwordValues, password: '' },
-        ['password'],
-        noClear,
-      ),
+      validateSshHostForm({ ...passwordValues, password: '' }, ['password'], noClear),
     ).toBeNull();
+    expect(validateSshHostForm({ ...passwordValues, password: '' }, none, noClear)).toBe(
+      'ssh.form.error.passwordRequired',
+    );
     expect(
-      validateSshHostForm({ ...passwordValues, password: '' }, none, noClear),
-    ).toBe('ssh.form.error.passwordRequired');
-    expect(
-      validateSshHostForm(
-        { ...passwordValues, password: '' },
-        ['password'],
-        ['password'],
-      ),
+      validateSshHostForm({ ...passwordValues, password: '' }, ['password'], ['password']),
     ).toBe('ssh.form.error.passwordRequired');
   });
 
@@ -321,18 +321,23 @@ describe('sshHostCreatePayload / sshHostUpdatePayload', () => {
   });
 
   it('update：clearSecrets 为空时字段不出现', () => {
-    const payload = sshHostUpdatePayload('pli_1', { label: 'web', private_key: '' }, sensitiveKeys, []);
+    const payload = sshHostUpdatePayload(
+      'pli_1',
+      { label: 'web', private_key: '' },
+      sensitiveKeys,
+      [],
+    );
     expect(payload).toEqual({ id: 'pli_1', values: { label: 'web' } });
     expect('clearSecrets' in payload).toBe(false);
   });
 
   it('update：显式非空时带上去重后的敏感键（过滤非敏感 / 未声明键）', () => {
-    const payload = sshHostUpdatePayload(
-      'pli_1',
-      { label: 'web' },
-      sensitiveKeys,
-      ['private_key', 'private_key', 'label', 'unknown'],
-    );
+    const payload = sshHostUpdatePayload('pli_1', { label: 'web' }, sensitiveKeys, [
+      'private_key',
+      'private_key',
+      'label',
+      'unknown',
+    ]);
     expect(payload).toEqual({
       id: 'pli_1',
       values: { label: 'web' },
@@ -381,5 +386,98 @@ describe('展示 helper', () => {
       expect(sshHostFormFieldTextKeys(key), key).not.toBeNull();
     }
     expect(sshHostFormFieldTextKeys('unknown')).toBeNull();
+  });
+});
+
+describe('jump chain helpers (D152 Phase 5A)', () => {
+  it('candidates exclude the current host and disable unverified hosts', () => {
+    const current = host({ id: 'ssh_current' });
+    const verified = host({
+      id: 'ssh_v',
+      label: 'verified',
+      username: 'ops',
+      port: 22,
+      verifiedAt: 10,
+    });
+    const unverified = host({ id: 'ssh_u', label: 'unverified', verifiedAt: null });
+    const candidates = sshJumpCandidates([current, verified, unverified], 'ssh_current', ['ssh_v']);
+    expect(candidates).toEqual([
+      {
+        hostId: 'ssh_v',
+        label: 'verified',
+        endpoint: 'ops@10.0.0.5:22',
+        verified: true,
+        selected: true,
+        disabled: false,
+      },
+      expect.objectContaining({
+        hostId: 'ssh_u',
+        verified: false,
+        selected: false,
+        disabled: true,
+      }),
+    ]);
+  });
+
+  it('an already selected unverified host stays removable (not disabled)', () => {
+    const unverified = host({ id: 'ssh_u', verifiedAt: null });
+    const [candidate] = sshJumpCandidates([unverified], 'ssh_current', ['ssh_u']);
+    expect(candidate).toMatchObject({ selected: true, verified: false, disabled: false });
+  });
+
+  it('toggle keeps first-selection order and de-duplicates', () => {
+    expect(toggleSshJumpHost([], 'a', true)).toEqual(['a']);
+    expect(toggleSshJumpHost(['a'], 'b', true)).toEqual(['a', 'b']);
+    expect(toggleSshJumpHost(['a', 'b'], 'a', true)).toEqual(['b', 'a']);
+    expect(toggleSshJumpHost(['a', 'b'], 'a', false)).toEqual(['b']);
+    expect(toggleSshJumpHost(['a'], 'a', false)).toEqual([]);
+  });
+
+  it('validation covers depth, self, unknown and unverified jumps', () => {
+    const hosts = Array.from({ length: SSH_MAX_JUMP_DEPTH + 1 }, (_, index) =>
+      host({ id: `ssh_${index}`, verifiedAt: 1 }),
+    );
+    expect(validateSshJumpSelection([], hosts, 'ssh_current')).toBeNull();
+    expect(
+      validateSshJumpSelection(
+        hosts.map((entry) => entry.id),
+        hosts,
+        'ssh_current',
+      ),
+    ).toBe('ssh.form.error.jumpDepth');
+    expect(validateSshJumpSelection(['ssh_current'], hosts, 'ssh_current')).toBe(
+      'ssh.form.error.jumpSelf',
+    );
+    expect(validateSshJumpSelection(['ssh_missing'], hosts, 'ssh_current')).toBe(
+      'ssh.form.error.jumpUnknown',
+    );
+    const unverified = host({ id: 'ssh_unverified', verifiedAt: null });
+    expect(validateSshJumpSelection([unverified.id], [...hosts, unverified], 'ssh_current')).toBe(
+      'ssh.form.error.jumpUnverified',
+    );
+    expect(validateSshJumpSelection([hosts[0]!.id], hosts, 'ssh_current')).toBeNull();
+  });
+
+  it('chain text renders label + user@host:port, falls back to the id, empty chain is empty', () => {
+    const a = host({
+      id: 'ssh_a',
+      label: '堡垒机',
+      username: 'ops',
+      host: '10.0.0.1',
+      port: 22,
+      verifiedAt: 1,
+    });
+    const b = host({
+      id: 'ssh_b',
+      label: '内网跳板',
+      username: 'deploy',
+      host: '10.0.0.2',
+      port: 2222,
+      verifiedAt: 1,
+    });
+    expect(sshJumpChainText(['ssh_a', 'ssh_missing', 'ssh_b'], [a, b])).toBe(
+      '堡垒机 (ops@10.0.0.1:22) → ssh_missing → 内网跳板 (deploy@10.0.0.2:2222)',
+    );
+    expect(sshJumpChainText([], [a, b])).toBe('');
   });
 });

@@ -137,6 +137,16 @@ async function trustPresentedKey(
   return key;
 }
 
+/** The hop identity an approval / recheck would hand to `broker.exec`. */
+async function expectedHop(
+  core: TestStack['core'],
+  hostId: string,
+): Promise<{ hostId: string; host: string; port: number; username: string }> {
+  const row = await core.services.sshHosts!.get(hostId);
+  if (row === null) throw new Error('host row missing');
+  return { hostId: row.id, host: row.host, port: row.port, username: row.username };
+}
+
 async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
   const started = Date.now();
   while (!predicate()) {
@@ -731,25 +741,267 @@ describe('ssh broker: secret invariants', () => {
   });
 });
 
+describe('ssh broker: ProxyJump chains (D152 Phase 5A)', () => {
+  it('connects through a jump host: per-hop trust, forwardOut and exec on the final host', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jump = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpHost = await createHost(core, jump, { label: '跳板机' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, jumpHost.hostId);
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpHost.hostId],
+    });
+
+    // Settings-page test follows the chain and authenticates on the final host.
+    const tested = await probe(core, finalHost.hostId);
+    expect(tested.status).toBe('ready');
+
+    const broker = core.services.sshBroker!;
+    const result = await broker.exec('bot_jump', finalHost.hostId, 'echo via-jump');
+    expect(result).toMatchObject({ stdout: 'via-jump\n', code: 0 });
+    // The command ran on the FINAL host; the jump only forwarded a TCP channel.
+    expect(final.execLog.map((entry) => entry.command)).toEqual(['echo via-jump']);
+    expect(jump.execLog).toEqual([]);
+    expect(jump.tcpipLog).toEqual(
+      expect.arrayContaining([expect.objectContaining({ destPort: final.port })]),
+    );
+    expect(await core.services.sshHosts!.listJumps(finalHost.hostId)).toEqual([jumpHost.hostId]);
+
+    // Re-trusting the JUMP host must also drop sessions that go THROUGH it
+    // (the old tunnel was authenticated under the old trust root).
+    await trustPresentedKey(core, jumpHost.hostId);
+    expect(core.services.sshBroker!.statusOf(finalHost.hostId)).toBe('disconnected');
+  });
+
+  it('fails before any authentication when the jump host is not trusted', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jump = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpHost = await createHost(core, jump, { label: '未信任跳板' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpHost.hostId],
+    });
+
+    await expect(
+      core.services.sshBroker!.exec('bot_jump_untrusted', finalHost.hostId, 'echo nope'),
+    ).rejects.toMatchObject({ code: 'SSH_HOST_UNVERIFIED' });
+    expect(jump.credentialAttempts).toBe(0);
+    expect(final.credentialAttempts).toBe(0);
+    expect(final.execLog).toEqual([]);
+
+    const tested = await probe(core, finalHost.hostId);
+    expect(tested.status).toBe('unverified');
+    expect(tested.errorCode).toBe('SSH_HOST_UNVERIFIED');
+    expect(tested.needsHostKey).toBe(false);
+  });
+
+  it('fails with SSH_HOST_KEY_MISMATCH on a re-keyed jump host and never touches the final host', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jump = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpHost = await createHost(core, jump, { label: '跳板机' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, jumpHost.hostId);
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpHost.hostId],
+    });
+    const auditSpy = vi.spyOn(core.services.domain!.audit, 'recordSystem');
+
+    // Same host:port, different host key: the jump's own pin no longer matches.
+    const jumpPort = jump.port;
+    await jump.close();
+    await newServer({ password: PASSWORD, port: jumpPort, allowDirectTcpip: true });
+
+    await expect(
+      core.services.sshBroker!.exec('bot_jump_mismatch', finalHost.hostId, 'echo nope'),
+    ).rejects.toMatchObject({ code: 'SSH_HOST_KEY_MISMATCH' });
+    expect(final.execLog).toEqual([]);
+    expect(final.credentialAttempts).toBe(0);
+    const failed = auditSpy.mock.calls.find((call) => call[0] === 'ssh_connect_failed');
+    expect(failed?.[1]).toMatchObject({ jumpHostId: jumpHost.hostId });
+  });
+
+  it('maps a vanished jump host to SSH_JUMP_INVALID', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jump = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpHost = await createHost(core, jump, { label: '跳板机' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpHost.hostId],
+    });
+    // Simulate a row that disappears behind the service's back (the delete API would
+    // refuse while referenced): soft delete the jump host without touching the edge.
+    rawMain(core.services)
+      .prepare('update ssh_hosts set deleted_at = ? where id = ?')
+      .run(core.services.clock.now(), jumpHost.hostId);
+
+    await expect(
+      core.services.sshBroker!.exec('bot_jump_gone', finalHost.hostId, 'echo nope'),
+    ).rejects.toMatchObject({ code: 'SSH_JUMP_INVALID' });
+    expect(final.execLog).toEqual([]);
+  });
+
+  it('a chain rewrite during a delayed handshake never executes on the old route', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jumpA = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const jumpB = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    // Delay the final host's auth decision so the rewrite lands mid-handshake.
+    const final = await newServer({ password: PASSWORD, authDelayMs: 400 });
+    const jumpAHost = await createHost(core, jumpA, { label: '跳板 A' });
+    const jumpBHost = await createHost(core, jumpB, { label: '跳板 B' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, jumpAHost.hostId);
+    await trustPresentedKey(core, jumpBHost.hostId);
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpAHost.hostId],
+    });
+
+    const attemptsBefore = final.credentialAttempts;
+    const broker = core.services.sshBroker!;
+    const expected = [await expectedHop(core, jumpAHost.hostId)];
+    const running = broker
+      .exec('bot_chain_race', finalHost.hostId, 'echo race', { expectedChain: expected })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await waitFor(() => final.credentialAttempts > attemptsBefore);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpBHost.hostId],
+    });
+
+    expect(await running).toMatchObject({ code: 'SSH_GRANT_INVALID' });
+  }, 60_000);
+
+  it('drops the session when an intermediate jump dies after ready', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jump = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpHost = await createHost(core, jump, { label: '跳板机' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, jumpHost.hostId);
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpHost.hostId],
+    });
+    const broker = core.services.sshBroker!;
+    await broker.exec('bot_jump_dies', finalHost.hostId, 'echo alive');
+    expect(broker.statusOf(finalHost.hostId)).toBe('ready');
+
+    // The jump server (and therefore the tunnel) goes away: the intermediate
+    // client's close handler must take the whole session down, not just log.
+    await jump.close();
+    await waitFor(() => broker.statusOf(finalHost.hostId) === 'disconnected');
+  }, 60_000);
+
+  it('never reuses a live session whose chain differs from the expected chain', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const jumpA = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const jumpB = await newServer({ password: PASSWORD, allowDirectTcpip: true });
+    const final = await newServer({ password: PASSWORD });
+    const jumpAHost = await createHost(core, jumpA, { label: '跳板 A' });
+    const jumpBHost = await createHost(core, jumpB, { label: '跳板 B' });
+    const finalHost = await createHost(core, final, { label: '目标机' });
+    await trustPresentedKey(core, jumpAHost.hostId);
+    await trustPresentedKey(core, jumpBHost.hostId);
+    await trustPresentedKey(core, finalHost.hostId);
+    await core.rpc.call('ssh.hosts.setJumps', {
+      hostId: finalHost.hostId,
+      jumpHostIds: [jumpAHost.hostId],
+    });
+
+    const broker = core.services.sshBroker!;
+    await broker.exec('bot_chain_reuse', finalHost.hostId, 'echo first', {
+      expectedChain: [await expectedHop(core, jumpAHost.hostId)],
+    });
+    expect(broker.statusOf(finalHost.hostId)).toBe('ready');
+
+    // Same jump id, changed connection identity (out-of-band, bypassing setJumps
+    // and its teardown): the expected chain (read from the DB) matches the DB but
+    // not the identity the live session was opened with.
+    rawMain(core.services)
+      .prepare('update ssh_hosts set username = ? where id = ?')
+      .run('renamed', jumpAHost.hostId);
+    await expect(
+      broker.exec('bot_chain_reuse', finalHost.hostId, 'echo second', {
+        expectedChain: [await expectedHop(core, jumpAHost.hostId)],
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    expect(final.execLog.map((entry) => entry.command)).toEqual(['echo first']);
+    expect(broker.statusOf(finalHost.hostId)).toBe('disconnected');
+
+    // Reconnect under the new identity, then rewrite the edge to B: the session
+    // is on A while the expected route is B.
+    const renamed = [await expectedHop(core, jumpAHost.hostId)];
+    await broker.exec('bot_chain_reuse', finalHost.hostId, 'echo second', {
+      expectedChain: renamed,
+    });
+    expect(broker.statusOf(finalHost.hostId)).toBe('ready');
+    rawMain(core.services)
+      .prepare('update ssh_host_jumps set jump_host_id = ? where host_id = ? and position = 0')
+      .run(jumpBHost.hostId, finalHost.hostId);
+    await expect(
+      broker.exec('bot_chain_reuse', finalHost.hostId, 'echo third', {
+        expectedChain: [await expectedHop(core, jumpBHost.hostId)],
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    expect(final.execLog.map((entry) => entry.command)).toEqual(['echo first', 'echo second']);
+    expect(broker.statusOf(finalHost.hostId)).toBe('disconnected');
+  }, 60_000);
+});
+
 describe('ssh host RPC gates', () => {
-  it('setJumps: enabled + empty is ok, non-empty is unsupported, unknown host is rejected', async () => {
+  it('setJumps / listJumps: validates ids and round-trips a live jump chain', async () => {
     const { core } = await setup();
     await install(core, await sshFixture());
     const server = await newServer({ password: PASSWORD });
     const { hostId } = await createHost(core, server);
+    const jumpHost = await createHost(core, await newServer({ password: PASSWORD }));
 
     await expect(
       core.rpc.call('ssh.hosts.setJumps', { hostId: 'ssh_missing', jumpHostIds: [] }),
     ).rejects.toMatchObject({ code: 'SSH_HOST_UNKNOWN' });
+    // Unknown / deleted jump ids are SSH_JUMP_INVALID (not "unsupported" anymore).
     await expect(
       core.rpc.call('ssh.hosts.setJumps', {
         hostId,
-        jumpHostIds: ['ssh_jump'],
+        jumpHostIds: ['ssh_jump_missing'],
       }),
-    ).rejects.toMatchObject({ code: 'SSH_JUMP_NOT_SUPPORTED' });
+    ).rejects.toMatchObject({ code: 'SSH_JUMP_INVALID' });
+    await expect(
+      core.rpc.call('ssh.hosts.setJumps', { hostId, jumpHostIds: [jumpHost.hostId] }),
+    ).resolves.toEqual({ ok: true });
+    await expect(core.rpc.call('ssh.hosts.listJumps', { hostId })).resolves.toEqual({
+      hostIds: [jumpHost.hostId],
+    });
     await expect(core.rpc.call('ssh.hosts.setJumps', { hostId, jumpHostIds: [] })).resolves.toEqual(
       { ok: true },
     );
+    await expect(core.rpc.call('ssh.hosts.listJumps', { hostId })).resolves.toEqual({
+      hostIds: [],
+    });
   });
 
   it('ssh ops disabled: test / trustKey / replaceKey / listKeys / setJumps fail closed', async () => {
@@ -771,5 +1023,8 @@ describe('ssh host RPC gates', () => {
     await expect(
       core.rpc.call('ssh.hosts.setJumps', { hostId, jumpHostIds: [] }),
     ).rejects.toMatchObject({ code: 'SSH_UNSUPPORTED_HOST' });
+    await expect(core.rpc.call('ssh.hosts.listJumps', { hostId })).rejects.toMatchObject({
+      code: 'SSH_UNSUPPORTED_HOST',
+    });
   });
 });
