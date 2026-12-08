@@ -233,7 +233,11 @@ interface Rig {
 }
 
 async function makeRig(
-  options: { warnings?: Array<{ fields: Record<string, unknown>; message: string }> } = {},
+  options: {
+    warnings?: Array<{ fields: Record<string, unknown>; message: string }>;
+    /** 假 MCPB 包内 manifest（summary 的 instanceLogin 从这里读）。 */
+    mcpbManifest?: unknown;
+  } = {},
 ): Promise<Rig> {
   const home = path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
@@ -277,6 +281,7 @@ async function makeRig(
     store,
     packager,
     projectors: [fakes.skill, fakes.mcp, fakes.connector, fakes.mail],
+    mcpb: { readManifest: async () => (options.mcpbManifest ?? null) as never },
     pluginsDir: paths.pluginsDir,
     pluginDataDir: paths.pluginDataDir,
     clock,
@@ -601,6 +606,58 @@ describe('PluginRegistry', () => {
     expect(
       (await rig.registry.list()).find((row) => row.id === 'io.github.tester/reg'),
     ).toBeUndefined();
+  });
+
+  it('summary：MCPB 包内的登录动作随清单透出（codeField 默认值补齐）', async () => {
+    const rig = await makeRig({
+      mcpbManifest: {
+        kepcup: {
+          instanceLogin: {
+            field: 'mobile',
+            sendCodeTool: 'send_login_code',
+            submitTool: 'login_with_code',
+            codeField: 'verification_code',
+            successText: '登录成功，请点击下方保存按钮，完成账号添加',
+          },
+        },
+      },
+    });
+    const built = await buildPluginFixture({
+      dir: path.join(root, `mcp-login-${Math.random().toString(36).slice(2, 8)}`),
+      manifest: {
+        id: 'io.github.tester/mcp-login',
+        instances: ['mcp'],
+        contributions: {
+          skills: [],
+          connectors: [],
+          mail: [],
+          mcp: [
+            {
+              kind: 'mcpb',
+              id: 'login',
+              file: 'mcp/login.mcpb',
+              instanceFields: [
+                { key: 'mobile', type: 'string', title: '登录手机号', required: true },
+              ],
+            },
+          ],
+        },
+      },
+      mcpb: [{ id: 'login' }],
+    });
+    await rig.registry.install(installArgs(built));
+    const summary = (await rig.registry.list()).find(
+      (row) => row.id === 'io.github.tester/mcp-login',
+    )!;
+    expect(summary.providesInstances).toEqual(['mcp']);
+    expect(summary.instanceLogin).toEqual({
+      field: 'mobile',
+      sendCodeTool: 'send_login_code',
+      submitTool: 'login_with_code',
+      codeField: 'verification_code',
+      successText: '登录成功，请点击下方保存按钮，完成账号添加',
+    });
+    await rig.registry.uninstall('io.github.tester/mcp-login');
   });
 
   it('第 2 项投影失败 → 按账本回滚、目录与行被清、重抛原错误', async () => {

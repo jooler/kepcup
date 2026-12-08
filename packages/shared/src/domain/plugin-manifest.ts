@@ -587,6 +587,33 @@ export function mcpHeaderFieldKey(header: PluginMcpHeaderTemplate): string {
   return header.key ?? header.name.toLowerCase();
 }
 
+/** MCP tool names a manifest may reference (MCP allows letters/digits/_/-/. after the first char). */
+export const PLUGIN_MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+/**
+ * 实例登录动作（MCPB 实例模版）：账号表单在保存前先登录时，宿主按这里的两个工具名
+ * **临时拉起该 MCPB** 并调用插件自己的发码 / 登录工具——凭据仍由插件保存，宿主不
+ * 接触 token。`field` 是触发登录的字段（必须是 bundle `user_config` 的键，如手机号），
+ * `codeField` 是登录工具的验证码参数名。
+ *
+ * 声明位置是 **MCPB 包内 `manifest.json` 的 `kepcup.instanceLogin`**（不是 plugin.json）：
+ * MCPB 清单解析是 looseObject，旧宿主会忽略这个块、照常安装（只是不渲染登录区），
+ * 新宿主读取它并渲染「发送验证码 → 验证码 → 登录」。
+ */
+export const pluginMcpInstanceLoginSchema = z.strictObject({
+  /** 触发登录的实例字段键（必须是该贡献 instanceFields 之一，如 `mobile`）。 */
+  field: z.string().regex(PLUGIN_FIELD_KEY_PATTERN),
+  /** 发送验证码的工具：无参数调用。 */
+  sendCodeTool: z.string().regex(PLUGIN_MCP_TOOL_NAME_PATTERN),
+  /** 登录工具：以 `{ [codeField]: code }` 调用。 */
+  submitTool: z.string().regex(PLUGIN_MCP_TOOL_NAME_PATTERN),
+  /** 登录工具的验证码参数名（缺省 `verification_code`）。 */
+  codeField: z.string().regex(PLUGIN_FIELD_KEY_PATTERN).default('verification_code'),
+  /** 登录成功提示（缺省用宿主文案；≤200 字，符合用户可见文案禁词）。 */
+  successText: z.string().min(1).max(200).optional(),
+});
+export type PluginMcpInstanceLogin = z.infer<typeof pluginMcpInstanceLoginSchema>;
+
 export const pluginMcpContributionSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('mcpb'),

@@ -3046,6 +3046,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         names: async () => secrets.names(),
       },
       instanceStore: pluginInstanceStore,
+      // MCPB 实例登录动作声明在包内 manifest 里：summary 投影读一次 zip（有缓存）。
+      mcpb,
       // P3：instanceCounts.mail 的口径是 mail_accounts 里的活跃账号（软删 / 无主不算）。
       mailInstanceCount: async (pluginId) =>
         (await mailService?.store.countActiveForPlugin(pluginId)) ?? 0,

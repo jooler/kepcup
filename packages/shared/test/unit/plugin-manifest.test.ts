@@ -20,6 +20,7 @@ import {
   pluginFieldSchema,
   pluginFieldSummaryOf,
   pluginFieldValueSchema,
+  pluginMcpInstanceLoginSchema,
   capabilityFactsOf,
   pluginIdSchema,
   pluginManifestSchema,
@@ -933,6 +934,81 @@ describe('mcp http template (P4-M2)', () => {
     const entry = manifest.contributions.mcp[0];
     if (entry.kind !== 'http') throw new Error('expected http');
     expect(entry.auth).toBe('none');
+  });
+});
+
+describe('mcpb instance login action (实例表单登录区)', () => {
+  it('pluginMcpInstanceLoginSchema：接受声明的工具并补 codeField 默认值', () => {
+    expect(
+      pluginMcpInstanceLoginSchema.parse({
+        field: 'mobile',
+        sendCodeTool: 'send_login_code',
+        submitTool: 'login_with_code',
+      }),
+    ).toEqual({
+      field: 'mobile',
+      sendCodeTool: 'send_login_code',
+      submitTool: 'login_with_code',
+      codeField: 'verification_code',
+    });
+    expect(
+      pluginMcpInstanceLoginSchema.parse({
+        field: 'mobile',
+        sendCodeTool: 'send_login_code',
+        submitTool: 'login_with_code',
+        codeField: 'code',
+        successText: '登录成功，请点击下方保存按钮，完成账号添加',
+      }).successText,
+    ).toBe('登录成功，请点击下方保存按钮，完成账号添加');
+  });
+
+  it('pluginMcpInstanceLoginSchema：拒绝未知键 / 非法工具名 / 超长文案', () => {
+    for (const value of [
+      { field: 'mobile', sendCodeTool: 'send_login_code', submitTool: 'login_with_code', extra: 1 },
+      { field: 'mobile', sendCodeTool: '', submitTool: 'login_with_code' },
+      { field: 'mobile', sendCodeTool: 'send login', submitTool: 'login_with_code' },
+      { field: 'bad field', sendCodeTool: 'send_login_code', submitTool: 'login_with_code' },
+      {
+        field: 'mobile',
+        sendCodeTool: 'send_login_code',
+        submitTool: 'login_with_code',
+        successText: 'x'.repeat(201),
+      },
+    ]) {
+      expect(pluginMcpInstanceLoginSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it('plugin.json 不接受 instanceLogin：声明住在 MCPB 包内 manifest，旧宿主才装得上', () => {
+    expect(
+      pluginManifestSchema.safeParse({
+        format_version: 1,
+        id: 'app.kepcup.example/login-x',
+        name: '手机号登录工具',
+        version: '1.0.0',
+        usage: '添加条目并登录后使用。',
+        instances: ['mcp'],
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'mcpb',
+              id: 'login',
+              file: 'mcp/login.mcpb',
+              instanceFields: [
+                { key: 'mobile', type: 'string', title: '登录手机号', required: true },
+              ],
+              instanceLogin: {
+                field: 'mobile',
+                sendCodeTool: 'send_login_code',
+                submitTool: 'login_with_code',
+              },
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
   });
 });
 

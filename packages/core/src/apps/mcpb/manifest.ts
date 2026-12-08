@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { AppError, type McpbUserConfigField, type McpbUserConfigValue } from '@kepcup/shared';
+import {
+  AppError,
+  pluginMcpInstanceLoginSchema,
+  type McpbUserConfigField,
+  type McpbUserConfigValue,
+  type PluginMcpInstanceLogin,
+} from '@kepcup/shared';
 
 /**
  * MCPB manifest v0.3 (https://github.com/modelcontextprotocol/mcpb): parsing,
@@ -60,6 +66,16 @@ const manifestSchema = z.looseObject({
     mcp_config: mcpConfigSchema.optional(),
   }),
   user_config: z.record(z.string(), userConfigFieldSchema).optional(),
+  /**
+   * KepCup 扩展（可选）：MCPB 规范之外的登录动作声明。清单整体是 looseObject，
+   * 旧宿主会忽略它、照常安装；新宿主读取后给实例表单加「发送验证码 → 验证码 → 登录」。
+   * `kepcup` 命名空间留给我们自己的扩展，避免与 MCPB 将来可能的标准键冲突。
+   */
+  kepcup: z
+    .looseObject({
+      instanceLogin: pluginMcpInstanceLoginSchema.optional(),
+    })
+    .optional(),
   compatibility: z
     .looseObject({
       platforms: z.array(z.string()).optional(),
@@ -107,6 +123,12 @@ export function parseMcpbManifest(input: unknown): McpbManifest {
       );
     }
   }
+  const login = manifest.kepcup?.instanceLogin;
+  if (login !== undefined && !Object.hasOwn(manifest.user_config ?? {}, login.field)) {
+    throw invalid(
+      `kepcup.instanceLogin.field 必须是 user_config 的键：${login.field}（未在 user_config 声明）`,
+    );
+  }
   const type = manifest.server.type;
   if (
     manifest.server.mcp_config === undefined &&
@@ -141,6 +163,11 @@ export function parseMcpbManifest(input: unknown): McpbManifest {
 
 export function manifestDisplayName(manifest: McpbManifest): string {
   return manifest.display_name ?? manifest.name;
+}
+
+/** 包内声明的实例登录动作（无则 undefined）。 */
+export function manifestInstanceLogin(manifest: McpbManifest): PluginMcpInstanceLogin | undefined {
+  return manifest.kepcup?.instanceLogin;
 }
 
 export function manifestFields(manifest: McpbManifest): McpbUserConfigField[] {

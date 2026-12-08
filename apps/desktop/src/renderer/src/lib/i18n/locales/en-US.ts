@@ -4007,6 +4007,13 @@ export const enUS = {
   'mcp.ownerOf': 'From plugin: {plugin}',
   'mcp.instanceFormNote':
     'A tool service of "{plugin}". Fields are declared by the plugin; credentials stay on this device.',
+  'mcp.loginSendCode': 'Send code',
+  'mcp.loginSending': 'Sending…',
+  'mcp.loginCodeLabel': 'Verification code',
+  'mcp.loginCodePlaceholder': 'SMS verification code',
+  'mcp.loginSubmit': 'Log in',
+  'mcp.loginVerifying': 'Signing in…',
+  'mcp.loginSuccess': 'Signed in. Click Save below to finish adding.',
   'mcp.pluginMissing':
     'The plugin does not exist or has been uninstalled — go back to the list and refresh.',
   'mcp.pluginDisabled':

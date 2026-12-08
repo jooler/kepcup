@@ -188,6 +188,20 @@ export const OAUTH_METADATA_MAX_BYTES = 64 * 1024;
 
 // --- MCP (D65, docs/design/23-mcp-and-subagent.md) -------------------------------
 
+/**
+ * 宿主「实例登录」临时进程标记（MCPB 包内 `kepcup.instanceLogin` 的配合约定）：
+ * 插件管理界面的登录动作拉起临时进程时由宿主注入 `=1`；普通实例进程不带它，
+ * 插件应据此只暴露内容工具、不暴露发码 / 登录工具（Bot 的工具面看不到登录）。
+ */
+export const PLUGIN_INSTANCE_LOGIN_ENV = 'KEPCUP_INSTANCE_LOGIN';
+
+/**
+ * 宿主支持「管理界面实例登录」的标记：实例的普通 MCPB 进程也会带 `=1`。插件据此
+ * 在普通进程里隐藏发码 / 登录工具（登录只能走管理界面）；没有这个标记的旧宿主上，
+ * 插件应继续暴露登录工具，让 Bot 仍能代登录。
+ */
+export const PLUGIN_INSTANCE_LOGIN_UI_ENV = 'KEPCUP_INSTANCE_LOGIN_UI';
+
 /** Single MCP tool call timeout (callTool). */
 export const MCP_CALL_TIMEOUT_MS = 60_000;
 /** MCP connect + tools/list budget for one (re)connect attempt. */

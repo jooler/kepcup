@@ -438,6 +438,18 @@ export class PluginInstanceService {
     return row === null ? null : { pluginId: row.pluginId, kind: row.kind };
   }
 
+  /**
+   * 读取实例已存敏感字段（D-实例登录动作：编辑场景表单不回传 secret，登录前用
+   * 已存值补齐）。只读；值不落日志、不进摘要。
+   */
+  async readStoredSecret(
+    pluginId: string,
+    instanceId: string,
+    key: string,
+  ): Promise<string | null> {
+    return await this.#deps.secrets.getValue(pluginInstanceSecretName(pluginId, instanceId, key));
+  }
+
   create(
     pluginId: string,
     values: Readonly<Record<string, PluginFieldValue>>,

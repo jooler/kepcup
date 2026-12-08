@@ -5,6 +5,7 @@ import {
   pluginFieldValueSchema,
   pluginIdSchema,
   pluginInstanceKindSchema,
+  pluginMcpInstanceLoginSchema,
   pluginVersionSchema,
 } from './plugin-manifest.js';
 import { imTransportSchema } from './im.js';
@@ -113,6 +114,11 @@ export const pluginSummarySchema = z.object({
    * for `providesInstances` kinds — same safe projection, no `default`.
    */
   instanceFields: z.array(pluginFieldSummarySchema),
+  /**
+   * MCPB 实例模版声明的登录动作（发码 / 登录工具名 + 成功文案）：实例表单据此渲染
+   * 「发送验证码 → 验证码 → 登录」。缺省 = 该插件没有登录动作。
+   */
+  instanceLogin: pluginMcpInstanceLoginSchema.optional(),
   /**
    * D105 P1: created instances per instantiable kind. P3 口径：mail 按
    * `mail_accounts` 的活跃账号统计（软删 / 无主不计）；mcp 仍按实例行数
@@ -377,6 +383,27 @@ export const pluginsInstancesCreateOutputSchema = z.object({
   instance: pluginInstanceSummarySchema,
 });
 export type PluginsInstancesCreateOutput = z.infer<typeof pluginsInstancesCreateOutputSchema>;
+
+/**
+ * `plugins.instances.login`（MCPB 实例登录动作）：宿主用表单里的**未保存**值
+ * 临时拉起该实例的 MCPB，调用清单声明的发码 / 登录工具。凭据由插件自己保存，
+ * 本 RPC 只回 `{ ok: true }`（错误走 AppError，文案来自插件工具）。
+ */
+export const pluginsInstancesLoginInputSchema = z
+  .object({
+    pluginId: pluginIdSchema,
+    /** 编辑已有条目时传：缺失的敏感字段从该实例的已存 secret 取。 */
+    instanceId: pluginInstanceIdSchema.optional(),
+    values: z.record(z.string(), pluginFieldValueSchema).default({}),
+    action: z.enum(['send-code', 'submit']),
+    /** `action: 'submit'` 必填：用户收到的短信验证码。 */
+    code: z.string().min(1).max(64).optional(),
+  })
+  .refine((input) => input.action !== 'submit' || (input.code ?? '').trim() !== '', {
+    message: '登录需要验证码',
+    path: ['code'],
+  });
+export type PluginsInstancesLoginInput = z.infer<typeof pluginsInstancesLoginInputSchema>;
 
 /**
  * `plugins.instances.update`: non-sensitive values MERGE over stored ones (unlike

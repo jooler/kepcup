@@ -419,10 +419,56 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
 - **远端 http**（`kind: "http"`）：`url` 必须公网 https、无认证。需要 OAuth 的远端请做成
   连接贡献。（固定 http 贡献声明 `auth: 'headers'` 的形状 schema 允许，但没有实例字段
   来源、不生效——需要认证头的远端一律做成下面的实例模版或连接贡献。）
-- **http 模版 / 实例**（P4-M2）：清单声明 `instances: ['mcp']` 时，http 贡献从「固定投影的
-  server」变成**实例供给规范**（与 mail 同语义，见 §4.4）——每个用户实例落一条自己的
-  streamable-http server，凭据由用户在实例表单粘贴（只进 secrets）。mcpb 贡献不支持
-  实例化（schema 拒绝）；http 模版至多一份（0 份 = 纯实例通用插件）。
+- **http / mcpb 模版 / 实例**（P4-M2）：清单声明 `instances: ['mcp']` 时，http 或 mcpb 贡献从
+  「固定投影的 server」变成**实例供给规范**（与 mail 同语义，见 §4.4）——每个用户实例落一条
+  自己的 server（http = streamable-http，凭据由用户在实例表单粘贴、只进 secrets；mcpb = 本地
+  stdio，`instanceFields` 必须镜像包内 `user_config` 的键）。模版至多一份（0 份 = 纯实例通用
+  插件）。
+
+  **mcpb 实例登录动作（可选，`kepcup.instanceLogin`）**：账号需要「先登录再保存」时声明两个
+  工具，宿主会在实例表单里渲染「发送验证码 → 验证码 → 登录」，并用**尚未保存的表单值**临时
+  拉起该 MCPB 调用这两个工具（凭据仍由插件自己保存，宿主不接触 token）。
+
+  声明写在 **MCPB 包内 `manifest.json`**（`mcp/manifest.json`）的顶层 `kepcup` 块里，而不是
+  `plugin.json`：MCPB 清单解析是 looseObject，**旧宿主会忽略它、照常安装**（只是不渲染登录区，
+  Bot 仍可用工具登录）；新宿主读取它并渲染登录表单。`plugin.json` 保持旧宿主可解析，无需抬
+  `engines.kepcup`。
+
+  ```json
+  // mcp/manifest.json（包内）
+  {
+    "manifest_version": "0.3",
+    "user_config": { "mobile": { "type": "string", "title": "登录手机号", "required": true } },
+    "kepcup": {
+      "instanceLogin": {
+        "field": "mobile",
+        "sendCodeTool": "send_login_code",
+        "submitTool": "login_with_code",
+        "codeField": "verification_code",
+        "successText": "登录成功，请点击下方保存按钮，完成账号添加"
+      }
+    }
+  }
+  ```
+
+  ```json
+  // plugin.json：实例字段照旧（登录声明不在这个文件里）
+  { "kind": "mcpb", "id": "login", "file": "mcp/login.mcpb",
+    "instanceFields": [{ "key": "mobile", "type": "string", "title": "登录手机号", "required": true }] }
+  ```
+
+  - `field` 必须是包内 `user_config` 的键（宿主按它注入环境，写错在安装时就报错）；
+    `sendCodeTool` 无参数调用，`submitTool` 以 `{ [codeField]: code }` 调用（`codeField` 缺省
+    `verification_code`）。
+  - **工具可见性约定**（建议照做）：宿主在普通实例进程里注入 `KEPCUP_INSTANCE_LOGIN_UI=1`
+    （表示「登录可以在管理界面完成」），在登录临时进程里额外注入 `KEPCUP_INSTANCE_LOGIN=1`。
+    插件在带 UI 标记时只暴露内容工具（Bot 看不到发码 / 登录工具）；只有登录临时进程暴露
+    登录工具。两个标记都没有的是旧宿主——此时应继续暴露登录工具，让 Bot 仍能代登录。
+  - 登录成功后由 `successText`（缺省用宿主文案）提示用户点保存；任一字段改动都会重置登录态。
+  - 编辑已有实例时，表单里没回填的敏感字段由宿主用该实例已存 secret 补齐；非敏感必填项
+    仍需在表单里填好才能发码。登录区只出现在桌面 / 本机端（团队控制台不渲染）。
+  - `kepcup` 块里的未知子键会被忽略（向前兼容）；工具名 / 字段名的长度与字符集在 schema
+    层校验。
 
   | 声明 | 形态 | 用户表单 |
   |---|---|---|

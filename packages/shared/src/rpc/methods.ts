@@ -290,6 +290,7 @@ import {
   pluginsInstancesUpdateInputSchema,
   pluginsInstancesUpdateOutputSchema,
   pluginsInstancesDeleteInputSchema,
+  pluginsInstancesLoginInputSchema,
   pluginsSetBotPluginsInputSchema,
   pluginsEnableForBotsInputSchema,
   pluginsListCapabilityEntriesOutputSchema,
@@ -4038,6 +4039,8 @@ export const rpcMethodSchemas = {
     input: pluginsInstancesUpdateInputSchema,
     output: pluginsInstancesUpdateOutputSchema,
   },
+  // MCPB 实例登录动作：发码 / 登录两步都走这条（宿主临时拉起该 MCPB 调插件工具）。
+  'plugins.instances.login': { input: pluginsInstancesLoginInputSchema, output: okOutput },
   'plugins.instances.delete': { input: pluginsInstancesDeleteInputSchema, output: okOutput },
   'plugins.setBotPlugins': { input: pluginsSetBotPluginsInputSchema, output: okOutput },
   'plugins.enableForBots': { input: pluginsEnableForBotsInputSchema, output: okOutput },
@@ -4540,6 +4543,7 @@ export const APP_METHODS = [
   'plugins.instances.list',
   'plugins.instances.create',
   'plugins.instances.update',
+  'plugins.instances.login',
   'plugins.instances.delete',
   'plugins.setBotPlugins',
   // D152：SSH 运维（主机 / host key / 跳板 / Bot 绑定 / 命令级授权）。

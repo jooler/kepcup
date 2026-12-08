@@ -294,6 +294,25 @@ export class McpbInstaller {
 
   // --- inspect -------------------------------------------------------------
 
+  /**
+   * Manifest-only read (no snapshot / hash / extract): summary projections call it to
+   * learn the bundle's `kepcup` extensions (e.g. the instance login action). Returns
+   * null for an unreadable / invalid bundle — callers treat it as "no extension".
+   */
+  async readManifest(filePath: string): Promise<McpbManifest | null> {
+    let zip: Awaited<ReturnType<typeof ZipArchive.open>> | null = null;
+    try {
+      zip = await ZipArchive.open(filePath);
+      const entry = zip.entries.find((candidate) => candidate.name === 'manifest.json');
+      if (entry === undefined || entry.size > MANIFEST_MAX_BYTES) return null;
+      return parseMcpbManifest((await zip.read(entry)).toString('utf8'));
+    } catch {
+      return null;
+    } finally {
+      await zip?.close();
+    }
+  }
+
   async inspect(filePath: string): Promise<McpbInspection> {
     return this.#withSnapshot(filePath, (snapshot) => this.#inspectSnapshot(snapshot));
   }
