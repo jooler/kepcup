@@ -7,6 +7,7 @@ import { buildResponseTools, type ResponseToolDeps } from '../../src/tools/index
 import {
   SSH_HOST_ID_PATTERN,
   buildSshTools,
+  createSshOutputProgress,
   formatSshHostsSection,
   sshHostLine,
   type SshToolFacade,
@@ -365,8 +366,59 @@ describe('ssh_exec', () => {
     expect(exec).toHaveBeenCalledWith(
       task,
       { hostId: 'ssh_h1', command: 'echo hello', reason: '打个招呼', timeoutMs: 5_000 },
-      { signal: controller.signal },
+      {
+        signal: controller.signal,
+        // Phase 5C: the status-line sink is always attached on the task surface.
+        onOutput: expect.any(Function),
+      },
     );
+  });
+
+  it('streams service output into the activity line without changing the tool result', async () => {
+    const harness = facade();
+    const exec = vi.fn(
+      async (
+        _identity: unknown,
+        _input: unknown,
+        options: { onOutput?: (chunk: string) => void } = {},
+      ) => {
+        options.onOutput?.('remote says hello\n');
+        options.onOutput?.('second line\n');
+        return {
+          stdout: 'hello\n',
+          stderr: '',
+          code: 0,
+          signal: null,
+          durationMs: 5,
+          truncated: false,
+          approvedBy: 'user' as const,
+          tainted: false,
+        };
+      },
+    );
+    const progress = vi.fn();
+    const tool = toolNamed(
+      buildSshTools({
+        identity: task,
+        ssh: { ...harness.ssh, exec: { exec } },
+        gateway: OPEN_GATEWAY,
+      }),
+      'ssh_exec',
+    );
+    const result = await tool.execute(
+      { host_id: 'ssh_h1', command: 'echo hello', reason: '流式执行' },
+      { ...ctx(), progress },
+    );
+
+    expect(result.ok).toBe(true);
+    // The first chunk flushes immediately; the second is batched inside 200 ms.
+    expect(progress).toHaveBeenCalledTimes(1);
+    const status = String(progress.mock.calls[0]?.[0] ?? '');
+    expect(status).toContain('远程输出：');
+    expect(status).toContain('remote says hello');
+    // Final tool content still comes from the collected / truncated result only.
+    expect(result.content).toContain('hello');
+    expect(result.content).not.toContain('second line');
   });
 
   it('maps stable error codes to the tool result', async () => {
@@ -600,5 +652,45 @@ describe('<ssh_hosts> section', () => {
     expect(line.includes('\u202e')).toBe(false);
     // A host that sanitizes to nothing never injects an empty address.
     expect(sshHostLine(hostSummary({ host: '\u200b', username: '\u200b' }))).toContain('?@?:22');
+  });
+});
+
+describe('createSshOutputProgress (D152 Phase 5C)', () => {
+  it('flushes the first chunk, batches within 200 ms, and forces a flush at 4 KiB', () => {
+    let now = 10_000;
+    const seen: string[] = [];
+    const push = createSshOutputProgress((text) => seen.push(text), () => now);
+
+    push('first\n');
+    expect(seen).toEqual(['远程输出：first']);
+
+    push('second\n');
+    now += 199;
+    push('third\n');
+    expect(seen).toHaveLength(1);
+
+    now += 1;
+    push('fourth\n');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toContain('second third fourth');
+
+    push('x'.repeat(4 * 1024));
+    expect(seen).toHaveLength(3);
+    expect(seen[2]).toMatch(/^远程输出：x+$/);
+  });
+
+  it('shows only the tail of large pending output and neutralizes control characters', () => {
+    const now = 10_000;
+    const seen: string[] = [];
+    const push = createSshOutputProgress((text) => seen.push(text), () => now);
+    push(`${'a'.repeat(300)}\u202eEND\n`);
+
+    expect(seen).toHaveLength(1);
+    const status = seen[0]!;
+    // Tail preview (200 chars) plus the fixed prefix; no bidi override survives.
+    expect(status.startsWith('远程输出：')).toBe(true);
+    expect(status.length).toBeLessThan(240);
+    expect(status).toContain('END');
+    expect(status.includes('\u202e')).toBe(false);
   });
 });

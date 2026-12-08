@@ -1,4 +1,9 @@
-import { SSH_MAX_JUMP_DEPTH, type SshHostSummary } from '@kepcup/shared';
+import {
+  SSH_MAX_JUMP_DEPTH,
+  sanitizeDisplayText,
+  type SshConfigCandidate,
+  type SshHostSummary,
+} from '@kepcup/shared';
 
 /**
  * 扩展中心 →「SSH 主机」表单的纯逻辑（D152 Phase 1B，65 号文档 §5.3）。
@@ -208,6 +213,71 @@ export function sshHostUpdatePayload(
   };
   if (cleared.length > 0) payload.clearSecrets = cleared;
   return payload;
+}
+
+// --- ssh_config import (D152 Phase 5C) ---------------------------------------
+
+/**
+ * Prefill the add-host form from one parsed `ssh_config` candidate.
+ *
+ * Only non-secret connection fields are taken over; authentication switches to
+ * `private_key` (the candidate carries no credential), and any private key already
+ * typed by the user is kept. A previously typed `password` is removed: it belongs to
+ * the old authentication method and must not be submitted and written to the secret
+ * store as an unused credential. `passphrase` stays (it pairs with the private key).
+ * `identityFileHint` is **not** put in `values` — it is a display-only hint
+ * (`sshConfigIdentityHint`); the file is never read or imported.
+ */
+export function applySshConfigCandidate(
+  values: Readonly<Record<string, unknown>>,
+  candidate: SshConfigCandidate,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {
+    ...values,
+    label: candidate.label,
+    host: candidate.host,
+    port: candidate.port,
+    username: candidate.username,
+    auth_method: 'private_key',
+  };
+  delete next.password;
+  return next;
+}
+
+/**
+ * `IdentityFile` hint for the form notice; null when the block had none. Sanitized
+ * for display (bidi / zero-width / control characters removed) even though the core
+ * parser already drops unsafe hints.
+ */
+export function sshConfigIdentityHint(candidate: SshConfigCandidate): string | null {
+  if (candidate.identityFileHint === undefined) return null;
+  const hint = sanitizeDisplayText(candidate.identityFileHint, 1024);
+  return hint.length > 0 ? hint : null;
+}
+
+/** Display-only projection of one import candidate (everything sanitized). */
+export interface SshConfigCandidateDisplay {
+  label: string;
+  endpoint: string;
+  identityFileHint: string | null;
+}
+
+/**
+ * Renders a candidate for the import list / confirmation text. Alias, host and
+ * username come from a local file and are treated as untrusted display text: control
+ * and bidi formatting characters are stripped before they reach the DOM.
+ */
+export function sshConfigCandidateDisplay(
+  candidate: SshConfigCandidate,
+): SshConfigCandidateDisplay {
+  const label = sanitizeDisplayText(candidate.label, 100);
+  const username = sanitizeDisplayText(candidate.username, 64);
+  const host = sanitizeDisplayText(candidate.host, 255);
+  return {
+    label,
+    endpoint: `${username.length > 0 ? username : '?'}@${host.length > 0 ? host : '?'}:${candidate.port}`,
+    identityFileHint: sshConfigIdentityHint(candidate),
+  };
 }
 
 // --- list / display helpers --------------------------------------------------

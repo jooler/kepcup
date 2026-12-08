@@ -53,6 +53,17 @@ export interface SshExecOptions {
   /** 运行取消（Phase 3 任务中断 / 用户取消）。 */
   signal?: AbortSignal;
   /**
+   * D152 Phase 5C：stdout / stderr 的实时片段（每个 data chunk 一次，原始文本）。
+   * **不改变**收集 / 输出上限 / 截断语义；回调抛错会被吞掉，绝不影响执行。
+   * broker 不做脱敏——唯一调用方 `SshExecService.exec` 先在回调里过
+   * `SecretsService.redact` 再转发给活动行（设计 §8.5 的顺序要求）。
+   *
+   * Best-effort（P2，已知限制）：redact 按 chunk 进行，本机已知 secret 若恰好跨
+   * chunk 边界可能短暂出现在活动行；回调必须同步（异步拒绝不会被等待 / 捕获）。
+   * 最终结果始终对整段输出 redact，以收集结果为准。
+   */
+  onOutput?: (chunk: string) => void;
+  /**
    * D152 5A 复审 P1/P2: the jump chain (connection order, identities included)
    * the approval / recheck was based on; empty = direct. The broker compares it
    * against the current `ssh_host_jumps` rows — and the live session's own

@@ -227,6 +227,49 @@ export const sshHostListJumpsOutputSchema = z.strictObject({
 });
 export type SshHostListJumpsOutput = z.infer<typeof sshHostListJumpsOutputSchema>;
 
+// --- ssh_config import (D152 Phase 5C, design §15 P1) -------------------------
+
+/**
+ * 输入文本上限 256 KiB。RPC 层在读取用户显式选择的路径后按字节再校验一次；
+ * 超限直接拒绝，不做截断解析（半份配置比没有更危险）。
+ */
+export const SSH_CONFIG_MAX_BYTES = 256 * 1024;
+/** 一次解析最多返回的候选数（防止超大 config 撑爆渲染层 / 选择列表）。 */
+export const SSH_CONFIG_MAX_CANDIDATES = 100;
+
+/**
+ * `ssh_config` 中一个可导入的 `Host` 块（只读解析，**不导入任何密钥**）。
+ *
+ * - `alias`：`Host` 后的别名（同时作为 `label`）；
+ * - `host` / `port` / `username`：填充添加表单；
+ * - `identityFileHint`：`IdentityFile` 原始字符串（`~` 不展开、不读取文件），只用于
+ *   在表单里提示用户「配置里原本指向哪个文件」；私钥仍要用户自己粘贴。
+ *
+ * 含 `ProxyCommand` / `ProxyJump` / `StrictHostKeyChecking` / `UserKnownHostsFile` /
+ * `Include` / `LocalCommand` / `PermitLocalCommand` / `RemoteCommand` 的块不会被导入；
+ * 通配 / 多别名 / `Match` 块也不会。
+ */
+export const sshConfigCandidateSchema = z.strictObject({
+  alias: z.string().min(1).max(100),
+  label: z.string().min(1).max(100),
+  host: z.string().min(1).max(255),
+  port: sshPortSchema,
+  username: z.string().min(1).max(64),
+  identityFileHint: z.string().min(1).max(1024).optional(),
+});
+export type SshConfigCandidate = z.infer<typeof sshConfigCandidateSchema>;
+
+/** 只读解析一个用户显式选择的 `ssh_config` 文件（桌面本地路径）。 */
+export const sshHostParseConfigInputSchema = z.strictObject({
+  path: z.string().min(1).max(4096),
+});
+export type SshHostParseConfigInput = z.infer<typeof sshHostParseConfigInputSchema>;
+
+export const sshHostParseConfigOutputSchema = z.strictObject({
+  candidates: z.array(sshConfigCandidateSchema).max(SSH_CONFIG_MAX_CANDIDATES),
+});
+export type SshHostParseConfigOutput = z.infer<typeof sshHostParseConfigOutputSchema>;
+
 // --- Bot ↔ host bindings (ssh_host_bots) -------------------------------------
 
 export const sshBotHostsListInputSchema = z.strictObject({ botId: sshBotIdSchema });

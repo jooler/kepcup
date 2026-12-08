@@ -7,6 +7,7 @@
     SSH_MAX_JUMP_DEPTH,
     type PluginFieldSummary,
     type PluginInstanceSummary,
+    type SshConfigCandidate,
     type SshGrantSummary,
     type SshHostKeySummary,
     type SshHostProbeKey,
@@ -36,7 +37,9 @@
   } from '$lib/components/ui/dialog';
   import PluginFieldForm from '$lib/features/plugins/PluginFieldForm.svelte';
   import {
+    applySshConfigCandidate,
     initialSshHostValues,
+    sshConfigCandidateDisplay,
     sshHostAuthLabelKey,
     sshHostCreatePayload,
     sshHostListFacts,
@@ -133,6 +136,16 @@
   let jumpsError = $state<string | null>(null);
   let jumpFormError = $state('');
   let jumpsSeq = 0;
+
+  // ssh_config 导入（D152 Phase 5C）：只在「添加主机」视图里出现。只读解析用户显式
+  // 选择的文件；IdentityFile 只作为提示展示，不读取文件内容、不预填密钥。
+  let importBusy = $state(false);
+  let importError = $state<string | null>(null);
+  let importCandidates = $state<SshConfigCandidate[]>([]);
+  let importPath = $state<string | null>(null);
+  let importedAlias = $state<string | null>(null);
+  let identityHint = $state<string | null>(null);
+  let importSeq = 0;
 
   // 序号用于丢弃过期响应：切换 host / 重新测试时旧请求的结果不再落地。
   let stateEpoch = 0;
@@ -505,6 +518,65 @@
     }
   }
 
+  // --- ssh_config 导入（Phase 5C，`ssh.hosts.parseConfig`） ----------------------
+
+  function resetImport(): void {
+    importSeq += 1;
+    importBusy = false;
+    importError = null;
+    importCandidates = [];
+    importPath = null;
+    importedAlias = null;
+    identityHint = null;
+  }
+
+  /**
+   * 只读解析用户显式选择的 `ssh_config`（桌面文件选择器 → RPC）。返回的是候选
+   * 列表，不写库存；用户选中后才预填表单。取消选择 / 无选择器时什么都不做。
+   */
+  async function importFromConfig(): Promise<void> {
+    if (importBusy || testBusy || busy) return;
+    let picked: string | null | undefined;
+    try {
+      picked = await window.kepcup?.platform?.selectFile?.([]);
+    } catch (error) {
+      importError = explain(error);
+      return;
+    }
+    if (picked === null || picked === undefined || picked === '') return;
+    const seq = ++importSeq;
+    importBusy = true;
+    importError = null;
+    importCandidates = [];
+    importPath = picked;
+    importedAlias = null;
+    identityHint = null;
+    try {
+      const result = (await core.call('ssh.hosts.parseConfig', {
+        path: picked,
+      })) as { candidates: SshConfigCandidate[] };
+      if (seq !== importSeq) return;
+      importCandidates = result.candidates;
+    } catch (error) {
+      if (seq !== importSeq) return;
+      importError = explain(error);
+    } finally {
+      if (seq === importSeq) importBusy = false;
+    }
+  }
+
+  /**
+   * 预填表单：只写 label / host / port / username，认证方式固定 private_key；
+   * `identityFileHint` 只作为提示展示（不读取、不展开、不写进表单值）。
+   */
+  function selectImportCandidate(candidate: SshConfigCandidate): void {
+    const display = sshConfigCandidateDisplay(candidate);
+    values = applySshConfigCandidate(values, candidate);
+    importedAlias = display.label;
+    identityHint = display.identityFileHint;
+    formError = '';
+  }
+
   // --- 主机列表 / 表单 -------------------------------------------------------------
 
   /**
@@ -529,6 +601,7 @@
     resetPinnedKeys();
     resetGrants();
     resetJumps();
+    resetImport();
     view = 'add';
   }
 
@@ -544,6 +617,7 @@
     resetPinnedKeys();
     resetGrants();
     resetJumps();
+    resetImport();
     if (host !== null) {
       const chain = jumpChains[host.id];
       if (chain !== undefined) jumpHostIds = [...chain];
@@ -562,6 +636,7 @@
     resetPinnedKeys();
     resetGrants();
     resetJumps();
+    resetImport();
   }
 
   /** 清除 / 撤销：加入或移出 `clearSecrets`；标记清除时同时清空输入框。 */
@@ -632,6 +707,7 @@
       resetPinnedKeys();
       resetGrants();
       resetJumps();
+      resetImport();
       view = 'list';
       editTarget = null;
     } catch (error) {
@@ -1015,6 +1091,94 @@
           <p class="mt-1 text-xs text-muted-foreground">{t('ssh.form.storedPlaceholder')}</p>
         {/if}
       </div>
+
+      {#if view === 'add' && window.kepcup?.platform?.selectFile !== undefined}
+        <!-- D152 Phase 5C / §15：只读解析用户显式选择的 ssh_config，预填表单。
+             只导入 host / port / username 与 IdentityFile 提示；不导入密钥、ProxyCommand、
+             ProxyJump、StrictHostKeyChecking、UserKnownHostsFile。用户仍要自己粘贴私钥。 -->
+        <div class="space-y-2 rounded-xl border p-3" data-testid="ssh-import-section">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0">
+              <h3 class="text-sm font-medium">{t('ssh.import.pickTitle')}</h3>
+              <p class="text-xs text-muted-foreground">{t('ssh.import.intro')}</p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={importBusy || testBusy || busy || plugin === null || !plugin.enabled}
+              onclick={() => void importFromConfig()}
+              data-testid="ssh-import-button"
+            >
+              {importBusy ? t('ssh.import.reading') : t('ssh.import.button')}
+            </Button>
+          </div>
+          {#if importPath !== null}
+            <p
+              class="font-mono text-[11px] break-all text-muted-foreground"
+              data-testid="ssh-import-path"
+            >
+              {importPath}
+            </p>
+          {/if}
+          {#if importError !== null}
+            <p class="text-xs text-destructive" role="alert" data-testid="ssh-import-error">
+              {t('ssh.import.loadFailed', { reason: importError })}
+            </p>
+          {:else if importBusy}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-import-loading">
+              {t('apps.catalog.loading')}
+            </p>
+          {:else if importPath !== null && importCandidates.length === 0}
+            <p class="text-xs text-muted-foreground" data-testid="ssh-import-empty">
+              {t('ssh.import.empty')}
+            </p>
+          {:else if importCandidates.length > 0}
+            <ul class="space-y-1.5" data-testid="ssh-import-list">
+              {#each importCandidates as candidate, index (`${candidate.alias}-${index}`)}
+                {@const display = sshConfigCandidateDisplay(candidate)}
+                <li>
+                  <button
+                    type="button"
+                    class="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-left text-xs hover:opacity-80 disabled:pointer-events-none disabled:opacity-50"
+                    disabled={busy || testBusy}
+                    onclick={() => selectImportCandidate(candidate)}
+                    data-testid={`ssh-import-candidate-${index}`}
+                  >
+                    <span class="min-w-0">
+                      <span class="block font-medium">{display.label.length > 0 ? display.label : '—'}</span>
+                      <span class="block font-mono text-[11px] text-muted-foreground"
+                        >{display.endpoint}</span
+                      >
+                      {#if display.identityFileHint !== null}
+                        <span
+                          class="block font-mono text-[11px] break-all text-muted-foreground"
+                          data-testid={`ssh-import-hint-${index}`}
+                          >{display.identityFileHint}</span
+                        >
+                      {/if}
+                    </span>
+                    <span class="shrink-0 text-muted-foreground">{t('ssh.import.select')}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if importedAlias !== null}
+            <p
+              class="text-xs text-emerald-600 dark:text-emerald-400"
+              data-testid="ssh-import-applied"
+            >
+              {t('ssh.import.applied', { alias: importedAlias })}
+            </p>
+            {#if identityHint !== null}
+              <p class="text-xs text-muted-foreground" data-testid="ssh-import-identity-hint">
+                {t('ssh.import.identityHint', { path: identityHint })}
+              </p>
+            {/if}
+          {/if}
+        </div>
+      {/if}
 
       {#if plugin === null}
         <p class="text-sm text-muted-foreground">{t('ssh.list.noPlugin')}</p>

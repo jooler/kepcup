@@ -1676,6 +1676,7 @@ export class SshBroker {
       const collect = (chunks: Buffer[], chunk: Buffer): void => {
         if (settled) return;
         chunks.push(chunk);
+        this.#emitOutput(options, chunk, () => settled);
         totalBytes += chunk.length;
         if (totalBytes >= SSH_OUTPUT_MAX_BYTES) {
           // Never put remote output into the error object: it is untrusted and may
@@ -1760,6 +1761,21 @@ export class SshBroker {
         finishError(new AppError('SSH_CONNECT_FAILED', safeMessageFor('SSH_CONNECT_FAILED')));
       }
     });
+  }
+
+  /**
+   * Phase 5C activity-line streaming: hand each raw chunk to the caller. The broker
+   * never redacts (it only has `secrets.getValue`); `SshExecService` wraps the callback
+   * with `SecretsService.redact`. A throwing / slow consumer must never break the
+   * command, so failures are swallowed and the callback is invoked synchronously only.
+   */
+  #emitOutput(options: SshExecOptions, chunk: Buffer, settled: () => boolean): void {
+    if (settled() || options.onOutput === undefined) return;
+    try {
+      options.onOutput(chunk.toString('utf8'));
+    } catch {
+      // Progress consumers are best-effort; the collected result is authoritative.
+    }
   }
 
   async #audit(action: string, detail: Record<string, unknown>): Promise<void> {

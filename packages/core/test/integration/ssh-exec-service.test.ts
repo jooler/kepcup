@@ -605,6 +605,52 @@ describe('SshExecService: pre-approval refusals', () => {
   });
 });
 
+describe('SshExecService: output streaming (D152 Phase 5C)', () => {
+  it('redacts every streamed chunk before the callback and keeps the final result unchanged', async () => {
+    const harness = await setup();
+    // `stderr-exit-7` emits "boom\n". Registering "boom" as a known secret lets us
+    // prove the activity-line chunks are redacted *before* they leave the service.
+    await harness.core.services.domain!.secrets.setValue('test:ssh-stream-secret', 'boom');
+
+    const chunks: string[] = [];
+    const running = harness.service.exec(
+      harness.identity,
+      { hostId: harness.hostId, command: 'stderr-exit-7', reason: '流式输出测试' },
+      { onOutput: (chunk) => chunks.push(chunk) },
+    );
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+
+    const streamed = chunks.join('');
+    expect(streamed.length).toBeGreaterThan(0);
+    expect(streamed).toContain('[REDACTED]');
+    expect(streamed).not.toContain('boom');
+    // Collected / truncation semantics are untouched: the final result is redacted
+    // and carries the real exit code.
+    expect(result.stderr).toBe('[REDACTED]\n');
+    expect(result.code).toBe(7);
+    expect(result.truncated).toBe(false);
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual(['stderr-exit-7']);
+  });
+
+  it('a throwing progress consumer never breaks execution', async () => {
+    const harness = await setup();
+    const running = harness.service.exec(
+      harness.identity,
+      { hostId: harness.hostId, command: 'echo tolerant', reason: '流式回调异常测试' },
+      {
+        onOutput: () => {
+          throw new Error('activity line failed');
+        },
+      },
+    );
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'once');
+    await expect(running).resolves.toMatchObject({ stdout: 'tolerant\n', code: 0 });
+  });
+});
+
 describe('orchestrator wiring', () => {
   it('start.ts assembles sshExec; a read-only task mounts ssh_hosts and gets <ssh_hosts>', async () => {
     const harness = await setup();

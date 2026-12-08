@@ -5131,6 +5131,18 @@ export const enUS = {
   'ssh.list.forbidden': 'This account is not allowed to manage SSH hosts.',
   'ssh.list.retry': 'Retry',
   'ssh.list.via': 'Via: {chain}',
+  'ssh.import.button': 'Import from ssh config',
+  'ssh.import.reading': 'Reading…',
+  'ssh.import.pickTitle': 'Import hosts',
+  'ssh.import.intro':
+    'Only the host address, port, username and the IdentityFile hint are read. Keys, ProxyCommand, ProxyJump, StrictHostKeyChecking and UserKnownHostsFile are never imported. You still paste the private key and test the connection yourself.',
+  'ssh.import.empty':
+    'This ssh_config has no concrete Host blocks to import (wildcard / Match blocks and blocks with ProxyCommand etc. are skipped).',
+  'ssh.import.loadFailed': 'Failed to parse ssh_config: {reason}',
+  'ssh.import.applied': 'Filled the form from "{alias}". Add the private key, then save and test the connection.',
+  'ssh.import.identityHint':
+    'The config points IdentityFile at {path} (hint only; the file was not read).',
+  'ssh.import.select': 'Fill form',
   'ssh.jumps.title': 'Jump chain',
   'ssh.jumps.intro':
     'Pick jump hosts in connection order (up to {max}; the final host is not counted). Every hop must be verified first.',

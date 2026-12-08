@@ -4833,6 +4833,17 @@ export const zhCN = {
   'ssh.list.forbidden': '当前账号没有管理 SSH 主机的权限。',
   'ssh.list.retry': '重试',
   'ssh.list.via': '跳板：{chain}',
+  'ssh.import.button': '从 ssh config 导入',
+  'ssh.import.reading': '正在读取…',
+  'ssh.import.pickTitle': '导入主机',
+  'ssh.import.intro':
+    '只读取主机地址 / 端口 / 用户名与 IdentityFile 提示；不会导入密钥、ProxyCommand、ProxyJump、StrictHostKeyChecking 或 UserKnownHostsFile。导入后仍需自己粘贴私钥并测试连接。',
+  'ssh.import.empty':
+    '这个 ssh_config 里没有可导入的具体 Host 块（通配 / Match / 含 ProxyCommand 等指令的块会被跳过）。',
+  'ssh.import.loadFailed': '解析 ssh_config 失败：{reason}',
+  'ssh.import.applied': '已把「{alias}」填入表单，请补上私钥后保存并测试连接。',
+  'ssh.import.identityHint': '配置中的 IdentityFile 为 {path}（仅提示，未读取该文件）。',
+  'ssh.import.select': '填入表单',
   'ssh.jumps.title': '跳板链',
   'ssh.jumps.intro':
     '按连接顺序选择跳板主机（最多 {max} 个，最终主机不计入）；每一跳都必须先验证主机密钥。',

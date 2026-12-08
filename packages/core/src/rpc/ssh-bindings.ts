@@ -1,7 +1,10 @@
+import type { Stats } from 'node:fs';
+import { lstat, open, type FileHandle } from 'node:fs/promises';
 import { z } from 'zod';
 import {
   AppError,
   okOutputSchema,
+  SSH_CONFIG_MAX_BYTES,
   sshBotHostsListInputSchema,
   sshBotHostsListOutputSchema,
   sshBotHostsSetInputSchema,
@@ -12,6 +15,8 @@ import {
   sshHostListKeysOutputSchema,
   sshHostListJumpsInputSchema,
   sshHostListJumpsOutputSchema,
+  sshHostParseConfigInputSchema,
+  sshHostParseConfigOutputSchema,
   sshHostReplaceKeyInputSchema,
   sshHostSetJumpsInputSchema,
   sshHostTestInputSchema,
@@ -20,6 +25,7 @@ import {
   sshHostsListOutputSchema,
 } from '@kepcup/shared';
 import type { CoreServices } from '../start.js';
+import { parseSshConfig } from '../ssh/import.js';
 import type { RpcMethodSpec } from './server.js';
 
 const voidInput = z.void();
@@ -30,6 +36,31 @@ function method<I extends z.ZodType, O extends z.ZodType>(
   handle: (value: z.infer<I>) => Promise<z.infer<O>>,
 ): RpcMethodSpec {
   return { input, output, handle: handle as (value: unknown) => Promise<unknown> };
+}
+
+/** `error.code` of an fs failure (Node errno string), without trusting the object. */
+function fsErrorCodeOf(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
+/** Maps read-only ssh_config import fs failures to stable AppError codes. */
+function parseConfigFsError(error: unknown): AppError {
+  switch (fsErrorCodeOf(error)) {
+    case 'ENOENT':
+    case 'ENOTDIR':
+      return new AppError('NOT_FOUND', 'ssh config 文件不存在');
+    case 'EACCES':
+    case 'EPERM':
+      return new AppError('INVALID_INPUT', '没有权限读取 ssh config 文件');
+    case 'EISDIR':
+      return new AppError('INVALID_INPUT', '选择的位置是目录，不是文件');
+    case 'ELOOP':
+      return new AppError('INVALID_INPUT', 'ssh config 是符号链接，请直接选择真实文件');
+    default:
+      return new AppError('INVALID_INPUT', '无法读取 ssh config 文件');
+  }
 }
 
 /**
@@ -125,6 +156,77 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
           throw new AppError('SSH_HOST_UNKNOWN', 'SSH 主机不存在或已删除');
         }
         return { hostIds: await sshHosts().listJumps(host.id) };
+      },
+    ),
+    // Phase 5C（P1 主机导入，§15）：只读解析用户显式选择的 `ssh_config`。只返回
+    // host / port / user / IdentityFile 提示——不读密钥文件、不导入 ProxyCommand /
+    // ProxyJump / StrictHostKeyChecking / UserKnownHostsFile 等改变信任 / 路由的指令。
+    // 输入 256 KiB 上限；审计只写路径、候选数与跳过数（不写内容 / IdentityFile 内容）。
+    // 文件读取：lstat 先拒绝符号链接 / 目录 / 非普通文件，open 后 fstat 再校验大小，
+    // 读后按真实字节数复核——避免 TOCTOU 下把超大 / 非普通文件读进来。
+    'ssh.hosts.parseConfig': method(
+      sshHostParseConfigInputSchema,
+      sshHostParseConfigOutputSchema,
+      async (value) => {
+        // sshOps gate first: headless / team fail closed before touching the disk.
+        sshHosts();
+        let linkStats: Stats;
+        try {
+          linkStats = await lstat(value.path);
+        } catch (error) {
+          throw parseConfigFsError(error);
+        }
+        if (linkStats.isSymbolicLink()) {
+          throw new AppError('INVALID_INPUT', 'ssh config 不能是符号链接，请直接选择真实文件');
+        }
+        if (!linkStats.isFile()) {
+          throw new AppError('INVALID_INPUT', '选择的位置不是普通文件');
+        }
+        let handle: FileHandle;
+        try {
+          handle = await open(value.path, 'r');
+        } catch (error) {
+          throw parseConfigFsError(error);
+        }
+        let text: string;
+        try {
+          const stats = await handle.stat();
+          if (!stats.isFile()) {
+            throw new AppError('INVALID_INPUT', '选择的位置不是普通文件');
+          }
+          if (stats.size > SSH_CONFIG_MAX_BYTES) {
+            throw new AppError(
+              'INVALID_INPUT',
+              `ssh config 超过 ${SSH_CONFIG_MAX_BYTES} 字节上限，未解析`,
+            );
+          }
+          text = await handle.readFile({ encoding: 'utf8' });
+        } catch (error) {
+          if (error instanceof AppError) throw error;
+          throw parseConfigFsError(error);
+        } finally {
+          await handle.close().catch(() => {
+            // Closing a read-only handle is best-effort; the read already finished.
+          });
+        }
+        // fstat 与 read 之间文件可能被替换 / 增长：按真实读到的字节再校验一次。
+        if (Buffer.byteLength(text, 'utf8') > SSH_CONFIG_MAX_BYTES) {
+          throw new AppError(
+            'INVALID_INPUT',
+            `ssh config 超过 ${SSH_CONFIG_MAX_BYTES} 字节上限，未解析`,
+          );
+        }
+        const parsed = parseSshConfig(text);
+        try {
+          await services.domain?.audit.recordSystem('ssh_config_import_parsed', {
+            path: value.path,
+            count: parsed.candidates.length,
+            ignored: parsed.ignoredHosts.length,
+          });
+        } catch {
+          // Audit failures never break a read-only parse.
+        }
+        return { candidates: parsed.candidates };
       },
     ),
 

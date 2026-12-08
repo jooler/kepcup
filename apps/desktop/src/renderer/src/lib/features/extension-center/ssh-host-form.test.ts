@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { SSH_MAX_JUMP_DEPTH, type SshHostSummary } from '@kepcup/shared';
 import {
+  containsUnsafeText,
+  SSH_MAX_JUMP_DEPTH,
+  type SshConfigCandidate,
+  type SshHostSummary,
+} from '@kepcup/shared';
+import {
+  applySshConfigCandidate,
   initialSshHostValues,
+  sshConfigCandidateDisplay,
+  sshConfigIdentityHint,
   sshHostAuthLabelKey,
   sshHostCreatePayload,
   sshHostEndpoint,
@@ -479,5 +487,70 @@ describe('jump chain helpers (D152 Phase 5A)', () => {
       '堡垒机 (ops@10.0.0.1:22) → ssh_missing → 内网跳板 (deploy@10.0.0.2:2222)',
     );
     expect(sshJumpChainText([], [a, b])).toBe('');
+  });
+});
+
+describe('ssh_config 导入预填（D152 Phase 5C）', () => {
+  const candidate: SshConfigCandidate = {
+    alias: 'prod',
+    label: 'prod',
+    host: 'prod.example.com',
+    port: 2222,
+    username: 'deploy',
+    identityFileHint: '~/.ssh/id_prod',
+  };
+
+  it('只写 label / host / port / username，认证方式固定私钥，保留用户已输入的私钥', () => {
+    const next = applySshConfigCandidate(
+      { private_key: '-----BEGIN OPENSSH PRIVATE KEY-----', tags: 'prod' },
+      candidate,
+    );
+    expect(next).toEqual({
+      private_key: '-----BEGIN OPENSSH PRIVATE KEY-----',
+      tags: 'prod',
+      label: 'prod',
+      host: 'prod.example.com',
+      port: 2222,
+      username: 'deploy',
+      auth_method: 'private_key',
+    });
+  });
+
+  it('IdentityFile 只作为提示，不写进表单值（更不读取文件内容）', () => {
+    const next = applySshConfigCandidate({}, candidate);
+    expect(Object.values(next)).not.toContain('~/.ssh/id_prod');
+    expect(JSON.stringify(next)).not.toContain('id_prod');
+    expect(sshConfigIdentityHint(candidate)).toBe('~/.ssh/id_prod');
+    expect(sshConfigIdentityHint({ ...candidate, identityFileHint: undefined })).toBeNull();
+  });
+
+  it('切到私钥认证时清掉 password，保留 private_key / passphrase', () => {
+    const next = applySshConfigCandidate(
+      {
+        password: 'old-password',
+        passphrase: 'key-passphrase',
+        private_key: '-----BEGIN OPENSSH PRIVATE KEY-----',
+      },
+      candidate,
+    );
+    expect(next).not.toHaveProperty('password');
+    expect(next.passphrase).toBe('key-passphrase');
+    expect(next.private_key).toBe('-----BEGIN OPENSSH PRIVATE KEY-----');
+    expect(next.auth_method).toBe('private_key');
+  });
+
+  it('展示投影清洗 alias / host / username / hint 的 bidi 与 C1 控制字符', () => {
+    const display = sshConfigCandidateDisplay({
+      ...candidate,
+      label: 'prod\u202e',
+      host: 'exa\u202emple.com',
+      username: 'dep\u0085loy',
+      identityFileHint: '~/.ssh/\u202eid_prod',
+    });
+    expect(containsUnsafeText(display.label)).toBe(false);
+    expect(containsUnsafeText(display.endpoint)).toBe(false);
+    expect(display.identityFileHint).not.toBeNull();
+    expect(containsUnsafeText(display.identityFileHint ?? '')).toBe(false);
+    expect(display.endpoint.endsWith(':2222')).toBe(true);
   });
 });

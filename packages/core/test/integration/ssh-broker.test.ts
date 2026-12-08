@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import ssh2 from 'ssh2';
 import {
   SSH_COMMAND_MAX_CHARS,
+  SSH_CONFIG_MAX_BYTES,
   SSH_MAX_SESSIONS,
   SSH_OUTPUT_MAX_BYTES,
   type PluginInstanceSummary,
@@ -346,6 +347,40 @@ describe('ssh broker: exec', () => {
     const cwd = await broker.exec('bot_exec', hostId, 'echo withcwd', { cwd: '/tmp' });
     expect(cwd.stdout).toBe('withcwd\n');
     expect(server.execLog.at(-1)?.command).toBe("cd '/tmp' && echo withcwd");
+  });
+
+  it('streams stdout / stderr chunks to onOutput without changing the collected result', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const server = await newServer({ password: PASSWORD });
+    const { hostId } = await createHost(core, server);
+    await trustPresentedKey(core, hostId);
+    const broker = core.services.sshBroker!;
+
+    const stdoutChunks: string[] = [];
+    const first = await broker.exec('bot_stream', hostId, 'echo streamed', {
+      onOutput: (chunk) => stdoutChunks.push(chunk),
+    });
+    expect(first.stdout).toBe('streamed\n');
+    expect(first.truncated).toBe(false);
+    expect(stdoutChunks.join('')).toBe('streamed\n');
+
+    const stderrChunks: string[] = [];
+    const second = await broker.exec('bot_stream', hostId, 'stderr-exit-7', {
+      onOutput: (chunk) => stderrChunks.push(chunk),
+    });
+    expect(second.stderr).toBe('boom\n');
+    expect(second.code).toBe(7);
+    expect(stderrChunks.join('')).toBe('boom\n');
+
+    // A throwing progress consumer must never break execution or the result.
+    const resilient = await broker.exec('bot_stream', hostId, 'echo resilient', {
+      onOutput: () => {
+        throw new Error('activity line failed');
+      },
+    });
+    expect(resilient.stdout).toBe('resilient\n');
+    expect(resilient.code).toBe(0);
   });
 
   it('exec refuses unpinned hosts / missing pins before any authentication attempt', async () => {
@@ -1026,5 +1061,102 @@ describe('ssh host RPC gates', () => {
     await expect(core.rpc.call('ssh.hosts.listJumps', { hostId })).rejects.toMatchObject({
       code: 'SSH_UNSUPPORTED_HOST',
     });
+    await expect(
+      core.rpc.call('ssh.hosts.parseConfig', { path: path.join(root, 'no-config') }),
+    ).rejects.toMatchObject({ code: 'SSH_UNSUPPORTED_HOST' });
   });
+});
+
+describe('ssh.hosts.parseConfig (D152 Phase 5C)', () => {
+  it('reads the chosen file read-only: candidates only, audit keeps path + counts', async () => {
+    const { core } = await setup();
+    const keyPath = path.join(root, `id_config_${(fixtureCounter += 1)}`);
+    writeFileSync(keyPath, '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRETKEYMATERIAL\n', {
+      mode: 0o600,
+    });
+    const configPath = path.join(root, `config_${(fixtureCounter += 1)}`);
+    writeFileSync(
+      configPath,
+      [
+        'Host prod',
+        'HostName prod.example.com',
+        'User deploy',
+        `IdentityFile ${keyPath}`,
+        '',
+        'Host skipped',
+        'HostName skipped.example.com',
+        'User deploy',
+        'StrictHostKeyChecking no',
+        '',
+        'Host *',
+        'User nobody',
+      ].join('\n'),
+    );
+
+    const output = (await core.rpc.call('ssh.hosts.parseConfig', { path: configPath })) as {
+      candidates: Array<Record<string, unknown>>;
+    };
+    expect(output).toEqual({
+      candidates: [
+        {
+          alias: 'prod',
+          label: 'prod',
+          host: 'prod.example.com',
+          port: 22,
+          username: 'deploy',
+          identityFileHint: keyPath,
+        },
+      ],
+    });
+    // Read-only: the key file is never read, so its material cannot appear anywhere.
+    expect(JSON.stringify(output)).not.toContain('SECRETKEYMATERIAL');
+
+    const rows = rawMain(core.services)
+      .prepare("select detail_json from audit_log where action = 'ssh_config_import_parsed'")
+      .all() as Array<{ detail_json: string }>;
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.detail_json)).toEqual({
+      path: configPath,
+      count: 1,
+      ignored: 1,
+    });
+    expect(rows[0]!.detail_json).not.toContain('SECRETKEYMATERIAL');
+  });
+
+  it('rejects missing paths with NOT_FOUND and directories with INVALID_INPUT', async () => {
+    const { core } = await setup();
+    await expect(
+      core.rpc.call('ssh.hosts.parseConfig', {
+        path: path.join(root, `missing-config_${(fixtureCounter += 1)}`),
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(core.rpc.call('ssh.hosts.parseConfig', { path: root })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+  });
+
+  it('rejects files over the 256 KiB input limit before parsing', async () => {
+    const { core } = await setup();
+    const bigPath = path.join(root, `big-config_${(fixtureCounter += 1)}`);
+    writeFileSync(bigPath, '#'.repeat(SSH_CONFIG_MAX_BYTES + 1));
+    await expect(
+      core.rpc.call('ssh.hosts.parseConfig', { path: bigPath }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  // Windows symlink creation may require extra privileges; the rule itself is covered
+  // on macOS / Linux CI.
+  it.skipIf(process.platform === 'win32')(
+    'rejects a symlinked ssh_config instead of following it',
+    async () => {
+      const { core } = await setup();
+      const target = path.join(root, `symlink-target_${(fixtureCounter += 1)}`);
+      writeFileSync(target, 'Host via-link\nHostName link.example.com\nUser deploy\n');
+      const link = path.join(root, `symlink-config_${(fixtureCounter += 1)}`);
+      symlinkSync(target, link);
+      await expect(
+        core.rpc.call('ssh.hosts.parseConfig', { path: link }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    },
+  );
 });

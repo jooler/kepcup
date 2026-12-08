@@ -224,6 +224,42 @@ interface SshExecParams {
   cwd?: string;
 }
 
+/** Activity-line flush cadence / size (D152 Phase 5C). */
+const SSH_PROGRESS_FLUSH_MS = 200;
+const SSH_PROGRESS_FLUSH_CHARS = 4 * 1024;
+/** Max characters of the latest output shown in one status line. */
+const SSH_PROGRESS_PREVIEW_CHARS = 200;
+
+/**
+ * D152 Phase 5C: coalesce streamed (already redacted) stdout / stderr chunks into
+ * status-line progress. The first chunk flushes immediately; afterwards updates are
+ * batched to at most one per 200 ms or 4 KiB, so a chatty remote command cannot flood
+ * the activity line. Only the tail of the pending text is shown; control characters
+ * are neutralized by `sanitizeDisplayText`. `now` is injectable for tests.
+ */
+export function createSshOutputProgress(
+  progress: (text: string) => void,
+  now: () => number = Date.now,
+): (chunk: string) => void {
+  let pending = '';
+  let lastFlush = 0;
+  const flush = (): void => {
+    if (pending.length === 0) return;
+    const tail = pending.slice(-SSH_PROGRESS_PREVIEW_CHARS);
+    pending = '';
+    lastFlush = now();
+    const preview = sanitizeDisplayText(tail, SSH_PROGRESS_PREVIEW_CHARS);
+    if (preview.length === 0) return;
+    progress(`远程输出：${preview}`);
+  };
+  return (chunk: string): void => {
+    pending += chunk;
+    if (pending.length >= SSH_PROGRESS_FLUSH_CHARS || now() - lastFlush >= SSH_PROGRESS_FLUSH_MS) {
+      flush();
+    }
+  };
+}
+
 /**
  * 构建 SSH 工具面。
  *
@@ -332,7 +368,12 @@ export function buildSshTools(input: {
             ...(params.timeout_ms !== undefined ? { timeoutMs: params.timeout_ms } : {}),
             ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
           },
-          { signal: ctx.signal },
+          {
+            signal: ctx.signal,
+            // Phase 5C：服务已 redact 的实时片段进活动行；最终工具结果仍只来自
+            // renderSshExecResult（收集 / 截断语义不变）。
+            onOutput: createSshOutputProgress((text) => ctx.progress(text)),
+          },
         );
         const text = renderSshExecResult(result);
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };

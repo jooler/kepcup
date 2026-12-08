@@ -226,7 +226,19 @@ export class SshExecService {
   async exec(
     identity: RunIdentity,
     input: SshExecInput,
-    options: { signal?: AbortSignal | undefined } = {},
+    options: {
+      signal?: AbortSignal | undefined;
+      /**
+       * Phase 5C：stdout / stderr 实时片段（已 `SecretsService.redact`，未截断）。
+       * 只用于活动行 / 进度展示；最终结果仍按 §8.5 的「收集 → redact → 截断」返回。
+       * 回调抛错不影响执行。
+       *
+       * Best-effort（P2）：逐 chunk redact 无法覆盖恰好跨 chunk 边界的已知 secret；
+       * 回调按同步处理（返回的 Promise 不被等待或捕获）。活动行仅是本地临时展示，
+       * 最终工具结果始终对整段输出 redact。
+       */
+      onOutput?: ((chunk: string) => void) | undefined;
+    } = {},
   ): Promise<SshExecOutput> {
     // 1. 仅任务：对话轮 / 宿主身份 / 只读子链一律拒绝（工具层还有 readOnlyRefusal）。
     if (identity.loopType !== 'task') {
@@ -396,6 +408,18 @@ export class SshExecService {
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        // Phase 5C：活动行流式。先 redact 再回调（§8.5 顺序），不改变收集 / 截断。
+        ...(options.onOutput !== undefined
+          ? {
+              onOutput: (chunk: string): void => {
+                try {
+                  options.onOutput?.(this.#deps.secrets.redact(chunk));
+                } catch {
+                  // A progress consumer must never break execution.
+                }
+              },
+            }
+          : {}),
         // 卡片 / 复检时的链（含每一跳的 host / port / username）：broker 在复用
         // 会话与建连前后都与 DB 链比对，避免在等待批准 / 握手期间链被改写或跳板
         // 被换地址后按旧路线执行（5A 复审 P1/P2）。

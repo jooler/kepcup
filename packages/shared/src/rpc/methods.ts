@@ -309,6 +309,8 @@ import {
   sshHostListKeysOutputSchema,
   sshHostListJumpsInputSchema,
   sshHostListJumpsOutputSchema,
+  sshHostParseConfigInputSchema,
+  sshHostParseConfigOutputSchema,
   sshHostReplaceKeyInputSchema,
   sshHostSetJumpsInputSchema,
   sshHostTestInputSchema,
@@ -4073,6 +4075,12 @@ export const rpcMethodSchemas = {
     input: sshHostListJumpsInputSchema,
     output: sshHostListJumpsOutputSchema,
   },
+  // Phase 5C：只读解析用户显式选择的 ssh_config（host / port / user / IdentityFile
+  // 提示；不导入 key / ProxyCommand / StrictHostKeyChecking no / UserKnownHostsFile）。
+  'ssh.hosts.parseConfig': {
+    input: sshHostParseConfigInputSchema,
+    output: sshHostParseConfigOutputSchema,
+  },
   'ssh.botHosts.list': { input: sshBotHostsListInputSchema, output: sshBotHostsListOutputSchema },
   'ssh.botHosts.set': { input: sshBotHostsSetInputSchema, output: okOutput },
   'ssh.grants.list': { input: sshGrantsListInputSchema, output: sshGrantsListOutputSchema },
@@ -4542,6 +4550,7 @@ export const APP_METHODS = [
   'ssh.hosts.listKeys',
   'ssh.hosts.setJumps',
   'ssh.hosts.listJumps',
+  'ssh.hosts.parseConfig',
   'ssh.botHosts.list',
   'ssh.botHosts.set',
   'ssh.grants.list',
