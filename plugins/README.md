@@ -405,3 +405,29 @@ cd infra/cloudflare/directory && npx wrangler deploy
   上线（Worker version `becf837e-845f-4ae8-8c6a-649cfc98d28f`）。线上索引与 `.sig`
   拉回与签名产物逐字节一致、`--verify` 通过；32 个包全量拉回 sha256 / 大小复核通过。
 - 可见性：0.6.14 客户端现在可在市场看到并安装 0.1.4（不再被 engines 过滤）。
+
+### 实研派投稿 0.2.2（1 个，2026-12-09 发布）
+
+- `shiyanpai-post` **0.2.2**（`66623b6d…`，143,481 B）：0.2.0 起从管理后台内部接口切到
+  实研派 **App 公开 API**（`app.shiypai.com/wechat`）——手机号 + 短信验证码换成员凭据
+  （插件自存 `plugin-data/…/session-<hash>.json`，0600），发布者 = 当前登录用户（payload
+  无 `userId`），投稿参数完整暴露（图文 / 视频、首页 / 市集、正文、封面、标签、市集需求、
+  草稿），标签实时拉取且只能从后端条目里选。0.2.1/0.2.2 增加**管理界面登录区**（发送验证码 →
+  验证码 → 登录 → 绿色提示后保存）：登录动作声明在包内 `mcp/manifest.json` 的
+  `kepcup.instanceLogin`，普通实例进程（Bot 工具面）只暴露 `get_submission_context` /
+  `list_tags` / `submit_post`，发码 / 登录工具仅在宿主登录临时进程可见；`logout` 移除。
+- **engines 不抬升，保持 `>=0.6.14`**：`plugin.json` 没有新增 strict 字段（登录声明在 MCPB
+  包内，MCPB 清单是 looseObject，旧宿主忽略、照常安装）；旧宿主没有管理界面登录，此时插件
+  仍把登录工具暴露给 Bot（无 `KEPCUP_INSTANCE_LOGIN_UI` 标记），对话里仍可登录。管理界面
+  登录区需要包含「MCPB 实例登录动作」的宿主版本。
+- 上架前对拍：线上 31 个其它插件按索引 sha256 拉回逐字节一致（R2 零重传）；发布集 =
+  31 + 新包 1 = 32。新对象仅 `shiyanpai-post`（`66623b6d…`，143,481 B）；其余条目的
+  `updatedAt` 沿线上值保留，索引 diff 只有本插件一条。
+- 签名索引 `generatedAt=2026-12-08T17:43:13.896Z`（严格递增、32 条），生产密钥
+  `kepcup-plugins-2026-1`；本地 `--verify` 通过。R2 上传 1 包后 `wrangler deploy` 上线
+  （Worker version `8840c226-eebf-4e3d-8d4a-45f04c153969`，`Uploaded kepcup-directory` /
+  `dl.kepcup.com`）。线上索引与 `.sig` 拉回与签名产物逐字节一致、`--verify` 通过；
+  32 个包全量拉回 sha256 / 大小复核通过。
+- 可见性：0.6.14 客户端可在市场看到 0.2.2 并正常安装；管理界面登录区在包含该宿主能力的
+  版本上线后自动出现。待发布批次（dashscope / volcengine-ark / mcp-feishu /
+  reference-media / ssh-ops）未纳入。
