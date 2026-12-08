@@ -1,8 +1,10 @@
 # 65 SSH 运维（官方插件 + 宿主连接代理）
 
-> 状态：**设计定稿（2026-12-07），待实施** · 决策：**D152** · 上游：[51 插件系统](51-plugin-system.md)（D104/D105）、[61 插件运行时平台](61-plugin-runtime-platform.md)（D125 Host API v1）、[13 访问授权](13-permissions.md)（无人值守 / `NEVER_AUTO_DECIDED` / `git_remote_grants`）、[10 沙箱](10-sandbox.md)（`git_remote` 凭据外置、`~/.ssh` 敏感路径、`NETWORK_PROGRAMS`）、[11 存储](11-storage.md)（`SecretsService` / 钥匙串）、[23 MCP 与子代理](23-mcp-and-subagent.md)（`mcp_server_ids` / `mcp.server_status`）、[35 邮件通道](35-mail-channel.md)（`mail_accounts` + `mail_account_bots` + `mail_send`）、[54 IM 通道](54-im-channel.md)（按 Bot 绑定）。
+> 状态：**已实施（2026-12-08）：P0 + P1 桌面版落地；P2 未做** · 决策：**D152** · 上游：[51 插件系统](51-plugin-system.md)（D104/D105）、[61 插件运行时平台](61-plugin-runtime-platform.md)（D125 Host API v1）、[13 访问授权](13-permissions.md)（无人值守 / `NEVER_AUTO_DECIDED` / `git_remote_grants`）、[10 沙箱](10-sandbox.md)（`git_remote` 凭据外置、`~/.ssh` 敏感路径、`NETWORK_PROGRAMS`）、[11 存储](11-storage.md)（`SecretsService` / 钥匙串）、[23 MCP 与子代理](23-mcp-and-subagent.md)（`mcp_server_ids` / `mcp.server_status`）、[35 邮件通道](35-mail-channel.md)（`mail_accounts` + `mail_account_bots` + `mail_send`）、[54 IM 通道](54-im-channel.md)（按 Bot 绑定）。
 >
 > **部署范围**：P0 只在桌面应用（macOS / Windows / Linux）启用。headless server（`apps/server`）与 team server（`apps/team-server`）在 P2 的主体 / 管理权限模型完成前不暴露 SSH 运维；RPC 返回 `SSH_UNSUPPORTED_HOST`，UI 不渲染入口。
+>
+> **实施现状（2026-12-08，as-built）**：Phase 0–6 的 P0 + P1 已在桌面版落地（多主机 / Host key 设置页信任 / `ssh_exec` 审批与命令级 grant / 围栏 / ProxyJump / SFTP / ssh_config 导入 / 流式活动行 / 撤销与移交）。实现比设计更严格的点：grant hash 额外绑定 `cwd`（exec）与 `overwrite`（SFTP write）；审批 payload `chain` 只含跳板（最终主机在顶层字段）；`SSH_MAX_JUMP_DEPTH=4` 指跳板数（不含最终主机）；插件停用保留跳板链、卸载先清 jump 边；SFTP 上限 32 MiB / 操作超时 120s。未做：每日 grant reaper（启动 sweep + lazy 过期）、对话删除主动断会话、per-Bot 移除但项目仍叠加时的精确收窄（保守全撤）、真实 macOS/Windows dist 取证（Phase 6 记录）。P2（agent 认证 / headless / team / Windows 远程目标 / TTY / 端口转发）不在本次。
 >
 > **与 [46 远程遥控](46-remote-control.md)（D96）的分界**：46 是「手机当桌面应用的遥控器」——执行与密钥仍在本机桌面；本设计是「本地 Bot 经 SSH 运维用户已有的目标主机」——连接由宿主在本机打开，命令在**远程机**上执行。二者不可互换，也不互相替代。
 
