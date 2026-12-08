@@ -91,6 +91,22 @@ for (const field of instanceFields) {
   }
 }
 
+// 包内登录动作（kepcup.instanceLogin）：宿主按 `field` 的 user_config 值拉起进程，
+// 字段写错会在安装后被拒——构建期先拦一次。
+const instanceLogin = mcpManifest.kepcup?.instanceLogin;
+if (instanceLogin !== undefined) {
+  if (typeof instanceLogin.field !== 'string' || !(instanceLogin.field in userConfig)) {
+    throw new Error(
+      `kepcup.instanceLogin.field 必须是 user_config 的键（收到：${String(instanceLogin.field)}）`,
+    );
+  }
+  for (const key of ['sendCodeTool', 'submitTool']) {
+    if (typeof instanceLogin[key] !== 'string' || instanceLogin[key] === '') {
+      throw new Error(`kepcup.instanceLogin.${key} 必须是非空工具名`);
+    }
+  }
+}
+
 // env 注入 ↔ 代码读取 ↔ user_config 三向一致：改字段名 / env 名时静默断线会表现为
 // “字段填了但服务端读不到”，构建期直接失败。
 const envMap = mcpManifest.server?.mcp_config?.env ?? {};
@@ -105,7 +121,7 @@ const usedEnv = new Set(
   [...mainSource.matchAll(/process\.env\.(SHIYANPAI_[A-Z0-9_]+)/g)].map((match) => match[1]),
 );
 const declaredEnv = new Set(Object.keys(envMap));
-const localOnlyEnv = new Set(['SHIYANPAI_API_BASE', 'SHIYANPAI_DEBUG']);
+const localOnlyEnv = new Set(['SHIYANPAI_API_BASE', 'SHIYANPAI_STATE_DIR', 'SHIYANPAI_DEBUG']);
 for (const name of usedEnv) {
   if (!localOnlyEnv.has(name) && !declaredEnv.has(name)) {
     throw new Error(`src/main.mjs 读取 ${name}，但 mcp/manifest.json 没有注入`);

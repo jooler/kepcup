@@ -3,9 +3,9 @@
   "id": "io.kepcup/shiyanpai-post",
   "name": "实研派投稿",
   "icon": "icon.svg",
-  "version": "0.1.4",
-  "description": "让 Bot 把图文帖投稿到实研派后台（admin.shiypai.com）：标题、简介、封面、Markdown 正文与标签。每个条目独立 API token 与默认作者/站点，API token 只保存在本机钥匙串。",
-  "usage": "启用后还需要添加投稿条目：在扩展中心 → 已安装 → 实研派投稿 →「管理」添加条目，填写名称、备注、API token、默认发布用户；再到 Bot 详情展开插件卡片勾选该条目。每个条目可单独配置默认站点、标签、封面与正文。",
+  "version": "0.2.2",
+  "description": "让 Bot 以当前登录用户的身份把帖子投稿到实研派（app.shiypai.com）：图文 / 视频、首页 / 市集、完整投稿参数与平台标签。条目只需备注与登录手机号，凭据由插件用短信验证码换取并自己保存在本机。",
+  "usage": "安装后在「扩展中心 → 已安装 → 实研派投稿 → 管理」添加条目：填写备注与登录手机号，点「发送验证码」并用短信验证码登录（出现绿色提示后保存条目）。也可以让 Bot 在对话里发码登录。到 Bot 详情展开插件卡片勾选该条目；之后 Bot 会按你的要求填写标题、正文、封面、标签等全部投稿参数，以该登录用户的身份发布。",
   "author": {
     "name": "KepCup",
     "url": "https://kepcup.com"
@@ -22,7 +22,7 @@
         "kind": "mcpb",
         "id": "shiyanpai",
         "name": "实研派投稿",
-        "description": "把图文帖发布到实研派后台：Markdown 正文、封面与标签；每个条目独立 API token。",
+        "description": "以当前登录用户身份投稿到实研派：手机号验证码登录，完整投稿参数（图文 / 视频、站点、正文、封面、标签、市集需求）。",
         "file": "mcp/shiyanpai-post.mcpb",
         "instanceFields": [
           {
@@ -33,61 +33,11 @@
             "required": false
           },
           {
-            "key": "jwt",
+            "key": "mobile",
             "type": "string",
-            "title": "API token",
-            "description": "实研派后台的 API 访问令牌，只保存在本机，不写入数据库、日志或模型上下文。",
-            "required": true,
-            "sensitive": true
-          },
-          {
-            "key": "author",
-            "type": "string",
-            "title": "默认发布用户",
-            "description": "帖子挂在谁名下：昵称 / 手机号 / 用户ID。投稿时 Bot 也可以覆盖。",
+            "title": "登录手机号",
+            "description": "实研派账号的手机号（11 位）。保存条目后让 Bot 发送验证码登录；插件自己保存换到的凭据，不需要手填 API token。",
             "required": true
-          },
-          {
-            "key": "publishSite",
-            "type": "string",
-            "title": "默认站点",
-            "description": "不指定时投到哪个站点：填「首页」或「市集」。Bot 也可以覆盖。",
-            "required": false
-          },
-          {
-            "key": "defaultTitle",
-            "type": "string",
-            "title": "默认标题",
-            "description": "可选。Bot 没有提供标题时使用，最多 255 字。",
-            "required": false
-          },
-          {
-            "key": "defaultSummary",
-            "type": "string",
-            "title": "默认简介",
-            "description": "可选。Bot 没有提供简介时使用，最多 100 字。",
-            "required": false
-          },
-          {
-            "key": "defaultCover",
-            "type": "string",
-            "title": "默认封面",
-            "description": "可选。图片 http(s) URL 或本机绝对路径；Bot 没有提供封面时使用。",
-            "required": false
-          },
-          {
-            "key": "defaultTags",
-            "type": "string",
-            "title": "默认标签",
-            "description": "可选。逗号分隔的标签名，例如「基因编辑,生物医工」；Bot 没有提供标签时使用。",
-            "required": false
-          },
-          {
-            "key": "defaultContentMarkdown",
-            "type": "string",
-            "title": "默认正文",
-            "description": "可选。单行 Markdown 正文模板；建议不超过 8K 字符，长正文请让 Bot 在投稿时提供。",
-            "required": false
           }
         ]
       }

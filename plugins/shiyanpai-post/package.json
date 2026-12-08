@@ -1,6 +1,6 @@
 {
   "name": "kepcup-plugin-shiyanpai-post",
-  "version": "0.1.4",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "实研派投稿插件的开发脚本（不发布到插件包）。",

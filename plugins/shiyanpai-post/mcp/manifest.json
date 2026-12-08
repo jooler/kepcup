@@ -2,8 +2,8 @@
   "manifest_version": "0.3",
   "name": "shiyanpai-post",
   "display_name": "实研派投稿",
-  "version": "0.1.4",
-  "description": "实研派投稿：Markdown 正文、封面与标签，发布到 admin.shiypai.com。",
+  "version": "0.2.2",
+  "description": "实研派投稿：手机号验证码登录，Bot 填写完整投稿参数（图文 / 视频、站点、正文、封面、标签、市集需求）并发布。",
   "author": {
     "name": "KepCup"
   },
@@ -15,14 +15,7 @@
       "args": ["${__dirname}/server.mjs"],
       "env": {
         "SHIYANPAI_NOTE": "${user_config.note}",
-        "SHIYANPAI_JWT": "${user_config.jwt}",
-        "SHIYANPAI_AUTHOR": "${user_config.author}",
-        "SHIYANPAI_SITE": "${user_config.publishSite}",
-        "SHIYANPAI_DEFAULT_TITLE": "${user_config.defaultTitle}",
-        "SHIYANPAI_DEFAULT_SUMMARY": "${user_config.defaultSummary}",
-        "SHIYANPAI_DEFAULT_COVER": "${user_config.defaultCover}",
-        "SHIYANPAI_DEFAULT_TAGS": "${user_config.defaultTags}",
-        "SHIYANPAI_DEFAULT_CONTENT_MARKDOWN": "${user_config.defaultContentMarkdown}"
+        "SHIYANPAI_MOBILE": "${user_config.mobile}"
       }
     }
   },
@@ -30,64 +23,29 @@
     "note": {
       "type": "string",
       "title": "备注",
-      "description": "给这个条目起一个便于识别的备注。",
+      "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它。",
       "required": false
     },
-    "jwt": {
+    "mobile": {
       "type": "string",
-      "title": "API token",
-      "description": "实研派后台的 API 访问令牌，只保存在本机。",
-      "required": true,
-      "sensitive": true
-    },
-    "author": {
-      "type": "string",
-      "title": "默认发布用户",
-      "description": "昵称 / 手机号 / 用户ID。",
+      "title": "登录手机号",
+      "description": "实研派账号的手机号（11 位）。插件用短信验证码登录并自己保存凭据。",
       "required": true
-    },
-    "publishSite": {
-      "type": "string",
-      "title": "默认站点",
-      "description": "首页或市集。",
-      "required": false,
-      "default": "首页"
-    },
-    "defaultTitle": {
-      "type": "string",
-      "title": "默认标题",
-      "description": "Bot 没有提供标题时使用。",
-      "required": false
-    },
-    "defaultSummary": {
-      "type": "string",
-      "title": "默认简介",
-      "description": "Bot 没有提供简介时使用。",
-      "required": false
-    },
-    "defaultCover": {
-      "type": "string",
-      "title": "默认封面",
-      "description": "图片 URL 或本机绝对路径。",
-      "required": false
-    },
-    "defaultTags": {
-      "type": "string",
-      "title": "默认标签",
-      "description": "逗号分隔的标签名。",
-      "required": false
-    },
-    "defaultContentMarkdown": {
-      "type": "string",
-      "title": "默认正文",
-      "description": "Markdown 正文模板。",
-      "required": false
     }
   },
   "compatibility": {
     "platforms": ["darwin", "win32", "linux"],
     "runtimes": {
       "node": ">=20.0.0"
+    }
+  },
+  "kepcup": {
+    "instanceLogin": {
+      "field": "mobile",
+      "sendCodeTool": "send_login_code",
+      "submitTool": "login_with_code",
+      "codeField": "verification_code",
+      "successText": "登录成功，请点击下方保存按钮，完成账号添加"
     }
   }
 }

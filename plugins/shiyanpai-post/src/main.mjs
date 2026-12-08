@@ -3,25 +3,37 @@
  * 实研派投稿 MCP server（stdio，newline-delimited JSON-RPC 2.0）。
  *
  * 每个「投稿条目」= 插件里的一个本地 MCP 实例；宿主把实例字段经 user_config
- * 注入为环境变量（JWT 走 secret:env，不会写到 settings 明文）。本进程不持久化
- * 任何东西：字段、默认值、JWT 都只活在这份进程内存里。
+ * 注入为环境变量。条目只要求两件事：备注（note，Bot 会在工具描述里看到）与
+ * 登录手机号（mobile）。**没有需要用户手填的 API token**：手机号 + 短信验证码
+ * 换来的成员 JWT 由插件自己保存（见 `session.mjs`），此后所有请求都以该用户身份
+ * 发出——发布者恒为当前登录用户。
  */
 import readline from 'node:readline';
 import { DEFAULT_BASE_URL, ShiyanpaiApi } from './api.mjs';
 import {
+  DEMAND_AMOUNT_MAX,
+  DEMAND_DESCRIPTION_MAX,
+  DEMAND_MAX_COUNT,
   IMAGE_MAX_BYTES,
+  POST_IMAGE,
+  POST_VIDEO,
+  SITE_HOME,
+  SITE_MARKET,
   SUMMARY_MAX,
   TITLE_MAX,
   ToolError,
+  VIDEO_MAX_BYTES,
   jwtExpiryMs,
-  normalizeJwt,
+  maskMobile,
   normalizeSite,
-  normalizeSiteLoose,
+  normalizeVerificationCode,
+  tagSnapshot,
   text,
 } from './lib.mjs';
+import { defaultStateDir, SessionStore } from './session.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.1.4';
+const SERVER_VERSION = '0.2.2';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
@@ -31,23 +43,30 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2024-10-07',
 ]);
 
+/**
+ * 宿主「实例登录」约定：
+ * - `KEPCUP_INSTANCE_LOGIN=1`：这次是插件管理界面的登录临时进程（发码 / 登录用）。
+ * - `KEPCUP_INSTANCE_LOGIN_UI=1`：宿主支持管理界面登录；普通实例进程只暴露内容工具。
+ * 旧宿主两个都不带：继续把登录工具暴露给 Bot（否则那些版本永远登录不了）。
+ */
+const INSTANCE_LOGIN = process.env.KEPCUP_INSTANCE_LOGIN === '1';
+const HOST_LOGIN_UI = process.env.KEPCUP_INSTANCE_LOGIN_UI === '1';
+/** 普通进程是否还暴露登录工具（仅旧宿主）。 */
+const EXPOSE_LOGIN_TOOLS = INSTANCE_LOGIN || !HOST_LOGIN_UI;
+
 const config = {
-  jwt: normalizeJwt(process.env.SHIYANPAI_JWT),
+  mobile: text(process.env.SHIYANPAI_MOBILE),
   note: text(process.env.SHIYANPAI_NOTE),
-  author: text(process.env.SHIYANPAI_AUTHOR),
-  site: normalizeSiteLoose(process.env.SHIYANPAI_SITE),
-  defaults: {
-    title: text(process.env.SHIYANPAI_DEFAULT_TITLE),
-    summary: text(process.env.SHIYANPAI_DEFAULT_SUMMARY),
-    cover: text(process.env.SHIYANPAI_DEFAULT_COVER),
-    tags: text(process.env.SHIYANPAI_DEFAULT_TAGS),
-    contentMarkdown: text(process.env.SHIYANPAI_DEFAULT_CONTENT_MARKDOWN),
-  },
+  baseUrl: text(process.env.SHIYANPAI_API_BASE) || DEFAULT_BASE_URL,
 };
 
+/** 凭据由插件自己保存：目录默认 `{KEPCUP_HOME:-~/.kepcup}/plugin-data/io.kepcup/shiyanpai-post`。 */
+const session = new SessionStore({
+  dir: text(process.env.SHIYANPAI_STATE_DIR) || defaultStateDir(),
+});
+
 const api = new ShiyanpaiApi({
-  jwt: config.jwt,
-  baseUrl: text(process.env.SHIYANPAI_API_BASE) || DEFAULT_BASE_URL,
+  baseUrl: config.baseUrl,
   log: (line) => debug(line),
 });
 
@@ -68,144 +87,225 @@ function entryPrefix() {
   return config.note === '' ? '' : `当前条目：${config.note}。`;
 }
 
+/** 表单里的手机号（未填写 / 格式不对时返回空串：启动不失败，用到时再给指引）。 */
+function configuredMobile() {
+  const raw = config.mobile.replace(/[\s-]+/g, '');
+  return /^1\d{10}$/.test(raw) ? raw : '';
+}
+
+/** 需要手机号的操作：缺了就明确告诉用户去条目表单里填。 */
+function requireMobile() {
+  const mobile = configuredMobile();
+  if (mobile === '') {
+    throw new ToolError(
+      'MOBILE_MISSING',
+      '这个投稿条目还没有填写有效的登录手机号（11 位，以 1 开头）。请在「扩展中心 → 已安装 → 实研派投稿 → 管理」的条目里填写后再试。',
+    );
+  }
+  return mobile;
+}
+
+/** 启动时把该手机号已保存的登录凭据读进内存；之后的登录会覆盖它。 */
+async function bootstrap() {
+  const mobile = configuredMobile();
+  if (mobile === '') return;
+  const saved = await session.load(mobile).catch(() => null);
+  if (saved !== null) api.setToken(saved.token);
+}
+
+await bootstrap();
+
 const FIELD_GUIDE = [
   {
+    key: 'post_type',
+    title: '帖子类型',
+    required: false,
+    type: 'string',
+    enum: [POST_IMAGE, POST_VIDEO],
+    description: `默认「${POST_IMAGE}」。视频帖不需要正文，但必须提供 video_url / video_width / video_height / cover。`,
+  },
+  {
+    key: 'publish_site',
+    title: '发布站点',
+    required: false,
+    type: 'string',
+    enum: [SITE_HOME, SITE_MARKET],
+    description: `默认「${SITE_HOME}」。站点决定标签组（首页 tagType=2 / 市集 tagType=3）；只有市集帖能提交 demands。`,
+  },
+  {
     key: 'title',
-    title: '帖子标题',
+    title: '标题',
     required: true,
+    type: 'string',
     maxLength: TITLE_MAX,
     description: '纯文本标题，不超过 255 字；不要写 HTML。',
   },
   {
     key: 'summary',
-    title: '帖子简介',
+    title: '简介',
     required: false,
+    type: 'string',
     maxLength: SUMMARY_MAX,
-    description: '列表/卡片上的简介，不超过 100 字；可留空。',
+    description: '列表 / 卡片上的简介，不超过 100 字；可留空。视频帖的说明写在这里。',
   },
   {
     key: 'content_markdown',
     title: '正文（Markdown，推荐）',
-    required: true,
-    maxLength: null,
+    required: false,
+    type: 'string',
     description:
-      'GFM Markdown：标题、列表、表格、代码块、图片都支持。图片写 ![说明](http(s) URL 或本机绝对路径)，本机图片会自动上传。与 content_html 二选一。',
+      'GFM Markdown：标题、列表、表格、代码块、图片都支持。图片写 ![说明](http(s) URL 或本机绝对路径)，本机图片会自动上传。与 content_html 二选一；视频帖不要传。',
   },
   {
     key: 'content_html',
     title: '正文（HTML，进阶）',
     required: false,
-    maxLength: null,
+    type: 'string',
     description:
-      '已经排版好的 HTML；与 content_markdown 二选一。服务端按白名单清洗标签/属性与链接协议。',
+      '已经排版好的 HTML；与 content_markdown 二选一。服务端按白名单清洗标签 / 属性与链接协议。',
   },
   {
     key: 'cover',
     title: '封面图',
-    required: false,
-    maxLength: null,
+    required: true,
+    type: 'string',
     description:
-      'http(s) 图片 URL、data URI 或本机绝对路径（png/jpg/webp/gif/bmp/tiff，≤20MB）。不传时用条目默认封面，或用正文第一张图。',
+      'http(s) 图片 URL、data URI 或本机绝对路径（png / jpg / webp / gif / bmp / tiff，≤20MB）。图文与视频帖都需要。',
   },
   {
     key: 'tags',
     title: '标签',
     required: false,
-    maxLength: null,
+    type: 'array',
     description:
-      '标签 id 或名称的数组（也接受逗号分隔字符串），从本次返回的 tags 里选；优先用 id，名称里可能含空格/表情。不传时用条目默认标签。',
+      '标签 id 或名称的数组（也接受逗号分隔字符串），必须来自当前站点 list_tags 返回的条目；优先用 id，名称里可能含空格 / 表情。',
   },
   {
-    key: 'author',
-    title: '发布用户',
+    key: 'video_url',
+    title: '视频地址',
     required: false,
-    maxLength: null,
-    description: '昵称 / 手机号 / 用户ID；不传时用条目默认发布用户（已在条目里配置时通常不用传）。',
+    type: 'string',
+    description: '仅视频帖：http(s) MP4 地址或本机绝对路径（≤20MB，仅 MP4）。',
   },
   {
-    key: 'site',
-    title: '发布站点',
+    key: 'video_width',
+    title: '视频宽',
     required: false,
-    maxLength: null,
-    description: '「首页」或「市集」；不传时用条目默认站点。切换站点会换标签组。',
+    type: 'number',
+    description: '仅视频帖：正整数像素，App 用它计算显示比例。',
+  },
+  {
+    key: 'video_height',
+    title: '视频高',
+    required: false,
+    type: 'number',
+    description: '仅视频帖：正整数像素。',
+  },
+  {
+    key: 'demands',
+    title: '需求（仅市集）',
+    required: false,
+    type: 'array',
+    description: `市集帖可选的需求卡片，最多 ${DEMAND_MAX_COUNT} 条；每项 { name?, description?, amount?, img?, sort? }，说明 ≤${DEMAND_DESCRIPTION_MAX} 字，金额为 ${DEMAND_AMOUNT_MAX} 以内的整数。`,
+  },
+  {
+    key: 'draft_id',
+    title: '草稿 ID',
+    required: false,
+    type: 'number',
+    description: '从草稿发布时带上；发布成功后后端会删除该草稿。',
   },
 ];
 
-/** @param {string} key */
-function prefillOf(key) {
-  switch (key) {
-    case 'title':
-      return config.defaults.title;
-    case 'summary':
-      return config.defaults.summary;
-    case 'content_markdown':
-      return config.defaults.contentMarkdown;
-    case 'cover':
-      return config.defaults.cover;
-    case 'tags':
-      return config.defaults.tags;
-    case 'author':
-      return config.author;
-    case 'site':
-      return config.site;
-    default:
-      return '';
-  }
-}
-
-/** @param {Array<Record<string, unknown>>} raw */
-function tagSnapshot(raw) {
-  return raw
-    .map((tag) => ({ id: Number(tag.id), name: text(tag.tagName) }))
-    .filter((tag) => Number.isFinite(tag.id) && tag.name !== '');
-}
-
-/** API token 状态：本地先看 exp，再发一次只读请求确认。网络失败不阻塞上下文。 */
-async function authStatus(signal) {
-  if (config.jwt === '') {
-    return { status: 'missing', expiresAt: null, message: '条目未配置 API token。' };
-  }
-  const expiry = jwtExpiryMs(config.jwt);
-  const expiresAt = expiry === null ? null : new Date(expiry).toISOString();
-  if (expiry !== null && expiry <= Date.now()) {
-    return { status: 'expired', expiresAt, message: 'API token 已过期，请在插件条目里更新。' };
-  }
-  try {
-    await api.currentAuthorities(signal);
-    return { status: 'ok', expiresAt };
-  } catch (error) {
+/**
+ * 登录态：本地先看 JWT exp，再发一次只读请求确认；网络失败不阻塞上下文。
+ * @param {AbortSignal} signal
+ */
+async function loginStatus(signal) {
+  const mobile = configuredMobile();
+  if (mobile === '') {
     return {
-      status: error instanceof ToolError && error.code === 'AUTH' ? 'invalid' : 'unknown',
-      expiresAt,
-      message: errorText(error),
+      status: 'no_mobile',
+      loggedIn: false,
+      message:
+        '条目没有填写有效的登录手机号。请在「扩展中心 → 已安装 → 实研派投稿 → 管理」的条目里填写 11 位手机号。',
     };
   }
+  if (!api.hasToken) {
+    return {
+      status: 'logged_out',
+      loggedIn: false,
+      message:
+        '尚未登录。请让用户打开「扩展中心 → 已安装 → 实研派投稿 → 管理」，编辑该条目后点「发送验证码」并用短信验证码登录，再保存。',
+    };
+  }
+  const expiry = jwtExpiryMs(api.token);
+  const expiresAt = expiry === null ? null : new Date(expiry).toISOString();
+  if (expiry !== null && expiry <= Date.now()) {
+    return {
+      status: 'expired',
+      loggedIn: false,
+      expiresAt,
+      message:
+        '登录已过期。请让用户到「扩展中心 → 已安装 → 实研派投稿 → 管理」重新登录该条目后再试。',
+    };
+  }
+  try {
+    const me = await api.me(signal);
+    return {
+      status: 'ok',
+      loggedIn: true,
+      expiresAt,
+      account: {
+        userId: Number(me?.userId) || null,
+        nickName: text(me?.nickName),
+        postPermission: Number(me?.postPermission ?? 1),
+      },
+    };
+  } catch (error) {
+    if (error instanceof ToolError && error.code === 'AUTH') {
+      // 服务端已经不认这张凭证：清掉内存与磁盘上的旧 token，避免后续每次调用都失败。
+      api.setToken('');
+      await session.clear(mobile).catch(() => {});
+      return { status: 'logged_out', loggedIn: false, message: errorText(error) };
+    }
+    return { status: 'unknown', loggedIn: false, message: errorText(error) };
+  }
 }
 
-/**
- * @returns {Promise<string>} JSON 文本（MCP tool result content）
- */
+/** @param {AbortSignal} signal */
+async function tagGroups(signal) {
+  const groups = [];
+  for (const site of [SITE_HOME, SITE_MARKET]) {
+    const tagType = site === SITE_MARKET ? 3 : 2;
+    const tags = tagSnapshot(await api.tags(tagType, signal));
+    groups.push({ site, tagType, tags });
+  }
+  return groups;
+}
+
+/** @param {AbortSignal} signal */
 async function getSubmissionContext(signal) {
-  const auth = await authStatus(signal);
+  const login = await loginStatus(signal);
   /** @type {string[]} */
   const warnings = [];
-  let tags = [];
-  try {
-    tags = tagSnapshot(await api.tags(config.site, signal));
-  } catch (error) {
-    warnings.push(`获取标签失败：${errorText(error)}`);
+  let tags = null;
+  if (login.status === 'ok') {
+    try {
+      tags = await tagGroups(signal);
+    } catch (error) {
+      warnings.push(`获取标签失败：${errorText(error)}`);
+    }
   }
-  const fields = FIELD_GUIDE.map((field) => {
-    const prefill = prefillOf(field.key);
-    const missing = field.required && prefill === '';
-    return { ...field, prefill: prefill === '' ? null : prefill, missing };
-  });
+  if (login.status === 'ok' && login.account?.postPermission === 0) {
+    warnings.push('当前账号的发帖权限已被平台关闭（postPermission=0），提交会被拒绝。');
+  }
   return JSON.stringify(
     {
-      entry: { note: config.note, site: config.site, author: config.author },
-      auth,
-      fields,
-      missing: fields.filter((field) => field.missing).map((field) => field.key),
+      entry: { note: config.note, mobile: maskMobile(configuredMobile()) },
+      login,
+      // 没有任何预填值：所有投稿参数都由 Bot 根据用户要求填写。
+      parameters: FIELD_GUIDE,
       tags,
       ...(warnings.length > 0 ? { warnings } : {}),
     },
@@ -214,48 +314,101 @@ async function getSubmissionContext(signal) {
   );
 }
 
-/** 站点参数：缺省 / 空串用条目默认值；数字与中文名都交给 normalizeSite。 */
-function resolveSite(value) {
-  if (value === undefined || value === null) return config.site;
-  if (typeof value === 'string' && value.trim() === '') return config.site;
-  return normalizeSite(value);
-}
-
-/** @param {Record<string, unknown>} args */
+/** @param {Record<string, unknown>} args @param {AbortSignal} signal */
 async function listTags(args, signal) {
-  const site = resolveSite(args.site);
-  const tags = tagSnapshot(await api.tags(site, signal));
-  return JSON.stringify({ site, tags }, null, 2);
+  const raw = args.site ?? args.publish_site;
+  if (raw === undefined || raw === null || text(raw) === '') {
+    return JSON.stringify({ groups: await tagGroups(signal) }, null, 2);
+  }
+  const site = normalizeSite(raw);
+  const tagType = site === SITE_MARKET ? 3 : 2;
+  const tags = tagSnapshot(await api.tags(tagType, signal));
+  return JSON.stringify({ site, tagType, tags }, null, 2);
 }
 
-/** @param {Record<string, unknown>} args */
-async function submitPost(args, signal) {
-  const contentMarkdown = text(args.content_markdown);
-  const contentHtml = text(args.content_html);
-  if (contentMarkdown !== '' && contentHtml !== '') {
-    throw new ToolError('CONTENT_CONFLICT', 'content_markdown 与 content_html 只能传一个。');
-  }
-  const author = text(args.author) || config.author;
-  const site = resolveSite(args.site);
-  const title = text(args.title) || config.defaults.title;
-  const summary = args.summary !== undefined ? text(args.summary) : config.defaults.summary;
-  const cover = text(args.cover) || config.defaults.cover;
-  const tags = args.tags !== undefined ? args.tags : config.defaults.tags;
-  let markdown = contentMarkdown;
-  if (markdown === '' && contentHtml === '' && config.defaults.contentMarkdown !== '') {
-    markdown = config.defaults.contentMarkdown;
-  }
+async function sendLoginCode(signal) {
+  const mobile = requireMobile();
+  await api.sendLoginCode(mobile, signal);
+  return JSON.stringify(
+    {
+      ok: true,
+      mobile: maskMobile(mobile),
+      message: '验证码已发送到该手机号。',
+    },
+    null,
+    2,
+  );
+}
 
+/** @param {Record<string, unknown>} args @param {AbortSignal} signal */
+async function loginWithCode(args, signal) {
+  const mobile = requireMobile();
+  const verificationCode = normalizeVerificationCode(args.verification_code ?? args.code);
+  await api.loginWithCode(mobile, verificationCode, signal);
+  /** @type {{ userId: number | null, nickName: string } | null} */
+  let account = null;
+  /** @type {string[]} */
+  const warnings = [];
+  try {
+    const me = await api.me(signal);
+    account = { userId: Number(me?.userId) || null, nickName: text(me?.nickName) };
+  } catch (error) {
+    warnings.push(`登录成功，但读取账号资料失败：${errorText(error)}`);
+  }
+  try {
+    await session.save(mobile, { token: api.token, account });
+  } catch (error) {
+    // 凭据没落到本机 = 这次登录不算完成（宿主表单只在成功时显示绿色提示）。
+    throw new ToolError(
+      'SESSION_SAVE_FAILED',
+      `登录成功，但凭据保存到本机失败：${errorText(error)}。请检查插件数据目录权限后重试。`,
+    );
+  }
+  return JSON.stringify(
+    {
+      ok: true,
+      mobile: maskMobile(mobile),
+      account,
+      message: `已登录实研派${account?.nickName ? `（${account.nickName}）` : ''}，后续投稿都会以该用户身份发布。`,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    },
+    null,
+    2,
+  );
+}
+
+/** @param {Record<string, unknown>} args @param {AbortSignal} signal */
+async function submitPost(args, signal) {
+  const mobile = requireMobile();
+  if (!api.hasToken) {
+    throw new ToolError(
+      'AUTH_MISSING',
+      '这个条目还没有登录实研派。请让用户在「扩展中心 → 已安装 → 实研派投稿 → 管理」里编辑该条目，点「发送验证码」用短信验证码登录并保存后再试。',
+    );
+  }
+  const expiry = jwtExpiryMs(api.token);
+  if (expiry !== null && expiry <= Date.now()) {
+    // 本地就能看出过期：别先上传图片再被平台拒绝。
+    throw new ToolError(
+      'AUTH',
+      '登录已过期。请让用户到「扩展中心 → 已安装 → 实研派投稿 → 管理」重新登录后再投稿。',
+    );
+  }
   const result = await api.submit(
     {
-      author,
-      site,
-      title,
-      summary,
-      contentMarkdown: markdown,
-      contentHtml,
-      cover,
-      tags,
+      postType: args.post_type,
+      site: args.publish_site,
+      title: args.title,
+      summary: args.summary,
+      contentMarkdown: args.content_markdown,
+      contentHtml: args.content_html,
+      cover: args.cover,
+      tags: args.tags,
+      video: args.video_url,
+      videoWidth: args.video_width,
+      videoHeight: args.video_height,
+      demands: args.demands,
+      draftId: args.draft_id,
     },
     signal,
   );
@@ -263,37 +416,44 @@ async function submitPost(args, signal) {
     {
       ok: true,
       postId: result.postId,
-      title: result.title,
+      postType: result.postType,
       site: result.site,
-      author: result.author,
+      title: result.title,
+      summary: result.summary,
       tags: result.tags,
       coverUrl: result.coverUrl,
-      message: '发布成功，等待平台审核。',
+      videoUrl: result.videoUrl,
+      account: { mobile: maskMobile(mobile) },
+      message:
+        '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
+        '投稿接口的响应没有可靠的帖子 ID，审核状态请到 App「我的发布」查看。',
     },
     null,
     2,
   );
 }
 
-const TOOLS = [
+const CONTENT_TOOLS = [
   {
     name: 'get_submission_context',
     description:
-      '读取当前实研派投稿条目的完整上下文：每个字段的说明与限制、条目预填值、仍然缺失的必填项、当前站点可用标签、API token 是否有效。投稿前先调用它。',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+      `读取当前实研派投稿条目的登录状态、账号信息、投稿参数说明与两个站点的可用标签。${entryPrefix()}` +
+      '没有任何预填值：所有投稿字段都由你根据用户要求填写。投稿前先调用它；未登录时让用户到插件管理界面登录该条目。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'list_tags',
-    description: '列出实研派某个站点（首页 / 市集）当前可用的标签 id 与名称。',
+    description:
+      '拉取实研派当前可用的帖子标签（首页 tagType=2 / 市集 tagType=3）。投稿时 tags 只能从这里返回的条目里选。',
     inputSchema: {
       type: 'object',
       properties: {
-        site: { type: 'string', enum: ['首页', '市集'], description: '不传时用条目默认站点。' },
+        site: {
+          type: 'string',
+          enum: [SITE_HOME, SITE_MARKET],
+          description: '不传时返回首页与市集两组标签。',
+        },
       },
       additionalProperties: false,
     },
@@ -302,17 +462,28 @@ const TOOLS = [
   {
     name: 'submit_post',
     description:
-      `把一篇图文帖发布到实研派后台。${entryPrefix()}正文优先用 content_markdown（GFM），服务端转换为 HTML；封面与正文里的本机图片会自动上传到平台图床。` +
-      '调用前先用 get_submission_context 查看预填值与缺失字段。标题/简介/封面/标签/作者/站点未传时使用条目预填值。',
+      `把一篇帖子投稿到实研派，发布者固定为当前登录用户。${entryPrefix()}` +
+      '完整参数都与 App 发布接口一致：post_type、publish_site、title、summary、正文（Markdown 或 HTML）、cover、tags、视频（video_url / video_width / video_height）、市集需求 demands、草稿 draft_id。' +
+      `正文优先用 content_markdown（GFM），服务端转 HTML 并清洗；封面、正文图片与本地视频会自动上传到平台图床。标签先用 list_tags 拉取，只能从返回条目里选。`,
     inputSchema: {
       type: 'object',
       properties: {
+        post_type: {
+          type: 'string',
+          enum: [POST_IMAGE, POST_VIDEO],
+          description: `帖子类型，默认「${POST_IMAGE}」。`,
+        },
+        publish_site: {
+          type: 'string',
+          enum: [SITE_HOME, SITE_MARKET],
+          description: `发布站点，默认「${SITE_HOME}」。`,
+        },
         title: { type: 'string', description: `帖子标题（≤${TITLE_MAX} 字）。` },
         summary: { type: 'string', description: `帖子简介（≤${SUMMARY_MAX} 字）。` },
         content_markdown: {
           type: 'string',
           description:
-            'GFM Markdown 正文（推荐）。图片写 ![说明](http(s) URL 或本机绝对路径)；本机图片会自动上传。与 content_html 二选一。',
+            'GFM Markdown 正文（图文帖推荐）。图片写 ![说明](http(s) URL 或本机绝对路径)；本机图片会自动上传。与 content_html 二选一。',
         },
         content_html: {
           type: 'string',
@@ -325,15 +496,33 @@ const TOOLS = [
         tags: {
           type: 'array',
           items: { type: 'string' },
-          description:
-            '标签 id 或名称列表（优先 id，名称里可能含空格/表情）；不传时用条目默认标签。',
+          description: '标签 id 或名称数组（优先 id）；必须是 list_tags 返回的条目。',
         },
-        author: { type: 'string', description: '发布用户：昵称 / 手机号 / 用户ID。' },
-        site: {
+        video_url: {
           type: 'string',
-          enum: ['首页', '市集'],
-          description: '发布站点；不传时用条目默认站点。',
+          description: `视频帖必填：http(s) MP4 地址或本机绝对路径（≤${Math.round(VIDEO_MAX_BYTES / 1024 / 1024)}MB）。`,
         },
+        video_width: { type: 'number', description: '视频帖必填：正整数像素宽。' },
+        video_height: { type: 'number', description: '视频帖必填：正整数像素高。' },
+        demands: {
+          type: 'array',
+          description: '仅市集帖可选的需求卡片列表。',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: '需求名称。' },
+              description: {
+                type: 'string',
+                description: `需求说明（≤${DEMAND_DESCRIPTION_MAX} 字）。`,
+              },
+              amount: { type: 'number', description: '金额（0 起的整数）。' },
+              img: { type: 'string', description: '需求图片：http(s) URL 或本机绝对路径。' },
+              sort: { type: 'number', description: '排序（非负整数，缺省按数组顺序）。' },
+            },
+            additionalProperties: false,
+          },
+        },
+        draft_id: { type: 'number', description: '从草稿发布时带上；发布成功后后端删除该草稿。' },
       },
       additionalProperties: false,
     },
@@ -346,6 +535,48 @@ const TOOLS = [
   },
 ];
 
+/** 仅宿主「实例登录」临时进程可见的工具（管理界面发码 / 登录用）。 */
+const LOGIN_TOOLS = [
+  {
+    name: 'send_login_code',
+    description:
+      `向条目里配置的登录手机号发送短信验证码（不需要先登录）。${entryPrefix()}` +
+      '发完要让用户把收到的验证码告诉你，再调用 login_with_code。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'login_with_code',
+    description:
+      '用短信验证码换取实研派登录凭据，并由插件自己保存（只保存在本机）。成功后返回账号昵称；发布者就是这个账号。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        verification_code: { type: 'string', description: '用户收到的短信验证码（4–8 位数字）。' },
+      },
+      required: ['verification_code'],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+];
+
+const TOOLS = INSTANCE_LOGIN
+  ? LOGIN_TOOLS
+  : HOST_LOGIN_UI
+    ? CONTENT_TOOLS
+    : [...CONTENT_TOOLS, ...LOGIN_TOOLS];
+
 /** 在途 tools/call：requestId → AbortController，供 notifications/cancelled 中止。 */
 const inFlight = new Map();
 
@@ -356,6 +587,12 @@ async function dispatch(name, args, signal) {
       return getSubmissionContext(signal);
     case 'list_tags':
       return listTags(args, signal);
+    case 'send_login_code':
+      if (!EXPOSE_LOGIN_TOOLS) throw new ToolError('UNKNOWN_TOOL', `未知工具：${name}`);
+      return sendLoginCode(signal);
+    case 'login_with_code':
+      if (!EXPOSE_LOGIN_TOOLS) throw new ToolError('UNKNOWN_TOOL', `未知工具：${name}`);
+      return loginWithCode(args, signal);
     case 'submit_post':
       return submitPost(args, signal);
     default:
@@ -391,7 +628,8 @@ async function handleRequest(request) {
             : PROTOCOL_FALLBACK,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-        instructions: '投稿前先调用 get_submission_context 查看字段说明、预填值与缺失项。',
+        instructions:
+          '投稿前先调用 get_submission_context 查看登录状态与参数说明；未登录时请用户到插件管理界面（扩展中心 → 已安装 → 实研派投稿 → 管理）登录该条目；标签用 list_tags 拉取。',
       },
     });
     return;

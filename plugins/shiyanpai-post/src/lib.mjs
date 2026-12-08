@@ -1,25 +1,37 @@
 /**
- * 实研派投稿 MCP server 的纯逻辑（无网络、无文件系统）。集成/单元测试直接导入这里。
+ * 实研派投稿 MCP server 的纯逻辑（无网络、无文件系统）。单元测试直接导入这里。
  *
- * 这些规则来自 2026-12-07 在 admin.shiypai.com 实测的「后台发帖」请求：
- * - 鉴权头 `Authorization: <JWT 原文>`（没有 Bearer 前缀）；
- * - 投稿 `POST /post/save` 的 `tagIds` 是逗号分隔字符串，`postType` 图文=1，`publishSite` 首页=1/市集=2；
- * - 首页标签组 `tagType=2`，市集 `tagType=3`；
- * - 封面与正文图片都走 `/oss/info` 拿到的阿里云 OSS 直传签名。
+ * 这些规则来自 2026-12-08 的《实研派 App 公开 API》实测记录（`app.shiypai.com`）：
+ * - 登录：手机号 + 短信验证码换成员 JWT（`GET /wechat/auth/token?type=1`），
+ *   后续请求头 `Authorization: <JWT 原文>`（没有 Bearer 前缀）；
+ * - 投稿：`POST /wechat/post/submit`，`tagIds` 是逗号分隔字符串（**不传 userId**，
+ *   发布者恒为当前登录用户），`postType` 图文=1 / 视频=2，`publishSite` 首页=1 / 市集=2；
+ * - 标签：`GET /wechat/tag/list?tagType=2`（首页）/ `3`（市集）；
+ * - 封面与正文图片走 `/wechat/api/oss/info` 拿到的阿里云 OSS 直传签名。
  */
 
 export const SITE_HOME = '首页';
 export const SITE_MARKET = '市集';
 
+export const POST_IMAGE = '图文';
+export const POST_VIDEO = '视频';
+
 export const TITLE_MAX = 255;
 export const SUMMARY_MAX = 100;
 export const CONTENT_MAX = 2_000_000;
+export const DEMAND_MAX_COUNT = 20;
+export const DEMAND_DESCRIPTION_MAX = 50;
+export const DEMAND_AMOUNT_MIN = 0;
+export const DEMAND_AMOUNT_MAX = 999_999;
+
+/** OSS 直传签名 policy 的实测上限是 20MB（图片与视频同口径）。 */
 export const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+export const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'];
-const IMAGE_EXTENSION_SET = new Set(IMAGE_EXTENSIONS);
+export const VIDEO_EXTENSIONS = ['mp4'];
 
-/** 业务错误：`code` 供测试与上层映射，`message` 是给用户看的人话。 */
+/** 业务错误：`code` 供测试与上层映射，`message` 是给用户 / 模型看的人话。 */
 export class ToolError extends Error {
   /**
    * @param {string} code
@@ -38,27 +50,34 @@ export function text(value) {
 }
 
 /**
- * 接受用户能拿到的几种粘贴形态：裸 JWT、`Bearer xxx`、localStorage 里的
- * `{"value":"xxx"}`（或带引号的字符串）。统一成裸 JWT。
- * @param {unknown} raw
+ * 中国大陆手机号：11 位、以 1 开头。不校验号段（新号段上线很频繁），只挡明显错误。
+ * @param {unknown} value
+ * @returns {string}
  */
-export function normalizeJwt(raw) {
-  let value = typeof raw === 'string' ? raw.trim() : '';
-  if (value.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(value);
-      if (parsed && typeof parsed.value === 'string') value = parsed.value.trim();
-    } catch {
-      // 保持原样，让后面的 auth 错误去解释。
-    }
+export function normalizeMobile(value) {
+  const mobile = text(value).replace(/[\s-]+/g, '');
+  if (!/^1\d{10}$/.test(mobile)) {
+    throw new ToolError(
+      'MOBILE_INVALID',
+      '登录手机号应为 11 位数字（以 1 开头）。请在「扩展中心 → 实研派投稿 → 管理」的条目里填写「登录手机号」。',
+    );
   }
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    value = value.slice(1, -1).trim();
+  return mobile;
+}
+
+/** `13800000000` → `138****0000`：工具输出里只出现掩码手机号。 */
+export function maskMobile(value) {
+  const mobile = text(value).replace(/[\s-]+/g, '');
+  return /^1\d{10}$/.test(mobile) ? `${mobile.slice(0, 3)}****${mobile.slice(7)}` : '';
+}
+
+/** 短信验证码：4–8 位数字（实研派当前是 6 位；粘贴带空格也能用）。 */
+export function normalizeVerificationCode(value) {
+  const code = (typeof value === 'number' ? String(value) : text(value)).replace(/\s+/g, '');
+  if (!/^\d{4,8}$/.test(code)) {
+    throw new ToolError('CODE_INVALID', '短信验证码应为 4–8 位数字，请向用户确认后再调用。');
   }
-  return value.replace(/^Bearer\s+/i, '').trim();
+  return code;
 }
 
 /**
@@ -79,7 +98,7 @@ export function decodeJwtPayload(token) {
 }
 
 /**
- * JWT 的 exp（UTC 毫秒）；没有 exp 或解析不了返回 null。
+ * JWT 的 exp（UTC 毫秒）；没有 exp 或解析不了返回 null（只能等接口报过期）。
  * @param {string} token
  */
 export function jwtExpiryMs(token) {
@@ -103,13 +122,15 @@ export function normalizeSite(value) {
   );
 }
 
-/** 与 `normalizeSite` 同义，但未知值回落到首页（读环境变量时用，避免进程启动失败）。 */
-export function normalizeSiteLoose(value) {
-  try {
-    return normalizeSite(value);
-  } catch {
-    return SITE_HOME;
-  }
+/** 帖子类型归一化：图文 / 视频。 */
+export function normalizePostType(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === '' || raw === '1' || raw === POST_IMAGE || raw === 'image') return POST_IMAGE;
+  if (raw === '2' || raw === POST_VIDEO || raw === 'video') return POST_VIDEO;
+  throw new ToolError(
+    'INVALID_POST_TYPE',
+    `帖子类型只能是「${POST_IMAGE}」或「${POST_VIDEO}」，收到：${value}`,
+  );
 }
 
 /** @param {unknown} site */
@@ -166,7 +187,7 @@ export function mapTags(tags, tokens) {
       .join('、');
     throw new ToolError(
       'UNKNOWN_TAG',
-      `未知标签：${unknown.join('、')}。当前站点可用标签：${available || '（无）'}`,
+      `未知标签：${unknown.join('、')}。当前站点可用标签：${available || '（无）'}。请先调用 list_tags 拉取标签列表。`,
     );
   }
   return {
@@ -175,66 +196,112 @@ export function mapTags(tags, tokens) {
   };
 }
 
-/** 用户候选的展示文案（给模型与用户看；不回显其他成员的手机号）。 */
-function describeMember(member) {
-  const nickname = text(member.nickName) || '（未命名）';
-  return `${nickname}（id:${member.id}）`;
+/** 后端标签数组 → 工具输出里的紧凑快照（id + 名称）。 */
+export function tagSnapshot(raw) {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((tag) => tag !== null && typeof tag === 'object' && !Array.isArray(tag))
+    .map((tag) => ({ id: Number(tag.id), name: text(tag.tagName) }))
+    .filter((tag) => Number.isSafeInteger(tag.id) && tag.id > 0 && tag.name !== '');
 }
 
 /**
- * 在 `/member/query` 的结果里找到唯一用户。
- * 先精确匹配 id / 手机号 / 昵称；只有一个结果时直接用它；再做包含匹配。
- * @param {Array<Record<string, unknown>>} list
- * @param {string} query
- * @returns {Record<string, unknown>}
+ * 需求条目归一化（仅市集帖可用）：字段与 `IDemandPayload` 对齐。
+ * 每项至少要有一项内容；金额必须是 0–999999 的整数；说明 ≤50 字。
+ * @param {unknown} value
+ * @returns {Array<{ img: string, amount: number | null, name: string, description: string, sort: number }>}
  */
-export function matchAuthor(list, query) {
-  const q = text(query);
-  if (q === '') throw new ToolError('MISSING_AUTHOR', '缺少发布用户（昵称 / 手机号 / 用户ID）。');
-  const normalized = q.toLowerCase();
-  const exact = list.filter((member) => {
-    return (
-      String(member.id) === q ||
-      text(member.mobile) === q ||
-      text(member.nickName).toLowerCase() === normalized
-    );
+export function normalizeDemands(value) {
+  if (value === undefined || value === null || value === '') return [];
+  if (!Array.isArray(value)) {
+    throw new ToolError('DEMANDS_INVALID', 'demands 必须是数组（每项一个需求）。');
+  }
+  if (value.length > DEMAND_MAX_COUNT) {
+    throw new ToolError('DEMANDS_INVALID', `一次最多提交 ${DEMAND_MAX_COUNT} 条需求。`);
+  }
+  return value.map((raw, index) => {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ToolError('DEMANDS_INVALID', `第 ${index + 1} 条需求不是对象。`);
+    }
+    const item = /** @type {Record<string, unknown>} */ (raw);
+    const name = text(item.name);
+    const description = text(item.description) || name;
+    const img = text(item.img);
+    const hasAmount = item.amount !== undefined && item.amount !== null && item.amount !== '';
+    const amount = hasAmount ? Number(item.amount) : null;
+    if (
+      amount !== null &&
+      (!Number.isInteger(amount) || amount < DEMAND_AMOUNT_MIN || amount > DEMAND_AMOUNT_MAX)
+    ) {
+      throw new ToolError(
+        'DEMANDS_INVALID',
+        `第 ${index + 1} 条需求的金额必须是 ${DEMAND_AMOUNT_MIN}–${DEMAND_AMOUNT_MAX} 的整数。`,
+      );
+    }
+    if (description.length > DEMAND_DESCRIPTION_MAX) {
+      throw new ToolError(
+        'DEMANDS_INVALID',
+        `第 ${index + 1} 条需求的说明最多 ${DEMAND_DESCRIPTION_MAX} 字，当前 ${description.length}。`,
+      );
+    }
+    if (img === '' && name === '' && description === '' && amount === null) {
+      throw new ToolError(
+        'DEMANDS_INVALID',
+        `第 ${index + 1} 条需求是空的：请至少填写名称 / 说明 / 金额 / 图片中的一项。`,
+      );
+    }
+    const sortRaw = item.sort;
+    const sort =
+      sortRaw === undefined || sortRaw === null || sortRaw === '' ? index : Number(sortRaw);
+    if (!Number.isInteger(sort) || sort < 0) {
+      throw new ToolError('DEMANDS_INVALID', `第 ${index + 1} 条需求的 sort 必须是非负整数。`);
+    }
+    return { img, amount, name, description, sort };
   });
-  if (exact.length === 1) return exact[0];
-  // 不做“只有一个搜索结果就直接用”的放宽：搜索接口可能忽略查询词，错误地挂到
-  // 另一个真实用户名下是公开发布里最难撤销的错误。必须 id / 手机号 / 昵称精确命中。
-  const candidates = list.slice(0, 8).map(describeMember).join('；');
-  throw new ToolError(
-    'AUTHOR_AMBIGUOUS',
-    `没有精确匹配「${q}」的用户。候选：${candidates || '无'}。请改用手机号或用户ID。`,
-  );
 }
 
 /**
- * 组装 `/post/save` 的 payload（字段与实测请求一致）。
- * @param {{ userId: number | string, site: unknown, title: string, summary: string, coverImg: string, content: string, tagIds: string }} input
+ * 正文是否有可发布内容：非空白文字，或至少一张图片。
+ * `remoteImagesOnly`（默认 true）只认 http(s) 图片——用于清洗、上传后的最终校验；
+ * 上传前传 false，本机路径 / data URI 图片也算内容。
  */
-export function buildPostPayload(input) {
-  return {
-    userId: Number(input.userId),
-    postType: 1,
-    publishSite: siteToPublishSite(input.site),
-    title: input.title,
-    summary: input.summary,
-    coverImg: input.coverImg,
-    content: input.content,
-    tagIds: input.tagIds,
-    demands: [],
-  };
+export function hasMeaningfulHtml(html, { remoteImagesOnly = true } = {}) {
+  const source = String(html ?? '');
+  if (source.trim() === '') return false;
+  const withoutImages = source.replace(/<img\b[^>]*>/gi, ' ');
+  const plain = withoutImages
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;|&#160;|&#xa0;/gi, ' ')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain !== '') return true;
+  return remoteImagesOnly
+    ? /<img\b[^>]*\bsrc\s*=\s*["']https?:\/\//i.test(source)
+    : /<img\b[^>]*\bsrc\s*=\s*["'][^"']+/i.test(source);
+}
+
+/** 正整数（视频宽高）。 */
+export function isPositiveInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
 }
 
 /**
- * 投稿前校验（标题/简介/正文）。返回 trim 后的值。
- * @param {{ title: unknown, summary: unknown, contentHtml: unknown }} input
+ * 投稿参数校验（不联网）。返回归一化后的值；正文在这一步还是 HTML（可能尚未上传图片）。
+ * @param {{
+ *   postType: unknown,
+ *   title: unknown,
+ *   summary: unknown,
+ *   contentHtml: unknown,
+ *   coverImg: unknown,
+ *   videoUrl: unknown,
+ *   videoWidth: unknown,
+ *   videoHeight: unknown,
+ * }} input
  */
-export function validatePostFields(input) {
+export function validatePostInput(input) {
+  const postType = normalizePostType(input.postType);
   const title = text(input.title);
-  if (title === '')
-    throw new ToolError('MISSING_TITLE', '缺少帖子标题（title / content 之外的必填字段）。');
+  if (title === '') throw new ToolError('MISSING_TITLE', '缺少帖子标题。');
   if (title.length > TITLE_MAX) {
     throw new ToolError(
       'TITLE_TOO_LONG',
@@ -249,12 +316,131 @@ export function validatePostFields(input) {
     );
   }
   const contentHtml = typeof input.contentHtml === 'string' ? input.contentHtml.trim() : '';
-  if (contentHtml === '')
-    throw new ToolError('MISSING_CONTENT', '缺少正文（content_markdown 或 content_html）。');
-  if (contentHtml.length > CONTENT_MAX) {
-    throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
+  const coverImg = text(input.coverImg);
+  const videoUrl = text(input.videoUrl);
+
+  if (postType === POST_VIDEO) {
+    if (contentHtml !== '') {
+      throw new ToolError(
+        'CONTENT_NOT_ALLOWED',
+        '视频帖不需要正文：请把说明写进 summary，不要传正文。',
+      );
+    }
+    if (videoUrl === '') {
+      throw new ToolError(
+        'MISSING_VIDEO',
+        '视频帖必须提供 video_url（http(s) 地址或本机 MP4 绝对路径）。',
+      );
+    }
+    if (
+      !isPositiveInteger(Number(input.videoWidth)) ||
+      !isPositiveInteger(Number(input.videoHeight))
+    ) {
+      throw new ToolError(
+        'MISSING_VIDEO_SIZE',
+        '视频帖必须提供 video_width / video_height（正整数像素），用于 App 侧的显示比例。',
+      );
+    }
+    if (coverImg === '') {
+      throw new ToolError('MISSING_COVER', '视频帖必须提供封面图（cover）：视频不会自动截帧。');
+    }
+  } else {
+    if (contentHtml === '') {
+      throw new ToolError(
+        'MISSING_CONTENT',
+        '缺少正文：请提供 content_markdown（推荐）或 content_html。',
+      );
+    }
+    if (!hasMeaningfulHtml(contentHtml, { remoteImagesOnly: false })) {
+      throw new ToolError(
+        'MISSING_CONTENT',
+        '正文没有可发布的内容（只有空标签）：请补充文字或图片。',
+      );
+    }
+    if (contentHtml.length > CONTENT_MAX) {
+      throw new ToolError('CONTENT_TOO_LONG', `正文过长（上限 ${CONTENT_MAX} 个字符）。`);
+    }
+    if (videoUrl !== '') {
+      throw new ToolError(
+        'VIDEO_NOT_ALLOWED',
+        '图文帖不能带 video_url；要发视频请把 post_type 设为「视频」。',
+      );
+    }
   }
-  return { title, summary, contentHtml };
+  if (coverImg === '') {
+    throw new ToolError(
+      'MISSING_COVER',
+      '缺少封面图：请传 cover（http(s) 图片 URL、data URI 或本机绝对路径）。',
+    );
+  }
+  return {
+    postType,
+    title,
+    summary,
+    contentHtml,
+    coverImg,
+    videoUrl,
+    ...(postType === POST_VIDEO
+      ? { videoWidth: Number(input.videoWidth), videoHeight: Number(input.videoHeight) }
+      : {}),
+  };
+}
+
+/**
+ * 组装 `POST /wechat/post/submit` 的 payload（字段与 App 的 `IPostSavePayload` 一致）。
+ * 注意：没有 `userId`——发布者恒为当前登录用户。
+ * @param {{
+ *   postType: unknown,
+ *   site: unknown,
+ *   title: string,
+ *   summary: string,
+ *   coverImg: string,
+ *   content: string,
+ *   tagIds: string,
+ *   videoUrl?: string,
+ *   videoWidth?: number,
+ *   videoHeight?: number,
+ *   demands?: Array<{ img: string, amount: number | null, name: string, description: string, sort: number }>,
+ *   draftId?: number | null,
+ * }} input
+ */
+export function buildSubmitPayload(input) {
+  const postType = normalizePostType(input.postType);
+  const payload = {
+    postType: postType === POST_VIDEO ? 2 : 1,
+    publishSite: siteToPublishSite(input.site),
+    title: input.title,
+    summary: input.summary,
+    coverImg: input.coverImg,
+    content: input.content,
+    tagIds: input.tagIds,
+    demands: (input.demands ?? []).map((demand) => ({
+      img: demand.img,
+      ...(demand.amount === null ? {} : { amount: demand.amount }),
+      name: demand.name,
+      description: demand.description,
+      sort: demand.sort,
+    })),
+  };
+  if (postType === POST_VIDEO) {
+    Object.assign(payload, {
+      videoUrl: input.videoUrl ?? '',
+      videoWidth: input.videoWidth ?? 0,
+      videoHeight: input.videoHeight ?? 0,
+    });
+  }
+  if (typeof input.draftId === 'number') payload.draftId = input.draftId;
+  return payload;
+}
+
+/** `draftId`（可选）：正整数，来自草稿列表。 */
+export function normalizeDraftId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new ToolError('DRAFT_ID_INVALID', `draft_id 必须是正整数，收到：${value}`);
+  }
+  return id;
 }
 
 /** @param {string} value */
@@ -327,25 +513,16 @@ export function sniffImageExtension(bytes) {
 }
 
 /**
- * 从文件名 / Content-Type 推断可上传的图片扩展名；不支持返回 null。
- * @param {string} filename
- * @param {string} contentType
+ * 按文件头识别 MP4：offset 4..8 为 `ftyp`，首个 box 长度合法。
+ * 只校验容器，不解析 brand / codec（与实研派桌面端口径一致）。
+ * @param {Uint8Array} bytes
+ * @returns {'mp4' | null}
  */
-export function extensionFor(filename, contentType) {
-  const match = /\.([A-Za-z0-9]+)$/.exec(text(filename));
-  const ext = match?.[1]?.toLowerCase();
-  if (ext !== undefined && IMAGE_EXTENSION_SET.has(ext)) return ext;
-  const type = text(contentType).split(';')[0]?.trim().toLowerCase() ?? '';
-  const byType = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/jpg': 'jpg',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'image/bmp': 'bmp',
-    'image/tiff': 'tiff',
-  };
-  return byType[type] ?? null;
+export function sniffVideoExtension(bytes) {
+  if (bytes.length < 8) return null;
+  if (ascii(bytes, 4, 8) !== 'ftyp') return null;
+  const size = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  return size === 1 || size >= 8 ? 'mp4' : null;
 }
 
 /** @param {string} base @param {string} child */
