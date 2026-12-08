@@ -817,6 +817,8 @@ interface ActiveRunEntry {
   botId: string;
   /** Highest message seq the turn has seen (its context and trigger). */
   cutoffSeq: number;
+  /** D153: background transactions never drive the sidebar's running indicator. */
+  background: boolean;
 }
 
 /** 触发批里是否含用户语音消息（53 号修订 v3：显式 RPC 丢失时的本轮兜底）。 */
@@ -2392,6 +2394,9 @@ export class Orchestrator {
   runningBotIds(conversationId: string): string[] {
     const ids = new Set<string>();
     for (const entry of this.#activeRuns.values()) {
+      // D153: a background transaction is silent — the user is not waiting on it,
+      // so it must not light the sidebar's running dot.
+      if (entry.background === true) continue;
       if (entry.conversationId === conversationId) ids.add(entry.botId);
     }
     return [...ids];
@@ -6983,6 +6988,7 @@ export class Orchestrator {
           conversationId: batch.conversationId,
           botId: batch.botId,
           cutoffSeq: maxMessageSeq([recent, batch.messages]),
+          background: backgroundRun,
         });
       }
 

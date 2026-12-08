@@ -1,6 +1,6 @@
 # 66 Bot 独立个体与后台事务（Background Transactions）
 
-> 状态：**P0–P3、P5 已实施；P4（后台定时 / 触发器）延后（2026-12-08）** · 决策：**D153** · 设计依据：[02 执行模型](02-execution.md)、[03 Bot](03-bot.md)、[30 对话轮与任务](30-supervisor-and-tasks.md)（§3.3 / §6.1）、[38 对话内设置](38-conversational-settings.md)（§5.1）、[51 插件系统](51-plugin-system.md)（§15.8）、[dev/04 Agent 运行时](../dev/04-agent-runtime.md) · 执行方案：[todo/bot-independence-and-background-transactions.md](../../todo/bot-independence-and-background-transactions.md)
+> 状态：**P0–P3、P5 与 P6 遗留修复已实施；P4（后台定时 / 触发器）延后（2026-12-08）** · 决策：**D153** · 设计依据：[02 执行模型](02-execution.md)、[03 Bot](03-bot.md)、[30 对话轮与任务](30-supervisor-and-tasks.md)（§3.3 / §6.1）、[38 对话内设置](38-conversational-settings.md)（§5.1）、[51 插件系统](51-plugin-system.md)（§15.8）、[dev/04 Agent 运行时](../dev/04-agent-runtime.md) · 执行方案：[todo/bot-independence-and-background-transactions.md](../../todo/bot-independence-and-background-transactions.md)
 
 **定位**：把「Bot 是独立个体」从提示词里的态度落成运行时语义——`runs.background = 1` 的事务照常执行、照常占并发与预算、照常受审批 / 沙箱 / 写租约约束，但对用户**在对话里完全静默**；只有 Bot 显式升级（`send_message` / `ask_user` / 审批卡）才会出现在对话里。默认前台：未显式标记的 run / 批次 / 任务运行时行为不变（提示词中 `SELF_MANAGEMENT_RULES` 与派单术语按要求改写，见 §7.1）。
 
@@ -43,11 +43,11 @@
 
 | 编号 | 不变量 |
 |---|---|
-| **I1** | 后台 run 默认不产生用户可见消息、不推状态、不显示任务卡；对话区看不到它「正在思考 / 正在执行」（侧栏绿点与项目任务页的遗留见 §11）。 |
+| **I1** | 后台 run 默认不产生用户可见消息、不推状态、不显示任务卡；对话区看不到它「正在思考 / 正在执行」（侧栏绿点与项目任务页的处理见 §7.4 / §7.3）。 |
 | **I2** | 只有显式升级通道能让用户看到；其余会产生用户可见卡片的工具在后台 run 里不注册。 |
 | **I3** | 后台轮里 `start_task` 只能派后台任务；**不允许降级为前台**。需要用户知道时用 `send_message`。 |
 | **I4** | 后台批与前台批**永不同轮**（合并、吸收、缓冲都适用）。 |
-| **I5** | 后台任务结算唤醒后台轮；前台任务结算唤醒前台轮；**混合批前台优先**（不能吞掉用户期待的报告）。 |
+| **I5** | 后台任务结算唤醒后台轮；前台任务结算唤醒前台轮；对账按后台位分组、前台组先唤醒；只有调用方直接给出混合批时才按前台（D153-7 防御语义，不能吞掉用户期待的报告）。 |
 | **I6** | 审批卡、`ask_user` 提问卡永远可见（用户必须操作）。 |
 | **I7** | `background` 持久化在 run 行；重试、对账、重启后不丢（`continues_task_id` 接续是新任务行，后台位由派单方重新指定）。 |
 | **I8** | 权限 / 审批 / 沙箱 / 写域 / 并发语义完全不变；后台不是「特权模式」。 |
@@ -64,7 +64,7 @@
 | **D153-4** | 后台轮不注册 `present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change` | 这些都会直接产生用户可见卡片；需要用户决定时用 `ask_user` / `propose_profile_change`。 |
 | **D153-5** | 后台任务不注册 `send_message` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change` / `propose_handover`，并抑制生成媒体自动投递 | 任务的结果只交回后台轮；媒体留在 workspace，由结算轮决定是否 `send_message`。 |
 | **D153-6** | 后台任务结算唤醒后台轮；成功但结果为空（`skip_reply`）照旧不唤醒 | 保留「必有结算」不变量，又不打扰用户。 |
-| **D153-7** | 混合唤醒批（对账一次捞到前台 + 后台结果）按**前台**处理 | 前台的用户期待优先；后台结果被一起转述是可接受的。 |
+| **D153-7** | 对账唤醒按 (botId, conversationId, background) 分组，**前台组先唤醒**、后台组随后；只有调用方直接给出混合 entries（不再由对账分组产生）时才按**前台**处理 | 前台结果不能被后台静默轮拖后；防御路径下前台的用户期待优先，后台结果被一起转述是可接受的。 |
 | **D153-8** | 后台属性不改变免打扰语义：事件仍按现状在 `quiet_hours` 内停放（恢复后保留 `background`），任务结算仍不停放；后台任务本身照常启动 | 免打扰针对「主动打扰」，不是「后台算力」；不引入第二套调度规则。 |
 | **D153-9** | 后台任务允许 `ask_user`；后台轮允许 `ask_user` / `propose_profile_change` | 这两类本质是「需要用户决策」，符合用户要求。 |
 | **D153-10** | 后台任务的「后台」属性在任务详情 / 任务 tab 可见（带标记），只是不进对话 | 保留透明性与可取消能力，不违背「不反馈」。 |
@@ -95,9 +95,9 @@
 
 - `Run.background: boolean`、`TaskView.background: boolean`（shared 的 `runSchema` / `taskViewSchema` 均为 `z.boolean().default(false)`，解析输入可省略、输出必填）。
 - **持久化**：`background` 是 run 行列，不是内存标记。
-- **重试 / 续接**：失败轮重试重建批时取 `background: original.background`；任务重试继承 `task.background` 并重新过写目录 / worktree 校验。`continues_task_id` 接续会新建任务行，`background` 由派单方决定（后台轮强制 `true`，前台轮缺省 `false`），不从来源任务继承。
+- **重试 / 续接**：失败轮重试重建批时取 `background: original.background`；任务重试继承 `task.background` 并重新过写目录 / worktree / 写域校验。`continues_task_id` 接续会新建任务行，`background` 由派单方决定（后台轮强制 `true`，前台轮缺省 `false`），不从来源任务继承。
 - **免打扰 payload**：`deliverEventToBot(..., { background: true })` 在 `quiet_hours` 内停放时只写 `background: true`（旧 payload 无该字段按前台），恢复投递时透传。
-- **对账**：任务终态条目仍按原 at-least-once 语义投递 / 消费；唤醒批的 `background` 取「所有结算任务都是后台」——任一前台任务即前台（D153-7）。
+- **对账**：任务终态条目仍按原 at-least-once 语义投递 / 消费；对账按 (botId, conversationId, background) 分组，前台组先唤醒、后台组随后，每组批次携带自己的 `background`。只有调用方直接传入混合 entries（不再由对账分组产生）时，唤醒批的 `background` 才取「所有结算任务都是后台」——任一前台任务即前台（D153-7 防御语义）。
 - **兼容**：旧行、旧客户端、团队服务器旧投影缺字段时一律按 `false`（前台）解析。
 
 ## 7 运行时
@@ -108,7 +108,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `<background_context>`（`system-prompt.ts`，位置在 `<self_management>` 之后、`<user_profile>` 之前） | turn / task 两版。turn 版说明「本轮是后台事务、用户看不到过程 / 状态 / 最终回复；不发状态句、不用 present；需要用户知道 / 协助 / 决定时才 `send_message` / `ask_user`；失败先自行修复；自我维护不打扰」；task 版说明「用户看不到任务卡 / 过程 / 结果；不写汇报、没有 `send_message` / `present`；需要决定用 `ask_user`；无内容交回时 `skip_reply`」。**前台 run 整段省略（其余段不受影响）。** |
+| `<background_context>`（`system-prompt.ts`，位置在 `<self_management>` 之后、`<user_profile>` 之前） | turn / task 两版。turn 版说明「本轮是后台事务、用户看不到过程 / 状态 / 最终回复；不发状态句、不用 present；需要用户知道 / 协助 / 决定时才 `send_message` / `ask_user`；失败先自行修复；自我维护不打扰」；task 版说明「用户看不到任务卡 / 过程 / 结果；不写汇报、没有 `send_message` / `present`；需要决定用 `ask_user`；无内容交回时 `skip_reply`」。两版都**显式列出本工具面没有的工具**（turn：`present` / `schedule` / `offer_schedule` / `delegate_to_bot` / `relay_to_bot` / `propose_handover` / `widget_publish` / `widget_craft` / `settings_change`；task：`send_message` / `present` / `schedule` / `offer_schedule` / `widget_publish` / `widget_craft` / `settings_change` / `propose_handover`），并要求平台规则里点名这些工具的地方按「不可用」处理；静态平台规则本身不裁剪，靠该段覆盖。**前台 run 整段省略（其余段不受影响）。** |
 | `<self_management>` 改写 | 首条改为「你是独立的个体，与用户是合作关系，不是被动应答的工具」；补「资产由用户赋予、由你打理」「需要用户知道 / 决定 / 协助的事在对话里说清楚；自我维护、自检、巡视、整理自己做，过程与结果不必展示」「值得用户知道的结论要回到对话里说」；「到点自检并汇报」改为「到点自检；有值得用户知道的结论才在对话里说，否则静默处理」。turn / task 共用。 |
 | 触发段 | `buildTriggerSegment({ background })` 输出 `<trigger reason="…" background="true">`，段末追加宿主说明：「本轮是后台事务——用户看不到你的过程与最终回复。需要用户知道或决定时才用 send_message / ask_user 主动说一句；其余直接完成并结束。」 |
 | 任务简报 | `buildTaskBriefSegment` 按 `brief.task.background` 切换：后台版不承诺进度可见，明确「用户看不到任务卡、过程状态与结果；结果只交回后台对话轮；需要决定用 `ask_user`；生成媒体不会自动进对话，文件留在 workspace，需要用户看到时在结果里写路径」。前台版保持原文。 |
@@ -125,20 +125,22 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 | 不注册 | `present`、`schedule`、`offer_schedule`、`delegate_to_bot`、`relay_to_bot`、`propose_handover`、`widget_publish`、`widget_craft`、`settings_change` | `send_message`、`present`、`schedule`、`offer_schedule`、`widget_publish`、`widget_craft`、`settings_change`、`propose_handover` |
 | 保留 | `send_message`（唯一升级通道）、`ask_user`、`propose_profile_change`、`start_task` / `inject_task` / `cancel_task` / `list_tasks`、只读设置工具（`settings_search` / `settings_read`）、记忆 / Wiki / 技能、能力两件套、`skip_reply` | `ask_user`、`propose_profile_change`、`remember` / Wiki / 技能、只读设置工具（`settings_search` / `settings_read`）、`generate_*`（投递被抑制）、`skip_reply`、正常执行工具 |
 
+- 提示词同步：`<background_context>` 的 turn / task 两版显式列出上表工具，并声明平台规则里点名它们的地方按「不可用」处理；静态平台规则不裁剪，由该段覆盖（见 §7.1）。
 - `send_message`（后台轮）：描述改为「后台事务中这是唯一能主动告知用户的通道：只有需要用户知道结论、协助或决定时才用；只写结论和需要他做什么，不要写过程。」不提供 `mention_bot_ids`，正文里的 `@` 按普通文本处理、不触发其他 Bot（避免后台事务悄悄拉起跨 Bot 链）。
-- `start_task` 增 `background?: boolean`。描述：「你自己发起的维护 / 检查 / 整理，用户不需要看到过程与结果时填 true……用户交代的事不要填 true。需要用户知道时在后台轮用 send_message 主动说。」后台轮里强制 `true`；显式传 `false` 被忽略并在工具结果里说明。
+- `start_task` 增 `background?: boolean`。描述：「你自己发起的维护 / 检查 / 整理，用户不需要看到过程与结果时填 true……用户交代的事不要填 true。需要用户知道时在后台轮用 send_message 主动说。」后台轮里强制 `true`；显式传 `false` 被忽略并在工具结果里说明。`writes` 的描述注明后台任务不支持 glob 写域，只能 `writes: true` + `cwd: 'workspace'`（见 §7.3）。
 - `inject_task` / `cancel_task` 在后台轮里只接受 `background === true` 的目标任务；前台任务返回 `INVALID_INPUT`（D153-12）。`list_tasks` 仍可列出全部（只读）。
 - 后台任务的生成媒体（`generate_*`）：`media-delivery` 返回 `suppressed: true`，不落消息、不登记可见文件卡，工具结果告诉模型「文件在 `<path>`，需要用户看到时在结果里写明路径」。
-- 术语清理：`start_task` 描述与派单相关的平台规则里把「异步执行、不阻塞本轮」说成「后台任务」的措辞改为「任务 / 异步执行」；「后台任务」只表示 `background: true`。
+- 术语清理：`start_task` 描述与派单相关的平台规则里把「异步执行、不阻塞本轮」说成「后台任务」的措辞改为「任务 / 异步执行」；`delegation-tools`（`delegate_to_bot` / `cancel_delegation`）与 `dispatch/delegation.ts` 的委派文案、`dispatch/project-turn.ts` 的注释也已按同一口径清理；「后台任务」只表示 `background: true`。
 
 ### 7.3 任务
 
 - `TaskHost.start` 持久化 `background`；后台任务**不追加任务卡**（`#appendCard` 入口再有防御 `if (task.background) return;`）。
-- 后台**写任务**：只允许 `cwd: 'workspace'`；显式 `cwd: 'workdir'`、或默认解析落到 workdir 的写任务直接拒绝，错误文案说明「后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务」（D153-11，实现按 `declaration.writes === true` 判定，glob 写域也算写任务）。写域（glob）任务在后台不可用：写域要求 cwd 为绑定工作目录，与只允许 workspace 冲突；后台写任务用 `writes: true` + `cwd: 'workspace'`。
+- 后台**写任务**：只允许 `cwd: 'workspace'`；显式 `cwd: 'workdir'`、或默认解析落到 workdir 的写任务直接拒绝，错误文案说明「后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务」（D153-11；写任务按 `declaration.writes === true` 判定，glob 写域在后台单独拒绝）。写域（glob）任务在后台不可用：D123 的写域要求任务 cwd 为绑定工作目录，与后台只允许 workspace 冲突；`start` / `retry` 对后台 + glob 写域直接返回 `INVALID_INPUT`，文案明确「后台任务不支持写域（writes 传 glob 数组）……请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务」，`start_task` 的 `writes` 描述也注明该限制（见 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160）。
 - 后台任务**禁止 `isolation: 'worktree'`**：worktree 结算的「应用到工作目录」卡是用户可见旁路。
-- `TaskHost.retry` 继承 `background` 并重新校验上面的写目录 / worktree 规则；新规则下不再合法时直接返回 `INVALID_INPUT`（不创建新任务），由调用方在前台重新派单。
+- `TaskHost.retry` 继承 `background` 并重新校验上面的写目录 / worktree / 写域规则；新规则下不再合法时直接返回 `INVALID_INPUT`（不创建新任务），由调用方在前台重新派单。这是对执行方案「按普通失败结算并说明」的有意偏差（让调用方拿到明确错误、不制造一个必然失败的任务），记在 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
 - 终态条目、消费标记、对账、`deliveries` 计数、`task_result_undelivered` 最后告警全部不变。后台任务的状态仍写 `runs.last_progress`（任务详情页可查），只是不推 `run.progress`、不进对话。
 - `TaskView.background` 随 `tasks.get` / `tasks.listByBot` / `tasks.listByProject` / `task.updated` 返回；不新增 RPC。
+- 项目任务页（项目组「任务」页）照常列出后台任务，并在每行标题后显示「后台」标记（`isBackgroundTask` + i18n `task.backgroundBadge`，悬停说明 `task.backgroundHint`），与 Bot 任务 tab 的行内标记同款；说明文案与任务详情页一致。
 
 ### 7.4 编排
 
@@ -147,7 +149,8 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 - **状态 / 进度**：后台轮运行中不推 `run.progress.narration`、不写 `runs.last_progress`（结算时按对话轮既有规则清空）；后台任务仍 `recordStatus` 供详情页，但不 `publish('run.progress')`。D147 语音遥测的事件订阅保留，只抑制展示。
 - **项目组**：后台轮不推进项目组轮次（`ProjectTurnCoordinator.onRunSettled` 对 `background` 直接返回），不计入「已回应」，避免宿主事务让其他成员的回合被误判为已回答。
 - **调度优先级**：后台批按 1（与定时 / 事件同级），不与用户消息争 0。
-- **结算唤醒**：`#wakeWithTaskEntries` 查每个结算条目的任务行，全部 `background` 才以 `background: true` 投递；混合批按前台（D153-7）。对账重投沿用同一规则。
+- **侧栏运行指示**：`Orchestrator.runningBotIds` 跳过 `background` 的 active run；渲染层的 `run.status` 增量（`chat.svelte.ts` 的 `#applyRunning` / `chat-team.svelte.ts` 的 `applyRunning`）同样忽略后台 run（含其终态，避免误删同 Bot 的前台标记）；后台事务进行中不亮侧栏绿点（用户不在等它）。工作台忙闲复用同一 `runningBotIds`（`workbench-model.ts` 的 `runningBotSet` → `TodoPane`），后台事务同样不计入。
+- **结算唤醒**：`#wakeWithTaskEntries` 查每个结算条目的任务行，全部 `background` 才以 `background: true` 投递。对账（`#reconcile` / `#flushPendingWakes`）按 (botId, conversationId, background) 分组，前台组先唤醒、后台组随后；只有调用方直接传入混合 entries（不再由对账分组产生）时，才按「任一前台即前台」处理（D153-7 防御语义）。对账重投沿用同一规则。
 - **签收 / 重试**：失败轮重试重建批保留 `background`；后台轮重试仍是后台轮。
 
 ### 7.5 宿主事务（P2）
@@ -179,7 +182,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 
 - **后台任务 / 后台事务**：`background = true` 的 run，静默、不给用户任何反馈。
 - **「后台任务模型」不变**：reflection / summary / consolidation 等整理 loop 用的模型仍叫「后台任务模型」，不在本次改名。
-- **异步任务不再称后台任务**：`start_task` 表示「异步执行、不阻塞本轮」时统一写「任务 / 异步执行」；「后台任务」只留给本决策，避免模型把两者混为一谈。提示词与主要工具描述已按此清理；`delegation-tools` 的委派说明等个别历史文案仍以「后台任务」泛指异步执行（见 §11 已知遗留）。
+- **异步任务不再称后台任务**：`start_task` 表示「异步执行、不阻塞本轮」时统一写「任务 / 异步执行」；「后台任务」只留给本决策（`background = true`），避免模型把两者混为一谈。提示词、`start_task` 描述、`delegation-tools`（`delegate_to_bot` / `cancel_delegation`）、`dispatch/delegation.ts` 的委派文案与 `dispatch/project-turn.ts` 的注释已按此口径清理；其余「后台任务」均指本决策的 `background = true` 或既有「后台任务模型」（模型层术语，不改名）。
 
 ## 9 边界与非目标
 
@@ -200,7 +203,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 | 后台任务无限自我续派、烧 token | 现有并发 / 每轮派单上限 / 任务时长与预算继续生效；本期不新增自动链；P4 可加预算与频率上限。 |
 | 后台任务产生的文件用户不知道 | 任务 tab / 详情页可查；`send_message` 可带附件；任务结果里写路径。 |
 | 免打扰期间后台轮 `send_message` 打扰 | 本期保持既有模型判断；P4 可加宿主级免打扰门（不在本期）。 |
-| 团队服务器 / 远程客户端不认识 `background` | shared 缺省 `false`，旧行与旧客户端按前台处理。 |
+| 团队服务器 / 远程客户端不认识 `background` | shared 缺省 `false`，旧行与旧客户端按前台处理；若其代码手工构造 `Run` / `TaskView` 字面量，需补 `background: false`（见 §11 已知遗留）。 |
 | 后台任务投递超限的 `task_result_undelivered` 可见 | 有意保留：宁可一次可见告警，不可静默丢失。 |
 
 ## 11 实现状态
@@ -213,27 +216,25 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 | **P3 渲染层** | 已实施 | `visibleActiveRuns` 过滤状态行 / 语音模式；左栏徽标快照与增量忽略后台；看板 attention 过滤；任务详情 / 任务 tab「后台」标记与说明；i18n 双语。 |
 | **P4 后台定时 / 触发器** | **延后** | `schedules.background` / `triggers.background`、后台轮静默版 `schedule` / `offer_schedule`、Bot 自建 `app_start` 触发器静默回执。 |
 | **P5 文档与收口** | 已实施 | 本文、README 索引与决策表、dev/02、dev/04、dev/08、design/02 上下文注入表、30 / 38 / 51 §15.8 交叉引用、migrations-src/README 示例版本。 |
+| **2026-12-08 遗留修复（P6）** | 已实施 | 对账唤醒按 (botId, conversationId, background) 分组、前台组先唤醒，D153-7 收窄为直接混合 entries 的防御语义；`<background_context>` turn / task 两版显式列出本工具面没有的工具并要求平台规则点名处按「不可用」处理；侧栏 `runningBotIds` 在 core 与渲染层增量（`chat.svelte.ts` / `chat-team.svelte.ts`）都过滤后台 run（绿点不因后台事务亮），项目任务页补行内「后台」标记；`delegation-tools` / `dispatch/delegation` 的泛称「后台任务」清理为「任务（异步执行）/ 异步任务」；后台 glob 写域在 `start` / `retry` 补明确拒绝文案与 `start_task.writes` 描述；retry 的既有拒绝语义（直接 `INVALID_INPUT`、不创建新任务）与执行方案的偏差记录为 DEV-160。 |
 
 **关键文件**
 
 - 契约与存储：`packages/shared/src/domain/types.ts`、`packages/core/schema/model.ts`、`migrations-src/core/runs/0019_background.ts`、`packages/core/migrations/runs/0019_background.sql`、`packages/core/src/domain/runs.ts`、`packages/core/src/scheduler/mailbox.ts`。
-- 运行时：`packages/core/src/dispatch/orchestrator.ts`、`packages/core/src/dispatch/tasks.ts`、`packages/core/src/dispatch/project-turn.ts`、`packages/core/src/agent/context/system-prompt.ts`、`packages/core/src/agent/context/conversation.ts`、`packages/core/src/tools/index.ts`、`packages/core/src/tools/task-tools.ts`、`packages/core/src/tools/media-delivery.ts`。
+- 运行时：`packages/core/src/dispatch/orchestrator.ts`、`packages/core/src/dispatch/tasks.ts`、`packages/core/src/dispatch/delegation.ts`、`packages/core/src/dispatch/project-turn.ts`、`packages/core/src/agent/context/system-prompt.ts`、`packages/core/src/agent/context/conversation.ts`、`packages/core/src/tools/index.ts`、`packages/core/src/tools/task-tools.ts`、`packages/core/src/tools/delegation-tools.ts`、`packages/core/src/tools/media-delivery.ts`。
 - 宿主事务与看板：`packages/core/src/plugins/bot-notice.ts`、`packages/core/src/start.ts`、`packages/core/src/settings/host.ts`、`packages/core/src/board/board-service.ts`。
-- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/task-view.ts`、`apps/desktop/src/renderer/src/lib/stores/chat-session.svelte.ts`、`apps/desktop/src/renderer/src/lib/features/chats/MessageList.svelte`、`apps/desktop/src/renderer/src/lib/features/chats/VoiceModeBar.svelte`、`apps/desktop/src/renderer/src/lib/features/sidebar/bot-active-tasks.ts` / `bot-active-tasks.svelte.ts`、`apps/desktop/src/renderer/src/lib/features/tasks/TaskCard.svelte` / `TaskRunView.svelte`、`apps/desktop/src/renderer/src/lib/features/right-panel/BotTasksPanel.svelte`。
+- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/task-view.ts`、`apps/desktop/src/renderer/src/lib/stores/chat.svelte.ts` / `chat-team.svelte.ts`（侧栏绿点的增量过滤）、`apps/desktop/src/renderer/src/lib/stores/chat-session.svelte.ts`、`apps/desktop/src/renderer/src/lib/features/chats/MessageList.svelte`、`apps/desktop/src/renderer/src/lib/features/chats/VoiceModeBar.svelte`、`apps/desktop/src/renderer/src/lib/features/sidebar/bot-active-tasks.ts` / `bot-active-tasks.svelte.ts`、`apps/desktop/src/renderer/src/lib/features/tasks/TaskCard.svelte` / `TaskRunView.svelte`、`apps/desktop/src/renderer/src/lib/features/project/ProjectTasksView.svelte`、`apps/desktop/src/renderer/src/lib/features/right-panel/BotTasksPanel.svelte`。
 
 **已知遗留**（不改变本决策的结论）
 
-- 对账分组未按后台位拆分，混合结果按 D153-7 以前台合并。
-- `retry` 在执行方案里写「按普通失败结算并说明」，实现改为新规则下不再合法时直接返回 `INVALID_INPUT`、不创建新任务（由调用方在前台重新派单）。
-- 写域（glob）后台写任务实际不可用：D123 要求写域任务的 cwd 为绑定工作目录，与后台写任务只允许 `workspace` 冲突；后台写任务只能用 `writes: true` + `cwd: 'workspace'`。
-- 静态平台规则仍点名部分已裁剪工具（后台段已显式覆盖其不可用）。
-- 个别历史工具描述（`delegation-tools` 的委派说明）仍用「后台任务」指异步任务，未随术语清理改写。
-- 项目任务页的行内「后台」标记与侧栏绿点未纳入 P3。
+- **后台写域（glob）仍不可用**：D123 的写域要求任务 cwd 为绑定工作目录，与 D153-11「后台写任务只能写 workspace」冲突。`start` / `retry` 已对后台 + glob 写域返回带处置建议的 `INVALID_INPUT`，`start_task` 的 `writes` 描述也写明限制；后台写任务只能 `writes: true` + `cwd: 'workspace'`。这是有意保留的边界，记在 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
+- **retry 的拒绝语义与执行方案不同**：执行方案写「按普通失败结算并说明」，实现改为新规则下不再合法时直接返回 `INVALID_INPUT`、不创建新任务（由调用方在前台重新派单）。有意偏差，理由见 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
+- **跨仓字面量**：闭源团队服务器 / 远程客户端若手工构造 `Run` / `TaskView` 字面量，仍需补 `background: false`；这些仓不在公开 checkout，公开仓无法验证或修改（shared 的 `z.boolean().default(false)` 只覆盖解析输入可省略的情形）。
 
 ## 12 后果与修订
 
-- **修订 [30](30-supervisor-and-tasks.md) §3.3 / §6.1**：任务可标记 `background`，无卡、静默、结算唤醒后台轮；混合批前台优先；后台写任务禁 workdir / worktree；后台轮不推进项目组轮次。§3.3 补「D153 补充」段落，§6.1 补后台任务的交付说明。
+- **修订 [30](30-supervisor-and-tasks.md) §3.3 / §6.1**：任务可标记 `background`，无卡、静默、结算唤醒后台轮；对账按后台位分组、前台组先唤醒（只有直接传入混合批时才按前台，D153-7 防御语义）；后台写任务禁 workdir / worktree；后台轮不推进项目组轮次。§3.3 补「D153 补充」段落，§6.1 补后台任务的交付说明。
 - **修订 [38](38-conversational-settings.md) §5.1**：设置卡落定后的唤醒改为后台事务，续跑静默；需要用户知道时由 Bot `send_message`。
 - **修订 [51](51-plugin-system.md) §15.8**：插件激活通报投递改为 `{ internal: true, background: true }`；Bot 侧规则由「全部就绪 → `skip_reply`」改为「有遗漏才 `send_message`；全部就绪直接结束」。
-- **修订 [dev/04](../dev/04-agent-runtime.md)**：系统提示词模板补 `<background_context>`；上下文组装补触发段 / 任务简报 / 工具面 / 输出抑制；「Bot 如何发消息」补后台轮不落库、`send_message` 唯一升级通道、后台任务媒体不自动投递；主要术语清理为「任务 / 异步执行」（历史委派文案的残留见 §11）。
+- **修订 [dev/04](../dev/04-agent-runtime.md)**：系统提示词模板补 `<background_context>`；上下文组装补触发段 / 任务简报 / 工具面 / 输出抑制；「Bot 如何发消息」补后台轮不落库、`send_message` 唯一升级通道、后台任务媒体不自动投递；主要术语清理为「任务 / 异步执行」（委派与 dispatch 泛称已一并清理）。
 - **配套**：[design/02](02-execution.md) 的上下文注入表（触发层 `background` 标记与任务简报后台版）；[dev/02](../dev/02-architecture.md) 的 Mailbox / 调度 / runs 与任务卡说明；[dev/08](../dev/08-schema.md) 的 migrations-src 现状与下一次版本号。

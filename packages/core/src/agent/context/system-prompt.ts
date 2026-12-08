@@ -483,6 +483,7 @@ export const BACKGROUND_CONTEXT_TURN = [
   '- 后台任务失败时先判断能否自行修复 / 重试；需要用户处理（配置、权限、环境）或可能影响用户时，用 send_message 说明现状与下一步。',
   '- 不作面向用户的展示（present / 组件 / 定时回执都不可用）；需要稍后跟进的事写进记忆或交给后台任务，等下一次前台轮处理。',
   '- 自我维护（记忆 / Wiki / 技能 / 状态检查 / 整理）是你自己的事，不要打扰用户。',
+  '- 本轮工具面没有这些工具：present、schedule、offer_schedule、delegate_to_bot、relay_to_bot、propose_handover、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
 ].join('\n');
 
 export const BACKGROUND_CONTEXT_TASK = [
@@ -490,6 +491,7 @@ export const BACKGROUND_CONTEXT_TASK = [
   '- 用户看不到任务卡、过程状态与结果；不要写面向用户的汇报，也不要用 send_message / present。',
   '- 需要用户协助或决定时用 ask_user；其余情况把结论写进任务结果即可（结果只交回给后台的对话轮）。',
   '- 没有需要交回的内容时用 skip_reply。',
+  '- 本任务工具面没有这些工具：send_message、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change、propose_handover；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
 ].join('\n');
 
 /**

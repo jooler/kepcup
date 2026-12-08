@@ -267,6 +267,27 @@ describe('system prompt assembly', () => {
     expect(turn).toContain('<background_context>\n宿主上下文：本轮是后台事务。');
     expect(turn).toContain('只有需要用户知道结论、协助或做决定时，才用 send_message 主动发一条');
     expect(turn).toContain('不要用 present');
+    // D153 P6：后台工具面裁剪了这些工具，平台规则里点名它们的地方一律按不可用处理。
+    const turnBackground = turn.slice(
+      turn.indexOf('<background_context>'),
+      turn.indexOf('</background_context>'),
+    );
+    for (const tool of [
+      'present',
+      'schedule',
+      'offer_schedule',
+      'delegate_to_bot',
+      'relay_to_bot',
+      'propose_handover',
+      'widget_publish',
+      'widget_craft',
+      'settings_change',
+    ]) {
+      expect(turnBackground, tool).toContain(tool);
+    }
+    expect(turnBackground).toContain(
+      '本轮工具面没有这些工具：present、schedule、offer_schedule、delegate_to_bot、relay_to_bot、propose_handover、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+    );
     expect(turn).not.toContain('宿主上下文：这是一项后台任务');
     expect(turn.indexOf('<self_management>')).toBeLessThan(turn.indexOf('<background_context>'));
     expect(turn.indexOf('<background_context>')).toBeLessThan(turn.indexOf('<user_profile>\n'));
@@ -276,6 +297,25 @@ describe('system prompt assembly', () => {
     expect(task).toContain('用户看不到任务卡、过程状态与结果');
     expect(task).toContain('需要用户协助或决定时用 ask_user');
     expect(task).toContain('没有需要交回的内容时用 skip_reply');
+    const taskBackground = task.slice(
+      task.indexOf('<background_context>'),
+      task.indexOf('</background_context>'),
+    );
+    for (const tool of [
+      'send_message',
+      'present',
+      'schedule',
+      'offer_schedule',
+      'widget_publish',
+      'widget_craft',
+      'settings_change',
+      'propose_handover',
+    ]) {
+      expect(taskBackground, tool).toContain(tool);
+    }
+    expect(taskBackground).toContain(
+      '本任务工具面没有这些工具：send_message、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change、propose_handover；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+    );
     expect(task).not.toContain('宿主上下文：本轮是后台事务');
     expect(task.indexOf('<self_management>')).toBeLessThan(task.indexOf('<background_context>'));
     expect(task.indexOf('<background_context>')).toBeLessThan(task.indexOf('<user_profile>\n'));

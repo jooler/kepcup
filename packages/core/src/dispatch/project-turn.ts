@@ -53,7 +53,7 @@ export interface ProjectTurnDeps {
   /** Latest visible bot reply in the conversation (routing's "last replier"). */
   lastReplier(conversationId: string): Promise<{ botId: string; at: number } | null>;
   /**
-   * 这个 run 是否派出了后台任务 / 委派（D148）。对话轮的工具旁文字只是临时状态、
+   * 这个 run 是否派出了任务（异步执行）/ 委派（D148）。对话轮的工具旁文字只是临时状态、
    * 不落库，成员「只派了任务、最终回复为空」时 `outputMessageIds` 为 0，但任务卡 /
    * 委托药丸已经在对话里：算已回应，不能触发 `lead_fallback` 让负责人重答一遍。
    * 缺省（精简装配）= 不算。

@@ -203,10 +203,16 @@ export interface TaskOutcome {
  */
 export type TaskInterruptReason = 'permission_revoked' | 'browser_profile_changed';
 
-/** A reconciliation pass's collected wake: one merged trigger batch per (bot, conversation). */
+/**
+ * A reconciliation pass's collected wake: one merged trigger batch per
+ * (bot, conversation, 前台/后台). Splitting by the background bit keeps a
+ * background settlement turn from holding back a user-visible foreground
+ * result (and keeps each batch's own visibility rule intact).
+ */
 interface PendingWake {
   botId: string;
   conversationId: string;
+  background: boolean;
   entries: Array<{ runId: string; entry: Message }>;
 }
 
@@ -1108,6 +1114,17 @@ export class TaskHost implements TaskToolFacade {
     // `false` / omitted (read-only). A continuation without `writes` inherits
     // the source declaration verbatim; an explicit value overrides it.
     const declaration = this.#writeDeclaration(input.writes, continues);
+    // D153-11 + D123: a background task can only write its own workspace, while
+    // a glob write domain is resolved against the bound workdir — the two rules
+    // cannot both hold, whatever `cwd` asks for (design 66 记录了这一冲突).
+    // Reject up front with a diagnosable reason instead of letting the generic
+    // cwd errors below suggest that another cwd would work.
+    if (background && declaration.domains !== null) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写自己的 workspace 冲突；请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务',
+      );
+    }
     if (declaration.domains !== null && input.cwd === 'workspace') {
       // Write domains are globs relative to the task cwd, but relative tool
       // paths resolve against the bound workdir: with cwd:'workspace' every
@@ -2899,6 +2916,16 @@ export class TaskHost implements TaskToolFacade {
     // task that would fail at launch; the caller can re-dispatch in the
     // foreground once the user knows.
     if (background) {
+      // D153-11: a glob write domain cannot coexist with "background tasks may
+      // only write their workspace" — the same rejection as `start`, so a row
+      // created before this rule (or by an anomalous path) cannot slip through
+      // a retry.
+      if (task.taskWriteDomains !== null) {
+        throw new AppError(
+          'INVALID_INPUT',
+          '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写自己的 workspace 冲突；请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务',
+        );
+      }
       if (task.isolation === 'worktree') {
         throw new AppError(
           'INVALID_INPUT',
@@ -4193,15 +4220,18 @@ export class TaskHost implements TaskToolFacade {
     }
     this.#pendingConsumption.set(run.id, this.#deps.clock.now());
     if (pending !== undefined) {
-      // 对账一趟里的条目先收集：同一 (bot, conversation) 的条目合并成一次唤醒
-      // （一个合并触发批 = 一轮），否则先投的条目会先把那一轮开起来。
-      const key = `${run.botId}\u0000${run.conversationId}`;
+      // 对账一趟里的条目先收集：同一 (bot, conversation, 前台/后台) 的条目合并成
+      // 一次唤醒（一个合并触发批 = 一轮），否则先投的条目会先把那一轮开起来。
+      // 前台/后台分开建组：后台静默轮不能把用户看得见的前台结果拖到后面。
+      const background = run.background === true;
+      const key = `${run.botId}\u0000${run.conversationId}\u0000${background ? 1 : 0}`;
       const group = pending.get(key);
       if (group !== undefined) group.entries.push({ runId: run.id, entry });
       else
         pending.set(key, {
           botId: run.botId,
           conversationId: run.conversationId,
+          background,
           entries: [{ runId: run.id, entry }],
         });
       return;
@@ -4220,9 +4250,17 @@ export class TaskHost implements TaskToolFacade {
     this.#countDelivery(entry);
   }
 
-  /** Wakes every collected reconciliation group (one merged batch per conversation). */
+  /**
+   * Wakes every collected reconciliation group (one merged batch per
+   * bot + conversation + 前台/后台). Foreground groups first: a background
+   * settlement turn is silent, and letting it run first would delay the
+   * user-visible foreground result for no benefit.
+   */
   async #flushPendingWakes(pending: Map<string, PendingWake>): Promise<void> {
-    for (const group of pending.values()) {
+    const groups = [...pending.values()].sort(
+      (a, b) => Number(a.background) - Number(b.background),
+    );
+    for (const group of groups) {
       try {
         if (this.#deps.wakeBatch !== undefined) {
           await this.#deps.wakeBatch(

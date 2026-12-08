@@ -157,6 +157,113 @@ describe('D153 background task start', () => {
     expect(await tasksOf(stack, conv.id)).toEqual([]);
   }, 40_000);
 
+  it('retry 不能绕过后台任务的写域拒绝（旧行 / 异常行）', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const bot = await makeBot(core, '小旧');
+    const conv = await openDirect(core, bot.id);
+    // A row the current `start` no longer creates (an old / anomalous background
+    // row carrying glob domains): retry must refuse it instead of launching a
+    // hidden writer outside its workspace.
+    const task = await domain(stack).runs.create({
+      botId: bot.id,
+      conversationId: conv.id,
+      loopType: 'task',
+      triggerReason: null,
+      triggerMessageIds: [],
+      taskTitle: '旧写域任务',
+      taskWrites: true,
+      taskCwd: null,
+      taskWriteDomains: ['docs/**'],
+      originRunId: null,
+      background: true,
+    });
+    await domain(stack).messages.appendTaskEvent({
+      conversationId: conv.id,
+      ownerBotId: bot.id,
+      taskId: task.id,
+      phase: 'brief',
+      text: '整理 docs',
+      title: task.taskTitle ?? '任务',
+      writes: true,
+    });
+    await domain(stack).runs.update(task.id, { status: 'failed', error: 'boom' });
+
+    await expect(host(stack).retry(task.id)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('后台任务不支持写域'),
+    });
+    // No continuation row was created.
+    expect((await tasksOf(stack, conv.id)).map((run) => run.id)).toEqual([task.id]);
+  }, 40_000);
+
+  it('后台任务不支持 glob 写域（显式 workspace 或省略 cwd 都在建行前拒绝）', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const bot = await makeBot(core, '小域');
+    const conv = await openDirect(core, bot.id);
+    const identity = turnIdentity(bot.id, conv.id, 'run_bg_glob');
+
+    // D123 的写域按任务 cwd（绑定工作目录）解析，与 D153-11「后台任务只写自己的
+    // workspace」冲突：无论 cwd 显式传 workspace，还是省略（缺省回退到 workspace），
+    // 都不能落成任务，错误要说明「写域」而不是让模型以为换个 cwd 就行。
+    for (const cwd of ['workspace', undefined] as const) {
+      await expect(
+        host(stack).start(identity, {
+          title: '按域写文档',
+          instruction: '整理 docs 目录',
+          sourceMessageIds: [],
+          writes: ['docs/**'],
+          ...(cwd !== undefined ? { cwd } : {}),
+          background: true,
+        }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+        message: expect.stringContaining('后台任务不支持写域'),
+      });
+    }
+    // Rejected before any row was created.
+    expect(await tasksOf(stack, conv.id)).toEqual([]);
+  }, 40_000);
+
+  it('后台接续任务省略 writes 时继承来源写域，同样在建行前拒绝', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const bot = await makeBot(core, '小接');
+    const conv = await openDirect(core, bot.id);
+    // A foreground domain task that ended; a background continuation inherits
+    // the declaration verbatim when `writes` is omitted.
+    const source = await domain(stack).runs.create({
+      botId: bot.id,
+      conversationId: conv.id,
+      loopType: 'task',
+      triggerReason: null,
+      triggerMessageIds: [],
+      taskTitle: '前台写域任务',
+      taskWrites: true,
+      taskCwd: null,
+      taskWriteDomains: ['docs/**'],
+      originRunId: null,
+      background: false,
+    });
+    await domain(stack).runs.update(source.id, { status: 'completed' });
+
+    await expect(
+      host(stack).start(turnIdentity(bot.id, conv.id, 'run_bg_cont'), {
+        title: '接续整理 docs',
+        instruction: '继续整理 docs 目录',
+        sourceMessageIds: [],
+        continuesTaskId: source.id,
+        background: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('后台任务不支持写域'),
+    });
+    // Only the source row exists: the rejected continuation created nothing.
+    expect((await tasksOf(stack, conv.id)).map((run) => run.id)).toEqual([source.id]);
+  }, 40_000);
+
   it('retry 继承 background，前台任务重试后才落卡', async () => {
     const stack = await start();
     const { core, llm } = stack;

@@ -160,8 +160,12 @@ export function buildImageTools(input: {
   delivery?: GeneratedMediaDelivery | undefined;
   /** 记录落盘产物（对话里的文件卡片）；测试装配可缺省。 */
   recordFile?: ((target: string) => void) | undefined;
-  /** D123: front gate before saving a generated artifact (throws WRITE_OUT_OF_DOMAIN). */
-  checkWritable?: ((target: string) => void) | undefined;
+  /**
+   * D123: front gate before saving a generated artifact (throws WRITE_OUT_OF_DOMAIN).
+   * The production gate reads the database, so it is async: every call site awaits
+   * it before creating a directory / writing a file.
+   */
+  checkWritable?: ((target: string) => void | Promise<void>) | undefined;
   /**
    * D125 补丁：执行型插件 id → 该插件的产物目录（私有数据目录下的
    * `artifacts/`）。提供且本次解析命中插件条目时，未显式指定 `output_dir` 的
@@ -308,7 +312,7 @@ export function buildImageTools(input: {
         // before paying, but it is re-checked here and every target is gated
         // below: a pre-existing symlink at `<file_name>.png` must not become a
         // write-domain bypass for the fixed file name.
-        input.checkWritable?.(dir);
+        await input.checkWritable?.(dir);
       }
       if (usePluginDir) mkdirSync(dir, { recursive: true, mode: 0o700 });
       else mkdirSync(dir, { recursive: true });
@@ -320,7 +324,7 @@ export function buildImageTools(input: {
         if (bytes === null) continue;
         const fileName = images.length > 1 ? `${base}-${index + 1}.png` : `${base}.png`;
         const target = path.join(dir, fileName);
-        if (!usePluginDir) input.checkWritable?.(target);
+        if (!usePluginDir) await input.checkWritable?.(target);
         writeFileSync(target, bytes);
         saved.push(target);
       }

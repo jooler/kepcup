@@ -22,7 +22,7 @@ import type { RunIdentity } from '../../src/agent/types.js';
  *   `run.progress`（narration / 工具进度）、不写 `last_progress`，但轮照常执行；
  *   `send_message` 是唯一能让用户看到的通道。
  * - 后台任务：不落任务卡 / 结算消息、不推 `run.progress`（任务详情页的状态仍记录）；
- *   结算唤醒后台轮；混合结算批按前台处理，前台结果不能被吞掉。
+ *   结算唤醒后台轮；对账按后台位拆批，前台组先、后台组后，前台结果不能被吞掉。
  * - 重试保留 `background`（I7）；后台轮只能派 / 操作后台任务（D153-3 / D153-12）。
  */
 
@@ -239,7 +239,7 @@ describe('D153 background runs (P1)', () => {
     expect(messages.some((message) => textOf(message).includes('BG-WAKE'))).toBe(false);
   }, 40_000);
 
-  it('a mixed settlement batch still wakes a foreground turn (I5 / D153-7)', async () => {
+  it('a mixed settlement batch splits: foreground first, background after (I5 / D153-7)', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '混批');
@@ -248,24 +248,50 @@ describe('D153 background runs (P1)', () => {
     // and let the reconciliation collect them in one sweep.
     await settledTask(stack, bot.id, conv.id, 'FG-RESULT 用户交代的结果', false);
     await settledTask(stack, bot.id, conv.id, 'BG-RESULT 后台巡视的结果', true);
-    // Two steps: a split reconciliation wakes each side on its own turn too.
+    // I5 / D153-7 defense: the orchestrator still treats a *directly passed*
+    // mixed batch as foreground (a user-visible result is never swallowed).
+    // The reconciliation itself now splits the collected entries by the
+    // background bit: the foreground group wakes first, the background group
+    // after, each as its own merged batch (one turn each).
     llm.script('mock-main', [
-      step().inTurn().expect(isWake).replyText('MIXED-WAKE 两个结果都收到了'),
-      step().inTurn().expect(isWake).replyText('MIXED-WAKE 后台结果也收到了'),
+      step().inTurn().expect(isWake).replyText('FG-WAKE 收到 FG-RESULT'),
+      step().inTurn().expect(isWake).replyText('BG-WAKE 收到 BG-RESULT（不该可见）'),
     ]);
 
     await orchestrator(stack).tasks.sweep();
 
-    // The foreground result must surface on a foreground turn (a merged mixed
-    // batch counts as foreground; a split batch wakes each side on its own).
-    const visible = await waitVisible(stack, conv.id, 'MIXED-WAKE');
+    // The foreground result surfaces on the first (foreground) turn, whose
+    // trigger batch carries only the foreground entry (the background result
+    // may already sit in the model's conversation context, but never in the
+    // foreground trigger batch).
+    const visible = await waitVisible(stack, conv.id, 'FG-WAKE');
     expect(visible.senderType).toBe('bot');
-    const wakeRequests = llm
+    expect(textOf(visible)).toContain('FG-RESULT');
+    expect(textOf(visible)).not.toContain('BG-RESULT');
+    const triggerOf = (request: MockChatRequest) =>
+      request.lastUserText().split(/<trigger reason="task"[^>]*>/)[1] ?? '';
+    const wakes = llm.requestsFor('mock-main').filter(isWake);
+    expect(wakes.length).toBeGreaterThanOrEqual(1);
+    expect(triggerOf(wakes[0]!)).toContain('FG-RESULT');
+    expect(triggerOf(wakes[0]!)).not.toContain('BG-RESULT');
+
+    const turns = await waitTurns(stack, conv.id, 2, 'split wake turns completed');
+    expect(turns).toHaveLength(2);
+    // Two turns, not one: one foreground and one background, foreground first.
+    expect(turns[0]!.background).toBe(false);
+    expect(turns[1]!.background).toBe(true);
+    // The background group wakes on its own turn, with its own entry only.
+    const backgroundWake = llm
       .requestsFor('mock-main')
-      .filter((request) => isWake(request) && request.lastUserText().includes('FG-RESULT'));
-    expect(wakeRequests.length).toBeGreaterThan(0);
-    const turns = await waitTurns(stack, conv.id, 1, 'mixed wake turn completed');
-    expect(turns.some((run) => run.background !== true)).toBe(true);
+      .filter(isWake)
+      .find((request) => triggerOf(request).includes('BG-RESULT'));
+    expect(backgroundWake).toBeDefined();
+    expect(triggerOf(backgroundWake!)).not.toContain('FG-RESULT');
+    // The background turn's final text is still suppressed, and nothing of the
+    // background result leaked into the conversation.
+    const messages = await listMessages(core, conv.id);
+    expect(messages.some((message) => textOf(message).includes('BG-WAKE'))).toBe(false);
+    expect(messages.some((message) => textOf(message).includes('BG-RESULT'))).toBe(false);
   }, 40_000);
 
   it('a background turn can only dispatch background tasks (start_task cannot downgrade)', async () => {

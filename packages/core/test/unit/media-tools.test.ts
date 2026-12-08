@@ -119,7 +119,7 @@ function speechTools(
     videoPollIntervalMs?: number;
     pluginArtifactDir?: (pluginId: string) => string;
     resolveWritableTarget?: (target: string) => Promise<string>;
-    checkWritable?: (target: string) => void;
+    checkWritable?: (target: string) => void | Promise<void>;
   } = {},
 ) {
   return buildSpeechTools({
@@ -1045,6 +1045,51 @@ describe('执行型插件产物落点与 output_dir（D125 补丁）', () => {
       .execute({ prompt: '一段视频', output_dir: 'outside' }, ctx());
     expect(result).toMatchObject({ ok: false, errorCode: 'WRITE_OUT_OF_DOMAIN' });
     expect(submits).toBe(0);
+  });
+
+  it('generate_image：checkWritable 异步拒绝在建目录 / 写文件之前生效（生产实现读数据库）', async () => {
+    const workspace = path.join(root, 'ws-async-gate-image');
+    const tools = buildImageTools({
+      identity,
+      media: facade({
+        generateImage: async () => ({
+          images: [{ b64: Buffer.from('png').toString('base64') }],
+        }),
+      }),
+      workspacePath: workspace,
+      attachments: attachmentsFake({}),
+      gateway: gatewayFake(root),
+      // 生产接线（tools/index.ts）传的是 async 的 gateway.assertWritableArtifact：
+      // 不 await 的话拒绝会在落盘之后才到，写域门槛形同虚设。
+      checkWritable: async () => {
+        throw new AppError('WRITE_OUT_OF_DOMAIN', '写域之外');
+      },
+    });
+    await expect(
+      tools
+        .find((tool) => tool.name === 'generate_image')!
+        .execute({ prompt: '一只猫', file_name: 'cat' }, ctx()),
+    ).rejects.toMatchObject({ code: 'WRITE_OUT_OF_DOMAIN' });
+    expect(existsSync(path.join(workspace, '.generated'))).toBe(false);
+  });
+
+  it('generate_speech：checkWritable 异步拒绝时目录与文件都不落盘', async () => {
+    const workspace = path.join(root, 'ws-async-gate-speech');
+    const tools = speechTools(
+      {},
+      {
+        workspace,
+        checkWritable: async () => {
+          throw new AppError('WRITE_OUT_OF_DOMAIN', '写域之外');
+        },
+      },
+    );
+    await expect(
+      tools
+        .find((tool) => tool.name === 'generate_speech')!
+        .execute({ text: '你好', file_name: 'greeting' }, ctx()),
+    ).rejects.toMatchObject({ code: 'WRITE_OUT_OF_DOMAIN' });
+    expect(existsSync(path.join(workspace, '.generated'))).toBe(false);
   });
 
   it('generate_video：插件来源默认落插件 artifacts（投递 hostOwned；不过任务写域门槛）', async () => {

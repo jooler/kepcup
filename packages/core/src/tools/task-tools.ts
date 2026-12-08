@@ -569,7 +569,7 @@ export function buildTaskTools(input: {
             ],
             {
               description:
-                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务',
+                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务。后台任务不支持 glob 写域，只能 writes: true + cwd: "workspace"',
             },
           ),
         ),

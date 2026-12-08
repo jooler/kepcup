@@ -375,7 +375,7 @@ export class DelegationHost implements DelegationToolFacade {
       message =
         intent === 'question'
           ? `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`
-          : `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出后台任务，会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`;
+          : `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出任务（异步执行），会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`;
     } else if (after.status === 'submitted') {
       message = `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`;
     }
@@ -1304,7 +1304,7 @@ export class DelegationHost implements DelegationToolFacade {
         excerpt: combined,
         resultMessageId: null,
         notice: [
-          `${toName} 为你转交的事派出的后台任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}。任务结果如下：`,
+          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}。任务结果如下：`,
           untrustedBlock(combined),
           `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
         ],
