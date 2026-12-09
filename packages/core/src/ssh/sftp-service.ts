@@ -39,7 +39,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { SFTPWrapper, Stats } from 'ssh2';
+import type { Stats } from 'ssh2';
 import {
   AppError,
   SSH_MAX_JUMP_DEPTH,
@@ -81,6 +81,7 @@ const DOWNLOAD_NAME_ATTEMPTS = 100;
 /** 私钥头（与 exec-service 同一口径）：出现在 reason / 路径里即视为密钥材料。 */
 const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 /** 绝对 POSIX 路径：以 `/` 开头、无控制字符（服务层还会拒绝 `..` 段）。 */
+// eslint-disable-next-line no-control-regex -- rejecting control characters is the point
 const ABSOLUTE_POSIX_PATH = /^\/[^\u0000-\u001f\u007f]*$/;
 
 /** SFTP STATUS：0 OK / 1 EOF / 2 NO_SUCH_FILE / 3 PERMISSION_DENIED / 4 FAILURE。 */
@@ -261,6 +262,7 @@ function safeRunSegment(runId: string): string {
 export function safeDownloadBaseName(remotePath: string): string {
   const last = remotePath.replace(/\/+$/, '').split('/').pop() ?? '';
   let name = last
+    // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
     .replace(/[. ]+$/g, '')
     .trim();
@@ -488,9 +490,7 @@ export class SshSftpService {
         taint: taintBefore,
       }),
       durations:
-        !taintBefore && this.#routineEligible(host)
-          ? ['once', 'conversation', 'bot']
-          : ['once'],
+        !taintBefore && this.#routineEligible(host) ? ['once', 'conversation', 'bot'] : ['once'],
       signal: options.signal,
     });
 
@@ -519,10 +519,7 @@ export class SshSftpService {
       }
       await chmod(transferRootResolved, 0o700).catch(() => undefined);
       await chmod(runDirResolved, 0o700).catch(() => undefined);
-      const target = await this.#openDownloadTarget(
-        runDirResolved,
-        path.basename(localPath),
-      );
+      const target = await this.#openDownloadTarget(runDirResolved, path.basename(localPath));
       downloadedPath = target.path;
       try {
         const remote = lease.sftp.createReadStream(input.remotePath, { highWaterMark: 64 * 1024 });
@@ -643,10 +640,7 @@ export class SshSftpService {
       });
       try {
         if (await this.#remoteExists(preLease, input.remotePath, options.signal)) {
-          throw new AppError(
-            'INVALID_INPUT',
-            '远端文件已存在；需要覆盖时把 overwrite 设为 true',
-          );
+          throw new AppError('INVALID_INPUT', '远端文件已存在；需要覆盖时把 overwrite 设为 true');
         }
       } finally {
         preLease.close();
@@ -679,8 +673,7 @@ export class SshSftpService {
         reason,
         taint: taintBefore,
       }),
-      durations:
-        !taintBefore && routineEligible ? ['once', 'conversation', 'bot'] : ['once'],
+      durations: !taintBefore && routineEligible ? ['once', 'conversation', 'bot'] : ['once'],
       signal: options.signal,
     });
 
@@ -688,8 +681,6 @@ export class SshSftpService {
     let sizeBytes = 0;
     let lease: SshSftpLease | null = null;
     let freshLocal: { path: string; size: number } | null = null;
-    /** The path this write created (target for create, temp for overwrite). */
-    let uploadPath: string | null = null;
     let createdExclusive = false;
     try {
       // Re-resolve the source after the approval: a file replaced while the card
@@ -703,7 +694,7 @@ export class SshSftpService {
       // overwrite=true never opens the target directly: write a sibling temp file
       // and rename it over the target only after the bytes are complete. A failed
       // upload can therefore never truncate / delete the original.
-      uploadPath = overwrite ? this.#sftpTempPath(input.remotePath) : input.remotePath;
+      const uploadPath = overwrite ? this.#sftpTempPath(input.remotePath) : input.remotePath;
       const remote = lease.sftp.createWriteStream(uploadPath, { flags: 'wx', mode: 0o600 });
       // Only a successful exclusive creation may be cleaned up on failure. An
       // EEXIST (remote file appeared while the card waited) leaves it untouched.
@@ -733,7 +724,7 @@ export class SshSftpService {
         const timedOut = guard.timedOut();
         // A timed-out transfer has already lost the channel; attempting an
         // unlink would just block again. The target original is never touched.
-        if (createdExclusive && uploadPath !== null && !timedOut) {
+        if (createdExclusive && !timedOut) {
           await this.#remoteUnlink(lease, uploadPath);
         }
         throw this.#transferFailure(error, options.signal, 'SSH_CONNECT_FAILED', timedOut);
@@ -911,12 +902,7 @@ export class SshSftpService {
 
     // Decision aftermath: re-check the world (taint included), then record use /
     // create the grant.
-    await this.#assertStillAuthorized(
-      input.identity,
-      input.host,
-      input.chain,
-      input.taintBefore,
-    );
+    await this.#assertStillAuthorized(input.identity, input.host, input.chain, input.taintBefore);
     if (grant !== null) {
       const used = await this.#deps.grants.noteUsed(grant.id);
       if (!used) throw sshError('SSH_GRANT_INVALID');
@@ -1125,6 +1111,7 @@ export class SshSftpService {
     if (localPath.length === 0 || localPath.length > 4096) {
       throw new AppError('INVALID_INPUT', 'local_path 必须是 1–4096 个字符');
     }
+    // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
     if (/[\u0000-\u001f\u007f]/.test(localPath)) {
       throw new AppError('INVALID_INPUT', 'local_path 不能包含控制字符');
     }

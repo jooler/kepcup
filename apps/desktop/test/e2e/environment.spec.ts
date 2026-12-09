@@ -160,10 +160,16 @@ test('environment approval card shows size and source, install progress, setting
         ],
         relay: '申请已提交，等你批准',
       }),
+      // D153：安装通报触发的轮是后台事务——要告知用户时用 send_message，
+      // 最终回复不落可见消息。
       step()
         .inTurn()
         .expect((req) => req.lastUserText().includes('environment_installed'))
-        .replyText('装好了，继续干活'),
+        .replyToolCall('send_message', { text: '装好了，继续干活' }),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('environment_installed'))
+        .replyToolCall('skip_reply', { reason: '已告知' }),
     ]);
 
     const composer = page.locator('[data-testid="composer-input"]');

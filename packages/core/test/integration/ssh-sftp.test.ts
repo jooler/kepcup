@@ -14,7 +14,12 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { Approval, PluginInstanceSummary, SshGrantSummary, SshHostTestOutput } from '@kepcup/shared';
+import type {
+  Approval,
+  PluginInstanceSummary,
+  SshGrantSummary,
+  SshHostTestOutput,
+} from '@kepcup/shared';
 import { SSH_SFTP_MAX_FILE_BYTES, SSH_SFTP_TRANSFER_DIR } from '@kepcup/shared';
 import {
   buildPluginFixture,
@@ -31,7 +36,11 @@ import {
 import type { RunIdentity } from '../../src/agent/types.js';
 import { workspacePathFor } from '../../src/infra/paths.js';
 import type { SshSftpServiceDeps } from '../../src/ssh/sftp-service.js';
-import { SshSftpService, safeDownloadBaseName, sshSftpGrantHash } from '../../src/ssh/sftp-service.js';
+import {
+  SshSftpService,
+  safeDownloadBaseName,
+  sshSftpGrantHash,
+} from '../../src/ssh/sftp-service.js';
 import { SSH_OPS_PLUGIN_ID } from '../../src/ssh/fence.js';
 import { rawMain } from '../support/raw-db.js';
 import { startTestSshServer, type TestSshServer } from '../support/ssh-server.js';
@@ -89,7 +98,11 @@ interface Harness {
   serverOf(hostId: string): TestSshServer;
   pendingApproval(): Promise<Approval>;
   approvalsOfKind(): Promise<Approval[]>;
-  decide(approval: Approval, approve: boolean, duration?: 'once' | 'conversation' | 'bot'): Promise<void>;
+  decide(
+    approval: Approval,
+    approve: boolean,
+    duration?: 'once' | 'conversation' | 'bot',
+  ): Promise<void>;
 }
 
 const harnesses: Harness[] = [];
@@ -307,7 +320,10 @@ function listSftp(harness: Harness, input: { path: string; hostId?: string }) {
   });
 }
 
-function readSftp(harness: Harness, input: { remotePath: string; hostId?: string; reason?: string }) {
+function readSftp(
+  harness: Harness,
+  input: { remotePath: string; hostId?: string; reason?: string },
+) {
   return harness.service.read(harness.identity, {
     hostId: input.hostId ?? harness.hostId,
     remotePath: input.remotePath,
@@ -433,8 +449,12 @@ describe('ssh_sftp_read', () => {
     expect(result.approvedBy).toBe('user');
     expect(result.approvalId).toBe(approval.id);
     expect(readFileSync(expectedLocal, 'utf8')).toBe('hello from sftp\n');
-    expect(statSync(expectedLocal).mode & 0o777).toBe(0o600);
-    expect(statSync(path.dirname(expectedLocal)).mode & 0o777).toBe(0o700);
+    // Windows ACL model ignores POSIX mode bits from createWriteStream/chmod;
+    // the product still requests 0600/0700, but the assertion is Unix-only.
+    if (process.platform !== 'win32') {
+      expect(statSync(expectedLocal).mode & 0o777).toBe(0o600);
+      expect(statSync(path.dirname(expectedLocal)).mode & 0o777).toBe(0o700);
+    }
 
     const audit = harness.audits.filter((entry) => entry.action === 'ssh_sftp_read').at(-1)!;
     expect(audit.detail).toMatchObject({
@@ -482,9 +502,9 @@ describe('ssh_sftp_read', () => {
     // Second download never overwrites: it gets a numeric suffix.
     expect(second.localPath).toContain('hello-1.txt');
     expect(await harness.approvalsOfKind()).toHaveLength(1);
-    expect(harness.audits.filter((entry) => entry.action === 'ssh_sftp_read').at(-1)?.detail).toMatchObject(
-      { approvedBy: 'grant', grantId: grants[0]!.id },
-    );
+    expect(
+      harness.audits.filter((entry) => entry.action === 'ssh_sftp_read').at(-1)?.detail,
+    ).toMatchObject({ approvedBy: 'grant', grantId: grants[0]!.id });
 
     // Another path is a different action hash: its own card.
     const third = readSftp(harness, { remotePath: '/pub/other.txt' });
@@ -711,9 +731,7 @@ describe('ssh_sftp_write: remote cleanup safety', () => {
 
     // Original target untouched; the temp sibling is gone.
     expect(server.sftpFiles.get('/pub/hello.txt')?.data.toString()).toBe(original);
-    expect([...server.sftpFiles.keys()].some((file) => file.includes('.kepcup-tmp-'))).toBe(
-      false,
-    );
+    expect([...server.sftpFiles.keys()].some((file) => file.includes('.kepcup-tmp-'))).toBe(false);
     expect(server.sftpOps.some((op) => op.startsWith('RENAME /pub/hello.txt.kepcup-tmp-'))).toBe(
       true,
     );
@@ -750,11 +768,13 @@ describe('ssh_sftp timeouts and cancellation', () => {
   it('a hung SFTP subsystem times out, drops the bad session and leaves exec usable', async () => {
     const harness = await setup();
     const hostId = await harness.addHost({ username: 'deploy', sftp: { hangOpenOnce: true } });
-    const service = harness.makeService({ timeoutMs: 150 });
+    // Short budget only for the hung open. A healthy list on CI can exceed a few
+    // hundred ms, so recovery assertions use the default service timeout.
+    const hung = harness.makeService({ timeoutMs: 200 });
 
-    await expect(
-      service.list(harness.identity, { hostId, path: '/pub' }),
-    ).rejects.toMatchObject({ code: 'SSH_TIMEOUT' });
+    await expect(hung.list(harness.identity, { hostId, path: '/pub' })).rejects.toMatchObject({
+      code: 'SSH_TIMEOUT',
+    });
 
     // The queue / session is not wedged: a later exec reconnects and runs.
     const exec = await harness.core.services.sshBroker!.exec(
@@ -765,18 +785,20 @@ describe('ssh_sftp timeouts and cancellation', () => {
     expect(exec.stdout).toBe('after-timeout\n');
 
     // A new SFTP channel is accepted and works normally.
-    const listed = await service.list(harness.identity, { hostId, path: '/pub' });
+    const listed = await harness.service.list(harness.identity, { hostId, path: '/pub' });
     expect(listed.entries.map((entry) => entry.name)).toContain('hello.txt');
   });
 
   it('a hung metadata op times out, releases the lease and keeps exec on the same session', async () => {
     const harness = await setup();
     const hostId = await harness.addHost({ username: 'deploy', sftp: { hangStatOnce: true } });
-    const service = harness.makeService({ timeoutMs: 150 });
+    // Must clear channel-open on slow CI before the hung STAT is observed; the
+    // hang itself never answers, so 2s still fails closed quickly.
+    const hung = harness.makeService({ timeoutMs: 2_000 });
 
-    await expect(
-      service.list(harness.identity, { hostId, path: '/pub' }),
-    ).rejects.toMatchObject({ code: 'SSH_TIMEOUT' });
+    await expect(hung.list(harness.identity, { hostId, path: '/pub' })).rejects.toMatchObject({
+      code: 'SSH_TIMEOUT',
+    });
 
     // The session itself is still healthy: exec runs without reconnecting.
     const exec = await harness.core.services.sshBroker!.exec(
@@ -786,7 +808,7 @@ describe('ssh_sftp timeouts and cancellation', () => {
     );
     expect(exec.stdout).toBe('still-alive\n');
     // A second channel answers normally.
-    const listed = await service.list(harness.identity, { hostId, path: '/pub' });
+    const listed = await harness.service.list(harness.identity, { hostId, path: '/pub' });
     expect(listed.entries.length).toBeGreaterThan(0);
   });
 
@@ -879,9 +901,9 @@ describe('ssh_sftp: jump chain and per-path grants', () => {
     const listed = await listSftp(harness, { hostId: targetHostId, path: '/pub' });
     expect(listed.entries.some((entry) => entry.name === 'hello.txt')).toBe(true);
     expect(harness.serverOf(jumpHostId).tcpipLog.length).toBeGreaterThan(0);
-    expect(
-      harness.serverOf(targetHostId).sftpOps.some((op) => op.startsWith('OPENDIR /pub')),
-    ).toBe(true);
+    expect(harness.serverOf(targetHostId).sftpOps.some((op) => op.startsWith('OPENDIR /pub'))).toBe(
+      true,
+    );
 
     // The approval payload of a read through the chain shows the jump.
     const running = readSftp(harness, { hostId: targetHostId, remotePath: '/pub/hello.txt' });
@@ -1041,7 +1063,10 @@ describe('orchestrator wiring (D152 Phase 5B)', () => {
       'mock-main',
       viaTask({
         writes: false,
-        taskSteps: [step().replyToolCall('ssh_sftp_list', { host_id: harness.hostId, path: '/pub' }), step().replyText('目录看过了')],
+        taskSteps: [
+          step().replyToolCall('ssh_sftp_list', { host_id: harness.hostId, path: '/pub' }),
+          step().replyText('目录看过了'),
+        ],
         relay: 'RELAY-SFTP-LIST',
       }),
     );

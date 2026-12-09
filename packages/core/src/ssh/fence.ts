@@ -822,10 +822,25 @@ export function sshFencePathVerdict(inputPath: string, homeDir: string): boolean
  * exact `~/.ssh` path check passes.
  */
 export function sshFenceContainsSshDir(candidatePath: string, homeDir: string): boolean {
+  // Volume roots (`/`, `\`, `C:\`) are whole-volume searches — same fail-closed
+  // posture as POSIX `/`. On Windows a bare `\` resolves to the cwd drive, which
+  // may differ from the home drive; still refuse so ripgrep / glob cannot walk a
+  // drive root under the SSH fence.
+  if (isVolumeRootPath(candidatePath)) return true;
   const candidate = canonicalPath(expandPathForFence(candidatePath, homeDir));
+  if (isVolumeRootPath(candidate)) return true;
   const sshDir = canonicalPath(path.join(homeDir, '.ssh'));
   // isInsidePath(sshDir, candidate) = sshDir is candidate or below it.
   return isInsidePath(normalizeForCompare(sshDir), normalizeForCompare(candidate));
+}
+
+/** `/`, `\`, `C:`, `C:\`, or a path that resolves to a drive / FS root. */
+function isVolumeRootPath(input: string): boolean {
+  const trimmed = input.trim();
+  if (trimmed === '/' || trimmed === '\\') return true;
+  if (/^[A-Za-z]:[\\/]?$/.test(trimmed)) return true;
+  const resolved = path.resolve(trimmed);
+  return path.parse(resolved).root === resolved;
 }
 
 /**

@@ -2959,6 +2959,7 @@ export const sshExecApprovalPayloadSchema = z.strictObject({
     .refine((value) => value.startsWith('/'), {
       message: 'cwd must be an absolute POSIX path',
     })
+    // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
     .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
       message: 'cwd must not contain control characters',
     })
@@ -2983,6 +2984,7 @@ const sshSftpRemotePathSchema = z
   .refine((value) => value.startsWith('/'), {
     message: 'remotePath must be an absolute POSIX path',
   })
+  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
   .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
     message: 'remotePath must not contain control characters',
   });
