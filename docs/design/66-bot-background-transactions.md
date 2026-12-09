@@ -81,7 +81,7 @@
   { name: 'background', type: 'bool01', notNull: true, default: { kind: 'literal', value: 0 } }
   ```
 
-- 不可变 spec：`migrations-src/core/runs/0019_background.ts`（`versions: { sqlite: 19, postgres: 3 }`，`addColumn`）。生成物 `packages/core/migrations/runs/0019_background.sql` 带 `@generated` 头，不手改。这是 `migrations-src` 的第一条真实 spec；下一次 runs SQLite 迁移是 0020、PostgreSQL 是 4。
+- 不可变 spec：`migrations-src/core/runs/0019_background.ts`（`versions: { sqlite: 19, postgres: 2 }`，`addColumn`）。生成物 `packages/core/migrations/runs/0019_background.sql` 带 `@generated` 头，不手改。这是 `migrations-src` 的第一条真实 spec；下一次 runs SQLite 迁移是 0020、PostgreSQL 是 3。
 - 领域层（`packages/core/src/domain/runs.ts`）：`RunRow.background: number`，`rowToRun` 映射为 `background: row.background === 1`；`create()` 入参含 `background?: boolean`（缺省 false）；`update()` patch 含 `background?: boolean`（内部使用，不暴露 RPC）。
 - 左栏徽标查询 `listActiveTaskBots()` 加 `and background = 0`：后台任务不计入 Bot 的「进行中任务数」。
 
@@ -210,7 +210,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 
 | 阶段 | 状态 | 内容 |
 |---|---|---|
-| **P0 契约与持久化** | 已实施 | shared `background` 默认 false；runs 0019（SQLite 19 / PG 3）与生成 SQL；`RunRow` / `rowToRun` / `create` / `update` / `listActiveTaskBots`；`TriggerBatch.background` + `canShareTurn` + 合并 / 重建保留；`deliverEventToBot`（含免打扰 payload）、`#startTurn`、失败重试、`#wakeWithTaskEntries`、调度优先级透传。 |
+| **P0 契约与持久化** | 已实施 | shared `background` 默认 false；runs 0019（SQLite 19 / PG 2）与生成 SQL；`RunRow` / `rowToRun` / `create` / `update` / `listActiveTaskBots`；`TriggerBatch.background` + `canShareTurn` + 合并 / 重建保留；`deliverEventToBot`（含免打扰 payload）、`#startTurn`、失败重试、`#wakeWithTaskEntries`、调度优先级透传。 |
 | **P1 运行时静默** | 已实施 | `SELF_MANAGEMENT_RULES` 改写；`BACKGROUND_CONTEXT_TURN` / `BACKGROUND_CONTEXT_TASK`；`<trigger background="true">` + 宿主说明；任务简报后台版；`BACKGROUND_DENIED_*` + `finalizeSurface`；`start_task.background`；后台轮 `send_message` 无 mention / 不解析 `@`；`inject_task` / `cancel_task` 仅后台任务；任务无卡、写目录与 worktree 限制、retry 继承；最终回复 / narration / `last_progress` / `run.progress` 抑制；后台轮不推进项目组轮次；媒体抑制与两条遥测。 |
 | **P2 宿主事务标记** | 已实施 | 插件激活通报、环境通报、设置卡落定唤醒改为 `background: true`；免打扰 payload 保留标记；看板 `activeOf` 透传 `background`。 |
 | **P3 渲染层** | 已实施 | `visibleActiveRuns` 过滤状态行 / 语音模式；左栏徽标快照与增量忽略后台；看板 attention 过滤；任务详情 / 任务 tab「后台」标记与说明；i18n 双语。 |

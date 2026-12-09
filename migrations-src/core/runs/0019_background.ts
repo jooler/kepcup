@@ -7,7 +7,7 @@ import type { MigrationSpec } from '@kepcup/schema';
 export const spec: MigrationSpec = {
   name: 'background',
   store: 'runs',
-  versions: { sqlite: 19, postgres: 3 },
+  versions: { sqlite: 19, postgres: 2 },
   operations: [
     {
       kind: 'addColumn',
