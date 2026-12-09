@@ -369,12 +369,17 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
     const saved = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(saved.token, mock.state.token);
     assert.equal(JSON.stringify(saved).includes(MOBILE), false);
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-    assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
-
     // 凭据按手机号存在本机、跨进程共享：内容进程重新拉起才能加载到它。
+    // 放在权限断言之前：断言失败时后面的子用例也不会因为内容进程没重启而连锁失败。
     await client.close();
     client = await connect(mock, { SHIYANPAI_STATE_DIR: stateDir });
+
+    // Windows 的 ACL 模型不体现 POSIX 权限位（stat 报 0666）；产品写入时请求 0600 / 0700，
+    // 但 Windows 上无法强制，此断言只在 POSIX 上成立。
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
+      assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
+    }
   });
 
   await t.test('凭据跨进程复用：新进程只凭本地保存的 token 就是已登录', async () => {
