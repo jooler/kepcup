@@ -224,9 +224,13 @@ describe('system prompt assembly', () => {
     for (const loop of ['turn', 'task'] as const) {
       const prompt = buildSystemPrompt({ ...common, loop });
       expect(prompt).toContain('<self_management>');
-      expect(prompt).toContain('你是独立的个体，不是被动应答的工具');
-      expect(prompt).toContain('你的资产由用户赋予、由你打理');
+      expect(prompt).toContain('你是独立的个体，与用户是合作关系，不是被动应答的工具');
+      expect(prompt).toContain('你的记忆、Wiki、任务、技能、插件、定时任务、组件是你自己的资产');
+      expect(prompt).toContain('汇报边界：需要用户知道、决定或协助的事');
+      expect(prompt).toContain('不要把「我在检查 / 已更新记忆」当作对话内容');
+      expect(prompt).toContain('值得用户知道的结论要回到对话里说');
       expect(prompt).toContain('自主动闭环');
+      expect(prompt).toContain('到点自检；有值得用户知道的结论才在对话里说，否则静默处理');
       expect(prompt).toContain('这不是给用户的提醒，不用提议卡');
       expect(prompt).toContain('对外动作（push、发布、发信、删除数据、改别人的东西）仍须用户授权');
     }
@@ -241,6 +245,80 @@ describe('system prompt assembly', () => {
     interviewing.setupState = 'interviewing';
     const interviewPrompt = buildSystemPrompt({ ...common, bot: interviewing, loop: 'turn' });
     expect(interviewPrompt).not.toContain('<self_management>');
+  });
+
+  it('background_context (D153)：前台整段缺席，后台 turn / task 各一版，位置在 self_management 之后、user_profile 之前', () => {
+    const common = {
+      bot: makeBot('bot_self', '小艾'),
+      conversation: makeConversation(),
+      timeZone: TIME_ZONE,
+      now: new Date('2026-09-29T08:00:00Z'),
+      userProfile: '用户画像正文',
+    };
+    for (const loop of ['turn', 'task'] as const) {
+      const foreground = buildSystemPrompt({ ...common, loop });
+      expect(foreground).not.toContain('<background_context>');
+      expect(foreground).not.toContain('宿主上下文：本轮是后台事务');
+      expect(foreground).not.toContain('宿主上下文：这是一项后台任务');
+      // 显式 background:false 与缺省逐字节等价：前台提示词不因该字段产生任何差异。
+      expect(buildSystemPrompt({ ...common, loop, background: false })).toBe(foreground);
+    }
+    const turn = buildSystemPrompt({ ...common, loop: 'turn', background: true });
+    expect(turn).toContain('<background_context>\n宿主上下文：本轮是后台事务。');
+    expect(turn).toContain('只有需要用户知道结论、协助或做决定时，才用 send_message 主动发一条');
+    expect(turn).toContain('不要用 present');
+    // D153 P6：后台工具面裁剪了这些工具，平台规则里点名它们的地方一律按不可用处理。
+    const turnBackground = turn.slice(
+      turn.indexOf('<background_context>'),
+      turn.indexOf('</background_context>'),
+    );
+    for (const tool of [
+      'present',
+      'schedule',
+      'offer_schedule',
+      'delegate_to_bot',
+      'relay_to_bot',
+      'propose_handover',
+      'widget_publish',
+      'widget_craft',
+      'settings_change',
+    ]) {
+      expect(turnBackground, tool).toContain(tool);
+    }
+    expect(turnBackground).toContain(
+      '本轮工具面没有这些工具：present、schedule、offer_schedule、delegate_to_bot、relay_to_bot、propose_handover、widget_publish、widget_craft、settings_change；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+    );
+    expect(turn).not.toContain('宿主上下文：这是一项后台任务');
+    expect(turn.indexOf('<self_management>')).toBeLessThan(turn.indexOf('<background_context>'));
+    expect(turn.indexOf('<background_context>')).toBeLessThan(turn.indexOf('<user_profile>\n'));
+
+    const task = buildSystemPrompt({ ...common, loop: 'task', background: true });
+    expect(task).toContain('<background_context>\n宿主上下文：这是一项后台任务。');
+    expect(task).toContain('用户看不到任务卡、过程状态与结果');
+    expect(task).toContain('需要用户协助或决定时用 ask_user');
+    expect(task).toContain('没有需要交回的内容时用 skip_reply');
+    const taskBackground = task.slice(
+      task.indexOf('<background_context>'),
+      task.indexOf('</background_context>'),
+    );
+    for (const tool of [
+      'send_message',
+      'present',
+      'schedule',
+      'offer_schedule',
+      'widget_publish',
+      'widget_craft',
+      'settings_change',
+      'propose_handover',
+    ]) {
+      expect(taskBackground, tool).toContain(tool);
+    }
+    expect(taskBackground).toContain(
+      '本任务工具面没有这些工具：send_message、present、schedule、offer_schedule、widget_publish、widget_craft、settings_change、propose_handover；平台规则里点名它们的地方一律按「不可用」处理，不要尝试调用。',
+    );
+    expect(task).not.toContain('宿主上下文：本轮是后台事务');
+    expect(task.indexOf('<self_management>')).toBeLessThan(task.indexOf('<background_context>'));
+    expect(task.indexOf('<background_context>')).toBeLessThan(task.indexOf('<user_profile>\n'));
   });
 
   it('自检跟进：任务版允许直接建一次性定时任务，周期任务仍不替用户建', () => {
@@ -568,9 +646,9 @@ describe('voice 消息标注（53 号修订 v2 V2-1）', () => {
 
   it('voice 消息的非音频附件不标注；普通消息的音频附件也不标注（原格式不变）', () => {
     const image = { ...audioAttachment, id: 'att_i', fileName: 'pic.png', mime: 'image/png' };
-    expect(
-      voiceLine({ content: { text: 'x', origin: 'voice' }, attachments: [image] }),
-    ).toContain('att_i pic.png [image/png] 269KB');
+    expect(voiceLine({ content: { text: 'x', origin: 'voice' }, attachments: [image] })).toContain(
+      'att_i pic.png [image/png] 269KB',
+    );
     const plainAudio = voiceLine({
       content: { text: '普通附件' },
       attachments: [audioAttachment],

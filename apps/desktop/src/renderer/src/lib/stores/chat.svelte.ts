@@ -1159,6 +1159,9 @@ class ChatState {
   /** Sidebar running markers. The open session owns activeRuns and failedRun. */
   #applyRunning(run: Run): void {
     if (run.conversationId === null) return;
+    // D153: a background transaction is silent — it must neither light the
+    // sidebar dot nor (on its terminal event) clear a foreground bot's marker.
+    if (run.background === true) return;
     const current = this.runningByConversation[run.conversationId] ?? [];
     let running = [...current];
     if (isActive(run.status) && run.botId && !running.includes(run.botId)) {

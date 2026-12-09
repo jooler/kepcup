@@ -434,6 +434,52 @@ describe('BoardService', () => {
     ).toEqual({ n: 1 });
   });
 
+  it('D153: a background task in the card conversation never counts as running / queued', async () => {
+    // 经真实 start.ts 装配：board 的 `activeOf` 必须把 TaskView.background 透传过来，
+    // 否则后台任务会重新出现在看板的 running / queued 计数里。
+    const projectId = await freshProject('background-tasks');
+    const columnId = (await board().get(projectId, ['Todo'], 'user')).columns[0]!.id;
+    const card = await board().createCard(projectId, columnId, '后台任务不计数', undefined, 'user');
+    const domain = stack.core.services.domain!;
+    const botId = members[0]!;
+    const { conversation } = await domain.conversations.ensureCardConversation({
+      projectId,
+      todoId: card.id,
+      botId,
+      title: '后台任务不计数',
+    });
+    const startTask = async (background: boolean): Promise<string> => {
+      const run = await domain.runs.create({
+        botId,
+        conversationId: conversation.id,
+        loopType: 'task',
+        triggerReason: null,
+        triggerMessageIds: [],
+        taskTitle: background ? '后台任务' : '前台任务',
+        taskWrites: false,
+        originRunId: 'run_turn_seed',
+        background,
+      });
+      await domain.runs.update(run.id, { status: 'running' });
+      return run.id;
+    };
+    const taskOf = async () =>
+      (await board().get(projectId, undefined, 'user')).cards.find((entry) => entry.id === card.id)!
+        .task;
+
+    await startTask(true);
+    expect(await taskOf()).toBeNull();
+
+    // 前台任务照常计数，后台任务不叠加。
+    await startTask(false);
+    expect(await taskOf()).toEqual({
+      running: 1,
+      queued: 0,
+      queueReason: null,
+      awaitingInput: false,
+    });
+  });
+
   it('lifecycle.deleteConversation purges board todos, side rows, and columns', async () => {
     const projectId = await freshProject('delete-me');
     const columnId = (await board().get(projectId, ['Todo'], 'user')).columns[0]!.id;

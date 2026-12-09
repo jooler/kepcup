@@ -51,7 +51,7 @@
     taskMetaChips,
     taskRunUsageParts,
   } from './task-run-view';
-  import { isActiveTask } from './task-view';
+  import { isActiveTask, isBackgroundTask } from './task-view';
 
   /**
    * 任务详情页（docs/design/42-task-run-view.md）：对话里的任务卡打开它，
@@ -124,6 +124,11 @@
   let transcriptReport = $state('');
   const reportText = $derived((task?.result?.text ?? transcriptReport).trim());
   const active = $derived(task !== null && isActiveTask(task) && reportText.length === 0);
+  /**
+   * D153：后台事务不产生任务卡 / 状态行，只能从 Bot 任务 tab 或历史任务页
+   * 打开。详情页顶部标注「后台」并解释它为什么不影响对话。
+   */
+  const background = $derived(task !== null && isBackgroundTask(task));
 
   /** 报告标题旁的复制按钮（与 TaskRunToolCard 同款反馈）：复制报告 markdown 原文。 */
   let reportCopied = $state(false);
@@ -482,6 +487,13 @@
         <h2 class="min-w-0 truncate text-sm font-medium" data-testid="task-run-title">
           {title}
         </h2>
+        {#if background}
+          <!-- D153：后台事务标记（没有任务卡 / 状态行，过程不进对话）。 -->
+          <span
+            class="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+            data-testid="task-run-background-badge">{t('task.backgroundBadge')}</span
+          >
+        {/if}
         {#if task !== null}
           <span
             class="flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] {task.state ===
@@ -593,6 +605,16 @@
       <TaskPlanPanel {plan} {narrow} />
     {/if}
   </header>
+
+  {#if background}
+    <!-- D153：后台任务说明行——它的过程与产物不进对话，只有提问 / 审批升级。 -->
+    <div
+      class="shrink-0 border-b bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground"
+      data-testid="task-run-background-hint"
+    >
+      {t('task.backgroundHint')}
+    </div>
+  {/if}
 
   {#if task !== null}
     {@const hint =

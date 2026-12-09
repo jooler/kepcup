@@ -2478,6 +2478,12 @@ const runs: SchemaDef = {
         },
         { name: 'trigger_reason', type: 'text' },
         {
+          name: 'background',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        {
           name: 'trigger_message_ids_json',
           type: 'json',
           notNull: true,

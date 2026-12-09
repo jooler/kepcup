@@ -43,9 +43,20 @@ export interface BoardServiceDeps {
   bots: BotsService;
   approvals: { pendingCount(conversationId: string): Promise<number> };
   tasks: {
-    activeOf(
-      conversationId: string,
-    ): Promise<Array<{ status: RunStatus; queueReason: string | null; awaitingInput: boolean }>>;
+    /**
+     * Non-terminal task views of a card conversation. `background` (D153)
+     * marks a background transaction: it is silent in boards' attention
+     * counters, except that a question it asks the user still escalates.
+     * Callers should pass the TaskView's flag through.
+     */
+    activeOf(conversationId: string): Promise<
+      Array<{
+        status: RunStatus;
+        queueReason: string | null;
+        awaitingInput: boolean;
+        background?: boolean;
+      }>
+    >;
   };
   /** Zone used when judging cron gaps. Same zone the schedule service fires in. */
   timeZone: string;
@@ -823,8 +834,21 @@ function assertBoardCronGap(when: string, timeZone: string, now: number): void {
   }
 }
 
-function taskProjection(
-  views: readonly { status: RunStatus; queueReason: string | null; awaitingInput: boolean }[],
+/**
+ * Card attention projection. Background transactions (D153) never count as
+ * running / queued — the board is a user-facing surface and these runs are
+ * silent. A question they ask the user still escalates (`awaitingInput`), so
+ * a background-only task asking something keeps a projection.
+ *
+ * Exported for the unit tests that exercise the background split.
+ */
+export function taskProjection(
+  views: readonly {
+    status: RunStatus;
+    queueReason: string | null;
+    awaitingInput: boolean;
+    background?: boolean;
+  }[],
 ): BoardCard['task'] {
   if (views.length === 0) return null;
   let running = 0;
@@ -833,6 +857,7 @@ function taskProjection(
   let awaitingInput = false;
   for (const view of views) {
     if (view.awaitingInput) awaitingInput = true;
+    if (view.background === true) continue;
     if (view.status === 'queued') {
       queued += 1;
       if (queueReason === null) queueReason = view.queueReason;
@@ -840,6 +865,7 @@ function taskProjection(
       running += 1;
     }
   }
+  if (running === 0 && queued === 0 && !awaitingInput) return null;
   return { running, queued, queueReason, awaitingInput };
 }
 

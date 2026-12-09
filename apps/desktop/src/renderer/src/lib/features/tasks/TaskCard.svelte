@@ -19,7 +19,7 @@
   import { tasks } from '$lib/stores/tasks.svelte';
   import { Button } from '$lib/components/ui/button';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
-  import { taskCardModel } from './task-view';
+  import { isBackgroundTask, taskCardModel } from './task-view';
   import TaskEffectsReview from './TaskEffectsReview.svelte';
 
   /**
@@ -135,6 +135,13 @@
           ? t('task.titleWithOwner', { name: ownerName, title: task.title })
           : t('task.title', { title: task.title })}</span
       >
+      {#if isBackgroundTask(task)}
+        <!-- 防御性标记：后台任务不生成卡片；旧对话里残留的卡片也要能看出它是后台。 -->
+        <span
+          class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
+          data-testid="task-background-badge">{t('task.backgroundBadge')}</span
+        >
+      {/if}
       <span
         class="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground"
         data-testid="task-state"

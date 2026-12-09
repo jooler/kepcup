@@ -9,6 +9,11 @@
 export interface ActiveTaskRef {
   taskId: string;
   botId: string;
+  /**
+   * D153：后台事务不进左栏徽标（后端 `tasks.activeByBot` 已过滤，这里是
+   * 防御——旧快照 / 混合来源也不会把后台任务算进来）。
+   */
+  background?: boolean;
 }
 
 /** 进行中口径与 `isActiveTask` 一致：submitted（queued）/ running（含等待态）。 */
@@ -16,12 +21,13 @@ export function isActiveTaskState(state: string): boolean {
   return state === 'submitted' || state === 'running';
 }
 
-/** taskId → botId；只收有归属的任务（botId 为空的事件不参与徽标）。 */
+/** taskId → botId；只收有归属的前台任务（botId 为空 / 后台任务不参与徽标）。 */
 export type ActiveTaskLedger = Map<string, string>;
 
 export function ledgerFromSnapshot(tasks: readonly ActiveTaskRef[]): ActiveTaskLedger {
   const ledger: ActiveTaskLedger = new Map();
   for (const task of tasks) {
+    if (task.background === true) continue;
     if (task.taskId.length > 0 && task.botId.length > 0) ledger.set(task.taskId, task.botId);
   }
   return ledger;
@@ -31,11 +37,14 @@ export interface ActiveTaskUpdate {
   taskId: string;
   botId: string | null;
   state: string;
+  /** D153：后台事务的增量直接忽略（不能把它加回台账）。 */
+  background?: boolean;
 }
 
 /**
  * 把一条 `task.updated` 应用到台账，返回改动的任务 id（空数组 = 无变化）。
  *
+ * - 后台事务（D153）：忽略（后端快照已过滤；增量是防御，不能加回台账）；
  * - 进入进行中：记入台账（已有同归任务不重复记）；
  * - 离开进行中：台账里有的才移除——未知任务的终态事件直接忽略，不扣别人的数；
  * - botId 为空且是进行中：忽略（会话级 run 不属于任何 Bot 徽标）。
@@ -44,6 +53,7 @@ export function applyTaskUpdate(
   ledger: ActiveTaskLedger,
   update: ActiveTaskUpdate,
 ): string[] {
+  if (update.background === true) return [];
   const known = ledger.get(update.taskId);
   if (isActiveTaskState(update.state)) {
     if (update.botId === null || known === update.botId) return [];

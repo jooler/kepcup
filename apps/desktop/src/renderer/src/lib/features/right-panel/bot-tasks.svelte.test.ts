@@ -45,6 +45,7 @@ function taskView(taskId: string, overrides: Partial<TaskView> = {}): TaskView {
     title: `任务 ${taskId}`,
     state: 'running',
     status: 'running',
+    background: false,
     writes: false,
     writeDomains: null,
     claims: [],

@@ -30,6 +30,7 @@ class BotActiveTasksState {
     core.onEvent('task.updated', (payload) => {
       const view = (payload as { task?: TaskView }).task;
       if (view === undefined) return;
+      // TaskView 的 background 一并交给纯逻辑：后台事务的增量直接忽略（D153）。
       const changed = applyTaskUpdate(this.#ledger, view);
       if (changed.length === 0) return;
       if (this.#inflight !== null) {
@@ -56,7 +57,7 @@ class BotActiveTasksState {
     this.#inflight = inflight;
     try {
       const result = (await core.call('tasks.activeByBot', {})) as {
-        tasks: Array<{ taskId: string; botId: string }>;
+        tasks: Array<{ taskId: string; botId: string; background?: boolean }>;
       };
       if (seq !== this.#seq) return;
       this.#ledger = mergeSnapshot(result.tasks, this.#ledger, inflight);

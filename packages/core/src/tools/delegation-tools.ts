@@ -73,7 +73,7 @@ export function buildDelegationTools(input: {
     name: 'delegate_to_bot',
     description:
       '把一件事转交给通讯录里更合适的另一个 Bot（用 list_bots 查 bot_id）：你们会在一个专属的委托对话里直接沟通（用户可点开查看往来），它用它自己的能力处理；用户留在当前对话。' +
-      'intent 说明你要什么：request（默认）——请它办事并要结果，它的回复、或它为此派出的后台任务完成后的结果，会以内部通知告诉你，由你转述给用户；question——向它提问，它的答复（或它为此派出的后台任务的结果）以内部通知告诉你，由你转述给用户；fyi——只是告知，不需要回复，送达即结束，不会有结果贴回。' +
+      'intent 说明你要什么：request（默认）——请它办事并要结果，它的回复、或它为此派出的任务（异步执行）完成后的结果，会以内部通知告诉你，由你转述给用户；question——向它提问，它的答复（或它为此派出的任务（异步执行）的结果）以内部通知告诉你，由你转述给用户；fyi——只是告知，不需要回复，送达即结束，不会有结果贴回。' +
       '需要对方动手、跑命令、查数据才有的结果一律用 request（哪怕表述成问题）；question 只用于对方看一眼就能直接回答的咨询。' +
       '适合：事情明显属于另一个 Bot 的专长、用户希望留在当前对话看结果，或需要让它知道某件事。不适合：项目组里（直接 @ 成员）、你自己能做的事（用 start_task 派任务）。' +
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
@@ -138,7 +138,7 @@ export function buildDelegationTools(input: {
   const cancelDelegation: ToolDefinition<{ delegation_id: string }> = {
     name: 'cancel_delegation',
     description:
-      '取消你发起的、还没完成的委派（例如用户改主意了）。对方正在处理时会被中止，它为此派出的后台任务也会一并停止。',
+      '取消你发起的、还没完成的委派（例如用户改主意了）。对方正在处理时会被中止，它为此派出的任务也会一并停止。',
     parameters: Type.Object(
       {
         delegation_id: Type.String({

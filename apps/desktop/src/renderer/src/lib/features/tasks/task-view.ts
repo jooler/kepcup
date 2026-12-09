@@ -67,6 +67,26 @@ export function isActiveTask(task: Pick<TaskView, 'state'>): boolean {
   return task.state === 'submitted' || task.state === 'running';
 }
 
+/**
+ * D153：后台事务（Bot 自己发起的 run / 任务）。它们照常执行，但过程与产物
+ * 不进用户面对的对话流；只有显式升级（提问 / 审批 / send_message）才浮现。
+ * 缺省字段按前台处理——旧数据、旧推送与前台行为完全不变。
+ */
+export function isBackgroundTask(task: { background?: boolean }): boolean {
+  return task.background === true;
+}
+
+/**
+ * 对话流只渲染前台 run 的状态行（D153 §4.10）：MessageList / VoiceModeBar
+ * 在 chat-session 的 `visibleActiveRuns` 上取数，`activeRuns` 保持完整给
+ * 安全控制类消费方（WorkdirSelector / BotMenu）。纯函数便于单测。
+ */
+export function visibleActiveRunsOf<T extends { run: { background?: boolean } }>(
+  entries: readonly T[],
+): T[] {
+  return entries.filter((entry) => entry.run.background !== true);
+}
+
 export function taskCardModel(
   task: TaskView,
   live: { progress?: string } = {},

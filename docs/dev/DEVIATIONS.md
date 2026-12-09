@@ -2709,3 +2709,13 @@
   私有仓测试 `apps/team-server/server/test/schema-model.test.ts` 走 testkit 的
   `isPgTestAvailable()`，`KEPCUP_TEST_PG_DSN` 显式设置但不可用 → 测试失败（不静默 skip）。
 - 已更新的文档：本条、[08-schema.md](08-schema.md) §1/§2/§3/§4/§5/§7/§8/§9。
+
+### DEV-160 D153 后台事务的两处实现偏差（retry 拒绝 / 后台写域）
+
+- 状态：已落实
+- 阶段：D153 P6（分支 feat/bot-background-transactions，2026-12-08）
+- 是否阻塞：否
+- 问题：P6 收口时确认两处实现与执行方案的字面要求不同，且均为有意选择。① **retry 的拒绝语义**：执行方案 `todo/bot-independence-and-background-transactions.md` §4.5 写 `TaskHost.retry` 继承 `background` 并重新过写目录校验，「原任务若因规则变化不再合法，按普通失败结算并说明」；实现是在重试入口直接返回 `INVALID_INPUT`、**不创建新任务**，文案说明后台任务不能写用户工作目录 / 不能使用 worktree / 不能使用 glob 写域，由调用方在前台重新派单。理由：重试由宿主或 UI 发起时，创建一个注定在启动时失败的任务只会多出一条失败记录和一次无意义唤醒；直接拒绝让 UI 把明确原因报给用户，也不制造失败任务。② **后台写域**：D153-11 要求后台写任务只能写 `cwd: 'workspace'`，D123 的 glob 写域却要求任务 cwd 为绑定的工作目录，两者无法同时成立，因此后台 glob 写域实际不可用。执行方案没有把这层冲突写成显式拒绝；实现补了 `start` / `retry` 的 `INVALID_INPUT`（文案给出 `writes: true` + `cwd: 'workspace'` 的替代）与 `start_task` 的 `writes` 参数描述。
+- 影响范围：`packages/core/src/dispatch/tasks.ts`（`start` / `retry` 的后台校验与拒绝文案）、`packages/core/src/tools/task-tools.ts`（`start_task.writes` 描述）、`docs/design/66-bot-background-transactions.md`（§7.3 / §11 已知遗留）。执行方案的结论不变：后台仍不能写用户工作目录，后台写任务仍只能用 `writes: true` + `cwd: 'workspace'`。
+- 决定：按实现记录，不回退到「创建任务后按普通失败结算」。retry 的拒绝是 API 语义（`INVALID_INPUT`，无副作用）；glob 写域冲突按 D153-11 优先，后台不支持写域，需要写域时由对话轮派前台任务。
+- 已更新的文档：本条、[design/66](../design/66-bot-background-transactions.md) §7.3 / §11（已知遗留指向本条）。

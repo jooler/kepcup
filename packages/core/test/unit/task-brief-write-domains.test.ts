@@ -19,6 +19,31 @@ function brief(writeDomains: string[] | null, writes = true, title = '前端'): 
   };
 }
 
+function withBackground(brief: TaskBrief, background: boolean): TaskBrief {
+  return { ...brief, task: { ...(brief.task as object), background } as never };
+}
+
+describe('task brief background (D153)', () => {
+  it('background: silent framing, no progress line, media stays in the workspace', () => {
+    const text = buildTaskBriefSegment(withBackground(brief(null, true), true), options, '/ws');
+    expect(text).toContain('这是后台任务：用户看不到任务卡、过程状态与结果');
+    expect(text).toContain('结果只交回给后台的对话轮；需要用户决定时用 ask_user');
+    expect(text).toContain('生成媒体不会自动发进对话，文件留在 workspace');
+    expect(text).not.toContain('工作中简短的进度说明会直接显示给用户');
+    expect(text).not.toContain('它们已经展示给用户');
+  });
+
+  it('foreground framing is byte-identical (missing / explicit false)', () => {
+    const foreground = buildTaskBriefSegment(brief(null, true), options, '/ws');
+    expect(buildTaskBriefSegment(withBackground(brief(null, true), false), options, '/ws')).toBe(
+      foreground,
+    );
+    expect(foreground).toContain('工作中简短的进度说明会直接显示给用户');
+    expect(foreground).toContain('已由系统自动作为消息附件发进对话的生成媒体');
+    expect(foreground).not.toContain('这是后台任务：');
+  });
+});
+
 describe('task brief write domains (D123)', () => {
   it('names the declared domain and the command-enforcement caveat', () => {
     const text = buildTaskBriefSegment(brief(['apps/**']), options, '/proj');

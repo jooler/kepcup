@@ -14,7 +14,7 @@ migrations-src/
   tsconfig.json
   core/
     main/0091_<name>.ts      → packages/core/migrations/main/0091_<name>.sql
-    runs/0019_<name>.ts      → packages/core/migrations/runs/0019_<name>.sql
+    runs/0020_<name>.ts      → packages/core/migrations/runs/0020_<name>.sql
     memory/0007_<name>.ts    → packages/core/migrations/memory/0007_<name>.sql
 ```
 

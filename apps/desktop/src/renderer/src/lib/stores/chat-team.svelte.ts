@@ -271,6 +271,10 @@ class TeamChatsState {
     const hash = serverHashOf(source);
     const slice = hash === null ? null : this.slices[hash];
     if (!slice || run.conversationId === null) return;
+    // D153: background runs are invisible to the sidebar — ignore both their
+    // active and terminal events (a background settle must not erase the dot
+    // of a foreground run for the same bot).
+    if (run.background === true) return;
     slice.conversations = slice.conversations.map((row) => {
       if (row.id !== run.conversationId) return row;
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。

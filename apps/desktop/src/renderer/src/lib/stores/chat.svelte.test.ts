@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Run } from '@kepcup/shared';
+import type { TeamConversationRow } from './chat-team.svelte';
 
 /**
  * 侧栏会话缓存的事件路径（v2.3）：bot_direct 委派交换会话只经药丸详情的
@@ -54,12 +56,103 @@ const emit = (event: string, payload: unknown): void => {
   for (const handler of handlers.get(event) ?? []) handler(payload);
 };
 
+function runOf(overrides: Partial<Run>): Run {
+  return {
+    id: 'run_1',
+    conversationId: 'conv_a',
+    botId: 'bot_a',
+    status: 'running',
+    createdAt: 1,
+    ...overrides,
+  } as Run;
+}
+
+/** Seed one left-column row plus the running-marker map (as conversation load does). */
+function seedRunning(conversationId: string, runningBotIds: string[]): void {
+  chat.conversations = [
+    {
+      ...conversationRow('direct', conversationId),
+      runningBotIds,
+    } as unknown as (typeof chat.conversations)[number],
+  ];
+  chat.runningByConversation = { [conversationId]: [...runningBotIds] };
+}
+
 beforeEach(() => {
   state.calls.length = 0;
   chat.conversations = [];
   chat.cancelTeamBotCreate();
   chat.cancelProjectCompose();
+  chat.runningByConversation = {};
+  chat.team.slices = {};
   chat.start();
+});
+
+describe('侧栏绿点（D153）', () => {
+  it('后台 run 的 active / terminal 事件都不点亮或熄灭绿点', () => {
+    seedRunning('conv_a', ['bot_fg']);
+    emit('run.status', { run: runOf({ id: 'run_bg', botId: 'bot_fg', background: true }) });
+    expect(chat.conversations[0]?.runningBotIds).toEqual(['bot_fg']);
+    expect(chat.runningByConversation.conv_a).toEqual(['bot_fg']);
+
+    // 后台终态不得误删同一 Bot 的前台标记。
+    emit('run.status', {
+      run: runOf({ id: 'run_bg', botId: 'bot_fg', status: 'completed', background: true }),
+    });
+    expect(chat.conversations[0]?.runningBotIds).toEqual(['bot_fg']);
+    expect(chat.runningByConversation.conv_a).toEqual(['bot_fg']);
+  });
+
+  it('前台 run 照常点亮与熄灭（对照）', () => {
+    seedRunning('conv_a', []);
+    emit('run.status', { run: runOf({ id: 'run_fg', botId: 'bot_fg' }) });
+    expect(chat.conversations[0]?.runningBotIds).toEqual(['bot_fg']);
+    expect(chat.runningByConversation.conv_a).toEqual(['bot_fg']);
+
+    emit('run.status', { run: runOf({ id: 'run_fg', botId: 'bot_fg', status: 'completed' }) });
+    expect(chat.conversations[0]?.runningBotIds).toEqual([]);
+    expect(chat.runningByConversation.conv_a).toEqual([]);
+  });
+});
+
+describe('团队切片侧栏绿点（D153）', () => {
+  const TEAM = 'team:hash1';
+  const teamRunning = (): string[] => chat.team.slices.hash1?.conversations[0]?.runningBotIds ?? [];
+
+  function seedTeam(runningBotIds: string[]): void {
+    chat.team.slices = {
+      hash1: {
+        serverHash: 'hash1',
+        conversations: [{ id: 'conv_t', runningBotIds } as unknown as TeamConversationRow],
+        lastMessageText: {},
+      },
+    };
+  }
+
+  it('后台 run 的 active / terminal 事件都不改 runningBotIds', () => {
+    seedTeam(['bot_fg']);
+    chat.team.applyRunning(TEAM, runOf({ conversationId: 'conv_t', background: true }));
+    expect(teamRunning()).toEqual(['bot_fg']);
+
+    // 后台终态不得误删同一 Bot 的前台标记。
+    chat.team.applyRunning(
+      TEAM,
+      runOf({ conversationId: 'conv_t', status: 'completed', background: true }),
+    );
+    expect(teamRunning()).toEqual(['bot_fg']);
+  });
+
+  it('前台 run 照常点亮与熄灭（对照）', () => {
+    seedTeam([]);
+    chat.team.applyRunning(TEAM, runOf({ conversationId: 'conv_t', botId: 'bot_fg' }));
+    expect(teamRunning()).toEqual(['bot_fg']);
+
+    chat.team.applyRunning(
+      TEAM,
+      runOf({ conversationId: 'conv_t', botId: 'bot_fg', status: 'completed' }),
+    );
+    expect(teamRunning()).toEqual([]);
+  });
 });
 
 describe('侧栏事件路径（v2.3）', () => {

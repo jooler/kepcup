@@ -1807,6 +1807,8 @@ export const zhCN = {
   'task.loading': '任务记录加载中…',
   'task.title': '任务「{title}」',
   'task.titleWithOwner': '{name} 的任务「{title}」',
+  'task.backgroundBadge': '后台',
+  'task.backgroundHint': '这是 Bot 自己发起的后台任务，过程不影响对话',
   'task.state.submitted': '排队中',
   'task.state.running': '进行中',
   'task.state.completed': '已完成',

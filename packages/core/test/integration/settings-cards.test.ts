@@ -123,9 +123,14 @@ describe('conversational app settings', () => {
           reason: '语音回复需要先配置语音合成模型',
         }),
       step().replyText('请在卡片里配置语音合成模型，配好我就开始读'),
+      // D153：设置卡落定唤醒的是后台轮——要告诉用户结论时用 send_message，
+      // 最终回复不落消息。
       step()
         .expect((req) => req.lastUserText().includes('setting_card_resolved'))
-        .replyText('语音模型配好了，我这就开始读'),
+        .replyToolCall('send_message', { text: '语音模型配好了，我这就开始读' }),
+      step()
+        .expect((req) => req.lastUserText().includes('setting_card_resolved'))
+        .replyToolCall('skip_reply', { reason: '已告知用户，开始读' }),
     ]);
     const bot = await makeBot(core, '朗读者');
     const conv = await openDirect(core, bot.id);
@@ -160,10 +165,31 @@ describe('conversational app settings', () => {
         m.senderBotId === bot.id &&
         ((m.content as { text?: string }).text?.includes('开始读') ?? false),
     );
-    const woken = (await listRuns(core, conv.id)).filter((run) => run.triggerReason === 'event');
-    expect(woken).toHaveLength(1);
+    // 等续跑轮真正结束（此时 skip_reply 已生效，最终回复不落消息）。
+    const woken = await waitFor(
+      async () => {
+        const runs = (await listRuns(core, conv.id)).filter((run) => run.triggerReason === 'event');
+        return runs.find((run) => run.status === 'completed') ?? null;
+      },
+      { label: 'completed setting-resolved run' },
+    );
+    // D153：续跑轮是后台事务，只有 send_message 那条是可见的。
+    expect(woken.background).toBe(true);
+    // 应用一次只唤醒一轮（原有断言保留：不得出现重复续跑）。
+    expect(
+      (await listRuns(core, conv.id)).filter((run) => run.triggerReason === 'event'),
+    ).toHaveLength(1);
+    expect(
+      (await listMessages(core, conv.id)).flatMap((message) =>
+        message.kind === 'text' && message.senderBotId === bot.id
+          ? [String((message.content as { text?: unknown }).text ?? '')]
+          : [],
+      ),
+    ).toEqual(['请在卡片里配置语音合成模型，配好我就开始读', '语音模型配好了，我这就开始读']);
     const wake = llm.requestsFor('mock-main').at(-1)!;
-    expect(wake.lastUserText()).toContain('<trigger reason="event" event="setting_card_resolved">');
+    expect(wake.lastUserText()).toContain(
+      '<trigger reason="event" background="true" event="setting_card_resolved">',
+    );
     expect(wake.lastUserText()).toContain('用户已应用「语音合成模型」');
     expect(wake.lastUserText()).not.toContain('sk-tts');
     expect((await waitForCard(core, conv.id)).card.state).toBe('applied');

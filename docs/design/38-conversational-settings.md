@@ -181,7 +181,7 @@
 
 ### 5.1 唤醒语义（提议链）
 
-用户**应用**（`settings.items.apply` 带 `messageId` / `settings.cards.complete` 通过）或**不用了**（`settings.cards.dismiss`）后，宿主写一条一次性内部事件 `setting_card_resolved`（`internal: true`，带结构化 `settingResolved{cardMessageId, itemId, outcome: applied|dismissed, before, after}`），经 `orchestrator.deliverEventToBot` 唤醒出卡 Bot 的对话轮；文本形如「设置卡结果（宿主系统注入，不是用户消息）：用户已应用「X」。接着处理用户原来的请求；不要再为这一项出卡」/「用户没有修改「X」……按用户原来的请求给替代做法或询问下一步」。做法同 D58 `task_setup_dismissed`。
+用户**应用**（`settings.items.apply` 带 `messageId` / `settings.cards.complete` 通过）或**不用了**（`settings.cards.dismiss`）后，宿主写一条一次性内部事件 `setting_card_resolved`（`internal: true`，带结构化 `settingResolved{cardMessageId, itemId, outcome: applied|dismissed, before, after}`），经 `orchestrator.deliverEventToBot` 唤醒出卡 Bot 的对话轮；文本形如「设置卡结果（宿主系统注入，不是用户消息）：用户已应用「X」。接着处理用户原来的请求；不要再为这一项出卡」/「用户没有修改「X」……按用户原来的请求给替代做法或询问下一步」。做法同 D58 `task_setup_dismissed`。**D153 起**：这条唤醒是后台事务（`{ internal: true, background: true, settingResolved }`）——续跑静默，不产生状态句 / 进度 / 最终回复；需要用户知道结论或下一步时由 Bot 用 `send_message`（见 [66](66-bot-background-transactions.md)）。
 
 - **每张卡只通知一次**：只在 `pending → applied / dismissed` 时唤醒；`superseded` / `expired` / `reverted` 与 direct 回执的**撤销不唤醒**（撤销本身已是用户意愿）。唤醒失败只记日志，不影响卡片状态。
 - 写入期间卡片可能已被别处结掉（顶替 / 过期）：只结仍在 pending 的。

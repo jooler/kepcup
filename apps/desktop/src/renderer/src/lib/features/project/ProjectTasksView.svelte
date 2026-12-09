@@ -10,6 +10,7 @@
     botNameColor,
     botPaddingOf,
   } from '$lib/features/board/bot-face';
+  import { isBackgroundTask } from '../tasks/task-view';
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { groupProjectTasks, taskAge, type ProjectTaskGroup } from './project-tasks';
@@ -167,6 +168,14 @@
                           ? task.title
                           : t('task.run.taskId', { id: task.taskId })}
                       </span>
+                      {#if isBackgroundTask(task)}
+                        <!-- D153：后台事务照常列在任务页，行内标明来源并悬停解释。 -->
+                        <span
+                          class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                          title={t('task.backgroundHint')}
+                          data-testid="project-task-background">{t('task.backgroundBadge')}</span
+                        >
+                      {/if}
                       {#if task.writes}
                         <span
                           class="shrink-0 rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-400"

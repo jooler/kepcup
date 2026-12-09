@@ -271,7 +271,15 @@ describe('environment manager (P06)', () => {
           step().replyToolCall('request_environment', { item: FAKE_ITEM, reason: '构建需要' }),
           step().replyText('已申请，等通知'),
         ]),
-        step().inTurn().expect(isEventTurn('environment_installed')).replyText('装好了，继续干活'),
+        // D153：安装通报触发的轮是后台事务——要告知用户时用 send_message。
+        step()
+          .inTurn()
+          .expect(isEventTurn('environment_installed'))
+          .replyToolCall('send_message', { text: '装好了，继续干活' }),
+        step()
+          .inTurn()
+          .expect(isEventTurn('environment_installed'))
+          .replyToolCall('skip_reply', { reason: '已告知' }),
       ]);
       await sendBatch(core, conv.id, ['装一下 fakeuv']);
 
@@ -327,6 +335,35 @@ describe('environment manager (P06)', () => {
       );
       await waitForRun(core, conv.id, 'completed', { timeoutMs: 60_000 });
       expect(eventRun.triggerReason).toBe('event');
+      // D153：通知轮是后台事务；触发段带 background，internal 语义不变（事件本身
+      // 仍不在可见消息流里）。
+      expect(eventRun.background).toBe(true);
+      // 上面的 completed 可能还是初始 task run：轮询到通知轮的模型请求真正发出，
+      // 再断言它的触发段（否则 inspect 时请求尚未记录）。
+      const eventWake = await waitFor(
+        async () =>
+          llm
+            .requestsFor('mock-main')
+            .find((req) => req.lastUserText().includes('environment_installed')) ?? null,
+        { label: 'environment_installed wake request', timeoutMs: 30_000 },
+      );
+      expect(eventWake.lastUserText()).toContain('background="true"');
+      await waitFor(
+        async () =>
+          (await listAllMessages(core, conv.id)).some(
+            (m) =>
+              (m.content as { event?: string; internal?: boolean }).event ===
+                'environment_installed' && (m.content as { internal?: boolean }).internal === true,
+          )
+            ? true
+            : null,
+        { label: 'internal environment_installed event', timeoutMs: 30_000 },
+      );
+      expect(
+        (await listMessages(core, conv.id)).some(
+          (m) => (m.content as { event?: string }).event === 'environment_installed',
+        ),
+      ).toBe(false);
       const continueMessage = await waitForMessage(
         core,
         conv.id,
