@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { FolderPlus, RefreshCw } from '@lucide/svelte';
   import { t, errorText } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
@@ -30,7 +31,9 @@
     compact?: boolean;
   } = $props();
 
-  const picker = new TeamWorkdirPickerState(source, { adminOnly });
+  // 构造只取首帧值；props 变化由下方 $effect 的 sync 同步（untrack 明确这是
+  // 一次性的非响应式读取，避免 state_referenced_locally 误判）。
+  const picker = untrack(() => new TeamWorkdirPickerState(source, { adminOnly }));
 
   // 闭包内引用 props（避免只捕获初值）：mode 切换 adminOnly 即时生效。
   $effect(() => {
