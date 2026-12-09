@@ -571,7 +571,11 @@ export class SshBroker {
       // timeout must measure a hung subsystem, and a late outer timer must not
       // drop a healthy session after open succeeds (Promise.race loser).
       const client = await this.#readyClient(session, options.expectedChain);
-      if (options.signal?.aborted === true) {
+      // Re-read through a fresh binding: TypeScript narrows `options.signal?.aborted`
+      // to `false | undefined` from the check above the await, but the signal can be
+      // aborted while connecting (TS2367 otherwise).
+      const signal = options.signal;
+      if (signal?.aborted === true) {
         throw new AppError('SSH_TIMEOUT', '文件传输已取消', { cancelled: true });
       }
       this.#assertSessionLive(session, client);
