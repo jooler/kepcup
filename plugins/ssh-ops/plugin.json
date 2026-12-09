@@ -8,7 +8,7 @@
   "usage": "安装后到扩展中心 → 已安装 → SSH 运维 →「管理」添加主机并测试连接、确认指纹；再到 Bot 详情的插件卡片勾选该 Bot 可用的主机。",
   "author": { "name": "KepCup", "url": "https://kepcup.com" },
   "homepage": "https://kepcup.com",
-  "engines": { "kepcup": ">=0.7.0" },
+  "engines": { "kepcup": ">=0.6.15" },
   "platforms": ["darwin", "win32", "linux"],
   "instances": ["ssh-host"]
 }
